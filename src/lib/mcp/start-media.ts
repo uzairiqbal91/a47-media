@@ -44,6 +44,8 @@ import { REFERENCE_ONE_PICTURE, referenceImageAt } from '@/lib/mcp/reference-ima
 import type { McpOpenAiFile } from '@/lib/mcp/chat-photo-file'
 import { resolveMcpVideoReferences } from '@/lib/mcp/video-references'
 import { estimateQuoteText, freshQuoteText, prepareMcpVideoQuote } from '@/lib/mcp/video-quote'
+import { pictureRequestKey } from '@/lib/mcp/picture-request-key'
+import { isInsufficientUsage, notEnoughUsageText, readUsageSnapshot } from '@/lib/mcp/usage-left'
 import { isMcpV1VideoModel, listVideoModelsText, validateReferenceRoles, type McpVideoStartInput } from '@/lib/mcp/video-catalog'
 import { createServiceClient } from '@/lib/supabase/server'
 import { lookupMediaIdempotency, parseIdempotencyKey, replayFromLookup } from '@/lib/ai/media-request-claim'
@@ -312,14 +314,37 @@ async function withReferenceChoice(
   const picked = await referenceImageAt(publisherId, input.referenceChoice)
   if (!picked.ok) return picked
   const { referenceChoice: _choice, ...rest } = input
-  return {
-    ok: true,
-    input: {
-      ...rest,
-      references: [{ id: picked.id, role: 'first_frame' }],
-      idempotencyKey: input.idempotencyKey ?? picked.id,
-    },
+  // The retry key is set once the request is quoted (withPictureKey), from the filled-in request.
+  return { ok: true, input: { ...rest, references: [{ id: picked.id, role: 'first_frame' }] } }
+}
+
+/**
+ * ENG-1983 finding 2: the default retry key for a video started from a picture, when the caller sent
+ * none. It is the picture id plus a fingerprint of the QUOTED request (defaults filled in, so a retry
+ * that spells a default out still matches), with signed file links left out (they change on every
+ * call; the picture and reference ids stand in for them). The yes (`confirmedUsageCents`) and how the
+ * picture arrived (a picked number, a chat photo, the card) are not part of it, so the chat card and a
+ * later start_video for the same picture and prompt share one key, and a new prompt is a new video.
+ */
+export function withPictureKey<T extends { body: Record<string, unknown> }>(
+  quote: T,
+  input: Pick<McpVideoStartInput, 'idempotencyKey' | 'references'>,
+): T {
+  if (input.idempotencyKey) return quote
+  const references = input.references ?? []
+  const picture = references.find((reference) => reference.role === 'first_frame')?.id
+  if (!picture || picture === CHAT_PHOTO_PLAN_ID) return quote
+  const options = quote.body.options && typeof quote.body.options === 'object'
+    ? Object.fromEntries(Object.entries(quote.body.options as Record<string, unknown>).filter(([key]) => !/url/i.test(key)))
+    : {}
+  const fingerprinted = {
+    prompt: quote.body.prompt,
+    model: quote.body.model,
+    negativePrompt: quote.body.negativePrompt,
+    options,
+    references: references.map((reference) => ({ id: reference.id, role: reference.role })),
   }
+  return { ...quote, body: { ...quote.body, idempotencyKey: pictureRequestKey(picture, fingerprinted) } }
 }
 
 async function withChatPhotoToken(
@@ -335,14 +360,7 @@ async function withChatPhotoToken(
     return { ok: false, message: PHOTO_BOTH_FRAMES }
   }
   const { photoToken: _token, ...rest } = input
-  return {
-    ok: true,
-    input: {
-      ...rest,
-      references: [...references, { id: saved.id, role: 'first_frame' }],
-      idempotencyKey: input.idempotencyKey ?? saved.id,
-    },
-  }
+  return { ok: true, input: { ...rest, references: [...references, { id: saved.id, role: 'first_frame' }] } }
 }
 
 async function quotedVideo(publisherId: string, input: McpVideoStartInput) {
@@ -371,7 +389,8 @@ async function quotedVideo(publisherId: string, input: McpVideoStartInput) {
       references: [...references, { id: CHAT_PHOTO_PLAN_ID, role: 'first_frame' }],
     }
     : withoutPhoto
-  return prepareMcpVideoQuote(quoteInput, resolved.options)
+  const quote = prepareMcpVideoQuote(quoteInput, resolved.options)
+  return quote.ok ? withPictureKey(quote, input) : quote
 }
 
 async function attachChatPhoto(
@@ -542,7 +561,15 @@ export async function startVideo(
   if (prior?.replay) return replayedVideo(prior.replay.ids[0], prior.replay.status, input.prompt)
   const started = await runPublisherVideoPost(requestFor(quote.body), publisherId)
   const { status, body } = await readResponse(started)
-  if (status >= 400) return startText(errorText(body) ?? 'The video did not start.', true)
+  if (status >= 400) {
+    const refused = errorText(body)
+    if (isInsufficientUsage(status, refused)) {
+      // The route's 402 carries the amount it actually refused on; the quote is the fallback.
+      const needed = typeof body?.required === 'number' && body.required > 0 ? body.required : quote.usageCents
+      return startText(notEnoughUsageText(needed, await readUsageSnapshot(publisherId)), true)
+    }
+    return startText(refused ?? 'The video did not start.', true)
+  }
   const ids = Array.isArray(body?.ids) ? body.ids.filter((id): id is string => typeof id === 'string') : []
   const id = ids[0]
   if (!id) return startText('The video did not start.', true)

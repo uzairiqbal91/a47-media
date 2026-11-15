@@ -19,6 +19,8 @@ import {
   getVideoJobLink,
   libraryCheckUrl,
   LINK_COPY_FAILED,
+  failedVideoReason,
+  failedVideoText,
   LINK_NONE,
   LINK_NOT_FOUND,
   LINK_NOT_READY,
@@ -1331,6 +1333,102 @@ describe('b2c media links', () => {
     await expect(listLibraryLinks(PUBLISHER_ID, { type: 'video', limit: 1 })).resolves.toEqual({
       text: `Ready files: 1\n\nVideo\nhttps://example.com/video.mp4\nid: ${VIDEO_ID}`,
       image: { data: poster.toString('base64'), mimeType: 'image/png' },
+    })
+  })
+
+  describe('ENG-2066 a video that failed says so, never "Not ready"', () => {
+    const COPYRIGHT = 'The request failed because the output audio may be related to copyright restrictions.'
+
+    function failedRow(status: 'failed' | 'cancelled', options: Record<string, unknown> = {}) {
+      const chain = makeChain({
+        data: {
+          id: JOB_ID,
+          status,
+          publisher_id: PUBLISHER_ID,
+          video_url: null,
+          provider_video_url: null,
+          storage_path: null,
+          storage_provider: null,
+          reupload_status: null,
+          options,
+          created_at: '2026-11-12T12:00:00Z',
+          completed_at: null,
+          error_message: status === 'failed' ? COPYRIGHT : null,
+          model: 'seedance-2-5',
+          provider: 'byteplus',
+        },
+        error: null,
+      })
+      chain.filter = vi.fn(() => chain)
+      installClient({ ai_video_generations: chain })
+      return chain
+    }
+
+    const pendingCaptions = {
+      adCaptions: { status: 'pending', beats: [{ role: 'hook', startSec: 0, endSec: 3, text: 'Wait.' }] },
+    }
+
+    it('get_generation_link names the failure in plain words and closes the waiting caption plan', async () => {
+      const chain = failedRow('failed', pendingCaptions)
+      const result = await getGenerationLink(PUBLISHER_ID, { kind: 'video', id: JOB_ID })
+      expect(result.text).toContain('This video failed: the video provider refused it because its sound may match copyrighted audio.')
+      // Never claims the refund landed: the reply doesn't read the ledger.
+      expect(result.text).toContain('Usage held for a failed video is refunded automatically; Settings → Usage shows it.')
+      expect(result.text).not.toMatch(/was returned|is returned/)
+      expect(result.text).not.toContain(LINK_NOT_READY)
+      expect(result.text).not.toContain('copyright restrictions')
+      expect(result.item).toMatchObject({ id: JOB_ID, status: 'failed' })
+      expect(persistProviderVideo).not.toHaveBeenCalled()
+      const update = vi.mocked(chain.update as (value: unknown) => unknown)
+      expect(update).toHaveBeenCalledTimes(1)
+      const written = update.mock.calls[0][0] as { options: { adCaptions: { status: string; failure: string } } }
+      expect(written.options.adCaptions.status).toBe('failed')
+      expect(written.options.adCaptions.failure).toBe('the video failed, so there is nothing to caption')
+    })
+
+    it('get_video_job_link says the same', async () => {
+      failedRow('failed')
+      const result = await getVideoJobLink(PUBLISHER_ID, JOB_ID)
+      expect(result.text).toContain('This video failed: the video provider refused it because its sound may match copyrighted audio.')
+      expect(result.text).not.toContain(LINK_NOT_READY)
+      expect(result.item).toMatchObject({ id: JOB_ID, status: 'failed' })
+    })
+
+    it('a cancelled video says it was cancelled, and a row with no caption plan writes nothing', async () => {
+      const chain = failedRow('cancelled')
+      const result = await getVideoJobLink(PUBLISHER_ID, JOB_ID)
+      expect(result.text).toContain('This video was cancelled. No file was made')
+      expect(result.item).toMatchObject({ status: 'cancelled' })
+      expect(chain.update).not.toHaveBeenCalled()
+    })
+
+    it.each(['burning', 'ready', 'failed'])('leaves a %s caption plan alone: only a pending one is closed', async (status) => {
+      // The write is conditional on status = pending; this fake honours that filter like the database would.
+      const chain = failedRow('failed', { adCaptions: { status, beats: [] } })
+      const filters: Array<[string, string, unknown]> = []
+      chain.filter = vi.fn((column: string, op: string, value: unknown) => { filters.push([column, op, value]); return chain })
+      await getGenerationLink(PUBLISHER_ID, { kind: 'video', id: JOB_ID })
+      expect(chain.update).not.toHaveBeenCalled()
+      expect(filters).toEqual([])
+    })
+
+    it('a pending close is written only where the plan is still pending', async () => {
+      const chain = failedRow('failed', pendingCaptions)
+      const filters: Array<[string, string, unknown]> = []
+      chain.filter = vi.fn((column: string, op: string, value: unknown) => { filters.push([column, op, value]); return chain })
+      await getGenerationLink(PUBLISHER_ID, { kind: 'video', id: JOB_ID })
+      expect(filters).toContainEqual(['options->adCaptions->>status', 'eq', 'pending'])
+    })
+
+    it('maps provider refusals to plain reasons and never echoes unknown text', () => {
+      expect(failedVideoReason(COPYRIGHT)).toMatch(/copyrighted audio/)
+      expect(failedVideoReason('OutputImageSensitiveContentDetected.PolicyViolation')).toMatch(/content rules/)
+      expect(failedVideoReason('request timed out after 600s')).toMatch(/took too long/)
+      expect(failedVideoReason('retry policy exhausted')).toBe('the video provider could not make it')
+      expect(failedVideoReason('ECONNRESET at 10.2.3.4')).toBe('the video provider could not make it')
+      expect(failedVideoReason(null)).toBe('the video provider could not make it')
+      const unknown = 'secret-internal-trace-42'
+      expect(failedVideoText('failed', unknown)).not.toContain(unknown)
     })
   })
 

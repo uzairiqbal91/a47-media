@@ -282,6 +282,12 @@ export type WorkspaceMasterLensRef =
   | { ok: true; lensId: string | null; lensName?: string | null }
   | { ok: false }
 
+/** ENG-2094: what a post run in a workspace with no House Lens is told. Retrying cannot fix it. */
+export const NO_HOUSE_LENS_MESSAGE = 'This workspace has no House Lens yet. Finish Brand Setup first.'
+
+/** ENG-2094: the read that failed, which a retry can fix. */
+export const HOUSE_LENS_UNREADABLE_MESSAGE = 'House Lens could not be read just now. Try again in a moment.'
+
 export async function findWorkspaceMasterLensId(
   client: SupabaseClient,
   workspaceId: string,

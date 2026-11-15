@@ -27,7 +27,6 @@ const AD_TOOLS = [
   'resize_ad',
   'my_brand',
   'check_ad',
-  'research_ad',
   'search_ad_library',
   'setup_brand_from_store',
   'start_image',
@@ -129,7 +128,6 @@ describe('ENG-1900 MCP tool groups', () => {
       'check_ad',
       'plan_ad',
       'list_ad_templates',
-      'research_ad',
       'search_ad_library',
     ])
     expect(mcpToolsForMessage('Show my brand', staff)).not.toContain('setup_brand_from_store')

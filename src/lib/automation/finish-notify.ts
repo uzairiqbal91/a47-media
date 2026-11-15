@@ -12,26 +12,40 @@ export async function draftIdForAgentTask(
   client: SupabaseClient,
   taskId: string,
 ): Promise<string | null> {
+  const read = await readDraftIdForAgentTask(client, taskId)
+  return read.ok ? read.draftId : null
+}
+
+/**
+ * ENG-2094: the same lookup, but a failed read is `ok: false`, never "no draft". A caller that says
+ * "no draft was saved" must only do so when the lookup actually answered.
+ */
+export async function readDraftIdForAgentTask(
+  client: SupabaseClient,
+  taskId: string,
+): Promise<{ ok: true; draftId: string | null } | { ok: false }> {
   const { data: runs, error } = await client
     .from('runs')
     .select('id')
     .eq('metadata->>agent_task_id', taskId)
     .order('created_at', { ascending: false })
     .limit(5)
-  if (error || !runs?.length) return null
+  if (error) return { ok: false }
+  if (!runs?.length) return { ok: true, draftId: null }
   const ids = runs
     .map((row) => (row as { id?: unknown }).id)
     .filter((id): id is string => typeof id === 'string')
-  if (ids.length === 0) return null
-  const { data: outputs } = await client
+  if (ids.length === 0) return { ok: true, draftId: null }
+  const { data: outputs, error: outputError } = await client
     .from('content_outputs')
     .select('id')
     .in('run_id', ids)
     .eq('is_current', true)
     .order('created_at', { ascending: false })
     .limit(1)
+  if (outputError) return { ok: false }
   const id = (outputs?.[0] as { id?: unknown } | undefined)?.id
-  return typeof id === 'string' ? id : null
+  return { ok: true, draftId: typeof id === 'string' ? id : null }
 }
 
 async function automationIdOnMessages(

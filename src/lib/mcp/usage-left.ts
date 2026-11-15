@@ -1,5 +1,6 @@
 import { createServiceClient } from '@/lib/supabase/server'
 import { assertToolAllowed, type McpToolActor } from '@/lib/mcp/tool-access'
+import { formatUsageDollars } from '@/lib/usage/prices'
 import { usageMeterSentence, usageMeterView } from '@/lib/usage/usage-meter'
 import {
   usageSnapshotFromRead,
@@ -74,6 +75,12 @@ export async function readUsageLeft(
   now: number = Date.now(),
 ): Promise<UsageLeftOutcome> {
   assertToolAllowed('usage_left', actor)
+  const snapshot = await readUsageSnapshot(publisherId, now)
+  return snapshot ? { ok: true, text: usageLeftText(snapshot, now) } : { ok: false, text: USAGE_LEFT_UNAVAILABLE }
+}
+
+/** The usage snapshot `usage_left` reads, or null when it could not be read. Reads only; writes nothing. */
+export async function readUsageSnapshot(publisherId: string, now: number = Date.now()): Promise<UsageSnapshot | null> {
   try {
     const service = await createServiceClient()
     const [emailVerified, publisher, credits, allowance] = await Promise.all([
@@ -82,18 +89,41 @@ export async function readUsageLeft(
       service.from('credits').select('balance').eq('publisher_id', publisherId).maybeSingle(),
       service.from('usage_allowances').select('plan, weekly_limit_cents, used_cents, period_start, anchor_at').eq('publisher_id', publisherId).maybeSingle(),
     ])
-    if (publisher.error || credits.error || allowance.error) return { ok: false, text: USAGE_LEFT_UNAVAILABLE }
+    if (publisher.error || credits.error || allowance.error) return null
     const balance = credits.data?.balance
     const publisherRow = publisher.data as { unlimited_usage?: boolean | null } | null
-    const snapshot = usageSnapshotFromRead({
+    return usageSnapshotFromRead({
       allowance: allowanceFrom(allowance.data),
       extraCents: typeof balance === 'number' ? balance : 0,
       unlimited: publisherRow?.unlimited_usage === true,
       ...(typeof emailVerified === 'boolean' ? { emailVerified } : {}),
     }, now)
-    return { ok: true, text: usageLeftText(snapshot, now) }
   } catch (error) {
     console.error('[mcp/usage-left] read failed', error instanceof Error ? error.message : 'unknown')
-    return { ok: false, text: USAGE_LEFT_UNAVAILABLE }
+    return null
   }
+}
+
+const RESET_DAY = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' })
+
+/**
+ * ENG-2097: what a person is told when a paid start is refused for lack of usage, instead of the
+ * database's bare "Insufficient credits". Says what it needed, what is left, that nothing was
+ * charged, and what to do. `snapshot` null (unreadable) leaves the "left" and reset parts out.
+ */
+export function notEnoughUsageText(neededCents: number, snapshot: UsageSnapshot | null, now: number = Date.now()): string {
+  const rolled = snapshot ? rolledUsage(snapshot, now) ?? snapshot : null
+  // A read taken after the refusal can show at least what was needed (a refund landing, or an
+  // allowance the charge would have demoted). "Needs $3, has $5 left" contradicts itself, so the
+  // left and reset parts are left out then.
+  const usage = rolled && usageLeftCents(rolled) < neededCents ? rolled : null
+  const left = usage ? ` and this account has ${formatUsageDollars(usageLeftCents(usage))} left` : ''
+  const resetMs = usage?.resetsAt ? Date.parse(usage.resetsAt) : Number.NaN
+  const reset = Number.isFinite(resetMs) ? `Weekly usage resets on ${RESET_DAY.format(resetMs)} (UTC), or add` : 'Add'
+  return `Not enough usage to start this. It needs ${formatUsageDollars(neededCents)}${left}. Nothing was charged. ${reset} extra usage in Settings → Usage on a47media.com.`
+}
+
+/** The video route's refusal when the account cannot pay: HTTP 402, or its "Insufficient credits" text. */
+export function isInsufficientUsage(status: number, error: string | null | undefined): boolean {
+  return status === 402 || /insufficient credits/i.test(error ?? '')
 }

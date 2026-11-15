@@ -4,7 +4,7 @@ import { authorizeAutomationById } from '@/lib/automation/authorize-automation'
 import { isEvergreenBeat } from '@/lib/automation/evergreen-beat'
 import { notifyAutomationOutcome } from '@/lib/automation/notify'
 import { runWorkspaceAgentTurn, type AgentTurnOutcome } from '@/lib/automation/agent-runner'
-import { draftIdForAgentTask } from '@/lib/automation/finish-notify'
+import { readDraftIdForAgentTask } from '@/lib/automation/finish-notify'
 import {
   automationPageUrl,
   makesLabel,
@@ -31,11 +31,32 @@ import {
   workspaceCanPay,
 } from '@/lib/usage/workspace-billing'
 import { CLIENT_OUT_OF_USAGE_QUESTION, OUT_OF_USAGE_NOTICE } from '@/lib/agent/client/chat-send-errors'
+import {
+  findWorkspaceMasterLensId,
+  HOUSE_LENS_UNREADABLE_MESSAGE,
+  NO_HOUSE_LENS_MESSAGE,
+} from '@/lib/lens/approved-lens'
 
 /**
  * Create, list, edit, pause, delete and run-now for one automation.
  * The website routes and the staff MCP tools both call this module, so the rules stay in one place.
  */
+
+/**
+ * ENG-2094: a post run writes from the workspace's House Lens, so a workspace with none is refused
+ * before any agent turn or spend, with the fix named. A failed read is a retryable 503, never "none".
+ * Ad runs don't use the lens and are never asked.
+ */
+export async function houseLensRefusal(client: SupabaseClient, workspaceId: string): Promise<Response | null> {
+  const lens = await findWorkspaceMasterLensId(client, workspaceId)
+  if (!lens.ok) {
+    return NextResponse.json({ error: HOUSE_LENS_UNREADABLE_MESSAGE, reason: 'house_lens_unreadable' }, { status: 503 })
+  }
+  if (!lens.lensId) {
+    return NextResponse.json({ error: NO_HOUSE_LENS_MESSAGE, reason: 'no_house_lens' }, { status: 400 })
+  }
+  return null
+}
 
 /** Same cap as the agent chat message. The instruction is the message each run sends. */
 export const MAX_INSTRUCTION_LENGTH = 10000
@@ -666,6 +687,10 @@ export async function setAutomationStatus(input: {
     const refusal = activationRefusal(existing as Row)
     if (refusal) return refusal
     const output = readAutomationOutput(existing as Row)
+    if (output.type === 'post' && auth.workspaceId) {
+      const noLens = await houseLensRefusal(client, auth.workspaceId)
+      if (noLens) return noLens
+    }
     if (output.type === 'ad') {
       const quote = quoteAdAutomation(output)
       if (!quote.ok) return NextResponse.json({ error: quote.error }, { status: 400 })
@@ -882,6 +907,7 @@ export async function prepareAutomationRun(input: {
             publisherId,
             claimedAt: claimed.claimedAt,
             fields: { ...output, confirmedRunCents },
+            billing: usage.billing,
           })
           if (!result.ok) return { taskId: null, generationId: null, error: result.message }
           return { taskId: null, generationId: result.generationId, error: null }
@@ -902,6 +928,9 @@ export async function prepareAutomationRun(input: {
       ),
     }
   }
+
+  const noLens = await houseLensRefusal(serviceClient, workspaceId)
+  if (noLens) return { ok: false, response: noLens }
 
   let runOnA47ConfirmedBy: string | undefined
   try {
@@ -968,6 +997,15 @@ export type AutomationRunView = AutomationSummary & {
     error_code: string | null
     draft_id: string | null
   } | null
+  /** ENG-2094: set when a post run finished without saving a draft, so "completed" is never read as success. */
+  note?: string
+}
+
+/** ENG-2094: what get_automation_result says for a post run that finished with nothing saved. */
+export const NO_DRAFT_SAVED_NOTE = 'The last run finished, but no draft was saved. The workspace bell says why. Fix that, then run it again.'
+
+export function noDraftNote(output: { type: string }, taskStatus: string | undefined, draftId: string | null): string | undefined {
+  return output.type === 'post' && taskStatus === 'completed' && !draftId ? NO_DRAFT_SAVED_NOTE : undefined
 }
 
 export async function readAutomationResult(input: {
@@ -1001,10 +1039,14 @@ export async function readAutomationResult(input: {
     .maybeSingle()
 
   const taskRow = task as { id?: string; status?: string; last_error_code?: string | null } | null
-  const draftId = taskRow?.id ? await draftIdForAgentTask(auth.client, taskRow.id) : null
+  // ENG-2094: a failed draft lookup is not "no draft"; only an answered lookup may say none was saved.
+  const draftRead = taskRow?.id ? await readDraftIdForAgentTask(auth.client, taskRow.id) : { ok: true as const, draftId: null }
+  const draftId = draftRead.ok ? draftRead.draftId : null
   const output = readAutomationOutput(automation)
+  const note = draftRead.ok ? noDraftNote(output, taskRow?.status, draftId) : undefined
   const result: AutomationRunView = {
     ...automationSummary(automation),
+    ...(note ? { note } : {}),
     result_url: resultUrlFor(input.workspaceId, output, draftId),
     task: taskRow?.id
       ? {

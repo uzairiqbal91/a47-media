@@ -3,8 +3,17 @@
  *
  *   npx tsx -r ./scripts/model-bakeoff/server-only-shim.cjs scripts/ad-research/save-test-video.ts \
  *     --video <ai_video_generations.id> --brand <w45-test-ember-roast | w45-test-stride | w45-test-lumen-dew> \
- *     --source-ad <ad_library_items.id> --template "Reveal" --hook "The bag opens on a cold brew pour" \
+ *     [--source-ad <ad_library_items.id>] --template "Reveal" --hook "The bag opens on a cold brew pour" \
  *     [--platform tiktok] [--caption-cost-usd 0.01 | --caption-cost-usd unknown] [--plan plan.json] [--apply]
+ *
+ * Instead of `--brand`, pass `--workspace <client_workspaces.id> --category <coffee | sneakers | skincare>`
+ * to save to any existing workspace. `--source-ad` is optional: a `make_ad` ad copies no competitor ad.
+ *
+ * Production (ENG-1943, Andre's "OK B", 12 Nov): add `--production`, with NEXT_PUBLIC_SUPABASE_URL and
+ * SUPABASE_SERVICE_ROLE_KEY set to the production project. Only the production project is accepted,
+ * the workspace must be marked as a test workspace (`is_test`) and staff-owned, and `--apply` asks a
+ * person at a terminal to type "production" before it writes (a piped answer is refused).
+ * Without `--production` the script refuses every project but staging.
  *
  * Without `--apply` it checks everything it can for free and prints the row it would save. It does
  * not run the AI check (that is the paid part) or write anything.
@@ -14,24 +23,31 @@
  * (ENG-1959). Cost = the generation's vendor cost (`workspace_cost_ledger`; for a captioned file, its
  * clean clip's, through `parent_video_id`) + the check + the captions step
  * when there was one; null when any part is unknown, never 0. Running it again for the same video
- * does nothing: no second row and no second check. Staging only.
+ * does nothing: no second row and no second check.
  */
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createInterface } from 'node:readline/promises'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 
 import { reviewAdVideo, type AdPlatform } from '../../src/lib/ads/ad-review'
 import { loadAdReviewBrand } from '../../src/lib/ads/ad-review-brand'
 import { findAdTemplate } from '../../src/lib/ads/ad-templates'
-import { WEEK45_TEST_BRANDS, assertStagingUrl } from './test-brands'
+import { WEEK45_TEST_BRANDS, assertSaveTargetUrl } from './test-brands'
 import {
+  PRODUCTION_CONFIRM_WORD,
   adTestVideoRow,
+  assertProductionTestWorkspace,
+  brandCategoryOf,
   costGenerationId,
   generationCostFromLedger,
   parsePlanJson,
+  productionConfirmationAllowed,
+  productionConfirmed,
   saveTestVideo,
   type AdTestVideoRow,
+  type BrandCategory,
   type GenerationCostRow,
   type SaveTestVideoInput,
   type SavedTestVideo,
@@ -50,6 +66,57 @@ function requiredUuid(name: string): string {
   const value = arg(name)
   if (!value || !UUID.test(value)) throw new Error(`Pass --${name} <id>.`)
   return value
+}
+
+function optionalUuid(name: string): string | null {
+  if (!process.argv.includes(`--${name}`)) return null
+  return requiredUuid(name)
+}
+
+/** `--workspace <id> --category <name>`, or a Week 45 `--brand` slug. On production the name must say "test". */
+async function resolveWorkspace(
+  service: SupabaseClient,
+  production: boolean,
+): Promise<{ id: string; name: string; category: BrandCategory }> {
+  const byId = process.argv.includes('--workspace')
+  if (byId && process.argv.includes('--brand')) throw new Error('Pass --workspace or --brand, not both.')
+  if (!byId && process.argv.includes('--category')) throw new Error('--category goes with --workspace. A --brand sets its own category.')
+  const spec = byId ? null : WEEK45_TEST_BRANDS.find((brand) => brand.slug === arg('brand'))
+  if (!byId && !spec) {
+    throw new Error(`Pass --brand ${WEEK45_TEST_BRANDS.map((brand) => brand.slug).join(' | ')}, or --workspace <id> --category <name>.`)
+  }
+  const category = spec ? spec.category : brandCategoryOf(arg('category'))
+  const query = service.from('client_workspaces').select('id, name, is_test, created_by').is('archived_at', null)
+  const { data, error } = await (spec ? query.eq('slug', spec.slug) : query.eq('id', requiredUuid('workspace'))).maybeSingle()
+  if (error) throw new Error(`Workspace lookup failed: ${error.message}`)
+  const workspace = data as { id: string; name: string | null; is_test: boolean | null; created_by: string | null } | null
+  if (!workspace) throw new Error(spec ? `Workspace ${spec.slug} was not found. Run setup-test-brands.ts first.` : 'That workspace was not found.')
+  if (!production) return { id: workspace.id, name: workspace.name ?? '', category }
+  let staffOwned = false
+  if (workspace.created_by) {
+    const { data: staff, error: staffError } = await service.rpc('is_staff', { uid: workspace.created_by })
+    if (staffError) throw new Error(`Owner check failed: ${staffError.message}`)
+    staffOwned = staff === true
+  }
+  const name = assertProductionTestWorkspace({ name: workspace.name, isTest: workspace.is_test === true, staffOwned })
+  return { id: workspace.id, name, category }
+}
+
+/** `--production --apply` writes only after the person types the word. A closed stdin is a no. */
+async function confirmProductionWrite(summary: string): Promise<boolean> {
+  if (!productionConfirmationAllowed(process.stdin.isTTY)) {
+    console.log('PRODUCTION writes need a person at the keyboard: run this in a terminal and type the word. Nothing written.')
+    return false
+  }
+  const prompt = createInterface({ input: process.stdin, output: process.stdout })
+  try {
+    console.log(summary)
+    return productionConfirmed(await prompt.question(`Type "${PRODUCTION_CONFIRM_WORD}" to write to the PRODUCTION database: `))
+  } catch {
+    return false
+  } finally {
+    prompt.close()
+  }
 }
 
 async function planFile(): Promise<Record<string, unknown> | undefined> {
@@ -130,36 +197,32 @@ async function insertRow(service: SupabaseClient, row: AdTestVideoRow) {
 }
 
 async function main() {
-  const url = assertStagingUrl(process.env.NEXT_PUBLIC_SUPABASE_URL)
+  const production = process.argv.includes('--production')
+  const url = assertSaveTargetUrl(process.env.NEXT_PUBLIC_SUPABASE_URL, production)
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY
   if (!key) throw new Error('SUPABASE_SERVICE_ROLE_KEY is not set.')
   const apply = process.argv.includes('--apply')
   const service = createClient(url, key, { auth: { persistSession: false } })
 
   const videoGenerationId = requiredUuid('video')
-  const sourceAdItemId = requiredUuid('source-ad')
-  const spec = WEEK45_TEST_BRANDS.find((brand) => brand.slug === arg('brand'))
-  if (!spec) throw new Error(`Pass --brand ${WEEK45_TEST_BRANDS.map((brand) => brand.slug).join(' | ')}.`)
+  const sourceAdItemId = optionalUuid('source-ad')
   const template = findAdTemplate(arg('template') ?? '')
   if (!template) throw new Error('Pass --template with an ad template name or id, e.g. "Reveal".')
   const hook = arg('hook') ?? ''
   const platform = (arg('platform') ?? 'tiktok') as AdPlatform
   if (!PLATFORMS.includes(platform)) throw new Error(`--platform must be one of ${PLATFORMS.join(', ')}.`)
 
-  const { data: workspace, error: wsError } = await service
-    .from('client_workspaces')
-    .select('id')
-    .eq('slug', spec.slug)
-    .maybeSingle()
-  if (wsError || !workspace) throw new Error(`Workspace ${spec.slug} was not found. Run setup-test-brands.ts first.`)
-  const workspaceId = (workspace as { id: string }).id
+  const workspace = await resolveWorkspace(service, production)
+  const workspaceId = workspace.id
 
-  const { data: sourceAd, error: adError } = await service
-    .from('ad_library_items')
-    .select('id')
-    .eq('id', sourceAdItemId)
-    .maybeSingle()
-  if (adError || !sourceAd) throw new Error(`Source ad ${sourceAdItemId} is not in the ad library.`)
+  if (sourceAdItemId) {
+    const { data: sourceAd, error: adError } = await service
+      .from('ad_library_items')
+      .select('id')
+      .eq('id', sourceAdItemId)
+      .maybeSingle()
+    if (adError || !sourceAd) throw new Error(`Source ad ${sourceAdItemId} is not in the ad library.`)
+  }
 
   const generation = await loadGeneration(service, videoGenerationId)
   if (generation.client_workspace_id && generation.client_workspace_id !== workspaceId) {
@@ -169,7 +232,7 @@ async function main() {
   const input: SaveTestVideoInput = {
     videoGenerationId,
     workspaceId,
-    brandCategory: spec.category,
+    brandCategory: workspace.category,
     sourceAdItemId,
     template: template.name,
     hook,
@@ -187,6 +250,16 @@ async function main() {
       : 'DRY RUN. --apply would run the AI check (about $0.005) and save this row:')
     console.log(JSON.stringify({ ...adTestVideoRow(input, null, null), ai_check: '(from the check)', plan: input.plan ? '(from --plan)' : null, cost_usd: `generation $${generationUsd ?? 'unknown'} (ledger of ${costId}) + check + captions` }, null, 2))
     return
+  }
+
+  if (production && !(saved && saved.ai_check != null)) {
+    const confirmed = await confirmProductionWrite(
+      `PRODUCTION: save video ${videoGenerationId} to "${workspace.name}" Ad review, after a paid AI check (about $0.005).`,
+    )
+    if (!confirmed) {
+      console.log('Not confirmed. Nothing written, nothing paid.')
+      return
+    }
   }
 
   const tempDir = await mkdtemp(join(tmpdir(), 'ad-test-video-'))

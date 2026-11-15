@@ -52,12 +52,26 @@ interface Captured {
  * @param row      what the pre-flight read returns
  * @param claimWon whether the guarded UPDATE matches a row (false = a cron tick claimed it first)
  */
+/** The workspace's House Lens read (`findWorkspaceMasterLensId`): one lens, so the post may run. */
+function houseLens() {
+  const b: Record<string, unknown> = {}
+  Object.assign(b, {
+    select: () => b,
+    eq: () => b,
+    is: () => b,
+    maybeSingle: async () => ({ data: { id: 'lens-1', name: 'House Lens' }, error: null }),
+  })
+  return b
+}
+
 function stubService(
   row: { last_run_at: string | null; run_count: number | null },
   claimWon = true,
 ) {
   const captured: Captured = { payload: {}, guard: null }
   const from = (table: string) => {
+    // ENG-2094: a post run first checks the workspace has its own House Lens.
+    if (table === 'lenses') return houseLens()
     if (table !== 'automations') throw new Error(`unexpected table ${table}`)
     const b: Record<string, unknown> = {}
     let updating = false

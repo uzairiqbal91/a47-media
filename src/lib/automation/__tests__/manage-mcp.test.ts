@@ -10,9 +10,14 @@ import {
   DEFAULT_AUTOMATION_NAME,
   DEFAULT_SCHEDULE_TIME,
   DEFAULT_WEEKDAYS,
+  NO_DRAFT_SAVED_NOTE,
+  noDraftNote,
+  prepareAutomationRun,
   resolveAutomationTimezone,
   setAutomationStatus,
 } from '@/lib/automation/manage'
+import { prepareRun, PrepareRunReadError } from '@/lib/automation/orchestrator'
+import { HOUSE_LENS_UNREADABLE_MESSAGE, NO_HOUSE_LENS_MESSAGE } from '@/lib/lens/approved-lens'
 
 const USER = '11111111-1111-4111-8111-111111111111'
 const AUTO = '99999999-9999-4999-8999-999999999999'
@@ -177,5 +182,90 @@ describe('pause rule', () => {
       error: expect.stringContaining('add an instruction'),
     })
     expect(updates).toHaveLength(0)
+  })
+})
+
+describe('ENG-2094 a post automation needs a House Lens', () => {
+  /** statusClient for `automations`, plus a `lenses` lookup that answers with the given row or error. */
+  function lensClient(existing: Record<string, unknown>, lens: { data: unknown; error: unknown }) {
+    const base = statusClient(existing)
+    const lensChain = {
+      select: () => lensChain,
+      eq: () => lensChain,
+      is: () => lensChain,
+      maybeSingle: async () => lens,
+    }
+    const client = { from: (table: string) => (table === 'lenses' ? lensChain : base.client.from()) }
+    return { client, updates: base.updates }
+  }
+
+  const postAutomation = {
+    status: 'paused',
+    selection_criteria: { instruction: 'Write a daily note.' },
+    format_spec_id: null,
+    lens_id: null,
+    lenses: null,
+    client_workspaces: { archived_at: null },
+    output_type: 'post',
+  }
+
+  function authAs(client: unknown) {
+    vi.mocked(authorizeAutomationById).mockResolvedValue({
+      ok: true,
+      client,
+      ownerUserId: USER,
+      workspaceId: WS,
+      via: 'staff',
+    } as never)
+  }
+
+  it('refuses to turn on a post automation in a workspace with no House Lens, naming Brand Setup', async () => {
+    const { client, updates } = lensClient(postAutomation, { data: null, error: null })
+    authAs(client)
+    const response = await setAutomationStatus({ userId: USER, automationId: AUTO, workspaceId: WS, status: 'active' })
+    expect(response.status).toBe(400)
+    await expect(response.json()).resolves.toEqual({ error: NO_HOUSE_LENS_MESSAGE, reason: 'no_house_lens' })
+    expect(updates).toHaveLength(0)
+  })
+
+  it('a lens read that failed is a retryable 503, never "no lens"', async () => {
+    const { client, updates } = lensClient(postAutomation, { data: null, error: { message: 'pooler timeout' } })
+    authAs(client)
+    const response = await setAutomationStatus({ userId: USER, automationId: AUTO, workspaceId: WS, status: 'active' })
+    expect(response.status).toBe(503)
+    await expect(response.json()).resolves.toEqual({ error: HOUSE_LENS_UNREADABLE_MESSAGE, reason: 'house_lens_unreadable' })
+    expect(updates).toHaveLength(0)
+  })
+
+  it('turns it on when the workspace has a House Lens', async () => {
+    const { client, updates } = lensClient(postAutomation, { data: { id: 'lens-1', name: 'Master' }, error: null })
+    authAs(client)
+    const response = await setAutomationStatus({ userId: USER, automationId: AUTO, workspaceId: WS, status: 'active' })
+    expect(response.status).toBe(200)
+    expect(updates).toEqual([expect.objectContaining({ status: 'active' })])
+  })
+
+  it('Run now and MCP run_automation refuse a lens-less post before any turn or spend', async () => {
+    const { client, updates } = lensClient(postAutomation, { data: null, error: null })
+    authAs(client)
+    const prepared = await prepareAutomationRun({ userId: USER, automationId: AUTO, workspaceId: WS })
+    expect(prepared.ok).toBe(false)
+    if (prepared.ok) return
+    expect(prepared.response.status).toBe(400)
+    await expect(prepared.response.json()).resolves.toEqual({ error: NO_HOUSE_LENS_MESSAGE, reason: 'no_house_lens' })
+    expect(updates).toHaveLength(0)
+  })
+
+  it('prepareRun with no lens fails plainly, not as a retryable read error', async () => {
+    const run = prepareRun({ publisherId: USER, lensId: '', clientWorkspaceId: WS } as never, {} as never)
+    await expect(run).rejects.toThrow(NO_HOUSE_LENS_MESSAGE)
+    await expect(run).rejects.not.toBeInstanceOf(PrepareRunReadError)
+  })
+
+  it('get_automation_result says no draft was saved when a post run finished with none', () => {
+    expect(noDraftNote({ type: 'post' }, 'completed', null)).toBe(NO_DRAFT_SAVED_NOTE)
+    expect(noDraftNote({ type: 'post' }, 'completed', 'draft-1')).toBeUndefined()
+    expect(noDraftNote({ type: 'post' }, 'running', null)).toBeUndefined()
+    expect(noDraftNote({ type: 'ad' }, 'completed', null)).toBeUndefined()
   })
 })

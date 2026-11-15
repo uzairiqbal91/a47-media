@@ -1,4 +1,4 @@
-export const PICK_CONTEXT = 'The card started it from the chosen picture. Do not start another. Do not show an id.'
+export const PICK_CONTEXT ='The card started it from the chosen picture. Do not start another. Do not show an id.'
 export const PICK_MESSAGE = 'Continue. The card already started it from the chosen picture. Do not show an id.'
 export const VIDEO_DEFAULTS = 'Kling 3.0, 3 seconds, 16:9.'
 export const IMAGE_DEFAULTS = 'Usual picture.'
@@ -87,7 +87,8 @@ export function generateArgs(input: {
         prompt,
         confirmedUsageCents: input.cents,
         references: [{ id: input.imageId, role: 'first_frame' }],
-        idempotencyKey: input.imageId,
+        // ENG-1983 finding 2: no key here. The server keys a picture start by the picture plus the
+        // filled-in request, so this card and a later start_video for the same picture and prompt match.
       }
     }
     return { prompt, confirmedUsageCents: input.cents, photoToken: input.photoToken }

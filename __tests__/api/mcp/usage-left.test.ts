@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { POST } from '@/app/api/mcp/route'
 import { signAccessToken } from '@/lib/mcp/oauth/crypto'
 import * as toolAccess from '@/lib/mcp/tool-access'
-import { USAGE_LEFT_UNAVAILABLE, readUsageLeft, usageLeftText } from '@/lib/mcp/usage-left'
+import { USAGE_LEFT_UNAVAILABLE, isInsufficientUsage, notEnoughUsageText, readUsageLeft, usageLeftText } from '@/lib/mcp/usage-left'
 import { usageMeterSentence, usageMeterView } from '@/lib/usage/usage-meter'
 import { usageSnapshotFromRead, weeklyLeftCents, type UsageAllowanceRead } from '@/lib/usage/usage-left'
 import { rolledUsage, usageLeftCents, type UsageSnapshot } from '@/lib/usage/usage-snapshot'
@@ -359,5 +359,44 @@ describe('POST /api/mcp usage_left', () => {
     expect(spy).toHaveBeenCalledWith('usage_left', { role: 'staff' })
     expect(outcome.ok).toBe(true)
     spy.mockRestore()
+  })
+})
+
+describe('ENG-2097 not-enough-usage reply', () => {
+  it('says what it needed, what is left, that nothing was charged, and what to do', () => {
+    const text = notEnoughUsageText(858, CREATOR, NOW)
+    expect(text).toBe(
+      `Not enough usage to start this. It needs $8.58 and this account has $${(usageLeftCents(CREATOR) / 100).toFixed(2)} left. `
+      + 'Nothing was charged. Weekly usage resets on 12 Nov (UTC), or add extra usage in Settings → Usage on a47media.com.',
+    )
+    expect(text).not.toMatch(/insufficient credits/i)
+  })
+
+  it('leaves the left and reset parts out when usage could not be read', () => {
+    expect(notEnoughUsageText(858, null, NOW)).toBe(
+      'Not enough usage to start this. It needs $8.58. Nothing was charged. Add extra usage in Settings → Usage on a47media.com.',
+    )
+  })
+
+  it('uses the rolled-over week once the reset has passed', () => {
+    const later = Date.parse('2026-11-13T00:00:00.000Z')
+    const text = notEnoughUsageText(858, CREATOR, later)
+    expect(text).toContain(`has $${(usageLeftCents(rolledUsage(CREATOR, later) ?? CREATOR) / 100).toFixed(2)} left`)
+    expect(text).toContain('resets on 19 Nov (UTC)')
+  })
+
+  it('never says the account has at least what it needed', () => {
+    const plenty = usageLeftCents(CREATOR)
+    expect(notEnoughUsageText(plenty, CREATOR, NOW)).toBe(
+      `Not enough usage to start this. It needs $${(plenty / 100).toFixed(2)}. Nothing was charged. Add extra usage in Settings → Usage on a47media.com.`,
+    )
+    expect(notEnoughUsageText(plenty + 1, CREATOR, NOW)).toContain(`has $${(plenty / 100).toFixed(2)} left`)
+  })
+
+  it('recognises the route refusal by status or by its text', () => {
+    expect(isInsufficientUsage(402, null)).toBe(true)
+    expect(isInsufficientUsage(400, 'Insufficient credits')).toBe(true)
+    expect(isInsufficientUsage(400, 'Prompt too long')).toBe(false)
+    expect(isInsufficientUsage(500, undefined)).toBe(false)
   })
 })

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
 const due = vi.hoisted(() => ({ rows: [] as Array<Record<string, unknown>> }))
+const lens = vi.hoisted(() => ({ result: { ok: true, lensId: 'lens-1', lensName: 'Master' } as Record<string, unknown> }))
 const ads = vi.hoisted(() => ({
   usage: { ok: false, pause: true, kind: 'out_of_usage', message: 'out', billing: {} } as Record<string, unknown>,
   started: { ok: false, message: 'no' } as Record<string, unknown>,
@@ -24,10 +25,17 @@ vi.mock('@/lib/automation/run-ad', () => ({
   assessAdUsage: vi.fn(async () => ads.usage),
   executeAdAutomation: vi.fn(async () => ads.started),
   refuseAdAutomation: vi.fn(async () => undefined),
+  refusePostAutomationNoHouseLens: vi.fn(async () => undefined),
+}))
+vi.mock('@/lib/lens/approved-lens', () => ({
+  findWorkspaceMasterLensId: vi.fn(async () => lens.result),
+  NO_HOUSE_LENS_MESSAGE: 'This workspace has no House Lens yet. Finish Brand Setup first.',
 }))
 
 import { createServiceClient } from '@/lib/supabase/server'
-import { executeAdAutomation, refuseAdAutomation } from '@/lib/automation/run-ad'
+import { executeAdAutomation, refuseAdAutomation, refusePostAutomationNoHouseLens } from '@/lib/automation/run-ad'
+import { runWorkspaceAgentTurn } from '@/lib/automation/agent-runner'
+import { findWorkspaceMasterLensId } from '@/lib/lens/approved-lens'
 import { GET } from '@/app/api/cron/automation/route'
 
 const AUTO = '99999999-9999-4999-8999-999999999999'
@@ -77,6 +85,7 @@ beforeEach(() => {
   vi.spyOn(Date, 'now').mockReturnValue(1_000)
   ads.usage = { ok: false, pause: true, kind: 'out_of_usage', message: 'out', billing: {} }
   ads.started = { ok: false, message: 'no' }
+  lens.result = { ok: true, lensId: 'lens-1', lensName: 'Master' }
   const svc = client()
   vi.mocked(createServiceClient).mockResolvedValue(svc.value)
   due.rows = [adRow()]
@@ -132,5 +141,54 @@ describe('automation cron cycle', () => {
     await expect(res.json()).resolves.toMatchObject({ executed: 0 })
     expect(svc.updates).toHaveLength(0)
     expect(executeAdAutomation).not.toHaveBeenCalled()
+  })
+
+  describe('ENG-2094 a post automation needs a House Lens', () => {
+    const postRow = () => ({ ...adRow(), name: 'Daily note', output_type: 'post', selection_criteria: { instruction: 'Write a daily note.' } })
+
+    it('pauses and tells the owner when the workspace has no House Lens, without starting a turn', async () => {
+      const svc = client()
+      vi.mocked(createServiceClient).mockResolvedValue(svc.value)
+      due.rows = [postRow()]
+      lens.result = { ok: true, lensId: null, lensName: null }
+      const res = await send()
+      expect(res.status).toBe(200)
+      expect(svc.updates).toEqual([expect.objectContaining({ last_run_at: expect.any(String) })])
+      expect(refusePostAutomationNoHouseLens).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+        automationId: AUTO,
+        name: 'Daily note',
+        message: 'This workspace has no House Lens yet. Finish Brand Setup first.',
+      }))
+      expect(runWorkspaceAgentTurn).not.toHaveBeenCalled()
+    })
+
+    it('leaves the row unclaimed when the lens read fails, so the next minute retries', async () => {
+      const svc = client()
+      vi.mocked(createServiceClient).mockResolvedValue(svc.value)
+      due.rows = [postRow()]
+      lens.result = { ok: false }
+      const res = await send()
+      expect(res.status).toBe(200)
+      expect(svc.updates).toEqual([])
+      expect(refusePostAutomationNoHouseLens).not.toHaveBeenCalled()
+      expect(runWorkspaceAgentTurn).not.toHaveBeenCalled()
+    })
+
+    it('runs as before when the lens is there', async () => {
+      const svc = client()
+      vi.mocked(createServiceClient).mockResolvedValue(svc.value)
+      due.rows = [postRow()]
+      await send()
+      expect(runWorkspaceAgentTurn).toHaveBeenCalledOnce()
+      expect(refusePostAutomationNoHouseLens).not.toHaveBeenCalled()
+    })
+
+    it('never reads the lens for an ad', async () => {
+      const svc = client()
+      vi.mocked(createServiceClient).mockResolvedValue(svc.value)
+      due.rows = [adRow()]
+      await send()
+      expect(findWorkspaceMasterLensId).not.toHaveBeenCalled()
+    })
   })
 })

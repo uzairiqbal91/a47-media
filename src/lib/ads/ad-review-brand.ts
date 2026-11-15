@@ -54,9 +54,20 @@ async function chosenLookName(service: SupabaseClient, workspaceId: string): Pro
   return typeof name === 'string' && name.trim() ? name.trim() : null
 }
 
+/**
+ * ENG-2104: the voice is the workspace's OWN House Lens (`lenses` by `client_workspace_id`, master),
+ * never `client_workspaces.lens_id`. A personal workspace's pointer was auto-set to an old lens from
+ * somewhere else (another brand's master lens, or a February news lens), so ads were planned and
+ * checked in that voice and the voice saved with `my_brand` was ignored. With no own lens the voice is
+ * the saved one. A lens read that failed throws, so a check treats it as unknown, never as "no lens".
+ */
 export async function loadAdReviewBrand(service: SupabaseClient, workspaceId: string): Promise<AdReviewBrand> {
   // A read that generates nothing must not raise the "generated without a guideline" alert.
-  const identity = await loadBrandIdentity(workspaceId, service, { suppressGuidelineApprovalAlert: true })
+  const identity = await loadBrandIdentity(workspaceId, service, {
+    suppressGuidelineApprovalAlert: true,
+    canonicalMasterLens: true,
+  })
+  if (identity.masterLensResult.outcome === 'error') throw new Error('House Lens could not be read')
   const theme = identity.hasBrandKit ? resolveCarouselTheme(identity) : null
   const [headingFont, bodyFont, lookName] = await Promise.all([
     theme ? loadWorkspaceFont(service, workspaceId, 'heading', theme.headingFont, 800).catch(() => null) : null,

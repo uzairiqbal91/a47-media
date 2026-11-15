@@ -4,11 +4,13 @@ vi.mock('@/lib/usage/workspace-billing', () => ({
   noteWorkspaceOutOfUsageSafely: vi.fn(async () => undefined),
   resolveWorkspaceBilling: vi.fn(),
   workspaceCanPay: vi.fn(),
+  chargeWorkspaceUsage: vi.fn(async () => ({ status: 'ok', paidBy: 'a47', a47Reason: 'test_workspace', chargedTo: null, cents: 0, alreadyCharged: false, usageRef: null })),
 }))
 
-import { noteWorkspaceOutOfUsageSafely } from '@/lib/usage/workspace-billing'
+import { chargeWorkspaceUsage, noteWorkspaceOutOfUsageSafely } from '@/lib/usage/workspace-billing'
 import type { WorkspaceBilling } from '@/lib/usage/workspace-payer'
 import {
+  AD_NO_PAYER_MESSAGE,
   AD_OUT_OF_USAGE_MESSAGE,
   AD_PRICE_CHANGED_MESSAGE,
   AD_USAGE_UNREAD_MESSAGE,
@@ -165,5 +167,118 @@ describe('ad automation run', () => {
     expect(started.ok).toBe(false)
     expect(notes).toHaveLength(1)
     expect(notes[0]).toMatchObject({ type: 'automation_failed' })
+  })
+
+  describe('ENG-2082 A47-paid workspaces', () => {
+    it('allows an A47-paid run when chargeTo is null, using the workspace owner as library publisher', async () => {
+      const decision = await assessAdUsage({} as never, {
+        workspaceId: WS,
+        ownerUserId: USER,
+        cents: 450,
+      }, {
+        resolveBilling: async () => billing({
+          paidBy: 'a47',
+          a47Reason: 'test_workspace',
+          billingPublisherId: null,
+          chargeTo: null,
+        }),
+      })
+      expect(decision).toEqual({
+        ok: true,
+        publisherId: USER,
+        billing: expect.objectContaining({ paidBy: 'a47', chargeTo: null, a47Reason: 'test_workspace' }),
+      })
+    })
+
+    it('allows an A47-paid run when chargeTo is an unlimited actor', async () => {
+      const decision = await assessAdUsage({} as never, {
+        workspaceId: WS,
+        ownerUserId: USER,
+        cents: 450,
+      }, {
+        resolveBilling: async () => billing({
+          paidBy: 'a47',
+          a47Reason: 'no_billing_account',
+          billingPublisherId: null,
+          chargeTo: USER,
+          actorHasUnlimitedUsage: true,
+        }),
+      })
+      expect(decision).toMatchObject({ ok: true, publisherId: USER })
+    })
+
+    it('still refuses a client-paid workspace with no charge account', async () => {
+      const decision = await assessAdUsage({} as never, {
+        workspaceId: WS,
+        ownerUserId: USER,
+        cents: 450,
+      }, {
+        resolveBilling: async () => billing({ chargeTo: null, billingPublisherId: null }),
+        canPay: async () => true,
+      })
+      expect(decision).toMatchObject({ ok: false, pause: true, kind: 'no_payer', message: AD_NO_PAYER_MESSAGE })
+    })
+
+    it('records paid_by: a47 after a successful A47-paid start, without a second deduct', async () => {
+      const { client } = store()
+      const makeAd = vi.fn(async () => ({
+        text: 'Started',
+        item: { id: GEN, type: 'video' as const, status: 'processing', title: 'Ad' },
+      }))
+      const chargeUsage = vi.fn(async () => ({
+        status: 'ok' as const,
+        paidBy: 'a47' as const,
+        a47Reason: 'test_workspace' as const,
+        chargedTo: null,
+        cents: 0,
+        alreadyCharged: false,
+        usageRef: null,
+      }))
+      const a47 = billing({
+        paidBy: 'a47',
+        a47Reason: 'test_workspace',
+        billingPublisherId: null,
+        chargeTo: null,
+      })
+      const started = await executeAdAutomation(client as never, {
+        automationId: AUTO,
+        ownerUserId: USER,
+        name: 'Morning ad',
+        publisherId: USER,
+        claimedAt: '2026-11-13T09:00:00.000Z',
+        fields,
+        billing: a47,
+      }, { makeAd, chargeUsage })
+      expect(started).toEqual({ ok: true, generationId: GEN })
+      expect(chargeUsage).toHaveBeenCalledWith(client, expect.objectContaining({
+        billing: expect.objectContaining({ paidBy: 'a47', chargeTo: null }),
+        kind: 'media',
+        cents: 450,
+        relatedId: GEN,
+        dedupeKey: expect.stringMatching(/^ad-auto\./),
+      }))
+      expect(chargeWorkspaceUsage).not.toHaveBeenCalled()
+    })
+
+    it('does not write a workspace usage event for a client-paid start', async () => {
+      const { client } = store()
+      const chargeUsage = vi.fn()
+      await executeAdAutomation(client as never, {
+        automationId: AUTO,
+        ownerUserId: USER,
+        name: 'Morning ad',
+        publisherId: PAYER,
+        claimedAt: '2026-11-13T09:00:00.000Z',
+        fields,
+        billing: billing(),
+      }, {
+        makeAd: async () => ({
+          text: 'Started',
+          item: { id: GEN, type: 'video' as const, status: 'processing', title: 'Ad' },
+        }),
+        chargeUsage,
+      })
+      expect(chargeUsage).not.toHaveBeenCalled()
+    })
   })
 })

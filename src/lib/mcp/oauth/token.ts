@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { pkceS256, signAccessToken, timingSafeEqualString } from '@/lib/mcp/oauth/crypto'
 import { approvedMediaScopes } from '@/lib/mcp/oauth/scopes'
 import { mcpIssuer, mcpResourceUrl } from '@/lib/mcp/oauth/metadata'
@@ -5,9 +6,24 @@ import { clientSecretMatches } from '@/lib/mcp/oauth/register'
 import {
   consumeAuthorizationCode,
   findClient,
+  findRefreshToken,
   insertRefreshToken,
+  revokeRefreshFamily,
   rotateRefreshToken,
 } from '@/lib/mcp/oauth/store'
+
+/**
+ * ENG-1986: a refresh token presented again after it was used. Within this many seconds of its use it
+ * is treated as the same app refreshing twice at once (a race), not as a stolen copy.
+ */
+export const REFRESH_REUSE_GRACE_SECONDS = 30
+
+/** ENG-1986: an old token replayed outside the grace window looks stolen, so the app's whole access ends. */
+export function isRefreshTokenReplay(revokedAt: string | null, nowMs: number = Date.now()): boolean {
+  if (!revokedAt) return false
+  const usedAt = Date.parse(revokedAt)
+  return Number.isFinite(usedAt) && nowMs - usedAt > REFRESH_REUSE_GRACE_SECONDS * 1000
+}
 
 export type TokenSuccess = {
   access_token: string
@@ -90,11 +106,25 @@ async function exchangeCode(form: TokenForm, origin: string): Promise<TokenSucce
   if (resource !== row.resource || resource !== mcpResourceUrl(origin)) {
     return { error: 'invalid_target', errorDescription: 'resource does not match', status: 400 }
   }
-  return mint(row, origin)
+  return mint(row, origin, randomUUID())
 }
 
 async function refresh(form: TokenForm, origin: string): Promise<TokenSuccess | TokenFailure> {
   if (!form.refreshToken) return { error: 'invalid_request', errorDescription: 'refresh_token is required', status: 400 }
+  // ENG-1986: read the token first. The app is checked BEFORE anything is rotated, so a wrong-app
+  // refresh can no longer use up (and lock out) the real app's token.
+  const stored = await findRefreshToken(form.refreshToken)
+  if (!stored) return { error: 'invalid_grant', errorDescription: 'refresh_token is invalid or expired', status: 400 }
+  if (stored.clientId !== form.clientId) return { error: 'invalid_grant', errorDescription: 'refresh_token was issued to another client', status: 400 }
+  if (stored.revokedAt) {
+    // A used token came back. Outside the race window that is a stolen copy: end that one sign-in
+    // (its token family), not the person's other sign-ins, so reconnecting gets them back in for good.
+    if (isRefreshTokenReplay(stored.revokedAt)) {
+      const revoked = await revokeRefreshFamily(stored.familyId)
+      console.warn('[oauth/mcp/token] used refresh token replayed; that sign-in revoked', { clientId: stored.clientId, revoked })
+    }
+    return { error: 'invalid_grant', errorDescription: 'refresh_token is invalid or expired', status: 400 }
+  }
   const row = await rotateRefreshToken(form.refreshToken)
   if (!row) return { error: 'invalid_grant', errorDescription: 'refresh_token is invalid or expired', status: 400 }
   if (row.clientId !== form.clientId) return { error: 'invalid_grant', errorDescription: 'refresh_token was issued to another client', status: 400 }
@@ -102,12 +132,14 @@ async function refresh(form: TokenForm, origin: string): Promise<TokenSuccess | 
   if (resource !== row.resource || resource !== mcpResourceUrl(origin)) {
     return { error: 'invalid_target', errorDescription: 'resource does not match', status: 400 }
   }
-  return mint(row, origin)
+  return mint(row, origin, row.familyId)
 }
 
 async function mint(
   row: { clientId: string; publisherId: string; scopes: string[]; resource: string },
   origin: string,
+  /** ENG-1986: a new id for a code exchange (a fresh sign-in); the old token's family on a refresh. */
+  familyId: string,
 ): Promise<TokenSuccess | TokenFailure> {
   const scopes = approvedMediaScopes(row.scopes)
   if (!scopes) return { error: 'invalid_grant', errorDescription: 'code is missing media:read', status: 400 }
@@ -123,6 +155,7 @@ async function mint(
     publisherId: row.publisherId,
     scopes,
     resource: row.resource,
+    familyId,
   })
   return {
     access_token: token,

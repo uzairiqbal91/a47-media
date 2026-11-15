@@ -878,7 +878,8 @@ describe('chat photo on start_video', () => {
     expect(started.text).toContain('id: ')
     expect(started.text).toContain('Check:')
     const body = await vi.mocked(runPublisherVideoPost).mock.calls[0]?.[0]?.json()
-    expect(body.idempotencyKey).toBe(IMAGE_ID)
+    // ENG-1983 finding 2: the picture plus a fingerprint of the request, never the bare picture id.
+    expect(body.idempotencyKey).toMatch(new RegExp(`^${IMAGE_ID}:[0-9a-f]{16}$`))
     expect(body.photoToken).toBeUndefined()
     expect(body.options.firstFrameUrl).toContain(`mcp-ref-${IMAGE_ID}.png`)
 
@@ -1008,7 +1009,7 @@ describe('referenceChoice', () => {
     expect(started.text).toContain(`/dashboard/library?item=${VIDEO_ID}`)
     expect(started.text).not.toContain(IMAGE_ID)
     const body = await vi.mocked(runPublisherVideoPost).mock.calls[0]?.[0]?.json()
-    expect(body.idempotencyKey).toBe(IMAGE_ID)
+    expect(body.idempotencyKey).toMatch(new RegExp(`^${IMAGE_ID}:[0-9a-f]{16}$`))
     expect(body.options.firstFrameUrl).toContain(IMAGE_ID)
     expect(body.options.firstFrameUrl).not.toContain(NEWER)
     expect(body.referenceChoice).toBeUndefined()
@@ -1020,8 +1021,46 @@ describe('referenceChoice', () => {
     })
     expect(first.error).toBeUndefined()
     const firstBody = await vi.mocked(runPublisherVideoPost).mock.calls[1]?.[0]?.json()
-    expect(firstBody.idempotencyKey).toBe(NEWER)
+    expect(firstBody.idempotencyKey).toMatch(new RegExp(`^${NEWER}:[0-9a-f]{16}$`))
     expect(firstBody.options.firstFrameUrl).not.toContain(PROCESSING)
+  })
+
+  it('ENG-1983 finding 2: a new prompt on the same picture is a new video, a retry is not', async () => {
+    library()
+    vi.mocked(runPublisherVideoPost).mockImplementation(async () => NextResponse.json(
+      { ids: [VIDEO_ID], status: 'pending' },
+      { status: 202 },
+    ))
+    const keyFor = async (prompt: string, call: number) => {
+      await startVideo(PUBLISHER_ID, { prompt, referenceChoice: 2, confirmedUsageCents: MCP_VIDEO_CENTS })
+      return (await vi.mocked(runPublisherVideoPost).mock.calls[call]?.[0]?.json()).idempotencyKey as string
+    }
+    const float = await keyFor('float', 0)
+    const spin = await keyFor('spin', 1)
+    const floatAgain = await keyFor('float', 2)
+    expect(spin).not.toBe(float)
+    expect(floatAgain).toBe(float)
+  })
+
+  it('ENG-1983 review: the card, a picked number and a spelled-out default all give one key', async () => {
+    library()
+    vi.mocked(runPublisherVideoPost).mockImplementation(async () => NextResponse.json(
+      { ids: [VIDEO_ID], status: 'pending' },
+      { status: 202 },
+    ))
+    const sent = async (call: number) => (await vi.mocked(runPublisherVideoPost).mock.calls[call]?.[0]?.json()).idempotencyKey as string
+    // The AI picks the second picture by number.
+    await startVideo(PUBLISHER_ID, { prompt: 'float', referenceChoice: 2, confirmedUsageCents: MCP_VIDEO_CENTS })
+    const byNumber = await sent(0)
+    // The chat card sends the same picture as a reference, with no key of its own.
+    await startVideo(PUBLISHER_ID, { prompt: 'float', references: [{ id: IMAGE_ID, role: 'first_frame' }], confirmedUsageCents: MCP_VIDEO_CENTS })
+    expect(await sent(1)).toBe(byNumber)
+    // A retry that writes out the default model and length is still the same request.
+    await startVideo(PUBLISHER_ID, { prompt: 'float', referenceChoice: 2, model: MCP_VIDEO.model, duration: MCP_VIDEO.seconds, confirmedUsageCents: MCP_VIDEO_CENTS })
+    expect(await sent(2)).toBe(byNumber)
+    // A caller's own key always wins.
+    await startVideo(PUBLISHER_ID, { prompt: 'float', referenceChoice: 2, idempotencyKey: 'caller-key-0001', confirmedUsageCents: MCP_VIDEO_CENTS })
+    expect(await sent(3)).toBe('caller-key-0001')
   })
 
   it('refuses a number that is not in the list, or a number plus another picture', async () => {
