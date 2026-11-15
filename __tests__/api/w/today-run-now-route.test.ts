@@ -262,6 +262,16 @@ describe('POST run-now — ENG-1144 the client account is out of usage', () => {
     expect(vi.mocked(runMorningPlan).mock.calls[1][1]).toMatchObject({ runOnA47ConfirmedBy: USER })
   })
 
+  it('ENG-2107: in a customer\'s own brand staff are told, not asked', async () => {
+    vi.mocked(isStaffActor).mockResolvedValue(true)
+    vi.mocked(runMorningPlan).mockResolvedValue({ ...skipped, summary: { ...skipped.summary, customerBrand: true } } as never)
+    const response = await POST(request({ runOnA47: true }), params)
+    expect(response.status).toBe(402)
+    const body = await response.json()
+    expect(body).toMatchObject({ reason: 'client_out_of_usage', canRunOnA47: false })
+    expect(body.error).toContain("A47 does not cover a customer's own brand")
+  })
+
   it('an owner who is not staff cannot choose A47', async () => {
     await POST(request({ runOnA47: true }), params)
     expect(vi.mocked(runMorningPlan).mock.calls[0][1]).not.toHaveProperty('runOnA47ConfirmedBy')

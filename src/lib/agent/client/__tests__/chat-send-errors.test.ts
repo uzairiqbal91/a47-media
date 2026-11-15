@@ -61,6 +61,12 @@ describe('chatSendErrorNotice', () => {
     expect(result.notice).toBe(CONNECTION_LOST_NOTICE)
   })
 
+  it('ENG-2107: a customer brand out of usage tells staff, with no Run on A47 offer', () => {
+    const result = chatSendErrorNotice(sdkSendFailure(402, { error: 'x', code: 'customer_brand_out_of_usage' }))
+    expect(result.outOfUsage).toBe('customer')
+    expect(result.notice).toContain("A47 does not cover a customer's own brand")
+  })
+
   it('survives a thrown value that is not an Error', () => {
     expect(chatSendErrorNotice(undefined).notice).toBe(CONNECTION_LOST_NOTICE)
     expect(chatSendErrorNotice('Failed to fetch chat: 429 {}').agentBusy).toBe(true)

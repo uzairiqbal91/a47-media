@@ -34,6 +34,7 @@ import {
   loadWorkspaceBillingRow,
   resolveWorkspaceBilling,
   staffConfirmedTurnKey,
+  staffMayRunOnA47,
   WorkspaceBillingLookupError,
   type A47PaysReason,
   type WorkspaceBilling,
@@ -48,6 +49,7 @@ export {
   loadWorkspaceBillingRow,
   resolveWorkspaceBilling,
   staffConfirmedTurnKey,
+  staffMayRunOnA47,
   WorkspaceBillingLookupError,
 }
 export type { A47PaysReason, WorkspaceBilling, WorkspaceBillingRow, WorkspaceUsageKind }
@@ -130,6 +132,9 @@ async function recordWorkspaceUsageEvent(
 
 /** Plain-English refusal for an agent tool when the client is out of usage. */
 export function outOfUsageMessage(billing: WorkspaceBilling): string {
+  if (billing.actorIsStaff && billing.selfServe === true) {
+    return "This customer's usage is used up, so this was not run. It comes back when their week resets or they add extra usage. A47 does not cover a customer's own brand."
+  }
   return billing.actorIsStaff
     ? "The client's weekly usage is used up, so this was not run. It comes back when their week resets or they add extra usage. To run it anyway on A47, send your message again and choose “Run on A47”."
     : 'Your weekly usage is used up, so this was not run. It comes back when your week resets, or add extra usage.'

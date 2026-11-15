@@ -4,6 +4,8 @@ import {
   AGENT_BUSY_CODE,
   CLIENT_OUT_OF_USAGE_CODE,
   CLIENT_OUT_OF_USAGE_QUESTION,
+  CUSTOMER_BRAND_OUT_OF_USAGE_CODE,
+  CUSTOMER_BRAND_OUT_OF_USAGE_NOTICE,
   OUT_OF_USAGE_CODE,
   OUT_OF_USAGE_NOTICE,
 } from '@/lib/agent/client/chat-send-errors'
@@ -27,6 +29,7 @@ import {
   noteWorkspaceOutOfUsageSafely,
   recordStaffConfirmedTurn,
   resolveWorkspaceBilling,
+  staffMayRunOnA47,
   workspaceCanPay,
   type WorkspaceBilling,
 } from '@/lib/usage/workspace-billing'
@@ -190,6 +193,10 @@ export async function POST(
       await noteWorkspaceOutOfUsageSafely(service, billing)
       if (!billing.actorIsStaff) {
         return Response.json({ error: OUT_OF_USAGE_NOTICE, code: OUT_OF_USAGE_CODE }, { status: 402 })
+      }
+      // ENG-2107: A47 never covers a customer's own brand, so staff are told, not asked.
+      if (!staffMayRunOnA47(billing)) {
+        return Response.json({ error: CUSTOMER_BRAND_OUT_OF_USAGE_NOTICE, code: CUSTOMER_BRAND_OUT_OF_USAGE_CODE }, { status: 402 })
       }
       if (!parsed.runOnA47) {
         return Response.json(

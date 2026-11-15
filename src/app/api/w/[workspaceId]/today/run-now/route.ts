@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 
+import { CUSTOMER_BRAND_OUT_OF_USAGE_NOTICE } from '@/lib/agent/client/chat-send-errors'
 import { checkRateLimit } from '@/lib/api/rate-limit'
 import { runMorningPlan } from '@/lib/editorial/morning-run'
 import { getPlanWithItems } from '@/lib/editorial/plan-store'
@@ -176,11 +177,16 @@ export async function POST(req: NextRequest, { params }: Params) {
 
   // ENG-1144 — the client account has no usage left for a morning: nothing ran. Say so, never 200.
   if (result.outcome === 'skipped_no_usage') {
+    // ENG-2107: a customer's own brand is never run on A47, so staff are told, not asked.
+    const customerBrand = result.summary.customerBrand === true
+    const mayRunOnA47 = staffActor && !customerBrand
     return NextResponse.json(
       {
-        error: staffActor ? MORNING_ON_A47_QUESTION : NOT_ENOUGH_USAGE_FOR_MORNING,
+        error: mayRunOnA47
+          ? MORNING_ON_A47_QUESTION
+          : staffActor ? CUSTOMER_BRAND_OUT_OF_USAGE_NOTICE : NOT_ENOUGH_USAGE_FOR_MORNING,
         reason: 'client_out_of_usage',
-        canRunOnA47: staffActor,
+        canRunOnA47: mayRunOnA47,
       },
       { status: 402 },
     )

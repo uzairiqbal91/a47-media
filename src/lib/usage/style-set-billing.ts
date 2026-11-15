@@ -44,6 +44,7 @@ import {
   noteWorkspaceOutOfUsageSafely,
   refundWorkspaceCharge,
   resolveWorkspaceBilling,
+  staffMayRunOnA47,
   workspaceCanPay,
   type WorkspaceBilling,
   type WorkspaceChargeResult,
@@ -333,12 +334,14 @@ function outOfUsage(billing: WorkspaceBilling, firstAsk: boolean): Extract<Style
   return {
     ok: false,
     outcome: 'out_of_usage',
-    canRunOnA47: billing.actorIsStaff,
-    message: billing.actorIsStaff
+    canRunOnA47: staffMayRunOnA47(billing),
+    message: staffMayRunOnA47(billing)
       ? "The client's weekly usage is used up, so this style set was not started. To run it on A47, choose Run on A47."
-      : firstAsk
-        ? 'Your weekly usage is used up, so this style set was not started. It comes back when your week resets, or add extra usage.'
-        : 'Your weekly usage is used up, so this style set was not started.',
+      : billing.actorIsStaff
+        ? "This customer's weekly usage is used up, so this style set was not started. A47 does not cover a customer's own brand."
+        : firstAsk
+          ? 'Your weekly usage is used up, so this style set was not started. It comes back when your week resets, or add extra usage.'
+          : 'Your weekly usage is used up, so this style set was not started.',
   }
 }
 
@@ -463,7 +466,7 @@ export async function beginStyleSetCharge(
   const holdCents = redo ? styleRedoHoldCents() : styleSetHoldCents()
   if (billing.paidBy === 'client' && !(await workspaceCanPay(service, billing, holdCents))) {
     await noteWorkspaceOutOfUsageSafely(service, billing, 'a style set')
-    if (input.runOnA47 === true && billing.actorIsStaff) {
+    if (input.runOnA47 === true && staffMayRunOnA47(billing)) {
       billing = asA47Paid(billing, 'staff_confirmed')
     } else {
       return outOfUsage(billing, true)
@@ -483,7 +486,7 @@ export async function beginStyleSetCharge(
   let charge = await hold(billing, holdCents)
   // The read above can say there is room when `deduct_credits` then refuses. Staff who already
   // chose Run on A47 are not asked a second time. The new payer is recorded before it is charged.
-  if (charge.status === 'out_of_usage' && input.runOnA47 === true && billing.actorIsStaff && billing.paidBy === 'client') {
+  if (charge.status === 'out_of_usage' && input.runOnA47 === true && staffMayRunOnA47(billing) && billing.paidBy === 'client') {
     billing = asA47Paid(billing, 'staff_confirmed')
     const previous = stored.attempt
     stored = { payer: payerOf(billing), holdCents, attempt: randomUUID() }

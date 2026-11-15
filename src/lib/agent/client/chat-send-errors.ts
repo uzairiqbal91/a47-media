@@ -27,9 +27,14 @@ export const CONNECTION_LOST_NOTICE = 'Connection to agent lost. Please try agai
 export const CLIENT_OUT_OF_USAGE_CODE = 'client_out_of_usage'
 /** ENG-1144 — the sender's own account (a personal workspace) is out of usage. Nothing to offer. */
 export const OUT_OF_USAGE_CODE = 'out_of_usage'
+/** ENG-2107: staff in a customer's own brand that is out of usage. Told, never offered "Run on A47". */
+export const CUSTOMER_BRAND_OUT_OF_USAGE_CODE = 'customer_brand_out_of_usage'
 
 export const CLIENT_OUT_OF_USAGE_QUESTION = "The client's weekly usage is used up — run anyway on A47?"
 export const OUT_OF_USAGE_NOTICE = 'Your weekly usage is used up. It comes back when your week resets, or add extra usage.'
+/** ENG-2107: staff in a brand a customer created for themselves. A47 does not cover it, so no "Run on A47". */
+export const CUSTOMER_BRAND_OUT_OF_USAGE_NOTICE =
+  "This customer's weekly usage is used up, so nothing was run. A47 does not cover a customer's own brand. It comes back when their week resets or they add extra usage."
 
 /** The SDK's own wrapper around a non-2xx send. Anchored so a 429 inside a body cannot match. */
 const SEND_FAILURE_STATUS = /Failed to fetch chat: (\d{3})\b/
@@ -46,7 +51,7 @@ export interface ChatSendErrorNotice {
    * ENG-1144 — 'client': the client's account is out of usage (staff may run it on A47). 'own': the
    * sender's own account is out. Null otherwise. Like a busy refusal, no turn was started.
    */
-  outOfUsage: 'client' | 'own' | null
+  outOfUsage: 'client' | 'customer' | 'own' | null
 }
 
 /**
@@ -61,13 +66,17 @@ export function chatSendErrorNotice(error: unknown): ChatSendErrorNotice {
     || message.includes(`"${AGENT_BUSY_CODE}"`)
   const outOfUsage = message.includes(`"${CLIENT_OUT_OF_USAGE_CODE}"`)
     ? 'client'
-    : message.includes(`"${OUT_OF_USAGE_CODE}"`) ? 'own' : null
+    : message.includes(`"${CUSTOMER_BRAND_OUT_OF_USAGE_CODE}"`)
+      ? 'customer'
+      : message.includes(`"${OUT_OF_USAGE_CODE}"`) ? 'own' : null
   return {
     notice: agentBusy
       ? AGENT_BUSY_NOTICE
       : outOfUsage === 'client'
         ? CLIENT_OUT_OF_USAGE_QUESTION
-        : outOfUsage === 'own' ? OUT_OF_USAGE_NOTICE : CONNECTION_LOST_NOTICE,
+        : outOfUsage === 'customer'
+          ? CUSTOMER_BRAND_OUT_OF_USAGE_NOTICE
+          : outOfUsage === 'own' ? OUT_OF_USAGE_NOTICE : CONNECTION_LOST_NOTICE,
     agentBusy,
     outOfUsage,
   }
