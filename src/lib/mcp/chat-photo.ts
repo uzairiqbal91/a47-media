@@ -1,4 +1,5 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
+import sharp from 'sharp'
 import { z } from 'zod'
 import { SEEDREAM_MODEL, STORAGE_BUCKET as AI_IMAGE_BUCKET } from '@/lib/ai/ai-image-models'
 import { mcpOpenAiFileSchema, type McpOpenAiFile } from '@/lib/mcp/chat-photo-file'
@@ -23,6 +24,11 @@ export const PHOTO_READ_ERROR = 'That photo could not be read.'
 export const PHOTO_BOTH_FRAMES = 'Use the attached photo or a library frame, not both.'
 export const PHOTO_WAITING = 'No photo is saved for this drop yet.'
 export const PHOTO_BOTH_SOURCES = 'Use the attached photo or the dropped photo, not both.'
+/** ENG-1987: a drop takes one photo. A second one would be orphaned while the first is used. */
+export const PHOTO_ALREADY_SAVED = 'This drop already has a photo. Ask again to use a different one.'
+/** ENG-1987: the most pixels a chat photo may have (8000 × 5000). Bigger ones are refused before any use. */
+export const CHAT_PHOTO_MAX_PIXELS = 40_000_000
+export const PHOTO_PIXELS_ERROR = 'Use a photo of 40 megapixels or fewer.'
 
 const IMAGE_MIME = {
   'image/jpeg': 'jpg',
@@ -53,6 +59,12 @@ export type ChatPhotoStore = {
   removeObject: (path: string) => Promise<void>
   saveLibraryRow: (row: { id: string; publisherId: string; storagePath: string }) => Promise<'ok' | 'exists' | 'error'>
   findOwned: (publisherId: string, id: string) => Promise<boolean>
+  /** ENG-1987: the storage path saved for this drop's photo, null when none is saved yet. */
+  savedPath: (publisherId: string, id: string) => Promise<string | null | 'error'>
+  /** ENG-1987: the stored file's size in bytes, read without downloading it. Null when unknown. */
+  objectSize: (path: string) => Promise<number | null>
+  /** ENG-1987: width × height from the image header, null when it cannot be read. */
+  pixelCount?: (bytes: Uint8Array) => Promise<number | null>
 }
 
 export type ChatPhotoDeps = {
@@ -181,17 +193,20 @@ export function readUploadToken(
 
 export function ownedChatPhotoPath(publisherId: string, path: string): string | null {
   if (!z.uuid().safeParse(publisherId).success) return null
-  const match = /^([0-9a-f-]{36})\/chat-photos\/([0-9a-f-]{36})\.(jpg|png|webp)$/i.exec(path)
+  // ENG-1987: `<photoId>-<attempt>.<ext>` (one file per upload attempt); `<photoId>.<ext>` from before still reads.
+  const match = /^([0-9a-f-]{36})\/chat-photos\/([0-9a-f-]{36})(-[0-9a-f]{12})?\.(jpg|png|webp)$/i.exec(path)
   if (!match) return null
   if (match[1]?.toLowerCase() !== publisherId.toLowerCase()) return null
   const id = match[2]
-  const ext = match[3]?.toLowerCase()
+  const attempt = match[3]?.toLowerCase() ?? ''
+  const ext = match[4]?.toLowerCase()
   if (!id || !ext || !z.uuid().safeParse(id).success) return null
-  return `${publisherId}/${'chat-photos'}/${id}.${ext}`
+  return `${publisherId}/${'chat-photos'}/${id}${attempt}.${ext}`
 }
 
 export function chatPhotoIdFromPath(path: string): string | null {
-  const id = path.split('/')[2]?.split('.')[0]
+  // The drop's photo id is the first 36 characters of the file name, with or without an attempt suffix.
+  const id = path.split('/')[2]?.split('.')[0]?.slice(0, 36)
   if (!id || !z.uuid().safeParse(id).success) return null
   return id
 }
@@ -282,7 +297,52 @@ function storeFromClient(client: Awaited<ReturnType<typeof createServiceClient>>
         .maybeSingle()
       return !error && typeof data?.id === 'string'
     },
+    async savedPath(publisherId, id) {
+      const { data, error } = await client
+        .from('ai_image_generations')
+        .select('storage_path')
+        .eq('id', id)
+        .eq('publisher_id', publisherId)
+        .eq('source', CHAT_PHOTO_SOURCE)
+        .maybeSingle()
+      if (error) return 'error'
+      const path = (data as { storage_path?: unknown } | null)?.storage_path
+      return typeof path === 'string' ? path : null
+    },
+    async objectSize(path) {
+      // Unknown is fine: the downloaded bytes are size-checked again.
+      try {
+        const slash = path.lastIndexOf('/')
+        const { data, error } = await client.storage
+          .from(AI_IMAGE_BUCKET)
+          .list(path.slice(0, slash), { search: path.slice(slash + 1), limit: 1 })
+        if (error) return null
+        const size = (data?.[0]?.metadata as { size?: unknown } | undefined)?.size
+        return typeof size === 'number' ? size : null
+      } catch {
+        return null
+      }
+    },
   }
+}
+
+/** Width × height from the header only. Null when the header cannot be read. */
+async function headerPixelCount(bytes: Uint8Array): Promise<number | null> {
+  try {
+    const meta = await sharp(bytes, { limitInputPixels: false }).metadata()
+    return meta.width && meta.height ? meta.width * meta.height : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * ENG-1987: a photo with too many pixels is refused. The bytes already passed the type check, so a header that
+ * cannot be read is not refused here; every later reader still applies its own pixel limit.
+ */
+async function pixelsRefusal(store: ChatPhotoStore, bytes: Uint8Array): Promise<string | null> {
+  const pixels = await (store.pixelCount ?? headerPixelCount)(bytes)
+  return pixels !== null && pixels > CHAT_PHOTO_MAX_PIXELS ? PHOTO_PIXELS_ERROR : null
 }
 
 async function rememberBytes(
@@ -292,9 +352,11 @@ async function rememberBytes(
 ): Promise<OkId | Failed> {
   const accepted = acceptChatPhotoBytes(bytes, deps.maxBytes ?? CHAT_PHOTO_MAX_BYTES)
   if ('error' in accepted) return { ok: false, message: accepted.error }
+  const store = await storeOf(deps)
+  const pixelsWrong = await pixelsRefusal(store, bytes)
+  if (pixelsWrong) return { ok: false, message: pixelsWrong }
   const id = randomUUID()
   const path = `${publisherId}/chat-photos/${id}.${accepted.ext}`
-  const store = await storeOf(deps)
   const written = await store.writeObject(path, bytes, accepted.contentType)
   if (!written) return { ok: false, message: PHOTO_SAVE_ERROR }
   const saved = await store.saveLibraryRow({ id, publisherId, storagePath: path })
@@ -323,8 +385,15 @@ export async function prepareChatPhotoUpload(
   const secret = photoSecret(deps.secret)
   if (!secret) return { ok: false, message: PHOTO_SAVE_ERROR }
   if (!withinRate(publisherId, now)) return { ok: false, message: PHOTO_RATE_ERROR }
-  const path = `${publisherId}/chat-photos/${input.photoId}.${IMAGE_MIME[mime]}`
+  // ENG-1987: one file per upload attempt, so a re-drop (say after a failed finish) never hits "already exists"
+  // and nothing is ever deleted under a racing finish. The first attempt to finish becomes the drop's photo.
+  const attempt = randomUUID().replace(/-/g, '').slice(0, 12)
+  const path = `${publisherId}/chat-photos/${input.photoId}-${attempt}.${IMAGE_MIME[mime]}`
   const store = await storeOf(deps)
+  // Once the drop has a saved photo, a second drop is refused.
+  const saved = await store.savedPath(publisherId, input.photoId)
+  if (saved === 'error') return { ok: false, message: PHOTO_SAVE_ERROR }
+  if (saved) return { ok: false, message: PHOTO_ALREADY_SAVED }
   const signedUrl = await store.signedUploadUrl(path)
   if (!signedUrl) return { ok: false, message: PHOTO_SAVE_ERROR }
   return {
@@ -349,9 +418,16 @@ export async function finishChatPhotoUpload(
     return { ok: false, message: PHOTO_SAVE_ERROR }
   }
   const store = await storeOf(deps)
+  const maxBytes = deps.maxBytes ?? CHAT_PHOTO_MAX_BYTES
+  // ENG-1987: an oversized upload is refused from its stored size, before it is downloaded.
+  const size = await store.objectSize(upload.path)
+  if (size !== null && size > maxBytes) {
+    await store.removeObject(upload.path)
+    return { ok: false, message: maxBytes === CHAT_PHOTO_MAX_BYTES ? PHOTO_SIZE_ERROR : 'Use a smaller photo.' }
+  }
   const bytes = await store.readObject(upload.path)
   if (!bytes) return { ok: false, message: PHOTO_SAVE_ERROR }
-  const accepted = acceptChatPhotoBytes(bytes, deps.maxBytes ?? CHAT_PHOTO_MAX_BYTES)
+  const accepted = acceptChatPhotoBytes(bytes, maxBytes)
   if ('error' in accepted) {
     await store.removeObject(upload.path)
     return { ok: false, message: accepted.error }
@@ -361,6 +437,11 @@ export async function finishChatPhotoUpload(
     await store.removeObject(upload.path)
     return { ok: false, message: PHOTO_TYPE_ERROR }
   }
+  const pixelsWrong = await pixelsRefusal(store, bytes)
+  if (pixelsWrong) {
+    await store.removeObject(upload.path)
+    return { ok: false, message: pixelsWrong }
+  }
   const id = chatPhotoIdFromPath(upload.path)
   if (!id) return { ok: false, message: PHOTO_SAVE_ERROR }
   const saved = await store.saveLibraryRow({
@@ -368,7 +449,19 @@ export async function finishChatPhotoUpload(
     publisherId: upload.publisherId,
     storagePath: upload.path,
   })
-  if (saved === 'error') return { ok: false, message: PHOTO_SAVE_ERROR }
+  if (saved === 'error') {
+    await store.removeObject(upload.path)
+    return { ok: false, message: PHOTO_SAVE_ERROR }
+  }
+  if (saved === 'exists') {
+    // ENG-1987: this drop already saved a photo. Only the same file finishing again is fine; a second file
+    // (another type) would be orphaned while the drop keeps pointing at the first.
+    const first = await store.savedPath(upload.publisherId, id)
+    if (first !== upload.path) {
+      if (first !== 'error') await store.removeObject(upload.path)
+      return { ok: false, message: first === 'error' ? PHOTO_SAVE_ERROR : PHOTO_ALREADY_SAVED }
+    }
+  }
   return { ok: true, id }
 }
 
