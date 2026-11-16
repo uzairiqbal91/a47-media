@@ -12,7 +12,9 @@ import {
   CHAT_PHOTO_RATE_MAX,
   CHAT_PHOTO_SOURCE,
   CHAT_PHOTO_TTL_MS,
+  PHOTO_ALREADY_SAVED,
   PHOTO_EXPIRED_ERROR,
+  PHOTO_PIXELS_ERROR,
   PHOTO_RATE_ERROR,
   PHOTO_SIZE_ERROR,
   PHOTO_TYPE_ERROR,
@@ -79,6 +81,12 @@ function memoryStore(): ChatPhotoStore & { rows: { id: string; publisherId: stri
     },
     async findOwned(publisherId, id) {
       return rows.some((item) => item.publisherId === publisherId && item.id === id)
+    },
+    async savedPath(publisherId, id) {
+      return rows.find((item) => item.publisherId === publisherId && item.id === id)?.storagePath ?? null
+    },
+    async objectSize(path) {
+      return objects.get(path)?.byteLength ?? null
     },
   }
 }
@@ -373,7 +381,14 @@ function installAccess(external: { current: boolean }) {
           }),
         }
       }
-      if (table === 'ai_image_generations') return { insert }
+      if (table === 'ai_image_generations') {
+        // ENG-1987: prepare looks up whether this drop already saved a photo (none here).
+        const chain: Record<string, unknown> = { insert }
+        chain.select = () => chain
+        chain.eq = () => chain
+        chain.maybeSingle = async () => ({ data: null, error: null })
+        return chain
+      }
       if (table === 'api_keys') return apiKeys
       throw new Error(`unexpected table ${table}`)
     },
@@ -528,5 +543,75 @@ describe('chat photo review-only gate', () => {
     const finished = await callChatPhotoTool('finish_chat_photo_upload', { token: preparedToken })
     expect(finished.result?.structuredContent?.id).toBe(photoId)
     expect(access.insert).toHaveBeenCalled()
+  })
+})
+
+describe('ENG-1987: one drop, one photo, within limits', () => {
+  const photoId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+  const opts = (store: ReturnType<typeof memoryStore>) => ({ store, secret: SECRET, now: 5_000 })
+
+  async function prepare(store: ReturnType<typeof memoryStore>, contentType = 'image/png') {
+    const prepared = await prepareChatPhotoUpload(PUBLISHER_ID, { contentType, fileSize: 32, photoId }, opts(store))
+    if (!prepared.ok) throw new Error(prepared.message)
+    const upload = readUploadToken(prepared.token, SECRET, 5_000)
+    if (!upload) throw new Error('no upload token')
+    return { token: prepared.token, path: upload.path }
+  }
+
+  it('a re-drop after a failed finish replaces the stale upload instead of being blocked', async () => {
+    const store = memoryStore()
+    const first = await prepare(store)
+    store.objects.set(first.path, png())
+    // The finish never ran (say the network dropped). The stale file is still there.
+    const again = await prepare(store)
+    expect(again.path).toBe(first.path)
+    expect(store.objects.has(first.path)).toBe(false)
+    store.objects.set(again.path, png())
+    expect(await finishChatPhotoUpload(PUBLISHER_ID, again.token, opts(store))).toEqual({ ok: true, id: photoId })
+  })
+
+  it('once a photo is saved, a second drop is refused', async () => {
+    const store = memoryStore()
+    const first = await prepare(store)
+    store.objects.set(first.path, png())
+    expect((await finishChatPhotoUpload(PUBLISHER_ID, first.token, opts(store))).ok).toBe(true)
+    const second = await prepareChatPhotoUpload(PUBLISHER_ID, { contentType: 'image/jpeg', fileSize: 32, photoId }, opts(store))
+    expect(second).toEqual({ ok: false, message: PHOTO_ALREADY_SAVED })
+  })
+
+  it('a second file of another type finishing after the first is refused and removed, not orphaned', async () => {
+    const store = memoryStore()
+    const pngDrop = await prepare(store)
+    const jpgDrop = await prepare(store, 'image/jpeg')
+    store.objects.set(pngDrop.path, png())
+    store.objects.set(jpgDrop.path, jpeg())
+    expect((await finishChatPhotoUpload(PUBLISHER_ID, pngDrop.token, opts(store))).ok).toBe(true)
+    expect(await finishChatPhotoUpload(PUBLISHER_ID, jpgDrop.token, opts(store))).toEqual({ ok: false, message: PHOTO_ALREADY_SAVED })
+    expect(store.objects.has(jpgDrop.path)).toBe(false)
+    expect(store.rows).toEqual([{ id: photoId, publisherId: PUBLISHER_ID, storagePath: pngDrop.path }])
+  })
+
+  it('an oversized upload is refused from its stored size, without downloading it', async () => {
+    const store = memoryStore()
+    const drop = await prepare(store)
+    store.objects.set(drop.path, png(CHAT_PHOTO_MAX_BYTES + 1))
+    const readObject = vi.spyOn(store, 'readObject')
+    expect(await finishChatPhotoUpload(PUBLISHER_ID, drop.token, opts(store))).toEqual({ ok: false, message: PHOTO_SIZE_ERROR })
+    expect(readObject).not.toHaveBeenCalled()
+    expect(store.objects.has(drop.path)).toBe(false)
+  })
+
+  it('a photo over 40 megapixels is refused and removed', async () => {
+    const store = { ...memoryStore(), pixelCount: async () => 40_000_001 }
+    const drop = await prepare(store as ReturnType<typeof memoryStore>)
+    store.objects.set(drop.path, png())
+    expect(await finishChatPhotoUpload(PUBLISHER_ID, drop.token, opts(store as ReturnType<typeof memoryStore>))).toEqual({ ok: false, message: PHOTO_PIXELS_ERROR })
+    expect(store.objects.has(drop.path)).toBe(false)
+    expect(store.rows).toHaveLength(0)
+    const host = await saveChatPhotoFromHost(PUBLISHER_ID, { download_url: 'https://cdn.example/big.png', file_id: 'f', mime_type: 'image/png' }, {
+      ...opts(store as ReturnType<typeof memoryStore>),
+      fetchBytes: async () => png(),
+    })
+    expect(host).toEqual({ ok: false, message: PHOTO_PIXELS_ERROR })
   })
 })

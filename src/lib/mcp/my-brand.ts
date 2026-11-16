@@ -92,6 +92,17 @@ async function brandsOverview(service: SupabaseClient, userId: string, editing: 
   }
 }
 
+/**
+ * ENG-1987: a connection approved as view-only (no media:write) may read the brand but never change it.
+ */
+export const READ_ONLY_BRAND_EDIT =
+  'This connection can read the brand but cannot change it. Reconnect and allow creating media, then try again. Nothing was changed.'
+
+/** Whether a my_brand call changes anything (colours, logo or voice), as opposed to reading. */
+export function myBrandEdits(input: { colors?: unknown; logoUrl?: unknown; voice?: unknown }): boolean {
+  return input.colors !== undefined || input.logoUrl !== undefined || input.voice !== undefined
+}
+
 /** Read with no fields. Pass colors, logoUrl, or voice to change only those. */
 export async function runMyBrand(
   service: SupabaseClient,

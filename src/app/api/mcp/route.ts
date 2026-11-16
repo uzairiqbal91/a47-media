@@ -51,6 +51,8 @@ import { registerMediaGallery } from '@/lib/mcp/gallery/register'
 import {
   myBrandInputSchema,
   runMyBrand,
+  myBrandEdits,
+  READ_ONLY_BRAND_EDIT,
   setupBrandFromStoreForActor,
   setupBrandFromStoreInputSchema,
 } from '@/lib/mcp/my-brand'
@@ -511,8 +513,11 @@ const handler = createMcpHandler(
         annotations: { readOnlyHint: false },
       },
       async (input, ctx) => {
-        const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
-        if (!publisherId) return serverError()
+        const actor = actorFromAuth(ctx.http?.authInfo)
+        if (!actor) return serverError()
+        const publisherId = actor.publisherId
+        // ENG-1987: a view-only connection may read the brand, never change it.
+        if (myBrandEdits(input) && !actor.canSpend) return textResult(READ_ONLY_BRAND_EDIT)
         try {
           const outcome = await runMyBrand(await createServiceClient(), publisherId, input)
           if (!outcome.ok) return { isError: true as const, content: [{ type: 'text' as const, text: outcome.text }] }
@@ -618,8 +623,11 @@ const handler = createMcpHandler(
         annotations: { readOnlyHint: false },
       },
       async ({ storeUrl }, ctx) => {
-        const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
-        if (!publisherId) return serverError()
+        const auth = actorFromAuth(ctx.http?.authInfo)
+        if (!auth) return serverError()
+        const publisherId = auth.publisherId
+        // ENG-1987: setting up the brand from a store link always changes it, so it needs media:write.
+        if (!auth.canSpend) return textResult(READ_ONLY_BRAND_EDIT)
         try {
           const service = await createServiceClient()
           const actor = await mcpToolActorForPublisher(publisherId, service)

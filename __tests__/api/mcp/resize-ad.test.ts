@@ -6,7 +6,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { POST } from '@/app/api/mcp/route'
 import { LINK_NOT_FOUND, LINK_SERVER_ERROR } from '@/lib/mcp/b2c-media-links'
-import { resizeAd, resizeAdQuoteText, type ResizeAdDeps, type ResizeAdInput } from '@/lib/mcp/resize-ad'
+import { resizeAd, resizeAdQuoteText, SHAPE_AND_UPSCALE, type ResizeAdDeps, type ResizeAdInput } from '@/lib/mcp/resize-ad'
 import { MCP_TOOL_ROLE_REFUSAL_SUFFIX } from '@/lib/mcp/tool-access'
 import { createServiceClient } from '@/lib/supabase/server'
 import { lumaReframeCents, topazUpscaleCents } from '@/lib/usage/prices'
@@ -332,7 +332,7 @@ describe('resize_ad quote', () => {
     expect(result.text).toContain('confirmedUsageCents: 12345.')
   })
 
-  it('adds the Topaz quote when sharpening too', async () => {
+  it('ENG-1987: a new shape plus sharpening is refused before any quote (it would sharpen the original)', async () => {
     const client = memory(video())
     const quoteUpscale = vi.fn(async () => ({ cents: topazUpscaleCents(4) }) as Awaited<ReturnType<NonNullable<ResizeAdDeps['quoteUpscale']>>>)
     const { result } = await quote(
@@ -340,13 +340,9 @@ describe('resize_ad quote', () => {
       { mediaId: MEDIA, aspectRatio: '1:1', upscale: true },
       { quoteUpscale, inspectUpscale: async () => upscaleSource() },
     )
-    const cents = lumaReframeCents('720p', 8) + topazUpscaleCents(4)
-    expect(result.text).toBe(resizeAdQuoteText(QUOTE, cents))
-    expect(client.quotes[0]).toMatchObject({
-      reframe_cents: lumaReframeCents('720p', 8),
-      upscale_cents: topazUpscaleCents(4),
-      upscale: true,
-    })
+    expect(result).toEqual({ text: SHAPE_AND_UPSCALE, error: true })
+    expect(quoteUpscale).not.toHaveBeenCalled()
+    expect(client.quotes).toHaveLength(0)
   })
 
   it('squares a short ad when no shape is given', async () => {
