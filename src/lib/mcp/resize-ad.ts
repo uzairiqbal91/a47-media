@@ -480,7 +480,7 @@ async function runStarts(
       switch (result.kind) {
         case 'price_changed':
           await revertPrice(client, row, result.quote.cents, row.upscale_cents)
-          return text(resizeAdQuoteText(row.quote_id, result.quote.cents + row.upscale_cents), true)
+          return text(resizeAdQuoteText(row.quote_id, result.quote.cents + row.upscale_cents))
         case 'insufficient':
           await releaseClaim(client, row.quote_id)
           return text(USAGE_USED, true)
@@ -552,7 +552,7 @@ async function finishUpscale(
         return text(message)
       }
       await revertPrice(client, row, row.reframe_cents, result.quote.cents)
-      return text(resizeAdQuoteText(row.quote_id, row.reframe_cents + result.quote.cents), true)
+      return text(resizeAdQuoteText(row.quote_id, row.reframe_cents + result.quote.cents))
     case 'insufficient':
       if (ids.length > 0) {
         const message = `${startedLines(ids)}\nThe upscale did not start because usage is used up.`
@@ -760,7 +760,7 @@ async function openQuote(
     console.error('[mcp/resize-ad] quote insert failed')
     return text(LINK_SERVER_ERROR, true)
   }
-  return text(resizeAdQuoteText(quoteId, cents), true)
+  return text(resizeAdQuoteText(quoteId, cents))
 }
 
 export async function resizeAd(

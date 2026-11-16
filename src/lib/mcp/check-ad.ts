@@ -727,7 +727,7 @@ async function takeQuote(
       result_text: null,
     }).select('quote_id').maybeSingle()
     if (error) return { kind: 'reply', result: text(LINK_SERVER_ERROR, true) }
-    return { kind: 'reply', result: text(checkAdQuoteText(quoteId), true) }
+    return { kind: 'reply', result: text(checkAdQuoteText(quoteId)) }
   }
 
   const existing = await readQuote(client, input.quoteId)

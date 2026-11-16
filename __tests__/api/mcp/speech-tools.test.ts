@@ -195,8 +195,8 @@ describe('startSpeech', () => {
       confirmedUsageCents: cents + 1,
     }, schedule)
     expect(cents).toBe(5)
-    expect(missing).toEqual({ text: quoteLine(5), error: true })
-    expect(stale).toEqual({ text: 'This would use $0.05. Say yes to read it. confirmedUsageCents: 5.', error: true })
+    expect(missing).toEqual({ text: quoteLine(5) })
+    expect(stale).toEqual({ text: 'This would use $0.05. Say yes to read it. confirmedUsageCents: 5.' })
     expect(queued).toHaveLength(0)
     expect(runPublisherVoicePost).not.toHaveBeenCalled()
   })

@@ -61,10 +61,10 @@ describe('chooseAdBrandWorkspace (ENG-2071)', () => {
     it('ENG-2119: once their own brand is retired, it is refused and add_brand is offered instead', async () => {
       const resolveActor = actor({ ok: true, via: 'owner', workspace: personal(USER) })
       await expect(chooseAdBrandWorkspace(service(), USER, A, { resolveActor, isStaff: vi.fn(async () => true) }))
-        .resolves.toEqual({ ok: false, text: FIRST_BRAND_FROM_PERSONAL_TEXT, isError: false, reason: 'refused' })
+        .resolves.toEqual({ ok: false, text: FIRST_BRAND_FROM_PERSONAL_TEXT, isError: false, reason: 'ask' })
       vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', 'true')
       await expect(chooseAdBrandWorkspace(service(), USER, A, { resolveActor, isStaff: vi.fn(async () => false) }))
-        .resolves.toMatchObject({ ok: false, reason: 'refused' })
+        .resolves.toMatchObject({ ok: false, reason: 'ask' })
       vi.unstubAllEnvs()
     })
 

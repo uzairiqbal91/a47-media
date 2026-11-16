@@ -216,7 +216,7 @@ async function defaultChooseBrand(publisherId: string, requested: string | undef
     case 'brand':
       return chooseAdBrandWorkspace(service, publisherId, pick.workspaceId)
     case 'ask':
-      return { ok: false, text: pick.text, isError: false, reason: 'refused' }
+      return { ok: false, text: pick.text, isError: false, reason: 'ask' }
     case 'unread':
       return { ok: false, text: pick.text, isError: true, reason: 'unread' }
   }
@@ -226,13 +226,18 @@ function failed(text: string): MediaLinkResult {
   return { text, error: true }
 }
 
+/** ENG-2120: a price quote or a question for the person is a normal answer, not a tool error. */
+function asked(text: string): MediaLinkResult {
+  return { text }
+}
+
 export async function makeAd(
   publisherId: string,
   input: MakeAdInput,
   deps: MakeAdDeps = {},
 ): Promise<MediaLinkResult> {
   const request = resolveMakeAdRequest(input)
-  if (!request.ok) return failed(request.ask)
+  if (!request.ok) return asked(request.ask)
   const refused = await reelModeRefusal(publisherId, input.mode, deps.lookupActor)
   if (refused) return failed(refused)
 
@@ -249,7 +254,7 @@ export async function makeAd(
 
   // Checked before any quote or charge: a brand the caller may not use, or one still locked, stops here.
   const chosen = await (deps.chooseBrand ?? defaultChooseBrand)(publisherId, input.workspaceId)
-  if (!chosen.ok) return failed(chosen.text)
+  if (!chosen.ok) return chosen.reason === 'ask' ? asked(chosen.text) : failed(chosen.text)
   const workspaceId = chosen.workspaceId
   const brandLine = chosen.name ? `Brand: ${chosen.name}.\n` : ''
 
@@ -285,7 +290,7 @@ export async function makeAd(
     idempotencyBase(input, request.count, request.durationSec, request.mode ?? 'ad', quote.usageCents, imageUrl, coloured.map((plan) => plan.prompt), workspaceId),
   )
   if (!charge.ready) {
-    return failed(brandLine + adSetQuoteText(quote, {
+    return asked(brandLine + adSetQuoteText(quote, {
       product: read.facts.product,
       category: read.facts.category,
       imageUrl,
