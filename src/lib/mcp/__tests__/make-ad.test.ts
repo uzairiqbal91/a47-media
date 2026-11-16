@@ -168,7 +168,7 @@ describe('make_ad quote and confirmation', () => {
       },
     }))
     const quoted = await makeAd('publisher', { productUrl: PRODUCT_URL }, deps(startOne))
-    expect(quoted.error).toBe(true)
+    expect(quoted.error).toBeUndefined() // ENG-2120: a quote is a normal answer
     expect(quoted.text).toMatch(/This ad would use/)
     expect(startOne).not.toHaveBeenCalled()
 
@@ -177,7 +177,7 @@ describe('make_ad quote and confirmation', () => {
       productUrl: PRODUCT_URL,
       confirmedUsageCents: cents - 1,
     }, deps(startOne))
-    expect(wrong.error).toBe(true)
+    expect(wrong.error).toBeUndefined() // ENG-2120: a fresh quote, not an error
     expect(startOne).not.toHaveBeenCalled()
 
     const saveCaptions = vi.fn(async (_publisherId: string, _id: string, _beats: { role: string; text: string }[]) => {})
@@ -216,7 +216,7 @@ describe('make_ad quote and confirmation', () => {
       },
     }))
     const quoted = await makeAd('publisher', { productUrl: PRODUCT_URL, count: 3, durationSec: 12 }, deps(startOne))
-    expect(quoted.error).toBe(true)
+    expect(quoted.error).toBeUndefined()
     expect(quoted.text).toContain('These 3 ads would use')
     expect(startOne).not.toHaveBeenCalled()
 
@@ -246,7 +246,7 @@ describe('make_ad quote and confirmation', () => {
       loadBrand: vi.fn(async () => null),
       startOne,
     })
-    expect(asked.error).toBe(true)
+    expect(asked.error).toBeUndefined() // ENG-2120: a question, not an error
     expect(asked.text).toContain('Pick one ad or three')
     expect(readFacts).not.toHaveBeenCalled()
     expect(startOne).not.toHaveBeenCalled()
@@ -686,6 +686,20 @@ describe('make_ad for a brand workspace (ENG-2071)', () => {
     expect(refused).toEqual({ text: 'That workspaceId is not a brand workspace you can use.', error: true })
     expect(readFacts).not.toHaveBeenCalled()
     expect(loadBrand).not.toHaveBeenCalled()
+    expect(startOne).not.toHaveBeenCalled()
+  })
+
+  it('ENG-2120: "which brand?" is a normal answer, not a tool error, and nothing is read or quoted', async () => {
+    const startOne = vi.fn()
+    const readFacts = vi.fn(async () => ({ ok: true as const, facts: FACTS }))
+    const question = 'Which brand is this for? Ask, then call again with its workspaceId:\n- Kettle & Co (ws-1)\n- Vale & Loom (ws-2)\nFor a new brand, call add_brand. Nothing was quoted or charged.'
+    const asked = await makeAd('publisher', { productUrl: PRODUCT_URL }, {
+      ...deps(startOne),
+      readFacts,
+      chooseBrand: async () => ({ ok: false, text: question, isError: false, reason: 'ask' }),
+    })
+    expect(asked).toEqual({ text: question })
+    expect(readFacts).not.toHaveBeenCalled()
     expect(startOne).not.toHaveBeenCalled()
   })
 

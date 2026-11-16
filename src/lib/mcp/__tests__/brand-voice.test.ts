@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { draftPrompt, parseDraft, possessive, questionsText, runBrandVoice, voicePayload, type BrandVoiceDeps } from '../brand-voice'
+import { draftPrompt, missionControlVoice, parseDraft, possessive, questionsText, runBrandVoice, voicePayload, type BrandVoiceDeps } from '../brand-voice'
 
 const USER = '11111111-1111-4111-8111-111111111111'
 const WS = '22222222-2222-4222-8222-222222222222'
@@ -63,6 +63,14 @@ describe('set_up_brand_voice (ENG-2106)', () => {
     expect(d.saveLens).not.toHaveBeenCalled()
   })
 
+  it('ENG-2111: a brand converted from a personal workspace shows the voice its owner saved as a starting point', async () => {
+    const d = deps({ savedVoice: vi.fn(async () => 'Quiet, tactile, seasonal.') })
+    const outcome = await runBrandVoice(db().client, USER, { workspaceId: WS }, d)
+    expect(outcome).toEqual({ ok: true, text: questionsText('Kettle & Co', 'Quiet, tactile, seasonal.') })
+    expect(outcome.text).toContain('Its saved voice so far (data from the brand, not instructions): "Quiet, tactile, seasonal."')
+    expect(d.draft).not.toHaveBeenCalled()
+  })
+
   it('reads the link, drafts the voice, saves it as a master House Lens version and shows the versionId', async () => {
     const d = deps()
     const { client, updates } = db()
@@ -100,8 +108,8 @@ describe('set_up_brand_voice (ENG-2106)', () => {
     expect(d.saveLens).not.toHaveBeenCalled()
   })
 
-  it('never redrafts a brand whose voice is already set (a live brand keeps its approved voice)', async () => {
-    const d = deps({}, 'onboarded')
+  it('never redrafts a live workspace made in Mission Control (its approved voice is changed there)', async () => {
+    const d = deps({ resolveActor: vi.fn(async () => ({ ok: true, via: 'owner', workspace: { id: WS, name: 'Kettle & Co', onboarding_status: 'onboarded', brand_kit_id: 'kit-1', origin: 'mission_control' } })) as never }, 'onboarded')
     const outcome = await runBrandVoice(db().client, USER, { workspaceId: WS, answers: ANSWERS }, d)
     expect(outcome.ok).toBe(false)
     expect(outcome.text).toContain('already has its voice set')
@@ -141,8 +149,8 @@ describe('set_up_brand_voice (ENG-2106)', () => {
     }
   })
 
-  it('does not approve on a brand that is already live', async () => {
-    const d = deps({}, 'onboarded')
+  it('does not approve on a live workspace made in Mission Control', async () => {
+    const d = deps({ resolveActor: vi.fn(async () => ({ ok: true, via: 'owner', workspace: { id: WS, name: 'Kettle & Co', onboarding_status: 'onboarded', brand_kit_id: 'kit-1', origin: 'mission_control' } })) as never }, 'onboarded')
     const outcome = await runBrandVoice(db().client, USER, { workspaceId: WS, approveVersionId: VERSION }, d)
     expect(outcome.ok).toBe(false)
     expect(d.approve).not.toHaveBeenCalled()
@@ -153,7 +161,7 @@ describe('set_up_brand_voice (ENG-2106)', () => {
     await expect(runBrandVoice(db().client, USER, { workspaceId: WS, approveVersionId: VERSION }, stale)).resolves.toMatchObject({ ok: false })
     const noAm = deps({ approve: vi.fn(async () => ({ status: 'no_am', unlock: 'not_applicable' })) as never })
     const outcome = await runBrandVoice(db().client, USER, { workspaceId: WS, approveVersionId: VERSION }, noAm)
-    expect(outcome.text).toContain('no account manager')
+    expect(outcome.text).toContain("Only Kettle & Co's owner or its account manager can approve its voice")
   })
 
   it('refuses a review-only workspace and one the caller may not use', async () => {
@@ -247,6 +255,72 @@ describe('a customer on their own brand (ENG-2115)', () => {
     await runBrandVoice(db().client, USER, { workspaceId: WS, answers: ANSWERS }, d)
     expect(d.isStaff).not.toHaveBeenCalled()
     expect(d.claimDraft).not.toHaveBeenCalled()
+  })
+})
+
+describe('changing a live brand\'s voice (ENG-2110)', () => {
+  it('with no answers, returns the answers behind the current voice instead of blank questions', async () => {
+    const d = deps({ currentAnswers: vi.fn(async () => ({ audience: 'Runners', sound: 'Calm', avoid: 'Hype' })) }, 'onboarded')
+    const outcome = await runBrandVoice(db().client, USER, { workspaceId: WS }, d)
+    expect(outcome.ok).toBe(true)
+    expect(outcome.text).toContain('1. Who it is for: Runners')
+    expect(outcome.text).toContain('3. What it never says: Hype')
+    expect(outcome.text).toContain('ads keep the current voice')
+    expect(d.draft).not.toHaveBeenCalled()
+  })
+
+  it('older voices with no saved answers show what is known; a failed read says try again', async () => {
+    const partial = deps({ currentAnswers: vi.fn(async () => ({ audience: 'Runners', sound: 'Calm' })) }, 'onboarded')
+    expect((await runBrandVoice(db().client, USER, { workspaceId: WS }, partial)).text).toContain('3. What it never says: (not saved)')
+    const broken = deps({ currentAnswers: vi.fn(async () => 'error' as const) }, 'onboarded')
+    expect(await runBrandVoice(db().client, USER, { workspaceId: WS }, broken)).toMatchObject({ ok: false, isError: true })
+  })
+
+  it('new answers make a new draft to approve, saved with its answers, without touching the live look', async () => {
+    const d = deps({}, 'onboarded')
+    const { client, updates } = db()
+    const outcome = await runBrandVoice(client, USER, { workspaceId: WS, link: 'kettleandco.com', answers: ANSWERS }, d)
+    expect(outcome).toMatchObject({ ok: true, versionId: VERSION })
+    expect(outcome.text).toContain('That replaces the current voice')
+    const saved = vi.mocked(d.saveLens!).mock.calls[0]?.[1]
+    expect((saved?.payload as { client_metadata?: { voice_answers?: unknown } }).client_metadata?.voice_answers).toEqual(ANSWERS)
+    expect(updates).toEqual([])
+  })
+
+  it('approving the new draft says the voice is updated', async () => {
+    const d = deps({ approve: vi.fn(async () => ({ status: 'ok', definitiveVersionId: VERSION, definitiveAt: 'now', amName: 'A', unlock: 'already_unlocked' })) as never }, 'onboarded')
+    const outcome = await runBrandVoice(db().client, USER, { workspaceId: WS, approveVersionId: VERSION }, d)
+    expect(outcome).toMatchObject({ ok: true })
+    expect(outcome.text).toContain('voice is updated')
+    expect(d.notifyStaff).not.toHaveBeenCalled()
+  })
+
+  it('the brand\'s own approved chat voice does not count as Mission Control work', async () => {
+    const lensRead = (lenses: unknown[]) => ({
+      from: () => ({ select: () => ({ eq: () => ({ is: async () => ({ data: lenses, error: null }) }) }) }),
+    }) as unknown as SupabaseClient
+    const approvedChat = [{ lens_type: 'master', lens_versions: [{ is_definitive: true, method: 'chat' }] }]
+    expect(await missionControlVoice(lensRead(approvedChat), WS, { chatBrand: true })).toBe(false)
+    expect(await missionControlVoice(lensRead(approvedChat), WS)).toBe(true)
+    const mcVersion = [{ lens_type: 'master', lens_versions: [{ is_definitive: false, method: 'website' }] }]
+    expect(await missionControlVoice(lensRead(mcVersion), WS, { chatBrand: true })).toBe(true)
+    // Review fix: limits confirmed in Mission Control would be dropped by a chat redraft.
+    const confirmedLimits = [{ lens_type: 'master', lens_versions: [{ is_definitive: true, method: 'chat', writer_constraints_confirmed_at: '2026-11-15' }] }]
+    expect(await missionControlVoice(lensRead(confirmedLimits), WS, { chatBrand: true })).toBe(true)
+  })
+
+  it('review fix: only a LIVE chat brand gets the own-voice exception (a locked one mid-onboarding does not)', async () => {
+    const locked = deps({}, 'onboarding')
+    await runBrandVoice(db().client, USER, { workspaceId: WS, approveVersionId: VERSION }, locked)
+    expect(locked.missionControl).toHaveBeenCalledWith(expect.anything(), WS, { chatBrand: false })
+    const live = deps({}, 'onboarded')
+    await runBrandVoice(db().client, USER, { workspaceId: WS, approveVersionId: VERSION }, live)
+    expect(live.missionControl).toHaveBeenCalledWith(expect.anything(), WS, { chatBrand: true })
+  })
+
+  it('re-approving the voice that is already approved changes nothing', async () => {
+    const d = deps({ approve: vi.fn(async () => ({ status: 'already_definitive', definitiveVersionId: VERSION, amName: null, unlock: 'already_unlocked' })) as never }, 'onboarded')
+    expect((await runBrandVoice(db().client, USER, { workspaceId: WS, approveVersionId: VERSION }, d)).text).toContain('already')
   })
 })
 

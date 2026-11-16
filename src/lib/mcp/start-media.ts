@@ -544,7 +544,7 @@ export async function startVideo(
     if (!preview.ok) return startText(preview.message, true)
     const confirmed = raw.confirmedUsageCents
     const mustMatch = !preview.historicalDefault || confirmed !== undefined
-    if (mustMatch && confirmed !== preview.usageCents) return startText(freshQuoteText(preview), true)
+    if (mustMatch && confirmed !== preview.usageCents) return startText(freshQuoteText(preview))
   }
   const attached = await attachChatPhoto(publisherId, raw)
   if (!attached.ok) return startText(attached.message, true)
@@ -553,7 +553,7 @@ export async function startVideo(
   if (!quote.ok) return startText(quote.message, true)
   const confirmed = input.confirmedUsageCents
   const mustMatch = !quote.historicalDefault || confirmed !== undefined
-  if (mustMatch && confirmed !== quote.usageCents) return startText(freshQuoteText(quote), true)
+  if (mustMatch && confirmed !== quote.usageCents) return startText(freshQuoteText(quote))
   // ENG-1983: the route answers a replay and a fresh start with the same body, so the key's claim
   // is read first. A key that is already claimed is a replay: it reports that job, never a charge.
   const key = parseIdempotencyKey(quote.body.idempotencyKey)

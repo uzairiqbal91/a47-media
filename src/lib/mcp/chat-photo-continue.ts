@@ -26,7 +26,9 @@ export async function continueDroppedPhoto(
   const name = input.kind === 'image' ? 'start_image' : 'start_video'
   const args: Record<string, unknown> = { prompt: input.prompt, photoToken: input.token }
   let result = await call(name, args)
-  if (input.kind === 'video' && result.isError) {
+  // ENG-2120: a quote is a normal answer now, so retry on the quote itself (no item yet, a confirmedUsageCents
+  // line), never on the error flag. A started video has an item and no quote line, so it never repeats.
+  if (input.kind === 'video' && !result.item && /confirmedUsageCents:\s*\d+/.test(result.text)) {
     const cents = Number(/confirmedUsageCents:\s*(\d+)/.exec(result.text)?.[1])
     if (Number.isInteger(cents) && cents > 0) result = await call(name, { ...args, confirmedUsageCents: cents })
   }

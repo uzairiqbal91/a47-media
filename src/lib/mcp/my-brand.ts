@@ -8,6 +8,10 @@ import {
   type PersonalBrand,
 } from '@/lib/brand/load-personal-brand'
 import { resolvePersonalBrandKit, savePersonalBrandFields } from '@/lib/brand/personal-brand-kit'
+import { BRAND_NEEDED, BRAND_NEEDED_TEXT, personalBrandRetired } from '@/lib/workspace/brand-launch'
+import { listOwnBrands } from '@/lib/workspace/own-brands'
+import { findPersonalWorkspaceId } from '@/lib/workspace/provision-personal-workspace'
+import { isStaffActor } from '@/lib/workspace/resolve-workspace-actor'
 import { setupPersonalBrandFromStore } from '@/lib/brand/setup-brand-from-store'
 import {
   assertToolAllowed,
@@ -56,6 +60,53 @@ export function personalBrandText(brand: PersonalBrand): string {
   })
 }
 
+/**
+ * ENG-2119 — `my_brand` once the person's own brand is retired: their brands, and where each one's look
+ * and voice are set. Nothing is read from or written to the old own brand.
+ */
+async function brandsOverview(service: SupabaseClient, userId: string, editing: boolean): Promise<MyBrandOutcome> {
+  const unchanged = editing ? ' Nothing was changed.' : ''
+  let brands: Awaited<ReturnType<typeof listOwnBrands>>
+  try {
+    brands = await listOwnBrands(service, userId)
+  } catch (error) {
+    console.error('[my_brand] brand list failed', error instanceof Error ? error.message : 'unknown')
+    return { ok: false, text: `Your brands could not be read just now. Try again.${unchanged}` }
+  }
+  if (brands.length === 0) {
+    const personal = await findPersonalWorkspaceId(service, userId)
+    return {
+      ok: !editing,
+      text: personal
+        ? `This account has no brand yet. Ask "Which brand is this for? What's its website?", then call add_brand with its name and website. Your saved colours, logo and voice move into that brand.${unchanged}`
+        : `This account has no brand yet. Ask "Which brand is this for? What's its website?", then call add_brand with its name and website.${unchanged}`,
+    }
+  }
+  return {
+    ok: !editing,
+    text: [
+      'Each brand has its own look and voice. This account\'s brands:',
+      ...brands.map((brand) => `- ${brand.name} (${brand.id})${brand.live ? '' : ', voice not set up yet'}`),
+      `To set or change a brand's voice, call set_up_brand_voice with its workspaceId. Its colours and logo come from its website. To make an ad for it, pass its workspaceId to make_ad.${unchanged}`,
+    ].join('\n'),
+  }
+}
+
+/**
+ * ENG-1987: a connection approved as view-only (no media:write) may read the brand but never change it.
+ */
+export const READ_ONLY_BRAND_EDIT =
+  'This connection can read the brand but cannot change it. Reconnect and allow creating media, then try again. Nothing was changed.'
+
+/** Whether a my_brand call changes anything (colours, logo or voice), as opposed to reading. */
+export function myBrandEdits(input: { colors?: unknown; logoUrl?: unknown; voice?: unknown }): boolean {
+  // An empty colours object changes nothing, the same as runMyBrand reads it.
+  const colors = input.colors && typeof input.colors === 'object'
+    ? Object.values(input.colors as Record<string, unknown>).some((value) => value !== undefined)
+    : input.colors !== undefined
+  return colors || input.logoUrl !== undefined || input.voice !== undefined
+}
+
 /** Read with no fields. Pass colors, logoUrl, or voice to change only those. */
 export async function runMyBrand(
   service: SupabaseClient,
@@ -64,6 +115,8 @@ export async function runMyBrand(
 ): Promise<MyBrandOutcome> {
   const colors = suppliedColors(input.colors)
   const editing = colors !== null || input.logoUrl !== undefined || input.voice !== undefined
+  // ENG-2119: once this person's own brand is retired, each brand has its own look and voice.
+  if (personalBrandRetired(await isStaffActor(service, userId))) return brandsOverview(service, userId, editing)
   if (!editing) {
     return { ok: true, text: personalBrandText(await loadPersonalBrand(service, userId)) }
   }
@@ -106,6 +159,7 @@ export async function runMyBrand(
 
   const saved = await savePersonalBrandFields(service, userId, patch)
   if (!saved.ok) {
+    if (saved.reason === BRAND_NEEDED) return { ok: false, text: BRAND_NEEDED_TEXT }
     console.error('[my_brand] save failed', saved.reason)
     return { ok: false, text: 'The brand could not be saved.' }
   }

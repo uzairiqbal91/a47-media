@@ -5,6 +5,7 @@
  */
 import { describe, it, expect } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { BRAND_NEEDED } from '@/lib/workspace/brand-launch'
 import { resolvePersonalBrandKit, getOrCreatePersonalBrandKitId } from '@/lib/brand/personal-brand-kit'
 
 interface MockCfg {
@@ -19,7 +20,7 @@ interface MockCfg {
   insertedKitId?: string
 }
 
-function makeClient(cfg: MockCfg) {
+function makeClient(cfg: MockCfg & { staff?: boolean }) {
   const inserts: Array<{ table: string; vals: Record<string, unknown> }> = []
   const from = (table: string) => {
     const filters: Record<string, unknown> = {}
@@ -61,7 +62,9 @@ function makeClient(cfg: MockCfg) {
     b.then = (onF: (v: unknown) => unknown) => Promise.resolve(resolve()).then(onF)
     return b
   }
-  return { client: { from } as unknown as SupabaseClient, inserts }
+  // ENG-2111: the is_staff RPC — a customer unless the test says staff.
+  const rpc = async (fn: string) => ({ data: fn === 'is_staff' ? cfg.staff === true : null, error: null })
+  return { client: { from, rpc } as unknown as SupabaseClient, inserts }
 }
 
 describe('resolvePersonalBrandKit (read)', () => {
@@ -131,5 +134,18 @@ describe('getOrCreatePersonalBrandKitId (write target)', () => {
     const kitInsert = inserts.find((i) => i.table === 'brand_kits')!
     expect(kitInsert.vals).not.toHaveProperty('publisher_id')
     expect(kitInsert.vals).toHaveProperty('client_workspace_id')
+  })
+
+  it('ENG-2111: staff with neither get no new personal workspace or kit, and are told to create a brand', async () => {
+    const { client, inserts } = makeClient({
+      personalWorkspace: null,
+      workspaceKit: null,
+      legacyKit: null,
+      lenses: [],
+      insertedKitId: 'kit-fresh',
+      staff: true,
+    })
+    expect(await getOrCreatePersonalBrandKitId(client, 'user-1')).toEqual({ ok: false, reason: BRAND_NEEDED })
+    expect(inserts).toHaveLength(0)
   })
 })

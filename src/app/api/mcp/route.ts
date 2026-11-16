@@ -51,11 +51,14 @@ import { registerMediaGallery } from '@/lib/mcp/gallery/register'
 import {
   myBrandInputSchema,
   runMyBrand,
+  myBrandEdits,
+  READ_ONLY_BRAND_EDIT,
   setupBrandFromStoreForActor,
   setupBrandFromStoreInputSchema,
 } from '@/lib/mcp/my-brand'
 import { addBrand, BRAND_NAME_MAX } from '@/lib/mcp/add-brand'
 import { runBrandVoice, VOICE_ANSWER_MAX } from '@/lib/mcp/brand-voice'
+import { archiveBrand } from '@/lib/mcp/archive-brand'
 import { automationLinkOrigin } from '@/lib/automation/output-type'
 import { readUsageLeft } from '@/lib/mcp/usage-left'
 import {
@@ -84,6 +87,8 @@ import { mcpVideoStartSchema } from '@/lib/mcp/video-catalog'
 import { enhancePlanForPublisher, PLAN_AD_ENHANCE_QUOTE_CENTS } from '@/lib/mcp/plan-ad-enhance'
 import { planWithAdLessons } from '@/lib/mcp/plan-ad-lessons'
 import { applyBrandToAdBrief, loadPersonalBrand } from '@/lib/brand/load-personal-brand'
+import { brandsOpenToCustomers } from '@/lib/workspace/brand-launch'
+import { pickBrandWhenNoneNamed } from '@/lib/mcp/pick-brand'
 import { AD_SHOTS_MAX, listAdLibrary, planAd } from '@/lib/ads/plan-ad'
 import { makeAd } from '@/lib/mcp/make-ad'
 import { searchAdLibrary, searchAdLibraryInputSchema } from '@/lib/mcp/search-ad-library'
@@ -147,6 +152,11 @@ const FILE_ITEM_UI = {
 const ITEM_VIEW_LINE = 'App hosts show this file in the chat.'
 /** start_image keeps the reply guide except the id line, which fights "Do not show an id". */
 const IMAGE_REPLY_GUIDE = MCP_REPLY_GUIDE.replace('Put the id on the next line. ', '')
+
+/** ENG-2119: the brand tools say "Staff only for now." until the launch switch opens them to customers. */
+function brandToolsNote(): string {
+  return brandsOpenToCustomers() ? '' : 'Staff only for now. '
+}
 
 const handler = createMcpHandler(
   (server) => {
@@ -275,15 +285,27 @@ const handler = createMcpHandler(
       'plan_ad',
       {
         title: 'Plan an ad',
-        description: `Staff only: mode reel plans an organic Reel, an unpaid post meant to be watched and shared, 15 to 20 seconds, on the template's look: hook by 2 seconds, a promise, a change every 2 to 3 seconds, a rehook, the best moment late, a send line and a last frame that loops back to the first; promise, rehook and send are its lines, and offer, cta and shots are not used. With no mode it plans an ad, for clicks and sales. Turns one ad template, one style and a short brief into a Seedance 2.5 prompt, the exact start_video arguments, the beats and the captions to burn in after. Under 10 seconds it makes a cut-down with the hook, the product and the offer with the call to action. Over 20 seconds, talking head and presenter use their 30 second beat list; other templates stop at 20, and a longer ask is clamped with a note. A length over 30 seconds is planned at 30 seconds. Nothing is stitched on. notes also says when the hook pattern or style does not suit the template. The image template returns startImage (shape Portrait, quality High) and three captions instead of startVideo and beats, and it is not enhanced: pass prompt and startImage to start_image. goal (awareness, sales or leads) sets the default call to action and the suggested hook patterns. hookPattern (H1–H9) swaps the template's opening; H2 puts the offer over the hook. A slideshow keeps its still photographs, so a hook pattern changes the caption only. A claim from the brief is the hook caption for every hook pattern, and hook is then left out of missing. A problem the brief does not give is left off the captions and the prompt. styleSetId names the brand's reel style set for the captions; without it, this account's chosen reel style is used when they have saved one. Every claim, number, price, review line and comparison must come from the client's brief or product page, word for word, or be left out: never write one from your own knowledge. Pass prompt and startVideo to estimate_video_cost, then to start_video with confirmedUsageCents. If the person or product is a library image, set personImage or productImage and pass those ids as reference_image in that order. missing lists brief fields that got a stand-in. planCheck (video ads and Reels, not image or slideshow) is a free check of the plan against what check_ad looks for: each issue names the check_ad check, where it happens and a fix, and is also in notes; a spoken beat with no caption is already given its spoken line as the caption. shots (a competitor ad's measured shots: startSec, endSec, action, camera, onScreen, image) replace the template's timing, fitted to durationSec; the first shot needs on-screen text, the product or result by 3 s, and the last shot shows the product. If they break a rule, the template's beats are used and notes says why. Enhance is on unless enhance: false. Without confirmedUsageCents, enhanced.usage quotes it (it holds up to ${formatUsageDollars(PLAN_AD_ENHANCE_QUOTE_CENTS)} and keeps only what the rewrite costs) and nothing is charged; ask once, then call plan_ad again with the same arguments, that quoteId, and that confirmedUsageCents. The same quoteId again returns the first result and does not charge again. Always pass workspaceId when you plan for a client brand: it is a brand workspace you own or, for staff, any. With it, a video plan reads that brand's lessons from its ad reviews: hook, caption, copy and format lessons are listed in notes (apply them when you pick the hook pattern, hook line and claim), banned emoji, hashtags or exclamation marks are removed from the captions, and lessonIds lists the lessons used. Image and slideshow plans read no lessons. Enhance also uses that brand's look and its ad lessons, and enhanced.lessonIds lists them; without workspaceId Enhance uses your own brand and no lessons. A workspace you cannot use is refused before any quote or charge. Then enhanced.prompt is the prompt reworded by our Seedance enhancer with the brand's colours, setting and tone, keeping every time, @Image reference and rule; if anything was lost, enhanced.prompt is the plan's prompt, enhanced.lost says why and the usage is returned. Show both prompts and let the person choose. The plan itself is free and starts nothing. ${MCP_REPLY_GUIDE}`,
+        description: `Staff only: mode reel plans an organic Reel, an unpaid post meant to be watched and shared, 15 to 20 seconds, on the template's look: hook by 2 seconds, a promise, a change every 2 to 3 seconds, a rehook, the best moment late, a send line and a last frame that loops back to the first; promise, rehook and send are its lines, and offer, cta and shots are not used. With no mode it plans an ad, for clicks and sales. Turns one ad template, one style and a short brief into a Seedance 2.5 prompt, the exact start_video arguments, the beats and the captions to burn in after. Under 10 seconds it makes a cut-down with the hook, the product and the offer with the call to action. Over 20 seconds, talking head and presenter use their 30 second beat list; other templates stop at 20, and a longer ask is clamped with a note. A length over 30 seconds is planned at 30 seconds. Nothing is stitched on. notes also says when the hook pattern or style does not suit the template. The image template returns startImage (shape Portrait, quality High) and three captions instead of startVideo and beats, and it is not enhanced: pass prompt and startImage to start_image. goal (awareness, sales or leads) sets the default call to action and the suggested hook patterns. hookPattern (H1–H9) swaps the template's opening; H2 puts the offer over the hook. A slideshow keeps its still photographs, so a hook pattern changes the caption only. A claim from the brief is the hook caption for every hook pattern, and hook is then left out of missing. A problem the brief does not give is left off the captions and the prompt. styleSetId names the brand's reel style set for the captions; without it, this account's chosen reel style is used when they have saved one. Every claim, number, price, review line and comparison must come from the client's brief or product page, word for word, or be left out: never write one from your own knowledge. Pass prompt and startVideo to estimate_video_cost, then to start_video with confirmedUsageCents. If the person or product is a library image, set personImage or productImage and pass those ids as reference_image in that order. missing lists brief fields that got a stand-in. planCheck (video ads and Reels, not image or slideshow) is a free check of the plan against what check_ad looks for: each issue names the check_ad check, where it happens and a fix, and is also in notes; a spoken beat with no caption is already given its spoken line as the caption. shots (a competitor ad's measured shots: startSec, endSec, action, camera, onScreen, image) replace the template's timing, fitted to durationSec; the first shot needs on-screen text, the product or result by 3 s, and the last shot shows the product. If they break a rule, the template's beats are used and notes says why. Enhance is on unless enhance: false. Without confirmedUsageCents, enhanced.usage quotes it (it holds up to ${formatUsageDollars(PLAN_AD_ENHANCE_QUOTE_CENTS)} and keeps only what the rewrite costs) and nothing is charged; ask once, then call plan_ad again with the same arguments, that quoteId, and that confirmedUsageCents. The same quoteId again returns the first result and does not charge again. Always pass workspaceId when you plan for a client brand: it is a brand workspace you own or, for staff, any. With it, a video plan reads that brand's lessons from its ad reviews: hook, caption, copy and format lessons are listed in notes (apply them when you pick the hook pattern, hook line and claim), banned emoji, hashtags or exclamation marks are removed from the captions, and lessonIds lists the lessons used. Image and slideshow plans read no lessons. Enhance also uses that brand's look and its ad lessons, and enhanced.lessonIds lists them; Without workspaceId, the plan uses this account's only brand and names it in notes, or asks which brand when they have several or none; where brands are not open to this account yet, Enhance uses your own brand and no lessons. A workspace you cannot use is refused before any quote or charge. Then enhanced.prompt is the prompt reworded by our Seedance enhancer with the brand's colours, setting and tone, keeping every time, @Image reference and rule; if anything was lost, enhanced.prompt is the plan's prompt, enhanced.lost says why and the usage is returned. Show both prompts and let the person choose. The plan itself is free and starts nothing. ${MCP_REPLY_GUIDE}`,
         inputSchema: adBriefSchema,
         annotations: { readOnlyHint: false },
       },
-      async ({ enhance = true, confirmedUsageCents, quoteId, workspaceId, ...input }, ctx) => {
+      async ({ enhance = true, confirmedUsageCents, quoteId, workspaceId: namedWorkspaceId, ...input }, ctx) => {
         const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
         if (!publisherId) return serverError()
         const reelRefused = await reelModeRefusal(publisherId, input.mode)
         if (reelRefused) return { isError: true as const, content: [{ type: 'text' as const, text: reelRefused }] }
+        // ENG-2119: no brand named. Their only brand (named in notes), or a question before anything is quoted.
+        let workspaceId = namedWorkspaceId
+        let pickedBrand: string | null = null
+        if (!workspaceId) {
+          const pick = await pickBrandWhenNoneNamed(await createServiceClient(), publisherId)
+          if (pick.kind === 'ask') return textResult(pick.text)
+          if (pick.kind === 'unread') return { isError: true as const, content: [{ type: 'text' as const, text: pick.text }] }
+          if (pick.kind === 'brand') {
+            workspaceId = pick.workspaceId
+            pickedBrand = pick.name
+          }
+        }
         let brief = input
         if (!input.styleSetId) {
           try {
@@ -300,7 +322,7 @@ const handler = createMcpHandler(
         if (!result.ok) return { isError: true as const, content: [{ type: 'text' as const, text: result.error }] }
         // ENG-2006 — the brand's ad lessons (video plans only). A failed read plans without them.
         // Caption bans re-plan the ad, so the plan check (ENG-2015 part 4) reads the cleaned captions.
-        const plan = workspaceId
+        const lessoned = workspaceId
           ? await planWithAdLessons(await createServiceClient(), publisherId, result.plan, workspaceId, {
               replan: (cleanCaption) => {
                 const again = planAd(brief, { cleanCaption })
@@ -308,6 +330,7 @@ const handler = createMcpHandler(
               },
             })
           : result.plan
+        const plan = pickedBrand ? { ...lessoned, notes: [`For ${pickedBrand}.`, ...lessoned.notes] } : lessoned
         if (!enhance || plan.medium === 'image') return textResult(JSON.stringify(plan))
         const outcome = await enhancePlanForPublisher(publisherId, plan, input.product, confirmedUsageCents, { quoteId, workspaceId })
         if (!outcome.ok) return { isError: true as const, content: [{ type: 'text' as const, text: outcome.message }] }
@@ -320,7 +343,7 @@ const handler = createMcpHandler(
       'make_ad',
       {
         title: 'Make an ad',
-        description: `Makes one Seedance 2.5 ad from a product link, or three when they ask. Staff only: mode reel makes an unpaid post meant to be watched and shared instead: 15 to 20 seconds (15 unless they name a length), the second-by-second Reel timing, no offer or shop line, ending on a send line; the quote shows its real total first. With no mode it makes an ad for clicks and sales. Optional template and style use the same names as plan_ad, such as reveal and bold-motion. When you leave them out, footwear and apparel use reveal, and skincare and beauty use talking head. 9:16, 15 seconds unless they name a length from 6 to 30. Ask only if they were unclear about one ad or three. The page's own product image is required. If none was read, nothing is quoted. The first call quotes the whole set, names the product, the image and the template, and returns confirmedUsageCents. Pass that same number to start. The ads save to this account's library. On-screen captions from the plan are burned in after the file is saved. When the automatic ad check is on, each ad (not a Reel) is then checked like check_ad, at no charge, and the reply says so; get_generation_link shows the result with one fix for each miss. Nothing is posted. Pass the same idempotencyKey on retry. Pass workspaceId when the ad is for a brand workspace (from list_workspaces): one this person owns, or for staff any. The video, its captions and its check then use that brand, the quote starts with the brand's name, and a workspace they cannot use, or a brand whose voice is not set up yet, is refused before any quote or charge. Without workspaceId, the ad uses this account's own brand. ${MCP_REPLY_GUIDE}`,
+        description: `Makes one Seedance 2.5 ad from a product link, or three when they ask. Staff only: mode reel makes an unpaid post meant to be watched and shared instead: 15 to 20 seconds (15 unless they name a length), the second-by-second Reel timing, no offer or shop line, ending on a send line; the quote shows its real total first. With no mode it makes an ad for clicks and sales. Optional template and style use the same names as plan_ad, such as reveal and bold-motion. When you leave them out, footwear and apparel use reveal, and skincare and beauty use talking head. 9:16, 15 seconds unless they name a length from 6 to 30. Ask only if they were unclear about one ad or three. The page's own product image is required. If none was read, nothing is quoted. The first call quotes the whole set, names the product, the image and the template, and returns confirmedUsageCents. Pass that same number to start. The ads save to this account's library. On-screen captions from the plan are burned in after the file is saved. When the automatic ad check is on, each ad (not a Reel) is then checked like check_ad, at no charge, and the reply says so; get_generation_link shows the result with one fix for each miss. Nothing is posted. Pass the same idempotencyKey on retry. Pass workspaceId when the ad is for a brand workspace (from list_workspaces): one this person owns, or for staff any. The video, its captions and its check then use that brand, the quote starts with the brand's name, and a workspace they cannot use, or a brand whose voice is not set up yet, is refused before any quote or charge. Without workspaceId, it uses this account's only brand and names it in the quote, or asks which brand when they have several or none (nothing is quoted then); where brands are not open to this account yet, it uses this account's own brand. ${MCP_REPLY_GUIDE}`,
         inputSchema: z.object({
           productUrl: z.string().trim().min(1).max(2000),
           count: z.number().int().min(1).max(3).optional(),
@@ -485,13 +508,16 @@ const handler = createMcpHandler(
       'my_brand',
       {
         title: 'My brand',
-        description: `Reads this account's brand: colours, logo, fonts, written voice, and chosen style. Pass colors (primary, secondary, accent, background, text as hex), logoUrl, or voice to change only those. Leave a field out to keep it. ${MCP_REPLY_GUIDE}`,
+        description: `Reads this account's brand: colours, logo, fonts, written voice, and chosen style. Pass colors (primary, secondary, accent, background, text as hex), logoUrl, or voice to change only those. Leave a field out to keep it. Where this account makes brands with add_brand, it lists those brands instead and changes nothing: each brand's voice is set with set_up_brand_voice and its look comes from its website. ${MCP_REPLY_GUIDE}`,
         inputSchema: myBrandInputSchema,
         annotations: { readOnlyHint: false },
       },
       async (input, ctx) => {
-        const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
-        if (!publisherId) return serverError()
+        const actor = actorFromAuth(ctx.http?.authInfo)
+        if (!actor) return serverError()
+        const publisherId = actor.publisherId
+        // ENG-1987: a view-only connection may read the brand, never change it.
+        if (myBrandEdits(input) && !actor.canSpend) return textResult(READ_ONLY_BRAND_EDIT)
         try {
           const outcome = await runMyBrand(await createServiceClient(), publisherId, input)
           if (!outcome.ok) return { isError: true as const, content: [{ type: 'text' as const, text: outcome.text }] }
@@ -506,7 +532,7 @@ const handler = createMcpHandler(
       'add_brand',
       {
         title: 'Add a brand',
-        description: 'Staff only for now. Creates a brand workspace for this account. Before the first ad for a brand that is not on list_workspaces, ask "Which brand is this for? What\'s its website?", then pass name and website (leave website out if they have none). Staff pass kind: client for an A47 client, or test for a test brand; without kind it asks and creates nothing. A customer can have up to 5 brands. The new brand is locked until its voice is set up and approved, so it cannot make anything yet. Free. It does not publish.',
+        description: brandToolsNote() + 'Creates a brand workspace for this account. Before the first ad for a brand that is not on list_workspaces, ask "Which brand is this for? What\'s its website?", then pass name and website (leave website out if they have none). Staff pass kind: client for an A47 client, or test for a test brand; without kind it asks and creates nothing. A customer can have up to 5 brands. The new brand is locked until its voice is set up and approved, so it cannot make anything yet. Free. It does not publish.',
         inputSchema: z.object({
           name: z.string().min(1).max(BRAND_NAME_MAX),
           website: z.string().max(2000).optional(),
@@ -533,10 +559,35 @@ const handler = createMcpHandler(
       },
     )
     server.registerTool(
+      'archive_brand',
+      {
+        title: 'Archive a brand',
+        description: brandToolsNote() + 'Archives a brand made with add_brand, for example when they say "remove Kettle & Co". Pass workspaceId. The first call says what archiving does and asks: tell them, and only if they say yes call again with confirm: true. Archiving removes the brand from their brands and frees one of their brand slots; its ads, posts and voice are kept and its automations stop. Nothing is deleted. Brands made in Mission Control are archived there, not here. Free. It does not publish.',
+        inputSchema: z.object({
+          workspaceId: z.uuid(),
+          confirm: z.boolean().optional(),
+        }),
+        annotations: { readOnlyHint: false, destructiveHint: true },
+      },
+      async (input, ctx) => {
+        const actor = actorFromAuth(ctx.http?.authInfo)
+        if (!actor) return serverError()
+        if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
+        try {
+          const outcome = await archiveBrand(await createServiceClient(), actor.publisherId, input)
+          if (outcome.isError) return { isError: true as const, content: [{ type: 'text' as const, text: outcome.text }] }
+          return textResult(outcome.text)
+        } catch (error) {
+          console.error('[api/mcp] archive_brand failed', error instanceof Error ? error.message : 'unknown')
+          return serverError()
+        }
+      },
+    )
+    server.registerTool(
       'set_up_brand_voice',
       {
         title: 'Set up a brand voice',
-        description: 'Staff only for now. Sets up the voice of a brand made with add_brand, which stays locked until its voice is approved. Pass workspaceId. With no answers it returns three short questions: ask them, then call again with answers (audience, sound, avoid) and link if the brand has a website or shop page (the website saved with add_brand is used otherwise). It drafts the voice and returns it with a versionId: show the draft and ask if it sounds right. Only when they say yes, call again with approveVersionId; that makes it the brand voice and unlocks the brand so make_ad can use it. New answers make a new draft. A brand whose voice is already set cannot be set up again here. Free. It does not publish.',
+        description: brandToolsNote() + 'Sets up the voice of a brand made with add_brand, which stays locked until its voice is approved. Pass workspaceId. With no answers it returns three short questions: ask them, then call again with answers (audience, sound, avoid) and link if the brand has a website or shop page (the website saved with add_brand is used otherwise). It drafts the voice and returns it with a versionId: show the draft and ask if it sounds right. Only when they say yes, call again with approveVersionId; that makes it the brand voice and unlocks the brand so make_ad can use it. New answers make a new draft. To change the voice of a live brand made with add_brand, call it with only workspaceId: it returns the answers behind the current voice; ask what to change, then call again with all three answers. Approving that draft replaces the voice (the old one is kept); until then ads keep the current voice. Free. It does not publish.',
         inputSchema: z.object({
           workspaceId: z.uuid(),
           link: z.string().max(2000).optional(),
@@ -572,8 +623,11 @@ const handler = createMcpHandler(
         annotations: { readOnlyHint: false },
       },
       async ({ storeUrl }, ctx) => {
-        const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
-        if (!publisherId) return serverError()
+        const auth = actorFromAuth(ctx.http?.authInfo)
+        if (!auth) return serverError()
+        const publisherId = auth.publisherId
+        // ENG-1987: setting up the brand from a store link always changes it, so it needs media:write.
+        if (!auth.canSpend) return textResult(READ_ONLY_BRAND_EDIT)
         try {
           const service = await createServiceClient()
           const actor = await mcpToolActorForPublisher(publisherId, service)

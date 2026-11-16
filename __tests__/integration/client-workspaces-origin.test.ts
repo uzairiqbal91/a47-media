@@ -43,6 +43,29 @@ describe('client_workspaces.origin (ENG-2109)', () => {
     expect(origins).toEqual({ client: 'mission_control', test: 'chat' })
   })
 
+  it('ENG-2110: archiving a brand frees one of the 5 slots', async () => {
+    const result = await inRolledBackTxn(async (db) => {
+      const user = await seedUser(db)
+      const ids: string[] = []
+      for (let i = 1; i <= 5; i++) {
+        ids.push((await db.query<{ id: string }>(`SELECT public.create_brand_workspace($1, $2, $3, null, false, 5) AS id`, [user, `Brand ${i}`, `brand-${i}`])).rows[0].id)
+      }
+      let sixth = 'created'
+      try {
+        await db.query('SAVEPOINT at_limit')
+        await db.query(`SELECT public.create_brand_workspace($1, 'Brand 6', 'brand-6', null, false, 5)`, [user])
+      } catch (error) {
+        sixth = (error as Error).message
+        await db.query('ROLLBACK TO SAVEPOINT at_limit')
+      }
+      await db.query(`UPDATE client_workspaces SET archived_at = now() WHERE id = $1`, [ids[0]])
+      const afterArchive = (await db.query<{ id: string }>(`SELECT public.create_brand_workspace($1, 'Brand 6', 'brand-6', null, false, 5) AS id`, [user])).rows[0].id
+      return { sixth, afterArchive: Boolean(afterArchive) }
+    })
+    expect(result.sixth).toContain('brand_limit')
+    expect(result.afterArchive).toBe(true)
+  })
+
   it('only the server may set or change it', async () => {
     const ids = await asAdmin(async (db) => {
       const user = await seedUser(db)

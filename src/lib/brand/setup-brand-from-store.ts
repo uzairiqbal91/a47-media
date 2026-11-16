@@ -7,6 +7,7 @@ import { extractWebsiteBrand, type WebsiteBrandSignal } from '@/lib/ingest/websi
 import type { VisualIdentity } from '@/lib/ingest/visual-identity'
 import { contrastRatio, READABLE_CONTRAST } from '@/lib/brand/text-contrast'
 import { httpLogoUrl, loadPersonalBrand, type PersonalBrand } from '@/lib/brand/load-personal-brand'
+import { BRAND_NEEDED, BRAND_NEEDED_TEXT } from '@/lib/workspace/brand-launch'
 import {
   brandColorsFromHexes,
   resolvePersonalBrandKit,
@@ -54,6 +55,7 @@ export async function setupPersonalBrandFromStore(
   }
   const saved = await savePersonalBrandFields(service, userId, look)
   if (!saved.ok) {
+    if (saved.reason === BRAND_NEEDED) return { ok: false, error: BRAND_NEEDED_TEXT }
     console.error('[setupPersonalBrandFromStore] save failed', saved.reason)
     return { ok: false, error: 'The brand could not be saved.' }
   }

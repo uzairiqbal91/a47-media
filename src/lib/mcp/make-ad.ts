@@ -25,6 +25,7 @@ import {
 import { NO_PRODUCT_IMAGE, readProductFacts } from '@/lib/ads/read-product-link'
 import { resolvePersonalBrandKit } from '@/lib/brand/personal-brand-kit'
 import { chooseAdBrandWorkspace, type AdBrandWorkspace } from '@/lib/mcp/ad-brand-workspace'
+import { pickBrandWhenNoneNamed } from '@/lib/mcp/pick-brand'
 import { resolveVideoKit } from '@/lib/clip-reel/video-kit-store'
 import type { MediaLinkResult } from '@/lib/mcp/b2c-media-links'
 import { saveProductReference } from '@/lib/mcp/product-reference'
@@ -204,13 +205,30 @@ async function queueStartedCheck(ad: Parameters<QueueCheck>[0]): Promise<boolean
 }
 
 async function defaultChooseBrand(publisherId: string, requested: string | undefined): Promise<AdBrandWorkspace> {
-  // No brand named: the caller's own brand, as before, with no database call.
-  if (!requested) return { ok: true, workspaceId: null, name: null }
-  return chooseAdBrandWorkspace(await createServiceClient(), publisherId, requested)
+  const service = await createServiceClient()
+  if (requested) return chooseAdBrandWorkspace(service, publisherId, requested)
+  // ENG-2119: no brand named. Their only brand (named in the quote), or a question; a customer before the
+  // launch keeps their own brand, as before.
+  const pick = await pickBrandWhenNoneNamed(service, publisherId)
+  switch (pick.kind) {
+    case 'own':
+      return { ok: true, workspaceId: null, name: null }
+    case 'brand':
+      return chooseAdBrandWorkspace(service, publisherId, pick.workspaceId)
+    case 'ask':
+      return { ok: false, text: pick.text, isError: false, reason: 'ask' }
+    case 'unread':
+      return { ok: false, text: pick.text, isError: true, reason: 'unread' }
+  }
 }
 
 function failed(text: string): MediaLinkResult {
   return { text, error: true }
+}
+
+/** ENG-2120: a price quote or a question for the person is a normal answer, not a tool error. */
+function asked(text: string): MediaLinkResult {
+  return { text }
 }
 
 export async function makeAd(
@@ -219,7 +237,7 @@ export async function makeAd(
   deps: MakeAdDeps = {},
 ): Promise<MediaLinkResult> {
   const request = resolveMakeAdRequest(input)
-  if (!request.ok) return failed(request.ask)
+  if (!request.ok) return asked(request.ask)
   const refused = await reelModeRefusal(publisherId, input.mode, deps.lookupActor)
   if (refused) return failed(refused)
 
@@ -236,7 +254,7 @@ export async function makeAd(
 
   // Checked before any quote or charge: a brand the caller may not use, or one still locked, stops here.
   const chosen = await (deps.chooseBrand ?? defaultChooseBrand)(publisherId, input.workspaceId)
-  if (!chosen.ok) return failed(chosen.text)
+  if (!chosen.ok) return chosen.reason === 'ask' ? asked(chosen.text) : failed(chosen.text)
   const workspaceId = chosen.workspaceId
   const brandLine = chosen.name ? `Brand: ${chosen.name}.\n` : ''
 
@@ -272,7 +290,7 @@ export async function makeAd(
     idempotencyBase(input, request.count, request.durationSec, request.mode ?? 'ad', quote.usageCents, imageUrl, coloured.map((plan) => plan.prompt), workspaceId),
   )
   if (!charge.ready) {
-    return failed(brandLine + adSetQuoteText(quote, {
+    return asked(brandLine + adSetQuoteText(quote, {
       product: read.facts.product,
       category: read.facts.category,
       imageUrl,

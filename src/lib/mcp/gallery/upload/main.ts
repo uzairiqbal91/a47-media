@@ -471,7 +471,9 @@ async function generate() {
   try {
     const name = kind === 'image' ? 'start_image' : 'start_video'
     let result = await app.callServerTool({ name, arguments: args })
-    if (kind === 'video' && result.isError) {
+    // ENG-2120: the price quote is a normal answer now. retryCents only answers for a new quote line, so a
+    // started video (no quote line) never repeats.
+    if (kind === 'video') {
       const next = retryCents(textOf(result, ''), cents)
       if (next != null) {
         cents = next

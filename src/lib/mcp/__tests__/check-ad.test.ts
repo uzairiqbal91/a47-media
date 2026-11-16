@@ -430,7 +430,7 @@ describe('checkAd', () => {
     const options = { client: client as unknown as SupabaseClient, actor: staff, review }
     const quoted = await checkAd(CALLER, { mediaId: MEDIA }, options)
     const quoteId = quoteIdFrom(quoted.text)
-    expect(quoted.error).toBe(true)
+    expect(quoted.error).toBeUndefined() // ENG-2120: a quote is a normal answer
     expect(quoted.text).toBe(checkAdQuoteText(quoteId))
     expect(AD_REVIEW_HOLD_CENTS).toBe(usageCents(0.3))
     expect(review).not.toHaveBeenCalled()

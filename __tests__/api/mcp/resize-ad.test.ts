@@ -6,7 +6,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { POST } from '@/app/api/mcp/route'
 import { LINK_NOT_FOUND, LINK_SERVER_ERROR } from '@/lib/mcp/b2c-media-links'
-import { resizeAd, resizeAdQuoteText, type ResizeAdDeps, type ResizeAdInput } from '@/lib/mcp/resize-ad'
+import { resizeAd, resizeAdQuoteText, SHAPE_AND_UPSCALE, SHAPE_AND_UPSCALE_QUOTE, type ResizeAdDeps, type ResizeAdInput } from '@/lib/mcp/resize-ad'
 import { MCP_TOOL_ROLE_REFUSAL_SUFFIX } from '@/lib/mcp/tool-access'
 import { createServiceClient } from '@/lib/supabase/server'
 import { lumaReframeCents, topazUpscaleCents } from '@/lib/usage/prices'
@@ -302,7 +302,7 @@ describe('resize_ad quote', () => {
     const client = memory(video())
     const { result, deps } = await quote(client)
     const cents = lumaReframeCents('720p', 8)
-    expect(result.error).toBe(true)
+    expect(result.error).toBeUndefined() // ENG-2120: a quote is a normal answer
     expect(result.text).toBe(resizeAdQuoteText(QUOTE, cents))
     expect(result.text).toMatch(/^This would use \$[0-9]+\.[0-9]{2}\. Say yes to start\. Nothing is posted\. quoteId: /)
     expect(client.quotes[0]).toMatchObject({
@@ -332,7 +332,7 @@ describe('resize_ad quote', () => {
     expect(result.text).toContain('confirmedUsageCents: 12345.')
   })
 
-  it('adds the Topaz quote when sharpening too', async () => {
+  it('ENG-1987: a new shape plus sharpening is refused before any quote (it would sharpen the original)', async () => {
     const client = memory(video())
     const quoteUpscale = vi.fn(async () => ({ cents: topazUpscaleCents(4) }) as Awaited<ReturnType<NonNullable<ResizeAdDeps['quoteUpscale']>>>)
     const { result } = await quote(
@@ -340,13 +340,9 @@ describe('resize_ad quote', () => {
       { mediaId: MEDIA, aspectRatio: '1:1', upscale: true },
       { quoteUpscale, inspectUpscale: async () => upscaleSource() },
     )
-    const cents = lumaReframeCents('720p', 8) + topazUpscaleCents(4)
-    expect(result.text).toBe(resizeAdQuoteText(QUOTE, cents))
-    expect(client.quotes[0]).toMatchObject({
-      reframe_cents: lumaReframeCents('720p', 8),
-      upscale_cents: topazUpscaleCents(4),
-      upscale: true,
-    })
+    expect(result).toEqual({ text: SHAPE_AND_UPSCALE, error: true })
+    expect(quoteUpscale).not.toHaveBeenCalled()
+    expect(client.quotes).toHaveLength(0)
   })
 
   it('squares a short ad when no shape is given', async () => {
@@ -607,6 +603,18 @@ describe('resize_ad confirm', () => {
     )
     expect(started.text).toContain('Nothing was posted.')
     expect(deps.startReframe).toHaveBeenCalledTimes(1)
+  })
+
+  it('ENG-1987: an older quote for a shape plus sharpening is not started, and says nothing was charged', async () => {
+    const client = memory(video())
+    const quoted = await resizeAd(CALLER, { mediaId: MEDIA, aspectRatio: '1:1' }, baseDeps(client))
+    // A combined quote saved before the refusal existed.
+    Object.assign(client.quotes[0] ?? {}, { upscale: true })
+    const deps = baseDeps(client)
+    const result = await resizeAd(CALLER, { quoteId: quoteIdFrom(quoted.text), confirmedUsageCents: lumaReframeCents('720p', 8) }, deps)
+    expect(result).toEqual({ text: SHAPE_AND_UPSCALE_QUOTE, error: true })
+    expect(deps.startReframe).not.toHaveBeenCalled()
+    expect(client.quotes[0]?.state).toBe('quoted')
   })
 
   it('does not start when reframe is switched off', async () => {

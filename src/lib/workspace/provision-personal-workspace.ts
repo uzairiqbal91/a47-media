@@ -21,6 +21,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { createServiceClient } from '@/lib/supabase/server'
 import { generateSlug } from './workspace-types'
+import { BRAND_NEEDED, mayCreatePersonalWorkspace } from './brand-launch'
+import { isStaffActor } from './resolve-workspace-actor'
 
 /** How many times to re-probe a fresh slug when a DIFFERENT user's identical slug base races us. */
 const SLUG_RETRY_ATTEMPTS = 5
@@ -56,6 +58,7 @@ export interface ProvisionPersonalWorkspaceError {
 export async function provisionPersonalWorkspace(
   userId: string,
   injectedClient?: SupabaseClient,
+  deps: { isStaff?: typeof isStaffActor } = {},
 ): Promise<ProvisionPersonalWorkspaceResult | ProvisionPersonalWorkspaceError> {
   const client = injectedClient ?? (await createServiceClient())
   try {
@@ -63,6 +66,12 @@ export async function provisionPersonalWorkspace(
     const existing = await findPersonalWorkspace(client, userId)
     if (existing) {
       return { ok: true, workspaceId: existing.id, created: false, hasLens: existing.lens_id != null }
+    }
+
+    // ENG-2111: personal workspaces are retired. Staff create a brand instead; customers still get one
+    // until the brand tools open to them (`brand-launch.ts`). A failed staff check counts as a customer.
+    if (!mayCreatePersonalWorkspace(await (deps.isStaff ?? isStaffActor)(client, userId))) {
+      return { ok: false, reason: BRAND_NEEDED }
     }
 
     // 2. Anchor lens — definitive preferred, else any lens with a CURRENT version (resolveRunAnchors
