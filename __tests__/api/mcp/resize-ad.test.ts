@@ -302,7 +302,7 @@ describe('resize_ad quote', () => {
     const client = memory(video())
     const { result, deps } = await quote(client)
     const cents = lumaReframeCents('720p', 8)
-    expect(result.error).toBe(true)
+    expect(result.error).toBeUndefined() // ENG-2120: a quote is a normal answer
     expect(result.text).toBe(resizeAdQuoteText(QUOTE, cents))
     expect(result.text).toMatch(/^This would use \$[0-9]+\.[0-9]{2}\. Say yes to start\. Nothing is posted\. quoteId: /)
     expect(client.quotes[0]).toMatchObject({

@@ -183,8 +183,8 @@ describe('estimate and start_video quotes', () => {
     if (!quote.ok) return
     const missing = await startVideo(PUBLISHER_ID, input)
     const stale = await startVideo(PUBLISHER_ID, { ...input, confirmedUsageCents: quote.usageCents + 1 })
-    expect(missing.error).toBe(true)
-    expect(stale.error).toBe(true)
+    expect(missing.error).toBeUndefined() // ENG-2120
+    expect(stale.error).toBeUndefined()
     expect(missing.text).toBe(`This would use ${quote.usageDollars}. Say yes to start it. confirmedUsageCents: ${quote.usageCents}.`)
     expect(runPublisherVideoPost).not.toHaveBeenCalled()
     const estimate = await estimateVideoCost(PUBLISHER_ID, input)
@@ -783,7 +783,7 @@ describe('chat photo on start_video', () => {
     expect(saveChatPhotoFromHost).not.toHaveBeenCalled()
     expect(createServiceClient).not.toHaveBeenCalled()
     const started = await startVideo(PUBLISHER_ID, { prompt: 'animate this', photo: CHAT_PHOTO })
-    expect(started.error).toBe(true)
+    expect(started.error).toBeUndefined() // ENG-2120: the quote
     expect(started.text).toContain(`confirmedUsageCents: ${MCP_VIDEO_CENTS}`)
     expect(saveChatPhotoFromHost).not.toHaveBeenCalled()
     expect(runPublisherVideoPost).not.toHaveBeenCalled()
@@ -863,7 +863,7 @@ describe('chat photo on start_video', () => {
     } as never)
 
     const quoted = await startVideo(PUBLISHER_ID, { prompt: 'animate this', photoToken: token })
-    expect(quoted.error).toBe(true)
+    expect(quoted.error).toBeUndefined() // ENG-2120: the quote
     expect(quoted.text).toContain(`confirmedUsageCents: ${MCP_VIDEO_CENTS}`)
     expect(quoted.text).not.toContain(IMAGE_ID)
     expect(runPublisherVideoPost).not.toHaveBeenCalled()

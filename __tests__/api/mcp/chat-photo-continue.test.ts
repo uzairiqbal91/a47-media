@@ -21,7 +21,7 @@ describe('continueDroppedPhoto', () => {
       async (name, args) => {
         calls.push({ name, args })
         if (calls.length === 1) {
-          return { isError: true, text: 'This would use $0.62. Say yes to start it. confirmedUsageCents: 62.', item: null }
+          return { isError: false, text: 'This would use $0.62. Say yes to start it. confirmedUsageCents: 62.', item: null }
         }
         return {
           isError: false,
