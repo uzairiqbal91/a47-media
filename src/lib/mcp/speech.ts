@@ -221,7 +221,8 @@ export async function startSpeech(
 
   const quote = prepareMcpSpeechQuote(parsed.data)
   if (!quote.ok) return failed(quote.message)
-  if (parsed.data.confirmedUsageCents !== quote.usageCents) return failed(quoteLine(quote.usageCents))
+  // ENG-2120: a quote is a normal answer, not a tool error.
+  if (parsed.data.confirmedUsageCents !== quote.usageCents) return { text: quoteLine(quote.usageCents) }
 
   const voiceItem = (id: string, status: string) => generationViewItem({
     id,

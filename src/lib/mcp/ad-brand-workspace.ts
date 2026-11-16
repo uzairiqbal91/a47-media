@@ -21,8 +21,11 @@ import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 export type AdBrandWorkspace =
   /** `workspaceId: null` is the caller's own (personal) brand, as before brand workspaces. */
   | { ok: true; workspaceId: string | null; name: string | null }
-  /** `reason`: `refused` (not a brand this caller may use), `locked` (voice not approved yet), `unread` (try again). */
-  | { ok: false; text: string; isError: boolean; reason: 'refused' | 'unread' }
+  /**
+   * `reason`: `refused` (not a brand this caller may use), `locked` (voice not approved yet), `unread` (try again),
+   * `ask` (ENG-2120: a question for the person, such as "which brand?", not a failure).
+   */
+  | { ok: false; text: string; isError: boolean; reason: 'refused' | 'unread' | 'ask' }
   | { ok: false; text: string; isError: false; reason: 'locked'; name: string }
 
 export const AD_WORKSPACE_REFUSAL =
@@ -59,7 +62,7 @@ export async function chooseAdBrandWorkspace(
     if (actor.workspace.created_by !== publisherId) return { ok: false, text: AD_WORKSPACE_REFUSAL, isError: false, reason: 'refused' }
     // ENG-2119: once their own brand is retired, the old personal workspace becomes a brand with add_brand.
     if (personalBrandRetired(await (deps.isStaff ?? isStaffActor)(service, publisherId))) {
-      return { ok: false, text: FIRST_BRAND_FROM_PERSONAL_TEXT, isError: false, reason: 'refused' }
+      return { ok: false, text: FIRST_BRAND_FROM_PERSONAL_TEXT, isError: false, reason: 'ask' }
     }
     return { ok: true, workspaceId: null, name: null }
   }

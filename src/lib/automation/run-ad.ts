@@ -220,7 +220,7 @@ export async function executeAdAutomation(
   if (!brand.ok) {
     const message = brand.reason === 'locked'
       ? adBrandLockedMessage(brand.name)
-      : brand.reason === 'refused'
+      : brand.reason === 'refused' || brand.reason === 'ask'
         ? AD_BRAND_REFUSED_MESSAGE
         : AD_BRAND_UNREAD_MESSAGE
     // A read error is not the automation's fault: the next run tries again. A refusal would repeat.
