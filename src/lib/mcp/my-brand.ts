@@ -100,7 +100,11 @@ export const READ_ONLY_BRAND_EDIT =
 
 /** Whether a my_brand call changes anything (colours, logo or voice), as opposed to reading. */
 export function myBrandEdits(input: { colors?: unknown; logoUrl?: unknown; voice?: unknown }): boolean {
-  return input.colors !== undefined || input.logoUrl !== undefined || input.voice !== undefined
+  // An empty colours object changes nothing, the same as runMyBrand reads it.
+  const colors = input.colors && typeof input.colors === 'object'
+    ? Object.values(input.colors as Record<string, unknown>).some((value) => value !== undefined)
+    : input.colors !== undefined
+  return colors || input.logoUrl !== undefined || input.voice !== undefined
 }
 
 /** Read with no fields. Pass colors, logoUrl, or voice to change only those. */

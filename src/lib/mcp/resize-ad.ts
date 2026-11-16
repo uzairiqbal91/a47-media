@@ -138,6 +138,10 @@ export type ResizeAdDeps = {
 export const SHAPE_AND_UPSCALE =
   'Pick one: a new shape (aspectRatio) or sharpening to 1080p (upscale: true). Asked together, the original clip would be sharpened, not the new shape. Nothing was quoted or charged.'
 
+/** An older quote that asked for both. It was never started, so nothing was charged for it. */
+export const SHAPE_AND_UPSCALE_QUOTE =
+  'That quote asked for a new shape and sharpening together, which is now two separate steps. It was not started and nothing was charged. Ask for a new shape, or for sharpening, on its own.'
+
 export function resizeAdQuoteText(quoteId: string, cents: number): string {
   const dollars = formatUsageDollars(cents)
   return `This would use ${dollars}. Say yes to start. Nothing is posted. quoteId: ${quoteId}. confirmedUsageCents: ${cents}.`
@@ -688,8 +692,9 @@ async function confirmQuote(
   if (!matchesRequest(existing, input)) return text(MISMATCHED_QUOTE, true)
   if (existing.expires_at <= nowIso) return text(EXPIRED_QUOTE, true)
   if (existing.state === 'done' && existing.result_text) return replayDone(client, existing, deps)
-  if (existing.aspect_ratio && existing.upscale) return text(SHAPE_AND_UPSCALE, true)
   if (existing.state === 'claimed') return text(REUSED_QUOTE, true)
+  // ENG-1987: a combined quote made before the refusal is never started (a done or claimed one replays above).
+  if (existing.aspect_ratio && existing.upscale) return text(SHAPE_AND_UPSCALE_QUOTE, true)
   if (input.confirmedUsageCents == null) return text(MISSING_CENTS, true)
   if (input.confirmedUsageCents !== existing.cents) return text(MISMATCHED_QUOTE, true)
 
@@ -780,7 +785,8 @@ export async function resizeAd(
   assertToolAllowed('resize_ad', actor)
   const client = deps.client ?? await createServiceClient()
   const nowIso = new Date(deps.now?.() ?? Date.now()).toISOString()
-  if (input.aspectRatio && input.upscale === true) return text(SHAPE_AND_UPSCALE, true)
+  // A confirm (quoteId) is judged by its quote, so a finished or running one still replays.
+  if (!input.quoteId && input.aspectRatio && input.upscale === true) return text(SHAPE_AND_UPSCALE, true)
   if (input.quoteId) return confirmQuote(client, publisherId, input, input.quoteId, nowIso, deps)
   return openQuote(client, publisherId, input, nowIso, deps)
 }

@@ -367,6 +367,7 @@ describe('my_brand', () => {
 describe('ENG-1987: a view-only connection may read the brand, never change it', () => {
   it('only colours, logo or voice count as a change', () => {
     expect(myBrandEdits({})).toBe(false)
+    expect(myBrandEdits({ colors: {} })).toBe(false)
     expect(myBrandEdits({ colors: { primary: '#000000' } })).toBe(true)
     expect(myBrandEdits({ logoUrl: 'https://cdn.example/a.png' })).toBe(true)
     expect(myBrandEdits({ voice: 'Calm.' })).toBe(true)

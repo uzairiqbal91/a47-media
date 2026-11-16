@@ -193,17 +193,20 @@ export function readUploadToken(
 
 export function ownedChatPhotoPath(publisherId: string, path: string): string | null {
   if (!z.uuid().safeParse(publisherId).success) return null
-  const match = /^([0-9a-f-]{36})\/chat-photos\/([0-9a-f-]{36})\.(jpg|png|webp)$/i.exec(path)
+  // ENG-1987: `<photoId>-<attempt>.<ext>` (one file per upload attempt); `<photoId>.<ext>` from before still reads.
+  const match = /^([0-9a-f-]{36})\/chat-photos\/([0-9a-f-]{36})(-[0-9a-f]{12})?\.(jpg|png|webp)$/i.exec(path)
   if (!match) return null
   if (match[1]?.toLowerCase() !== publisherId.toLowerCase()) return null
   const id = match[2]
-  const ext = match[3]?.toLowerCase()
+  const attempt = match[3]?.toLowerCase() ?? ''
+  const ext = match[4]?.toLowerCase()
   if (!id || !ext || !z.uuid().safeParse(id).success) return null
-  return `${publisherId}/${'chat-photos'}/${id}.${ext}`
+  return `${publisherId}/${'chat-photos'}/${id}${attempt}.${ext}`
 }
 
 export function chatPhotoIdFromPath(path: string): string | null {
-  const id = path.split('/')[2]?.split('.')[0]
+  // The drop's photo id is the first 36 characters of the file name, with or without an attempt suffix.
+  const id = path.split('/')[2]?.split('.')[0]?.slice(0, 36)
   if (!id || !z.uuid().safeParse(id).success) return null
   return id
 }
@@ -382,14 +385,15 @@ export async function prepareChatPhotoUpload(
   const secret = photoSecret(deps.secret)
   if (!secret) return { ok: false, message: PHOTO_SAVE_ERROR }
   if (!withinRate(publisherId, now)) return { ok: false, message: PHOTO_RATE_ERROR }
-  const path = `${publisherId}/chat-photos/${input.photoId}.${IMAGE_MIME[mime]}`
+  // ENG-1987: one file per upload attempt, so a re-drop (say after a failed finish) never hits "already exists"
+  // and nothing is ever deleted under a racing finish. The first attempt to finish becomes the drop's photo.
+  const attempt = randomUUID().replace(/-/g, '').slice(0, 12)
+  const path = `${publisherId}/chat-photos/${input.photoId}-${attempt}.${IMAGE_MIME[mime]}`
   const store = await storeOf(deps)
-  // ENG-1987: one photo per drop. Once it is saved, a second drop is refused. Before that, a re-drop (say after
-  // a failed finish) replaces the stale upload, which would otherwise block it ("already exists").
+  // Once the drop has a saved photo, a second drop is refused.
   const saved = await store.savedPath(publisherId, input.photoId)
   if (saved === 'error') return { ok: false, message: PHOTO_SAVE_ERROR }
   if (saved) return { ok: false, message: PHOTO_ALREADY_SAVED }
-  await store.removeObject(path)
   const signedUrl = await store.signedUploadUrl(path)
   if (!signedUrl) return { ok: false, message: PHOTO_SAVE_ERROR }
   return {
@@ -445,7 +449,10 @@ export async function finishChatPhotoUpload(
     publisherId: upload.publisherId,
     storagePath: upload.path,
   })
-  if (saved === 'error') return { ok: false, message: PHOTO_SAVE_ERROR }
+  if (saved === 'error') {
+    await store.removeObject(upload.path)
+    return { ok: false, message: PHOTO_SAVE_ERROR }
+  }
   if (saved === 'exists') {
     // ENG-1987: this drop already saved a photo. Only the same file finishing again is fine; a second file
     // (another type) would be orphaned while the drop keeps pointing at the first.

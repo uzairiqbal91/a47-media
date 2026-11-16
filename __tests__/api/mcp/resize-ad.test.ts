@@ -6,7 +6,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { POST } from '@/app/api/mcp/route'
 import { LINK_NOT_FOUND, LINK_SERVER_ERROR } from '@/lib/mcp/b2c-media-links'
-import { resizeAd, resizeAdQuoteText, SHAPE_AND_UPSCALE, type ResizeAdDeps, type ResizeAdInput } from '@/lib/mcp/resize-ad'
+import { resizeAd, resizeAdQuoteText, SHAPE_AND_UPSCALE, SHAPE_AND_UPSCALE_QUOTE, type ResizeAdDeps, type ResizeAdInput } from '@/lib/mcp/resize-ad'
 import { MCP_TOOL_ROLE_REFUSAL_SUFFIX } from '@/lib/mcp/tool-access'
 import { createServiceClient } from '@/lib/supabase/server'
 import { lumaReframeCents, topazUpscaleCents } from '@/lib/usage/prices'
@@ -603,6 +603,18 @@ describe('resize_ad confirm', () => {
     )
     expect(started.text).toContain('Nothing was posted.')
     expect(deps.startReframe).toHaveBeenCalledTimes(1)
+  })
+
+  it('ENG-1987: an older quote for a shape plus sharpening is not started, and says nothing was charged', async () => {
+    const client = memory(video())
+    const quoted = await resizeAd(CALLER, { mediaId: MEDIA, aspectRatio: '1:1' }, baseDeps(client))
+    // A combined quote saved before the refusal existed.
+    Object.assign(client.quotes[0] ?? {}, { upscale: true })
+    const deps = baseDeps(client)
+    const result = await resizeAd(CALLER, { quoteId: quoteIdFrom(quoted.text), confirmedUsageCents: lumaReframeCents('720p', 8) }, deps)
+    expect(result).toEqual({ text: SHAPE_AND_UPSCALE_QUOTE, error: true })
+    expect(deps.startReframe).not.toHaveBeenCalled()
+    expect(client.quotes[0]?.state).toBe('quoted')
   })
 
   it('does not start when reframe is switched off', async () => {

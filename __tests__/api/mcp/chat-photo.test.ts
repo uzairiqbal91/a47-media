@@ -558,16 +558,31 @@ describe('ENG-1987: one drop, one photo, within limits', () => {
     return { token: prepared.token, path: upload.path }
   }
 
-  it('a re-drop after a failed finish replaces the stale upload instead of being blocked', async () => {
+  it('a re-drop after a failed finish gets its own file, so it is never blocked and nothing is deleted', async () => {
     const store = memoryStore()
     const first = await prepare(store)
     store.objects.set(first.path, png())
-    // The finish never ran (say the network dropped). The stale file is still there.
+    // The finish never ran (say the network dropped). A re-drop uploads to a new file.
     const again = await prepare(store)
-    expect(again.path).toBe(first.path)
-    expect(store.objects.has(first.path)).toBe(false)
+    expect(again.path).not.toBe(first.path)
+    expect(again.path).toMatch(new RegExp(`/chat-photos/${photoId}-[0-9a-f]{12}\\.png$`))
+    expect(store.objects.has(first.path)).toBe(true)
     store.objects.set(again.path, png())
     expect(await finishChatPhotoUpload(PUBLISHER_ID, again.token, opts(store))).toEqual({ ok: true, id: photoId })
+    expect(store.rows[0]?.storagePath).toBe(again.path)
+  })
+
+  it('when two attempts both finish, the first one wins and the second is refused and removed', async () => {
+    const store = memoryStore()
+    const a = await prepare(store)
+    const b = await prepare(store)
+    store.objects.set(a.path, png())
+    store.objects.set(b.path, png())
+    expect((await finishChatPhotoUpload(PUBLISHER_ID, a.token, opts(store))).ok).toBe(true)
+    expect(await finishChatPhotoUpload(PUBLISHER_ID, b.token, opts(store))).toEqual({ ok: false, message: PHOTO_ALREADY_SAVED })
+    expect(store.objects.has(a.path)).toBe(true)
+    expect(store.objects.has(b.path)).toBe(false)
+    expect(store.rows).toEqual([{ id: photoId, publisherId: PUBLISHER_ID, storagePath: a.path }])
   })
 
   it('once a photo is saved, a second drop is refused', async () => {
