@@ -99,6 +99,13 @@ export function adCaptionPlacement(cast: AdTemplate['cast']): typeof AD_CAPTION_
   return adCaptionAnchor(cast) === 'lower' ? AD_CAPTION_PLACEMENT_LOWER : AD_CAPTION_PLACEMENT_UPPER
 }
 
+/**
+ * ENG-2070 item 6: an image ad's captions are not added to the image. Nothing lays text over a
+ * start_image still, so the plan says so instead of promising it.
+ */
+export const AD_IMAGE_CAPTIONS_NOT_ADDED =
+  'The captions are not added to the image. start_image makes the picture only. Add the headline, offer and call to action in Canva or another editor, where captionPlacement says.'
+
 /** An image ad's three captions share one frame: the headline at the top of the safe box, the offer and the call to action at the bottom. */
 export const AD_IMAGE_CAPTION_PLACEMENT =
   'Inside REEL_SAFE_RECT: the headline at the top of the box, the offer and the call to action at the bottom, 6% each side clear. For the feed, start the image again with shape Square and keep the captions inside the middle square.'
@@ -275,7 +282,8 @@ export type AdPlan = {
 
 /**
  * The plan for the image template (ENG-1951): one still through start_image, no beats and no length.
- * The three captions are laid over the still after, the way video captions are burned in after.
+ * ENG-2070 item 6: nothing lays the three captions over the still. The plan says so in `notes`
+ * (AD_IMAGE_CAPTIONS_NOT_ADDED); the person adds them in an editor, where `captionPlacement` says.
  */
 export type AdImagePlan = {
   medium: 'image'
@@ -803,6 +811,7 @@ function planImageAd(brief: AdBrief, template: AdTemplate, style: AdStyle, alias
     missing.push('claim')
     notes.push('H5 Bold claim had no claim from the brief, so the hook line is the headline.')
   }
+  notes.push(AD_IMAGE_CAPTIONS_NOT_ADDED)
   if (brief.durationSec !== undefined) notes.push('An image has no length; durationSec was not used.')
   if (!template.styles.includes(style.id)) {
     notes.push(`${style.name} is not a style ${template.name} lists (${template.styles.join(', ')}). It runs, but check the look fits.`)

@@ -156,7 +156,7 @@ export type AdTemplate = {
   camera?: string
   /** `image` plans one still through start_image instead of a video (ENG-1951). Unset means video. */
   medium?: 'image'
-  /** The one frame of an image template: what is in it, and the captions laid over it after. */
+  /** The one frame of an image template: what is in it, and its captions (added by the person in an editor; ENG-2070). */
   still?: {
     action: string
     captions: readonly { slot: 'headline' | 'offer' | 'cta'; text: string }[]
@@ -399,10 +399,10 @@ export const AD_TEMPLATES: readonly AdTemplate[] = [
     camera: 'Locked-off camera on a tripod. Each shot is one still photograph, framed like a product photo.',
     rule: 'Every shot is a still photograph: no camera movement, nothing moves inside the frame, hard cuts only, no transitions.',
     beats: [
-      { startSec: 0, endSec: 3, job: 'hook', camera: 'Still photograph, hard cut in.', action: '{product} centred on a plain surface, held still, room above it for a headline.', onScreen: '{hook}', cutdown: true },
+      { startSec: 0, endSec: 3, job: 'hook', camera: 'Still photograph, hard cut in.', action: '{product} centred on a plain surface, held still, with plain empty space above it.', onScreen: '{hook}', cutdown: true },
       { startSec: 3, endSec: 6, job: 'demo', camera: 'Hard cut to a second still.', action: '{product} from another angle, closer, the label readable.', cutdown: true },
       { startSec: 6, endSec: 9, job: 'proof', camera: 'Hard cut to a third still.', action: '{product} beside what it is for, in use but frozen.', onScreen: 'For {problem}' },
-      { startSec: 9, endSec: 12, job: 'offer', camera: 'Hard cut to a fourth still.', action: '{product} centred again with clear space for the offer.', onScreen: '{offer}' },
+      { startSec: 9, endSec: 12, job: 'offer', camera: 'Hard cut to a fourth still.', action: '{product} centred again, with plain empty space around it.', onScreen: '{offer}' },
       { startSec: 12, endSec: 15, job: 'cta', camera: 'Hold the last still.', action: '{product} alone on the surface, nothing else in frame.', onScreen: '{cta}', cutdown: true },
     ],
   },
@@ -417,7 +417,7 @@ export const AD_TEMPLATES: readonly AdTemplate[] = [
     evidence: 'Ken’s ENG-1881 count (4 Nov 2026): 34 image ads of 220 pulled, Death Wish Coffee’s Meta ads among them. The ENG-1829 detector labels these "image". No image ad studied for layout.',
     tags: { category: ['any'], audience: ['cold', 'warm'], needs: ['look-good'] },
     camera: 'One still photograph, framed like a product photo. Locked-off camera.',
-    rule: 'A single still image, nothing in motion. Clear space above and below the product for the headline, the offer and the call to action, which are laid over it after.',
+    rule: 'A single still image, nothing in motion. Plain empty space above and below the product.',
     beats: [],
     still: {
       action: '{product} centred on the surface, sharp, the label readable, lit as the hero. Nothing else competes with it.',

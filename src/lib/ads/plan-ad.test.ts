@@ -2,10 +2,11 @@ import { describe, expect, it } from 'vitest'
 import { AD_AUDIENCES, AD_CATEGORIES, AD_DURATION_MAX, AD_FORMAT_ALIASES, AD_FORMAT_IDS, AD_PRODUCT_NEEDS, AD_TEMPLATES, AD_VIDEO_TEMPLATES, adTemplateMaxSec, findAdFormatAlias, findAdTemplate } from '@/lib/ads/ad-templates'
 import { AD_STYLES, findAdStyle } from '@/lib/ads/ad-styles'
 import { AD_GOALS, AD_HOOK_PATTERN_IDS, AD_HOOK_PATTERNS, findAdHookPattern } from '@/lib/ads/ad-hooks'
-import { AD_CAPTION_LOOK_RULE, AD_CAPTION_PLACEMENT_LOWER, AD_CAPTION_PLACEMENT_UPPER, AD_CAPTION_SAFE_AREA, AD_CLAIM_RULE, AD_PROMPT_CONTINUOUS_SPEECH, AD_SOUND_SPOKEN, AD_SOUND_WORDLESS, listAdLibrary, planAd, productReferenceName, speechWordFloor, spokenWordCount } from '@/lib/ads/plan-ad'
+import { AD_CAPTION_LOOK_RULE, AD_IMAGE_CAPTIONS_NOT_ADDED, AD_CAPTION_PLACEMENT_LOWER, AD_CAPTION_PLACEMENT_UPPER, AD_CAPTION_SAFE_AREA, AD_CLAIM_RULE, AD_PROMPT_CONTINUOUS_SPEECH, AD_SOUND_SPOKEN, AD_SOUND_WORDLESS, listAdLibrary, planAd, productReferenceName, speechWordFloor, spokenWordCount } from '@/lib/ads/plan-ad'
 
 /** The plan's own notes, without the plan check's (ENG-2015 part 4; `plan-check.test.ts` covers those). */
-const ownNotes = (plan: { notes: string[] }) => plan.notes.filter((note) => !note.startsWith('Plan check'))
+// The plan check's report, and the image plan's fixed "captions are not added" note (ENG-2070), are on every plan.
+const ownNotes = (plan: { notes: string[] }) => plan.notes.filter((note) => !note.startsWith('Plan check') && note !== AD_IMAGE_CAPTIONS_NOT_ADDED)
 
 describe('ad template library', () => {
   it('has one template per ENG-1829 format, in the same order', () => {
