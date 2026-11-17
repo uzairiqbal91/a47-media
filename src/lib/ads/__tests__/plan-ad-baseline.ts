@@ -11,6 +11,8 @@
  * ENG-2015 part 4: the plan check's own report (`planCheck` and the "Plan check" notes) is left out of
  * the hash, so the baseline moves only where the check's one fix changed the captions: the spoken
  * templates (talking head, reaction, presenter, versus, problem), whose middle beats were spoken with no caption.
+ * ENG-2070 items 5 and 6: the slideshow and image shots no longer ask for room for a headline or an offer,
+ * and the image plan notes that its captions are not added. That moves the slideshow and image hashes.
  */
 import { createHash } from 'node:crypto'
 import { AD_TEMPLATES } from '@/lib/ads/ad-templates'
