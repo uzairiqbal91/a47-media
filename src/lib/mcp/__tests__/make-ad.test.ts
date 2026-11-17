@@ -74,6 +74,9 @@ function deps(startOne: MakeAdDeps['startOne'], saveCaptions: MakeAdDeps['saveCa
     saveProductImage: vi.fn(async () => ({ ok: true as const, id: PRODUCT_IMAGE_ID })),
     queueCheck: vi.fn(async () => true),
     autoCheckMode: () => 'check' as const,
+    // ENG-2070: no voice and no written line, so these tests keep the brand claim as the opening.
+    loadVoice: vi.fn(async () => null),
+    writeHooks: vi.fn(async (request) => request.slots.map(() => null)),
   }
 }
 

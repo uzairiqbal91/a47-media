@@ -626,12 +626,14 @@ async function replayedVideo(id: string, status: string, title: string): Promise
       ),
       item: generationViewItem({ id, type: 'video', status: 'failed', title }),
       error: true,
+      replayed: true,
     }
   }
   if (status === 'completed') {
     return {
       text: await videoReplyText('This video is already done. No new charge. The card shows it.', id),
       item: generationViewItem({ id, type: 'video', status: 'completed', title }),
+      replayed: true,
     }
   }
   return {
@@ -640,6 +642,7 @@ async function replayedVideo(id: string, status: string, title: string): Promise
       id,
     ),
     item: generationViewItem({ id, type: 'video', status: 'processing', title }),
+    replayed: true,
   }
 }
 
