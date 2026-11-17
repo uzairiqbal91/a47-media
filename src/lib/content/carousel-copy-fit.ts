@@ -2384,6 +2384,11 @@ export async function fitCarouselCopyWithFallback(params: {
    * highlight phrase ("October 31, 2026") would stand in for the whole cover: it drops them.
    */
   excludeFallbacks?: readonly CarouselCopyFitFallback[]
+  /**
+   * ENG-2133 — a higher floor than the slot's readable minimum (never a lower one): `smaller_type` sets the
+   * words no smaller than it, so a shorter candidate is tried before the type shrinks past it.
+   */
+  floorPx?: { headline?: number; body?: number }
 }): Promise<CarouselCopyFitFallbackResult | null> {
   const fitFloorPx: CarouselCopyFitFallbackResult['fitFloorPx'] = {}
   const fallback: CarouselCopyFitFallbackResult['fallback'] = {}
@@ -2393,7 +2398,8 @@ export async function fitCarouselCopyWithFallback(params: {
   )
   if (slotsToFit.length === 0) return null
   for (const name of slotsToFit) {
-    fitFloorPx[name] = params.slots.safeArea.slots[name].budget.minFontSizePx
+    const readableMinimum = params.slots.safeArea.slots[name].budget.minFontSizePx
+    fitFloorPx[name] = Math.max(readableMinimum, params.floorPx?.[name] ?? readableMinimum)
     const candidates = name === 'headline'
       ? carouselHeadlineFallbackCandidates({ current: copy, planned: params.planned, slot: params.slots.headline, exclude: params.excludeFallbacks })
       : carouselBodyFallbackCandidates({

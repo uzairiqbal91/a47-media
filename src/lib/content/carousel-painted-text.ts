@@ -210,6 +210,38 @@ function normalizeToken(value: string): string {
   return value.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
 }
 
+/** ENG-2133 — letters that hang below the baseline, and marks that do: a word holding one is taller than its capitals. */
+const DESCENDS = /[gjpqyQJ,;()[\]{}]/u
+/** ENG-2133 — a letter as tall as a capital: a word of lowercase letters with none of these is only x-height tall. */
+const CAP_TALL = /[\p{Lu}\p{N}bdfhklt]/u
+
+/**
+ * ENG-2133 (A47 News, prod: painted slides set much smaller than their siblings) — the median capital
+ * height, in slide px, of a painted slide's HEADLINE as OCR read it: words of the headline that are not
+ * also in the rest of the copy, with no descender (so the box is the capitals' height, not more) and with a
+ * capital, digit or ascender (so it is not the x-height). Null with fewer than two such words: no measure.
+ * PURE.
+ */
+export function paintedHeadlineCapHeightPx(
+  words: readonly PaintedWordBox[],
+  copy: { headline: string; other: string },
+): number | null {
+  const tokens = (text: string) => new Set(text.split(/\s+/).map(normalizeToken).filter(Boolean))
+  const headline = tokens(copy.headline)
+  const other = tokens(copy.other)
+  const heights = words
+    .filter((word) => {
+      const token = normalizeToken(word.text)
+      return token.length > 0 && headline.has(token) && !other.has(token) && !DESCENDS.test(word.text) && CAP_TALL.test(word.text)
+    })
+    .map((word) => word.y1 - word.y0)
+    .filter((height) => height > 0)
+    .sort((a, b) => a - b)
+  if (heights.length < 2) return null
+  const middle = Math.floor(heights.length / 2)
+  return heights.length % 2 ? heights[middle] : (heights[middle - 1] + heights[middle]) / 2
+}
+
 export function brandTokensFor(brandName: string | undefined): Set<string> {
   const tokens = new Set<string>()
   for (const part of (brandName ?? '').split(/\s+/)) {

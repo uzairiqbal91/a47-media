@@ -6,6 +6,7 @@ import {
   legibilityTreatmentsFor,
   resolveArchetypeRenderTheme,
   type ComposeSatoriSlideParams,
+  type ComposeSatoriSlideResult,
 } from '@/lib/content/carousel-satori-compositor'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { downloadStoredImageAsBase64 } from '@/lib/storage/stored-picture-fetch'
@@ -3831,6 +3832,8 @@ export interface HtmlFallbackSlideResult {
    * none of these (the words then rely on the composite's scrim, so the export keeps its panel).
    */
   textBackdropPainted?: true
+  /** ENG-2133 — what the compositor drew: the sizes the headline and body were set at, on the record. */
+  metrics?: ComposeSatoriSlideResult['metrics']
 }
 
 /** ENG-2060 — how far above the copy the under-tint fade starts, as a share of the slide's height. */
@@ -4001,6 +4004,10 @@ export async function composeHtmlFallbackSlide(params: {
   let composeParams: ComposeSatoriSlideParams
   let underTintLayout: CarouselReferenceLayout | null = null
   let textBackdropPainted = false
+  /** ENG-2133 — the slots drawn: a painted deck's headline may take more lines in the free space by it. */
+  let drawnSlots = copySlots
+  /** ENG-2133 — how small a painted deck's template slide sets the writer's words before shortening them. */
+  let keptTypeFloor: { headline: number; body: number } | undefined
   if ((!background || photoDropped) && referenceSlideHasPictureBox(styleProfile, slide)) {
     const page = textOnlyPageSlots(copySlots.headline, copySlots.body, context.input.height)
     // The words take a plain page in the brand's background: nothing for a panel to sit over.
@@ -4027,10 +4034,17 @@ export async function composeHtmlFallbackSlide(params: {
         : {}),
     }
   } else {
+    // ENG-2133 (A47 News, prod: a sixth of a painted deck's slides were template slides with much smaller
+    // type than their painted siblings) — the template keeps its type near the painted size: the headline
+    // first takes more lines where there is room, then is set at most 15% smaller, then shortened.
+    if (params.keepBody) {
+      drawnSlots = headlineGrownIntoFreeSpace(copySlots, slide, context.input.height) ?? copySlots
+      keptTypeFloor = keptTypeFloorPx(drawnSlots)
+    }
     const copyBoxes = [
-      copySlots.headline.presence !== 'forbidden' ? (copySlots.safeArea?.slots.headline.box ?? copySlots.headline.box) : null,
-      copySlots.body.presence !== 'forbidden' && slide.body?.trim() ? (copySlots.safeArea?.slots.body.box ?? copySlots.body.box) : null,
-      copySlots.secondaryBody && copySlots.secondaryBody.presence !== 'forbidden' && slide.secondaryBody?.trim() ? copySlots.secondaryBody.box : null,
+      drawnSlots.headline.presence !== 'forbidden' ? (drawnSlots.safeArea?.slots.headline.box ?? drawnSlots.headline.box) : null,
+      drawnSlots.body.presence !== 'forbidden' && slide.body?.trim() ? (drawnSlots.safeArea?.slots.body.box ?? drawnSlots.body.box) : null,
+      drawnSlots.secondaryBody && drawnSlots.secondaryBody.presence !== 'forbidden' && slide.secondaryBody?.trim() ? drawnSlots.secondaryBody.box : null,
     ].filter((box): box is NonNullable<typeof box> => Boolean(box))
     underTintLayout = underTintFallbackLayout(referenceLayout, copyBoxes)
     composeParams = {
@@ -4041,18 +4055,18 @@ export async function composeHtmlFallbackSlide(params: {
         eyebrow: slide.eyebrow,
         secondaryBody: slide.secondaryBody,
       },
-      archetype: copySlots.archetype,
-      headlineSlot: copySlots.headline,
-      bodySlot: copySlots.body,
+      archetype: drawnSlots.archetype,
+      headlineSlot: drawnSlots.headline,
+      bodySlot: drawnSlots.body,
       // ENG-1819 — the second text block's own slot, as the main loop draws it.
-      secondaryBodySlot: copySlots.secondaryBody,
+      secondaryBodySlot: drawnSlots.secondaryBody,
       theme: slideTheme,
       width: context.input.width,
       height: context.input.height,
       background,
       logo,
       referenceLayout: underTintLayout ?? referenceLayout,
-      safeArea: copySlots.safeArea,
+      safeArea: drawnSlots.safeArea,
     }
     // The clean background is painted with exactly these treatments (`composeCleanBackground`).
     textBackdropPainted = legibilityTreatmentsFor(composeParams).length > 0
@@ -4123,12 +4137,13 @@ export async function composeHtmlFallbackSlide(params: {
     ],
     // The boxes drawn (the page's, on a slide with no picture), with the slot's word caps kept.
     slots: {
-      ...copySlots,
-      headline: { ...copySlots.headline, ...composeParams.headlineSlot },
-      body: { ...copySlots.body, ...composeParams.bodySlot },
+      ...drawnSlots,
+      headline: { ...drawnSlots.headline, ...composeParams.headlineSlot },
+      body: { ...drawnSlots.body, ...composeParams.bodySlot },
     },
     planned: writerCopy(storedSlide?.source_content),
     deadlineAt: params.deadlineAt,
+    ...(keptTypeFloor ? { floorPx: keptTypeFloor } : {}),
   })
   const layoutFlags = {
     ...(photoDropped ? { photoDropped: true as const } : {}),
@@ -4187,6 +4202,14 @@ async function fitFallbackSlideCopy(input: {
    */
   verbatimFields?: readonly ('headline' | 'body')[]
   deadlineAt?: number
+  /**
+   * ENG-2133 — the smallest the writer's words are set before they are rewritten, swapped or cut (85% of
+   * the slot's size on a painted deck's template slide). Every layout is laid at it; only when no candidate
+   * fits there are they set down to the readable minimum, as before. Given, a slide that fits returns these
+   * floors (no fallback) so its compose is held to them too. The operator's and quoted words keep the
+   * readable minimum: they are only ever set smaller.
+   */
+  floorPx?: { headline?: number; body?: number }
   /** ENG-1733 — one rewrite of a writer's headline that does not fit, or null when refused or unfit. */
   rewriteHeadline?: (
     copy: CarouselFallbackCopy,
@@ -4205,15 +4228,17 @@ async function fitFallbackSlideCopy(input: {
     body: params.slide.body ?? '',
     highlightPhrase: params.slide.highlightPhrase,
   }
+  const floorPx = input.floorPx
+  const keptAtFloor = () => (floorPx ? { copy: current, fitFloorPx: { ...floorPx }, fallback: {}, operatorKeptOverBox: false, verbatimKeptOverBox: false } : null)
   try {
-    const metrics = await layout(current, {})
+    const metrics = await layout(current, { ...floorPx })
     const overflow = { headline: Boolean(metrics.headline?.truncated), body: Boolean(metrics.body?.truncated) }
-    if (!overflow.headline && !overflow.body) return null
+    if (!overflow.headline && !overflow.body) return keptAtFloor()
     // ENG-1955 — a quotation field is held like the operator's own words: never rewritten, swapped or cut.
     const own = (field: OperatorWordsField) => input.operatorFields.includes(field)
       || ((field === 'headline' || field === 'body') && verbatim(field))
     let copy = current
-    const fitFloorPx: CarouselCopyFitFallbackResult['fitFloorPx'] = {}
+    const fitFloorPx: CarouselCopyFitFallbackResult['fitFloorPx'] = { ...floorPx }
     const fallback: CarouselCopyFitFallbackResult['fallback'] = {}
     let operatorKeptOverBox = false
     let verbatimKeptOverBox = false
@@ -4231,6 +4256,7 @@ async function fitFallbackSlideCopy(input: {
         overflow: { headline: true, body: false },
         layout: (trial, floor) => layout(trial, { ...fitFloorPx, ...floor }),
         onlySmallerType: true,
+        ...(floorPx ? { floorPx } : {}),
       })
       if (smaller) {
         copy = smaller.copy
@@ -4239,7 +4265,7 @@ async function fitFallbackSlideCopy(input: {
       } else {
         const rewritten = await input.rewriteHeadline(copy, metrics).catch(() => null)
         if (rewritten) {
-          const floor = input.slots.safeArea.slots.headline.budget.minFontSizePx
+          const floor = floorPx?.headline ?? input.slots.safeArea.slots.headline.budget.minFontSizePx
           const laid = await layout({ ...copy, ...rewritten }, { ...fitFloorPx, headline: floor })
           if (laid.headline && !laid.headline.truncated) {
             copy = { ...copy, ...rewritten }
@@ -4251,14 +4277,18 @@ async function fitFallbackSlideCopy(input: {
       if (fallback.headline) writerLeft = { ...writerOverflow, headline: false }
     }
     if (writerLeft.headline || writerLeft.body) {
-      const step = await fitCarouselCopyWithFallback({
+      const writerStep = (floor?: { headline?: number; body?: number }) => fitCarouselCopyWithFallback({
         current: copy,
         planned: input.planned,
         slots: input.slots,
         overflow: writerLeft,
-        layout: (trial, floor) => layout(trial, { ...fitFloorPx, ...floor }),
+        layout: (trial, laidFloor) => layout(trial, { ...fitFloorPx, ...laidFloor }),
         excludeFallbacks: ['highlight_phrase'],
+        ...(floor ? { floorPx: floor } : {}),
       })
+      // ENG-2133 — the words shortened at the kept size first; set smaller than it only when nothing fits
+      // there (a single word wider than the box at that size).
+      const step = (floorPx ? await writerStep(floorPx) : null) ?? await writerStep()
       if (step) {
         copy = step.copy
         Object.assign(fitFloorPx, step.fitFloorPx)
@@ -4290,6 +4320,7 @@ async function fitFallbackSlideCopy(input: {
         console.warn('[html-carousel] fallback slide: protected words do not fit even at the smallest readable size — kept whole, flagged for review')
       }
     }
+    // Nothing fitted even at the readable minimum: today's compose (no floor), as before.
     if (Object.keys(fallback).length === 0 && !operatorKeptOverBox && !verbatimKeptOverBox) return null
     return { copy, fitFloorPx, fallback, operatorKeptOverBox, verbatimKeptOverBox }
   } catch (error) {
@@ -4430,6 +4461,84 @@ function keptBodySlots<S extends { headline: CarouselTextSlotContract; body: Car
           budget: { ...contractBody.budget, maxLines: opened.maxLines, maxWords: opened.maxWords, maxCharacters: Math.max(contractBody.budget.maxCharacters, opened.maxWords * 7), measuredAtFontSizePx: sizePx },
         },
       },
+    },
+  }
+}
+
+/** ENG-2133 — the share of its slot's size a painted deck's template type keeps before its words are shortened. */
+const KEPT_TYPE_SHARE = 0.85
+
+/**
+ * ENG-2133 — the floors that keep a painted deck's template slide near its painted siblings' type: 85% of
+ * each slot's size (the size the compositor starts from), never below the slot's readable minimum. PURE.
+ */
+export function keptTypeFloorPx(slots: Pick<CarouselResolvedCopySlots, 'archetype' | 'headline' | 'body' | 'safeArea'>): { headline: number; body: number } {
+  const headlineSizePx = slots.headline.typography?.sizePx ?? slots.archetype.headingSizePx
+  const bodySizePx = slots.body.typography?.sizePx ?? 34
+  return {
+    headline: Math.max(slots.safeArea.slots.headline.budget.minFontSizePx, Math.round(KEPT_TYPE_SHARE * headlineSizePx)),
+    body: Math.max(slots.safeArea.slots.body.budget.minFontSizePx, Math.round(KEPT_TYPE_SHARE * bodySizePx)),
+  }
+}
+
+/** ENG-2133 — the clear space kept between a grown headline and what it grows towards, as a share of the height. */
+const GROWN_HEADLINE_GAP = 0.015
+
+/**
+ * ENG-2133 — reflow before shrink: a headline that needs more lines than its box allows takes them, at its
+ * own size, in the free space beside it. A top-aligned headline grows down to the body box under it; a
+ * bottom-aligned one up to the safe area's top, or to the eyebrow, body or protected region (the logo)
+ * above it. Its line budget rises to what the grown box holds, a gap clear of what it grows towards, so it
+ * never reaches the body (the compositor does not move the body for a taller headline). A centred headline,
+ * or a top-aligned one with no body box under it, keeps its box. Null when nothing grows. PURE.
+ */
+export function headlineGrownIntoFreeSpace<S extends Pick<CarouselResolvedCopySlots, 'archetype' | 'headline' | 'body' | 'secondaryBody' | 'safeArea'>>(
+  slots: S,
+  slide: Pick<CarouselRenderSlide, 'body' | 'eyebrow' | 'secondaryBody'>,
+  canvasHeight: number,
+): S | null {
+  const contract = slots.safeArea
+  const resolved = contract.slots.headline
+  const align = slots.headline.verticalAlign
+  if (slots.headline.presence === 'forbidden' || resolved.presence === 'forbidden' || (align !== 'top' && align !== 'bottom')) return null
+  const box = resolved.box
+  const sizePx = slots.headline.typography?.sizePx ?? slots.archetype.headingSizePx
+  const lineHeight = slots.headline.typography?.lineHeight ?? slots.archetype.headingLineHeight
+  const line = (sizePx * lineHeight) / canvasHeight
+  type Box = { x: number; y: number; width: number; height: number }
+  const across = (other: Box) => Math.min(other.x + other.width, box.x + box.width) - Math.max(other.x, box.x) > 0
+  const bodyBox = slots.body.presence !== 'forbidden' && contract.slots.body.presence !== 'forbidden' && slide.body?.trim() ? contract.slots.body.box : null
+  const secondaryBox = slots.secondaryBody && slots.secondaryBody.presence !== 'forbidden' && slide.secondaryBody?.trim() ? slots.secondaryBody.box : null
+  const eyebrow = contract.slots.eyebrow
+  const eyebrowShown = Boolean(slide.eyebrow?.trim())
+  const eyebrowBox = eyebrowShown && eyebrow && eyebrow.presence !== 'forbidden' ? eyebrow.box : null
+  const obstacles = [bodyBox, secondaryBox, eyebrowBox, contract.headerZone, ...contract.protectedRegions.map((region) => region.box)]
+    .filter((other): other is Box => Boolean(other) && across(other!))
+  const safe = contract.safeArea
+  let grown: Box
+  if (align === 'top') {
+    const below = obstacles.filter((other) => other.y >= box.y + box.height - 0.001).map((other) => other.y)
+    if (!bodyBox || below.length === 0) return null
+    grown = { ...box, height: Math.min(...below, safe.y + safe.height) - GROWN_HEADLINE_GAP - box.y }
+  } else {
+    // An eyebrow with no slot of its own is set a step above the headline BOX: a box moved up would carry it off.
+    if (eyebrowShown && !eyebrowBox) return null
+    const above = obstacles.filter((other) => other.y + other.height <= box.y + 0.001).map((other) => other.y + other.height + GROWN_HEADLINE_GAP)
+    const top = Math.max(safe.y, ...above)
+    grown = { ...box, y: top, height: box.y + box.height - top }
+  }
+  // A slot holds at most 12 lines (the profile's own cap).
+  const maxLines = Math.min(12, Math.floor(grown.height / line))
+  const before = Math.max(1, resolved.budget.maxLines)
+  if (grown.height <= box.height || maxLines <= resolved.budget.maxLines) return null
+  // The character cap grows with the lines (the word cap is the style's own and stays).
+  const characters = (cap: number) => Math.round((cap * maxLines) / before)
+  return {
+    ...slots,
+    headline: { ...slots.headline, box: grown, maxLines, maxCharacters: characters(slots.headline.maxCharacters) },
+    safeArea: {
+      ...contract,
+      slots: { ...contract.slots, headline: { ...resolved, box: grown, budget: { ...resolved.budget, maxLines, maxCharacters: characters(resolved.budget.maxCharacters) } } },
     },
   }
 }

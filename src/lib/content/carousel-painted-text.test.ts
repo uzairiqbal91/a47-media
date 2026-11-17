@@ -15,6 +15,7 @@ import {
   PAINTED_MARK_DRIFT_PX,
   PAINTED_TEXT_CUT_PX,
   paintedCopyVocabulary,
+  paintedHeadlineCapHeightPx,
   paintedNumbersNotInCopy,
   paintedNumberWords,
   paintedTextSafeArea,
@@ -673,5 +674,31 @@ describe('copyWordsLostInPaste (ENG-2060)', () => {
   it('ignores short words, words outside the copy, and a one-letter misread', () => {
     const pasted = ['West', 'Termlnal', 'links', 'three', 'transport', 'networks', 'Metro', 'extension', 'connects', 'West', 'Terminal.', 'il', 'Za)']
     expect(copyWordsLostInPaste([...painted, 'SALE'], pasted, copy)).toEqual([])
+  })
+})
+
+/** ENG-2133 — a painted headline's capital height, read off its OCR word boxes. */
+describe('paintedHeadlineCapHeightPx (ENG-2133)', () => {
+  const word = (text: string, height: number): PaintedWordBox => ({ text, confidence: 95, x0: 0, y0: 100, x1: 200, y1: 100 + height })
+  const copy = { headline: 'Etihad Rail opens Dubai station', other: 'The station opens in September.' }
+
+  it('the median height of headline words with no descender and a capital or ascender', () => {
+    expect(paintedHeadlineCapHeightPx([word('Etihad', 60), word('Rail', 62), word('Dubai', 64)], copy)).toBe(62)
+    expect(paintedHeadlineCapHeightPx([word('ETIHAD', 60), word('RAIL', 70)], copy)).toBe(65)
+  })
+
+  it('leaves out words the rest of the copy shares, descending words and x-height words', () => {
+    // "opens" and "station" are in the body too; "opens" also descends.
+    expect(paintedHeadlineCapHeightPx([word('Etihad', 60), word('opens', 90), word('station', 90), word('Rail', 60)], copy)).toBe(60)
+    const lower = { headline: 'rain over a new mosque', other: '' }
+    // "rain", "over", "a" and "new" are only x-height; "mosque" descends.
+    expect(paintedHeadlineCapHeightPx([word('rain', 30), word('over', 30), word('new', 30), word('mosque', 50)], lower)).toBeNull()
+    // A comma hangs under the baseline too.
+    expect(paintedHeadlineCapHeightPx([word('Etihad,', 80), word('Rail', 60), word('Dubai', 60)], copy)).toBe(60)
+  })
+
+  it('is null with fewer than two measured words', () => {
+    expect(paintedHeadlineCapHeightPx([word('Etihad', 60)], copy)).toBeNull()
+    expect(paintedHeadlineCapHeightPx([], copy)).toBeNull()
   })
 })
