@@ -1,0 +1,211 @@
+/**
+ * @vitest-environment node
+ *
+ * ENG-2070 item 7: make_ad opens each ad on a line written in the brand's voice, shows it in the
+ * quote, starts exactly that line, never charges twice on a retried yes, and gives a calm brand the
+ * calm look in its own colours.
+ */
+import { describe, expect, it, vi } from 'vitest'
+import type { AdHookRequest } from '@/lib/ads/ad-hook-writer'
+import type { AdProductFacts } from '@/lib/ads/ads-from-product-link'
+import { HOOKS_REWRITTEN, makeAd, type AdVoiceLook, type MakeAdDeps } from '@/lib/mcp/make-ad'
+import type { McpVideoStartInput } from '@/lib/mcp/video-catalog'
+
+const PRODUCT_URL = 'https://www.allbirds.com/products/mens-tree-runners'
+const IMAGE = 'https://www.allbirds.com/runner.png'
+const WORKSPACE = '33333333-3333-4333-8333-333333333333'
+/** plan-ad's generic fallback, which a product-link ad no longer opens on. */
+const OLD_FALLBACK = 'Wait, you need to see this.'
+
+const SHOES: AdProductFacts = {
+  product: "Men's Tree Runner",
+  category: 'footwear',
+  imageUrl: IMAGE,
+  person: 'A person in a grey sweater',
+  pageNote: 'Light sneakers for walking all day.',
+}
+
+const CALM_LOOK: AdVoiceLook = {
+  voice: { sound: 'Calm, plain and friendly. A little dry.', audience: 'City walkers', avoid: 'No hype, no exclamation marks.' },
+  palette: ['#1a1a1a', '#f4f2ee'],
+}
+
+type Started = { input: McpVideoStartInput }
+
+function harness(options: {
+  facts?: AdProductFacts
+  look?: AdVoiceLook | null
+  lines?: (string | null)[][]
+  claim?: string
+  replay?: boolean
+} = {}) {
+  const starts: Started[] = []
+  const seenKeys = new Map<string, string>()
+  const lines = [...(options.lines ?? [['Most people walk in this completely wrong…']])]
+  const writeHooks = vi.fn(async (request: AdHookRequest) => {
+    const next = lines.shift() ?? request.slots.map(() => null)
+    return request.slots.map((_slot, index) => next[index] ?? null)
+  })
+  const saveCaptions = vi.fn(async () => {})
+  const queueCheck = vi.fn(async () => true)
+  const deps: MakeAdDeps = {
+    readFacts: vi.fn(async () => ({ ok: true as const, facts: options.facts ?? SHOES })),
+    chooseBrand: async () => ({ ok: true, workspaceId: WORKSPACE, name: 'Launch Check' }),
+    loadBrand: vi.fn(async () => ({ colours: ['#000000', '#666666', '#3B82F6'], ...(options.claim ? { claim: options.claim } : {}) })),
+    loadVoice: vi.fn(async () => (options.look === undefined ? CALM_LOOK : options.look)),
+    writeHooks,
+    startOne: vi.fn(async (_publisher: string, input: McpVideoStartInput) => {
+      starts.push({ input })
+      const key = input.idempotencyKey ?? ''
+      const prior = seenKeys.get(key)
+      if (prior || options.replay) {
+        return {
+          text: 'This video already started. No new charge.',
+          item: { id: prior ?? 'g-old', type: 'video', status: 'processing', title: input.prompt } as never,
+          replayed: true,
+        }
+      }
+      const id = `g-${starts.length}`
+      seenKeys.set(key, id)
+      return { text: 'Video started.', item: { id, type: 'video', status: 'processing', title: input.prompt } as never }
+    }),
+    saveCaptions,
+    saveProductImage: vi.fn(async () => ({ ok: true as const, id: '22222222-2222-4222-8222-222222222222' })),
+    saveWorkspace: vi.fn(async () => {}),
+    queueCheck,
+    autoCheckMode: () => 'check' as const,
+  }
+  return { deps, starts, writeHooks, saveCaptions, queueCheck }
+}
+
+function quoted(text: string): { cents: number; hooks: string[] } {
+  const cents = /confirmedUsageCents: (\d+)/.exec(text)
+  const hooks = /hooks: (\[.*?\])\./.exec(text)
+  if (!cents || !hooks) throw new Error(`no quote in: ${text}`)
+  return { cents: Number(cents[1]), hooks: JSON.parse(hooks[1]!) as string[] }
+}
+
+describe('make_ad opening line (ENG-2070)', () => {
+  it('quotes the written line, and the yes starts that line without writing again', async () => {
+    const { deps, starts, writeHooks, saveCaptions } = harness()
+    const quote = await makeAd('publisher', { productUrl: PRODUCT_URL }, deps)
+    expect(quote.text).toContain('Opening line: "Most people walk in this completely wrong…".')
+    const { cents, hooks } = quoted(quote.text)
+    expect(hooks).toEqual(['Most people walk in this completely wrong…'])
+    expect(quote.text).not.toContain(OLD_FALLBACK)
+
+    const started = await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, hooks }, deps)
+    expect(started.text).toContain('Started 1 ad.')
+    expect(writeHooks).toHaveBeenCalledTimes(1)
+    expect(starts).toHaveLength(1)
+    const [, , beats] = saveCaptions.mock.calls[0] as unknown as [string, string, { text: string }[]]
+    expect(beats[0]?.text).toBe('Most people walk in this completely wrong…')
+  })
+
+  it('uses the line the person asked for instead, when it passes the checks', async () => {
+    const { deps, saveCaptions } = harness()
+    const { cents } = quoted((await makeAd('publisher', { productUrl: PRODUCT_URL }, deps)).text)
+    await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, hooks: ['This took me way too long to realize…'] }, deps)
+    const [, , beats] = saveCaptions.mock.calls[0] as unknown as [string, string, { text: string }[]]
+    expect(beats[0]?.text).toBe('This took me way too long to realize…')
+  })
+
+  it('refuses a passed-back line that invents a fact, with a fresh quote and no charge', async () => {
+    const { deps, starts } = harness({ lines: [['Unpopular opinion, but…'], ['This looks simple, but it is not…']] })
+    const { cents } = quoted((await makeAd('publisher', { productUrl: PRODUCT_URL }, deps)).text)
+    const again = await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, hooks: ['I tested this for 30 days'] }, deps)
+    expect(again.text).toContain(HOOKS_REWRITTEN)
+    expect(quoted(again.text).hooks).toEqual(['This looks simple, but it is not…'])
+    expect(starts).toHaveLength(0)
+  })
+
+  it('a retried yes reuses the first start, even when the page read words the person differently', async () => {
+    const first = harness()
+    const { cents, hooks } = quoted((await makeAd('publisher', { productUrl: PRODUCT_URL }, first.deps)).text)
+    await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, hooks, idempotencyKey: 'chat-retry-1' }, first.deps)
+    first.deps.readFacts = vi.fn(async () => ({ ok: true as const, facts: { ...SHOES, person: 'A different person, worded again' } }))
+    const retry = await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, hooks, idempotencyKey: 'chat-retry-1' }, first.deps)
+    expect(first.starts).toHaveLength(2)
+    expect(first.starts[1]?.input.idempotencyKey).toBe(first.starts[0]?.input.idempotencyKey)
+    expect(retry.text).toContain('Already started 1 ad. No new charge.')
+    expect(retry.text).not.toContain('This used')
+    expect(first.saveCaptions).toHaveBeenCalledTimes(1)
+    expect(first.queueCheck).toHaveBeenCalledTimes(1)
+  })
+
+  it('without lines passed back (an automation), a retry keeps the same key though a new line is written', async () => {
+    const { deps, starts } = harness({ lines: [['Unpopular opinion, but…'], ['I learned this the hard way…']] })
+    const cents = quoted((await makeAd('publisher', { productUrl: PRODUCT_URL }, harness().deps)).text).cents
+    await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, idempotencyKey: 'automation-run-1' }, deps)
+    await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, idempotencyKey: 'automation-run-1' }, deps)
+    expect(starts[1]?.input.idempotencyKey).toBe(starts[0]?.input.idempotencyKey)
+  })
+
+  it('a different line passed back is a different ad, with its own key', async () => {
+    const { deps, starts } = harness()
+    const { cents } = quoted((await makeAd('publisher', { productUrl: PRODUCT_URL }, deps)).text)
+    await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, hooks: ['Unpopular opinion, but…'] }, deps)
+    await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, hooks: ['I learned this the hard way…'] }, deps)
+    expect(starts[1]?.input.idempotencyKey).not.toBe(starts[0]?.input.idempotencyKey)
+  })
+
+  it('a line that was not written falls back to the product name, or to the brand claim when there is one', async () => {
+    const plain = harness({ lines: [[null]] })
+    expect(quoted((await makeAd('publisher', { productUrl: PRODUCT_URL }, plain.deps)).text).hooks).toEqual(["Men's Tree Runner."])
+    const claimed = harness({ lines: [[null]], claim: 'Made with eucalyptus fibre.' })
+    const quote = await makeAd('publisher', { productUrl: PRODUCT_URL }, claimed.deps)
+    const { cents, hooks } = quoted(quote.text)
+    expect(hooks).toEqual(['Made with eucalyptus fibre.'])
+    const started = await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, hooks }, claimed.deps)
+    expect(started.text).toContain('Started 1 ad.')
+    const [, , beats] = claimed.saveCaptions.mock.calls[0] as unknown as [string, string, { text: string }[]]
+    expect(beats[0]?.text).toBe('Made with eucalyptus fibre.')
+  })
+
+  it('writes one line per ad in a set of three', async () => {
+    const { deps } = harness({ lines: [['Unpopular opinion, but…', 'I learned this the hard way…', 'This looks simple, but it is not…']] })
+    const quote = await makeAd('publisher', { productUrl: PRODUCT_URL, count: 3 }, deps)
+    expect(quote.text).toContain('Opening lines: 1. "Unpopular opinion, but…" 2. "I learned this the hard way…" 3. "This looks simple, but it is not…".')
+  })
+
+  it('a Reel keeps its own plan and writes no line', async () => {
+    const { deps, writeHooks } = harness()
+    deps.lookupActor = vi.fn(async () => ({ role: 'staff' as const }))
+    const quote = await makeAd('publisher', { productUrl: PRODUCT_URL, mode: 'reel' }, deps)
+    expect(quote.text).toContain('This Reel would use')
+    expect(quote.text).not.toContain('Opening line')
+    expect(writeHooks).not.toHaveBeenCalled()
+  })
+})
+
+describe('make_ad look for a calm brand (ENG-2070)', () => {
+  it('a calm voice gets clean-studio, no bold colour, and the colours the check grades', async () => {
+    const { deps, starts } = harness()
+    const quote = await makeAd('publisher', { productUrl: PRODUCT_URL }, deps)
+    expect(quote.text).toContain('Template: reveal.')
+    expect(quote.text).toContain('Style: clean-studio.')
+    const { cents, hooks } = quoted(quote.text)
+    await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, hooks }, deps)
+    const prompt = starts[0]?.input.prompt ?? ''
+    expect(prompt).not.toMatch(/bold brand colour|bold colour/)
+    expect(prompt).toContain('calm backdrop in the brand’s own colour')
+    expect(prompt).toContain('#1a1a1a, #f4f2ee')
+    expect(prompt).not.toContain('#3B82F6')
+  })
+
+  it('a loud voice, or no voice, keeps bold-motion and the kit colours', async () => {
+    const loud = harness({ look: { voice: { sound: 'Bold, playful and cheeky.' }, palette: [] } })
+    expect((await makeAd('publisher', { productUrl: PRODUCT_URL }, loud.deps)).text).toContain('Style: bold-motion.')
+    const none = harness({ look: null })
+    const quote = await makeAd('publisher', { productUrl: PRODUCT_URL }, none.deps)
+    expect(quote.text).toContain('Style: bold-motion.')
+    const { cents, hooks } = quoted(quote.text)
+    await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, hooks }, none.deps)
+    expect(none.starts[0]?.input.prompt).toContain('#000000, #666666, #3B82F6')
+  })
+
+  it('a style the person named is kept, calm voice or not', async () => {
+    const { deps } = harness()
+    expect((await makeAd('publisher', { productUrl: PRODUCT_URL, style: 'bold-motion' }, deps)).text).toContain('Style: bold-motion.')
+  })
+})

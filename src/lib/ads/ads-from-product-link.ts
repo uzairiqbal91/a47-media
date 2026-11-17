@@ -121,6 +121,8 @@ export type AdProductFacts = {
   person?: string
   /** Exact pack wording from the product page. Not a description sentence. */
   labelText?: string
+  /** ENG-2070: why people want it, from the page read. Context for the hook writer only, never a caption. */
+  pageNote?: string
 }
 
 export type AdBrandLook = {
@@ -186,9 +188,11 @@ export function factsFromUgcBrief(brief: UgcAdBrief): AdProductFacts | null {
   const product = clip(brief.productName, 120)
   if (!product) return null
   const person = optional(brief.personCard, 300)
+  const pageNote = optional(brief.reason, 240)
   return {
     product,
     ...(person ? { person } : {}),
+    ...(pageNote ? { pageNote } : {}),
   }
 }
 
@@ -244,6 +248,8 @@ export function chooseAdBriefs(input: {
   claim?: string
   template?: string
   style?: string
+  /** ENG-2070: the brand's voice is calm. With no style named, a slot that can run clean-studio does instead of bold-motion. */
+  calm?: boolean
 }): AdBrief[] | { error: string } {
   const look = adLookFor({
     category: input.facts.category,
@@ -256,13 +262,18 @@ export function chooseAdBriefs(input: {
   const goal = input.goal ?? (reel ? 'awareness' : 'sales')
   const claim = optional(input.facts.claim ?? input.claim, 200)
   const productImage = Boolean(input.facts.imageUrl)
+  const calmLoud = Boolean(input.calm) && !input.style && look.style === LOUD_STYLE
   return slotsFor(input.count, look, input.facts.category ?? null).map((slot) => {
     const pattern = slot.hookPattern ? AD_HOOK_PATTERNS.find((item) => item.id === slot.hookPattern) : undefined
     const hookFits = pattern?.goals.includes(goal) && pattern.pairsWith.includes(slot.template)
+    // A calm brand never gets the loud look by default: clean-studio where the template runs it, else its own default.
+    const style = calmLoud
+      ? (findAdTemplate(slot.template)?.styles.includes(CALM_STYLE) ? CALM_STYLE : undefined)
+      : look.style
     return {
       ...(reel ? { mode: 'reel' as const } : {}),
       template: slot.template,
-      ...(look.style ? { style: look.style } : {}),
+      ...(style ? { style } : {}),
       ...(hookFits && slot.hookPattern ? { hookPattern: slot.hookPattern } : {}),
       product: clip(input.facts.product, 120),
       goal,
@@ -296,6 +307,24 @@ export function planAdSet(briefs: readonly AdBrief[]): { ok: true; plans: AdPlan
     plans.push(result.plan)
   }
   return { ok: true, plans }
+}
+
+const LOUD_STYLE = 'bold-motion'
+const CALM_STYLE = 'clean-studio'
+
+/** The reveal template and the brand-tease hook ask for "one bold colour". A calm brand gets its own colour, quietly. */
+const BOLD_COLOUR_WORDS: readonly [RegExp, string][] = [
+  [/The background floods with one bold brand colour and/g, 'The background settles into a calm backdrop in the brand’s own colour and'],
+  [/\bon the bold colour\b/g, 'on that calm backdrop'],
+  [/\bon one bold colour\b/g, 'on a calm backdrop in the brand’s own colour'],
+]
+
+/** ENG-2070: the same plan for a calm brand, without the "bold colour" set. Captions and length are unchanged. */
+export function calmAdPlan(plan: AdPlan): AdPlan {
+  let prompt = plan.prompt
+  for (const [bold, calm] of BOLD_COLOUR_WORDS) prompt = prompt.replace(bold, calm)
+  if (prompt === plan.prompt || prompt.length > PROMPT_MAX) return plan
+  return { ...plan, prompt }
 }
 
 export function withBrandColours(plan: AdPlan, colours: readonly string[]): AdPlan {
@@ -335,12 +364,22 @@ export function quoteAdPlans(plans: readonly AdPlan[]): AdSetQuote | { ok: false
 
 export function adSetQuoteText(
   quote: Pick<AdSetQuote, 'usageCents' | 'usageDollars' | 'jobs'>,
-  detail?: { product: string; category?: ProductAdCategory | null; imageUrl?: string; style?: string; reel?: { durationSec: number } },
+  detail?: {
+    product: string
+    category?: ProductAdCategory | null
+    imageUrl?: string
+    style?: string
+    reel?: { durationSec: number }
+    /** ENG-2070: each ad's opening line, in order. The confirm call passes them back as `hooks`. */
+    hooks?: readonly string[]
+  },
 ): string {
   const count = quote.jobs.length
   const noun = detail?.reel ? 'Reel' : 'ad'
   const what = count === 1 ? `This ${noun} would use` : `These ${count} ${noun}s would use`
-  const price = `${what} ${quote.usageDollars}. Say yes to start. confirmedUsageCents: ${quote.usageCents}. Nothing is posted.`
+  const hooks = detail?.hooks && detail.hooks.length === count ? detail.hooks : null
+  const hookLine = hooks ? ` hooks: ${JSON.stringify(hooks)}.` : ''
+  const price = `${what} ${quote.usageDollars}. Say yes to start. confirmedUsageCents: ${quote.usageCents}.${hookLine} Nothing is posted.`
   if (!detail) return price
   const identity = [
     `Product: ${detail.product}.`,
@@ -348,6 +387,11 @@ export function adSetQuoteText(
     detail.imageUrl ? `Image: ${detail.imageUrl}.` : '',
     `Template: ${quote.jobs.map((job) => job.templateId).join(', ')}.`,
     detail.style ? `Style: ${detail.style}.` : '',
+    hooks
+      ? (hooks.length === 1
+        ? `Opening line: "${hooks[0]}".`
+        : `Opening lines: ${hooks.map((hook, index) => `${index + 1}. "${hook}"`).join(' ')}.`)
+      : '',
     detail.reel ? `Reel, ${detail.reel.durationSec} s: it ends on a send line, with no offer or shop line.` : '',
   ].filter(Boolean).join(' ')
   return `${identity} ${price}`
