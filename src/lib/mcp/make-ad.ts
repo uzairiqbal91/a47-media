@@ -9,10 +9,13 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { findAdHookPattern } from '@/lib/ads/ad-hooks'
 import {
+  AD_BENEFIT_LINES_MAX,
   adVoiceIsCalm,
+  checkAdBenefit,
   checkAdHook,
   plainAdHook,
   writeAdHooks,
+  type AdHookLines,
   type AdHookRequest,
   type AdHookVoice,
 } from '@/lib/ads/ad-hook-writer'
@@ -25,6 +28,7 @@ import {
   adSetQuoteText,
   calmAdPlan,
   chargeInputsForAdSet,
+  withBenefitLines,
   chooseAdBriefs,
   planAdSet,
   quoteAdPlans,
@@ -70,6 +74,8 @@ export type MakeAdInput = {
   hooks?: string[]
   /** ENG-2070: the quote's own reference, passed back with the yes. A new quote gets a new one. */
   quoteRef?: string
+  /** ENG-2132: each ad's middle lines the quote showed, passed back with the yes. */
+  benefits?: string[][]
   /**
    * Set only by the MCP route (never part of the tool schema). A chat yes must carry the quote's
    * `quoteRef`, so a retry of that yes is the same ad and a new quote is a new ad. Automations
@@ -90,7 +96,7 @@ type SaveProductImage = (publisherId: string, imageUrl: string) => Promise<{ ok:
 type ChooseBrand = (publisherId: string, requested: string | undefined) => Promise<AdBrandWorkspace>
 type SaveWorkspace = (publisherId: string, generationId: string, workspaceId: string) => Promise<void>
 type VoiceRead = (workspaceId: string | null) => Promise<AdVoiceLook | null>
-type HookWrite = (request: AdHookRequest, workspaceId: string | null) => Promise<(string | null)[]>
+type HookWrite = (request: AdHookRequest, workspaceId: string | null) => Promise<AdHookLines>
 
 export type MakeAdDeps = {
   readFacts?: FactRead
@@ -160,7 +166,7 @@ function hookFor(written: string | null, claim: string | undefined, product: str
 }
 
 export const HOOKS_REWRITTEN =
-  'The opening lines passed back could not be used (a line was missing, too long, stated a number or claim, or used words the brand never says), so these are new lines. Nothing was charged.'
+  'The lines passed back could not be used (a line was missing, too long, stated a number or claim that is not on the product page, or used words the brand never says), so these are new lines. Nothing was charged.'
 
 export const QUOTE_REF_NEEDED =
   'To start, pass the quoteRef from this quote with confirmedUsageCents and hooks. Nothing was charged.'
@@ -189,6 +195,17 @@ function givenHooks(lines: readonly string[] | undefined, count: number, request
     return checkAdHook(trimmed, request)
   })
   return kept.every((line): line is string => line !== null) ? kept : null
+}
+
+/**
+ * ENG-2132: the middle lines the quote showed, passed back with the yes: one list per ad, each line
+ * still passing its check. Null when none were passed; 'bad' when they no longer pass (a new quote).
+ */
+function givenBenefits(lists: readonly (readonly string[])[] | undefined, count: number, request: AdHookRequest): string[][] | null | 'bad' {
+  if (!lists) return null
+  if (lists.length !== count || lists.some((lines) => lines.length > AD_BENEFIT_LINES_MAX)) return 'bad'
+  const kept = lists.map((lines) => lines.map((line) => checkAdBenefit(line, request)))
+  return kept.every((lines) => lines.every((line) => line !== null)) ? (kept as string[][]) : 'bad'
 }
 
 function withHook(brief: AdBrief, hook: string | null): AdBrief {
@@ -419,24 +436,30 @@ export async function makeAd(
     category: read.facts.category ?? null,
     labelText: read.facts.labelText ?? null,
     pageNote: read.facts.pageNote ?? null,
+    pageText: read.facts.pageText ?? null,
     claim: claim ?? null,
     voice,
     slots: briefs.map(hookSlot),
   }
   const given = reel ? null : givenHooks(input.hooks, briefs.length, hookRequest)
-  const givenRejected = !reel && (input.hooks?.length ?? 0) > 0 && !given
-  const written = reel || given ? [] : await writeHooks(hookRequest, workspaceId)
+  const givenBen = reel ? null : givenBenefits(input.benefits, briefs.length, hookRequest)
+  const givenRejected = !reel && (((input.hooks?.length ?? 0) > 0 && !given) || givenBen === 'bad')
+  const keptBen = givenBen === 'bad' ? null : givenBen
+  const written: AdHookLines = reel || (given && keptBen)
+    ? { hooks: [], benefits: [] }
+    : await writeHooks(hookRequest, workspaceId)
   const hooks = briefs.map((_brief, index) => {
     if (reel) return null
     if (given) return claim && given[index] === claim.trim() ? null : given[index] ?? null
-    return hookFor(written[index] ?? null, claim, read.facts.product)
+    return hookFor(written.hooks[index] ?? null, claim, read.facts.product)
   })
+  const benefits = briefs.map((_brief, index) => (reel ? [] : keptBen ? keptBen[index] ?? [] : written.benefits[index] ?? []))
   const planned = planAdSet(briefs.map((brief, index) => withHook(brief, hooks[index] ?? null)))
   if (!planned.ok) return failed(planned.error)
 
   const colours = voiceLook?.palette.length ? voiceLook.palette : brand?.colours ?? []
-  const coloured = planned.plans.map((plan) =>
-    withProductAnchor(withBrandColours(calm ? calmAdPlan(plan) : plan, colours), read.facts))
+  const coloured = planned.plans.map((plan, index) =>
+    withProductAnchor(withBrandColours(withBenefitLines(calm ? calmAdPlan(plan) : plan, benefits[index] ?? []), colours), read.facts))
   const quote = quoteAdPlans(coloured)
   if (!quote.ok) return failed(quote.message)
 
@@ -462,7 +485,7 @@ export async function makeAd(
       imageUrl,
       style: briefs[0]?.style,
       ...(reel ? { reel: { durationSec: request.durationSec } } : {}),
-      ...(reel ? {} : { hooks: hooks.map((hook) => hook ?? claim ?? '') }),
+      ...(reel ? {} : { hooks: hooks.map((hook) => hook ?? claim ?? ''), benefits }),
     }))
   }
 

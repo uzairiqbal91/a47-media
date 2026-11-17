@@ -38,13 +38,17 @@ function harness(options: {
   lines?: (string | null)[][]
   claim?: string
   replay?: boolean
+  benefits?: string[][]
 } = {}) {
   const starts: Started[] = []
   const seenKeys = new Map<string, string>()
   const lines = [...(options.lines ?? [['Most people walk in this completely wrong…']])]
   const writeHooks = vi.fn(async (request: AdHookRequest) => {
     const next = lines.shift() ?? request.slots.map(() => null)
-    return request.slots.map((_slot, index) => next[index] ?? null)
+    return {
+      hooks: request.slots.map((_slot, index) => next[index] ?? null),
+      benefits: request.slots.map((_slot, index) => options.benefits?.[index] ?? []),
+    }
   })
   const saveCaptions = vi.fn(async () => {})
   const queueCheck = vi.fn(async () => true)
@@ -95,7 +99,8 @@ describe('make_ad opening line (ENG-2070)', () => {
     expect(hooks).toEqual(['Most people walk in this completely wrong…'])
     expect(quote.text).not.toContain(OLD_FALLBACK)
 
-    const started = await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, hooks }, deps)
+    // The quote showed no middle lines, so the yes passes none back and nothing is written again.
+    const started = await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, hooks, benefits: [[]] }, deps)
     expect(started.text).toContain('Started 1 ad.')
     expect(writeHooks).toHaveBeenCalledTimes(1)
     expect(starts).toHaveLength(1)
@@ -237,5 +242,64 @@ describe('make_ad look for a calm brand (ENG-2070)', () => {
   it('a style the person named is kept, calm voice or not', async () => {
     const { deps } = harness()
     expect((await makeAd('publisher', { productUrl: PRODUCT_URL, style: 'bold-motion' }, deps)).text).toContain('Style: bold-motion.')
+  })
+})
+
+describe('make_ad middle lines (ENG-2132)', () => {
+  const PAGE = "Men's Tree Runner. Breathable shoes made with eucalyptus tree fibre. Machine washable."
+  const WITH_PAGE: AdProductFacts = { ...SHOES, pageText: PAGE }
+  const LINES = [['Made with eucalyptus tree fibre', 'Machine washable']]
+
+  type Beat = { role: string; startSec: number; endSec: number; text: string }
+  function beatsOf(saveCaptions: ReturnType<typeof harness>['saveCaptions']): Beat[] {
+    return (saveCaptions.mock.calls[0] as unknown as [string, string, Beat[]])[2]
+  }
+
+  it('quotes the middle lines, and the yes captions every shot from the hook to the call to action', async () => {
+    const { deps, saveCaptions, writeHooks } = harness({ facts: WITH_PAGE, benefits: LINES })
+    const quote = await makeAd('publisher', { productUrl: PRODUCT_URL }, deps)
+    expect(quote.text).toContain('On-screen lines: "Made with eucalyptus tree fibre", "Machine washable".')
+    const { cents, hooks, quoteRef } = quoted(quote.text)
+    const benefits = JSON.parse(/benefits: (\[\[.*?\]\])\./.exec(quote.text)![1]!) as string[][]
+    expect(benefits).toEqual(LINES)
+
+    await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, hooks, benefits, quoteRef, fromChat: true }, deps)
+    expect(writeHooks).toHaveBeenCalledTimes(1)
+    const beats = beatsOf(saveCaptions)
+    expect(beats.map((beat) => [beat.startSec, beat.text])).toEqual([
+      [0, 'Most people walk in this completely wrong…'],
+      [3, 'Made with eucalyptus tree fibre'],
+      [7, 'Machine washable'],
+      [11, 'Machine washable'],
+      [13, expect.any(String)],
+    ])
+    for (let i = 1; i < beats.length; i++) expect(beats[i]!.startSec).toBe(beats[i - 1]!.endSec)
+  })
+
+  it('a yes that passes the opening lines but not the middle lines gets them written', async () => {
+    const { deps, saveCaptions, writeHooks } = harness({ facts: WITH_PAGE, benefits: LINES })
+    const { cents, hooks, quoteRef } = quoted((await makeAd('publisher', { productUrl: PRODUCT_URL }, deps)).text)
+    await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, hooks, quoteRef, fromChat: true }, deps)
+    expect(writeHooks).toHaveBeenCalledTimes(2)
+    expect(beatsOf(saveCaptions)[0]?.text).toBe('Most people walk in this completely wrong…')
+    expect(beatsOf(saveCaptions)[1]?.text).toBe('Made with eucalyptus tree fibre')
+  })
+
+  it('refuses a passed-back middle line the page does not support, with a fresh quote and no charge', async () => {
+    const { deps, starts } = harness({ facts: WITH_PAGE, benefits: LINES, lines: [['Unpopular opinion, but…'], ['Unpopular opinion, but…']] })
+    const { cents, hooks, quoteRef } = quoted((await makeAd('publisher', { productUrl: PRODUCT_URL }, deps)).text)
+    const again = await makeAd('publisher', {
+      productUrl: PRODUCT_URL, confirmedUsageCents: cents, hooks, quoteRef, fromChat: true,
+      benefits: [['Rated 4.9 by 10,000 walkers']],
+    }, deps)
+    expect(again.text).toContain(HOOKS_REWRITTEN)
+    expect(starts).toHaveLength(0)
+  })
+
+  it('with no middle lines written, the plan is as before', async () => {
+    const { deps } = harness({ facts: WITH_PAGE })
+    const quote = await makeAd('publisher', { productUrl: PRODUCT_URL }, deps)
+    expect(quote.text).not.toContain('On-screen lines')
+    expect(quote.text).not.toContain('benefits:')
   })
 })

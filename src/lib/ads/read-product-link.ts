@@ -45,6 +45,8 @@ export type ProductReadDeps = {
 type ProductCard = ProductPageMeta & { pageUrl: string; excerpt: string; jsonLd: string; labelText?: string }
 
 const PACK_LABEL_MAX = 80
+/** ENG-2132: how much of the page's own text the ad's benefit lines may draw on. */
+const PAGE_TEXT_MAX = 1500
 
 function shortPackLabel(value: string | undefined): string | undefined {
   const text = (value ?? '').replace(/\s+/g, ' ').trim()
@@ -308,6 +310,7 @@ export async function readProductFacts(
       ...(category ? { category } : {}),
       ...(card.imageUrl ? { imageUrl: card.imageUrl } : {}),
       ...(card.labelText ? { labelText: card.labelText } : {}),
+      ...(card.excerpt ? { pageText: card.excerpt.slice(0, PAGE_TEXT_MAX) } : {}),
     },
   }
 }
