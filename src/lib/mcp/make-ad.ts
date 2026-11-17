@@ -6,7 +6,7 @@
  * A job that fails before it starts, or fails for real, is refunded by the video route.
  */
 
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { findAdHookPattern } from '@/lib/ads/ad-hooks'
 import {
   adVoiceIsCalm,
@@ -68,6 +68,14 @@ export type MakeAdInput = {
   workspaceId?: string
   /** ENG-2070: the opening lines the quote showed, one per ad, passed back with confirmedUsageCents. */
   hooks?: string[]
+  /** ENG-2070: the quote's own reference, passed back with the yes. A new quote gets a new one. */
+  quoteRef?: string
+  /**
+   * Set only by the MCP route (never part of the tool schema). A chat yes must carry the quote's
+   * `quoteRef`, so a retry of that yes is the same ad and a new quote is a new ad. Automations
+   * confirm a stored price with their own run key instead.
+   */
+  fromChat?: boolean
 }
 
 /** ENG-2070: the brand's voice and colours as the ad check reads them. */
@@ -154,6 +162,11 @@ function hookFor(written: string | null, claim: string | undefined, product: str
 export const HOOKS_REWRITTEN =
   'The opening lines passed back could not be used (a line was missing, too long, stated a number or claim, or used words the brand never says), so these are new lines. Nothing was charged.'
 
+export const QUOTE_REF_NEEDED =
+  'To start, pass the quoteRef from this quote with confirmedUsageCents and hooks. Nothing was charged.'
+
+const QUOTE_REF = /^[0-9a-f]{16}$/
+
 function hookSlot(brief: AdBrief): AdHookRequest['slots'][number] {
   const pattern = brief.hookPattern ? findAdHookPattern(brief.hookPattern) : null
   return {
@@ -170,7 +183,9 @@ function givenHooks(lines: readonly string[] | undefined, count: number, request
   if (!lines || lines.length !== count) return null
   const kept = lines.map((line) => {
     const trimmed = line.trim()
+    // The two lines the quote itself may show without the writer: the brand's claim and the product name.
     if (request.claim && trimmed === request.claim.trim()) return trimmed
+    if (trimmed === plainAdHook(request.product)) return trimmed
     return checkAdHook(trimmed, request)
   })
   return kept.every((line): line is string => line !== null) ? kept : null
@@ -247,12 +262,12 @@ export async function loadAdBrand(publisherId: string, workspaceId: string | nul
   }
 }
 
-/** What the charge key binds besides the request: never model-written text unless the caller sent it back. */
+/** What the charge key binds besides the request: never model-written text. */
 type AdKeyPlan = {
   looks: [string, string][]
   colours: readonly string[]
-  /** Only lines the caller passed back from the quote. Lines written on this call are not stable. */
-  hooks?: readonly string[]
+  /** The quote this yes answers. Retries of one yes share it; a new quote has a new one. */
+  quoteRef?: string
 }
 
 function idempotencyBase(
@@ -266,10 +281,10 @@ function idempotencyBase(
   workspaceId: string | null,
 ): string {
   // Seedance 2.5 prices reveal and talking-head the same, so the price alone cannot tell them apart.
-  // ENG-2070: the key binds what was asked for and the look chosen (each template and style, the brand
-  // colours, the opening lines passed back from the quote), never the final prompt text. The page read
-  // and the hook writer are model calls that word things a little differently each time, so a key
-  // built from the prompt let a retried yes start, and charge for, a second ad.
+  // ENG-2070: the key binds what was asked for, the look chosen (each template and style, the brand
+  // colours) and the quote the yes answers, never the final prompt text. The page read and the hook
+  // writer are model calls that word things a little differently each time, so a key built from the
+  // prompt let a retried yes start, and charge for, a second ad.
   const scope = createHash('sha256')
     .update(JSON.stringify({
       productUrl: input.productUrl,
@@ -413,7 +428,7 @@ export async function makeAd(
   const written = reel || given ? [] : await writeHooks(hookRequest, workspaceId)
   const hooks = briefs.map((_brief, index) => {
     if (reel) return null
-    if (given) return given[index] === claim ? null : given[index] ?? null
+    if (given) return claim && given[index] === claim.trim() ? null : given[index] ?? null
     return hookFor(written[index] ?? null, claim, read.facts.product)
   })
   const planned = planAdSet(briefs.map((brief, index) => withHook(brief, hooks[index] ?? null)))
@@ -425,19 +440,23 @@ export async function makeAd(
   const quote = quoteAdPlans(coloured)
   if (!quote.ok) return failed(quote.message)
 
+  const quoteRef = input.quoteRef?.trim()
+  const refOk = Boolean(quoteRef && QUOTE_REF.test(quoteRef))
+  const refMissing = input.fromChat === true && input.confirmedUsageCents !== undefined && !refOk
   const keyPlan: AdKeyPlan = {
     looks: coloured.map((plan) => [plan.template.id, plan.style.id]),
     colours,
-    ...(given ? { hooks: given } : {}),
+    ...(refOk && quoteRef ? { quoteRef } : {}),
   }
   const charge = chargeInputsForAdSet(
     quote,
-    givenRejected ? undefined : input.confirmedUsageCents,
+    givenRejected || refMissing ? undefined : input.confirmedUsageCents,
     idempotencyBase(input, request.count, request.durationSec, request.mode ?? 'ad', quote.usageCents, imageUrl, keyPlan, workspaceId),
   )
   if (!charge.ready) {
-    const redo = givenRejected ? `${HOOKS_REWRITTEN}\n` : ''
+    const redo = givenRejected ? `${HOOKS_REWRITTEN}\n` : refMissing ? `${QUOTE_REF_NEEDED}\n` : ''
     return asked(brandLine + redo + adSetQuoteText(quote, {
+      quoteRef: randomBytes(8).toString('hex'),
       product: read.facts.product,
       category: read.facts.category,
       imageUrl,
@@ -475,18 +494,9 @@ export async function makeAd(
       if (started.length === 0) return result.error ? result : failed(result.text || 'The ad did not start.')
       break
     }
-    // ENG-2070: a retried yes reuses the first start. Its brand, captions and check are already saved.
-    if (result.replayed) {
-      started.push({
-        queued: false,
-        replayed: true,
-        name: quote.jobs[index]?.templateName ?? 'Ad',
-        id: result.item.id,
-        cents: 0,
-        item: result.item,
-      })
-      continue
-    }
+    // ENG-2070: a retried yes reuses the first start and charges nothing. The saves below still run (each
+    // is safe to repeat), in case the first attempt stopped before them.
+    const replayed = result.replayed === true
     // Without the brand on the row the check would judge the personal brand, so a failed save skips it.
     let brandSaved = true
     if (workspaceId) {
@@ -532,9 +542,10 @@ export async function makeAd(
       })
     started.push({
       queued,
+      ...(replayed ? { replayed } : {}),
       name: quote.jobs[index]?.templateName ?? 'Ad',
       id: result.item.id,
-      cents: video.confirmedUsageCents ?? 0,
+      cents: replayed ? 0 : video.confirmedUsageCents ?? 0,
       item: result.item,
     })
   }

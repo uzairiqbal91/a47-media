@@ -128,6 +128,7 @@ describe('adVoiceIsCalm', () => {
   it('is not calm for a loud voice', () => {
     expect(adVoiceIsCalm({ sound: 'Bold, playful and cheeky.' })).toBe(false)
     expect(adVoiceIsCalm({ sound: 'High-energy and punchy' })).toBe(false)
+    expect(adVoiceIsCalm({ sound: 'Never stuffy, bold and playful' })).toBe(false)
   })
 
   it('is unknown with no voice', () => {

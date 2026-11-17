@@ -372,14 +372,17 @@ export function adSetQuoteText(
     reel?: { durationSec: number }
     /** ENG-2070: each ad's opening line, in order. The confirm call passes them back as `hooks`. */
     hooks?: readonly string[]
+    /** ENG-2070: this quote's reference. The confirm call passes it back as `quoteRef`. */
+    quoteRef?: string
   },
 ): string {
   const count = quote.jobs.length
   const noun = detail?.reel ? 'Reel' : 'ad'
   const what = count === 1 ? `This ${noun} would use` : `These ${count} ${noun}s would use`
   const hooks = detail?.hooks && detail.hooks.length === count ? detail.hooks : null
+  const refLine = detail?.quoteRef ? ` quoteRef: ${detail.quoteRef}.` : ''
   const hookLine = hooks ? ` hooks: ${JSON.stringify(hooks)}.` : ''
-  const price = `${what} ${quote.usageDollars}. Say yes to start. confirmedUsageCents: ${quote.usageCents}.${hookLine} Nothing is posted.`
+  const price = `${what} ${quote.usageDollars}. Say yes to start. confirmedUsageCents: ${quote.usageCents}.${refLine}${hookLine} Nothing is posted.`
   if (!detail) return price
   const identity = [
     `Product: ${detail.product}.`,

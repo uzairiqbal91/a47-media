@@ -8,7 +8,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { AdHookRequest } from '@/lib/ads/ad-hook-writer'
 import type { AdProductFacts } from '@/lib/ads/ads-from-product-link'
-import { HOOKS_REWRITTEN, makeAd, type AdVoiceLook, type MakeAdDeps } from '@/lib/mcp/make-ad'
+import { HOOKS_REWRITTEN, QUOTE_REF_NEEDED, makeAd, type AdVoiceLook, type MakeAdDeps } from '@/lib/mcp/make-ad'
 import type { McpVideoStartInput } from '@/lib/mcp/video-catalog'
 
 const PRODUCT_URL = 'https://www.allbirds.com/products/mens-tree-runners'
@@ -78,11 +78,12 @@ function harness(options: {
   return { deps, starts, writeHooks, saveCaptions, queueCheck }
 }
 
-function quoted(text: string): { cents: number; hooks: string[] } {
+function quoted(text: string): { cents: number; hooks: string[]; quoteRef: string } {
   const cents = /confirmedUsageCents: (\d+)/.exec(text)
   const hooks = /hooks: (\[.*?\])\./.exec(text)
-  if (!cents || !hooks) throw new Error(`no quote in: ${text}`)
-  return { cents: Number(cents[1]), hooks: JSON.parse(hooks[1]!) as string[] }
+  const ref = /quoteRef: ([0-9a-f]{16})\./.exec(text)
+  if (!cents || !hooks || !ref) throw new Error(`no quote in: ${text}`)
+  return { cents: Number(cents[1]), hooks: JSON.parse(hooks[1]!) as string[], quoteRef: ref[1]! }
 }
 
 describe('make_ad opening line (ENG-2070)', () => {
@@ -121,16 +122,53 @@ describe('make_ad opening line (ENG-2070)', () => {
 
   it('a retried yes reuses the first start, even when the page read words the person differently', async () => {
     const first = harness()
-    const { cents, hooks } = quoted((await makeAd('publisher', { productUrl: PRODUCT_URL }, first.deps)).text)
-    await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, hooks, idempotencyKey: 'chat-retry-1' }, first.deps)
+    const { cents, hooks, quoteRef } = quoted((await makeAd('publisher', { productUrl: PRODUCT_URL }, first.deps)).text)
+    await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, hooks, quoteRef, fromChat: true }, first.deps)
     first.deps.readFacts = vi.fn(async () => ({ ok: true as const, facts: { ...SHOES, person: 'A different person, worded again' } }))
-    const retry = await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, hooks, idempotencyKey: 'chat-retry-1' }, first.deps)
+    const retry = await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, hooks, quoteRef, fromChat: true }, first.deps)
     expect(first.starts).toHaveLength(2)
     expect(first.starts[1]?.input.idempotencyKey).toBe(first.starts[0]?.input.idempotencyKey)
     expect(retry.text).toContain('Already started 1 ad. No new charge.')
     expect(retry.text).not.toContain('This used')
-    expect(first.saveCaptions).toHaveBeenCalledTimes(1)
-    expect(first.queueCheck).toHaveBeenCalledTimes(1)
+    // The saves are safe to repeat, and run again in case the first attempt stopped before them.
+    expect(first.saveCaptions).toHaveBeenCalledTimes(2)
+  })
+
+  it('a retry that drops or adds the lines is still the same ad', async () => {
+    const { deps, starts } = harness({ lines: [['Unpopular opinion, but…'], ['I learned this the hard way…'], ['This looks simple, but it is not…']] })
+    const { cents, hooks, quoteRef } = quoted((await makeAd('publisher', { productUrl: PRODUCT_URL }, deps)).text)
+    await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, quoteRef }, deps)
+    await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, quoteRef, hooks }, deps)
+    expect(starts[1]?.input.idempotencyKey).toBe(starts[0]?.input.idempotencyKey)
+  })
+
+  it('a new quote is a new ad, with its own key', async () => {
+    const { deps, starts } = harness({ lines: [['Unpopular opinion, but…'], ['Unpopular opinion, but…']] })
+    const one = quoted((await makeAd('publisher', { productUrl: PRODUCT_URL }, deps)).text)
+    const two = quoted((await makeAd('publisher', { productUrl: PRODUCT_URL }, deps)).text)
+    expect(two.quoteRef).not.toBe(one.quoteRef)
+    await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: one.cents, hooks: one.hooks, quoteRef: one.quoteRef, fromChat: true }, deps)
+    const second = await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: two.cents, hooks: two.hooks, quoteRef: two.quoteRef, fromChat: true }, deps)
+    expect(starts[1]?.input.idempotencyKey).not.toBe(starts[0]?.input.idempotencyKey)
+    expect(second.text).toContain('Started 1 ad.')
+  })
+
+  it('a chat yes without the quote reference gets a fresh quote and no charge', async () => {
+    const { deps, starts } = harness({ lines: [['Unpopular opinion, but…'], ['Unpopular opinion, but…']] })
+    const { cents, hooks } = quoted((await makeAd('publisher', { productUrl: PRODUCT_URL }, deps)).text)
+    const again = await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, hooks, fromChat: true }, deps)
+    expect(again.text).toContain(QUOTE_REF_NEEDED)
+    expect(quoted(again.text).quoteRef).toMatch(/^[0-9a-f]{16}$/)
+    expect(starts).toHaveLength(0)
+  })
+
+  it('the plain product line can always be passed back, numbers and all', async () => {
+    const serum: AdProductFacts = { ...SHOES, category: 'skincare', product: 'The Ordinary Niacinamide 10% + Zinc 1% Serum for Oily Skin 30ml' }
+    const { deps, starts } = harness({ facts: serum, lines: [[null]] })
+    const { cents, hooks, quoteRef } = quoted((await makeAd('publisher', { productUrl: PRODUCT_URL }, deps)).text)
+    const started = await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, hooks, quoteRef, fromChat: true }, deps)
+    expect(started.text).toContain('Started 1 ad.')
+    expect(starts).toHaveLength(1)
   })
 
   it('without lines passed back (an automation), a retry keeps the same key though a new line is written', async () => {
@@ -139,14 +177,6 @@ describe('make_ad opening line (ENG-2070)', () => {
     await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, idempotencyKey: 'automation-run-1' }, deps)
     await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, idempotencyKey: 'automation-run-1' }, deps)
     expect(starts[1]?.input.idempotencyKey).toBe(starts[0]?.input.idempotencyKey)
-  })
-
-  it('a different line passed back is a different ad, with its own key', async () => {
-    const { deps, starts } = harness()
-    const { cents } = quoted((await makeAd('publisher', { productUrl: PRODUCT_URL }, deps)).text)
-    await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, hooks: ['Unpopular opinion, but…'] }, deps)
-    await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, hooks: ['I learned this the hard way…'] }, deps)
-    expect(starts[1]?.input.idempotencyKey).not.toBe(starts[0]?.input.idempotencyKey)
   })
 
   it('a line that was not written falls back to the product name, or to the brand claim when there is one', async () => {

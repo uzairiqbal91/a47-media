@@ -229,8 +229,11 @@ export async function writeAdHooks(
 
 /** Words that mark a loud voice. "No hype" or "never bold" do not count. */
 const LOUD_VOICE = /\b(bold|loud|playful|cheeky|energetic|high[- ]energy|hype|hyped|punchy|vibrant|edgy|irreverent|exciting|dynamic|fun)\b/i
-/** "no hype", "not bold or loud", "never cheeky, loud and playful": the negation and the list it covers. */
-const NEGATED = /\b(no|not|never|without|avoid|avoids|avoiding|nothing)\b\s+[\w-]+(?:\s*(?:,|\bor\b|\band\b|\bnor\b)\s*[\w-]+)*/gi
+/**
+ * "no hype", "not bold or loud": the negation and an "or"/"nor" list after it. A comma or "and" ends
+ * it, so "Never stuffy, bold and playful" still reads as bold and playful.
+ */
+const NEGATED = /\b(no|not|never|without|avoid|avoids|avoiding|nothing)\b\s+[\w-]+(?:\s+(?:or|nor)\s+[\w-]+)*/gi
 
 /**
  * Whether the brand's voice is calm: a voice is saved and nothing in how it sounds is loud.
