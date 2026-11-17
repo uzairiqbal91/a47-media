@@ -17,9 +17,17 @@ vi.mock('@/lib/storage/upload-video', () => ({
   deleteVideoFromStorage: (...args: unknown[]) => deleteVideoFromStorage(...args),
 }))
 
+const probeMedia = vi.hoisted(() => vi.fn())
+const loadAdCaptionLook = vi.hoisted(() => vi.fn())
+
 vi.mock('@/lib/clip-reel/compose-seventy-thirty', () => ({
   ffmpegBinaryPath: () => '/usr/bin/ffmpeg',
   FFMPEG_TIMEOUT_MS: 120_000,
+  probeMedia: (...args: unknown[]) => probeMedia(...args),
+}))
+
+vi.mock('@/lib/ads/ad-caption-brand', () => ({
+  loadAdCaptionLook: (...args: unknown[]) => loadAdCaptionLook(...args),
 }))
 
 import { planAd } from '@/lib/ads/plan-ad'
@@ -39,9 +47,19 @@ import {
   captionDecision,
   captionLink,
   captionStorageTarget,
+  planEndCard,
+  readCaptionRecord,
   type AdCaptionRecord,
 } from '@/lib/ads/burn-ad-captions'
 import { REUPLOAD_CLAIM_STALE_MS } from '@/lib/storage/reupload-claim'
+import {
+  captionLookFromBrand,
+  DEFAULT_AD_CAPTION_LOOK,
+  END_CARD_MAX_AD_SECONDS,
+  phoneShapeRefusal,
+  stripCaptionEmoji,
+} from '@/lib/ads/ad-caption-look'
+import { DEFAULT_AD_LENGTH_RANGES } from '@/lib/ads/ad-review'
 
 type Row = {
   id: string
@@ -125,6 +143,10 @@ function record(overrides: Partial<AdCaptionRecord> = {}): AdCaptionRecord {
 }
 
 beforeEach(() => {
+  probeMedia.mockReset()
+  probeMedia.mockResolvedValue({ width: 720, height: 1280, durationSeconds: 15.07, hasAudio: true })
+  loadAdCaptionLook.mockReset()
+  loadAdCaptionLook.mockResolvedValue(DEFAULT_AD_CAPTION_LOOK)
   execFile.mockReset()
   execFile.mockImplementation((...args: unknown[]) => {
     const argv = args[1]
@@ -225,7 +247,8 @@ describe('ass script', () => {
       ...beats.slice(1),
     ])
     expect(script).toContain('BorderStyle, Outline')
-    expect(script).toContain(',3,16,0,8,65,65,346,1')
+    // ENG-2007: one box (BorderStyle 4) behind both lines, padded 16. #2471: Inter 68, upper third (alignment 8, top 346).
+    expect(script).toContain('Style: Caption,Inter,68,&H00FFFFFF,&H00FFFFFF,&H61000000,&H61000000,-1,0,0,0,100,100,0,0,4,16,0,8,65,65,346,1')
     expect(script).toContain('Dialogue: 0,0:00:00.00,0:00:03.00,Caption,,0,0,0,,It\'s 50% off: today')
     expect(script).toContain('Dialogue: 0,0:00:07.00,0:00:11.00,Caption,,0,0,0,,Made for dull skin')
     expect(script).toContain('Dialogue: 0,0:00:13.00,0:00:15.00,Caption,,0,0,0,,Shop now.')
@@ -255,8 +278,9 @@ describe('ass script', () => {
     expect(cues[0]).toMatchObject({ startSec: 0.2, endSec: 0.5 })
     expect(cues[3]).toMatchObject({ startSec: 0.9, endSec: 1.3 })
     expect(cues[6]).toMatchObject({ startSec: 3.9, endSec: 4.6 })
-    const script = buildCaptionAss(beats, { style: 'word-by-word', placement: 'lower', words })
-    expect(script).toContain(',3,16,0,8,65,65,1382,1')
+    const script = buildCaptionAss(beats, DEFAULT_AD_CAPTION_LOOK, null, { style: 'word-by-word', placement: 'lower', words })
+    // ENG-2007 keeps one box behind both lines (BorderStyle 4); ENG-2070 moves it to the lower third.
+    expect(script).toContain(',4,16,0,8,65,65,1382,1')
     expect(script).toContain('Dialogue: 0,0:00:00.20,0:00:00.50,Caption,,0,0,0,,Look')
     expect(script).not.toContain('Look at this glow')
     const filter = buildCaptionDrawtextFilter(beats, { style: 'word-by-word', placement: 'lower', words })
@@ -569,8 +593,12 @@ describe('caption claim', () => {
       storage_provider: 'supabase',
       options: { adCaptions: record() },
     })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const result = await burnStoredAdCaptions(client as never, 'vid-1', now)
     expect(result).toEqual({ state: 'failed' })
+    // A binary without libass is logged, so production can't quietly ship the plain look.
+    expect(warn).toHaveBeenCalledWith('[ad-captions] ffmpeg has no libass: plain captions, no box or end card')
+    warn.mockRestore()
     expect(client.row().storage_path).toBe('user-1/vid-1.mp4')
     expect(client.row().video_url).toBe('https://cdn.example/plain.mp4')
     expect((client.row().options?.adCaptions as AdCaptionRecord).status).toBe('failed')
@@ -638,5 +666,134 @@ describe('caption claim', () => {
     expect(client.row().storage_path).toBe('user-1/vid-1.mp4')
     expect((client.row().options?.adCaptions as AdCaptionRecord).status).toBe('pending')
     fetchSpy.mockRestore()
+  })
+})
+
+function libassBinary(): void {
+  execFile.mockImplementation((...args: unknown[]) => {
+    const argv = args[1]
+    const done = args.at(-1)
+    if (Array.isArray(argv) && argv.includes('-filters')) {
+      if (typeof done === 'function') done(null, ' ... subtitles  V->V Render text subtitles\n', '')
+      return
+    }
+    if (Array.isArray(argv) && typeof argv.at(-1) === 'string' && String(argv.at(-1)).endsWith('.mp4')) {
+      writeFileSync(argv.at(-1) as string, 'captioned')
+    }
+    if (typeof done === 'function') done(null, '', '')
+  })
+}
+
+function pendingRow() {
+  return memory({
+    id: 'vid-1',
+    publisher_id: 'user-1',
+    video_url: 'https://cdn.example/plain.mp4',
+    storage_path: 'user-1/vid-1.mp4',
+    storage_provider: 'supabase',
+    options: { adCaptions: record() },
+  })
+}
+
+describe('brand look and end card (ENG-2007)', () => {
+  const now = 1_700_000_000_000
+  const brandLook = captionLookFromBrand({
+    roles: { background: '#254b48', foreground: '#ffffff', accent: '#502f38' },
+    font: { family: 'Brand Sans, sans-serif', fileName: 'brand.ttf', bytes: Buffer.from('font') },
+    logo: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0]),
+    handle: 'aurumstory',
+  })
+
+  it('keeps the default look for a brand with nothing set, and uses the brand font and colours otherwise', () => {
+    const empty = captionLookFromBrand({ roles: null, font: null, logo: null, handle: null })
+    expect(empty).toEqual(DEFAULT_AD_CAPTION_LOOK)
+    expect(buildCaptionAss(beats, empty)).toBe(buildCaptionAss(beats))
+
+    expect(brandLook.source).toBe('brand')
+    const script = buildCaptionAss(beats, brandLook)
+    expect(script).toContain('Style: Caption,Brand Sans,68,&H00FFFFFF,&H00FFFFFF,&H26484B25,&H26484B25,')
+    expect(script).not.toContain('Style: Caption,Inter')
+  })
+
+  it('falls back to black or white text when the brand text colour would be hard to read on its box', () => {
+    const look = captionLookFromBrand({ roles: { background: '#f5f5f5', foreground: '#eeeeee', accent: '#ffcc00' }, font: null, logo: null, handle: null })
+    expect(look.textHex).toBe('#000000')
+    expect(look.accentTextHex).toBe('#000000')
+  })
+
+  it('keeps every caption to two lines and leaves emoji out without dropping words', () => {
+    const long = 'For I just want my skin to look good without spending twenty minutes layering products.'
+    const script = buildCaptionAss([{ role: 'proof', startSec: 0, endSec: 3, text: `${long} ✨🔥` }])
+    const dialogue = script.split('\n').find((line) => line.startsWith('Dialogue:')) ?? ''
+    expect(dialogue).toMatch(/\{\\fs\d+\}/)
+    expect(dialogue.split('\\N')).toHaveLength(2)
+    expect(dialogue).not.toMatch(/\p{Extended_Pictographic}/u)
+    expect(stripCaptionEmoji('Glow all day ✨🔥 shop now 👉🏽')).toBe('Glow all day shop now')
+    expect(stripCaptionEmoji('Made with ♥ and © care')).toBe('Made with ♥ and © care')
+  })
+
+  it('closes on an end card: product and offer when saved, the cta beat otherwise, then the handle', () => {
+    const saved = readCaptionRecord({ adCaptions: { status: 'pending', beats, endCard: { product: 'Futuredew', offer: '20% off', cta: 'Shop at glossier.com', extra: 1 } } })
+    expect(saved?.endCard).toEqual({ product: 'Futuredew', offer: '20% off', cta: 'Shop at glossier.com' })
+
+    const fromBeats = planEndCard({ beats }, DEFAULT_AD_CAPTION_LOOK, 15.07)
+    expect(fromBeats).toMatchObject({ startSec: 15.07, cta: 'Shop now.', hasLogo: false })
+    expect(planEndCard({ beats }, DEFAULT_AD_CAPTION_LOOK, null)).toBeNull()
+    // The card never takes the ad past Meta feed's 30 s, or check_ad would fail the length.
+    expect(END_CARD_MAX_AD_SECONDS).toBe(DEFAULT_AD_LENGTH_RANGES.meta_feed.maxSeconds)
+    expect(planEndCard({ beats }, DEFAULT_AD_CAPTION_LOOK, 27.5)).toMatchObject({ startSec: 27.5 })
+    expect(planEndCard({ beats }, DEFAULT_AD_CAPTION_LOOK, 28)).toBeNull()
+
+    const card = planEndCard(saved!, brandLook, 15.07)!
+    const script = buildCaptionAss(beats, brandLook, card)
+    expect(script).toContain('Style: EndGround,')
+    expect(script).toContain('Style: EndCta,Brand Sans,60,&H00FFFFFF,&H00FFFFFF,&H00382F50,')
+    expect(script).toMatch(/Dialogue: 0,0:00:15\.07,[^,]+,EndGround,.*\\p1\}m 0 0 l 1080 0 1080 1920 0 1920/)
+    expect(script).toMatch(/EndTitle,,0,0,0,,\{\\an5\\pos\(540,\d+\)\}Futuredew/)
+    expect(script).toMatch(/EndBody,,0,0,0,,\{\\an5\\pos\(540,\d+\)\}20% off/)
+    expect(script).toMatch(/EndCta,,0,0,0,,\{\\an5\\pos\(540,\d+\)\}Shop at glossier\.com/)
+    expect(script).toMatch(/EndBody,,0,0,0,,\{\\an5\\pos\(540,\d+\)\}@aurumstory/)
+  })
+
+  it('refuses a clip that is not 9:16, keeps the original, and ends the row as failed with the reason', async () => {
+    expect(phoneShapeRefusal(720, 1280)).toBeNull()
+    expect(phoneShapeRefusal(480, 864)).toBeNull()
+    expect(phoneShapeRefusal(1080, 1080)).toMatch(/^This clip is 1080×1080, not the 9:16 phone shape/)
+    probeMedia.mockResolvedValue({ width: 1280, height: 720, durationSeconds: 8, hasAudio: true })
+    const client = pendingRow()
+    await expect(burnStoredAdCaptions(client as never, 'vid-1', now)).resolves.toEqual({ state: 'failed' })
+    expect(encodeCalls()).toHaveLength(0)
+    expect(uploadVideoToStorage).not.toHaveBeenCalled()
+    expect(client.row().storage_path).toBe('user-1/vid-1.mp4')
+    expect(client.row().video_url).toBe('https://cdn.example/plain.mp4')
+    const saved = client.row().options?.adCaptions as AdCaptionRecord
+    expect(saved.status).toBe('failed')
+    expect(saved.failure).toBe('This clip is 1280×720, not the 9:16 phone shape, so captions were not added. The original clip is kept.')
+    expect(captionLink(client.row().options).note).toBe(saved.failure)
+  })
+
+  it('burns with libass: scaled to 1080×1920, the last frame held for the end card, sound padded, logo over it', async () => {
+    loadAdCaptionLook.mockResolvedValue(brandLook)
+    libassBinary()
+    const client = pendingRow()
+    await expect(burnStoredAdCaptions(client as never, 'vid-1', now)).resolves.toMatchObject({ state: 'ready' })
+    expect(loadAdCaptionLook).toHaveBeenCalledWith(client, 'user-1')
+    const argv = encodeCalls()[0]?.[1] as string[]
+    const graph = argv[argv.indexOf('-filter_complex') + 1]
+    expect(graph).toContain('scale=1080:1920:flags=lanczos,setsar=1,tpad=stop_mode=clone:stop_duration=2.5,subtitles=')
+    expect(graph).toContain("overlay=x=(W-w)/2:y=420+(200-h)/2:enable='gte(t\\,15.07)'")
+    expect(argv).toContain('apad=whole_dur=17.57')
+    expect(argv.filter((arg) => arg === '-i')).toHaveLength(2)
+    expect((client.row().options?.adCaptions as AdCaptionRecord).status).toBe('ready')
+  })
+
+  it('uses the default look when the brand look cannot be loaded', async () => {
+    loadAdCaptionLook.mockRejectedValue(new Error('brand read failed'))
+    libassBinary()
+    const client = pendingRow()
+    await expect(burnStoredAdCaptions(client as never, 'vid-1', now)).resolves.toMatchObject({ state: 'ready' })
+    const argv = encodeCalls()[0]?.[1] as string[]
+    expect(argv[argv.indexOf('-vf') + 1]).toContain('scale=1080:1920')
+    expect(argv).not.toContain('-filter_complex')
   })
 })

@@ -4,6 +4,7 @@
  * `parent_video_id`), the saved plan, and the captioned file's own caption record. Pure: no database
  * or network. Every part is read defensively and shows "Not recorded" rather than a guess.
  */
+import { stripCaptionEmoji } from '@/lib/ads/ad-caption-look'
 
 /** One `ai_video_generations` row, as the page needs it. */
 export interface MadeClip {
@@ -168,7 +169,12 @@ export function buildHowItWasMade(input: HowItWasMadeInput): HowItWasMade {
   }))
 
   // What the viewer sees (the burned-in captions) wins over what the plan asked for.
-  const burned = timedText(adCaptions?.captions, 'text')
+  // The burn saves `beats` (ENG-2007) and draws them only once its status is `ready`; emoji are left out.
+  const burnedBeats =
+    adCaptions?.status === 'ready'
+      ? list(adCaptions.beats).map((b) => ({ ...b, text: typeof b.text === 'string' ? stripCaptionEmoji(b.text) : b.text }))
+      : []
+  const burned = timedText(adCaptions?.captions ?? burnedBeats, 'text')
   const planned = timedText(plan.captions, 'text')
 
   const end = rec(adCaptions?.endCard)
