@@ -57,8 +57,9 @@ export const UNKNOWN_CHECK_COST_CENTS = AD_REVIEW_HOLD_CENTS
 /**
  * Checks whose cheapest fix is a caption re-render on the same video (ENG-2015 Part 4). Until PR 2441
  * merges, a fail here is flagged for a person instead. There is no separate end-card check today.
+ * Caption accuracy (ENG-2135) is here too: a remade video would drift again, the captions need fixing.
  */
-export const CAPTION_FIX_CHECKS: readonly AdCheckId[] = ['captions']
+export const CAPTION_FIX_CHECKS: readonly AdCheckId[] = ['captions', 'caption_match']
 
 const WAIT_RETRY_MS = 60 * 1000
 const ERROR_RETRY_MS = 5 * 60 * 1000
@@ -211,6 +212,8 @@ export function isMissingTable(error: { code?: string; message?: string } | null
 export function failingChecks(review: AdReview): AdCheckId[] {
   return AD_CHECK_IDS.filter((id) => {
     const check = review.checks[id]
+    // A result made before a check existed (ENG-2135) has no entry for it: that is not a fail.
+    if (!check) return false
     return check.status !== 'skipped' && check.status !== 'warn' && check.pass === false
   })
 }

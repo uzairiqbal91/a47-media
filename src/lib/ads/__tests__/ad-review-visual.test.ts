@@ -47,7 +47,7 @@ afterAll(async () => rm(dir, { recursive: true, force: true }))
 
 describe('visual quality check list (ENG-2015 part 2)', () => {
   it('is in version 4 only, so older stored results keep their checks and meaning', () => {
-    expect(AD_CHECK_VERSION).toBe(6)
+    expect(AD_CHECK_VERSION).toBe(7)
     expect(adCheckIdsFor(5)).toContain('visual')
     expect(adCheckIdsFor(4)).toContain('visual')
     expect(adCheckIdsFor(3)).not.toContain('visual')

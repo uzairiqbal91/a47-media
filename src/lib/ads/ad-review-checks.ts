@@ -4,12 +4,14 @@
  *
  * A stored result is judged only on the checks of the version that made it. Version 1 (results saved
  * before ENG-2015, with no `v`) had six checks. Version 2 adds payoff and audio quality. Version 4 adds
- * visual quality. Adding a check never turns an old stored result into a fail.
+ * visual quality. Version 7 adds caption accuracy (ENG-2135). Adding a check never turns an old stored
+ * result into a fail.
  */
 
 export const AD_CHECK_IDS_V1 = ['brand', 'hook', 'offer', 'cta', 'length', 'captions'] as const
 export const AD_CHECK_IDS_V2 = [...AD_CHECK_IDS_V1, 'payoff', 'audio'] as const
-export const AD_CHECK_IDS = [...AD_CHECK_IDS_V2, 'visual'] as const
+export const AD_CHECK_IDS_V4 = [...AD_CHECK_IDS_V2, 'visual'] as const
+export const AD_CHECK_IDS = [...AD_CHECK_IDS_V4, 'caption_match'] as const
 export type AdCheckId = (typeof AD_CHECK_IDS)[number]
 
 /**
@@ -18,8 +20,9 @@ export type AdCheckId = (typeof AD_CHECK_IDS)[number]
  * 4: visual quality added, with close-together frames ("motion sheets") sent next to the video.
  * 5: visual quality told to skip recipe logic and blurred text (Week 45 re-run, ENG-2015).
  * 6: visual quality told to go frame by frame and look hardest where hands handle things.
+ * 7: caption accuracy added: captions match the spoken words and show while they are said (ENG-2135).
  */
-export const AD_CHECK_VERSION = 6
+export const AD_CHECK_VERSION = 7
 
 export const AD_CHECK_LABELS: Record<AdCheckId, string> = {
   brand: 'Brand',
@@ -31,6 +34,7 @@ export const AD_CHECK_LABELS: Record<AdCheckId, string> = {
   payoff: 'Payoff',
   audio: 'Audio quality',
   visual: 'Visual quality',
+  caption_match: 'Caption accuracy',
 }
 
 /**
@@ -46,10 +50,19 @@ export const PAYOFF_FAILS = false
  */
 export const VISUAL_FAILS = false
 
+/**
+ * Off (ENG-2135): captions that show other words than the speech, or show more than about 1 s off it,
+ * warn instead of failing the ad until a staging run on an ad with known caption drift proves the
+ * check. The model watches about one frame a second, so a 1 s timing call is at the edge of what it
+ * can see. Set to true to fail.
+ */
+export const CAPTION_MATCH_FAILS = false
+
 /** The checks a stored result was judged on. A result with no `v` is version 1. */
 export function adCheckIdsFor(version: unknown): readonly AdCheckId[] {
   if (typeof version !== 'number') return AD_CHECK_IDS_V1
-  if (version >= 4) return AD_CHECK_IDS
+  if (version >= 7) return AD_CHECK_IDS
+  if (version >= 4) return AD_CHECK_IDS_V4
   return version >= 2 ? AD_CHECK_IDS_V2 : AD_CHECK_IDS_V1
 }
 

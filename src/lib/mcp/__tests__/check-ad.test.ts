@@ -47,6 +47,7 @@ function reviewFixture(over: Partial<AdReview['checks']['hook']> = {}): AdReview
   return {
     v: 2,
     promptHash: 'test',
+    // Version 2 predates caption accuracy, so that check is absent. A cast keeps the old shape.
     checks: {
       brand: pass,
       hook,
@@ -57,7 +58,7 @@ function reviewFixture(over: Partial<AdReview['checks']['hook']> = {}): AdReview
       payoff: pass,
       audio: pass,
       visual: pass,
-    },
+    } as AdReview['checks'],
     overall: 'fail',
     reason: 'Failed hook.',
     durationSeconds: 14.2,
