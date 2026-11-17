@@ -162,7 +162,7 @@ export const AD_SHOTS_MAX = 40
  * claim reach a shot only through the `{offer}` and `{claim}` placeholders. Each word starts at a
  * word boundary, so "hydrated", "hydrating" and "preview" are not claims; "top-rated" still is.
  */
-const SHOT_CLAIM = /\d|%|\$|£|€|\bstars?\b|\breview|\brated\b|\bratings?\b|\bclinically\b|\bproven\b|\bguarantee|#1|\bbest\b|\bpercent|\bdoctor|\bdermatologist/i
+export const SHOT_CLAIM = /\d|%|\$|£|€|\bstars?\b|\breview|\brated\b|\bratings?\b|\bclinically\b|\bproven\b|\bguarantee|#1|\bbest\b|\bpercent|\bdoctor|\bdermatologist/i
 
 /**
  * One measured shot of the competitor ad (ENG-1944). Times are the source ad's own; plan_ad fits

@@ -90,6 +90,8 @@ export type MediaLinkResult = {
   item?: GenerationViewItem
   /** Tool failures. A missing row stays a normal result whose text is LINK_NOT_FOUND. */
   error?: boolean
+  /** ENG-2070: a start that reused an earlier claim with the same key. Nothing new was charged. */
+  replayed?: boolean
 }
 
 type McpContentBlock =

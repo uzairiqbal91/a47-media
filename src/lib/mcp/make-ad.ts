@@ -6,12 +6,24 @@
  * A job that fails before it starts, or fails for real, is refunded by the video route.
  */
 
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
+import { findAdHookPattern } from '@/lib/ads/ad-hooks'
+import {
+  adVoiceIsCalm,
+  checkAdHook,
+  plainAdHook,
+  writeAdHooks,
+  type AdHookRequest,
+  type AdHookVoice,
+} from '@/lib/ads/ad-hook-writer'
+import { loadAdReviewBrand } from '@/lib/ads/ad-review-brand'
+import { findAdTemplate } from '@/lib/ads/ad-templates'
 import { AUTO_CHECK_QUEUED_NOTE, autoCheckMode, autoCheckStartInput, enqueueAutoCheck, type AutoCheckMode } from '@/lib/ads/auto-check-ad'
 import { captionBurnFromPlan, saveAdCaptionPlan, type AdCaptionBeat, type CaptionBurnMeta } from '@/lib/ads/burn-ad-captions'
 import {
   adLookFor,
   adSetQuoteText,
+  calmAdPlan,
   chargeInputsForAdSet,
   chooseAdBriefs,
   planAdSet,
@@ -22,9 +34,11 @@ import {
   type AdBrandLook,
   type AdProductFacts,
 } from '@/lib/ads/ads-from-product-link'
+import type { AdBrief } from '@/lib/ads/plan-ad'
 import { NO_PRODUCT_IMAGE, readProductFacts } from '@/lib/ads/read-product-link'
 import { resolvePersonalBrandKit } from '@/lib/brand/personal-brand-kit'
 import { chooseAdBrandWorkspace, type AdBrandWorkspace } from '@/lib/mcp/ad-brand-workspace'
+import { currentVoiceAnswers } from '@/lib/mcp/brand-voice'
 import { pickBrandWhenNoneNamed } from '@/lib/mcp/pick-brand'
 import { resolveVideoKit } from '@/lib/clip-reel/video-kit-store'
 import type { MediaLinkResult } from '@/lib/mcp/b2c-media-links'
@@ -52,7 +66,20 @@ export type MakeAdInput = {
   idempotencyKey?: string
   /** ENG-2071: the brand workspace the ad is for. Left out: the caller's own brand, as before. */
   workspaceId?: string
+  /** ENG-2070: the opening lines the quote showed, one per ad, passed back with confirmedUsageCents. */
+  hooks?: string[]
+  /** ENG-2070: the quote's own reference, passed back with the yes. A new quote gets a new one. */
+  quoteRef?: string
+  /**
+   * Set only by the MCP route (never part of the tool schema). A chat yes must carry the quote's
+   * `quoteRef`, so a retry of that yes is the same ad and a new quote is a new ad. Automations
+   * confirm a stored price with their own run key instead.
+   */
+  fromChat?: boolean
 }
+
+/** ENG-2070: the brand's voice and colours as the ad check reads them. */
+export type AdVoiceLook = { voice: AdHookVoice | null; palette: string[] }
 
 type FactRead = (url: string, publisherId: string) => Promise<{ ok: true; facts: AdProductFacts } | { ok: false; message: string }>
 type BrandRead = (publisherId: string, workspaceId: string | null) => Promise<AdBrandLook | null>
@@ -62,6 +89,8 @@ type QueueCheck = (ad: { generationId: string; publisherId: string; startInput: 
 type SaveProductImage = (publisherId: string, imageUrl: string) => Promise<{ ok: true; id: string } | { ok: false; message: string }>
 type ChooseBrand = (publisherId: string, requested: string | undefined) => Promise<AdBrandWorkspace>
 type SaveWorkspace = (publisherId: string, generationId: string, workspaceId: string) => Promise<void>
+type VoiceRead = (workspaceId: string | null) => Promise<AdVoiceLook | null>
+type HookWrite = (request: AdHookRequest, workspaceId: string | null) => Promise<(string | null)[]>
 
 export type MakeAdDeps = {
   readFacts?: FactRead
@@ -79,6 +108,93 @@ export type MakeAdDeps = {
   chooseBrand?: ChooseBrand
   /** ENG-2071: records the brand workspace on the video row, so check_ad judges the same brand. */
   saveWorkspace?: SaveWorkspace
+  /** ENG-2070: the brand's voice and colours. */
+  loadVoice?: VoiceRead
+  /** ENG-2070: writes each ad's opening line. */
+  writeHooks?: HookWrite
+}
+
+const HEX = /^#[0-9a-fA-F]{6}$/
+
+/**
+ * ENG-2070: the voice the hook is written in, and the colours the check grades against. The chat
+ * voice answers carry the never-say list; a Mission Control brand has only its House Lens tone.
+ * Colours come from the same theme the check reads, and only from a saved brand kit. Any failure
+ * is "no voice, no palette", so the ad keeps today's kit colours.
+ */
+export async function loadAdVoiceLook(workspaceId: string | null): Promise<AdVoiceLook | null> {
+  if (!workspaceId) return null
+  try {
+    const service = await createServiceClient()
+    const [review, answers] = await Promise.all([
+      loadAdReviewBrand(service, workspaceId).catch(() => null),
+      currentVoiceAnswers(service, workspaceId).catch(() => 'error' as const),
+    ])
+    const saved = answers && answers !== 'error' ? answers : null
+    const sound = saved?.sound ?? review?.tone ?? null
+    const voice = sound || saved?.avoid
+      ? { sound, audience: saved?.audience ?? null, avoid: saved?.avoid ?? null }
+      : null
+    const palette = review?.hasSavedLook
+      ? [...new Set([review.colors.background, review.colors.accent, review.colors.surface])]
+        .filter((colour): colour is string => typeof colour === 'string' && HEX.test(colour))
+      : []
+    return { voice, palette }
+  } catch (error) {
+    console.error('[mcp/make-ad] brand voice read failed', {
+      workspaceId,
+      message: error instanceof Error ? error.message : 'unknown',
+    })
+    return null
+  }
+}
+
+/**
+ * ENG-2070: each ad's opening line. Lines passed back from the quote are used when they still pass
+ * the checks; otherwise they are written. A slot whose line was not written keeps the brand's claim
+ * (as before), or gets the product's name instead of plan-ad's generic fallback.
+ */
+function hookFor(written: string | null, claim: string | undefined, product: string): string | null {
+  if (written) return written
+  return claim ? null : plainAdHook(product)
+}
+
+export const HOOKS_REWRITTEN =
+  'The opening lines passed back could not be used (a line was missing, too long, stated a number or claim, or used words the brand never says), so these are new lines. Nothing was charged.'
+
+export const QUOTE_REF_NEEDED =
+  'To start, pass the quoteRef from this quote with confirmedUsageCents and hooks. Nothing was charged.'
+
+const QUOTE_REF = /^[0-9a-f]{16}$/
+
+function hookSlot(brief: AdBrief): AdHookRequest['slots'][number] {
+  const pattern = brief.hookPattern ? findAdHookPattern(brief.hookPattern) : null
+  return {
+    templateName: findAdTemplate(brief.template)?.name ?? brief.template,
+    ...(pattern ? { pattern: { name: pattern.name, opening: pattern.opening, onScreen: pattern.hook.onScreen } } : {}),
+  }
+}
+
+/**
+ * The lines the quote showed, passed back with the yes. One per ad, each still passing the checks;
+ * the brand's own claim may come back as is. Anything else is null, and a new quote is written.
+ */
+function givenHooks(lines: readonly string[] | undefined, count: number, request: AdHookRequest): string[] | null {
+  if (!lines || lines.length !== count) return null
+  const kept = lines.map((line) => {
+    const trimmed = line.trim()
+    // The two lines the quote itself may show without the writer: the brand's claim and the product name.
+    if (request.claim && trimmed === request.claim.trim()) return trimmed
+    if (trimmed === plainAdHook(request.product)) return trimmed
+    return checkAdHook(trimmed, request)
+  })
+  return kept.every((line): line is string => line !== null) ? kept : null
+}
+
+function withHook(brief: AdBrief, hook: string | null): AdBrief {
+  if (!hook) return brief
+  const { claim: _claim, ...rest } = brief
+  return { ...rest, hook }
 }
 
 function brandColours(value: unknown): string[] {
@@ -146,6 +262,14 @@ export async function loadAdBrand(publisherId: string, workspaceId: string | nul
   }
 }
 
+/** What the charge key binds besides the request: never model-written text. */
+type AdKeyPlan = {
+  looks: [string, string][]
+  colours: readonly string[]
+  /** The quote this yes answers. Retries of one yes share it; a new quote has a new one. */
+  quoteRef?: string
+}
+
 function idempotencyBase(
   input: MakeAdInput,
   count: number,
@@ -153,11 +277,14 @@ function idempotencyBase(
   mode: AdMode,
   usageCents: number,
   imageUrl: string,
-  prompts: readonly string[],
+  plan: AdKeyPlan,
   workspaceId: string | null,
 ): string {
   // Seedance 2.5 prices reveal and talking-head the same, so the price alone cannot tell them apart.
-  // The key binds the plan that will actually be sent: template, style, and each final prompt.
+  // ENG-2070: the key binds what was asked for, the look chosen (each template and style, the brand
+  // colours) and the quote the yes answers, never the final prompt text. The page read and the hook
+  // writer are model calls that word things a little differently each time, so a key built from the
+  // prompt let a retried yes start, and charge for, a second ad.
   const scope = createHash('sha256')
     .update(JSON.stringify({
       productUrl: input.productUrl,
@@ -171,7 +298,7 @@ function idempotencyBase(
       usageCents,
       template: input.template?.trim() ?? '',
       style: input.style?.trim() ?? '',
-      prompts,
+      plan,
     }))
     .digest('hex')
   const given = input.idempotencyKey?.trim()
@@ -248,6 +375,8 @@ export async function makeAd(
   const saveImage = deps.saveProductImage ?? saveProductReference
   const queueCheck = deps.queueCheck ?? queueStartedCheck
   const saveWorkspace = deps.saveWorkspace ?? saveVideoWorkspace
+  const loadVoice = deps.loadVoice ?? loadAdVoiceLook
+  const writeHooks = deps.writeHooks ?? ((request: AdHookRequest, ws: string | null) => writeAdHooks(request, { workspaceId: ws }))
   const checking = (deps.autoCheckMode ?? autoCheckMode)() !== 'off'
   const look = adLookFor({ template: input.template, style: input.style })
   if ('error' in look) return failed(look.error)
@@ -258,14 +387,17 @@ export async function makeAd(
   const workspaceId = chosen.workspaceId
   const brandLine = chosen.name ? `Brand: ${chosen.name}.\n` : ''
 
-  const [read, brand] = await Promise.all([
+  const [read, brand, voiceLook] = await Promise.all([
     readFacts(input.productUrl, publisherId),
     loadBrand(publisherId, workspaceId),
+    loadVoice(workspaceId),
   ])
   if (!read.ok) return failed(read.message)
   const imageUrl = read.facts.imageUrl
   if (!imageUrl || !(await urlSafeToFetch(imageUrl))) return failed(NO_PRODUCT_IMAGE)
 
+  const voice = voiceLook?.voice ?? null
+  const calm = adVoiceIsCalm(voice) === true
   const briefs = chooseAdBriefs({
     count: request.count,
     durationSec: request.durationSec,
@@ -275,27 +407,62 @@ export async function makeAd(
     claim: brand?.claim,
     template: input.template,
     style: input.style,
+    calm,
   })
   if (!Array.isArray(briefs)) return failed(briefs.error)
-  const planned = planAdSet(briefs)
+
+  // ENG-2070: each ad opens on a line written in the brand's voice. A Reel keeps its own plan.
+  const reel = request.mode === 'reel'
+  const claim = brand?.claim
+  const hookRequest: AdHookRequest = {
+    product: read.facts.product,
+    category: read.facts.category ?? null,
+    labelText: read.facts.labelText ?? null,
+    pageNote: read.facts.pageNote ?? null,
+    claim: claim ?? null,
+    voice,
+    slots: briefs.map(hookSlot),
+  }
+  const given = reel ? null : givenHooks(input.hooks, briefs.length, hookRequest)
+  const givenRejected = !reel && (input.hooks?.length ?? 0) > 0 && !given
+  const written = reel || given ? [] : await writeHooks(hookRequest, workspaceId)
+  const hooks = briefs.map((_brief, index) => {
+    if (reel) return null
+    if (given) return claim && given[index] === claim.trim() ? null : given[index] ?? null
+    return hookFor(written[index] ?? null, claim, read.facts.product)
+  })
+  const planned = planAdSet(briefs.map((brief, index) => withHook(brief, hooks[index] ?? null)))
   if (!planned.ok) return failed(planned.error)
 
-  const coloured = planned.plans.map((plan) => withProductAnchor(withBrandColours(plan, brand?.colours ?? []), read.facts))
+  const colours = voiceLook?.palette.length ? voiceLook.palette : brand?.colours ?? []
+  const coloured = planned.plans.map((plan) =>
+    withProductAnchor(withBrandColours(calm ? calmAdPlan(plan) : plan, colours), read.facts))
   const quote = quoteAdPlans(coloured)
   if (!quote.ok) return failed(quote.message)
 
+  const quoteRef = input.quoteRef?.trim()
+  const refOk = Boolean(quoteRef && QUOTE_REF.test(quoteRef))
+  const refMissing = input.fromChat === true && input.confirmedUsageCents !== undefined && !refOk
+  const keyPlan: AdKeyPlan = {
+    looks: coloured.map((plan) => [plan.template.id, plan.style.id]),
+    colours,
+    ...(refOk && quoteRef ? { quoteRef } : {}),
+  }
   const charge = chargeInputsForAdSet(
     quote,
-    input.confirmedUsageCents,
-    idempotencyBase(input, request.count, request.durationSec, request.mode ?? 'ad', quote.usageCents, imageUrl, coloured.map((plan) => plan.prompt), workspaceId),
+    givenRejected || refMissing ? undefined : input.confirmedUsageCents,
+    idempotencyBase(input, request.count, request.durationSec, request.mode ?? 'ad', quote.usageCents, imageUrl, keyPlan, workspaceId),
   )
   if (!charge.ready) {
-    return asked(brandLine + adSetQuoteText(quote, {
+    const redo = givenRejected ? `${HOOKS_REWRITTEN}\n` : refMissing ? `${QUOTE_REF_NEEDED}\n` : ''
+    return asked(brandLine + redo + adSetQuoteText(quote, {
+      quoteRef: randomBytes(8).toString('hex'),
       product: read.facts.product,
       category: read.facts.category,
       imageUrl,
       style: briefs[0]?.style,
-      ...(request.mode === 'reel' ? { reel: { durationSec: request.durationSec } } : {}),
+      ...(reel ? { reel: { durationSec: request.durationSec } } : {}),
+      ...(reel ? {} : { hooks: hooks.map((hook) => hook ?? claim ?? '') }),
     }))
   }
 
@@ -303,7 +470,14 @@ export async function makeAd(
   if (!saved.ok) return failed(saved.message)
   const reference = { id: saved.id, role: 'reference_image' as const }
 
-  const started: { queued: boolean; name: string; id: string; cents: number; item: NonNullable<MediaLinkResult['item']> }[] = []
+  const started: {
+    queued: boolean
+    replayed?: boolean
+    name: string
+    id: string
+    cents: number
+    item: NonNullable<MediaLinkResult['item']>
+  }[] = []
   for (const [index, video] of charge.inputs.entries()) {
     let result: MediaLinkResult
     try {
@@ -320,6 +494,9 @@ export async function makeAd(
       if (started.length === 0) return result.error ? result : failed(result.text || 'The ad did not start.')
       break
     }
+    // ENG-2070: a retried yes reuses the first start and charges nothing. The saves below still run (each
+    // is safe to repeat), in case the first attempt stopped before them.
+    const replayed = result.replayed === true
     // Without the brand on the row the check would judge the personal brand, so a failed save skips it.
     let brandSaved = true
     if (workspaceId) {
@@ -365,18 +542,22 @@ export async function makeAd(
       })
     started.push({
       queued,
+      ...(replayed ? { replayed } : {}),
       name: quote.jobs[index]?.templateName ?? 'Ad',
       id: result.item.id,
-      cents: video.confirmedUsageCents ?? 0,
+      cents: replayed ? 0 : video.confirmedUsageCents ?? 0,
       item: result.item,
     })
   }
 
   const usedCents = started.reduce((sum, job) => sum + job.cents, 0)
   const lines = started.map((job) => `${job.name}\nid: ${job.id}`)
-  const library = started.length === charge.inputs.length
-    ? `Started ${started.length === 1 ? '1 ad' : `${started.length} ads`}. This used ${formatUsageDollars(usedCents)}.`
-    : `Started ${started.length} of ${charge.inputs.length}. This used ${formatUsageDollars(usedCents)}. The rest did not start.`
+  const ads = (n: number) => (n === 1 ? '1 ad' : `${n} ads`)
+  const library = started.every((job) => job.replayed)
+    ? `Already started ${ads(started.length)}. No new charge.`
+    : started.length === charge.inputs.length
+      ? `Started ${ads(started.length)}. This used ${formatUsageDollars(usedCents)}.`
+      : `Started ${started.length} of ${charge.inputs.length}. This used ${formatUsageDollars(usedCents)}. The rest did not start.`
   const checkNote = started.some((job) => job.queued) ? `\n${AUTO_CHECK_QUEUED_NOTE}` : ''
   return {
     text: `${brandLine}${library} Saved to your library. Nothing was posted.\n${lines.join('\n')}${checkNote}`,
