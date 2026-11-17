@@ -84,7 +84,7 @@ describe('AutoVideoGeneratorForm', () => {
 
     expect(screen.getByRole('button', { name: 'Choose video model' })).toHaveTextContent('Auto')
     await user.click(screen.getByRole('button', { name: 'Choose video model' }))
-    await user.click(screen.getByRole('option', { name: /Seedance 2\.5/i }))
+    await user.click(screen.getByRole('option', { name: /^Seedance 2\.5(?! Flash)/i }))
 
     expect(onChooseModel).toHaveBeenCalledWith('seedance-2-5')
   })

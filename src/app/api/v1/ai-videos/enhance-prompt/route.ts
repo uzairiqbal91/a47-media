@@ -72,7 +72,7 @@ export async function POST(request: NextRequest) {
   const isWanModel = modelStr.startsWith('wan')
   const isHappyHorseModel = modelStr.startsWith('happyhorse')
   const isSeedanceModel = modelStr.startsWith('seedance')
-  const isSeedance25 = modelStr === 'seedance-2-5'
+  const isSeedance25 = modelStr === 'seedance-2-5' || modelStr === 'seedance-2-5-flash'
   const isSeedance2 = modelStr.startsWith('seedance-2-0')
   const isSeedanceMultimodal = isSeedance2 || isSeedance25
   const isKlingModel = getModelProvider(modelStr) === 'kling'

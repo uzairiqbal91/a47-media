@@ -13,7 +13,7 @@
  * the prompt and refuses a job whose words and settings disagree.
  */
 
-import { calculateSeedance25ReservationCredits, type Seedance25BillableResolution } from '@/lib/ai/seedance-2-5-pricing'
+import { calculateSeedance25ReservationCredits, type Seedance25BillableResolution, type Seedance25Model } from '@/lib/ai/seedance-2-5-pricing'
 import { withTaskOpening } from '@/lib/studio/models'
 
 export function seedanceExtendPrompt(prompt: string): string {
@@ -26,12 +26,14 @@ export function seedanceExtendCredits(
   newSeconds: number,
   sourceSeconds: number,
   resolution: Seedance25BillableResolution,
+  model: Seedance25Model = 'seedance-2-5',
 ): number {
   return calculateSeedance25ReservationCredits(
     newSeconds,
     'with-reference-video',
     sourceSeconds,
     resolution,
+    model,
   )
 }
 

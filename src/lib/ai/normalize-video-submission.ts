@@ -9,6 +9,7 @@ import {
   HIDDEN_VIDEO_MODEL_UNAVAILABLE,
   isModelReadyForSubmission,
   isSeedance2,
+  isSeedance25,
   klingCharacterOrientation,
   klingMotionCapSeconds,
   resolveModelImageUrl,
@@ -247,8 +248,8 @@ export function normalizeVideoSubmission(
 
   const isSeedance2Model = isSeedance2(model)
   const extend = options.omniReferenceTaskType === 'extend'
-  // BytePlus's edit task is Seedance 2.5 only (ENG-1155).
-  const edit = model === 'seedance-2-5' && options.omniReferenceTaskType === 'edit'
+  // BytePlus's edit task is Seedance 2.5 (and 2.5 Flash) only (ENG-1155, ENG-2134).
+  const edit = isSeedance25(model) && options.omniReferenceTaskType === 'edit'
   const referencesResult = isSeedance2Model
     ? normalizeSeedanceReferences(options, seedanceReferenceLimits(model), extend ? 'extend' : edit ? 'edit' : null, false, context.publisherId)
     : []
@@ -457,7 +458,7 @@ export function normalizeVideoSubmission(
   }
 
   const billableDuration = duration === -1 ? max : duration
-  const seedance25Tier = model === 'seedance-2-5' ? classifySeedance25InputTier(references) : undefined
+  const seedance25Tier = isSeedance25(model) ? classifySeedance25InputTier(references) : undefined
   const referenceVideoDuration = references.reduce((sum, ref) => ref.role === 'reference_video' ? sum + (ref.durationSec ?? 0) : sum, 0)
   // ENG-1142: a reference clip is billed on clip seconds + new seconds. Seedance and Wan 3.0 R2V
   // hold the clip at the model's cap, never the claimed length (ENG-1193); the reconcile settles
@@ -466,10 +467,11 @@ export function normalizeVideoSubmission(
   // ENG-1334: clips with a verified measured length hold what BytePlus can bill. An edit's output is
   // its clip's length; any other output is the length asked for or the clip's, whichever is longer.
   // An extend keeps the 30 s rule (ENG-1155).
-  const seedance25MeasuredHold = model === 'seedance-2-5' && !extend
+  const seedance25MeasuredHold = isSeedance25(model) && !extend
     ? seedance25MeasuredClipHold(
       edit ? 0 : billableDuration,
       references.filter(ref => ref.role === 'reference_video').map(ref => ref.measuredDurationSec),
+      model,
     )
     : null
   const wan3HasReferenceVideo = model === 'wan3.0-r2v' && Array.isArray(options.media)
@@ -486,10 +488,11 @@ export function normalizeVideoSubmission(
       seedance25Tier,
       seedance25Tier === 'with-reference-video' ? seedance25MeasuredHold?.clipSec ?? seedanceClipHoldSeconds : 0,
       seedance25BillableResolution(resolution),
+      isSeedance25(model) ? model : undefined,
     )
     // Kling: sound costs ~50% more; the hold and the reconcile read the same flag.
     : calculateVideoCreditCost(model, billableDuration, resolution, holdSeconds, generateAudio)
-  const estimateKind: NormalizedVideoSubmission['estimateKind'] = model === 'seedance-2-5'
+  const estimateKind: NormalizedVideoSubmission['estimateKind'] = isSeedance25(model)
     ? 'provider_reconciled' : (duration === -1 || isKlingMotion ? 'maximum_hold' : 'exact')
   return { ok: true, value: {
     prompt, ...(draft.negativePrompt !== undefined && { negativePrompt: draft.negativePrompt }), model, provider: modelConfig.provider,
@@ -498,6 +501,7 @@ export function normalizeVideoSubmission(
     ...(seedance25Tier === 'with-reference-video' && seedance25MeasuredHold && {
       seedance25CapPerVideoCost: calculateSeedance25ReservationCredits(
         billableDuration, seedance25Tier, seedanceClipHoldSeconds, seedance25BillableResolution(resolution),
+        isSeedance25(model) ? model : undefined,
       ),
     }),
     ...(seedanceDraftPreview && { seedanceDraftRole: 'preview' as const }),

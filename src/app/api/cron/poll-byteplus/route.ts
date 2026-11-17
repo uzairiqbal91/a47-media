@@ -22,6 +22,7 @@ import { requeueSeedanceEditRefusal } from '@/lib/ai/reconcile-generation-failur
 import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
 import { reconcileSeedanceCompletion } from '@/lib/ai/seedance-reconcile'
 import { reconcileSeedance25Completion } from '@/lib/ai/seedance-2-5-reconcile'
+import { isSeedance25Model } from '@/lib/ai/seedance-2-5-pricing'
 import { hasProviderProcessingPolls, hasUsageSettlementWork } from '@/lib/ai/video-generation-idle'
 
 export const maxDuration = 120
@@ -45,7 +46,9 @@ export async function GET(request: NextRequest) {
   const client = await createServiceClient()
 
   const hasProcessing = await hasProviderProcessingPolls(client, ['byteplus'])
+  // ENG-2134: Seedance 2.5 Flash settles on the same token reconcile as 2.5.
   const hasSettlement = await hasUsageSettlementWork(client, 'seedance-2-5')
+    || await hasUsageSettlementWork(client, 'seedance-2-5-flash')
   if (!hasProcessing && !hasSettlement) {
     console.log('[poll-byteplus] skipped_idle')
     return NextResponse.json({
@@ -90,7 +93,7 @@ export async function GET(request: NextRequest) {
         claimedDownload = true
         const completion = await handleVideoCompletion(client, row, result.videoUrl, 'poll', result.durationSec)
         if (completion.success) {
-          if (row.model === 'seedance-2-5') await reconcileSeedance25Completion(client, row, result.totalTokens)
+          if (isSeedance25Model(row.model)) await reconcileSeedance25Completion(client, row, result.totalTokens)
           else await reconcileSeedanceCompletion(client, row, result.completionTokens)
           completed++
         } else if (completion.retryable) {
@@ -143,7 +146,7 @@ export async function GET(request: NextRequest) {
     ? await client
       .from('ai_video_generations')
       .select('id, publisher_id, model, external_task_id, account_index, credit_cost, billing_input_tier, billing_policy_version')
-      .eq('model', 'seedance-2-5')
+      .in('model', ['seedance-2-5', 'seedance-2-5-flash'])
       .eq('provider', 'byteplus')
       .eq('status', 'completed')
       .in('usage_reconciliation_status', ['pending', 'missing-usage', 'retryable-error'])

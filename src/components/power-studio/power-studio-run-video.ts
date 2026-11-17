@@ -6,6 +6,7 @@ import {
   AI_VIDEO_MODELS,
   getDefaultOptions,
   isSeedance2,
+  isSeedance25,
   SEEDANCE_EXTEND_MAX_CLIP_SECONDS,
   seedanceReferenceLimits,
   type ModelId,
@@ -68,7 +69,7 @@ export function canvasCanEditClip(
   options: Record<string, unknown>,
   hasWiredVideo: boolean,
 ): boolean {
-  return modelId === 'seedance-2-5' && videoCanvasPorts(catalogId) === 'reference'
+  return isSeedance25(modelId) && videoCanvasPorts(catalogId) === 'reference'
     && options.extendTask !== true && hasWiredVideo
 }
 
@@ -158,7 +159,7 @@ export function canvasRatioLockedAdaptive(
   catalogId: string | null | undefined,
   hasStartFrame: boolean,
 ): boolean {
-  return modelId === 'seedance-2-5' && seedanceCanvasPorts(catalogId) === 'frames' && hasStartFrame
+  return isSeedance25(modelId) && seedanceCanvasPorts(catalogId) === 'frames' && hasStartFrame
 }
 
 /** ENG-1607 — the shape on the block's summary line, matching what the Inspector shows. */
@@ -508,7 +509,7 @@ export function referenceVideoLimitMessage(
   modelId: string | null | undefined,
   existingVideoCount: number,
 ): string | null {
-  if (modelId !== 'seedance-2-5' && modelId !== 'seedance-2-0') return null
+  if (!isSeedance25(modelId) && modelId !== 'seedance-2-0') return null
   const max = seedanceReferenceLimits(modelId).maxVideos
   if (existingVideoCount >= max) return `Maximum ${max} reference videos allowed`
   return null

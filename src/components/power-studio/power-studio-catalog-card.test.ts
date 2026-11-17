@@ -71,7 +71,7 @@ describe('Power Studio catalog cards (ENG-1147)', () => {
       'Gemini Omni Flash',
       'Edit your clip',
     ])
-    expect(groups[0].entries.map(entry => entry.title)).toEqual(['Seedance 2.5', 'Seedance 2.5 Reference'])
+    expect(groups[0].entries.map(entry => entry.title)).toEqual(['Seedance 2.5', 'Seedance 2.5 Reference', 'Seedance 2.5 Flash', 'Seedance 2.5 Flash Reference'])
   })
 
   it('still lists a model that no family names yet', () => {

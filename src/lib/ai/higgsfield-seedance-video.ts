@@ -16,7 +16,8 @@ export async function submitHiggsfieldSeedanceFace(args: {
   webhookUrl?: string
 }): Promise<string> {
   assertLiveVendorCallsAllowed('higgsfield')
-  const endpoint = args.model === 'seedance-2-5'
+  // ENG-2134: Higgsfield has no Flash endpoint; a Flash overflow runs on Seedance 2.5.
+  const endpoint = args.model === 'seedance-2-5' || args.model === 'seedance-2-5-flash'
     ? 'bytedance/seedance-2.5/reference-to-video'
     : 'bytedance/seedance-2.0/reference-to-video'
   const submitted = await submitGeneration(endpoint, {

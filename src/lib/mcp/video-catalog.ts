@@ -15,6 +15,7 @@ import { MCP_VIDEO } from '@/lib/mcp/public-tools'
 /** Consumer models this MCP server can start. Staff Studio models stay off this list. */
 export const MCP_V1_VIDEO_MODEL_IDS = [
   'seedance-2-5',
+  'seedance-2-5-flash',
   'kling-3-0',
   'kling-3-0-turbo',
   'kling-3-0-omni',
@@ -79,7 +80,7 @@ function ratioDefault(modelId: ModelId): string {
 export function referenceCapsForModel(modelId: string): McpVideoReferenceCap[] {
   if (!isMcpV1VideoModel(modelId) || isHiddenVideoModel(modelId)) return []
   const model = AI_VIDEO_MODELS[modelId]
-  if (modelId === 'seedance-2-5') {
+  if (modelId === 'seedance-2-5' || modelId === 'seedance-2-5-flash') {
     const limits = seedanceReferenceLimits(modelId)
     const roles: McpVideoReferenceRole[] = [
       'first_frame',

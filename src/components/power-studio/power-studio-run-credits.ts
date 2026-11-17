@@ -16,7 +16,7 @@ import {
   WAN3_REFERENCE_VIDEO_HOLD_SECONDS,
   type ModelId,
 } from '@/lib/ai/ai-video-models'
-import { calculateSeedance25ReservationCredits, seedance25BillableResolution } from '@/lib/ai/seedance-2-5-pricing'
+import { calculateSeedance25ReservationCredits, isSeedance25Model, seedance25BillableResolution } from '@/lib/ai/seedance-2-5-pricing'
 import {
   genjutsuBillableSeconds,
   genjutsuClipTooLong,
@@ -124,12 +124,16 @@ export function estimateVideoRunCredits(
   const hasWiredVideo = opts?.hasWiredVideo === true
   const durationSec = videoDurationSec(data, modelId as ModelId)
 
-  if (modelId === 'seedance-2-5' && data.options.extendTask === true) {
+  // ENG-2134: Flash bills on its own token rate and has no 480p draft; 480p is a finished clip.
+  const seedance25 = isSeedance25Model(modelId) ? modelId : null
+  const draftCapable = modelId === 'seedance-2-5'
+
+  if (seedance25 && data.options.extendTask === true) {
     const sourceSeconds = opts?.sourceSeconds
     if (typeof sourceSeconds !== 'number' || sourceSeconds <= 0) return null
     const resolution = seedance25BillableResolution(data.options.resolution)
     const holdSeconds = seedanceReferenceVideoHoldSeconds(modelId, true)
-    const credits = seedanceExtendCredits(durationSec, holdSeconds, resolution) * quantity
+    const credits = seedanceExtendCredits(durationSec, holdSeconds, resolution, seedance25) * quantity
     const clip = Math.round(sourceSeconds)
     return {
       credits,
@@ -138,16 +142,17 @@ export function estimateVideoRunCredits(
     }
   }
 
-  if (modelId === 'seedance-2-5' && opts?.editing === true) {
+  if (seedance25 && opts?.editing === true) {
     // An edit sends -1 (the clip's length): held at the 30 s maximum and the clip at its 30 s
     // cap, the same hold the server takes (ENG-1193); both settle on real tokens.
-    const draft = isSeedance25DraftResolution(data.options.resolution)
+    const draft = draftCapable && isSeedance25DraftResolution(data.options.resolution)
     const resolution = seedance25BillableResolution(draft ? '480p' : data.options.resolution)
     const credits = calculateSeedance25ReservationCredits(
-      getModelDurationBounds(modelId).max,
+      getModelDurationBounds(seedance25).max,
       'with-reference-video',
       seedanceReferenceVideoHoldSeconds(modelId, true),
       resolution,
+      seedance25,
     ) * quantity
     return {
       credits,
@@ -156,8 +161,8 @@ export function estimateVideoRunCredits(
     }
   }
 
-  if (modelId === 'seedance-2-5') {
-    const draft = isSeedance25DraftResolution(data.options.resolution)
+  if (seedance25) {
+    const draft = draftCapable && isSeedance25DraftResolution(data.options.resolution)
     const tier = hasWiredVideo ? 'with-reference-video' : 'without-reference-video'
     const referenceSeconds = hasWiredVideo ? seedanceReferenceVideoHoldSeconds(modelId) : 0
     const billableResolution = seedance25BillableResolution(draft ? '480p' : data.options.resolution)
@@ -166,6 +171,7 @@ export function estimateVideoRunCredits(
       tier,
       referenceSeconds,
       billableResolution,
+      seedance25,
     )
     const credits = perVideo * quantity
     return {

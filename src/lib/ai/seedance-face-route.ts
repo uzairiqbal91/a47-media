@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { formatUsageDollars, seedanceOverflowCents } from '@/lib/usage/prices'
+import { formatUsageDollars, isSeedance25Model, seedanceOverflowCents } from '@/lib/usage/prices'
 
 /**
  * Face overflow still uses one pool of 10.
@@ -41,7 +41,8 @@ export const FAL_SEEDANCE_25_1080P_USD_PER_1K_TOKENS = 0.0234
 
 /** fal's list price for one overflow Seedance video, before tax (cost recording). */
 export function falSeedanceProviderUsd(model: string, duration: number, resolution: string): number {
-  if (model === 'seedance-2-5') {
+  // ENG-2134: a Flash overflow runs on fal's Seedance 2.5 (fal has no Flash endpoint).
+  if (isSeedance25Model(model)) {
     const wide = resolution.toLowerCase() === '1080p'
     const tokens = (wide ? 1920 : 1280) * (wide ? 1080 : 720) * duration * 24 / 1024
     return (tokens / 1000) * (wide ? FAL_SEEDANCE_25_1080P_USD_PER_1K_TOKENS : FAL_SEEDANCE_25_USD_PER_1K_TOKENS)

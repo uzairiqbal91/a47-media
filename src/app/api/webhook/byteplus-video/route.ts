@@ -18,7 +18,7 @@ import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
 import { byteplusFailureMessage, parseSeedanceDurationSec, pollSeedanceJob } from '@/lib/ai/ai-video-providers'
 import { getKeyForAccount } from '@/lib/ai/byteplus-accounts'
 import { reconcileSeedanceCompletion } from '@/lib/ai/seedance-reconcile'
-import { parseSeedance25TotalTokens } from '@/lib/ai/seedance-2-5-pricing'
+import { isSeedance25Model, parseSeedance25TotalTokens } from '@/lib/ai/seedance-2-5-pricing'
 import { reconcileSeedance25Completion } from '@/lib/ai/seedance-2-5-reconcile'
 import { adoptCallbackTask } from '@/lib/ai/settle-indeterminate-submits'
 
@@ -158,7 +158,7 @@ export async function POST(req: NextRequest) {
     const result = await handleVideoCompletion(serviceClient, row, videoUrl, 'webhook', parseSeedanceDurationSec(body))
 
     if (result.success) {
-      if (row.model === 'seedance-2-5') {
+      if (isSeedance25Model(row.model)) {
         let totalTokens = parseSeedance25TotalTokens(body)
         if (totalTokens === undefined) {
           try {

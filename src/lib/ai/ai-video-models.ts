@@ -151,6 +151,41 @@ export const AI_VIDEO_MODELS = {
       },
     },
   },
+  // ENG-2134: BytePlus ModelArk, live 15 Nov 2026. 480p / 720p only, 4–30 s, native audio, the same
+  // tasks as 2.5 (text, first/last frame, references, edit, extend) but no 480p draft preview, and
+  // 20 reference files (10 images, 5 clips, 5 audio). Billed on its own token rate
+  // (`SEEDANCE_25_FLASH_PROVIDER_USD_PER_MILLION_TOKENS`), reconciled like 2.5.
+  'seedance-2-5-flash': {
+    label: 'Seedance 2.5 Flash',
+    provider: 'byteplus' as const,
+    modelId: 'dreamina-seedance-2-5-flash-261115',
+    description: 'BytePlus — about twice as fast as Seedance 2.5, up to 720p, native audio',
+    maxPromptChars: 5000,
+    maxNegativePromptChars: 500,
+    requiresImage: false as const,
+    requiresReferences: false as const,
+    supportsMultimodalRefs: true,
+    supportsFirstLastFrame: true,
+    strictFrameRatio: 'adaptive',
+    options: {
+      ratio: {
+        label: 'Aspect Ratio',
+        type: 'icon-grid' as const,
+        choices: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9', 'adaptive'] as const,
+        labels: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9', 'Smart'] as const,
+        default: 'adaptive',
+      },
+      duration: { label: 'Duration', type: 'range' as const, min: 4, max: 30, step: 1, default: 5, suffix: 's' },
+      resolution: { label: 'Resolution', type: 'pill-group' as const, choices: ['480p', '720p'] as const, default: '480p' },
+      quantity: { label: 'Videos', type: 'range' as const, min: 1, max: 2, step: 1, default: 1, suffix: '' },
+      generateAudio: {
+        label: 'Output sound',
+        type: 'boolean' as const,
+        default: true,
+        help: 'AI-generated sound effects, voice, and background music',
+      },
+    },
+  },
   'seedance-2-0': {
     label: 'Seedance 2.0',
     provider: 'byteplus' as const,
@@ -1351,6 +1386,7 @@ export const VIDEO_MODEL_PRESENTATION: Record<ModelId, VideoModelPresentation> =
   'seedance-2-0-fast': { family: 'seedance', familyLabel: 'Seedance', version: '2.0 Fast', mode: 'multimodal', modeLabel: 'Create' },
   'seedance-2-0-mini': { family: 'seedance', familyLabel: 'Seedance', version: '2.0 Mini', mode: 'multimodal', modeLabel: 'Create' },
   'seedance-2-5': { family: 'seedance', familyLabel: 'Seedance', version: '2.5', mode: 'multimodal', modeLabel: 'Create' },
+  'seedance-2-5-flash': { family: 'seedance', familyLabel: 'Seedance', version: '2.5 Flash', mode: 'multimodal', modeLabel: 'Create' },
   'gemini-omni-flash': { family: 'gemini', familyLabel: 'Gemini', version: 'Omni Flash', mode: 'multimodal', modeLabel: 'Generate / Edit' },
   'happyhorse-1.0-t2v': { family: 'happyhorse', familyLabel: 'HappyHorse', version: '1.0', mode: 't2v', modeLabel: 'Text to video' },
   'happyhorse-1.0-i2v': { family: 'happyhorse', familyLabel: 'HappyHorse', version: '1.0', mode: 'i2v', modeLabel: 'Image to video' },
@@ -1798,9 +1834,14 @@ const SEEDANCE_20_REFERENCE_LIMITS: SeedanceReferenceLimits = {
 const SEEDANCE_25_REFERENCE_LIMITS: SeedanceReferenceLimits = {
   minVideoSec: 2, maxVideoSec: 30, maxTotalVideoSec: 30, maxImages: 30, maxVideos: 10, maxAudio: 10, maxTotal: 50,
 }
+/** ENG-2134: Seedance 2.5 Flash takes 10 images, 5 clips (30 s in all) and 5 audio, 20 files at most. */
+const SEEDANCE_25_FLASH_REFERENCE_LIMITS: SeedanceReferenceLimits = {
+  minVideoSec: 2, maxVideoSec: 30, maxTotalVideoSec: 30, maxImages: 10, maxVideos: 5, maxAudio: 5, maxTotal: 20,
+}
 
-/** Seedance 2.5 has its own limits; every other model on this path keeps Seedance 2.0's. */
+/** Seedance 2.5 and 2.5 Flash have their own limits; every other model on this path keeps Seedance 2.0's. */
 export function seedanceReferenceLimits(modelId: string): SeedanceReferenceLimits {
+  if (modelId === 'seedance-2-5-flash') return SEEDANCE_25_FLASH_REFERENCE_LIMITS
   return modelId === 'seedance-2-5' ? SEEDANCE_25_REFERENCE_LIMITS : SEEDANCE_20_REFERENCE_LIMITS
 }
 
@@ -1825,6 +1866,7 @@ export function seedanceReferenceVideoHoldSeconds(modelId: string, extend = fals
 export function seedance25MeasuredClipHold(
   outputSec: number,
   measuredClipSeconds: ReadonlyArray<number | undefined>,
+  modelId: 'seedance-2-5' | 'seedance-2-5-flash' = 'seedance-2-5',
 ): { outputSec: number; clipSec: number } | null {
   if (measuredClipSeconds.length === 0) return null
   const clips: number[] = []
@@ -1832,9 +1874,9 @@ export function seedance25MeasuredClipHold(
     if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) return null
     clips.push(seconds)
   }
-  const cap = seedanceReferenceVideoHoldSeconds('seedance-2-5')
+  const cap = seedanceReferenceVideoHoldSeconds(modelId)
   return {
-    outputSec: Math.min(Math.max(outputSec, ...clips), getModelDurationBounds('seedance-2-5').max),
+    outputSec: Math.min(Math.max(outputSec, ...clips), getModelDurationBounds(modelId).max),
     clipSec: Math.min(clips.reduce((sum, seconds) => sum + seconds, 0), cap),
   }
 }
@@ -1927,6 +1969,15 @@ export function isSeedance2(modelId: string): boolean {
     || modelId === 'seedance-2-0-fast'
     || modelId === 'seedance-2-0-mini'
     || modelId === 'seedance-2-5'
+    || modelId === 'seedance-2-5-flash'
+}
+
+/**
+ * ENG-2134: Seedance 2.5 and 2.5 Flash share 2.5's token billing, reference tiers, edit, and extend.
+ * The 480p draft preview and its promote stay Seedance 2.5 only: Flash has no draft mode.
+ */
+export function isSeedance25(modelId: unknown): modelId is 'seedance-2-5' | 'seedance-2-5-flash' {
+  return modelId === 'seedance-2-5' || modelId === 'seedance-2-5-flash'
 }
 
 // ============================================================

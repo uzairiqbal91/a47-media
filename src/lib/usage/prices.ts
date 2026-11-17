@@ -120,6 +120,29 @@ export const SEEDANCE_25_PROVIDER_USD_PER_MILLION_TOKENS: Record<Seedance25Billa
 }
 
 /**
+ * ENG-2134: Seedance 2.5 Flash (`dreamina-seedance-2-5-flash-261115`), BytePlus ModelArk pricing
+ * page, 17 Nov 2026: $7.0 / $4.3 per million tokens at 480p and 720p. Flash has no 1080p; that row
+ * repeats Seedance 2.5's dearer 1080p rate so a stray job is never cheap.
+ */
+export const SEEDANCE_25_FLASH_PROVIDER_USD_PER_MILLION_TOKENS: Record<Seedance25BillableResolution, Record<Seedance25InputTier, number>> = {
+  '480p': { 'without-reference-video': 7.0, 'with-reference-video': 4.3 },
+  '720p': { 'without-reference-video': 7.0, 'with-reference-video': 4.3 },
+  '1080p': SEEDANCE_25_PROVIDER_USD_PER_MILLION_TOKENS['1080p'],
+}
+
+/** The models billed on Seedance 2.5 tokens: the same tiers, reservation, and reconcile. */
+export type Seedance25Model = 'seedance-2-5' | 'seedance-2-5-flash'
+
+export function isSeedance25Model(model: unknown): model is Seedance25Model {
+  return model === 'seedance-2-5' || model === 'seedance-2-5-flash'
+}
+
+/** BytePlus USD per million tokens for a Seedance 2.5 model. Anything else uses Seedance 2.5's rates. */
+export function seedance25TokenRates(model: unknown = 'seedance-2-5'): Record<Seedance25BillableResolution, Record<Seedance25InputTier, number>> {
+  return model === 'seedance-2-5-flash' ? SEEDANCE_25_FLASH_PROVIDER_USD_PER_MILLION_TOKENS : SEEDANCE_25_PROVIDER_USD_PER_MILLION_TOKENS
+}
+
+/**
  * Tokens HELD per effective second before the job runs (the measured upper edge, with headroom
  * for 21:9). The token reconcile then settles down to the real count.
  */
@@ -133,9 +156,10 @@ export function seedance25TokenCents(
   totalTokens: number,
   tier: Seedance25InputTier,
   resolution: Seedance25BillableResolution = '720p',
+  model: Seedance25Model = 'seedance-2-5',
 ): number | null {
   if (!Number.isSafeInteger(totalTokens) || totalTokens <= 0) return null
-  const usd = totalTokens * SEEDANCE_25_PROVIDER_USD_PER_MILLION_TOKENS[resolution][tier] * BYTEPLUS_TAX_MULTIPLIER / 1_000_000
+  const usd = totalTokens * seedance25TokenRates(model)[resolution][tier] * BYTEPLUS_TAX_MULTIPLIER / 1_000_000
   return Math.max(1, usageCents(usd))
 }
 
@@ -144,12 +168,13 @@ export function seedance25HoldCents(
   tier: Seedance25InputTier,
   referenceVideoDurationSec = 0,
   resolution: Seedance25BillableResolution = '720p',
+  model: Seedance25Model = 'seedance-2-5',
 ): number {
   const outputSeconds = Number.isFinite(outputDurationSec) && outputDurationSec > 0 ? outputDurationSec : 0
   const inputSeconds = Number.isFinite(referenceVideoDurationSec) && referenceVideoDurationSec > 0 ? referenceVideoDurationSec : 0
   const effectiveSeconds = outputSeconds + (tier === 'with-reference-video' ? inputSeconds : 0)
   const reservedTokens = Math.ceil(effectiveSeconds * SEEDANCE_25_RESERVATION_TOKENS_PER_SECOND[resolution])
-  return seedance25TokenCents(reservedTokens, tier, resolution) ?? 0
+  return seedance25TokenCents(reservedTokens, tier, resolution, model) ?? 0
 }
 
 /**
@@ -238,7 +263,8 @@ export const CHECKED_VENDOR_LIST_PRICES: ReadonlyArray<{
 ]
 
 export function seedanceOverflowCents(model: string, durationSec: number, resolution: string): number {
-  const table = SEEDANCE_OVERFLOW_COST_USD_PER_SECOND[model === 'seedance-2-5' ? 'seedance-2-5' : 'seedance-2-0']
+  // ENG-2134: a Flash face overflow runs on Higgsfield / fal's Seedance 2.5, so it is quoted at 2.5's rate.
+  const table = SEEDANCE_OVERFLOW_COST_USD_PER_SECOND[isSeedance25Model(model) ? 'seedance-2-5' : 'seedance-2-0']
   const rate = table[resolution.toLowerCase()] ?? table['720p']
   return Math.max(1, usageCents(Math.max(0, durationSec) * rate))
 }
@@ -273,10 +299,10 @@ export function videoUsageCents(input: VideoUsageInput): number {
   const resolution = (input.resolution || '720p').toLowerCase()
   const inputSeconds = Number.isFinite(input.inputVideoSec) && (input.inputVideoSec ?? 0) > 0 ? input.inputVideoSec as number : 0
 
-  if (model === 'seedance-2-5') {
+  if (isSeedance25Model(model)) {
     const tier: Seedance25InputTier = inputSeconds > 0 ? 'with-reference-video' : 'without-reference-video'
     const res = (['480p', '720p', '1080p'].includes(resolution) ? resolution : '720p') as Seedance25BillableResolution
-    return seedance25HoldCents(duration, tier, inputSeconds, res)
+    return seedance25HoldCents(duration, tier, inputSeconds, res, model)
   }
   if (model in SEEDANCE_2_PROVIDER_USD_PER_MILLION_TOKENS) {
     const tokensPerSecond = SEEDANCE_TOKENS_PER_SECOND[resolution] ?? SEEDANCE_TOKENS_PER_SECOND['720p']

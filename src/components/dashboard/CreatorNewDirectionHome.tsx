@@ -93,6 +93,7 @@ const UGC_CLIPS: readonly VideoInspirationItem[] = [
 export function modelDisplayTitle(model?: string | null): string {
   if (!model) return 'Seedance 2.5'
   const key = model.toLowerCase()
+  if (key.includes('seedance-2-5-flash')) return 'Seedance 2.5 Flash'
   if (key.includes('seedance-2-5')) return 'Seedance 2.5'
   if (key.includes('seedance-2-0-fast')) return 'Seedance 2.0 Fast'
   if (key.includes('seedance-2-0-mini')) return 'Seedance 2.0 Mini'

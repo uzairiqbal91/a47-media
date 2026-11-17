@@ -48,6 +48,8 @@ export const AUTO_VIDEO_CAPABILITIES = {
   'seedance-2-0': { operations: multimodal, creativePriority: 20 },
   // Seedance 2.0 Fast and Mini are hidden (ENG-882). Hidden entries have no Auto policy.
   'seedance-2-5': { operations: multimodal, creativePriority: 10 },
+  // ENG-2134: the faster, cheaper 2.5. Auto still prefers full 2.5 for quality.
+  'seedance-2-5-flash': { operations: multimodal, creativePriority: 15 },
   'gemini-omni-flash': { operations: { create: [], ...imageReferences, edit_video: ['edit_video'] }, creativePriority: 50 },
   'happyhorse-1.1-t2v': { operations: { create: [] }, creativePriority: 60 },
   'happyhorse-1.1-i2v': { operations: { animate_image: ['source_image'] }, creativePriority: 70 },

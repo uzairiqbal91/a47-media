@@ -679,7 +679,7 @@ async function readSeedance25Rows(client: SupabaseClient): Promise<{
     const rows = await client
       .from('ai_video_generations')
       .select('provider, status')
-      .eq('model', 'seedance-2-5')
+      .in('model', ['seedance-2-5', 'seedance-2-5-flash'])
       .in('status', ['processing', 'downloading'])
     return rows
   } catch {

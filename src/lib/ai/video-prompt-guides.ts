@@ -13,7 +13,7 @@ const MINIMAX_H3_BASE_GUIDE_URL = 'https://huggingface.co/MiniMaxAI/MiniMax-H3/b
 const MINIMAX_H3_REFERENCE_GUIDE_URL = 'https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/docs/VIDEO_PROMPT_WRITING_GUIDE_ref_en.md'
 
 export function getVideoPromptGuideUrl(modelId: ModelId): string | null {
-  if (modelId === 'seedance-2-5') return SEEDANCE_25_GUIDE_URL
+  if (modelId === 'seedance-2-5' || modelId === 'seedance-2-5-flash') return SEEDANCE_25_GUIDE_URL
   if (modelId.startsWith('seedance-2-0')) return SEEDANCE_SERIES_GUIDE_URL
   if (modelId === 'kling-3-0-motion') return KLING_MOTION_GUIDE_URL
   if (modelId.startsWith('kling-')) return KLING_VIDEO_GUIDE_URL
