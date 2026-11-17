@@ -1275,6 +1275,8 @@ const SHADE_MIN_LIGHT = 24
 const SHADE_MIN_ALPHA = 0.1
 /** A real fade darkens at least this much of the slide by a quarter or more. */
 const SHADE_MIN_COVERAGE = 0.01
+/** Letter boxes covering more than this share of the slide are a panel, not the words. */
+const LETTER_BOX_MAX_COVERAGE = 0.5
 
 /**
  * Recover a dark overlay (a fade behind a headline, a shadow) that Seedream baked into the
@@ -1897,6 +1899,47 @@ function fillRecoveredPhotoWindow(
 }
 
 /**
+ * Keep the measured word boxes out of the recovered photo. A box that covers most of the slide is a
+ * panel, not the words, and is left alone. The text-layer mask is not enough: Seedream often returns
+ * an opaque block, that mask is thrown away, and the original letters would otherwise be copied back
+ * under the live text.
+ */
+function markLetterBoxes(
+  skip: Buffer,
+  canvas: { width: number; height: number },
+  letterBoxes: Array<[number, number, number, number]> | undefined,
+): void {
+  if (!letterBoxes || letterBoxes.length === 0) return
+  const area = canvas.width * canvas.height
+  const mark = Buffer.alloc(area)
+  let covered = 0
+  for (const box of letterBoxes) {
+    const rawLeft = Math.max(0, Math.min(canvas.width, Math.floor(Math.min(box[0], box[2]))))
+    const rawTop = Math.max(0, Math.min(canvas.height, Math.floor(Math.min(box[1], box[3]))))
+    const rawRight = Math.max(0, Math.min(canvas.width, Math.ceil(Math.max(box[0], box[2]))))
+    const rawBottom = Math.max(0, Math.min(canvas.height, Math.ceil(Math.max(box[1], box[3]))))
+    // A tight box leaves the soft edge of the letters in the photo. Grow it a little.
+    const pad = Math.max(2, Math.round((rawBottom - rawTop) * 0.12))
+    const left = Math.max(0, rawLeft - pad)
+    const top = Math.max(0, rawTop - pad)
+    const right = Math.min(canvas.width, rawRight + pad)
+    const bottom = Math.min(canvas.height, rawBottom + pad)
+    for (let y = top; y < bottom; y += 1) {
+      for (let x = left; x < right; x += 1) {
+        const index = y * canvas.width + x
+        if (mark[index]) continue
+        mark[index] = 1
+        covered += 1
+      }
+    }
+  }
+  if (covered > area * LETTER_BOX_MAX_COVERAGE) return
+  for (let index = 0; index < area; index += 1) {
+    if (mark[index]) skip[index] = 1
+  }
+}
+
+/**
  * ENG-929 — Seedream often cuts a photograph into a straight-edged piece and fills the rest with the
  * brand background. The original slide still has the real window (circle, oval, or rectangle). Copy
  * that window from the original, and hide only the photographic piece that sat on it. Flat shapes,
@@ -1907,7 +1950,7 @@ export async function buildSeedreamMissingPhotoLayer(params: {
   background: Buffer
   layers: Array<{ zIndex?: number; bytes: Buffer; box: [number, number, number, number]; editable?: boolean }>
   canvas: { width: number; height: number }
-  /** Tight measured text boxes, in canvas pixels. Ignored when they cover most of the slide. */
+  /** Tight measured text boxes, in canvas pixels. Used when the letter mask is thrown away. Ignored when they cover most of the slide. */
   letterBoxes?: Array<[number, number, number, number]>
 }): Promise<SeedreamMissingPhoto | null> {
   const { canvas } = params
@@ -1947,6 +1990,7 @@ export async function buildSeedreamMissingPhotoLayer(params: {
     // A text layer that is opaque across the slide is a box, not letters. Do not let it cut the photo.
     if (inkSkip > canvas.width * canvas.height * 0.2) skip.fill(0)
   }
+  markLetterBoxes(skip, canvas, params.letterBoxes)
   const overlays = await Promise.all(params.layers.map(async ({ bytes, box }) => ({
     input: await sharp(bytes)
       .ensureAlpha()

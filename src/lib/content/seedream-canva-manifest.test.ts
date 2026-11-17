@@ -808,6 +808,53 @@ describe('buildSeedreamMissingPhotoLayer', () => {
     expect(y2).toBeLessThanOrEqual(145)
   })
 
+  it('leaves the original letters out of the photo when the text layer is one opaque block', async () => {
+    const canvas = { width: 200, height: 200 }
+    const navy = { r: 12, g: 18, b: 48 }
+    const sky = { r: 240, g: 120, b: 70 }
+    const train = { r: 180, g: 200, b: 210 }
+    const lettering = { r: 250, g: 250, b: 255 }
+    const background = await solid(200, 200, navy)
+    const trainCutout = await solid(120, 50, train)
+    const original = await sharp(await solid(200, 200, navy))
+      .composite([
+        { input: await solid(80, 50, lettering), left: 8, top: 8 },
+        { input: await solid(120, 90, sky), left: 70, top: 100 },
+        { input: trainCutout, left: 70, top: 140 },
+      ])
+      .png()
+      .toBuffer()
+    // Bigger than a fifth of the slide, so the layer mask is thrown away and only the word box can protect the letters.
+    const opaqueBlock = await solid(160, 70, navy)
+    const recovered = await buildSeedreamMissingPhotoLayer({
+      original,
+      background,
+      layers: [
+        { bytes: trainCutout, box: [70, 140, 190, 190] },
+        { bytes: opaqueBlock, box: [0, 0, 160, 70], editable: true },
+      ],
+      canvas,
+      letterBoxes: [[8, 8, 88, 58]],
+    })
+    expect(recovered).not.toBeNull()
+    const [x1, y1] = recovered!.box
+    const png = Buffer.from(recovered!.src.replace(/^data:image\/png;base64,/, ''), 'base64')
+    const { data, info } = await sharp(png).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
+    const pixel = (x: number, y: number) => {
+      const localX = x - x1
+      const localY = y - y1
+      if (localX < 0 || localY < 0 || localX >= info.width || localY >= info.height) return null
+      const index = (localY * info.width + localX) * 4
+      return { r: data[index], g: data[index + 1], b: data[index + 2], a: data[index + 3] }
+    }
+    const ghost = pixel(20, 20)
+    expect(ghost === null || ghost.a < 16 || ghost.r < 200).toBe(true)
+    const skyPixel = pixel(100, 120)
+    expect(skyPixel).not.toBeNull()
+    expect(skyPixel!.a).toBeGreaterThan(200)
+    expect(skyPixel!.r).toBeGreaterThan(200)
+  })
+
   it('clips a circular photo window instead of leaving a rectangle of sky', async () => {
     const canvas = { width: 200, height: 200 }
     const navy = { r: 12, g: 18, b: 48 }

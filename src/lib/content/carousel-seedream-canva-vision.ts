@@ -671,3 +671,25 @@ export function bindSeedreamTextToStoredCopy(
   }
   return bound
 }
+
+/**
+ * True when the live text still says the stored headline.
+ * A short body fragment can match one box and land where the headline belongs.
+ * When that happens the caller leaves the painted words in the picture.
+ */
+export function storedHeadlineIsCovered(
+  specs: Map<number, SeedreamTextLayerSpec>,
+  copy: SeedreamStoredCopyField[],
+): boolean {
+  const headline = copy.find((field) => field.field === 'headline')?.value ?? ''
+  const tokens = copyTokens(headline)
+  if (tokens.length === 0) return true
+  const placed = new Set<string>()
+  for (const spec of specs.values()) {
+    for (const word of specWords(spec)) {
+      for (const token of copyTokens(word.text)) placed.add(token)
+    }
+  }
+  const hits = tokens.filter((token) => placed.has(token)).length
+  return hits / tokens.length >= 0.6
+}
