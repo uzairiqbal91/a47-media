@@ -13,7 +13,7 @@ interface Props {
 }
 
 const PROVIDER_GROUPS: { provider: string; ids: ChoosableImageModelId[] }[] = [
-  { provider: 'BytePlus', ids: ['seedream', 'seedream-pro'] },
+  { provider: 'BytePlus', ids: ['seedream', 'seedream-pro', 'seedream-5-5'] },
   { provider: 'OpenAI', ids: ['gpt-image-2.5-flare'] },
   { provider: 'Google', ids: ['nano-banana-flash', 'nano-banana-pro'] },
 ]

@@ -250,6 +250,8 @@ export function priceVideo(input: VideoCostInput): PricedCost | null {
 export const IMAGE_RATES = {
   seedream: listFromOurCost(0.038, BYTEPLUS_TAX_MULTIPLIER),
   seedreamPro: listFromOurCost(0.1, BYTEPLUS_TAX_MULTIPLIER),
+  // ENG-2140 — BytePlus list price for a 2K Seedream 5.5 image, before tax (1.5K and below is $0.020).
+  seedream55: 0.035,
   seedreamEdit: listFromOurCost(0.097, BYTEPLUS_TAX_MULTIPLIER),
   nanoBananaPro: listFromOurCost(0.161, GOOGLE_TAX_MULTIPLIER),
   nanoBananaFlash: listFromOurCost(0.072, GOOGLE_TAX_MULTIPLIER),

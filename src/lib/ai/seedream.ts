@@ -62,10 +62,12 @@ export async function generateSingleImage(
   assertLiveVendorCallsAllowed('byteplus')
   const effectiveModel = model || SEEDREAM_MODEL
   // output_format ('png') is supported by any Seedream 5.0 model (Lite + Pro); 4.5/4.0 default to jpeg
-  const is50 = effectiveModel.includes('5-0')
+  const is50 = effectiveModel.includes('5-0') || effectiveModel.includes('5-5')
   // Pro hard-errors on batch/stream params and has no negative_prompt — the negative
-  // rides inline as a trailing `Avoid:` line (same pattern as the Seedance 2.0 kit)
-  const isPro = effectiveModel.includes('5-0-pro')
+  // rides inline as a trailing `Avoid:` line (same pattern as the Seedance 2.0 kit).
+  // ENG-2140: Seedream 5.5 uses the same request shape as Pro.
+  const is55 = effectiveModel.includes('seedream-5-5')
+  const isPro = effectiveModel.includes('5-0-pro') || is55
 
   const trimmedNegative = negativePrompt?.trim()
   const effectivePrompt =
@@ -161,7 +163,7 @@ export async function generateSingleImage(
     recordVendorCost({
       provider: 'byteplus',
       operation: 'image_generation',
-      ...priceImages('byteplus', isPro ? 'seedreamPro' : 'seedream'),
+      ...priceImages('byteplus', is55 ? 'seedream55' : isPro ? 'seedreamPro' : 'seedream'),
       units: { model: effectiveModel, images: 1, size },
       attribution: meter?.attribution,
     })

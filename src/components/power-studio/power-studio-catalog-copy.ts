@@ -101,6 +101,11 @@ export const CATALOG_CARD_COPY: Record<string, CatalogCardCopy> = {
     sentence: 'Edits that keep your product or face close to up to 10 references.',
     limits: `Always 2K, one shape. ${IMAGE_LIMITS}`,
   },
+  'image-seedream-5-5': {
+    hint: 'Newest Seedream, steady edits',
+    sentence: 'Keeps a picture consistent across several rounds of edits, with up to 10 references.',
+    limits: `Always 2K, one shape. ${IMAGE_LIMITS}`,
+  },
   'image-gpt-image-2.5-flare': {
     hint: 'Fast, follows long prompts',
     sentence: 'Fast images that follow long, exact prompts, with up to 10 references.',
@@ -224,7 +229,7 @@ export const CATALOG_CARD_COPY: Record<string, CatalogCardCopy> = {
 export type CatalogFamily = { id: string; category: CatalogCategory; name: string; line: string; members: string[] }
 
 export const CATALOG_FAMILIES: CatalogFamily[] = [
-  { id: 'seedream', category: 'image', name: 'Seedream', line: 'Quick 2K images and close edits', members: ['image-seedream', 'image-seedream-pro'] },
+  { id: 'seedream', category: 'image', name: 'Seedream', line: 'Quick 2K images and close edits', members: ['image-seedream', 'image-seedream-pro', 'image-seedream-5-5'] },
   { id: 'nano-banana', category: 'image', name: 'Nano Banana', line: 'Readable text and everyday edits', members: ['image-nano-banana-flash', 'image-nano-banana-pro'] },
   { id: 'gpt-image', category: 'image', name: 'GPT Image 2.5', line: 'Long, exact prompts', members: ['image-gpt-image-2.5-flare', 'image-gpt-image-2.5-sunburst'] },
 

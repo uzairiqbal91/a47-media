@@ -230,6 +230,7 @@ describe('POST /api/ai-images/configure', () => {
     }, {
       seedream: true,
       'seedream-pro': true,
+      'seedream-5-5': true,
       'gpt-image-2.5-flare': true,
       'gpt-image-2.5-sunburst': true,
       'nano-banana-flash': true,

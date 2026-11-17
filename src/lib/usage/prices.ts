@@ -385,6 +385,7 @@ export function backgroundRemovalCents(input: BackgroundRemovalPriceInput): numb
 export const IMAGE_COST_USD: Record<string, number> = {
   seedream: 0.038,
   'seedream-pro': 0.1,
+  'seedream-5-5': 0.038, // ENG-2140 — $0.035 list for a 2K image × BytePlus tax
   'nano-banana-pro': 0.161,
   'nano-banana-flash': 0.072,
 }
