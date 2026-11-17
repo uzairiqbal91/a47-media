@@ -116,7 +116,7 @@ import {
   resolveWorkspaceActor,
   type WorkspaceActorResult,
 } from '@/lib/workspace/resolve-workspace-actor'
-import { getPostablePlatforms, X_IMAGE_LIMIT, type PostType } from '@/lib/social/posting-registry'
+import { getPostablePlatforms, readChosenSlide, X_IMAGE_LIMIT, type PostType } from '@/lib/social/posting-registry'
 import {
   carouselQaHasHardBlocker,
   carouselRequiresQaEvidence,
@@ -354,6 +354,8 @@ export interface PreparedPublish {
   gatedWorkspaceId: string | null
   platform: SocialPlatform
   postType: PostType
+  /** 0-based picture on an image carousel. Null sends the whole set (X still keeps its first 4). */
+  slideIndex: number | null
   caption: string
   sourcesOmitted: boolean
   pfmAccountId: string
@@ -542,6 +544,24 @@ export async function preparePublish(
       `${platformName} is not available for this output format.`,
       { status: 422, body: { error: `${platformName} is not available for this output format.` } },
     )
+  }
+
+  // ENG-2090 — the publish popup starts on every slide. A chosen slide posts that picture only,
+  // on every network that takes the carousel. The number is checked here so a bad request never reaches the provider.
+  const slideCount = output.generated_image_urls?.length ?? 0
+  const chosenSlide = readChosenSlide(input.payload, platform, slideCount)
+  if (!chosenSlide.ok) {
+    return refuse('not_postable', 'format', chosenSlide.message, {
+      status: 422,
+      body: { error: chosenSlide.message },
+    })
+  }
+  if (
+    chosenSlide.index != null &&
+    (isVideoCarouselContent(output.content) || styledVideoContent(output.content)?.format === 'carousel')
+  ) {
+    const message = 'One slide can be posted from an image carousel. Leave all slides selected for this piece.'
+    return refuse('not_postable', 'format', message, { status: 422, body: { error: message } })
   }
 
   // ─── ENG-1179 — a video carousel posts its carousel's slides as that carousel stands NOW ───
@@ -1004,6 +1024,7 @@ export async function preparePublish(
     gatedWorkspaceId,
     platform,
     postType: eligible.postType,
+    slideIndex: chosenSlide.index,
     caption: captionToPublish,
     sourcesOmitted: !!sourced.omittedSources,
     pfmAccountId: connection.postforme_account_id as string,
@@ -1025,7 +1046,7 @@ export async function submitPublish(prepared: PreparedPublish): Promise<PublishH
   let submissionStarted = false
 
   try {
-    const mediaItems = await resolveMedia(output, postType)
+    const mediaItems = await resolveMedia(output, postType, { slideIndex: prepared.slideIndex })
     const usePostiz = isPostizConfigured()
 
     const postizReady = usePostiz
@@ -1222,6 +1243,7 @@ export async function publishContentOutputHeadless(
 export async function resolveMedia(
   output: ContentOutputDetails,
   postType: PostType,
+  options?: { slideIndex?: number | null },
 ): Promise<Array<{ url: string; thumbnail_timestamp_ms?: number; thumbnail_url?: string }>> {
   const items: Array<{ url: string }> = []
 
@@ -1266,11 +1288,15 @@ export async function resolveMedia(
   if (!IMAGE_POST_TYPES.has(postType)) return items
 
   // Images (carousel/multi-image). Every destination gets the whole deck, except X: it allows
-  // 4 pictures, so an image post sends the first 4. The Publish screen says when slides stay off.
+  // 4 pictures, so an image post sends the first 4. A chosen slide (ENG-2090) replaces that:
+  // only that picture goes, including one past X's first 4. The Publish screen says which.
   if (output.generated_image_urls && output.generated_image_urls.length > 0) {
-    const urls = postType === 'image_tweet'
-      ? output.generated_image_urls.slice(0, X_IMAGE_LIMIT)
-      : output.generated_image_urls
+    const picked = options?.slideIndex
+    const urls = typeof picked === 'number'
+      ? output.generated_image_urls.slice(picked, picked + 1)
+      : postType === 'image_tweet'
+        ? output.generated_image_urls.slice(0, X_IMAGE_LIMIT)
+        : output.generated_image_urls
     for (const imgUrl of urls) {
       items.push({ url: await prepareMediaForPostForMe(imgUrl) })
     }

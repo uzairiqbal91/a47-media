@@ -1235,6 +1235,76 @@ describe('ENG-2045 — X takes the first 4 carousel pictures', () => {
   })
 })
 
+describe('ENG-2090 — one chosen carousel slide', () => {
+  const slides = (count: number) => ({
+    generated_image_urls: Array.from({ length: count }, (_, index) => `https://cdn.example/${index + 1}.png`),
+  }) as never
+
+  it('sends only the chosen picture, including one past the first 4 on X', async () => {
+    expect(await resolveMedia(slides(5), 'image_tweet', { slideIndex: 4 })).toEqual([
+      { url: 'https://cdn.example/5.png?signed=1' },
+    ])
+    expect(await resolveMedia(slides(5), 'multi_photo', { slideIndex: 0 })).toEqual([
+      { url: 'https://cdn.example/1.png?signed=1' },
+    ])
+    expect(await resolveMedia(slides(5), 'carousel', { slideIndex: 1 })).toEqual([
+      { url: 'https://cdn.example/2.png?signed=1' },
+    ])
+    expect(await resolveMedia(slides(5), 'multi_image_li', { slideIndex: 2 })).toEqual([
+      { url: 'https://cdn.example/3.png?signed=1' },
+    ])
+  })
+
+  it('no choice still sends the first 4 to X and every picture to Facebook', async () => {
+    expect(await resolveMedia(slides(5), 'image_tweet', { slideIndex: null })).toHaveLength(4)
+    expect(await resolveMedia(slides(5), 'multi_photo', { slideIndex: null })).toHaveLength(5)
+  })
+
+  it('a Facebook post of slide 5 sends that picture and nothing else', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
+      ...GRAPHIC_OUTPUT,
+      generated_image_urls: ['https://cdn.example/1.png', 'https://cdn.example/2.png', 'https://cdn.example/3.png', 'https://cdn.example/4.png', 'https://cdn.example/5.png'],
+    } as never)
+    const { client } = makeClient({
+      format: 'graphic',
+      specName: 'Carousel 5',
+      connection: { postforme_account_id: 'acct-1' },
+    })
+    const result = await publishContentOutputHeadless(client as never, input({
+      platform: 'facebook',
+      postType: 'multi_photo',
+      payload: { text: 'Headline', slide: 5 },
+      reason: { kind: 'operator' },
+    }))
+    expect(result.ok).toBe(true)
+    expect(vi.mocked(createPost).mock.calls[0][0].media).toEqual([
+      { url: 'https://cdn.example/5.png?signed=1' },
+    ])
+  })
+
+  it('a slide that is not on the carousel is refused before anything is sent', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
+      ...GRAPHIC_OUTPUT,
+      generated_image_urls: ['https://cdn.example/1.png', 'https://cdn.example/2.png', 'https://cdn.example/3.png', 'https://cdn.example/4.png', 'https://cdn.example/5.png'],
+    } as never)
+    const { client } = makeClient({
+      format: 'graphic',
+      specName: 'Carousel 5',
+      connection: { postforme_account_id: 'acct-1' },
+    })
+    const result = await publishContentOutputHeadless(client as never, input({
+      platform: 'x',
+      postType: 'image_tweet',
+      payload: { text: 'Headline', slide: 6 },
+      reason: { kind: 'operator' },
+    }))
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.refusal.reason).toMatch(/1 to 5/)
+    expect(vi.mocked(createPost)).not.toHaveBeenCalled()
+  })
+})
+
 describe('ENG-1383 — a highlight reel of the operator\'s own pasted video', () => {
   const X_POST = [{ url: 'https://x.com/cb_doge/status/2110915288296575280', title: 'Here’s the full Tesla Roadster unveiling event.', source_name: '@cb_doge' }]
   const reel = (contentClass: string) => ({

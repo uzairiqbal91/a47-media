@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { getPostablePlatforms, xCarouselImageNote } from '../posting-registry'
+import { getPostablePlatforms, readChosenSlide, xCarouselImageNote } from '../posting-registry'
 import type { ContentOutputDetails } from '@/types/content-output'
 
 function output(overrides: Partial<ContentOutputDetails>): ContentOutputDetails {
@@ -99,6 +99,31 @@ describe('format-aware social publishing registry', () => {
     expect(xCarouselImageNote(7)).toBe(
       'X takes 4 pictures in one post. This carousel has 7 slides, so X gets the first 4. The rest stay off that post.',
     )
+  })
+})
+
+describe('ENG-2090 — one carousel slide', () => {
+  it('no choice means every slide', () => {
+    expect(readChosenSlide(undefined, 'x', 5)).toEqual({ ok: true, index: null })
+    expect(readChosenSlide({ slide: 'all' }, 'facebook', 5)).toEqual({ ok: true, index: null })
+  })
+
+  it('a slide number is the picture at that place, starting at 1', () => {
+    expect(readChosenSlide({ slide: 1 }, 'x', 5)).toEqual({ ok: true, index: 0 })
+    expect(readChosenSlide({ slide: 5 }, 'facebook', 5)).toEqual({ ok: true, index: 4 })
+    expect(readChosenSlide({ slide: 2 }, 'instagram', 5)).toEqual({ ok: true, index: 1 })
+    expect(readChosenSlide({ slide: 3 }, 'linkedin', 5)).toEqual({ ok: true, index: 2 })
+    expect(readChosenSlide({ slide: 4 }, 'tiktok', 5)).toEqual({ ok: true, index: 3 })
+  })
+
+  it('a slide that is not on the carousel is refused', () => {
+    expect(readChosenSlide({ slide: 6 }, 'x', 5).ok).toBe(false)
+    expect(readChosenSlide({ slide: 0 }, 'facebook', 5).ok).toBe(false)
+  })
+
+  it('a destination that does not take the carousel cannot take one slide', () => {
+    const result = readChosenSlide({ slide: 1 }, 'youtube', 5)
+    expect(result.ok).toBe(false)
   })
 })
 

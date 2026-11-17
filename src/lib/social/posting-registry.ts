@@ -16,6 +16,54 @@ export function xCarouselImageNote(imageCount: number): string | null {
   return `X takes ${X_IMAGE_LIMIT} pictures in one post. This carousel has ${imageCount} slides, so X gets the first ${X_IMAGE_LIMIT}. The rest stay off that post.`
 }
 
+/** Every network that already takes an image carousel can also take one slide of it. */
+const ONE_SLIDE_PLATFORMS = new Set(['facebook', 'instagram', 'linkedin', 'tiktok', 'x'])
+
+export function singleSlidePostNote(slideNumber: number): string {
+  return `This post sends slide ${slideNumber} only. The other slides stay off.`
+}
+
+/** Picture posts a carousel can use. A video carousel is not one of these choices. */
+export function carouselPostCanPickOneSlide(postType: string): boolean {
+  return postType === 'image_tweet' || postType === 'multi_photo' || postType === 'carousel' || postType === 'multi_image_li'
+}
+
+/** Pictures the publish popup can offer one at a time. A video carousel stays a whole post. */
+export function imageCarouselSlides(content: unknown, urls: readonly string[] | null | undefined): string[] {
+  if (!urls || urls.length < 2) return []
+  if (isVideoCarouselContent(content) || styledVideoContent(content)?.format === 'carousel') return []
+  return [...urls]
+}
+
+/**
+ * The publish popup sends `slide` as a 1-based number, or leaves it off for every slide.
+ * `index` is 0-based for the picture list. Absent means the whole set (X still keeps its first 4).
+ */
+export function readChosenSlide(
+  payload: Record<string, unknown> | null | undefined,
+  platform: string,
+  slideCount: number,
+): { ok: true; index: number | null } | { ok: false; message: string } {
+  const raw = payload?.slide
+  if (raw == null || raw === 'all') return { ok: true, index: null }
+  if (!ONE_SLIDE_PLATFORMS.has(platform)) {
+    return {
+      ok: false,
+      message: 'One slide can be posted to Facebook, Instagram, LinkedIn, TikTok, or X. Leave all slides selected for this destination.',
+    }
+  }
+  const max = Number.isFinite(slideCount) ? slideCount : 0
+  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1 || raw > max) {
+    return {
+      ok: false,
+      message: max < 1
+        ? 'This piece has no slides to pick. Leave all slides selected.'
+        : `Pick a slide from 1 to ${max}, or leave all slides selected.`,
+    }
+  }
+  return { ok: true, index: raw - 1 }
+}
+
 /**
  * The six OAuth social destinations served by Post for Me.
  *
