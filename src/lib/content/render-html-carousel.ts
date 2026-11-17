@@ -3834,6 +3834,12 @@ export interface HtmlFallbackSlideResult {
   textBackdropPainted?: true
   /** ENG-2133 — what the compositor drew: the sizes the headline and body were set at, on the record. */
   metrics?: ComposeSatoriSlideResult['metrics']
+  /** ENG-2133 review — the words took the plain page: no picture drawn (the picture branch did not run). */
+  textOnlyPage?: true
+  /** ENG-2133 review — the words drawn, exactly (a size-only compose draws these again). */
+  composedCopy?: { headline: string; body?: string; highlightPhrase?: string }
+  /** ENG-2133 review — the picture drawn, as bytes: a size-only compose is not made to download it again. */
+  picture?: Buffer
 }
 
 /** ENG-2060 — how far above the copy the under-tint fade starts, as a share of the slide's height. */
@@ -3916,7 +3922,37 @@ export function underTintFallbackLayout(
  * works on a shallow CLONE. Persistence (uploads, `content_outputs`, the variant row) stays with
  * the caller, position-aligned.
  */
-export async function composeHtmlFallbackSlide(params: {
+export async function composeHtmlFallbackSlide(params: FallbackComposeParams): Promise<HtmlFallbackSlideResult> {
+  return (await composeFallbackSlide(params))!
+}
+
+/**
+ * ENG-2133 review — a painted deck's template slide composed again with ONLY its headline's size raised,
+ * toward its painted siblings' measured size: the first compose's drawn words exactly (`copy`), no rewrite
+ * (no model call), no planned copy and no cut; the body at the size it was drawn (`bodyFontPx`). It tries
+ * `headlineSizePx`, then ×0.92 steps while above `fromPx` (the size drawn before), and keeps the largest
+ * size at which those words fit whole. Null when none does, or the slide does not take the picture branch
+ * (its words on the plain page). The first compose's copy-fit record is carried over unchanged (`carry`).
+ */
+export async function composeHtmlFallbackSlideAtHeadlineSize(
+  params: Omit<FallbackComposeParams, 'headlineSizePx' | 'keepBody'> & { headlineSizePx: number; sizeOnly: FallbackSizeOnly },
+): Promise<HtmlFallbackSlideResult | null> {
+  return composeFallbackSlide({ ...params, keepBody: true })
+}
+
+/** ENG-2133 review — what a size-only compose keeps of the first one. */
+export interface FallbackSizeOnly {
+  /** The headline size the first compose drew: only larger sizes are tried. */
+  fromPx: number
+  /** The body size the first compose drew: held exactly. */
+  bodyFontPx?: number
+  /** The words the first compose drew. */
+  copy: { headline: string; body?: string; highlightPhrase?: string }
+  /** The first compose's copy-fit record, carried onto the result as it was. */
+  carry: Pick<HtmlFallbackSlideResult, 'copyFitFallback' | 'drawnCopy' | 'copyShortening'>
+}
+
+interface FallbackComposeParams {
   context: HtmlCarouselContext
   slide: CarouselRenderSlide
   logo?: Buffer
@@ -3931,7 +3967,20 @@ export async function composeHtmlFallbackSlide(params: {
    * the headline and shrunk to fit its box.
    */
   keepBody?: boolean
-}): Promise<HtmlFallbackSlideResult> {
+  /**
+   * ENG-2133 (staging, Torchlight 10 `2a2d75ea`: the painter sets headlines about twice its reference's
+   * size) — a painted deck's template slide composed again with its headline at the size its painted
+   * siblings were measured at. Only with `keepBody`, on the picture branch; the body keeps its size.
+   */
+  headlineSizePx?: number
+  /** ENG-2133 review — the picture the first compose drew (`picture` on its result): not downloaded again. */
+  picture?: Buffer
+  /** ENG-2133 review — see `composeHtmlFallbackSlideAtHeadlineSize`. */
+  sizeOnly?: FallbackSizeOnly
+}
+
+/** The one compose behind both public functions; null only for a size-only compose that found no size. */
+async function composeFallbackSlide(params: FallbackComposeParams): Promise<HtmlFallbackSlideResult | null> {
   const { context, logo } = params
   // Clone: normalizeCarouselCopyForSlots mutates, and this slide is shared across concurrent workers.
   const slide: CarouselRenderSlide = { ...params.slide }
@@ -3972,9 +4021,9 @@ export async function composeHtmlFallbackSlide(params: {
     slide.highlightPhrase = normalized.highlightPhrase
   }
 
-  let background: Buffer | undefined
+  let background: Buffer | undefined = params.picture
   const bgUrl = slide.resolvedImageUrl
-  if (bgUrl) {
+  if (bgUrl && !background) {
     if (bgUrl.startsWith('data:')) {
       background = Buffer.from(bgUrl.slice(bgUrl.indexOf(',') + 1), 'base64')
     } else {
@@ -4002,13 +4051,85 @@ export async function composeHtmlFallbackSlide(params: {
   const photoDropped = Boolean(background && mediaBox
     && !isUsablePhotoSpace(mediaBox, { width: context.input.width, height: context.input.height }))
   let composeParams: ComposeSatoriSlideParams
-  let underTintLayout: CarouselReferenceLayout | null = null
   let textBackdropPainted = false
   /** ENG-2133 — the slots drawn: a painted deck's headline may take more lines in the free space by it. */
   let drawnSlots = copySlots
   /** ENG-2133 — how small a painted deck's template slide sets the writer's words before shortening them. */
   let keptTypeFloor: { headline: number; body: number } | undefined
-  if ((!background || photoDropped) && referenceSlideHasPictureBox(styleProfile, slide)) {
+  /** ENG-2133 review — the words took the plain page (no picture drawn): no size-only compose for it. */
+  const textOnlyPage = (!background || photoDropped) && referenceSlideHasPictureBox(styleProfile, slide)
+  /** The picture branch's compose, its headline at `headlineSizePx` when given (a painted deck only). */
+  const pictureCompose = (headlineSizePx: number | undefined) => {
+    let slots = copySlots
+    let floor: { headline: number; body: number } | undefined
+    // ENG-2133 (A47 News, prod: a sixth of a painted deck's slides were template slides with much smaller
+    // type than their painted siblings) — the template keeps its type near the painted size: the headline
+    // first takes more lines where there is room, then is set at most 15% smaller, then shortened.
+    if (params.keepBody) {
+      const sized = headlineSizePx ? withHeadlineSizePx(copySlots, headlineSizePx) : copySlots
+      slots = headlineGrownIntoFreeSpace(sized, slide, context.input.height) ?? sized
+      floor = keptTypeFloorPx(slots)
+    }
+    const copyBoxes = [
+      slots.headline.presence !== 'forbidden' ? (slots.safeArea?.slots.headline.box ?? slots.headline.box) : null,
+      slots.body.presence !== 'forbidden' && slide.body?.trim() ? (slots.safeArea?.slots.body.box ?? slots.body.box) : null,
+      slots.secondaryBody && slots.secondaryBody.presence !== 'forbidden' && slide.secondaryBody?.trim() ? slots.secondaryBody.box : null,
+    ].filter((box): box is NonNullable<typeof box> => Boolean(box))
+    const tinted = underTintFallbackLayout(referenceLayout, copyBoxes)
+    const built: ComposeSatoriSlideParams = {
+      slide: {
+        headline: slide.headline,
+        body: slide.body,
+        highlightPhrase: slide.highlightPhrase,
+        eyebrow: slide.eyebrow,
+        secondaryBody: slide.secondaryBody,
+      },
+      archetype: slots.archetype,
+      headlineSlot: slots.headline,
+      bodySlot: slots.body,
+      // ENG-1819 — the second text block's own slot, as the main loop draws it.
+      secondaryBodySlot: slots.secondaryBody,
+      theme: slideTheme,
+      width: context.input.width,
+      height: context.input.height,
+      background,
+      logo,
+      referenceLayout: tinted ?? referenceLayout,
+      safeArea: slots.safeArea,
+    }
+    // The clean background is painted with exactly these treatments (`composeCleanBackground`).
+    return { composeParams: built, drawnSlots: slots, keptTypeFloor: floor, textBackdropPainted: legibilityTreatmentsFor(built).length > 0 }
+  }
+  if (params.sizeOnly) {
+    if (textOnlyPage || !params.headlineSizePx) return null
+    const { fromPx, bodyFontPx, copy, carry } = params.sizeOnly
+    for (let size = Math.round(params.headlineSizePx); size > fromPx; size = Math.round(size * 0.92)) {
+      const sized = pictureCompose(size)
+      // The size floors the compositor: it never shrinks the headline, and the body stays as drawn.
+      const trial: ComposeSatoriSlideParams = {
+        ...sized.composeParams,
+        slide: { ...sized.composeParams.slide, ...copy },
+        fitFloorPx: { headline: size, ...(bodyFontPx ? { body: bodyFontPx } : {}) },
+      }
+      if (params.deadlineAt !== undefined && Date.now() >= params.deadlineAt) return null
+      const laid = (await layoutSatoriSlideText(trial)).metrics
+      if (!laid.headline || laid.headline.truncated || laid.headline.fontSizePx !== size) continue
+      if (bodyFontPx && laid.body && laid.body.fontSizePx !== bodyFontPx) continue
+      const composed = await composeSatoriCarouselSlide(trial)
+      return {
+        ...composed,
+        ...(photoDropped ? { photoDropped: true as const } : {}),
+        ...(sized.textBackdropPainted ? { textBackdropPainted: true as const } : {}),
+        ...(carry.copyFitFallback ? { copyFitFallback: carry.copyFitFallback } : {}),
+        ...(carry.drawnCopy ? { drawnCopy: carry.drawnCopy } : {}),
+        ...(carry.copyShortening ? { copyShortening: carry.copyShortening } : {}),
+        composedCopy: copy,
+        ...(background ? { picture: background } : {}),
+      }
+    }
+    return null
+  }
+  if (textOnlyPage) {
     const page = textOnlyPageSlots(copySlots.headline, copySlots.body, context.input.height)
     // The words take a plain page in the brand's background: nothing for a panel to sit over.
     textBackdropPainted = true
@@ -4034,42 +4155,11 @@ export async function composeHtmlFallbackSlide(params: {
         : {}),
     }
   } else {
-    // ENG-2133 (A47 News, prod: a sixth of a painted deck's slides were template slides with much smaller
-    // type than their painted siblings) — the template keeps its type near the painted size: the headline
-    // first takes more lines where there is room, then is set at most 15% smaller, then shortened.
-    if (params.keepBody) {
-      drawnSlots = headlineGrownIntoFreeSpace(copySlots, slide, context.input.height) ?? copySlots
-      keptTypeFloor = keptTypeFloorPx(drawnSlots)
-    }
-    const copyBoxes = [
-      drawnSlots.headline.presence !== 'forbidden' ? (drawnSlots.safeArea?.slots.headline.box ?? drawnSlots.headline.box) : null,
-      drawnSlots.body.presence !== 'forbidden' && slide.body?.trim() ? (drawnSlots.safeArea?.slots.body.box ?? drawnSlots.body.box) : null,
-      drawnSlots.secondaryBody && drawnSlots.secondaryBody.presence !== 'forbidden' && slide.secondaryBody?.trim() ? drawnSlots.secondaryBody.box : null,
-    ].filter((box): box is NonNullable<typeof box> => Boolean(box))
-    underTintLayout = underTintFallbackLayout(referenceLayout, copyBoxes)
-    composeParams = {
-      slide: {
-        headline: slide.headline,
-        body: slide.body,
-        highlightPhrase: slide.highlightPhrase,
-        eyebrow: slide.eyebrow,
-        secondaryBody: slide.secondaryBody,
-      },
-      archetype: drawnSlots.archetype,
-      headlineSlot: drawnSlots.headline,
-      bodySlot: drawnSlots.body,
-      // ENG-1819 — the second text block's own slot, as the main loop draws it.
-      secondaryBodySlot: drawnSlots.secondaryBody,
-      theme: slideTheme,
-      width: context.input.width,
-      height: context.input.height,
-      background,
-      logo,
-      referenceLayout: underTintLayout ?? referenceLayout,
-      safeArea: drawnSlots.safeArea,
-    }
-    // The clean background is painted with exactly these treatments (`composeCleanBackground`).
-    textBackdropPainted = legibilityTreatmentsFor(composeParams).length > 0
+    const built = pictureCompose(params.headlineSizePx)
+    composeParams = built.composeParams
+    drawnSlots = built.drawnSlots
+    keptTypeFloor = built.keptTypeFloor
+    textBackdropPainted = built.textBackdropPainted
   }
 
   // ENG-1731 (27 Oct, Torchlight 10, Dubai Fitness Challenge) — a cover whose photo window failed was
@@ -4148,6 +4238,9 @@ export async function composeHtmlFallbackSlide(params: {
   const layoutFlags = {
     ...(photoDropped ? { photoDropped: true as const } : {}),
     ...(textBackdropPainted ? { textBackdropPainted: true as const } : {}),
+    ...(textOnlyPage ? { textOnlyPage: true as const } : {}),
+    // ENG-2133 review — the picture as drawn, for a size-only compose of the same slide.
+    ...(background ? { picture: background } : {}),
   }
   // ENG-1955 — whatever path the words took, a quotation the slide carried is drawn, or the slide says so.
   const quoteLost = (drawn: Pick<CarouselRenderSlide, 'headline' | 'body'>) =>
@@ -4157,6 +4250,7 @@ export async function composeHtmlFallbackSlide(params: {
     return {
       ...composedAsIs,
       ...layoutFlags,
+      composedCopy: { headline: composeParams.slide.headline, body: composeParams.slide.body, highlightPhrase: composeParams.slide.highlightPhrase },
       ...(quoteLost({ headline: composeParams.slide.headline, body: composeParams.slide.body }) ? { copyShortening: ['copy_did_not_fit' as const] } : {}),
     }
   }
@@ -4172,6 +4266,7 @@ export async function composeHtmlFallbackSlide(params: {
   return {
     ...composed,
     ...layoutFlags,
+    composedCopy: { ...composeParams.slide, ...fit.copy },
     ...(Object.keys(fit.fallback).length > 0 ? { copyFitFallback: fit.fallback, drawnCopy: fit.copy } : {}),
     ...(shortening.length > 0 ? { copyShortening: shortening } : {}),
   }
@@ -4484,6 +4579,13 @@ export function keptTypeFloorPx(slots: Pick<CarouselResolvedCopySlots, 'archetyp
     headline: Math.max(slots.safeArea.slots.headline.budget.minFontSizePx, Math.round(KEPT_TYPE_SHARE * headlineSizePx)),
     body: Math.max(slots.safeArea.slots.body.budget.minFontSizePx, Math.round(KEPT_TYPE_SHARE * bodySizePx)),
   }
+}
+
+/** ENG-2133 — the slots with the headline set at `sizePx` (its slot's own type, else the archetype's). PURE. */
+function withHeadlineSizePx<S extends Pick<CarouselResolvedCopySlots, 'archetype' | 'headline'>>(slots: S, sizePx: number): S {
+  return slots.headline.typography
+    ? { ...slots, headline: { ...slots.headline, typography: { ...slots.headline.typography, sizePx } } }
+    : { ...slots, archetype: { ...slots.archetype, headingSizePx: sizePx } }
 }
 
 /** ENG-2133 — the clear space kept between a grown headline and what it grows towards, as a share of the height. */

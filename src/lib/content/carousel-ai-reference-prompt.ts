@@ -1669,6 +1669,11 @@ export function capHeightPx(sizePx: number): number {
   return Math.round(sizePx * CAP_HEIGHT_PER_FONT_PX)
 }
 
+/** ENG-2133 — the type size (px) whose capitals are `capPx` tall: {@link capHeightPx} the other way. PURE. */
+export function fontSizeForCapHeightPx(capPx: number): number {
+  return Math.round(capPx / CAP_HEIGHT_PER_FONT_PX)
+}
+
 /** ENG-2133 — the least capital height (px) a slide keeps of a wanted one: about 85% of it. PURE. */
 export function capHeightFloorPx(capPx: number): number {
   return Math.round(capPx * TYPE_SIZE_FLOOR_SHARE)

@@ -19,6 +19,7 @@ import {
   carouselPaintedCopyLines,
   capHeightFloorPx,
   capHeightPx,
+  fontSizeForCapHeightPx,
   NO_PICTURE_CLOSING_NOTE,
   END_CARD_COVER_LOOK_CLOSING_NOTE,
   END_CARD_SET_ENDING_CLOSING_NOTE,
@@ -145,7 +146,7 @@ import {
   isNamedPersonSlideAsset,
   type CarouselRenderSlide,
 } from '@/lib/content/carousel-render-contract'
-import { composeHtmlFallbackSlide, loadHtmlCarouselContext, type CarouselContentStageRecord, type HtmlFallbackSlideResult } from '@/lib/content/render-html-carousel'
+import { composeHtmlFallbackSlide, composeHtmlFallbackSlideAtHeadlineSize, loadHtmlCarouselContext, type CarouselContentStageRecord, type HtmlFallbackSlideResult } from '@/lib/content/render-html-carousel'
 import { rescueSlidePicture } from '@/lib/content/carousel-rescue-picture'
 import { PHOTO_NOTE_NOT_FOLLOWED_CODE, photoNoteFollowed, readSlidePhotoRequest } from '@/lib/content/carousel-slide-photo-request'
 import { referenceSlideHasPictureBox } from '@/lib/content/carousel-style-profile'
@@ -328,6 +329,40 @@ const TYPE_TOO_SMALL_OF_TARGET = 0.65
 const TYPE_TOO_SMALL_OF_DECK = 0.7
 /** ENG-2133 — the least measured inner slides (never the cover or an end card) a deck median is read from. */
 const TYPE_SIZE_DECK_MIN_SLIDES = 3
+/** ENG-2133 — a template headline under this share of its painted siblings' median capitals is composed again. */
+const TEMPLATE_MATCH_SHARE = 0.85
+/** ENG-2133 — the least measured painted inner slides that median is read from. */
+const TEMPLATE_MATCH_MIN_PAINTED = 2
+/** ENG-2133 — the least slide time a template headline match starts with (a few layouts and one compose). */
+const TEMPLATE_MATCH_MIN_MS = 15_000
+/** ENG-2133 review — a matched template headline is never set past this multiple of its STYLE reference's size. */
+const TEMPLATE_MATCH_REFERENCE_CAP = 2
+/** ENG-2133 review — nor past the largest heading size an archetype may set (`headingSizePx` in the profile schema). */
+const TEMPLATE_HEADLINE_MAX_PX = 112
+
+/**
+ * ENG-2133 — what a template compose writes: its review codes, the slide record's fields, and its layout
+ * metric's (the editable export reads those). `headlineMatched`: the headline was set at the painted
+ * slides' size, which the export then uses too. PURE.
+ */
+function templateComposeRecord(fallback: HtmlFallbackSlideResult, options: { headlineMatched?: boolean } = {}) {
+  return {
+    codes: [...(fallback.copyFitFallback ? [COPY_FIT_FALLBACK_USED_CODE] : []), ...(fallback.copyShortening ?? [])],
+    fields: {
+      ...(fallback.metrics?.headline ? { headline_font_px: fallback.metrics.headline.fontSizePx } : {}),
+      ...(fallback.metrics?.body ? { body_font_px: fallback.metrics.body.fontSizePx } : {}),
+      ...(fallback.copyFitFallback
+        ? { copy_fit_fallback: fallback.copyFitFallback, ...(fallback.drawnCopy ? { drawn_copy: fallback.drawnCopy } : {}) }
+        : {}),
+    },
+    metric: {
+      ...(fallback.textBackdropPainted ? { textBackdropPainted: true as const } : {}),
+      ...(fallback.copyFitFallback ? { copyFitFallback: fallback.copyFitFallback } : {}),
+      ...(fallback.copyShortening ? { copyShortening: fallback.copyShortening } : {}),
+      ...(options.headlineMatched && fallback.metrics?.headline ? { headlineFontPx: fallback.metrics.headline.fontSizePx } : {}),
+    },
+  }
+}
 /**
  * How long a slide's prompt waits for the cover's picture subject (or its own reference's probe) before
  * painting without it — review, round 3: not the paint's critical path (it was 12 s on every anchored
@@ -1747,6 +1782,18 @@ async function renderAiReferenceCarouselForRunInScope(params: {
   const typeSizeRepaints = new Map<number, { targetCapPx: number; measuredCapPx: number }>()
   /** ENG-2133 — slides painted around a photo window or photo spots: the deck's size check never repaints them. */
   const windowSlides = new Set<number>()
+  /** ENG-2133 — per template slide: what it was composed from and drew, where it was uploaded. */
+  const templateRescues = new Map<number, {
+    slide: CarouselRenderSlide
+    logo: Buffer | undefined
+    url: string
+    fileStem: string
+    bgPath: string
+    first: HtmlFallbackSlideResult
+    ownComposeCodes: string[]
+    referencePosition?: number
+    referenceHeadlinePx?: number
+  }>()
   // ENG-2133 — a type-size repaint, run last, never overwrites the paint it may be undone back to either.
   const repeatSuffix = (index: number) => (typeSizeRepaints.has(index) ? '-typesize' : legibilityRepaints.has(index) ? '-legible' : secondRepaints.has(index) ? '-repeat2' : repeatRepaints.has(index) || typeRepaints.has(index) ? '-repeat' : '')
   let pictureRepeatsRecord: Record<string, unknown> | null = null
@@ -2001,10 +2048,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       }
       // Review, round 3 — a slide whose STYLE shows no mark ('none') gets none from the template
       // either: the pixels agree with its `workspace_logo_omitted_by_style`.
+      const logo = manifest.logo?.placement === 'none' ? undefined : await loadFallbackLogo()
       const fallback = await composeHtmlFallbackSlide({
         context,
         slide,
-        logo: manifest.logo?.placement === 'none' ? undefined : await loadFallbackLogo(),
+        logo,
         deadlineAt: params.deadlineAt,
         // ENG-1910 — the painted deck opened this slide's body; its template keeps it under the headline.
         keepBody: referenceMode === 'raw',
@@ -2025,6 +2073,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         contentType: 'image/png',
         upsert: true,
       })
+      const composeParts = templateComposeRecord(fallback)
       if (!bgError) {
         fallbackLayoutMetrics.push({
           position: slide.position,
@@ -2032,30 +2081,37 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           // ENG-2064 — the export lays its text boxes from the same STYLE reference this slide was
           // drawn from, and lays no panel of its own over a background that already carries one.
           ...(referencePosition === undefined ? {} : { referencePosition }),
-          ...(fallback.textBackdropPainted ? { textBackdropPainted: true as const } : {}),
-          ...(fallback.copyFitFallback ? { copyFitFallback: fallback.copyFitFallback } : {}),
-          ...(fallback.copyShortening ? { copyShortening: fallback.copyShortening } : {}),
+          ...composeParts.metric,
         })
       }
       models.add('html')
       // ENG-1819 — the style's picture box was a strip: the words took the page and the photo is not on
       // the slide, so the row never says it was placed (nor credits it).
       const placedCodes = [rescue.causeCode, ...(rescue.reasonCodes ?? [])]
+      const otherCodes = [
+        'html_fallback',
+        ...(fallback.photoDropped
+          ? [...placedCodes.filter((code) => code !== PHOTO_WINDOW_CODES.inTemplate), 'photo_space_too_small']
+          : placedCodes),
+        ...carouselBrandIsolationReasonCodes(manifest),
+        ...contentAssetReviewCodes(slide),
+        ...(rescued ? [rescued.kind === 'stock' ? 'rescue_stock_photo' : 'rescue_ai_picture'] : []),
+        ...(Array.isArray(rescue.extra?.reason_codes) ? rescue.extra.reason_codes as string[] : []),
+      ]
+      // ENG-2133 — what composed this slide, so the deck can compose its headline again at its painted
+      // siblings' size; and the codes only that compose added (the only ones a recompose may replace).
+      const referenceHeadlinePx = referenceTypeSizes(context.input.styleProfile, referencePosition ?? routedStylePosition(manifest))?.headline?.sizePx
+      templateRescues.set(index, {
+        slide, logo, url: urls[index], fileStem, bgPath, first: fallback,
+        ownComposeCodes: composeParts.codes.filter((code) => !otherCodes.includes(code)),
+        ...(referencePosition === undefined ? {} : { referencePosition }),
+        ...(referenceHeadlinePx ? { referenceHeadlinePx } : {}),
+      })
       slideMetadata[index] = {
         position: slide.position,
         status: 'needs_review',
-        reason_codes: Array.from(new Set([
-          'html_fallback',
-          ...(fallback.photoDropped
-            ? [...placedCodes.filter((code) => code !== PHOTO_WINDOW_CODES.inTemplate), 'photo_space_too_small']
-            : placedCodes),
-          // ENG-1731 review — the template fitted the words (or kept the operator's over their box).
-          ...(fallback.copyFitFallback ? [COPY_FIT_FALLBACK_USED_CODE] : []),
-          ...(fallback.copyShortening ?? []),
-          ...carouselBrandIsolationReasonCodes(manifest),
-          ...contentAssetReviewCodes(slide),
-          ...(rescued ? [rescued.kind === 'stock' ? 'rescue_stock_photo' : 'rescue_ai_picture'] : []),
-        ])),
+        // ENG-1731 review — the template fitted the words (or kept the operator's over their box).
+        reason_codes: Array.from(new Set([...otherCodes, ...composeParts.codes])),
         model: 'html',
         requested_model: requestedModel,
         // `fell_back_from` names the model that declined and why, so "why is this slide a
@@ -2064,8 +2120,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         // ENG-2133 — the same answer as one countable word.
         fallback_cause: htmlFallbackCause(rescue.causeCode, rescue.fellBackFrom, { afterPaint: rescue.afterPaint }),
         // ENG-2133 — the sizes the template set its words at, beside its painted siblings' measured ones.
-        ...(fallback.metrics?.headline ? { headline_font_px: fallback.metrics.headline.fontSizePx } : {}),
-        ...(fallback.metrics?.body ? { body_font_px: fallback.metrics.body.fontSizePx } : {}),
+        // ENG-1731 — and, when it fitted the words to its box (smaller, or cut at a word), how, and the
+        // words the slide actually shows.
+        ...composeParts.fields,
         reference_manifest: sanitizeCarouselReferenceManifest(manifest),
         content_asset: fallback.photoDropped ? { ...contentAssetRecord(slide), rendered: false } : contentAssetRecord(slide),
         ...(rescue.guidance ? { guidance_contract: rescue.guidance } : {}),
@@ -2077,11 +2134,6 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           ? { picture_register: 'photographic' }
           : {}),
         ...(rescued ? { rescue_picture: rescued.kind } : {}),
-        // ENG-1731 — the template fitted the words to its box (smaller, or cut at a word): the
-        // reviewer sees how, and the words the slide actually shows.
-        ...(fallback.copyFitFallback
-          ? { copy_fit_fallback: fallback.copyFitFallback, ...(fallback.drawnCopy ? { drawn_copy: fallback.drawnCopy } : {}) }
-          : {}),
         ...(rescue.extra ?? {}),
       }
     }
@@ -4240,6 +4292,16 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         }
       }
     }
+    /** ENG-2133 — a slide inside the deck: never the cover or an end card (each set to its own scale). */
+    const innerSlide = (index: number) => index > 0 && !context.input.slides[index].endCard
+    /** ENG-2133 — the slides that ship painted (not the template). */
+    const paintedSlideIndexes = () => context.input.slides.map((_, index) => index)
+      .filter((index) => shippedSlidePngs.has(index) && urls[index] && slideMetadata[index] && slideMetadata[index].model !== 'html')
+    /** ENG-2133 — the painted inner slides' measured headline capitals (`text_geometry.headline_cap_px`), by index. */
+    const measuredHeadlineCaps = () => new Map(paintedSlideIndexes().filter(innerSlide).flatMap((index) => {
+      const cap = (slideMetadata[index].text_geometry as PaintedTextGeometry | undefined)?.headline_cap_px
+      return cap ? [[index, cap] as const] : []
+    }))
     /**
      * ENG-2133 (A47 News, prod: painted slides set much smaller than their siblings, the prompt giving only a
      * ceiling) — every painted slide's headline as OCR measured it, against what its STYLE reference sets and
@@ -4255,10 +4317,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     const checkSlideTypeSize = async (): Promise<void> => {
       const geometryOf = (index: number) => slideMetadata[index]?.text_geometry as PaintedTextGeometry | undefined
       const capOf = (index: number) => geometryOf(index)?.headline_cap_px
-      const inner = (index: number) => index > 0 && !context.input.slides[index].endCard
-      const painted = context.input.slides.map((_, index) => index)
-        .filter((index) => shippedSlidePngs.has(index) && urls[index] && slideMetadata[index] && slideMetadata[index].model !== 'html')
-      const measured = new Map(painted.filter(inner).flatMap((index) => (capOf(index) ? [[index, capOf(index)!] as const] : [])))
+      const inner = innerSlide
+      const painted = paintedSlideIndexes()
+      const measured = measuredHeadlineCaps()
       const verdictFor = (index: number, capPx: number | undefined) => paintedTypeTooSmall({
         capPx,
         targetCapPx: geometryOf(index)?.target_headline_cap_px,
@@ -4352,6 +4413,88 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           },
         }
       }
+    }
+    /**
+     * ENG-2133 (staging, Torchlight 10 `2a2d75ea`: painted headlines measured 52–65 px capitals against STYLE
+     * targets of 27–34 px — the painter sets them about twice its reference — and the template slide, set
+     * at the reference's size, read visibly smaller beside them) — a painted deck's template slide whose
+     * headline capitals are under 85% of the median of its painted inner siblings' (never the cover's or an
+     * end card's; at least two measured) is composed again with ONLY its headline's size raised toward that
+     * median's (`composeHtmlFallbackSlideAtHeadlineSize`): the same words, no rewrite (no model call), no
+     * planned copy, no cut, the body as drawn. The size is capped at twice the slide's STYLE reference
+     * headline size, and at the archetype's own largest heading size (112 px). Only a slide the template
+     * drew on its picture branch (never the plain page). The new slide is written under its own name
+     * (`-matched`) and swapped in only when both its files uploaded; otherwise the slide stays as it was.
+     * Never a painted slide, the cover (set to its own scale) or an end card.
+     */
+    const matchTemplateHeadlinesToPaint = async (): Promise<void> => {
+      if (referenceMode !== 'raw' || templateRescues.size === 0) return
+      const paintedCaps = [...measuredHeadlineCaps().values()]
+      if (paintedCaps.length < TEMPLATE_MATCH_MIN_PAINTED) return
+      const median = medianOf(paintedCaps)!
+      await Promise.all([...templateRescues].map(async ([index, rescue]) => {
+        const record = slideMetadata[index]
+        const fromPx = rescue.first.metrics?.headline?.fontSizePx
+        // The slide as it ships is still that template slide (no later repaint took its place), drawn on its picture.
+        if (!innerSlide(index) || record?.model !== 'html' || urls[index] !== rescue.url || !fromPx || rescue.first.textOnlyPage || !rescue.first.composedCopy) return
+        if (capHeightPx(fromPx) >= TEMPLATE_MATCH_SHARE * median) return
+        const leftMs = carouselAiSlideBudgetMs({ planBudgetMs: slidePlan?.budgetMs ?? 0, deadlineAt: params.deadlineAt })
+        if (leftMs < TEMPLATE_MATCH_MIN_MS) return
+        const wantedPx = Math.min(
+          fontSizeForCapHeightPx(median),
+          TEMPLATE_HEADLINE_MAX_PX,
+          ...(rescue.referenceHeadlinePx ? [TEMPLATE_MATCH_REFERENCE_CAP * rescue.referenceHeadlinePx] : []),
+        )
+        if (wantedPx <= fromPx) return
+        try {
+          const matched = await composeHtmlFallbackSlideAtHeadlineSize({
+            context, slide: rescue.slide, logo: rescue.logo, deadlineAt: params.deadlineAt, headlineSizePx: wantedPx,
+            ...(rescue.first.picture ? { picture: rescue.first.picture } : {}),
+            sizeOnly: {
+              fromPx,
+              ...(rescue.first.metrics?.body ? { bodyFontPx: rescue.first.metrics.body.fontSizePx } : {}),
+              copy: rescue.first.composedCopy,
+              carry: { copyFitFallback: rescue.first.copyFitFallback, drawnCopy: rescue.first.drawnCopy, copyShortening: rescue.first.copyShortening },
+            },
+          })
+          const toPx = matched?.metrics?.headline?.fontSizePx
+          if (!matched || !toPx || toPx <= fromPx || matched.metrics?.headline?.truncated) return
+          // Never new words: what it drew, and its copy-fit record, are the first compose's.
+          const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
+          if (!same(matched.composedCopy, rescue.first.composedCopy) || !same(matched.copyFitFallback, rescue.first.copyFitFallback) || !same(matched.drawnCopy, rescue.first.drawnCopy)) return
+          const path = `CarouselVariants/${params.runId}/${variant.id}/${rescue.fileStem}-matched.png`
+          const bgPath = `CarouselVariants/${params.runId}/${variant.id}/${rescue.fileStem}-matched-bg.png`
+          const [{ error: uploadError }, { error: bgError }] = await Promise.all([
+            uploadWithRetry(params.serviceClient, 'A47', path, matched.composite, { contentType: 'image/png', upsert: true }),
+            uploadWithRetry(params.serviceClient, 'A47', bgPath, matched.background, { contentType: 'image/png', upsert: true }),
+          ])
+          // Both files, or nothing changes.
+          if (uploadError || bgError) return
+          const parts = templateComposeRecord(matched, { headlineMatched: true })
+          const oldBgUrl = params.serviceClient.storage.from('A47').getPublicUrl(rescue.bgPath).data.publicUrl
+          const metric = {
+            position: rescue.slide.position,
+            backgroundUrl: params.serviceClient.storage.from('A47').getPublicUrl(bgPath).data.publicUrl,
+            ...(rescue.referencePosition === undefined ? {} : { referencePosition: rescue.referencePosition }),
+            ...parts.metric,
+          }
+          const at = fallbackLayoutMetrics.findIndex((entry) => entry.position === rescue.slide.position && entry.backgroundUrl === oldBgUrl)
+          if (at >= 0) fallbackLayoutMetrics[at] = metric
+          else fallbackLayoutMetrics.push(metric)
+          urls[index] = params.serviceClient.storage.from('A47').getPublicUrl(path).data.publicUrl
+          shippedSlidePngs.set(index, matched.composite)
+          // Only the codes the first compose alone added are its to replace: never a rescue's or a check's.
+          const codes = (Array.isArray(record.reason_codes) ? record.reason_codes as string[] : []).filter((code) => !rescue.ownComposeCodes.includes(code))
+          slideMetadata[index] = {
+            ...record,
+            ...parts.fields,
+            reason_codes: Array.from(new Set([...codes, ...parts.codes])),
+            headline_matched_to_paint: { from_px: fromPx, to_px: toPx, painted_median_cap_px: Math.round(median) },
+          }
+        } catch (error) {
+          console.warn('[ai-reference-carousel] template headline match failed', { runId: params.runId, position: rescue.slide.position, error: error instanceof Error ? error.message : String(error) })
+        }
+      }))
     }
     const repaintRepeatedPictures = async (): Promise<void> => {
       // ENG-1822 — a deck of text-only or STYLE-picture slides still gets its lettering checked.
@@ -4667,6 +4810,10 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     // set much smaller is repainted once for it; one still small is flagged for review.
     await checkSlideTypeSize().catch((error: unknown) => {
       console.warn('[ai-reference-carousel] slide type size check failed', { runId: params.runId, error: error instanceof Error ? error.message.slice(0, 200) : String(error) })
+    })
+    // ENG-2133 — a template slide's headline set at its painted siblings' measured size, when it reads smaller.
+    await matchTemplateHeadlinesToPaint().catch((error: unknown) => {
+      console.warn('[ai-reference-carousel] template headline match failed', { runId: params.runId, error: error instanceof Error ? error.message.slice(0, 200) : String(error) })
     })
     paintingMs = Date.now() - paintingStartedAt
     await paintProgress.close()

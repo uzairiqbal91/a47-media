@@ -16,7 +16,7 @@ vi.mock('@/lib/content/carousel-copy-fit', async (importActual) => {
   return { ...actual, rewriteCarouselCopyRemembering: (...args: unknown[]) => rewriteMock(...args) }
 })
 
-import { composeHtmlFallbackSlide, coverHeadlineInEmptyPanel, underTintFallbackLayout } from '@/lib/content/render-html-carousel'
+import { composeHtmlFallbackSlide, composeHtmlFallbackSlideAtHeadlineSize, coverHeadlineInEmptyPanel, underTintFallbackLayout } from '@/lib/content/render-html-carousel'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
 
 function context(): { input: CarouselRenderInput } {
@@ -820,6 +820,63 @@ describe('composeHtmlFallbackSlide — a painted deck\'s template keeps its type
     expect(result.copyFitFallback).toBeUndefined()
     expect(metrics.headline!.truncated).toBe(false)
     expect(headlineWords).toEqual(HEADLINE.split(/\s+/))
+  })
+
+  it('headlineSizePx sets the headline at its painted siblings\' size (reflow and the 85% floor follow it); the body keeps its own', async () => {
+    composeMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+    await composeHtmlFallbackSlide({ context: ctx(set(headlineSlot(0.56, 0.1), bodySlot(0.84))), slide: await photoSlide('Dubai Fitness Challenge returns'), keepBody: true, headlineSizePx: 86 })
+    const { call, metrics } = await drawn()
+    expect(call.headlineSlot.typography.sizePx).toBe(86)
+    expect(call.bodySlot.typography.sizePx).toBe(30)
+    expect(metrics.headline).toMatchObject({ truncated: false, fontSizePx: 86 })
+    expect(metrics.body!.fontSizePx).toBe(30)
+  })
+
+  describe('composeHtmlFallbackSlideAtHeadlineSize (ENG-2133 review): size only, never new words', () => {
+    const SHORT = 'Dubai Fitness Challenge returns'
+    const sizeOnly = (headline: string, fromPx: number) => ({ fromPx, bodyFontPx: 30, copy: { headline, body: BODY }, carry: { copyShortening: ['copy_did_not_fit' as const] } })
+
+    it('draws the first compose\'s words at the wanted size, with no rewrite, and carries its copy-fit record', async () => {
+      composeMock.mockReset()
+      rewriteMock.mockReset()
+      composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+      const result = await composeHtmlFallbackSlideAtHeadlineSize({
+        context: ctx(set(headlineSlot(0.56, 0.1), bodySlot(0.84))), slide: await photoSlide(SHORT), headlineSizePx: 86,
+        deadlineAt: Date.now() + 120_000, sizeOnly: sizeOnly(SHORT, 50),
+      })
+      expect(result).not.toBeNull()
+      expect(rewriteMock).not.toHaveBeenCalled()
+      const { call, metrics, headlineWords } = await drawn()
+      expect(call.fitFloorPx).toEqual({ headline: 86, body: 30 })
+      expect(metrics.headline).toMatchObject({ truncated: false, fontSizePx: 86 })
+      expect(metrics.body!.fontSizePx).toBe(30)
+      expect(headlineWords).toEqual(SHORT.split(/\s+/))
+      expect(result).toMatchObject({ composedCopy: { headline: SHORT, body: BODY }, copyShortening: ['copy_did_not_fit'] })
+      expect(result!.copyFitFallback).toBeUndefined()
+    })
+
+    it('steps the size down toward the size drawn before; none above it fits whole → null, nothing composed', async () => {
+      composeMock.mockReset()
+      rewriteMock.mockReset()
+      composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+      const narrow = { ...headlineSlot(0.56, 0.1), box: { x: 0.08, y: 0.56, width: 0.32, height: 0.1 } }
+      // "Extraordinarily" needs much smaller type than 60 px in this box: no size from 86 down to 60 fits it whole.
+      const none = await composeHtmlFallbackSlideAtHeadlineSize({
+        context: ctx(set(narrow, bodySlot(0.84))), slide: await photoSlide('Extraordinarily'), headlineSizePx: 86, sizeOnly: sizeOnly('Extraordinarily', 60),
+      })
+      expect(none).toBeNull()
+      expect(composeMock).not.toHaveBeenCalled()
+      expect(rewriteMock).not.toHaveBeenCalled()
+    })
+
+    it('never composes a slide whose words take the plain page (no picture)', async () => {
+      composeMock.mockReset()
+      const slide = { ...(await photoSlide(SHORT)), resolvedImageUrl: undefined } as CarouselRenderSlide
+      const none = await composeHtmlFallbackSlideAtHeadlineSize({ context: ctx(set(headlineSlot(0.56, 0.1), bodySlot(0.84))), slide, headlineSizePx: 86, sizeOnly: sizeOnly(SHORT, 50) })
+      expect(none).toBeNull()
+      expect(composeMock).not.toHaveBeenCalled()
+    })
   })
 
   it('keptTypeFloorPx: 85% of each slot\'s size, never under the readable minimum', async () => {
