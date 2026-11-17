@@ -336,7 +336,9 @@ export function buildEditableCarouselDocument(params: {
       })
     }
 
-    const headlineRequestedSize = storedTypography?.detected.sizePx ?? headline.typography?.sizePx ?? 64
+    // ENG-2133 — a template slide whose headline was set at its painted siblings' size records that size.
+    const matchedHeadlinePx = typeof storedMetric?.headlineFontPx === 'number' && storedMetric.headlineFontPx > 0 ? storedMetric.headlineFontPx : undefined
+    const headlineRequestedSize = matchedHeadlinePx ?? storedTypography?.detected.sizePx ?? headline.typography?.sizePx ?? 64
     const headlineWeight = storedTypography?.selected.weight ?? headline.typography?.weight ?? input.theme.headingFontWeight ?? 700
     const headlineLineHeight = storedTypography?.detected.lineHeight ?? headline.typography?.lineHeight ?? 1.05
     const headlineMaxLines = Math.min(headline.maxLines, Math.max(1, safeArea.slots.headline.budget.maxLines))
