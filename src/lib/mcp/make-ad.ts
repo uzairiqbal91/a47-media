@@ -444,7 +444,9 @@ export async function makeAd(
   const given = reel ? null : givenHooks(input.hooks, briefs.length, hookRequest)
   const givenBen = reel ? null : givenBenefits(input.benefits, briefs.length, hookRequest)
   const givenRejected = !reel && (((input.hooks?.length ?? 0) > 0 && !given) || givenBen === 'bad')
-  const keptBen = givenBen === 'bad' ? null : givenBen
+  // A yes that passes the opening lines but no middle lines gets none: only what the quote showed is
+  // burned into a paid ad (an older client that never saw middle lines keeps today's captions).
+  const keptBen = givenBen === 'bad' ? null : givenBen ?? (given ? briefs.map(() => []) : null)
   const written: AdHookLines = reel || (given && keptBen)
     ? { hooks: [], benefits: [] }
     : await writeHooks(hookRequest, workspaceId)

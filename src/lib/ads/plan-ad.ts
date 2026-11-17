@@ -661,7 +661,7 @@ export function adPlanCaptions(beats: readonly AdPlanBeat[]): { job: AdBeatJob; 
 }
 
 /** The `captions` array on a video plan, including a Reel. Always `adPlanCaptions`, so the burn cannot diverge. */
-function planCaptions(beats: readonly AdPlanBeat[]): { startSec: number; endSec: number; text: string }[] {
+export function planCaptions(beats: readonly AdPlanBeat[]): { startSec: number; endSec: number; text: string }[] {
   return adPlanCaptions(beats).map(({ startSec, endSec, text }) => ({ startSec, endSec, text }))
 }
 

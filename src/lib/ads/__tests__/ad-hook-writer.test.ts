@@ -142,13 +142,13 @@ describe('benefit lines (ENG-2132)', () => {
   const PAGE = "Men's Tree Runner. Breathable shoes made with eucalyptus tree fibre. Machine washable. $98."
   const WITH_PAGE: AdHookRequest = { ...REQUEST, pageText: PAGE }
 
-  it('keeps a line the page supports, and a number or price only when the page has it', () => {
+  it('keeps a line about the product, and never a number, price or proof word, even one on the page', () => {
     expect(checkAdBenefit('Made with eucalyptus tree fibre', WITH_PAGE)).toBe('Made with eucalyptus tree fibre')
     expect(checkAdBenefit('Machine washable, inside and out', WITH_PAGE)).toBe('Machine washable, inside and out')
-    expect(checkAdBenefit('Yours for $98', WITH_PAGE)).toBe('Yours for $98')
-    expect(checkAdBenefit('Yours for $120', WITH_PAGE)).toBeNull()
+    expect(checkAdBenefit('Yours for $98', WITH_PAGE)).toBeNull()
     expect(checkAdBenefit('Rated by 10,000 walkers', WITH_PAGE)).toBeNull()
-    expect(checkAdBenefit('The best walking shoe', WITH_PAGE)).toBeNull()
+    const navPage: AdHookRequest = { ...WITH_PAGE, pageText: `${PAGE} Shop bestsellers.` }
+    expect(checkAdBenefit('Our best seller', navPage)).toBeNull()
   })
 
   it('drops long, linked or loud lines like a hook', () => {
@@ -160,7 +160,7 @@ describe('benefit lines (ENG-2132)', () => {
   it('returns up to two lines per ad, without repeats or the hook', async () => {
     const call = vi.fn(async () => JSON.stringify({
       hooks: ['Your old sneakers are doing too much'],
-      benefits: [['Made with eucalyptus tree fibre', 'Your old sneakers are doing too much', 'Made with eucalyptus tree fibre', 'Rated 5 stars', 'Machine washable', 'Breathable all day']],
+      benefits: [['Made with eucalyptus tree fibre', 'Your old sneakers are doing too much', 'Made with eucalyptus tree fibre', 'Yours for $98', 'Machine washable', 'Breathable all day']],
     }))
     const lines = await writeAdHooks(WITH_PAGE, { call })
     expect(lines).toEqual({ hooks: ['Your old sneakers are doing too much'], benefits: [['Made with eucalyptus tree fibre', 'Machine washable']] })

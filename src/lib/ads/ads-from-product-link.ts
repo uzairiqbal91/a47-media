@@ -15,7 +15,7 @@ import {
 } from '@/lib/ads/ad-templates'
 import { AD_HOOK_PATTERNS, type AdGoal, type AdHookPatternId } from '@/lib/ads/ad-hooks'
 import { findAdStyle } from '@/lib/ads/ad-styles'
-import { adPlanCaptions, clampAdDuration, planAd, type AdBrief, type AdPlan } from '@/lib/ads/plan-ad'
+import { clampAdDuration, planAd, planCaptions, type AdBrief, type AdPlan } from '@/lib/ads/plan-ad'
 import type { UgcAdBrief } from '@/lib/ai/ugc-ad-brief'
 import { prepareMcpVideoQuote, type McpVideoQuote } from '@/lib/mcp/video-quote'
 import type { McpVideoStartInput } from '@/lib/mcp/video-catalog'
@@ -332,14 +332,16 @@ export function calmAdPlan(plan: AdPlan): AdPlan {
 /**
  * ENG-2132: the plan with its empty middle shots captioned. A product link gives the plan no problem,
  * offer or benefit, so every shot between the hook and the call to action that has no on-screen line
- * gets one of these lines, in order; the last line carries on over any shots left. Only on-screen
- * text changes: the prompt, and so the video and its price, stay the same. A Reel is left as it is.
+ * and no one speaking gets one of these lines, in order; the last line carries on over any shots left
+ * (the burn joins repeats into one caption). A spoken shot keeps no caption, so the text never
+ * contradicts the speech or its word timing. Only on-screen text changes: the prompt, and so the
+ * video and its price, stay the same. A Reel is left as it is.
  */
 export function withBenefitLines(plan: AdPlan, lines: readonly string[]): AdPlan {
   if (lines.length === 0 || plan.mode === 'reel') return plan
   const empty = plan.beats
     .map((beat, index) => ({ beat, index }))
-    .filter(({ beat }) => beat.job !== 'hook' && beat.job !== 'cta' && !beat.onScreen?.trim() && beat.endSec > beat.startSec)
+    .filter(({ beat }) => beat.job !== 'hook' && beat.job !== 'cta' && !beat.onScreen?.trim() && !beat.line?.trim() && beat.endSec > beat.startSec)
   if (empty.length === 0) return plan
   const beats = plan.beats.map((beat) => ({ ...beat }))
   empty.forEach(({ index }, order) => {
@@ -349,7 +351,7 @@ export function withBenefitLines(plan: AdPlan, lines: readonly string[]): AdPlan
   return {
     ...plan,
     beats,
-    captions: adPlanCaptions(beats).map(({ startSec, endSec, text }) => ({ startSec, endSec, text })),
+    captions: planCaptions(beats),
   }
 }
 
@@ -409,9 +411,9 @@ export function adSetQuoteText(
   const what = count === 1 ? `This ${noun} would use` : `These ${count} ${noun}s would use`
   const hooks = detail?.hooks && detail.hooks.length === count ? detail.hooks : null
   const refLine = detail?.quoteRef ? ` quoteRef: ${detail.quoteRef}.` : ''
-  const benefits = detail?.benefits && detail.benefits.length === count && detail.benefits.some((lines) => lines.length > 0)
-    ? detail.benefits
-    : null
+  // Always returned (empty lists too), so the yes passes back exactly what was shown, even "none".
+  const benefits = detail?.benefits && detail.benefits.length === count ? detail.benefits : null
+  const shownBenefits = benefits?.some((lines) => lines.length > 0) ? benefits : null
   const hookLine = `${hooks ? ` hooks: ${JSON.stringify(hooks)}.` : ''}${benefits ? ` benefits: ${JSON.stringify(benefits)}.` : ''}`
   const price = `${what} ${quote.usageDollars}. Say yes to start. confirmedUsageCents: ${quote.usageCents}.${refLine}${hookLine} Nothing is posted.`
   if (!detail) return price
@@ -426,10 +428,10 @@ export function adSetQuoteText(
         ? `Opening line: "${hooks[0]}".`
         : `Opening lines: ${hooks.map((hook, index) => `${index + 1}. "${hook}"`).join(' ')}.`)
       : '',
-    benefits
-      ? (benefits.length === 1
-        ? `On-screen lines: ${benefits[0]!.map((line) => `"${line}"`).join(', ')}.`
-        : `On-screen lines: ${benefits.map((lines, index) => `${index + 1}. ${lines.map((line) => `"${line}"`).join(', ') || 'none'}`).join(' ')}.`)
+    shownBenefits
+      ? (shownBenefits.length === 1
+        ? `On-screen lines: ${shownBenefits[0]!.map((line) => `"${line}"`).join(', ')}.`
+        : `On-screen lines: ${shownBenefits.map((lines, index) => `${index + 1}. ${lines.map((line) => `"${line}"`).join(', ') || 'none'}`).join(' ')}.`)
       : '',
     detail.reel ? `Reel, ${detail.reel.durationSec} s: it ends on a send line, with no offer or shop line.` : '',
   ].filter(Boolean).join(' ')

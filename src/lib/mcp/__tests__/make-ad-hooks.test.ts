@@ -7,7 +7,7 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 import type { AdHookRequest } from '@/lib/ads/ad-hook-writer'
-import type { AdProductFacts } from '@/lib/ads/ads-from-product-link'
+import { chooseAdBriefs, planAdSet, withBenefitLines, type AdProductFacts } from '@/lib/ads/ads-from-product-link'
 import { HOOKS_REWRITTEN, QUOTE_REF_NEEDED, makeAd, type AdVoiceLook, type MakeAdDeps } from '@/lib/mcp/make-ad'
 import type { McpVideoStartInput } from '@/lib/mcp/video-catalog'
 
@@ -266,23 +266,22 @@ describe('make_ad middle lines (ENG-2132)', () => {
     await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, hooks, benefits, quoteRef, fromChat: true }, deps)
     expect(writeHooks).toHaveBeenCalledTimes(1)
     const beats = beatsOf(saveCaptions)
-    expect(beats.map((beat) => [beat.startSec, beat.text])).toEqual([
-      [0, 'Most people walk in this completely wrong…'],
-      [3, 'Made with eucalyptus tree fibre'],
-      [7, 'Machine washable'],
-      [11, 'Machine washable'],
-      [13, expect.any(String)],
+    // The second line covers 7–13 s as one caption, not two that blink at 11 s.
+    expect(beats.map((beat) => [beat.startSec, beat.endSec, beat.text])).toEqual([
+      [0, 3, 'Most people walk in this completely wrong…'],
+      [3, 7, 'Made with eucalyptus tree fibre'],
+      [7, 13, 'Machine washable'],
+      [13, 15, expect.any(String)],
     ])
     for (let i = 1; i < beats.length; i++) expect(beats[i]!.startSec).toBe(beats[i - 1]!.endSec)
   })
 
-  it('a yes that passes the opening lines but not the middle lines gets them written', async () => {
+  it('a yes that passes the opening lines but not the middle lines gets none, and writes nothing new', async () => {
     const { deps, saveCaptions, writeHooks } = harness({ facts: WITH_PAGE, benefits: LINES })
     const { cents, hooks, quoteRef } = quoted((await makeAd('publisher', { productUrl: PRODUCT_URL }, deps)).text)
     await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, hooks, quoteRef, fromChat: true }, deps)
-    expect(writeHooks).toHaveBeenCalledTimes(2)
-    expect(beatsOf(saveCaptions)[0]?.text).toBe('Most people walk in this completely wrong…')
-    expect(beatsOf(saveCaptions)[1]?.text).toBe('Made with eucalyptus tree fibre')
+    expect(writeHooks).toHaveBeenCalledTimes(1)
+    expect(beatsOf(saveCaptions).map((beat) => beat.text)).not.toContain('Made with eucalyptus tree fibre')
   })
 
   it('refuses a passed-back middle line the page does not support, with a fresh quote and no charge', async () => {
@@ -290,16 +289,32 @@ describe('make_ad middle lines (ENG-2132)', () => {
     const { cents, hooks, quoteRef } = quoted((await makeAd('publisher', { productUrl: PRODUCT_URL }, deps)).text)
     const again = await makeAd('publisher', {
       productUrl: PRODUCT_URL, confirmedUsageCents: cents, hooks, quoteRef, fromChat: true,
-      benefits: [['Rated 4.9 by 10,000 walkers']],
+      benefits: [['Yours for $98']],
     }, deps)
     expect(again.text).toContain(HOOKS_REWRITTEN)
     expect(starts).toHaveLength(0)
   })
 
-  it('with no middle lines written, the plan is as before', async () => {
-    const { deps } = harness({ facts: WITH_PAGE })
+  it('with no middle lines written, the quote says none and the yes passes that back', async () => {
+    const { deps, writeHooks } = harness({ facts: WITH_PAGE })
     const quote = await makeAd('publisher', { productUrl: PRODUCT_URL }, deps)
     expect(quote.text).not.toContain('On-screen lines')
-    expect(quote.text).not.toContain('benefits:')
+    expect(quote.text).toContain('benefits: [[]].')
+    const { cents, hooks, quoteRef } = quoted(quote.text)
+    await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, hooks, benefits: [[]], quoteRef, fromChat: true }, deps)
+    expect(writeHooks).toHaveBeenCalledTimes(1)
+  })
+
+  it('never captions a shot where someone speaks', () => {
+    const briefs = chooseAdBriefs({ count: 1, durationSec: 15, facts: { ...WITH_PAGE, category: 'skincare' } })
+    if (!Array.isArray(briefs)) throw new Error(briefs.error)
+    const planned = planAdSet(briefs)
+    if (!planned.ok) throw new Error(planned.error)
+    const plan = withBenefitLines(planned.plans[0]!, ['Hydrating, moisturizing primer'])
+    for (const beat of plan.beats) {
+      if (beat.line?.trim() && beat.job !== 'hook' && beat.job !== 'cta') {
+        expect(beat.onScreen ?? '').not.toBe('Hydrating, moisturizing primer')
+      }
+    }
   })
 })

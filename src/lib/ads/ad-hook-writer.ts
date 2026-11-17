@@ -109,9 +109,9 @@ export function adHookSystemPrompt(): string {
     '- The rest of the ad shows the product itself. Promise only what seeing the product pays off: no list, tutorial or story the ad cannot show.',
     '- Every line is different.',
     '',
-    `Then, for each ad, write up to ${AD_BENEFIT_LINES_MAX} short on-screen lines for the middle of the ad, shown while the product is on screen. They give the viewer a reason to buy: what the product is made of, what it does, how it feels, or a real offer.`,
+    `Then, for each ad, write up to ${AD_BENEFIT_LINES_MAX} short on-screen lines for the middle of the ad, shown while the product is on screen. They give the viewer a reason to buy: what the product is made of, what it does, or how it feels.`,
     `- At most ${AD_HOOK_MAX_WORDS} words each, one line, in the brand’s voice. Not a hook, not a call to action.`,
-    '- State only what the product page text below says. No number, price, percentage, rating or proof word unless the page text has that exact word.',
+    '- State only what the product page text below says about this product. No numbers, prices, percentages, ratings, reviews or proof words such as "best" or "proven".',
     '',
     'Return JSON only: {"hooks": ["hook for ad 1", …], "benefits": [["line", "line"], …]}, one hook and one list of lines per ad, in order.',
   ].join('\n')
@@ -180,22 +180,11 @@ export function checkAdHook(raw: unknown, request: Pick<AdHookRequest, 'product'
 }
 
 /**
- * ENG-2132: a benefit line, cleaned, or null. The same shape rules as a hook; a number, price or
- * proof word is kept only when the product page text has that exact word.
+ * ENG-2132: a benefit line, cleaned, or null. Exactly the hook's rules, so no number, price, rating or
+ * proof word at all (beyond the product name and the brand's own claim). The page text is the model's
+ * source, never proof: its first 1,500 characters can hold menus, banners and other products' reviews.
  */
-export function checkAdBenefit(raw: unknown, request: Pick<AdHookRequest, 'product' | 'labelText' | 'claim' | 'voice' | 'pageText'>): string | null {
-  if (typeof raw !== 'string' || /[\r\n]/.test(raw.trim())) return null
-  const line = raw.replace(/\s+/g, ' ').trim().replace(/^["'“”‘’]+|["'“”‘’]+$/g, '').trim()
-  if (!line || line.length > AD_HOOK_MAX_CHARS || line.split(' ').length > AD_HOOK_MAX_WORDS) return null
-  if (/["“”#@]/.test(line) || EMOJI.test(line) || LINK.test(line)) return null
-  if (/!/.test(line) && /exclamation/i.test(request.voice?.avoid ?? '')) return null
-  const page = (request.pageText ?? '').toLowerCase()
-  for (const word of withoutAllowedWords(line, request).split(/\s+/)) {
-    const bare = word.replace(/^[^\p{L}\p{N}$£€#%]+|[^\p{L}\p{N}%]+$/gu, '')
-    if (bare && SHOT_CLAIM.test(bare) && !page.includes(bare.toLowerCase())) return null
-  }
-  return line
-}
+export const checkAdBenefit = checkAdHook
 
 export type AdHookLines = {
   /** One opening line per ad, or null where none passed. */
@@ -258,7 +247,8 @@ export async function writeAdHooks(
     reasoning: NO_REASONING,
     temperature: 0.9,
     maxTokens: 600,
-    timeout: 8_000,
+    // Hooks plus up to six benefit lines: a little more to write than the hook alone.
+    timeout: 12_000,
     maxRetries: 1,
     responseFormat: { type: 'json_object' },
     tag: 'ads.hook',
