@@ -182,4 +182,14 @@ describe('a text-size change marked with one point (ENG-2133)', () => {
     expect(textBlockPointTarget(two, '')).toBeNull()
     expect(textBlockPointTarget({ type: 'whole' }, 'Make all text bigger')).toBeNull()
   })
+
+  it('needs both a size word and a text word: other point edits keep their wording', () => {
+    const point = { type: 'point' as const, x: 300, y: 300 }
+    for (const instruction of ['Make the sky bigger', 'Make the headline red', 'Make his body slimmer', 'Increase brightness here']) {
+      expect(textBlockPointTarget(point, instruction), instruction).toBeNull()
+    }
+    for (const instruction of ['Increase headline 35% and body 60%', 'Make the text larger', 'Shrink the caption a little', 'Body copy 20% bigger']) {
+      expect(textBlockPointTarget(point, instruction), instruction).toEqual(point)
+    }
+  })
 })

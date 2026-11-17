@@ -82,7 +82,7 @@ export function nearestAspectRatio(width: number, height: number, options: reado
 
 function areaText(area: SeedreamAreaSelection): string {
   return area.type === 'point'
-    ? `the spot marked with a red dot at about ${Math.round(area.x / 10)}% across and ${Math.round(area.y / 10)}% down`
+    ? `the spot marked with a red circle at about ${Math.round(area.x / 10)}% across and ${Math.round(area.y / 10)}% down`
     : `the red box from ${Math.round(area.x1 / 10)}% to ${Math.round(area.x2 / 10)}% across and ${Math.round(area.y1 / 10)}% to ${Math.round(area.y2 / 10)}% down`
 }
 
@@ -114,9 +114,9 @@ export function buildFallbackEditPrompt(params: {
   const textBlock = textBlockPointTarget(selection, instruction)
   if (textBlock) {
     return [
-      'Image 2 is the same picture with the text block to change marked by a red dot.',
+      'Image 2 is the same picture with the text block to change marked by a red circle numbered 1.',
       `Change the whole text block (headline or body) at or around ${areaText(textBlock)}: ${instruction}`,
-      'The dot only marks which text block. Its font size, line breaks and spacing may change, and the resized text may extend beyond the dot; leave everything else untouched.',
+      'The circle only marks which text block. Its font size, line breaks and spacing may change, and the resized text may extend beyond the circle; leave everything else untouched.',
       ...shared,
     ].filter(Boolean).join('\n')
   }

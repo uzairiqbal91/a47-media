@@ -13,6 +13,7 @@ import {
   mapCarouselRenderVariant,
   type CarouselRenderVariant,
 } from '@/lib/content/carousel-render-variants'
+import { EDIT_VISIBLE_CHANGE_KEY } from '@/lib/content/slide-edit-card'
 import { slideEditVisibleChange } from '@/lib/content/slide-edit-visible-change'
 import { readVariantCanvas } from '@/lib/content/variant-canvas'
 import { safeFetch } from '@/lib/net/safe-fetch'
@@ -80,15 +81,13 @@ export async function persistSeedreamCarouselEditResult(params: {
       .resize(canvas.width, canvas.height, { fit: 'cover', position: 'centre' })
       .png()
       .toBuffer()
-    // ENG-2133 — whether the marked region visibly changed; null when it could not be checked.
-    const visibleChange = await slideEditVisibleChange({
-      sourceUrl: source.imageUrls[params.slideIndex], result: png, selection, canvas,
-    })
     const path = `CarouselVariants/${source.runId}/${variant.id}/slide-${params.slideIndex + 1}.png`
-    const { error: uploadError } = await params.client.storage.from('A47').upload(path, png, {
-      contentType: 'image/png',
-      upsert: true,
-    })
+    // ENG-2133 — whether the marked region visibly changed (null when it could not be checked), run
+    // alongside the upload: the check never fails or delays the edit beyond the upload itself.
+    const [visibleChange, { error: uploadError }] = await Promise.all([
+      slideEditVisibleChange({ sourceUrl: source.imageUrls[params.slideIndex], result: png, selection, canvas }),
+      params.client.storage.from('A47').upload(path, png, { contentType: 'image/png', upsert: true }),
+    ])
     if (uploadError) throw new Error(`Edited image upload failed: ${uploadError.message}`)
 
     const imageUrls = [...source.imageUrls]
@@ -130,7 +129,7 @@ export async function persistSeedreamCarouselEditResult(params: {
         ...(params.editor ? { fell_back_from: 'seedream-pro' } : {}),
         prompt_version: PROMPT_VERSION,
         flattened_output: true,
-        edit_visible_change: visibleChange,
+        [EDIT_VISIBLE_CHANGE_KEY]: visibleChange,
       },
     })
   } catch (error) {

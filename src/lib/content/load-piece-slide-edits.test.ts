@@ -82,4 +82,16 @@ describe('slideEditCardFor (ENG-2010)', () => {
     ], rows, now)
     expect(card).toMatchObject({ state: 'applied', slides: [3], reason: 'no_visible_change' })
   })
+
+  it('ENG-2133 — an edit that looked the same is never named among a round\'s changed slides', () => {
+    const rows = new Map<string, SlideEditVariantRow>([
+      ['r3', { id: 'r3', content_output_id: 'p', render_metadata: { edit_apply: { status: 'applied', variant_id: 'r3', at: '', edit_id: 'e3' } } }],
+      ['r2', { id: 'r2', content_output_id: 'p', render_metadata: { edit_apply: { status: 'applied', variant_id: 'r2', at: '', edit_id: 'e2', no_visible_change: true } } }],
+    ])
+    const card = slideEditCardFor([
+      edit({ id: 'e3', result_variant_id: 'r3', source_slide_number: 3 }),
+      edit({ id: 'e2', result_variant_id: 'r2', source_slide_number: 2, completed_at: '2026-11-10T07:51:00.000Z' }),
+    ], rows, now)
+    expect(card).toMatchObject({ state: 'applied', slides: [3] })
+  })
 })

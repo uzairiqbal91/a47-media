@@ -82,9 +82,9 @@ function appliedRound(edits: readonly SlideEditRow[], variants: ReadonlyMap<stri
     if (edit.status !== 'ready' || !edit.result_variant_id) continue
     const doneAt = Date.parse(edit.completed_at ?? edit.created_at)
     if (lastAt - doneAt > ROUND_MS) break
-    if (readSlideEditApply(variants.get(edit.result_variant_id)?.render_metadata, edit.id)?.status === 'applied') {
-      slides.add(edit.source_slide_number ?? 0)
-    }
+    const apply = readSlideEditApply(variants.get(edit.result_variant_id)?.render_metadata, edit.id)
+    // ENG-2133 — an edit that looks the same did not change its slide, so it is never named as changed.
+    if (apply?.status === 'applied' && !apply.no_visible_change) slides.add(edit.source_slide_number ?? 0)
   }
   return [...slides].sort((a, b) => a - b)
 }

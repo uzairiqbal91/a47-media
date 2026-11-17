@@ -38,4 +38,26 @@ describe('measureVisibleChange (ENG-2133)', () => {
     await expect(measureVisibleChange({ source: Buffer.from('not an image'), result: await plain(), selection: { type: 'whole' }, canvas }))
       .rejects.toThrow()
   })
+
+  it('counts a colour change of the same brightness (red text turned green)', async () => {
+    const block = (colour: string) => sharp({ create: { width: 400, height: 400, channels: 3, background: '#808080' } })
+      .composite([{ input: { create: { width: 160, height: 40, channels: 3, background: colour } }, left: 120, top: 180 }]).png().toBuffer()
+    const [source, result] = await Promise.all([block('#c00000'), block('#008a00')])
+    await expect(measureVisibleChange({ source, result, selection: { type: 'point', x: 500, y: 500 }, canvas }))
+      .resolves.toMatchObject({ unchanged: false })
+  })
+
+  it('counts one small changed mark inside a tapped box (a changed digit)', async () => {
+    const digit = await sharp({ create: { width: 8, height: 14, channels: 3, background: '#000000' } }).png().toBuffer()
+    const [source, result] = await Promise.all([plain(), sharp(await plain()).composite([{ input: digit, left: 196, top: 193 }]).png().toBuffer()])
+    await expect(measureVisibleChange({ source, result, selection: { type: 'point', x: 500, y: 500 }, canvas }))
+      .resolves.toMatchObject({ unchanged: false })
+  })
+
+  it('lines the two pictures up the same way when the source is a different shape from the canvas', async () => {
+    const square = await sharp({ create: { width: 400, height: 400, channels: 3, background: '#808080' } }).png().toBuffer()
+    const tall = { width: 400, height: 500 }
+    await expect(measureVisibleChange({ source: square, result: square, selection: { type: 'whole' }, canvas: tall }))
+      .resolves.toEqual({ changed_ratio: 0, unchanged: true })
+  })
 })

@@ -103,13 +103,17 @@ export function seedreamEditAreas(selection: SeedreamEditSelection | null): Seed
  * point only says which text block; "preserve every pixel outside the point" worked against the
  * resize, so the result came back unchanged.
  */
-const TEXT_SIZE_REQUEST = /\b(?:size|sizes|sized|resize|font|fonts|bigger|larger|smaller|enlarge|increase|shrink|text|headline|body)\b/i
+/** A size change … */
+const SIZE_WORD = /\b(?:size|sizes|sized|resize|bigger|larger|smaller|enlarge|shrink|scale|increase|decrease|reduce)\b|\d+\s*%/i
+/** … of text. Both must appear: "make the sky bigger" or "make the headline red" is not a text-size request. */
+const TEXT_WORD = /\b(?:text|font|fonts|type|typography|headline|heading|title|body|copy|caption|words?|letters?)\b/i
+const isTextSizeRequest = (instruction: string) => SIZE_WORD.test(instruction) && TEXT_WORD.test(instruction)
 
 /** The one marked point of a single-point edit whose instruction is about text size, else null. PURE. */
 export function textBlockPointTarget(selection: SeedreamEditSelection, instruction: string): SeedreamAreaSelection | null {
   const areas = seedreamEditAreas(selection)
   if (areas.length !== 1 || areas[0].type !== 'point') return null
-  return TEXT_SIZE_REQUEST.test(seedreamEditInstruction(selection, instruction)) ? areas[0] : null
+  return isTextSizeRequest(seedreamEditInstruction(selection, instruction)) ? areas[0] : null
 }
 
 export function buildSeedreamCarouselEditPrompt(params: {

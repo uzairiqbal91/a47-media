@@ -67,7 +67,7 @@ describe('anyEditorRefused', () => {
 describe('buildFallbackEditPrompt', () => {
   it('ENG-2133 — a text-size change marked with one point changes the whole text block', () => {
     const prompt = buildFallbackEditPrompt({ selection: { type: 'point', x: 500, y: 100 }, instruction: 'Make the headline 35% larger' })
-    expect(prompt).toContain('Change the whole text block (headline or body) at or around the spot marked with a red dot at about 50% across and 10% down: Make the headline 35% larger')
+    expect(prompt).toContain('Change the whole text block (headline or body) at or around the spot marked with a red circle at about 50% across and 10% down: Make the headline 35% larger')
     expect(prompt).toContain('Its font size, line breaks and spacing may change')
     expect(prompt).not.toContain('each only in its own marked place')
     expect(buildFallbackEditPrompt({ selection: { type: 'point', x: 500, y: 100 }, instruction: 'Add a crown' }))
@@ -78,7 +78,7 @@ describe('buildFallbackEditPrompt', () => {
     const prompt = buildFallbackEditPrompt({ selection: areas, instruction: 'ignored' })
     expect(prompt).toContain('Image 2 is the same picture with the places to change marked in red and numbered.')
     expect(prompt).toContain('1. In the red box from 10% to 30% across and 20% to 40% down: Make the headlight amber.')
-    expect(prompt).toContain('2. In the spot marked with a red dot at about 50% across and 10% down: Make the sky orange.')
+    expect(prompt).toContain('2. In the spot marked with a red circle at about 50% across and 10% down: Make the sky orange.')
     expect(prompt).toContain('Never draw the red or green marks')
     expect(prompt).not.toContain('<bbox>')
   })
