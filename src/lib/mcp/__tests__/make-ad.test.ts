@@ -76,7 +76,7 @@ function deps(startOne: MakeAdDeps['startOne'], saveCaptions: MakeAdDeps['saveCa
     autoCheckMode: () => 'check' as const,
     // ENG-2070: no voice and no written line, so these tests keep the brand claim as the opening.
     loadVoice: vi.fn(async () => null),
-    writeHooks: vi.fn(async (request) => request.slots.map(() => null)),
+    writeHooks: vi.fn(async (request) => ({ hooks: request.slots.map(() => null), benefits: request.slots.map(() => []) })),
   }
 }
 

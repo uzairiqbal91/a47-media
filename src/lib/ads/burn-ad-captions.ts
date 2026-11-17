@@ -297,12 +297,17 @@ function finite(value: unknown): number | null {
 
 /** On-screen beats only, from `adPlanCaptions`. Spoken lines are not captions. */
 export function captionBeatsFromPlan(plan: { beats: readonly AdPlanBeat[] }): AdCaptionBeat[] {
-  return adPlanCaptions(plan.beats).map((caption) => ({
-    role: caption.job,
-    startSec: caption.startSec,
-    endSec: caption.endSec,
-    text: caption.text,
-  }))
+  const beats: AdCaptionBeat[] = []
+  for (const caption of adPlanCaptions(plan.beats)) {
+    const last = beats[beats.length - 1]
+    // ENG-2132: the same line on back-to-back shots is one caption, not one that blinks off and on.
+    if (last && last.text === caption.text && last.endSec === caption.startSec) {
+      last.endSec = caption.endSec
+      continue
+    }
+    beats.push({ role: caption.job, startSec: caption.startSec, endSec: caption.endSec, text: caption.text })
+  }
+  return beats
 }
 
 export function readCaptionRecord(options: unknown): AdCaptionRecord | null {
