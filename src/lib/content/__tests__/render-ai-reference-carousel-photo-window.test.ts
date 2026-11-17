@@ -102,6 +102,8 @@ import {
   preferPaint,
   PHOTO_WINDOW_HEIGHT_REPAINT_USAGE_TAG,
   PHOTO_WINDOW_REPAINT_USAGE_TAG,
+  PAINTED_TYPE_TOO_SMALL_CODE,
+  paintedTypeTooSmall,
   renderAiReferenceCarouselForRun,
 } from '@/lib/content/render-ai-reference-carousel'
 import { PHOTO_DESK_NO_PHOTO_ARTWORK } from '@/lib/content/carousel-photo-desk'
@@ -379,6 +381,8 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
     const { slides } = await render()
     expect(slides[0].reason_codes).toEqual(expect.arrayContaining(['html_fallback', 'photo_placed_in_template', 'photo_window_painted_people']))
     expect(slides[0].reason_codes).not.toContain('photo_window_gate_failed')
+    // ENG-2133 — the template keeps the real photo, and says why the window could not.
+    expect(slides[0]).toMatchObject({ fallback_cause: 'kept_real_photo', photo_window: { outcome: 'template' } })
     // The probe read the composite with OUR photo masked flat grey: the window is not what it judged.
     const probed = mocks.probe.mock.calls.at(-1)?.[0] as Buffer
     expect(await pixel(probed, 200, 200)).toEqual([128, 128, 128])
@@ -544,6 +548,7 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
     expect(slides[0].photo_window).toMatchObject({ outcome: 'template' })
     expect((slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts).toContainEqual({ attempt: 'hard_composite', refused: 'words_after_paste' })
     expect(slides[0].reason_codes).toEqual(expect.arrayContaining(['html_fallback', 'photo_placed_in_template']))
+    expect(slides[0].fallback_cause).toBe('kept_real_photo')
   })
 
   it('no OCR on the paint: the hard composite is refused, never pasted blind (review, 1 Oct)', async () => {
@@ -638,6 +643,8 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
     expect(coverCalls()).toHaveLength(0)
     expect(slides[0].photo_window).toMatchObject({ mode: 'template', reason: 'structured_mode_has_no_photo_window' })
     expect(slides[0].reason_codes).toEqual(expect.arrayContaining(['html_fallback', 'photo_placed_in_template']))
+    // ENG-2133 — the reason the template kept the photo is on the record, as one word and as thrown.
+    expect(slides[0]).toMatchObject({ fallback_cause: 'kept_real_photo', fallback_detail: 'structured_mode_has_no_photo_window' })
     expect(slides[0].content_asset).toMatchObject({ asset_type: 'real_photo' })
   })
 
@@ -680,6 +687,7 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
     expect(slides[0].photo_window).toMatchObject({ outcome: 'template' })
     expect((slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts).toContainEqual({ attempt: 'hard_composite', refused: 'covers_copy' })
     expect(slides[0].reason_codes).toEqual(expect.arrayContaining(['html_fallback', 'photo_placed_in_template', 'photo_window_gate_failed']))
+    expect(slides[0].fallback_cause).toBe('kept_real_photo')
     expect(slides[0].content_asset).toMatchObject({ asset_type: 'real_photo', credit: 'Photo: news.example' })
     // The template was handed the real photo itself.
     const composed = mocks.composeFallback.mock.calls[0][0] as { slide: { resolvedImageUrl?: string } }
@@ -694,7 +702,7 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
     mocks.composeFallback.mockResolvedValue({ composite: plainPaint, background: plainPaint, copyFitFallback: { headline: 'shortened' }, drawnCopy })
     const { slides, completed } = await render()
     expect(slides[0].reason_codes).toEqual(expect.arrayContaining(['html_fallback', 'photo_placed_in_template']))
-    expect(slides[0]).toMatchObject({ copy_fit_fallback: { headline: 'shortened' }, drawn_copy: drawnCopy })
+    expect(slides[0]).toMatchObject({ copy_fit_fallback: { headline: 'shortened' }, drawn_copy: drawnCopy, fallback_cause: 'kept_real_photo' })
     // The QA snapshot reads it off `layout_metrics`, as it does the html loop's slides.
     expect(completed.renderMetadata.layout_metrics).toEqual(expect.arrayContaining([expect.objectContaining({ position: 1, copyFitFallback: { headline: 'shortened' } })]))
     expect(completed.qaSnapshot.reasonCodes).toContain('copy_fit_fallback_used')
@@ -2070,7 +2078,7 @@ describe('ENG-891 (staging run 51373c39) — a window the painter left short is 
     setup({ profile: profileWithType(), noAsk: true })
     await render({ deckAnchor: true })
     // 52 px type: capitals about 36 px, 2.5% of 1,440; 38 px body: about 27 px, 1.9%.
-    const sizes = '- TYPE SIZE — HARD LIMIT: this slide\'s STYLE reference sets its headline with capital letters about 2.5% of the slide\'s height tall (about 36 px on your canvas), and its body text at about 38 px type (capital letters about 27 px, 1.9% of the height), in the case the copy is written in. Set this slide\'s copy at those sizes, never larger.'
+    const sizes = '- TYPE SIZE — HARD LIMIT: this slide\'s STYLE reference sets its headline with capital letters about 2.5% of the slide\'s height tall (about 36 px on your canvas), and its body text at about 38 px type (capital letters about 27 px, 1.9% of the height), in the case the copy is written in. Set this slide\'s copy at those sizes: never larger, and never smaller than about 85% of them (headline capitals at least ~31 px).'
     const cover = promptOf(coverCalls()[0])
     expect(cover).toContain(sizes)
     expect(cover).toContain('Small type is what leaves the PHOTO WINDOW its full height')
@@ -2733,5 +2741,142 @@ describe('ENG-917 — "no illustrations" slides with no photo: unattended artwor
       expect(mocks.createVariant).not.toHaveBeenCalled()
     }
     expect(mocks.generate).not.toHaveBeenCalled()
+  })
+})
+
+/**
+ * ENG-2133 (A47 News, prod) — the prompt gave painted slides a ceiling only, so a slide could come out
+ * much smaller than its siblings. The deck measures each painted headline's capitals (OCR) against what
+ * its STYLE reference sets; one well under it is repainted once, told the size, and kept only when it
+ * then measures clear.
+ */
+describe('ENG-2133 — a painted slide set much smaller than its STYLE reference', () => {
+  /** The set's reference sets its headline at 100 px type: capitals about 70 px. */
+  const sizedProfile = (): CarouselStyleProfile => {
+    const profile = profileWithSpots([SPOT])
+    const entry = profile.referenceSequence[0]
+    return {
+      ...profile,
+      referenceSequence: [{
+        ...entry,
+        layout: {
+          ...entry.layout!,
+          headlineSlot: {
+            presence: 'required', box: { x: 0.08, y: 0.64, width: 0.84, height: 0.14 }, align: 'left', verticalAlign: 'top',
+            targetLines: 2, minLines: 1, maxLines: 3, minWords: 1, maxWords: 12, overflow: 'fit',
+            typography: { family: 'serif', sizePx: 100, weight: 700, lineHeight: 1.1, letterSpacingEm: 0 },
+          },
+        } as never,
+      }],
+    }
+  }
+  /** OCR reads slide 2's headline ("Built for riders") with capitals `capPx` tall, below the photo window. */
+  const headlineRead = (capPx: number) => {
+    const words = ['Built', 'for', 'riders'].map((text, index) => ({
+      text, confidence: 95, bbox: { x0: 120 + index * 220, y0: 1000, x1: 300 + index * 220, y1: 1000 + capPx },
+    }))
+    return { data: { blocks: [{ confidence: 90, paragraphs: [{ confidence: 90, text: '', bbox: { x0: 0, y0: 0, x1: 1080, y1: 1440 }, lines: [{ text: '', words }] }] }] } }
+  }
+  const noteOf = (call: unknown[]) => (optionsOf(call) as { closingNote?: string }).closingNote ?? ''
+  const slideCalls = () => mocks.generate.mock.calls.filter((call) => promptOf(call).includes('Built for riders'))
+  /** Every paint after the type-size repaint starts reads `after`; every one before, `before`. */
+  const readAs = (before: number, after: number) => {
+    let repainting = false
+    const paint = mocks.generate.getMockImplementation()!
+    mocks.generate.mockImplementation(async (options: PaintOptions & { closingNote?: string }) => {
+      if (options.closingNote?.includes('TYPE SIZE:')) repainting = true
+      return paint(options)
+    })
+    mocks.recognize.mockImplementation(async () => headlineRead(repainting ? after : before))
+  }
+
+  it('measures the headline, repaints once told the capital height, and ships the repaint when it measures clear', async () => {
+    setup({ noAsk: true, profile: sizedProfile() })
+    mocks.probeAt.mockResolvedValue({ status: 'none' })
+    readAs(30, 66)
+    const { completed, slides, uploadedAt } = await render({ deckAnchor: true })
+    const [firstPaint, repaint] = slideCalls()
+    expect(noteOf(firstPaint)).not.toContain('TYPE SIZE:')
+    expect(noteOf(repaint)).toContain('TYPE SIZE: on this slide\'s first paint the headline\'s capital letters were about 30 px tall')
+    expect(noteOf(repaint)).toContain('capital letters about 70 px tall, never under about 60 px')
+    expect(uploadedAt('slide-2-typesize.png')).toBeDefined()
+    expect((completed as unknown as { imageUrls: string[] }).imageUrls[1]).toBe('https://storage.example/CarouselVariants/run-w/variant-w/slide-2-typesize.png')
+    expect(slides[1].text_geometry).toMatchObject({ headline_cap_px: 66, target_headline_cap_px: 70 })
+    expect(slides[1].reason_codes).not.toContain(PAINTED_TYPE_TOO_SMALL_CODE)
+    expect(slides[1].type_size).toEqual({ headline_cap_px: 30, wanted_cap_px: 70, repaint: { status: 'kept', headline_cap_px: 66 } })
+    expect(completed.qaSnapshot.reasonCodes).not.toContain(PAINTED_TYPE_TOO_SMALL_CODE)
+    // The cover is never repainted for its size.
+    expect(mocks.generate.mock.calls.filter((call) => !promptOf(call).includes('Built for riders') && noteOf(call).includes('TYPE SIZE:'))).toHaveLength(0)
+  })
+
+  it('a repaint still too small is undone: the first paint ships, flagged for review', async () => {
+    setup({ noAsk: true, profile: sizedProfile() })
+    mocks.probeAt.mockResolvedValue({ status: 'none' })
+    readAs(30, 30)
+    const { completed, slides } = await render({ deckAnchor: true })
+    expect(slideCalls()).toHaveLength(2)
+    expect((completed as unknown as { imageUrls: string[] }).imageUrls[1]).toBe('https://storage.example/CarouselVariants/run-w/variant-w/slide-2.png')
+    expect(slides[1].reason_codes).toContain(PAINTED_TYPE_TOO_SMALL_CODE)
+    expect(slides[1].type_size).toEqual({ headline_cap_px: 30, wanted_cap_px: 70, repaint: { status: 'not_kept', reason: 'still_too_small', headline_cap_px: 30 } })
+    expect(completed.qaSnapshot.reasonCodes).toContain(PAINTED_TYPE_TOO_SMALL_CODE)
+  })
+
+  it('a headline near its reference\'s size is left alone; an unread one is no verdict', async () => {
+    setup({ noAsk: true, profile: sizedProfile() })
+    mocks.probeAt.mockResolvedValue({ status: 'none' })
+    readAs(60, 60)
+    const near = await render({ deckAnchor: true })
+    expect(slideCalls()).toHaveLength(1)
+    expect(near.slides[1].text_geometry).toMatchObject({ headline_cap_px: 60, target_headline_cap_px: 70 })
+    expect(near.slides[1]).not.toHaveProperty('type_size')
+
+    vi.clearAllMocks()
+    setup({ noAsk: true, profile: sizedProfile() })
+    mocks.probeAt.mockResolvedValue({ status: 'none' })
+    mocks.recognize.mockResolvedValue({ data: { blocks: null } })
+    const unread = await render({ deckAnchor: true })
+    expect(unread.slides[1].text_geometry).not.toHaveProperty('headline_cap_px')
+    expect(unread.slides[1]).not.toHaveProperty('type_size')
+  })
+
+  it('paintedTypeTooSmall: with a STYLE target, under 65% of it only; with none, under 70% of three or more inner siblings', () => {
+    expect(paintedTypeTooSmall({ capPx: 45, targetCapPx: 70, siblingCapsPx: [] })).toEqual({ small: true, wantedCapPx: 70 })
+    expect(paintedTypeTooSmall({ capPx: 46, targetCapPx: 70, siblingCapsPx: [] })).toEqual({ small: false, wantedCapPx: 70 })
+    // Review — a slide that meets its own target is never flagged, however large the rest of the deck is.
+    expect(paintedTypeTooSmall({ capPx: 50, targetCapPx: 70, siblingCapsPx: [90, 90, 90] })).toEqual({ small: false, wantedCapPx: 70 })
+    // No reference size: the median of the OTHER inner slides, read only from three of them.
+    expect(paintedTypeTooSmall({ capPx: 30, targetCapPx: undefined, siblingCapsPx: [60, 64] })).toBeNull()
+    expect(paintedTypeTooSmall({ capPx: 30, targetCapPx: undefined, siblingCapsPx: [60, 64, 70] })).toEqual({ small: true, wantedCapPx: 64, deckMedianCapPx: 64 })
+    expect(paintedTypeTooSmall({ capPx: 50, targetCapPx: undefined, siblingCapsPx: [60, 64, 70] })).toEqual({ small: false, wantedCapPx: 64, deckMedianCapPx: 64 })
+    expect(paintedTypeTooSmall({ capPx: undefined, targetCapPx: 70, siblingCapsPx: [80, 80, 80] })).toBeNull()
+  })
+
+  it('review — a painted end card is never checked for its size', async () => {
+    setup({ noAsk: true, profile: sizedProfile() })
+    mocks.probeAt.mockResolvedValue({ status: 'none' })
+    // The loaded context, with slide 2 made the deck's end card.
+    const context = (await mocks.loadContext()) as { input: { slides: Array<Record<string, unknown>> } }
+    context.input.slides[1] = { ...context.input.slides[1], endCard: true }
+    readAs(30, 66)
+    const { slides } = await render({ deckAnchor: true })
+    expect(mocks.generate.mock.calls.filter((call) => noteOf(call).includes('TYPE SIZE:'))).toHaveLength(0)
+    expect(slides[1]).not.toHaveProperty('type_size')
+  })
+
+  it('review — the repaint keeps the slide\'s typeface brief, and a legibility note never contradicts its wrapping', async () => {
+    setup({ noAsk: true, profile: sizedProfile() })
+    mocks.probeAt.mockResolvedValue({ status: 'none' })
+    mocks.coverReadable
+      .mockResolvedValueOnce({ status: 'checked', looked: [], hardToRead: [], unmeasured: [] })
+      .mockResolvedValueOnce({ status: 'checked', looked: ['Built for riders'], hardToRead: ['Built for riders'], unmeasured: [] })
+      .mockResolvedValueOnce({ status: 'checked', looked: [], hardToRead: [], unmeasured: [] })
+    readAs(30, 66)
+    const { slides, uploadedAt } = await render({ deckAnchor: true })
+    // The legibility repaint ran (and was kept) first.
+    expect(uploadedAt('slide-2-legible.png')).toBeDefined()
+    const repaint = slideCalls().find((call) => noteOf(call).includes('TYPE SIZE:'))!
+    expect(noteOf(repaint)).not.toContain('READABLE WORDS')
+    expect(noteOf(repaint)).not.toContain('layout as they are')
+    expect(slides[1].type_size).toMatchObject({ repaint: { status: 'kept' } })
   })
 })

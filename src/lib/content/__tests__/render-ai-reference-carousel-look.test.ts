@@ -1003,6 +1003,7 @@ describe('ENG-889 — the picture checks on a painted slide', () => {
     expect(optionsOf(mocks.generate.mock.calls[2]).usageTag).toBe(CAROUSEL_ILLUSTRATED_REPAINT_USAGE_TAG)
     expect(slides[0]).toMatchObject({ model: 'html', picture_repaint: { first: ['painted_person_without_source'], outcome: 'text_only' } })
     expect(slides[0].reason_codes).toEqual(expect.arrayContaining(['html_fallback', 'painted_photoreal_text_only']))
+    expect(slides[0].fallback_cause).toBe('photoreal_rejected')
     expect(completed.qaSnapshot.reasonCodes).toEqual(expect.arrayContaining(['html_fallback', 'painted_photoreal_text_only']))
     expect(completed.qaSnapshot.safeSummary).toContain('Slide 1 was painted to look like a real photograph with no real photo behind it')
   })
@@ -1539,6 +1540,7 @@ describe('ENG-1358 — a photographic paint the check could not read never ships
     expect(mocks.composeFallback).toHaveBeenCalledTimes(1)
     expect(slides[0]).toMatchObject({ model: 'html', picture_repaint: { first: ['picture_unread'], outcome: 'text_only' } })
     expect(slides[0].reason_codes).toEqual(expect.arrayContaining(['html_fallback', 'photo_style_unread_text_only']))
+    expect(slides[0].fallback_cause).toBe('photo_check_failed')
     expect(slides[0].reason_codes).not.toContain('painted_photoreal_text_only')
     expect(slides[0]).not.toHaveProperty('picture_register')
   })
@@ -1651,6 +1653,7 @@ describe('ENG-1377 — a painted end card that still fails its word check is dra
     // The end card is the template, says why, and keeps its word check and painted slide as evidence.
     expect(slides[1].model).toBe('html')
     expect(slides[1].reason_codes).toEqual(expect.arrayContaining(['html_fallback', 'end_card_template_after_word_check']))
+    expect(slides[1].fallback_cause).toBe('end_card_word_check')
     expect(slides[1].reason_codes).not.toContain('painted_text_mismatch')
     expect(slides[1]).toMatchObject({
       word_check: { attempts: [{ attempt: 'first', verdict: 'mismatch' }, { attempt: 'repaint', verdict: 'mismatch' }] },

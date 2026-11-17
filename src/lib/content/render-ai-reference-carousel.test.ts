@@ -71,6 +71,7 @@ vi.mock('@/lib/net/safe-fetch', async (original) => ({
 
 import {
   CAROUSEL_PAINTER_STORY_PICTURE_MAX_EDGE_PX,
+  htmlFallbackCause,
   keptSlidePhotoUrls,
   materializeResolvedContentReferences,
   remeasureShippedSlide,
@@ -962,6 +963,8 @@ describe('ENG-615 — a refused slide falls back to the HTML template', () => {
     expect(html).toHaveLength(1)
     expect(html[0].reason_codes).toEqual(expect.arrayContaining(['html_fallback', 'image_model_refused']))
     expect(html[0].fell_back_from).toEqual([{ model: 'gpt-image-2.5-flare', error: 'rejected by the safety system' }])
+    // ENG-2133 — the cause as one countable word, and what was thrown.
+    expect(html[0]).toMatchObject({ fallback_cause: 'safety_refusal', fallback_detail: 'rejected by the safety system' })
     expect(composeFallbackMock).toHaveBeenCalledTimes(1)
 
     // The variant advertises the fallback at the SUMMARY level, where the QA panel and publish gate
@@ -1052,6 +1055,8 @@ describe('ENG-615 — a refused slide falls back to the HTML template', () => {
     expect(html[0].reason_codes).not.toContain('image_model_refused')
     // The requested model is what failed on a transport error, not a refusing provider.
     expect(html[0].fell_back_from).toEqual([{ model: 'gpt-image-2.5-flare', error: 'The operation was aborted due to timeout' }])
+    // ENG-2133 — a timeout is the render's time budget.
+    expect(html[0]).toMatchObject({ fallback_cause: 'render_time_budget', fallback_detail: 'The operation was aborted due to timeout' })
   })
 
   it('records EVERY rung the ladder reached when all of them failed on availability (ENG-616)', async () => {
@@ -1081,6 +1086,8 @@ describe('ENG-615 — a refused slide falls back to the HTML template', () => {
       { model: 'gpt-image-2.5-flare', error: 'OpenRouter 502' },
       { model: 'nano-banana-pro', error: 'Gemini 503' },
     ])
+    // ENG-2133 — the last rung's error is no timeout: the model failed.
+    expect(html[0].fallback_cause).toBe('model_error')
   })
 
   it('leaves a genuine gap when the template rescue ALSO fails', async () => {
@@ -1268,6 +1275,7 @@ describe('ENG-712 — painted text is measured and the crop follows the words', 
     expect(slide.fell_back_from).toEqual([
       { model: 'gpt-image-2.5-flare', error: expect.stringContaining('painted text left the safe area') },
     ])
+    expect(slide.fallback_cause).toBe('text_outside_safe_area')
     expect(slide.text_geometry).toMatchObject({ status: 'outside_safe_area' })
     expect((slide.text_geometry as { offenders: unknown[] }).offenders.length).toBeGreaterThan(0)
     // The painted slide is kept beside the row as evidence, never as the slide.
@@ -1572,5 +1580,36 @@ describe('ENG-1893 — a kept slide\'s further panel photos are kept off the rep
         { position: 2, photo_desk: { outcome: 'placed', image_url: 'https://cdn.example/repainted.jpg', extra_photos: [{ candidate_id: 'video-still-3', image_url: 'https://cdn.example/still-3.jpg', source_url: 'https://youtu.be/v?t=3' }] } },
       ],
     })).toEqual(['https://cdn.example/still-1.jpg', 'https://cdn.example/still-2.jpg'])
+  })
+})
+
+/** ENG-2133 — every template slide records why it is one, as one word a query can count. */
+describe('htmlFallbackCause (ENG-2133)', () => {
+  const failed = (error: string) => htmlFallbackCause('ai_reference_render_failed', [{ error: 'an earlier rung' }, { error }])
+  it.each([
+    ['text_outside_safe_area', 'text_outside_safe_area'],
+    ['painted_photoreal_text_only', 'photoreal_rejected'],
+    ['photo_style_unread_text_only', 'photo_check_failed'],
+    ['end_card_template_after_word_check', 'end_card_word_check'],
+    ['photo_placed_in_template', 'kept_real_photo'],
+    ['image_model_refused', 'safety_refusal'],
+    ['something_new', 'unknown'],
+  ])('%s → %s', (causeCode, cause) => {
+    expect(htmlFallbackCause(causeCode, [{ error: 'references exceeded the image budget' }])).toBe(cause)
+  })
+  it('a failed render reads its LAST error: the references budget, any other timeout, else the model', () => {
+    expect(failed('references exceeded the image budget')).toBe('references_budget')
+    expect(failed('gpt-image-2.5-flare exceeded the image budget')).toBe('render_time_budget')
+    expect(failed('The operation was aborted due to timeout')).toBe('render_time_budget')
+    expect(failed('skipped: out of time budget')).toBe('render_time_budget')
+    expect(failed('OpenRouter Image API error: 502')).toBe('model_error')
+    expect(failed('upload failed: bucket unavailable')).toBe('model_error')
+    expect(htmlFallbackCause('ai_reference_render_failed', [])).toBe('model_error')
+  })
+  it('review — a slide that painted and failed afterwards (OCR, sharp, the upload) is our pipeline, not the model', () => {
+    expect(htmlFallbackCause('ai_reference_render_failed', [{ error: 'upload failed: bucket unavailable' }], { afterPaint: true })).toBe('pipeline_error')
+    expect(htmlFallbackCause('ai_reference_render_failed', [{ error: 'The operation was aborted due to timeout' }], { afterPaint: true })).toBe('pipeline_error')
+    // Every other cause is its own, painted or not.
+    expect(htmlFallbackCause('text_outside_safe_area', [], { afterPaint: true })).toBe('text_outside_safe_area')
   })
 })
