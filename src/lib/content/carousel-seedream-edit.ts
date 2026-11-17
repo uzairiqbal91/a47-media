@@ -98,6 +98,20 @@ export function seedreamEditAreas(selection: SeedreamEditSelection | null): Seed
   return [selection]
 }
 
+/**
+ * ENG-2133 — a change to the size of text ("headline 35% bigger") asked with one tapped point. The
+ * point only says which text block; "preserve every pixel outside the point" worked against the
+ * resize, so the result came back unchanged.
+ */
+const TEXT_SIZE_REQUEST = /\b(?:size|sizes|sized|resize|font|fonts|bigger|larger|smaller|enlarge|increase|shrink|text|headline|body)\b/i
+
+/** The one marked point of a single-point edit whose instruction is about text size, else null. PURE. */
+export function textBlockPointTarget(selection: SeedreamEditSelection, instruction: string): SeedreamAreaSelection | null {
+  const areas = seedreamEditAreas(selection)
+  if (areas.length !== 1 || areas[0].type !== 'point') return null
+  return TEXT_SIZE_REQUEST.test(seedreamEditInstruction(selection, instruction)) ? areas[0] : null
+}
+
 export function buildSeedreamCarouselEditPrompt(params: {
   selection: SeedreamEditSelection
   instruction: string
@@ -131,6 +145,18 @@ export function buildSeedreamCarouselEditPrompt(params: {
       'This is a localized edit of an existing finished carousel slide, not a new composition.',
       'Apply every numbered edit. Preserve every pixel outside the marked points and bounding boxes as closely as possible.',
       'Keep the original canvas size, crop, aspect ratio, layout, typography, headline, body copy, logos, dates, colors, gradients, and spacing unchanged unless they are inside a marked region and that region\'s instruction explicitly changes them.',
+      protectedLine,
+      closing,
+    ].filter(Boolean).join('\n')
+  }
+
+  const textBlock = textBlockPointTarget(selection, instruction)
+  if (textBlock) {
+    return [
+      `Edit the whole text block (headline or body) at or around ${formatSeedreamEditSelection(textBlock)}: ${instruction}`,
+      'This is an edit of an existing finished carousel slide, not a new composition.',
+      'The point only marks which text block to change. Apply the instruction to that entire text block: its font size, weight, line breaks and spacing may change, and the resized text may extend beyond the point.',
+      'Keep the text block\'s wording unless the instruction changes it. Keep the original canvas size, crop, aspect ratio, logos, dates, colors, gradients, imagery and every other text block unchanged, moving nearby elements only as far as the resized text needs.',
       protectedLine,
       closing,
     ].filter(Boolean).join('\n')

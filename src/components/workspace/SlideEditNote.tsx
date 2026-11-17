@@ -8,7 +8,7 @@
 import { Check, Loader2, TriangleAlert } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
-import { slideEditLine, type SlideEditCard } from '@/lib/content/slide-edit-card'
+import { slideEditLine, slideEditNoteTone, type SlideEditCard } from '@/lib/content/slide-edit-card'
 
 export function SlideEditNote({
   item,
@@ -18,23 +18,23 @@ export function SlideEditNote({
   className?: string
 }) {
   const text = slideEditLine(item)
-  const state = item.slideEdit?.state
-  if (!text || !state) return null
-  const Icon = state === 'working' ? Loader2 : state === 'applied' ? Check : TriangleAlert
+  if (!text || !item.slideEdit) return null
+  const tone = slideEditNoteTone(item.slideEdit)
+  const Icon = tone === 'working' ? Loader2 : tone === 'success' ? Check : TriangleAlert
   return (
     <p
       data-testid="slide-edit-note"
       aria-live="polite"
       className={cn(
         'type-micro flex items-start gap-1',
-        state === 'working' && 'text-muted-foreground',
-        state === 'applied' && 'text-success',
-        (state === 'kept' || state === 'stuck') && 'text-warning',
-        state === 'failed' && 'text-destructive',
+        tone === 'working' && 'text-muted-foreground',
+        tone === 'success' && 'text-success',
+        tone === 'warning' && 'text-warning',
+        tone === 'danger' && 'text-destructive',
         className,
       )}
     >
-      <Icon aria-hidden className={cn('mt-px h-3 w-3 shrink-0', state === 'working' && 'animate-spin')} />
+      <Icon aria-hidden className={cn('mt-px h-3 w-3 shrink-0', tone === 'working' && 'animate-spin')} />
       <span>{text}</span>
     </p>
   )

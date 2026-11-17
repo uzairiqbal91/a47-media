@@ -54,6 +54,8 @@ export function slideEditCardFor(
     if (apply?.status === 'applied') {
       // Review r1 — another version was chosen since: "is showing" would be untrue.
       if (variants.get(apply.variant_id)?.is_selected === false) return null
+      // ENG-2133 — the last edit looks the same where it was asked: say so for its slide alone.
+      if (apply.no_visible_change) return { state: 'applied', slides, at, reason: 'no_visible_change' }
       return { state: 'applied', slides: appliedRound(edits, variants, Date.parse(at)), at }
     }
     if (apply?.status === 'kept') return { state: 'kept', slides, at, reason: apply.reason }

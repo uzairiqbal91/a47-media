@@ -7,6 +7,7 @@ import {
   seedreamEditAreas,
   seedreamEditInstruction,
   seedreamEditSelectionSchema,
+  textBlockPointTarget,
 } from './carousel-seedream-edit'
 
 describe('Seedream carousel edit coordinates', () => {
@@ -141,5 +142,44 @@ describe('Seedream multi-area and whole-picture edits (ENG-2012)', () => {
       type: 'areas',
       areas: [1, 2, 3].map((index) => ({ target: { type: 'point', x: index, y: index }, note: long })),
     }).success).toBe(false)
+  })
+})
+
+describe('a text-size change marked with one point (ENG-2133)', () => {
+  it('widens the point to the whole text block and allows its typography to change', () => {
+    const prompt = buildSeedreamCarouselEditPrompt({
+      selection: { type: 'point', x: 420, y: 180 },
+      instruction: 'Increase headline 35% and body 60%',
+    })
+    const lines = prompt.split('\n')
+    expect(lines[0]).toBe('Edit the whole text block (headline or body) at or around Image 1 <point>420 180</point>: Increase headline 35% and body 60%')
+    expect(prompt).toContain('its font size, weight, line breaks and spacing may change')
+    expect(prompt).not.toContain('Preserve every pixel outside')
+    expect(prompt).not.toContain('typography, headline, body copy')
+  })
+
+  it('does the same for a single marked area that is a point', () => {
+    const selection = { type: 'areas' as const, areas: [{ target: { type: 'point' as const, x: 500, y: 700 }, note: 'Make the body text bigger' }] }
+    expect(textBlockPointTarget(selection, '')).toEqual({ type: 'point', x: 500, y: 700 })
+    expect(buildSeedreamCarouselEditPrompt({ selection, instruction: '' }))
+      .toContain('Edit the whole text block (headline or body) at or around Image 1 <point>500 700</point>: Make the body text bigger')
+  })
+
+  it('keeps the wording for a point that is not about size, a box, several areas and the whole picture', () => {
+    expect(textBlockPointTarget({ type: 'point', x: 1, y: 2 }, 'Add a crown')).toBeNull()
+    expect(buildSeedreamCarouselEditPrompt({ selection: { type: 'point', x: 1, y: 2 }, instruction: 'Add a crown' }))
+      .toContain('Preserve every pixel outside the selected point or bounding box')
+    const box = buildSeedreamCarouselEditPrompt({ selection: { type: 'bbox', x1: 10, y1: 10, x2: 500, y2: 300 }, instruction: 'Make the headline bigger' })
+    expect(box.split('\n')[0]).toBe('Edit Image 1 <bbox>10 10 500 300</bbox>: Make the headline bigger')
+    expect(box).toContain('Preserve every pixel outside the selected point or bounding box')
+    const two = {
+      type: 'areas' as const,
+      areas: [
+        { target: { type: 'point' as const, x: 1, y: 1 }, note: 'Make the headline bigger' },
+        { target: { type: 'point' as const, x: 2, y: 2 }, note: 'Fix the logo' },
+      ],
+    }
+    expect(textBlockPointTarget(two, '')).toBeNull()
+    expect(textBlockPointTarget({ type: 'whole' }, 'Make all text bigger')).toBeNull()
   })
 })

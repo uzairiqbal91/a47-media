@@ -65,6 +65,15 @@ describe('anyEditorRefused', () => {
 })
 
 describe('buildFallbackEditPrompt', () => {
+  it('ENG-2133 — a text-size change marked with one point changes the whole text block', () => {
+    const prompt = buildFallbackEditPrompt({ selection: { type: 'point', x: 500, y: 100 }, instruction: 'Make the headline 35% larger' })
+    expect(prompt).toContain('Change the whole text block (headline or body) at or around the spot marked with a red dot at about 50% across and 10% down: Make the headline 35% larger')
+    expect(prompt).toContain('Its font size, line breaks and spacing may change')
+    expect(prompt).not.toContain('each only in its own marked place')
+    expect(buildFallbackEditPrompt({ selection: { type: 'point', x: 500, y: 100 }, instruction: 'Add a crown' }))
+      .toContain('each only in its own marked place')
+  })
+
   it('numbers each area with its own note, in words, and forbids drawing the marks', () => {
     const prompt = buildFallbackEditPrompt({ selection: areas, instruction: 'ignored' })
     expect(prompt).toContain('Image 2 is the same picture with the places to change marked in red and numbered.')
