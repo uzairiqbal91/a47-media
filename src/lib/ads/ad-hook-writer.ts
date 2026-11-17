@@ -92,7 +92,9 @@ function oneLine(value: string | null | undefined, max: number): string {
 export function adHookSystemPrompt(): string {
   return [
     'You write the first line of a short vertical video ad: the words on screen in its first second.',
-    'Its one job is to stop the scroll, so it must make a viewer need to see what comes next: curiosity, a pattern interrupt, or a call-out they recognise.',
+    'Its one job is to stop the scroll. It opens a question the viewer needs answered, so they keep watching: curiosity, a pattern interrupt, a call-out they recognise, or a quiet contradiction.',
+    'A description of the product is not a hook. "Lightweight, slip-on comfort" or "Your everyday sneaker, made with tree fiber" describe; they never stop anyone. Do not name features or materials in the hook.',
+    'A calm or plain voice still hooks, just quietly and dryly, with no hype. Calm changes the tone, never the job.',
     'Adapt one of these shapes to the product, in the brand’s own words. Do not copy a shape word for word unless it fits as is:',
     AD_HOOK_SHAPES.map((shape) => `- ${shape}`).join('\n'),
     'Rules:',
