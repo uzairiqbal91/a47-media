@@ -60,6 +60,9 @@ export const CATALOG_CATEGORY_SUBTITLE: Record<CatalogCategory, string> = {
 export const SEEDANCE_25_REFERENCE_CATALOG_ID = 'video-seedance-2-5'
 /** First frame, last frame, or prompt-only. A blank board starts here. */
 export const SEEDANCE_25_FRAMES_CATALOG_ID = 'video-seedance-2-5-frames'
+/** ENG-2134: Seedance 2.5 Flash, split the same way as 2.5. */
+export const SEEDANCE_25_FLASH_REFERENCE_CATALOG_ID = 'video-seedance-2-5-flash'
+export const SEEDANCE_25_FLASH_FRAMES_CATALOG_ID = 'video-seedance-2-5-flash-frames'
 
 /** Same split for MiniMax H3: one block for frames or prompt-only, one for reference media. */
 export const MINIMAX_H3_REFERENCE_CATALOG_ID = 'video-minimax-h3-max-reference'
@@ -68,8 +71,8 @@ export const MINIMAX_H3_FRAMES_CATALOG_ID = 'video-minimax-h3-max'
 export function seedanceCanvasPorts(
   catalogId: string | null | undefined,
 ): 'reference' | 'frames' | null {
-  if (catalogId === SEEDANCE_25_REFERENCE_CATALOG_ID) return 'reference'
-  if (catalogId === SEEDANCE_25_FRAMES_CATALOG_ID) return 'frames'
+  if (catalogId === SEEDANCE_25_REFERENCE_CATALOG_ID || catalogId === SEEDANCE_25_FLASH_REFERENCE_CATALOG_ID) return 'reference'
+  if (catalogId === SEEDANCE_25_FRAMES_CATALOG_ID || catalogId === SEEDANCE_25_FLASH_FRAMES_CATALOG_ID) return 'frames'
   return null
 }
 
@@ -281,6 +284,21 @@ function videoEntries(): CatalogEntry[] {
             ...shared,
             id: SEEDANCE_25_FRAMES_CATALOG_ID,
             title: 'Seedance 2.5',
+            videoProductKey: `${key}:frames`,
+          },
+        ]
+      }
+      if (product.defaultModelId === 'seedance-2-5-flash') {
+        return [
+          {
+            ...shared,
+            id: SEEDANCE_25_FLASH_REFERENCE_CATALOG_ID,
+            title: 'Seedance 2.5 Flash Reference',
+          },
+          {
+            ...shared,
+            id: SEEDANCE_25_FLASH_FRAMES_CATALOG_ID,
+            title: 'Seedance 2.5 Flash',
             videoProductKey: `${key}:frames`,
           },
         ]

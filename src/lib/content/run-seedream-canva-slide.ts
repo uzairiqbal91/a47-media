@@ -34,6 +34,7 @@ import {
   applySeedreamLayerFonts,
   absorbSeedreamColorDuplicates,
   bindSeedreamTextToStoredCopy,
+  storedHeadlineIsCovered,
   checkCarouselSlideCopyright,
   joinSeedreamLineRuns,
   type SeedreamStoredCopyField,
@@ -405,6 +406,13 @@ async function buildFromLayers(client: SupabaseClient, variant: CarouselRenderVa
         .map(() => 'no_matching_copy' as const),
     ]
     : ['not_checked']
+
+  // A leftover body fragment can match one box and replace the headline. When the stored
+  // headline is not in the live text, keep the painted words in the picture.
+  if (specs.size > 0 && !storedHeadlineIsCovered(specs, copy)) {
+    specs = new Map()
+    keptAsImage.push('no_matching_copy')
+  }
 
   const text = new Map<number, {
     spec: SeedreamTextLayerSpec

@@ -116,7 +116,7 @@ function getModelGuideAddon(args: PowerStudioPromptCoachArgs): string {
 
   // 1. Seedance models
   if (normalizedId.startsWith('seedance')) {
-    if (normalizedId === 'seedance-2-5') {
+    if (normalizedId === 'seedance-2-5' || normalizedId === 'seedance-2-5-flash') {
       return buildSeedancePromptChatAddon('2.5')
     }
     if (normalizedId.startsWith('seedance-2-0')) {

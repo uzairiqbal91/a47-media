@@ -70,7 +70,7 @@ export const GPT_IMAGE_MODEL_IDS = [
   'gpt-image-2.5-sunburst',
 ] as const
 export type GptImageModelId = typeof GPT_IMAGE_MODEL_IDS[number]
-export type ImageModelId = 'seedream' | 'seedream-pro' | GptImageModelId | 'nano-banana-pro' | 'nano-banana-flash'
+export type ImageModelId = 'seedream' | 'seedream-pro' | 'seedream-5-5' | GptImageModelId | 'nano-banana-pro' | 'nano-banana-flash'
 
 export function isGptImageModelId(model: unknown): model is GptImageModelId {
   return GPT_IMAGE_MODEL_IDS.includes(model as GptImageModelId)
@@ -92,6 +92,11 @@ export const AI_IMAGE_MODELS: Record<ImageModelId, {
     label: 'Seedream 5.0 Pro',
     provider: 'BytePlus',
     description: 'Premium tier. Best reference consistency and image editing.',
+  },
+  'seedream-5-5': {
+    label: 'Seedream 5.5',
+    provider: 'BytePlus',
+    description: 'Newest Seedream. Consistent edits across turns, up to 10 reference images.',
   },
   'gpt-image-2': {
     label: 'GPT Image 2',
@@ -149,7 +154,7 @@ export function resolveImageModelChoice<T extends string>(model: T): Exclude<T, 
 }
 
 /** The models a request may choose — every {@link ImageModelId} except the retired ones. */
-export const VALID_MODELS = ['seedream', 'seedream-pro', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst', 'nano-banana-pro', 'nano-banana-flash'] as const satisfies readonly Exclude<ImageModelId, RetiredImageModelId>[]
+export const VALID_MODELS = ['seedream', 'seedream-pro', 'seedream-5-5', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst', 'nano-banana-pro', 'nano-banana-flash'] as const satisfies readonly Exclude<ImageModelId, RetiredImageModelId>[]
 export type ChoosableImageModelId = typeof VALID_MODELS[number]
 const _everyLiveModelChoosable: Exclude<ImageModelId, RetiredImageModelId> extends ChoosableImageModelId ? true : never = true
 void _everyLiveModelChoosable
@@ -189,6 +194,8 @@ export interface AiImageGeneration {
 
 export const SEEDREAM_MODEL = 'seedream-5-0-260128'
 export const SEEDREAM_PRO_MODEL = 'dola-seedream-5-0-pro-260628'
+/** ENG-2140 — Seedream 5.5 takes the 5.0 Pro request shape (no batch/stream/negative_prompt params). */
+export const SEEDREAM_5_5_MODEL = 'dola-seedream-5-5-261028'
 /** The value STORED in `ai_image_generations.model`, guarded by `ai_image_generations_model_check`.
  *  This is a provenance id, not a provider address: changing it needs a widening migration first
  *  (see `supabase/migrations/20260824_add_nano_banana_pro_image_model.sql`), and old rows keep the
@@ -202,6 +209,7 @@ export const NANO_BANANA_FLASH_MODEL = 'gemini-3.1-flash-image'
 export const PERSISTED_IMAGE_MODEL: Record<ImageModelId, string> = {
   seedream: SEEDREAM_MODEL,
   'seedream-pro': SEEDREAM_PRO_MODEL,
+  'seedream-5-5': SEEDREAM_5_5_MODEL,
   'gpt-image-2': 'gpt-image-2',
   'gpt-image-2.5-flare': 'gpt-image-2.5-flare',
   'gpt-image-2.5-sunburst': 'gpt-image-2.5-sunburst',
@@ -217,6 +225,7 @@ export function imageModelIdFromStored(model: string | null | undefined): ImageM
   if (!model) return null
   if (model === 'seedream' || model === SEEDREAM_MODEL) return 'seedream'
   if (model === 'seedream-pro' || model === SEEDREAM_PRO_MODEL) return 'seedream-pro'
+  if (model === 'seedream-5-5' || model === SEEDREAM_5_5_MODEL) return 'seedream-5-5'
   if (model === 'gpt-image-2') return 'gpt-image-2'
   if (model === 'gpt-image-2.5-flare') return 'gpt-image-2.5-flare'
   if (model === 'gpt-image-2.5-sunburst') return 'gpt-image-2.5-sunburst'
@@ -240,7 +249,7 @@ export function imageCreditsPerImage(model: string, quality: string | null | und
 }
 export const MAX_REFERENCE_IMAGE_SIZE = 10 * 1024 * 1024 // 10MB
 export const MAX_REFERENCE_IMAGES = 14
-/** Pro hard-errors above 10 refs (BytePlus contract). */
+/** Pro and 5.5 hard-error above 10 refs (BytePlus contract). */
 export const SEEDREAM_PRO_MAX_REFERENCE_IMAGES = 10
 /** GPT Image 2 accepts up to 10 input images. */
 export const GPT_IMAGE_2_MAX_REFERENCE_IMAGES = 10
@@ -272,9 +281,9 @@ export function maxBatchFor(model: ImageModelId): number {
 }
 
 /** Per-model reference-image cap — single source of truth for route validation and UI gating.
- *  Seedream 5.0 accepts 14; Pro hard-errors above 10 (BytePlus contract); GPT is sliced server-side at 10. */
+ *  Seedream 5.0 accepts 14; Pro and 5.5 hard-error above 10 (BytePlus contract); GPT is sliced server-side at 10. */
 export function maxReferenceImagesFor(model: ImageModelId): number {
-  if (model === 'seedream-pro') return SEEDREAM_PRO_MAX_REFERENCE_IMAGES
+  if (model === 'seedream-pro' || model === 'seedream-5-5') return SEEDREAM_PRO_MAX_REFERENCE_IMAGES
   if (isGptImageModelId(model)) return GPT_IMAGE_2_MAX_REFERENCE_IMAGES
   if (model === 'nano-banana-pro') return NANO_BANANA_PRO_MAX_REFERENCE_IMAGES
   if (model === 'nano-banana-flash') return NANO_BANANA_FLASH_MAX_REFERENCE_IMAGES

@@ -82,7 +82,7 @@ export async function requeueSeedanceEditRefusal(
   row: { id: string; model: string; options: unknown; seedance_draft_role?: string | null },
   errMsg: string,
 ): Promise<boolean> {
-  if (row.model !== 'seedance-2-5' || row.seedance_draft_role) return false
+  if ((row.model !== 'seedance-2-5' && row.model !== 'seedance-2-5-flash') || row.seedance_draft_role) return false
   if (errMsg !== SEEDANCE_EDIT_REFUSAL_MESSAGE && !/identified your task as video editing/i.test(errMsg)) return false
   const options = row.options && typeof row.options === 'object' ? row.options as Record<string, unknown> : {}
   if (options.omni_reference_task_type === 'edit' || options[SEEDANCE_EDIT_RETRY_FLAG] === true) return false

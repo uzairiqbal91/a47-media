@@ -25,6 +25,7 @@ import {
   formatCarouselDeckConstants,
   logoPlacementRule,
   slidePictureSubject,
+  typeSizeRepaintClosingNote,
 } from '@/lib/content/carousel-ai-reference-prompt'
 import { isDeckReference, withBodyTypeReference, withDeckAnchor } from '@/lib/content/carousel-reference-manifest'
 import { PAINTED_PLACEHOLDER_WORDS } from '@/lib/content/carousel-painted-text'
@@ -1536,10 +1537,32 @@ describe('ENG-891 (staging run 51373c39) — every slide is told its STYLE refer
 
   it('a slide with no photo window gets the TYPE SIZE line too, with no window wording', () => {
     const prompt = buildCarouselAiRawReferencePrompt({ input: withDesign3(), slide: founder, manifest: routed })
-    expect(prompt).toContain('- TYPE SIZE — HARD LIMIT: this slide\'s STYLE reference sets its headline with capital letters about 2.7% of the slide\'s height tall (about 36 px on your canvas), and its body text at about 38 px type (capital letters about 27 px, 2% of the height), in the case the copy is written in. Set this slide\'s copy at those sizes, never larger.')
+    expect(prompt).toContain('- TYPE SIZE — HARD LIMIT: this slide\'s STYLE reference sets its headline with capital letters about 2.7% of the slide\'s height tall (about 36 px on your canvas), and its body text at about 38 px type (capital letters about 27 px, 2% of the height), in the case the copy is written in. Set this slide\'s copy at those sizes: never larger, and never smaller than about 85% of them (headline capitals at least ~31 px).')
     expect(prompt).not.toContain('PHOTO WINDOW')
     // Never the DECK ANCHOR's sizes, and never the anchor on a slide that has none.
     expect(prompt).not.toContain('DECK ANCHOR')
+  })
+
+  it('ENG-2133 — copy that will not fit is wrapped first, and set smaller only if it still will not fit', () => {
+    const prompt = buildCarouselAiRawReferencePrompt({ input: withDesign3(), slide: founder, manifest: routed })
+    expect(prompt).toContain('- No text may be cropped or bleed off an edge. If the copy will not fit, wrap it onto more lines first; set it smaller only if it still will not fit — never let a character leave the safe area.')
+    expect(prompt).not.toContain('If the copy will not fit, set it smaller')
+  })
+
+  it('ENG-2133 — a word repaint is told to set the type smaller; one on a type-size repaint is told to keep it big', () => {
+    const corrections = { linesToPaint: ['Lim Wee Chai founded Top Glove'], removeExtraText: false }
+    const words = buildCarouselAiRawReferencePrompt({ input: withDesign3(), slide: founder, manifest: routed, copyCorrections: corrections })
+    expect(words).toContain(' Set the type smaller rather than drop or abbreviate anything.')
+    const sized = buildCarouselAiRawReferencePrompt({ input: withDesign3(), slide: founder, manifest: routed, copyCorrections: { ...corrections, keepHeadlineCapPx: 36 } })
+    expect(sized).not.toContain('Set the type smaller')
+    expect(sized).toContain(' Keep the headline\'s capital letters at least about 36 px tall: wrap a line onto the next rather than set it smaller, and never drop or abbreviate anything.')
+  })
+
+  it('ENG-2133 — the type-size repaint\'s last word names the measured and the wanted capital height', () => {
+    const note = typeSizeRepaintClosingNote(62, 31)
+    expect(note).toContain('capital letters were about 31 px tall')
+    expect(note).toContain('capital letters about 62 px tall, never under about 53 px')
+    expect(note).toContain('wrap it onto more lines where it needs them rather than set it smaller')
   })
 
   it('the reference\'s line count is never a limit: a long headline takes the lines it needs at that size', () => {

@@ -101,6 +101,11 @@ export const CATALOG_CARD_COPY: Record<string, CatalogCardCopy> = {
     sentence: 'Edits that keep your product or face close to up to 10 references.',
     limits: `Always 2K, one shape. ${IMAGE_LIMITS}`,
   },
+  'image-seedream-5-5': {
+    hint: 'Newest Seedream, steady edits',
+    sentence: 'Keeps a picture consistent across several rounds of edits, with up to 10 references.',
+    limits: `Always 2K, one shape. ${IMAGE_LIMITS}`,
+  },
   'image-gpt-image-2.5-flare': {
     hint: 'Fast, follows long prompts',
     sentence: 'Fast images that follow long, exact prompts, with up to 10 references.',
@@ -137,6 +142,18 @@ export const CATALOG_CARD_COPY: Record<string, CatalogCardCopy> = {
     sentence: 'A clip that keeps the people, products or places from up to 30 pictures and 10 clips.',
     settings: [SOUND_ON],
     limits: 'Up to 10 clips, 2–30 s each, 30 s in total.',
+  },
+  'video-seedance-2-5-flash-frames': {
+    hint: 'Faster and cheaper, up to 720p',
+    sentence: 'A quicker clip from words, or one that starts or ends on a picture you choose. 480p or 720p.',
+    settings: [SOUND_ON],
+    limits: 'A last frame needs a first frame. No 1080p.',
+  },
+  'video-seedance-2-5-flash': {
+    hint: 'Faster references, up to 720p',
+    sentence: 'A quicker clip that keeps the people, products or places from up to 10 pictures and 5 clips.',
+    settings: [SOUND_ON],
+    limits: 'Up to 20 files: 10 pictures, 5 clips (2–30 s each, 30 s in total), 5 sounds. No 1080p.',
   },
   'video-kling-3-0': {
     hint: 'First to last frame, up to 4K',
@@ -224,11 +241,11 @@ export const CATALOG_CARD_COPY: Record<string, CatalogCardCopy> = {
 export type CatalogFamily = { id: string; category: CatalogCategory; name: string; line: string; members: string[] }
 
 export const CATALOG_FAMILIES: CatalogFamily[] = [
-  { id: 'seedream', category: 'image', name: 'Seedream', line: 'Quick 2K images and close edits', members: ['image-seedream', 'image-seedream-pro'] },
+  { id: 'seedream', category: 'image', name: 'Seedream', line: 'Quick 2K images and close edits', members: ['image-seedream', 'image-seedream-pro', 'image-seedream-5-5'] },
   { id: 'nano-banana', category: 'image', name: 'Nano Banana', line: 'Readable text and everyday edits', members: ['image-nano-banana-flash', 'image-nano-banana-pro'] },
   { id: 'gpt-image', category: 'image', name: 'GPT Image 2.5', line: 'Long, exact prompts', members: ['image-gpt-image-2.5-flare', 'image-gpt-image-2.5-sunburst'] },
 
-  { id: 'seedance', category: 'video', name: 'Seedance 2.5', line: 'From words, frames or references', members: ['video-seedance-2-5-frames', 'video-seedance-2-5'] },
+  { id: 'seedance', category: 'video', name: 'Seedance 2.5', line: 'From words, frames or references', members: ['video-seedance-2-5-frames', 'video-seedance-2-5', 'video-seedance-2-5-flash-frames', 'video-seedance-2-5-flash'] },
   { id: 'kling', category: 'video', name: 'Kling 3.0', line: 'Up to 4K, frames and motion', members: ['video-kling-3-0', 'video-kling-3-0-turbo', 'video-kling-3-0-omni', 'video-kling-3-0-motion'] },
   { id: 'minimax', category: 'video', name: 'MiniMax H3', line: 'Clips with sound', members: ['video-minimax-h3-max', 'video-minimax-h3-max-reference'] },
   { id: 'dashscope', category: 'video', name: 'Wan and HappyHorse', line: 'Keep one character the same', members: ['video-wan3.0-t2v', 'video-happyhorse-1.1-t2v'] },

@@ -11,7 +11,7 @@ import {
   type CarouselRenderVariant,
 } from './carousel-render-variants'
 import { activeNoPhotoClaim } from './carousel-no-photo-slides'
-import { readSlideEditApply, SLIDE_EDIT_APPLY_KEY, type SlideEditApply, type SlideEditKeptReason } from './slide-edit-card'
+import { EDIT_VISIBLE_CHANGE_KEY, editShowedNoChange, readSlideEditApply, SLIDE_EDIT_APPLY_KEY, type SlideEditApply, type SlideEditKeptReason } from './slide-edit-card'
 
 /**
  * ENG-2010 — a finished single-slide picture edit is put in use, on top of whatever the piece shows now.
@@ -38,7 +38,7 @@ const CLAIM_SECONDS = 90
 const DEFAULT_WAIT_MS = 20_000
 const CLAIM_RETRY_MS = 2_000
 /** Keys of the showing version that describe ITS making, never a version stacked on it. */
-const NOT_INHERITED = [CLAIM_KEY, 'no_photo_claim', SLIDE_EDIT_APPLY_KEY, 'slide_fix_result', 'repaint_of', 'seedream_edit_id', 'stacked_from_variant_id']
+const NOT_INHERITED = [CLAIM_KEY, 'no_photo_claim', SLIDE_EDIT_APPLY_KEY, 'slide_fix_result', 'repaint_of', 'seedream_edit_id', 'stacked_from_variant_id', EDIT_VISIBLE_CHANGE_KEY]
 
 export interface ApplySeedreamCarouselEditInput {
   editId: string
@@ -183,6 +183,7 @@ async function stackOnShowing(
       model_id: editMetadata.model_id ?? null,
       prompt_version: editMetadata.prompt_version ?? edited.promptVersion,
       flattened_output: true,
+      [EDIT_VISIBLE_CHANGE_KEY]: editMetadata[EDIT_VISIBLE_CHANGE_KEY] ?? null,
     },
   })
 }
@@ -218,6 +219,11 @@ export async function applySeedreamCarouselEdit(
     // Only THIS edit's outcome: a version copied from an applied one carries that one's (review r1).
     const already = readSlideEditApply(edited.renderMetadata, input.editId)
     if (already) return already
+    // ENG-2133 — switched in all the same (the new version stays selectable), but the card says so.
+    const applied = (variantId: string) => record_({
+      status: 'applied', variant_id: variantId, at: at(),
+      ...(editShowedNoChange(edited.renderMetadata) ? { no_visible_change: true as const } : {}),
+    })
     const slideIndex = edited.renderMetadata.edited_slide_index
     const parentId = edited.renderMetadata.parent_variant_id
     if (typeof slideIndex !== 'number' || typeof parentId !== 'string' || !edited.imageUrls[slideIndex]) return kept('error')
@@ -241,7 +247,7 @@ export async function applySeedreamCarouselEdit(
     const stackedId = stackedVariantId(input.editId)
     if (showing !== 'none' && (showing.id === edited.id || showing.id === stackedId)) {
       await backToReview(client, edited.contentOutputId, reviewBefore === 'draft' ? 'pending_review' : reviewBefore)
-      return await record_({ status: 'applied', variant_id: showing.id, at: at() })
+      return await applied(showing.id)
     }
 
     let target: CarouselRenderVariant
@@ -263,7 +269,7 @@ export async function applySeedreamCarouselEdit(
       actorUserId: input.actorUserId,
     })
     await backToReview(client, edited.contentOutputId, reviewBefore)
-    return await record_({ status: 'applied', variant_id: target.id, at: at() })
+    return await applied(target.id)
   } catch (error) {
     console.error('[slide-edit-apply] the edit was saved but not put in use:', {
       editId: input.editId,

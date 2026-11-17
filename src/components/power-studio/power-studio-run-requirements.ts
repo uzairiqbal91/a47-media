@@ -117,8 +117,9 @@ export function maxReferenceSlotsFor(data: PowerNodeData): number {
     if (data.modelId === 'kling-3-0-omni') return 7
     if (data.modelId === 'wan3.0-r2v') return 5
     if (data.modelId === 'happyhorse-1.1-r2v') return HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES
-    // Pictures and clips share these slots. Seedance 2.5 allows 30 pictures and 10 clips (ENG-1193).
-    if (data.modelId === 'seedance-2-5') {
+    // Pictures and clips share these slots. Seedance 2.5 allows 30 pictures and 10 clips (ENG-1193);
+    // 2.5 Flash allows 10 and 5 (ENG-2134).
+    if (data.modelId === 'seedance-2-5' || data.modelId === 'seedance-2-5-flash') {
       const limits = seedanceReferenceLimits(data.modelId)
       return limits.maxImages + limits.maxVideos
     }

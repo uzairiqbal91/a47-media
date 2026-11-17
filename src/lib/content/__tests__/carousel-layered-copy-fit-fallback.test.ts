@@ -208,6 +208,37 @@ describe('the cover (3 words, 18 characters) is rendered with a fallback that fi
     expect(laid.metrics.safeArea!.status).not.toBe('fail')
   })
 
+  it('ENG-2133 — with a floor of 85% (75px) "smaller" stops there: one word wider than the box at 75px fits no candidate', async () => {
+    const current = { headline: 'Paramount wins', body: COVER_BODY, highlightPhrase: 'Paramount' }
+    const { slots, layout } = setUp(COVER, current)
+    const floors: Array<number | undefined> = []
+    const fitted = await fitCarouselCopyWithFallback({
+      current,
+      planned: [current],
+      slots,
+      overflow: { headline: true, body: false },
+      layout: (trial, fitFloorPx) => {
+        floors.push(fitFloorPx?.headline)
+        return layout(trial, fitFloorPx)
+      },
+      floorPx: { headline: 75 },
+    })
+    // "PARAMOUNT" alone needs 49px in this 349px box: nothing is set smaller than 75px to reach it. The
+    // template rescue then falls back to the readable minimum (the case above) rather than cut the word.
+    expect(fitted).toBeNull()
+    expect(floors.length).toBeGreaterThan(0)
+    expect(floors.every((floor) => floor === 75)).toBe(true)
+  })
+
+  it('ENG-2133 — a floor under the readable minimum is never used: 32px stays the floor', async () => {
+    const current = { headline: 'Paramount wins', body: COVER_BODY, highlightPhrase: 'Paramount' }
+    const { slots, layout } = setUp(COVER, current)
+    const fitted = await fitCarouselCopyWithFallback({
+      current, planned: [current], slots, overflow: { headline: true, body: false }, layout, floorPx: { headline: 20 },
+    })
+    expect(fitted!.fitFloorPx).toEqual({ headline: 32 })
+  })
+
   it('a long writer headline: a fitting headline of its own words, inside 3 words and 18 characters — never the keyword string', async () => {
     const writer = {
       headline: 'Paramount Skydance wins Warner Bros Discovery bidding war over Netflix',

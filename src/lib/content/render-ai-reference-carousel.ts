@@ -15,11 +15,17 @@ import {
   buildCarouselDeckConstants,
   CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION,
   CAROUSEL_AI_REFERENCE_PROMPT_VERSION,
+  carouselPaintedCopyFields,
   carouselPaintedCopyLines,
+  capHeightFloorPx,
+  capHeightPx,
+  fontSizeForCapHeightPx,
   NO_PICTURE_CLOSING_NOTE,
   END_CARD_COVER_LOOK_CLOSING_NOTE,
   END_CARD_SET_ENDING_CLOSING_NOTE,
   referenceTypeSizes,
+  routedStylePosition,
+  typeSizeRepaintClosingNote,
   hasCopyCorrections,
   paintedCopyCorrections,
   type CarouselAiProviderCanvas,
@@ -84,6 +90,8 @@ import {
   copyLinesPaintedTwice,
   copyWordsUnread,
   copyWordsLostInPaste,
+  medianOf,
+  paintedHeadlineCapHeightPx,
   paintedNumberWords,
   paintedTextBoxes,
   paintedTextSafeArea,
@@ -138,13 +146,13 @@ import {
   isNamedPersonSlideAsset,
   type CarouselRenderSlide,
 } from '@/lib/content/carousel-render-contract'
-import { composeHtmlFallbackSlide, loadHtmlCarouselContext, type CarouselContentStageRecord, type HtmlFallbackSlideResult } from '@/lib/content/render-html-carousel'
+import { composeHtmlFallbackSlide, composeHtmlFallbackSlideAtHeadlineSize, loadHtmlCarouselContext, type CarouselContentStageRecord, type HtmlFallbackSlideResult } from '@/lib/content/render-html-carousel'
 import { rescueSlidePicture } from '@/lib/content/carousel-rescue-picture'
 import { PHOTO_NOTE_NOT_FOLLOWED_CODE, photoNoteFollowed, readSlidePhotoRequest } from '@/lib/content/carousel-slide-photo-request'
 import { referenceSlideHasPictureBox } from '@/lib/content/carousel-style-profile'
 import { referencePrewarmTimings } from '@/lib/content/carousel-reference-prewarm'
 import { carouselCopyFingerprint } from '@/lib/content/carousel-no-photo-slides'
-import { pictureFailureRecord } from '@/lib/ai/image-failure-class'
+import { classifyImageErrorMessage, pictureFailureRecord } from '@/lib/ai/image-failure-class'
 import { brandLogoOverlay, type LogoBackingPlate } from '@/lib/content/carousel-satori-compositor'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { storableContentReference } from '@/lib/storage/compact-picture'
@@ -310,6 +318,52 @@ export const ARTWORK_OFF_COPY_CODE = 'artwork_off_copy'
 /** ENG-1822 — a slide whose lettering is still another typeface family from the cover's after its repaint. */
 export const TYPEFACE_DIFFERS_FROM_COVER_CODE = 'typeface_differs_from_cover'
 /**
+ * ENG-2133 (A47 News, prod) — a painted slide whose headline's measured capitals are well under what its
+ * STYLE reference sets, or under the rest of the deck's, with no repaint (or one that did not fix it). A
+ * review note, not a hold.
+ */
+export const PAINTED_TYPE_TOO_SMALL_CODE = 'painted_type_too_small'
+/** ENG-2133 — under this share of the STYLE reference's capital height, a painted headline is too small. */
+const TYPE_TOO_SMALL_OF_TARGET = 0.65
+/** ENG-2133 — under this share of the deck's median painted capital height, too. */
+const TYPE_TOO_SMALL_OF_DECK = 0.7
+/** ENG-2133 — the least measured inner slides (never the cover or an end card) a deck median is read from. */
+const TYPE_SIZE_DECK_MIN_SLIDES = 3
+/** ENG-2133 — a template headline under this share of its painted siblings' median capitals is composed again. */
+const TEMPLATE_MATCH_SHARE = 0.85
+/** ENG-2133 — the least measured painted inner slides that median is read from. */
+const TEMPLATE_MATCH_MIN_PAINTED = 2
+/** ENG-2133 — the least slide time a template headline match starts with (a few layouts and one compose). */
+const TEMPLATE_MATCH_MIN_MS = 15_000
+/** ENG-2133 review — a matched template headline is never set past this multiple of its STYLE reference's size. */
+const TEMPLATE_MATCH_REFERENCE_CAP = 2
+/** ENG-2133 review — nor past the largest heading size an archetype may set (`headingSizePx` in the profile schema). */
+const TEMPLATE_HEADLINE_MAX_PX = 112
+
+/**
+ * ENG-2133 — what a template compose writes: its review codes, the slide record's fields, and its layout
+ * metric's (the editable export reads those). `headlineMatched`: the headline was set at the painted
+ * slides' size, which the export then uses too. PURE.
+ */
+function templateComposeRecord(fallback: HtmlFallbackSlideResult, options: { headlineMatched?: boolean } = {}) {
+  return {
+    codes: [...(fallback.copyFitFallback ? [COPY_FIT_FALLBACK_USED_CODE] : []), ...(fallback.copyShortening ?? [])],
+    fields: {
+      ...(fallback.metrics?.headline ? { headline_font_px: fallback.metrics.headline.fontSizePx } : {}),
+      ...(fallback.metrics?.body ? { body_font_px: fallback.metrics.body.fontSizePx } : {}),
+      ...(fallback.copyFitFallback
+        ? { copy_fit_fallback: fallback.copyFitFallback, ...(fallback.drawnCopy ? { drawn_copy: fallback.drawnCopy } : {}) }
+        : {}),
+    },
+    metric: {
+      ...(fallback.textBackdropPainted ? { textBackdropPainted: true as const } : {}),
+      ...(fallback.copyFitFallback ? { copyFitFallback: fallback.copyFitFallback } : {}),
+      ...(fallback.copyShortening ? { copyShortening: fallback.copyShortening } : {}),
+      ...(options.headlineMatched && fallback.metrics?.headline ? { headlineFontPx: fallback.metrics.headline.fontSizePx } : {}),
+    },
+  }
+}
+/**
  * How long a slide's prompt waits for the cover's picture subject (or its own reference's probe) before
  * painting without it — review, round 3: not the paint's critical path (it was 12 s on every anchored
  * slide, outside the anchor plan's budget). Late, the cover is named by its copy, and "no picture" is
@@ -390,6 +444,72 @@ export const PHOTO_STYLE_UNREAD_TEXT_ONLY_CODE = 'photo_style_unread_text_only'
  * check after its repaint. The template sets its fixed line exactly, so it does not hold the piece.
  */
 export const END_CARD_TEMPLATE_AFTER_WORD_CHECK_CODE = 'end_card_template_after_word_check'
+
+/**
+ * ENG-2133 (A47 News, prod: 61 of 91 template slides in a week recorded no cause) — why a slide went to
+ * the template, as one word a query can count. Record-only: nothing decides on it.
+ */
+export type HtmlFallbackCause =
+  | 'text_outside_safe_area'
+  | 'photoreal_rejected'
+  | 'photo_check_failed'
+  | 'end_card_word_check'
+  | 'kept_real_photo'
+  | 'safety_refusal'
+  | 'references_budget'
+  | 'render_time_budget'
+  | 'model_error'
+  | 'pipeline_error'
+  | 'unknown'
+
+/**
+ * ENG-2133 — the cause a template slide records, from its rescue's code and the last error it fell back
+ * from. `afterPaint`: the slide had painted, and what failed came after (OCR, sharp, the upload): ours,
+ * not the model's. PURE.
+ */
+export function htmlFallbackCause(
+  causeCode: string,
+  fellBackFrom: ReadonlyArray<{ error: string }>,
+  options: { afterPaint?: boolean } = {},
+): HtmlFallbackCause {
+  switch (causeCode) {
+    case 'text_outside_safe_area': return 'text_outside_safe_area'
+    case PAINTED_PHOTOREAL_TEXT_ONLY_CODE: return 'photoreal_rejected'
+    case PHOTO_STYLE_UNREAD_TEXT_ONLY_CODE: return 'photo_check_failed'
+    case END_CARD_TEMPLATE_AFTER_WORD_CHECK_CODE: return 'end_card_word_check'
+    case PHOTO_WINDOW_CODES.inTemplate: return 'kept_real_photo'
+    case 'image_model_refused': return 'safety_refusal'
+    case 'ai_reference_render_failed': {
+      if (options.afterPaint) return 'pipeline_error'
+      const last = fellBackFrom.at(-1)?.error ?? ''
+      // `withDeadline(…, 'references')`: the reference images were not ready inside the image budget.
+      if (/references exceeded/i.test(last)) return 'references_budget'
+      const { errorClass } = classifyImageErrorMessage(last)
+      return errorClass === 'timeout' || errorClass === 'out_of_budget' ? 'render_time_budget' : 'model_error'
+    }
+    default: return 'unknown'
+  }
+}
+
+/**
+ * ENG-2133 — whether a painted slide's headline came out too small. With a STYLE target (the capital
+ * height its reference sets): only when its measured capitals are under 65% of it; a slide that meets its
+ * own target is never flagged. With none: under 70% of the median of the deck's OTHER inner slides
+ * (`siblingCapsPx`: never the cover or an end card), read only from at least three of them. `wantedCapPx`
+ * is what a repaint is told to reach. Null with no measure, or nothing to measure it against. PURE.
+ */
+export function paintedTypeTooSmall(params: {
+  capPx: number | undefined
+  targetCapPx: number | undefined
+  siblingCapsPx: readonly number[]
+}): { small: boolean; wantedCapPx: number; deckMedianCapPx?: number } | null {
+  const { capPx, targetCapPx } = params
+  if (!capPx) return null
+  if (targetCapPx !== undefined) return { small: capPx < TYPE_TOO_SMALL_OF_TARGET * targetCapPx, wantedCapPx: Math.round(targetCapPx) }
+  const median = params.siblingCapsPx.length >= TYPE_SIZE_DECK_MIN_SLIDES ? medianOf(params.siblingCapsPx) : null
+  if (median === null) return null
+  return { small: capPx < TYPE_TOO_SMALL_OF_DECK * median, wantedCapPx: Math.round(median), deckMedianCapPx: Math.round(median) }
+}
 /**
  * ENG-1346 — the illustrated repaint shipped with its words checked but its picture check unread
  * (twice): a person looks that it does not pass for a real photo.
@@ -564,6 +684,10 @@ export interface PaintedTextGeometry {
   error?: string
   /** ENG-1379 — read off the slide that shipped (its composite), the paint having read no words. */
   read_from?: 'shipped_slide'
+  /** ENG-2133 — the headline's median capital height as OCR read it (`paintedHeadlineCapHeightPx`), slide px. */
+  headline_cap_px?: number
+  /** ENG-2133 — the capital height its STYLE reference sets (0.7 × its measured headline size), slide px. */
+  target_headline_cap_px?: number
 }
 
 export interface NormalizedPaintedSlide {
@@ -610,6 +734,8 @@ export async function normalizePaintedSlide(params: {
    * words, moving the window for the mark could cut copy nobody measured.
    */
   logoBox?: { x: number; y: number; width: number; height: number }
+  /** ENG-2133 — the slide's headline and the rest of its copy: its headline's capital height is measured. */
+  headlineCopy?: { headline: string; other: string }
 }): Promise<NormalizedPaintedSlide> {
   const startedAt = Date.now()
   const target = params.target ?? { width: WIDTH, height: HEIGHT }
@@ -653,6 +779,9 @@ export async function normalizePaintedSlide(params: {
     .png()
     .toBuffer()
   const keptWords = words ? shiftPaintedWords(words, { x: left, y: window.offsetPx }) : null
+  // A word the crop took off the slide is not on it.
+  const onSlide = (keptWords ?? []).filter((word) => (word.y0 + word.y1) / 2 >= 0 && (word.y0 + word.y1) / 2 <= target.height)
+  const headlineCapPx = params.headlineCopy && keptWords ? paintedHeadlineCapHeightPx(onSlide, params.headlineCopy) : null
   const verdict = keptWords
     ? auditPaintedText({
         words: keptWords,
@@ -666,10 +795,7 @@ export async function normalizePaintedSlide(params: {
     verdict,
     textBoxes: keptWords ? paintedTextBoxes({ words: keptWords, canvas: target, brandTokens: params.brandTokens }) : [],
     wordBoxes: keptWords ? paintedTextBoxes({ words: keptWords, canvas: target }) : [],
-    // A word the crop took off the slide is not on it.
-    paintedWords: (keptWords ?? [])
-      .filter((word) => (word.y0 + word.y1) / 2 >= 0 && (word.y0 + word.y1) / 2 <= target.height)
-      .map((word) => word.text),
+    paintedWords: onSlide.map((word) => word.text),
     paintedNumberWords: keptWords
       ? paintedNumberWords({ words: keptWords, canvas: target, contract: params.contract, brandTokens: params.brandTokens })
       : [],
@@ -686,6 +812,7 @@ export async function normalizePaintedSlide(params: {
       provider_px: provider,
       measured_ms: Date.now() - startedAt,
       ...(error ? { error } : {}),
+      ...(headlineCapPx !== null ? { headline_cap_px: Math.round(headlineCapPx) } : {}),
     },
   }
 }
@@ -802,6 +929,7 @@ const PAINTED_SLIDE_REVIEW_CODES = [
   PAINTED_PICTURE_UNCHECKED_CODE,
   COVER_WORDS_HARD_TO_READ_CODE,
   SLIDE_WORDS_HARD_TO_READ_CODE,
+  PAINTED_TYPE_TOO_SMALL_CODE,
 ]
 
 /**
@@ -813,7 +941,9 @@ const REPEAT_REPAINT_PROBLEM_CODES: ReadonlySet<string> = new Set([
     // ENG-1822 — a spill is a note: it never costs a repeat repaint the publish hold depends on.
     && code !== PAINTED_TEXT_OUTSIDE_SHAPE_CODE
     // ENG-1804 — written after the repeat check, on the cover only: never a repeat repaint's problem.
-    && code !== COVER_WORDS_HARD_TO_READ_CODE && code !== SLIDE_WORDS_HARD_TO_READ_CODE),
+    && code !== COVER_WORDS_HARD_TO_READ_CODE && code !== SLIDE_WORDS_HARD_TO_READ_CODE
+    // ENG-2133 — written last, by the deck's size check.
+    && code !== PAINTED_TYPE_TOO_SMALL_CODE),
   'text_outside_safe_area',
 ])
 
@@ -1648,7 +1778,24 @@ async function renderAiReferenceCarouselForRunInScope(params: {
   const legibilityRepaints = new Map<number, string[]>()
   // ENG-1822 — a repaint for lettering alone is a repaint too: its files never overwrite the first paint's.
   // ENG-2036 — nor does a legibility repaint overwrite the paint it may be undone back to (a kept repeat repaint's).
-  const repeatSuffix = (index: number) => (legibilityRepaints.has(index) ? '-legible' : secondRepaints.has(index) ? '-repeat2' : repeatRepaints.has(index) || typeRepaints.has(index) ? '-repeat' : '')
+  /** ENG-2133 — per slide repainted because its headline came out too small: the capitals it must reach, and what it had. */
+  const typeSizeRepaints = new Map<number, { targetCapPx: number; measuredCapPx: number }>()
+  /** ENG-2133 — slides painted around a photo window or photo spots: the deck's size check never repaints them. */
+  const windowSlides = new Set<number>()
+  /** ENG-2133 — per template slide: what it was composed from and drew, where it was uploaded. */
+  const templateRescues = new Map<number, {
+    slide: CarouselRenderSlide
+    logo: Buffer | undefined
+    url: string
+    fileStem: string
+    bgPath: string
+    first: HtmlFallbackSlideResult
+    ownComposeCodes: string[]
+    referencePosition?: number
+    referenceHeadlinePx?: number
+  }>()
+  // ENG-2133 — a type-size repaint, run last, never overwrites the paint it may be undone back to either.
+  const repeatSuffix = (index: number) => (typeSizeRepaints.has(index) ? '-typesize' : legibilityRepaints.has(index) ? '-legible' : secondRepaints.has(index) ? '-repeat2' : repeatRepaints.has(index) || typeRepaints.has(index) ? '-repeat' : '')
   let pictureRepeatsRecord: Record<string, unknown> | null = null
   try {
     // ENG-615 — the workspace brand mark for an HTML fallback, downloaded LAZILY: a render with no
@@ -1866,6 +2013,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       guidance: ReturnType<typeof buildCarouselAiGuidanceContract> | undefined
       typographyResolution: ReturnType<typeof resolveCarouselHeadingTypography> | undefined
       extra?: Record<string, unknown>
+      /** ENG-2133 — the slide had painted; what failed came after (OCR, sharp, the upload). */
+      afterPaint?: boolean
     }): Promise<void> => {
       const { index, manifest } = rescue
       // ENG-2060 — a story slide's template draws from the STYLE reference it was painted from (its type
@@ -1899,10 +2048,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       }
       // Review, round 3 — a slide whose STYLE shows no mark ('none') gets none from the template
       // either: the pixels agree with its `workspace_logo_omitted_by_style`.
+      const logo = manifest.logo?.placement === 'none' ? undefined : await loadFallbackLogo()
       const fallback = await composeHtmlFallbackSlide({
         context,
         slide,
-        logo: manifest.logo?.placement === 'none' ? undefined : await loadFallbackLogo(),
+        logo,
         deadlineAt: params.deadlineAt,
         // ENG-1910 — the painted deck opened this slide's body; its template keeps it under the headline.
         keepBody: referenceMode === 'raw',
@@ -1923,6 +2073,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         contentType: 'image/png',
         upsert: true,
       })
+      const composeParts = templateComposeRecord(fallback)
       if (!bgError) {
         fallbackLayoutMetrics.push({
           position: slide.position,
@@ -1930,35 +2081,48 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           // ENG-2064 — the export lays its text boxes from the same STYLE reference this slide was
           // drawn from, and lays no panel of its own over a background that already carries one.
           ...(referencePosition === undefined ? {} : { referencePosition }),
-          ...(fallback.textBackdropPainted ? { textBackdropPainted: true as const } : {}),
-          ...(fallback.copyFitFallback ? { copyFitFallback: fallback.copyFitFallback } : {}),
-          ...(fallback.copyShortening ? { copyShortening: fallback.copyShortening } : {}),
+          ...composeParts.metric,
         })
       }
       models.add('html')
       // ENG-1819 — the style's picture box was a strip: the words took the page and the photo is not on
       // the slide, so the row never says it was placed (nor credits it).
       const placedCodes = [rescue.causeCode, ...(rescue.reasonCodes ?? [])]
+      const otherCodes = [
+        'html_fallback',
+        ...(fallback.photoDropped
+          ? [...placedCodes.filter((code) => code !== PHOTO_WINDOW_CODES.inTemplate), 'photo_space_too_small']
+          : placedCodes),
+        ...carouselBrandIsolationReasonCodes(manifest),
+        ...contentAssetReviewCodes(slide),
+        ...(rescued ? [rescued.kind === 'stock' ? 'rescue_stock_photo' : 'rescue_ai_picture'] : []),
+        ...(Array.isArray(rescue.extra?.reason_codes) ? rescue.extra.reason_codes as string[] : []),
+      ]
+      // ENG-2133 — what composed this slide, so the deck can compose its headline again at its painted
+      // siblings' size; and the codes only that compose added (the only ones a recompose may replace).
+      const referenceHeadlinePx = referenceTypeSizes(context.input.styleProfile, referencePosition ?? routedStylePosition(manifest))?.headline?.sizePx
+      templateRescues.set(index, {
+        slide, logo, url: urls[index], fileStem, bgPath, first: fallback,
+        ownComposeCodes: composeParts.codes.filter((code) => !otherCodes.includes(code)),
+        ...(referencePosition === undefined ? {} : { referencePosition }),
+        ...(referenceHeadlinePx ? { referenceHeadlinePx } : {}),
+      })
       slideMetadata[index] = {
         position: slide.position,
         status: 'needs_review',
-        reason_codes: Array.from(new Set([
-          'html_fallback',
-          ...(fallback.photoDropped
-            ? [...placedCodes.filter((code) => code !== PHOTO_WINDOW_CODES.inTemplate), 'photo_space_too_small']
-            : placedCodes),
-          // ENG-1731 review — the template fitted the words (or kept the operator's over their box).
-          ...(fallback.copyFitFallback ? [COPY_FIT_FALLBACK_USED_CODE] : []),
-          ...(fallback.copyShortening ?? []),
-          ...carouselBrandIsolationReasonCodes(manifest),
-          ...contentAssetReviewCodes(slide),
-          ...(rescued ? [rescued.kind === 'stock' ? 'rescue_stock_photo' : 'rescue_ai_picture'] : []),
-        ])),
+        // ENG-1731 review — the template fitted the words (or kept the operator's over their box).
+        reason_codes: Array.from(new Set([...otherCodes, ...composeParts.codes])),
         model: 'html',
         requested_model: requestedModel,
         // `fell_back_from` names the model that declined and why, so "why is this slide a
         // template render?" is answerable from the row.
         fell_back_from: rescue.fellBackFrom,
+        // ENG-2133 — the same answer as one countable word.
+        fallback_cause: htmlFallbackCause(rescue.causeCode, rescue.fellBackFrom, { afterPaint: rescue.afterPaint }),
+        // ENG-2133 — the sizes the template set its words at, beside its painted siblings' measured ones.
+        // ENG-1731 — and, when it fitted the words to its box (smaller, or cut at a word), how, and the
+        // words the slide actually shows.
+        ...composeParts.fields,
         reference_manifest: sanitizeCarouselReferenceManifest(manifest),
         content_asset: fallback.photoDropped ? { ...contentAssetRecord(slide), rendered: false } : contentAssetRecord(slide),
         ...(rescue.guidance ? { guidance_contract: rescue.guidance } : {}),
@@ -1970,11 +2134,6 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           ? { picture_register: 'photographic' }
           : {}),
         ...(rescued ? { rescue_picture: rescued.kind } : {}),
-        // ENG-1731 — the template fitted the words to its box (smaller, or cut at a word): the
-        // reviewer sees how, and the words the slide actually shows.
-        ...(fallback.copyFitFallback
-          ? { copy_fit_fallback: fallback.copyFitFallback, ...(fallback.drawnCopy ? { drawn_copy: fallback.drawnCopy } : {}) }
-          : {}),
         ...(rescue.extra ?? {}),
       }
     }
@@ -2402,6 +2561,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       // painted under the anchor may be repainted.
       // ENG-1822 — a slide may be repainted for its lettering only under the anchor it is told to match.
       if (!windowPlan && !spotPlan && manifest !== baseManifest) typeRepaintable.add(index)
+      if (windowPlan || spotPlan) windowSlides.add(index)
       if ((paintedOwnPicture && pictureSubject?.stylePicture !== false) || aiStoryPicture) {
         aiPictureSlides.add(index)
         // Repainted under the anchor, a story-picture slide paints its own picture and is told its subject.
@@ -2605,9 +2765,17 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         const typeNote = typeRepaint ? typefaceRepaintClosingNote(typeRepaint.note) : undefined
         // ENG-2036 — the last word on a slide repainted because some of its words did not read on their ground.
         const legibleWords = legibilityRepaints.get(index)
-        const legibleNote = legibleWords?.length ? legibilityRepaintClosingNote(legibleWords) : undefined
+        // ENG-2133 — the last word on a slide repainted because its headline came out too small. Its
+        // "wrap onto more lines" is never followed by a legibility repaint's "keep the layout as it is".
+        const typeSize = typeSizeRepaints.get(index)
+        const typeSizeNote = typeSize ? typeSizeRepaintClosingNote(typeSize.targetCapPx, typeSize.measuredCapPx) : undefined
+        const legibleNote = legibleWords?.length && !typeSize ? legibilityRepaintClosingNote(legibleWords) : undefined
         const noteNote = unanchoredNote && !window ? pictureNoteClosingNote(unanchoredNote) : undefined
-        const closingNote = [endingNote, repeatNote, noteNote, typeNote, legibleNote].filter(Boolean).join('\n\n') || undefined
+        const closingNote = [endingNote, repeatNote, noteNote, typeNote, legibleNote, typeSizeNote].filter(Boolean).join('\n\n') || undefined
+        // ENG-2133 — a word repaint of that repaint is never told to set the type smaller.
+        const copyCorrections = options.copyCorrections && typeSize
+          ? { ...options.copyCorrections, keepHeadlineCapPx: capHeightFloorPx(typeSize.targetCapPx) }
+          : options.copyCorrections
         return providerCalls.run(() => generateGraphicImage({
         // ENG-616 — built PER RUNG, not once for the primary: the prompt states the canvas
         // (ENG-711 — GPT paints its own shape with rows trimmed; Nano and Seedream paint the slide's exactly),
@@ -2621,7 +2789,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
               manifest: paintManifest,
               guidance,
               providerCanvas: providerCanvasFor(model),
-              ...(options.copyCorrections ? { copyCorrections: options.copyCorrections } : {}),
+              ...(copyCorrections ? { copyCorrections } : {}),
             })
           }
           const rules = paintRules(model)
@@ -2632,7 +2800,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             providerCanvas: providerCanvasFor(model),
             // ENG-889 — the same constants block on every slide of the deck.
             ...(deckConstants ? { deckConstants } : {}),
-            ...(options.copyCorrections ? { copyCorrections: options.copyCorrections } : {}),
+            ...(copyCorrections ? { copyCorrections } : {}),
             ...(rules ? { photoRules: rules } : {}),
             ...(pictureSubject && !window ? { pictureSubject } : {}),
             // ENG-1358 — STYLE's picture kept with no CONTENT: photographic, as the slide's register says.
@@ -2695,11 +2863,22 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         logoPlacement: context.input.theme.logoPlacement,
         copySample: `${slide.headline} ${slide.body ?? ''}`,
       }))
+      // ENG-2133 — the capital height this slide's STYLE reference sets its headline at, for the deck's size check.
+      const referenceHeadlinePx = referenceTypeSizes(context.input.styleProfile, routedStylePosition(manifest))?.headline?.sizePx
+      // The same number the TYPE SIZE line states (`capHeightPx`).
+      const targetHeadlineCapPx = referenceHeadlinePx ? capHeightPx(referenceHeadlinePx) : undefined
+      // ENG-2133 — the headline is measured against the slide's other copy fields (its words only count once).
+      const copyFields = carouselPaintedCopyFields(slide)
+      const headlineCopy = {
+        headline: copyFields.filter((field) => field.field === 'headline').map((field) => field.text).join(' '),
+        other: copyFields.filter((field) => field.field !== 'headline').map((field) => field.text).join(' '),
+      }
       const normalizeSlide = (bytes: Buffer) => normalizePaintedSlide({
         bytes,
         ocr: ocr?.worker ?? null,
         contract: textContract,
         brandTokens,
+        ...(headlineCopy.headline ? { headlineCopy } : {}),
         // ENG-993 — the painted logo's box, as the prompt named it (`logoPlacementRule`): kept by the crop.
         // ENG-979 — and the box an attached logo is stamped in, which the painter left clear: the crop
         // keeps the cleared rows in frame, so the stamp lands on the calm area it was promised.
@@ -3893,7 +4072,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           ...(typographyResolution ? { typography_resolution: typographyResolution } : {}),
           reference_mode: referenceMode,
           ...paintedGeometry,
-          text_geometry: textGeometry,
+          text_geometry: targetHeadlineCapPx ? { ...textGeometry, target_headline_cap_px: targetHeadlineCapPx } : textGeometry,
           ...(stamped.logoStamp ? { logo_stamp: stamped.logoStamp } : {}),
           // ENG-889 — the word check (every verdict, and the repaint it asked for) and the picture check.
           ...(wordCheckRecord ? { word_check: wordCheckRecord } : {}),
@@ -3952,6 +4131,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             guidance,
             typographyResolution,
             ...(photoInTemplate ? { reasonCodes: photoWindowReasonCodes(photoWindowRecord) } : {}),
+            // ENG-2133 — what was thrown, and (a kept real photo) the window's own reason for the template.
+            extra: { fallback_detail: message, ...(photoWindowRecord ? { photo_window: photoWindowRecord } : {}) },
+            ...(painted ? { afterPaint: true } : {}),
           })
           timing.rescue = Date.now() - rescueStartedAt
         } catch (fallbackError) {
@@ -4109,6 +4291,210 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           ...(index === 0 ? { cover_readability: entry } : { readability: entry }),
         }
       }
+    }
+    /** ENG-2133 — a slide inside the deck: never the cover or an end card (each set to its own scale). */
+    const innerSlide = (index: number) => index > 0 && !context.input.slides[index].endCard
+    /** ENG-2133 — the slides that ship painted (not the template). */
+    const paintedSlideIndexes = () => context.input.slides.map((_, index) => index)
+      .filter((index) => shippedSlidePngs.has(index) && urls[index] && slideMetadata[index] && slideMetadata[index].model !== 'html')
+    /** ENG-2133 — the painted inner slides' measured headline capitals (`text_geometry.headline_cap_px`), by index. */
+    const measuredHeadlineCaps = () => new Map(paintedSlideIndexes().filter(innerSlide).flatMap((index) => {
+      const cap = (slideMetadata[index].text_geometry as PaintedTextGeometry | undefined)?.headline_cap_px
+      return cap ? [[index, cap] as const] : []
+    }))
+    /**
+     * ENG-2133 (A47 News, prod: painted slides set much smaller than their siblings, the prompt giving only a
+     * ceiling) — every painted slide's headline as OCR measured it, against what its STYLE reference sets and
+     * against the rest of the deck (`paintedTypeTooSmall`). A slide other than the cover that measured too
+     * small is repainted ONCE, told the capital height to reach, when the deadline leaves a slide's time; the
+     * repaint ships only when it painted (not the template), brings no new problem, and measures clear.
+     * Otherwise the first paint stays, flagged `painted_type_too_small` for review. Never the cover, an end
+     * card, a template slide or a photo-window slide; a slide with a painted picture of its own is flagged,
+     * never repainted here (a repaint redraws its picture, which the repeat check ran before). Unmeasured is
+     * no verdict. The deck's median is read from inner slides only: a cover or an end card is set to its own
+     * scale.
+     */
+    const checkSlideTypeSize = async (): Promise<void> => {
+      const geometryOf = (index: number) => slideMetadata[index]?.text_geometry as PaintedTextGeometry | undefined
+      const capOf = (index: number) => geometryOf(index)?.headline_cap_px
+      const inner = innerSlide
+      const painted = paintedSlideIndexes()
+      const measured = measuredHeadlineCaps()
+      const verdictFor = (index: number, capPx: number | undefined) => paintedTypeTooSmall({
+        capPx,
+        targetCapPx: geometryOf(index)?.target_headline_cap_px,
+        siblingCapsPx: [...measured].filter(([other]) => other !== index).map(([, cap]) => cap),
+      })
+      // A repaint that keeps a slide keeps its record as it was: only slides painted now are checked.
+      const flagged = (repaintIndexes ?? painted)
+        .filter((index) => inner(index) && measured.has(index) && !windowSlides.has(index))
+        .flatMap((index) => {
+          const verdict = verdictFor(index, measured.get(index))
+          return verdict?.small ? [[index, verdict] as const] : []
+        })
+      if (flagged.length === 0) return
+      const outcomes = new Map<number, Record<string, unknown>>()
+      for (const [index] of flagged) if (aiPictureSlides.has(index)) outcomes.set(index, { status: 'skipped', reason: 'painted_picture' })
+      const toRepaint = flagged.filter(([index]) => !aiPictureSlides.has(index))
+      const templateBefore = models.has('html')
+      await Promise.all(toRepaint.map(async ([index, verdict]) => {
+        const before = { url: urls[index], record: slideMetadata[index], png: shippedSlidePngs.get(index) }
+        let started = false
+        await paintSlots.hold()
+        try {
+          const leftMs = carouselAiSlideBudgetMs({ planBudgetMs: slidePlan?.budgetMs ?? 0, deadlineAt: params.deadlineAt })
+          if (leftMs < PICTURE_REPEAT_REPAINT_MIN_MS + COVER_READABILITY_MIN_MS) {
+            outcomes.set(index, { status: 'skipped', reason: 'no_time_left', left_ms: leftMs })
+            return
+          }
+          started = true
+          typeSizeRepaints.set(index, { targetCapPx: verdict.wantedCapPx, measuredCapPx: measured.get(index)! })
+          // What an earlier repeat repaint was told is not this repaint's brief (put back afterwards). Its
+          // typeface brief stays: the repaint keeps the deck's lettering.
+          const repeatBrief = repeatRepaints.get(index)
+          repeatRepaints.delete(index)
+          try {
+            await renderSlide(index)
+          } finally {
+            if (repeatBrief) repeatRepaints.set(index, repeatBrief)
+          }
+        } catch (error) {
+          console.warn('[ai-reference-carousel] type size repaint failed', { runId: params.runId, position: context.input.slides[index].position, error: error instanceof Error ? error.message : String(error) })
+        } finally {
+          paintSlots.release()
+        }
+        if (!started) return
+        const record = slideMetadata[index]
+        const problems = (value: Record<string, unknown> | undefined) => new Set((Array.isArray(value?.reason_codes) ? value.reason_codes as string[] : []).filter((code) => REPEAT_REPAINT_PROBLEM_CODES.has(code)))
+        const firstProblems = problems(before.record)
+        const repaintCodes = Array.isArray(record?.reason_codes) ? record.reason_codes as string[] : []
+        // Its words checked and passed: a repaint for size is never traded for wrong or unread words.
+        const wordsPassed = !repaintCodes.includes(PAINTED_TEXT_MISMATCH_CODE) && !repaintCodes.includes(WORD_CHECK_UNAVAILABLE_CODE)
+        const repainted = Boolean(urls[index]) && urls[index] !== before.url && record?.status === 'needs_review' && record.model !== 'html'
+          && wordsPassed && [...problems(record)].every((code) => firstProblems.has(code))
+        const again = repainted ? verdictFor(index, capOf(index)) : null
+        if (again && !again.small) {
+          // The deck checks' and the readability check's findings on the first paint stand on the repaint
+          // (conservative: re-reading it would take another model call each).
+          const codesBefore = Array.isArray(before.record?.reason_codes) ? before.record.reason_codes as string[] : []
+          const carried = [...DECK_CHECK_CODES, SLIDE_WORDS_HARD_TO_READ_CODE].filter((code) => codesBefore.includes(code))
+          const carriedFields = Object.fromEntries([...DECK_CHECK_FIELDS, 'readability'].filter((field) => before.record && field in before.record).map((field) => [field, before.record![field]]))
+          slideMetadata[index] = { ...record, ...carriedFields, ...(carried.length > 0 ? { reason_codes: Array.from(new Set([...repaintCodes, ...carried])) } : {}) }
+          outcomes.set(index, { status: 'kept', headline_cap_px: capOf(index) })
+          return
+        }
+        const reason = !repainted
+          ? (record?.model === 'html' ? 'template' : urls[index] !== before.url && record?.status === 'needs_review' ? (wordsPassed ? 'new_problem' : 'word_check') : 'not_painted')
+          : again ? 'still_too_small' : 'unmeasured'
+        const after = repainted ? capOf(index) : undefined
+        // Back to the first paint: its files were never overwritten (`repeatSuffix`), and its layout record ships.
+        const repaintBackground = `/slide-${index + 1}-typesize-bg.png`
+        fallbackLayoutMetrics.splice(0, fallbackLayoutMetrics.length, ...fallbackLayoutMetrics.filter((metric) => metric.position !== context.input.slides[index].position || !metric.backgroundUrl.includes(repaintBackground)))
+        urls[index] = before.url
+        slideMetadata[index] = before.record
+        if (before.png) shippedSlidePngs.set(index, before.png)
+        outcomes.set(index, { status: 'not_kept', reason, ...(after ? { headline_cap_px: after } : {}) })
+      }))
+      // A template repaint that was not kept leaves no template slide behind: no `html_fallback` hold.
+      if (!templateBefore && toRepaint.length > 0 && !toRepaint.some(([index]) => slideMetadata[index]?.model === 'html')) models.delete('html')
+      for (const [index, verdict] of flagged) {
+        const record = slideMetadata[index]
+        if (!record) continue
+        const outcome = outcomes.get(index)
+        const codes = Array.isArray(record.reason_codes) ? record.reason_codes as string[] : []
+        slideMetadata[index] = {
+          ...record,
+          ...(outcome?.status === 'kept' ? {} : { reason_codes: Array.from(new Set([...codes, PAINTED_TYPE_TOO_SMALL_CODE])) }),
+          type_size: {
+            headline_cap_px: measured.get(index),
+            wanted_cap_px: verdict.wantedCapPx,
+            ...(verdict.deckMedianCapPx !== undefined ? { deck_median_cap_px: verdict.deckMedianCapPx } : {}),
+            ...(outcome ? { repaint: outcome } : {}),
+          },
+        }
+      }
+    }
+    /**
+     * ENG-2133 (staging, Torchlight 10 `2a2d75ea`: painted headlines measured 52–65 px capitals against STYLE
+     * targets of 27–34 px — the painter sets them about twice its reference — and the template slide, set
+     * at the reference's size, read visibly smaller beside them) — a painted deck's template slide whose
+     * headline capitals are under 85% of the median of its painted inner siblings' (never the cover's or an
+     * end card's; at least two measured) is composed again with ONLY its headline's size raised toward that
+     * median's (`composeHtmlFallbackSlideAtHeadlineSize`): the same words, no rewrite (no model call), no
+     * planned copy, no cut, the body as drawn. The size is capped at twice the slide's STYLE reference
+     * headline size, and at the archetype's own largest heading size (112 px). Only a slide the template
+     * drew on its picture branch (never the plain page). The new slide is written under its own name
+     * (`-matched`) and swapped in only when both its files uploaded; otherwise the slide stays as it was.
+     * Never a painted slide, the cover (set to its own scale) or an end card.
+     */
+    const matchTemplateHeadlinesToPaint = async (): Promise<void> => {
+      if (referenceMode !== 'raw' || templateRescues.size === 0) return
+      const paintedCaps = [...measuredHeadlineCaps().values()]
+      if (paintedCaps.length < TEMPLATE_MATCH_MIN_PAINTED) return
+      const median = medianOf(paintedCaps)!
+      await Promise.all([...templateRescues].map(async ([index, rescue]) => {
+        const record = slideMetadata[index]
+        const fromPx = rescue.first.metrics?.headline?.fontSizePx
+        // The slide as it ships is still that template slide (no later repaint took its place), drawn on its picture.
+        if (!innerSlide(index) || record?.model !== 'html' || urls[index] !== rescue.url || !fromPx || rescue.first.textOnlyPage || !rescue.first.composedCopy) return
+        if (capHeightPx(fromPx) >= TEMPLATE_MATCH_SHARE * median) return
+        const leftMs = carouselAiSlideBudgetMs({ planBudgetMs: slidePlan?.budgetMs ?? 0, deadlineAt: params.deadlineAt })
+        if (leftMs < TEMPLATE_MATCH_MIN_MS) return
+        const wantedPx = Math.min(
+          fontSizeForCapHeightPx(median),
+          TEMPLATE_HEADLINE_MAX_PX,
+          ...(rescue.referenceHeadlinePx ? [TEMPLATE_MATCH_REFERENCE_CAP * rescue.referenceHeadlinePx] : []),
+        )
+        if (wantedPx <= fromPx) return
+        try {
+          const matched = await composeHtmlFallbackSlideAtHeadlineSize({
+            context, slide: rescue.slide, logo: rescue.logo, deadlineAt: params.deadlineAt, headlineSizePx: wantedPx,
+            ...(rescue.first.picture ? { picture: rescue.first.picture } : {}),
+            sizeOnly: {
+              fromPx,
+              ...(rescue.first.metrics?.body ? { bodyFontPx: rescue.first.metrics.body.fontSizePx } : {}),
+              copy: rescue.first.composedCopy,
+              carry: { copyFitFallback: rescue.first.copyFitFallback, drawnCopy: rescue.first.drawnCopy, copyShortening: rescue.first.copyShortening },
+            },
+          })
+          const toPx = matched?.metrics?.headline?.fontSizePx
+          if (!matched || !toPx || toPx <= fromPx || matched.metrics?.headline?.truncated) return
+          // Never new words: what it drew, and its copy-fit record, are the first compose's.
+          const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
+          if (!same(matched.composedCopy, rescue.first.composedCopy) || !same(matched.copyFitFallback, rescue.first.copyFitFallback) || !same(matched.drawnCopy, rescue.first.drawnCopy)) return
+          const path = `CarouselVariants/${params.runId}/${variant.id}/${rescue.fileStem}-matched.png`
+          const bgPath = `CarouselVariants/${params.runId}/${variant.id}/${rescue.fileStem}-matched-bg.png`
+          const [{ error: uploadError }, { error: bgError }] = await Promise.all([
+            uploadWithRetry(params.serviceClient, 'A47', path, matched.composite, { contentType: 'image/png', upsert: true }),
+            uploadWithRetry(params.serviceClient, 'A47', bgPath, matched.background, { contentType: 'image/png', upsert: true }),
+          ])
+          // Both files, or nothing changes.
+          if (uploadError || bgError) return
+          const parts = templateComposeRecord(matched, { headlineMatched: true })
+          const oldBgUrl = params.serviceClient.storage.from('A47').getPublicUrl(rescue.bgPath).data.publicUrl
+          const metric = {
+            position: rescue.slide.position,
+            backgroundUrl: params.serviceClient.storage.from('A47').getPublicUrl(bgPath).data.publicUrl,
+            ...(rescue.referencePosition === undefined ? {} : { referencePosition: rescue.referencePosition }),
+            ...parts.metric,
+          }
+          const at = fallbackLayoutMetrics.findIndex((entry) => entry.position === rescue.slide.position && entry.backgroundUrl === oldBgUrl)
+          if (at >= 0) fallbackLayoutMetrics[at] = metric
+          else fallbackLayoutMetrics.push(metric)
+          urls[index] = params.serviceClient.storage.from('A47').getPublicUrl(path).data.publicUrl
+          shippedSlidePngs.set(index, matched.composite)
+          // Only the codes the first compose alone added are its to replace: never a rescue's or a check's.
+          const codes = (Array.isArray(record.reason_codes) ? record.reason_codes as string[] : []).filter((code) => !rescue.ownComposeCodes.includes(code))
+          slideMetadata[index] = {
+            ...record,
+            ...parts.fields,
+            reason_codes: Array.from(new Set([...codes, ...parts.codes])),
+            headline_matched_to_paint: { from_px: fromPx, to_px: toPx, painted_median_cap_px: Math.round(median) },
+          }
+        } catch (error) {
+          console.warn('[ai-reference-carousel] template headline match failed', { runId: params.runId, position: rescue.slide.position, error: error instanceof Error ? error.message : String(error) })
+        }
+      }))
     }
     const repaintRepeatedPictures = async (): Promise<void> => {
       // ENG-1822 — a deck of text-only or STYLE-picture slides still gets its lettering checked.
@@ -4419,6 +4805,15 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     // still do not clear are flagged and hold an unattended publish. Template slides set their own colours.
     await checkSlideReadability().catch((error: unknown) => {
       console.warn('[ai-reference-carousel] slide readability check failed', { runId: params.runId, error: error instanceof Error ? error.message.slice(0, 200) : String(error) })
+    })
+    // ENG-2133 — every painted slide's headline as measured, against its STYLE reference and the deck: a slide
+    // set much smaller is repainted once for it; one still small is flagged for review.
+    await checkSlideTypeSize().catch((error: unknown) => {
+      console.warn('[ai-reference-carousel] slide type size check failed', { runId: params.runId, error: error instanceof Error ? error.message.slice(0, 200) : String(error) })
+    })
+    // ENG-2133 — a template slide's headline set at its painted siblings' measured size, when it reads smaller.
+    await matchTemplateHeadlinesToPaint().catch((error: unknown) => {
+      console.warn('[ai-reference-carousel] template headline match failed', { runId: params.runId, error: error instanceof Error ? error.message.slice(0, 200) : String(error) })
     })
     paintingMs = Date.now() - paintingStartedAt
     await paintProgress.close()

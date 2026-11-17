@@ -27,6 +27,7 @@ import {
   VALID_GPT_SIZES,
   SEEDREAM_MODEL,
   SEEDREAM_PRO_MODEL,
+  SEEDREAM_5_5_MODEL,
   maxReferenceImagesFor,
   overCapMessage,
   NANO_BANANA_FLASH_MODEL,
@@ -124,6 +125,7 @@ function configuredAutoImageModels(): ImageModelAvailability {
   return {
     seedream,
     'seedream-pro': seedream,
+    'seedream-5-5': seedream,
     'gpt-image-2.5-flare': Boolean(process.env.OPENROUTER_API_KEY),
     'gpt-image-2.5-sunburst': Boolean(process.env.OPENROUTER_API_KEY),
     'nano-banana-flash': gemini,
@@ -298,6 +300,9 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
     }
 
     const isPro = model === 'seedream-pro'
+    // ENG-2140 — Seedream 5.5 shares Pro's request shape and 10-reference cap.
+    const isSeedream55 = model === 'seedream-5-5'
+    const seedreamModel = isSeedream55 ? SEEDREAM_5_5_MODEL : isPro ? SEEDREAM_PRO_MODEL : SEEDREAM_MODEL
     const effectiveSize = usesAspectRatio ? gpt_size : size
 
     // Seedream only accepts '2K' — reject aspect ratio values intended for GPT Image 2
@@ -318,7 +323,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
 
     // Pro hard-errors above its cap upstream, so over-cap blocks here (400) rather than
     // silently trimming; GPT keeps its existing silent slice (surgical — UI blocks both).
-    if (isPro && rawRefUrls.length > maxRefs) {
+    if ((isPro || isSeedream55) && rawRefUrls.length > maxRefs) {
       return NextResponse.json({
         error: overCapMessage(model as ImageModelId, rawRefUrls.length),
       }, { status: 400 })
@@ -373,7 +378,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
       ? persistImageModel(model)
       : isGemini
         ? model === 'nano-banana-flash' ? NANO_BANANA_FLASH_MODEL : NANO_BANANA_PRO_MODEL
-        : isPro ? SEEDREAM_PRO_MODEL : SEEDREAM_MODEL
+        : seedreamModel
     // ENG-1781 — the cap and the idempotency key are claimed atomically in the database before
     // any usage is taken. A retry with the same key gets the first request's pictures, uncharged.
     const claimed = await coordinateMediaRequestClaim({
@@ -610,7 +615,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
               watermark,
               negative_prompt?.trim(),
               refUrls.length > 0 ? refUrls : undefined,
-              isPro ? SEEDREAM_PRO_MODEL : undefined,
+              seedreamModel === SEEDREAM_MODEL ? undefined : seedreamModel,
               { tag: AI_IMAGE_USAGE_TAG, attribution: { publisherId } },
             )
             storagePath = `${publisherId}/${row.id}.png`

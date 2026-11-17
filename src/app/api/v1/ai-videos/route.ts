@@ -11,7 +11,7 @@ import { isOwnSupabaseUpload } from '@/lib/ai/upload-url-guard'
 import { deleteVideoFromStorage } from '@/lib/storage/upload-video'
 import { studioDurableValue, withStudioVideoPlayback } from '@/lib/storage/studio-signed-playback'
 import type { WanModel, WanOptions } from '@/lib/ai/dashscope-video-provider'
-import { AI_VIDEO_MODELS, contentBlockedMessage, isValidModelId, isHiddenVideoModel, HIDDEN_VIDEO_MODEL_UNAVAILABLE, calculateVideoCreditCost, isSeedanceResolution, getModelProvider, isSeedance2, getModelDurationBounds, getModelAudioDefault, getModelResolutionChoices, isModelReadyForSubmission, klingCharacterOrientation, klingMotionCapSeconds, resolveModelResolution, resolveModelImageUrl, validateVideoModelMediaShape, resolveStrictFrameRatio, seedanceReferenceVideoHoldSeconds, WAN3_REFERENCE_VIDEO_HOLD_SECONDS } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, contentBlockedMessage, isValidModelId, isHiddenVideoModel, HIDDEN_VIDEO_MODEL_UNAVAILABLE, calculateVideoCreditCost, isSeedanceResolution, getModelProvider, isSeedance2, isSeedance25, getModelDurationBounds, getModelAudioDefault, getModelResolutionChoices, isModelReadyForSubmission, klingCharacterOrientation, klingMotionCapSeconds, resolveModelResolution, resolveModelImageUrl, validateVideoModelMediaShape, resolveStrictFrameRatio, seedanceReferenceVideoHoldSeconds, WAN3_REFERENCE_VIDEO_HOLD_SECONDS } from '@/lib/ai/ai-video-models'
 import type { SeedanceResolution } from '@/lib/ai/ai-video-models'
 import type { SeedanceOptions } from '@/lib/ai/ai-video-providers'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
@@ -810,7 +810,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   if (hasWan3VideoReference && wan3ReferenceVideoDurationSec + billableDuration > 30) {
     return NextResponse.json({ error: 'WAN 3.0 input and output video duration must not exceed 30 seconds' }, { status: 400 })
   }
-  let seedance25Tier = model === 'seedance-2-5'
+  let seedance25Tier = isSeedance25(model)
     ? classifySeedance25InputTier(validatedReferences)
     : undefined
   const referenceVideoDurationSec = validatedReferences.reduce(
@@ -818,7 +818,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
     0,
   )
   let perVideoCost = seedance25Tier
-    ? calculateSeedance25ReservationCredits(billableDuration, seedance25Tier, referenceVideoDurationSec)
+    ? calculateSeedance25ReservationCredits(billableDuration, seedance25Tier, referenceVideoDurationSec, undefined, isSeedance25(model) ? model : undefined)
     : calculateVideoCreditCost(model, billableDuration, resolution, hasWan3VideoReference ? WAN3_REFERENCE_VIDEO_HOLD_SECONDS : hasSeedanceVideoReference ? seedanceReferenceVideoHoldSeconds(model, safeOptions.omniReferenceTaskType === 'extend' || safeOptions.omniReferenceTaskType === 'edit') : 0, typeof safeOptions.generateAudio === 'boolean' ? safeOptions.generateAudio : undefined)
   let totalCost = perVideoCost * quantity
 
@@ -1259,7 +1259,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
     return NextResponse.json({ error: message }, { status: 400 })
   }
   // ENG-1334: the hold taken, kept because settlement rewrites credit_cost to the final charge.
-  if (model === 'seedance-2-5') providerOpts = { ...providerOpts, [HELD_USAGE_CENTS_OPTION]: perVideoCost }
+  if (isSeedance25(model)) providerOpts = { ...providerOpts, [HELD_USAGE_CENTS_OPTION]: perVideoCost }
   // ENG-1956: a preview row never reaches a vendor; the queue drain skips this flag.
   if (previewVendorsMustMock()) providerOpts = { ...providerOpts, [PREVIEW_MOCK_OPTION]: true }
   if (higgsfieldJob) {
@@ -1284,7 +1284,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
     media_request_id: mediaRequest.id,
     ...(seedance25Tier && {
       billing_input_tier: seedance25Tier,
-      billing_policy_version: seedance25PolicyVersionForResolution(resolution),
+      billing_policy_version: seedance25PolicyVersionForResolution(resolution, model),
       usage_reconciliation_status: 'pending',
     }),
     ...(isGenjutsuModel(model) && { billing_policy_version: genjutsuBillingPolicy(model) }),

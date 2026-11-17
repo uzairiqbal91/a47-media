@@ -16,7 +16,7 @@ vi.mock('@/lib/content/carousel-copy-fit', async (importActual) => {
   return { ...actual, rewriteCarouselCopyRemembering: (...args: unknown[]) => rewriteMock(...args) }
 })
 
-import { composeHtmlFallbackSlide, coverHeadlineInEmptyPanel, underTintFallbackLayout } from '@/lib/content/render-html-carousel'
+import { composeHtmlFallbackSlide, composeHtmlFallbackSlideAtHeadlineSize, coverHeadlineInEmptyPanel, underTintFallbackLayout } from '@/lib/content/render-html-carousel'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
 
 function context(): { input: CarouselRenderInput } {
@@ -689,5 +689,205 @@ describe('underTintFallbackLayout (ENG-2060)', () => {
     expect(underTintFallbackLayout(layout([{ box: { x: 0, y: 0, width: 1, height: 0.6 }, overlayRoles: [] }]), [])).toBeNull()
     const s = spot('bottom', { x: 0, y: 0, width: 1, height: 0.6 })
     expect(underTintFallbackLayout(layout([s, s]), [])).toBeNull()
+  })
+})
+
+/**
+ * ENG-2133 (A47 News, prod: 91 of 546 painted-deck slides in a week were template slides, several with
+ * much smaller words than their painted siblings) — the template shrank an overflowing headline to 0.7×,
+ * and its copy-fit took it down to the readable minimum (an 88 px headline at ~32 px). A painted deck's
+ * template slide now takes more lines where there is room, then sets its words at most 15% smaller, then
+ * shortens them at a word boundary.
+ */
+describe('composeHtmlFallbackSlide — a painted deck\'s template keeps its type size (ENG-2133)', () => {
+  const HEADLINE = 'Dubai Fitness Challenge begins its tenth edition on Saturday with free events across the whole city'
+  const BODY = 'Organisers expect more than two million people to join the month of runs and rides.'
+  const headlineSlot = (y: number, height: number, verticalAlign = 'top', maxWords = 24) => ({
+    box: { x: 0.08, y, width: 0.84, height }, align: 'left', maxLines: 2, maxWords, minLines: 1, minWords: 1, overflow: 'fit',
+    presence: 'required', targetLines: 2, verticalAlign,
+    typography: { family: 'sans', sizePx: 64, weight: 700, lineHeight: 1.05, letterSpacingEm: 0 },
+  })
+  const bodySlot = (y: number) => ({
+    box: { x: 0.08, y, width: 0.84, height: 0.1 }, align: 'left', maxLines: 3, maxWords: 30, minLines: 0, minWords: 0, overflow: 'fit',
+    presence: 'optional', targetLines: 2, verticalAlign: 'top',
+    typography: { family: 'sans', sizePx: 30, weight: 400, lineHeight: 1.3, letterSpacingEm: 0 },
+  })
+  const set = (headline: Record<string, unknown>, body: Record<string, unknown>) => {
+    const layout = {
+      source: 'reconciled_component_analysis', confidence: 0.95,
+      mediaBox: { x: 0, y: 0, width: 1, height: 0.5 },
+      headlineSlot: headline, bodySlot: body, warnings: [], overlayTreatments: [],
+    }
+    return {
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      referenceKind: 'reference_set',
+      referenceCount: 2,
+      referenceSequence: [{ position: 1, slideClass: 'cover', layout }, { position: 2, slideClass: 'content', layout }],
+    }
+  }
+  const ctx = (profile: unknown) => ({ input: { ...context().input, styleProfile: profile } }) as never
+  async function photoSlide(headline = HEADLINE): Promise<CarouselRenderSlide> {
+    const sharp = (await import('sharp')).default
+    const photo = await sharp({ create: { width: 1080, height: 1350, channels: 3, background: '#2b4a6f' } }).png().toBuffer()
+    return {
+      position: 2, kind: 'news', headline, body: BODY,
+      resolvedImageUrl: `data:image/png;base64,${photo.toString('base64')}`,
+      asset: { assetType: 'real_photo', reasonCode: 'web_search_relevant_image' },
+    } as unknown as CarouselRenderSlide
+  }
+  async function drawn() {
+    const { layoutSatoriSlideText } = await import('@/lib/content/carousel-satori-compositor')
+    const call = composeMock.mock.calls[0][0]
+    const laidOut = await layoutSatoriSlideText(call)
+    const headlineItems = laidOut.items.filter((item) => item.fontSize === laidOut.metrics.headline?.fontSizePx)
+    return { call, metrics: laidOut.metrics, headlineWords: headlineItems.map((item) => item.text).join(' ').split(/\s+/).filter(Boolean) }
+  }
+
+  it('a top-aligned headline takes more lines down to the body, at its own size, and never reaches the body', async () => {
+    composeMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: { headline: { fontSizePx: 64 }, body: { fontSizePx: 30 } } })
+    const result = await composeHtmlFallbackSlide({ context: ctx(set(headlineSlot(0.56, 0.1), bodySlot(0.84))), slide: await photoSlide(), keepBody: true })
+    const { call, metrics, headlineWords } = await drawn()
+    const grown = call.safeArea.slots.headline
+    expect(grown.box.height).toBeGreaterThan(0.1)
+    expect(grown.box.y + grown.box.height).toBeLessThan(call.safeArea.slots.body.box.y)
+    expect(grown.budget.maxLines).toBeGreaterThan(2)
+    // The whole headline, at the slot's own size: reflowed, not shrunk.
+    expect(metrics.headline).toMatchObject({ truncated: false, fontSizePx: 64 })
+    expect(headlineWords).toEqual(HEADLINE.split(/\s+/))
+    expect(result.copyFitFallback).toBeUndefined()
+    // The sizes drawn go back to the renderer, for the slide's record.
+    expect(result.metrics?.headline?.fontSizePx).toBe(64)
+  })
+
+  it('without the painted deck (no keepBody) the template is as it was: the headline box keeps its two lines', async () => {
+    composeMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+    await composeHtmlFallbackSlide({ context: ctx(set(headlineSlot(0.56, 0.1), bodySlot(0.84))), slide: await photoSlide() })
+    const { call, metrics } = await drawn()
+    expect(call.safeArea.slots.headline.budget.maxLines).toBe(2)
+    expect(metrics.headline!.fontSizePx).toBeLessThan(0.85 * 64)
+  })
+
+  it('a bottom-aligned headline grows up, never past the safe area\'s top', async () => {
+    composeMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+    await composeHtmlFallbackSlide({ context: ctx(set(headlineSlot(0.62, 0.1, 'bottom'), bodySlot(0.76))), slide: await photoSlide(), keepBody: true })
+    const { call, metrics } = await drawn()
+    const grown = call.safeArea.slots.headline.box
+    // The bottom stays where the style sets it; the top moves up into the free space.
+    expect(grown.y + grown.height).toBeCloseTo(call.safeArea.slots.headline.requestedBox.y + call.safeArea.slots.headline.requestedBox.height, 2)
+    expect(grown.y).toBeLessThan(0.62)
+    expect(grown.y).toBeGreaterThanOrEqual(call.safeArea.safeArea.y)
+    expect(metrics.headline).toMatchObject({ truncated: false, fontSizePx: 64 })
+  })
+
+  it('a headline too long for the free space even 15% smaller is cut at a word, never set below 85%', async () => {
+    composeMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+    const long = `${HEADLINE} as organisers add night runs, cycling lanes and yoga sessions on the beach every weekend this year`
+    const result = await composeHtmlFallbackSlide({ context: ctx(set(headlineSlot(0.56, 0.1, 'top', 60), bodySlot(0.78))), slide: await photoSlide(long), keepBody: true })
+    const { call, metrics, headlineWords } = await drawn()
+    expect(call.fitFloorPx.headline).toBe(Math.round(0.85 * 64))
+    expect(metrics.headline!.truncated).toBe(false)
+    expect(metrics.headline!.fontSizePx).toBeGreaterThanOrEqual(Math.round(0.85 * 64))
+    expect(result.copyFitFallback?.headline).toBe('shortened')
+    // A prefix of the slide's own words, cut at a word: no "…".
+    expect(long.split(/\s+/).slice(0, headlineWords.length)).toEqual(headlineWords)
+    expect(headlineWords.length).toBeLessThan(long.split(/\s+/).length)
+    for (const word of headlineWords) expect(word).not.toMatch(/…$/u)
+  })
+
+  it('a word wider than the box at 85% is still set smaller to the readable minimum, never clipped', async () => {
+    composeMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+    const narrow = { ...headlineSlot(0.56, 0.1), box: { x: 0.08, y: 0.56, width: 0.32, height: 0.1 } }
+    const result = await composeHtmlFallbackSlide({ context: ctx(set(narrow, bodySlot(0.84))), slide: await photoSlide('Extraordinarily'), keepBody: true })
+    const { metrics, headlineWords } = await drawn()
+    expect(metrics.headline!.truncated).toBe(false)
+    expect(metrics.headline!.fontSizePx).toBeLessThan(Math.round(0.85 * 64))
+    expect(headlineWords.join(' ').toLowerCase()).toBe('extraordinarily')
+    expect(result.copyFitFallback?.headline).toBe('smaller_type')
+  })
+
+  it('review — the operator\'s own words never take the kept size: a headline that fit before is drawn as before', async () => {
+    composeMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+    const exact = { input: { ...context().input, styleProfile: set(headlineSlot(0.56, 0.1, 'top', 40), bodySlot(0.84)) }, copyMeaning: { version: 1, language: 'en', exactCopy: true, operatorCopy: true, totalSlides: 2 } } as never
+    const result = await composeHtmlFallbackSlide({ context: exact, slide: await photoSlide(), keepBody: true })
+    const { call, metrics, headlineWords } = await drawn()
+    expect(call.fitFloorPx).toBeUndefined()
+    expect(result.copyFitFallback).toBeUndefined()
+    expect(metrics.headline!.truncated).toBe(false)
+    expect(headlineWords).toEqual(HEADLINE.split(/\s+/))
+  })
+
+  it('headlineSizePx sets the headline at its painted siblings\' size (reflow and the 85% floor follow it); the body keeps its own', async () => {
+    composeMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+    await composeHtmlFallbackSlide({ context: ctx(set(headlineSlot(0.56, 0.1), bodySlot(0.84))), slide: await photoSlide('Dubai Fitness Challenge returns'), keepBody: true, headlineSizePx: 86 })
+    const { call, metrics } = await drawn()
+    expect(call.headlineSlot.typography.sizePx).toBe(86)
+    expect(call.bodySlot.typography.sizePx).toBe(30)
+    expect(metrics.headline).toMatchObject({ truncated: false, fontSizePx: 86 })
+    expect(metrics.body!.fontSizePx).toBe(30)
+  })
+
+  describe('composeHtmlFallbackSlideAtHeadlineSize (ENG-2133 review): size only, never new words', () => {
+    const SHORT = 'Dubai Fitness Challenge returns'
+    const sizeOnly = (headline: string, fromPx: number) => ({ fromPx, bodyFontPx: 30, copy: { headline, body: BODY }, carry: { copyShortening: ['copy_did_not_fit' as const] } })
+
+    it('draws the first compose\'s words at the wanted size, with no rewrite, and carries its copy-fit record', async () => {
+      composeMock.mockReset()
+      rewriteMock.mockReset()
+      composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+      const result = await composeHtmlFallbackSlideAtHeadlineSize({
+        context: ctx(set(headlineSlot(0.56, 0.1), bodySlot(0.84))), slide: await photoSlide(SHORT), headlineSizePx: 86,
+        deadlineAt: Date.now() + 120_000, sizeOnly: sizeOnly(SHORT, 50),
+      })
+      expect(result).not.toBeNull()
+      expect(rewriteMock).not.toHaveBeenCalled()
+      const { call, metrics, headlineWords } = await drawn()
+      expect(call.fitFloorPx).toEqual({ headline: 86, body: 30 })
+      expect(metrics.headline).toMatchObject({ truncated: false, fontSizePx: 86 })
+      expect(metrics.body!.fontSizePx).toBe(30)
+      expect(headlineWords).toEqual(SHORT.split(/\s+/))
+      expect(result).toMatchObject({ composedCopy: { headline: SHORT, body: BODY }, copyShortening: ['copy_did_not_fit'] })
+      expect(result!.copyFitFallback).toBeUndefined()
+    })
+
+    it('steps the size down toward the size drawn before; none above it fits whole → null, nothing composed', async () => {
+      composeMock.mockReset()
+      rewriteMock.mockReset()
+      composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+      const narrow = { ...headlineSlot(0.56, 0.1), box: { x: 0.08, y: 0.56, width: 0.32, height: 0.1 } }
+      // "Extraordinarily" needs much smaller type than 60 px in this box: no size from 86 down to 60 fits it whole.
+      const none = await composeHtmlFallbackSlideAtHeadlineSize({
+        context: ctx(set(narrow, bodySlot(0.84))), slide: await photoSlide('Extraordinarily'), headlineSizePx: 86, sizeOnly: sizeOnly('Extraordinarily', 60),
+      })
+      expect(none).toBeNull()
+      expect(composeMock).not.toHaveBeenCalled()
+      expect(rewriteMock).not.toHaveBeenCalled()
+    })
+
+    it('never composes a slide whose words take the plain page (no picture)', async () => {
+      composeMock.mockReset()
+      const slide = { ...(await photoSlide(SHORT)), resolvedImageUrl: undefined } as CarouselRenderSlide
+      const none = await composeHtmlFallbackSlideAtHeadlineSize({ context: ctx(set(headlineSlot(0.56, 0.1), bodySlot(0.84))), slide, headlineSizePx: 86, sizeOnly: sizeOnly(SHORT, 50) })
+      expect(none).toBeNull()
+      expect(composeMock).not.toHaveBeenCalled()
+    })
+  })
+
+  it('keptTypeFloorPx: 85% of each slot\'s size, never under the readable minimum', async () => {
+    const { keptTypeFloorPx } = await import('@/lib/content/render-html-carousel')
+    const slots = (headline: number, body: number) => ({
+      archetype: { headingSizePx: 54 },
+      headline: { typography: { sizePx: headline } },
+      body: { typography: { sizePx: body } },
+      safeArea: { slots: { headline: { budget: { minFontSizePx: 32 } }, body: { budget: { minFontSizePx: 24 } } } },
+    }) as never
+    expect(keptTypeFloorPx(slots(88, 34))).toEqual({ headline: 75, body: 29 })
+    expect(keptTypeFloorPx(slots(36, 26))).toEqual({ headline: 32, body: 24 })
   })
 })

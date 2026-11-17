@@ -65,6 +65,7 @@ function prepared(client: ReturnType<typeof service>['client']): PreparedPublish
     gatedWorkspaceId: 'ws-1',
     platform: 'instagram',
     postType: 'single_photo',
+    slideIndex: null,
     caption: 'Hello from Postiz',
     sourcesOmitted: false,
     pfmAccountId: 'int-1',

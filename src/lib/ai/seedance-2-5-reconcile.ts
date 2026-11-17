@@ -1,8 +1,10 @@
 import {
   calculateSeedance25FinalCredits,
+  isSeedance25Model,
   seedance25ResolutionForPolicy,
   type Seedance25BillableResolution,
   type Seedance25InputTier,
+  type Seedance25Model,
 } from '@/lib/ai/seedance-2-5-pricing'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { recordVideoGenerationCost } from '@/lib/costs/video-cost'
@@ -24,9 +26,10 @@ export function decideSeedance25Reconciliation(
   totalTokens: number | undefined,
   tier: Seedance25InputTier,
   resolution: Seedance25BillableResolution = '720p',
+  model: Seedance25Model = 'seedance-2-5',
 ): Seedance25ReconciliationDecision {
   if (totalTokens === undefined) return { status: 'missing-usage' }
-  const finalCredits = calculateSeedance25FinalCredits(totalTokens, tier, resolution)
+  const finalCredits = calculateSeedance25FinalCredits(totalTokens, tier, resolution, model)
   if (finalCredits === null) return { status: 'missing-usage' }
   if (finalCredits < reservedCredits) {
     return {
@@ -57,7 +60,8 @@ export async function reconcileSeedance25Completion(
   row: Seedance25BillingRow,
   totalTokens: number | undefined,
 ): Promise<Seedance25ReconciliationStatus | 'retryable-error' | 'not-applicable'> {
-  if (row.model !== 'seedance-2-5') return 'not-applicable'
+  if (!isSeedance25Model(row.model)) return 'not-applicable'
+  const model = row.model
   // ENG-1141 — the vendor cost from BytePlus's own token count. The settlement retry calls this
   // again for the same video; the ledger's (provider, generation id) key keeps it one row.
   recordVideoGenerationCost(client, row.id, { tokens: totalTokens })
@@ -71,6 +75,7 @@ export async function reconcileSeedance25Completion(
     totalTokens,
     row.billing_input_tier,
     seedance25ResolutionForPolicy(row.billing_policy_version),
+    model,
   )
   if (decision.status === 'missing-usage') {
     await client.from('ai_video_generations').update({ usage_reconciliation_status: 'missing-usage' }).eq('id', row.id)
@@ -82,7 +87,7 @@ export async function reconcileSeedance25Completion(
       p_publisher_id: row.publisher_id,
       p_video_gen_id: row.id,
       p_amount: decision.refundCredits,
-      p_description: `Seedance 2.5 usage adjustment — ${totalTokens} tokens — ${decision.refundCredits} cents`,
+      p_description: `${model === 'seedance-2-5-flash' ? 'Seedance 2.5 Flash' : 'Seedance 2.5'} usage adjustment — ${totalTokens} tokens — ${decision.refundCredits} cents`,
     })
     if (error) {
       await client.from('ai_video_generations').update({ usage_reconciliation_status: 'retryable-error' }).eq('id', row.id)

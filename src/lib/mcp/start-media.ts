@@ -113,6 +113,7 @@ function imageAvailability() {
   return {
     seedream,
     'seedream-pro': seedream,
+    'seedream-5-5': seedream,
     'gpt-image-2.5-flare': openrouter,
     'gpt-image-2.5-sunburst': openrouter,
     'nano-banana-flash': gemini,

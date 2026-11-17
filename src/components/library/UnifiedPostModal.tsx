@@ -15,7 +15,7 @@ import {
   splitSourcesTail,
 } from '@/lib/social/fit-caption'
 import { sourceDomainLineFromText } from '@/lib/content/sources'
-import type { SocialPlatform, PostType } from '@/lib/social/posting-registry'
+import { carouselPostCanPickOneSlide, singleSlidePostNote, type SocialPlatform, type PostType } from '@/lib/social/posting-registry'
 import { PlainButton } from '@/components/ui/plain-button'
 
 interface UnifiedPostModalProps {
@@ -37,6 +37,8 @@ interface UnifiedPostModalProps {
   photoCredits?: string[]
   /** Shown above the caption. Used when X will post only the first 4 slides. */
   mediaNote?: string | null
+  /** Carousel pictures. The popup starts with all of them selected on every network that takes the carousel. */
+  slides?: string[]
 }
 
 type ModalState = 'idle' | 'posting' | 'success' | 'error'
@@ -119,6 +121,7 @@ export function UnifiedPostModal({
   workspaceId,
   photoCredits = [],
   mediaNote = null,
+  slides = [],
 }: UnifiedPostModalProps) {
   const [caption, setCaption] = useState('')
   const [title, setTitle] = useState('')
@@ -137,6 +140,10 @@ export function UnifiedPostModal({
   const [seedSourcesTail, setSeedSourcesTail] = useState('')
   const [isRewriting, setIsRewriting] = useState(false)
   const [rewriteNote, setRewriteNote] = useState<string | null>(null)
+  // ENG-2090 — all slides until the person picks one. A number is the 1-based slide.
+  const [slideChoice, setSlideChoice] = useState<'all' | number>('all')
+  const canPickSlide = slides.length >= 2 && carouselPostCanPickOneSlide(postType)
+  const shownNote = canPickSlide && typeof slideChoice === 'number' ? singleSlidePostNote(slideChoice) : mediaNote
 
   const platformName = PLATFORM_NAMES[platform]
   const captionLimit = platformCaptionLimit(platform)
@@ -232,6 +239,7 @@ export function UnifiedPostModal({
     setModalState('idle')
     setErrorMessage('')
     setPostUrl(null)
+    setSlideChoice('all')
   }, [open, defaultText, articleTitle, platform])
 
   // The webhook marks the post done on the server. Ask that server, not the browser database:
@@ -295,6 +303,7 @@ export function UnifiedPostModal({
       // An empty string is an intentional edit. Omitting this key would make the server fall back
       // to the stored AI caption and publish words the operator explicitly removed.
       payload.text = caption
+      if (canPickSlide && typeof slideChoice === 'number') payload.slide = slideChoice
 
       const res = await fetch('/api/social/post', {
         method: 'POST',
@@ -437,9 +446,48 @@ export function UnifiedPostModal({
             </div>
           )}
 
-          {mediaNote && (
+          {canPickSlide && (
+            <fieldset className="space-y-2 border-0 p-0">
+              <legend className="text-sm font-semibold">Slides</legend>
+              <p className="text-xs text-muted-foreground">
+                All slides are selected. Pick one to post only that picture.
+              </p>
+              <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Slides">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={slideChoice === 'all'}
+                  onClick={() => setSlideChoice('all')}
+                  className={`rounded-md border px-3 py-2 text-xs ${slideChoice === 'all' ? 'border-primary bg-primary/10 font-medium' : 'border-black/15'}`}
+                >
+                  All slides
+                </button>
+                {slides.map((url, index) => {
+                  const number = index + 1
+                  const selected = slideChoice === number
+                  return (
+                    <button
+                      key={`${number}-${url}`}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      aria-label={`Slide ${number}`}
+                      onClick={() => setSlideChoice(number)}
+                      className={`flex w-16 flex-col items-center gap-1 rounded-md border p-1 text-xs ${selected ? 'border-primary bg-primary/10 font-medium' : 'border-black/15'}`}
+                    >
+                      {/* The picture is already the slide the publisher will send. */}
+                      <img src={url} alt="" className="h-14 w-full rounded-sm object-cover" />
+                      {number}
+                    </button>
+                  )
+                })}
+              </div>
+            </fieldset>
+          )}
+
+          {shownNote && (
             <p role="note" className="rounded-md border border-warning/30 bg-warning/[0.08] px-3 py-2 text-xs text-warning">
-              {mediaNote}
+              {shownNote}
             </p>
           )}
 

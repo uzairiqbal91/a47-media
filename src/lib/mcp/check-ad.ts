@@ -60,6 +60,7 @@ const CHECK_NAMES: Record<AdCheckId, string> = {
   payoff: 'payoff',
   audio: 'audio quality',
   visual: 'visual quality',
+  caption_match: 'caption accuracy',
 }
 
 export const checkAdInputSchema = z.object({
@@ -158,6 +159,9 @@ export type AdCheckData = {
   note?: string
 }
 
+/** The checks this result has. A result made before a check existed (ENG-2135) simply has fewer. */
+const checksOf = (review: AdReview) => AD_CHECK_IDS.filter((id) => review.checks[id] != null)
+
 export function adCheckData(review: AdReview, usageCents: number): AdCheckData {
   return {
     overall: review.overall,
@@ -165,7 +169,7 @@ export function adCheckData(review: AdReview, usageCents: number): AdCheckData {
     durationSeconds: review.durationSeconds,
     usageCents,
     version: review.v,
-    checks: AD_CHECK_IDS.map((id) => {
+    checks: checksOf(review).map((id) => {
       const check = review.checks[id]
       const at = check.at ? { at: check.at } : {}
       if (check.status === 'skipped') {
@@ -189,10 +193,10 @@ const where = (at: string | undefined) => (at ? ` (at ${at})` : '')
 
 export function formatAdCheck(review: AdReview, _usageCents: number): string {
   const verdict = review.overall === 'pass' ? 'This ad passed.' : 'This ad did not pass.'
-  const fixes = AD_CHECK_IDS
+  const fixes = checksOf(review)
     .filter((id) => review.checks[id].status !== 'skipped' && !review.checks[id].pass)
     .map((id) => `${CHECK_NAMES[id]}: ${review.checks[id].reason}${where(review.checks[id].at)}`)
-  const warnings = AD_CHECK_IDS
+  const warnings = checksOf(review)
     .filter((id) => review.checks[id].status === 'warn')
     .map((id) => `Warning, ${CHECK_NAMES[id]}: ${review.checks[id].reason}${where(review.checks[id].at)}`)
   const skipped = review.checks.brand.status === 'skipped' ? [review.checks.brand.reason] : []

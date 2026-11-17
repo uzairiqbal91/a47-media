@@ -514,7 +514,10 @@ describe('make_ad in reel mode (ENG-2037)', () => {
     const beats = saveCaptions.mock.calls[0]?.[2] ?? []
     expect(beats.map((beat) => beat.role)).not.toContain('cta')
     expect(beats.map((beat) => beat.role)).not.toContain('offer')
-    expect(beats.at(-1)).toMatchObject({ role: 'send', text: 'Send this to someone who needs to see it.' })
+    // ENG-2072: the stand-in send line is the template's own, never the shared one.
+    expect(beats.at(-1)).toMatchObject({ role: 'send' })
+    expect(beats.at(-1)?.text).toMatch(/^Send this to /)
+    expect(beats.at(-1)?.text).not.toBe('Send this to someone who needs to see it.')
   })
 
   it('gives a Reel its own retry key, and leaves an ad key as it was', async () => {

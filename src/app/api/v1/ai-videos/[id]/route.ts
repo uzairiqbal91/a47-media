@@ -16,6 +16,7 @@ import { handleVideoCompletion } from '@/lib/storage/handle-video-completion'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
 import { reconcileGenerationFailure, requeueSeedanceEditRefusal } from '@/lib/ai/reconcile-generation-failure'
 import { reconcileSeedance25Completion } from '@/lib/ai/seedance-2-5-reconcile'
+import { isSeedance25Model } from '@/lib/ai/seedance-2-5-pricing'
 import { reconcileWan3Completion } from '@/lib/ai/wan3-reconcile'
 import { releaseVirtualPortraits, withPortraitReferencePreviews } from '@/lib/ai/byteplus-library'
 import { advanceHiggsfieldPublisherJob } from '@/lib/ai/power-studio-seedance-higgsfield'
@@ -299,7 +300,7 @@ export async function GET(
           } else if (rowProvider === 'dashscope') {
             await reconcileWan3Completion(serviceClient, row, result.inputVideoDuration, result.outputVideoDuration)
           } else if (rowProvider === 'byteplus') {
-            if (row.model === 'seedance-2-5') await reconcileSeedance25Completion(serviceClient, row, result.totalTokens)
+            if (isSeedance25Model(row.model)) await reconcileSeedance25Completion(serviceClient, row, result.totalTokens)
             else await reconcileSeedanceCompletion(serviceClient, row, result.completionTokens)
           }
           // Slot opened — drain pending queue (fire-and-forget; cron is safety net)

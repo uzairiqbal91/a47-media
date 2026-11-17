@@ -142,6 +142,7 @@ describe('Postiz client against a local server', () => {
       gatedWorkspaceId: null,
       platform: 'instagram',
       postType: 'single_photo',
+      slideIndex: null,
       caption: 'Existing path',
       sourcesOmitted: false,
       pfmAccountId: 'sa_existing',

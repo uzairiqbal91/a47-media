@@ -294,8 +294,9 @@ describe('power studio catalog', () => {
       'uploadVideo',
       'videoGen',
     ])
-    // Six image models plus the Scale chart (ENG-1191) and the Character lock (ENG-1190).
-    expect(catalogByCategory('image')).toHaveLength(8)
+    // Seven image models (ENG-2140 adds Seedream 5.5) plus the Scale chart (ENG-1191) and the
+    // Character lock (ENG-1190).
+    expect(catalogByCategory('image')).toHaveLength(9)
     expect(catalogByCategory('image').some(e => e.modelId === 'gpt-image-2.5-flare')).toBe(true)
     // ENG-1138 — GPT Image 2 is retired and is not offered as a new box.
     expect(catalogByCategory('image').some(e => e.modelId === 'gpt-image-2')).toBe(false)

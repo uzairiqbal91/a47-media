@@ -87,12 +87,22 @@ export const REEL_BEATS: readonly ReelBeat[] = [
   { startSec: 19, endSec: 20, job: 'loop', from: ['hook'], direction: 'Ends on the same framing as the opening shot, so the end runs straight back into the start.' },
 ]
 
-/** Reel lines when the brief gives none. They promise nothing about the product. */
-export const REEL_DEFAULT_LINES = {
+/** The three Reel lines a brief can leave out: what the viewer gets for staying, the reopening line and the send line. */
+export type ReelLines = { promise: string; rehook: string; send: string }
+
+/**
+ * Reel lines when the brief gives none and the template has none of its own. They promise nothing about
+ * the product. Every template in the library carries its own `reelLines` (ENG-2072), so these are the
+ * last fallback.
+ */
+export const REEL_DEFAULT_LINES: ReelLines = {
   promise: 'Watch till the end.',
   rehook: 'But this is the part nobody does.',
   send: 'Send this to someone who needs to see it.',
-} as const
+}
+
+/** A shot only a Reel uses: a camera and an action, no line and no caption. */
+export type AdReelShot = { camera: string; action: string }
 
 /**
  * One moment of the ad, timed for a 15 second cut. Longer cuts stretch every beat evenly.
@@ -136,7 +146,7 @@ export type AdTemplate = {
   /** When to pick it, in one line. */
   bestFor: string
   /** Who is on screen. `none` templates are product only and carry no speech. */
-  cast: 'one person' | 'two people' | 'hands only' | 'none'
+  cast: AdCast
   /** The Power Studio template it grows out of, when there is one. */
   basedOn: 'ugc_ad' | 'product_hero' | null
   /** Style ids that suit it. The first is the default. */
@@ -154,9 +164,26 @@ export type AdTemplate = {
   rule?: string
   /** Replaces the style's camera line when the template cannot move the camera (the slideshow, the image). */
   camera?: string
+  /**
+   * ENG-2072: this template's own Reel stand-in lines, used when the brief gives none. Like every fixed
+   * line they state no fact about the product. Wording signed by Fish, 17 Nov 2026
+   * (`04_Design/Video-Guideline_Default-Structures_v1_2026-11-17.md` §5).
+   */
+  reelLines?: ReelLines
+  /**
+   * ENG-2072: shots only a Reel uses. A Reel has seven beats before the loop and a template has five,
+   * so two would repeat an action. The first lands on the rehook (a closer look or a new angle), the
+   * second on the payoff (the best moment).
+   */
+  reelShots?: readonly AdReelShot[]
+  /**
+   * ENG-2072: the beats and Reel shots reworded for one product category. `beats` is the wording for any
+   * product; a category listed here replaces it when the brief names that category (`adTemplateForCategory`).
+   */
+  byCategory?: Partial<Record<AdCategory, { beats: readonly AdBeat[]; reelShots?: readonly AdReelShot[] }>>
   /** `image` plans one still through start_image instead of a video (ENG-1951). Unset means video. */
   medium?: 'image'
-  /** The one frame of an image template: what is in it, and the captions laid over it after. */
+  /** The one frame of an image template: what is in it, and its captions (added by the person in an editor; ENG-2070). */
   still?: {
     action: string
     captions: readonly { slot: 'headline' | 'offer' | 'cta'; text: string }[]
@@ -182,6 +209,11 @@ export const AD_IMAGE_QUALITY = 'High' as const
 export const AD_TEMPLATES: readonly AdTemplate[] = [
   {
     id: 'talking-head',
+    reelLines: { promise: 'Give me ten seconds on this.', rehook: 'Here’s the part I didn’t expect.', send: 'Send this to the friend who keeps asking.' },
+    reelShots: [
+      { camera: 'Close-up on the product in their hand.', action: 'They turn {product} so the front faces the camera.' },
+      { camera: 'Handheld close-up.', action: 'They look at {product}, then back at the camera, and grin.' },
+    ],
     name: 'Talking head',
     bestFor: 'One person tells the camera why they use it, product in hand from the first second.',
     cast: 'one person',
@@ -209,6 +241,11 @@ export const AD_TEMPLATES: readonly AdTemplate[] = [
   },
   {
     id: 'unboxing',
+    reelLines: { promise: 'Wait for what’s inside.', rehook: 'The best bit is under this.', send: 'Send this to someone who loves an unboxing.' },
+    reelShots: [
+      { camera: 'Top-down, close.', action: 'Hands fold the wrapping back and smooth it flat.' },
+      { camera: 'Low angle, close.', action: 'Hands hold {product} up into the light.' },
+    ],
     name: 'Unboxing',
     bestFor: 'The parcel opens and the product comes out. Good for packaging people want to own.',
     cast: 'hands only',
@@ -217,15 +254,20 @@ export const AD_TEMPLATES: readonly AdTemplate[] = [
     evidence: 'Ken’s ENG-1828 pull (3 Nov 2026): "#sneaker #unboxing #jordans" trend post (317k plays). Title only: no unboxing ad watched.',
     tags: { category: ['fashion-footwear', 'skincare-beauty'], audience: ['cold'], needs: ['look-good'] },
     beats: [
-      { startSec: 0, endSec: 3, job: 'hook', camera: 'Top-down, the open box fills the frame.', action: 'Hands lift the lid and {product} is right there.', onScreen: '{hook}', cutdown: true },
+      { startSec: 0, endSec: 3, job: 'hook', camera: 'Top-down, the opened packaging fills the frame.', action: 'Hands open the packaging and {product} is right there.', onScreen: '{hook}', cutdown: true },
       { startSec: 3, endSec: 7, job: 'demo', camera: 'Top-down, slow push-in.', action: 'Hands lift out {product} and turn it to the camera.', cutdown: true },
       { startSec: 7, endSec: 11, job: 'proof', camera: 'Macro on the label and texture.', action: 'A thumb runs over the label and the finish.', onScreen: 'Made for {problem}' },
-      { startSec: 11, endSec: 13, job: 'offer', camera: 'Top-down, everything laid out.', action: 'Hands set {product} beside the open box.', onScreen: '{offer}' },
+      { startSec: 11, endSec: 13, job: 'offer', camera: 'Top-down, everything laid out.', action: 'Hands set {product} beside its opened packaging.', onScreen: '{offer}' },
       { startSec: 13, endSec: 15, job: 'cta', camera: 'Hold on the product.', action: 'One hand lifts {product} toward the camera.', onScreen: '{cta}', cutdown: true },
     ],
   },
   {
     id: 'reaction',
+    reelLines: { promise: 'Watch the first try.', rehook: 'Wait for the face.', send: 'Send this to someone who’d react the same.' },
+    reelShots: [
+      { camera: 'Close-up on the product.', action: 'They look down at {product} and raise an eyebrow.' },
+      { camera: 'Front camera, close.', action: 'They take a second try and nod, slowly.' },
+    ],
     name: 'Reaction',
     bestFor: 'A first try caught on camera. The face sells the result.',
     cast: 'one person',
@@ -243,6 +285,11 @@ export const AD_TEMPLATES: readonly AdTemplate[] = [
   },
   {
     id: 'before-and-after',
+    reelLines: { promise: 'Watch it change.', rehook: 'This is the step that does it.', send: 'Send this to someone who wants the after.' },
+    reelShots: [
+      { camera: 'Close-up, side angle.', action: 'They check the result from the side.' },
+      { camera: 'Matched cut, same framing.', action: 'Before and after flash one after the other.' },
+    ],
     name: 'Before and after',
     bestFor: 'A visible change: skin, hair, a room, a stain. The result shows in the hook, then how.',
     cast: 'one person',
@@ -260,6 +307,11 @@ export const AD_TEMPLATES: readonly AdTemplate[] = [
   },
   {
     id: 'presenter',
+    reelLines: { promise: 'Three things, quickly.', rehook: 'The third one is the one.', send: 'Send this to someone still deciding.' },
+    reelShots: [
+      { camera: 'Close-up on the product.', action: 'They tap {product} once with a finger.' },
+      { camera: 'Medium shot.', action: 'They set {product} down in front of them, label out.' },
+    ],
     name: 'Presenter',
     bestFor: 'A host gives three quick reasons. Good for products that need a little explaining.',
     cast: 'one person',
@@ -287,6 +339,11 @@ export const AD_TEMPLATES: readonly AdTemplate[] = [
   },
   {
     id: 'motion',
+    reelLines: { promise: 'Watch it land.', rehook: 'Now look closer.', send: 'Send this to someone with good taste.' },
+    reelShots: [
+      { camera: 'Low angle, slow push-in.', action: 'A shadow sweeps across {product}.' },
+      { camera: 'Top-down.', action: '{product} spins once and stops dead centre.' },
+    ],
     name: 'Motion',
     bestFor: 'No person. The product moves and the headline sells it. The easy short cut-down for any brand.',
     cast: 'none',
@@ -304,6 +361,11 @@ export const AD_TEMPLATES: readonly AdTemplate[] = [
   },
   {
     id: 'versus',
+    reelLines: { promise: 'The old way against this.', rehook: 'Watch what happens next.', send: 'Send this to someone still doing it the old way.' },
+    reelShots: [
+      { camera: 'Side by side, locked off.', action: 'The old thing and {product} sit next to each other.' },
+      { camera: 'Close-up on their hand.', action: 'They slide {product} to the front.' },
+    ],
     name: 'Versus',
     bestFor: 'Ours against the usual way. Name the old way, never a rival brand.',
     cast: 'one person',
@@ -321,6 +383,11 @@ export const AD_TEMPLATES: readonly AdTemplate[] = [
   },
   {
     id: 'problem',
+    reelLines: { promise: 'If this is you, stay.', rehook: 'Here’s what changed it.', send: 'Send this to someone who knows this feeling.' },
+    reelShots: [
+      { camera: 'Close-up on the product.', action: 'Their hand closes around {product}.' },
+      { camera: 'Handheld medium shot.', action: 'They breathe out and their shoulders drop.' },
+    ],
     name: 'Problem',
     bestFor: 'The pain everyone knows, with the fix already in reach. The safest first angle to test.',
     cast: 'one person',
@@ -338,6 +405,11 @@ export const AD_TEMPLATES: readonly AdTemplate[] = [
   },
   {
     id: 'reveal',
+    reelLines: { promise: 'Wait for the reveal.', rehook: 'Almost there.', send: 'Send this to someone who’d want it first.' },
+    reelShots: [
+      { camera: 'Macro along one edge.', action: 'Light runs down the side of {product}.' },
+      { camera: 'Top-down.', action: '{product} sits dead centre on the bold colour as the light snaps on.' },
+    ],
     name: 'Reveal',
     bestFor: 'Brand art first, then the pack on a bold colour. Good for launches and limited flavours.',
     cast: 'none',
@@ -355,6 +427,11 @@ export const AD_TEMPLATES: readonly AdTemplate[] = [
   },
   {
     id: 'pov',
+    reelLines: { promise: 'You know this moment.', rehook: 'Then this happens.', send: 'Send this to the friend who does this.' },
+    reelShots: [
+      { camera: 'Handheld, first person, close.', action: 'The hand turns {product} over once.' },
+      { camera: 'First person, looking down.', action: 'The hand sets {product} down, the moment saved.' },
+    ],
     name: 'POV',
     bestFor: 'A moment the viewer knows, captioned "pov: …", with the product saving it by second 3.',
     cast: 'one person',
@@ -372,6 +449,11 @@ export const AD_TEMPLATES: readonly AdTemplate[] = [
   },
   {
     id: 'texture',
+    reelLines: { promise: 'Stay for the last second.', rehook: 'Look closer.', send: 'Send this to someone who finds this satisfying.' },
+    reelShots: [
+      { camera: 'Low side angle, close.', action: 'Light rakes across {product} and picks out every ridge.' },
+      { camera: 'Top-down macro.', action: 'A hand turns {product} a quarter turn and the light crosses it.' },
+    ],
     name: 'Texture',
     bestFor: 'Macro, satisfying, no talking. The product’s texture is the hero. Strong for skincare, food and drink.',
     cast: 'hands only',
@@ -380,15 +462,50 @@ export const AD_TEMPLATES: readonly AdTemplate[] = [
     evidence: 'La Roche-Posay 15 s and The Ordinary 20 s (both use a texture macro); Ken’s ENG-1828 pull (3 Nov 2026, titles only): "Matcha, bubbles, and a little retinal magic" trend (3.9M plays) and On’s TikTok "Hellen Obiri and her daughter entering their ASMR era" (79.8k plays); Runneth 2025: ASMR and satisfying demos.',
     tags: { category: ['skincare-beauty', 'food-drink'], audience: ['cold'], needs: ['show-texture'] },
     beats: [
-      { startSec: 0, endSec: 3, job: 'hook', camera: 'Extreme macro.', action: 'A drop of {product} falls and spreads in slow motion.', onScreen: '{hook}', cutdown: true },
-      { startSec: 3, endSec: 7, job: 'demo', camera: 'Macro, shallow focus.', action: 'A fingertip presses into the texture and lifts away.' },
-      { startSec: 7, endSec: 11, job: 'proof', camera: 'Close-up on skin or the surface.', action: 'The texture is worked in until it disappears.', onScreen: 'For {problem}', cutdown: true },
-      { startSec: 11, endSec: 13, job: 'offer', camera: 'Pull back to the pack.', action: '{product} stands beside a last smear of texture.', onScreen: '{offer}' },
-      { startSec: 13, endSec: 15, job: 'cta', camera: 'Hold on the pack.', action: 'A hand picks up {product}.', onScreen: '{cta}', cutdown: true },
+      { startSec: 0, endSec: 3, job: 'hook', camera: 'Extreme macro.', action: 'The surface of {product} catches the light as it moves, in slow motion.', onScreen: '{hook}', cutdown: true },
+      { startSec: 3, endSec: 7, job: 'demo', camera: 'Macro, shallow focus.', action: 'A fingertip presses into the surface and lifts away.' },
+      { startSec: 7, endSec: 11, job: 'proof', camera: 'Close-up on the surface.', action: 'A hand runs across it and the detail shows.', onScreen: 'For {problem}', cutdown: true },
+      { startSec: 11, endSec: 13, job: 'offer', camera: 'Pull back to the product.', action: '{product} stands on the surface, the detail still in focus.', onScreen: '{offer}' },
+      { startSec: 13, endSec: 15, job: 'cta', camera: 'Hold on the product.', action: 'A hand picks up {product}.', onScreen: '{cta}', cutdown: true },
     ],
+    // ENG-2072: the wording above suits any product. Skincare keeps the drop and the skin it was first
+    // written with; food and drink are poured, cut or pulled apart, and never say drop, smear or skin.
+    byCategory: {
+      'skincare-beauty': {
+        beats: [
+          { startSec: 0, endSec: 3, job: 'hook', camera: 'Extreme macro.', action: 'A drop of {product} falls and spreads in slow motion.', onScreen: '{hook}', cutdown: true },
+          { startSec: 3, endSec: 7, job: 'demo', camera: 'Macro, shallow focus.', action: 'A fingertip presses into the texture and lifts away.' },
+          { startSec: 7, endSec: 11, job: 'proof', camera: 'Close-up on skin or the surface.', action: 'The texture is worked in until it disappears.', onScreen: 'For {problem}', cutdown: true },
+          { startSec: 11, endSec: 13, job: 'offer', camera: 'Pull back to the pack.', action: '{product} stands beside a last smear of texture.', onScreen: '{offer}' },
+          { startSec: 13, endSec: 15, job: 'cta', camera: 'Hold on the pack.', action: 'A hand picks up {product}.', onScreen: '{cta}', cutdown: true },
+        ],
+        reelShots: [
+          { camera: 'Macro on the opening of the pack.', action: 'One bead of {product} gathers at the tip.' },
+          { camera: 'Top-down macro.', action: 'A fingertip draws one slow line through the texture.' },
+        ],
+      },
+      'food-drink': {
+        beats: [
+          { startSec: 0, endSec: 3, job: 'hook', camera: 'Extreme macro.', action: '{product} up close in slow motion as it is poured, cut or pulled apart.', onScreen: '{hook}', cutdown: true },
+          { startSec: 3, endSec: 7, job: 'demo', camera: 'Macro, shallow focus.', action: 'A hand tilts, tears or presses it so the inside shows.' },
+          { startSec: 7, endSec: 11, job: 'proof', camera: 'Close-up on the surface.', action: 'Steam, crumb, bubbles or condensation catch the light.', onScreen: 'For {problem}', cutdown: true },
+          { startSec: 11, endSec: 13, job: 'offer', camera: 'Pull back to the product.', action: '{product} stands beside what is left on the board or in the glass.', onScreen: '{offer}' },
+          { startSec: 13, endSec: 15, job: 'cta', camera: 'Hold on the product.', action: 'A hand picks up {product}.', onScreen: '{cta}', cutdown: true },
+        ],
+        reelShots: [
+          { camera: 'Low side angle, close.', action: 'One piece or one pour is set down and settles.' },
+          { camera: 'Top-down macro.', action: 'A hand turns it a quarter turn and the light crosses it.' },
+        ],
+      },
+    },
   },
   {
     id: 'slideshow',
+    reelLines: { promise: 'Five frames. Stay for the last.', rehook: 'Keep going.', send: 'Send this to someone who should see it.' },
+    reelShots: [
+      { camera: 'Hard cut to another still.', action: '{product} from directly above, on the same surface.' },
+      { camera: 'Hard cut to one more still.', action: '{product} in close-up, one detail filling the frame.' },
+    ],
     name: 'Slideshow',
     bestFor: 'Five still photographs with hard cuts and a headline on each. The image ad as a video. No person, no motion.',
     cast: 'none',
@@ -399,10 +516,10 @@ export const AD_TEMPLATES: readonly AdTemplate[] = [
     camera: 'Locked-off camera on a tripod. Each shot is one still photograph, framed like a product photo.',
     rule: 'Every shot is a still photograph: no camera movement, nothing moves inside the frame, hard cuts only, no transitions.',
     beats: [
-      { startSec: 0, endSec: 3, job: 'hook', camera: 'Still photograph, hard cut in.', action: '{product} centred on a plain surface, held still, room above it for a headline.', onScreen: '{hook}', cutdown: true },
+      { startSec: 0, endSec: 3, job: 'hook', camera: 'Still photograph, hard cut in.', action: '{product} centred on a plain surface, held still, with plain empty space above it.', onScreen: '{hook}', cutdown: true },
       { startSec: 3, endSec: 6, job: 'demo', camera: 'Hard cut to a second still.', action: '{product} from another angle, closer, the label readable.', cutdown: true },
       { startSec: 6, endSec: 9, job: 'proof', camera: 'Hard cut to a third still.', action: '{product} beside what it is for, in use but frozen.', onScreen: 'For {problem}' },
-      { startSec: 9, endSec: 12, job: 'offer', camera: 'Hard cut to a fourth still.', action: '{product} centred again with clear space for the offer.', onScreen: '{offer}' },
+      { startSec: 9, endSec: 12, job: 'offer', camera: 'Hard cut to a fourth still.', action: '{product} centred again, with plain empty space around it.', onScreen: '{offer}' },
       { startSec: 12, endSec: 15, job: 'cta', camera: 'Hold the last still.', action: '{product} alone on the surface, nothing else in frame.', onScreen: '{cta}', cutdown: true },
     ],
   },
@@ -417,7 +534,7 @@ export const AD_TEMPLATES: readonly AdTemplate[] = [
     evidence: 'Ken’s ENG-1881 count (4 Nov 2026): 34 image ads of 220 pulled, Death Wish Coffee’s Meta ads among them. The ENG-1829 detector labels these "image". No image ad studied for layout.',
     tags: { category: ['any'], audience: ['cold', 'warm'], needs: ['look-good'] },
     camera: 'One still photograph, framed like a product photo. Locked-off camera.',
-    rule: 'A single still image, nothing in motion. Clear space above and below the product for the headline, the offer and the call to action, which are laid over it after.',
+    rule: 'A single still image, nothing in motion. Plain empty space above and below the product.',
     beats: [],
     still: {
       action: '{product} centred on the surface, sharp, the label readable, lit as the hero. Nothing else competes with it.',
@@ -436,6 +553,25 @@ export const AD_VIDEO_TEMPLATES: readonly AdTemplate[] = AD_TEMPLATES.filter((te
 export function isAdFormatId(value: string): value is AdFormatId {
   return (AD_FORMAT_IDS as readonly string[]).includes(value)
 }
+
+/**
+ * ENG-2072: the template worded for the product's category. With no category, or one the template has
+ * no wording for, the template is returned as it is.
+ */
+export function adTemplateForCategory(template: AdTemplate, category: AdCategory | undefined): AdTemplate {
+  const worded = category ? template.byCategory?.[category] : undefined
+  if (!worded) return template
+  return { ...template, beats: worded.beats, reelShots: worded.reelShots ?? template.reelShots }
+}
+
+/** The Reel stand-in lines for a template: its own, or the shared fallback. */
+export function adReelLines(template: Pick<AdTemplate, 'reelLines'>): ReelLines {
+  return template.reelLines ?? REEL_DEFAULT_LINES
+}
+
+/** Who a template puts on screen. `list_ad_templates` filters on these (ENG-2072). */
+export const AD_CASTS = ['none', 'hands only', 'one person', 'two people'] as const
+export type AdCast = (typeof AD_CASTS)[number]
 
 /** The most a template plans in one render: 30 s with a `long` beat list, 20 s without. */
 export function adTemplateMaxSec(template: Pick<AdTemplate, 'long'>): number {

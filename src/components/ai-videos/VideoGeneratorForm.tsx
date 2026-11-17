@@ -52,7 +52,7 @@ import {
 import { WanI2vInputSection, type WanInputUploads } from './video-form/WanI2vInputSection'
 import { WanR2vInputSection } from './video-form/WanR2vInputSection'
 import { getWanR2vDurationBounds, parseWan27Media, type WanI2vMedia, type WanR2vMedia } from '@/lib/ai/wan-video-inputs'
-import { calculateSeedance25ReservationCredits, seedance25BillableResolution } from '@/lib/ai/seedance-2-5-pricing'
+import { calculateSeedance25ReservationCredits, isSeedance25Model, seedance25BillableResolution } from '@/lib/ai/seedance-2-5-pricing'
 import { formatUsageDollars, VIDEO_ENHANCE_HOLD_CENTS } from '@/lib/usage/prices'
 import { classifySeedance25InputTier } from '@/lib/ai/ai-video-providers'
 import { PlainButton } from '@/components/ui/plain-button'
@@ -166,7 +166,7 @@ function carryOverOptions(
 
 export function mediaReferencesBlockEnhance(modelId: ModelId, references: UploadedReference[]): boolean {
   const hasVideoOrAudio = references.some(reference => reference.type === 'video' || reference.type === 'audio')
-  return hasVideoOrAudio && modelId !== 'seedance-2-5'
+  return hasVideoOrAudio && !isSeedance25Model(modelId)
 }
 
 /**
@@ -1379,7 +1379,9 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     url: reference.url,
     ...(reference.durationSec !== undefined && { durationSec: reference.durationSec }),
   }))
-  const seedance25Tier = selectedModelId === 'seedance-2-5'
+  // ENG-2134: Seedance 2.5 Flash holds and settles on its own token rate, the same way as 2.5.
+  const seedance25Model = isSeedance25Model(selectedModelId) ? selectedModelId : undefined
+  const seedance25Tier = seedance25Model
     ? classifySeedance25InputTier(seedance25References)
     : undefined
   // The same rule as the server hold (ENG-1334): clips with a server-measured length hold that
@@ -1390,6 +1392,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       s2References
         .filter(reference => reference.role === 'reference_video')
         .map(reference => reference.durationReceipt ? reference.measuredDurationSec : undefined),
+      seedance25Model,
     )
     : null
   const seedance25ReferenceSeconds = seedance25Tier === 'with-reference-video'
@@ -1407,6 +1410,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       seedance25Tier,
       seedance25ReferenceSeconds,
       seedance25BillableResolution(resolution),
+      seedance25Model,
     )
     : calculateVideoCreditCost(
         selectedModelId,
@@ -1634,7 +1638,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
                 ) : (
                   <>
                     <Sparkles className="h-3 w-3" />
-                    {selectedModelId === 'seedance-2-5'
+                    {isSeedance25Model(selectedModelId)
                       ? `Enhance (Seedance 2.5) · ${ENHANCE_COST_LABEL}`
                       : isSeedance2Model ? `Enhance (Seedance 2.0) · ${ENHANCE_COST_LABEL}` : isSeedance ? `Enhance (1.5) · ${ENHANCE_COST_LABEL}` : `Enhance · ${ENHANCE_COST_LABEL}`}
                   </>
@@ -2223,7 +2227,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       {/* ── Pinned generate button ── */}
       <div className="pt-4">
         {/* Credit cost breakdown. New look: the cost is on the Generate button; only the notes stay. */}
-        {(isDashScopeModel || selectedModelId === 'seedance-2-5') && (
+        {(isDashScopeModel || isSeedance25Model(selectedModelId)) && (
           <p className="type-caption mb-2 text-muted-foreground">
             {isDashScopeModel
               ? 'DashScope models use more usage than Seedance'
@@ -2266,11 +2270,11 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
           state={isSubmitting ? 'loading' : generateDisabled ? 'disabled' : 'default'}
           label={quantity === 1 ? 'Generate' : `Generate ${quantity} videos`}
           loadingLabel={isGoogleModel ? 'Generating (~30s)…' : 'Generating…'}
-          credits={`${selectedModelId === 'seedance-2-5' ? 'up to ' : ''}${formatUsageDollars(totalCreditCost)}`}
+          credits={`${isSeedance25Model(selectedModelId) ? 'up to ' : ''}${formatUsageDollars(totalCreditCost)}`}
         />
         {/* ENG-1142 (b): "about X% of your week" when this uses more than 2% of it. Seedance 2.5 holds
             its token reservation and settles DOWN to the real count, so it reads "up to". */}
-        <UsageCostHint cents={totalCreditCost} upTo={selectedModelId === 'seedance-2-5'} className="mt-2 text-center" />
+        <UsageCostHint cents={totalCreditCost} upTo={isSeedance25Model(selectedModelId)} className="mt-2 text-center" />
       </div>
     </form>
   )

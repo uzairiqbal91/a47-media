@@ -1,3 +1,4 @@
+import sharp from 'sharp'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -69,5 +70,58 @@ describe('persistSeedreamCarouselEditResult', () => {
     }))
     expect(mocks.safeFetch).not.toHaveBeenCalled()
     expect(mocks.completeCarouselRenderVariant).not.toHaveBeenCalled()
+  })
+
+  describe('visible-change check (ENG-2133)', () => {
+    const canvasSource: CarouselRenderVariant = { ...source, renderMetadata: { width: 200, height: 200 } }
+    const plain = () => sharp({ create: { width: 200, height: 200, channels: 3, background: '#808080' } }).png().toBuffer()
+    const withSquare = async () => sharp(await plain())
+      .composite([{ input: await sharp({ create: { width: 30, height: 30, channels: 3, background: '#000000' } }).png().toBuffer(), left: 85, top: 85 }])
+      .png().toBuffer()
+    const image = (bytes: Buffer) => new Response(new Uint8Array(bytes), { status: 200 })
+    const client = {
+      storage: { from: () => ({
+        upload: vi.fn(async () => ({ error: null })),
+        getPublicUrl: () => ({ data: { publicUrl: 'https://storage.example/edited.png' } }),
+      }) },
+    }
+
+    async function persist(result: Buffer, sourceResponse: () => Promise<Response>) {
+      mocks.createCarouselRenderVariant.mockResolvedValue({ ...canvasSource, id: 'edit-1', status: 'rendering', renderMetadata: {} })
+      mocks.completeCarouselRenderVariant.mockImplementation(async (params: { renderMetadata: Record<string, unknown> }) => ({ ...canvasSource, renderMetadata: params.renderMetadata }))
+      mocks.safeFetch.mockImplementation(async (url: string) => (url === source.imageUrls[0] ? sourceResponse() : image(result)))
+      return persistSeedreamCarouselEditResult({
+        client: client as never,
+        workspaceId: 'workspace-1',
+        contentOutputId: 'content-1',
+        sourceVariantId: source.id,
+        slideIndex: 0,
+        instruction: 'Increase the headline 35%',
+        selection: { type: 'point', x: 500, y: 500 },
+        resultUrl: 'https://result.bytepluses.com/edit.png',
+        source: canvasSource,
+      })
+    }
+
+    it('flags an edit that looks the same where it was asked', async () => {
+      const original = await plain()
+      const variant = await persist(original, async () => image(original))
+      expect(variant.renderMetadata.edit_visible_change).toEqual({ changed_ratio: 0, unchanged: true })
+    })
+
+    it('does not flag an edit that changed the marked region', async () => {
+      const variant = await persist(await withSquare(), async () => image(await plain()))
+      expect(variant.renderMetadata.edit_visible_change).toMatchObject({ unchanged: false })
+      expect((variant.renderMetadata.edit_visible_change as { changed_ratio: number }).changed_ratio).toBeGreaterThan(0.1)
+    })
+
+    it('skips the check, and still saves the edit, when the source cannot be read', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      const variant = await persist(await plain(), async () => { throw new Error('network down') })
+      expect(variant.renderMetadata.edit_visible_change).toBeNull()
+      expect(mocks.completeCarouselRenderVariant).toHaveBeenCalledWith(expect.objectContaining({ status: 'needs_review' }))
+      expect(warn).toHaveBeenCalled()
+      warn.mockRestore()
+    })
   })
 })

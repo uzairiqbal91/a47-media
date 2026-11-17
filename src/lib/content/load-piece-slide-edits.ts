@@ -54,6 +54,8 @@ export function slideEditCardFor(
     if (apply?.status === 'applied') {
       // Review r1 — another version was chosen since: "is showing" would be untrue.
       if (variants.get(apply.variant_id)?.is_selected === false) return null
+      // ENG-2133 — the last edit looks the same where it was asked: say so for its slide alone.
+      if (apply.no_visible_change) return { state: 'applied', slides, at, reason: 'no_visible_change' }
       return { state: 'applied', slides: appliedRound(edits, variants, Date.parse(at)), at }
     }
     if (apply?.status === 'kept') return { state: 'kept', slides, at, reason: apply.reason }
@@ -80,9 +82,9 @@ function appliedRound(edits: readonly SlideEditRow[], variants: ReadonlyMap<stri
     if (edit.status !== 'ready' || !edit.result_variant_id) continue
     const doneAt = Date.parse(edit.completed_at ?? edit.created_at)
     if (lastAt - doneAt > ROUND_MS) break
-    if (readSlideEditApply(variants.get(edit.result_variant_id)?.render_metadata, edit.id)?.status === 'applied') {
-      slides.add(edit.source_slide_number ?? 0)
-    }
+    const apply = readSlideEditApply(variants.get(edit.result_variant_id)?.render_metadata, edit.id)
+    // ENG-2133 — an edit that looks the same did not change its slide, so it is never named as changed.
+    if (apply?.status === 'applied' && !apply.no_visible_change) slides.add(edit.source_slide_number ?? 0)
   }
   return [...slides].sort((a, b) => a - b)
 }

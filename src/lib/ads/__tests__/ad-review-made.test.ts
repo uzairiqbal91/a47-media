@@ -111,6 +111,23 @@ describe('buildHowItWasMade (ENG-1959)', () => {
     expect(made.offer).toBe('Buy 1, get 1 free')
   })
 
+  it('reads the burned beats the caption job saves (ENG-2007), only once they are burned in', () => {
+    const beats = [
+      { role: 'hook', startSec: 0, endSec: 2.7, text: 'Glow all day ✨' },
+      { role: 'cta', startSec: 12, endSec: 15, text: 'Shop now.' },
+    ]
+    const ready = buildHowItWasMade(input({ captionedOptions: { adCaptions: { status: 'ready', beats } } }))
+    expect(ready.captions).toEqual([
+      { fromSec: 0, toSec: 2.7, text: 'Glow all day' },
+      { fromSec: 12, toSec: 15, text: 'Shop now.' },
+    ])
+    expect(ready.captionsSource).toBe('burned in')
+
+    const failed = buildHowItWasMade(input({ captionedOptions: { adCaptions: { status: 'failed', beats } } }))
+    expect(failed.captionsSource).toBe('plan')
+    expect(failed.captions).toEqual([{ fromSec: 0, toSec: 2.7, text: 'Stop ruining your brew' }])
+  })
+
   it('falls back to the plan captions and prompt when there is no clip record', () => {
     const made = buildHowItWasMade(input({ clip: null, fromParent: false, captionedOptions: null, vendorCostUsd: null, referenceUrls: [] }))
     expect(made.source).toBeNull()

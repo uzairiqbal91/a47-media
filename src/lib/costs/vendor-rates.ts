@@ -18,10 +18,12 @@ import {
   seedance2ProviderUsdFromTokens,
 } from '@/lib/ai/ai-video-models'
 import {
+  isSeedance25Model,
   seedance25BillableResolution,
   seedance25ProviderUsd,
   type Seedance25InputTier,
 } from '@/lib/ai/seedance-2-5-pricing'
+import { SEEDANCE_25_FLASH_PROVIDER_USD_PER_MILLION_TOKENS, SEEDANCE_TOKENS_PER_SECOND } from '@/lib/usage/prices'
 import { falSeedanceProviderUsd } from '@/lib/ai/seedance-face-route'
 import { priceSeedreamLayerBundle } from '@/lib/ai/seedream-layer-pricing'
 
@@ -88,6 +90,18 @@ const SEEDANCE_PER_SECOND: Record<string, PerSecond> = {
 const SEEDANCE_25_WITH_VIDEO_PER_SECOND: PerSecond = {
   '720p': listFromOurCost(0.149, BYTEPLUS_TAX_MULTIPLIER),
   '1080p': listFromOurCost(0.367, BYTEPLUS_TAX_MULTIPLIER),
+}
+
+/** ENG-2134: Seedance 2.5 Flash per second before tax, from its token rate (480p / 720p only). */
+const flashPerSecond = (resolution: '480p' | '720p', tier: Seedance25InputTier) =>
+  SEEDANCE_TOKENS_PER_SECOND[resolution] * SEEDANCE_25_FLASH_PROVIDER_USD_PER_MILLION_TOKENS[resolution][tier] / 1_000_000
+const SEEDANCE_25_FLASH_PER_SECOND: PerSecond = {
+  '480p': flashPerSecond('480p', 'without-reference-video'),
+  '720p': flashPerSecond('720p', 'without-reference-video'),
+}
+const SEEDANCE_25_FLASH_WITH_VIDEO_PER_SECOND: PerSecond = {
+  '480p': flashPerSecond('480p', 'with-reference-video'),
+  '720p': flashPerSecond('720p', 'with-reference-video'),
 }
 
 /**
@@ -187,19 +201,21 @@ export function priceVideo(input: VideoCostInput): PricedCost | null {
 
   if (vendor === 'byteplus') {
     if (input.tokens && input.tokens > 0) {
-      const fromTokens = input.model === 'seedance-2-5'
-        ? seedance25ProviderUsd(input.tokens, input.seedance25Tier ?? (clip > 0 ? 'with-reference-video' : 'without-reference-video'), seedance25BillableResolution(res))
+      const fromTokens = isSeedance25Model(input.model)
+        ? seedance25ProviderUsd(input.tokens, input.seedance25Tier ?? (clip > 0 ? 'with-reference-video' : 'without-reference-video'), seedance25BillableResolution(res), input.model)
         : seedance2ProviderUsdFromTokens(input.model, res, input.tokens, clip > 0)
       const reported = priced(fromTokens, 'reported')
       if (reported) return reported
     }
     if (clip > 0) {
-      const perSecond = input.model === 'seedance-2-5'
+      const perSecond = input.model === 'seedance-2-5-flash'
+        ? SEEDANCE_25_FLASH_WITH_VIDEO_PER_SECOND[res]
+        : input.model === 'seedance-2-5'
         ? SEEDANCE_25_WITH_VIDEO_PER_SECOND[res]
         : SEEDANCE_WITH_VIDEO_PROVIDER_USD_PER_COMBINED_SECOND[input.model as keyof typeof SEEDANCE_WITH_VIDEO_PROVIDER_USD_PER_COMBINED_SECOND]?.[res]
       return perSecond === undefined ? null : priced(perSecond * combined)
     }
-    const perSecond = SEEDANCE_PER_SECOND[input.model]?.[res]
+    const perSecond = input.model === 'seedance-2-5-flash' ? SEEDANCE_25_FLASH_PER_SECOND[res] : SEEDANCE_PER_SECOND[input.model]?.[res]
     return perSecond === undefined ? null : priced(perSecond * out)
   }
 
@@ -250,6 +266,8 @@ export function priceVideo(input: VideoCostInput): PricedCost | null {
 export const IMAGE_RATES = {
   seedream: listFromOurCost(0.038, BYTEPLUS_TAX_MULTIPLIER),
   seedreamPro: listFromOurCost(0.1, BYTEPLUS_TAX_MULTIPLIER),
+  // ENG-2140 — BytePlus list price for a 2K Seedream 5.5 image, before tax (1.5K and below is $0.020).
+  seedream55: 0.035,
   seedreamEdit: listFromOurCost(0.097, BYTEPLUS_TAX_MULTIPLIER),
   nanoBananaPro: listFromOurCost(0.161, GOOGLE_TAX_MULTIPLIER),
   nanoBananaFlash: listFromOurCost(0.072, GOOGLE_TAX_MULTIPLIER),

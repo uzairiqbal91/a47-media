@@ -38,6 +38,7 @@ function configuredModels(): ImageModelAvailability {
   return {
     seedream,
     'seedream-pro': seedream,
+    'seedream-5-5': seedream,
     'gpt-image-2.5-flare': Boolean(process.env.OPENROUTER_API_KEY),
     'gpt-image-2.5-sunburst': Boolean(process.env.OPENROUTER_API_KEY),
     'nano-banana-flash': gemini,

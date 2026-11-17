@@ -60,6 +60,7 @@ const BASELINE_PATH = join(ROOT, 'scripts', 'design-drift-baseline.json')
 export const ALLOWLIST_PATHS = [
   'lib/content/', // render templates
   'lib/clip-reel/', // video render templates
+  'lib/ads/ad-caption-look.ts', // burned-in ad caption colours (ENG-2007), a video render template
   'lib/email/', // email templates
   'app/globals.css', // the legacy editorial tokens
   'styles/tokens.css', // generated from tokens/a47.tokens.json (ENG-1459)

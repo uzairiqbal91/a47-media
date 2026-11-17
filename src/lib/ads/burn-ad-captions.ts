@@ -12,6 +12,10 @@
  * script. The reupload cron cannot carry the 78MB binary (it is already near the
  * function size limit), so production burns in `/api/internal/ad-captions`, which
  * ships the staged copy.
+ *
+ * ENG-2007: the clip is scaled to 1080×1920 (anything not 9:16 is refused and keeps its original),
+ * the captions use the brand's font and colours (`ad-caption-look.ts`), and the ad closes on an end
+ * card with the logo, the call to action and the brand's handle.
  */
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
@@ -21,6 +25,19 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
+import {
+  assColour,
+  CAPTION_BOX_PAD,
+  CAPTION_FONT_SIZE,
+  captionFontSize,
+  DEFAULT_AD_CAPTION_LOOK,
+  END_CARD_MAX_AD_SECONDS,
+  END_CARD_SECONDS,
+  NOT_PHONE_SHAPE_LEAD,
+  phoneShapeRefusal,
+  stripCaptionEmoji,
+  type AdCaptionLook,
+} from '@/lib/ads/ad-caption-look'
 import { adPlanCaptions, type AdPlanBeat } from '@/lib/ads/plan-ad'
 import { REEL_FRAME, REEL_SAFE_RECT } from '@/lib/clip-reel/reel-safe-zone'
 import {
@@ -58,18 +75,19 @@ export const CAPTION_CLAIM_STALE_MS = REUPLOAD_CLAIM_STALE_MS
 export const CAPTION_SOURCE_MAX_BYTES = 200 * 1024 * 1024
 
 /**
- * `AD_CAPTION_BURN_STYLE`: the only burn look.
+ * `AD_CAPTION_BURN_STYLE`: the burn look with no brand, and where every caption sits.
  * White type, a black stroke, and a semi-opaque box, in the upper third of the
  * frame (below the 14% top UI strip, clear of a product centred in the shot).
+ * The libass path keeps this size and place and swaps in the brand's font and colours (ENG-2007).
  */
 export const AD_CAPTION_BURN_STYLE = {
   fontName: 'Inter',
-  fontSize: 68,
+  fontSize: CAPTION_FONT_SIZE,
   fontColor: 'white',
   outlinePx: 4,
   outlineColor: 'black',
   boxColor: 'black@0.62',
-  boxPadPx: 16,
+  boxPadPx: CAPTION_BOX_PAD,
   /** Top of the caption, as a fraction of frame height. Upper third, inside the safe area. */
   yFraction: 0.18,
 } as const
@@ -246,9 +264,20 @@ export type AdCaptionBeat = {
   text: string
 }
 
+/**
+ * What the end card shows besides the logo. The ad start does not save this yet (ENG-2007 part 2:
+ * `make-ad.ts` belongs to the planner work). Until it does, the call to action comes from the cta beat.
+ */
+export type AdEndCard = {
+  product?: string
+  offer?: string
+  cta?: string
+}
+
 export type AdCaptionRecord = {
   status: AdCaptionStatus
   beats: AdCaptionBeat[]
+  endCard?: AdEndCard
   /** From the plan. Missing on older rows: headline boxes in the upper third. */
   captionStyle?: CaptionBurnStyle
   hookCaptionStyle?: CaptionBurnStyle
@@ -310,6 +339,17 @@ export function captionBeatsFromPlan(plan: { beats: readonly AdPlanBeat[] }): Ad
   return beats
 }
 
+function readEndCard(value: unknown): AdEndCard | null {
+  const raw = asRecord(value)
+  if (!raw) return null
+  const card: AdEndCard = {}
+  for (const key of ['product', 'offer', 'cta'] as const) {
+    const text = typeof raw[key] === 'string' ? (raw[key] as string).replace(/\s+/g, ' ').trim().slice(0, 90) : ''
+    if (text) card[key] = text
+  }
+  return Object.keys(card).length > 0 ? card : null
+}
+
 export function readCaptionRecord(options: unknown): AdCaptionRecord | null {
   const root = asRecord(options)
   const raw = asRecord(root?.[AD_CAPTIONS_KEY])
@@ -330,6 +370,7 @@ export function readCaptionRecord(options: unknown): AdCaptionRecord | null {
   }
   if (beats.length === 0) return null
   const textField = (key: string) => (typeof raw[key] === 'string' && raw[key] ? raw[key] as string : undefined)
+  const endCard = readEndCard(raw.endCard)
   const styleField = (key: string): CaptionBurnStyle | undefined => {
     const value = raw[key]
     return value === 'headline' || value === 'word-by-word' ? value : undefined
@@ -338,6 +379,7 @@ export function readCaptionRecord(options: unknown): AdCaptionRecord | null {
   return {
     status: status as AdCaptionStatus,
     beats,
+    ...(endCard ? { endCard } : {}),
     captionStyle: styleField('captionStyle'),
     hookCaptionStyle: styleField('hookCaptionStyle'),
     placement,
@@ -380,7 +422,7 @@ export function captionLink(options: unknown): { url: string | null; note: strin
     case 'burning':
       return { url: null, note: CAPTIONS_PENDING_NOTE }
     case 'failed':
-      return { url: null, note: CAPTIONS_FAILED_NOTE }
+      return { url: null, note: record.failure?.startsWith(NOT_PHONE_SHAPE_LEAD) ? record.failure : CAPTIONS_FAILED_NOTE }
     default: {
       const unreachable: never = record.status
       return unreachable
@@ -439,9 +481,9 @@ export function wrapCaption(text: string): string {
 export function buildCaptionDrawtextFilter(beats: readonly AdCaptionBeat[], options: CaptionBurnOptions = {}): string {
   const y = `h*${captionYFraction(options.placement ?? 'upper')}`
   return captionCuesForBurn(beats, options)
-    .filter((beat) => beat.text.trim() && beat.endSec > beat.startSec)
+    .filter((beat) => stripCaptionEmoji(beat.text) && beat.endSec > beat.startSec)
     .map((beat) => {
-      const text = escapeDrawtext(wrapCaption(beat.text))
+      const text = escapeDrawtext(wrapCaption(stripCaptionEmoji(beat.text)))
       const start = beat.startSec.toFixed(2)
       const end = beat.endSec.toFixed(2)
       return [
@@ -474,22 +516,109 @@ function assClock(seconds: number): string {
   return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs).padStart(2, '0')}`
 }
 
-function assText(text: string): string {
-  return wrapCaption(text)
+function assEscape(text: string): string {
+  return text
     .replace(/\\/g, '\\\\')
     .replace(/[{}]/g, '')
     .replace(/\r?\n/g, '\\N')
 }
 
+/** Two lines at most: a long caption gets a smaller size instead of a third line (Q17). */
+function assText(text: string): string {
+  const wrapped = wrapCaption(stripCaptionEmoji(text))
+  const size = captionFontSize(wrapped.split('\n'))
+  const escaped = assEscape(wrapped)
+  return size < CAPTION_SIZE ? `{\\fs${size}}${escaped}` : escaped
+}
+
+const CAPTION_SIZE = CAPTION_FONT_SIZE
+const STYLE_FORMAT = 'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding'
+
+/** `whole`: one box behind every line (BorderStyle 4); otherwise a box per line (BorderStyle 3). */
+type AssBox = { hex: string; alpha: number; pad: number; whole?: boolean }
+
+/**
+ * One ASS style. libass pads the box by Outline. With Outline 0 there is no box at all, which is how
+ * the first 2410 captions shipped (white text, no box). A see-through box is drawn once behind both
+ * lines: per-line boxes overlap and show a darker band between the lines.
+ */
+function assStyle(name: string, look: AdCaptionLook, size: number, ink: string, box: AssBox | null, marginV: number = CAPTION_MARGIN_V): string {
+  const text = assColour(ink)
+  const fill = box ? assColour(box.hex, box.alpha) : '&H00000000'
+  const border = box ? `${box.whole ? 4 : 3},${box.pad},0` : '1,0,0'
+  return `Style: ${name},${look.fontName},${size},${text},${text},${fill},${fill},-1,0,0,0,100,100,0,0,${border},8,${REEL_SAFE_RECT.x},${REEL_SAFE_RECT.x},${marginV},1`
+}
+
+/** Where the end card starts and what it says. ffmpeg lays the logo over END_CARD_LOGO_BOX. */
+export type EndCardPlan = {
+  startSec: number
+  product?: string
+  offer?: string
+  cta?: string
+  handle?: string | null
+  hasLogo: boolean
+}
+
+/** The logo's box on the end card, in the 1080×1920 play space, inside the safe rect. */
+export const END_CARD_LOGO_BOX = { width: 440, height: 200, top: 420 } as const
+
+function endCardEvents(card: EndCardPlan): string[] {
+  const start = assClock(card.startSec)
+  // Past the padded end on purpose: the encode stops at the video's end.
+  const end = assClock(card.startSec + END_CARD_SECONDS + 1)
+  const line = (style: string, y: number, text: string, size: number, base: number) => {
+    const sized = size < base ? `\\fs${size}` : ''
+    return `Dialogue: 1,${start},${end},${style},,0,0,0,,{\\an5\\pos(540,${y})${sized}}${assEscape(text)}`
+  }
+  const { width, height } = REEL_FRAME
+  const events = [
+    `Dialogue: 0,${start},${end},EndGround,,0,0,0,,{\\an7\\pos(0,0)\\p1}m 0 0 l ${width} 0 ${width} ${height} 0 ${height}{\\p0}`,
+  ]
+  let y = card.hasLogo ? END_CARD_LOGO_BOX.top + END_CARD_LOGO_BOX.height + 90 : 760
+  const blocks: [string, string | undefined, number, number][] = [
+    ['EndTitle', card.product, 64, 36],
+    ['EndBody', card.offer, 52, 48],
+    ['EndCta', card.cta, 60, 56],
+  ]
+  for (const [style, text, base, gap] of blocks) {
+    const clean = stripCaptionEmoji(text ?? '')
+    if (!clean) continue
+    const wrapped = wrapCaption(clean)
+    const size = captionFontSize(wrapped.split('\n'), base)
+    const blockHeight = wrapped.split('\n').length * Math.round(size * 1.2)
+    events.push(line(style, y + Math.round(blockHeight / 2), wrapped, size, base))
+    y += blockHeight + gap
+  }
+  if (card.handle) events.push(line('EndBody', y + 26, `@${card.handle}`, 44, 44))
+  return events
+}
+
 /**
  * Timed captions for the bundled ffmpeg, which burns text with libass.
- * Same look as drawtext: `AD_CAPTION_BURN_STYLE`.
+ * The brand's font and colours on one box (white on a dark box when the brand set none), centred in
+ * the upper third like drawtext (`AD_CAPTION_BURN_STYLE`). With an end card, the clip's last frame
+ * holds under the brand's ground.
  */
-export function buildCaptionAss(beats: readonly AdCaptionBeat[], options: CaptionBurnOptions = {}): string {
+export function buildCaptionAss(
+  beats: readonly AdCaptionBeat[],
+  look: AdCaptionLook = DEFAULT_AD_CAPTION_LOOK,
+  endCard?: EndCardPlan | null,
+  options: CaptionBurnOptions = {},
+): string {
   const margin = Math.round(REEL_FRAME.height * captionYFraction(options.placement ?? 'upper'))
   const lines = captionCuesForBurn(beats, options)
-    .filter((beat) => beat.text.trim() && beat.endSec > beat.startSec)
+    .filter((beat) => stripCaptionEmoji(beat.text) && beat.endSec > beat.startSec)
     .map((beat) => `Dialogue: 0,${assClock(beat.startSec)},${assClock(beat.endSec)},Caption,,0,0,0,,${assText(beat.text)}`)
+  const styles = [assStyle('Caption', look, CAPTION_SIZE, look.textHex, { hex: look.boxHex, alpha: look.boxAlpha, pad: CAPTION_BOX_PAD, whole: true }, margin)]
+  if (endCard) {
+    const ground = assColour(look.boxHex, 0x30)
+    styles.push(
+      `Style: EndGround,${look.fontName},10,${ground},${ground},&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1`,
+      assStyle('EndTitle', look, 64, look.textHex, null),
+      assStyle('EndBody', look, 52, look.textHex, null),
+      assStyle('EndCta', look, 60, look.accentTextHex, { hex: look.accentHex, alpha: 0, pad: 22 }),
+    )
+  }
   return [
     '[Script Info]',
     'ScriptType: v4.00+',
@@ -498,12 +627,13 @@ export function buildCaptionAss(beats: readonly AdCaptionBeat[], options: Captio
     'WrapStyle: 0',
     '',
     '[V4+ Styles]',
-    'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
-    `Style: Caption,${AD_CAPTION_BURN_STYLE.fontName},${AD_CAPTION_BURN_STYLE.fontSize},&H00FFFFFF,&H00FFFFFF,&H00000000,&H8C000000,-1,0,0,0,100,100,0,0,3,${AD_CAPTION_BURN_STYLE.boxPadPx},0,8,${REEL_SAFE_RECT.x},${REEL_SAFE_RECT.x},${margin},1`,
+    STYLE_FORMAT,
+    ...styles,
     '',
     '[Events]',
     'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
     ...lines,
+    ...(endCard ? endCardEvents(endCard) : []),
     '',
   ].join('\n')
 }
@@ -664,16 +794,75 @@ function commandText(result: unknown): string {
   return ''
 }
 
-async function binaryHasDrawtext(binary: string): Promise<boolean> {
+async function binaryFilters(binary: string): Promise<string> {
   try {
     const result = await execFileAsync(binary, ['-hide_banner', '-filters'], {
       timeout: 15_000,
       maxBuffer: 4 * 1024 * 1024,
     })
-    return /\bdrawtext\b/.test(commandText(result))
+    return commandText(result)
   } catch {
-    return false
+    return ''
   }
+}
+
+type ClipProbe = { width: number | null; height: number | null; durationSeconds: number | null; hasAudio: boolean }
+
+/**
+ * Display size and length of the stored clip, from the reel probe on the binary handed in.
+ * Loaded late for the same reason as `usableBinary` (ENG-2032).
+ */
+async function probeClip(binary: string, source: string): Promise<ClipProbe> {
+  const { probeMedia } = await import('@/lib/clip-reel/compose-seventy-thirty')
+  return probeMedia(source, binary)
+}
+
+/** Scale a 9:16 clip up (or down) to the 1080×1920 phone frame. */
+const PHONE_SCALE = `scale=${REEL_FRAME.width}:${REEL_FRAME.height}:flags=lanczos,setsar=1`
+
+/** Logo bytes as a file ffmpeg reads by its extension. Anything else is not drawn. */
+function logoExtension(bytes: Buffer): string | null {
+  if (bytes.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47]))) return 'png'
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) return 'jpg'
+  if (bytes.subarray(0, 4).toString('latin1') === 'RIFF' && bytes.subarray(8, 12).toString('latin1') === 'WEBP') return 'webp'
+  return null
+}
+
+/**
+ * The brand look, read late so the caption route bundle stays small (the ENG-2032 rule). Any failure
+ * is the default look.
+ */
+async function captionLook(client: SupabaseClient, publisherId: string): Promise<AdCaptionLook> {
+  try {
+    const { loadAdCaptionLook } = await import('@/lib/ads/ad-caption-brand')
+    return await loadAdCaptionLook(client, publisherId)
+  } catch (error) {
+    console.warn('[ad-captions] brand look not loaded', publisherId, error instanceof Error ? error.message : error)
+    return DEFAULT_AD_CAPTION_LOOK
+  }
+}
+
+/**
+ * The end card: the record's product and offer, the cta (saved, else the last cta beat), the handle and logo.
+ * Left off when it would take the ad past 30 s, so the file still passes check_ad's length check.
+ */
+export function planEndCard(
+  record: Pick<AdCaptionRecord, 'beats' | 'endCard'>,
+  look: AdCaptionLook,
+  clipSec: number | null,
+): EndCardPlan | null {
+  if (!clipSec) return null
+  if (clipSec + END_CARD_SECONDS > END_CARD_MAX_AD_SECONDS) return null
+  const ctaBeat = [...record.beats].reverse().find((beat) => beat.role === 'cta')
+  const card: EndCardPlan = {
+    startSec: clipSec,
+    product: record.endCard?.product,
+    offer: record.endCard?.offer,
+    cta: record.endCard?.cta ?? ctaBeat?.text,
+    handle: look.handle,
+    hasLogo: Boolean(look.logo && logoExtension(look.logo)),
+  }
+  return card.product || card.offer || card.cta || card.hasLogo ? card : null
 }
 
 function burnOptionsFromRecord(record: AdCaptionRecord): CaptionBurnOptions {
@@ -714,57 +903,112 @@ export async function localSpeechWords(mediaPath: string): Promise<SpeechWord[] 
   }
 }
 
-async function captionFilter(binary: string, beats: readonly AdCaptionBeat[], dir: string, options: CaptionBurnOptions = {}): Promise<string> {
-  if (await binaryHasDrawtext(binary)) {
-    const filter = buildCaptionDrawtextFilter(beats, options)
-    if (!filter) throw new Error('no caption text')
-    return filter
-  }
-  const script = buildCaptionAss(beats, options)
+/** `untilSec`: the held end card's end, so the sound is padded with silence to it. */
+type EncodePlan = { filterArgs: string[]; extraInputs: string[]; untilSec: number | null }
+
+async function assEncodePlan(
+  dir: string,
+  record: AdCaptionRecord,
+  look: AdCaptionLook,
+  probe: ClipProbe,
+  options: CaptionBurnOptions,
+): Promise<EncodePlan> {
+  const endCard = planEndCard(record, look, probe.durationSeconds)
+  const script = buildCaptionAss(record.beats, look, endCard, options)
   if (!script.includes('Dialogue:')) throw new Error('no caption text')
   const assPath = join(dir, 'captions.ass')
   await writeFile(assPath, script)
-  let fonts = ''
-  if (existsSync(CAPTION_FONT)) {
-    const fontsDir = join(dir, 'fonts')
-    await mkdir(fontsDir)
-    await copyFile(CAPTION_FONT, join(fontsDir, 'Inter.ttf'))
-    fonts = `:fontsdir=${filterPath(fontsDir)}`
+  const fontsDir = join(dir, 'fonts')
+  await mkdir(fontsDir)
+  if (existsSync(CAPTION_FONT)) await copyFile(CAPTION_FONT, join(fontsDir, 'Inter.ttf'))
+  if (look.fontFile) await writeFile(join(fontsDir, look.fontFile.fileName), look.fontFile.bytes)
+  const hold = endCard ? `,tpad=stop_mode=clone:stop_duration=${END_CARD_SECONDS}` : ''
+  const captions = `${PHONE_SCALE}${hold},subtitles=${filterPath(assPath)}:fontsdir=${filterPath(fontsDir)}`
+  const logoType = endCard?.hasLogo && look.logo ? logoExtension(look.logo) : null
+  if (!endCard || !logoType || !look.logo) {
+    return { filterArgs: ['-vf', captions], extraInputs: [], untilSec: endCard ? endCard.startSec + END_CARD_SECONDS : null }
   }
-  return `subtitles=${filterPath(assPath)}${fonts}`
+  const logoPath = join(dir, `logo.${logoType}`)
+  await writeFile(logoPath, look.logo)
+  const box = END_CARD_LOGO_BOX
+  const graph = [
+    `[0:v]${captions}[cap]`,
+    `[1:v]scale=w=${box.width}:h=${box.height}:force_original_aspect_ratio=decrease[logo]`,
+    `[cap][logo]overlay=x=(W-w)/2:y=${box.top}+(${box.height}-h)/2:enable='gte(t\\,${endCard.startSec.toFixed(2)})'[out]`,
+  ].join(';')
+  return {
+    filterArgs: ['-filter_complex', graph, '-map', '[out]', '-map', '0:a?'],
+    extraInputs: ['-i', logoPath],
+    untilSec: endCard.startSec + END_CARD_SECONDS,
+  }
 }
 
 async function drawCaptions(
   binary: string,
   client: SupabaseClient,
   row: CaptionRow,
-  beats: readonly AdCaptionBeat[],
-  options: CaptionBurnOptions = {},
+  record: AdCaptionRecord,
 ): Promise<Buffer> {
   const dir = await mkdtemp(join(tmpdir(), 'ad-captions-'))
   const source = join(dir, 'in.mp4')
   const dest = join(dir, 'out.mp4')
   try {
     await writeSourceFile(client, row, source)
-    const words = await localSpeechWords(source)
-    const filter = await captionFilter(binary, beats, dir, words ? { ...options, words } : options)
-    const args = [
-      '-hide_banner', '-loglevel', 'error', '-y',
-      '-i', source,
-      '-vf', filter,
-      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-pix_fmt', 'yuv420p',
-    ]
-    const tail = ['-movflags', '+faststart', dest]
-    try {
-      await execFileAsync(binary, [...args, '-c:a', 'aac', '-b:a', '128k', ...tail], { timeout: CAPTION_FFMPEG_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 })
-    } catch (error) {
-      const message = error instanceof Error ? error.message : ''
-      if (!/audio|stream map|matches no streams/i.test(message)) throw error
-      await execFileAsync(binary, [...args, '-an', ...tail], { timeout: CAPTION_FFMPEG_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 })
-    }
+    await renderCaptionedClip(binary, dir, source, dest, record, () => captionLook(client, row.publisher_id))
     return await readFile(dest)
   } finally {
     await rm(dir, { recursive: true, force: true })
+  }
+}
+
+/**
+ * The encode on local files: probe, refuse a clip that is not 9:16, then burn. `dir` holds the script,
+ * fonts and logo. Exported so the look can be checked locally without touching storage.
+ */
+export async function renderCaptionedClip(
+  binary: string,
+  dir: string,
+  source: string,
+  dest: string,
+  record: AdCaptionRecord,
+  loadLook: () => Promise<AdCaptionLook>,
+): Promise<void> {
+  const probe = await probeClip(binary, source)
+  // A clip that is not 9:16 fails with a message the person reads as is; the original stays the file.
+  const refusal = phoneShapeRefusal(probe.width ?? 0, probe.height ?? 0)
+  if (refusal) throw new Error(refusal)
+  // ENG-2070: the plan's caption style and placement, timed to the spoken words when a local transcript matches.
+  const words = await localSpeechWords(source)
+  const base = burnOptionsFromRecord(record)
+  const options = words ? { ...base, words } : base
+  const filters = await binaryFilters(binary)
+  let plan: EncodePlan
+  if (!/\bsubtitles\b/.test(filters) && /\bdrawtext\b/.test(filters)) {
+    // A binary without libass: the plain look, no end card. Logged, so a production binary that lost
+    // libass shows up instead of quietly shipping the old look.
+    console.warn('[ad-captions] ffmpeg has no libass: plain captions, no box or end card')
+    const filter = buildCaptionDrawtextFilter(record.beats, options)
+    if (!filter) throw new Error('no caption text')
+    plan = { filterArgs: ['-vf', `${PHONE_SCALE},${filter}`], extraInputs: [], untilSec: null }
+  } else {
+    plan = await assEncodePlan(dir, record, await loadLook(), probe, options)
+  }
+  const args = [
+    '-hide_banner', '-loglevel', 'error', '-y',
+    '-i', source,
+    ...plan.extraInputs,
+    ...plan.filterArgs,
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-pix_fmt', 'yuv420p',
+  ]
+  // The held end card is longer than the sound: pad the sound with silence to the video's end.
+  const audio = plan.untilSec && probe.hasAudio ? ['-af', `apad=whole_dur=${plan.untilSec.toFixed(2)}`] : []
+  const tail = ['-movflags', '+faststart', dest]
+  try {
+    await execFileAsync(binary, [...args, ...audio, '-c:a', 'aac', '-b:a', '128k', ...tail], { timeout: CAPTION_FFMPEG_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 })
+  } catch (error) {
+    const message = error instanceof Error ? error.message : ''
+    if (!/audio|stream map|matches no streams/i.test(message)) throw error
+    await execFileAsync(binary, [...args, '-an', ...tail], { timeout: CAPTION_FFMPEG_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 })
   }
 }
 
@@ -909,7 +1153,7 @@ export async function burnStoredAdCaptions(
   if (!won) return { state: 'busy' }
   const held = { ...row, options: withRecord(row.options, burning) }
   try {
-    const burned = await drawCaptions(ffmpeg, client, held, burning.beats, burnOptionsFromRecord(burning))
+    const burned = await drawCaptions(ffmpeg, client, held, burning)
     const ready = await publishCaption(client, held, burning, burned)
     return { state: 'ready', videoUrl: ready.captionedVideoUrl }
   } catch (error) {

@@ -21,7 +21,7 @@ import {
   asOverridableRefusal,
   type ClaimCheckRefusal,
 } from '@/components/workspace/ClaimCheckOverrideDialog'
-import { xCarouselImageNote, type PostType, type SocialPlatform } from '@/lib/social/posting-registry'
+import { imageCarouselSlides, xCarouselImageNote, type PostType, type SocialPlatform } from '@/lib/social/posting-registry'
 import { keepSignedLinks } from '@/lib/storage/keep-signed-links'
 import { useSignedLinkRefresh } from '@/hooks/use-signed-link-refresh'
 
@@ -488,6 +488,7 @@ export function PublishDialog({
           defaultText={defaultText}
           photoCredits={detail?.photoCredits ?? []}
           mediaNote={activeSocial.platform === 'x' && activeSocial.postType === 'image_tweet' ? xImageNote : null}
+          slides={imageCarouselSlides(detail?.content, detail?.generatedImageUrls)}
           articleTitle={detail?.title}
           workspaceId={workspaceId}
           onPosted={() => void loadDetail(true)}

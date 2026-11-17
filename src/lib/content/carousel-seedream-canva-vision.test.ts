@@ -11,6 +11,7 @@ import {
   applySeedreamLayerFonts,
   absorbSeedreamColorDuplicates,
   bindSeedreamTextToStoredCopy,
+  storedHeadlineIsCovered,
   geminiBoxToNormalized,
   joinSeedreamLineRuns,
   parseCopyrightFlags,
@@ -135,6 +136,19 @@ describe('bindSeedreamTextToStoredCopy', () => {
       [2, spec(2, [[{ text: 'Mayor signs budget', color: '#000000' }]])],
     ])
     expect(bindSeedreamTextToStoredCopy(specs, [{ field: 'headline', value: 'Mayor signs budget' }]).size).toBe(1)
+  })
+
+  it('says the headline is missing when only a body fragment was placed', () => {
+    const specs = new Map([[4, spec(4, [[{ text: 'West Terminal', color: '#ffffff' }]])]])
+    const copy = [
+      { field: 'headline' as const, value: 'Dh2 billion approved for Airport-Metro link' },
+      { field: 'body' as const, value: 'Route 2020 gets three kilometres and two new stations connecting to Al Maktoum Airport City West Terminal.' },
+    ]
+    expect(storedHeadlineIsCovered(specs, copy)).toBe(false)
+    expect(storedHeadlineIsCovered(
+      new Map([[4, spec(4, [[{ text: 'Dh2 billion approved for Airport-Metro link', color: '#ffffff' }]])]]),
+      copy,
+    )).toBe(true)
   })
 
   const text = (bound: Map<number, SeedreamTextLayerSpec>, zIndex: number) => (

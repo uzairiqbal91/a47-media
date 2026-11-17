@@ -47,7 +47,7 @@ const bodySchema = z.object({
 
 function seedanceChatVersion(modelId: string): Exclude<SeedanceEnhanceVersion, '1.5'> | null {
   if (!isSeedance2(modelId)) return null
-  return modelId === 'seedance-2-5' ? '2.5' : '2.0'
+  return modelId === 'seedance-2-5' || modelId === 'seedance-2-5-flash' ? '2.5' : '2.0'
 }
 
 /** Hard ceiling for the PROMPT trailer — matches the target model's Run validator when known. */

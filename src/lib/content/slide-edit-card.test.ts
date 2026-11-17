@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { ALL_EDITORS_REFUSED_PREFIX, BACKUPS_FAILED_PREFIX, failedEditCopy } from './slide-edit-card'
 
-import { readSlideEditApply, slideEditLine, slideEditReadyCopy } from './slide-edit-card'
+import { editShowedNoChange, readSlideEditApply, slideEditLine, slideEditNoteTone, slideEditReadyCopy } from './slide-edit-card'
 
 describe('slideEditLine (ENG-2010)', () => {
   const at = '2026-11-10T08:00:00.000Z'
@@ -62,5 +62,39 @@ describe('slideEditReadyCopy', () => {
     expect(slideEditReadyCopy({ status: 'applied', variant_id: 'v', at: '' }, 2).title).toBe('Slide 2 changed')
     expect(slideEditReadyCopy({ status: 'kept', reason: 'published', at: '' }, 2).message).toContain('the piece was already published')
     expect(slideEditReadyCopy(null, 2).message).toContain('The source is unchanged')
+  })
+})
+
+describe('no visible change (ENG-2133)', () => {
+  const at = '2026-11-10T08:00:00.000Z'
+
+  it('says the slide looks the same instead of "changed", as a warning', () => {
+    const edit = { state: 'applied' as const, slides: [2], at, reason: 'no_visible_change' as const }
+    expect(slideEditLine({ reviewStatus: 'pending_review', slideEdit: edit }))
+      .toBe('Slide 2: no visible change — try describing the change again (the earlier version is kept in the versions list).')
+    expect(slideEditNoteTone(edit)).toBe('warning')
+    expect(slideEditNoteTone({ state: 'applied', slides: [2], at })).toBe('success')
+    expect(slideEditNoteTone({ state: 'kept', slides: [2], at, reason: 'busy' })).toBe('warning')
+    expect(slideEditNoteTone({ state: 'failed', slides: [2], at })).toBe('danger')
+  })
+
+  it('the editor says no visible change in a warning tone; a changed edit stays a success', () => {
+    const copy = slideEditReadyCopy({ status: 'applied', variant_id: 'v', at: '', no_visible_change: true }, 2)
+    expect(copy.title).toBe('No visible change on slide 2')
+    expect(copy.message).toContain('Try describing the change again (the earlier version is kept in the versions list).')
+    expect(copy.tone).toBe('warning')
+    expect(slideEditReadyCopy({ status: 'applied', variant_id: 'v', at: '' }, 2).tone).toBe('success')
+    expect(slideEditReadyCopy({ status: 'kept', reason: 'busy', at: '' }, 2).tone).toBe('warning')
+  })
+
+  it('reads the flag from the outcome and the check from the edited version', () => {
+    expect(readSlideEditApply({ edit_apply: { status: 'applied', variant_id: 'v', at: 'x', no_visible_change: true } }))
+      .toEqual({ status: 'applied', variant_id: 'v', at: 'x', no_visible_change: true })
+    expect(readSlideEditApply({ edit_apply: { status: 'applied', variant_id: 'v', at: 'x', no_visible_change: 'yes' } }))
+      .toEqual({ status: 'applied', variant_id: 'v', at: 'x' })
+    expect(editShowedNoChange({ edit_visible_change: { changed_ratio: 0, unchanged: true } })).toBe(true)
+    expect(editShowedNoChange({ edit_visible_change: { changed_ratio: 0.3, unchanged: false } })).toBe(false)
+    expect(editShowedNoChange({ edit_visible_change: null })).toBe(false)
+    expect(editShowedNoChange(null)).toBe(false)
   })
 })

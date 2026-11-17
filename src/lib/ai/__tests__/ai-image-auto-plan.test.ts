@@ -52,7 +52,9 @@ describe('AI image Auto plan policy', () => {
       'seedream',
     ])
     // ENG-1138 — every model a request may choose; GPT Image 2 is retired and never planned.
-    expect(candidates.map(candidate => candidate.model).sort()).toEqual([...VALID_MODELS].sort())
+    // ENG-2140 — Seedream 5.5 is a manual choice only; Auto does not plan it yet.
+    expect(candidates.map(candidate => candidate.model).sort())
+      .toEqual(VALID_MODELS.filter(model => model !== 'seedream-5-5').sort())
     expect(candidates.map(candidate => candidate.model)).not.toContain('gpt-image-2')
   })
 

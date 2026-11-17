@@ -17,6 +17,8 @@ export const FOOTER_COLUMNS: { heading: string; links: { label: string; href: st
       { label: 'Contact', href: '/contact' },
       // ENG-1811: the ad-testing studio's lead page (Andre, 1 Nov: linked in the footer, indexed).
       { label: 'Video ads for e-commerce', href: '/ads' },
+      // ENG-2143: A47 inside Claude and ChatGPT (Andre, 17 Nov: footer and a homepage banner, not the header).
+      { label: 'A47 for Claude and ChatGPT', href: '/mcp' },
     ],
   },
   {

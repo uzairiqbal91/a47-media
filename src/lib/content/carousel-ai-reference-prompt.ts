@@ -1135,6 +1135,11 @@ export interface CarouselPaintedCopyCorrections {
   outsideShape?: string[]
   /** ENG-1950 — copy lines the last paint spelled right but drew a letter of wrong (also in `linesToPaint`). */
   malformedLetters?: string[]
+  /**
+   * ENG-2133 — set on a slide repainted because its type came out too small: the least headline capital
+   * height (px) it keeps. A correction of its words then never tells it to set the type smaller.
+   */
+  keepHeadlineCapPx?: number
 }
 
 /** Does a correction tell the repaint anything? PURE. */
@@ -1247,7 +1252,10 @@ function copyCorrectionRule(corrections: CarouselPaintedCopyCorrections | undefi
     corrections.outsideShape?.length
       ? ` The last paint let ${corrections.outsideShape.length === 1 ? 'this line' : 'these lines'} run outside the panel, box or shape ${corrections.outsideShape.length === 1 ? 'it is' : 'they are'} set in: ${corrections.outsideShape.map((line) => `"${line}"`).join('; ')}. Keep every line wholly inside its shape, with clear space to the shape's border: wrap it, set it smaller, or make the shape big enough to hold it.`
       : '',
-    ' Set the type smaller rather than drop or abbreviate anything.',
+    // ENG-2133 — a slide repainted for type that came out too small is never told to set it smaller.
+    corrections.keepHeadlineCapPx
+      ? ` Keep the headline's capital letters at least about ${Math.round(corrections.keepHeadlineCapPx)} px tall: wrap a line onto the next rather than set it smaller, and never drop or abbreviate anything.`
+      : ' Set the type smaller rather than drop or abbreviate anything.',
   ].join('')
 }
 
@@ -1480,6 +1488,16 @@ export function legibilityRepaintClosingNote(words: readonly string[]): string {
 }
 
 /**
+ * ENG-2133 (A47 News, prod: painted slides set much smaller than their siblings) — the last word on a slide
+ * repainted because its headline's measured capitals came out well under the size its STYLE reference (or
+ * the rest of the deck) sets.
+ */
+export function typeSizeRepaintClosingNote(targetCapPx: number, measuredCapPx: number): string {
+  const target = Math.round(targetCapPx)
+  return `TYPE SIZE: on this slide's first paint the headline's capital letters were about ${Math.round(measuredCapPx)} px tall, much smaller than the rest of this carousel. Set the headline with capital letters about ${target} px tall, never under about ${capHeightFloorPx(target)} px: wrap it onto more lines where it needs them rather than set it smaller, and set the body in proportion. Keep this slide's words, picture and typefaces as they are.`
+}
+
+/**
  * ENG-2061 — the last word on a slide painting its own picture with no deck anchor yet (no subject
  * rule to carry it): what the operator's picture note asked this slide's picture to show.
  */
@@ -1634,12 +1652,32 @@ export function styleShowsNoDecoration(profile: StyleProfileInput, manifest: Pic
 }
 
 /** The STYLE reference a manifest routes its slide to (never the DECK ANCHOR). */
-function routedStylePosition(manifest: Pick<CarouselReferenceManifest, 'entries'>): number | undefined {
+export function routedStylePosition(manifest: Pick<CarouselReferenceManifest, 'entries'>): number | undefined {
   return manifest.entries.find((entry) => (entry.role === 'style' || entry.role === 'layout') && !isDeckReference(entry))?.position
 }
 
 /** A serif or sans capital is about this share of its font size tall. */
 const CAP_HEIGHT_PER_FONT_PX = 0.7
+/** ENG-2133 — the least share of its STYLE reference's type size a painted slide's copy is set at. */
+const TYPE_SIZE_FLOOR_SHARE = 0.85
+
+/**
+ * The capital height (px) a type size sets: the one number the TYPE SIZE line states and the deck's size
+ * check measures against (ENG-2133), so the two never drift. PURE.
+ */
+export function capHeightPx(sizePx: number): number {
+  return Math.round(sizePx * CAP_HEIGHT_PER_FONT_PX)
+}
+
+/** ENG-2133 — the type size (px) whose capitals are `capPx` tall: {@link capHeightPx} the other way. PURE. */
+export function fontSizeForCapHeightPx(capPx: number): number {
+  return Math.round(capPx / CAP_HEIGHT_PER_FONT_PX)
+}
+
+/** ENG-2133 — the least capital height (px) a slide keeps of a wanted one: about 85% of it. PURE. */
+export function capHeightFloorPx(capPx: number): number {
+  return Math.round(capPx * TYPE_SIZE_FLOOR_SHARE)
+}
 
 /**
  * The TYPE SIZE line: the reference's sizes, never larger. The reference's line count is information,
@@ -1647,7 +1685,7 @@ const CAP_HEIGHT_PER_FONT_PX = 0.7
  * also says the window keeps its height, and where the reference sets its headline over the photo.
  */
 export function referenceTypeSizeRule(sizes: CarouselReferenceTypeSizes, slide: { height: number }, options: { window?: boolean } = {}): string {
-  const cap = (sizePx: number) => Math.round(sizePx * CAP_HEIGHT_PER_FONT_PX)
+  const cap = capHeightPx
   const pct = (sizePx: number) => Math.round((cap(sizePx) / slide.height) * 1000) / 10
   const parts = [
     ...(sizes.headline ? [`its headline with capital letters about ${pct(sizes.headline.sizePx)}% of the slide's height tall (about ${cap(sizes.headline.sizePx)} px on your canvas)`] : []),
@@ -1655,8 +1693,12 @@ export function referenceTypeSizeRule(sizes: CarouselReferenceTypeSizes, slide: 
     ...(sizes.body ? [`its body text at about ${Math.round(sizes.body.sizePx)} px type (capital letters about ${cap(sizes.body.sizePx)} px, ${pct(sizes.body.sizePx)}% of the height), in the case the copy is written in`] : []),
   ]
   const lines = sizes.headline?.lines
+  // ENG-2133 — a ceiling alone let a painted slide come out much smaller than its siblings: a floor too.
+  const least = sizes.headline
+    ? `headline capitals at least ~${capHeightFloorPx(cap(sizes.headline.sizePx))} px`
+    : `body capitals at least ~${capHeightFloorPx(cap(sizes.body!.sizePx))} px`
   return [
-    `- TYPE SIZE — HARD LIMIT: this slide's STYLE reference sets ${parts.join(', and ')}. Set this slide's copy at those sizes, never larger.`,
+    `- TYPE SIZE — HARD LIMIT: this slide's STYLE reference sets ${parts.join(', and ')}. Set this slide's copy at those sizes: never larger, and never smaller than about 85% of them (${least}).`,
     ...(lines ? [`The reference's headline takes ${lines} line${lines === 1 ? '' : 's'}; use as many lines as this headline needs at that size, within the TEXT SAFE AREA.`] : []),
     ...(options.window
       ? [
@@ -1733,7 +1775,7 @@ export function buildCarouselAiRawReferencePrompt(params: {
 
 TEXT SAFE AREA — HARD CONSTRAINT:${trimLine}
 - Every glyph of every text element must keep a clear margin of at least ${px.top}px from the top, ${px.right}px from the right, ${px.bottom}px from the bottom and ${px.left}px from the left edge.
-- No text may be cropped or bleed off an edge. If the copy will not fit, set it smaller — never let a character leave the safe area.
+- No text may be cropped or bleed off an edge. If the copy will not fit, wrap it onto more lines first; set it smaller only if it still will not fit — never let a character leave the safe area.
 - ${safeArea.instagram.enforcement === 'hard'
     ? 'Decorative shapes may extend past it. Text and the brand mark may not: both stay inside the Instagram safe zone, clear of the slide counter.'
     : 'Decorative shapes and the brand mark may extend past it. Text may not.'}

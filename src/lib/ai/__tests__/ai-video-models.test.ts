@@ -76,6 +76,7 @@ describe('model family presentation', () => {
     ])
     expect(groups.find(group => group.family === 'seedance')?.models).toEqual([
       'seedance-2-5',
+      'seedance-2-5-flash',
       'seedance-2-0',
     ])
   })
@@ -132,6 +133,7 @@ describe('model family presentation', () => {
     ])
     expect(groups.find(group => group.provider === 'byteplus')?.products.map(product => product.label)).toEqual([
       'Seedance 2.5',
+      'Seedance 2.5 Flash',
       'Seedance 2.0',
     ])
     expect(groups.find(group => group.provider === 'dashscope')?.products.map(product => product.label)).toEqual([
@@ -384,6 +386,7 @@ describe('Kling registry entries (ENG-205)', () => {
     // happyhorse-1.0-*) rode along on this un-hide.
     expect(visible).toEqual([
       'seedance-2-5',
+      'seedance-2-5-flash',
       'seedance-2-0',
       'gemini-omni-flash',
       'happyhorse-1.1-t2v',
@@ -501,6 +504,7 @@ describe('registry-derived bounds match the pre-refactor route behaviour (ENG-20
     ['seedance-2-0-fast',  { min: 4, max: 15, resDefault: '720p', audio: true }],
     ['seedance-2-0-mini',  { min: 4, max: 15, resDefault: '720p', audio: true }],
     ['seedance-2-5',       { min: 4, max: 30, resDefault: '480p', audio: true }],
+    ['seedance-2-5-flash', { min: 4, max: 30, resDefault: '480p', audio: true }],
     ['gemini-omni-flash',  { min: 10, max: 10, resDefault: '720p', audio: undefined }],
     ['happyhorse-1.0-t2v', { min: 2, max: 15, resDefault: '720P', audio: undefined }],
     ['happyhorse-1.0-i2v', { min: 2, max: 15, resDefault: '720P', audio: undefined }],

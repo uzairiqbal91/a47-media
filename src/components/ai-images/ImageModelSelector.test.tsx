@@ -12,7 +12,7 @@ describe('ImageModelSelector', () => {
     await user.click(screen.getByRole('button', { name: 'Choose image model' }))
 
     const options = screen.getAllByRole('option')
-    expect(options).toHaveLength(5)
+    expect(options).toHaveLength(6)
     expect(screen.queryByRole('option', { name: 'Auto' })).not.toBeInTheDocument()
   })
 
@@ -89,6 +89,7 @@ describe('ImageModelSelector', () => {
     expect(options.map(option => option.getAttribute('aria-label'))).toEqual([
       'Seedream 5.0',
       'Seedream 5.0 Pro',
+      'Seedream 5.5',
       'GPT Image 2.5',
       'Nano Banana Flash',
       'Nano Banana Pro',

@@ -2,7 +2,8 @@ import { submitFalQueueInput, type FalSeedanceEndpointId } from '@/lib/ai/fal-kl
 
 /** The fal endpoint a Seedance face overflow job is sent to (and later polled under). */
 export function falSeedanceFaceEndpoint(model: string): FalSeedanceEndpointId {
-  return model === 'seedance-2-5'
+  // ENG-2134: fal has no Flash endpoint; a Flash overflow runs on Seedance 2.5 at 2.5's quoted price.
+  return model === 'seedance-2-5' || model === 'seedance-2-5-flash'
     ? 'bytedance/seedance-2.5/reference-to-video'
     : 'bytedance/seedance-2.0/reference-to-video'
 }
