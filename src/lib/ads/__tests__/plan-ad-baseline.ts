@@ -13,6 +13,9 @@
  * templates (talking head, reaction, presenter, versus, problem), whose middle beats were spoken with no caption.
  * ENG-2070 items 5 and 6: the slideshow and image shots no longer ask for room for a headline or an offer,
  * and the image plan notes that its captions are not added. That moves the slideshow and image hashes.
+ * ENG-2072: the texture beats and the H6 opening are worded for any product (skincare wording moves behind
+ * `category: 'skincare-beauty'`), and unboxing no longer assumes a box. H6 is planned on every template here,
+ * so every video hash moves; outside texture, unboxing and H6 no plan changed (checked against staging 516b7a6ac).
  */
 import { createHash } from 'node:crypto'
 import { AD_TEMPLATES } from '@/lib/ads/ad-templates'

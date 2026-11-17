@@ -10,7 +10,7 @@
  * holds the vault's hook numbers only: the phrasings are HubSpot's and are not A47 copy.
  */
 
-import type { AdFormatId } from '@/lib/ads/ad-templates'
+import type { AdCategory, AdFormatId } from '@/lib/ads/ad-templates'
 
 /** What the ad is for. Sets the default call to action and which hook patterns fit. Default `sales`. */
 export const AD_GOALS = ['awareness', 'sales', 'leads'] as const
@@ -49,6 +49,8 @@ export type AdHookPattern = {
     /** `null` drops the spoken hook line; unset keeps the template's own. */
     line?: string | null
   }
+  /** ENG-2072: the hook action reworded for one product category. Unlisted categories keep `hook.action`. */
+  hookActionByCategory?: Partial<Record<AdCategory, string>>
   /** Overrides the style's caption style for the hook caption only. */
   hookCaptions?: 'headline' | 'word-by-word'
 }
@@ -153,9 +155,14 @@ export const AD_HOOK_PATTERNS: readonly AdHookPattern[] = [
     seeAlso: [],
     hook: {
       camera: 'Extreme macro, slow motion.',
-      action: 'The texture of {product} up close: a drop spreads, a surface gives.',
+      action: 'The surface of {product} up close: it catches the light and gives under a touch.',
       onScreen: '{hook}',
       line: null,
+    },
+    // ENG-2072: the opening above suits any product. Skincare keeps the drop; food and drink are poured or cut.
+    hookActionByCategory: {
+      'skincare-beauty': 'The texture of {product} up close: a drop spreads, a surface gives.',
+      'food-drink': '{product} up close as it is poured, cut or pulled apart.',
     },
     hookCaptions: 'headline',
   },
@@ -212,6 +219,12 @@ export const AD_HOOK_PATTERNS: readonly AdHookPattern[] = [
 ]
 
 /** Takes the id (`h4`, `H4`) or the name, in any case. */
+/** ENG-2072: the pattern with its hook action worded for the product's category, when it has one. */
+export function adHookPatternForCategory(pattern: AdHookPattern, category: AdCategory | undefined): AdHookPattern {
+  const action = category ? pattern.hookActionByCategory?.[category] : undefined
+  return action ? { ...pattern, hook: { ...pattern.hook, action } } : pattern
+}
+
 export function findAdHookPattern(idOrName: string): AdHookPattern | null {
   const key = idOrName.trim().toLowerCase()
   const slug = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')

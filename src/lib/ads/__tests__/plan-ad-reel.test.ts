@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { AD_VIDEO_TEMPLATES, REEL_DEFAULT_LINES } from '../ad-templates'
+import { AD_VIDEO_TEMPLATES, adReelLines, findAdTemplate } from '../ad-templates'
 import { adPlanCaptions, planAd, type AdBrief, type AdPlan } from '../plan-ad'
 
 function reel(brief: Partial<AdBrief> = {}): AdPlan {
@@ -42,7 +42,8 @@ describe('planAd in reel mode (ENG-2037)', () => {
     expect(plan.beats.some((beat) => beat.job === 'offer' || beat.job === 'cta')).toBe(false)
     expect(plan.captions.map((caption) => caption.text).join(' ')).not.toMatch(/Free shipping|Shop now/)
     expect(plan.prompt).not.toMatch(/Free shipping|Shop now/)
-    expect(plan.captions.at(-1)?.text).toBe(REEL_DEFAULT_LINES.send)
+    // ENG-2072: the stand-in send line is the template's own.
+    expect(plan.captions.at(-1)?.text).toBe(adReelLines(findAdTemplate('texture')!).send)
     expect(plan.notes).toContain('A Reel has no offer or shop line, so offer and cta were not used. It ends on the send line.')
     expect(plan.missing).not.toContain('offer')
     expect(plan.missing).not.toContain('cta')

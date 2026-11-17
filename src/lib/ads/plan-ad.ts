@@ -21,7 +21,8 @@ import {
   AD_TEMPLATE_MAX_DEFAULT,
   AD_TEMPLATES,
   REEL_BEATS,
-  REEL_DEFAULT_LINES,
+  adReelLines,
+  adTemplateForCategory,
   REEL_DURATION_MAX,
   REEL_DURATION_MIN,
   adTemplateMaxSec,
@@ -30,6 +31,7 @@ import {
   type AdAudience,
   type AdBeat,
   type AdBeatJob,
+  type AdCast,
   type AdCategory,
   type AdMode,
   type AdProductNeed,
@@ -37,7 +39,7 @@ import {
 } from '@/lib/ads/ad-templates'
 import { AD_STYLES, findAdStyle, type AdStyle } from '@/lib/ads/ad-styles'
 import { REEL_FRAME, REEL_SAFE_RECT } from '@/lib/clip-reel/reel-safe-zone'
-import { AD_HOOK_PATTERNS, AD_HOOK_VAULT_SOURCE, findAdHookPattern, type AdGoal, type AdHookPattern } from '@/lib/ads/ad-hooks'
+import { AD_HOOK_PATTERNS, AD_HOOK_VAULT_SOURCE, adHookPatternForCategory, findAdHookPattern, type AdGoal, type AdHookPattern } from '@/lib/ads/ad-hooks'
 import { checkAdPlan, planCheckNotes, type PlanCheck } from '@/lib/ads/plan-check'
 
 export const AD_VIDEO_MODEL = 'seedance-2-5' as const
@@ -214,7 +216,13 @@ export type AdBrief = {
   labelText?: string
   /** The competitor ad's measured shots. Used for the timeline when they keep plan_ad's rules. Not used for a Reel. */
   shots?: AdShot[]
-  /** Reel only: what the viewer gets if they stay (2–4 s), the reopening line, and the send line. */
+  /**
+   * ENG-2072: the product's category. A template or hook pattern with wording for it uses that wording
+   * (texture: skincare keeps the drop and the skin; food and drink are poured, cut or pulled apart).
+   * Unset or `any` keeps the wording that suits any product.
+   */
+  category?: AdCategory
+  /** Reel only: what the viewer gets if they stay (2–4 s), the reopening line, and the send line. Unset: the template's own Reel lines. */
   promise?: string
   rehook?: string
   send?: string
@@ -908,17 +916,30 @@ function fitShots(
 }
 
 /**
- * A template beat's shot for a Reel beat. It prefers a matching beat the Reel has not used yet, so each
- * new beat is a new shot; when every match is used, the one used longest ago repeats, never the last one.
- * `used` maps a template beat to the Reel beat that last used it.
+ * A shot for a Reel beat. It takes a matching template beat the Reel has not used yet. When every match
+ * is used it takes the template's next Reel-only shot (ENG-2072), then any template beat not used yet, so
+ * no action shows twice. Only a template with too few shots repeats, and then the one used longest ago,
+ * never the last one. `used` maps a shot to the Reel beat that last used it.
  */
-function borrowedShot(beats: readonly AdBeat[], from: readonly AdBeatJob[], used: Map<AdBeat, number>, at: number): Pick<AdBeat, 'camera' | 'action'> {
+type ReelShot = Pick<AdBeat, 'camera' | 'action'>
+
+function borrowedShot(
+  beats: readonly AdBeat[],
+  extras: readonly ReelShot[],
+  from: readonly AdBeatJob[],
+  used: Map<ReelShot, number>,
+  at: number,
+): ReelShot {
   const matches = from.flatMap((job) => beats.filter((beat) => beat.job === job))
-  const pool = matches.length ? matches : [beats[beats.length - 1]]
-  const beat = pool.find((candidate) => !used.has(candidate))
+  const pool: readonly ReelShot[] = matches.length ? matches : [beats[beats.length - 1]]
+  const fresh = (candidate: ReelShot) => !used.has(candidate)
+  const shot = pool.find(fresh)
+    ?? extras.find(fresh)
+    // The hook's shot is kept for the loop, which ends on the opening framing.
+    ?? beats.find((beat) => beat.job !== 'hook' && fresh(beat))
     ?? [...pool].sort((a, b) => (used.get(a) ?? 0) - (used.get(b) ?? 0))[0]
-  used.set(beat, at)
-  return beat
+  used.set(shot, at)
+  return shot
 }
 
 /**
@@ -944,13 +965,14 @@ function planReel(
     return fallback
   }
   const claim = clean(brief.claim)
+  const reelLines = adReelLines(template)
   const values: Record<string, string> = {
     product,
     hook: given('hook', DEFAULTS.hook),
     problem: given('problem', DEFAULTS.problem),
-    promise: given('promise', REEL_DEFAULT_LINES.promise),
-    rehook: given('rehook', REEL_DEFAULT_LINES.rehook),
-    send: given('send', REEL_DEFAULT_LINES.send),
+    promise: given('promise', reelLines.promise),
+    rehook: given('rehook', reelLines.rehook),
+    send: given('send', reelLines.send),
     offer: '',
     cta: '',
     claim,
@@ -982,9 +1004,10 @@ function planReel(
 
   const beats: AdPlanBeat[] = []
   const timeline: string[] = []
-  const used = new Map<AdBeat, number>()
+  const used = new Map<ReelShot, number>()
+  const extras = template.reelShots ?? []
   for (const [index, reelBeat] of REEL_BEATS.entries()) {
-    const shot = borrowedShot(shots, reelBeat.from, used, index)
+    const shot = borrowedShot(shots, extras, reelBeat.from, used, index)
     const line = spoken ? sentence(promptFill(reelBeat.line, values, problemGiven).replace(/^["']|["']$/g, '')) : ''
     const onScreen = fill(briefCaption(reelBeat.onScreen, reelBeat.job, values, problemGiven), values)
     const startSec = at(reelBeat.startSec)
@@ -1066,10 +1089,11 @@ export function planAd(brief: AdBrief, options: { cleanCaption?: (text: string) 
 }
 
 function draftAdPlan(brief: AdBrief): AdPlanResult {
-  const template = findAdTemplate(brief.template)
-  if (!template) {
+  const found = findAdTemplate(brief.template)
+  if (!found) {
     return { ok: false, error: `No template called "${clean(brief.template)}". Call list_ad_templates.` }
   }
+  const template = adTemplateForCategory(found, brief.category)
   const alias = findAdFormatAlias(brief.template)
   const style: AdStyle | null = brief.style ? findAdStyle(brief.style) : findAdStyle(alias?.style ?? template.styles[0])
   if (!style) {
@@ -1082,10 +1106,11 @@ function draftAdPlan(brief: AdBrief): AdPlanResult {
     if (mode === 'reel') return { ok: false, error: 'A Reel is a video. Pick a video template, not image.' }
     return planImageAd(brief, template, style, alias)
   }
-  const pattern = brief.hookPattern ? findAdHookPattern(brief.hookPattern) : null
-  if (brief.hookPattern && !pattern) {
+  const foundPattern = brief.hookPattern ? findAdHookPattern(brief.hookPattern) : null
+  if (brief.hookPattern && !foundPattern) {
     return { ok: false, error: `No hook pattern called "${clean(brief.hookPattern)}". Call list_ad_templates.` }
   }
+  const pattern = foundPattern ? adHookPatternForCategory(foundPattern, brief.category) : null
   if (pattern?.needsPerson && template.cast !== 'one person' && template.cast !== 'two people') {
     return { ok: false, error: `${pattern.id} ${pattern.name} needs someone talking to the camera. ${template.name} has no one on camera.` }
   }
@@ -1336,6 +1361,8 @@ export type AdLibraryFilter = {
   category?: AdCategory
   audience?: AdAudience
   needs?: AdProductNeed
+  /** ENG-2072: who is on screen. `none` and `hands only` are the templates a faceless account can use as they are. */
+  cast?: AdCast
 }
 
 const fitsCategory = (categories: readonly AdCategory[], category: AdCategory | undefined) =>
@@ -1350,7 +1377,8 @@ export function listAdLibrary(filter: AdLibraryFilter = {}) {
     (template) =>
       fitsCategory(template.tags.category, filter.category) &&
       (!filter.audience || template.tags.audience.includes(filter.audience)) &&
-      (!filter.needs || template.tags.needs.includes(filter.needs)),
+      (!filter.needs || template.tags.needs.includes(filter.needs)) &&
+      (!filter.cast || template.cast === filter.cast),
   )
   return {
     shape: {
@@ -1365,7 +1393,7 @@ export function listAdLibrary(filter: AdLibraryFilter = {}) {
       model: AD_VIDEO_MODEL,
     },
     aliases: Object.fromEntries(Object.entries(AD_FORMAT_ALIASES).map(([label, alias]) => [label, { template: alias.template, style: alias.style, note: alias.note }])),
-    ...(filter.goal || filter.category || filter.audience || filter.needs ? { filter } : {}),
+    ...(filter.goal || filter.category || filter.audience || filter.needs || filter.cast ? { filter } : {}),
     claimRule: AD_CLAIM_RULE,
     captionLook: AD_CAPTION_LOOK_RULE,
     goals: AD_GOAL_CTA,
@@ -1392,6 +1420,7 @@ export function listAdLibrary(filter: AdLibraryFilter = {}) {
       styles: [...template.styles],
       hookPatterns: AD_HOOK_PATTERNS.filter((pattern) => pattern.pairsWith.includes(template.id) && (!filter.goal || pattern.goals.includes(filter.goal))).map((pattern) => pattern.id),
       beats: template.beats.map((beat) => beat.job),
+      ...(template.byCategory ? { wordedFor: Object.keys(template.byCategory) } : {}),
       evidence: template.evidence,
     })),
     styles: AD_STYLES.filter((style) => fitsCategory(style.category, filter.category)).map((style) => ({
