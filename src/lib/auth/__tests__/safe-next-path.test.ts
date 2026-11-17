@@ -21,6 +21,13 @@ describe('safeNextPath', () => {
     expect(safeNextPath('/dashboard/ai-videos/other')).toBe('/dashboard')
   })
 
+  it('keeps the Settings path from the /mcp page, with only its API & MCP tab', () => {
+    expect(safeNextPath('/dashboard/settings?tab=api')).toBe('/dashboard/settings?tab=api')
+    expect(safeNextPath('/dashboard/settings?tab=api&x=https://evil.example')).toBe('/dashboard/settings?tab=api')
+    expect(safeNextPath('/dashboard/settings?tab=billing')).toBe('/dashboard/settings')
+    expect(safeNextPath('/dashboard/settings/other')).toBe('/dashboard')
+  })
+
   it('keeps the MCP OAuth authorize path and query', () => {
     const next = '/oauth/mcp/authorize?client_id=abc&redirect_uri=https://claude.ai/api/mcp/auth_callback'
     expect(safeNextPath(next)).toBe(next)

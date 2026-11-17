@@ -13,6 +13,9 @@ export function safeNextPath(value: string | null | undefined): string {
     if (path === '/mission-control/demo') return `${path}${parsed.search}`
     // About us "Create Video": sign up, then straight into Video Studio. Exact path, no query.
     if (path === '/dashboard/ai-videos') return path
+    // The /mcp page's "Start free" (ENG-2143): sign up, then the Settings screen that connects Claude or ChatGPT.
+    // Exact path; the only query kept is the API & MCP tab.
+    if (path === '/dashboard/settings') return parsed.searchParams.get('tab') === 'api' ? `${path}?tab=api` : path
     if (path !== '/mission-control/preview' && !path.startsWith('/mission-control/preview/')) {
       return DEFAULT_DASHBOARD_ROUTE
     }

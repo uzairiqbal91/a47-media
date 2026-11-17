@@ -65,6 +65,15 @@
 }
 
 /* ── Nav ─────────────────────────────────────────────────────────── */
+/* ENG-2143: the launch banner above the header, linking to /mcp. Dark like the launch film. */
+.landing-r5 .mcp-banner {
+  position: relative; z-index: 7; display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 40px; padding: 8px 16px;
+  background: #0b0b0c; color: #f3efe8; font: 500 13.5px/1.3 var(--sans); text-decoration: none; text-align: center;
+}
+.landing-r5 .mcp-banner-new { flex: none; padding: 3px 8px; border-radius: 999px; background: linear-gradient(90deg, #ff2bd6, #19d3ff); color: #050506; font: 700 11px/1 var(--sans); letter-spacing: .08em; text-transform: uppercase; }
+.landing-r5 .mcp-banner-go { flex: none; color: #19d3ff; white-space: nowrap; transition: transform .18s var(--ease-out); }
+@media (hover: hover) and (pointer: fine) { .landing-r5 .mcp-banner:hover .mcp-banner-go { transform: translateX(3px); } }
+@media (max-width: 480px) { .landing-r5 .mcp-banner-go { display: none; } }
 .landing-r5 .nav { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding-block: 16px; position: relative; z-index: 6; }
 .landing-r5 .wordmark { display: block; color: var(--ink); text-decoration: none; }
 .landing-r5 .wordmark svg { display: block; height: 22px; width: auto; }
