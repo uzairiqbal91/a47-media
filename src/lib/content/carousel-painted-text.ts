@@ -236,10 +236,15 @@ export function paintedHeadlineCapHeightPx(
     })
     .map((word) => word.y1 - word.y0)
     .filter((height) => height > 0)
-    .sort((a, b) => a - b)
-  if (heights.length < 2) return null
-  const middle = Math.floor(heights.length / 2)
-  return heights.length % 2 ? heights[middle] : (heights[middle - 1] + heights[middle]) / 2
+  return heights.length < 2 ? null : medianOf(heights)
+}
+
+/** The median of some numbers; null for none. PURE. */
+export function medianOf(values: readonly number[]): number | null {
+  if (values.length === 0) return null
+  const sorted = [...values].sort((a, b) => a - b)
+  const middle = Math.floor(sorted.length / 2)
+  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2
 }
 
 export function brandTokensFor(brandName: string | undefined): Set<string> {

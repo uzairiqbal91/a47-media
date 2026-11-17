@@ -810,6 +810,18 @@ describe('composeHtmlFallbackSlide — a painted deck\'s template keeps its type
     expect(result.copyFitFallback?.headline).toBe('smaller_type')
   })
 
+  it('review — the operator\'s own words never take the kept size: a headline that fit before is drawn as before', async () => {
+    composeMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+    const exact = { input: { ...context().input, styleProfile: set(headlineSlot(0.56, 0.1, 'top', 40), bodySlot(0.84)) }, copyMeaning: { version: 1, language: 'en', exactCopy: true, operatorCopy: true, totalSlides: 2 } } as never
+    const result = await composeHtmlFallbackSlide({ context: exact, slide: await photoSlide(), keepBody: true })
+    const { call, metrics, headlineWords } = await drawn()
+    expect(call.fitFloorPx).toBeUndefined()
+    expect(result.copyFitFallback).toBeUndefined()
+    expect(metrics.headline!.truncated).toBe(false)
+    expect(headlineWords).toEqual(HEADLINE.split(/\s+/))
+  })
+
   it('keptTypeFloorPx: 85% of each slot\'s size, never under the readable minimum', async () => {
     const { keptTypeFloorPx } = await import('@/lib/content/render-html-carousel')
     const slots = (headline: number, body: number) => ({

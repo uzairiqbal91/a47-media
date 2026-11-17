@@ -2839,15 +2839,44 @@ describe('ENG-2133 — a painted slide set much smaller than its STYLE reference
     expect(unread.slides[1]).not.toHaveProperty('type_size')
   })
 
-  it('paintedTypeTooSmall: under 65% of the reference, or under 70% of the deck (three measured), is too small', () => {
+  it('paintedTypeTooSmall: with a STYLE target, under 65% of it only; with none, under 70% of three or more inner siblings', () => {
     expect(paintedTypeTooSmall({ capPx: 45, targetCapPx: 70, siblingCapsPx: [] })).toEqual({ small: true, wantedCapPx: 70 })
     expect(paintedTypeTooSmall({ capPx: 46, targetCapPx: 70, siblingCapsPx: [] })).toEqual({ small: false, wantedCapPx: 70 })
-    // No reference size: the deck's median of the OTHER slides, read only with three measured in all.
-    expect(paintedTypeTooSmall({ capPx: 30, targetCapPx: undefined, siblingCapsPx: [60] })).toBeNull()
-    expect(paintedTypeTooSmall({ capPx: 30, targetCapPx: undefined, siblingCapsPx: [60, 64] })).toEqual({ small: true, wantedCapPx: 62, deckMedianCapPx: 62 })
+    // Review — a slide that meets its own target is never flagged, however large the rest of the deck is.
+    expect(paintedTypeTooSmall({ capPx: 50, targetCapPx: 70, siblingCapsPx: [90, 90, 90] })).toEqual({ small: false, wantedCapPx: 70 })
+    // No reference size: the median of the OTHER inner slides, read only from three of them.
+    expect(paintedTypeTooSmall({ capPx: 30, targetCapPx: undefined, siblingCapsPx: [60, 64] })).toBeNull()
+    expect(paintedTypeTooSmall({ capPx: 30, targetCapPx: undefined, siblingCapsPx: [60, 64, 70] })).toEqual({ small: true, wantedCapPx: 64, deckMedianCapPx: 64 })
     expect(paintedTypeTooSmall({ capPx: 50, targetCapPx: undefined, siblingCapsPx: [60, 64, 70] })).toEqual({ small: false, wantedCapPx: 64, deckMedianCapPx: 64 })
-    // Near its reference but well under the rest of the deck: too small, and told the reference's size.
-    expect(paintedTypeTooSmall({ capPx: 50, targetCapPx: 70, siblingCapsPx: [80, 80] })).toEqual({ small: true, wantedCapPx: 70, deckMedianCapPx: 80 })
-    expect(paintedTypeTooSmall({ capPx: undefined, targetCapPx: 70, siblingCapsPx: [80, 80] })).toBeNull()
+    expect(paintedTypeTooSmall({ capPx: undefined, targetCapPx: 70, siblingCapsPx: [80, 80, 80] })).toBeNull()
+  })
+
+  it('review — a painted end card is never checked for its size', async () => {
+    setup({ noAsk: true, profile: sizedProfile() })
+    mocks.probeAt.mockResolvedValue({ status: 'none' })
+    // The loaded context, with slide 2 made the deck's end card.
+    const context = (await mocks.loadContext()) as { input: { slides: Array<Record<string, unknown>> } }
+    context.input.slides[1] = { ...context.input.slides[1], endCard: true }
+    readAs(30, 66)
+    const { slides } = await render({ deckAnchor: true })
+    expect(mocks.generate.mock.calls.filter((call) => noteOf(call).includes('TYPE SIZE:'))).toHaveLength(0)
+    expect(slides[1]).not.toHaveProperty('type_size')
+  })
+
+  it('review — the repaint keeps the slide\'s typeface brief, and a legibility note never contradicts its wrapping', async () => {
+    setup({ noAsk: true, profile: sizedProfile() })
+    mocks.probeAt.mockResolvedValue({ status: 'none' })
+    mocks.coverReadable
+      .mockResolvedValueOnce({ status: 'checked', looked: [], hardToRead: [], unmeasured: [] })
+      .mockResolvedValueOnce({ status: 'checked', looked: ['Built for riders'], hardToRead: ['Built for riders'], unmeasured: [] })
+      .mockResolvedValueOnce({ status: 'checked', looked: [], hardToRead: [], unmeasured: [] })
+    readAs(30, 66)
+    const { slides, uploadedAt } = await render({ deckAnchor: true })
+    // The legibility repaint ran (and was kept) first.
+    expect(uploadedAt('slide-2-legible.png')).toBeDefined()
+    const repaint = slideCalls().find((call) => noteOf(call).includes('TYPE SIZE:'))!
+    expect(noteOf(repaint)).not.toContain('READABLE WORDS')
+    expect(noteOf(repaint)).not.toContain('layout as they are')
+    expect(slides[1].type_size).toMatchObject({ repaint: { status: 'kept' } })
   })
 })

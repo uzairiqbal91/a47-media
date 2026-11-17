@@ -1255,7 +1255,7 @@ function copyCorrectionRule(corrections: CarouselPaintedCopyCorrections | undefi
     // ENG-2133 — a slide repainted for type that came out too small is never told to set it smaller.
     corrections.keepHeadlineCapPx
       ? ` Keep the headline's capital letters at least about ${Math.round(corrections.keepHeadlineCapPx)} px tall: wrap a line onto the next rather than set it smaller, and never drop or abbreviate anything.`
-      : wordsWrong || (corrections.outsideShape?.length ?? 0) > 0 ? ' Set the type smaller rather than drop or abbreviate anything.' : '',
+      : ' Set the type smaller rather than drop or abbreviate anything.',
   ].join('')
 }
 
@@ -1494,7 +1494,7 @@ export function legibilityRepaintClosingNote(words: readonly string[]): string {
  */
 export function typeSizeRepaintClosingNote(targetCapPx: number, measuredCapPx: number): string {
   const target = Math.round(targetCapPx)
-  return `TYPE SIZE: on this slide's first paint the headline's capital letters were about ${Math.round(measuredCapPx)} px tall, much smaller than the rest of this carousel. Set the headline with capital letters about ${target} px tall, never under about ${Math.round(target * TYPE_SIZE_FLOOR_SHARE)} px: wrap it onto more lines where it needs them rather than set it smaller, and set the body in proportion. Keep this slide's words, picture, typefaces and layout as they are.`
+  return `TYPE SIZE: on this slide's first paint the headline's capital letters were about ${Math.round(measuredCapPx)} px tall, much smaller than the rest of this carousel. Set the headline with capital letters about ${target} px tall, never under about ${capHeightFloorPx(target)} px: wrap it onto more lines where it needs them rather than set it smaller, and set the body in proportion. Keep this slide's words, picture and typefaces as they are.`
 }
 
 /**
@@ -1657,9 +1657,22 @@ export function routedStylePosition(manifest: Pick<CarouselReferenceManifest, 'e
 }
 
 /** A serif or sans capital is about this share of its font size tall. */
-export const CAP_HEIGHT_PER_FONT_PX = 0.7
+const CAP_HEIGHT_PER_FONT_PX = 0.7
 /** ENG-2133 — the least share of its STYLE reference's type size a painted slide's copy is set at. */
 const TYPE_SIZE_FLOOR_SHARE = 0.85
+
+/**
+ * The capital height (px) a type size sets: the one number the TYPE SIZE line states and the deck's size
+ * check measures against (ENG-2133), so the two never drift. PURE.
+ */
+export function capHeightPx(sizePx: number): number {
+  return Math.round(sizePx * CAP_HEIGHT_PER_FONT_PX)
+}
+
+/** ENG-2133 — the least capital height (px) a slide keeps of a wanted one: about 85% of it. PURE. */
+export function capHeightFloorPx(capPx: number): number {
+  return Math.round(capPx * TYPE_SIZE_FLOOR_SHARE)
+}
 
 /**
  * The TYPE SIZE line: the reference's sizes, never larger. The reference's line count is information,
@@ -1667,7 +1680,7 @@ const TYPE_SIZE_FLOOR_SHARE = 0.85
  * also says the window keeps its height, and where the reference sets its headline over the photo.
  */
 export function referenceTypeSizeRule(sizes: CarouselReferenceTypeSizes, slide: { height: number }, options: { window?: boolean } = {}): string {
-  const cap = (sizePx: number) => Math.round(sizePx * CAP_HEIGHT_PER_FONT_PX)
+  const cap = capHeightPx
   const pct = (sizePx: number) => Math.round((cap(sizePx) / slide.height) * 1000) / 10
   const parts = [
     ...(sizes.headline ? [`its headline with capital letters about ${pct(sizes.headline.sizePx)}% of the slide's height tall (about ${cap(sizes.headline.sizePx)} px on your canvas)`] : []),
@@ -1677,8 +1690,8 @@ export function referenceTypeSizeRule(sizes: CarouselReferenceTypeSizes, slide: 
   const lines = sizes.headline?.lines
   // ENG-2133 — a ceiling alone let a painted slide come out much smaller than its siblings: a floor too.
   const least = sizes.headline
-    ? `headline capitals at least ~${Math.round(cap(sizes.headline.sizePx) * TYPE_SIZE_FLOOR_SHARE)} px`
-    : `body capitals at least ~${Math.round(cap(sizes.body!.sizePx) * TYPE_SIZE_FLOOR_SHARE)} px`
+    ? `headline capitals at least ~${capHeightFloorPx(cap(sizes.headline.sizePx))} px`
+    : `body capitals at least ~${capHeightFloorPx(cap(sizes.body!.sizePx))} px`
   return [
     `- TYPE SIZE — HARD LIMIT: this slide's STYLE reference sets ${parts.join(', and ')}. Set this slide's copy at those sizes: never larger, and never smaller than about 85% of them (${least}).`,
     ...(lines ? [`The reference's headline takes ${lines} line${lines === 1 ? '' : 's'}; use as many lines as this headline needs at that size, within the TEXT SAFE AREA.`] : []),

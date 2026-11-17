@@ -4203,11 +4203,12 @@ async function fitFallbackSlideCopy(input: {
   verbatimFields?: readonly ('headline' | 'body')[]
   deadlineAt?: number
   /**
-   * ENG-2133 — the smallest the writer's words are set before they are rewritten, swapped or cut (85% of
-   * the slot's size on a painted deck's template slide). Every layout is laid at it; only when no candidate
-   * fits there are they set down to the readable minimum, as before. Given, a slide that fits returns these
-   * floors (no fallback) so its compose is held to them too. The operator's and quoted words keep the
-   * readable minimum: they are only ever set smaller.
+   * ENG-2133 — the smallest the WRITER's words are set before they are rewritten, swapped or cut (85% of
+   * the slot's size on a painted deck's template slide): no "smaller type" step at it, which could never
+   * fit, but the rewrite, the planned copy, then a cut at a word. Only when no candidate fits there are they
+   * set down to the readable minimum, as before. A slide that fits returns these floors (no fallback) so
+   * its compose is held to them too. The operator's and quoted words never take it: they are checked,
+   * and set smaller, exactly as before.
    */
   floorPx?: { headline?: number; body?: number }
   /** ENG-1733 — one rewrite of a writer's headline that does not fit, or null when refused or unfit. */
@@ -4228,15 +4229,17 @@ async function fitFallbackSlideCopy(input: {
     body: params.slide.body ?? '',
     highlightPhrase: params.slide.highlightPhrase,
   }
-  const floorPx = input.floorPx
+  // ENG-1955 — a quotation field is held like the operator's own words: never rewritten, swapped or cut.
+  const own = (field: OperatorWordsField) => input.operatorFields.includes(field)
+    || ((field === 'headline' || field === 'body') && verbatim(field))
+  // ENG-2133 — the kept size is the writer's fields' only.
+  const writerFloors = (['headline', 'body'] as const).flatMap((field) => (input.floorPx?.[field] !== undefined && !own(field) ? [[field, input.floorPx[field]!] as const] : []))
+  const floorPx: { headline?: number; body?: number } | undefined = writerFloors.length > 0 ? Object.fromEntries(writerFloors) : undefined
   const keptAtFloor = () => (floorPx ? { copy: current, fitFloorPx: { ...floorPx }, fallback: {}, operatorKeptOverBox: false, verbatimKeptOverBox: false } : null)
   try {
     const metrics = await layout(current, { ...floorPx })
     const overflow = { headline: Boolean(metrics.headline?.truncated), body: Boolean(metrics.body?.truncated) }
     if (!overflow.headline && !overflow.body) return keptAtFloor()
-    // ENG-1955 — a quotation field is held like the operator's own words: never rewritten, swapped or cut.
-    const own = (field: OperatorWordsField) => input.operatorFields.includes(field)
-      || ((field === 'headline' || field === 'body') && verbatim(field))
     let copy = current
     const fitFloorPx: CarouselCopyFitFallbackResult['fitFloorPx'] = { ...floorPx }
     const fallback: CarouselCopyFitFallbackResult['fallback'] = {}
@@ -4249,14 +4252,15 @@ async function fitFallbackSlideCopy(input: {
     // writer's own headline set smaller, then ONE rewrite to a complete shorter headline when the
     // render has time for it (`rewriteHeadline` is absent when it has not).
     if (writerOverflow.headline && input.rewriteHeadline) {
-      const smaller = await fitCarouselCopyWithFallback({
+      // ENG-2133 — at the kept size the words already did not fit: straight to the rewrite (Andre: keep the
+      // text big, shorten the copy).
+      const smaller = floorPx?.headline !== undefined ? null : await fitCarouselCopyWithFallback({
         current: copy,
         planned: [],
         slots: input.slots,
         overflow: { headline: true, body: false },
         layout: (trial, floor) => layout(trial, { ...fitFloorPx, ...floor }),
         onlySmallerType: true,
-        ...(floorPx ? { floorPx } : {}),
       })
       if (smaller) {
         copy = smaller.copy
@@ -4283,7 +4287,8 @@ async function fitFallbackSlideCopy(input: {
         slots: input.slots,
         overflow: writerLeft,
         layout: (trial, laidFloor) => layout(trial, { ...fitFloorPx, ...laidFloor }),
-        excludeFallbacks: ['highlight_phrase'],
+        // At the kept size the headline as it stands already did not fit: its "smaller type" is no candidate.
+        excludeFallbacks: floor ? ['highlight_phrase', 'smaller_type'] : ['highlight_phrase'],
         ...(floor ? { floorPx: floor } : {}),
       })
       // ENG-2133 — the words shortened at the kept size first; set smaller than it only when nothing fits

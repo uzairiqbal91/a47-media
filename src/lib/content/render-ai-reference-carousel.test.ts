@@ -1606,4 +1606,10 @@ describe('htmlFallbackCause (ENG-2133)', () => {
     expect(failed('upload failed: bucket unavailable')).toBe('model_error')
     expect(htmlFallbackCause('ai_reference_render_failed', [])).toBe('model_error')
   })
+  it('review — a slide that painted and failed afterwards (OCR, sharp, the upload) is our pipeline, not the model', () => {
+    expect(htmlFallbackCause('ai_reference_render_failed', [{ error: 'upload failed: bucket unavailable' }], { afterPaint: true })).toBe('pipeline_error')
+    expect(htmlFallbackCause('ai_reference_render_failed', [{ error: 'The operation was aborted due to timeout' }], { afterPaint: true })).toBe('pipeline_error')
+    // Every other cause is its own, painted or not.
+    expect(htmlFallbackCause('text_outside_safe_area', [], { afterPaint: true })).toBe('text_outside_safe_area')
+  })
 })

@@ -17,7 +17,8 @@ import {
   CAROUSEL_AI_REFERENCE_PROMPT_VERSION,
   carouselPaintedCopyFields,
   carouselPaintedCopyLines,
-  CAP_HEIGHT_PER_FONT_PX,
+  capHeightFloorPx,
+  capHeightPx,
   NO_PICTURE_CLOSING_NOTE,
   END_CARD_COVER_LOOK_CLOSING_NOTE,
   END_CARD_SET_ENDING_CLOSING_NOTE,
@@ -88,6 +89,7 @@ import {
   copyLinesPaintedTwice,
   copyWordsUnread,
   copyWordsLostInPaste,
+  medianOf,
   paintedHeadlineCapHeightPx,
   paintedNumberWords,
   paintedTextBoxes,
@@ -324,7 +326,7 @@ export const PAINTED_TYPE_TOO_SMALL_CODE = 'painted_type_too_small'
 const TYPE_TOO_SMALL_OF_TARGET = 0.65
 /** ENG-2133 — under this share of the deck's median painted capital height, too. */
 const TYPE_TOO_SMALL_OF_DECK = 0.7
-/** ENG-2133 — the least measured painted slides (the cover's counts) a deck median is read from. */
+/** ENG-2133 — the least measured inner slides (never the cover or an end card) a deck median is read from. */
 const TYPE_SIZE_DECK_MIN_SLIDES = 3
 /**
  * How long a slide's prompt waits for the cover's picture subject (or its own reference's probe) before
@@ -422,10 +424,19 @@ export type HtmlFallbackCause =
   | 'references_budget'
   | 'render_time_budget'
   | 'model_error'
+  | 'pipeline_error'
   | 'unknown'
 
-/** ENG-2133 — the cause a template slide records, from its rescue's code and the last error it fell back from. PURE. */
-export function htmlFallbackCause(causeCode: string, fellBackFrom: ReadonlyArray<{ error: string }>): HtmlFallbackCause {
+/**
+ * ENG-2133 — the cause a template slide records, from its rescue's code and the last error it fell back
+ * from. `afterPaint`: the slide had painted, and what failed came after (OCR, sharp, the upload): ours,
+ * not the model's. PURE.
+ */
+export function htmlFallbackCause(
+  causeCode: string,
+  fellBackFrom: ReadonlyArray<{ error: string }>,
+  options: { afterPaint?: boolean } = {},
+): HtmlFallbackCause {
   switch (causeCode) {
     case 'text_outside_safe_area': return 'text_outside_safe_area'
     case PAINTED_PHOTOREAL_TEXT_ONLY_CODE: return 'photoreal_rejected'
@@ -434,6 +445,7 @@ export function htmlFallbackCause(causeCode: string, fellBackFrom: ReadonlyArray
     case PHOTO_WINDOW_CODES.inTemplate: return 'kept_real_photo'
     case 'image_model_refused': return 'safety_refusal'
     case 'ai_reference_render_failed': {
+      if (options.afterPaint) return 'pipeline_error'
       const last = fellBackFrom.at(-1)?.error ?? ''
       // `withDeadline(…, 'references')`: the reference images were not ready inside the image budget.
       if (/references exceeded/i.test(last)) return 'references_budget'
@@ -445,10 +457,11 @@ export function htmlFallbackCause(causeCode: string, fellBackFrom: ReadonlyArray
 }
 
 /**
- * ENG-2133 — whether a painted slide's headline came out too small: its measured capitals under 65% of
- * what its STYLE reference sets, or under 70% of the median of the deck's OTHER measured painted slides
- * (read only with at least three measured in all, the cover's counted). `wantedCapPx` is what a repaint is
- * told to reach: the reference's, else the deck's. Null with no measure, or nothing to measure it against. PURE.
+ * ENG-2133 — whether a painted slide's headline came out too small. With a STYLE target (the capital
+ * height its reference sets): only when its measured capitals are under 65% of it; a slide that meets its
+ * own target is never flagged. With none: under 70% of the median of the deck's OTHER inner slides
+ * (`siblingCapsPx`: never the cover or an end card), read only from at least three of them. `wantedCapPx`
+ * is what a repaint is told to reach. Null with no measure, or nothing to measure it against. PURE.
  */
 export function paintedTypeTooSmall(params: {
   capPx: number | undefined
@@ -457,16 +470,10 @@ export function paintedTypeTooSmall(params: {
 }): { small: boolean; wantedCapPx: number; deckMedianCapPx?: number } | null {
   const { capPx, targetCapPx } = params
   if (!capPx) return null
-  const sorted = [...params.siblingCapsPx].sort((a, b) => a - b)
-  const middle = Math.floor(sorted.length / 2)
-  const median = sorted.length + 1 >= TYPE_SIZE_DECK_MIN_SLIDES && sorted.length > 0
-    ? (sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2)
-    : undefined
-  const wanted = targetCapPx ?? median
-  if (wanted === undefined) return null
-  const small = (targetCapPx !== undefined && capPx < TYPE_TOO_SMALL_OF_TARGET * targetCapPx)
-    || (median !== undefined && capPx < TYPE_TOO_SMALL_OF_DECK * median)
-  return { small, wantedCapPx: Math.round(wanted), ...(median !== undefined ? { deckMedianCapPx: Math.round(median) } : {}) }
+  if (targetCapPx !== undefined) return { small: capPx < TYPE_TOO_SMALL_OF_TARGET * targetCapPx, wantedCapPx: Math.round(targetCapPx) }
+  const median = params.siblingCapsPx.length >= TYPE_SIZE_DECK_MIN_SLIDES ? medianOf(params.siblingCapsPx) : null
+  if (median === null) return null
+  return { small: capPx < TYPE_TOO_SMALL_OF_DECK * median, wantedCapPx: Math.round(median), deckMedianCapPx: Math.round(median) }
 }
 /**
  * ENG-1346 — the illustrated repaint shipped with its words checked but its picture check unread
@@ -1959,6 +1966,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       guidance: ReturnType<typeof buildCarouselAiGuidanceContract> | undefined
       typographyResolution: ReturnType<typeof resolveCarouselHeadingTypography> | undefined
       extra?: Record<string, unknown>
+      /** ENG-2133 — the slide had painted; what failed came after (OCR, sharp, the upload). */
+      afterPaint?: boolean
     }): Promise<void> => {
       const { index, manifest } = rescue
       // ENG-2060 — a story slide's template draws from the STYLE reference it was painted from (its type
@@ -2053,7 +2062,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         // template render?" is answerable from the row.
         fell_back_from: rescue.fellBackFrom,
         // ENG-2133 — the same answer as one countable word.
-        fallback_cause: htmlFallbackCause(rescue.causeCode, rescue.fellBackFrom),
+        fallback_cause: htmlFallbackCause(rescue.causeCode, rescue.fellBackFrom, { afterPaint: rescue.afterPaint }),
         // ENG-2133 — the sizes the template set its words at, beside its painted siblings' measured ones.
         ...(fallback.metrics?.headline ? { headline_font_px: fallback.metrics.headline.fontSizePx } : {}),
         ...(fallback.metrics?.body ? { body_font_px: fallback.metrics.body.fontSizePx } : {}),
@@ -2704,15 +2713,16 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         const typeNote = typeRepaint ? typefaceRepaintClosingNote(typeRepaint.note) : undefined
         // ENG-2036 — the last word on a slide repainted because some of its words did not read on their ground.
         const legibleWords = legibilityRepaints.get(index)
-        const legibleNote = legibleWords?.length ? legibilityRepaintClosingNote(legibleWords) : undefined
-        // ENG-2133 — the last word on a slide repainted because its headline came out too small.
+        // ENG-2133 — the last word on a slide repainted because its headline came out too small. Its
+        // "wrap onto more lines" is never followed by a legibility repaint's "keep the layout as it is".
         const typeSize = typeSizeRepaints.get(index)
         const typeSizeNote = typeSize ? typeSizeRepaintClosingNote(typeSize.targetCapPx, typeSize.measuredCapPx) : undefined
+        const legibleNote = legibleWords?.length && !typeSize ? legibilityRepaintClosingNote(legibleWords) : undefined
         const noteNote = unanchoredNote && !window ? pictureNoteClosingNote(unanchoredNote) : undefined
         const closingNote = [endingNote, repeatNote, noteNote, typeNote, legibleNote, typeSizeNote].filter(Boolean).join('\n\n') || undefined
         // ENG-2133 — a word repaint of that repaint is never told to set the type smaller.
         const copyCorrections = options.copyCorrections && typeSize
-          ? { ...options.copyCorrections, keepHeadlineCapPx: typeSize.targetCapPx }
+          ? { ...options.copyCorrections, keepHeadlineCapPx: capHeightFloorPx(typeSize.targetCapPx) }
           : options.copyCorrections
         return providerCalls.run(() => generateGraphicImage({
         // ENG-616 — built PER RUNG, not once for the primary: the prompt states the canvas
@@ -2803,7 +2813,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       }))
       // ENG-2133 — the capital height this slide's STYLE reference sets its headline at, for the deck's size check.
       const referenceHeadlinePx = referenceTypeSizes(context.input.styleProfile, routedStylePosition(manifest))?.headline?.sizePx
-      const targetHeadlineCapPx = referenceHeadlinePx ? Math.round(referenceHeadlinePx * CAP_HEIGHT_PER_FONT_PX) : undefined
+      // The same number the TYPE SIZE line states (`capHeightPx`).
+      const targetHeadlineCapPx = referenceHeadlinePx ? capHeightPx(referenceHeadlinePx) : undefined
       // ENG-2133 — the headline is measured against the slide's other copy fields (its words only count once).
       const copyFields = carouselPaintedCopyFields(slide)
       const headlineCopy = {
@@ -4070,6 +4081,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             ...(photoInTemplate ? { reasonCodes: photoWindowReasonCodes(photoWindowRecord) } : {}),
             // ENG-2133 — what was thrown, and (a kept real photo) the window's own reason for the template.
             extra: { fallback_detail: message, ...(photoWindowRecord ? { photo_window: photoWindowRecord } : {}) },
+            ...(painted ? { afterPaint: true } : {}),
           })
           timing.rescue = Date.now() - rescueStartedAt
         } catch (fallbackError) {
@@ -4234,16 +4246,19 @@ async function renderAiReferenceCarouselForRunInScope(params: {
      * against the rest of the deck (`paintedTypeTooSmall`). A slide other than the cover that measured too
      * small is repainted ONCE, told the capital height to reach, when the deadline leaves a slide's time; the
      * repaint ships only when it painted (not the template), brings no new problem, and measures clear.
-     * Otherwise the first paint stays, flagged `painted_type_too_small` for review. Never the cover, a
-     * template slide or a photo-window slide; a slide with a painted picture of its own is flagged, never
-     * repainted here (a repaint redraws its picture, which the repeat check ran before). Unmeasured is no verdict.
+     * Otherwise the first paint stays, flagged `painted_type_too_small` for review. Never the cover, an end
+     * card, a template slide or a photo-window slide; a slide with a painted picture of its own is flagged,
+     * never repainted here (a repaint redraws its picture, which the repeat check ran before). Unmeasured is
+     * no verdict. The deck's median is read from inner slides only: a cover or an end card is set to its own
+     * scale.
      */
     const checkSlideTypeSize = async (): Promise<void> => {
       const geometryOf = (index: number) => slideMetadata[index]?.text_geometry as PaintedTextGeometry | undefined
       const capOf = (index: number) => geometryOf(index)?.headline_cap_px
+      const inner = (index: number) => index > 0 && !context.input.slides[index].endCard
       const painted = context.input.slides.map((_, index) => index)
         .filter((index) => shippedSlidePngs.has(index) && urls[index] && slideMetadata[index] && slideMetadata[index].model !== 'html')
-      const measured = new Map(painted.flatMap((index) => (capOf(index) ? [[index, capOf(index)!] as const] : [])))
+      const measured = new Map(painted.filter(inner).flatMap((index) => (capOf(index) ? [[index, capOf(index)!] as const] : [])))
       const verdictFor = (index: number, capPx: number | undefined) => paintedTypeTooSmall({
         capPx,
         targetCapPx: geometryOf(index)?.target_headline_cap_px,
@@ -4251,7 +4266,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       })
       // A repaint that keeps a slide keeps its record as it was: only slides painted now are checked.
       const flagged = (repaintIndexes ?? painted)
-        .filter((index) => index > 0 && measured.has(index) && !windowSlides.has(index))
+        .filter((index) => inner(index) && measured.has(index) && !windowSlides.has(index))
         .flatMap((index) => {
           const verdict = verdictFor(index, measured.get(index))
           return verdict?.small ? [[index, verdict] as const] : []
@@ -4273,16 +4288,14 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           }
           started = true
           typeSizeRepaints.set(index, { targetCapPx: verdict.wantedCapPx, measuredCapPx: measured.get(index)! })
-          // What an earlier repeat or typeface repaint was told is not this repaint's brief. Put back afterwards.
+          // What an earlier repeat repaint was told is not this repaint's brief (put back afterwards). Its
+          // typeface brief stays: the repaint keeps the deck's lettering.
           const repeatBrief = repeatRepaints.get(index)
-          const typeBrief = typeRepaints.get(index)
           repeatRepaints.delete(index)
-          typeRepaints.delete(index)
           try {
             await renderSlide(index)
           } finally {
             if (repeatBrief) repeatRepaints.set(index, repeatBrief)
-            if (typeBrief) typeRepaints.set(index, typeBrief)
           }
         } catch (error) {
           console.warn('[ai-reference-carousel] type size repaint failed', { runId: params.runId, position: context.input.slides[index].position, error: error instanceof Error ? error.message : String(error) })
@@ -4293,22 +4306,24 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         const record = slideMetadata[index]
         const problems = (value: Record<string, unknown> | undefined) => new Set((Array.isArray(value?.reason_codes) ? value.reason_codes as string[] : []).filter((code) => REPEAT_REPAINT_PROBLEM_CODES.has(code)))
         const firstProblems = problems(before.record)
+        const repaintCodes = Array.isArray(record?.reason_codes) ? record.reason_codes as string[] : []
+        // Its words checked and passed: a repaint for size is never traded for wrong or unread words.
+        const wordsPassed = !repaintCodes.includes(PAINTED_TEXT_MISMATCH_CODE) && !repaintCodes.includes(WORD_CHECK_UNAVAILABLE_CODE)
         const repainted = Boolean(urls[index]) && urls[index] !== before.url && record?.status === 'needs_review' && record.model !== 'html'
-          && [...problems(record)].every((code) => firstProblems.has(code))
+          && wordsPassed && [...problems(record)].every((code) => firstProblems.has(code))
         const again = repainted ? verdictFor(index, capOf(index)) : null
         if (again && !again.small) {
-          // The deck checks' and the readability check's findings on the first paint stand on the repaint:
-          // nothing reads it again.
+          // The deck checks' and the readability check's findings on the first paint stand on the repaint
+          // (conservative: re-reading it would take another model call each).
           const codesBefore = Array.isArray(before.record?.reason_codes) ? before.record.reason_codes as string[] : []
           const carried = [...DECK_CHECK_CODES, SLIDE_WORDS_HARD_TO_READ_CODE].filter((code) => codesBefore.includes(code))
           const carriedFields = Object.fromEntries([...DECK_CHECK_FIELDS, 'readability'].filter((field) => before.record && field in before.record).map((field) => [field, before.record![field]]))
-          const repaintCodes = Array.isArray(record.reason_codes) ? record.reason_codes as string[] : []
           slideMetadata[index] = { ...record, ...carriedFields, ...(carried.length > 0 ? { reason_codes: Array.from(new Set([...repaintCodes, ...carried])) } : {}) }
           outcomes.set(index, { status: 'kept', headline_cap_px: capOf(index) })
           return
         }
         const reason = !repainted
-          ? (record?.model === 'html' ? 'template' : urls[index] !== before.url && record?.status === 'needs_review' ? 'new_problem' : 'not_painted')
+          ? (record?.model === 'html' ? 'template' : urls[index] !== before.url && record?.status === 'needs_review' ? (wordsPassed ? 'new_problem' : 'word_check') : 'not_painted')
           : again ? 'still_too_small' : 'unmeasured'
         const after = repainted ? capOf(index) : undefined
         // Back to the first paint: its files were never overwritten (`repeatSuffix`), and its layout record ships.
