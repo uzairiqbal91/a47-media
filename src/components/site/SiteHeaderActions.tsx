@@ -2,6 +2,7 @@
 
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
+import { SIGN_UP_HREF as MCP_SIGN_UP_HREF } from '@/components/mcp-landing/mcp-content'
 
 // The header's right side. On /ads the page has one job, so the header carries one thing: the
 // samples form (copy v2 §10, Fish). Everywhere else: Sign in and Start free for the creator suite.
@@ -17,7 +18,8 @@ export function SiteHeaderActions() {
   return (
     <div className="actions">
       <Link className="textlink signin" href="/auth/login">Sign in</Link>
-      <Link className="pill sm" href="/auth/sign-up">Start free</Link>
+      {/* On /mcp, Start free ends on the screen that connects Claude or ChatGPT (ENG-2143). */}
+      <Link className="pill sm" href={pathname === '/mcp' ? MCP_SIGN_UP_HREF : '/auth/sign-up'}>Start free</Link>
     </div>
   )
 }

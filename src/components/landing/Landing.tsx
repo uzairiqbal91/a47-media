@@ -63,6 +63,13 @@ export function Landing({ showPricing = false }: { showPricing?: boolean } = {})
         Skip to content
       </a>
 
+      {/* ENG-2143: the launch banner for /mcp (Andre, 17 Nov: homepage banner and footer, not the header). */}
+      <Link className="mcp-banner" href="/mcp">
+        <span className="mcp-banner-new">New</span>
+        <span>Your whole studio, inside Claude and ChatGPT</span>
+        <span className="mcp-banner-go" aria-hidden="true">See how →</span>
+      </Link>
+
       <header className="wrap nav">
         <a className="wordmark" href="#top"><Wordmark /></a>
         <div className="actions">
@@ -338,6 +345,7 @@ export function Landing({ showPricing = false }: { showPricing?: boolean } = {})
             <li><Link href="/showcase">Showcase</Link></li>
             <li><Link href="/contact">Contact</Link></li>
             <li><Link href="/ads">For advertisers</Link></li>
+            <li><Link href="/mcp">A47 for Claude and ChatGPT</Link></li>
             {showPricing && <li><Link href="/pricing">Pricing</Link></li>}
           </ul></div>
           <div className="col"><h3>Legal</h3><ul>
