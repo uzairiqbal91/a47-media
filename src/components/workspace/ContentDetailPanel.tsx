@@ -403,8 +403,7 @@ function seedreamEditRefreshError(error: unknown): string {
 /** ENG-2010 — a finished slide edit is switched in on its own; `apply` says whether it was. */
 function seedreamEditStatusCopy(edit: SeedreamSavedEdit, apply: SlideEditApply | null) {
   if (edit.status === 'ready') {
-    const copy = slideEditReadyCopy(apply, edit.source_slide_number)
-    return { tone: apply?.status === 'kept' ? 'warning' as const : 'success' as const, ...copy }
+    return slideEditReadyCopy(apply, edit.source_slide_number)
   }
   if (edit.status === 'provider_unknown') return { tone: 'warning' as const, ...UNKNOWN_EDIT_COPY }
   if (edit.status === 'failed' || edit.status === 'expired') return { tone: 'danger' as const, ...failedEditCopy(edit.error_message) }
@@ -2558,7 +2557,7 @@ function useCarouselSeedreamEdits({
           protectedAreas: savedEdit.protected_areas,
           resultUrl: resultVariant?.imageUrls[editTarget.slideNumber - 1] ?? null,
           errorMessage: savedEdit.error_message,
-          readyCopy: { ...slideEditReadyCopy(apply, editTarget.slideNumber), tone: apply?.status === 'kept' ? 'warning' as const : 'success' as const },
+          readyCopy: slideEditReadyCopy(apply, editTarget.slideNumber),
         }
       })()}
       onOpenChange={(open) => { if (!open) setEditTarget(null) }}

@@ -178,4 +178,30 @@ describe('applySeedreamCarouselEdit (ENG-2010)', () => {
     expect(again).toMatchObject({ status: 'applied', variant_id: 'r' })
     expect(store.selected).toEqual(['r'])
   })
+
+  it('ENG-2133 — an edit that looks the same where it was asked is switched in, flagged', async () => {
+    store.variants.set('s', variant('s', ['a', 'b'], { is_selected: true }))
+    const flagged = edited('r', 's', ['a', 'B'], 1)
+    flagged.render_metadata.edit_visible_change = { changed_ratio: 0, unchanged: true }
+    store.variants.set('r', flagged)
+    const result = await applySeedreamCarouselEdit(client, { editId: 'e9', resultVariantId: 'r', actorUserId: 'u', waitMs: 0 })
+    expect(result).toMatchObject({ status: 'applied', variant_id: 'r', no_visible_change: true })
+    expect(outcome('r')).toMatchObject({ no_visible_change: true })
+    expect(store.selected).toEqual(['r'])
+  })
+
+  it('ENG-2133 — a changed or unchecked edit carries no flag, and a stacked version takes the edit\'s own check', async () => {
+    store.variants.set('s', variant('s', ['a', 'b', 'c']))
+    // The version showing was an earlier edit that changed nothing: its check is not the stacked one's.
+    const earlier = { ...edited('r1', 's', ['A1', 'b', 'c'], 0), is_selected: true }
+    earlier.render_metadata.edit_visible_change = { changed_ratio: 0, unchanged: true }
+    store.variants.set('r1', earlier)
+    const changed = edited('r2', 's', ['a', 'b', 'C3'], 2)
+    changed.render_metadata.edit_visible_change = { changed_ratio: 0.4, unchanged: false }
+    store.variants.set('r2', changed)
+    const result = await applySeedreamCarouselEdit(client, { editId: 'e10', resultVariantId: 'r2', actorUserId: 'u', waitMs: 0 })
+    expect(result).toMatchObject({ status: 'applied', variant_id: stackedVariantId('e10') })
+    expect(result).not.toHaveProperty('no_visible_change')
+    expect(store.variants.get(stackedVariantId('e10'))!.render_metadata).toMatchObject({ edit_visible_change: { changed_ratio: 0.4, unchanged: false } })
+  })
 })

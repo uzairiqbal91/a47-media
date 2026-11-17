@@ -23,7 +23,7 @@ import sharp from 'sharp'
 import { callGeminiImageGen } from './gemini-image'
 import { GPT_IMAGE_25_FLARE_OPENROUTER_MODEL, callOpenRouterImageGen } from './openrouter'
 import type { CostAttribution } from './usage-meter'
-import { seedreamEditAreas, seedreamEditInstruction, type SeedreamAreaSelection, type SeedreamBoundingBoxSelection, type SeedreamEditSelection } from '@/lib/content/carousel-seedream-edit'
+import { seedreamEditAreas, seedreamEditInstruction, textBlockPointTarget, type SeedreamAreaSelection, type SeedreamBoundingBoxSelection, type SeedreamEditSelection } from '@/lib/content/carousel-seedream-edit'
 
 export interface ImageEditFallbackModel {
   /** Stored on the edit row and the result's metadata: the model that ACTUALLY made the edit. */
@@ -82,7 +82,7 @@ export function nearestAspectRatio(width: number, height: number, options: reado
 
 function areaText(area: SeedreamAreaSelection): string {
   return area.type === 'point'
-    ? `the spot marked with a red dot at about ${Math.round(area.x / 10)}% across and ${Math.round(area.y / 10)}% down`
+    ? `the spot marked with a red circle at about ${Math.round(area.x / 10)}% across and ${Math.round(area.y / 10)}% down`
     : `the red box from ${Math.round(area.x1 / 10)}% to ${Math.round(area.x2 / 10)}% across and ${Math.round(area.y1 / 10)}% to ${Math.round(area.y2 / 10)}% down`
 }
 
@@ -109,6 +109,16 @@ export function buildFallbackEditPrompt(params: {
   ]
   if (selection.type === 'whole') {
     return [`Change the whole picture: ${instruction}`, ...shared].filter(Boolean).join('\n')
+  }
+  // ENG-2133 — a text-size change marked with one point resizes the whole text block, as on Seedream.
+  const textBlock = textBlockPointTarget(selection, instruction)
+  if (textBlock) {
+    return [
+      'Image 2 is the same picture with the text block to change marked by a red circle numbered 1.',
+      `Change the whole text block (headline or body) at or around ${areaText(textBlock)}: ${instruction}`,
+      'The circle only marks which text block. Its font size, line breaks and spacing may change, and the resized text may extend beyond the circle; leave everything else untouched.',
+      ...shared,
+    ].filter(Boolean).join('\n')
   }
   const notes = selection.type === 'areas'
     ? selection.areas.map((area) => ({ target: area.target, note: area.note.trim().replace(/\s*[\r\n]+\s*/g, ' ') }))
