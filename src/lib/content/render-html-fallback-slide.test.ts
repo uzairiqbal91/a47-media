@@ -822,6 +822,17 @@ describe('composeHtmlFallbackSlide — a painted deck\'s template keeps its type
     expect(headlineWords).toEqual(HEADLINE.split(/\s+/))
   })
 
+  it('headlineSizePx sets the headline at its painted siblings\' size (reflow and the 85% floor follow it); the body keeps its own', async () => {
+    composeMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+    await composeHtmlFallbackSlide({ context: ctx(set(headlineSlot(0.56, 0.1), bodySlot(0.84))), slide: await photoSlide('Dubai Fitness Challenge returns'), keepBody: true, headlineSizePx: 86 })
+    const { call, metrics } = await drawn()
+    expect(call.headlineSlot.typography.sizePx).toBe(86)
+    expect(call.bodySlot.typography.sizePx).toBe(30)
+    expect(metrics.headline).toMatchObject({ truncated: false, fontSizePx: 86 })
+    expect(metrics.body!.fontSizePx).toBe(30)
+  })
+
   it('keptTypeFloorPx: 85% of each slot\'s size, never under the readable minimum', async () => {
     const { keptTypeFloorPx } = await import('@/lib/content/render-html-carousel')
     const slots = (headline: number, body: number) => ({

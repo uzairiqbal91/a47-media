@@ -3931,6 +3931,12 @@ export async function composeHtmlFallbackSlide(params: {
    * the headline and shrunk to fit its box.
    */
   keepBody?: boolean
+  /**
+   * ENG-2133 (staging, Torchlight 10 `2a2d75ea`: the painter sets headlines about twice its reference's
+   * size) — a painted deck's template slide composed again with its headline at the size its painted
+   * siblings were measured at. Only with `keepBody`, on the picture branch; the body keeps its size.
+   */
+  headlineSizePx?: number
 }): Promise<HtmlFallbackSlideResult> {
   const { context, logo } = params
   // Clone: normalizeCarouselCopyForSlots mutates, and this slide is shared across concurrent workers.
@@ -4038,7 +4044,8 @@ export async function composeHtmlFallbackSlide(params: {
     // type than their painted siblings) — the template keeps its type near the painted size: the headline
     // first takes more lines where there is room, then is set at most 15% smaller, then shortened.
     if (params.keepBody) {
-      drawnSlots = headlineGrownIntoFreeSpace(copySlots, slide, context.input.height) ?? copySlots
+      const sized = params.headlineSizePx ? withHeadlineSizePx(copySlots, params.headlineSizePx) : copySlots
+      drawnSlots = headlineGrownIntoFreeSpace(sized, slide, context.input.height) ?? sized
       keptTypeFloor = keptTypeFloorPx(drawnSlots)
     }
     const copyBoxes = [
@@ -4484,6 +4491,13 @@ export function keptTypeFloorPx(slots: Pick<CarouselResolvedCopySlots, 'archetyp
     headline: Math.max(slots.safeArea.slots.headline.budget.minFontSizePx, Math.round(KEPT_TYPE_SHARE * headlineSizePx)),
     body: Math.max(slots.safeArea.slots.body.budget.minFontSizePx, Math.round(KEPT_TYPE_SHARE * bodySizePx)),
   }
+}
+
+/** ENG-2133 — the slots with the headline set at `sizePx` (its slot's own type, else the archetype's). PURE. */
+function withHeadlineSizePx<S extends Pick<CarouselResolvedCopySlots, 'archetype' | 'headline'>>(slots: S, sizePx: number): S {
+  return slots.headline.typography
+    ? { ...slots, headline: { ...slots.headline, typography: { ...slots.headline.typography, sizePx } } }
+    : { ...slots, archetype: { ...slots.archetype, headingSizePx: sizePx } }
 }
 
 /** ENG-2133 — the clear space kept between a grown headline and what it grows towards, as a share of the height. */

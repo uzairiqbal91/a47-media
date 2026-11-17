@@ -19,6 +19,7 @@ import {
   carouselPaintedCopyLines,
   capHeightFloorPx,
   capHeightPx,
+  fontSizeForCapHeightPx,
   NO_PICTURE_CLOSING_NOTE,
   END_CARD_COVER_LOOK_CLOSING_NOTE,
   END_CARD_SET_ENDING_CLOSING_NOTE,
@@ -328,6 +329,12 @@ const TYPE_TOO_SMALL_OF_TARGET = 0.65
 const TYPE_TOO_SMALL_OF_DECK = 0.7
 /** ENG-2133 — the least measured inner slides (never the cover or an end card) a deck median is read from. */
 const TYPE_SIZE_DECK_MIN_SLIDES = 3
+/** ENG-2133 — a template headline under this share of its painted siblings' median capitals is composed again. */
+const TEMPLATE_MATCH_SHARE = 0.85
+/** ENG-2133 — the least measured painted inner slides that median is read from. */
+const TEMPLATE_MATCH_MIN_PAINTED = 2
+/** ENG-2133 — the least slide time a template headline match starts with (a compose, and its one rewrite at most). */
+const TEMPLATE_MATCH_MIN_MS = 15_000
 /**
  * How long a slide's prompt waits for the cover's picture subject (or its own reference's probe) before
  * painting without it — review, round 3: not the paint's critical path (it was 12 s on every anchored
@@ -1747,6 +1754,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
   const typeSizeRepaints = new Map<number, { targetCapPx: number; measuredCapPx: number }>()
   /** ENG-2133 — slides painted around a photo window or photo spots: the deck's size check never repaints them. */
   const windowSlides = new Set<number>()
+  /** ENG-2133 — per template slide: what it was composed from, where it was uploaded. */
+  const templateRescues = new Map<number, { slide: CarouselRenderSlide; logo: Buffer | undefined; url: string; path: string; bgPath: string }>()
   // ENG-2133 — a type-size repaint, run last, never overwrites the paint it may be undone back to either.
   const repeatSuffix = (index: number) => (typeSizeRepaints.has(index) ? '-typesize' : legibilityRepaints.has(index) ? '-legible' : secondRepaints.has(index) ? '-repeat2' : repeatRepaints.has(index) || typeRepaints.has(index) ? '-repeat' : '')
   let pictureRepeatsRecord: Record<string, unknown> | null = null
@@ -2001,10 +2010,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       }
       // Review, round 3 — a slide whose STYLE shows no mark ('none') gets none from the template
       // either: the pixels agree with its `workspace_logo_omitted_by_style`.
+      const logo = manifest.logo?.placement === 'none' ? undefined : await loadFallbackLogo()
       const fallback = await composeHtmlFallbackSlide({
         context,
         slide,
-        logo: manifest.logo?.placement === 'none' ? undefined : await loadFallbackLogo(),
+        logo,
         deadlineAt: params.deadlineAt,
         // ENG-1910 — the painted deck opened this slide's body; its template keeps it under the headline.
         keepBody: referenceMode === 'raw',
@@ -2021,6 +2031,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       // The clean background beside the composite, so the editable export prefers it over the
       // flattened composite (which carries baked text).
       const bgPath = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}-bg.png`
+      // ENG-2133 — what composed this slide, so the deck can compose it again at its painted siblings' size.
+      templateRescues.set(index, { slide, logo, url: urls[index], path, bgPath })
       const { error: bgError } = await uploadWithRetry(params.serviceClient, 'A47', bgPath, fallback.background, {
         contentType: 'image/png',
         upsert: true,
@@ -4353,6 +4365,80 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         }
       }
     }
+    /**
+     * ENG-2133 (staging, Torchlight 10 `2a2d75ea`: painted headlines measured 52–65 px capitals against STYLE
+     * targets of 27–34 px — the painter sets them about twice its reference — and the template slide, set
+     * at the reference's size, read visibly smaller beside them) — a painted deck's template slide whose
+     * headline capitals are under 85% of the median of its painted inner siblings' (never the cover's or an
+     * end card's; at least two measured) is composed again, its headline at that median's size, through the
+     * same compose and fit chain (reflow, then at most 15% smaller, then the writer's words shortened; the
+     * operator's and quoted words as before). The body keeps its size. Kept only when the headline then
+     * draws bigger and whole; otherwise the slide stays as it was. No model call beyond the compose's own
+     * rewrite. Never a painted slide, the cover (it is set to its own scale) or an end card.
+     */
+    const matchTemplateHeadlinesToPaint = async (): Promise<void> => {
+      if (referenceMode !== 'raw' || templateRescues.size === 0) return
+      const inner = (index: number) => index > 0 && !context.input.slides[index].endCard
+      const paintedCaps = context.input.slides.map((_, index) => index)
+        .filter((index) => inner(index) && urls[index] && slideMetadata[index] && slideMetadata[index].model !== 'html')
+        .flatMap((index) => {
+          const cap = (slideMetadata[index].text_geometry as PaintedTextGeometry | undefined)?.headline_cap_px
+          return cap ? [cap] : []
+        })
+      if (paintedCaps.length < TEMPLATE_MATCH_MIN_PAINTED) return
+      const median = medianOf(paintedCaps)!
+      await Promise.all([...templateRescues].map(async ([index, rescue]) => {
+        const record = slideMetadata[index]
+        const fromPx = typeof record?.headline_font_px === 'number' ? record.headline_font_px : undefined
+        // The slide as it ships is still that template slide (no later repaint took its place).
+        if (!inner(index) || record?.model !== 'html' || urls[index] !== rescue.url || !fromPx) return
+        if (capHeightPx(fromPx) >= TEMPLATE_MATCH_SHARE * median) return
+        const leftMs = carouselAiSlideBudgetMs({ planBudgetMs: slidePlan?.budgetMs ?? 0, deadlineAt: params.deadlineAt })
+        if (leftMs < TEMPLATE_MATCH_MIN_MS) return
+        const wantedPx = fontSizeForCapHeightPx(median)
+        try {
+          const matched = await composeHtmlFallbackSlide({
+            context, slide: rescue.slide, logo: rescue.logo, deadlineAt: params.deadlineAt, keepBody: true, headlineSizePx: wantedPx,
+          })
+          const toPx = matched.metrics?.headline?.fontSizePx
+          if (!toPx || toPx <= fromPx || matched.metrics?.headline?.truncated) return
+          const { error: uploadError } = await uploadWithRetry(params.serviceClient, 'A47', rescue.path, matched.composite, { contentType: 'image/png', upsert: true })
+          if (uploadError) return
+          const { error: bgError } = await uploadWithRetry(params.serviceClient, 'A47', rescue.bgPath, matched.background, { contentType: 'image/png', upsert: true })
+          shippedSlidePngs.set(index, matched.composite)
+          // The export reads this slide's layout record: the fitted words and backdrop are the new compose's.
+          const bgUrl = params.serviceClient.storage.from('A47').getPublicUrl(rescue.bgPath).data.publicUrl
+          const metric = fallbackLayoutMetrics.find((entry) => entry.position === rescue.slide.position && entry.backgroundUrl === bgUrl)
+          if (metric && !bgError) {
+            delete metric.copyFitFallback
+            delete metric.copyShortening
+            delete metric.textBackdropPainted
+            Object.assign(metric, {
+              ...(matched.textBackdropPainted ? { textBackdropPainted: true as const } : {}),
+              ...(matched.copyFitFallback ? { copyFitFallback: matched.copyFitFallback } : {}),
+              ...(matched.copyShortening ? { copyShortening: matched.copyShortening } : {}),
+            })
+          }
+          const fitCodes = [COPY_FIT_FALLBACK_USED_CODE, 'operator_words_kept_over_box', 'copy_did_not_fit']
+          const codes = (Array.isArray(record.reason_codes) ? record.reason_codes as string[] : []).filter((code) => !fitCodes.includes(code))
+          const { copy_fit_fallback: _fit, drawn_copy: _drawn, ...rest } = record
+          slideMetadata[index] = {
+            ...rest,
+            reason_codes: Array.from(new Set([
+              ...codes,
+              ...(matched.copyFitFallback ? [COPY_FIT_FALLBACK_USED_CODE] : []),
+              ...(matched.copyShortening ?? []),
+            ])),
+            headline_font_px: toPx,
+            ...(matched.metrics?.body ? { body_font_px: matched.metrics.body.fontSizePx } : {}),
+            ...(matched.copyFitFallback ? { copy_fit_fallback: matched.copyFitFallback, ...(matched.drawnCopy ? { drawn_copy: matched.drawnCopy } : {}) } : {}),
+            headline_matched_to_paint: { from_px: fromPx, to_px: toPx, painted_median_cap_px: Math.round(median) },
+          }
+        } catch (error) {
+          console.warn('[ai-reference-carousel] template headline match failed', { runId: params.runId, position: rescue.slide.position, error: error instanceof Error ? error.message : String(error) })
+        }
+      }))
+    }
     const repaintRepeatedPictures = async (): Promise<void> => {
       // ENG-1822 — a deck of text-only or STYLE-picture slides still gets its lettering checked.
       if (aiPictureSlides.size === 0 && typeRepaintable.size === 0) return
@@ -4667,6 +4753,10 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     // set much smaller is repainted once for it; one still small is flagged for review.
     await checkSlideTypeSize().catch((error: unknown) => {
       console.warn('[ai-reference-carousel] slide type size check failed', { runId: params.runId, error: error instanceof Error ? error.message.slice(0, 200) : String(error) })
+    })
+    // ENG-2133 — a template slide's headline set at its painted siblings' measured size, when it reads smaller.
+    await matchTemplateHeadlinesToPaint().catch((error: unknown) => {
+      console.warn('[ai-reference-carousel] template headline match failed', { runId: params.runId, error: error instanceof Error ? error.message.slice(0, 200) : String(error) })
     })
     paintingMs = Date.now() - paintingStartedAt
     await paintProgress.close()
