@@ -50,7 +50,7 @@ const runMeta = (run: Record<string, unknown> | undefined) =>
  */
 function makeClient(cfg: {
   genRow?: Record<string, unknown> | null
-  existingFeed?: { id: string; run_id: string } | null
+  existingFeed?: { id: string; run_id: string; content_class?: string | null } | null
   lensId?: string | null
   /** Simulate a failed `client_workspaces` read (finding: a discarded error read as "no lens"). */
   wsReadFails?: boolean
@@ -375,6 +375,30 @@ describe('linkGenerationToWorkspace (POST-SPEND: a paid generation is never lost
   })
 })
 
+describe('linkGenerationToWorkspace on an existing card (ENG-2194)', () => {
+  it('fills the class on a card that has none', async () => {
+    const { client, captured } = makeClient({
+      genRow: GEN_COMPLETED,
+      existingFeed: { id: 'co-1', run_id: 'run-1', content_class: null },
+    })
+    const res = await linkGenerationToWorkspace({ ...linkParams(client), contentClass: 'creative' })
+    expect(res).toMatchObject({ linked: true, created: false })
+    const co = captured.updates.find((u) => u.table === 'content_outputs')
+    expect(co?.payload).toMatchObject({ content_class: 'creative' })
+    expect(captured.inserts.content_outputs).toBeUndefined()
+  })
+
+  it('never changes a class that is already set, and adds none when the caller has none', async () => {
+    const set = makeClient({ genRow: GEN_COMPLETED, existingFeed: { id: 'co-1', run_id: 'run-1', content_class: 'factual' } })
+    await linkGenerationToWorkspace({ ...linkParams(set.client), contentClass: 'creative' })
+    expect('content_class' in set.captured.updates.find((u) => u.table === 'content_outputs')!.payload).toBe(false)
+
+    const none = makeClient({ genRow: GEN_COMPLETED, existingFeed: { id: 'co-1', run_id: 'run-1', content_class: null } })
+    await linkGenerationToWorkspace(linkParams(none.client))
+    expect('content_class' in none.captured.updates.find((u) => u.table === 'content_outputs')!.payload).toBe(false)
+  })
+})
+
 describe('createStoryboardFeedItem (PRE-SPEND: refuses, with the reason the operator will see)', () => {
   const SECTION = { scene_id: 's-1', title: 't', narration: 'n' } as never
 
@@ -491,6 +515,26 @@ describe('syncGenerationFeedRow', () => {
     expect(res.synced).toBe(true)
     expect(res.created).toBe(true)
     expect(captured.inserts.content_outputs?.[0]).toMatchObject({ client_workspace_id: WS, video_status: 'completed' })
+  })
+
+  it('ENG-2194: a card make_ad already opened is only updated, never replaced by a card with no class', async () => {
+    const { client, captured } = makeClient({
+      genRow: { status: 'completed', video_url: 'https://permanent/ad.mp4', client_workspace_id: WS },
+      existingFeed: { id: 'co-ad', run_id: 'run-ad' },
+      formatSpecId: 'fs-1',
+    })
+    const res = await syncGenerationFeedRow(client, {
+      table: 'ai_video_generations',
+      id: GEN,
+      workspaceId: WS,
+      actorUserId: ACTOR, // the save step always knows the actor, so the backfill leg is armed
+    })
+    expect(res).toEqual({ synced: true })
+    expect(captured.inserts.content_outputs).toBeUndefined()
+    expect(captured.inserts.runs).toBeUndefined()
+    const co = captured.updates.find((u) => u.table === 'content_outputs')
+    expect(co?.payload).toEqual({ video_status: 'completed', video_url: 'https://permanent/ad.mp4' })
+    expect('content_class' in co!.payload).toBe(false)
   })
 
   it('is a no-op when no feed row exists AND no actor is given (non-agent generation)', async () => {

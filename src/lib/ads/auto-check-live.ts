@@ -6,6 +6,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { requoteChargeInput } from '@/lib/ads/ads-from-product-link'
+import { fileAdUnderBrand } from '@/lib/ads/brand-ad-card'
 import { autoCheckMode, supabaseAutoCheckStore, type AutoCheckDeps, type ClipState } from '@/lib/ads/auto-check-ad'
 import { readCaptionRecord, saveAdCaptionPlan } from '@/lib/ads/burn-ad-captions'
 import { adCheckData, formatAdCheck, reviewStoredAd } from '@/lib/mcp/check-ad'
@@ -55,12 +56,8 @@ export async function keepBrandWorkspace(
     if (error) throw new Error(error.message)
     const workspaceId = (data as { client_workspace_id?: unknown } | null)?.client_workspace_id
     if (typeof workspaceId !== 'string') return
-    const { error: saveError } = await client
-      .from('ai_video_generations')
-      .update({ client_workspace_id: workspaceId })
-      .eq('id', remakeGenerationId)
-      .eq('publisher_id', publisherId)
-    if (saveError) throw new Error(saveError.message)
+    // ENG-2194: the remake gets its own postable card, like the ad it replaces.
+    await fileAdUnderBrand(client, { publisherId, generationId: remakeGenerationId, workspaceId })
   } catch (error) {
     console.error('[ads/auto-check] remake did not keep the brand workspace', {
       remakeGenerationId,

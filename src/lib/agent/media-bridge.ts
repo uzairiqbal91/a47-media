@@ -86,10 +86,10 @@ async function findExistingFeedRow(
   serviceClient: SupabaseClient,
   workspaceId: string,
   genId: string,
-): Promise<{ id: string; run_id: string } | null> {
+): Promise<{ id: string; run_id: string; content_class?: string | null } | null> {
   const { data } = await serviceClient
     .from('content_outputs')
-    .select('id, run_id')
+    .select('id, run_id, content_class')
     .eq('client_workspace_id', workspaceId)
     .eq('content->>source_generation_id', genId)
     .eq('is_current', true)
@@ -99,7 +99,7 @@ async function findExistingFeedRow(
     .order('created_at', { ascending: true })
     .limit(1)
     .maybeSingle()
-  return (data as { id: string; run_id: string } | null) ?? null
+  return (data as { id: string; run_id: string; content_class?: string | null } | null) ?? null
 }
 
 /**
@@ -248,9 +248,12 @@ export async function linkGenerationToWorkspace(params: {
   //    anchor run's status in lockstep so the in-flight run watcher clears/fires correctly.
   const existing = await findExistingFeedRow(serviceClient, workspaceId, genId)
   if (existing) {
+    // ENG-2194: a caller that knows the class fills it in on a card that has none (one the backfill
+    // opened first, or one opened before the class was passed). A class already set is never changed.
+    const fillClass = contentClass && !existing.content_class ? { content_class: contentClass } : {}
     await serviceClient
       .from('content_outputs')
-      .update({ video_status: videoStatus, ...(videoUrl ? { video_url: videoUrl } : {}) })
+      .update({ video_status: videoStatus, ...(videoUrl ? { video_url: videoUrl } : {}), ...fillClass })
       .eq('id', existing.id)
     await serviceClient.from('runs').update({ status: videoStatus }).eq('id', existing.run_id)
     return { linked: true, created: false, contentOutputId: existing.id, runId: existing.run_id }
