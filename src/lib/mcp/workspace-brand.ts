@@ -66,6 +66,7 @@ import { durableDisplayLinks } from '@/lib/storage/durable-display-links'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { resolveWorkspaceActor, type WorkspaceActorRow } from '@/lib/workspace/resolve-workspace-actor'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
+import { fileVideosUnderBrand } from '@/lib/mcp/brand-videos'
 import {
   agreeWritingLimits,
   checkBrandRules,
@@ -100,6 +101,8 @@ export type WorkspaceBrandInput = {
   checkRules?: number
   /** ENG-2149: agree the writing limits shown (limitsBasis from the read), with any changed numbers. Owner or staff. */
   writingLimits?: { agree: true; limitsBasis: string } & WritingLimitsChange
+  /** ENG-2136: ids of videos in the caller's own library to move into this brand. Owner or staff, on its own call. */
+  fileVideos?: string[]
   voice?: string
 }
 
@@ -135,6 +138,7 @@ export type WorkspaceBrandDeps = {
   /** Runs the chosen style's layout read after the reply, as the Styles screen does after "Use as default". */
   analyseStyle?: (service: SupabaseClient, workspaceId: string) => void
   rules?: BrandRulesDeps
+  fileVideos?: typeof fileVideosUnderBrand
 }
 
 const NOT_YOURS = 'That is not a brand you can open. Nothing was changed.'
@@ -143,6 +147,7 @@ export const VOICE_WITH_WORKSPACE =
   "A brand's voice is not changed with my_brand. Call set_up_brand_voice with its workspaceId: it shows the current voice and how to change it. Nothing was changed."
 const REVIEW_ONLY = 'This account can review this brand but not change it. Nothing was changed.'
 const RULES_APART = 'Check the rules and agree the writing limits in their own call, apart from colours, fonts, logo, photos, narrator, reel look or carousel style. Nothing was changed.'
+const VIDEOS_APART = 'Move videos in their own call, apart from any other change. Nothing was changed.'
 export const NOTHING_TO_CHANGE = 'Nothing to change: every colour, font, logo, photo, narrator, reel look and carousel style given was empty. Nothing was changed.'
 const STYLE_UNKNOWN = 'That is not one of this brand\'s carousel style sets. Call my_brand with only workspaceId to see referenceImages.styleSets, then pass an id. A video or reel look is set with reelLook. New sets are made on the Brand screen. Nothing was changed.'
 const STYLE_TWO_NAMES = 'Two of this brand\'s style sets have that name. Pass the id from referenceImages.styleSets instead. Nothing was changed.'
@@ -504,7 +509,9 @@ export async function runWorkspaceBrand(
     || Boolean(narratorInput) || Boolean(reelInput) || Boolean(styleInput)
   const rulesAsked = input.checkRules !== undefined || input.writingLimits !== undefined
   if (rulesAsked && lookEdits) return { ok: false, text: RULES_APART }
-  if (!lookEdits && !rulesAsked) {
+  const videosAsked = input.fileVideos !== undefined
+  if (videosAsked && (lookEdits || rulesAsked)) return { ok: false, text: VIDEOS_APART }
+  if (!lookEdits && !rulesAsked && !videosAsked) {
     if (asked) return { ok: true, text: NOTHING_TO_CHANGE }
     const text = await readText(service, userId, workspace, input.includeVoiceGuide === true, deps, input.includeRules === true)
     return text ? { ok: true, text } : { ok: false, isError: true, text: 'The brand could not be read just now. Try again.' }
@@ -515,6 +522,7 @@ export async function runWorkspaceBrand(
   const denial = await (deps.forbidExternal ?? forbidIfExternal)(service, userId)
   if (denial) return denial.status === 503 ? { ok: false, isError: true, text: RETRY } : { ok: false, text: REVIEW_ONLY }
   if (rulesAsked) return runRulesActions(service, userId, workspace, input, deps.rules)
+  if (videosAsked) return (deps.fileVideos ?? fileVideosUnderBrand)(service, { userId, workspace, ids: input.fileVideos ?? [] })
 
   // Everything is checked, and the logo read, before anything is written.
   const colors: BrandColorOverrides = {}

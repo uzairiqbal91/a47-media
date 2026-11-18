@@ -121,3 +121,24 @@ describe('the font list (ENG-2147)', () => {
     expect(families).toEqual(expect.arrayContaining(['Baskervville', 'Work Sans']))
   })
 })
+
+describe('my_brand fileVideos (ENG-2136)', () => {
+  const VIDEO = '44444444-4444-4444-8444-444444444444'
+
+  it('moves videos on their own call, as the owner', async () => {
+    const fileVideos = vi.fn(async () => ({ ok: true, text: 'Moved 1 video into Low Light.' }))
+    const outcome = await runWorkspaceBrand(service, USER, { workspaceId: WS, fileVideos: [VIDEO] }, deps({ fileVideos }))
+    expect(outcome.text).toBe('Moved 1 video into Low Light.')
+    expect(fileVideos).toHaveBeenCalledWith(service, { userId: USER, workspace: WORKSPACE, ids: [VIDEO] })
+  })
+
+  it('refuses moving videos with another change, or from a review-only account', async () => {
+    const fileVideos = vi.fn()
+    const mixed = await runWorkspaceBrand(service, USER, { workspaceId: WS, fileVideos: [VIDEO], fonts: { body: 'Work Sans' } }, deps({ fileVideos }))
+    expect(mixed.text).toMatch(/^Move videos in their own call/)
+    const reviewer = deps({ fileVideos, resolveActor: vi.fn(async () => ({ ok: true, via: 'allowlist', workspace: WORKSPACE })) as never })
+    const refused = await runWorkspaceBrand(service, USER, { workspaceId: WS, fileVideos: [VIDEO] }, reviewer)
+    expect(refused.ok).toBe(false)
+    expect(fileVideos).not.toHaveBeenCalled()
+  })
+})

@@ -3,8 +3,16 @@ export const PICK_MESSAGE = 'Continue. The card already started it from the chos
 export const VIDEO_DEFAULTS = 'Kling 3.0, 3 seconds, 16:9.'
 export const IMAGE_DEFAULTS = 'Usual picture.'
 
-export type PickerKind = 'video' | 'image'
+export const SAVE_CONTEXT = 'The dropped photo is saved in the library. Nothing was generated or charged. Do not start anything. Do not show an id.'
+export const SAVE_MESSAGE = 'The photo is saved in the library. Nothing was generated. Do not show an id.'
+export const SAVED_NOTE = 'Saved in your library. Nothing was generated.'
+
+/** ENG-2136: save only keeps the dropped photo in the library (drop mode only). */
+export type PickerKind = 'video' | 'image' | 'save'
 export type PickerMode = 'drop' | 'pick'
+
+/** ENG-2136: which brand a video from this card is for, as start_video takes it. Empty for images. */
+export type BrandArgs = { workspaceId: string } | { library: true } | Record<string, never>
 
 export type Opening = {
   mode: PickerMode
@@ -12,6 +20,13 @@ export type Opening = {
   kind: PickerKind
   token: string
   imageCost: string
+  brand: BrandArgs
+}
+
+export function brandArgs(data: Record<string, unknown>): BrandArgs {
+  if (typeof data.workspaceId === 'string' && data.workspaceId) return { workspaceId: data.workspaceId }
+  if (data.library === true) return { library: true }
+  return {}
 }
 
 export function autoContinues(mode: PickerMode): boolean {
@@ -20,19 +35,22 @@ export function autoContinues(mode: PickerMode): boolean {
 
 export function readOpening(data: Record<string, unknown> | null): Opening | null {
   if (!data || typeof data.prompt !== 'string') return null
-  if (data.kind !== 'video' && data.kind !== 'image') return null
+  if (data.kind !== 'video' && data.kind !== 'image' && data.kind !== 'save') return null
   const imageCost = typeof data.imageCost === 'string' ? data.imageCost : ''
+  const brand = brandArgs(data)
   if (data.mode === 'pick') {
+    if (data.kind === 'save') return null
     return {
       mode: 'pick',
       prompt: data.prompt,
       kind: data.kind,
       token: typeof data.token === 'string' ? data.token : '',
       imageCost,
+      brand,
     }
   }
   if (typeof data.token !== 'string') return null
-  return { mode: 'drop', prompt: data.prompt, kind: data.kind, token: data.token, imageCost }
+  return { mode: 'drop', prompt: data.prompt, kind: data.kind, token: data.token, imageCost, brand }
 }
 
 export function quoteCents(text: string): number | null {
@@ -74,9 +92,11 @@ export function generateArgs(input: {
   imageId: string
   photoToken: string
   dropped: boolean
+  brand?: BrandArgs
 }): Record<string, unknown> | null {
   const prompt = input.prompt.trim()
   if (!prompt) return null
+  if (input.kind === 'save') return null
   const fromLibrary = Boolean(input.imageId) && !input.dropped
   const fromDrop = input.dropped && Boolean(input.photoToken)
   if (!fromLibrary && !fromDrop) return null
@@ -84,6 +104,7 @@ export function generateArgs(input: {
     if (input.cents == null) return null
     if (fromLibrary) {
       return {
+        ...input.brand,
         prompt,
         confirmedUsageCents: input.cents,
         references: [{ id: input.imageId, role: 'first_frame' }],
@@ -91,12 +112,8 @@ export function generateArgs(input: {
         // filled-in request, so this card and a later start_video for the same picture and prompt match.
       }
     }
-    return { prompt, confirmedUsageCents: input.cents, photoToken: input.photoToken }
+    return { ...input.brand, prompt, confirmedUsageCents: input.cents, photoToken: input.photoToken }
   }
-  if (input.kind === 'image') {
-    if (fromLibrary) return { prompt, references: [{ id: input.imageId }] }
-    return { prompt, photoToken: input.photoToken }
-  }
-  const _exhaustive: never = input.kind
-  return _exhaustive
+  if (fromLibrary) return { prompt, references: [{ id: input.imageId }] }
+  return { prompt, photoToken: input.photoToken }
 }

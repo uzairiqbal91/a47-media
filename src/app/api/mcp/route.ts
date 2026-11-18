@@ -36,7 +36,6 @@ import {
   RECONNECT_FOR_WRITE,
   startImage,
   startSoundScene,
-  startVideo,
 } from '@/lib/mcp/start-media'
 import { mcpOpenAiFileSchema } from '@/lib/mcp/chat-photo-file'
 import { CHAT_PHOTO_GUIDE, registerChatPhoto } from '@/lib/mcp/chat-photo-tools'
@@ -87,6 +86,8 @@ import {
   MCP_VIDEO_PRICE_LINE,
 } from '@/lib/mcp/public-tools'
 import { mcpVideoStartSchema } from '@/lib/mcp/video-catalog'
+import { BRAND_VIDEO_LINE, mcpBrandVideoStartSchema } from '@/lib/mcp/brand-videos'
+import { startVideoForBrand } from '@/lib/mcp/start-brand-video'
 import { enhancePlanForPublisher, PLAN_AD_ENHANCE_QUOTE_CENTS } from '@/lib/mcp/plan-ad-enhance'
 import { planWithAdLessons } from '@/lib/mcp/plan-ad-lessons'
 import { applyBrandToAdBrief, loadPersonalBrand } from '@/lib/brand/load-personal-brand'
@@ -398,8 +399,8 @@ const handler = createMcpHandler(
       'start_video',
       {
         title: 'Start a video',
-        description: `A prompt alone is Kling 3.0, ${MCP_VIDEO.seconds}s, 720p, 16:9, silent. ${MCP_VIDEO_PRICE_LINE}. Do not offer a menu. Offer 2 or 3 priced choices only when the ask is ambiguous or a named option costs notably more. Any other option needs confirmedUsageCents from estimate_video_cost. References are library ids. A dropped photo is photoToken from save_chat_photo, never another library image. ${CHAT_PHOTO_GUIDE} The card shows progress and then the video. The tool text includes the generation id and a Check link. Do not poll. Do not show an id when the card is visible. Do not say the file is missing. ${ITEM_VIEW_LINE}`,
-        inputSchema: mcpVideoStartSchema,
+        description: `A prompt alone is Kling 3.0, ${MCP_VIDEO.seconds}s, 720p, 16:9, silent. ${MCP_VIDEO_PRICE_LINE}. Do not offer a menu. Offer 2 or 3 priced choices only when the ask is ambiguous or a named option costs notably more. Any other option needs confirmedUsageCents from estimate_video_cost. References are library ids. A dropped photo is photoToken from save_chat_photo, never another library image. ${CHAT_PHOTO_GUIDE} ${BRAND_VIDEO_LINE} The card shows progress and then the video. The tool text includes the generation id and a Check link. Do not poll. Do not show an id when the card is visible. Do not say the file is missing. ${ITEM_VIEW_LINE}`,
+        inputSchema: mcpBrandVideoStartSchema,
         annotations: { readOnlyHint: false },
         _meta: FILE_ITEM_UI,
       },
@@ -408,7 +409,7 @@ const handler = createMcpHandler(
         if (!actor) return serverError()
         if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
         if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
-        return readMedia(startVideo(actor.publisherId, input), ctx)
+        return readMedia(startVideoForBrand(await createServiceClient(), actor.publisherId, input), ctx)
       },
     )
 
