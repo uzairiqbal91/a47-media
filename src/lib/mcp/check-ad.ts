@@ -19,7 +19,7 @@ import {
 import { loadAdReviewBrand } from '@/lib/ads/ad-review-brand'
 import { isAllowedClientVideoDownloadUrl } from '@/lib/ai/ai-video-providers'
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
-import { LINK_NOT_FOUND, LINK_NOT_READY, LINK_SERVER_ERROR } from '@/lib/mcp/b2c-media-links'
+import { LINK_NOT_READY, LINK_SERVER_ERROR } from '@/lib/mcp/b2c-media-links'
 import { downloadBoundedVideo, writeStreamCapped } from '@/lib/net/download-bounded-video'
 import { assertToolAllowed, mcpToolActorForPublisher, type McpToolActor } from '@/lib/mcp/tool-access'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
@@ -47,6 +47,7 @@ const FOREIGN_FILE = 'That video is not in this account.'
 const NOT_CHARGED = 'The usage charge did not go through, so nothing was used and this was not checked. Try again with the same quoteId.'
 const CHARGE_UNKNOWN = 'We could not tell whether the usage charge went through, so this was not checked. Try again with the same quoteId: it is never charged twice.'
 const TOO_MANY_TRIES = 'That quote was tried too many times. Ask for a new quote.'
+export const CHECK_AD_ID_NOT_FOUND = 'Not found. This account has no item with that id. Pass mediaId for an id from list_library_links. Pass adId for a workspace draft video.'
 /** Charge ids one quote may use. A refunded attempt keeps its id for good, so a retry after a refund moves on to the next. */
 const MAX_CHARGE_ATTEMPTS = 5
 export const CHECK_AD_UNKNOWN_CHARGE_ALERT = 'check_ad_unknown_charge'
@@ -874,6 +875,24 @@ export async function reviewStoredAd(
   }
 }
 
+async function loadEitherClip(
+  client: SupabaseClient,
+  publisherId: string,
+  input: CheckAdInput,
+): Promise<OwnedClip | null | 'error'> {
+  const named = input.mediaId
+    ? await loadMedia(client, publisherId, input.mediaId)
+    : input.adId
+      ? await loadAd(client, publisherId, input.adId)
+      : null
+  if (named === 'error' || named) return named
+  const otherId = input.mediaId ?? input.adId
+  if (!otherId) return null
+  return input.mediaId
+    ? loadAd(client, publisherId, otherId)
+    : loadMedia(client, publisherId, otherId)
+}
+
 export async function checkAd(
   publisherId: string,
   input: CheckAdInput,
@@ -894,12 +913,9 @@ export async function checkAd(
   }
 
   const client = options.client ?? await createServiceClient()
-  let loaded: OwnedClip | null | 'error'
-  if (input.mediaId) loaded = await loadMedia(client, publisherId, input.mediaId)
-  else if (input.adId) loaded = await loadAd(client, publisherId, input.adId)
-  else return text('Pass the ad id from your library, or a media id.', true)
+  const loaded = await loadEitherClip(client, publisherId, input)
   if (loaded === 'error') return text(LINK_SERVER_ERROR, true)
-  if (!loaded) return text(LINK_NOT_FOUND)
+  if (!loaded) return text(CHECK_AD_ID_NOT_FOUND)
   const file = await clipFile(client, loaded)
   if (file === 'foreign') return text(FOREIGN_FILE, true)
   if (file === 'missing') return text(LINK_NOT_READY)

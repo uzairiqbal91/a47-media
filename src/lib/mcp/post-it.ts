@@ -55,6 +55,8 @@ export type ReadyPost = {
   aiScore: number | null
   createdAt: string
   version: string
+  /** Render rows bound into `version`. Empty when this output has none. */
+  renderKey?: string
 }
 
 export type ChannelAccount = {
@@ -137,6 +139,11 @@ export type PostItStore = {
     accountId: string
     now: number
   }, limits: { cap: number; gapMs: number }): Promise<ClaimResult>
+  /**
+   * Undo a claim that never reached the vendor. Only the row still marked
+   * not_confirmed, with a consumed_at and no live link, is cleared.
+   */
+  releaseApproval(id: string, text: string): Promise<boolean>
   saveOutcome(id: string, settled: PostItSettle, text: string): Promise<ApprovalRecord>
   latestForPost(workspaceId: string, postId: string, publisherId: string): Promise<ApprovalRecord | null>
   refresh(record: ApprovalRecord): Promise<ApprovalRecord>
@@ -511,6 +518,13 @@ async function confirmPost(
     settled = { kind: 'not_confirmed' }
   }
   const text = postItOutcomeLine(settled)
+  if (settled.kind === 'failed' && settled.releasesPreview) {
+    const released = await store.releaseApproval(claimed.record.id, text)
+    if (released) {
+      const card = previewCard(post, instagram.handle, claimed.postedToday, cap, claimed.record.id, workspace.workspaceId, text)
+      return noteResult(cardResult(text, card), workspace.line)
+    }
+  }
   const saved = await store.saveOutcome(claimed.record.id, settled, text)
   const card = previewCard(post, instagram.handle, claimed.postedToday, cap, saved.id, workspace.workspaceId, text)
   return noteResult(cardResult(text, card), workspace.line)
@@ -634,6 +648,7 @@ function withCanonical(post: ReadyPost, canonicalUrls: string[]): ReadyPost {
       id: post.id,
       caption: post.caption,
       mediaUrls: canonicalUrls,
+      renderKey: post.renderKey,
     }),
   }
 }

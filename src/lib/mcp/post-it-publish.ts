@@ -57,7 +57,11 @@ async function publishOutput(input: {
   })
   if (!result.ok && result.submitted !== 'unknown' && result.refusal.code !== 'already_in_flight') {
     if (stamped) await revertApproval(input.service, input.post.id, input.actorUserId)
-    return settleVendorPost({ submitted: 'refused', refusal: result.refusal.reason })
+    return settleVendorPost({
+      submitted: 'refused',
+      refusal: result.refusal.reason,
+      releasesPreview: result.refusal.code === 'media_error',
+    })
   }
   if (!result.ok && result.submitted === 'unknown') {
     return settleVendorPost({ submitted: 'unknown' })
@@ -126,7 +130,9 @@ async function publishAd(input: {
       [INSTAGRAM],
       input.actorUserId,
     )
-    if (claimed.length > 0) await submitCreatorVideoSocialPosts(input.service, claimed)
+    const sent = claimed.length > 0
+      ? await submitCreatorVideoSocialPosts(input.service, claimed)
+      : { mediaRefusedAttemptIds: [] }
     const after = await getCreatorVideoSocialState(input.service, source)
     const row = after.posts.find((post) => post.platform === INSTAGRAM)
     return settleVendorPost({
@@ -134,6 +140,7 @@ async function publishAd(input: {
       status: row?.status,
       url: row?.url,
       error: row?.error_message,
+      releasesPreview: row?.status === 'failed' && sent.mediaRefusedAttemptIds.length > 0,
     })
   } catch (error) {
     if (error instanceof CreatorSocialError) {

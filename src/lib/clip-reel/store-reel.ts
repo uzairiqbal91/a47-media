@@ -5,8 +5,8 @@
  * AI-video pipeline uses, so the path convention (`<publisherId>/<rowId>.mp4`), the storage-provider
  * switch (`VIDEO_STORAGE_PROVIDER`, Supabase or BytePlus TOS) and the returned public URL shape are
  * one implementation rather than two that drift. That URL shape matters downstream:
- * `prepareMediaForPostForMe` signs anything containing `/storage/v1/object/` and passes everything
- * else through, so a Supabase-hosted reel reaches Post for Me as a 1-hour signed URL for free.
+ * `prepareMediaForPostForMe` signs this project's own allowlisted object and passes a CDN
+ * link through, so a Supabase-hosted reel reaches Post for Me as a signed URL.
  *
  * ─── The base URL is read at CALL time, not at import ───
  *

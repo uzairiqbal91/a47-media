@@ -5,6 +5,13 @@ import { ownAiVideoStoragePath } from '@/lib/ai/upload-url-guard'
 import { videoObjectPathForSign } from '@/lib/storage/studio-signed-playback'
 import { CAPTIONS_PENDING_NOTE, captionStorageTarget } from '@/lib/ads/burn-ad-captions'
 import { prepareMediaForPostForMe } from './prepare-media'
+import {
+  assertVendorMediaFetchable,
+  isBareVendorInvalidRequest,
+  postingFailureForPerson,
+  vendorMediaUnreadable,
+  vendorPlatformLabel,
+} from './vendor-media'
 import { captionLength, platformCaptionLimit } from './fit-caption'
 import {
   createPost,
@@ -380,13 +387,23 @@ export async function markPostingAccountDisconnected(
   await scoped.eq('platform', row.platform).eq('postforme_account_id', row.payload.accountId)
 }
 
-export async function submitCreatorVideoSocialPosts(service: SupabaseClient, posts: ClaimedCreatorVideoPost[]): Promise<void> {
+export async function submitCreatorVideoSocialPosts(
+  service: SupabaseClient,
+  posts: ClaimedCreatorVideoPost[],
+): Promise<{ mediaRefusedAttemptIds: string[] }> {
+  const mediaRefusedAttemptIds: string[] = []
   await Promise.allSettled(posts.map(async row => {
     let providerStarted = false
     try {
-      const mediaUrl = await prepareMediaForPostForMe(row.payload.mediaUrl)
-      const coverUrl = row.payload.coverUrl ? await prepareMediaForPostForMe(row.payload.coverUrl) : null
+      const mediaUrl = await prepareMediaForPostForMe(row.payload.mediaUrl, { publisherId: row.publisher_id })
+      const coverUrl = row.payload.coverUrl
+        ? await prepareMediaForPostForMe(row.payload.coverUrl, { publisherId: row.publisher_id })
+        : null
       const draft = { ...defaultCreatorVideoSocialDraft(), settings: row.payload.settings }
+      await assertVendorMediaFetchable(
+        [mediaUrl, ...(coverUrl ? [coverUrl] : [])],
+        vendorMediaUnreadable(vendorPlatformLabel(row.platform), 'video'),
+      )
       providerStarted = true
       const post = await createPost({
         caption: row.payload.caption, social_accounts: [row.payload.accountId],
@@ -399,6 +416,7 @@ export async function submitCreatorVideoSocialPosts(service: SupabaseClient, pos
         generationId: row.generation_id, platform: row.platform, attemptId: row.attempt_id, providerPostId: post.id,
       })
     } catch (error) {
+      if (!providerStarted) mediaRefusedAttemptIds.push(row.attempt_id)
       // ENG-1816: the client throws this before any request, after providerStarted is set. Nothing was
       // sent, so the post is failed with a plain reason instead of waiting for ever as "uploading".
       if (isPostformeKeyMissing(error)) {
@@ -415,12 +433,24 @@ export async function submitCreatorVideoSocialPosts(service: SupabaseClient, pos
         return
       }
       const rawMessage = error instanceof Error ? error.message : 'Could not prepare the video for posting.'
+      const plain = postingFailureForPerson(rawMessage, { platform: row.platform, hadMedia: true, noun: 'video' })
+      if (plain !== rawMessage) {
+        console.error('[creator-video-social] vendor error kept out of the reply', {
+          attemptId: row.attempt_id,
+          platform: row.platform,
+          vendorError: rawMessage,
+        })
+      }
       const settled = await settleCreatorVideoSocialPost(service, {
-        attemptId: row.attempt_id, platform: row.platform, status: 'failed', errorMessage: rawMessage,
+        attemptId: row.attempt_id, platform: row.platform, status: 'failed', errorMessage: plain,
       })
-      if (settled && pfmError && (pfmError.isAuthError || matchesAuthPattern(row.platform, rawMessage))) {
+      if (
+        settled && pfmError && !isBareVendorInvalidRequest(rawMessage)
+        && (pfmError.isAuthError || matchesAuthPattern(row.platform, rawMessage))
+      ) {
         await markPostingAccountDisconnected(service, row)
       }
     }
   }))
+  return { mediaRefusedAttemptIds }
 }

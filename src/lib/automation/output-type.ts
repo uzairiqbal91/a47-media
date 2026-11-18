@@ -19,6 +19,7 @@ import {
 } from '@/lib/ads/ads-from-product-link'
 import { clampAdDuration } from '@/lib/ads/plan-ad'
 import { libraryCheckPath } from '@/lib/mcp/library-check-path'
+import { CHAT_MESSAGE_TYPICAL_CENTS, formatUsageDollars, PIECE_MAX_QUOTE_CENTS } from '@/lib/usage/prices'
 import { workspaceLibraryPieceHref } from '@/components/workspace/open-piece-param'
 
 /** An automation post is saved waiting for a person. It is not approved and it is not posted. */
@@ -213,6 +214,22 @@ export function outputFromBody(
   const previous: AdAutomationFields | null = current?.type === 'ad' ? current : null
   const changed = !previous || !sameAdFields(previous, next)
   return { ok: true, output: next, changed }
+}
+
+/**
+ * A post run has no single price until the piece exists.
+ * The figure is the existing 20-slide quote (65 cents plus 23 cents a slide). It is the
+ * expected cost of that size, not a ceiling: a longer deck is still charged per slide.
+ * A headless turn can also call watch_video, and make_reel or a styled video when those
+ * switches are on. Those prices are not included here.
+ * The chat turn is charged afterwards at its real cost, about the typical message.
+ */
+export function quotePostAutomation(): { pieceQuoteCents: number; typicalTurnCents: number; line: string } {
+  return {
+    pieceQuoteCents: PIECE_MAX_QUOTE_CENTS,
+    typicalTurnCents: CHAT_MESSAGE_TYPICAL_CENTS,
+    line: `About ${formatUsageDollars(PIECE_MAX_QUOTE_CENTS)} for a 20-slide piece, plus any video tools the run uses. Say yes to run it.`,
+  }
 }
 
 /** The per-run price `make_ad` would quote for these choices. One ad, the saved length or 15 seconds. */

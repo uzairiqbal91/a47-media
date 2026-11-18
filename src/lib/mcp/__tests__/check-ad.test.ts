@@ -5,9 +5,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { AdReviewUnreadable, type AdReview, type AdReviewBrand, type reviewAdVideo } from '@/lib/ads/ad-review'
-import { LINK_NOT_FOUND, LINK_SERVER_ERROR } from '@/lib/mcp/b2c-media-links'
+import { LINK_SERVER_ERROR } from '@/lib/mcp/b2c-media-links'
 import {
   adCheckData,
+  CHECK_AD_ID_NOT_FOUND,
   checkAd,
   checkAdChargeId,
   checkAdQuoteText,
@@ -386,6 +387,22 @@ describe('checkAd', () => {
     expect(client.rpcs.filter((name) => name === 'deduct_credits')).toHaveLength(1)
   })
 
+  it('accepts a list_library_links id passed as adId', async () => {
+    const client = fakeClient((table, filters) => {
+      if (table === 'ai_video_generations' && filters.publisher_id === CALLER && filters.id === MEDIA) {
+        return { data: mediaRow(CALLER), error: null }
+      }
+      return { data: null, error: null }
+    })
+    const quoted = await checkAd(CALLER, { adId: MEDIA }, {
+      client: client as unknown as SupabaseClient,
+      actor: { role: 'b2c' as const },
+    })
+    expect(quoted.text).toContain('Say yes to check it.')
+    expect(quoted.text).not.toContain('Pass mediaId')
+    expect(quoted.error).toBeUndefined()
+  })
+
   it('never lets a B2C caller check another person\'s clip or workspace ad (ENG-2049)', async () => {
     const client = fakeClient((table, filters) => {
       if (table === 'ai_video_generations' && filters.id === MEDIA && filters.publisher_id === OTHER) {
@@ -409,10 +426,10 @@ describe('checkAd', () => {
     const prepareVideo = vi.fn()
     const options = { client: client as unknown as SupabaseClient, actor: { role: 'b2c' as const }, review, prepareVideo }
     const media = await checkAd(CALLER, { mediaId: MEDIA }, options)
-    expect(media.text).toBe(LINK_NOT_FOUND)
+    expect(media.text).toBe(CHECK_AD_ID_NOT_FOUND)
     expect(client.queries.find((query) => query.table === 'ai_video_generations')?.filters).toEqual({ id: MEDIA, publisher_id: CALLER })
     const ad = await checkAd(CALLER, { adId: AD }, options)
-    expect(ad.text).toBe(LINK_NOT_FOUND)
+    expect(ad.text).toBe(CHECK_AD_ID_NOT_FOUND)
     expect(client.quoteRows).toEqual([])
     expect(review).not.toHaveBeenCalled()
     expect(prepareVideo).not.toHaveBeenCalled()
@@ -553,7 +570,7 @@ describe('checkAd', () => {
       { mediaId: MEDIA, confirmedUsageCents: AD_REVIEW_HOLD_CENTS },
       { client: client as unknown as SupabaseClient, actor: { role: 'staff' }, review },
     )
-    expect(result.text).toBe(LINK_NOT_FOUND)
+    expect(result.text).toBe(CHECK_AD_ID_NOT_FOUND)
     expect(result.error).toBeUndefined()
     expect(review).not.toHaveBeenCalled()
     expect(client.rpcs).not.toContain('deduct_credits')
@@ -586,7 +603,7 @@ describe('checkAd', () => {
       { adId: AD, confirmedUsageCents: AD_REVIEW_HOLD_CENTS } satisfies CheckAdInput,
       { client: client as unknown as SupabaseClient, actor: { role: 'staff' }, review, prepareVideo },
     )
-    expect(result.text).toBe(LINK_NOT_FOUND)
+    expect(result.text).toBe(CHECK_AD_ID_NOT_FOUND)
     expect(review).not.toHaveBeenCalled()
     expect(prepareVideo).not.toHaveBeenCalled()
     expect(client.rpcs).not.toContain('deduct_credits')

@@ -2,6 +2,7 @@ import type { McpServer } from '@modelcontextprotocol/server'
 import { describe, expect, it } from 'vitest'
 import { NAME_THE_WORKSPACE } from '@/lib/mcp/account-workspaces'
 import {
+  AD_RUN_PRICE_UNKNOWN,
   DELETE_AUTOMATION_CONFIRM_LINE,
   dispatchAutomationTool,
   registerAutomationTools,
@@ -47,6 +48,10 @@ describe('staff automation tools', () => {
     }, actor, { toolActor: staff })
     expect(result.isError).toBeUndefined()
     expect(result.content[0]?.text).toBe(RUN_AUTOMATION_CONFIRM_LINE)
+    expect(result.content[0]?.text).toContain('About $')
+    expect(result.content[0]?.text).toContain('plus any video tools the run uses')
+    expect(result.content[0]?.text).not.toContain('up to $')
+    expect(result.content[0]?.text).not.toContain('same as a chat turn')
   })
 
   it('uses the account workspace when workspace_id is left out', async () => {
@@ -92,6 +97,43 @@ describe('staff automation tools', () => {
     }, actor, { toolActor: staff })
     expect(result.isError).toBeUndefined()
     expect(result.content[0]?.text).toBe(NAME_THE_WORKSPACE)
+  })
+
+  it('does not show the post price when an ad quote cannot be worked out', async () => {
+    const client = {
+      from() {
+        const builder = {
+          select() { return builder },
+          eq() { return builder },
+          maybeSingle: async () => ({
+            data: {
+              output_type: 'ad',
+              ad_template: 'not-a-real-template',
+              ad_style: null,
+              ad_duration_sec: 15,
+              client_workspace_id: WS,
+            },
+            error: null,
+          }),
+        }
+        return builder
+      },
+    }
+    const quoted = await runAutomationTool('run_automation', {
+      workspace_id: WS,
+      automation_id: AUTO,
+    }, actor, { toolActor: staff, serviceClient: client as never })
+    expect(quoted.isError).toBe(true)
+    expect(quoted.content[0]?.text).toBe(AD_RUN_PRICE_UNKNOWN)
+    expect(quoted.content[0]?.text).not.toContain('20-slide')
+    const started = await runAutomationTool('run_automation', {
+      workspace_id: WS,
+      automation_id: AUTO,
+      confirm_spend: true,
+    }, actor, { toolActor: staff, serviceClient: client as never })
+    expect(started.isError).toBe(true)
+    expect(started.content[0]?.text).toBe(AD_RUN_PRICE_UNKNOWN)
+    expect(started.content[0]?.text).not.toBe(RUN_AUTOMATION_CONFIRM_LINE)
   })
 
   it('asks before delete and does not delete', async () => {

@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { POST } from '@/app/api/mcp/route'
 import { signAccessToken } from '@/lib/mcp/oauth/crypto'
 import { MCP_DESK_TOOLS, MCP_PUBLIC_TOOLS } from '@/lib/mcp/public-tools'
-import { LINK_NOT_FOUND } from '@/lib/mcp/b2c-media-links'
+import { CHECK_AD_ID_NOT_FOUND } from '@/lib/mcp/check-ad'
 import { MCP_AUTOMATION_TOOL_NAMES, MCP_B2C_TOOL_NAMES, MCP_POST_IT_TOOL_NAMES, MCP_TOOL_ROLE_REFUSAL_SUFFIX } from '@/lib/mcp/tool-access'
 import { createServiceClient } from '@/lib/supabase/server'
 import { PUBLISHER_ID, makeChain } from '../v1/test-helpers'
@@ -154,7 +154,7 @@ describe('POST /api/mcp tool access', () => {
       },
     }))
     const b2cCheckText = b2cCheck.result?.content?.map((part) => part.text).join('\n') ?? ''
-    expect(b2cCheckText).toBe(LINK_NOT_FOUND)
+    expect(b2cCheckText).toBe(CHECK_AD_ID_NOT_FOUND)
     expect(b2cCheckText).not.toContain(MCP_TOOL_ROLE_REFUSAL_SUFFIX)
 
     const existing = await rpcPayload(await post({
@@ -238,7 +238,7 @@ describe('POST /api/mcp tool access', () => {
       },
     }))
     const unknownText = unknown.result?.content?.map((part) => part.text).join('\n') ?? ''
-    expect(unknownText).toBe(LINK_NOT_FOUND)
+    expect(unknownText).toBe(CHECK_AD_ID_NOT_FOUND)
     expect(unknownText).not.toContain(MCP_TOOL_ROLE_REFUSAL_SUFFIX)
     expect(unknown.result?.isError).not.toBe(true)
   })

@@ -45,8 +45,13 @@ vi.mock('@/lib/social/postforme-client', async (io) => ({
   ...(await io<typeof import('@/lib/social/postforme-client')>()),
   createPost: vi.fn(),
 }))
-vi.mock('@/lib/social/prepare-media', () => ({
+vi.mock('@/lib/social/prepare-media', async (io) => ({
+  ...(await io<typeof import('@/lib/social/prepare-media')>()),
   prepareMediaForPostForMe: vi.fn(async (url: string) => `${url}?signed=1`),
+}))
+vi.mock('@/lib/net/safe-fetch', async (io) => ({
+  ...(await io<typeof import('@/lib/net/safe-fetch')>()),
+  safeFetch: vi.fn(async () => new Response(null, { status: 200 })),
 }))
 vi.mock('@/lib/content/publish-refusals', () => ({ recordPublishRefusal: vi.fn(async () => undefined) }))
 // ENG-1666 — nothing is booked on Today unless a test says so; its own lookups are covered in scheduled-slot.test.

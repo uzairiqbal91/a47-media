@@ -21,6 +21,7 @@ export const POST_IT_READY_SHOW = 20
 
 export const POST_IT_NOT_CONFIRMED = 'Not confirmed yet, do not post again'
 export const POST_IT_MEDIA_GONE = "This draft's media is gone, so it can't be posted."
+export const POST_IT_MEDIA_MAKING = 'This draft is still being made. Check back in a moment. Nothing was posted.'
 export const POST_IT_PROVIDER_UNSAVED = "This video is still on the provider's link and is not in our storage, so it can't be posted."
 export const POST_IT_CAPTION_NEEDED = 'A caption is needed before this can be posted.'
 export const POST_IT_VIDEO_SAVING = 'This video is still being saved to our storage. Ask again in a moment. Nothing was posted.'
@@ -35,7 +36,7 @@ export type PostItAttemptStatus = 'live' | 'failed' | 'not_confirmed' | 'voided'
 
 export type PostItSettle =
   | { kind: 'live'; url: string }
-  | { kind: 'failed'; reason: string }
+  | { kind: 'failed'; reason: string; releasesPreview?: boolean }
   | { kind: 'not_confirmed' }
 
 export function postItDailyCap(raw: string | undefined = process.env.POST_IT_DAY_CAP): number {
@@ -47,17 +48,30 @@ export function postItDailyCap(raw: string | undefined = process.env.POST_IT_DAY
   return POST_IT_DAILY_CAP
 }
 
+/** Variant id and status, so a new or restarted render changes the approval. */
+export function postItRenderKey(variants: readonly { id: string; status: string }[]): string {
+  return variants
+    .filter((row) => row.id && row.status)
+    .map((row) => `${row.id}:${row.status}`)
+    .sort()
+    .join(',')
+}
+
 export function postItContentVersion(input: {
   kind: PostItKind
   id: string
   caption: string
   mediaUrls: readonly string[]
+  /** Set when this output has render rows. A later render makes an old approval fail. */
+  renderKey?: string
 }): string {
+  const render = input.renderKey?.trim()
   return createHash('sha256').update(JSON.stringify({
     kind: input.kind,
     id: input.id,
     caption: input.caption,
     media: input.mediaUrls,
+    ...(render ? { render } : {}),
   })).digest('hex')
 }
 
@@ -113,14 +127,17 @@ export function settleVendorPost(input: {
   status?: string | null
   url?: string | null
   error?: string | null
+  /** The vendor was never called. The same preview can be tried again. */
+  releasesPreview?: boolean
 }): PostItSettle {
+  const release = input.releasesPreview ? { releasesPreview: true as const } : {}
   if (input.submitted === 'refused') {
-    return { kind: 'failed', reason: input.refusal?.trim() || 'The post did not go out.' }
+    return { kind: 'failed', reason: input.refusal?.trim() || 'The post did not go out.', ...release }
   }
   const link = httpsPostLink(input.url)
   if (input.status === 'completed' && link) return { kind: 'live', url: link }
   if (input.status === 'failed') {
-    return { kind: 'failed', reason: input.error?.trim() || 'The post did not go out.' }
+    return { kind: 'failed', reason: input.error?.trim() || 'The post did not go out.', ...release }
   }
   return { kind: 'not_confirmed' }
 }
@@ -215,7 +232,7 @@ export function mediaPreviewLines(
   const head = urls.length > 1
     ? `Carousel, ${urls.length} slides`
     : urls.length === 0
-      ? 'Media: not ready yet'
+      ? 'Media: still being made'
       : kind === 'video' ? '1 video' : '1 image'
   return [head, ...notes]
 }
@@ -302,6 +319,45 @@ export function mediaFromOutput(input: {
     return { urls: [hero.image_url.trim()], kind: 'image' }
   }
   return { urls: [], kind: 'image' }
+}
+
+export type PostMediaRender = {
+  state: 'rendering' | 'ready' | 'failed' | 'unknown'
+  renderedSlides: number
+  expectedSlides: number | null
+  /**
+   * True when any variant for this output is queued or rendering.
+   * A visible picture does not clear this: the feed calls that ready, and posting must not.
+   */
+  renderInFlight: boolean
+}
+
+const VIDEO_NOT_READY = new Set(['processing', 'queued'])
+
+/**
+ * A draft whose pictures or video are still being made cannot be previewed.
+ * No pictures and no render record is treated as still being made, not as gone.
+ * A queued or rendering sibling blocks even when pictures are already visible.
+ */
+export function postMediaBlock(input: {
+  urlCount: number
+  videoStatus?: string | null
+  render?: PostMediaRender | null
+}): 'making' | 'gone' | null {
+  if (input.videoStatus && VIDEO_NOT_READY.has(input.videoStatus)) return 'making'
+  const render = input.render
+  if (render?.renderInFlight || render?.state === 'rendering') return 'making'
+  if (
+    render
+    && render.expectedSlides != null
+    && render.renderedSlides < render.expectedSlides
+    && render.state !== 'failed'
+  ) {
+    return 'making'
+  }
+  if (input.urlCount > 0) return null
+  if (!render || render.state === 'unknown' || render.state === 'ready') return 'making'
+  return 'gone'
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -435,7 +491,8 @@ export function readyQueueSummary(input: {
   busy: number
   qualifying: number
 }): string {
-  const parts = [`${input.shown} ready`]
+  const total = input.qualifying + input.skipped + input.busy
+  const parts = [`showing ${input.shown} of ${total}`]
   const hiddenCap = Math.max(0, input.qualifying - input.shown)
   if (hiddenCap > 0) {
     parts.push(`${hiddenCap} hidden because this list shows the newest ${POST_IT_READY_SHOW}`)

@@ -28,11 +28,14 @@ import {
   POST_IT_CAPTION_NEEDED,
   POST_IT_INSTAGRAM_ONLY,
   POST_IT_MEDIA_GONE,
+  POST_IT_MEDIA_MAKING,
+  postMediaBlock,
   POST_IT_NOT_CONFIRMED,
   POST_IT_REPLACED,
   POST_IT_SCORE_UNCHECKED,
   dedupeCarouselSlides,
   postItContentVersion,
+  postItRenderKey,
   postItDailyCap,
   postItOutcomeLine,
   postItPreviewText,
@@ -42,6 +45,8 @@ import {
   settleVendorPost,
   zonedDayStartIso,
 } from '@/lib/mcp/post-it-policy'
+import { deriveFeedRenderState } from '@/lib/content/feed-image-status'
+import { preparePostMedia } from '@/lib/mcp/post-it-media'
 import { POST_IT_HTML } from '@/lib/mcp/post-it-html'
 import { POST_IT_URI, postItWidgetMeta } from '@/lib/mcp/post-it-ui'
 import { MCP_B2C_TOOL_NAMES, MCP_POST_IT_TOOL_NAMES, MCP_TOOL_ACCESS, mcpToolRoleRefusal } from '@/lib/mcp/tool-access'
@@ -72,6 +77,7 @@ function makePost(partial: Partial<ReadyPost> = {}): ReadyPost {
     id: post.id,
     caption: post.caption,
     mediaUrls: post.mediaUrls,
+    renderKey: post.renderKey,
   })
   return post
 }
@@ -213,6 +219,15 @@ function harness(options?: { role?: 'staff' | 'b2c'; cap?: number; pickWorkspace
         return { outcome: 'claimed', record: { ...row }, postedToday: count }
       })
     },
+    async releaseApproval(id, text) {
+      const row = approvals.get(id)
+      if (!row || row.attemptStatus !== 'not_confirmed' || !row.consumedAt) return false
+      row.consumedAt = null
+      row.attemptStatus = 'failed'
+      row.resultText = text
+      row.liveUrl = null
+      return true
+    },
     async saveOutcome(id, settled, text) {
       const row = approvals.get(id)
       if (!row) throw new Error('missing approval')
@@ -352,6 +367,46 @@ describe('post_it rules', () => {
     expect(result.structuredContent?.mode).toBe('preview')
     expect(result.structuredContent?.approvalId).toMatch(UUID_IN_TEXT)
     expect(result._meta?.['a47/post']).toMatchObject({ approvalId: result.structuredContent?.approvalId })
+  })
+
+  it('refuses a preview and a confirm while the media is still being made', async () => {
+    const box = harness()
+    const issued = await box.call('post_it', { post_id: POST })
+    const approvalId = approvalIdFrom(issued)
+    box.setPrepare(async () => ({ ok: false, message: POST_IT_MEDIA_MAKING }))
+    const preview = await box.call('post_it', { post_id: POST })
+    expect(preview.content[0]?.text).toBe(POST_IT_MEDIA_MAKING)
+    expect(preview.content[0]?.text).not.toContain('Reply yes')
+    expect(preview.structuredContent?.approvalId).toBeUndefined()
+    const confirmed = await box.call('post_it', { post_id: POST, confirm: true, approval_id: approvalId })
+    expect(confirmed.content[0]?.text).toBe(`Failed: ${POST_IT_MEDIA_MAKING}`)
+    expect(box.publishCalls()).toBe(0)
+  })
+
+  it('treats an unfinished carousel as still being made and a finished empty ad as gone', () => {
+    expect(postMediaBlock({
+      urlCount: 0,
+      render: { state: 'rendering', renderedSlides: 0, expectedSlides: 2, renderInFlight: true },
+    })).toBe('making')
+    expect(postMediaBlock({
+      urlCount: 1,
+      render: { state: 'ready', renderedSlides: 1, expectedSlides: 2, renderInFlight: false },
+    })).toBe('making')
+    expect(postMediaBlock({
+      urlCount: 2,
+      render: { state: 'ready', renderedSlides: 2, expectedSlides: 2, renderInFlight: false },
+    })).toBeNull()
+    expect(postMediaBlock({
+      urlCount: 2,
+      render: { state: 'ready', renderedSlides: 2, expectedSlides: 2, renderInFlight: true },
+    })).toBe('making')
+    expect(postMediaBlock({ urlCount: 1, videoStatus: 'processing' })).toBe('making')
+    expect(postMediaBlock({ urlCount: 1, videoStatus: 'queued' })).toBe('making')
+    expect(postMediaBlock({
+      urlCount: 0,
+      render: { state: 'failed', renderedSlides: 0, expectedSlides: 2, renderInFlight: false },
+    })).toBe('gone')
+    expect(postMediaBlock({ urlCount: 0, videoStatus: 'processing' })).toBe('making')
   })
 
   it('warns on a low score and still allows confirm', async () => {
@@ -683,7 +738,7 @@ describe('post_it rules', () => {
       qualifying: 7,
     }))
     const listed = await box.call('list_ready_posts')
-    expect(listed.content[0]?.text.startsWith('7 ready, 277 hidden because they are not automation drafts or completed ads.')).toBe(true)
+    expect(listed.content[0]?.text.startsWith('showing 7 of 7, 277 hidden because they are not automation drafts or completed ads.')).toBe(true)
     const capped = readyQueueSummary({
       shown: 20,
       pendingReview: 280,
@@ -692,7 +747,7 @@ describe('post_it rules', () => {
       busy: 2,
       qualifying: 30,
     })
-    expect(capped).toBe('20 ready, 10 hidden because this list shows the newest 20, 1 hidden because they were skipped, 2 hidden because they are already queued or posted, 240 hidden because they are not automation drafts or completed ads.')
+    expect(capped).toBe('showing 20 of 33, 10 hidden because this list shows the newest 20, 1 hidden because they were skipped, 2 hidden because they are already queued or posted, 240 hidden because they are not automation drafts or completed ads.')
   })
 
   it('tells staff how to pick a workspace and leaves the customer sentence alone', async () => {
@@ -721,6 +776,28 @@ describe('post_it rules', () => {
     })
     expect(result.content[0]?.text).toBe('Failed: Still waiting to Instagram')
     expect(result.content[0]?.text).not.toMatch(/uploading/i)
+    const again = await box.call('post_it', {
+      post_id: POST,
+      confirm: true,
+      approval_id: approvalIdFrom(preview),
+    })
+    expect(again.content[0]?.text).toBe('Failed: Still waiting to Instagram')
+    expect(box.publishCalls()).toBe(1)
+  })
+
+  it('keeps the same preview when the media check fails before anything is posted', async () => {
+    const box = harness()
+    const sentence = "Instagram couldn't load the slides. Nothing was posted."
+    box.setPublish(async () => ({ kind: 'failed', reason: sentence, releasesPreview: true }))
+    const preview = await box.call('post_it', { post_id: POST })
+    const approvalId = approvalIdFrom(preview)
+    const failed = await box.call('post_it', { post_id: POST, confirm: true, approval_id: approvalId })
+    expect(failed.content[0]?.text).toBe(`Failed: ${sentence}`)
+    expect(box.publishCalls()).toBe(1)
+    box.setPublish(async () => ({ kind: 'live', url: 'https://www.instagram.com/p/retry' }))
+    const again = await box.call('post_it', { post_id: POST, confirm: true, approval_id: approvalId })
+    expect(again.content[0]?.text).toBe('https://www.instagram.com/p/retry')
+    expect(box.publishCalls()).toBe(2)
   })
 
   it('reports status without posting again and skip needs a reason', async () => {
@@ -904,5 +981,178 @@ describe('post_it wording and widget', () => {
     const runner = readFileSync(new URL('../automation-tools.ts', import.meta.url), 'utf8')
     expect(runner).toContain('Nothing is posted.')
     expect(runner).toContain('post_it')
+  })
+})
+
+describe('preparePostMedia while pictures are unfinished', () => {
+  function tables(rows: Record<string, Array<Record<string, unknown>>>) {
+    return {
+      from(table: string) {
+        const filters: Record<string, unknown> = {}
+        const matched = () => (rows[table] ?? []).filter((row) =>
+          Object.entries(filters).every(([key, value]) => row[key] === value))
+        const builder = {
+          select() { return builder },
+          eq(key: string, value: unknown) {
+            filters[key] = value
+            return builder
+          },
+          maybeSingle: async () => ({ data: matched()[0] ?? null, error: null }),
+          then(onFulfilled: (value: { data: unknown; error: null }) => unknown) {
+            return Promise.resolve({ data: matched(), error: null }).then(onFulfilled)
+          },
+        }
+        return builder
+      },
+    }
+  }
+
+  const post = makePost({
+    id: POST,
+    kind: 'content_output',
+    mediaUrls: [],
+  })
+
+  it('refuses a carousel that is still rendering and does not issue a file', async () => {
+    const service = tables({
+      content_outputs: [{
+        id: POST,
+        video_status: null,
+        created_at: '2026-11-18T07:27:35.000Z',
+        run_id: '55555555-5555-4555-8555-555555555555',
+        generated_image_urls: [],
+        carousel_structure: { total_slides: 2 },
+      }],
+      content_render_variants: [{
+        content_output_id: POST,
+        status: 'rendering',
+        image_urls: [],
+        is_selected: false,
+        paint_progress: { done: 0, total: 2 },
+      }],
+      runs: [{ id: '55555555-5555-4555-8555-555555555555', status: 'rendering' }],
+    })
+    const result = await preparePostMedia(service as never, post, Date.now())
+    expect(result).toEqual({ ok: false, message: POST_IT_MEDIA_MAKING })
+  })
+
+  const slides = [
+    'https://cdn.example.com/slide-1.png',
+    'https://cdn.example.com/slide-2.png',
+  ]
+  const runId = '55555555-5555-4555-8555-555555555555'
+
+  function deck(variants: Array<Record<string, unknown>>, videoStatus: string | null) {
+    return tables({
+      content_outputs: [{
+        id: POST,
+        video_status: videoStatus,
+        created_at: '2026-11-18T07:27:35.000Z',
+        run_id: runId,
+        generated_image_urls: slides,
+        carousel_structure: { total_slides: 2 },
+      }],
+      content_render_variants: variants,
+      runs: [{ id: runId, status: 'completed' }],
+    })
+  }
+
+  it('blocks a visible 2 of 2 deck while a sibling render is still running', async () => {
+    const facts = [
+      { status: 'pass', imageCount: 2, isSelected: true, paintedCount: 2 },
+      { status: 'rendering', imageCount: 0, isSelected: false, paintedCount: 0 },
+    ]
+    expect(deriveFeedRenderState(facts, 2, { inFlight: false, rowAgeMs: 60_000 }, 2).state).toBe('ready')
+    const service = deck([
+      {
+        content_output_id: POST,
+        status: 'pass',
+        image_urls: slides,
+        is_selected: true,
+        paint_progress: { done: 2, total: 2 },
+      },
+      {
+        content_output_id: POST,
+        status: 'rendering',
+        image_urls: [],
+        is_selected: false,
+        paint_progress: { done: 0, total: 2 },
+      },
+    ], null)
+    const result = await preparePostMedia(service as never, makePost({ mediaUrls: slides }), Date.now())
+    expect(result).toEqual({ ok: false, message: POST_IT_MEDIA_MAKING })
+  })
+
+  it('blocks a live hero while the video is still processing', async () => {
+    const hero = ['https://cdn.example.com/hero.jpg']
+    const service = tables({
+      content_outputs: [{
+        id: POST,
+        video_status: 'processing',
+        created_at: '2026-11-18T07:27:35.000Z',
+        run_id: runId,
+        generated_image_urls: hero,
+        carousel_structure: null,
+      }],
+      content_render_variants: [{
+        content_output_id: POST,
+        status: 'pass',
+        image_urls: hero,
+        is_selected: true,
+        paint_progress: { done: 1, total: 1 },
+      }],
+      runs: [{ id: runId, status: 'completed' }],
+    })
+    expect(deriveFeedRenderState(
+      [{ status: 'pass', imageCount: 1, isSelected: true, paintedCount: 1 }],
+      null,
+      { inFlight: false, rowAgeMs: 60_000 },
+      1,
+    ).state).toBe('ready')
+    const result = await preparePostMedia(
+      service as never,
+      makePost({ mediaUrls: hero, mediaKind: 'image' }),
+      Date.now(),
+    )
+    expect(result).toEqual({ ok: false, message: POST_IT_MEDIA_MAKING })
+  })
+
+  it('does not confirm an approval from before the render, and re-checks at confirm', async () => {
+    const finishedKey = postItRenderKey([{ id: 'variant-a', status: 'pass' }])
+    const renderingKey = postItRenderKey([
+      { id: 'variant-a', status: 'pass' },
+      { id: 'variant-b', status: 'rendering' },
+    ])
+    expect(finishedKey).not.toBe(renderingKey)
+    const box = harness()
+    box.setPosts([makePost({ mediaUrls: slides, renderKey: finishedKey })])
+    const preview = await box.call('post_it', { post_id: POST })
+    const approvalId = approvalIdFrom(preview)
+    box.setPosts([makePost({ mediaUrls: slides, renderKey: renderingKey })])
+    const changed = await box.call('post_it', { post_id: POST, confirm: true, approval_id: approvalId })
+    expect(changed.content[0]?.text).toContain('This post changed since the preview.')
+    expect(box.publishCalls()).toBe(0)
+
+    const service = deck([
+      {
+        content_output_id: POST,
+        status: 'pass',
+        image_urls: slides,
+        is_selected: true,
+        paint_progress: { done: 2, total: 2 },
+      },
+      {
+        content_output_id: POST,
+        status: 'rendering',
+        image_urls: [],
+        is_selected: false,
+        paint_progress: { done: 0, total: 2 },
+      },
+    ], null)
+    box.setPosts([makePost({ mediaUrls: slides, renderKey: finishedKey })])
+    box.setPrepare(async (post) => preparePostMedia(service as never, post, Date.now()))
+    const blocked = await box.call('post_it', { post_id: POST, confirm: true, approval_id: approvalId })
+    expect(blocked.content[0]?.text).toBe(`Failed: ${POST_IT_MEDIA_MAKING}`)
+    expect(box.publishCalls()).toBe(0)
   })
 })

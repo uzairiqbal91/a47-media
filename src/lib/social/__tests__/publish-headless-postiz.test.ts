@@ -10,8 +10,13 @@ vi.mock('@/lib/social/postiz-client', async (io) => ({
   findIntegration: vi.fn(),
   uploadFromUrl: vi.fn(),
 }))
-vi.mock('@/lib/social/prepare-media', () => ({
+vi.mock('@/lib/social/prepare-media', async (io) => ({
+  ...(await io<typeof import('@/lib/social/prepare-media')>()),
   prepareMediaForPostForMe: vi.fn(async (url: string) => `${url}?signed=1`),
+}))
+vi.mock('@/lib/net/safe-fetch', async (io) => ({
+  ...(await io<typeof import('@/lib/net/safe-fetch')>()),
+  safeFetch: vi.fn(async () => new Response(null, { status: 200 })),
 }))
 vi.mock('@/lib/social/post-helpers', async (io) => ({
   ...(await io<typeof import('@/lib/social/post-helpers')>()),
@@ -70,6 +75,7 @@ function prepared(client: ReturnType<typeof service>['client']): PreparedPublish
     sourcesOmitted: false,
     pfmAccountId: 'int-1',
     postRowId: 'row-1',
+    publisherId: 'owner',
   }
 }
 

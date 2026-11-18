@@ -11,6 +11,7 @@ import {
   isExpiringProviderHost,
   mediaFromOutput,
   postItContentVersion,
+  postItRenderKey,
   postItOutcomeLine,
   providerLinkExpired,
   readyQueueSummary,
@@ -218,11 +219,32 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
     return rows
   }
 
+  async function renderKeysFor(outputIds: string[]): Promise<Map<string, string>> {
+    const grouped = new Map<string, Array<{ id: string; status: string }>>()
+    for (let index = 0; index < outputIds.length; index += ID_CHUNK) {
+      const chunk = outputIds.slice(index, index + ID_CHUNK)
+      const { data, error } = await service
+        .from('content_render_variants')
+        .select('id, content_output_id, status')
+        .in('content_output_id', chunk)
+      if (error) throw new Error(error.message)
+      for (const row of data ?? []) {
+        const item = row as { id?: unknown; content_output_id?: unknown; status?: unknown }
+        if (typeof item.id !== 'string' || typeof item.content_output_id !== 'string') continue
+        const list = grouped.get(item.content_output_id) ?? []
+        list.push({ id: item.id, status: typeof item.status === 'string' ? item.status : '' })
+        grouped.set(item.content_output_id, list)
+      }
+    }
+    return new Map([...grouped].map(([id, variants]) => [id, postItRenderKey(variants)]))
+  }
+
   async function automationPosts(workspaceId: string, name: string, skip: Set<string>): Promise<DraftScan> {
     const runIds = await automationRunIds(workspaceId)
     if (runIds.length === 0) return { posts: [], pending: 0, skipped: 0, busy: 0 }
     const rows = await outputRows(workspaceId, runIds)
     const busyIds = await instagramBusy(rows.map((row) => String(row.id)), 'content_output_posts', 'content_output_id')
+    const renderKeys = await renderKeysFor(rows.map((row) => String(row.id)))
     const posts: ReadyPost[] = []
     let pending = 0
     let skipped = 0
@@ -244,6 +266,7 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
         heroImage: row.hero_image,
       })
       const caption = captionFromContent(row.content, row.carousel_copy)
+      const renderKey = renderKeys.get(id) ?? ''
       posts.push({
         id,
         kind: 'content_output',
@@ -253,7 +276,14 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
         mediaKind: media.kind,
         aiScore: scoreFromCheckPayload(row.guideline_verdict),
         createdAt: typeof row.created_at === 'string' ? row.created_at : new Date(0).toISOString(),
-        version: postItContentVersion({ kind: 'content_output', id, caption, mediaUrls: media.urls }),
+        renderKey,
+        version: postItContentVersion({
+          kind: 'content_output',
+          id,
+          caption,
+          mediaUrls: media.urls,
+          renderKey,
+        }),
       })
     }
     return { posts, pending, skipped, busy }
@@ -494,6 +524,22 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
       })
       assertTable(error)
       return claimFromRpc(data)
+    },
+    async releaseApproval(id, text) {
+      const { data, error } = await service
+        .from('post_it_approvals')
+        .update({
+          consumed_at: null,
+          attempt_status: 'failed',
+          result_text: text,
+          live_url: null,
+        })
+        .eq('id', id)
+        .eq('attempt_status', 'not_confirmed')
+        .not('consumed_at', 'is', null)
+        .select('id')
+      assertTable(error)
+      return Array.isArray(data) && data.length > 0
     },
     saveOutcome: writeOutcome,
     async latestForPost(workspaceId, postId, publisherId) {

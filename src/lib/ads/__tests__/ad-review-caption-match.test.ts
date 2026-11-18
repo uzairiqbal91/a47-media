@@ -108,11 +108,12 @@ describe('caption accuracy question', () => {
     expect(AD_REVIEW_SYSTEM).toContain('Judge nine things.')
     expect(AD_REVIEW_SYSTEM).toContain('compare the captions\nyou see with the speech you hear, never with the plan.')
     expect(AD_REVIEW_SYSTEM).toContain('"caption_match":{"verdict":"fail"')
-    expect(CAPTION_MATCH_RULE).toContain('more than about 1 second')
+    expect(CAPTION_MATCH_RULE).toContain('A lead of about 1 second is a fail.')
+    expect(CAPTION_MATCH_RULE).not.toContain('more than about 1 second')
   })
 
   it('pins the new prompt fingerprint', () => {
-    expect(AD_REVIEW_PROMPT_HASH).toBe('2d160876f182')
+    expect(AD_REVIEW_PROMPT_HASH).toBe('acc247017ba3')
   })
 
   it('leaves the other ad questions word for word as they were in version 6', () => {

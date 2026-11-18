@@ -158,21 +158,26 @@ export const adReviewReplySchema = z.object({
 export type AdReviewReply = z.infer<typeof adReviewReplySchema>
 
 /**
- * ENG-2135 — the caption accuracy question, word for word. Exported so Reel mode (PR 2452) asks the
+ * ENG-2135 caption accuracy question, word for word. Exported so Reel mode (PR 2452) asks the
  * same question. The plan's captions are never the answer: the video's captions are judged against
  * its own speech.
+ *
+ * The 1 second lead and the half-second linger are instructions to the vision model. They are not
+ * measured from a caption track or from speech timestamps. The model watches about one frame a
+ * second, so the question tells it that a lead of about 1 second is a fail.
  */
 export const CAPTION_MATCH_RULE = `- caption_match: do the captions on screen say the words that are spoken, while they are spoken?
   Compare each caption you can read with the speech you hear at that moment. "verdict" is pass, warn,
   fail or skip. Put the caption word for word in "caption", and what is said at that moment in "heard".
   fail when a caption shows words clearly different from the speech (a changed, missing or extra word
-  that changes the meaning, a name, a number, a price or a claim), or when a caption appears or
-  disappears more than about 1 second before or after its spoken words.
+  that changes the meaning, a name, a number, a price or a claim), or when a caption is already on
+  screen before its words are spoken. A lead of about 1 second is a fail. So is a caption that stays
+  up for more than about half a second after those words have ended.
   warn for small differences only: a dropped filler word ("um", "so", "just"), punctuation or casing.
-  Give "whyNotFail" for a warn.
+  Give "whyNotFail" for a warn. Do not warn for early or late timing. That is a fail.
   skip when nobody speaks (no voice, only music or sound effects), and when someone speaks but there
   are no captions at all: that is judged by "captions", not here.
-  pass when every caption matches its spoken words and shows while they are said.
+  pass when every caption matches its spoken words and appears with those words, not before them.
   "at" is the worst mismatch ("0:04-0:06"). Leave "caption" and "heard" empty on a pass or a skip.`
 
 export const AD_REVIEW_SYSTEM = `You review short vertical video ads before a person sees them.
@@ -468,10 +473,10 @@ export const AD_CAPTION_MATCH_SILENT: AdCheckResult = {
 const quoted = (s: string | undefined) => s?.replace(/\s+/g, ' ').trim() ?? ''
 
 /**
- * ENG-2135 — caption accuracy. Skipped when nobody speaks (measured or heard) or when the model gave
- * no answer. A small wording difference warns. A clear mismatch or timing off by more than about 1 s
- * fails only when `CAPTION_MATCH_FAILS` is on; until then it warns. A miss quotes the caption and
- * what was heard.
+ * ENG-2135 caption accuracy. Skipped when nobody speaks (measured or heard) or when the model gave
+ * no answer. A small wording difference warns. A clear mismatch, or a caption that leads the speech
+ * by about 1 second, fails only when `CAPTION_MATCH_FAILS` is on; until then it warns. That 1 second
+ * is the model's instruction, not a measured offset. A miss quotes the caption and what was heard.
  */
 export function captionMatchCheck(
   reply: AdReviewReply['caption_match'],

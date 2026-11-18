@@ -1,8 +1,13 @@
 import { createServer, type Server } from 'http'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
-vi.mock('@/lib/social/prepare-media', () => ({
+vi.mock('@/lib/social/prepare-media', async (io) => ({
+  ...(await io<typeof import('@/lib/social/prepare-media')>()),
   prepareMediaForPostForMe: vi.fn(async (url: string) => url),
+}))
+vi.mock('@/lib/net/safe-fetch', async (io) => ({
+  ...(await io<typeof import('@/lib/net/safe-fetch')>()),
+  safeFetch: vi.fn(async () => new Response(null, { status: 200 })),
 }))
 
 import { createPost, getConnectUrl, uploadFromUrl } from '@/lib/social/postiz-client'
@@ -147,6 +152,7 @@ describe('Postiz client against a local server', () => {
       sourcesOmitted: false,
       pfmAccountId: 'sa_existing',
       postRowId: 'row-1',
+      publisherId: 'owner',
     }
 
     const result = await submitPublish(prepared)
