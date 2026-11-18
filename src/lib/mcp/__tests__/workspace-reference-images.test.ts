@@ -8,7 +8,7 @@ import { RehostError } from '@/lib/agent/read-image-url'
 import { MY_BRAND_DESCRIPTION, myBrandEdits, runMyBrand } from '../my-brand'
 import { ReferenceImageSaveError } from '@/lib/brand/workspace-look'
 import { readOwnedLibraryPicture } from '../library-picture'
-import { runWorkspaceBrand, type WorkspaceBrandDeps } from '../workspace-brand'
+import { referenceSavedText, runWorkspaceBrand, type WorkspaceBrandDeps } from '../workspace-brand'
 import {
   ONE_REFERENCE_SOURCE,
   readWorkspaceReferenceImages,
@@ -169,6 +169,12 @@ describe('my_brand reference photos (ENG-2173)', () => {
       expect(reply).toContain(text)
       expect(reply).not.toContain('Added a brand photo')
     }
+  })
+
+  it('writes a brand name ending in s as Runners\' (never Runners\'s)', () => {
+    const reply = referenceSavedText('Calm Runners', { reused: true, placement: { kind: 'brand_photo' } as never, usable: true, textDensity: null })
+    expect(reply).toContain("already in Calm Runners' brand photos")
+    expect(reply).not.toContain("Runners's")
   })
 
   it('says when the photo was saved but switched off for too much text', async () => {

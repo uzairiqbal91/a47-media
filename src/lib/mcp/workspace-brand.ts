@@ -14,6 +14,7 @@
  * ENG-2173: reads list the brand's reference photos, and `addReferenceImage` adds one brand photo
  * (src/lib/mcp/workspace-reference-images.ts), under the same gates as the rest of the look.
  */
+import { possessive } from '@/lib/mcp/brand-voice'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { loadAdReviewBrand } from '@/lib/ads/ad-review-brand'
 import { readPictureForActor, RehostError } from '@/lib/agent/read-image-url'
@@ -320,20 +321,21 @@ export async function runWorkspaceBrand(
 
 /** Where a picture already in the brand is, in a few words. */
 function placementText(brandName: string, placement: PicturePlacement): string {
+  const owner = possessive(brandName)
   switch (placement.kind) {
     case 'brand_photo':
-      return `in ${brandName}'s brand photos`
+      return `in ${owner} brand photos`
     case 'logo':
-      return `${brandName}'s logo`
+      return `${owner} logo`
     case 'set':
       return placement.setName
-        ? `a slide in ${brandName}'s style set "${placement.setName}"`
-        : `a slide in one of ${brandName}'s style sets`
+        ? `a slide in ${owner} style set "${placement.setName}"`
+        : `a slide in one of ${owner} style sets`
     case 'read': {
       const from = placement.source === 'website'
         ? 'its website'
         : placement.source ? `its ${placement.source.replace(/_/g, ' ')} page` : 'its website or social pages'
-      return `in ${brandName}'s brand as a picture read from ${from}`
+      return `in ${owner} brand as a picture read from ${from}`
     }
   }
 }
