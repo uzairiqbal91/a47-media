@@ -14,7 +14,7 @@ import {
   type VideoConfig,
   type VoiceSource,
 } from '@/lib/brand/video-config'
-import { RESOLVABLE_VOICE_PROVIDERS } from '@/lib/brand/brand-identity'
+import { cloneLinkable, stockNarratorAdmitted } from '@/lib/brand/workspace-narrator'
 import { serializeWatermarkSettings } from '@/lib/brand/watermark-settings'
 import { parseBrandColorOverrides } from '@/lib/brand/brand-color-overrides'
 import { parseLogoPlacement } from '@/lib/brand/logo-placement'
@@ -259,18 +259,10 @@ export async function POST(
     // ownership arm has nothing to add. `video_voices` keeps the arm exactly as it was, because
     // that is the list that can hold a private registration.
     if (narrationVoice) {
+      // ENG-2187: the stock-voice gate is shared with `my_brand` (`workspace-narrator.ts`).
       const admitted =
         narrationVoice.source === 'voice_samples'
-          ? await client
-              .from('voice_samples')
-              .select('slug')
-              .eq('slug', narrationVoice.slug)
-              // A CLOSED set, matching exactly what `resolveStudioCatalogueVoice` can turn into a
-              // VoiceConfig. Excluding only ILMU would admit any provider added later: the slug
-              // would store, the screen would show it in use, and every piece would silently fall
-              // back to the house narrator because the resolver returns null for it.
-              .in('provider', RESOLVABLE_VOICE_PROVIDERS)
-              .maybeSingle()
+          ? await stockNarratorAdmitted(client, narrationVoice.slug)
           : await client
               .from('video_voices')
               .select('slug')
@@ -278,13 +270,14 @@ export async function POST(
               .eq('status', 'active')
               .or(`created_by.is.null,created_by.eq.${user.id}`)
               .maybeSingle()
-      if (admitted.error) {
+              .then(({ data, error }) => (error ? 'error' : data ? 'ok' : 'unavailable'))
+      if (admitted === 'error') {
         // A database failure is not "that voice is unavailable" — saying so would send the
         // operator hunting for a voice problem that does not exist.
-        console.error('[brand-kit] narration voice lookup failed:', admitted.error)
+        console.error('[brand-kit] narration voice lookup failed')
         return NextResponse.json({ error: 'Could not check that narration voice' }, { status: 500 })
       }
-      if (!admitted.data) {
+      if (admitted === 'unavailable') {
         return NextResponse.json(
           { error: 'That narration voice is not available — you can only configure a system voice or one you own.' },
           { status: 400 },
@@ -303,26 +296,15 @@ export async function POST(
       if (raw === null) {
         clonedVoiceIdStored = null
       } else if (typeof raw === 'string' && raw.trim()) {
-        // cloned_voices has no authenticated table grants. Use a service read,
-        // fenced explicitly to the actor and selectable (ready) lifecycle state.
-        const cloneService = await createServiceClient()
-        const { data: candidate } = await cloneService
-          .from('cloned_voices')
-          .select('id, publisher_id, client_workspace_id')
-          .eq('id', raw.trim())
-          .eq('status', 'ready')
-          .maybeSingle()
-        // ENG-481 PR 2 — a clone is linkable when the actor made it OR when it belongs to THIS
-        // client. The second arm is what lets a voice recorded during onboarding by one staff
-        // member be managed by another, and survive that person leaving.
-        //
-        // Checked in TypeScript rather than folded into a PostgREST `.or()`: that would put the
-        // workspace id from the URL into a filter STRING, and the two `.eq()` calls above are the
-        // parameterised shape this file uses everywhere else.
-        const clone = candidate as { id: string; publisher_id: string | null; client_workspace_id: string | null } | null
-        const linkable =
-          clone !== null &&
-          (clone.publisher_id === user.id || clone.client_workspace_id === workspaceId)
+        // cloned_voices has no authenticated table grants: a service read, fenced to a READY clone.
+        // ENG-481 PR 2 — linkable when the actor made it OR it belongs to THIS client, so a voice
+        // recorded during onboarding by one staff member can be managed by another. ENG-2187: the
+        // check is shared with `my_brand` (`workspace-narrator.ts`).
+        const linkable = await cloneLinkable(await createServiceClient(), {
+          cloneId: raw.trim(),
+          actorUserId: user.id,
+          workspaceId,
+        })
         if (!linkable) {
           return NextResponse.json(
             { error: 'That voice is not available to link — you can only link a cloned voice you own or one that belongs to this client.' },

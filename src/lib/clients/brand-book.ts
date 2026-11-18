@@ -12,6 +12,8 @@ import {
 import { deriveConstraintsFromLens } from '@/lib/lens/writer-constraints'
 import { countableLimitsFromGuideline } from './guideline-countable-limits'
 import { resolveRulesReviewState, type RulesReviewState } from './rules-review-state'
+import { deriveBrandSetupStatus, type BrandSetupStatus } from './brand-setup-status'
+import { brandStylesSummary, loadVideoStyleNames } from './brand-setup-summary'
 import { findWorkspaceMasterLensId, resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import type { BrandColorOverrides } from '@/lib/brand/brand-color-overrides'
@@ -170,6 +172,50 @@ export async function loadBrandBook(
     colorOverrides: brandIdentity?.colorOverrides ?? null,
     hasUploadedLogo,
   }
+}
+
+/**
+ * ENG-2187 — the Brand Setup overview's four-part status without the rest of the Book (no guide
+ * text, writing limits or compliance), for callers that list many brands at once (`list_workspaces`).
+ * Same reads and the same `deriveBrandSetupStatus` as the Brand screen, so the two cannot disagree.
+ * The narrator only changes the Identity card's wording, never its state, so it is not read here.
+ *
+ * `service` must be a service-role client (the styles table has no user grants).
+ */
+export async function loadBrandSetupStatus(
+  service: SupabaseClient,
+  params: { workspaceId: string; live: boolean },
+): Promise<BrandSetupStatus> {
+  const { workspaceId } = params
+  const [workspace, masterVersion, definitive, rulesReview, brandIdentity, uploadedLogo, videoStyles] =
+    await Promise.all([
+      readWorkspace(service, workspaceId).catch(() => null),
+      getCurrentLensVersion(service, { workspaceId, lensType: 'master' }).catch(() => null),
+      resolveDefinitiveVersion(service, workspaceId),
+      resolveRulesReviewState(service, workspaceId),
+      loadBrandIdentity(workspaceId, service, { suppressGuidelineApprovalAlert: true }).catch(() => null),
+      usableLogoAsset(service, workspaceId),
+      loadVideoStyleNames(service, workspaceId),
+    ])
+  const visualIdentity = (brandIdentity?.visualIdentity ?? null) as VisualIdentity | null
+  return deriveBrandSetupStatus({
+    live: params.live,
+    masterLens: masterVersion
+      ? {
+          versionNumber: masterVersion.versionNumber,
+          isDefinitive: definitive?.id === masterVersion.versionId,
+          definitiveVersionNumber: definitive?.versionNumber ?? null,
+        }
+      : null,
+    rulesReview,
+    visualIdentity,
+    logoUrl: uploadedLogo.signedUrl ?? visualIdentity?.website_signal?.logoUrl ?? null,
+    websiteUrl: workspace?.website_url ?? null,
+    colorOverrides: brandIdentity?.colorOverrides ?? null,
+    hasUploadedLogo: uploadedLogo.present,
+    sound: null,
+    styles: brandStylesSummary(videoStyles, visualIdentity),
+  })
 }
 
 /**

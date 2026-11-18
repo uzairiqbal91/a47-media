@@ -2,8 +2,10 @@
  * @vitest-environment node
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import type { BrandSectionState, BrandSetupStatus } from '@/lib/clients/brand-setup-status'
 import {
+  brandSetupFields,
   formatWorkspaceList,
   listAccountWorkspaces,
   resolveOmittedWorkspace,
@@ -171,6 +173,44 @@ function accountClient(confirmed = true) {
   })
 }
 
+function setup(states: BrandSectionState[]): BrandSetupStatus {
+  const ids = ['voice', 'rules', 'identity', 'styles'] as const
+  const sections = ids.map((id, i) => ({ id, state: states[i]!, headline: '', detail: '' })) as BrandSetupStatus['sections']
+  return { sections, setCount: states.filter((s) => s === 'set').length, attentionCount: states.filter((s) => s === 'attention').length }
+}
+
+describe('brand setup in list_workspaces (ENG-2187)', () => {
+  it('a half-set-up brand is not onboarded, and says which parts are missing', () => {
+    expect(brandSetupFields(setup(['set', 'unset', 'unset', 'set']))).toEqual({
+      onboarded: 'no',
+      missing: ['Rules', 'Identity (logo, colours, fonts)'],
+      needsCheck: [],
+    })
+  })
+
+  it('rules waiting for a check still count as set, and are named in needsCheck', () => {
+    expect(brandSetupFields(setup(['set', 'attention', 'set', 'set']))).toEqual({ onboarded: 'yes', missing: [], needsCheck: ['Rules'] })
+  })
+
+  it('a part that could not be read is never reported as onboarded or as missing', () => {
+    expect(brandSetupFields(setup(['set', 'unknown', 'set', 'set']))).toEqual({ onboarded: 'could not check', missing: [], needsCheck: [] })
+    expect(brandSetupFields(setup(['unset', 'unknown', 'set', 'set'])).onboarded).toBe('no')
+    expect(brandSetupFields(null).onboarded).toBe('could not check')
+  })
+
+  it('reads each brand\'s setup, and one failed read does not fail the list', async () => {
+    const setupStatus = vi.fn(async (_c: unknown, p: { workspaceId: string; live: boolean }) => {
+      if (p.workspaceId === CLIENT) throw new Error('boom')
+      return setup(['set', 'unset', 'set', 'set'])
+    })
+    const reply = await runListWorkspaces(USER, { client: accountClient() as unknown as SupabaseClient, origin: ORIGIN, setupStatus: setupStatus as never })
+    expect(setupStatus).toHaveBeenCalledWith(expect.anything(), { workspaceId: PERSONAL, live: true })
+    const rows = JSON.parse(reply.content[0]!.text) as Array<{ id: string; onboarded: string; missing: string[] }>
+    expect(rows.find((r) => r.id === PERSONAL)).toMatchObject({ onboarded: 'no', missing: ['Rules'] })
+    expect(rows.find((r) => r.id === CLIENT)).toMatchObject({ onboarded: 'could not check' })
+  })
+})
+
 describe('account workspaces', () => {
   it('lists owned and allowlisted workspaces, not every workspace a staff key could open', async () => {
     const client = accountClient()
@@ -179,23 +219,29 @@ describe('account workspaces', () => {
     if (!listed.ok) return
     expect(listed.members.map((member) => member.id)).toEqual([PERSONAL, CLIENT])
     expect(client.unscoped).toEqual([])
-    expect(formatWorkspaceList(listed.members)).toBe(JSON.stringify([
+    expect(formatWorkspaceList(listed.members, [setup(['set', 'set', 'set', 'set']), null])).toBe(JSON.stringify([
       {
         id: PERSONAL,
         name: 'Tea',
         timezone: 'Asia/Dubai',
+        live: 'yes',
         onboarded: 'yes',
+        missing: [],
+        needsCheck: [],
         url: `${ORIGIN}/w/${PERSONAL}`,
       },
       {
         id: CLIENT,
         name: 'Northwind',
         timezone: 'Europe/London',
-        onboarded: 'no',
+        live: 'no',
+        onboarded: 'could not check',
+        missing: [],
+        needsCheck: [],
         url: `${ORIGIN}/w/${CLIENT}`,
       },
     ]))
-    expect(formatWorkspaceList(listed.members)).not.toContain('isPersonal')
+    expect(formatWorkspaceList(listed.members, [])).not.toContain('isPersonal')
   })
 
   it('does not add allowlisted workspaces for an unconfirmed email', async () => {
@@ -281,12 +327,12 @@ describe('account workspaces', () => {
     process.env.NEXT_PUBLIC_APP_URL = previewHost
     try {
       process.env.VERCEL_ENV = 'preview'
-      const staging = await runListWorkspaces(USER, { client: accountClient() as unknown as SupabaseClient })
+      const staging = await runListWorkspaces(USER, { client: accountClient() as unknown as SupabaseClient, setupStatus: async () => setup(['set', 'set', 'set', 'set']) })
       expect(staging.content[0]?.text).toContain(`https://stg.a47media.com/w/${PERSONAL}`)
       expect(staging.content[0]?.text).not.toContain('vercel.app')
 
       process.env.VERCEL_ENV = 'production'
-      const production = await runListWorkspaces(USER, { client: accountClient() as unknown as SupabaseClient })
+      const production = await runListWorkspaces(USER, { client: accountClient() as unknown as SupabaseClient, setupStatus: async () => setup(['set', 'set', 'set', 'set']) })
       expect(production.content[0]?.text).toContain(`https://a47media.com/w/${PERSONAL}`)
       expect(production.content[0]?.text).not.toContain('vercel.app')
     } finally {

@@ -27,6 +27,24 @@ const VERSIONS = {
   approved: { versionId: 'v-3', versionNumber: 3, jsonPayload: { card_summary: { tone: 'warm' }, master_lens_md: GUIDE } },
   current: { versionId: 'v-4', versionNumber: 4, jsonPayload: {} },
 }
+const CLONE = '33333333-3333-4333-8333-333333333333'
+const SAVED_REEL = '44444444-4444-4444-8444-444444444444'
+const NARRATOR = {
+  current: { kind: 'house' as const },
+  stock: [
+    { slug: 'cherry', name: 'Cherry', gender: 'female', audioOnly: false },
+    { slug: 'ilmu-aina', name: 'Aina', gender: 'female', audioOnly: true },
+  ],
+  clones: [{ id: CLONE, name: 'Founder voice' }],
+}
+const REEL = {
+  current: { id: 'evolving_reel', name: 'Evolving AI reel', house: true },
+  choices: [
+    { id: 'evolving_reel', name: 'Evolving AI reel', kind: 'ready-made' as const },
+    { id: 'a47_reel', name: 'A47 News reel', kind: 'ready-made' as const },
+    { id: SAVED_REEL, name: 'Kitchen reel', kind: 'saved' as const },
+  ],
+}
 const SIGNED = 'https://proj.supabase.co/storage/v1/object/sign/A47/Graphic/run-1/logo.png?token=a.b.c'
 
 function deps(over: Partial<WorkspaceBrandDeps> = {}, via: 'owner' | 'staff' | 'allowlist' = 'staff'): WorkspaceBrandDeps {
@@ -43,11 +61,18 @@ function deps(over: Partial<WorkspaceBrandDeps> = {}, via: 'owner' | 'staff' | '
     saveLogo: vi.fn(async () => ({ id: 'asset-1', reused: false })),
     saveColors: vi.fn(async (_s, _k, colors) => colors),
     saveFont: vi.fn(async () => ({ ok: true as const })),
+    readNarrator: vi.fn(async () => NARRATOR),
+    admitStock: vi.fn(async () => 'ok' as const),
+    admitClone: vi.fn(async () => true),
+    saveNarrator: vi.fn(async () => {}),
+    readReel: vi.fn(async () => REEL),
+    setReelDefault: vi.fn(async () => ({ ok: true as const })),
+    clearReelDefault: vi.fn(async () => ({ ok: true as const })),
     ...over,
   }
 }
 
-const writes = (d: WorkspaceBrandDeps) => [d.ensureKit, d.storePicture, d.saveLogo, d.saveColors, d.saveFont]
+const writes = (d: WorkspaceBrandDeps) => [d.ensureKit, d.storePicture, d.saveLogo, d.saveColors, d.saveFont, d.saveNarrator, d.setReelDefault, d.clearReelDefault]
   .reduce((n, fn) => n + vi.mocked(fn!).mock.calls.length, 0)
 
 describe('my_brand with a workspaceId (ENG-2131)', () => {
@@ -199,5 +224,106 @@ describe('my_brand with a workspaceId (ENG-2131)', () => {
     expect(myBrandEdits({ fonts: {} })).toBe(false)
     expect(myBrandEdits({ fonts: { body: '  ' }, colors: { primary: '' } })).toBe(false)
     expect(myBrandEdits({ fonts: { body: 'Lora' } })).toBe(true)
+  })
+})
+
+describe('narrator and reel look (ENG-2187)', () => {
+  it('a read shows the narrator and the reel look, each with its choices', async () => {
+    const read = JSON.parse((await runWorkspaceBrand(service, USER, { workspaceId: WS }, deps())).text)
+    expect(read.narrator).toMatchObject({ current: { kind: 'house' }, choices: { stock: NARRATOR.stock, clones: NARRATOR.clones } })
+    expect(read.reelLook).toEqual(REEL)
+    expect(read.howToChange).toContain('reelLook')
+  })
+
+  it('a failed narrator or reel read leaves it out, not the brand', async () => {
+    const d = deps({ readNarrator: vi.fn(async () => { throw new Error('down') }), readReel: vi.fn(async () => { throw new Error('down') }) })
+    const outcome = await runWorkspaceBrand(service, USER, { workspaceId: WS }, d)
+    expect(outcome.ok).toBe(true)
+    const read = JSON.parse(outcome.text)
+    expect(read.narrator).toBeUndefined()
+    expect(read.reelLook).toBeUndefined()
+  })
+
+  it('sets a stock narrator, a cloned voice, or back to the house narrator', async () => {
+    const stock = deps()
+    expect((await runWorkspaceBrand(service, USER, { workspaceId: WS, narrator: 'cherry' }, stock)).text).toContain('narrator Cherry')
+    expect(stock.saveNarrator).toHaveBeenCalledWith(service, { brandKitId: 'kit-1', choice: { kind: 'stock', slug: 'cherry' } })
+
+    const clone = deps()
+    await runWorkspaceBrand(service, USER, { workspaceId: WS, narrator: CLONE }, clone)
+    expect(clone.admitClone).toHaveBeenCalledWith(service, { cloneId: CLONE, actorUserId: USER, workspaceId: WS })
+    expect(clone.saveNarrator).toHaveBeenCalledWith(service, { brandKitId: 'kit-1', choice: { kind: 'clone', id: CLONE } })
+
+    const house = deps()
+    await runWorkspaceBrand(service, USER, { workspaceId: WS, narrator: 'House' }, house)
+    expect(house.saveNarrator).toHaveBeenCalledWith(service, { brandKitId: 'kit-1', choice: { kind: 'house' } })
+  })
+
+  it('an audio-only voice says videos keep the house narrator', async () => {
+    const outcome = await runWorkspaceBrand(service, USER, { workspaceId: WS, narrator: 'ilmu-aina' }, deps())
+    expect(outcome.text).toContain('audio pieces only')
+  })
+
+  it('a narrator that is not a choice, or that the gate refuses, writes nothing', async () => {
+    for (const [narrator, over] of [
+      ['someone-else', {}],
+      ['55555555-5555-4555-8555-555555555555', {}],
+      [CLONE, { admitClone: vi.fn(async () => false) }],
+      ['cherry', { admitStock: vi.fn(async () => 'unavailable' as const) }],
+    ] as const) {
+      const d = deps(over as Partial<WorkspaceBrandDeps>)
+      const outcome = await runWorkspaceBrand(service, USER, { workspaceId: WS, narrator }, d)
+      expect(outcome).toMatchObject({ ok: false })
+      expect(outcome.text).toContain('Nothing was changed')
+      expect(writes(d)).toBe(0)
+    }
+    const down = deps({ admitStock: vi.fn(async () => 'error' as const) })
+    expect(await runWorkspaceBrand(service, USER, { workspaceId: WS, narrator: 'cherry' }, down)).toMatchObject({ ok: false, isError: true })
+    expect(writes(down)).toBe(0)
+  })
+
+  it('sets a ready-made or saved reel look through the Styles screen\'s default, or back to the house look', async () => {
+    const preset = deps()
+    expect((await runWorkspaceBrand(service, USER, { workspaceId: WS, reelLook: 'a47_reel' }, preset)).text).toContain('reel look A47 News reel')
+    expect(preset.setReelDefault).toHaveBeenCalledWith(service, WS, { presetId: 'a47_reel' })
+
+    const saved = deps()
+    await runWorkspaceBrand(service, USER, { workspaceId: WS, reelLook: SAVED_REEL }, saved)
+    expect(saved.setReelDefault).toHaveBeenCalledWith(service, WS, { styleId: SAVED_REEL })
+
+    const house = deps()
+    expect((await runWorkspaceBrand(service, USER, { workspaceId: WS, reelLook: 'house' }, house)).text).toContain('house look')
+    expect(house.clearReelDefault).toHaveBeenCalledWith(service, WS, 'reel')
+  })
+
+  it('a reel look that is not a choice (a carousel look, another brand\'s) is refused before any write', async () => {
+    const d = deps()
+    const outcome = await runWorkspaceBrand(service, USER, { workspaceId: WS, reelLook: 'cream_editorial' }, d)
+    expect(outcome.ok).toBe(false)
+    expect(writes(d)).toBe(0)
+  })
+
+  it('a failed default change says what was saved before it', async () => {
+    const d = deps({ setReelDefault: vi.fn(async () => ({ ok: false as const, status: 503, error: 'The default could not be changed. Try again.' })) })
+    const outcome = await runWorkspaceBrand(service, USER, { workspaceId: WS, narrator: 'cherry', reelLook: 'a47_reel' }, d)
+    expect(outcome).toMatchObject({ ok: false, isError: true })
+    expect(outcome.text).toContain('Saved before that: narrator Cherry')
+  })
+
+  it('a review-only account cannot change them; blank values change nothing', async () => {
+    const review = deps({}, 'allowlist')
+    expect((await runWorkspaceBrand(service, USER, { workspaceId: WS, narrator: 'cherry' }, review)).ok).toBe(false)
+    expect(writes(review)).toBe(0)
+    const blank = deps()
+    expect((await runWorkspaceBrand(service, USER, { workspaceId: WS, narrator: ' ', reelLook: '' }, blank)).text).toBe(NOTHING_TO_CHANGE)
+    expect(writes(blank)).toBe(0)
+  })
+
+  it('count as changes (view-only connections), and need a workspaceId', async () => {
+    expect(myBrandEdits({ narrator: 'cherry' })).toBe(true)
+    expect(myBrandEdits({ reelLook: 'house' })).toBe(true)
+    const outcome = await runMyBrand(service, USER, { narrator: 'cherry' })
+    expect(outcome).toMatchObject({ ok: false })
+    expect(outcome.text).toContain('set per brand')
   })
 })

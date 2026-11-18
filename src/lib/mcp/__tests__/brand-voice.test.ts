@@ -50,6 +50,7 @@ function deps(over: Partial<BrandVoiceDeps> = {}, status = 'onboarding'): BrandV
     isStaff: vi.fn(async () => true),
     claimDraft: vi.fn(async () => true),
     notifyStaff: vi.fn(async () => {}),
+    regen: vi.fn(async () => ({ started: true })),
     ...over,
   }
 }
@@ -327,6 +328,43 @@ describe('changing a live brand\'s voice (ENG-2110)', () => {
   it('re-approving the voice that is already approved changes nothing', async () => {
     const d = deps({ approve: vi.fn(async () => ({ status: 'already_definitive', definitiveVersionId: VERSION, amName: null, unlock: 'already_unlocked' })) as never }, 'onboarded')
     expect((await runBrandVoice(db().client, USER, { workspaceId: WS, approveVersionId: VERSION }, d)).text).toContain('already')
+  })
+})
+
+describe('writing rules after a chat approval (ENG-2187)', () => {
+  const REGEN = { workspaceId: WS, lensId: LENS, versionId: VERSION, savedByUserId: USER, savedFromLiveWorkspace: true }
+
+  it('the first approval starts the rules build from the approved version', async () => {
+    const d = deps()
+    const outcome = await runBrandVoice(db().client, USER, { workspaceId: WS, approveVersionId: VERSION }, d)
+    expect(d.regen).toHaveBeenCalledWith(REGEN)
+    expect(outcome.text).toContain('writing rules are being built')
+  })
+
+  it('a changed voice on a live chat brand rebuilds them too', async () => {
+    const d = deps({ approve: vi.fn(async () => ({ status: 'ok', definitiveVersionId: VERSION, definitiveAt: 'now', amName: 'A', unlock: 'already_unlocked' })) as never }, 'onboarded')
+    const outcome = await runBrandVoice(db().client, USER, { workspaceId: WS, approveVersionId: VERSION }, d)
+    expect(d.regen).toHaveBeenCalledWith(REGEN)
+    expect(outcome.text).toContain('voice is updated')
+  })
+
+  it('says so when the build could not start, and the approval still stands', async () => {
+    const d = deps({ regen: vi.fn(async () => ({ started: false })) })
+    const outcome = await runBrandVoice(db().client, USER, { workspaceId: WS, approveVersionId: VERSION }, d)
+    expect(outcome.ok).toBe(true)
+    expect(outcome.text).toContain('could not be built automatically')
+  })
+
+  it('no rebuild when nothing new was approved, or the brand could not be unlocked', async () => {
+    const same = deps({ approve: vi.fn(async () => ({ status: 'already_definitive', definitiveVersionId: VERSION, amName: null, unlock: 'already_unlocked' })) as never }, 'onboarded')
+    await runBrandVoice(db().client, USER, { workspaceId: WS, approveVersionId: VERSION }, same)
+    expect(same.regen).not.toHaveBeenCalled()
+    const failed = deps({ approve: vi.fn(async () => ({ status: 'ok', definitiveVersionId: VERSION, definitiveAt: 'now', amName: 'A', unlock: 'failed' })) as never })
+    await runBrandVoice(db().client, USER, { workspaceId: WS, approveVersionId: VERSION }, failed)
+    expect(failed.regen).not.toHaveBeenCalled()
+    const stale = deps({ approve: vi.fn(async () => ({ status: 'stale', unlock: 'not_applicable' })) as never })
+    await runBrandVoice(db().client, USER, { workspaceId: WS, approveVersionId: VERSION }, stale)
+    expect(stale.regen).not.toHaveBeenCalled()
   })
 })
 

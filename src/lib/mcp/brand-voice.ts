@@ -9,7 +9,8 @@
  *      (`card_summary` + `master_lens_md`), so ads, checks and posts read it unchanged. It shows the
  *      draft and the `versionId` to approve.
  *   3. `approveVersionId`: the person's yes promotes exactly that version and unlocks the brand
- *      (`markMasterDefinitive`). A newer draft makes the old one `stale`.
+ *      (`markMasterDefinitive`). A newer draft makes the old one `stale`. ENG-2187: a new approval then
+ *      starts the writing rules build (`enqueueGuidelineRegen`), as Mission Control's apply does.
  *
  * ENG-2110: a live brand made in chat may change its voice: with no answers it returns the answers behind
  * the current voice; new answers make a new draft; approving it replaces the voice (the old version is
@@ -37,6 +38,7 @@ import { getMasterLensMarkdown, insertLensVersion, upsertLensForType } from '@/l
 import { markMasterDefinitive } from '@/lib/clients/master-lens-definitive'
 import { saveMasterLens } from '@/lib/clients/master-lens-saver'
 import { validateMasterLensStructure } from '@/lib/clients/master-lens-validator'
+import { enqueueGuidelineRegen } from '@/lib/clients/enqueue-guideline-regen'
 import { applyVoiceDraftWithoutReview } from '@/lib/clients/voice-draft-apply'
 import { draftIsWaiting, readVoiceVersions } from '@/lib/clients/voice-versions'
 import { extractWebsiteBrand, type WebsiteBrandSignal } from '@/lib/ingest/website'
@@ -93,6 +95,7 @@ export type BrandVoiceDeps = {
   voiceVersions?: typeof readVoiceVersions
   saveGuide?: typeof saveMasterLens
   applyDraft?: typeof applyVoiceDraftWithoutReview
+  regen?: typeof enqueueGuidelineRegen
 }
 
 const NOT_YOURS = 'That is not a brand you can set up. Nothing was changed.'
@@ -372,20 +375,35 @@ export async function runBrandVoice(
     })
     switch (result.status) {
       case 'ok':
-      case 'already_definitive':
+      case 'already_definitive': {
         if (selfServe && result.unlock === 'unlocked') {
           await (deps.notifyStaff ?? notifyStaffOfSelfApprovedVoice)(service, { id: workspace.id, name })
         }
         if (changing && result.status === 'already_definitive') {
           return { ok: true, text: `That is already ${possessive(name)} voice. Nothing was changed.` }
         }
+        const isLive = result.unlock === 'unlocked' || result.unlock === 'already_unlocked'
+        // ENG-2187: the writing rules are built from the approved voice, the same rebuild Mission
+        // Control's apply starts. The brand is live by now, so the run rebuilds from the approved version.
+        const rules = isLive && result.status === 'ok'
+          ? ((await (deps.regen ?? enqueueGuidelineRegen)({
+              workspaceId: workspace.id,
+              lensId,
+              versionId: input.approveVersionId,
+              savedByUserId: publisherId,
+              savedFromLiveWorkspace: true,
+            })).started
+              ? ' Its writing rules are being built from it (about two minutes).'
+              : ' Its writing rules could not be built automatically: A47 staff can rebuild them on its Brand screen.')
+          : ''
         if (changing && result.unlock === 'already_unlocked') {
-          return { ok: true, text: `${possessive(name)} voice is updated. New ads use it; the previous voice is kept as an earlier version.` }
+          return { ok: true, text: `${possessive(name)} voice is updated. New ads use it; the previous voice is kept as an earlier version.${rules}` }
         }
-        if (result.unlock === 'unlocked' || result.unlock === 'already_unlocked') {
-          return { ok: true, text: `${possessive(name)} voice is set. ${name} can make ads now (pass its workspaceId to make_ad).` }
+        if (isLive) {
+          return { ok: true, text: `${possessive(name)} voice is set. ${name} can make ads now (pass its workspaceId to make_ad).${rules}` }
         }
         return { ok: false, isError: true, text: `${possessive(name)} voice is saved, but the brand could not be unlocked just now. A47 staff were alerted.` }
+      }
       case 'stale':
         return { ok: false, text: `That draft was replaced by a newer one. Show the newest draft and approve that one. Nothing was changed.` }
       case 'no_am':
