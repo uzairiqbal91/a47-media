@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { persistProviderVideo } = vi.hoisted(() => ({ persistProviderVideo: vi.fn() }))
+const { persistProviderVideo, safeFetch } = vi.hoisted(() => ({
+  persistProviderVideo: vi.fn(),
+  safeFetch: vi.fn((url: string, init: RequestInit) => fetch(url, init)),
+}))
 
 vi.mock('@/lib/storage/persist-provider-video', () => ({
   persistProviderVideo: (...args: unknown[]) => persistProviderVideo(...args),
@@ -9,6 +12,10 @@ vi.mock('@/lib/ai/ai-video-providers', () => ({
   isAllowedClientVideoDownloadUrl: (url: string) => url.startsWith('https://cdn.example/'),
 }))
 vi.mock('@/lib/mcp/preview-fetch', () => ({ isAllowedMediaPreviewUrl: () => false }))
+// ENG-2124: the provider probe goes through the SSRF-safe fetch, which re-checks every redirect hop.
+vi.mock('@/lib/net/safe-fetch', () => ({
+  safeFetch: (url: string, init: RequestInit) => safeFetch(url, init),
+}))
 
 import { storeReachableProviderVideos } from './store-video'
 
@@ -54,6 +61,7 @@ describe('storeReachableProviderVideos', () => {
 
     expect(saved).toEqual([])
     expect(persistProviderVideo).toHaveBeenCalledWith(expect.anything(), 'v1', { pastWindow: true })
+    expect(safeFetch).toHaveBeenCalledWith('https://cdn.example/v.mp4', expect.objectContaining({ headers: { range: 'bytes=0-0' } }))
   })
 
   it('reports a clip the claim path stored', async () => {

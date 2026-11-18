@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { isAllowedClientVideoDownloadUrl } from '@/lib/ai/ai-video-providers'
 import { isAllowedMediaPreviewUrl } from '@/lib/mcp/preview-fetch'
+import { safeFetch } from '@/lib/net/safe-fetch'
 import { persistProviderVideo } from '@/lib/storage/persist-provider-video'
 import { reuploadRetryOpen } from '@/lib/storage/reupload-claim'
 
@@ -20,7 +21,7 @@ type GalleryVideoRow = {
 
 async function stillVideo(url: string): Promise<boolean> {
   try {
-    const response = await fetch(url, {
+    const response = await safeFetch(url, {
       method: 'GET',
       headers: { range: 'bytes=0-0' },
       signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),

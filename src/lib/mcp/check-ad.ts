@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
@@ -20,6 +20,7 @@ import { loadAdReviewBrand } from '@/lib/ads/ad-review-brand'
 import { isAllowedClientVideoDownloadUrl } from '@/lib/ai/ai-video-providers'
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
 import { LINK_NOT_FOUND, LINK_NOT_READY, LINK_SERVER_ERROR } from '@/lib/mcp/b2c-media-links'
+import { downloadBoundedVideo, writeStreamCapped } from '@/lib/net/download-bounded-video'
 import { assertToolAllowed, mcpToolActorForPublisher, type McpToolActor } from '@/lib/mcp/tool-access'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
@@ -80,7 +81,7 @@ export type CheckAdResult = {
   structured?: AdCheckData
 }
 
-type OwnedClip = {
+export type OwnedClip = {
   source: 'media' | 'ad'
   id: string
   workspaceId: string | null
@@ -412,40 +413,47 @@ async function loadAd(
   }
 }
 
-async function bytesFromStorage(client: SupabaseClient, objectPath: string): Promise<Buffer | null> {
-  const downloaded = await client.storage.from(VIDEO_BUCKET).download(objectPath)
-  if (downloaded.error || !downloaded.data) return null
-  const bytes = Buffer.from(await downloaded.data.arrayBuffer())
-  if (bytes.byteLength === 0 || bytes.byteLength > DOWNLOAD_CAP_BYTES) return null
-  return bytes
+/** ENG-2124: a stored clip over the cap is refused from its listed size, before any download. */
+async function clipFromStorage(client: SupabaseClient, objectPath: string, destPath: string): Promise<boolean> {
+  const bucket = client.storage.from(VIDEO_BUCKET)
+  const info = await bucket.info(objectPath)
+  const listed = info.data?.size
+  if (typeof listed === 'number' && (listed <= 0 || listed > DOWNLOAD_CAP_BYTES)) return false
+  const downloaded = await bucket.download(objectPath).asStream()
+  if (downloaded.error || !downloaded.data) return false
+  return (await writeStreamCapped(downloaded.data, destPath, DOWNLOAD_CAP_BYTES)).ok
 }
 
-async function bytesFromUrl(url: string): Promise<Buffer | null> {
-  if (!isAllowedClientVideoDownloadUrl(url)) return null
-  const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(30_000) })
-  if (!response.ok) return null
-  const length = Number(response.headers.get('content-length'))
-  if (Number.isFinite(length) && length > DOWNLOAD_CAP_BYTES) return null
-  const bytes = Buffer.from(await response.arrayBuffer())
-  if (bytes.byteLength === 0 || bytes.byteLength > DOWNLOAD_CAP_BYTES) return null
-  return bytes
+async function clipFromUrl(url: string, destPath: string): Promise<boolean> {
+  if (!isAllowedClientVideoDownloadUrl(url)) return false
+  const result = await downloadBoundedVideo(url, {
+    maxBytes: DOWNLOAD_CAP_BYTES,
+    destPath,
+    allowHostSuffixes: [new URL(url).hostname],
+    timeoutMs: 60_000,
+    // Provider CDNs label clips inconsistently (or not at all); ffmpeg rejects a non-video file.
+    acceptTypes: [''],
+  })
+  return result.ok
 }
 
-async function defaultPrepare(client: SupabaseClient, clip: OwnedClip): Promise<{ path: string; cleanup: () => Promise<void> }> {
+/** The clip on disk for ffmpeg, streamed with an 80 MB cap so it is never held whole in memory. */
+export async function defaultPrepare(client: SupabaseClient, clip: OwnedClip): Promise<{ path: string; cleanup: () => Promise<void> }> {
   const objectPath = ownedClipPath(clip)
-  let bytes: Buffer | null = null
-  if (objectPath) bytes = await bytesFromStorage(client, objectPath)
-  if (!bytes && clip.trustedExternalUrl && clip.videoUrl?.trim() === clip.trustedExternalUrl) {
-    bytes = await bytesFromUrl(clip.trustedExternalUrl)
-  }
-  if (!bytes) throw new Error('unread')
   const dir = await mkdtemp(join(tmpdir(), 'check-ad-'))
   const path = join(dir, 'ad.mp4')
-  await writeFile(path, bytes)
-  return {
-    path,
-    cleanup: () => rm(dir, { recursive: true, force: true }),
+  const cleanup = () => rm(dir, { recursive: true, force: true })
+  try {
+    let saved = objectPath ? await clipFromStorage(client, objectPath, path) : false
+    if (!saved && clip.trustedExternalUrl && clip.videoUrl?.trim() === clip.trustedExternalUrl) {
+      saved = await clipFromUrl(clip.trustedExternalUrl, path)
+    }
+    if (!saved) throw new Error('unread')
+  } catch (error) {
+    await cleanup()
+    throw error
   }
+  return { path, cleanup }
 }
 
 function uuidFromHex(hex: string): string {

@@ -9,6 +9,8 @@ import {
 } from '@/lib/mcp/video-catalog'
 
 const VIDEO_BUCKET = 'ai_videos'
+/** ENG-2124: the most the copy fallback holds in memory. Larger files are refused from their listed size. */
+export const REFERENCE_COPY_MAX_BYTES = 80 * 1024 * 1024
 const SAFE_EXT = new Set(['jpg', 'jpeg', 'png', 'webp', 'mp4', 'mov', 'mp3', 'wav', 'm4a'])
 
 type LibraryRow = {
@@ -219,6 +221,8 @@ export function referenceLibraryFrom(client: ServiceClient): ReferenceLibrary {
       const copied = await client.storage.from(source.bucket).copy(source.path, destPath, { destinationBucket: VIDEO_BUCKET })
       if (!copied.error) return true
       if ((await uploads.exists(destPath)).data) return true
+      const listed = (await client.storage.from(source.bucket).info(source.path)).data?.size
+      if (typeof listed !== 'number' || listed <= 0 || listed > REFERENCE_COPY_MAX_BYTES) return false
       const downloaded = await client.storage.from(source.bucket).download(source.path)
       if (downloaded.error || !downloaded.data) return false
       const uploaded = await uploads.upload(destPath, downloaded.data, { upsert: true })
