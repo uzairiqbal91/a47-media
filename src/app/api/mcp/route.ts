@@ -60,6 +60,7 @@ import {
 } from '@/lib/mcp/my-brand'
 import { addBrand, BRAND_NAME_MAX } from '@/lib/mcp/add-brand'
 import { REVISED_GUIDE_MAX, runBrandVoice, VOICE_ANSWER_MAX } from '@/lib/mcp/brand-voice'
+import { textToolResult } from '@/lib/mcp/tool-result'
 import { archiveBrand } from '@/lib/mcp/archive-brand'
 import { automationLinkOrigin } from '@/lib/automation/output-type'
 import { readUsageLeft } from '@/lib/mcp/usage-left'
@@ -594,7 +595,7 @@ const handler = createMcpHandler(
       'set_up_brand_voice',
       {
         title: 'Set up a brand voice',
-        description: brandToolsNote() + 'Sets up the voice of a brand made with add_brand, which stays locked until its voice is approved. Pass workspaceId. With no answers it returns three short questions: ask them, then call again with answers (audience, sound, avoid) and link if the brand has a website or shop page (the website saved with add_brand is used otherwise). It drafts the voice and returns it with a versionId: show the draft and ask if it sounds right. Only when they say yes, call again with approveVersionId; that makes it the brand voice and unlocks the brand so make_ad can use it. New answers make a new draft. To change the voice of a live brand made with add_brand, call it with only workspaceId: it returns the answers behind the current voice; ask what to change, then call again with all three answers. Approving that draft replaces the voice (the old one is kept); until then ads keep the current voice. A live brand made in Mission Control (staff only) has a full voice guide instead of three answers: call it with only workspaceId to get the guide and its version number; edit it as they ask, keeping its headings and summary; call again with the whole guide as revisedGuide and baseVersionNumber. That saves a draft (the approved voice stays in use) and returns it with a versionId: show it, and only when they say yes call again with approveVersionId, which applies it at once without a review. Free. It does not publish.',
+        description: brandToolsNote() + 'Sets up the voice of a brand made with add_brand, which stays locked until its voice is approved. Pass workspaceId. With no answers it returns three short questions: ask them, then call again with answers (audience, sound, avoid) and link if the brand has a website or shop page (the website saved with add_brand is used otherwise). It drafts the voice and returns it with a versionId: show the draft and ask if it sounds right. Only when they say yes, call again with approveVersionId; that makes it the brand voice and unlocks the brand so make_ad can use it. Called again with only workspaceId while a draft is waiting, it shows that draft again with its versionId, so it can always be read before it is approved. New answers make a new draft. To change the voice of a live brand made with add_brand, call it with only workspaceId: it returns the answers behind the current voice; ask what to change, then call again with all three answers. Approving that draft replaces the voice (the old one is kept); until then ads keep the current voice. A live brand made in Mission Control (staff only) has a full voice guide instead of three answers: call it with only workspaceId to get the guide and its version number; edit it as they ask, keeping its headings and summary; call again with the whole guide as revisedGuide and baseVersionNumber. That saves a draft (the approved voice stays in use) and returns it with a versionId: show it, and only when they say yes call again with approveVersionId, which applies it at once without a review. Free. It does not publish.',
         inputSchema: z.object({
           workspaceId: z.uuid(),
           link: z.string().max(2000).optional(),
@@ -798,9 +799,8 @@ function actorFromAuth(authInfo: AuthInfo | undefined): { publisherId: string; c
   }
 }
 
-function textResult(text: string, structuredContent?: object) {
-  if (!structuredContent) return { content: [{ type: 'text' as const, text }] }
-  return { content: [{ type: 'text' as const, text }], structuredContent }
+function textResult(text: string, structuredContent?: Record<string, unknown>) {
+  return textToolResult(text, structuredContent)
 }
 
 function serverError() {

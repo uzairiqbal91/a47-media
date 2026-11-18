@@ -302,8 +302,14 @@ async function readText(
             ...(includeGuide ? { guide: getMasterLensMarkdown({ lens_type: 'master', json_payload: approved.jsonPayload }) } : {}),
           }
         : null,
+      // ENG-2189: the draft's own text, so it can be shown before anyone approves it.
       draftWaiting: versions && draftIsWaiting(versions) && versions.current
-        ? { versionId: versions.current.versionId, versionNumber: versions.current.versionNumber }
+        ? {
+            versionId: versions.current.versionId,
+            versionNumber: versions.current.versionNumber,
+            summary: versions.current.jsonPayload.card_summary ?? null,
+            ...(includeGuide ? { guide: getMasterLensMarkdown({ lens_type: 'master', json_payload: versions.current.jsonPayload }) } : {}),
+          }
         : null,
     },
     ...look,
@@ -315,7 +321,7 @@ async function readText(
       },
     } : {}),
     ...(reelLook ? { reelLook } : {}),
-    howToChange: 'Colours, fonts and logo: call my_brand again with workspaceId and colors, fonts (heading, body) or logoUrl. A brand photo: addReferenceImage with one of url, referenceChoice (a number from pick_reference) or photoToken (from save_chat_photo). The narrator: narrator with a stock slug, a cloned voice id, or "house". The reel look: reelLook with an id from reelLook.choices, or "house". The carousel style: carouselStyle with an id from referenceImages.styleSets. The whole voice guide: pass includeVoiceGuide. Voice: call set_up_brand_voice with workspaceId.',
+    howToChange: 'Colours, fonts and logo: call my_brand again with workspaceId and colors, fonts (heading, body) or logoUrl. A brand photo: addReferenceImage with one of url, referenceChoice (a number from pick_reference) or photoToken (from save_chat_photo). The narrator: narrator with a stock slug, a cloned voice id, or "house". The reel look: reelLook with an id from reelLook.choices, or "house". The carousel style: carouselStyle with an id from referenceImages.styleSets. The whole voice guide, and a waiting draft\'s: pass includeVoiceGuide. Voice: call set_up_brand_voice with workspaceId.',
   })
 }
 

@@ -100,7 +100,7 @@ describe('my_brand with a workspaceId (ENG-2131)', () => {
       workspaceId: WS,
       madeIn: 'Mission Control',
       live: true,
-      voice: { approved: { versionId: 'v-3', versionNumber: 3, summary: { tone: 'warm' } }, draftWaiting: { versionId: 'v-4', versionNumber: 4 } },
+      voice: { approved: { versionId: 'v-3', versionNumber: 3, summary: { tone: 'warm' } }, draftWaiting: { versionId: 'v-4', versionNumber: 4, summary: null } },
       colors: LOOK.colors,
       fonts: LOOK.fonts,
       logo: { uploaded: true, websiteLogoUrl: 'https://kettle.example/logo.png' },
@@ -337,6 +337,17 @@ describe('narrator and reel look (ENG-2187)', () => {
     const outcome = await runMyBrand(service, USER, { narrator: 'cherry' })
     expect(outcome).toMatchObject({ ok: false })
     expect(outcome.text).toContain('set per brand')
+  })
+})
+
+describe('a waiting voice draft can be read (ENG-2189)', () => {
+  it('shows the waiting draft\'s summary, and its whole guide with includeVoiceGuide', async () => {
+    const draft = { versionId: 'v-4', versionNumber: 4, jsonPayload: { card_summary: { tone: 'quiet' }, master_lens_md: '## Voice\nQuiet.' } }
+    const d = deps({ voiceVersions: vi.fn(async () => ({ ...VERSIONS, current: draft })) })
+    const plain = JSON.parse((await runWorkspaceBrand(service, USER, { workspaceId: WS }, d)).text)
+    expect(plain.voice.draftWaiting).toEqual({ versionId: 'v-4', versionNumber: 4, summary: { tone: 'quiet' } })
+    const full = JSON.parse((await runWorkspaceBrand(service, USER, { workspaceId: WS, includeVoiceGuide: true }, d)).text)
+    expect(full.voice.draftWaiting.guide).toContain('Quiet.')
   })
 })
 

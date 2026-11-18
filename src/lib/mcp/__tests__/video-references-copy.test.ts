@@ -34,6 +34,19 @@ describe('reference copy fallback (ENG-2124)', () => {
     expect(download).not.toHaveBeenCalled()
   })
 
+  it('refuses when the storage API has no object info (it throws), without downloading it', async () => {
+    const download = vi.fn()
+    const bucket = {
+      exists: vi.fn(async () => ({ data: false })),
+      copy: vi.fn(async () => ({ error: new Error('copy refused') })),
+      download,
+      upload: vi.fn(),
+    }
+    const library = referenceLibraryFrom({ storage: { from: () => bucket } } as never)
+    await expect(library.copyToUploads('u1', SOURCE, DEST)).resolves.toBe(false)
+    expect(download).not.toHaveBeenCalled()
+  })
+
   it('refuses when the size cannot be read, without downloading it', async () => {
     const { library, download } = client(null)
     await expect(library.copyToUploads('u1', SOURCE, DEST)).resolves.toBe(false)

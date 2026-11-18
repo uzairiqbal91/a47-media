@@ -52,6 +52,8 @@ function libraryClient(rows: Record<string, unknown>[]) {
   const upload = vi.fn(async () => ({ error: null }))
   const exists = vi.fn(async () => ({ data: false, error: null }))
   const copy = vi.fn(async (): Promise<{ data: unknown; error: unknown }> => ({ data: { path: '' }, error: null }))
+  // ENG-2124: the copy fallback reads the stored size before it downloads.
+  const info = vi.fn(async () => ({ data: { size: 1024 }, error: null }))
   const chain = makeChain({ data: rows, error: null })
   const from = vi.fn((table: string) => {
     if (table !== 'ai_image_generations') throw new Error(`unexpected table ${table}`)
@@ -59,7 +61,7 @@ function libraryClient(rows: Record<string, unknown>[]) {
   })
   vi.mocked(createServiceClient).mockResolvedValue({
     from,
-    storage: { from: () => ({ download, upload, exists, copy }) },
+    storage: { from: () => ({ download, upload, exists, copy, info }) },
   } as never)
   return { download, upload, copy, from, chain }
 }

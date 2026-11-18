@@ -190,6 +190,17 @@ async function readOwned(
   return rowsFrom(data)
 }
 
+/** The stored size, or undefined when it cannot be read (a storage API without object info, or a failed read). */
+async function listedSize(client: ServiceClient, source: { bucket: string; path: string }): Promise<number | undefined> {
+  try {
+    const size = (await client.storage.from(source.bucket).info(source.path)).data?.size
+    return typeof size === 'number' ? size : undefined
+  } catch (error) {
+    console.warn('[mcp/video-references] stored size could not be read', error instanceof Error ? error.message : 'unknown')
+    return undefined
+  }
+}
+
 export function referenceLibraryFrom(client: ServiceClient): ReferenceLibrary {
   return {
     images: (publisherId, ids) => readOwned(
@@ -221,7 +232,7 @@ export function referenceLibraryFrom(client: ServiceClient): ReferenceLibrary {
       const copied = await client.storage.from(source.bucket).copy(source.path, destPath, { destinationBucket: VIDEO_BUCKET })
       if (!copied.error) return true
       if ((await uploads.exists(destPath)).data) return true
-      const listed = (await client.storage.from(source.bucket).info(source.path)).data?.size
+      const listed = await listedSize(client, source)
       if (typeof listed !== 'number' || listed <= 0 || listed > REFERENCE_COPY_MAX_BYTES) return false
       const downloaded = await client.storage.from(source.bucket).download(source.path)
       if (downloaded.error || !downloaded.data) return false
