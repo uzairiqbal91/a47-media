@@ -13,6 +13,9 @@
  *
  * ENG-2173: reads list the brand's reference photos, and `addReferenceImage` adds one brand photo
  * (src/lib/mcp/workspace-reference-images.ts), under the same gates as the rest of the look.
+ *
+ * ENG-2187: reads show the narrator and the reel look with their choices; `narrator` and `reelLook` change
+ * them, through the Brand screen's own gates and writes (`workspace-narrator.ts`, `setVideoKitDefault`).
  */
 import { possessive } from '@/lib/mcp/brand-voice'
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -40,6 +43,9 @@ import {
   type ReferencePictureDeps,
 } from '@/lib/mcp/workspace-reference-images'
 import { MAX_USABLE_TEXT_DENSITY } from '@/lib/ingest/score-brand-asset'
+import { readWorkspaceNarrator, setWorkspaceNarrator, type NarratorChoice } from '@/lib/brand/workspace-narrator'
+import { clearVideoKitDefault, listVideoKits, resolveVideoKit, setVideoKitDefault } from '@/lib/clip-reel/video-kit-store'
+import { VIDEO_PRESET_IDS, VIDEO_PRESET_NAMES, presetIdOf, videoPreset, type VideoPresetId } from '@/lib/clip-reel/video-kit-presets'
 import { getMasterLensMarkdown } from '@/lib/clients/lens-persistence'
 import { draftIsWaiting, readVoiceVersions } from '@/lib/clients/voice-versions'
 import { durableDisplayLinks } from '@/lib/storage/durable-display-links'
@@ -59,6 +65,10 @@ export type WorkspaceBrandInput = {
   logoUrl?: string
   /** ENG-2173: one brand photo, from exactly one of these. */
   addReferenceImage?: AddReferenceImageInput
+  /** ENG-2187: "house", a stock voice slug, or a cloned voice id, from the read's narrator choices. */
+  narrator?: string
+  /** ENG-2187: "house", a ready-made look id, or a saved look id, from the read's reelLook choices. */
+  reelLook?: string
   voice?: string
 }
 
@@ -80,6 +90,11 @@ export type WorkspaceBrandDeps = {
   readReferences?: typeof readWorkspaceReferenceImages
   referencePicture?: ReferencePictureDeps
   saveReference?: typeof saveWorkspaceReferenceImage
+  readNarrator?: typeof readWorkspaceNarrator
+  saveNarrator?: typeof setWorkspaceNarrator
+  readReel?: typeof readReelLook
+  setReelDefault?: typeof setVideoKitDefault
+  clearReelDefault?: typeof clearVideoKitDefault
 }
 
 const NOT_YOURS = 'That is not a brand you can open. Nothing was changed.'
@@ -87,7 +102,76 @@ const RETRY = 'The brand could not be read just now. Try again. Nothing was chan
 export const VOICE_WITH_WORKSPACE =
   "A brand's voice is not changed with my_brand. Call set_up_brand_voice with its workspaceId: it shows the current voice and how to change it. Nothing was changed."
 const REVIEW_ONLY = 'This account can review this brand but not change it. Nothing was changed.'
-export const NOTHING_TO_CHANGE = 'Nothing to change: every colour, font, logo and photo given was empty. Nothing was changed.'
+export const NOTHING_TO_CHANGE = 'Nothing to change: every colour, font, logo, photo, narrator and reel look given was empty. Nothing was changed.'
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const HOUSE = 'house'
+/** The ready-made looks a reel can use (the Styles screen's reel presets). */
+const REEL_PRESETS = VIDEO_PRESET_IDS.filter((id) => videoPreset(id).format === 'reel')
+
+export type ReelLook = {
+  current: { id: string; name: string; house: boolean }
+  choices: Array<{ id: string; name: string; kind: 'ready-made' | 'saved' }>
+}
+
+/** ENG-2187 — the reel look new reels use (the Styles screen's reel default) and the ones that can be chosen. */
+export async function readReelLook(service: SupabaseClient, workspaceId: string): Promise<ReelLook> {
+  const [current, kits] = await Promise.all([
+    resolveVideoKit(service, workspaceId, 'reel', null),
+    listVideoKits(service, workspaceId),
+  ])
+  const reels = kits.filter((kit) => kit.format === 'reel' && kit.status === 'confirmed')
+  // What reels are made in is the resolver's answer: no usable saved default is the house look. A ready-made
+  // look the brand picked is saved as a row of its own; it is offered (and named) by its look id.
+  let currentId = presetIdOf(current.ref) ?? current.ref
+  if (current.styleId) {
+    const { data, error } = await service.from('brand_reel_styles').select('origin, description')
+      .eq('client_workspace_id', workspaceId).eq('id', current.styleId).maybeSingle()
+    if (error) throw new Error(`brand_reel_styles read failed: ${error.message}`)
+    const row = data as { origin?: string; description?: string | null } | null
+    currentId = (row?.origin === 'preset' ? presetIdOf(row.description) : null) ?? current.styleId
+  }
+  return {
+    current: { id: currentId, name: current.name, house: current.styleId === null },
+    choices: [
+      ...REEL_PRESETS.map((id) => ({ id, name: VIDEO_PRESET_NAMES[id], kind: 'ready-made' as const })),
+      ...reels.filter((kit) => kit.origin !== 'preset').map((kit) => ({ id: kit.id, name: kit.name, kind: 'saved' as const })),
+    ],
+  }
+}
+
+type NarratorPick = { choice: NarratorChoice; name: string; audioOnly: boolean }
+type ReelPick = { kind: 'house' } | { kind: 'preset'; id: VideoPresetId; name: string } | { kind: 'saved'; id: string; name: string }
+
+/** The narrator asked for, checked with the Brand screen's gates. A string is a refusal. */
+async function pickNarrator(
+  service: SupabaseClient,
+  userId: string,
+  workspace: WorkspaceActorRow,
+  raw: string,
+  deps: WorkspaceBrandDeps,
+): Promise<NarratorPick | string> {
+  if (raw.toLowerCase() === HOUSE) return { choice: { kind: 'house' }, name: 'the house narrator', audioOnly: false }
+  // Every listed choice passes the Brand screen's write gates (workspace-narrator.ts); a failed read throws.
+  const choices = await (deps.readNarrator ?? readWorkspaceNarrator)(service, { workspaceId: workspace.id, brandKitId: workspace.brand_kit_id, actorUserId: userId })
+  if (UUID.test(raw)) {
+    const clone = choices.clones.find((c) => c.id === raw)
+    return clone ? { choice: { kind: 'clone', id: raw }, name: clone.name, audioOnly: false } : NARRATOR_UNKNOWN
+  }
+  const stock = choices.stock.find((v) => v.slug === raw)
+  return stock ? { choice: { kind: 'stock', slug: raw }, name: stock.name, audioOnly: stock.audioOnly } : NARRATOR_UNKNOWN
+}
+
+async function pickReelLook(service: SupabaseClient, workspaceId: string, raw: string, deps: WorkspaceBrandDeps): Promise<ReelPick | string> {
+  if (raw.toLowerCase() === HOUSE) return { kind: 'house' }
+  const look = await (deps.readReel ?? readReelLook)(service, workspaceId)
+  const chosen = look.choices.find((c) => c.id === raw)
+  if (!chosen) return REEL_UNKNOWN
+  return chosen.kind === 'ready-made' ? { kind: 'preset', id: chosen.id as VideoPresetId, name: chosen.name } : { kind: 'saved', id: chosen.id, name: chosen.name }
+}
+
+const NARRATOR_UNKNOWN = 'That narrator is not one this brand can use. Call my_brand with only workspaceId to see narrator.choices, then pass a slug, a cloned voice id, or "house". Nothing was changed.'
+const REEL_UNKNOWN = 'That reel look is not one this brand has. Call my_brand with only workspaceId to see reelLook.choices, then pass an id, or "house". New looks are made on the Brand screen. Nothing was changed.'
 
 /** A field that changes something: given, and not blank. */
 export function hasEditValue(value: unknown): boolean {
@@ -147,13 +231,19 @@ async function readLook(
 /** The brand: voice versions and summary (the whole guide only when asked), and its look. */
 async function readText(
   service: SupabaseClient,
+  userId: string,
   workspace: WorkspaceActorRow,
   includeGuide: boolean,
   deps: WorkspaceBrandDeps,
 ): Promise<string | null> {
-  const [versions, look] = await Promise.all([
+  const [versions, look, narrator, reelLook] = await Promise.all([
     (deps.voiceVersions ?? readVoiceVersions)(service, workspace.id),
     readLook(service, workspace, deps, { withReferences: true }),
+    // ENG-2187: a failed read of either leaves it out rather than failing the brand.
+    (deps.readNarrator ?? readWorkspaceNarrator)(service, { workspaceId: workspace.id, brandKitId: workspace.brand_kit_id, actorUserId: userId })
+      .catch((error: Error) => { console.error('[my_brand] narrator could not be read', error.message); return null }),
+    (deps.readReel ?? readReelLook)(service, workspace.id)
+      .catch((error: Error) => { console.error('[my_brand] reel look could not be read', error.message); return null }),
   ])
   if (versions === 'error' || !look) return null
   const approved = versions?.approved ?? null
@@ -177,7 +267,15 @@ async function readText(
         : null,
     },
     ...look,
-    howToChange: 'Colours, fonts and logo: call my_brand again with workspaceId and colors, fonts (heading, body) or logoUrl. A brand photo: addReferenceImage with one of url, referenceChoice (a number from pick_reference) or photoToken (from save_chat_photo). The whole voice guide: pass includeVoiceGuide. Voice: call set_up_brand_voice with workspaceId.',
+    ...(narrator ? {
+      narrator: {
+        note: 'Who reads narrated pieces aloud. audioOnly voices read audio pieces only; videos keep the house narrator.',
+        current: narrator.current,
+        choices: { stock: narrator.stock, clones: narrator.clones },
+      },
+    } : {}),
+    ...(reelLook ? { reelLook } : {}),
+    howToChange: 'Colours, fonts and logo: call my_brand again with workspaceId and colors, fonts (heading, body) or logoUrl. A brand photo: addReferenceImage with one of url, referenceChoice (a number from pick_reference) or photoToken (from save_chat_photo). The narrator: narrator with a stock slug, a cloned voice id, or "house". The reel look: reelLook with an id from reelLook.choices, or "house". The whole voice guide: pass includeVoiceGuide. Voice: call set_up_brand_voice with workspaceId.',
   })
 }
 
@@ -207,13 +305,15 @@ export async function runWorkspaceBrand(
   const colorInput = Object.entries(input.colors ?? {}).filter(([, value]) => hasEditValue(value))
   const fontInput = (['heading', 'body'] as const).filter((role) => hasEditValue(input.fonts?.[role]))
   const logoInput = hasEditValue(input.logoUrl) ? input.logoUrl!.trim() : null
+  const narratorInput = hasEditValue(input.narrator) ? input.narrator!.trim() : null
+  const reelInput = hasEditValue(input.reelLook) ? input.reelLook!.trim() : null
   const referenceSource = referenceSourceOf(input.addReferenceImage)
   if (referenceSource === 'many') return { ok: false, text: ONE_REFERENCE_SOURCE }
   const asked = input.colors !== undefined || input.fonts !== undefined || input.logoUrl !== undefined
-    || input.addReferenceImage !== undefined
-  if (colorInput.length === 0 && fontInput.length === 0 && !logoInput && !referenceSource) {
+    || input.addReferenceImage !== undefined || input.narrator !== undefined || input.reelLook !== undefined
+  if (colorInput.length === 0 && fontInput.length === 0 && !logoInput && !referenceSource && !narratorInput && !reelInput) {
     if (asked) return { ok: true, text: NOTHING_TO_CHANGE }
-    const text = await readText(service, workspace, input.includeVoiceGuide === true, deps)
+    const text = await readText(service, userId, workspace, input.includeVoiceGuide === true, deps)
     return text ? { ok: true, text } : { ok: false, isError: true, text: 'The brand could not be read just now. Try again.' }
   }
 
@@ -256,6 +356,23 @@ export async function runWorkspaceBrand(
     const read = await readReferencePicture(service, userId, referenceSource, deps.referencePicture)
     if (!read.ok) return { ok: false, text: read.text }
     reference = read.picture
+  }
+  let narrator: NarratorPick | null = null
+  let reel: ReelPick | null = null
+  try {
+    if (narratorInput) {
+      const picked = await pickNarrator(service, userId, workspace, narratorInput, deps)
+      if (typeof picked === 'string') return { ok: false, text: picked }
+      narrator = picked
+    }
+    if (reelInput) {
+      const picked = await pickReelLook(service, workspace.id, reelInput, deps)
+      if (typeof picked === 'string') return { ok: false, text: picked }
+      reel = picked
+    }
+  } catch (error) {
+    console.error('[my_brand] narrator or reel look could not be checked', error instanceof Error ? error.message : 'unknown')
+    return { ok: false, isError: true, text: RETRY }
   }
 
   const brandKitId = await (deps.ensureKit ?? ensureWorkspaceBrandKitId)(service, workspace.id, workspace.brand_kit_id)
@@ -305,6 +422,20 @@ export async function runWorkspaceBrand(
     })
     if (!saved.ok) throw new Error(`Font could not be saved: ${saved.error}`)
     changed.push(`${font.role} font ${font.family}`)
+  }
+  if (narrator) {
+    await (deps.saveNarrator ?? setWorkspaceNarrator)(service, { brandKitId, choice: narrator.choice })
+    changed.push(`narrator ${narrator.name}${narrator.audioOnly ? ' (audio pieces only; videos keep the house narrator)' : ''}`)
+  }
+  if (reel) {
+    const result = reel.kind === 'house'
+      ? await (deps.clearReelDefault ?? clearVideoKitDefault)(service, workspace.id, 'reel')
+      : await (deps.setReelDefault ?? setVideoKitDefault)(service, workspace.id, reel.kind === 'preset' ? { presetId: reel.id } : { styleId: reel.id })
+    if (!result.ok) {
+      const saved = changed.length > 0 ? ` Saved before that: ${changed.join(', ')}.` : ' Nothing was changed.'
+      return { ok: false, isError: true, text: `The reel look could not be changed just now: ${result.error}${saved}` }
+    }
+    changed.push(reel.kind === 'house' ? 'reel look back to the house look' : `reel look ${reel.name}`)
   }
 
   // Only what changed and the look now: never the whole voice guide again.

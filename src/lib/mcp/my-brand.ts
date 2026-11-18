@@ -50,11 +50,15 @@ export const myBrandInputSchema = z.object({
     referenceChoice: z.number().int().min(1).max(100).optional(),
     photoToken: z.string().trim().max(4000).optional(),
   }).optional(),
+  /** ENG-2187: the narrator ("house", a stock slug, or a cloned voice id). Only with workspaceId. */
+  narrator: z.string().trim().max(200).optional(),
+  /** ENG-2187: the reel look ("house", a ready-made look id, or a saved look id). Only with workspaceId. */
+  reelLook: z.string().trim().max(200).optional(),
   voice: z.string().max(MAX_GUIDELINES_LENGTH).optional(),
 })
 
 /** The my_brand tool description (the MCP route adds the reply guide). Kept here so a test pins it. */
-export const MY_BRAND_DESCRIPTION = "Reads this account's brand: colours, logo, fonts, written voice, and chosen style. Pass colors (primary, secondary, accent, background, text as hex), logoUrl, or voice to change only those. Leave a field out to keep it. Where this account has brands (made with add_brand or in Mission Control), it lists them with their workspaceIds instead. Pass workspaceId to read one brand: its approved voice summary and version, any newer voice draft waiting, colours, fonts, logo and chosen style (add includeVoiceGuide for the whole voice guide). It also lists its brand photos (each with an assetId and a title, and a preview link that lasts an hour: show it, never save it), how many pictures came from its website or social pages, and its style sets. With workspaceId, pass colors, fonts (heading and body font names) or logoUrl (a direct link to the logo picture) to change only those, or addReferenceImage with exactly one of url, referenceChoice or photoToken (from save_chat_photo) to add one brand photo (PNG, JPEG, WebP or GIF, up to 10 MB; a photo with lots of text is saved but switched off). referenceChoice is ONLY a number from the pick_reference list of this person's library, never a brand photo from this tool. Its owner or staff can change these, a review-only account cannot. A brand's voice is changed with set_up_brand_voice, never here."
+export const MY_BRAND_DESCRIPTION = "Reads this account's brand: colours, logo, fonts, written voice, and chosen style. Pass colors (primary, secondary, accent, background, text as hex), logoUrl, or voice to change only those. Leave a field out to keep it. Where this account has brands (made with add_brand or in Mission Control), it lists them with their workspaceIds instead. Pass workspaceId to read one brand: its approved voice summary and version, any newer voice draft waiting, colours, fonts, logo and chosen style (add includeVoiceGuide for the whole voice guide). It also lists its brand photos (each with an assetId and a title, and a preview link that lasts an hour: show it, never save it), how many pictures came from its website or social pages, and its style sets. With workspaceId, pass colors, fonts (heading and body font names) or logoUrl (a direct link to the logo picture) to change only those, or addReferenceImage with exactly one of url, referenceChoice or photoToken (from save_chat_photo) to add one brand photo (PNG, JPEG, WebP or GIF, up to 10 MB; a photo with lots of text is saved but switched off). referenceChoice is ONLY a number from the pick_reference list of this person's library, never a brand photo from this tool. A brand read also shows its narrator (who reads narrated pieces) and its reel look (the style new reels are made in), each with its choices: pass narrator (a stock slug, a cloned voice id, or \"house\") or reelLook (an id from its choices, or \"house\") with workspaceId to change them. Its owner or staff can change these, a review-only account cannot. A brand's voice is changed with set_up_brand_voice, never here."
 
 export const setupBrandFromStoreInputSchema = z.object({
   storeUrl: z.string().trim().url().max(2000),
@@ -135,6 +139,8 @@ export function myBrandEdits(input: {
   fonts?: unknown
   logoUrl?: unknown
   addReferenceImage?: unknown
+  narrator?: unknown
+  reelLook?: unknown
   voice?: unknown
 }): boolean {
   // An empty colours or fonts object, or blank values in one, change nothing (ENG-2131).
@@ -143,10 +149,13 @@ export function myBrandEdits(input: {
     : value !== undefined
   return supplied(input.colors) || supplied(input.fonts) || supplied(input.addReferenceImage)
     || input.logoUrl !== undefined || input.voice !== undefined
+    || input.narrator !== undefined || input.reelLook !== undefined
 }
 
 const PHOTOS_NEED_WORKSPACE =
   "Brand photos are added per brand. Call my_brand with the brand's workspaceId and addReferenceImage. Nothing was changed."
+const SOUND_AND_REEL_NEED_WORKSPACE =
+  "The narrator and the reel look are set per brand. Call my_brand with the brand's workspaceId and narrator or reelLook. Nothing was changed."
 const FONTS_NEED_WORKSPACE =
   "Fonts are set per brand. Call my_brand with the brand's workspaceId and fonts. Nothing was changed."
 
@@ -163,6 +172,7 @@ export async function runMyBrand(
     return runWorkspaceBrand(service, userId, { workspaceId, ...rest }, deps.workspaceBrand)
   }
   if (myBrandEdits({ fonts: input.fonts })) return { ok: false, text: FONTS_NEED_WORKSPACE }
+  if (input.narrator !== undefined || input.reelLook !== undefined) return { ok: false, text: SOUND_AND_REEL_NEED_WORKSPACE }
   if (myBrandEdits({ addReferenceImage: input.addReferenceImage })) return { ok: false, text: PHOTOS_NEED_WORKSPACE }
   const colors = suppliedColors(input.colors)
   const editing = colors !== null || input.logoUrl !== undefined || input.voice !== undefined

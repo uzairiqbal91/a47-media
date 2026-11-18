@@ -3,6 +3,9 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { z } from 'zod'
 import { resolveAutomationTimezone } from '@/lib/automation/manage'
 import { automationLinkOrigin } from '@/lib/automation/output-type'
+import { loadBrandSetupStatus } from '@/lib/clients/brand-book'
+import { BRAND_SECTION_META } from '@/lib/clients/brand-setup-copy'
+import type { BrandSectionId, BrandSetupStatus } from '@/lib/clients/brand-setup-status'
 import { LINK_SERVER_ERROR, MCP_REPLY_GUIDE } from '@/lib/mcp/b2c-media-links'
 import { createServiceClient } from '@/lib/supabase/server'
 import { allowlistEmail } from '@/lib/workspace/allowlist-email'
@@ -25,15 +28,51 @@ type ToolText = {
   content: Array<{ type: 'text'; text: string }>
 }
 
+type YesNo = 'yes' | 'no'
+
 export type ListedWorkspace = {
   id: string
   name: string
   timezone: string
-  onboarded: 'yes' | 'no'
+  /** The voice is approved and the brand can make ads (`onboarding_status`). */
+  live: YesNo
+  /** ENG-2187: all four Brand Setup parts exist. Parts a person still has to check are in needsCheck. */
+  onboarded: YesNo | 'could not check'
+  missing: string[]
+  needsCheck: string[]
   url: string
 }
 
-type MemberWorkspace = ListedWorkspace & { isPersonal: boolean }
+type MemberWorkspace = {
+  id: string
+  name: string
+  timezone: string
+  live: boolean
+  url: string
+  isPersonal: boolean
+}
+
+/** The Brand screen's names for the four parts, as `list_workspaces` reports them. */
+const sectionName = (id: BrandSectionId) =>
+  id === 'identity' ? `${BRAND_SECTION_META.identity.title} (logo, colours, fonts)` : BRAND_SECTION_META[id].title
+/** Brands whose setup is read at once: each read is about a dozen queries. */
+const SETUP_READS_AT_ONCE = 4
+
+/**
+ * ENG-2187 — "onboarded" is the Brand screen's answer, not the go-live flag: every part exists. A part
+ * that exists but needs a person's check (rules nobody reviewed yet) counts, and is named in needsCheck.
+ */
+export function brandSetupFields(status: BrandSetupStatus | null): Pick<ListedWorkspace, 'onboarded' | 'missing' | 'needsCheck'> {
+  if (!status) return { onboarded: 'could not check', missing: [], needsCheck: [] }
+  const named = (state: string) => status.sections.filter((s) => s.state === state).map((s) => sectionName(s.id))
+  const missing = named('unset')
+  const unknown = named('unknown')
+  return {
+    onboarded: missing.length > 0 ? 'no' : unknown.length > 0 ? 'could not check' : 'yes',
+    missing,
+    needsCheck: named('attention'),
+  }
+}
 
 type MembershipRow = {
   id: string
@@ -209,7 +248,7 @@ export async function listAccountWorkspaces(
       id: row.id,
       name: row.name,
       timezone: zone.timezone,
-      onboarded: isWorkspaceUnlocked(row.onboarding_status) ? 'yes' : 'no',
+      live: isWorkspaceUnlocked(row.onboarding_status),
       url: workspaceUrl(origin, row.id),
       isPersonal: row.is_personal,
     })
@@ -278,13 +317,14 @@ export async function workspaceForToolCall(input: {
   }
 }
 
-export function formatWorkspaceList(members: MemberWorkspace[]): string {
+export function formatWorkspaceList(members: MemberWorkspace[], setup: Array<BrandSetupStatus | null>): string {
   if (members.length === 0) return NO_WORKSPACE_YET
-  const rows: ListedWorkspace[] = members.map((member) => ({
+  const rows: ListedWorkspace[] = members.map((member, i) => ({
     id: member.id,
     name: member.name,
     timezone: member.timezone,
-    onboarded: member.onboarded,
+    live: member.live ? 'yes' : 'no',
+    ...brandSetupFields(setup[i] ?? null),
     url: member.url,
   }))
   return JSON.stringify(rows)
@@ -292,7 +332,7 @@ export function formatWorkspaceList(members: MemberWorkspace[]): string {
 
 export async function runListWorkspaces(
   userId: string | null,
-  deps: { client?: SupabaseClient; origin?: string } = {},
+  deps: { client?: SupabaseClient; origin?: string; setupStatus?: typeof loadBrandSetupStatus } = {},
 ): Promise<ToolText> {
   if (!userId) return text(LINK_SERVER_ERROR, true)
   try {
@@ -300,7 +340,18 @@ export async function runListWorkspaces(
     const origin = deps.origin ?? automationLinkOrigin()
     const listed = await listAccountWorkspaces(client, userId, origin)
     if (!listed.ok) return text(listed.message, true)
-    return text(formatWorkspaceList(listed.members))
+    // Read here, not in listAccountWorkspaces: every tool call that leaves workspace_id out lists the
+    // workspaces, and only this tool reports their setup.
+    const setup: Array<BrandSetupStatus | null> = []
+    for (let i = 0; i < listed.members.length; i += SETUP_READS_AT_ONCE) {
+      setup.push(...await Promise.all(listed.members.slice(i, i + SETUP_READS_AT_ONCE).map((member) =>
+        (deps.setupStatus ?? loadBrandSetupStatus)(client, { workspaceId: member.id, live: member.live }).catch((error) => {
+          console.error('[mcp] brand setup status failed', error instanceof Error ? error.message : 'unknown')
+          return null
+        }),
+      )))
+    }
+    return text(formatWorkspaceList(listed.members, setup))
   } catch (error) {
     console.error('[api/mcp] list_workspaces failed', error instanceof Error ? error.message : 'unknown')
     return text(LINK_SERVER_ERROR, true)
@@ -308,7 +359,8 @@ export async function runListWorkspaces(
 }
 
 const LIST_DESCRIPTION =
-  'Lists the workspaces on this signed-in account. Each row has id, name, timezone, onboarded (yes or no), and url, the link to open that workspace. '
+  'Lists the workspaces on this signed-in account. Each row has id, name, timezone, live (yes once its voice is approved and it can make ads), '
+  + 'onboarded (yes when all four Brand Setup parts exist: Voice, Rules, Identity, Styles), missing (the parts not set yet), needsCheck (parts set but waiting for a person to check them, such as newly built rules), and url, the link to open that workspace. '
   + 'Free. It lists workspaces this account created or is allowlisted on. It does not list every workspace a staff key can open. '
   + 'Leave workspace_id out of another tool when this account has one workspace, or one personal workspace. That reply names the workspace it used. '
   + MCP_REPLY_GUIDE
