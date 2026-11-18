@@ -385,7 +385,9 @@ export async function runBrandVoice(
         const isLive = result.unlock === 'unlocked' || result.unlock === 'already_unlocked'
         // ENG-2187: the writing rules are built from the approved voice, the same rebuild Mission
         // Control's apply starts. The brand is live by now, so the run rebuilds from the approved version.
-        const rules = isLive && result.status === 'ok'
+        // Also when THIS call unlocked it: a retry after a failed unlock returns `already_definitive`,
+        // and the first call skipped the build.
+        const rules = isLive && (result.status === 'ok' || result.unlock === 'unlocked')
           ? ((await (deps.regen ?? enqueueGuidelineRegen)({
               workspaceId: workspace.id,
               lensId,

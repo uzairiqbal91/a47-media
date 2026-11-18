@@ -26,23 +26,32 @@ export async function stockNarratorAdmitted(client: SupabaseClient, slug: string
     // A CLOSED set, matching exactly what `resolveStudioCatalogueVoice` can turn into a VoiceConfig.
     .in('provider', RESOLVABLE_VOICE_PROVIDERS)
     .maybeSingle()
-  if (error) return 'error'
+  if (error) {
+    console.error('[narrator] stock voice lookup failed:', error.message)
+    return 'error'
+  }
   return data ? 'ok' : 'unavailable'
 }
 
-/** A ready clone the actor made, or one that belongs to this workspace. A failed read is not linkable. */
+/** A ready clone the actor made, or one that belongs to this workspace. */
 export async function cloneLinkable(
   service: SupabaseClient,
   params: { cloneId: string; actorUserId: string; workspaceId: string },
-): Promise<boolean> {
-  const { data } = await service
+): Promise<'ok' | 'unavailable' | 'error'> {
+  const { data, error } = await service
     .from('cloned_voices')
     .select('id, publisher_id, client_workspace_id')
     .eq('id', params.cloneId)
     .eq('status', 'ready')
     .maybeSingle()
+  if (error) {
+    console.error('[narrator] cloned voice lookup failed:', error.message)
+    return 'error'
+  }
   const clone = data as { publisher_id: string | null; client_workspace_id: string | null } | null
   return clone !== null && (clone.publisher_id === params.actorUserId || clone.client_workspace_id === params.workspaceId)
+    ? 'ok'
+    : 'unavailable'
 }
 
 export type StockNarrator = { slug: string; name: string; gender: string | null; audioOnly: boolean }
@@ -54,7 +63,11 @@ export type WorkspaceNarrator = {
   clones: CloneNarrator[]
 }
 
-/** The narrator in use and the ones that can be chosen: the Brand screen's list, ready clones only. */
+/**
+ * The narrator in use and the ones that can be chosen: the Brand screen's list, ready clones only. Every
+ * choice passes the write gates above (the same providers; a ready clone of this workspace or the actor's),
+ * so a choice from this list needs no second check.
+ */
 export async function readWorkspaceNarrator(
   service: SupabaseClient,
   params: { workspaceId: string; brandKitId: string | null; actorUserId: string },

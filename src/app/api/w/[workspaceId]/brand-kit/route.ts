@@ -270,11 +270,13 @@ export async function POST(
               .eq('status', 'active')
               .or(`created_by.is.null,created_by.eq.${user.id}`)
               .maybeSingle()
-              .then(({ data, error }) => (error ? 'error' : data ? 'ok' : 'unavailable'))
+              .then(({ data, error }) => {
+                if (error) console.error('[brand-kit] narration voice lookup failed:', error)
+                return error ? 'error' : data ? 'ok' : 'unavailable'
+              })
       if (admitted === 'error') {
         // A database failure is not "that voice is unavailable" — saying so would send the
-        // operator hunting for a voice problem that does not exist.
-        console.error('[brand-kit] narration voice lookup failed')
+        // operator hunting for a voice problem that does not exist (the cause is logged where read).
         return NextResponse.json({ error: 'Could not check that narration voice' }, { status: 500 })
       }
       if (admitted === 'unavailable') {
@@ -305,7 +307,10 @@ export async function POST(
           actorUserId: user.id,
           workspaceId,
         })
-        if (!linkable) {
+        if (linkable === 'error') {
+          return NextResponse.json({ error: 'Could not check that voice' }, { status: 500 })
+        }
+        if (linkable === 'unavailable') {
           return NextResponse.json(
             { error: 'That voice is not available to link — you can only link a cloned voice you own or one that belongs to this client.' },
             { status: 400 },

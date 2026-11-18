@@ -355,6 +355,13 @@ describe('writing rules after a chat approval (ENG-2187)', () => {
     expect(outcome.text).toContain('could not be built automatically')
   })
 
+  it('a retry after a failed unlock (already approved, unlocked now) still builds the rules', async () => {
+    const d = deps({ approve: vi.fn(async () => ({ status: 'already_definitive', definitiveVersionId: VERSION, amName: null, unlock: 'unlocked' })) as never })
+    const outcome = await runBrandVoice(db().client, USER, { workspaceId: WS, approveVersionId: VERSION }, d)
+    expect(d.regen).toHaveBeenCalledWith(REGEN)
+    expect(outcome.text).toContain('can make ads now')
+  })
+
   it('no rebuild when nothing new was approved, or the brand could not be unlocked', async () => {
     const same = deps({ approve: vi.fn(async () => ({ status: 'already_definitive', definitiveVersionId: VERSION, amName: null, unlock: 'already_unlocked' })) as never }, 'onboarded')
     await runBrandVoice(db().client, USER, { workspaceId: WS, approveVersionId: VERSION }, same)

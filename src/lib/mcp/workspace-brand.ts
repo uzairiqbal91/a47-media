@@ -43,13 +43,7 @@ import {
   type ReferencePictureDeps,
 } from '@/lib/mcp/workspace-reference-images'
 import { MAX_USABLE_TEXT_DENSITY } from '@/lib/ingest/score-brand-asset'
-import {
-  cloneLinkable,
-  readWorkspaceNarrator,
-  setWorkspaceNarrator,
-  stockNarratorAdmitted,
-  type NarratorChoice,
-} from '@/lib/brand/workspace-narrator'
+import { readWorkspaceNarrator, setWorkspaceNarrator, type NarratorChoice } from '@/lib/brand/workspace-narrator'
 import { clearVideoKitDefault, listVideoKits, resolveVideoKit, setVideoKitDefault } from '@/lib/clip-reel/video-kit-store'
 import { VIDEO_PRESET_IDS, VIDEO_PRESET_NAMES, presetIdOf, videoPreset, type VideoPresetId } from '@/lib/clip-reel/video-kit-presets'
 import { getMasterLensMarkdown } from '@/lib/clients/lens-persistence'
@@ -97,8 +91,6 @@ export type WorkspaceBrandDeps = {
   referencePicture?: ReferencePictureDeps
   saveReference?: typeof saveWorkspaceReferenceImage
   readNarrator?: typeof readWorkspaceNarrator
-  admitStock?: typeof stockNarratorAdmitted
-  admitClone?: typeof cloneLinkable
   saveNarrator?: typeof setWorkspaceNarrator
   readReel?: typeof readReelLook
   setReelDefault?: typeof setVideoKitDefault
@@ -129,12 +121,18 @@ export async function readReelLook(service: SupabaseClient, workspaceId: string)
     listVideoKits(service, workspaceId),
   ])
   const reels = kits.filter((kit) => kit.format === 'reel' && kit.status === 'confirmed')
-  const currentRow = current.styleId ? reels.find((kit) => kit.id === current.styleId) : undefined
-  // A ready-made look the brand picked is saved as a row of its own; it is offered (and named) by its look id.
-  const currentId = (currentRow?.origin === 'preset' ? presetIdOf(currentRow.description) : null)
-    ?? current.styleId ?? presetIdOf(current.ref) ?? current.ref
+  // What reels are made in is the resolver's answer: no usable saved default is the house look. A ready-made
+  // look the brand picked is saved as a row of its own; it is offered (and named) by its look id.
+  let currentId = presetIdOf(current.ref) ?? current.ref
+  if (current.styleId) {
+    const { data, error } = await service.from('brand_reel_styles').select('origin, description')
+      .eq('client_workspace_id', workspaceId).eq('id', current.styleId).maybeSingle()
+    if (error) throw new Error(`brand_reel_styles read failed: ${error.message}`)
+    const row = data as { origin?: string; description?: string | null } | null
+    currentId = (row?.origin === 'preset' ? presetIdOf(row.description) : null) ?? current.styleId
+  }
   return {
-    current: { id: currentId, name: current.name, house: !reels.some((kit) => kit.is_kit_default) },
+    current: { id: currentId, name: current.name, house: current.styleId === null },
     choices: [
       ...REEL_PRESETS.map((id) => ({ id, name: VIDEO_PRESET_NAMES[id], kind: 'ready-made' as const })),
       ...reels.filter((kit) => kit.origin !== 'preset').map((kit) => ({ id: kit.id, name: kit.name, kind: 'saved' as const })),
@@ -154,17 +152,14 @@ async function pickNarrator(
   deps: WorkspaceBrandDeps,
 ): Promise<NarratorPick | string> {
   if (raw.toLowerCase() === HOUSE) return { choice: { kind: 'house' }, name: 'the house narrator', audioOnly: false }
+  // Every listed choice passes the Brand screen's write gates (workspace-narrator.ts); a failed read throws.
   const choices = await (deps.readNarrator ?? readWorkspaceNarrator)(service, { workspaceId: workspace.id, brandKitId: workspace.brand_kit_id, actorUserId: userId })
   if (UUID.test(raw)) {
     const clone = choices.clones.find((c) => c.id === raw)
-    const ok = clone && await (deps.admitClone ?? cloneLinkable)(service, { cloneId: raw, actorUserId: userId, workspaceId: workspace.id })
-    return ok ? { choice: { kind: 'clone', id: raw }, name: clone.name, audioOnly: false } : NARRATOR_UNKNOWN
+    return clone ? { choice: { kind: 'clone', id: raw }, name: clone.name, audioOnly: false } : NARRATOR_UNKNOWN
   }
   const stock = choices.stock.find((v) => v.slug === raw)
-  if (!stock) return NARRATOR_UNKNOWN
-  const admitted = await (deps.admitStock ?? stockNarratorAdmitted)(service, raw)
-  if (admitted === 'error') return RETRY
-  return admitted === 'ok' ? { choice: { kind: 'stock', slug: raw }, name: stock.name, audioOnly: stock.audioOnly } : NARRATOR_UNKNOWN
+  return stock ? { choice: { kind: 'stock', slug: raw }, name: stock.name, audioOnly: stock.audioOnly } : NARRATOR_UNKNOWN
 }
 
 async function pickReelLook(service: SupabaseClient, workspaceId: string, raw: string, deps: WorkspaceBrandDeps): Promise<ReelPick | string> {
@@ -367,7 +362,7 @@ export async function runWorkspaceBrand(
   try {
     if (narratorInput) {
       const picked = await pickNarrator(service, userId, workspace, narratorInput, deps)
-      if (typeof picked === 'string') return { ok: false, isError: picked === RETRY || undefined, text: picked }
+      if (typeof picked === 'string') return { ok: false, text: picked }
       narrator = picked
     }
     if (reelInput) {

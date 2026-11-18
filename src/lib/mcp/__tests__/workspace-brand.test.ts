@@ -62,8 +62,6 @@ function deps(over: Partial<WorkspaceBrandDeps> = {}, via: 'owner' | 'staff' | '
     saveColors: vi.fn(async (_s, _k, colors) => colors),
     saveFont: vi.fn(async () => ({ ok: true as const })),
     readNarrator: vi.fn(async () => NARRATOR),
-    admitStock: vi.fn(async () => 'ok' as const),
-    admitClone: vi.fn(async () => true),
     saveNarrator: vi.fn(async () => {}),
     readReel: vi.fn(async () => REEL),
     setReelDefault: vi.fn(async () => ({ ok: true as const })),
@@ -251,7 +249,6 @@ describe('narrator and reel look (ENG-2187)', () => {
 
     const clone = deps()
     await runWorkspaceBrand(service, USER, { workspaceId: WS, narrator: CLONE }, clone)
-    expect(clone.admitClone).toHaveBeenCalledWith(service, { cloneId: CLONE, actorUserId: USER, workspaceId: WS })
     expect(clone.saveNarrator).toHaveBeenCalledWith(service, { brandKitId: 'kit-1', choice: { kind: 'clone', id: CLONE } })
 
     const house = deps()
@@ -264,21 +261,21 @@ describe('narrator and reel look (ENG-2187)', () => {
     expect(outcome.text).toContain('audio pieces only')
   })
 
-  it('a narrator that is not a choice, or that the gate refuses, writes nothing', async () => {
-    for (const [narrator, over] of [
-      ['someone-else', {}],
-      ['55555555-5555-4555-8555-555555555555', {}],
-      [CLONE, { admitClone: vi.fn(async () => false) }],
-      ['cherry', { admitStock: vi.fn(async () => 'unavailable' as const) }],
-    ] as const) {
-      const d = deps(over as Partial<WorkspaceBrandDeps>)
+  it('a narrator that is not one of the choices writes nothing', async () => {
+    for (const narrator of ['someone-else', '55555555-5555-4555-8555-555555555555']) {
+      const d = deps()
       const outcome = await runWorkspaceBrand(service, USER, { workspaceId: WS, narrator }, d)
       expect(outcome).toMatchObject({ ok: false })
       expect(outcome.text).toContain('Nothing was changed')
       expect(writes(d)).toBe(0)
     }
-    const down = deps({ admitStock: vi.fn(async () => 'error' as const) })
-    expect(await runWorkspaceBrand(service, USER, { workspaceId: WS, narrator: 'cherry' }, down)).toMatchObject({ ok: false, isError: true })
+  })
+
+  it('a failed read of the choices says try again (not "not a choice"), and writes nothing', async () => {
+    const down = deps({ readNarrator: vi.fn(async () => { throw new Error('timeout') }) })
+    const outcome = await runWorkspaceBrand(service, USER, { workspaceId: WS, narrator: CLONE }, down)
+    expect(outcome).toMatchObject({ ok: false, isError: true })
+    expect(outcome.text).toContain('Try again')
     expect(writes(down)).toBe(0)
   })
 

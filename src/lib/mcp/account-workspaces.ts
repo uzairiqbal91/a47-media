@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { resolveAutomationTimezone } from '@/lib/automation/manage'
 import { automationLinkOrigin } from '@/lib/automation/output-type'
 import { loadBrandSetupStatus } from '@/lib/clients/brand-book'
+import { BRAND_SECTION_META } from '@/lib/clients/brand-setup-copy'
 import type { BrandSectionId, BrandSetupStatus } from '@/lib/clients/brand-setup-status'
 import { LINK_SERVER_ERROR, MCP_REPLY_GUIDE } from '@/lib/mcp/b2c-media-links'
 import { createServiceClient } from '@/lib/supabase/server'
@@ -52,12 +53,10 @@ type MemberWorkspace = {
 }
 
 /** The Brand screen's names for the four parts, as `list_workspaces` reports them. */
-const SECTION_NAME: Record<BrandSectionId, string> = {
-  voice: 'Voice',
-  rules: 'Rules',
-  identity: 'Identity (logo, colours, fonts)',
-  styles: 'Styles',
-}
+const sectionName = (id: BrandSectionId) =>
+  id === 'identity' ? `${BRAND_SECTION_META.identity.title} (logo, colours, fonts)` : BRAND_SECTION_META[id].title
+/** Brands whose setup is read at once: each read is about a dozen queries. */
+const SETUP_READS_AT_ONCE = 4
 
 /**
  * ENG-2187 — "onboarded" is the Brand screen's answer, not the go-live flag: every part exists. A part
@@ -65,7 +64,7 @@ const SECTION_NAME: Record<BrandSectionId, string> = {
  */
 export function brandSetupFields(status: BrandSetupStatus | null): Pick<ListedWorkspace, 'onboarded' | 'missing' | 'needsCheck'> {
   if (!status) return { onboarded: 'could not check', missing: [], needsCheck: [] }
-  const named = (state: string) => status.sections.filter((s) => s.state === state).map((s) => SECTION_NAME[s.id])
+  const named = (state: string) => status.sections.filter((s) => s.state === state).map((s) => sectionName(s.id))
   const missing = named('unset')
   const unknown = named('unknown')
   return {
@@ -343,12 +342,15 @@ export async function runListWorkspaces(
     if (!listed.ok) return text(listed.message, true)
     // Read here, not in listAccountWorkspaces: every tool call that leaves workspace_id out lists the
     // workspaces, and only this tool reports their setup.
-    const setup = await Promise.all(listed.members.map((member) =>
-      (deps.setupStatus ?? loadBrandSetupStatus)(client, { workspaceId: member.id, live: member.live }).catch((error) => {
-        console.error('[mcp] brand setup status failed', error instanceof Error ? error.message : 'unknown')
-        return null
-      }),
-    ))
+    const setup: Array<BrandSetupStatus | null> = []
+    for (let i = 0; i < listed.members.length; i += SETUP_READS_AT_ONCE) {
+      setup.push(...await Promise.all(listed.members.slice(i, i + SETUP_READS_AT_ONCE).map((member) =>
+        (deps.setupStatus ?? loadBrandSetupStatus)(client, { workspaceId: member.id, live: member.live }).catch((error) => {
+          console.error('[mcp] brand setup status failed', error instanceof Error ? error.message : 'unknown')
+          return null
+        }),
+      )))
+    }
     return text(formatWorkspaceList(listed.members, setup))
   } catch (error) {
     console.error('[api/mcp] list_workspaces failed', error instanceof Error ? error.message : 'unknown')

@@ -118,9 +118,7 @@ export async function loadBrandBook(
     ])
   const hasUploadedLogo = uploadedLogo.present
 
-  const markdown = masterVersion
-    ? getMasterLensMarkdown({ lens_type: 'master', json_payload: masterVersion.jsonPayload })
-    : null
+  const markdown = voiceGuideMarkdown(masterVersion)
 
   const [constraints, applied] = await Promise.all([
     loadBookConstraints(client, workspaceId, masterVersion, markdown, guidelineVersion),
@@ -174,6 +172,11 @@ export async function loadBrandBook(
   }
 }
 
+/** The master version's guide text. A version without it is not a voice guide (Book and status agree). */
+function voiceGuideMarkdown(version: { jsonPayload: unknown } | null): string | null {
+  return version ? getMasterLensMarkdown({ lens_type: 'master', json_payload: version.jsonPayload }) : null
+}
+
 /**
  * ENG-2187 — the Brand Setup overview's four-part status without the rest of the Book (no guide
  * text, writing limits or compliance), for callers that list many brands at once (`list_workspaces`).
@@ -194,13 +197,14 @@ export async function loadBrandSetupStatus(
       resolveDefinitiveVersion(service, workspaceId),
       resolveRulesReviewState(service, workspaceId),
       loadBrandIdentity(workspaceId, service, { suppressGuidelineApprovalAlert: true }).catch(() => null),
-      usableLogoAsset(service, workspaceId),
+      usableLogoAsset(service, workspaceId, { sign: false }),
       loadVideoStyleNames(service, workspaceId),
     ])
   const visualIdentity = (brandIdentity?.visualIdentity ?? null) as VisualIdentity | null
   return deriveBrandSetupStatus({
     live: params.live,
-    masterLens: masterVersion
+    // The Book's rule: a version with no guide text is no voice guide.
+    masterLens: masterVersion && voiceGuideMarkdown(masterVersion)
       ? {
           versionNumber: masterVersion.versionNumber,
           isDefinitive: definitive?.id === masterVersion.versionId,
@@ -209,7 +213,8 @@ export async function loadBrandSetupStatus(
       : null,
     rulesReview,
     visualIdentity,
-    logoUrl: uploadedLogo.signedUrl ?? visualIdentity?.website_signal?.logoUrl ?? null,
+    // Only whether there is a logo matters to the status; an uploaded one counts through hasUploadedLogo.
+    logoUrl: visualIdentity?.website_signal?.logoUrl ?? null,
     websiteUrl: workspace?.website_url ?? null,
     colorOverrides: brandIdentity?.colorOverrides ?? null,
     hasUploadedLogo: uploadedLogo.present,
@@ -229,6 +234,7 @@ export async function loadBrandSetupStatus(
 export async function usableLogoAsset(
   client: SupabaseClient,
   workspaceId: string,
+  opts: { sign?: boolean } = {},
 ): Promise<{ present: boolean; signedUrl: string | null }> {
   try {
     const { data } = await client
@@ -242,7 +248,7 @@ export async function usableLogoAsset(
       .maybeSingle()
     const row = data as { id?: string; storage_path?: string | null } | null
     if (!row?.id) return { present: false, signedUrl: null }
-    if (!row.storage_path) return { present: true, signedUrl: null }
+    if (!row.storage_path || opts.sign === false) return { present: true, signedUrl: null }
     const signed = await client.storage.from(BRAND_KIT_BUCKET).createSignedUrl(row.storage_path, LOGO_LINK_SECONDS)
     return { present: true, signedUrl: signed.error ? null : signed.data?.signedUrl ?? null }
   } catch {
