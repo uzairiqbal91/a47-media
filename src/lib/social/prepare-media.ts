@@ -112,6 +112,15 @@ function contentObjectAllowed(bucket: string, path: string, owner: VendorMediaOw
   return false
 }
 
+/**
+ * A signed download we are willing to read: this project's origin, a publishing bucket,
+ * and no path traversal. A redirect to any other host fails this check.
+ */
+export function vendorSignedDownloadAllowed(url: string): boolean {
+  if (!isSignedVendorUrl(url)) return false
+  return parsedVendorObject(url) !== null
+}
+
 /** Run folder named by a slide or hero URL, after the same safety checks as signing. */
 export function contentFolderRunIdFromUrl(url: string): string | null {
   const object = parsedVendorObject(url)

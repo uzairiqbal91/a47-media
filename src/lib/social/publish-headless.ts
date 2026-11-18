@@ -97,12 +97,14 @@ import {
   isTokenExpiredError,
   extractPfmError,
   POSTFORME_NOT_SET_UP_MESSAGE,
+  redactVendorLog,
   type PlatformConfigurations,
 } from '@/lib/social/postforme-client'
 import { extractPostizError, isPostizTokenError } from '@/lib/social/postiz-client'
 import { createPost as createPostizPost } from '@/lib/social/postiz-client'
 import { preparePostizSubmission } from '@/lib/social/postiz-publish'
 import { isPostizConfigured } from '@/lib/social/social-vendor'
+import { placeSignedMediaForVendor } from '@/lib/social/postforme-media'
 import { contentFolderRunIdFromUrl, prepareMediaForPostForMe } from '@/lib/social/prepare-media'
 import {
   assertVendorMediaFetchable,
@@ -1068,13 +1070,21 @@ export async function submitPublish(prepared: PreparedPublish): Promise<PublishH
       publisherId: prepared.publisherId,
       service,
     })
-    const vendorUrls = vendorMediaUrls(mediaItems)
-    handedMedia = vendorUrls.length > 0
-    // These are the addresses the vendor will fetch, not the preview's links.
+    const signedUrls = vendorMediaUrls(mediaItems)
+    handedMedia = signedUrls.length > 0
+    // Probe the signed storage URLs first, so a miss never uploads or posts.
     if (handedMedia) {
-      await assertVendorMediaFetchable(vendorUrls, vendorMediaUnreadable(platformName, noun))
+      await assertVendorMediaFetchable(signedUrls, vendorMediaUnreadable(platformName, noun))
     }
     const usePostiz = isPostizConfigured()
+    // Post for Me rejects the signed URL (query token). Hand them their own public media URL.
+    const vendorItems = usePostiz || !handedMedia ? mediaItems : await placeSignedMediaForVendor(mediaItems)
+    if (!usePostiz && handedMedia) {
+      const handedUrls = vendorMediaUrls(vendorItems).filter((url) => !signedUrls.includes(url))
+      if (handedUrls.length > 0) {
+        await assertVendorMediaFetchable(handedUrls, vendorMediaUnreadable(platformName, noun))
+      }
+    }
 
     const postizReady = usePostiz
       ? await preparePostizSubmission({
@@ -1118,7 +1128,7 @@ export async function submitPublish(prepared: PreparedPublish): Promise<PublishH
       : await createPost({
           caption: prepared.caption,
           social_accounts: [prepared.pfmAccountId],
-          media: mediaItems.length > 0 ? mediaItems : null,
+          media: vendorItems.length > 0 ? vendorItems : null,
           platform_configurations: buildPlatformConfigs(platform, postType, input),
           external_id: contentOutputId,
         })
@@ -1186,7 +1196,7 @@ export async function submitPublish(prepared: PreparedPublish): Promise<PublishH
         contentOutputId,
         platform,
         workspaceId: gatedWorkspaceId,
-        error: getErrorMessage(error),
+        error: redactVendorLog(getErrorMessage(error)),
         ...describeReason(input.reason),
       })
       return {
@@ -1210,7 +1220,7 @@ export async function submitPublish(prepared: PreparedPublish): Promise<PublishH
     // expired"). The loose table is used HERE, where the scope is right, gated on a real provider
     // error (`providerError`: Post for Me's, or Postiz's) so a media-prep failure cannot disconnect anything.
     const raw = getErrorMessage(error)
-    // A bare Invalid Request is the vendor failing to fetch media. Instagram's auth
+    // A bare Invalid Request is a vendor rejection, not a lost login. Instagram's auth
     // table matches the word "invalid", which would drop a live connection.
     const isAuthFailure =
       !isBareVendorInvalidRequest(raw) &&
@@ -1230,12 +1240,18 @@ export async function submitPublish(prepared: PreparedPublish): Promise<PublishH
       await disconnectQuery
     }
 
-    const plain = postingFailureForPerson(raw, { platform, hadMedia: handedMedia, noun })
+    const plain = postingFailureForPerson(raw, {
+      platform,
+      hadMedia: handedMedia,
+      noun,
+      details: pfmError?.details,
+    })
     if (plain !== raw) {
       console.error('[publish-headless] vendor error kept out of the reply', {
         contentOutputId,
         platform,
-        vendorError: raw,
+        vendorError: redactVendorLog(raw),
+        ...(pfmError?.details?.length ? { vendorDetails: pfmError.details.map(redactVendorLog) } : {}),
       })
     }
     await handlePostFailure(service, {

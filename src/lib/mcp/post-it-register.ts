@@ -86,7 +86,8 @@ export function registerPostItTools(
     'post_it',
     {
       title: 'Post it',
-      description: 'Preview one waiting Instagram post, then post it only after a person confirms. '
+      description: 'Preview only. Nothing is posted until a separate confirm. '
+        + 'Preview one waiting Instagram post, then post it only after a person confirms. '
         + 'Without confirm, this shows the brand, handle, media, caption, AI score, and how many posts went out today. It does not post. '
         + 'The approval id is on structuredContent and _meta, not in the text, so it is not read aloud. '
         + 'A widget confirms with confirm true and that approval_id. A host that only has the text confirms with confirm true and the same post_id. The server uses the latest preview for that post, account, and version, with the same cap and gap. Do not read an id aloud. '

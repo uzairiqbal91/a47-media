@@ -4,13 +4,15 @@ import { z } from 'zod'
 import { ownAiVideoStoragePath } from '@/lib/ai/upload-url-guard'
 import { videoObjectPathForSign } from '@/lib/storage/studio-signed-playback'
 import { CAPTIONS_PENDING_NOTE, captionStorageTarget } from '@/lib/ads/burn-ad-captions'
+import { placeSignedMediaForVendor } from './postforme-media'
 import { prepareMediaForPostForMe } from './prepare-media'
 import {
   assertVendorMediaFetchable,
   isBareVendorInvalidRequest,
   postingFailureForPerson,
-  vendorMediaUnreadable,
-  vendorPlatformLabel,
+      vendorMediaUnreadable,
+      vendorMediaUrls,
+      vendorPlatformLabel,
 } from './vendor-media'
 import { captionLength, platformCaptionLimit } from './fit-caption'
 import {
@@ -18,6 +20,7 @@ import {
   extractPfmError,
   isPostformeKeyMissing,
   POSTFORME_NOT_SET_UP_MESSAGE,
+  redactVendorLog,
   type PlatformConfigurations,
 } from './postforme-client'
 import { sanitizeErrorForUser, matchesAuthPattern } from './post-helpers'
@@ -400,14 +403,20 @@ export async function submitCreatorVideoSocialPosts(
         ? await prepareMediaForPostForMe(row.payload.coverUrl, { publisherId: row.publisher_id })
         : null
       const draft = { ...defaultCreatorVideoSocialDraft(), settings: row.payload.settings }
-      await assertVendorMediaFetchable(
-        [mediaUrl, ...(coverUrl ? [coverUrl] : [])],
-        vendorMediaUnreadable(vendorPlatformLabel(row.platform), 'video'),
-      )
+      const signedMedia = [{
+        url: mediaUrl,
+        thumbnail_timestamp_ms: Math.round(row.payload.coverSeconds * 1000),
+        ...(coverUrl ? { thumbnail_url: coverUrl } : {}),
+      }]
+      const unreadable = vendorMediaUnreadable(vendorPlatformLabel(row.platform), 'video')
+      await assertVendorMediaFetchable(vendorMediaUrls(signedMedia), unreadable)
+      const vendorMedia = await placeSignedMediaForVendor(signedMedia)
+      const handed = vendorMediaUrls(vendorMedia).filter((url) => !vendorMediaUrls(signedMedia).includes(url))
+      if (handed.length > 0) await assertVendorMediaFetchable(handed, unreadable)
       providerStarted = true
       const post = await createPost({
         caption: row.payload.caption, social_accounts: [row.payload.accountId],
-        media: [{ url: mediaUrl, thumbnail_timestamp_ms: Math.round(row.payload.coverSeconds * 1000), ...(coverUrl ? { thumbnail_url: coverUrl } : {}) }],
+        media: vendorMedia,
         platform_configurations: creatorVideoPlatformConfiguration(row.platform, draft),
         external_id: `${CREATOR_SOCIAL_EXTERNAL_PREFIX}${row.attempt_id}`,
       }, { retry: false })
@@ -416,7 +425,7 @@ export async function submitCreatorVideoSocialPosts(
         generationId: row.generation_id, platform: row.platform, attemptId: row.attempt_id, providerPostId: post.id,
       })
     } catch (error) {
-      if (!providerStarted) mediaRefusedAttemptIds.push(row.attempt_id)
+      if (!providerStarted && !isPostformeKeyMissing(error)) mediaRefusedAttemptIds.push(row.attempt_id)
       // ENG-1816: the client throws this before any request, after providerStarted is set. Nothing was
       // sent, so the post is failed with a plain reason instead of waiting for ever as "uploading".
       if (isPostformeKeyMissing(error)) {
@@ -429,16 +438,26 @@ export async function submitCreatorVideoSocialPosts(
       const pfmError = extractPfmError(error)
       // A lost response or 5xx says nothing about whether a post landed. The poller observes it.
       if (providerStarted && (!pfmError || ![400, 401, 403, 404, 405, 413, 415, 422, 429].includes(pfmError.status))) {
-        console.error('[creator-video-social] submission outcome unknown', { attemptId: row.attempt_id, error })
+        const lost = error instanceof Error ? error.message : 'submission outcome unknown'
+        console.error('[creator-video-social] submission outcome unknown', {
+          attemptId: row.attempt_id,
+          error: redactVendorLog(lost),
+        })
         return
       }
       const rawMessage = error instanceof Error ? error.message : 'Could not prepare the video for posting.'
-      const plain = postingFailureForPerson(rawMessage, { platform: row.platform, hadMedia: true, noun: 'video' })
+      const plain = postingFailureForPerson(rawMessage, {
+        platform: row.platform,
+        hadMedia: true,
+        noun: 'video',
+        details: pfmError?.details,
+      })
       if (plain !== rawMessage) {
         console.error('[creator-video-social] vendor error kept out of the reply', {
           attemptId: row.attempt_id,
           platform: row.platform,
-          vendorError: rawMessage,
+          vendorError: redactVendorLog(rawMessage),
+          ...(pfmError?.details?.length ? { vendorDetails: pfmError.details.map(redactVendorLog) } : {}),
         })
       }
       const settled = await settleCreatorVideoSocialPost(service, {
