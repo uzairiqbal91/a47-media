@@ -15,6 +15,7 @@ import { SCAN_TRENDING_CREDIT_COST } from './tool-costs'
 import { chargeAgentTool } from '@/lib/usage/workspace-billing'
 import { loadWorkspaceBeat } from './workspace-beat-loader'
 import type { CostAttribution } from '@/lib/ai/usage-meter'
+import type { ScanAudience } from './scan-social-video'
 
 /**
  * ENG-532 (ENG-529 U2) — one trend scan, charged, for a workspace. The SERVICE behind the tool.
@@ -68,6 +69,8 @@ export type ScanTrendingServiceResult =
       charged: boolean
       /** True when a charge landed and was given back. Only ever set on `scan_failed`. */
       refunded: boolean
+      /** ENG-2138: on `scan_failed`, why it did not finish, in plain words (the Today card shows this). */
+      detail?: string
     }
 
 export interface ScanTrendingForWorkspaceInput {
@@ -87,6 +90,11 @@ export interface ScanTrendingForWorkspaceInput {
    * charged again. Only the morning plan passes this.
    */
   includedInMorningRun?: boolean
+  /**
+   * ENG-2138 — the Instagram/TikTok scan's wall clock, shorter than the chat's. The morning run reads
+   * footage and calls its model after the scans, all inside the route's 300 s.
+   */
+  socialScanMaxMs?: number
   platform: ScanPlatform | string
   /**
    * What the OPERATOR named. Omitted (the morning run always omits it) means "what is trending?",
@@ -129,6 +137,26 @@ async function routineRegion(serviceClient: SupabaseClient, workspaceId: string)
   const { data } = await serviceClient.from('editorial_routines').select('audience_region').eq('client_workspace_id', workspaceId).limit(1).maybeSingle()
     .then((r) => r, () => ({ data: null }))
   return (data as { audience_region?: string | null } | null)?.audience_region ?? null
+}
+
+/**
+ * ENG-2138 — a brand made in chat (`add_brand`, origin `chat`) is scanned for its product, not as a
+ * newsroom. Mission Control workspaces, newsrooms among them, keep the newsroom scan. Unreadable: newsroom.
+ */
+async function scanAudience(serviceClient: SupabaseClient, workspaceId: string): Promise<ScanAudience> {
+  try {
+    const { data } = await serviceClient.from('client_workspaces').select('origin').eq('id', workspaceId).maybeSingle()
+    return (data as { origin?: string | null } | null)?.origin === 'chat' ? 'brand' : 'newsroom'
+  } catch {
+    return 'newsroom'
+  }
+}
+
+/** "The Instagram scan did not finish: <why>. The usage was refunded…", for the person (ENG-2138). */
+export function scanFailedText(label: string, why: string, refunded: boolean): string {
+  const reason = why.trim().replace(/\.$/, '') || 'something went wrong'
+  const money = refunded ? ' The usage was refunded, so nothing was charged.' : ''
+  return `The ${label} scan did not finish: ${reason}.${money} Try again in a minute.`
 }
 
 export async function scanTrendingForWorkspace(
@@ -198,7 +226,10 @@ export async function scanTrendingForWorkspace(
 
   try {
     const region = platform !== 'tiktok' ? null : input.region !== undefined ? input.region : await routineRegion(serviceClient, input.workspaceId)
-    return { ok: true, result: await scanTrending({ platform, subject, beat, region, attribution: { workspaceId: input.workspaceId, publisherId: input.publisherUserId, ...input.attribution } }), charged: chargedTo !== null }
+    const social = platform === 'instagram' || platform === 'tiktok'
+    const audience = social ? { audience: await scanAudience(serviceClient, input.workspaceId) } : {}
+    const clock = social && input.socialScanMaxMs ? { socialDeps: { maxMs: input.socialScanMaxMs } } : {}
+    return { ok: true, result: await scanTrending({ platform, subject, beat, region, ...audience, ...clock, attribution: { workspaceId: input.workspaceId, publisherId: input.publisherUserId, ...input.attribution } }), charged: chargedTo !== null }
   } catch (e) {
     let refundError: { message: string } | null = null
     if (chargedTo && chargedCents > 0) {
@@ -214,12 +245,14 @@ export async function scanTrendingForWorkspace(
       refundError = refunded.error
       if (refundError) console.error('[scan_trending] refund failed:', refundError.message)
     }
+    const refunded = chargedTo !== null && !refundError
     return {
       ok: false,
       reason: 'scan_failed',
-      message: `The ${platform} scan failed (${(e as Error).message}). The usage was refunded.`,
+      message: scanFailedText(SCAN_PLATFORM_SPECS[platform].label, (e as Error).message, refunded),
       charged: chargedTo !== null,
-      refunded: chargedTo !== null && !refundError,
+      refunded,
+      detail: (e as Error).message,
     }
   }
 }

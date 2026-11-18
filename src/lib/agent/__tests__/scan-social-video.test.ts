@@ -16,9 +16,12 @@ import {
   tiktokIdSeconds,
   tiktokRegion,
   tractionOf,
+  groupingSystem,
+  keywordsSystem,
+  windowLabel,
   type SocialVideoPost,
 } from '../scan-social-video'
-import { scanTrending } from '../scan-trending'
+import { BRAND_INSTAGRAM_WINDOW_HOURS, scanTrending } from '../scan-trending'
 
 const NOW = new Date('2026-10-20T15:00:00Z')
 const hoursAgo = (h: number) => Math.floor((NOW.getTime() - h * 3_600_000) / 1000)
@@ -129,16 +132,16 @@ describe('scanSocialVideo', () => {
     expect(c).toHaveBeenCalledTimes(1)
   })
   it('no search answered: a failure, never "nothing found"', async () => {
-    await expect(scanSocialVideo({ platform: 'instagram', subject: 'x', beat: null, hours: 48, deps: { call: call() as never, search: async () => null, now: () => NOW } })).rejects.toThrow('the Instagram search did not answer')
+    await expect(scanSocialVideo({ platform: 'instagram', subject: 'x', beat: null, hours: 48, deps: { call: call() as never, search: async () => null, now: () => NOW } })).rejects.toThrow('Instagram did not answer the search')
   })
   it('review of ENG-1369 — one search failed and the other found nothing: a failure, not a quiet platform', async () => {
     let n = 0
     const search = async () => (n++ === 0 ? null : [])
-    await expect(scanSocialVideo({ platform: 'tiktok', subject: 'x', beat: null, hours: 48, deps: { call: call() as never, search, now: () => NOW } })).rejects.toThrow('answered only in part')
+    await expect(scanSocialVideo({ platform: 'tiktok', subject: 'x', beat: null, hours: 48, deps: { call: call() as never, search, now: () => NOW } })).rejects.toThrow('did not answer in time, and the other found no posts')
   })
   it('review of ENG-1369 — the whole scan is held to its wall clock (the chat tool\'s lease is 120 s)', async () => {
     const search = () => new Promise<null>(() => undefined)
-    await expect(scanSocialVideo({ platform: 'tiktok', subject: 'x', beat: null, hours: 48, deps: { call: call() as never, search, now: () => NOW, maxMs: 50 } })).rejects.toThrow('the TikTok scan took too long')
+    await expect(scanSocialVideo({ platform: 'tiktok', subject: 'x', beat: null, hours: 48, deps: { call: call() as never, search, now: () => NOW, maxMs: 50 } })).rejects.toThrow('TikTok took too long to answer')
   })
 })
 
@@ -156,5 +159,52 @@ describe('scanTrending — Instagram and TikTok are scanned, LinkedIn still refu
     const result = await scanTrending({ platform: 'linkedin', beat: 'Malaysian economy' })
     expect(result.status).toBe('platform_unreadable')
     expect(result.unreadable_reason).toContain('X, Reddit, Instagram and TikTok')
+  })
+})
+
+describe('ENG-2138 — brand scans', () => {
+  const reel = (url: string, days: number): SocialVideoPost => ({
+    url, account: '@maker', postedAt: new Date(NOW.getTime() - days * 86_400_000), caption: 'insulated bottle at the beach', views: 50_000, likes: 900, comments: 20,
+  })
+  const reply = (body: unknown) => ({ content: JSON.stringify(body), finishReason: 'stop' as const })
+
+  it('brand keywords name the product type, and brand grouping keeps product videos and creator ads', () => {
+    expect(keywordsSystem('Instagram', 'brand')).toContain('Name the product type itself')
+    expect(keywordsSystem('Instagram')).toContain("a newsroom's beat")
+    const brand = groupingSystem('Instagram', BRAND_INSTAGRAM_WINDOW_HOURS, 'Insulated bottles', 'brand')
+    expect(brand).toContain('the last 90 days')
+    expect(brand).toContain('Product videos, reviews and creator ads count.')
+    expect(brand).not.toContain('Leave out posts that are ads')
+  })
+
+  it('a 90-day window keeps a month-old reel, and the reply says the words searched', async () => {
+    const c = vi.fn(async (system: string) => (system.includes('search keywords')
+      ? reply({ keywords: ['insulated water bottle', 'steel bottle'] })
+      : reply({ topics: [{ topic: 'Ice-cold pour at a campsite', why_trending: 'Satisfying.', posts: [1] }] })))
+    const search = vi.fn(async () => [reel('https://www.instagram.com/reel/A1/', 30), reel('https://www.instagram.com/reel/OLD/', 200)])
+    const scan = await scanSocialVideo({ platform: 'instagram', subject: 'Insulated bottles', beat: null, hours: BRAND_INSTAGRAM_WINDOW_HOURS, audience: 'brand', deps: { call: c as never, search, now: () => NOW } })
+    expect(scan.keywords).toEqual(['insulated water bottle', 'steel bottle'])
+    expect(scan.topics).toHaveLength(1)
+    expect(scan.topics[0].discussion_links).toEqual(['https://www.instagram.com/reel/A1/'])
+    expect(scan.topics[0].traction).toMatch(/in 90 days$/)
+    expect(String(c.mock.calls[0][0])).toContain('Name the product type itself')
+  })
+
+  it('a brand Instagram scan uses the 90-day window and names the words when nothing is found; TikTok keeps 48 h', async () => {
+    const c = vi.fn(async () => reply({ keywords: ['sourdough loaf', 'sourdough bread'] }))
+    const search = vi.fn(async () => [reel('https://www.instagram.com/reel/OLD/', 200)])
+    const result = await scanTrending({ platform: 'instagram', subject: null, beat: 'Sourdough bakery', audience: 'brand', socialDeps: { call: c as never, search, now: () => NOW } })
+    expect(result.window_hours).toBe(BRAND_INSTAGRAM_WINDOW_HOURS)
+    expect(result.status).toBe('nothing_found')
+    expect(result.nothing_found_reason).toBe('No Instagram posts from the last 90 days for "sourdough loaf" or "sourdough bread".')
+    const tiktok = await scanTrending({ platform: 'tiktok', subject: null, beat: 'Sourdough bakery', audience: 'brand', socialDeps: { call: c as never, search, now: () => NOW } })
+    expect(tiktok.window_hours).toBe(48)
+    const newsroom = await scanTrending({ platform: 'instagram', subject: null, beat: 'Malaysian economy', socialDeps: { call: c as never, search, now: () => NOW } })
+    expect(newsroom.window_hours).toBe(48)
+  })
+
+  it('window labels read as people say them', () => {
+    expect(windowLabel(48)).toBe('48 h')
+    expect(windowLabel(BRAND_INSTAGRAM_WINDOW_HOURS)).toBe('90 days')
   })
 })
