@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import { NextRequest, NextResponse, after } from 'next/server'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { createClient } from '@/lib/supabase/server'
@@ -8,7 +7,15 @@ import {
 } from '@/lib/workspace/resolve-workspace-actor'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { BRAND_KIT_BUCKET, persistAsset } from '@/lib/ingest/mirror-images'
-import { scoreUploadedBrandAsset } from '@/lib/ingest/score-brand-asset'
+import {
+  ensureWorkspaceBrandKitId,
+  ReferenceImageSaveError,
+  removeUnusedPicture,
+  saveWorkspaceLogo,
+  saveWorkspaceReferenceImage,
+  storeBrandPicture,
+} from '@/lib/brand/workspace-look'
+import { sniffRasterImage } from '@/lib/agent/chat-attachments'
 import { dropStyleReferences, restoreVisualIdentity, roleLabel, StyleReferenceConflictError } from '@/lib/ingest/style-reference-roles'
 import {
   appendReferenceSetItem,
@@ -499,13 +506,8 @@ export async function POST(
 
     // Validate file magic bytes (Content-Type is attacker-controlled) — same check as the avatar route.
     const buffer = Buffer.from(await file.arrayBuffer())
-    const isPNG = buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47
-    const isJPEG = buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff
-    const isGIF = buffer[0] === 0x47 && buffer[1] === 0x49 && buffer[2] === 0x46 && buffer[3] === 0x38
-    const isWebP =
-      buffer[0] === 0x52 && buffer[1] === 0x49 && buffer[2] === 0x46 && buffer[3] === 0x46 &&
-      buffer[8] === 0x57 && buffer[9] === 0x45 && buffer[10] === 0x42 && buffer[11] === 0x50
-    if (!isPNG && !isJPEG && !isGIF && !isWebP) {
+    // ENG-2131: the one raster check (PNG, JPEG, GIF, WebP; never SVG or a page), shared with my_brand.
+    if (!sniffRasterImage(buffer)) {
       return NextResponse.json(
         { error: 'File content does not match a supported image format' },
         { status: 400 },
@@ -522,22 +524,13 @@ export async function POST(
       .eq('id', workspaceId)
       .single()
 
-    let brandKitId = workspace?.brand_kit_id as string | null | undefined
-    if (!brandKitId) {
-      const { data: newKit, error: kitError } = await client
-        .from('brand_kits')
-        .insert({ client_workspace_id: workspaceId })
-        .select('id')
-        .single()
-      if (kitError || !newKit) {
-        console.error('[brand-kit/assets] failed to create brand kit:', kitError?.message)
-        return NextResponse.json({ error: 'Failed to create brand kit' }, { status: 500 })
-      }
-      brandKitId = newKit.id
-      await client.from('client_workspaces').update({ brand_kit_id: brandKitId }).eq('id', workspaceId)
-    }
-    if (!brandKitId) {
-      return NextResponse.json({ error: 'Failed to prepare brand kit' }, { status: 500 })
+    // ENG-2131: the shared helper also reuses a kit made for this workspace but never linked.
+    let brandKitId: string
+    try {
+      brandKitId = await ensureWorkspaceBrandKitId(client, workspaceId, (workspace?.brand_kit_id as string | null | undefined) ?? null)
+    } catch (kitError) {
+      console.error('[brand-kit/assets] failed to create brand kit:', (kitError as Error).message)
+      return NextResponse.json({ error: 'Failed to create brand kit' }, { status: 500 })
     }
 
     // A set that is not this workspace's is "not found" BEFORE the bytes are stored, so a bad id
@@ -546,48 +539,55 @@ export async function POST(
       return NextResponse.json({ error: 'Set not found' }, { status: 404 })
     }
 
-    // Content-addressed, workspace-keyed path (NEVER user-keyed — see the {userId} trap in
-    // mirror-images.ts). Re-uploading the same file is one asset (sha1 dedup in persistAsset).
-    const sha1 = createHash('sha1').update(buffer).digest('hex')
-    const storagePath = `${workspaceId}/${brandKitId}/${sha1}.${ext}`
+    // ENG-2173 — one brand photo (not into a set): the same write my_brand makes from chat, which stores
+    // the file, saves its row and grades it for text (#345; an unscored photo fails open).
+    if (kind === 'image' && !setId) {
+      try {
+        const saved = await saveWorkspaceReferenceImage(client, {
+          workspaceId,
+          brandKitId,
+          bytes: buffer,
+          mime: file.type,
+          ext,
+          sourceUrl: '',
+        })
+        return NextResponse.json({ success: true, kind, asset_id: saved.id })
+      } catch (saveError) {
+        if (saveError instanceof ReferenceImageSaveError && saveError.stage === 'upload') {
+          console.error('[brand-kit/assets] upload failed:', saveError.message)
+          return NextResponse.json({ error: 'Failed to upload image' }, { status: 500 })
+        }
+        console.error('[brand-kit/assets] persist failed:', (saveError as Error).message)
+        return NextResponse.json({ error: 'Failed to save image' }, { status: 500 })
+      }
+    }
 
-    const { error: uploadError } = await client.storage
-      .from(BRAND_KIT_BUCKET)
-      .upload(storagePath, buffer, { contentType: file.type, upsert: true })
-    if (uploadError) {
-      console.error('[brand-kit/assets] upload failed:', uploadError.message)
+    // A logo, or a picture into a set. Content-addressed, workspace-keyed path (NEVER user-keyed — see
+    // the {userId} trap in mirror-images.ts); re-uploading the same file is one asset (sha1 dedup in
+    // persistAsset). ENG-2173: the same store my_brand uses.
+    let asset: Awaited<ReturnType<typeof storeBrandPicture>>
+    try {
+      asset = await storeBrandPicture(client, { workspaceId, brandKitId, bytes: buffer, mime: file.type, ext, sourceUrl: '' })
+    } catch (uploadError) {
+      console.error('[brand-kit/assets] upload failed:', (uploadError as Error).message)
       return NextResponse.json({ error: 'Failed to upload image' }, { status: 500 })
     }
 
-    // One write path into brand_kit_assets — reuse the scrape's persister (sha1-dup `23505` swallow +
-    // the CDN-signature guard). `ingestRunId: null` + empty sourceUrl mark it as an upload.
     let persistedId: string | null = null
     let wasSwitchedOff = false
     try {
-      // A workspace has one active primary logo. Archive previous logos instead of turning them
-      // into generic image references; an old publisher mark must never leak into Seedream style
-      // conditioning after a replacement.
       if (kind === 'logo') {
-        await client
-          .from('brand_kit_assets')
-          .update({ is_usable: false })
-          .eq('client_workspace_id', workspaceId)
-          .eq('kind', 'logo')
-      }
-      const persisted = await persistAsset(
-        client,
-        {
-          brandKitId,
-          clientWorkspaceId: workspaceId,
-          ingestRunId: null,
-          sourceUrl: '',
-          kind,
-          caption: null,
-        },
-        { storagePath, sha1, sourceUrl: '' },
-      )
-      persistedId = persisted.id
-      if (setId) {
+        // A workspace has one active primary logo: the previous one is switched off, and a picture
+        // already stored as an image is promoted. ENG-2131: the same write my_brand makes from chat.
+        persistedId = (await saveWorkspaceLogo(client, { workspaceId, brandKitId, asset })).id
+      } else {
+        // Into a set (a loose single picture returned above). `ingestRunId: null` marks an upload.
+        const persisted = await persistAsset(
+          client,
+          { brandKitId, clientWorkspaceId: workspaceId, ingestRunId: null, sourceUrl: '', kind, caption: null },
+          asset,
+        )
+        persistedId = persisted.id
         // Content-addressed dedupe may have found a row the grader had switched off; the set item
         // records that it came back on by joining (ENG-788).
         const { data: priorRow } = await client
@@ -597,25 +597,10 @@ export async function POST(
           .maybeSingle()
         wasSwitchedOff = (priorRow as { is_usable?: boolean | null } | null)?.is_usable === false
       }
-      // Content-addressed dedupe may resolve an asset previously uploaded as a generic image.
-      // Explicitly promote that row so the carousel renderer's `kind = logo` lookup can find it.
-      if (kind === 'logo') {
-        await client
-          .from('brand_kit_assets')
-          .update({ kind: 'logo', is_usable: true })
-          .eq('id', persisted.id)
-      }
     } catch (persistError) {
       console.error('[brand-kit/assets] persist failed:', (persistError as Error).message)
-      const { error: cleanupError } = await client.storage
-        .from(BRAND_KIT_BUCKET)
-        .remove([storagePath])
-      if (cleanupError) {
-        console.error(
-          '[brand-kit/assets] failed to roll back uploaded object:',
-          cleanupError.message,
-        )
-      }
+      // ENG-2173 review: never remove a file another row of the same bytes uses.
+      await removeUnusedPicture(client, asset.storagePath)
       return NextResponse.json({ error: 'Failed to save image' }, { status: 500 })
     }
 
@@ -638,11 +623,6 @@ export async function POST(
         return NextResponse.json({ error: 'The picture was saved but could not join the set', asset_id: persistedId }, { status: 500 })
       }
     }
-
-    // #345: score this reference for text density (best-effort) so a text-heavy upload is kept out
-    // of Seedream conditioning. Resolved by content address (brand kit + sha1) since persist has no
-    // return. Never blocks the upload — an unscored asset fails open (still usable).
-    if (kind === 'image' && !setId) await scoreUploadedBrandAsset(client, { brandKitId, sha1 })
 
     return NextResponse.json({ success: true, kind, asset_id: persistedId, ...(setId ? { set_id: setId } : {}) })
   } catch (error) {

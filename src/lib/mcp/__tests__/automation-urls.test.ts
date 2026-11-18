@@ -87,7 +87,25 @@ describe('automation tool links', () => {
       execute: async () => ({ taskId: null, generationId: GEN, error: null }),
     })
 
-    const deps = { toolActor: staff, serviceClient: {} as never }
+    const serviceClient = {
+      from: () => ({
+        select: () => ({
+          eq: () => ({
+            maybeSingle: async () => ({
+              data: {
+                output_type: 'post',
+                client_workspace_id: WS,
+                ad_template: null,
+                ad_style: null,
+                ad_duration_sec: null,
+              },
+              error: null,
+            }),
+          }),
+        }),
+      }),
+    }
+    const deps = { toolActor: staff, serviceClient: serviceClient as never }
     const list = await runAutomationTool('list_automations', { workspace_id: WS }, actor, deps)
     const one = await runAutomationTool('get_automation', { workspace_id: WS, automation_id: AUTO }, actor, deps)
     const created = await runAutomationTool('create_automation', {

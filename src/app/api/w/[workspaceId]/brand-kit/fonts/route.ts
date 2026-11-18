@@ -4,6 +4,7 @@ import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/worksp
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { validateFontFile } from '@/lib/brand/font-file'
 import { suggestedMatch } from '@/lib/brand/font-suggestions'
+import { ensureWorkspaceBrandKitId, selectWorkspaceFont } from '@/lib/brand/workspace-look'
 
 export const runtime = 'nodejs'
 export const maxDuration = 30
@@ -82,19 +83,19 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
       return NextResponse.json({ error: 'That font is not one of the suggestions' }, { status: 409 })
     }
   }
-  const { error } = await auth.client.from('brand_kit_font_selections').upsert({
-    brand_kit_id: workspace.brand_kit_id,
-    client_workspace_id: workspaceId,
+  // ENG-2131: the same write my_brand makes from chat.
+  const selected = await selectWorkspaceFont(auth.client, {
+    workspaceId,
+    brandKitId: workspace.brand_kit_id,
     role,
-    system_font_id: systemFontId,
-    uploaded_font_id: uploadedFontId,
-    selection_source: detected ? 'detector' : 'manual',
-    match_confidence: detected ? detected.match.confidence : 1,
-    detection_metadata: detected ? { rank: detected.rank, closeness: detected.match.closeness, samples: detected.samples } : {},
-    created_by: auth.user.id,
-    updated_at: new Date().toISOString(),
-  }, { onConflict: 'brand_kit_id,role' })
-  if (error) return NextResponse.json({ error: 'Failed to select font' }, { status: 500 })
+    systemFontId,
+    uploadedFontId,
+    actorUserId: auth.user.id,
+    detected: detected
+      ? { confidence: detected.match.confidence, metadata: { rank: detected.rank, closeness: detected.match.closeness, samples: detected.samples } }
+      : null,
+  })
+  if (!selected.ok) return NextResponse.json({ error: 'Failed to select font' }, { status: 500 })
   return NextResponse.json({ success: true })
 }
 
@@ -118,12 +119,11 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       return NextResponse.json({ error: (error as Error).message }, { status: 400 })
     }
     const { data: workspace } = await auth.client.from('client_workspaces').select('brand_kit_id').eq('id', workspaceId).single()
-    let brandKitId = workspace?.brand_kit_id as string | null
-    if (!brandKitId) {
-      const { data: kit, error } = await auth.client.from('brand_kits').insert({ client_workspace_id: workspaceId }).select('id').single()
-      if (error || !kit) return NextResponse.json({ error: 'Failed to prepare brand kit' }, { status: 500 })
-      brandKitId = kit.id
-      await auth.client.from('client_workspaces').update({ brand_kit_id: brandKitId }).eq('id', workspaceId)
+    let brandKitId: string
+    try {
+      brandKitId = await ensureWorkspaceBrandKitId(auth.client, workspaceId, (workspace?.brand_kit_id as string | null) ?? null)
+    } catch {
+      return NextResponse.json({ error: 'Failed to prepare brand kit' }, { status: 500 })
     }
     const path = `${workspaceId}/${brandKitId}/${font.sha256}.${font.extension}`
     const { error: uploadError } = await auth.client.storage.from('brand-fonts').upload(path, buffer, { contentType: font.mimeType, upsert: true })

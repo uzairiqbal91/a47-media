@@ -6,7 +6,7 @@
  * travels in the `name` query param, not inside the JSON.
  */
 
-import { a47SkillFile, type McpHarness } from '@/lib/mcp/public-tools'
+import { ADS_USAGE_GUIDE, a47SkillFile, type McpHarness } from '@/lib/mcp/public-tools'
 import { brandsOpenToCustomers } from '@/lib/workspace/brand-launch'
 
 export const MCP_PATH = '/api/mcp'
@@ -78,6 +78,11 @@ export function keyExportLine(token: string | null): string {
   return `export ${KEY_ENV}="${token ?? 'a47_live_…'}"`
 }
 
+/** Header for a Grok Bot custom connector. The minted key is included only when one is on screen. */
+export function grokBotAuthorizationHeader(token: string | null): string {
+  return `Authorization: Bearer ${token ?? 'a47_live_…'}`
+}
+
 export function skillPaths(): Record<McpHarness, string> {
   return {
     claude: a47SkillFile('claude').path,
@@ -96,11 +101,11 @@ export function llmsTxt(origin: string): string {
   const pageUrl = `${origin.replace(/\/$/, '')}/llms.txt`
   return `# A47 media MCP
 
-Connect Claude, Cursor, or Codex to one person's A47 media. The server can list files and start an image, a video, or a sound scene. Starting a file uses the account's usage (counted in dollars).
+Connect Claude, Cursor, Codex, or Grok Bot to one person's A47 media. The server can list files and start an image, a video, or a sound scene. Starting a file uses the account's usage (counted in dollars).
 
 Server URL: ${serverUrl}
 Transport: Streamable HTTP
-Auth for Cursor, Claude Code, and Codex CLI: Authorization: Bearer <your a47_live_ key>
+Auth for Cursor, Claude Code, Codex CLI, and Grok Bot: Authorization: Bearer <your a47_live_ key>
 Auth for Claude.ai and ChatGPT: sign in on A47 (OAuth). No key.
 
 Create a key in the app at ${origin.replace(/\/$/, '')}/dashboard/settings?tab=api (Settings → API & MCP). The full key is shown once. Do not commit it.
@@ -140,6 +145,21 @@ ChatGPT desktop: Settings → MCP servers → Add → Streamable HTTP, and the s
 
 ChatGPT on the web: turn on developer mode, then Settings → Connectors → Add custom connector, and paste the same server URL. Sign in on A47 when asked. Developer mode draws the gallery. The Codex CLI does not.
 
+## Grok Bot
+
+In Grok Bot, add a custom connector. Name it A47. Choose Remote HTTPS. Paste this server URL:
+
+${serverUrl}
+
+Add one HTTP header. The name is Authorization. The value is Bearer, a space, then the key. Leave the OAuth client id empty. There is no install link. Create the key in Settings first. Paste the header into the connector, not into the chat.
+
+Authorization: Bearer <your a47_live_ key>
+
+Production server: https://a47media.com/api/mcp
+Staging server: https://stg.a47media.com/api/mcp
+
+Use the server URL at the top of this page. It matches the site you are reading.
+
 ## Video
 
 A prompt-only \`start_video\` stays Kling 3.0, 3 seconds, 720p, 16:9, silent. \`estimate_video_cost\` returns one line and \`confirmedUsageCents\`. Any other option needs that quote. \`list_video_models\` is there when they ask which models exist. A picture already in the library is \`pick_reference\`. The card shows recent pictures, the price, and Generate. If the card is not visible, pass the number as \`referenceChoice\`. A photo attached in ChatGPT is the \`photo\` argument on \`start_video\` and \`start_image\`. On any other host, including when the photo is the first message of a new chat, call \`save_chat_photo\` on that same turn. The card continues. The tool text includes the generation id and a Check link. Show both when the card is not visible. When the card is visible, do not repeat the id. Pass the same \`idempotencyKey\` when retrying a start.
@@ -148,11 +168,13 @@ A prompt-only \`start_video\` stays Kling 3.0, 3 seconds, 720p, 16:9, silent. \`
 ${brandsOpenToCustomers() ? `
 ${BRANDS_GUIDE}
 ` : ''}
+${ADS_USAGE_GUIDE}
+
 \`my_brand\` reads this account's colours, logo, fonts, written voice and chosen style. Pass \`colors\`, \`logoUrl\` or \`voice\` to change only those. Leave a field out to keep it.${brandsOpenToCustomers() ? ' Once this account makes brands, it lists them instead and changes nothing.' : ''}
 
 \`usage_left\` says how much usage this account has left this week, and how much it has used. Free. It reads this account only.
 
-\`list_workspaces\` lists the workspaces on this account: id, name, timezone, onboarded yes or no, and a link to open each one. Free. Leave \`workspace_id\` out of a tool when this account has one workspace, or one personal workspace. The reply names the one it used.
+\`list_workspaces\` lists the workspaces on this account: id, name, timezone, whether it is live, whether its Brand Setup is complete (and which parts are missing or need a check), and a link to open each one. Free. Leave \`workspace_id\` out of a tool when this account has one workspace, or one personal workspace. The reply names the one it used.
 
 \`list_ad_templates\` lists nine hook patterns (H1–H9, the kinds of opening), one template per ad format (talking head, unboxing, reaction, before and after, presenter, motion, versus, problem, reveal, POV, texture) and the styles they run in. Filter it by \`category\`, \`audience\` or \`needs\`. Every ad is 9:16, 15 seconds by default. Under 10 seconds \`plan_ad\` makes a cut-down. \`plan_ad\` takes a template, an optional style, a \`goal\` (awareness, sales or leads), an optional \`hookPattern\` and a short brief (product, problem, hook, offer, cta, claim) and returns the prompt, the \`start_video\` arguments and the captions to burn in after. It starts nothing. Quote with \`estimate_video_cost\`, then start with \`confirmedUsageCents\`. If \`missing\` lists offer or cta, ask for them first. Every claim, number, price, review line and comparison in an ad comes from the client's brief or product page, or it is left out. A claim in the brief is the hook caption, whatever the hook pattern, and hook is then left out of missing. A problem the brief does not give is left off the captions and the prompt. Never write one from your own knowledge. It also offers to enhance the prompt with the brand's look. That is quoted in \`enhanced.usage\` and charged only when \`plan_ad\` is called again with \`confirmedUsageCents\`. \`enhance: false\` skips it.
 
@@ -161,7 +183,6 @@ ${BRANDS_GUIDE}
 \`check_ad\` checks an ad in this library before it is posted. Pass \`adId\` or \`mediaId\`. It only checks this account's own ads. The first call quotes. Pass that \`quoteId\` to run the check. The reply leads with one sentence, pass or fail, then a short fix for each miss. A brand with no saved rules is skipped and does not fail the ad.
 
 \`resize_ad\` takes an ad already in this library (the id from \`make_ad\`). It reframes it to 9:16, 1:1, 16:9 or 4:5, or sharpens it to 1080p, or both. An explicit shape reframes a clip of up to 10 seconds. With no options, a clip of 10 seconds or less that is not already 1:1 becomes 1:1, and a longer clip is sharpened (up to 60.5 seconds). The length is the server's probe. A 720p reframe is 27 cents a started second, with no tax (9.00 seconds is 243 cents; over 9 seconds up to 10 is 270 cents). The first call quotes one price. Pass \`quoteId\` and \`confirmedUsageCents\` to start. The new file saves to the library. Nothing is posted.
-
 ## Voice
 
 \`start_speech\` reads text in a stock voice. A plain request uses Maia. The tool quotes the price in one line. Pass \`confirmedUsageCents\` to spend. \`list_voices\` is there when they ask which voices exist. Pass the same \`idempotencyKey\` on retry. A long script returns an id. Poll \`get_generation_link\`.

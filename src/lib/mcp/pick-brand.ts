@@ -2,25 +2,30 @@
  * ENG-2119 — which brand a chat tool uses when the person names none.
  *
  * Once a person's own (personal) brand is retired (staff now, customers when the launch switch is on,
- * `personalBrandRetired`), a tool never falls back to an empty own brand with default colours and no voice:
+ * `personalBrandRetired`):
  *   - one brand: use it, and the tool names it in its reply or quote (Andre, 16 Nov);
  *   - several: ask which one, listing them;
- *   - none: offer `add_brand`. A customer who still has a personal workspace from before the launch is
- *     told their saved look and voice move into the brand they add (Andre, 16 Nov: "turn into a brand on
- *     next use").
+ *   - none, and a personal workspace still exists: offer `add_brand`. A customer who still has a
+ *     personal workspace from before the launch is told their saved look and voice move into the brand
+ *     they add (Andre, 16 Nov: "turn into a brand on next use"). Staff with a personal workspace and no
+ *     brand get that same message.
+ *   - none, and no personal workspace: a customer is offered `add_brand`. Staff keep their own brand
+ *     (ads filed under the person, A47-paid), as before ENG-2119. Customers are unchanged.
  * Asking quotes and charges nothing. Before the switch a customer keeps their own brand, exactly as before.
  *
- * "Their brands" are the brands they made in chat (`listOwnBrands`: their own, non-personal, made with
- * `add_brand`). Staff name an agency client's workspace with workspaceId, as before.
+ * "Their brands" are `listOwnBrands`. For staff (ENG-2131) that is every non-personal workspace they own,
+ * made in chat or in Mission Control, so a staff member who owns several is asked which one. A customer
+ * gets only the brands they can open (`openableOnly`), never a Mission Control workspace they created.
+ * Staff name someone else's workspace with workspaceId.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { listOwnBrands, type OwnBrand } from '@/lib/workspace/own-brands'
+import { listOwnBrands, ownBrandLine, truncatedBrandsLine, type OwnBrand, type OwnBrandList } from '@/lib/workspace/own-brands'
 import { personalBrandRetired } from '@/lib/workspace/brand-launch'
 import { findPersonalWorkspaceId } from '@/lib/workspace/provision-personal-workspace'
 import { isStaffActor } from '@/lib/workspace/resolve-workspace-actor'
 
 export type BrandPick =
-  /** The person's own brand is still in use (a customer before the launch). */
+  /** The person's own brand is still in use (a customer before the launch, or staff with no brand and no personal workspace). */
   | { kind: 'own' }
   | { kind: 'brand'; workspaceId: string; name: string }
   /** Ask the person; nothing was quoted or charged. */
@@ -42,10 +47,12 @@ export const NO_BRAND_TEXT =
 export const FIRST_BRAND_FROM_PERSONAL_TEXT =
   `Ask "Which brand is this for? What's its website?", then call add_brand with its name and website. Your saved colours, logo and voice move into that brand. ${NOTHING}`
 
-export function whichBrandText(brands: OwnBrand[]): string {
+export function whichBrandText(list: OwnBrandList): string {
+  const cut = truncatedBrandsLine(list)
   return [
     'Which brand is this for? Ask, then call again with its workspaceId:',
-    ...brands.map((brand) => `- ${brand.name} (${brand.id})${brand.live ? '' : ', voice not set up yet'}`),
+    ...list.brands.map(ownBrandLine),
+    ...(cut ? [cut] : []),
     `For a new brand, call add_brand. ${NOTHING}`,
   ].join('\n')
 }
@@ -58,17 +65,20 @@ export async function pickBrandWhenNoneNamed(
   const staff = await (deps.isStaff ?? isStaffActor)(service, publisherId)
   if (!personalBrandRetired(staff)) return { kind: 'own' }
 
-  let brands: OwnBrand[]
+  let list: OwnBrandList
   try {
-    brands = await (deps.listBrands ?? listOwnBrands)(service, publisherId)
+    list = await (deps.listBrands ?? listOwnBrands)(service, publisherId, { openableOnly: !staff })
   } catch (error) {
     console.error('[mcp/pick-brand] brand list failed', error instanceof Error ? error.message : 'unknown')
     return { kind: 'unread', text: PICK_RETRY }
   }
-  const only = brands.length === 1 ? brands[0] : undefined
+  const only: OwnBrand | undefined = list.total === 1 ? list.brands[0] : undefined
   if (only) return { kind: 'brand', workspaceId: only.id, name: only.name }
-  if (brands.length > 1) return { kind: 'ask', text: whichBrandText(brands) }
+  if (list.total > 1) return { kind: 'ask', text: whichBrandText(list) }
 
   const personal = await (deps.findPersonal ?? findPersonalWorkspaceId)(service, publisherId)
+  // Staff with no brand and no personal workspace keep their own brand (ads filed under the person,
+  // A47-paid), as before ENG-2119. Customers are unchanged.
+  if (staff && !personal) return { kind: 'own' }
   return { kind: 'ask', text: personal ? FIRST_BRAND_FROM_PERSONAL_TEXT : NO_BRAND_TEXT }
 }

@@ -45,6 +45,7 @@ import { listVoices, speechStartSchema, startSpeech } from '@/lib/mcp/speech'
 import { checkAd, checkAdInputSchema } from '@/lib/mcp/check-ad'
 import { registerListWorkspaces } from '@/lib/mcp/account-workspaces'
 import { registerAutomationTools } from '@/lib/mcp/automation-tools'
+import { registerPostItTools } from '@/lib/mcp/post-it-register'
 import { registerDeskTools } from '@/lib/mcp/desk-tools'
 import { resizeAd, resizeAdInputSchema } from '@/lib/mcp/resize-ad'
 import { registerMediaGallery } from '@/lib/mcp/gallery/register'
@@ -53,11 +54,13 @@ import {
   runMyBrand,
   myBrandEdits,
   READ_ONLY_BRAND_EDIT,
+  MY_BRAND_DESCRIPTION,
   setupBrandFromStoreForActor,
   setupBrandFromStoreInputSchema,
 } from '@/lib/mcp/my-brand'
 import { addBrand, BRAND_NAME_MAX } from '@/lib/mcp/add-brand'
-import { runBrandVoice, VOICE_ANSWER_MAX } from '@/lib/mcp/brand-voice'
+import { REVISED_GUIDE_MAX, runBrandVoice, VOICE_ANSWER_MAX } from '@/lib/mcp/brand-voice'
+import { textToolResult } from '@/lib/mcp/tool-result'
 import { archiveBrand } from '@/lib/mcp/archive-brand'
 import { automationLinkOrigin } from '@/lib/automation/output-type'
 import { readUsageLeft } from '@/lib/mcp/usage-left'
@@ -513,7 +516,7 @@ const handler = createMcpHandler(
       'my_brand',
       {
         title: 'My brand',
-        description: `Reads this account's brand: colours, logo, fonts, written voice, and chosen style. Pass colors (primary, secondary, accent, background, text as hex), logoUrl, or voice to change only those. Leave a field out to keep it. Where this account makes brands with add_brand, it lists those brands instead and changes nothing: each brand's voice is set with set_up_brand_voice and its look comes from its website. ${MCP_REPLY_GUIDE}`,
+        description: `${MY_BRAND_DESCRIPTION} ${MCP_REPLY_GUIDE}`,
         inputSchema: myBrandInputSchema,
         annotations: { readOnlyHint: false },
       },
@@ -537,7 +540,7 @@ const handler = createMcpHandler(
       'add_brand',
       {
         title: 'Add a brand',
-        description: brandToolsNote() + 'Creates a brand workspace for this account. Before the first ad for a brand that is not on list_workspaces, ask "Which brand is this for? What\'s its website?", then pass name and website (leave website out if they have none). Staff pass kind: client for an A47 client, or test for a test brand; without kind it asks and creates nothing. A customer can have up to 5 brands. The new brand is locked until its voice is set up and approved, so it cannot make anything yet. Free. It does not publish.',
+        description: brandToolsNote() + 'Creates a brand workspace for this account. Before the first ad for a brand that is not on list_workspaces, ask "Which brand is this for? What\'s its website?", then pass name and website (leave website out if they have none). Staff pass kind: client for an A47 client, or test for a test brand; without kind it asks and creates nothing. A customer can have up to 5 brands. When it says a brand of that name exists, my_brand lists it with its workspaceId (brands made in Mission Control too). The new brand is locked until its voice is set up and approved, so it cannot make anything yet. Free. It does not publish.',
         inputSchema: z.object({
           name: z.string().min(1).max(BRAND_NAME_MAX),
           website: z.string().max(2000).optional(),
@@ -592,7 +595,7 @@ const handler = createMcpHandler(
       'set_up_brand_voice',
       {
         title: 'Set up a brand voice',
-        description: brandToolsNote() + 'Sets up the voice of a brand made with add_brand, which stays locked until its voice is approved. Pass workspaceId. With no answers it returns three short questions: ask them, then call again with answers (audience, sound, avoid) and link if the brand has a website or shop page (the website saved with add_brand is used otherwise). It drafts the voice and returns it with a versionId: show the draft and ask if it sounds right. Only when they say yes, call again with approveVersionId; that makes it the brand voice and unlocks the brand so make_ad can use it. New answers make a new draft. To change the voice of a live brand made with add_brand, call it with only workspaceId: it returns the answers behind the current voice; ask what to change, then call again with all three answers. Approving that draft replaces the voice (the old one is kept); until then ads keep the current voice. Free. It does not publish.',
+        description: brandToolsNote() + 'Sets up the voice of a brand made with add_brand, which stays locked until its voice is approved. Pass workspaceId. With no answers it returns three short questions: ask them, then call again with answers (audience, sound, avoid) and link if the brand has a website or shop page (the website saved with add_brand is used otherwise). It drafts the voice and returns it with a versionId: show the draft and ask if it sounds right. Only when they say yes, call again with approveVersionId; that makes it the brand voice and unlocks the brand so make_ad can use it. Called again with only workspaceId while a draft is waiting, it shows that draft again with its versionId, so it can always be read before it is approved. New answers make a new draft. To change the voice of a live brand made with add_brand, call it with only workspaceId: it returns the answers behind the current voice; ask what to change, then call again with all three answers. Approving that draft replaces the voice (the old one is kept); until then ads keep the current voice. A live brand made in Mission Control (staff only) has a full voice guide instead of three answers: call it with only workspaceId to get the guide and its version number; edit it as they ask, keeping its headings and summary; call again with the whole guide as revisedGuide and baseVersionNumber. That saves a draft (the approved voice stays in use) and returns it with a versionId: show it, and only when they say yes call again with approveVersionId, which applies it at once without a review. Free. It does not publish.',
         inputSchema: z.object({
           workspaceId: z.uuid(),
           link: z.string().max(2000).optional(),
@@ -602,6 +605,8 @@ const handler = createMcpHandler(
             avoid: z.string().max(VOICE_ANSWER_MAX).optional(),
           }).optional(),
           approveVersionId: z.uuid().optional(),
+          revisedGuide: z.string().max(REVISED_GUIDE_MAX).optional(),
+          baseVersionNumber: z.number().int().positive().optional(),
         }),
         annotations: { readOnlyHint: false },
       },
@@ -766,6 +771,7 @@ const handler = createMcpHandler(
     registerListWorkspaces(server, { publisherIdFromAuth })
     registerDeskTools(server, { actorFromAuth, externalSpendRefused })
     registerAutomationTools(server, { actorFromAuth, externalSpendRefused })
+    registerPostItTools(server, { actorFromAuth })
   },
   {
     serverInfo: { name: 'a47', version: '0.1.0' },
@@ -793,9 +799,8 @@ function actorFromAuth(authInfo: AuthInfo | undefined): { publisherId: string; c
   }
 }
 
-function textResult(text: string, structuredContent?: object) {
-  if (!structuredContent) return { content: [{ type: 'text' as const, text }] }
-  return { content: [{ type: 'text' as const, text }], structuredContent }
+function textResult(text: string, structuredContent?: Record<string, unknown>) {
+  return textToolResult(text, structuredContent)
 }
 
 function serverError() {

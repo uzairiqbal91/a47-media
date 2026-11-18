@@ -8,6 +8,7 @@
  * `runWorkspaceAgentTurn` (`src/lib/automation/agent-runner.ts`), not this article-selection pipeline.
  */
 
+import { AUTOMATION_POST_REVIEW_STATUS } from '@/lib/automation/output-type'
 import { carouselCopyTexts, quoteEvidence, quotesNotInEvidence, unquoteCarouselCopy } from '@/lib/content/quote-fidelity'
 import { APPROVAL_NOTES_HEADING } from '@/lib/learning/approval-notes'
 import { BRIEF_VERSION_LINE, KNOWLEDGE_BRIEF_HEADING, startsALine } from '@/lib/knowledge/brief-delivery'
@@ -4385,6 +4386,11 @@ Transform this storyboard into publish-ready content that matches the creator's 
     writerInputs.record({ section: 'desk_habits', label: 'How this desk likes to work', sourceTable: 'workspace_chat_preferences', sourceId: null, contentHash: null })
   } else {
     writerInputs.absent('desk_habits', deskLabel(desk?.habits, 'How this desk likes to work'))
+  }
+
+  const automationDraftId = (run as { automation_id?: unknown }).automation_id
+  if (typeof automationDraftId === 'string' && automationDraftId) {
+    insertPayload.review_status = AUTOMATION_POST_REVIEW_STATUS
   }
 
   // Insert content output.

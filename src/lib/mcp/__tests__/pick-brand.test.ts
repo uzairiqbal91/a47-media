@@ -9,18 +9,20 @@ import {
   type PickBrandDeps,
 } from '../pick-brand'
 import { rolesForMcpTool } from '../tool-access'
+import type { OwnBrand } from '@/lib/workspace/own-brands'
 
 const USER = '11111111-1111-4111-8111-111111111111'
 const service = {} as SupabaseClient
-const KETTLE = { id: 'ws-kettle', name: 'Kettle & Co', live: true, href: '/w/ws-kettle/approvals' }
-const LOOM = { id: 'ws-loom', name: 'Vale & Loom', live: false, href: '/w/ws-loom/approvals' }
+const KETTLE: OwnBrand = { id: 'ws-kettle', name: 'Kettle & Co', live: true, href: '/w/ws-kettle/approvals', origin: 'chat' }
+const LOOM: OwnBrand = { id: 'ws-loom', name: 'Vale & Loom', live: false, href: '/w/ws-loom/approvals', origin: 'chat' }
 
-function deps(over: { staff?: boolean; brands?: typeof KETTLE[] | Error; personal?: string | null } = {}): PickBrandDeps {
+function deps(over: { staff?: boolean; brands?: OwnBrand[] | Error; personal?: string | null } = {}): PickBrandDeps {
   return {
     isStaff: vi.fn(async () => over.staff ?? false),
     listBrands: vi.fn(async () => {
       if (over.brands instanceof Error) throw over.brands
-      return over.brands ?? []
+      const brands = over.brands ?? []
+      return { brands, total: brands.length }
     }),
     findPersonal: vi.fn(async () => over.personal ?? null),
   }
@@ -54,11 +56,41 @@ describe('pickBrandWhenNoneNamed (ENG-2119)', () => {
     it('several brands: asks which, listing each with its id, and quotes nothing', async () => {
       vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', 'true')
       const pick = await pickBrandWhenNoneNamed(service, USER, deps({ brands: [KETTLE, LOOM] }))
-      expect(pick).toEqual({ kind: 'ask', text: whichBrandText([KETTLE, LOOM]) })
+      expect(pick).toEqual({ kind: 'ask', text: whichBrandText({ brands: [KETTLE, LOOM], total: 2 }) })
       const text = (pick as { text: string }).text
       expect(text).toContain('- Kettle & Co (ws-kettle)')
       expect(text).toContain('- Vale & Loom (ws-loom), voice not set up yet')
       expect(text).toContain('Nothing was quoted or charged.')
+    })
+
+    it('ENG-2131: a staff member with Mission Control brands and a chat brand is asked which, not handed the chat one', async () => {
+      vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', '')
+      const mc = (id: string, name: string): OwnBrand => ({ id, name, live: true, href: `/w/${id}/approvals`, origin: 'mission_control' })
+      const brands = [mc('ws-kc', 'Kettle & Co'), mc('ws-pc', 'Proof & Crumb'), LOOM]
+      const pick = await pickBrandWhenNoneNamed(service, USER, deps({ staff: true, brands }))
+      expect(pick.kind).toBe('ask')
+      const text = (pick as { text: string }).text
+      expect(text).toContain('- Kettle & Co (ws-kc), made in Mission Control')
+      expect(text).toContain('- Proof & Crumb (ws-pc), made in Mission Control')
+      expect(text).toContain('- Vale & Loom (ws-loom), voice not set up yet')
+    })
+
+    it('ENG-2131 review: a customer is offered only brands they can open; staff get all of theirs', async () => {
+      vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', 'true')
+      const customer = deps({ brands: [KETTLE] })
+      await pickBrandWhenNoneNamed(service, USER, customer)
+      expect(customer.listBrands).toHaveBeenCalledWith(service, USER, { openableOnly: true })
+      const staff = deps({ staff: true, brands: [KETTLE] })
+      await pickBrandWhenNoneNamed(service, USER, staff)
+      expect(staff.listBrands).toHaveBeenCalledWith(service, USER, { openableOnly: false })
+    })
+
+    it('ENG-2131 review: a cut-off list asks, and says how to name a brand not shown', async () => {
+      vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', 'true')
+      const d: PickBrandDeps = { ...deps({ staff: true }), listBrands: vi.fn(async () => ({ brands: [KETTLE], total: 60 })) }
+      const pick = await pickBrandWhenNoneNamed(service, USER, d)
+      expect(pick.kind).toBe('ask')
+      expect((pick as { text: string }).text).toContain('Showing the newest 1 of 60 brands')
     })
 
     it('no brand: offers add_brand', async () => {
@@ -78,6 +110,47 @@ describe('pickBrandWhenNoneNamed (ENG-2119)', () => {
       vi.spyOn(console, 'error').mockImplementation(() => {})
       expect(await pickBrandWhenNoneNamed(service, USER, deps({ brands: new Error('down') }))).toEqual({ kind: 'unread', text: PICK_RETRY })
     })
+  })
+})
+
+describe('staff with no brand keep their own brand (ENG-2180)', () => {
+  it('staff with 0 brands and no personal workspace gives own', async () => {
+    vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', 'true')
+    expect(await pickBrandWhenNoneNamed(service, USER, deps({ staff: true }))).toEqual({ kind: 'own' })
+  })
+
+  it('staff with 0 brands and a personal workspace gives FIRST_BRAND_FROM_PERSONAL_TEXT', async () => {
+    vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', 'true')
+    expect(await pickBrandWhenNoneNamed(service, USER, deps({ staff: true, personal: 'ws-personal' }))).toEqual({
+      kind: 'ask', text: FIRST_BRAND_FROM_PERSONAL_TEXT,
+    })
+  })
+
+  it('staff with 1 brand picks that brand', async () => {
+    vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', 'true')
+    expect(await pickBrandWhenNoneNamed(service, USER, deps({ staff: true, brands: [KETTLE] }))).toEqual({
+      kind: 'brand', workspaceId: 'ws-kettle', name: 'Kettle & Co',
+    })
+  })
+
+  it('staff with 2 or more brands gives whichBrandText', async () => {
+    vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', 'true')
+    const brands = [KETTLE, LOOM]
+    expect(await pickBrandWhenNoneNamed(service, USER, deps({ staff: true, brands }))).toEqual({
+      kind: 'ask', text: whichBrandText({ brands, total: 2 }),
+    })
+  })
+
+  it('a customer with the switch on, 0 brands and no personal workspace gives NO_BRAND_TEXT', async () => {
+    vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', 'true')
+    expect(await pickBrandWhenNoneNamed(service, USER, deps())).toEqual({ kind: 'ask', text: NO_BRAND_TEXT })
+  })
+
+  it('a customer with the switch off gives own', async () => {
+    vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', '')
+    const d = deps({ brands: [KETTLE] })
+    expect(await pickBrandWhenNoneNamed(service, USER, d)).toEqual({ kind: 'own' })
+    expect(d.listBrands).not.toHaveBeenCalled()
   })
 })
 

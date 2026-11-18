@@ -13,6 +13,7 @@ import {
   type ContinueItem,
 } from '../../chat-photo-continue'
 import { canCancel, STUCK_CANCEL_LINE } from '../cancel-control'
+import { createPoller, type PollStep } from '../poller'
 import {
   IMAGE_DEFAULTS,
   PICK_CONTEXT,
@@ -32,6 +33,8 @@ import {
 const MAX_BYTES = 10 * 1024 * 1024
 const ALLOWED = new Set(['image/jpeg', 'image/png', 'image/webp'])
 const POLL_MS = 3000
+const POLL_MAX_MS = 15_000
+const POLL_MAX = 120
 let cancelling = false
 let cancelNote = ''
 
@@ -60,7 +63,6 @@ let kind: PickerKind = 'video'
 let mode: Opening['mode'] = 'drop'
 let imageCost = ''
 let job: ContinueItem | null = null
-let timer = 0
 let pictures: Picture[] = []
 let nextCursor: string | null = null
 let selectedId = ''
@@ -153,7 +155,7 @@ async function cancelJob() {
     cancelNote = 'That could not be cancelled. Try again.'
   }
   cancelling = false
-  await poll()
+  await poller.now()
 }
 
 function appendCancel(parent: HTMLElement) {
@@ -492,7 +494,7 @@ async function generate() {
     if (!job) note = withoutId(textOf(result, 'That did not start. Try again.'))
     else note = job.src ? '' : 'Working.'
     render()
-    if (job && running(job)) timer = window.setTimeout(() => { void poll() }, POLL_MS)
+    if (job && running(job)) startPolling()
     if (job) await tellTheModel(PICK_CONTEXT, PICK_MESSAGE)
   } catch {
     if (!job) note = 'That did not start. Try again.'
@@ -502,20 +504,36 @@ async function generate() {
   }
 }
 
-async function poll() {
-  if (!job) return
+async function pollOnce(): Promise<PollStep> {
+  if (!job) return 'done'
   try {
     const result = await app.callServerTool({
       name: 'generation_status',
       arguments: { id: job.id, type: job.type },
     })
+    if (result.isError && textOf(result, '').includes('Too many')) return 'slow'
     const next = itemOf(result)
     if (next) job = next
   } catch {
     note = 'Still working.'
   }
   render()
-  if (job && running(job)) timer = window.setTimeout(() => { void poll() }, POLL_MS)
+  return job && running(job) ? 'again' : 'done'
+}
+
+const poller = createPoller(pollOnce, {
+  baseMs: POLL_MS,
+  maxMs: POLL_MAX_MS,
+  maxPolls: POLL_MAX,
+  onGiveUp: () => {
+    note = 'Still working. Ask the chat to check on it later.'
+    render()
+  },
+})
+
+function startPolling() {
+  poller.reset()
+  poller.schedule()
 }
 
 async function upload(file: File) {
@@ -581,7 +599,7 @@ async function upload(file: File) {
         if (!job) note = withoutId(started.text || 'Saved. Continuing.')
         else note = job.src ? '' : 'Working.'
         render()
-        if (job && running(job)) timer = window.setTimeout(() => { void poll() }, POLL_MS)
+        if (job && running(job)) startPolling()
         await tellTheModel(job ? CONTINUE_CONTEXT : CONTINUE_WAITING, job ? CONTINUE_MESSAGE : CONTINUE_WAITING)
       } catch {
         if (!job) note = 'Saved. The chat can continue from this drop.'
@@ -606,7 +624,7 @@ app.ontoolresult = (result) => {
 }
 app.onhostcontextchanged = (ctx) => applyHost(ctx)
 app.onteardown = async () => {
-  window.clearTimeout(timer)
+  poller.stop()
   return {}
 }
 

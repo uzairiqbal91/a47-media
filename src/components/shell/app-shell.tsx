@@ -46,10 +46,10 @@ export interface AppShellProps {
   /** Staff and allowlisted externals see Mission Control in the sidebar. */
   isStaff?: boolean
   isExternal?: boolean
-  /** ENG-2108: a customer with brands made in chat. Sidebar shows Brands after Library. */
-  hasBrands?: boolean
   /** Named showcase reviewers. Sidebar shows Showcase after Library. */
   showcaseReview?: boolean
+  /** ENG-2142: the Mission Control role the server read; the Brands row needs it known. */
+  capabilityKind?: 'none' | 'staff' | 'external' | 'unknown'
   /**
    * The account menu. One nav now, so the layout is always 'sidebar' (the name beside the avatar fades out
    * when the nav is closed); 'rail' stays in the type for callers written for the old two-nav shell:
@@ -126,8 +126,8 @@ export function AppShell({
   explore = false,
   isStaff = false,
   isExternal = false,
-  hasBrands = false,
   showcaseReview = false,
+  capabilityKind,
   renderAccount,
   mobileHeader,
   banner,
@@ -174,8 +174,8 @@ export function AppShell({
           explore={explore}
           isStaff={isStaff}
           isExternal={isExternal}
-          hasBrands={hasBrands}
           showcaseReview={showcaseReview}
+          capabilityKind={capabilityKind}
           account={renderAccount?.('sidebar')}
           open={open}
           onToggle={toggle}

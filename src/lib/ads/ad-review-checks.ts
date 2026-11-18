@@ -51,10 +51,12 @@ export const PAYOFF_FAILS = false
 export const VISUAL_FAILS = false
 
 /**
- * Off (ENG-2135): captions that show other words than the speech, or show more than about 1 s off it,
- * warn instead of failing the ad until a staging run on an ad with known caption drift proves the
- * check. The model watches about one frame a second, so a 1 s timing call is at the edge of what it
- * can see. Set to true to fail.
+ * Off (ENG-2135): captions that show other words than the speech, or that lead the speech by about
+ * 1 second, warn instead of failing the ad until a staging run on an ad with known caption drift
+ * proves the check. The question itself treats that lead as a fail. Those times are instructions
+ * to the vision model, not a measurement of the caption track against speech timestamps. The model
+ * watches about one frame a second, so say the lead is a fail rather than "about 1 second either
+ * way", which let a 1 to 2 second lead pass. Set to true to fail the ad.
  */
 export const CAPTION_MATCH_FAILS = false
 

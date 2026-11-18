@@ -351,6 +351,11 @@ export async function scoreUploadedBrandAsset(
       .select(SCORABLE_COLUMNS_OUTSIDE_SETS)
       .eq('brand_kit_id', input.brandKitId)
       .eq('sha1', input.sha1)
+      // ENG-2173: only an uploaded single picture, and only once. A logo, a picture read from the
+      // website or social pages, a set slide or a picture already scored is never graded here.
+      .eq('kind', 'image')
+      .is('ingest_run_id', null)
+      .is('text_density', null)
       .is(...NOT_IN_A_SET)
       .maybeSingle()
     if (data) await scoreBrandKitAssets(service, [data as ScorableAsset])

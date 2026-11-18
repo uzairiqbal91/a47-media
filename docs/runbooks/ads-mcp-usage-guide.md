@@ -1,0 +1,67 @@
+# Ads MCP: casual and power users
+
+*Last updated: 2026-11-18.*
+
+Ticket: [ENG-1996](https://linear.app/a47-media/issue/ENG-1996).
+
+The connected app reads one block, `ADS_USAGE_GUIDE` in [`src/lib/mcp/public-tools.ts`](../../src/lib/mcp/public-tools.ts):
+
+- The downloadable skill, inside "How to answer" (`a47SkillFile`).
+- The public page `/llms.txt` (`llmsTxt` in [`src/lib/mcp/connect.ts`](../../src/lib/mcp/connect.ts)).
+
+Change that block. Do not edit one copy and leave the other.
+
+Connect steps stay in [mcp-media-links.md](mcp-media-links.md). This page is only which ads tool to pick.
+
+Settings → API & MCP downloads the skill. The server tool descriptions still use the short file-display rules in `MCP_REPLY_GUIDE`. They do not repeat this page.
+
+## Casual
+
+They ask in plain language. Pick the usual defaults. Do not ask them to choose a template, a style, a hook, or a workspace. Show the one quote, including the opening line, then start when they say yes. Pass `confirmedUsageCents` from that quote. Nothing is posted.
+
+| They say | Call | Defaults |
+|---|---|---|
+| "make an ad for my product" | `make_ad` | One Seedance 2.5 ad, 9:16, 15 seconds. Footwear and apparel use reveal. Skincare and beauty use talking head. |
+| "how much do I have left" | `usage_left` | This account, this week. Free. |
+| "resize this" | `resize_ad` | No options: a clip of 10 seconds or less that is not already 1:1 becomes 1:1. A longer clip is sharpened, up to 60.5 seconds. |
+
+## Power user
+
+Show these only when they ask.
+
+| They ask for | Tool | What it does |
+|---|---|---|
+| A plan | `plan_ad` | Template, style, hook pattern and a short brief. Returns the prompt, the `start_video` arguments and the captions. Starts nothing. Free until they confirm an enhance quote. |
+| The menu | `list_ad_templates` | Nine hook patterns, one template per format, and the styles. Free. |
+| The quote ref and hooks | `make_ad` | Pass `quoteRef`, `confirmedUsageCents`, and the same `hooks`. Their own line goes in `hooks`. |
+| A check | `check_ad` | One library ad (`adId` or `mediaId`). The first call quotes. Pass `quoteId` to run it. A brand with no saved rules is skipped. |
+| Workspace rules | `list_workspaces`, `my_brand` | Workspaces on this account, and the saved colours, logo, voice and style. With `workspaceId`, `my_brand` reads one brand (made in chat or Mission Control): its approved voice summary and version (`includeVoiceGuide` for the whole guide), any voice draft waiting, colours, fonts, logo and style. Pass `colors`, `fonts` (`heading`, `body`) or `logoUrl` (a PNG, JPEG, WebP or GIF) with it to change those (owner or staff, write connection only). The read also lists the brand photos (newest 12, preview links for an hour, never saved), the count read from its website or social pages, and its style sets. `addReferenceImage` adds one brand photo from exactly one of `url`, `referenceChoice` (from `pick_reference`) or `photoToken` (from `save_chat_photo`), the same as one file dropped on the Brand screen; a photo with lots of text is saved but switched off. No remove from chat. The read also shows the narrator and the reel look with their choices: `narrator` (a stock slug, a cloned voice id, or `house`) and `reelLook` (a ready-made or saved reel look id, or `house`) change them, with the Brand screen's own checks. `carouselStyle` (a set id from `referenceImages.styleSets`, which marks the chosen one) chooses the brand's carousel style set, the same as "Use this style" on the Brand screen (owner or staff). A set with every slide off, or over 20 slides on, is refused before anything is written, and the reply passes on the screen's warnings (no Cover or Ending slide). The read shows `colors` (what designs paint with) and `savedColors` (the five roles as saved, `null` when unset); designs use `accent` before `primary`, and there is no slot for a sixth colour. `list_workspaces` gives each workspace `live` (it can make ads) and `onboarded` (all four Brand Setup parts exist), with `missing` and `needsCheck` naming the parts. |
+`make_ad` calls the quote ref `quoteRef`. `check_ad` and `resize_ad` call it `quoteId`.
+
+## After they say yes
+
+- `make_ad` saves each file to the library. Pass the same `idempotencyKey` on retry. When the automatic check is on, `get_generation_link` shows the result. That check is free.
+- `resize_ad` saves the new file to the library. Pass `quoteId` and `confirmedUsageCents`.
+- `usage_left` reads this account only. A publisher id in the question does not switch accounts.
+
+## One brand
+
+Leave `workspace_id` out when this account has one brand. `make_ad` calls that field `workspaceId`. The reply names the workspace it used. `list_workspaces` is free when they need an id.
+
+## Not this guide
+
+Staff only, and not part of the casual or power-user directions: `setup_brand_from_store`, `search_ad_library`, `mode: "reel"` on `plan_ad` and `make_ad`, and the automation tools. Publishing is out of scope.
+
+`set_up_brand_voice` is staff only until the brands launch. On a brand made with `add_brand` it asks three questions, drafts, then `approveVersionId` approves. The draft comes back as text and again in `structuredContent.reply`, because some clients show only the structured copy (ENG-2189). Called with only `workspaceId` while a draft is waiting, it shows that draft again with its `versionId`; `my_brand` shows the waiting draft's summary, and its whole guide with `includeVoiceGuide`. On a live brand made in Mission Control (staff only, always) it edits the full guide instead: with only `workspaceId` it returns the guide and its version number; `revisedGuide` with `baseVersionNumber` saves a held draft (writing limits kept, old version kept); `approveVersionId` applies that current draft at once, like "Apply without review" on the Brand screen. Approving a voice from chat starts the writing rules build from it; the Brand screen shows the new rules as "Needs a check" until staff review them.
+
+The names above are the B2C ads tools in `MCP_B2C_TOOL_NAMES` ([`src/lib/mcp/tool-access.ts`](../../src/lib/mcp/tool-access.ts)).
+
+## Check the copy
+
+With the app running, open `http://localhost:3000/llms.txt` and search for `Casual asks`.
+
+Or render both copies:
+
+```bash
+npx tsx -e "import { a47SkillFile, ADS_USAGE_GUIDE } from './src/lib/mcp/public-tools.ts'; import { llmsTxt } from './src/lib/mcp/connect.ts'; const skill = a47SkillFile('cursor').body; const page = llmsTxt('http://localhost:3000'); if (!skill.includes(ADS_USAGE_GUIDE) || !page.includes(ADS_USAGE_GUIDE)) process.exit(1); console.log(ADS_USAGE_GUIDE)"
+```

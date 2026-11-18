@@ -1,8 +1,7 @@
 import { NextResponse } from 'next/server'
 
 import { createClient } from '@/lib/supabase/server'
-import { loadBrandIdentity } from '@/lib/brand/brand-identity'
-import { resolveCarouselStyleProfile } from '@/lib/content/carousel-style-profile'
+import { analyseChosenCarouselStyle } from '@/lib/brand/style-set-gallery'
 import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
@@ -35,11 +34,7 @@ export async function POST(
   }
 
   try {
-    const identity = await loadBrandIdentity(workspaceId, actor.client)
-    const profile = await resolveCarouselStyleProfile(identity, actor.client, {
-      force: true,
-      requireValidAnalysis: true,
-    })
+    const profile = await analyseChosenCarouselStyle(actor.client, workspaceId)
     return NextResponse.json({ status: 'ready', profile })
   } catch (error) {
     console.warn('[brand-kit/style-analysis] scan failed:', error)

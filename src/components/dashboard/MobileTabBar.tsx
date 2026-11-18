@@ -11,7 +11,8 @@ import {
   type NavItem,
 } from '@/lib/dashboard/nav-items'
 import { isDashboardRouteActive } from '@/lib/dashboard/routes'
-import { BRANDS_HREF } from '@/components/shell/shell-nav'
+import { BRANDS_HREF, showsBrandsRow } from '@/components/shell/shell-nav'
+import type { McCapabilities } from '@/lib/workspace/mc-capabilities'
 import { isOAuthCallbackRoute } from '@/lib/dashboard/mobile-chrome'
 import { BottomSheet } from '@/components/dashboard/BottomSheet'
 import { PlainButton } from '@/components/ui/plain-button'
@@ -20,8 +21,8 @@ interface MobileTabBarProps {
   isStaff?: boolean
   /** ENG-885: External users can access Mission Control too. */
   isExternal?: boolean
-  /** ENG-2108: a customer with brands made in chat gets Brands under More. */
-  hasBrands?: boolean
+  /** ENG-2142: the Mission Control role the server read; the Brands row needs it known. */
+  capabilityKind?: McCapabilities['kind']
 }
 
 function isRouteActive(pathname: string | null, href: string): boolean {
@@ -49,14 +50,14 @@ const TAB_CLASS =
  * Takes the sidebar's `z-40` slot: it is the sidebar's mobile
  * counterpart and the two never render together.
  */
-export function MobileTabBar({ isStaff = false, isExternal = false, hasBrands = false }: MobileTabBarProps) {
+export function MobileTabBar({ isStaff = false, isExternal = false, capabilityKind }: MobileTabBarProps) {
   const pathname = usePathname()
   const [moreOpen, setMoreOpen] = useState(false)
   const moreTriggerRef = useRef<HTMLButtonElement>(null)
   const partitioned = partitionNavItems(isStaff, isExternal)
   const pinned = partitioned.pinned
-  // ENG-2108: the same Brands row as the desktop sidebar, for a customer with brands.
-  const overflow = hasBrands && !isStaff && !isExternal
+  // ENG-2142: the same Brands row, by the same rule, as the desktop sidebar.
+  const overflow = showsBrandsRow({ isStaff, capabilityKind })
     ? [{ label: 'Brands', href: BRANDS_HREF, icon: Store }, ...partitioned.overflow]
     : partitioned.overflow
 

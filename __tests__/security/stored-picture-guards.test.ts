@@ -84,6 +84,7 @@ const SERVER_FETCH_INVENTORY: Record<string, string> = {
   'src/lib/agent/agent-tools.ts': 'fetches the video worker with ids only, never a picture link',
   'src/lib/content/edit-seedream-carousel-variant.ts': "fetches Seedream's result link (the vendor's host), not a stored picture",
   'src/lib/content/render-graphic.ts': 'fetches the brand mark (brand kit bucket), not a stored MC picture',
+  'src/lib/mcp/post-it-policy.ts': 'the reachability probe uses safeFetch; heroImage is read off the row, and a stored picture is re-signed before that probe',
 }
 
 /** Route handlers and pages that read a stored picture column but do not return it to the browser. */

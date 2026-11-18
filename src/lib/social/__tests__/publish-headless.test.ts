@@ -45,8 +45,13 @@ vi.mock('@/lib/social/postforme-client', async (io) => ({
   ...(await io<typeof import('@/lib/social/postforme-client')>()),
   createPost: vi.fn(),
 }))
-vi.mock('@/lib/social/prepare-media', () => ({
+vi.mock('@/lib/social/prepare-media', async (io) => ({
+  ...(await io<typeof import('@/lib/social/prepare-media')>()),
   prepareMediaForPostForMe: vi.fn(async (url: string) => `${url}?signed=1`),
+}))
+vi.mock('@/lib/net/safe-fetch', async (io) => ({
+  ...(await io<typeof import('@/lib/net/safe-fetch')>()),
+  safeFetch: vi.fn(async () => new Response(null, { status: 200 })),
 }))
 vi.mock('@/lib/content/publish-refusals', () => ({ recordPublishRefusal: vi.fn(async () => undefined) }))
 // ENG-1666 — nothing is booked on Today unless a test says so; its own lookups are covered in scheduled-slot.test.
@@ -1258,6 +1263,26 @@ describe('ENG-2090 — one chosen carousel slide', () => {
   it('no choice still sends the first 4 to X and every picture to Facebook', async () => {
     expect(await resolveMedia(slides(5), 'image_tweet', { slideIndex: null })).toHaveLength(4)
     expect(await resolveMedia(slides(5), 'multi_photo', { slideIndex: null })).toHaveLength(5)
+  })
+
+  it('a raw slide number maps to the kept file, so slide 2 is not slide-5 and slide 3 is not the hero', async () => {
+    const output = {
+      generated_image_urls: [
+        'https://cdn.example/slide-4.png',
+        'https://cdn.example/slide-4-repeat.png',
+        'https://cdn.example/slide-5.png',
+      ],
+      hero_image: { image_url: 'https://cdn.example/hero.png' },
+    } as never
+    expect(await resolveMedia(output, 'carousel', { slideIndex: 0 })).toEqual([
+      { url: 'https://cdn.example/slide-4-repeat.png?signed=1' },
+    ])
+    expect(await resolveMedia(output, 'carousel', { slideIndex: 1 })).toEqual([
+      { url: 'https://cdn.example/slide-4-repeat.png?signed=1' },
+    ])
+    expect(await resolveMedia(output, 'carousel', { slideIndex: 2 })).toEqual([
+      { url: 'https://cdn.example/slide-5.png?signed=1' },
+    ])
   })
 
   it('a Facebook post of slide 5 sends that picture and nothing else', async () => {

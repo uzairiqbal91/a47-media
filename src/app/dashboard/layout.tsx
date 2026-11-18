@@ -9,7 +9,6 @@ import { CreditBalanceErrorBoundary } from '@/components/credits/CreditBalanceEr
 import { getCreditsWithAutoInit } from '@/lib/workspace/init-credits'
 import { formatPublisherDisplayName } from '@/lib/clients/publisher-display-name'
 import { getMcCapabilities } from '@/lib/workspace/mc-capabilities'
-import { hasOwnBrands } from '@/lib/workspace/own-brands'
 import { CreatorNewDirectionFrame } from '@/components/dashboard/CreatorNewDirectionFrame'
 import { recordSignupEvent, signupEventRow } from '@/lib/auth/signup-event'
 
@@ -88,12 +87,9 @@ export default async function DashboardLayout({
   const isUnlocked = publisherResult.data.full_platform_access
   const isStaff = publisherResult.data.is_staff
   const serviceForMc = await createServiceClient()
-  // ENG-2108: a customer with brands made in chat gets a Brands row (staff and invited clients use
-  // Mission Control). The count starts beside the capability read so it adds no wait.
-  const brandsRead = isStaff ? null : hasOwnBrands(serviceForMc, user.id)
+  // ENG-2142: the Brands row no longer depends on having brands, so there is no brand count here.
   const mcCapabilities = await getMcCapabilities(serviceForMc, user.id, user)
   const isExternal = mcCapabilities.kind === 'external'
-  const hasBrands = mcCapabilities.kind === 'none' && brandsRead ? await brandsRead : false
   const publisherName = formatPublisherDisplayName(publisherResult.data)
   const avatarUrl = publisherResult.data.avatar_url && publisherResult.data.updated_at
     ? `${publisherResult.data.avatar_url}${publisherResult.data.avatar_url.includes('?') ? '&' : '?'}v=${new Date(publisherResult.data.updated_at).getTime()}`
@@ -115,7 +111,7 @@ export default async function DashboardLayout({
             publisherName={publisherName}
             isStaff={isStaff}
             isExternal={isExternal}
-            hasBrands={hasBrands}
+            capabilityKind={mcCapabilities.kind}
             isUnlocked={isUnlocked}
             modal={modal}
           >

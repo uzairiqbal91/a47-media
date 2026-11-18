@@ -56,8 +56,8 @@ function brandClient(kits: Kit[], workspaceByUser: Record<string, string>) {
         inserts.push({ table, vals: { ...vals } })
         return { data: null, error: null }
       }
-      // ENG-2119: the brand list (`listOwnBrands` filters on origin): these users have no brands.
-      if (table === 'client_workspaces' && 'origin' in filters) return { data: [], error: null }
+      // ENG-2119: the brand list (`listOwnBrands`, non-personal workspaces): these users have no brands.
+      if (table === 'client_workspaces' && filters.is_personal === false) return { data: [], error: null }
       if (table === 'client_workspaces') {
         const id = workspaceByUser[String(filters.created_by)]
         return { data: id ? { id, lens_id: null } : null, error: null }
@@ -252,6 +252,23 @@ describe('my_brand', () => {
     expect(body.colors.primary).toBe('#aabbcc')
     expect(body.logoUrl).toBe('https://cdn.example/new.png')
     expect(body.voice).toBe('Calm.')
+  })
+
+  it('ENG-2180: staff with no brand and no personal workspace read their own brand', async () => {
+    const { client, updates, inserts } = fixture()
+    const read = await runMyBrand(client, 'user-staff', {})
+    expect(read.ok).toBe(true)
+    expect(read.text).not.toContain('This account has no brand yet')
+    expect(JSON.parse(read.text)).toEqual({
+      saved: false,
+      colors: null,
+      logoUrl: null,
+      fonts: [],
+      voice: null,
+      chosenStyle: null,
+    })
+    expect(updates).toEqual([])
+    expect(inserts).toEqual([])
   })
 
   it('ENG-2119: staff (own brand retired) with no brand are told to add one, and nothing is written', async () => {

@@ -56,6 +56,15 @@ export const MCP_AUTOMATION_TOOL_NAMES = [
   'get_automation_result',
 ] as const
 
+/** Staff Instagram posting. Not on the B2C allowlist. */
+export const MCP_POST_IT_TOOL_NAMES = [
+  'list_channels',
+  'list_ready_posts',
+  'post_it',
+  'get_post_status',
+  'skip_post',
+] as const
+
 export const MCP_TOOL_ACCESS = {
   search_ad_library: STAFF_ONLY,
   setup_brand_from_store: STAFF_ONLY,
@@ -68,6 +77,7 @@ export const MCP_TOOL_ACCESS = {
   // ENG-2034 — reads a kept `watch_video` answer, which is a staff-only tool.
   get_watch_result: STAFF_ONLY,
   ...staffToolAccess(MCP_AUTOMATION_TOOL_NAMES),
+  ...staffToolAccess(MCP_POST_IT_TOOL_NAMES),
   ...staffToolAccess(EXPECTED_AGENT_TOOLS),
 } satisfies Readonly<Record<string, readonly McpToolRole[]>>
 

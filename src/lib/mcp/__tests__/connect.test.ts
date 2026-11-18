@@ -6,6 +6,7 @@ import {
   cursorInstallHref,
   cursorMcpJson,
   cursorServerConfig,
+  grokBotAuthorizationHeader,
   llmsTxt,
   mcpServerUrl,
 } from '../connect'
@@ -64,6 +65,11 @@ describe('client snippets', () => {
     expect(withKey).toContain('http_headers = { Authorization = "Bearer a47_live_secret" }')
     expect(withKey).not.toContain('bearer_token_env_var')
   })
+
+  it('builds the Grok Bot header with a placeholder until a key is on screen', () => {
+    expect(grokBotAuthorizationHeader(null)).toBe('Authorization: Bearer a47_live_…')
+    expect(grokBotAuthorizationHeader(token)).toBe(`Authorization: Bearer ${token}`)
+  })
 })
 
 describe('llms.txt', () => {
@@ -86,12 +92,18 @@ describe('llms.txt', () => {
     const text = llmsTxt(origin)
     expect(text).toContain(serverUrl)
     expect(text).toContain('Authorization: Bearer <your a47_live_ key>')
+    expect(text).toContain('## Grok Bot')
+    expect(text).toContain('add a custom connector')
+    expect(text).toContain('There is no install link.')
+    expect(text).toContain('https://a47media.com/api/mcp')
+    expect(text).toContain('https://stg.a47media.com/api/mcp')
     expect(text).toContain('sign in on A47 (OAuth)')
     expect(text).toContain('~/.cursor/skills/a47-generate/SKILL.md')
     expect(text).toContain('~/.claude/skills/a47-generate/SKILL.md')
     expect(text).toContain('~/.codex/skills/a47-generate/SKILL.md')
     expect(text).toContain(`Read ${origin}/llms.txt`)
     expect(text).toContain('codex mcp add a47')
+    expect(text).toContain('Leave `workspace_id` out when this account has one brand.')
     expect(text).toContain('show_media_gallery')
     expect(text).toContain('Codex CLI and Claude Code do not draw UI')
     expect(text).toContain('structuredContent')

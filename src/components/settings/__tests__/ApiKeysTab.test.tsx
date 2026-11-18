@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { cursorInstallHref, claudeConnectorHref } from '@/lib/mcp/connect'
+import { cursorInstallHref, claudeConnectorHref, grokBotAuthorizationHeader } from '@/lib/mcp/connect'
 import { a47SkillFile, MCP_PUBLIC_TOOLS } from '@/lib/mcp/public-tools'
 // ENG-1986: Connected apps has its own fetch and its own tests (ConnectedApps.test.tsx).
 vi.mock('../ConnectedApps', () => ({ ConnectedApps: () => null }))
@@ -37,6 +37,7 @@ describe('ApiKeysTab', () => {
     expect(screen.getByRole('button', { name: 'Claude' })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByRole('button', { name: 'Cursor' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Codex' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Grok Bot' })).toBeInTheDocument()
 
     await userEvent.click(screen.getByRole('button', { name: 'Cursor' }))
     expect(screen.getByRole('button', { name: 'Add to Cursor' })).toBeDisabled()
@@ -61,7 +62,7 @@ describe('ApiKeysTab', () => {
     }))
     expect(await screen.findByTestId('api-key-secret')).toHaveTextContent('a47_live_secret-value')
     expect(screen.getByRole('heading', { name: 'Copy your new key' })).toHaveFocus()
-    for (const label of ['Claude', 'Cursor', 'Codex']) {
+    for (const label of ['Claude', 'Cursor', 'Codex', 'Grok Bot']) {
       expect(screen.getByRole('button', { name: `Set up ${label}` })).toBeInTheDocument()
     }
     expect(screen.queryByRole('link', { name: 'Add to Cursor' })).not.toBeInTheDocument()
@@ -164,6 +165,41 @@ describe('ApiKeysTab', () => {
     expect(screen.getByRole('button', { name: 'Download a47-generate skill' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Copy mcp.json' })).toBeInTheDocument()
     expect(screen.getByText(`${window.location.origin}/llms.txt`)).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Grok Bot' }))
+    expect(screen.getByRole('button', { name: 'Grok Bot' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText(/add a custom connector/)).toBeInTheDocument()
+    expect(screen.getByText(/Production is https:\/\/a47media\.com\/api\/mcp/)).toBeInTheDocument()
+    expect(screen.getByText(/Staging is https:\/\/stg\.a47media\.com\/api\/mcp/)).toBeInTheDocument()
+    expect(screen.getByText(grokBotAuthorizationHeader(null))).toBeInTheDocument()
+    expect(screen.getAllByText(serverUrl).length).toBeGreaterThan(0)
+    expect(screen.queryByRole('link', { name: /Grok Bot/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Download a47-generate skill' })).not.toBeInTheDocument()
+    expect(screen.queryByText('a47_live_secret-value')).not.toBeInTheDocument()
+  })
+
+  it('puts the minted key in the Grok Bot header only while that key is on screen', async () => {
+    const created = key({ id: 'key-2', name: 'Grok Bot laptop' })
+    const secret = 'a47_live_secret-value'
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(response({ keys: [] }))
+      .mockResolvedValueOnce(response({ key: created, secret })))
+    render(<ApiKeysTab />)
+    await screen.findByText(/No keys yet/)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Grok Bot' }))
+    expect(screen.getByText(grokBotAuthorizationHeader(null))).toBeInTheDocument()
+    expect(screen.queryByText(grokBotAuthorizationHeader(secret))).not.toBeInTheDocument()
+
+    await userEvent.type(screen.getByLabelText('Key name'), 'Grok Bot laptop')
+    await userEvent.click(screen.getByRole('button', { name: 'Create key' }))
+    expect(await screen.findByTestId('api-key-secret')).toHaveTextContent(secret)
+    expect(screen.getByText(grokBotAuthorizationHeader(secret))).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'I’ve saved it' }))
+    expect(screen.queryByTestId('api-key-secret')).not.toBeInTheDocument()
+    expect(screen.queryByText(grokBotAuthorizationHeader(secret))).not.toBeInTheDocument()
+    expect(screen.getByText(grokBotAuthorizationHeader(null))).toBeInTheDocument()
   })
 })
 
@@ -180,6 +216,7 @@ describe('a47 skill download', () => {
     expect(codex.path).toBe('~/.codex/skills/a47-generate/SKILL.md')
     expect(cursor.filename).toBe('SKILL.md')
     expect(cursor.body).toContain('name: a47-generate')
+    expect(cursor.body).toContain('Leave `workspace_id` out when this account has one brand.')
     expect(cursor.body).toContain('A plain request just starts')
     expect(claude.body).toContain('pick_reference')
     expect(codex.body).toContain('call `save_chat_photo` on that same turn')

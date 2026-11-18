@@ -8,6 +8,8 @@
  * Service role only. The route re-checks the human (workspace owner or staff, then staff — brand
  * setup edits are staff-only) before it calls these. Every write is scoped to that workspace.
  */
+import { loadBrandIdentity } from '@/lib/brand/brand-identity'
+import { resolveCarouselStyleProfile } from '@/lib/content/carousel-style-profile'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { ReferenceSetError, isUuid, selectReferenceSetAsStyle } from '@/lib/brand/reference-sets'
@@ -251,6 +253,15 @@ export async function setStyleSetTags(
  * `analyseStyle: true` tells the caller to run style analysis next (POST /brand-kit/style-analysis),
  * as the Styles screen does after "Use as default".
  */
+/**
+ * ENG-2177: the chosen carousel style's layout read, as POST /brand-kit/style-analysis runs it after
+ * "Use as default". Shared by that route and the chat, so both read it the same way. Throws on a failure.
+ */
+export async function analyseChosenCarouselStyle(client: SupabaseClient, workspaceId: string) {
+  const identity = await loadBrandIdentity(workspaceId, client)
+  return resolveCarouselStyleProfile(identity, client, { force: true, requireValidAnalysis: true })
+}
+
 export async function setStyleSetDefault(
   client: SupabaseClient,
   workspaceId: string,

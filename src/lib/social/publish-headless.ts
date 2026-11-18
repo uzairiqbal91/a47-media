@@ -103,7 +103,16 @@ import { extractPostizError, isPostizTokenError } from '@/lib/social/postiz-clie
 import { createPost as createPostizPost } from '@/lib/social/postiz-client'
 import { preparePostizSubmission } from '@/lib/social/postiz-publish'
 import { isPostizConfigured } from '@/lib/social/social-vendor'
-import { prepareMediaForPostForMe } from '@/lib/social/prepare-media'
+import { contentFolderRunIdFromUrl, prepareMediaForPostForMe } from '@/lib/social/prepare-media'
+import {
+  assertVendorMediaFetchable,
+  isBareVendorInvalidRequest,
+  postingFailureForPerson,
+  vendorMediaNoun,
+  vendorMediaUnreadable,
+  vendorMediaUrls,
+} from '@/lib/social/vendor-media'
+import { dedupeCarouselSlides, keptSlideForRawIndex } from '@/lib/mcp/post-it-policy'
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { applyCaptionSources } from '@/lib/content/publish-sources'
@@ -361,6 +370,8 @@ export interface PreparedPublish {
   pfmAccountId: string
   /** `content_output_posts.id` for the row this call claimed, when it could be read back. */
   postRowId: string | null
+  /** `runs.publisher_id` for this output. Studio files must live under this folder. */
+  publisherId: string | null
 }
 
 export type PreparePublishResult = PreparedPublish | PublishHeadlessFailure
@@ -524,9 +535,12 @@ export async function preparePublish(
   // Instagram.
   const { data: runFormat } = await service
     .from('runs')
-    .select('format_specs!runs_format_spec_id_fkey(spec_name, format)')
+    .select('publisher_id, format_specs!runs_format_spec_id_fkey(spec_name, format)')
     .eq('id', output.run_id)
     .single()
+  const runPublisherId = typeof (runFormat as { publisher_id?: unknown } | null)?.publisher_id === 'string'
+    ? (runFormat as { publisher_id: string }).publisher_id
+    : null
   const rawFormatSpec = runFormat?.format_specs
   const formatSpec = (Array.isArray(rawFormatSpec) ? rawFormatSpec[0] : rawFormatSpec) as
     | { spec_name?: string; format?: string }
@@ -1029,6 +1043,7 @@ export async function preparePublish(
     sourcesOmitted: !!sourced.omittedSources,
     pfmAccountId: connection.postforme_account_id as string,
     postRowId: (claimedRow as { id?: string } | null)?.id ?? null,
+    publisherId: runPublisherId,
   }
 }
 
@@ -1043,10 +1058,22 @@ export async function submitPublish(prepared: PreparedPublish): Promise<PublishH
   const { service, input, output, platform, postType, gatedWorkspaceId } = prepared
   const { contentOutputId } = input
   const platformName = PLATFORM_NAMES[platform] || platform
+  const noun = vendorMediaNoun(postType)
   let submissionStarted = false
+  let handedMedia = false
 
   try {
-    const mediaItems = await resolveMedia(output, postType, { slideIndex: prepared.slideIndex })
+    const mediaItems = await resolveMedia(output, postType, {
+      slideIndex: prepared.slideIndex,
+      publisherId: prepared.publisherId,
+      service,
+    })
+    const vendorUrls = vendorMediaUrls(mediaItems)
+    handedMedia = vendorUrls.length > 0
+    // These are the addresses the vendor will fetch, not the preview's links.
+    if (handedMedia) {
+      await assertVendorMediaFetchable(vendorUrls, vendorMediaUnreadable(platformName, noun))
+    }
     const usePostiz = isPostizConfigured()
 
     const postizReady = usePostiz
@@ -1182,10 +1209,14 @@ export async function submitPublish(prepared: PreparedPublish): Promise<PublishH
     // almost none of it satisfies the strict test ("token has expired" does not contain "token
     // expired"). The loose table is used HERE, where the scope is right, gated on a real provider
     // error (`providerError`: Post for Me's, or Postiz's) so a media-prep failure cannot disconnect anything.
+    const raw = getErrorMessage(error)
+    // A bare Invalid Request is the vendor failing to fetch media. Instagram's auth
+    // table matches the word "invalid", which would drop a live connection.
     const isAuthFailure =
-      isTokenExpiredError(error) ||
-      isPostizTokenError(error) ||
-      (providerError !== null && matchesAuthPattern(platform, getErrorMessage(error)))
+      !isBareVendorInvalidRequest(raw) &&
+      (isTokenExpiredError(error) ||
+        isPostizTokenError(error) ||
+        (providerError !== null && matchesAuthPattern(platform, raw)))
     if (isAuthFailure) {
       // INVARIANT: stays keyed on the same value the connection SELECT used. Splitting the two would
       // disconnect a row we did not post through.
@@ -1199,11 +1230,19 @@ export async function submitPublish(prepared: PreparedPublish): Promise<PublishH
       await disconnectQuery
     }
 
+    const plain = postingFailureForPerson(raw, { platform, hadMedia: handedMedia, noun })
+    if (plain !== raw) {
+      console.error('[publish-headless] vendor error kept out of the reply', {
+        contentOutputId,
+        platform,
+        vendorError: raw,
+      })
+    }
     await handlePostFailure(service, {
       userId: input.publisherUserId,
       contentOutputId,
       platform,
-      error,
+      error: new Error(plain),
       notificationTitle: `${platformName} post failed`,
       notificationMessage: `Failed to post to ${platformName}.`,
       logPrefix: 'publish-headless',
@@ -1217,7 +1256,7 @@ export async function submitPublish(prepared: PreparedPublish): Promise<PublishH
       refusal: {
         code: submissionStarted ? 'provider_error' : 'media_error',
         gate: 'provider',
-        reason: getErrorMessage(error),
+        reason: plain,
       },
     }
   }
@@ -1240,34 +1279,91 @@ export async function publishContentOutputHeadless(
 
 // ─── Helpers ─────────────────────────────────────────────────
 
-export async function resolveMedia(
+type PlannedMedia = {
+  url: string
+  thumbnail_timestamp_ms?: number
+  thumbnail_url?: string
+  /** A cover that fails to sign is dropped. The post still goes out. */
+  optionalThumbnail?: boolean
+}
+
+const MEDIA_PATH_ERROR = 'Cannot prepare media: storage path is missing'
+
+function folderRunIds(urls: readonly string[]): string[] {
+  const ids: string[] = []
+  for (const url of urls) {
+    const id = contentFolderRunIdFromUrl(url)
+    if (id && !ids.includes(id)) ids.push(id)
+  }
+  return ids
+}
+
+/**
+ * One read of every slide and hero run in the post. A folder is allowed when
+ * that run's publisher_id is the output's publisher. A required folder with no
+ * such row is refused before anything is signed.
+ */
+async function publisherMatchedRunIds(
+  service: SupabaseClient | undefined,
+  publisherId: string | null | undefined,
+  requiredUrls: readonly string[],
+  optionalUrls: readonly string[],
+): Promise<ReadonlySet<string>> {
+  const required = folderRunIds(requiredUrls)
+  const optional = folderRunIds(optionalUrls).filter((id) => !required.includes(id))
+  const ids = [...required, ...optional]
+  if (ids.length === 0) return new Set()
+  if (!service || typeof publisherId !== 'string') {
+    if (required.length > 0) throw new Error(MEDIA_PATH_ERROR)
+    return new Set()
+  }
+
+  const { data, error } = await service
+    .from('runs')
+    .select('id, publisher_id')
+    .in('id', ids)
+  if (error) throw new Error(MEDIA_PATH_ERROR)
+
+  const rows = (data ?? []) as Array<{ id?: unknown; publisher_id?: unknown }>
+  const allowed = new Set<string>()
+  for (const id of ids) {
+    const row = rows.find((candidate) => candidate.id === id && candidate.publisher_id === publisherId)
+    if (row) {
+      allowed.add(id)
+      continue
+    }
+    if (required.includes(id)) throw new Error(MEDIA_PATH_ERROR)
+  }
+  return allowed
+}
+
+function planPublishMedia(
   output: ContentOutputDetails,
   postType: PostType,
-  options?: { slideIndex?: number | null },
-): Promise<Array<{ url: string; thumbnail_timestamp_ms?: number; thumbnail_url?: string }>> {
-  const items: Array<{ url: string }> = []
-
+  slideIndex?: number | null,
+): PlannedMedia[] {
   // ENG-1179 — a video carousel: the 4:5 video first (Instagram sizes every item to the first),
   // then the carousel's slides. Only as a carousel; the registry offers nothing else for it.
+  // Those slides stay in the source run's folder. The publisher check below is what lets them through.
   if (isVideoCarouselContent(output.content)) {
-    if (postType !== 'carousel' || !output.video_url) return items
-    items.push({ url: await prepareMediaForPostForMe(output.video_url) })
-    for (const imgUrl of output.generated_image_urls ?? []) items.push({ url: await prepareMediaForPostForMe(imgUrl) })
-    return items
+    if (postType !== 'carousel' || !output.video_url) return []
+    return [
+      { url: output.video_url },
+      ...dedupeCarouselSlides(output.generated_image_urls ?? []).urls.map((url) => ({ url })),
+    ]
   }
 
   // ENG-1268 — a style-matched carousel: its pages in order, each a video or an image (all 4:5).
   const styled = styledVideoContent(output.content)
   if (styled?.format === 'carousel') {
-    if (postType !== 'carousel') return items
+    if (postType !== 'carousel') return []
     // Never a shorter carousel: a page with no media refuses the whole post.
     const missing = styled.pages.findIndex((page) => !page.url)
     if (missing >= 0) throw new Error(`Page ${missing + 1} of this carousel has no media.`)
-    return Promise.all(styled.pages.map(async (page) => ({ url: await prepareMediaForPostForMe(page.url!) })))
+    return styled.pages.map((page) => ({ url: page.url! }))
   }
 
   if (VIDEO_POST_TYPES.has(postType) && output.video_url) {
-    const signedUrl = await prepareMediaForPostForMe(output.video_url)
     // ENG-1040 — a morning reel names its sharpest frame as the cover; Instagram otherwise takes the
     // first frame. Only a video that recorded one sends it, so every other video posts as before.
     const content = output.content as { cover_seconds?: unknown; cover_cleaned?: unknown; thumbnail_url?: unknown } | null | undefined
@@ -1275,38 +1371,74 @@ export async function resolveMedia(
     // the cover image itself; it is signed like the video (the bucket is private).
     // The frame time goes too: where a platform takes no cover image, it still picks that frame.
     const coverSeconds = content?.cover_seconds
-    const timestamp = typeof coverSeconds === 'number' && Number.isFinite(coverSeconds) && coverSeconds >= 0
-      ? { thumbnail_timestamp_ms: Math.round(coverSeconds * 1000) }
-      : {}
-    if (content?.cover_cleaned === true && typeof content.thumbnail_url === 'string') {
-      // A cover image that cannot be signed never stops the post: the frame time stands in.
-      const cover = await prepareMediaForPostForMe(content.thumbnail_url).catch(() => null)
-      if (cover) return [{ url: signedUrl, ...timestamp, thumbnail_url: cover }]
+    const planned: PlannedMedia = { url: output.video_url }
+    if (typeof coverSeconds === 'number' && Number.isFinite(coverSeconds) && coverSeconds >= 0) {
+      planned.thumbnail_timestamp_ms = Math.round(coverSeconds * 1000)
     }
-    return [{ url: signedUrl, ...timestamp }]
+    if (content?.cover_cleaned === true && typeof content.thumbnail_url === 'string') {
+      planned.thumbnail_url = content.thumbnail_url
+      planned.optionalThumbnail = true
+    }
+    return [planned]
   }
-  if (!IMAGE_POST_TYPES.has(postType)) return items
+  if (!IMAGE_POST_TYPES.has(postType)) return []
 
   // Images (carousel/multi-image). Every destination gets the whole deck, except X: it allows
   // 4 pictures, so an image post sends the first 4. A chosen slide (ENG-2090) replaces that:
   // only that picture goes, including one past X's first 4. The Publish screen says which.
+  const items: PlannedMedia[] = []
   if (output.generated_image_urls && output.generated_image_urls.length > 0) {
-    const picked = options?.slideIndex
-    const urls = typeof picked === 'number'
-      ? output.generated_image_urls.slice(picked, picked + 1)
-      : postType === 'image_tweet'
-        ? output.generated_image_urls.slice(0, X_IMAGE_LIMIT)
-        : output.generated_image_urls
-    for (const imgUrl of urls) {
-      items.push({ url: await prepareMediaForPostForMe(imgUrl) })
+    const deck = dedupeCarouselSlides(output.generated_image_urls).urls
+    if (typeof slideIndex === 'number') {
+      const one = keptSlideForRawIndex(output.generated_image_urls, slideIndex)
+      if (one) items.push({ url: one })
+      return items
     }
+    const urls = postType === 'image_tweet' ? deck.slice(0, X_IMAGE_LIMIT) : deck
+    for (const imgUrl of urls) items.push({ url: imgUrl })
   }
 
   const heroUrl = output.hero_image?.image_url
-  if (items.length === 0 && heroUrl) {
-    items.push({ url: await prepareMediaForPostForMe(heroUrl) })
-  }
+  if (items.length === 0 && heroUrl) items.push({ url: heroUrl })
+  return items
+}
 
+export async function resolveMedia(
+  output: ContentOutputDetails,
+  postType: PostType,
+  options?: {
+    slideIndex?: number | null
+    publisherId?: string | null
+    service?: SupabaseClient
+  },
+): Promise<Array<{ url: string; thumbnail_timestamp_ms?: number; thumbnail_url?: string }>> {
+  const planned = planPublishMedia(output, postType, options?.slideIndex)
+  const allowedRunIds = await publisherMatchedRunIds(
+    options?.service,
+    options?.publisherId,
+    planned.map((item) => item.url),
+    planned.flatMap((item) => (item.optionalThumbnail && item.thumbnail_url ? [item.thumbnail_url] : [])),
+  )
+  const sign = (url: string) => prepareMediaForPostForMe(url, {
+    content: true,
+    runId: output.run_id,
+    publisherId: options?.publisherId,
+    allowedRunIds,
+  })
+  const items: Array<{ url: string; thumbnail_timestamp_ms?: number; thumbnail_url?: string }> = []
+  for (const item of planned) {
+    const url = await sign(item.url)
+    const timestamp = item.thumbnail_timestamp_ms == null
+      ? {}
+      : { thumbnail_timestamp_ms: item.thumbnail_timestamp_ms }
+    if (item.optionalThumbnail && item.thumbnail_url) {
+      // A cover image that cannot be signed never stops the post: the frame time stands in.
+      const cover = await sign(item.thumbnail_url).catch(() => null)
+      items.push(cover ? { url, ...timestamp, thumbnail_url: cover } : { url, ...timestamp })
+      continue
+    }
+    items.push({ url, ...timestamp })
+  }
   return items
 }
 

@@ -112,7 +112,7 @@ export const HEADLESS_DIRECTIVE = [
   '[Automated run — no human is watching.',
   'Produce exactly one on-brand draft for later review, then call complete_task.',
   'Do not ask clarifying questions.',
-  'Never publish.',
+  'Never publish. Leave the draft awaiting approval. Do not approve it.',
   'If sources cannot be verified, stop rather than reframing the request as opinion.',
   'Every piece is generated FROM a researched article, so call research_topic BEFORE generate.',
   'If this instruction names no story, that is still a research task and never a reason to skip'

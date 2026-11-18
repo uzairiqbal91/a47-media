@@ -20,6 +20,7 @@ import {
   adResultUrl,
   automationPageUrl,
   quoteAdAutomation,
+  quotePostAutomation,
   readAutomationOutput,
 } from '@/lib/automation/output-type'
 import {
@@ -41,8 +42,10 @@ import { createServiceClient } from '@/lib/supabase/server'
 
 const WORKSPACE_FIELD = WORKSPACE_ID_FIELD
 
-export const RUN_AUTOMATION_CONFIRM_LINE =
-  'This uses workspace usage, the same as a chat turn. Say yes to run it.'
+export const RUN_AUTOMATION_CONFIRM_LINE = quotePostAutomation().line
+
+export const AD_RUN_PRICE_UNKNOWN =
+  "This ad's price could not be worked out, so it was not started. Ask again when the price can be quoted."
 
 export const DELETE_AUTOMATION_CONFIRM_LINE =
   'Say confirm: true to delete this automation. Nothing was deleted.'
@@ -110,22 +113,28 @@ async function summaryFrom(response: Response, note?: string): Promise<ToolResul
   return textResult(summaryLine(automationSummary(body.automation), note))
 }
 
+type AdRunQuote =
+  | { kind: 'post' }
+  | { kind: 'ad'; line: string }
+  | { kind: 'ad-unpriced' }
+
 async function adRunConfirmLine(
   service: SupabaseClient,
   workspaceId: string,
   automationId: string,
-): Promise<string | null> {
-  const { data } = await service
+): Promise<AdRunQuote> {
+  const { data, error } = await service
     .from('automations')
     .select('output_type, ad_template, ad_style, ad_duration_sec, client_workspace_id')
     .eq('id', automationId)
     .maybeSingle()
+  if (error) throw new Error(error.message)
   const row = data as Record<string, unknown> | null
-  if (!row || row.client_workspace_id !== workspaceId) return null
+  if (!row || row.client_workspace_id !== workspaceId) return { kind: 'post' }
   const output = readAutomationOutput(row)
-  if (output.type !== 'ad') return null
+  if (output.type !== 'ad') return { kind: 'post' }
   const quote = quoteAdAutomation(output)
-  return quote.ok ? quote.line : null
+  return quote.ok ? { kind: 'ad', line: quote.line } : { kind: 'ad-unpriced' }
 }
 
 function passed(args: Record<string, unknown>, key: string): boolean {
@@ -158,8 +167,9 @@ export async function runAutomationTool(
     if (id.success) {
       try {
         const service = deps.serviceClient ?? await createServiceClient()
-        const line = await adRunConfirmLine(service, workspace.data, id.data)
-        if (line) return textResult(line)
+        const quote = await adRunConfirmLine(service, workspace.data, id.data)
+        if (quote.kind === 'ad') return textResult(quote.line)
+        if (quote.kind === 'ad-unpriced') return textResult(AD_RUN_PRICE_UNKNOWN, true)
       } catch (error) {
         console.error('[api/mcp] ad run price failed', error instanceof Error ? error.message : 'unknown')
       }
@@ -287,6 +297,8 @@ export async function runAutomationTool(
       case 'run_automation': {
         const id = z.uuid().safeParse(args.automation_id)
         if (!id.success) return textResult('Name the automation.')
+        const quote = await adRunConfirmLine(service, workspaceIdValue, id.data)
+        if (quote.kind === 'ad-unpriced') return textResult(AD_RUN_PRICE_UNKNOWN, true)
         const prepared = await prepareAutomationRun({
           userId,
           automationId: id.data,
@@ -491,9 +503,9 @@ export function registerAutomationTools(
     {
       title: 'Run automation',
       description: 'Runs one automation now. A post returns the task id. An ad returns the generation id and result_url. '
-        + 'Without confirm_spend: true a post says this uses workspace usage, the same as a chat turn. An ad says its per-run price. Nothing starts. '
+        + 'Without confirm_spend: true a post says about the 20-slide piece price, plus any video tools the run uses. An ad says its per-run price, or that the price could not be worked out. Nothing starts. '
         + 'A second run within 2 minutes is refused. An ad that finds the workspace out of usage fails, pauses, and rings the bell. It does not keep retrying. '
-        + `Nothing is posted. The reply includes automation_url.${SHARED}`,
+        + `Nothing is posted. A post stays a draft awaiting approval. Staff publish it with post_it. The reply includes automation_url.${SHARED}`,
       inputSchema: z.object({
         workspace_id: workspaceId,
         automation_id: automationId,

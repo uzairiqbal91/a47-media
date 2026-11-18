@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { textToolResult } from '@/lib/mcp/tool-result'
 import type { AuthInfo, McpServer } from '@modelcontextprotocol/server'
 import { registerAppResource, registerAppTool, RESOURCE_MIME_TYPE } from '@modelcontextprotocol/ext-apps/server'
 import { headers } from 'next/headers'
@@ -98,9 +99,7 @@ async function externalSpendRefused(publisherId: string): Promise<boolean> {
   return denial !== null
 }
 
-function textResult(text: string) {
-  return { content: [{ type: 'text' as const, text }] }
-}
+const textResult = (text: string) => textToolResult(text)
 
 function chatPhotoUi() {
   return {
@@ -139,13 +138,10 @@ export function registerChatPhoto(server: Pick<McpServer, 'registerTool' | 'regi
       const token = mintChatPhotoToken({ kind: 'request', publisherId: actor.publisherId, photoId }, secret)
       const origin = originFromHeaderList(await headerStore(ctx) ?? new Headers())
       const fallbackUrl = fallbackLinkForToken(token, origin)
-      return {
-        content: [{
-          type: 'text' as const,
-          text: 'Drop the photo in the card. It continues on its own. Do not ask the person to type. Do not show an id. If the card is not there, they can use the link once.',
-        }],
-        structuredContent: { token, prompt, kind, fallbackUrl },
-      }
+      return textToolResult(
+        `Drop the photo in the card. It continues on its own. Do not ask the person to type. Do not show an id. If the card is not there, they can use this link once: ${fallbackUrl}`,
+        { token, prompt, kind, fallbackUrl },
+      )
     },
   )
 
@@ -162,10 +158,7 @@ export function registerChatPhoto(server: Pick<McpServer, 'registerTool' | 'regi
       if (!actor) return errorText(LINK_SERVER_ERROR)
       const photo = await chatPhotoForRequest(actor.publisherId, token)
       if (!photo.ok) return errorText(photo.message)
-      return {
-        content: [{ type: 'text' as const, text: 'This drop is saved. Pass the same token as photoToken. Do not use another picture. Do not show an id.' }],
-        structuredContent: { photoToken: token },
-      }
+      return textToolResult('This drop is saved. Pass the same token as photoToken. Do not use another picture. Do not show an id.', { photoToken: token })
     },
   )
 
@@ -246,16 +239,14 @@ export function registerChatPhoto(server: Pick<McpServer, 'registerTool' | 'regi
       const token = secret
         ? mintChatPhotoToken({ kind: 'request', publisherId: actor.publisherId, photoId: randomUUID() }, secret)
         : undefined
-      return {
-        content: [{ type: 'text' as const, text: referenceListText(page.rows.map((row) => row.title), kind, page.nextCursor != null) }],
-        structuredContent: {
-          prompt,
-          kind,
-          mode: 'pick',
-          imageCost: `About ${formatUsageDollars(MCP_IMAGE_TYPICAL_CENTS)} of usage.`,
-          ...(token ? { token } : {}),
-        },
-      }
+      // ENG-2196: the numbered list is the only way a host without the card can pick, so it rides in reply too.
+      return textToolResult(referenceListText(page.rows.map((row) => row.title), kind, page.nextCursor != null), {
+        prompt,
+        kind,
+        mode: 'pick',
+        imageCost: `About ${formatUsageDollars(MCP_IMAGE_TYPICAL_CENTS)} of usage.`,
+        ...(token ? { token } : {}),
+      })
     },
   )
 

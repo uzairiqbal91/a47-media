@@ -62,9 +62,9 @@ export const MCP_PUBLIC_TOOLS = [
   { name: 'make_ad', line: 'Makes one Seedance 2.5 ad from a product link, or three. 9:16, 15 seconds unless you name a length from 6 to 30. Optional template and style, the same names as plan_ad. Footwear and apparel default to reveal. Skincare and beauty default to talking head. One quote names the product, the image, the template, each ad’s opening line in your brand’s voice, and its on-screen lines from the product page. Pass confirmedUsageCents, quoteRef and the same hooks and benefits to start, or your own line in hooks to change it. Saves to your library. When the automatic check is on, each ad is then checked at no charge; get_generation_link shows the result. Nothing is posted.' },
   { name: 'resize_ad', line: 'Reframes or sharpens an ad from make_ad. 9:16, 1:1, 16:9 or 4:5, and 1080p when you ask to upscale. An explicit shape is up to 10 seconds. With no options, a longer clip is sharpened (up to 60.5 seconds). One quote. Pass quoteId and confirmedUsageCents to start. Saves to your library. Nothing is posted.' },
   { name: 'check_ad', line: `Checks an ad in your library before you post it: brand, hook, offer, call to action, length, captions, payoff, sound and AI-video mistakes, with one short fix for each miss. Pass adId or mediaId. The first call quotes and holds up to ${formatUsageDollars(AD_REVIEW_HOLD_CENTS)}. Pass that quoteId to run it. What it did not use comes back. A brand with no saved rules is skipped.` },
-  { name: 'my_brand', line: 'Reads this account\'s colours, logo, fonts, voice and chosen style. Pass colors, logoUrl or voice to change those. Free.' },
+  { name: 'my_brand', line: 'Reads this account\'s colours, logo, fonts, voice and chosen style. Pass colors, logoUrl or voice to change those. With a brand\'s workspaceId it also lists and adds that brand\'s photos, and reads and sets its narrator and reel look. Free.' },
   { name: 'usage_left', line: 'How much usage this account has left this week, and how much it has used. Free. This account only.' },
-  { name: 'list_workspaces', line: 'Lists the workspaces on this account: id, name, timezone, onboarded (yes or no) and a link to open each one. Free. Leave workspace_id out of a tool when this account has one workspace, or one personal workspace.' },
+  { name: 'list_workspaces', line: 'Lists the workspaces on this account: id, name, timezone, live, onboarded (all four Brand Setup parts set, with any missing ones named) and a link to open each one. Free. Leave workspace_id out of a tool when this account has one workspace, or one personal workspace.' },
   { name: 'save_chat_photo', line: 'Opens a card for the photo attached in this turn, including the first message of a new chat. The card continues. Do not ask for an id. Free until a generation starts.' },
   { name: 'latest_chat_photo', line: 'The photo saved for one drop token. Never another library image. Do not show the token. Free.' },
   { name: 'pick_reference', line: 'Opens a card of recent library pictures. They tap one or drop a new photo, then Generate. If the card is not visible, pass the number as referenceChoice. Do not show an id. Free until Generate.' },
@@ -107,6 +107,13 @@ Offer 2 or 3 priced choices only when the request is genuinely ambiguous, or a n
 To use a picture already in this library, call \`pick_reference\` on that turn. The card shows recent pictures, the price, and Generate. If the card is not visible, pass the number as \`referenceChoice\`. When the person attached a photo, including the first message of a new chat, ChatGPT passes \`photo\` on \`start_video\` or \`start_image\`. On any other host, call \`save_chat_photo\` on that same turn. The card continues. Do not ask for an id. Do not show an id.`
 }
 
+/** ENG-1996: one block, used by the skill and by /llms.txt. */
+export const ADS_USAGE_GUIDE = [
+  'Casual asks are plain language: "make an ad for my product", "how much do I have left", "resize this". Call `make_ad`, `usage_left`, or `resize_ad`. Pick the usual defaults. Do not quiz them for a template, a style, a hook, or a workspace.',
+  'Power users ask for `plan_ad`, `list_ad_templates`, a quote ref, hooks, workspace rules, or `check_ad`. Show those when they ask. `plan_ad` plans and starts nothing. `list_ad_templates` lists the hook patterns, templates and styles. A quote ref is `quoteRef` on `make_ad` and `quoteId` on `check_ad` and `resize_ad`. Pass the same `hooks` back when they confirm. Workspace rules are `list_workspaces` and `my_brand`. `check_ad` checks one ad already in the library.',
+  'Leave `workspace_id` out when this account has one brand.',
+].join('\n\n')
+
 export function a47SkillFile(harness: McpHarness): { path: string; filename: 'SKILL.md'; body: string } {
   const tools = MCP_PUBLIC_TOOLS.map((tool) => `- \`${tool.name}\`: ${tool.line}`).join('\n')
   return {
@@ -137,6 +144,9 @@ When they ask to see their library, call \`show_media_gallery\`. claude.ai, Clau
 ## How to answer
 
 Lead with one plain sentence.
+
+${ADS_USAGE_GUIDE}
+
 Ad check: use the tool's one-sentence verdict, then each short fix. A skipped brand check is not a fail.
 Show each file as a clickable link, with its type (Image, Video, Voice, or Sound scene) as the label.
 Put the id on the next line.

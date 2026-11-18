@@ -26,10 +26,30 @@ export function isOwnBrandClientView(
   workspace: { created_by: string; is_personal?: boolean | null; origin?: string | null },
   userId: string,
 ): boolean {
-  // ENG-2109: only a brand made in chat. A creator who is not staff is not enough on its own (an agency
-  // workspace whose creator lost staff, or older staging rows, would qualify).
-  return capabilities.kind === 'none' && workspace.created_by === userId && workspace.is_personal !== true
-    && workspace.origin === 'chat'
+  // The role first: an invited client's layout passes no workspace row to check (it never needs one).
+  return ownBrandOpensFor(capabilities, workspace) && workspace.created_by === userId
+}
+
+/**
+ * ENG-2142 — whether this viewer can open this own brand in the client view: a customer (role `none`) on a
+ * brand made in chat. The one rule for the view and for every link to it (`/dashboard/brands`), so a link
+ * is never shown to someone the view would turn away (an invited client, staff, an unknown role).
+ */
+export function ownBrandOpensFor(
+  capabilities: Pick<McCapabilities, 'kind'>,
+  workspace: { is_personal?: boolean | null; origin?: string | null },
+): boolean {
+  return capabilities.kind === 'none' && canOpenOwnBrand(workspace)
+}
+
+/**
+ * ENG-2109 / ENG-2131 — which of a customer's own workspaces they can open as a brand: one made in chat,
+ * never their personal workspace. A creator who is not staff is not enough on its own (an agency
+ * workspace whose creator lost staff, or older staging rows, would qualify). The one rule shared by
+ * this view and every customer brand list (`listOwnBrands(..., { openableOnly: true })`).
+ */
+export function canOpenOwnBrand(workspace: { is_personal?: boolean | null; origin?: string | null }): boolean {
+  return workspace.is_personal !== true && workspace.origin === 'chat'
 }
 
 /**

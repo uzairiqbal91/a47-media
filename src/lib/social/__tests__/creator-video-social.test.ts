@@ -3,6 +3,10 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 const { prepare, create } = vi.hoisted(() => ({ prepare: vi.fn(), create: vi.fn() }))
 vi.mock('../prepare-media', () => ({ prepareMediaForPostForMe: prepare }))
 vi.mock('../postforme-client', async original => ({ ...await original<typeof import('../postforme-client')>(), createPost: create }))
+vi.mock('@/lib/net/safe-fetch', async (io) => ({
+  ...(await io<typeof import('@/lib/net/safe-fetch')>()),
+  safeFetch: vi.fn(async () => new Response(null, { status: 200 })),
+}))
 import {
   loadBrandAdSource, loadCreatorVideoSource, validatedCreatorVideoSocialDraft, parseCreatorVideoSocialDraft, getCreatorVideoSocialState,
   claimCreatorVideoSocialPosts, creatorVideoPlatformConfiguration, submitCreatorVideoSocialPosts,

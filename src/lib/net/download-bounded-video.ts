@@ -117,41 +117,58 @@ export async function downloadBoundedVideo(
 
     if (!response.body) return { ok: false, reason: 'The clip download returned no body.' }
 
-    let received = 0
-    let overCap = false
-    const counter = new Transform({
-      transform(chunk: Buffer, _enc, callback) {
-        received += chunk.byteLength
-        if (received > maxBytes) {
-          overCap = true
-          // Stop the transfer at the cap rather than reading to the end and judging afterwards.
-          controller.abort()
-          callback(new Error('over cap'))
-          return
-        }
-        callback(null, chunk)
-      },
-    })
-
-    try {
-      await pipeline(Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]), counter, createWriteStream(destPath))
-    } catch (error) {
-      await unlink(destPath).catch(() => undefined)
-      if (overCap) {
-        return { ok: false, reason: `That clip is over the ${mb(maxBytes)} MB limit.` }
-      }
-      return { ok: false, reason: describeFetchFailure(error) }
-    }
-
-    if (received === 0) {
-      await unlink(destPath).catch(() => undefined)
-      return { ok: false, reason: 'The clip download was empty.' }
-    }
-
-    return { ok: true, path: destPath, bytes: received, contentType }
+    // Stop the transfer at the cap rather than reading to the end and judging afterwards.
+    const written = await writeStreamCapped(response.body, destPath, maxBytes, () => controller.abort())
+    if (written.ok) return { ok: true, path: destPath, bytes: written.bytes, contentType }
+    if (written.reason === 'over_cap') return { ok: false, reason: `That clip is over the ${mb(maxBytes)} MB limit.` }
+    if (written.reason === 'empty') return { ok: false, reason: 'The clip download was empty.' }
+    return { ok: false, reason: describeFetchFailure(written.error) }
   } finally {
     clearTimeout(timer)
   }
+}
+
+export type WriteStreamCappedResult =
+  | { ok: true; bytes: number }
+  | { ok: false; reason: 'over_cap' | 'empty' | 'failed'; error?: unknown }
+
+/**
+ * ENG-2124: write a body to `destPath` one chunk at a time, refusing it the moment it passes
+ * `maxBytes`. Peak memory is one chunk. The file is removed on any refusal. Never throws.
+ */
+export async function writeStreamCapped(
+  body: ReadableStream<Uint8Array>,
+  destPath: string,
+  maxBytes: number,
+  onOverCap?: () => void,
+): Promise<WriteStreamCappedResult> {
+  let received = 0
+  let overCap = false
+  const counter = new Transform({
+    transform(chunk: Buffer, _enc, callback) {
+      received += chunk.byteLength
+      if (received > maxBytes) {
+        overCap = true
+        onOverCap?.()
+        callback(new Error('over cap'))
+        return
+      }
+      callback(null, chunk)
+    },
+  })
+
+  try {
+    await pipeline(Readable.fromWeb(body as Parameters<typeof Readable.fromWeb>[0]), counter, createWriteStream(destPath))
+  } catch (error) {
+    await unlink(destPath).catch(() => undefined)
+    return overCap ? { ok: false, reason: 'over_cap' } : { ok: false, reason: 'failed', error }
+  }
+
+  if (received === 0) {
+    await unlink(destPath).catch(() => undefined)
+    return { ok: false, reason: 'empty' }
+  }
+  return { ok: true, bytes: received }
 }
 
 function describeFetchFailure(error: unknown): string {

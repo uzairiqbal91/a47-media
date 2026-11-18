@@ -32,7 +32,7 @@ const SECTIONS: ReadonlyArray<{ value: Section; label: string; description: stri
   { value: 'preferences', label: 'Preferences', description: 'Choose how A47 works for you.', icon: SlidersHorizontal },
   { value: 'credits', label: 'Plan & usage', description: 'Your weekly usage, plan and extra usage.', icon: CreditCard },
   { value: 'usage', label: 'Usage', description: 'This week’s usage and every amount in and out.', icon: ChartNoAxesColumnIncreasing },
-  { value: 'api', label: 'API & MCP', description: 'Use A47 from Claude, Cursor or Codex.', icon: KeyRound },
+  { value: 'api', label: 'API & MCP', description: 'Use A47 from Claude, Cursor, Codex or Grok Bot.', icon: KeyRound },
 ]
 
 function resolveSection(tab: string | null): Section {

@@ -6,6 +6,7 @@ import {
   type McpUiHostContext,
 } from '@modelcontextprotocol/ext-apps'
 import { canCancel, STUCK_CANCEL_LINE } from '../cancel-control'
+import { createPoller, type PollStep } from '../poller'
 
 type MediaType = 'image' | 'video' | 'voice'
 type Phase = 'failed' | 'ready' | 'running'
@@ -29,6 +30,9 @@ type ToolResult = {
 }
 
 const POLL_MS = 3000
+const POLL_MAX_MS = 15_000
+const POLL_MAX = 120
+const STALLED_NOTE = 'Still working. Ask the chat to check on it later.'
 const root = document.getElementById('root')
 const app = new App(
   { name: 'A47 media item', version: '1' },
@@ -38,9 +42,9 @@ const app = new App(
 
 let item: ViewItem | null = null
 let note = 'Starting...'
-let timer = 0
 let cancelling = false
 let cancelNote = ''
+let stalledNote = ''
 
 function record(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
@@ -206,6 +210,12 @@ function render() {
     message.textContent = failedOpen ? note : state
     root.append(message)
   }
+  if (stalledNote) {
+    const stalled = document.createElement('p')
+    stalled.className = 'status'
+    stalled.textContent = stalledNote
+    root.append(stalled)
+  }
   if (cancelNote && cancelNote !== state) {
     const reply = document.createElement('p')
     reply.className = 'status'
@@ -249,7 +259,7 @@ async function cancelThis() {
     cancelNote = 'That could not be cancelled. Try again.'
   }
   cancelling = false
-  await poll()
+  await poller.now()
 }
 
 function shouldPoll(current: ViewItem): boolean {
@@ -260,9 +270,8 @@ function shouldPoll(current: ViewItem): boolean {
 }
 
 function schedule() {
-  window.clearTimeout(timer)
-  if (!item || !shouldPoll(item)) return
-  timer = window.setTimeout(() => { void poll() }, POLL_MS)
+  poller.reset()
+  if (item && shouldPoll(item)) poller.schedule()
 }
 
 async function refreshOnce() {
@@ -273,11 +282,12 @@ async function refreshOnce() {
     return
   }
   item.saveTried = true
-  await poll()
+  await poller.now()
 }
 
-async function poll() {
-  if (!item) return
+async function pollOnce(): Promise<PollStep> {
+  stalledNote = ''
+  if (!item) return 'done'
   const current = item
   if (phaseOf(current.status) === 'ready' && !current.src) current.saveTried = true
   try {
@@ -287,15 +297,14 @@ async function poll() {
     })
     if (result.isError) {
       const text = resultText(result)
-      if (text.includes('Too many')) {
-        timer = window.setTimeout(() => { void poll() }, POLL_MS)
-        return
-      }
+      if (text.includes('Too many')) return 'slow'
+      if (item !== current) return 'done'
       note = text
       item = null
       render()
-      return
+      return 'done'
     }
+    if (item !== current) return 'done'
     const next = parseItem(result)
     if (next) {
       next.saveTried = current.saveTried
@@ -305,8 +314,18 @@ async function poll() {
     note = 'Could not check this file.'
   }
   render()
-  schedule()
+  return item && shouldPoll(item) ? 'again' : 'done'
 }
+
+const poller = createPoller(pollOnce, {
+  baseMs: POLL_MS,
+  maxMs: POLL_MAX_MS,
+  maxPolls: POLL_MAX,
+  onGiveUp: () => {
+    stalledNote = STALLED_NOTE
+    render()
+  },
+})
 
 function applyHost(ctx: McpUiHostContext | undefined) {
   if (!ctx) return
@@ -316,7 +335,7 @@ function applyHost(ctx: McpUiHostContext | undefined) {
 }
 
 app.ontoolresult = (result) => {
-  window.clearTimeout(timer)
+  poller.reset()
   cancelNote = ''
   if (result.isError) {
     item = null
@@ -331,7 +350,7 @@ app.ontoolresult = (result) => {
 }
 
 app.ontoolcancelled = () => {
-  window.clearTimeout(timer)
+  poller.reset()
   if (!item) note = 'Stopped.'
   render()
 }
@@ -341,7 +360,7 @@ app.onhostcontextchanged = (ctx) => {
 }
 
 app.onteardown = async () => {
-  window.clearTimeout(timer)
+  poller.stop()
   return {}
 }
 

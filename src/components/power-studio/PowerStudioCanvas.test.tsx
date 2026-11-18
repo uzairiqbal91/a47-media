@@ -301,7 +301,9 @@ describe('power studio catalog', () => {
     // ENG-1138 — GPT Image 2 is retired and is not offered as a new box.
     expect(catalogByCategory('image').some(e => e.modelId === 'gpt-image-2')).toBe(false)
     const videos = catalogByCategory('video')
-    expect(videos).toHaveLength(16)
+    // ENG-2134 split Seedance 2.5 Flash into a reference block and a frames block, like 2.5 (ENG-2199).
+    expect(videos).toHaveLength(18)
+    expect(videos.map(entry => entry.title)).toEqual(expect.arrayContaining(['Seedance 2.5 Flash Reference', 'Seedance 2.5 Flash']))
     expect(videos.map(entry => entry.title)).toEqual(expect.arrayContaining(['MiniMax H3 Max', 'MiniMax H3 Reference']))
     expect(videos.map(entry => entry.title)).toEqual(expect.arrayContaining([
       'Motion transfer',
