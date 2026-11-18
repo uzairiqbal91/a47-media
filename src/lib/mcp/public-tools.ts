@@ -107,6 +107,13 @@ Offer 2 or 3 priced choices only when the request is genuinely ambiguous, or a n
 To use a picture already in this library, call \`pick_reference\` on that turn. The card shows recent pictures, the price, and Generate. If the card is not visible, pass the number as \`referenceChoice\`. When the person attached a photo, including the first message of a new chat, ChatGPT passes \`photo\` on \`start_video\` or \`start_image\`. On any other host, call \`save_chat_photo\` on that same turn. The card continues. Do not ask for an id. Do not show an id.`
 }
 
+/** ENG-1996: one block, used by the skill and by /llms.txt. */
+export const ADS_USAGE_GUIDE = [
+  'Casual asks are plain language: "make an ad for my product", "how much do I have left", "resize this". Call `make_ad`, `usage_left`, or `resize_ad`. Pick the usual defaults. Do not quiz them for a template, a style, a hook, or a workspace.',
+  'Power users ask for `plan_ad`, `list_ad_templates`, a quote ref, hooks, workspace rules, or `check_ad`. Show those when they ask. `plan_ad` plans and starts nothing. `list_ad_templates` lists the hook patterns, templates and styles. A quote ref is `quoteRef` on `make_ad` and `quoteId` on `check_ad` and `resize_ad`. Pass the same `hooks` back when they confirm. Workspace rules are `list_workspaces` and `my_brand`. `check_ad` checks one ad already in the library.',
+  'Leave `workspace_id` out when this account has one workspace, or one personal workspace.',
+].join('\n\n')
+
 export function a47SkillFile(harness: McpHarness): { path: string; filename: 'SKILL.md'; body: string } {
   const tools = MCP_PUBLIC_TOOLS.map((tool) => `- \`${tool.name}\`: ${tool.line}`).join('\n')
   return {
@@ -137,6 +144,9 @@ When they ask to see their library, call \`show_media_gallery\`. claude.ai, Clau
 ## How to answer
 
 Lead with one plain sentence.
+
+${ADS_USAGE_GUIDE}
+
 Ad check: use the tool's one-sentence verdict, then each short fix. A skipped brand check is not a fail.
 Show each file as a clickable link, with its type (Image, Video, Voice, or Sound scene) as the label.
 Put the id on the next line.

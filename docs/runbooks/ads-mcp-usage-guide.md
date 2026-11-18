@@ -1,0 +1,66 @@
+# Ads MCP: casual and power users
+
+*Last updated: 2026-11-18.*
+
+Ticket: [ENG-1996](https://linear.app/a47-media/issue/ENG-1996).
+
+The connected app reads one block, `ADS_USAGE_GUIDE` in [`src/lib/mcp/public-tools.ts`](../../src/lib/mcp/public-tools.ts):
+
+- The downloadable skill, inside "How to answer" (`a47SkillFile`).
+- The public page `/llms.txt` (`llmsTxt` in [`src/lib/mcp/connect.ts`](../../src/lib/mcp/connect.ts)).
+
+Change that block. Do not edit one copy and leave the other.
+
+Connect steps stay in [mcp-media-links.md](mcp-media-links.md). This page is only which ads tool to pick.
+
+Settings → API & MCP downloads the skill. The server tool descriptions still use the short file-display rules in `MCP_REPLY_GUIDE`. They do not repeat this page.
+
+## Casual
+
+They ask in plain language. Pick the usual defaults. Do not ask them to choose a template, a style, a hook, or a workspace. Show the one quote, including the opening line, then start when they say yes. Pass `confirmedUsageCents` from that quote. Nothing is posted.
+
+| They say | Call | Defaults |
+|---|---|---|
+| "make an ad for my product" | `make_ad` | One Seedance 2.5 ad, 9:16, 15 seconds. Footwear and apparel use reveal. Skincare and beauty use talking head. |
+| "how much do I have left" | `usage_left` | This account, this week. Free. |
+| "resize this" | `resize_ad` | No options: a clip of 10 seconds or less that is not already 1:1 becomes 1:1. A longer clip is sharpened, up to 60.5 seconds. |
+
+## Power user
+
+Show these only when they ask.
+
+| They ask for | Tool | What it does |
+|---|---|---|
+| A plan | `plan_ad` | Template, style, hook pattern and a short brief. Returns the prompt, the `start_video` arguments and the captions. Starts nothing. Free until they confirm an enhance quote. |
+| The menu | `list_ad_templates` | Nine hook patterns, one template per format, and the styles. Free. |
+| The quote ref and hooks | `make_ad` | Pass `quoteRef`, `confirmedUsageCents`, and the same `hooks`. Their own line goes in `hooks`. |
+| A check | `check_ad` | One library ad (`adId` or `mediaId`). The first call quotes. Pass `quoteId` to run it. A brand with no saved rules is skipped. |
+| Workspace rules | `list_workspaces`, `my_brand` | Workspaces on this account, and the saved colours, logo, voice and style. |
+
+`make_ad` calls the quote ref `quoteRef`. `check_ad` and `resize_ad` call it `quoteId`.
+
+## After they say yes
+
+- `make_ad` saves each file to the library. Pass the same `idempotencyKey` on retry. When the automatic check is on, `get_generation_link` shows the result. That check is free.
+- `resize_ad` saves the new file to the library. Pass `quoteId` and `confirmedUsageCents`.
+- `usage_left` reads this account only. A publisher id in the question does not switch accounts.
+
+## One workspace
+
+Leave `workspace_id` out when the account has one workspace, or one personal workspace. `make_ad` calls that field `workspaceId`. The reply names the workspace it used. `list_workspaces` is free when they need an id.
+
+## Not this guide
+
+Staff only, and not part of the casual or power-user directions: `setup_brand_from_store`, `search_ad_library`, `mode: "reel"` on `plan_ad` and `make_ad`, and the automation tools. Publishing is out of scope.
+
+The names above are the B2C ads tools in `MCP_B2C_TOOL_NAMES` ([`src/lib/mcp/tool-access.ts`](../../src/lib/mcp/tool-access.ts)).
+
+## Check the copy
+
+With the app running, open `http://localhost:3000/llms.txt` and search for `Casual asks`.
+
+Or render both copies:
+
+```bash
+npx tsx -e "import { a47SkillFile, ADS_USAGE_GUIDE } from './src/lib/mcp/public-tools.ts'; import { llmsTxt } from './src/lib/mcp/connect.ts'; const skill = a47SkillFile('cursor').body; const page = llmsTxt('http://localhost:3000'); if (!skill.includes(ADS_USAGE_GUIDE) || !page.includes(ADS_USAGE_GUIDE)) process.exit(1); console.log(ADS_USAGE_GUIDE)"
+```

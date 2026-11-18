@@ -6,7 +6,7 @@
  * travels in the `name` query param, not inside the JSON.
  */
 
-import { a47SkillFile, type McpHarness } from '@/lib/mcp/public-tools'
+import { ADS_USAGE_GUIDE, a47SkillFile, type McpHarness } from '@/lib/mcp/public-tools'
 import { brandsOpenToCustomers } from '@/lib/workspace/brand-launch'
 
 export const MCP_PATH = '/api/mcp'
@@ -148,6 +148,8 @@ A prompt-only \`start_video\` stays Kling 3.0, 3 seconds, 720p, 16:9, silent. \`
 ${brandsOpenToCustomers() ? `
 ${BRANDS_GUIDE}
 ` : ''}
+${ADS_USAGE_GUIDE}
+
 \`my_brand\` reads this account's colours, logo, fonts, written voice and chosen style. Pass \`colors\`, \`logoUrl\` or \`voice\` to change only those. Leave a field out to keep it.${brandsOpenToCustomers() ? ' Once this account makes brands, it lists them instead and changes nothing.' : ''}
 
 \`usage_left\` says how much usage this account has left this week, and how much it has used. Free. It reads this account only.
