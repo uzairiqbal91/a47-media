@@ -90,7 +90,7 @@ export default async function DashboardLayout({
   const serviceForMc = await createServiceClient()
   // ENG-2108: a customer with brands made in chat gets a Brands row (staff and invited clients use
   // Mission Control). The count starts beside the capability read so it adds no wait.
-  const brandsRead = isStaff ? null : hasOwnBrands(serviceForMc, user.id)
+  const brandsRead = isStaff ? null : hasOwnBrands(serviceForMc, user.id, { openableOnly: true })
   const mcCapabilities = await getMcCapabilities(serviceForMc, user.id, user)
   const isExternal = mcCapabilities.kind === 'external'
   const hasBrands = mcCapabilities.kind === 'none' && brandsRead ? await brandsRead : false

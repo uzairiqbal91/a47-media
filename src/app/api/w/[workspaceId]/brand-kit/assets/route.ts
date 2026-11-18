@@ -8,6 +8,8 @@ import {
 } from '@/lib/workspace/resolve-workspace-actor'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { BRAND_KIT_BUCKET, persistAsset } from '@/lib/ingest/mirror-images'
+import { ensureWorkspaceBrandKitId, saveWorkspaceLogo } from '@/lib/brand/workspace-look'
+import { sniffRasterImage } from '@/lib/agent/chat-attachments'
 import { scoreUploadedBrandAsset } from '@/lib/ingest/score-brand-asset'
 import { dropStyleReferences, restoreVisualIdentity, roleLabel, StyleReferenceConflictError } from '@/lib/ingest/style-reference-roles'
 import {
@@ -499,13 +501,8 @@ export async function POST(
 
     // Validate file magic bytes (Content-Type is attacker-controlled) — same check as the avatar route.
     const buffer = Buffer.from(await file.arrayBuffer())
-    const isPNG = buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47
-    const isJPEG = buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff
-    const isGIF = buffer[0] === 0x47 && buffer[1] === 0x49 && buffer[2] === 0x46 && buffer[3] === 0x38
-    const isWebP =
-      buffer[0] === 0x52 && buffer[1] === 0x49 && buffer[2] === 0x46 && buffer[3] === 0x46 &&
-      buffer[8] === 0x57 && buffer[9] === 0x45 && buffer[10] === 0x42 && buffer[11] === 0x50
-    if (!isPNG && !isJPEG && !isGIF && !isWebP) {
+    // ENG-2131: the one raster check (PNG, JPEG, GIF, WebP; never SVG or a page), shared with my_brand.
+    if (!sniffRasterImage(buffer)) {
       return NextResponse.json(
         { error: 'File content does not match a supported image format' },
         { status: 400 },
@@ -522,22 +519,13 @@ export async function POST(
       .eq('id', workspaceId)
       .single()
 
-    let brandKitId = workspace?.brand_kit_id as string | null | undefined
-    if (!brandKitId) {
-      const { data: newKit, error: kitError } = await client
-        .from('brand_kits')
-        .insert({ client_workspace_id: workspaceId })
-        .select('id')
-        .single()
-      if (kitError || !newKit) {
-        console.error('[brand-kit/assets] failed to create brand kit:', kitError?.message)
-        return NextResponse.json({ error: 'Failed to create brand kit' }, { status: 500 })
-      }
-      brandKitId = newKit.id
-      await client.from('client_workspaces').update({ brand_kit_id: brandKitId }).eq('id', workspaceId)
-    }
-    if (!brandKitId) {
-      return NextResponse.json({ error: 'Failed to prepare brand kit' }, { status: 500 })
+    // ENG-2131: the shared helper also reuses a kit made for this workspace but never linked.
+    let brandKitId: string
+    try {
+      brandKitId = await ensureWorkspaceBrandKitId(client, workspaceId, (workspace?.brand_kit_id as string | null | undefined) ?? null)
+    } catch (kitError) {
+      console.error('[brand-kit/assets] failed to create brand kit:', (kitError as Error).message)
+      return NextResponse.json({ error: 'Failed to create brand kit' }, { status: 500 })
     }
 
     // A set that is not this workspace's is "not found" BEFORE the bytes are stored, so a bad id
@@ -564,46 +552,38 @@ export async function POST(
     let persistedId: string | null = null
     let wasSwitchedOff = false
     try {
-      // A workspace has one active primary logo. Archive previous logos instead of turning them
-      // into generic image references; an old publisher mark must never leak into Seedream style
-      // conditioning after a replacement.
       if (kind === 'logo') {
-        await client
-          .from('brand_kit_assets')
-          .update({ is_usable: false })
-          .eq('client_workspace_id', workspaceId)
-          .eq('kind', 'logo')
-      }
-      const persisted = await persistAsset(
-        client,
-        {
+        // A workspace has one active primary logo: the previous one is switched off, and a picture
+        // already stored as an image is promoted. ENG-2131: the same write my_brand makes from chat.
+        persistedId = (await saveWorkspaceLogo(client, {
+          workspaceId,
           brandKitId,
-          clientWorkspaceId: workspaceId,
-          ingestRunId: null,
-          sourceUrl: '',
-          kind,
-          caption: null,
-        },
-        { storagePath, sha1, sourceUrl: '' },
-      )
-      persistedId = persisted.id
-      if (setId) {
-        // Content-addressed dedupe may have found a row the grader had switched off; the set item
-        // records that it came back on by joining (ENG-788).
-        const { data: priorRow } = await client
-          .from('brand_kit_assets')
-          .select('is_usable')
-          .eq('id', persisted.id)
-          .maybeSingle()
-        wasSwitchedOff = (priorRow as { is_usable?: boolean | null } | null)?.is_usable === false
-      }
-      // Content-addressed dedupe may resolve an asset previously uploaded as a generic image.
-      // Explicitly promote that row so the carousel renderer's `kind = logo` lookup can find it.
-      if (kind === 'logo') {
-        await client
-          .from('brand_kit_assets')
-          .update({ kind: 'logo', is_usable: true })
-          .eq('id', persisted.id)
+          asset: { storagePath, sha1, sourceUrl: '' },
+        })).id
+      } else {
+        const persisted = await persistAsset(
+          client,
+          {
+            brandKitId,
+            clientWorkspaceId: workspaceId,
+            ingestRunId: null,
+            sourceUrl: '',
+            kind,
+            caption: null,
+          },
+          { storagePath, sha1, sourceUrl: '' },
+        )
+        persistedId = persisted.id
+        if (setId) {
+          // Content-addressed dedupe may have found a row the grader had switched off; the set item
+          // records that it came back on by joining (ENG-788).
+          const { data: priorRow } = await client
+            .from('brand_kit_assets')
+            .select('is_usable')
+            .eq('id', persisted.id)
+            .maybeSingle()
+          wasSwitchedOff = (priorRow as { is_usable?: boolean | null } | null)?.is_usable === false
+        }
       }
     } catch (persistError) {
       console.error('[brand-kit/assets] persist failed:', (persistError as Error).message)

@@ -10,11 +10,13 @@
  *     next use").
  * Asking quotes and charges nothing. Before the switch a customer keeps their own brand, exactly as before.
  *
- * "Their brands" are the brands they made in chat (`listOwnBrands`: their own, non-personal, made with
- * `add_brand`). Staff name an agency client's workspace with workspaceId, as before.
+ * "Their brands" are `listOwnBrands`. For staff (ENG-2131) that is every non-personal workspace they own,
+ * made in chat or in Mission Control, so a staff member who owns several is asked which one. A customer
+ * gets only the brands they can open (`openableOnly`), never a Mission Control workspace they created.
+ * Staff name someone else's workspace with workspaceId.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { listOwnBrands, type OwnBrand } from '@/lib/workspace/own-brands'
+import { listOwnBrands, ownBrandLine, truncatedBrandsLine, type OwnBrand, type OwnBrandList } from '@/lib/workspace/own-brands'
 import { personalBrandRetired } from '@/lib/workspace/brand-launch'
 import { findPersonalWorkspaceId } from '@/lib/workspace/provision-personal-workspace'
 import { isStaffActor } from '@/lib/workspace/resolve-workspace-actor'
@@ -42,10 +44,12 @@ export const NO_BRAND_TEXT =
 export const FIRST_BRAND_FROM_PERSONAL_TEXT =
   `Ask "Which brand is this for? What's its website?", then call add_brand with its name and website. Your saved colours, logo and voice move into that brand. ${NOTHING}`
 
-export function whichBrandText(brands: OwnBrand[]): string {
+export function whichBrandText(list: OwnBrandList): string {
+  const cut = truncatedBrandsLine(list)
   return [
     'Which brand is this for? Ask, then call again with its workspaceId:',
-    ...brands.map((brand) => `- ${brand.name} (${brand.id})${brand.live ? '' : ', voice not set up yet'}`),
+    ...list.brands.map(ownBrandLine),
+    ...(cut ? [cut] : []),
     `For a new brand, call add_brand. ${NOTHING}`,
   ].join('\n')
 }
@@ -58,16 +62,16 @@ export async function pickBrandWhenNoneNamed(
   const staff = await (deps.isStaff ?? isStaffActor)(service, publisherId)
   if (!personalBrandRetired(staff)) return { kind: 'own' }
 
-  let brands: OwnBrand[]
+  let list: OwnBrandList
   try {
-    brands = await (deps.listBrands ?? listOwnBrands)(service, publisherId)
+    list = await (deps.listBrands ?? listOwnBrands)(service, publisherId, { openableOnly: !staff })
   } catch (error) {
     console.error('[mcp/pick-brand] brand list failed', error instanceof Error ? error.message : 'unknown')
     return { kind: 'unread', text: PICK_RETRY }
   }
-  const only = brands.length === 1 ? brands[0] : undefined
+  const only: OwnBrand | undefined = list.total === 1 ? list.brands[0] : undefined
   if (only) return { kind: 'brand', workspaceId: only.id, name: only.name }
-  if (brands.length > 1) return { kind: 'ask', text: whichBrandText(brands) }
+  if (list.total > 1) return { kind: 'ask', text: whichBrandText(list) }
 
   const personal = await (deps.findPersonal ?? findPersonalWorkspaceId)(service, publisherId)
   return { kind: 'ask', text: personal ? FIRST_BRAND_FROM_PERSONAL_TEXT : NO_BRAND_TEXT }

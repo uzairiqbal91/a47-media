@@ -35,8 +35,7 @@ Show these only when they ask.
 | The menu | `list_ad_templates` | Nine hook patterns, one template per format, and the styles. Free. |
 | The quote ref and hooks | `make_ad` | Pass `quoteRef`, `confirmedUsageCents`, and the same `hooks`. Their own line goes in `hooks`. |
 | A check | `check_ad` | One library ad (`adId` or `mediaId`). The first call quotes. Pass `quoteId` to run it. A brand with no saved rules is skipped. |
-| Workspace rules | `list_workspaces`, `my_brand` | Workspaces on this account, and the saved colours, logo, voice and style. |
-
+| Workspace rules | `list_workspaces`, `my_brand` | Workspaces on this account, and the saved colours, logo, voice and style. With `workspaceId`, `my_brand` reads one brand (made in chat or Mission Control): its approved voice summary and version (`includeVoiceGuide` for the whole guide), any voice draft waiting, colours, fonts, logo and style. Pass `colors`, `fonts` (`heading`, `body`) or `logoUrl` (a PNG, JPEG, WebP or GIF) with it to change those (owner or staff, write connection only). |
 `make_ad` calls the quote ref `quoteRef`. `check_ad` and `resize_ad` call it `quoteId`.
 
 ## After they say yes
@@ -52,6 +51,8 @@ Leave `workspace_id` out when the account has one workspace, or one personal wor
 ## Not this guide
 
 Staff only, and not part of the casual or power-user directions: `setup_brand_from_store`, `search_ad_library`, `mode: "reel"` on `plan_ad` and `make_ad`, and the automation tools. Publishing is out of scope.
+
+`set_up_brand_voice` is staff only until the brands launch. On a brand made with `add_brand` it asks three questions, drafts, then `approveVersionId` approves. On a live brand made in Mission Control (staff only, always) it edits the full guide instead: with only `workspaceId` it returns the guide and its version number; `revisedGuide` with `baseVersionNumber` saves a held draft (writing limits kept, old version kept); `approveVersionId` applies that current draft at once, like "Apply without review" on the Brand screen.
 
 The names above are the B2C ads tools in `MCP_B2C_TOOL_NAMES` ([`src/lib/mcp/tool-access.ts`](../../src/lib/mcp/tool-access.ts)).
 
