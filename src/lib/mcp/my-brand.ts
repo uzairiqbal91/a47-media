@@ -44,8 +44,17 @@ export const myBrandInputSchema = z.object({
     body: z.string().trim().max(100).optional(),
   }).optional(),
   logoUrl: z.string().trim().max(2000).optional(),
+  /** ENG-2173: add one brand photo, from exactly one of these. Only with workspaceId. */
+  addReferenceImage: z.object({
+    url: z.string().trim().max(2000).optional(),
+    referenceChoice: z.number().int().min(1).max(100).optional(),
+    photoToken: z.string().trim().max(4000).optional(),
+  }).optional(),
   voice: z.string().max(MAX_GUIDELINES_LENGTH).optional(),
 })
+
+/** The my_brand tool description (the MCP route adds the reply guide). Kept here so a test pins it. */
+export const MY_BRAND_DESCRIPTION = "Reads this account's brand: colours, logo, fonts, written voice, and chosen style. Pass colors (primary, secondary, accent, background, text as hex), logoUrl, or voice to change only those. Leave a field out to keep it. Where this account has brands (made with add_brand or in Mission Control), it lists them with their workspaceIds instead. Pass workspaceId to read one brand: its approved voice summary and version, any newer voice draft waiting, colours, fonts, logo and chosen style (add includeVoiceGuide for the whole voice guide). It also lists its brand photos (each with an assetId and a title, and a preview link that lasts an hour: show it, never save it), how many pictures came from its website or social pages, and its style sets. With workspaceId, pass colors, fonts (heading and body font names) or logoUrl (a direct link to the logo picture) to change only those, or addReferenceImage with exactly one of url, referenceChoice or photoToken (from save_chat_photo) to add one brand photo (PNG, JPEG, WebP or GIF, up to 10 MB; a photo with lots of text is saved but switched off). referenceChoice is ONLY a number from the pick_reference list of this person's library, never a brand photo from this tool. Its owner or staff can change these, a review-only account cannot. A brand's voice is changed with set_up_brand_voice, never here."
 
 export const setupBrandFromStoreInputSchema = z.object({
   storeUrl: z.string().trim().url().max(2000),
@@ -110,14 +119,23 @@ export const READ_ONLY_BRAND_EDIT =
   'This connection can read the brand but cannot change it. Reconnect and allow creating media, then try again. Nothing was changed.'
 
 /** Whether a my_brand call changes anything (colours, fonts, logo or voice), as opposed to reading. */
-export function myBrandEdits(input: { colors?: unknown; fonts?: unknown; logoUrl?: unknown; voice?: unknown }): boolean {
+export function myBrandEdits(input: {
+  colors?: unknown
+  fonts?: unknown
+  logoUrl?: unknown
+  addReferenceImage?: unknown
+  voice?: unknown
+}): boolean {
   // An empty colours or fonts object, or blank values in one, change nothing (ENG-2131).
   const supplied = (value: unknown) => value && typeof value === 'object'
     ? Object.values(value as Record<string, unknown>).some(hasEditValue)
     : value !== undefined
-  return supplied(input.colors) || supplied(input.fonts) || input.logoUrl !== undefined || input.voice !== undefined
+  return supplied(input.colors) || supplied(input.fonts) || supplied(input.addReferenceImage)
+    || input.logoUrl !== undefined || input.voice !== undefined
 }
 
+const PHOTOS_NEED_WORKSPACE =
+  "Brand photos are added per brand. Call my_brand with the brand's workspaceId and addReferenceImage. Nothing was changed."
 const FONTS_NEED_WORKSPACE =
   "Fonts are set per brand. Call my_brand with the brand's workspaceId and fonts. Nothing was changed."
 
@@ -134,6 +152,7 @@ export async function runMyBrand(
     return runWorkspaceBrand(service, userId, { workspaceId, ...rest }, deps.workspaceBrand)
   }
   if (myBrandEdits({ fonts: input.fonts })) return { ok: false, text: FONTS_NEED_WORKSPACE }
+  if (myBrandEdits({ addReferenceImage: input.addReferenceImage })) return { ok: false, text: PHOTOS_NEED_WORKSPACE }
   const colors = suppliedColors(input.colors)
   const editing = colors !== null || input.logoUrl !== undefined || input.voice !== undefined
   // ENG-2119: once this person's own brand is retired, each brand has its own look and voice.

@@ -17,6 +17,7 @@ import {
   scoreBrandKitAssets,
   scoreIngestRunAssets,
   scoreUnscoredBrandAssets,
+  scoreUploadedBrandAsset,
 } from '@/lib/ingest/score-brand-asset'
 
 const WS = '11111111-1111-1111-1111-111111111111'
@@ -267,5 +268,30 @@ describe('the selectors — "unscored" means text_density IS NULL for every call
     const { service } = fakeService([])
     await expect(scoreUnscoredBrandAssets(service)).resolves.toEqual({ picked: 0, scored: 0, switchedOff: 0, rolesDropped: 0, droppedFromSelectionIn: [] })
     expect(visionMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('scoreUploadedBrandAsset — only an uploaded single picture, once (ENG-2173 review)', () => {
+  it('asks only for an unscored, uploaded image outside any set: never a logo, a read picture or a scored one', async () => {
+    visionMock.mockResolvedValue('{"text_density":0.05}')
+    const { service, queries } = fakeService([asset('up')])
+    await scoreUploadedBrandAsset(service, { brandKitId: 'kit-1', sha1: 'abc' })
+    const filters = queries.filter((q) => q.method === 'eq' || q.method === 'is').map((q) => [q.method, ...q.args])
+    expect(filters).toEqual(expect.arrayContaining([
+      ['eq', 'brand_kit_id', 'kit-1'],
+      ['eq', 'sha1', 'abc'],
+      ['eq', 'kind', 'image'],
+      ['is', 'ingest_run_id', null],
+      ['is', 'text_density', null],
+      ['is', 'brand_kit_reference_set_items', null],
+    ]))
+    expect(visionMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('no matching row (a logo, a read picture, a set slide or one already scored) grades nothing', async () => {
+    const { service, updates } = fakeService([])
+    await scoreUploadedBrandAsset(service, { brandKitId: 'kit-1', sha1: 'abc' })
+    expect(visionMock).not.toHaveBeenCalled()
+    expect(updates).toEqual([])
   })
 })

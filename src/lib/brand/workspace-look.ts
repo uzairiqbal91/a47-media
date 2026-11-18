@@ -16,6 +16,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { parseBrandColorOverrides, type BrandColorOverrides } from '@/lib/brand/brand-color-overrides'
 import { normalizeFontFamily } from '@/lib/brand/font-file'
 import { BRAND_KIT_BUCKET, persistAsset, type MirroredAsset, type PersistedAsset } from '@/lib/ingest/mirror-images'
+import { scoreUploadedBrandAsset } from '@/lib/ingest/score-brand-asset'
 
 export type FontRole = 'heading' | 'body' | 'accent'
 
@@ -143,6 +144,163 @@ export async function storeBrandPicture(
   const { error } = await client.storage.from(BRAND_KIT_BUCKET).upload(storagePath, params.bytes, { contentType: params.mime, upsert: true })
   if (error) throw new Error(`Picture could not be stored: ${error.message}`)
   return { storagePath, sha1, sourceUrl: params.sourceUrl }
+}
+
+/** Which step of saving a reference photo failed: the file, or its row. */
+export class ReferenceImageSaveError extends Error {
+  constructor(readonly stage: 'upload' | 'persist' | 'read', message: string) {
+    super(message)
+    this.name = 'ReferenceImageSaveError'
+  }
+}
+
+/** Where a picture already in the brand kit is, so a reply never claims it was added. */
+export type PicturePlacement =
+  | { kind: 'brand_photo' }
+  | { kind: 'logo' }
+  | { kind: 'set'; setName: string | null }
+  | { kind: 'read'; source: string | null }
+
+export type SavedReferenceImage = {
+  id: string
+  /** The same picture was already in the brand kit (content-addressed): nothing was stored or graded again. */
+  reused: boolean
+  placement: PicturePlacement
+  brandKitId: string
+  /** After the text grader: false when it switched the photo off (or a person had). */
+  usable: boolean
+  textDensity: number | null
+}
+
+type ExistingPicture = { id: string; kind: string; ingest_run_id: string | null; is_usable: boolean | null; text_density: number | null }
+
+const EXISTING_COLUMNS = 'id, kind, ingest_run_id, is_usable, text_density'
+
+/** The kit's row for this picture's bytes (one per kit and sha1), or null. Throws on a failed read. */
+async function pictureInKit(client: SupabaseClient, brandKitId: string, sha1: string): Promise<ExistingPicture | null> {
+  const { data, error } = await client.from('brand_kit_assets').select(EXISTING_COLUMNS).eq('brand_kit_id', brandKitId).eq('sha1', sha1).maybeSingle()
+  if (error) throw new Error(`Brand pictures could not be read: ${error.message}`)
+  return (data as ExistingPicture | null) ?? null
+}
+
+/** Whether any row still points at this stored file. Unknown counts as yes: a file is never removed on a guess. */
+async function fileInUse(client: SupabaseClient, storagePath: string): Promise<boolean> {
+  const { count, error } = await client.from('brand_kit_assets').select('id', { count: 'exact', head: true }).eq('storage_path', storagePath)
+  return Boolean(error) || (count ?? 1) > 0
+}
+
+/**
+ * Remove a file THIS call stored, after its row could not be saved, unless some row uses it (a picture of
+ * the same bytes saved meanwhile). Never throws.
+ */
+export async function removeUnusedPicture(client: SupabaseClient, storagePath: string): Promise<void> {
+  try {
+    if (await fileInUse(client, storagePath)) return
+    const { error } = await client.storage.from(BRAND_KIT_BUCKET).remove([storagePath])
+    if (error) console.error('[workspace-look] failed to roll back uploaded object:', error.message)
+  } catch (error) {
+    console.error('[workspace-look] failed to roll back uploaded object:', (error as Error).message)
+  }
+}
+
+async function placementOf(client: SupabaseClient, row: ExistingPicture): Promise<PicturePlacement> {
+  if (row.kind === 'logo') return { kind: 'logo' }
+  const { data: item } = await client.from('brand_kit_reference_set_items').select('set_id').eq('asset_id', row.id).limit(1).maybeSingle()
+  const setId = (item as { set_id?: string } | null)?.set_id
+  if (setId) {
+    const { data: set } = await client.from('brand_kit_reference_sets').select('name').eq('id', setId).maybeSingle()
+    return { kind: 'set', setName: (set as { name?: string } | null)?.name ?? null }
+  }
+  if (row.ingest_run_id) {
+    const { data: run } = await client.from('brand_kit_ingest_runs').select('source_type').eq('id', row.ingest_run_id).maybeSingle()
+    return { kind: 'read', source: (run as { source_type?: string } | null)?.source_type ?? null }
+  }
+  return { kind: 'brand_photo' }
+}
+
+type Grader = (client: SupabaseClient, input: { brandKitId: string; sha1: string }) => Promise<void>
+
+async function gradedState(client: SupabaseClient, id: string): Promise<{ usable: boolean; textDensity: number | null }> {
+  const { data } = await client.from('brand_kit_assets').select('is_usable, text_density').eq('id', id).maybeSingle()
+  const row = data as { is_usable?: boolean | null; text_density?: number | null } | null
+  return { usable: row?.is_usable !== false, textDensity: typeof row?.text_density === 'number' ? row.text_density : null }
+}
+
+/**
+ * ENG-2173 — one brand photo, exactly as one file dropped on the Brand screen (not in a set): stored in
+ * the kit's private bucket at the content-addressed path, saved as a `kind = 'image'` row with no ingest
+ * run (which marks it uploaded), then graded for text (#345) so a text-heavy picture is kept out of image
+ * conditioning. The bytes must already be checked to be a raster picture under the size cap.
+ *
+ * The kit is asked for the picture's bytes FIRST (as the promote route does). When it already holds them
+ * (an uploaded photo, a picture read from the website or social pages, a set slide or the logo) nothing
+ * is stored, no file is touched, and the row is left as it is; only an uploaded photo the grader never
+ * scored is graded. A file this call stored is removed after a failed row only when no row uses it.
+ */
+export async function saveWorkspaceReferenceImage(
+  client: SupabaseClient,
+  params: {
+    workspaceId: string
+    brandKitId: string | null
+    bytes: Buffer
+    mime: string
+    ext: string
+    /** Provenance only: a durable link, or '' for an upload. */
+    sourceUrl: string
+  },
+  deps: { score?: Grader } = {},
+): Promise<SavedReferenceImage> {
+  const brandKitId = await ensureWorkspaceBrandKitId(client, params.workspaceId, params.brandKitId)
+  const score = deps.score ?? scoreUploadedBrandAsset
+  const sha1 = createHash('sha1').update(params.bytes).digest('hex')
+  let existing: ExistingPicture | null
+  try {
+    existing = await pictureInKit(client, brandKitId, sha1)
+  } catch (error) {
+    throw new ReferenceImageSaveError('read', (error as Error).message)
+  }
+
+  if (!existing) {
+    let asset: MirroredAsset
+    try {
+      asset = await storeBrandPicture(client, { ...params, brandKitId })
+    } catch (error) {
+      throw new ReferenceImageSaveError('upload', (error as Error).message)
+    }
+    let persisted: PersistedAsset
+    try {
+      persisted = await persistAsset(
+        client,
+        { brandKitId, clientWorkspaceId: params.workspaceId, ingestRunId: null, sourceUrl: asset.sourceUrl, kind: 'image', caption: null },
+        asset,
+      )
+    } catch (error) {
+      await removeUnusedPicture(client, asset.storagePath)
+      throw new ReferenceImageSaveError('persist', (error as Error).message)
+    }
+    if (!persisted.reused) {
+      // Best effort and never throws: an unscored photo fails open (still usable).
+      await score(client, { brandKitId, sha1 })
+      return { id: persisted.id, reused: false, placement: { kind: 'brand_photo' }, brandKitId, ...(await gradedState(client, persisted.id)) }
+    }
+    // Someone saved the same bytes between the read and the insert: report their row.
+    existing = await pictureInKit(client, brandKitId, sha1).catch(() => null)
+    if (!existing) return { id: persisted.id, reused: true, placement: { kind: 'brand_photo' }, brandKitId, ...(await gradedState(client, persisted.id)) }
+  }
+
+  const placement = await placementOf(client, existing)
+  if (placement.kind === 'brand_photo' && existing.text_density === null) {
+    await score(client, { brandKitId, sha1 })
+    return { id: existing.id, reused: true, placement, brandKitId, ...(await gradedState(client, existing.id)) }
+  }
+  return {
+    id: existing.id,
+    reused: true,
+    placement,
+    brandKitId,
+    usable: existing.is_usable !== false,
+    textDensity: existing.text_density,
+  }
 }
 
 /**

@@ -5,14 +5,18 @@ vi.mock('@/lib/ingest/mirror-images', () => ({
   BRAND_KIT_BUCKET: 'brand-kit-assets',
   persistAsset: vi.fn(async () => ({ id: 'asset-1', reused: false })),
 }))
+vi.mock('@/lib/ingest/score-brand-asset', () => ({ scoreUploadedBrandAsset: vi.fn(async () => {}) }))
 
 import { persistAsset } from '@/lib/ingest/mirror-images'
 import {
   catalogFontForFamily,
   ensureWorkspaceBrandKitId,
   mergeWorkspaceColorOverrides,
+  ReferenceImageSaveError,
   saveWorkspaceLogo,
+  saveWorkspaceReferenceImage,
 } from '../workspace-look'
+import { scoreUploadedBrandAsset } from '@/lib/ingest/score-brand-asset'
 
 type Answer = { data?: unknown; error?: { message: string; code?: string } | null }
 
@@ -26,7 +30,7 @@ function client(answer: (table: string, ops: Array<[string, ...unknown[]]>) => A
     const ops: Array<[string, ...unknown[]]> = []
     calls.push(['from', table])
     const q: Record<string, unknown> = {}
-    for (const name of ['select', 'eq', 'neq', 'update', 'insert']) {
+    for (const name of ['select', 'eq', 'neq', 'update', 'insert', 'limit']) {
       q[name] = (...args: unknown[]) => { calls.push([name, ...args]); ops.push([name, ...args]); return q }
     }
     const done = async () => ({ error: null, ...answer(table, ops) })
@@ -114,5 +118,94 @@ describe('workspace look writes (ENG-2131)', () => {
     const { client: c, calls } = client()
     await expect(ensureWorkspaceBrandKitId(c, 'ws-1', 'kit-1')).resolves.toBe('kit-1')
     expect(calls).toEqual([])
+  })
+})
+
+describe('saveWorkspaceReferenceImage (ENG-2173, one brand photo as on the Brand screen)', () => {
+  type Rows = { existing?: Record<string, unknown> | null; afterInsert?: Record<string, unknown> | null; set?: { set_id: string; name: string } | null; run?: string | null; graded?: Record<string, unknown>; fileUsers?: number }
+  /** The kit's rows as the save reads them, and the storage calls it makes. */
+  function kit(rows: Rows = {}, upload: { error: unknown } = { error: null }) {
+    let sha1Reads = 0
+    const base = client((table, ops) => {
+      const has = (name: string, column?: string) => ops.some(([n, c]) => n === name && (column === undefined || c === column))
+      if (table === 'brand_kit_assets' && has('eq', 'sha1')) {
+        sha1Reads += 1
+        return { data: sha1Reads === 1 ? rows.existing ?? null : rows.afterInsert ?? rows.existing ?? null }
+      }
+      if (table === 'brand_kit_assets' && has('eq', 'storage_path')) return { count: rows.fileUsers ?? 0 } as Answer
+      if (table === 'brand_kit_assets') return { data: rows.graded ?? { is_usable: null, text_density: 0.01 } }
+      if (table === 'brand_kit_reference_set_items') return { data: rows.set ? { set_id: rows.set.set_id } : null }
+      if (table === 'brand_kit_reference_sets') return { data: rows.set ? { name: rows.set.name } : null }
+      if (table === 'brand_kit_ingest_runs') return { data: rows.run ? { source_type: rows.run } : null }
+      return {}
+    })
+    const uploads: string[] = []
+    const removed: string[][] = []
+    const storage = { from: () => ({ upload: async (path: string) => { uploads.push(path); return upload }, remove: async (paths: string[]) => { removed.push(paths); return { error: null } } }) }
+    return { client: Object.assign(base.client, { storage }) as SupabaseClient, uploads, removed }
+  }
+  const PICTURE = { workspaceId: 'ws-1', brandKitId: 'kit-1', bytes: Buffer.from('png-bytes'), mime: 'image/png', ext: 'png', sourceUrl: '' }
+  const UPLOADED = { id: 'old-1', kind: 'image', ingest_run_id: null, is_usable: true, text_density: 0.02 }
+
+  beforeEach(() => { vi.mocked(scoreUploadedBrandAsset).mockClear(); vi.mocked(persistAsset).mockClear() })
+
+  it('a new picture: stored at the content-addressed path, saved as an uploaded image row, graded once', async () => {
+    const { client: c, uploads } = kit()
+    const saved = await saveWorkspaceReferenceImage(c, PICTURE)
+    expect(uploads[0]).toMatch(/^ws-1\/kit-1\/[0-9a-f]{40}\.png$/)
+    expect(persistAsset).toHaveBeenCalledWith(c, expect.objectContaining({ kind: 'image', ingestRunId: null, clientWorkspaceId: 'ws-1', brandKitId: 'kit-1' }), expect.objectContaining({ storagePath: uploads[0] }))
+    expect(scoreUploadedBrandAsset).toHaveBeenCalledTimes(1)
+    expect(saved).toEqual({ id: 'asset-1', reused: false, placement: { kind: 'brand_photo' }, brandKitId: 'kit-1', usable: true, textDensity: 0.01 })
+  })
+
+  it('the same photo added again: no upload, no new row, no grading, and it says where it is', async () => {
+    const { client: c, uploads } = kit({ existing: UPLOADED })
+    const saved = await saveWorkspaceReferenceImage(c, PICTURE)
+    expect(uploads).toEqual([])
+    expect(persistAsset).not.toHaveBeenCalled()
+    expect(scoreUploadedBrandAsset).not.toHaveBeenCalled()
+    expect(saved).toMatchObject({ id: 'old-1', reused: true, placement: { kind: 'brand_photo' }, usable: true, textDensity: 0.02 })
+  })
+
+  it('an uploaded photo the grader never scored is graded now; nothing else ever is', async () => {
+    await saveWorkspaceReferenceImage(kit({ existing: { ...UPLOADED, text_density: null } }).client, PICTURE)
+    expect(scoreUploadedBrandAsset).toHaveBeenCalledTimes(1)
+    vi.mocked(scoreUploadedBrandAsset).mockClear()
+    const others: Array<[Rows, Record<string, unknown>]> = [
+      [{ existing: { ...UPLOADED, kind: 'logo', text_density: null } }, { kind: 'logo' }],
+      [{ existing: { ...UPLOADED, ingest_run_id: 'run-1', text_density: null }, run: 'website' }, { kind: 'read', source: 'website' }],
+      [{ existing: { ...UPLOADED, text_density: null }, set: { set_id: 'set-1', name: 'Red Signal' } }, { kind: 'set', setName: 'Red Signal' }],
+    ]
+    for (const [rows, placement] of others) {
+      const { client: c, uploads } = kit(rows)
+      await expect(saveWorkspaceReferenceImage(c, PICTURE)).resolves.toMatchObject({ reused: true, placement })
+      expect(uploads).toEqual([])
+    }
+    expect(scoreUploadedBrandAsset).not.toHaveBeenCalled()
+    expect(persistAsset).not.toHaveBeenCalled()
+  })
+
+  it('a failed upload says so; a failed row removes the stored file only when no row uses it', async () => {
+    await expect(saveWorkspaceReferenceImage(kit({}, { error: { message: 'down' } }).client, PICTURE)).rejects.toMatchObject({ stage: 'upload' })
+
+    vi.mocked(persistAsset).mockRejectedValueOnce(new Error('db down'))
+    const unused = kit()
+    const error = await saveWorkspaceReferenceImage(unused.client, PICTURE).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(ReferenceImageSaveError)
+    expect((error as ReferenceImageSaveError).stage).toBe('persist')
+    expect(unused.removed).toEqual([[unused.uploads[0]]])
+
+    // A row of the same bytes appeared meanwhile: its file is never removed.
+    vi.mocked(persistAsset).mockRejectedValueOnce(new Error('db down'))
+    const used = kit({ fileUsers: 1 })
+    await expect(saveWorkspaceReferenceImage(used.client, PICTURE)).rejects.toMatchObject({ stage: 'persist' })
+    expect(used.removed).toEqual([])
+  })
+
+  it('an existing row of these bytes means no upload at all, so a later failure can never delete its file', async () => {
+    const { client: c, uploads, removed } = kit({ existing: { ...UPLOADED, kind: 'logo' } })
+    await saveWorkspaceReferenceImage(c, PICTURE)
+    expect(uploads).toEqual([])
+    expect(removed).toEqual([])
   })
 })
