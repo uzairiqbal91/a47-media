@@ -3,7 +3,11 @@
  */
 import { readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+
+vi.mock('@/lib/net/safe-fetch', () => ({
+  safeFetch: (url: string, init?: RequestInit) => fetch(url, init),
+}))
 import { HEADLESS_DIRECTIVE } from '@/lib/automation/agent-runner'
 import { HEADLESS_FORBIDDEN_TOOLS } from '@/lib/agent/tool-registry'
 import { registerPostItTools, type PostItToolServer } from '@/lib/mcp/post-it-register'
@@ -14,15 +18,27 @@ import {
   type ClaimResult,
   type PostItPublisher,
   type PostItStore,
+  type PostItDeps,
+  type PostItToolResult,
+  type PreparedMedia,
   type ReadyPost,
 } from '@/lib/mcp/post-it'
+import { NO_WORKSPACE_YET, STAFF_NO_WORKSPACE } from '@/lib/mcp/account-workspaces'
 import {
+  POST_IT_CAPTION_NEEDED,
   POST_IT_INSTAGRAM_ONLY,
+  POST_IT_MEDIA_GONE,
   POST_IT_NOT_CONFIRMED,
+  POST_IT_REPLACED,
+  POST_IT_SCORE_UNCHECKED,
+  dedupeCarouselSlides,
   postItContentVersion,
   postItDailyCap,
   postItOutcomeLine,
   postItPreviewText,
+  probeMediaUrl,
+  providerLinkExpired,
+  readyQueueSummary,
   settleVendorPost,
   zonedDayStartIso,
 } from '@/lib/mcp/post-it-policy'
@@ -60,7 +76,7 @@ function makePost(partial: Partial<ReadyPost> = {}): ReadyPost {
   return post
 }
 
-function harness(options?: { role?: 'staff' | 'b2c'; cap?: number }) {
+function harness(options?: { role?: 'staff' | 'b2c'; cap?: number; pickWorkspace?: PostItDeps['pickWorkspace'] }) {
   let posts = [makePost()]
   const channels: ChannelAccount[] = [
     { platform: 'instagram', handle: 'northtea', connected: true, accountId: 'acct-1' },
@@ -70,6 +86,13 @@ function harness(options?: { role?: 'staff' | 'b2c'; cap?: number }) {
   let publishCalls = 0
   let publishImpl: PostItPublisher['publish'] = async () => ({ kind: 'not_confirmed' })
   let claimTail: Promise<void> = Promise.resolve()
+  let queueLine = ''
+  let prepareImpl: (post: ReadyPost) => Promise<PreparedMedia> = async (post) => ({
+    ok: true,
+    displayUrls: post.mediaUrls,
+    canonicalUrls: post.mediaUrls,
+    notes: [],
+  })
 
   function counted(workspaceId: string, accountId: string) {
     return [...approvals.values()].filter((row) =>
@@ -90,7 +113,15 @@ function harness(options?: { role?: 'staff' | 'b2c'; cap?: number }) {
       return channels.map((row) => ({ ...row }))
     },
     async readyPosts() {
-      return posts.filter((post) => !skipped.has(`${post.kind}:${post.id}`)).map((post) => ({ ...post }))
+      const visible = posts.filter((post) => !skipped.has(`${post.kind}:${post.id}`)).map((post) => ({ ...post }))
+      return { posts: visible, line: queueLine || readyQueueSummary({
+        shown: visible.length,
+        pendingReview: visible.length,
+        automationPending: visible.length,
+        skipped: 0,
+        busy: 0,
+        qualifying: visible.length,
+      }) }
     },
     async loadPost(_workspaceId, postId) {
       const post = posts.find((row) => row.id === postId && !skipped.has(`${row.kind}:${row.id}`))
@@ -112,6 +143,19 @@ function harness(options?: { role?: 'staff' | 'b2c'; cap?: number }) {
       return { accountId: rows[0]!.accountId!, handle: rows[0]!.handle ?? 'instagram' }
     },
     async createApproval(input) {
+      for (const row of approvals.values()) {
+        if (
+          row.workspaceId === input.workspaceId
+          && row.accountId === input.accountId
+          && row.targetKind === input.post.kind
+          && row.targetId === input.post.id
+          && !row.consumedAt
+          && row.attemptStatus == null
+        ) {
+          row.attemptStatus = 'voided'
+          row.resultText = POST_IT_REPLACED
+        }
+      }
       const row: ApprovalRecord = {
         id: randomUUID(),
         publisherId: input.publisherId,
@@ -134,12 +178,25 @@ function harness(options?: { role?: 'staff' | 'b2c'; cap?: number }) {
       const row = approvals.get(id)
       return row ? { ...row } : null
     },
+    async latestUnvoidedApproval(input) {
+      const rows = [...approvals.values()].filter((row) =>
+        row.publisherId === input.publisherId
+        && row.workspaceId === input.workspaceId
+        && row.targetKind === input.targetKind
+        && row.targetId === input.targetId
+        && row.contentVersion === input.contentVersion
+        && row.accountId === input.accountId
+        && row.attemptStatus !== 'voided')
+      const last = rows.at(-1)
+      return last ? { ...last } : null
+    },
     claimApproval(id, expected, limits) {
       return withClaimLock((): ClaimResult => {
         const row = approvals.get(id)
         if (!row || row.publisherId !== expected.publisherId || row.workspaceId !== expected.workspaceId) {
           return { outcome: 'lost' }
         }
+        if (row.attemptStatus === 'voided') return { outcome: 'voided' }
         if (row.consumedAt) return { outcome: 'consumed', record: { ...row } }
         if (Date.parse(row.expiresAt) <= expected.now) return { outcome: 'lost' }
         if (row.targetKind !== expected.targetKind || row.targetId !== expected.targetId) return { outcome: 'lost' }
@@ -193,6 +250,8 @@ function harness(options?: { role?: 'staff' | 'b2c'; cap?: number }) {
       publisher,
       now: () => NOW,
       dailyCap: options?.cap,
+      prepareMedia: async (post) => prepareImpl(post),
+      pickWorkspace: options?.pickWorkspace,
     })
   }
 
@@ -227,13 +286,28 @@ function harness(options?: { role?: 'staff' | 'b2c'; cap?: number }) {
     },
     publishCalls: () => publishCalls,
     setPublish(fn: PostItPublisher['publish']) { publishImpl = fn },
+    setPrepare(fn: (post: ReadyPost) => Promise<PreparedMedia>) { prepareImpl = fn },
+    setQueueLine(line: string) { queueLine = line },
   }
 }
 
-function approvalIdFrom(text: string): string {
-  const match = text.match(/approval_id: ([0-9a-f-]{36})/)
-  if (!match?.[1]) throw new Error(`no approval id in ${text}`)
-  return match[1]
+function approvalIdFrom(result: PostItToolResult): string {
+  const id = result.structuredContent?.approvalId
+    ?? (result._meta?.['a47/post'] as { approvalId?: string } | undefined)?.approvalId
+  if (!id) throw new Error('no approval id on the card')
+  return id
+}
+
+const UUID_IN_TEXT = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
+
+/** Same age rule as create_post_it_approval: strictly older, never the new id. */
+function olderPreviewIsVoided(
+  row: { id: string; createdAt: string },
+  created: { id: string; createdAt: string },
+): boolean {
+  if (row.id === created.id) return false
+  if (row.createdAt < created.createdAt) return true
+  return row.createdAt === created.createdAt && row.id < created.id
 }
 
 describe('post_it rules', () => {
@@ -267,13 +341,17 @@ describe('post_it rules', () => {
     expect(box.publishCalls()).toBe(0)
     expect(text).toContain('North Tea · @northtea')
     expect(text).toContain('A quiet cup.')
-    expect(text).toContain('Media: https://cdn.example.com/cup.jpg')
+    expect(text).toContain('1 image')
+    expect(text).not.toContain('https://cdn.example.com/cup.jpg')
     expect(text).toContain('AI score: 82')
     expect(text).toContain('Today: 0 of 3')
     expect(text).toContain('Reply yes to post this to @northtea')
+    expect(text).not.toMatch(UUID_IN_TEXT)
     expect(text).not.toMatch(/uploading/i)
+    expect(result.structuredContent?.mediaUrls).toEqual(['https://cdn.example.com/cup.jpg'])
     expect(result.structuredContent?.mode).toBe('preview')
-    expect(result.structuredContent?.approvalId).toBe(approvalIdFrom(text))
+    expect(result.structuredContent?.approvalId).toMatch(UUID_IN_TEXT)
+    expect(result._meta?.['a47/post']).toMatchObject({ approvalId: result.structuredContent?.approvalId })
   })
 
   it('warns on a low score and still allows confirm', async () => {
@@ -285,7 +363,7 @@ describe('post_it rules', () => {
     const confirmed = await box.call('post_it', {
       post_id: POST,
       confirm: true,
-      approval_id: approvalIdFrom(preview.content[0]?.text ?? ''),
+      approval_id: approvalIdFrom(preview),
     })
     expect(confirmed.content[0]?.text).toBe('https://www.instagram.com/p/abc')
     expect(box.publishCalls()).toBe(1)
@@ -298,10 +376,40 @@ describe('post_it rules', () => {
     expect(box.publishCalls()).toBe(0)
   })
 
+  it('confirms the latest preview from the post id when the text has no approval id', async () => {
+    const box = harness()
+    box.setPublish(async () => ({ kind: 'live', url: 'https://www.instagram.com/p/yes' }))
+    const first = await box.call('post_it', { post_id: POST })
+    const second = await box.call('post_it', { post_id: POST })
+    const confirmed = await box.call('post_it', { post_id: POST, confirm: true })
+    expect(confirmed.content[0]?.text).toBe('https://www.instagram.com/p/yes')
+    expect(confirmed.content[0]?.text).not.toMatch(UUID_IN_TEXT)
+    expect(box.publishCalls()).toBe(1)
+    const again = await box.call('post_it', { post_id: POST, confirm: true })
+    expect(again.content[0]?.text).toBe('https://www.instagram.com/p/yes')
+    expect(box.publishCalls()).toBe(1)
+    const stale = await box.call('post_it', { post_id: POST, confirm: true, approval_id: approvalIdFrom(first) })
+    expect(stale.content[0]?.text).toBe(POST_IT_REPLACED)
+    expect(approvalIdFrom(second)).not.toBe(approvalIdFrom(first))
+
+    const changed = harness()
+    const preview = await changed.call('post_it', { post_id: POST })
+    changed.setPosts([makePost({ caption: 'A different cup.' })])
+    const moved = await changed.call('post_it', { post_id: POST, confirm: true })
+    expect(moved.content[0]?.text).toBe('Failed: Ask for a preview first. Nothing was posted.')
+    expect(changed.publishCalls()).toBe(0)
+    const widget = await changed.call('post_it', {
+      post_id: POST,
+      confirm: true,
+      approval_id: approvalIdFrom(preview),
+    })
+    expect(widget.content[0]?.text).toContain('changed since the preview')
+  })
+
   it('rejects a changed post, a changed account, an expiry, and another person', async () => {
     const box = harness()
     const preview = await box.call('post_it', { post_id: POST })
-    const approvalId = approvalIdFrom(preview.content[0]?.text ?? '')
+    const approvalId = approvalIdFrom(preview)
 
     box.setPosts([makePost({ caption: 'A different cup.' })])
     const changed = await box.call('post_it', { post_id: POST, confirm: true, approval_id: approvalId })
@@ -330,7 +438,7 @@ describe('post_it rules', () => {
     const box = harness()
     box.setPublish(async () => ({ kind: 'not_confirmed' }))
     const preview = await box.call('post_it', { post_id: POST })
-    const approvalId = approvalIdFrom(preview.content[0]?.text ?? '')
+    const approvalId = approvalIdFrom(preview)
     const first = await box.call('post_it', { post_id: POST, confirm: true, approval_id: approvalId })
     const second = await box.call('post_it', { post_id: POST, confirm: true, approval_id: approvalId })
     expect(first.content[0]?.text).toBe(POST_IT_NOT_CONFIRMED)
@@ -343,7 +451,7 @@ describe('post_it rules', () => {
     const box = harness()
     box.setPublish(async () => { throw new Error('socket reset while uploading') })
     const preview = await box.call('post_it', { post_id: POST })
-    const approvalId = approvalIdFrom(preview.content[0]?.text ?? '')
+    const approvalId = approvalIdFrom(preview)
     const first = await box.call('post_it', { post_id: POST, confirm: true, approval_id: approvalId })
     const second = await box.call('post_it', { post_id: POST, confirm: true, approval_id: approvalId })
     expect(first.content[0]?.text).toBe(POST_IT_NOT_CONFIRMED)
@@ -360,7 +468,7 @@ describe('post_it rules', () => {
     const capped = await box.call('post_it', {
       post_id: POST,
       confirm: true,
-      approval_id: approvalIdFrom(preview.content[0]?.text ?? ''),
+      approval_id: approvalIdFrom(preview),
     })
     expect(capped.content[0]?.text).toContain('The cap is 3.')
     expect(box.publishCalls()).toBe(0)
@@ -371,7 +479,7 @@ describe('post_it rules', () => {
     const gap = await later.call('post_it', {
       post_id: POST,
       confirm: true,
-      approval_id: approvalIdFrom(again.content[0]?.text ?? ''),
+      approval_id: approvalIdFrom(again),
     })
     expect(gap.content[0]?.text).toContain('3 hours apart')
     expect(later.publishCalls()).toBe(0)
@@ -393,12 +501,12 @@ describe('post_it rules', () => {
       box.call('post_it', {
         post_id: POST,
         confirm: true,
-        approval_id: approvalIdFrom(first.content[0]?.text ?? ''),
+        approval_id: approvalIdFrom(first),
       }),
       box.call('post_it', {
         post_id: POST_B,
         confirm: true,
-        approval_id: approvalIdFrom(second.content[0]?.text ?? ''),
+        approval_id: approvalIdFrom(second),
       }),
     ])
     const texts = [left.content[0]?.text ?? '', right.content[0]?.text ?? '']
@@ -418,12 +526,12 @@ describe('post_it rules', () => {
       spaced.call('post_it', {
         post_id: POST,
         confirm: true,
-        approval_id: approvalIdFrom(leftPreview.content[0]?.text ?? ''),
+        approval_id: approvalIdFrom(leftPreview),
       }),
       spaced.call('post_it', {
         post_id: POST_B,
         confirm: true,
-        approval_id: approvalIdFrom(rightPreview.content[0]?.text ?? ''),
+        approval_id: approvalIdFrom(rightPreview),
       }),
     ])
     const gapTexts = [one.content[0]?.text ?? '', two.content[0]?.text ?? '']
@@ -435,6 +543,56 @@ describe('post_it rules', () => {
   it('keeps the cap lock and the customer tool text in the files that ship', () => {
     const sql = readFileSync(new URL('../../../../supabase/migrations/20261118_01_post_it_approvals.sql', import.meta.url), 'utf8')
     expect(sql).toContain('pg_advisory_xact_lock')
+    expect(sql).toContain('The lock is per workspace and Instagram account')
+    const voidSql = readFileSync(new URL('../../../../supabase/migrations/20261118_02_post_it_approval_void.sql', import.meta.url), 'utf8')
+    expect(voidSql).toContain("'voided'")
+    expect(voidSql).toContain("IF v_row.attempt_status = 'voided' THEN")
+    expect(voidSql).toContain('CREATE OR REPLACE FUNCTION public.create_post_it_approval')
+    expect(voidSql).toContain('INSERT INTO public.post_it_approvals')
+    expect(voidSql).toContain("SET attempt_status = 'voided'")
+    const createSql = voidSql.slice(
+      voidSql.indexOf('CREATE OR REPLACE FUNCTION public.create_post_it_approval'),
+      voidSql.indexOf('REVOKE ALL ON FUNCTION public.create_post_it_approval'),
+    )
+    const claimSql = voidSql.slice(
+      voidSql.indexOf('CREATE OR REPLACE FUNCTION public.claim_post_it_approval'),
+      voidSql.indexOf('REVOKE ALL ON FUNCTION public.claim_post_it_approval'),
+    )
+    expect(createSql.indexOf('pg_advisory_xact_lock')).toBeGreaterThan(-1)
+    expect(createSql.indexOf('pg_advisory_xact_lock')).toBeLessThan(createSql.indexOf('INSERT INTO public.post_it_approvals'))
+    expect(createSql).toContain("hashtextextended('post_it:' || p_workspace_id::text || ':' || p_account_id, 0)")
+    expect(claimSql).toContain("hashtextextended('post_it:' || p_workspace_id::text || ':' || p_account_id, 0)")
+    expect(createSql).toContain('p_expires_at, clock_timestamp()')
+    expect(createSql.indexOf('p_expires_at, clock_timestamp()')).toBeLessThan(createSql.indexOf("SET attempt_status = 'voided'"))
+    expect(createSql).toContain('created_at < v_row.created_at')
+    expect(createSql).toContain('created_at = v_row.created_at AND id < v_row.id')
+    expect(createSql).toContain('id <> v_row.id')
+    expect(claimSql.indexOf('pg_advisory_xact_lock')).toBeLessThan(claimSql.indexOf("v_row.attempt_status = 'voided'"))
+    expect(olderPreviewIsVoided(
+      { id: 'a', createdAt: '2026-11-18T12:00:00.000Z' },
+      { id: 'b', createdAt: '2026-11-18T12:00:01.000Z' },
+    )).toBe(true)
+    expect(olderPreviewIsVoided(
+      { id: 'b', createdAt: '2026-11-18T12:00:01.000Z' },
+      { id: 'a', createdAt: '2026-11-18T12:00:00.000Z' },
+    )).toBe(false)
+    expect(olderPreviewIsVoided(
+      { id: 'a', createdAt: '2026-11-18T12:00:00.000Z' },
+      { id: 'b', createdAt: '2026-11-18T12:00:00.000Z' },
+    )).toBe(true)
+    expect(olderPreviewIsVoided(
+      { id: 'b', createdAt: '2026-11-18T12:00:00.000Z' },
+      { id: 'a', createdAt: '2026-11-18T12:00:00.000Z' },
+    )).toBe(false)
+    expect(olderPreviewIsVoided(
+      { id: 'b', createdAt: '2026-11-18T12:00:01.000Z' },
+      { id: 'b', createdAt: '2026-11-18T12:00:01.000Z' },
+    )).toBe(false)
+    expect(voidSql).toContain('REVOKE ALL ON FUNCTION public.create_post_it_approval(uuid, uuid, text, uuid, text, text, text, timestamptz, text) FROM PUBLIC, anon, authenticated;')
+    expect(voidSql).toContain('GRANT EXECUTE ON FUNCTION public.create_post_it_approval(uuid, uuid, text, uuid, text, text, text, timestamptz, text) TO service_role;')
+    const db = readFileSync(new URL('../post-it-db.ts', import.meta.url), 'utf8')
+    expect(db).toContain("rpc('create_post_it_approval'")
+    expect(db).not.toContain("attempt_status: 'voided'")
     expect(sql).toContain("attempt_status IN ('live', 'not_confirmed')")
     expect(sql).toContain('REVOKE ALL ON FUNCTION public.claim_post_it_approval(uuid, uuid, uuid, text, uuid, text, text, timestamptz, timestamptz, integer, integer, text) FROM PUBLIC, anon, authenticated;')
     expect(sql).toContain('GRANT EXECUTE ON FUNCTION public.claim_post_it_approval(uuid, uuid, uuid, text, uuid, text, text, timestamptz, timestamptz, integer, integer, text) TO service_role;')
@@ -450,32 +608,106 @@ describe('post_it rules', () => {
     }
   })
 
-  it('refuses a missing caption or media, and any platform other than Instagram', async () => {
+  it('refuses an empty caption or dead media before any approval, and any platform other than Instagram', async () => {
     const empty = harness()
     empty.setPosts([makePost({ caption: '  ' })])
     const preview = await empty.call('post_it', { post_id: POST })
-    const noCaption = await empty.call('post_it', {
-      post_id: POST,
-      confirm: true,
-      approval_id: approvalIdFrom(preview.content[0]?.text ?? ''),
-    })
-    expect(noCaption.content[0]?.text).toContain('no caption')
+    expect(preview.content[0]?.text).toBe(POST_IT_CAPTION_NEEDED)
+    expect(preview.content[0]?.text).not.toContain('Reply yes')
+    expect(preview.structuredContent?.approvalId).toBeUndefined()
+    expect(empty.approvals.size).toBe(0)
     expect(empty.publishCalls()).toBe(0)
 
+    const dead = harness()
+    dead.setPrepare(async () => ({ ok: false, message: POST_IT_MEDIA_GONE }))
+    const gone = await dead.call('post_it', { post_id: POST })
+    expect(gone.content[0]?.text).toBe(POST_IT_MEDIA_GONE)
+    expect(gone.content[0]?.text).not.toContain('Reply yes')
+    expect(gone.structuredContent).toBeUndefined()
+    expect(dead.approvals.size).toBe(0)
+    const confirmGone = await dead.call('post_it', { post_id: POST, confirm: true, approval_id: POST })
+    expect(confirmGone.content[0]?.text).toContain('That preview was not found.')
+    expect(dead.publishCalls()).toBe(0)
+
     const bare = harness()
-    bare.setPosts([makePost({ mediaUrls: [] })])
+    bare.setPrepare(async () => ({ ok: false, message: POST_IT_MEDIA_GONE }))
     const shown = await bare.call('post_it', { post_id: POST })
-    const noMedia = await bare.call('post_it', {
-      post_id: POST,
-      confirm: true,
-      approval_id: approvalIdFrom(shown.content[0]?.text ?? ''),
-    })
-    expect(noMedia.content[0]?.text).toContain('no media')
+    expect(shown.content[0]?.text).toBe(POST_IT_MEDIA_GONE)
 
     const other = harness()
     const tiktok = await other.call('post_it', { post_id: POST, platform: 'tiktok', confirm: true })
     expect(tiktok.content[0]?.text).toBe(POST_IT_INSTAGRAM_ONLY)
     expect(other.publishCalls()).toBe(0)
+  })
+
+  it('rechecks media at confirm time and does not publish a dead file', async () => {
+    const box = harness()
+    const preview = await box.call('post_it', { post_id: POST })
+    box.setPrepare(async () => ({ ok: false, message: POST_IT_MEDIA_GONE }))
+    const confirmed = await box.call('post_it', {
+      post_id: POST,
+      confirm: true,
+      approval_id: approvalIdFrom(preview),
+    })
+    expect(confirmed.content[0]?.text).toContain("media is gone")
+    expect(box.publishCalls()).toBe(0)
+  })
+
+  it('voids an older preview for the same post', async () => {
+    const box = harness()
+    box.setPublish(async () => ({ kind: 'live', url: 'https://www.instagram.com/p/fresh' }))
+    const first = await box.call('post_it', { post_id: POST })
+    const firstId = approvalIdFrom(first)
+    const second = await box.call('post_it', { post_id: POST })
+    const secondId = approvalIdFrom(second)
+    expect(secondId).not.toBe(firstId)
+    const status = await box.call('get_post_status', { approval_id: firstId })
+    expect(status.content[0]?.text).toBe(POST_IT_REPLACED)
+    expect(status.content[0]?.text).not.toMatch(UUID_IN_TEXT)
+    const stale = await box.call('post_it', { post_id: POST, confirm: true, approval_id: firstId })
+    expect(stale.content[0]?.text).toBe(POST_IT_REPLACED)
+    expect(box.publishCalls()).toBe(0)
+    const fresh = await box.call('post_it', { post_id: POST, confirm: true, approval_id: secondId })
+    expect(fresh.content[0]?.text).toBe('https://www.instagram.com/p/fresh')
+    expect(box.publishCalls()).toBe(1)
+  })
+
+  it('says how many pending reviews are hidden and why', async () => {
+    const box = harness()
+    box.setQueueLine(readyQueueSummary({
+      shown: 7,
+      pendingReview: 282,
+      automationPending: 5,
+      skipped: 0,
+      busy: 0,
+      qualifying: 7,
+    }))
+    const listed = await box.call('list_ready_posts')
+    expect(listed.content[0]?.text.startsWith('7 ready, 277 hidden because they are not automation drafts or completed ads.')).toBe(true)
+    const capped = readyQueueSummary({
+      shown: 20,
+      pendingReview: 280,
+      automationPending: 40,
+      skipped: 1,
+      busy: 2,
+      qualifying: 30,
+    })
+    expect(capped).toBe('20 ready, 10 hidden because this list shows the newest 20, 1 hidden because they were skipped, 2 hidden because they are already queued or posted, 240 hidden because they are not automation drafts or completed ads.')
+  })
+
+  it('tells staff how to pick a workspace and leaves the customer sentence alone', async () => {
+    const box = harness({
+      pickWorkspace: async () => ({ ok: false, message: NO_WORKSPACE_YET, isError: false }),
+    })
+    const staff = await box.call('list_ready_posts', { workspace_id: undefined })
+    expect(staff.content[0]?.text).toBe(STAFF_NO_WORKSPACE)
+    const customer = harness({
+      role: 'b2c',
+      pickWorkspace: async () => ({ ok: false, message: NO_WORKSPACE_YET, isError: false }),
+    })
+    const b2c = await customer.call('list_ready_posts', { workspace_id: undefined })
+    expect(b2c.content[0]?.text).toBe(mcpToolRoleRefusal('list_ready_posts'))
+    expect(NO_WORKSPACE_YET).toBe('This account is not on a workspace yet.')
   })
 
   it('strips the vendor waiting word from a failure', async () => {
@@ -485,7 +717,7 @@ describe('post_it rules', () => {
     const result = await box.call('post_it', {
       post_id: POST,
       confirm: true,
-      approval_id: approvalIdFrom(preview.content[0]?.text ?? ''),
+      approval_id: approvalIdFrom(preview),
     })
     expect(result.content[0]?.text).toBe('Failed: Still waiting to Instagram')
     expect(result.content[0]?.text).not.toMatch(/uploading/i)
@@ -495,7 +727,7 @@ describe('post_it rules', () => {
     const box = harness()
     box.setPublish(async () => ({ kind: 'live', url: 'https://www.instagram.com/p/live1' }))
     const preview = await box.call('post_it', { post_id: POST })
-    const approvalId = approvalIdFrom(preview.content[0]?.text ?? '')
+    const approvalId = approvalIdFrom(preview)
     const waiting = await box.call('get_post_status', { approval_id: approvalId })
     expect(waiting.content[0]?.text).toBe('Nothing has been posted yet.')
     expect(box.publishCalls()).toBe(0)
@@ -544,19 +776,72 @@ describe('post_it wording and widget', () => {
     expect(postItDailyCap(undefined)).toBe(3)
   })
 
+  it('keeps one copy of a repeated slide and flags a repaint name', () => {
+    const origin = 'https://proj.supabase.co/storage/v1/object/public/A47/CarouselVariants/run/v'
+    const doubled = dedupeCarouselSlides([
+      `${origin}/slide-4.png`,
+      `${origin}/slide-4-repeat.png`,
+      `${origin}/slide-5.png`,
+    ])
+    expect(doubled.urls.map((url) => url.split('/').pop())).toEqual(['slide-4-repeat.png', 'slide-5.png'])
+    expect(doubled.notes[0]).toContain('listed twice')
+    const repaint = dedupeCarouselSlides([`${origin}/slide-4-repeat.png`, `${origin}/slide-7-repeat.png`])
+    expect(repaint.urls).toHaveLength(2)
+    expect(repaint.notes[0]).toContain('sent once')
+    const text = postItPreviewText({
+      brandName: 'North Tea',
+      handle: 'northtea',
+      caption: 'A quiet cup.',
+      mediaUrls: repaint.urls,
+      mediaNotes: repaint.notes,
+      mediaKind: 'image',
+      aiScore: 70,
+      postedToday: 0,
+      dailyCap: 3,
+    })
+    expect(text).toContain('Carousel, 2 slides')
+    expect(text).not.toContain('https://')
+    expect(text).toContain('Reply yes to post this to @northtea')
+    expect(text).not.toMatch(UUID_IN_TEXT)
+  })
+
+  it('treats an expired Seedance link as dead and does not download it', async () => {
+    const stamped = Date.parse('2026-10-07T13:15:50.000Z')
+    const url = 'https://ark.tos.volces.com/clip.mp4?X-Tos-Date=20261007T131550Z&X-Tos-Expires=86400'
+    expect(providerLinkExpired(url, stamped + 86400 * 1000)).toBe(true)
+    expect(providerLinkExpired(url, stamped + 1000)).toBe(false)
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      fetchMock.mockResolvedValueOnce({ ok: false, status: 400 })
+      expect(await probeMediaUrl('https://cdn.example.com/missing.png')).toBe(false)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ method: 'HEAD' })
+      fetchMock.mockResolvedValueOnce({ ok: false, status: 405 })
+      fetchMock.mockResolvedValueOnce({ ok: true, status: 206 })
+      expect(await probeMediaUrl('https://cdn.example.com/range.png')).toBe(true)
+      expect(fetchMock.mock.calls.at(-1)?.[1]?.headers).toMatchObject({ Range: 'bytes=0-0' })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('writes a short text fallback', () => {
     const text = postItPreviewText({
       brandName: 'North Tea',
       handle: 'northtea',
       caption: 'A quiet cup.',
       mediaUrls: ['https://cdn.example.com/cup.jpg'],
+      mediaKind: 'image',
       aiScore: null,
       postedToday: 1,
       dailyCap: 3,
-      approvalId: '55555555-5555-4555-8555-555555555555',
     })
-    expect(text).toContain('AI score: not checked yet')
+    expect(text).toContain('1 image')
+    expect(text).not.toContain('https://cdn.example.com/cup.jpg')
+    expect(text).toContain(POST_IT_SCORE_UNCHECKED)
     expect(text).toContain('Reply yes to post this to @northtea')
+    expect(text).not.toMatch(UUID_IN_TEXT)
     expect(text.split('\n').length).toBeLessThan(12)
   })
 

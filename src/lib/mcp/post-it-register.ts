@@ -25,9 +25,11 @@ async function productionDeps(): Promise<PostItDeps> {
   const { createServiceClient } = await import('@/lib/supabase/server')
   const { createPostItStore } = await import('@/lib/mcp/post-it-db')
   const { publishReadyPost } = await import('@/lib/mcp/post-it-publish')
+  const { preparePostMedia } = await import('@/lib/mcp/post-it-media')
   const service = await createServiceClient()
   return {
     serviceClient: service,
+    prepareMedia: (post, ctx) => preparePostMedia(ctx.service ?? service, post, ctx.now),
     store: createPostItStore(service),
     publisher: {
       publish: async (input) => {
@@ -72,7 +74,7 @@ export function registerPostItTools(
     'list_ready_posts',
     {
       title: 'List ready posts',
-      description: 'Drafts waiting for a person to approve them: automation posts and make_ad videos. Each row has the brand, media, caption, AI check score when there is one, and when it was created. Free. Staff only. Nothing is posted.',
+      description: 'Drafts waiting for a person to approve them: automation posts and make_ad videos. The first line says how many are ready and how many pending reviews are hidden, and why. Each row has the brand, media, caption, AI check score when there is one, and when it was created. Free. Staff only. Nothing is posted.',
       inputSchema: z.object({ workspace_id: workspaceId }),
       annotations: { readOnlyHint: true },
     },
@@ -86,14 +88,15 @@ export function registerPostItTools(
       title: 'Post it',
       description: 'Preview one waiting Instagram post, then post it only after a person confirms. '
         + 'Without confirm, this shows the brand, handle, media, caption, AI score, and how many posts went out today. It does not post. '
-        + 'The preview includes one approval_id. To post, call again with confirm true and that same approval_id. '
+        + 'The approval id is on structuredContent and _meta, not in the text, so it is not read aloud. '
+        + 'A widget confirms with confirm true and that approval_id. A host that only has the text confirms with confirm true and the same post_id. The server uses the latest preview for that post, account, and version, with the same cap and gap. Do not read an id aloud. '
         + 'The reply is the live link, Failed and a reason, or "Not confirmed yet, do not post again". Do not call it again with the same approval_id to retry a post that is still unconfirmed. '
         + 'Instagram only. Staff only. Nothing is posted until confirm is true.',
       inputSchema: z.object({
         post_id: postId,
         workspace_id: workspaceId,
         confirm: z.boolean().optional().describe('True only after the person agrees to post this exact preview.'),
-        approval_id: z.uuid().optional().describe('The approval_id from the preview. Required when confirm is true.'),
+        approval_id: z.uuid().optional().describe('From structuredContent when the host has it. Omit it for a text host and pass the same post_id.'),
         platform: z.string().optional().describe('Only instagram is supported.'),
       }),
       annotations: { readOnlyHint: false },

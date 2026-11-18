@@ -104,6 +104,7 @@ import { createPost as createPostizPost } from '@/lib/social/postiz-client'
 import { preparePostizSubmission } from '@/lib/social/postiz-publish'
 import { isPostizConfigured } from '@/lib/social/social-vendor'
 import { prepareMediaForPostForMe } from '@/lib/social/prepare-media'
+import { dedupeCarouselSlides, keptSlideForRawIndex } from '@/lib/mcp/post-it-policy'
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { applyCaptionSources } from '@/lib/content/publish-sources'
@@ -1252,7 +1253,9 @@ export async function resolveMedia(
   if (isVideoCarouselContent(output.content)) {
     if (postType !== 'carousel' || !output.video_url) return items
     items.push({ url: await prepareMediaForPostForMe(output.video_url) })
-    for (const imgUrl of output.generated_image_urls ?? []) items.push({ url: await prepareMediaForPostForMe(imgUrl) })
+    for (const imgUrl of dedupeCarouselSlides(output.generated_image_urls ?? []).urls) {
+      items.push({ url: await prepareMediaForPostForMe(imgUrl) })
+    }
     return items
   }
 
@@ -1292,11 +1295,13 @@ export async function resolveMedia(
   // only that picture goes, including one past X's first 4. The Publish screen says which.
   if (output.generated_image_urls && output.generated_image_urls.length > 0) {
     const picked = options?.slideIndex
-    const urls = typeof picked === 'number'
-      ? output.generated_image_urls.slice(picked, picked + 1)
-      : postType === 'image_tweet'
-        ? output.generated_image_urls.slice(0, X_IMAGE_LIMIT)
-        : output.generated_image_urls
+    const deck = dedupeCarouselSlides(output.generated_image_urls).urls
+    if (typeof picked === 'number') {
+      const one = keptSlideForRawIndex(output.generated_image_urls, picked)
+      if (one) items.push({ url: await prepareMediaForPostForMe(one) })
+      return items
+    }
+    const urls = postType === 'image_tweet' ? deck.slice(0, X_IMAGE_LIMIT) : deck
     for (const imgUrl of urls) {
       items.push({ url: await prepareMediaForPostForMe(imgUrl) })
     }

@@ -55,7 +55,7 @@ COMMENT ON TABLE public.post_it_skips IS
   'A ready post a staff member skipped, with the reason. Service role only.';
 
 -- Cap and gap are decided in the same transaction as the claim.
--- The lock is the Instagram account, so two confirms for that account cannot both pass.
+-- The lock is per workspace and Instagram account, so two confirms for that pair cannot both pass.
 CREATE OR REPLACE FUNCTION public.post_it_account_stats(
   p_workspace_id uuid,
   p_account_id text,

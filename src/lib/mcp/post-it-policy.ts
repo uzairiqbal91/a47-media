@@ -4,6 +4,7 @@
  */
 
 import { createHash } from 'node:crypto'
+import { safeFetch } from '@/lib/net/safe-fetch'
 
 /** Per brand per day, unless POST_IT_DAY_CAP says otherwise. */
 export const POST_IT_DAILY_CAP = 3
@@ -13,14 +14,24 @@ export const POST_IT_MIN_GAP_MS = 3 * 60 * 60 * 1000
 export const POST_IT_APPROVAL_TTL_MS = 15 * 60 * 1000
 /** Below this, the preview warns. It does not block. */
 export const POST_IT_LOW_SCORE = 60
+/** How long a media check may take. HEAD first, then a one-byte GET if HEAD is not allowed. */
+export const POST_IT_MEDIA_TIMEOUT_MS = 4_000
+/** How many ready drafts the reply lists. The rest are counted in the hidden line. */
+export const POST_IT_READY_SHOW = 20
 
 export const POST_IT_NOT_CONFIRMED = 'Not confirmed yet, do not post again'
+export const POST_IT_MEDIA_GONE = "This draft's media is gone, so it can't be posted."
+export const POST_IT_PROVIDER_UNSAVED = "This video is still on the provider's link and is not in our storage, so it can't be posted."
+export const POST_IT_CAPTION_NEEDED = 'A caption is needed before this can be posted.'
+export const POST_IT_VIDEO_SAVING = 'This video is still being saved to our storage. Ask again in a moment. Nothing was posted.'
+export const POST_IT_REPLACED = 'This preview was replaced by a newer preview.'
+export const POST_IT_SCORE_UNCHECKED = 'AI score: not checked yet. Staff can run check_ad to score it.'
 export const POST_IT_INSTAGRAM_ONLY = 'Only Instagram is supported right now.'
 export const POST_IT_NOT_A_PUBLISHER =
   'Nothing is posted. A ready Instagram draft waits for approval. Staff publish it with post_it.'
 
 export type PostItKind = 'content_output' | 'ad_video'
-export type PostItAttemptStatus = 'live' | 'failed' | 'not_confirmed'
+export type PostItAttemptStatus = 'live' | 'failed' | 'not_confirmed' | 'voided'
 
 export type PostItSettle =
   | { kind: 'live'; url: string }
@@ -168,32 +179,45 @@ export type PostItPreviewCopy = {
   handle: string
   caption: string
   mediaUrls: readonly string[]
+  mediaNotes?: readonly string[]
+  mediaKind: 'image' | 'video'
   aiScore: number | null
   postedToday: number
   dailyCap: number
-  approvalId: string
 }
 
-/** Text that stands alone when a host does not draw the widget. */
+/** Text that stands alone when a host does not draw the widget. The approval id stays off this text. */
 export function postItPreviewText(copy: PostItPreviewCopy): string {
   const handle = postItHandle(copy.handle)
-  const media = copy.mediaUrls.find((url) => httpsPostLink(url) || url.startsWith('http://localhost') || url.startsWith('http://127.0.0.1'))
   const score = copy.aiScore == null
-    ? 'AI score: not checked yet'
+    ? POST_IT_SCORE_UNCHECKED
     : `AI score: ${Math.round(copy.aiScore)}`
   const note = postItScoreNote(copy.aiScore)
   return [
     `${copy.brandName} · ${handle}`,
-    copy.caption.trim() || 'No caption yet.',
+    copy.caption.trim(),
     '',
-    media ? `Media: ${media}` : 'Media: not ready yet',
+    ...mediaPreviewLines(copy.mediaUrls, copy.mediaNotes ?? [], copy.mediaKind),
     score,
     ...(note ? [note] : []),
     `Today: ${copy.postedToday} of ${copy.dailyCap}`,
     '',
     `Reply yes to post this to ${handle}`,
-    `approval_id: ${copy.approvalId}`,
   ].join('\n')
+}
+
+/** Spoken media line. Signed links stay on the card, not in this text. */
+export function mediaPreviewLines(
+  urls: readonly string[],
+  notes: readonly string[],
+  kind: 'image' | 'video',
+): string[] {
+  const head = urls.length > 1
+    ? `Carousel, ${urls.length} slides`
+    : urls.length === 0
+      ? 'Media: not ready yet'
+      : kind === 'video' ? '1 video' : '1 image'
+  return [head, ...notes]
 }
 
 export function zonedDayStartIso(now: Date, timeZone: string): string {
@@ -283,4 +307,144 @@ export function mediaFromOutput(input: {
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   return value as Record<string, unknown>
+}
+
+const SLIDE_FILE = /^slide-(\d+)(?:-(repeat\d*|typesize|legible))?\.(png|jpe?g|webp)$/i
+const TOS_DATE = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/
+
+export function slideFileName(url: string): string {
+  try {
+    return decodeURIComponent(new URL(url).pathname.split('/').pop() ?? '')
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * A later `slide-N-repeat` file is the repaint of slide N, not a second slide.
+ * When both names are in the list, only the later file is kept.
+ */
+export function dedupeCarouselSlides(urls: readonly string[]): { urls: string[]; notes: string[] } {
+  const kept: string[] = []
+  const at = new Map<string, number>()
+  const dropped: string[] = []
+  const repaints: string[] = []
+  for (const url of urls) {
+    const name = slideFileName(url)
+    const match = SLIDE_FILE.exec(name)
+    if (!match) {
+      kept.push(url)
+      continue
+    }
+    if (match[2]) repaints.push(name)
+    const slot = at.get(match[1])
+    if (slot == null) {
+      at.set(match[1], kept.length)
+      kept.push(url)
+      continue
+    }
+    dropped.push(slideFileName(kept[slot] ?? ''))
+    kept[slot] = url
+  }
+  const notes: string[] = []
+  if (dropped.length > 0) {
+    notes.push(`Slide files were listed twice (${dropped.filter(Boolean).join(', ')}). Only one copy of each slide will be posted.`)
+  }
+  const flagged = repaints.filter((name) => kept.some((url) => slideFileName(url) === name))
+  if (flagged.length > 0 && dropped.length === 0) {
+    notes.push(`Repaint files (${flagged.join(', ')}) are sent once, not twice.`)
+  }
+  return { urls: kept, notes }
+}
+
+/**
+ * The publish popup numbers the raw file list. A repeat file is the same slide as the earlier file.
+ * The number maps to the kept file for that slide, which is the later repaint when one exists.
+ */
+export function keptSlideForRawIndex(urls: readonly string[], rawIndex: number): string | null {
+  const chosen = urls[rawIndex]
+  if (!chosen) return null
+  const deck = dedupeCarouselSlides(urls).urls
+  const match = SLIDE_FILE.exec(slideFileName(chosen))
+  if (!match) return deck.includes(chosen) ? chosen : null
+  const slot = match[1]
+  return deck.find((url) => SLIDE_FILE.exec(slideFileName(url))?.[1] === slot) ?? null
+}
+
+/** Seedance TOS links put the expiry in the query. A past one is not downloaded again. */
+export function providerLinkExpired(url: string, now = Date.now()): boolean {
+  try {
+    const parsed = new URL(url)
+    const date = parsed.searchParams.get('X-Tos-Date')
+    const expires = Number(parsed.searchParams.get('X-Tos-Expires'))
+    const match = date ? TOS_DATE.exec(date) : null
+    if (!match || !Number.isFinite(expires) || expires < 0) return false
+    const stamped = Date.UTC(
+      Number(match[1]),
+      Number(match[2]) - 1,
+      Number(match[3]),
+      Number(match[4]),
+      Number(match[5]),
+      Number(match[6]),
+    )
+    return now >= stamped + expires * 1000
+  } catch {
+    return false
+  }
+}
+
+export function isExpiringProviderHost(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase()
+    return host === 'volces.com' || host.endsWith('.volces.com') || host.endsWith('.bytepluses.com')
+  } catch {
+    return false
+  }
+}
+
+type ProbeResult = 'ok' | 'dead' | 'unsupported'
+
+async function probeOnce(url: string, method: 'HEAD' | 'GET', timeoutMs: number): Promise<ProbeResult> {
+  try {
+    const response = await safeFetch(url, {
+      method,
+      headers: method === 'GET' ? { Range: 'bytes=0-0' } : undefined,
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    if (response.ok || response.status === 206) return 'ok'
+    if (method === 'HEAD' && (response.status === 405 || response.status === 501)) return 'unsupported'
+    return 'dead'
+  } catch {
+    return 'unsupported'
+  }
+}
+
+/** Cheap reachability check. A dead answer does not fall through into a full download. */
+export async function probeMediaUrl(url: string, timeoutMs = POST_IT_MEDIA_TIMEOUT_MS): Promise<boolean> {
+  const head = await probeOnce(url, 'HEAD', timeoutMs)
+  if (head === 'ok') return true
+  if (head === 'dead') return false
+  return (await probeOnce(url, 'GET', timeoutMs)) === 'ok'
+}
+
+export function readyQueueSummary(input: {
+  shown: number
+  pendingReview: number
+  automationPending: number
+  skipped: number
+  busy: number
+  qualifying: number
+}): string {
+  const parts = [`${input.shown} ready`]
+  const hiddenCap = Math.max(0, input.qualifying - input.shown)
+  if (hiddenCap > 0) {
+    parts.push(`${hiddenCap} hidden because this list shows the newest ${POST_IT_READY_SHOW}`)
+  }
+  if (input.skipped > 0) parts.push(`${input.skipped} hidden because they were skipped`)
+  if (input.busy > 0) parts.push(`${input.busy} hidden because they are already queued or posted`)
+  const hiddenOther = Math.max(0, input.pendingReview - input.automationPending)
+  if (hiddenOther > 0) {
+    parts.push(`${hiddenOther} hidden because they are not automation drafts or completed ads`)
+  }
+  return `${parts.join(', ')}.`
 }

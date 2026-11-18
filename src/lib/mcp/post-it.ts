@@ -6,13 +6,15 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { noteResult, workspaceForToolCall, type PickAccountWorkspace } from '@/lib/mcp/account-workspaces'
+import { noteResult, NO_WORKSPACE_YET, STAFF_NO_WORKSPACE, workspaceForToolCall, type PickAccountWorkspace } from '@/lib/mcp/account-workspaces'
 import { LINK_SERVER_ERROR } from '@/lib/mcp/b2c-media-links'
 import { channelState } from '@/components/workspace/client-view/channel-state'
 import type { PostItCard } from '@/lib/mcp/post-it-ui'
 import {
   approvalBindFailure,
   capRefusal,
+  dedupeCarouselSlides,
+  mediaPreviewLines,
   postItContentVersion,
   postItDailyCap,
   postItFailed,
@@ -21,9 +23,13 @@ import {
   postItPreviewText,
   postItScoreNote,
   POST_IT_APPROVAL_TTL_MS,
+  POST_IT_CAPTION_NEEDED,
+  POST_IT_MEDIA_GONE,
   POST_IT_INSTAGRAM_ONLY,
   POST_IT_MIN_GAP_MS,
   POST_IT_NOT_CONFIRMED,
+  POST_IT_REPLACED,
+  POST_IT_SCORE_UNCHECKED,
   type PostItAttemptStatus,
   type PostItKind,
   type PostItSettle,
@@ -69,6 +75,7 @@ export type ClaimResult =
   | { outcome: 'consumed'; record: ApprovalRecord }
   | { outcome: 'capped'; count: number; cap: number }
   | { outcome: 'gap'; lastAt: string }
+  | { outcome: 'voided' }
   | { outcome: 'lost' }
 
 export type ApprovalRecord = {
@@ -87,9 +94,19 @@ export type ApprovalRecord = {
   liveUrl: string | null
 }
 
+export type ReadyQueue = {
+  posts: ReadyPost[]
+  /** First line of list_ready_posts. Counts live in post-it-policy.ts. */
+  line: string
+}
+
+export type PreparedMedia =
+  | { ok: true; displayUrls: string[]; canonicalUrls: string[]; notes: string[] }
+  | { ok: false; message: string }
+
 export type PostItStore = {
   channels(workspaceId: string): Promise<ChannelAccount[]>
-  readyPosts(workspaceId: string): Promise<ReadyPost[]>
+  readyPosts(workspaceId: string): Promise<ReadyQueue>
   loadPost(workspaceId: string, postId: string): Promise<ReadyPost | null>
   dayStats(workspaceId: string, accountId: string, now: Date): Promise<DayStats>
   instagram(workspaceId: string): Promise<{ accountId: string; handle: string } | 'missing' | 'many'>
@@ -102,6 +119,15 @@ export type PostItStore = {
     expiresAt: string
   }): Promise<ApprovalRecord>
   readApproval(id: string): Promise<ApprovalRecord | null>
+  /** Newest preview that was not replaced, for a text host that only has the post id. */
+  latestUnvoidedApproval(input: {
+    publisherId: string
+    workspaceId: string
+    targetKind: PostItKind
+    targetId: string
+    contentVersion: string
+    accountId: string
+  }): Promise<ApprovalRecord | null>
   claimApproval(id: string, expected: {
     publisherId: string
     workspaceId: string
@@ -151,6 +177,8 @@ export type PostItDeps = {
   publisher?: PostItPublisher
   now?: () => Date
   dailyCap?: number
+  /** Opens every file before a preview or a confirm. Tests pass a stub. Production copies provider videos first. */
+  prepareMedia?: (post: ReadyPost, ctx: { service: SupabaseClient | null; now: number }) => Promise<PreparedMedia>
 }
 
 const SETUP_MESSAGE = 'Posting approvals are not set up on this server yet.'
@@ -199,6 +227,7 @@ export async function runPostItTool(
   try {
     const toolActor = deps.toolActor ?? await mcpToolActorForPublisher(actor.publisherId, deps.serviceClient)
     assertToolAllowed(name, toolActor)
+    deps = { ...deps, toolActor }
   } catch (error) {
     if (error instanceof McpToolAccessError) return textResult(error.message, true)
     throw error
@@ -242,7 +271,12 @@ async function workspaceOf(
     origin: deps.origin,
     pickWorkspace: deps.pickWorkspace,
   })
-  if (!chosen.ok) return { ok: false, result: textResult(chosen.message, chosen.isError) }
+  if (!chosen.ok) {
+    const message = chosen.message === NO_WORKSPACE_YET && deps.toolActor?.role === 'staff'
+      ? STAFF_NO_WORKSPACE
+      : chosen.message
+    return { ok: false, result: textResult(message, chosen.isError) }
+  }
   const service = chosen.client ?? deps.serviceClient ?? null
   if (service) {
     const canUse = deps.canUseWorkspace ?? defaultCanUse
@@ -284,27 +318,26 @@ async function listReady(
 ): Promise<PostItToolResult> {
   const workspace = await workspaceOf(args, actor, deps)
   if (!workspace.ok) return workspace.result
-  const posts = await deps.store!.readyPosts(workspace.workspaceId)
-  if (posts.length === 0) {
+  const queue = await deps.store!.readyPosts(workspace.workspaceId)
+  if (queue.posts.length === 0 && !queue.line.includes('hidden')) {
     return noteResult(textResult('No drafts are waiting. Nothing was posted.'), workspace.line)
   }
-  const lines = posts.map((post, index) => {
-    const score = post.aiScore == null ? 'AI score: not checked yet' : `AI score: ${Math.round(post.aiScore)}`
-    const media = post.mediaUrls[0] ?? 'no media yet'
+  const lines = queue.posts.map((post, index) => {
+    const score = post.aiScore == null ? POST_IT_SCORE_UNCHECKED : `AI score: ${Math.round(post.aiScore)}`
+    const slides = dedupeCarouselSlides(post.mediaUrls)
+    const media = mediaPreviewLines(slides.urls, slides.notes, post.mediaKind).join('\n')
     return [
       `${index + 1}. ${post.brandName}`,
       `post_id: ${post.id}`,
-      post.caption.trim() || 'No caption yet.',
-      `Media: ${media}`,
+      post.caption.trim() || POST_IT_CAPTION_NEEDED,
+      media,
       score,
       `Created: ${post.createdAt}`,
     ].join('\n')
   })
   const body = [
-    `Ready posts (${posts.length})`,
-    '',
-    lines.join('\n\n'),
-    '',
+    queue.line,
+    ...(lines.length > 0 ? ['', lines.join('\n\n'), ''] : ['']),
     'Call post_it with a post_id to preview it. Nothing is posted until you confirm.',
   ].join('\n')
   return noteResult(textResult(body), workspace.line)
@@ -339,36 +372,43 @@ async function preview(
   if (instagram === 'many') {
     return noteResult(textResult('This brand has more than one Instagram account. Leave one connected, then ask again.'), workspace.line)
   }
+  if (!post.caption.trim()) {
+    return noteResult(textResult(POST_IT_CAPTION_NEEDED), workspace.line)
+  }
   const now = (deps.now ?? (() => new Date()))()
+  const opened = await openMedia(post, deps, workspace.service, now.getTime())
+  if (!opened.ok) return noteResult(textResult(opened.message), workspace.line)
+  const ready = withCanonical(post, opened.canonicalUrls)
   const cap = deps.dailyCap ?? postItDailyCap()
   const stats = await store.dayStats(workspace.workspaceId, instagram.accountId, now)
   const approval = await store.createApproval({
     publisherId: actor.publisherId,
     workspaceId: workspace.workspaceId,
-    post,
+    post: ready,
     accountId: instagram.accountId,
     handle: instagram.handle,
     expiresAt: new Date(now.getTime() + POST_IT_APPROVAL_TTL_MS).toISOString(),
   })
-  if (approval.contentVersion !== post.version) {
+  if (approval.contentVersion !== ready.version) {
     return textResult(LINK_SERVER_ERROR, true)
   }
   const copy = postItPreviewText({
-    brandName: post.brandName,
+    brandName: ready.brandName,
     handle: instagram.handle,
-    caption: post.caption,
-    mediaUrls: post.mediaUrls,
-    aiScore: post.aiScore,
+    caption: ready.caption,
+    mediaUrls: opened.displayUrls,
+    mediaNotes: opened.notes,
+    mediaKind: post.mediaKind,
+    aiScore: ready.aiScore,
     postedToday: stats.count,
     dailyCap: cap,
-    approvalId: approval.id,
   })
   const card: PostItCard = {
     mode: 'preview',
-    brandName: post.brandName,
+    brandName: ready.brandName,
     handle: postItHandle(instagram.handle),
-    caption: post.caption,
-    mediaUrls: post.mediaUrls,
+    caption: ready.caption,
+    mediaUrls: opened.displayUrls,
     mediaKind: post.mediaKind,
     aiScore: post.aiScore,
     scoreNote: postItScoreNote(post.aiScore),
@@ -388,24 +428,28 @@ async function confirmPost(
   deps: PostItDeps,
 ): Promise<PostItToolResult> {
   const approvalId = z.uuid().safeParse(args.approval_id)
-  if (!approvalId.success) return textResult(postItFailed('Ask for a preview first. Nothing was posted.'))
   const postId = z.uuid().safeParse(args.post_id)
+  if (!approvalId.success && !postId.success) {
+    return textResult(postItFailed('Ask for a preview first. Nothing was posted.'))
+  }
   const workspace = await workspaceOf(args, actor, deps)
   if (!workspace.ok) return workspace.result
   const store = deps.store!
   const publisher = deps.publisher
   if (!publisher) return textResult(LINK_SERVER_ERROR, true)
   const now = (deps.now ?? (() => new Date()))()
-  const existing = await store.readApproval(approvalId.data)
-  if (!existing || existing.publisherId !== actor.publisherId) {
-    return textResult(postItFailed('That preview was not found.'))
-  }
+  const resolved = approvalId.success
+    ? await readOwnedApproval(store, approvalId.data, actor.publisherId)
+    : await openApprovalForPost(store, workspace.workspaceId, postId.success ? postId.data : '', actor.publisherId)
+  if (!resolved.ok) return resolved.result
+  const existing = resolved.record
   if (existing.workspaceId !== workspace.workspaceId) {
     return textResult(postItFailed('This preview is for a different brand.'))
   }
   if (postId.success && postId.data !== existing.targetId) {
     return textResult(postItFailed('This preview is for a different post.'))
   }
+  if (existing.attemptStatus === 'voided') return textResult(POST_IT_REPLACED)
   if (existing.consumedAt) {
     const fresh = await store.refresh(existing)
     return outcomeResult(fresh, workspace.line)
@@ -431,8 +475,9 @@ async function confirmPost(
   })
   if (bind) return textResult(postItFailed(bind))
   if (post.version !== postItContentVersion(post)) return textResult(LINK_SERVER_ERROR, true)
-  if (post.mediaUrls.length === 0) return textResult(postItFailed('This post has no media yet.'))
-  if (!post.caption.trim()) return textResult(postItFailed('This post has no caption yet.'))
+  if (!post.caption.trim()) return textResult(postItFailed(POST_IT_CAPTION_NEEDED))
+  const opened = await openMedia(post, deps, workspace.service, now.getTime())
+  if (!opened.ok) return textResult(postItFailed(opened.message))
   const cap = deps.dailyCap ?? postItDailyCap()
   const claimed = await store.claimApproval(existing.id, expected, { cap, gapMs: POST_IT_MIN_GAP_MS })
   if (claimed.outcome === 'capped') {
@@ -446,6 +491,7 @@ async function confirmPost(
   if (claimed.outcome === 'consumed') {
     return outcomeResult(await store.refresh(claimed.record), workspace.line)
   }
+  if (claimed.outcome === 'voided') return textResult(POST_IT_REPLACED)
   if (claimed.outcome !== 'claimed') {
     const again = await store.readApproval(existing.id)
     if (again?.consumedAt) return outcomeResult(await store.refresh(again), workspace.line)
@@ -533,6 +579,9 @@ async function postStatus(
     const workspace = await workspaceOf({ ...args, workspace_id: args.workspace_id ?? record.workspaceId }, actor, deps)
     if (!workspace.ok) return workspace.result
     if (record.workspaceId !== workspace.workspaceId) return textResult('This preview is for a different brand.', true)
+    if (record.attemptStatus === 'voided') {
+      return noteResult(textResult(record.resultText?.trim() || POST_IT_REPLACED), workspace.line)
+    }
     if (!record.consumedAt) return noteResult(textResult('Nothing has been posted yet.'), workspace.line)
     const fresh = await store.refresh(record)
     return outcomeResult(fresh, workspace.line)
@@ -571,4 +620,65 @@ async function skipPost(
 
 export function newApprovalId(): string {
   return randomUUID()
+}
+
+function withCanonical(post: ReadyPost, canonicalUrls: string[]): ReadyPost {
+  const same = canonicalUrls.length === post.mediaUrls.length
+    && canonicalUrls.every((url, index) => url === post.mediaUrls[index])
+  if (same) return post
+  return {
+    ...post,
+    mediaUrls: canonicalUrls,
+    version: postItContentVersion({
+      kind: post.kind,
+      id: post.id,
+      caption: post.caption,
+      mediaUrls: canonicalUrls,
+    }),
+  }
+}
+
+async function readOwnedApproval(
+  store: PostItStore,
+  approvalId: string,
+  publisherId: string,
+): Promise<{ ok: true; record: ApprovalRecord } | { ok: false; result: PostItToolResult }> {
+  const record = await store.readApproval(approvalId)
+  if (!record || record.publisherId !== publisherId) {
+    return { ok: false, result: textResult(postItFailed('That preview was not found.')) }
+  }
+  return { ok: true, record }
+}
+
+async function openApprovalForPost(
+  store: PostItStore,
+  workspaceId: string,
+  postId: string,
+  publisherId: string,
+): Promise<{ ok: true; record: ApprovalRecord } | { ok: false; result: PostItToolResult }> {
+  const post = await store.loadPost(workspaceId, postId)
+  if (!post) return { ok: false, result: textResult(postItFailed('That post is not waiting.')) }
+  const instagram = await store.instagram(workspaceId)
+  if (instagram === 'missing') return { ok: false, result: textResult(postItFailed('Instagram is not connected.')) }
+  if (instagram === 'many') return { ok: false, result: textResult(postItFailed('This brand has more than one Instagram account.')) }
+  const record = await store.latestUnvoidedApproval({
+    publisherId,
+    workspaceId,
+    targetKind: post.kind,
+    targetId: post.id,
+    contentVersion: post.version,
+    accountId: instagram.accountId,
+  })
+  if (!record) return { ok: false, result: textResult(postItFailed('Ask for a preview first. Nothing was posted.')) }
+  return { ok: true, record }
+}
+
+async function openMedia(
+  post: ReadyPost,
+  deps: PostItDeps,
+  service: SupabaseClient | null,
+  now: number,
+): Promise<PreparedMedia> {
+  if (!deps.prepareMedia) return { ok: false, message: POST_IT_MEDIA_GONE }
+  return deps.prepareMedia(post, { service, now })
 }

@@ -5,23 +5,32 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { readCaptionRecord } from '@/lib/ads/burn-ad-captions'
 import { resolveAutomationTimezone } from '@/lib/automation/manage'
-import { PostItSetupError, type ApprovalRecord, type ChannelAccount, type ClaimResult, type DayStats, type PostItStore, type ReadyPost } from '@/lib/mcp/post-it'
+import { PostItSetupError, type ApprovalRecord, type ChannelAccount, type ClaimResult, type DayStats, type PostItStore, type ReadyPost, type ReadyQueue } from '@/lib/mcp/post-it'
 import {
   captionFromContent,
+  isExpiringProviderHost,
   mediaFromOutput,
   postItContentVersion,
   postItOutcomeLine,
+  providerLinkExpired,
+  readyQueueSummary,
   POST_IT_NOT_CONFIRMED,
+  POST_IT_READY_SHOW,
+  POST_IT_REPLACED,
   scoreFromCheckPayload,
   settleVendorPost,
   zonedDayStartIso,
   type PostItKind,
   type PostItSettle,
 } from '@/lib/mcp/post-it-policy'
+import { handOffOwnedVideo } from '@/lib/storage/kick-owned-video'
+import { reuploadRetryOpen } from '@/lib/storage/reupload-claim'
 
 const MISSING = new Set(['42P01', '42883', 'PGRST202', 'PGRST205', 'PGRST204'])
 const WAITING = ['draft', 'pending_review']
 const COUNTED = new Set(['queued', 'uploading', 'completed'])
+const PAGE = 200
+const ID_CHUNK = 80
 
 type ApprovalRow = {
   id: string
@@ -68,6 +77,7 @@ function claimFromRpc(data: unknown): ClaimResult {
   if (outcome === 'gap' && typeof payload.last_at === 'string') {
     return { outcome: 'gap', lastAt: payload.last_at }
   }
+  if (outcome === 'voided') return { outcome: 'voided' }
   return { outcome: 'lost' }
 }
 
@@ -95,6 +105,8 @@ function adCaption(options: unknown): string {
   return record.beats.map((beat) => beat.text).join(' ').trim()
 }
 
+type DraftScan = { posts: ReadyPost[]; pending: number; skipped: number; busy: number }
+
 export function createPostItStore(service: SupabaseClient): PostItStore {
   async function brandName(workspaceId: string): Promise<string> {
     const { data, error } = await service.from('client_workspaces').select('name').eq('id', workspaceId).maybeSingle()
@@ -118,75 +130,114 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
   }
 
   async function instagramBusy(ids: string[], table: 'content_output_posts' | 'creator_video_social_posts', idColumn: string): Promise<Set<string>> {
-    if (ids.length === 0) return new Set()
-    const { data, error } = await service
-      .from(table)
-      .select(`${idColumn}, status`)
-      .in(idColumn, ids)
-      .eq('platform', 'instagram')
-    if (error) throw new Error(error.message)
     const busy = new Set<string>()
-    for (const row of data ?? []) {
-      const item = row as unknown as { status?: string }
-      const id = (row as unknown as Record<string, unknown>)[idColumn]
-      if (typeof id === 'string' && item.status && COUNTED.has(item.status)) busy.add(id)
+    for (let index = 0; index < ids.length; index += ID_CHUNK) {
+      const chunk = ids.slice(index, index + ID_CHUNK)
+      const { data, error } = await service
+        .from(table)
+        .select(`${idColumn}, status`)
+        .in(idColumn, chunk)
+        .eq('platform', 'instagram')
+      if (error) throw new Error(error.message)
+      for (const row of data ?? []) {
+        const item = row as unknown as { status?: string }
+        const id = (row as unknown as Record<string, unknown>)[idColumn]
+        if (typeof id === 'string' && item.status && COUNTED.has(item.status)) busy.add(id)
+      }
     }
     return busy
   }
 
-  async function automationPosts(workspaceId: string, name: string, skip: Set<string>): Promise<ReadyPost[]> {
-    const { data: tasks, error: taskError } = await service
+  async function collectIds(
+    page: (from: number, to: number) => PromiseLike<{ data: { id?: string }[] | null; error: { message?: string } | null }>,
+  ): Promise<string[]> {
+    const ids: string[] = []
+    let from = 0
+    for (;;) {
+      const { data, error } = await page(from, from + PAGE - 1)
+      if (error) throw new Error(error.message)
+      const rows = data ?? []
+      for (const row of rows) if (row.id) ids.push(row.id)
+      if (rows.length < PAGE) return ids
+      from += PAGE
+    }
+  }
+
+  async function automationRunIds(workspaceId: string): Promise<string[]> {
+    const taskIds = await collectIds((from, to) => service
       .from('agent_tasks')
       .select('id')
       .eq('workspace_id', workspaceId)
       .eq('trigger_type', 'automation')
       .order('created_at', { ascending: false })
-      .limit(40)
-    if (taskError) throw new Error(taskError.message)
-    const taskIds = (tasks ?? []).map((row) => (row as { id?: string }).id).filter((id): id is string => Boolean(id))
-
-    const runIds = new Set<string>()
-    const { data: linked, error: linkedError } = await service
+      .range(from, to))
+    const linked = await collectIds((from, to) => service
       .from('runs')
       .select('id')
       .eq('client_workspace_id', workspaceId)
       .not('automation_id', 'is', null)
-      .limit(40)
-    if (linkedError) throw new Error(linkedError.message)
-    for (const row of linked ?? []) {
-      const id = (row as { id?: string }).id
-      if (id) runIds.add(id)
-    }
-    if (taskIds.length > 0) {
-      const { data: stamped, error: stampedError } = await service
+      .order('created_at', { ascending: false })
+      .range(from, to))
+    const runIds = new Set<string>(linked)
+    for (let index = 0; index < taskIds.length; index += 40) {
+      const chunk = taskIds.slice(index, index + 40)
+      const stamped = await collectIds((from, to) => service
         .from('runs')
         .select('id')
         .eq('client_workspace_id', workspaceId)
-        .in('metadata->>agent_task_id', taskIds)
-        .limit(40)
-      if (stampedError) throw new Error(stampedError.message)
-      for (const row of stamped ?? []) {
-        const id = (row as { id?: string }).id
-        if (id) runIds.add(id)
+        .in('metadata->>agent_task_id', chunk)
+        .order('created_at', { ascending: false })
+        .range(from, to))
+      for (const id of stamped) runIds.add(id)
+    }
+    return [...runIds]
+  }
+
+  async function outputRows(workspaceId: string, runIds: string[]): Promise<Array<Record<string, unknown>>> {
+    const rows: Array<Record<string, unknown>> = []
+    for (let index = 0; index < runIds.length; index += 30) {
+      const chunk = runIds.slice(index, index + 30)
+      let from = 0
+      for (;;) {
+        const { data, error } = await service
+          .from('content_outputs')
+          .select('id, created_at, review_status, content, carousel_copy, generated_image_urls, video_url, hero_image, guideline_verdict')
+          .eq('client_workspace_id', workspaceId)
+          .eq('is_current', true)
+          .in('run_id', chunk)
+          .in('review_status', WAITING)
+          .order('created_at', { ascending: false })
+          .range(from, from + PAGE - 1)
+        if (error) throw new Error(error.message)
+        const page = (data ?? []) as Array<Record<string, unknown>>
+        rows.push(...page)
+        if (page.length < PAGE) break
+        from += PAGE
       }
     }
-    if (runIds.size === 0) return []
-    const { data, error } = await service
-      .from('content_outputs')
-      .select('id, created_at, content, carousel_copy, generated_image_urls, video_url, hero_image, guideline_verdict')
-      .eq('client_workspace_id', workspaceId)
-      .eq('is_current', true)
-      .in('run_id', [...runIds])
-      .in('review_status', WAITING)
-      .order('created_at', { ascending: false })
-      .limit(20)
-    if (error) throw new Error(error.message)
-    const rows = (data ?? []) as Array<Record<string, unknown>>
-    const busy = await instagramBusy(rows.map((row) => String(row.id)), 'content_output_posts', 'content_output_id')
+    return rows
+  }
+
+  async function automationPosts(workspaceId: string, name: string, skip: Set<string>): Promise<DraftScan> {
+    const runIds = await automationRunIds(workspaceId)
+    if (runIds.length === 0) return { posts: [], pending: 0, skipped: 0, busy: 0 }
+    const rows = await outputRows(workspaceId, runIds)
+    const busyIds = await instagramBusy(rows.map((row) => String(row.id)), 'content_output_posts', 'content_output_id')
     const posts: ReadyPost[] = []
+    let pending = 0
+    let skipped = 0
+    let busy = 0
     for (const row of rows) {
+      if (row.review_status === 'pending_review') pending += 1
       const id = String(row.id)
-      if (skip.has(`content_output:${id}`) || busy.has(id)) continue
+      if (skip.has(`content_output:${id}`)) {
+        skipped += 1
+        continue
+      }
+      if (busyIds.has(id)) {
+        busy += 1
+        continue
+      }
       const media = mediaFromOutput({
         generatedImageUrls: row.generated_image_urls,
         videoUrl: row.video_url,
@@ -205,27 +256,35 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
         version: postItContentVersion({ kind: 'content_output', id, caption, mediaUrls: media.urls }),
       })
     }
-    return posts
+    return { posts, pending, skipped, busy }
   }
 
-  async function adPosts(workspaceId: string, name: string, skip: Set<string>): Promise<ReadyPost[]> {
-    const { data, error } = await service
-      .from('ai_video_generations')
-      .select('id, created_at, video_url, options')
-      .eq('client_workspace_id', workspaceId)
-      .eq('status', 'completed')
-      .order('created_at', { ascending: false })
-      .limit(20)
-    if (error) throw new Error(error.message)
-    const rows = (data ?? []) as Array<Record<string, unknown>>
+  async function adPosts(workspaceId: string, name: string, skip: Set<string>): Promise<DraftScan> {
+    const rows: Array<Record<string, unknown>> = []
+    let from = 0
+    for (;;) {
+      const { data, error } = await service
+        .from('ai_video_generations')
+        .select('id, created_at, video_url, provider_video_url, options, reupload_status, completed_at')
+        .eq('client_workspace_id', workspaceId)
+        .eq('status', 'completed')
+        .order('created_at', { ascending: false })
+        .range(from, from + PAGE - 1)
+      if (error) throw new Error(error.message)
+      const page = (data ?? []) as Array<Record<string, unknown>>
+      rows.push(...page)
+      if (page.length < PAGE) break
+      from += PAGE
+    }
     const ids = rows.map((row) => String(row.id))
     const busy = await instagramBusy(ids, 'creator_video_social_posts', 'generation_id')
     const scores = new Map<string, number | null>()
-    if (ids.length > 0) {
+    for (let index = 0; index < ids.length; index += ID_CHUNK) {
+      const chunk = ids.slice(index, index + ID_CHUNK)
       const { data: checks, error: checkError } = await service
         .from('ad_auto_checks')
         .select('generation_id, result')
-        .in('generation_id', ids)
+        .in('generation_id', chunk)
       if (checkError && !missingTable(checkError)) throw new Error(checkError.message)
       for (const row of checks ?? []) {
         const item = row as { generation_id?: string; result?: unknown }
@@ -233,11 +292,33 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
       }
     }
     const posts: ReadyPost[] = []
+    let skipped = 0
+    let held = 0
     for (const row of rows) {
       const id = String(row.id)
-      if (skip.has(`ad_video:${id}`) || busy.has(id)) continue
+      if (skip.has(`ad_video:${id}`)) {
+        skipped += 1
+        continue
+      }
+      if (busy.has(id)) {
+        held += 1
+        continue
+      }
+      const providerUrl = typeof row.provider_video_url === 'string' ? row.provider_video_url.trim() : ''
+      const videoUrl = typeof row.video_url === 'string' ? row.video_url.trim() : ''
+      const source = videoUrl || providerUrl
+      const completedAt = typeof row.completed_at === 'string' ? row.completed_at : null
+      if (
+        row.reupload_status === 'pending'
+        && source
+        && isExpiringProviderHost(source)
+        && !providerLinkExpired(source)
+        && reuploadRetryOpen(completedAt)
+      ) {
+        void handOffOwnedVideo(id)
+      }
+      const mediaUrls = source ? [source] : []
       const caption = adCaption(row.options)
-      const mediaUrls = typeof row.video_url === 'string' && row.video_url.trim() ? [row.video_url.trim()] : []
       posts.push({
         id,
         kind: 'ad_video',
@@ -250,7 +331,7 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
         version: postItContentVersion({ kind: 'ad_video', id, caption, mediaUrls }),
       })
     }
-    return posts
+    return { posts, pending: 0, skipped, busy: held }
   }
 
   async function writeOutcome(id: string, settled: PostItSettle, text: string): Promise<ApprovalRecord> {
@@ -274,7 +355,18 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
     const posts = kind === 'content_output'
       ? await automationPosts(workspaceId, name, await skippedKeys(workspaceId))
       : await adPosts(workspaceId, name, await skippedKeys(workspaceId))
-    return posts.find((post) => post.id === postId) ?? null
+    return posts.posts.find((post) => post.id === postId) ?? null
+  }
+
+  async function pendingReviewCount(workspaceId: string): Promise<number> {
+    const { count, error } = await service
+      .from('content_outputs')
+      .select('id', { count: 'exact', head: true })
+      .eq('client_workspace_id', workspaceId)
+      .eq('is_current', true)
+      .eq('review_status', 'pending_review')
+    if (error) throw new Error(error.message)
+    return count ?? 0
   }
 
   return {
@@ -294,14 +386,27 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
         } satisfies ChannelAccount
       }).filter((row) => row.platform)
     },
-    async readyPosts(workspaceId) {
+    async readyPosts(workspaceId): Promise<ReadyQueue> {
       const name = await brandName(workspaceId)
       const skip = await skippedKeys(workspaceId)
-      const [drafts, ads] = await Promise.all([
+      const [drafts, ads, pendingReview] = await Promise.all([
         automationPosts(workspaceId, name, skip),
         adPosts(workspaceId, name, skip),
+        pendingReviewCount(workspaceId),
       ])
-      return [...drafts, ...ads].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 20)
+      const qualifying = [...drafts.posts, ...ads.posts].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      const posts = qualifying.slice(0, POST_IT_READY_SHOW)
+      return {
+        posts,
+        line: readyQueueSummary({
+          shown: posts.length,
+          pendingReview,
+          automationPending: drafts.pending,
+          skipped: drafts.skipped + ads.skipped,
+          busy: drafts.busy + ads.busy,
+          qualifying: qualifying.length,
+        }),
+      }
     },
     async loadPost(workspaceId, postId) {
       return await loadKind(workspaceId, postId, 'content_output') ?? await loadKind(workspaceId, postId, 'ad_video')
@@ -332,22 +437,38 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
       return { accountId: row.accountId, handle: row.handle?.trim() || 'instagram' }
     },
     async createApproval(input) {
+      const { data, error } = await service.rpc('create_post_it_approval', {
+        p_publisher_id: input.publisherId,
+        p_workspace_id: input.workspaceId,
+        p_target_kind: input.post.kind,
+        p_target_id: input.post.id,
+        p_content_version: input.post.version,
+        p_account_id: input.accountId,
+        p_handle: input.handle,
+        p_expires_at: input.expiresAt,
+        p_replaced: POST_IT_REPLACED,
+      })
+      assertTable(error)
+      if (!data || typeof data !== 'object') throw new Error('post_it approval was not saved')
+      return fromRow(data as ApprovalRow)
+    },
+    async latestUnvoidedApproval(input) {
       const { data, error } = await service
         .from('post_it_approvals')
-        .insert({
-          publisher_id: input.publisherId,
-          workspace_id: input.workspaceId,
-          target_kind: input.post.kind,
-          target_id: input.post.id,
-          content_version: input.post.version,
-          account_id: input.accountId,
-          handle: input.handle,
-          expires_at: input.expiresAt,
-        })
         .select('*')
-        .single()
+        .eq('publisher_id', input.publisherId)
+        .eq('workspace_id', input.workspaceId)
+        .eq('target_kind', input.targetKind)
+        .eq('target_id', input.targetId)
+        .eq('content_version', input.contentVersion)
+        .eq('account_id', input.accountId)
+        .eq('platform', 'instagram')
+        .or('attempt_status.is.null,attempt_status.neq.voided')
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle()
       assertTable(error)
-      return fromRow(data as ApprovalRow)
+      return data ? fromRow(data as ApprovalRow) : null
     },
     async readApproval(id) {
       const { data, error } = await service.from('post_it_approvals').select('*').eq('id', id).maybeSingle()

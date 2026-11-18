@@ -16,7 +16,8 @@ export const WORKSPACE_ID_FIELD =
   'The brand workspace. Leave it out when this account has one workspace, or one personal workspace. A passed id must be one this person owns, or any workspace for A47 staff.'
 
 const RETRY_WORKSPACES = 'Could not read workspaces. Try again.'
-const NO_WORKSPACE_YET = 'This account is not on a workspace yet.'
+export const NO_WORKSPACE_YET = 'This account is not on a workspace yet.'
+export const STAFF_NO_WORKSPACE = 'This account is not on a workspace yet. Pass workspace_id for the brand, or add one with add_brand.'
 const ASK_WHICH = 'This account is on more than one workspace. Which one?'
 
 type ToolText = {
