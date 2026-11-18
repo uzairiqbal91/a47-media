@@ -2,6 +2,7 @@ import sharp from 'sharp'
 
 import { seedreamEditAreas, type SeedreamEditSelection } from '@/lib/content/carousel-seedream-edit'
 import { safeFetch } from '@/lib/net/safe-fetch'
+import { fetchStoredPicture } from '@/lib/storage/stored-picture-fetch'
 
 /**
  * ENG-2133 — did a slide edit visibly change anything where it was asked?
@@ -103,7 +104,9 @@ export async function slideEditVisibleChange(params: {
 }): Promise<SlideEditVisibleChange | null> {
   if (!params.sourceUrl) return null
   try {
-    const response = await safeFetch(params.sourceUrl, { signal: AbortSignal.timeout(SOURCE_TIMEOUT_MS) })
+    // Our own slide (`A47` bucket, private since ENG-588): its stored `/object/public/` link answers 400,
+    // so it is read with the service client. Any other link is the SSRF-safe fetch as before.
+    const response = await fetchStoredPicture(params.sourceUrl, { signal: AbortSignal.timeout(SOURCE_TIMEOUT_MS) }, safeFetch)
     if (!response.ok) throw new Error(`source download failed (${response.status})`)
     const source = Buffer.from(await response.arrayBuffer())
     if (source.byteLength === 0 || source.byteLength > SOURCE_MAX_BYTES) throw new Error('source has an invalid size')

@@ -1,7 +1,12 @@
 import sharp from 'sharp'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
-import { measureVisibleChange } from './slide-edit-visible-change'
+const storage = vi.hoisted(() => ({ fetchStoredPicture: vi.fn() }))
+vi.mock('@/lib/storage/stored-picture-fetch', () => storage)
+vi.mock('@/lib/net/safe-fetch', () => ({ safeFetch: vi.fn() }))
+
+import { safeFetch } from '@/lib/net/safe-fetch'
+import { measureVisibleChange, slideEditVisibleChange } from './slide-edit-visible-change'
 
 const canvas = { width: 400, height: 400 }
 const plain = () => sharp({ create: { width: 400, height: 400, channels: 3, background: '#808080' } }).png().toBuffer()
@@ -59,5 +64,25 @@ describe('measureVisibleChange (ENG-2133)', () => {
     const tall = { width: 400, height: 500 }
     await expect(measureVisibleChange({ source: square, result: square, selection: { type: 'whole' }, canvas: tall }))
       .resolves.toEqual({ changed_ratio: 0, unchanged: true })
+  })
+})
+
+describe('slideEditVisibleChange (ENG-2133)', () => {
+  const stored = 'https://example.supabase.co/storage/v1/object/public/A47/CarouselVariants/run/variant/slide-2.png'
+
+  it('reads the source slide through the stored-picture reader (the A47 bucket is private), not the public link', async () => {
+    const [source, result] = await Promise.all([plain(), cornerChanged()])
+    storage.fetchStoredPicture.mockResolvedValueOnce(new Response(new Uint8Array(source), { status: 200 }))
+    await expect(slideEditVisibleChange({ sourceUrl: stored, result, selection: { type: 'whole' }, canvas }))
+      .resolves.toMatchObject({ unchanged: false })
+    expect(storage.fetchStoredPicture).toHaveBeenCalledWith(stored, expect.objectContaining({ signal: expect.any(AbortSignal) }), safeFetch)
+  })
+
+  it('skips the check (null) when the source cannot be read, and never throws', async () => {
+    storage.fetchStoredPicture.mockResolvedValueOnce(new Response(null, { status: 502 }))
+    await expect(slideEditVisibleChange({ sourceUrl: stored, result: await plain(), selection: { type: 'whole' }, canvas }))
+      .resolves.toBeNull()
+    await expect(slideEditVisibleChange({ sourceUrl: null, result: await plain(), selection: { type: 'whole' }, canvas }))
+      .resolves.toBeNull()
   })
 })
