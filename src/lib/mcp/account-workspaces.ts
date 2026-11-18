@@ -122,9 +122,17 @@ export function noteResult<T extends { content: Array<{ type: string; text?: str
   if (!line) return result
   const first = result.content[0]
   if (!first || first.type !== 'text' || typeof first.text !== 'string') return result
+  const text = prefixWorkspaceLine(first.text, line)
+  // ENG-2196: a structured copy of the reply (structuredContent.reply) gets the same line, so a host that
+  // shows only structuredContent still sees which brand was used.
+  const structured = (result as { structuredContent?: unknown }).structuredContent
+  const withLine = structured && typeof structured === 'object' && typeof (structured as { reply?: unknown }).reply === 'string'
+    ? { structuredContent: { ...(structured as Record<string, unknown>), reply: text } }
+    : {}
   return {
     ...result,
-    content: [{ ...first, text: prefixWorkspaceLine(first.text, line) }, ...result.content.slice(1)],
+    ...withLine,
+    content: [{ ...first, text }, ...result.content.slice(1)],
   }
 }
 

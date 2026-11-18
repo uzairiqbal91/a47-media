@@ -82,7 +82,7 @@ function makePost(partial: Partial<ReadyPost> = {}): ReadyPost {
   return post
 }
 
-function harness(options?: { role?: 'staff' | 'b2c'; cap?: number; pickWorkspace?: PostItDeps['pickWorkspace'] }) {
+function harness(options?: { role?: 'staff' | 'b2c'; cap?: number; pickWorkspace?: PostItDeps['pickWorkspace']; serviceClient?: PostItDeps['serviceClient'] }) {
   let posts = [makePost()]
   const channels: ChannelAccount[] = [
     { platform: 'instagram', handle: 'northtea', connected: true, accountId: 'acct-1' },
@@ -267,6 +267,7 @@ function harness(options?: { role?: 'staff' | 'b2c'; cap?: number; pickWorkspace
       dailyCap: options?.cap,
       prepareMedia: async (post) => prepareImpl(post),
       pickWorkspace: options?.pickWorkspace,
+      serviceClient: options?.serviceClient,
     })
   }
 
@@ -367,6 +368,10 @@ describe('post_it rules', () => {
     expect(result.structuredContent?.mode).toBe('preview')
     expect(result.structuredContent?.approvalId).toMatch(UUID_IN_TEXT)
     expect(result._meta?.['a47/post']).toMatchObject({ approvalId: result.structuredContent?.approvalId })
+    // ENG-2196: the text rides in structuredContent for hosts that show only that copy; it still has no approval id.
+    expect(result.structuredContent?.reply).toBe(text)
+    expect(result.structuredContent?.reply).not.toMatch(UUID_IN_TEXT)
+    expect(result._meta?.['a47/post']).not.toHaveProperty('reply')
   })
 
   it('refuses a preview and a confirm while the media is still being made', async () => {
@@ -751,14 +756,18 @@ describe('post_it rules', () => {
   })
 
   it('tells staff how to pick a workspace and leaves the customer sentence alone', async () => {
+    // A stand-in client: with the workspace left out, the lookup opens one before it asks pickWorkspace.
+    const service = {} as NonNullable<PostItDeps['serviceClient']>
     const box = harness({
       pickWorkspace: async () => ({ ok: false, message: NO_WORKSPACE_YET, isError: false }),
+      serviceClient: service,
     })
     const staff = await box.call('list_ready_posts', { workspace_id: undefined })
     expect(staff.content[0]?.text).toBe(STAFF_NO_WORKSPACE)
     const customer = harness({
       role: 'b2c',
       pickWorkspace: async () => ({ ok: false, message: NO_WORKSPACE_YET, isError: false }),
+      serviceClient: service,
     })
     const b2c = await customer.call('list_ready_posts', { workspace_id: undefined })
     expect(b2c.content[0]?.text).toBe(mcpToolRoleRefusal('list_ready_posts'))

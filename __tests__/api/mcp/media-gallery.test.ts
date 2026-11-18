@@ -516,6 +516,8 @@ describe('POST /api/mcp gallery', () => {
     expect(structured?.mode).toBe('pick')
     expect(structured?.prompt).toBe('make it move')
     expect(JSON.stringify(structured)).not.toContain(IMAGE_ID)
+    // ENG-2196: a host that shows only structuredContent still gets the numbered list to pick from.
+    expect((structured as { reply?: string } | undefined)?.reply).toBe(text)
     const page = await payload(await post(rpc('tools/call', {
       name: 'reference_image_page',
       arguments: {},
@@ -524,6 +526,8 @@ describe('POST /api/mcp gallery', () => {
     expect(titles).toEqual(['Newer boat', 'Older boat'])
     expect(JSON.stringify(page.result?.structuredContent)).not.toContain(IMAGE_ID)
     expect(page.result?.content?.[0]?.text).not.toContain(IMAGE_ID)
+    // Card-only: no reply, so a page's restarting numbers can never be read as a referenceChoice.
+    expect(page.result?.structuredContent).not.toHaveProperty('reply')
     expect(page.result?._meta?.['a47/media']?.items?.map((item) => item.id)).toEqual([IMAGE_2, IMAGE_ID])
     delete process.env.SUPABASE_SERVICE_ROLE_KEY
   })

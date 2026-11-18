@@ -530,6 +530,8 @@ describe('chat photo review-only gate', () => {
     const saved = await callChatPhotoTool('save_chat_photo', { prompt: 'animate this', kind: 'image' })
     expect(saved.result?.structuredContent?.token).toEqual(expect.any(String))
     expect(saved.result?.content?.[0]?.text).not.toBe(CANNOT_SPEND)
+    // ENG-2196: the card instructions ride in structuredContent too.
+    expect((saved.result?.structuredContent as { reply?: string } | undefined)?.reply).toBe(saved.result?.content?.[0]?.text)
 
     const prepared = await callChatPhotoTool('prepare_chat_photo_upload', {
       requestToken,

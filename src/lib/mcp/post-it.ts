@@ -3,6 +3,7 @@
  * Caps and wording live in post-it-policy.ts. This file decides when a publish runs.
  */
 
+import { withReply } from '@/lib/mcp/tool-result'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
@@ -168,7 +169,7 @@ export type PostItPublisher = {
 export type PostItToolResult = {
   isError?: true
   content: Array<{ type: 'text'; text: string }>
-  structuredContent?: PostItCard
+  structuredContent?: PostItCard & { reply?: string }
   _meta?: Record<string, unknown>
 }
 
@@ -207,7 +208,9 @@ function cardResult(text: string, card: PostItCard, isError = false): PostItTool
   return {
     ...(isError ? { isError: true as const } : {}),
     content: [{ type: 'text', text }],
-    structuredContent: card,
+    // ENG-2196: the text (what to show, how to confirm) rides along for hosts that show only this copy.
+    // The approval id stays where it was: on the card and _meta, never added to the text.
+    structuredContent: withReply(card, text),
     _meta: { 'a47/post': card },
   }
 }

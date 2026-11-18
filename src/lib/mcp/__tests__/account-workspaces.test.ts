@@ -370,3 +370,22 @@ describe('account workspaces', () => {
     })
   })
 })
+
+describe('noteResult keeps a structured reply in step (ENG-2196)', () => {
+  it('adds the "Using <brand>" line to structuredContent.reply too, and leaves other fields alone', async () => {
+    const { noteResult } = await import('@/lib/mcp/account-workspaces')
+    const result = noteResult({
+      content: [{ type: 'text', text: 'North Tea · @northtea' }],
+      structuredContent: { approvalId: 'a-1', reply: 'North Tea · @northtea' },
+    }, 'Using North Tea (ws-1).')
+    expect(result.content[0]?.text).toBe('Using North Tea (ws-1).\nNorth Tea · @northtea')
+    expect(result.structuredContent).toEqual({ approvalId: 'a-1', reply: 'Using North Tea (ws-1).\nNorth Tea · @northtea' })
+  })
+
+  it('a result with no structured reply gets none', async () => {
+    const { noteResult } = await import('@/lib/mcp/account-workspaces')
+    const plain = noteResult({ content: [{ type: 'text', text: 'Hi' }], structuredContent: { items: [] } }, 'Using Tea (ws-1).')
+    expect(plain.structuredContent).toEqual({ items: [] })
+    expect(noteResult({ content: [{ type: 'text', text: 'Hi' }] }, 'Using Tea (ws-1).')).not.toHaveProperty('structuredContent')
+  })
+})
