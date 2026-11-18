@@ -35,7 +35,7 @@ Show these only when they ask.
 | The menu | `list_ad_templates` | Nine hook patterns, one template per format, and the styles. Free. |
 | The quote ref and hooks | `make_ad` | Pass `quoteRef`, `confirmedUsageCents`, and the same `hooks`. Their own line goes in `hooks`. |
 | A check | `check_ad` | One library ad (`adId` or `mediaId`). The first call quotes. Pass `quoteId` to run it. A brand with no saved rules is skipped. |
-| Workspace rules | `list_workspaces`, `my_brand` | Workspaces on this account, and the saved colours, logo, voice and style. With `workspaceId`, `my_brand` reads one brand (made in chat or Mission Control): its approved voice guide, any voice draft waiting, colours, fonts, logo and style. Pass `colors`, `fonts` (`heading`, `body`) or `logoUrl` with it to change those (owner or staff, write connection only). |
+| Workspace rules | `list_workspaces`, `my_brand` | Workspaces on this account, and the saved colours, logo, voice and style. With `workspaceId`, `my_brand` reads one brand (made in chat or Mission Control): its approved voice summary and version (`includeVoiceGuide` for the whole guide), any voice draft waiting, colours, fonts, logo and style. Pass `colors`, `fonts` (`heading`, `body`) or `logoUrl` (a PNG, JPEG, WebP or GIF) with it to change those (owner or staff, write connection only). |
 `make_ad` calls the quote ref `quoteRef`. `check_ad` and `resize_ad` call it `quoteId`.
 
 ## After they say yes

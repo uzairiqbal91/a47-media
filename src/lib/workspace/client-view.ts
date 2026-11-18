@@ -26,10 +26,17 @@ export function isOwnBrandClientView(
   workspace: { created_by: string; is_personal?: boolean | null; origin?: string | null },
   userId: string,
 ): boolean {
-  // ENG-2109: only a brand made in chat. A creator who is not staff is not enough on its own (an agency
-  // workspace whose creator lost staff, or older staging rows, would qualify).
-  return capabilities.kind === 'none' && workspace.created_by === userId && workspace.is_personal !== true
-    && workspace.origin === 'chat'
+  return capabilities.kind === 'none' && workspace.created_by === userId && canOpenOwnBrand(workspace)
+}
+
+/**
+ * ENG-2109 / ENG-2131 — which of a customer's own workspaces they can open as a brand: one made in chat,
+ * never their personal workspace. A creator who is not staff is not enough on its own (an agency
+ * workspace whose creator lost staff, or older staging rows, would qualify). The one rule shared by
+ * this view and every customer brand list (`listOwnBrands(..., { openableOnly: true })`).
+ */
+export function canOpenOwnBrand(workspace: { is_personal?: boolean | null; origin?: string | null }): boolean {
+  return workspace.is_personal !== true && workspace.origin === 'chat'
 }
 
 /**

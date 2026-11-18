@@ -9,7 +9,7 @@ import {
 } from '@/lib/brand/load-personal-brand'
 import { resolvePersonalBrandKit, savePersonalBrandFields } from '@/lib/brand/personal-brand-kit'
 import { BRAND_NEEDED, BRAND_NEEDED_TEXT, personalBrandRetired } from '@/lib/workspace/brand-launch'
-import { listOwnBrands, ownBrandLine } from '@/lib/workspace/own-brands'
+import { listOwnBrands, ownBrandLine, truncatedBrandsLine } from '@/lib/workspace/own-brands'
 import { findPersonalWorkspaceId } from '@/lib/workspace/provision-personal-workspace'
 import { isStaffActor } from '@/lib/workspace/resolve-workspace-actor'
 import { setupPersonalBrandFromStore } from '@/lib/brand/setup-brand-from-store'
@@ -21,7 +21,7 @@ import {
 } from '@/lib/mcp/tool-access'
 import { forbidIfLimited } from '@/lib/workspace/mc-capability-gates'
 import { MAX_GUIDELINES_LENGTH, type BrandColors } from '@/types/brand-kit'
-import { runWorkspaceBrand, type WorkspaceBrandDeps } from '@/lib/mcp/workspace-brand'
+import { hasEditValue, runWorkspaceBrand, type WorkspaceBrandDeps } from '@/lib/mcp/workspace-brand'
 
 const HEX_COLOR = /^#[0-9A-Fa-f]{6}$/
 const COLOR_KEYS = ['primary', 'secondary', 'accent', 'background', 'text'] as const satisfies readonly (keyof BrandColors)[]
@@ -29,6 +29,8 @@ const COLOR_KEYS = ['primary', 'secondary', 'accent', 'background', 'text'] as c
 export const myBrandInputSchema = z.object({
   /** ENG-2131: one brand workspace to read, or to change its colours, fonts and logo. */
   workspaceId: z.uuid().optional(),
+  /** ENG-2131: with workspaceId, also return the brand's whole approved voice guide. */
+  includeVoiceGuide: z.boolean().optional(),
   colors: z.object({
     primary: z.string().trim().optional(),
     secondary: z.string().trim().optional(),
@@ -74,14 +76,14 @@ export function personalBrandText(brand: PersonalBrand): string {
  */
 async function brandsOverview(service: SupabaseClient, userId: string, editing: boolean): Promise<MyBrandOutcome> {
   const unchanged = editing ? ' Nothing was changed.' : ''
-  let brands: Awaited<ReturnType<typeof listOwnBrands>>
+  let list: Awaited<ReturnType<typeof listOwnBrands>>
   try {
-    brands = await listOwnBrands(service, userId)
+    list = await listOwnBrands(service, userId)
   } catch (error) {
     console.error('[my_brand] brand list failed', error instanceof Error ? error.message : 'unknown')
     return { ok: false, text: `Your brands could not be read just now. Try again.${unchanged}` }
   }
-  if (brands.length === 0) {
+  if (list.total === 0) {
     const personal = await findPersonalWorkspaceId(service, userId)
     return {
       ok: !editing,
@@ -94,7 +96,8 @@ async function brandsOverview(service: SupabaseClient, userId: string, editing: 
     ok: !editing,
     text: [
       'Each brand has its own look and voice. This account\'s brands:',
-      ...brands.map(ownBrandLine),
+      ...list.brands.map(ownBrandLine),
+      ...[truncatedBrandsLine(list)].filter((line): line is string => line !== null),
       `To read one brand's voice, colours, fonts and logo, call my_brand with its workspaceId; pass colors, fonts or logoUrl with it to change those. To set or change a brand's voice, call set_up_brand_voice with its workspaceId. To make an ad for it, pass its workspaceId to make_ad.${unchanged}`,
     ].join('\n'),
   }
@@ -108,9 +111,9 @@ export const READ_ONLY_BRAND_EDIT =
 
 /** Whether a my_brand call changes anything (colours, fonts, logo or voice), as opposed to reading. */
 export function myBrandEdits(input: { colors?: unknown; fonts?: unknown; logoUrl?: unknown; voice?: unknown }): boolean {
-  // An empty colours or fonts object changes nothing, the same as runMyBrand reads it.
+  // An empty colours or fonts object, or blank values in one, change nothing (ENG-2131).
   const supplied = (value: unknown) => value && typeof value === 'object'
-    ? Object.values(value as Record<string, unknown>).some((field) => field !== undefined)
+    ? Object.values(value as Record<string, unknown>).some(hasEditValue)
     : value !== undefined
   return supplied(input.colors) || supplied(input.fonts) || input.logoUrl !== undefined || input.voice !== undefined
 }

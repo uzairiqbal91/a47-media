@@ -2,8 +2,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { hasOwnBrands, listOwnBrands, ownBrandLine } from '../own-brands'
-import { isOwnBrandClientView } from '../client-view'
+import { hasOwnBrands, listOwnBrands, MAX_LISTED_BRANDS, ownBrandLine, truncatedBrandsLine } from '../own-brands'
+import { canOpenOwnBrand, isOwnBrandClientView } from '../client-view'
 
 /** Every migration that (re)defines add_brand's brand check, newest last. */
 function brandCheckMigrations(): Array<{ file: string; sql: string }> {
@@ -29,10 +29,10 @@ describe('listOwnBrands (ENG-2108)', () => {
       { id: 'b1', name: 'Kettle & Co', onboarding_status: 'onboarded', origin: 'chat' },
       { id: 'b2', name: '  ', onboarding_status: 'onboarding', origin: 'chat' },
     ], error: null })
-    await expect(listOwnBrands(client, 'user-1')).resolves.toEqual([
+    await expect(listOwnBrands(client, 'user-1')).resolves.toEqual({ total: 2, brands: [
       { id: 'b1', name: 'Kettle & Co', live: true, href: '/w/b1/approvals', origin: 'chat' },
       { id: 'b2', name: 'Untitled brand', live: false, href: '/w/b2/approvals', origin: 'chat' },
-    ])
+    ] })
     expect(calls).toContainEqual(['eq', ['created_by', 'user-1']])
     expect(calls).toContainEqual(['eq', ['workspace_kind', 'standard']])
     expect(calls).toContainEqual(['is', ['archived_at', null]])
@@ -45,7 +45,7 @@ describe('listOwnBrands (ENG-2108)', () => {
       { id: 'c1', name: 'Vale & Loom', onboarding_status: 'onboarding', origin: 'chat' },
       { id: 'old', name: 'Old row', onboarding_status: 'onboarded', origin: null },
     ], error: null })
-    const brands = await listOwnBrands(client, 'fish')
+    const { brands } = await listOwnBrands(client, 'fish')
     expect(brands.map((b) => [b.id, b.origin])).toEqual([['mc1', 'mission_control'], ['c1', 'chat'], ['old', 'mission_control']])
     expect(calls.some(([, args]) => args[0] === 'origin')).toBe(false)
     expect(ownBrandLine(brands[0]!)).toBe('- Kettle & Co (mc1), made in Mission Control')
@@ -80,6 +80,36 @@ describe('listOwnBrands (ENG-2108)', () => {
       const filters = calls.filter(([name]) => name === 'eq' || name === 'is').map(([, args]) => args[0])
       expect(filters.sort()).toEqual(['archived_at', 'created_by', 'is_personal', 'workspace_kind'])
     }
+  })
+
+  it('ENG-2131 review: a customer\'s list (openableOnly) holds only brands they can open, the client view\'s rule', async () => {
+    const rows = [
+      { id: 'mc1', name: 'Kettle & Co', onboarding_status: 'onboarded', origin: 'mission_control', is_personal: false },
+      { id: 'c1', name: 'Vale & Loom', onboarding_status: 'onboarding', origin: 'chat', is_personal: false },
+    ]
+    const { client, calls } = db({ data: rows, error: null })
+    const { brands } = await listOwnBrands(client, 'fish', { openableOnly: true })
+    expect(calls).toContainEqual(['eq', ['origin', 'chat']])
+    // Even a row the filter let through is held to canOpenOwnBrand.
+    expect(brands.map((b) => b.id)).toEqual(['c1'])
+    for (const row of rows) {
+      expect(brands.some((b) => b.id === row.id)).toBe(canOpenOwnBrand(row))
+      expect(brands.some((b) => b.id === row.id)).toBe(isOwnBrandClientView({ kind: 'none' }, { created_by: 'fish', ...row }, 'fish'))
+    }
+    const count = db({ data: null, count: 1, error: null } as never)
+    await hasOwnBrands(count.client, 'fish', { openableOnly: true })
+    expect(count.calls).toContainEqual(['eq', ['origin', 'chat']])
+  })
+
+  it('ENG-2131 review: newest first, and a cut-off list says how many there are', async () => {
+    const rows = Array.from({ length: MAX_LISTED_BRANDS }, (_, i) => ({ id: `b${i}`, name: `Brand ${i}`, onboarding_status: 'onboarded', origin: 'mission_control' }))
+    const { client, calls } = db({ data: rows, count: 73, error: null } as never)
+    const list = await listOwnBrands(client, 'staff-1')
+    expect(calls).toContainEqual(['order', ['created_at', { ascending: false }]])
+    expect(calls).toContainEqual(['limit', [MAX_LISTED_BRANDS]])
+    expect(list.total).toBe(73)
+    expect(truncatedBrandsLine(list)).toBe('Showing the newest 50 of 73 brands. For one not listed, pass its workspaceId.')
+    expect(truncatedBrandsLine({ brands: list.brands.slice(0, 2), total: 2 })).toBeNull()
   })
 
   it('throws on a failed read; hasOwnBrands hides the row instead', async () => {

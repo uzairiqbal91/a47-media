@@ -8,7 +8,8 @@ import {
 } from '@/lib/workspace/resolve-workspace-actor'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { BRAND_KIT_BUCKET, persistAsset } from '@/lib/ingest/mirror-images'
-import { saveWorkspaceLogo } from '@/lib/brand/workspace-look'
+import { ensureWorkspaceBrandKitId, saveWorkspaceLogo } from '@/lib/brand/workspace-look'
+import { sniffRasterImage } from '@/lib/agent/chat-attachments'
 import { scoreUploadedBrandAsset } from '@/lib/ingest/score-brand-asset'
 import { dropStyleReferences, restoreVisualIdentity, roleLabel, StyleReferenceConflictError } from '@/lib/ingest/style-reference-roles'
 import {
@@ -500,13 +501,8 @@ export async function POST(
 
     // Validate file magic bytes (Content-Type is attacker-controlled) — same check as the avatar route.
     const buffer = Buffer.from(await file.arrayBuffer())
-    const isPNG = buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47
-    const isJPEG = buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff
-    const isGIF = buffer[0] === 0x47 && buffer[1] === 0x49 && buffer[2] === 0x46 && buffer[3] === 0x38
-    const isWebP =
-      buffer[0] === 0x52 && buffer[1] === 0x49 && buffer[2] === 0x46 && buffer[3] === 0x46 &&
-      buffer[8] === 0x57 && buffer[9] === 0x45 && buffer[10] === 0x42 && buffer[11] === 0x50
-    if (!isPNG && !isJPEG && !isGIF && !isWebP) {
+    // ENG-2131: the one raster check (PNG, JPEG, GIF, WebP; never SVG or a page), shared with my_brand.
+    if (!sniffRasterImage(buffer)) {
       return NextResponse.json(
         { error: 'File content does not match a supported image format' },
         { status: 400 },
@@ -523,22 +519,13 @@ export async function POST(
       .eq('id', workspaceId)
       .single()
 
-    let brandKitId = workspace?.brand_kit_id as string | null | undefined
-    if (!brandKitId) {
-      const { data: newKit, error: kitError } = await client
-        .from('brand_kits')
-        .insert({ client_workspace_id: workspaceId })
-        .select('id')
-        .single()
-      if (kitError || !newKit) {
-        console.error('[brand-kit/assets] failed to create brand kit:', kitError?.message)
-        return NextResponse.json({ error: 'Failed to create brand kit' }, { status: 500 })
-      }
-      brandKitId = newKit.id
-      await client.from('client_workspaces').update({ brand_kit_id: brandKitId }).eq('id', workspaceId)
-    }
-    if (!brandKitId) {
-      return NextResponse.json({ error: 'Failed to prepare brand kit' }, { status: 500 })
+    // ENG-2131: the shared helper also reuses a kit made for this workspace but never linked.
+    let brandKitId: string
+    try {
+      brandKitId = await ensureWorkspaceBrandKitId(client, workspaceId, (workspace?.brand_kit_id as string | null | undefined) ?? null)
+    } catch (kitError) {
+      console.error('[brand-kit/assets] failed to create brand kit:', (kitError as Error).message)
+      return NextResponse.json({ error: 'Failed to create brand kit' }, { status: 500 })
     }
 
     // A set that is not this workspace's is "not found" BEFORE the bytes are stored, so a bad id

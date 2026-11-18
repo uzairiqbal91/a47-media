@@ -347,8 +347,12 @@ describe('a live Mission Control brand\'s voice guide, by staff (ENG-2131)', () 
     resolveActor: mcActor(),
     // A staff member opening someone else's workspace: the self-serve check is never asked.
     isStaff: vi.fn(async () => false),
-    currentGuide: vi.fn(async () => ({ lensId: LENS, versionId: opts.currentId ?? VERSION, versionNumber: 4, jsonPayload: { master_lens_md: GUIDE } })),
-    approvedVersionId: vi.fn(async () => (opts.approvedId === undefined ? VERSION : opts.approvedId)),
+    // One read for both versions (readVoiceVersions, shared with my_brand).
+    voiceVersions: vi.fn(async () => ({
+      lensId: LENS,
+      current: { versionId: opts.currentId ?? VERSION, versionNumber: 4, jsonPayload: { master_lens_md: GUIDE } },
+      approved: opts.approvedId === null ? null : { versionId: opts.approvedId ?? VERSION, versionNumber: 3, jsonPayload: {} },
+    })),
     saveGuide: vi.fn(async () => ({ status: 'ok' as const, versionId: DRAFT, versionNumber: 5, masterLensMd: GUIDE, isDefinitive: false })),
     applyDraft: vi.fn(async () => ({ status: 'promoted' as const, regenStarted: true })),
     ...over,
@@ -446,7 +450,7 @@ describe('a live Mission Control brand\'s voice guide, by staff (ENG-2131)', () 
       const d = mc({ resolveActor: mcActor('onboarded', 'owner'), isStaff: vi.fn(async () => false) })
       const outcome = await runBrandVoice(db().client, USER, input, d)
       expect(outcome.ok).toBe(false)
-      expect(d.currentGuide).not.toHaveBeenCalled()
+      expect(d.voiceVersions).not.toHaveBeenCalled()
       expect(d.saveGuide).not.toHaveBeenCalled()
       expect(d.applyDraft).not.toHaveBeenCalled()
     }
@@ -470,7 +474,7 @@ describe('a live Mission Control brand\'s voice guide, by staff (ENG-2131)', () 
   })
 
   it('a failed guide read says try again', async () => {
-    const d = mc({ approvedVersionId: vi.fn(async () => 'error' as const) })
+    const d = mc({ voiceVersions: vi.fn(async () => 'error' as const) })
     await expect(runBrandVoice(db().client, USER, { workspaceId: WS }, d)).resolves.toMatchObject({ ok: false, isError: true })
   })
 })

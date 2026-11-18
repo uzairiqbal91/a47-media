@@ -5,30 +5,48 @@
  *   - colours: `brand_kits.color_overrides`, the roles that win over every learned colour
  *     (`applyManualColorOverrides` in carousel-theme.ts);
  *   - fonts: `brand_kit_font_selections`, one row per role (`loadWorkspaceFont`);
- *   - logo: a `brand_kit_assets` row with `kind = 'logo'` (the ad, reel and carousel marks), the previous
- *     one switched off.
+ *   - logo: a `brand_kit_assets` row with `kind = 'logo'` (the ad, reel and carousel marks; the Brand
+ *     screen shows it, `loadBrandBook`), the previous one switched off.
  *
  * Callers authorize first (`resolveWorkspaceActor` + `forbidIfExternal`). Every write is scoped by the
- * workspace's own kit id, read from the workspace row, never from a request.
+ * workspace's own kit, never by a request field.
  */
+import { createHash } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { parseBrandColorOverrides, type BrandColorOverrides } from '@/lib/brand/brand-color-overrides'
 import { normalizeFontFamily } from '@/lib/brand/font-file'
-import { persistAsset, type MirroredAsset, type PersistedAsset } from '@/lib/ingest/mirror-images'
+import { BRAND_KIT_BUCKET, persistAsset, type MirroredAsset, type PersistedAsset } from '@/lib/ingest/mirror-images'
 
 export type FontRole = 'heading' | 'body' | 'accent'
 
-/** The workspace's brand kit, made (as the Brand screen's upload routes do) when it has none. */
+const UNIQUE_VIOLATION = '23505'
+
+async function kitOfWorkspace(client: SupabaseClient, workspaceId: string): Promise<string | null> {
+  const { data, error } = await client.from('brand_kits').select('id').eq('client_workspace_id', workspaceId).maybeSingle()
+  if (error) throw new Error(`Brand kit read failed: ${error.message}`)
+  return (data as { id?: string } | null)?.id ?? null
+}
+
+/**
+ * The workspace's brand kit: the one it points at; else a kit already made for it but never linked (a
+ * kit is one per workspace, `client_workspace_id` unique); else a new one. Two callers racing to make it
+ * both end on the same kit (the loser re-reads after the unique violation). The kit is linked either way.
+ */
 export async function ensureWorkspaceBrandKitId(
   client: SupabaseClient,
   workspaceId: string,
   knownKitId: string | null,
 ): Promise<string> {
   if (knownKitId) return knownKitId
-  // A client kit intentionally omits `publisher_id` (see ../../app/api/w/[workspaceId]/brand-kit/route.ts).
-  const { data, error } = await client.from('brand_kits').insert({ client_workspace_id: workspaceId }).select('id').single()
-  const id = (data as { id?: string } | null)?.id
-  if (error || !id) throw new Error(`Brand kit could not be made: ${error?.message ?? 'no id'}`)
+  let id = await kitOfWorkspace(client, workspaceId)
+  if (!id) {
+    // A client kit intentionally omits `publisher_id` (see app/api/w/[workspaceId]/brand-kit/route.ts).
+    const { data, error } = await client.from('brand_kits').insert({ client_workspace_id: workspaceId }).select('id').single()
+    if (error && (error as { code?: string }).code === UNIQUE_VIOLATION) id = await kitOfWorkspace(client, workspaceId)
+    else if (error) throw new Error(`Brand kit could not be made: ${error.message}`)
+    else id = (data as { id?: string } | null)?.id ?? null
+  }
+  if (!id) throw new Error('Brand kit could not be made: no id')
   const { error: linkError } = await client.from('client_workspaces').update({ brand_kit_id: id }).eq('id', workspaceId)
   if (linkError) throw new Error(`Brand kit could not be linked: ${linkError.message}`)
   return id
@@ -61,7 +79,7 @@ export async function mergeWorkspaceColorOverrides(
   return merged
 }
 
-/** The active catalogue face of a family, closest to the weight the role renders at. */
+/** The active catalogue face of a family: upright first, then the one closest to the role's weight. */
 export async function catalogFontForFamily(
   client: SupabaseClient,
   family: string,
@@ -71,12 +89,14 @@ export async function catalogFontForFamily(
   if (!key) return null
   const { data, error } = await client
     .from('system_font_catalog')
-    .select('id, family_name, font_weight')
+    .select('id, family_name, font_weight, font_style')
     .eq('family_key', key)
     .eq('status', 'active')
   if (error) throw new Error(`Font catalogue could not be read: ${error.message}`)
-  const rows = (data ?? []) as Array<{ id: string; family_name: string; font_weight: number | null }>
-  const best = rows.sort((a, b) => Math.abs((a.font_weight ?? 400) - weight) - Math.abs((b.font_weight ?? 400) - weight))[0]
+  const rows = (data ?? []) as Array<{ id: string; family_name: string; font_weight: number | null; font_style: string | null }>
+  const italic = (row: (typeof rows)[number]) => ((row.font_style ?? 'normal') === 'normal' ? 0 : 1)
+  const best = rows.sort((a, b) =>
+    italic(a) - italic(b) || Math.abs((a.font_weight ?? 400) - weight) - Math.abs((b.font_weight ?? 400) - weight))[0]
   return best ? { id: best.id, family: best.family_name } : null
 }
 
@@ -110,19 +130,31 @@ export async function selectWorkspaceFont(
 }
 
 /**
- * Store a stored picture as the workspace's one active logo. Previous logos are switched off rather than
- * turned into generic image references, so an old mark never leaks into style conditioning; a picture
- * already stored as an image (content-addressed dedupe) is promoted to the logo.
+ * Picture bytes (already checked to be a raster image) into the brand kit's bucket at the
+ * content-addressed, workspace-keyed path the upload route uses. `sourceUrl` is provenance only: pass a
+ * durable link, never a signed one.
+ */
+export async function storeBrandPicture(
+  client: SupabaseClient,
+  params: { workspaceId: string; brandKitId: string; bytes: Buffer; mime: string; ext: string; sourceUrl: string },
+): Promise<MirroredAsset> {
+  const sha1 = createHash('sha1').update(params.bytes).digest('hex')
+  const storagePath = `${params.workspaceId}/${params.brandKitId}/${sha1}.${params.ext}`
+  const { error } = await client.storage.from(BRAND_KIT_BUCKET).upload(storagePath, params.bytes, { contentType: params.mime, upsert: true })
+  if (error) throw new Error(`Picture could not be stored: ${error.message}`)
+  return { storagePath, sha1, sourceUrl: params.sourceUrl }
+}
+
+/**
+ * Make a stored picture the workspace's one active logo. The new logo is saved and switched on FIRST;
+ * only then are the others switched off, so a failure never leaves the brand with no usable logo. If
+ * switching the others off fails, the new one is switched back off (the old logo stays the one in use)
+ * and this throws. A picture already stored as an image (content-addressed dedupe) is promoted.
  */
 export async function saveWorkspaceLogo(
   client: SupabaseClient,
   params: { workspaceId: string; brandKitId: string; asset: MirroredAsset },
 ): Promise<PersistedAsset> {
-  await client
-    .from('brand_kit_assets')
-    .update({ is_usable: false })
-    .eq('client_workspace_id', params.workspaceId)
-    .eq('kind', 'logo')
   const persisted = await persistAsset(
     client,
     {
@@ -135,6 +167,26 @@ export async function saveWorkspaceLogo(
     },
     params.asset,
   )
-  await client.from('brand_kit_assets').update({ kind: 'logo', is_usable: true }).eq('id', persisted.id)
+  // A reused row (the same picture stored before) is put back as it was if this fails later, so undoing
+  // never switches off a logo that was already the one in use.
+  let before: { kind: string; is_usable: boolean | null } = { kind: 'logo', is_usable: false }
+  if (persisted.reused) {
+    const { data, error } = await client.from('brand_kit_assets').select('kind, is_usable').eq('id', persisted.id).maybeSingle()
+    if (error || !data) throw new Error(`The stored picture could not be read: ${error?.message ?? 'missing'}`)
+    before = data as typeof before
+  }
+  const { error: promoteError } = await client.from('brand_kit_assets').update({ kind: 'logo', is_usable: true }).eq('id', persisted.id)
+  if (promoteError) throw new Error(`The new logo could not be switched on: ${promoteError.message}`)
+  const { error: retireError } = await client
+    .from('brand_kit_assets')
+    .update({ is_usable: false })
+    .eq('client_workspace_id', params.workspaceId)
+    .eq('kind', 'logo')
+    .neq('id', persisted.id)
+  if (retireError) {
+    const { error: undoError } = await client.from('brand_kit_assets').update(before).eq('id', persisted.id)
+    if (undoError) console.error('[workspace-look] new logo left on beside the old one', undoError.message)
+    throw new Error(`The previous logo could not be switched off: ${retireError.message}`)
+  }
   return persisted
 }

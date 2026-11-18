@@ -4,7 +4,7 @@ import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/worksp
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { validateFontFile } from '@/lib/brand/font-file'
 import { suggestedMatch } from '@/lib/brand/font-suggestions'
-import { selectWorkspaceFont } from '@/lib/brand/workspace-look'
+import { ensureWorkspaceBrandKitId, selectWorkspaceFont } from '@/lib/brand/workspace-look'
 
 export const runtime = 'nodejs'
 export const maxDuration = 30
@@ -119,12 +119,11 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       return NextResponse.json({ error: (error as Error).message }, { status: 400 })
     }
     const { data: workspace } = await auth.client.from('client_workspaces').select('brand_kit_id').eq('id', workspaceId).single()
-    let brandKitId = workspace?.brand_kit_id as string | null
-    if (!brandKitId) {
-      const { data: kit, error } = await auth.client.from('brand_kits').insert({ client_workspace_id: workspaceId }).select('id').single()
-      if (error || !kit) return NextResponse.json({ error: 'Failed to prepare brand kit' }, { status: 500 })
-      brandKitId = kit.id
-      await auth.client.from('client_workspaces').update({ brand_kit_id: brandKitId }).eq('id', workspaceId)
+    let brandKitId: string
+    try {
+      brandKitId = await ensureWorkspaceBrandKitId(auth.client, workspaceId, (workspace?.brand_kit_id as string | null) ?? null)
+    } catch {
+      return NextResponse.json({ error: 'Failed to prepare brand kit' }, { status: 500 })
     }
     const path = `${workspaceId}/${brandKitId}/${font.sha256}.${font.extension}`
     const { error: uploadError } = await auth.client.storage.from('brand-fonts').upload(path, buffer, { contentType: font.mimeType, upsert: true })

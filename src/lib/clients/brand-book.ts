@@ -15,6 +15,7 @@ import { resolveRulesReviewState, type RulesReviewState } from './rules-review-s
 import { findWorkspaceMasterLensId, resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import type { BrandColorOverrides } from '@/lib/brand/brand-color-overrides'
+import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
 import type { VisualIdentity } from '@/lib/ingest/visual-identity'
 import type { EditorialGuidelineVersion } from '@/types/database'
 
@@ -97,7 +98,7 @@ export async function loadBrandBook(
 ): Promise<BrandBookData> {
   const { workspaceId } = params
 
-  const [workspace, masterVersion, guidelineVersion, compliance, rulesReview, brandIdentity, hasUploadedLogo] =
+  const [workspace, masterVersion, guidelineVersion, compliance, rulesReview, brandIdentity, uploadedLogo] =
     await Promise.all([
       readWorkspace(client, workspaceId),
       getCurrentLensVersion(client, { workspaceId, lensType: 'master' }).catch(() => null),
@@ -111,8 +112,9 @@ export async function loadBrandBook(
         withImageBranding: true,
         suppressGuidelineApprovalAlert: true,
       }).catch(() => null),
-      hasUsableLogoAsset(client, workspaceId),
+      usableLogoAsset(client, workspaceId),
     ])
+  const hasUploadedLogo = uploadedLogo.present
 
   const markdown = masterVersion
     ? getMasterLensMarkdown({ lens_type: 'master', json_payload: masterVersion.jsonPayload })
@@ -132,9 +134,9 @@ export async function loadBrandBook(
     workspaceName: params.workspaceName,
     live: params.live,
 
-    // AE7 — the logo the website read persisted (U1). The Look chapter and the printed cover both
-    // render it, and this is the only place it comes from.
-    logoUrl: visualIdentity?.website_signal?.logoUrl ?? null,
+    // AE7 — the logo the Look chapter and the printed cover render, from this one place. ENG-2131: the
+    // uploaded logo (what the ads use, our stored copy) when there is one, else the website read's.
+    logoUrl: uploadedLogo.signedUrl ?? visualIdentity?.website_signal?.logoUrl ?? null,
     contentLanguages: workspace?.content_languages ?? null,
     contentLanguage: workspace?.content_language ?? null,
     websiteUrl: workspace?.website_url ?? null,
@@ -173,25 +175,37 @@ export async function loadBrandBook(
 /**
  * ENG-634 — the logo Brand Sources uploads (`kind = logo`), which is not
  * `visual_identity.website_signal.logoUrl`. Same filter the carousel mark loader uses.
+ *
+ * ENG-2131 — and a link to show it: our own stored copy, signed for this page view (the bucket is
+ * private, so no lasting link is ever saved). A logo set from chat is shown this way, never by the
+ * link the person pasted.
  */
-async function hasUsableLogoAsset(
+export async function usableLogoAsset(
   client: SupabaseClient,
   workspaceId: string,
-): Promise<boolean> {
+): Promise<{ present: boolean; signedUrl: string | null }> {
   try {
     const { data } = await client
       .from('brand_kit_assets')
-      .select('id')
+      .select('id, storage_path')
       .eq('client_workspace_id', workspaceId)
       .eq('kind', 'logo')
       .or('is_usable.is.null,is_usable.eq.true')
+      .order('created_at', { ascending: false })
       .limit(1)
       .maybeSingle()
-    return Boolean((data as { id?: string } | null)?.id)
+    const row = data as { id?: string; storage_path?: string | null } | null
+    if (!row?.id) return { present: false, signedUrl: null }
+    if (!row.storage_path) return { present: true, signedUrl: null }
+    const signed = await client.storage.from(BRAND_KIT_BUCKET).createSignedUrl(row.storage_path, LOGO_LINK_SECONDS)
+    return { present: true, signedUrl: signed.error ? null : signed.data?.signedUrl ?? null }
   } catch {
-    return false
+    return { present: false, signedUrl: null }
   }
 }
+
+/** Long enough for a printed Brand Book; the page signs again on every load. */
+const LOGO_LINK_SECONDS = 60 * 60
 
 interface WorkspaceRow {
   content_language: string | null

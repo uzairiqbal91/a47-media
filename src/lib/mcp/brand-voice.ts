@@ -33,12 +33,12 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { callOpenRouter, wrapUserContent } from '@/lib/ai'
 import { websiteLookPatch } from '@/lib/brand/setup-brand-from-store'
-import { getCurrentLensVersion, getMasterLensMarkdown, insertLensVersion, upsertLensForType } from '@/lib/clients/lens-persistence'
+import { getMasterLensMarkdown, insertLensVersion, upsertLensForType } from '@/lib/clients/lens-persistence'
 import { markMasterDefinitive } from '@/lib/clients/master-lens-definitive'
 import { saveMasterLens } from '@/lib/clients/master-lens-saver'
 import { validateMasterLensStructure } from '@/lib/clients/master-lens-validator'
 import { applyVoiceDraftWithoutReview } from '@/lib/clients/voice-draft-apply'
-import { resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
+import { draftIsWaiting, readVoiceVersions } from '@/lib/clients/voice-versions'
 import { extractWebsiteBrand, type WebsiteBrandSignal } from '@/lib/ingest/website'
 import { normalizeWebsite } from '@/lib/mcp/add-brand'
 import { claimFreeDraft, draftLimitText, notifyStaffOfSelfApprovedVoice } from '@/lib/mcp/brand-voice-self-serve'
@@ -90,8 +90,7 @@ export type BrandVoiceDeps = {
   notifyStaff?: typeof notifyStaffOfSelfApprovedVoice
   currentAnswers?: typeof currentVoiceAnswers
   savedVoice?: typeof savedKitVoice
-  currentGuide?: typeof getCurrentLensVersion
-  approvedVersionId?: typeof approvedGuideVersion
+  voiceVersions?: typeof readVoiceVersions
   saveGuide?: typeof saveMasterLens
   applyDraft?: typeof applyVoiceDraftWithoutReview
 }
@@ -454,13 +453,6 @@ export async function runBrandVoice(
   return { ok: true, versionId: saved.versionId, text: draftText(name, voice, saved.versionId, changing) }
 }
 
-/** The id of the approved (definitive) master version, or null when none is approved. */
-export async function approvedGuideVersion(service: SupabaseClient, lensId: string): Promise<string | null | 'error'> {
-  const approved = await resolveApprovedLensVersion(service, lensId)
-  if (approved.outcome === 'error') return 'error'
-  return approved.outcome === 'definitive' ? approved.version.id : null
-}
-
 /** Longest guide accepted from chat. A full House Lens guide is a few thousand words. */
 export const REVISED_GUIDE_MAX = 60_000
 
@@ -487,21 +479,21 @@ async function missionControlVoiceChange(
     return { ok: false, text: 'Send revisedGuide or approveVersionId, not both. Nothing was changed.' }
   }
 
-  let current: Awaited<ReturnType<typeof getCurrentLensVersion>>
-  let approvedId: string | null | 'error'
+  let versions: Awaited<ReturnType<typeof readVoiceVersions>>
   try {
-    current = await (deps.currentGuide ?? getCurrentLensVersion)(service, { workspaceId, lensType: 'master' })
-    approvedId = current ? await (deps.approvedVersionId ?? approvedGuideVersion)(service, current.lensId) : null
+    versions = await (deps.voiceVersions ?? readVoiceVersions)(service, workspaceId)
   } catch (error) {
     console.error('[mcp/brand-voice] guide read failed', error instanceof Error ? error.message : 'unknown')
     return { ok: false, text: RETRY, isError: true }
   }
-  if (approvedId === 'error') return { ok: false, text: RETRY, isError: true }
-  const guide = current ? getMasterLensMarkdown({ lens_type: 'master', json_payload: current.jsonPayload }) : null
-  if (!current || !guide) {
+  if (versions === 'error') return { ok: false, text: RETRY, isError: true }
+  const currentVersion = versions?.current ?? null
+  const guide = currentVersion ? getMasterLensMarkdown({ lens_type: 'master', json_payload: currentVersion.jsonPayload }) : null
+  if (!versions || !currentVersion || !guide) {
     return { ok: false, text: `${name} has no voice guide to edit yet. Set it up in Mission Control. Nothing was changed.` }
   }
-  const draftWaiting = current.versionId !== approvedId
+  const current = { lensId: versions.lensId, ...currentVersion }
+  const draftWaiting = draftIsWaiting(versions)
 
   if (input.approveVersionId) {
     if (!draftWaiting && input.approveVersionId === current.versionId) {

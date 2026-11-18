@@ -172,6 +172,24 @@ export async function fetchExternalImageBytes(
 }
 
 /**
+ * A picture link a person gave, read for that person: one of our own stored Mission Control pictures
+ * (public or signed link) privately with the service client, only if they may see it; any other link
+ * through the SSRF-safe fetch. Either way the bytes must be a PNG, JPEG, GIF or WebP (never SVG or a
+ * page) and at most 10 MB. Throws `RehostError`. ENG-2131: also my_brand's logo reader.
+ */
+export async function readPictureForActor(
+  client: SupabaseClient,
+  url: string,
+  actorUserId: string,
+  opts: { referer?: string } = {},
+): Promise<{ buffer: Buffer; mime: string; ext: string }> {
+  const stored = storedPictureObject(url)
+  return stored
+    ? readStoredMcImage(client, stored, actorUserId)
+    : fetchExternalImageBytes(url, { referer: opts.referer })
+}
+
+/**
  * ENG-588 — a Mission Control picture (`A47`, `hero-images`) of our own project, pasted into chat.
  * Its stored `/object/public/` link dies when the buckets go private, so it is read with the service
  * client instead, and only for a person who may see the picture's run (the same rule as the piece
@@ -211,9 +229,8 @@ export async function rehostExternalImage(
   workspaceId: string,
   opts: { referer?: string; actorUserId?: string } = {},
 ): Promise<RehostedImage> {
-  const stored = opts.actorUserId ? storedPictureObject(url) : null
-  const { buffer, mime, ext } = stored && opts.actorUserId
-    ? await readStoredMcImage(client, stored, opts.actorUserId)
+  const { buffer, mime, ext } = opts.actorUserId
+    ? await readPictureForActor(client, url, opts.actorUserId, { referer: opts.referer })
     : await fetchExternalImageBytes(url, { referer: opts.referer })
   const objectPath = transientAttachmentPath(workspaceId, ext)
   const { error: uploadError } = await client.storage

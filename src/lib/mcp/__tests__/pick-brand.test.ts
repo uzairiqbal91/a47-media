@@ -21,7 +21,8 @@ function deps(over: { staff?: boolean; brands?: OwnBrand[] | Error; personal?: s
     isStaff: vi.fn(async () => over.staff ?? false),
     listBrands: vi.fn(async () => {
       if (over.brands instanceof Error) throw over.brands
-      return over.brands ?? []
+      const brands = over.brands ?? []
+      return { brands, total: brands.length }
     }),
     findPersonal: vi.fn(async () => over.personal ?? null),
   }
@@ -55,7 +56,7 @@ describe('pickBrandWhenNoneNamed (ENG-2119)', () => {
     it('several brands: asks which, listing each with its id, and quotes nothing', async () => {
       vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', 'true')
       const pick = await pickBrandWhenNoneNamed(service, USER, deps({ brands: [KETTLE, LOOM] }))
-      expect(pick).toEqual({ kind: 'ask', text: whichBrandText([KETTLE, LOOM]) })
+      expect(pick).toEqual({ kind: 'ask', text: whichBrandText({ brands: [KETTLE, LOOM], total: 2 }) })
       const text = (pick as { text: string }).text
       expect(text).toContain('- Kettle & Co (ws-kettle)')
       expect(text).toContain('- Vale & Loom (ws-loom), voice not set up yet')
@@ -72,6 +73,24 @@ describe('pickBrandWhenNoneNamed (ENG-2119)', () => {
       expect(text).toContain('- Kettle & Co (ws-kc), made in Mission Control')
       expect(text).toContain('- Proof & Crumb (ws-pc), made in Mission Control')
       expect(text).toContain('- Vale & Loom (ws-loom), voice not set up yet')
+    })
+
+    it('ENG-2131 review: a customer is offered only brands they can open; staff get all of theirs', async () => {
+      vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', 'true')
+      const customer = deps({ brands: [KETTLE] })
+      await pickBrandWhenNoneNamed(service, USER, customer)
+      expect(customer.listBrands).toHaveBeenCalledWith(service, USER, { openableOnly: true })
+      const staff = deps({ staff: true, brands: [KETTLE] })
+      await pickBrandWhenNoneNamed(service, USER, staff)
+      expect(staff.listBrands).toHaveBeenCalledWith(service, USER, { openableOnly: false })
+    })
+
+    it('ENG-2131 review: a cut-off list asks, and says how to name a brand not shown', async () => {
+      vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', 'true')
+      const d: PickBrandDeps = { ...deps({ staff: true }), listBrands: vi.fn(async () => ({ brands: [KETTLE], total: 60 })) }
+      const pick = await pickBrandWhenNoneNamed(service, USER, d)
+      expect(pick.kind).toBe('ask')
+      expect((pick as { text: string }).text).toContain('Showing the newest 1 of 60 brands')
     })
 
     it('no brand: offers add_brand', async () => {
