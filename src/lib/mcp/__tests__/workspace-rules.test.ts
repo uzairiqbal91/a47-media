@@ -37,6 +37,7 @@ function rulesDeps(over: Partial<BrandRulesDeps> = {}): BrandRulesDeps {
     findLens: vi.fn(async () => ({ ok: true, lensId: 'lens-1' }) as never),
     approvedVoice: vi.fn(async () => ({ outcome: 'definitive', version: { id: 'lv-3', json_payload: APPROVED_VOICE } }) as never),
     displayName: vi.fn(async () => 'Ana'),
+    earlierLimits: vi.fn(async () => null),
     ...over,
   }
 }
@@ -73,6 +74,19 @@ describe('readBrandRules (ENG-2149)', () => {
     })
     const read = await readBrandRules(service, WS, false, d)
     expect(read.writingLimits).toMatchObject({ agreed: true, values: { ...SUGGESTED, ...legacy } })
+  })
+
+  it("after a voice change, starts from the limits agreed for the previous voice (Andre, 19 Nov)", async () => {
+    const previous = { maxSentenceWords: 18, forbidBodyQuestions: true }
+    const d = rulesDeps({ earlierLimits: vi.fn(async () => previous) })
+    const read = await readBrandRules(service, WS, false, d)
+    expect(read.writingLimits).toMatchObject({
+      agreed: false,
+      suggested: { ...SUGGESTED, ...previous },
+      note: expect.stringMatching(/agreed for the previous voice/),
+    })
+    await agreeWritingLimits(service, { workspaceId: WS, brandName: 'Kettle & Co', userId: USER, basis: (read.writingLimits as { limitsBasis: string }).limitsBasis, changes: {} }, d)
+    expect(vi.mocked(d.recordLimits!).mock.calls[0]?.[1].values).toEqual({ ...SUGGESTED, ...previous })
   })
 
   it('says a failed read instead of failing the brand', async () => {

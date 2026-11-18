@@ -45,6 +45,7 @@ export type BrandRulesDeps = {
   findLens?: typeof findWorkspaceMasterLensId
   approvedVoice?: typeof resolveApprovedLensVersion
   displayName?: typeof resolvePublisherDisplayName
+  earlierLimits?: typeof earlierAgreedLimits
 }
 
 type Outcome = { ok: boolean; text: string; isError?: boolean }
@@ -100,7 +101,29 @@ async function voiceInForce(service: SupabaseClient, workspaceId: string, deps: 
   return { lensId: lens.lensId, versionId: resolved.version.id, payload: resolved.version.json_payload }
 }
 
-type Limits = { values: WriterConstraintValues; agreed: boolean; basis: string }
+type Limits = { values: WriterConstraintValues; agreed: boolean; fromEarlierVoice: boolean; basis: string }
+
+/**
+ * ENG-2149 (Andre, 19 Nov): a chat voice change leaves agreed limits on the old voice. The latest limits a
+ * person agreed for any version of this voice, so agreeing again starts from their own numbers, not from a
+ * fresh suggestion. Null when none were ever agreed.
+ */
+async function earlierAgreedLimits(service: SupabaseClient, lensId: string, deps: BrandRulesDeps): Promise<Partial<WriterConstraintValues> | null> {
+  const { data, error } = await service
+    .from('lens_versions')
+    .select('id')
+    .eq('lens_id', lensId)
+    .not('writer_constraints_confirmed_at', 'is', null)
+    .order('writer_constraints_confirmed_at', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+  if (error) throw new Error(error.message)
+  const id = (data as { id?: string } | null)?.id
+  if (!id) return null
+  const read = await (deps.loadLimits ?? loadConfirmedConstraints)(service, id)
+  if (read.status === 'read_failed') throw new Error(read.error)
+  return read.status === 'confirmed' ? pick(read.constraints as unknown as Partial<WriterConstraintValues>) : null
+}
 
 /**
  * The limits as they stand for the voice in force: what was agreed, with the suggestion filling only
@@ -111,11 +134,12 @@ async function limitsFor(service: SupabaseClient, voice: Voice, rules: RulesRow 
   if (read.status === 'read_failed') return null
   const suggested = suggestFromSources({ voicePayload: voice.payload, rulesMarkdown: rules?.rendered_markdown ?? null })
   const agreed = read.status === 'confirmed'
+  const earlier = agreed ? null : await (deps.earlierLimits ?? earlierAgreedLimits)(service, voice.lensId, deps)
   const values: WriterConstraintValues = agreed
     ? { ...suggested, ...pick(read.constraints as unknown as Partial<WriterConstraintValues>) }
-    : suggested
+    : { ...suggested, ...(earlier ?? {}) }
   const basis = createHash('sha256').update(JSON.stringify([voice.versionId, LIMIT_KEYS.map((key) => values[key])])).digest('hex').slice(0, 16)
-  return { values, agreed, basis }
+  return { values, agreed, fromEarlierVoice: Boolean(earlier), basis }
 }
 
 function pick(source: Partial<WriterConstraintValues>): Partial<WriterConstraintValues> {
@@ -177,7 +201,13 @@ export async function readBrandRules(
       writingLimits: {
         status: voice === 'none' ? 'Agreed once the voice is approved.' : limitsStatus(state.writingRules),
         ...(limits
-          ? { agreed: limits.agreed, [limits.agreed ? 'values' : 'suggested']: pick(limits.values), names: LIMIT_NAMES, limitsBasis: limits.basis }
+          ? {
+              agreed: limits.agreed,
+              [limits.agreed ? 'values' : 'suggested']: pick(limits.values),
+              ...(limits.fromEarlierVoice ? { note: 'Not agreed for this voice yet. These are the limits agreed for the previous voice: ask if they still fit.' } : {}),
+              names: LIMIT_NAMES,
+              limitsBasis: limits.basis,
+            }
           : {}),
       },
       howToFinish: 'Show the rules (pass includeRules for their text) and the writing limits, and ask whether they are right. Only when the person says yes: pass checkRules with rulesVersion to mark the rules checked, and writingLimits with agree: true, limitsBasis, and any number they changed to agree the limits. The brand\'s owner or staff can do this; a review-only account cannot.',
