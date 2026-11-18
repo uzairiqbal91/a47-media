@@ -38,7 +38,7 @@ import { ProductSwitcher, PRODUCTS, type ShellProduct } from './product-switcher
 import { MISSION_CONTROL_HREF } from '@/lib/dashboard/nav-items'
 import type { UsageSnapshot } from '@/lib/usage/usage-snapshot'
 import { UsageMeter } from '@/components/usage/UsageMeter'
-import { SETTINGS_HREF, SHELL_TOOLS, isNavActive, isToolActive, shellNavItems } from './shell-nav'
+import { SETTINGS_HREF, SHELL_TOOLS, isNavActive, isToolActive, shellNavItems, type ShellNavRole } from './shell-nav'
 import { PlainButton } from '@/components/ui/plain-button'
 
 /** Official two-tone lockup (A47 brand coral + Media charcoal), white backgrounds only. CODE.md › Assets. */
@@ -55,10 +55,10 @@ export interface SidebarProps {
   /** Staff and allowlisted externals get a Mission Control row. */
   isStaff?: boolean
   isExternal?: boolean
-  /** ENG-2108: a customer with brands made in chat. Adds Brands after Library. */
-  hasBrands?: boolean
   /** Named showcase reviewers. Adds Showcase after Library. */
   showcaseReview?: boolean
+  /** ENG-2142: the Mission Control role the server read; the Brands row needs it known. */
+  capabilityKind?: ShellNavRole['capabilityKind']
   /** The account menu, e.g. <DashboardAccountMenu trigger={<AccountTrigger name=… />} />. CODE.md › Shell. */
   account?: ReactNode
   /** Called on any nav click (close a sheet, etc.). */
@@ -127,8 +127,8 @@ export function Sidebar({
   explore = false,
   isStaff = false,
   isExternal = false,
-  hasBrands = false,
   showcaseReview = false,
+  capabilityKind,
   account,
   onNavigate,
   open = true,
@@ -219,7 +219,7 @@ export function Sidebar({
         {/* The only part that scrolls. -mx-1 px-1 pb-1 leaves room for the focus rings. */}
         <div className="shell-nav-list">
           <ul role="list" className="shell-nav-items">
-            {navItemsFor(product, explore, { isStaff, isExternal, hasBrands }, showcaseReview).map((item) => {
+            {navItemsFor(product, explore, { isStaff, isExternal, capabilityKind }, showcaseReview).map((item) => {
               // A studio row is current on its own studio only; every other row uses the dashboard route match.
               const studio = SHELL_TOOLS.some((tool) => tool.href === item.href)
               const active = studio ? isToolActive(pathname, item.href) : isNavActive(pathname, item.href)
@@ -266,7 +266,7 @@ export function Sidebar({
 function navItemsFor(
   product: ShellProduct | undefined,
   explore: boolean,
-  role: { isStaff?: boolean; isExternal?: boolean; hasBrands?: boolean },
+  role: ShellNavRole,
   showcaseReview: boolean,
 ) {
   if (product === 'mission-control') return []
