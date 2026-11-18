@@ -474,6 +474,29 @@ export async function createStoryboardFeedItem(params: {
 }
 
 /**
+ * ENG-2200: moves a workspace card from one file of a generation to a newer file of the same
+ * generation (an ad's captioned copy). Compare-and-swap on the card's current file, so a card that
+ * holds any other file is never touched, and a published card is never changed. Returns how many
+ * cards moved; zero is normal (no card, or already moved). Throws on a database error.
+ */
+export async function pointFeedCardAtFile(
+  serviceClient: SupabaseClient,
+  ref: { generationId: string; workspaceId: string; fromUrl: string; toUrl: string },
+): Promise<{ updated: number }> {
+  const { data, error } = await serviceClient
+    .from('content_outputs')
+    .update({ video_url: ref.toUrl })
+    .eq('client_workspace_id', ref.workspaceId)
+    .eq('content->>source_generation_id', ref.generationId)
+    .eq('is_current', true)
+    .eq('video_url', ref.fromUrl)
+    .neq('review_status', 'published')
+    .select('id')
+  if (error) throw new Error(error.message)
+  return { updated: Array.isArray(data) ? data.length : 0 }
+}
+
+/**
  * Feed reconciler for jobs that finalize a generation OUTSIDE a request (the reupload/poll crons).
  * Reflects the generation's latest status + (permanent) video_url into the bridge-written feed row,
  * keeping the anchor run's status in lockstep so the in-flight watcher clears/fires correctly.
