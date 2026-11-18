@@ -54,6 +54,7 @@ import {
   runMyBrand,
   myBrandEdits,
   READ_ONLY_BRAND_EDIT,
+  MY_BRAND_DESCRIPTION,
   setupBrandFromStoreForActor,
   setupBrandFromStoreInputSchema,
 } from '@/lib/mcp/my-brand'
@@ -514,7 +515,7 @@ const handler = createMcpHandler(
       'my_brand',
       {
         title: 'My brand',
-        description: `Reads this account's brand: colours, logo, fonts, written voice, and chosen style. Pass colors (primary, secondary, accent, background, text as hex), logoUrl, or voice to change only those. Leave a field out to keep it. Where this account has brands (made with add_brand or in Mission Control), it lists them with their workspaceIds instead. Pass workspaceId to read one brand: its approved voice summary and version, any newer voice draft waiting, colours, fonts, logo and chosen style (add includeVoiceGuide for the whole voice guide). It also lists its brand photos (numbered, with preview links that last an hour: show them, never save them), how many pictures came from its website or social pages, and its style sets. With workspaceId, pass colors, fonts (heading and body font names) or logoUrl (a direct link to the logo picture) to change only those, or addReferenceImage with exactly one of url, referenceChoice (a number from pick_reference) or photoToken (from save_chat_photo) to add one brand photo (PNG, JPEG, WebP or GIF, up to 10 MB; a photo with lots of text is saved but switched off); its owner or staff can, a review-only account cannot. A brand's voice is changed with set_up_brand_voice, never here. ${MCP_REPLY_GUIDE}`,
+        description: `${MY_BRAND_DESCRIPTION} ${MCP_REPLY_GUIDE}`,
         inputSchema: myBrandInputSchema,
         annotations: { readOnlyHint: false },
       },

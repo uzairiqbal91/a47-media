@@ -11,7 +11,7 @@ import { publicUploadUrl, referenceLibraryFrom, type ReferenceLibrary } from '@/
 import { createServiceClient } from '@/lib/supabase/server'
 
 export const IMAGE_REFERENCE_NOT_IN_LIBRARY = 'That file is not in this library.'
-const REFERENCE_NOT_READY = 'That file is not ready to use as a reference.'
+export const REFERENCE_NOT_READY = 'That file is not ready to use as a reference.'
 const REFERENCE_BAD_TYPE = 'That file type cannot be used as a reference.'
 const REFERENCE_COPY_FAILED = 'That file could not be used as a reference.'
 const REFERENCE_READ_FAILED = 'Could not read that library file. Try again.'

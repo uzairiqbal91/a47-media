@@ -5,7 +5,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { NextResponse } from 'next/server'
 import { RehostError } from '@/lib/agent/read-image-url'
-import { myBrandEdits, runMyBrand } from '../my-brand'
+import { MY_BRAND_DESCRIPTION, myBrandEdits, runMyBrand } from '../my-brand'
+import { ReferenceImageSaveError } from '@/lib/brand/workspace-look'
 import { readOwnedLibraryPicture } from '../library-picture'
 import { runWorkspaceBrand, type WorkspaceBrandDeps } from '../workspace-brand'
 import {
@@ -23,12 +24,13 @@ const WORKSPACE = { id: WS, name: 'Kettle & Co', onboarding_status: 'onboarded',
 const LOOK = { name: 'Kettle & Co', hasSavedLook: true, colors: { background: '#ffffff', foreground: '#111111', accent: '#0b6e4f', surface: null }, fonts: { heading: null, body: null }, lookName: 'Warm kitchen', tone: null }
 const REFERENCES = {
   note: 'n',
-  brandPhotos: [{ number: 1, title: 'Brand photo 1, added 2026-11-17', previewUrl: 'https://signed', usable: true }],
+  brandPhotos: [{ assetId: 'a1', title: 'Brand photo, added 2026-11-17', previewUrl: 'https://signed', usable: true }],
   brandPhotoCount: 1,
   fromWebsiteOrSocial: 30,
-  chosenStyleSet: 'Warm kitchen',
+  chosenStyleSet: null,
   styleSets: [{ name: 'Warm kitchen', slides: 6 }],
 }
+const NEW_PHOTO = { id: 'asset-9', reused: false, placement: { kind: 'brand_photo' as const }, brandKitId: 'kit-1', usable: true, textDensity: 0.02 }
 
 function pictureDeps(over: Partial<ReferencePictureDeps> = {}): ReferencePictureDeps {
   return {
@@ -50,7 +52,10 @@ function deps(over: Partial<WorkspaceBrandDeps> = {}, via: 'owner' | 'staff' | '
     forbidExternal: vi.fn(async () => null),
     ensureKit: vi.fn(async (_s, _w, kit: string | null) => kit ?? 'kit-new'),
     referencePicture: pictureDeps(),
-    saveReference: vi.fn(async () => ({ id: 'asset-9', reused: false, brandKitId: 'kit-1', usable: true, textDensity: 0.02 })),
+    saveReference: vi.fn(async () => NEW_PHOTO),
+    saveColors: vi.fn(async (_s, _k, colors) => colors),
+    findFont: vi.fn(async () => ({ id: 'font-1', family: 'Inter' })),
+    saveFont: vi.fn(async () => ({ ok: true as const })),
     ...over,
   }
 }
@@ -62,9 +67,17 @@ describe('my_brand reference photos (ENG-2173)', () => {
     const d = deps({}, 'allowlist')
     const outcome = await runWorkspaceBrand(service, USER, { workspaceId: WS }, d)
     expect(outcome.ok).toBe(true)
-    expect(JSON.parse(outcome.text).referenceImages).toEqual(REFERENCES)
-    expect(d.readReferences).toHaveBeenCalledWith(service, WS, 'Warm kitchen')
+    const read = JSON.parse(outcome.text).referenceImages
+    // The chosen style comes from the look read, which runs beside this one.
+    expect(read).toEqual({ ...REFERENCES, chosenStyleSet: 'Warm kitchen' })
+    expect(d.readReferences).toHaveBeenCalledWith(service, WS)
     expect(vi.mocked(d.resolveActor!).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(d.readReferences!).mock.invocationCallOrder[0]!)
+    // Started together with the look and logo reads, not after them.
+    const started = [d.readLook, d.readLogo, d.readReferences].map((fn) => vi.mocked(fn!).mock.invocationCallOrder[0]!)
+    expect(Math.max(...started) - Math.min(...started)).toBeLessThanOrEqual(2)
+    // No bare numbers that could be mistaken for a pick_reference choice.
+    expect(read.brandPhotos[0]).not.toHaveProperty('number')
+    expect(read.brandPhotos[0].assetId).toBe('a1')
     const denied = deps({ resolveActor: vi.fn(async () => ({ ok: false, reason: 'not_authorized' })) as never })
     await runWorkspaceBrand(service, USER, { workspaceId: WS }, denied)
     expect(denied.readReferences).not.toHaveBeenCalled()
@@ -142,12 +155,53 @@ describe('my_brand reference photos (ENG-2173)', () => {
     }
   })
 
-  it('says when the photo is already in the brand, or saved but switched off for too much text', async () => {
-    const dupe = deps({ saveReference: vi.fn(async () => ({ id: 'a', reused: true, brandKitId: 'kit-1', usable: true, textDensity: 0 })) })
-    expect((await runWorkspaceBrand(service, USER, add({ referenceChoice: 1 }), dupe)).text).toContain('already in Kettle & Co\'s brand photos')
-    const graded = deps({ saveReference: vi.fn(async () => ({ id: 'a', reused: false, brandKitId: 'kit-1', usable: false, textDensity: 0.42 })) })
+  it('a picture already in the brand says where it is, and never claims it was added', async () => {
+    const cases: Array<[Record<string, unknown>, string]> = [
+      [{ kind: 'brand_photo' }, 'already in Kettle & Co\'s brand photos'],
+      [{ kind: 'read', source: 'website' }, 'already in Kettle & Co\'s brand as a picture read from its website'],
+      [{ kind: 'read', source: 'instagram' }, 'read from its instagram page'],
+      [{ kind: 'set', setName: 'Red Signal' }, 'already a slide in Kettle & Co\'s style set "Red Signal"'],
+      [{ kind: 'logo' }, 'already Kettle & Co\'s logo, so it was not added as a brand photo'],
+    ]
+    for (const [placement, text] of cases) {
+      const d = deps({ saveReference: vi.fn(async () => ({ ...NEW_PHOTO, reused: true, placement: placement as never })) })
+      const reply = (await runWorkspaceBrand(service, USER, add({ referenceChoice: 1 }), d)).text
+      expect(reply).toContain(text)
+      expect(reply).not.toContain('Added a brand photo')
+    }
+  })
+
+  it('says when the photo was saved but switched off for too much text', async () => {
+    const graded = deps({ saveReference: vi.fn(async () => ({ ...NEW_PHOTO, usable: false, textDensity: 0.42 })) })
     expect((await runWorkspaceBrand(service, USER, add({ referenceChoice: 1 }), graded)).text)
       .toContain('Saved the photo to Kettle & Co, but switched off: too much text (about 42% of the picture)')
+  })
+})
+
+describe('ordering (ENG-2173 review)', () => {
+  it('the photo is saved before the logo, colours and fonts; when it fails nothing else is written', async () => {
+    const d = deps({ saveReference: vi.fn(async () => { throw new ReferenceImageSaveError('persist', 'db down') }), readPicture: vi.fn(async () => ({ buffer: PNG, mime: 'image/png', ext: 'png' })), storePicture: vi.fn(), saveLogo: vi.fn() })
+    const outcome = await runWorkspaceBrand(service, USER, { ...add({ referenceChoice: 1 }), colors: { primary: '#000000' }, fonts: { heading: 'Inter' }, logoUrl: 'https://x.example/l.png' }, d)
+    expect(outcome).toMatchObject({ ok: false, isError: true })
+    expect(outcome.text).toContain('Nothing was changed')
+    expect(d.saveColors).not.toHaveBeenCalled()
+    expect(d.saveFont).not.toHaveBeenCalled()
+    expect(d.storePicture).not.toHaveBeenCalled()
+    expect(d.saveLogo).not.toHaveBeenCalled()
+  })
+
+  it('on success the photo is saved first, then the colours', async () => {
+    const d = deps()
+    await runWorkspaceBrand(service, USER, { ...add({ referenceChoice: 1 }), colors: { primary: '#000000' } }, d)
+    expect(vi.mocked(d.saveReference!).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(d.saveColors!).mock.invocationCallOrder[0]!)
+  })
+})
+
+describe('the my_brand description (ENG-2173 review)', () => {
+  it('says referenceChoice is only a pick_reference number, never a brand photo', () => {
+    expect(MY_BRAND_DESCRIPTION).toContain('referenceChoice is ONLY a number from the pick_reference list')
+    expect(MY_BRAND_DESCRIPTION).toContain('never a brand photo from this tool')
+    expect(MY_BRAND_DESCRIPTION).not.toMatch(/brand photos \(numbered/)
   })
 })
 
@@ -155,8 +209,12 @@ describe('readOwnedLibraryPicture (ENG-2173)', () => {
   function library(row: unknown, file: Buffer | null = PNG) {
     const downloads: string[] = []
     const q: Record<string, unknown> = {}
-    for (const name of ['select', 'eq']) q[name] = () => q
-    q.maybeSingle = async () => ({ data: row, error: null })
+    // The shared owned-image read: `.in('id', ids).eq('publisher_id', caller)`, answered as the database would.
+    let publisher: unknown = null
+    q.select = () => q
+    q.in = () => q
+    q.eq = (column: string, value: unknown) => { if (column === 'publisher_id') publisher = value; return q }
+    q.then = (resolve: (v: unknown) => void) => resolve({ data: row && (row as { publisher_id?: unknown }).publisher_id === publisher ? [row] : [], error: null })
     return {
       client: {
         from: () => q,
@@ -172,22 +230,35 @@ describe('readOwnedLibraryPicture (ENG-2173)', () => {
     expect(downloads).toEqual([`ai-generated-images/${USER}/a.png`])
   })
 
-  it('another person\'s picture, a file outside the caller\'s folder, or a deleted one is refused unread', async () => {
+  it('another person\'s picture, or a deleted one, is not in this library; it is never read', async () => {
     for (const row of [
       { id: PHOTO, publisher_id: 'someone-else', status: 'completed', storage_path: 'someone-else/a.png', deleted_at: null },
-      { id: PHOTO, publisher_id: USER, status: 'completed', storage_path: 'someone-else/a.png', deleted_at: null },
       { id: PHOTO, publisher_id: USER, status: 'completed', storage_path: `${USER}/a.png`, deleted_at: '2026-11-01' },
       null,
     ]) {
       const { client, downloads } = library(row)
-      await expect(readOwnedLibraryPicture(client, USER, PHOTO, 10_000)).resolves.toMatchObject({ ok: false })
+      await expect(readOwnedLibraryPicture(client, USER, PHOTO, 10_000)).resolves.toEqual({ ok: false, message: 'That file is not in this library.' })
       expect(downloads).toEqual([])
     }
   })
 
-  it('a picture over the cap is refused', async () => {
+  it('an owned picture that is not finished, has no file, or sits outside the caller\'s folder is not ready', async () => {
+    for (const row of [
+      { id: PHOTO, publisher_id: USER, status: 'pending', storage_path: `${USER}/a.png`, deleted_at: null },
+      { id: PHOTO, publisher_id: USER, status: 'completed', storage_path: null, deleted_at: null },
+      { id: PHOTO, publisher_id: USER, status: 'completed', storage_path: 'someone-else/a.png', deleted_at: null },
+    ]) {
+      const { client, downloads } = library(row)
+      await expect(readOwnedLibraryPicture(client, USER, PHOTO, 10_000)).resolves.toEqual({ ok: false, message: 'That file is not ready to use as a reference.' })
+      expect(downloads).toEqual([])
+    }
+  })
+
+  it('a picture over the cap is refused, with the cap in the words', async () => {
     const { client } = library({ id: PHOTO, publisher_id: USER, status: 'completed', storage_path: `${USER}/a.png`, deleted_at: null })
     await expect(readOwnedLibraryPicture(client, USER, PHOTO, 10)).resolves.toMatchObject({ ok: false, tooLarge: true })
+    const big = library({ id: PHOTO, publisher_id: USER, status: 'completed', storage_path: `${USER}/a.png`, deleted_at: null }, Buffer.alloc(3 * 1024 * 1024))
+    await expect(readOwnedLibraryPicture(big.client, USER, PHOTO, 2 * 1024 * 1024)).resolves.toMatchObject({ message: 'That picture is over 2 MB.' })
   })
 })
 
@@ -218,12 +289,12 @@ describe('readWorkspaceReferenceImages (ENG-2173)', () => {
       from,
       storage: { from: (bucket: string) => ({ createSignedUrls: async (paths: string[], seconds: number) => { signed.push([bucket, paths, seconds]); return { data: paths.map((path) => ({ path, signedUrl: `https://signed/${path}` })), error: null } } }) },
     } as unknown as SupabaseClient
-    const read = await readWorkspaceReferenceImages(client, WS, 'Warm kitchen')
+    const read = await readWorkspaceReferenceImages(client, WS)
     expect(read).toMatchObject({
-      brandPhotos: [{ number: 1, title: 'Brand photo 1, added 2026-11-17', previewUrl: 'https://signed/ws/kit/a1.png', usable: false }],
+      brandPhotos: [{ assetId: 'a1', title: 'Brand photo, added 2026-11-17', previewUrl: 'https://signed/ws/kit/a1.png', usable: false }],
       brandPhotoCount: 3,
       fromWebsiteOrSocial: 30,
-      chosenStyleSet: 'Warm kitchen',
+      chosenStyleSet: null,
       styleSets: [],
     })
     expect(signed).toEqual([['brand-kit-assets', ['ws/kit/a1.png'], 3600]])

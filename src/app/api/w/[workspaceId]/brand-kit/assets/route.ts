@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import { NextRequest, NextResponse, after } from 'next/server'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { createClient } from '@/lib/supabase/server'
@@ -11,8 +10,10 @@ import { BRAND_KIT_BUCKET, persistAsset } from '@/lib/ingest/mirror-images'
 import {
   ensureWorkspaceBrandKitId,
   ReferenceImageSaveError,
+  removeUnusedPicture,
   saveWorkspaceLogo,
   saveWorkspaceReferenceImage,
+  storeBrandPicture,
 } from '@/lib/brand/workspace-look'
 import { sniffRasterImage } from '@/lib/agent/chat-attachments'
 import { dropStyleReferences, restoreVisualIdentity, roleLabel, StyleReferenceConflictError } from '@/lib/ingest/style-reference-roles'
@@ -561,68 +562,45 @@ export async function POST(
       }
     }
 
-    // Content-addressed, workspace-keyed path (NEVER user-keyed — see the {userId} trap in
-    // mirror-images.ts). Re-uploading the same file is one asset (sha1 dedup in persistAsset).
-    const sha1 = createHash('sha1').update(buffer).digest('hex')
-    const storagePath = `${workspaceId}/${brandKitId}/${sha1}.${ext}`
-
-    const { error: uploadError } = await client.storage
-      .from(BRAND_KIT_BUCKET)
-      .upload(storagePath, buffer, { contentType: file.type, upsert: true })
-    if (uploadError) {
-      console.error('[brand-kit/assets] upload failed:', uploadError.message)
+    // A logo, or a picture into a set. Content-addressed, workspace-keyed path (NEVER user-keyed — see
+    // the {userId} trap in mirror-images.ts); re-uploading the same file is one asset (sha1 dedup in
+    // persistAsset). ENG-2173: the same store my_brand uses.
+    let asset: Awaited<ReturnType<typeof storeBrandPicture>>
+    try {
+      asset = await storeBrandPicture(client, { workspaceId, brandKitId, bytes: buffer, mime: file.type, ext, sourceUrl: '' })
+    } catch (uploadError) {
+      console.error('[brand-kit/assets] upload failed:', (uploadError as Error).message)
       return NextResponse.json({ error: 'Failed to upload image' }, { status: 500 })
     }
 
-    // One write path into brand_kit_assets — reuse the scrape's persister (sha1-dup `23505` swallow +
-    // the CDN-signature guard). `ingestRunId: null` + empty sourceUrl mark it as an upload.
     let persistedId: string | null = null
     let wasSwitchedOff = false
     try {
       if (kind === 'logo') {
         // A workspace has one active primary logo: the previous one is switched off, and a picture
         // already stored as an image is promoted. ENG-2131: the same write my_brand makes from chat.
-        persistedId = (await saveWorkspaceLogo(client, {
-          workspaceId,
-          brandKitId,
-          asset: { storagePath, sha1, sourceUrl: '' },
-        })).id
+        persistedId = (await saveWorkspaceLogo(client, { workspaceId, brandKitId, asset })).id
       } else {
+        // Into a set (a loose single picture returned above). `ingestRunId: null` marks an upload.
         const persisted = await persistAsset(
           client,
-          {
-            brandKitId,
-            clientWorkspaceId: workspaceId,
-            ingestRunId: null,
-            sourceUrl: '',
-            kind,
-            caption: null,
-          },
-          { storagePath, sha1, sourceUrl: '' },
+          { brandKitId, clientWorkspaceId: workspaceId, ingestRunId: null, sourceUrl: '', kind, caption: null },
+          asset,
         )
         persistedId = persisted.id
-        if (setId) {
-          // Content-addressed dedupe may have found a row the grader had switched off; the set item
-          // records that it came back on by joining (ENG-788).
-          const { data: priorRow } = await client
-            .from('brand_kit_assets')
-            .select('is_usable')
-            .eq('id', persisted.id)
-            .maybeSingle()
-          wasSwitchedOff = (priorRow as { is_usable?: boolean | null } | null)?.is_usable === false
-        }
+        // Content-addressed dedupe may have found a row the grader had switched off; the set item
+        // records that it came back on by joining (ENG-788).
+        const { data: priorRow } = await client
+          .from('brand_kit_assets')
+          .select('is_usable')
+          .eq('id', persisted.id)
+          .maybeSingle()
+        wasSwitchedOff = (priorRow as { is_usable?: boolean | null } | null)?.is_usable === false
       }
     } catch (persistError) {
       console.error('[brand-kit/assets] persist failed:', (persistError as Error).message)
-      const { error: cleanupError } = await client.storage
-        .from(BRAND_KIT_BUCKET)
-        .remove([storagePath])
-      if (cleanupError) {
-        console.error(
-          '[brand-kit/assets] failed to roll back uploaded object:',
-          cleanupError.message,
-        )
-      }
+      // ENG-2173 review: never remove a file another row of the same bytes uses.
+      await removeUnusedPicture(client, asset.storagePath)
       return NextResponse.json({ error: 'Failed to save image' }, { status: 500 })
     }
 

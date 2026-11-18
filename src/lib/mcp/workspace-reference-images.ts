@@ -94,9 +94,11 @@ export async function readReferencePicture(
 
 export type WorkspaceReferenceImages = {
   note: string
-  brandPhotos: Array<{ number: number; title: string; previewUrl: string | null; usable: boolean }>
+  /** No numbers: a number is only ever a pick_reference choice (the person's library). */
+  brandPhotos: Array<{ assetId: string; title: string; previewUrl: string | null; usable: boolean }>
   brandPhotoCount: number
   fromWebsiteOrSocial: number
+  /** Filled by the caller from the look read that runs beside this one. */
   chosenStyleSet: string | null
   styleSets: Array<{ name: string; slides: number }>
 }
@@ -105,7 +107,6 @@ export type WorkspaceReferenceImages = {
 export async function readWorkspaceReferenceImages(
   service: SupabaseClient,
   workspaceId: string,
-  chosenStyleSet: string | null,
 ): Promise<WorkspaceReferenceImages> {
   const [uploads, scraped, sets] = await Promise.all([
     service
@@ -136,16 +137,16 @@ export async function readWorkspaceReferenceImages(
     if (entry.path && entry.signedUrl) links.set(entry.path, entry.signedUrl)
   }
   return {
-    note: 'Preview links work for an hour: show them, never save them. "usable: false" means the photo is switched off and image making does not use it.',
-    brandPhotos: rows.map((row, index) => ({
-      number: index + 1,
-      title: `Brand photo ${index + 1}, added ${row.created_at.slice(0, 10)}`,
+    note: 'Preview links work for an hour: show them, never save them. "usable: false" means the photo is switched off and image making does not use it. These photos have no numbers: referenceChoice is only a number from pick_reference.',
+    brandPhotos: rows.map((row) => ({
+      assetId: row.id,
+      title: `Brand photo, added ${row.created_at.slice(0, 10)}`,
       previewUrl: links.get(row.storage_path) ?? null,
       usable: row.is_usable !== false,
     })),
     brandPhotoCount: Math.max(uploads.count ?? rows.length, rows.length),
     fromWebsiteOrSocial: scraped.count ?? 0,
-    chosenStyleSet,
+    chosenStyleSet: null,
     styleSets: sets.map((set) => ({ name: set.name, slides: set.items.length })),
   }
 }

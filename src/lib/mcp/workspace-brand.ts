@@ -27,6 +27,7 @@ import {
   saveWorkspaceReferenceImage,
   selectWorkspaceFont,
   storeBrandPicture,
+  type PicturePlacement,
 } from '@/lib/brand/workspace-look'
 import {
   ONE_REFERENCE_SOURCE,
@@ -118,19 +119,20 @@ async function readLook(
   deps: WorkspaceBrandDeps,
   opts: { withReferences?: boolean } = {},
 ) {
-  const [look, logo] = await Promise.all([
+  // ENG-2173: the photos are read beside the look (signed only here, after resolveWorkspaceActor admitted
+  // the caller). A failed photo read leaves them out rather than failing the brand.
+  const [look, logo, references] = await Promise.all([
     (deps.readLook ?? loadAdReviewBrand)(service, workspace.id).catch(() => null),
     (deps.readLogo ?? readWorkspaceLogo)(service, workspace).catch(() => null),
+    opts.withReferences
+      ? (deps.readReferences ?? readWorkspaceReferenceImages)(service, workspace.id).catch((error: Error) => {
+          console.error('[my_brand] reference photos could not be read', error.message)
+          return null
+        })
+      : Promise.resolve(undefined),
   ])
   if (!look || !logo) return null
-  // ENG-2173: signed only here, after resolveWorkspaceActor admitted the caller. A failed read leaves the
-  // photos out rather than failing the brand.
-  const referenceImages = opts.withReferences
-    ? await (deps.readReferences ?? readWorkspaceReferenceImages)(service, workspace.id, look.lookName).catch((error: Error) => {
-        console.error('[my_brand] reference photos could not be read', error.message)
-        return null
-      })
-    : undefined
+  const referenceImages = references ? { ...references, chosenStyleSet: look.lookName } : references
   return {
     colors: look.colors,
     hasSavedLook: look.hasSavedLook,
@@ -257,6 +259,24 @@ export async function runWorkspaceBrand(
 
   const brandKitId = await (deps.ensureKit ?? ensureWorkspaceBrandKitId)(service, workspace.id, workspace.brand_kit_id)
   const changed: string[] = []
+  // ENG-2173 review: the photo is saved FIRST. If it fails, nothing else is written.
+  let referenceLine: string | null = null
+  if (reference) {
+    try {
+      const saved = await (deps.saveReference ?? saveWorkspaceReferenceImage)(service, {
+        workspaceId: workspace.id,
+        brandKitId,
+        bytes: reference.bytes,
+        mime: reference.mime,
+        ext: reference.ext,
+        sourceUrl: reference.sourceUrl,
+      })
+      referenceLine = referenceSavedText(workspace.name, saved)
+    } catch (error) {
+      console.error('[my_brand] brand photo could not be saved', error instanceof Error ? error.message : 'unknown')
+      return { ok: false, isError: true, text: `The photo could not be saved to ${workspace.name} just now. Try again. Nothing was changed.` }
+    }
+  }
   if (picture) {
     const asset = await (deps.storePicture ?? storeBrandPicture)(service, {
       workspaceId: workspace.id,
@@ -272,18 +292,6 @@ export async function runWorkspaceBrand(
   if (Object.keys(colors).length > 0) {
     await (deps.saveColors ?? mergeWorkspaceColorOverrides)(service, brandKitId, colors)
     changed.push(`colours (${Object.keys(colors).join(', ')})`)
-  }
-  let referenceLine: string | null = null
-  if (reference) {
-    const saved = await (deps.saveReference ?? saveWorkspaceReferenceImage)(service, {
-      workspaceId: workspace.id,
-      brandKitId,
-      bytes: reference.bytes,
-      mime: reference.mime,
-      ext: reference.ext,
-      sourceUrl: reference.sourceUrl,
-    })
-    referenceLine = referenceSavedText(workspace.name, saved)
   }
   for (const font of fonts) {
     const saved = await (deps.saveFont ?? selectWorkspaceFont)(service, {
@@ -310,15 +318,36 @@ export async function runWorkspaceBrand(
   }
 }
 
-/** What happened to the photo: already there, saved, or saved but switched off by the text grader. */
+/** Where a picture already in the brand is, in a few words. */
+function placementText(brandName: string, placement: PicturePlacement): string {
+  switch (placement.kind) {
+    case 'brand_photo':
+      return `in ${brandName}'s brand photos`
+    case 'logo':
+      return `${brandName}'s logo`
+    case 'set':
+      return placement.setName
+        ? `a slide in ${brandName}'s style set "${placement.setName}"`
+        : `a slide in one of ${brandName}'s style sets`
+    case 'read': {
+      const from = placement.source === 'website'
+        ? 'its website'
+        : placement.source ? `its ${placement.source.replace(/_/g, ' ')} page` : 'its website or social pages'
+      return `in ${brandName}'s brand as a picture read from ${from}`
+    }
+  }
+}
+
+/** What happened to the photo: already there (and where), saved, or saved but switched off. */
 export function referenceSavedText(
   brandName: string,
-  saved: { reused: boolean; usable: boolean; textDensity: number | null },
+  saved: { reused: boolean; placement: PicturePlacement; usable: boolean; textDensity: number | null },
 ): string {
   if (saved.reused) {
-    return saved.usable
-      ? `That photo is already in ${brandName}'s brand photos. Nothing new was added.`
-      : `That photo is already in ${brandName}'s brand photos, switched off, so image making does not use it. Switch it on from the Brand screen if they want it.`
+    const where = placementText(brandName, saved.placement)
+    if (saved.placement.kind === 'logo') return `That picture is already ${where}, so it was not added as a brand photo. Nothing was changed.`
+    const off = saved.usable ? '' : ' It is switched off, so image making does not use it; it can be switched on from the Brand screen.'
+    return `That picture is already ${where}, so it was not added again. Nothing was changed.${off}`
   }
   if (saved.usable) return `Added a brand photo to ${brandName}. New images use it.`
   const reason = saved.textDensity !== null && saved.textDensity > MAX_USABLE_TEXT_DENSITY

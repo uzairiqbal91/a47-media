@@ -179,8 +179,17 @@ describe('POST with set_id — the upload joins the set as it lands', () => {
             return { select: () => ({ eq: () => ({ single: async () => ({ data: { brand_kit_id: KIT }, error: null }) }) }) }
           }
           if (table === 'brand_kit_assets') {
-            // The prior-eye read after persist (a sha1 dedupe may have found a switched-off row).
-            return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { is_usable: priorEye }, error: null }) }) }) }
+            // The prior-eye read after persist (a sha1 dedupe may have found a switched-off row), and
+            // (ENG-2173) a loose single's read of the kit by sha1 first, then its graded state: none
+            // of these bytes are in the kit yet.
+            return {
+              select: () => ({
+                eq: (column: string) => ({
+                  eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }),
+                  maybeSingle: async () => ({ data: column === 'id' ? { is_usable: priorEye } : null, error: null }),
+                }),
+              }),
+            }
           }
           throw new Error(`unexpected table ${table}`)
         },
