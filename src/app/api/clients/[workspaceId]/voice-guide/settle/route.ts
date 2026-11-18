@@ -5,7 +5,7 @@ import {
   staffSessionErrorResponse,
 } from '@/lib/workspace/staff-workspace-client'
 import { promoteMasterLens } from '@/lib/clients/master-lens-definitive'
-import { promoteDraftAndRegen } from '@/lib/clients/lens-draft-promotion'
+import { applyVoiceDraftWithoutReview } from '@/lib/clients/voice-draft-apply'
 import { getCurrentLensVersion } from '@/lib/clients/lens-persistence'
 import { hasOpenLensReviewFindings } from '@/lib/clients/lens-review-open-findings'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
@@ -94,10 +94,17 @@ export async function POST(req: NextRequest, { params }: Params) {
   }
 
   if (skipReview) {
-    const live = isWorkspaceUnlocked(
-      (session.workspace as { onboarding_status?: string | null }).onboarding_status ?? null,
-    )
-    if (!live) {
+    // ENG-2131: the rules live in `applyVoiceDraftWithoutReview`, shared with staff applying from chat.
+    const outcome = await applyVoiceDraftWithoutReview(client, {
+      workspaceId,
+      live: isWorkspaceUnlocked(
+        (session.workspace as { onboarding_status?: string | null }).onboarding_status ?? null,
+      ),
+      askedVersionId,
+      current: masterLens,
+      actorUserId: user.id,
+    })
+    if (outcome.status === 'not_live') {
       return NextResponse.json(
         {
           error: 'not_live',
@@ -106,36 +113,29 @@ export async function POST(req: NextRequest, { params }: Params) {
         { status: 409 },
       )
     }
-    if (!askedVersionId || askedVersionId !== masterLens.versionId) {
+    if (outcome.status === 'changed') {
       return NextResponse.json(
         {
           error: 'stale',
           detail: 'The voice guide changed since this page loaded. Reload, read it, and decide again.',
-          current_version: masterLens.versionNumber,
+          current_version: outcome.currentVersion,
         },
         { status: 409 },
       )
     }
-
-    const outcome = await promoteDraftAndRegen(client, {
-      workspaceId,
-      lensId: masterLens.lensId,
-      versionId: masterLens.versionId,
-      actorUserId: user.id,
-    })
-    if (outcome.status !== 'promoted') {
+    if (outcome.status === 'refused') {
       // The screen renders `error`/`detail`; a body carrying only `status` gave the operator
       // "Could not apply the draft." with no cause, for three refusals that each want a
       // different next action.
       return NextResponse.json(
         {
           ok: false,
-          status: outcome.status,
-          error: outcome.status,
+          status: outcome.reason,
+          error: outcome.reason,
           detail:
-            outcome.status === 'no_am'
+            outcome.reason === 'no_am'
               ? 'Nobody is named as this client\u2019s account manager, so the draft cannot be put in front of the writer. Appoint one, then try again.'
-              : outcome.status === 'stale'
+              : outcome.reason === 'stale'
                 ? 'Someone saved another change first. Reload, read the newest draft, and decide again.'
                 : 'That version could not be found. Reload and try again.',
         },

@@ -9,7 +9,8 @@ import { listOwnBrands } from '@/lib/workspace/own-brands'
 export const dynamic = 'force-dynamic'
 
 /**
- * ENG-2108 — `/dashboard/brands`: the brands this customer made in chat. Each opens that brand's client
+ * ENG-2108 — `/dashboard/brands`: this customer's brands (ENG-2131: made in chat or in Mission Control, the
+ * same list add_brand checks names against). Each opens that brand's client
  * view (posts to approve, calendar, channels, brand guide). Only the signed-in person's own brands are
  * read, so nobody sees another customer's brand. Making things stays in chat.
  */
@@ -50,7 +51,9 @@ export default async function BrandsPage() {
                 <span className="min-w-0 flex-1">
                   <span className="block truncate font-semibold text-foreground">{brand.name}</span>
                   <span className="block text-sm text-muted-foreground">
-                    {brand.live ? 'Live' : 'Set up its voice in chat to start'}
+                    {brand.origin === 'mission_control'
+                      ? brand.live ? 'Live · made in Mission Control' : 'Being set up in Mission Control'
+                      : brand.live ? 'Live' : 'Set up its voice in chat to start'}
                   </span>
                 </span>
                 <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />

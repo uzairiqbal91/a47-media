@@ -10,11 +10,12 @@
  *     next use").
  * Asking quotes and charges nothing. Before the switch a customer keeps their own brand, exactly as before.
  *
- * "Their brands" are the brands they made in chat (`listOwnBrands`: their own, non-personal, made with
- * `add_brand`). Staff name an agency client's workspace with workspaceId, as before.
+ * "Their brands" are `listOwnBrands`: their own non-personal workspaces, made in chat or (ENG-2131) in
+ * Mission Control, the same set add_brand checks names against. A staff member who owns several Mission
+ * Control workspaces is therefore asked which one. Staff name someone else's workspace with workspaceId.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { listOwnBrands, type OwnBrand } from '@/lib/workspace/own-brands'
+import { listOwnBrands, ownBrandLine, type OwnBrand } from '@/lib/workspace/own-brands'
 import { personalBrandRetired } from '@/lib/workspace/brand-launch'
 import { findPersonalWorkspaceId } from '@/lib/workspace/provision-personal-workspace'
 import { isStaffActor } from '@/lib/workspace/resolve-workspace-actor'
@@ -45,7 +46,7 @@ export const FIRST_BRAND_FROM_PERSONAL_TEXT =
 export function whichBrandText(brands: OwnBrand[]): string {
   return [
     'Which brand is this for? Ask, then call again with its workspaceId:',
-    ...brands.map((brand) => `- ${brand.name} (${brand.id})${brand.live ? '' : ', voice not set up yet'}`),
+    ...brands.map(ownBrandLine),
     `For a new brand, call add_brand. ${NOTHING}`,
   ].join('\n')
 }

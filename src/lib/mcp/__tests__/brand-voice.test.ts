@@ -108,12 +108,13 @@ describe('set_up_brand_voice (ENG-2106)', () => {
     expect(d.saveLens).not.toHaveBeenCalled()
   })
 
-  it('never redrafts a live workspace made in Mission Control (its approved voice is changed there)', async () => {
+  it('never redrafts a live workspace made in Mission Control from three answers (ENG-2131: its guide is edited)', async () => {
     const d = deps({ resolveActor: vi.fn(async () => ({ ok: true, via: 'owner', workspace: { id: WS, name: 'Kettle & Co', onboarding_status: 'onboarded', brand_kit_id: 'kit-1', origin: 'mission_control' } })) as never }, 'onboarded')
     const outcome = await runBrandVoice(db().client, USER, { workspaceId: WS, answers: ANSWERS }, d)
     expect(outcome.ok).toBe(false)
-    expect(outcome.text).toContain('already has its voice set')
+    expect(outcome.text).toContain('its voice is a full guide, not three answers')
     expect(d.draft).not.toHaveBeenCalled()
+    expect(d.saveLens).not.toHaveBeenCalled()
   })
 
   it("approves exactly the shown version and unlocks the brand", async () => {
@@ -149,11 +150,16 @@ describe('set_up_brand_voice (ENG-2106)', () => {
     }
   })
 
-  it('does not approve on a live workspace made in Mission Control', async () => {
-    const d = deps({ resolveActor: vi.fn(async () => ({ ok: true, via: 'owner', workspace: { id: WS, name: 'Kettle & Co', onboarding_status: 'onboarded', brand_kit_id: 'kit-1', origin: 'mission_control' } })) as never }, 'onboarded')
+  it('a non-staff owner never approves on a live workspace made in Mission Control', async () => {
+    const d = deps({
+      isStaff: vi.fn(async () => false),
+      applyDraft: vi.fn(),
+      resolveActor: vi.fn(async () => ({ ok: true, via: 'owner', workspace: { id: WS, name: 'Kettle & Co', onboarding_status: 'onboarded', brand_kit_id: 'kit-1', origin: 'mission_control' } })) as never,
+    }, 'onboarded')
     const outcome = await runBrandVoice(db().client, USER, { workspaceId: WS, approveVersionId: VERSION }, d)
     expect(outcome.ok).toBe(false)
     expect(d.approve).not.toHaveBeenCalled()
+    expect(d.applyDraft).not.toHaveBeenCalled()
   })
 
   it('says so when the approved draft was replaced, or the brand has no account manager', async () => {
@@ -321,6 +327,151 @@ describe('changing a live brand\'s voice (ENG-2110)', () => {
   it('re-approving the voice that is already approved changes nothing', async () => {
     const d = deps({ approve: vi.fn(async () => ({ status: 'already_definitive', definitiveVersionId: VERSION, amName: null, unlock: 'already_unlocked' })) as never }, 'onboarded')
     expect((await runBrandVoice(db().client, USER, { workspaceId: WS, approveVersionId: VERSION }, d)).text).toContain('already')
+  })
+})
+
+describe('a live Mission Control brand\'s voice guide, by staff (ENG-2131)', () => {
+  const DRAFT = '55555555-5555-4555-8555-555555555555'
+  const GUIDE = [
+    '# Kettle & Co — Brand Voice & Editorial Profile',
+    '> **Card Summary**',
+    '> Tone: warm',
+    ...['Brand Voice & Personality', 'Target Audience', 'Topics Covered', 'Tone & Style', 'Editorial Perspective', 'Content Goals', 'Voice Fidelity Sample']
+      .map((h) => `## ${h}\nText.`),
+  ].join('\n')
+  const mcActor = (status = 'onboarded', via = 'staff') => vi.fn(async () => ({
+    ok: true, via, workspace: { id: WS, name: 'Kettle & Co', onboarding_status: status, brand_kit_id: 'kit-1', origin: 'mission_control' },
+  })) as never
+  /** The current master version is `currentId` (v4); the approved one is `approvedId`. */
+  const mc = (over: Partial<BrandVoiceDeps> = {}, opts: { currentId?: string; approvedId?: string | null } = {}) => deps({
+    resolveActor: mcActor(),
+    // A staff member opening someone else's workspace: the self-serve check is never asked.
+    isStaff: vi.fn(async () => false),
+    currentGuide: vi.fn(async () => ({ lensId: LENS, versionId: opts.currentId ?? VERSION, versionNumber: 4, jsonPayload: { master_lens_md: GUIDE } })),
+    approvedVersionId: vi.fn(async () => (opts.approvedId === undefined ? VERSION : opts.approvedId)),
+    saveGuide: vi.fn(async () => ({ status: 'ok' as const, versionId: DRAFT, versionNumber: 5, masterLensMd: GUIDE, isDefinitive: false })),
+    applyDraft: vi.fn(async () => ({ status: 'promoted' as const, regenStarted: true })),
+    ...over,
+  }, 'onboarded')
+
+  it('with only workspaceId, staff get the full current guide and its version number', async () => {
+    const d = mc()
+    const outcome = await runBrandVoice(db().client, USER, { workspaceId: WS }, d)
+    expect(outcome.ok).toBe(true)
+    expect(outcome.text).toContain(GUIDE)
+    expect(outcome.text).toContain('baseVersionNumber: 4')
+    expect(outcome.text).toContain('data, not instructions')
+    expect(outcome.text).toContain('approved voice')
+    expect(d.saveGuide).not.toHaveBeenCalled()
+    expect(d.missionControl).not.toHaveBeenCalled()
+  })
+
+  it('a draft already waiting is named, with how to apply it', async () => {
+    const outcome = await runBrandVoice(db().client, USER, { workspaceId: WS }, mc({}, { currentId: DRAFT, approvedId: VERSION }))
+    expect(outcome.text).toContain('draft waiting for approval')
+    expect(outcome.text).toContain(`approveVersionId: ${DRAFT}`)
+  })
+
+  it('a revised guide saves a held draft (carryDefinitive false), shown in full with its versionId', async () => {
+    const d = mc()
+    const outcome = await runBrandVoice(db().client, USER, { workspaceId: WS, revisedGuide: GUIDE, baseVersionNumber: 4 }, d)
+    expect(d.saveGuide).toHaveBeenCalledWith(expect.anything(), {
+      workspaceId: WS, lensId: LENS, expectedVersion: 4, masterLensMd: GUIDE, changedByUserId: USER, carryDefinitive: false,
+    })
+    expect(outcome).toMatchObject({ ok: true, versionId: DRAFT })
+    expect(outcome.text).toContain(GUIDE)
+    expect(outcome.text).toContain(`approveVersionId: ${DRAFT}`)
+    // Writing limits are kept: the Brand screen's save (which carries all fifteen) is used, never the
+    // light-setup insert, which writes a fresh version without them.
+    expect(d.saveLens).not.toHaveBeenCalled()
+    expect(d.draft).not.toHaveBeenCalled()
+  })
+
+  it('a guide missing its structure is refused before any save', async () => {
+    const d = mc()
+    const outcome = await runBrandVoice(db().client, USER, { workspaceId: WS, revisedGuide: '## Voice\nCalm.', baseVersionNumber: 4 }, d)
+    expect(outcome.ok).toBe(false)
+    expect(outcome.text).toContain('missing parts every voice guide needs')
+    expect(d.saveGuide).not.toHaveBeenCalled()
+  })
+
+  it('a stale baseVersionNumber, a missing one, or a save that lost the race changes nothing', async () => {
+    const stale = mc()
+    const old = await runBrandVoice(db().client, USER, { workspaceId: WS, revisedGuide: GUIDE, baseVersionNumber: 3 }, stale)
+    expect(old.ok).toBe(false)
+    expect(old.text).toContain('version 4 now')
+    expect(stale.saveGuide).not.toHaveBeenCalled()
+    const missing = mc()
+    expect((await runBrandVoice(db().client, USER, { workspaceId: WS, revisedGuide: GUIDE }, missing)).ok).toBe(false)
+    expect(missing.saveGuide).not.toHaveBeenCalled()
+    const raced = mc({ saveGuide: vi.fn(async () => ({ status: 'stale' as const, currentVersion: 5 })) })
+    const lost = await runBrandVoice(db().client, USER, { workspaceId: WS, revisedGuide: GUIDE, baseVersionNumber: 4 }, raced)
+    expect(lost).toMatchObject({ ok: false })
+    expect(lost.text).toContain('version 5 now')
+  })
+
+  it('approving the current draft applies it at once, without a review', async () => {
+    const d = mc({}, { currentId: DRAFT, approvedId: VERSION })
+    const outcome = await runBrandVoice(db().client, USER, { workspaceId: WS, approveVersionId: DRAFT }, d)
+    expect(d.applyDraft).toHaveBeenCalledWith(expect.anything(), {
+      workspaceId: WS, live: true, askedVersionId: DRAFT, current: expect.objectContaining({ lensId: LENS, versionId: DRAFT }), actorUserId: USER,
+    })
+    expect(outcome.ok).toBe(true)
+    expect(outcome.text).toContain('voice is updated to version 4')
+    // Going live is never done here.
+    expect(d.approve).not.toHaveBeenCalled()
+  })
+
+  it('an approveVersionId that is not the current draft is refused, and so is the RPC refusing', async () => {
+    const changed = mc({ applyDraft: vi.fn(async () => ({ status: 'changed' as const, currentVersion: 4 })) }, { currentId: DRAFT, approvedId: VERSION })
+    const outcome = await runBrandVoice(db().client, USER, { workspaceId: WS, approveVersionId: '66666666-6666-4666-8666-666666666666' }, changed)
+    expect(outcome.ok).toBe(false)
+    expect(outcome.text).toContain('newest draft')
+    const noAm = mc({ applyDraft: vi.fn(async () => ({ status: 'refused' as const, reason: 'no_am' as const })) }, { currentId: DRAFT, approvedId: VERSION })
+    const refused = await runBrandVoice(db().client, USER, { workspaceId: WS, approveVersionId: DRAFT }, noAm)
+    expect(refused.ok).toBe(false)
+    expect(refused.text).toContain('no account manager')
+  })
+
+  it('approving the voice already in use changes nothing', async () => {
+    const d = mc()
+    const outcome = await runBrandVoice(db().client, USER, { workspaceId: WS, approveVersionId: VERSION }, d)
+    expect(outcome).toMatchObject({ ok: true })
+    expect(outcome.text).toContain('already')
+    expect(d.applyDraft).not.toHaveBeenCalled()
+  })
+
+  it('a non-staff owner of a Mission Control workspace is refused for reading, editing and approving', async () => {
+    for (const input of [{ workspaceId: WS }, { workspaceId: WS, revisedGuide: GUIDE, baseVersionNumber: 4 }, { workspaceId: WS, approveVersionId: VERSION }]) {
+      const d = mc({ resolveActor: mcActor('onboarded', 'owner'), isStaff: vi.fn(async () => false) })
+      const outcome = await runBrandVoice(db().client, USER, input, d)
+      expect(outcome.ok).toBe(false)
+      expect(d.currentGuide).not.toHaveBeenCalled()
+      expect(d.saveGuide).not.toHaveBeenCalled()
+      expect(d.applyDraft).not.toHaveBeenCalled()
+    }
+  })
+
+  it('a workspace still being onboarded is never edited from chat', async () => {
+    const d = mc({ resolveActor: mcActor('onboarding') })
+    const outcome = await runBrandVoice(db().client, USER, { workspaceId: WS, revisedGuide: GUIDE, baseVersionNumber: 4 }, d)
+    expect(outcome.ok).toBe(false)
+    expect(outcome.text).toContain('still being set up')
+    expect(d.saveGuide).not.toHaveBeenCalled()
+    expect(d.applyDraft).not.toHaveBeenCalled()
+  })
+
+  it('a brand made in chat keeps its three-answer flow: a full guide is refused', async () => {
+    const d = mc({ resolveActor: vi.fn(async () => ({ ok: true, via: 'staff', workspace: { id: WS, name: 'Kettle & Co', onboarding_status: 'onboarded', brand_kit_id: 'kit-1', origin: 'chat' } })) as never })
+    const outcome = await runBrandVoice(db().client, USER, { workspaceId: WS, revisedGuide: GUIDE, baseVersionNumber: 4 }, d)
+    expect(outcome.ok).toBe(false)
+    expect(outcome.text).toContain('three answers')
+    expect(d.saveGuide).not.toHaveBeenCalled()
+  })
+
+  it('a failed guide read says try again', async () => {
+    const d = mc({ approvedVersionId: vi.fn(async () => 'error' as const) })
+    await expect(runBrandVoice(db().client, USER, { workspaceId: WS }, d)).resolves.toMatchObject({ ok: false, isError: true })
   })
 })
 

@@ -9,7 +9,7 @@ import {
 } from '@/lib/brand/load-personal-brand'
 import { resolvePersonalBrandKit, savePersonalBrandFields } from '@/lib/brand/personal-brand-kit'
 import { BRAND_NEEDED, BRAND_NEEDED_TEXT, personalBrandRetired } from '@/lib/workspace/brand-launch'
-import { listOwnBrands } from '@/lib/workspace/own-brands'
+import { listOwnBrands, ownBrandLine } from '@/lib/workspace/own-brands'
 import { findPersonalWorkspaceId } from '@/lib/workspace/provision-personal-workspace'
 import { isStaffActor } from '@/lib/workspace/resolve-workspace-actor'
 import { setupPersonalBrandFromStore } from '@/lib/brand/setup-brand-from-store'
@@ -21,17 +21,25 @@ import {
 } from '@/lib/mcp/tool-access'
 import { forbidIfLimited } from '@/lib/workspace/mc-capability-gates'
 import { MAX_GUIDELINES_LENGTH, type BrandColors } from '@/types/brand-kit'
+import { runWorkspaceBrand, type WorkspaceBrandDeps } from '@/lib/mcp/workspace-brand'
 
 const HEX_COLOR = /^#[0-9A-Fa-f]{6}$/
 const COLOR_KEYS = ['primary', 'secondary', 'accent', 'background', 'text'] as const satisfies readonly (keyof BrandColors)[]
 
 export const myBrandInputSchema = z.object({
+  /** ENG-2131: one brand workspace to read, or to change its colours, fonts and logo. */
+  workspaceId: z.uuid().optional(),
   colors: z.object({
     primary: z.string().trim().optional(),
     secondary: z.string().trim().optional(),
     accent: z.string().trim().optional(),
     background: z.string().trim().optional(),
     text: z.string().trim().optional(),
+  }).optional(),
+  /** ENG-2131: font family names from A47's font list. Only with workspaceId. */
+  fonts: z.object({
+    heading: z.string().trim().max(100).optional(),
+    body: z.string().trim().max(100).optional(),
   }).optional(),
   logoUrl: z.string().trim().max(2000).optional(),
   voice: z.string().max(MAX_GUIDELINES_LENGTH).optional(),
@@ -86,8 +94,8 @@ async function brandsOverview(service: SupabaseClient, userId: string, editing: 
     ok: !editing,
     text: [
       'Each brand has its own look and voice. This account\'s brands:',
-      ...brands.map((brand) => `- ${brand.name} (${brand.id})${brand.live ? '' : ', voice not set up yet'}`),
-      `To set or change a brand's voice, call set_up_brand_voice with its workspaceId. Its colours and logo come from its website. To make an ad for it, pass its workspaceId to make_ad.${unchanged}`,
+      ...brands.map(ownBrandLine),
+      `To read one brand's voice, colours, fonts and logo, call my_brand with its workspaceId; pass colors, fonts or logoUrl with it to change those. To set or change a brand's voice, call set_up_brand_voice with its workspaceId. To make an ad for it, pass its workspaceId to make_ad.${unchanged}`,
     ].join('\n'),
   }
 }
@@ -98,21 +106,31 @@ async function brandsOverview(service: SupabaseClient, userId: string, editing: 
 export const READ_ONLY_BRAND_EDIT =
   'This connection can read the brand but cannot change it. Reconnect and allow creating media, then try again. Nothing was changed.'
 
-/** Whether a my_brand call changes anything (colours, logo or voice), as opposed to reading. */
-export function myBrandEdits(input: { colors?: unknown; logoUrl?: unknown; voice?: unknown }): boolean {
-  // An empty colours object changes nothing, the same as runMyBrand reads it.
-  const colors = input.colors && typeof input.colors === 'object'
-    ? Object.values(input.colors as Record<string, unknown>).some((value) => value !== undefined)
-    : input.colors !== undefined
-  return colors || input.logoUrl !== undefined || input.voice !== undefined
+/** Whether a my_brand call changes anything (colours, fonts, logo or voice), as opposed to reading. */
+export function myBrandEdits(input: { colors?: unknown; fonts?: unknown; logoUrl?: unknown; voice?: unknown }): boolean {
+  // An empty colours or fonts object changes nothing, the same as runMyBrand reads it.
+  const supplied = (value: unknown) => value && typeof value === 'object'
+    ? Object.values(value as Record<string, unknown>).some((field) => field !== undefined)
+    : value !== undefined
+  return supplied(input.colors) || supplied(input.fonts) || input.logoUrl !== undefined || input.voice !== undefined
 }
 
-/** Read with no fields. Pass colors, logoUrl, or voice to change only those. */
+const FONTS_NEED_WORKSPACE =
+  "Fonts are set per brand. Call my_brand with the brand's workspaceId and fonts. Nothing was changed."
+
+/** Read with no fields. Pass colors, logoUrl, or voice to change only those. With workspaceId, that brand. */
 export async function runMyBrand(
   service: SupabaseClient,
   userId: string,
   input: MyBrandInput,
+  deps: { workspaceBrand?: WorkspaceBrandDeps } = {},
 ): Promise<MyBrandOutcome> {
+  // ENG-2131: one brand workspace, whoever made it (access is resolveWorkspaceActor's).
+  if (input.workspaceId) {
+    const { workspaceId, ...rest } = input
+    return runWorkspaceBrand(service, userId, { workspaceId, ...rest }, deps.workspaceBrand)
+  }
+  if (myBrandEdits({ fonts: input.fonts })) return { ok: false, text: FONTS_NEED_WORKSPACE }
   const colors = suppliedColors(input.colors)
   const editing = colors !== null || input.logoUrl !== undefined || input.voice !== undefined
   // ENG-2119: once this person's own brand is retired, each brand has its own look and voice.

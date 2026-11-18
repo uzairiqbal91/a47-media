@@ -8,6 +8,7 @@ import {
 } from '@/lib/workspace/resolve-workspace-actor'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { BRAND_KIT_BUCKET, persistAsset } from '@/lib/ingest/mirror-images'
+import { saveWorkspaceLogo } from '@/lib/brand/workspace-look'
 import { scoreUploadedBrandAsset } from '@/lib/ingest/score-brand-asset'
 import { dropStyleReferences, restoreVisualIdentity, roleLabel, StyleReferenceConflictError } from '@/lib/ingest/style-reference-roles'
 import {
@@ -564,46 +565,38 @@ export async function POST(
     let persistedId: string | null = null
     let wasSwitchedOff = false
     try {
-      // A workspace has one active primary logo. Archive previous logos instead of turning them
-      // into generic image references; an old publisher mark must never leak into Seedream style
-      // conditioning after a replacement.
       if (kind === 'logo') {
-        await client
-          .from('brand_kit_assets')
-          .update({ is_usable: false })
-          .eq('client_workspace_id', workspaceId)
-          .eq('kind', 'logo')
-      }
-      const persisted = await persistAsset(
-        client,
-        {
+        // A workspace has one active primary logo: the previous one is switched off, and a picture
+        // already stored as an image is promoted. ENG-2131: the same write my_brand makes from chat.
+        persistedId = (await saveWorkspaceLogo(client, {
+          workspaceId,
           brandKitId,
-          clientWorkspaceId: workspaceId,
-          ingestRunId: null,
-          sourceUrl: '',
-          kind,
-          caption: null,
-        },
-        { storagePath, sha1, sourceUrl: '' },
-      )
-      persistedId = persisted.id
-      if (setId) {
-        // Content-addressed dedupe may have found a row the grader had switched off; the set item
-        // records that it came back on by joining (ENG-788).
-        const { data: priorRow } = await client
-          .from('brand_kit_assets')
-          .select('is_usable')
-          .eq('id', persisted.id)
-          .maybeSingle()
-        wasSwitchedOff = (priorRow as { is_usable?: boolean | null } | null)?.is_usable === false
-      }
-      // Content-addressed dedupe may resolve an asset previously uploaded as a generic image.
-      // Explicitly promote that row so the carousel renderer's `kind = logo` lookup can find it.
-      if (kind === 'logo') {
-        await client
-          .from('brand_kit_assets')
-          .update({ kind: 'logo', is_usable: true })
-          .eq('id', persisted.id)
+          asset: { storagePath, sha1, sourceUrl: '' },
+        })).id
+      } else {
+        const persisted = await persistAsset(
+          client,
+          {
+            brandKitId,
+            clientWorkspaceId: workspaceId,
+            ingestRunId: null,
+            sourceUrl: '',
+            kind,
+            caption: null,
+          },
+          { storagePath, sha1, sourceUrl: '' },
+        )
+        persistedId = persisted.id
+        if (setId) {
+          // Content-addressed dedupe may have found a row the grader had switched off; the set item
+          // records that it came back on by joining (ENG-788).
+          const { data: priorRow } = await client
+            .from('brand_kit_assets')
+            .select('is_usable')
+            .eq('id', persisted.id)
+            .maybeSingle()
+          wasSwitchedOff = (priorRow as { is_usable?: boolean | null } | null)?.is_usable === false
+        }
       }
     } catch (persistError) {
       console.error('[brand-kit/assets] persist failed:', (persistError as Error).message)

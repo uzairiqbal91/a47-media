@@ -4,6 +4,7 @@ import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/worksp
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { validateFontFile } from '@/lib/brand/font-file'
 import { suggestedMatch } from '@/lib/brand/font-suggestions'
+import { selectWorkspaceFont } from '@/lib/brand/workspace-look'
 
 export const runtime = 'nodejs'
 export const maxDuration = 30
@@ -82,19 +83,19 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
       return NextResponse.json({ error: 'That font is not one of the suggestions' }, { status: 409 })
     }
   }
-  const { error } = await auth.client.from('brand_kit_font_selections').upsert({
-    brand_kit_id: workspace.brand_kit_id,
-    client_workspace_id: workspaceId,
+  // ENG-2131: the same write my_brand makes from chat.
+  const selected = await selectWorkspaceFont(auth.client, {
+    workspaceId,
+    brandKitId: workspace.brand_kit_id,
     role,
-    system_font_id: systemFontId,
-    uploaded_font_id: uploadedFontId,
-    selection_source: detected ? 'detector' : 'manual',
-    match_confidence: detected ? detected.match.confidence : 1,
-    detection_metadata: detected ? { rank: detected.rank, closeness: detected.match.closeness, samples: detected.samples } : {},
-    created_by: auth.user.id,
-    updated_at: new Date().toISOString(),
-  }, { onConflict: 'brand_kit_id,role' })
-  if (error) return NextResponse.json({ error: 'Failed to select font' }, { status: 500 })
+    systemFontId,
+    uploadedFontId,
+    actorUserId: auth.user.id,
+    detected: detected
+      ? { confidence: detected.match.confidence, metadata: { rank: detected.rank, closeness: detected.match.closeness, samples: detected.samples } }
+      : null,
+  })
+  if (!selected.ok) return NextResponse.json({ error: 'Failed to select font' }, { status: 500 })
   return NextResponse.json({ success: true })
 }
 

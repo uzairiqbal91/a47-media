@@ -56,8 +56,8 @@ function brandClient(kits: Kit[], workspaceByUser: Record<string, string>) {
         inserts.push({ table, vals: { ...vals } })
         return { data: null, error: null }
       }
-      // ENG-2119: the brand list (`listOwnBrands` filters on origin): these users have no brands.
-      if (table === 'client_workspaces' && 'origin' in filters) return { data: [], error: null }
+      // ENG-2119: the brand list (`listOwnBrands`, non-personal workspaces): these users have no brands.
+      if (table === 'client_workspaces' && filters.is_personal === false) return { data: [], error: null }
       if (table === 'client_workspaces') {
         const id = workspaceByUser[String(filters.created_by)]
         return { data: id ? { id, lens_id: null } : null, error: null }
