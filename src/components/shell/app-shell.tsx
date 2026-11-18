@@ -48,6 +48,8 @@ export interface AppShellProps {
   isExternal?: boolean
   /** Named showcase reviewers. Sidebar shows Showcase after Library. */
   showcaseReview?: boolean
+  /** ENG-2142: the Mission Control role the server read; the Brands row needs it known. */
+  capabilityKind?: 'none' | 'staff' | 'external' | 'unknown'
   /**
    * The account menu. One nav now, so the layout is always 'sidebar' (the name beside the avatar fades out
    * when the nav is closed); 'rail' stays in the type for callers written for the old two-nav shell:
@@ -125,6 +127,7 @@ export function AppShell({
   isStaff = false,
   isExternal = false,
   showcaseReview = false,
+  capabilityKind,
   renderAccount,
   mobileHeader,
   banner,
@@ -172,6 +175,7 @@ export function AppShell({
           isStaff={isStaff}
           isExternal={isExternal}
           showcaseReview={showcaseReview}
+          capabilityKind={capabilityKind}
           account={renderAccount?.('sidebar')}
           open={open}
           onToggle={toggle}

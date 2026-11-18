@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { hasOwnBrands, listOwnBrands, MAX_LISTED_BRANDS, ownBrandLine, truncatedBrandsLine } from '../own-brands'
+import { listOwnBrands, MAX_LISTED_BRANDS, ownBrandLine, truncatedBrandsLine } from '../own-brands'
 import { canOpenOwnBrand, isOwnBrandClientView } from '../client-view'
 
 /** Every migration that (re)defines add_brand's brand check, newest last. */
@@ -70,9 +70,7 @@ describe('listOwnBrands (ENG-2108)', () => {
     }
     const list = db({ data: [], error: null })
     await listOwnBrands(list.client, 'p_owner')
-    const count = db({ data: null, count: 0, error: null } as never)
-    await hasOwnBrands(count.client, 'p_owner')
-    for (const { calls } of [list, count]) {
+    for (const { calls } of [list]) {
       expect(calls).toContainEqual(['eq', ['created_by', 'p_owner']])
       expect(calls).toContainEqual(['eq', ['is_personal', false]])
       expect(calls).toContainEqual(['is', ['archived_at', null]])
@@ -96,9 +94,6 @@ describe('listOwnBrands (ENG-2108)', () => {
       expect(brands.some((b) => b.id === row.id)).toBe(canOpenOwnBrand(row))
       expect(brands.some((b) => b.id === row.id)).toBe(isOwnBrandClientView({ kind: 'none' }, { created_by: 'fish', ...row }, 'fish'))
     }
-    const count = db({ data: null, count: 1, error: null } as never)
-    await hasOwnBrands(count.client, 'fish', { openableOnly: true })
-    expect(count.calls).toContainEqual(['eq', ['origin', 'chat']])
   })
 
   it('ENG-2131 review: newest first, and a cut-off list says how many there are', async () => {
@@ -112,19 +107,9 @@ describe('listOwnBrands (ENG-2108)', () => {
     expect(truncatedBrandsLine({ brands: list.brands.slice(0, 2), total: 2 })).toBeNull()
   })
 
-  it('throws on a failed read; hasOwnBrands hides the row instead', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {})
+  it('throws on a failed read', async () => {
     const { client } = db({ data: null, error: { message: 'down' } })
     await expect(listOwnBrands(client, 'user-1')).rejects.toThrow('Brand list read failed')
-    await expect(hasOwnBrands(client, 'user-1')).resolves.toBe(false)
-  })
-
-  it('hasOwnBrands counts the person\'s own brands without reading rows', async () => {
-    const one = db({ data: null, count: 1, error: null } as never)
-    await expect(hasOwnBrands(one.client, 'u')).resolves.toBe(true)
-    expect(one.calls).toContainEqual(['select', ['id', { count: 'exact', head: true }]])
-    expect(one.calls).toContainEqual(['eq', ['created_by', 'u']])
-    await expect(hasOwnBrands(db({ data: null, count: 0, error: null } as never).client, 'u')).resolves.toBe(false)
   })
 })
 

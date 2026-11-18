@@ -72,6 +72,29 @@ describe('the Brands page (ENG-2142)', () => {
     expect(page).toContain('review-only, so it cannot create brands')
     expect(page).toContain('href="/mission-control"')
     expect(page).not.toContain('Create your first brand')
+    // Their header says what they can do, not "make posts and ads".
+    expect(page).toContain('You review and approve your brands')
+    expect(page).not.toContain('Make posts and ads')
+  })
+
+  it('an invited client who made chat brands sees them as plain text, never a link the client view would refuse', async () => {
+    mocks.getMcCapabilities.mockResolvedValue({ kind: 'external' })
+    mocks.listOwnBrands.mockResolvedValue({ brands: [KETTLE], total: 1 })
+    const page = await html()
+    expect(page).toContain('Kettle &amp; Co')
+    expect(page).not.toContain('href="/w/ws-1/approvals"')
+    expect(page).toContain('Open these from a regular A47 account.')
+    expect(page).toContain('href="/mission-control"')
+  })
+
+  it('a link is shown exactly when the client view would open the brand (the same rule)', async () => {
+    const { isOwnBrandClientView } = await import('@/lib/workspace/client-view')
+    for (const kind of ['none', 'external'] as const) {
+      mocks.getMcCapabilities.mockResolvedValue({ kind })
+      mocks.listOwnBrands.mockResolvedValue({ brands: [KETTLE], total: 1 })
+      const linked = (await html()).includes('href="/w/ws-1/approvals"')
+      expect(linked).toBe(isOwnBrandClientView({ kind }, { created_by: USER.id, is_personal: false, origin: 'chat' }, USER.id))
+    }
   })
 
   it('staff are still sent to Mission Control, and an unknown role fails closed', async () => {

@@ -75,30 +75,3 @@ export function truncatedBrandsLine(list: OwnBrandList): string | null {
     ? `Showing the newest ${list.brands.length} of ${list.total} brands. For one not listed, pass its workspaceId.`
     : null
 }
-
-/**
- * For the sidebar: whether to show Brands. One count, no rows, so it is cheap on every dashboard render.
- * A failed read hides the row rather than breaking the page.
- */
-export async function hasOwnBrands(
-  service: SupabaseClient,
-  userId: string,
-  options: OwnBrandListOptions = {},
-): Promise<boolean> {
-  try {
-    let query = service
-      .from('client_workspaces')
-      .select('id', { count: 'exact', head: true })
-      .eq('created_by', userId)
-      .eq('workspace_kind', 'standard')
-      .is('archived_at', null)
-      .eq('is_personal', false)
-    if (options.openableOnly) query = query.eq('origin', 'chat')
-    const { count, error } = await query
-    if (error) throw new Error(error.message)
-    return (count ?? 0) > 0
-  } catch (error) {
-    console.error('[own-brands] brand check failed', error instanceof Error ? error.message : 'unknown')
-    return false
-  }
-}

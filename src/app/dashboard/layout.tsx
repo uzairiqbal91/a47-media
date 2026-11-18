@@ -111,6 +111,7 @@ export default async function DashboardLayout({
             publisherName={publisherName}
             isStaff={isStaff}
             isExternal={isExternal}
+            capabilityKind={mcCapabilities.kind}
             isUnlocked={isUnlocked}
             modal={modal}
           >

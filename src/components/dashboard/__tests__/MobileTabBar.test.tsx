@@ -11,6 +11,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MobileTabBar } from '../MobileTabBar'
+import { shellNavItems, showsBrandsRow } from '@/components/shell/shell-nav'
 import {
   isMissionControlTabActive,
   navItemsForRole,
@@ -166,20 +167,40 @@ describe('MobileTabBar', () => {
 
   it('ENG-2142: every customer has Brands under More, brands or not, and More is active on it', () => {
     mockPathname = '/dashboard/brands'
-    render(<MobileTabBar />)
+    render(<MobileTabBar capabilityKind="none" />)
     expect(screen.getByRole('button', { name: 'More' })).toHaveAttribute('aria-current', 'page')
   })
 
   it('ENG-2142: an invited (review-only) client has Brands under More too', () => {
     mockPathname = '/dashboard/brands'
-    render(<MobileTabBar isExternal />)
+    render(<MobileTabBar isExternal capabilityKind="external" />)
     expect(screen.getByRole('button', { name: 'More' })).toHaveAttribute('aria-current', 'page')
   })
 
-  it('ENG-2108: staff never get the customer Brands row', () => {
+  it('ENG-2108 / ENG-2142: staff, and an unknown role, never get the Brands row', () => {
     mockPathname = '/dashboard/brands'
-    render(<MobileTabBar isStaff />)
+    const { rerender } = render(<MobileTabBar isStaff capabilityKind="staff" />)
     expect(screen.getByRole('button', { name: 'More' })).not.toHaveAttribute('aria-current')
+    rerender(<MobileTabBar capabilityKind="unknown" />)
+    expect(screen.getByRole('button', { name: 'More' })).not.toHaveAttribute('aria-current')
+  })
+
+  it('ENG-2142: the phone and the desktop sidebar agree, by the one rule', () => {
+    mockPathname = '/dashboard/brands'
+    const roles = [
+      { capabilityKind: 'none' as const },
+      { isExternal: true, capabilityKind: 'external' as const },
+      { capabilityKind: 'unknown' as const },
+      { isStaff: true, capabilityKind: 'staff' as const },
+    ]
+    for (const role of roles) {
+      const { unmount } = render(<MobileTabBar {...role} />)
+      const phone = screen.getByRole('button', { name: 'More' }).getAttribute('aria-current') === 'page'
+      const desktop = shellNavItems(false, role).some((item) => item.href === '/dashboard/brands')
+      expect(phone).toBe(desktop)
+      expect(phone).toBe(showsBrandsRow(role))
+      unmount()
+    }
   })
 
   it('does not mark More active on a dashboard route', () => {

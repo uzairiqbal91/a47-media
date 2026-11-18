@@ -20,6 +20,7 @@ export function CreatorNewDirectionFrame({
   publisherName,
   isStaff,
   isExternal = false,
+  capabilityKind,
   isUnlocked,
   children,
   modal,
@@ -29,6 +30,8 @@ export function CreatorNewDirectionFrame({
   publisherName: string | null
   isStaff: boolean
   isExternal?: boolean
+  /** ENG-2142: the Mission Control role the server read; the Brands row needs it known. */
+  capabilityKind?: 'none' | 'staff' | 'external' | 'unknown'
   isUnlocked: boolean
   children: ReactNode
   modal: ReactNode
@@ -50,6 +53,7 @@ export function CreatorNewDirectionFrame({
         showcaseReview={canOpenShowcaseReview({ email: user.email, isStaff })}
         bleed={bleed}
         isExternal={isExternal}
+        capabilityKind={capabilityKind}
         // ENG-1486: staff and invited clients have Mission Control too, so the workspace row becomes
         // the product switcher. Everyone else keeps the static "Personal workspace" row.
         product={isStaff || isExternal ? 'creator' : undefined}
@@ -81,7 +85,7 @@ export function CreatorNewDirectionFrame({
         {children}
       </AppShell>
       {modal}
-      <MobileTabBar isStaff={isStaff} isExternal={isExternal} />
+      <MobileTabBar isStaff={isStaff} isExternal={isExternal} capabilityKind={capabilityKind} />
       <DashboardRouteGuard isUnlocked={isUnlocked} />
     </>
   )
