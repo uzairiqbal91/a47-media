@@ -45,6 +45,7 @@ import { listVoices, speechStartSchema, startSpeech } from '@/lib/mcp/speech'
 import { checkAd, checkAdInputSchema } from '@/lib/mcp/check-ad'
 import { registerListWorkspaces } from '@/lib/mcp/account-workspaces'
 import { registerAutomationTools } from '@/lib/mcp/automation-tools'
+import { registerPostItTools } from '@/lib/mcp/post-it-register'
 import { registerDeskTools } from '@/lib/mcp/desk-tools'
 import { resizeAd, resizeAdInputSchema } from '@/lib/mcp/resize-ad'
 import { registerMediaGallery } from '@/lib/mcp/gallery/register'
@@ -766,6 +767,7 @@ const handler = createMcpHandler(
     registerListWorkspaces(server, { publisherIdFromAuth })
     registerDeskTools(server, { actorFromAuth, externalSpendRefused })
     registerAutomationTools(server, { actorFromAuth, externalSpendRefused })
+    registerPostItTools(server, { actorFromAuth })
   },
   {
     serverInfo: { name: 'a47', version: '0.1.0' },

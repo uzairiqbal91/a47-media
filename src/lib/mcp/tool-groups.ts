@@ -39,7 +39,18 @@ function adTools(allowed: readonly string[]): string[] {
  * `list_workspaces` is how a caller learns a workspace id, `add_brand` how it makes one (ENG-2105), and
  * `set_up_brand_voice` how a new brand gets its voice (ENG-2106), and `archive_brand` how one is removed (ENG-2110).
  */
-const ALWAYS_LISTED = ['get_watch_result', 'list_workspaces', 'add_brand', 'set_up_brand_voice', 'archive_brand'] as const
+const ALWAYS_LISTED = [
+  'get_watch_result',
+  'list_workspaces',
+  'add_brand',
+  'set_up_brand_voice',
+  'archive_brand',
+  'list_channels',
+  'list_ready_posts',
+  'post_it',
+  'get_post_status',
+  'skip_post',
+] as const
 
 export function mcpToolsForMessage(
   text: string | null | undefined,

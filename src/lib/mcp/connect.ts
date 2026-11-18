@@ -183,7 +183,6 @@ ${ADS_USAGE_GUIDE}
 \`check_ad\` checks an ad in this library before it is posted. Pass \`adId\` or \`mediaId\`. It only checks this account's own ads. The first call quotes. Pass that \`quoteId\` to run the check. The reply leads with one sentence, pass or fail, then a short fix for each miss. A brand with no saved rules is skipped and does not fail the ad.
 
 \`resize_ad\` takes an ad already in this library (the id from \`make_ad\`). It reframes it to 9:16, 1:1, 16:9 or 4:5, or sharpens it to 1080p, or both. An explicit shape reframes a clip of up to 10 seconds. With no options, a clip of 10 seconds or less that is not already 1:1 becomes 1:1, and a longer clip is sharpened (up to 60.5 seconds). The length is the server's probe. A 720p reframe is 27 cents a started second, with no tax (9.00 seconds is 243 cents; over 9 seconds up to 10 is 270 cents). The first call quotes one price. Pass \`quoteId\` and \`confirmedUsageCents\` to start. The new file saves to the library. Nothing is posted.
-
 ## Voice
 
 \`start_speech\` reads text in a stock voice. A plain request uses Maia. The tool quotes the price in one line. Pass \`confirmedUsageCents\` to spend. \`list_voices\` is there when they ask which voices exist. Pass the same \`idempotencyKey\` on retry. A long script returns an id. Poll \`get_generation_link\`.

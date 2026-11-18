@@ -59,3 +59,12 @@ await writeView({
   outFile: 'upload-html.ts',
   exportName: 'CHAT_PHOTO_HTML',
 })
+
+const mcpDir = join(root, 'src/lib/mcp')
+await writeView({
+  entryDir: join(mcpDir, 'post-it-view'),
+  cssName: 'post.css',
+  title: 'Post this?',
+  outFile: join('..', 'post-it-html.ts'),
+  exportName: 'POST_IT_HTML',
+})

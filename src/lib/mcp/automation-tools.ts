@@ -493,7 +493,7 @@ export function registerAutomationTools(
       description: 'Runs one automation now. A post returns the task id. An ad returns the generation id and result_url. '
         + 'Without confirm_spend: true a post says this uses workspace usage, the same as a chat turn. An ad says its per-run price. Nothing starts. '
         + 'A second run within 2 minutes is refused. An ad that finds the workspace out of usage fails, pauses, and rings the bell. It does not keep retrying. '
-        + `Nothing is posted. The reply includes automation_url.${SHARED}`,
+        + `Nothing is posted. A post stays a draft awaiting approval. Staff publish it with post_it. The reply includes automation_url.${SHARED}`,
       inputSchema: z.object({
         workspace_id: workspaceId,
         automation_id: automationId,

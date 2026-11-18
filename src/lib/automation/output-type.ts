@@ -1,6 +1,6 @@
 /**
  * What an automation makes. Post and ad rules live here, and nowhere else.
- * A post run is one unpublished feed draft. An ad run is one make_ad video
+ * A post run is one unpublished feed draft that waits for approval. An ad run is one make_ad video
  * (Seedance 2.5, 9:16, 15s unless a length is saved) saved to the library.
  * Nothing is posted to a platform.
  */
@@ -20,6 +20,9 @@ import {
 import { clampAdDuration } from '@/lib/ads/plan-ad'
 import { libraryCheckPath } from '@/lib/mcp/library-check-path'
 import { workspaceLibraryPieceHref } from '@/components/workspace/open-piece-param'
+
+/** An automation post is saved waiting for a person. It is not approved and it is not posted. */
+export const AUTOMATION_POST_REVIEW_STATUS = 'pending_review' as const
 
 export const AUTOMATION_OUTPUT_TYPES = ['post', 'ad'] as const
 export type AutomationOutputType = (typeof AUTOMATION_OUTPUT_TYPES)[number]

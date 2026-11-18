@@ -1,0 +1,574 @@
+/**
+ * Staff post_it: preview, one confirm, status, and skip.
+ * Caps and wording live in post-it-policy.ts. This file decides when a publish runs.
+ */
+
+import type { SupabaseClient } from '@supabase/supabase-js'
+import { randomUUID } from 'node:crypto'
+import { z } from 'zod'
+import { noteResult, workspaceForToolCall, type PickAccountWorkspace } from '@/lib/mcp/account-workspaces'
+import { LINK_SERVER_ERROR } from '@/lib/mcp/b2c-media-links'
+import { channelState } from '@/components/workspace/client-view/channel-state'
+import type { PostItCard } from '@/lib/mcp/post-it-ui'
+import {
+  approvalBindFailure,
+  capRefusal,
+  postItContentVersion,
+  postItDailyCap,
+  postItFailed,
+  postItHandle,
+  postItOutcomeLine,
+  postItPreviewText,
+  postItScoreNote,
+  POST_IT_APPROVAL_TTL_MS,
+  POST_IT_INSTAGRAM_ONLY,
+  POST_IT_MIN_GAP_MS,
+  POST_IT_NOT_CONFIRMED,
+  type PostItAttemptStatus,
+  type PostItKind,
+  type PostItSettle,
+} from '@/lib/mcp/post-it-policy'
+import {
+  assertToolAllowed,
+  MCP_POST_IT_TOOL_NAMES,
+  mcpToolActorForPublisher,
+  McpToolAccessError,
+  type McpToolActor,
+} from '@/lib/mcp/tool-access'
+import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+
+export type PostItToolName = (typeof MCP_POST_IT_TOOL_NAMES)[number]
+
+export type ReadyPost = {
+  id: string
+  kind: PostItKind
+  brandName: string
+  caption: string
+  mediaUrls: string[]
+  mediaKind: 'image' | 'video'
+  aiScore: number | null
+  createdAt: string
+  version: string
+}
+
+export type ChannelAccount = {
+  platform: string
+  handle: string | null
+  connected: boolean
+  accountId: string | null
+}
+
+export type DayStats = { count: number; lastAt: string | null }
+
+/**
+ * The claim is the only place a confirm may pass the cap. The count and the
+ * write happen together, under one lock, so two confirms cannot both publish.
+ */
+export type ClaimResult =
+  | { outcome: 'claimed'; record: ApprovalRecord; postedToday: number }
+  | { outcome: 'consumed'; record: ApprovalRecord }
+  | { outcome: 'capped'; count: number; cap: number }
+  | { outcome: 'gap'; lastAt: string }
+  | { outcome: 'lost' }
+
+export type ApprovalRecord = {
+  id: string
+  publisherId: string
+  workspaceId: string
+  targetKind: PostItKind
+  targetId: string
+  contentVersion: string
+  accountId: string
+  handle: string
+  expiresAt: string
+  consumedAt: string | null
+  attemptStatus: PostItAttemptStatus | null
+  resultText: string | null
+  liveUrl: string | null
+}
+
+export type PostItStore = {
+  channels(workspaceId: string): Promise<ChannelAccount[]>
+  readyPosts(workspaceId: string): Promise<ReadyPost[]>
+  loadPost(workspaceId: string, postId: string): Promise<ReadyPost | null>
+  dayStats(workspaceId: string, accountId: string, now: Date): Promise<DayStats>
+  instagram(workspaceId: string): Promise<{ accountId: string; handle: string } | 'missing' | 'many'>
+  createApproval(input: {
+    publisherId: string
+    workspaceId: string
+    post: ReadyPost
+    accountId: string
+    handle: string
+    expiresAt: string
+  }): Promise<ApprovalRecord>
+  readApproval(id: string): Promise<ApprovalRecord | null>
+  claimApproval(id: string, expected: {
+    publisherId: string
+    workspaceId: string
+    targetKind: PostItKind
+    targetId: string
+    contentVersion: string
+    accountId: string
+    now: number
+  }, limits: { cap: number; gapMs: number }): Promise<ClaimResult>
+  saveOutcome(id: string, settled: PostItSettle, text: string): Promise<ApprovalRecord>
+  latestForPost(workspaceId: string, postId: string, publisherId: string): Promise<ApprovalRecord | null>
+  refresh(record: ApprovalRecord): Promise<ApprovalRecord>
+  skip(input: {
+    workspaceId: string
+    post: ReadyPost
+    reason: string
+    publisherId: string
+  }): Promise<void>
+}
+
+export type PostItPublisher = {
+  publish(input: {
+    service: SupabaseClient | null
+    post: ReadyPost
+    workspaceId: string
+    actorUserId: string
+    accountId: string
+  }): Promise<PostItSettle>
+}
+
+export type PostItToolResult = {
+  isError?: true
+  content: Array<{ type: 'text'; text: string }>
+  structuredContent?: PostItCard
+  _meta?: Record<string, unknown>
+}
+
+type Actor = { publisherId: string; canSpend: boolean }
+
+export type PostItDeps = {
+  toolActor?: McpToolActor
+  serviceClient?: SupabaseClient
+  origin?: string
+  pickWorkspace?: PickAccountWorkspace
+  canUseWorkspace?: (workspaceId: string, publisherId: string, service: SupabaseClient) => Promise<boolean>
+  store?: PostItStore
+  publisher?: PostItPublisher
+  now?: () => Date
+  dailyCap?: number
+}
+
+const SETUP_MESSAGE = 'Posting approvals are not set up on this server yet.'
+
+export class PostItSetupError extends Error {
+  constructor() {
+    super(SETUP_MESSAGE)
+    this.name = 'PostItSetupError'
+  }
+}
+
+function textResult(text: string, isError = false): PostItToolResult {
+  return isError
+    ? { isError: true, content: [{ type: 'text', text }] }
+    : { content: [{ type: 'text', text }] }
+}
+
+function cardResult(text: string, card: PostItCard, isError = false): PostItToolResult {
+  return {
+    ...(isError ? { isError: true as const } : {}),
+    content: [{ type: 'text', text }],
+    structuredContent: card,
+    _meta: { 'a47/post': card },
+  }
+}
+
+async function defaultCanUse(workspaceId: string, publisherId: string, service: SupabaseClient): Promise<boolean> {
+  const actor = await resolveWorkspaceActor(workspaceId, publisherId, service)
+  return actor.ok && (actor.via === 'owner' || actor.via === 'staff')
+}
+
+function platformRefusal(raw: unknown): string | null {
+  if (raw == null || raw === '') return null
+  if (typeof raw !== 'string') return POST_IT_INSTAGRAM_ONLY
+  if (raw.trim().toLowerCase() === 'instagram') return null
+  return POST_IT_INSTAGRAM_ONLY
+}
+
+export async function runPostItTool(
+  name: PostItToolName,
+  args: Record<string, unknown>,
+  actor: Actor | null,
+  deps: PostItDeps = {},
+): Promise<PostItToolResult> {
+  if (!actor) return textResult(LINK_SERVER_ERROR, true)
+  try {
+    const toolActor = deps.toolActor ?? await mcpToolActorForPublisher(actor.publisherId, deps.serviceClient)
+    assertToolAllowed(name, toolActor)
+  } catch (error) {
+    if (error instanceof McpToolAccessError) return textResult(error.message, true)
+    throw error
+  }
+  if (!deps.store) return textResult(LINK_SERVER_ERROR, true)
+  const refused = platformRefusal(args.platform)
+  if (refused) return textResult(refused)
+  try {
+    switch (name) {
+      case 'list_channels':
+        return await listChannels(args, actor, deps)
+      case 'list_ready_posts':
+        return await listReady(args, actor, deps)
+      case 'post_it':
+        return await postIt(args, actor, deps)
+      case 'get_post_status':
+        return await postStatus(args, actor, deps)
+      case 'skip_post':
+        return await skipPost(args, actor, deps)
+      default: {
+        const _exhaustive: never = name
+        return _exhaustive
+      }
+    }
+  } catch (error) {
+    if (error instanceof PostItSetupError) return textResult(error.message, true)
+    console.error('[api/mcp] post_it failed', name, error instanceof Error ? error.message : 'unknown')
+    return textResult(LINK_SERVER_ERROR, true)
+  }
+}
+
+async function workspaceOf(
+  args: Record<string, unknown>,
+  actor: Actor,
+  deps: PostItDeps,
+): Promise<{ ok: true; workspaceId: string; line: string | null; service: SupabaseClient | null } | { ok: false; result: PostItToolResult }> {
+  const chosen = await workspaceForToolCall({
+    raw: args.workspace_id,
+    userId: actor.publisherId,
+    client: deps.serviceClient,
+    origin: deps.origin,
+    pickWorkspace: deps.pickWorkspace,
+  })
+  if (!chosen.ok) return { ok: false, result: textResult(chosen.message, chosen.isError) }
+  const service = chosen.client ?? deps.serviceClient ?? null
+  if (service) {
+    const canUse = deps.canUseWorkspace ?? defaultCanUse
+    const allowed = await canUse(chosen.workspaceId, actor.publisherId, service)
+    if (!allowed) return { ok: false, result: textResult('Workspace not found or access denied.', true) }
+  }
+  return { ok: true, workspaceId: chosen.workspaceId, line: chosen.line, service }
+}
+
+async function listChannels(
+  args: Record<string, unknown>,
+  actor: Actor,
+  deps: PostItDeps,
+): Promise<PostItToolResult> {
+  const workspace = await workspaceOf(args, actor, deps)
+  if (!workspace.ok) return workspace.result
+  const rows = await deps.store!.channels(workspace.workspaceId)
+  if (rows.length === 0) {
+    return noteResult(textResult('No social accounts are connected for this brand.'), workspace.line)
+  }
+  const lines = rows.map((row) => {
+    const health = channelState({
+      platform: row.platform,
+      connected: row.connected,
+      connected_at: null,
+      platform_username: row.handle,
+    })
+    const healthLabel = health === 'connected' ? 'connected' : health === 'needs_reconnect' ? 'needs a reconnect' : 'off'
+    const handle = row.handle ? postItHandle(row.handle) : 'no handle'
+    return `${row.platform} · ${handle} · ${healthLabel}`
+  })
+  return noteResult(textResult(lines.join('\n')), workspace.line)
+}
+
+async function listReady(
+  args: Record<string, unknown>,
+  actor: Actor,
+  deps: PostItDeps,
+): Promise<PostItToolResult> {
+  const workspace = await workspaceOf(args, actor, deps)
+  if (!workspace.ok) return workspace.result
+  const posts = await deps.store!.readyPosts(workspace.workspaceId)
+  if (posts.length === 0) {
+    return noteResult(textResult('No drafts are waiting. Nothing was posted.'), workspace.line)
+  }
+  const lines = posts.map((post, index) => {
+    const score = post.aiScore == null ? 'AI score: not checked yet' : `AI score: ${Math.round(post.aiScore)}`
+    const media = post.mediaUrls[0] ?? 'no media yet'
+    return [
+      `${index + 1}. ${post.brandName}`,
+      `post_id: ${post.id}`,
+      post.caption.trim() || 'No caption yet.',
+      `Media: ${media}`,
+      score,
+      `Created: ${post.createdAt}`,
+    ].join('\n')
+  })
+  const body = [
+    `Ready posts (${posts.length})`,
+    '',
+    lines.join('\n\n'),
+    '',
+    'Call post_it with a post_id to preview it. Nothing is posted until you confirm.',
+  ].join('\n')
+  return noteResult(textResult(body), workspace.line)
+}
+
+async function postIt(
+  args: Record<string, unknown>,
+  actor: Actor,
+  deps: PostItDeps,
+): Promise<PostItToolResult> {
+  const confirm = args.confirm === true
+  if (!confirm) return preview(args, actor, deps)
+  return confirmPost(args, actor, deps)
+}
+
+async function preview(
+  args: Record<string, unknown>,
+  actor: Actor,
+  deps: PostItDeps,
+): Promise<PostItToolResult> {
+  const postId = z.uuid().safeParse(args.post_id)
+  if (!postId.success) return textResult('Pass the post_id of a draft that is waiting.')
+  const workspace = await workspaceOf(args, actor, deps)
+  if (!workspace.ok) return workspace.result
+  const store = deps.store!
+  const post = await store.loadPost(workspace.workspaceId, postId.data)
+  if (!post) return noteResult(textResult('That post is not waiting.'), workspace.line)
+  const instagram = await store.instagram(workspace.workspaceId)
+  if (instagram === 'missing') {
+    return noteResult(textResult('Connect Instagram on this brand first. Nothing was posted.'), workspace.line)
+  }
+  if (instagram === 'many') {
+    return noteResult(textResult('This brand has more than one Instagram account. Leave one connected, then ask again.'), workspace.line)
+  }
+  const now = (deps.now ?? (() => new Date()))()
+  const cap = deps.dailyCap ?? postItDailyCap()
+  const stats = await store.dayStats(workspace.workspaceId, instagram.accountId, now)
+  const approval = await store.createApproval({
+    publisherId: actor.publisherId,
+    workspaceId: workspace.workspaceId,
+    post,
+    accountId: instagram.accountId,
+    handle: instagram.handle,
+    expiresAt: new Date(now.getTime() + POST_IT_APPROVAL_TTL_MS).toISOString(),
+  })
+  if (approval.contentVersion !== post.version) {
+    return textResult(LINK_SERVER_ERROR, true)
+  }
+  const copy = postItPreviewText({
+    brandName: post.brandName,
+    handle: instagram.handle,
+    caption: post.caption,
+    mediaUrls: post.mediaUrls,
+    aiScore: post.aiScore,
+    postedToday: stats.count,
+    dailyCap: cap,
+    approvalId: approval.id,
+  })
+  const card: PostItCard = {
+    mode: 'preview',
+    brandName: post.brandName,
+    handle: postItHandle(instagram.handle),
+    caption: post.caption,
+    mediaUrls: post.mediaUrls,
+    mediaKind: post.mediaKind,
+    aiScore: post.aiScore,
+    scoreNote: postItScoreNote(post.aiScore),
+    postedToday: stats.count,
+    dailyCap: cap,
+    approvalId: approval.id,
+    postId: post.id,
+    workspaceId: workspace.workspaceId,
+    resultText: null,
+  }
+  return noteResult(cardResult(copy, card), workspace.line)
+}
+
+async function confirmPost(
+  args: Record<string, unknown>,
+  actor: Actor,
+  deps: PostItDeps,
+): Promise<PostItToolResult> {
+  const approvalId = z.uuid().safeParse(args.approval_id)
+  if (!approvalId.success) return textResult(postItFailed('Ask for a preview first. Nothing was posted.'))
+  const postId = z.uuid().safeParse(args.post_id)
+  const workspace = await workspaceOf(args, actor, deps)
+  if (!workspace.ok) return workspace.result
+  const store = deps.store!
+  const publisher = deps.publisher
+  if (!publisher) return textResult(LINK_SERVER_ERROR, true)
+  const now = (deps.now ?? (() => new Date()))()
+  const existing = await store.readApproval(approvalId.data)
+  if (!existing || existing.publisherId !== actor.publisherId) {
+    return textResult(postItFailed('That preview was not found.'))
+  }
+  if (existing.workspaceId !== workspace.workspaceId) {
+    return textResult(postItFailed('This preview is for a different brand.'))
+  }
+  if (postId.success && postId.data !== existing.targetId) {
+    return textResult(postItFailed('This preview is for a different post.'))
+  }
+  if (existing.consumedAt) {
+    const fresh = await store.refresh(existing)
+    return outcomeResult(fresh, workspace.line)
+  }
+  const post = await store.loadPost(workspace.workspaceId, existing.targetId)
+  if (!post) return textResult(postItFailed('That post is not waiting.'))
+  const instagram = await store.instagram(workspace.workspaceId)
+  if (instagram === 'missing') return textResult(postItFailed('Instagram is not connected.'))
+  if (instagram === 'many') return textResult(postItFailed('This brand has more than one Instagram account.'))
+  const expected = {
+    publisherId: actor.publisherId,
+    workspaceId: workspace.workspaceId,
+    targetKind: post.kind,
+    targetId: post.id,
+    contentVersion: post.version,
+    accountId: instagram.accountId,
+    now: now.getTime(),
+  }
+  const bind = approvalBindFailure({ ...existing, ...expected, expiresAt: existing.expiresAt, contentVersion: existing.contentVersion, accountId: existing.accountId, targetKind: existing.targetKind, targetId: existing.targetId }, {
+    ...expected,
+    contentVersion: post.version,
+    accountId: instagram.accountId,
+  })
+  if (bind) return textResult(postItFailed(bind))
+  if (post.version !== postItContentVersion(post)) return textResult(LINK_SERVER_ERROR, true)
+  if (post.mediaUrls.length === 0) return textResult(postItFailed('This post has no media yet.'))
+  if (!post.caption.trim()) return textResult(postItFailed('This post has no caption yet.'))
+  const cap = deps.dailyCap ?? postItDailyCap()
+  const claimed = await store.claimApproval(existing.id, expected, { cap, gapMs: POST_IT_MIN_GAP_MS })
+  if (claimed.outcome === 'capped') {
+    const reason = capRefusal({ count: claimed.count, lastAt: null, now: now.getTime(), cap: claimed.cap })
+    return textResult(postItFailed(reason ?? 'This brand is at its cap for today.'))
+  }
+  if (claimed.outcome === 'gap') {
+    const reason = capRefusal({ count: 0, lastAt: claimed.lastAt, now: now.getTime(), cap, gapMs: POST_IT_MIN_GAP_MS })
+    return textResult(postItFailed(reason ?? 'Wait before posting this brand again.'))
+  }
+  if (claimed.outcome === 'consumed') {
+    return outcomeResult(await store.refresh(claimed.record), workspace.line)
+  }
+  if (claimed.outcome !== 'claimed') {
+    const again = await store.readApproval(existing.id)
+    if (again?.consumedAt) return outcomeResult(await store.refresh(again), workspace.line)
+    return textResult(postItFailed('Ask again before posting. Nothing was posted.'))
+  }
+  let settled: PostItSettle
+  try {
+    settled = await publisher.publish({
+      service: workspace.service,
+      post,
+      workspaceId: workspace.workspaceId,
+      actorUserId: actor.publisherId,
+      accountId: instagram.accountId,
+    })
+  } catch (error) {
+    console.error('[api/mcp] post_it publish failed', error instanceof Error ? error.message : 'unknown')
+    settled = { kind: 'not_confirmed' }
+  }
+  const text = postItOutcomeLine(settled)
+  const saved = await store.saveOutcome(claimed.record.id, settled, text)
+  const card = previewCard(post, instagram.handle, claimed.postedToday, cap, saved.id, workspace.workspaceId, text)
+  return noteResult(cardResult(text, card), workspace.line)
+}
+
+function previewCard(
+  post: ReadyPost,
+  handle: string,
+  postedToday: number,
+  dailyCap: number,
+  approvalId: string,
+  workspaceId: string,
+  resultText: string,
+): PostItCard {
+  return {
+    mode: 'result',
+    brandName: post.brandName,
+    handle: postItHandle(handle),
+    caption: post.caption,
+    mediaUrls: post.mediaUrls,
+    mediaKind: post.mediaKind,
+    aiScore: post.aiScore,
+    scoreNote: postItScoreNote(post.aiScore),
+    postedToday,
+    dailyCap,
+    approvalId,
+    postId: post.id,
+    workspaceId,
+    resultText,
+  }
+}
+
+function outcomeResult(record: ApprovalRecord, line: string | null): PostItToolResult {
+  const text = record.resultText?.trim() || POST_IT_NOT_CONFIRMED
+  const card: PostItCard = {
+    mode: 'result',
+    brandName: '',
+    handle: postItHandle(record.handle),
+    caption: '',
+    mediaUrls: [],
+    mediaKind: 'image',
+    aiScore: null,
+    scoreNote: null,
+    postedToday: 0,
+    dailyCap: 0,
+    approvalId: record.id,
+    postId: record.targetId,
+    workspaceId: record.workspaceId,
+    resultText: text,
+  }
+  return noteResult(cardResult(text, card), line)
+}
+
+async function postStatus(
+  args: Record<string, unknown>,
+  actor: Actor,
+  deps: PostItDeps,
+): Promise<PostItToolResult> {
+  const store = deps.store!
+  const approvalId = z.uuid().safeParse(args.approval_id)
+  const postId = z.uuid().safeParse(args.post_id)
+  if (!approvalId.success && !postId.success) return textResult('Pass the approval_id from the preview.')
+  if (approvalId.success) {
+    const record = await store.readApproval(approvalId.data)
+    if (!record || record.publisherId !== actor.publisherId) return textResult('That preview was not found.', true)
+    const workspace = await workspaceOf({ ...args, workspace_id: args.workspace_id ?? record.workspaceId }, actor, deps)
+    if (!workspace.ok) return workspace.result
+    if (record.workspaceId !== workspace.workspaceId) return textResult('This preview is for a different brand.', true)
+    if (!record.consumedAt) return noteResult(textResult('Nothing has been posted yet.'), workspace.line)
+    const fresh = await store.refresh(record)
+    return outcomeResult(fresh, workspace.line)
+  }
+  if (!postId.success) return textResult('Pass the approval_id from the preview.')
+  const workspace = await workspaceOf(args, actor, deps)
+  if (!workspace.ok) return workspace.result
+  const record = await store.latestForPost(workspace.workspaceId, postId.data, actor.publisherId)
+  if (!record) return noteResult(textResult('Nothing has been posted yet.'), workspace.line)
+  if (!record.consumedAt) return noteResult(textResult('Nothing has been posted yet.'), workspace.line)
+  return outcomeResult(await store.refresh(record), workspace.line)
+}
+
+async function skipPost(
+  args: Record<string, unknown>,
+  actor: Actor,
+  deps: PostItDeps,
+): Promise<PostItToolResult> {
+  const reason = typeof args.reason === 'string' ? args.reason.trim() : ''
+  if (!reason) return textResult('A reason is required. Nothing was skipped.')
+  if (reason.length > 500) return textResult('Keep the reason under 500 characters. Nothing was skipped.')
+  const postId = z.uuid().safeParse(args.post_id)
+  if (!postId.success) return textResult('Pass the post_id of the draft to skip.')
+  const workspace = await workspaceOf(args, actor, deps)
+  if (!workspace.ok) return workspace.result
+  const post = await deps.store!.loadPost(workspace.workspaceId, postId.data)
+  if (!post) return noteResult(textResult('That post is not waiting.'), workspace.line)
+  await deps.store!.skip({
+    workspaceId: workspace.workspaceId,
+    post,
+    reason,
+    publisherId: actor.publisherId,
+  })
+  return noteResult(textResult(`Skipped. It is off the queue. Reason: ${reason}`), workspace.line)
+}
+
+export function newApprovalId(): string {
+  return randomUUID()
+}

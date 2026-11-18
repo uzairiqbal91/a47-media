@@ -1,0 +1,64 @@
+:root {
+  color-scheme: light dark;
+  --post-bg: var(--color-background-primary, canvas);
+  --post-fg: var(--color-text-primary, canvastext);
+  --post-muted: var(--color-text-secondary, gray);
+  --post-card: var(--color-background-secondary, color-mix(in srgb, canvastext 6%, canvas));
+  --post-line: var(--color-border-primary, color-mix(in srgb, canvastext 18%, transparent));
+  --post-font: var(--font-sans, system-ui, sans-serif);
+  --post-warn: var(--color-text-warning, canvastext);
+}
+
+html, body {
+  margin: 0;
+  background: var(--post-bg);
+  color: var(--post-fg);
+  font: 15px/1.45 var(--post-font);
+}
+
+#root { padding: 16px; display: grid; gap: 12px; }
+
+.brand { font-weight: 650; }
+.handle, .meta { color: var(--post-muted); }
+
+.stage {
+  background: var(--post-card);
+  border: 1px solid var(--post-line);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.stage img, .stage video {
+  display: block;
+  width: 100%;
+  max-height: 360px;
+  object-fit: contain;
+  background: var(--post-card);
+}
+
+.caption { white-space: pre-wrap; }
+
+.warn { color: var(--post-warn); }
+
+.actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+
+button, input {
+  font: inherit;
+  border-radius: 999px;
+  border: 1px solid var(--post-line);
+  background: var(--post-card);
+  color: inherit;
+  padding: 8px 14px;
+}
+
+button.primary {
+  background: var(--post-fg);
+  color: var(--post-bg);
+  border-color: transparent;
+}
+
+button:disabled { opacity: 0.6; }
+
+input { border-radius: 10px; min-width: 12rem; }
+
+.result a { color: inherit; }

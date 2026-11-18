@@ -1,0 +1,153 @@
+/**
+ * Staff-only post_it tools and the review widget.
+ * B2C keys never receive these names: tool-access keeps them off that list.
+ */
+
+import type { AuthInfo, McpServer } from '@modelcontextprotocol/server'
+import { registerAppResource, registerAppTool, RESOURCE_MIME_TYPE } from '@modelcontextprotocol/ext-apps/server'
+import { z } from 'zod'
+import { mediaPreviewResourceOrigins } from '@/lib/mcp/preview-fetch'
+import { runPostItTool, type PostItDeps, type PostItToolName } from '@/lib/mcp/post-it'
+import { POST_IT_HTML } from '@/lib/mcp/post-it-html'
+import { POST_IT_URI, postItWidgetMeta } from '@/lib/mcp/post-it-ui'
+
+const WORKSPACE = 'The brand workspace. Leave it out when this account has one workspace, or one personal workspace.'
+
+const postId = z.uuid().describe('The post id from list_ready_posts.')
+const workspaceId = z.uuid().optional().describe(WORKSPACE)
+
+function widgetMeta() {
+  return postItWidgetMeta(mediaPreviewResourceOrigins())
+}
+
+async function productionDeps(): Promise<PostItDeps> {
+  // Loaded on a real call only. The publisher module is server-only.
+  const { createServiceClient } = await import('@/lib/supabase/server')
+  const { createPostItStore } = await import('@/lib/mcp/post-it-db')
+  const { publishReadyPost } = await import('@/lib/mcp/post-it-publish')
+  const service = await createServiceClient()
+  return {
+    serviceClient: service,
+    store: createPostItStore(service),
+    publisher: {
+      publish: async (input) => {
+        if (!input.service) throw new Error('Missing database client')
+        return publishReadyPost({
+          service: input.service,
+          post: input.post,
+          workspaceId: input.workspaceId,
+          actorUserId: input.actorUserId,
+          accountId: input.accountId,
+        })
+      },
+    },
+  }
+}
+
+export type PostItToolServer = Pick<McpServer, 'registerTool' | 'registerResource'>
+
+export function registerPostItTools(
+  server: PostItToolServer,
+  auth: { actorFromAuth: (authInfo: AuthInfo | undefined) => { publisherId: string; canSpend: boolean } | null },
+  deps: PostItDeps = {},
+): void {
+  const run = (name: PostItToolName) => async (args: Record<string, unknown>, ctx: { http?: { authInfo?: AuthInfo } }) => {
+    const extra = deps.store ? deps : await productionDeps()
+    return runPostItTool(name, args, auth.actorFromAuth(ctx.http?.authInfo), { ...extra, ...deps })
+  }
+
+  server.registerTool(
+    'list_channels',
+    {
+      title: 'List channels',
+      description: 'Connected social accounts for one brand workspace: platform, handle, and whether the connection is healthy. Free. Staff only. '
+        + 'Leave workspace_id out when this account has one workspace, or a personal one.',
+      inputSchema: z.object({ workspace_id: workspaceId }),
+      annotations: { readOnlyHint: true },
+    },
+    async (args, ctx) => run('list_channels')(args, ctx),
+  )
+
+  server.registerTool(
+    'list_ready_posts',
+    {
+      title: 'List ready posts',
+      description: 'Drafts waiting for a person to approve them: automation posts and make_ad videos. Each row has the brand, media, caption, AI check score when there is one, and when it was created. Free. Staff only. Nothing is posted.',
+      inputSchema: z.object({ workspace_id: workspaceId }),
+      annotations: { readOnlyHint: true },
+    },
+    async (args, ctx) => run('list_ready_posts')(args, ctx),
+  )
+
+  registerAppTool(
+    server,
+    'post_it',
+    {
+      title: 'Post it',
+      description: 'Preview one waiting Instagram post, then post it only after a person confirms. '
+        + 'Without confirm, this shows the brand, handle, media, caption, AI score, and how many posts went out today. It does not post. '
+        + 'The preview includes one approval_id. To post, call again with confirm true and that same approval_id. '
+        + 'The reply is the live link, Failed and a reason, or "Not confirmed yet, do not post again". Do not call it again with the same approval_id to retry a post that is still unconfirmed. '
+        + 'Instagram only. Staff only. Nothing is posted until confirm is true.',
+      inputSchema: z.object({
+        post_id: postId,
+        workspace_id: workspaceId,
+        confirm: z.boolean().optional().describe('True only after the person agrees to post this exact preview.'),
+        approval_id: z.uuid().optional().describe('The approval_id from the preview. Required when confirm is true.'),
+        platform: z.string().optional().describe('Only instagram is supported.'),
+      }),
+      annotations: { readOnlyHint: false },
+      _meta: widgetMeta(),
+    },
+    async (args, ctx) => run('post_it')(args, ctx),
+  )
+
+  server.registerTool(
+    'get_post_status',
+    {
+      title: 'Post status',
+      description: 'What happened to a post_it confirm: the live link, why it failed, or that it is not confirmed yet. Pass the approval_id. Free. Staff only. It does not post again.',
+      inputSchema: z.object({
+        approval_id: z.uuid().optional(),
+        post_id: postId.optional(),
+        workspace_id: workspaceId,
+      }),
+      annotations: { readOnlyHint: true },
+    },
+    async (args, ctx) => run('get_post_status')(args, ctx),
+  )
+
+  server.registerTool(
+    'skip_post',
+    {
+      title: 'Skip post',
+      description: 'Takes one waiting draft off the queue. A reason is required. Staff only. Nothing is posted.',
+      inputSchema: z.object({
+        post_id: postId,
+        workspace_id: workspaceId,
+        reason: z.string().min(1).max(500),
+      }),
+      annotations: { readOnlyHint: false },
+    },
+    async (args, ctx) => run('skip_post')(args, ctx),
+  )
+
+  registerAppResource(
+    server,
+    'A47 post review',
+    POST_IT_URI,
+    { description: 'Review one Instagram draft before it is posted.', _meta: widgetMeta() },
+    async () => {
+      const meta = widgetMeta()
+      return {
+        contents: [{
+          uri: POST_IT_URI,
+          mimeType: RESOURCE_MIME_TYPE,
+          text: POST_IT_HTML,
+          _meta: meta,
+        }],
+      }
+    },
+  )
+
+}

@@ -2,6 +2,7 @@ import { after, NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
+import { brandAdPosterBlock } from '@/lib/social/brand-ad-poster'
 import { isCreatorSocialPostingEnabled } from '@/lib/social/creator-video-contract'
 import {
   CreatorSocialError, loadBrandAdSource, getCreatorVideoSocialState,
@@ -46,19 +47,24 @@ async function brandPoster(workspaceId: string): Promise<{ userId: string } | { 
   if (!user) return { response: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
   const actor = await resolveWorkspaceActor(workspaceId, user.id)
   if (!actor.ok) return { response: workspaceActorErrorResponse(actor) }
-  if (actor.via !== 'owner' && actor.via !== 'staff') {
-    return { response: NextResponse.json({ error: 'Only the brand owner can post its ads.' }, { status: 403 }) }
+  const chat = actor.workspace.origin === 'chat'
+  let creatorIsStaff = false
+  let staffLookupFailed = false
+  // A non-chat workspace is refused before the staff lookup, same as before.
+  if (chat) {
+    const staff = await actor.client.rpc('is_staff', { uid: actor.workspace.created_by })
+    creatorIsStaff = staff.data === true
+    staffLookupFailed = Boolean(staff.error)
   }
-  // ENG-2109: only a brand made in chat.
-  if (actor.workspace.is_personal === true || actor.workspace.origin !== 'chat') {
-    return { response: NextResponse.json({ error: 'Only the brand owner can post its ads.' }, { status: 403 }) }
-  }
-  // Fails closed: if we cannot tell whether a staff member made this workspace, nothing is posted.
-  const { data: creatorIsStaff, error: staffError } = await actor.client.rpc('is_staff', { uid: actor.workspace.created_by })
-  if (staffError) return { response: NextResponse.json({ error: 'Could not check this brand. Try again.' }, { status: 503 }) }
-  if (creatorIsStaff === true) {
-    return { response: NextResponse.json({ error: 'Ads for this workspace are posted from Mission Control.' }, { status: 403 }) }
-  }
+  const block = brandAdPosterBlock({
+    via: actor.via,
+    isPersonal: actor.workspace.is_personal === true,
+    origin: actor.workspace.origin ?? null,
+    creatorIsStaff,
+    staffLookupFailed,
+    allowStaffCreated: false,
+  })
+  if (block) return { response: NextResponse.json({ error: block.error }, { status: block.status }) }
   return { userId: user.id }
 }
 
