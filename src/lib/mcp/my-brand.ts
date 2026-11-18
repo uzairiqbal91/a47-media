@@ -44,6 +44,12 @@ export const myBrandInputSchema = z.object({
     body: z.string().trim().max(100).optional(),
   }).optional(),
   logoUrl: z.string().trim().max(2000).optional(),
+  /** ENG-2173: add one brand photo, from exactly one of these. Only with workspaceId. */
+  addReferenceImage: z.object({
+    url: z.string().trim().max(2000).optional(),
+    referenceChoice: z.number().int().min(1).max(100).optional(),
+    photoToken: z.string().trim().max(4000).optional(),
+  }).optional(),
   voice: z.string().max(MAX_GUIDELINES_LENGTH).optional(),
 })
 
@@ -110,14 +116,23 @@ export const READ_ONLY_BRAND_EDIT =
   'This connection can read the brand but cannot change it. Reconnect and allow creating media, then try again. Nothing was changed.'
 
 /** Whether a my_brand call changes anything (colours, fonts, logo or voice), as opposed to reading. */
-export function myBrandEdits(input: { colors?: unknown; fonts?: unknown; logoUrl?: unknown; voice?: unknown }): boolean {
+export function myBrandEdits(input: {
+  colors?: unknown
+  fonts?: unknown
+  logoUrl?: unknown
+  addReferenceImage?: unknown
+  voice?: unknown
+}): boolean {
   // An empty colours or fonts object, or blank values in one, change nothing (ENG-2131).
   const supplied = (value: unknown) => value && typeof value === 'object'
     ? Object.values(value as Record<string, unknown>).some(hasEditValue)
     : value !== undefined
-  return supplied(input.colors) || supplied(input.fonts) || input.logoUrl !== undefined || input.voice !== undefined
+  return supplied(input.colors) || supplied(input.fonts) || supplied(input.addReferenceImage)
+    || input.logoUrl !== undefined || input.voice !== undefined
 }
 
+const PHOTOS_NEED_WORKSPACE =
+  "Brand photos are added per brand. Call my_brand with the brand's workspaceId and addReferenceImage. Nothing was changed."
 const FONTS_NEED_WORKSPACE =
   "Fonts are set per brand. Call my_brand with the brand's workspaceId and fonts. Nothing was changed."
 
@@ -134,6 +149,7 @@ export async function runMyBrand(
     return runWorkspaceBrand(service, userId, { workspaceId, ...rest }, deps.workspaceBrand)
   }
   if (myBrandEdits({ fonts: input.fonts })) return { ok: false, text: FONTS_NEED_WORKSPACE }
+  if (myBrandEdits({ addReferenceImage: input.addReferenceImage })) return { ok: false, text: PHOTOS_NEED_WORKSPACE }
   const colors = suppliedColors(input.colors)
   const editing = colors !== null || input.logoUrl !== undefined || input.voice !== undefined
   // ENG-2119: once this person's own brand is retired, each brand has its own look and voice.

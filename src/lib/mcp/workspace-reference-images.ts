@@ -1,0 +1,151 @@
+/**
+ * ENG-2173 — a brand workspace's reference photos from chat (`my_brand` with `workspaceId`).
+ *
+ * Reading lists the brand photos added one at a time (on the Brand screen or here; not slides of a set),
+ * newest first, with a preview link signed for an hour, plus how many pictures came from the website or
+ * social reads, the chosen style set and each set's size. The caller signs only after
+ * `resolveWorkspaceActor` admitted the person.
+ *
+ * Adding takes exactly one picture: a link, a number from the person's library list (`pick_reference`),
+ * or a photo dropped in the chat (`save_chat_photo`'s token). Library pictures must be the caller's own
+ * and are read server-side. Every picture must be a PNG, JPEG, WebP or GIF of at most 10 MB. No remove
+ * here, and choosing a style set is separate (Andre, 18 Nov).
+ */
+import type { SupabaseClient } from '@supabase/supabase-js'
+import { sniffRasterImage } from '@/lib/agent/chat-attachments'
+import { readPictureForActor, RehostError } from '@/lib/agent/read-image-url'
+import { httpLogoUrl } from '@/lib/brand/load-personal-brand'
+import { loadReferenceSets } from '@/lib/brand/reference-sets'
+import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
+import { chatPhotoForRequest } from '@/lib/mcp/chat-photo'
+import { readOwnedLibraryPicture } from '@/lib/mcp/library-picture'
+import { referenceImageAt } from '@/lib/mcp/reference-images'
+import { durableDisplayLinks } from '@/lib/storage/durable-display-links'
+import { MAX_AVATAR_SIZE } from '@/types/brand-kit'
+
+/** How many brand photos a read lists. */
+export const MAX_LISTED_BRAND_PHOTOS = 12
+const PREVIEW_SECONDS = 60 * 60
+
+export type AddReferenceImageInput = { url?: string; referenceChoice?: number; photoToken?: string }
+export type ReferenceSource =
+  | { kind: 'url'; url: string }
+  | { kind: 'choice'; choice: number }
+  | { kind: 'token'; token: string }
+
+export const ONE_REFERENCE_SOURCE =
+  'Add one photo at a time: pass url, referenceChoice or photoToken, not more than one. Nothing was changed.'
+
+/** The one picture asked for; null when none was given; 'many' when more than one. */
+export function referenceSourceOf(input: AddReferenceImageInput | undefined): ReferenceSource | null | 'many' {
+  if (!input) return null
+  const sources: ReferenceSource[] = []
+  if (typeof input.url === 'string' && input.url.trim()) sources.push({ kind: 'url', url: input.url.trim() })
+  if (typeof input.referenceChoice === 'number') sources.push({ kind: 'choice', choice: input.referenceChoice })
+  if (typeof input.photoToken === 'string' && input.photoToken.trim()) sources.push({ kind: 'token', token: input.photoToken.trim() })
+  if (sources.length > 1) return 'many'
+  return sources[0] ?? null
+}
+
+export type ReferencePicture = { bytes: Buffer; mime: string; ext: string; sourceUrl: string }
+
+export type ReferencePictureDeps = {
+  readPicture?: typeof readPictureForActor
+  pickLibrary?: typeof referenceImageAt
+  chatPhoto?: typeof chatPhotoForRequest
+  readLibrary?: typeof readOwnedLibraryPicture
+}
+
+function linkRefusal(error: unknown): string {
+  const code = error instanceof RehostError ? error.code : null
+  if (code === 'not_allowed') return 'That photo belongs to a piece you cannot open. Nothing was changed.'
+  if (code === 'too_large') return 'That photo is over 10 MB. Send a smaller one. Nothing was changed.'
+  if (code === 'not_an_image') return 'That link is not a PNG, JPEG, WebP or GIF picture (SVG and web pages are not accepted). Nothing was changed.'
+  return 'That photo link could not be downloaded. Send a direct link to the picture. Nothing was changed.'
+}
+
+/** The picture's bytes, checked, or the sentence that says why not. Writes nothing. */
+export async function readReferencePicture(
+  service: SupabaseClient,
+  publisherId: string,
+  source: ReferenceSource,
+  deps: ReferencePictureDeps = {},
+): Promise<{ ok: true; picture: ReferencePicture } | { ok: false; text: string }> {
+  if (source.kind === 'url') {
+    if (!httpLogoUrl(source.url)) return { ok: false, text: 'The photo must be an http or https link to a picture. Nothing was changed.' }
+    try {
+      // The link as given (a signed link of ours still reads); only its lasting form is kept.
+      const read = await (deps.readPicture ?? readPictureForActor)(service, source.url, publisherId)
+      return { ok: true, picture: { bytes: read.buffer, mime: read.mime, ext: read.ext, sourceUrl: durableDisplayLinks(source.url) } }
+    } catch (error) {
+      return { ok: false, text: linkRefusal(error) }
+    }
+  }
+  const picked = source.kind === 'choice'
+    ? await (deps.pickLibrary ?? referenceImageAt)(publisherId, source.choice)
+    : await (deps.chatPhoto ?? chatPhotoForRequest)(publisherId, source.token)
+  if (!picked.ok) return { ok: false, text: `${picked.message} Nothing was changed.` }
+  const library = await (deps.readLibrary ?? readOwnedLibraryPicture)(service, publisherId, picked.id, MAX_AVATAR_SIZE)
+  if (!library.ok) return { ok: false, text: `${library.message} Nothing was changed.` }
+  const sniffed = sniffRasterImage(library.bytes)
+  if (!sniffed) return { ok: false, text: 'That picture is not a PNG, JPEG, WebP or GIF. Nothing was changed.' }
+  return { ok: true, picture: { bytes: library.bytes, mime: sniffed.mime, ext: sniffed.ext, sourceUrl: '' } }
+}
+
+export type WorkspaceReferenceImages = {
+  note: string
+  brandPhotos: Array<{ number: number; title: string; previewUrl: string | null; usable: boolean }>
+  brandPhotoCount: number
+  fromWebsiteOrSocial: number
+  chosenStyleSet: string | null
+  styleSets: Array<{ name: string; slides: number }>
+}
+
+/** The brand photos (newest first), the read pictures' count, and the sets. Throws on a failed read. */
+export async function readWorkspaceReferenceImages(
+  service: SupabaseClient,
+  workspaceId: string,
+  chosenStyleSet: string | null,
+): Promise<WorkspaceReferenceImages> {
+  const [uploads, scraped, sets] = await Promise.all([
+    service
+      .from('brand_kit_assets')
+      .select('id, storage_path, is_usable, created_at, brand_kit_reference_set_items!left(asset_id)', { count: 'exact' })
+      .eq('client_workspace_id', workspaceId)
+      .eq('kind', 'image')
+      .is('ingest_run_id', null)
+      .is('brand_kit_reference_set_items', null)
+      .order('created_at', { ascending: false })
+      .limit(MAX_LISTED_BRAND_PHOTOS),
+    service
+      .from('brand_kit_assets')
+      .select('id', { count: 'exact', head: true })
+      .eq('client_workspace_id', workspaceId)
+      .eq('kind', 'image')
+      .not('ingest_run_id', 'is', null),
+    loadReferenceSets(service, workspaceId),
+  ])
+  if (uploads.error) throw new Error(`Brand photos could not be read: ${uploads.error.message}`)
+  if (scraped.error) throw new Error(`Brand pictures could not be counted: ${scraped.error.message}`)
+  const rows = (uploads.data ?? []) as Array<{ id: string; storage_path: string; is_usable: boolean | null; created_at: string }>
+  const signed = rows.length > 0
+    ? await service.storage.from(BRAND_KIT_BUCKET).createSignedUrls(rows.map((row) => row.storage_path), PREVIEW_SECONDS)
+    : { data: [], error: null }
+  const links = new Map<string, string>()
+  for (const entry of (signed.error ? [] : signed.data ?? []) as Array<{ path?: string | null; signedUrl?: string | null }>) {
+    if (entry.path && entry.signedUrl) links.set(entry.path, entry.signedUrl)
+  }
+  return {
+    note: 'Preview links work for an hour: show them, never save them. "usable: false" means the photo is switched off and image making does not use it.',
+    brandPhotos: rows.map((row, index) => ({
+      number: index + 1,
+      title: `Brand photo ${index + 1}, added ${row.created_at.slice(0, 10)}`,
+      previewUrl: links.get(row.storage_path) ?? null,
+      usable: row.is_usable !== false,
+    })),
+    brandPhotoCount: Math.max(uploads.count ?? rows.length, rows.length),
+    fromWebsiteOrSocial: scraped.count ?? 0,
+    chosenStyleSet,
+    styleSets: sets.map((set) => ({ name: set.name, slides: set.items.length })),
+  }
+}

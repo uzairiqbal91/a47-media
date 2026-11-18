@@ -16,6 +16,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { parseBrandColorOverrides, type BrandColorOverrides } from '@/lib/brand/brand-color-overrides'
 import { normalizeFontFamily } from '@/lib/brand/font-file'
 import { BRAND_KIT_BUCKET, persistAsset, type MirroredAsset, type PersistedAsset } from '@/lib/ingest/mirror-images'
+import { scoreUploadedBrandAsset } from '@/lib/ingest/score-brand-asset'
 
 export type FontRole = 'heading' | 'body' | 'accent'
 
@@ -143,6 +144,76 @@ export async function storeBrandPicture(
   const { error } = await client.storage.from(BRAND_KIT_BUCKET).upload(storagePath, params.bytes, { contentType: params.mime, upsert: true })
   if (error) throw new Error(`Picture could not be stored: ${error.message}`)
   return { storagePath, sha1, sourceUrl: params.sourceUrl }
+}
+
+/** Which step of saving a reference photo failed: the file, or its row. */
+export class ReferenceImageSaveError extends Error {
+  constructor(readonly stage: 'upload' | 'persist', message: string) {
+    super(message)
+    this.name = 'ReferenceImageSaveError'
+  }
+}
+
+export type SavedReferenceImage = {
+  id: string
+  /** The same picture was already one of the brand's (content-addressed dedupe). */
+  reused: boolean
+  brandKitId: string
+  /** After the text grader: false when it switched the photo off (or a person had). */
+  usable: boolean
+  textDensity: number | null
+}
+
+/**
+ * ENG-2173 — one brand photo, exactly as one file dropped on the Brand screen (not in a set): stored in
+ * the kit's private bucket at the content-addressed path, saved as a `kind = 'image'` row with no ingest
+ * run (which marks it uploaded), then graded for text (#345) so a text-heavy picture is kept out of image
+ * conditioning. The bytes must already be checked to be a raster picture under the size cap. On a failed
+ * row the stored file is removed again, as the upload route always did.
+ */
+export async function saveWorkspaceReferenceImage(
+  client: SupabaseClient,
+  params: {
+    workspaceId: string
+    brandKitId: string | null
+    bytes: Buffer
+    mime: string
+    ext: string
+    /** Provenance only: a durable link, or '' for an upload. */
+    sourceUrl: string
+  },
+  deps: { score?: (client: SupabaseClient, input: { brandKitId: string; sha1: string }) => Promise<void> } = {},
+): Promise<SavedReferenceImage> {
+  const brandKitId = await ensureWorkspaceBrandKitId(client, params.workspaceId, params.brandKitId)
+  let asset: MirroredAsset
+  try {
+    asset = await storeBrandPicture(client, { ...params, brandKitId })
+  } catch (error) {
+    throw new ReferenceImageSaveError('upload', (error as Error).message)
+  }
+  let persisted: PersistedAsset
+  try {
+    persisted = await persistAsset(
+      client,
+      { brandKitId, clientWorkspaceId: params.workspaceId, ingestRunId: null, sourceUrl: asset.sourceUrl, kind: 'image', caption: null },
+      asset,
+    )
+  } catch (error) {
+    const { error: cleanupError } = await client.storage.from(BRAND_KIT_BUCKET).remove([asset.storagePath])
+    if (cleanupError) console.error('[workspace-look] failed to roll back uploaded object:', cleanupError.message)
+    throw new ReferenceImageSaveError('persist', (error as Error).message)
+  }
+  // Best effort and never throws: an unscored photo fails open (still usable).
+  await (deps.score ?? scoreUploadedBrandAsset)(client, { brandKitId, sha1: asset.sha1 })
+  const { data } = await client.from('brand_kit_assets').select('is_usable, text_density').eq('id', persisted.id).maybeSingle()
+  const row = data as { is_usable?: boolean | null; text_density?: number | null } | null
+  return {
+    id: persisted.id,
+    reused: persisted.reused,
+    brandKitId,
+    usable: row?.is_usable !== false,
+    textDensity: typeof row?.text_density === 'number' ? row.text_density : null,
+  }
 }
 
 /**

@@ -62,7 +62,7 @@ function imageReferenceInputError(error: z.ZodError): string {
   return 'That reference id is not valid.'
 }
 
-function ownedImagePath(publisherId: string, storagePath: string | null): string | null {
+export function ownedImagePath(publisherId: string, storagePath: string | null): string | null {
   if (!storagePath) return null
   const path = storagePath.replace(/^\/+/, '')
   if (!path.startsWith(`${publisherId}/`)) return null

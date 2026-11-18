@@ -8,9 +8,13 @@ import {
 } from '@/lib/workspace/resolve-workspace-actor'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { BRAND_KIT_BUCKET, persistAsset } from '@/lib/ingest/mirror-images'
-import { ensureWorkspaceBrandKitId, saveWorkspaceLogo } from '@/lib/brand/workspace-look'
+import {
+  ensureWorkspaceBrandKitId,
+  ReferenceImageSaveError,
+  saveWorkspaceLogo,
+  saveWorkspaceReferenceImage,
+} from '@/lib/brand/workspace-look'
 import { sniffRasterImage } from '@/lib/agent/chat-attachments'
-import { scoreUploadedBrandAsset } from '@/lib/ingest/score-brand-asset'
 import { dropStyleReferences, restoreVisualIdentity, roleLabel, StyleReferenceConflictError } from '@/lib/ingest/style-reference-roles'
 import {
   appendReferenceSetItem,
@@ -534,6 +538,29 @@ export async function POST(
       return NextResponse.json({ error: 'Set not found' }, { status: 404 })
     }
 
+    // ENG-2173 — one brand photo (not into a set): the same write my_brand makes from chat, which stores
+    // the file, saves its row and grades it for text (#345; an unscored photo fails open).
+    if (kind === 'image' && !setId) {
+      try {
+        const saved = await saveWorkspaceReferenceImage(client, {
+          workspaceId,
+          brandKitId,
+          bytes: buffer,
+          mime: file.type,
+          ext,
+          sourceUrl: '',
+        })
+        return NextResponse.json({ success: true, kind, asset_id: saved.id })
+      } catch (saveError) {
+        if (saveError instanceof ReferenceImageSaveError && saveError.stage === 'upload') {
+          console.error('[brand-kit/assets] upload failed:', saveError.message)
+          return NextResponse.json({ error: 'Failed to upload image' }, { status: 500 })
+        }
+        console.error('[brand-kit/assets] persist failed:', (saveError as Error).message)
+        return NextResponse.json({ error: 'Failed to save image' }, { status: 500 })
+      }
+    }
+
     // Content-addressed, workspace-keyed path (NEVER user-keyed — see the {userId} trap in
     // mirror-images.ts). Re-uploading the same file is one asset (sha1 dedup in persistAsset).
     const sha1 = createHash('sha1').update(buffer).digest('hex')
@@ -618,11 +645,6 @@ export async function POST(
         return NextResponse.json({ error: 'The picture was saved but could not join the set', asset_id: persistedId }, { status: 500 })
       }
     }
-
-    // #345: score this reference for text density (best-effort) so a text-heavy upload is kept out
-    // of Seedream conditioning. Resolved by content address (brand kit + sha1) since persist has no
-    // return. Never blocks the upload — an unscored asset fails open (still usable).
-    if (kind === 'image' && !setId) await scoreUploadedBrandAsset(client, { brandKitId, sha1 })
 
     return NextResponse.json({ success: true, kind, asset_id: persistedId, ...(setId ? { set_id: setId } : {}) })
   } catch (error) {

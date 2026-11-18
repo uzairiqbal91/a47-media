@@ -5,14 +5,18 @@ vi.mock('@/lib/ingest/mirror-images', () => ({
   BRAND_KIT_BUCKET: 'brand-kit-assets',
   persistAsset: vi.fn(async () => ({ id: 'asset-1', reused: false })),
 }))
+vi.mock('@/lib/ingest/score-brand-asset', () => ({ scoreUploadedBrandAsset: vi.fn(async () => {}) }))
 
 import { persistAsset } from '@/lib/ingest/mirror-images'
 import {
   catalogFontForFamily,
   ensureWorkspaceBrandKitId,
   mergeWorkspaceColorOverrides,
+  ReferenceImageSaveError,
   saveWorkspaceLogo,
+  saveWorkspaceReferenceImage,
 } from '../workspace-look'
+import { scoreUploadedBrandAsset } from '@/lib/ingest/score-brand-asset'
 
 type Answer = { data?: unknown; error?: { message: string; code?: string } | null }
 
@@ -114,5 +118,42 @@ describe('workspace look writes (ENG-2131)', () => {
     const { client: c, calls } = client()
     await expect(ensureWorkspaceBrandKitId(c, 'ws-1', 'kit-1')).resolves.toBe('kit-1')
     expect(calls).toEqual([])
+  })
+})
+
+describe('saveWorkspaceReferenceImage (ENG-2173, one brand photo as on the Brand screen)', () => {
+  function storageClient(row: unknown, upload: { error: unknown } = { error: null }) {
+    const base = client(() => ({ data: row }))
+    const uploads: string[] = []
+    const removed: string[][] = []
+    const storage = { from: () => ({ upload: async (path: string) => { uploads.push(path); return upload }, remove: async (paths: string[]) => { removed.push(paths); return { error: null } } }) }
+    return { client: Object.assign(base.client, { storage }) as SupabaseClient, uploads, removed, calls: base.calls }
+  }
+  const PICTURE = { workspaceId: 'ws-1', brandKitId: 'kit-1', bytes: Buffer.from('png-bytes'), mime: 'image/png', ext: 'png', sourceUrl: '' }
+
+  it('stores the file at the content-addressed path, saves an uploaded image row, then grades it', async () => {
+    const { client: c, uploads } = storageClient({ is_usable: null, text_density: 0.01 })
+    const saved = await saveWorkspaceReferenceImage(c, PICTURE)
+    expect(uploads[0]).toMatch(/^ws-1\/kit-1\/[0-9a-f]{40}\.png$/)
+    expect(persistAsset).toHaveBeenCalledWith(c, expect.objectContaining({ kind: 'image', ingestRunId: null, clientWorkspaceId: 'ws-1', brandKitId: 'kit-1' }), expect.objectContaining({ storagePath: uploads[0] }))
+    expect(scoreUploadedBrandAsset).toHaveBeenCalledWith(c, { brandKitId: 'kit-1', sha1: expect.stringMatching(/^[0-9a-f]{40}$/) })
+    expect(saved).toEqual({ id: 'asset-1', reused: false, brandKitId: 'kit-1', usable: true, textDensity: 0.01 })
+  })
+
+  it('reports a dedupe hit and a photo the grader switched off', async () => {
+    vi.mocked(persistAsset).mockResolvedValueOnce({ id: 'asset-1', reused: true })
+    const { client: c } = storageClient({ is_usable: false, text_density: 0.4 })
+    await expect(saveWorkspaceReferenceImage(c, PICTURE)).resolves.toMatchObject({ reused: true, usable: false, textDensity: 0.4 })
+  })
+
+  it('a failed upload says so; a failed row removes the stored file again', async () => {
+    const failedUpload = storageClient(null, { error: { message: 'down' } })
+    await expect(saveWorkspaceReferenceImage(failedUpload.client, PICTURE)).rejects.toMatchObject({ stage: 'upload' })
+    vi.mocked(persistAsset).mockRejectedValueOnce(new Error('db down'))
+    const failedRow = storageClient(null)
+    const error = await saveWorkspaceReferenceImage(failedRow.client, PICTURE).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(ReferenceImageSaveError)
+    expect((error as ReferenceImageSaveError).stage).toBe('persist')
+    expect(failedRow.removed).toEqual([[failedRow.uploads[0]]])
   })
 })
