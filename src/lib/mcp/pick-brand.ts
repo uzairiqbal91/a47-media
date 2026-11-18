@@ -2,12 +2,15 @@
  * ENG-2119 — which brand a chat tool uses when the person names none.
  *
  * Once a person's own (personal) brand is retired (staff now, customers when the launch switch is on,
- * `personalBrandRetired`), a tool never falls back to an empty own brand with default colours and no voice:
+ * `personalBrandRetired`):
  *   - one brand: use it, and the tool names it in its reply or quote (Andre, 16 Nov);
  *   - several: ask which one, listing them;
- *   - none: offer `add_brand`. A customer who still has a personal workspace from before the launch is
- *     told their saved look and voice move into the brand they add (Andre, 16 Nov: "turn into a brand on
- *     next use").
+ *   - none, and a personal workspace still exists: offer `add_brand`. A customer who still has a
+ *     personal workspace from before the launch is told their saved look and voice move into the brand
+ *     they add (Andre, 16 Nov: "turn into a brand on next use"). Staff with a personal workspace and no
+ *     brand get that same message.
+ *   - none, and no personal workspace: a customer is offered `add_brand`. Staff keep their own brand
+ *     (ads filed under the person, A47-paid), as before ENG-2119. Customers are unchanged.
  * Asking quotes and charges nothing. Before the switch a customer keeps their own brand, exactly as before.
  *
  * "Their brands" are `listOwnBrands`. For staff (ENG-2131) that is every non-personal workspace they own,
@@ -22,7 +25,7 @@ import { findPersonalWorkspaceId } from '@/lib/workspace/provision-personal-work
 import { isStaffActor } from '@/lib/workspace/resolve-workspace-actor'
 
 export type BrandPick =
-  /** The person's own brand is still in use (a customer before the launch). */
+  /** The person's own brand is still in use (a customer before the launch, or staff with no brand and no personal workspace). */
   | { kind: 'own' }
   | { kind: 'brand'; workspaceId: string; name: string }
   /** Ask the person; nothing was quoted or charged. */
@@ -74,5 +77,8 @@ export async function pickBrandWhenNoneNamed(
   if (list.total > 1) return { kind: 'ask', text: whichBrandText(list) }
 
   const personal = await (deps.findPersonal ?? findPersonalWorkspaceId)(service, publisherId)
+  // Staff with no brand and no personal workspace keep their own brand (ads filed under the person,
+  // A47-paid), as before ENG-2119. Customers are unchanged.
+  if (staff && !personal) return { kind: 'own' }
   return { kind: 'ask', text: personal ? FIRST_BRAND_FROM_PERSONAL_TEXT : NO_BRAND_TEXT }
 }

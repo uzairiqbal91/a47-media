@@ -113,6 +113,47 @@ describe('pickBrandWhenNoneNamed (ENG-2119)', () => {
   })
 })
 
+describe('staff with no brand keep their own brand (ENG-2180)', () => {
+  it('staff with 0 brands and no personal workspace gives own', async () => {
+    vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', 'true')
+    expect(await pickBrandWhenNoneNamed(service, USER, deps({ staff: true }))).toEqual({ kind: 'own' })
+  })
+
+  it('staff with 0 brands and a personal workspace gives FIRST_BRAND_FROM_PERSONAL_TEXT', async () => {
+    vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', 'true')
+    expect(await pickBrandWhenNoneNamed(service, USER, deps({ staff: true, personal: 'ws-personal' }))).toEqual({
+      kind: 'ask', text: FIRST_BRAND_FROM_PERSONAL_TEXT,
+    })
+  })
+
+  it('staff with 1 brand picks that brand', async () => {
+    vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', 'true')
+    expect(await pickBrandWhenNoneNamed(service, USER, deps({ staff: true, brands: [KETTLE] }))).toEqual({
+      kind: 'brand', workspaceId: 'ws-kettle', name: 'Kettle & Co',
+    })
+  })
+
+  it('staff with 2 or more brands gives whichBrandText', async () => {
+    vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', 'true')
+    const brands = [KETTLE, LOOM]
+    expect(await pickBrandWhenNoneNamed(service, USER, deps({ staff: true, brands }))).toEqual({
+      kind: 'ask', text: whichBrandText({ brands, total: 2 }),
+    })
+  })
+
+  it('a customer with the switch on, 0 brands and no personal workspace gives NO_BRAND_TEXT', async () => {
+    vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', 'true')
+    expect(await pickBrandWhenNoneNamed(service, USER, deps())).toEqual({ kind: 'ask', text: NO_BRAND_TEXT })
+  })
+
+  it('a customer with the switch off gives own', async () => {
+    vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', '')
+    const d = deps({ brands: [KETTLE] })
+    expect(await pickBrandWhenNoneNamed(service, USER, d)).toEqual({ kind: 'own' })
+    expect(d.listBrands).not.toHaveBeenCalled()
+  })
+})
+
 describe('the launch switch opens the brand tools (ENG-2119)', () => {
   it('staff only while it is off, open to customers once it is on', () => {
     for (const tool of ['add_brand', 'set_up_brand_voice', 'archive_brand']) {

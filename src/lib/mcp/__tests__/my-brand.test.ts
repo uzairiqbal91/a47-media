@@ -254,6 +254,23 @@ describe('my_brand', () => {
     expect(body.voice).toBe('Calm.')
   })
 
+  it('ENG-2180: staff with no brand and no personal workspace read their own brand', async () => {
+    const { client, updates, inserts } = fixture()
+    const read = await runMyBrand(client, 'user-staff', {})
+    expect(read.ok).toBe(true)
+    expect(read.text).not.toContain('This account has no brand yet')
+    expect(JSON.parse(read.text)).toEqual({
+      saved: false,
+      colors: null,
+      logoUrl: null,
+      fonts: [],
+      voice: null,
+      chosenStyle: null,
+    })
+    expect(updates).toEqual([])
+    expect(inserts).toEqual([])
+  })
+
   it('ENG-2119: staff (own brand retired) with no brand are told to add one, and nothing is written', async () => {
     const { client, updates, inserts } = fixture()
     const edited = await runMyBrand(client, 'user-staff', { voice: 'Calm.' })

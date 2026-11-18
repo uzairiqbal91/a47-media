@@ -44,9 +44,9 @@ Show these only when they ask.
 - `resize_ad` saves the new file to the library. Pass `quoteId` and `confirmedUsageCents`.
 - `usage_left` reads this account only. A publisher id in the question does not switch accounts.
 
-## One workspace
+## One brand
 
-Leave `workspace_id` out when the account has one workspace, or one personal workspace. `make_ad` calls that field `workspaceId`. The reply names the workspace it used. `list_workspaces` is free when they need an id.
+Leave `workspace_id` out when this account has one brand. `make_ad` calls that field `workspaceId`. The reply names the workspace it used. `list_workspaces` is free when they need an id.
 
 ## Not this guide
 

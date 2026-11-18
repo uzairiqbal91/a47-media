@@ -103,6 +103,7 @@ describe('llms.txt', () => {
     expect(text).toContain('~/.codex/skills/a47-generate/SKILL.md')
     expect(text).toContain(`Read ${origin}/llms.txt`)
     expect(text).toContain('codex mcp add a47')
+    expect(text).toContain('Leave `workspace_id` out when this account has one brand.')
     expect(text).toContain('show_media_gallery')
     expect(text).toContain('Codex CLI and Claude Code do not draw UI')
     expect(text).toContain('structuredContent')

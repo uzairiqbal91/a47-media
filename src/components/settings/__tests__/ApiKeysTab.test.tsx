@@ -216,6 +216,7 @@ describe('a47 skill download', () => {
     expect(codex.path).toBe('~/.codex/skills/a47-generate/SKILL.md')
     expect(cursor.filename).toBe('SKILL.md')
     expect(cursor.body).toContain('name: a47-generate')
+    expect(cursor.body).toContain('Leave `workspace_id` out when this account has one brand.')
     expect(cursor.body).toContain('A plain request just starts')
     expect(claude.body).toContain('pick_reference')
     expect(codex.body).toContain('call `save_chat_photo` on that same turn')

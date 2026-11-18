@@ -79,9 +79,20 @@ export function personalBrandText(brand: PersonalBrand): string {
   })
 }
 
+/** True when this staff account has no brand and no personal workspace. A failed read is false, so the brand list's retry still shows. */
+async function staffHasNoBrand(service: SupabaseClient, userId: string): Promise<boolean> {
+  try {
+    const list = await listOwnBrands(service, userId)
+    return list.total === 0 && !(await findPersonalWorkspaceId(service, userId))
+  } catch {
+    return false
+  }
+}
+
 /**
  * ENG-2119 — `my_brand` once the person's own brand is retired: their brands, and where each one's look
- * and voice are set. Nothing is read from or written to the old own brand.
+ * and voice are set. A staff read with no brand and no personal workspace still returns the own brand
+ * (ENG-2180). Edits do not.
  */
 async function brandsOverview(service: SupabaseClient, userId: string, editing: boolean): Promise<MyBrandOutcome> {
   const unchanged = editing ? ' Nothing was changed.' : ''
@@ -156,7 +167,14 @@ export async function runMyBrand(
   const colors = suppliedColors(input.colors)
   const editing = colors !== null || input.logoUrl !== undefined || input.voice !== undefined
   // ENG-2119: once this person's own brand is retired, each brand has its own look and voice.
-  if (personalBrandRetired(await isStaffActor(service, userId))) return brandsOverview(service, userId, editing)
+  // ENG-2180: staff with no brand and no personal workspace still read their own brand. Edits stay on the brand list.
+  const staff = await isStaffActor(service, userId)
+  if (personalBrandRetired(staff)) {
+    if (staff && !editing && await staffHasNoBrand(service, userId)) {
+      return { ok: true, text: personalBrandText(await loadPersonalBrand(service, userId)) }
+    }
+    return brandsOverview(service, userId, editing)
+  }
   if (!editing) {
     return { ok: true, text: personalBrandText(await loadPersonalBrand(service, userId)) }
   }

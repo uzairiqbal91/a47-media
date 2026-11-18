@@ -111,7 +111,7 @@ To use a picture already in this library, call \`pick_reference\` on that turn. 
 export const ADS_USAGE_GUIDE = [
   'Casual asks are plain language: "make an ad for my product", "how much do I have left", "resize this". Call `make_ad`, `usage_left`, or `resize_ad`. Pick the usual defaults. Do not quiz them for a template, a style, a hook, or a workspace.',
   'Power users ask for `plan_ad`, `list_ad_templates`, a quote ref, hooks, workspace rules, or `check_ad`. Show those when they ask. `plan_ad` plans and starts nothing. `list_ad_templates` lists the hook patterns, templates and styles. A quote ref is `quoteRef` on `make_ad` and `quoteId` on `check_ad` and `resize_ad`. Pass the same `hooks` back when they confirm. Workspace rules are `list_workspaces` and `my_brand`. `check_ad` checks one ad already in the library.',
-  'Leave `workspace_id` out when this account has one workspace, or one personal workspace.',
+  'Leave `workspace_id` out when this account has one brand.',
 ].join('\n\n')
 
 export function a47SkillFile(harness: McpHarness): { path: string; filename: 'SKILL.md'; body: string } {
