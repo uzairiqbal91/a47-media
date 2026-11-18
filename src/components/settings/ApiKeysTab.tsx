@@ -12,6 +12,7 @@
  *   ENG-745            /api/mcp with Authorization: Bearer. A Settings key has media:read and media:write,
  *                      so chat can look files up and start an image, video, or sound scene.
  *   ENG-936            Add to Cursor deeplink, Claude and Codex steps, and /llms.txt.
+ *   ENG-2089           Grok Bot tab: custom connector, server URL, Bearer header. No install link.
  */
 
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
@@ -29,6 +30,7 @@ import {
   codexToml,
   cursorInstallHref,
   cursorMcpJson,
+  grokBotAuthorizationHeader,
   keyExportLine,
   mcpServerUrl,
 } from '@/lib/mcp/connect'
@@ -41,15 +43,16 @@ export { KEY_ENV, MCP_PATH }
 
 const NAME_MAX = 80
 
-export type McpClient = McpHarness
+export type McpClient = McpHarness | 'grokbot'
 
 const CLIENTS: ReadonlyArray<{ value: McpClient; label: string }> = [
   { value: 'claude', label: 'Claude' },
   { value: 'cursor', label: 'Cursor' },
   { value: 'codex', label: 'Codex' },
+  { value: 'grokbot', label: 'Grok Bot' },
 ]
 
-function downloadSkill(client: McpClient) {
+function downloadSkill(client: McpHarness) {
   const file = a47SkillFile(client)
   const url = URL.createObjectURL(new Blob([file.body], { type: 'text/markdown' }))
   const link = document.createElement('a')
@@ -155,7 +158,7 @@ function StepLabel({ n, children }: { n: number; children: ReactNode }) {
 
 function ClientSwitcher({ value, onChange }: { value: McpClient; onChange: (value: McpClient) => void }) {
   return (
-    <div role="group" aria-label="Your AI tool" className="flex w-full gap-0.5 rounded-control border border-border bg-background p-0.5 sm:max-w-md">
+    <div role="group" aria-label="Your AI tool" className="flex w-full gap-0.5 rounded-control border border-border bg-background p-0.5 sm:max-w-lg">
       {CLIENTS.map((option) => {
         const picked = option.value === value
         return (
@@ -165,7 +168,7 @@ function ClientSwitcher({ value, onChange }: { value: McpClient; onChange: (valu
             aria-pressed={picked}
             onClick={() => onChange(option.value)}
             className={cn(
-              'a47-press type-label-md flex h-10 min-w-0 flex-1 items-center justify-center truncate rounded-control border px-3',
+              'a47-press type-label-sm flex h-10 min-w-0 flex-1 items-center justify-center whitespace-nowrap rounded-control border px-1.5 sm:type-label-md sm:px-3',
               picked ? 'border-primary bg-accent text-primary' : 'border-transparent text-muted-foreground hover-fine:bg-muted',
               'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
             )}
@@ -217,7 +220,7 @@ export function ApiKeysTab() {
   // The server URL follows the environment (stg., localhost, production).
   useEffect(() => { setOrigin(window.location.origin) }, [])
   const serverUrl = mcpServerUrl(origin)
-  const skill = a47SkillFile(client)
+  const skill = client === 'grokbot' ? null : a47SkillFile(client)
 
   const loadKeys = useCallback(async () => {
     setLoadState((current) => (current === 'ready' ? current : 'loading'))
@@ -483,7 +486,7 @@ export function ApiKeysTab() {
 
           {loadState === 'ready' && keys.length === 0 && (
             <p className="type-body-sm rounded-card border border-dashed border-border px-5 py-6 text-muted-foreground">
-              No keys yet. Create one to connect Claude, Cursor or Codex.
+              No keys yet. Create one to connect Claude, Cursor, Codex or Grok Bot.
             </p>
           )}
 
@@ -524,7 +527,7 @@ export function ApiKeysTab() {
         <div>
           <h3 id="mcp-heading" className="type-title-lg text-foreground">Connect with MCP</h3>
           <p className="type-body-sm mt-1 text-muted-foreground">
-            MCP is how AI tools like Claude, Cursor and Codex use other apps. Add A47 once, then ask for your media in chat.
+            MCP is how AI tools like Claude, Cursor, Codex and Grok Bot use other apps. Add A47 once, then ask for your media in chat.
           </p>
         </div>
 
@@ -577,6 +580,30 @@ export function ApiKeysTab() {
             </>
           )}
 
+          {client === 'grokbot' && (
+            <>
+              <div className="flex flex-col gap-3">
+                <StepLabel n={1}>Copy the server URL</StepLabel>
+                <p className="type-body-sm text-muted-foreground">
+                  This address is Streamable HTTP for the site you are on. Production is https://a47media.com/api/mcp. Staging is https://stg.a47media.com/api/mcp.
+                </p>
+                <CodeBlock id="grok-url" code={serverUrl} caption="Server URL" label="the Grok Bot server URL" idleLabel="Copy server URL" copyState={copyState} />
+              </div>
+              <div className="flex flex-col gap-3">
+                <StepLabel n={2}>Add a custom connector</StepLabel>
+                <p className="type-body-sm text-muted-foreground">
+                  In Grok Bot, add a custom connector. Name it A47. Choose Remote HTTPS. Paste the server URL. Add the header below. Leave the OAuth client id empty. There is no install link.
+                </p>
+                <p className="type-body-sm text-muted-foreground">
+                  {mintedKey
+                    ? 'This header uses the key shown above. Paste it into the connector, not into a chat. We do not keep that key after you leave this page.'
+                    : 'Create a key above first. This header stays a placeholder until that key is on this page.'}
+                </p>
+                <CodeBlock id="grok-header" code={grokBotAuthorizationHeader(mintedKey)} caption="HTTP header" label="the Authorization header" idleLabel="Copy header" copyState={copyState} />
+              </div>
+            </>
+          )}
+
           {client === 'codex' && (
             <>
               <div className="flex flex-col gap-3">
@@ -603,15 +630,17 @@ export function ApiKeysTab() {
             </>
           )}
 
-          <div className="flex flex-col gap-3">
-            <StepLabel n={client === 'codex' ? 4 : 3}>Download the A47 Generate skill</StepLabel>
-            <p className="type-body-sm text-muted-foreground">
-              Save the file as <code className="type-label-sm !font-mono !font-normal text-foreground">{skill.path}</code>. In a new chat, type <code className="type-label-sm !font-mono !font-normal text-foreground">/a47-generate</code>. For an image, Cursor and Claude open choice cards for shape, model, quality, and how many. Codex asks those same options as text.
-            </p>
-            <Button type="button" variant="outline" className="a47-press h-8 w-fit rounded-control bg-card" onClick={() => downloadSkill(client)}>
-              Download a47-generate skill
-            </Button>
-          </div>
+          {skill && client !== 'grokbot' && (
+            <div className="flex flex-col gap-3">
+              <StepLabel n={client === 'codex' ? 4 : 3}>Download the A47 Generate skill</StepLabel>
+              <p className="type-body-sm text-muted-foreground">
+                Save the file as <code className="type-label-sm !font-mono !font-normal text-foreground">{skill.path}</code>. In a new chat, type <code className="type-label-sm !font-mono !font-normal text-foreground">/a47-generate</code>. For an image, Cursor and Claude open choice cards for shape, model, quality, and how many. Codex asks those same options as text.
+              </p>
+              <Button type="button" variant="outline" className="a47-press h-8 w-fit rounded-control bg-card" onClick={() => downloadSkill(client)}>
+                Download a47-generate skill
+              </Button>
+            </div>
+          )}
 
           <div className="flex flex-col gap-3 border-t border-border pt-4">
             <div className="flex items-center gap-3">

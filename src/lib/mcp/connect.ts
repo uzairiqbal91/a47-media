@@ -78,6 +78,11 @@ export function keyExportLine(token: string | null): string {
   return `export ${KEY_ENV}="${token ?? 'a47_live_…'}"`
 }
 
+/** Header for a Grok Bot custom connector. The minted key is included only when one is on screen. */
+export function grokBotAuthorizationHeader(token: string | null): string {
+  return `Authorization: Bearer ${token ?? 'a47_live_…'}`
+}
+
 export function skillPaths(): Record<McpHarness, string> {
   return {
     claude: a47SkillFile('claude').path,
@@ -96,11 +101,11 @@ export function llmsTxt(origin: string): string {
   const pageUrl = `${origin.replace(/\/$/, '')}/llms.txt`
   return `# A47 media MCP
 
-Connect Claude, Cursor, or Codex to one person's A47 media. The server can list files and start an image, a video, or a sound scene. Starting a file uses the account's usage (counted in dollars).
+Connect Claude, Cursor, Codex, or Grok Bot to one person's A47 media. The server can list files and start an image, a video, or a sound scene. Starting a file uses the account's usage (counted in dollars).
 
 Server URL: ${serverUrl}
 Transport: Streamable HTTP
-Auth for Cursor, Claude Code, and Codex CLI: Authorization: Bearer <your a47_live_ key>
+Auth for Cursor, Claude Code, Codex CLI, and Grok Bot: Authorization: Bearer <your a47_live_ key>
 Auth for Claude.ai and ChatGPT: sign in on A47 (OAuth). No key.
 
 Create a key in the app at ${origin.replace(/\/$/, '')}/dashboard/settings?tab=api (Settings → API & MCP). The full key is shown once. Do not commit it.
@@ -139,6 +144,21 @@ ${codexToml(serverUrl)}
 ChatGPT desktop: Settings → MCP servers → Add → Streamable HTTP, and the same server URL. When it asks you to sign in, that is OAuth on A47. The desktop app also shares ~/.codex/config.toml with Codex for the key-based CLI path.
 
 ChatGPT on the web: turn on developer mode, then Settings → Connectors → Add custom connector, and paste the same server URL. Sign in on A47 when asked. Developer mode draws the gallery. The Codex CLI does not.
+
+## Grok Bot
+
+In Grok Bot, add a custom connector. Name it A47. Choose Remote HTTPS. Paste this server URL:
+
+${serverUrl}
+
+Add one HTTP header. The name is Authorization. The value is Bearer, a space, then the key. Leave the OAuth client id empty. There is no install link. Create the key in Settings first. Paste the header into the connector, not into the chat.
+
+Authorization: Bearer <your a47_live_ key>
+
+Production server: https://a47media.com/api/mcp
+Staging server: https://stg.a47media.com/api/mcp
+
+Use the server URL at the top of this page. It matches the site you are reading.
 
 ## Video
 
