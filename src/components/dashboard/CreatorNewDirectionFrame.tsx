@@ -20,7 +20,6 @@ export function CreatorNewDirectionFrame({
   publisherName,
   isStaff,
   isExternal = false,
-  hasBrands = false,
   isUnlocked,
   children,
   modal,
@@ -30,8 +29,6 @@ export function CreatorNewDirectionFrame({
   publisherName: string | null
   isStaff: boolean
   isExternal?: boolean
-  /** ENG-2108: a customer who created brands in chat gets a Brands row. */
-  hasBrands?: boolean
   isUnlocked: boolean
   children: ReactNode
   modal: ReactNode
@@ -53,7 +50,6 @@ export function CreatorNewDirectionFrame({
         showcaseReview={canOpenShowcaseReview({ email: user.email, isStaff })}
         bleed={bleed}
         isExternal={isExternal}
-        hasBrands={hasBrands}
         // ENG-1486: staff and invited clients have Mission Control too, so the workspace row becomes
         // the product switcher. Everyone else keeps the static "Personal workspace" row.
         product={isStaff || isExternal ? 'creator' : undefined}
@@ -85,7 +81,7 @@ export function CreatorNewDirectionFrame({
         {children}
       </AppShell>
       {modal}
-      <MobileTabBar isStaff={isStaff} isExternal={isExternal} hasBrands={hasBrands} />
+      <MobileTabBar isStaff={isStaff} isExternal={isExternal} />
       <DashboardRouteGuard isUnlocked={isUnlocked} />
     </>
   )

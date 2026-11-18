@@ -55,10 +55,12 @@ describe('shellNavItems', () => {
       label: 'Mission Control',
       href: MISSION_CONTROL_HREF,
     })
+    // ENG-2142: a customer has Brands right after Library.
     expect(shellNavItems().map((item) => item.label)).toEqual([
       'Home',
       ...TOOL_LABELS,
       'Library',
+      'Brands',
       'Mission Control',
     ])
     expect(shellNavItems().at(-1)?.href).toBe(MISSION_CONTROL_DEMO_HREF)
@@ -91,10 +93,12 @@ describe('shellNavItems', () => {
       href: '/internal/portfolio',
     })
     // A named reviewer who is not staff reviews the Suite showcase but cannot open the staff page.
+    // ENG-2142: Brands stays directly under Library for a reviewer who is not staff.
     expect(shellNavItems(false, false, true).map((item) => item.label)).toEqual([
       'Home',
       ...TOOL_LABELS,
       'Library',
+      'Brands',
       'Showcase',
       'Mission Control',
     ])
@@ -123,13 +127,20 @@ describe('isNavActive for Mission Control', () => {
 })
 
 describe('SHELL_TOOLS', () => {
-  it('ENG-2108: adds Brands after Library only for a customer with brands', () => {
+  it('ENG-2142: Brands sits right after Library for every customer, brands or not, and invited clients', () => {
     const hrefs = (role: Parameters<typeof shellNavItems>[1]) => shellNavItems(false, role).map((item) => item.href)
-    const withBrands = hrefs({ hasBrands: true })
-    expect(withBrands[withBrands.indexOf('/dashboard/library') + 1]).toBe('/dashboard/brands')
-    expect(hrefs({})).not.toContain('/dashboard/brands')
-    expect(hrefs({ hasBrands: true, isStaff: true })).not.toContain('/dashboard/brands')
-    expect(hrefs({ hasBrands: true, isExternal: true })).not.toContain('/dashboard/brands')
+    for (const role of [{}, { isExternal: true }, false]) {
+      const items = hrefs(role)
+      expect(items[items.indexOf('/dashboard/library') + 1]).toBe('/dashboard/brands')
+      expect(items.filter((href) => href === '/dashboard/brands')).toHaveLength(1)
+    }
+  })
+
+  it('ENG-2142: staff never get the Brands row', () => {
+    const hrefs = (role: Parameters<typeof shellNavItems>[1]) => shellNavItems(false, role).map((item) => item.href)
+    expect(hrefs({ isStaff: true })).not.toContain('/dashboard/brands')
+    expect(hrefs(true)).not.toContain('/dashboard/brands')
+    expect(hrefs({ isStaff: true, isExternal: true })).not.toContain('/dashboard/brands')
   })
 
   it('lists Video, Image, Audio, Power in the media-tab order', () => {
@@ -269,10 +280,23 @@ describe('Sidebar, closed (the old Rail)', () => {
     const { rerender } = render(<Sidebar open={false} usage={WEEK} showcaseReview />)
     expect(screen.getByRole('link', { name: 'Showcase' })).toHaveAttribute('href', '/dashboard/showcase-review')
     const names = navLinkNames()
-    expect(names[names.indexOf('Library') + 1]).toBe('Showcase')
+    // ENG-2142: a reviewer who is not staff has Brands directly under Library, then Showcase.
+    expect(names[names.indexOf('Library') + 1]).toBe('Brands')
+    expect(names[names.indexOf('Brands') + 1]).toBe('Showcase')
 
     rerender(<Sidebar open={false} usage={WEEK} />)
     expect(screen.queryByRole('link', { name: 'Showcase' })).not.toBeInTheDocument()
+  })
+
+  it('ENG-2142: a customer sees Brands after Library with no brand count passed; staff do not', () => {
+    const { rerender } = render(<Sidebar open={false} usage={WEEK} />)
+    expect(screen.getByRole('link', { name: 'Brands' })).toHaveAttribute('href', '/dashboard/brands')
+    const names = navLinkNames()
+    expect(names[names.indexOf('Library') + 1]).toBe('Brands')
+    rerender(<Sidebar open={false} usage={WEEK} isExternal />)
+    expect(screen.getByRole('link', { name: 'Brands' })).toBeInTheDocument()
+    rerender(<Sidebar open={false} usage={WEEK} isStaff />)
+    expect(screen.queryByRole('link', { name: 'Brands' })).not.toBeInTheDocument()
   })
 
   it('shows the live workbench for staff and allowlisted clients, and the preview for everyone else', () => {

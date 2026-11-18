@@ -28,7 +28,7 @@ export type ShellNavEntry = {
 /** The staff page behind a47media.com/showcase (ENG-1783): add, edit, hide, reorder and star its pieces. */
 export const WEBSITE_SHOWCASE_HREF = '/internal/portfolio'
 
-/** ENG-2108: a customer's brands made in chat. */
+/** ENG-2108 / ENG-2142: a customer's brands, made in chat (or the prompt to make the first one). */
 export const BRANDS_HREF = '/dashboard/brands'
 
 /** TBC: Explore's route. The thin-Explore call is open (README open question 1); off by default. */
@@ -41,7 +41,7 @@ export const EXPLORE_HREF = '/dashboard/explore'
  */
 export function shellNavItems(
   explore = false,
-  role: boolean | { isStaff?: boolean; isExternal?: boolean; hasBrands?: boolean } = {},
+  role: boolean | { isStaff?: boolean; isExternal?: boolean } = {},
   showcaseReview = false,
 ): ShellNavEntry[] {
   const flags = typeof role === 'boolean' ? { isStaff: role } : role
@@ -50,16 +50,18 @@ export function shellNavItems(
   )
   const createIndex = items.findIndex(isCreateNavItem)
   if (createIndex >= 0) items.splice(createIndex, 1, ...SHELL_TOOLS)
-  // ENG-2108: right after Library, for a customer who has brands. Staff and invited clients use Mission Control.
-  if (flags.hasBrands && !flags.isStaff && !flags.isExternal) {
-    const libraryIndex = items.findIndex((item) => item.href === '/dashboard/library')
-    items.splice(libraryIndex + 1, 0, { label: 'Brands', href: BRANDS_HREF, icon: Store })
-  }
   if (showcaseReview) {
     const libraryIndex = items.findIndex((item) => item.href === '/dashboard/library')
     items.splice(libraryIndex + 1, 0, { label: 'Showcase', href: SHOWCASE_REVIEW_HREF, icon: Clapperboard })
     // Staff only, right after Showcase review (Andre, 29 Oct, ENG-1783); the page checks staff itself too.
     if (flags.isStaff) items.splice(libraryIndex + 2, 0, { label: 'Website showcase', href: WEBSITE_SHOWCASE_HREF, icon: GalleryHorizontalEnd })
+  }
+  // ENG-2142: right after Library for everyone but staff, with or without brands (the page offers the first
+  // one). Invited clients get it too (Andre, 18 Nov). Staff work in Mission Control. Added last, so it stays
+  // directly under Library even for a showcase reviewer.
+  if (!flags.isStaff) {
+    const libraryIndex = items.findIndex((item) => item.href === '/dashboard/library')
+    items.splice(libraryIndex + 1, 0, { label: 'Brands', href: BRANDS_HREF, icon: Store })
   }
   if (!explore) return items
   const afterTools = items.findIndex((item) => item.href === SHELL_TOOLS[SHELL_TOOLS.length - 1].href) + 1

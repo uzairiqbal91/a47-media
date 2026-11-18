@@ -46,8 +46,6 @@ export interface AppShellProps {
   /** Staff and allowlisted externals see Mission Control in the sidebar. */
   isStaff?: boolean
   isExternal?: boolean
-  /** ENG-2108: a customer with brands made in chat. Sidebar shows Brands after Library. */
-  hasBrands?: boolean
   /** Named showcase reviewers. Sidebar shows Showcase after Library. */
   showcaseReview?: boolean
   /**
@@ -126,7 +124,6 @@ export function AppShell({
   explore = false,
   isStaff = false,
   isExternal = false,
-  hasBrands = false,
   showcaseReview = false,
   renderAccount,
   mobileHeader,
@@ -174,7 +171,6 @@ export function AppShell({
           explore={explore}
           isStaff={isStaff}
           isExternal={isExternal}
-          hasBrands={hasBrands}
           showcaseReview={showcaseReview}
           account={renderAccount?.('sidebar')}
           open={open}

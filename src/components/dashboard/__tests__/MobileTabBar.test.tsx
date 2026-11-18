@@ -164,15 +164,21 @@ describe('MobileTabBar', () => {
     expect(screen.getByRole('button', { name: 'More' })).toHaveAttribute('aria-current', 'page')
   })
 
-  it('ENG-2108: a customer with brands has Brands under More, and More is active on it', () => {
+  it('ENG-2142: every customer has Brands under More, brands or not, and More is active on it', () => {
     mockPathname = '/dashboard/brands'
-    render(<MobileTabBar hasBrands />)
+    render(<MobileTabBar />)
+    expect(screen.getByRole('button', { name: 'More' })).toHaveAttribute('aria-current', 'page')
+  })
+
+  it('ENG-2142: an invited (review-only) client has Brands under More too', () => {
+    mockPathname = '/dashboard/brands'
+    render(<MobileTabBar isExternal />)
     expect(screen.getByRole('button', { name: 'More' })).toHaveAttribute('aria-current', 'page')
   })
 
   it('ENG-2108: staff never get the customer Brands row', () => {
     mockPathname = '/dashboard/brands'
-    render(<MobileTabBar isStaff hasBrands />)
+    render(<MobileTabBar isStaff />)
     expect(screen.getByRole('button', { name: 'More' })).not.toHaveAttribute('aria-current')
   })
 
