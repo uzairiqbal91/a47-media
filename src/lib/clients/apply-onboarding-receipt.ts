@@ -5,17 +5,15 @@ import {
   WORKSPACE_UNLOCK_FAILURE_KIND,
 } from '@/lib/clients/master-lens-definitive'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
-import { getCurrentLensVersion, getMasterLensMarkdown } from '@/lib/clients/lens-persistence'
+import { getCurrentLensVersion } from '@/lib/clients/lens-persistence'
 import { getCurrentGuidelineVersion } from '@/lib/clients/editorial-guideline-persistence'
 import { approveCurrentVersion } from '@/lib/clients/editorial-guideline-approve'
 import { EDITORIAL_GUIDELINE_SECTION_SPEC } from '@/lib/clients/editorial-guideline-schema'
 import {
-  prefillFromExtraction,
   recordConfirmedConstraints,
   resolveWriterConstraints,
 } from '@/lib/clients/lens-writer-constraints'
-import { deriveConstraintsFromLens } from '@/lib/lens/writer-constraints'
-import { countableLimitsFromGuideline } from '@/lib/clients/guideline-countable-limits'
+import { suggestWriterConstraints } from '@/lib/clients/writer-constraints-suggestion'
 import { resolvePublisherDisplayName } from '@/lib/clients/publisher-display-name'
 
 /**
@@ -197,23 +195,7 @@ async function runConstraintsConfirmation(
   },
 ): Promise<ReceiptPart> {
   try {
-    const version = await getCurrentLensVersion(client, {
-      workspaceId: params.workspaceId,
-      lensType: 'master',
-    })
-    const markdown = version ? getMasterLensMarkdown(version.jsonPayload as never) : null
-
-    const guideline = await getCurrentGuidelineVersion(client, { workspaceId: params.workspaceId })
-    const statedLimits = guideline
-      ? countableLimitsFromGuideline(
-          (guideline as { rendered_markdown?: string | null }).rendered_markdown ?? '',
-        )
-      : null
-
-    const values = prefillFromExtraction(
-      markdown ? deriveConstraintsFromLens(markdown) : null,
-      statedLimits,
-    )
+    const values = await suggestWriterConstraints(client, params.workspaceId)
 
     const result = await recordConfirmedConstraints(client, {
       workspaceId: params.workspaceId,

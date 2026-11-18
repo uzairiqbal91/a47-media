@@ -56,11 +56,32 @@ export const myBrandInputSchema = z.object({
   reelLook: z.string().trim().max(200).optional(),
   /** ENG-2177: a carousel style set's id (or its name). Only with workspaceId. */
   carouselStyle: z.string().trim().max(200).optional(),
+  /** ENG-2149: with workspaceId, also return the rules' whole text. */
+  includeRules: z.boolean().optional(),
+  /** ENG-2149: the rulesVersion from a read; marks those rules checked. Only with workspaceId. */
+  checkRules: z.number().int().min(1).optional(),
+  /** ENG-2149: agree the brand's writing limits, changing only the numbers given. Only with workspaceId. */
+  writingLimits: z.object({
+    agree: z.literal(true),
+    /** The limitsBasis from the read, so only the limits shown are agreed. */
+    limitsBasis: z.string().trim().min(1).max(64),
+    maxSentenceWords: z.number().int().optional(),
+    maxParagraphSentences: z.number().int().optional(),
+    maxParagraphWords: z.number().int().optional(),
+    forbidBodyQuestions: z.boolean().optional(),
+    forbidBodyExclamations: z.boolean().optional(),
+    openingSummaryEnabled: z.boolean().optional(),
+    openingSummaryBulletCount: z.number().int().optional(),
+    openingSummaryMaxWordsPerBullet: z.number().int().optional(),
+    researchPosture: z.enum(['evergreen', 'current_news']).optional(),
+    articleMinWords: z.number().int().nullable().optional(),
+    articleMaxWords: z.number().int().nullable().optional(),
+  }).optional(),
   voice: z.string().max(MAX_GUIDELINES_LENGTH).optional(),
 })
 
 /** The my_brand tool description (the MCP route adds the reply guide). Kept here so a test pins it. */
-export const MY_BRAND_DESCRIPTION = "Reads this account's brand: colours, logo, fonts, written voice, and chosen style. Pass colors (primary, secondary, accent, background, text as hex), logoUrl, or voice to change only those. Leave a field out to keep it. Where this account has brands (made with add_brand or in Mission Control), it lists them with their workspaceIds instead. Pass workspaceId to read one brand: its approved voice summary and version, any newer voice draft waiting with its summary, colours, fonts, logo and chosen style (add includeVoiceGuide for the whole voice guide, and the waiting draft's). It also lists its brand photos (each with an assetId and a title, and a preview link that lasts an hour: show it, never save it), how many pictures came from its website or social pages, and its style sets. With workspaceId, pass colors, fonts (heading and body font names) or logoUrl (a direct link to the logo picture) to change only those, or addReferenceImage with exactly one of url, referenceChoice or photoToken (from save_chat_photo) to add one brand photo (PNG, JPEG, WebP or GIF, up to 10 MB; a photo with lots of text is saved but switched off). referenceChoice is ONLY a number from the pick_reference list of this person's library, never a brand photo from this tool. A brand read also shows its narrator (who reads narrated pieces) and its reel look (the style new reels are made in), each with its choices: pass narrator (a stock slug, a cloned voice id, or \"house\") or reelLook (an id from its choices, or \"house\") with workspaceId to change them. Its owner or staff can change these, a review-only account cannot. carouselStyle (an id from referenceImages.styleSets, which marks the chosen one) chooses which style set the brand's carousels use. A brand read shows colors (what designs paint with) and savedColors (the five roles as saved); there is no slot for a sixth colour. A brand's voice is changed with set_up_brand_voice, never here."
+export const MY_BRAND_DESCRIPTION = "Reads this account's brand: colours, logo, fonts, written voice, and chosen style. Pass colors (primary, secondary, accent, background, text as hex), logoUrl, or voice to change only those. Leave a field out to keep it. Where this account has brands (made with add_brand or in Mission Control), it lists them with their workspaceIds instead. Pass workspaceId to read one brand: its approved voice summary and version, any newer voice draft waiting with its summary, colours, fonts, logo and chosen style (add includeVoiceGuide for the whole voice guide, and the waiting draft's). It also lists its brand photos (each with an assetId and a title, and a preview link that lasts an hour: show it, never save it), how many pictures came from its website or social pages, and its style sets. With workspaceId, pass colors, fonts (heading and body font names) or logoUrl (a direct link to the logo picture) to change only those, or addReferenceImage with exactly one of url, referenceChoice or photoToken (from save_chat_photo) to add one brand photo (PNG, JPEG, WebP or GIF, up to 10 MB; a photo with lots of text is saved but switched off). referenceChoice is ONLY a number from the pick_reference list of this person's library, never a brand photo from this tool. A brand read also shows its narrator (who reads narrated pieces) and its reel look (the style new reels are made in), each with its choices: pass narrator (a stock slug, a cloned voice id, or \"house\") or reelLook (an id from its choices, or \"house\") with workspaceId to change them. Its owner or staff can change these, a review-only account cannot. carouselStyle (an id from referenceImages.styleSets, which marks the chosen one) chooses which style set the brand's carousels use. A brand read shows colors (what designs paint with) and savedColors (the five roles as saved); there is no slot for a sixth colour. A brand read also shows its rules (status, rulesVersion, and their text with includeRules) and its writing limits (agreed values, or suggested ones). Until the rules are checked and the limits agreed, Brand Setup shows Rules as needing a check. After the person has seen them and said yes, pass checkRules with that rulesVersion to mark the rules checked, and writingLimits with agree: true, the read's limitsBasis, and only the numbers they changed to agree the limits. Its owner or staff can do this, a review-only account cannot. A brand's voice is changed with set_up_brand_voice, never here."
 
 export const setupBrandFromStoreInputSchema = z.object({
   storeUrl: z.string().trim().url().max(2000),
@@ -144,6 +165,8 @@ export function myBrandEdits(input: {
   narrator?: unknown
   reelLook?: unknown
   carouselStyle?: unknown
+  checkRules?: unknown
+  writingLimits?: unknown
   voice?: unknown
 }): boolean {
   // An empty colours or fonts object, or blank values in one, change nothing (ENG-2131).
@@ -153,6 +176,7 @@ export function myBrandEdits(input: {
   return supplied(input.colors) || supplied(input.fonts) || supplied(input.addReferenceImage)
     || input.logoUrl !== undefined || input.voice !== undefined
     || input.narrator !== undefined || input.reelLook !== undefined || input.carouselStyle !== undefined
+    || input.checkRules !== undefined || input.writingLimits !== undefined
 }
 
 const PHOTOS_NEED_WORKSPACE =
@@ -161,6 +185,8 @@ const SOUND_AND_REEL_NEED_WORKSPACE =
   "The narrator and the reel look are set per brand. Call my_brand with the brand's workspaceId and narrator or reelLook. Nothing was changed."
 const STYLE_NEEDS_WORKSPACE =
   "A carousel style is chosen per brand. Call my_brand with the brand's workspaceId and carouselStyle. Nothing was changed."
+const RULES_NEED_WORKSPACE =
+  "Rules and writing limits are set per brand. Call my_brand with the brand's workspaceId to read them, then checkRules or writingLimits with it. Nothing was changed."
 const FONTS_NEED_WORKSPACE =
   "Fonts are set per brand. Call my_brand with the brand's workspaceId and fonts. Nothing was changed."
 
@@ -179,6 +205,9 @@ export async function runMyBrand(
   if (myBrandEdits({ fonts: input.fonts })) return { ok: false, text: FONTS_NEED_WORKSPACE }
   if (input.narrator !== undefined || input.reelLook !== undefined) return { ok: false, text: SOUND_AND_REEL_NEED_WORKSPACE }
   if (input.carouselStyle !== undefined) return { ok: false, text: STYLE_NEEDS_WORKSPACE }
+  if (input.checkRules !== undefined || input.writingLimits !== undefined) {
+    return { ok: false, text: RULES_NEED_WORKSPACE }
+  }
   if (myBrandEdits({ addReferenceImage: input.addReferenceImage })) return { ok: false, text: PHOTOS_NEED_WORKSPACE }
   const colors = suppliedColors(input.colors)
   const editing = colors !== null || input.logoUrl !== undefined || input.voice !== undefined

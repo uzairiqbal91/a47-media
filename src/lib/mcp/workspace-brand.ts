@@ -65,6 +65,13 @@ import { durableDisplayLinks } from '@/lib/storage/durable-display-links'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { resolveWorkspaceActor, type WorkspaceActorRow } from '@/lib/workspace/resolve-workspace-actor'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
+import {
+  agreeWritingLimits,
+  checkBrandRules,
+  readBrandRules,
+  type BrandRulesDeps,
+  type WritingLimitsChange,
+} from '@/lib/mcp/workspace-rules'
 
 const HEX_COLOR = /^#[0-9A-Fa-f]{6}$/
 /** The weight each role renders at (`loadAdReviewBrand`), so the closest face of the family is chosen. */
@@ -84,6 +91,12 @@ export type WorkspaceBrandInput = {
   reelLook?: string
   /** ENG-2177: a carousel style set's id (or its name) from the read's styleSets. Owner or staff. */
   carouselStyle?: string
+  /** ENG-2149: with a read, also return the rules' whole text. */
+  includeRules?: boolean
+  /** ENG-2149: the rulesVersion the person read; marks those rules checked. Owner or staff. */
+  checkRules?: number
+  /** ENG-2149: agree the writing limits shown (limitsBasis from the read), with any changed numbers. Owner or staff. */
+  writingLimits?: { agree: true; limitsBasis: string } & WritingLimitsChange
   voice?: string
 }
 
@@ -116,6 +129,7 @@ export type WorkspaceBrandDeps = {
   chooseStyle?: typeof selectReferenceSetAsStyle
   /** Runs the chosen style's layout read after the reply, as the Styles screen does after "Use as default". */
   analyseStyle?: (service: SupabaseClient, workspaceId: string) => void
+  rules?: BrandRulesDeps
 }
 
 const NOT_YOURS = 'That is not a brand you can open. Nothing was changed.'
@@ -123,6 +137,7 @@ const RETRY = 'The brand could not be read just now. Try again. Nothing was chan
 export const VOICE_WITH_WORKSPACE =
   "A brand's voice is not changed with my_brand. Call set_up_brand_voice with its workspaceId: it shows the current voice and how to change it. Nothing was changed."
 const REVIEW_ONLY = 'This account can review this brand but not change it. Nothing was changed.'
+const RULES_APART = 'Check the rules and agree the writing limits in their own call, apart from colours, fonts, logo, photos, narrator, reel look or carousel style. Nothing was changed.'
 export const NOTHING_TO_CHANGE = 'Nothing to change: every colour, font, logo, photo, narrator, reel look and carousel style given was empty. Nothing was changed.'
 const STYLE_UNKNOWN = 'That is not one of this brand\'s carousel style sets. Call my_brand with only workspaceId to see referenceImages.styleSets, then pass an id. A video or reel look is set with reelLook. New sets are made on the Brand screen. Nothing was changed.'
 const STYLE_TWO_NAMES = 'Two of this brand\'s style sets have that name. Pass the id from referenceImages.styleSets instead. Nothing was changed.'
@@ -275,8 +290,9 @@ async function readText(
   workspace: WorkspaceActorRow,
   includeGuide: boolean,
   deps: WorkspaceBrandDeps,
+  includeRules = false,
 ): Promise<string | null> {
-  const [versions, look, narrator, reelLook] = await Promise.all([
+  const [versions, look, narrator, reelLook, rules] = await Promise.all([
     (deps.voiceVersions ?? readVoiceVersions)(service, workspace.id),
     readLook(service, workspace, deps, { withReferences: true }),
     // ENG-2187: a failed read of either leaves it out rather than failing the brand.
@@ -284,6 +300,8 @@ async function readText(
       .catch((error: Error) => { console.error('[my_brand] narrator could not be read', error.message); return null }),
     (deps.readReel ?? readReelLook)(service, workspace.id)
       .catch((error: Error) => { console.error('[my_brand] reel look could not be read', error.message); return null }),
+    // ENG-2149: contained; a failed read says so inside `rules`.
+    readBrandRules(service, workspace.id, includeRules, deps.rules),
   ])
   if (versions === 'error' || !look) return null
   const approved = versions?.approved ?? null
@@ -321,7 +339,8 @@ async function readText(
       },
     } : {}),
     ...(reelLook ? { reelLook } : {}),
-    howToChange: 'Colours, fonts and logo: call my_brand again with workspaceId and colors, fonts (heading, body) or logoUrl. A brand photo: addReferenceImage with one of url, referenceChoice (a number from pick_reference) or photoToken (from save_chat_photo). The narrator: narrator with a stock slug, a cloned voice id, or "house". The reel look: reelLook with an id from reelLook.choices, or "house". The carousel style: carouselStyle with an id from referenceImages.styleSets. The whole voice guide, and a waiting draft\'s: pass includeVoiceGuide. Voice: call set_up_brand_voice with workspaceId.',
+    rules,
+    howToChange: 'Colours, fonts and logo: call my_brand again with workspaceId and colors, fonts (heading, body) or logoUrl. A brand photo: addReferenceImage with one of url, referenceChoice (a number from pick_reference) or photoToken (from save_chat_photo). The narrator: narrator with a stock slug, a cloned voice id, or "house". The reel look: reelLook with an id from reelLook.choices, or "house". The carousel style: carouselStyle with an id from referenceImages.styleSets. The whole voice guide, and a waiting draft\'s: pass includeVoiceGuide. The rules\' text: pass includeRules. Voice: call set_up_brand_voice with workspaceId.',
   })
 }
 
@@ -419,16 +438,21 @@ export async function runWorkspaceBrand(
   const asked = input.colors !== undefined || input.fonts !== undefined || input.logoUrl !== undefined
     || input.addReferenceImage !== undefined || input.narrator !== undefined || input.reelLook !== undefined
     || input.carouselStyle !== undefined
-  if (colorInput.length === 0 && fontInput.length === 0 && !logoInput && !referenceSource && !narratorInput && !reelInput && !styleInput) {
+  const lookEdits = colorInput.length > 0 || fontInput.length > 0 || Boolean(logoInput) || Boolean(referenceSource)
+    || Boolean(narratorInput) || Boolean(reelInput) || Boolean(styleInput)
+  const rulesAsked = input.checkRules !== undefined || input.writingLimits !== undefined
+  if (rulesAsked && lookEdits) return { ok: false, text: RULES_APART }
+  if (!lookEdits && !rulesAsked) {
     if (asked) return { ok: true, text: NOTHING_TO_CHANGE }
-    const text = await readText(service, userId, workspace, input.includeVoiceGuide === true, deps)
+    const text = await readText(service, userId, workspace, input.includeVoiceGuide === true, deps, input.includeRules === true)
     return text ? { ok: true, text } : { ok: false, isError: true, text: 'The brand could not be read just now. Try again.' }
   }
 
-  // Changing the look: the owner or staff, never a review-only account.
+  // Any change (the look, or the rules and limits): the owner or staff, never a review-only account.
   if (actor.via === 'allowlist') return { ok: false, text: REVIEW_ONLY }
   const denial = await (deps.forbidExternal ?? forbidIfExternal)(service, userId)
   if (denial) return denial.status === 503 ? { ok: false, isError: true, text: RETRY } : { ok: false, text: REVIEW_ONLY }
+  if (rulesAsked) return runRulesActions(service, userId, workspace, input, deps.rules)
 
   // Everything is checked, and the logo read, before anything is written.
   const colors: BrandColorOverrides = {}
@@ -588,6 +612,32 @@ export async function runWorkspaceBrand(
       })] : []),
     ].join('\n'),
   }
+}
+
+/** ENG-2149: mark the rules checked, then agree the writing limits; each says what it saved. */
+async function runRulesActions(
+  service: SupabaseClient,
+  userId: string,
+  workspace: WorkspaceActorRow,
+  input: WorkspaceBrandInput,
+  deps: BrandRulesDeps | undefined,
+): Promise<WorkspaceBrandOutcome> {
+  const said: string[] = []
+  if (input.checkRules !== undefined) {
+    const checked = await checkBrandRules(service, { workspaceId: workspace.id, brandName: workspace.name, userId, seenVersion: input.checkRules }, deps)
+    if (!checked.ok) return checked
+    said.push(checked.text)
+  }
+  if (input.writingLimits !== undefined) {
+    const { agree, limitsBasis, ...changes } = input.writingLimits
+    void agree
+    const agreed = await agreeWritingLimits(service, { workspaceId: workspace.id, brandName: workspace.name, userId, basis: limitsBasis, changes }, deps)
+    if (!agreed.ok) {
+      return said.length > 0 ? { ...agreed, text: `${said.join(' ')} ${agreed.text.replace(/ Nothing was changed\.$/, '')}` } : agreed
+    }
+    said.push(agreed.text)
+  }
+  return { ok: true, text: said.join('\n') }
 }
 
 /** Where a picture already in the brand is, in a few words. */
