@@ -313,9 +313,11 @@ describe('changing a live brand\'s voice (ENG-2110)', () => {
     expect(await missionControlVoice(lensRead(approvedChat), WS)).toBe(true)
     const mcVersion = [{ lens_type: 'master', lens_versions: [{ is_definitive: false, method: 'website' }] }]
     expect(await missionControlVoice(lensRead(mcVersion), WS, { chatBrand: true })).toBe(true)
-    // Review fix: limits confirmed in Mission Control would be dropped by a chat redraft.
+    // ENG-2149: agreed limits no longer lock a chat brand out of a voice change (the redraft carries them,
+    // see saveDraftLens), but they still mark a brand that is not changing its own chat voice.
     const confirmedLimits = [{ lens_type: 'master', lens_versions: [{ is_definitive: true, method: 'chat', writer_constraints_confirmed_at: '2026-11-15' }] }]
-    expect(await missionControlVoice(lensRead(confirmedLimits), WS, { chatBrand: true })).toBe(true)
+    expect(await missionControlVoice(lensRead(confirmedLimits), WS, { chatBrand: true })).toBe(false)
+    expect(await missionControlVoice(lensRead(confirmedLimits), WS)).toBe(true)
   })
 
   it('review fix: only a LIVE chat brand gets the own-voice exception (a locked one mid-onboarding does not)', async () => {
