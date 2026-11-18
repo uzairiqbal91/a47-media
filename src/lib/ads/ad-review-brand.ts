@@ -22,6 +22,7 @@ export function adReviewBrandFrom(input: {
   headingFont: Pick<WorkspaceResolvedFont, 'family' | 'chosen'> | null
   bodyFont: Pick<WorkspaceResolvedFont, 'family' | 'chosen'> | null
   lookName: string | null
+  lookSetId?: string | null
 }): AdReviewBrand {
   const { identity, theme } = input
   const hasSavedLook = identity.hasBrandKit && theme !== null
@@ -37,11 +38,13 @@ export function adReviewBrandFrom(input: {
     },
     fonts: { heading: savedFamily(input.headingFont), body: savedFamily(input.bodyFont) },
     lookName: input.lookName,
+    lookSetId: input.lookSetId ?? null,
+    savedColors: identity.colorOverrides ?? null,
     tone: identity.lensVoiceBrief ?? identity.editorialGuideline ?? null,
   }
 }
 
-async function chosenLookName(service: SupabaseClient, workspaceId: string): Promise<string | null> {
+async function chosenLook(service: SupabaseClient, workspaceId: string): Promise<{ id: string; name: string } | null> {
   const setId = await brandChosenSetId(service, workspaceId)
   if (!setId) return null
   const { data } = await service
@@ -51,7 +54,7 @@ async function chosenLookName(service: SupabaseClient, workspaceId: string): Pro
     .eq('client_workspace_id', workspaceId)
     .maybeSingle()
   const name = (data as { name?: unknown } | null)?.name
-  return typeof name === 'string' && name.trim() ? name.trim() : null
+  return typeof name === 'string' && name.trim() ? { id: setId, name: name.trim() } : null
 }
 
 /**
@@ -69,10 +72,10 @@ export async function loadAdReviewBrand(service: SupabaseClient, workspaceId: st
   })
   if (identity.masterLensResult.outcome === 'error') throw new Error('House Lens could not be read')
   const theme = identity.hasBrandKit ? resolveCarouselTheme(identity) : null
-  const [headingFont, bodyFont, lookName] = await Promise.all([
+  const [headingFont, bodyFont, look] = await Promise.all([
     theme ? loadWorkspaceFont(service, workspaceId, 'heading', theme.headingFont, 800).catch(() => null) : null,
     theme ? loadWorkspaceFont(service, workspaceId, 'body', theme.bodyFont, 500).catch(() => null) : null,
-    chosenLookName(service, workspaceId).catch(() => null),
+    chosenLook(service, workspaceId).catch(() => null),
   ])
-  return adReviewBrandFrom({ identity, theme, headingFont, bodyFont, lookName })
+  return adReviewBrandFrom({ identity, theme, headingFont, bodyFont, lookName: look?.name ?? null, lookSetId: look?.id ?? null })
 }

@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { NextResponse } from 'next/server'
 import { RehostError } from '@/lib/agent/read-image-url'
+import { ReferenceSetError } from '@/lib/brand/reference-sets'
 import { myBrandEdits, runMyBrand } from '../my-brand'
 import { NOTHING_TO_CHANGE, runWorkspaceBrand, VOICE_WITH_WORKSPACE, type WorkspaceBrandDeps } from '../workspace-brand'
 
@@ -19,6 +20,8 @@ const LOOK = {
   colors: { background: '#ffffff', foreground: '#111111', accent: '#0b6e4f', surface: null },
   fonts: { heading: 'Inter', body: null },
   lookName: 'Warm kitchen',
+  lookSetId: '66666666-6666-4666-8666-666666666666',
+  savedColors: { primary: '#2b2118', accent: '#c9a66b', text: '#2b2118' },
   tone: null,
 }
 const GUIDE = '# Kettle & Co — Brand Voice & Editorial Profile\n' + 'A long guide. '.repeat(200)
@@ -45,6 +48,13 @@ const REEL = {
     { id: SAVED_REEL, name: 'Kitchen reel', kind: 'saved' as const },
   ],
 }
+const SCENT = '55555555-5555-4555-8555-555555555555'
+const KITCHEN = '66666666-6666-4666-8666-666666666666'
+const slide = (assetId: string, role: 'cover' | 'closing' | null = null) => ({ assetId, role, enabled: true })
+const SETS = [
+  { id: SCENT, name: 'Scent portrait', origin: 'manual', items: [slide('a1', 'cover'), slide('a2'), slide('a3', 'closing')] },
+  { id: KITCHEN, name: 'Warm kitchen', origin: 'manual', items: [slide('b1'), slide('b2')] },
+]
 const SIGNED = 'https://proj.supabase.co/storage/v1/object/sign/A47/Graphic/run-1/logo.png?token=a.b.c'
 
 function deps(over: Partial<WorkspaceBrandDeps> = {}, via: 'owner' | 'staff' | 'allowlist' = 'staff'): WorkspaceBrandDeps {
@@ -66,11 +76,16 @@ function deps(over: Partial<WorkspaceBrandDeps> = {}, via: 'owner' | 'staff' | '
     readReel: vi.fn(async () => REEL),
     setReelDefault: vi.fn(async () => ({ ok: true as const })),
     clearReelDefault: vi.fn(async () => ({ ok: true as const })),
+    listStyleSets: vi.fn(async () => SETS) as never,
+    loadStyleSet: vi.fn(async (_s, _w, id: string) => SETS.find((set) => set.id === id) ?? null) as never,
+    readUsable: vi.fn(async (_s, _w, ids: string[]) => new Map(ids.map((id) => [id, true]))) as never,
+    chooseStyle: vi.fn(async () => ({ selection: { missingRoles: [] }, switchedOffNow: [] }) as never),
+    analyseStyle: vi.fn(),
     ...over,
   }
 }
 
-const writes = (d: WorkspaceBrandDeps) => [d.ensureKit, d.storePicture, d.saveLogo, d.saveColors, d.saveFont, d.saveNarrator, d.setReelDefault, d.clearReelDefault]
+const writes = (d: WorkspaceBrandDeps) => [d.ensureKit, d.storePicture, d.saveLogo, d.saveColors, d.saveFont, d.saveNarrator, d.setReelDefault, d.clearReelDefault, d.chooseStyle]
   .reduce((n, fn) => n + vi.mocked(fn!).mock.calls.length, 0)
 
 describe('my_brand with a workspaceId (ENG-2131)', () => {
@@ -322,5 +337,114 @@ describe('narrator and reel look (ENG-2187)', () => {
     const outcome = await runMyBrand(service, USER, { narrator: 'cherry' })
     expect(outcome).toMatchObject({ ok: false })
     expect(outcome.text).toContain('set per brand')
+  })
+})
+
+describe('carousel style (ENG-2177)', () => {
+  it('the owner or staff choose a style set by id (any case) or name; its layout read starts after the reply', async () => {
+    for (const via of ['owner', 'staff'] as const) {
+      const d = deps({}, via)
+      const outcome = await runWorkspaceBrand(service, USER, { workspaceId: WS, carouselStyle: SCENT.toUpperCase() }, d)
+      expect(outcome.ok).toBe(true)
+      expect(outcome.text).toContain('Saved for Kettle & Co: carousel style Scent portrait. New pieces use it.')
+      expect(d.chooseStyle).toHaveBeenCalledWith(service, WS, SCENT)
+      expect(d.analyseStyle).toHaveBeenCalledWith(service, WS)
+    }
+    const byName = deps()
+    await runWorkspaceBrand(service, USER, { workspaceId: WS, carouselStyle: ' scent PORTRAIT ' }, byName)
+    expect(byName.chooseStyle).toHaveBeenCalledWith(service, WS, SCENT)
+  })
+
+  it('a review-only account cannot choose one', async () => {
+    const review = deps({}, 'allowlist')
+    expect((await runWorkspaceBrand(service, USER, { workspaceId: WS, carouselStyle: SCENT }, review)).ok).toBe(false)
+    expect(writes(review)).toBe(0)
+  })
+
+  it('an unknown set (or a video look), a one-off look and a shared name are refused before any write', async () => {
+    const unknown = deps()
+    expect((await runWorkspaceBrand(service, USER, { workspaceId: WS, carouselStyle: SAVED_REEL }, unknown)).text).toContain('reelLook')
+    expect(writes(unknown)).toBe(0)
+    const oneOff = deps({ loadStyleSet: vi.fn(async () => ({ ...SETS[0], origin: 'chat_reference' })) as never })
+    expect((await runWorkspaceBrand(service, USER, { workspaceId: WS, carouselStyle: SCENT }, oneOff)).text).toContain('not one of this brand')
+    expect(writes(oneOff)).toBe(0)
+    const twins = deps({ listStyleSets: vi.fn(async () => [...SETS, { ...SETS[0], id: CLONE, name: 'Scent Portrait' }]) as never })
+    expect((await runWorkspaceBrand(service, USER, { workspaceId: WS, carouselStyle: 'Scent portrait' }, twins)).text).toContain('Pass the id')
+    expect(writes(twins)).toBe(0)
+  })
+
+  it('a set with every slide switched off is refused before any write, even the photo and colours in the same call', async () => {
+    const d = deps({ readUsable: vi.fn(async (_s, _w, ids: string[]) => new Map(ids.map((id) => [id, false]))) as never })
+    const outcome = await runWorkspaceBrand(service, USER, { workspaceId: WS, carouselStyle: SCENT, colors: { accent: '#000000' } }, d)
+    expect(outcome).toMatchObject({ ok: false })
+    expect(outcome.text).toContain('Every slide in that style set is switched off')
+    expect(outcome.text).toContain('Nothing was changed.')
+    expect(outcome.text).not.toContain('..')
+    expect(writes(d)).toBe(0)
+  })
+
+  it('a refusal at the write (the set changed in between) says why in the chat\'s words, and writes nothing after it', async () => {
+    const d = deps({ chooseStyle: vi.fn(async () => { throw new ReferenceSetError('This set has no slide that can be a style — switch at least one on', 400) }) })
+    const outcome = await runWorkspaceBrand(service, USER, { workspaceId: WS, carouselStyle: SCENT, colors: { accent: '#000000' } }, d)
+    expect(outcome.text).toContain('Every slide in that style set is switched off')
+    expect(d.saveColors).not.toHaveBeenCalled()
+    expect(d.analyseStyle).not.toHaveBeenCalled()
+    const down = deps({ chooseStyle: vi.fn(async () => { throw new Error('db down') }) })
+    expect(await runWorkspaceBrand(service, USER, { workspaceId: WS, carouselStyle: SCENT }, down)).toMatchObject({ ok: false, isError: true })
+  })
+
+  it('passes on the Brand screen\'s warnings: no Cover or Ending slide, and a slide switched off as it was chosen', async () => {
+    const d = deps({ chooseStyle: vi.fn(async () => ({ selection: { missingRoles: ['cover', 'closing'] }, switchedOffNow: ['a2'] }) as never) })
+    const outcome = await runWorkspaceBrand(service, USER, { workspaceId: WS, carouselStyle: KITCHEN }, d)
+    expect(outcome.text).toContain('That set has no Cover or Ending slide')
+    expect(outcome.text).toContain('One slide was switched off just as it was chosen')
+  })
+
+  it('a read marks the chosen set from the same read as its name', async () => {
+    const d = deps({ readReferences: vi.fn(async () => ({
+      note: '', brandPhotos: [], brandPhotoCount: 0, fromWebsiteOrSocial: 0, chosenStyleSet: null,
+      styleSets: [{ id: SCENT, name: 'Scent portrait', slides: 3, chosen: false }, { id: KITCHEN, name: 'Warm kitchen', slides: 2, chosen: false }],
+    })) })
+    const read = JSON.parse((await runWorkspaceBrand(service, USER, { workspaceId: WS }, d)).text)
+    expect(read.referenceImages.chosenStyleSet).toBe('Warm kitchen')
+    expect(read.referenceImages.styleSets.map((set: { chosen: boolean }) => set.chosen)).toEqual([false, true])
+  })
+
+  it('blank changes nothing, and it needs a workspaceId', async () => {
+    const blank = deps()
+    expect((await runWorkspaceBrand(service, USER, { workspaceId: WS, carouselStyle: '  ' }, blank)).text).toBe(NOTHING_TO_CHANGE)
+    expect(writes(blank)).toBe(0)
+    expect(myBrandEdits({ carouselStyle: SCENT })).toBe(true)
+    const outcome = await runMyBrand(service, USER, { carouselStyle: SCENT })
+    expect(outcome).toMatchObject({ ok: false })
+    expect(outcome.text).toContain('chosen per brand')
+  })
+})
+
+describe('saved colour roles (ENG-2192)', () => {
+  it('a read shows all five saved roles (null when not saved) beside the painted colours, with how they map', async () => {
+    const outcome = await runWorkspaceBrand(service, USER, { workspaceId: WS }, deps())
+    const read = JSON.parse(outcome.text)
+    expect(read.savedColors).toEqual({ primary: '#2b2118', secondary: null, accent: '#c9a66b', background: null, text: '#2b2118' })
+    expect(read.colors).toEqual(LOOK.colors)
+    expect(read.colorNote).toContain('Primary is used as the accent only when no accent is saved')
+    expect(read.colorNote).toContain('no slot for a sixth colour')
+  })
+
+  it('a save reply lists every role given and shows the saved roles, so nothing reads as merged', async () => {
+    const d = deps({}, 'owner')
+    const outcome = await runWorkspaceBrand(service, USER, {
+      workspaceId: WS,
+      colors: { primary: '#2B2118', accent: '#C9A66B', background: '#F5EFE6', text: '#2B2118' },
+    }, d)
+    expect(outcome.text).toContain('colours (primary, accent, background, text)')
+    const look = JSON.parse(outcome.text.split('\n').at(-1)!)
+    expect(look.savedColors.primary).toBe('#2b2118')
+    expect(look.savedColors.text).toBe('#2b2118')
+  })
+
+  it('a brand with no saved roles shows every role as not saved', async () => {
+    const outcome = await runWorkspaceBrand(service, USER, { workspaceId: WS }, deps({ readLook: vi.fn(async () => ({ ...LOOK, savedColors: null })) }))
+    expect(JSON.parse(outcome.text).savedColors).toEqual({ primary: null, secondary: null, accent: null, background: null, text: null })
   })
 })

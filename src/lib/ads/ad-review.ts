@@ -74,6 +74,10 @@ export interface AdReviewBrand {
   fonts: { heading: string | null; body: string | null }
   /** The style the brand chose (its reference set name), when it chose one. */
   lookName: string | null
+  /** ENG-2177: that style set's id, read with its name so the two never disagree. */
+  lookSetId?: string | null
+  /** ENG-2192: the colour roles saved on the kit, as stored (`color_overrides`). */
+  savedColors?: Partial<Record<'primary' | 'secondary' | 'accent' | 'background' | 'text', string>> | null
   tone: string | null
 }
 

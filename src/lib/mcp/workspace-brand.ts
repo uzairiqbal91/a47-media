@@ -19,10 +19,23 @@
  */
 import { possessive } from '@/lib/mcp/brand-voice'
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { after } from 'next/server'
 import { loadAdReviewBrand } from '@/lib/ads/ad-review-brand'
 import { readPictureForActor, RehostError } from '@/lib/agent/read-image-url'
 import { BRAND_COLOR_ROLES, type BrandColorOverrides } from '@/lib/brand/brand-color-overrides'
 import { httpLogoUrl } from '@/lib/brand/load-personal-brand'
+import {
+  deriveReferenceSetSelection,
+  loadReferenceSet,
+  loadReferenceSets,
+  loadUsableByAssetId,
+  MAX_REFERENCE_SET_SLIDES,
+  ONE_OFF_SET_ORIGIN,
+  ReferenceSetError,
+  selectReferenceSetAsStyle,
+  type ReferenceSetItemRole,
+} from '@/lib/brand/reference-sets'
+import { analyseChosenCarouselStyle } from '@/lib/brand/style-set-gallery'
 import {
   catalogFontForFamily,
   ensureWorkspaceBrandKitId,
@@ -69,6 +82,8 @@ export type WorkspaceBrandInput = {
   narrator?: string
   /** ENG-2187: "house", a ready-made look id, or a saved look id, from the read's reelLook choices. */
   reelLook?: string
+  /** ENG-2177: a carousel style set's id (or its name) from the read's styleSets. Owner or staff. */
+  carouselStyle?: string
   voice?: string
 }
 
@@ -95,6 +110,12 @@ export type WorkspaceBrandDeps = {
   readReel?: typeof readReelLook
   setReelDefault?: typeof setVideoKitDefault
   clearReelDefault?: typeof clearVideoKitDefault
+  listStyleSets?: typeof loadReferenceSets
+  loadStyleSet?: typeof loadReferenceSet
+  readUsable?: typeof loadUsableByAssetId
+  chooseStyle?: typeof selectReferenceSetAsStyle
+  /** Runs the chosen style's layout read after the reply, as the Styles screen does after "Use as default". */
+  analyseStyle?: (service: SupabaseClient, workspaceId: string) => void
 }
 
 const NOT_YOURS = 'That is not a brand you can open. Nothing was changed.'
@@ -102,7 +123,11 @@ const RETRY = 'The brand could not be read just now. Try again. Nothing was chan
 export const VOICE_WITH_WORKSPACE =
   "A brand's voice is not changed with my_brand. Call set_up_brand_voice with its workspaceId: it shows the current voice and how to change it. Nothing was changed."
 const REVIEW_ONLY = 'This account can review this brand but not change it. Nothing was changed.'
-export const NOTHING_TO_CHANGE = 'Nothing to change: every colour, font, logo, photo, narrator and reel look given was empty. Nothing was changed.'
+export const NOTHING_TO_CHANGE = 'Nothing to change: every colour, font, logo, photo, narrator, reel look and carousel style given was empty. Nothing was changed.'
+const STYLE_UNKNOWN = 'That is not one of this brand\'s carousel style sets. Call my_brand with only workspaceId to see referenceImages.styleSets, then pass an id. A video or reel look is set with reelLook. New sets are made on the Brand screen. Nothing was changed.'
+const STYLE_TWO_NAMES = 'Two of this brand\'s style sets have that name. Pass the id from referenceImages.styleSets instead. Nothing was changed.'
+/** ENG-2192: how the five saved roles become the four colours designs paint with (`applyManualColorOverrides`). */
+const COLOR_NOTE = 'savedColors are the colour roles saved for this brand. colors are what designs paint with: background, text (as foreground), secondary (as surface) and accent. Primary is used as the accent only when no accent is saved. There is no slot for a sixth colour; tell the person if their brand book has one.'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const HOUSE = 'house'
@@ -198,6 +223,11 @@ export async function readWorkspaceLogo(
   }
 }
 
+/** Every role, null when not saved, so a missing role reads as missing rather than merged. */
+function savedColorRoles(saved: BrandColorOverrides): Record<(typeof BRAND_COLOR_ROLES)[number], string | null> {
+  return Object.fromEntries(BRAND_COLOR_ROLES.map((role) => [role, saved[role] ?? null])) as Record<(typeof BRAND_COLOR_ROLES)[number], string | null>
+}
+
 async function readLook(
   service: SupabaseClient,
   workspace: WorkspaceActorRow,
@@ -217,9 +247,19 @@ async function readLook(
       : Promise.resolve(undefined),
   ])
   if (!look || !logo) return null
-  const referenceImages = references ? { ...references, chosenStyleSet: look.lookName } : references
+  // ENG-2177: one read of the chosen set (the look's) marks both the name and the list.
+  const chosenId = look.lookSetId ?? null
+  const referenceImages = references
+    ? {
+        ...references,
+        chosenStyleSet: look.lookName,
+        styleSets: references.styleSets.map((set) => ({ ...set, chosen: chosenId !== null && set.id === chosenId })),
+      }
+    : references
+  const savedColors = look.savedColors === undefined ? null : look.savedColors ?? {}
   return {
     colors: look.colors,
+    ...(savedColors ? { savedColors: savedColorRoles(savedColors), colorNote: COLOR_NOTE } : {}),
     hasSavedLook: look.hasSavedLook,
     fonts: look.fonts,
     logo,
@@ -275,7 +315,67 @@ async function readText(
       },
     } : {}),
     ...(reelLook ? { reelLook } : {}),
-    howToChange: 'Colours, fonts and logo: call my_brand again with workspaceId and colors, fonts (heading, body) or logoUrl. A brand photo: addReferenceImage with one of url, referenceChoice (a number from pick_reference) or photoToken (from save_chat_photo). The narrator: narrator with a stock slug, a cloned voice id, or "house". The reel look: reelLook with an id from reelLook.choices, or "house". The whole voice guide: pass includeVoiceGuide. Voice: call set_up_brand_voice with workspaceId.',
+    howToChange: 'Colours, fonts and logo: call my_brand again with workspaceId and colors, fonts (heading, body) or logoUrl. A brand photo: addReferenceImage with one of url, referenceChoice (a number from pick_reference) or photoToken (from save_chat_photo). The narrator: narrator with a stock slug, a cloned voice id, or "house". The reel look: reelLook with an id from reelLook.choices, or "house". The carousel style: carouselStyle with an id from referenceImages.styleSets. The whole voice guide: pass includeVoiceGuide. Voice: call set_up_brand_voice with workspaceId.',
+  })
+}
+
+type StylePick = { id: string; name: string }
+
+const STYLE_ALL_OFF = 'Every slide in that style set is switched off, so it cannot be the style. Switch a slide on in that set on the Brand screen, or choose another set. Nothing was changed.'
+const STYLE_TOO_MANY = `That style set has more than ${MAX_REFERENCE_SET_SLIDES} slides switched on, so it cannot be the style. Switch some off on the Brand screen, or choose another set. Nothing was changed.`
+
+/**
+ * The carousel style set asked for, by id or by name (either case), checked the way the database will
+ * check it (enabled, usable slides; at most 20) before anything is written. A string is a refusal.
+ */
+async function pickCarouselStyle(service: SupabaseClient, workspaceId: string, raw: string, deps: WorkspaceBrandDeps): Promise<StylePick | string> {
+  let set = UUID.test(raw) ? await (deps.loadStyleSet ?? loadReferenceSet)(service, workspaceId, raw.toLowerCase()) : null
+  if (!set) {
+    const named = (await (deps.listStyleSets ?? loadReferenceSets)(service, workspaceId))
+      .filter((candidate) => candidate.name.trim().toLowerCase() === raw.toLowerCase())
+    if (named.length > 1) return STYLE_TWO_NAMES
+    set = named[0] ?? null
+  }
+  // A one-off look copied for one piece is never a style (loadReferenceSets leaves it out; the helper refuses it).
+  if (!set || set.origin === ONE_OFF_SET_ORIGIN) return STYLE_UNKNOWN
+  const usable = await (deps.readUsable ?? loadUsableByAssetId)(service, workspaceId, set.items.map((item) => item.assetId))
+  const selection = deriveReferenceSetSelection(set, usable)
+  if (selection.assetIds.length === 0) return STYLE_ALL_OFF
+  if (selection.assetIds.length > MAX_REFERENCE_SET_SLIDES) return STYLE_TOO_MANY
+  return { id: set.id, name: set.name }
+}
+
+/** What the Brand screen warns about after a style is chosen, in a sentence. */
+function styleWarnings(missingRoles: readonly ReferenceSetItemRole[], switchedOffNow: readonly string[]): string[] {
+  const lines: string[] = []
+  const roles = missingRoles.filter((role) => role === 'cover' || role === 'closing')
+  if (roles.length > 0) {
+    const names = roles.map((role) => (role === 'cover' ? 'Cover' : 'Ending'))
+    lines.push(`That set has no ${names.join(' or ')} slide, so carousels use a plain brand-coloured ${roles.length > 1 ? 'cover and ending' : names[0].toLowerCase()} instead. Mark one on the Brand screen to use the set's own.`)
+  }
+  if (switchedOffNow.length > 0) {
+    lines.push(`${switchedOffNow.length === 1 ? 'One slide was' : `${switchedOffNow.length} slides were`} switched off just as it was chosen, so the style leaves ${switchedOffNow.length === 1 ? 'it' : 'them'} out.`)
+  }
+  return lines
+}
+
+/** A refusal the helper found at the write (the set changed in between), in the chat's words. */
+function styleRefusal(error: ReferenceSetError): string {
+  if (error.status === 404) return STYLE_UNKNOWN
+  if (error.message.includes('switch at least one on')) return STYLE_ALL_OFF
+  if (error.message.includes('switch some off')) return STYLE_TOO_MANY
+  if (error.message.includes('copied for one piece')) return STYLE_UNKNOWN
+  return `That style set cannot be the style just now (${error.message.replace(/\.$/, '')}). Nothing was changed.`
+}
+
+function scheduleStyleAnalysis(service: SupabaseClient, workspaceId: string) {
+  after(async () => {
+    try {
+      await analyseChosenCarouselStyle(service, workspaceId)
+    } catch (error) {
+      // The next carousel reads the layout itself; this only saves it time.
+      console.warn('[my_brand] style analysis after a carousel style change failed', error instanceof Error ? error.message : 'unknown')
+    }
   })
 }
 
@@ -307,11 +407,13 @@ export async function runWorkspaceBrand(
   const logoInput = hasEditValue(input.logoUrl) ? input.logoUrl!.trim() : null
   const narratorInput = hasEditValue(input.narrator) ? input.narrator!.trim() : null
   const reelInput = hasEditValue(input.reelLook) ? input.reelLook!.trim() : null
+  const styleInput = hasEditValue(input.carouselStyle) ? input.carouselStyle!.trim() : null
   const referenceSource = referenceSourceOf(input.addReferenceImage)
   if (referenceSource === 'many') return { ok: false, text: ONE_REFERENCE_SOURCE }
   const asked = input.colors !== undefined || input.fonts !== undefined || input.logoUrl !== undefined
     || input.addReferenceImage !== undefined || input.narrator !== undefined || input.reelLook !== undefined
-  if (colorInput.length === 0 && fontInput.length === 0 && !logoInput && !referenceSource && !narratorInput && !reelInput) {
+    || input.carouselStyle !== undefined
+  if (colorInput.length === 0 && fontInput.length === 0 && !logoInput && !referenceSource && !narratorInput && !reelInput && !styleInput) {
     if (asked) return { ok: true, text: NOTHING_TO_CHANGE }
     const text = await readText(service, userId, workspace, input.includeVoiceGuide === true, deps)
     return text ? { ok: true, text } : { ok: false, isError: true, text: 'The brand could not be read just now. Try again.' }
@@ -359,6 +461,7 @@ export async function runWorkspaceBrand(
   }
   let narrator: NarratorPick | null = null
   let reel: ReelPick | null = null
+  let style: StylePick | null = null
   try {
     if (narratorInput) {
       const picked = await pickNarrator(service, userId, workspace, narratorInput, deps)
@@ -370,8 +473,13 @@ export async function runWorkspaceBrand(
       if (typeof picked === 'string') return { ok: false, text: picked }
       reel = picked
     }
+    if (styleInput) {
+      const picked = await pickCarouselStyle(service, workspace.id, styleInput, deps)
+      if (typeof picked === 'string') return { ok: false, text: picked }
+      style = picked
+    }
   } catch (error) {
-    console.error('[my_brand] narrator or reel look could not be checked', error instanceof Error ? error.message : 'unknown')
+    console.error('[my_brand] narrator, reel look or carousel style could not be checked', error instanceof Error ? error.message : 'unknown')
     return { ok: false, isError: true, text: RETRY }
   }
 
@@ -394,6 +502,25 @@ export async function runWorkspaceBrand(
       console.error('[my_brand] brand photo could not be saved', error instanceof Error ? error.message : 'unknown')
       return { ok: false, isError: true, text: `The photo could not be saved to ${workspace.name} just now. Try again. Nothing was changed.` }
     }
+  }
+  const warnings: string[] = []
+  if (style) {
+    try {
+      const chosen = await (deps.chooseStyle ?? selectReferenceSetAsStyle)(service, workspace.id, style.id)
+      warnings.push(...styleWarnings(chosen.selection.missingRoles, chosen.switchedOffNow))
+    } catch (error) {
+      // The photo, if any, is already saved; say so rather than "nothing changed".
+      const before = referenceLine ? ` ${referenceLine.replace(/ Nothing was changed\.$/, '')}` : ''
+      if (error instanceof ReferenceSetError) {
+        const refusal = styleRefusal(error)
+        return { ok: false, text: before ? refusal.replace(/ Nothing was changed\.$/, '') + before : refusal }
+      }
+      console.error('[my_brand] carousel style could not be saved', error instanceof Error ? error.message : 'unknown')
+      return { ok: false, isError: true, text: `The carousel style could not be changed just now. Try again.${before || ' Nothing was changed.'}` }
+    }
+    const analyse = deps.analyseStyle ?? scheduleStyleAnalysis
+    analyse(service, workspace.id)
+    changed.push(`carousel style ${style.name}`)
   }
   if (picture) {
     const asset = await (deps.storePicture ?? storeBrandPicture)(service, {
@@ -443,9 +570,16 @@ export async function runWorkspaceBrand(
   return {
     ok: true,
     text: [
-      ...(changed.length > 0 ? [`Saved for ${workspace.name}: ${changed.join(', ')}. New ads use it.`] : []),
+      ...(changed.length > 0 ? [`Saved for ${workspace.name}: ${changed.join(', ')}. New pieces use it.`] : []),
+      ...warnings,
       ...(referenceLine ? [referenceLine] : []),
-      ...(look ? [JSON.stringify({ colors: look.colors, fonts: look.fonts, logo: look.logo })] : []),
+      ...(look ? [JSON.stringify({
+        colors: look.colors,
+        ...(look.savedColors ? { savedColors: look.savedColors, colorNote: look.colorNote } : {}),
+        fonts: look.fonts,
+        logo: look.logo,
+        chosenStyle: look.chosenStyle,
+      })] : []),
     ].join('\n'),
   }
 }

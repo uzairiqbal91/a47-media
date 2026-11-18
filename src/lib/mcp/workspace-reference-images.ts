@@ -100,7 +100,8 @@ export type WorkspaceReferenceImages = {
   fromWebsiteOrSocial: number
   /** Filled by the caller from the look read that runs beside this one. */
   chosenStyleSet: string | null
-  styleSets: Array<{ name: string; slides: number }>
+  /** ENG-2177: the brand's carousel style sets. `id` is what my_brand's carouselStyle takes; the caller marks `chosen`. */
+  styleSets: Array<{ id: string; name: string; slides: number; chosen: boolean }>
 }
 
 /** The brand photos (newest first), the read pictures' count, and the sets. Throws on a failed read. */
@@ -147,6 +148,6 @@ export async function readWorkspaceReferenceImages(
     brandPhotoCount: Math.max(uploads.count ?? rows.length, rows.length),
     fromWebsiteOrSocial: scraped.count ?? 0,
     chosenStyleSet: null,
-    styleSets: sets.map((set) => ({ name: set.name, slides: set.items.length })),
+    styleSets: sets.map((set) => ({ id: set.id, name: set.name, slides: set.items.length, chosen: false })),
   }
 }

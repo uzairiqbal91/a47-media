@@ -21,14 +21,14 @@ const PHOTO = '33333333-3333-4333-8333-333333333333'
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...Buffer.alloc(32)])
 const service = {} as SupabaseClient
 const WORKSPACE = { id: WS, name: 'Kettle & Co', onboarding_status: 'onboarded', brand_kit_id: 'kit-1', origin: 'mission_control' }
-const LOOK = { name: 'Kettle & Co', hasSavedLook: true, colors: { background: '#ffffff', foreground: '#111111', accent: '#0b6e4f', surface: null }, fonts: { heading: null, body: null }, lookName: 'Warm kitchen', tone: null }
+const LOOK = { name: 'Kettle & Co', hasSavedLook: true, colors: { background: '#ffffff', foreground: '#111111', accent: '#0b6e4f', surface: null }, fonts: { heading: null, body: null }, lookName: 'Warm kitchen', lookSetId: '99999999-9999-4999-8999-999999999999', tone: null }
 const REFERENCES = {
   note: 'n',
   brandPhotos: [{ assetId: 'a1', title: 'Brand photo, added 2026-11-17', previewUrl: 'https://signed', usable: true }],
   brandPhotoCount: 1,
   fromWebsiteOrSocial: 30,
   chosenStyleSet: null,
-  styleSets: [{ name: 'Warm kitchen', slides: 6 }],
+  styleSets: [{ id: '99999999-9999-4999-8999-999999999999', name: 'Warm kitchen', slides: 6, chosen: false }],
 }
 const NEW_PHOTO = { id: 'asset-9', reused: false, placement: { kind: 'brand_photo' as const }, brandKitId: 'kit-1', usable: true, textDensity: 0.02 }
 
@@ -69,7 +69,7 @@ describe('my_brand reference photos (ENG-2173)', () => {
     expect(outcome.ok).toBe(true)
     const read = JSON.parse(outcome.text).referenceImages
     // The chosen style comes from the look read, which runs beside this one.
-    expect(read).toEqual({ ...REFERENCES, chosenStyleSet: 'Warm kitchen' })
+    expect(read).toEqual({ ...REFERENCES, chosenStyleSet: 'Warm kitchen', styleSets: [{ ...REFERENCES.styleSets[0], chosen: true }] })
     expect(d.readReferences).toHaveBeenCalledWith(service, WS)
     expect(vi.mocked(d.resolveActor!).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(d.readReferences!).mock.invocationCallOrder[0]!)
     // Started together with the look and logo reads, not after them.
@@ -307,5 +307,31 @@ describe('readWorkspaceReferenceImages (ENG-2173)', () => {
     expect(calls).toContainEqual(['brand_kit_assets', 'is', 'ingest_run_id', null])
     expect(calls).toContainEqual(['brand_kit_assets', 'is', 'brand_kit_reference_set_items', null])
     expect(calls).toContainEqual(['brand_kit_assets', 'order', 'created_at', { ascending: false }])
+  })
+
+  it('ENG-2177: lists each style set with its id (the caller marks the chosen one)', async () => {
+    const CHOSEN = '77777777-7777-4777-8777-777777777777'
+    const OTHER = '88888888-8888-4888-8888-888888888888'
+    const set = (id: string, name: string) => ({ id, name, origin: 'manual', source_post_url: null, ingest_run_id: null, created_at: '2026-11-17T10:00:00Z', updated_at: '2026-11-17T10:00:00Z' })
+    const item = (setId: string, position: number) => ({ set_id: setId, asset_id: `${setId}-${position}`, position, role: null, enabled: true, restored_from_grader: false })
+    const from = (table: string) => {
+      const ops: string[] = []
+      const q: Record<string, unknown> = {}
+      for (const name of ['select', 'eq', 'is', 'not', 'order', 'limit', 'neq', 'in']) {
+        q[name] = () => { ops.push(name); return q }
+      }
+      q.then = (resolve: (v: unknown) => void) => {
+        if (table === 'brand_kit_reference_sets') return resolve({ data: [set(CHOSEN, 'Scent portrait'), set(OTHER, 'Warm kitchen')], error: null })
+        if (table === 'brand_kit_reference_set_items') return resolve({ data: [item(CHOSEN, 0), item(CHOSEN, 1), item(OTHER, 0)], error: null })
+        resolve(ops.includes('not') ? { count: 0, error: null } : { data: [], count: 0, error: null })
+      }
+      return q
+    }
+    const client = { from, storage: { from: () => ({ createSignedUrls: async () => ({ data: [], error: null }) }) } } as unknown as SupabaseClient
+    const read = await readWorkspaceReferenceImages(client, WS)
+    expect(read.styleSets).toEqual([
+      { id: CHOSEN, name: 'Scent portrait', slides: 2, chosen: false },
+      { id: OTHER, name: 'Warm kitchen', slides: 1, chosen: false },
+    ])
   })
 })
