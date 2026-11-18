@@ -101,6 +101,69 @@ export async function catalogFontForFamily(
   return best ? { id: best.id, family: best.family_name } : null
 }
 
+/** Letters only, for comparing font names: "Baskervville" and "Libre Baskerville" share most of their pairs. */
+function letterPairs(value: string): string[] {
+  const letters = value.toLowerCase().replace(/[^a-z]/g, '')
+  return Array.from({ length: Math.max(letters.length - 1, 0) }, (_, i) => letters.slice(i, i + 2))
+}
+
+function nameLikeness(a: string, b: string): number {
+  const left = letterPairs(a)
+  const right = letterPairs(b)
+  if (left.length === 0 || right.length === 0) return 0
+  const pool = [...right]
+  let shared = 0
+  for (const pair of left) {
+    const at = pool.indexOf(pair)
+    if (at >= 0) { shared++; pool.splice(at, 1) }
+  }
+  return (2 * shared) / (left.length + right.length)
+}
+
+/**
+ * ENG-2147 — the type a requested name says it is, when it says ("Source Sans Pro" is a sans, "Roboto
+ * Slab" a serif), so a suggestion never crosses types on a shared word.
+ */
+function requestedCategory(family: string): 'serif' | 'sans' | null {
+  const words = family.toLowerCase()
+  if (/\bsans\b|\bgrotesk\b|\bgothic\b/.test(words)) return 'sans'
+  if (/\bserif\b|\bslab\b|\bantiqua\b/.test(words)) return 'serif'
+  return null
+}
+
+function sameType(asked: 'serif' | 'sans', category: string): boolean {
+  return asked === 'serif' ? category === 'serif' : category === 'sans' || category === 'condensed_sans'
+}
+
+/**
+ * ENG-2147 — when a font is not in A47's catalogue: the active families, and the one whose name is
+ * closest to the one asked for, of the same type when the name says its type (null when none is close
+ * enough to be a sensible suggestion).
+ */
+export async function closestCatalogFamily(
+  client: SupabaseClient,
+  family: string,
+): Promise<{ closest: string | null; families: string[] }> {
+  const { data, error } = await client
+    .from('system_font_catalog')
+    .select('family_name, category')
+    .eq('status', 'active')
+    .limit(1000)
+  if (error) throw new Error(`Font catalogue could not be read: ${error.message}`)
+  const byFamily = new Map<string, string>()
+  for (const row of (data ?? []) as Array<{ family_name: string; category: string | null }>) byFamily.set(row.family_name, row.category ?? '')
+  const families = [...byFamily.keys()].sort()
+  const asked = requestedCategory(family)
+  let closest: string | null = null
+  let best = 0
+  for (const candidate of families) {
+    if (asked && !sameType(asked, byFamily.get(candidate) ?? '')) continue
+    const score = nameLikeness(family, candidate)
+    if (score > best) { best = score; closest = candidate }
+  }
+  return { closest: best >= 0.6 ? closest : null, families }
+}
+
 /** Save one role's font, the one row per kit and role the fonts route writes. */
 export async function selectWorkspaceFont(
   client: SupabaseClient,

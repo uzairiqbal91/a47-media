@@ -22,6 +22,14 @@
       700
     ]
   },
+  "baskervville": {
+    "category": "serif",
+    "family": "Baskervville",
+    "weights": [
+      400,
+      700
+    ]
+  },
   "bebasneue": {
     "category": "condensed_sans",
     "family": "Bebas Neue",
@@ -120,6 +128,14 @@
   "sourceserif4": {
     "category": "serif",
     "family": "Source Serif 4",
+    "weights": [
+      400,
+      700
+    ]
+  },
+  "worksans": {
+    "category": "sans",
+    "family": "Work Sans",
     "weights": [
       400,
       700
