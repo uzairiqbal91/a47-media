@@ -473,9 +473,45 @@ describe('confirm hands the vendor signed, fetchable media', () => {
     const token = redactVendorLog('token="supersecretvalue"')
     expect(token).toBe('token=[redacted]')
     expect(token).not.toContain('supersecretvalue')
+    const escaped = redactVendorLog('{"note":"X-Amz-Signature: \\"supersecretvalue\\""}')
+    expect(escaped).toBe('{"note":"X-Amz-Signature: [redacted]"}')
+    expect(escaped).not.toContain('supersecretvalue')
     const inside = redactVendorLog('see https://cdn.example/a.png?token="supersecretvalue"')
     expect(inside).toBe('see https://cdn.example/a.png')
     expect(inside).not.toContain('supersecretvalue')
+  })
+
+  it.each([
+    { label: 'json token', input: '{"token":"supersecretvalue"}', expected: '{"token":[redacted]}' },
+    { label: 'escaped json token', input: '{\\"token\\":\\"supersecretvalue\\"}', expected: '{\\"token\\":[redacted]}' },
+    { label: 'percent-encoded equals', input: 'token%3Dsupersecretvalue', expected: 'token%3D[redacted]' },
+    { label: 'authorization bearer', input: 'Authorization: Bearer supersecretvalue', expected: 'Authorization: Bearer [redacted]' },
+    { label: 'json authorization bearer', input: '"authorization":"Bearer supersecretvalue"', expected: '"authorization":[redacted]' },
+    { label: 'api_key', input: 'api_key=supersecretvalue', expected: 'api_key=[redacted]' },
+    { label: 'json apiKey', input: '{"apiKey":"supersecretvalue"}', expected: '{"apiKey":[redacted]}' },
+    { label: 'bearer in html', input: '<div>Bearer supersecretvalue</div>', expected: '<div>Bearer [redacted]</div>' },
+  ])('redacts $label', ({ input, expected }) => {
+    expect(redactVendorLog(input)).toBe(expected)
+    expect(redactVendorLog(input)).not.toContain('supersecretvalue')
+  })
+
+  it('drops a schemeless storage host from the reply and caps the joined detail', () => {
+    const reply = postingFailureForPerson('Post for Me API error: Invalid Request', {
+      platform: 'instagram',
+      hadMedia: true,
+      noun: 'slides',
+      details: [
+        'see proj.supabase.co/storage/v1/object/sign/A47/slide.png',
+        'also storage/v1/object/public/A47/other.png',
+        'caption is required',
+        'a'.repeat(280),
+        'sixth detail stays out of the reply',
+      ],
+    })
+    expect(reply).not.toMatch(/supabase|storage\/v1|slide\.png|other\.png/)
+    expect(reply).toContain('caption is required')
+    expect(reply).not.toContain('sixth detail')
+    expect(reply.length).toBeLessThan(420)
   })
 
   it('signs and probes an ad video before the vendor is called', async () => {

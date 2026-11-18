@@ -979,6 +979,34 @@ describe('the submission', () => {
     expect(params.scheduled_at).toBeUndefined()
   })
 
+  it('a carousel sends timeline and media items that only carry a url', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue(CAROUSEL_OUTPUT as never)
+    const { client } = makeClient({
+      specName: 'Carousel 5',
+      connection: { postforme_account_id: 'acct-1' },
+    })
+
+    const result = await publishContentOutputHeadless(client as never, input())
+
+    expect(result.ok).toBe(true)
+    const params = vi.mocked(createPost).mock.calls[0][0]
+    expect(Object.keys(params).sort()).toEqual([
+      'caption',
+      'external_id',
+      'media',
+      'platform_configurations',
+      'social_accounts',
+    ])
+    expect(params.external_id).toBe(OUTPUT_ID)
+    expect(params.social_accounts).toEqual(['acct-1'])
+    expect(params.platform_configurations).toEqual({ instagram: { placement: 'timeline' } })
+    expect(params.media).toEqual([
+      { url: 'https://cdn.example/1.png?signed=1' },
+      { url: 'https://cdn.example/2.png?signed=1' },
+    ])
+    expect(params.scheduled_at).toBeUndefined()
+  })
+
   it('refuses with media_error when Studio signing fails, before createPost', async () => {
     vi.mocked(prepareMediaForPostForMe).mockRejectedValueOnce(new Error('Failed to sign media URL for posting'))
     const { client } = makeClient({ connection: { postforme_account_id: 'acct-1' } })

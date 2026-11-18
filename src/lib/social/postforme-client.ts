@@ -47,11 +47,27 @@ function isNonRetryable(status: number): boolean {
   return status >= 400 && status < 500
 }
 
-const SECRET_QUERY = /((?:token|signature|x-amz-signature|x-amz-credential|x-amz-security-token)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^&\s,;"']+)/gi
+const SECRET_ASSIGNMENT = /((?:api[_-]?key|authorization|x-amz-signature|x-amz-credential|x-amz-security-token|signature|token)(?:\\"|")?\s*(?:%3d|[:=])\s*)("(?:\\.|[^"\\])*"|\\"(?:\\.|[^"\\])*\\"|'[^']*'|(?:Bearer\s+)?[^&\s,;"'<>[\]{}]+)/gi
+const BEARER_TOKEN = /Bearer\s+(?!\[redacted\])(?:"[^"]*"|'[^']*'|[^\s<"'&]+)/gi
 
-/** Drop token or signature values, including a quoted one, then any leftover query string. */
+function redactAssignments(value: string): string {
+  SECRET_ASSIGNMENT.lastIndex = 0
+  const assigned = value.replace(SECRET_ASSIGNMENT, (match, prefix: string, secret: string) => {
+    if (secret === '[redacted]' || /^Bearer$/i.test(secret)) return match
+    const bearer = /^Bearer\s+/i.exec(secret)
+    if (bearer) return `${prefix}${bearer[0]}[redacted]`
+    return `${prefix}[redacted]`
+  })
+  BEARER_TOKEN.lastIndex = 0
+  return assigned.replace(BEARER_TOKEN, (match) => {
+    const bearer = /^Bearer\s+/i.exec(match)
+    return `${bearer?.[0] ?? 'Bearer '}[redacted]`
+  })
+}
+
+/** Drop secrets, including JSON keys, %3D, and Bearer tokens, then any leftover query string. */
 export function redactVendorLog(value: string): string {
-  const withoutSecrets = value.replace(SECRET_QUERY, '$1[redacted]')
+  const withoutSecrets = redactAssignments(value)
   const withoutQuery = withoutSecrets.replace(/https?:\/\/[^\s'")]+/gi, (match) => {
     try {
       const parsed = new URL(match)
@@ -63,15 +79,54 @@ export function redactVendorLog(value: string): string {
       return cut === -1 ? match : match.slice(0, cut)
     }
   })
-  return withoutQuery.replace(SECRET_QUERY, '$1[redacted]')
+  return redactAssignments(withoutQuery)
+}
+
+const DETAIL_KEYS = ['message', 'error', 'errors', 'detail', 'reason'] as const
+
+function pushDetail(value: string, into: string[]): void {
+  const trimmed = value.trim()
+  if (trimmed) into.push(redactVendorLog(trimmed))
+}
+
+function collectConstraintMessages(value: unknown, into: string[]): void {
+  if (!value || typeof value !== 'object') return
+  for (const message of Object.values(value as Record<string, unknown>)) {
+    if (typeof message === 'string') pushDetail(message, into)
+  }
+}
+
+function collectVendorMessages(value: unknown, into: string[]): void {
+  if (typeof value === 'string') {
+    pushDetail(value, into)
+    return
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectVendorMessages(item, into)
+    return
+  }
+  if (!value || typeof value !== 'object') return
+  const record = value as Record<string, unknown>
+  for (const key of DETAIL_KEYS) {
+    if (key in record) collectVendorMessages(record[key], into)
+  }
+  collectConstraintMessages(record.constraints, into)
+  if (Array.isArray(record.children)) {
+    for (const child of record.children) collectVendorMessages(child, into)
+  }
 }
 
 function vendorErrorDetails(data: Record<string, unknown>): string[] {
-  const error = data.error
-  const raw = Array.isArray(error)
-    ? error.filter((item): item is string => typeof item === 'string').map((item) => item.trim()).filter(Boolean)
-    : typeof error === 'string' && error.trim() ? [error.trim()] : []
-  return raw.map(redactVendorLog)
+  const into: string[] = []
+  if ('error' in data) collectVendorMessages(data.error, into)
+  if ('errors' in data) collectVendorMessages(data.errors, into)
+  if (data.message != null && typeof data.message !== 'string') collectVendorMessages(data.message, into)
+  const seen = new Set<string>()
+  return into.filter((item) => {
+    if (seen.has(item)) return false
+    seen.add(item)
+    return true
+  })
 }
 
 export interface PostForMeError {
@@ -111,7 +166,30 @@ async function request<T>(
       })
 
       if (!response.ok) {
-        const errorData = await response.json().catch(() => ({})) as Record<string, unknown>
+        let rawBody = ''
+        try {
+          rawBody = await response.text()
+        } catch {
+          const err: PostForMeError = {
+            status: response.status,
+            message: `HTTP ${response.status}`,
+            isAuthError: response.status === 401 || response.status === 403,
+          }
+          console.error('[postforme] non-OK response', { status: response.status, body: '' })
+          throw Object.assign(new Error(`Post for Me API error: ${err.message}`), { pfmError: err })
+        }
+        const redactedBody = redactVendorLog(rawBody)
+        console.error('[postforme] non-OK response', {
+          status: response.status,
+          body: redactedBody.length > 8_000 ? `${redactedBody.slice(0, 8_000)} [truncated]` : redactedBody,
+        })
+        let errorData: Record<string, unknown> = {}
+        try {
+          const parsed = rawBody ? JSON.parse(rawBody) as unknown : {}
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) errorData = parsed as Record<string, unknown>
+        } catch {
+          errorData = {}
+        }
         const details = vendorErrorDetails(errorData)
         const named = typeof errorData.message === 'string' ? redactVendorLog(errorData.message.trim()) : ''
         const err: PostForMeError = {
