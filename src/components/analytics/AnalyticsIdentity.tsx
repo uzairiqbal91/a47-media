@@ -2,6 +2,7 @@
 
 import { useEffect } from 'react'
 import { identifyUser } from '@/lib/analytics/gtag'
+import { AdSignupClaim } from './AdSignupClaim'
 
 /**
  * Rendered by the logged-in layouts, which already know the user and the staff flag. Runs before
@@ -12,5 +13,6 @@ export function AnalyticsIdentity({ userId, isStaff }: { userId: string; isStaff
     identifyUser(userId, isStaff)
   }, [userId, isStaff])
 
-  return null
+  // ENG-2212: every signed-in layout renders this, so it is also where a ChatGPT ad click is claimed.
+  return <AdSignupClaim />
 }

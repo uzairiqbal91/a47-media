@@ -22,6 +22,7 @@ import { recordSessionRedemption, reportRepeatPlanRedemption } from '@/lib/billi
 import { subscriptionIdOfInvoice, syncSubscription } from '@/lib/billing/subscription-sync'
 import { packUsageCents } from '@/lib/usage/pack-usage'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
+import { recordAdFirstPayment } from '@/lib/analytics/openai-ads-server'
 import { USAGE_CONVERSION_ID } from '@/lib/usage/prices'
 
 export interface WebhookDeps {
@@ -326,9 +327,23 @@ export async function handleStripeEvent(event: Stripe.Event, deps: WebhookDeps):
       break
     case 'invoice.paid':
     case 'invoice.payment_failed': {
-      const subscriptionId = subscriptionIdOfInvoice(event.data.object)
-      if (subscriptionId) await syncSubscription(deps.stripe, deps.service, subscriptionId)
-      else outcome = 'ignored'
+      const invoice = event.data.object
+      const subscriptionId = subscriptionIdOfInvoice(invoice)
+      if (subscriptionId) {
+        const synced = await syncSubscription(deps.stripe, deps.service, subscriptionId)
+        // ENG-2212: report an ad-attributed account's first paid plan invoice to ChatGPT Ads.
+        // Read-only for billing, and it never throws.
+        if (event.type === 'invoice.paid' && synced.outcome !== 'unknown_person') {
+          await recordAdFirstPayment(deps.service, {
+            publisherId: synced.publisherId,
+            invoiceId: invoice.id ?? event.id,
+            amountCents: invoice.amount_paid,
+            currency: invoice.currency,
+            paidAtMs: (invoice.status_transitions?.paid_at ?? event.created) * 1000,
+            planId: synced.outcome === 'applied' ? synced.plan : null,
+          })
+        }
+      } else outcome = 'ignored'
       break
     }
     case 'payment_intent.succeeded':
