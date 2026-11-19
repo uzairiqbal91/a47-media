@@ -12,13 +12,6 @@ import { BRAND_NEEDED, BRAND_NEEDED_TEXT, personalBrandRetired } from '@/lib/wor
 import { listOwnBrands, ownBrandLine, truncatedBrandsLine } from '@/lib/workspace/own-brands'
 import { findPersonalWorkspaceId } from '@/lib/workspace/provision-personal-workspace'
 import { isStaffActor } from '@/lib/workspace/resolve-workspace-actor'
-import { setupPersonalBrandFromStore } from '@/lib/brand/setup-brand-from-store'
-import {
-  assertToolAllowed,
-  mcpToolRoleRefusal,
-  McpToolAccessError,
-  type McpToolActor,
-} from '@/lib/mcp/tool-access'
 import { forbidIfLimited } from '@/lib/workspace/mc-capability-gates'
 import { MAX_GUIDELINES_LENGTH, type BrandColors } from '@/types/brand-kit'
 import { hasEditValue, runWorkspaceBrand, type WorkspaceBrandDeps } from '@/lib/mcp/workspace-brand'
@@ -87,10 +80,6 @@ export const myBrandInputSchema = z.object({
 
 /** The my_brand tool description (the MCP route adds the reply guide). Kept here so a test pins it. */
 export const MY_BRAND_DESCRIPTION = "Reads this account's brand: colours, logo, fonts, written voice, and chosen style. Pass colors (primary, secondary, accent, background, text as hex), logoUrl, or voice to change only those. Leave a field out to keep it. Where this account has brands (made with add_brand or in Mission Control), it lists them with their workspaceIds instead. Pass workspaceId to read one brand: its approved voice summary and version, any newer voice draft waiting with its summary, colours, fonts, logo and chosen style (add includeVoiceGuide for the whole voice guide, and the waiting draft's). It also lists its brand photos (each with an assetId and a title, and a preview link that lasts an hour: show it, never save it), how many pictures came from its website or social pages, and its style sets. With workspaceId, pass colors, fonts (heading, body and accent font names; a font A47 does not have is not saved, the rest of the call still is, and the reply names the closest one it has, to offer the person) or logoUrl (a direct link to the logo picture) to change only those, or addReferenceImage with exactly one of url, referenceChoice or photoToken (from save_chat_photo) to add one brand photo (PNG, JPEG, WebP or GIF, up to 10 MB; a photo with lots of text is saved but switched off). referenceChoice is ONLY a number from the pick_reference list of this person's library, never a brand photo from this tool. A brand read also shows its narrator (who reads narrated pieces) and its reel look (the style new reels are made in), each with its choices: pass narrator (a stock slug, a cloned voice id, or \"house\") or reelLook (an id from its choices, or \"house\") with workspaceId to change them. Its owner or staff can change these, a review-only account cannot. carouselStyle (an id from referenceImages.styleSets, which marks the chosen one) chooses which style set the brand's carousels use. A brand read shows colors (what designs paint with) and savedColors (the five roles as saved); there is no slot for a sixth colour. A brand read also shows its rules (status, rulesVersion, and their text with includeRules) and its writing limits (agreed values, or suggested ones). Until the rules are checked and the limits agreed, Brand Setup shows Rules as needing a check. After the person has seen them and said yes, pass checkRules with that rulesVersion to mark the rules checked, and writingLimits with agree: true, the read's limitsBasis, and only the numbers they changed to agree the limits. Its owner or staff can do this, a review-only account cannot. To move videos already in this person's own library into a brand (so they show on its Ads page and can be posted), pass fileVideos with their ids (up to 10) and workspaceId, on its own call; only the person who made a video can move it. A brand's voice is changed with set_up_brand_voice, never here."
-
-export const setupBrandFromStoreInputSchema = z.object({
-  storeUrl: z.string().trim().url().max(2000),
-})
 
 export type MyBrandInput = z.infer<typeof myBrandInputSchema>
 
@@ -276,31 +265,6 @@ export async function runMyBrand(
     return { ok: false, text: 'The brand could not be saved.' }
   }
   return { ok: true, text: personalBrandText(await loadPersonalBrand(service, userId)) }
-}
-
-/**
- * Store setup stays on the access-map name `setup_brand_from_store`.
- * B2C is refused here, before the page is fetched.
- */
-export async function setupBrandFromStoreForActor(
-  actor: McpToolActor,
-  service: SupabaseClient,
-  userId: string,
-  storeUrl: string,
-): Promise<MyBrandOutcome> {
-  try {
-    assertToolAllowed('setup_brand_from_store', actor)
-  } catch (error) {
-    if (error instanceof McpToolAccessError) return { ok: false, text: mcpToolRoleRefusal('setup_brand_from_store') }
-    throw error
-  }
-
-  const denied = await brandChangeDenied(service, userId)
-  if (denied) return denied
-
-  const setup = await setupPersonalBrandFromStore(service, userId, storeUrl)
-  if (!setup.ok) return { ok: false, text: setup.error }
-  return { ok: true, text: personalBrandText(setup.brand) }
 }
 
 async function brandChangeDenied(

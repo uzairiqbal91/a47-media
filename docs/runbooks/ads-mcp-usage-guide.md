@@ -50,7 +50,7 @@ Leave `workspace_id` out when this account has one brand. `make_ad` calls that f
 
 ## Not this guide
 
-Staff only, and not part of the casual or power-user directions: `setup_brand_from_store`, `search_ad_library`, `mode: "reel"` on `plan_ad` and `make_ad`, and the automation tools. Publishing is out of scope.
+Staff only, and not part of the casual or power-user directions: `search_ad_library`, `mode: "reel"` on `plan_ad` and `make_ad`, and the automation tools. Publishing is out of scope. `setup_brand_from_store` is retired (ENG-2145): set a brand's look with `my_brand` and its `workspaceId`, and its voice with `set_up_brand_voice` and a link.
 
 `set_up_brand_voice` is staff only until the brands launch. On a brand made with `add_brand` it asks three questions, drafts, then `approveVersionId` approves. The draft comes back as text and again in `structuredContent.reply`, because some clients show only the structured copy (ENG-2189). Called with only `workspaceId` while a draft is waiting, it shows that draft again with its `versionId`; `my_brand` shows the waiting draft's summary, and its whole guide with `includeVoiceGuide`. On a live brand made in Mission Control (staff only, always) it edits the full guide instead: with only `workspaceId` it returns the guide and its version number; `revisedGuide` with `baseVersionNumber` saves a held draft (writing limits kept, old version kept); `approveVersionId` applies that current draft at once, like "Apply without review" on the Brand screen. Approving a voice from chat starts the writing rules build from it; the Brand screen shows the new rules as "Needs a check" until staff review them.
 

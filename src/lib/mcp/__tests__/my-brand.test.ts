@@ -7,7 +7,7 @@ import { NextResponse } from 'next/server'
 import { loadAdReviewBrand } from '@/lib/ads/ad-review-brand'
 import { extractWebsiteBrand } from '@/lib/ingest/website'
 import { applyBrandToAdBrief } from '@/lib/brand/load-personal-brand'
-import { myBrandEdits, runMyBrand, setupBrandFromStoreForActor } from '@/lib/mcp/my-brand'
+import { myBrandEdits, runMyBrand } from '@/lib/mcp/my-brand'
 import { forbidIfLimited } from '@/lib/workspace/mc-capability-gates'
 
 vi.mock('@/lib/ads/ad-review-brand', () => ({
@@ -309,76 +309,6 @@ describe('my_brand', () => {
     expect(updates).toEqual([])
   })
 
-  it('refuses store setup for B2C before any fetch', async () => {
-    const { client, updates } = fixture()
-    const refused = await setupBrandFromStoreForActor(
-      { role: 'b2c' },
-      client,
-      'user-a',
-      'https://shop.example',
-    )
-    expect(refused.ok).toBe(false)
-    expect(refused.text).toBe('setup_brand_from_store is only available to A47 staff.')
-    expect(extractWebsiteBrand).not.toHaveBeenCalled()
-    expect(forbidIfLimited).not.toHaveBeenCalled()
-    expect(updates).toEqual([])
-  })
-
-  it('sets the caller’s brand from a store page for staff', async () => {
-    vi.mocked(extractWebsiteBrand).mockResolvedValue({
-      url: 'https://shop.example/',
-      title: 'Shop',
-      description: 'A shop',
-      colors: ['#112233', '#445566'],
-      fonts: ['Fraunces', 'Inter'],
-      logoUrl: 'https://cdn.example/logo.png',
-      tokens: { '--brand': '#112233' },
-      extracted_at: '2026-11-06T00:00:00.000Z',
-    })
-    const { client, updates } = fixture()
-    const setup = await setupBrandFromStoreForActor(
-      { role: 'staff' },
-      client,
-      'user-a',
-      'https://shop.example',
-    )
-    expect(setup.ok).toBe(true)
-    expect(updates[0]?.id).toBe('kit-a')
-    expect(updates[0]?.vals.colors).toMatchObject({ primary: '#112233', secondary: '#445566' })
-    expect(updates[0]?.vals.avatar_url).toBe('https://cdn.example/logo.png')
-    const identity = updates[0]?.vals.visual_identity as {
-      style_reference_set_id?: string
-      website_signal?: { fonts?: string[] }
-    }
-    expect(identity.style_reference_set_id).toBe(STYLE_ID)
-    expect(identity.website_signal?.fonts).toEqual(['Fraunces', 'Inter'])
-    expect(updates.some((update) => update.id === 'kit-b')).toBe(false)
-    const body = JSON.parse(setup.text)
-    expect(body.colors.primary).toBe('#112233')
-    expect(body.logoUrl).toBe('https://cdn.example/logo.png')
-  })
-
-  it('does not write when the store page has no brand signal', async () => {
-    vi.mocked(extractWebsiteBrand).mockResolvedValue({
-      url: 'https://shop.example/',
-      title: null,
-      description: null,
-      colors: [],
-      fonts: [],
-      logoUrl: null,
-      tokens: {},
-      extracted_at: '2026-11-06T00:00:00.000Z',
-    })
-    const { client, updates } = fixture()
-    const setup = await setupBrandFromStoreForActor(
-      { role: 'staff' },
-      client,
-      'user-a',
-      'https://shop.example',
-    )
-    expect(setup.ok).toBe(false)
-    expect(updates).toEqual([])
-  })
 })
 
 describe('ENG-1987: a view-only connection may read the brand, never change it', () => {

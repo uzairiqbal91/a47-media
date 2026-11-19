@@ -132,7 +132,7 @@ describe('POST /api/mcp tool access', () => {
       [...MCP_PUBLIC_TOOLS].map((tool) => tool.name).sort(),
     )
 
-    for (const name of ['research_ad', 'search_ad_library', 'setup_brand_from_store', 'watch_video', 'future_unlisted_tool']) {
+    for (const name of ['research_ad', 'search_ad_library', 'watch_video', 'future_unlisted_tool']) {
       const refused = await rpcPayload(await post({
         jsonrpc: '2.0',
         id: 2,
@@ -189,9 +189,10 @@ describe('POST /api/mcp tool access', () => {
       'start_image',
       'check_ad',
       'search_ad_library',
-      'setup_brand_from_store',
       ...MCP_DESK_TOOLS.map((tool) => tool.name),
     ]))
+    // ENG-2145: retired. It wrote onto the caller's own brand kit; my_brand with a workspaceId replaces it.
+    expect(names).not.toContain('setup_brand_from_store')
     expect(names).not.toContain('publish_content')
     expect(names).not.toContain('generate_full_pipeline')
     // ENG-2101: the empty research_ad placeholder is gone; the six readers it was meant to wrap stay.
@@ -303,7 +304,7 @@ describe('POST /api/mcp tool access', () => {
     installClient(true)
     const staffBearer = await bearerFor(PUBLISHER_ID)
     const staffNames = await listNames(staffBearer)
-    expect(staffNames).toHaveLength(60)
+    expect(staffNames).toHaveLength(59) // ENG-2145: setup_brand_from_store retired
     expect(staffNames).toEqual(expect.arrayContaining([
       ...MCP_B2C_TOOL_NAMES,
       'search_ad_library',
