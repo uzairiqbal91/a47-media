@@ -40,6 +40,7 @@ import {
   type AdCaptionLook,
 } from '@/lib/ads/ad-caption-look'
 import { adPlanCaptions, type AdPlanBeat } from '@/lib/ads/plan-ad'
+import { probeMediaWith } from '@/lib/clip-reel/probe-media'
 import { REEL_FRAME, REEL_SAFE_RECT } from '@/lib/clip-reel/reel-safe-zone'
 import {
   claimIsFresh,
@@ -811,12 +812,17 @@ async function binaryFilters(binary: string): Promise<string> {
 type ClipProbe = { width: number | null; height: number | null; durationSeconds: number | null; hasAudio: boolean }
 
 /**
- * Display size and length of the stored clip, from the reel probe on the binary handed in.
- * Loaded late for the same reason as `usableBinary` (ENG-2032).
+ * Display size and length of the stored clip, read with the binary handed in. From `probe-media`,
+ * never `compose-seventy-thirty`: that module loads `ffmpeg-static`, which this route leaves out, and
+ * loading it failed every caption burn on production (ENG-2214).
  */
 async function probeClip(binary: string, source: string): Promise<ClipProbe> {
-  const { probeMedia } = await import('@/lib/clip-reel/compose-seventy-thirty')
-  return probeMedia(source, binary)
+  const probe = await probeMediaWith(binary, source)
+  // Nothing read at all: ffmpeg did not run or could not open the file. Not a "not 9:16" refusal.
+  if (probe.width == null && probe.height == null && probe.durationSeconds == null) {
+    throw new Error('ffmpeg could not read the clip')
+  }
+  return probe
 }
 
 /** Scale a 9:16 clip up (or down) to the 1080×1920 phone frame. */
