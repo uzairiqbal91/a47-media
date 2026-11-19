@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import sharp from 'sharp'
 
 import {
   CONTENT_PIPELINE_OPERATIONS,
@@ -13,14 +14,36 @@ import {
 } from '../content'
 import {
   AgentEffectExecutorError,
+  createHandlerEffects,
   type AgentEffectHandlerContext,
   type AgentEffectHandlerEffects,
 } from '../../executor'
 import { PrepareRunReadError } from '@/lib/automation/orchestrator'
+import { CAROUSEL_EDIT_SHAPE_REFUSAL } from '@/lib/ai/seedream-image-edit-jobs'
+import type { AgentEffectLedger } from '@/lib/agent/durable/effect-ledger'
+import { createWorkflowToolAdapters } from '@/workflows/agent-tool-adapters'
 
 // ENG-732 — the handler checks the output/variant pair before the submission starts; the fake
 // service client here has no query chain, so the guard is stubbed and its refusal exercised below.
-const resolveEditableCarouselVariant = vi.fn(async () => ({ id: 'variant' }))
+const resolveEditableCarouselVariant = vi.fn(async (): Promise<{
+  id: string
+  image_urls: unknown
+  render_metadata: unknown
+}> => ({
+  id: 'variant',
+  image_urls: ['https://x/slide-1.png'],
+  render_metadata: { width: 1080, height: 1350 },
+}))
+const slideProbe = vi.fn(async (_url?: string): Promise<{ base64: string; mime: string } | null> => null)
+vi.mock('@/lib/storage/stored-picture-fetch', async (original) => {
+  const actual = await original<typeof import('@/lib/storage/stored-picture-fetch')>()
+  return { ...actual, downloadStoredImageAsBase64: (url: string) => slideProbe(url) }
+})
+vi.mock('@/lib/supabase/service', () => ({
+  createServiceClient: vi.fn(async () => ({
+    from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { execution_profile: 'workspace' }, error: null }) }) }) }),
+  })),
+}))
 vi.mock('@/lib/ai/seedream-image-edit-jobs', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/ai/seedream-image-edit-jobs')>()),
   resolveEditableCarouselVariant: (...args: unknown[]) => resolveEditableCarouselVariant(...args),
@@ -1060,6 +1083,112 @@ describe('content effect handlers', () => {
     expect(api.beginSubmission).not.toHaveBeenCalled()
     expect(caps.editCarouselImage).not.toHaveBeenCalled()
     expect(api.markFailed).toHaveBeenCalledWith(refusal)
+  })
+
+  it('refuses an unsized deck before the submission, records failed, and the chat tool returns the sentence', async () => {
+    const caps = capabilities()
+    const settlements: Array<{ newState: string; safeError?: { code?: string; message?: string; retryable?: boolean } }> = []
+    const api = createHandlerEffects({
+      ledger: {
+        async beginOperationSubmission() {
+          throw new Error('submission should not start')
+        },
+        async completeOperation(input: { newState: string; safeError?: Record<string, unknown> }) {
+          settlements.push({
+            newState: input.newState,
+            safeError: input.safeError as { code?: string; message?: string; retryable?: boolean },
+          })
+        },
+        finalizeEffectCommand: async () => undefined,
+      } as unknown as AgentEffectLedger,
+      effect: { id: EFFECT_ID, claimToken: 'parent-token' } as never,
+      operation: {
+        operationKey: 'edit_image',
+        state: 'claimed',
+        submissionStartedAt: null,
+        claimToken: 'operation-token',
+      } as never,
+      finalOperation: true,
+      projectCheckpoint: (value) => value as Record<string, unknown>,
+      projectFinal: (value) => value as Record<string, unknown>,
+      getPriorCheckpoint: async () => ({}),
+    })
+    const handler = createContentEffectHandlers(caps).edit_carousel_image!
+    const unsized = {
+      id: 'variant',
+      image_urls: ['https://x/slide-1.png'],
+      render_metadata: { renderer: 'ai_reference' },
+    }
+    const args = {
+      content_output_id: OUTPUT_ID,
+      variant_id: '90000000-0000-4000-8000-000000000009',
+      slide_number: 1,
+      instruction: 'Make the arrows bigger.',
+      selection: { type: 'bbox', x1: 0, y1: 0, x2: 999, y2: 999 },
+    }
+    resolveEditableCarouselVariant.mockResolvedValueOnce(unsized)
+    slideProbe.mockResolvedValueOnce(null)
+    await expect(handler(context('edit_carousel_image', 'edit_image', args, api))).rejects.toMatchObject({
+      code: 'EXECUTION_FAILED',
+      status: 422,
+      message: CAROUSEL_EDIT_SHAPE_REFUSAL,
+    })
+
+    const tall = await sharp({ create: { width: 1080, height: 1440, channels: 3, background: '#112233' } }).png().toBuffer()
+    resolveEditableCarouselVariant.mockResolvedValueOnce(unsized)
+    slideProbe.mockResolvedValueOnce({ base64: tall.toString('base64'), mime: 'image/png' })
+    const again = createHandlerEffects({
+      ledger: {
+        async beginOperationSubmission() {
+          throw new Error('submission should not start')
+        },
+        async completeOperation(input: { newState: string; safeError?: Record<string, unknown> }) {
+          settlements.push({
+            newState: input.newState,
+            safeError: input.safeError as { code?: string; message?: string; retryable?: boolean },
+          })
+        },
+        finalizeEffectCommand: async () => undefined,
+      } as unknown as AgentEffectLedger,
+      effect: { id: EFFECT_ID, claimToken: 'parent-token' } as never,
+      operation: {
+        operationKey: 'edit_image',
+        state: 'claimed',
+        submissionStartedAt: null,
+        claimToken: 'operation-token',
+      } as never,
+      finalOperation: true,
+      projectCheckpoint: (value) => value as Record<string, unknown>,
+      projectFinal: (value) => value as Record<string, unknown>,
+      getPriorCheckpoint: async () => ({}),
+    })
+    await expect(handler(context('edit_carousel_image', 'edit_image', args, again))).rejects.toMatchObject({
+      status: 422,
+      message: CAROUSEL_EDIT_SHAPE_REFUSAL,
+    })
+
+    expect(settlements).toEqual([
+      { newState: 'failed', safeError: expect.objectContaining({ code: 'EXECUTION_FAILED', message: CAROUSEL_EDIT_SHAPE_REFUSAL, retryable: false }) },
+      { newState: 'failed', safeError: expect.objectContaining({ code: 'EXECUTION_FAILED', message: CAROUSEL_EDIT_SHAPE_REFUSAL, retryable: false }) },
+    ])
+    expect(caps.editCarouselImage).not.toHaveBeenCalled()
+
+    const adapters = createWorkflowToolAdapters({
+      task: {
+        id: TASK_ID,
+        workspaceId: '50000000-0000-4000-8000-000000000005',
+        actorUserId: '60000000-0000-4000-8000-000000000006',
+        conversationId: '70000000-0000-4000-8000-000000000007',
+      },
+      executeLocalTool: vi.fn(),
+      sendEffectCommand: vi.fn(async () => {
+        throw Object.assign(new Error(`EXECUTION_FAILED: ${CAROUSEL_EDIT_SHAPE_REFUSAL}`), { name: 'FatalError' })
+      }),
+    })
+    await expect(adapters.edit_carousel_image.execute(args, { toolCallId: 'edit-shape' })).resolves.toEqual({
+      success: false,
+      error: CAROUSEL_EDIT_SHAPE_REFUSAL,
+    })
   })
 
   it('queues carousel layer decomposition as a durable asynchronous effect', async () => {

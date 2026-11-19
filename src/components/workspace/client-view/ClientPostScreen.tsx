@@ -84,7 +84,8 @@ export function postMedia(
 /**
  * A multi-image piece with a saved canvas uses that canvas. With no saved size, the frame is
  * 1080/1350 unless the piece recorded a cut that snaps to 1440 (a stored 3:4 video carousel).
- * One picture stays square.
+ * A video carousel saved before that cut existed has the height filled in by the detail route,
+ * from its carousel's selected variant or from the first slide. One picture stays square.
  */
 function multiImageAspect(
   metadata: Record<string, unknown> | null | undefined,

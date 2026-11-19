@@ -2765,6 +2765,13 @@ describe('ENG-917 — "no illustrations" slides with no photo: unattended artwor
     }).client, { runId: 'run-w', workspaceId: 'workspace-w', sourceVariantId: SOURCE_VARIANT, positions: [2] })
     expect(allowed.ok).toBe(true)
   })
+
+  it('a deck that saved no size is refused when its first slide cannot be read', async () => {
+    const refused = await loadRepaintSource(repaintClient({
+      id: SOURCE_VARIANT, image_urls: SOURCE_URLS, render_metadata: { slides: sourceRecords },
+    }).client, { runId: 'run-w', workspaceId: 'workspace-w', sourceVariantId: SOURCE_VARIANT, positions: [2] })
+    expect(refused).toMatchObject({ ok: false, error: expect.stringContaining('different shape') })
+  })
 })
 
 /**

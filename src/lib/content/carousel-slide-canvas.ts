@@ -1,6 +1,7 @@
 import sharp from 'sharp'
 import { CAROUSEL_ASPECT_RATIO, CAROUSEL_RENDER_WIDTH, snapCarouselFrameHeight } from '@/lib/content/carousel-render-contract'
 import { aspectRatioLabel } from '@/lib/media/aspect-ratio-label'
+import { PICTURE_INPUT_PIXEL_LIMIT } from '@/lib/storage/compact-picture'
 import { downloadStoredImageAsBase64 } from '@/lib/storage/stored-picture-fetch'
 
 export interface CarouselSlideCanvas {
@@ -33,7 +34,7 @@ export async function carouselSlideCanvas(source: Buffer): Promise<CarouselSlide
  * Null when the picture cannot be read.
  */
 export async function snappedCarouselSlideHeight(source: Buffer): Promise<number | null> {
-  const meta = await sharp(source).metadata().catch(() => null)
+  const meta = await sharp(source, { limitInputPixels: PICTURE_INPUT_PIXEL_LIMIT }).metadata().catch(() => null)
   const width = meta?.autoOrient?.width ?? meta?.width
   const height = meta?.autoOrient?.height ?? meta?.height
   if (!width || !height) return null

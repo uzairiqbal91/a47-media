@@ -1444,15 +1444,16 @@ export async function loadRepaintSource(
   const metadata = (row.render_metadata && typeof row.render_metadata === 'object' ? row.render_metadata : {}) as Record<string, unknown>
   // A slide painted now is the current frame. A deck stored at another height would mix the two
   // shapes, and Instagram cuts every slide to the first one's shape. A row that saved no size is
-  // read from its first slide, so a 3:4 deck is not treated as 4:5.
+  // read from its first slide. A 3:4 slide, or a slide that cannot be read, is refused.
+  const differentShape = 'This carousel was made at a different shape, so one slide cannot be redone without mixing the two shapes. Nothing was painted. Make the carousel again to change it; the new one comes out 4:5.'
   let frameHeight = readVariantCanvas(metadata).height
-  if (!variantCanvasIsStored(metadata) && imageUrls[0]) {
-    const probed = await probedCarouselFrameHeight(imageUrls[0])
-    if (probed) frameHeight = probed
+  if (!variantCanvasIsStored(metadata)) {
+    // No saved size and no readable first slide is not 4:5. Refuse before anything is painted.
+    const probed = imageUrls[0] ? await probedCarouselFrameHeight(imageUrls[0]) : null
+    if (!probed) return { ok: false, error: differentShape }
+    frameHeight = probed
   }
-  if (frameHeight !== HEIGHT) {
-    return { ok: false, error: 'This carousel was made at a different shape, so one slide cannot be redone without mixing the two shapes. Nothing was painted. Make the carousel again to change it; the new one comes out 4:5.' }
-  }
+  if (frameHeight !== HEIGHT) return { ok: false, error: differentShape }
   const slides = (Array.isArray(metadata.slides) ? metadata.slides : [])
     .filter((entry): entry is Record<string, unknown> & { position: number } => Boolean(entry) && typeof (entry as { position?: unknown }).position === 'number')
   const layoutMetrics = (Array.isArray(metadata.layout_metrics) ? metadata.layout_metrics : [])

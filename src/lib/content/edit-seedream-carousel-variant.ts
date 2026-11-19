@@ -16,7 +16,7 @@ import {
 import { EDIT_VISIBLE_CHANGE_KEY } from '@/lib/content/slide-edit-card'
 import { slideEditVisibleChange } from '@/lib/content/slide-edit-visible-change'
 import { probedCarouselFrameHeight } from '@/lib/content/carousel-slide-canvas'
-import { CAROUSEL_3_4_RENDER_HEIGHT } from '@/lib/content/carousel-render-contract'
+import { CAROUSEL_RENDER_HEIGHT } from '@/lib/content/carousel-render-contract'
 import { readVariantCanvas, variantCanvasIsStored } from '@/lib/content/variant-canvas'
 import { safeFetch } from '@/lib/net/safe-fetch'
 
@@ -59,7 +59,8 @@ export async function persistSeedreamCarouselEditResult(params: {
   if (!variantCanvasIsStored(source.renderMetadata)) {
     const first = source.imageUrls[0]
     const probed = first ? await probedCarouselFrameHeight(first) : null
-    if (probed === CAROUSEL_3_4_RENDER_HEIGHT) {
+    // A 3:4 slide, or a slide that could not be read, is refused before a row is saved.
+    if (probed !== CAROUSEL_RENDER_HEIGHT) {
       throw new Error('This carousel was made at a different shape, so one slide cannot be edited without mixing the two shapes. Nothing was changed.')
     }
   }

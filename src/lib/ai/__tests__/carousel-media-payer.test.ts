@@ -69,7 +69,8 @@ function fakeClient(rpcResult: { data: unknown; error: { message: string } | nul
     maybeSingle: vi.fn(async () => ({
       data: {
         id: 'var-1', content_output_id: 'out-1', client_workspace_id: 'ws-1',
-        image_urls: ['https://x/slide-1.png'], status: 'needs_review', method: 'ai_reference', render_metadata: null,
+        image_urls: ['https://x/slide-1.png'], status: 'needs_review', method: 'ai_reference',
+        render_metadata: { width: 1080, height: 1350 },
       },
       error: null,
     })),
