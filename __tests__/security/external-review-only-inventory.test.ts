@@ -55,6 +55,7 @@ const HOUSEKEEPING: Record<string, string> = {
   'api/settings/avatar/route.ts': 'own profile picture',
   'api/power-studio/resign-previews/route.ts': 'read-only: re-signs URLs of objects the caller owns',
   'api/connected-apps/[clientId]/route.ts': 'ENG-1986 — disconnect an MCP app from the caller\'s own account; only removes access, so everyone may (Andre, 14 Nov)',
+  'api/attribution/claim/route.ts': 'ENG-2212 — records the caller\'s own ad-click sign-up once and clears the click cookie; touches no workspace',
 }
 
 /** Refused for an external user by an inline staff/admin check (an external user is never staff). */
