@@ -13,12 +13,13 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { loadBrandEndCardSetting } from '@/lib/brand/end-card-setting'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
-import { loadWorkspaceHeadingFont } from '@/lib/brand/workspace-font'
+import { loadWorkspaceHeadingFont, type WorkspaceResolvedFont } from '@/lib/brand/workspace-font'
 import { referenceBrandColours, resolveCarouselTheme } from '@/lib/content/carousel-theme'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
 import { findPersonalWorkspaceId } from '@/lib/workspace/provision-personal-workspace'
 
 import { captionLookFromBrand, DEFAULT_AD_CAPTION_LOOK, type AdCaptionLook, type BrandCaptionInputs } from './ad-caption-look'
+import { catalogStaticFace } from '@/lib/brand/catalog-static-face'
 
 const MAX_LOGO_BYTES = 10 * 1024 * 1024
 const MAX_FONT_BYTES = 8 * 1024 * 1024
@@ -50,6 +51,26 @@ async function loadLogo(service: SupabaseClient, workspaceId: string): Promise<B
   return Buffer.from(await blob.arrayBuffer())
 }
 
+/**
+ * The file libass burns the captions with, for the brand's heading font, or null for the default face.
+ *
+ * ENG-2204 — a catalogue font is stored as a variable file, and libass does not use one: tried 19 Nov
+ * with Libre Franklin, the captions came out in the system's default sans. Its static Bold face, named
+ * as the family, is used instead; without one, the default face is kept.
+ */
+export function captionFontFor(loaded: Pick<WorkspaceResolvedFont, 'family' | 'dataUrl' | 'source' | 'variable'>): BrandCaptionInputs['font'] {
+  if (loaded.source === 'system_catalog' && loaded.variable) {
+    const bold = catalogStaticFace(loaded.family, 700)
+    return bold ? { family: loaded.family, fileName: 'brand.ttf', bytes: bold.bytes } : null
+  }
+  const parts = loaded.dataUrl.match(FONT_FILE)
+  // A woff face is skipped: libass reads TrueType/OpenType files.
+  if (!parts || /woff/i.test(parts[1] ?? '')) return null
+  const bytes = Buffer.from(parts[2] ?? '', 'base64')
+  if (bytes.length === 0 || bytes.length > MAX_FONT_BYTES) return null
+  return { family: loaded.family, fileName: `brand.${fontExtension(parts[1] ?? '')}`, bytes }
+}
+
 /** The look for a workspace. Exported for the local proof script and tests. */
 export async function loadAdCaptionLookForWorkspace(service: SupabaseClient, workspaceId: string): Promise<AdCaptionLook> {
   const identity = await loadBrandIdentity(workspaceId, service, { suppressGuidelineApprovalAlert: true }).catch(() => null)
@@ -59,16 +80,9 @@ export async function loadAdCaptionLookForWorkspace(service: SupabaseClient, wor
   let font: BrandCaptionInputs['font'] = null
   if (theme?.headingFont) {
     const loaded = await loadWorkspaceHeadingFont(service, workspaceId, theme.headingFont).catch(() => null)
-    const parts = loaded?.dataUrl.match(FONT_FILE)
     // The theme's stand-in face (no font in the visual identity) counts only when the brand picked a font.
     const standIn = theme.headingFont === NO_HEADING_FONT && !loaded?.chosen
-    // A woff face is skipped: libass reads TrueType/OpenType files.
-    if (loaded && parts && !standIn && !/woff/i.test(parts[1] ?? '')) {
-      const bytes = Buffer.from(parts[2] ?? '', 'base64')
-      if (bytes.length > 0 && bytes.length <= MAX_FONT_BYTES) {
-        font = { family: loaded.family, fileName: `brand.${fontExtension(parts[1] ?? '')}`, bytes }
-      }
-    }
+    font = loaded && !standIn ? captionFontFor(loaded) : null
   }
 
   const [logo, endCard] = await Promise.all([

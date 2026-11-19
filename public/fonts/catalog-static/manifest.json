@@ -4,7 +4,10 @@
     "family": "Anton",
     "weights": [
       400
-    ]
+    ],
+    "widthRatio": {
+      "400": 0.804
+    }
   },
   "archivo": {
     "category": "sans",
@@ -12,7 +15,11 @@
     "weights": [
       400,
       700
-    ]
+    ],
+    "widthRatio": {
+      "400": 0.948,
+      "700": 0.947
+    }
   },
   "barlowcondensed": {
     "category": "condensed_sans",
@@ -20,7 +27,11 @@
     "weights": [
       400,
       700
-    ]
+    ],
+    "widthRatio": {
+      "400": 0.676,
+      "700": 0.688
+    }
   },
   "baskervville": {
     "category": "serif",
@@ -28,14 +39,21 @@
     "weights": [
       400,
       700
-    ]
+    ],
+    "widthRatio": {
+      "400": 0.965,
+      "700": 0.957
+    }
   },
   "bebasneue": {
     "category": "condensed_sans",
     "family": "Bebas Neue",
     "weights": [
       400
-    ]
+    ],
+    "widthRatio": {
+      "400": 0.669
+    }
   },
   "bitter": {
     "category": "serif",
@@ -43,7 +61,11 @@
     "weights": [
       400,
       700
-    ]
+    ],
+    "widthRatio": {
+      "400": 0.925,
+      "700": 0.895
+    }
   },
   "bodonimoda": {
     "category": "serif",
@@ -51,7 +73,11 @@
     "weights": [
       400,
       700
-    ]
+    ],
+    "widthRatio": {
+      "400": 0.956,
+      "700": 0.977
+    }
   },
   "fraunces": {
     "category": "serif",
@@ -59,7 +85,11 @@
     "weights": [
       400,
       700
-    ]
+    ],
+    "widthRatio": {
+      "400": 0.976,
+      "700": 0.995
+    }
   },
   "inter": {
     "category": "sans",
@@ -67,7 +97,11 @@
     "weights": [
       400,
       700
-    ]
+    ],
+    "widthRatio": {
+      "400": 0.967,
+      "700": 0.952
+    }
   },
   "librebaskerville": {
     "category": "serif",
@@ -75,7 +109,11 @@
     "weights": [
       400,
       700
-    ]
+    ],
+    "widthRatio": {
+      "400": 1.099,
+      "700": 1.093
+    }
   },
   "librefranklin": {
     "category": "sans",
@@ -83,7 +121,11 @@
     "weights": [
       400,
       700
-    ]
+    ],
+    "widthRatio": {
+      "400": 0.966,
+      "700": 0.97
+    }
   },
   "montserrat": {
     "category": "sans",
@@ -91,7 +133,11 @@
     "weights": [
       400,
       700
-    ]
+    ],
+    "widthRatio": {
+      "400": 1.0,
+      "700": 1.0
+    }
   },
   "newsreader": {
     "category": "serif",
@@ -99,7 +145,11 @@
     "weights": [
       400,
       700
-    ]
+    ],
+    "widthRatio": {
+      "400": 0.932,
+      "700": 0.961
+    }
   },
   "nunito": {
     "category": "sans",
@@ -107,7 +157,11 @@
     "weights": [
       400,
       700
-    ]
+    ],
+    "widthRatio": {
+      "400": 0.946,
+      "700": 0.938
+    }
   },
   "opensans": {
     "category": "sans",
@@ -115,7 +169,11 @@
     "weights": [
       400,
       700
-    ]
+    ],
+    "widthRatio": {
+      "400": 0.938,
+      "700": 0.94
+    }
   },
   "oswald": {
     "category": "condensed_sans",
@@ -123,7 +181,11 @@
     "weights": [
       400,
       700
-    ]
+    ],
+    "widthRatio": {
+      "400": 0.733,
+      "700": 0.778
+    }
   },
   "outfit": {
     "category": "sans",
@@ -131,7 +193,11 @@
     "weights": [
       400,
       700
-    ]
+    ],
+    "widthRatio": {
+      "400": 0.915,
+      "700": 0.909
+    }
   },
   "overpass": {
     "category": "sans",
@@ -139,7 +205,11 @@
     "weights": [
       400,
       700
-    ]
+    ],
+    "widthRatio": {
+      "400": 0.916,
+      "700": 0.912
+    }
   },
   "playfairdisplay": {
     "category": "serif",
@@ -147,7 +217,11 @@
     "weights": [
       400,
       700
-    ]
+    ],
+    "widthRatio": {
+      "400": 0.89,
+      "700": 0.91
+    }
   },
   "roboto": {
     "category": "sans",
@@ -155,7 +229,11 @@
     "weights": [
       400,
       700
-    ]
+    ],
+    "widthRatio": {
+      "400": 0.899,
+      "700": 0.881
+    }
   },
   "robotocondensed": {
     "category": "condensed_sans",
@@ -163,7 +241,11 @@
     "weights": [
       400,
       700
-    ]
+    ],
+    "widthRatio": {
+      "400": 0.796,
+      "700": 0.774
+    }
   },
   "sairasemicondensed": {
     "category": "condensed_sans",
@@ -171,7 +253,11 @@
     "weights": [
       400,
       700
-    ]
+    ],
+    "widthRatio": {
+      "400": 0.831,
+      "700": 0.803
+    }
   },
   "sourceserif4": {
     "category": "serif",
@@ -179,7 +265,11 @@
     "weights": [
       400,
       700
-    ]
+    ],
+    "widthRatio": {
+      "400": 0.897,
+      "700": 0.882
+    }
   },
   "worksans": {
     "category": "sans",
@@ -187,6 +277,10 @@
     "weights": [
       400,
       700
-    ]
+    ],
+    "widthRatio": {
+      "400": 0.992,
+      "700": 0.95
+    }
   }
 }

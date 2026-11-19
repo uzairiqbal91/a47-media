@@ -47,8 +47,11 @@ describe('Next.js server package configuration', () => {
     expect(config.outputFileTracingIncludes?.['/api/internal/showcase-logo']).toEqual(['./node_modules/showcase-ffmpeg/ffmpeg'])
     expect(config.outputFileTracingIncludes?.['/api/internal/ad-captions']).toEqual([
       './node_modules/showcase-ffmpeg/ffmpeg',
-      './public/fonts/catalog-static/inter-700.ttf',
+      './public/fonts/catalog-static/**',
     ])
+    // ENG-2204 — carousels and captions draw a brand's chosen catalogue font from these static faces.
+    expect(config.outputFileTracingIncludes?.['/api/**']).toContain('./public/fonts/catalog-static/**')
+    expect(config.outputFileTracingIncludes?.['/.well-known/workflow/**']).toContain('./public/fonts/catalog-static/**')
     expect(config.outputFileTracingExcludes?.['*']).not.toContain('./node_modules/showcase-ffmpeg/ffmpeg')
     const captionExcludes = config.outputFileTracingExcludes?.['/api/internal/ad-captions'] ?? []
     expect(captionExcludes.join(' ')).not.toContain('ttf')

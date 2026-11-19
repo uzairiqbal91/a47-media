@@ -3820,6 +3820,14 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Body font was substituted',
     detail: 'The intended body font did not load, so the browser used a fallback font.',
   },
+  chosen_heading_font_unavailable: {
+    label: 'Brand heading font was substituted',
+    detail: 'The brand chose a heading font from A47\'s list, but it could not be loaded for this slide, so a stand-in font was used.',
+  },
+  chosen_body_font_unavailable: {
+    label: 'Brand body font was substituted',
+    detail: 'The brand chose a body font from A47\'s list, but it could not be loaded for this slide, so a stand-in font was used.',
+  },
   headline_overflow: {
     label: 'Headline may overflow',
     detail: 'The headline exceeded its measured text area and should be checked visually.',
