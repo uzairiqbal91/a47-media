@@ -12,7 +12,7 @@ import type { CarouselNormalizedBox } from '@/lib/content/carousel-style-profile
 import { safeLogoPlacement } from '@/lib/brand/logo-placement'
 import { carouselPaintSize } from '@/lib/brand/style-generation-plan'
 
-/** Seedream's larger 3:4 paint (and any other size) becomes the product canvas. `contain` does not crop. */
+/** Seedream's larger 4:5 paint (and any other size) becomes the product canvas. `contain` does not crop. */
 export async function fitPaintedToCarousel(bytes: Buffer): Promise<Buffer> {
   const { width, height } = carouselPaintSize()
   const meta = await sharp(bytes).metadata()

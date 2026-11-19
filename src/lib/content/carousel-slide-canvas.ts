@@ -1,19 +1,19 @@
 import sharp from 'sharp'
-
-import { CAROUSEL_RENDER_WIDTH } from '@/lib/content/carousel-render-contract'
+import { CAROUSEL_ASPECT_RATIO, CAROUSEL_RENDER_WIDTH, snapCarouselFrameHeight } from '@/lib/content/carousel-render-contract'
 import { aspectRatioLabel } from '@/lib/media/aspect-ratio-label'
+import { downloadStoredImageAsBase64 } from '@/lib/storage/stored-picture-fetch'
 
 export interface CarouselSlideCanvas {
   width: number
   height: number
-  /** The shape for an image model and a prompt, e.g. "3:4". */
+  /** The shape for an image model and a prompt, e.g. "4:5". */
   aspectRatio: string
 }
 
 /**
- * ENG-1591 — the canvas a finished slide was made on, read from the slide itself: 1080x1440 since the
- * 3:4 switch, 1080x1350 before it. The rebuild and export steps work on that canvas, so an old 4:5
- * slide is never squashed into 3:4 (or a new one into 4:5).
+ * The canvas a finished slide was made on, read from the slide itself. A new render is 1080x1350.
+ * A deck painted 3:4 is still 1080x1440. Rebuild and export use that canvas, so a stored 3:4 slide
+ * is never squashed into 4:5.
  */
 export async function carouselSlideCanvas(source: Buffer): Promise<CarouselSlideCanvas> {
   const meta = await sharp(source).metadata()
@@ -24,6 +24,25 @@ export async function carouselSlideCanvas(source: Buffer): Promise<CarouselSlide
   return {
     width: CAROUSEL_RENDER_WIDTH,
     height: canvasHeight,
-    aspectRatio: aspectRatioLabel(CAROUSEL_RENDER_WIDTH, canvasHeight) ?? '3:4',
+    aspectRatio: aspectRatioLabel(CAROUSEL_RENDER_WIDTH, canvasHeight) ?? CAROUSEL_ASPECT_RATIO,
   }
+}
+
+/**
+ * The frame a finished slide's pixels belong to: 1350 or 1440, from the picture itself.
+ * Null when the picture cannot be read.
+ */
+export async function snappedCarouselSlideHeight(source: Buffer): Promise<number | null> {
+  const meta = await sharp(source).metadata().catch(() => null)
+  const width = meta?.autoOrient?.width ?? meta?.width
+  const height = meta?.autoOrient?.height ?? meta?.height
+  if (!width || !height) return null
+  return snapCarouselFrameHeight((CAROUSEL_RENDER_WIDTH * height) / width)
+}
+
+/** The first stored slide's frame, when the render row saved no width and height. Null when it cannot be read. */
+export async function probedCarouselFrameHeight(url: string): Promise<number | null> {
+  const downloaded = await downloadStoredImageAsBase64(url).catch(() => null)
+  if (!downloaded?.base64) return null
+  return snappedCarouselSlideHeight(Buffer.from(downloaded.base64, 'base64'))
 }

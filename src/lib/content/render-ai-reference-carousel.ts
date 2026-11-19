@@ -138,7 +138,8 @@ import {
   slideCarriesStoryPicture,
   type PaintHedgeRecord,
 } from '@/lib/content/carousel-paint-hedge'
-import { readVariantCanvas } from '@/lib/content/variant-canvas'
+import { readVariantCanvas, variantCanvasIsStored } from '@/lib/content/variant-canvas'
+import { probedCarouselFrameHeight } from '@/lib/content/carousel-slide-canvas'
 import {
   CAROUSEL_ASPECT_RATIO,
   CAROUSEL_RENDER_HEIGHT,
@@ -255,8 +256,8 @@ export const WIDTH = CAROUSEL_RENDER_WIDTH
 export const HEIGHT = CAROUSEL_RENDER_HEIGHT
 
 /**
- * ENG-853 — the size the Seedream rung is asked for: the slide's shape at twice its size (2160x2880
- * since ENG-1591's 3:4, 6.2 MP; it was 2160x2700 at 4:5).
+ * ENG-853 — the size the Seedream rung is asked for: the slide's shape at twice its size (2160x2700
+ * for a 4:5 slide, 5.8 MP). A stored 3:4 deck is not repainted by this constant.
  *
  * Seedream 5.0 Lite refuses anything under 3,686,400 px ("image size must be at least 3686400
  * pixels", prod variant d626ef25, 17 Sept), and the slide itself is about 1.5 MP — so this rung,
@@ -598,15 +599,16 @@ function ownStyleReferenceUrl(manifest: CarouselReferenceManifest): string | und
  * ENG-711 — the canvas a model really paints on, so the prompt's safe area is stated for THAT canvas.
  *
  * GPT Image has no 4:5: `openrouter.ts` sends 3:4, and 1080x1440 painted rows become a 1080x1350
- * slide — 90 rows go. The prompt used to describe a 1080x1350 canvas with margins the model never
- * had, and 35% of a week's slides (343 measured, 2026-09-10 → 16) ended with text inside the bottom
- * margin, 15% cut through. Telling the model the truth moved nothing (measured 2026-09-16: it keeps
- * ~45–56 px above ITS bottom edge whatever number it is given), so ENG-712 chooses WHICH 90 rows go
- * from the words themselves — see {@link normalizePaintedSlide}. Seedream paints the slide's shape
- * exactly ({@link CAROUSEL_SEEDREAM_SIZE}, scaled down to the slide), so nothing of it is trimmed.
+ * slide. 45 rows go off each end (`cropPxFor`). The prompt used to describe a 1080x1350 canvas with
+ * margins the model never had, and 35% of a week's slides (343 measured, 2026-09-10 to 16) ended
+ * with text inside the bottom margin, 15% cut through. Telling the model the truth moved nothing
+ * (measured 2026-09-16: it keeps about 45 to 56 px above ITS bottom edge whatever number it is
+ * given), so ENG-712 chooses which 90 rows go from the words themselves. See
+ * {@link normalizePaintedSlide}. Seedream paints the slide's shape exactly
+ * ({@link CAROUSEL_SEEDREAM_SIZE}, scaled down to the slide), so nothing of it is trimmed.
  *
- * ENG-1591 — the carousel is 3:4 now, the same shape GPT Image paints, so a carousel slide loses no
- * rows (`cropPxFor` is 0). The trim still applies to a 4:5 Graphic.
+ * A deck already stored at 3:4 is not repainted one slide at a time. The trim still applies to a
+ * 4:5 Graphic the same way.
  */
 export function providerCanvasFor(model: string): CarouselAiProviderCanvas | undefined {
   return isGptImageModelId(model) ? { aspect: GPT_IMAGE_PROVIDER_ASPECT } : undefined
@@ -725,7 +727,7 @@ export async function normalizePaintedSlide(params: {
   ocr: CarouselOcrWorker | null
   contract: PaintedTextBoundary
   brandTokens: Set<string>
-  /** ENG-708 — the canvas to keep. A carousel slide is always the carousel canvas (1080x1440); a Graphic's shape varies. */
+  /** ENG-708 — the canvas to keep. A new carousel slide is 1080x1350. A Graphic's shape varies. */
   target?: { width: number; height: number }
   /**
    * ENG-993 — the box the painter was told to paint the LOGO in, normalized on the delivered slide
@@ -1440,10 +1442,16 @@ export async function loadRepaintSource(
     return { ok: false, error: 'The slides to keep and to paint do not line up with that render, so no slide was painted.' }
   }
   const metadata = (row.render_metadata && typeof row.render_metadata === 'object' ? row.render_metadata : {}) as Record<string, unknown>
-  // ENG-1591 — a deck painted 4:5 before the 3:4 switch: a slide painted now would be 3:4 beside its
-  // 4:5 slides, and Instagram cuts every slide to the first one's shape.
-  if (readVariantCanvas(metadata).height !== HEIGHT) {
-    return { ok: false, error: 'This carousel was made in the old 4:5 shape, before carousels moved to 3:4, so one slide cannot be redone without mixing the two shapes. Nothing was painted. Make the carousel again to change it; the new one comes out 3:4.' }
+  // A slide painted now is the current frame. A deck stored at another height would mix the two
+  // shapes, and Instagram cuts every slide to the first one's shape. A row that saved no size is
+  // read from its first slide, so a 3:4 deck is not treated as 4:5.
+  let frameHeight = readVariantCanvas(metadata).height
+  if (!variantCanvasIsStored(metadata) && imageUrls[0]) {
+    const probed = await probedCarouselFrameHeight(imageUrls[0])
+    if (probed) frameHeight = probed
+  }
+  if (frameHeight !== HEIGHT) {
+    return { ok: false, error: 'This carousel was made at a different shape, so one slide cannot be redone without mixing the two shapes. Nothing was painted. Make the carousel again to change it; the new one comes out 4:5.' }
   }
   const slides = (Array.isArray(metadata.slides) ? metadata.slides : [])
     .filter((entry): entry is Record<string, unknown> & { position: number } => Boolean(entry) && typeof (entry as { position?: unknown }).position === 'number')

@@ -1051,7 +1051,7 @@ function SlideViewer({
   contentId,
   items,
   variantId,
-  aspect = '3 / 4',
+  aspect = '1080 / 1350',
   renderState,
   readOnly = false,
 }: {

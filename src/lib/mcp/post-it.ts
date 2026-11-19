@@ -59,6 +59,11 @@ export type ReadyPost = {
   version: string
   /** Render rows bound into `version`. Empty when this output has none. */
   renderKey?: string
+  /**
+   * True when the selected render saved a 4:5 canvas. Absent when the size is unknown,
+   * which keeps the crop note (a stored 3:4 draft still shows it).
+   */
+  picturesAlreadyFeedFrame?: boolean
 }
 
 export type ChannelAccount = {
@@ -417,6 +422,7 @@ async function preview(
     mediaUrls: opened.displayUrls,
     mediaNotes: opened.notes,
     mediaKind: post.mediaKind,
+    picturesAlreadyFeedFrame: post.picturesAlreadyFeedFrame === true,
     aiScore: ready.aiScore,
     postedToday: stats.count,
     dailyCap: cap,

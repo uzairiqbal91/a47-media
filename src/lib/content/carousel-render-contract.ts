@@ -1,16 +1,39 @@
 export const CAROUSEL_RENDER_WIDTH = 1080 as const
 /**
- * ENG-1591 — carousels are 3:4 (1080x1440). ENG-1542 posted a 1080x1440 carousel through Post for Me
- * and Instagram kept every slide whole. Flare, the main painter, paints 3:4, so nothing is trimmed.
+ * New carousel renders are 4:5, the same frame Instagram shows in the feed (1080x1350).
+ * A slide this size is not cropped again at post time. GPT Image still paints 3:4 and the
+ * renderer centre-crops that paint down to this frame.
  */
-export const CAROUSEL_RENDER_HEIGHT = 1440 as const
-/** ENG-1591 — the shape the painters are asked for; matches the canvas above. */
-export const CAROUSEL_ASPECT_RATIO = '3:4' as const
+export const CAROUSEL_RENDER_HEIGHT = 1350 as const
+/** The shape new renders ask the painters for. Matches the canvas above. */
+export const CAROUSEL_ASPECT_RATIO = '4:5' as const
 /**
- * ENG-1591 — the 4:5 canvas every carousel had before the switch. Rows that saved no size are this
- * one, and the 4:5 Graphic's type minimums are measured against it.
+ * Slides painted while the default was 3:4 (ENG-1591). Those drafts stay this tall.
+ * Posting still centre-crops them to the feed frame. Do not rewrite their stored size.
+ */
+export const CAROUSEL_3_4_RENDER_HEIGHT = 1440 as const
+/**
+ * Rows that saved no size were painted on the 4:5 canvas, and the type minimums are measured
+ * against it. Same number as {@link CAROUSEL_RENDER_HEIGHT}.
  */
 export const LEGACY_CAROUSEL_RENDER_HEIGHT = 1350 as const
+
+/**
+ * The two frames a carousel slide is: the new 4:5, or a stored 3:4 deck.
+ * An equal distance keeps 4:5.
+ */
+export function snapCarouselFrameHeight(height: number): number {
+  const shapes = [CAROUSEL_RENDER_HEIGHT, CAROUSEL_3_4_RENDER_HEIGHT]
+  return shapes.reduce((best, candidate) =>
+    Math.abs(height - candidate) < Math.abs(height - best) ? candidate : best)
+}
+
+/** True when a stored canvas is already the feed frame. An unknown or 3:4 size is not. */
+export function carouselCanvasMatchesFeedFrame(width: number, height: number): boolean {
+  if (!(width > 0) || !(height > 0)) return false
+  const target = CAROUSEL_RENDER_WIDTH / CAROUSEL_RENDER_HEIGHT
+  return Math.abs(width / height - target) <= 0.015
+}
 
 export type CarouselSlideKind = 'cover' | 'news' | 'receipt' | 'decode' | 'close'
 export type CarouselAssetType = 'real_photo' | 'ai_fallback' | 'typographic_fallback'
@@ -257,7 +280,7 @@ export interface CarouselRenderInput {
   runId: string
   contentOutputId: string
   width: typeof CAROUSEL_RENDER_WIDTH
-  /** CAROUSEL_RENDER_HEIGHT for a render; an export of a deck painted 4:5 describes its 1350 slides. */
+  /** CAROUSEL_RENDER_HEIGHT for a new render. An export of a deck painted 3:4 describes its 1440 slides. */
   height: number
   theme: CarouselRenderTheme
   styleProfile: CarouselStyleProfile

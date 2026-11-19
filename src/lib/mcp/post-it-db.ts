@@ -3,6 +3,7 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { carouselCanvasMatchesFeedFrame } from '@/lib/content/carousel-render-contract'
 import { readCaptionRecord } from '@/lib/ads/burn-ad-captions'
 import { resolveAutomationTimezone } from '@/lib/automation/manage'
 import { PostItSetupError, type ApprovalRecord, type ChannelAccount, type ClaimResult, type DayStats, type PostItStore, type ReadyPost, type ReadyQueue } from '@/lib/mcp/post-it'
@@ -241,12 +242,50 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
     return new Map([...grouped].map(([id, variants]) => [id, postItRenderKey(variants)]))
   }
 
+  async function feedFramesFor(outputIds: string[]): Promise<Map<string, boolean>> {
+    const frames = new Map<string, boolean>()
+    for (let index = 0; index < outputIds.length; index += ID_CHUNK) {
+      const chunk = outputIds.slice(index, index + ID_CHUNK)
+      const { data, error } = await service
+        .from('content_render_variants')
+        .select('content_output_id, is_selected, render_metadata, created_at')
+        .eq('is_selected', true)
+        .in('content_output_id', chunk)
+      if (error) throw new Error(error.message)
+      const newest = new Map<string, string>()
+      for (const row of data ?? []) {
+        const item = row as {
+          content_output_id?: unknown
+          render_metadata?: unknown
+          created_at?: unknown
+        }
+        if (typeof item.content_output_id !== 'string') continue
+        const createdAt = typeof item.created_at === 'string' ? item.created_at : ''
+        const seen = newest.get(item.content_output_id)
+        if (seen !== undefined && seen > createdAt) continue
+        newest.set(item.content_output_id, createdAt)
+        const meta = item.render_metadata && typeof item.render_metadata === 'object'
+          ? item.render_metadata as { width?: unknown; height?: unknown }
+          : null
+        const width = typeof meta?.width === 'number' ? meta.width : Number.NaN
+        const height = typeof meta?.height === 'number' ? meta.height : Number.NaN
+        frames.set(
+          item.content_output_id,
+          Number.isInteger(width) && Number.isInteger(height) && carouselCanvasMatchesFeedFrame(width, height),
+        )
+      }
+    }
+    return frames
+  }
+
   async function automationPosts(workspaceId: string, name: string, skip: Set<string>): Promise<DraftScan> {
     const runIds = await automationRunIds(workspaceId)
     if (runIds.length === 0) return { posts: [], pending: 0, skipped: 0, busy: 0 }
     const rows = await outputRows(workspaceId, runIds)
     const busyIds = await instagramBusy(rows.map((row) => String(row.id)), 'content_output_posts', 'content_output_id')
-    const renderKeys = await renderKeysFor(rows.map((row) => String(row.id)))
+    const outputIds = rows.map((row) => String(row.id))
+    const renderKeys = await renderKeysFor(outputIds)
+    const feedFrames = await feedFramesFor(outputIds)
     const posts: ReadyPost[] = []
     let pending = 0
     let skipped = 0
@@ -279,6 +318,7 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
         aiScore: scoreFromCheckPayload(row.guideline_verdict),
         createdAt: typeof row.created_at === 'string' ? row.created_at : new Date(0).toISOString(),
         renderKey,
+        ...(feedFrames.get(id) === true ? { picturesAlreadyFeedFrame: true } : {}),
         version: postItContentVersion({
           kind: 'content_output',
           id,

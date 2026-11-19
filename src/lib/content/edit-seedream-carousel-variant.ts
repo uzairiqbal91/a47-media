@@ -15,7 +15,9 @@ import {
 } from '@/lib/content/carousel-render-variants'
 import { EDIT_VISIBLE_CHANGE_KEY } from '@/lib/content/slide-edit-card'
 import { slideEditVisibleChange } from '@/lib/content/slide-edit-visible-change'
-import { readVariantCanvas } from '@/lib/content/variant-canvas'
+import { probedCarouselFrameHeight } from '@/lib/content/carousel-slide-canvas'
+import { CAROUSEL_3_4_RENDER_HEIGHT } from '@/lib/content/carousel-render-contract'
+import { readVariantCanvas, variantCanvasIsStored } from '@/lib/content/variant-canvas'
 import { safeFetch } from '@/lib/net/safe-fetch'
 
 const PROMPT_VERSION = 'carousel-seedream-edit-v1'
@@ -53,6 +55,13 @@ export async function persistSeedreamCarouselEditResult(params: {
       .single()
     if (error || !data) throw new Error('AI carousel render variant was not found.')
     source = mapCarouselRenderVariant(data as Record<string, unknown>)
+  }
+  if (!variantCanvasIsStored(source.renderMetadata)) {
+    const first = source.imageUrls[0]
+    const probed = first ? await probedCarouselFrameHeight(first) : null
+    if (probed === CAROUSEL_3_4_RENDER_HEIGHT) {
+      throw new Error('This carousel was made at a different shape, so one slide cannot be edited without mixing the two shapes. Nothing was changed.')
+    }
   }
   const variant = await createCarouselRenderVariant({
     client: params.client,

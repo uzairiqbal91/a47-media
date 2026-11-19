@@ -213,11 +213,12 @@ export function referencePhotoSpots(profile: CarouselStyleProfile | undefined, p
 export const PHOTO_SPACE_MIN_SIDE_SHARE = 0.15
 
 /**
- * ENG-1977 (production 22c79ae2, 8 Nov) — the line above was measured on 4:5 slides, as 15% of 1350 px:
- * 202 px. ENG-1591 made slides 3:4 (1080x1440), and the same share of the taller slide is 216 px, so a
- * copied look's four 210x315 arches on its cover all fell under it: no window, and the cover went to a
- * bare template. The slides only got taller, never wider, and a photo space is no smaller for that: the
- * line stays the measured 202 px, scaled with the slide's WIDTH (a 4:5 slide keeps it exactly).
+ * The line was measured on 4:5 slides, as 15% of 1350 px: 202 px. While the default was 3:4
+ * (1080x1440) the same share of that taller slide was 216 px, so a copied look's four 210x315
+ * arches on its cover all fell under it: no window, and the cover went to a bare template. The
+ * slides only got taller, never wider, and a photo space is no smaller for that: the line stays
+ * the measured 202 px, scaled with the slide's WIDTH. A new 4:5 slide and a stored 3:4 slide both
+ * keep it.
  */
 const PHOTO_SPACE_MIN_SIDE_OF_WIDTH = PHOTO_SPACE_MIN_SIDE_SHARE * LEGACY_CAROUSEL_RENDER_HEIGHT / CAROUSEL_RENDER_WIDTH
 

@@ -168,13 +168,13 @@ describe('the A to E axis', () => {
     expect(fitted.width).toBeGreaterThan(0)
   })
 
-  it('paints the carousel size, and asks Seedream for a 3:4 picture under its pixel cap', () => {
-    expect(carouselPaintSize()).toEqual({ width: 1080, height: 1440, aspectRatio: '3:4' })
+  it('paints the carousel size, and asks Seedream for a 4:5 picture under its pixel cap', () => {
+    expect(carouselPaintSize()).toEqual({ width: 1080, height: 1350, aspectRatio: '4:5' })
     const seedream = seedreamStylePaintSize()
     expect(seedream.pixels).toBeLessThanOrEqual(SEEDREAM_PRO_MAX_PIXELS)
     expect(seedream.pixels).toBeGreaterThanOrEqual(3_686_400)
-    expect(seedream.width / seedream.height).toBeCloseTo(3 / 4)
-    expect(seedream.seedreamSize).toBe('1728x2304')
+    expect(seedream.width / seedream.height).toBeCloseTo(4 / 5)
+    expect(seedream.seedreamSize).toBe('1728x2160')
   })
 })
 
@@ -271,7 +271,7 @@ describe('previews do not write news', () => {
     expect(prompt).toContain(APPROVED[0])
     expect(prompt).not.toContain('Download the A47 app now')
     expect(prompt).toContain('1080')
-    expect(prompt).toContain('1440')
+    expect(prompt).toContain('1350')
     expect(prompt).toContain('Never blur a photo')
     expect(prompt).toContain('no box, no frame')
     const grey = slidePaintPrompt({ ...{
@@ -398,28 +398,28 @@ describe('checks on a slide', () => {
 })
 
 describe('the logo sits on top, and the canvas is not cropped', () => {
-  it('scales a Seedream-sized paint down to 1080×1440 without cutting the corner', async () => {
+  it('scales a Seedream-sized paint down to 1080×1350 without cutting the corner', async () => {
     const dot = await sharp({ create: { width: 200, height: 200, channels: 3, background: '#ff0000' } }).png().toBuffer()
-    const big = await sharp({ create: { width: 1728, height: 2304, channels: 3, background: '#ffffff' } })
+    const big = await sharp({ create: { width: 1728, height: 2160, channels: 3, background: '#ffffff' } })
       .composite([{ input: dot, left: 0, top: 0 }])
       .png()
       .toBuffer()
     const fitted = await fitPaintedToCarousel(big)
     const meta = await sharp(fitted).metadata()
     expect(meta.width).toBe(1080)
-    expect(meta.height).toBe(1440)
+    expect(meta.height).toBe(1350)
     const corner = await sharp(fitted).extract({ left: 4, top: 4, width: 1, height: 1 }).raw().toBuffer()
     expect(corner[0]).toBeGreaterThan(200)
     expect(corner[1]).toBeLessThan(40)
   })
 
   it('lays the logo file on the slide and keeps every logo pixel inside the frame', async () => {
-    const painted = await sharp({ create: { width: 1080, height: 1440, channels: 3, background: '#112244' } }).png().toBuffer()
+    const painted = await sharp({ create: { width: 1080, height: 1350, channels: 3, background: '#112244' } }).png().toBuffer()
     const logo = await sharp({ create: { width: 80, height: 40, channels: 4, background: { r: 255, g: 0, b: 0, alpha: 1 } } }).png().toBuffer()
     const laid = await layLogoOnPaintedSlide({ painted, logo })
     const meta = await sharp(laid.png).metadata()
     expect(meta.width).toBe(1080)
-    expect(meta.height).toBe(1440)
+    expect(meta.height).toBe(1350)
     const { data, info } = await sharp(laid.png).raw().toBuffer({ resolveWithObject: true })
     let red = 0
     for (let y = 0; y < info.height; y += 1) {

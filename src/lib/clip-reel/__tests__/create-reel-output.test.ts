@@ -164,6 +164,16 @@ describe('createClipReelContentOutput', () => {
     expect('morning_plan_item_id' in buildReelContent(PARAMS)).toBe(false)
   })
 
+  it('a video carousel records the height its video was cut to', () => {
+    expect(buildReelContent({
+      ...PARAMS,
+      kind: 'video_carousel',
+      videoCarouselOf: { carouselId: 'car-1', reelPieceId: 'reel-1' },
+      carouselFrameHeight: 1350,
+    }).carousel_frame_height).toBe(1350)
+    expect('carousel_frame_height' in buildReelContent(PARAMS)).toBe(false)
+  })
+
   it('anchors the exact duration preset, not whichever spec sorts first', async () => {
     // Without the preset lookup every reel anchors to '1-3 minute video' — a 24-second piece
     // labelled as one three times its length everywhere the spec name is shown.

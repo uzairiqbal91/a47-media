@@ -17,9 +17,9 @@ import { paintedTextSafeArea } from '@/lib/content/carousel-painted-text'
 import { DEFAULT_GRAPHIC_ASPECT_RATIO } from '@/lib/content/format-intent'
 
 describe('graphic canvas', () => {
-  it('maps every shape to a 1080-wide canvas; the carousel slide is 3:4 (ENG-1591), not a Graphic shape', () => {
+  it('maps every shape to a 1080-wide canvas; a new carousel slide is 4:5, the same frame as a 4:5 Graphic', () => {
     expect(graphicCanvasFor('4:5')).toEqual({ width: 1080, height: 1350 })
-    expect({ width: WIDTH, height: HEIGHT }).toEqual({ width: 1080, height: 1440 })
+    expect({ width: WIDTH, height: HEIGHT }).toEqual({ width: 1080, height: 1350 })
     expect(graphicCanvasFor('1:1')).toEqual({ width: 1080, height: 1080 })
     expect(graphicCanvasFor('9:16')).toEqual({ width: 1080, height: 1920 })
   })
@@ -30,10 +30,10 @@ describe('graphic canvas', () => {
     expect(graphicAspectRatioFrom('9:16')).toBe('9:16')
   })
 
-  it('only GPT Image at 4:5 paints a different (3:4) canvas and is trimmed; a 3:4 carousel is not', () => {
+  it('GPT Image at 4:5 paints a 3:4 canvas and is trimmed, including a new carousel', () => {
     expect(graphicProviderCanvasFor('gpt-image-2', '4:5')).toEqual({ aspect: { width: 3, height: 4 } })
     expect(graphicCropPxFor('gpt-image-2', '4:5')).toBe(45)
-    expect(cropPxFor('gpt-image-2')).toBe(0)
+    expect(cropPxFor('gpt-image-2')).toBe(45)
     for (const shape of ['1:1', '9:16'] as const) {
       expect(graphicProviderCanvasFor('gpt-image-2', shape)).toBeUndefined()
       expect(graphicCropPxFor('gpt-image-2', shape)).toBe(0)
@@ -136,8 +136,22 @@ describe('ENG-993 — normalizePaintedSlide keeps the painted logo (a 4:5 Graphi
     expect(out.geometry.crop_mark_short_px).toBeUndefined()
   })
 
-  it('ENG-1591 — a 3:4 carousel slide keeps every painted row: nothing is trimmed, the mark is whole', async () => {
-    const out = await normalizePaintedSlide({ bytes: await paintWithMark(), ocr: ocr as never, contract, brandTokens: new Set(), logoBox })
+  it('a new carousel centre-crops a 3:4 paint to 1080x1350', async () => {
+    const out = await normalizePaintedSlide({ bytes: await paintWithMark(), ocr: null, contract, brandTokens: new Set() })
+    const meta = await sharp(out.png).metadata()
+    expect([meta.width, meta.height]).toEqual([1080, 1350])
+    expect(out.geometry.crop_offset_px).toBe(45)
+  })
+
+  it('an explicit 3:4 target keeps every painted row', async () => {
+    const out = await normalizePaintedSlide({
+      bytes: await paintWithMark(),
+      ocr: ocr as never,
+      contract,
+      brandTokens: new Set(),
+      logoBox,
+      target: { width: 1080, height: 1440 },
+    })
     const meta = await sharp(out.png).metadata()
     expect([meta.width, meta.height]).toEqual([1080, 1440])
     expect(out.geometry.crop_offset_px ?? 0).toBe(0)

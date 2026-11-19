@@ -219,6 +219,8 @@ export type PostItPreviewCopy = {
   aiScore: number | null
   postedToday: number
   dailyCap: number
+  /** True when the stored pictures are already 4:5, so posting does not crop them. */
+  picturesAlreadyFeedFrame?: boolean
 }
 
 /** Text that stands alone when a host does not draw the widget. The approval id stays off this text. */
@@ -233,7 +235,7 @@ export function postItPreviewText(copy: PostItPreviewCopy): string {
     copy.caption.trim(),
     '',
     ...mediaPreviewLines(copy.mediaUrls, copy.mediaNotes ?? [], copy.mediaKind),
-    ...(copy.mediaKind === 'image' && copy.mediaUrls.length > 0
+    ...(copy.mediaKind === 'image' && copy.mediaUrls.length > 0 && copy.picturesAlreadyFeedFrame !== true
       ? ['When this is posted, each picture is cropped to 4:5. This preview still shows the full picture.']
       : []),
     score,

@@ -61,12 +61,37 @@ describe('instagram feed pictures', () => {
   })
 
   it('keeps a 4:5 slide full frame at 1080x1350 jpeg', async () => {
-    const source = await painted(1080, 1350, 'none')
+    const mark = await sharp({
+      create: { width: 48, height: 48, channels: 3, background: { r: 255, g: 0, b: 0 } },
+    }).png().toBuffer()
+    const source = await sharp(await painted(1080, 1350, 'none')).composite([
+      { input: mark, left: 0, top: 0 },
+      { input: mark, left: 1080 - 48, top: 0 },
+      { input: mark, left: 0, top: 1350 - 48 },
+      { input: mark, left: 1080 - 48, top: 1350 - 48 },
+    ]).png().toBuffer()
     const fitted = await fitInstagramFeedImage(source)
     const meta = await sharp(fitted).metadata()
     expect(meta.format).toBe('jpeg')
     expect(meta.width).toBe(1080)
     expect(meta.height).toBe(1350)
+    const sample = async (left: number, top: number) => {
+      const { data } = await sharp(fitted).extract({ left, top, width: 1, height: 1 }).raw().toBuffer({ resolveWithObject: true })
+      return { r: data[0] ?? 0, g: data[1] ?? 0, b: data[2] ?? 0 }
+    }
+    for (const point of [
+      [8, 8],
+      [1080 - 16, 8],
+      [8, 1350 - 16],
+      [1080 - 16, 1350 - 16],
+    ] as const) {
+      const pixel = await sample(point[0], point[1])
+      expect(pixel.r).toBeGreaterThan(200)
+      expect(pixel.g).toBeLessThan(40)
+    }
+    const centre = await sample(540, 675)
+    expect(centre.g).toBeGreaterThan(150)
+    expect(centre.r).toBeLessThan(40)
   })
 
   it('center-crops a square so the side strips are gone', async () => {
