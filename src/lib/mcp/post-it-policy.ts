@@ -12,6 +12,11 @@ export const POST_IT_DAILY_CAP = 3
 export const POST_IT_ROLLOUT_DAY_CAP = 1
 export const POST_IT_MIN_GAP_MS = 3 * 60 * 60 * 1000
 export const POST_IT_APPROVAL_TTL_MS = 15 * 60 * 1000
+/**
+ * A text host confirms with post_id and no approval_id. That preview must be
+ * under 10 minutes old. A widget that sends approval_id keeps the 15 minute expiry.
+ */
+export const POST_IT_TEXT_CONFIRM_MAX_AGE_MS = 10 * 60 * 1000
 /** Below this, the preview warns. It does not block. */
 export const POST_IT_LOW_SCORE = 60
 /** How long a media check may take. HEAD first, then a one-byte GET if HEAD is not allowed. */
@@ -176,6 +181,19 @@ export type ApprovalBindRow = ApprovalBindInput & {
   expiresAt: string
 }
 
+export const TEXT_PREVIEW_TOO_OLD = 'This preview is no longer under 10 minutes old. Ask for a new preview before posting.'
+
+/**
+ * Text-only confirm. `ageMs` is measured on the database clock.
+ * Exactly 10 minutes is too old. The reply does not say "more than".
+ */
+export function textHostPreviewFailure(ageMs: number | null): string | null {
+  if (ageMs == null || !Number.isFinite(ageMs) || ageMs < 0 || ageMs >= POST_IT_TEXT_CONFIRM_MAX_AGE_MS) {
+    return TEXT_PREVIEW_TOO_OLD
+  }
+  return null
+}
+
 export function approvalBindFailure(row: ApprovalBindRow, expected: ApprovalBindInput): string | null {
   if (row.publisherId !== expected.publisherId) return 'This preview belongs to someone else.'
   if (row.workspaceId !== expected.workspaceId) return 'This preview is for a different brand.'
@@ -215,6 +233,9 @@ export function postItPreviewText(copy: PostItPreviewCopy): string {
     copy.caption.trim(),
     '',
     ...mediaPreviewLines(copy.mediaUrls, copy.mediaNotes ?? [], copy.mediaKind),
+    ...(copy.mediaKind === 'image' && copy.mediaUrls.length > 0
+      ? ['When this is posted, each picture is cropped to 4:5. This preview still shows the full picture.']
+      : []),
     score,
     ...(note ? [note] : []),
     `Today: ${copy.postedToday} of ${copy.dailyCap}`,

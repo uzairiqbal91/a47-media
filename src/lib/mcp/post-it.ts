@@ -24,6 +24,7 @@ import {
   postItPreviewText,
   postItScoreNote,
   POST_IT_APPROVAL_TTL_MS,
+  textHostPreviewFailure,
   POST_IT_CAPTION_NEEDED,
   POST_IT_MEDIA_GONE,
   POST_IT_INSTAGRAM_ONLY,
@@ -91,6 +92,8 @@ export type ApprovalRecord = {
   accountId: string
   handle: string
   expiresAt: string
+  /** When this preview was saved. Text confirms require it to be under 10 minutes old. */
+  createdAt: string
   consumedAt: string | null
   attemptStatus: PostItAttemptStatus | null
   resultText: string | null
@@ -122,6 +125,11 @@ export type PostItStore = {
     expiresAt: string
   }): Promise<ApprovalRecord>
   readApproval(id: string): Promise<ApprovalRecord | null>
+  /**
+   * Milliseconds since this preview was saved, from the database clock.
+   * Null when the row is missing. Text confirms use this instead of the app clock.
+   */
+  textPreviewAgeMs(id: string): Promise<number | null>
   /** Newest preview that was not replaced, for a text host that only has the post id. */
   latestUnvoidedApproval(input: {
     publisherId: string
@@ -483,6 +491,10 @@ async function confirmPost(
     contentVersion: post.version,
     accountId: instagram.accountId,
   })
+  if (!approvalId.success) {
+    const stale = textHostPreviewFailure(await store.textPreviewAgeMs(existing.id))
+    if (stale) return textResult(postItFailed(stale))
+  }
   if (bind) return textResult(postItFailed(bind))
   if (post.version !== postItContentVersion(post)) return textResult(LINK_SERVER_ERROR, true)
   if (!post.caption.trim()) return textResult(postItFailed(POST_IT_CAPTION_NEEDED))

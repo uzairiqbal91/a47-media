@@ -32,6 +32,8 @@ import {
 } from '@/lib/mcp/reference-images'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 import { MEDIA_READ_SCOPE, MEDIA_WRITE_SCOPE } from '@/lib/api/v1/api-key-auth'
+import { chooseVideoBrand, videoBrandFields, type VideoBrandChoice } from '@/lib/mcp/brand-videos'
+import { createServiceClient } from '@/lib/supabase/server'
 
 const CHAT_PHOTO_GUIDE = 'When the person attached a photo, including the first message of a new chat, call save_chat_photo on that same turn before you answer. ChatGPT passes the file as photo instead. Pass kind video to animate, or kind image for a new picture, and pass their words as prompt. The card saves that drop and continues. When they want a picture already in this library, or you need a reference and no photo is attached, call pick_reference on that same turn. The card lets them tap one or drop a new photo, then Generate. If the card is not visible, the reply is a numbered list. Pass that number as referenceChoice. Do not search by id. Do not show an id. Do not ask the person to type a follow-up.'
 
@@ -46,7 +48,24 @@ const prepareInput = z.object({
 const saveInput = z.object({
   prompt: z.string().trim().min(1).max(2000),
   kind: z.enum(['video', 'image']),
+  ...videoBrandFields,
 })
+
+/** ENG-2136: kind save only keeps the photo in the library: nothing is generated or charged. */
+const dropInput = z.object({
+  prompt: z.string().trim().max(2000).optional(),
+  kind: z.enum(['video', 'image', 'save']),
+  ...videoBrandFields,
+})
+
+const SAVE_ONLY_TEXT = 'Drop the photo in the card. It is saved in this library and nothing is generated or charged. Do not ask the person to type. Do not show an id. Without the card, once they have used the link the photo is saved: do not call latest_chat_photo or start anything.'
+
+/** ENG-2136: a host without the card starts the video itself, so the reply repeats the brand chosen here. */
+function brandLine(fields: { workspaceId: string } | { library: true } | Record<string, never>): string {
+  if ('workspaceId' in fields) return ` Without the card, pass workspaceId ${fields.workspaceId} to start_video with the photoToken.`
+  if ('library' in fields) return ' Without the card, pass library: true to start_video with the photoToken.'
+  return ''
+}
 
 const tokenInput = z.object({
   token: z.string().min(20).max(4000),
@@ -101,6 +120,19 @@ async function externalSpendRefused(publisherId: string): Promise<boolean> {
 
 const textResult = (text: string) => textToolResult(text)
 
+type BrandOpening = { ok: true; fields: { workspaceId: string } | { library: true } | Record<string, never> } | { ok: false; result: ReturnType<typeof errorText> | ReturnType<typeof textResult> }
+
+/**
+ * ENG-2136: a video's brand is chosen before the card opens, so the card's start files it under that
+ * brand (or keeps it in the library) without asking again. Images are not filed under a brand yet.
+ */
+async function brandForCard(publisherId: string, kind: string, choice: VideoBrandChoice): Promise<BrandOpening> {
+  if (kind !== 'video') return { ok: true, fields: {} }
+  const brand = await chooseVideoBrand(await createServiceClient(), publisherId, choice)
+  if (!brand.ok) return { ok: false, result: brand.isError ? errorText(brand.text) : textResult(brand.text) }
+  return { ok: true, fields: brand.workspaceId ? { workspaceId: brand.workspaceId } : { library: true } }
+}
+
 function chatPhotoUi() {
   return {
     csp: {
@@ -122,25 +154,30 @@ export function registerChatPhoto(server: Pick<McpServer, 'registerTool' | 'regi
     'save_chat_photo',
     {
       title: 'Save chat photo',
-      description: 'Open this on the same turn a photo is attached and the host did not pass a file. That includes a new chat whose first message is the photo. Pass kind video to animate, or kind image for a new picture, and pass their words as prompt. The card uploads that drop and starts it. Do not answer first. Do not search the library. For a picture already in the library, call pick_reference instead. Do not ask for an id. Do not show an id or a token. Do not ask the person to type a follow-up. If the card is visible, do not also paste the link. Hosts that cannot draw the card use the link in the reply, then latest_chat_photo with the same token. Free until a generation starts.',
-      inputSchema: saveInput,
+      description: 'Open this on the same turn a photo is attached and the host did not pass a file. That includes a new chat whose first message is the photo. Pass kind video to animate, or kind image for a new picture, and pass their words as prompt. Pass kind save when they only want the photo kept in this library: nothing is generated or charged. For a video for a brand, pass its workspaceId (or library: true for their own library); with several brands and neither, the reply asks which brand first. The card uploads that drop and starts it. Do not answer first. Do not search the library. For a picture already in the library, call pick_reference instead. Do not ask for an id. Do not show an id or a token. Do not ask the person to type a follow-up. If the card is visible, do not also paste the link. Hosts that cannot draw the card use the link in the reply, then latest_chat_photo with the same token. Free until a generation starts.',
+      inputSchema: dropInput,
       annotations: { readOnlyHint: false },
       _meta: { ui: { resourceUri: CHAT_PHOTO_URI, visibility: ['model', 'app'] } },
     },
-    async ({ prompt, kind }, ctx) => {
+    async ({ prompt: given, kind, workspaceId, library }, ctx) => {
       const actor = publisherFrom(ctx.http?.authInfo)
       if (!actor) return errorText(LINK_SERVER_ERROR)
       if (!actor.canSpend) return errorText(RECONNECT_FOR_WRITE)
       if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
+      const prompt = given?.trim() ?? ''
+      if (kind !== 'save' && !prompt) return errorText('Pass the person\'s words as prompt.')
+      const brand = await brandForCard(actor.publisherId, kind, { workspaceId, library })
+      if (!brand.ok) return brand.result
       const secret = requestSecret()
       if (!secret) return errorText(LINK_SERVER_ERROR)
       const photoId = randomUUID()
       const token = mintChatPhotoToken({ kind: 'request', publisherId: actor.publisherId, photoId }, secret)
       const origin = originFromHeaderList(await headerStore(ctx) ?? new Headers())
       const fallbackUrl = fallbackLinkForToken(token, origin)
+      const lead = kind === 'save' ? SAVE_ONLY_TEXT : 'Drop the photo in the card. It continues on its own. Do not ask the person to type. Do not show an id.'
       return textToolResult(
-        `Drop the photo in the card. It continues on its own. Do not ask the person to type. Do not show an id. If the card is not there, they can use this link once: ${fallbackUrl}`,
-        { token, prompt, kind, fallbackUrl },
+        `${lead} If the card is not there, they can use this link once: ${fallbackUrl}${brandLine(brand.fields)}`,
+        { token, prompt, kind, fallbackUrl, ...brand.fields },
       )
     },
   )
@@ -222,17 +259,19 @@ export function registerChatPhoto(server: Pick<McpServer, 'registerTool' | 'regi
     'pick_reference',
     {
       title: 'Pick a reference',
-      description: 'When the person wants a video or image from a picture already in this library, or you need a reference and no photo is attached, call this on that turn. Pass their words as prompt and kind video or image. The card shows recent pictures. They tap one or drop a new photo, then press Generate. Do not list ids. Do not start the generation yourself if the card is open. Hosts that cannot draw the card get a numbered list. Pass that number as referenceChoice. Do not show an id or a token. Free until Generate.',
+      description: 'When the person wants a video or image from a picture already in this library, or you need a reference and no photo is attached, call this on that turn. Pass their words as prompt and kind video or image. For a video for a brand, pass its workspaceId (or library: true), as for start_video. The card shows recent pictures. They tap one or drop a new photo, then press Generate. Do not list ids. Do not start the generation yourself if the card is open. Hosts that cannot draw the card get a numbered list. Pass that number as referenceChoice. Do not show an id or a token. Free until Generate.',
       inputSchema: saveInput,
       annotations: { readOnlyHint: true },
       _meta: { ui: { resourceUri: CHAT_PHOTO_URI, visibility: ['model', 'app'] } },
     },
-    async ({ prompt, kind }, ctx) => {
+    async ({ prompt, kind, workspaceId, library }, ctx) => {
       const actor = publisherFrom(ctx.http?.authInfo)
       if (!actor) return errorText(LINK_SERVER_ERROR)
       if (!actor.canRead) return errorText('This key cannot read the library.')
       if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
       if (!referenceCallAllowed(actor.publisherId)) return errorText(REFERENCE_RATE)
+      const brand = await brandForCard(actor.publisherId, kind, { workspaceId, library })
+      if (!brand.ok) return brand.result
       const page = await listReferenceImages(actor.publisherId)
       if (!page.ok) return errorText(page.message)
       const secret = requestSecret()
@@ -246,6 +285,7 @@ export function registerChatPhoto(server: Pick<McpServer, 'registerTool' | 'regi
         mode: 'pick',
         imageCost: `About ${formatUsageDollars(MCP_IMAGE_TYPICAL_CENTS)} of usage.`,
         ...(token ? { token } : {}),
+        ...brand.fields,
       })
     },
   )

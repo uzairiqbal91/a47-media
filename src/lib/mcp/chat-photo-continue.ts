@@ -20,11 +20,13 @@ export type ContinueCall = {
 export type ContinueCaller = (name: string, args: Record<string, unknown>) => Promise<ContinueCall>
 
 export async function continueDroppedPhoto(
-  input: { kind: 'video' | 'image'; prompt: string; token: string },
+  input: { kind: 'video' | 'image'; prompt: string; token: string; brand?: Record<string, unknown> },
   call: ContinueCaller,
 ): Promise<{ text: string; item: ContinueItem | null }> {
   const name = input.kind === 'image' ? 'start_image' : 'start_video'
-  const args: Record<string, unknown> = { prompt: input.prompt, photoToken: input.token }
+  // ENG-2136: a video keeps the brand chosen when the card opened, on the retry with the price too.
+  const brand = input.kind === 'video' ? input.brand ?? {} : {}
+  const args: Record<string, unknown> = { ...brand, prompt: input.prompt, photoToken: input.token }
   let result = await call(name, args)
   // ENG-2120: a quote is a normal answer now, so retry on the quote itself (no item yet, a confirmedUsageCents
   // line), never on the error flag. A started video has an item and no quote line, so it never repeats.

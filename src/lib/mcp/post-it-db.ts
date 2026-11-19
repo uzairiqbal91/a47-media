@@ -43,6 +43,7 @@ type ApprovalRow = {
   account_id: string
   handle: string
   expires_at: string
+  created_at?: string | null
   consumed_at: string | null
   attempt_status: ApprovalRecord['attemptStatus']
   result_text: string | null
@@ -93,6 +94,7 @@ function fromRow(row: ApprovalRow): ApprovalRecord {
     accountId: row.account_id,
     handle: row.handle,
     expiresAt: row.expires_at,
+    createdAt: typeof row.created_at === 'string' ? row.created_at : '',
     consumedAt: row.consumed_at,
     attemptStatus: row.attempt_status,
     resultText: row.result_text,
@@ -499,6 +501,12 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
         .maybeSingle()
       assertTable(error)
       return data ? fromRow(data as ApprovalRow) : null
+    },
+    async textPreviewAgeMs(id) {
+      const { data, error } = await service.rpc('post_it_text_preview_age_ms', { p_approval_id: id })
+      assertTable(error)
+      const age = typeof data === 'number' ? data : typeof data === 'string' ? Number(data) : Number.NaN
+      return Number.isFinite(age) ? age : null
     },
     async readApproval(id) {
       const { data, error } = await service.from('post_it_approvals').select('*').eq('id', id).maybeSingle()

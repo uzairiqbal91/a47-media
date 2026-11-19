@@ -33,12 +33,15 @@ import {
   POST_IT_NOT_CONFIRMED,
   POST_IT_REPLACED,
   POST_IT_SCORE_UNCHECKED,
+  POST_IT_TEXT_CONFIRM_MAX_AGE_MS,
+  TEXT_PREVIEW_TOO_OLD,
   dedupeCarouselSlides,
   postItContentVersion,
   postItRenderKey,
   postItDailyCap,
   postItOutcomeLine,
   postItPreviewText,
+  textHostPreviewFailure,
   probeMediaUrl,
   providerLinkExpired,
   readyQueueSummary,
@@ -89,6 +92,7 @@ function harness(options?: { role?: 'staff' | 'b2c'; cap?: number; pickWorkspace
   ]
   const approvals = new Map<string, ApprovalRecord>()
   const skipped = new Set<string>()
+  let now = new Date(NOW)
   let publishCalls = 0
   let publishImpl: PostItPublisher['publish'] = async () => ({ kind: 'not_confirmed' })
   let claimTail: Promise<void> = Promise.resolve()
@@ -172,6 +176,7 @@ function harness(options?: { role?: 'staff' | 'b2c'; cap?: number; pickWorkspace
         accountId: input.accountId,
         handle: input.handle,
         expiresAt: input.expiresAt,
+        createdAt: now.toISOString(),
         consumedAt: null,
         attemptStatus: null,
         resultText: null,
@@ -183,6 +188,13 @@ function harness(options?: { role?: 'staff' | 'b2c'; cap?: number; pickWorkspace
     async readApproval(id) {
       const row = approvals.get(id)
       return row ? { ...row } : null
+    },
+    async textPreviewAgeMs(id) {
+      const row = approvals.get(id)
+      if (!row) return null
+      const created = Date.parse(row.createdAt)
+      if (!Number.isFinite(created)) return null
+      return now.getTime() - created
     },
     async latestUnvoidedApproval(input) {
       const rows = [...approvals.values()].filter((row) =>
@@ -263,7 +275,7 @@ function harness(options?: { role?: 'staff' | 'b2c'; cap?: number; pickWorkspace
       toolActor: { role: options?.role ?? 'staff' },
       store,
       publisher,
-      now: () => NOW,
+      now: () => now,
       dailyCap: options?.cap,
       prepareMedia: async (post) => prepareImpl(post),
       pickWorkspace: options?.pickWorkspace,
@@ -293,6 +305,7 @@ function harness(options?: { role?: 'staff' | 'b2c'; cap?: number; pickWorkspace
           accountId: 'acct-1',
           handle: 'northtea',
           expiresAt: when,
+          createdAt: when,
           consumedAt: when,
           attemptStatus: 'live',
           resultText: 'https://www.instagram.com/p/seed',
@@ -304,6 +317,7 @@ function harness(options?: { role?: 'staff' | 'b2c'; cap?: number; pickWorkspace
     setPublish(fn: PostItPublisher['publish']) { publishImpl = fn },
     setPrepare(fn: (post: ReadyPost) => Promise<PreparedMedia>) { prepareImpl = fn },
     setQueueLine(line: string) { queueLine = line },
+    setNow(next: Date) { now = next },
   }
 }
 
@@ -358,6 +372,7 @@ describe('post_it rules', () => {
     expect(text).toContain('North Tea · @northtea')
     expect(text).toContain('A quiet cup.')
     expect(text).toContain('1 image')
+    expect(text).toContain('When this is posted, each picture is cropped to 4:5. This preview still shows the full picture.')
     expect(text).not.toContain('https://cdn.example.com/cup.jpg')
     expect(text).toContain('AI score: 82')
     expect(text).toContain('Today: 0 of 3')
@@ -434,6 +449,34 @@ describe('post_it rules', () => {
     const result = await box.call('post_it', { post_id: POST, confirm: true })
     expect(result.content[0]?.text).toBe('Failed: Ask for a preview first. Nothing was posted.')
     expect(box.publishCalls()).toBe(0)
+  })
+
+  it('lets a text host confirm a preview under 10 minutes old, and stops an older one', async () => {
+    const fresh = harness()
+    fresh.setPublish(async () => ({ kind: 'live', url: 'https://www.instagram.com/p/yes' }))
+    await fresh.call('post_it', { post_id: POST })
+    fresh.setNow(new Date(NOW.getTime() + 9 * 60 * 1000))
+    const confirmed = await fresh.call('post_it', { post_id: POST, confirm: true })
+    expect(confirmed.content[0]?.text).toBe('https://www.instagram.com/p/yes')
+    expect(fresh.publishCalls()).toBe(1)
+
+    const older = harness()
+    older.setPublish(async () => ({ kind: 'live', url: 'https://www.instagram.com/p/yes' }))
+    const preview = await older.call('post_it', { post_id: POST })
+    older.setNow(new Date(NOW.getTime() + 10 * 60 * 1000))
+    const late = await older.call('post_it', { post_id: POST, confirm: true })
+    expect(late.content[0]?.text).toBe(`Failed: ${TEXT_PREVIEW_TOO_OLD}`)
+    expect(older.publishCalls()).toBe(0)
+    const widget = await older.call('post_it', {
+      post_id: POST,
+      confirm: true,
+      approval_id: approvalIdFrom(preview),
+    })
+    expect(widget.content[0]?.text).toBe('https://www.instagram.com/p/yes')
+    expect(older.publishCalls()).toBe(1)
+    expect(textHostPreviewFailure(POST_IT_TEXT_CONFIRM_MAX_AGE_MS - 1)).toBeNull()
+    expect(textHostPreviewFailure(POST_IT_TEXT_CONFIRM_MAX_AGE_MS)).toBe(TEXT_PREVIEW_TOO_OLD)
+    expect(TEXT_PREVIEW_TOO_OLD).not.toContain('more than')
   })
 
   it('confirms the latest preview from the post id when the text has no approval id', async () => {
@@ -626,6 +669,10 @@ describe('post_it rules', () => {
     expect(createSql.indexOf('p_expires_at, clock_timestamp()')).toBeLessThan(createSql.indexOf("SET attempt_status = 'voided'"))
     expect(createSql).toContain('created_at < v_row.created_at')
     expect(createSql).toContain('created_at = v_row.created_at AND id < v_row.id')
+    const ageSql = readFileSync(new URL('../../../../supabase/migrations/20261118_03_post_it_text_preview_age.sql', import.meta.url), 'utf8')
+    expect(ageSql).toContain('clock_timestamp() - created_at')
+    expect(ageSql).not.toContain('p_now')
+    expect(ageSql).toContain('post_it_text_preview_age_ms')
     expect(createSql).toContain('id <> v_row.id')
     expect(claimSql.indexOf('pg_advisory_xact_lock')).toBeLessThan(claimSql.indexOf("v_row.attempt_status = 'voided'"))
     expect(olderPreviewIsVoided(
@@ -886,6 +933,7 @@ describe('post_it wording and widget', () => {
       dailyCap: 3,
     })
     expect(text).toContain('Carousel, 2 slides')
+    expect(text).toContain('When this is posted, each picture is cropped to 4:5. This preview still shows the full picture.')
     expect(text).not.toContain('https://')
     expect(text).toContain('Reply yes to post this to @northtea')
     expect(text).not.toMatch(UUID_IN_TEXT)
@@ -924,18 +972,31 @@ describe('post_it wording and widget', () => {
       dailyCap: 3,
     })
     expect(text).toContain('1 image')
+    expect(text).toContain('When this is posted, each picture is cropped to 4:5. This preview still shows the full picture.')
     expect(text).not.toContain('https://cdn.example.com/cup.jpg')
     expect(text).toContain(POST_IT_SCORE_UNCHECKED)
     expect(text).toContain('Reply yes to post this to @northtea')
     expect(text).not.toMatch(UUID_IN_TEXT)
     expect(text.split('\n').length).toBeLessThan(12)
+    const video = postItPreviewText({
+      brandName: 'North Tea',
+      handle: 'northtea',
+      caption: 'A quiet cup.',
+      mediaUrls: ['https://cdn.example.com/clip.mp4'],
+      mediaKind: 'video',
+      aiScore: null,
+      postedToday: 1,
+      dailyCap: 3,
+    })
+    expect(video).toContain('1 video')
+    expect(video).not.toContain('cropped to 4:5')
   })
 
   it('registers the MCP Apps resource and the ChatGPT aliases', async () => {
-    const tools = new Map<string, { _meta?: Record<string, unknown> }>()
+    const tools = new Map<string, { description?: string; _meta?: Record<string, unknown> }>()
     const resources: Array<{ uri: string; read: () => Promise<{ contents: Array<{ uri: string; mimeType: string; text: string; _meta?: Record<string, unknown> }> }> }> = []
     const server = {
-      registerTool(name: string, config: { _meta?: Record<string, unknown> }) {
+      registerTool(name: string, config: { description?: string; _meta?: Record<string, unknown> }) {
         tools.set(name, config)
       },
       registerResource(_name: string, uri: string, _config: unknown, read: () => Promise<{ contents: Array<{ uri: string; mimeType: string; text: string; _meta?: Record<string, unknown> }> }>) {
@@ -949,6 +1010,7 @@ describe('post_it wording and widget', () => {
     expect(meta['openai/widgetCSP'].resource_domains).toEqual(['https://cdn.example.com'])
     expect(meta['openai/widgetAccessible']).toBe(true)
     expect(meta).not.toHaveProperty('openai/widgetDomain')
+    expect(tools.get('post_it')?.description?.startsWith('Preview only. Nothing is posted until a separate confirm.')).toBe(true)
     expect(tools.get('post_it')?._meta).toMatchObject({
       ui: { resourceUri: POST_IT_URI },
       'openai/outputTemplate': POST_IT_URI,

@@ -47,10 +47,94 @@ function isNonRetryable(status: number): boolean {
   return status >= 400 && status < 500
 }
 
+const SECRET_ASSIGNMENT = /((?:api[_-]?key|authorization|x-amz-signature|x-amz-credential|x-amz-security-token|signature|token)(?:\\"|")?\s*(?:%3d|[:=])\s*)("(?:\\.|[^"\\])*"|\\"(?:\\.|[^"\\])*\\"|'[^']*'|(?:Bearer\s+)?[^&\s,;"'<>[\]{}]+)/gi
+const BEARER_TOKEN = /Bearer\s+(?!\[redacted\])(?:"[^"]*"|'[^']*'|[^\s<"'&]+)/gi
+
+function redactAssignments(value: string): string {
+  SECRET_ASSIGNMENT.lastIndex = 0
+  const assigned = value.replace(SECRET_ASSIGNMENT, (match, prefix: string, secret: string) => {
+    if (secret === '[redacted]' || /^Bearer$/i.test(secret)) return match
+    const bearer = /^Bearer\s+/i.exec(secret)
+    if (bearer) return `${prefix}${bearer[0]}[redacted]`
+    return `${prefix}[redacted]`
+  })
+  BEARER_TOKEN.lastIndex = 0
+  return assigned.replace(BEARER_TOKEN, (match) => {
+    const bearer = /^Bearer\s+/i.exec(match)
+    return `${bearer?.[0] ?? 'Bearer '}[redacted]`
+  })
+}
+
+/** Drop secrets, including JSON keys, %3D, and Bearer tokens, then any leftover query string. */
+export function redactVendorLog(value: string): string {
+  const withoutSecrets = redactAssignments(value)
+  const withoutQuery = withoutSecrets.replace(/https?:\/\/[^\s'")]+/gi, (match) => {
+    try {
+      const parsed = new URL(match)
+      parsed.search = ''
+      parsed.hash = ''
+      return parsed.toString()
+    } catch {
+      const cut = match.search(/[?#]/)
+      return cut === -1 ? match : match.slice(0, cut)
+    }
+  })
+  return redactAssignments(withoutQuery)
+}
+
+const DETAIL_KEYS = ['message', 'error', 'errors', 'detail', 'reason'] as const
+
+function pushDetail(value: string, into: string[]): void {
+  const trimmed = value.trim()
+  if (trimmed) into.push(redactVendorLog(trimmed))
+}
+
+function collectConstraintMessages(value: unknown, into: string[]): void {
+  if (!value || typeof value !== 'object') return
+  for (const message of Object.values(value as Record<string, unknown>)) {
+    if (typeof message === 'string') pushDetail(message, into)
+  }
+}
+
+function collectVendorMessages(value: unknown, into: string[]): void {
+  if (typeof value === 'string') {
+    pushDetail(value, into)
+    return
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectVendorMessages(item, into)
+    return
+  }
+  if (!value || typeof value !== 'object') return
+  const record = value as Record<string, unknown>
+  for (const key of DETAIL_KEYS) {
+    if (key in record) collectVendorMessages(record[key], into)
+  }
+  collectConstraintMessages(record.constraints, into)
+  if (Array.isArray(record.children)) {
+    for (const child of record.children) collectVendorMessages(child, into)
+  }
+}
+
+function vendorErrorDetails(data: Record<string, unknown>): string[] {
+  const into: string[] = []
+  if ('error' in data) collectVendorMessages(data.error, into)
+  if ('errors' in data) collectVendorMessages(data.errors, into)
+  if (data.message != null && typeof data.message !== 'string') collectVendorMessages(data.message, into)
+  const seen = new Set<string>()
+  return into.filter((item) => {
+    if (seen.has(item)) return false
+    seen.add(item)
+    return true
+  })
+}
+
 export interface PostForMeError {
   status: number
   message: string
   isAuthError: boolean
+  /** Field errors from a 400 body. Redacted. The failure reason includes these when `message` hid them. */
+  details?: string[]
 }
 
 /**
@@ -82,14 +166,37 @@ async function request<T>(
       })
 
       if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}))
-        const message = (errorData as Record<string, unknown>).message
-          || (errorData as Record<string, unknown>).error
-          || `HTTP ${response.status}`
+        let rawBody = ''
+        try {
+          rawBody = await response.text()
+        } catch {
+          const err: PostForMeError = {
+            status: response.status,
+            message: `HTTP ${response.status}`,
+            isAuthError: response.status === 401 || response.status === 403,
+          }
+          console.error('[postforme] non-OK response', { status: response.status, body: '' })
+          throw Object.assign(new Error(`Post for Me API error: ${err.message}`), { pfmError: err })
+        }
+        const redactedBody = redactVendorLog(rawBody)
+        console.error('[postforme] non-OK response', {
+          status: response.status,
+          body: redactedBody.length > 8_000 ? `${redactedBody.slice(0, 8_000)} [truncated]` : redactedBody,
+        })
+        let errorData: Record<string, unknown> = {}
+        try {
+          const parsed = rawBody ? JSON.parse(rawBody) as unknown : {}
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) errorData = parsed as Record<string, unknown>
+        } catch {
+          errorData = {}
+        }
+        const details = vendorErrorDetails(errorData)
+        const named = typeof errorData.message === 'string' ? redactVendorLog(errorData.message.trim()) : ''
         const err: PostForMeError = {
           status: response.status,
-          message: String(message),
+          message: named || details.join('; ') || `HTTP ${response.status}`,
           isAuthError: response.status === 401 || response.status === 403,
+          ...(details.length > 0 ? { details } : {}),
         }
         throw Object.assign(new Error(`Post for Me API error: ${err.message}`), { pfmError: err })
       }
@@ -343,6 +450,52 @@ export interface SocialPost {
   results?: PostResult[]
   /** OUR correlation id — we send `content_outputs.id` here on every create. */
   external_id?: string | null
+}
+
+export interface MediaUpload {
+  media_url: string
+  upload_url: string
+}
+
+const PUT_TIMEOUT_MS = 60_000
+
+/**
+ * Ask Post for Me for a place to put bytes. `media_url` is the public address
+ * that goes on the post. `upload_url` is only for the PUT, and it is not sent as the post.
+ * Their published schema has no request body, so a filename or content type is not sent.
+ */
+export async function createMediaUpload(): Promise<MediaUpload> {
+  const row = await request<{ media_url?: unknown; upload_url?: unknown }>('POST', '/media/create-upload-url')
+  if (typeof row.media_url !== 'string' || typeof row.upload_url !== 'string') {
+    throw new Error('Cannot prepare media: storage path is missing')
+  }
+  return { media_url: row.media_url, upload_url: row.upload_url }
+}
+
+/** PUT bytes to the upload address Post for Me returned. Their key is not sent. */
+export async function uploadToSignedUrl(uploadUrl: string, body: BodyInit, contentType: string): Promise<void> {
+  let parsed: URL
+  try {
+    parsed = new URL(uploadUrl)
+  } catch {
+    throw new Error('Cannot prepare media: storage path is missing')
+  }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+    throw new Error('Cannot prepare media: storage path is missing')
+  }
+  const response = await fetch(uploadUrl, {
+    method: 'PUT',
+    headers: { 'Content-Type': contentType },
+    body,
+    redirect: 'error',
+    signal: AbortSignal.timeout(PUT_TIMEOUT_MS),
+    duplex: 'half',
+  } as RequestInit)
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined)
+    throw new Error('Cannot prepare media: storage path is missing')
+  }
+  await response.body?.cancel().catch(() => undefined)
 }
 
 /** Create a social post via Post for Me. */

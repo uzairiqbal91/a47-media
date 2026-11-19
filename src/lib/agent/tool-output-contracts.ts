@@ -571,6 +571,9 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     })),
     unreadable_reason: z.string().optional(),
     discarded_uncorroborated: z.number().optional(),
+    // ENG-2138 — Instagram/TikTok: the words searched, and the plain reason on `nothing_found`.
+    keywords_searched: z.array(z.string()).optional(),
+    nothing_found_reason: z.string().optional(),
     // ENG-482 follow-up — the beat block. Declared in BOTH layers or the model never sees it.
     subject_scanned: z.string(),
     subject_source: z.enum(['operator', 'workspace_beat']),
@@ -1343,6 +1346,8 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     }), MAX_SCAN_TOPICS),
     unreadable_reason: safeOptional(safeText),
     discarded_uncorroborated: safeOptional(safeCount),
+    keywords_searched: safeOptional(safeArray(safeString(80), 2)),
+    nothing_found_reason: safeOptional(safeShortText),
     // 400, not 200: on a generic ask this field carries the BEAT, capped at BEAT_MAX_CHARS = 400.
     // `safeString(200)` silently `slice`d it mid-word, so the model was shown a fragment of the
     // subject it searched while the adjacent `beat` field showed the full string — two contradictory

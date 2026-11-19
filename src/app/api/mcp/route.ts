@@ -36,7 +36,6 @@ import {
   RECONNECT_FOR_WRITE,
   startImage,
   startSoundScene,
-  startVideo,
 } from '@/lib/mcp/start-media'
 import { mcpOpenAiFileSchema } from '@/lib/mcp/chat-photo-file'
 import { CHAT_PHOTO_GUIDE, registerChatPhoto } from '@/lib/mcp/chat-photo-tools'
@@ -87,6 +86,8 @@ import {
   MCP_VIDEO_PRICE_LINE,
 } from '@/lib/mcp/public-tools'
 import { mcpVideoStartSchema } from '@/lib/mcp/video-catalog'
+import { BRAND_VIDEO_LINE, mcpBrandVideoStartSchema } from '@/lib/mcp/brand-videos'
+import { startVideoForBrand } from '@/lib/mcp/start-brand-video'
 import { enhancePlanForPublisher, PLAN_AD_ENHANCE_QUOTE_CENTS } from '@/lib/mcp/plan-ad-enhance'
 import { planWithAdLessons } from '@/lib/mcp/plan-ad-lessons'
 import { applyBrandToAdBrief, loadPersonalBrand } from '@/lib/brand/load-personal-brand'
@@ -398,8 +399,8 @@ const handler = createMcpHandler(
       'start_video',
       {
         title: 'Start a video',
-        description: `A prompt alone is Kling 3.0, ${MCP_VIDEO.seconds}s, 720p, 16:9, silent. ${MCP_VIDEO_PRICE_LINE}. Do not offer a menu. Offer 2 or 3 priced choices only when the ask is ambiguous or a named option costs notably more. Any other option needs confirmedUsageCents from estimate_video_cost. References are library ids. A dropped photo is photoToken from save_chat_photo, never another library image. ${CHAT_PHOTO_GUIDE} The card shows progress and then the video. The tool text includes the generation id and a Check link. Do not poll. Do not show an id when the card is visible. Do not say the file is missing. ${ITEM_VIEW_LINE}`,
-        inputSchema: mcpVideoStartSchema,
+        description: `A prompt alone is Kling 3.0, ${MCP_VIDEO.seconds}s, 720p, 16:9, silent. ${MCP_VIDEO_PRICE_LINE}. Do not offer a menu. Offer 2 or 3 priced choices only when the ask is ambiguous or a named option costs notably more. Any other option needs confirmedUsageCents from estimate_video_cost. References are library ids. A dropped photo is photoToken from save_chat_photo, never another library image. ${CHAT_PHOTO_GUIDE} ${BRAND_VIDEO_LINE} The card shows progress and then the video. The tool text includes the generation id and a Check link. Do not poll. Do not show an id when the card is visible. Do not say the file is missing. ${ITEM_VIEW_LINE}`,
+        inputSchema: mcpBrandVideoStartSchema,
         annotations: { readOnlyHint: false },
         _meta: FILE_ITEM_UI,
       },
@@ -408,7 +409,7 @@ const handler = createMcpHandler(
         if (!actor) return serverError()
         if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
         if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
-        return readMedia(startVideo(actor.publisherId, input), ctx)
+        return readMedia(startVideoForBrand(await createServiceClient(), actor.publisherId, input), ctx)
       },
     )
 
@@ -595,10 +596,11 @@ const handler = createMcpHandler(
       'set_up_brand_voice',
       {
         title: 'Set up a brand voice',
-        description: brandToolsNote() + 'Sets up the voice of a brand made with add_brand, which stays locked until its voice is approved. Pass workspaceId. With no answers it returns three short questions: ask them, then call again with answers (audience, sound, avoid) and link if the brand has a website or shop page (the website saved with add_brand is used otherwise). It drafts the voice and returns it with a versionId: show the draft and ask if it sounds right. Only when they say yes, call again with approveVersionId; that makes it the brand voice and unlocks the brand so make_ad can use it. Called again with only workspaceId while a draft is waiting, it shows that draft again with its versionId, so it can always be read before it is approved. New answers make a new draft. To change the voice of a live brand made with add_brand, call it with only workspaceId: it returns the answers behind the current voice; ask what to change, then call again with all three answers. Approving that draft replaces the voice (the old one is kept); until then ads keep the current voice. A live brand made in Mission Control (staff only) has a full voice guide instead of three answers: call it with only workspaceId to get the guide and its version number; edit it as they ask, keeping its headings and summary; call again with the whole guide as revisedGuide and baseVersionNumber. That saves a draft (the approved voice stays in use) and returns it with a versionId: show it, and only when they say yes call again with approveVersionId, which applies it at once without a review. Free. It does not publish.',
+        description: brandToolsNote() + 'Sets up the voice of a brand made with add_brand, which stays locked until its voice is approved. Pass workspaceId. With no answers it returns three short questions: ask them, then call again with answers (audience, sound, avoid) and link if the brand has a website or shop page (the website saved with add_brand is used otherwise). link is saved as the brand\'s website and the page\'s colours and logo are copied onto a new brand. A brand book or style guide page goes in brandBook instead, never in link: its text is read for the voice (only this brand\'s chapter when the page covers several brands; a link ending in #section reads that section), and it never changes the website or look. It drafts the voice and returns it with a versionId: show the draft and ask if it sounds right. Only when they say yes, call again with approveVersionId; that makes it the brand voice and unlocks the brand so make_ad can use it. Called again with only workspaceId while a draft is waiting, it shows that draft again with its versionId, so it can always be read before it is approved. New answers make a new draft. To change the voice of a live brand made with add_brand, call it with only workspaceId: it returns the answers behind the current voice; ask what to change, then call again with all three answers. Approving that draft replaces the voice (the old one is kept); until then ads keep the current voice. A live brand made in Mission Control (staff only) has a full voice guide instead of three answers: call it with only workspaceId to get the guide and its version number; edit it as they ask, keeping its headings and summary; call again with the whole guide as revisedGuide and baseVersionNumber. That saves a draft (the approved voice stays in use) and returns it with a versionId: show it, and only when they say yes call again with approveVersionId, which applies it at once without a review. Free. It does not publish.',
         inputSchema: z.object({
           workspaceId: z.uuid(),
           link: z.string().max(2000).optional(),
+          brandBook: z.string().trim().max(2000).optional(),
           answers: z.object({
             audience: z.string().max(VOICE_ANSWER_MAX).optional(),
             sound: z.string().max(VOICE_ANSWER_MAX).optional(),

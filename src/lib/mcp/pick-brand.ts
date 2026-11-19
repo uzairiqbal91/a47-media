@@ -28,8 +28,8 @@ export type BrandPick =
   /** The person's own brand is still in use (a customer before the launch, or staff with no brand and no personal workspace). */
   | { kind: 'own' }
   | { kind: 'brand'; workspaceId: string; name: string }
-  /** Ask the person; nothing was quoted or charged. */
-  | { kind: 'ask'; text: string }
+  /** Ask the person; nothing was quoted or charged. `several`: they have more than one brand (ENG-2136). */
+  | { kind: 'ask'; text: string; several?: true }
   | { kind: 'unread'; text: string }
 
 export type PickBrandDeps = {
@@ -74,7 +74,7 @@ export async function pickBrandWhenNoneNamed(
   }
   const only: OwnBrand | undefined = list.total === 1 ? list.brands[0] : undefined
   if (only) return { kind: 'brand', workspaceId: only.id, name: only.name }
-  if (list.total > 1) return { kind: 'ask', text: whichBrandText(list) }
+  if (list.total > 1) return { kind: 'ask', text: whichBrandText(list), several: true }
 
   const personal = await (deps.findPersonal ?? findPersonalWorkspaceId)(service, publisherId)
   // Staff with no brand and no personal workspace keep their own brand (ads filed under the person,

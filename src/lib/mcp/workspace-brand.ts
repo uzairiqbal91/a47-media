@@ -38,6 +38,7 @@ import {
 import { analyseChosenCarouselStyle } from '@/lib/brand/style-set-gallery'
 import {
   catalogFontForFamily,
+  closestCatalogFamily,
   ensureWorkspaceBrandKitId,
   mergeWorkspaceColorOverrides,
   saveWorkspaceLogo,
@@ -65,16 +66,26 @@ import { durableDisplayLinks } from '@/lib/storage/durable-display-links'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { resolveWorkspaceActor, type WorkspaceActorRow } from '@/lib/workspace/resolve-workspace-actor'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
+import { fileVideosUnderBrand } from '@/lib/mcp/brand-videos'
+import {
+  agreeWritingLimits,
+  checkBrandRules,
+  readBrandRules,
+  type BrandRulesDeps,
+  type WritingLimitsChange,
+} from '@/lib/mcp/workspace-rules'
 
 const HEX_COLOR = /^#[0-9A-Fa-f]{6}$/
-/** The weight each role renders at (`loadAdReviewBrand`), so the closest face of the family is chosen. */
-const ROLE_WEIGHT = { heading: 800, body: 500 } as const
+/** The weight each role renders at (heading and body: `loadAdReviewBrand`; accent: the carousel renderer), so the closest face of the family is chosen. */
+const ROLE_WEIGHT = { heading: 800, body: 500, accent: 700 } as const
+const FONT_ROLES = ['heading', 'body', 'accent'] as const
 
 export type WorkspaceBrandInput = {
   workspaceId: string
   includeVoiceGuide?: boolean
   colors?: Partial<Record<(typeof BRAND_COLOR_ROLES)[number], string>>
-  fonts?: { heading?: string; body?: string }
+  /** ENG-2147: accent too (labels and small emphasis), saved like the other two. */
+  fonts?: { heading?: string; body?: string; accent?: string }
   logoUrl?: string
   /** ENG-2173: one brand photo, from exactly one of these. */
   addReferenceImage?: AddReferenceImageInput
@@ -84,6 +95,14 @@ export type WorkspaceBrandInput = {
   reelLook?: string
   /** ENG-2177: a carousel style set's id (or its name) from the read's styleSets. Owner or staff. */
   carouselStyle?: string
+  /** ENG-2149: with a read, also return the rules' whole text. */
+  includeRules?: boolean
+  /** ENG-2149: the rulesVersion the person read; marks those rules checked. Owner or staff. */
+  checkRules?: number
+  /** ENG-2149: agree the writing limits shown (limitsBasis from the read), with any changed numbers. Owner or staff. */
+  writingLimits?: { agree: true; limitsBasis: string } & WritingLimitsChange
+  /** ENG-2136: ids of videos in the caller's own library to move into this brand. Owner or staff, on its own call. */
+  fileVideos?: string[]
   voice?: string
 }
 
@@ -96,6 +115,8 @@ export type WorkspaceBrandDeps = {
   readLogo?: typeof readWorkspaceLogo
   forbidExternal?: typeof forbidIfExternal
   findFont?: typeof catalogFontForFamily
+  closestFont?: typeof closestCatalogFamily
+  readAccent?: typeof readAccentFont
   readPicture?: typeof readPictureForActor
   ensureKit?: typeof ensureWorkspaceBrandKitId
   storePicture?: typeof storeBrandPicture
@@ -116,6 +137,8 @@ export type WorkspaceBrandDeps = {
   chooseStyle?: typeof selectReferenceSetAsStyle
   /** Runs the chosen style's layout read after the reply, as the Styles screen does after "Use as default". */
   analyseStyle?: (service: SupabaseClient, workspaceId: string) => void
+  rules?: BrandRulesDeps
+  fileVideos?: typeof fileVideosUnderBrand
 }
 
 const NOT_YOURS = 'That is not a brand you can open. Nothing was changed.'
@@ -123,6 +146,8 @@ const RETRY = 'The brand could not be read just now. Try again. Nothing was chan
 export const VOICE_WITH_WORKSPACE =
   "A brand's voice is not changed with my_brand. Call set_up_brand_voice with its workspaceId: it shows the current voice and how to change it. Nothing was changed."
 const REVIEW_ONLY = 'This account can review this brand but not change it. Nothing was changed.'
+const RULES_APART = 'Check the rules and agree the writing limits in their own call, apart from colours, fonts, logo, photos, narrator, reel look or carousel style. Nothing was changed.'
+const VIDEOS_APART = 'Move videos in their own call, apart from any other change. Nothing was changed.'
 export const NOTHING_TO_CHANGE = 'Nothing to change: every colour, font, logo, photo, narrator, reel look and carousel style given was empty. Nothing was changed.'
 const STYLE_UNKNOWN = 'That is not one of this brand\'s carousel style sets. Call my_brand with only workspaceId to see referenceImages.styleSets, then pass an id. A video or reel look is set with reelLook. New sets are made on the Brand screen. Nothing was changed.'
 const STYLE_TWO_NAMES = 'Two of this brand\'s style sets have that name. Pass the id from referenceImages.styleSets instead. Nothing was changed.'
@@ -236,7 +261,7 @@ async function readLook(
 ) {
   // ENG-2173: the photos are read beside the look (signed only here, after resolveWorkspaceActor admitted
   // the caller). A failed photo read leaves them out rather than failing the brand.
-  const [look, logo, references] = await Promise.all([
+  const [look, logo, references, accent] = await Promise.all([
     (deps.readLook ?? loadAdReviewBrand)(service, workspace.id).catch(() => null),
     (deps.readLogo ?? readWorkspaceLogo)(service, workspace).catch(() => null),
     opts.withReferences
@@ -245,6 +270,11 @@ async function readLook(
           return null
         })
       : Promise.resolve(undefined),
+    // ENG-2147: the accent font, read on its own (the ad check's brand read has heading and body only).
+    (deps.readAccent ?? readAccentFont)(service, workspace.id, workspace.brand_kit_id).catch((error: Error) => {
+      console.error('[my_brand] accent font could not be read', error.message)
+      return null
+    }),
   ])
   if (!look || !logo) return null
   // ENG-2177: one read of the chosen set (the look's) marks both the name and the list.
@@ -261,7 +291,7 @@ async function readLook(
     colors: look.colors,
     ...(savedColors ? { savedColors: savedColorRoles(savedColors), colorNote: COLOR_NOTE } : {}),
     hasSavedLook: look.hasSavedLook,
-    fonts: look.fonts,
+    fonts: { ...look.fonts, accent },
     logo,
     chosenStyle: look.lookName,
     ...(referenceImages !== undefined ? { referenceImages } : {}),
@@ -275,8 +305,9 @@ async function readText(
   workspace: WorkspaceActorRow,
   includeGuide: boolean,
   deps: WorkspaceBrandDeps,
+  includeRules = false,
 ): Promise<string | null> {
-  const [versions, look, narrator, reelLook] = await Promise.all([
+  const [versions, look, narrator, reelLook, rules] = await Promise.all([
     (deps.voiceVersions ?? readVoiceVersions)(service, workspace.id),
     readLook(service, workspace, deps, { withReferences: true }),
     // ENG-2187: a failed read of either leaves it out rather than failing the brand.
@@ -284,6 +315,8 @@ async function readText(
       .catch((error: Error) => { console.error('[my_brand] narrator could not be read', error.message); return null }),
     (deps.readReel ?? readReelLook)(service, workspace.id)
       .catch((error: Error) => { console.error('[my_brand] reel look could not be read', error.message); return null }),
+    // ENG-2149: contained; a failed read says so inside `rules`.
+    readBrandRules(service, workspace.id, includeRules, deps.rules),
   ])
   if (versions === 'error' || !look) return null
   const approved = versions?.approved ?? null
@@ -321,8 +354,61 @@ async function readText(
       },
     } : {}),
     ...(reelLook ? { reelLook } : {}),
-    howToChange: 'Colours, fonts and logo: call my_brand again with workspaceId and colors, fonts (heading, body) or logoUrl. A brand photo: addReferenceImage with one of url, referenceChoice (a number from pick_reference) or photoToken (from save_chat_photo). The narrator: narrator with a stock slug, a cloned voice id, or "house". The reel look: reelLook with an id from reelLook.choices, or "house". The carousel style: carouselStyle with an id from referenceImages.styleSets. The whole voice guide, and a waiting draft\'s: pass includeVoiceGuide. Voice: call set_up_brand_voice with workspaceId.',
+    rules,
+    howToChange: 'Colours, fonts and logo: call my_brand again with workspaceId and colors, fonts (heading, body, accent) or logoUrl. A brand photo: addReferenceImage with one of url, referenceChoice (a number from pick_reference) or photoToken (from save_chat_photo). The narrator: narrator with a stock slug, a cloned voice id, or "house". The reel look: reelLook with an id from reelLook.choices, or "house". The carousel style: carouselStyle with an id from referenceImages.styleSets. The whole voice guide, and a waiting draft\'s: pass includeVoiceGuide. The rules\' text: pass includeRules. Voice: call set_up_brand_voice with workspaceId.',
   })
+}
+
+/**
+ * ENG-2147: the accent font's family as designs will use it: this kit's selection, and only an active
+ * catalogue face or an active upload of this brand (the renderer's own rules), else null.
+ */
+export async function readAccentFont(service: SupabaseClient, workspaceId: string, brandKitId: string | null): Promise<string | null> {
+  if (!brandKitId) return null
+  const { data, error } = await service
+    .from('brand_kit_font_selections')
+    .select('system_font_id, uploaded_font_id')
+    .eq('client_workspace_id', workspaceId)
+    .eq('brand_kit_id', brandKitId)
+    .eq('role', 'accent')
+    .maybeSingle()
+  if (error) throw new Error(error.message)
+  const selection = data as { system_font_id?: string | null; uploaded_font_id?: string | null } | null
+  if (selection?.uploaded_font_id) {
+    const { data: font, error: fontError } = await service.from('brand_kit_fonts').select('family_name')
+      .eq('id', selection.uploaded_font_id).eq('client_workspace_id', workspaceId).eq('status', 'active').maybeSingle()
+    if (fontError) throw new Error(fontError.message)
+    return (font as { family_name?: string } | null)?.family_name ?? null
+  }
+  if (selection?.system_font_id) {
+    const { data: font, error: fontError } = await service.from('system_font_catalog').select('family_name')
+      .eq('id', selection.system_font_id).eq('status', 'active').maybeSingle()
+    if (fontError) throw new Error(fontError.message)
+    return (font as { family_name?: string } | null)?.family_name ?? null
+  }
+  return null
+}
+
+/** ENG-2147: every font A47 does not have, each with the closest one it has, or the list of what it has. */
+async function unknownFontsText(service: SupabaseClient, unknown: string[], deps: WorkspaceBrandDeps): Promise<string> {
+  const upload = 'or upload it on the brand\'s Brand screen'
+  const lines: string[] = []
+  let families: string[] = []
+  try {
+    for (const family of unknown) {
+      const found = await (deps.closestFont ?? closestCatalogFamily)(service, family)
+      families = found.families
+      lines.push(found.closest
+        ? `"${family}" is not a font A47 has. The closest it has is ${found.closest}: name it to use it, ${upload}.`
+        : `"${family}" is not a font A47 has.`)
+    }
+  } catch (error) {
+    console.error('[my_brand] font catalogue could not be read for a suggestion', error instanceof Error ? error.message : 'unknown')
+    return `${unknown.map((family) => `"${family}"`).join(' and ')} ${unknown.length > 1 ? 'are not fonts' : 'is not a font'} A47 has. Name another font, ${upload}. Nothing was changed.`
+  }
+  const anyUnmatched = lines.some((line) => !line.includes('The closest it has'))
+  if (anyUnmatched && families.length > 0) lines.push(`A47 has: ${families.join(', ')}.`)
+  return `${lines.join(' ')} Nothing was changed.`
 }
 
 type StylePick = { id: string; name: string }
@@ -409,7 +495,7 @@ export async function runWorkspaceBrand(
 
   // Blank values change nothing (ENG-2131 review).
   const colorInput = Object.entries(input.colors ?? {}).filter(([, value]) => hasEditValue(value))
-  const fontInput = (['heading', 'body'] as const).filter((role) => hasEditValue(input.fonts?.[role]))
+  const fontInput = FONT_ROLES.filter((role) => hasEditValue(input.fonts?.[role]))
   const logoInput = hasEditValue(input.logoUrl) ? input.logoUrl!.trim() : null
   const narratorInput = hasEditValue(input.narrator) ? input.narrator!.trim() : null
   const reelInput = hasEditValue(input.reelLook) ? input.reelLook!.trim() : null
@@ -419,16 +505,24 @@ export async function runWorkspaceBrand(
   const asked = input.colors !== undefined || input.fonts !== undefined || input.logoUrl !== undefined
     || input.addReferenceImage !== undefined || input.narrator !== undefined || input.reelLook !== undefined
     || input.carouselStyle !== undefined
-  if (colorInput.length === 0 && fontInput.length === 0 && !logoInput && !referenceSource && !narratorInput && !reelInput && !styleInput) {
+  const lookEdits = colorInput.length > 0 || fontInput.length > 0 || Boolean(logoInput) || Boolean(referenceSource)
+    || Boolean(narratorInput) || Boolean(reelInput) || Boolean(styleInput)
+  const rulesAsked = input.checkRules !== undefined || input.writingLimits !== undefined
+  if (rulesAsked && lookEdits) return { ok: false, text: RULES_APART }
+  const videosAsked = input.fileVideos !== undefined
+  if (videosAsked && (lookEdits || rulesAsked)) return { ok: false, text: VIDEOS_APART }
+  if (!lookEdits && !rulesAsked && !videosAsked) {
     if (asked) return { ok: true, text: NOTHING_TO_CHANGE }
-    const text = await readText(service, userId, workspace, input.includeVoiceGuide === true, deps)
+    const text = await readText(service, userId, workspace, input.includeVoiceGuide === true, deps, input.includeRules === true)
     return text ? { ok: true, text } : { ok: false, isError: true, text: 'The brand could not be read just now. Try again.' }
   }
 
-  // Changing the look: the owner or staff, never a review-only account.
+  // Any change (the look, or the rules and limits): the owner or staff, never a review-only account.
   if (actor.via === 'allowlist') return { ok: false, text: REVIEW_ONLY }
   const denial = await (deps.forbidExternal ?? forbidIfExternal)(service, userId)
   if (denial) return denial.status === 503 ? { ok: false, isError: true, text: RETRY } : { ok: false, text: REVIEW_ONLY }
+  if (rulesAsked) return runRulesActions(service, userId, workspace, input, deps.rules)
+  if (videosAsked) return (deps.fileVideos ?? fileVideosUnderBrand)(service, { userId, workspace, ids: input.fileVideos ?? [] })
 
   // Everything is checked, and the logo read, before anything is written.
   const colors: BrandColorOverrides = {}
@@ -438,15 +532,15 @@ export async function runWorkspaceBrand(
     if (!HEX_COLOR.test(value)) return { ok: false, text: `${role} needs a six-digit hex colour, like #1A2B3C. Nothing was changed.` }
     colors[role as keyof BrandColorOverrides] = value.toLowerCase()
   }
-  const fonts: Array<{ role: 'heading' | 'body'; id: string; family: string }> = []
+  const fonts: Array<{ role: (typeof FONT_ROLES)[number]; id: string; family: string }> = []
+  const unknownFonts: string[] = []
   for (const role of fontInput) {
     const family = input.fonts![role]!.trim()
     const font = await (deps.findFont ?? catalogFontForFamily)(service, family, ROLE_WEIGHT[role])
-    if (!font) {
-      return { ok: false, text: `"${family}" is not a font A47 has. Name another font, or upload this one on the brand's Brand screen. Nothing was changed.` }
-    }
-    fonts.push({ role, ...font })
+    if (font) fonts.push({ role, ...font })
+    else unknownFonts.push(family)
   }
+  if (unknownFonts.length > 0) return { ok: false, text: await unknownFontsText(service, unknownFonts, deps) }
   let picture: { buffer: Buffer; mime: string; ext: string } | null = null
   let logoSource = ''
   if (logoInput) {
@@ -588,6 +682,32 @@ export async function runWorkspaceBrand(
       })] : []),
     ].join('\n'),
   }
+}
+
+/** ENG-2149: mark the rules checked, then agree the writing limits; each says what it saved. */
+async function runRulesActions(
+  service: SupabaseClient,
+  userId: string,
+  workspace: WorkspaceActorRow,
+  input: WorkspaceBrandInput,
+  deps: BrandRulesDeps | undefined,
+): Promise<WorkspaceBrandOutcome> {
+  const said: string[] = []
+  if (input.checkRules !== undefined) {
+    const checked = await checkBrandRules(service, { workspaceId: workspace.id, brandName: workspace.name, userId, seenVersion: input.checkRules }, deps)
+    if (!checked.ok) return checked
+    said.push(checked.text)
+  }
+  if (input.writingLimits !== undefined) {
+    const { agree, limitsBasis, ...changes } = input.writingLimits
+    void agree
+    const agreed = await agreeWritingLimits(service, { workspaceId: workspace.id, brandName: workspace.name, userId, basis: limitsBasis, changes }, deps)
+    if (!agreed.ok) {
+      return said.length > 0 ? { ...agreed, text: `${said.join(' ')} ${agreed.text.replace(/ Nothing was changed\.$/, '')}` } : agreed
+    }
+    said.push(agreed.text)
+  }
+  return { ok: true, text: said.join('\n') }
 }
 
 /** Where a picture already in the brand is, in a few words. */

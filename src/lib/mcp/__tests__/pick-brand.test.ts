@@ -56,7 +56,7 @@ describe('pickBrandWhenNoneNamed (ENG-2119)', () => {
     it('several brands: asks which, listing each with its id, and quotes nothing', async () => {
       vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', 'true')
       const pick = await pickBrandWhenNoneNamed(service, USER, deps({ brands: [KETTLE, LOOM] }))
-      expect(pick).toEqual({ kind: 'ask', text: whichBrandText({ brands: [KETTLE, LOOM], total: 2 }) })
+      expect(pick).toEqual({ kind: 'ask', text: whichBrandText({ brands: [KETTLE, LOOM], total: 2 }), several: true })
       const text = (pick as { text: string }).text
       expect(text).toContain('- Kettle & Co (ws-kettle)')
       expect(text).toContain('- Vale & Loom (ws-loom), voice not set up yet')
@@ -137,7 +137,7 @@ describe('staff with no brand keep their own brand (ENG-2180)', () => {
     vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', 'true')
     const brands = [KETTLE, LOOM]
     expect(await pickBrandWhenNoneNamed(service, USER, deps({ staff: true, brands }))).toEqual({
-      kind: 'ask', text: whichBrandText({ brands, total: 2 }),
+      kind: 'ask', text: whichBrandText({ brands, total: 2 }), several: true,
     })
   })
 

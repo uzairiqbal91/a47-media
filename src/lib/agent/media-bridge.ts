@@ -86,10 +86,10 @@ async function findExistingFeedRow(
   serviceClient: SupabaseClient,
   workspaceId: string,
   genId: string,
-): Promise<{ id: string; run_id: string } | null> {
+): Promise<{ id: string; run_id: string; content_class?: string | null } | null> {
   const { data } = await serviceClient
     .from('content_outputs')
-    .select('id, run_id')
+    .select('id, run_id, content_class')
     .eq('client_workspace_id', workspaceId)
     .eq('content->>source_generation_id', genId)
     .eq('is_current', true)
@@ -99,7 +99,7 @@ async function findExistingFeedRow(
     .order('created_at', { ascending: true })
     .limit(1)
     .maybeSingle()
-  return (data as { id: string; run_id: string } | null) ?? null
+  return (data as { id: string; run_id: string; content_class?: string | null } | null) ?? null
 }
 
 /**
@@ -248,9 +248,12 @@ export async function linkGenerationToWorkspace(params: {
   //    anchor run's status in lockstep so the in-flight run watcher clears/fires correctly.
   const existing = await findExistingFeedRow(serviceClient, workspaceId, genId)
   if (existing) {
+    // ENG-2194: a caller that knows the class fills it in on a card that has none (one the backfill
+    // opened first, or one opened before the class was passed). A class already set is never changed.
+    const fillClass = contentClass && !existing.content_class ? { content_class: contentClass } : {}
     await serviceClient
       .from('content_outputs')
-      .update({ video_status: videoStatus, ...(videoUrl ? { video_url: videoUrl } : {}) })
+      .update({ video_status: videoStatus, ...(videoUrl ? { video_url: videoUrl } : {}), ...fillClass })
       .eq('id', existing.id)
     await serviceClient.from('runs').update({ status: videoStatus }).eq('id', existing.run_id)
     return { linked: true, created: false, contentOutputId: existing.id, runId: existing.run_id }
@@ -468,6 +471,29 @@ export async function createStoryboardFeedItem(params: {
   }
 
   return { ok: true, contentOutputId: output.id, runId: run.id }
+}
+
+/**
+ * ENG-2200: moves a workspace card from one file of a generation to a newer file of the same
+ * generation (an ad's captioned copy). Compare-and-swap on the card's current file, so a card that
+ * holds any other file is never touched, and a published card is never changed. Returns how many
+ * cards moved; zero is normal (no card, or already moved). Throws on a database error.
+ */
+export async function pointFeedCardAtFile(
+  serviceClient: SupabaseClient,
+  ref: { generationId: string; workspaceId: string; fromUrl: string; toUrl: string },
+): Promise<{ updated: number }> {
+  const { data, error } = await serviceClient
+    .from('content_outputs')
+    .update({ video_url: ref.toUrl })
+    .eq('client_workspace_id', ref.workspaceId)
+    .eq('content->>source_generation_id', ref.generationId)
+    .eq('is_current', true)
+    .eq('video_url', ref.fromUrl)
+    .neq('review_status', 'published')
+    .select('id')
+  if (error) throw new Error(error.message)
+  return { updated: Array.isArray(data) ? data.length : 0 }
 }
 
 /**

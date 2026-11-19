@@ -98,6 +98,13 @@ import type { CostAttribution } from '@/lib/ai/usage-meter'
 import { loadWorkspaceLessons } from '@/lib/learning/lessons'
 
 /**
+ * ENG-2138 — a morning Instagram/TikTok scan gets 75 s, not the chat's 90 s: keywords (15 s), a 45 s
+ * search and grouping (15 s) still fit, and the scans, footage (90 s) and the model (90 s) stay inside
+ * the route's 300 s.
+ */
+const MORNING_SOCIAL_SCAN_MAX_MS = 75_000
+
+/**
  * ENG-532 (ENG-529 U2) — the reads behind the morning pack. The NODE half.
  *
  * ⚠ NODE-ONLY, AND IT MUST STAY UNREACHABLE FROM ANY FILE NAMED `*prompt*`. It reaches
@@ -908,6 +915,8 @@ async function runScans(
       ...(params.attribution ? { attribution: params.attribution } : {}),
       // Never a subject: the workspace's own beat IS the subject of a morning scan.
       subject: null,
+      // ENG-2138 — the scans run before footage and the model, inside the route's 300 s.
+      socialScanMaxMs: MORNING_SOCIAL_SCAN_MAX_MS,
       // ENG-1369 — TikTok searches the routine's own audience.
       region: routine.audience_region ?? null,
       // One charge per platform per ATTEMPT. A reclaimed day is a genuinely new vendor call and
@@ -923,7 +932,7 @@ async function runScans(
           platform,
           platform_label: SCAN_PLATFORM_SPECS[platform as ScanPlatform]?.label ?? platform,
           status: `error:${outcome.reason}`,
-          note: outcome.message,
+          note: outcome.detail ?? outcome.message,
         },
         leads: [],
         charged: false,
@@ -943,6 +952,7 @@ async function runScans(
       // about a platform that was not quiet.
       note:
         outcome.result.unreadable_reason
+        ?? outcome.result.nothing_found_reason
         ?? (outcome.result.discarded_uncorroborated
           ? `${outcome.result.discarded_uncorroborated} topic(s) had no post behind them`
           : undefined),

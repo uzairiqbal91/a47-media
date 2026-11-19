@@ -10,6 +10,7 @@
 import type { PostType } from '@/lib/social/posting-registry'
 import { safeFetch } from '@/lib/net/safe-fetch'
 import { sanitizeErrorForUser } from '@/lib/social/post-helpers'
+import { redactVendorLog } from '@/lib/social/postforme-client'
 
 /**
  * How long a signed storage link handed to the vendor stays valid.
@@ -96,21 +97,69 @@ export function isSignedVendorUrl(url: string): boolean {
 
 /**
  * Post for Me's bare "Invalid Request". A longer one ("caption is too long") stays on the
- * caption check. The bare one is what comes back when the vendor cannot fetch the media.
+ * caption check. The bare one is a vendor rejection. Instagram's auth table matches the
+ * word "invalid", so this stays distinct from a disconnected account.
  */
 export function isBareVendorInvalidRequest(raw: string): boolean {
   const text = raw.replace(/^Post for Me API error:\s*/i, '').trim().toLowerCase().replace(/[.!]+$/, '')
   return text === 'invalid request'
 }
 
+function redactedDetails(details: readonly string[] | undefined): string[] {
+  return (details ?? []).map((item) => redactVendorLog(item).trim()).filter(Boolean)
+}
+
+const REPLY_DETAIL_COUNT = 4
+const REPLY_DETAIL_CHARS = 300
+
+/** The reply names the problem. It does not repeat a host or an object path. */
+function withoutUrls(value: string): string {
+  return value
+    .replace(/https?:\/\/[^\s)'"]+/gi, '')
+    .replace(/(?:[a-z0-9-]+\.)*supabase\.co(?:\/[^\s)'"]*)?/gi, '')
+    .replace(/storage\/v1\/[^\s)'"]*/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+([.;,])/g, '$1')
+    .trim()
+}
+
+function cappedDetails(details: readonly string[]): string[] {
+  const kept: string[] = []
+  let used = 0
+  for (const item of details) {
+    if (kept.length >= REPLY_DETAIL_COUNT) break
+    const separator = kept.length === 0 ? 0 : 2
+    if (used + separator + item.length > REPLY_DETAIL_CHARS) {
+      const room = REPLY_DETAIL_CHARS - used - separator
+      if (room > 0) kept.push(item.slice(0, room).trim())
+      break
+    }
+    kept.push(item)
+    used += separator + item.length
+  }
+  return kept.filter(Boolean)
+}
+
+function vendorRejected(platform: string | null | undefined, details: readonly string[]): string {
+  const label = vendorPlatformLabel(platform)
+  const visible = cappedDetails(details)
+  if (visible.length > 0) return `${label} rejected the post: ${visible.join('; ')}. Nothing was posted.`
+  return `${label} rejected the post. Nothing was posted.`
+}
+
 export function postingFailureForPerson(
   raw: string,
-  input: { platform?: string | null; hadMedia: boolean; noun: VendorMediaNoun },
+  input: { platform?: string | null; hadMedia: boolean; noun: VendorMediaNoun; details?: readonly string[] },
 ): string {
-  if (SIGNING_FAILURE.test(raw) || (input.hadMedia && isBareVendorInvalidRequest(raw))) {
+  if (SIGNING_FAILURE.test(raw)) {
     return vendorMediaUnreadable(vendorPlatformLabel(input.platform), input.noun)
   }
-  return sanitizeErrorForUser(raw, input.platform)
+  const details = cappedDetails(redactedDetails(input.details).map(withoutUrls).filter(Boolean))
+  if (input.hadMedia && isBareVendorInvalidRequest(raw)) return vendorRejected(input.platform, details)
+  const plain = withoutUrls(sanitizeErrorForUser(redactVendorLog(raw), input.platform))
+  const missing = details.filter((item) => !plain.includes(item))
+  if (missing.length === 0) return plain
+  return `${plain} ${cappedDetails(missing).join('; ')}`
 }
 
 export function vendorMediaUrls(items: ReadonlyArray<{ url: string; thumbnail_url?: string | null }>): string[] {

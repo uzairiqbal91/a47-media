@@ -24,6 +24,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { pointFeedCardAtFile } from '@/lib/agent/media-bridge'
 
 import {
   assColour,
@@ -312,6 +313,7 @@ type CaptionRow = {
   storage_path: string | null
   storage_provider: string | null
   reupload_status: string | null
+  client_workspace_id: string | null
   options: unknown
 }
 
@@ -659,7 +661,7 @@ function withRecord(options: unknown, record: AdCaptionRecord): Record<string, u
 async function loadRow(client: SupabaseClient, id: string): Promise<CaptionRow | null> {
   const { data, error } = await client
     .from('ai_video_generations')
-    .select('id, publisher_id, video_url, storage_path, storage_provider, reupload_status, options')
+    .select('id, publisher_id, video_url, storage_path, storage_provider, reupload_status, client_workspace_id, options')
     .eq('id', id)
     .maybeSingle()
   if (error || !data) return null
@@ -1017,7 +1019,7 @@ async function publishCaption(
   row: CaptionRow,
   record: AdCaptionRecord,
   file: Buffer,
-): Promise<AdCaptionRecord> {
+): Promise<{ record: AdCaptionRecord; workspaceId: string | null }> {
   if (!record.token) throw new Error('caption claim has no token')
   const uploaded = await uploadVideoToStorage(
     file,
@@ -1053,7 +1055,7 @@ async function publishCaption(
     .eq('reupload_status', REUPLOAD_COMPLETED)
     .filter('options->adCaptions->>status', 'eq', 'burning')
     .filter('options->adCaptions->>token', 'eq', record.token)
-    .select('id')
+    .select('id, client_workspace_id')
     .maybeSingle()
   if (!data) {
     await deleteVideoFromStorage(uploaded.storagePath, uploaded.storageProvider, client).catch((error) => {
@@ -1061,7 +1063,36 @@ async function publishCaption(
     })
     throw new Error('lost caption claim')
   }
-  return next
+  // The brand as it is now, not as it was before the encode.
+  const workspaceId = (data as { client_workspace_id?: string | null }).client_workspace_id ?? null
+  return { record: next, workspaceId }
+}
+
+/**
+ * ENG-2200: a brand ad's Mission Control card copies the file link when the video is first saved,
+ * before its captions are burned, and Mission Control posts the card's file. So once the captioned
+ * file exists, a card still holding this video's plain file is moved to it. Runs after a burn and on
+ * every later call for a ready ad, so an ad captioned before this change is put right too. A card
+ * with any other file, or one already published, is left alone. A failed update is logged; the
+ * captioned file stays on the video row.
+ */
+async function pointCardAtCaptions(
+  client: SupabaseClient,
+  generationId: string,
+  workspaceId: string | null,
+  record: AdCaptionRecord | null | undefined,
+): Promise<void> {
+  if (!workspaceId || !record?.originalVideoUrl || !record.captionedVideoUrl) return
+  try {
+    await pointFeedCardAtFile(client, {
+      generationId,
+      workspaceId,
+      fromUrl: record.originalVideoUrl,
+      toUrl: record.captionedVideoUrl,
+    })
+  } catch (error) {
+    console.error('[ad-captions] card still has the uncaptioned file', generationId, error instanceof Error ? error.message : error)
+  }
 }
 
 async function markFailed(
@@ -1119,6 +1150,7 @@ export async function burnStoredAdCaptions(
     case 'skip':
       return { state: 'skipped' }
     case 'done':
+      await pointCardAtCaptions(client, row.id, row.client_workspace_id, record)
       return { state: 'ready', videoUrl: record?.captionedVideoUrl }
     case 'wait':
       return { state: 'pending' }
@@ -1155,7 +1187,8 @@ export async function burnStoredAdCaptions(
   try {
     const burned = await drawCaptions(ffmpeg, client, held, burning)
     const ready = await publishCaption(client, held, burning, burned)
-    return { state: 'ready', videoUrl: ready.captionedVideoUrl }
+    await pointCardAtCaptions(client, row.id, ready.workspaceId, ready.record)
+    return { state: 'ready', videoUrl: ready.record.captionedVideoUrl }
   } catch (error) {
     const message = error instanceof Error ? error.message : 'caption encode failed'
     if (message === 'lost caption claim') {

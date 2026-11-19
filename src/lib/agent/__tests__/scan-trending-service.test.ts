@@ -18,7 +18,7 @@ vi.mock('../workspace-beat-loader', () => ({
   loadWorkspaceBeat: (...args: unknown[]) => loadWorkspaceBeat(...args),
 }))
 
-const { scanTrendingForWorkspace } = await import('../scan-trending-service')
+const { scanFailedText, scanTrendingForWorkspace } = await import('../scan-trending-service')
 const { SCAN_TRENDING_CREDIT_COST } = await import('../tool-costs')
 
 /**
@@ -226,7 +226,7 @@ describe('scanTrendingForWorkspace — a failed scan gives the credit back', () 
     expect(refunds).toHaveLength(1)
     expect(refunds[0].args.p_amount).toBe(SCAN_TRENDING_CREDIT_COST)
     expect(outcome.ok === false && outcome.message).toMatch(
-      /The x scan failed \(grok timed out\)\. The usage was refunded\./,
+      /^The X scan did not finish: grok timed out\. The usage was refunded, so nothing was charged\./,
     )
   })
 
@@ -295,6 +295,33 @@ describe('scanTrendingForWorkspace — the beat is loaded server-side', () => {
     const { client: db } = client()
     await scanTrendingForWorkspace(db, { workspaceId: WS, publisherUserId: PUBLISHER, platform: 'tiktok', region: 'MY' })
     expect(scanTrending).toHaveBeenLastCalledWith(expect.objectContaining({ platform: 'tiktok', region: 'MY' }))
+  })
+
+  it('ENG-2138 — a brand made in chat is scanned as a brand on Instagram; others, and unreadable, as a newsroom', async () => {
+    const rpc = async () => ({ data: 1, error: null })
+    const withOrigin = (origin: string | null) => ({
+      rpc,
+      from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { origin }, error: null }) }) }) }),
+    }) as never
+    await scanTrendingForWorkspace(withOrigin('chat'), { workspaceId: WS, publisherUserId: PUBLISHER, platform: 'instagram' })
+    expect(scanTrending).toHaveBeenLastCalledWith(expect.objectContaining({ platform: 'instagram', audience: 'brand' }))
+    await scanTrendingForWorkspace(withOrigin('mission_control'), { workspaceId: WS, publisherUserId: PUBLISHER, platform: 'instagram' })
+    expect(scanTrending).toHaveBeenLastCalledWith(expect.objectContaining({ audience: 'newsroom' }))
+    const { client: noTable } = client()
+    await scanTrendingForWorkspace(noTable, { workspaceId: WS, publisherUserId: PUBLISHER, platform: 'instagram' })
+    expect(scanTrending).toHaveBeenLastCalledWith(expect.objectContaining({ audience: 'newsroom' }))
+  })
+
+  it('ENG-2138 — a shorter social clock reaches the Instagram scan; X never gets one', async () => {
+    const { client: db } = client()
+    await scanTrendingForWorkspace(db, { workspaceId: WS, publisherUserId: PUBLISHER, platform: 'instagram', socialScanMaxMs: 75_000 })
+    expect(scanTrending).toHaveBeenLastCalledWith(expect.objectContaining({ socialDeps: { maxMs: 75_000 } }))
+    await scanTrendingForWorkspace(db, { workspaceId: WS, publisherUserId: PUBLISHER, platform: 'x', socialScanMaxMs: 75_000 })
+    expect(scanTrending).toHaveBeenLastCalledWith(expect.not.objectContaining({ socialDeps: expect.anything() }))
+  })
+
+  it('ENG-2138 — a failure says why in plain words, and only says refunded when it was', () => {
+    expect(scanFailedText('Instagram', 'Instagram did not answer the search', false)).toBe('The Instagram scan did not finish: Instagram did not answer the search. Try again in a minute.')
   })
 
   it('a subject shorter than three characters is treated as absent', async () => {

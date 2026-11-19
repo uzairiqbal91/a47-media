@@ -18,6 +18,9 @@ import {
   IMAGE_DEFAULTS,
   PICK_CONTEXT,
   PICK_MESSAGE,
+  SAVE_CONTEXT,
+  SAVE_MESSAGE,
+  SAVED_NOTE,
   VIDEO_DEFAULTS,
   autoContinues,
   costLine,
@@ -26,6 +29,7 @@ import {
   quoteCents,
   readOpening,
   retryCents,
+  type BrandArgs,
   type Opening,
   type PickerKind,
 } from './picker-plan'
@@ -62,6 +66,7 @@ let prompt = ''
 let kind: PickerKind = 'video'
 let mode: Opening['mode'] = 'drop'
 let imageCost = ''
+let brand: BrandArgs = {}
 let job: ContinueItem | null = null
 let pictures: Picture[] = []
 let nextCursor: string | null = null
@@ -350,6 +355,7 @@ function remember(result: ToolResult) {
   kind = opening.kind
   mode = opening.mode
   imageCost = opening.imageCost
+  brand = opening.brand
   if (opening.mode === 'pick') {
     note = 'Tap a picture, or drop a new one.'
     if (!listed) void loadPage()
@@ -451,7 +457,7 @@ async function tellTheModel(context: string, message: string) {
     await app.updateModelContext({ content: [{ type: 'text', text: context }] })
     await app.sendMessage({ role: 'user', content: [{ type: 'text', text: message }] })
   } catch {
-    if (!job) note = 'Started. The chat can continue from this card.'
+    if (!job) note = kind === 'save' ? SAVED_NOTE : 'Started. The chat can continue from this card.'
   }
 }
 
@@ -464,6 +470,7 @@ async function generate() {
     imageId: selectedId,
     photoToken: requestToken,
     dropped,
+    brand,
   })
   if (!args) return
   busy = true
@@ -486,6 +493,7 @@ async function generate() {
           imageId: selectedId,
           photoToken: requestToken,
           dropped,
+          brand,
         })
         if (again) result = await app.callServerTool({ name, arguments: again })
       }
@@ -538,7 +546,7 @@ function startPolling() {
 
 async function upload(file: File) {
   if (busy || saved || job) return
-  if (!requestToken || !prompt) {
+  if (!requestToken || (kind !== 'save' && !prompt)) {
     note = 'Open this card from the chat again.'
     render()
     return
@@ -586,12 +594,20 @@ async function upload(file: File) {
       note = textOf(finished, 'That photo could not be saved. Try again.')
       return
     }
+    if (kind === 'save') {
+      saved = true
+      note = SAVED_NOTE
+      render()
+      await tellTheModel(SAVE_CONTEXT, SAVE_MESSAGE)
+      return
+    }
     if (autoContinues(mode)) {
       saved = true
       note = 'Saved. Continuing.'
       render()
       try {
-        const started = await continueDroppedPhoto({ kind, prompt, token: requestToken }, async (toolName, args) => {
+        const continuing = kind === 'image' ? 'image' : 'video'
+        const started = await continueDroppedPhoto({ kind: continuing, prompt, token: requestToken, brand }, async (toolName, args) => {
           const result = await app.callServerTool({ name: toolName, arguments: args })
           return { isError: Boolean(result.isError), text: textOf(result, ''), item: itemOf(result) }
         })

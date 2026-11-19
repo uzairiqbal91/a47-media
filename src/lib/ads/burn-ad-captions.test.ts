@@ -30,6 +30,11 @@ vi.mock('@/lib/ads/ad-caption-brand', () => ({
   loadAdCaptionLook: (...args: unknown[]) => loadAdCaptionLook(...args),
 }))
 
+const pointFeedCardAtFile = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/agent/media-bridge', () => ({
+  pointFeedCardAtFile: (...args: unknown[]) => pointFeedCardAtFile(...args),
+}))
+
 import { planAd } from '@/lib/ads/plan-ad'
 import {
   AD_CAPTION_BURN_STYLE,
@@ -69,6 +74,7 @@ type Row = {
   storage_provider: string | null
   options: Record<string, unknown> | null
   reupload_status?: string
+  client_workspace_id?: string | null
 }
 
 function memory(initial: Row) {
@@ -160,6 +166,8 @@ beforeEach(() => {
     }
     if (typeof done === 'function') done(null, '', '')
   })
+  pointFeedCardAtFile.mockReset()
+  pointFeedCardAtFile.mockResolvedValue({ updated: 1 })
   deleteVideoFromStorage.mockReset()
   deleteVideoFromStorage.mockResolvedValue(undefined)
   uploadVideoToStorage.mockReset()
@@ -433,6 +441,75 @@ describe('caption claim', () => {
     const second = await burnStoredAdCaptions(client as never, 'vid-1', now)
     expect(second.state).toBe('ready')
     expect(encodeCalls()).toHaveLength(1)
+  })
+
+  const brandRow = (overrides: Partial<Row> = {}): Row => ({
+    id: 'vid-1',
+    publisher_id: 'user-1',
+    video_url: 'https://cdn.example/plain.mp4',
+    storage_path: 'user-1/vid-1.mp4',
+    storage_provider: 'supabase',
+    client_workspace_id: 'brand-1',
+    options: { adCaptions: record() },
+    ...overrides,
+  })
+
+  it('ENG-2200: moves the brand ad card from the plain file to the captioned one, after it is saved', async () => {
+    const client = memory(brandRow())
+    let videoRowWhenCardMoved: string | null = null
+    pointFeedCardAtFile.mockImplementation(async () => {
+      videoRowWhenCardMoved = client.row().video_url
+      return { updated: 1 }
+    })
+    await expect(burnStoredAdCaptions(client as never, 'vid-1', now)).resolves.toMatchObject({ state: 'ready' })
+    expect(videoRowWhenCardMoved).toBe('https://cdn.example/captioned.mp4')
+    expect(pointFeedCardAtFile).toHaveBeenCalledWith(client, {
+      generationId: 'vid-1',
+      workspaceId: 'brand-1',
+      fromUrl: 'https://cdn.example/plain.mp4',
+      toUrl: 'https://cdn.example/captioned.mp4',
+    })
+  })
+
+  it('ENG-2200: an ad captioned before the fix gets its card moved on the next call, without a new encode', async () => {
+    const client = memory(brandRow({
+      video_url: 'https://cdn.example/captioned.mp4',
+      storage_path: 'user-1/vid-1-captions.mp4',
+      options: {
+        adCaptions: record({
+          status: 'ready',
+          originalVideoUrl: 'https://cdn.example/plain.mp4',
+          originalStoragePath: 'user-1/vid-1.mp4',
+          captionedVideoUrl: 'https://cdn.example/captioned.mp4',
+          captionedStoragePath: 'user-1/vid-1-captions.mp4',
+        }),
+      },
+    }))
+    await expect(burnStoredAdCaptions(client as never, 'vid-1', now)).resolves.toMatchObject({ state: 'ready' })
+    expect(encodeCalls()).toHaveLength(0)
+    expect(pointFeedCardAtFile).toHaveBeenCalledWith(client, {
+      generationId: 'vid-1',
+      workspaceId: 'brand-1',
+      fromUrl: 'https://cdn.example/plain.mp4',
+      toUrl: 'https://cdn.example/captioned.mp4',
+    })
+  })
+
+  it('ENG-2200: a personal ad has no card to move', async () => {
+    const client = memory(brandRow({ client_workspace_id: null }))
+    await expect(burnStoredAdCaptions(client as never, 'vid-1', now)).resolves.toMatchObject({ state: 'ready' })
+    expect(pointFeedCardAtFile).not.toHaveBeenCalled()
+  })
+
+  it('ENG-2200: a failed card update is logged and keeps the captions on the video', async () => {
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    pointFeedCardAtFile.mockRejectedValueOnce(new Error('permission denied for table content_outputs'))
+    const client = memory(brandRow())
+    await expect(burnStoredAdCaptions(client as never, 'vid-1', now)).resolves.toMatchObject({ state: 'ready' })
+    expect((client.row().options?.adCaptions as AdCaptionRecord).status).toBe('ready')
+    expect(client.row().video_url).toBe('https://cdn.example/captioned.mp4')
+    expect(quiet).toHaveBeenCalledWith('[ad-captions] card still has the uncaptioned file', 'vid-1', 'permission denied for table content_outputs')
+    quiet.mockRestore()
   })
 
   it('rejects a stale fail during the upload and keeps the new file', async () => {

@@ -60,10 +60,16 @@ import {
 import { sanitizeForPrompt, wrapUserContent } from '@/lib/ai/prompt-safety'
 import type { CostAttribution } from '@/lib/ai/usage-meter'
 import { BEAT_MAX_CHARS } from '@/lib/agent/workspace-beat'
-import { scanSocialVideo, type SocialVideoScanDeps } from '@/lib/agent/scan-social-video'
+import { scanSocialVideo, windowLabel, type ScanAudience, type SocialVideoScanDeps } from '@/lib/agent/scan-social-video'
 
 /** The window every scan asks about. Hours, derived from the clock — never from the model. */
 export const SCAN_WINDOW_HOURS = 48
+/**
+ * ENG-2138 (Andre, 19 Nov): a brand's Instagram scan keeps reels from the last 90 days. Instagram's
+ * reel search returns its most-watched reels of any age, never the newest: on 17 Nov, 1 of about 170
+ * reels across five brands was inside 48 hours, and 4–14 a brand were inside 90 days.
+ */
+export const BRAND_INSTAGRAM_WINDOW_HOURS = 90 * 24
 
 /** Ranked topics we will return at most. Enough to choose from, short enough to read. */
 export const MAX_SCAN_TOPICS = 8
@@ -195,11 +201,15 @@ export interface ScanTrendingResult {
   platform: ScanPlatform
   platform_label: string
   window_hours: number
-  /** False when the 48h window could only be requested, not enforced. */
+  /** False when the window (48 h; 90 days for a brand's Instagram scan) could only be requested, not enforced. */
   window_enforced: boolean
   topics: ScanTopic[]
   /** Present only when `status` is `platform_unreadable`. */
   unreadable_reason?: string
+  /** ENG-2138: Instagram and TikTok, the words searched. With `nothing_found`, say them and the window. */
+  keywords_searched?: string[]
+  /** ENG-2138: with `nothing_found` on Instagram or TikTok, the plain reason to give the person. */
+  nothing_found_reason?: string
   /** What was actually searched, after the beat filled in for a generic ask. */
   subject_scanned: string
   /** Where that subject came from. Server-set, so "did the beat apply?" is never a guess. */
@@ -467,6 +477,8 @@ export interface ScanTrendingInput {
   region?: string | null
   /** ENG-1369 — test seam for the Instagram / TikTok search. */
   socialDeps?: SocialVideoScanDeps
+  /** ENG-2138 — a brand workspace (made with add_brand): product keywords, and the brand window on Instagram. */
+  audience?: ScanAudience
 }
 
 /**
@@ -491,10 +503,13 @@ export async function scanTrending(input: ScanTrendingInput): Promise<ScanTrendi
   const subjectScanned = named ?? beat
   const subjectSource: 'operator' | 'workspace_beat' = named ? 'operator' : 'workspace_beat'
 
+  const audience: ScanAudience = input.audience ?? 'newsroom'
+  const hours = audience === 'brand' && input.platform === 'instagram' ? BRAND_INSTAGRAM_WINDOW_HOURS : SCAN_WINDOW_HOURS
+
   const base = {
     platform: input.platform,
     platform_label: spec.label,
-    window_hours: SCAN_WINDOW_HOURS,
+    window_hours: hours,
     window_enforced: spec.windowEnforced,
     subject_scanned: subjectScanned ?? '',
     subject_source: subjectSource,
@@ -517,15 +532,22 @@ export async function scanTrending(input: ScanTrendingInput): Promise<ScanTrendi
   // ENG-1369 — Instagram and TikTok are searched through Monid: every topic is built from the posts
   // the search returned (their links, their numbers), so there is nothing to corroborate after.
   if (input.platform === 'instagram' || input.platform === 'tiktok') {
-    const { topics, unbacked } = await scanSocialVideo({
-      platform: input.platform, subject: subjectScanned, beat, hours: SCAN_WINDOW_HOURS,
+    const { topics, unbacked, keywords } = await scanSocialVideo({
+      platform: input.platform, subject: subjectScanned, beat, hours, audience,
       region: input.region ?? null, ...(input.attribution ? { attribution: input.attribution } : {}), ...(input.socialDeps ? { deps: input.socialDeps } : {}),
     })
-    if (topics.length) return { ...base, status: 'found', topics: topics.map((t, i) => ({ rank: i + 1, ...t })) }
+    const searched = { keywords_searched: keywords }
+    if (topics.length) return { ...base, ...searched, status: 'found', topics: topics.map((t, i) => ({ rank: i + 1, ...t })) }
     // Topics named with no post behind them are not a quiet platform (the `uncorroborated` rule).
     return unbacked > 0
-      ? { ...base, status: 'uncorroborated', topics: [], discarded_uncorroborated: unbacked }
-      : { ...base, status: 'nothing_found', topics: [] }
+      ? { ...base, ...searched, status: 'uncorroborated', topics: [], discarded_uncorroborated: unbacked }
+      : {
+        ...base,
+        ...searched,
+        status: 'nothing_found',
+        topics: [],
+        nothing_found_reason: `No ${spec.label} posts from the last ${windowLabel(hours)} for ${keywords.map((k) => `"${k}"`).join(' or ')}.`,
+      }
   }
 
   const now = new Date()

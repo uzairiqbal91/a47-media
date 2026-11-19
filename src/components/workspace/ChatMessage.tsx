@@ -677,6 +677,8 @@ interface ScanResultData {
   topics?: ScanTopic[]
   unreadable_reason?: string
   discarded_uncorroborated?: number
+  /** ENG-2138: the plain reason on an empty Instagram or TikTok scan (the words searched, the window). */
+  nothing_found_reason?: string
   subject_scanned?: string
   subject_source?: 'operator' | 'workspace_beat'
   beat?: string | null
@@ -702,6 +704,11 @@ interface ScanResultData {
  * "topics were found but none could be evidenced" are different facts about the world, and
  * collapsing them is the exact silent-empty failure the tool was built to avoid.
  */
+/** "48 hours", or "90 days" for a brand's Instagram window (ENG-2138). */
+function scanWindowText(hours: number): string {
+  return hours >= 72 ? `${Math.round(hours / 24)} days` : `${hours} hours`
+}
+
 function ScanTrendingResult({ data }: { data: ScanResultData }) {
   const topics = Array.isArray(data.topics) ? data.topics : []
   const platform = data.platform_label || 'social'
@@ -719,7 +726,8 @@ function ScanTrendingResult({ data }: { data: ScanResultData }) {
       ? 'No subject to scan: this workspace has not said what it covers, so there was nothing to '
         + 'look for. Name a topic, or complete the brand setup.'
     : data.status === 'nothing_found'
-      ? `Nothing was being discussed about this on ${platform} in the last ${data.window_hours ?? 48} hours.`
+      ? data.nothing_found_reason
+        || `Nothing was being discussed about this on ${platform} in the last ${scanWindowText(data.window_hours ?? 48)}.`
       : null
 
   return (

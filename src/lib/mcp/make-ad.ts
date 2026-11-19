@@ -53,6 +53,7 @@ import { startVideo } from '@/lib/mcp/start-media'
 import type { McpVideoStartInput } from '@/lib/mcp/video-catalog'
 import type { AdMode } from '@/lib/ads/ad-templates'
 import { createServiceClient } from '@/lib/supabase/server'
+import { fileAdUnderBrand } from '@/lib/ads/brand-ad-card'
 import { formatUsageDollars } from '@/lib/usage/prices'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
@@ -94,7 +95,7 @@ type SaveCaptions = (publisherId: string, generationId: string, beats: AdCaption
 type QueueCheck = (ad: { generationId: string; publisherId: string; startInput: Record<string, unknown>; beats: AdCaptionBeat[] }) => Promise<boolean>
 type SaveProductImage = (publisherId: string, imageUrl: string) => Promise<{ ok: true; id: string } | { ok: false; message: string }>
 type ChooseBrand = (publisherId: string, requested: string | undefined) => Promise<AdBrandWorkspace>
-type SaveWorkspace = (publisherId: string, generationId: string, workspaceId: string) => Promise<void>
+type SaveWorkspace = (publisherId: string, generationId: string, workspaceId: string, title?: string) => Promise<void>
 type VoiceRead = (workspaceId: string | null) => Promise<AdVoiceLook | null>
 type HookWrite = (request: AdHookRequest, workspaceId: string | null) => Promise<AdHookLines>
 
@@ -323,14 +324,14 @@ function idempotencyBase(
   return `make-ad.${scope.slice(0, 32)}`
 }
 
-async function saveVideoWorkspace(publisherId: string, generationId: string, workspaceId: string): Promise<void> {
-  const service = await createServiceClient()
-  const { error } = await service
-    .from('ai_video_generations')
-    .update({ client_workspace_id: workspaceId })
-    .eq('id', generationId)
-    .eq('publisher_id', publisherId)
-  if (error) throw new Error(error.message)
+/** Records the brand on the video row and opens its Mission Control card (ENG-2194). */
+async function saveVideoWorkspace(
+  publisherId: string,
+  generationId: string,
+  workspaceId: string,
+  title?: string,
+): Promise<void> {
+  await fileAdUnderBrand(await createServiceClient(), { publisherId, generationId, workspaceId, title })
 }
 
 async function saveStartedCaptions(
@@ -526,7 +527,8 @@ export async function makeAd(
     let brandSaved = true
     if (workspaceId) {
       try {
-        await saveWorkspace(publisherId, result.item.id, workspaceId)
+        const product = read.facts.product.trim()
+        await saveWorkspace(publisherId, result.item.id, workspaceId, product ? `Ad: ${product}` : undefined)
       } catch (error) {
         brandSaved = false
         console.error('[mcp/make-ad] brand workspace was not saved on the video', {

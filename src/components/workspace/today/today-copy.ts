@@ -987,7 +987,8 @@ export function readScanLines(context: unknown): string[] {
           : `${label}: ${note ?? 'searched the watch list'}.`,
       )
     } else if (status.startsWith('error:')) {
-      lines.push(`${label}: could not be read (${status.slice(6)}).`)
+      // ENG-2138: the plain reason when the scan gave one ("one of the two Instagram searches…").
+      lines.push(`${label}: could not be read (${(note ?? status.slice(6)).trim().replace(/\.$/, '')}).`)
     } else if (status === 'platform_unreadable') {
       lines.push(`${label}: not searched (${(note ?? 'this platform cannot be read for stories').replace(/\.$/, '')}).`)
     } else if (status === 'no_subject') {

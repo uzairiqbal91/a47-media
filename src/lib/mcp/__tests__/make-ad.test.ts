@@ -661,7 +661,7 @@ describe('make_ad for a brand workspace (ENG-2071)', () => {
     const done = await makeAd('publisher', { productUrl: PRODUCT_URL, workspaceId: BRAND_ID, confirmedUsageCents: centsFrom(quoted.text ?? '') }, brandDeps)
     expect(done.error).toBeUndefined()
     expect(done.text).toMatch(/^Brand: Kettle & Co\./)
-    expect(saveWorkspace).toHaveBeenCalledWith('publisher', VIDEO_ID, BRAND_ID)
+    expect(saveWorkspace).toHaveBeenCalledWith('publisher', VIDEO_ID, BRAND_ID, `Ad: ${FACTS.product}`)
     expect(order).toEqual(['workspace', 'check'])
   })
 
