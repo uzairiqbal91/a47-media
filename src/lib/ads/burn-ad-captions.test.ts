@@ -23,7 +23,11 @@ const loadAdCaptionLook = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/clip-reel/compose-seventy-thirty', () => ({
   ffmpegBinaryPath: () => '/usr/bin/ffmpeg',
   FFMPEG_TIMEOUT_MS: 120_000,
-  probeMedia: (...args: unknown[]) => probeMedia(...args),
+}))
+
+// ENG-2214: the burn probes through probe-media (binary first), never compose-seventy-thirty.
+vi.mock('@/lib/clip-reel/probe-media', () => ({
+  probeMediaWith: (...args: unknown[]) => probeMedia(...args),
 }))
 
 vi.mock('@/lib/ads/ad-caption-brand', () => ({
@@ -849,13 +853,26 @@ describe('brand look and end card (ENG-2007)', () => {
     expect(captionLink(client.row().options).note).toBe(saved.failure)
   })
 
+  it('ENG-2214: a probe that read nothing fails as unreadable, not as "not 9:16"', async () => {
+    probeMedia.mockResolvedValue({ width: null, height: null, durationSeconds: null, hasAudio: false })
+    const client = pendingRow()
+    await expect(burnStoredAdCaptions(client as never, 'vid-1', now)).resolves.toEqual({ state: 'failed' })
+    expect(encodeCalls()).toHaveLength(0)
+    const saved = client.row().options?.adCaptions as AdCaptionRecord
+    expect(saved.status).toBe('failed')
+    expect(saved.failure ?? '').not.toMatch(/9:16/)
+    expect(client.row().video_url).toBe('https://cdn.example/plain.mp4')
+  })
+
   it('burns with libass: scaled to 1080×1920, the last frame held for the end card, sound padded, logo over it', async () => {
     loadAdCaptionLook.mockResolvedValue(brandLook)
     libassBinary()
     const client = pendingRow()
     await expect(burnStoredAdCaptions(client as never, 'vid-1', now)).resolves.toMatchObject({ state: 'ready' })
     expect(loadAdCaptionLook).toHaveBeenCalledWith(client, 'user-1')
+    // ENG-2214: the probe runs the burn's own binary on the downloaded clip.
     const argv = encodeCalls()[0]?.[1] as string[]
+    expect(probeMedia).toHaveBeenCalledWith(encodeCalls()[0]?.[0], argv[argv.indexOf('-i') + 1])
     const graph = argv[argv.indexOf('-filter_complex') + 1]
     expect(graph).toContain('scale=1080:1920:flags=lanczos,setsar=1,tpad=stop_mode=clone:stop_duration=2.5,subtitles=')
     expect(graph).toContain("overlay=x=(W-w)/2:y=420+(200-h)/2:enable='gte(t\\,15.07)'")
