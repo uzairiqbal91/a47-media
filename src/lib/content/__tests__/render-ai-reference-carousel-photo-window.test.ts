@@ -3318,18 +3318,20 @@ describe('ENG-2133 — a painted slide set much smaller than its STYLE reference
       mocks.composeAtSize.mockResolvedValueOnce({ ...composed(40, 40), composite: Buffer.from('body-composite'), background: Buffer.from('body-bg') })
       const { slides, completed, lastUploadedAt } = await render({ deckAnchor: true })
       expect(mocks.composeAtSize).toHaveBeenCalledTimes(1)
+      // The headline is already close: held at 40 px; the body searched from 40 down, never under 30 (a 15% gain).
       expect(mocks.composeAtSize.mock.calls[0][0]).toMatchObject({
         headlineSizePx: 40, picture: PICTURE, pictureProtect: SIGN,
-        sizeOnly: { fromPx: 40, bodyFontPx: 26, bodySizePx: 40, copy: COPY },
+        sizeOnly: { fromPx: 40, bodyFontPx: 26, bodySizePx: 40, minBodyPx: 30, copy: COPY },
       })
+      expect(mocks.composeAtSize.mock.calls[0][0].sizeOnly).not.toHaveProperty('minHeadlinePx')
       expect(slides[1].headline_match).toMatchObject({ status: 'skipped', reason: 'already_close' })
       expect(slides[1].body_match).toEqual({ status: 'matched', median_cap_px: 28, wanted_px: 40, from_px: 26, to_px: 40 })
       expect(slides[1]).toMatchObject({ headline_font_px: 40, body_font_px: 40 })
       expect(slides[1]).not.toHaveProperty('headline_matched_to_paint')
-      expect(lastUploadedAt('slide-2-body.png')?.toString()).toBe('body-composite')
-      expect((completed as unknown as { imageUrls: string[] }).imageUrls[1]).toBe('https://storage.example/CarouselVariants/run-w/variant-w/slide-2-body.png')
+      expect(lastUploadedAt('slide-2-matched.png')?.toString()).toBe('body-composite')
+      expect((completed as unknown as { imageUrls: string[] }).imageUrls[1]).toBe('https://storage.example/CarouselVariants/run-w/variant-w/slide-2-matched.png')
       const metric = (completed.renderMetadata.layout_metrics as Array<Record<string, unknown>>).find((entry) => entry.position === 2)!
-      expect(metric).toMatchObject({ backgroundUrl: 'https://storage.example/CarouselVariants/run-w/variant-w/slide-2-body-bg.png', bodyFontPx: 40 })
+      expect(metric).toMatchObject({ backgroundUrl: 'https://storage.example/CarouselVariants/run-w/variant-w/slide-2-matched-bg.png', bodyFontPx: 40 })
       expect(metric).not.toHaveProperty('headlineFontPx')
     })
 
@@ -3348,7 +3350,7 @@ describe('ENG-2133 — a painted slide set much smaller than its STYLE reference
       const same = await render({ deckAnchor: true })
       expect(same.slides[1].body_match).toEqual({ status: 'skipped', reason: 'no_size_fit', median_cap_px: 28, wanted_px: 40, from_px: 26 })
       expect(same.slides[1].body_font_px).toBe(26)
-      expect(same.uploadedAt('slide-2-body.png')).toBeUndefined()
+      expect(same.uploadedAt('slide-2-matched.png')).toBeUndefined()
     })
 
     it('with no painted body measured the slide says why', async () => {
@@ -3370,21 +3372,32 @@ describe('ENG-2133 — a painted slide set much smaller than its STYLE reference
       expect(slides[1].body_font_px).toBe(40)
     })
 
-    it('a headline match then a body match: both ship, each under its own name, and the export keeps both sizes', async () => {
+    it('ENG-2208 review — headline and body are searched in ONE compose, each never under what would ship alone, both shipped together', async () => {
       await deck({ headline: 60, body: 28 })
       mocks.composeFallback.mockResolvedValueOnce(composed(40, 26))
-      mocks.composeAtSize.mockResolvedValueOnce({ ...composed(86, 26), composite: Buffer.from('matched-composite') })
-      mocks.composeAtSize.mockResolvedValueOnce({ ...composed(86, 40), composite: Buffer.from('body-composite') })
-      const { slides, completed } = await render({ deckAnchor: true })
-      expect(mocks.composeAtSize).toHaveBeenCalledTimes(2)
-      expect(mocks.composeAtSize.mock.calls[1][0]).toMatchObject({ headlineSizePx: 86, sizeOnly: { fromPx: 86, bodyFontPx: 26, bodySizePx: 40 } })
-      expect(slides[1].headline_match).toMatchObject({ status: 'matched', to_px: 86 })
-      expect(slides[1].body_match).toMatchObject({ status: 'matched', to_px: 40 })
-      expect(slides[1]).toMatchObject({ headline_font_px: 86, body_font_px: 40, headline_matched_to_paint: { to_px: 86 } })
-      expect((completed as unknown as { imageUrls: string[] }).imageUrls[1]).toBe('https://storage.example/CarouselVariants/run-w/variant-w/slide-2-body.png')
+      mocks.composeAtSize.mockResolvedValueOnce({ ...composed(86, 40), composite: Buffer.from('both-composite') })
+      const { slides, completed, lastUploadedAt } = await render({ deckAnchor: true })
+      expect(mocks.composeAtSize).toHaveBeenCalledTimes(1)
+      // 60 px capitals: 86 px wanted, 73 px the least that matches but 46 px a 15% gain; 28 px body capitals: 40 px, 30 px.
+      expect(mocks.composeAtSize.mock.calls[0][0]).toMatchObject({ headlineSizePx: 86, sizeOnly: { fromPx: 40, bodyFontPx: 26, bodySizePx: 40, minHeadlinePx: 46, minBodyPx: 30 } })
+      expect(slides[1].headline_match).toEqual({ status: 'matched', median_cap_px: 60, wanted_px: 86, to_px: 86 })
+      expect(slides[1].body_match).toEqual({ status: 'matched', median_cap_px: 28, wanted_px: 40, from_px: 26, to_px: 40 })
+      expect(slides[1]).toMatchObject({ headline_font_px: 86, body_font_px: 40, headline_matched_to_paint: { from_px: 40, to_px: 86 } })
+      expect(lastUploadedAt('slide-2-matched.png')?.toString()).toBe('both-composite')
       const metrics = (completed.renderMetadata.layout_metrics as Array<Record<string, unknown>>).filter((entry) => entry.position === 2)
       expect(metrics).toHaveLength(1)
       expect(metrics[0]).toMatchObject({ headlineFontPx: 86, bodyFontPx: 40 })
+    })
+
+    it('ENG-2208 review — one slot that changed without reaching its own bar holds the other back: nothing ships', async () => {
+      await deck({ headline: 60, body: 28 })
+      mocks.composeFallback.mockResolvedValueOnce(composed(40, 26))
+      mocks.composeAtSize.mockResolvedValueOnce(composed(41, 40))
+      const { slides, uploadedAt } = await render({ deckAnchor: true })
+      expect(slides[1].headline_match).toMatchObject({ status: 'skipped', reason: 'too_little_gain', to_px: 41 })
+      expect(slides[1].body_match).toMatchObject({ status: 'skipped', reason: 'held_by_other', to_px: 40 })
+      expect(slides[1]).toMatchObject({ headline_font_px: 40, body_font_px: 26 })
+      expect(uploadedAt('slide-2-matched.png')).toBeUndefined()
     })
   })
 

@@ -967,6 +967,12 @@ function fitHeadlineText(params: ComposeSatoriSlideParams, faces: ReturnType<typ
 }
 
 /** How the body's words fit its slot: the layout's own fit, no background read. Null with none drawn. */
+/**
+ * ENG-2208 — how a body slot with no type of its own is set (its weight is the archetype's `bodyWeight`): the one
+ * spelling the template's size-only compose sets such a slot by.
+ */
+export const CAROUSEL_BODY_TEXT_DEFAULTS = { family: 'sans', sizePx: 34, lineHeight: 1.35 } as const
+
 function fitBodyText(params: ComposeSatoriSlideParams, faces: ReturnType<typeof slideTextFaces>) {
   const bodyText = (params.slide.body ?? '').trim()
   if (!bodyText || params.bodySlot.presence === 'forbidden') return null
@@ -979,8 +985,8 @@ function fitBodyText(params: ComposeSatoriSlideParams, faces: ReturnType<typeof 
   // reference's closing slot is one 35-character line, and the larger type shrank past the 0.7×
   // floor and FAILED the slide (`copy_fit_exhausted`). The mark carries the end card; the line
   // keeps the reference's own size.
-  const sizeBase = slot.typography?.sizePx ?? 34
-  const lineHeight = slot.typography?.lineHeight ?? 1.35
+  const sizeBase = slot.typography?.sizePx ?? CAROUSEL_BODY_TEXT_DEFAULTS.sizePx
+  const lineHeight = slot.typography?.lineHeight ?? CAROUSEL_BODY_TEXT_DEFAULTS.lineHeight
   const bodyScale = catalogWidthScale(faces.catalogBody, weight)
   const layout = layoutSlot(bodyText, maxLinesAllowed, box.w, sizeBase, weight, params.fitFloorPx?.body, bodyScale)
   return { box, weight, lineHeight, bodyScale, layout }
@@ -1246,7 +1252,7 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
       })
     }
     const color = resolvedColor.color
-    const bodyFamily = bodyFace ?? carouselFamilyFor(slot.typography?.family ?? 'sans')
+    const bodyFamily = bodyFace ?? carouselFamilyFor(slot.typography?.family ?? CAROUSEL_BODY_TEXT_DEFAULTS.family)
     const anchor = anchorX(slot, box)
     metrics.fontsUsed.body = bodyFamily
     metrics.colorsUsed.bodyRequested = requestedColor

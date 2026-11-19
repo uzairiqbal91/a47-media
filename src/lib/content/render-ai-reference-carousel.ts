@@ -355,6 +355,8 @@ const TEMPLATE_HEADLINE_MAX_PX = 112
 /** ENG-2207 — why a template slide's headline was not set at its painted siblings' size. */
 type TemplateHeadlineMatchReason = 'too_few_measured' | 'not_inner' | 'not_picture_branch' | 'not_measured'
   | 'already_close' | 'at_max_size' | 'no_time' | 'no_size_fit' | 'too_little_gain' | 'copy_changed' | 'upload_failed' | 'error'
+  // ENG-2208 — it would have shipped, but the other slot changed in the same compose without reaching its own bar.
+  | 'held_by_other'
 /**
  * ENG-2207 — what the template headline match did on a slide (`headline_match`): `matched` at 85% or more of
  * the wanted capitals, `partial` when it grew 15% or more but less, `skipped` with the reason. `cap_applied`:
@@ -4737,131 +4739,142 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
         return same(matched.composedCopy, first.composedCopy) && same(matched.copyFitFallback, first.copyFitFallback) && same(matched.drawnCopy, first.drawnCopy)
       }
+      /** The least size between `fromPx` and `wantedPx` that ships: at the match share of the wanted capitals, or a 15% gain. */
+      const leastShippingPx = (fromPx: number, wantedPx: number) => {
+        for (let px = fromPx + 1; px < wantedPx; px++) {
+          if (capHeightPx(px) >= TEMPLATE_MATCH_SHARE * capHeightPx(wantedPx) || px >= TEMPLATE_MATCH_MIN_GAIN * fromPx) return px
+        }
+        return Math.round(wantedPx)
+      }
       /**
-       * ENG-2208 (Andre, 19 Nov: a template slide looks like its painted siblings) — after the headline match, the
-       * body's the same way: under 85% of its painted inner siblings' median capitals, it is composed again with
-       * ONLY the body raised toward that median (`bodySizePx`), the headline at the size that ships, the same
-       * words, no new crossing (`drawnCrossings`); capped at the archetype's largest body size (42 px), and at
-       * twice its size when one sibling was measured. Shipped on a match or a 15% gain, as the headline is.
+       * ENG-2133 / ENG-2207 / ENG-2208 (Andre, 19 Nov: a template slide looks like its painted siblings) — a template
+       * slide's headline and body set at their painted inner siblings' sizes in ONE size-only compose: each wanted when
+       * its capitals are under 85% of its siblings' median (the headline capped at 112 px, the body at the archetype's
+       * largest body, 42 px; at twice its first size when one sibling was measured). The compose searches both
+       * together (headline first, never a size that would not ship on its own), the same words, no new crossing,
+       * each given room for its lines. Each ships when it matched or gained 15%; neither, the slide stays as it was.
        */
-      const matchTemplateBody = async (index: number, deadlineAt: number | undefined): Promise<void> => {
-        const rescue = templateRescues.get(index)
-        if (!rescue || urls[index] !== rescue.url) return
+      const matchTemplateType = async (index: number, rescue: TemplateRescue): Promise<void> => {
+        const record = slideMetadata[index]
         const bodyNote = (match: TemplateBodyMatch) => {
           const earlier = slideMetadata[index].body_match as TemplateBodyMatch | undefined
           slideMetadata[index] = { ...slideMetadata[index], body_match: pass === 2 ? { ...match, second_pass: true, ...(earlier ? { first_pass: earlier } : {}) } : match }
         }
-        const fromBodyPx = rescue.first.metrics?.body?.fontSizePx
-        const headlinePx = rescue.first.metrics?.headline?.fontSizePx
-        if (bodyMedian === null) return fromBodyPx ? bodyNote({ status: 'skipped', reason: 'too_few_measured' }) : undefined
-        if (!fromBodyPx) return
-        const idealPx = fontSizeForCapHeightPx(bodyMedian)
-        const wantedPx = Math.min(idealPx, TEMPLATE_BODY_MAX_PX, bodyCaps.length === 1 ? 2 * fromBodyPx : Number.POSITIVE_INFINITY)
-        const sizes = { median_cap_px: Math.round(bodyMedian), wanted_px: Math.round(wantedPx), from_px: fromBodyPx }
-        const skip = (reason: TemplateHeadlineMatchReason, extra: Partial<TemplateBodyMatch> = {}) => bodyNote({ status: 'skipped', reason, ...sizes, ...extra })
-        if (!innerSlide(index)) return skip('not_inner')
-        if (rescue.first.textOnlyPage) return skip('not_picture_branch')
-        if (!headlinePx || !rescue.first.composedCopy) return skip('not_measured')
-        if (capHeightPx(fromBodyPx) >= TEMPLATE_MATCH_SHARE * bodyMedian) return skip('already_close')
-        if (wantedPx <= fromBodyPx) return skip('at_max_size')
-        const leftMs = deadlineAt === undefined ? undefined : Math.max(0, deadlineAt - Date.now())
-        if (leftMs !== undefined && leftMs < TEMPLATE_MATCH_MIN_MS) return skip('no_time', { left_ms: leftMs })
-        const timing = leftMs === undefined ? {} : { left_ms: leftMs }
-        try {
-          const matched = await composeHtmlFallbackSlideAtHeadlineSize({
-            context, slide: rescue.slide, logo: rescue.logo, deadlineAt, headlineSizePx: headlinePx,
-            ...(rescue.first.picture ? { picture: rescue.first.picture } : {}),
-            ...(rescue.first.pictureProtect ? { pictureProtect: rescue.first.pictureProtect } : {}),
-            sizeOnly: {
-              fromPx: headlinePx,
-              bodyFontPx: fromBodyPx,
-              bodySizePx: wantedPx,
-              copy: rescue.first.composedCopy,
-              carry: { copyFitFallback: rescue.first.copyFitFallback, drawnCopy: rescue.first.drawnCopy, copyShortening: rescue.first.copyShortening },
-              firstMetrics: rescue.first.metrics ?? null,
-            },
-          })
-          const toPx = matched?.metrics?.body?.fontSizePx
-          if (!matched || !toPx || toPx <= fromBodyPx || matched.metrics?.body?.truncated || matched.metrics?.headline?.fontSizePx !== headlinePx) {
-            return skip(deadlineAt !== undefined && Date.now() >= deadlineAt ? 'no_time' : 'no_size_fit', timing)
-          }
-          if (!sameCopy(matched, rescue.first)) return skip('copy_changed', timing)
-          const status = capHeightPx(toPx) >= TEMPLATE_MATCH_SHARE * capHeightPx(wantedPx) ? 'matched' : 'partial'
-          if (status === 'partial' && toPx < TEMPLATE_MATCH_MIN_GAIN * fromBodyPx) return skip('too_little_gain', { ...timing, to_px: toPx })
-          const shipped = await shipMatch(index, rescue, matched, `${rescue.fileStem}${pass === 2 ? '-body2' : '-body'}`, { ...(rescue.headlineRaised ? { headlineRaised: true as const } : {}), bodyRaised: true })
-          if (!shipped) return skip('upload_failed', timing)
-          bodyNote({ status, ...sizes, to_px: toPx, ...timing })
-        } catch (error) {
-          console.warn('[ai-reference-carousel] template body match failed', { runId: params.runId, position: rescue.slide.position, pass, error: error instanceof Error ? error.message : String(error) })
-          skip('error', timing)
-        }
-      }
-      const matchTemplateHeadline = async (index: number, rescue: TemplateRescue): Promise<void> => {
-        if (median === null) return
-        const record = slideMetadata[index]
+        // The headline's plan (when its match runs this pass): what it wants, or why it stands down.
         const fromPx = rescue.first.metrics?.headline?.fontSizePx
-        const idealPx = fontSizeForCapHeightPx(median)
         const firstPx = rescue.firstHeadlinePx ?? fromPx
-        const singleCapPx = paintedCaps.length === 1 && firstPx ? 2 * firstPx : Number.POSITIVE_INFINITY
-        const wantedPx = Math.min(idealPx, TEMPLATE_HEADLINE_MAX_PX, singleCapPx)
-        const capApplied = wantedPx >= idealPx ? undefined : wantedPx === singleCapPx && singleCapPx < TEMPLATE_HEADLINE_MAX_PX ? 'single_sibling' as const : TEMPLATE_HEADLINE_MAX_PX
-        const sizes = {
-          median_cap_px: Math.round(median),
-          wanted_px: Math.round(wantedPx),
-          ...(capApplied ? { cap_applied: capApplied } : {}),
+        const headline = headlineRuns && median !== null ? (() => {
+          const idealPx = fontSizeForCapHeightPx(median)
+          const singleCapPx = paintedCaps.length === 1 && firstPx ? 2 * firstPx : Number.POSITIVE_INFINITY
+          const wantedPx = Math.min(idealPx, TEMPLATE_HEADLINE_MAX_PX, singleCapPx)
+          const capApplied = wantedPx >= idealPx ? undefined : wantedPx === singleCapPx && singleCapPx < TEMPLATE_HEADLINE_MAX_PX ? 'single_sibling' as const : TEMPLATE_HEADLINE_MAX_PX
+          const sizes = { median_cap_px: Math.round(median), wanted_px: Math.round(wantedPx), ...(capApplied ? { cap_applied: capApplied } : {}) }
+          const skip = (reason: TemplateHeadlineMatchReason, extra: Partial<TemplateHeadlineMatch> = {}) => note(index, { status: 'skipped', reason, ...sizes, ...extra })
+          const standDown: TemplateHeadlineMatchReason | null = !fromPx ? null : capHeightPx(fromPx) >= TEMPLATE_MATCH_SHARE * median ? 'already_close' : wantedPx <= fromPx ? 'at_max_size' : null
+          return { wantedPx, sizes, skip, standDown }
+        })() : null
+        const fromBodyPx = rescue.first.metrics?.body?.fontSizePx
+        const body = bodyRuns && fromBodyPx ? (() => {
+          if (bodyMedian === null) return { wantedPx: 0, sizes: {}, skip: (reason: TemplateHeadlineMatchReason) => bodyNote({ status: 'skipped', reason }), standDown: 'too_few_measured' as TemplateHeadlineMatchReason | null }
+          const wantedPx = Math.min(fontSizeForCapHeightPx(bodyMedian), TEMPLATE_BODY_MAX_PX, bodyCaps.length === 1 ? 2 * fromBodyPx : Number.POSITIVE_INFINITY)
+          const sizes = { median_cap_px: Math.round(bodyMedian), wanted_px: Math.round(wantedPx), from_px: fromBodyPx }
+          const skip = (reason: TemplateHeadlineMatchReason, extra: Partial<TemplateBodyMatch> = {}) => bodyNote({ status: 'skipped', reason, ...sizes, ...extra })
+          const standDown: TemplateHeadlineMatchReason | null = capHeightPx(fromBodyPx) >= TEMPLATE_MATCH_SHARE * bodyMedian ? 'already_close' : wantedPx <= fromBodyPx ? 'at_max_size' : null
+          return { wantedPx, sizes, skip, standDown }
+        })() : null
+        const both = (reason: TemplateHeadlineMatchReason, headlineExtra: Partial<TemplateHeadlineMatch> = {}, bodyExtra: Partial<TemplateBodyMatch> = headlineExtra as Partial<TemplateBodyMatch>) => {
+          if (headline && !headline.standDown) headline.skip(reason, headlineExtra)
+          if (body && !body.standDown) body.skip(reason, bodyExtra)
         }
-        const skip = (reason: TemplateHeadlineMatchReason, extra: Partial<TemplateHeadlineMatch> = {}) => note(index, { status: 'skipped', reason, ...sizes, ...extra })
-        if (!innerSlide(index)) return skip('not_inner')
-        if (rescue.first.textOnlyPage) return skip('not_picture_branch')
-        if (!fromPx || !rescue.first.composedCopy) return skip('not_measured')
-        if (capHeightPx(fromPx) >= TEMPLATE_MATCH_SHARE * median) return skip('already_close')
-        if (wantedPx <= fromPx) return skip('at_max_size')
+        // What stands the whole slide down, on both records.
+        const slideReason: TemplateHeadlineMatchReason | null = !innerSlide(index) ? 'not_inner' : rescue.first.textOnlyPage ? 'not_picture_branch' : !fromPx || !rescue.first.composedCopy ? 'not_measured' : null
+        if (slideReason) {
+          headline?.skip(slideReason)
+          if (body) body.skip(body.standDown === 'too_few_measured' ? 'too_few_measured' : slideReason)
+          return
+        }
+        if (headline?.standDown) headline.skip(headline.standDown)
+        if (body?.standDown) body.skip(body.standDown)
+        const raiseHeadline = Boolean(headline && !headline.standDown)
+        const raiseBody = Boolean(body && !body.standDown)
+        if (!raiseHeadline && !raiseBody) return
         const leftMs = matchDeadlineAt === undefined ? undefined : Math.max(0, matchDeadlineAt - Date.now())
-        if (leftMs !== undefined && leftMs < TEMPLATE_MATCH_MIN_MS) return skip('no_time', { left_ms: leftMs })
+        if (leftMs !== undefined && leftMs < TEMPLATE_MATCH_MIN_MS) return both('no_time', { left_ms: leftMs })
         const timing = leftMs === undefined ? {} : { left_ms: leftMs }
+        const headlineFrom = fromPx!
+        const headlineWanted = raiseHeadline ? headline!.wantedPx : headlineFrom
         try {
-          // The body's size is held by the compose itself: never smaller (null when no size keeps it).
+          // The body's size is held by the compose itself (never smaller), or raised with the headline in one search.
           const matched = await composeHtmlFallbackSlideAtHeadlineSize({
-            context, slide: rescue.slide, logo: rescue.logo, deadlineAt: matchDeadlineAt, headlineSizePx: wantedPx,
+            context, slide: rescue.slide, logo: rescue.logo, deadlineAt: matchDeadlineAt, headlineSizePx: headlineWanted,
             ...(rescue.first.picture ? { picture: rescue.first.picture } : {}),
             ...(rescue.first.pictureProtect ? { pictureProtect: rescue.first.pictureProtect } : {}),
             sizeOnly: {
-              fromPx,
-              ...(rescue.first.metrics?.body ? { bodyFontPx: rescue.first.metrics.body.fontSizePx } : {}),
-              copy: rescue.first.composedCopy,
+              fromPx: headlineFrom,
+              ...(fromBodyPx ? { bodyFontPx: fromBodyPx } : {}),
+              ...(raiseBody ? {
+                bodySizePx: body!.wantedPx,
+                minBodyPx: leastShippingPx(fromBodyPx!, body!.wantedPx),
+                ...(raiseHeadline ? { minHeadlinePx: leastShippingPx(headlineFrom, headlineWanted) } : {}),
+              } : {}),
+              copy: rescue.first.composedCopy!,
               carry: { copyFitFallback: rescue.first.copyFitFallback, drawnCopy: rescue.first.drawnCopy, copyShortening: rescue.first.copyShortening },
               firstMetrics: rescue.first.metrics ?? null,
             },
           })
           const toPx = matched?.metrics?.headline?.fontSizePx
-          if (!matched || !toPx || toPx <= fromPx || matched.metrics?.headline?.truncated) {
-            return skip(matchDeadlineAt !== undefined && Date.now() >= matchDeadlineAt ? 'no_time' : 'no_size_fit', timing)
+          if (!matched || !toPx || matched.metrics?.headline?.truncated || (!raiseHeadline && toPx !== headlineFrom)) {
+            return both(matchDeadlineAt !== undefined && Date.now() >= matchDeadlineAt ? 'no_time' : 'no_size_fit', timing)
           }
-          if (!sameCopy(matched, rescue.first)) return skip('copy_changed', timing)
-          // ENG-2207 — matched once its capitals reach 85% of the wanted ones; short of that it ships only as a
-          // real gain (15% or more), never +1 px.
-          const status = capHeightPx(toPx) >= TEMPLATE_MATCH_SHARE * capHeightPx(wantedPx) ? 'matched' : 'partial'
-          if (status === 'partial' && toPx < TEMPLATE_MATCH_MIN_GAIN * fromPx) return skip('too_little_gain', { ...timing, to_px: toPx })
-          const shipped = await shipMatch(index, rescue, matched, `${rescue.fileStem}${pass === 2 ? '-matched2' : '-matched'}`, { headlineRaised: true, ...(rescue.bodyRaised ? { bodyRaised: true as const } : {}) })
-          if (!shipped) return skip('upload_failed', timing)
-          // The legacy record says the slide ships matched: written on a match, and an earlier match's kept (at
-          // the size that ships) when a second pass only reaches `partial`.
-          const legacy = record.headline_matched_to_paint as { from_px: number; to_px: number; painted_median_cap_px: number } | undefined
-          const matchedRecord = status === 'matched'
-            ? { from_px: firstPx ?? fromPx, to_px: toPx, painted_median_cap_px: Math.round(median) }
-            : legacy ? { ...legacy, to_px: toPx } : undefined
-          if (matchedRecord) slideMetadata[index] = { ...slideMetadata[index], headline_matched_to_paint: matchedRecord }
-          note(index, { status, ...sizes, to_px: toPx, ...timing })
+          if (!sameCopy(matched, rescue.first)) return both('copy_changed', timing)
+          // ENG-2207 — matched once its capitals reach 85% of the wanted ones; short of that it ships only as a real
+          // gain (15% or more), never +1 px.
+          type Outcome = { status: 'matched' | 'partial' } | { reason: 'no_size_fit' | 'too_little_gain' }
+          const outcome = (to: number | undefined, from: number, wanted: number): Outcome => !to || to <= from
+            ? { reason: 'no_size_fit' as const }
+            : capHeightPx(to) >= TEMPLATE_MATCH_SHARE * capHeightPx(wanted) ? { status: 'matched' as const }
+              : to >= TEMPLATE_MATCH_MIN_GAIN * from ? { status: 'partial' as const } : { reason: 'too_little_gain' as const }
+          const bodyToPx = matched.metrics?.body?.fontSizePx
+          const headlineOutcome = raiseHeadline ? outcome(toPx, headlineFrom, headlineWanted) : null
+          const bodyOutcome: Outcome | null = raiseBody ? (matched.metrics?.body?.truncated ? { reason: 'no_size_fit' } : outcome(bodyToPx, fromBodyPx!, body!.wantedPx)) : null
+          const ships = (o: Outcome | null) => Boolean(o && 'status' in o)
+          // A slot that changed without reaching its own bar holds the other back: never shipped for the other's sake.
+          const heldBack = (raiseHeadline && !ships(headlineOutcome) && toPx !== headlineFrom) || (raiseBody && !ships(bodyOutcome) && bodyToPx !== fromBodyPx)
+          if (heldBack || (!ships(headlineOutcome) && !ships(bodyOutcome))) {
+            if (headlineOutcome && 'reason' in headlineOutcome) headline!.skip(headlineOutcome.reason, { ...timing, ...(toPx > headlineFrom ? { to_px: toPx } : {}) })
+            else if (headlineOutcome) headline!.skip('held_by_other', { ...timing, to_px: toPx })
+            if (bodyOutcome && 'reason' in bodyOutcome) body!.skip(bodyOutcome.reason, { ...timing, ...(bodyToPx && bodyToPx > fromBodyPx! ? { to_px: bodyToPx } : {}) })
+            else if (bodyOutcome) body!.skip('held_by_other', { ...timing, to_px: bodyToPx })
+            return
+          }
+          const headlineShips = ships(headlineOutcome)
+          const bodyShips = ships(bodyOutcome)
+          const shipped = await shipMatch(index, rescue, matched, `${rescue.fileStem}${pass === 2 ? '-matched2' : '-matched'}`, {
+            ...(headlineShips || rescue.headlineRaised ? { headlineRaised: true as const } : {}),
+            ...(bodyShips || rescue.bodyRaised ? { bodyRaised: true as const } : {}),
+          })
+          if (!shipped) return both('upload_failed', timing)
+          if (headlineShips) {
+            const status = (headlineOutcome as { status: 'matched' | 'partial' }).status
+            // The legacy record says the slide ships matched: written on a match, and an earlier match's kept (at
+            // the size that ships) when a second pass only reaches `partial`.
+            const legacy = record.headline_matched_to_paint as { from_px: number; to_px: number; painted_median_cap_px: number } | undefined
+            const matchedRecord = status === 'matched'
+              ? { from_px: firstPx ?? headlineFrom, to_px: toPx, painted_median_cap_px: Math.round(median!) }
+              : legacy ? { ...legacy, to_px: toPx } : undefined
+            if (matchedRecord) slideMetadata[index] = { ...slideMetadata[index], headline_matched_to_paint: matchedRecord }
+            note(index, { status, ...headline!.sizes, to_px: toPx, ...timing })
+          } else if (headlineOutcome && 'reason' in headlineOutcome) {
+            headline!.skip(headlineOutcome.reason, timing)
+          }
+          if (bodyShips) bodyNote({ status: (bodyOutcome as { status: 'matched' | 'partial' }).status, ...body!.sizes, to_px: bodyToPx, ...timing })
+          else if (bodyOutcome && 'reason' in bodyOutcome) body!.skip(bodyOutcome.reason, timing)
         } catch (error) {
-          console.warn('[ai-reference-carousel] template headline match failed', { runId: params.runId, position: rescue.slide.position, pass, error: error instanceof Error ? error.message : String(error) })
-          skip('error', timing)
+          console.warn('[ai-reference-carousel] template type match failed', { runId: params.runId, position: rescue.slide.position, pass, error: error instanceof Error ? error.message : String(error) })
+          both('error', timing)
         }
       }
-      // ENG-2208 — each template slide's headline, then its body, each shipped on its own.
-      await Promise.all(templates.map(async ([index, rescue]) => {
-        if (headlineRuns) await matchTemplateHeadline(index, rescue)
-        if (bodyRuns) await matchTemplateBody(index, matchDeadlineAt)
-      }))
+      await Promise.all(templates.map(([index, rescue]) => matchTemplateType(index, rescue)))
     }
     const repaintRepeatedPictures = async (): Promise<void> => {
       // ENG-1822 — a deck of text-only or STYLE-picture slides still gets its lettering checked.
