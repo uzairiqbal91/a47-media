@@ -54,8 +54,6 @@ import {
   myBrandEdits,
   READ_ONLY_BRAND_EDIT,
   MY_BRAND_DESCRIPTION,
-  setupBrandFromStoreForActor,
-  setupBrandFromStoreInputSchema,
 } from '@/lib/mcp/my-brand'
 import { addBrand, BRAND_NAME_MAX } from '@/lib/mcp/add-brand'
 import { REVISED_GUIDE_MAX, runBrandVoice, VOICE_ANSWER_MAX } from '@/lib/mcp/brand-voice'
@@ -622,32 +620,6 @@ const handler = createMcpHandler(
           return textResult(outcome.text, outcome.versionId ? { versionId: outcome.versionId } : undefined)
         } catch (error) {
           console.error('[api/mcp] set_up_brand_voice failed', error instanceof Error ? error.message : 'unknown')
-          return serverError()
-        }
-      },
-    )
-    server.registerTool(
-      'setup_brand_from_store',
-      {
-        title: 'Set up a brand from a store link',
-        description: 'Staff only. Reads one store link and saves its colours, logo and fonts onto this account\'s brand. Pass storeUrl. Nothing else.',
-        inputSchema: setupBrandFromStoreInputSchema,
-        annotations: { readOnlyHint: false },
-      },
-      async ({ storeUrl }, ctx) => {
-        const auth = actorFromAuth(ctx.http?.authInfo)
-        if (!auth) return serverError()
-        const publisherId = auth.publisherId
-        // ENG-1987: setting up the brand from a store link always changes it, so it needs media:write.
-        if (!auth.canSpend) return textResult(READ_ONLY_BRAND_EDIT)
-        try {
-          const service = await createServiceClient()
-          const actor = await mcpToolActorForPublisher(publisherId, service)
-          const outcome = await setupBrandFromStoreForActor(actor, service, publisherId, storeUrl)
-          if (!outcome.ok) return { isError: true as const, content: [{ type: 'text' as const, text: outcome.text }] }
-          return textResult(outcome.text)
-        } catch (error) {
-          console.error('[api/mcp] setup_brand_from_store failed', error instanceof Error ? error.message : 'unknown')
           return serverError()
         }
       },

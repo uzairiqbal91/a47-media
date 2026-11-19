@@ -53,6 +53,17 @@ function distance(row: StoredFontRow, requestedWeight: number): number {
   return Math.abs((row.font_weight ?? 400) - requestedWeight)
 }
 
+/**
+ * ENG-2203 review: nearest weight, and between faces at the same weight, the given style first
+ * (upright unless the saved face is italic). A variable family's normal and italic rows are both
+ * stored at 400, and the database returned the italic one first, so a brand that chose Bodoni Moda
+ * was drawn in Bodoni Moda Italic.
+ */
+function byWeightThenStyle(requestedWeight: number, style = 'normal') {
+  const off = (row: StoredFontRow) => ((row.font_style ?? 'normal') === style ? 0 : 1)
+  return (a: StoredFontRow, b: StoredFontRow) => distance(a, requestedWeight) - distance(b, requestedWeight) || off(a) - off(b)
+}
+
 export function chooseExactFontRow(
   rows: StoredFontRow[],
   requestedFamily: string,
@@ -62,7 +73,7 @@ export function chooseExactFontRow(
   return rows.filter((candidate) =>
     candidate.family_key === key ||
     (candidate.detected_aliases ?? []).some((alias) => normalizeFontFamily(alias) === key),
-  ).sort((a, b) => distance(a, requestedWeight) - distance(b, requestedWeight))[0] ?? null
+  ).sort(byWeightThenStyle(requestedWeight))[0] ?? null
 }
 
 export function chooseWorkspaceFontRow(
@@ -75,7 +86,7 @@ export function chooseWorkspaceFontRow(
   if (exact) return exact
   return rows
     .filter((candidate) => candidate.validation_metadata?.role === role)
-    .sort((a, b) => distance(a, requestedWeight) - distance(b, requestedWeight))[0] ?? null
+    .sort(byWeightThenStyle(requestedWeight))[0] ?? null
 }
 
 async function downloadFont(
@@ -110,7 +121,7 @@ async function closestFamilyFace(
   if (workspaceId) query = query.eq('client_workspace_id', workspaceId)
   const { data } = await query
   const rows = (data ?? []) as unknown as StoredFontRow[]
-  return rows.sort((a, b) => distance(a, requestedWeight) - distance(b, requestedWeight))[0] ?? selected
+  return rows.sort(byWeightThenStyle(requestedWeight, selected.font_style ?? 'normal'))[0] ?? selected
 }
 
 export async function loadWorkspaceFont(

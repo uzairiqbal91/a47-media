@@ -2,14 +2,23 @@
  * ENG-708 (PR C) — a targeted edit is queued at the picture's own size.
  *
  * A 1:1 Graphic edited at the carousel's 1080x1350 comes back as a centre-cropped 4:5 of itself.
- * The size read from the source variant's `render_metadata` goes to the queue; a carousel slide
- * (no shape recorded, or 1080x1350) queues exactly as before.
+ * The size read from the source variant's `render_metadata` goes to the queue. A carousel slide
+ * with no stored size is read from its first slide: 1080x1350 still queues. A 3:4 slide, or a
+ * slide that cannot be read, is refused before the job is queued.
  */
+import sharp from 'sharp'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/lib/ai/seedream-layer-runtime', () => ({ assertSeedreamLayerRuntimeSafe: () => undefined }))
 vi.mock('@/lib/ai/seedream-targeted-edit', () => ({ requireSeedreamTargetedEditApiKey: () => undefined }))
 vi.mock('@/lib/ai/seedream-image-edit-dispatch', () => ({ dispatchSeedreamImageEditSafely: vi.fn(async () => undefined) }))
+const slideProbe = vi.hoisted(() => ({
+  download: vi.fn(async (_url?: string): Promise<{ base64: string; mime: string } | null> => null),
+}))
+vi.mock('@/lib/storage/stored-picture-fetch', async (original) => {
+  const actual = await original<typeof import('@/lib/storage/stored-picture-fetch')>()
+  return { ...actual, downloadStoredImageAsBase64: (url: string) => slideProbe.download(url) }
+})
 // ENG-1152 — the queue reads who pays for the workspace; this double has no client_workspaces.
 vi.mock('@/lib/usage/workspace-payer', async (importOriginal) =>
   (await import('@/lib/usage/__tests__/payer-test-double')).clientPaysDouble(await importOriginal()))
@@ -69,7 +78,15 @@ describe('resolveEditableCarouselVariant (ENG-732)', () => {
 })
 
 describe('queueCarouselSeedreamImageEdit size', () => {
-  beforeEach(() => vi.clearAllMocks())
+  beforeEach(() => {
+    vi.clearAllMocks()
+    slideProbe.download.mockResolvedValue(null)
+  })
+
+  async function png(height: number): Promise<string> {
+    const bytes = await sharp({ create: { width: 1080, height, channels: 3, background: '#112233' } }).png().toBuffer()
+    return bytes.toString('base64')
+  }
 
   it('a square Graphic queues at 1080x1080', async () => {
     const { client, rpc } = clientWith({
@@ -80,12 +97,28 @@ describe('queueCarouselSeedreamImageEdit size', () => {
     expect(rpc).toHaveBeenCalledWith('queue_seedream_image_edit', expect.objectContaining({ p_size: '1080x1080' }))
   })
 
-  it('a carousel slide with no recorded shape queues at 1080x1350, as before', async () => {
+  it('a carousel slide with no recorded shape queues at 1080x1350 when the first slide is 4:5', async () => {
+    slideProbe.download.mockResolvedValue({ base64: await png(1350), mime: 'image/png' })
     const { client, rpc } = clientWith({
       id: 'var-1', image_urls: ['https://x/slide-1.png'], status: 'needs_review', method: 'ai_reference',
       render_metadata: { renderer: 'ai_reference' },
     })
     await queueCarouselSeedreamImageEdit({ ...base, client: client as never })
     expect(rpc).toHaveBeenCalledWith('queue_seedream_image_edit', expect.objectContaining({ p_size: '1080x1350' }))
+  })
+
+  it('does not queue a job when the unsized deck is 3:4 or its first slide cannot be read', async () => {
+    const unsized = {
+      id: 'var-1', image_urls: ['https://x/slide-1.png'], status: 'needs_review', method: 'ai_reference',
+      render_metadata: { renderer: 'ai_reference' },
+    }
+    const unreadable = clientWith(unsized)
+    await expect(queueCarouselSeedreamImageEdit({ ...base, client: unreadable.client as never })).rejects.toThrow(/different shape/)
+    expect(unreadable.rpc).not.toHaveBeenCalled()
+
+    slideProbe.download.mockResolvedValue({ base64: await png(1440), mime: 'image/png' })
+    const tall = clientWith(unsized)
+    await expect(queueCarouselSeedreamImageEdit({ ...base, client: tall.client as never })).rejects.toThrow(/different shape/)
+    expect(tall.rpc).not.toHaveBeenCalled()
   })
 })

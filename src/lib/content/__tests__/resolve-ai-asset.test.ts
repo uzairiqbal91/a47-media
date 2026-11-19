@@ -100,7 +100,7 @@ describe('resolveAiAsset — the figure check on a named-person slide (ENG-720)'
     // the raw provider bytes.
     const [picture] = mocks.checkGeneratedFigure.mock.calls[0] as [Buffer]
     const meta = await sharp(picture).metadata()
-    expect([meta.width, meta.height]).toEqual([1080, 1440])
+    expect([meta.width, meta.height]).toEqual([1080, 1350])
   })
 
   it('hands a clear picture on, with the verdict recorded', async () => {
@@ -453,7 +453,7 @@ describe('resolveAiAsset — a story picture on GPT Image 2.5 Flare (ENG-848)', 
     })
     const result = await resolveAiAsset(FLARE)
     const options = mocks.generateGraphicImage.mock.calls[0][0]
-    expect(options).toMatchObject({ model: 'gpt-image-2.5-flare', resolution: '1K', aspectRatio: '3:4', usageTag: 'carousel.content-picture' })
+    expect(options).toMatchObject({ model: 'gpt-image-2.5-flare', resolution: '1K', aspectRatio: '4:5', usageTag: 'carousel.content-picture' })
     expect(options).not.toHaveProperty('fallbackModels')
     expect(result.asset).toMatchObject({ assetType: 'ai_fallback', generationModel: 'gpt-image-2.5-flare' })
   })

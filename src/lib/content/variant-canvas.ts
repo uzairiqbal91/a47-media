@@ -12,18 +12,21 @@ export interface VariantCanvas {
   height: number
 }
 
-/**
- * `render_metadata.width/height` (written by every AI renderer since ENG-711). Rows without them —
- * legacy HTML variants, older rows — were all painted before ENG-1591's 3:4 switch, so they are 1080x1350.
- */
-export function readVariantCanvas(renderMetadata: Record<string, unknown> | null | undefined): VariantCanvas {
+/** True when the row saved a positive integer width and height. Absent means the size was never written. */
+export function variantCanvasIsStored(renderMetadata: Record<string, unknown> | null | undefined): boolean {
   const width = renderMetadata?.width
   const height = renderMetadata?.height
-  if (
-    typeof width === 'number' && Number.isInteger(width) && width > 0
+  return typeof width === 'number' && Number.isInteger(width) && width > 0
     && typeof height === 'number' && Number.isInteger(height) && height > 0
-  ) {
-    return { width, height }
+}
+
+/**
+ * `render_metadata.width/height` (written by every AI renderer since ENG-711). Rows without them
+ * were painted before a size was stored, on the 1080x1350 canvas.
+ */
+export function readVariantCanvas(renderMetadata: Record<string, unknown> | null | undefined): VariantCanvas {
+  if (variantCanvasIsStored(renderMetadata)) {
+    return { width: renderMetadata!.width as number, height: renderMetadata!.height as number }
   }
   return { width: CAROUSEL_RENDER_WIDTH, height: LEGACY_CAROUSEL_RENDER_HEIGHT }
 }

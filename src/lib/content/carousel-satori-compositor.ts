@@ -16,7 +16,7 @@ import {
   renderAbsoluteTextLayer,
   type AbsoluteTextItem,
 } from '@/lib/content/overlay-text-layer'
-import { carouselFamilyFor, registerUploadedHeadingFont } from '@/lib/content/carousel-satori-fonts'
+import { carouselFamilyFor, catalogWidthScale, registerChosenCatalogFont, registerUploadedHeadingFont, type CatalogFaceResult } from '@/lib/content/carousel-satori-fonts'
 import { contrastRatio, relativeLuminance } from '@/lib/content/carousel-photo-full-bleed'
 import { LOGO_HALO_COLOURS, LOGO_PLATE_MIN_CONTRAST, logoHalo, logoHaloPad } from '@/lib/content/logo-halo'
 import { measureLineWidth, wrapAndClampLines, wrapTextToWidth } from '@/lib/content/text-metrics'
@@ -69,6 +69,8 @@ export interface SatoriSlideMetrics {
   /** The faces that actually typeset — the export's font report reads this, never guesses. */
   fontsUsed: { headline: string | null; body: string | null }
   uploadedFont: 'used' | 'unusable' | 'absent'
+  /** ENG-2204 — the brand's chosen catalogue fonts: used, or unusable (static faces missing). Absent when none was chosen. */
+  catalogFonts?: { heading: CatalogFaceResult['status']; body: CatalogFaceResult['status'] }
   /** Geometry verdict for what was actually painted (ENG-416). Absent when no contract was supplied. */
   safeArea: CarouselSafeAreaAudit | null
   /**
@@ -297,26 +299,30 @@ function layoutSlot(
   baseSizePx: number,
   weight: number,
   floorPx?: number,
+  widthScale = 1,
 ): SlotLayout {
   const maxLines = Math.max(1, maxLinesAllowed || 1)
   const overlayWt = overlayWeight(weight)
+  // ENG-2204 — lines are measured with Montserrat's advances; a face that sets wider (or narrower)
+  // gets a box that much narrower (or wider) to fill.
+  const fitWidthPx = widthPx / widthScale
   let sizePx = baseSizePx
-  let lines = wrapTextToWidth(text, widthPx, sizePx, overlayWt)
+  let lines = wrapTextToWidth(text, fitWidthPx, sizePx, overlayWt)
   if (floorPx !== undefined) {
     const clipped = (candidate: string[]) => candidate.length > maxLines || candidate.some((line) => line.endsWith('…'))
     while (clipped(lines) && sizePx > floorPx) {
       sizePx = Math.max(floorPx, Math.round(sizePx * 0.92))
-      lines = wrapTextToWidth(text, widthPx, sizePx, overlayWt)
+      lines = wrapTextToWidth(text, fitWidthPx, sizePx, overlayWt)
     }
   } else {
     while (lines.length > maxLines && sizePx > baseSizePx * 0.7) {
       sizePx = Math.round(sizePx * 0.92)
-      lines = wrapTextToWidth(text, widthPx, sizePx, overlayWt)
+      lines = wrapTextToWidth(text, fitWidthPx, sizePx, overlayWt)
     }
   }
   let truncated = lines.some((line) => line.endsWith('…'))
   if (lines.length > maxLines) {
-    lines = withoutBareEllipsis(wrapAndClampLines(text, widthPx, sizePx, overlayWt, maxLines))
+    lines = withoutBareEllipsis(wrapAndClampLines(text, fitWidthPx, sizePx, overlayWt, maxLines))
     truncated = true
   }
   return { lines, sizePx, fitScale: sizePx / baseSizePx, truncated }
@@ -373,11 +379,13 @@ function paintedPlacement(params: {
   truncated: boolean
   fontFallback: boolean
   canvas: { width: number; height: number }
+  /** ENG-2204 — the face's width against Montserrat (1 for the stand-ins). */
+  widthScale?: number
 }): CarouselTextPlacement {
   const measuredWidthPx = params.lines.reduce(
     (widest, line) => Math.max(widest, measureLineWidth(line, params.sizePx, overlayWeight(params.weight))),
     0,
-  )
+  ) * (params.widthScale ?? 1)
   const stackHeightPx = params.lines.length * params.sizePx * params.lineHeight
   const left = params.align === 'center'
     ? params.box.x + (params.box.w - measuredWidthPx) / 2
@@ -415,8 +423,9 @@ function inkBlock(
   sizePx: number,
   weight: number,
   align: 'left' | 'center' | 'right',
+  widthScale = 1,
 ): PaintedTextBlock {
-  const inkWidth = lines.reduce((widest, line) => Math.max(widest, measureLineWidth(line, sizePx, overlayWeight(weight))), 0)
+  const inkWidth = lines.reduce((widest, line) => Math.max(widest, measureLineWidth(line, sizePx, overlayWeight(weight))), 0) * widthScale
   const left = align === 'center'
     ? box.x + (box.w - inkWidth) / 2
     : align === 'right' ? box.x + box.w - inkWidth : box.x
@@ -740,11 +749,20 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
     source: theme.fontProvenance?.heading?.source,
   })
   const uploadedFace = uploaded.status === 'used' ? uploaded.name : null
+  // ENG-2204 — a catalogue font the brand chose for the heading or body, drawn from its static faces.
+  // An uploaded heading face wins, as before.
+  const catalogHeading = uploadedFace ? { status: 'absent' as const } : registerChosenCatalogFont(theme.fontProvenance?.heading)
+  const catalogBody = registerChosenCatalogFont(theme.fontProvenance?.body)
+  const headingFace = uploadedFace ?? (catalogHeading.status === 'used' ? catalogHeading.name : null)
+  const bodyFace = catalogBody.status === 'used' ? catalogBody.name : null
   const placements: CarouselTextPlacement[] = []
   const metrics: SatoriSlideMetrics = {
     headline: null, body: null, highlightRun: 'absent',
     fontsUsed: { headline: null, body: null },
     uploadedFont: uploaded.status,
+    ...(catalogHeading.status !== 'absent' || catalogBody.status !== 'absent'
+      ? { catalogFonts: { heading: catalogHeading.status, body: catalogBody.status } }
+      : {}),
     safeArea: null,
     colorsUsed: {
       headlineRequested: null,
@@ -789,12 +807,13 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
       fallbacks: [theme.foreground, archetype.colors?.foreground ?? '', theme.accent],
       minimumContrast: 3,
     })
-    const fontFamily = uploadedFace ?? carouselFamilyFor(family)
+    const fontFamily = headingFace ?? carouselFamilyFor(family)
+    const headingScale = uploadedFace ? 1 : catalogWidthScale(catalogHeading, weight)
     const text = archetype.headingUppercase ? headlineText.toUpperCase() : headlineText
-    const layout = layoutSlot(text, maxLinesAllowed, box.w, sizeBase, weight, params.fitFloorPx?.headline)
+    const layout = layoutSlot(text, maxLinesAllowed, box.w, sizeBase, weight, params.fitFloorPx?.headline, headingScale)
     const eyebrowAbove = (params.slide.eyebrow ?? '').trim() ? Math.round((params.safeArea?.slots.eyebrow?.typography.sizePx ?? 23) * 1.6) : 0
     const headlineExtent = paintedExtent({ box, lines: layout.lines.length, sizePx: layout.sizePx, lineHeight, verticalAlign: slot.verticalAlign, above: eyebrowAbove })
-    blocks.push(inkBlock('headline', headlineExtent, box, layout.lines, layout.sizePx, weight, slot.align))
+    blocks.push(inkBlock('headline', headlineExtent, box, layout.lines, layout.sizePx, weight, slot.align, headingScale))
     const headlinePanel = legibilityPanelFor({
       slot: 'headline', contrast: resolvedColor.contrast, minimum: 3,
       box: headlineExtent,
@@ -860,7 +879,7 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
     placements.push(paintedPlacement({
       slot: 'headline', box, lines: layout.lines, sizePx: layout.sizePx, lineHeight,
       weight, align: slot.align, verticalAlign: slot.verticalAlign, truncated: layout.truncated,
-      fontFallback: uploaded.status !== 'used', canvas: { width, height },
+      fontFallback: headingFace === null, canvas: { width, height }, widthScale: headingScale,
     }))
 
     const eyebrow = (params.slide.eyebrow ?? '').trim()
@@ -889,7 +908,8 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
         fontSize: eyebrowSize,
         fontWeight: 700,
         color: theme.accent,
-        fontFamily: carouselFamilyFor(slot.typography?.family ?? 'sans'),
+        // ENG-2204 — the brand's chosen body face (else its heading face), not a stand-in beside them.
+        fontFamily: bodyFace ?? headingFace ?? carouselFamilyFor(slot.typography?.family ?? 'sans'),
         align: slot.align === 'right' ? 'right' : slot.align === 'center' ? 'center' : 'left',
         boxWidth: eyebrowBox?.w ?? box.w,
       })
@@ -898,6 +918,7 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
           slot: 'eyebrow', box: eyebrowBox, lines: [eyebrow], sizePx: eyebrowSize, lineHeight: 1,
           weight: 700, align: slot.align, verticalAlign: 'bottom', truncated: false,
           fontFallback: false, canvas: { width, height },
+          widthScale: bodyFace ? catalogWidthScale(catalogBody, 700) : headingFace && !uploadedFace ? catalogWidthScale(catalogHeading, 700) : 1,
         }))
       }
     }
@@ -929,9 +950,10 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
       fallbacks: [theme.foreground, archetype.colors?.foreground ?? '', theme.accent],
       minimumContrast: 4.5,
     })
-    const layout = layoutSlot(bodyText, maxLinesAllowed, box.w, sizeBase, weight, params.fitFloorPx?.body)
+    const bodyScale = catalogWidthScale(catalogBody, weight)
+    const layout = layoutSlot(bodyText, maxLinesAllowed, box.w, sizeBase, weight, params.fitFloorPx?.body, bodyScale)
     const bodyExtent = paintedExtent({ box, lines: layout.lines.length, sizePx: layout.sizePx, lineHeight, verticalAlign: slot.verticalAlign })
-    blocks.push(inkBlock('body', bodyExtent, box, layout.lines, layout.sizePx, weight, slot.align))
+    blocks.push(inkBlock('body', bodyExtent, box, layout.lines, layout.sizePx, weight, slot.align, bodyScale))
     const bodyPanel = legibilityPanelFor({
       slot: 'body', contrast: resolvedColor.contrast, minimum: 4.5,
       box: bodyExtent,
@@ -948,7 +970,7 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
       })
     }
     const color = resolvedColor.color
-    const bodyFamily = carouselFamilyFor(slot.typography?.family ?? 'sans')
+    const bodyFamily = bodyFace ?? carouselFamilyFor(slot.typography?.family ?? 'sans')
     const anchor = anchorX(slot, box)
     metrics.fontsUsed.body = bodyFamily
     metrics.colorsUsed.bodyRequested = requestedColor
@@ -964,7 +986,7 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
     placements.push(paintedPlacement({
       slot: 'body', box, lines: layout.lines, sizePx: layout.sizePx, lineHeight,
       weight, align: slot.align, verticalAlign: slot.verticalAlign, truncated: layout.truncated,
-      fontFallback: false, canvas: { width, height },
+      fontFallback: false, canvas: { width, height }, widthScale: bodyScale,
     }))
   }
 
@@ -983,11 +1005,12 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
     const maxLinesAllowed = Math.max(1, secondarySlot.maxLines || 1)
     const rows = secondaryText.split(/\n+/).map((row) => row.trim()).filter(Boolean)
     let sizePx = sizeBase
-    let laid = rows.map((row) => layoutSlot(row, 99, slotBox.w, sizePx, weight))
+    const secondaryScale = catalogWidthScale(catalogBody, weight)
+    let laid = rows.map((row) => layoutSlot(row, 99, slotBox.w, sizePx, weight, undefined, secondaryScale))
     let total = laid.reduce((sum, row) => sum + row.lines.length, 0)
     while (total > maxLinesAllowed && sizePx > sizeBase * 0.7) {
       sizePx = Math.round(sizePx * 0.92)
-      laid = rows.map((row) => layoutSlot(row, 99, slotBox.w, sizePx, weight))
+      laid = rows.map((row) => layoutSlot(row, 99, slotBox.w, sizePx, weight, undefined, secondaryScale))
       total = laid.reduce((sum, row) => sum + row.lines.length, 0)
     }
     let lines = laid.flatMap((row) => row.lines)
@@ -1000,7 +1023,7 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
     let shiftedPx = 0
     for (const other of [...blocks]) {
       const extent = extentAt(slotBox.y + shiftedPx)
-      const mine = inkBlock('secondary_body', extent, slotBox, lines, sizePx, weight, secondarySlot.align)
+      const mine = inkBlock('secondary_body', extent, slotBox, lines, sizePx, weight, secondarySlot.align, secondaryScale)
       const cleared = { ...other, top: other.top - TEXT_BLOCK_GAP_PX, bottom: other.bottom + TEXT_BLOCK_GAP_PX }
       if (!textBlocksOverlap(mine, cleared)) continue
       const below = (mine.top + mine.bottom) / 2 >= (other.top + other.bottom) / 2
@@ -1011,7 +1034,7 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
     }
     const box = { ...slotBox, y: slotBox.y + shiftedPx }
     const secondaryExtent = extentAt(box.y)
-    blocks.push(inkBlock('secondary_body', secondaryExtent, box, lines, sizePx, weight, secondarySlot.align))
+    blocks.push(inkBlock('secondary_body', secondaryExtent, box, lines, sizePx, weight, secondarySlot.align, secondaryScale))
     const requestedColor = secondarySlot.colorSemantics?.baseColor ?? secondarySlot.typography?.color ?? theme.foreground
     const sampledBackgrounds = await sampleBackgroundColors(
       legibilitySurface,
@@ -1043,7 +1066,7 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
         minimumContrast: 4.5,
       })
     }
-    const family = carouselFamilyFor(secondarySlot.typography?.family ?? 'sans')
+    const family = bodyFace ?? carouselFamilyFor(secondarySlot.typography?.family ?? 'sans')
     const anchor = anchorX(secondarySlot, box)
     lines.forEach((line, index) => {
       const baseline = firstBaseline(box.y, box.h, sizePx, lineHeight, lines.length, secondarySlot.verticalAlign)
@@ -1057,6 +1080,7 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
     secondaryTextBox = paintedPlacement({
       slot: 'body', box, lines, sizePx, lineHeight, weight, align: secondarySlot.align,
       verticalAlign: secondarySlot.verticalAlign, truncated, fontFallback: false, canvas: { width, height },
+      widthScale: secondaryScale,
     }).box
   }
 

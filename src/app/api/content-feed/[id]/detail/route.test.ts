@@ -26,6 +26,8 @@ let absentColumns: string[] = []
 let selects: string[] = []
 /** ENG-588 — what a `content_outputs` maybeSingle answers (a video carousel's source), when set. */
 let sourceCarousel: Record<string, unknown> | null = null
+/** The selected render of a video carousel's source carousel, when the preview asks for it. */
+let variantRow: Record<string, unknown> | null = null
 
 function baseRow(over: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -79,7 +81,10 @@ function table(name = 'content_outputs') {
         ? { data: null, error: { code: '42703', message: `column content_outputs.${missing} does not exist` } }
         : { data: row, error: null }
     },
-    maybeSingle: async () => ({ data: name === 'content_outputs' && sourceCarousel ? sourceCarousel : row, error: null }),
+    maybeSingle: async () => {
+      if (name === 'content_render_variants') return { data: variantRow, error: null }
+      return { data: name === 'content_outputs' && sourceCarousel ? sourceCarousel : row, error: null }
+    },
     then: (onOk: (v: unknown) => unknown) => Promise.resolve(onOk({ data: [], error: null })),
   })
   return builder
@@ -139,6 +144,7 @@ async function payload(): Promise<Record<string, never>> {
 beforeEach(() => {
   row = baseRow()
   sourceCarousel = null
+  variantRow = null
   absentColumns = []
   selects = []
   vi.restoreAllMocks()
@@ -521,6 +527,17 @@ describe('ENG-588 (1a) — Mission Control pictures go out as signed links', () 
       runs: { publisher_id: 'u1', format_specs: { spec_name: 'Video', format: 'video' }, news: { title: 'N', summary: '' } },
     })
     expect((await payload()).generatedImageUrls).toEqual([`${OBJ}/sign/A47/CarouselVariants/run-1/v-1/slide-2.png?token=t`])
+  })
+
+  it('fills the cut height from the source carousel when the video carousel saved none', async () => {
+    const carouselId = '11111111-1111-4111-8111-111111111111'
+    variantRow = { render_metadata: { width: 1080, height: 1440 }, image_urls: [] }
+    row = baseRow({
+      content: { kind: 'video_carousel', modality: 'video', video_carousel_of: carouselId },
+      generated_image_urls: [`${OBJ}/public/A47/CarouselVariants/run-1/v-1/slide-1.png`],
+      runs: { publisher_id: 'u1', format_specs: { spec_name: 'Video', format: 'video' }, news: { title: 'N', summary: '' } },
+    })
+    expect((await payload()).content).toMatchObject({ video_carousel_of: carouselId, carousel_frame_height: 1440 })
   })
 
   it('keeps the stored link when a picture cannot be signed (fail-open while the buckets are public)', async () => {

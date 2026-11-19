@@ -271,11 +271,11 @@ describe('loadHtmlCarouselContext — references are prepared while the photo se
     expect(mocks.safeFetch).not.toHaveBeenCalled()
   })
 
-  it('ENG-1591 — the export path describes the slides that exist: a deck painted 4:5 is 1350 tall, a new one 1440', async () => {
-    const old = await loadHtmlCarouselContext('run-1', fakeClient(), undefined, { assetResolution: 'stored_only', canvasHeight: 1350 })
-    expect(old!.input).toMatchObject({ width: 1080, height: 1350 })
+  it('the export path describes the slides that exist: a stored 3:4 deck is 1440 tall, a new one 1350', async () => {
+    const stored = await loadHtmlCarouselContext('run-1', fakeClient(), undefined, { assetResolution: 'stored_only', canvasHeight: 1440 })
+    expect(stored!.input).toMatchObject({ width: 1080, height: 1440 })
     const current = await loadHtmlCarouselContext('run-1', fakeClient(), undefined, { assetResolution: 'stored_only' })
-    expect(current!.input).toMatchObject({ width: 1080, height: 1440 })
+    expect(current!.input).toMatchObject({ width: 1080, height: 1350 })
   })
 })
 
@@ -346,7 +346,7 @@ describe('renderHtmlCarouselForRun — the "use real photos" path draws on the s
       expect(call[0]).toMatchObject({
         model: CAROUSEL_STORY_PICTURE_SETTINGS.model,
         resolution: CAROUSEL_STORY_PICTURE_SETTINGS.resolution,
-        aspectRatio: '3:4',
+        aspectRatio: '4:5',
         usageTag: 'carousel.content-picture',
       })
       // No Seedream (or any other model) behind it: one attempt, as on the painted path.

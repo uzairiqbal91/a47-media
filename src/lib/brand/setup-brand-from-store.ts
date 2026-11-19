@@ -1,72 +1,23 @@
-import type { SupabaseClient } from '@supabase/supabase-js'
+/**
+ * A website's look as brand-kit fields (`websiteLookPatch`), used by the chat voice setup (ENG-2106).
+ *
+ * ENG-2145: the staff tool `setup_brand_from_store`, which wrote this onto the caller's OWN brand kit,
+ * is retired (Andre, 18 Nov). A brand's look is set with `my_brand` and a workspaceId; its voice, with
+ * `set_up_brand_voice` and a link.
+ */
 import {
   mergeWebsiteIntoIdentity,
   visualIdentityFromWebsite,
 } from '@/lib/ingest/visual-identity-from-website'
-import { extractWebsiteBrand, type WebsiteBrandSignal } from '@/lib/ingest/website'
+import type { WebsiteBrandSignal } from '@/lib/ingest/website'
 import type { VisualIdentity } from '@/lib/ingest/visual-identity'
 import { contrastRatio, READABLE_CONTRAST } from '@/lib/brand/text-contrast'
-import { httpLogoUrl, loadPersonalBrand, type PersonalBrand } from '@/lib/brand/load-personal-brand'
-import { BRAND_NEEDED, BRAND_NEEDED_TEXT } from '@/lib/workspace/brand-launch'
-import {
-  brandColorsFromHexes,
-  resolvePersonalBrandKit,
-  savePersonalBrandFields,
-} from '@/lib/brand/personal-brand-kit'
-
-export type StoreBrandSetup =
-  | { ok: true; brand: PersonalBrand }
-  | { ok: false; error: string }
-
-/**
- * Shared with ENG-1843. Reads one store page and writes colours, logo and fonts
- * onto the caller's own brand kit. Does not invent a written voice from the page.
- */
-export async function setupPersonalBrandFromStore(
-  service: SupabaseClient,
-  userId: string,
-  storeUrl: string,
-): Promise<StoreBrandSetup> {
-  let parsed: URL
-  try {
-    parsed = new URL(storeUrl)
-  } catch {
-    return { ok: false, error: 'The store link must be an http or https URL.' }
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    return { ok: false, error: 'The store link must be an http or https URL.' }
-  }
-
-  let signal: WebsiteBrandSignal
-  try {
-    signal = await extractWebsiteBrand(parsed.toString())
-  } catch (error) {
-    console.error(
-      '[setupPersonalBrandFromStore] page could not be read',
-      error instanceof Error ? error.message : 'unknown',
-    )
-    return { ok: false, error: 'The store page could not be read.' }
-  }
-
-  const current = await resolvePersonalBrandKit(service, userId, 'visual_identity')
-  const look = websiteLookPatch(current.kit?.visual_identity, signal)
-  if (!look) {
-    return { ok: false, error: 'That store page did not include colours, a logo, or fonts.' }
-  }
-  const saved = await savePersonalBrandFields(service, userId, look)
-  if (!saved.ok) {
-    if (saved.reason === BRAND_NEEDED) return { ok: false, error: BRAND_NEEDED_TEXT }
-    console.error('[setupPersonalBrandFromStore] save failed', saved.reason)
-    return { ok: false, error: 'The brand could not be saved.' }
-  }
-
-  return { ok: true, brand: await loadPersonalBrand(service, userId) }
-}
+import { httpLogoUrl } from '@/lib/brand/load-personal-brand'
+import { brandColorsFromHexes } from '@/lib/brand/personal-brand-kit'
 
 /**
  * The brand-kit fields a website read sets: colours, logo and the derived visual identity (with the
- * raw `website_signal`). Null when the page had no colours, logo or fonts. Shared by the store-link
- * setup and the chat voice setup (ENG-2106), so both write a page's look the same way.
+ * raw `website_signal`). Null when the page had no colours, logo or fonts.
  */
 const DARK_TEXT = '#111111'
 const LIGHT_TEXT = '#ffffff'

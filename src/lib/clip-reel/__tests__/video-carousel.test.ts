@@ -1,10 +1,11 @@
 // @vitest-environment node
 /**
- * ENG-1179 — a video carousel: an approved carousel's slides behind a reel cut to their shape (3:4 since
- * ENG-1591; 4:5 for a carousel painted before it). It keeps the
+ * ENG-1179 — a video carousel: an approved carousel's slides behind a reel cut to their shape (4:5
+ * for a new carousel, 1440 for a stored 3:4 deck). It keeps the
  * carousel's sources, class and copy, credits the video's creators, and a person approves it.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import sharp from 'sharp'
 
 const m = vi.hoisted(() => ({
   rows: {} as Record<string, Record<string, unknown> | null>,
@@ -78,11 +79,11 @@ beforeEach(() => {
 })
 
 describe('pure parts', () => {
-  it('ENG-1591 — the cut is the carousel\'s 3:4 band (1080×1440 from y 240, round the 4:5 feed band), sound kept', () => {
+  it('cuts a new carousel to the 4:5 feed band, and a stored 3:4 deck to 1080×1440 from y 240', () => {
     const args = feedCropArgs('/in.mp4', '/out.mp4')
-    expect(args.join(' ')).toContain('crop=1080:1440:0:240')
-    // A carousel painted 4:5 before the switch keeps the 4:5 feed band.
+    expect(args.join(' ')).toContain('crop=1080:1350:0:285')
     expect(feedCropArgs('/in.mp4', '/out.mp4', 1350).join(' ')).toContain('crop=1080:1350:0:285')
+    expect(feedCropArgs('/in.mp4', '/out.mp4', 1440).join(' ')).toContain('crop=1080:1440:0:240')
     expect(args).toContain('aac')
   })
   it('the caption: the carousel\'s, then the video\'s creators, never twice', () => {
@@ -128,9 +129,19 @@ describe('makeVideoCarousel', () => {
       sources: CAROUSEL.sources, contentClass: 'factual', videoUrl: 'https://cdn/feed.mp4',
       caption: 'Garden reopens this weekend.\n\n🎥 @dxbgarden on Instagram',
       footage: { source_post_url: 'https://instagram.com/p/x', owner_handle: 'dxbgarden' }, platform: 'instagram',
+      carouselFrameHeight: 1440,
     })
     expect(m.cost).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ operation: 'video_carousel_compose', runId: 'run-1' }))
     expect(m.delStored).not.toHaveBeenCalled()
+  })
+
+  it('stores the cut height read off the first slide when the render saved no size', async () => {
+    m.variant = { render_metadata: { renderer: 'html_css' } }
+    const png = await sharp({ create: { width: 1080, height: 1350, channels: 3, background: '#112233' } }).png().toBuffer()
+    slide.download.mockResolvedValueOnce({ base64: png.toString('base64'), mime: 'image/png' })
+    m.probe.mockResolvedValueOnce({ durationSeconds: 20, width: 1080, height: 1350, hasAudio: true })
+    expect(await makeVideoCarousel(service(), params, { run: vi.fn(async () => undefined) })).toEqual({ ok: true, contentOutputId: 'vc-1' })
+    expect((m.create.mock.calls[0] as unknown[])[1]).toMatchObject({ carouselFrameHeight: 1350 })
   })
 
   it('the title is the carousel\'s cover headline; a second one for the same carousel is never saved', async () => {

@@ -142,7 +142,7 @@ import {
 } from '@/lib/content/format-intent'
 import { isArticleLength } from '@/lib/content/article-length'
 import { finishedArticleWords } from '@/lib/content/article-length-count'
-import { queueCarouselSeedreamImageEdit, resolveEditableCarouselVariant } from '@/lib/ai/seedream-image-edit-jobs'
+import { carouselEditFrameRefusal, queueCarouselSeedreamImageEdit, resolveEditableCarouselVariant } from '@/lib/ai/seedream-image-edit-jobs'
 import {
   describeSeedreamLayerJobStatus,
   queueCarouselSlideLayerJob,
@@ -1596,14 +1596,18 @@ export function createContentEffectHandlers(
       const client = serviceClientFromContext(context)
       const args = context.command.args
       try {
-        // ENG-732 — a wrong output/variant pair is a validation refusal, not an unknown external
-        // effect: check it BEFORE the submission starts so the ledger records `failed`, not
-        // `indeterminate`, and the model gets the message naming the editable variant.
-        await resolveEditableCarouselVariant(client, {
+        // A wrong output/variant pair, and a deck that is not the current 4:5 frame, are
+        // validation refusals: check them BEFORE the submission starts so the ledger records
+        // `failed`, not `indeterminate`, and the model gets the sentence instead of a retry.
+        const variant = await resolveEditableCarouselVariant(client, {
           workspaceId: context.workspaceId,
           contentOutputId: stringArg(args, 'content_output_id'),
           sourceVariantId: stringArg(args, 'variant_id'),
         })
+        const frameRefusal = await carouselEditFrameRefusal(variant)
+        if (frameRefusal) {
+          throw new AgentEffectExecutorError('EXECUTION_FAILED', 422, undefined, frameRefusal)
+        }
         await context.effects.beginSubmission()
         const edited = await capabilities.editCarouselImage({
           contentOutputId: stringArg(args, 'content_output_id'),

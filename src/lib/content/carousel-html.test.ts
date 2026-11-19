@@ -136,9 +136,9 @@ describe('buildCarouselSlideHtml', () => {
     expect(html).toContain('font-family:"A47SelectedHeading";src:url("data:font/ttf;base64,variable");font-style:normal;font-weight:100 900')
     expect(html).toContain('"family":"A47SelectedHeading","weight":800')
   })
-  it('builds a deterministic 1080x1440 document and escapes authored copy', () => {
+  it('builds a deterministic 1080x1350 document and escapes authored copy', () => {
     const html = buildCarouselSlideHtml(input, input.slides[0])
-    expect(html).toContain('width:1080px;height:1440px')
+    expect(html).toContain('width:1080px;height:1350px')
     expect(html).toContain('Court &lt;ruling&gt;')
     expect(html).toContain('<span class="headline-highlight">&amp; &quot;damages&quot;</span>')
     expect(html).toContain('data-slide-kind="cover"')

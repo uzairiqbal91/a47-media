@@ -707,11 +707,11 @@ describe('ENG-891 — the photo desk in the context load', () => {
       expect(spot.box.height).toBeLessThan(0.709)
       expect(spot.pixelReading).toMatchObject({ analysedBox: cut })
       // The desk measured exactly that window (the painter's requested box on the slide).
-      expect(context!.photoDesk!.windows['1']).toEqual({ width: 1080, height: Math.round(spot.box.height * 1440), photoSpot: true, spotCount: 1 })
+      expect(context!.photoDesk!.windows['1']).toEqual({ width: 1080, height: Math.round(spot.box.height * 1350), photoSpot: true, spotCount: 1 })
       expect(context!.photoDesk).toMatchObject({ spot_reading: { read: [1], unread: [] } })
       // And the search was sized from it too.
       const search = mocks.runPhotoDeskSearch.mock.calls[0][0] as { windows: Array<{ width: number; height: number }> }
-      expect(search.windows).toContainEqual({ width: 1080, height: Math.round(spot.box.height * 1440) })
+      expect(search.windows).toContainEqual({ width: 1080, height: Math.round(spot.box.height * 1350) })
     } finally {
       profile = PICTURE_PROFILE
       mocks.referenceImages.clear()

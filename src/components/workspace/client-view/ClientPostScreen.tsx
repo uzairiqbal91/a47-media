@@ -9,7 +9,8 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { approvalStartsPaidRender, isStyledVideoContent } from '@/lib/content/agent-media-kinds'
 import { versionPageLinks } from '@/lib/content/content-log'
-import { variantCanvasAspect } from '@/lib/content/variant-canvas'
+import { variantCanvasAspect, variantCanvasIsStored } from '@/lib/content/variant-canvas'
+import { CAROUSEL_3_4_RENDER_HEIGHT, CAROUSEL_RENDER_HEIGHT, CAROUSEL_RENDER_WIDTH, snapCarouselFrameHeight } from '@/lib/content/carousel-render-contract'
 import { reviewAffordances } from '@/components/workspace/review-affordances'
 import { cn } from '@/lib/utils'
 import { ClientPageTitle } from './ClientPageTitle'
@@ -58,7 +59,7 @@ function usableUrls(urls: unknown): string[] {
 
 /** The pictures that ship, the selected variant first (what the publish route posts), then the legacy column. */
 export function postMedia(
-  detail: Pick<PostDetail, 'renderVariants' | 'generatedImageUrls' | 'heroImage'>,
+  detail: Pick<PostDetail, 'renderVariants' | 'generatedImageUrls' | 'heroImage'> & { content?: unknown },
   variantId?: string | null,
 ): {
   images: string[]
@@ -69,16 +70,37 @@ export function postMedia(
   const selected = named ?? variants.find((variant) => variant.isSelected)
   const fromVariant = usableUrls(selected?.imageUrls)
   if (fromVariant.length > 0) {
-    return { images: fromVariant, aspectRatio: variantCanvasAspect(selected?.renderMetadata) }
+    return { images: fromVariant, aspectRatio: multiImageAspect(selected?.renderMetadata, detail.content, fromVariant.length) }
   }
   const generated = usableUrls(detail.generatedImageUrls)
-  // ENG-1591 — slides with no render record (a video carousel's copied slides) are 3:4 now.
-  if (generated.length > 0) return { images: generated, aspectRatio: generated.length > 1 ? '3 / 4' : '1 / 1' }
+  if (generated.length > 0) return { images: generated, aspectRatio: multiImageAspect(null, detail.content, generated.length) }
   const hero = detail.heroImage
   if (hero?.status === 'completed' && typeof hero.image_url === 'string' && hero.image_url) {
     return { images: [hero.image_url], aspectRatio: '1 / 1' }
   }
   return { images: [], aspectRatio: '1 / 1' }
+}
+
+/**
+ * A multi-image piece with a saved canvas uses that canvas. With no saved size, the frame is
+ * 1080/1350 unless the piece recorded a cut that snaps to 1440 (a stored 3:4 video carousel).
+ * A video carousel saved before that cut existed has the height filled in by the detail route,
+ * from its carousel's selected variant or from the first slide. One picture stays square.
+ */
+function multiImageAspect(
+  metadata: Record<string, unknown> | null | undefined,
+  content: unknown,
+  imageCount: number,
+): string {
+  if (imageCount <= 1) return '1 / 1'
+  if (variantCanvasIsStored(metadata)) return variantCanvasAspect(metadata)
+  const stored = content && typeof content === 'object'
+    ? (content as { carousel_frame_height?: unknown }).carousel_frame_height
+    : null
+  if (typeof stored === 'number' && Number.isInteger(stored) && snapCarouselFrameHeight(stored) === CAROUSEL_3_4_RENDER_HEIGHT) {
+    return `${CAROUSEL_RENDER_WIDTH} / ${CAROUSEL_3_4_RENDER_HEIGHT}`
+  }
+  return `${CAROUSEL_RENDER_WIDTH} / ${CAROUSEL_RENDER_HEIGHT}`
 }
 
 const PLATFORM_NAMES: Record<string, string> = {

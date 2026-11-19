@@ -602,6 +602,10 @@ export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): Ca
     if (metric.uploadedFont === 'unusable') {
       reasons.push('uploaded_heading_font_unusable')
     }
+    // ENG-2204 — the brand chose a catalogue font, but its static face was not on disk: a stand-in typeset.
+    const catalog = metric.catalogFonts as { heading?: string; body?: string } | undefined
+    if (catalog?.heading === 'unusable') reasons.push('chosen_heading_font_unavailable')
+    if (catalog?.body === 'unusable') reasons.push('chosen_body_font_unavailable')
     if (metric.bodyFontLoaded === false && (number(metric.bodyLines) ?? 0) > 0) {
       reasons.push('body_font_not_loaded')
     }

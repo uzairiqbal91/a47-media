@@ -23,7 +23,7 @@ import {
   sanitizeCarouselReferenceManifest,
   type RawCarouselStyleReference,
 } from '../src/lib/content/carousel-reference-manifest'
-import type { CarouselRenderInput } from '../src/lib/content/carousel-render-contract'
+import { CAROUSEL_RENDER_HEIGHT, CAROUSEL_RENDER_WIDTH, type CarouselRenderInput } from '../src/lib/content/carousel-render-contract'
 import {
   assertReferenceVariableIsolation,
   carouselReferenceMatrixSchema,
@@ -126,8 +126,8 @@ async function main() {
   const input: CarouselRenderInput = {
     runId: `audit-${isolation.frozenFingerprint}`,
     contentOutputId: `audit-${isolation.frozenFingerprint}`,
-    width: 1080,
-    height: 1440,
+    width: CAROUSEL_RENDER_WIDTH,
+    height: CAROUSEL_RENDER_HEIGHT,
     theme,
     styleProfile: DEFAULT_CAROUSEL_STYLE_PROFILE,
     slides: probeSlides,

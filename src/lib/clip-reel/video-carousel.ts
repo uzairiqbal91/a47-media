@@ -2,7 +2,7 @@
  * ENG-1179 (A8) — a video carousel: slide 1 is a reel cut to the carousel's shape, slides 2+ are an
  * APPROVED carousel's images, posted to Instagram as one carousel (Post for Me takes mixed media;
  * Instagram crops every item to the first, so the video is the slides' shape). ENG-1591 — that shape
- * is 3:4 (1080×1440); it was 4:5.
+ * is 4:5 (1080×1350). A deck painted 3:4 (1080×1440) still cuts to that taller band.
  *
  * The cut is the reel's own branded video cropped to a centred band, which holds the reel's 4:5
  * feed-cover band (`REEL_FEED_COVER_CROP`) that its headline area already sits inside: no re-layout,
@@ -20,7 +20,7 @@ import sharp from 'sharp'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { CLIP_REEL_KIND, VIDEO_CAROUSEL_KIND, isMadeVideoKind } from '@/lib/content/agent-media-kinds'
-import { CAROUSEL_RENDER_HEIGHT, CAROUSEL_RENDER_WIDTH, LEGACY_CAROUSEL_RENDER_HEIGHT } from '@/lib/content/carousel-render-contract'
+import { CAROUSEL_3_4_RENDER_HEIGHT, CAROUSEL_RENDER_HEIGHT, CAROUSEL_RENDER_WIDTH, snapCarouselFrameHeight } from '@/lib/content/carousel-render-contract'
 import { downloadStoredImageAsBase64 } from '@/lib/storage/stored-picture-fetch'
 import { readVariantCanvas } from '@/lib/content/variant-canvas'
 import { aiPictureCaptionLines, formatPhotoCreditBlock, webPhotoCreditLines } from '@/lib/content/photo-credits'
@@ -70,8 +70,8 @@ const MAX_REEL_BYTES = 200 * 1024 * 1024
 export const VIDEO_CAROUSEL_REEL_DAYS = 14
 
 /**
- * ENG-1591 — slide 1's band of a 1080×1920 reel: the carousel's 1080×1440, centred like the 4:5 feed
- * band it holds (45 rows more above and below it).
+ * Slide 1's band of a 1080×1920 reel for a new carousel: the 4:5 feed band.
+ * A deck stored at 3:4 still uses the taller band, centred on that same feed band.
  */
 export const VIDEO_CAROUSEL_REEL_CROP: ReelBox = {
   x: 0,
@@ -80,21 +80,29 @@ export const VIDEO_CAROUSEL_REEL_CROP: ReelBox = {
   height: CAROUSEL_RENDER_HEIGHT,
 }
 
+export const VIDEO_CAROUSEL_3_4_REEL_CROP: ReelBox = {
+  x: 0,
+  y: REEL_FEED_COVER_CROP.y - (CAROUSEL_3_4_RENDER_HEIGHT - REEL_FEED_COVER_CROP.height) / 2,
+  width: CAROUSEL_RENDER_WIDTH,
+  height: CAROUSEL_3_4_RENDER_HEIGHT,
+}
+
 const ENCODE_ARGS = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart']
 
 /**
- * The ffmpeg arguments that cut a 1080×1920 reel to the carousel's band, sound kept. ENG-1591 — a
- * carousel painted 4:5 before the switch keeps the 4:5 feed band, so its slides are not cut.
+ * The ffmpeg arguments that cut a 1080×1920 reel to the carousel's band, sound kept.
+ * A new 4:5 carousel uses the feed band. A deck stored at 3:4 uses the taller band, so those slides are not cut down to 4:5 here.
  */
 export function feedCropArgs(inPath: string, outPath: string, carouselHeight: number = CAROUSEL_RENDER_HEIGHT): string[] {
-  const { x, y, width, height } = carouselHeight === CAROUSEL_RENDER_HEIGHT ? VIDEO_CAROUSEL_REEL_CROP : REEL_FEED_COVER_CROP
+  const box = carouselHeight === CAROUSEL_3_4_RENDER_HEIGHT ? VIDEO_CAROUSEL_3_4_REEL_CROP : VIDEO_CAROUSEL_REEL_CROP
+  const { x, y, width, height } = box
   return ['-y', '-i', inPath, '-vf', `scale=1080:1920,crop=${width}:${height}:${x}:${y},setsar=1`, ...ENCODE_ARGS, outPath]
 }
 
 /**
- * ENG-1591 — the height of the carousel's slides (at 1080 wide): read off its first slide, which is
- * what Instagram will show; when that cannot be read, its selected render's saved size (1350 for a
- * deck painted before the 3:4 switch, or with no size saved).
+ * The height of the carousel's slides (at 1080 wide): read off its first slide, which is
+ * what Instagram will show; when that cannot be read, its selected render's saved size
+ * (1440 for a stored 3:4 deck, 1350 when no size was saved).
  */
 async function carouselSlideHeight(service: SupabaseClient, carouselId: string, firstSlideUrl: string | undefined): Promise<number> {
   // ENG-588 — the carousel's own `A47` slide, read with the service client.
@@ -110,12 +118,12 @@ async function carouselSlideHeight(service: SupabaseClient, carouselId: string, 
     .order('created_at', { ascending: false })
     .limit(1)
     .maybeSingle()
-  return snapToCarouselHeight(readVariantCanvas((data as { render_metadata?: Record<string, unknown> | null } | null)?.render_metadata).height)
+  return snapCarouselFrameHeight(readVariantCanvas((data as { render_metadata?: Record<string, unknown> | null } | null)?.render_metadata).height)
 }
 
-/** The two carousel shapes there are: 3:4 (1440) or the 4:5 (1350) every deck before ENG-1591 was. */
+/** The two carousel shapes there are: the new 4:5 (1350) and a stored 3:4 deck (1440). */
 function snapToCarouselHeight(height: number): number {
-  return Math.abs(height - CAROUSEL_RENDER_HEIGHT) < Math.abs(height - LEGACY_CAROUSEL_RENDER_HEIGHT) ? CAROUSEL_RENDER_HEIGHT : LEGACY_CAROUSEL_RENDER_HEIGHT
+  return snapCarouselFrameHeight(height)
 }
 
 /**
@@ -123,11 +131,15 @@ function snapToCarouselHeight(height: number): number {
  * stay 4:5). Opening a 3:4 carousel it is made 1080×1440 with nothing cut or squashed: the page sits
  * whole in the middle, and the 45 rows above and below show a blurred copy of the page behind it.
  */
-export function styledPageToCarouselArgs(inPath: string, outPath: string): string[] {
+export function styledPageToCarouselArgs(
+  inPath: string,
+  outPath: string,
+  carouselHeight: number = CAROUSEL_3_4_RENDER_HEIGHT,
+): string[] {
   const { width, height } = VIDEO_CANVAS.carousel
-  const top = (CAROUSEL_RENDER_HEIGHT - height) / 2
+  const top = (carouselHeight - height) / 2
   const filter = `scale=${width}:${height},setsar=1,split[page][back];`
-    + `[back]scale=${CAROUSEL_RENDER_WIDTH}:${CAROUSEL_RENDER_HEIGHT},boxblur=24:2[blur];`
+    + `[back]scale=${CAROUSEL_RENDER_WIDTH}:${carouselHeight},boxblur=24:2[blur];`
     + `[blur][page]overlay=0:${top},setsar=1`
   return ['-y', '-i', inPath, '-filter_complex', filter, ...ENCODE_ARGS, outPath]
 }
@@ -249,8 +261,8 @@ async function alreadyHasVideoCarousel(service: SupabaseClient, workspaceId: str
 }
 
 /**
- * The shared second half: a branded 9:16 video on disk → its 3:4 cut → stored → the video
- * carousel piece (the carousel's slides, copy, sources and class; the video's creators credited).
+ * The shared second half: a branded 9:16 video on disk, cut to the carousel's frame, then stored
+ * as the video carousel piece. A new carousel is 4:5. A stored 3:4 deck stays 1440.
  */
 async function saveVideoCarousel(service: SupabaseClient, params: {
   workspaceId: string
@@ -271,7 +283,7 @@ async function saveVideoCarousel(service: SupabaseClient, params: {
   run?: (args: string[], timeoutMs: number) => Promise<unknown>
   /** What is left of the slot (the cut, the store and the piece must fit). Unbounded when absent. */
   timeLeft?: () => number
-  /** ENG-1290 — the video is already a 4:5 page (drawn in the brand's carousel style): no feed cut, made 3:4 whole. */
+  /** The video is already a 4:5 page. A new carousel keeps it. A stored 3:4 deck pads it to 1440. */
   feedReady?: boolean
 }): Promise<VideoCarouselOutcome> {
   const left = params.timeLeft ?? (() => Number.POSITIVE_INFINITY)
@@ -280,9 +292,11 @@ async function saveVideoCarousel(service: SupabaseClient, params: {
   let stored: Awaited<ReturnType<typeof storeClipReel>> | null = null
   try {
     const height = await carouselSlideHeight(service, params.carouselId, params.carousel.generated_image_urls?.[0])
-    const keepPage = params.feedReady && height !== CAROUSEL_RENDER_HEIGHT
+    const keepPage = params.feedReady === true && height === CAROUSEL_RENDER_HEIGHT
     const out = keepPage ? params.reelPath : join(params.workDir, 'feed.mp4')
-    const args = params.feedReady ? styledPageToCarouselArgs(params.reelPath, out) : feedCropArgs(params.reelPath, out, height)
+    const args = params.feedReady
+      ? styledPageToCarouselArgs(params.reelPath, out, height)
+      : feedCropArgs(params.reelPath, out, height)
     // The cut waits for a slot only while it still leaves itself and the store their time.
     const cut = keepPage || await withRenderSlot(Math.max(0, Math.min(60_000, left() - CUT_AND_STORE_NEEDS_MS)), async () => {
       const timeout = Math.min(CROP_TIMEOUT_MS, left() - STORE_NEEDS_MS)
@@ -323,6 +337,7 @@ async function saveVideoCarousel(service: SupabaseClient, params: {
       ...(params.platform ? { platform: params.platform } : {}),
       ...(cover ? { coverSeconds: cover.seconds } : {}),
       language: carousel.language ?? 'en',
+      carouselFrameHeight: height,
     })
     if (!created.ok) return { ok: false, reason: 'The video carousel could not be saved.' }
     stored = null

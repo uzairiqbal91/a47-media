@@ -24,6 +24,7 @@ import { listCarouselRenderVariants, type CarouselRenderVariant } from '@/lib/co
 import { IN_FLIGHT_RUN_STATUSES } from '@/lib/content/graphics-queue-status'
 import { isVideoCarouselContent } from '@/lib/content/agent-media-kinds'
 import { staleVideoCarouselReason, videoCarouselSourceWaiting } from '@/lib/clip-reel/video-carousel-source'
+import { legacyVideoCarouselFrameHeight } from '@/lib/clip-reel/legacy-video-carousel-frame'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { actorCanRetract } from '@/lib/compliance/actor-can-retract'
 import { isMissingArticleRequirementsColumn } from '@/lib/content/article-requirements-flag'
@@ -488,8 +489,22 @@ export async function GET(
   const sourceRun = typeof carouselOf === 'string' && row.client_workspace_id
     ? ((await service.from('content_outputs').select('run_id').eq('id', carouselOf).eq('client_workspace_id', row.client_workspace_id).maybeSingle()).data as { run_id?: string } | null)?.run_id ?? null
     : null
+  const legacyFrame = row.client_workspace_id
+    ? await legacyVideoCarouselFrameHeight(
+      service,
+      playbackContent,
+      (row.generated_image_urls as string[] | null) ?? [],
+      row.client_workspace_id as string,
+    ).catch((frameError) => {
+      console.error('[content-feed detail] video carousel frame lookup failed:', frameError)
+      return null
+    })
+    : null
+  const viewContent = typeof legacyFrame === 'number' && playbackContent && typeof playbackContent === 'object'
+    ? { ...(playbackContent as Record<string, unknown>), carousel_frame_height: legacyFrame }
+    : playbackContent
   const pictures = await signDisplayLinks(service, {
-    content: playbackContent ?? null,
+    content: viewContent ?? null,
     carouselCopy: row.carousel_copy ?? null,
     generatedImageUrls: (row.generated_image_urls as string[] | null) ?? [],
     renderVariants,

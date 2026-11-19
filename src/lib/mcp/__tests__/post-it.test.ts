@@ -990,6 +990,19 @@ describe('post_it wording and widget', () => {
     })
     expect(video).toContain('1 video')
     expect(video).not.toContain('cropped to 4:5')
+    const ready = postItPreviewText({
+      brandName: 'North Tea',
+      handle: 'northtea',
+      caption: 'A quiet cup.',
+      mediaUrls: ['https://cdn.example.com/cup.jpg'],
+      mediaKind: 'image',
+      picturesAlreadyFeedFrame: true,
+      aiScore: null,
+      postedToday: 1,
+      dailyCap: 3,
+    })
+    expect(ready).not.toContain('cropped to 4:5')
+    expect(ready.split('\n').length).toBeLessThan(12)
   })
 
   it('registers the MCP Apps resource and the ChatGPT aliases', async () => {

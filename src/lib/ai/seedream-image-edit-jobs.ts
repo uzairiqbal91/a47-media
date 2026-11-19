@@ -9,8 +9,10 @@ import {
   type SeedreamBoundingBoxSelection,
   type SeedreamEditSelection,
 } from '@/lib/content/carousel-seedream-edit'
+import { CAROUSEL_RENDER_HEIGHT } from '@/lib/content/carousel-render-contract'
+import { probedCarouselFrameHeight } from '@/lib/content/carousel-slide-canvas'
 import { seedreamSizeFor } from '@/lib/content/graphic-canvas'
-import { readVariantCanvas } from '@/lib/content/variant-canvas'
+import { readVariantCanvas, variantCanvasIsStored } from '@/lib/content/variant-canvas'
 import { clientOutOfUsageError, resolveWorkspaceMediaPayer } from '@/lib/usage/workspace-media-payer'
 import { dispatchSeedreamImageEditSafely } from './seedream-image-edit-dispatch'
 import { assertSeedreamLayerRuntimeSafe } from './seedream-layer-runtime'
@@ -69,6 +71,27 @@ export async function resolveEditableCarouselVariant(
   )
 }
 
+/** The sentence a 3:4 deck, or a slide that cannot be read, returns. Nothing was queued or painted. */
+export const CAROUSEL_EDIT_SHAPE_REFUSAL = 'This carousel was made at a different shape, so one slide cannot be edited without mixing the two shapes. Nothing was changed.'
+
+/**
+ * Null when the deck is already 4:5, or its saved size is a real canvas (a Graphic stays its own shape).
+ * Otherwise the refusal sentence. A missing size is read from the first slide, never assumed to be 1350.
+ */
+export async function carouselEditFrameRefusal(variant: {
+  render_metadata: unknown
+  image_urls: unknown
+}): Promise<string | null> {
+  const metadata = variant.render_metadata && typeof variant.render_metadata === 'object'
+    ? variant.render_metadata as Record<string, unknown>
+    : null
+  if (variantCanvasIsStored(metadata)) return null
+  const urls = Array.isArray(variant.image_urls) ? variant.image_urls : []
+  const first = typeof urls[0] === 'string' && urls[0] ? urls[0] : null
+  const probed = first ? await probedCarouselFrameHeight(first) : null
+  return probed === CAROUSEL_RENDER_HEIGHT ? null : CAROUSEL_EDIT_SHAPE_REFUSAL
+}
+
 export async function queueCarouselSeedreamImageEdit(input: {
   client: SupabaseClient
   publisherId: string
@@ -93,6 +116,11 @@ export async function queueCarouselSeedreamImageEdit(input: {
     contentOutputId: input.contentOutputId,
     sourceVariantId: input.sourceVariantId,
   })
+  const metadata = variant.render_metadata && typeof variant.render_metadata === 'object'
+    ? variant.render_metadata as Record<string, unknown>
+    : null
+  const frameRefusal = await carouselEditFrameRefusal(variant)
+  if (frameRefusal) throw new Error(frameRefusal)
   const sourceUrl = Array.isArray(variant.image_urls) ? variant.image_urls[input.slideNumber - 1] : null
   if (typeof sourceUrl !== 'string' || !sourceUrl) throw new Error(`Slide ${input.slideNumber} has no editable image.`)
   const prompt = buildSeedreamCarouselEditPrompt({ selection, instruction, protectedAreas })
@@ -117,7 +145,7 @@ export async function queueCarouselSeedreamImageEdit(input: {
     p_protected_areas: protectedAreas,
     // ENG-708 — the size is the picture's own canvas: a 1:1 or 9:16 Graphic edited at 1080x1350
     // would come back as a centre-cropped 4:5 of itself. Carousel slides read 1080x1350 as before.
-    p_size: seedreamSizeFor(readVariantCanvas(variant.render_metadata as Record<string, unknown> | null)),
+    p_size: seedreamSizeFor(readVariantCanvas(metadata)),
     p_request_key: input.requestKey,
   })
   if (queueError) throw await clientOutOfUsageError(input.client, payer, queueError.message, 'a carousel image edit')

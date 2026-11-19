@@ -28,7 +28,6 @@ const STAFF_ONLY = ['staff'] as const
 /**
  * Staff-only ads tools (not on the B2C allowlist).
  * `search_ad_library` is the competitor ad library reader (ENG-1880).
- * `setup_brand_from_store` is brand setup from a store link (ENG-1843).
  * `my_brand` is not here. It is on the B2C allowlist, so B2C can read and edit.
  * `list_workspaces` is on the B2C allowlist. It lists workspaces the account belongs to.
  * Every Mission Control tool is registered here as staff-only. None of them
@@ -67,7 +66,6 @@ export const MCP_POST_IT_TOOL_NAMES = [
 
 export const MCP_TOOL_ACCESS = {
   search_ad_library: STAFF_ONLY,
-  setup_brand_from_store: STAFF_ONLY,
   // ENG-2105/2106/2110: staff only here; `rolesForMcpTool` opens them to B2C when the launch switch is on
   // (ENG-2119, `brandsOpenToCustomers`).
   add_brand: STAFF_ONLY,

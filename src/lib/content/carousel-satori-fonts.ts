@@ -21,6 +21,8 @@ import {
 } from './fonts/carousel-display-fonts-data'
 import { FRAUNCES_700_GZIP_B64 } from './fonts/fraunces-data'
 import { FRAUNCES_SERIF_FACE } from './carousel-font-registry'
+import { catalogStaticFace, catalogWidthRatio } from '@/lib/brand/catalog-static-face'
+import type { CarouselFontProvenance } from './carousel-render-contract'
 
 const BEBAS = 'Bebas Neue'
 const SAIRA = 'Saira SemiCondensed'
@@ -102,4 +104,40 @@ export function registerUploadedHeadingFont(
   } catch {
     return { status: 'unusable' }
   }
+}
+
+export type CatalogFaceResult =
+  /** `widthRatio`: how much wider the face sets than Montserrat, at 400 and 700 (the layout scales by it). */
+  | { status: 'used'; name: string; widthRatio: { 400: number; 700: number } }
+  | { status: 'unusable' }
+  | { status: 'absent' }
+
+/**
+ * ENG-2204 — a catalogue font the brand CHOSE for a role (Bodoni Moda, Work Sans…), registered from
+ * its static 400/700 faces (`catalog-static-face.ts`). Before this, only uploads were drawn here and
+ * a chosen catalogue font showed as the category stand-in (Montserrat or Fraunces).
+ *
+ * `absent`: no chosen catalogue font for the role (a stand-in, an upload, or a bundled face).
+ * `unusable`: chosen, but its static faces are not on disk; the caller falls back and records it.
+ * The registered name is internal ("Bodoni Moda-A47-Catalog"): the overlay cache is process-wide and
+ * keyed by name, so it must never equal a family a client could upload.
+ */
+export function registerChosenCatalogFont(provenance: CarouselFontProvenance | undefined): CatalogFaceResult {
+  if (!provenance || provenance.source !== 'system_catalog' || provenance.chosen !== true) return { status: 'absent' }
+  const name = `${provenance.family}-A47-Catalog`
+  const widthRatio = { 400: catalogWidthRatio(provenance.family, 400), 700: catalogWidthRatio(provenance.family, 700) }
+  if (hasOverlayFont(name)) return { status: 'used', name, widthRatio }
+  const regular = catalogStaticFace(provenance.family, 400)
+  const bold = catalogStaticFace(provenance.family, 700)
+  if (!regular && !bold) return { status: 'unusable' }
+  registerOverlayFonts([
+    { name, data: toArrayBuffer((regular ?? bold)!.bytes), weight: 400 },
+    { name, data: toArrayBuffer((bold ?? regular)!.bytes), weight: 700 },
+  ])
+  return { status: 'used', name, widthRatio }
+}
+
+/** ENG-2204 — the width scale for a face at a weight (the overlay registers 400 and 700; 600+ is 700). */
+export function catalogWidthScale(face: CatalogFaceResult, weight: number): number {
+  return face.status === 'used' ? (weight >= 600 ? face.widthRatio[700] : face.widthRatio[400]) : 1
 }

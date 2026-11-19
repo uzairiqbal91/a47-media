@@ -106,6 +106,11 @@ export interface CreateReelOutputParams {
   reviewStatus?: 'draft' | 'pending_review'
   /** ENG-1179 — the carousel's copy, so every carousel publish check runs on a video carousel too. */
   carouselCopy?: unknown
+  /**
+   * The height the video was cut to, 1350 or 1440. The approval preview reads this because a
+   * video carousel has no render-variant row of its own.
+   */
+  carouselFrameHeight?: number
 }
 
 export type CreateReelOutputResult =
@@ -142,12 +147,15 @@ export function buildReelContent(params: {
   slideshowOf?: string | null
   morningPlanItemId?: string | null
   videoCarouselOf?: { carouselId: string; reelPieceId: string | null } | null
+  /** The cut height of a video carousel, saved so the preview uses that frame. */
+  carouselFrameHeight?: number
 }): Record<string, unknown> {
   return {
     kind: params.kind ?? CLIP_REEL_KIND,
     ...(params.slideshowOf ? { slideshow_of: params.slideshowOf } : {}),
     ...(params.slideshowOf && params.morningPlanItemId ? { morning_plan_item_id: params.morningPlanItemId } : {}),
     ...(params.videoCarouselOf ? { video_carousel_of: params.videoCarouselOf.carouselId, ...(params.videoCarouselOf.reelPieceId ? { reel_of: params.videoCarouselOf.reelPieceId } : {}) } : {}),
+    ...(typeof params.carouselFrameHeight === 'number' ? { carousel_frame_height: params.carouselFrameHeight } : {}),
     // Inside the closed ContentModality union. The sub-kind above is what says "clip reel".
     modality: 'video',
     agent_media_kind: AGENT_MEDIA_CONTENT_KIND,

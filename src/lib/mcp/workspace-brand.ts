@@ -411,6 +411,11 @@ async function unknownFontsText(service: SupabaseClient, unknown: string[], deps
   return `${lines.join(' ')} Nothing was changed.`
 }
 
+/** ENG-2203: the font refusal as a note under a reply that saved the rest of the call. */
+function notSavedFontsLine(refusal: string): string {
+  return `Not saved: ${refusal.replace(/ Nothing was changed\.$/, '')}`
+}
+
 type StylePick = { id: string; name: string }
 
 const STYLE_ALL_OFF = 'Every slide in that style set is switched off, so it cannot be the style. Switch a slide on in that set on the Brand screen, or choose another set. Nothing was changed.'
@@ -540,23 +545,31 @@ export async function runWorkspaceBrand(
     if (font) fonts.push({ role, ...font })
     else unknownFonts.push(family)
   }
-  if (unknownFonts.length > 0) return { ok: false, text: await unknownFontsText(service, unknownFonts, deps) }
+  // ENG-2203: a font A47 does not have is refused alone; the rest of the call is still saved. Only a
+  // call with nothing else to save is refused whole ("Nothing was changed").
+  const fontRefusal = unknownFonts.length > 0 ? await unknownFontsText(service, unknownFonts, deps) : null
+  const otherEdits = Object.keys(colors).length > 0 || fonts.length > 0 || Boolean(logoInput) || Boolean(referenceSource)
+    || Boolean(narratorInput) || Boolean(reelInput) || Boolean(styleInput)
+  if (fontRefusal && !otherEdits) return { ok: false, text: fontRefusal }
+  // A later refusal still says which font was not A47's, so it is not found one retry at a time.
+  const withFontNote = <T extends { text: string }>(outcome: T): T =>
+    fontRefusal ? { ...outcome, text: `${outcome.text} ${notSavedFontsLine(fontRefusal)}` } : outcome
   let picture: { buffer: Buffer; mime: string; ext: string } | null = null
   let logoSource = ''
   if (logoInput) {
-    if (!httpLogoUrl(logoInput)) return { ok: false, text: 'The logo must be an http or https link to a picture. Nothing was changed.' }
+    if (!httpLogoUrl(logoInput)) return withFontNote({ ok: false, text: 'The logo must be an http or https link to a picture. Nothing was changed.' })
     try {
       // The link as given (a signed link of ours still reads); only its lasting form is kept.
       picture = await (deps.readPicture ?? readPictureForActor)(service, logoInput, userId)
     } catch (error) {
-      return { ok: false, text: pictureRefusal(error) }
+      return withFontNote({ ok: false, text: pictureRefusal(error) })
     }
     logoSource = durableDisplayLinks(logoInput)
   }
   let reference: ReferencePicture | null = null
   if (referenceSource) {
     const read = await readReferencePicture(service, userId, referenceSource, deps.referencePicture)
-    if (!read.ok) return { ok: false, text: read.text }
+    if (!read.ok) return withFontNote({ ok: false, text: read.text })
     reference = read.picture
   }
   let narrator: NarratorPick | null = null
@@ -565,22 +578,22 @@ export async function runWorkspaceBrand(
   try {
     if (narratorInput) {
       const picked = await pickNarrator(service, userId, workspace, narratorInput, deps)
-      if (typeof picked === 'string') return { ok: false, text: picked }
+      if (typeof picked === 'string') return withFontNote({ ok: false, text: picked })
       narrator = picked
     }
     if (reelInput) {
       const picked = await pickReelLook(service, workspace.id, reelInput, deps)
-      if (typeof picked === 'string') return { ok: false, text: picked }
+      if (typeof picked === 'string') return withFontNote({ ok: false, text: picked })
       reel = picked
     }
     if (styleInput) {
       const picked = await pickCarouselStyle(service, workspace.id, styleInput, deps)
-      if (typeof picked === 'string') return { ok: false, text: picked }
+      if (typeof picked === 'string') return withFontNote({ ok: false, text: picked })
       style = picked
     }
   } catch (error) {
     console.error('[my_brand] narrator, reel look or carousel style could not be checked', error instanceof Error ? error.message : 'unknown')
-    return { ok: false, isError: true, text: RETRY }
+    return withFontNote({ ok: false, isError: true, text: RETRY })
   }
 
   const brandKitId = await (deps.ensureKit ?? ensureWorkspaceBrandKitId)(service, workspace.id, workspace.brand_kit_id)
@@ -600,7 +613,7 @@ export async function runWorkspaceBrand(
       referenceLine = referenceSavedText(workspace.name, saved)
     } catch (error) {
       console.error('[my_brand] brand photo could not be saved', error instanceof Error ? error.message : 'unknown')
-      return { ok: false, isError: true, text: `The photo could not be saved to ${workspace.name} just now. Try again. Nothing was changed.` }
+      return withFontNote({ ok: false, isError: true, text: `The photo could not be saved to ${workspace.name} just now. Try again. Nothing was changed.` })
     }
   }
   const warnings: string[] = []
@@ -613,10 +626,10 @@ export async function runWorkspaceBrand(
       const before = referenceLine ? ` ${referenceLine.replace(/ Nothing was changed\.$/, '')}` : ''
       if (error instanceof ReferenceSetError) {
         const refusal = styleRefusal(error)
-        return { ok: false, text: before ? refusal.replace(/ Nothing was changed\.$/, '') + before : refusal }
+        return withFontNote({ ok: false, text: before ? refusal.replace(/ Nothing was changed\.$/, '') + before : refusal })
       }
       console.error('[my_brand] carousel style could not be saved', error instanceof Error ? error.message : 'unknown')
-      return { ok: false, isError: true, text: `The carousel style could not be changed just now. Try again.${before || ' Nothing was changed.'}` }
+      return withFontNote({ ok: false, isError: true, text: `The carousel style could not be changed just now. Try again.${before || ' Nothing was changed.'}` })
     }
     const analyse = deps.analyseStyle ?? scheduleStyleAnalysis
     analyse(service, workspace.id)
@@ -660,7 +673,7 @@ export async function runWorkspaceBrand(
       : await (deps.setReelDefault ?? setVideoKitDefault)(service, workspace.id, reel.kind === 'preset' ? { presetId: reel.id } : { styleId: reel.id })
     if (!result.ok) {
       const saved = changed.length > 0 ? ` Saved before that: ${changed.join(', ')}.` : ' Nothing was changed.'
-      return { ok: false, isError: true, text: `The reel look could not be changed just now: ${result.error}${saved}` }
+      return withFontNote({ ok: false, isError: true, text: `The reel look could not be changed just now: ${result.error}${saved}` })
     }
     changed.push(reel.kind === 'house' ? 'reel look back to the house look' : `reel look ${reel.name}`)
   }
@@ -673,6 +686,7 @@ export async function runWorkspaceBrand(
       ...(changed.length > 0 ? [`Saved for ${workspace.name}: ${changed.join(', ')}. New pieces use it.`] : []),
       ...warnings,
       ...(referenceLine ? [referenceLine] : []),
+      ...(fontRefusal ? [notSavedFontsLine(fontRefusal)] : []),
       ...(look ? [JSON.stringify({
         colors: look.colors,
         ...(look.savedColors ? { savedColors: look.savedColors, colorNote: look.colorNote } : {}),

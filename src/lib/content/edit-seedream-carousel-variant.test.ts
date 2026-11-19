@@ -7,6 +7,13 @@ const mocks = vi.hoisted(() => ({
   safeFetch: vi.fn(),
 }))
 
+const slideProbe = vi.hoisted(() => ({ download: vi.fn(async (): Promise<{ base64: string; mime: string } | null> => null) }))
+
+vi.mock('@/lib/storage/stored-picture-fetch', async (original) => {
+  const actual = await original<typeof import('@/lib/storage/stored-picture-fetch')>()
+  return { ...actual, downloadStoredImageAsBase64: () => slideProbe.download() }
+})
+
 vi.mock('@/lib/content/carousel-render-variants', async (original) => {
   const actual = await original<typeof import('@/lib/content/carousel-render-variants')>()
   return {
@@ -61,7 +68,7 @@ describe('persistSeedreamCarouselEditResult', () => {
       instruction: 'Replace the selected object with a red notebook.',
       selection: { type: 'point', x: 500, y: 500 },
       resultUrl: 'https://result.bytepluses.com/edit.png',
-      source,
+      source: { ...source, renderMetadata: { width: 1080, height: 1350 } },
     })
 
     expect(result).toBe(existing)
@@ -70,6 +77,40 @@ describe('persistSeedreamCarouselEditResult', () => {
     }))
     expect(mocks.safeFetch).not.toHaveBeenCalled()
     expect(mocks.completeCarouselRenderVariant).not.toHaveBeenCalled()
+  })
+
+  it('refuses an edit when the source saved no size and its first slide is 3:4', async () => {
+    const tall = await sharp({ create: { width: 1080, height: 1440, channels: 3, background: '#112233' } }).png().toBuffer()
+    slideProbe.download.mockResolvedValueOnce({ base64: tall.toString('base64'), mime: 'image/png' })
+    await expect(persistSeedreamCarouselEditResult({
+      client: {} as never,
+      workspaceId: 'workspace-1',
+      contentOutputId: 'content-1',
+      sourceVariantId: source.id,
+      slideIndex: 0,
+      instruction: 'Replace the selected object with a red notebook.',
+      selection: { type: 'point', x: 500, y: 500 },
+      resultUrl: 'https://result.bytepluses.com/edit.png',
+      source,
+    })).rejects.toThrow(/different shape/)
+    expect(mocks.createCarouselRenderVariant).not.toHaveBeenCalled()
+    expect(mocks.safeFetch).not.toHaveBeenCalled()
+  })
+
+  it('refuses an edit when the source saved no size and its first slide cannot be read', async () => {
+    await expect(persistSeedreamCarouselEditResult({
+      client: {} as never,
+      workspaceId: 'workspace-1',
+      contentOutputId: 'content-1',
+      sourceVariantId: source.id,
+      slideIndex: 0,
+      instruction: 'Replace the selected object with a red notebook.',
+      selection: { type: 'point', x: 500, y: 500 },
+      resultUrl: 'https://result.bytepluses.com/edit.png',
+      source,
+    })).rejects.toThrow(/different shape/)
+    expect(mocks.createCarouselRenderVariant).not.toHaveBeenCalled()
+    expect(mocks.safeFetch).not.toHaveBeenCalled()
   })
 
   describe('visible-change check (ENG-2133)', () => {

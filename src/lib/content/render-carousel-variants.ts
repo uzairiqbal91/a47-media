@@ -115,7 +115,7 @@ async function renderHtmlVariant(params: {
     renderMetadata: {
       renderer: 'html_css',
       version: 2,
-      // ENG-1591 — the canvas, so readers tell this 3:4 deck from an older 4:5 one (`readVariantCanvas`).
+      // The canvas, so readers tell a new 4:5 deck from a stored 3:4 one (`readVariantCanvas`).
       width: CAROUSEL_RENDER_WIDTH,
       height: CAROUSEL_RENDER_HEIGHT,
       expected_count: result.total,

@@ -142,3 +142,52 @@ describe('my_brand fileVideos (ENG-2136)', () => {
     expect(fileVideos).not.toHaveBeenCalled()
   })
 })
+
+describe('ENG-2203 — Fish\'s brand kit fonts, and a refused font alone', () => {
+  it('the font list has all six kit fonts', () => {
+    const families = SYSTEM_FONT_SEED_FAMILIES.map((font) => font.family)
+    expect(families).toEqual(expect.arrayContaining(['Bodoni Moda', 'Libre Franklin', 'Bitter', 'Overpass', 'Outfit', 'Nunito']))
+  })
+
+  it('saves the rest of the call and names the refused font', async () => {
+    const saveColors = vi.fn(async () => undefined)
+    const d = deps({ saveColors: saveColors as never, voiceVersions: vi.fn(async () => null) })
+    const outcome = await runWorkspaceBrand(service, USER, {
+      workspaceId: WS,
+      fonts: { heading: 'Baskerville Display PT', body: 'Work Sans' },
+      colors: { accent: '#C8553D' },
+    }, d)
+    expect(outcome.ok).toBe(true)
+    expect(saveColors).toHaveBeenCalledTimes(1)
+    expect(d.saveFont).toHaveBeenCalledWith(service, expect.objectContaining({ role: 'body', systemFontId: 'font-Work Sans' }))
+    expect(d.saveFont).toHaveBeenCalledTimes(1)
+    expect(outcome.text).toContain('Saved for Low Light: colours (accent), body font Work Sans.')
+    expect(outcome.text).toContain('Not saved: "Baskerville Display PT" is not a font A47 has. The closest it has is Libre Baskerville')
+    expect(outcome.text).not.toContain('Nothing was changed')
+  })
+
+  it('a call with only unknown fonts still changes nothing', async () => {
+    const d = deps()
+    const outcome = await runWorkspaceBrand(service, USER, { workspaceId: WS, fonts: { heading: 'Brandon Grotesque' } }, d)
+    expect(outcome.ok).toBe(false)
+    expect(outcome.text).toMatch(/Nothing was changed\.$/)
+    expect(d.saveFont).not.toHaveBeenCalled()
+  })
+})
+
+describe('ENG-2203 review', () => {
+  it('a later refusal still names the font A47 does not have', async () => {
+    const d = deps()
+    const outcome = await runWorkspaceBrand(service, USER, { workspaceId: WS, fonts: { heading: 'Brandon Grotesque' }, logoUrl: 'javascript:alert(1)' }, d)
+    expect(outcome.ok).toBe(false)
+    expect(outcome.text).toContain('http or https link')
+    expect(outcome.text).toContain('Not saved: "Brandon Grotesque" is not a font A47 has.')
+  })
+
+  it('a variable family\'s upright face wins over its italic at the same weight', async () => {
+    const { chooseExactFontRow } = await import('@/lib/brand/workspace-font')
+    const row = (style: string) => ({ family_name: 'Bodoni Moda', family_key: 'bodonimoda', storage_path: `${style}.ttf`, mime_type: 'font/ttf', font_weight: 400, font_style: style })
+    expect(chooseExactFontRow([row('italic'), row('normal')], 'Bodoni Moda', 700)?.font_style).toBe('normal')
+    expect(chooseExactFontRow([row('normal'), row('italic')], 'Bodoni Moda', 400)?.font_style).toBe('normal')
+  })
+})

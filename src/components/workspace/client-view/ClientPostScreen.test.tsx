@@ -13,7 +13,7 @@ vi.mock('./ClientViewProvider', () => ({
 }))
 
 import { toast } from 'sonner'
-import { ClientPostScreen } from './ClientPostScreen'
+import { ClientPostScreen, postMedia } from './ClientPostScreen'
 
 const SLOT = new Date(2026, 9, 13, 9, 0).toISOString() // Tue 13 Oct, 9:00 local
 
@@ -378,5 +378,56 @@ describe('ClientPostScreen', () => {
     routes({})
     fireEvent.click(screen.getByRole('button', { name: /Try again/ }))
     expect(await screen.findByRole('heading', { level: 1, name: 'Cans are here' })).toBeInTheDocument()
+  })
+})
+
+describe('postMedia frame', () => {
+  const slides = ['https://cdn.example/1.png', 'https://cdn.example/2.png']
+
+  it('uses 1080 / 1350 when a multi-image piece saved no canvas, and 1080 / 1440 when the cut was 1440', () => {
+    expect(postMedia({
+      renderVariants: [],
+      generatedImageUrls: slides,
+      heroImage: null,
+      content: { kind: 'video_carousel' },
+    }).aspectRatio).toBe('1080 / 1350')
+    expect(postMedia({
+      renderVariants: [{ isSelected: true, imageUrls: slides, renderMetadata: { renderer: 'html_css', legacy: true } }],
+      generatedImageUrls: slides,
+      heroImage: null,
+      content: { kind: 'video_carousel', carousel_frame_height: 1350 },
+    }).aspectRatio).toBe('1080 / 1350')
+    expect(postMedia({
+      renderVariants: [{ isSelected: true, imageUrls: slides, renderMetadata: { renderer: 'html_css', legacy: true } }],
+      generatedImageUrls: slides,
+      heroImage: null,
+      content: { kind: 'video_carousel', carousel_frame_height: 1440 },
+    }).aspectRatio).toBe('1080 / 1440')
+    expect(postMedia({
+      renderVariants: [],
+      generatedImageUrls: slides,
+      heroImage: null,
+      content: { carousel_frame_height: 1438 },
+    }).aspectRatio).toBe('1080 / 1440')
+  })
+
+  it('keeps a saved variant canvas, and a single picture stays square', () => {
+    expect(postMedia({
+      renderVariants: [{ isSelected: true, imageUrls: slides, renderMetadata: { width: 1080, height: 1350 } }],
+      generatedImageUrls: slides,
+      heroImage: null,
+      content: { carousel_frame_height: 1440 },
+    }).aspectRatio).toBe('1080 / 1350')
+    expect(postMedia({
+      renderVariants: [{ isSelected: true, imageUrls: slides, renderMetadata: { width: 1080, height: 1440 } }],
+      generatedImageUrls: [],
+      heroImage: null,
+    }).aspectRatio).toBe('1080 / 1440')
+    expect(postMedia({
+      renderVariants: [],
+      generatedImageUrls: [slides[0]],
+      heroImage: null,
+      content: { carousel_frame_height: 1440 },
+    }).aspectRatio).toBe('1 / 1')
   })
 })

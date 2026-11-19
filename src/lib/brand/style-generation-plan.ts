@@ -31,11 +31,10 @@ import {
 /** Seedream 5.0 Pro refuses a picture above this many pixels. */
 export const SEEDREAM_PRO_MAX_PIXELS = 4_624_220
 /**
- * 3:4, above Seedream's 3,686,400 px floor, and under its 4,624,220 px cap.
- * 1728 was the width of the old 4:5 fallback (1728×2160). The height is 1728×4/3 so the paint
- * matches the carousel ENG-1591 ships (1080×1440) and can be scaled down without cropping.
+ * 4:5, above Seedream's 3,686,400 px floor, and under its 4,624,220 px cap.
+ * 1728×2160 is the same shape as a new carousel (1080×1350) and scales down without cropping.
  */
-export const SEEDREAM_STYLE_PAINT = { width: 1728, height: 2304 } as const
+export const SEEDREAM_STYLE_PAINT = { width: 1728, height: 2160 } as const
 
 export const STYLE_PREVIEW_SLIDES = 4
 
@@ -45,7 +44,7 @@ export function seedreamStylePaintSize(): { width: number; height: number; pixel
   if (pixels > SEEDREAM_PRO_MAX_PIXELS) {
     throw new Error(`Seedream paint ${width}×${height} is over the ${SEEDREAM_PRO_MAX_PIXELS} px cap`)
   }
-  if (width * 4 !== height * 3) throw new Error('Seedream paint must be 3:4, the same shape as the carousel')
+  if (width * 5 !== height * 4) throw new Error('Seedream paint must be 4:5, the same shape as the carousel')
   return { width, height, pixels, seedreamSize: `${width}x${height}` }
 }
 

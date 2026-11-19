@@ -28,6 +28,13 @@ export const SYSTEM_FONT_SEED_FAMILIES: SystemFontSeedFamily[] = [
   // ENG-2147: the fonts in Fish's faceless-brand book (Low Light: Baskervville headings, Work Sans body).
   { family: 'Baskervville', repoDirectory: 'baskervville', category: 'serif', tags: ['editorial', 'headline'] },
   { family: 'Work Sans', repoDirectory: 'worksans', category: 'sans', tags: ['body', 'ui', 'grotesk'] },
+  // ENG-2203: the rest of Fish's faceless brand kits (Proof & Crumb, Everflask, Hush Patch, Lick & Purr).
+  { family: 'Bodoni Moda', repoDirectory: 'bodonimoda', category: 'serif', tags: ['editorial', 'display', 'headline'] },
+  { family: 'Libre Franklin', repoDirectory: 'librefranklin', category: 'sans', tags: ['body', 'grotesk'] },
+  { family: 'Bitter', repoDirectory: 'bitter', category: 'serif', tags: ['headline', 'body', 'slab'] },
+  { family: 'Overpass', repoDirectory: 'overpass', category: 'sans', tags: ['body', 'ui', 'grotesk'] },
+  { family: 'Outfit', repoDirectory: 'outfit', category: 'sans', tags: ['headline', 'geometric'] },
+  { family: 'Nunito', repoDirectory: 'nunito', category: 'sans', tags: ['body', 'rounded'] },
 ]
 
 export const GOOGLE_FONTS_REPOSITORY = 'https://github.com/google/fonts'

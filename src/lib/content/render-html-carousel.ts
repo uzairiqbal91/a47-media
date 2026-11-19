@@ -486,6 +486,8 @@ interface CarouselLayoutMetric {
   backgroundUrl?: string
   fontsUsed?: { headline: string | null; body: string | null }
   uploadedFont?: 'used' | 'unusable' | 'absent'
+  /** ENG-2204 — the brand's chosen catalogue fonts on this slide (absent when none was chosen). */
+  catalogFonts?: { heading: 'used' | 'unusable' | 'absent'; body: 'used' | 'unusable' | 'absent' }
   colorsUsed?: {
     headlineBase: string | null
     headlineEmphasis: string | null
@@ -4976,6 +4978,7 @@ async function renderHtmlCarouselForRunInScope(
           slotMetrics: undefined,
           fontsUsed: rendered.fontsUsed,
           uploadedFont: rendered.uploadedFont,
+          ...(rendered.catalogFonts ? { catalogFonts: rendered.catalogFonts } : {}),
           colorsUsed: rendered.colorsUsed,
           safeArea: rendered.safeArea,
           safeAreaStatus: rendered.safeArea?.status,
@@ -5410,6 +5413,7 @@ async function renderHtmlCarouselForRunInScope(
         ...layoutMetrics[index],
         fontsUsed: compose.metrics.fontsUsed,
         uploadedFont: compose.metrics.uploadedFont,
+        ...(compose.metrics.catalogFonts ? { catalogFonts: compose.metrics.catalogFonts } : {}),
         colorsUsed: compose.metrics.colorsUsed,
         // ENG-759 — which slots needed a panel behind them; the QA snapshot turns it into a review note.
         legibilityPanels: [

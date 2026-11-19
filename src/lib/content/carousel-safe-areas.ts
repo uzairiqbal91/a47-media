@@ -28,6 +28,7 @@ import {
   type OverlayTextWeight,
 } from '@/lib/content/text-metrics'
 import {
+  CAROUSEL_3_4_RENDER_HEIGHT,
   CAROUSEL_RENDER_HEIGHT,
   CAROUSEL_RENDER_WIDTH,
   LEGACY_CAROUSEL_RENDER_HEIGHT,
@@ -543,11 +544,12 @@ export function deriveCarouselCopyBudget(params: {
 }
 
 /**
- * The minimums were set on the 4:5 canvas. ENG-1591 — the 3:4 carousel is the same 1080 wide and is
- * read at the same size on a phone, so it keeps them; a Graphic of another shape still scales from 4:5.
+ * The minimums were set on the 4:5 canvas. A 3:4 slide is the same 1080 wide and is read at the
+ * same size on a phone, so it keeps them. A Graphic of another shape still scales from 4:5.
  */
 function scaledMinimum(name: CarouselTextSlotName, canvas: { height: number }): number {
-  const scale = canvas.height === CAROUSEL_RENDER_HEIGHT ? 1 : canvas.height / LEGACY_CAROUSEL_RENDER_HEIGHT
+  const unscaled = canvas.height === CAROUSEL_RENDER_HEIGHT || canvas.height === CAROUSEL_3_4_RENDER_HEIGHT
+  const scale = unscaled ? 1 : canvas.height / LEGACY_CAROUSEL_RENDER_HEIGHT
   return Math.max(10, Math.round(MINIMUM_READABLE_FONT_PX[name] * scale))
 }
 
@@ -664,7 +666,7 @@ function instagramMarginFraction(px: number, span: number): number {
 export function resolveInstagramCarouselSafeZone(params: {
   enforcement?: InstagramSafeZoneEnforcement
   videoSlide?: boolean
-  /** The slide's canvas. Absent: the carousel render canvas (1080×1440 since ENG-1591). Same pixels on any height. */
+  /** The slide's canvas. Absent: the new carousel render canvas (1080×1350). Same pixel margins on a 3:4 slide. */
   canvas?: { width: number; height: number }
 } = {}): InstagramCarouselSafeZone {
   const videoSlide = params.videoSlide ?? false
@@ -1078,8 +1080,8 @@ export function resolveCarouselSafeAreaContract(params: {
  * contract back unchanged with a zero crop — the projection is the identity, and a prompt built for
  * GPT Image that lands on a Seedream fallback is merely a little conservative, never wrong.
  *
- * ENG-1591 — the carousel is now 3:4 itself, so for a carousel this is the identity (zero crop). It
- * still does the work for a 4:5 Graphic.
+ * A new carousel is 4:5, and GPT Image still paints 3:4, so 45px is cropped off each end of that
+ * paint. A 4:5 Graphic on a provider that already paints 4:5 is unchanged.
  */
 export const GPT_IMAGE_PROVIDER_ASPECT = { width: 3, height: 4 } as const
 
