@@ -870,12 +870,161 @@ describe('composeHtmlFallbackSlide — a painted deck\'s template keeps its type
       expect(rewriteMock).not.toHaveBeenCalled()
     })
 
+    it('ENG-2207 — a long centred headline takes more lines at the wanted size instead of failing; the body keeps its size', async () => {
+      composeMock.mockReset()
+      composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+      const result = await composeHtmlFallbackSlideAtHeadlineSize({
+        context: ctx(set(headlineSlot(0.56, 0.1, 'center'), bodySlot(0.84))), slide: await photoSlide(HEADLINE), headlineSizePx: 86,
+        sizeOnly: sizeOnly(HEADLINE, 50),
+      })
+      expect(result).not.toBeNull()
+      const { call, metrics, headlineWords } = await drawn()
+      expect(metrics.headline).toMatchObject({ truncated: false, fontSizePx: 86 })
+      expect(metrics.headline!.lines).toBeGreaterThan(2)
+      expect(headlineWords).toEqual(HEADLINE.split(/\s+/))
+      // Grown both ways around its centre, into the photo (its media box ends at 0.5), never into the body,
+      // which is drawn at its first size.
+      const grown = call.safeArea.slots.headline.box
+      expect(grown.y).toBeLessThan(0.5)
+      expect(grown.y + grown.height).toBeGreaterThan(0.66)
+      expect(grown.y + grown.height).toBeLessThan(call.safeArea.slots.body.box.y)
+      expect(grown.y).toBeGreaterThanOrEqual(call.safeArea.safeArea.y)
+      expect(metrics.body!.fontSizePx).toBe(30)
+      // The text-only measure that counted those lines is the layout's own fit.
+      const { measureSatoriSlideText } = await import('@/lib/content/carousel-satori-compositor')
+      expect(measureSatoriSlideText(call)).toEqual({ headline: metrics.headline, body: metrics.body })
+    })
+
+    it('ENG-2207 — the body is held at exactly its first size: never re-fitted from its slot\'s larger size, never smaller', async () => {
+      composeMock.mockReset()
+      composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+      // The first compose drew the body at 26 px in a 30 px slot: every size used to land it at 30 px and fail.
+      const result = await composeHtmlFallbackSlideAtHeadlineSize({
+        context: ctx(set(headlineSlot(0.56, 0.1), bodySlot(0.84))), slide: await photoSlide(SHORT), headlineSizePx: 86,
+        sizeOnly: { ...sizeOnly(SHORT, 50), bodyFontPx: 26 },
+      })
+      expect(result).not.toBeNull()
+      const { call, metrics } = await drawn()
+      expect(call.bodySlot.typography.sizePx).toBe(26)
+      expect(metrics.body!.fontSizePx).toBe(26)
+      expect(metrics.headline).toMatchObject({ truncated: false, fontSizePx: 86 })
+    })
+
     it('never composes a slide whose words take the plain page (no picture)', async () => {
       composeMock.mockReset()
       const slide = { ...(await photoSlide(SHORT)), resolvedImageUrl: undefined } as CarouselRenderSlide
       const none = await composeHtmlFallbackSlideAtHeadlineSize({ context: ctx(set(headlineSlot(0.56, 0.1), bodySlot(0.84))), slide, headlineSizePx: 86, sizeOnly: sizeOnly(SHORT, 50) })
       expect(none).toBeNull()
       expect(composeMock).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('headlineRoomForLines (ENG-2207): room for the lines a headline takes, whatever its alignment', () => {
+    /** A 1350 px slide: a 64 px, 1.25 line-height headline line is 0.0593 of its height. */
+    const slots = (verticalAlign: string, opts: { box?: { y: number; height: number }; body?: { y: number; height: number } | null; logo?: { y: number; height: number } } = {}) => {
+      const box = { x: 0.08, width: 0.84, ...(opts.box ?? { y: 0.5, height: 0.12 }) }
+      const bodyBox = opts.body === null ? null : { x: 0.08, width: 0.84, ...(opts.body ?? { y: 0.7, height: 0.1 }) }
+      return {
+        archetype: { headingSizePx: 64, headingLineHeight: 1.25 },
+        headline: { presence: 'required', verticalAlign, box, maxLines: 2, maxCharacters: 60, typography: { sizePx: 64, lineHeight: 1.25 } },
+        body: { presence: bodyBox ? 'optional' : 'forbidden', box: bodyBox ?? box, typography: { sizePx: 30, lineHeight: 1.3 } },
+        safeArea: {
+          safeArea: { x: 0.06, y: 0.06, width: 0.88, height: 0.88 },
+          headerZone: null,
+          protectedRegions: opts.logo ? [{ kind: 'logo', box: { x: 0.06, width: 0.3, ...opts.logo } }] : [],
+          slots: {
+            headline: { presence: 'required', box, budget: { maxLines: 2, maxCharacters: 60 } },
+            body: { presence: bodyBox ? 'optional' : 'forbidden', box: bodyBox ?? box, budget: { maxLines: 3 } },
+          },
+        },
+      } as never
+    }
+    const slide = { body: 'Organisers expect two million people.' }
+    const line = (64 * 1.25) / 1350
+    const room = async (...args: Parameters<typeof import('@/lib/content/render-html-carousel').headlineRoomForLines>) =>
+      (await import('@/lib/content/render-html-carousel')).headlineRoomForLines(...args) as unknown as {
+        headline: { box: { y: number; height: number }; maxLines: number }
+        body: { box: { y: number; height: number; width: number }; typography: { sizePx: number } }
+        safeArea: { slots: { headline: { box: { y: number; height: number }; budget: { maxLines: number } }; body: { box: { y: number; height: number } } } }
+      } | null
+
+    it('a centred headline grows both ways around its centre, and the line budget takes the lines', async () => {
+      const grown = (await room(slots('center'), slide, 1350, { headlineLines: 4, bodyLines: 2 }))!
+      const box = grown.safeArea.slots.headline.box
+      expect(box.height).toBeCloseTo(4 * line, 4)
+      expect(box.y + box.height / 2).toBeCloseTo(0.56, 4)
+      expect(grown.safeArea.slots.headline.budget.maxLines).toBe(4)
+      expect(grown.headline.maxLines).toBe(4)
+      // The body has room to spare below: it stays where it was.
+      expect(grown.safeArea.slots.body.box.y).toBe(0.7)
+    })
+
+    it('a top-aligned headline grows down to the body first, then up; a bottom-aligned one up first', async () => {
+      const top = (await room(slots('top'), slide, 1350, { headlineLines: 5, bodyLines: 2 }))!.safeArea.slots.headline.box
+      // Down to a gap above the body (0.7 - 0.015), the rest up.
+      expect(top.y + top.height).toBeCloseTo(0.685, 4)
+      expect(top.y).toBeLessThan(0.5)
+      const bottom = (await room(slots('bottom'), slide, 1350, { headlineLines: 5, bodyLines: 2 }))!.safeArea.slots.headline.box
+      expect(bottom.y + bottom.height).toBeCloseTo(0.62, 4)
+      expect(bottom.y).toBeCloseTo(0.62 - 5 * line, 4)
+    })
+
+    it('the body moves down when the free space is too little, keeping its size and width, never past what is below it', async () => {
+      // Nothing above the headline to grow into (the safe area's top), the body right under it, a logo at the foot.
+      const tight = slots('top', { box: { y: 0.06, height: 0.12 }, body: { y: 0.2, height: 0.3 }, logo: { y: 0.85, height: 0.08 } })
+      const grown = (await room(tight, slide, 1350, { headlineLines: 9, bodyLines: 3 }))!
+      const headline = grown.safeArea.slots.headline.box
+      const body = grown.safeArea.slots.body.box
+      expect(headline.y).toBeCloseTo(0.06, 4)
+      expect(body.y).toBeGreaterThan(0.2)
+      expect(body.y).toBeGreaterThanOrEqual(headline.y + headline.height)
+      expect(body.width).toBe(0.84)
+      expect(grown.body.typography.sizePx).toBe(30)
+      // Its three lines of ink stay clear of the logo.
+      expect(body.y + (3 * 30 * 1.3) / 1350).toBeLessThanOrEqual(0.85)
+      // Lines that do not fit even with the body moved: no room.
+      expect(await room(tight, slide, 1350, { headlineLines: 12, bodyLines: 3 })).toBeNull()
+    })
+
+    it('review — a moved body stops above a logo in ITS columns, even one clear of a narrower headline\'s', async () => {
+      const box = { x: 0.06, y: 0.06, width: 0.54, height: 0.12 }
+      const bodyBox = { x: 0.06, y: 0.2, width: 0.88, height: 0.3 }
+      const logo = { x: 0.82, y: 0.9, width: 0.14, height: 0.06 }
+      const narrow = {
+        archetype: { headingSizePx: 64, headingLineHeight: 1.25 },
+        headline: { presence: 'required', verticalAlign: 'top', box, maxLines: 2, maxCharacters: 60, typography: { sizePx: 64, lineHeight: 1.25 } },
+        body: { presence: 'optional', box: bodyBox, typography: { sizePx: 30, lineHeight: 1.3 } },
+        safeArea: {
+          safeArea: { x: 0.06, y: 0.06, width: 0.88, height: 0.94 },
+          headerZone: null,
+          protectedRegions: [{ id: 'logo', kind: 'logo', box: logo }],
+          slots: {
+            headline: { presence: 'required', box, budget: { maxLines: 2, maxCharacters: 60 } },
+            body: { presence: 'optional', box: bodyBox, budget: { maxLines: 6 } },
+          },
+        },
+      } as never
+      const bodyInk = (6 * 30 * 1.3) / 1350
+      const fits = (await room(narrow, slide, 1350, { headlineLines: 10, bodyLines: 6 }))!
+      const body = fits.safeArea.slots.body.box
+      expect(body.y).toBeGreaterThan(0.2)
+      expect(body.y + bodyInk).toBeLessThanOrEqual(0.9)
+      // Room for 11 lines only by pushing the body onto the logo: that size does not fit.
+      expect(await room(narrow, slide, 1350, { headlineLines: 11, bodyLines: 6 })).toBeNull()
+    })
+
+    it('review — the headline may cover the photo (the layout\'s media box), never a screenshot', async () => {
+      const above = (region: { id: string; kind: string }) => {
+        const base = slots('bottom') as unknown as { safeArea: { protectedRegions: unknown[] } }
+        base.safeArea.protectedRegions = [{ ...region, box: { x: 0, y: 0.06, width: 1, height: 0.3 } }]
+        return base as never
+      }
+      const photo = (await room(above({ id: 'media', kind: 'media' }), slide, 1350, { headlineLines: 9, bodyLines: 2 }))!
+      expect(photo.safeArea.slots.headline.box.y).toBeLessThan(0.36)
+      const shot = (await room(above({ id: 'screenshot_1', kind: 'media' }), slide, 1350, { headlineLines: 4, bodyLines: 2 }))!
+      expect(shot.safeArea.slots.headline.box.y).toBeGreaterThanOrEqual(0.36 + 0.015 - 1e-9)
+      // Nine lines fit only over the screenshot, even with the body moved down.
+      expect(await room(above({ id: 'screenshot_1', kind: 'media' }), slide, 1350, { headlineLines: 9, bodyLines: 2 })).toBeNull()
     })
   })
 

@@ -733,6 +733,78 @@ export interface LayoutSatoriSlideTextResult {
   panels: LegibilityPanel[]
 }
 
+/** The faces a slide's text is set in (ENG-2204): an uploaded heading face, else a catalogue face the brand chose. */
+function slideTextFaces(theme: ComposeSatoriSlideParams['theme']) {
+  const uploaded = registerUploadedHeadingFont(theme.headingFontDataUrl, theme.headingFontResolvedName, {
+    variable: theme.headingFontVariable,
+    source: theme.fontProvenance?.heading?.source,
+  })
+  const uploadedFace = uploaded.status === 'used' ? uploaded.name : null
+  // ENG-2204 — a catalogue font the brand chose for the heading or body, drawn from its static faces.
+  // An uploaded heading face wins, as before.
+  const catalogHeading: CatalogFaceResult = uploadedFace ? { status: 'absent' as const } : registerChosenCatalogFont(theme.fontProvenance?.heading)
+  const catalogBody = registerChosenCatalogFont(theme.fontProvenance?.body)
+  const headingFace = uploadedFace ?? (catalogHeading.status === 'used' ? catalogHeading.name : null)
+  const bodyFace = catalogBody.status === 'used' ? catalogBody.name : null
+  return { uploaded, uploadedFace, catalogHeading, catalogBody, headingFace, bodyFace }
+}
+
+/** How the headline's words fit its slot (lines, size): the layout's own fit, no background read. Null with none drawn. */
+function fitHeadlineText(params: ComposeSatoriSlideParams, faces: ReturnType<typeof slideTextFaces>) {
+  const headlineText = (params.slide.headline ?? '').trim()
+  if (!headlineText || params.headlineSlot.presence === 'forbidden') return null
+  const { archetype } = params
+  const slot = params.headlineSlot
+  const resolved = params.safeArea?.slots.headline
+  const box = slotBoxPx(resolved?.box ?? slot.box, params.width, params.height)
+  const maxLinesAllowed = resolved?.budget.maxLines ?? slot.maxLines
+  const family = slot.typography?.family ?? archetype.headingFamily
+  const weight = slot.typography?.weight ?? archetype.headingWeight
+  const sizeBase = slot.typography?.sizePx ?? archetype.headingSizePx
+  const lineHeight = slot.typography?.lineHeight ?? archetype.headingLineHeight
+  const headingScale = faces.uploadedFace ? 1 : catalogWidthScale(faces.catalogHeading, weight)
+  const text = archetype.headingUppercase ? headlineText.toUpperCase() : headlineText
+  const layout = layoutSlot(text, maxLinesAllowed, box.w, sizeBase, weight, params.fitFloorPx?.headline, headingScale)
+  return { box, family, weight, lineHeight, headingScale, layout }
+}
+
+/** How the body's words fit its slot: the layout's own fit, no background read. Null with none drawn. */
+function fitBodyText(params: ComposeSatoriSlideParams, faces: ReturnType<typeof slideTextFaces>) {
+  const bodyText = (params.slide.body ?? '').trim()
+  if (!bodyText || params.bodySlot.presence === 'forbidden') return null
+  const slot = params.bodySlot
+  const resolved = params.safeArea?.slots.body
+  const box = slotBoxPx(resolved?.box ?? slot.box, params.width, params.height)
+  const maxLinesAllowed = resolved?.budget.maxLines ?? slot.maxLines
+  const weight = slot.typography?.weight ?? params.archetype.bodyWeight
+  // ENG-759 — the end card's line is NOT set at headline scale after all: on staging b209f40e the
+  // reference's closing slot is one 35-character line, and the larger type shrank past the 0.7×
+  // floor and FAILED the slide (`copy_fit_exhausted`). The mark carries the end card; the line
+  // keeps the reference's own size.
+  const sizeBase = slot.typography?.sizePx ?? 34
+  const lineHeight = slot.typography?.lineHeight ?? 1.35
+  const bodyScale = catalogWidthScale(faces.catalogBody, weight)
+  const layout = layoutSlot(bodyText, maxLinesAllowed, box.w, sizeBase, weight, params.fitFloorPx?.body, bodyScale)
+  return { box, weight, lineHeight, bodyScale, layout }
+}
+
+/** A slot's fit as the metrics record it. PURE. */
+function slotMetrics(layout: SlotLayout): SlotRenderMetrics {
+  return { lines: layout.lines.length, fontSizePx: layout.sizePx, fitScale: layout.fitScale, truncated: layout.truncated }
+}
+
+/**
+ * ENG-2207 — the headline's and body's lines and size as `layoutSatoriSlideText` fits them, with no background
+ * composed or sampled (the same faces, width scale, case, box width, line budget and floor). PURE but for
+ * registering the faces.
+ */
+export function measureSatoriSlideText(params: ComposeSatoriSlideParams): Pick<SatoriSlideMetrics, 'headline' | 'body'> {
+  const faces = slideTextFaces(params.theme)
+  const headline = fitHeadlineText(params, faces)
+  const body = fitBodyText(params, faces)
+  return { headline: headline ? slotMetrics(headline.layout) : null, body: body ? slotMetrics(body.layout) : null }
+}
+
 /** Layout-only copy-fit pass. It samples the composed background but does not render text pixels. */
 export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): Promise<LayoutSatoriSlideTextResult> {
   const { width, height, archetype, theme } = params
@@ -744,17 +816,8 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
     ? await sharp(background).composite([{ input: scrim }]).png().toBuffer()
     : background
   const items: AbsoluteTextItem[] = []
-  const uploaded = registerUploadedHeadingFont(theme.headingFontDataUrl, theme.headingFontResolvedName, {
-    variable: theme.headingFontVariable,
-    source: theme.fontProvenance?.heading?.source,
-  })
-  const uploadedFace = uploaded.status === 'used' ? uploaded.name : null
-  // ENG-2204 — a catalogue font the brand chose for the heading or body, drawn from its static faces.
-  // An uploaded heading face wins, as before.
-  const catalogHeading = uploadedFace ? { status: 'absent' as const } : registerChosenCatalogFont(theme.fontProvenance?.heading)
-  const catalogBody = registerChosenCatalogFont(theme.fontProvenance?.body)
-  const headingFace = uploadedFace ?? (catalogHeading.status === 'used' ? catalogHeading.name : null)
-  const bodyFace = catalogBody.status === 'used' ? catalogBody.name : null
+  const faces = slideTextFaces(theme)
+  const { uploaded, uploadedFace, catalogHeading, catalogBody, headingFace, bodyFace } = faces
   const placements: CarouselTextPlacement[] = []
   const metrics: SatoriSlideMetrics = {
     headline: null, body: null, highlightRun: 'absent',
@@ -783,16 +846,11 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
   // ENG-857 — where each block's ink landed, so no panel and no other block is laid on it.
   const blocks: PaintedTextBlock[] = []
 
-  const headlineText = (params.slide.headline ?? '').trim()
-  if (headlineText && params.headlineSlot.presence !== 'forbidden') {
+  const headlineFit = fitHeadlineText(params, faces)
+  if (headlineFit) {
     const slot = params.headlineSlot
     const resolved = params.safeArea?.slots.headline
-    const box = slotBoxPx(resolved?.box ?? slot.box, width, height)
-    const maxLinesAllowed = resolved?.budget.maxLines ?? slot.maxLines
-    const family = slot.typography?.family ?? archetype.headingFamily
-    const weight = slot.typography?.weight ?? archetype.headingWeight
-    const sizeBase = slot.typography?.sizePx ?? archetype.headingSizePx
-    const lineHeight = slot.typography?.lineHeight ?? archetype.headingLineHeight
+    const { box, family, weight, lineHeight, headingScale, layout } = headlineFit
     const requestedColor = slot.colorSemantics?.baseColor ?? slot.typography?.color ?? theme.foreground
     const requestedEmphasisColor = slot.colorSemantics?.emphasisColor ?? theme.accent
     const sampledBackgrounds = await sampleBackgroundColors(
@@ -808,9 +866,6 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
       minimumContrast: 3,
     })
     const fontFamily = headingFace ?? carouselFamilyFor(family)
-    const headingScale = uploadedFace ? 1 : catalogWidthScale(catalogHeading, weight)
-    const text = archetype.headingUppercase ? headlineText.toUpperCase() : headlineText
-    const layout = layoutSlot(text, maxLinesAllowed, box.w, sizeBase, weight, params.fitFloorPx?.headline, headingScale)
     const eyebrowAbove = (params.slide.eyebrow ?? '').trim() ? Math.round((params.safeArea?.slots.eyebrow?.typography.sizePx ?? 23) * 1.6) : 0
     const headlineExtent = paintedExtent({ box, lines: layout.lines.length, sizePx: layout.sizePx, lineHeight, verticalAlign: slot.verticalAlign, above: eyebrowAbove })
     blocks.push(inkBlock('headline', headlineExtent, box, layout.lines, layout.sizePx, weight, slot.align, headingScale))
@@ -874,7 +929,7 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
         items.push({ text: line, baseline, fontSize: layout.sizePx, fontWeight: weight, color, fontFamily, ...anchor })
       }
     })
-    metrics.headline = { lines: layout.lines.length, fontSizePx: layout.sizePx, fitScale: layout.fitScale, truncated: layout.truncated }
+    metrics.headline = slotMetrics(layout)
     metrics.highlightRun = wantHighlight ? (highlightRendered ? 'rendered' : 'fallback_whole_headline') : 'absent'
     placements.push(paintedPlacement({
       slot: 'headline', box, lines: layout.lines, sizePx: layout.sizePx, lineHeight,
@@ -924,19 +979,11 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
     }
   }
 
-  const bodyText = (params.slide.body ?? '').trim()
-  if (bodyText && params.bodySlot.presence !== 'forbidden') {
+  const bodyFit = fitBodyText(params, faces)
+  if (bodyFit) {
     const slot = params.bodySlot
     const resolved = params.safeArea?.slots.body
-    const box = slotBoxPx(resolved?.box ?? slot.box, width, height)
-    const maxLinesAllowed = resolved?.budget.maxLines ?? slot.maxLines
-    const weight = slot.typography?.weight ?? archetype.bodyWeight
-    // ENG-759 — the end card's line is NOT set at headline scale after all: on staging b209f40e the
-    // reference's closing slot is one 35-character line, and the larger type shrank past the 0.7×
-    // floor and FAILED the slide (`copy_fit_exhausted`). The mark carries the end card; the line
-    // keeps the reference's own size.
-    const sizeBase = slot.typography?.sizePx ?? 34
-    const lineHeight = slot.typography?.lineHeight ?? 1.35
+    const { box, weight, lineHeight, bodyScale, layout } = bodyFit
     const requestedColor = slot.colorSemantics?.baseColor ?? slot.typography?.color ?? theme.foreground
     const sampledBackgrounds = await sampleBackgroundColors(
       legibilitySurface,
@@ -950,8 +997,6 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
       fallbacks: [theme.foreground, archetype.colors?.foreground ?? '', theme.accent],
       minimumContrast: 4.5,
     })
-    const bodyScale = catalogWidthScale(catalogBody, weight)
-    const layout = layoutSlot(bodyText, maxLinesAllowed, box.w, sizeBase, weight, params.fitFloorPx?.body, bodyScale)
     const bodyExtent = paintedExtent({ box, lines: layout.lines.length, sizePx: layout.sizePx, lineHeight, verticalAlign: slot.verticalAlign })
     blocks.push(inkBlock('body', bodyExtent, box, layout.lines, layout.sizePx, weight, slot.align, bodyScale))
     const bodyPanel = legibilityPanelFor({
@@ -982,7 +1027,7 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
         + index * Math.round(layout.sizePx * lineHeight)
       items.push({ text: line, baseline, fontSize: layout.sizePx, fontWeight: weight, color, fontFamily: bodyFamily, ...anchor })
     })
-    metrics.body = { lines: layout.lines.length, fontSizePx: layout.sizePx, fitScale: layout.fitScale, truncated: layout.truncated }
+    metrics.body = slotMetrics(layout)
     placements.push(paintedPlacement({
       slot: 'body', box, lines: layout.lines, sizePx: layout.sizePx, lineHeight,
       weight, align: slot.align, verticalAlign: slot.verticalAlign, truncated: layout.truncated,

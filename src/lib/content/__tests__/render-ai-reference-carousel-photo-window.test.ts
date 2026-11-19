@@ -321,6 +321,9 @@ beforeEach(() => {
   mocks.words.mockResolvedValue({ status: 'match', cutAtEdge: [] })
   mocks.createVariant.mockResolvedValue({ id: 'variant-w', status: 'rendering' })
   mocks.completeVariant.mockImplementation(async (params: { status: string; imageUrls: string[] }) => ({ id: 'variant-w', method: 'ai_reference', status: params.status, imageUrls: params.imageUrls }))
+  // A once-value a failed test left queued never reaches the next one.
+  mocks.composeFallback.mockReset()
+  mocks.composeAtSize.mockReset()
   mocks.composeFallback.mockResolvedValue({ composite: plainPaint, background: plainPaint })
   mocks.recognize.mockResolvedValue({ data: { blocks: null } })
   mocks.probeAt.mockResolvedValue({ status: 'unavailable', reason: 'not configured in this test' })
@@ -2908,6 +2911,8 @@ describe('ENG-2133 — a painted slide set much smaller than its STYLE reference
         sizeOnly: { fromPx: 40, bodyFontPx: 40, copy: COPY, carry: { copyShortening: ['copy_did_not_fit'] } },
       })
       expect(slides[1]).toMatchObject({ model: 'html', headline_font_px: 86, body_font_px: 40, headline_matched_to_paint: { from_px: 40, to_px: 86, painted_median_cap_px: 60 } })
+      expect(slides[1].headline_match).toEqual({ status: 'matched', median_cap_px: 60, wanted_px: 86, to_px: 86 })
+      expect(completed.renderMetadata).not.toHaveProperty('template_headline_match')
       // A code that feeds the publish hold stays.
       expect(slides[1].reason_codes).toContain('copy_did_not_fit')
       // The first files are left where they were; the slide ships the matched ones.
@@ -2921,15 +2926,55 @@ describe('ENG-2133 — a painted slide set much smaller than its STYLE reference
       ]))
     })
 
-    it('never sets the headline past twice its STYLE reference\'s size', async () => {
+    it('ENG-2207 — no cap at twice the STYLE reference\'s size: only the 112 px archetype maximum, recorded when it binds', async () => {
       const profile = sizedProfile()
       const layout = profile.referenceSequence[0].layout as unknown as { headlineSlot: { typography: { sizePx: number } } }
       layout.headlineSlot.typography.sizePx = 30
       await deck({ three: 60, four: 60 }, profile)
       mocks.composeFallback.mockResolvedValueOnce(composed(40))
-      mocks.composeAtSize.mockResolvedValueOnce(matchedResult(60))
-      await render({ deckAnchor: true })
-      expect(mocks.composeAtSize.mock.calls[0][0]).toMatchObject({ headlineSizePx: 60 })
+      mocks.composeAtSize.mockResolvedValueOnce(matchedResult(86))
+      const small = await render({ deckAnchor: true })
+      expect(mocks.composeAtSize.mock.calls[0][0]).toMatchObject({ headlineSizePx: 86 })
+      expect(small.slides[1].headline_match).toEqual({ status: 'matched', median_cap_px: 60, wanted_px: 86, to_px: 86 })
+
+      vi.clearAllMocks()
+      // 90 px capitals are about 129 px type: held at 112.
+      await deck({ three: 90, four: 90 })
+      mocks.composeFallback.mockResolvedValueOnce(composed(40))
+      mocks.composeAtSize.mockResolvedValueOnce(matchedResult(112))
+      const big = await render({ deckAnchor: true })
+      expect(mocks.composeAtSize.mock.calls[0][0]).toMatchObject({ headlineSizePx: 112 })
+      expect(big.slides[1].headline_match).toEqual({ status: 'matched', median_cap_px: 90, wanted_px: 112, to_px: 112, cap_applied: 112 })
+    })
+
+    it('ENG-2207 — +1 px is no match: too little gain leaves the slide as it was; 15% or more ships as `partial`', async () => {
+      await deck({ three: 60, four: 60 })
+      mocks.composeFallback.mockResolvedValueOnce(composed(40))
+      mocks.composeAtSize.mockResolvedValueOnce(matchedResult(41))
+      const small = await render({ deckAnchor: true })
+      expect(small.slides[1].headline_match).toEqual({ status: 'skipped', reason: 'too_little_gain', median_cap_px: 60, wanted_px: 86, to_px: 41 })
+      expect(small.slides[1].headline_font_px).toBe(40)
+      expect(small.slides[1]).not.toHaveProperty('headline_matched_to_paint')
+      expect(small.uploadedAt('slide-2-matched.png')).toBeUndefined()
+      expect((small.completed as unknown as { imageUrls: string[] }).imageUrls[1]).toBe('https://storage.example/CarouselVariants/run-w/variant-w/slide-2.png')
+
+      vi.clearAllMocks()
+      await deck({ three: 60, four: 60 })
+      mocks.composeFallback.mockResolvedValueOnce(composed(40))
+      mocks.composeAtSize.mockResolvedValueOnce(matchedResult(48))
+      const { slides, completed } = await render({ deckAnchor: true })
+      expect(slides[1].headline_match).toEqual({ status: 'partial', median_cap_px: 60, wanted_px: 86, to_px: 48 })
+      expect(slides[1].headline_font_px).toBe(48)
+      // The legacy record names a match only.
+      expect(slides[1]).not.toHaveProperty('headline_matched_to_paint')
+      expect((completed as unknown as { imageUrls: string[] }).imageUrls[1]).toBe('https://storage.example/CarouselVariants/run-w/variant-w/slide-2-matched.png')
+
+      vi.clearAllMocks()
+      // 74 px of 86 wanted: capitals at 86% of the wanted ones — matched.
+      await deck({ three: 60, four: 60 })
+      mocks.composeFallback.mockResolvedValueOnce(composed(40))
+      mocks.composeAtSize.mockResolvedValueOnce(matchedResult(74))
+      expect((await render({ deckAnchor: true })).slides[1].headline_match).toMatchObject({ status: 'matched', to_px: 74 })
     })
 
     it('leaves a template headline already at 85% of the painted median alone', async () => {
@@ -2939,27 +2984,161 @@ describe('ENG-2133 — a painted slide set much smaller than its STYLE reference
       expect(mocks.composeAtSize).not.toHaveBeenCalled()
       expect(slides[1].headline_font_px).toBe(74)
       expect(slides[1]).not.toHaveProperty('headline_matched_to_paint')
+      expect(slides[1].headline_match).toEqual({ status: 'skipped', reason: 'already_close', median_cap_px: 60, wanted_px: 86 })
     })
 
-    it('needs two measured painted inner slides, and never touches a slide whose words took the plain page', async () => {
+    it('ENG-2207 — one measured painted inner slide is enough, capped at twice the size drawn; with none the deck and the slide say why', async () => {
       await deck({ three: 60 })
       mocks.composeFallback.mockResolvedValueOnce(composed(40))
-      expect((await render({ deckAnchor: true })).slides[1]).not.toHaveProperty('headline_matched_to_paint')
-      expect(mocks.composeAtSize).not.toHaveBeenCalled()
+      mocks.composeAtSize.mockResolvedValueOnce(matchedResult(80))
+      const one = await render({ deckAnchor: true })
+      expect(mocks.composeAtSize).toHaveBeenCalledTimes(1)
+      // 60 px capitals are 86 px type; one reading could be wrong, so no more than twice the 40 px drawn.
+      expect(mocks.composeAtSize.mock.calls[0][0]).toMatchObject({ headlineSizePx: 80 })
+      expect(one.slides[1].headline_match).toEqual({ status: 'matched', median_cap_px: 60, wanted_px: 80, to_px: 80, cap_applied: 'single_sibling' })
+      // The sibling whose headline went unread says why.
+      expect(one.slides[3].text_geometry).toMatchObject({ headline_cap_unmeasured_reason: 'too_few_headline_words' })
+      expect(one.slides[3].text_geometry).not.toHaveProperty('headline_cap_px')
 
       vi.clearAllMocks()
+      await deck({})
+      mocks.composeFallback.mockResolvedValueOnce(composed(40))
+      const none = await render({ deckAnchor: true })
+      expect(mocks.composeAtSize).not.toHaveBeenCalled()
+      expect(none.slides[1].headline_match).toEqual({ status: 'skipped', reason: 'too_few_measured' })
+      // OCR ran and read nothing: not "too few headline words".
+      expect(none.slides[2].text_geometry).toMatchObject({ headline_cap_unmeasured_reason: 'no_ocr_words' })
+      expect(none.completed.renderMetadata.template_headline_match).toEqual({ status: 'skipped', reason: 'too_few_measured' })
+    })
+
+    it('never touches a slide whose words took the plain page, and says so', async () => {
       await deck({ three: 60, four: 60 })
       mocks.composeFallback.mockResolvedValueOnce(composed(40, { textOnlyPage: true }))
-      expect((await render({ deckAnchor: true })).slides[1]).not.toHaveProperty('headline_matched_to_paint')
+      const { slides } = await render({ deckAnchor: true })
+      expect(slides[1]).not.toHaveProperty('headline_matched_to_paint')
+      expect(slides[1].headline_match).toMatchObject({ status: 'skipped', reason: 'not_picture_branch' })
       expect(mocks.composeAtSize).not.toHaveBeenCalled()
+    })
+
+    /** Renders with `deadlineAt` 110 s away, the clock moved on `skewMs` once the paint is over. */
+    const renderLate = async (skewMs: number) => {
+      const realNow = Date.now.bind(Date)
+      const deadlineAt = realNow() + 110_000
+      let skew = 0
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + skew)
+      // The clock moves once the three painted slides' word checks are in: the paint is over.
+      const check = mocks.words.getMockImplementation()!
+      let checked = 0
+      mocks.words.mockImplementation(async (...args: unknown[]) => {
+        const out = await check(...args)
+        if (++checked === 3) skew = skewMs
+        return out
+      })
+      try {
+        return { ...(await render({ deckAnchor: true, deadlineAt })), deadlineAt }
+      } finally {
+        clock.mockRestore()
+      }
+    }
+
+    it('ENG-2207 — prod: the paint ends with about 60 s left (none above the route headroom); pass 1 still runs, to 20 s before the deadline', async () => {
+      await deck({ three: 60, four: 60 })
+      mocks.composeFallback.mockResolvedValueOnce(composed(40))
+      mocks.composeAtSize.mockResolvedValueOnce(matchedResult(86))
+      const { slides, deadlineAt } = await renderLate(50_000)
+      expect(mocks.composeAtSize).toHaveBeenCalledTimes(1)
+      expect((mocks.composeAtSize.mock.calls[0][0] as { deadlineAt: number }).deadlineAt).toBe(deadlineAt - 20_000)
+      expect(slides[1].headline_match).toMatchObject({ status: 'matched' })
+      const leftMs = (slides[1].headline_match as { left_ms: number }).left_ms
+      expect(leftMs).toBeGreaterThan(35_000)
+      expect(leftMs).toBeLessThanOrEqual(40_000)
+    })
+
+    it('ENG-2207 — with time to spare, pass 1 runs first and leaves the repeat check its window, and the check runs', async () => {
+      await deck({ three: 60, four: 60 })
+      mocks.composeFallback.mockResolvedValueOnce(composed(40))
+      mocks.composeAtSize.mockResolvedValueOnce(matchedResult(86))
+      // 50 s above the 60 s headroom: the repeat check's 20 s are kept back.
+      const { slides, deadlineAt } = await renderLate(0)
+      expect(mocks.composeAtSize).toHaveBeenCalledTimes(1)
+      expect((mocks.composeAtSize.mock.calls[0][0] as { deadlineAt: number }).deadlineAt).toBe(deadlineAt - 60_000 - 20_000)
+      const leftMs = (slides[1].headline_match as { left_ms: number }).left_ms
+      expect(leftMs).toBeGreaterThan(25_000)
+      expect(leftMs).toBeLessThanOrEqual(30_000)
+      expect(mocks.repeats).toHaveBeenCalled()
+      // Before every review pass that ran (the readability look, the repeat check).
+      const composedAt = mocks.composeAtSize.mock.invocationCallOrder[0]
+      for (const pass of [mocks.coverReadable, mocks.repeats]) {
+        for (const order of pass.mock.invocationCallOrder) expect(order).toBeGreaterThan(composedAt)
+      }
+    })
+
+    it('ENG-2207 — under 8 s before its own end, pass 1 stands down: no_time', async () => {
+      await deck({ three: 60, four: 60 })
+      mocks.composeFallback.mockResolvedValueOnce(composed(40))
+      // 25 s left: no window for the repeat check, 5 s before the 20 s reserve.
+      const { slides } = await renderLate(85_000)
+      expect(mocks.composeAtSize).not.toHaveBeenCalled()
+      expect(slides[1].headline_match).toMatchObject({ status: 'skipped', reason: 'no_time', median_cap_px: 60, wanted_px: 86 })
+      expect((slides[1].headline_match as { left_ms: number }).left_ms).toBeLessThanOrEqual(5_000)
+    })
+
+    it('ENG-2207 — a deck not painted from raw references records nothing', async () => {
+      await deck({ three: 60, four: 60 })
+      mocks.composeFallback.mockResolvedValue(composed(40))
+      const { slides, completed } = await render({ deckAnchor: true, referenceMode: 'structured' })
+      expect(mocks.composeAtSize).not.toHaveBeenCalled()
+      for (const slide of slides) expect(slide).not.toHaveProperty('headline_match')
+      expect(completed.renderMetadata).not.toHaveProperty('template_headline_match')
+    })
+
+    it('ENG-2207 — a second match after the review passes, when their repaints set the painted siblings larger', async () => {
+      await deck({ three: 40, four: 40 })
+      // The siblings measure 40 px capitals until the type-size repaint, then 66 px.
+      let repainting = false
+      const paint = mocks.generate.getMockImplementation()!
+      mocks.generate.mockImplementation(async (options: PaintOptions & { closingNote?: string }) => {
+        if (options.closingNote?.includes('TYPE SIZE:')) repainting = true
+        return paint(options)
+      })
+      const read = (capPx: number) => [['Dubai', 'Metro', 'Harbor'], ['Abu', 'Dhabi', 'Rail']].flatMap((texts) => texts.map((text, index) => ({ text, confidence: 95, bbox: { x0: 100 + index * 200, y0: 1000, x1: 280 + index * 200, y1: 1000 + capPx } })))
+      mocks.recognize.mockImplementation(async () => ({ data: { blocks: [{ confidence: 90, paragraphs: [{ confidence: 90, text: '', bbox: { x0: 0, y0: 0, x1: 1080, y1: 1440 }, lines: [{ text: '', words: read(repainting ? 66 : 40) }] }] }] } }))
+      mocks.composeFallback.mockResolvedValueOnce(composed(40))
+      mocks.composeAtSize.mockResolvedValueOnce(matchedResult(57)).mockResolvedValueOnce(matchedResult(94, { composite: Buffer.from('matched-2'), background: Buffer.from('matched-2-bg') }))
+      const { slides, completed, lastUploadedAt } = await render({ deckAnchor: true })
+      expect(slides[2].text_geometry).toMatchObject({ headline_cap_px: 66 })
+      expect(mocks.composeAtSize).toHaveBeenCalledTimes(2)
+      // The second starts from the first match: its size, words and picture.
+      expect(mocks.composeAtSize.mock.calls[1][0]).toMatchObject({ headlineSizePx: 94, picture: PICTURE, sizeOnly: { fromPx: 57, copy: COPY } })
+      expect(slides[1].headline_match).toEqual({
+        status: 'matched', median_cap_px: 66, wanted_px: 94, to_px: 94, second_pass: true,
+        first_pass: { status: 'matched', median_cap_px: 40, wanted_px: 57, to_px: 57 },
+      })
+      // The legacy record: from the first compose's size to the one that ships.
+      expect(slides[1]).toMatchObject({ headline_font_px: 94, headline_matched_to_paint: { from_px: 40, to_px: 94, painted_median_cap_px: 66 } })
+      expect(lastUploadedAt('slide-2-matched2.png')?.toString()).toBe('matched-2')
+      expect((completed as unknown as { imageUrls: string[] }).imageUrls[1]).toBe('https://storage.example/CarouselVariants/run-w/variant-w/slide-2-matched2.png')
+      // One layout metric for the slide: the second match's.
+      const metrics = (completed.renderMetadata.layout_metrics as Array<{ position: number; backgroundUrl: string }>).filter((metric) => metric.position === 2)
+      expect(metrics.map((metric) => metric.backgroundUrl)).toEqual(['https://storage.example/CarouselVariants/run-w/variant-w/slide-2-matched2-bg.png'])
+    })
+
+    it('ENG-2207 — a later pass sees the matched slide: the repeat check is shown its composite', async () => {
+      await deck({ three: 60, four: 60 })
+      mocks.composeFallback.mockResolvedValueOnce(composed(40))
+      mocks.composeAtSize.mockResolvedValueOnce(matchedResult(86))
+      await render({ deckAnchor: true })
+      expect(mocks.repeats).toHaveBeenCalled()
+      const shown = mocks.repeats.mock.calls[0][0] as Array<{ position: number; png: Buffer }>
+      expect(shown.find((slide) => slide.position === 2)?.png.toString()).toBe('matched-composite')
     })
 
     it.each([
-      { when: 'no size fits', arrange: () => mocks.composeAtSize.mockResolvedValueOnce(null) },
-      { when: 'the compose fails', arrange: () => mocks.composeAtSize.mockRejectedValueOnce(new Error('satori exploded')) },
-      { when: 'its words changed', arrange: () => mocks.composeAtSize.mockResolvedValueOnce(matchedResult(86, { composedCopy: { headline: 'Built for', body: COPY.body } })) },
-      { when: 'one of its two uploads fails', arrange: () => mocks.composeAtSize.mockResolvedValueOnce(matchedResult(86)), failUpload: 'slide-2-matched-bg.png' },
-    ])('keeps the slide as it was when $when', async ({ arrange, failUpload }: { arrange: () => void; failUpload?: string }) => {
+      { when: 'no size fits', reason: 'no_size_fit', arrange: () => mocks.composeAtSize.mockResolvedValueOnce(null) },
+      { when: 'the compose fails', reason: 'error', arrange: () => mocks.composeAtSize.mockRejectedValueOnce(new Error('satori exploded')) },
+      { when: 'its words changed', reason: 'copy_changed', arrange: () => mocks.composeAtSize.mockResolvedValueOnce(matchedResult(86, { composedCopy: { headline: 'Built for', body: COPY.body } })) },
+      { when: 'one of its two uploads fails', reason: 'upload_failed', arrange: () => mocks.composeAtSize.mockResolvedValueOnce(matchedResult(86)), failUpload: 'slide-2-matched-bg.png' },
+    ])('keeps the slide as it was when $when', async ({ arrange, reason, failUpload }: { arrange: () => void; reason: string; failUpload?: string }) => {
       await deck({ three: 60, four: 60 })
       mocks.composeFallback.mockResolvedValueOnce(composed(40))
       arrange()
@@ -2967,6 +3146,7 @@ describe('ENG-2133 — a painted slide set much smaller than its STYLE reference
       expect(mocks.composeAtSize).toHaveBeenCalledTimes(1)
       expect(result.slides[1].headline_font_px).toBe(40)
       expect(result.slides[1]).not.toHaveProperty('headline_matched_to_paint')
+      expect(result.slides[1].headline_match).toEqual({ status: 'skipped', reason, median_cap_px: 60, wanted_px: 86 })
       expect((result.completed as unknown as { imageUrls: string[] }).imageUrls[1]).toBe('https://storage.example/CarouselVariants/run-w/variant-w/slide-2.png')
     })
   })
