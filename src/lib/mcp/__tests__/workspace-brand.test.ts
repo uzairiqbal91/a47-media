@@ -178,10 +178,12 @@ describe('my_brand with a workspaceId (ENG-2131)', () => {
     vi.unstubAllEnvs()
   })
 
-  it('a bad hex, an unknown font or a bad logo link is refused before anything is read or written', async () => {
+  // ENG-2203: an unknown font no longer stops the rest of a call (workspace-brand-fonts.test.ts); a call
+  // with only an unknown font still changes nothing.
+  it('a bad hex, a call with only an unknown font, or a bad logo link is refused before anything is read or written', async () => {
     const cases = [
       { input: { colors: { accent: 'green' }, logoUrl: 'https://kettle.example/new.png' }, text: 'six-digit hex' },
-      { input: { logoUrl: 'https://kettle.example/new.png', fonts: { heading: 'Comic Sans Deluxe' } }, text: '"Comic Sans Deluxe" is not a font A47 has' },
+      { input: { fonts: { heading: 'Comic Sans Deluxe' } }, text: '"Comic Sans Deluxe" is not a font A47 has' },
       { input: { colors: { primary: '#000000' }, logoUrl: 'javascript:alert(1)' }, text: 'http or https link' },
     ]
     for (const { input, text } of cases) {

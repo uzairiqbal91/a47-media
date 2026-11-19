@@ -37,6 +37,22 @@
       400
     ]
   },
+  "bitter": {
+    "category": "serif",
+    "family": "Bitter",
+    "weights": [
+      400,
+      700
+    ]
+  },
+  "bodonimoda": {
+    "category": "serif",
+    "family": "Bodoni Moda",
+    "weights": [
+      400,
+      700
+    ]
+  },
   "fraunces": {
     "category": "serif",
     "family": "Fraunces",
@@ -61,6 +77,14 @@
       700
     ]
   },
+  "librefranklin": {
+    "category": "sans",
+    "family": "Libre Franklin",
+    "weights": [
+      400,
+      700
+    ]
+  },
   "montserrat": {
     "category": "sans",
     "family": "Montserrat",
@@ -77,6 +101,14 @@
       700
     ]
   },
+  "nunito": {
+    "category": "sans",
+    "family": "Nunito",
+    "weights": [
+      400,
+      700
+    ]
+  },
   "opensans": {
     "category": "sans",
     "family": "Open Sans",
@@ -88,6 +120,22 @@
   "oswald": {
     "category": "condensed_sans",
     "family": "Oswald",
+    "weights": [
+      400,
+      700
+    ]
+  },
+  "outfit": {
+    "category": "sans",
+    "family": "Outfit",
+    "weights": [
+      400,
+      700
+    ]
+  },
+  "overpass": {
+    "category": "sans",
+    "family": "Overpass",
     "weights": [
       400,
       700
