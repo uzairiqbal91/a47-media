@@ -65,6 +65,12 @@ export interface SatoriSlideMetrics {
    * canvas ran out). Absent when nothing overlaps; the QA snapshot turns it into a review note.
    */
   textOverlap?: boolean
+  /**
+   * ENG-2207 — where each text block was laid (normalized, the audit's placements) and its ink (px, the
+   * blocks `textOverlap` is read from): what a size-only template compose compares with the first's.
+   */
+  placements?: CarouselTextPlacement[]
+  textBlocks?: PaintedTextBlock[]
   highlightRun: 'rendered' | 'fallback_whole_headline' | 'absent'
   /** The faces that actually typeset — the export's font report reads this, never guesses. */
   fontsUsed: { headline: string | null; body: string | null }
@@ -1150,6 +1156,8 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
     : null
   metrics.logo = stampedLogo
 
+  metrics.placements = placements
+  metrics.textBlocks = blocks
   if (params.safeArea) {
     metrics.safeArea = evaluateCarouselSafeAreaFit({
       contract: stampedLogo ? withStampedLogoRegion(params.safeArea, stampedLogo) : params.safeArea,

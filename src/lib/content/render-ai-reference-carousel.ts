@@ -4560,6 +4560,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
               ...(rescue.first.metrics?.body ? { bodyFontPx: rescue.first.metrics.body.fontSizePx } : {}),
               copy: rescue.first.composedCopy,
               carry: { copyFitFallback: rescue.first.copyFitFallback, drawnCopy: rescue.first.drawnCopy, copyShortening: rescue.first.copyShortening },
+              firstMetrics: rescue.first.metrics ?? null,
             },
           })
           const toPx = matched?.metrics?.headline?.fontSizePx

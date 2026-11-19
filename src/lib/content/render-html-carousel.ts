@@ -5,6 +5,8 @@ import {
   layoutSatoriSlideText,
   legibilityTreatmentsFor,
   measureSatoriSlideText,
+  textBlocksOverlap,
+  type PaintedTextBlock,
   resolveArchetypeRenderTheme,
   type ComposeSatoriSlideParams,
   type ComposeSatoriSlideResult,
@@ -101,7 +103,14 @@ import {
   carouselSafeAreaReasonCodes,
   type CarouselSafeAreaAudit,
 } from '@/lib/content/carousel-safe-area-audit'
-import { resolveCarouselSafeAreaContract, type CarouselSafeAreaContract } from '@/lib/content/carousel-safe-areas'
+import {
+  CAROUSEL_PROTECTED_OVERLAP_TOLERANCE,
+  carouselBoxInside,
+  carouselBoxesOverlap,
+  resolveCarouselSafeAreaContract,
+  type CarouselProtectedRegion,
+  type CarouselSafeAreaContract,
+} from '@/lib/content/carousel-safe-areas'
 import {
   buildCarouselQaSnapshot,
   NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE,
@@ -3956,6 +3965,12 @@ export interface FallbackSizeOnly {
   copy: { headline: string; body?: string; highlightPhrase?: string }
   /** The first compose's copy-fit record, carried onto the result as it was. */
   carry: Pick<HtmlFallbackSlideResult, 'copyFitFallback' | 'drawnCopy' | 'copyShortening'>
+  /**
+   * ENG-2207 (staging 2a2d75ea slide 2) — the first compose's layout metrics: a size whose drawn text crosses
+   * what the first's did not (another block's text, the safe area's edge, a protected region such as the logo
+   * or a panel layout's photo), or crosses it further, is refused (`drawnCrossings`). Absent: every crossing is.
+   */
+  firstMetrics?: SatoriSlideMetrics | null
 }
 
 interface FallbackComposeParams {
@@ -4127,6 +4142,26 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
     }
     const whole = (laid: Pick<SatoriSlideMetrics, 'headline' | 'body'>, size: number) => Boolean(laid.headline && !laid.headline.truncated && laid.headline.fontSizePx === size
       && !(bodyFontPx && laid.body && laid.body.fontSizePx !== bodyFontPx))
+    // ENG-2207 review — the style decides whether the headline may cover the photo (Andre, 19 Nov): one whose
+    // own box already lies over the photo's area (text over it, under a fade) may grow over more of it; one
+    // beside it (a text panel) stays clear. A full-bleed photo is no region at all.
+    const photo = copySlots.safeArea.protectedRegions.find(isLayoutPhotoRegion)
+    const coverPhoto = Boolean(photo && carouselBoxesOverlap(copySlots.safeArea.slots.headline.box, photo.box, CAROUSEL_PROTECTED_OVERLAP_TOLERANCE))
+    const canvas = { width: context.input.width, height: context.input.height }
+    const crossingsOf = (metrics: SatoriSlideMetrics) => drawnCrossings(metrics, canvas, coverPhoto ? isLayoutPhotoRegion : undefined)
+    // ENG-2207 (staging 2a2d75ea slide 2: a four-line headline in a two-line box ran down over the body line)
+    // — read off the drawn lines, never the slot boxes: nothing the first compose kept clear of (another
+    // block's text, the safe area's edge, a protected region) is crossed, and nothing it crossed is crossed
+    // further.
+    const firstCrossings = params.sizeOnly.firstMetrics ? crossingsOf(params.sizeOnly.firstMetrics) : new Map<string, number>()
+    const clear = (laid: SatoriSlideMetrics) => !crossesFurther(firstCrossings, crossingsOf(laid))
+    /** The drawn height of `lines` headline lines at `size` (the compositor's own advance and ink), its slot-less eyebrow above. */
+    const drawnHeightPx = (slots: typeof copySlots, size: number, lines: number) => {
+      const lineHeight = slots.headline.typography?.lineHeight ?? slots.archetype.headingLineHeight
+      const eyebrow = slots.safeArea.slots.eyebrow
+      const eyebrowAbove = textSlide.eyebrow?.trim() && (!eyebrow || eyebrow.presence === 'forbidden') ? Math.round((eyebrow?.typography.sizePx ?? 23) * 1.6) : 0
+      return (lines - 1) * Math.round(size * lineHeight) + Math.round(size * 1.16) + eyebrowAbove
+    }
     for (let size = Math.round(params.headlineSizePx); size > fromPx; size = Math.round(size * 0.92)) {
       if (params.deadlineAt !== undefined && Date.now() >= params.deadlineAt) return null
       // ENG-2207 — the body is set at the size it was drawn (never smaller), not shrunk toward it.
@@ -4136,16 +4171,31 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
       const probe = measureSatoriSlideText(trialOf(size, withHeadlineLineBudget(base, HEADLINE_MAX_LINES)).trial)
       if (!whole(probe, size)) continue
       // ENG-2207 (prod: a centred headline kept its two-line box and no larger size fitted) — the free space
-      // by it first (ENG-2133), else room made for those lines whatever its alignment, the body moved, never smaller.
+      // by it first (ENG-2133) when its box HOLDS those lines (a line budget alone lets them run past the box),
+      // else room made for them whatever its alignment, the body moved, never smaller. Each candidate's
+      // layout composes its own clean background: its copy boxes set the treatments under the text.
+      const lines = probe.headline!.lines
       const grown = headlineGrownIntoFreeSpace(base, textSlide, context.input.height) ?? base
-      const drawn = grown.safeArea.slots.headline.budget.maxLines >= probe.headline!.lines
-        ? grown
-        : headlineRoomForLines(base, textSlide, context.input.height, { headlineLines: probe.headline!.lines, ...(probe.body ? { bodyLines: probe.body.lines } : {}) })
-      if (!drawn) continue
-      if (params.deadlineAt !== undefined && Date.now() >= params.deadlineAt) return null
-      const { sized, trial } = trialOf(size, drawn)
-      const laid = (await layoutSatoriSlideText(trial)).metrics
-      if (!whole(laid, size)) continue
+      const holds = grown.safeArea.slots.headline.budget.maxLines >= lines
+        && grown.safeArea.slots.headline.box.height * context.input.height >= drawnHeightPx(grown, size, lines)
+      const candidates = [
+        () => (holds ? grown : null),
+        () => headlineRoomForLines(base, textSlide, context.input.height, { headlineLines: lines, ...(probe.body ? { bodyLines: probe.body.lines } : {}) }, { coverPhoto }),
+      ]
+      let fitted: ReturnType<typeof trialOf> | null = null
+      for (const candidate of candidates) {
+        const drawn = candidate()
+        if (!drawn) continue
+        if (params.deadlineAt !== undefined && Date.now() >= params.deadlineAt) return null
+        const attempt = trialOf(size, drawn)
+        const laid = (await layoutSatoriSlideText(attempt.trial)).metrics
+        if (whole(laid, size) && clear(laid)) {
+          fitted = attempt
+          break
+        }
+      }
+      if (!fitted) continue
+      const { sized, trial } = fitted
       const composed = await composeSatoriCarouselSlide(trial)
       return {
         ...composed,
@@ -4639,21 +4689,81 @@ function withHeadlineLineBudget<S extends Pick<CarouselResolvedCopySlots, 'headl
   }
 }
 
+/** ENG-2207 — the layout's photo area (`mediaBox`, region id `media`); a screenshot, also kind `media`, is not it. PURE. */
+function isLayoutPhotoRegion(region: Pick<CarouselProtectedRegion, 'id' | 'kind'>): boolean {
+  return region.kind === 'media' && region.id === 'media'
+}
+
+/** ENG-2207 review — how much further than the first compose a size-only compose may cross what it crossed: the overlap tolerance's band across the slide. */
+const CROSSING_TOLERANCE = CAROUSEL_PROTECTED_OVERLAP_TOLERANCE
+
+/**
+ * ENG-2207 review — what a laid-out slide's drawn text crosses, keyed by what it crosses (another block's text
+ * or ink, the safe area's edge, a protected region by kind and id), with how much (the crossing's area, as a
+ * share of the slide's). `ignoreRegion`: a region the text may cover. PURE.
+ */
+export function drawnCrossings(
+  metrics: Pick<SatoriSlideMetrics, 'placements' | 'textBlocks' | 'safeArea'>,
+  canvas: { width: number; height: number },
+  ignoreRegion?: (region: CarouselProtectedRegion) => boolean,
+): Map<string, number> {
+  type Box = { x: number; y: number; width: number; height: number }
+  const crossings = new Map<string, number>()
+  const add = (key: string, amount: number) => {
+    if (amount > 0) crossings.set(key, (crossings.get(key) ?? 0) + amount)
+  }
+  const shared = (a: Box, b: Box) => Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x))
+    * Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y))
+  const placements = metrics.placements ?? []
+  const audit = metrics.safeArea
+  for (const placement of placements) {
+    if (!audit) break
+    if (!carouselBoxInside(placement.box, audit.safeArea)) add(`${placement.slot}:outside_safe_area`, placement.box.width * placement.box.height - shared(placement.box, audit.safeArea))
+    for (const region of audit.protectedRegions) {
+      if (ignoreRegion?.(region) || !carouselBoxesOverlap(placement.box, region.box, CAROUSEL_PROTECTED_OVERLAP_TOLERANCE)) continue
+      add(`${placement.slot}:covers:${region.kind}:${region.id}`, shared(placement.box, region.box))
+    }
+  }
+  const pair = (a: string, b: string) => [a, b].sort().join('+')
+  placements.forEach((placement, index) => {
+    for (const other of placements.slice(index + 1)) {
+      if (carouselBoxesOverlap(placement.box, other.box, 0.0005)) add(`text:${pair(placement.slot, other.slot)}`, shared(placement.box, other.box))
+    }
+  })
+  const blocks = metrics.textBlocks ?? []
+  const inkBox = (block: PaintedTextBlock): Box => ({ x: block.left / canvas.width, y: block.top / canvas.height, width: (block.right - block.left) / canvas.width, height: (block.bottom - block.top) / canvas.height })
+  blocks.forEach((block, index) => {
+    for (const other of blocks.slice(index + 1)) {
+      if (textBlocksOverlap(block, other)) add(`ink:${pair(block.slot, other.slot)}`, shared(inkBox(block), inkBox(other)))
+    }
+  })
+  return crossings
+}
+
+/**
+ * ENG-2207 review — whether `next` crosses anything `first` did not (any amount), or crosses what it did by
+ * more than the tolerance. PURE.
+ */
+export function crossesFurther(first: ReadonlyMap<string, number>, next: ReadonlyMap<string, number>): boolean {
+  return [...next].some(([key, amount]) => !first.has(key) || amount > first.get(key)! + CROSSING_TOLERANCE)
+}
+
 /**
  * ENG-2207 (Andre, 19 Nov: a template headline matches its painted siblings' size; a long one may cover
  * more of the photo; the body is never set smaller for it) — a size-only compose's headline given room for
  * the `headlineLines` it takes at its size, whatever its vertical alignment: its box grows first the way
  * its alignment grows it (down when top-aligned, up when bottom-aligned, both ways when centred), then the
- * other way, into the photo, inside the safe area and a gap clear of the eyebrow, the header zone and the
- * other protected regions (the logo). A body under it keeps its size and width; only when the free space
- * is too little does it move down, never past the safe area or what is below it. Null when those lines do
- * not fit. PURE.
+ * other way, inside the safe area and a gap clear of the eyebrow, the header zone and the protected regions
+ * (the logo; the photo's own area unless `coverPhoto` — the style sets the headline over it). A body
+ * under it keeps its size and width; only when the free space is too little does it move down, never past
+ * the safe area or what is below it in its own columns. Null when those lines do not fit. PURE.
  */
 export function headlineRoomForLines<S extends Pick<CarouselResolvedCopySlots, 'archetype' | 'headline' | 'body' | 'secondaryBody' | 'safeArea'>>(
   slots: S,
   slide: Pick<CarouselRenderSlide, 'body' | 'eyebrow' | 'secondaryBody'>,
   canvasHeight: number,
   need: { headlineLines: number; bodyLines?: number },
+  options: { coverPhoto?: boolean } = {},
 ): S | null {
   const contract = slots.safeArea
   const resolved = contract.slots.headline
@@ -4671,10 +4781,11 @@ export function headlineRoomForLines<S extends Pick<CarouselResolvedCopySlots, '
   const eyebrow = contract.slots.eyebrow
   const eyebrowShown = Boolean(slide.eyebrow?.trim())
   const eyebrowBox = eyebrowShown && eyebrow && eyebrow.presence !== 'forbidden' ? eyebrow.box : null
-  // The photo's own box (the layout's `mediaBox`, region id `media`) is no obstacle: the headline may cover
-  // more of it (Andre, 19 Nov). A screenshot, also a `media` region, still is.
-  const protectedBoxes = contract.protectedRegions.filter((region) => !(region.kind === 'media' && region.id === 'media')).map((region) => region.box)
-  const obstacles = [bodyBelow ? null : bodyBox, secondaryBox, eyebrowBox, contract.headerZone, ...protectedBoxes]
+  // ENG-2207 (staging 2a2d75ea) — every protected region blocks, the photo's own box too unless the style sets
+  // the headline over it (`coverPhoto`): there "the headline may cover more of the photo" (Andre, 19 Nov); a
+  // photo in its own area beside a text panel keeps the headline in the panel. A full-bleed photo is no region.
+  const regions = contract.protectedRegions.filter((region) => !(options.coverPhoto && isLayoutPhotoRegion(region)))
+  const obstacles = [bodyBelow ? null : bodyBox, secondaryBox, eyebrowBox, contract.headerZone, ...regions.map((region) => region.box)]
     .filter((other): other is Box => Boolean(other))
   const fixed = obstacles.filter(across)
   const safe = contract.safeArea
