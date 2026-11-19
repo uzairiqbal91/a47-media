@@ -1118,6 +1118,13 @@ export function photoWindowGate(
 
 /** Light edits only: a photo is upscaled at most this much (non-generative lanczos3). */
 export const PHOTO_MAX_UPSCALE = 2
+/**
+ * ENG-2208 — the enlargement cap of each paste. The full-bleed paste (the photo under the whole
+ * slide's copy) may go to 4x: refused, the slide goes to the template, which cover-fits the same photo
+ * at any scale, so the paste never ships a softer photo than today's fallback does. Every other paste
+ * keeps {@link PHOTO_MAX_UPSCALE}, as the photo desk's own check does.
+ */
+export const PHOTO_PASTE_MAX_UPSCALE = { window: PHOTO_MAX_UPSCALE, fullBleed: 4 } as const
 /** The share of one OCR word the hard composite may cover (anti-aliasing at the box's edge). */
 const HARD_COMPOSITE_MAX_WORD_COVER = 0.02
 /** De-spill's edge band: [distance from the matte in px, share of the tint removed]. */
@@ -1128,9 +1135,9 @@ export interface FittedPhoto {
   raw: Buffer
   width: number
   height: number
-  /** The upscale actually applied (>1 = enlarged), never past {@link PHOTO_MAX_UPSCALE}. */
+  /** The upscale actually applied (>1 = enlarged), never past the cap ({@link PHOTO_MAX_UPSCALE} by default). */
   scale: number
-  /** The cover scale the window needed. Past 2x the photo is letterboxed at 2x, never stretched. */
+  /** The cover scale the window needed. Past the cap (`maxUpscale`, 2x by default) the photo is letterboxed at the cap, never stretched. */
   neededScale: number
   /** Where the photo sits inside the window when it is letterboxed (window pixels). */
   letterbox?: { left: number; top: number; width: number; height: number }
@@ -1162,18 +1169,21 @@ export async function fitPhotoToWindow(
      * crop keeps all of it; text wider than the window shows the whole photo over a blur of itself.
      */
     protect?: NormalizedBox[]
+    /** ENG-2208 — the enlargement cap, {@link PHOTO_MAX_UPSCALE} unless the paste has its own ({@link PHOTO_PASTE_MAX_UPSCALE}). */
+    maxUpscale?: number
   } = {},
 ): Promise<FittedPhoto> {
   const meta = await sharp(photo).rotate().metadata()
   const pw = (meta.autoOrient?.width ?? meta.width) || width
   const ph = (meta.autoOrient?.height ?? meta.height) || height
   const needed = Math.max(width / pw, height / ph)
+  const maxUpscale = options.maxUpscale ?? PHOTO_PASTE_MAX_UPSCALE.window
   const edits: string[] = []
-  if (needed <= PHOTO_MAX_UPSCALE && options.protect?.length) {
+  if (needed <= maxUpscale && options.protect?.length) {
     const safe = await textSafeFit(photo, { pw, ph, width, height, needed, protect: options.protect })
     if (safe) return safe
   }
-  if (needed <= PHOTO_MAX_UPSCALE) {
+  if (needed <= maxUpscale) {
     let pipeline = sharp(photo).rotate().resize(width, height, { fit: 'cover', position: sharp.strategy.attention, kernel: 'lanczos3' })
     if (needed > 1.05) {
       pipeline = pipeline.sharpen({ sigma: 0.6, m1: 0.5, m2: 1.5 })
@@ -1183,8 +1193,8 @@ export async function fitPhotoToWindow(
     return { raw, width, height, scale: needed, neededScale: needed, edits }
   }
   const inner = {
-    width: Math.min(width, Math.round(pw * PHOTO_MAX_UPSCALE)),
-    height: Math.min(height, Math.round(ph * PHOTO_MAX_UPSCALE)),
+    width: Math.min(width, Math.round(pw * maxUpscale)),
+    height: Math.min(height, Math.round(ph * maxUpscale)),
   }
   const applied = Math.max(inner.width / pw, inner.height / ph)
   const left = Math.floor((width - inner.width) / 2)

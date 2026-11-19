@@ -10,6 +10,7 @@ import {
   matteRegion,
   relativeLuminance,
 } from '@/lib/content/carousel-photo-full-bleed'
+import { PHOTO_PASTE_MAX_UPSCALE } from '@/lib/content/carousel-photo-window'
 
 const W = 1080, H = 1350
 const PANEL: [number, number, number] = [12, 12, 14]
@@ -181,6 +182,23 @@ describe('ENG-984 — fullBleedCompositePhoto', () => {
     const photo = await pngOf(200, 200, () => [40, 120, 200])
     const out = await fullBleedCompositePhoto({ painted: misplaced, width: W, height: H, box: BOX, photo, key: 'magenta', textBoxes: WORDS })
     expect(out).toMatchObject({ refused: 'photo_too_small' })
+  })
+
+  // ENG-2208 — the spot is 1080 x 1137: a photo 1/2.5, 1/4 and 1/4.5 of that needs that enlargement.
+  it.each([[432, 455, 2.5], [270, 285, 4]])('ENG-2208 — a %ix%i photo (%sx) is enlarged to cover the full-bleed spot, the scale recorded', async (pw, ph, scale) => {
+    const photo = await pngOf(pw, ph, () => [40, 120, 200])
+    const out = await fullBleedCompositePhoto({ painted: misplaced, width: W, height: H, box: BOX, photo, key: 'magenta', textBoxes: WORDS })
+    if ('refused' in out) throw new Error(`${out.refused} ${JSON.stringify(out.detail)}`)
+    expect(out.result.photoScale).toBeCloseTo(scale, 1)
+    expect(out.result.edits).toContain(`upscale_${scale.toFixed(2)}x_lanczos3_sharpen`)
+    expect(await pixelOf(out.result.png, 500, 300)).toEqual([40, 120, 200])
+  })
+
+  it('ENG-2208 — past the full-bleed cap (4.5x) the photo is still refused', async () => {
+    expect(PHOTO_PASTE_MAX_UPSCALE.fullBleed).toBe(4)
+    const photo = await pngOf(240, 253, () => [40, 120, 200])
+    const out = await fullBleedCompositePhoto({ painted: misplaced, width: W, height: H, box: BOX, photo, key: 'magenta', textBoxes: WORDS })
+    expect(out).toMatchObject({ refused: 'photo_too_small', detail: { needed_scale: 4.5, max_scale: 4 } })
   })
 
   it('refuses when key is left outside the spot (it would show on the slide)', async () => {

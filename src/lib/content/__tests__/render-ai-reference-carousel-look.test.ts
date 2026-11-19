@@ -110,7 +110,7 @@ import { END_CARD_COVER_LOOK_CLOSING_NOTE, END_CARD_SET_ENDING_CLOSING_NOTE, NO_
 import { CAROUSEL_PAINT_HEDGE_USAGE_TAG } from '@/lib/content/carousel-paint-hedge'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
 import { aiPictureCaptionLines } from '@/lib/content/photo-credits'
-import { CAROUSEL_COPY_REPAINT_USAGE_TAG, CAROUSEL_ILLUSTRATED_REPAINT_USAGE_TAG, CAROUSEL_REFUSAL_DECK_REPAINT_USAGE_TAG, CAROUSEL_PAINT_USAGE_TAG, CAROUSEL_PHOTOGRAPHIC_REPAINT_USAGE_TAG, ILLUSTRATED_REPAINT_RESERVE_MS, PAINTED_PICTURE_UNCHECKED_CODE, renderAiReferenceCarouselForRun } from '@/lib/content/render-ai-reference-carousel'
+import { CAROUSEL_COPY_REPAINT_USAGE_TAG, CAROUSEL_ILLUSTRATED_REPAINT_USAGE_TAG, CAROUSEL_REFUSAL_DECK_REPAINT_USAGE_TAG, CAROUSEL_PAINT_USAGE_TAG, CAROUSEL_PHOTOGRAPHIC_REPAINT_USAGE_TAG, ILLUSTRATED_REPAINT_RESERVE_MS, PAINTED_PICTURE_UNCHECKED_CODE, renderAiReferenceCarouselForRun, transientProbeFailure } from '@/lib/content/render-ai-reference-carousel'
 import { PHOTOGRAPHIC_REPAINT_CLOSING_NOTE, PHOTOGRAPHIC_REPAINT_RULE, PHOTOREAL_REPAINT_CLOSING_NOTE, PHOTOREAL_REPAINT_RULE, SIMPLIFIED_REPAINT_RULE } from '@/lib/content/carousel-photo-window'
 
 /** A slide-sized PNG, so the OCR boxes below are delivered-slide coordinates with no crop. */
@@ -1517,7 +1517,8 @@ describe('ENG-1358 — a photographic paint the check could not read never ships
 
   it('an unread first paint takes the photographic ladder as a flagged one does; the object read clean ships', async () => {
     deck(1, { generatedPictures: true })
-    mocks.probe.mockResolvedValueOnce(UNREAD).mockResolvedValueOnce(object)
+    // The first paint's read and its one retry (ENG-2208) both unread.
+    mocks.probe.mockResolvedValueOnce(UNREAD).mockResolvedValueOnce(UNREAD).mockResolvedValueOnce(object)
     const { slides } = await render()
     expect(mocks.generate).toHaveBeenCalledTimes(2)
     expect(photographed()).toHaveLength(1)
@@ -1527,6 +1528,52 @@ describe('ENG-1358 — a photographic paint the check could not read never ships
       word_check: { repaint: { kept: 'repaint', for: ['picture_unread'], register: 'photographic' } },
       picture_register: 'photographic',
     })
+  })
+
+  it('ENG-2208 — an unread first paint is read once more: read clean, it ships with no repaint', async () => {
+    deck(1, { generatedPictures: true })
+    mocks.probe.mockResolvedValueOnce(UNREAD).mockResolvedValueOnce(object)
+    const { slides } = await render()
+    expect(mocks.generate).toHaveBeenCalledTimes(1)
+    expect(mocks.probe).toHaveBeenCalledTimes(2)
+    expect(mocks.probe.mock.calls[1][0]).toBe(mocks.probe.mock.calls[0][0])
+    expect(slides[0]).toMatchObject({ model: 'gpt-image-2.5-flare', style_media: { probe_retry: { first: 'timeout', read: true }, output: { status: 'found' } } })
+    expect(slides[0]).not.toHaveProperty('picture_repaint')
+  })
+
+  it('ENG-2208 — still unread on the retry: the photographic ladder as before', async () => {
+    deck(1, { generatedPictures: true })
+    mocks.probe.mockResolvedValueOnce(UNREAD).mockResolvedValueOnce(UNREAD).mockResolvedValue(object)
+    const { slides } = await render()
+    expect(photographed()).toHaveLength(1)
+    expect(slides[0]).toMatchObject({ picture_repaint: { first: ['picture_unread'], outcome: 'repainted' } })
+  })
+
+  it('ENG-2208 — no retry that would starve the ladder\'s second rung: the first read stands', async () => {
+    deck(1, { generatedPictures: true })
+    mocks.probe.mockResolvedValueOnce(UNREAD).mockResolvedValue(object)
+    // 160 s to the deadline: about 100 s for the slide — one repaint's 60 s reserve and a retry, not two repaints'.
+    await render({ deadlineAt: Date.now() + 160_000 })
+    const firstPng = mocks.probe.mock.calls[0][0]
+    expect(mocks.probe.mock.calls.filter((call) => call[0] === firstPng)).toHaveLength(1)
+  })
+
+  it('ENG-2208 — a permanent probe failure (not configured, an unreadable reply) is not retried', async () => {
+    deck(1, { generatedPictures: true })
+    mocks.probe.mockResolvedValueOnce({ status: 'unavailable', reason: 'media detector reply could not be read' }).mockResolvedValue(object)
+    const { slides } = await render()
+    const firstPng = mocks.probe.mock.calls[0][0]
+    expect(mocks.probe.mock.calls.filter((call) => call[0] === firstPng)).toHaveLength(1)
+    expect(slides[0]).toMatchObject({ picture_repaint: { first: ['picture_unread'] } })
+  })
+
+  it('ENG-2208 — only transient probe failures are retried', () => {
+    for (const reason of ['timeout', 'Request timed out.', 'Connection error.', '502 Bad Gateway', '429 Too Many Requests', 'This operation was aborted']) {
+      expect(transientProbeFailure(reason)).toBe(true)
+    }
+    for (const reason of ['media detector not configured', 'media detector reply could not be read', '400 Invalid image', '401 Unauthorized']) {
+      expect(transientProbeFailure(reason)).toBe(false)
+    }
   })
 
   it('unread first paint, failed object, failed flat icon: drawn text-only with its own code', async () => {

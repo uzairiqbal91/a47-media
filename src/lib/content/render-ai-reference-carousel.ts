@@ -577,6 +577,20 @@ export const CAROUSEL_PHOTOGRAPHIC_REPAINT_USAGE_TAG = 'carousel.photographic-re
  * time for its repaint shipped flagged).
  */
 export const ILLUSTRATED_REPAINT_RESERVE_MS = FALLBACK_RUNG_RESERVE_MS + WORD_CHECK_MIN_TIMEOUT_MS + STYLE_MEDIA_PROBE_MIN_TIMEOUT_MS
+/**
+ * ENG-2208 — what the first paint's probe retry leaves of the slide's budget: the whole repaint
+ * ladder an unread read can still buy, two rungs (ENG-1358's photographed object then flat icon, or
+ * ENG-1132's second illustrated repaint).
+ */
+export const PROBE_RETRY_KEEP_MS = 2 * ILLUSTRATED_REPAINT_RESERVE_MS
+
+/**
+ * ENG-2208 — a probe failure worth one more read: a timeout, a dropped connection, a rate limit or a
+ * provider 5xx. Never "not configured", an unreadable reply or any other answer a retry would repeat. PURE.
+ */
+export function transientProbeFailure(reason: string): boolean {
+  return /timed? ?out|timeout|abort|connection|network|socket|fetch failed|econnreset|etimedout|eai_again|overloaded|rate limit|\b(408|429|5\d\d)\b/i.test(reason)
+}
 
 /** ENG-889 / ENG-985 — the picture checks' verdict on one paint; `unread` when the probe gave no answer. */
 interface PaintedPictureCheck {
@@ -1173,6 +1187,13 @@ export function pastedWordCheck(pasted: GraphicWordCheck, paint: GraphicWordChec
   const read = { ...pasted, cutAtEdge: paint.cutAtEdge }
   delete read.outsideShape
   return paint.outsideShape?.length ? { ...read, outsideShape: paint.outsideShape } : read
+}
+
+/** ENG-2208 — the lines a pasted slide's word check named, bounded for its photo window record. */
+function pastedWordsDetail(check: GraphicWordCheck): Record<string, string[]> {
+  if (check.status !== 'mismatch') return {}
+  const bounded = (lines: string[]) => lines.slice(0, 6).map((line) => line.slice(0, 120))
+  return { missing: bounded(check.missing), misspelled: bounded(check.misspelled) }
 }
 
 function wordCheckAttemptRecord(attempt: 'first' | 'repaint' | 'repaint_simplified' | 'repaint_again' | 'photo_window' | 'hard_composite' | 'full_bleed_composite', settled: SettledPaintedWordCheck): Record<string, unknown> {
@@ -2406,6 +2427,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
        * text-only check, and reading it there for the first time could eat the repaint's last seconds.
        */
       skipReference?: true
+      /**
+       * ENG-2208 — the first paint's read: an unread probe (a vision timeout) is read once more when
+       * that still leaves this much of the slide's budget. Repaints keep their own reads (ENG-1346/1358).
+       */
+      retryKeepMs?: number
     }): Promise<PaintedPictureCheck> => {
       if (carriesRealPhoto(check.slide, check.manifest) || textOnlyByRequest(check.slide)) return { reasonCodes: [], record: null }
       const generatedPicture = slideCarriesStoryPicture(check.manifest)
@@ -2428,7 +2454,21 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         if (probeMs < STYLE_MEDIA_PROBE_MIN_TIMEOUT_MS) {
           return { reasonCodes: [], record: { ...base, output: { status: 'unavailable', reason: 'no time left in the slide\'s budget' }, ...madeRecord(null, 'no_time_left') }, unread: true }
         }
-        const output = await probeCarouselSlideMedia(check.png, { timeoutMs: probeMs, attribution: paintAttribution })
+        let output = await probeCarouselSlideMedia(check.png, { timeoutMs: probeMs, attribution: paintAttribution })
+        // ENG-2208 — unread, the slide buys a repaint or goes to the template: one more read first,
+        // when the failure was transient.
+        if (output.status === 'unavailable' && check.retryKeepMs !== undefined) {
+          const firstReason = output.reason
+          const retryMs = Math.min(STYLE_MEDIA_PROBE_TIMEOUT_MS, check.leftMs() - check.retryKeepMs)
+          if (!transientProbeFailure(firstReason)) {
+            base.probe_retry = { skipped: 'not_transient', first: firstReason }
+          } else if (retryMs < STYLE_MEDIA_PROBE_MIN_TIMEOUT_MS) {
+            base.probe_retry = { skipped: 'no_time_left', first: firstReason, left_ms: check.leftMs() }
+          } else {
+            output = await probeCarouselSlideMedia(check.png, { timeoutMs: retryMs, attribution: paintAttribution })
+            base.probe_retry = { first: firstReason, read: output.status !== 'unavailable' }
+          }
+        }
         if (output.status === 'unavailable') return { reasonCodes: [], record: { ...base, output, ...madeRecord(null, 'probe_unavailable') }, unread: true }
         if (!generatedPicture && referenceShowsPicture && !slideMediaIsPicture(output)) {
           return { reasonCodes: [STYLE_TEXT_ONLY_SLIDE_CODE], record: { ...base, output, ...madeRecord(false) } }
@@ -3177,10 +3217,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
          */
         /**
          * `keepMs`: what the check leaves of the slide's budget for the steps after it (ENG-1346's second read).
+         * `first`: the first paint's read, retried once on a transient failure (ENG-2208), leaving the ladder's reserve.
          * `repaint`: the repaint it reads, painted without the story picture — an illustrated one is read as
          * artwork, ENG-1358's photographed object as a photographic picture (as a photographic slide is).
          */
-        const pictureCheckOf = (slidePaint: NormalizedPaintedSlide, repaint?: 'illustrated' | 'photographic', keepMs = 0): Promise<PaintedPictureCheck> => (windowPlan || spotPlan)
+        const pictureCheckOf = (slidePaint: NormalizedPaintedSlide, repaint?: 'illustrated' | 'photographic', { keepMs = 0, first = false }: { keepMs?: number; first?: boolean } = {}): Promise<PaintedPictureCheck> => (windowPlan || spotPlan)
           ? Promise.resolve({ reasonCodes: [], record: null })
           : checkPaintedPicture({
               slide,
@@ -3193,6 +3234,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
                   ? { made: 'photographic' as const }
                   : photoWindowRecord?.mode === 'artwork' ? { made: 'artwork' as const } : {}),
               ...(repaint ? { skipReference: true as const } : {}),
+              ...(first ? { retryKeepMs: PROBE_RETRY_KEEP_MS } : {}),
             })
         /** ENG-985 — the picture check of the paint that ships (the first, or its kept repaint). */
         let shippedPicture: PaintedPictureCheck | null = null
@@ -3208,7 +3250,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           // ENG-985 — the picture check reads the first paint beside its word check (not after the
           // upload), so ONE repaint can carry both corrections. Never on a window or photo-spot slide:
           // those carry a real photo, which is never repainted (ENG-986).
-          const [firstCheck, firstPicture] = await Promise.all([checkWords(normalized), pictureCheckOf(normalized)])
+          const [firstCheck, firstPicture] = await Promise.all([checkWords(normalized), pictureCheckOf(normalized, undefined, { first: true })])
           shippedPicture = firstPicture
           wordCheck = firstCheck.check
           const attempts: Array<Record<string, unknown>> = [wordCheckAttemptRecord('first', firstCheck)]
@@ -3310,7 +3352,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
                   let pictureReads = 1
                   // The second read leaves the slide one check's floor for what comes after it (review).
                   if (illustrate && !photographed && wordsPassed && repaintPicture?.unread && slideLeftMs() >= 2 * STYLE_MEDIA_PROBE_MIN_TIMEOUT_MS) {
-                    repaintPicture = await pictureCheckOf(repaintNormalized, 'illustrated', STYLE_MEDIA_PROBE_MIN_TIMEOUT_MS)
+                    repaintPicture = await pictureCheckOf(repaintNormalized, 'illustrated', { keepMs: STYLE_MEDIA_PROBE_MIN_TIMEOUT_MS })
                     pictureReads = 2
                   }
                   const keptUnread = illustrate && !photographed && unreadMayShip && wordsPassed && repaintPicture?.unread === true
@@ -3556,13 +3598,15 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           /** Paints the composite already ran on: a refusal stands (a second word read could pass a covered line). */
           const underCopyTried = new WeakSet<NormalizedPaintedSlide>()
           /** The photo under `paint`'s copy over the whole spot, its words read again; null when refused. */
-          const underCopyComposite = async (paint: NormalizedPaintedSlide, check: PhotoWindowCheck, model: string) => {
+          const underCopyComposite = async (paint: NormalizedPaintedSlide, check: PhotoWindowCheck, model: string, of?: 'repaint') => {
             if (underCopyTried.has(paint)) return null
             underCopyTried.add(paint)
+            // ENG-2208 — which paint each refusal was on, when it is not the first.
+            const tag = of ? { paint: of } : {}
             // ENG-1893 — one photo under the copy over the FIRST spot would leave the other windows' key on
             // the slide: a several-window slide keeps its (short) window composite instead.
             if (windowPlan.spots.length > 1) {
-              attempts.push({ attempt: 'full_bleed_composite', refused: 'several_windows' })
+              attempts.push({ attempt: 'full_bleed_composite', refused: 'several_windows', ...tag })
               return null
             }
             // ENG-1949 (production a69e3372) — only the words OCR boxed are lifted over the photo: a
@@ -3575,7 +3619,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
               ? []
               : copyWordsUnread(paint.paintedWords, expectedLines, await brandWordTokens(), { minRun: 2, countRepeats: true })
             if (unread.length > 0) {
-              attempts.push({ attempt: 'full_bleed_composite', refused: 'copy_not_located', unread })
+              attempts.push({ attempt: 'full_bleed_composite', refused: 'copy_not_located', unread, ...tag })
               return null
             }
             const finish = await fullBleedCompositeApprovedPhoto({
@@ -3591,7 +3635,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
               ocrUnavailable: paint.geometry.status === 'unmeasured',
             })
             if ('refused' in finish) {
-              attempts.push({ attempt: 'full_bleed_composite', refused: finish.refused, ...(finish.detail ?? {}) })
+              attempts.push({ attempt: 'full_bleed_composite', refused: finish.refused, ...(finish.detail ?? {}), ...tag })
               return null
             }
             // ENG-2060 (production 56924e02) — the composite read again by OCR: a copy word the paint read
@@ -3605,33 +3649,40 @@ async function renderAiReferenceCarouselForRunInScope(params: {
                 .then((read) => copyWordsLostInPaste(paint.paintedWords, collectPaintedWords(read).map((word) => word.text), expectedLines, brand))
                 .catch(() => null)
               if (lost && lost.length > 0) {
-                attempts.push({ attempt: 'full_bleed_composite', refused: 'copy_lost_in_paste', lost })
+                attempts.push({ attempt: 'full_bleed_composite', refused: 'copy_lost_in_paste', lost, ...tag })
                 return null
               }
             }
             const pasted = await checkWords({ ...paint, png: finish.png })
             recordWordAttempt('full_bleed_composite', pasted)
             if (pasted.check.status === 'mismatch' && (pasted.check.missing.length > 0 || pasted.check.misspelled.length > 0)) {
-              attempts.push({ attempt: 'full_bleed_composite', refused: 'words_after_paste' })
+              attempts.push({ attempt: 'full_bleed_composite', refused: 'words_after_paste', ...pastedWordsDetail(pasted.check), ...tag })
               return null
             }
             if (pasted.check.status === 'unavailable') {
-              attempts.push({ attempt: 'full_bleed_composite', refused: 'words_unread' })
+              attempts.push({ attempt: 'full_bleed_composite', refused: 'words_unread', ...tag })
               return null
             }
             return { finish, words: pasted }
+          }
+          /**
+           * The photo under `normalized`'s copy ships. Its words are the paste's, unless the only
+           * complaint was words the photo itself carries (a sign, a shirt): `paintWords` stand then.
+           */
+          const shipUnderCopy = (under: { finish: PhotoWindowFinish; words: SettledPaintedWordCheck }, paintWords: GraphicWordCheck | null, trigger: 'gate_failed' | 'short' | 'repaint_short' | 'repaint_gate_failed') => {
+            if (under.words.check.status !== 'mismatch') wordCheck = pastedWordCheck(under.words.check, paintWords)
+            else if (paintWords) wordCheck = paintWords
+            wordChecked = normalized
+            windowFinish = { ...under.finish, record: { ...under.finish.record, full_bleed_trigger: trigger } }
+            return 'full_bleed_composite' as const
           }
           let fullBleed: { finish: PhotoWindowFinish; words: SettledPaintedWordCheck } | null = null
           if (isFullBleedSpot(windowPlan.spots[0].box) && (!firstCheck.gate.usable || firstReach?.short)) {
             fullBleed = await underCopyComposite(normalized, firstCheck, result.model)
           }
           if (fullBleed) {
-            // Words the photo itself carries (a sign, a shirt) are not the copy's: the paint's verdict stands.
-            if (fullBleed.words.check.status !== 'mismatch') wordCheck = pastedWordCheck(fullBleed.words.check, wordCheck)
-            wordChecked = normalized
             // What sent the slide here: a window that failed the gate, or one that passed but fell short.
-            windowFinish = { ...fullBleed.finish, record: { ...fullBleed.finish.record, full_bleed_trigger: firstCheck.gate.usable ? 'short' : 'gate_failed' } }
-            outcome = 'full_bleed_composite'
+            outcome = shipUnderCopy(fullBleed, wordCheck, firstCheck.gate.usable ? 'short' : 'gate_failed')
           } else if (firstCheck.gate.usable) {
             // ENG-891 (staging run 51373c39) — a usable window can still be SHORT: the painter set the
             // copy large and cut the photo band to fit it. One repaint, pinned to the painting model and
@@ -3693,10 +3744,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
               // photo goes under the copy over the whole spot instead, as a full-bleed spot's does.
               const under = await underCopyComposite(normalized, kept.check, result.model)
               if (under) {
-                if (under.words.check.status !== 'mismatch') wordCheck = pastedWordCheck(under.words.check, wordCheck)
-                wordChecked = normalized
-                windowFinish = { ...under.finish, record: { ...under.finish.record, full_bleed_trigger: 'short' } }
-                outcome = 'full_bleed_composite'
+                outcome = shipUnderCopy(under, wordCheck, 'short')
               } else {
                 windowShort = { measured_px: kept.reach.measuredPx, target_px: kept.reach.targetPx, coverage: kept.reach.coverage, short_edge: kept.reach.edge }
               }
@@ -3738,7 +3786,24 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             const current = { words: wordCheck ?? UNREAD_WORDS, windowUsable: false }
             const repaintPreferred = repaint !== null && repaint.words !== null
               && preferPaint({ words: repaint.words.check, windowUsable: repaint.check.gate.usable }, current)
-            if (repaint && repaintPreferred && repaint.check.gate.usable) {
+            const repaintWindowKept = repaint !== null && repaintPreferred && repaint.check.gate.usable
+            // ENG-2208 — a full-bleed spot's repaint fails its window as the first paint did, and the hard
+            // composite then covers its copy: the photo goes under the repaint's copy instead, as it
+            // went (refused) under the first paint's. No further paint.
+            // Only a repaint whose words were READ right: an unread paint never replaces a read one.
+            // Refused, the hard composite after it still has the time to read its own words.
+            let repaintUnder: Awaited<ReturnType<typeof underCopyComposite>> = null
+            let repaintUnderRefused = false
+            if (repaint && !repaintWindowKept && repaint.words?.check.status === 'match' && isFullBleedSpot(windowPlan.spots[0].box)) {
+              const underLeftMs = slideLeftMs()
+              if (underLeftMs < 2 * WORD_CHECK_MIN_TIMEOUT_MS) {
+                attempts.push({ attempt: 'full_bleed_composite', paint: 'repaint', skipped: 'no_time_left', left_ms: underLeftMs })
+              } else {
+                repaintUnder = await underCopyComposite(repaint.normalized, repaint.check, repaint.result.model, 'repaint')
+                repaintUnderRefused = repaintUnder === null
+              }
+            }
+            if (repaint && repaintWindowKept) {
               ;({ result, normalized } = repaint)
               painted = result
               wordCheck = repaint.words!.check
@@ -3752,14 +3817,17 @@ async function renderAiReferenceCarouselForRunInScope(params: {
                 // ENG-1506 — as a short height repaint: the photo under the copy over the whole spot.
                 const under = await underCopyComposite(normalized, repaint.check, result.model)
                 if (under) {
-                  if (under.words.check.status !== 'mismatch') wordCheck = pastedWordCheck(under.words.check, wordCheck)
                   // The first paint's window failed the gate: the reason codes keep that (not 'short').
-                  windowFinish = { ...under.finish, record: { ...under.finish.record, full_bleed_trigger: 'repaint_short' } }
-                  outcome = 'full_bleed_composite'
+                  outcome = shipUnderCopy(under, wordCheck, 'repaint_short')
                 } else {
                   windowShort = { measured_px: repaintReach.measuredPx, target_px: repaintReach.targetPx, coverage: repaintReach.coverage, short_edge: repaintReach.edge }
                 }
               }
+            } else if (repaint && repaintUnder) {
+              ;({ result, normalized } = repaint)
+              painted = result
+              outcome = shipUnderCopy(repaintUnder, repaint.words!.check, 'repaint_gate_failed')
+              attempts.push({ attempt: 'full_bleed_composite', paint: 'repaint', shipped: true })
             } else {
               // No paint has both: the one with the better words carries the photo, pasted in.
               const base = repaint && repaintPreferred
@@ -3788,9 +3856,16 @@ async function renderAiReferenceCarouselForRunInScope(params: {
                 pastedWords = pasted
                 recordWordAttempt('hard_composite', pasted)
                 if (pasted.check.status === 'mismatch' && (pasted.check.missing.length > 0 || pasted.check.misspelled.length > 0)) {
-                  attempts.push({ attempt: 'hard_composite', refused: 'words_after_paste' })
+                  attempts.push({ attempt: 'hard_composite', refused: 'words_after_paste', ...pastedWordsDetail(pasted.check) })
                   photoWindowRecord = { ...photoWindowRecord, outcome: 'template', fallback_reason: 'gate_failed', attempts, key: windowPlan.window.key }
                   throw new PhotoPlacedInTemplate('the hard composite covered or changed the copy')
+                }
+                // ENG-2208 — after the repaint's full-bleed paste was refused, an unread hard composite
+                // never ships: the template, as before that paste was tried.
+                if (repaintUnderRefused && pasted.check.status === 'unavailable') {
+                  attempts.push({ attempt: 'hard_composite', refused: 'words_unread' })
+                  photoWindowRecord = { ...photoWindowRecord, outcome: 'template', fallback_reason: 'gate_failed', attempts, key: windowPlan.window.key }
+                  throw new PhotoPlacedInTemplate('the hard composite\'s words could not be read')
                 }
               }
               if (!('refused' in hard)) {

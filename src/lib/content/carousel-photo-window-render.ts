@@ -1574,6 +1574,7 @@ export async function fullBleedCompositeApprovedPhoto(params: {
         kept_marks: result.keptMarks,
         copy_scrims: result.copyScrims,
         min_contrast: result.minContrast,
+        photo_scale: result.photoScale,
       },
       edits: [...result.edits, ...(params.treatment.applied && params.treatment.treatment ? [`photo_treatment:${params.treatment.treatment.type}`] : [])],
     },
@@ -1731,7 +1732,10 @@ export function photoWindowReasonCodes(record: Record<string, unknown> | null): 
     // A window that passed but fell short failed no gate.
     case 'full_bleed_composite': return record.full_bleed_trigger === 'short'
       ? [PHOTO_WINDOW_CODES.window, PHOTO_WINDOW_CODES.fullBleed]
-      : [PHOTO_WINDOW_CODES.window, PHOTO_WINDOW_CODES.fullBleed, PHOTO_WINDOW_CODES.gateFailed]
+      // ENG-2208 — pasted under the window repaint's copy: the slide was repainted, as window_repainted's.
+      : record.full_bleed_trigger === 'repaint_gate_failed'
+        ? [PHOTO_WINDOW_CODES.window, PHOTO_WINDOW_CODES.fullBleed, PHOTO_WINDOW_CODES.repainted, PHOTO_WINDOW_CODES.gateFailed]
+        : [PHOTO_WINDOW_CODES.window, PHOTO_WINDOW_CODES.fullBleed, PHOTO_WINDOW_CODES.gateFailed]
     // ENG-916 — no window reference: painted with the spot left plain, the untouched photo pasted in.
     case 'spot_composite': return [PHOTO_WINDOW_CODES.spotComposite]
     // A photo that must stay real, with no window: the template placed it untouched. After a photo

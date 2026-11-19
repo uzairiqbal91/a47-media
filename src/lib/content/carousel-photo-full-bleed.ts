@@ -5,6 +5,7 @@ import {
   isKeyColoured,
   keyPixelsOutside,
   medianColour,
+  PHOTO_PASTE_MAX_UPSCALE,
   PHOTO_WINDOW_MAX_STRAY_PX,
   type NormalizedBox,
   type PhotoWindowKey,
@@ -237,6 +238,8 @@ export interface FullBleedComposite {
   copyScrims: FullBleedCopyScrim[]
   /** The weakest lifted copy region's contrast against the photo under it, as shipped. */
   minContrast: number | null
+  /** ENG-2208 — the photo's enlargement (1 = none; at most `PHOTO_PASTE_MAX_UPSCALE.fullBleed`). */
+  photoScale: number
 }
 
 export type FullBleedRefusal = 'empty_box' | 'key_outside_box' | 'key_left' | 'copy_not_separable' | 'copy_unreadable' | 'photo_too_small'
@@ -281,9 +284,9 @@ export async function fullBleedCompositePhoto(params: {
 
   // The photo layer: the fitted photo, the reference's own gradients, the fades into the paint beyond
   // an inner edge, then the copy gradient. `modified` marks every photo pixel any of them changed.
-  const fitted = await fitPhotoToWindow(params.photo, bw, bh, { background: [0, 0, 0] })
-  // Review, round 1 — a photo too small to cover the spot at 2x would ship inside bars across the slide.
-  if (fitted.letterbox) return { refused: 'photo_too_small', detail: { needed_scale: Math.round(fitted.neededScale * 100) / 100 } }
+  const fitted = await fitPhotoToWindow(params.photo, bw, bh, { background: [0, 0, 0], maxUpscale: PHOTO_PASTE_MAX_UPSCALE.fullBleed })
+  // Review, round 1 — a photo too small to cover the spot at the cap would ship inside bars across the slide.
+  if (fitted.letterbox) return { refused: 'photo_too_small', detail: { needed_scale: Math.round(fitted.neededScale * 100) / 100, max_scale: PHOTO_PASTE_MAX_UPSCALE.fullBleed } }
   const layer = new Float32Array(bw * bh * 3)
   for (let i = 0; i < bw * bh * 3; i++) layer[i] = fitted.raw[i]
   const modified = new Uint8Array(bw * bh)
@@ -462,6 +465,7 @@ export async function fullBleedCompositePhoto(params: {
       keptMarks: marks.length,
       copyScrims,
       minContrast: minContrast === null ? null : Math.round(minContrast * 100) / 100,
+      photoScale: Math.round(fitted.scale * 100) / 100,
     },
   }
 }

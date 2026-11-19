@@ -554,7 +554,9 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
     })
     const { slides } = await render()
     expect(slides[0].photo_window).toMatchObject({ outcome: 'template' })
-    expect((slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts).toContainEqual({ attempt: 'hard_composite', refused: 'words_after_paste' })
+    // ENG-2208 — what the re-read named is kept on the template slide's record.
+    expect((slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts)
+      .toContainEqual({ attempt: 'hard_composite', refused: 'words_after_paste', missing: ['The 30 km line links Mirdif and Al Warqa.'], misspelled: [] })
     expect(slides[0].reason_codes).toEqual(expect.arrayContaining(['html_fallback', 'photo_placed_in_template']))
     expect(slides[0].fallback_cause).toBe('kept_real_photo')
   })
@@ -797,11 +799,13 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
       })
       const { slides } = await render()
       const attempts = (slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts
-      expect(attempts.filter((attempt) => attempt.attempt === 'full_bleed_composite')).toEqual([{ attempt: 'full_bleed_composite', refused: 'words_after_paste' }])
+      expect(attempts.filter((attempt) => attempt.attempt === 'full_bleed_composite')).toEqual([{ attempt: 'full_bleed_composite', refused: 'words_after_paste', missing: ['Blue Line opens'], misspelled: [] }])
       expect(slides[0].photo_window).not.toMatchObject({ outcome: 'full_bleed_composite' })
     })
 
-    it('a composite whose words fail the re-read is not shipped: the old chain (repaint, then the template) takes the slide', async () => {
+    // ENG-2208 — production, 14 days: 110 of 127 template slides with a real photo were refused
+    // full-bleed pastes, and every one's (paid) window repaint was wasted on the hard composite.
+    it('a composite whose words fail the re-read is not shipped: the photo goes under the window repaint\'s copy instead', async () => {
       setup({ profile: profileWithSpots([FULL_BLEED]) })
       const paint = await copyOnPanel()
       mocks.generate.mockImplementation(async () => ({ bytes: paint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
@@ -810,13 +814,108 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
       mocks.words.mockImplementation(async (_png: Buffer, params: { expected: string[] }) => {
         if (!params.expected.includes('Blue Line opens')) return { status: 'match', cutAtEdge: [] }
         coverChecks += 1
-        // The paint reads right; the composite has lost a line.
+        // The paint reads right; its composite has lost a line; the repaint and its composite read right.
         return coverChecks === 2 ? { status: 'mismatch', misspelled: [], missing: ['Blue Line opens'], unexpectedText: [], cutAtEdge: [] } : { status: 'match', cutAtEdge: [] }
       })
       const { slides } = await render()
-      expect((slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts).toContainEqual({ attempt: 'full_bleed_composite', refused: 'words_after_paste' })
-      expect(slides[0].photo_window).not.toMatchObject({ outcome: 'full_bleed_composite' })
-      expect(coverCalls().some((call) => optionsOf(call).usageTag === PHOTO_WINDOW_REPAINT_USAGE_TAG)).toBe(true)
+      const attempts = (slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts
+      expect(attempts).toContainEqual({ attempt: 'full_bleed_composite', refused: 'words_after_paste', missing: ['Blue Line opens'], misspelled: [] })
+      expect(attempts).toContainEqual({ attempt: 'full_bleed_composite', paint: 'repaint', shipped: true })
+      expect(slides[0].photo_window).toMatchObject({ outcome: 'full_bleed_composite', full_bleed_trigger: 'repaint_gate_failed' })
+      expect(slides[0].reason_codes).toEqual(expect.arrayContaining(['photo_full_bleed_composite', 'photo_window_repainted', 'photo_window_gate_failed']))
+      expect(slides[0].model).not.toBe('html')
+      expect(slides[0].reason_codes).not.toContain('photo_placed_in_template')
+      // The one window repaint, no other paint.
+      expect(coverCalls().filter((call) => optionsOf(call).usageTag === PHOTO_WINDOW_REPAINT_USAGE_TAG)).toHaveLength(1)
+      expect(coverCalls()).toHaveLength(2)
+    })
+
+    /** The cover's checks: the first paint, its composite, the repaint, its composite, then the hard composite. */
+    const coverWordChecks = (verdicts: Record<number, Record<string, unknown>>, onCheck?: (n: number) => void) => {
+      let coverChecks = 0
+      mocks.words.mockImplementation(async (_png: Buffer, params: { expected: string[] }) => {
+        if (!params.expected.includes('Blue Line opens')) return { status: 'match', cutAtEdge: [] }
+        coverChecks += 1
+        onCheck?.(coverChecks)
+        return verdicts[coverChecks] ?? { status: 'match', cutAtEdge: [] }
+      })
+    }
+    const LOST_LINE = { status: 'mismatch', misspelled: [], missing: ['Blue Line opens'], unexpectedText: [], cutAtEdge: [] }
+
+    it('ENG-2208 review — a repaint whose words went unread is never pasted: an unread paint never replaces a read one', async () => {
+      setup({ profile: profileWithSpots([FULL_BLEED]) })
+      const paint = await copyOnPanel()
+      mocks.generate.mockImplementation(async () => ({ bytes: paint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
+      mocks.recognize.mockResolvedValue(wordsInWindow())
+      coverWordChecks({ 2: LOST_LINE, 3: { status: 'unavailable', reason: 'timed out', cutAtEdge: [] } })
+      const { slides } = await render()
+      const attempts = (slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts
+      expect(attempts.filter((attempt) => attempt.paint === 'repaint')).toEqual([])
+      expect(slides[0].photo_window).toMatchObject({ outcome: 'template' })
+    })
+
+    it('ENG-2208 review — no time for the repaint\'s paste AND a hard composite\'s word read after it: the paste is skipped', async () => {
+      setup({ profile: profileWithSpots([FULL_BLEED]) })
+      const paint = await copyOnPanel()
+      mocks.generate.mockImplementation(async () => ({ bytes: paint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
+      mocks.recognize.mockResolvedValue(wordsInWindow())
+      const realNow = Date.now.bind(Date)
+      const deadlineAt = realNow() + 200_000
+      let skew = 0
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + skew)
+      // The repaint's words are read with about 140 s of the slide gone and 15 s left.
+      coverWordChecks({ 2: LOST_LINE }, (n) => { if (n === 3) skew = 125_000 })
+      try {
+        const { slides } = await render({ deadlineAt })
+        const attempts = (slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts
+        expect(attempts).toContainEqual(expect.objectContaining({ attempt: 'full_bleed_composite', paint: 'repaint', skipped: 'no_time_left' }))
+        expect(attempts.filter((attempt) => attempt.paint === 'repaint' && attempt.refused)).toEqual([])
+      } finally {
+        clock.mockRestore()
+      }
+    })
+
+    it('ENG-2208 review — after the repaint\'s paste is refused, a hard composite whose words went unread never ships', async () => {
+      setup({ profile: profileWithSpots([FULL_BLEED]) })
+      // The copy sits below the photo spot, so the hard composite covers none of it and pastes.
+      const words = wordsInWindow()
+      for (const word of words.data.blocks[0].paragraphs[0].lines[0].words) word.bbox = { ...word.bbox, y0: word.bbox.y0 + 900, y1: word.bbox.y1 + 900 }
+      const boxes = words.data.blocks[0].paragraphs[0].lines[0].words.map((word) => word.bbox)
+      const paint = await png(1080, 1440, (x, y) => (boxes.some((b) => x >= b.x0 + 4 && x < b.x1 - 4 && y >= b.y0 + 6 && y < b.y1 - 6) ? [250, 250, 250] : [18, 18, 22]))
+      mocks.generate.mockImplementation(async () => ({ bytes: paint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
+      mocks.recognize.mockResolvedValue(words)
+      coverWordChecks({ 2: LOST_LINE, 4: LOST_LINE, 5: { status: 'unavailable', reason: 'timed out', cutAtEdge: [] } })
+      const { slides } = await render()
+      const attempts = (slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts
+      expect(attempts).toContainEqual(expect.objectContaining({ attempt: 'full_bleed_composite', refused: 'words_after_paste', paint: 'repaint' }))
+      expect(attempts).toContainEqual({ attempt: 'hard_composite', refused: 'words_unread' })
+      expect(slides[0].photo_window).toMatchObject({ outcome: 'template' })
+      expect(slides[0].fallback_cause).toBe('kept_real_photo')
+    })
+
+    it('ENG-2208 — the repaint\'s composite refused too: the template takes the slide, both refusals recorded', async () => {
+      setup({ profile: profileWithSpots([FULL_BLEED]) })
+      const paint = await copyOnPanel()
+      mocks.generate.mockImplementation(async () => ({ bytes: paint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
+      mocks.recognize.mockResolvedValue(wordsInWindow())
+      let coverChecks = 0
+      mocks.words.mockImplementation(async (_png: Buffer, params: { expected: string[] }) => {
+        if (!params.expected.includes('Blue Line opens')) return { status: 'match', cutAtEdge: [] }
+        coverChecks += 1
+        // Each paint reads right; each composite has lost a line.
+        return coverChecks === 2 || coverChecks === 4
+          ? { status: 'mismatch', misspelled: ['Blue Lnie opens'], missing: [], unexpectedText: [], cutAtEdge: [] }
+          : { status: 'match', cutAtEdge: [] }
+      })
+      const { slides } = await render()
+      const attempts = (slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts
+      expect(attempts.filter((attempt) => attempt.attempt === 'full_bleed_composite')).toEqual([
+        { attempt: 'full_bleed_composite', refused: 'words_after_paste', missing: [], misspelled: ['Blue Lnie opens'] },
+        { attempt: 'full_bleed_composite', refused: 'words_after_paste', missing: [], misspelled: ['Blue Lnie opens'], paint: 'repaint' },
+      ])
+      expect(slides[0].photo_window).toMatchObject({ outcome: 'template' })
+      expect(slides[0].fallback_cause).toBe('kept_real_photo')
+      expect(coverCalls().filter((call) => optionsOf(call).usageTag === PHOTO_WINDOW_REPAINT_USAGE_TAG)).toHaveLength(1)
     })
 
     // ENG-1499 — prod, 20 Oct (Tottenham, slide 2): the paint's words read clean; the composite's re-read
@@ -865,10 +964,13 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
       mocks.words.mockImplementation(async (_png: Buffer, params: { expected: string[] }) => {
         if (!params.expected.includes('Blue Line opens')) return { status: 'match', cutAtEdge: [] }
         coverChecks += 1
-        return coverChecks === 2 ? { status: 'unavailable', reason: 'timed out', cutAtEdge: [] } : { status: 'match', cutAtEdge: [] }
+        // ENG-2208 — the first paint's composite and the repaint's.
+        return coverChecks === 2 || coverChecks === 4 ? { status: 'unavailable', reason: 'timed out', cutAtEdge: [] } : { status: 'match', cutAtEdge: [] }
       })
       const { slides } = await render()
-      expect((slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts).toContainEqual({ attempt: 'full_bleed_composite', refused: 'words_unread' })
+      const attempts = (slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts
+      expect(attempts).toContainEqual({ attempt: 'full_bleed_composite', refused: 'words_unread' })
+      expect(attempts).toContainEqual({ attempt: 'full_bleed_composite', refused: 'words_unread', paint: 'repaint' })
       expect(slides[0].photo_window).not.toMatchObject({ outcome: 'full_bleed_composite' })
     })
 
