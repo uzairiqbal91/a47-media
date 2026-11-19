@@ -11,7 +11,7 @@ import { resolvePersonalBrandKit, savePersonalBrandFields } from '@/lib/brand/pe
 import { BRAND_NEEDED, BRAND_NEEDED_TEXT, personalBrandRetired } from '@/lib/workspace/brand-launch'
 import { listOwnBrands, ownBrandLine, truncatedBrandsLine } from '@/lib/workspace/own-brands'
 import { findPersonalWorkspaceId } from '@/lib/workspace/provision-personal-workspace'
-import { isStaffActor } from '@/lib/workspace/resolve-workspace-actor'
+import { readStaffActor } from '@/lib/workspace/resolve-workspace-actor'
 import { forbidIfLimited } from '@/lib/workspace/mc-capability-gates'
 import { MAX_GUIDELINES_LENGTH, type BrandColors } from '@/types/brand-kit'
 import { hasEditValue, runWorkspaceBrand, type WorkspaceBrandDeps } from '@/lib/mcp/workspace-brand'
@@ -184,6 +184,7 @@ const RULES_NEED_WORKSPACE =
   "Rules and writing limits are set per brand. Call my_brand with the brand's workspaceId to read them, then checkRules or writingLimits with it. Nothing was changed."
 const VIDEOS_NEED_WORKSPACE =
   "Videos are moved into one brand at a time. Call my_brand with the brand's workspaceId and fileVideos. Nothing was changed."
+const STAFF_CHECK_FAILED = 'Your account could not be checked just now. Try again. Nothing was changed.'
 const FONTS_NEED_WORKSPACE =
   "Fonts are set per brand. Call my_brand with the brand's workspaceId and fonts. Nothing was changed."
 
@@ -211,7 +212,11 @@ export async function runMyBrand(
   const editing = colors !== null || input.logoUrl !== undefined || input.voice !== undefined
   // ENG-2119: once this person's own brand is retired, each brand has its own look and voice.
   // ENG-2180: staff with no brand and no personal workspace still read their own brand. Edits stay on the brand list.
-  const staff = await isStaffActor(service, userId)
+  // ENG-2145 review: an edit whose target depends on the staff check never runs on a check that
+  // failed (it would have counted staff as a customer and written their retired own brand).
+  const checked = await readStaffActor(service, userId)
+  if (checked === null && editing) return { ok: false, text: STAFF_CHECK_FAILED }
+  const staff = checked === true
   if (personalBrandRetired(staff)) {
     if (staff && !editing && await staffHasNoBrand(service, userId)) {
       return { ok: true, text: personalBrandText(await loadPersonalBrand(service, userId)) }

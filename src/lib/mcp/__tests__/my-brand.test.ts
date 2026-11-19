@@ -300,6 +300,16 @@ describe('my_brand', () => {
     expect(updates).toEqual([])
   })
 
+  it('ENG-2145 review: an edit refuses when the staff check could not run; a read still answers', async () => {
+    const { client, updates } = fixture()
+    const down = { ...(client as unknown as Record<string, unknown>), rpc: async () => ({ data: null, error: { message: 'down' } }) } as unknown as SupabaseClient
+    const edited = await runMyBrand(down, 'user-staff', { colors: { primary: '#000000' } })
+    expect(edited).toEqual({ ok: false, text: 'Your account could not be checked just now. Try again. Nothing was changed.' })
+    expect(updates).toEqual([])
+    const read = await runMyBrand(down, 'user-a', {})
+    expect(read.ok).toBe(true)
+  })
+
   it('refuses a limited account before it writes', async () => {
     vi.mocked(forbidIfLimited).mockResolvedValue(NextResponse.json({ error: 'no' }, { status: 403 }))
     const { client, updates } = fixture()

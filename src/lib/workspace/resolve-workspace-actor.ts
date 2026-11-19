@@ -295,6 +295,20 @@ export function workspaceActorErrorResponse(
  * ⚠ Not authorization on its own. Every caller pairs this with {@link resolveWorkspaceActor}, which
  * is what establishes that the actor may touch THIS workspace at all.
  */
+/**
+ * ENG-2145 review — the same check, but `null` when it could not run. For a WRITE whose target
+ * depends on the answer (a staff member's retired own brand versus a customer's own brand), "could
+ * not check" must refuse, not quietly count as "not staff".
+ */
+export async function readStaffActor(client: SupabaseClient, actorUserId: string): Promise<boolean | null> {
+  const { data, error } = await client.rpc('is_staff', { uid: actorUserId })
+  if (error) {
+    console.error('[resolve-workspace-actor] is_staff RPC failed', { error: error.message })
+    return null
+  }
+  return data === true
+}
+
 export async function isStaffActor(
   client: SupabaseClient,
   actorUserId: string,
