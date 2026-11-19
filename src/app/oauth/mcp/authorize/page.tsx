@@ -2,6 +2,7 @@ import { headers } from 'next/headers'
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import { Button } from '@/components/ui/button'
+import { AdSignupClaim } from '@/components/analytics/AdSignupClaim'
 import { MCP_OAUTH_AUTHORIZE_PATH, MCP_OAUTH_CONSENT_PATH } from '@/lib/mcp/oauth/constants'
 import { consentCreateDefault, MCP_CONSENT_CREATE_LABEL } from '@/lib/mcp/oauth/scopes'
 import { pageSearchParams, parseAuthorizeRequest } from '@/lib/mcp/oauth/authorize'
@@ -66,6 +67,8 @@ export default async function McpAuthorizePage({
 
   return (
     <main className="theme-creator theme-a47 flex min-h-screen items-center justify-center bg-card px-6">
+      {/* ENG-2212: someone who signs up while connecting A47 inside ChatGPT may never open the dashboard. */}
+      <AdSignupClaim />
       <div className="w-full max-w-[400px] space-y-6">
         <div className="space-y-2">
           <h1 className="type-heading-lg text-foreground">

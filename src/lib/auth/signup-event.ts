@@ -25,7 +25,7 @@ interface SignupUser {
 }
 
 /** A plausible IPv4/IPv6 literal, so a junk header can't fail the `inet` cast. */
-function clientIp(headers: HeaderReader): string | null {
+export function clientIp(headers: HeaderReader): string | null {
   const ip = headers.get('x-forwarded-for')?.split(',')[0]?.trim() || headers.get('x-real-ip')?.trim() || ''
   return /^[0-9a-fA-F.:]{3,45}$/.test(ip) ? ip : null
 }

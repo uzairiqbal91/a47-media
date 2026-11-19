@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from 'next'
 import { Analytics } from '@vercel/analytics/next'
 import { GoogleAnalytics } from '@/components/analytics/GoogleAnalytics'
+import { OpenAiAdsPixel } from '@/components/analytics/OpenAiAdsPixel'
 import { fraunces, inter, newsreader } from './fonts'
 import { THEME_COLOR } from '@/lib/constants/theme-color'
 import { SITE_DESCRIPTION, SITE_OG_IMAGE, SITE_TITLE, SITE_URL } from '@/lib/seo/site'
@@ -75,6 +76,7 @@ export default function RootLayout({
         {children}
         <Analytics />
         <GoogleAnalytics />
+        <OpenAiAdsPixel />
       </body>
     </html>
   )
