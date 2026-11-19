@@ -202,6 +202,8 @@ import { runPhotoDeskSearch, type PhotoDeskSearchAgain } from '@/lib/content/car
 import { slidePhotoRequestsFor } from '@/lib/content/carousel-slide-photo-request'
 import { carouselSetHasPhotoSpot, isUsablePhotoSpace, photoWindowSizes } from '@/lib/content/carousel-photo-spots'
 import { readRoutedPhotoSpots } from '@/lib/content/carousel-photo-window-render'
+import { spotScrimsPx, type ReferenceScrim } from '@/lib/content/carousel-photo-full-bleed'
+import type { NormalizedBox } from '@/lib/content/carousel-photo-window'
 import { resolveSourceImageUrls, type ResolvedSourceImage } from '@/lib/content/source-image'
 import { fetchUsableSourcePhoto } from '@/lib/content/source-photo-validation'
 import { normalizeSources } from '@/lib/content/sources'
@@ -3853,6 +3855,8 @@ export interface HtmlFallbackSlideResult {
   composedCopy?: { headline: string; body?: string; highlightPhrase?: string }
   /** ENG-2133 review — the picture drawn, as bytes: a size-only compose is not made to download it again. */
   picture?: Buffer
+  /** ENG-2208 — the picture's lettering and people its crop kept whole (`photoProtect`): a size-only compose crops it alike. */
+  pictureProtect?: NormalizedBox[]
 }
 
 /** ENG-2060 — how far above the copy the under-tint fade starts, as a share of the slide's height. */
@@ -3911,6 +3915,27 @@ export function underTintFallbackLayout(
 }
 
 /**
+ * ENG-2208 — the reference's own scrims over an under-tint style's photo, in slide px, as the full-bleed
+ * paste draws them (`spotScrimsPx`): what the template's under-copy gradient is drawn over. Each band ends at
+ * the ANALYSED spot's edge (where the reference's photo meets its tint), not the slide's, and holds from there
+ * to the slide's edge (`insetPx`). Null for any layout `underTintFallbackLayout` keeps as it is. PURE.
+ */
+export function underTintReferenceScrims(layout: CarouselReferenceLayout | undefined, slideHeight: number): ReferenceScrim[] | null {
+  if (!underTintFallbackLayout(layout, [])) return null
+  const spot = layout!.photoSpots![0]
+  const analysed = spot.pixelReading!.analysedBox
+  return spotScrimsPx(spot, slideHeight).map((scrim) => ({
+    ...scrim,
+    insetPx: Math.max(0, Math.round((scrim.side === 'bottom' ? 1 - (analysed.y + analysed.height) : analysed.y) * slideHeight)),
+  }))
+}
+
+/** ENG-2208 — the longest a template slide waits for its photo's lettering and people before cropping without them. */
+const PHOTO_PROTECT_TIMEOUT_MS = 8_000
+/** ENG-2208 — what that wait leaves before the render's deadline (the compose and its uploads). */
+const PHOTO_PROTECT_RESERVE_MS = 5_000
+
+/**
  * ENG-615 — compose ONE slide with the satori template, writing nothing.
  *
  * The AI-reference renderer calls this when its image model refuses a slide (or fails to render it):
@@ -3959,8 +3984,14 @@ export async function composeHtmlFallbackSlideAtHeadlineSize(
 export interface FallbackSizeOnly {
   /** The headline size the first compose drew: only larger sizes are tried. */
   fromPx: number
-  /** The body size the first compose drew: held exactly. */
+  /** The body size the first compose drew: held exactly, or raised toward `bodySizePx`, never smaller. */
   bodyFontPx?: number
+  /**
+   * ENG-2208 — the body size wanted (its painted siblings' median), above `bodyFontPx`: at each headline size
+   * it is tried first, then halfway, then the first compose's size. With it the headline may also stay at
+   * `fromPx` (`headlineSizePx` equal to it): only the body is raised.
+   */
+  bodySizePx?: number
   /** The words the first compose drew. */
   copy: { headline: string; body?: string; highlightPhrase?: string }
   /** The first compose's copy-fit record, carried onto the result as it was. */
@@ -3998,6 +4029,13 @@ interface FallbackComposeParams {
   picture?: Buffer
   /** ENG-2133 review — see `composeHtmlFallbackSlideAtHeadlineSize`. */
   sizeOnly?: FallbackSizeOnly
+  /**
+   * ENG-2208 — the picture's lettering and people (the painted slides' `photoTextOf`), which its crop keeps
+   * whole as the photo pastes do. Absent or late (8 s): the paste's salient crop.
+   */
+  photoProtect?: (picture: Buffer) => Promise<NormalizedBox[]>
+  /** ENG-2208 — those boxes, already read for this picture (`pictureProtect` on the first compose's result). */
+  pictureProtect?: NormalizedBox[]
 }
 
 /** The one compose behind both public functions; null only for a size-only compose that found no size. */
@@ -4079,6 +4117,17 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
   let keptTypeFloor: { headline: number; body: number } | undefined
   /** ENG-2133 review — the words took the plain page (no picture drawn): no size-only compose for it. */
   const textOnlyPage = (!background || photoDropped) && referenceSlideHasPictureBox(styleProfile, slide)
+  // ENG-2208 — what the picture's crop keeps whole, read once (a size-only compose is handed it); never for a
+  // picture that is not drawn, and never past the render's deadline (late: the salient crop).
+  let pictureProtect = params.pictureProtect
+  const protectWaitMs = Math.min(PHOTO_PROTECT_TIMEOUT_MS, params.deadlineAt === undefined ? PHOTO_PROTECT_TIMEOUT_MS : params.deadlineAt - Date.now() - PHOTO_PROTECT_RESERVE_MS)
+  if (background && !photoDropped && !textOnlyPage && !pictureProtect && params.photoProtect && protectWaitMs > 0) {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    pictureProtect = await Promise.race([
+      params.photoProtect(background),
+      new Promise<NormalizedBox[]>((resolve) => { timer = setTimeout(() => resolve([]), protectWaitMs) }),
+    ]).catch(() => []).finally(() => clearTimeout(timer))
+  }
   /**
    * The picture branch's compose, its headline at `headlineSizePx` when given (a painted deck only).
    * `drawn` — ENG-2207: a size-only compose's own slots, drawn as given.
@@ -4102,6 +4151,9 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
       slots.secondaryBody && slots.secondaryBody.presence !== 'forbidden' && slide.secondaryBody?.trim() ? slots.secondaryBody.box : null,
     ].filter((box): box is NonNullable<typeof box> => Boolean(box))
     const tinted = underTintFallbackLayout(referenceLayout, copyBoxes)
+    // ENG-2208 (Andre, 19 Nov: a template slide looks like its painted siblings) — over an under-tint photo,
+    // the painted slides' full-bleed paste's gradient in place of the one fade.
+    const tintScrims = tinted ? underTintReferenceScrims(referenceLayout, context.input.height) : null
     const built: ComposeSatoriSlideParams = {
       slide: {
         headline: slide.headline,
@@ -4122,6 +4174,9 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
       logo,
       referenceLayout: tinted ?? referenceLayout,
       safeArea: slots.safeArea,
+      // ENG-2208 — the photo cropped as the painted slides' pastes crop it.
+      ...(background ? { photoFit: { protect: pictureProtect ?? [] } } : {}),
+      ...(tintScrims ? { underCopyGradient: { scrims: tintScrims } } : {}),
     }
     // The clean background is painted with exactly these treatments (`composeCleanBackground`).
     return { composeParams: built, drawnSlots: slots, keptTypeFloor: floor, textBackdropPainted: legibilityTreatmentsFor(built).length > 0 }
@@ -4130,18 +4185,28 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
     if (textOnlyPage || !params.headlineSizePx) return null
     const { fromPx, bodyFontPx, copy, carry } = params.sizeOnly
     const textSlide = { ...slide, ...copy }
-    // The size floors the compositor: it never shrinks the headline, and the body stays as drawn.
-    const trialOf = (size: number, drawn: typeof copySlots) => {
+    // The size floors the compositor: it never shrinks the headline, and the body stays as drawn (or as raised).
+    const trialOf = (size: number, drawn: typeof copySlots, bodyPx = bodyFontPx) => {
       const sized = pictureCompose(size, drawn)
       const trial: ComposeSatoriSlideParams = {
         ...sized.composeParams,
         slide: { ...sized.composeParams.slide, ...copy },
-        fitFloorPx: { headline: size, ...(bodyFontPx ? { body: bodyFontPx } : {}) },
+        fitFloorPx: { headline: size, ...(bodyPx ? { body: bodyPx } : {}) },
       }
       return { sized, trial }
     }
-    const whole = (laid: Pick<SatoriSlideMetrics, 'headline' | 'body'>, size: number) => Boolean(laid.headline && !laid.headline.truncated && laid.headline.fontSizePx === size
-      && !(bodyFontPx && laid.body && laid.body.fontSizePx !== bodyFontPx))
+    // ENG-2208 review — a body cut at its size is no fit (the next, smaller one is tried), unless the first compose's was cut too.
+    const bodyCutBefore = Boolean(params.sizeOnly.firstMetrics?.body?.truncated)
+    const whole = (laid: Pick<SatoriSlideMetrics, 'headline' | 'body'>, size: number, bodyPx = bodyFontPx) => Boolean(laid.headline && !laid.headline.truncated && laid.headline.fontSizePx === size
+      && !(bodyPx && laid.body && laid.body.fontSizePx !== bodyPx) && !(laid.body?.truncated && !bodyCutBefore))
+    // ENG-2208 — the body sizes tried at each headline size: the wanted one, halfway, then the first's (never smaller).
+    const raiseBody = Boolean(bodyFontPx && params.sizeOnly.bodySizePx && params.sizeOnly.bodySizePx > bodyFontPx)
+    const bodySizes = raiseBody
+      ? [...new Set([Math.round(params.sizeOnly.bodySizePx!), Math.round((params.sizeOnly.bodySizePx! + bodyFontPx!) / 2), bodyFontPx!])]
+      : [bodyFontPx]
+    const headlineSizes: number[] = []
+    for (let size = Math.round(params.headlineSizePx); size > fromPx; size = Math.round(size * 0.92)) headlineSizes.push(size)
+    if (raiseBody) headlineSizes.push(fromPx)
     // ENG-2207 review — the style decides whether the headline may cover the photo (Andre, 19 Nov): one whose
     // own box already lies over the photo's area (text over it, under a fade) may grow over more of it; one
     // beside it (a text panel) stays clear. A full-bleed photo is no region at all.
@@ -4162,14 +4227,16 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
       const eyebrowAbove = textSlide.eyebrow?.trim() && (!eyebrow || eyebrow.presence === 'forbidden') ? Math.round((eyebrow?.typography.sizePx ?? 23) * 1.6) : 0
       return (lines - 1) * Math.round(size * lineHeight) + Math.round(size * 1.16) + eyebrowAbove
     }
-    for (let size = Math.round(params.headlineSizePx); size > fromPx; size = Math.round(size * 0.92)) {
+    for (const [size, bodyPx] of headlineSizes.flatMap((size) => bodySizes.map((bodyPx) => [size, bodyPx] as const))) {
       if (params.deadlineAt !== undefined && Date.now() >= params.deadlineAt) return null
+      // The first compose again: nothing to try.
+      if (size === fromPx && bodyPx === bodyFontPx) continue
       // ENG-2207 — the body is set at the size it was drawn (never smaller), not shrunk toward it.
-      const base = withBodySizePx(withHeadlineSizePx(copySlots, size), bodyFontPx)
+      const base = withBodySizePx(withHeadlineSizePx(copySlots, size), bodyPx)
       // How many lines the headline takes at this size (the line count only, no background read: a word
       // wider than the box is not helped by more lines).
-      const probe = measureSatoriSlideText(trialOf(size, withHeadlineLineBudget(base, HEADLINE_MAX_LINES)).trial)
-      if (!whole(probe, size)) continue
+      const probe = measureSatoriSlideText(trialOf(size, withHeadlineLineBudget(base, HEADLINE_MAX_LINES), bodyPx).trial)
+      if (!whole(probe, size, bodyPx)) continue
       // ENG-2207 (prod: a centred headline kept its two-line box and no larger size fitted) — the free space
       // by it first (ENG-2133) when its box HOLDS those lines (a line budget alone lets them run past the box),
       // else room made for them whatever its alignment, the body moved, never smaller. Each candidate's
@@ -4187,9 +4254,9 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
         const drawn = candidate()
         if (!drawn) continue
         if (params.deadlineAt !== undefined && Date.now() >= params.deadlineAt) return null
-        const attempt = trialOf(size, drawn)
+        const attempt = trialOf(size, drawn, bodyPx)
         const laid = (await layoutSatoriSlideText(attempt.trial)).metrics
-        if (whole(laid, size) && clear(laid)) {
+        if (whole(laid, size, bodyPx) && clear(laid)) {
           fitted = attempt
           break
         }
@@ -4206,6 +4273,7 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
         ...(carry.copyShortening ? { copyShortening: carry.copyShortening } : {}),
         composedCopy: copy,
         ...(background ? { picture: background } : {}),
+        ...(pictureProtect ? { pictureProtect } : {}),
       }
     }
     return null
@@ -4322,6 +4390,7 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
     ...(textOnlyPage ? { textOnlyPage: true as const } : {}),
     // ENG-2133 review — the picture as drawn, for a size-only compose of the same slide.
     ...(background ? { picture: background } : {}),
+    ...(pictureProtect ? { pictureProtect } : {}),
   }
   // ENG-1955 — whatever path the words took, a quotation the slide carried is drawn, or the slide says so.
   const quoteLost = (drawn: Pick<CarouselRenderSlide, 'headline' | 'body'>) =>

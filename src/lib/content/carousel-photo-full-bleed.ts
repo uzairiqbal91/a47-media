@@ -245,6 +245,163 @@ export interface FullBleedComposite {
 export type FullBleedRefusal = 'empty_box' | 'key_outside_box' | 'key_left' | 'copy_not_separable' | 'copy_unreadable' | 'photo_too_small'
 
 /**
+ * ENG-2208 — a region of copy the copy gradient must make readable: its box (slide px), its type's
+ * luminance, and, for a lifted mark, which of its pixels are the type (`alpha` ≥ 0.5; absent: none,
+ * as on a template slide, whose words are drawn after its background).
+ */
+export interface CopyGradientRegion {
+  region: PixelBox
+  markLuminance: number
+  alpha?: Float32Array
+}
+
+/**
+ * ENG-2208 — a photo spot's own scrims in slide px (`bandPx`: `extent` of the ANALYSED spot's height, as
+ * the window's), as the full-bleed paste and the template's under-tint slide both draw them. PURE.
+ */
+export function spotScrimsPx(
+  spot: { box: NormalizedBox; scrims?: ReadonlyArray<Omit<PhotoWindowScrim, 'bandPx'>>; pixelReading?: { analysedBox: NormalizedBox } },
+  slideHeight: number,
+): PhotoWindowScrim[] {
+  return (spot.scrims ?? []).map((scrim) => ({
+    ...scrim,
+    bandPx: Math.round(scrim.extent * (spot.pixelReading?.analysedBox ?? spot.box).height * slideHeight),
+  }))
+}
+
+/** Blends `colour` at `a` into row `y` of a `bw`-wide RGB layer, marking the pixels changed. */
+function blendLayerRow(layer: Float32Array, bw: number, y: number, colour: readonly number[], a: number, modified?: Uint8Array) {
+  if (!(a > 0)) return
+  for (let x = 0; x < bw; x++) {
+    const o = (y * bw + x) * 3
+    for (let ch = 0; ch < 3; ch++) layer[o + ch] = layer[o + ch] * (1 - a) + colour[ch] * a
+    if (modified) modified[y * bw + x] = 1
+  }
+}
+
+/**
+ * ENG-2208 — a reference scrim, and (`insetPx`) how far inside the layer's edge the spot's own edge lies: the
+ * band reaches full strength there and holds to the layer's edge (a photo running on under a tint).
+ */
+export type ReferenceScrim = PhotoWindowScrim & { insetPx?: number }
+
+/**
+ * ENG-2208 — the reference's own gradients over its photo (`spot.scrims`, `bandPx` measured on the
+ * analysed spot), blended into a `bw` x `bh` RGB photo layer: the full-bleed paste's, and the template's
+ * under-tint slide's, drawn the same way.
+ */
+export function blendReferenceScrims(layer: Float32Array, bw: number, bh: number, scrims: readonly ReferenceScrim[], modified?: Uint8Array): void {
+  for (const scrim of scrims) {
+    if (!(scrim.opacity > 0)) continue
+    const band = Math.max(1, Math.min(bh, Math.round(scrim.bandPx ?? bh * Math.min(1, scrim.extent))))
+    const colour = (scrim.color ? hexToRgb(scrim.color) : null) ?? [0, 0, 0]
+    const inset = Math.max(0, Math.round(scrim.insetPx ?? 0))
+    for (let y = 0; y < bh; y++) {
+      const dist = Math.max(0, (scrim.side === 'bottom' ? bh - 1 - y : y) - inset)
+      if (dist < band) blendLayerRow(layer, bw, y, colour, Math.min(1, scrim.opacity) * (1 - dist / band), modified)
+    }
+  }
+}
+
+/** The photo layer's pixels showing through a region (its background, alpha < 0.5), sampled. */
+function showingThrough(layer: Float32Array, box: PixelBox, matte: CopyGradientRegion): number[] {
+  const out: number[] = []
+  const bw = box.x1 - box.x0
+  const r = matte.region
+  const rw = r.x1 - r.x0
+  for (let y = Math.max(r.y0, box.y0); y < Math.min(r.y1, box.y1); y += 2) {
+    for (let x = Math.max(r.x0, box.x0); x < Math.min(r.x1, box.x1); x += 2) {
+      if (matte.alpha && matte.alpha[(y - r.y0) * rw + (x - r.x0)] >= 0.5) continue
+      const o = ((y - box.y0) * bw + (x - box.x0)) * 3
+      out.push(layer[o], layer[o + 1], layer[o + 2])
+    }
+  }
+  return out
+}
+
+/** Type of `markLuminance` against the brightest and the darkest twentieth of `rgb` under `colour` at `a`: the weaker. */
+function contrastOver(markLuminance: number, rgb: number[], colour: readonly number[], a: number): number {
+  if (rgb.length === 0) return Number.POSITIVE_INFINITY
+  const values: number[] = []
+  for (let i = 0; i < rgb.length; i += 3) {
+    values.push(relativeLuminance(rgb[i] * (1 - a) + colour[0] * a, rgb[i + 1] * (1 - a) + colour[1] * a, rgb[i + 2] * (1 - a) + colour[2] * a))
+  }
+  return Math.min(contrastRatio(markLuminance, percentile(values, 0.95)), contrastRatio(markLuminance, percentile(values, 0.05)))
+}
+
+/**
+ * ENG-984 / ENG-2208 — the copy gradient, blended into the photo layer of `box` (`layer`, box-sized RGB):
+ * per side of the box, over the copy regions centred in that half, black or white — whichever needs
+ * less — at the least opacity that lets every region read. A region reads when its type stands at
+ * `FULL_BLEED_COPY_CONTRAST` against both the brightest and the darkest twentieth of the photo showing
+ * through it (review, round 1: no light/dark guess for mid-tone type). Solid from the copy to the box's
+ * edge, ramping in over a fifth of the box's height before it (curve 1.4). The ONE gradient the
+ * full-bleed paste and the template's under-tint slide both draw; refused when no gradient up to
+ * {@link FULL_BLEED_MAX_SCRIM_OPACITY} reads.
+ */
+export function blendCopyGradient(params: {
+  layer: Float32Array
+  box: PixelBox
+  regions: readonly CopyGradientRegion[]
+  modified?: Uint8Array
+}): { scrims: FullBleedCopyScrim[] } | { refused: 'copy_unreadable'; detail: Record<string, unknown> } {
+  const { layer, box, modified } = params
+  const bw = box.x1 - box.x0, bh = box.y1 - box.y0
+  const copyScrims: FullBleedCopyScrim[] = []
+  const middle = (box.y0 + box.y1) / 2
+  const rampPx = Math.round(bh * SCRIM_RAMP_SHARE)
+  const STEPS = Math.round(FULL_BLEED_MAX_SCRIM_OPACITY / 0.05)
+  for (const side of ['top', 'bottom'] as const) {
+    const group = params.regions.filter((matte) => ((matte.region.y0 + matte.region.y1) / 2 < middle) === (side === 'top'))
+    if (group.length === 0) continue
+    const samples = group.map((matte) => ({ matte, rgb: showingThrough(layer, box, matte) }))
+    const reads = (colour: readonly number[], a: number) => samples.every(({ matte, rgb }) => contrastOver(matte.markLuminance, rgb, colour, a) >= FULL_BLEED_COPY_CONTRAST)
+    // The least opacity (in 0.05 steps) that reads, by bisection: more gradient never reads worse.
+    const least = (colour: readonly number[]): number | null => {
+      if (!reads(colour, FULL_BLEED_MAX_SCRIM_OPACITY)) return null
+      let lo = -1, hi = STEPS
+      while (hi - lo > 1) {
+        const mid = Math.floor((lo + hi) / 2)
+        if (reads(colour, Math.min(FULL_BLEED_MAX_SCRIM_OPACITY, mid * 0.05))) hi = mid
+        else lo = mid
+      }
+      return Math.round(Math.min(FULL_BLEED_MAX_SCRIM_OPACITY, hi * 0.05) * 100) / 100
+    }
+    const black = least([0, 0, 0])
+    const white = least([255, 255, 255])
+    if (black === null && white === null) {
+      return { refused: 'copy_unreadable', detail: { side, contrast: Math.round(Math.min(...samples.map(({ matte, rgb }) => contrastOver(matte.markLuminance, rgb, [0, 0, 0], FULL_BLEED_MAX_SCRIM_OPACITY))) * 100) / 100 } }
+    }
+    const useWhite = black === null || (white !== null && white < black)
+    const opacity = (useWhite ? white : black)!
+    const colour = useWhite ? [255, 255, 255] : [0, 0, 0]
+    const solidFrom = side === 'bottom' ? Math.max(box.y0, Math.min(...group.map((m) => m.region.y0))) : box.y0
+    const solidTo = side === 'bottom' ? box.y1 : Math.min(box.y1, Math.max(...group.map((m) => m.region.y1)))
+    const rampFrom = side === 'bottom' ? Math.max(box.y0, solidFrom - rampPx) : Math.min(box.y1, solidTo + rampPx)
+    if (opacity > 0) {
+      for (let y = box.y0; y < box.y1; y++) {
+        let a = 0
+        if (y >= solidFrom && y < solidTo) a = opacity
+        else if (side === 'bottom' && y >= rampFrom && y < solidFrom) a = opacity * ((y - rampFrom) / Math.max(1, solidFrom - rampFrom)) ** 1.4
+        else if (side === 'top' && y >= solidTo && y < rampFrom) a = opacity * (1 - (y - solidTo) / Math.max(1, rampFrom - solidTo)) ** 1.4
+        blendLayerRow(layer, bw, y - box.y0, colour, a, modified)
+      }
+    }
+    copyScrims.push({ side, solidFrom, solidTo, rampFrom, opacity, color: useWhite ? 'white' : 'black' })
+  }
+  return { scrims: copyScrims }
+}
+
+/**
+ * ENG-2208 — the weakest contrast any region's type stands at over the layer as it is now (the gradients
+ * drawn): what the paste re-reads before it ships, and what a template slide records. Null with no region.
+ */
+export function weakestCopyContrast(layer: Float32Array, box: PixelBox, regions: readonly CopyGradientRegion[]): number | null {
+  const shipped = regions.map((matte) => contrastOver(matte.markLuminance, showingThrough(layer, box, matte), [0, 0, 0], 0))
+  return shipped.length ? Math.min(...shipped) : null
+}
+
+/**
  * ENG-984 — the photo under a full-bleed spot's copy (see the module comment). `textBoxes` are OCR's
  * word boxes (normalised), `markBoxes` the painted logo's area (slide
  * px), lifted the same way but never darkened for. `scrims` are the reference's own gradients over its
@@ -295,90 +452,15 @@ export async function fullBleedCompositePhoto(params: {
     for (let ch = 0; ch < 3; ch++) layer[o + ch] = layer[o + ch] * (1 - a) + colour[ch] * a
     modified[y * bw + x] = 1
   }
-  const blendRow = (y: number, colour: readonly number[], a: number) => {
-    if (a > 0) for (let x = 0; x < bw; x++) blendAt(x, y, colour, a)
-  }
+  const blendRow = (y: number, colour: readonly number[], a: number) => blendLayerRow(layer, bw, y, colour, a, modified)
   const blendColumn = (x: number, colour: readonly number[], a: number) => {
     if (a > 0) for (let y = 0; y < bh; y++) blendAt(x, y, colour, a)
   }
-  for (const scrim of params.scrims ?? []) {
-    if (!(scrim.opacity > 0)) continue
-    const band = Math.max(1, Math.min(bh, Math.round(scrim.bandPx ?? bh * Math.min(1, scrim.extent))))
-    const colour = (scrim.color ? hexToRgb(scrim.color) : null) ?? [0, 0, 0]
-    for (let y = 0; y < bh; y++) {
-      const dist = scrim.side === 'bottom' ? bh - 1 - y : y
-      if (dist < band) blendRow(y, colour, Math.min(1, scrim.opacity) * (1 - dist / band))
-    }
-  }
-  // The copy gradient: per side of the spot, over the copy regions centred in that half, black or
-  // white — whichever needs less — at the least opacity that lets every region read. A region reads
-  // when its type stands at `FULL_BLEED_COPY_CONTRAST` against both the brightest and the darkest
-  // twentieth of the photo showing through it (review, round 1: no light/dark guess for mid-tone type).
+  blendReferenceScrims(layer, bw, bh, params.scrims ?? [], modified)
   const regionsInBox = copy.filter((matte) => intersects(matte.region, box))
-  const copyScrims: FullBleedCopyScrim[] = []
-  const middle = (box.y0 + box.y1) / 2
-  const rampPx = Math.round(bh * SCRIM_RAMP_SHARE)
-  /** The photo layer's pixels showing through a region (its background, alpha < 0.5), sampled. */
-  const showingThrough = (matte: RegionMatte) => {
-    const out: number[] = []
-    const r = matte.region
-    const rw = r.x1 - r.x0
-    for (let y = Math.max(r.y0, box.y0); y < Math.min(r.y1, box.y1); y += 2) {
-      for (let x = Math.max(r.x0, box.x0); x < Math.min(r.x1, box.x1); x += 2) {
-        if (matte.alpha[(y - r.y0) * rw + (x - r.x0)] >= 0.5) continue
-        const o = ((y - box.y0) * bw + (x - box.x0)) * 3
-        out.push(layer[o], layer[o + 1], layer[o + 2])
-      }
-    }
-    return out
-  }
-  const contrastOver = (matte: RegionMatte, rgb: number[], colour: readonly number[], a: number) => {
-    if (rgb.length === 0) return Number.POSITIVE_INFINITY
-    const values: number[] = []
-    for (let i = 0; i < rgb.length; i += 3) {
-      values.push(relativeLuminance(rgb[i] * (1 - a) + colour[0] * a, rgb[i + 1] * (1 - a) + colour[1] * a, rgb[i + 2] * (1 - a) + colour[2] * a))
-    }
-    return Math.min(contrastRatio(matte.markLuminance, percentile(values, 0.95)), contrastRatio(matte.markLuminance, percentile(values, 0.05)))
-  }
-  const STEPS = Math.round(FULL_BLEED_MAX_SCRIM_OPACITY / 0.05)
-  for (const side of ['top', 'bottom'] as const) {
-    const group = regionsInBox.filter((matte) => ((matte.region.y0 + matte.region.y1) / 2 < middle) === (side === 'top'))
-    if (group.length === 0) continue
-    const samples = group.map((matte) => ({ matte, rgb: showingThrough(matte) }))
-    const reads = (colour: readonly number[], a: number) => samples.every(({ matte, rgb }) => contrastOver(matte, rgb, colour, a) >= FULL_BLEED_COPY_CONTRAST)
-    // The least opacity (in 0.05 steps) that reads, by bisection: more gradient never reads worse.
-    const least = (colour: readonly number[]): number | null => {
-      if (!reads(colour, FULL_BLEED_MAX_SCRIM_OPACITY)) return null
-      let lo = -1, hi = STEPS
-      while (hi - lo > 1) {
-        const mid = Math.floor((lo + hi) / 2)
-        if (reads(colour, Math.min(FULL_BLEED_MAX_SCRIM_OPACITY, mid * 0.05))) hi = mid
-        else lo = mid
-      }
-      return Math.round(Math.min(FULL_BLEED_MAX_SCRIM_OPACITY, hi * 0.05) * 100) / 100
-    }
-    const black = least([0, 0, 0])
-    const white = least([255, 255, 255])
-    if (black === null && white === null) {
-      return { refused: 'copy_unreadable', detail: { side, contrast: Math.round(Math.min(...samples.map(({ matte, rgb }) => contrastOver(matte, rgb, [0, 0, 0], FULL_BLEED_MAX_SCRIM_OPACITY))) * 100) / 100 } }
-    }
-    const useWhite = black === null || (white !== null && white < black)
-    const opacity = (useWhite ? white : black)!
-    const colour = useWhite ? [255, 255, 255] : [0, 0, 0]
-    const solidFrom = side === 'bottom' ? Math.max(box.y0, Math.min(...group.map((m) => m.region.y0))) : box.y0
-    const solidTo = side === 'bottom' ? box.y1 : Math.min(box.y1, Math.max(...group.map((m) => m.region.y1)))
-    const rampFrom = side === 'bottom' ? Math.max(box.y0, solidFrom - rampPx) : Math.min(box.y1, solidTo + rampPx)
-    if (opacity > 0) {
-      for (let y = box.y0; y < box.y1; y++) {
-        let a = 0
-        if (y >= solidFrom && y < solidTo) a = opacity
-        else if (side === 'bottom' && y >= rampFrom && y < solidFrom) a = opacity * ((y - rampFrom) / Math.max(1, solidFrom - rampFrom)) ** 1.4
-        else if (side === 'top' && y >= solidTo && y < rampFrom) a = opacity * (1 - (y - solidTo) / Math.max(1, rampFrom - solidTo)) ** 1.4
-        blendRow(y - box.y0, colour, a)
-      }
-    }
-    copyScrims.push({ side, solidFrom, solidTo, rampFrom, opacity, color: useWhite ? 'white' : 'black' })
-  }
+  const gradient = blendCopyGradient({ layer, box, regions: regionsInBox, modified })
+  if ('refused' in gradient) return gradient
+  const copyScrims = gradient.scrims
   // An inner edge (the spot stops short of the slide's edge) fades into the paint's own colour there,
   // drawn LAST (staging deck dc76affc: drawn before the copy gradient, the gradient darkened the faded
   // edge past the panel and left a hard seam where the photo met the paint).
@@ -406,8 +488,7 @@ export async function fullBleedCompositePhoto(params: {
 
   // Review, round 1 — read every region again on the finished layer: one side's ramp can reach the
   // other side's copy.
-  const shipped = regionsInBox.map((matte) => contrastOver(matte, showingThrough(matte), [0, 0, 0], 0))
-  const minContrast = shipped.length ? Math.min(...shipped) : null
+  const minContrast = weakestCopyContrast(layer, box, regionsInBox)
   if (minContrast !== null && minContrast < FULL_BLEED_COPY_CONTRAST) {
     return { refused: 'copy_unreadable', detail: { contrast: Math.round(minContrast * 100) / 100 } }
   }

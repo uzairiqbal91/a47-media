@@ -92,6 +92,7 @@ import {
   copyWordsLostInPaste,
   medianOf,
   paintedHeadlineCapHeightPx,
+  paintedCopyBlockEdgesPx,
   paintedNumberWords,
   paintedTextBoxes,
   paintedTextSafeArea,
@@ -373,6 +374,25 @@ interface TemplateHeadlineMatch {
   first_pass?: TemplateHeadlineMatch
 }
 
+/** ENG-2208 — a template body is never set past the largest body size an archetype may set (`bodySizePx`). */
+const TEMPLATE_BODY_MAX_PX = 42
+/**
+ * ENG-2208 — what the template body match did on a slide (`body_match`), the headline match's way: its painted
+ * inner siblings' median body capitals (`text_geometry.body_cap_px`), the size wanted, and the size it shipped
+ * at, or why it did not. The body is only ever set larger; the headline stays at the size that ships.
+ */
+interface TemplateBodyMatch {
+  status: 'matched' | 'partial' | 'skipped'
+  reason?: TemplateHeadlineMatchReason
+  median_cap_px?: number
+  wanted_px?: number
+  from_px?: number
+  to_px?: number
+  left_ms?: number
+  second_pass?: true
+  first_pass?: TemplateBodyMatch
+}
+
 /** ENG-2133 — a template slide: what composed it and where it was uploaded. */
 interface TemplateRescue {
   slide: CarouselRenderSlide
@@ -386,6 +406,24 @@ interface TemplateRescue {
   firstHeadlinePx?: number
   ownComposeCodes: string[]
   referencePosition?: number
+  /** ENG-2208 — a headline match shipped (its size is the export's), and a body match did (its size too). */
+  headlineRaised?: true
+  bodyRaised?: true
+}
+
+/**
+ * ENG-2208 — a template slide's text as the painted slides record theirs (`text_geometry`): the capitals its
+ * headline and body were set at, and where its copy block's ink starts (top and left edge, slide px). Null
+ * with no text laid. PURE.
+ */
+export function templateTextGeometry(metrics: NonNullable<HtmlFallbackSlideResult['metrics']>): { headline_cap_px?: number; body_cap_px?: number; copy_top_px?: number; copy_left_px?: number } | null {
+  const blocks = (metrics.textBlocks ?? []).filter((block) => block.slot === 'headline' || block.slot === 'body')
+  if (!metrics.headline && !metrics.body && blocks.length === 0) return null
+  return {
+    ...(metrics.headline ? { headline_cap_px: capHeightPx(metrics.headline.fontSizePx) } : {}),
+    ...(metrics.body ? { body_cap_px: capHeightPx(metrics.body.fontSizePx) } : {}),
+    ...(blocks.length ? { copy_top_px: Math.round(Math.min(...blocks.map((block) => block.top))), copy_left_px: Math.round(Math.min(...blocks.map((block) => block.left))) } : {}),
+  }
 }
 
 /**
@@ -393,12 +431,26 @@ interface TemplateRescue {
  * metric's (the editable export reads those). `headlineMatched`: the headline was set at the painted
  * slides' size, which the export then uses too. PURE.
  */
-function templateComposeRecord(fallback: HtmlFallbackSlideResult, options: { headlineMatched?: boolean } = {}) {
+function templateComposeRecord(fallback: HtmlFallbackSlideResult, options: { headlineMatched?: boolean; bodyMatched?: boolean } = {}) {
+  const metrics = fallback.metrics
+  const geometry = metrics ? templateTextGeometry(metrics) : null
   return {
     codes: [...(fallback.copyFitFallback ? [COPY_FIT_FALLBACK_USED_CODE] : []), ...(fallback.copyShortening ?? [])],
     fields: {
-      ...(fallback.metrics?.headline ? { headline_font_px: fallback.metrics.headline.fontSizePx } : {}),
-      ...(fallback.metrics?.body ? { body_font_px: fallback.metrics.body.fontSizePx } : {}),
+      ...(metrics?.headline ? { headline_font_px: metrics.headline.fontSizePx } : {}),
+      ...(metrics?.body ? { body_font_px: metrics.body.fontSizePx } : {}),
+      // ENG-2208 — the template's text, photo crop, gradient and logo on the record, in the painted slides' terms
+      // (`text_geometry`, `photo_window.full_bleed`, `logo_stamp`), so the two can be compared slide by slide.
+      ...(geometry ? { template_text_geometry: geometry } : {}),
+      ...(metrics?.photoFit ? { photo_fit: metrics.photoFit } : {}),
+      ...(metrics?.underCopyGradient
+        ? { under_copy_gradient: 'scrims' in metrics.underCopyGradient
+          ? { copy_scrims: metrics.underCopyGradient.scrims, min_contrast: metrics.underCopyGradient.minContrast }
+          : metrics.underCopyGradient }
+        : {}),
+      ...(metrics?.logo
+        ? { logo_stamp: { box: metrics.logo.box, moved_off_text: metrics.logo.movedOffText, ...(metrics.logoBackingPlate ? { backing_plate: metrics.logoBackingPlate } : {}) } }
+        : {}),
       ...(fallback.copyFitFallback
         ? { copy_fit_fallback: fallback.copyFitFallback, ...(fallback.drawnCopy ? { drawn_copy: fallback.drawnCopy } : {}) }
         : {}),
@@ -408,6 +460,11 @@ function templateComposeRecord(fallback: HtmlFallbackSlideResult, options: { hea
       ...(fallback.copyFitFallback ? { copyFitFallback: fallback.copyFitFallback } : {}),
       ...(fallback.copyShortening ? { copyShortening: fallback.copyShortening } : {}),
       ...(options.headlineMatched && fallback.metrics?.headline ? { headlineFontPx: fallback.metrics.headline.fontSizePx } : {}),
+      ...(options.bodyMatched && fallback.metrics?.body ? { bodyFontPx: fallback.metrics.body.fontSizePx } : {}),
+      // ENG-2208 — where the logo was stamped, so the editable export puts it there (as a template deck's slides do).
+      ...(metrics?.logo
+        ? { logoStamp: { box: metrics.logo.box, alignX: metrics.logo.alignX, alignY: metrics.logo.alignY, movedOffText: metrics.logo.movedOffText, ...(metrics.logoBackingPlate ? { backingPlate: metrics.logoBackingPlate } : {}) } }
+        : {}),
     },
   }
 }
@@ -757,6 +814,11 @@ export interface PaintedTextGeometry {
   headline_cap_unmeasured_reason?: 'ocr_unavailable' | 'no_ocr_words' | 'too_few_headline_words'
   /** ENG-2133 — the capital height its STYLE reference sets (0.7 × its measured headline size), slide px. */
   target_headline_cap_px?: number
+  /** ENG-2208 — the body's median capital height as OCR read it (its words not also in the rest of the copy), slide px. */
+  body_cap_px?: number
+  /** ENG-2208 — where the copy block starts: the top and the left edge of the copy's words OCR read, slide px. */
+  copy_top_px?: number
+  copy_left_px?: number
 }
 
 export interface NormalizedPaintedSlide {
@@ -805,6 +867,8 @@ export async function normalizePaintedSlide(params: {
   logoBox?: { x: number; y: number; width: number; height: number }
   /** ENG-2133 — the slide's headline and the rest of its copy: its headline's capital height is measured. */
   headlineCopy?: { headline: string; other: string }
+  /** ENG-2208 — the slide's body and the rest of its copy: its body's capital height is measured too. */
+  bodyCopy?: { body: string; rest: string }
 }): Promise<NormalizedPaintedSlide> {
   const startedAt = Date.now()
   const target = params.target ?? { width: WIDTH, height: HEIGHT }
@@ -851,6 +915,9 @@ export async function normalizePaintedSlide(params: {
   // A word the crop took off the slide is not on it.
   const onSlide = (keptWords ?? []).filter((word) => (word.y0 + word.y1) / 2 >= 0 && (word.y0 + word.y1) / 2 <= target.height)
   const headlineCapPx = params.headlineCopy && keptWords ? paintedHeadlineCapHeightPx(onSlide, params.headlineCopy) : null
+  // ENG-2208 — the body measured the headline's way, its words against the rest of the copy; and where the copy starts.
+  const bodyCapPx = params.bodyCopy && keptWords ? paintedHeadlineCapHeightPx(onSlide, { headline: params.bodyCopy.body, other: params.bodyCopy.rest }) : null
+  const copyEdges = params.headlineCopy && keptWords ? paintedCopyBlockEdgesPx(onSlide, `${params.headlineCopy.headline} ${params.headlineCopy.other}`) : null
   const verdict = keptWords
     ? auditPaintedText({
         words: keptWords,
@@ -885,6 +952,8 @@ export async function normalizePaintedSlide(params: {
       ...(params.headlineCopy && headlineCapPx === null
         ? { headline_cap_unmeasured_reason: !keptWords ? 'ocr_unavailable' as const : onSlide.length === 0 ? 'no_ocr_words' as const : 'too_few_headline_words' as const }
         : {}),
+      ...(bodyCapPx !== null ? { body_cap_px: Math.round(bodyCapPx) } : {}),
+      ...(copyEdges ? { copy_top_px: copyEdges.top, copy_left_px: copyEdges.left } : {}),
     },
   }
 }
@@ -1820,12 +1889,15 @@ async function renderAiReferenceCarouselForRunInScope(params: {
   const referenceTextMask = createReferenceTextMask(() => ocr?.worker ?? null)
   /** ENG-1822 — each approved photo's prominent text, read once by this render's OCR, kept whole by the crop. */
   const photoTexts = new Map<Buffer, Promise<NormalizedBox[]>>()
+  const photoTextsByCandidate = new Map<string, Promise<NormalizedBox[]>>()
   const photoTextOf = (photo: Buffer, asset?: { candidateId?: string; reasonCode?: string }): Promise<NormalizedBox[]> => {
     // ENG-2062 — the operator's own uploaded photo is cropped on its centre, as the Fix slides preview
     // shows it. A kept web photo (`web_search_relevant_image`) keeps the smart crop it was placed with.
     if (asset?.reasonCode === 'operator_upload_selected') return Promise.resolve([OPERATOR_PHOTO_CENTRE])
     const candidateId = asset?.candidateId
-    let pending = photoTexts.get(photo)
+    // ENG-2208 review — by the candidate when there is one: the template downloads the same photo again (new
+    // bytes, new Buffer) and reuses the painted path's read instead of paying for it twice.
+    let pending = (candidateId ? photoTextsByCandidate.get(candidateId) : undefined) ?? photoTexts.get(photo)
     if (!pending) {
       // ENG-1822 (staging 136dde9a) — the matcher's read of the scene's lettering first: OCR cannot read a
       // 3D sign ("BURSA MALAYSIA" lost its "M"); OCR only where the matcher gave no box.
@@ -1839,6 +1911,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         : Promise.resolve([] as NormalizedBox[])
       pending = Promise.all([text, people]).then(([words, faces]) => [...words, ...faces])
       photoTexts.set(photo, pending)
+      if (candidateId) photoTextsByCandidate.set(candidateId, pending)
     }
     return pending
   }
@@ -1875,6 +1948,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
   const templateRescues = new Map<number, TemplateRescue>()
   /** ENG-2207 — the painted median the first template headline match read (none: too few measured). */
   let firstPassMedianCapPx: number | undefined
+  /** ENG-2208 — the painted body median the first template body match read (none: too few measured). */
+  let firstPassBodyMedianCapPx: number | undefined
   // ENG-2133 — a type-size repaint, run last, never overwrites the paint it may be undone back to either.
   const repeatSuffix = (index: number) => (typeSizeRepaints.has(index) ? '-typesize' : legibilityRepaints.has(index) ? '-legible' : secondRepaints.has(index) ? '-repeat2' : repeatRepaints.has(index) || typeRepaints.has(index) ? '-repeat' : '')
   let pictureRepeatsRecord: Record<string, unknown> | null = null
@@ -2139,6 +2214,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         deadlineAt: params.deadlineAt,
         // ENG-1910 — the painted deck opened this slide's body; its template keeps it under the headline.
         keepBody: referenceMode === 'raw',
+        // ENG-2208 — its photo's lettering and people kept whole by the crop, as the painted slides' pastes keep them.
+        photoProtect: (picture) => photoTextOf(picture, slide.asset),
       })
       const fileStem = `slide-${index + 1}${repeatSuffix(index)}`
       const path = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}.png`
@@ -2973,12 +3050,18 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         headline: copyFields.filter((field) => field.field === 'headline').map((field) => field.text).join(' '),
         other: copyFields.filter((field) => field.field !== 'headline').map((field) => field.text).join(' '),
       }
+      // ENG-2208 — the body against the rest of the copy, so a template slide's body can match the painted ones'.
+      const bodyCopy = {
+        body: copyFields.filter((field) => field.field === 'body').map((field) => field.text).join(' '),
+        rest: copyFields.filter((field) => field.field !== 'body').map((field) => field.text).join(' '),
+      }
       const normalizeSlide = (bytes: Buffer) => normalizePaintedSlide({
         bytes,
         ocr: ocr?.worker ?? null,
         contract: textContract,
         brandTokens,
         ...(headlineCopy.headline ? { headlineCopy } : {}),
+        ...(bodyCopy.body ? { bodyCopy } : {}),
         // ENG-993 — the painted logo's box, as the prompt named it (`logoPlacementRule`): kept by the crop.
         // ENG-979 — and the box an attached logo is stamped in, which the painter left clear: the crop
         // keeps the cleared rows in frame, so the stamp lands on the calm area it was promised.
@@ -4437,6 +4520,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       const cap = (slideMetadata[index].text_geometry as PaintedTextGeometry | undefined)?.headline_cap_px
       return cap ? [[index, cap] as const] : []
     }))
+    /** ENG-2208 — the painted inner slides' measured body capitals (`text_geometry.body_cap_px`). */
+    const measuredBodyCaps = () => paintedSlideIndexes().filter(innerSlide).flatMap((index) => {
+      const cap = (slideMetadata[index].text_geometry as PaintedTextGeometry | undefined)?.body_cap_px
+      return cap ? [cap] : []
+    })
     /**
      * ENG-2133 (A47 News, prod: painted slides set much smaller than their siblings, the prompt giving only a
      * ceiling) — every painted slide's headline as OCR measured it, against what its STYLE reference sets and
@@ -4579,20 +4667,27 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         slideMetadata[index] = { ...slideMetadata[index], headline_match: pass === 2 ? { ...match, second_pass: true, ...(earlier ? { first_pass: earlier } : {}) } : match }
       }
       const paintedCaps = [...measuredHeadlineCaps().values()]
-      if (paintedCaps.length < TEMPLATE_MATCH_MIN_PAINTED) {
-        if (pass === 2) return
-        templateHeadlineMatchRecord = { status: 'skipped', reason: 'too_few_measured' }
-        for (const [index] of templates) note(index, { status: 'skipped', reason: 'too_few_measured' })
-        return
-      }
-      const median = medianOf(paintedCaps)!
-      // Pass 2 only when the siblings' repaints raised the median (or gave one): the same median, the same match.
-      if (pass === 2) {
-        if (firstPassMedianCapPx !== undefined && median < TEMPLATE_MATCH_SECOND_PASS_RISE * firstPassMedianCapPx) return
-        templateHeadlineMatchRecord = null
+      const median = paintedCaps.length >= TEMPLATE_MATCH_MIN_PAINTED ? medianOf(paintedCaps)! : null
+      // ENG-2208 review — the headline match and the body match each stand on their own siblings' measures.
+      let headlineRuns = median !== null
+      if (median === null) {
+        if (pass === 1) {
+          templateHeadlineMatchRecord = { status: 'skipped', reason: 'too_few_measured' }
+          for (const [index] of templates) note(index, { status: 'skipped', reason: 'too_few_measured' })
+        }
+      } else if (pass === 2) {
+        // Pass 2 only when the siblings' repaints raised the median (or gave one): the same median, the same match.
+        if (firstPassMedianCapPx !== undefined && median < TEMPLATE_MATCH_SECOND_PASS_RISE * firstPassMedianCapPx) headlineRuns = false
+        else templateHeadlineMatchRecord = null
       } else {
         firstPassMedianCapPx = median
       }
+      const bodyCaps = measuredBodyCaps()
+      const bodyMedian = bodyCaps.length >= TEMPLATE_MATCH_MIN_PAINTED ? medianOf(bodyCaps) : null
+      // The body's pass 2 the headline's way: only when its siblings' median rose by 10% (or one was given).
+      const bodyRuns = pass === 1 || (bodyMedian !== null && (firstPassBodyMedianCapPx === undefined || bodyMedian >= TEMPLATE_MATCH_SECOND_PASS_RISE * firstPassBodyMedianCapPx))
+      if (pass === 1 && bodyMedian !== null) firstPassBodyMedianCapPx = bodyMedian
+      if (!headlineRuns && !bodyRuns) return
       // Pass 1 never takes the repeat-picture check's window while that check can still run (it starts with
       // PICTURE_REPEAT_CHECK_MIN_MS above the route headroom); with no such window, only a small reserve.
       // Pass 2, the last pass, keeps the route headroom.
@@ -4603,7 +4698,106 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           : params.deadlineAt - CAROUSEL_AI_ROUTE_HEADROOM_MS - Date.now() >= PICTURE_REPEAT_CHECK_MIN_MS + TEMPLATE_MATCH_MIN_MS
             ? params.deadlineAt - CAROUSEL_AI_ROUTE_HEADROOM_MS - PICTURE_REPEAT_CHECK_MIN_MS
             : params.deadlineAt - TEMPLATE_MATCH_RESERVE_MS
-      await Promise.all(templates.map(async ([index, rescue]) => {
+      /**
+       * The size-only compose `matched` swapped in for the template slide at `index`, under `stem`: both its files
+       * uploaded, its layout metric, its URL and its record's compose fields and codes. False (nothing changed)
+       * when an upload failed.
+       */
+      const shipMatch = async (index: number, rescue: TemplateRescue, matched: HtmlFallbackSlideResult, stem: string, raised: Pick<TemplateRescue, 'headlineRaised' | 'bodyRaised'>): Promise<boolean> => {
+        const record = slideMetadata[index]
+        const path = `CarouselVariants/${params.runId}/${variant.id}/${stem}.png`
+        const bgPath = `CarouselVariants/${params.runId}/${variant.id}/${stem}-bg.png`
+        const [{ error: uploadError }, { error: bgError }] = await Promise.all([
+          uploadWithRetry(params.serviceClient, 'A47', path, matched.composite, { contentType: 'image/png', upsert: true }),
+          uploadWithRetry(params.serviceClient, 'A47', bgPath, matched.background, { contentType: 'image/png', upsert: true }),
+        ])
+        // Both files, or nothing changes.
+        if (uploadError || bgError) return false
+        const parts = templateComposeRecord(matched, { headlineMatched: Boolean(raised.headlineRaised), bodyMatched: Boolean(raised.bodyRaised) })
+        const oldBgUrl = params.serviceClient.storage.from('A47').getPublicUrl(rescue.bgPath).data.publicUrl
+        const metric = {
+          position: rescue.slide.position,
+          backgroundUrl: params.serviceClient.storage.from('A47').getPublicUrl(bgPath).data.publicUrl,
+          ...(rescue.referencePosition === undefined ? {} : { referencePosition: rescue.referencePosition }),
+          ...parts.metric,
+        }
+        const at = fallbackLayoutMetrics.findIndex((entry) => entry.position === rescue.slide.position && entry.backgroundUrl === oldBgUrl)
+        if (at >= 0) fallbackLayoutMetrics[at] = metric
+        else fallbackLayoutMetrics.push(metric)
+        urls[index] = params.serviceClient.storage.from('A47').getPublicUrl(path).data.publicUrl
+        shippedSlidePngs.set(index, matched.composite)
+        // Only the codes the compose it replaces alone added are its to replace: never a rescue's or a check's.
+        const codes = (Array.isArray(record.reason_codes) ? record.reason_codes as string[] : []).filter((code) => !rescue.ownComposeCodes.includes(code))
+        templateRescues.set(index, { ...rescue, ...raised, url: urls[index], bgPath, first: matched, ownComposeCodes: parts.codes.filter((code) => !codes.includes(code)) })
+        slideMetadata[index] = { ...record, ...parts.fields, reason_codes: Array.from(new Set([...codes, ...parts.codes])) }
+        return true
+      }
+      /** Never new words: what a size-only compose drew, and its copy-fit record, are the first compose's. */
+      const sameCopy = (matched: HtmlFallbackSlideResult, first: HtmlFallbackSlideResult) => {
+        const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
+        return same(matched.composedCopy, first.composedCopy) && same(matched.copyFitFallback, first.copyFitFallback) && same(matched.drawnCopy, first.drawnCopy)
+      }
+      /**
+       * ENG-2208 (Andre, 19 Nov: a template slide looks like its painted siblings) — after the headline match, the
+       * body's the same way: under 85% of its painted inner siblings' median capitals, it is composed again with
+       * ONLY the body raised toward that median (`bodySizePx`), the headline at the size that ships, the same
+       * words, no new crossing (`drawnCrossings`); capped at the archetype's largest body size (42 px), and at
+       * twice its size when one sibling was measured. Shipped on a match or a 15% gain, as the headline is.
+       */
+      const matchTemplateBody = async (index: number, deadlineAt: number | undefined): Promise<void> => {
+        const rescue = templateRescues.get(index)
+        if (!rescue || urls[index] !== rescue.url) return
+        const bodyNote = (match: TemplateBodyMatch) => {
+          const earlier = slideMetadata[index].body_match as TemplateBodyMatch | undefined
+          slideMetadata[index] = { ...slideMetadata[index], body_match: pass === 2 ? { ...match, second_pass: true, ...(earlier ? { first_pass: earlier } : {}) } : match }
+        }
+        const fromBodyPx = rescue.first.metrics?.body?.fontSizePx
+        const headlinePx = rescue.first.metrics?.headline?.fontSizePx
+        if (bodyMedian === null) return fromBodyPx ? bodyNote({ status: 'skipped', reason: 'too_few_measured' }) : undefined
+        if (!fromBodyPx) return
+        const idealPx = fontSizeForCapHeightPx(bodyMedian)
+        const wantedPx = Math.min(idealPx, TEMPLATE_BODY_MAX_PX, bodyCaps.length === 1 ? 2 * fromBodyPx : Number.POSITIVE_INFINITY)
+        const sizes = { median_cap_px: Math.round(bodyMedian), wanted_px: Math.round(wantedPx), from_px: fromBodyPx }
+        const skip = (reason: TemplateHeadlineMatchReason, extra: Partial<TemplateBodyMatch> = {}) => bodyNote({ status: 'skipped', reason, ...sizes, ...extra })
+        if (!innerSlide(index)) return skip('not_inner')
+        if (rescue.first.textOnlyPage) return skip('not_picture_branch')
+        if (!headlinePx || !rescue.first.composedCopy) return skip('not_measured')
+        if (capHeightPx(fromBodyPx) >= TEMPLATE_MATCH_SHARE * bodyMedian) return skip('already_close')
+        if (wantedPx <= fromBodyPx) return skip('at_max_size')
+        const leftMs = deadlineAt === undefined ? undefined : Math.max(0, deadlineAt - Date.now())
+        if (leftMs !== undefined && leftMs < TEMPLATE_MATCH_MIN_MS) return skip('no_time', { left_ms: leftMs })
+        const timing = leftMs === undefined ? {} : { left_ms: leftMs }
+        try {
+          const matched = await composeHtmlFallbackSlideAtHeadlineSize({
+            context, slide: rescue.slide, logo: rescue.logo, deadlineAt, headlineSizePx: headlinePx,
+            ...(rescue.first.picture ? { picture: rescue.first.picture } : {}),
+            ...(rescue.first.pictureProtect ? { pictureProtect: rescue.first.pictureProtect } : {}),
+            sizeOnly: {
+              fromPx: headlinePx,
+              bodyFontPx: fromBodyPx,
+              bodySizePx: wantedPx,
+              copy: rescue.first.composedCopy,
+              carry: { copyFitFallback: rescue.first.copyFitFallback, drawnCopy: rescue.first.drawnCopy, copyShortening: rescue.first.copyShortening },
+              firstMetrics: rescue.first.metrics ?? null,
+            },
+          })
+          const toPx = matched?.metrics?.body?.fontSizePx
+          if (!matched || !toPx || toPx <= fromBodyPx || matched.metrics?.body?.truncated || matched.metrics?.headline?.fontSizePx !== headlinePx) {
+            return skip(deadlineAt !== undefined && Date.now() >= deadlineAt ? 'no_time' : 'no_size_fit', timing)
+          }
+          if (!sameCopy(matched, rescue.first)) return skip('copy_changed', timing)
+          const status = capHeightPx(toPx) >= TEMPLATE_MATCH_SHARE * capHeightPx(wantedPx) ? 'matched' : 'partial'
+          if (status === 'partial' && toPx < TEMPLATE_MATCH_MIN_GAIN * fromBodyPx) return skip('too_little_gain', { ...timing, to_px: toPx })
+          const shipped = await shipMatch(index, rescue, matched, `${rescue.fileStem}${pass === 2 ? '-body2' : '-body'}`, { ...(rescue.headlineRaised ? { headlineRaised: true as const } : {}), bodyRaised: true })
+          if (!shipped) return skip('upload_failed', timing)
+          bodyNote({ status, ...sizes, to_px: toPx, ...timing })
+        } catch (error) {
+          console.warn('[ai-reference-carousel] template body match failed', { runId: params.runId, position: rescue.slide.position, pass, error: error instanceof Error ? error.message : String(error) })
+          skip('error', timing)
+        }
+      }
+      const matchTemplateHeadline = async (index: number, rescue: TemplateRescue): Promise<void> => {
+        if (median === null) return
         const record = slideMetadata[index]
         const fromPx = rescue.first.metrics?.headline?.fontSizePx
         const idealPx = fontSizeForCapHeightPx(median)
@@ -4630,6 +4824,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           const matched = await composeHtmlFallbackSlideAtHeadlineSize({
             context, slide: rescue.slide, logo: rescue.logo, deadlineAt: matchDeadlineAt, headlineSizePx: wantedPx,
             ...(rescue.first.picture ? { picture: rescue.first.picture } : {}),
+            ...(rescue.first.pictureProtect ? { pictureProtect: rescue.first.pictureProtect } : {}),
             sizeOnly: {
               fromPx,
               ...(rescue.first.metrics?.body ? { bodyFontPx: rescue.first.metrics.body.fontSizePx } : {}),
@@ -4642,55 +4837,30 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           if (!matched || !toPx || toPx <= fromPx || matched.metrics?.headline?.truncated) {
             return skip(matchDeadlineAt !== undefined && Date.now() >= matchDeadlineAt ? 'no_time' : 'no_size_fit', timing)
           }
-          // Never new words: what it drew, and its copy-fit record, are the first compose's.
-          const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
-          if (!same(matched.composedCopy, rescue.first.composedCopy) || !same(matched.copyFitFallback, rescue.first.copyFitFallback) || !same(matched.drawnCopy, rescue.first.drawnCopy)) return skip('copy_changed', timing)
+          if (!sameCopy(matched, rescue.first)) return skip('copy_changed', timing)
           // ENG-2207 — matched once its capitals reach 85% of the wanted ones; short of that it ships only as a
           // real gain (15% or more), never +1 px.
           const status = capHeightPx(toPx) >= TEMPLATE_MATCH_SHARE * capHeightPx(wantedPx) ? 'matched' : 'partial'
           if (status === 'partial' && toPx < TEMPLATE_MATCH_MIN_GAIN * fromPx) return skip('too_little_gain', { ...timing, to_px: toPx })
-          const stem = `${rescue.fileStem}${pass === 2 ? '-matched2' : '-matched'}`
-          const path = `CarouselVariants/${params.runId}/${variant.id}/${stem}.png`
-          const bgPath = `CarouselVariants/${params.runId}/${variant.id}/${stem}-bg.png`
-          const [{ error: uploadError }, { error: bgError }] = await Promise.all([
-            uploadWithRetry(params.serviceClient, 'A47', path, matched.composite, { contentType: 'image/png', upsert: true }),
-            uploadWithRetry(params.serviceClient, 'A47', bgPath, matched.background, { contentType: 'image/png', upsert: true }),
-          ])
-          // Both files, or nothing changes.
-          if (uploadError || bgError) return skip('upload_failed', timing)
-          const parts = templateComposeRecord(matched, { headlineMatched: true })
-          const oldBgUrl = params.serviceClient.storage.from('A47').getPublicUrl(rescue.bgPath).data.publicUrl
-          const metric = {
-            position: rescue.slide.position,
-            backgroundUrl: params.serviceClient.storage.from('A47').getPublicUrl(bgPath).data.publicUrl,
-            ...(rescue.referencePosition === undefined ? {} : { referencePosition: rescue.referencePosition }),
-            ...parts.metric,
-          }
-          const at = fallbackLayoutMetrics.findIndex((entry) => entry.position === rescue.slide.position && entry.backgroundUrl === oldBgUrl)
-          if (at >= 0) fallbackLayoutMetrics[at] = metric
-          else fallbackLayoutMetrics.push(metric)
-          urls[index] = params.serviceClient.storage.from('A47').getPublicUrl(path).data.publicUrl
-          shippedSlidePngs.set(index, matched.composite)
-          // Only the codes the compose it replaces alone added are its to replace: never a rescue's or a check's.
-          const codes = (Array.isArray(record.reason_codes) ? record.reason_codes as string[] : []).filter((code) => !rescue.ownComposeCodes.includes(code))
-          templateRescues.set(index, { ...rescue, url: urls[index], bgPath, first: matched, ownComposeCodes: parts.codes.filter((code) => !codes.includes(code)) })
+          const shipped = await shipMatch(index, rescue, matched, `${rescue.fileStem}${pass === 2 ? '-matched2' : '-matched'}`, { headlineRaised: true, ...(rescue.bodyRaised ? { bodyRaised: true as const } : {}) })
+          if (!shipped) return skip('upload_failed', timing)
           // The legacy record says the slide ships matched: written on a match, and an earlier match's kept (at
           // the size that ships) when a second pass only reaches `partial`.
           const legacy = record.headline_matched_to_paint as { from_px: number; to_px: number; painted_median_cap_px: number } | undefined
           const matchedRecord = status === 'matched'
             ? { from_px: firstPx ?? fromPx, to_px: toPx, painted_median_cap_px: Math.round(median) }
             : legacy ? { ...legacy, to_px: toPx } : undefined
-          slideMetadata[index] = {
-            ...record,
-            ...parts.fields,
-            reason_codes: Array.from(new Set([...codes, ...parts.codes])),
-            ...(matchedRecord ? { headline_matched_to_paint: matchedRecord } : {}),
-          }
+          if (matchedRecord) slideMetadata[index] = { ...slideMetadata[index], headline_matched_to_paint: matchedRecord }
           note(index, { status, ...sizes, to_px: toPx, ...timing })
         } catch (error) {
           console.warn('[ai-reference-carousel] template headline match failed', { runId: params.runId, position: rescue.slide.position, pass, error: error instanceof Error ? error.message : String(error) })
           skip('error', timing)
         }
+      }
+      // ENG-2208 — each template slide's headline, then its body, each shipped on its own.
+      await Promise.all(templates.map(async ([index, rescue]) => {
+        if (headlineRuns) await matchTemplateHeadline(index, rescue)
+        if (bodyRuns) await matchTemplateBody(index, matchDeadlineAt)
       }))
     }
     const repaintRepeatedPictures = async (): Promise<void> => {

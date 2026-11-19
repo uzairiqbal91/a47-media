@@ -383,6 +383,9 @@ export function buildEditableCarouselDocument(params: {
     }
 
     const bodyMaxLines = Math.min(body.maxLines, Math.max(1, safeArea.slots.body.budget.maxLines))
+    // ENG-2208 — a template slide whose body was set at its painted siblings' size records that size.
+    const matchedBodyPx = typeof storedMetric?.bodyFontPx === 'number' && storedMetric.bodyFontPx > 0 ? storedMetric.bodyFontPx : undefined
+    const bodyRequestedSize = matchedBodyPx ?? body.typography?.sizePx ?? 32
     if (slide.body && body.presence !== 'forbidden') {
       elements.push({
         id: `slide-${slide.position}-body`, name: 'Body', type: 'text', box: bodyBox,
@@ -391,11 +394,11 @@ export function buildEditableCarouselDocument(params: {
         fontSizePx: fitEditableTextSize({
           text: slide.body, fontFamily: input.theme.bodyFont,
           fontWeight: body.typography?.weight ?? input.theme.bodyFontWeight ?? 500,
-          requestedSizePx: body.typography?.sizePx ?? 32,
+          requestedSizePx: bodyRequestedSize,
           lineHeight: body.typography?.lineHeight ?? 1.25,
           maxLines: bodyMaxLines, box: bodyBox, canvas: input,
         }),
-        requestedFontSizePx: body.typography?.sizePx ?? 32,
+        requestedFontSizePx: bodyRequestedSize,
         fontWeight: body.typography?.weight ?? input.theme.bodyFontWeight ?? 500,
         lineHeight: body.typography?.lineHeight ?? 1.25, align: body.align, paddingPx: 0,
         borderRadiusPx: 0, maxLines: bodyMaxLines,

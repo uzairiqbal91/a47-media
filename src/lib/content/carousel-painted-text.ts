@@ -239,6 +239,24 @@ export function paintedHeadlineCapHeightPx(
   return heights.length < 2 ? null : medianOf(heights)
 }
 
+/**
+ * ENG-2208 — where a painted slide's copy block starts: the top and the left edge (slide px) of the copy's
+ * words OCR read. A word counts only as part of a run of the copy: it and the word OCR read next to it (in
+ * reading order) are next to each other in `copy` too. A copy word standing alone — the photo's own lettering
+ * ("THE BANK" on a sign), a stray token — is left out. Null with no such run. What a template slide's copy
+ * block is compared with. PURE.
+ */
+export function paintedCopyBlockEdgesPx(words: readonly PaintedWordBox[], copy: string): { top: number; left: number } | null {
+  const tokens = copy.split(/\s+/).map(normalizeToken).filter(Boolean)
+  const pairs = new Set(tokens.slice(1).map((token, index) => `${tokens[index]} ${token}`))
+  const read = words.map((word) => normalizeToken(word.text))
+  const inRun = (index: number) => (index > 0 && pairs.has(`${read[index - 1]} ${read[index]}`))
+    || (index + 1 < read.length && pairs.has(`${read[index]} ${read[index + 1]}`))
+  const copyWords = words.filter((_, index) => read[index] && inRun(index))
+  if (copyWords.length < 2) return null
+  return { top: Math.round(Math.min(...copyWords.map((word) => word.y0))), left: Math.round(Math.min(...copyWords.map((word) => word.x0))) }
+}
+
 /** The median of some numbers; null for none. PURE. */
 export function medianOf(values: readonly number[]): number | null {
   if (values.length === 0) return null

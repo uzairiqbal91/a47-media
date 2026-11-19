@@ -17,7 +17,18 @@ import {
   type AbsoluteTextItem,
 } from '@/lib/content/overlay-text-layer'
 import { carouselFamilyFor, catalogWidthScale, registerChosenCatalogFont, registerUploadedHeadingFont, type CatalogFaceResult } from '@/lib/content/carousel-satori-fonts'
-import { contrastRatio, relativeLuminance } from '@/lib/content/carousel-photo-full-bleed'
+import {
+  blendCopyGradient,
+  blendReferenceScrims,
+  contrastRatio,
+  FULL_BLEED_COPY_CONTRAST,
+  relativeLuminance,
+  weakestCopyContrast,
+  type CopyGradientRegion,
+  type FullBleedCopyScrim,
+  type ReferenceScrim,
+} from '@/lib/content/carousel-photo-full-bleed'
+import { fitPhotoToWindow, hexToRgb, type FittedPhoto, type NormalizedBox } from '@/lib/content/carousel-photo-window'
 import { LOGO_HALO_COLOURS, LOGO_PLATE_MIN_CONTRAST, logoHalo, logoHaloPad } from '@/lib/content/logo-halo'
 import { measureLineWidth, wrapAndClampLines, wrapTextToWidth } from '@/lib/content/text-metrics'
 import {
@@ -86,6 +97,13 @@ export interface SatoriSlideMetrics {
   logo?: StampedLogoBox | null
   /** ENG-979 follow-up — the logo would not read where it was stamped, so it got a backing plate. */
   logoBackingPlate?: LogoBackingPlate
+  /** ENG-2208 — how the photo was cropped (`photoFit`): the paste's crop, its text and people kept whole. */
+  photoFit?: { edits: string[]; scale: number; protected: number }
+  /**
+   * ENG-2208 — the under-copy gradient drawn (`underCopyGradient`): the paste's copy scrims and the weakest
+   * contrast the copy reads at over them; or why none was (the style's fade drew instead).
+   */
+  underCopyGradient?: { scrims: FullBleedCopyScrim[]; minContrast: number | null } | { refused: 'copy_unreadable' | 'text_uncovered'; detail: Record<string, unknown> }
   /** Resolved semantic colours are persisted with render QA so audits can compare scan vs output. */
   colorsUsed: {
     headlineRequested: string | null
@@ -668,32 +686,194 @@ export function legibilityTreatmentsFor(params: Pick<ComposeSatoriSlideParams, '
   })
 }
 
-async function composeCleanBackground(params: ComposeSatoriSlideParams): Promise<Buffer> {
+/** ENG-2208 — each photo's crops by size and keep boxes: a size-only compose lays the same photo out many times. */
+const fittedPhotos = new WeakMap<Buffer, Map<string, Promise<FittedPhoto>>>()
+function fittedPhotoFor(photo: Buffer, width: number, height: number, protect: readonly NormalizedBox[]): Promise<FittedPhoto> {
+  let byKey = fittedPhotos.get(photo)
+  if (!byKey) fittedPhotos.set(photo, byKey = new Map())
+  const key = `${width}x${height}:${JSON.stringify(protect)}`
+  let fitted = byKey.get(key)
+  if (!fitted) {
+    // The template cover-fits at any scale (no letterbox): the paste's crop, never its enlargement cap.
+    fitted = fitPhotoToWindow(photo, width, height, { maxUpscale: Number.POSITIVE_INFINITY, ...(protect.length ? { protect: [...protect] } : {}) })
+    fitted.catch(() => byKey!.delete(key))
+    byKey.set(key, fitted)
+  }
+  return fitted
+}
+
+/**
+ * Where the eyebrow is set (px): at the foot of its own slot, else a fixed step above the headline's box (the
+ * legacy placement, ENG-416). Null with no eyebrow. PURE.
+ */
+function eyebrowPlacement(params: ComposeSatoriSlideParams, headlineBox: { x: number; y: number; w: number }): { x: number; baseline: number; boxWidth: number; size: number } | null {
+  if (!(params.slide.eyebrow ?? '').trim()) return null
+  const raw = params.safeArea?.slots.eyebrow
+  const slot = raw?.presence === 'forbidden' ? undefined : raw
+  const size = slot?.typography.sizePx ?? 23
+  const own = slot ? slotBoxPx(slot.box, params.width, params.height) : null
+  return {
+    x: own?.x ?? headlineBox.x,
+    baseline: own ? own.y + own.h - Math.round(size * 0.14) : Math.max(size, headlineBox.y - Math.round(size * 1.2)),
+    boxWidth: own?.w ?? headlineBox.w,
+    size,
+  }
+}
+/** ENG-2208 review — the eyebrow's drawn line (px): a capital's height above its baseline, its descenders below. */
+function eyebrowInkBox(at: { x: number; baseline: number; boxWidth: number; size: number }) {
+  return { x: at.x, y: at.baseline - at.size, w: at.boxWidth, h: Math.round(at.size * 1.3) }
+}
+
+/**
+ * ENG-2208 — where the slide's words will be drawn (slide px, the drawn lines' extents as the layout lays
+ * them, before any is drawn) and the luminance of the colour each asks for: what the under-copy gradient
+ * reads against. PURE but for registering the faces.
+ */
+export function underCopyGradientRegions(params: ComposeSatoriSlideParams): CopyGradientRegion[] {
+  const faces = slideTextFaces(params.theme)
+  const luminanceOf = (color: string) => {
+    const [r, g, b] = hexToRgb(isBrandHex(color) ? color : '#ffffff') ?? [255, 255, 255]
+    return relativeLuminance(r, g, b)
+  }
+  const regionOf = (extent: { x: number; y: number; w: number; h: number }, color: string): CopyGradientRegion => ({
+    region: {
+      x0: Math.max(0, Math.floor(extent.x)), y0: Math.max(0, Math.floor(extent.y)),
+      x1: Math.min(params.width, Math.ceil(extent.x + extent.w)), y1: Math.min(params.height, Math.ceil(extent.y + extent.h)),
+    },
+    markLuminance: luminanceOf(color),
+  })
+  const regions: CopyGradientRegion[] = []
+  const headline = fitHeadlineText(params, faces)
+  if (headline) {
+    const slot = params.headlineSlot
+    const above = (params.slide.eyebrow ?? '').trim() ? Math.round((params.safeArea?.slots.eyebrow?.typography.sizePx ?? 23) * 1.6) : 0
+    const extent = paintedExtent({ box: headline.box, lines: headline.layout.lines.length, sizePx: headline.layout.sizePx, lineHeight: headline.lineHeight, verticalAlign: slot.verticalAlign, above })
+    regions.push(regionOf(extent, slot.colorSemantics?.baseColor ?? slot.typography?.color ?? params.theme.foreground))
+    // ENG-2208 review — the eyebrow, in its own slot or above the headline's box, in the accent it is set in.
+    const eyebrow = eyebrowPlacement(params, headline.box)
+    if (eyebrow) regions.push(regionOf(eyebrowInkBox(eyebrow), params.theme.accent))
+  }
+  const body = fitBodyText(params, faces)
+  if (body) {
+    const slot = params.bodySlot
+    const extent = paintedExtent({ box: body.box, lines: body.layout.lines.length, sizePx: body.layout.sizePx, lineHeight: body.lineHeight, verticalAlign: slot.verticalAlign })
+    regions.push(regionOf(extent, slot.colorSemantics?.baseColor ?? slot.typography?.color ?? params.theme.foreground))
+  }
+  // The second block may move clear of the others as it is laid: its whole box stands in.
+  const secondary = params.secondaryBodySlot
+  if (secondary && secondary.presence !== 'forbidden' && (params.slide.secondaryBody ?? '').trim()) {
+    const box = slotBoxPx(secondary.box, params.width, params.height)
+    regions.push(regionOf(box, secondary.colorSemantics?.baseColor ?? secondary.typography?.color ?? params.theme.foreground))
+  }
+  return regions.filter(({ region }) => region.x1 > region.x0 && region.y1 > region.y0)
+}
+
+interface CleanBackground {
+  png: Buffer
+  photoFit?: SatoriSlideMetrics['photoFit']
+  underCopyGradient?: SatoriSlideMetrics['underCopyGradient']
+  /** The copy regions the drawn gradient was read against: every drawn word must lie in one. */
+  gradientRegions?: CopyGradientRegion[]
+}
+
+/** ENG-2208 review — a clean background per params object and its contents: the layout pass and the compose read one. */
+const cleanBackgrounds = new WeakMap<ComposeSatoriSlideParams, { key: string; clean: Promise<CleanBackground> }>()
+const bufferIds = new WeakMap<Buffer, number>()
+let nextBufferId = 0
+function cleanBackgroundKey(params: ComposeSatoriSlideParams): string {
+  // The photo and the logo by identity (JSON would spell their bytes out); everything else by value.
+  const idOf = (buffer: Buffer | undefined) => {
+    if (!buffer) return null
+    if (!bufferIds.has(buffer)) bufferIds.set(buffer, ++nextBufferId)
+    return bufferIds.get(buffer)!
+  }
+  return JSON.stringify({ ...params, background: idOf(params.background), logo: idOf(params.logo) })
+}
+function cachedCleanBackground(params: ComposeSatoriSlideParams): Promise<CleanBackground> {
+  const key = cleanBackgroundKey(params)
+  const cached = cleanBackgrounds.get(params)
+  if (cached && cached.key === key) return cached.clean
+  const clean = composeCleanBackground(params)
+  clean.catch(() => cleanBackgrounds.delete(params))
+  cleanBackgrounds.set(params, { key, clean })
+  return clean
+}
+
+/** The under-copy gradient was drawn: it replaced the style's fade and the archetype scrim. */
+const gradientDrawn = (clean: Pick<CleanBackground, 'underCopyGradient'>) => Boolean(clean.underCopyGradient && 'scrims' in clean.underCopyGradient)
+
+async function composeCleanBackground(params: ComposeSatoriSlideParams): Promise<CleanBackground> {
   const base = sharp({
     create: { width: params.width, height: params.height, channels: 4, background: params.theme.background },
   })
   const layers: sharp.OverlayOptions[] = []
+  const clean: Omit<CleanBackground, 'png'> = {}
   if (params.background) {
     const media = normalizedBoxPx(
       params.referenceLayout?.mediaBox ?? { x: 0, y: 0, width: 1, height: 1 },
       params.width,
       params.height,
     )
-    layers.push({
-      input: await sharp(params.background)
-        .resize(media.width, media.height, { fit: 'cover', position: 'centre' })
-        .png()
-        .toBuffer(),
-      left: media.left,
-      top: media.top,
-    })
+    if (params.photoFit || params.underCopyGradient) {
+      // ENG-2208 — a painted deck's template slide crops its photo as the photo pastes do (its lettering
+      // and people kept whole, else its salient part), where a centre crop cut heads and signs.
+      const protect = params.photoFit?.protect ?? []
+      const fitted = await fittedPhotoFor(params.background, media.width, media.height, protect)
+      clean.photoFit = { edits: fitted.edits, scale: Math.round(fitted.scale * 100) / 100, protected: protect.length }
+      let raw: Buffer = fitted.raw
+      if (params.underCopyGradient) {
+        // ENG-2208 — the under-tint style drawn as its painted slides' full-bleed paste draws it: the
+        // reference's own scrims, then the copy gradient just strong enough for the words to read at
+        // contrast 7 (`blendCopyGradient`), read against these words and this photo.
+        const box = { x0: media.left, y0: media.top, x1: media.left + media.width, y1: media.top + media.height }
+        const layer = new Float32Array(fitted.raw.length)
+        for (let i = 0; i < layer.length; i++) layer[i] = fitted.raw[i]
+        blendReferenceScrims(layer, media.width, media.height, params.underCopyGradient.scrims)
+        const regions = underCopyGradientRegions(params).filter(({ region }) => region.x1 > box.x0 && region.x0 < box.x1 && region.y1 > box.y0 && region.y0 < box.y1)
+        const gradient = blendCopyGradient({ layer, box, regions })
+        const minContrast = 'refused' in gradient ? null : weakestCopyContrast(layer, box, regions)
+        if ('refused' in gradient) {
+          clean.underCopyGradient = gradient
+        } else if (minContrast !== null && minContrast < FULL_BLEED_COPY_CONTRAST) {
+          // ENG-2208 review — one side's gradient can undo the other's read (the paste refuses then): never less
+          // readable than the fade and scrim it replaces.
+          clean.underCopyGradient = { refused: 'copy_unreadable', detail: { contrast: Math.round(minContrast * 100) / 100 } }
+        } else {
+          clean.underCopyGradient = { scrims: gradient.scrims, minContrast: minContrast === null ? null : Math.round(minContrast * 100) / 100 }
+          clean.gradientRegions = regions
+          raw = Buffer.alloc(layer.length)
+          for (let i = 0; i < layer.length; i++) raw[i] = Math.max(0, Math.min(255, Math.round(layer[i])))
+        }
+      }
+      layers.push({
+        input: await sharp(raw, { raw: { width: media.width, height: media.height, channels: 3 } }).png().toBuffer(),
+        left: media.left,
+        top: media.top,
+      })
+    } else {
+      layers.push({
+        input: await sharp(params.background)
+          .resize(media.width, media.height, { fit: 'cover', position: 'centre' })
+          .png()
+          .toBuffer(),
+        left: media.left,
+        top: media.top,
+      })
+    }
   }
-  const treatments = legibilityTreatmentsFor(params)
+  // ENG-2208 — the drawn gradient replaces the style's fade; refused, the fade draws as before.
+  const treatments = gradientDrawn(clean) ? [] : legibilityTreatmentsFor(params)
   for (const treatment of treatments) {
     const input = treatmentSvg(params.width, params.height, treatment, params.theme.background)
     if (input) layers.push({ input })
   }
-  return base.composite(layers).png().toBuffer()
+  return { png: await base.composite(layers).png().toBuffer(), ...clean }
+}
+
+/** The archetype's own bottom scrim, unless the under-copy gradient already made the words read (the paste draws none). */
+function archetypeScrimOpacity(params: ComposeSatoriSlideParams, clean: CleanBackground): number {
+  if (gradientDrawn(clean)) return 0
+  return typeof params.archetype.gradientOpacity === 'number' ? params.archetype.gradientOpacity : 0.5
 }
 
 export interface ComposeSatoriSlideParams {
@@ -730,6 +910,18 @@ export interface ComposeSatoriSlideParams {
    * floor. Absent on every ordinary render.
    */
   fitFloorPx?: { headline?: number; body?: number }
+  /**
+   * ENG-2208 — a painted deck's template slide: its photo is cropped as the photo pastes crop it
+   * (`fitPhotoToWindow`, `protect` — the photo's lettering and people — kept whole), at any scale. Absent:
+   * the centre crop, as every other template draws.
+   */
+  photoFit?: { protect?: NormalizedBox[] }
+  /**
+   * ENG-2208 — an under-tint style's template slide (`underTintFallbackLayout`): the reference's scrims
+   * (`bandPx` in slide px, `insetPx` to the analysed spot's edge) and the full-bleed paste's copy gradient, drawn under these words, in place of the
+   * layout's fade and the archetype scrim. Refused (no gradient reads), the fade and scrim draw as before.
+   */
+  underCopyGradient?: { scrims: ReferenceScrim[] }
 }
 
 export interface LayoutSatoriSlideTextResult {
@@ -813,10 +1005,41 @@ export function measureSatoriSlideText(params: ComposeSatoriSlideParams): Pick<S
 
 /** Layout-only copy-fit pass. It samples the composed background but does not render text pixels. */
 export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): Promise<LayoutSatoriSlideTextResult> {
-  const { width, height, archetype, theme } = params
-  const background = await composeCleanBackground(params)
+  const { clean: _clean, ...laid } = await layoutOnCleanBackground(params)
+  return laid
+}
 
-  const gradientOpacity = typeof archetype.gradientOpacity === 'number' ? archetype.gradientOpacity : 0.5
+/**
+ * The layout over its clean background. ENG-2208 review — an under-copy gradient stands only when every word
+ * drawn (the eyebrow, a second block where it was moved to) lies in a region it was read against: otherwise
+ * the slide is laid out again with the style's fade and the archetype scrim, as before.
+ */
+async function layoutOnCleanBackground(params: ComposeSatoriSlideParams): Promise<LayoutSatoriSlideTextResult & { clean: CleanBackground }> {
+  const clean = await cachedCleanBackground(params)
+  const laid = await layoutOnBackground(params, clean)
+  if (!gradientDrawn(clean) || !params.underCopyGradient) return { ...laid, clean }
+  const pad = 4
+  const covered = (ink: { x0: number; y0: number; x1: number; y1: number }) => (clean.gradientRegions ?? []).some(({ region }) =>
+    ink.x0 >= region.x0 - pad && ink.y0 >= region.y0 - pad && ink.x1 <= region.x1 + pad && ink.y1 <= region.y1 + pad)
+  const inks = [
+    ...(laid.metrics.textBlocks ?? []).map((block) => ({ slot: block.slot as string, x0: block.left, y0: block.top, x1: block.right, y1: block.bottom })),
+    ...(laid.eyebrowInk ? [{ slot: 'eyebrow', x0: laid.eyebrowInk.x, y0: laid.eyebrowInk.y, x1: laid.eyebrowInk.x + laid.eyebrowInk.w, y1: laid.eyebrowInk.y + laid.eyebrowInk.h }] : []),
+  ]
+  const uncovered = inks.filter((ink) => !covered(ink)).map((ink) => ink.slot)
+  if (uncovered.length === 0) return { ...laid, clean }
+  const fallback: ComposeSatoriSlideParams = { ...params, underCopyGradient: undefined }
+  const fallbackClean = await cachedCleanBackground(fallback)
+  const again = await layoutOnBackground(fallback, fallbackClean)
+  again.metrics.underCopyGradient = { refused: 'text_uncovered', detail: { slots: uncovered } }
+  return { ...again, clean: fallbackClean }
+}
+
+async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: CleanBackground): Promise<LayoutSatoriSlideTextResult & { eyebrowInk?: { x: number; y: number; w: number; h: number } }> {
+  const { width, height, archetype, theme } = params
+  const background = clean.png
+  let eyebrowInk: { x: number; y: number; w: number; h: number } | undefined
+
+  const gradientOpacity = archetypeScrimOpacity(params, clean)
   const scrim = gradientOpacity > 0 ? scrimSvg(width, height, gradientOpacity) : null
   const legibilitySurface = scrim
     ? await sharp(background).composite([{ input: scrim }]).png().toBuffer()
@@ -833,6 +1056,8 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
       ? { catalogFonts: { heading: catalogHeading.status, body: catalogBody.status } }
       : {}),
     safeArea: null,
+    ...(clean.photoFit ? { photoFit: clean.photoFit } : {}),
+    ...(clean.underCopyGradient ? { underCopyGradient: clean.underCopyGradient } : {}),
     colorsUsed: {
       headlineRequested: null,
       headlineBase: null,
@@ -957,22 +1182,22 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
     // legacy placement instead, and still record the placement so the audit reports the overlap
     // rather than the render hiding it.
     const eyebrowSlot = rawEyebrowSlot?.presence === 'forbidden' ? undefined : rawEyebrowSlot
-    if (eyebrow) {
-      const eyebrowSize = eyebrowSlot?.typography.sizePx ?? 23
+    const eyebrowAt = eyebrowPlacement(params, box)
+    if (eyebrow && eyebrowAt) {
+      const eyebrowSize = eyebrowAt.size
       const eyebrowBox = eyebrowSlot ? slotBoxPx(eyebrowSlot.box, width, height) : null
+      eyebrowInk = eyebrowInkBox(eyebrowAt)
       items.push({
         text: eyebrow,
-        x: eyebrowBox?.x ?? box.x,
-        baseline: eyebrowBox
-          ? eyebrowBox.y + eyebrowBox.h - Math.round(eyebrowSize * 0.14)
-          : Math.max(eyebrowSize, box.y - Math.round(eyebrowSize * 1.2)),
+        x: eyebrowAt.x,
+        baseline: eyebrowAt.baseline,
         fontSize: eyebrowSize,
         fontWeight: 700,
         color: theme.accent,
         // ENG-2204 — the brand's chosen body face (else its heading face), not a stand-in beside them.
         fontFamily: bodyFace ?? headingFace ?? carouselFamilyFor(slot.typography?.family ?? 'sans'),
         align: slot.align === 'right' ? 'right' : slot.align === 'center' ? 'center' : 'left',
-        boxWidth: eyebrowBox?.w ?? box.w,
+        boxWidth: eyebrowAt.boxWidth,
       })
       if (eyebrowBox) {
         placements.push(paintedPlacement({
@@ -1165,7 +1390,7 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
     })
   }
 
-  return { items, metrics, panels }
+  return { items, metrics, panels, ...(eyebrowInk ? { eyebrowInk } : {}) }
 }
 
 /**
@@ -1319,11 +1544,12 @@ export async function logoBackingPlate(
 
 export async function composeSatoriCarouselSlide(params: ComposeSatoriSlideParams): Promise<ComposeSatoriSlideResult> {
   const { width, height } = params
-  const { items, metrics, panels } = await layoutSatoriSlideText(params)
-  const background = await composeCleanBackground(params)
+  // ENG-2208 review — the background the layout read (its own fallback included), composed once.
+  const { items, metrics, panels, clean } = await layoutOnCleanBackground(params)
+  const background = clean.png
 
   const layers: sharp.OverlayOptions[] = []
-  const gradientOpacity = typeof params.archetype.gradientOpacity === 'number' ? params.archetype.gradientOpacity : 0.5
+  const gradientOpacity = archetypeScrimOpacity(params, clean)
   if (gradientOpacity > 0) layers.push({ input: scrimSvg(width, height, gradientOpacity) })
   for (const panel of panels) layers.push({ input: panelSvg(width, height, panel) })
 

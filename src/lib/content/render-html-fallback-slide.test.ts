@@ -16,7 +16,7 @@ vi.mock('@/lib/content/carousel-copy-fit', async (importActual) => {
   return { ...actual, rewriteCarouselCopyRemembering: (...args: unknown[]) => rewriteMock(...args) }
 })
 
-import { composeHtmlFallbackSlide, composeHtmlFallbackSlideAtHeadlineSize, coverHeadlineInEmptyPanel, underTintFallbackLayout } from '@/lib/content/render-html-carousel'
+import { composeHtmlFallbackSlide, composeHtmlFallbackSlideAtHeadlineSize, coverHeadlineInEmptyPanel, underTintFallbackLayout, underTintReferenceScrims } from '@/lib/content/render-html-carousel'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
 
 function context(): { input: CarouselRenderInput } {
@@ -603,6 +603,71 @@ describe('composeHtmlFallbackSlide — a photo under a tint is drawn full-bleed 
     expect(fade.box.y + (fade.endPercent / 100) * fade.box.height).toBeCloseTo(copyTop, 2)
   })
 
+  it('ENG-2208 — asks for the full-bleed paste\'s gradient over the reference\'s own scrims, and the paste\'s photo crop', async () => {
+    composeMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+    const sign = { x: 0.1, y: 0.2, width: 0.3, height: 0.1 }
+    const photoProtect = vi.fn(async () => [sign])
+    const result = await composeHtmlFallbackSlide({ context: contextFor(true), slide: photoSlide, photoProtect })
+    const call = composeMock.mock.calls[0][0]
+    // The scrim's band is its share of the ANALYSED spot's height (0.688 of 1350), as the paste's.
+    // Review — it ends where the analysed spot's photo meets the tint (0.688), and holds below it.
+    expect(call.underCopyGradient).toEqual({ scrims: [{ side: 'bottom', extent: 0.453, opacity: 0.86, bandPx: Math.round(0.453 * 0.688 * 1350), insetPx: Math.round(0.312 * 1350) }] })
+    expect(call.photoFit).toEqual({ protect: [sign] })
+    expect(photoProtect).toHaveBeenCalledTimes(1)
+    // Read once: a size-only compose of the same slide is handed it.
+    expect(result.pictureProtect).toEqual([sign])
+    // The fade stays in the layout: the compositor draws it when no gradient reads.
+    expect(call.referenceLayout.overlayTreatments).toHaveLength(1)
+  })
+
+  it('ENG-2208 — a style with a real panel gets the paste\'s crop, never the under-copy gradient; a late keep-box read crops without it', async () => {
+    composeMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+    vi.useFakeTimers()
+    try {
+      const pending = composeHtmlFallbackSlide({ context: contextFor(false), slide: photoSlide, photoProtect: () => new Promise(() => {}) })
+      await vi.advanceTimersByTimeAsync(8_000)
+      await pending
+    } finally {
+      vi.useRealTimers()
+    }
+    const call = composeMock.mock.calls[0][0]
+    expect(call.underCopyGradient).toBeUndefined()
+    expect(call.photoFit).toEqual({ protect: [] })
+  })
+
+  it('ENG-2208 review — a top-60% photo spot: its scrim ends at the spot\'s foot, not the slide\'s, and a top scrim at its top', async () => {
+    const spot60 = { x: 0, y: 0, width: 1, height: 0.6 }
+    const layout = { ...a47Layout(true), photoSpots: [{ box: { x: 0, y: 0, width: 1, height: 1 }, overlayRoles: ['headline'], scrims: [{ side: 'bottom', extent: 0.5, opacity: 0.8 }, { side: 'top', extent: 0.2, opacity: 0.4 }], pixelReading: { analysedBox: spot60, runOn: 0, underTint: true } }] }
+    expect(underTintReferenceScrims(layout as never, 1350)).toEqual([
+      { side: 'bottom', extent: 0.5, opacity: 0.8, bandPx: Math.round(0.5 * 0.6 * 1350), insetPx: Math.round(0.4 * 1350) },
+      { side: 'top', extent: 0.2, opacity: 0.4, bandPx: Math.round(0.2 * 0.6 * 1350), insetPx: 0 },
+    ])
+    // Drawn: full strength from the spot's foot (row 810) to the slide's, ramping in over the band above it.
+    const { blendReferenceScrims } = await import('@/lib/content/carousel-photo-full-bleed')
+    const layer = new Float32Array(1 * 1350 * 3).fill(255)
+    blendReferenceScrims(layer, 1, 1350, underTintReferenceScrims(layout as never, 1350)!.slice(0, 1))
+    expect(layer[1349 * 3]).toBeCloseTo(255 * 0.2, 0)
+    expect(layer[810 * 3]).toBeCloseTo(255 * 0.2, 0)
+    expect(layer[(810 - 410) * 3]).toBeCloseTo(255, 0)
+  })
+
+  it('ENG-2208 review — no keep-box read for a picture that is not drawn, nor one the deadline leaves no time for', async () => {
+    composeMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+    const photoProtect = vi.fn(async () => [{ x: 0.1, y: 0.1, width: 0.2, height: 0.1 }])
+    await composeHtmlFallbackSlide({ context: contextFor(true), slide: photoSlide, photoProtect, deadlineAt: Date.now() + 3_000 })
+    expect(photoProtect).not.toHaveBeenCalled()
+    expect(composeMock.mock.calls[0][0].photoFit).toEqual({ protect: [] })
+    // A strip of a picture box drops the photo: nothing to crop.
+    const strip = { ...a47Layout(false), mediaBox: { x: 0.1, y: 0.9, width: 0.7, height: 0.02 } }
+    const profile = { ...a47Set(false), referenceSequence: [{ position: 1, slideClass: 'cover', layout: strip }, { position: 2, slideClass: 'content', layout: strip }] }
+    const dropped = await composeHtmlFallbackSlide({ context: { input: { ...context().input, styleProfile: profile } } as never, slide: photoSlide, photoProtect })
+    expect(dropped.photoDropped).toBe(true)
+    expect(photoProtect).not.toHaveBeenCalled()
+  })
+
   it('says the fade is painted into the background, so the Canva export lays no panel over it (ENG-2064)', async () => {
     composeMock.mockReset()
     composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
@@ -1035,6 +1100,52 @@ describe('composeHtmlFallbackSlide — a painted deck\'s template keeps its type
       expect(call.bodySlot.typography.sizePx).toBe(26)
       expect(metrics.body!.fontSizePx).toBe(26)
       expect(metrics.headline).toMatchObject({ truncated: false, fontSizePx: 86 })
+    })
+
+    it('ENG-2208 — the body is raised toward its painted siblings\' size with the headline held, never smaller, never onto anything', async () => {
+      composeMock.mockReset()
+      composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+      const result = await composeHtmlFallbackSlideAtHeadlineSize({
+        context: ctx(set(headlineSlot(0.56, 0.1), bodySlot(0.7))), slide: await photoSlide(SHORT), headlineSizePx: 50,
+        sizeOnly: { ...sizeOnly(SHORT, 50), bodySizePx: 38 },
+      })
+      expect(result).not.toBeNull()
+      const { metrics } = await drawn()
+      expect(metrics.headline).toMatchObject({ truncated: false, fontSizePx: 50 })
+      expect(metrics.body!.fontSizePx).toBe(38)
+      expect(metrics.body!.truncated).toBe(false)
+      expect(metrics.textOverlap).toBeUndefined()
+    })
+
+    it('ENG-2208 review — a body cut at the wanted size is no fit: the halfway size that holds its words ships', async () => {
+      composeMock.mockReset()
+      composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+      // Four lines at 40 px in this box (three allowed: cut), three at 34 px.
+      const LONG = 'Organisers expect more than two million people to join the month of runs, rides and classes across the city this year with new events'
+      const result = await composeHtmlFallbackSlideAtHeadlineSize({
+        context: ctx(set(headlineSlot(0.56, 0.1), bodySlot(0.7))), slide: await photoSlide(SHORT), headlineSizePx: 50,
+        sizeOnly: { fromPx: 50, bodyFontPx: 28, bodySizePx: 40, copy: { headline: SHORT, body: LONG }, carry: {} },
+      })
+      expect(result).not.toBeNull()
+      const { metrics } = await drawn()
+      expect(metrics.body).toMatchObject({ fontSizePx: 34, truncated: false })
+      expect(metrics.headline!.fontSizePx).toBe(50)
+    })
+
+    it('ENG-2208 — a body at the safe area\'s foot that would run out of it at the wanted size takes the halfway size; no raise asked composes nothing', async () => {
+      composeMock.mockReset()
+      composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+      const slots = set(headlineSlot(0.56, 0.1), bodySlot(0.84))
+      // The first compose again (headline and body at their first sizes) is never tried.
+      expect(await composeHtmlFallbackSlideAtHeadlineSize({ context: ctx(slots), slide: await photoSlide(SHORT), headlineSizePx: 50, sizeOnly: { ...sizeOnly(SHORT, 50), bodySizePx: 30 } })).toBeNull()
+      expect(composeMock).not.toHaveBeenCalled()
+      const raised = await composeHtmlFallbackSlideAtHeadlineSize({ context: ctx(slots), slide: await photoSlide(SHORT), headlineSizePx: 50, sizeOnly: { ...sizeOnly(SHORT, 50), bodySizePx: 42 } })
+      expect(raised).not.toBeNull()
+      const { metrics } = await drawn()
+      // 42 px runs past the safe area (a crossing the first compose did not make): 36, halfway, is the largest that stays.
+      expect(metrics.body).toMatchObject({ fontSizePx: 36, truncated: false })
+      expect(metrics.headline!.fontSizePx).toBe(50)
+      expect(metrics.safeArea?.status).toBe('pass')
     })
 
     it('never composes a slide whose words take the plain page (no picture)', async () => {
