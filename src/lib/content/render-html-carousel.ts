@@ -3859,6 +3859,8 @@ export interface HtmlFallbackSlideResult {
   picture?: Buffer
   /** ENG-2208 — the picture's lettering and people its crop kept whole (`photoProtect`): a size-only compose crops it alike. */
   pictureProtect?: NormalizedBox[]
+  /** ENG-2229 — the words as drawn, line by line with their slot: the slide's editable text layers. */
+  textItems?: ComposeSatoriSlideResult['textItems']
 }
 
 /** ENG-2060 — how far above the copy the under-tint fade starts, as a share of the slide's height. */
@@ -3982,6 +3984,157 @@ export async function composeHtmlFallbackSlideAtHeadlineSize(
   return composeFallbackSlide({ ...params, keepBody: true })
 }
 
+/**
+ * ENG-2229 — the deck layout's slide (Andre, 21 Nov): the slide's own style-set template (its text boxes, its photo box,
+ * panel or full-bleed picture, its alignment and capitals) with the words at exactly the deck's headline and body sizes,
+ * and the stricter legibility. The words keep their template box when they fit it there; else the template makes room
+ * (more lines, never over the photo). Should no layout at those sizes clear what the template's own layout clears, the
+ * slide is composed at its template's own fit, and `matched` says so.
+ */
+export async function composeDeckTemplateSlide(params: {
+  context: HtmlCarouselContext
+  slide: CarouselRenderSlide
+  /** The slide's text-free picture; absent, the slide has none (its words take the plain page where the style has a picture box). */
+  picture?: Buffer
+  pictureProtect?: NormalizedBox[]
+  logo?: Buffer
+  headlinePx: number
+  bodyPx: number
+  deadlineAt?: number
+}): Promise<{ result: HtmlFallbackSlideResult; matched: boolean }> {
+  const slide: CarouselRenderSlide = params.picture ? params.slide : { ...params.slide, resolvedImageUrl: undefined }
+  const copy = { headline: slide.headline, body: slide.body, highlightPhrase: slide.highlightPhrase }
+  const base = {
+    context: params.context,
+    slide,
+    logo: params.logo,
+    keepBody: true,
+    strictLegibility: true,
+    ...(params.picture ? { picture: params.picture } : {}),
+    ...(params.pictureProtect ? { pictureProtect: params.pictureProtect } : {}),
+  }
+  const atSize = (firstMetrics?: SatoriSlideMetrics | null) => composeFallbackSlide({
+    ...base,
+    ...(params.deadlineAt === undefined ? {} : { deadlineAt: params.deadlineAt }),
+    headlineSizePx: params.headlinePx,
+    sizeOnly: { exact: true, fromPx: params.headlinePx, bodyFontPx: params.bodyPx, copy, carry: {}, ...(firstMetrics ? { firstMetrics } : {}) },
+  })
+  const exact = await atSize()
+  if (exact) return { result: exact, matched: true }
+  // Every crossing was refused against no first layout: the template's own fit says what it already crosses. No
+  // deadline is passed, so it makes no second headline rewrite (the deck made its one).
+  const own = await composeFallbackSlide(base)
+  const again = own?.metrics ? await atSize(own.metrics) : null
+  if (again) return { result: again, matched: true }
+  return { result: own!, matched: false }
+}
+
+/**
+ * ENG-2229 — the deck layout's size search: whether this slide's headline and body fit their template boxes at these
+ * sizes, within the boxes' own line budgets (no room made), measured only (no background composed). PURE but for
+ * registering the faces.
+ */
+export function measureDeckTemplateSlide(params: {
+  context: Pick<HtmlCarouselContext, 'input' | 'copyMeaning'>
+  slide: CarouselRenderSlide
+  hasPicture: boolean
+  headlinePx: number
+  bodyPx: number
+}): { headline: boolean; body: boolean } {
+  const { context, slide } = params
+  const theme = context.input.theme
+  const styleProfile = coverHeadlineInEmptyPanel(context.input.styleProfile, slide) ?? context.input.styleProfile
+  const meaning = context.copyMeaning ? { ...context.copyMeaning, painted: false } : undefined
+  const canvas = { width: context.input.width, height: context.input.height }
+  const resolvedSlots = resolveCarouselCopySlots(styleProfile, slide, {
+    hasBrandMark: Boolean(theme.brandMarkUrl?.trim()),
+    logoPlacement: theme.logoPlacement,
+    copySample: `${slide.headline} ${slide.body ?? ''}`,
+    canvas,
+    ...(meaning ? { meaning } : {}),
+  })
+  const copySlots = (slide.body?.trim() ? keptBodySlots(resolvedSlots) : null) ?? resolvedSlots
+  const mediaBox = resolveCarouselReferenceEntry(styleProfile, slide)?.layout?.mediaBox
+  const photoDropped = Boolean(params.hasPicture && mediaBox && !isUsablePhotoSpace(mediaBox, canvas))
+  const textOnlyPage = (!params.hasPicture || photoDropped) && referenceSlideHasPictureBox(styleProfile, slide)
+  const words = { headline: slide.headline, body: slide.body, highlightPhrase: slide.highlightPhrase, eyebrow: slide.eyebrow, secondaryBody: slide.secondaryBody }
+  const theme_ = resolveArchetypeRenderTheme(theme, copySlots.archetype)
+  const fitFloorPx = { headline: params.headlinePx, body: params.bodyPx }
+  const measureParams: ComposeSatoriSlideParams = textOnlyPage
+    ? (() => {
+        const page = deckSizedPage(copySlots, canvas.height, params.headlinePx, params.bodyPx)
+        return { slide: { ...words, eyebrow: undefined }, archetype: page.archetype, headlineSlot: page.headline, bodySlot: page.body, theme: theme_, ...canvas, fitFloorPx }
+      })()
+    : (() => {
+        const sized = withBodySizePx(withHeadlineSizePx(copySlots, params.headlinePx), params.bodyPx)
+        return {
+          slide: words, archetype: sized.archetype, headlineSlot: sized.headline, bodySlot: sized.body,
+          ...(sized.secondaryBody ? { secondaryBodySlot: sized.secondaryBody } : {}),
+          theme: theme_, ...canvas, safeArea: sized.safeArea, fitFloorPx,
+        }
+      })()
+  const measured = measureSatoriSlideText(measureParams)
+  const fits = (slot: typeof measured.headline, px: number) => !slot || (!slot.truncated && Math.abs(slot.fontSizePx - px) < 0.5)
+  return { headline: fits(measured.headline, params.headlinePx), body: fits(measured.body, params.bodyPx) }
+}
+
+/** ENG-2229 — the plain page a slide with no picture takes (`textOnlyPageSlots`), at the deck's sizes. PURE. */
+function deckSizedPage(
+  copySlots: Pick<CarouselResolvedCopySlots, 'archetype' | 'headline' | 'body'>,
+  canvasHeight: number,
+  headlinePx: number,
+  bodyPx: number | undefined,
+): { archetype: CarouselResolvedCopySlots['archetype']; headline: CarouselTextSlotContract; body: CarouselTextSlotContract } {
+  const page = textOnlyPageSlots(copySlots.headline, copySlots.body, canvasHeight)
+  const archetype = { ...copySlots.archetype, gradientOpacity: 0, ...(page.headline.typography ? {} : { headingSizePx: headlinePx }) }
+  const headline = page.headline.typography ? { ...page.headline, typography: { ...page.headline.typography, sizePx: headlinePx } } : page.headline
+  if (!bodyPx) return { archetype, headline, body: page.body }
+  const bodyType = page.body.typography
+    ?? { family: CAROUSEL_BODY_TEXT_DEFAULTS.family, weight: copySlots.archetype.bodyWeight, lineHeight: CAROUSEL_BODY_TEXT_DEFAULTS.lineHeight, letterSpacingEm: 0, sizePx: bodyPx }
+  return { archetype, headline, body: { ...page.body, typography: { ...bodyType, sizePx: bodyPx } } }
+}
+
+/** ENG-2229 — `composeFallbackSlide`'s plain page for the deck layout: the words at exactly the deck's sizes. */
+async function composeDeckTextOnlyPage(params: {
+  context: HtmlCarouselContext
+  slide: CarouselRenderSlide
+  copySlots: CarouselResolvedCopySlots
+  slideTheme: ComposeSatoriSlideParams['theme']
+  logo?: Buffer
+  referenceLayout: CarouselReferenceLayout | undefined
+  headlinePx: number
+  bodyPx: number | undefined
+  strictLegibility?: boolean
+  /** The slide had a picture its template's picture box was too small to show (ENG-1819). */
+  photoDropped?: boolean
+}): Promise<HtmlFallbackSlideResult> {
+  const { context, slide, copySlots } = params
+  const page = deckSizedPage(copySlots, context.input.height, params.headlinePx, params.bodyPx)
+  const composed = await composeSatoriCarouselSlide({
+    slide: { headline: slide.headline, body: slide.body, highlightPhrase: slide.highlightPhrase, secondaryBody: slide.secondaryBody },
+    archetype: page.archetype,
+    headlineSlot: page.headline,
+    bodySlot: page.body,
+    ...(copySlots.secondaryBody ? { secondaryBodySlot: pageSecondarySlot(copySlots.secondaryBody, slide.secondaryBody) } : {}),
+    theme: params.slideTheme,
+    width: context.input.width,
+    height: context.input.height,
+    logo: params.logo,
+    ...(params.referenceLayout
+      ? { referenceLayout: { ...params.referenceLayout, mediaBox: undefined, backgroundTreatment: undefined, overlayTreatments: [] } }
+      : {}),
+    fitFloorPx: { headline: params.headlinePx, ...(params.bodyPx ? { body: params.bodyPx } : {}) },
+    ...(params.strictLegibility ? { strictLegibility: true } : {}),
+  })
+  return {
+    ...composed,
+    textBackdropPainted: true,
+    textOnlyPage: true,
+    ...(params.photoDropped ? { photoDropped: true as const } : {}),
+    composedCopy: { headline: slide.headline, body: slide.body, highlightPhrase: slide.highlightPhrase },
+  }
+}
+
 /** ENG-2133 review — what a size-only compose keeps of the first one. */
 export interface FallbackSizeOnly {
   /** The headline size the first compose drew: only larger sizes are tried. */
@@ -4001,6 +4154,12 @@ export interface FallbackSizeOnly {
   copy: { headline: string; body?: string; highlightPhrase?: string }
   /** The first compose's copy-fit record, carried onto the result as it was. */
   carry: Pick<HtmlFallbackSlideResult, 'copyFitFallback' | 'drawnCopy' | 'copyShortening'>
+  /**
+   * ENG-2229 — the deck layout: exactly `headlineSizePx` and `bodyFontPx`, no search; the words keep their template box
+   * when they fit it, else the template makes room (as for a raised size). A slide with no picture is set on its plain
+   * page at these sizes too.
+   */
+  exact?: boolean
   /**
    * ENG-2207 (staging 2a2d75ea slide 2) — the first compose's layout metrics: a size whose drawn text crosses
    * what the first's did not (another block's text, the safe area's edge, a protected region such as the logo
@@ -4041,6 +4200,8 @@ interface FallbackComposeParams {
   photoProtect?: (picture: Buffer) => Promise<NormalizedBox[]>
   /** ENG-2208 — those boxes, already read for this picture (`pictureProtect` on the first compose's result). */
   pictureProtect?: NormalizedBox[]
+  /** ENG-2229 — the deck layout's stricter legibility (`ComposeSatoriSlideParams.strictLegibility`). */
+  strictLegibility?: boolean
 }
 
 /** The one compose behind both public functions; null only for a size-only compose that found no size. */
@@ -4182,13 +4343,22 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
       // ENG-2208 — the photo cropped as the painted slides' pastes crop it.
       ...(background ? { photoFit: { protect: pictureProtect ?? [] } } : {}),
       ...(tintScrims ? { underCopyGradient: { scrims: tintScrims } } : {}),
+      ...(params.strictLegibility ? { strictLegibility: true } : {}),
     }
     // The clean background is painted with exactly these treatments (`composeCleanBackground`).
     return { composeParams: built, drawnSlots: slots, keptTypeFloor: floor, textBackdropPainted: legibilityTreatmentsFor(built).length > 0 }
   }
+  if (params.sizeOnly?.exact && textOnlyPage && params.headlineSizePx) {
+    return composeDeckTextOnlyPage({
+      context, slide: { ...slide, ...params.sizeOnly.copy }, copySlots, slideTheme, logo, referenceLayout,
+      headlinePx: params.headlineSizePx, bodyPx: params.sizeOnly.bodyFontPx, strictLegibility: params.strictLegibility,
+      photoDropped,
+    })
+  }
   if (params.sizeOnly) {
     if (textOnlyPage || !params.headlineSizePx) return null
     const { fromPx, bodyFontPx, copy, carry } = params.sizeOnly
+    const exact = params.sizeOnly.exact === true
     const textSlide = { ...slide, ...copy }
     // The size floors the compositor: it never shrinks the headline, and the body stays as drawn (or as raised).
     const trialOf = (size: number, drawn: typeof copySlots, bodyPx = bodyFontPx) => {
@@ -4208,7 +4378,7 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
     const whole = (laid: Pick<SatoriSlideMetrics, 'headline' | 'body'>, size: number, bodyPx = bodyFontPx) => Boolean(laid.headline && !laid.headline.truncated && laid.headline.fontSizePx === size
       && !(bodyPx && laid.body && laid.body.fontSizePx !== bodyPx) && !(laid.body?.truncated && !bodyCutBefore))
     // ENG-2208 — the body sizes tried at each headline size: the wanted one, halfway, then the first's (never smaller).
-    const raiseBody = !bodyCutBefore && Boolean(bodyFontPx && params.sizeOnly.bodySizePx && params.sizeOnly.bodySizePx > bodyFontPx)
+    const raiseBody = !exact && !bodyCutBefore && Boolean(bodyFontPx && params.sizeOnly.bodySizePx && params.sizeOnly.bodySizePx > bodyFontPx)
     // ENG-2208 review — with the body raised too (one joint search), a size that would not ship on its own (`minHeadlinePx`,
     // `minBodyPx`: under the match share and the 15% gain) is never taken for the other's sake.
     const { minHeadlinePx = 0, minBodyPx = 0 } = params.sizeOnly
@@ -4216,7 +4386,8 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
       ? [...new Set([Math.round(params.sizeOnly.bodySizePx!), Math.round((params.sizeOnly.bodySizePx! + bodyFontPx!) / 2)])].filter((px) => px >= minBodyPx).concat(bodyFontPx!)
       : [bodyFontPx]
     const headlineSizes: number[] = []
-    for (let size = Math.round(params.headlineSizePx); size > fromPx; size = Math.round(size * 0.92)) if (!raiseBody || size >= minHeadlinePx) headlineSizes.push(size)
+    if (exact) headlineSizes.push(Math.round(params.headlineSizePx))
+    else for (let size = Math.round(params.headlineSizePx); size > fromPx; size = Math.round(size * 0.92)) if (!raiseBody || size >= minHeadlinePx) headlineSizes.push(size)
     if (raiseBody) headlineSizes.push(fromPx)
     // ENG-2207 review — the style decides whether the headline may cover the photo (Andre, 19 Nov): one whose
     // own box already lies over the photo's area (text over it, under a fade) may grow over more of it; one
@@ -4236,8 +4407,8 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
     const clear = (laid: SatoriSlideMetrics) => !crossesFurther(firstCrossings, crossingsOf(laid))
     for (const [size, bodyPx] of headlineSizes.flatMap((size) => bodySizes.map((bodyPx) => [size, bodyPx] as const))) {
       if (params.deadlineAt !== undefined && Date.now() >= params.deadlineAt) return null
-      // The first compose again: nothing to try.
-      if (size === fromPx && bodyPx === bodyFontPx) continue
+      // The first compose again: nothing to try (the deck layout's exact size is always tried).
+      if (!exact && size === fromPx && bodyPx === bodyFontPx) continue
       // ENG-2207 — the body is set at the size it was drawn (never smaller), not shrunk toward it.
       const base = withBodySizePx(withHeadlineSizePx(copySlots, size), bodyPx)
       // How many lines the headline takes at this size (the line count only, no background read: a word
@@ -4263,7 +4434,11 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
       const grown = headlineGrownIntoFreeSpace(base, textSlide, context.input.height) ?? base
       const holds = grown.safeArea.slots.headline.budget.maxLines >= lines
         && grown.safeArea.slots.headline.box.height * context.input.height >= drawnHeightPx(grown, 'headline', size, lines, textSlide)
+      // ENG-2229 — the deck layout keeps the words in their own template box when they fit it there.
+      const ownBoxHolds = exact && base.safeArea.slots.headline.budget.maxLines >= lines
+        && base.safeArea.slots.headline.box.height * context.input.height >= drawnHeightPx(base, 'headline', size, lines, textSlide)
       const candidates = [
+        ...(ownBoxHolds ? [() => withBodyRoom(base)] : []),
         () => withBodyRoom(holds ? grown : null),
         () => withBodyRoom(headlineRoomForLines(base, textSlide, context.input.height, { headlineLines: lines, ...(probe.body ? { bodyLines: probe.body.lines } : {}) }, { coverPhoto })),
       ]
@@ -4320,6 +4495,7 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
       ...(referenceLayout
         ? { referenceLayout: { ...referenceLayout, mediaBox: undefined, backgroundTreatment: undefined, overlayTreatments: [] } }
         : {}),
+      ...(params.strictLegibility ? { strictLegibility: true } : {}),
     }
   } else {
     const built = pictureCompose(params.headlineSizePx)

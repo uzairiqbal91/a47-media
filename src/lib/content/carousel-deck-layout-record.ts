@@ -4,9 +4,12 @@
  */
 import { editableCarouselManifestSchema, type EditableCarouselManifest } from '@/lib/content/editable-carousel-manifest'
 
-/** 2: every slide set the cover's way (ENG-2229 staging fix). 1: each slide its own slot's look (read, never written). */
-export const DECK_LAYOUT_VERSION = 2
-const READABLE_VERSIONS: ReadonlySet<unknown> = new Set([1, 2])
+/**
+ * 3: every slide in its own style-set template, inside slides one size, the cover its own (Andre, 21 Nov). 1 and 2 (the
+ * fixed bottom stack tried on staging) are read, never written; a partial redo of one asks for a full render.
+ */
+export const DECK_LAYOUT_VERSION = 3
+const READABLE_VERSIONS: ReadonlySet<unknown> = new Set([1, 2, 3])
 
 /** One slide of a deck-layout version, as saved in `render_metadata.deck_layout.slides`. */
 export interface DeckLayoutSlideRecord {
@@ -18,9 +21,13 @@ export interface DeckLayoutSlideRecord {
 
 /** `render_metadata.deck_layout`: this version was set by the deck layout, at these sizes. */
 export interface DeckLayoutRecord {
-  version: 1 | typeof DECK_LAYOUT_VERSION
+  version: 1 | 2 | typeof DECK_LAYOUT_VERSION
+  /** The inside slides' sizes (versions 1–2: every slide's). */
   headline_px: number
   body_px: number
+  /** Version 3: the cover's own sizes, when the deck has a cover. */
+  cover_headline_px?: number
+  cover_body_px?: number
   slides: DeckLayoutSlideRecord[]
 }
 
@@ -39,7 +46,14 @@ export function readDeckLayoutRecord(renderMetadata: unknown): DeckLayoutRecord 
     if (!manifest.success) return []
     return [{ position: row.position, ...(typeof row.picture_url === 'string' ? { picture_url: row.picture_url } : {}), manifest: manifest.data }]
   })
-  return { version: raw.version as DeckLayoutRecord['version'], headline_px: raw.headline_px, body_px: raw.body_px, slides }
+  return {
+    version: raw.version as DeckLayoutRecord['version'],
+    headline_px: raw.headline_px,
+    body_px: raw.body_px,
+    ...(typeof raw.cover_headline_px === 'number' ? { cover_headline_px: raw.cover_headline_px } : {}),
+    ...(typeof raw.cover_body_px === 'number' ? { cover_body_px: raw.cover_body_px } : {}),
+    slides,
+  }
 }
 
 /** The saved layers of one slide of a deck-layout version (the editable export reads these). PURE. */

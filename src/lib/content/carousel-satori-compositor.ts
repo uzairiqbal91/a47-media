@@ -112,6 +112,10 @@ export interface SatoriSlideMetrics {
     headlineAdjusted: boolean
     headlineEmphasis: string | null
     headlineEmphasisAdjusted: boolean
+    /** ENG-2229 — the highlight's contrast against its ground (`strictLegibility` composes only). */
+    headlineEmphasisContrast?: number | null
+    /** ENG-2229 — the eyebrow's colour and contrast (`strictLegibility` composes only). */
+    eyebrowContrast?: number | null
     bodyRequested: string | null
     bodyBase: string | null
     bodyContrast: number | null
@@ -592,11 +596,16 @@ function lowerContrastPercentile(color: string, backgrounds: string[]): number {
   return ratios[Math.floor((ratios.length - 1) * 0.2)]
 }
 
+/** ENG-2229 — the contrast a highlight must reach in a strict (deck layout) compose, as body text does. */
+const STRICT_EMPHASIS_CONTRAST = 4.5
+
 function resolveReadableTextColor(params: {
   preferred: string
   backgrounds: string[]
   fallbacks: string[]
   minimumContrast: number
+  /** ENG-2229 — when no colour reaches the floor, the one that reads best rather than the one asked for. */
+  bestWhenShort?: boolean
 }): { color: string; contrast: number; adjusted: boolean } {
   const requested = isBrandHex(params.preferred) ? params.preferred.toLowerCase() : '#ffffff'
   const requestedContrast = lowerContrastPercentile(requested, params.backgrounds)
@@ -612,6 +621,7 @@ function resolveReadableTextColor(params: {
     .map((color) => ({ color, contrast: lowerContrastPercentile(color, params.backgrounds) }))
     .sort((left, right) => right.contrast - left.contrast)[0]
   if (!winner || winner.contrast < params.minimumContrast) {
+    if (params.bestWhenShort && winner && winner.contrast > requestedContrast) return { ...winner, adjusted: true }
     return { color: requested, contrast: requestedContrast, adjusted: false }
   }
   return { ...winner, adjusted: winner.color !== requested }
@@ -960,6 +970,12 @@ export interface ComposeSatoriSlideParams {
   underCopyGradient?: { scrims: ReferenceScrim[] }
   /** ENG-2229 — also return the fitted photo alone (`picture`), before any fade: the deck layout saves it. */
   keepPicture?: boolean
+  /**
+   * ENG-2229 (Andre, 21 Nov: "there must always be contrast") — the deck layout's stricter legibility: a highlight
+   * colour that does not reach the headline's contrast is drawn in the headline's own colour, and the eyebrow's colour
+   * is checked like body text. Absent: today's behaviour for every other renderer.
+   */
+  strictLegibility?: boolean
 }
 
 export type SatoriTextItemSlot = 'headline' | 'eyebrow' | 'body' | 'secondary_body'
@@ -1175,7 +1191,21 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
       minimumContrast: 3,
     })
     const color = resolvedColor.color
-    const emphasisColor = resolvedEmphasis.color
+    // ENG-2229 — strict: the highlight must read as clearly as body text (4.5). A brand accent that does not ("EURO 2016",
+    // an olive that cleared 3 on a dark photo and still looked dim) is drawn in the headline's own colour.
+    const strictEmphasis = params.strictLegibility
+      ? resolveReadableTextColor({
+          preferred: requestedEmphasisColor,
+          backgrounds: headlinePanel ? [headlinePanel.color] : sampledBackgrounds,
+          fallbacks: [theme.accent],
+          minimumContrast: STRICT_EMPHASIS_CONTRAST,
+        })
+      : null
+    const strictEmphasisReads = Boolean(strictEmphasis && strictEmphasis.contrast >= STRICT_EMPHASIS_CONTRAST)
+    const emphasisColor = !strictEmphasis ? resolvedEmphasis.color : strictEmphasisReads ? strictEmphasis.color : color
+    if (strictEmphasis) {
+      metrics.colorsUsed.headlineEmphasisContrast = strictEmphasisReads ? strictEmphasis.contrast : resolvedColor.contrast
+    }
     const anchor = anchorX(slot, box)
     metrics.fontsUsed.headline = fontFamily
     const phrase = (params.slide.highlightPhrase ?? '').trim()
@@ -1246,13 +1276,25 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
       const eyebrowSize = eyebrowAt.size
       const eyebrowBox = eyebrowSlot ? slotBoxPx(eyebrowSlot.box, width, height) : null
       eyebrowInk = eyebrowInkBox(eyebrowAt)
+      // ENG-2229 — strict: the eyebrow is small text, checked like the body (4.5) against what is under it.
+      let eyebrowColor = theme.accent
+      if (params.strictLegibility) {
+        const ink = eyebrowInk
+        const under = await sampleBackgroundColors(legibilitySurface, {
+          x: Math.max(0, ink.x / width), y: Math.max(0, ink.y / height),
+          width: Math.max(1, Math.min(ink.w, width - ink.x)) / width, height: Math.max(1, Math.min(ink.h, height - ink.y)) / height,
+        }, width, height)
+        const readable = resolveReadableTextColor({ preferred: theme.accent, backgrounds: under, fallbacks: [theme.foreground, theme.accent], minimumContrast: 4.5, bestWhenShort: true })
+        eyebrowColor = readable.color
+        metrics.colorsUsed.eyebrowContrast = readable.contrast
+      }
       pushItem('eyebrow', {
         text: eyebrow,
         x: eyebrowAt.x,
         baseline: eyebrowAt.baseline,
         fontSize: eyebrowSize,
         fontWeight: 700,
-        color: theme.accent,
+        color: eyebrowColor,
         // ENG-2204 — the brand's chosen body face (else its heading face), not a stand-in beside them.
         fontFamily: bodyFace ?? headingFace ?? carouselFamilyFor(slot.typography?.family ?? 'sans'),
         align: slot.align === 'right' ? 'right' : slot.align === 'center' ? 'center' : 'left',

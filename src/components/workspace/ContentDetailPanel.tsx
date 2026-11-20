@@ -3717,20 +3717,33 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     detail: 'This slide\'s words were too long even with extra lines, so some were cut. Shorten them or retry the slide before approving.',
   },
   deck_headline_overflow: {
-    label: 'Headline on more than 2 lines',
-    detail: 'This headline is too long for 2 lines at this carousel\'s size, so it takes more lines at the same size as the other slides. Shorten it if you want it on 2.',
+    label: 'Headline longer than its box',
+    detail: 'This headline is too long for its box in the style\'s layout at this carousel\'s size, so it takes more lines at the same size as the other slides. Shorten it if you want it shorter.',
   },
   deck_body_overflow: {
     label: 'Long body text',
-    detail: 'This slide\'s body was too long for 4 lines, so it takes more at the same size as the other slides. Shorten it if it looks crowded.',
+    detail: 'This slide\'s body is too long for its box in the style\'s layout, so it takes more lines at the same size as the other slides. Shorten it if it looks crowded.',
   },
   deck_headline_shortened: {
     label: 'Headline shortened to fit',
-    detail: 'The headline was too long for 2 lines, so it was rewritten once to fit. The post\'s saved copy keeps the original words. Check the shorter headline still says the right thing.',
+    detail: 'The headline was too long for its box in the style\'s layout, so it was rewritten once to fit. The post\'s saved copy keeps the original words. Check the shorter headline still says the same thing.',
   },
+  deck_words_too_small: {
+    label: 'Text below the readable size',
+    detail: 'This slide\'s template could not fit its words at the carousel\'s size, so they are set smaller than 48 px (headline) or 28 px (body). Shorten them or change the slide before approving.',
+  },
+  // Older deck-layout versions (#2602) still carry this code.
   deck_fade_refused: {
     label: 'Fade could not make the words read',
     detail: 'The picture was too bright for the usual fade behind the words, so the slide uses the style\'s darker panel instead. Check the words read clearly.',
+  },
+  deck_words_low_contrast: {
+    label: 'Words hard to read',
+    detail: 'Some words on this slide are too close in colour to what is behind them, even after a darker panel was tried. Change the picture or the colours before approving.',
+  },
+  deck_size_unmatched: {
+    label: 'Text size differs from the other slides',
+    detail: 'The words would not fit this slide\'s template at the carousel\'s shared size, so they are set at the template\'s own size. Shorten them if they look out of step.',
   },
   style_text_only_slide: {
     label: 'Text-only where the style shows a picture',

@@ -741,3 +741,33 @@ describe('ENG-2229 — a highlight phrase that wraps onto the next line keeps it
     expect(laid.metrics.highlightRun).toBe('rendered')
   })
 })
+
+describe('ENG-2229 — strict legibility (the deck layout): every word reads on what is behind it', () => {
+  const dark = () => sharp({ create: { width: W, height: H, channels: 3, background: '#14161a' } }).png().toBuffer()
+  // An olive accent: it clears 3 against the dark ground and still reads dim (staging, "EURO 2016").
+  const oliveTheme = { background: '#101418', foreground: '#ffffff', accent: '#7c7a3a' }
+  const params = async (strict: boolean): Promise<ComposeSatoriSlideParams> => ({
+    slide: { headline: 'Euro 2016 victory', highlightPhrase: 'Euro 2016', eyebrow: 'Football' },
+    archetype, headlineSlot: slot(), bodySlot: slot({ presence: 'forbidden' }),
+    theme: oliveTheme, width: W, height: H, background: await dark(),
+    ...(strict ? { strictLegibility: true } : {}),
+  })
+  it('a highlight colour under 4.5 is drawn in the headline\'s own colour, and its contrast is recorded', async () => {
+    const laid = await layoutSatoriSlideText(await params(true))
+    const colours = laid.metrics.colorsUsed
+    expect(colours.headlineEmphasis?.toLowerCase()).toBe(colours.headlineBase?.toLowerCase())
+    expect(colours.headlineEmphasisContrast).toBeGreaterThanOrEqual(4.5)
+  })
+  it('the eyebrow is checked like body text: a dim accent becomes a colour that reads', async () => {
+    const laid = await layoutSatoriSlideText(await params(true))
+    const eyebrow = laid.items.find((_, index) => laid.itemSlots[index] === 'eyebrow')
+    expect(eyebrow?.color.toLowerCase()).not.toBe('#7c7a3a')
+    expect(laid.metrics.colorsUsed.eyebrowContrast).toBeGreaterThanOrEqual(4.5)
+  })
+  it('without it, every other renderer draws as before', async () => {
+    const laid = await layoutSatoriSlideText(await params(false))
+    expect(laid.metrics.colorsUsed.headlineEmphasis?.toLowerCase()).toBe('#7c7a3a')
+    expect(laid.metrics.colorsUsed.headlineEmphasisContrast).toBeUndefined()
+    expect(laid.items.find((_, index) => laid.itemSlots[index] === 'eyebrow')?.color).toBe('#7c7a3a')
+  })
+})

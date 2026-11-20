@@ -148,40 +148,37 @@ import {
   isNamedPersonSlideAsset,
   type CarouselRenderSlide,
 } from '@/lib/content/carousel-render-contract'
-import { composeHtmlFallbackSlide, composeHtmlFallbackSlideAtHeadlineSize, loadHtmlCarouselContext, type CarouselContentStageRecord, type HtmlFallbackSlideResult } from '@/lib/content/render-html-carousel'
+import { composeDeckTemplateSlide, composeHtmlFallbackSlide, composeHtmlFallbackSlideAtHeadlineSize, loadHtmlCarouselContext, measureDeckTemplateSlide, storyPictureTextBand, type CarouselContentStageRecord, type HtmlFallbackSlideResult } from '@/lib/content/render-html-carousel'
 import { rescueSlidePicture } from '@/lib/content/carousel-rescue-picture'
 import {
   DECK_BODY_OVERFLOW_CODE,
-  DECK_BODY_OVERFLOW_LINES,
-  DECK_HEADLINE_MAX_LINES,
   DECK_HEADLINE_OVERFLOW_CODE,
-  DECK_HEADLINE_OVERFLOW_LINES,
   DECK_HEADLINE_SHORTENED_CODE,
   DECK_LAYOUT_VERSION,
   DECK_NO_PICTURE_CODE,
   DECK_PICTURE_CONCURRENCY,
+  DECK_SIZE_UNMATCHED_CODE,
   DECK_SUMMARY_CODES,
   DECK_TYPE_LIMITS,
   DECK_WORDS_CUT_CODE,
-  DECK_FADE_REFUSED_CODE,
+  DECK_WORDS_LOW_CONTRAST_CODE,
+  DECK_WORDS_TOO_SMALL_CODE,
   deckHeadlineCapacity,
-  deckHeadlineFits,
-  deckSlideComposeParams,
+  deckSizeGroup,
   deckSlideManifest,
-  fitDeckSlide,
-  fitDeckTypeScale,
+  deckWordsReadable,
+  fitDeckGroupScale,
   readDeckLayoutRecord,
-  withDeckTextStyle,
-  type DeckLayoutContext,
+  type DeckGroupScale,
   type DeckLayoutRecord,
   type DeckLayoutSlideRecord,
-  type DeckSlideInput,
+  type DeckSizeGroup,
   type DeckTypeScale,
 } from '@/lib/content/carousel-deck-layout'
-import { rewriteCarouselCopyRemembering } from '@/lib/content/carousel-copy-fit'
+import { resolveCarouselCopySlots, rewriteCarouselCopyRemembering } from '@/lib/content/carousel-copy-fit'
 import { OPERATOR_WORDS_FIELDS, readOperatorWordFields } from '@/lib/content/carousel-copy-meaning'
 import { PHOTO_NOTE_NOT_FOLLOWED_CODE, photoNoteFollowed, readSlidePhotoRequest } from '@/lib/content/carousel-slide-photo-request'
-import { referenceSlideHasPictureBox } from '@/lib/content/carousel-style-profile'
+import { carouselSlideClassForArchetypeRole, referenceSlideHasPictureBox, resolveCarouselReferenceEntry } from '@/lib/content/carousel-style-profile'
 import { referencePrewarmTimings } from '@/lib/content/carousel-reference-prewarm'
 import { carouselCopyFingerprint } from '@/lib/content/carousel-no-photo-slides'
 import { classifyImageErrorMessage, pictureFailureRecord } from '@/lib/ai/image-failure-class'
@@ -1656,6 +1653,20 @@ export async function loadRepaintSource(
   return { ok: true, source: { variantId: row.id, positions, keptFrom, imageUrls, slides, layoutMetrics, photoUrls, ...(anchorVariantId ? { anchorVariantId } : {}), ...(deckLayout ? { deckLayout } : {}) } }
 }
 
+/**
+ * ENG-2060 — the style-set slide a slide's template is drawn from: its manifest's LAYOUT anchor, else its own STYLE
+ * reference, only a brand style set's (one with an asset id); never the deck anchor; none for an end card. ENG-2229 —
+ * shared by the painted path's template slides and the deck layout, so both draw a slide from the same template.
+ */
+/** ENG-2229 — a partial redo of a deck set with the earlier, fixed test layout. */
+const DECK_OLD_LAYOUT_REDO_ERROR = 'This carousel was made with an earlier test layout. Make the whole carousel again instead of redoing some slides.'
+
+function templateReferencePosition(manifest: CarouselReferenceManifest | undefined, slide: Pick<CarouselRenderSlide, 'endCard'>): number | undefined {
+  if (!manifest || slide.endCard) return undefined
+  const own = (role: 'layout' | 'style') => manifest.entries.find((entry) => entry.role === role && !isDeckReference(entry) && Boolean(entry.sourceAssetId))
+  return (own('layout') ?? own('style'))?.position
+}
+
 export interface RenderAiReferenceCarouselResult {
   ok: boolean
   skipped?: boolean
@@ -1745,6 +1756,10 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     })
     if (!loaded.ok) return { ok: false, rendered: 0, total: 0, imageUrls: [], error: loaded.error }
     repaintSource = loaded.source
+    // ENG-2229 — a deck from the earlier test layout is never partly redone in the new one: refused before anything is spent.
+    if (repaintSource.deckLayout && repaintSource.deckLayout.version !== DECK_LAYOUT_VERSION) {
+      return { ok: false, rendered: 0, total: 0, imageUrls: [], error: DECK_OLD_LAYOUT_REDO_ERROR }
+    }
   }
   // ENG-983 — a repaint never places a photo a kept slide shows; ENG-453 — nor, when a redo asked for a
   // different picture, one the redone slide showed.
@@ -2052,67 +2067,168 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     }
   }
 
-  // ENG-2229 — the deck layout: every slide's text-free picture, every word set by the compositor at one size.
+  // ENG-2229 — the deck layout (Andre, 21 Nov): every slide in its own style-set template, its words set by the
+  // compositor at one headline and body size for the inside slides and the cover's own, readable on what is behind them.
   const renderDeckLayoutSlides = async (): Promise<DeckLayoutRecord> => {
+    const source = repaintSource?.deckLayout
+    if (source && source.version !== DECK_LAYOUT_VERSION) throw new Error(DECK_OLD_LAYOUT_REDO_ERROR)
     const brandMarkUrl = context.input.theme.brandMarkUrl
     const logo = brandMarkUrl
       ? await downloadImageAsBase64(brandMarkUrl).then((downloaded) => (downloaded ? Buffer.from(downloaded.base64, 'base64') : undefined)).catch(() => undefined)
       : undefined
-    // The deck draws its words in their real boxes, as the template does: the painted allowances never apply.
     const meaning = context.copyMeaning ? { ...context.copyMeaning, painted: false } : undefined
+    const styleProfile = context.input.styleProfile
+    const canvas = { width: WIDTH, height: HEIGHT }
     const deckSlides = context.input.slides
-    const source = repaintSource?.deckLayout
-    const baseContext: DeckLayoutContext = {
-      styleProfile: context.input.styleProfile,
-      theme: context.input.theme,
-      width: WIDTH,
-      height: HEIGHT,
-      ...(logo ? { logo } : {}),
-      ...(meaning ? { meaning } : {}),
-    }
-    // Every slide set one way: the cover's alignment, capitals, faces and colours. A redo of a deck drawn before
-    // that (version 1) keeps each slide's own look, so its kept slides and its redone ones still match.
-    const layoutContext = source?.version === 1 ? baseContext : withDeckTextStyle(baseContext, deckSlides)
     const indexes = repaintIndexes ?? deckSlides.map((_, index) => index)
     const positionAt = (index: number) => deckSlides[index].position
-    /** The words each slide is drawn with: the writer's, or the deck's shortened headline. */
-    const drawn = new Map<number, Pick<CarouselRenderSlide, 'headline' | 'highlightPhrase'>>()
-    const inputOf = (index: number): DeckSlideInput => ({ slide: { ...deckSlides[index], ...(drawn.get(index) ?? {}) } })
-    const sizeOf = (index: number) => (deckSlides[index].endCard ? 'end_card' : 'story')
-    // A repaint is drawn at its source's sizes, so its kept slides still match; a new deck takes the largest that fits.
-    const sized = () => {
-      if (source) {
-        const scale: DeckTypeScale = { headlinePx: source.headline_px, bodyPx: source.body_px }
-        const headlineOverflow = indexes.filter((index) => sizeOf(index) === 'story'
-          && !deckHeadlineFits(inputOf(index), scale, layoutContext)).map(positionAt)
-        const bodyOverflow = indexes.filter((index) => sizeOf(index) === 'story' && !headlineOverflow.includes(positionAt(index))
-          && !fitDeckSlide(inputOf(index), scale, layoutContext)).map(positionAt)
-        return { scale, naturalHeadlinePx: scale.headlinePx, headlineOverflow, bodyOverflow }
-      }
-      return fitDeckTypeScale(deckSlides.map((_, index) => inputOf(index)), layoutContext)
-    }
-    let fit = sized()
+    const indexOf = (position: number) => deckSlides.findIndex((slide) => slide.position === position)
 
-    // A headline too long for 2 lines at the smallest size gets ONE shorter rewrite (Andre, 20 Nov); never the
+    // Each slide drawn from the style-set slide the style set assigns it, as the painted path's template slides are.
+    const routing = await buildCarouselReferenceManifests({
+      client: params.serviceClient,
+      input: context.input,
+      styleReferenceAssetIds: context.styleReferenceAssetIds,
+      adHocStyleReferenceUrls: context.adHocStyleReferenceUrls,
+      signedStyleReferenceUrls: context.signedStyleReferenceUrls,
+      mode: referenceMode,
+    }).catch(() => [] as CarouselReferenceManifest[])
+    const routed = deckSlides.map((slide, index): CarouselRenderSlide => {
+      const position = templateReferencePosition(routing[index], slide)
+      return position === undefined ? slide : { ...slide, routedReferencePosition: position }
+    })
+    const slotsOf = (slide: CarouselRenderSlide) => resolveCarouselCopySlots(styleProfile, slide, {
+      hasBrandMark: Boolean(brandMarkUrl?.trim()),
+      logoPlacement: context.input.theme.logoPlacement,
+      canvas,
+      ...(meaning ? { meaning } : {}),
+    })
+
+    const pictureBytes = async (url: string): Promise<Buffer | undefined> => {
+      const data = /^data:image\/[a-z+.-]+;base64,(.+)$/i.exec(url.trim())
+      if (data) return Buffer.from(data[1], 'base64')
+      const downloaded = await downloadImageAsBase64(url).catch(() => null)
+      return downloaded ? Buffer.from(downloaded.base64, 'base64') : undefined
+    }
+    type DeckPicture = { bytes?: Buffer; protect?: NormalizedBox[]; slide: CarouselRenderSlide; codes: string[]; rescued?: 'stock' | 'ai' }
+    const pictureFor = async (index: number): Promise<DeckPicture> => {
+      const slide = routed[index]
+      if (slide.endCard) return { slide, codes: [] }
+      const real = approvedPhotoBytes(slide)
+      if (real) return { bytes: real, protect: await photoTextOf(real, slide.asset), slide, codes: [] }
+      const own = slide.resolvedImageUrl ? await pictureBytes(slide.resolvedImageUrl) : undefined
+      if (own) return { bytes: own, slide, codes: [] }
+      // "No illustrations" with no real photo: text only, as asked (ENG-856); never a stand-in picture.
+      if (paintsNoPictureByRequest(slide.asset.reasonCodes)) return { slide, codes: [] }
+      // A slide whose template has no picture box keeps its plain page.
+      if (!referenceSlideHasPictureBox(styleProfile, slide)) return { slide, codes: [] }
+      const note = slideNotes.get(slide.position)
+      const band = storyPictureTextBand(resolveCarouselReferenceEntry(styleProfile, slide)?.layout, slide) ?? (() => {
+        // No measured layout: the band the template's own text boxes take.
+        const slots = slotsOf(slide)
+        const boxes = [slots.headline, slots.body].filter((slot) => slot.presence !== 'forbidden').map((slot) => slot.box)
+        if (boxes.length === 0) return undefined
+        const top = Math.max(0, Math.min(...boxes.map((box) => box.y)) - 0.03)
+        const bottom = Math.min(1, Math.max(...boxes.map((box) => box.y + box.height)) + 0.03)
+        return { top: Math.round(top * 100), bottom: Math.round(bottom * 100) }
+      })()
+      const rescued = await rescueSlidePicture({
+        slide,
+        total: deckSlides.length,
+        articleTitle: deckSlides[0]?.headline ?? slide.headline,
+        queries: note ? [note] : [],
+        ...(note ? { pictureWanted: note } : {}),
+        ...(params.deadlineAt === undefined ? {} : { deadlineAt: params.deadlineAt }),
+        attribution: paintAttribution,
+        avoidStock: rescuedStockPages,
+        // Where the template sets the words over the picture: the picture keeps that band calm.
+        ...(band && band !== 'outside' ? { textBand: band } : {}),
+        pictureRegister: noPhotoPictureRegister({ photoPolicy: context.photoPolicy, noIllustrations: context.noIllustrations, reasonCodes: slide.asset.reasonCodes }),
+      }).catch((error) => {
+        console.warn('[ai-reference-carousel] deck layout: no picture for slide', { position: slide.position, error: error instanceof Error ? error.message : String(error) })
+        return null
+      })
+      const rescuedBytes = rescued ? await pictureBytes(rescued.resolvedImageUrl) : undefined
+      if (rescued && rescuedBytes) {
+        return { bytes: rescuedBytes, slide: { ...slide, resolvedImageUrl: rescued.resolvedImageUrl, asset: rescued.asset }, codes: [], rescued: rescued.kind }
+      }
+      return { slide, codes: [DECK_NO_PICTURE_CODE] }
+    }
+    // Pictures first: whether a slide has one decides its layout (its picture box, or its plain page). A few at a time,
+    // so a deck with no photos does not hit the providers' rate limits at once.
+    const pictures = new Map<number, DeckPicture>()
+    const measured = repaintIndexes ? new Set(indexes) : new Set(deckSlides.map((_, index) => index))
+    const pictureIndexes = [...measured]
+    let nextPicture = 0
+    await Promise.all(Array.from({ length: Math.min(DECK_PICTURE_CONCURRENCY, pictureIndexes.length) }, async () => {
+      while (nextPicture < pictureIndexes.length) {
+        const index = pictureIndexes[nextPicture++]
+        pictures.set(index, await pictureFor(index))
+      }
+    }))
+
+    /** The words each slide is drawn with: the writer's, or the deck's one shortened headline. */
+    const drawn = new Map<number, Pick<CarouselRenderSlide, 'headline' | 'highlightPhrase'>>()
+    const slideAt = (index: number): CarouselRenderSlide => ({ ...(pictures.get(index)?.slide ?? routed[index]), ...(drawn.get(index) ?? {}) })
+    const groupOf = (index: number): DeckSizeGroup => {
+      const slide = routed[index]
+      const templateClass = resolveCarouselReferenceEntry(styleProfile, slide)?.slideClass
+        ?? carouselSlideClassForArchetypeRole(slotsOf(slide).archetype.role)
+      return deckSizeGroup(slide, templateClass)
+    }
+    const measure = (position: number, sizes: DeckTypeScale) => {
+      const index = indexOf(position)
+      return measureDeckTemplateSlide({ context, slide: slideAt(index), hasPicture: Boolean(pictures.get(index)?.bytes), headlinePx: sizes.headlinePx, bodyPx: sizes.bodyPx })
+    }
+    const coverCap = (index: number) => {
+      const slots = slotsOf(routed[index])
+      const own = slots.headline.typography?.sizePx ?? slots.archetype.headingSizePx
+      return Math.min(DECK_TYPE_LIMITS.coverHeadlineMaxPx, Math.max(DECK_TYPE_LIMITS.headlineCapPx, own))
+    }
+    // A redo is drawn at its source's sizes, so its kept slides still match; a new deck takes the largest that fits.
+    const sizeGroup = (group: 'cover' | 'inside'): DeckGroupScale => {
+      const members = [...measured].filter((index) => groupOf(index) === group)
+      const positions = members.map(positionAt)
+      const fixed: DeckTypeScale | undefined = source
+        ? group === 'cover'
+          ? { headlinePx: source.cover_headline_px ?? source.headline_px, bodyPx: source.cover_body_px ?? source.body_px }
+          : { headlinePx: source.headline_px, bodyPx: source.body_px }
+        : undefined
+      if (fixed) {
+        return {
+          scale: fixed,
+          naturalHeadlinePx: fixed.headlinePx,
+          headlineOverflow: positions.filter((position) => !measure(position, fixed).headline),
+          bodyOverflow: positions.filter((position) => !measure(position, fixed).body),
+        }
+      }
+      const caps = { headlinePx: group === 'cover' && members.length > 0 ? coverCap(members[0]) : DECK_TYPE_LIMITS.headlineCapPx, bodyPx: DECK_TYPE_LIMITS.bodyCapPx }
+      return fitDeckGroupScale(positions, measure, caps)
+    }
+    let scales = { cover: sizeGroup('cover'), inside: sizeGroup('inside') }
+
+    // A headline too long for its template box even at the minimum gets ONE shorter rewrite (Andre, 20 Nov); never the
     // operator's own words, and only with time left before the deadline.
     const storedCopy = context.carouselCopy?.slides as Array<{ copy_policy?: { operator_fields?: unknown } } | undefined> | undefined
     const operatorHeadline = (index: number) => (meaning?.exactCopy ? OPERATOR_WORDS_FIELDS : meaning?.operatorCopy
       ? readOperatorWordFields(storedCopy?.[positionAt(index) - 1]?.copy_policy?.operator_fields)
       : []).includes('headline')
     const rewriteTime = () => params.deadlineAt === undefined || Date.now() + 45_000 <= params.deadlineAt
-    const shortenHeadline = async (index: number): Promise<void> => {
+    const shortenHeadline = async (index: number, group: DeckGroupScale): Promise<void> => {
       if (operatorHeadline(index) || !rewriteTime()) return
-      const slide = deckSlides[index]
-      // Asked for the room 2 lines have where it will be kept (the floor; a repaint, its source's size). The size
-      // search then takes the largest size every headline fits, so the deck settles no lower than it must.
-      const capacity = deckHeadlineCapacity(source ? fit.scale.headlinePx : DECK_TYPE_LIMITS.headlineFloorPx, {
-        uppercase: deckSlideComposeParams(inputOf(index), fit.scale, layoutContext).archetype.headingUppercase === true,
-        width: WIDTH,
+      const slide = slideAt(index)
+      const slots = slotsOf(slide)
+      // Asked for, and kept at, the room its template box has at the minimum (a redo: at its source's size).
+      const target: DeckTypeScale = source ? group.scale : { headlinePx: DECK_TYPE_LIMITS.headlineFloorPx, bodyPx: DECK_TYPE_LIMITS.bodyFloorPx }
+      const capacity = deckHeadlineCapacity(target.headlinePx, {
+        uppercase: slots.archetype.headingUppercase === true,
+        boxWidthPx: slots.headline.box.width * WIDTH,
+        maxLines: slots.safeArea.slots.headline.budget.maxLines,
       })
       const rewritten = await rewriteCarouselCopyRemembering({ previousRefusal: null }, {
         slide,
-        metric: { headlineLines: DECK_HEADLINE_MAX_LINES + 1, bodyLines: 0, fitScale: 1, headlineOverflow: true },
-        profile: context.input.styleProfile,
+        metric: { headlineLines: capacity.maxLines + 1, bodyLines: 0, fitScale: 1, headlineOverflow: true },
+        profile: styleProfile,
         articleTitle: context.articleTitle,
         articleSummary: context.articleSummary,
         reasons: ['headline_overfilled'],
@@ -2127,120 +2243,66 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       // A shorter headline never loses a figure the slide stated: the longer headline is kept instead.
       if (rewritten.droppedFigures?.length) return
       const candidate = { headline: rewritten.headline, highlightPhrase: rewritten.highlightPhrase ?? undefined }
-      // Kept if it fits 2 lines at least at the floor: the deck then settles lower to keep every headline on 2 lines
-      // (Andre, 20 Nov). Staging, 21 Nov: held to the other slides' size, nearly every rewrite of a 60–76 character
-      // headline that had to keep its figures was refused, and the deck took 3-line headlines. A repaint keeps its
-      // source's sizes.
-      const target = source ? fit.scale : { headlinePx: DECK_TYPE_LIMITS.headlineFloorPx, bodyPx: DECK_TYPE_LIMITS.bodyFloorPx }
-      if (fitDeckSlide({ slide: { ...slide, ...candidate } }, target, layoutContext, { bodyMaxLines: DECK_BODY_OVERFLOW_LINES })) drawn.set(index, candidate)
+      drawn.set(index, candidate)
+      if (!measure(positionAt(index), target).headline) drawn.delete(index)
     }
-
-    const pictureBytes = async (url: string): Promise<Buffer | undefined> => {
-      const data = /^data:image\/[a-z+.-]+;base64,(.+)$/i.exec(url.trim())
-      if (data) return Buffer.from(data[1], 'base64')
-      const downloaded = await downloadImageAsBase64(url).catch(() => null)
-      return downloaded ? Buffer.from(downloaded.base64, 'base64') : undefined
+    const overflowing = [...measured].filter((index) => {
+      const group = groupOf(index)
+      return group !== 'end_card' && scales[group].headlineOverflow.includes(positionAt(index))
+    })
+    if (overflowing.length > 0) {
+      await Promise.all(overflowing.map((index) => shortenHeadline(index, scales[groupOf(index) as 'cover' | 'inside'])))
+      // Shortened headlines join the size search: a new deck sizes again.
+      if (drawn.size > 0) scales = { cover: sizeGroup('cover'), inside: sizeGroup('inside') }
     }
-    type DeckPicture = { bytes?: Buffer; protect?: NormalizedBox[]; slide: CarouselRenderSlide; codes: string[]; rescued?: 'stock' | 'ai' }
-    const pictureFor = async (index: number): Promise<DeckPicture> => {
-      const slide = deckSlides[index]
-      if (slide.endCard) return { slide, codes: [] }
-      const real = approvedPhotoBytes(slide)
-      if (real) return { bytes: real, protect: await photoTextOf(real, slide.asset), slide, codes: [] }
-      const own = slide.resolvedImageUrl ? await pictureBytes(slide.resolvedImageUrl) : undefined
-      if (own) return { bytes: own, slide, codes: [] }
-      // "No illustrations" with no real photo: text only, as asked (ENG-856); never a stand-in picture.
-      if (paintsNoPictureByRequest(slide.asset.reasonCodes)) return { slide, codes: [] }
-      const note = slideNotes.get(slide.position)
-      const rescued = await rescueSlidePicture({
-        slide,
-        total: deckSlides.length,
-        articleTitle: deckSlides[0]?.headline ?? slide.headline,
-        queries: note ? [note] : [],
-        ...(note ? { pictureWanted: note } : {}),
-        ...(params.deadlineAt === undefined ? {} : { deadlineAt: params.deadlineAt }),
-        attribution: paintAttribution,
-        avoidStock: rescuedStockPages,
-        // The words sit on the lower half: the picture keeps that band calm.
-        textBand: { top: 45, bottom: 95 },
-        pictureRegister: noPhotoPictureRegister({ photoPolicy: context.photoPolicy, noIllustrations: context.noIllustrations, reasonCodes: slide.asset.reasonCodes }),
-      }).catch((error) => {
-        console.warn('[ai-reference-carousel] deck layout: no picture for slide', { position: slide.position, error: error instanceof Error ? error.message : String(error) })
-        return null
-      })
-      const rescuedBytes = rescued ? await pictureBytes(rescued.resolvedImageUrl) : undefined
-      if (rescued && rescuedBytes) {
-        return { bytes: rescuedBytes, slide: { ...slide, resolvedImageUrl: rescued.resolvedImageUrl, asset: rescued.asset }, codes: [], rescued: rescued.kind }
-      }
-      return { slide, codes: [DECK_NO_PICTURE_CODE] }
-    }
-
-    // The pictures and the rewrites side by side: neither needs the other. Pictures are asked for a few at a time,
-    // so a deck with no photos does not hit the providers' rate limits at once.
-    const pictures = new Map<number, DeckPicture>()
-    let nextPicture = 0
-    const pictureWorker = async () => {
-      while (nextPicture < indexes.length) {
-        const index = indexes[nextPicture++]
-        pictures.set(index, await pictureFor(index))
-      }
-    }
-    await Promise.all([
-      Promise.all(Array.from({ length: Math.min(DECK_PICTURE_CONCURRENCY, indexes.length) }, pictureWorker)),
-      Promise.all(indexes.filter((index) => fit.headlineOverflow.includes(positionAt(index))).map(shortenHeadline)),
-    ])
-    // Shortened headlines may now share the deck's size search: a new deck sizes again.
-    if (drawn.size > 0) fit = sized()
 
     const savedSlides: DeckLayoutSlideRecord[] = [...keptDeckSlides]
     const fileBase = `CarouselVariants/${params.runId}/${variant.id}`
     const publicUrl = (path: string) => params.serviceClient.storage.from('A47').getPublicUrl(path).data.publicUrl
-    const upload = async (path: string, png: Buffer) => {
-      const { error } = await uploadWithRetry(params.serviceClient, 'A47', path, png, { contentType: 'image/png', upsert: true })
+    const upload = async (path: string, bytes: Buffer, contentType = 'image/png') => {
+      const { error } = await uploadWithRetry(params.serviceClient, 'A47', path, bytes, { contentType, upsert: true })
       if (error) throw new Error(`deck layout upload failed (${path}): ${error.message}`)
       return publicUrl(path)
     }
     await Promise.all(indexes.map(async (index) => {
       const slideStartedAt = Date.now()
-      const picture = pictures.get(index)!
+      const picture = pictures.get(index) ?? { slide: routed[index], codes: [] }
       const position = positionAt(index)
-      const headlineOver = fit.headlineOverflow.includes(position)
-      const bodyOver = fit.bodyOverflow.includes(position)
-      // An end card is not part of the size search: its fixed lines take what room they need at the deck's size.
-      const endCard = Boolean(deckSlides[index].endCard)
-      const options = {
-        ...(headlineOver || endCard ? { headlineMaxLines: DECK_HEADLINE_OVERFLOW_LINES } : {}),
-        ...(bodyOver || endCard ? { bodyMaxLines: DECK_BODY_OVERFLOW_LINES } : {}),
+      const group = groupOf(index)
+      const scale = group === 'end_card' ? undefined : scales[group]
+      const headlineOver = Boolean(scale?.headlineOverflow.includes(position))
+      const bodyOver = Boolean(scale?.bodyOverflow.includes(position))
+      const slide = slideAt(index)
+      const composeOne = async (withPicture: boolean) => {
+        const bytes = withPicture ? picture.bytes : undefined
+        if (!scale) {
+          // An end card keeps its own fit in its template: its fixed lines are not story copy.
+          const result = await composeHtmlFallbackSlide({
+            context, slide: bytes ? slide : { ...slide, resolvedImageUrl: undefined }, logo, keepBody: true, strictLegibility: true,
+            ...(bytes ? { picture: bytes } : {}),
+            ...(params.deadlineAt === undefined ? {} : { deadlineAt: params.deadlineAt }),
+          })
+          return { result, matched: true }
+        }
+        return composeDeckTemplateSlide({
+          context, slide, logo,
+          ...(bytes ? { picture: bytes, ...(picture.protect?.length ? { pictureProtect: picture.protect } : {}) } : {}),
+          headlinePx: scale.scale.headlinePx,
+          bodyPx: scale.scale.bodyPx,
+          ...(params.deadlineAt === undefined ? {} : { deadlineAt: params.deadlineAt }),
+        })
       }
-      const input: DeckSlideInput = {
-        slide: { ...picture.slide, ...(drawn.get(index) ?? {}) },
-        ...(picture.bytes ? { picture: picture.bytes } : {}),
-        ...(picture.protect?.length ? { photoProtect: picture.protect } : {}),
-      }
-      const composeAndUpload = async (withInput: DeckSlideInput) => {
-        const lines = fitDeckSlide(withInput, fit.scale, layoutContext, options)
-        const composeParams = deckSlideComposeParams(withInput, fit.scale, layoutContext, { ...options, ...(lines ? { lines } : {}) })
-        const composed = await composeSatoriCarouselSlide(composeParams)
-        const url = await upload(`${fileBase}/slide-${index + 1}.png`, composed.composite)
-        const backgroundUrl = await upload(`${fileBase}/slide-${index + 1}-bg.png`, composed.background)
-        const pictureUrl = composed.picture ? await upload(`${fileBase}/slide-${index + 1}-picture.png`, composed.picture) : undefined
-        return { composeParams, composed, url, backgroundUrl, pictureUrl }
-      }
-      // One slide that cannot be composed (a damaged picture) is drawn on the brand colour; one that still fails is
-      // left out, so the version is incomplete, never the whole deck lost.
-      let drawnSlide: Awaited<ReturnType<typeof composeAndUpload>>
+      // One slide that cannot be composed (a damaged picture) is drawn with no picture; one that still fails is left
+      // out, so the version is incomplete, never the whole deck lost.
+      let composed: Awaited<ReturnType<typeof composeOne>>
       let pictureDropped = false
       try {
-        drawnSlide = await composeAndUpload(input)
+        composed = await composeOne(true)
       } catch (error) {
         console.warn('[ai-reference-carousel] deck layout: slide could not be composed', { position, error: error instanceof Error ? error.message.slice(0, 200) : String(error) })
-        if (!input.picture) {
-          slideMetadata[index] = { position, status: 'failed', reason_codes: ['deck_slide_failed'], model: 'deck', error: error instanceof Error ? error.message.slice(0, 200) : String(error) }
-          paintProgress.slideFinished()
-          return
-        }
         try {
-          drawnSlide = await composeAndUpload({ slide: input.slide })
+          if (!picture.bytes) throw error
+          composed = await composeOne(false)
           pictureDropped = true
         } catch (retryError) {
           slideMetadata[index] = { position, status: 'failed', reason_codes: ['deck_slide_failed'], model: 'deck', error: retryError instanceof Error ? retryError.message.slice(0, 200) : String(retryError) }
@@ -2248,52 +2310,95 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           return
         }
       }
-      const { composeParams, composed, url, backgroundUrl, pictureUrl } = drawnSlide
+      const { result, matched } = composed
+      // What the template's own fit did to the words, when it ran (an end card, an unmatched slide): on the record, the
+      // review codes and the export's metric, as for the painted path's template slides.
+      const composeParts = templateComposeRecord(result)
+      const url = await upload(`${fileBase}/slide-${index + 1}.png`, result.composite)
+      const backgroundUrl = await upload(`${fileBase}/slide-${index + 1}-bg.png`, result.background)
+      // The picture as given (not cropped): a redraw lays it in the template again.
+      const pictureUrl = picture.bytes && !pictureDropped
+        ? await upload(`${fileBase}/slide-${index + 1}-picture.jpg`, await sharp(picture.bytes).rotate().jpeg({ quality: 90 }).toBuffer(), 'image/jpeg').catch(() => undefined)
+        : undefined
       urls[index] = url
       models.add('deck')
-      // The editable export lays its words on this background, which already carries the fade: no panel of its own.
-      fallbackLayoutMetrics.push({ position, backgroundUrl, textBackdropPainted: true })
+      const referencePosition = slide.routedReferencePosition
+      fallbackLayoutMetrics.push({
+        position,
+        backgroundUrl,
+        ...(referencePosition === undefined ? {} : { referencePosition }),
+        ...composeParts.metric,
+      })
+      const metrics = result.metrics
       savedSlides.push({
         position,
         ...(pictureUrl ? { picture_url: pictureUrl } : {}),
-        manifest: deckSlideManifest({ position, variantId: variant.id, backgroundUrl, ...(brandMarkUrl && logo ? { logoUrl: brandMarkUrl } : {}), composed, composeParams }),
+        manifest: deckSlideManifest({
+          position, variantId: variant.id, backgroundUrl, ...(brandMarkUrl && logo ? { logoUrl: brandMarkUrl } : {}),
+          composed: { textItems: result.textItems ?? [], metrics: metrics! },
+          canvas: { width: WIDTH, height: HEIGHT, background: context.input.theme.background },
+          slotTypes: (() => {
+            const slots = slotsOf(slide)
+            const typeOf = (slot: typeof slots.headline, resolved: typeof slots.safeArea.slots.headline) => ({
+              ...(slot.typography ? { lineHeight: slot.typography.lineHeight, letterSpacingEm: slot.typography.letterSpacingEm } : {}),
+              maxLines: resolved.budget.maxLines,
+            })
+            return { headline: typeOf(slots.headline, slots.safeArea.slots.headline), body: typeOf(slots.body, slots.safeArea.slots.body) }
+          })(),
+        }),
       })
       const shortened = drawn.get(index)
-      const cut = Boolean(composed.metrics.headline?.truncated || composed.metrics.body?.truncated)
+      const cut = Boolean(metrics?.headline?.truncated || metrics?.body?.truncated)
+      // Only a slide drawn at its template's own fit can end up under the readable minimum: it is held for a person.
+      const tooSmall = scale !== undefined && Boolean(
+        (metrics?.headline && metrics.headline.fontSizePx < DECK_TYPE_LIMITS.headlineFloorPx - 0.5)
+        || (metrics?.body && metrics.body.fontSizePx < DECK_TYPE_LIMITS.bodyFloorPx - 0.5),
+      )
       slideMetadata[index] = {
         position,
         status: 'needs_review',
         reason_codes: Array.from(new Set([
           ...picture.codes,
-          ...(pictureDropped ? [DECK_NO_PICTURE_CODE] : []),
-          ...(composed.metrics.underCopyGradient && 'refused' in composed.metrics.underCopyGradient ? [DECK_FADE_REFUSED_CODE] : []),
+          ...(pictureDropped || result.photoDropped ? [DECK_NO_PICTURE_CODE] : []),
           ...(shortened ? [DECK_HEADLINE_SHORTENED_CODE] : []),
           ...(headlineOver ? [DECK_HEADLINE_OVERFLOW_CODE] : []),
           ...(bodyOver ? [DECK_BODY_OVERFLOW_CODE] : []),
           ...(cut ? [DECK_WORDS_CUT_CODE] : []),
+          ...(!matched ? [DECK_SIZE_UNMATCHED_CODE] : []),
+          ...(tooSmall ? [DECK_WORDS_TOO_SMALL_CODE] : []),
+          ...composeParts.codes,
+          ...(metrics && !deckWordsReadable(metrics.colorsUsed) ? [DECK_WORDS_LOW_CONTRAST_CODE] : []),
           ...(picture.rescued ? [picture.rescued === 'stock' ? 'rescue_stock_photo' : 'rescue_ai_picture'] : []),
-          ...contentAssetReviewCodes(input.slide as CarouselRenderSlide),
+          ...contentAssetReviewCodes(slide),
         ])),
         model: 'deck',
         requested_model: 'deck_layout',
-        headline_font_px: composed.metrics.headline?.fontSizePx ?? null,
-        body_font_px: composed.metrics.body?.fontSizePx ?? null,
-        deck_lines: { headline: composed.metrics.headline?.lines ?? 0, body: composed.metrics.body?.lines ?? 0 },
-        // `carousel_copy` keeps the writer's words; the slide shows these (as a template slide's `drawn_copy`).
-        ...(shortened ? { drawn_copy: { headline: shortened.headline, ...(shortened.highlightPhrase ? { highlightPhrase: shortened.highlightPhrase } : {}) } } : {}),
-        content_asset: contentAssetRecord(input.slide as CarouselRenderSlide),
+        deck_group: group,
+        ...(referencePosition === undefined ? {} : { reference_position: referencePosition }),
+        headline_font_px: metrics?.headline?.fontSizePx ?? null,
+        body_font_px: metrics?.body?.fontSizePx ?? null,
+        deck_lines: { headline: metrics?.headline?.lines ?? 0, body: metrics?.body?.lines ?? 0 },
+        ...composeParts.fields,
+        // `carousel_copy` keeps the writer's words; the slide shows these (as a template slide's `drawn_copy`): the
+        // template's own fit when it changed them, else the deck's shortened headline.
+        ...(result.drawnCopy ? { drawn_copy: result.drawnCopy } : shortened ? { drawn_copy: { headline: shortened.headline, ...(shortened.highlightPhrase ? { highlightPhrase: shortened.highlightPhrase } : {}) } } : {}),
+        content_asset: contentAssetRecord(slide),
         ...(picture.slide.asset?.assetType === 'ai_fallback' && picture.slide.asset.imageRegister === 'photographic' ? { picture_register: 'photographic' } : {}),
         ...(picture.rescued ? { rescue_picture: picture.rescued } : {}),
-        colors_used: composed.metrics.colorsUsed,
-        fonts_used: composed.metrics.fontsUsed,
+        ...(metrics ? { colors_used: metrics.colorsUsed, fonts_used: metrics.fontsUsed } : {}),
         timing_ms: { total: Date.now() - slideStartedAt },
       }
       paintProgress.slideFinished()
     }))
+    const coverPositions = deckSlides.map((_, index) => index).filter((index) => groupOf(index) === 'cover')
+    const hasInside = deckSlides.some((_, index) => groupOf(index) === 'inside')
+    // No inside slides: the record's inside sizes are the cover's, so slides added later by a redo match it.
+    const insideScale = hasInside || coverPositions.length === 0 ? scales.inside.scale : scales.cover.scale
     return {
       version: DECK_LAYOUT_VERSION,
-      headline_px: fit.scale.headlinePx,
-      body_px: fit.scale.bodyPx,
+      headline_px: insideScale.headlinePx,
+      body_px: insideScale.bodyPx,
+      ...(coverPositions.length > 0 ? { cover_headline_px: scales.cover.scale.headlinePx, cover_body_px: scales.cover.scale.bodyPx } : {}),
       slides: savedSlides.sort((a, b) => a.position - b.position),
     }
   }
@@ -2534,8 +2639,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       // style reference. Only a brand style set's reference (one with an asset id: the profile's
       // positions are that set's); an operator's attached style keeps today's routing. End cards keep
       // their own look.
-      const ownReference = (role: 'layout' | 'style') => manifest.entries.find((entry) => entry.role === role && !isDeckReference(entry) && Boolean(entry.sourceAssetId))
-      const referencePosition = rescue.slide.endCard ? undefined : (ownReference('layout') ?? ownReference('style'))?.position
+      const referencePosition = templateReferencePosition(manifest, rescue.slide)
       let slide: CarouselRenderSlide = referencePosition === undefined ? rescue.slide : { ...rescue.slide, routedReferencePosition: referencePosition }
       // ENG-2038 (Andre, 11 Nov: "No slide should be empty or have no images") — a picture slide the
       // template would draw with no picture gets one first: a Pexels photo, else a photo-style AI picture.
