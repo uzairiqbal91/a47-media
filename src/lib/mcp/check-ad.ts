@@ -42,8 +42,10 @@ export { fullyDecodePath, ownedStoragePath } from '@/lib/storage/owned-storage-p
 
 const VIDEO_BUCKET = 'ai_videos'
 const DOWNLOAD_CAP_BYTES = 80 * 1024 * 1024
-const QUOTE_TTL_MS = 15 * 60 * 1000
-const QUOTE_TABLE = 'check_ad_quotes'
+export const QUOTE_TTL_MS = 15 * 60 * 1000
+/** The settle row's description: a finished check gives back what it did not use (ENG-2055 replays it). */
+export const CHECK_AD_SETTLE_DESCRIPTION = 'Ad check unused usage'
+export const CHECK_AD_QUOTE_TABLE = 'check_ad_quotes'
 const MISSING_QUOTE = 'Pass the quoteId from the quote. A number by itself does not start the check.'
 const MISMATCHED_QUOTE = 'That quote does not match this ad.'
 const EXPIRED_QUOTE = 'That quote expired. Ask for a new quote.'
@@ -54,7 +56,7 @@ const CHARGE_UNKNOWN = 'We could not tell whether the usage charge went through,
 const TOO_MANY_TRIES = 'That quote was tried too many times. Ask for a new quote.'
 export const CHECK_AD_ID_NOT_FOUND = 'Not found. This account has no item with that id. Pass mediaId for an id from list_library_links. Pass adId for a workspace draft video.'
 /** Charge ids one quote may use. A refunded attempt keeps its id for good, so a retry after a refund moves on to the next. */
-const MAX_CHARGE_ATTEMPTS = 5
+export const MAX_CHARGE_ATTEMPTS = 5
 export const CHECK_AD_UNKNOWN_CHARGE_ALERT = 'check_ad_unknown_charge'
 
 const CHECK_NAMES: Record<AnyCheckId, string> = {
@@ -504,7 +506,7 @@ export function checkAdChargeId(quoteId: string, attempt: number): string {
 }
 
 /** The key the full refund of a failed check is sent with. One per charge id. */
-function returnKey(chargeId: string): string {
+export function returnKey(chargeId: string): string {
   return `${chargeId}:returned`
 }
 
@@ -513,9 +515,9 @@ export function usageDifferenceDedupeId(key: string): string {
   return uuidFromHex(createHash('md5').update(`usage-difference:${key}`).digest('hex'))
 }
 
-type LedgerRow = { type: string; dedupe_id: string; amount?: number }
+export type LedgerRow = { type: string; dedupe_id: string; amount?: number }
 
-async function ledgerRows(client: SupabaseClient, publisherId: string, dedupeIds: string[]): Promise<LedgerRow[] | 'error'> {
+export async function ledgerRows(client: SupabaseClient, publisherId: string, dedupeIds: string[]): Promise<LedgerRow[] | 'error'> {
   try {
     const { data, error } = await client
       .from('credit_transactions')
@@ -640,16 +642,29 @@ async function holdLeft(client: SupabaseClient, publisherId: string, chargeId: s
   return Math.max(0, AD_REVIEW_HOLD_CENTS - settled)
 }
 
-/** What a give-back did. `failed`: not given back, or not known; the hold is still charged. */
-type HoldReturn = 'returned' | 'nothing_left' | 'failed'
+/**
+ * What a give-back did. `returned`: this call or an earlier one (same key, answered -1) gave the hold
+ * back. `nothing_left`: the settle already returned all of it. `failed`: not given back, or not known;
+ * a refund-failure alert is raised and the key still guards a later try.
+ */
+export type HoldReturn = 'returned' | 'nothing_left' | 'failed'
 
 /**
  * Gives back what is left of the hold of a check that did not finish. Keyed, so it runs at most once
  * per charge id. A check that failed after its settle already returned the unused part gives back
  * only the rest, so the person is never left paying for a check they did not get.
+ *
+ * ENG-2055: the hold cleanup job gives back an abandoned hold through this same function and key, so
+ * the job and the check itself can never both refund one charge.
  */
-async function refundHold(client: SupabaseClient, publisherId: string, chargeId: string): Promise<HoldReturn> {
-  const amount = await holdLeft(client, publisherId, chargeId)
+export async function refundHold(
+  client: SupabaseClient,
+  publisherId: string,
+  chargeId: string,
+  /** What is left of the hold, when the caller already read it from the ledger (the cleanup job does). */
+  knownAmount?: number,
+): Promise<HoldReturn> {
+  const amount = knownAmount ?? await holdLeft(client, publisherId, chargeId)
   if (amount <= 0) return 'nothing_left'
   let message: string | null = null
   try { // rpc-trycatch-ok: { error } checked below; try guards a network throw
@@ -715,7 +730,7 @@ function sameBinding(quote: QuoteRow, binding: QuoteBinding): boolean {
 }
 
 function quoteTable(client: SupabaseClient) {
-  return client.from(QUOTE_TABLE)
+  return client.from(CHECK_AD_QUOTE_TABLE)
 }
 
 async function readQuote(client: SupabaseClient, quoteId: string): Promise<QuoteRow | null | 'error'> {
@@ -1030,7 +1045,7 @@ export async function checkAd(
         holdCents: AD_REVIEW_HOLD_CENTS,
         costUsd: review.costUsd ?? 0,
         complete: review.costUsd != null,
-        description: 'Ad check unused usage',
+        description: CHECK_AD_SETTLE_DESCRIPTION,
         usageRef: dedupeUsageRef(dedupeId),
       })
     const resultText = formatAdCheck(review, settled.chargedCents)
