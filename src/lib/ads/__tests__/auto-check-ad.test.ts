@@ -9,6 +9,7 @@ import {
   AUTO_CHECK_ALERT,
   AUTO_CHECK_CLAIM_STALE_MS,
   AUTO_REMAKE_SPEND_CAP_CENTS,
+  BRIEF_FIX_CHECKS,
   MAX_REMAKES,
   autoCheckLine,
   autoCheckMode,
@@ -26,6 +27,7 @@ import {
   type RemakeRow,
 } from '@/lib/ads/auto-check-ad'
 import { AD_CHECK_IDS, type AdCheckId, type AdReview } from '@/lib/ads/ad-review'
+import { usageCents } from '@/lib/usage/prices'
 
 const AD = '11111111-1111-4111-8111-111111111111'
 const OWNER = '22222222-2222-4222-8222-222222222222'
@@ -310,7 +312,7 @@ describe('the remake loop (Tests required, ENG-2049)', () => {
     const h = harness({
       reviews: (_id, call) => {
         if (call === 2) throw new Error('network')
-        return review(['offer'])
+        return review(['hook'])
       },
     })
     h.db.add()
@@ -387,7 +389,7 @@ describe('the re-check rules', () => {
   })
 
   it('the fix is written into the inputs before the remake starts, and earlier fixes stay', async () => {
-    const order: AdCheckId[][] = [['hook'], ['offer'], ['offer']]
+    const order: AdCheckId[][] = [['hook'], ['visual'], ['visual']]
     const h = harness({ reviews: (_id, call) => review(order[call - 1]) })
     const inputs: string[] = []
     const realStart = h.deps.startRemake
@@ -401,7 +403,7 @@ describe('the re-check rules', () => {
     await runToEnd(h)
     expect(inputs[0]).toContain('Fix from the ad check (remake 1): hook: fix the hook')
     expect(inputs[1]).toContain('remake 1): hook: fix the hook')
-    expect(inputs[1]).toContain('Fix from the ad check (remake 2): offer: fix the offer')
+    expect(inputs[1]).toContain('Fix from the ad check (remake 2): visual: fix the visual')
   })
 
   it('a captions fail is flagged for a person, not remade (needs PR 2441)', async () => {
@@ -410,6 +412,33 @@ describe('the re-check rules', () => {
     expect(await runToEnd(h)).toEqual(['flagged'])
     expect(h.starts).toEqual([])
     expect(h.db.rows.get(AD)!.flag_reason).toMatch(/caption re-render/)
+  })
+
+  it('an ad that fails only on offer is flagged at once: no remake, A47 spends only the check (ENG-2095)', async () => {
+    const h = harness({ reviews: () => review(['offer'], ['payoff']) })
+    h.db.add()
+    expect(await runToEnd(h)).toEqual(['flagged'])
+    expect(h.starts).toEqual([])
+    expect(h.db.remakeRows).toEqual([])
+    const row = h.db.rows.get(AD)!
+    expect(row.remakes).toBe(0)
+    expect(row.spent_cents).toBe(usageCents(0.006))
+    expect(row.flag_reason).toMatch(/offer failed: a remake can't add an offer the brief does not give/)
+    expect(h.alerts.map((alert) => alert.kind)).toEqual([AUTO_CHECK_ALERT])
+    expect(BRIEF_FIX_CHECKS).toEqual(['offer'])
+  })
+
+  it('offer plus a fixable fail is remade for the fixable one, then flagged once only offer is left (ENG-2095)', async () => {
+    const order: AdCheckId[][] = [['offer', 'hook'], ['offer']]
+    const h = harness({ reviews: (_id, call) => review(order[call - 1] ?? ['offer']) })
+    h.db.add()
+    expect(await runToEnd(h)).toEqual(['remade', 'flagged'])
+    expect(h.starts).toHaveLength(1)
+    // Only the fixable fail goes into the remake: an offer fix would ask the video model to invent one.
+    expect(h.db.remakeRows.map((r) => r.reason.map((item) => item.check))).toEqual([['hook']])
+    expect(String(h.db.remakeRows[0].input.prompt)).not.toContain('offer:')
+    expect(h.db.rows.get(AD)!.remakes).toBe(1)
+    expect(h.db.rows.get(AD)!.flag_reason).toMatch(/offer failed/)
   })
 
   it('keeps the prompt within the 5000-character limit', () => {

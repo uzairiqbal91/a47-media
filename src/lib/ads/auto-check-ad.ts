@@ -10,7 +10,8 @@
  * - A staff brand's ad is remade, at most `MAX_REMAKES` times, with the fix written into its inputs
  *   first. Every remake goes through the whole check again, and any fail counts toward the same limit.
  *   Only a fail starts a remake, never a warning. A captions fail is flagged for a person for now: the
- *   cheap caption re-render needs ENG-2007 (PR 2441).
+ *   cheap caption re-render needs ENG-2007 (PR 2441). A fail only on offer is flagged too, never remade:
+ *   the fix is in the brief, not the video (ENG-2095).
  *
  * Guards (Ken, 12 Nov):
  * - The count lives on the original ad's row, in the database. A remake is a row in
@@ -60,6 +61,13 @@ export const UNKNOWN_CHECK_COST_CENTS = AD_REVIEW_HOLD_CENTS
  * Caption accuracy (ENG-2135) is here too: a remade video would drift again, the captions need fixing.
  */
 export const CAPTION_FIX_CHECKS: readonly AdCheckId[] = ['captions', 'caption_match']
+
+/**
+ * ENG-2095: checks a remake can't fix, because the fix is in the brief, not the video. An offer the
+ * brief and the product read never gave can't be added by remaking, so an ad whose only fails are here
+ * is flagged for a person at once, and A47 spends only the check (14 Nov: 2 remakes, $17, no change).
+ */
+export const BRIEF_FIX_CHECKS: readonly AdCheckId[] = ['offer']
 
 const WAIT_RETRY_MS = 60 * 1000
 const ERROR_RETRY_MS = 5 * 60 * 1000
@@ -353,11 +361,15 @@ async function remakeOrFlag(
   if (captionFails.length > 0) {
     return flag(deps, row, token, 'captions failed: a caption re-render is needed (not automatic until ENG-2007 merges)', patch, nowIso)
   }
+  if (failing.every((id) => BRIEF_FIX_CHECKS.includes(id))) {
+    return flag(deps, row, token, `${failing.join(', ')} failed: a remake can't add an offer the brief does not give; fix the brief or product page, not the video`, patch, nowIso)
+  }
   if (remakes >= MAX_REMAKES) {
     return flag(deps, row, token, `still failing after ${MAX_REMAKES} remakes`, patch, nowIso)
   }
   const attempt = remakes + 1
-  const reason = reasonFor(review, failing)
+  // A brief-level fix never goes into the video prompt: it would ask the model to invent an offer.
+  const reason = reasonFor(review, failing.filter((id) => !BRIEF_FIX_CHECKS.includes(id)))
   // Every remake builds on the latest inputs, so an earlier fix is kept.
   const previous = (await deps.store.remakes(row.generation_id)).sort((a, b) => b.attempt - a.attempt)[0]
   const input = inputWithFix(previous?.input ?? row.start_input, attempt, reason)
