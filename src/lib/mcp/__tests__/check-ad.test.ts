@@ -4,7 +4,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import { AdReviewUnreadable, type AdReview, type AdReviewBrand, type reviewAdVideo } from '@/lib/ads/ad-review'
+import { AdReviewUnreadable, type AdReview, type AdReviewBrand, type ReelReview, type reviewAdVideo } from '@/lib/ads/ad-review'
 import { LINK_SERVER_ERROR } from '@/lib/mcp/b2c-media-links'
 import {
   adCheckData,
@@ -13,11 +13,13 @@ import {
   checkAdChargeId,
   checkAdQuoteText,
   formatAdCheck,
+  quoteClipPath,
   reviewStoredAd,
   StoredAdUnavailable,
   usageDifferenceDedupeId,
   type CheckAdInput,
 } from '@/lib/mcp/check-ad'
+import { REEL_MODE_STAFF_ONLY } from '@/lib/mcp/reel-mode'
 import { AD_REVIEW_HOLD_CENTS, usageCents } from '@/lib/usage/prices'
 
 const CALLER = '33333333-3333-4333-8333-333333333333'
@@ -1432,5 +1434,122 @@ describe('reviewStoredAd (the automatic make_ad check, ENG-2049)', () => {
     })).rejects.toThrow('no answer')
     expect(cleanup).toHaveBeenCalledOnce()
     expect(client.rpcs).not.toContain('deduct_credits')
+  })
+})
+
+describe('checkAd in Reel mode (ENG-2037)', () => {
+  const pass = { pass: true, reason: 'Fine.' }
+  function reelReview(): ReelReview {
+    return {
+      v: 8,
+      promptHash: 'reel',
+      mode: 'reel',
+      checks: {
+        brand: pass,
+        hook: pass,
+        promise: pass,
+        pacing: { pass: true, status: 'warn', reason: 'One still shot from 4 to 12 seconds.', at: '0:04-0:12', whyNotFail: 'Pacing is set to warn, not fail.' },
+        payoff: pass,
+        send: { pass: false, reason: 'Add "Send this to…" before the end.' },
+        loop: pass,
+        length: pass,
+        captions: pass,
+        audio: pass,
+        visual: pass,
+        caption_match: { pass: true, status: 'skipped', reason: 'Nobody speaks.' },
+      },
+      overall: 'fail',
+      reason: 'Failed send line.',
+      durationSeconds: 17,
+      hasAudio: true,
+      platform: 'reels',
+      costUsd: 0.012,
+      model: 'google/gemini-4-argon',
+      attempts: 1,
+    }
+  }
+  function mediaClient() {
+    return fakeClient((table, filters) => {
+      if (table === 'ai_video_generations' && filters.publisher_id === CALLER && filters.id === MEDIA) {
+        return { data: mediaRow(CALLER), error: null }
+      }
+      return { data: null, error: null }
+    })
+  }
+
+  it('binds a quote to its mode, runs the Reel check and reports the Reel checks with mode and version', async () => {
+    const client = mediaClient()
+    const review = vi.fn(async () => reviewFixture())
+    const reviewReel = vi.fn(async (_params: object) => reelReview())
+    const options = {
+      client: client as unknown as SupabaseClient,
+      actor: staff,
+      review,
+      reviewReel,
+      prepareVideo: vi.fn(async () => ({ path: '/tmp/ad.mp4', cleanup: async () => undefined })),
+      now: () => 1_700_000_000_000,
+    }
+    const quoted = await checkAd(CALLER, { mediaId: MEDIA, platform: 'reels', mode: 'reel' }, options)
+    const quoteId = quoteIdFrom(quoted.text)
+
+    // A Reel quote cannot run as an ad, and nothing is charged.
+    const asAd = await checkAd(CALLER, { mediaId: MEDIA, platform: 'reels', quoteId }, options)
+    expect(asAd.error).toBe(true)
+    expect(asAd.text).toContain('does not match')
+    expect(client.rpcs).not.toContain('deduct_credits')
+
+    const done = await checkAd(CALLER, { mediaId: MEDIA, platform: 'reels', mode: 'reel', quoteId }, options)
+    expect(review).not.toHaveBeenCalled()
+    expect(reviewReel).toHaveBeenCalledOnce()
+    expect(reviewReel).toHaveBeenCalledWith(expect.objectContaining({ platform: 'reels' }))
+    expect(done.text).toBe([
+      'This Reel did not pass.',
+      'send line: Add "Send this to…" before the end.',
+      'Warning, pacing: One still shot from 4 to 12 seconds. (at 0:04-0:12)',
+    ].join('\n'))
+    expect(done.structured).toMatchObject({ mode: 'reel', version: 8, overall: 'fail' })
+    expect(done.structured?.checks.map((check) => check.check)).toEqual([
+      'brand', 'hook', 'promise', 'pacing', 'payoff', 'send line', 'loop', 'length', 'captions', 'audio quality', 'visual quality', 'caption accuracy',
+    ])
+    expect(done.structured?.checks.find((check) => check.check === 'pacing')).toMatchObject({ status: 'warn', pass: true })
+  })
+
+  it('keeps the ad quote key and the ad check in ad mode, so quotes made before Reel mode still match', async () => {
+    const client = mediaClient()
+    const review = vi.fn(async () => reviewFixture())
+    const reviewReel = vi.fn(async () => reelReview())
+    const options = {
+      client: client as unknown as SupabaseClient,
+      actor: staff,
+      review,
+      reviewReel,
+      prepareVideo: vi.fn(async () => ({ path: '/tmp/ad.mp4', cleanup: async () => undefined })),
+    }
+    const quoted = await checkAd(CALLER, { mediaId: MEDIA }, options)
+    expect(quoteClipPath(`${CALLER}/clip.mp4`, 'ad')).toBe(`${CALLER}/clip.mp4`)
+    expect(quoteClipPath(`${CALLER}/clip.mp4`, 'reel')).toBe(`${CALLER}/clip.mp4#reel`)
+    const done = await checkAd(CALLER, { mediaId: MEDIA, quoteId: quoteIdFrom(quoted.text) }, options)
+    expect(review).toHaveBeenCalledOnce()
+    expect(reviewReel).not.toHaveBeenCalled()
+    expect(done.text.startsWith('This ad')).toBe(true)
+    expect(done.structured).not.toHaveProperty('mode')
+  })
+
+  it('refuses Reel mode for a customer before anything is read, quoted or charged (ENG-2058)', async () => {
+    const client = fakeClient(() => {
+      throw new Error('should not read')
+    })
+    const review = vi.fn()
+    const reviewReel = vi.fn()
+    const outcome = await checkAd(
+      CALLER,
+      { mediaId: MEDIA, mode: 'reel' },
+      { client: client as unknown as SupabaseClient, actor: { role: 'b2c' }, review, reviewReel },
+    )
+    expect(outcome).toEqual({ text: REEL_MODE_STAFF_ONLY, error: true })
+    expect(review).not.toHaveBeenCalled()
+    expect(reviewReel).not.toHaveBeenCalled()
+    expect(client.queries).toEqual([])
+    expect(client.rpcs).toEqual([])
   })
 })

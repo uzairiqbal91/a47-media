@@ -4,7 +4,9 @@
  * version 4 the call also carries close-together frames for visual quality).
  *
  *   npx tsx scripts/ad-check-rerun.ts                    # dry run: lists what it would check, no call
- *   npx tsx scripts/ad-check-rerun.ts --apply --cap 1.00 [--spent 0.05] [--video <ad_test_videos.id>]
+ *   npx tsx scripts/ad-check-rerun.ts --apply --cap 1.00 [--spent 0.05] [--video <ad_test_videos.id>] [--mode reel]
+ *
+ * `--mode reel` (ENG-2037) checks each video as an organic Reel instead of an ad; the run row says so.
  *
  * Each run adds one `ad_check_runs` row (append-only): what the checker was given, the parsed result,
  * the model's full answers, cost and time. `ad_test_videos.ai_check` is never changed. Each model call
@@ -16,7 +18,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 
-import { AD_REVIEW_LEDGER_OPERATION, adReviewBrandBlock, adReviewUserText, reviewAdVideo } from '../src/lib/ads/ad-review'
+import { AD_REVIEW_LEDGER_OPERATION, adReviewBrandBlock, adReviewUserText, reviewVideo } from '../src/lib/ads/ad-review'
 import { loadAdReviewBrand } from '../src/lib/ads/ad-review-brand'
 import { checkRunRow, planForReview, type AdCheckRunInput } from '../src/lib/ads/ad-review-trace'
 import { recordOpenRouterCost } from '../src/lib/ai/openrouter-cost-ledger'
@@ -54,6 +56,7 @@ async function main() {
   let spent = Number(arg('spent') ?? '0')
   if (!Number.isFinite(cap) || !Number.isFinite(spent)) throw new Error('--cap and --spent take dollar amounts.')
   const only = arg('video')
+  const mode = arg('mode') === 'reel' ? 'reel' : 'ad'
   const service = stagingClient()
 
   let q = service
@@ -92,10 +95,11 @@ async function main() {
       const plan = planForReview(row.plan)
       const rawAnswers: string[] = []
       const ledger: Array<Promise<unknown>> = []
-      const review = await reviewAdVideo({
+      const review = await reviewVideo({
         videoPath,
         brand,
         platform: 'tiktok',
+        mode,
         workspaceId: row.client_workspace_id,
         plan,
         onCompletion: (completion) => {
@@ -120,8 +124,9 @@ async function main() {
         plan,
         lessons: [],
         productPhotos: [],
-        userText: adReviewUserText({ brand, platform: review.platform, durationSeconds: review.durationSeconds, hasAudio: review.hasAudio, plan, motion: review.motion }),
+        userText: adReviewUserText({ brand, platform: review.platform, durationSeconds: review.durationSeconds, hasAudio: review.hasAudio, plan, motion: review.motion, ...(mode === 'reel' ? { mode } : {}) }),
         motion: review.motion ?? null,
+        mode,
       }
       const { data: saved, error: insertError } = await service
         .from('ad_check_runs')

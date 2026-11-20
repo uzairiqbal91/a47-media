@@ -6,21 +6,26 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { z } from 'zod'
 
 import {
-  AD_CHECK_IDS,
   AD_REVIEW_LEDGER_OPERATION,
   AD_REVIEW_NO_SOUND,
   AdReviewUnreadable,
   reviewAdVideo,
-  type AdCheckId,
+  reviewCheck,
+  reviewCheckIds,
+  reviewReelVideo,
   type AdPlatform,
   type AdReview,
   type AdReviewBrand,
+  type AnyAdReview,
+  type AnyCheckId,
 } from '@/lib/ads/ad-review'
 import { loadAdReviewBrand } from '@/lib/ads/ad-review-brand'
+import { AD_MODES, type AdMode } from '@/lib/ads/ad-templates'
 import { isAllowedClientVideoDownloadUrl } from '@/lib/ai/ai-video-providers'
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
 import { LINK_NOT_READY, LINK_SERVER_ERROR } from '@/lib/mcp/b2c-media-links'
 import { downloadBoundedVideo, writeStreamCapped } from '@/lib/net/download-bounded-video'
+import { reelModeRefusal } from '@/lib/mcp/reel-mode'
 import { assertToolAllowed, mcpToolActorForPublisher, type McpToolActor } from '@/lib/mcp/tool-access'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
@@ -52,7 +57,7 @@ export const CHECK_AD_ID_NOT_FOUND = 'Not found. This account has no item with t
 const MAX_CHARGE_ATTEMPTS = 5
 export const CHECK_AD_UNKNOWN_CHARGE_ALERT = 'check_ad_unknown_charge'
 
-const CHECK_NAMES: Record<AdCheckId, string> = {
+const CHECK_NAMES: Record<AnyCheckId, string> = {
   brand: 'brand',
   hook: 'hook',
   offer: 'offer',
@@ -63,12 +68,18 @@ const CHECK_NAMES: Record<AdCheckId, string> = {
   audio: 'audio quality',
   visual: 'visual quality',
   caption_match: 'caption accuracy',
+  promise: 'promise',
+  pacing: 'pacing',
+  send: 'send line',
+  loop: 'loop',
 }
 
 export const checkAdInputSchema = z.object({
   adId: z.uuid().optional(),
   mediaId: z.uuid().optional(),
   platform: z.enum(['tiktok', 'reels', 'shorts', 'meta_feed']).optional(),
+  /** ENG-2037 — `ad` (default) checks a paid ad; `reel` (staff only) checks an organic Reel. */
+  mode: z.enum(AD_MODES).optional(),
   confirmedUsageCents: z.number().int().min(0).max(1_000_000).optional(),
   quoteId: z.uuid().optional(),
 })
@@ -102,6 +113,8 @@ type CheckAdOptions = {
   /** The caller's role. Looked up when omitted. The handler passes the actor it already checked. */
   actor?: McpToolActor
   review?: typeof reviewAdVideo
+  /** ENG-2037 — the Reel check, for `mode: 'reel'`. Tests inject it. */
+  reviewReel?: typeof reviewReelVideo
   loadBrand?: (client: SupabaseClient, workspaceId: string) => Promise<AdReviewBrand>
   prepareVideo?: (clip: OwnedClip) => Promise<{ path: string; cleanup: () => Promise<void> }>
   createId?: () => string
@@ -131,6 +144,15 @@ type QuoteRow = {
   result_text: string | null
 }
 
+/**
+ * ENG-2037 — the stored quote key for a clip in a mode. Ad mode keeps the plain path, so quotes made
+ * before Reel mode still match. A Reel quote carries a `#reel` suffix, so a quote for one mode never
+ * runs the other. The key is only compared, never used to read the file. No table change is needed.
+ */
+export function quoteClipPath(clipPath: string, mode: AdMode): string {
+  return mode === 'reel' ? `${clipPath}#reel` : clipPath
+}
+
 export function checkAdQuoteText(quoteId: string): string {
   const dollars = formatUsageDollars(AD_REVIEW_HOLD_CENTS)
   return `This would use up to ${dollars}. Say yes to check it. quoteId: ${quoteId}. confirmedUsageCents: ${AD_REVIEW_HOLD_CENTS}. What it did not use comes back.`
@@ -148,6 +170,8 @@ export type AdCheckData = {
   usageCents: number
   /** The check-list version that judged the ad. */
   version?: number
+  /** ENG-2037 — which mode judged it. Left out on ad results. */
+  mode?: 'reel'
   checks: {
     check: string
     status: 'skipped' | 'pass' | 'warn' | 'fail'
@@ -161,18 +185,25 @@ export type AdCheckData = {
   note?: string
 }
 
-/** The checks this result has. A result made before a check existed (ENG-2135) simply has fewer. */
-const checksOf = (review: AdReview) => AD_CHECK_IDS.filter((id) => review.checks[id] != null)
+/**
+ * The checks this result has, in its mode's order. A result made before a check existed (ENG-2135)
+ * simply has fewer.
+ */
+const checksOf = (review: AnyAdReview) =>
+  reviewCheckIds(review).flatMap((id) => {
+    const check = reviewCheck(review, id)
+    return check ? [{ id, check }] : []
+  })
 
-export function adCheckData(review: AdReview, usageCents: number): AdCheckData {
+export function adCheckData(review: AnyAdReview, usageCents: number): AdCheckData {
   return {
     overall: review.overall,
     platform: review.platform,
     durationSeconds: review.durationSeconds,
     usageCents,
     version: review.v,
-    checks: checksOf(review).map((id) => {
-      const check = review.checks[id]
+    ...(review.mode === 'reel' ? { mode: review.mode } : {}),
+    checks: checksOf(review).map(({ id, check }) => {
       const at = check.at ? { at: check.at } : {}
       if (check.status === 'skipped') {
         return { check: CHECK_NAMES[id], status: 'skipped' as const, reason: check.reason }
@@ -193,14 +224,16 @@ export function adCheckData(review: AdReview, usageCents: number): AdCheckData {
 
 const where = (at: string | undefined) => (at ? ` (at ${at})` : '')
 
-export function formatAdCheck(review: AdReview, _usageCents: number): string {
-  const verdict = review.overall === 'pass' ? 'This ad passed.' : 'This ad did not pass.'
-  const fixes = checksOf(review)
-    .filter((id) => review.checks[id].status !== 'skipped' && !review.checks[id].pass)
-    .map((id) => `${CHECK_NAMES[id]}: ${review.checks[id].reason}${where(review.checks[id].at)}`)
-  const warnings = checksOf(review)
-    .filter((id) => review.checks[id].status === 'warn')
-    .map((id) => `Warning, ${CHECK_NAMES[id]}: ${review.checks[id].reason}${where(review.checks[id].at)}`)
+export function formatAdCheck(review: AnyAdReview, _usageCents: number): string {
+  const what = review.mode === 'reel' ? 'Reel' : 'ad'
+  const verdict = review.overall === 'pass' ? `This ${what} passed.` : `This ${what} did not pass.`
+  const rows = checksOf(review)
+  const fixes = rows
+    .filter(({ check }) => check.status !== 'skipped' && !check.pass)
+    .map(({ id, check }) => `${CHECK_NAMES[id]}: ${check.reason}${where(check.at)}`)
+  const warnings = rows
+    .filter(({ check }) => check.status === 'warn')
+    .map(({ id, check }) => `Warning, ${CHECK_NAMES[id]}: ${check.reason}${where(check.at)}`)
   const skipped = review.checks.brand.status === 'skipped' ? [review.checks.brand.reason] : []
   const sound = review.hasAudio === false ? [AD_REVIEW_NO_SOUND] : []
   return [verdict, ...fixes, ...warnings, ...skipped, ...sound].join('\n')
@@ -900,6 +933,9 @@ export async function checkAd(
 ): Promise<CheckAdResult> {
   const actor = options.actor ?? await mcpToolActorForPublisher(publisherId, options.client)
   assertToolAllowed('check_ad', actor)
+  // ENG-2037 / ENG-2058 — Reel mode is staff only, refused before anything is read, quoted or charged.
+  const reelRefused = await reelModeRefusal(publisherId, input.mode, async () => actor)
+  if (reelRefused) return text(reelRefused, true)
 
   const hasAd = Boolean(input.adId)
   const hasMedia = Boolean(input.mediaId)
@@ -923,12 +959,13 @@ export async function checkAd(
   if (!clipPath) return text(FOREIGN_FILE, true)
 
   const platform: AdPlatform = input.platform ?? 'tiktok'
+  const mode: AdMode = input.mode ?? 'ad'
   const now = options.now?.() ?? Date.now()
   const binding: QuoteBinding = {
     publisherId,
     clipId: loaded.id,
     clipKind: loaded.source,
-    clipPath,
+    clipPath: quoteClipPath(clipPath, mode),
     platform,
   }
   const gate = await takeQuote(client, input, binding, new Date(now).toISOString(), options.createId)
@@ -967,7 +1004,8 @@ export async function checkAd(
     const prepare = options.prepareVideo ?? ((clip: OwnedClip) => defaultPrepare(client, clip))
     const file = await prepare(loaded)
     cleanup = file.cleanup
-    const review = await (options.review ?? reviewAdVideo)({
+    const runReview = mode === 'reel' ? (options.reviewReel ?? reviewReelVideo) : (options.review ?? reviewAdVideo)
+    const review: AnyAdReview = await runReview({
       videoPath: file.path,
       brand,
       platform,

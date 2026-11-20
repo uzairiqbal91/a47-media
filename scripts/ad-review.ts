@@ -1,7 +1,7 @@
 /**
  * ENG-1832 — run the ad review check on finished videos and print pass/fail per check plus cost.
  *
- *   npx tsx --env-file=.env.local scripts/ad-review.ts --video ./ad.mp4 --brand-file ./brand.json [--platform tiktok]
+ *   npx tsx --env-file=.env.local scripts/ad-review.ts --video ./ad.mp4 --brand-file ./brand.json [--platform tiktok] [--mode reel]
  *   npx tsx --env-file=.env.local scripts/ad-review.ts --video ./ad.mp4 --workspace <client_workspaces.id>
  *
  * `--video` may repeat. `--workspace` reads the brand's saved, current look from the database the env
@@ -12,7 +12,7 @@ import { readFile } from 'node:fs/promises'
 import { basename } from 'node:path'
 import { createClient } from '@supabase/supabase-js'
 
-import { AD_CHECK_IDS, reviewAdVideo, type AdPlatform, type AdReviewBrand } from '../src/lib/ads/ad-review'
+import { reviewCheck, reviewCheckIds, reviewVideo, type AdPlatform, type AdReviewBrand } from '../src/lib/ads/ad-review'
 import { loadAdReviewBrand } from '../src/lib/ads/ad-review-brand'
 
 function argValues(name: string): string[] {
@@ -38,12 +38,16 @@ async function main() {
   const videos = argValues('video')
   if (videos.length === 0) throw new Error('Pass at least one --video <path>.')
   const platform = (argValues('platform')[0] ?? 'tiktok') as AdPlatform
+  const mode = argValues('mode')[0] === 'reel' ? 'reel' : 'ad'
   const brand = await brandFromArgs()
   const results = []
   for (const videoPath of videos) {
-    const review = await reviewAdVideo({ videoPath, brand, platform })
+    const review = await reviewVideo({ videoPath, brand, platform, mode })
     results.push({ video: basename(videoPath), brand: brand.name, ...review })
-    const marks = AD_CHECK_IDS.map((id) => `${id} ${review.checks[id].pass ? 'PASS' : 'FAIL'}`).join(' | ')
+    const marks = reviewCheckIds(review).map((id) => {
+      const check = reviewCheck(review, id)
+      return `${id} ${check?.status === 'warn' ? 'WARN' : check?.status === 'skipped' ? 'SKIP' : check?.pass ? 'PASS' : 'FAIL'}`
+    }).join(' | ')
     const cost = review.costUsd == null ? 'unknown' : `$${review.costUsd.toFixed(4)}`
     console.log(`${basename(videoPath)} → ${review.overall.toUpperCase()} (${cost}, ${review.attempts} call)\n  ${marks}\n  ${review.reason}`)
   }

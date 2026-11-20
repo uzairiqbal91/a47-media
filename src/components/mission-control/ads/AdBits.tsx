@@ -144,6 +144,7 @@ export function AiCheckBadge({ check }: { check: ParsedAiCheck | null }) {
   return (
     <span className={cn(TAG_CLASS, check.overall === 'pass' ? PASS_CLASS : FAIL_CLASS)}>
       AI check {check.overall === 'pass' ? 'pass' : 'fail'} · {check.passed}/{check.checks.length}
+      {check.mode === 'reel' ? ' · Reel' : ''}
       {check.warned ? ` · ${check.warned} ${check.warned === 1 ? 'warning' : 'warnings'}` : ''}
     </span>
   )

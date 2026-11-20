@@ -1,8 +1,15 @@
 import { z } from 'zod'
 
-import { AD_CHECK_LABELS, adCheckIdsFor, adCheckStatus, type AdCheckId, type AdCheckStatus } from './ad-review-checks'
+import {
+  AD_CHECK_LABELS,
+  REEL_CHECK_VERSION,
+  adCheckIdsFor,
+  adCheckStatus,
+  type AdCheckStatus,
+  type AnyCheckId,
+} from './ad-review-checks'
 
-export { AD_CHECK_IDS, AD_CHECK_LABELS, type AdCheckId, type AdCheckStatus } from './ad-review-checks'
+export { AD_CHECK_IDS, AD_CHECK_LABELS, type AdCheckId, type AdCheckStatus, type AnyCheckId } from './ad-review-checks'
 
 /**
  * ENG-1891 — the Ad review page's pure parts: the brands and their slots, reading the stored ENG-1832
@@ -57,7 +64,7 @@ export interface AdTestVideo {
 }
 
 export interface ParsedAiCheckItem {
-  id: AdCheckId
+  id: AnyCheckId
   label: string
   /** False only for a fail. A warning and a skipped check read as not failed. */
   pass: boolean
@@ -74,6 +81,8 @@ export interface ParsedAiCheck {
   reason: string | null
   /** The check-list version that judged it. 1 for results saved before ENG-2015. */
   version: number
+  /** ENG-2037 — `reel` for a Reel check; results saved without a mode are ads. */
+  mode: 'ad' | 'reel'
   checks: ParsedAiCheckItem[]
   /** Checks that did not fail (pass, warn or skipped). */
   passed: number
@@ -90,11 +99,12 @@ const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? 
  */
 export function parseAiCheck(value: unknown): ParsedAiCheck | null {
   if (!value || typeof value !== 'object') return null
-  const v = value as { checks?: unknown; overall?: unknown; reason?: unknown; v?: unknown }
+  const v = value as { checks?: unknown; overall?: unknown; reason?: unknown; v?: unknown; mode?: unknown }
   if (!v.checks || typeof v.checks !== 'object') return null
   const raw = v.checks as Record<string, unknown>
   const version = typeof v.v === 'number' && Number.isFinite(v.v) ? v.v : 1
-  const checks = adCheckIdsFor(version).map((id): ParsedAiCheckItem => {
+  const mode = v.mode === 'reel' && version >= REEL_CHECK_VERSION ? 'reel' : 'ad'
+  const checks = adCheckIdsFor(version, mode).map((id): ParsedAiCheckItem => {
     const c = raw[id] as { pass?: unknown; reason?: unknown; status?: unknown; at?: unknown; whyNotFail?: unknown } | undefined
     const status = adCheckStatus(c)
     return {
@@ -114,6 +124,7 @@ export function parseAiCheck(value: unknown): ParsedAiCheck | null {
     overall,
     reason: typeof v.reason === 'string' ? v.reason : null,
     version,
+    mode,
     checks,
     passed,
     warned: checks.filter((c) => c.status === 'warn').length,
