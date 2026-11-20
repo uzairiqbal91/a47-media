@@ -551,7 +551,7 @@ export async function runWorkspaceBrand(
   for (const [role, raw] of colorInput) {
     const value = raw!.trim()
     if (!(BRAND_COLOR_ROLES as readonly string[]).includes(role)) return { ok: false, text: `${role} is not a colour role. Nothing was changed.` }
-    if (!HEX_COLOR.test(value)) return { ok: false, text: `${role} needs a six-digit hex colour, like #1A2B3C. Nothing was changed.` }
+    if (!HEX_COLOR.test(value)) return { ok: false, text: `${role} needs a six-digit hex colour, like 1A2B3C with # in front. Nothing was changed.` }
     colors[role as keyof BrandColorOverrides] = value.toLowerCase()
   }
   // ENG-2227: "none" clears the line; anything else is checked like the Brand screen's save.

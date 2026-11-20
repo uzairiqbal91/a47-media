@@ -67,6 +67,14 @@ export const ALLOWLIST_PATHS = [
 ]
 
 /**
+ * Art-directed pages whose COLOURS are their own palette on purpose: hex, rgb and palette classes are not counted
+ * there; every other metric (raw buttons, Radix imports, unthemed portals, radii, type) still is.
+ * The /mcp launch film page (ENG-2143; Andre, 21 Nov, ENG-2234).
+ */
+export const OWN_PALETTE_PATHS = ['components/mcp-landing/']
+const COLOUR_METRICS: readonly Metric[] = ['hex', 'rgb', 'palette']
+
+/**
  * Brand colours fixed by the platforms, not by us: YouTube, Facebook, Instagram, WordPress, LinkedIn,
  * and the four colours of Google's "G" on the sign-in buttons (ENG-1716).
  */
@@ -188,6 +196,13 @@ export function countSource(source: string, isCss: boolean, relPath = ''): Count
   return counts
 }
 
+/** One scanned file's counts: an own-palette page's colours are not counted (`OWN_PALETTE_PATHS`). */
+export function countFile(source: string, relPath: string): Counts {
+  const counts = countSource(source, relPath.endsWith('.css'), relPath)
+  if (OWN_PALETTE_PATHS.some((prefix) => relPath.startsWith(prefix))) for (const m of COLOUR_METRICS) counts[m] = 0
+  return counts
+}
+
 /** `components/studio/Foo.tsx` → `components/studio`; `middleware.ts` → `(src)`. */
 export function folderOf(relPath: string): string {
   const parts = relPath.split('/')
@@ -228,7 +243,7 @@ export function scan(): FolderCounts {
     if (!isScanned(rel)) continue
     const full = join(SRC, rel)
     if (!existsSync(full)) continue
-    const counts = countSource(readFileSync(full, 'utf8'), rel.endsWith('.css'), rel)
+    const counts = countFile(readFileSync(full, 'utf8'), rel)
     if (METRICS.every((m) => counts[m] === 0)) continue
     const folder = (folders[folderOf(rel)] ??= emptyCounts())
     for (const m of METRICS) folder[m] += counts[m]

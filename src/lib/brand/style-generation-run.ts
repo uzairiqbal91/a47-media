@@ -194,8 +194,11 @@ async function signPath(service: SupabaseClient, path: string): Promise<string |
   return data.signedUrl
 }
 
+const DARK_INK = '#111111'
+const LIGHT_INK = '#ffffff'
+
 function readableInk(background: string): string {
-  return (colorContrastRatio('#111111', background) ?? 0) >= (colorContrastRatio('#ffffff', background) ?? 0) ? '#111111' : '#ffffff'
+  return (colorContrastRatio(DARK_INK, background) ?? 0) >= (colorContrastRatio(LIGHT_INK, background) ?? 0) ? DARK_INK : LIGHT_INK
 }
 
 function hexColour(value: unknown, fallback: string): string {
