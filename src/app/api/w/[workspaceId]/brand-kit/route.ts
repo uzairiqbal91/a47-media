@@ -20,6 +20,7 @@ import { parseBrandColorOverrides } from '@/lib/brand/brand-color-overrides'
 import { parseLogoPlacement } from '@/lib/brand/logo-placement'
 import { parseBrandKitClaims } from '@/lib/brand/brand-kit-claims'
 import { parseEndCardHandle } from '@/lib/brand/end-card-setting'
+import { parseAdMusic } from '@/lib/ads/ad-music'
 
 export const maxDuration = 30
 
@@ -177,6 +178,17 @@ export async function POST(
     if (endCardHandleProvided) {
       try {
         endCardHandleStored = parseEndCardHandle((body as { end_card_handle?: unknown }).end_card_handle)
+      } catch (error) {
+        return NextResponse.json({ error: (error as Error).message }, { status: 400 })
+      }
+    }
+
+    // ENG-2227 — the brand's ad music line. Text or null; an absent field leaves it unchanged.
+    const adMusicProvided = Object.prototype.hasOwnProperty.call(body, 'ad_music')
+    let adMusicStored: string | null = null
+    if (adMusicProvided) {
+      try {
+        adMusicStored = parseAdMusic((body as { ad_music?: unknown }).ad_music)
       } catch (error) {
         return NextResponse.json({ error: (error as Error).message }, { status: 400 })
       }
@@ -453,6 +465,7 @@ export async function POST(
           ...(alwaysCheckedProvided && { brand_claims_always_checked: alwaysCheckedStored }),
           ...(alwaysEndCardProvided && { always_end_card: alwaysEndCardStored }),
           ...(endCardHandleProvided && { end_card_handle: endCardHandleStored }),
+          ...(adMusicProvided && { ad_music: adMusicStored }),
           updated_at: new Date().toISOString(),
         })
         .eq('id', brandKitId)
@@ -492,6 +505,7 @@ export async function POST(
           ...(alwaysCheckedProvided && { brand_claims_always_checked: alwaysCheckedStored }),
           ...(alwaysEndCardProvided && { always_end_card: alwaysEndCardStored }),
           ...(endCardHandleProvided && { end_card_handle: endCardHandleStored }),
+          ...(adMusicProvided && { ad_music: adMusicStored }),
         })
         .select()
         .single()

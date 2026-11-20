@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { AD_AUDIENCES, AD_CATEGORIES, AD_DURATION_MAX, AD_FORMAT_ALIASES, AD_FORMAT_IDS, AD_PRODUCT_NEEDS, AD_TEMPLATES, AD_VIDEO_TEMPLATES, adTemplateMaxSec, findAdFormatAlias, findAdTemplate } from '@/lib/ads/ad-templates'
 import { AD_STYLES, findAdStyle } from '@/lib/ads/ad-styles'
 import { AD_GOALS, AD_HOOK_PATTERN_IDS, AD_HOOK_PATTERNS, findAdHookPattern } from '@/lib/ads/ad-hooks'
-import { AD_CAPTION_LOOK_RULE, AD_IMAGE_CAPTIONS_NOT_ADDED, AD_CAPTION_PLACEMENT_LOWER, AD_CAPTION_PLACEMENT_UPPER, AD_CAPTION_SAFE_AREA, AD_CLAIM_RULE, AD_PROMPT_CONTINUOUS_SPEECH, AD_SOUND_SPOKEN, AD_SOUND_WORDLESS, listAdLibrary, planAd, productReferenceName, speechWordFloor, spokenWordCount } from '@/lib/ads/plan-ad'
+import { AD_CAPTION_LOOK_RULE, AD_IMAGE_CAPTIONS_NOT_ADDED, AD_CAPTION_PLACEMENT_LOWER, AD_CAPTION_PLACEMENT_UPPER, AD_CAPTION_SAFE_AREA, AD_CLAIM_RULE, AD_MUSIC_ORIGINAL, AD_PROMPT_CONTINUOUS_SPEECH, AD_SOUND_SPOKEN_OPENING, AD_SOUND_WORDLESS_OPENING, adSoundLine, listAdLibrary, planAd, productReferenceName, speechWordFloor, spokenWordCount } from '@/lib/ads/plan-ad'
 
 /** The plan's own notes, without the plan check's (ENG-2015 part 4; `plan-check.test.ts` covers those). */
 // The plan check's report, and the image plan's fixed "captions are not added" note (ENG-2070), are on every plan.
@@ -204,8 +204,8 @@ describe('planAd', () => {
     expect(result.plan.style.id).toBe('bold-motion')
     // ENG-1960: nothing adds sound after, so a sound-off clip ships silent.
     expect(result.plan.startVideo.generateAudio).toBe(true)
-    expect(result.plan.prompt).toContain(AD_SOUND_WORDLESS)
-    expect(result.plan.prompt).toContain('sound effect lands on the opening hook')
+    expect(result.plan.prompt).toContain(adSoundLine(false, result.plan.music.line))
+    expect(result.plan.prompt).toContain('sound effect on the opening hook')
     expect(result.plan.prompt).not.toContain('Music is added after')
     expect(result.plan.prompt).toContain('No people.')
     expect(result.plan.prompt).not.toContain('They say')
@@ -371,7 +371,9 @@ describe('planAd', () => {
       if (result.plan.medium !== 'video') throw new Error(`${template.id}: image plan`)
       expect(result.plan.startVideo.generateAudio, template.id).toBe(true)
       const spoken = result.plan.beats.some((beat) => beat.line)
-      expect(result.plan.prompt, template.id).toContain(spoken ? AD_SOUND_SPOKEN : AD_SOUND_WORDLESS)
+      expect(result.plan.prompt, template.id).toContain(spoken ? AD_SOUND_SPOKEN_OPENING : AD_SOUND_WORDLESS_OPENING)
+      expect(result.plan.prompt, template.id).toContain(adSoundLine(spoken, result.plan.music.line))
+      expect(result.plan.prompt, template.id).toContain(AD_MUSIC_ORIGINAL)
       // Andre, 9 Nov: every ad gets background music, never a "no music" instruction.
       expect(result.plan.prompt, template.id).toContain('background music')
       expect(result.plan.prompt, template.id).not.toMatch(/No background music|no music/i)
@@ -637,7 +639,8 @@ describe('planAd', () => {
     expect(result.plan.template.id).toBe('slideshow')
     expect(result.plan.style.id).toBe('clean-studio')
     expect(result.plan.startVideo.generateAudio).toBe(true)
-    expect(result.plan.prompt).toContain('No speech, no voiceover and no singing.')
+    expect(result.plan.prompt).toContain(AD_SOUND_WORDLESS_OPENING)
+    expect(result.plan.prompt).toContain(AD_MUSIC_ORIGINAL)
     expect(result.plan.prompt).toContain('No people.')
     expect(result.plan.prompt).toContain('Every shot is a still photograph: no camera movement, nothing moves inside the frame, hard cuts only, no transitions.')
     expect(result.plan.prompt).not.toContain('They say')

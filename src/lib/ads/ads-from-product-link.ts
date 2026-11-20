@@ -252,6 +252,8 @@ export function chooseAdBriefs(input: {
   style?: string
   /** ENG-2070: the brand's voice is calm. With no style named, a slot that can run clean-studio does instead of bold-motion. */
   calm?: boolean
+  /** ENG-2227: the brand's own music (saved, or from its brand voice). Without it, each style's own. */
+  brandMusic?: AdBrief['brandMusic']
 }): AdBrief[] | { error: string } {
   const look = adLookFor({
     category: input.facts.category,
@@ -289,6 +291,7 @@ export function chooseAdBriefs(input: {
       ...(optional(input.facts.person, 300) ? { person: optional(input.facts.person, 300) } : {}),
       ...(optional(input.facts.labelText, 80) ? { labelText: optional(input.facts.labelText, 80) } : {}),
       ...(input.styleSetId ? { styleSetId: input.styleSetId } : {}),
+      ...(input.brandMusic ? { brandMusic: input.brandMusic } : {}),
     }
   })
 }

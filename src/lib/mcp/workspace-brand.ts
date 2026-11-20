@@ -21,6 +21,7 @@ import { possessive } from '@/lib/mcp/brand-voice'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { after } from 'next/server'
 import { loadAdReviewBrand } from '@/lib/ads/ad-review-brand'
+import { loadSavedAdMusic, parseAdMusic } from '@/lib/ads/ad-music'
 import { readPictureForActor, RehostError } from '@/lib/agent/read-image-url'
 import { BRAND_COLOR_ROLES, type BrandColorOverrides } from '@/lib/brand/brand-color-overrides'
 import { httpLogoUrl } from '@/lib/brand/load-personal-brand'
@@ -95,6 +96,8 @@ export type WorkspaceBrandInput = {
   reelLook?: string
   /** ENG-2177: a carousel style set's id (or its name) from the read's styleSets. Owner or staff. */
   carouselStyle?: string
+  /** ENG-2227: the brand's ad music line, or "none" to clear it. Owner or staff. */
+  adMusic?: string
   /** ENG-2149: with a read, also return the rules' whole text. */
   includeRules?: boolean
   /** ENG-2149: the rulesVersion the person read; marks those rules checked. Owner or staff. */
@@ -139,6 +142,8 @@ export type WorkspaceBrandDeps = {
   analyseStyle?: (service: SupabaseClient, workspaceId: string) => void
   rules?: BrandRulesDeps
   fileVideos?: typeof fileVideosUnderBrand
+  readAdMusic?: typeof loadSavedAdMusic
+  saveAdMusic?: (service: SupabaseClient, brandKitId: string, line: string | null) => Promise<void>
 }
 
 const NOT_YOURS = 'That is not a brand you can open. Nothing was changed.'
@@ -146,9 +151,17 @@ const RETRY = 'The brand could not be read just now. Try again. Nothing was chan
 export const VOICE_WITH_WORKSPACE =
   "A brand's voice is not changed with my_brand. Call set_up_brand_voice with its workspaceId: it shows the current voice and how to change it. Nothing was changed."
 const REVIEW_ONLY = 'This account can review this brand but not change it. Nothing was changed.'
-const RULES_APART = 'Check the rules and agree the writing limits in their own call, apart from colours, fonts, logo, photos, narrator, reel look or carousel style. Nothing was changed.'
+const RULES_APART = 'Check the rules and agree the writing limits in their own call, apart from colours, fonts, logo, photos, narrator, reel look, carousel style or ad music. Nothing was changed.'
+const MUSIC_CLEAR = 'none'
+const AD_MUSIC_NOTE = 'The background music this brand\'s ads use: instruments, feel and a rough tempo, never an artist, a song or a well-known track. None saved: its ads pick music that fits its brand voice, or the ad style\'s own. Change it with adMusic, or "none" to clear it.'
+
+/** ENG-2227: writes the brand kit's ad music line (null clears it). */
+async function saveBrandAdMusic(service: SupabaseClient, brandKitId: string, line: string | null): Promise<void> {
+  const { error } = await service.from('brand_kits').update({ ad_music: line, updated_at: new Date().toISOString() }).eq('id', brandKitId)
+  if (error) throw new Error(`Ad music could not be saved: ${error.message}`)
+}
 const VIDEOS_APART = 'Move videos in their own call, apart from any other change. Nothing was changed.'
-export const NOTHING_TO_CHANGE = 'Nothing to change: every colour, font, logo, photo, narrator, reel look and carousel style given was empty. Nothing was changed.'
+export const NOTHING_TO_CHANGE = 'Nothing to change: every colour, font, logo, photo, narrator, reel look, carousel style and ad music given was empty. Nothing was changed.'
 const STYLE_UNKNOWN = 'That is not one of this brand\'s carousel style sets. Call my_brand with only workspaceId to see referenceImages.styleSets, then pass an id. A video or reel look is set with reelLook. New sets are made on the Brand screen. Nothing was changed.'
 const STYLE_TWO_NAMES = 'Two of this brand\'s style sets have that name. Pass the id from referenceImages.styleSets instead. Nothing was changed.'
 /** ENG-2192: how the five saved roles become the four colours designs paint with (`applyManualColorOverrides`). */
@@ -307,7 +320,7 @@ async function readText(
   deps: WorkspaceBrandDeps,
   includeRules = false,
 ): Promise<string | null> {
-  const [versions, look, narrator, reelLook, rules] = await Promise.all([
+  const [versions, look, narrator, reelLook, rules, adMusic] = await Promise.all([
     (deps.voiceVersions ?? readVoiceVersions)(service, workspace.id),
     readLook(service, workspace, deps, { withReferences: true }),
     // ENG-2187: a failed read of either leaves it out rather than failing the brand.
@@ -317,6 +330,8 @@ async function readText(
       .catch((error: Error) => { console.error('[my_brand] reel look could not be read', error.message); return null }),
     // ENG-2149: contained; a failed read says so inside `rules`.
     readBrandRules(service, workspace.id, includeRules, deps.rules),
+    // ENG-2227: never throws; a failed read is "none saved".
+    (deps.readAdMusic ?? loadSavedAdMusic)(service, workspace.id),
   ])
   if (versions === 'error' || !look) return null
   const approved = versions?.approved ?? null
@@ -354,8 +369,9 @@ async function readText(
       },
     } : {}),
     ...(reelLook ? { reelLook } : {}),
+    adMusic: { current: adMusic, note: AD_MUSIC_NOTE },
     rules,
-    howToChange: 'Colours, fonts and logo: call my_brand again with workspaceId and colors, fonts (heading, body, accent) or logoUrl. A brand photo: addReferenceImage with one of url, referenceChoice (a number from pick_reference) or photoToken (from save_chat_photo). The narrator: narrator with a stock slug, a cloned voice id, or "house". The reel look: reelLook with an id from reelLook.choices, or "house". The carousel style: carouselStyle with an id from referenceImages.styleSets. The whole voice guide, and a waiting draft\'s: pass includeVoiceGuide. The rules\' text: pass includeRules. Voice: call set_up_brand_voice with workspaceId.',
+    howToChange: 'Colours, fonts and logo: call my_brand again with workspaceId and colors, fonts (heading, body, accent) or logoUrl. A brand photo: addReferenceImage with one of url, referenceChoice (a number from pick_reference) or photoToken (from save_chat_photo). The narrator: narrator with a stock slug, a cloned voice id, or "house". The reel look: reelLook with an id from reelLook.choices, or "house". The carousel style: carouselStyle with an id from referenceImages.styleSets. Ad music: adMusic with a few words, or "none". The whole voice guide, and a waiting draft\'s: pass includeVoiceGuide. The rules\' text: pass includeRules. Voice: call set_up_brand_voice with workspaceId.',
   })
 }
 
@@ -505,13 +521,14 @@ export async function runWorkspaceBrand(
   const narratorInput = hasEditValue(input.narrator) ? input.narrator!.trim() : null
   const reelInput = hasEditValue(input.reelLook) ? input.reelLook!.trim() : null
   const styleInput = hasEditValue(input.carouselStyle) ? input.carouselStyle!.trim() : null
+  const musicInput = hasEditValue(input.adMusic) ? input.adMusic!.trim() : null
   const referenceSource = referenceSourceOf(input.addReferenceImage)
   if (referenceSource === 'many') return { ok: false, text: ONE_REFERENCE_SOURCE }
   const asked = input.colors !== undefined || input.fonts !== undefined || input.logoUrl !== undefined
     || input.addReferenceImage !== undefined || input.narrator !== undefined || input.reelLook !== undefined
-    || input.carouselStyle !== undefined
+    || input.carouselStyle !== undefined || input.adMusic !== undefined
   const lookEdits = colorInput.length > 0 || fontInput.length > 0 || Boolean(logoInput) || Boolean(referenceSource)
-    || Boolean(narratorInput) || Boolean(reelInput) || Boolean(styleInput)
+    || Boolean(narratorInput) || Boolean(reelInput) || Boolean(styleInput) || Boolean(musicInput)
   const rulesAsked = input.checkRules !== undefined || input.writingLimits !== undefined
   if (rulesAsked && lookEdits) return { ok: false, text: RULES_APART }
   const videosAsked = input.fileVideos !== undefined
@@ -537,6 +554,15 @@ export async function runWorkspaceBrand(
     if (!HEX_COLOR.test(value)) return { ok: false, text: `${role} needs a six-digit hex colour, like #1A2B3C. Nothing was changed.` }
     colors[role as keyof BrandColorOverrides] = value.toLowerCase()
   }
+  // ENG-2227: "none" clears the line; anything else is checked like the Brand screen's save.
+  let music: { line: string | null } | null = null
+  if (musicInput) {
+    try {
+      music = { line: musicInput.toLowerCase() === MUSIC_CLEAR ? null : parseAdMusic(musicInput) }
+    } catch (error) {
+      return { ok: false, text: `${(error as Error).message}. Nothing was changed.` }
+    }
+  }
   const fonts: Array<{ role: (typeof FONT_ROLES)[number]; id: string; family: string }> = []
   const unknownFonts: string[] = []
   for (const role of fontInput) {
@@ -549,7 +575,7 @@ export async function runWorkspaceBrand(
   // call with nothing else to save is refused whole ("Nothing was changed").
   const fontRefusal = unknownFonts.length > 0 ? await unknownFontsText(service, unknownFonts, deps) : null
   const otherEdits = Object.keys(colors).length > 0 || fonts.length > 0 || Boolean(logoInput) || Boolean(referenceSource)
-    || Boolean(narratorInput) || Boolean(reelInput) || Boolean(styleInput)
+    || Boolean(narratorInput) || Boolean(reelInput) || Boolean(styleInput) || Boolean(music)
   if (fontRefusal && !otherEdits) return { ok: false, text: fontRefusal }
   // A later refusal still says which font was not A47's, so it is not found one retry at a time.
   const withFontNote = <T extends { text: string }>(outcome: T): T =>
@@ -666,6 +692,10 @@ export async function runWorkspaceBrand(
   if (narrator) {
     await (deps.saveNarrator ?? setWorkspaceNarrator)(service, { brandKitId, choice: narrator.choice })
     changed.push(`narrator ${narrator.name}${narrator.audioOnly ? ' (audio pieces only; videos keep the house narrator)' : ''}`)
+  }
+  if (music) {
+    await (deps.saveAdMusic ?? saveBrandAdMusic)(service, brandKitId, music.line)
+    changed.push(music.line ? `ad music (${music.line})` : 'ad music cleared (its ads follow the brand voice)')
   }
   if (reel) {
     const result = reel.kind === 'house'

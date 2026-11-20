@@ -81,11 +81,13 @@ function deps(over: Partial<WorkspaceBrandDeps> = {}, via: 'owner' | 'staff' | '
     readUsable: vi.fn(async (_s, _w, ids: string[]) => new Map(ids.map((id) => [id, true]))) as never,
     chooseStyle: vi.fn(async () => ({ selection: { missingRoles: [] }, switchedOffNow: [] }) as never),
     analyseStyle: vi.fn(),
+    readAdMusic: vi.fn(async () => null),
+    saveAdMusic: vi.fn(async () => {}),
     ...over,
   }
 }
 
-const writes = (d: WorkspaceBrandDeps) => [d.ensureKit, d.storePicture, d.saveLogo, d.saveColors, d.saveFont, d.saveNarrator, d.setReelDefault, d.clearReelDefault, d.chooseStyle]
+const writes = (d: WorkspaceBrandDeps) => [d.ensureKit, d.storePicture, d.saveLogo, d.saveColors, d.saveFont, d.saveNarrator, d.setReelDefault, d.clearReelDefault, d.chooseStyle, d.saveAdMusic]
   .reduce((n, fn) => n + vi.mocked(fn!).mock.calls.length, 0)
 
 describe('my_brand with a workspaceId (ENG-2131)', () => {
@@ -239,6 +241,55 @@ describe('my_brand with a workspaceId (ENG-2131)', () => {
     expect(myBrandEdits({ fonts: {} })).toBe(false)
     expect(myBrandEdits({ fonts: { body: '  ' }, colors: { primary: '' } })).toBe(false)
     expect(myBrandEdits({ fonts: { body: 'Lora' } })).toBe(true)
+  })
+})
+
+describe('ad music (ENG-2227)', () => {
+  it('a read shows the saved line, or none, with how it is used', async () => {
+    const saved = JSON.parse((await runWorkspaceBrand(service, USER, { workspaceId: WS }, deps({ readAdMusic: vi.fn(async () => 'warm acoustic guitar') }))).text)
+    expect(saved.adMusic).toMatchObject({ current: 'warm acoustic guitar' })
+    const none = JSON.parse((await runWorkspaceBrand(service, USER, { workspaceId: WS }, deps())).text)
+    expect(none.adMusic.current).toBeNull()
+    expect(none.adMusic.note).toContain('brand voice')
+    expect(none.howToChange).toContain('adMusic')
+  })
+
+  it('the owner saves a line on the brand kit, cleaned; "none" clears it', async () => {
+    const owner = deps({}, 'owner')
+    const outcome = await runWorkspaceBrand(service, USER, { workspaceId: WS, adMusic: '"Bouncy" pizzicato strings and marimba.' }, owner)
+    expect(outcome).toMatchObject({ ok: true })
+    expect(outcome.text).toContain('ad music (bouncy pizzicato strings and marimba)')
+    expect(owner.saveAdMusic).toHaveBeenCalledWith(service, 'kit-1', 'bouncy pizzicato strings and marimba')
+    const clear = deps({}, 'owner')
+    expect((await runWorkspaceBrand(service, USER, { workspaceId: WS, adMusic: 'None' }, clear)).text).toContain('ad music cleared')
+    expect(clear.saveAdMusic).toHaveBeenCalledWith(service, 'kit-1', null)
+  })
+
+  it('a line that is too long, a review-only account, or a blank line writes nothing', async () => {
+    const long = deps()
+    const refused = await runWorkspaceBrand(service, USER, { workspaceId: WS, adMusic: 'a'.repeat(201) }, long)
+    expect(refused).toMatchObject({ ok: false })
+    expect(refused.text).toContain('Nothing was changed')
+    expect(writes(long)).toBe(0)
+    // Only quotes and @ (nothing left once cleaned) is refused, not saved as a clear.
+    const empty = deps({}, 'owner')
+    const emptied = await runWorkspaceBrand(service, USER, { workspaceId: WS, adMusic: '@@ ""' }, empty)
+    expect(emptied).toMatchObject({ ok: false })
+    expect(emptied.text).toContain('Nothing was changed')
+    expect(empty.saveAdMusic).not.toHaveBeenCalled()
+    const review = deps({}, 'allowlist')
+    expect((await runWorkspaceBrand(service, USER, { workspaceId: WS, adMusic: 'calm pad' }, review)).ok).toBe(false)
+    expect(writes(review)).toBe(0)
+    const blank = deps()
+    expect((await runWorkspaceBrand(service, USER, { workspaceId: WS, adMusic: '  ' }, blank)).text).toBe(NOTHING_TO_CHANGE)
+    expect(writes(blank)).toBe(0)
+  })
+
+  it('counts as a change (view-only connections), and needs a workspaceId', async () => {
+    expect(myBrandEdits({ adMusic: 'calm pad' })).toBe(true)
+    const outcome = await runMyBrand(service, USER, { adMusic: 'calm pad' })
+    expect(outcome).toMatchObject({ ok: false })
+    expect(outcome.text).toContain('workspaceId and adMusic')
   })
 })
 

@@ -20,6 +20,7 @@ import {
   type AdHookVoice,
 } from '@/lib/ads/ad-hook-writer'
 import { loadAdReviewBrand } from '@/lib/ads/ad-review-brand'
+import { brandAdMusic, loadSavedAdMusic } from '@/lib/ads/ad-music'
 import { findAdTemplate } from '@/lib/ads/ad-templates'
 import { AUTO_CHECK_QUEUED_NOTE, autoCheckMode, autoCheckStartInput, enqueueAutoCheck, type AutoCheckMode } from '@/lib/ads/auto-check-ad'
 import { captionBurnFromPlan, saveAdCaptionPlan, type AdCaptionBeat, type AdEndCard, type CaptionBurnMeta } from '@/lib/ads/burn-ad-captions'
@@ -127,6 +128,8 @@ export type MakeAdDeps = {
   loadVoice?: VoiceRead
   /** ENG-2070: writes each ad's opening line. */
   writeHooks?: HookWrite
+  /** ENG-2227: the brand workspace's saved ad music line, or null. */
+  loadMusic?: (workspaceId: string | null) => Promise<string | null>
 }
 
 const HEX = /^#[0-9a-fA-F]{6}$/
@@ -389,6 +392,16 @@ async function defaultChooseBrand(publisherId: string, requested: string | undef
   }
 }
 
+/** ENG-2227: the chosen brand's saved music. The brand was already checked by `chooseBrand`. */
+async function defaultLoadMusic(workspaceId: string | null): Promise<string | null> {
+  if (!workspaceId) return null
+  try {
+    return await loadSavedAdMusic(await createServiceClient(), workspaceId)
+  } catch {
+    return null
+  }
+}
+
 function failed(text: string): MediaLinkResult {
   return { text, error: true }
 }
@@ -427,10 +440,12 @@ export async function makeAd(
   const workspaceId = chosen.workspaceId
   const brandLine = chosen.name ? `Brand: ${chosen.name}.\n` : ''
 
-  const [read, brand, voiceLook] = await Promise.all([
+  const loadMusic = deps.loadMusic ?? defaultLoadMusic
+  const [read, brand, voiceLook, savedMusic] = await Promise.all([
     readFacts(input.productUrl, publisherId),
     loadBrand(publisherId, workspaceId),
     loadVoice(workspaceId),
+    loadMusic(workspaceId),
   ])
   if (!read.ok) return failed(read.message)
   const imageUrl = read.facts.imageUrl
@@ -448,6 +463,7 @@ export async function makeAd(
     template: input.template,
     style: input.style,
     calm,
+    brandMusic: brandAdMusic(savedMusic, voice?.sound),
   })
   if (!Array.isArray(briefs)) return failed(briefs.error)
 

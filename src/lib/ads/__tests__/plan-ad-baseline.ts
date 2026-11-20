@@ -19,6 +19,9 @@
  * ENG-2072, storytime and routine: four new rows. H8 now pairs with both, and the "go to 30 s" note lists them,
  * so the H8 pairing note and the 20 s cap note change on the other templates. No prompt, beat or caption of an
  * existing template changed (checked old against new with the notes left out).
+ * ENG-2210: the sound line names each style's own music, and the plan gains `music`. Every video hash moves;
+ * with the sound line and `music` left out, all 10,879 plans checked (every template, style, pattern, goal,
+ * ad and Reel) matched staging b59c5afc exactly.
  */
 import { createHash } from 'node:crypto'
 import { AD_TEMPLATES } from '@/lib/ads/ad-templates'
