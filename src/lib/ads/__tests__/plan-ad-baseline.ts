@@ -16,6 +16,9 @@
  * ENG-2072: the texture beats and the H6 opening are worded for any product (skincare wording moves behind
  * `category: 'skincare-beauty'`), and unboxing no longer assumes a box. H6 is planned on every template here,
  * so every video hash moves; outside texture, unboxing and H6 no plan changed (checked against staging 516b7a6ac).
+ * ENG-2072, storytime and routine: four new rows. H8 now pairs with both, and the "go to 30 s" note lists them,
+ * so the H8 pairing note and the 20 s cap note change on the other templates. No prompt, beat or caption of an
+ * existing template changed (checked old against new with the notes left out).
  */
 import { createHash } from 'node:crypto'
 import { AD_TEMPLATES } from '@/lib/ads/ad-templates'

@@ -20,7 +20,7 @@ describe('ad template library', () => {
       for (let i = 1; i < template.beats.length; i += 1) {
         expect(template.beats[i].startSec).toBe(template.beats[i - 1].endSec)
       }
-      expect(template.beats.some((beat) => beat.job === 'offer' || beat.line?.includes('{offer}'))).toBe(true)
+      expect(template.beats.some((beat) => beat.job === 'offer' || beat.line?.includes('{offer}') || beat.onScreen?.includes('{offer}'))).toBe(true)
     }
   })
 
@@ -113,7 +113,7 @@ describe('ad template library', () => {
     expect(skincare.styles.map((style) => style.id)).not.toContain('bold-motion')
     expect(skincare.filter).toEqual({ category: 'skincare-beauty' })
     expect(listAdLibrary({ needs: 'show-texture' }).templates.map((template) => template.id)).toEqual(['texture'])
-    expect(listAdLibrary({ audience: 'warm' }).templates.map((template) => template.id)).toEqual(['presenter', 'motion', 'reveal', 'slideshow', 'image'])
+    expect(listAdLibrary({ audience: 'warm' }).templates.map((template) => template.id)).toEqual(['presenter', 'motion', 'reveal', 'routine', 'slideshow', 'image'])
     expect(listAdLibrary({ category: 'any' }).templates).toHaveLength(AD_TEMPLATES.length)
   })
 
@@ -623,7 +623,7 @@ describe('planAd', () => {
     if (texture.plan.medium !== 'video' || head.plan.medium !== 'video') throw new Error('image plan')
     expect(adTemplateMaxSec(findAdTemplate('texture')!)).toBe(20)
     expect(texture.plan.durationSec).toBe(20)
-    expect(ownNotes(texture.plan)).toEqual(['Texture plans up to 20 s. Planned at 20 s; talking-head and presenter go to 30 s.'])
+    expect(ownNotes(texture.plan)).toEqual(['Texture plans up to 20 s. Planned at 20 s; talking-head, presenter, storytime and routine go to 30 s.'])
     expect(head.plan.durationSec).toBe(30)
     expect(ownNotes(head.plan)).toEqual(['45 s is longer than one Seedance 2.5 render (30 s). Planned at 30 s. Nothing is stitched on.'])
     expect(AD_DURATION_MAX).toBe(30)
@@ -758,8 +758,8 @@ describe('planAd', () => {
     const library = listAdLibrary()
     expect(library.shape.durationSec).toMatchObject({ min: 6, max: 30, default: 15, cutdownUnder: 10 })
     expect(library.shape.durationSec.note).toContain('20 s')
-    expect(library.templates.filter((template) => template.maxSec === 30).map((template) => template.id)).toEqual(['talking-head', 'presenter'])
-    expect(library.templates.filter((template) => template.maxSec === 20)).toHaveLength(AD_VIDEO_TEMPLATES.length - 2)
+    expect(library.templates.filter((template) => template.maxSec === 30).map((template) => template.id)).toEqual(['talking-head', 'presenter', 'storytime', 'routine'])
+    expect(library.templates.filter((template) => template.maxSec === 20)).toHaveLength(AD_VIDEO_TEMPLATES.length - 4)
     expect(library.templates.find((template) => template.id === 'image')).toMatchObject({ medium: 'image', maxSec: null })
     expect(library.templates.map((template) => template.id)).toContain('slideshow')
     expect(library.aliases['ugc-creator']).toMatchObject({ template: 'talking-head', style: 'phone-ugc' })

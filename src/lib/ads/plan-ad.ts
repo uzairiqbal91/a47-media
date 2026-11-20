@@ -310,6 +310,9 @@ export type AdImagePlan = {
   missing: string[]
 }
 
+/** The templates with a 30 s beat list, for the note on a template that stops at 20 s: "a, b and c". */
+const LONG_TEMPLATE_IDS = AD_TEMPLATES.filter((template) => template.long).map((template) => template.id).join(', ').replace(/, ([^,]+)$/, ' and $1')
+
 const DEFAULTS = {
   hook: 'Wait, you need to see this.',
   problem: 'the usual hassle',
@@ -766,7 +769,7 @@ function imageNumbers(template: AdTemplate, brief: AdBrief): { person?: number; 
 function castLines(template: AdTemplate, person: string, brief: AdBrief): string[] {
   const lines: string[] = []
   if (template.cast === 'one person') {
-    lines.push(`${sentence(person)} Same face and clothes in every moment.`)
+    lines.push(`${sentence(person)} ${template.castNote ?? 'Same face and clothes in every moment.'}`)
   } else if (template.cast === 'two people') {
     lines.push('Two people, the same two in every moment.')
   } else if (template.cast === 'hands only') {
@@ -996,7 +999,8 @@ function planReel(
     notes.push(`A Reel runs ${REEL_DURATION_MIN} to ${REEL_DURATION_MAX} s. ${asked} s was planned at ${durationSec} s.`)
   }
   const person = template.cast === 'one person' || template.cast === 'two people' ? given('person', DEFAULTS.person) : ''
-  const spoken = Boolean(person)
+  // A wordless template (storytime) has a character on screen and nobody speaking.
+  const spoken = Boolean(person) && !template.wordless
   const problemGiven = Boolean(clean(brief.problem))
   const shots = withHookPattern(template, pattern).beats
   const total = REEL_BEATS[REEL_BEATS.length - 1].endSec
@@ -1007,7 +1011,9 @@ function planReel(
   const used = new Map<ReelShot, number>()
   const extras = template.reelShots ?? []
   for (const [index, reelBeat] of REEL_BEATS.entries()) {
-    const shot = borrowedShot(shots, extras, reelBeat.from, used, index)
+    // A template with its own Reel mapping names the six shots between the hook and the loop (ENG-2072).
+    // The hook and the loop keep the opening shot (`shots[0]`, with the hook pattern applied).
+    const shot = template.reelMiddle ? (template.reelMiddle[index - 1] ?? shots[0]) : borrowedShot(shots, extras, reelBeat.from, used, index)
     const line = spoken ? sentence(promptFill(reelBeat.line, values, problemGiven).replace(/^["']|["']$/g, '')) : ''
     const onScreen = fill(briefCaption(reelBeat.onScreen, reelBeat.job, values, problemGiven), values)
     const startSec = at(reelBeat.startSec)
@@ -1175,13 +1181,13 @@ function draftAdPlan(brief: AdBrief): AdPlanResult {
     notes.push(
       maxSec >= AD_DURATION_MAX
         ? `${asked} s is longer than one Seedance 2.5 render (${AD_DURATION_MAX} s). Planned at ${durationSec} s. Nothing is stitched on.`
-        : `${template.name} plans up to ${maxSec} s. Planned at ${durationSec} s; talking-head and presenter go to ${AD_DURATION_MAX} s.`,
+        : `${template.name} plans up to ${maxSec} s. Planned at ${durationSec} s; ${LONG_TEMPLATE_IDS} go to ${AD_DURATION_MAX} s.`,
     )
   }
   const cutdown = durationSec < AD_CUTDOWN_UNDER
   const timed = timeBeats(withHookPattern(template, pattern), durationSec)
   // A template with someone on camera always speaks its lines; a style's sound only matters without one.
-  const spoken = (template.cast === 'one person' || template.cast === 'two people') && timed.some((beat) => beat.line)
+  const spoken = (template.cast === 'one person' || template.cast === 'two people') && !template.wordless && timed.some((beat) => beat.line)
   // A listed silent style under a talker is deliberate (presenter in a clean studio); an unlisted one gets a note.
   if (spoken && style.sound === 'silent' && !template.styles.includes(style.id)) {
     notes.push(`${style.name} is a silent style, but ${template.name} has someone talking, so the lines are spoken.`)

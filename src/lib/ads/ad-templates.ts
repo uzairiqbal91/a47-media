@@ -19,6 +19,8 @@ export const AD_FORMAT_IDS = [
   'reveal',
   'pov',
   'texture',
+  'storytime',
+  'routine',
   'slideshow',
   'image',
 ] as const
@@ -181,6 +183,16 @@ export type AdTemplate = {
    * product; a category listed here replaces it when the brief names that category (`adTemplateForCategory`).
    */
   byCategory?: Partial<Record<AdCategory, { beats: readonly AdBeat[]; reelShots?: readonly AdReelShot[] }>>
+  /**
+   * ENG-2072: the six Reel shots between the hook and the loop, in order: promise, demo, rehook, demo,
+   * payoff, send. A template whose own beats map onto the Reel one for one (storytime, routine) names
+   * them here instead of letting the Reel borrow by job. The hook and the loop still come from `beats`.
+   */
+  reelMiddle?: readonly AdReelShot[]
+  /** No one speaks, even with a person on screen: the story is told by the captions (storytime). */
+  wordless?: true
+  /** Replaces "Same face and clothes in every moment." in the cast line of a one-person template. */
+  castNote?: string
   /** `image` plans one still through start_image instead of a video (ENG-1951). Unset means video. */
   medium?: 'image'
   /** The one frame of an image template: what is in it, and its captions (added by the person in an editor; ENG-2070). */
@@ -498,6 +510,80 @@ export const AD_TEMPLATES: readonly AdTemplate[] = [
         ],
       },
     },
+  },
+  {
+    // Beats, Reel mapping, camera and sound: `04_Design/Video-Guideline_Default-Structures_v1_2026-11-17.md` §4.1 (signed by Fish, 17 Nov 2026).
+    id: 'storytime',
+    reelLines: { promise: 'Watch what happens next.', rehook: 'Then this got in the way.', send: 'Send this to someone who’d do the same.' },
+    reelMiddle: [
+      { camera: 'Close-up, from the character’s side.', action: 'The character fixes on what they want, {product} still in frame.' },
+      { camera: 'Handheld, following the character.', action: 'The character goes for what they want and the first try falls short.' },
+      { camera: 'Handheld, quick cuts, closer each time.', action: 'Something gets in the character’s way: {problem}. The character stops.' },
+      { camera: 'Locked frame, close on the product.', action: '{product} comes in and the character turns to it.' },
+      { camera: 'Locked frame, close.', action: 'A half-second hold, then the character gets what they wanted, {product} beside them.' },
+      { camera: 'Locked frame.', action: 'The character settles beside {product}.' },
+    ],
+    wordless: true,
+    castNote: 'The one character of the story, with the same look in every shot. One place.',
+    name: 'Storytime',
+    bestFor: 'One character wants something, something gets in the way, the product turns it. The character can be a person, an animal or a pair of hands: describe it in `person`.',
+    cast: 'one person',
+    basedOn: null,
+    styles: ['phone-ugc', 'golden-hour'],
+    evidence: 'A47 faceless Reels count (ENG-2020, 199 Reels): "AI story" is one of four faceless formats. Meta Reels guidance: a clear beginning, middle and end. Not yet watched frame by frame (02_Research/Video-Formats_Research_v1_2026-11-17.md).',
+    tags: { category: ['any'], audience: ['cold'], needs: ['explain-it', 'show-result'] },
+    beats: [
+      { startSec: 0, endSec: 3, job: 'hook', camera: 'Handheld close-up on the character.', action: 'The character is already mid-action, with {product} in frame beside them.', onScreen: '{hook}', cutdown: true },
+      { startSec: 3, endSec: 6, job: 'demo', camera: 'Handheld, following the character.', action: 'The character goes for what they want and the first try falls short.' },
+      { startSec: 6, endSec: 10, job: 'problem', camera: 'Handheld, quick cuts, closer each time.', action: 'Something gets in the character’s way: {problem}. The character stops.', onScreen: '{problem}', cutdown: true },
+      { startSec: 10, endSec: 13, job: 'proof', camera: 'Locked frame, close on the product.', action: 'A half-second hold, then {product} turns it and the character gets what they wanted.', onScreen: '{claim}', cutdown: true },
+      { startSec: 13, endSec: 15, job: 'cta', camera: 'Locked frame.', action: 'The character settles beside {product}.', onScreen: '{offer}. {cta}', cutdown: true },
+    ],
+    long: [
+      { startSec: 0, endSec: 3, job: 'hook', camera: 'Handheld close-up on the character.', action: 'The character is already mid-action, with {product} in frame beside them.', onScreen: '{hook}', cutdown: true },
+      { startSec: 3, endSec: 8, job: 'demo', camera: 'Handheld, following the character.', action: 'The character goes for what they want and the first try falls short.' },
+      { startSec: 8, endSec: 14, job: 'problem', camera: 'Handheld, quick cuts, closer each time.', action: 'Something gets in the character’s way: {problem}. The character tries once more and stops.', onScreen: '{problem}', cutdown: true },
+      { startSec: 14, endSec: 19, job: 'demo', camera: 'Locked frame, close on the product.', action: '{product} comes in and the character turns to it.' },
+      { startSec: 19, endSec: 24, job: 'proof', camera: 'Locked frame, close.', action: 'A half-second hold, then the character gets what they wanted, {product} beside them.', onScreen: '{claim}', cutdown: true },
+      { startSec: 24, endSec: 27, job: 'offer', camera: 'Medium shot, calm.', action: 'The character rests, {product} in frame.', onScreen: '{offer}' },
+      { startSec: 27, endSec: 30, job: 'cta', camera: 'Locked frame.', action: 'The character settles beside {product}.', onScreen: '{cta}', cutdown: true },
+    ],
+  },
+  {
+    // Beats, Reel mapping, camera and sound: the same guideline, §4.2.
+    id: 'routine',
+    reelLines: { promise: 'Three steps. Watch the last one.', rehook: 'This is the step people skip.', send: 'Send this to someone who needs a routine.' },
+    reelMiddle: [
+      { camera: 'The same top-down framing, pulled back a little.', action: 'Everything the routine needs is laid out in order around {product}.' },
+      { camera: 'The same top-down framing.', action: 'Step one, start to finish: hands do one thing with {product}.' },
+      { camera: 'The same framing, then one closer insert.', action: 'Step two: hands do the next thing, and the insert shows the small detail.' },
+      { camera: 'The same top-down framing.', action: 'Step three: the last thing hands do before it is done.' },
+      { camera: 'The same framing, a slow push-in.', action: 'The finished result sits beside {product}. Hands leave the frame.' },
+      { camera: 'The same top-down framing.', action: 'Hands slide the finished result and {product} to the centre of the frame.' },
+    ],
+    name: 'Routine',
+    bestFor: 'The steps of a repeated ritual, in order, ending on the finished state. Hands only, the same framing for every step, so it runs as a numbered series.',
+    cast: 'hands only',
+    basedOn: null,
+    styles: ['desk-flatlay', 'clean-studio'],
+    evidence: 'A47 faceless Reels count (ENG-2020, 199 Reels): "satisfying process" (hands only, real sounds, no talking); its reference "Cold brew ritual, Ep. 1", 19.3M views in 20 s. Not yet watched frame by frame (02_Research/Video-Formats_Research_v1_2026-11-17.md).',
+    tags: { category: ['any'], audience: ['cold', 'warm'], needs: ['explain-it', 'show-result'] },
+    beats: [
+      { startSec: 0, endSec: 3, job: 'hook', camera: 'Top-down, locked off.', action: 'Hands are already on the first step, {product} in frame.', onScreen: '{hook}', cutdown: true },
+      { startSec: 3, endSec: 6, job: 'demo', camera: 'The same top-down framing.', action: 'Step one, start to finish: hands do one thing with {product}.', onScreen: 'Step one', cutdown: true },
+      { startSec: 6, endSec: 9, job: 'demo', camera: 'The same framing, then one closer insert.', action: 'Step two: hands do the next thing, and the insert shows the small detail.', onScreen: 'Step two', cutdown: true },
+      { startSec: 9, endSec: 12, job: 'demo', camera: 'The same top-down framing.', action: 'Step three: the last thing hands do before it is done.', onScreen: 'Step three' },
+      { startSec: 12, endSec: 15, job: 'cta', camera: 'The same framing, a slow push-in.', action: 'The finished result sits beside {product}. Hands leave the frame.', onScreen: '{offer}. {cta}', cutdown: true },
+    ],
+    long: [
+      { startSec: 0, endSec: 3, job: 'hook', camera: 'Top-down, locked off.', action: 'Hands are already on the first step, {product} in frame.', onScreen: '{hook}', cutdown: true },
+      { startSec: 3, endSec: 8, job: 'demo', camera: 'The same framing, then one closer insert.', action: 'Step one, start to finish: hands do one thing with {product}.', onScreen: 'Step one', cutdown: true },
+      { startSec: 8, endSec: 13, job: 'demo', camera: 'The same framing, then one closer insert.', action: 'Step two: hands do the next thing, and the insert shows the small detail.', onScreen: 'Step two', cutdown: true },
+      { startSec: 13, endSec: 18, job: 'demo', camera: 'The same framing, then one closer insert.', action: 'Step three: hands do the third thing, unhurried.', onScreen: 'Step three' },
+      { startSec: 18, endSec: 22, job: 'demo', camera: 'The same top-down framing.', action: 'Step four: the last thing hands do before it is done.', onScreen: 'Step four' },
+      { startSec: 22, endSec: 26, job: 'proof', camera: 'The same framing, a slow push-in.', action: 'The finished result sits beside {product}. Hands leave the frame.' },
+      { startSec: 26, endSec: 30, job: 'cta', camera: 'Hold on the finished result.', action: 'The finished result and {product} hold still, centred.', onScreen: '{offer}. {cta}', cutdown: true },
+    ],
   },
   {
     id: 'slideshow',
