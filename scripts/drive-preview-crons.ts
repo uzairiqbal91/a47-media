@@ -69,6 +69,13 @@ export function isPass(status: number | 'timeout' | 'error'): boolean {
   return status >= 200 && status < 300
 }
 
+/** Hosts that serve production. Vercel already ticks their crons; staging (stg.) is not one. */
+const PRODUCTION_HOSTS = new Set(['a47media.com', 'www.a47media.com'])
+
+export function isProductionOrigin(origin: string): boolean {
+  return PRODUCTION_HOSTS.has(new URL(origin).hostname.toLowerCase())
+}
+
 interface Outcome {
   path: string
   status: number | 'timeout' | 'error'
@@ -149,7 +156,7 @@ async function main(): Promise<void> {
     process.exit(2)
   }
 
-  if (baseUrl.includes('a47media.com')) {
+  if (isProductionOrigin(baseUrl)) {
     console.error(
       'Refusing to drive crons against the production domain. Vercel already runs them there every ' +
         'minute; a second driver would double every queue tick.',

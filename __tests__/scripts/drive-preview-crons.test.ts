@@ -11,7 +11,7 @@
 import { describe, expect, it } from 'vitest'
 import { existsSync, readFileSync } from 'node:fs'
 
-import { cronPaths, isPass } from '../../scripts/drive-preview-crons'
+import { cronPaths, isPass, isProductionOrigin } from '../../scripts/drive-preview-crons'
 
 describe('cronPaths', () => {
   it('returns every cron declared in vercel.json, read at call time', () => {
@@ -57,5 +57,21 @@ describe('isPass', () => {
 
   it('treats a transport error as a failure', () => {
     expect(isPass('error')).toBe(false)
+  })
+})
+
+describe('isProductionOrigin (ENG-2221)', () => {
+  it('refuses the production hosts, where Vercel already ticks every cron', () => {
+    expect(isProductionOrigin('https://a47media.com')).toBe(true)
+    expect(isProductionOrigin('https://www.a47media.com')).toBe(true)
+    expect(isProductionOrigin('https://WWW.A47MEDIA.COM')).toBe(true)
+  })
+
+  it('allows staging, which the runbook and this script tell you to drive', () => {
+    expect(isProductionOrigin('https://stg.a47media.com')).toBe(false)
+  })
+
+  it('allows preview deployments', () => {
+    expect(isProductionOrigin('https://a47-newsroom-platform-andre-abc123-a47-media.vercel.app')).toBe(false)
   })
 })
