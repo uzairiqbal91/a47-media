@@ -4,11 +4,16 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { carouselCanvasMatchesFeedFrame } from '@/lib/content/carousel-render-contract'
-import { readCaptionRecord } from '@/lib/ads/burn-ad-captions'
+import { isMadeVideoKind } from '@/lib/content/agent-media-kinds'
+import { adPostCaptions, mirroredAdGenerationId, saveAdPostCaption } from '@/lib/social/ad-post-caption'
+import { loadCaptionRules } from '@/lib/mcp/post-it-caption'
+import { withSlideshowCarouselCaption } from '@/lib/clip-reel/slideshow-caption'
+import { onContentEdited } from '@/lib/compliance/gate'
+import { extractCaption } from '@/lib/social/publish-headless'
+import type { ContentOutputDetails } from '@/types/content-output'
 import { resolveAutomationTimezone } from '@/lib/automation/manage'
 import { PostItSetupError, type ApprovalRecord, type ChannelAccount, type ClaimResult, type DayStats, type PostItStore, type ReadyPost, type ReadyQueue } from '@/lib/mcp/post-it'
 import {
-  captionFromContent,
   isExpiringProviderHost,
   mediaFromOutput,
   postItContentVersion,
@@ -101,12 +106,6 @@ function fromRow(row: ApprovalRow): ApprovalRecord {
     resultText: row.result_text,
     liveUrl: row.live_url,
   }
-}
-
-function adCaption(options: unknown): string {
-  const record = readCaptionRecord(options)
-  if (!record) return ''
-  return record.beats.map((beat) => beat.text).join(' ').trim()
 }
 
 type DraftScan = { posts: ReadyPost[]; pending: number; skipped: number; busy: number }
@@ -286,6 +285,7 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
     const outputIds = rows.map((row) => String(row.id))
     const renderKeys = await renderKeysFor(outputIds)
     const feedFrames = await feedFramesFor(outputIds)
+    const mirrored = await mirroredCaptions(rows)
     const posts: ReadyPost[] = []
     let pending = 0
     let skipped = 0
@@ -306,7 +306,17 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
         videoUrl: row.video_url,
         heroImage: row.hero_image,
       })
-      const caption = captionFromContent(row.content, row.carousel_copy)
+      const source = mirroredAdGenerationId(row.content)
+      // ENG-2213 review — read the caption exactly as publishContentOutputHeadless will post it
+      // (content.text first, creator credits included; a headline-only slideshow gets its carousel's).
+      // A piece that mirrors an ad posts with that ad's caption instead.
+      const caption = source
+        ? (mirrored.get(source) ?? '')
+        : extractCaption(await withSlideshowCarouselCaption(service, {
+          content: row.content,
+          carousel_copy: row.carousel_copy,
+          client_workspace_id: workspaceId,
+        } as ContentOutputDetails & { client_workspace_id: string }))
       const renderKey = renderKeys.get(id) ?? ''
       posts.push({
         id,
@@ -318,6 +328,7 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
         aiScore: scoreFromCheckPayload(row.guideline_verdict),
         createdAt: typeof row.created_at === 'string' ? row.created_at : new Date(0).toISOString(),
         renderKey,
+        ...(source ? { captionFromAd: true } : {}),
         ...(feedFrames.get(id) === true ? { picturesAlreadyFeedFrame: true } : {}),
         version: postItContentVersion({
           kind: 'content_output',
@@ -363,6 +374,7 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
         if (item.generation_id) scores.set(item.generation_id, scoreFromCheckPayload(item.result))
       }
     }
+    const captions = await adPostCaptions(service, rows.map((row) => ({ id: String(row.id), options: row.options })))
     const posts: ReadyPost[] = []
     let skipped = 0
     let held = 0
@@ -390,7 +402,7 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
         void handOffOwnedVideo(id)
       }
       const mediaUrls = source ? [source] : []
-      const caption = adCaption(row.options)
+      const caption = captions.get(id) ?? ''
       posts.push({
         id,
         kind: 'ad_video',
@@ -420,6 +432,58 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
       .single()
     assertTable(error)
     return fromRow(data as ApprovalRow)
+  }
+
+  /** ENG-2213 — a Mission Control piece that mirrors an ad video posts with that video's caption. */
+  async function mirroredCaptions(rows: Array<Record<string, unknown>>): Promise<Map<string, string>> {
+    const ids = [...new Set(rows.map((row) => mirroredAdGenerationId(row.content)).filter((id): id is string => Boolean(id)))]
+    if (ids.length === 0) return new Map()
+    const videos: Array<{ id: string; options: unknown }> = []
+    for (let index = 0; index < ids.length; index += ID_CHUNK) {
+      const { data, error } = await service
+        .from('ai_video_generations')
+        .select('id, options')
+        .in('id', ids.slice(index, index + ID_CHUNK))
+      if (error) throw new Error(error.message)
+      for (const row of data ?? []) videos.push(row as { id: string; options: unknown })
+    }
+    return adPostCaptions(service, videos)
+  }
+
+  /**
+   * ENG-2213 — where a caption from the chat is saved, so every post box opens with it. A piece that
+   * mirrors an ad saves on that ad's post draft. A made video saves on `content.text`, the field
+   * Mission Control and the publisher read. A carousel's caption is edited in Mission Control, not
+   * here: its `carousel_copy` is rewritten by slide edits and checks, and a second writer could undo them.
+   */
+  async function saveOutputCaption(workspaceId: string, post: ReadyPost, caption: string, actorUserId: string): Promise<'saved' | 'unsupported'> {
+    const { data, error } = await service
+      .from('content_outputs')
+      .select('id, content')
+      .eq('id', post.id)
+      .eq('client_workspace_id', workspaceId)
+      .maybeSingle()
+    if (error) throw new Error(error.message)
+    if (!data) return 'unsupported'
+    const row = data as { content?: unknown }
+    const source = mirroredAdGenerationId(row.content)
+    if (source) return (await saveAdPostCaption(service, source, caption, workspaceId)) ? 'saved' : 'unsupported'
+    const content = row.content && typeof row.content === 'object' ? row.content as Record<string, unknown> : null
+    if (!content || !isMadeVideoKind(content.kind)) return 'unsupported'
+    const readText = typeof content.text === 'string' ? content.text : null
+    const next = { ...content, text: caption, ...(typeof content.caption === 'string' ? { caption } : {}) }
+    let write = service.from('content_outputs').update({ content: next }).eq('id', post.id).eq('content->>kind', String(content.kind))
+    // Only over the words that were read: a change in between is not overwritten.
+    write = readText !== null ? write.eq('content->>text', readText) : write.is('content->>text', null)
+    const { data: written, error: writeError } = await write.select('id')
+    if (writeError) throw new Error(writeError.message)
+    if ((written ?? []).length === 0) return 'unsupported'
+    try {
+      await onContentEdited(service, post.id, actorUserId)
+    } catch (editError) {
+      console.error('[post-it] compliance edit hook failed', editError instanceof Error ? editError.message : 'unknown')
+    }
+    return 'saved'
   }
 
   async function loadKind(workspaceId: string, postId: string, kind: PostItKind): Promise<ReadyPost | null> {
@@ -479,6 +543,13 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
           qualifying: qualifying.length,
         }),
       }
+    },
+    async captionRules(workspaceId) {
+      return loadCaptionRules(service, workspaceId)
+    },
+    async saveCaption(workspaceId, post, caption, actorUserId) {
+      if (post.kind === 'ad_video') return (await saveAdPostCaption(service, post.id, caption, workspaceId)) ? 'saved' : 'unsupported'
+      return saveOutputCaption(workspaceId, post, caption, actorUserId)
     },
     async loadPost(workspaceId, postId) {
       return await loadKind(workspaceId, postId, 'content_output') ?? await loadKind(workspaceId, postId, 'ad_video')

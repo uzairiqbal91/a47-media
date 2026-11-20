@@ -45,6 +45,7 @@ import { describeLessonCheck } from '@/lib/learning/lesson-check'
 import { isMissingLessonColumnError, loadActiveLessonIds } from '@/lib/learning/lessons'
 import { isPlanStampedApproval } from '@/lib/editorial/sweep/approve-from-plan'
 import { loadPieceContentLog } from '@/lib/content/content-log'
+import { adPostCaption, mirroredAdGenerationId } from '@/lib/social/ad-post-caption'
 
 export const maxDuration = 30
 
@@ -639,9 +640,22 @@ export async function GET(
     // made opens with the caption it posts with, creator credits included (ENG-1214); blog /
     // newsletter / thread shapes are assembled by the same helper the Library composer uses.
     // ENG-1225 — a slideshow saved with only its headline opens with its carousel's caption.
-    defaultText: composerDefaultText(await withSlideshowCarouselCaption(service, {
+    // ENG-2218 — a piece that mirrors an ad video opens with that video's caption: the one saved
+    // from the chat or the Library, else the ad's on-screen lines.
+    defaultText: (await mirroredAdCaption(service, outputDetails.content)) || composerDefaultText(await withSlideshowCarouselCaption(service, {
       ...outputDetails,
       client_workspace_id: (row.client_workspace_id as string | null) ?? null,
     })),
   })
+}
+
+async function mirroredAdCaption(service: Awaited<ReturnType<typeof createServiceClient>>, content: unknown): Promise<string> {
+  const generationId = mirroredAdGenerationId(content)
+  if (!generationId) return ''
+  try {
+    return await adPostCaption(service, generationId)
+  } catch (error) {
+    console.error('[content-feed detail] ad caption read failed', error instanceof Error ? error.message : 'unknown')
+    return ''
+  }
 }
