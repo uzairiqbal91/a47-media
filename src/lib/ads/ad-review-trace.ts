@@ -25,6 +25,8 @@ export interface AdCheckRunInput {
   userText: string
   /** ENG-2015 — the close-together frames sent with the video for visual quality. Null: none. */
   motion?: { fps: number; sheets: number } | null
+  /** ENG-2037 — which mode's question it was asked. Left out on runs saved before Reel mode: an ad. */
+  mode?: 'ad' | 'reel'
 }
 
 type Rec = Record<string, unknown>
@@ -105,6 +107,7 @@ export function parseRunInput(value: unknown): AdCheckRunInput | null {
     productPhotos: Array.isArray(r.productPhotos) ? r.productPhotos.filter((l): l is string => typeof l === 'string') : [],
     userText: text(r.userText) ?? '',
     motion: motionOf(r.motion),
+    ...(r.mode === 'reel' ? { mode: 'reel' as const } : {}),
   }
 }
 

@@ -99,6 +99,12 @@ export const STATUS_MARKER_SPEC: Record<StatusMarker, PillSpec> = {
     containerClasses: 'bg-success/[0.08] text-success border-success/30',
     tooltip: 'Confirmed by the client during the interview.',
   },
+  'confirmed by chat check': {
+    label: 'Confirmed (chat)',
+    icon: CheckCircle,
+    containerClasses: 'bg-success/[0.08] text-success border-success/30',
+    tooltip: 'Confirmed when the brand\'s rules were checked in chat. Edit to update.',
+  },
   'confirmed by AM': {
     label: 'Confirmed (AM)',
     icon: CheckCircle,

@@ -25,6 +25,7 @@ import {
   mergeDeepResearchIntoGuideline,
   mergeEditorialContextIntoGuideline,
 } from '@/lib/clients/guideline-research'
+import { readIsProductBrand } from '@/lib/clients/product-brand-rules'
 import {
   runBrandDeepResearch,
   type BrandResearchResult,
@@ -487,25 +488,37 @@ export async function POST(req: NextRequest, { params }: Params) {
            */
           let context: Awaited<ReturnType<typeof runEditorialContextResearch>> | null = null
           let contextOutcome: MergeOutcome | null = null
-          try {
-            context = await runEditorialContextResearch({
-              clientName,
-              beat: await readClientBeat(client, workspaceId),
-            })
-            contextOutcome = await mergeIntoCurrentGuideline(
-              client,
-              workspaceId,
-              (payload) => mergeEditorialContextIntoGuideline(payload, context!.findings),
-              {
-                tierOneFound: context.findings.tierOneSources.length,
-                droppedForNoSource: context.droppedForNoSource,
-              },
-            )
-          } catch (err) {
-            console.error('[brand-research] editorial context threw', {
+          // ENG-2209 — a brand made in chat has product rules, with no §9 for tier-1 outlets and no
+          // beat to research, so this paid sweep is skipped for it. When the origin cannot be read
+          // it is skipped too: a re-click costs nothing, newsroom research on a product brand does.
+          const productBrand = await readIsProductBrand(client, workspaceId)
+          if (productBrand === false) {
+            try {
+              context = await runEditorialContextResearch({
+                clientName,
+                beat: await readClientBeat(client, workspaceId),
+              })
+              contextOutcome = await mergeIntoCurrentGuideline(
+                client,
+                workspaceId,
+                (payload) => mergeEditorialContextIntoGuideline(payload, context!.findings),
+                {
+                  tierOneFound: context.findings.tierOneSources.length,
+                  droppedForNoSource: context.droppedForNoSource,
+                },
+              )
+            } catch (err) {
+              console.error('[brand-research] editorial context threw', {
+                workspaceId,
+                runId,
+                error: err instanceof Error ? err.message : String(err),
+              })
+            }
+          } else {
+            console.warn('[brand-research] editorial context skipped', {
               workspaceId,
               runId,
-              error: err instanceof Error ? err.message : String(err),
+              reason: productBrand === null ? 'origin_unreadable' : 'product_brand',
             })
           }
 

@@ -38,7 +38,7 @@ vi.mock('@/lib/ai/verify-sources', async (orig) => {
 import { createHash } from 'node:crypto'
 
 import { readOperatorUrl, rewindowLabelledVideoExcerpt, type OperatorVideoReader } from '@/lib/ai/read-operator-url'
-import { buildSourceBlock, selectCitedSurvivors } from '@/lib/ai/research-topic'
+import { PINNED_FAILURE_MESSAGES, buildSourceBlock, selectCitedSurvivors } from '@/lib/ai/research-topic'
 import { classifyWatchUrl } from '@/lib/ingest/social-post-media'
 import { VIDEO_CAPTION_LABEL, VIDEO_SPOKEN_LABEL, VERBATIM_QUOTES_LABEL, VIDEO_SUMMARY_LABEL, sourceClassNote } from '@/lib/content/sources'
 
@@ -531,5 +531,21 @@ describe('ENG-1937 — a name the poster typed in the title is the spelling the 
     if (!read.ok) return
     expect(read.source.excerpt).toContain('Kenn Ricci')
     expect(read.source.excerpt).not.toMatch(/\bKen Ricci\b/)
+  })
+})
+
+describe('ENG-1953 — a YouTube video over the 2½-hour limit', () => {
+  it('keeps its own reason, and the operator is told the length limit and that nothing was charged', async () => {
+    const youTube = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'
+    const read = await readOperatorUrl(youTube, {
+      videoReader: reader({
+        handles: (url: string) => url.includes('youtube.com'),
+        read: vi.fn(async () => ({ ok: false as const, reason: 'video_too_long' as const })),
+      }),
+    })
+    expect(read).toMatchObject({ ok: false, reason: 'video_too_long' })
+    expect(PINNED_FAILURE_MESSAGES.video_too_long).toMatch(/longer than the 2½-hour limit/)
+    expect(PINNED_FAILURE_MESSAGES.video_too_long).toMatch(/Nothing was charged/)
+    expect(PINNED_FAILURE_MESSAGES.video_too_long).not.toMatch(/publicly readable/)
   })
 })

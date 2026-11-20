@@ -16,6 +16,12 @@
  * New because: nothing in the repo reads YouTube metadata without a paid actor run
  * (`streamers/youtube-scraper`), and oEmbed — which is free — carries title and author but not
  * length.
+ *
+ * ENG-1953 — the length now PRICES a YouTube watch, so it has to be read from Vercel. Measured
+ * 18 Nov on a preview deploy: both keyless routes came back empty from Vercel for a 76-minute
+ * video whose length a laptop read at once, so the watch was charged the unknown-length base price.
+ * With `YOUTUBE_API_KEY` set, the official YouTube Data API (`videos.list`, 1 unit of a free
+ * 10,000-a-day quota) is asked first; it is made for servers. The keyless routes stay as fallbacks.
  */
 
 export interface YouTubeVideoInfo {
@@ -25,6 +31,16 @@ export interface YouTubeVideoInfo {
 }
 
 const PAGE_TIMEOUT_MS = 8_000
+const DATA_API_URL = 'https://www.googleapis.com/youtube/v3/videos'
+
+/** Pure. An ISO 8601 duration as the Data API writes it (`PT1H16M27S`, `P1DT2H`) in seconds; null otherwise. */
+export function parseIsoDurationSeconds(value: string): number | null {
+  const m = /^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/.exec(value.trim())
+  if (!m || value.trim() === 'P' || value.trim() === 'PT') return null
+  const [, d, h, min, s] = m.map((part) => Number(part ?? 0))
+  const seconds = d * 86_400 + h * 3_600 + min * 60 + s
+  return Number.isFinite(seconds) && seconds > 0 ? seconds : null
+}
 /** The most of the watch page we read. The player response sits in the first few hundred KB. */
 const MAX_HTML_BYTES = 1_500_000
 
@@ -80,11 +96,16 @@ export function youTubeVideoId(url: string): string | null {
  */
 export async function fetchYouTubeVideoInfo(
   url: string,
-  opts: { fetchImpl?: typeof fetch; timeoutMs?: number } = {},
+  opts: { fetchImpl?: typeof fetch; timeoutMs?: number; apiKey?: string } = {},
 ): Promise<YouTubeVideoInfo | null> {
   const doFetch = opts.fetchImpl ?? fetch
   const timeoutMs = opts.timeoutMs ?? PAGE_TIMEOUT_MS
   const videoId = youTubeVideoId(url)
+  const apiKey = (opts.apiKey ?? process.env.YOUTUBE_API_KEY ?? '').trim()
+  if (videoId && apiKey) {
+    const viaApi = await fetchViaDataApi(videoId, apiKey, doFetch, timeoutMs)
+    if (viaApi?.durationSeconds) return viaApi
+  }
   if (videoId) {
     const viaPlayer = await fetchViaPlayerEndpoint(videoId, doFetch, timeoutMs)
     if (viaPlayer) return viaPlayer
@@ -96,6 +117,28 @@ export async function fetchYouTubeVideoInfo(
   // and the TITLE is what the source chain needs when the length could not be read.
   const viaOEmbed = await fetchViaOEmbed(url, doFetch, timeoutMs)
   return viaOEmbed
+}
+
+/** ENG-1953 — the official Data API. The key goes in a header, never in the URL. Never throws. */
+async function fetchViaDataApi(videoId: string, apiKey: string, doFetch: typeof fetch, timeoutMs: number): Promise<YouTubeVideoInfo | null> {
+  try {
+    const response = await doFetch(`${DATA_API_URL}?part=contentDetails,snippet&id=${encodeURIComponent(videoId)}`, {
+      headers: { 'X-goog-api-key': apiKey },
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    if (!response.ok) {
+      console.warn(`[youtube-metadata] Data API answered ${response.status} for ${videoId}`)
+      return null
+    }
+    const data = (await response.json()) as { items?: Array<{ contentDetails?: { duration?: unknown }; snippet?: { title?: unknown } }> }
+    const item = data.items?.[0]
+    if (!item) return null
+    const duration = typeof item.contentDetails?.duration === 'string' ? parseIsoDurationSeconds(item.contentDetails.duration) : null
+    const title = typeof item.snippet?.title === 'string' ? item.snippet.title.trim() : ''
+    return { durationSeconds: duration, title: title || null }
+  } catch {
+    return null
+  }
 }
 
 async function fetchViaOEmbed(url: string, doFetch: typeof fetch, timeoutMs: number): Promise<YouTubeVideoInfo | null> {

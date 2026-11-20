@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { MAX_VIDEO_SOURCES_PER_RESEARCH, RESEARCH_TOPIC_CREDIT_COST, WATCH_VIDEO_CREDIT_COST } from '@/lib/agent/tool-costs'
+import { MAX_VIDEO_SOURCES_PER_RESEARCH, RESEARCH_TOPIC_CREDIT_COST, WATCH_VIDEO_MAX_CREDIT_COST } from '@/lib/agent/tool-costs'
 
 const defaultExecutorMocks = vi.hoisted(() => ({
   executeDefaultAgentEffectCommand: vi.fn(),
@@ -140,7 +140,7 @@ function claimed(
       reconcileAttempts: 0,
       providerIdempotencyKey: 'provider-key',
       providerExternalId: null,
-      quotedCredits: RESEARCH_TOPIC_CREDIT_COST + MAX_VIDEO_SOURCES_PER_RESEARCH * WATCH_VIDEO_CREDIT_COST,
+      quotedCredits: RESEARCH_TOPIC_CREDIT_COST + MAX_VIDEO_SOURCES_PER_RESEARCH * WATCH_VIDEO_MAX_CREDIT_COST,
       deductedCredits: 0,
       refundedCredits: 0,
       settledCredits: 0,
@@ -471,7 +471,7 @@ describe('executeAgentEffectCommand', () => {
       // `source_urls` is watched through this same call and charged per video, so the quote the
       // ledger records has to include that ceiling. A literal here pinned the under-reported number
       // and would have kept reporting it after the tool learned to spend nine more.
-      quotedCredits: RESEARCH_TOPIC_CREDIT_COST + MAX_VIDEO_SOURCES_PER_RESEARCH * WATCH_VIDEO_CREDIT_COST,
+      quotedCredits: RESEARCH_TOPIC_CREDIT_COST + MAX_VIDEO_SOURCES_PER_RESEARCH * WATCH_VIDEO_MAX_CREDIT_COST,
       operationPlan: ['research', 'persist_article'],
     }))
     expect(effectLedger.claimEffectOperationCommand).toHaveBeenCalledWith(
@@ -484,7 +484,7 @@ describe('executeAgentEffectCommand', () => {
       task,
       workspaceId: WORKSPACE_ID,
       actorUserId: ACTOR_ID,
-      maxCredits: RESEARCH_TOPIC_CREDIT_COST + MAX_VIDEO_SOURCES_PER_RESEARCH * WATCH_VIDEO_CREDIT_COST,
+      maxCredits: RESEARCH_TOPIC_CREDIT_COST + MAX_VIDEO_SOURCES_PER_RESEARCH * WATCH_VIDEO_MAX_CREDIT_COST,
       operationKey: 'research',
       privateArgAllowedFields: [],
       canonicalArgsHash: hashEffectArgs(researchCommand.args, 1),

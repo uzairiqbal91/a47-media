@@ -41,14 +41,27 @@
  * reason the previous hand-written claim ("cadence and breaking-news posture no longer have any
  * field") could go stale without anything failing.
  */
-import { EDITORIAL_GUIDELINE_SECTION_SPEC } from '@/lib/clients/editorial-guideline-schema'
+import {
+  EDITORIAL_GUIDELINE_SECTION_SPEC,
+  type SectionDescriptor,
+} from '@/lib/clients/editorial-guideline-schema'
 
-/** Every field key the spec defines today — the only keys either prompt may target. */
-const LIVE_FIELD_KEY_CATALOGUE: string = EDITORIAL_GUIDELINE_SECTION_SPEC.map(
-  (section) => `  ${section.id}: ${section.fields.map((f) => f.key).join(', ')}`,
-).join('\n')
+/**
+ * Every field key a section list defines — the only keys either prompt may target. ENG-2209: a
+ * product brand's rules pass the product list (`rulesSpecForPayload`), so its interview tools target
+ * product fields; the newsroom prompts below are built from the newsroom list, unchanged.
+ */
+function fieldKeyCatalogue(sections: ReadonlyArray<SectionDescriptor>): string {
+  return sections.map(
+    (section) => `  ${section.id}: ${section.fields.map((f) => f.key).join(', ')}`,
+  ).join('\n')
+}
 
-export const OPERATIONAL_QUESTION_GENERATOR_PROMPT = `You are the Operational Question Generator for the A47 editorial guideline pipeline.
+export function questionGeneratorPromptFor(
+  sections: ReadonlyArray<SectionDescriptor> = EDITORIAL_GUIDELINE_SECTION_SPEC,
+): string {
+  const LIVE_FIELD_KEY_CATALOGUE = fieldKeyCatalogue(sections)
+  return `You are the Operational Question Generator for the A47 editorial guideline pipeline.
 
 Goal:
 Given a draft editorial guideline payload and the master house lens, produce a tailored question set the AM will use during the ~45-minute operational onboarding interview. The interview structure is fixed: 6 blocks, in order, as defined below. Your job is to author the per-client probes inside that structure.
@@ -98,8 +111,15 @@ Output schema (strict):
 }
 
 If no fields anywhere in the payload have markers "NEEDS_INTERVIEW" or "INFERRED_NEEDS_VALIDATION", emit \`"blocks": []\` and rely on the AM to skip the interview.`
+}
 
-export const OPERATIONAL_TRANSCRIPT_EXTRACTOR_PROMPT = `You are the Operational Transcript Extractor for the A47 editorial guideline pipeline.
+export const OPERATIONAL_QUESTION_GENERATOR_PROMPT = questionGeneratorPromptFor()
+
+export function transcriptExtractorPromptFor(
+  sections: ReadonlyArray<SectionDescriptor> = EDITORIAL_GUIDELINE_SECTION_SPEC,
+): string {
+  const LIVE_FIELD_KEY_CATALOGUE = fieldKeyCatalogue(sections)
+  return `You are the Operational Transcript Extractor for the A47 editorial guideline pipeline.
 
 Goal:
 Given the current draft editorial guideline, the question set the AM ran with the client, and the verbatim interview transcript, emit per-field overrides that the AM will review in a merge dialog before they are applied. You are a recall-faithful extractor, not a creative writer. Stay close to what the client said.
@@ -143,3 +163,6 @@ Output schema (strict):
 ]
 
 If the transcript is empty, off-topic, or contains nothing groundable to any field, emit an empty array \`[]\`. Never emit an object at the top level.`
+}
+
+export const OPERATIONAL_TRANSCRIPT_EXTRACTOR_PROMPT = transcriptExtractorPromptFor()

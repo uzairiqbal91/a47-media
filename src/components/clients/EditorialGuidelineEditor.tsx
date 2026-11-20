@@ -10,7 +10,7 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { EditorialGuidelineFieldControl } from './EditorialGuidelineFieldControl'
-import { EDITORIAL_GUIDELINE_SECTION_SPEC } from '@/lib/clients/editorial-guideline-schema'
+import { rulesSpecForPayload } from '@/lib/clients/product-brand-rules'
 import { resolveFieldMarker } from '@/lib/clients/editorial-guideline-markers'
 import type {
   DroppedPatchKey,
@@ -374,9 +374,11 @@ export function EditorialGuidelineEditor({
   )
 
   // ─── Per-section NEEDS_INTERVIEW counts ───
+  // ENG-2209: a product brand's rules (`rules_template: 'product'`) show the product sections.
+  const sectionSpec = rulesSpecForPayload(localPayload)
   const needsInterviewCounts = useMemo(() => {
     const counts: Record<string, number> = {}
-    for (const section of EDITORIAL_GUIDELINE_SECTION_SPEC) {
+    for (const section of sectionSpec) {
       const sectionValue = localPayload.sections[section.id]
       let count = 0
       for (const field of section.fields) {
@@ -386,7 +388,7 @@ export function EditorialGuidelineEditor({
       counts[section.id] = count
     }
     return counts
-  }, [localPayload])
+  }, [localPayload, sectionSpec])
 
   // U16 (R47) review finding 10: a recognized read-only echo (`schema_version`) is not data
   // loss — presenting it as "not recognized" would be a false alarm. Only the classes where an
@@ -441,7 +443,7 @@ export function EditorialGuidelineEditor({
       </div>
 
       <Accordion type="multiple" className="border rounded-lg bg-card">
-      {EDITORIAL_GUIDELINE_SECTION_SPEC.map(section => {
+      {sectionSpec.map(section => {
         const sectionValue = localPayload.sections[section.id]
         const needsInterviewCount = needsInterviewCounts[section.id] ?? 0
         return (

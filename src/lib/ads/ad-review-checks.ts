@@ -6,7 +6,13 @@
  * before ENG-2015, with no `v`) had six checks. Version 2 adds payoff and audio quality. Version 4 adds
  * visual quality. Version 7 adds caption accuracy (ENG-2135). Adding a check never turns an old stored
  * result into a fail.
+ *
+ * ENG-2037 — Reel mode (`mode: 'reel'`, from version 8) checks an organic Reel instead of a paid ad.
+ * It drops offer and call to action, keeps the shared checks (brand, hook, length, captions, payoff,
+ * audio quality, visual quality and caption accuracy) and adds promise, pacing, send line and loop.
+ * A result with no `mode` is an ad.
  */
+import type { AdMode } from './ad-templates'
 
 export const AD_CHECK_IDS_V1 = ['brand', 'hook', 'offer', 'cta', 'length', 'captions'] as const
 export const AD_CHECK_IDS_V2 = [...AD_CHECK_IDS_V1, 'payoff', 'audio'] as const
@@ -15,16 +21,33 @@ export const AD_CHECK_IDS = [...AD_CHECK_IDS_V4, 'caption_match'] as const
 export type AdCheckId = (typeof AD_CHECK_IDS)[number]
 
 /**
+ * ENG-2037 — the Reel checks. The ids `promise`, `pacing`, `send` and `loop` are also the ones the
+ * free plan check (ENG-2015 part 4) reports, so a plan miss and a video miss name the same check.
+ */
+export const REEL_CHECK_IDS = [
+  'brand', 'hook', 'promise', 'pacing', 'payoff', 'send', 'loop', 'length', 'captions', 'audio', 'visual',
+  'caption_match',
+] as const
+export type ReelCheckId = (typeof REEL_CHECK_IDS)[number]
+/** Any check either mode runs. */
+export type AnyCheckId = AdCheckId | ReelCheckId
+
+/**
  * The version of the check list and its question wording. Bump it whenever either changes.
  * 2: payoff and audio quality added. 3: payoff reworded after the Week 45 re-run (ENG-2015).
  * 4: visual quality added, with close-together frames ("motion sheets") sent next to the video.
  * 5: visual quality told to skip recipe logic and blurred text (Week 45 re-run, ENG-2015).
  * 6: visual quality told to go frame by frame and look hardest where hands handle things.
  * 7: caption accuracy added: captions match the spoken words and show while they are said (ENG-2135).
+ * 8: Reel mode added (ENG-2037), with Andre's 14 Nov Reel hook and captions rules. The ad question
+ *    is version 7's, word for word, so an ad result reads the same checks as version 7.
  */
-export const AD_CHECK_VERSION = 7
+export const AD_CHECK_VERSION = 8
 
-export const AD_CHECK_LABELS: Record<AdCheckId, string> = {
+/** The first version that can carry `mode: 'reel'`. */
+export const REEL_CHECK_VERSION = 8
+
+export const AD_CHECK_LABELS: Record<AnyCheckId, string> = {
   brand: 'Brand',
   hook: 'Hook',
   offer: 'Offer',
@@ -35,6 +58,10 @@ export const AD_CHECK_LABELS: Record<AdCheckId, string> = {
   audio: 'Audio quality',
   visual: 'Visual quality',
   caption_match: 'Caption accuracy',
+  promise: 'Promise',
+  pacing: 'Pacing',
+  send: 'Send line',
+  loop: 'Loop',
 }
 
 /**
@@ -60,12 +87,41 @@ export const VISUAL_FAILS = false
  */
 export const CAPTION_MATCH_FAILS = false
 
-/** The checks a stored result was judged on. A result with no `v` is version 1. */
-export function adCheckIdsFor(version: unknown): readonly AdCheckId[] {
+/*
+ * ENG-2037, Reel mode only. Off (Ken, 11 Nov: warn first): each new Reel check warns instead of
+ * failing the Reel until the Reel test set (Andre's 15 Reels) proves it. Set one to true to fail.
+ */
+/** No promise of what the viewer gets by 5 seconds. */
+export const PROMISE_FAILS = false
+/** A stretch of more than 5 seconds where nothing changes. */
+export const PACING_FAILS = false
+/** No "send this to…" line near the end. */
+export const SEND_FAILS = false
+/** The last frame does not lead back into the first. */
+export const LOOP_FAILS = false
+/**
+ * Off (Andre, 11 Nov): a Reel outside 15–20 s only warns. He kept six Reels outside that range; his
+ * one length complaint was a Reel that drags, which pacing catches.
+ */
+export const REEL_LENGTH_FAILS = false
+/**
+ * Off (Andre, 11 Nov): a Reel whose only ask is "comment KEYWORD" warns, even when `SEND_FAILS` is on.
+ * He kept the "comment CROISSANT" Reel.
+ */
+export const COMMENT_KEYWORD_FAILS = false
+
+/** The checks a stored result was judged on. A result with no `v` is version 1; one with no `mode` is an ad. */
+export function adCheckIdsFor(version: unknown, mode?: unknown): readonly AnyCheckId[] {
+  if (mode === 'reel' && typeof version === 'number' && version >= REEL_CHECK_VERSION) return REEL_CHECK_IDS
   if (typeof version !== 'number') return AD_CHECK_IDS_V1
   if (version >= 7) return AD_CHECK_IDS
   if (version >= 4) return AD_CHECK_IDS_V4
   return version >= 2 ? AD_CHECK_IDS_V2 : AD_CHECK_IDS_V1
+}
+
+/** The checks a mode runs today, in the order they are reported. */
+export function checkIdsForMode(mode: AdMode = 'ad'): readonly AnyCheckId[] {
+  return mode === 'reel' ? REEL_CHECK_IDS : AD_CHECK_IDS
 }
 
 /** One check's state. `warn` never fails the ad; `skipped` is left out of the verdict. */

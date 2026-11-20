@@ -182,7 +182,7 @@ import {
 } from '@/lib/ingest/social-post-media'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { downloadSlideParts, readCarouselSlides, type CarouselRead, type SlidePart } from './carousel-slide-read'
-import { watchVideoTarget, xWatchRefusal } from './watch-video-run'
+import { alertUnknownWatchLength, priceYouTubeWatch, watchVideoTarget, xWatchRefusal, type YouTubeWatchPrice } from './watch-video-run'
 import { brandFitInstruction, brandFitWasWatched, loadWatchBrandGuide, withBrandFitSection } from './watch-video-brand'
 import { MIN_MODEL_ATTEMPT_MS, startWatchDeadline, watchTimedOut } from './watch-deadline'
 import { executeReadSocialPost } from './read-social-post'
@@ -200,14 +200,17 @@ import {
 import {
   analyzeVideoBytes,
   decideVideoTransport,
+  formatDuration,
   markCutAtLimit,
   MAX_VIDEO_SECONDS,
   MAX_WATCH_VIDEO_PER_TURN,
+  MAX_YOUTUBE_SECONDS,
   WatchVideoError,
   WATCH_VIDEO_CREDIT_COST,
   type WatchVideoAnalysis,
 } from './watch-video'
 import { notWatchedRefundCents } from './tool-costs'
+import { WATCH_VIDEO_BASE_SECONDS, WATCH_VIDEO_EXTRA_MINUTE_CENTS } from '@/lib/usage/prices'
 // ENG-532 — the charged-scan sequence, shared with the editorial routine's morning run. Node-only
 // (it reaches `workspace-beat-loader`), so like everything else in this file it is unreachable from
 // the workflow-safe registry, which imports `agent-tools.ts` only through a dynamic `await import`.
@@ -4965,6 +4968,27 @@ export async function executeWatchVideo(
     target = classified
   }
 
+  // 1a. ENG-1953 — a YouTube watch is priced by its length, read free here, before the turn's slot
+  //     and the charge. Over 10 minutes it costs more than the base price, so it is QUOTED: nothing
+  //     is charged or watched until the quoted price comes back as `confirm_cents` (the operator's
+  //     yes). Over the watch's limit it is refused by name, nothing charged. An unknown length is the
+  //     base price (Ken, 18 Nov), and staff are alerted once it is charged.
+  let watchCents = WATCH_VIDEO_CREDIT_COST
+  let youTubePrice: YouTubeWatchPrice | null = null
+  if (target?.platform === 'youtube') {
+    youTubePrice = await priceYouTubeWatch(target.url)
+    if (youTubePrice.tooLong && youTubePrice.durationSeconds !== null) {
+      return {
+        success: false,
+        error: `That video is ${formatDuration(youTubePrice.durationSeconds)} long; the agent can watch YouTube videos up to about ${formatDuration(MAX_YOUTUBE_SECONDS)}. Nothing was charged.`,
+      }
+    }
+    watchCents = youTubePrice.cents
+    if (watchCents > WATCH_VIDEO_CREDIT_COST && Number(args.confirm_cents) !== watchCents) {
+      return { success: false, error: watchVideoQuote(youTubePrice.durationSeconds ?? 0, watchCents) }
+    }
+  }
+
   // 1b. ENG-83 — a per-turn ceiling. Any pasted link can now trigger a 3-credit read, so a looping
   //     model is bounded here, before the charge, at the same shape as the attachment cap.
   //     ENG-1928: the durable path claims its slot in the database instead, because the model's
@@ -5006,12 +5030,15 @@ export async function executeWatchVideo(
     actorUserId: scoped.actorUserId,
     taskId: context?.agentTaskId,
     kind: 'watch_video',
-    cents: WATCH_VIDEO_CREDIT_COST,
+    cents: watchCents,
     dedupeId: dedupeUuidFromIdempotencyKey(providerIdempotencyKey),
     description: 'Agent video watch (watch_video)',
   })
   if (!metered.ok) return { success: false, error: metered.error }
   const chargedTo = metered.charge.chargedTo
+  if (youTubePrice && youTubePrice.durationSeconds === null) {
+    await alertUnknownWatchLength(serviceClient, { url: target!.url, workspaceId: scoped.workspaceId, via: 'watch_video' })
+  }
 
   // ENG-1925 — what has already gone back on this charge, so the failure refund below can only ever
   // return the rest. `usage_give_back` also caps refunds at the charge on the same ref.
@@ -5089,6 +5116,7 @@ export async function executeWatchVideo(
         actorUserId: scoped.actorUserId,
         ...(focus ? { focus } : {}),
         ...(brandInstruction ? { brandInstruction } : {}),
+        ...(youTubePrice ? { youTubeInfo: youTubePrice.info } : {}),
         deadline,
       })
       analysis = watched.analysis
@@ -5143,7 +5171,7 @@ export async function executeWatchVideo(
         partial: analysis.partial,
         ...(analysis.partialReason ? { partial_reason: analysis.partialReason } : {}),
         transcript_mode: analysis.transcriptMode,
-        note: watchVideoNote(analysis),
+        note: watchVideoNote(analysis) + watchVideoPriceLine(youTubePrice),
       },
     }
   } catch (e) {
@@ -5156,6 +5184,28 @@ export async function executeWatchVideo(
   }
   // The downloaded source is transient by design (plan D12: bytes are never kept). Its temp
   // directory is removed inside `watchVideoTarget`, which owns the download.
+}
+
+function usd(cents: number): string {
+  return `$${(cents / 100).toFixed(2)}`
+}
+
+/** ENG-1953 — the quote a long YouTube watch answers with before anything is charged. */
+function watchVideoQuote(durationSeconds: number, cents: number): string {
+  // Minutes rounded UP, as the price counts each started minute: 601 s reads "11 min", not "10 min".
+  return `This ${Math.ceil(durationSeconds / 60)} min YouTube video costs ${usd(cents)} to watch `
+    + `(${WATCH_VIDEO_CREDIT_COST}¢ covers the first ${WATCH_VIDEO_BASE_SECONDS / 60} minutes, then ${WATCH_VIDEO_EXTRA_MINUTE_CENTS}¢ for each extra minute). Nothing was charged. `
+    + `Tell the operator this price and ask whether to watch it. If they say yes, call watch_video again with the same url and confirm_cents: ${cents}.`
+}
+
+/** ENG-1953 — what the watch cost, when that is not simply the base price. Empty otherwise. */
+function watchVideoPriceLine(price: YouTubeWatchPrice | null): string {
+  if (!price) return ''
+  if (price.durationSeconds === null) {
+    return ` The video's length could not be read before the watch, so the base price (${WATCH_VIDEO_CREDIT_COST}¢) was charged.`
+  }
+  if (price.cents <= WATCH_VIDEO_CREDIT_COST) return ''
+  return ` Charged ${usd(price.cents)} for this ${Math.ceil(price.durationSeconds / 60)} min video.`
 }
 
 /**

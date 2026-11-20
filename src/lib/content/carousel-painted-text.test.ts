@@ -16,6 +16,7 @@ import {
   PAINTED_TEXT_CUT_PX,
   paintedCopyVocabulary,
   paintedHeadlineCapHeightPx,
+  paintedCopyBlockEdgesPx,
   paintedNumbersNotInCopy,
   paintedNumberWords,
   paintedTextSafeArea,
@@ -700,5 +701,24 @@ describe('paintedHeadlineCapHeightPx (ENG-2133)', () => {
   it('is null with fewer than two measured words', () => {
     expect(paintedHeadlineCapHeightPx([word('Etihad', 60)], copy)).toBeNull()
     expect(paintedHeadlineCapHeightPx([], copy)).toBeNull()
+  })
+})
+
+describe('paintedCopyBlockEdgesPx (ENG-2208)', () => {
+  const word = (text: string, x0: number, y0: number): PaintedWordBox => ({ text, confidence: 95, x0, y0, x1: x0 + 120, y1: y0 + 40 })
+
+  it('the top and left edge of the copy\'s runs of words, the photo\'s own lettering left out', () => {
+    const words = [word('SALE', 10, 200), word('Etihad', 96, 930), word('Rail', 240, 932), word('opens', 380, 931), word('September.', 98, 1040)]
+    expect(paintedCopyBlockEdgesPx(words, 'Etihad Rail opens The station opens in September.')).toEqual({ top: 930, left: 96 })
+  })
+
+  it('review — "THE BANK" on a sign near the top is not the copy, though both words are in it', () => {
+    const copy = 'Bank shares rise as the market opens'
+    const words = [word('THE', 30, 120), word('BANK', 160, 120), word('Bank', 96, 940), word('shares', 230, 940), word('rise', 380, 940)]
+    expect(paintedCopyBlockEdgesPx(words, copy)).toEqual({ top: 940, left: 96 })
+  })
+
+  it('is null with no run of the copy read', () => {
+    expect(paintedCopyBlockEdgesPx([word('Etihad', 96, 930), word('SALE', 10, 200), word('Rail', 240, 932)], 'Etihad Rail')).toBeNull()
   })
 })

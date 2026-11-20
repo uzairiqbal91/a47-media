@@ -514,8 +514,27 @@ export const TREND_SCAN_CENTS = usageCents(0.043)
 export const READ_SOCIAL_ACCOUNT_CENTS = usageCents(0.1)
 /** Read one social post: up to 5¢. */
 export const READ_SOCIAL_POST_CENTS = usageCents(0.05)
-/** Watch a video: ~15¢. */
+/** Watch a video: ~15¢. The whole price of an upload or social clip, and of YouTube up to 10 minutes. */
 export const WATCH_VIDEO_CENTS = usageCents(0.15)
+/**
+ * ENG-1953 (Andre, 14 Nov, option A): a YouTube watch costs us about 1.3¢ a minute, so the flat price
+ * lost money past ~26 minutes. {@link WATCH_VIDEO_CENTS} covers the first 10 minutes, then each started
+ * minute after that adds 3¢ (about 1.3¢ at the usual 2.25× markup). No length cap beyond the watch's own.
+ */
+export const WATCH_VIDEO_BASE_SECONDS = 10 * 60
+export const WATCH_VIDEO_EXTRA_MINUTE_CENTS = 3
+
+/** A YouTube watch's price for its length. An unknown length is the base price (Ken, 18 Nov). */
+export function watchVideoCents(durationSeconds: number | null | undefined): number {
+  if (typeof durationSeconds !== 'number' || !Number.isFinite(durationSeconds) || durationSeconds <= WATCH_VIDEO_BASE_SECONDS) {
+    return WATCH_VIDEO_CENTS
+  }
+  const extraMinutes = Math.ceil((durationSeconds - WATCH_VIDEO_BASE_SECONDS) / 60)
+  return WATCH_VIDEO_CENTS + extraMinutes * WATCH_VIDEO_EXTRA_MINUTE_CENTS
+}
+
+/** The most one watch can cost: YouTube at its 2½-hour limit (`MAX_YOUTUBE_SECONDS` in watch-video.ts). */
+export const WATCH_VIDEO_MAX_CENTS = watchVideoCents(150 * 60)
 /**
  * ENG-1918 — ceiling held before `check_ad` calls the video model. The review may read the file
  * twice, and one watch is priced at $0.15 of vendor cost, so the hold is two of those. The unused

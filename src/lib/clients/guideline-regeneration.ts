@@ -10,6 +10,15 @@ import {
 import { carryConfirmedResearchFields } from './guideline-research'
 import { mergeGuidelineOntoStored } from './guideline-merge'
 import { EDITORIAL_GUIDELINE_SECTION_SPEC } from './editorial-guideline-schema'
+import {
+  asProductRulesPayload,
+  carryConfirmedSharedFields,
+  isDroppedFromProductRules,
+  isProductBrandOrigin,
+  isProductRulesPayload,
+  PRODUCT_RULES_SECTION_SPEC,
+  storedForProductRebuild,
+} from './product-brand-rules'
 import { writeAuditLog } from './audit-log'
 import type { EditorialGuidelinePayload } from './editorial-guideline-types'
 import type { ValidatorTypeMismatch } from './editorial-guideline-validator'
@@ -82,12 +91,31 @@ export async function regenerateEditorialGuideline(
   const { workspaceId, createdByUserId } = params
 
   // ─── Context: sample_inputs (not in the staff client's workspace select) ───
-  const { data: workspaceRow } = await client
+  const { data: workspaceRow, error: workspaceErr } = await client
     .from('client_workspaces')
-    .select('sample_inputs')
+    .select('sample_inputs, origin')
     .eq('id', workspaceId)
     .maybeSingle()
-  const sampleInputs = (workspaceRow as { sample_inputs: unknown } | null)?.sample_inputs ?? []
+  const workspace = workspaceRow as { sample_inputs?: unknown; origin?: unknown } | null
+  const sampleInputs = workspace?.sample_inputs ?? []
+  // ENG-2209 — a brand made in chat (`origin = 'chat'`) is a product brand and gets product rules;
+  // a workspace made in Mission Control keeps the newsroom rules. A FAILED read must not guess:
+  // rules already tagged as product rules stay product rules, and anything else stops the rebuild,
+  // because guessing newsroom would give a chat brand that has not been rebuilt yet the newsroom
+  // template again.
+  let productBrand: boolean
+  if (workspaceErr) {
+    const stored = await getCurrentGuidelineVersion(client, { workspaceId }).catch(() => null)
+    if (!isProductRulesPayload(stored?.json_payload)) {
+      return {
+        status: 'persist_error',
+        message: 'The brand could not be read, so its rules were not rebuilt. Try again.',
+      }
+    }
+    productBrand = true
+  } else {
+    productBrand = isProductBrandOrigin(workspace?.origin)
+  }
 
   // ─── Context: the lens onboarding interview ───
   const { data: interviewRow } = await client
@@ -122,17 +150,25 @@ export async function regenerateEditorialGuideline(
     clientMetadata: params.clientMetadata,
     createdByUserId,
     research,
-    sections: EDITORIAL_GUIDELINE_SECTION_SPEC,
+    sections: productBrand ? PRODUCT_RULES_SECTION_SPEC : EDITORIAL_GUIDELINE_SECTION_SPEC,
+    ...(productBrand ? { rulesTemplate: 'product' as const } : {}),
   })
 
   if (result.status !== 'ok') return result
 
   const storedPayload = (previous?.json_payload as EditorialGuidelinePayload | undefined) ?? null
 
-  const { payload: carried, carriedFields } = carryConfirmedResearchFields(
-    storedPayload,
-    result.payload,
-  )
+  const carry = carryConfirmedResearchFields(storedPayload, result.payload)
+  // ENG-2209: switching a chat brand from newsroom-template rules keeps what a person confirmed in
+  // the sections both lists share (§3, §15). A field the product rules drop (§9, §17 patterns) is
+  // removed below, so it is not reported as carried.
+  const shared = productBrand
+    ? carryConfirmedSharedFields(storedPayload, carry.payload)
+    : { payload: carry.payload, carriedFields: [] as string[] }
+  const carried = shared.payload
+  const carriedFields = productBrand
+    ? [...carry.carriedFields, ...shared.carriedFields].filter((key) => !isDroppedFromProductRules(key))
+    : carry.carriedFields
 
   // ENG-471 — the draft is an OVERLAY on the stored document, never a replacement for it.
   //
@@ -141,10 +177,16 @@ export async function regenerateEditorialGuideline(
   // 2026-08-09, after which a regeneration over a pre-08-09 guideline dropped ~100 fields on seven
   // live workspaces — and the Refresh button runs this path as its first leg. See
   // `guideline-merge.ts` for the measurement and the two rules.
-  const { payload, keptFields, refusedEmptyOverwrites } = mergeGuidelineOntoStored(
-    storedPayload,
+  const merged = mergeGuidelineOntoStored(
+    productBrand ? storedForProductRebuild(storedPayload) : storedPayload,
     carried,
   )
+  const { keptFields, refusedEmptyOverwrites } = merged
+  // ENG-2209 — a deliberate removal, Andre's decision rather than the ENG-471 deletion bug: a
+  // product rebuild merges onto only the non-rule parts of rules still on the newsroom template
+  // (`storedForProductRebuild`), drops the newsroom-only sections and fields (§4, §9, §10, §17
+  // patterns) whatever brought them in, and tags the payload so every renderer reads it with the product list.
+  const payload = productBrand ? asProductRulesPayload(merged.payload) : merged.payload
 
   let guidelineId: string
   let versionRow: { id: string; version_number: number }
@@ -177,6 +219,7 @@ export async function regenerateEditorialGuideline(
       // document, so a regeneration that quietly stopped preserving is visible in the audit trail.
       kept_fields: keptFields,
       refused_empty_overwrites: refusedEmptyOverwrites,
+      ...(productBrand ? { rules_template: 'product' } : {}),
     },
     changedByUserId: createdByUserId,
   })

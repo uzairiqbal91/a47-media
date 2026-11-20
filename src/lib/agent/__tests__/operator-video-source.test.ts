@@ -19,7 +19,14 @@ vi.hoisted(() => {
 })
 
 const watchMock = vi.fn()
-vi.mock('@/lib/agent/watch-video-run', () => ({ watchVideoTarget: (...a: unknown[]) => watchMock(...a) }))
+// ENG-1953 — the free YouTube length read that prices the watch, and its unknown-length alert.
+const priceMock = vi.fn()
+const unknownAlertMock = vi.fn(async () => {})
+vi.mock('@/lib/agent/watch-video-run', () => ({
+  watchVideoTarget: (...a: unknown[]) => watchMock(...a),
+  priceYouTubeWatch: (...a: unknown[]) => priceMock(...a),
+  alertUnknownWatchLength: (...a: unknown[]) => unknownAlertMock(...(a as [])),
+}))
 // ENG-777 — the post path: one Apify resolve decides the kind, then the shared slide read.
 const resolveMock = vi.fn()
 vi.mock('@/lib/ingest/social-post-media', async (orig) => {
@@ -97,6 +104,7 @@ beforeEach(() => {
   calls = []
   client = makeClient()
   watchMock.mockResolvedValue(WATCHED)
+  priceMock.mockResolvedValue({ cents: WATCH_VIDEO_CREDIT_COST, durationSeconds: 300, info: { durationSeconds: 300, title: 'Five minutes' }, tooLong: false })
   resolveMock.mockResolvedValue(null)
   downloadMock.mockResolvedValue({ parts: [{ base64: 'QUJD', mimeType: 'image/jpeg', label: 'Slide 1 of 1:' }], videoSlides: [], unreadSlides: [] })
   readSlidesMock.mockResolvedValue({ slides: [{ index: 1, on_screen_text: 'Trishika, Mumbai: $18 a month on ChatGPT', description: 'a portrait' }] })
@@ -574,5 +582,45 @@ describe('ENG-1929 — research\'s deadline cancels its watches', () => {
   it('with no deadline, no signal is passed (callers outside research are unchanged)', async () => {
     await makeReader().read(TIKTOK)
     expect((watchMock.mock.calls[0][1] as { signal?: unknown }).signal).toBeUndefined()
+  })
+})
+
+describe('ENG-1953 — a pasted YouTube video is priced by its length in research too', () => {
+  const YOUTUBE = 'https://www.youtube.com/watch?v=ji5_MqicxSo'
+
+  it('a 76-minute video is charged $2.32, with no separate yes, and the length read is handed to the watch', async () => {
+    const info = { durationSeconds: 76 * 60, title: 'The Last Lecture' }
+    priceMock.mockResolvedValueOnce({ cents: 232, durationSeconds: 76 * 60, info, tooLong: false })
+    watchMock.mockResolvedValueOnce({ ...WATCHED, platform: 'youtube', sourceUrl: YOUTUBE })
+    const out = await makeReader().read(YOUTUBE)
+    expect(out.ok).toBe(true)
+    expect(calls.map((c) => c.fn)).toEqual(['deduct_credits'])
+    expect(calls[0].args.p_amount).toBe(232)
+    expect(String(calls[0].args.p_description)).toMatch(/76 min YouTube video/)
+    expect((watchMock.mock.calls[0][1] as { youTubeInfo: unknown }).youTubeInfo).toBe(info)
+    expect(unknownAlertMock).not.toHaveBeenCalled()
+  })
+
+  it('an unknown length is charged the base price and raises the staff alert', async () => {
+    priceMock.mockResolvedValueOnce({ cents: WATCH_VIDEO_CREDIT_COST, durationSeconds: null, info: null, tooLong: false })
+    watchMock.mockResolvedValueOnce({ ...WATCHED, platform: 'youtube', sourceUrl: YOUTUBE })
+    const out = await makeReader().read(YOUTUBE)
+    expect(out.ok).toBe(true)
+    expect(calls[0].args.p_amount).toBe(WATCH_VIDEO_CREDIT_COST)
+    expect(unknownAlertMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('a video over the 2½-hour limit is refused with its own reason (not "not publicly readable"), before any charge', async () => {
+    priceMock.mockResolvedValueOnce({ cents: 1000, durationSeconds: 4 * 3600, info: null, tooLong: true })
+    const out = await makeReader().read(YOUTUBE)
+    expect(out).toEqual({ ok: false, reason: 'video_too_long' })
+    expect(calls).toEqual([])
+    expect(watchMock).not.toHaveBeenCalled()
+  })
+
+  it('a TikTok clip is not priced by length: it keeps the flat price and never reads YouTube', async () => {
+    await makeReader().read(TIKTOK)
+    expect(priceMock).not.toHaveBeenCalled()
+    expect(calls[0].args.p_amount).toBe(WATCH_VIDEO_CREDIT_COST)
   })
 })

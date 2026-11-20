@@ -43,7 +43,7 @@ import { MAX_VIDEO_SECONDS, MAX_WATCH_VIDEO_PER_TURN, WATCH_VIDEO_CREDIT_COST, W
 import { MAX_VIDEO_SOURCES_PER_RESEARCH, notWatchedRefundCents } from './tool-costs'
 import { READ_SOCIAL_POST_CENTS } from '@/lib/usage/prices'
 import { chargeAgentTool } from '@/lib/usage/workspace-billing'
-import { watchVideoTarget } from './watch-video-run'
+import { alertUnknownWatchLength, priceYouTubeWatch, watchVideoTarget, type YouTubeWatchPrice } from './watch-video-run'
 import { downloadSlideParts, readCarouselSlides } from './carousel-slide-read'
 import type { OperatorVideoReader } from '@/lib/ai/read-operator-url'
 import { buildYouTubeQuoteBank } from '@/lib/ingest/youtube-quote-bank'
@@ -195,6 +195,16 @@ export function createOperatorVideoReader(deps: OperatorVideoReaderDeps): Operat
         }
       }
 
+      // ENG-1953 — a YouTube video is priced by its length, read free before the slot and the charge,
+      // exactly as `watch_video` prices it. Research is one call, so there is no separate yes: the
+      // operator asked for these links to be read. Over the watch's limit is refused before any charge.
+      let youTubePrice: YouTubeWatchPrice | null = null
+      if (target.platform === 'youtube') {
+        youTubePrice = await priceYouTubeWatch(target.url)
+        if (youTubePrice.tooLong) return { ok: false, reason: 'video_too_long' }
+      }
+      const watchCents = youTubePrice?.cents ?? WATCH_VIDEO_CREDIT_COST
+
       // The TURN ceiling, shared with `watch_video`. Checked before any spend.
       const turnCap = deps.maxPerTurn ?? MAX_WATCH_VIDEO_PER_TURN
       if (deps.turnUrls && (deps.turnUrls.watchVideoCalls ?? 0) >= turnCap) {
@@ -216,13 +226,18 @@ export function createOperatorVideoReader(deps: OperatorVideoReaderDeps): Operat
         actorUserId: deps.actorUserId,
         taskId: deps.taskId ?? null,
         kind: 'watch_video',
-        cents: WATCH_VIDEO_CREDIT_COST,
+        cents: watchCents,
         dedupeId,
-        description: 'Agent video source read (research_topic)',
+        description: youTubePrice?.durationSeconds
+          ? `Agent video source read (research_topic), ${Math.ceil(youTubePrice.durationSeconds / 60)} min YouTube video`
+          : 'Agent video source read (research_topic)',
       })
       if (!metered.ok) {
         console.error('[agent-credits] video source charge refused:', metered.error)
         return { ok: false, reason: 'fetch_failed' }
+      }
+      if (youTubePrice && youTubePrice.durationSeconds === null) {
+        await alertUnknownWatchLength(deps.serviceClient, { url: target.url, workspaceId: deps.workspaceId, via: 'research_topic' })
       }
 
       // ENG-1820 — a YouTube video's EXACT quotes, from its own captions, read side by side with the
@@ -245,6 +260,7 @@ export function createOperatorVideoReader(deps: OperatorVideoReaderDeps): Operat
           actorUserId: deps.actorUserId,
           holdingBytes,
           ...(signal ? { signal } : {}),
+          ...(youTubePrice ? { youTubeInfo: youTubePrice.info } : {}),
         })
         // ENG-1925 — caption/captions only, nothing watched: the same lower price as `watch_video`,
         // the difference refunded on this video's own charge ref.

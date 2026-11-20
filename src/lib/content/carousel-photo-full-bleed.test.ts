@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import sharp from 'sharp'
 import { describe, expect, it } from 'vitest'
 
@@ -10,6 +11,7 @@ import {
   matteRegion,
   relativeLuminance,
 } from '@/lib/content/carousel-photo-full-bleed'
+import { PHOTO_PASTE_MAX_UPSCALE } from '@/lib/content/carousel-photo-window'
 
 const W = 1080, H = 1350
 const PANEL: [number, number, number] = [12, 12, 14]
@@ -183,6 +185,23 @@ describe('ENG-984 — fullBleedCompositePhoto', () => {
     expect(out).toMatchObject({ refused: 'photo_too_small' })
   })
 
+  // ENG-2208 — the spot is 1080 x 1137: a photo 1/2.5, 1/4 and 1/4.5 of that needs that enlargement.
+  it.each([[432, 455, 2.5], [270, 285, 4]])('ENG-2208 — a %ix%i photo (%sx) is enlarged to cover the full-bleed spot, the scale recorded', async (pw, ph, scale) => {
+    const photo = await pngOf(pw, ph, () => [40, 120, 200])
+    const out = await fullBleedCompositePhoto({ painted: misplaced, width: W, height: H, box: BOX, photo, key: 'magenta', textBoxes: WORDS })
+    if ('refused' in out) throw new Error(`${out.refused} ${JSON.stringify(out.detail)}`)
+    expect(out.result.photoScale).toBeCloseTo(scale, 1)
+    expect(out.result.edits).toContain(`upscale_${scale.toFixed(2)}x_lanczos3_sharpen`)
+    expect(await pixelOf(out.result.png, 500, 300)).toEqual([40, 120, 200])
+  })
+
+  it('ENG-2208 — past the full-bleed cap (4.5x) the photo is still refused', async () => {
+    expect(PHOTO_PASTE_MAX_UPSCALE.fullBleed).toBe(4)
+    const photo = await pngOf(240, 253, () => [40, 120, 200])
+    const out = await fullBleedCompositePhoto({ painted: misplaced, width: W, height: H, box: BOX, photo, key: 'magenta', textBoxes: WORDS })
+    expect(out).toMatchObject({ refused: 'photo_too_small', detail: { needed_scale: 4.5, max_scale: 4 } })
+  })
+
   it('refuses when key is left outside the spot (it would show on the slide)', async () => {
     const painted = raw(W, H, (x, y) => (y > 1200 ? MAGENTA : PANEL))
     const photo = await pngOf(1200, 900, () => [40, 120, 200])
@@ -195,5 +214,36 @@ describe('ENG-984 — fullBleedCompositePhoto', () => {
     const photo = await pngOf(1200, 900, () => [40, 120, 200])
     const out = await fullBleedCompositePhoto({ painted, width: W, height: H, box: BOX, photo, key: 'magenta', textBoxes: WORDS })
     expect(out).toMatchObject({ refused: 'copy_not_separable' })
+  })
+})
+
+describe('ENG-2208 — the copy gradient, extracted (`blendCopyGradient`), draws the paste exactly as before', () => {
+  // Hashes recorded on the paste before the gradient was extracted: the same pixels and record, byte for byte.
+  const lines = [{ x0: 80, y0: 1000, x1: 900, y1: 1040 }, { x0: 80, y0: 1060, x1: 700, y1: 1100 }, { x0: 80, y0: 120, x1: 600, y1: 170 }]
+  const onLine = (x: number, y: number) => lines.some((l) => x >= l.x0 && x < l.x1 && y >= l.y0 && y < l.y1)
+  const words = lines.map((l) => ({ x: (l.x0 - 2) / W, y: (l.y0 - 3) / H, width: (l.x1 - l.x0 + 4) / W, height: (l.y1 - l.y0 + 6) / H }))
+  const painted = raw(W, H, (x, y) => (onLine(x, y) ? [250, 250, 250] : y < 640 && x > 40 && x < 1040 ? MAGENTA : PANEL))
+  const scrims = [{ side: 'bottom' as const, extent: 0.4, opacity: 0.55, color: '#101010', bandPx: 400 }, { side: 'top' as const, extent: 0.2, opacity: 0.3 }]
+  const patterned = () => pngOf(1300, 1000, (x, y) => [(x * 7 + y * 3) % 256, (x * 2 + y * 5) % 256, 180 + ((x + y) % 60)])
+
+  it('a top and a bottom gradient over a patterned photo, with the reference\'s scrims: identical pixels and record', async () => {
+    const out = await fullBleedCompositePhoto({ painted, width: W, height: H, box: BOX, photo: await patterned(), key: 'magenta', textBoxes: words, scrims })
+    if ('refused' in out) throw new Error(out.refused)
+    const { png, ...record } = out.result
+    expect(createHash('sha256').update(await sharp(png).raw().toBuffer()).digest('hex')).toBe('02110359b289e27c5975d7a34003961c3c53d0f69ccd45c913ec15a70a129f16')
+    expect(record).toEqual({
+      edits: ['upscale_1.14x_lanczos3_sharpen', 'copy_scrim_top_black_0.6', 'copy_scrim_bottom_black_0.4'],
+      placedBox: BOX, untouchedPct: 28.1, copyRegions: 2, keptMarks: 0,
+      copyScrims: [
+        { side: 'top', solidFrom: 0, solidTo: 190, rampFrom: 417, opacity: 0.6, color: 'black' },
+        { side: 'bottom', solidFrom: 983, solidTo: 1137, rampFrom: 756, opacity: 0.4, color: 'black' },
+      ],
+      minContrast: 7.64, photoScale: 1.14,
+    })
+  })
+
+  it('an inner spot whose edge fades leave the copy unreadable: refused with the same detail', async () => {
+    const out = await fullBleedCompositePhoto({ painted, width: W, height: H, box: { x0: 40, y0: 60, x1: 1040, y1: 1300 }, photo: await patterned(), key: 'magenta', textBoxes: words, scrims, unkeyed: true })
+    expect(out).toEqual({ refused: 'copy_unreadable', detail: { contrast: 5.84 } })
   })
 })

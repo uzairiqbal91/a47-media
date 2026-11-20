@@ -149,7 +149,7 @@ export const CAROUSEL_AI_MAX_CONCURRENCY = 5
 export const CAROUSEL_AI_PAINT_CONCURRENCY = 8
 const CAROUSEL_AI_PROVIDER_WINDOW_MS = 240_000
 /** The minute the 240 s window leaves a 300 s route — what a caller's deadline is held back by. */
-const CAROUSEL_AI_ROUTE_HEADROOM_MS = 60_000
+export const CAROUSEL_AI_ROUTE_HEADROOM_MS = 60_000
 const AUTO_PER_SLIDE_BUDGET_MS = 65_000
 
 /**

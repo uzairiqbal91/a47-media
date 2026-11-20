@@ -12,6 +12,7 @@ import {
   VIDEO_STILLS_CENTS,
   VIDEO_STILLS_TOPIC_CENTS,
   WATCH_VIDEO_CENTS,
+  WATCH_VIDEO_MAX_CENTS,
   WATCH_VIDEO_NOT_WATCHED_CENTS,
 } from '@/lib/usage/prices'
 
@@ -19,6 +20,8 @@ export const READ_IMAGE_URL_CREDIT_COST = READ_IMAGE_CENTS
 /** Same vendor leg as `read_image_url` — the fetch/re-host half is skipped, the vision call is not. */
 export const READ_ATTACHMENT_CREDIT_COST = READ_IMAGE_CENTS
 export const WATCH_VIDEO_CREDIT_COST = WATCH_VIDEO_CENTS
+/** ENG-1953 — the most one watch can cost: a YouTube video at the 2½-hour limit, priced by length. */
+export const WATCH_VIDEO_MAX_CREDIT_COST = WATCH_VIDEO_MAX_CENTS
 /** ENG-1936 — `find_video_stills`: up to 6 stills, refunded pro rata for any that do not arrive. */
 export const FIND_VIDEO_STILLS_CREDIT_COST = VIDEO_STILLS_CENTS
 /** ENG-1941 — the same ask by topic (the part found from the transcript first). */

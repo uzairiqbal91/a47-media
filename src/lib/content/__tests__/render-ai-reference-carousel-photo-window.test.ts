@@ -321,6 +321,9 @@ beforeEach(() => {
   mocks.words.mockResolvedValue({ status: 'match', cutAtEdge: [] })
   mocks.createVariant.mockResolvedValue({ id: 'variant-w', status: 'rendering' })
   mocks.completeVariant.mockImplementation(async (params: { status: string; imageUrls: string[] }) => ({ id: 'variant-w', method: 'ai_reference', status: params.status, imageUrls: params.imageUrls }))
+  // A once-value a failed test left queued never reaches the next one.
+  mocks.composeFallback.mockReset()
+  mocks.composeAtSize.mockReset()
   mocks.composeFallback.mockResolvedValue({ composite: plainPaint, background: plainPaint })
   mocks.recognize.mockResolvedValue({ data: { blocks: null } })
   mocks.probeAt.mockResolvedValue({ status: 'unavailable', reason: 'not configured in this test' })
@@ -551,7 +554,9 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
     })
     const { slides } = await render()
     expect(slides[0].photo_window).toMatchObject({ outcome: 'template' })
-    expect((slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts).toContainEqual({ attempt: 'hard_composite', refused: 'words_after_paste' })
+    // ENG-2208 — what the re-read named is kept on the template slide's record.
+    expect((slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts)
+      .toContainEqual({ attempt: 'hard_composite', refused: 'words_after_paste', missing: ['The 30 km line links Mirdif and Al Warqa.'], misspelled: [] })
     expect(slides[0].reason_codes).toEqual(expect.arrayContaining(['html_fallback', 'photo_placed_in_template']))
     expect(slides[0].fallback_cause).toBe('kept_real_photo')
   })
@@ -794,11 +799,13 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
       })
       const { slides } = await render()
       const attempts = (slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts
-      expect(attempts.filter((attempt) => attempt.attempt === 'full_bleed_composite')).toEqual([{ attempt: 'full_bleed_composite', refused: 'words_after_paste' }])
+      expect(attempts.filter((attempt) => attempt.attempt === 'full_bleed_composite')).toEqual([{ attempt: 'full_bleed_composite', refused: 'words_after_paste', missing: ['Blue Line opens'], misspelled: [] }])
       expect(slides[0].photo_window).not.toMatchObject({ outcome: 'full_bleed_composite' })
     })
 
-    it('a composite whose words fail the re-read is not shipped: the old chain (repaint, then the template) takes the slide', async () => {
+    // ENG-2208 — production, 14 days: 110 of 127 template slides with a real photo were refused
+    // full-bleed pastes, and every one's (paid) window repaint was wasted on the hard composite.
+    it('a composite whose words fail the re-read is not shipped: the photo goes under the window repaint\'s copy instead', async () => {
       setup({ profile: profileWithSpots([FULL_BLEED]) })
       const paint = await copyOnPanel()
       mocks.generate.mockImplementation(async () => ({ bytes: paint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
@@ -807,13 +814,108 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
       mocks.words.mockImplementation(async (_png: Buffer, params: { expected: string[] }) => {
         if (!params.expected.includes('Blue Line opens')) return { status: 'match', cutAtEdge: [] }
         coverChecks += 1
-        // The paint reads right; the composite has lost a line.
+        // The paint reads right; its composite has lost a line; the repaint and its composite read right.
         return coverChecks === 2 ? { status: 'mismatch', misspelled: [], missing: ['Blue Line opens'], unexpectedText: [], cutAtEdge: [] } : { status: 'match', cutAtEdge: [] }
       })
       const { slides } = await render()
-      expect((slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts).toContainEqual({ attempt: 'full_bleed_composite', refused: 'words_after_paste' })
-      expect(slides[0].photo_window).not.toMatchObject({ outcome: 'full_bleed_composite' })
-      expect(coverCalls().some((call) => optionsOf(call).usageTag === PHOTO_WINDOW_REPAINT_USAGE_TAG)).toBe(true)
+      const attempts = (slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts
+      expect(attempts).toContainEqual({ attempt: 'full_bleed_composite', refused: 'words_after_paste', missing: ['Blue Line opens'], misspelled: [] })
+      expect(attempts).toContainEqual({ attempt: 'full_bleed_composite', paint: 'repaint', shipped: true })
+      expect(slides[0].photo_window).toMatchObject({ outcome: 'full_bleed_composite', full_bleed_trigger: 'repaint_gate_failed' })
+      expect(slides[0].reason_codes).toEqual(expect.arrayContaining(['photo_full_bleed_composite', 'photo_window_repainted', 'photo_window_gate_failed']))
+      expect(slides[0].model).not.toBe('html')
+      expect(slides[0].reason_codes).not.toContain('photo_placed_in_template')
+      // The one window repaint, no other paint.
+      expect(coverCalls().filter((call) => optionsOf(call).usageTag === PHOTO_WINDOW_REPAINT_USAGE_TAG)).toHaveLength(1)
+      expect(coverCalls()).toHaveLength(2)
+    })
+
+    /** The cover's checks: the first paint, its composite, the repaint, its composite, then the hard composite. */
+    const coverWordChecks = (verdicts: Record<number, Record<string, unknown>>, onCheck?: (n: number) => void) => {
+      let coverChecks = 0
+      mocks.words.mockImplementation(async (_png: Buffer, params: { expected: string[] }) => {
+        if (!params.expected.includes('Blue Line opens')) return { status: 'match', cutAtEdge: [] }
+        coverChecks += 1
+        onCheck?.(coverChecks)
+        return verdicts[coverChecks] ?? { status: 'match', cutAtEdge: [] }
+      })
+    }
+    const LOST_LINE = { status: 'mismatch', misspelled: [], missing: ['Blue Line opens'], unexpectedText: [], cutAtEdge: [] }
+
+    it('ENG-2208 review — a repaint whose words went unread is never pasted: an unread paint never replaces a read one', async () => {
+      setup({ profile: profileWithSpots([FULL_BLEED]) })
+      const paint = await copyOnPanel()
+      mocks.generate.mockImplementation(async () => ({ bytes: paint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
+      mocks.recognize.mockResolvedValue(wordsInWindow())
+      coverWordChecks({ 2: LOST_LINE, 3: { status: 'unavailable', reason: 'timed out', cutAtEdge: [] } })
+      const { slides } = await render()
+      const attempts = (slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts
+      expect(attempts.filter((attempt) => attempt.paint === 'repaint')).toEqual([])
+      expect(slides[0].photo_window).toMatchObject({ outcome: 'template' })
+    })
+
+    it('ENG-2208 review — no time for the repaint\'s paste AND a hard composite\'s word read after it: the paste is skipped', async () => {
+      setup({ profile: profileWithSpots([FULL_BLEED]) })
+      const paint = await copyOnPanel()
+      mocks.generate.mockImplementation(async () => ({ bytes: paint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
+      mocks.recognize.mockResolvedValue(wordsInWindow())
+      const realNow = Date.now.bind(Date)
+      const deadlineAt = realNow() + 200_000
+      let skew = 0
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + skew)
+      // The repaint's words are read with about 140 s of the slide gone and 15 s left.
+      coverWordChecks({ 2: LOST_LINE }, (n) => { if (n === 3) skew = 125_000 })
+      try {
+        const { slides } = await render({ deadlineAt })
+        const attempts = (slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts
+        expect(attempts).toContainEqual(expect.objectContaining({ attempt: 'full_bleed_composite', paint: 'repaint', skipped: 'no_time_left' }))
+        expect(attempts.filter((attempt) => attempt.paint === 'repaint' && attempt.refused)).toEqual([])
+      } finally {
+        clock.mockRestore()
+      }
+    })
+
+    it('ENG-2208 review — after the repaint\'s paste is refused, a hard composite whose words went unread never ships', async () => {
+      setup({ profile: profileWithSpots([FULL_BLEED]) })
+      // The copy sits below the photo spot, so the hard composite covers none of it and pastes.
+      const words = wordsInWindow()
+      for (const word of words.data.blocks[0].paragraphs[0].lines[0].words) word.bbox = { ...word.bbox, y0: word.bbox.y0 + 900, y1: word.bbox.y1 + 900 }
+      const boxes = words.data.blocks[0].paragraphs[0].lines[0].words.map((word) => word.bbox)
+      const paint = await png(1080, 1440, (x, y) => (boxes.some((b) => x >= b.x0 + 4 && x < b.x1 - 4 && y >= b.y0 + 6 && y < b.y1 - 6) ? [250, 250, 250] : [18, 18, 22]))
+      mocks.generate.mockImplementation(async () => ({ bytes: paint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
+      mocks.recognize.mockResolvedValue(words)
+      coverWordChecks({ 2: LOST_LINE, 4: LOST_LINE, 5: { status: 'unavailable', reason: 'timed out', cutAtEdge: [] } })
+      const { slides } = await render()
+      const attempts = (slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts
+      expect(attempts).toContainEqual(expect.objectContaining({ attempt: 'full_bleed_composite', refused: 'words_after_paste', paint: 'repaint' }))
+      expect(attempts).toContainEqual({ attempt: 'hard_composite', refused: 'words_unread' })
+      expect(slides[0].photo_window).toMatchObject({ outcome: 'template' })
+      expect(slides[0].fallback_cause).toBe('kept_real_photo')
+    })
+
+    it('ENG-2208 — the repaint\'s composite refused too: the template takes the slide, both refusals recorded', async () => {
+      setup({ profile: profileWithSpots([FULL_BLEED]) })
+      const paint = await copyOnPanel()
+      mocks.generate.mockImplementation(async () => ({ bytes: paint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
+      mocks.recognize.mockResolvedValue(wordsInWindow())
+      let coverChecks = 0
+      mocks.words.mockImplementation(async (_png: Buffer, params: { expected: string[] }) => {
+        if (!params.expected.includes('Blue Line opens')) return { status: 'match', cutAtEdge: [] }
+        coverChecks += 1
+        // Each paint reads right; each composite has lost a line.
+        return coverChecks === 2 || coverChecks === 4
+          ? { status: 'mismatch', misspelled: ['Blue Lnie opens'], missing: [], unexpectedText: [], cutAtEdge: [] }
+          : { status: 'match', cutAtEdge: [] }
+      })
+      const { slides } = await render()
+      const attempts = (slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts
+      expect(attempts.filter((attempt) => attempt.attempt === 'full_bleed_composite')).toEqual([
+        { attempt: 'full_bleed_composite', refused: 'words_after_paste', missing: [], misspelled: ['Blue Lnie opens'] },
+        { attempt: 'full_bleed_composite', refused: 'words_after_paste', missing: [], misspelled: ['Blue Lnie opens'], paint: 'repaint' },
+      ])
+      expect(slides[0].photo_window).toMatchObject({ outcome: 'template' })
+      expect(slides[0].fallback_cause).toBe('kept_real_photo')
+      expect(coverCalls().filter((call) => optionsOf(call).usageTag === PHOTO_WINDOW_REPAINT_USAGE_TAG)).toHaveLength(1)
     })
 
     // ENG-1499 — prod, 20 Oct (Tottenham, slide 2): the paint's words read clean; the composite's re-read
@@ -862,10 +964,13 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
       mocks.words.mockImplementation(async (_png: Buffer, params: { expected: string[] }) => {
         if (!params.expected.includes('Blue Line opens')) return { status: 'match', cutAtEdge: [] }
         coverChecks += 1
-        return coverChecks === 2 ? { status: 'unavailable', reason: 'timed out', cutAtEdge: [] } : { status: 'match', cutAtEdge: [] }
+        // ENG-2208 — the first paint's composite and the repaint's.
+        return coverChecks === 2 || coverChecks === 4 ? { status: 'unavailable', reason: 'timed out', cutAtEdge: [] } : { status: 'match', cutAtEdge: [] }
       })
       const { slides } = await render()
-      expect((slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts).toContainEqual({ attempt: 'full_bleed_composite', refused: 'words_unread' })
+      const attempts = (slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts
+      expect(attempts).toContainEqual({ attempt: 'full_bleed_composite', refused: 'words_unread' })
+      expect(attempts).toContainEqual({ attempt: 'full_bleed_composite', refused: 'words_unread', paint: 'repaint' })
       expect(slides[0].photo_window).not.toMatchObject({ outcome: 'full_bleed_composite' })
     })
 
@@ -2871,7 +2976,7 @@ describe('ENG-2133 — a painted slide set much smaller than its STYLE reference
 
   describe('a template slide matches its painted siblings\' headline size (staging, Torchlight 10 2a2d75ea)', () => {
     /** Slide 2 fails to paint (the template draws it); slides 3 and 4 paint, headlines read at `caps`. */
-    const deck = async (caps: { three?: number; four?: number }, profile = sizedProfile()) => {
+    const deck = async (caps: { three?: number; four?: number; body?: number }, profile = sizedProfile()) => {
       setup({ noAsk: true, profile, moreArtwork: 2 })
       mocks.probeAt.mockResolvedValue({ status: 'none' })
       const context = (await mocks.loadContext()) as { input: { slides: Array<Record<string, unknown>> } }
@@ -2882,8 +2987,12 @@ describe('ENG-2133 — a painted slide set much smaller than its STYLE reference
         if (options.prompt(options.model).includes('Built for riders')) throw new Error('OpenRouter Image API error: 500')
         return paint(options)
       })
-      const read = (texts: string[], capPx: number) => texts.map((text, index) => ({ text, confidence: 95, bbox: { x0: 100 + index * 200, y0: 1000, x1: 280 + index * 200, y1: 1000 + capPx } }))
-      const words = [...(caps.three ? read(['Dubai', 'Metro', 'Harbor'], caps.three) : []), ...(caps.four ? read(['Abu', 'Dhabi', 'Rail'], caps.four) : [])]
+      const read = (texts: string[], capPx: number, y0 = 1000) => texts.map((text, index) => ({ text, confidence: 95, bbox: { x0: 100 + index * 200, y0, x1: 280 + index * 200, y1: y0 + capPx } }))
+      const words = [
+        ...(caps.three ? read(['Dubai', 'Metro', 'Harbor'], caps.three) : []), ...(caps.four ? read(['Abu', 'Dhabi', 'Rail'], caps.four) : []),
+        // ENG-2208 — the painted bodies ("Body copy for slide 3."): "for" and "slide" are their only body-only words without a descender.
+        ...(caps.body ? read(['for', 'slide'], caps.body, 1120) : []),
+      ]
       mocks.recognize.mockResolvedValue({ data: { blocks: [{ confidence: 90, paragraphs: [{ confidence: 90, text: '', bbox: { x0: 0, y0: 0, x1: 1080, y1: 1440 }, lines: [{ text: '', words }] }] }] } })
     }
     const COPY = { headline: 'Built for riders', body: 'Body copy for slide 2.' }
@@ -2908,6 +3017,8 @@ describe('ENG-2133 — a painted slide set much smaller than its STYLE reference
         sizeOnly: { fromPx: 40, bodyFontPx: 40, copy: COPY, carry: { copyShortening: ['copy_did_not_fit'] } },
       })
       expect(slides[1]).toMatchObject({ model: 'html', headline_font_px: 86, body_font_px: 40, headline_matched_to_paint: { from_px: 40, to_px: 86, painted_median_cap_px: 60 } })
+      expect(slides[1].headline_match).toEqual({ status: 'matched', median_cap_px: 60, wanted_px: 86, to_px: 86 })
+      expect(completed.renderMetadata).not.toHaveProperty('template_headline_match')
       // A code that feeds the publish hold stays.
       expect(slides[1].reason_codes).toContain('copy_did_not_fit')
       // The first files are left where they were; the slide ships the matched ones.
@@ -2921,15 +3032,55 @@ describe('ENG-2133 — a painted slide set much smaller than its STYLE reference
       ]))
     })
 
-    it('never sets the headline past twice its STYLE reference\'s size', async () => {
+    it('ENG-2207 — no cap at twice the STYLE reference\'s size: only the 112 px archetype maximum, recorded when it binds', async () => {
       const profile = sizedProfile()
       const layout = profile.referenceSequence[0].layout as unknown as { headlineSlot: { typography: { sizePx: number } } }
       layout.headlineSlot.typography.sizePx = 30
       await deck({ three: 60, four: 60 }, profile)
       mocks.composeFallback.mockResolvedValueOnce(composed(40))
-      mocks.composeAtSize.mockResolvedValueOnce(matchedResult(60))
-      await render({ deckAnchor: true })
-      expect(mocks.composeAtSize.mock.calls[0][0]).toMatchObject({ headlineSizePx: 60 })
+      mocks.composeAtSize.mockResolvedValueOnce(matchedResult(86))
+      const small = await render({ deckAnchor: true })
+      expect(mocks.composeAtSize.mock.calls[0][0]).toMatchObject({ headlineSizePx: 86 })
+      expect(small.slides[1].headline_match).toEqual({ status: 'matched', median_cap_px: 60, wanted_px: 86, to_px: 86 })
+
+      vi.clearAllMocks()
+      // 90 px capitals are about 129 px type: held at 112.
+      await deck({ three: 90, four: 90 })
+      mocks.composeFallback.mockResolvedValueOnce(composed(40))
+      mocks.composeAtSize.mockResolvedValueOnce(matchedResult(112))
+      const big = await render({ deckAnchor: true })
+      expect(mocks.composeAtSize.mock.calls[0][0]).toMatchObject({ headlineSizePx: 112 })
+      expect(big.slides[1].headline_match).toEqual({ status: 'matched', median_cap_px: 90, wanted_px: 112, to_px: 112, cap_applied: 112 })
+    })
+
+    it('ENG-2207 — +1 px is no match: too little gain leaves the slide as it was; 15% or more ships as `partial`', async () => {
+      await deck({ three: 60, four: 60 })
+      mocks.composeFallback.mockResolvedValueOnce(composed(40))
+      mocks.composeAtSize.mockResolvedValueOnce(matchedResult(41))
+      const small = await render({ deckAnchor: true })
+      expect(small.slides[1].headline_match).toEqual({ status: 'skipped', reason: 'too_little_gain', median_cap_px: 60, wanted_px: 86, to_px: 41 })
+      expect(small.slides[1].headline_font_px).toBe(40)
+      expect(small.slides[1]).not.toHaveProperty('headline_matched_to_paint')
+      expect(small.uploadedAt('slide-2-matched.png')).toBeUndefined()
+      expect((small.completed as unknown as { imageUrls: string[] }).imageUrls[1]).toBe('https://storage.example/CarouselVariants/run-w/variant-w/slide-2.png')
+
+      vi.clearAllMocks()
+      await deck({ three: 60, four: 60 })
+      mocks.composeFallback.mockResolvedValueOnce(composed(40))
+      mocks.composeAtSize.mockResolvedValueOnce(matchedResult(48))
+      const { slides, completed } = await render({ deckAnchor: true })
+      expect(slides[1].headline_match).toEqual({ status: 'partial', median_cap_px: 60, wanted_px: 86, to_px: 48 })
+      expect(slides[1].headline_font_px).toBe(48)
+      // The legacy record names a match only.
+      expect(slides[1]).not.toHaveProperty('headline_matched_to_paint')
+      expect((completed as unknown as { imageUrls: string[] }).imageUrls[1]).toBe('https://storage.example/CarouselVariants/run-w/variant-w/slide-2-matched.png')
+
+      vi.clearAllMocks()
+      // 74 px of 86 wanted: capitals at 86% of the wanted ones — matched.
+      await deck({ three: 60, four: 60 })
+      mocks.composeFallback.mockResolvedValueOnce(composed(40))
+      mocks.composeAtSize.mockResolvedValueOnce(matchedResult(74))
+      expect((await render({ deckAnchor: true })).slides[1].headline_match).toMatchObject({ status: 'matched', to_px: 74 })
     })
 
     it('leaves a template headline already at 85% of the painted median alone', async () => {
@@ -2939,27 +3090,161 @@ describe('ENG-2133 — a painted slide set much smaller than its STYLE reference
       expect(mocks.composeAtSize).not.toHaveBeenCalled()
       expect(slides[1].headline_font_px).toBe(74)
       expect(slides[1]).not.toHaveProperty('headline_matched_to_paint')
+      expect(slides[1].headline_match).toEqual({ status: 'skipped', reason: 'already_close', median_cap_px: 60, wanted_px: 86 })
     })
 
-    it('needs two measured painted inner slides, and never touches a slide whose words took the plain page', async () => {
+    it('ENG-2207 — one measured painted inner slide is enough, capped at twice the size drawn; with none the deck and the slide say why', async () => {
       await deck({ three: 60 })
       mocks.composeFallback.mockResolvedValueOnce(composed(40))
-      expect((await render({ deckAnchor: true })).slides[1]).not.toHaveProperty('headline_matched_to_paint')
-      expect(mocks.composeAtSize).not.toHaveBeenCalled()
+      mocks.composeAtSize.mockResolvedValueOnce(matchedResult(80))
+      const one = await render({ deckAnchor: true })
+      expect(mocks.composeAtSize).toHaveBeenCalledTimes(1)
+      // 60 px capitals are 86 px type; one reading could be wrong, so no more than twice the 40 px drawn.
+      expect(mocks.composeAtSize.mock.calls[0][0]).toMatchObject({ headlineSizePx: 80 })
+      expect(one.slides[1].headline_match).toEqual({ status: 'matched', median_cap_px: 60, wanted_px: 80, to_px: 80, cap_applied: 'single_sibling' })
+      // The sibling whose headline went unread says why.
+      expect(one.slides[3].text_geometry).toMatchObject({ headline_cap_unmeasured_reason: 'too_few_headline_words' })
+      expect(one.slides[3].text_geometry).not.toHaveProperty('headline_cap_px')
 
       vi.clearAllMocks()
+      await deck({})
+      mocks.composeFallback.mockResolvedValueOnce(composed(40))
+      const none = await render({ deckAnchor: true })
+      expect(mocks.composeAtSize).not.toHaveBeenCalled()
+      expect(none.slides[1].headline_match).toEqual({ status: 'skipped', reason: 'too_few_measured' })
+      // OCR ran and read nothing: not "too few headline words".
+      expect(none.slides[2].text_geometry).toMatchObject({ headline_cap_unmeasured_reason: 'no_ocr_words' })
+      expect(none.completed.renderMetadata.template_headline_match).toEqual({ status: 'skipped', reason: 'too_few_measured' })
+    })
+
+    it('never touches a slide whose words took the plain page, and says so', async () => {
       await deck({ three: 60, four: 60 })
       mocks.composeFallback.mockResolvedValueOnce(composed(40, { textOnlyPage: true }))
-      expect((await render({ deckAnchor: true })).slides[1]).not.toHaveProperty('headline_matched_to_paint')
+      const { slides } = await render({ deckAnchor: true })
+      expect(slides[1]).not.toHaveProperty('headline_matched_to_paint')
+      expect(slides[1].headline_match).toMatchObject({ status: 'skipped', reason: 'not_picture_branch' })
       expect(mocks.composeAtSize).not.toHaveBeenCalled()
+    })
+
+    /** Renders with `deadlineAt` 110 s away, the clock moved on `skewMs` once the paint is over. */
+    const renderLate = async (skewMs: number) => {
+      const realNow = Date.now.bind(Date)
+      const deadlineAt = realNow() + 110_000
+      let skew = 0
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + skew)
+      // The clock moves once the three painted slides' word checks are in: the paint is over.
+      const check = mocks.words.getMockImplementation()!
+      let checked = 0
+      mocks.words.mockImplementation(async (...args: unknown[]) => {
+        const out = await check(...args)
+        if (++checked === 3) skew = skewMs
+        return out
+      })
+      try {
+        return { ...(await render({ deckAnchor: true, deadlineAt })), deadlineAt }
+      } finally {
+        clock.mockRestore()
+      }
+    }
+
+    it('ENG-2207 — prod: the paint ends with about 60 s left (none above the route headroom); pass 1 still runs, to 20 s before the deadline', async () => {
+      await deck({ three: 60, four: 60 })
+      mocks.composeFallback.mockResolvedValueOnce(composed(40))
+      mocks.composeAtSize.mockResolvedValueOnce(matchedResult(86))
+      const { slides, deadlineAt } = await renderLate(50_000)
+      expect(mocks.composeAtSize).toHaveBeenCalledTimes(1)
+      expect((mocks.composeAtSize.mock.calls[0][0] as { deadlineAt: number }).deadlineAt).toBe(deadlineAt - 20_000)
+      expect(slides[1].headline_match).toMatchObject({ status: 'matched' })
+      const leftMs = (slides[1].headline_match as { left_ms: number }).left_ms
+      expect(leftMs).toBeGreaterThan(35_000)
+      expect(leftMs).toBeLessThanOrEqual(40_000)
+    })
+
+    it('ENG-2207 — with time to spare, pass 1 runs first and leaves the repeat check its window, and the check runs', async () => {
+      await deck({ three: 60, four: 60 })
+      mocks.composeFallback.mockResolvedValueOnce(composed(40))
+      mocks.composeAtSize.mockResolvedValueOnce(matchedResult(86))
+      // 50 s above the 60 s headroom: the repeat check's 20 s are kept back.
+      const { slides, deadlineAt } = await renderLate(0)
+      expect(mocks.composeAtSize).toHaveBeenCalledTimes(1)
+      expect((mocks.composeAtSize.mock.calls[0][0] as { deadlineAt: number }).deadlineAt).toBe(deadlineAt - 60_000 - 20_000)
+      const leftMs = (slides[1].headline_match as { left_ms: number }).left_ms
+      expect(leftMs).toBeGreaterThan(25_000)
+      expect(leftMs).toBeLessThanOrEqual(30_000)
+      expect(mocks.repeats).toHaveBeenCalled()
+      // Before every review pass that ran (the readability look, the repeat check).
+      const composedAt = mocks.composeAtSize.mock.invocationCallOrder[0]
+      for (const pass of [mocks.coverReadable, mocks.repeats]) {
+        for (const order of pass.mock.invocationCallOrder) expect(order).toBeGreaterThan(composedAt)
+      }
+    })
+
+    it('ENG-2207 — under 8 s before its own end, pass 1 stands down: no_time', async () => {
+      await deck({ three: 60, four: 60 })
+      mocks.composeFallback.mockResolvedValueOnce(composed(40))
+      // 25 s left: no window for the repeat check, 5 s before the 20 s reserve.
+      const { slides } = await renderLate(85_000)
+      expect(mocks.composeAtSize).not.toHaveBeenCalled()
+      expect(slides[1].headline_match).toMatchObject({ status: 'skipped', reason: 'no_time', median_cap_px: 60, wanted_px: 86 })
+      expect((slides[1].headline_match as { left_ms: number }).left_ms).toBeLessThanOrEqual(5_000)
+    })
+
+    it('ENG-2207 — a deck not painted from raw references records nothing', async () => {
+      await deck({ three: 60, four: 60 })
+      mocks.composeFallback.mockResolvedValue(composed(40))
+      const { slides, completed } = await render({ deckAnchor: true, referenceMode: 'structured' })
+      expect(mocks.composeAtSize).not.toHaveBeenCalled()
+      for (const slide of slides) expect(slide).not.toHaveProperty('headline_match')
+      expect(completed.renderMetadata).not.toHaveProperty('template_headline_match')
+    })
+
+    it('ENG-2207 — a second match after the review passes, when their repaints set the painted siblings larger', async () => {
+      await deck({ three: 40, four: 40 })
+      // The siblings measure 40 px capitals until the type-size repaint, then 66 px.
+      let repainting = false
+      const paint = mocks.generate.getMockImplementation()!
+      mocks.generate.mockImplementation(async (options: PaintOptions & { closingNote?: string }) => {
+        if (options.closingNote?.includes('TYPE SIZE:')) repainting = true
+        return paint(options)
+      })
+      const read = (capPx: number) => [['Dubai', 'Metro', 'Harbor'], ['Abu', 'Dhabi', 'Rail']].flatMap((texts) => texts.map((text, index) => ({ text, confidence: 95, bbox: { x0: 100 + index * 200, y0: 1000, x1: 280 + index * 200, y1: 1000 + capPx } })))
+      mocks.recognize.mockImplementation(async () => ({ data: { blocks: [{ confidence: 90, paragraphs: [{ confidence: 90, text: '', bbox: { x0: 0, y0: 0, x1: 1080, y1: 1440 }, lines: [{ text: '', words: read(repainting ? 66 : 40) }] }] }] } }))
+      mocks.composeFallback.mockResolvedValueOnce(composed(40))
+      mocks.composeAtSize.mockResolvedValueOnce(matchedResult(57)).mockResolvedValueOnce(matchedResult(94, { composite: Buffer.from('matched-2'), background: Buffer.from('matched-2-bg') }))
+      const { slides, completed, lastUploadedAt } = await render({ deckAnchor: true })
+      expect(slides[2].text_geometry).toMatchObject({ headline_cap_px: 66 })
+      expect(mocks.composeAtSize).toHaveBeenCalledTimes(2)
+      // The second starts from the first match: its size, words and picture.
+      expect(mocks.composeAtSize.mock.calls[1][0]).toMatchObject({ headlineSizePx: 94, picture: PICTURE, sizeOnly: { fromPx: 57, copy: COPY } })
+      expect(slides[1].headline_match).toEqual({
+        status: 'matched', median_cap_px: 66, wanted_px: 94, to_px: 94, second_pass: true,
+        first_pass: { status: 'matched', median_cap_px: 40, wanted_px: 57, to_px: 57 },
+      })
+      // The legacy record: from the first compose's size to the one that ships.
+      expect(slides[1]).toMatchObject({ headline_font_px: 94, headline_matched_to_paint: { from_px: 40, to_px: 94, painted_median_cap_px: 66 } })
+      expect(lastUploadedAt('slide-2-matched2.png')?.toString()).toBe('matched-2')
+      expect((completed as unknown as { imageUrls: string[] }).imageUrls[1]).toBe('https://storage.example/CarouselVariants/run-w/variant-w/slide-2-matched2.png')
+      // One layout metric for the slide: the second match's.
+      const metrics = (completed.renderMetadata.layout_metrics as Array<{ position: number; backgroundUrl: string }>).filter((metric) => metric.position === 2)
+      expect(metrics.map((metric) => metric.backgroundUrl)).toEqual(['https://storage.example/CarouselVariants/run-w/variant-w/slide-2-matched2-bg.png'])
+    })
+
+    it('ENG-2207 — a later pass sees the matched slide: the repeat check is shown its composite', async () => {
+      await deck({ three: 60, four: 60 })
+      mocks.composeFallback.mockResolvedValueOnce(composed(40))
+      mocks.composeAtSize.mockResolvedValueOnce(matchedResult(86))
+      await render({ deckAnchor: true })
+      expect(mocks.repeats).toHaveBeenCalled()
+      const shown = mocks.repeats.mock.calls[0][0] as Array<{ position: number; png: Buffer }>
+      expect(shown.find((slide) => slide.position === 2)?.png.toString()).toBe('matched-composite')
     })
 
     it.each([
-      { when: 'no size fits', arrange: () => mocks.composeAtSize.mockResolvedValueOnce(null) },
-      { when: 'the compose fails', arrange: () => mocks.composeAtSize.mockRejectedValueOnce(new Error('satori exploded')) },
-      { when: 'its words changed', arrange: () => mocks.composeAtSize.mockResolvedValueOnce(matchedResult(86, { composedCopy: { headline: 'Built for', body: COPY.body } })) },
-      { when: 'one of its two uploads fails', arrange: () => mocks.composeAtSize.mockResolvedValueOnce(matchedResult(86)), failUpload: 'slide-2-matched-bg.png' },
-    ])('keeps the slide as it was when $when', async ({ arrange, failUpload }: { arrange: () => void; failUpload?: string }) => {
+      { when: 'no size fits', reason: 'no_size_fit', arrange: () => mocks.composeAtSize.mockResolvedValueOnce(null) },
+      { when: 'the compose fails', reason: 'error', arrange: () => mocks.composeAtSize.mockRejectedValueOnce(new Error('satori exploded')) },
+      { when: 'its words changed', reason: 'copy_changed', arrange: () => mocks.composeAtSize.mockResolvedValueOnce(matchedResult(86, { composedCopy: { headline: 'Built for', body: COPY.body } })) },
+      { when: 'one of its two uploads fails', reason: 'upload_failed', arrange: () => mocks.composeAtSize.mockResolvedValueOnce(matchedResult(86)), failUpload: 'slide-2-matched-bg.png' },
+    ])('keeps the slide as it was when $when', async ({ arrange, reason, failUpload }: { arrange: () => void; reason: string; failUpload?: string }) => {
       await deck({ three: 60, four: 60 })
       mocks.composeFallback.mockResolvedValueOnce(composed(40))
       arrange()
@@ -2967,7 +3252,152 @@ describe('ENG-2133 — a painted slide set much smaller than its STYLE reference
       expect(mocks.composeAtSize).toHaveBeenCalledTimes(1)
       expect(result.slides[1].headline_font_px).toBe(40)
       expect(result.slides[1]).not.toHaveProperty('headline_matched_to_paint')
+      expect(result.slides[1].headline_match).toEqual({ status: 'skipped', reason, median_cap_px: 60, wanted_px: 86 })
       expect((result.completed as unknown as { imageUrls: string[] }).imageUrls[1]).toBe('https://storage.example/CarouselVariants/run-w/variant-w/slide-2.png')
+    })
+  })
+
+  describe('ENG-2208 — a template slide looks like its painted siblings', () => {
+    const deck = async (caps: { headline?: number; body?: number }) => {
+      setup({ noAsk: true, profile: sizedProfile(), moreArtwork: 2 })
+      mocks.probeAt.mockResolvedValue({ status: 'none' })
+      const context = (await mocks.loadContext()) as { input: { slides: Array<Record<string, unknown>> } }
+      context.input.slides[2] = { ...context.input.slides[2], headline: 'Dubai Metro Harbor' }
+      context.input.slides[3] = { ...context.input.slides[3], headline: 'Abu Dhabi Rail' }
+      const paint = mocks.generate.getMockImplementation()!
+      mocks.generate.mockImplementation(async (options: PaintOptions) => {
+        if (options.prompt(options.model).includes('Built for riders')) throw new Error('OpenRouter Image API error: 500')
+        return paint(options)
+      })
+      const read = (texts: string[], capPx: number, y0: number, x0 = 100) => texts.map((text, index) => ({ text, confidence: 95, bbox: { x0: x0 + index * 200, y0, x1: x0 + 180 + index * 200, y1: y0 + capPx } }))
+      const words = [...(caps.headline ? [...read(['Dubai', 'Metro', 'Harbor'], caps.headline, 1000, 90), ...read(['Abu', 'Dhabi', 'Rail'], caps.headline, 1000, 90)] : []), ...(caps.body ? read(['for', 'slide'], caps.body, 1120) : [])]
+      mocks.recognize.mockResolvedValue({ data: { blocks: [{ confidence: 90, paragraphs: [{ confidence: 90, text: '', bbox: { x0: 0, y0: 0, x1: 1080, y1: 1440 }, lines: [{ text: '', words }] }] }] } })
+    }
+    const COPY = { headline: 'Built for riders', body: 'Body copy for slide 2.' }
+    const PICTURE = Buffer.from('the-rescue-picture')
+    const SIGN = [{ x: 0.1, y: 0.2, width: 0.3, height: 0.1 }]
+    const logo = { box: { x: 0.055, y: 0.044, width: 0.13, height: 0.05 }, alignX: 'left', alignY: 'top', source: 'workspace_logo_setting', movedOffText: false }
+    const composed = (headlinePx: number, bodyPx: number, extra: Record<string, unknown> = {}) => ({
+      composite: plainPaint, background: plainPaint, composedCopy: COPY, picture: PICTURE, pictureProtect: SIGN,
+      metrics: {
+        headline: { fontSizePx: headlinePx, truncated: false }, body: { fontSizePx: bodyPx, truncated: false },
+        textBlocks: [{ slot: 'headline', left: 86, top: 940, right: 990, bottom: 1010 }, { slot: 'body', left: 86, top: 1030, right: 900, bottom: 1110 }],
+        logo, logoBackingPlate: { color: '#111111', low_ink_share: 0.4, style: 'shadow' },
+        photoFit: { edits: ['text_safe_crop'], scale: 1.2, protected: 1 },
+        underCopyGradient: { scrims: [{ side: 'bottom', solidFrom: 940, solidTo: 1350, rampFrom: 670, opacity: 0.55, color: 'black' }], minContrast: 7.4 },
+      },
+      ...extra,
+    })
+
+    it('records the template\'s text geometry, photo crop, gradient and logo in the painted slides\' terms, and its crop keeps the photo\'s lettering', async () => {
+      await deck({ headline: 30, body: 22 })
+      mocks.composeFallback.mockResolvedValueOnce(composed(40, 30))
+      const { slides, completed } = await render({ deckAnchor: true })
+      const call = mocks.composeFallback.mock.calls[0][0] as { photoProtect?: (picture: Buffer) => Promise<unknown> }
+      expect(typeof call.photoProtect).toBe('function')
+      expect(slides[1]).toMatchObject({
+        model: 'html',
+        template_text_geometry: { headline_cap_px: 28, body_cap_px: 21, copy_top_px: 940, copy_left_px: 86 },
+        photo_fit: { edits: ['text_safe_crop'], scale: 1.2, protected: 1 },
+        under_copy_gradient: { copy_scrims: [{ side: 'bottom', solidFrom: 940, solidTo: 1350, rampFrom: 670, opacity: 0.55, color: 'black' }], min_contrast: 7.4 },
+        logo_stamp: { box: logo.box, moved_off_text: false, backing_plate: { color: '#111111', low_ink_share: 0.4, style: 'shadow' } },
+      })
+      // The painted siblings record the same terms: body capitals and where their copy starts (on the delivered
+      // slide: read at row 1000 of the 1,440 px paint, 90 rows of it cropped off the top).
+      expect(slides[2].text_geometry).toMatchObject({ headline_cap_px: 30, body_cap_px: 22, copy_top_px: 910, copy_left_px: 90 })
+      // The export puts the logo where it was stamped.
+      expect(completed.renderMetadata.layout_metrics).toEqual(expect.arrayContaining([
+        expect.objectContaining({ position: 2, logoStamp: { box: logo.box, alignX: 'left', alignY: 'top', movedOffText: false, backingPlate: { color: '#111111', low_ink_share: 0.4, style: 'shadow' } } }),
+      ]))
+    })
+
+    it('raises a template body under 85% of its painted siblings\' median, the headline held, under its own name; the export takes the size', async () => {
+      // Headline capitals 30 px: the template's 40 px headline (28 px capitals) is already close. Body capitals 28 px: 40 px type.
+      await deck({ headline: 30, body: 28 })
+      mocks.composeFallback.mockResolvedValueOnce(composed(40, 26))
+      mocks.composeAtSize.mockResolvedValueOnce({ ...composed(40, 40), composite: Buffer.from('body-composite'), background: Buffer.from('body-bg') })
+      const { slides, completed, lastUploadedAt } = await render({ deckAnchor: true })
+      expect(mocks.composeAtSize).toHaveBeenCalledTimes(1)
+      // The headline is already close: held at 40 px; the body searched from 40 down, never under 30 (a 15% gain).
+      expect(mocks.composeAtSize.mock.calls[0][0]).toMatchObject({
+        headlineSizePx: 40, picture: PICTURE, pictureProtect: SIGN,
+        sizeOnly: { fromPx: 40, bodyFontPx: 26, bodySizePx: 40, minBodyPx: 30, copy: COPY },
+      })
+      expect(mocks.composeAtSize.mock.calls[0][0].sizeOnly).not.toHaveProperty('minHeadlinePx')
+      expect(slides[1].headline_match).toMatchObject({ status: 'skipped', reason: 'already_close' })
+      expect(slides[1].body_match).toEqual({ status: 'matched', median_cap_px: 28, wanted_px: 40, from_px: 26, to_px: 40 })
+      expect(slides[1]).toMatchObject({ headline_font_px: 40, body_font_px: 40 })
+      expect(slides[1]).not.toHaveProperty('headline_matched_to_paint')
+      expect(lastUploadedAt('slide-2-matched.png')?.toString()).toBe('body-composite')
+      expect((completed as unknown as { imageUrls: string[] }).imageUrls[1]).toBe('https://storage.example/CarouselVariants/run-w/variant-w/slide-2-matched.png')
+      const metric = (completed.renderMetadata.layout_metrics as Array<Record<string, unknown>>).find((entry) => entry.position === 2)!
+      expect(metric).toMatchObject({ backgroundUrl: 'https://storage.example/CarouselVariants/run-w/variant-w/slide-2-matched-bg.png', bodyFontPx: 40 })
+      expect(metric).not.toHaveProperty('headlineFontPx')
+    })
+
+    it('leaves a template body already at 85% of the painted median alone', async () => {
+      await deck({ headline: 30, body: 28 })
+      mocks.composeFallback.mockResolvedValueOnce(composed(40, 36))
+      const close = await render({ deckAnchor: true })
+      expect(mocks.composeAtSize).not.toHaveBeenCalled()
+      expect(close.slides[1].body_match).toEqual({ status: 'skipped', reason: 'already_close', median_cap_px: 28, wanted_px: 40, from_px: 36 })
+    })
+
+    it('a compose whose body came back no larger is no match: the slide stays as it was', async () => {
+      await deck({ headline: 30, body: 28 })
+      mocks.composeFallback.mockResolvedValueOnce(composed(40, 26))
+      mocks.composeAtSize.mockResolvedValueOnce(composed(40, 26))
+      const same = await render({ deckAnchor: true })
+      expect(same.slides[1].body_match).toEqual({ status: 'skipped', reason: 'no_size_fit', median_cap_px: 28, wanted_px: 40, from_px: 26 })
+      expect(same.slides[1].body_font_px).toBe(26)
+      expect(same.uploadedAt('slide-2-matched.png')).toBeUndefined()
+    })
+
+    it('with no painted body measured the slide says why', async () => {
+      await deck({ headline: 30 })
+      mocks.composeFallback.mockResolvedValueOnce(composed(40, 26))
+      const unmeasured = await render({ deckAnchor: true })
+      expect(mocks.composeAtSize).not.toHaveBeenCalled()
+      expect(unmeasured.slides[1].body_match).toEqual({ status: 'skipped', reason: 'too_few_measured' })
+    })
+
+    it('review — the body match stands on its own siblings\' measures: no headline measured, the body still matches', async () => {
+      await deck({ body: 28 })
+      mocks.composeFallback.mockResolvedValueOnce(composed(40, 26))
+      mocks.composeAtSize.mockResolvedValueOnce({ ...composed(40, 40), composite: Buffer.from('body-composite') })
+      const { slides, completed } = await render({ deckAnchor: true })
+      expect(slides[1].headline_match).toEqual({ status: 'skipped', reason: 'too_few_measured' })
+      expect(completed.renderMetadata.template_headline_match).toEqual({ status: 'skipped', reason: 'too_few_measured' })
+      expect(slides[1].body_match).toEqual({ status: 'matched', median_cap_px: 28, wanted_px: 40, from_px: 26, to_px: 40 })
+      expect(slides[1].body_font_px).toBe(40)
+    })
+
+    it('ENG-2208 review — headline and body are searched in ONE compose, each never under what would ship alone, both shipped together', async () => {
+      await deck({ headline: 60, body: 28 })
+      mocks.composeFallback.mockResolvedValueOnce(composed(40, 26))
+      mocks.composeAtSize.mockResolvedValueOnce({ ...composed(86, 40), composite: Buffer.from('both-composite') })
+      const { slides, completed, lastUploadedAt } = await render({ deckAnchor: true })
+      expect(mocks.composeAtSize).toHaveBeenCalledTimes(1)
+      // 60 px capitals: 86 px wanted, 73 px the least that matches but 46 px a 15% gain; 28 px body capitals: 40 px, 30 px.
+      expect(mocks.composeAtSize.mock.calls[0][0]).toMatchObject({ headlineSizePx: 86, sizeOnly: { fromPx: 40, bodyFontPx: 26, bodySizePx: 40, minHeadlinePx: 46, minBodyPx: 30 } })
+      expect(slides[1].headline_match).toEqual({ status: 'matched', median_cap_px: 60, wanted_px: 86, to_px: 86 })
+      expect(slides[1].body_match).toEqual({ status: 'matched', median_cap_px: 28, wanted_px: 40, from_px: 26, to_px: 40 })
+      expect(slides[1]).toMatchObject({ headline_font_px: 86, body_font_px: 40, headline_matched_to_paint: { from_px: 40, to_px: 86 } })
+      expect(lastUploadedAt('slide-2-matched.png')?.toString()).toBe('both-composite')
+      const metrics = (completed.renderMetadata.layout_metrics as Array<Record<string, unknown>>).filter((entry) => entry.position === 2)
+      expect(metrics).toHaveLength(1)
+      expect(metrics[0]).toMatchObject({ headlineFontPx: 86, bodyFontPx: 40 })
+    })
+
+    it('ENG-2208 review — one slot that changed without reaching its own bar holds the other back: nothing ships', async () => {
+      await deck({ headline: 60, body: 28 })
+      mocks.composeFallback.mockResolvedValueOnce(composed(40, 26))
+      mocks.composeAtSize.mockResolvedValueOnce(composed(41, 40))
+      const { slides, uploadedAt } = await render({ deckAnchor: true })
+      expect(slides[1].headline_match).toMatchObject({ status: 'skipped', reason: 'too_little_gain', to_px: 41 })
+      expect(slides[1].body_match).toMatchObject({ status: 'skipped', reason: 'held_by_other', to_px: 40 })
+      expect(slides[1]).toMatchObject({ headline_font_px: 40, body_font_px: 26 })
+      expect(uploadedAt('slide-2-matched.png')).toBeUndefined()
     })
   })
 

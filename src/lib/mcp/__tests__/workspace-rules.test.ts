@@ -132,6 +132,31 @@ describe('checkBrandRules (ENG-2149)', () => {
     }))
   })
 
+  it('ENG-2209: asks the approval to confirm product lists, and says plainly what it did', async () => {
+    const confirmed = rulesDeps({ approveRules: vi.fn(async () => ({
+      status: 'ok', productLists: { confirmed: ['product_claims.supported_claims', 'product_offers.known_offers'], notConfirmed: [] },
+    }) as never) })
+    expect((await checkBrandRules(service, input, confirmed)).text).toBe(
+      "Kettle & Co's rules are marked checked. The product claims and offers in them are confirmed, so the writer can use them.",
+    )
+    expect(confirmed.approveRules).toHaveBeenCalledWith(service, expect.objectContaining({ expectedVersion: 12, confirmProductLists: true }))
+
+    const partly = rulesDeps({ approveRules: vi.fn(async () => ({
+      status: 'already_approved',
+      productLists: { confirmed: [], notConfirmed: [{ key: 'product_claims.supported_claims', reason: 'not_shown' }, { key: 'product_offers.known_offers', reason: 'invalid_value' }] },
+    }) as never) })
+    const text = (await checkBrandRules(service, input, partly)).text
+    expect(text).toMatch(/claims were not confirmed because the rules text wasn't available: read the rules with includeRules first/)
+    expect(text).toMatch(/offers were not confirmed because they are not saved as a list/)
+  })
+
+  it('ENG-2209: a failed approval write is a retry, never a half-done check', async () => {
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const down = rulesDeps({ approveRules: vi.fn(async () => { throw new Error('write failed') }) })
+    expect(await checkBrandRules(service, input, down)).toMatchObject({ ok: false, isError: true, text: expect.stringMatching(/Nothing was changed/) })
+    quiet.mockRestore()
+  })
+
   it('refuses an edit made after the read, even when the rebuild number did not move', async () => {
     const edited = rulesDeps({ currentRules: vi.fn(async () => ({ ...RULES, version: 13 })) })
     expect((await checkBrandRules(service, input, edited)).text).toMatch(/changed since they were read.*Nothing was changed/)

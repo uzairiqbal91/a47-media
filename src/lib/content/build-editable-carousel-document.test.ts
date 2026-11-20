@@ -186,6 +186,19 @@ describe('buildEditableCarouselDocument', () => {
     expect(headlineOf(exportWith({}))?.requestedFontSizePx).not.toBe(97)
   })
 
+  it('ENG-2208: a template slide whose body was matched to the painted slides asks for that size', () => {
+    const base = input('', '')
+    base.slides[0].resolvedImageUrl = undefined
+    base.slides[0].body = 'The appeal was dismissed on Monday.'
+    const exportWith = (extra: Record<string, unknown>) => buildEditableCarouselDocument({
+      input: base,
+      variant: { id: 'variant-5', method: 'ai_reference' as const, imageUrls: ['https://assets.example/composite.png'], renderMetadata: { layout_metrics: [{ position: 1, backgroundUrl: 'https://assets.example/slide-1-bg.png', ...extra }] } },
+    })
+    const bodyOf = (doc: ReturnType<typeof exportWith>) => doc.slides[0].elements.find((element) => element.name === 'Body') as { requestedFontSizePx?: number } | undefined
+    expect(bodyOf(exportWith({ bodyFontPx: 41 }))?.requestedFontSizePx).toBe(41)
+    expect(bodyOf(exportWith({}))?.requestedFontSizePx).not.toBe(41)
+  })
+
   it('ENG-2064: a template slide keeps the STYLE reference it was drawn from', () => {
     const base = input('', '')
     base.slides[0].resolvedImageUrl = undefined

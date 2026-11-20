@@ -73,8 +73,12 @@ describe('ENG-2072 fix 2: a Reel repeats no action', () => {
     }
   })
 
-  it('every video template carries two Reel-only shots', () => {
+  it('every video template carries two Reel-only shots, or names its six Reel shots itself', () => {
     for (const template of AD_VIDEO_TEMPLATES) {
+      if (template.reelMiddle) {
+        expect(template.reelMiddle, template.id).toHaveLength(6)
+        continue
+      }
       expect(template.reelShots?.length ?? 0, template.id).toBeGreaterThanOrEqual(2)
       for (const worded of Object.values(template.byCategory ?? {})) {
         expect(worded.reelShots?.length ?? 0, `${template.id} by category`).toBeGreaterThanOrEqual(2)
@@ -88,8 +92,8 @@ describe('ENG-2072 fix 3: list_ad_templates filters by cast', () => {
 
   it('returns only the templates with that cast', () => {
     expect(ids('none')).toEqual(['motion', 'reveal', 'slideshow', 'image'])
-    expect(ids('hands only')).toEqual(['unboxing', 'texture'])
-    expect(ids('one person')).toEqual(['talking-head', 'reaction', 'before-and-after', 'presenter', 'versus', 'problem', 'pov'])
+    expect(ids('hands only')).toEqual(['unboxing', 'texture', 'routine'])
+    expect(ids('one person')).toEqual(['talking-head', 'reaction', 'before-and-after', 'presenter', 'versus', 'problem', 'pov', 'storytime'])
     for (const cast of ['none', 'hands only', 'one person'] as const) {
       expect(listAdLibrary({ cast }).templates.every((template) => template.cast === cast)).toBe(true)
     }
@@ -97,8 +101,8 @@ describe('ENG-2072 fix 3: list_ad_templates filters by cast', () => {
 
   it('echoes the filter, combines with the others, and changes nothing when unset', () => {
     expect(listAdLibrary({ cast: 'none' }).filter).toEqual({ cast: 'none' })
-    expect(listAdLibrary({ cast: 'hands only', category: 'food-drink' }).templates.map((template) => template.id)).toEqual(['texture'])
-    expect(listAdLibrary().templates).toHaveLength(13)
+    expect(listAdLibrary({ cast: 'hands only', category: 'food-drink' }).templates.map((template) => template.id)).toEqual(['texture', 'routine'])
+    expect(listAdLibrary().templates).toHaveLength(15)
     expect(listAdLibrary().filter).toBeUndefined()
   })
 })

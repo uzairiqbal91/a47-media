@@ -786,6 +786,19 @@
   .shell-nav-items { display: flex; flex-direction: column; gap: 8px; }
   .shell-nav-row { display: flex; height: 48px; width: 100%; align-items: center; gap: 16px; }
   .shell-nav-tile { display: flex; width: 44px; height: 44px; flex-shrink: 0; align-items: center; justify-content: center; overflow: hidden; }
+  /* Row label (17 Nov, "Website showcase" ran 12 px into the padding and was cut at the nav's edge): one line,
+     and it ends at the row's right edge, so it always keeps the 12 px inset the tiles have on the left.
+     At 216 the label column is 131 px (216 - 1 border - 2 x 12 padding - 44 tile - 16 gap). A longer name ends in
+     an ellipsis there instead of clipping or wrapping; the full name stays in aria-label and the closed tooltip.
+     A fixed cap, not flex: while the width moves the label keeps its size and the moving edge clips it, as signed. */
+  .shell-nav-label {
+    display: block;
+    flex: 0 0 auto;
+    max-width: calc(var(--shell-nav-open) - 1px - 2 * 12px - 44px - 16px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   /* Short laptop windows (26 Oct, Fish saw the closed rail scroll at ~1170 × 636): tighter padding and
      tile rhythm so every row, the usage meter and the avatar fit without the list scrolling. Tiles stay at x 12. */
   @media (max-height: 640px) {

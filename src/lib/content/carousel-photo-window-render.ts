@@ -73,7 +73,7 @@ import {
 } from '@/lib/content/carousel-photo-window'
 import type { CarouselOcrWorker } from '@/lib/content/eval/carousel-reference-analysis'
 import { readPhotoSpotShape, type PhotoSpotShape } from '@/lib/content/carousel-photo-spot-shape'
-import { fullBleedCompositePhoto, isFullBleedSpot } from '@/lib/content/carousel-photo-full-bleed'
+import { fullBleedCompositePhoto, isFullBleedSpot, spotScrimsPx } from '@/lib/content/carousel-photo-full-bleed'
 import { dataImagePayload } from '@/lib/content/data-image-payload'
 import type { CarouselImageAnalysis } from '@/lib/content/carousel-image-matcher'
 import type { CarouselRenderInput, CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
@@ -1557,10 +1557,7 @@ export async function fullBleedCompositeApprovedPhoto(params: {
     textBoxes: params.textBoxes,
     ...(params.markBoxes?.length ? { markBoxes: params.markBoxes } : {}),
     // The reference's own gradients over its photo, over the ANALYSED spot's height (as the window's).
-    scrims: (spot.scrims ?? []).map((scrim) => ({
-      ...scrim,
-      bandPx: Math.round(scrim.extent * (spot.pixelReading?.analysedBox ?? spot.box).height * info.height),
-    })),
+    scrims: spotScrimsPx(spot, info.height),
   })
   if ('refused' in out) return { refused: out.refused, ...(out.detail ? { detail: out.detail } : {}) }
   const { result } = out
@@ -1574,6 +1571,7 @@ export async function fullBleedCompositeApprovedPhoto(params: {
         kept_marks: result.keptMarks,
         copy_scrims: result.copyScrims,
         min_contrast: result.minContrast,
+        photo_scale: result.photoScale,
       },
       edits: [...result.edits, ...(params.treatment.applied && params.treatment.treatment ? [`photo_treatment:${params.treatment.treatment.type}`] : [])],
     },
@@ -1731,7 +1729,10 @@ export function photoWindowReasonCodes(record: Record<string, unknown> | null): 
     // A window that passed but fell short failed no gate.
     case 'full_bleed_composite': return record.full_bleed_trigger === 'short'
       ? [PHOTO_WINDOW_CODES.window, PHOTO_WINDOW_CODES.fullBleed]
-      : [PHOTO_WINDOW_CODES.window, PHOTO_WINDOW_CODES.fullBleed, PHOTO_WINDOW_CODES.gateFailed]
+      // ENG-2208 — pasted under the window repaint's copy: the slide was repainted, as window_repainted's.
+      : record.full_bleed_trigger === 'repaint_gate_failed'
+        ? [PHOTO_WINDOW_CODES.window, PHOTO_WINDOW_CODES.fullBleed, PHOTO_WINDOW_CODES.repainted, PHOTO_WINDOW_CODES.gateFailed]
+        : [PHOTO_WINDOW_CODES.window, PHOTO_WINDOW_CODES.fullBleed, PHOTO_WINDOW_CODES.gateFailed]
     // ENG-916 — no window reference: painted with the spot left plain, the untouched photo pasted in.
     case 'spot_composite': return [PHOTO_WINDOW_CODES.spotComposite]
     // A photo that must stay real, with no window: the template placed it untouched. After a photo

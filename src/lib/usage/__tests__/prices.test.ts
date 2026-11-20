@@ -35,6 +35,9 @@ import {
   usageCents,
   videoUsageCents,
   voiceoverCents,
+  WATCH_VIDEO_CENTS,
+  WATCH_VIDEO_MAX_CENTS,
+  watchVideoCents,
 } from '@/lib/usage/prices'
 
 describe('usageCents — cost incl. tax × 2.25, rounded up', () => {
@@ -235,5 +238,32 @@ describe('Background removal (ENG-1495) — fal BiRefNet compute seconds × fal 
   it('records the vendor cost with tax', () => {
     expect(backgroundRemovalCostUsd({ kind: 'image', quality: 'standard' })).toBeCloseTo(0.000575 * 1.08)
     expect(backgroundRemovalCostUsd({ kind: 'video', quality: 'standard', durationSec: 8, frameRate: 24 })).toBeGreaterThan(0.0711 * 1.08)
+  })
+})
+
+describe('ENG-1953 — a YouTube watch priced by its length (Andre, 14 Nov, option A)', () => {
+  it('the base price covers up to 10 minutes, and an unknown length is the base price', () => {
+    expect(WATCH_VIDEO_CENTS).toBe(34)
+    expect(watchVideoCents(19)).toBe(34)
+    expect(watchVideoCents(600)).toBe(34)
+    expect(watchVideoCents(null)).toBe(34)
+    expect(watchVideoCents(undefined)).toBe(34)
+    expect(watchVideoCents(Number.NaN)).toBe(34)
+  })
+
+  it('adds 3¢ for each started minute past 10, matching the examples Andre approved', () => {
+    expect(watchVideoCents(601)).toBe(37)
+    expect(watchVideoCents(15 * 60)).toBe(49)
+    expect(watchVideoCents(30 * 60)).toBe(94)
+    expect(watchVideoCents(76 * 60)).toBe(232)
+    expect(WATCH_VIDEO_MAX_CENTS).toBe(454)
+  })
+
+  it('never charges below what the ENG-1935 case-study watches cost us', () => {
+    // [length in seconds, measured vendor cost in USD]
+    const measured: [number, number][] = [[19, 0.008], [12 * 60, 0.16], [15 * 60, 0.21], [76 * 60, 0.98]]
+    for (const [seconds, costUsd] of measured) expect(watchVideoCents(seconds)).toBeGreaterThan(costUsd * 100)
+    // The 2½-hour limit, at the measured 1.3¢ a minute.
+    expect(WATCH_VIDEO_MAX_CENTS).toBeGreaterThan(150 * 1.3)
   })
 })

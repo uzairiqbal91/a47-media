@@ -3676,7 +3676,7 @@ function describePinnedReadFailure(
  * timeout, a paywall-shaped 403 and a host we cannot read at all call for three different next moves
  * from the operator, and collapsing them into one message throws that away.
  */
-const PINNED_FAILURE_MESSAGES: Record<OperatorReadFailureReason, string> = {
+export const PINNED_FAILURE_MESSAGES: Record<OperatorReadFailureReason, string> = {
   invalid_url: 'that is not a URL I can fetch (only http and https on the standard ports).',
   blocked: 'that address is internal or private, so I will not fetch it.',
   social_host: 'that social platform does not let us read posts — paste the text instead.',
@@ -3694,6 +3694,8 @@ const PINNED_FAILURE_MESSAGES: Record<OperatorReadFailureReason, string> = {
   judge_failed: 'the page could not be assessed.',
   fan_out_exceeded: 'too many links in one request for it to be read.',
   unsupported_target: 'that page is not publicly readable — paste the text or send a screenshot.',
+  video_too_long: 'that video is longer than the 2½-hour limit for watching a YouTube video, so it was not '
+    + 'read. Nothing was charged for it.',
   not_configured: `${SOCIAL_READ_UNCONFIGURED} Nothing was charged for a backup read.`,
   // ENG-577 — we watched it; there was simply nothing written or spoken in it. Deliberately does NOT
   // mention JavaScript, a login, or the page failing to load: no page was fetched, the watch

@@ -9,8 +9,12 @@ import {
   layoutSatoriSlideText,
   legibilityTreatmentsFor,
   resolveArchetypeRenderTheme,
+  underCopyGradientRegions,
   withoutBareEllipsis,
+  type ComposeSatoriSlideParams,
 } from './carousel-satori-compositor'
+import { blendCopyGradient, blendReferenceScrims, FULL_BLEED_COPY_CONTRAST } from './carousel-photo-full-bleed'
+import { fitPhotoToWindow } from './carousel-photo-window'
 import { registerUploadedHeadingFont } from './carousel-satori-fonts'
 import { FRAUNCES_SERIF_FACE } from '@/lib/content/carousel-font-registry'
 import { hasOverlayFont } from './overlay-text-layer'
@@ -568,5 +572,131 @@ describe('ENG-916 — a clamp never shows a lone "…" where a line of copy was'
     expect(withoutBareEllipsis(['The order tells federal agen…'])).toEqual(['The order tells federal agen…'])
     expect(withoutBareEllipsis(['U.S. Agencies must adopt the new name within thirty days of the or…'])).toEqual(['U.S. Agencies must adopt the new name within thirty days of the or…'])
     expect(withoutBareEllipsis(['No clamp here'])).toEqual(['No clamp here'])
+  })
+})
+
+describe('ENG-2208 — a painted deck\'s template slide: the paste\'s photo crop and copy gradient', () => {
+  const fade = { type: 'linear_fade', box: { x: 0, y: 0.45, width: 1, height: 0.55 }, color: '#000000', opacity: 0.86, direction: 'top_to_bottom', startPercent: 0, endPercent: 50, confidence: 1, source: 'pixel_measurement' }
+  const underTint = { mediaBox: { x: 0, y: 0, width: 1, height: 1 }, overlayTreatments: [fade] } as unknown as CarouselReferenceLayout
+  const scrims = [{ side: 'bottom' as const, extent: 0.45, opacity: 0.5, bandPx: 200 }]
+  const base = async (extra: Partial<ComposeSatoriSlideParams> = {}): Promise<ComposeSatoriSlideParams> => ({
+    slide: { headline: 'Island resort opens to visitors', body: 'Eight hundred residences are planned on the island.' },
+    archetype, headlineSlot: slot({ box: { x: 0.08, y: 0.68, width: 0.84, height: 0.14 } }), bodySlot: slot({ box: { x: 0.08, y: 0.84, width: 0.84, height: 0.1 } }),
+    theme, width: W, height: H, referenceLayout: underTint,
+    background: await sharp({ create: { width: 800, height: 1000, channels: 3, background: '#e8e4dc' } }).png().toBuffer(),
+    ...extra,
+  })
+
+  it('draws the full-bleed paste\'s gradient (`blendCopyGradient`) on the same photo, under the words it lays, in place of the fade and the archetype scrim', async () => {
+    const params = await base({ photoFit: { protect: [] }, underCopyGradient: { scrims } })
+    const result = await composeSatoriCarouselSlide(params)
+    // The paste's own functions on the same photo layer and the template's own copy regions.
+    const fitted = await fitPhotoToWindow(params.background!, W, H, { maxUpscale: Number.POSITIVE_INFINITY })
+    const layer = Float32Array.from(fitted.raw)
+    blendReferenceScrims(layer, W, H, scrims)
+    const box = { x0: 0, y0: 0, x1: W, y1: H }
+    const regions = underCopyGradientRegions(params)
+    expect(regions).toHaveLength(2)
+    const expected = blendCopyGradient({ layer, box, regions })
+    if ('refused' in expected) throw new Error('refused')
+    expect(result.metrics.underCopyGradient).toMatchObject({ scrims: expected.scrims })
+    const gradient = result.metrics.underCopyGradient as { scrims: Array<{ side: string; color: string; opacity: number; solidFrom: number }>; minContrast: number }
+    expect(gradient.scrims[0]).toMatchObject({ side: 'bottom', color: 'black' })
+    expect(gradient.scrims[0].opacity).toBeGreaterThan(0.4)
+    // Solid from where the headline's ink starts, as the paste's from where its words start.
+    expect(gradient.scrims[0].solidFrom).toBe(Math.min(...regions.map(({ region }) => region.y0)))
+    expect(gradient.minContrast).toBeGreaterThanOrEqual(FULL_BLEED_COPY_CONTRAST)
+    // The clean background is exactly that layer: no fade over it.
+    const clean = await sharp(result.background).removeAlpha().raw().toBuffer()
+    let differs = 0
+    for (let i = 0; i < layer.length; i++) if (clean[i] !== Math.max(0, Math.min(255, Math.round(layer[i])))) differs++
+    expect(differs).toBe(0)
+    // No archetype scrim on the composite either: away from the words it is the clean background.
+    const composite = await sharp(result.composite).removeAlpha().raw().toBuffer()
+    const at = (buffer: Buffer, x: number, y: number) => Array.from(buffer.subarray((y * W + x) * 3, (y * W + x) * 3 + 3))
+    expect(at(composite, 10, H - 4)).toEqual(at(clean, 10, H - 4))
+  })
+
+  it('type no gradient lets read is refused, and the style\'s fade and the scrim draw as before', async () => {
+    const red = slot({ box: { x: 0.08, y: 0.68, width: 0.84, height: 0.14 }, colorSemantics: { baseColor: '#ff4d4d', emphasisColor: '#ffffff', emphasisMode: 'none', confidence: 1, observedRuns: [] } } as Partial<CarouselTextSlotContract>)
+    const params = await base({ headlineSlot: red, photoFit: { protect: [] }, underCopyGradient: { scrims } })
+    const result = await composeSatoriCarouselSlide(params)
+    expect(result.metrics.underCopyGradient).toMatchObject({ refused: 'copy_unreadable' })
+    const plain = await composeSatoriCarouselSlide({ ...params, underCopyGradient: undefined })
+    expect(Buffer.compare(result.background, plain.background)).toBe(0)
+  })
+
+  it('review — the eyebrow in its own slot is read too: the gradient stands, its region among the copy\'s', async () => {
+    const contract = resolveCarouselSafeAreaContract({ profile: DEFAULT_CAROUSEL_STYLE_PROFILE, slide: { position: 2, kind: 'receipt' }, canvas: { width: W, height: H } })
+    const safeArea = {
+      ...contract,
+      slots: {
+        ...contract.slots,
+        eyebrow: { ...contract.slots.eyebrow, presence: 'optional' as const, box: { x: 0.08, y: 0.6, width: 0.5, height: 0.05 } },
+        headline: { ...contract.slots.headline, box: { x: 0.08, y: 0.68, width: 0.84, height: 0.14 } },
+        body: { ...contract.slots.body, box: { x: 0.08, y: 0.84, width: 0.84, height: 0.1 } },
+      },
+    }
+    const params = await base({ slide: { headline: 'Island resort opens', body: 'Eight hundred residences.', eyebrow: 'PROPERTY' }, safeArea, photoFit: { protect: [] }, underCopyGradient: { scrims } })
+    const regions = underCopyGradientRegions(params)
+    expect(regions).toHaveLength(3)
+    // The eyebrow's line, at its slot's foot, in the accent it is set in.
+    expect(regions[1].region.y1).toBeLessThanOrEqual(Math.ceil(0.65 * H) + 8)
+    const result = await composeSatoriCarouselSlide(params)
+    expect(result.metrics.underCopyGradient).toHaveProperty('scrims')
+    expect(Math.min(...(result.metrics.underCopyGradient as { scrims: Array<{ solidFrom: number }> }).scrims.map((scrim) => scrim.solidFrom))).toBe(regions[1].region.y0)
+  })
+
+  it('review — a second block moved off its box (clear of the headline) lies in no region read: the fade and the scrim, as before', async () => {
+    const secondarySlot = slot({ presence: 'optional', box: { x: 0.08, y: 0.7, width: 0.84, height: 0.05 }, maxLines: 2, maxWords: 20, minWords: 1 })
+    const params = await base({ slide: { headline: 'Island resort opens to visitors this week', secondaryBody: 'Opens: 1 December' }, bodySlot: slot({ presence: 'forbidden' }), secondaryBodySlot: secondarySlot, photoFit: { protect: [] }, underCopyGradient: { scrims } })
+    const result = await composeSatoriCarouselSlide(params)
+    expect(result.metrics.secondaryBody?.shiftedPx).toBeTruthy()
+    expect(result.metrics.underCopyGradient).toEqual({ refused: 'text_uncovered', detail: { slots: ['secondary_body'] } })
+    const before = await composeSatoriCarouselSlide({ ...params, underCopyGradient: undefined })
+    expect(Buffer.compare(result.background, before.background)).toBe(0)
+    expect(Buffer.compare(result.composite, before.composite)).toBe(0)
+  })
+
+  it('review — one side\'s gradient undoing the other\'s read is refused: the fade and the scrim, as before', async () => {
+    // Dark type high on a grey photo takes a white gradient; white type just under the middle takes a black one,
+    // whose ramp runs up behind the dark type (and the white one down behind the white type).
+    const dark = slot({ box: { x: 0.08, y: 0.3, width: 0.84, height: 0.12 }, colorSemantics: { baseColor: '#111111', emphasisColor: '#111111', emphasisMode: 'none', confidence: 1, observedRuns: [] } } as Partial<CarouselTextSlotContract>)
+    const params = await base({
+      slide: { headline: 'Island resort', body: 'Eight hundred residences.' },
+      headlineSlot: dark, bodySlot: slot({ box: { x: 0.08, y: 0.52, width: 0.84, height: 0.08 } }),
+      background: await sharp({ create: { width: 800, height: 1000, channels: 3, background: '#808080' } }).png().toBuffer(),
+      photoFit: { protect: [] }, underCopyGradient: { scrims: [] },
+    })
+    const result = await composeSatoriCarouselSlide(params)
+    expect(result.metrics.underCopyGradient).toMatchObject({ refused: 'copy_unreadable', detail: { contrast: expect.any(Number) } })
+    // Each side alone read (no `side`: the gradient was drawn); the finished layer did not.
+    expect(result.metrics.underCopyGradient).not.toHaveProperty('detail.side')
+    expect((result.metrics.underCopyGradient as unknown as { detail: { contrast: number } }).detail.contrast).toBeLessThan(FULL_BLEED_COPY_CONTRAST)
+    const before = await composeSatoriCarouselSlide({ ...params, underCopyGradient: undefined })
+    expect(Buffer.compare(result.background, before.background)).toBe(0)
+  })
+
+  it('keeps the photo\'s lettering whole (`protect`), where the centre crop cut it off', async () => {
+    // A wide photo with a red sign at its left: the slide's window keeps a third of its width.
+    const width = 1600
+    const raw = Buffer.alloc(width * H * 3)
+    for (let y = 0; y < H; y++) for (let x = 0; x < width; x++) raw.set(x >= 100 && x < 400 && y >= 280 && y < 340 ? [220, 30, 30] : [40, 60, 90], (y * width + x) * 3)
+    const photo = await sharp(raw, { raw: { width, height: H, channels: 3 } }).png().toBuffer()
+    const sign = { x: 100 / width, y: 280 / H, width: 300 / width, height: 60 / H }
+    const redAt = async (png: Buffer, x: number) => {
+      const data = await sharp(png).removeAlpha().raw().toBuffer()
+      const p = (310 * W + x) * 3
+      return data[p] > 180 && data[p + 1] < 80
+    }
+    const params = await base({ background: photo, referenceLayout: { mediaBox: { x: 0, y: 0, width: 1, height: 1 }, overlayTreatments: [] } as unknown as CarouselReferenceLayout })
+    const centred = await composeSatoriCarouselSlide(params)
+    const kept = await composeSatoriCarouselSlide({ ...params, photoFit: { protect: [sign] } })
+    expect(await redAt(centred.background, 150)).toBe(false)
+    // The sign's both ends are on the slide.
+    expect(await redAt(kept.background, 105)).toBe(true)
+    expect(await redAt(kept.background, 395)).toBe(true)
+    expect(kept.metrics.photoFit).toMatchObject({ protected: 1, edits: ['text_safe_crop'] })
+    expect(centred.metrics.photoFit).toBeUndefined()
   })
 })

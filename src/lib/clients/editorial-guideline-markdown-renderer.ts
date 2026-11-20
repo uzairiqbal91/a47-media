@@ -31,7 +31,7 @@ import type {
   FieldDescriptor,
   SectionDescriptor,
 } from './editorial-guideline-schema'
-import { EDITORIAL_GUIDELINE_SECTION_SPEC } from './editorial-guideline-schema'
+import { rulesSpecForPayload } from './product-brand-rules'
 
 function isEmpty(value: unknown): boolean {
   if (value === null || value === undefined) return true
@@ -151,11 +151,13 @@ function renderFieldLine(
  * Render an EditorialGuidelinePayload into markdown.
  *
  * @param payload The structured payload (typically `json_payload`).
- * @param sections Optional override — defaults to EDITORIAL_GUIDELINE_SECTION_SPEC.
+ * @param sections Optional override — defaults to the payload's own list: the product rules for a
+ *                 rulebook tagged `rules_template: 'product'` (ENG-2209), otherwise
+ *                 EDITORIAL_GUIDELINE_SECTION_SPEC.
  */
 export function renderGuidelineMarkdown(
   payload: EditorialGuidelinePayload,
-  sections: ReadonlyArray<SectionDescriptor> = EDITORIAL_GUIDELINE_SECTION_SPEC,
+  sections: ReadonlyArray<SectionDescriptor> = rulesSpecForPayload(payload),
 ): string {
   const out: string[] = []
 

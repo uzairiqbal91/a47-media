@@ -34,7 +34,9 @@ import {
   type WatchTarget,
 } from '@/lib/ingest/social-post-media'
 import { readXPost, X_POST_NO_VIDEO_REASON } from '@/lib/ingest/x-video'
-import { fetchYouTubeVideoInfo } from '@/lib/ingest/youtube-metadata'
+import { fetchYouTubeVideoInfo, type YouTubeVideoInfo } from '@/lib/ingest/youtube-metadata'
+import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
+import { watchVideoCents, WATCH_VIDEO_CENTS } from '@/lib/usage/prices'
 import { readYouTubeTranscript, type TranscriptLine } from '@/lib/ingest/youtube-moment'
 import {
   analyzeVideoBytes,
@@ -85,6 +87,54 @@ export interface WatchVideoRunOptions {
    * starts its own here. Every stage gets what is left of it.
    */
   deadline?: WatchDeadline
+  /**
+   * ENG-1953 — the YouTube length the caller already read to price the watch ({@link priceYouTubeWatch}).
+   * Passed so the watch uses the same length the price came from and the page is not read twice.
+   */
+  youTubeInfo?: YouTubeVideoInfo | null
+}
+
+/** ENG-1953 — what a YouTube watch costs, from its length read free before any charge. */
+export interface YouTubeWatchPrice {
+  cents: number
+  /** Null when the length could not be read: the base price, and a staff alert. */
+  durationSeconds: number | null
+  info: YouTubeVideoInfo | null
+  /** Over {@link MAX_YOUTUBE_SECONDS}: refused before any charge. */
+  tooLong: boolean
+}
+
+export async function priceYouTubeWatch(url: string): Promise<YouTubeWatchPrice> {
+  const info = await fetchYouTubeVideoInfo(url).catch(() => null)
+  const seconds = info?.durationSeconds
+  const durationSeconds = typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0 ? seconds : null
+  return {
+    cents: watchVideoCents(durationSeconds),
+    durationSeconds,
+    info,
+    tooLong: durationSeconds !== null && durationSeconds > MAX_YOUTUBE_SECONDS,
+  }
+}
+
+/**
+ * ENG-1953 (Ken, 18 Nov) — a YouTube watch whose length could not be read is charged the base price
+ * and watched, and staff are told, so a long video slipping through at the base price is seen. Never
+ * throws: the alert must not cost the operator the watch.
+ */
+export async function alertUnknownWatchLength(
+  serviceClient: SupabaseClient,
+  report: { url: string; workspaceId: string; via: 'watch_video' | 'research_topic' },
+): Promise<void> {
+  try {
+    await reportOpsAlert(serviceClient, {
+      kind: 'watch_video_length_unknown',
+      dedupeKey: report.url,
+      message: `A YouTube watch (${report.via}) could not read the video's length first, so it was charged the base price (${WATCH_VIDEO_CENTS}¢) whatever its length.`,
+      context: { url: report.url, workspaceId: report.workspaceId, via: report.via },
+    })
+  } catch {
+    console.error('[watch_video] unknown-length alert failed')
+  }
 }
 
 function captionOnlyAnalysis(caption: string, model: string): WatchVideoAnalysis {
@@ -215,7 +265,7 @@ export async function watchVideoTarget(
     // ENG-778 — a free look at the length first, so a four-hour video is refused by name instead of
     // dying as a bare 400 after the charge. Fail-open: an unreadable page means "length unknown"
     // and the watch proceeds exactly as before.
-    const info = await fetchYouTubeVideoInfo(target.url)
+    const info = opts.youTubeInfo !== undefined ? opts.youTubeInfo : await fetchYouTubeVideoInfo(target.url)
     const durationSeconds = info?.durationSeconds ?? null
     // Nothing is downloaded: the AI Studio pin is the one provider that fetches a YouTube URL itself.
     // ENG-1118 — if Gemini cannot fetch the URL, Monid captions are a transcript-only fallback.

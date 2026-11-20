@@ -82,7 +82,9 @@ async function review(captionMatch: unknown, hasAudio: boolean | null = true) {
 
 describe('caption accuracy check list (ENG-2135)', () => {
   it('is new in version 7, so older stored results keep their checks and meaning', () => {
-    expect(AD_CHECK_VERSION).toBe(7)
+    // Version 8 (ENG-2037) added Reel mode; the ad checks are version 7's.
+    expect(AD_CHECK_VERSION).toBe(8)
+    expect(adCheckIdsFor(8)).toEqual(adCheckIdsFor(7))
     expect(AD_CHECK_IDS).toContain('caption_match')
     expect(adCheckIdsFor(7)).toContain('caption_match')
     expect(adCheckIdsFor(6)).not.toContain('caption_match')
@@ -180,7 +182,7 @@ describe('caption accuracy in the verdict', () => {
   it('a pass counts as one of 10 checks', async () => {
     const { result, callModel } = await review({ verdict: 'pass', reason: 'Every caption matches.' })
     expect(callModel).toHaveBeenCalledTimes(1)
-    expect(result.v).toBe(7)
+    expect(result.v).toBe(8)
     expect(result.overall).toBe('pass')
     expect(result.reason).toBe('All 10 checks passed.')
   })

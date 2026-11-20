@@ -96,7 +96,7 @@ function Row({
         </span>
         {badge}
       </span>
-      <span className={cn('shell-nav-reveal type-nav-md truncate', active ? 'text-sidebar-primary' : 'text-sidebar-foreground')}>
+      <span className={cn('shell-nav-reveal shell-nav-label type-nav-md', active ? 'text-sidebar-primary' : 'text-sidebar-foreground')}>
         {label}
       </span>
     </Link>

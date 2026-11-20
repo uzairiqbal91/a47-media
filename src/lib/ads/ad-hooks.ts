@@ -190,7 +190,7 @@ export const AD_HOOK_PATTERNS: readonly AdHookPattern[] = [
     opening: 'Opens in the middle of using the product: walking in the shoes, pouring the drink.',
     evidence: 'watched',
     seenIn: 'Allbirds 34 s (shoe on foot)',
-    pairsWith: ['presenter', 'unboxing', 'versus'],
+    pairsWith: ['presenter', 'unboxing', 'versus', 'storytime', 'routine'],
     emotion: ['curiosity'],
     goals: ['awareness', 'sales'],
     seeAlso: [3],
