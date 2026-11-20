@@ -23,7 +23,7 @@ import { loadAdReviewBrand } from '@/lib/ads/ad-review-brand'
 import { brandAdMusic, loadSavedAdMusic } from '@/lib/ads/ad-music'
 import { findAdTemplate } from '@/lib/ads/ad-templates'
 import { AUTO_CHECK_QUEUED_NOTE, autoCheckMode, autoCheckStartInput, enqueueAutoCheck, type AutoCheckMode } from '@/lib/ads/auto-check-ad'
-import { captionBurnFromPlan, saveAdCaptionPlan, type AdCaptionBeat, type AdEndCard, type CaptionBurnMeta } from '@/lib/ads/burn-ad-captions'
+import { captionBurnFromPlan, END_CARD_TEXT_MAX, saveAdCaptionPlan, type AdCaptionBeat, type AdEndCard, type CaptionBurnMeta } from '@/lib/ads/burn-ad-captions'
 import {
   adLookFor,
   adSetQuoteText,
@@ -78,6 +78,11 @@ export type MakeAdInput = {
   quoteRef?: string
   /** ENG-2132: each ad's middle lines the quote showed, passed back with the yes. */
   benefits?: string[][]
+  /**
+   * ENG-2007 part 2: the offer, word for word as the caller typed it ("20% off this week"). Shown in the
+   * quote, used as the ad's offer line, and put on the end card. Never written by us. Not used on a Reel.
+   */
+  offer?: string
   /**
    * Set only by the MCP route (never part of the tool schema). A chat yes must carry the quote's
    * `quoteRef`, so a retry of that yes is the same ad and a new quote is a new ad. Automations
@@ -183,7 +188,11 @@ export const HOOKS_REWRITTEN =
 export const QUOTE_REF_NEEDED =
   'To start, pass the quoteRef from this quote with confirmedUsageCents and hooks. Nothing was charged.'
 
-const QUOTE_REF = /^[0-9a-f]{16}$/
+export const OFFER_NOT_QUOTED =
+  'The offer passed back is not the one this quote was for, so this is a new quote. To start, pass this quote\'s quoteRef with the same offer. Nothing was charged.'
+
+/** 16 hex, plus an 8-hex offer tag when the quote had an offer (ENG-2007 part 2). */
+const QUOTE_REF = /^[0-9a-f]{16}(?:[0-9a-f]{8})?$/
 
 function hookSlot(brief: AdBrief): AdHookRequest['slots'][number] {
   const pattern = brief.hookPattern ? findAdHookPattern(brief.hookPattern) : null
@@ -303,6 +312,34 @@ export async function loadAdBrand(publisherId: string, workspaceId: string | nul
   }
 }
 
+/**
+ * ENG-2007 part 2: the caller's offer, as the ad and its end card will use it. A Reel has no offer by
+ * design (ENG-2037), so it gets none and its retry key is not changed by one.
+ */
+function callerOffer(input: MakeAdInput, mode: AdMode | undefined): string | undefined {
+  if (mode === 'reel') return undefined
+  return input.offer?.replace(/\s+/g, ' ').trim().slice(0, END_CARD_TEXT_MAX) || undefined
+}
+
+/**
+ * ENG-2007 part 2: the quoteRef carries the quoted offer without storing the quote. A quote with an
+ * offer gets a 24-hex ref, its last 8 a hash of that offer; a quote with none keeps today's 16 hex.
+ */
+function offerTag(offer: string): string {
+  return createHash('sha256').update(`make-ad.offer\0${offer}`).digest('hex').slice(0, 8)
+}
+
+function newQuoteRef(offer: string | undefined): string {
+  const ref = randomBytes(8).toString('hex')
+  return offer ? `${ref}${offerTag(offer)}` : ref
+}
+
+/** True when the ref was made for this offer (or for none, when none is passed). */
+function quoteRefFitsOffer(quoteRef: string, offer: string | undefined): boolean {
+  if (quoteRef.length === 16) return !offer
+  return offer ? quoteRef.slice(16) === offerTag(offer) : false
+}
+
 /** What the charge key binds besides the request: never model-written text. */
 type AdKeyPlan = {
   looks: [string, string][]
@@ -320,6 +357,7 @@ function idempotencyBase(
   imageUrl: string,
   plan: AdKeyPlan,
   workspaceId: string | null,
+  offer: string | undefined,
 ): string {
   // Seedance 2.5 prices reveal and talking-head the same, so the price alone cannot tell them apart.
   // ENG-2070: the key binds what was asked for, the look chosen (each template and style, the brand
@@ -336,6 +374,8 @@ function idempotencyBase(
       ...(mode === 'reel' ? { mode } : {}),
       // Only a named brand adds it, so an ad with no brand workspace keeps the key it had before ENG-2071.
       ...(workspaceId ? { workspaceId } : {}),
+      // ENG-2007 part 2: only an offer adds it, so an ad with none keeps the key it had before.
+      ...(offer ? { offer } : {}),
       usageCents,
       template: input.template?.trim() ?? '',
       style: input.style?.trim() ?? '',
@@ -453,11 +493,15 @@ export async function makeAd(
 
   const voice = voiceLook?.voice ?? null
   const calm = adVoiceIsCalm(voice) === true
+  // ENG-2007 part 2: the caller's offer becomes the ad's offer: its offer caption, the check, and the
+  // end card (endCardFor reads it from the brief).
+  const offer = callerOffer(input, request.mode)
+  const facts = offer ? { ...read.facts, offer } : read.facts
   const briefs = chooseAdBriefs({
     count: request.count,
     durationSec: request.durationSec,
     mode: request.mode,
-    facts: read.facts,
+    facts,
     styleSetId: brand?.styleSetId,
     claim: brand?.claim,
     template: input.template,
@@ -507,6 +551,8 @@ export async function makeAd(
   const quoteRef = input.quoteRef?.trim()
   const refOk = Boolean(quoteRef && QUOTE_REF.test(quoteRef))
   const refMissing = input.fromChat === true && input.confirmedUsageCents !== undefined && !refOk
+  // A yes whose offer is not the one quoted (changed, added or dropped) is a new quote, never a charge.
+  const offerChanged = !refMissing && refOk && input.confirmedUsageCents !== undefined && !quoteRefFitsOffer(quoteRef as string, offer)
   const keyPlan: AdKeyPlan = {
     looks: coloured.map((plan) => [plan.template.id, plan.style.id]),
     colours,
@@ -514,19 +560,22 @@ export async function makeAd(
   }
   const charge = chargeInputsForAdSet(
     quote,
-    givenRejected || refMissing ? undefined : input.confirmedUsageCents,
-    idempotencyBase(input, request.count, request.durationSec, request.mode ?? 'ad', quote.usageCents, imageUrl, keyPlan, workspaceId),
+    givenRejected || refMissing || offerChanged ? undefined : input.confirmedUsageCents,
+    idempotencyBase(input, request.count, request.durationSec, request.mode ?? 'ad', quote.usageCents, imageUrl, keyPlan, workspaceId, offer),
   )
   if (!charge.ready) {
-    const redo = givenRejected ? `${HOOKS_REWRITTEN}\n` : refMissing ? `${QUOTE_REF_NEEDED}\n` : ''
+    const redo = givenRejected
+      ? `${HOOKS_REWRITTEN}\n`
+      : refMissing ? `${QUOTE_REF_NEEDED}\n` : offerChanged ? `${OFFER_NOT_QUOTED}\n` : ''
     return asked(brandLine + redo + adSetQuoteText(quote, {
-      quoteRef: randomBytes(8).toString('hex'),
+      quoteRef: newQuoteRef(offer),
       product: read.facts.product,
       category: read.facts.category,
       imageUrl,
       style: briefs[0]?.style,
       ...(reel ? { reel: { durationSec: request.durationSec } } : {}),
       ...(reel ? {} : { hooks: hooks.map((hook) => hook ?? claim ?? ''), benefits }),
+      ...(offer ? { offer } : {}),
     }))
   }
 

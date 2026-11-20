@@ -407,6 +407,8 @@ export function adSetQuoteText(
     quoteRef?: string
     /** ENG-2132: each ad's middle lines, in order. The confirm call passes them back as `benefits`. */
     benefits?: readonly (readonly string[])[]
+    /** ENG-2007 part 2: the caller's offer. Shown, and returned for the yes to pass back as `offer`. */
+    offer?: string
   },
 ): string {
   const count = quote.jobs.length
@@ -417,7 +419,8 @@ export function adSetQuoteText(
   // Always returned (empty lists too), so the yes passes back exactly what was shown, even "none".
   const benefits = detail?.benefits && detail.benefits.length === count ? detail.benefits : null
   const shownBenefits = benefits?.some((lines) => lines.length > 0) ? benefits : null
-  const hookLine = `${hooks ? ` hooks: ${JSON.stringify(hooks)}.` : ''}${benefits ? ` benefits: ${JSON.stringify(benefits)}.` : ''}`
+  const offerLine = detail?.offer ? ` offer: ${JSON.stringify(detail.offer)}.` : ''
+  const hookLine = `${hooks ? ` hooks: ${JSON.stringify(hooks)}.` : ''}${benefits ? ` benefits: ${JSON.stringify(benefits)}.` : ''}${offerLine}`
   const price = `${what} ${quote.usageDollars}. Say yes to start. confirmedUsageCents: ${quote.usageCents}.${refLine}${hookLine} Nothing is posted.`
   if (!detail) return price
   const identity = [
@@ -426,6 +429,7 @@ export function adSetQuoteText(
     detail.imageUrl ? `Image: ${detail.imageUrl}.` : '',
     `Template: ${quote.jobs.map((job) => job.templateId).join(', ')}.`,
     detail.style ? `Style: ${detail.style}.` : '',
+    detail.offer ? `End card offer: "${detail.offer}".` : '',
     hooks
       ? (hooks.length === 1
         ? `Opening line: "${hooks[0]}".`

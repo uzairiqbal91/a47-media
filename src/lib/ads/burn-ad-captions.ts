@@ -347,12 +347,15 @@ export function captionBeatsFromPlan(plan: { beats: readonly AdPlanBeat[] }): Ad
   return beats
 }
 
+/** The longest product, offer or call to action the end card keeps (make_ad's `offer` input uses it too). */
+export const END_CARD_TEXT_MAX = 90
+
 function readEndCard(value: unknown): AdEndCard | null {
   const raw = asRecord(value)
   if (!raw) return null
   const card: AdEndCard = {}
   for (const key of ['product', 'offer', 'cta'] as const) {
-    const text = typeof raw[key] === 'string' ? (raw[key] as string).replace(/\s+/g, ' ').trim().slice(0, 90) : ''
+    const text = typeof raw[key] === 'string' ? (raw[key] as string).replace(/\s+/g, ' ').trim().slice(0, END_CARD_TEXT_MAX) : ''
     if (text) card[key] = text
   }
   return Object.keys(card).length > 0 ? card : null
