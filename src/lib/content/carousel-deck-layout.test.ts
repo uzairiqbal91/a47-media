@@ -5,12 +5,14 @@ import sharp from 'sharp'
 import {
   DECK_BODY_MAX_LINES,
   DECK_HEADLINE_MAX_LINES,
+  DECK_HEADLINE_OVERFLOW_LINES,
   DECK_TYPE_LIMITS,
   deckSlideComposeParams,
   deckSlideManifest,
   deckTextColor,
   fitDeckSlide,
   fitDeckTypeScale,
+  withDeckTextStyle,
   type DeckLayoutContext,
   type DeckSlideInput,
 } from './carousel-deck-layout'
@@ -64,12 +66,20 @@ describe('ENG-2229 — the deck takes one headline size and one body size', () =
     expect(deck.some((input) => fitDeckSlide(input, larger, context) === null)).toBe(true)
   })
 
-  it('a headline too long for 2 lines at the floor is named, and does not drag the deck below it', () => {
-    const tooLong = slide(5, 'Kohli retires from Test cricket after eighteen seasons, three hundred innings and a record that may never be matched')
+  it('a headline too long for 2 lines even at the floor is named, and sets the whole deck at the floor, where it fits 3 lines uncut', () => {
+    const tooLong = slide(5, 'Kohli retires from Test cricket after eighteen seasons at the very top of the game')
     const { scale, headlineOverflow } = fitDeckTypeScale([...SHORT, tooLong], context)
     expect(headlineOverflow).toEqual([5])
-    expect(scale.headlinePx).toBe(fitDeckTypeScale(SHORT, context).scale.headlinePx)
+    expect(scale.headlinePx).toBe(DECK_TYPE_LIMITS.headlineFloorPx)
     expect(fitDeckSlide(tooLong, scale, context)).toBeNull()
+    expect(fitDeckSlide(tooLong, scale, context, { headlineMaxLines: DECK_HEADLINE_OVERFLOW_LINES })).not.toBeNull()
+  })
+
+  it('review — the size the other slides would take is kept, so a too-long headline\'s rewrite aims there, not at the floor', () => {
+    const tooLong = slide(5, 'Kohli retires from Test cricket after eighteen seasons at the very top of the game')
+    const withIt = fitDeckTypeScale([...SHORT, tooLong], context)
+    expect(withIt.naturalHeadlinePx).toBe(fitDeckTypeScale(SHORT, context).scale.headlinePx)
+    expect(withIt.naturalHeadlinePx).toBeGreaterThan(withIt.scale.headlinePx)
   })
 
   it('a body gets at most 4 lines; one longer is named', () => {
@@ -155,5 +165,52 @@ describe('ENG-2229 review — an edit that repaints one slide drops only that sl
     expect(kept.slides.map((slide) => slide.position)).toEqual([1, 3])
     expect([kept.headline_px, kept.body_px]).toEqual([80, 36])
     expect(withoutDeckLayoutSlide({ renderer: 'ai_reference' }, 2)).toEqual({})
+  })
+})
+
+describe('ENG-2229 staging — every slide is set one way, the cover\'s', () => {
+  it('a slide whose own style is right-aligned lower case takes the cover\'s alignment, capitals and faces', () => {
+    const [first, ...rest] = DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes
+    const profile = {
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      slideArchetypes: [
+        { ...first, id: 'cover-look', headingUppercase: true, textAlign: 'center' },
+        { ...first, id: 'story-look', role: 'body', headingUppercase: false, textAlign: 'right', headingFamily: 'body_sans' },
+        ...rest,
+      ],
+    } as typeof DEFAULT_CAROUSEL_STYLE_PROFILE
+    const cover = slide(1, 'Ronaldo ends his Portugal career', undefined, { styleArchetypeId: 'cover-look' })
+    const story = slide(3, 'Euro 2016', 'Ronaldo captained Portugal to victory at Euro 2016.', { styleArchetypeId: 'story-look' })
+    const scale = { headlinePx: 72, bodyPx: 36 }
+    const own = { ...context, styleProfile: profile }
+    const unstyled = [deckSlideComposeParams(cover, scale, own), deckSlideComposeParams(story, scale, own)]
+    expect(unstyled[0].archetype.headingUppercase).not.toBe(unstyled[1].archetype.headingUppercase)
+    const styled = withDeckTextStyle(own, [cover.slide, story.slide])
+    const a = deckSlideComposeParams(cover, scale, styled)
+    const b = deckSlideComposeParams(story, scale, styled)
+    expect(b.headlineSlot.align).toBe(a.headlineSlot.align)
+    expect(b.bodySlot.align).toBe(a.headlineSlot.align)
+    expect(b.archetype.headingUppercase).toBe(true)
+    expect(b.headlineSlot.typography).toEqual(a.headlineSlot.typography)
+    expect(b.bodySlot.typography).toEqual(a.bodySlot.typography)
+  })
+
+  it('review — the body is set the way the first story slide with a body box sets it, not the cover\'s missing one', () => {
+    const [first, ...rest] = DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes
+    const cover = slide(1, 'Ronaldo ends his Portugal career')
+    const story = slide(2, 'Euro 2016', 'Ronaldo captained Portugal to victory at Euro 2016.')
+    const styled = withDeckTextStyle({ ...context, styleProfile: { ...DEFAULT_CAROUSEL_STYLE_PROFILE, slideArchetypes: [first, ...rest] } }, [story.slide, cover.slide])
+    const unstyledStory = deckSlideComposeParams(story, { headlinePx: 72, bodyPx: 36 }, context)
+    expect(styled.textStyle!.body).toEqual(expect.objectContaining({ family: unstyledStory.bodySlot.typography!.family, weight: unstyledStory.bodySlot.typography!.weight }))
+    expect(styled.textStyle!.theme.accent).toBeTruthy()
+  })
+})
+
+describe('ENG-2229 review — a deck saved before the one look still reads', () => {
+  it('version 1 and 2 records both read; anything else does not', async () => {
+    const { readDeckLayoutRecord, DECK_LAYOUT_VERSION } = await import('./carousel-deck-layout-record')
+    expect(DECK_LAYOUT_VERSION).toBe(2)
+    for (const version of [1, 2]) expect(readDeckLayoutRecord({ deck_layout: { version, headline_px: 70, body_px: 40, slides: [] } })?.version).toBe(version)
+    expect(readDeckLayoutRecord({ deck_layout: { version: 3, headline_px: 70, body_px: 40, slides: [] } })).toBeNull()
   })
 })

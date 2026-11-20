@@ -4,8 +4,9 @@
  * size and ONE body size for the whole carousel. The AI supplies only the picture; no painter ever writes words.
  *
  * The deck size is the largest at which every slide's words fit, headline in at most 2 lines and body in at
- * most 4, never shrunk on one slide and never cut. A long headline settles the whole deck lower (to about
- * 70–80 px) rather than taking a third line.
+ * most 4, never shrunk on one slide and never cut. A long headline settles the whole deck lower rather than take
+ * a third line; one that needs a third line even at the floor (56 px) sets the whole deck at the floor. Every
+ * slide is set the cover's way (alignment, capitals, faces, colours).
  */
 import { contrastRatio } from '@/lib/brand/text-contrast'
 import { resolveCarouselCopySlots, type CarouselResolvedCopySlots } from '@/lib/content/carousel-copy-fit'
@@ -31,7 +32,8 @@ export const DECK_BODY_MAX_LINES = 4
 export const DECK_BODY_OVERFLOW_LINES = 7
 /** Pictures asked for at once (stock searches and AI pictures): under the providers' rate limits. */
 export const DECK_PICTURE_CONCURRENCY = 4
-export const DECK_TYPE_LIMITS = { headlineCapPx: 88, headlineFloorPx: 64, bodyCapPx: 40, bodyFloorPx: 24 } as const
+/** Staging, 20 Nov: copy written for the painted path ran past 2 lines at 64 px on whole decks, so the floor is 56. */
+export const DECK_TYPE_LIMITS = { headlineCapPx: 88, headlineFloorPx: 56, bodyCapPx: 40, bodyFloorPx: 24 } as const
 const MARGIN_X = 0.074
 const MARGIN_BOTTOM_PX = 96
 /** The fade starts this far above the headline's top and darkens to the foot. */
@@ -83,6 +85,50 @@ export interface DeckLayoutContext {
   height: number
   logo?: Buffer
   meaning?: CarouselCopyMeaningPolicy
+  /** One look for every slide (`withDeckTextStyle`): absent, each slide keeps its own slot's. */
+  textStyle?: DeckTextStyle
+}
+
+/**
+ * The deck's one way of setting words, taken from its cover (staging, 20 Nov: a deck took each slide's own
+ * slot, so one slide was centred capitals and the next a left-aligned lower-case headline with a right-aligned
+ * body): alignment, capitals, faces and the highlight's colours.
+ */
+export interface DeckTextStyle {
+  align: 'left' | 'center' | 'right'
+  uppercase: boolean
+  headline: NonNullable<CarouselTextSlotContract['typography']>
+  body: NonNullable<CarouselTextSlotContract['typography']>
+  headlineSemantics?: CarouselTextSlotContract['colorSemantics']
+  bodySemantics?: CarouselTextSlotContract['colorSemantics']
+  /** The cover's palette (accent, background): the highlight and the eyebrow read the same on every slide. */
+  theme: ReturnType<typeof resolveArchetypeRenderTheme>
+}
+
+const DEFAULT_HEADLINE_TYPE: DeckTextStyle['headline'] = { family: 'serif', sizePx: 72, weight: 700, lineHeight: 1.08, letterSpacingEm: 0 }
+const DEFAULT_BODY_TYPE: DeckTextStyle['body'] = { family: 'sans', sizePx: 36, weight: 400, lineHeight: 1.35, letterSpacingEm: 0 }
+
+/** The context with the deck's one look, read off its cover (else its first story slide). PURE. */
+export function withDeckTextStyle(context: DeckLayoutContext, slides: ReadonlyArray<DeckSlideInput['slide']>): DeckLayoutContext {
+  const story = slides.filter((slide) => !slide.endCard).sort((a, b) => a.position - b.position)
+  const cover = story.find((slide) => slide.kind === 'cover' || slide.styleArchetypeRole === 'cover') ?? story[0]
+  if (!cover) return context
+  const own = { ...context, textStyle: undefined }
+  const coverSlots = deckSlots(cover, own)
+  // A cover usually has no body box: the body is set the way the first story slide with one sets it.
+  const bodySlots = story.map((slide) => deckSlots(slide, own)).find((slots) => slots.body.presence !== 'forbidden' && slots.body.typography)
+  return {
+    ...context,
+    textStyle: {
+      align: coverSlots.headline.align ?? 'left',
+      uppercase: coverSlots.archetype.headingUppercase === true,
+      headline: coverSlots.headline.typography ?? DEFAULT_HEADLINE_TYPE,
+      body: bodySlots?.body.typography ?? DEFAULT_BODY_TYPE,
+      ...(coverSlots.headline.colorSemantics ? { headlineSemantics: coverSlots.headline.colorSemantics } : {}),
+      ...(bodySlots?.body.colorSemantics ? { bodySemantics: bodySlots.body.colorSemantics } : {}),
+      theme: resolveArchetypeRenderTheme(context.theme, coverSlots.archetype),
+    },
+  }
 }
 
 const hexRgb = (hex: string): number[] | null => {
@@ -125,16 +171,12 @@ export function deckSlideComposeParams(
   const headlineMaxLines = options.headlineMaxLines ?? DECK_HEADLINE_MAX_LINES
   const bodyMaxLines = options.bodyMaxLines ?? DECK_BODY_MAX_LINES
   const hasBody = Boolean(slide.body?.trim())
-  const headlineType = {
-    ...(slots.headline.typography ?? { family: 'serif' as const, weight: 700, lineHeight: 1.08, letterSpacingEm: 0 }),
-    sizePx: scale.headlinePx,
-    color: deckTextColor(slots.headline.typography?.color ?? context.theme.foreground),
-  }
-  const bodyType = {
-    ...(slots.body.typography ?? { family: 'sans' as const, weight: 400, lineHeight: 1.35, letterSpacingEm: 0 }),
-    sizePx: scale.bodyPx,
-    color: deckTextColor(slots.body.typography?.color ?? context.theme.foreground),
-  }
+  const style = context.textStyle
+  const ownHeadline = style?.headline ?? slots.headline.typography ?? DEFAULT_HEADLINE_TYPE
+  const ownBody = style?.body ?? slots.body.typography ?? DEFAULT_BODY_TYPE
+  const headlineType = { ...ownHeadline, sizePx: scale.headlinePx, color: deckTextColor(ownHeadline.color ?? context.theme.foreground) }
+  const bodyType = { ...ownBody, sizePx: scale.bodyPx, color: deckTextColor(ownBody.color ?? context.theme.foreground) }
+  const align = style?.align ?? slots.headline.align ?? 'left'
   const headlineLines = Math.max(1, options.lines?.headline ?? headlineMaxLines)
   const bodyLines = hasBody ? Math.max(1, options.lines?.body ?? bodyMaxLines) : 0
   const headlineHeight = Math.ceil(headlineLines * scale.headlinePx * headlineType.lineHeight)
@@ -145,10 +187,13 @@ export function deckSlideComposeParams(
   const box = (top: number, height: number) => ({ x: MARGIN_X, y: top / H, width: 1 - 2 * MARGIN_X, height: Math.max(height, 1) / H })
   const fadeStart = Math.max(0, headlineTop - FADE_LEAD_PX)
   // The deck sets its own colours: a style's semantic base colour was read off a different ground.
-  const semantics = (slot: CarouselTextSlotContract, color: string) => (slot.colorSemantics
-    ? { colorSemantics: { ...slot.colorSemantics, baseColor: color } }
-    : {})
-  const archetype = slots.archetype
+  const semantics = (slot: CarouselTextSlotContract, color: string, shared?: CarouselTextSlotContract['colorSemantics']) => {
+    const own = shared ?? slot.colorSemantics
+    return own ? { colorSemantics: { ...own, baseColor: color } } : {}
+  }
+  const archetype = style
+    ? { ...slots.archetype, headingUppercase: style.uppercase }
+    : slots.archetype
   return {
     slide: {
       headline: slide.headline,
@@ -160,7 +205,8 @@ export function deckSlideComposeParams(
     archetype,
     headlineSlot: {
       ...slots.headline,
-      ...semantics(slots.headline, headlineType.color),
+      ...semantics(slots.headline, headlineType.color, style?.headlineSemantics),
+      align,
       presence: 'required',
       box: box(headlineTop, headlineHeight),
       verticalAlign: 'top',
@@ -171,7 +217,8 @@ export function deckSlideComposeParams(
     },
     bodySlot: {
       ...slots.body,
-      ...semantics(slots.body, bodyType.color),
+      ...semantics(slots.body, bodyType.color, style?.bodySemantics),
+      align,
       ...(hasBody ? { presence: slots.body.presence === 'forbidden' ? 'optional' as const : slots.body.presence } : {}),
       box: box(bodyTop, bodyHeight),
       verticalAlign: 'top',
@@ -180,7 +227,7 @@ export function deckSlideComposeParams(
       minLines: 1,
       typography: bodyType,
     },
-    theme: resolveArchetypeRenderTheme(context.theme, archetype),
+    theme: style?.theme ?? resolveArchetypeRenderTheme(context.theme, archetype),
     width: W,
     height: H,
     ...(input.picture ? { background: input.picture } : {}),
@@ -224,6 +271,8 @@ export function deckHeadlineFits(input: DeckSlideInput, scale: DeckTypeScale, co
 
 export interface DeckTypeScaleResult {
   scale: DeckTypeScale
+  /** The headline size the slides that fit 2 lines would take: what a too-long headline's rewrite aims at. */
+  naturalHeadlinePx: number
   /** Slides whose headline does not fit 2 lines even at the floor: they need shorter words (or a third line). */
   headlineOverflow: number[]
   /** Slides whose body does not fit 4 lines even at the floor. */
@@ -232,9 +281,10 @@ export interface DeckTypeScaleResult {
 
 /**
  * The deck's one headline size and one body size: the largest at which every slide fits. The headline is
- * searched first (with the body at its floor), then the body at that headline size. A slide that cannot fit even
- * at the floor is named, and left out of the search, so one long headline never drags the deck below its floor.
- * End cards are left out too: their fixed lines are not story copy. PURE.
+ * searched first (with the body at its floor), then the body at that headline size. A slide whose headline cannot fit
+ * 2 lines even at the floor is named: it takes a third line, and the whole deck is set at the floor with it (one
+ * size). The size the other slides would take is returned too, for that headline's one rewrite. End cards are left
+ * out: their fixed lines are not story copy. PURE.
  */
 export function fitDeckTypeScale(
   inputs: readonly DeckSlideInput[],
@@ -246,8 +296,10 @@ export function fitDeckTypeScale(
   const headlineFits = (input: DeckSlideInput, headlinePx: number) => deckHeadlineFits(input, { headlinePx, bodyPx: floor.bodyPx }, context)
   const headlineOverflow = story.filter((input) => !headlineFits(input, floor.headlinePx)).map((input) => input.slide.position)
   const sized = story.filter((input) => !headlineOverflow.includes(input.slide.position))
-  let headlinePx: number = limits.headlineCapPx
-  while (headlinePx > floor.headlinePx && !sized.every((input) => headlineFits(input, headlinePx))) headlinePx -= 2
+  let naturalHeadlinePx: number = limits.headlineCapPx
+  while (naturalHeadlinePx > floor.headlinePx && !sized.every((input) => headlineFits(input, naturalHeadlinePx))) naturalHeadlinePx -= 2
+  // A headline that needs a third line even at the floor sets the deck at the floor: every slide one size.
+  const headlinePx = headlineOverflow.length > 0 ? floor.headlinePx : naturalHeadlinePx
   const bodyFits = (input: DeckSlideInput, bodyPx: number) => {
     const measured = measureSatoriSlideText(deckSlideComposeParams(input, { headlinePx, bodyPx }, context, {
       headlineMaxLines: headlineOverflow.includes(input.slide.position) ? DECK_HEADLINE_OVERFLOW_LINES : DECK_HEADLINE_MAX_LINES,
@@ -259,7 +311,7 @@ export function fitDeckTypeScale(
   const bodySized = story.filter((input) => !bodyOverflow.includes(input.slide.position))
   let bodyPx: number = limits.bodyCapPx
   while (bodyPx > floor.bodyPx && !bodySized.every((input) => bodyFits(input, bodyPx))) bodyPx -= 1
-  return { scale: { headlinePx, bodyPx }, headlineOverflow, bodyOverflow }
+  return { scale: { headlinePx, bodyPx }, naturalHeadlinePx, headlineOverflow, bodyOverflow }
 }
 
 /**

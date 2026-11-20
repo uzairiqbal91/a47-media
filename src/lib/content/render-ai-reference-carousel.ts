@@ -170,6 +170,7 @@ import {
   fitDeckSlide,
   fitDeckTypeScale,
   readDeckLayoutRecord,
+  withDeckTextStyle,
   type DeckLayoutContext,
   type DeckLayoutRecord,
   type DeckLayoutSlideRecord,
@@ -2058,7 +2059,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       : undefined
     // The deck draws its words in their real boxes, as the template does: the painted allowances never apply.
     const meaning = context.copyMeaning ? { ...context.copyMeaning, painted: false } : undefined
-    const layoutContext: DeckLayoutContext = {
+    const deckSlides = context.input.slides
+    const source = repaintSource?.deckLayout
+    const baseContext: DeckLayoutContext = {
       styleProfile: context.input.styleProfile,
       theme: context.input.theme,
       width: WIDTH,
@@ -2066,14 +2069,15 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       ...(logo ? { logo } : {}),
       ...(meaning ? { meaning } : {}),
     }
-    const deckSlides = context.input.slides
+    // Every slide set one way: the cover's alignment, capitals, faces and colours. A redo of a deck drawn before
+    // that (version 1) keeps each slide's own look, so its kept slides and its redone ones still match.
+    const layoutContext = source?.version === 1 ? baseContext : withDeckTextStyle(baseContext, deckSlides)
     const indexes = repaintIndexes ?? deckSlides.map((_, index) => index)
     const positionAt = (index: number) => deckSlides[index].position
     /** The words each slide is drawn with: the writer's, or the deck's shortened headline. */
     const drawn = new Map<number, Pick<CarouselRenderSlide, 'headline' | 'highlightPhrase'>>()
     const inputOf = (index: number): DeckSlideInput => ({ slide: { ...deckSlides[index], ...(drawn.get(index) ?? {}) } })
     const sizeOf = (index: number) => (deckSlides[index].endCard ? 'end_card' : 'story')
-    const source = repaintSource?.deckLayout
     // A repaint is drawn at its source's sizes, so its kept slides still match; a new deck takes the largest that fits.
     const sized = () => {
       if (source) {
@@ -2082,7 +2086,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           && !deckHeadlineFits(inputOf(index), scale, layoutContext)).map(positionAt)
         const bodyOverflow = indexes.filter((index) => sizeOf(index) === 'story' && !headlineOverflow.includes(positionAt(index))
           && !fitDeckSlide(inputOf(index), scale, layoutContext)).map(positionAt)
-        return { scale, headlineOverflow, bodyOverflow }
+        return { scale, naturalHeadlinePx: scale.headlinePx, headlineOverflow, bodyOverflow }
       }
       return fitDeckTypeScale(deckSlides.map((_, index) => inputOf(index)), layoutContext)
     }
@@ -2098,7 +2102,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     const shortenHeadline = async (index: number): Promise<void> => {
       if (operatorHeadline(index) || !rewriteTime()) return
       const slide = deckSlides[index]
-      const capacity = deckHeadlineCapacity(fit.scale.headlinePx, {
+      // Aimed at the size the other slides take, so one rewritten headline never pulls the deck down.
+      const capacity = deckHeadlineCapacity(fit.naturalHeadlinePx, {
         uppercase: deckSlideComposeParams(inputOf(index), fit.scale, layoutContext).archetype.headingUppercase === true,
         width: WIDTH,
       })
@@ -2120,9 +2125,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       // A shorter headline never loses a figure the slide stated: the third line is kept instead.
       if (rewritten.droppedFigures?.length) return
       const candidate = { headline: rewritten.headline, highlightPhrase: rewritten.highlightPhrase ?? undefined }
-      // Asked for the deck's size; kept if it fits 2 lines at least at the floor (a new deck then sizes again), or
-      // at the source's sizes on a repaint.
-      const target = source ? fit.scale : { headlinePx: DECK_TYPE_LIMITS.headlineFloorPx, bodyPx: DECK_TYPE_LIMITS.bodyFloorPx }
+      // Kept only if it fits 2 lines at the size the other slides take (a repaint: its source's sizes), so the
+      // deck keeps that size.
+      const target = source ? fit.scale : { headlinePx: fit.naturalHeadlinePx, bodyPx: DECK_TYPE_LIMITS.bodyFloorPx }
       if (fitDeckSlide({ slide: { ...slide, ...candidate } }, target, layoutContext, { bodyMaxLines: DECK_BODY_OVERFLOW_LINES })) drawn.set(index, candidate)
     }
 
