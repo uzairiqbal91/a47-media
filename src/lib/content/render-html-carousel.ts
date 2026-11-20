@@ -4089,7 +4089,11 @@ export function measureDeckTemplateSlide(params: {
         return { slide: { ...words, eyebrow: undefined }, archetype: page.archetype, headlineSlot: page.headline, bodySlot: page.body, theme: theme_, ...canvas, fitFloorPx }
       })()
     : (() => {
-        const sized = withBodySizePx(withHeadlineSizePx(copySlots, params.headlinePx), params.bodyPx)
+        const atSizes = withBodySizePx(withHeadlineSizePx(copySlots, params.headlinePx), params.bodyPx)
+        // The compose's own rule for a body column too narrow for its words (`deckBodySlots`): measured as it will be drawn.
+        const sized = deckBodySlots(atSizes, (slots) => !measureSatoriSlideText({
+          slide: words, archetype: slots.archetype, headlineSlot: slots.headline, bodySlot: slots.body, theme: theme_, ...canvas, safeArea: slots.safeArea, fitFloorPx,
+        }).body?.truncated)
         return {
           slide: words, archetype: sized.archetype, headlineSlot: sized.headline, bodySlot: sized.body,
           ...(sized.secondaryBody ? { secondaryBodySlot: sized.secondaryBody } : {}),
@@ -4099,6 +4103,67 @@ export function measureDeckTemplateSlide(params: {
   const measured = measureSatoriSlideText(measureParams)
   const fits = (slot: typeof measured.headline, px: number) => !slot || (!slot.truncated && Math.abs(slot.fontSizePx - px) < 0.5)
   return { headline: fits(measured.headline, params.headlinePx), body: fits(measured.body, params.bodyPx) }
+}
+
+/**
+ * ENG-2229 — a body column too narrow for its words at a readable size, widened from its own anchored edge (left, right
+ * or centre) toward the headline's width (at least 60% of the safe area), inside the safe area, and only as far as it
+ * stays clear of the second block and every protected region it did not already overlap (the logo, a date pill, a
+ * portrait, a screenshot...). Its line and character budgets grow with it. Null when it cannot widen. PURE.
+ */
+export function deckBodyWidened<S extends Pick<CarouselResolvedCopySlots, 'headline' | 'body' | 'safeArea'> & { secondaryBody?: CarouselTextSlotContract }>(slots: S): S | null {
+  const safe = slots.safeArea.safeArea
+  const resolved = slots.safeArea.slots.body
+  const original = resolved.box
+  const target = Math.min(safe.width, Math.max(slots.headline.box.width, safe.width * 0.6))
+  if (original.width >= target - 0.001) return null
+  const place = (box: CarouselNormalizedBox, width: number): CarouselNormalizedBox => {
+    const align = slots.body.align
+    const x = align === 'right' ? box.x + box.width - width : align === 'center' ? box.x + box.width / 2 - width / 2 : box.x
+    return { ...box, x: Math.max(safe.x, Math.min(x, safe.x + safe.width - width)), width }
+  }
+  const tolerance = CAROUSEL_PROTECTED_OVERLAP_TOLERANCE
+  // Not the headline's BOX: a template can reserve a tall one its headline fills only the top of (staging, Torchlight 10
+  // "Euro 2016": a box to 76% of the slide for one line). The compose refuses any real overlap of the drawn words.
+  const keepClear = [
+    ...(slots.secondaryBody && slots.secondaryBody.presence !== 'forbidden' ? [slots.secondaryBody.box] : []),
+    ...slots.safeArea.protectedRegions.filter((region) => !carouselBoxesOverlap(original, region.box, tolerance)).map((region) => region.box),
+  ]
+  const clearOf = (box: CarouselNormalizedBox) => keepClear.every((other) => !carouselBoxesOverlap(box, other, tolerance))
+  // The widest that keeps clear, in steps down from the target; none wider than the column by at least 5%: no widening.
+  let width = target
+  while (width > original.width + 0.05 && !clearOf(place(original, width))) width -= 0.04
+  if (width <= original.width + 0.05) return null
+  const scale = width / original.width
+  const widen = (box: CarouselNormalizedBox) => place(box, Math.max(box.width, width))
+  return {
+    ...slots,
+    body: { ...slots.body, box: widen(slots.body.box) },
+    safeArea: {
+      ...slots.safeArea,
+      slots: {
+        ...slots.safeArea.slots,
+        body: {
+          ...resolved,
+          box: widen(resolved.box),
+          requestedBox: widen(resolved.requestedBox),
+          budget: { ...resolved.budget, maxCharacters: Math.round(resolved.budget.maxCharacters * scale), maxWords: Math.round(resolved.budget.maxWords * scale) },
+        },
+      },
+    },
+  }
+}
+
+/**
+ * ENG-2229 — the one rule both the deck's size search and its compose use: a body that does not fit its own column at
+ * these sizes gets the widened column, when it can widen. `bodyFits` measures the slots given. PURE but for the measure.
+ */
+export function deckBodySlots<S extends Pick<CarouselResolvedCopySlots, 'headline' | 'body' | 'safeArea'> & { secondaryBody?: CarouselTextSlotContract }>(
+  slots: S,
+  bodyFits: (slots: S) => boolean,
+): S {
+  if (bodyFits(slots)) return slots
+  return deckBodyWidened(slots) ?? slots
 }
 
 /** ENG-2229 — the plain page a slide with no picture takes (`textOnlyPageSlots`), at the deck's sizes. PURE. */
@@ -4432,10 +4497,19 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
     // block's text, the safe area's edge, a protected region) is crossed, and nothing it crossed is crossed
     // further.
     const firstCrossings = params.sizeOnly.firstMetrics ? crossingsOf(params.sizeOnly.firstMetrics) : new Map<string, number>()
-    // ENG-2229 — the deck layout's last try may set words over the template's PHOTO; never over other words, the logo or
-    // another protected region, nor past the safe area.
+    // ENG-2229 — the deck layout's last try may set words over the template's photo area, and over no more than the edge
+    // of a framed photo or portrait (a fifth of it: staging 2a2d75ea slide 3's polaroid), so never across a face; never
+    // over other words, the logo, a date pill, a chart, a document or a screenshot, nor past the safe area.
     const crossingsAllowed = exact && params.sizeOnly.crossingsAllowed === true
-    const photoFree = (metrics: Pick<SatoriSlideMetrics, 'placements' | 'textBlocks' | 'safeArea'>) => drawnCrossings(metrics, canvas, (region) => isLayoutPhotoRegion(region))
+    const photoFree = (metrics: Pick<SatoriSlideMetrics, 'placements' | 'textBlocks' | 'safeArea'>) => {
+      const crossings = drawnCrossings(metrics, canvas, isLayoutPhotoRegion)
+      for (const region of metrics.safeArea?.protectedRegions ?? []) {
+        if (region.kind !== 'portrait') continue
+        const area = region.box.width * region.box.height
+        for (const [key, amount] of crossings) if (key.endsWith(`:covers:portrait:${region.id}`) && amount <= area * 0.2) crossings.delete(key)
+      }
+      return crossings
+    }
     const firstPhotoFree = crossingsAllowed && params.sizeOnly.firstMetrics ? photoFree(params.sizeOnly.firstMetrics) : new Map<string, number>()
     const clear = (laid: SatoriSlideMetrics) => (crossingsAllowed
       ? !crossesFurther(firstPhotoFree, photoFree(laid))
@@ -4445,11 +4519,19 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
       // The first compose again: nothing to try (the deck layout's exact size is always tried).
       if (!exact && size === fromPx && bodyPx === bodyFontPx) continue
       // ENG-2207 — the body is set at the size it was drawn (never smaller), not shrunk toward it.
-      const base = withBodySizePx(withHeadlineSizePx(copySlots, size), bodyPx)
+      const atSizes = withBodySizePx(withHeadlineSizePx(copySlots, size), bodyPx)
       // How many lines the headline takes at this size (the line count only, no background read: a word
       // wider than the box is not helped by more lines).
-      const budgeted = withLineBudget(base, 'headline', HEADLINE_MAX_LINES)
-      const probe = measureSatoriSlideText(trialOf(size, bodyCutBefore ? budgeted : withLineBudget(budgeted, 'body', BODY_MAX_LINES), bodyPx).trial)
+      const probeOf = (slots: typeof copySlots) => {
+        const headlineBudget = withLineBudget(slots, 'headline', HEADLINE_MAX_LINES)
+        return { budgeted: headlineBudget, probe: measureSatoriSlideText(trialOf(size, bodyCutBefore ? headlineBudget : withLineBudget(headlineBudget, 'body', BODY_MAX_LINES), bodyPx).trial) }
+      }
+      // ENG-2229 (staging, Torchlight 10) — a body column made for small type that cannot hold its words at the deck's size
+      // is widened, by the same rule the deck's size search measured with (`deckBodySlots`).
+      const base = exact && !bodyCutBefore
+        ? deckBodySlots(atSizes, (slots) => !measureSatoriSlideText(trialOf(size, slots, bodyPx).trial).body?.truncated)
+        : atSizes
+      const { budgeted, probe } = probeOf(base)
       if (!whole(probe, size, bodyPx)) continue
       // ENG-2208 — and the body's: more lines than its budget, or more height than its box (review: three lines at
       // 24 px in a box drawn for 13 px), it is given room for them (`bodyRoomForLines`), or the size is refused.

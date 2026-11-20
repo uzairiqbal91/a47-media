@@ -8,7 +8,7 @@ import sharp from 'sharp'
 import { resolveCarouselCopySlots } from './carousel-copy-fit'
 import type { CarouselRenderInput, CarouselRenderSlide } from './carousel-render-contract'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from './carousel-style-profile'
-import { composeDeckTemplateSlide, drawnCrossings, measureDeckTemplateSlide, type HtmlCarouselContext } from './render-html-carousel'
+import { composeDeckTemplateSlide, deckBodyWidened, drawnCrossings, measureDeckTemplateSlide, type HtmlCarouselContext } from './render-html-carousel'
 
 const theme = {
   background: '#101418', surface: '#1b2026', foreground: '#ffffff', muted: '#9aa3ad', accent: '#f2c230',
@@ -99,5 +99,47 @@ describe('ENG-2229 — a deck slide is drawn in its template at exactly the deck
     // Review — never over other words, the logo or past the safe area (only the template's photo may be covered).
     const crossings = [...drawnCrossings(result.metrics!, { width: 1080, height: 1350 }, (region) => region.kind === 'media' && region.id === 'media').keys()]
     expect(crossings.filter((key) => key.startsWith('text:') || key.startsWith('ink:') || key.endsWith('outside_safe_area'))).toEqual([])
+  })
+})
+
+describe('ENG-2229 staging (Torchlight 10) — a body column made for small type is widened, not shrunk', () => {
+  const safeArea = { x: 0.06, y: 0.05, width: 0.88, height: 0.9 }
+  type Box = { x: number; y: number; width: number; height: number }
+  const slots = (align: 'left' | 'right' | 'center', body: Box, extra: { regions?: Array<{ kind: string; id: string; box: Box }>; headline?: Box } = {}) => {
+    const headline = extra.headline ?? { x: 0.1, y: 0.2, width: 0.7, height: 0.1 }
+    const budget = { maxLines: 3, maxWords: 10, maxCharacters: 60 }
+    return {
+      headline: { box: headline },
+      body: { align, box: body },
+      safeArea: { safeArea, protectedRegions: extra.regions ?? [], slots: { headline: { box: headline }, body: { box: body, requestedBox: body, budget } } },
+    } as never
+  }
+  type Widened = { body: { box: Box }; safeArea: { slots: { body: { box: Box; requestedBox: Box; budget: { maxCharacters: number } } } } }
+  const narrow = { x: 0.6, y: 0.7, width: 0.25, height: 0.08 }
+  it('right-aligned: widens to the headline\'s width keeping its right edge', () => {
+    const out = deckBodyWidened(slots('right', narrow)) as unknown as Widened
+    expect(out.body.box.width).toBeCloseTo(0.7)
+    expect(out.body.box.x + out.body.box.width).toBeCloseTo(0.85)
+    expect(out.safeArea.slots.body.requestedBox).toEqual(out.safeArea.slots.body.box)
+    expect(out.safeArea.slots.body.budget.maxCharacters).toBeGreaterThan(60)
+  })
+  it('left-aligned: keeps its left edge until the safe area stops it, then is pushed in', () => {
+    const out = deckBodyWidened(slots('left', narrow)) as unknown as Widened
+    expect(out.body.box.width).toBeCloseTo(0.7)
+    expect(out.body.box.x).toBeCloseTo(safeArea.x + safeArea.width - 0.7)
+  })
+  it('centred: grows both ways about its centre', () => {
+    const out = deckBodyWidened(slots('center', { x: 0.375, y: 0.7, width: 0.25, height: 0.08 })) as unknown as Widened
+    expect(out.body.box.x + out.body.box.width / 2).toBeCloseTo(0.5)
+  })
+  it('stops short of a logo it did not touch; never widens onto it', () => {
+    const logo = { kind: 'logo', id: 'logo', box: { x: 0.1, y: 0.7, width: 0.12, height: 0.06 } }
+    const out = deckBodyWidened(slots('right', narrow, { regions: [logo] })) as unknown as Widened
+    expect(out).not.toBeNull()
+    expect(out.body.box.x).toBeGreaterThanOrEqual(logo.box.x + logo.box.width - 0.01)
+    expect(out.body.box.width).toBeGreaterThan(narrow.width)
+  })
+  it('a body already that wide is left as the template draws it', () => {
+    expect(deckBodyWidened(slots('left', { x: 0.1, y: 0.7, width: 0.8, height: 0.1 }))).toBeNull()
   })
 })
