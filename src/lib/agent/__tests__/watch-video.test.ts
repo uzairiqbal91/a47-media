@@ -7,6 +7,7 @@
  * when the watch fails after the charge (R22/KTD4).
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { WATCH_VIDEO_NOT_WATCHED_CENTS, watchVideoCents } from '@/lib/usage/prices'
 
 // ENG-1144 — charges go to the workspace's billing account, never the acting human.
 vi.mock('@/lib/usage/workspace-payer', async (importOriginal) =>
@@ -46,6 +47,9 @@ vi.mock('@/lib/ingest/youtube-moment', async (orig) => {
   const actual = await orig<typeof import('@/lib/ingest/youtube-moment')>()
   return { ...actual, readYouTubeTranscript: (...a: unknown[]) => captionReadMock(...a) }
 })
+// ENG-1953 — the staff alert for a watch whose length could not be read. Never reaches the database here.
+const opsAlertMock = vi.fn(async (..._a: unknown[]): Promise<unknown> => ({ outcome: 'created', alertId: 'a1' }))
+vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: (...a: unknown[]) => opsAlertMock(...a) }))
 vi.mock('@/lib/workspace/resolve-workspace-actor', async (orig) => {
   const actual = await orig<typeof import('@/lib/workspace/resolve-workspace-actor')>()
   return { ...actual, resolveWorkspaceActor: vi.fn() }
@@ -81,13 +85,13 @@ const WS = '11111111-1111-1111-1111-111111111111'
 const USER = 'user-1'
 const OK_URL = 'https://www.youtube.com/watch?v=jNQXAC9IVRw'
 
-function makeClient(callLog: string[], opts?: { insufficientCredits?: boolean }) {
+function makeClient(callLog: string[], opts?: { insufficientCredits?: boolean; amount?: number }) {
   const client = {
     rpc: async (fn: string, args: Record<string, unknown>) => {
       callLog.push(`rpc:${fn}`)
       if (fn === 'deduct_credits') {
         if (opts?.insufficientCredits) return { data: null, error: { message: 'Insufficient credits' } }
-        if (args.p_amount !== WATCH_VIDEO_CREDIT_COST) throw new Error(`unexpected amount ${args.p_amount}`)
+        if (args.p_amount !== (opts?.amount ?? WATCH_VIDEO_CREDIT_COST)) throw new Error(`unexpected amount ${args.p_amount}`)
       }
       return { data: null, error: null }
     },
@@ -355,6 +359,20 @@ describe('ENG-1931 — Sound and Tone in the breakdown', () => {
     expect(tool?.function.description).toMatch(/SOUND/)
     expect(tool?.function.description).toMatch(/TONE/)
   })
+
+  it('ENG-1953 — watch_video and research_topic state the length price from prices.ts, never "3 credits"', () => {
+    const words = (c: number) => (c < 100 ? `${c} cents` : `$${(c / 100).toFixed(2)}`)
+    const watch = JSON.stringify(AGENT_TOOL_DEFINITIONS.find((d) => d.function.name === 'watch_video'))
+    const research = JSON.stringify(AGENT_TOOL_DEFINITIONS.find((d) => d.function.name === 'research_topic'))
+    for (const text of [watch, research]) {
+      expect(text).not.toMatch(/3 credits/)
+      expect(text).toContain(`${words(watchVideoCents(0))} for the first 10 minutes, then 3 cents for each extra minute`)
+      expect(text).toContain(`keeps ${words(WATCH_VIDEO_NOT_WATCHED_CENTS)}`)
+    }
+    expect(watch).toContain(`76 min = ${words(watchVideoCents(76 * 60))}`)
+    expect(watch).toMatch(/confirm_cents/)
+    expect(research).toMatch(/charged in this same call with no separate yes/)
+  })
 })
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -482,7 +500,7 @@ describe('ENG-778 — long videos', () => {
     expect(asked.urls?.urls[0].state).toBe('reference_routed')
   })
 
-  it('a YouTube video over the ceiling is refused BY NAME with no model call, and the charge is returned', async () => {
+  it('a YouTube video over the ceiling is refused BY NAME with no model call, before any charge', async () => {
     infoMock.mockResolvedValueOnce({ durationSeconds: 4 * 3600 + 18 * 60 + 22, title: 'Lex #496' })
     // The caption read starts beside the length check. A slow one must not hold the refusal.
     captionReadMock.mockImplementationOnce(() => new Promise((resolve) => {
@@ -494,22 +512,27 @@ describe('ENG-778 — long videos', () => {
     expect(res.success).toBe(false)
     expect(res.error).toMatch(/4 h 18 m/)
     expect(res.error).toMatch(/up to about 2 h 30 m/)
-    expect(res.error).toMatch(/refunded/)
+    // ENG-1953 — the length is read before the charge now, so nothing is charged to refund.
+    expect(res.error).toMatch(/Nothing was charged/)
     expect(videoMock).not.toHaveBeenCalled()
-    expect(callLog).toEqual(['rpc:deduct_credits', 'rpc:refund_credits'])
+    expect(callLog).toEqual([])
   })
 
-  it('exactly at the ceiling is still watched', async () => {
+  it('exactly at the ceiling is still watched (at its quoted price)', async () => {
+    const c = makeClient(callLog, { amount: 454 })
+    useClient(c.client)
     infoMock.mockResolvedValueOnce({ durationSeconds: MAX_YOUTUBE_SECONDS, title: null })
-    const res = await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
+    const res = await executeAgentTool('watch_video', { url: OK_URL, confirm_cents: 454 }, WS, USER, c.client)
     expect(res.success).toBe(true)
     expect(videoMock).toHaveBeenCalledTimes(1)
     expect(captionReadMock).toHaveBeenCalledTimes(1)
   })
 
   it('the instruction ALWAYS states the word budget and the condense-to-the-end rule, and names the length when known', async () => {
+    const c = makeClient(callLog, { amount: 166 })
+    useClient(c.client)
     infoMock.mockResolvedValueOnce({ durationSeconds: 53 * 60 + 22, title: 'Lecture 1' })
-    const res = await executeAgentTool('watch_video', { url: OK_URL, focus: 'the final 5 minutes' }, WS, USER, currentClient)
+    const res = await executeAgentTool('watch_video', { url: OK_URL, focus: 'the final 5 minutes', confirm_cents: 166 }, WS, USER, c.client)
     expect(res.success).toBe(true)
     const userText = videoMock.mock.calls[0][2] as string
     expect(userText).toContain('Pay special attention to: the final 5 minutes')
@@ -542,15 +565,13 @@ describe('ENG-778 — long videos', () => {
     expect(data.note).toMatch(/CONDENSATION/)
   })
 
-  it('an unreadable length FAILS OPEN: the watch proceeds as before', async () => {
+  it('an unreadable length FAILS OPEN: the watch proceeds at the base price', async () => {
     infoMock.mockRejectedValueOnce(new Error('consent wall'))
     // fetchYouTubeVideoInfo itself never throws in production; the run must survive it anyway.
+    // ENG-1953 — the length is read once, before the charge, and a throw there is "unknown".
     const res = await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
-    expect(res.success).toBe(false)
-    expect(res.error).toMatch(/refunded/)
-    infoMock.mockResolvedValueOnce(null)
-    const again = await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
-    expect(again.success).toBe(true)
+    expect(res.success).toBe(true)
+    expect(callLog).toEqual(['rpc:deduct_credits'])
     expect(videoMock).toHaveBeenCalledTimes(1)
   })
 
@@ -682,6 +703,80 @@ describe('ENG-778 — long videos', () => {
 // ─────────────────────────────────────────────────────────────────────────────
 // Registration (R22).
 // ─────────────────────────────────────────────────────────────────────────────
+describe('ENG-1953 — a YouTube watch is priced by its length, and a long one is quoted first', () => {
+  it('a video of 10 minutes or less is charged the base price, with no quote', async () => {
+    infoMock.mockResolvedValueOnce({ durationSeconds: 540, title: 'Nine minutes' })
+    const res = await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
+    expect(res.success).toBe(true)
+    expect(callLog).toEqual(['rpc:deduct_credits'])
+    expect(infoMock).toHaveBeenCalledTimes(1) // read once, before the charge, and handed to the watch
+    expect(opsAlertMock).not.toHaveBeenCalled()
+  })
+
+  it('a 76-minute video is quoted at $2.32 and nothing is charged or watched without a yes', async () => {
+    infoMock.mockResolvedValueOnce({ durationSeconds: 76 * 60, title: 'The Last Lecture' })
+    const res = await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
+    expect(res.success).toBe(false)
+    expect(res.error).toMatch(/76 min/)
+    expect(res.error).toMatch(/\$2\.32/)
+    expect(res.error).toMatch(/Nothing was charged/)
+    expect(res.error).toMatch(/confirm_cents: 232/)
+    expect(callLog).toEqual([])
+    expect(videoMock).not.toHaveBeenCalled()
+  })
+
+  it('601 seconds is labelled 11 min, the started minute its price counts', async () => {
+    const cents = watchVideoCents(601)
+    infoMock.mockResolvedValueOnce({ durationSeconds: 601, title: 'Ten minutes and one second' })
+    const res = await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
+    expect(res.success).toBe(false)
+    expect(res.error).toMatch(/This 11 min YouTube video/)
+    expect(res.error).toContain(`$${(cents / 100).toFixed(2)}`)
+    expect(res.error).toContain(`confirm_cents: ${cents}`)
+    expect(callLog).toEqual([])
+  })
+
+  it('a quoted price that no longer matches is quoted again, with no charge', async () => {
+    infoMock.mockResolvedValueOnce({ durationSeconds: 76 * 60, title: 'The Last Lecture' })
+    const res = await executeAgentTool('watch_video', { url: OK_URL, confirm_cents: 34 }, WS, USER, currentClient)
+    expect(res.success).toBe(false)
+    expect(res.error).toMatch(/confirm_cents: 232/)
+    expect(callLog).toEqual([])
+  })
+
+  it('with the quoted price passed back, the watch is charged that price and runs', async () => {
+    const c = makeClient(callLog, { amount: 232 })
+    useClient(c.client)
+    infoMock.mockResolvedValueOnce({ durationSeconds: 76 * 60, title: 'The Last Lecture' })
+    const res = await executeAgentTool('watch_video', { url: OK_URL, confirm_cents: 232 }, WS, USER, c.client)
+    expect(res.success).toBe(true)
+    expect(callLog).toEqual(['rpc:deduct_credits'])
+    expect(videoMock).toHaveBeenCalledTimes(1)
+    expect(infoMock).toHaveBeenCalledTimes(1)
+    expect((res.data as { note: string }).note).toMatch(/Charged \$2\.32 for this 76 min video/)
+  })
+
+  it('an unknown length is charged the base price, says so, and raises a staff alert', async () => {
+    infoMock.mockResolvedValueOnce(null)
+    const res = await executeAgentTool('watch_video', { url: OK_URL }, WS, USER, currentClient)
+    expect(res.success).toBe(true)
+    expect(callLog).toEqual(['rpc:deduct_credits'])
+    expect((res.data as { note: string }).note).toMatch(/length could not be read before the watch, so the base price \(34¢\) was charged/)
+    expect(opsAlertMock).toHaveBeenCalledTimes(1)
+    expect((opsAlertMock.mock.calls[0][1] as { kind: string }).kind).toBe('watch_video_length_unknown')
+  })
+
+  it('a video over the 2½-hour limit is refused by name before any charge', async () => {
+    infoMock.mockResolvedValueOnce({ durationSeconds: 4 * 3600, title: 'Four hours' })
+    const res = await executeAgentTool('watch_video', { url: OK_URL, confirm_cents: 9999 }, WS, USER, currentClient)
+    expect(res.success).toBe(false)
+    expect(res.error).toMatch(/up to about 2 h 30 m/)
+    expect(res.error).toMatch(/Nothing was charged/)
+    expect(callLog).toEqual([])
+    expect(videoMock).not.toHaveBeenCalled()
+  })
+})
+
 describe('registration (R22)', () => {
   it('watch_video is in the registry and the DEFAULT enabled set', () => {
     expect(AGENT_TOOL_DEFINITIONS.some((d) => d.function.name === 'watch_video')).toBe(true)

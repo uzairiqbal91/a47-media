@@ -26,6 +26,7 @@ import {
   READ_SOCIAL_ACCOUNT_CREDIT_COST,
   SCAN_TRENDING_CREDIT_COST,
   WATCH_VIDEO_CREDIT_COST,
+  WATCH_VIDEO_MAX_CREDIT_COST,
 } from '@/lib/agent/tool-costs'
 import { MAX_SCENES, MAX_SCENE_SECONDS } from '@/lib/agent/video/build-storyboard'
 import {
@@ -1657,9 +1658,11 @@ describe('production agent tool registry', () => {
     expect(quote('decompose_carousel_image')).toBeGreaterThanOrEqual(SEEDREAM_LAYER_RESERVE_CENTS)
     // research_topic watches (or reads posts from) up to MAX_VIDEO_SOURCES_PER_RESEARCH pasted links.
     expect(quote('research_topic')).toBeGreaterThanOrEqual(
-      MAX_VIDEO_SOURCES_PER_RESEARCH * Math.max(WATCH_VIDEO_CREDIT_COST, READ_SOCIAL_POST_CENTS),
+      MAX_VIDEO_SOURCES_PER_RESEARCH * Math.max(WATCH_VIDEO_MAX_CREDIT_COST, READ_SOCIAL_POST_CENTS),
     )
-    expect(quote('watch_video')).toBe(WATCH_VIDEO_CREDIT_COST)
+    // ENG-1953 — a YouTube watch is priced by length, up to the 2½-hour limit.
+    expect(quote('watch_video')).toBe(WATCH_VIDEO_MAX_CREDIT_COST)
+    expect(WATCH_VIDEO_MAX_CREDIT_COST).toBeGreaterThan(WATCH_VIDEO_CREDIT_COST)
     expect(quote('read_image_url')).toBe(READ_IMAGE_URL_CREDIT_COST)
     expect(quote('read_attachment')).toBe(READ_ATTACHMENT_CREDIT_COST)
     expect(quote('scan_trending')).toBe(SCAN_TRENDING_CREDIT_COST)

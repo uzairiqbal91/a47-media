@@ -136,6 +136,11 @@ export type OperatorReadFailureReason =
    * written from or cited. (A page that is too SHORT to be an article stays `empty_body`.)
    */
   | 'barrier_page'
+  /**
+   * ENG-1953 — a YouTube video longer than the watch's 2½-hour limit (`MAX_YOUTUBE_SECONDS`). Refused
+   * before any charge. Its own reason so the operator hears the length, not "not publicly readable".
+   */
+  | 'video_too_long'
 
 /**
  * ENG-998 — HTTP answers that mean "we are being kept out", not "the link is wrong". Only these

@@ -21,6 +21,7 @@ import {
   MAX_VIDEO_SOURCES_PER_RESEARCH,
   RESEARCH_TOPIC_CREDIT_COST,
   WATCH_VIDEO_CREDIT_COST,
+  WATCH_VIDEO_MAX_CREDIT_COST,
   FIND_VIDEO_STILLS_TOPIC_CREDIT_COST,
   MAX_CHAT_VIDEO_STILLS,
 } from '@/lib/agent/tool-costs'
@@ -28,6 +29,16 @@ import { WATCH_VIDEO_TOOL_TIMEOUT_MS } from '@/lib/agent/watch-video-limits'
 // ENG-1142: every `maxCredits` below is a quote in US cents of usage. `prices.ts` has no imports,
 // so the workflow-safe registry can reach it.
 import { CHAT_REEL_MAX_CENTS, STYLED_VIDEO_MAX_CENTS, PIECE_MAX_QUOTE_CENTS, SEEDREAM_EDIT_CENTS, SEEDREAM_LAYER_RESERVE_CENTS, imageUsageCents } from '@/lib/usage/prices'
+import { WATCH_VIDEO_BASE_SECONDS, WATCH_VIDEO_CENTS, WATCH_VIDEO_EXTRA_MINUTE_CENTS, WATCH_VIDEO_NOT_WATCHED_CENTS, watchVideoCents } from '@/lib/usage/prices'
+
+// ENG-1953 — the watch price as the model reads it, built from `prices.ts` so the words cannot drift
+// from the charge. "94 cents" under a dollar, "$2.32" from a dollar up.
+function centsWords(cents: number): string {
+  return cents < 100 ? `${cents} cents` : `$${(cents / 100).toFixed(2)}`
+}
+const WATCH_BASE_MINUTES = WATCH_VIDEO_BASE_SECONDS / 60
+const WATCH_PRICE_RULE = `${centsWords(WATCH_VIDEO_CENTS)} for the first ${WATCH_BASE_MINUTES} minutes, then `
+  + `${centsWords(WATCH_VIDEO_EXTRA_MINUTE_CENTS)} for each extra minute`
 
 /**
  * The most one agent video can hold: every scene at the dearest routed 720p model (Seedance 2.0)
@@ -441,8 +452,13 @@ export function createAgentToolRegistry(
             // field would take it, so "make a carousel about this video" looked impossible.
             + 'A pasted VIDEO link belongs here too — YouTube, TikTok, or an Instagram reel — and is '
             + 'how a video the operator handed you becomes something content can be generated from: '
-            + 'it is watched as a source (3 credits each, at most '
-            + `${MAX_VIDEO_SOURCES_PER_RESEARCH} per call) and cited with a receipt. `
+            + `it is watched as a source and cited with a receipt, at most ${MAX_VIDEO_SOURCES_PER_RESEARCH} per call. `
+            // ENG-1953 — research charges a long YouTube video by its length in this same call; the
+            // operator asked for the link to be read, so there is no separate quote here.
+            + `Each costs ${centsWords(WATCH_VIDEO_CENTS)}, except a YouTube video over ${WATCH_BASE_MINUTES} minutes: `
+            + `${WATCH_PRICE_RULE}, charged in this same call with no separate yes. A YouTube video over `
+            + 'the 2½-hour limit is refused and nothing is charged. A result that is only the caption or captions '
+            + `(the video itself was not watched) keeps ${centsWords(WATCH_VIDEO_NOT_WATCHED_CENTS)} and refunds the rest. `
             // ENG-777 — the photo/carousel twin of the sentence above, for the same reason it exists.
             + 'An Instagram PHOTO or CAROUSEL post link belongs here too: its caption and every slide\'s '
             + 'on-screen text are read as a citable source (1 credit) — never ask the operator to paste '
@@ -504,7 +520,7 @@ export function createAgentToolRegistry(
       // MAX_VIDEO_SOURCES_PER_RESEARCH. `maxCredits` is the QUOTE every spend figure is derived from —
       // the effect-ledger record, the approval quote, the capability view's cost class — so it must
       // cover the most this call can take. ENG-1142: cents of usage.
-      maxCredits: RESEARCH_TOPIC_CREDIT_COST + MAX_VIDEO_SOURCES_PER_RESEARCH * WATCH_VIDEO_CREDIT_COST,
+      maxCredits: RESEARCH_TOPIC_CREDIT_COST + MAX_VIDEO_SOURCES_PER_RESEARCH * WATCH_VIDEO_MAX_CREDIT_COST,
       timeoutMs: 180_000, retry: 'proven_pre_submit_only',
       operationKeys: ['research', 'persist_article'],
     }),
@@ -1179,12 +1195,18 @@ export function createAgentToolRegistry(
       name: 'watch_video',
       // ENG-83 widened the input from YouTube-only to three platforms; ENG-566 added `path` and made
       // `url` optional; ENG-773 added Facebook; ENG-1932 added `brand_check` (version 5); ENG-1924
-      // added X. Bumped each time so an effect recorded under an older shape is never replayed
-      // against this one.
-      version: 6,
+      // added X; ENG-1953 added `confirm_cents` (version 7). Bumped each time so an effect recorded
+      // under an older shape is never replayed against this one.
+      version: 7,
       label: 'Watching the video',
       description:
-        'Watch a video and return an ephemeral transcript plus a breakdown — hook, pacing, on-screen text style, composition, SOUND (music, sound effects, voice delivery, silence; a silent video says "(no audio)") and TONE (mood and sentiment, and where it shifts) — with the platform caption and author when known. Pass `url` for a public video — a YouTube link, a TikTok video link, an Instagram reel/video post link, a Facebook reel/video link (facebook.com/reel/…, /<page>/videos/…, /watch?v=…), or an X (x.com / twitter.com) post link whose post has a video — or `path` for a video the operator ATTACHED in this chat (copy it exactly from the attachment manifest). If both are passed, a real attached path wins; a dummy path is ignored and the public url is used. 3 credits; a result that is only the caption or captions (`partial_reason: not_watched`, the video itself was not watched) keeps 21 cents and refunds the rest. Not for profiles, hashtags or photo posts; an X post with no video is refused free (read it with read_social_post); an attached IMAGE goes to read_attachment instead. '
+        'Watch a video and return an ephemeral transcript plus a breakdown — hook, pacing, on-screen text style, composition, SOUND (music, sound effects, voice delivery, silence; a silent video says "(no audio)") and TONE (mood and sentiment, and where it shifts) — with the platform caption and author when known. Pass `url` for a public video — a YouTube link, a TikTok video link, an Instagram reel/video post link, a Facebook reel/video link (facebook.com/reel/…, /<page>/videos/…, /watch?v=…), or an X (x.com / twitter.com) post link whose post has a video — or `path` for a video the operator ATTACHED in this chat (copy it exactly from the attachment manifest). If both are passed, a real attached path wins; a dummy path is ignored and the public url is used. Priced as below; a result that is only the caption or captions (`partial_reason: not_watched`, the video itself was not watched) keeps '
+        + `${centsWords(WATCH_VIDEO_NOT_WATCHED_CENTS)} and refunds the rest. `
+        + 'Not for profiles, hashtags or photo posts; an X post with no video is refused free (read it with read_social_post); an attached IMAGE goes to read_attachment instead. '
+        // ENG-1953 (Andre, 14 Nov) — a long YouTube video is quoted before it is charged.
+        + `PRICE: ${centsWords(WATCH_VIDEO_CENTS)}, except YouTube over ${WATCH_BASE_MINUTES} minutes: ${WATCH_PRICE_RULE} `
+        + `(30 min = ${centsWords(watchVideoCents(30 * 60))}, 76 min = ${centsWords(watchVideoCents(76 * 60))}). `
+        + 'Such a video is NOT watched on the first call: it returns the price and charges nothing. Tell the operator that price and ask; only when they say yes, call again with the same url and `confirm_cents` set to the quoted number. Never pass confirm_cents without the operator\'s yes. '
         // ENG-778 — the ceilings and the cut-off flag, stated where the model reads them. A video the
         // tool cannot take is refused by name before any charge; a result it could only half write
         // says so in `partial`, and the model must repeat that rather than invent the ending.
@@ -1200,7 +1222,7 @@ export function createAgentToolRegistry(
         + '`source_urls`: research reads the video as a citable source and returns the article_id that '
         + 'generate_full_pipeline requires. Never call generate_full_pipeline straight off a watch '
         + 'result; it has no article and will refuse. Note that research watches the video again at the '
-        + 'same 3 credits, so when the operator wants BOTH an analysis and a piece of content, one '
+        + 'same price (a long YouTube video at its length price, charged in that call with no separate yes), so when the operator wants BOTH an analysis and a piece of content, one '
         + 'research_topic call can serve both — you do not have to watch it here first. '
         // ENG-1932 — the brand guide is too long for `focus`; this loads the workspace's own.
         + 'BRAND CHECK: when the operator asks whether a video fits their brand ("check it against our brand", "is this on brand?"), pass brand_check: true. The breakdown then ends in a **Brand fit:** part (what matches, what clashes, what to change) judged against this workspace\'s saved brand guidelines; repeat its points rather than adding your own. If it says no guidelines are set, tell the operator that and do not judge the brand yourself.',
@@ -1214,6 +1236,8 @@ export function createAgentToolRegistry(
         focus: z.string().trim().max(500).optional().describe('Optional analysis focus.'),
         brand_check: z.boolean().optional()
           .describe('true ONLY when the operator asked to check the video against their brand. Adds a Brand fit part judged against this workspace\'s saved brand guidelines. Leave it out otherwise.'),
+        confirm_cents: z.number().int().min(0).max(100_000).optional()
+          .describe('ENG-1953: the price a previous call quoted for a long YouTube video, in cents, passed back ONLY after the operator said yes to it. Leave it out otherwise.'),
       }),
       executionClass: 'external_effect', approval: 'never', availability: 'default',
       // ENG-83/565 put an Apify run (up to 100s), a bounded download (up to 90s) and an ffmpeg
@@ -1223,7 +1247,7 @@ export function createAgentToolRegistry(
       // very catch block that refunds them — the stranded-charge shape this repo has been bitten
       // by before. 300s is the executor's own ceiling (`effects/client.ts`).
       // ENG-1927 — the watch's own clock (`WATCH_DEADLINE_MS`) is sized under this and the lease.
-      maxCredits: WATCH_VIDEO_CREDIT_COST, timeoutMs: WATCH_VIDEO_TOOL_TIMEOUT_MS,
+      maxCredits: WATCH_VIDEO_MAX_CREDIT_COST, timeoutMs: WATCH_VIDEO_TOOL_TIMEOUT_MS,
       retry: 'proven_pre_submit_only', operationKeys: ['analyze_video'],
     }),
     register({

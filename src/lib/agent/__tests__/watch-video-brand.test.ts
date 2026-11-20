@@ -207,7 +207,8 @@ describe('the Brand fit part of the breakdown', () => {
 describe('watch_video with brand_check', () => {
   it('is an optional boolean on a bumped tool version', () => {
     const reg = getAgentToolRegistration('watch_video')!
-    expect(reg.version).toBe(6)
+    // ENG-1953 bumped it again for `confirm_cents`.
+    expect(reg.version).toBe(7)
     expect(getAgentToolRegistration('read_social_post')!.description).toMatch(/Instagram and Facebook videos go to watch_video/)
     expect(reg.inputSchema.safeParse({ path: VIDEO_PATH, brand_check: true }).success).toBe(true)
     expect(reg.inputSchema.safeParse({ path: VIDEO_PATH }).success).toBe(true)
