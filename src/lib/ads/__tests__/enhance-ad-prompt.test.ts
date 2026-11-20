@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { AdReviewBrand } from '@/lib/ads/ad-review'
 import { adBrandLookLine, buildAdEnhanceSystemPrompt, enhanceAdPrompt, enhancedPromptLosses } from '@/lib/ads/enhance-ad-prompt'
-import { AD_PROMPT_NO_TEXT, AD_PROMPT_SOUND_SILENT, AD_PROMPT_SOUND_SPOKEN, AD_PROMPT_SPOKEN_CLAIMS, planAd, type AdShot } from '@/lib/ads/plan-ad'
+import { AD_PROMPT_NO_TEXT, AD_PROMPT_SPOKEN_CLAIMS, adSoundLineIn, planAd, type AdShot } from '@/lib/ads/plan-ad'
 import { buildSeedanceEnhanceSystemPrompt } from '@/lib/ai/seedance-enhance-prompt'
 
 const BRAND: AdReviewBrand = {
@@ -119,12 +119,24 @@ describe('enhancedPromptLosses', () => {
   })
 
   it('rejects a dropped or reworded sound line', () => {
-    expect(plan.prompt).toContain(AD_PROMPT_SOUND_SPOKEN)
-    expect(enhancedPromptLosses(plan.prompt, reword(plan.prompt).replace(AD_PROMPT_SOUND_SPOKEN, '')).join()).toContain(`"${AD_PROMPT_SOUND_SPOKEN}" is missing`)
-    expect(enhancedPromptLosses(plan.prompt, reword(plan.prompt).replace(AD_PROMPT_SOUND_SPOKEN, 'Upbeat music under their voice.')).join()).toContain('is missing')
+    const sound = adSoundLineIn(plan.prompt)
+    if (!sound) throw new Error('no sound line')
+    expect(enhancedPromptLosses(plan.prompt, reword(plan.prompt).replace(sound, '')).join()).toContain(`"${sound}" is missing`)
+    expect(enhancedPromptLosses(plan.prompt, reword(plan.prompt).replace(sound, 'Upbeat music under their voice.')).join()).toContain('is missing')
     const silent = silentPlan()
-    expect(silent.prompt).toContain(AD_PROMPT_SOUND_SILENT)
-    expect(enhancedPromptLosses(silent.prompt, silent.prompt.replace(AD_PROMPT_SOUND_SILENT, 'Soft piano music.')).join()).toContain(`"${AD_PROMPT_SOUND_SILENT}" is missing`)
+    const silentSound = adSoundLineIn(silent.prompt)
+    if (!silentSound) throw new Error('no sound line')
+    expect(enhancedPromptLosses(silent.prompt, silent.prompt.replace(silentSound, 'Soft piano music.')).join()).toContain(`"${silentSound}" is missing`)
+  })
+
+  it('keeps a plan\'s own music line, whatever it says (ENG-2210)', () => {
+    const custom = planAd({ template: 'motion', product: 'Cold brew can', music: 'driving folk stomp, kick drum and hand claps, bright banjo, about 110 bpm' })
+    if (!custom.ok || custom.plan.medium !== 'video') throw new Error('no video plan')
+    const sound = adSoundLineIn(custom.plan.prompt)
+    expect(sound).toContain('Background music: driving folk stomp, kick drum and hand claps, bright banjo, about 110 bpm.')
+    expect(enhancedPromptLosses(custom.plan.prompt, reword(custom.plan.prompt))).toEqual([])
+    expect(enhancedPromptLosses(custom.plan.prompt, custom.plan.prompt.replace('bright banjo', 'soft piano')).join()).toContain('is missing')
+    expect(buildAdEnhanceSystemPrompt()).toContain('Keep the sound line word for word, music included')
   })
 
   it('accepts a style rewrite that keeps every spoken line, even in curly quotes, and the look name in quotes', () => {

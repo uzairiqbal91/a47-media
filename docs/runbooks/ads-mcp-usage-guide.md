@@ -31,7 +31,8 @@ Show these only when they ask.
 
 | They ask for | Tool | What it does |
 |---|---|---|
-| A plan | `plan_ad` | Template, style, hook pattern and a short brief. Returns the prompt, the `start_video` arguments and the captions. Starts nothing. Free until they confirm an enhance quote. |
+| A plan | `plan_ad` | Template, style, hook pattern and a short brief. Returns the prompt, the `start_video` arguments and the captions. Starts nothing. Free until they confirm an enhance quote. `music` names the background music in a few words: instruments, feel and tempo only. Never name an artist, a band, a song or a well-known track, not even as "in the style of": a named song can get the video refused for copyright. Left out, the brand's saved music is used, then music that fits its brand voice, then the style's own. `plan.music` says which. |
+| A brand's ad music | `my_brand` | With `workspaceId`, `adMusic` saves the music its ads use (`make_ad` and `plan_ad`): instruments, feel and tempo, never an artist or a song, up to 200 characters; `"none"` clears it. |
 | The menu | `list_ad_templates` | Nine hook patterns, one template per format, and the styles. Free. |
 | The quote ref and hooks | `make_ad` | Pass `quoteRef`, `confirmedUsageCents`, and the same `hooks`. Their own line goes in `hooks`. |
 | A check | `check_ad` | One library ad (`adId` or `mediaId`). The first call quotes. Pass `quoteId` to run it. A brand with no saved rules is skipped. |

@@ -467,6 +467,33 @@ describe('the follow slide setting', () => {
   })
 })
 
+/** ENG-2227 — the brand's ad music line: cleaned, length-checked, left alone when absent. */
+describe('the ad music line', () => {
+  const save = (body: unknown) => POST({ json: async () => body } as never, context)
+
+  it('stores the line on its own column, without quotes', async () => {
+    const res = await save({ ad_music: ' "Warm" fingerpicked acoustic guitar, about 90 bpm. ' })
+    expect(res.status).toBe(200)
+    expect(lastUpdate).toMatchObject({ ad_music: 'warm fingerpicked acoustic guitar, about 90 bpm' })
+  })
+
+  it('an empty line or null clears it', async () => {
+    await save({ ad_music: '' })
+    expect(lastUpdate).toHaveProperty('ad_music', null)
+  })
+
+  it('refuses a line that is too long or not text, and writes nothing', async () => {
+    expect((await save({ ad_music: 'a'.repeat(201) })).status).toBe(400)
+    expect((await save({ ad_music: 7 })).status).toBe(400)
+    expect(lastUpdate).toBeNull()
+  })
+
+  it('a save that does not name it leaves it alone', async () => {
+    await save({ logo_placement: null })
+    expect(lastUpdate).not.toHaveProperty('ad_music')
+  })
+})
+
 describe('ENG-1036 — the reel style', () => {
   const save = (body: unknown) => POST({ json: async () => body } as never, context)
 

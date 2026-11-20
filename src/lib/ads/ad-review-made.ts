@@ -160,7 +160,17 @@ export function buildHowItWasMade(input: HowItWasMadeInput): HowItWasMade {
           .replaceAll('{product}', str(brief.product) ?? 'the product')
           .replaceAll('{hook}', str(brief.hook) ?? 'the hook')
           .replaceAll('{cta}', str(brief.cta) ?? 'the call to action')
-  const shots = rawShots.map((s) => ({
+  // ENG-2007 part 2: a plan_ad plan with no measured shots lists its own beats: the beat's job, then its on-screen line.
+  const beatShots = rawShots.length
+    ? []
+    : list(plan.beats)
+        .map((b) => {
+          const t = timed(b)
+          const job = str(b.job)
+          return t && job ? { ...t, action: job, camera: null, onScreen: str(b.onScreen) } : null
+        })
+        .filter(present)
+  const shots = [...rawShots, ...beatShots].map((s) => ({
     fromSec: round1(s.fromSec * scale),
     toSec: round1(s.toSec * scale),
     action: fill(s.action) ?? s.action,
@@ -199,7 +209,8 @@ export function buildHowItWasMade(input: HowItWasMadeInput): HowItWasMade {
     shots,
     captions: burned.length ? burned : planned,
     captionsSource: burned.length ? 'burned in' : planned.length ? 'plan' : null,
-    spokenLines: timedText(plan.spokenLines, 'line'),
+    // A plan_ad plan keeps its spoken lines on the beats (`line`).
+    spokenLines: timedText(Array.isArray(plan.spokenLines) ? plan.spokenLines : plan.beats, 'line'),
     offer: str(brief.offer) ?? str(plan.offer) ?? endCard?.offer ?? null,
     cta: str(brief.cta) ?? str(plan.cta) ?? endCard?.cta ?? null,
     endCard,

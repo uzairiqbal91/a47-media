@@ -61,6 +61,8 @@ export interface BrandKit {
   always_end_card?: boolean
   /** ENG-997 — the account the follow slide names, without the @; null = the brand's name. */
   end_card_handle?: string | null
+  /** ENG-2227 — the brand's ad music: instruments, feel, tempo. Null = from the brand voice, else the style's. */
+  ad_music?: string | null
   created_at: string
   updated_at: string
 }
@@ -102,6 +104,8 @@ export interface BrandKitUpdateRequest {
   always_end_card?: boolean
   /** ENG-997 — the handle the follow slide names ("@a47news" or "a47news"); `null` or "" clears it. */
   end_card_handle?: string | null
+  /** ENG-2227 — the brand's ad music: instruments, feel, tempo. Null = from the brand voice, else the style's. */
+  ad_music?: string | null
   /** ENG-1036 — the reel style: 'headline_top' | 'headline_strip' | 'brand_frame'; `null` = template 1. */
   reel_template?: string | null
 }

@@ -150,12 +150,40 @@ import {
 } from '@/lib/content/carousel-render-contract'
 import { composeHtmlFallbackSlide, composeHtmlFallbackSlideAtHeadlineSize, loadHtmlCarouselContext, type CarouselContentStageRecord, type HtmlFallbackSlideResult } from '@/lib/content/render-html-carousel'
 import { rescueSlidePicture } from '@/lib/content/carousel-rescue-picture'
+import {
+  DECK_BODY_OVERFLOW_CODE,
+  DECK_BODY_OVERFLOW_LINES,
+  DECK_HEADLINE_OVERFLOW_CODE,
+  DECK_HEADLINE_OVERFLOW_LINES,
+  DECK_HEADLINE_SHORTENED_CODE,
+  DECK_LAYOUT_VERSION,
+  DECK_NO_PICTURE_CODE,
+  DECK_PICTURE_CONCURRENCY,
+  DECK_SUMMARY_CODES,
+  DECK_TYPE_LIMITS,
+  DECK_WORDS_CUT_CODE,
+  DECK_FADE_REFUSED_CODE,
+  deckHeadlineCapacity,
+  deckHeadlineFits,
+  deckSlideComposeParams,
+  deckSlideManifest,
+  fitDeckSlide,
+  fitDeckTypeScale,
+  readDeckLayoutRecord,
+  type DeckLayoutContext,
+  type DeckLayoutRecord,
+  type DeckLayoutSlideRecord,
+  type DeckSlideInput,
+  type DeckTypeScale,
+} from '@/lib/content/carousel-deck-layout'
+import { rewriteCarouselCopyRemembering } from '@/lib/content/carousel-copy-fit'
+import { OPERATOR_WORDS_FIELDS, readOperatorWordFields } from '@/lib/content/carousel-copy-meaning'
 import { PHOTO_NOTE_NOT_FOLLOWED_CODE, photoNoteFollowed, readSlidePhotoRequest } from '@/lib/content/carousel-slide-photo-request'
 import { referenceSlideHasPictureBox } from '@/lib/content/carousel-style-profile'
 import { referencePrewarmTimings } from '@/lib/content/carousel-reference-prewarm'
 import { carouselCopyFingerprint } from '@/lib/content/carousel-no-photo-slides'
 import { classifyImageErrorMessage, pictureFailureRecord } from '@/lib/ai/image-failure-class'
-import { brandLogoOverlay, type LogoBackingPlate } from '@/lib/content/carousel-satori-compositor'
+import { brandLogoOverlay, composeSatoriCarouselSlide, type LogoBackingPlate } from '@/lib/content/carousel-satori-compositor'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { storableContentReference } from '@/lib/storage/compact-picture'
 import { downloadStoredImageAsBase64 } from '@/lib/storage/stored-picture-fetch'
@@ -1474,6 +1502,8 @@ interface RepaintSource {
    * the source itself when it was anchored, or the render a repaint's anchor came from. None: unanchored.
    */
   anchorVariantId?: string
+  /** ENG-2229 — the source was set by the deck layout: its sizes and each slide's saved layers. */
+  deckLayout?: DeckLayoutRecord
 }
 
 /**
@@ -1620,7 +1650,8 @@ export async function loadRepaintSource(
   const anchorVariantId = anchor.used !== true || metadata.renderer === 'seedream_targeted_edit'
     ? undefined
     : typeof anchor.kept_cover?.variant_id === 'string' ? anchor.kept_cover.variant_id : row.id
-  return { ok: true, source: { variantId: row.id, positions, keptFrom, imageUrls, slides, layoutMetrics, photoUrls, ...(anchorVariantId ? { anchorVariantId } : {}) } }
+  const deckLayout = readDeckLayoutRecord(metadata)
+  return { ok: true, source: { variantId: row.id, positions, keptFrom, imageUrls, slides, layoutMetrics, photoUrls, ...(anchorVariantId ? { anchorVariantId } : {}), ...(deckLayout ? { deckLayout } : {}) } }
 }
 
 export interface RenderAiReferenceCarouselResult {
@@ -1687,6 +1718,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
   }
   /** ENG-1547 — paint this queued style-switch row, in the switch's own choice (see `renderCarouselVariantsForRun`). */
   styleSwitch?: { variantId: string; styleChoice: unknown }
+  /**
+   * ENG-2229 — 'deck': no painter; every slide is its text-free picture with every word set by the compositor at
+   * one deck-wide size (`carousel-deck-layout.ts`). A repaint keeps its source version's layout. Absent: 'painted'.
+   */
+  layout?: 'painted' | 'deck'
 }): Promise<RenderAiReferenceCarouselResult> {
   const contextStartedAt = Date.now()
   const referenceMode = params.referenceMode ?? DEFAULT_CAROUSEL_AI_REFERENCE_MODE
@@ -1718,6 +1754,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           : []),
       ]))
     : undefined
+  // ENG-2229 — a repaint never mixes layouts: it keeps the one its source version was set in.
+  const deckLayout = repaintSource ? Boolean(repaintSource.deckLayout) : params.layout === 'deck'
   const context = await loadHtmlCarouselContext(
     params.runId,
     params.serviceClient,
@@ -1733,7 +1771,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       contentAssetModel: CAROUSEL_STORY_PICTURE_SETTINGS.model,
       ...(CAROUSEL_STORY_PICTURE_SETTINGS.resolution ? { contentAssetResolution: CAROUSEL_STORY_PICTURE_SETTINGS.resolution } : {}),
       deadlineAt: params.deadlineAt,
-      prewarmPainterReferences: { referenceMode },
+      // ENG-2229 — the deck layout paints nothing: its style references are never described.
+      ...(deckLayout ? {} : { prewarmPainterReferences: { referenceMode } }),
       // ENG-892 — the client's current visual lessons, as CLIENT CORRECTIONS in the painter prompt.
       withClientCorrections: true,
       // ENG-891 — a slide that needs a real image is painted with a photo window (raw mode), its photo
@@ -1826,6 +1865,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
   const slideMetadata = new Array<Record<string, unknown>>(context.input.slides.length)
   // ENG-917 — the kept slides: the source render's image and record, marked as kept.
   const keptLayoutMetrics: StoredLayoutMetric[] = []
+  const keptDeckSlides: DeckLayoutSlideRecord[] = []
   if (repaintSource) {
     context.input.slides.forEach((slide, index) => {
       // ENG-976 — the source slide this one keeps: its own number there, which an added slide may have moved.
@@ -1844,6 +1884,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       }
       const metric = repaintSource!.layoutMetrics.find((entry) => entry.position === from)
       if (metric) keptLayoutMetrics.push({ ...metric, position: slide.position })
+      const deckSlide = repaintSource!.deckLayout?.slides.find((entry) => entry.position === from)
+      if (deckSlide) keptDeckSlides.push({ ...deckSlide, position: slide.position })
     })
   }
   const models = new Set<string>()
@@ -1957,7 +1999,308 @@ async function renderAiReferenceCarouselForRunInScope(params: {
   let pictureRepeatsRecord: Record<string, unknown> | null = null
   /** ENG-2207 — the deck's template headline match, when the whole pass stood down. */
   let templateHeadlineMatchRecord: TemplateHeadlineMatch | null = null
-  try {
+  // A render that could not get as far as its slides: a FAILED variant that says which stage stopped it.
+  const failSetup = async (error: unknown): Promise<RenderAiReferenceCarouselResult> => {
+    const message = error instanceof Error ? error.message : String(error)
+    console.error('[ai-reference-carousel] setup failed', {
+      runId: params.runId,
+      variantId: variant.id,
+      stage: setupStage,
+      errorName: error instanceof Error ? error.name : 'UnknownError',
+      message,
+      stack: error instanceof Error ? error.stack : undefined,
+    })
+    const failed = await completeCarouselRenderVariant({
+      client: params.serviceClient,
+      variantId: variant.id,
+      status: 'failed',
+      imageUrls: [],
+      qaSnapshot: {
+        version: 1,
+        status: 'failed',
+        renderedCount: 0,
+        expectedCount: context.input.slides.length,
+        reasonCodes: ['ai_reference_setup_failed'],
+        safeSummary: 'AI-reference rendering could not prepare its selected references.',
+        error: message,
+        stage: setupStage,
+      },
+      renderMetadata: {
+        renderer: 'ai_reference',
+        version: 1,
+        prompt_version: promptVersion,
+        generation_strategy: referenceMode === 'raw' ? 'raw_reference_first' : 'structured_reference',
+        guidance_mode: referenceMode,
+        expected_count: context.input.slides.length,
+        error: message,
+        error_stage: setupStage,
+        // ENG-722 — a render that ran out of time before painting says which stage spent it.
+        ...contentStageRecord(context.contentStage, contextLoadMs),
+        provider_window_ms: providerWindowMs ?? null,
+        timings: timingsRecord(),
+      },
+    })
+    return {
+      ok: false,
+      rendered: 0,
+      total: context.input.slides.length,
+      imageUrls: [],
+      variant: failed,
+      error: message,
+    }
+  }
+
+  // ENG-2229 — the deck layout: every slide's text-free picture, every word set by the compositor at one size.
+  const renderDeckLayoutSlides = async (): Promise<DeckLayoutRecord> => {
+    const brandMarkUrl = context.input.theme.brandMarkUrl
+    const logo = brandMarkUrl
+      ? await downloadImageAsBase64(brandMarkUrl).then((downloaded) => (downloaded ? Buffer.from(downloaded.base64, 'base64') : undefined)).catch(() => undefined)
+      : undefined
+    // The deck draws its words in their real boxes, as the template does: the painted allowances never apply.
+    const meaning = context.copyMeaning ? { ...context.copyMeaning, painted: false } : undefined
+    const layoutContext: DeckLayoutContext = {
+      styleProfile: context.input.styleProfile,
+      theme: context.input.theme,
+      width: WIDTH,
+      height: HEIGHT,
+      ...(logo ? { logo } : {}),
+      ...(meaning ? { meaning } : {}),
+    }
+    const deckSlides = context.input.slides
+    const indexes = repaintIndexes ?? deckSlides.map((_, index) => index)
+    const positionAt = (index: number) => deckSlides[index].position
+    /** The words each slide is drawn with: the writer's, or the deck's shortened headline. */
+    const drawn = new Map<number, Pick<CarouselRenderSlide, 'headline' | 'highlightPhrase'>>()
+    const inputOf = (index: number): DeckSlideInput => ({ slide: { ...deckSlides[index], ...(drawn.get(index) ?? {}) } })
+    const sizeOf = (index: number) => (deckSlides[index].endCard ? 'end_card' : 'story')
+    const source = repaintSource?.deckLayout
+    // A repaint is drawn at its source's sizes, so its kept slides still match; a new deck takes the largest that fits.
+    const sized = () => {
+      if (source) {
+        const scale: DeckTypeScale = { headlinePx: source.headline_px, bodyPx: source.body_px }
+        const headlineOverflow = indexes.filter((index) => sizeOf(index) === 'story'
+          && !deckHeadlineFits(inputOf(index), scale, layoutContext)).map(positionAt)
+        const bodyOverflow = indexes.filter((index) => sizeOf(index) === 'story' && !headlineOverflow.includes(positionAt(index))
+          && !fitDeckSlide(inputOf(index), scale, layoutContext)).map(positionAt)
+        return { scale, headlineOverflow, bodyOverflow }
+      }
+      return fitDeckTypeScale(deckSlides.map((_, index) => inputOf(index)), layoutContext)
+    }
+    let fit = sized()
+
+    // A headline too long for 2 lines at the smallest size gets ONE shorter rewrite (Andre, 20 Nov); never the
+    // operator's own words, and only with time left before the deadline.
+    const storedCopy = context.carouselCopy?.slides as Array<{ copy_policy?: { operator_fields?: unknown } } | undefined> | undefined
+    const operatorHeadline = (index: number) => (meaning?.exactCopy ? OPERATOR_WORDS_FIELDS : meaning?.operatorCopy
+      ? readOperatorWordFields(storedCopy?.[positionAt(index) - 1]?.copy_policy?.operator_fields)
+      : []).includes('headline')
+    const rewriteTime = () => params.deadlineAt === undefined || Date.now() + 45_000 <= params.deadlineAt
+    const shortenHeadline = async (index: number): Promise<void> => {
+      if (operatorHeadline(index) || !rewriteTime()) return
+      const slide = deckSlides[index]
+      const capacity = deckHeadlineCapacity(fit.scale.headlinePx, {
+        uppercase: deckSlideComposeParams(inputOf(index), fit.scale, layoutContext).archetype.headingUppercase === true,
+        width: WIDTH,
+      })
+      const rewritten = await rewriteCarouselCopyRemembering({ previousRefusal: null }, {
+        slide,
+        metric: { headlineLines: DECK_HEADLINE_OVERFLOW_LINES, bodyLines: 0, fitScale: 1, headlineOverflow: true },
+        profile: context.input.styleProfile,
+        articleTitle: context.articleTitle,
+        articleSummary: context.articleSummary,
+        reasons: ['headline_overfilled'],
+        siblingSlides: deckSlides.filter((other) => other.position !== slide.position)
+          .map((other) => ({ position: other.position, kind: other.kind, headline: other.headline, body: other.body })),
+        ...(meaning ? { meaning } : {}),
+        brandVoiceBrief: context.brandVoiceBrief,
+        layered: true,
+        headlineCapacity: capacity,
+      }).catch(() => null)
+      if (!rewritten?.headline || rewritten.headline.trim().split(/\s+/).length >= slide.headline.trim().split(/\s+/).length) return
+      // A shorter headline never loses a figure the slide stated: the third line is kept instead.
+      if (rewritten.droppedFigures?.length) return
+      const candidate = { headline: rewritten.headline, highlightPhrase: rewritten.highlightPhrase ?? undefined }
+      // Asked for the deck's size; kept if it fits 2 lines at least at the floor (a new deck then sizes again), or
+      // at the source's sizes on a repaint.
+      const target = source ? fit.scale : { headlinePx: DECK_TYPE_LIMITS.headlineFloorPx, bodyPx: DECK_TYPE_LIMITS.bodyFloorPx }
+      if (fitDeckSlide({ slide: { ...slide, ...candidate } }, target, layoutContext, { bodyMaxLines: DECK_BODY_OVERFLOW_LINES })) drawn.set(index, candidate)
+    }
+
+    const pictureBytes = async (url: string): Promise<Buffer | undefined> => {
+      const data = /^data:image\/[a-z+.-]+;base64,(.+)$/i.exec(url.trim())
+      if (data) return Buffer.from(data[1], 'base64')
+      const downloaded = await downloadImageAsBase64(url).catch(() => null)
+      return downloaded ? Buffer.from(downloaded.base64, 'base64') : undefined
+    }
+    type DeckPicture = { bytes?: Buffer; protect?: NormalizedBox[]; slide: CarouselRenderSlide; codes: string[]; rescued?: 'stock' | 'ai' }
+    const pictureFor = async (index: number): Promise<DeckPicture> => {
+      const slide = deckSlides[index]
+      if (slide.endCard) return { slide, codes: [] }
+      const real = approvedPhotoBytes(slide)
+      if (real) return { bytes: real, protect: await photoTextOf(real, slide.asset), slide, codes: [] }
+      const own = slide.resolvedImageUrl ? await pictureBytes(slide.resolvedImageUrl) : undefined
+      if (own) return { bytes: own, slide, codes: [] }
+      // "No illustrations" with no real photo: text only, as asked (ENG-856); never a stand-in picture.
+      if (paintsNoPictureByRequest(slide.asset.reasonCodes)) return { slide, codes: [] }
+      const note = slideNotes.get(slide.position)
+      const rescued = await rescueSlidePicture({
+        slide,
+        total: deckSlides.length,
+        articleTitle: deckSlides[0]?.headline ?? slide.headline,
+        queries: note ? [note] : [],
+        ...(note ? { pictureWanted: note } : {}),
+        ...(params.deadlineAt === undefined ? {} : { deadlineAt: params.deadlineAt }),
+        attribution: paintAttribution,
+        avoidStock: rescuedStockPages,
+        // The words sit on the lower half: the picture keeps that band calm.
+        textBand: { top: 45, bottom: 95 },
+        pictureRegister: noPhotoPictureRegister({ photoPolicy: context.photoPolicy, noIllustrations: context.noIllustrations, reasonCodes: slide.asset.reasonCodes }),
+      }).catch((error) => {
+        console.warn('[ai-reference-carousel] deck layout: no picture for slide', { position: slide.position, error: error instanceof Error ? error.message : String(error) })
+        return null
+      })
+      const rescuedBytes = rescued ? await pictureBytes(rescued.resolvedImageUrl) : undefined
+      if (rescued && rescuedBytes) {
+        return { bytes: rescuedBytes, slide: { ...slide, resolvedImageUrl: rescued.resolvedImageUrl, asset: rescued.asset }, codes: [], rescued: rescued.kind }
+      }
+      return { slide, codes: [DECK_NO_PICTURE_CODE] }
+    }
+
+    // The pictures and the rewrites side by side: neither needs the other. Pictures are asked for a few at a time,
+    // so a deck with no photos does not hit the providers' rate limits at once.
+    const pictures = new Map<number, DeckPicture>()
+    let nextPicture = 0
+    const pictureWorker = async () => {
+      while (nextPicture < indexes.length) {
+        const index = indexes[nextPicture++]
+        pictures.set(index, await pictureFor(index))
+      }
+    }
+    await Promise.all([
+      Promise.all(Array.from({ length: Math.min(DECK_PICTURE_CONCURRENCY, indexes.length) }, pictureWorker)),
+      Promise.all(indexes.filter((index) => fit.headlineOverflow.includes(positionAt(index))).map(shortenHeadline)),
+    ])
+    // Shortened headlines may now share the deck's size search: a new deck sizes again.
+    if (drawn.size > 0) fit = sized()
+
+    const savedSlides: DeckLayoutSlideRecord[] = [...keptDeckSlides]
+    const fileBase = `CarouselVariants/${params.runId}/${variant.id}`
+    const publicUrl = (path: string) => params.serviceClient.storage.from('A47').getPublicUrl(path).data.publicUrl
+    const upload = async (path: string, png: Buffer) => {
+      const { error } = await uploadWithRetry(params.serviceClient, 'A47', path, png, { contentType: 'image/png', upsert: true })
+      if (error) throw new Error(`deck layout upload failed (${path}): ${error.message}`)
+      return publicUrl(path)
+    }
+    await Promise.all(indexes.map(async (index) => {
+      const slideStartedAt = Date.now()
+      const picture = pictures.get(index)!
+      const position = positionAt(index)
+      const headlineOver = fit.headlineOverflow.includes(position)
+      const bodyOver = fit.bodyOverflow.includes(position)
+      // An end card is not part of the size search: its fixed lines take what room they need at the deck's size.
+      const endCard = Boolean(deckSlides[index].endCard)
+      const options = {
+        ...(headlineOver || endCard ? { headlineMaxLines: DECK_HEADLINE_OVERFLOW_LINES } : {}),
+        ...(bodyOver || endCard ? { bodyMaxLines: DECK_BODY_OVERFLOW_LINES } : {}),
+      }
+      const input: DeckSlideInput = {
+        slide: { ...picture.slide, ...(drawn.get(index) ?? {}) },
+        ...(picture.bytes ? { picture: picture.bytes } : {}),
+        ...(picture.protect?.length ? { photoProtect: picture.protect } : {}),
+      }
+      const composeAndUpload = async (withInput: DeckSlideInput) => {
+        const lines = fitDeckSlide(withInput, fit.scale, layoutContext, options)
+        const composeParams = deckSlideComposeParams(withInput, fit.scale, layoutContext, { ...options, ...(lines ? { lines } : {}) })
+        const composed = await composeSatoriCarouselSlide(composeParams)
+        const url = await upload(`${fileBase}/slide-${index + 1}.png`, composed.composite)
+        const backgroundUrl = await upload(`${fileBase}/slide-${index + 1}-bg.png`, composed.background)
+        const pictureUrl = composed.picture ? await upload(`${fileBase}/slide-${index + 1}-picture.png`, composed.picture) : undefined
+        return { composeParams, composed, url, backgroundUrl, pictureUrl }
+      }
+      // One slide that cannot be composed (a damaged picture) is drawn on the brand colour; one that still fails is
+      // left out, so the version is incomplete, never the whole deck lost.
+      let drawnSlide: Awaited<ReturnType<typeof composeAndUpload>>
+      let pictureDropped = false
+      try {
+        drawnSlide = await composeAndUpload(input)
+      } catch (error) {
+        console.warn('[ai-reference-carousel] deck layout: slide could not be composed', { position, error: error instanceof Error ? error.message.slice(0, 200) : String(error) })
+        if (!input.picture) {
+          slideMetadata[index] = { position, status: 'failed', reason_codes: ['deck_slide_failed'], model: 'deck', error: error instanceof Error ? error.message.slice(0, 200) : String(error) }
+          paintProgress.slideFinished()
+          return
+        }
+        try {
+          drawnSlide = await composeAndUpload({ slide: input.slide })
+          pictureDropped = true
+        } catch (retryError) {
+          slideMetadata[index] = { position, status: 'failed', reason_codes: ['deck_slide_failed'], model: 'deck', error: retryError instanceof Error ? retryError.message.slice(0, 200) : String(retryError) }
+          paintProgress.slideFinished()
+          return
+        }
+      }
+      const { composeParams, composed, url, backgroundUrl, pictureUrl } = drawnSlide
+      urls[index] = url
+      models.add('deck')
+      // The editable export lays its words on this background, which already carries the fade: no panel of its own.
+      fallbackLayoutMetrics.push({ position, backgroundUrl, textBackdropPainted: true })
+      savedSlides.push({
+        position,
+        ...(pictureUrl ? { picture_url: pictureUrl } : {}),
+        manifest: deckSlideManifest({ position, variantId: variant.id, backgroundUrl, ...(brandMarkUrl && logo ? { logoUrl: brandMarkUrl } : {}), composed, composeParams }),
+      })
+      const shortened = drawn.get(index)
+      const cut = Boolean(composed.metrics.headline?.truncated || composed.metrics.body?.truncated)
+      slideMetadata[index] = {
+        position,
+        status: 'needs_review',
+        reason_codes: Array.from(new Set([
+          ...picture.codes,
+          ...(pictureDropped ? [DECK_NO_PICTURE_CODE] : []),
+          ...(composed.metrics.underCopyGradient && 'refused' in composed.metrics.underCopyGradient ? [DECK_FADE_REFUSED_CODE] : []),
+          ...(shortened ? [DECK_HEADLINE_SHORTENED_CODE] : []),
+          ...(headlineOver ? [DECK_HEADLINE_OVERFLOW_CODE] : []),
+          ...(bodyOver ? [DECK_BODY_OVERFLOW_CODE] : []),
+          ...(cut ? [DECK_WORDS_CUT_CODE] : []),
+          ...(picture.rescued ? [picture.rescued === 'stock' ? 'rescue_stock_photo' : 'rescue_ai_picture'] : []),
+          ...contentAssetReviewCodes(input.slide as CarouselRenderSlide),
+        ])),
+        model: 'deck',
+        requested_model: 'deck_layout',
+        headline_font_px: composed.metrics.headline?.fontSizePx ?? null,
+        body_font_px: composed.metrics.body?.fontSizePx ?? null,
+        deck_lines: { headline: composed.metrics.headline?.lines ?? 0, body: composed.metrics.body?.lines ?? 0 },
+        // `carousel_copy` keeps the writer's words; the slide shows these (as a template slide's `drawn_copy`).
+        ...(shortened ? { drawn_copy: { headline: shortened.headline, ...(shortened.highlightPhrase ? { highlightPhrase: shortened.highlightPhrase } : {}) } } : {}),
+        content_asset: contentAssetRecord(input.slide as CarouselRenderSlide),
+        ...(picture.slide.asset?.assetType === 'ai_fallback' && picture.slide.asset.imageRegister === 'photographic' ? { picture_register: 'photographic' } : {}),
+        ...(picture.rescued ? { rescue_picture: picture.rescued } : {}),
+        colors_used: composed.metrics.colorsUsed,
+        fonts_used: composed.metrics.fontsUsed,
+        timing_ms: { total: Date.now() - slideStartedAt },
+      }
+      paintProgress.slideFinished()
+    }))
+    return {
+      version: DECK_LAYOUT_VERSION,
+      headline_px: fit.scale.headlinePx,
+      body_px: fit.scale.bodyPx,
+      slides: savedSlides.sort((a, b) => a.position - b.position),
+    }
+  }
+  let deckRecord: DeckLayoutRecord | undefined
+  if (deckLayout) {
+    try {
+      setupStage = 'deck_layout'
+      paintingStartedAt = Date.now()
+      deckRecord = await renderDeckLayoutSlides()
+      paintingMs = Date.now() - paintingStartedAt
+      await paintProgress.close()
+    } catch (error) {
+      await paintProgress.close()
+      return failSetup(error)
+    }
+  } else try {
     // ENG-615 — the workspace brand mark for an HTML fallback, downloaded LAZILY: a render with no
     // refusal (the common case) pays no extra network round-trip. The promise is memoized so the
     // concurrent workers share ONE fetch on the first fallback. Absent is fine — satori renders
@@ -5206,53 +5549,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     await paintProgress.close()
   } catch (error) {
     await paintProgress.close()
-    const message = error instanceof Error ? error.message : String(error)
-    console.error('[ai-reference-carousel] setup failed', {
-      runId: params.runId,
-      variantId: variant.id,
-      stage: setupStage,
-      errorName: error instanceof Error ? error.name : 'UnknownError',
-      message,
-      stack: error instanceof Error ? error.stack : undefined,
-    })
-    const failed = await completeCarouselRenderVariant({
-      client: params.serviceClient,
-      variantId: variant.id,
-      status: 'failed',
-      imageUrls: [],
-      qaSnapshot: {
-        version: 1,
-        status: 'failed',
-        renderedCount: 0,
-        expectedCount: context.input.slides.length,
-        reasonCodes: ['ai_reference_setup_failed'],
-        safeSummary: 'AI-reference rendering could not prepare its selected references.',
-        error: message,
-        stage: setupStage,
-      },
-      renderMetadata: {
-        renderer: 'ai_reference',
-        version: 1,
-        prompt_version: promptVersion,
-        generation_strategy: referenceMode === 'raw' ? 'raw_reference_first' : 'structured_reference',
-        guidance_mode: referenceMode,
-        expected_count: context.input.slides.length,
-        error: message,
-        error_stage: setupStage,
-        // ENG-722 — a render that ran out of time before painting says which stage spent it.
-        ...contentStageRecord(context.contentStage, contextLoadMs),
-        provider_window_ms: providerWindowMs ?? null,
-        timings: timingsRecord(),
-      },
-    })
-    return {
-      ok: false,
-      rendered: 0,
-      total: context.input.slides.length,
-      imageUrls: [],
-      variant: failed,
-      error: message,
-    }
+    return failSetup(error)
   } finally {
     // Bounded (5 s) and never throws: a worker that never answered is abandoned, not awaited.
     await ocr?.terminate()
@@ -5261,7 +5558,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
   const rendered = urls.filter(Boolean).length
   // Every path that reaches here went through the slide loop, which is planned first; the setup
   // catch above returns. Stated, so the record never carries a null plan.
-  if (!slidePlan) throw new Error('ai_reference render reached completion without a slide plan')
+  if (!slidePlan && !deckRecord) throw new Error('ai_reference render reached completion without a slide plan')
   const plannedSlides = slidePlan
   const complete = rendered === context.input.slides.length
   // A slide's asset code, read off the slide this render painted, or off a kept slide's own record.
@@ -5313,7 +5610,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       expectedCount: context.input.slides.length,
       reasonCodes: complete
         ? [
-            'ai_generated_whole_slide',
+            // ENG-2229 — the deck layout's words are all the compositor's: nothing was painted.
+            deckRecord ? 'compositor_words' : 'ai_generated_whole_slide',
+            ...DECK_SUMMARY_CODES.filter((code) => slideReasonCodes.has(code)),
             ...(slideReasonCodes.has('exact_copy_ocr_pending') ? ['exact_copy_ocr_pending'] : []),
             ...(slideReasonCodes.has('text_outside_safe_area') ? ['text_outside_safe_area'] : []),
             ...(slideReasonCodes.has('text_inside_margin') ? ['text_inside_margin'] : []),
@@ -5356,7 +5655,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       // ENG-889 — and the slides that lost their picture or their exact words, by name too.
       safeSummary: withTextOnlyNote(
         complete
-          ? 'AI-reference slides rendered. Compare visually and verify exact copy before selecting.'
+          ? deckRecord
+            ? 'Deck-layout slides rendered: every word set by the compositor at one size. Compare visually before selecting.'
+            : 'AI-reference slides rendered. Compare visually and verify exact copy before selecting.'
           : `AI-reference render produced ${rendered}/${context.input.slides.length} slides.`,
         [
           noRealPhotoTextOnlyNote(slidesCarrying(NO_REAL_PHOTO_TEXT_ONLY_CODE), Boolean(context.noIllustrationsLessonIds?.length)),
@@ -5450,13 +5751,18 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         // ENG-848 — the web photos' own call, when the source photos' scores were reused.
         ...(context.imageMatch.webPhotoMatch ? { web_photo_match: context.imageMatch.webPhotoMatch } : {}),
       },
-      generation_tool: 'generateGraphicImage',
-      requested_model: requestedModel,
-      provider_ladder: requestedModel !== 'auto'
-        ? [requestedModel, ...plannedSlides.fallbackModels]
-        : AUTO_GRAPHIC_LADDER,
-      concurrency: CAROUSEL_AI_PAINT_CONCURRENCY,
-      per_slide_budget_ms: plannedSlides.budgetMs,
+      // ENG-2229 — a deck-layout version painted nothing: its sizes and each slide's layers instead of a ladder.
+      ...(deckRecord || !plannedSlides
+        ? { layout: 'deck', deck_layout: deckRecord }
+        : {
+            generation_tool: 'generateGraphicImage',
+            requested_model: requestedModel,
+            provider_ladder: requestedModel !== 'auto'
+              ? [requestedModel, ...plannedSlides.fallbackModels]
+              : AUTO_GRAPHIC_LADDER,
+            concurrency: CAROUSEL_AI_PAINT_CONCURRENCY,
+            per_slide_budget_ms: plannedSlides.budgetMs,
+          }),
       // ENG-1501 — the deck's repeat check: what it found, what was repainted, and what it found after.
       ...(pictureRepeatsRecord ? { picture_repeats: pictureRepeatsRecord } : {}),
       // ENG-2207 — why no template slide's headline was matched to the painted ones, when the pass stood down.

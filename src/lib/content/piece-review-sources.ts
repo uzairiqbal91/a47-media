@@ -205,6 +205,7 @@ const INSTEAD_TEXT: Array<{ code: string; painted: string; layered: string }> = 
   { code: 'no_real_photo_artwork_chosen', painted: 'Artwork was drawn instead, as chosen for this piece.', layered: 'Artwork was drawn instead, as chosen for this piece.' },
   { code: 'photo_desk_no_photo_artwork', painted: 'The style set’s kind of artwork was drawn instead.', layered: 'The style set’s kind of artwork was drawn instead.' },
   { code: 'html_fallback', painted: 'The slide was set in the brand template without a photo.', layered: 'The slide was set in the brand template without a photo.' },
+  { code: 'deck_no_picture', painted: 'No photo passed and no picture could be drawn in time, so the slide shows its words on the brand colour.', layered: 'No photo passed and no picture could be drawn in time, so the slide shows its words on the brand colour.' },
 ]
 /** No note: what each renderer does with a slide that has no photo. */
 const INSTEAD_DEFAULT = {

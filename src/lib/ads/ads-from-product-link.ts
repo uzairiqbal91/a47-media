@@ -252,6 +252,8 @@ export function chooseAdBriefs(input: {
   style?: string
   /** ENG-2070: the brand's voice is calm. With no style named, a slot that can run clean-studio does instead of bold-motion. */
   calm?: boolean
+  /** ENG-2227: the brand's own music (saved, or from its brand voice). Without it, each style's own. */
+  brandMusic?: AdBrief['brandMusic']
 }): AdBrief[] | { error: string } {
   const look = adLookFor({
     category: input.facts.category,
@@ -289,6 +291,7 @@ export function chooseAdBriefs(input: {
       ...(optional(input.facts.person, 300) ? { person: optional(input.facts.person, 300) } : {}),
       ...(optional(input.facts.labelText, 80) ? { labelText: optional(input.facts.labelText, 80) } : {}),
       ...(input.styleSetId ? { styleSetId: input.styleSetId } : {}),
+      ...(input.brandMusic ? { brandMusic: input.brandMusic } : {}),
     }
   })
 }
@@ -404,6 +407,8 @@ export function adSetQuoteText(
     quoteRef?: string
     /** ENG-2132: each ad's middle lines, in order. The confirm call passes them back as `benefits`. */
     benefits?: readonly (readonly string[])[]
+    /** ENG-2007 part 2: the caller's offer. Shown, and returned for the yes to pass back as `offer`. */
+    offer?: string
   },
 ): string {
   const count = quote.jobs.length
@@ -414,7 +419,8 @@ export function adSetQuoteText(
   // Always returned (empty lists too), so the yes passes back exactly what was shown, even "none".
   const benefits = detail?.benefits && detail.benefits.length === count ? detail.benefits : null
   const shownBenefits = benefits?.some((lines) => lines.length > 0) ? benefits : null
-  const hookLine = `${hooks ? ` hooks: ${JSON.stringify(hooks)}.` : ''}${benefits ? ` benefits: ${JSON.stringify(benefits)}.` : ''}`
+  const offerLine = detail?.offer ? ` offer: ${JSON.stringify(detail.offer)}.` : ''
+  const hookLine = `${hooks ? ` hooks: ${JSON.stringify(hooks)}.` : ''}${benefits ? ` benefits: ${JSON.stringify(benefits)}.` : ''}${offerLine}`
   const price = `${what} ${quote.usageDollars}. Say yes to start. confirmedUsageCents: ${quote.usageCents}.${refLine}${hookLine} Nothing is posted.`
   if (!detail) return price
   const identity = [
@@ -423,6 +429,7 @@ export function adSetQuoteText(
     detail.imageUrl ? `Image: ${detail.imageUrl}.` : '',
     `Template: ${quote.jobs.map((job) => job.templateId).join(', ')}.`,
     detail.style ? `Style: ${detail.style}.` : '',
+    detail.offer ? `End card offer: "${detail.offer}".` : '',
     hooks
       ? (hooks.length === 1
         ? `Opening line: "${hooks[0]}".`

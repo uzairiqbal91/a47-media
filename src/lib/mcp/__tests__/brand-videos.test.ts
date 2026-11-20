@@ -84,7 +84,110 @@ describe('chooseVideoBrand', () => {
 })
 
 describe('startVideoForBrand', () => {
-  const started = { text: 'Video started.', item: { id: VIDEO, type: 'video', status: 'processing', title: 'p' } }
+  const started = { text: 'Video started.', item: { id: VIDEO, type: 'video' as const, status: 'processing', title: 'p' } }
+
+  const PLAN = '55555555-5555-4555-8555-555555555555'
+  const savedPlan = {
+    id: PLAN,
+    workspaceId: BRAND,
+    brief: { product: 'Everflask', offer: '2 for 1 this week' },
+    plan: {
+      medium: 'video',
+      prompt: 'p',
+      beats: [
+        { startSec: 0, endSec: 3, job: 'hook', onScreen: 'Cold for 24 hours' },
+        { startSec: 12, endSec: 15, job: 'cta', onScreen: 'Shop now' },
+      ],
+      captionStyle: 'headline',
+      hookCaptionStyle: 'word-by-word',
+      captionAnchor: 'upper',
+    },
+    prompts: { plan: 'p', enhanced: null },
+  } as never
+
+  it('ENG-2007 part 2: a planId that is not this person\'s plan is refused before any start', async () => {
+    const start = vi.fn()
+    const loadPlan = vi.fn(async () => null)
+    const result = await startVideoForBrand(service, USER, { prompt: 'A bottle', workspaceId: BRAND, planId: PLAN }, { ...deps(), start, loadPlan })
+    expect(loadPlan).toHaveBeenCalledWith(service, USER, PLAN)
+    expect(start).not.toHaveBeenCalled()
+    expect(result.error).toBe(true)
+    expect(result.text).toContain('That plan was not found')
+  })
+
+  it('ENG-2007 part 2: starts without planId, then saves the plan\'s captions, end card and plan id', async () => {
+    const start = vi.fn(async () => started)
+    const saveCaptions = vi.fn(async () => undefined)
+    const result = await startVideoForBrand(
+      service,
+      USER,
+      { prompt: 'A bottle', workspaceId: BRAND, planId: PLAN },
+      { ...deps(), start, filedBrand: vi.fn(async () => null), loadPlan: vi.fn(async () => savedPlan), saveCaptions },
+    )
+    expect(start).toHaveBeenCalledWith(USER, { prompt: 'A bottle' })
+    expect(saveCaptions).toHaveBeenCalledWith(
+      service,
+      USER,
+      VIDEO,
+      [
+        { role: 'hook', startSec: 0, endSec: 3, text: 'Cold for 24 hours' },
+        { role: 'cta', startSec: 12, endSec: 15, text: 'Shop now' },
+      ],
+      { captionStyle: 'headline', hookCaptionStyle: 'word-by-word', placement: 'upper' },
+      { endCard: { product: 'Everflask', offer: '2 for 1 this week' }, adPlanId: PLAN },
+    )
+    expect(result.text).toMatch(/^Brand: Everflask\./)
+  })
+
+  it('ENG-2007 part 2: a Reel plan is saved with no end card', async () => {
+    const saveCaptions = vi.fn(async () => undefined)
+    const reelPlan = { ...(savedPlan as object), plan: { ...(savedPlan as { plan: object }).plan, mode: 'reel' } } as never
+    await startVideoForBrand(
+      service,
+      USER,
+      { prompt: 'A bottle', workspaceId: BRAND, planId: PLAN },
+      { ...deps(), start: vi.fn(async () => started), filedBrand: vi.fn(async () => null), loadPlan: vi.fn(async () => reelPlan), saveCaptions },
+    )
+    expect((saveCaptions.mock.calls[0] as unknown[])[5]).toEqual({ endCard: undefined, adPlanId: PLAN, noEndCard: true })
+  })
+
+  it('ENG-2007 part 2: a quote saves no captions, and a failed caption save is said', async () => {
+    const saveCaptions = vi.fn(async () => undefined)
+    const loadPlan = vi.fn(async () => savedPlan)
+    const quote = vi.fn(async () => ({ text: 'This would use $1.20. confirmedUsageCents: 120' }))
+    await startVideoForBrand(service, USER, { prompt: 'A bottle', workspaceId: BRAND, planId: PLAN }, { ...deps(), start: quote, loadPlan, saveCaptions })
+    expect(saveCaptions).not.toHaveBeenCalled()
+
+    const failing = vi.fn(async () => { throw new Error('boom') })
+    const result = await startVideoForBrand(
+      service,
+      USER,
+      { prompt: 'A bottle', library: true, planId: PLAN },
+      { ...deps(), start: vi.fn(async () => started), loadPlan, saveCaptions: failing },
+    )
+    expect(result.error).toBeUndefined()
+    expect(result.text).toContain('could not be saved on this video')
+  })
+
+  it('ENG-2007 part 2: a plan made for one brand is refused for another brand before any start', async () => {
+    const start = vi.fn()
+    const saveCaptions = vi.fn()
+    const result = await startVideoForBrand(
+      service,
+      USER,
+      { prompt: 'A bottle', workspaceId: OTHER, planId: PLAN },
+      {
+        ...deps({ choose: { ok: true, workspaceId: OTHER, name: 'Other brand' } as AdBrandWorkspace }),
+        start,
+        loadPlan: vi.fn(async () => savedPlan),
+        saveCaptions,
+      },
+    )
+    expect(start).not.toHaveBeenCalled()
+    expect(saveCaptions).not.toHaveBeenCalled()
+    expect(result.error).toBe(true)
+    expect(result.text).toContain('made for another brand')
+  })
 
   it('asks before any start when there are several brands', async () => {
     const start = vi.fn()

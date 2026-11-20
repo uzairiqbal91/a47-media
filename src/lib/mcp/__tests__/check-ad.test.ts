@@ -1,6 +1,8 @@
 /**
  * @vitest-environment node
  */
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
@@ -8,19 +10,32 @@ import { AdReviewUnreadable, type AdReview, type AdReviewBrand, type ReelReview,
 import { LINK_SERVER_ERROR } from '@/lib/mcp/b2c-media-links'
 import {
   adCheckData,
+  CHECK_AD_UNKNOWN_CHARGE_ALERT,
   CHECK_AD_ID_NOT_FOUND,
   checkAd,
   checkAdChargeId,
   checkAdQuoteText,
   formatAdCheck,
+  refundHold,
   quoteClipPath,
   reviewStoredAd,
   StoredAdUnavailable,
   usageDifferenceDedupeId,
   type CheckAdInput,
 } from '@/lib/mcp/check-ad'
+import {
+  HOLD_CLEANUP_GRACE_MS,
+  HOLD_CLEANUP_LOOKBACK_MS,
+  HOLD_CLEANUP_MAX_QUOTES,
+  HOLD_CLEANUP_MAX_REFUNDS,
+  HOLD_CLEANUP_SETTLE_DELAY_MS,
+  settleExpiredCheckAdHolds,
+} from '@/lib/mcp/check-ad-hold-cleanup'
 import { REEL_MODE_STAFF_ONLY } from '@/lib/mcp/reel-mode'
 import { AD_REVIEW_HOLD_CENTS, usageCents } from '@/lib/usage/prices'
+
+// No urgent-alert email or bell from a test: `refund_failure` is an urgent kind.
+vi.mock('@/lib/ops/notify-urgent-alert', () => ({ noticeAfterReport: async () => null }))
 
 const CALLER = '33333333-3333-4333-8333-333333333333'
 const OTHER = '44444444-4444-4444-8444-444444444444'
@@ -43,6 +58,7 @@ type Query = { table: string; filters: Filters; mode: 'maybe' | 'single' }
 type RpcArgs = Record<string, unknown>
 type RpcResult = { data: unknown; error: { message: string } | null }
 type LedgerRow = { publisher_id: string; type: 'deduction' | 'refund'; dedupe_id: string; amount: number }
+type Filter = { op: 'eq' | 'gt' | 'in' | 'lt' | 'gte' | 'like'; column: string; value: unknown }
 
 function reviewFixture(over: Partial<AdReview['checks']['hook']> = {}): AdReview {
   const pass = { pass: true, reason: 'Fine.' }
@@ -87,6 +103,7 @@ function fakeClient(
   const rpcArgs: Array<{ name: string; args: RpcArgs }> = []
   const ledger: LedgerRow[] = []
   const ledgerReads = { fail: false, count: 0 }
+  const quoteReads = { fail: false }
   function defaultRpc(name: string, args: RpcArgs): RpcResult {
     if (name === 'is_staff') return { data: false, error: null }
     if (name === 'deduct_credits') {
@@ -135,12 +152,82 @@ function fakeClient(
   }
   const downloads: string[] = []
   const quoteRows: Array<Record<string, unknown>> = []
-  function matches(row: Record<string, unknown>, filters: { op: 'eq' | 'gt'; column: string; value: unknown }[]) {
+  function matches(row: Record<string, unknown>, filters: Filter[]) {
     return filters.every((filter) => {
       const value = row[filter.column]
       if (filter.op === 'eq') return value === filter.value
-      return typeof value === 'string' && typeof filter.value === 'string' && value > filter.value
+      if (filter.op === 'in') return Array.isArray(filter.value) && filter.value.includes(value)
+      if (typeof value !== 'string' || typeof filter.value !== 'string') return false
+      if (filter.op === 'like') {
+        const pattern = filter.value.split('%').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*')
+        return new RegExp(`^${pattern}$`, 's').test(value)
+      }
+      if (filter.op === 'gt') return value > filter.value
+      if (filter.op === 'lt') return value < filter.value
+      return value >= filter.value
     })
+  }
+  /** ENG-2055: `ops_alerts`, enough for `reportOpsAlert` and the hold cleanup's resolve. */
+  const alerts: Array<Record<string, unknown>> = []
+  function alertApi() {
+    const filters: Filter[] = []
+    let limit = Infinity
+    let action: { kind: 'select' } | { kind: 'insert'; row: Record<string, unknown> } | { kind: 'update'; patch: Record<string, unknown> } = { kind: 'select' }
+    const run = () => {
+      if (action.kind === 'insert') {
+        const row = { id: `alert-${alerts.length + 1}`, occurrence_count: 1, status: 'open', resolved_at: null, ...action.row }
+        alerts.push(row)
+        return { data: [{ id: row.id }], error: null }
+      }
+      const hits = alerts.filter((row) => matches(row, filters))
+      if (action.kind === 'update') {
+        for (const row of hits) Object.assign(row, action.patch)
+        return { data: hits.map((row) => ({ id: row.id })), error: null }
+      }
+      return { data: hits.slice(0, limit).map((row) => ({ ...row })), error: null }
+    }
+    const chain = {
+      select: () => chain,
+      insert: (row: Record<string, unknown>) => {
+        action = { kind: 'insert', row }
+        return chain
+      },
+      update: (patch: Record<string, unknown>) => {
+        action = { kind: 'update', patch }
+        return chain
+      },
+      eq: (column: string, value: unknown) => {
+        filters.push({ op: 'eq', column, value })
+        return chain
+      },
+      in: (column: string, value: unknown[]) => {
+        filters.push({ op: 'in', column, value })
+        return chain
+      },
+      lt: (column: string, value: unknown) => {
+        filters.push({ op: 'lt', column, value })
+        return chain
+      },
+      gte: (column: string, value: unknown) => {
+        filters.push({ op: 'gte', column, value })
+        return chain
+      },
+      like: (column: string, value: unknown) => {
+        filters.push({ op: 'like', column, value })
+        return chain
+      },
+      order: () => chain,
+      limit: (n: number) => {
+        limit = n
+        return chain
+      },
+      maybeSingle: async () => {
+        const { data } = run()
+        return { data: data[0] ?? null, error: null }
+      },
+      then: (resolve: (value: unknown) => unknown, reject?: (error: unknown) => unknown) => Promise.resolve(run()).then(resolve, reject),
+    }
+    return chain
   }
   function quoteApi() {
     return {
@@ -153,7 +240,8 @@ function fakeClient(
         return chain
       },
       select() {
-        const filters: { op: 'eq' | 'gt'; column: string; value: unknown }[] = []
+        const filters: Filter[] = []
+        let limit = Infinity
         const chain = {
           eq: (column: string, value: unknown) => {
             filters.push({ op: 'eq', column, value })
@@ -163,15 +251,41 @@ function fakeClient(
             filters.push({ op: 'gt', column, value })
             return chain
           },
+          in: (column: string, value: unknown[]) => {
+            filters.push({ op: 'in', column, value })
+            return chain
+          },
+          lt: (column: string, value: unknown) => {
+            filters.push({ op: 'lt', column, value })
+            return chain
+          },
+          gte: (column: string, value: unknown) => {
+            filters.push({ op: 'gte', column, value })
+            return chain
+          },
+          order: () => chain,
+          limit: (n: number) => {
+            limit = n
+            return chain
+          },
           maybeSingle: async () => {
             const row = quoteRows.find((candidate) => matches(candidate, filters))
             return { data: row ? { ...row } : null, error: null }
+          },
+          // ENG-2055: the hold cleanup's list read.
+          then: (resolve: (value: unknown) => unknown, reject?: (error: unknown) => unknown) => {
+            if (quoteReads.fail) return Promise.resolve({ data: null, error: { message: 'quotes down' } }).then(resolve, reject)
+            const rows = quoteRows
+              .filter((candidate) => matches(candidate, filters))
+              .sort((a, b) => String(a.expires_at).localeCompare(String(b.expires_at)))
+              .slice(0, limit)
+            return Promise.resolve({ data: rows.map((row) => ({ ...row })), error: null }).then(resolve, reject)
           },
         }
         return chain
       },
       update(patch: Record<string, unknown>) {
-        const filters: { op: 'eq' | 'gt'; column: string; value: unknown }[] = []
+        const filters: Filter[] = []
         const chain = {
           eq: (column: string, value: unknown) => {
             filters.push({ op: 'eq', column, value })
@@ -201,8 +315,11 @@ function fakeClient(
     ledgerReads,
     downloads,
     quoteRows,
+    quoteReads,
+    alerts,
     from(table: string) {
       if (table === 'check_ad_quotes') return quoteApi()
+      if (table === 'ops_alerts') return alertApi()
       if (table === 'credit_transactions') return ledgerApi()
       const filters: Filters = {}
       const chain = {
@@ -1551,5 +1668,541 @@ describe('checkAd in Reel mode (ENG-2037)', () => {
     expect(reviewReel).not.toHaveBeenCalled()
     expect(client.queries).toEqual([])
     expect(client.rpcs).toEqual([])
+  })
+})
+
+describe('settleExpiredCheckAdHolds (ENG-2055)', () => {
+  const START = 1_700_000_000_000
+  const QUOTE_TTL = 15 * 60 * 1000
+  const afterGrace = (expiresAt: number) => new Date(expiresAt + HOLD_CLEANUP_GRACE_MS + 60_000)
+  type Client = ReturnType<typeof fakeClient>
+
+  function mediaClient(onRpc?: Parameters<typeof fakeClient>[1]) {
+    return fakeClient((table, filters) => {
+      if (table === 'ai_video_generations' && filters.publisher_id === CALLER) return { data: mediaRow(CALLER), error: null }
+      return { data: null, error: null }
+    }, onRpc)
+  }
+
+  /** The ENG-2049 case: the charge commits (or not), the answer is lost, and the ledger cannot be read either. */
+  async function lostCharge(landed = true) {
+    let deducts = 0
+    const holder: { client: Client | null } = { client: null }
+    const client = mediaClient((name, args, ledger) => {
+      if (name === 'deduct_credits' && deducts++ === 0) {
+        if (landed) ledger.push({ publisher_id: CALLER, type: 'deduction', dedupe_id: String(args.p_dedupe_id), amount: -Number(args.p_amount) })
+        if (holder.client) holder.client.ledgerReads.fail = true
+        throw new Error('fetch failed')
+      }
+      return undefined
+    })
+    holder.client = client
+    let now = START
+    const review = vi.fn(async () => reviewFixture())
+    const options = {
+      client: client as unknown as SupabaseClient,
+      actor: staff,
+      review,
+      now: () => now,
+      prepareVideo: async () => ({ path: '/tmp/ad.mp4', cleanup: async () => undefined }),
+    }
+    const quoted = await checkAd(CALLER, { mediaId: MEDIA }, options)
+    const quoteId = quoteIdFrom(quoted.text)
+    const lost = await checkAd(CALLER, { mediaId: MEDIA, quoteId }, options)
+    expect(lost.text).toContain('could not tell')
+    client.ledgerReads.fail = false
+    const expiresAt = START + QUOTE_TTL
+    return { client, quoteId, options, review, expiresAt, setNow: (value: number) => { now = value } }
+  }
+
+  /** A quote row written straight in, with a hold landed on the given attempts. */
+  function abandoned(client: Client, quoteId: string, expiresAt: number, over: Record<string, unknown> = {}, attempts = [0]) {
+    client.quoteRows.push({
+      quote_id: quoteId, publisher_id: CALLER, clip_kind: 'media', clip_id: MEDIA, clip_path: `${CALLER}/clip.mp4`,
+      platform: 'tiktok', cents: AD_REVIEW_HOLD_CENTS, expires_at: new Date(expiresAt).toISOString(), state: 'quoted',
+      result_text: null, ...over,
+    })
+    for (const n of attempts) {
+      client.ledger.push({ publisher_id: CALLER, type: 'deduction', dedupe_id: checkAdChargeId(quoteId, n), amount: -AD_REVIEW_HOLD_CENTS })
+    }
+  }
+
+  const run = (client: Client, now: Date) => settleExpiredCheckAdHolds(client as unknown as SupabaseClient, { now })
+  const refundsOf = (client: Client) => client.rpcArgs.filter((call) => call.name === 'refund_usage_difference')
+  const net = (client: Client) => client.ledger.reduce((sum, row) => sum + row.amount, 0)
+  const qid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+
+  it('gives back a landed hold that nobody retried, once and in full, and closes its alert', async () => {
+    const { client, quoteId, expiresAt } = await lostCharge()
+    const chargeId = checkAdChargeId(quoteId, 0)
+    expect(client.quoteRows.find((row) => row.quote_id === quoteId)?.state).toBe('quoted')
+    expect(client.alerts).toEqual([expect.objectContaining({ kind: CHECK_AD_UNKNOWN_CHARGE_ALERT, dedupe_key: chargeId, status: 'open' })])
+    expect(net(client)).toBe(-AD_REVIEW_HOLD_CENTS)
+
+    const summary = await run(client, afterGrace(expiresAt))
+    expect(summary).toMatchObject({ scanned: 1, refunded: 1, failed: 0, unreadable: 0, alertsResolved: 1 })
+    // The same path and key as the check's own give-back.
+    expect(refundsOf(client).map((call) => call.args)).toEqual([
+      expect.objectContaining({
+        p_dedupe_id: `${chargeId}:returned`,
+        p_amount: AD_REVIEW_HOLD_CENTS,
+        p_usage_ref: `dd:${chargeId}`,
+        p_description: 'Ad check returned',
+      }),
+    ])
+    expect(net(client)).toBe(0)
+    expect(client.alerts[0]).toMatchObject({ status: 'resolved', resolved_by: null })
+    expect(String((client.alerts[0].context as Record<string, unknown>).autoResolved)).toContain('gave the hold back')
+    // The job never writes the quote row.
+    expect(client.quoteRows.find((row) => row.quote_id === quoteId)?.state).toBe('quoted')
+  })
+
+  it('changes nothing on a second run, and a late retry of the quote is refused and never charged', async () => {
+    const { client, quoteId, options, review, expiresAt, setNow } = await lostCharge()
+    const at = afterGrace(expiresAt)
+    await run(client, at)
+    const again = await run(client, at)
+    expect(again).toMatchObject({ scanned: 1, refunded: 0, alreadyClosed: 1, alertsResolved: 0 })
+    expect(client.ledger.filter((row) => row.type === 'refund')).toHaveLength(1)
+
+    setNow(at.getTime())
+    const late = await checkAd(CALLER, { mediaId: MEDIA, quoteId }, options)
+    expect(late.text).toContain('expired')
+    expect(review).not.toHaveBeenCalled()
+    expect(client.rpcs.filter((name) => name === 'deduct_credits')).toHaveLength(1)
+    expect(net(client)).toBe(0)
+  })
+
+  it('gives back one hold once when two runs overlap', async () => {
+    const { client, expiresAt } = await lostCharge()
+    const at = afterGrace(expiresAt)
+    await Promise.all([run(client, at), run(client, at)])
+    // Both may call; the key lets one row through, and the other is answered -1 with no money moved.
+    expect(client.ledger.filter((row) => row.type === 'refund')).toHaveLength(1)
+    expect(net(client)).toBe(0)
+    expect(client.alerts.filter((row) => row.kind === 'refund_failure')).toHaveLength(0)
+  })
+
+  it('never reads a quote before it is past expiry by the grace, so a check in progress is never refunded under', async () => {
+    const client = mediaClient()
+    let now = START
+    let midCheck: Awaited<ReturnType<typeof settleExpiredCheckAdHolds>> | null = null
+    const review = vi.fn(async () => {
+      // Confirmed one second before expiry; the check is still running 4 minutes after expiry
+      // (the MCP function may run 300 s) when the job fires.
+      midCheck = await run(client, new Date(START + QUOTE_TTL + 4 * 60_000))
+      return reviewFixture()
+    })
+    const options = {
+      client: client as unknown as SupabaseClient,
+      actor: staff,
+      review,
+      now: () => now,
+      prepareVideo: async () => ({ path: '/tmp/ad.mp4', cleanup: async () => undefined }),
+    }
+    const quoted = await checkAd(CALLER, { mediaId: MEDIA }, options)
+    const quoteId = quoteIdFrom(quoted.text)
+    now = START + QUOTE_TTL - 1000
+    const done = await checkAd(CALLER, { mediaId: MEDIA, quoteId }, options)
+    expect(done.error).toBeUndefined()
+    expect(midCheck).toMatchObject({ scanned: 0, refunded: 0 })
+    expect(client.quoteRows.find((row) => row.quote_id === quoteId)?.state).toBe('done')
+
+    // Later runs never read a finished quote: its settle kept the real cost.
+    const later = await run(client, afterGrace(START + QUOTE_TTL))
+    expect(later.scanned).toBe(0)
+    expect(net(client)).toBe(-usageCents(0.012))
+  })
+
+  it('never touches a done quote, even one with a charge left on it', async () => {
+    const client = mediaClient()
+    abandoned(client, qid(1), START, { state: 'done', result_text: 'stored' })
+    const summary = await run(client, afterGrace(START))
+    expect(summary.scanned).toBe(0)
+    expect(refundsOf(client)).toHaveLength(0)
+  })
+
+  it('gives back a hold left by a check that died while claimed, once its function cannot be running', async () => {
+    const client = mediaClient()
+    abandoned(client, qid(1), START, { state: 'claimed' })
+    const early = await run(client, new Date(START + HOLD_CLEANUP_GRACE_MS - 1000))
+    expect(early.scanned).toBe(0)
+    const summary = await run(client, afterGrace(START))
+    expect(summary).toMatchObject({ scanned: 1, refunded: 1 })
+    expect(net(client)).toBe(0)
+  })
+
+  it('shares one key with the check\'s own give-back, so whichever runs second gives nothing', async () => {
+    const client = mediaClient()
+    abandoned(client, qid(1), START, { state: 'claimed' })
+    await run(client, afterGrace(START))
+    // A check that somehow outlived its function and failed now runs its own give-back.
+    expect(await refundHold(client as unknown as SupabaseClient, CALLER, checkAdChargeId(qid(1), 0))).toBe('returned')
+    expect(client.ledger.filter((row) => row.type === 'refund')).toHaveLength(1)
+    expect(net(client)).toBe(0)
+  })
+
+  it('gives back the kept cents of a check that settled but never saved its result (row stayed claimed)', async () => {
+    const client = mediaClient()
+    abandoned(client, qid(1), START, { state: 'claimed' })
+    const chargeId = checkAdChargeId(qid(1), 0)
+    client.ledger.push({ publisher_id: CALLER, type: 'refund', dedupe_id: usageDifferenceDedupeId(chargeId), amount: AD_REVIEW_HOLD_CENTS - 3 })
+    const summary = await run(client, afterGrace(START))
+    expect(summary).toMatchObject({ scanned: 1, refunded: 1, alreadyClosed: 0 })
+    expect(refundsOf(client).map((call) => [call.args.p_dedupe_id, call.args.p_amount])).toEqual([[`${chargeId}:returned`, 3]])
+    expect(net(client)).toBe(0)
+  })
+
+  it('leaves a charge whose settle already returned the whole hold', async () => {
+    const client = mediaClient()
+    abandoned(client, qid(1), START, { state: 'claimed' })
+    const chargeId = checkAdChargeId(qid(1), 0)
+    client.ledger.push({ publisher_id: CALLER, type: 'refund', dedupe_id: usageDifferenceDedupeId(chargeId), amount: AD_REVIEW_HOLD_CENTS })
+    expect(await run(client, afterGrace(START))).toMatchObject({ refunded: 0, alreadyClosed: 1 })
+    expect(refundsOf(client)).toHaveLength(0)
+  })
+
+  it('refunds nothing when the deduction amount cannot be read, and settles on a later run', async () => {
+    const client = mediaClient()
+    abandoned(client, qid(1), START)
+    const chargeId = checkAdChargeId(qid(1), 0)
+    const row = client.ledger.find((r: { dedupe_id: string; type: string }) => r.dedupe_id === chargeId && r.type === 'deduction') as { amount?: number }
+    const real = row.amount
+    row.amount = undefined
+    expect(await run(client, afterGrace(START))).toMatchObject({ unreadable: 1, refunded: 0 })
+    expect(refundsOf(client)).toHaveLength(0)
+    row.amount = real
+    expect(await run(client, afterGrace(START))).toMatchObject({ refunded: 1 })
+    expect(net(client)).toBe(0)
+  })
+
+  it('gives back only the attempt still held when an earlier one was already returned', async () => {
+    const client = mediaClient()
+    abandoned(client, qid(1), START, {}, [0, 1])
+    const first = checkAdChargeId(qid(1), 0)
+    client.ledger.push({ publisher_id: CALLER, type: 'refund', dedupe_id: usageDifferenceDedupeId(`${first}:returned`), amount: AD_REVIEW_HOLD_CENTS })
+    const summary = await run(client, afterGrace(START))
+    expect(summary).toMatchObject({ refunded: 1, alreadyClosed: 1 })
+    expect(refundsOf(client).map((call) => call.args.p_dedupe_id)).toEqual([`${checkAdChargeId(qid(1), 1)}:returned`])
+    expect(net(client)).toBe(0)
+  })
+
+  it('creates no refund for a charge that never landed, and closes its alert as nothing taken', async () => {
+    const { client, expiresAt } = await lostCharge(false)
+    expect(client.ledger).toHaveLength(0)
+    const summary = await run(client, afterGrace(expiresAt))
+    expect(summary).toMatchObject({ scanned: 1, notCharged: 1, refunded: 0, alertsResolved: 1 })
+    expect(refundsOf(client)).toHaveLength(0)
+    expect(String((client.alerts[0].context as Record<string, unknown>).autoResolved)).toContain('no charge landed')
+  })
+
+  it('refunds nothing while the ledger cannot be read, and settles on the next run', async () => {
+    const { client, expiresAt } = await lostCharge()
+    const at = afterGrace(expiresAt)
+    client.ledgerReads.fail = true
+    const blind = await run(client, at)
+    expect(blind).toMatchObject({ scanned: 1, unreadable: 1, refunded: 0, alertsResolved: 0 })
+    expect(refundsOf(client)).toHaveLength(0)
+    expect(client.alerts[0].status).toBe('open')
+
+    client.ledgerReads.fail = false
+    const next = await run(client, at)
+    expect(next).toMatchObject({ refunded: 1, alertsResolved: 1 })
+    expect(net(client)).toBe(0)
+  })
+
+  it('refunds nothing when the give-back read fails after the charge read', async () => {
+    const client = mediaClient()
+    abandoned(client, qid(1), START)
+    const before = client.ledgerReads.count
+    const from = client.from.bind(client)
+    client.from = ((table: string) => {
+      if (table === 'credit_transactions') client.ledgerReads.fail = client.ledgerReads.count === before + 1
+      return from(table)
+    }) as typeof client.from
+    const summary = await run(client, afterGrace(START))
+    expect(summary).toMatchObject({ unreadable: 1, refunded: 0 })
+    expect(refundsOf(client)).toHaveLength(0)
+  })
+
+  it('keeps the alert open when the give-back fails, then closes it and the refund alert on the next run', async () => {
+    let refuse = true
+    const { client, quoteId, expiresAt } = await lostCharge()
+    const rpc = client.rpc.bind(client)
+    client.rpc = (async (name: string, args: RpcArgs = {}) => {
+      if (name === 'refund_usage_difference' && refuse) return { data: null, error: { message: 'boom' } }
+      return rpc(name, args)
+    }) as typeof client.rpc
+    const at = afterGrace(expiresAt)
+    const failed = await run(client, at)
+    expect(failed).toMatchObject({ refunded: 0, failed: 1, alertsResolved: 0 })
+    expect(client.alerts.map((row) => [row.kind, row.dedupe_key, row.status])).toEqual([
+      [CHECK_AD_UNKNOWN_CHARGE_ALERT, checkAdChargeId(quoteId, 0), 'open'],
+      ['refund_failure', checkAdChargeId(quoteId, 0), 'open'],
+    ])
+
+    refuse = false
+    const next = await run(client, at)
+    expect(next).toMatchObject({ refunded: 1, alertsResolved: 2 })
+    expect(client.alerts.map((row) => row.status)).toEqual(['resolved', 'resolved'])
+    expect(net(client)).toBe(0)
+  })
+
+  it('gives back at most the cap per run and leaves the rest for the next run', async () => {
+    const client = mediaClient()
+    for (let n = 0; n <= HOLD_CLEANUP_MAX_REFUNDS; n += 1) abandoned(client, qid(n), START)
+    const at = afterGrace(START)
+    const first = await run(client, at)
+    expect(first).toMatchObject({ refunded: HOLD_CLEANUP_MAX_REFUNDS, deferred: 1 })
+    const second = await run(client, at)
+    expect(second).toMatchObject({ refunded: 1, deferred: 0, alreadyClosed: HOLD_CLEANUP_MAX_REFUNDS })
+    expect(net(client)).toBe(0)
+  })
+
+  it('reads only quotes from the lookback window, and fails the run when quotes cannot be read', async () => {
+    const client = mediaClient()
+    const now = new Date(START + HOLD_CLEANUP_LOOKBACK_MS + 60_000)
+    abandoned(client, qid(1), START - 60_000)
+    expect((await run(client, now)).scanned).toBe(0)
+    client.quoteReads.fail = true
+    await expect(run(client, now)).rejects.toThrow('quote read failed')
+  })
+
+  it('counts only this person\'s ledger rows', async () => {
+    const client = mediaClient()
+    abandoned(client, qid(1), START, {}, [])
+    client.ledger.push({ publisher_id: OTHER, type: 'deduction', dedupe_id: checkAdChargeId(qid(1), 0), amount: -AD_REVIEW_HOLD_CENTS })
+    expect(await run(client, afterGrace(START))).toMatchObject({ notCharged: 1, refunded: 0 })
+  })
+
+  describe('finished checks whose settle failed (Andre, 17 Nov)', () => {
+    const EXACT = usageCents(0.012)
+    const UNUSED = AD_REVIEW_HOLD_CENTS - EXACT
+    /** When the settle alert was last raised: inside the quote's 15 minutes. */
+    const RAISED = START + QUOTE_TTL - 60_000
+    const ready = new Date(RAISED + HOLD_CLEANUP_SETTLE_DELAY_MS + 60_000)
+    const settleMessage = (cents: number) => `Exact-cost settle of ${cents} cents FAILED (Ad check unused usage)`
+
+    /** A real check that gave its result, then failed to give back what it did not use. */
+    async function settleFailed() {
+      let settleFails = true
+      const client = mediaClient((name) => {
+        if (name === 'refund_usage_difference' && settleFails) {
+          settleFails = false
+          return { data: null, error: { message: 'settle down' } }
+        }
+        return undefined
+      })
+      const options = {
+        client: client as unknown as SupabaseClient,
+        actor: staff,
+        review: vi.fn(async () => reviewFixture()),
+        now: () => START,
+        prepareVideo: async () => ({ path: '/tmp/ad.mp4', cleanup: async () => undefined }),
+      }
+      const quoted = await checkAd(CALLER, { mediaId: MEDIA }, options)
+      const quoteId = quoteIdFrom(quoted.text)
+      const done = await checkAd(CALLER, { mediaId: MEDIA, quoteId }, options)
+      expect(done.error).toBeUndefined()
+      const chargeId = checkAdChargeId(quoteId, 0)
+      const alert = client.alerts.find((row) => row.kind === 'refund_failure' && row.dedupe_key === chargeId)
+      expect(alert).toMatchObject({ status: 'open', message: settleMessage(UNUSED), context: expect.objectContaining({ exactCents: EXACT }) })
+      // The real table stamps this; the fake does not.
+      alert!.last_seen_at = new Date(RAISED).toISOString()
+      return { client, quoteId, chargeId, alert: alert! }
+    }
+
+    /** A settle alert written straight in, for a hold landed on the ledger. */
+    function settleAlert(client: Client, chargeId: string, context: Record<string, unknown>, message = settleMessage(UNUSED)) {
+      client.ledger.push({ publisher_id: CALLER, type: 'deduction', dedupe_id: chargeId, amount: -AD_REVIEW_HOLD_CENTS })
+      const row = {
+        id: `alert-${client.alerts.length + 1}`, kind: 'refund_failure', dedupe_key: chargeId, message, status: 'open',
+        last_seen_at: new Date(RAISED).toISOString(),
+        context: { rpc: 'refund_usage_difference', publisherId: CALLER, holdCents: AD_REVIEW_HOLD_CENTS, exactCents: EXACT, ...context },
+      }
+      client.alerts.push(row)
+      return row
+    }
+
+    it('gives back the unused part once with the settle key, keeps the real cost, and closes the alert', async () => {
+      const { client, quoteId, chargeId, alert } = await settleFailed()
+      expect(client.quoteRows.find((row) => row.quote_id === quoteId)?.state).toBe('done')
+      expect(net(client)).toBe(-AD_REVIEW_HOLD_CENTS)
+
+      const summary = await run(client, ready)
+      expect(summary).toMatchObject({ scanned: 0, finishedChecks: 1, refunded: 1, failed: 0, alertsResolved: 1 })
+      expect(refundsOf(client).at(-1)?.args).toEqual(expect.objectContaining({
+        p_dedupe_id: chargeId,
+        p_amount: UNUSED,
+        p_description: 'Ad check unused usage',
+        p_usage_ref: `dd:${chargeId}`,
+      }))
+      expect(net(client)).toBe(-EXACT)
+      expect(alert).toMatchObject({ status: 'resolved', resolved_by: null })
+      expect(String((alert.context as Record<string, unknown>).autoResolved)).toContain(`kept its real cost (${EXACT} cents)`)
+      expect(client.quoteRows.find((row) => row.quote_id === quoteId)?.state).toBe('done')
+
+      const again = await run(client, ready)
+      expect(again).toMatchObject({ finishedChecks: 0, refunded: 0 })
+      expect(net(client)).toBe(-EXACT)
+    })
+
+    it('waits until the quote has expired by the grace, so no retry or running check shares the charge', async () => {
+      const { client } = await settleFailed()
+      const early = await run(client, new Date(RAISED + HOLD_CLEANUP_SETTLE_DELAY_MS - 60_000))
+      expect(early).toMatchObject({ finishedChecks: 0, refunded: 0 })
+      expect(net(client)).toBe(-AD_REVIEW_HOLD_CENTS)
+      expect(HOLD_CLEANUP_SETTLE_DELAY_MS).toBeGreaterThanOrEqual(QUOTE_TTL + HOLD_CLEANUP_GRACE_MS)
+    })
+
+    it('leaves a check that also failed its full give-back, a settle with no cost, and another tool\'s alert', async () => {
+      const client = mediaClient()
+      settleAlert(client, checkAdChargeId(qid(1), 0), { refundCents: AD_REVIEW_HOLD_CENTS })
+      settleAlert(client, checkAdChargeId(qid(2), 0), { exactCents: undefined })
+      settleAlert(client, checkAdChargeId(qid(3), 0), {}, 'Exact-cost settle of 60 cents FAILED (Video enhance unused usage)')
+      const summary = await run(client, ready)
+      expect(summary).toMatchObject({ finishedChecks: 0, refunded: 0 })
+      expect(refundsOf(client)).toHaveLength(0)
+      expect(client.alerts.map((row) => row.status)).toEqual(['open', 'open', 'open'])
+    })
+
+    it('closes the alert without money when the settle or a full give-back already landed', async () => {
+      const client = mediaClient()
+      const settled = checkAdChargeId(qid(1), 0)
+      const returned = checkAdChargeId(qid(2), 0)
+      settleAlert(client, settled, {})
+      settleAlert(client, returned, {})
+      client.ledger.push({ publisher_id: CALLER, type: 'refund', dedupe_id: usageDifferenceDedupeId(settled), amount: UNUSED })
+      client.ledger.push({ publisher_id: CALLER, type: 'refund', dedupe_id: usageDifferenceDedupeId(`${returned}:returned`), amount: AD_REVIEW_HOLD_CENTS })
+      const summary = await run(client, ready)
+      expect(summary).toMatchObject({ finishedChecks: 2, refunded: 0, alreadyClosed: 2, alertsResolved: 2 })
+      expect(refundsOf(client)).toHaveLength(0)
+    })
+
+    it('finds its alert behind a full page of other tools\' open refund alerts', async () => {
+      const client = mediaClient()
+      for (let n = 0; n < 200; n += 1) {
+        client.alerts.push({
+          id: `other-${n}`, kind: 'refund_failure', dedupe_key: `gen-${n}`, status: 'open',
+          message: 'Exact-cost settle of 60 cents FAILED (Video enhance unused usage)',
+          last_seen_at: new Date(RAISED - 60_000).toISOString(),
+          context: { rpc: 'refund_usage_difference', publisherId: CALLER, exactCents: 5 },
+        })
+      }
+      const alert = settleAlert(client, checkAdChargeId(qid(1), 0), {})
+      expect(await run(client, ready)).toMatchObject({ finishedChecks: 1, refunded: 1 })
+      expect(alert.status).toBe('resolved')
+      expect(net(client)).toBe(-EXACT)
+    })
+
+    it('keeps the whole hold when the recorded cost used all of it, and leaves the alert to staff', async () => {
+      const client = mediaClient()
+      const alert = settleAlert(client, checkAdChargeId(qid(1), 0), { exactCents: AD_REVIEW_HOLD_CENTS })
+      expect(await run(client, ready)).toMatchObject({ finishedChecks: 1, refunded: 0, alreadyClosed: 1 })
+      expect(refundsOf(client)).toHaveLength(0)
+      expect(alert.status).toBe('open')
+    })
+
+    it('never gives back on another person\'s ledger row, or while the ledger cannot be read', async () => {
+      const client = mediaClient()
+      const chargeId = checkAdChargeId(qid(1), 0)
+      settleAlert(client, chargeId, {})
+      client.ledger[0].publisher_id = OTHER
+      expect(await run(client, ready)).toMatchObject({ finishedChecks: 1, unreadable: 1, refunded: 0 })
+
+      client.ledger[0].publisher_id = CALLER
+      client.ledgerReads.fail = true
+      expect(await run(client, ready)).toMatchObject({ finishedChecks: 1, unreadable: 1, refunded: 0 })
+      expect(refundsOf(client)).toHaveLength(0)
+
+      client.ledgerReads.fail = false
+      expect(await run(client, ready)).toMatchObject({ refunded: 1 })
+      expect(net(client)).toBe(-EXACT)
+    })
+
+    it('keeps the alert open when the replayed settle fails, and gives it back on the next run', async () => {
+      const { client, alert } = await settleFailed()
+      const rpc = client.rpc.bind(client)
+      let refuse = true
+      client.rpc = (async (name: string, args: RpcArgs = {}) => {
+        if (name === 'refund_usage_difference' && refuse) return { data: null, error: { message: 'boom' } }
+        return rpc(name, args)
+      }) as typeof client.rpc
+      expect(await run(client, ready)).toMatchObject({ finishedChecks: 1, failed: 1, refunded: 0, alertsResolved: 0 })
+      expect(alert.status).toBe('open')
+      refuse = false
+      expect(await run(client, ready)).toMatchObject({ refunded: 1, alertsResolved: 1 })
+      expect(net(client)).toBe(-EXACT)
+    })
+  })
+
+  it('still reports the run when the alerts cannot be read, and gives back nothing on a finished check', async () => {
+    const { client, expiresAt } = await lostCharge()
+    const from = client.from.bind(client)
+    client.from = ((table: string) => {
+      if (table !== 'ops_alerts') return from(table)
+      const down = { data: null, error: { message: 'alerts down' } }
+      const chain: Record<string, unknown> = {}
+      for (const name of ['select', 'eq', 'in', 'lt', 'gte', 'like', 'order', 'limit']) chain[name] = () => chain
+      chain.then = (resolve: (value: unknown) => unknown) => Promise.resolve(down).then(resolve)
+      return chain
+    }) as typeof client.from
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const summary = await run(client, new Date(expiresAt + HOLD_CLEANUP_SETTLE_DELAY_MS + 60_000))
+    err.mockRestore()
+    // The quote path's give-back still happened and is reported; the finished-check path read nothing.
+    expect(summary).toMatchObject({ refunded: 1, finishedChecks: 0, unreadable: 1 })
+    expect(net(client)).toBe(0)
+  })
+
+  describe('the one-off catch-up (Andre, 17 Nov)', () => {
+    it('reads back past the 3-day look-back when asked, and only then', async () => {
+      const client = mediaClient()
+      const now = new Date(START + HOLD_CLEANUP_LOOKBACK_MS + 24 * 60 * 60 * 1000)
+      abandoned(client, qid(1), START)
+      expect(await run(client, now)).toMatchObject({ scanned: 0, refunded: 0 })
+      const caughtUp = await settleExpiredCheckAdHolds(client as unknown as SupabaseClient, { now, since: new Date(START - 60_000) })
+      expect(caughtUp).toMatchObject({ scanned: 1, refunded: 1 })
+      expect(net(client)).toBe(0)
+    })
+
+    it('pages through more quotes than one run reads, and never skips one that shares the page\'s last timestamp', async () => {
+      const client = mediaClient()
+      for (let n = 0; n < HOLD_CLEANUP_MAX_QUOTES; n += 1) abandoned(client, qid(n), START + n * 1000, {}, [])
+      // Two quotes expire in the same millisecond, across the page boundary; the second holds a charge.
+      const boundary = START + (HOLD_CLEANUP_MAX_QUOTES - 1) * 1000
+      abandoned(client, qid(HOLD_CLEANUP_MAX_QUOTES), boundary)
+      const at = afterGrace(boundary)
+      const first = await run(client, at)
+      expect(first).toMatchObject({ scanned: HOLD_CLEANUP_MAX_QUOTES, truncated: true })
+      expect(first.nextAfter).toBe(new Date(boundary).toISOString())
+      const second = await settleExpiredCheckAdHolds(client as unknown as SupabaseClient, { now: at, after: first.nextAfter })
+      // The boundary is read again (harmless), and the tied quote is not lost.
+      expect(second).toMatchObject({ scanned: 2, refunded: 1, truncated: false, nextAfter: null })
+      expect(net(client)).toBe(0)
+    })
+
+    it('keeps the page cursor at the earliest quote the cap deferred, so paging forward leaves none behind', async () => {
+      const client = mediaClient()
+      for (let n = 0; n < HOLD_CLEANUP_MAX_QUOTES; n += 1) abandoned(client, qid(n), START + n * 1000)
+      const at = afterGrace(START + HOLD_CLEANUP_MAX_QUOTES * 1000)
+      let after: string | null = null
+      let calls = 0
+      do {
+        const page = await settleExpiredCheckAdHolds(client as unknown as SupabaseClient, { now: at, after })
+        after = page.nextAfter
+        calls += 1
+      } while (after !== null && calls < 20)
+      expect(after).toBeNull()
+      expect(client.ledger.filter((row) => row.type === 'refund')).toHaveLength(HOLD_CLEANUP_MAX_QUOTES)
+      expect(net(client)).toBe(0)
+    })
+  })
+
+  it('waits longer than the MCP function can run', () => {
+    const route = readFileSync(join(process.cwd(), 'src/app/api/mcp/route.ts'), 'utf8')
+    const seconds = Number(/export const maxDuration = (\d+)/.exec(route)?.[1])
+    expect(seconds).toBeGreaterThan(0)
+    expect(HOLD_CLEANUP_GRACE_MS).toBeGreaterThanOrEqual(seconds * 1000 + 5 * 60 * 1000)
   })
 })

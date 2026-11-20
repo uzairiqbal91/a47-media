@@ -92,10 +92,15 @@ export function registerPostItTools(
         + 'The approval id is on structuredContent and _meta, not in the text, so it is not read aloud. '
         + 'A widget confirms with confirm true and that approval_id. A host that only has the text confirms with confirm true and the same post_id. The server uses the latest preview for that post, account, and version, with the same cap and gap. Do not read an id aloud. '
         + 'The reply is the live link, Failed and a reason, or "Not confirmed yet, do not post again". Do not call it again with the same approval_id to retry a post that is still unconfirmed. '
+        + 'Caption: a post with no caption, or one the person wants to change, takes caption on the preview. '
+        + 'The person may give the words, or ask you to write them: then read the brand\'s voice with my_brand, write one caption in that voice, show it, and pass it only after they say yes. '
+        + 'The caption is saved on the post, so the Library and Mission Control open with it too, and the confirm posts exactly that caption. A caption over 2,200 characters or 30 hashtags is refused. '
+        + 'The preview warns, and does not block, when the caption breaks the brand\'s rules, and says whether Instagram\'s AI-made label is on. '
         + 'Instagram only. Staff only. Nothing is posted until confirm is true.',
       inputSchema: z.object({
         post_id: postId,
         workspace_id: workspaceId,
+        caption: z.string().max(10000).optional().describe('The Instagram caption, word for word, only after the person agreed to it. Saved on the post. Leave it out to keep the caption the post has. Pass it on the preview, not on the confirm.'),
         confirm: z.boolean().optional().describe('True only after the person agrees to post this exact preview.'),
         approval_id: z.uuid().optional().describe('From structuredContent when the host has it. Omit it for a text host and pass the same post_id.'),
         platform: z.string().optional().describe('Only instagram is supported.'),

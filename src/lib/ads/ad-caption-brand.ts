@@ -99,9 +99,14 @@ export async function loadAdCaptionLookForWorkspace(service: SupabaseClient, wor
 }
 
 /** The look for an ad's owner. Any failure is the default look, logged. */
-export async function loadAdCaptionLook(service: SupabaseClient, publisherId: string): Promise<AdCaptionLook> {
+export async function loadAdCaptionLook(
+  service: SupabaseClient,
+  publisherId: string,
+  brandWorkspaceId: string | null = null,
+): Promise<AdCaptionLook> {
   try {
-    const workspaceId = await findPersonalWorkspaceId(service, publisherId)
+    // ENG-2007 part 2: an ad filed under a brand uses that brand's look, not the owner's personal one.
+    const workspaceId = brandWorkspaceId ?? await findPersonalWorkspaceId(service, publisherId)
     if (!workspaceId) return DEFAULT_AD_CAPTION_LOOK
     return await loadAdCaptionLookForWorkspace(service, workspaceId)
   } catch (error) {

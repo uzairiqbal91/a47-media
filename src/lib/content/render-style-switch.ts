@@ -16,6 +16,7 @@ import {
   completeCarouselRenderVariant,
   mapCarouselRenderVariant,
 } from '@/lib/content/carousel-render-variants'
+import { readDeckLayoutRecord } from '@/lib/content/carousel-deck-layout-record'
 import { renderCarouselVariantsForRun } from '@/lib/content/render-carousel-variants'
 
 export async function renderQueuedStyleSwitch(params: {
@@ -54,6 +55,16 @@ export async function renderQueuedStyleSwitch(params: {
   if (!claimed) return { ok: false, selected: false, error: 'Switch version was already picked up' }
 
   const styleChoice = variant.renderMetadata.styleChoice ?? null
+  // ENG-2229 — a switch keeps the layout of the version on screen: a deck-layout carousel is never repainted.
+  const { data: onScreen, error: onScreenError } = await params.client
+    .from('content_render_variants')
+    .select('render_metadata')
+    .eq('content_output_id', params.contentOutputId)
+    .eq('client_workspace_id', params.workspaceId)
+    .eq('is_selected', true)
+    .maybeSingle()
+  if (onScreenError) console.warn('[style-switch] could not read the version on screen; painting the switch', { variantId: variant.id, error: onScreenError.message })
+  const layout = readDeckLayoutRecord((onScreen as { render_metadata?: unknown } | null)?.render_metadata) ? 'deck' as const : undefined
   let painted: Awaited<ReturnType<typeof renderCarouselVariantsForRun>>
   try {
     painted = await renderCarouselVariantsForRun({
@@ -65,6 +76,7 @@ export async function renderQueuedStyleSwitch(params: {
       unattended: true,
       ...(params.deadlineAt !== undefined ? { deadlineAt: params.deadlineAt } : {}),
       styleSwitch: { variantId: variant.id, styleChoice },
+      ...(layout ? { layout } : {}),
     })
   } catch (renderError) {
     // A throw before the renderer settled the row would leave it `rendering`, blocking the next

@@ -25,6 +25,15 @@ import {
 } from '@/lib/mcp/post-it'
 import { NO_WORKSPACE_YET, STAFF_NO_WORKSPACE } from '@/lib/mcp/account-workspaces'
 import {
+  captionRuleWarnings,
+  instagramCaptionRefusal,
+  NO_CAPTION_RULES,
+  POST_IT_AI_LABEL_LINE,
+  POST_IT_CAPTION_SAVED,
+  POST_IT_CAPTION_UNSUPPORTED,
+  type CaptionRules,
+} from '@/lib/mcp/post-it-caption'
+import {
   POST_IT_CAPTION_NEEDED,
   POST_IT_INSTAGRAM_ONLY,
   POST_IT_MEDIA_GONE,
@@ -97,6 +106,9 @@ function harness(options?: { role?: 'staff' | 'b2c'; cap?: number; pickWorkspace
   let publishImpl: PostItPublisher['publish'] = async () => ({ kind: 'not_confirmed' })
   let claimTail: Promise<void> = Promise.resolve()
   let queueLine = ''
+  let captionRules: CaptionRules = NO_CAPTION_RULES
+  let saveCaptionResult: 'saved' | 'unsupported' = 'saved'
+  const savedCaptions: Array<{ postId: string; caption: string }> = []
   let prepareImpl: (post: ReadyPost) => Promise<PreparedMedia> = async (post) => ({
     ok: true,
     displayUrls: post.mediaUrls,
@@ -261,6 +273,15 @@ function harness(options?: { role?: 'staff' | 'b2c'; cap?: number; pickWorkspace
     async skip(input) {
       skipped.add(`${input.post.kind}:${input.post.id}`)
     },
+    async saveCaption(_workspaceId, post, caption) {
+      if (saveCaptionResult === 'unsupported') return 'unsupported'
+      savedCaptions.push({ postId: post.id, caption })
+      posts = posts.map((row) => (row.id === post.id ? makePost({ ...row, caption }) : row))
+      return 'saved'
+    },
+    async captionRules() {
+      return captionRules
+    },
   }
 
   const publisher: PostItPublisher = {
@@ -318,6 +339,9 @@ function harness(options?: { role?: 'staff' | 'b2c'; cap?: number; pickWorkspace
     setPrepare(fn: (post: ReadyPost) => Promise<PreparedMedia>) { prepareImpl = fn },
     setQueueLine(line: string) { queueLine = line },
     setNow(next: Date) { now = next },
+    setCaptionRules(next: CaptionRules) { captionRules = next },
+    setSaveCaptionResult(next: 'saved' | 'unsupported') { saveCaptionResult = next },
+    savedCaptions,
   }
 }
 
@@ -885,6 +909,111 @@ describe('post_it rules', () => {
     const result = await box.call('list_channels')
     expect(result.content[0]?.text).toContain('instagram · @northtea · connected')
     expect(result.content[0]?.text).toContain('tiktok · @north · needs a reconnect')
+  })
+})
+
+describe('ENG-2213 — a caption from the chat', () => {
+  it('saves a caption on a post that has none, previews it, and posts exactly that caption', async () => {
+    const box = harness()
+    box.setPosts([makePost({ caption: '', kind: 'ad_video', mediaKind: 'video', mediaUrls: ['https://cdn.example.com/reel.mp4'] })])
+    const refused = await box.call('post_it', { post_id: POST })
+    expect(refused.content[0]?.text).toBe(POST_IT_CAPTION_NEEDED)
+    expect(POST_IT_CAPTION_NEEDED).toContain('Pass caption to post_it')
+
+    const preview = await box.call('post_it', { post_id: POST, caption: '  Slow mornings, one bowl at a time.  ' })
+    const text = preview.content[0]?.text ?? ''
+    expect(box.savedCaptions).toEqual([{ postId: POST, caption: 'Slow mornings, one bowl at a time.' }])
+    expect(text).toContain('Slow mornings, one bowl at a time.')
+    expect(text).toContain(POST_IT_AI_LABEL_LINE)
+    expect(text).toContain(POST_IT_CAPTION_SAVED)
+    expect(preview.structuredContent?.caption).toBe('Slow mornings, one bowl at a time.')
+
+    let posted = ''
+    box.setPublish(async (input) => {
+      posted = input.post.caption
+      return { kind: 'live', url: 'https://www.instagram.com/reel/abc' }
+    })
+    const confirm = await box.call('post_it', { post_id: POST, confirm: true, approval_id: approvalIdFrom(preview) })
+    expect(confirm.content[0]?.text).toContain('https://www.instagram.com/reel/abc')
+    expect(posted).toBe('Slow mornings, one bowl at a time.')
+    expect(box.publishCalls()).toBe(1)
+  })
+
+  it('saves nothing when the media is not ready', async () => {
+    const box = harness()
+    box.setPrepare(async () => ({ ok: false, message: POST_IT_MEDIA_GONE }))
+    const result = await box.call('post_it', { post_id: POST, caption: 'New words.' })
+    expect(result.content[0]?.text).toBe(POST_IT_MEDIA_GONE)
+    expect(box.savedCaptions).toEqual([])
+  })
+
+  it('does not save the same caption again', async () => {
+    const box = harness()
+    await box.call('post_it', { post_id: POST, caption: 'A quiet cup.' })
+    expect(box.savedCaptions).toEqual([])
+    expect(box.approvals.size).toBe(1)
+  })
+
+  it('a caption changed after the preview makes the old preview fail', async () => {
+    const box = harness()
+    const first = await box.call('post_it', { post_id: POST })
+    await box.call('post_it', { post_id: POST, caption: 'A louder cup.' })
+    const stale = await box.call('post_it', { post_id: POST, confirm: true, approval_id: approvalIdFrom(first) })
+    expect(stale.content[0]?.text).not.toContain('instagram.com')
+    expect(box.publishCalls()).toBe(0)
+  })
+
+  it("blocks a caption over Instagram's limits before saving it", async () => {
+    const box = harness()
+    const long = await box.call('post_it', { post_id: POST, caption: 'a'.repeat(2201) })
+    expect(long.content[0]?.text).toContain("1 characters over Instagram's 2,200")
+    const tags = Array.from({ length: 31 }, (_, index) => `#tag${index}`).join(' ')
+    const many = await box.call('post_it', { post_id: POST, caption: `Tea. ${tags}` })
+    expect(many.content[0]?.text).toContain('31 hashtags')
+    expect(box.savedCaptions).toEqual([])
+    expect(box.approvals.size).toBe(0)
+  })
+
+  it("warns, and does not block, when the caption breaks the brand's rules", async () => {
+    const box = harness()
+    box.setCaptionRules({ bans: ['emoji', 'hashtags'], wordsToAvoid: ['Complete meal', 'Health, nutrition or vet claims'] })
+    const preview = await box.call('post_it', { post_id: POST, caption: 'A complete meal for your cat 🐱 #cats' })
+    const text = preview.content[0]?.text ?? ''
+    expect(text).toContain('Brand rules (a warning, not a block):')
+    expect(text).toContain("This brand's lessons say no emoji in captions.")
+    expect(text).toContain("This brand's lessons say no hashtags in captions.")
+    expect(text).toContain('This brand avoids "Complete meal".')
+    expect(text).toContain("Check it against this brand's words to avoid: Health, nutrition or vet claims.")
+    expect(preview.structuredContent?.approvalId).toMatch(UUID_IN_TEXT)
+  })
+
+  it("says so when this kind of post can't keep a caption", async () => {
+    const box = harness()
+    box.setSaveCaptionResult('unsupported')
+    const result = await box.call('post_it', { post_id: POST, caption: 'New words.' })
+    expect(result.content[0]?.text).toBe(POST_IT_CAPTION_UNSUPPORTED)
+    expect(box.approvals.size).toBe(0)
+  })
+
+  it('checks limits and rules as pure functions', () => {
+    expect(instagramCaptionRefusal('fine')).toBeNull()
+    expect(captionRuleWarnings('Hello!', { bans: ['exclamation_marks'], wordsToAvoid: [] })).toEqual([
+      "This brand's lessons say no exclamation marks in captions.",
+    ])
+    expect(captionRuleWarnings('Hello.', NO_CAPTION_RULES)).toEqual([])
+  })
+
+  it('tells the chat how to add or write a caption', async () => {
+    const tools = new Map<string, { inputSchema?: { shape?: Record<string, unknown> }; description?: string }>()
+    const server = {
+      registerTool: (name: string, config: { inputSchema?: { shape?: Record<string, unknown> }; description?: string }) => { tools.set(name, config) },
+      registerResource: () => undefined,
+    } as unknown as PostItToolServer
+    registerPostItTools(server, { actorFromAuth: () => null })
+    const postIt = tools.get('post_it')
+    expect(postIt?.inputSchema?.shape).toHaveProperty('caption')
+    expect(postIt?.description).toContain("read the brand's voice with my_brand")
+    expect(postIt?.description).toContain('only after they say yes')
   })
 })
 

@@ -1650,6 +1650,11 @@ export async function rewriteCarouselCopyToFit(params: {
   groundingText?: string
   /** ENG-988 — with `cover_overgeneralises`: the route or quantifier the cover must scope. */
   coverScope?: readonly CoverScopeGap[]
+  /**
+   * ENG-2229 — the headline's room in the deck layout (its 2 lines at the deck's size), tighter than the
+   * style's own box: asked for and checked in place of the slot's.
+   */
+  headlineCapacity?: { maxWords: number; maxCharacters: number; maxLines: number }
 }): Promise<(Pick<CarouselRenderSlide, 'headline' | 'body' | 'highlightPhrase'> & { droppedFigures?: string[] }) | null> {
   if (!process.env.OPENROUTER_API_KEY) return null
   const voiceBrief = params.brandVoiceBrief?.trim() || null
@@ -1660,7 +1665,14 @@ export async function rewriteCarouselCopyToFit(params: {
     copySample: `${params.slide.headline} ${params.slide.body ?? ''}`,
     ...(params.meaning ? { meaning: params.meaning } : {}),
   })
-  const headlineSlot = slots.headline
+  const headlineSlot = params.headlineCapacity
+    ? {
+        ...slots.headline,
+        ...params.headlineCapacity,
+        minWords: Math.min(slots.headline.minWords, params.headlineCapacity.maxWords),
+        targetLines: Math.min(slots.headline.targetLines, params.headlineCapacity.maxLines),
+      }
+    : slots.headline
   const bodySlot = slots.body
   const maxWordLetters = params.layered ? carouselHeadlineMaxWordLetters(slots) : undefined
   const storyEnding = params.meaning ? finalStorySlidePosition(params.profile, params.meaning) === params.slide.position : false

@@ -44,6 +44,16 @@ import {
   type McpToolActor,
 } from '@/lib/mcp/tool-access'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+import {
+  captionArgument,
+  captionRuleWarnings,
+  instagramCaptionRefusal,
+  NO_CAPTION_RULES,
+  POST_IT_AI_LABEL_LINE,
+  POST_IT_CAPTION_SAVED,
+  POST_IT_CAPTION_UNSUPPORTED,
+  type CaptionRules,
+} from '@/lib/mcp/post-it-caption'
 
 export type PostItToolName = (typeof MCP_POST_IT_TOOL_NAMES)[number]
 
@@ -59,6 +69,8 @@ export type ReadyPost = {
   version: string
   /** Render rows bound into `version`. Empty when this output has none. */
   renderKey?: string
+  /** ENG-2213 — a Mission Control piece that mirrors an ad: it posts with that ad's caption. */
+  captionFromAd?: true
   /**
    * True when the selected render saved a 4:5 canvas. Absent when the size is unknown,
    * which keeps the crop note (a stored 3:4 draft still shows it).
@@ -167,6 +179,13 @@ export type PostItStore = {
     reason: string
     publisherId: string
   }): Promise<void>
+  /**
+   * ENG-2213 — saves a caption from the chat on the post itself, so the Library and Mission
+   * Control open with it too. 'unsupported' when this kind of post has nowhere to keep one.
+   */
+  saveCaption?(workspaceId: string, post: ReadyPost, caption: string, actorUserId: string): Promise<'saved' | 'unsupported'>
+  /** ENG-2213 — the brand's caption rules, for warnings. */
+  captionRules?(workspaceId: string): Promise<CaptionRules>
 }
 
 export type PostItPublisher = {
@@ -386,8 +405,8 @@ async function preview(
   const workspace = await workspaceOf(args, actor, deps)
   if (!workspace.ok) return workspace.result
   const store = deps.store!
-  const post = await store.loadPost(workspace.workspaceId, postId.data)
-  if (!post) return noteResult(textResult('That post is not waiting.'), workspace.line)
+  const found = await store.loadPost(workspace.workspaceId, postId.data)
+  if (!found) return noteResult(textResult('That post is not waiting.'), workspace.line)
   const instagram = await store.instagram(workspace.workspaceId)
   if (instagram === 'missing') {
     return noteResult(textResult('Connect Instagram on this brand first. Nothing was posted.'), workspace.line)
@@ -395,12 +414,25 @@ async function preview(
   if (instagram === 'many') {
     return noteResult(textResult('This brand has more than one Instagram account. Leave one connected, then ask again.'), workspace.line)
   }
-  if (!post.caption.trim()) {
+  const given = captionArgument(args.caption)
+  if (!given && !found.caption.trim()) {
     return noteResult(textResult(POST_IT_CAPTION_NEEDED), workspace.line)
   }
   const now = (deps.now ?? (() => new Date()))()
-  const opened = await openMedia(post, deps, workspace.service, now.getTime())
+  // Media first: a caption is saved only on a post that can be posted now.
+  const opened = await openMedia(found, deps, workspace.service, now.getTime())
   if (!opened.ok) return noteResult(textResult(opened.message), workspace.line)
+  const captioned = given
+    ? await withGivenCaption(store, workspace.workspaceId, found, given, actor.publisherId)
+    : { ok: true as const, post: found, saved: false }
+  if (!captioned.ok) return noteResult(textResult(captioned.message), workspace.line)
+  const post = captioned.post
+  if (!post.caption.trim()) {
+    return noteResult(textResult(POST_IT_CAPTION_NEEDED), workspace.line)
+  }
+  const tooLong = instagramCaptionRefusal(post.caption)
+  if (tooLong) return noteResult(textResult(tooLong), workspace.line)
+  const warnings = captionRuleWarnings(post.caption, await captionRulesFor(store, workspace.workspaceId))
   const ready = withCanonical(post, opened.canonicalUrls)
   const cap = deps.dailyCap ?? postItDailyCap()
   const stats = await store.dayStats(workspace.workspaceId, instagram.accountId, now)
@@ -427,6 +459,12 @@ async function preview(
     postedToday: stats.count,
     dailyCap: cap,
   })
+  const extra = [
+    ...(captioned.saved ? ['', POST_IT_CAPTION_SAVED] : []),
+    ...(warnings.length > 0 ? ['', 'Brand rules (a warning, not a block):', ...warnings.map((line) => `- ${line}`)] : []),
+    '',
+    POST_IT_AI_LABEL_LINE,
+  ].join('\n')
   const card: PostItCard = {
     mode: 'preview',
     brandName: ready.brandName,
@@ -443,7 +481,40 @@ async function preview(
     workspaceId: workspace.workspaceId,
     resultText: null,
   }
-  return noteResult(cardResult(copy, card), workspace.line)
+  return noteResult(cardResult(`${copy}\n${extra}`, card), workspace.line)
+}
+
+/**
+ * ENG-2213 — a caption from the chat. Saved on the post when it differs, then the post is read
+ * again, so the preview, its approval and the confirm all use the saved words.
+ */
+async function withGivenCaption(
+  store: PostItStore,
+  workspaceId: string,
+  post: ReadyPost,
+  caption: string,
+  actorUserId: string,
+): Promise<{ ok: true; post: ReadyPost; saved: boolean } | { ok: false; message: string }> {
+  const refused = instagramCaptionRefusal(caption)
+  if (refused) return { ok: false, message: refused }
+  if (caption === post.caption.trim()) return { ok: true, post, saved: false }
+  if (!store.saveCaption) return { ok: false, message: POST_IT_CAPTION_UNSUPPORTED }
+  const saved = await store.saveCaption(workspaceId, post, caption, actorUserId)
+  if (saved === 'unsupported') return { ok: false, message: POST_IT_CAPTION_UNSUPPORTED }
+  const fresh = await store.loadPost(workspaceId, post.id)
+  if (!fresh) return { ok: false, message: 'That post is not waiting.' }
+  if (fresh.caption.trim() !== caption) return { ok: false, message: 'The caption could not be saved. Ask again. Nothing was posted.' }
+  return { ok: true, post: fresh, saved: true }
+}
+
+async function captionRulesFor(store: PostItStore, workspaceId: string): Promise<CaptionRules> {
+  if (!store.captionRules) return NO_CAPTION_RULES
+  try {
+    return await store.captionRules(workspaceId)
+  } catch (error) {
+    console.error('[api/mcp] post_it caption rules read failed', error instanceof Error ? error.message : 'unknown')
+    return NO_CAPTION_RULES
+  }
 }
 
 async function confirmPost(
@@ -504,6 +575,8 @@ async function confirmPost(
   if (bind) return textResult(postItFailed(bind))
   if (post.version !== postItContentVersion(post)) return textResult(LINK_SERVER_ERROR, true)
   if (!post.caption.trim()) return textResult(postItFailed(POST_IT_CAPTION_NEEDED))
+  const tooLong = instagramCaptionRefusal(post.caption)
+  if (tooLong) return textResult(postItFailed(tooLong))
   const opened = await openMedia(post, deps, workspace.service, now.getTime())
   if (!opened.ok) return textResult(postItFailed(opened.message))
   const cap = deps.dailyCap ?? postItDailyCap()

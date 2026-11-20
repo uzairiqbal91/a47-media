@@ -148,6 +148,10 @@
       "schedule": "*/10 * * * *"
     },
     {
+      "path": "/api/cron/check-ad-holds",
+      "schedule": "4,19,34,49 * * * *"
+    },
+    {
       "path": "/api/cron/brand-asset-text-density",
       "schedule": "*/5 * * * *"
     },

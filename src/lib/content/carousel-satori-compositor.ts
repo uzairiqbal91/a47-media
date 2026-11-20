@@ -295,6 +295,10 @@ export interface ComposeSatoriSlideResult {
   /** The clean background alone (persisted for the Canva export's media layer). */
   background: Buffer
   metrics: SatoriSlideMetrics
+  /** ENG-2229 — the words as drawn, line by line, each with its slot: the slide's editable text layers. */
+  textItems: Array<AbsoluteTextItem & { slot: SatoriTextItemSlot }>
+  /** ENG-2229 — the photo as cropped onto the slide, before any fade or scrim (`keepPicture`, a fitted photo only). */
+  picture?: Buffer
 }
 
 /** Same default the Canva export uses when no measured logo slot exists. One spelling, shared
@@ -477,15 +481,44 @@ function anchorX(slot: CarouselTextSlotContract, box: { x: number; w: number }):
  * so a colour boundary can never invent spacing or change the line's typography. */
 function highlightRuns(line: string, phrase: string, baseColor: string, accent: string): AbsoluteTextItem['runs'] | null {
   const at = line.toLowerCase().indexOf(phrase.toLowerCase())
-  if (at < 0) return null
-  const before = line.slice(0, at)
-  const match = line.slice(at, at + phrase.length)
-  const after = line.slice(at + phrase.length)
+  return at < 0 ? null : highlightRunsAt(line, at, at + phrase.length, baseColor, accent)
+}
+
+function highlightRunsAt(line: string, start: number, end: number, baseColor: string, accent: string): NonNullable<AbsoluteTextItem['runs']> {
+  const before = line.slice(0, start)
+  const match = line.slice(start, end)
+  const after = line.slice(end)
   const runs: NonNullable<AbsoluteTextItem['runs']> = []
   if (before) runs.push({ text: before, color: baseColor })
   runs.push({ text: match, color: accent })
   if (after) runs.push({ text: after, color: baseColor })
   return runs
+}
+
+/**
+ * ENG-2229 — where a highlight phrase falls on each wrapped line. A phrase that breaks across lines
+ * ("retires from the / IPL") matched no single line, so no line drew it in the accent. Each line gets the
+ * character range of the phrase it carries (word-wrapped lines joined by one space), null for a line with none.
+ */
+export function highlightSlicesByLine(
+  lines: readonly string[],
+  phrase: string,
+): Array<{ start: number; end: number } | null> {
+  const target = phrase.trim().toLowerCase()
+  if (!target) return lines.map(() => null)
+  const at = lines.join(' ').toLowerCase().indexOf(target)
+  if (at < 0) return lines.map(() => null)
+  const end = at + target.length
+  let offset = 0
+  return lines.map((line) => {
+    const lineStart = offset
+    offset += line.length + 1
+    let from = Math.max(at, lineStart) - lineStart
+    let to = Math.min(end, lineStart + line.length) - lineStart
+    while (from < to && line[from] === ' ') from += 1
+    while (to > from && line[to - 1] === ' ') to -= 1
+    return to > from ? { start: from, end: to } : null
+  })
 }
 
 function scrimSvg(width: number, height: number, opacity: number): Buffer {
@@ -770,6 +803,8 @@ export function underCopyGradientRegions(params: ComposeSatoriSlideParams): Copy
 
 interface CleanBackground {
   png: Buffer
+  /** ENG-2229 — the fitted photo alone, before the fade (`keepPicture` with `photoFit` / `underCopyGradient`). */
+  picture?: Buffer
   photoFit?: SatoriSlideMetrics['photoFit']
   underCopyGradient?: SatoriSlideMetrics['underCopyGradient']
   /** The copy regions the drawn gradient was read against: every drawn word must lie in one. */
@@ -820,6 +855,7 @@ async function composeCleanBackground(params: ComposeSatoriSlideParams): Promise
       const protect = params.photoFit?.protect ?? []
       const fitted = await fittedPhotoFor(params.background, media.width, media.height, protect)
       clean.photoFit = { edits: fitted.edits, scale: Math.round(fitted.scale * 100) / 100, protected: protect.length }
+      if (params.keepPicture) clean.picture = await sharp(fitted.raw, { raw: { width: media.width, height: media.height, channels: 3 } }).png().toBuffer()
       let raw: Buffer = fitted.raw
       if (params.underCopyGradient) {
         // ENG-2208 — the under-tint style drawn as its painted slides' full-bleed paste draws it: the
@@ -922,10 +958,16 @@ export interface ComposeSatoriSlideParams {
    * layout's fade and the archetype scrim. Refused (no gradient reads), the fade and scrim draw as before.
    */
   underCopyGradient?: { scrims: ReferenceScrim[] }
+  /** ENG-2229 — also return the fitted photo alone (`picture`), before any fade: the deck layout saves it. */
+  keepPicture?: boolean
 }
+
+export type SatoriTextItemSlot = 'headline' | 'eyebrow' | 'body' | 'secondary_body'
 
 export interface LayoutSatoriSlideTextResult {
   items: AbsoluteTextItem[]
+  /** ENG-2229 — the slot each of `items` was laid for, index for index. */
+  itemSlots: SatoriTextItemSlot[]
   metrics: SatoriSlideMetrics
   /** ENG-759 — panels to composite under the text; empty when every slot read cleanly. */
   panels: LegibilityPanel[]
@@ -1051,6 +1093,11 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
     ? await sharp(background).composite([{ input: scrim }]).png().toBuffer()
     : background
   const items: AbsoluteTextItem[] = []
+  const itemSlots: SatoriTextItemSlot[] = []
+  const pushItem = (slot: SatoriTextItemSlot, item: AbsoluteTextItem) => {
+    items.push(item)
+    itemSlots.push(slot)
+  }
   const faces = slideTextFaces(theme)
   const { uploaded, uploadedFace, catalogHeading, catalogBody, headingFace, bodyFace } = faces
   const placements: CarouselTextPlacement[] = []
@@ -1143,16 +1190,22 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
     metrics.colorsUsed.headlineAdjusted = resolvedColor.adjusted
     metrics.colorsUsed.headlineEmphasis = wantHighlight ? emphasisColor : null
     metrics.colorsUsed.headlineEmphasisAdjusted = wantHighlight && resolvedEmphasis.adjusted
+    const matchTarget = archetype.headingUppercase ? phrase.toUpperCase() : phrase
+    // ENG-2229 — a phrase on one line keeps today's match; one that wraps is drawn on each line it reaches.
+    const wholeOnOneLine = layout.lines.some((line) => line.toLowerCase().includes(matchTarget.toLowerCase()))
+    const slices = canRunHighlight && !wholeOnOneLine ? highlightSlicesByLine(layout.lines, matchTarget) : null
     layout.lines.forEach((line, index) => {
       const baseline = firstBaseline(box.y, box.h, layout.sizePx, lineHeight, layout.lines.length, slot.verticalAlign)
         + index * Math.round(layout.sizePx * lineHeight)
-      const matchTarget = archetype.headingUppercase ? phrase.toUpperCase() : phrase
-      const runs = canRunHighlight && !highlightRendered
-        ? highlightRuns(line, matchTarget, color, emphasisColor)
-        : null
+      const slice = slices?.[index]
+      const runs = slice
+        ? highlightRunsAt(line, slice.start, slice.end, color, emphasisColor)
+        : canRunHighlight && !highlightRendered && wholeOnOneLine
+          ? highlightRuns(line, matchTarget, color, emphasisColor)
+          : null
       if (runs) {
         highlightRendered = true
-        items.push({
+        pushItem('headline', {
           text: line,
           runs,
           baseline,
@@ -1163,7 +1216,7 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
           ...anchor,
         })
       } else {
-        items.push({ text: line, baseline, fontSize: layout.sizePx, fontWeight: weight, color, fontFamily, ...anchor })
+        pushItem('headline', { text: line, baseline, fontSize: layout.sizePx, fontWeight: weight, color, fontFamily, ...anchor })
       }
     })
     metrics.headline = slotMetrics(layout)
@@ -1193,7 +1246,7 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
       const eyebrowSize = eyebrowAt.size
       const eyebrowBox = eyebrowSlot ? slotBoxPx(eyebrowSlot.box, width, height) : null
       eyebrowInk = eyebrowInkBox(eyebrowAt)
-      items.push({
+      pushItem('eyebrow', {
         text: eyebrow,
         x: eyebrowAt.x,
         baseline: eyebrowAt.baseline,
@@ -1262,7 +1315,7 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
     layout.lines.forEach((line, index) => {
       const baseline = firstBaseline(box.y, box.h, layout.sizePx, lineHeight, layout.lines.length, slot.verticalAlign)
         + index * Math.round(layout.sizePx * lineHeight)
-      items.push({ text: line, baseline, fontSize: layout.sizePx, fontWeight: weight, color, fontFamily: bodyFamily, ...anchor })
+      pushItem('body', { text: line, baseline, fontSize: layout.sizePx, fontWeight: weight, color, fontFamily: bodyFamily, ...anchor })
     })
     metrics.body = slotMetrics(layout)
     placements.push(paintedPlacement({
@@ -1353,7 +1406,7 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
     lines.forEach((line, index) => {
       const baseline = firstBaseline(box.y, box.h, sizePx, lineHeight, lines.length, secondarySlot.verticalAlign)
         + index * Math.round(sizePx * lineHeight)
-      items.push({ text: line, baseline, fontSize: sizePx, fontWeight: weight, color: resolvedColor.color, fontFamily: family, ...anchor })
+      pushItem('secondary_body', { text: line, baseline, fontSize: sizePx, fontWeight: weight, color: resolvedColor.color, fontFamily: family, ...anchor })
     })
     metrics.secondaryBody = {
       lines: lines.length, fontSizePx: sizePx, fitScale: sizePx / sizeBase, truncated,
@@ -1396,7 +1449,7 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
     })
   }
 
-  return { items, metrics, panels, ...(eyebrowInk ? { eyebrowInk } : {}) }
+  return { items, itemSlots, metrics, panels, ...(eyebrowInk ? { eyebrowInk } : {}) }
 }
 
 /**
@@ -1551,8 +1604,10 @@ export async function logoBackingPlate(
 export async function composeSatoriCarouselSlide(params: ComposeSatoriSlideParams): Promise<ComposeSatoriSlideResult> {
   const { width, height } = params
   // ENG-2208 review — the background the layout read (its own fallback included), composed once.
-  const { items, metrics, panels, clean } = await layoutOnCleanBackground(params)
+  const { items, itemSlots, metrics, panels, clean } = await layoutOnCleanBackground(params)
   const background = clean.png
+  const textItems = items.map((item, index) => ({ ...item, slot: itemSlots[index] }))
+  const picture = clean.picture ? { picture: clean.picture } : {}
 
   const layers: sharp.OverlayOptions[] = []
   const gradientOpacity = archetypeScrimOpacity(params, clean)
@@ -1579,8 +1634,8 @@ export async function composeSatoriCarouselSlide(params: ComposeSatoriSlideParam
       const { stamped: _stamped, backingPlate, ...layer } = logoLayer
       if (backingPlate) metrics.logoBackingPlate = backingPlate
       const composite = await sharp(beneathLogo).composite([layer]).png().toBuffer()
-      return { composite, background, metrics }
+      return { composite, background, metrics, textItems, ...picture }
     }
   }
-  return { composite: beneathLogo, background, metrics }
+  return { composite: beneathLogo, background, metrics, textItems, ...picture }
 }

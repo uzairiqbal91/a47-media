@@ -58,6 +58,7 @@ import {
   captionStorageTarget,
   planEndCard,
   readCaptionRecord,
+  saveAdCaptionPlan,
   type AdCaptionRecord,
 } from '@/lib/ads/burn-ad-captions'
 import { REUPLOAD_CLAIM_STALE_MS } from '@/lib/storage/reupload-claim'
@@ -458,6 +459,67 @@ describe('caption claim', () => {
     ...overrides,
   })
 
+  it('ENG-2007 part 2: an ad filed under a brand loads that brand\'s look, not the owner\'s personal one', async () => {
+    libassBinary()
+    const client = memory(brandRow())
+    await expect(burnStoredAdCaptions(client as never, 'vid-1', now)).resolves.toMatchObject({ state: 'ready' })
+    expect(loadAdCaptionLook).toHaveBeenCalledWith(client, 'user-1', 'brand-1')
+  })
+
+  it('ENG-2007 part 2: saves the product and offer for the end card with the caption plan', async () => {
+    // The save awaits a plain update, so this fake records what was written.
+    const saving = () => {
+      const writes: Record<string, unknown>[] = []
+      const chain = {
+        select: () => chain,
+        eq: () => chain,
+        maybeSingle: async () => ({ data: brandRow({ options: {} }), error: null }),
+        update: (next: Record<string, unknown>) => {
+          writes.push(next)
+          return chain
+        },
+        then: (resolve: (value: { error: null }) => void) => resolve({ error: null }),
+      }
+      return { client: { from: () => chain }, writes }
+    }
+    const withCard = saving()
+    await saveAdCaptionPlan(withCard.client as never, 'user-1', 'vid-1', beats, undefined, { endCard: { product: '  Tree Runner ', offer: '20% off today' }, adPlanId: 'plan-1' })
+    const saved = readCaptionRecord(withCard.writes[0]?.options)
+    expect(saved?.status).toBe('pending')
+    expect(saved?.endCard).toEqual({ product: 'Tree Runner', offer: '20% off today' })
+    expect(withCard.writes[0]?.options).toMatchObject({ adPlanId: 'plan-1' })
+
+    const bare = saving()
+    await saveAdCaptionPlan(bare.client as never, 'user-1', 'vid-1', beats)
+    expect(readCaptionRecord(bare.writes[0]?.options)?.endCard).toBeUndefined()
+    expect(readCaptionRecord(bare.writes[0]?.options)?.noEndCard).toBeUndefined()
+
+    // A Reel is marked so the burn adds no end card, and keeps no end card text.
+    const reel = saving()
+    await saveAdCaptionPlan(reel.client as never, 'user-1', 'vid-1', beats, undefined, { endCard: { product: 'Tree Runner' }, noEndCard: true })
+    expect(readCaptionRecord(reel.writes[0]?.options)).toMatchObject({ noEndCard: true })
+    expect(readCaptionRecord(reel.writes[0]?.options)?.endCard).toBeUndefined()
+  })
+
+  it('ENG-2007 part 2: a caption plan that could not be read or written throws, so start_video can say so', async () => {
+    const failing = (read: { data: unknown; error: unknown }, write: { error: unknown }) => {
+      const chain = {
+        select: () => chain,
+        eq: () => chain,
+        maybeSingle: async () => read,
+        update: () => chain,
+        then: (resolve: (value: { error: unknown }) => void) => resolve(write),
+      }
+      return { from: () => chain }
+    }
+    await expect(
+      saveAdCaptionPlan(failing({ data: brandRow({ options: {} }), error: null }, { error: { message: 'timeout' } }) as never, 'user-1', 'vid-1', beats),
+    ).rejects.toThrow('caption plan was not saved')
+    await expect(
+      saveAdCaptionPlan(failing({ data: null, error: { message: 'timeout' } }, { error: null }) as never, 'user-1', 'vid-1', beats),
+    ).rejects.toThrow('could not be read')
+  })
+
   it('ENG-2200: moves the brand ad card from the plain file to the captioned one, after it is saved', async () => {
     const client = memory(brandRow())
     let videoRowWhenCardMoved: string | null = null
@@ -836,6 +898,17 @@ describe('brand look and end card (ENG-2007)', () => {
     expect(script).toMatch(/EndBody,,0,0,0,,\{\\an5\\pos\(540,\d+\)\}@aurumstory/)
   })
 
+  it('ENG-2007 part 2: a Reel never gets the end card, even with a brand logo; other ads and older rows still do', () => {
+    const reel = readCaptionRecord({ adCaptions: { status: 'pending', beats, noEndCard: true } })
+    expect(reel?.noEndCard).toBe(true)
+    expect(planEndCard(reel!, brandLook, 15.07)).toBeNull()
+    // An older row (no flag) and a non-Reel ad keep the end card, logo included.
+    const older = readCaptionRecord({ adCaptions: { status: 'pending', beats } })
+    expect(older?.noEndCard).toBeUndefined()
+    expect(planEndCard(older!, brandLook, 15.07)).toMatchObject({ startSec: 15.07, hasLogo: true, cta: 'Shop now.' })
+    expect(readCaptionRecord({ adCaptions: { status: 'pending', beats, noEndCard: 'yes' } })?.noEndCard).toBeUndefined()
+  })
+
   it('refuses a clip that is not 9:16, keeps the original, and ends the row as failed with the reason', async () => {
     expect(phoneShapeRefusal(720, 1280)).toBeNull()
     expect(phoneShapeRefusal(480, 864)).toBeNull()
@@ -869,7 +942,7 @@ describe('brand look and end card (ENG-2007)', () => {
     libassBinary()
     const client = pendingRow()
     await expect(burnStoredAdCaptions(client as never, 'vid-1', now)).resolves.toMatchObject({ state: 'ready' })
-    expect(loadAdCaptionLook).toHaveBeenCalledWith(client, 'user-1')
+    expect(loadAdCaptionLook).toHaveBeenCalledWith(client, 'user-1', null)
     // ENG-2214: the probe runs the burn's own binary on the downloaded clip.
     const argv = encodeCalls()[0]?.[1] as string[]
     expect(probeMedia).toHaveBeenCalledWith(encodeCalls()[0]?.[0], argv[argv.indexOf('-i') + 1])

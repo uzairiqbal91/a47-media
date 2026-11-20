@@ -19,7 +19,7 @@ import {
 } from '@/lib/ads/ads-from-product-link'
 import { AD_PRODUCT_LABEL_RULE, AD_VIDEO_MODEL, AD_VIDEO_RESOLUTION } from '@/lib/ads/plan-ad'
 import type { UgcAdBrief } from '@/lib/ai/ugc-ad-brief'
-import { makeAd, type MakeAdDeps } from '@/lib/mcp/make-ad'
+import { makeAd, OFFER_NOT_QUOTED, QUOTE_REF_NEEDED, type MakeAdDeps } from '@/lib/mcp/make-ad'
 import { REEL_MODE_STAFF_ONLY } from '@/lib/mcp/reel-mode'
 import type { McpVideoStartInput } from '@/lib/mcp/video-catalog'
 import { prepareMcpVideoQuote } from '@/lib/mcp/video-quote'
@@ -194,6 +194,9 @@ describe('make_ad quote and confirmation', () => {
     expect(started.text).toContain('This used')
     expect(startOne).toHaveBeenCalledTimes(1)
     const beats = saveCaptions.mock.calls[0]?.[2] ?? []
+    // ENG-2007 part 2: the end card gets the product and offer from the same brief.
+    expect((saveCaptions.mock.calls[0] as unknown[])[4]).toEqual({ product: 'Cedar soap', offer: 'A free tin this week.' })
+    expect((saveCaptions.mock.calls[0] as unknown[])[5]).toBe(false)
     expect(beats.length).toBeGreaterThan(0)
     expect(beats.every((beat) => beat.text.trim().length > 0)).toBe(true)
     expect(beats.some((beat) => beat.role === 'hook' && beat.text.includes(CLAIM))).toBe(true)
@@ -514,6 +517,10 @@ describe('make_ad in reel mode (ENG-2037)', () => {
     const beats = saveCaptions.mock.calls[0]?.[2] ?? []
     expect(beats.map((beat) => beat.role)).not.toContain('cta')
     expect(beats.map((beat) => beat.role)).not.toContain('offer')
+    // ENG-2007 part 2: a Reel ends on its send line, so it saves no product or offer for an end card.
+    expect((saveCaptions.mock.calls[0] as unknown[])[4]).toBeUndefined()
+    // ...and no held end card at all, even when the brand look has a logo.
+    expect((saveCaptions.mock.calls[0] as unknown[])[5]).toBe(true)
     // ENG-2072: the stand-in send line is the template's own, never the shared one.
     expect(beats.at(-1)).toMatchObject({ role: 'send' })
     expect(beats.at(-1)?.text).toMatch(/^Send this to /)
@@ -719,5 +726,167 @@ describe('make_ad for a brand workspace (ENG-2071)', () => {
     expect(done.item?.id).toBe(VIDEO_ID)
     expect(queueCheck).not.toHaveBeenCalled()
     expect(done.text).not.toContain('check')
+  })
+})
+
+describe('ENG-2007 part 2 — the end card gets the product and the caller\'s offer', () => {
+  // The product page read never fills an offer (ENG-2132), so these facts have none.
+  const { offer: _pageOffer, ...PAGE_FACTS } = FACTS
+  const OFFER = '20% off this week'
+
+  function startDeps(saveCaptions: MakeAdDeps['saveCaptions']) {
+    const startOne = vi.fn(async () => ({
+      text: 'started',
+      item: { id: '00000000-0000-4000-8000-000000000001', kind: 'video' as const, status: 'processing' },
+    })) as unknown as NonNullable<MakeAdDeps['startOne']>
+    return { ...deps(startOne, saveCaptions), readFacts: vi.fn(async () => ({ ok: true as const, facts: PAGE_FACTS })) }
+  }
+
+  it('the quote shows the offer, and the yes saves product and offer for the end card', async () => {
+    const saveCaptions = vi.fn(async (..._a: unknown[]) => {})
+    const quoted = await makeAd('publisher', { productUrl: PRODUCT_URL, offer: OFFER }, startDeps(saveCaptions))
+    expect(quoted.text).toContain(`End card offer: "${OFFER}"`)
+    expect(saveCaptions).not.toHaveBeenCalled()
+
+    const started = await makeAd('publisher', { productUrl: PRODUCT_URL, offer: OFFER, confirmedUsageCents: centsFrom(quoted.text ?? '') }, startDeps(saveCaptions))
+    expect(started.error).toBeUndefined()
+    expect(saveCaptions).toHaveBeenCalledTimes(1)
+    expect(saveCaptions.mock.calls[0]?.[4]).toEqual({ product: 'Cedar soap', offer: OFFER })
+    // The offer is the ad's offer too, so its offer caption says it and the check has an offer to pass.
+    const beats = (saveCaptions.mock.calls[0]?.[2] ?? []) as { role: string; text: string }[]
+    expect(beats.some((beat) => beat.text.includes(OFFER))).toBe(true)
+  })
+
+  it('with no offer given, the end card gets the product only (nothing is made up)', async () => {
+    const saveCaptions = vi.fn(async (..._a: unknown[]) => {})
+    const quoted = await makeAd('publisher', { productUrl: PRODUCT_URL }, startDeps(saveCaptions))
+    expect(quoted.text).not.toContain('End card offer')
+    await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: centsFrom(quoted.text ?? '') }, startDeps(saveCaptions))
+    expect(saveCaptions.mock.calls[0]?.[4]).toEqual({ product: 'Cedar soap' })
+  })
+
+  it('a changed offer is a new ad: it gets its own retry key', async () => {
+    const keys: string[] = []
+    const startOne = vi.fn(async (_p: string, input: McpVideoStartInput) => {
+      keys.push(String(input.idempotencyKey))
+      return { text: 'started', item: { id: '00000000-0000-4000-8000-000000000001', kind: 'video' as const, status: 'processing' } }
+    }) as unknown as NonNullable<MakeAdDeps['startOne']>
+    const base = { ...deps(startOne), readFacts: vi.fn(async () => ({ ok: true as const, facts: PAGE_FACTS })) }
+    for (const offer of [OFFER, 'Free shipping today']) {
+      const quoted = await makeAd('publisher', { productUrl: PRODUCT_URL, offer }, base)
+      await makeAd('publisher', { productUrl: PRODUCT_URL, offer, confirmedUsageCents: centsFrom(quoted.text ?? '') }, base)
+    }
+    expect(keys).toHaveLength(2)
+    expect(keys[0]).not.toBe(keys[1])
+  })
+
+  it('the quote returns the offer for the yes to pass back, like hooks', async () => {
+    const quoted = await makeAd('publisher', { productUrl: PRODUCT_URL, offer: 'Buy 2, get "1" free' }, startDeps(vi.fn(async () => {})))
+    expect(quoted.text).toContain('offer: "Buy 2, get \\"1\\" free".')
+  })
+
+  it('an ad with no offer keeps the retry key it had before, and an offer is not used on a Reel', async () => {
+    const keys: string[] = []
+    const startOne = vi.fn(async (_p: string, input: McpVideoStartInput) => {
+      keys.push(String(input.idempotencyKey))
+      return { text: 'started', item: { id: '00000000-0000-4000-8000-000000000001', kind: 'video' as const, status: 'processing' } }
+    }) as unknown as NonNullable<MakeAdDeps['startOne']>
+    const saveCaptions = vi.fn(async (..._a: unknown[]) => {})
+    const base = {
+      ...deps(startOne, saveCaptions),
+      readFacts: vi.fn(async () => ({ ok: true as const, facts: PAGE_FACTS })),
+      lookupActor: vi.fn(async () => ({ role: 'staff' as const })),
+    }
+    for (const offer of [undefined, '   ', OFFER]) {
+      const quoted = await makeAd('publisher', { productUrl: PRODUCT_URL, mode: 'reel', offer }, base)
+      expect(quoted.text).not.toContain('End card offer')
+      await makeAd('publisher', { productUrl: PRODUCT_URL, mode: 'reel', offer, confirmedUsageCents: centsFrom(quoted.text ?? '') }, base)
+    }
+    expect(keys).toHaveLength(3)
+    expect(new Set(keys).size).toBe(1)
+    for (const call of saveCaptions.mock.calls) {
+      const beats = (call[2] ?? []) as { text: string }[]
+      expect(beats.some((beat) => beat.text.includes(OFFER))).toBe(false)
+      expect(call[4]).toBeUndefined()
+    }
+  })
+
+  describe('a chat yes must carry the offer that was quoted', () => {
+    function chatQuote(text: string | undefined): { cents: number; hooks: string[]; benefits: string[][]; quoteRef: string } {
+      const body = text ?? ''
+      const ref = /quoteRef: ([0-9a-f]{16,24})\./.exec(body)
+      const hooks = /hooks: (\[.*?\])\./.exec(body)
+      const benefits = /benefits: (\[.*?\])\./.exec(body)
+      if (!ref || !hooks || !benefits) throw new Error(`no quote in: ${body}`)
+      return { cents: centsFrom(body), hooks: JSON.parse(hooks[1]!), benefits: JSON.parse(benefits[1]!), quoteRef: ref[1]! }
+    }
+
+    function chatDeps() {
+      const startOne = vi.fn(async () => ({
+        text: 'started',
+        item: { id: '00000000-0000-4000-8000-000000000001', kind: 'video' as const, status: 'processing' },
+      })) as unknown as NonNullable<MakeAdDeps['startOne']>
+      return { startOne, deps: { ...deps(startOne), readFacts: vi.fn(async () => ({ ok: true as const, facts: PAGE_FACTS })) } }
+    }
+
+    async function quoteThenYes(quotedOffer: string | undefined, yesOffer: string | undefined) {
+      const { startOne, deps: d } = chatDeps()
+      const q = chatQuote((await makeAd('publisher', { productUrl: PRODUCT_URL, offer: quotedOffer, fromChat: true }, d)).text)
+      const yes = await makeAd('publisher', {
+        productUrl: PRODUCT_URL,
+        offer: yesOffer,
+        confirmedUsageCents: q.cents,
+        quoteRef: q.quoteRef,
+        hooks: q.hooks,
+        benefits: q.benefits,
+        fromChat: true,
+      }, d)
+      return { startOne, yes, quoteRef: q.quoteRef }
+    }
+
+    it('a yes with the quoted offer starts the ad', async () => {
+      const { startOne, yes, quoteRef } = await quoteThenYes(OFFER, `  ${OFFER} `)
+      expect(quoteRef).toMatch(/^[0-9a-f]{24}$/)
+      expect(yes.text).toContain('Started 1 ad')
+      expect(startOne).toHaveBeenCalledTimes(1)
+    })
+
+    it('a yes with a different offer gets a fresh quote and no charge', async () => {
+      const { startOne, yes, quoteRef } = await quoteThenYes(OFFER, 'Free shipping today')
+      expect(startOne).not.toHaveBeenCalled()
+      expect(yes.text).toContain(OFFER_NOT_QUOTED)
+      expect(yes.text).toContain('End card offer: "Free shipping today"')
+      expect(chatQuote(yes.text).quoteRef).not.toBe(quoteRef)
+    })
+
+    it('a yes that drops the quoted offer gets a fresh quote and no charge', async () => {
+      const { startOne, yes } = await quoteThenYes(OFFER, undefined)
+      expect(startOne).not.toHaveBeenCalled()
+      expect(yes.text).toContain(OFFER_NOT_QUOTED)
+      expect(yes.text).not.toContain('End card offer')
+    })
+
+    it('a yes that adds an offer the quote did not have gets a fresh quote and no charge', async () => {
+      const { startOne, yes } = await quoteThenYes(undefined, OFFER)
+      expect(startOne).not.toHaveBeenCalled()
+      expect(yes.text).toContain(OFFER_NOT_QUOTED)
+    })
+
+    it('with no offer, the quoteRef stays 16 hex and the yes starts as before', async () => {
+      const { startOne, yes, quoteRef } = await quoteThenYes(undefined, undefined)
+      expect(quoteRef).toMatch(/^[0-9a-f]{16}$/)
+      expect(yes.text).toContain('Started 1 ad')
+      expect(yes.text).not.toContain(OFFER_NOT_QUOTED)
+      expect(startOne).toHaveBeenCalledTimes(1)
+    })
+
+    it('a yes without the quoteRef still gets the quoteRef note, not the offer one', async () => {
+      const { startOne, deps: d } = chatDeps()
+      const q = chatQuote((await makeAd('publisher', { productUrl: PRODUCT_URL, offer: OFFER, fromChat: true }, d)).text)
+      const yes = await makeAd('publisher', { productUrl: PRODUCT_URL, offer: OFFER, confirmedUsageCents: q.cents, hooks: q.hooks, benefits: q.benefits, fromChat: true }, d)
+      expect(startOne).not.toHaveBeenCalled()
+      expect(yes.text).toContain(QUOTE_REF_NEEDED)
+      expect(yes.text).not.toContain(OFFER_NOT_QUOTED)
+    })
   })
 })

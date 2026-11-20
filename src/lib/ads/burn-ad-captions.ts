@@ -267,8 +267,8 @@ export type AdCaptionBeat = {
 }
 
 /**
- * What the end card shows besides the logo. The ad start does not save this yet (ENG-2007 part 2:
- * `make-ad.ts` belongs to the planner work). Until it does, the call to action comes from the cta beat.
+ * What the end card shows besides the logo. make_ad saves the product and offer when the ad starts
+ * (ENG-2007 part 2). With no saved cta, the call to action comes from the cta beat.
  */
 export type AdEndCard = {
   product?: string
@@ -280,6 +280,11 @@ export type AdCaptionRecord = {
   status: AdCaptionStatus
   beats: AdCaptionBeat[]
   endCard?: AdEndCard
+  /**
+   * ENG-2007 part 2: a Reel ends on its send line and loops back to its first frame, so it never gets
+   * the held end card, even with a brand logo. Missing on older rows: the end card is planned as before.
+   */
+  noEndCard?: true
   /** From the plan. Missing on older rows: headline boxes in the upper third. */
   captionStyle?: CaptionBurnStyle
   hookCaptionStyle?: CaptionBurnStyle
@@ -342,12 +347,15 @@ export function captionBeatsFromPlan(plan: { beats: readonly AdPlanBeat[] }): Ad
   return beats
 }
 
+/** The longest product, offer or call to action the end card keeps (make_ad's `offer` input uses it too). */
+export const END_CARD_TEXT_MAX = 90
+
 function readEndCard(value: unknown): AdEndCard | null {
   const raw = asRecord(value)
   if (!raw) return null
   const card: AdEndCard = {}
   for (const key of ['product', 'offer', 'cta'] as const) {
-    const text = typeof raw[key] === 'string' ? (raw[key] as string).replace(/\s+/g, ' ').trim().slice(0, 90) : ''
+    const text = typeof raw[key] === 'string' ? (raw[key] as string).replace(/\s+/g, ' ').trim().slice(0, END_CARD_TEXT_MAX) : ''
     if (text) card[key] = text
   }
   return Object.keys(card).length > 0 ? card : null
@@ -383,6 +391,7 @@ export function readCaptionRecord(options: unknown): AdCaptionRecord | null {
     status: status as AdCaptionStatus,
     beats,
     ...(endCard ? { endCard } : {}),
+    ...(raw.noEndCard === true ? { noEndCard: true as const } : {}),
     captionStyle: styleField('captionStyle'),
     hookCaptionStyle: styleField('hookCaptionStyle'),
     placement,
@@ -724,24 +733,34 @@ export async function saveAdCaptionPlan(
   generationId: string,
   beats: readonly AdCaptionBeat[],
   meta?: CaptionBurnMeta,
+  extra: { endCard?: AdEndCard; adPlanId?: string; noEndCard?: boolean } = {},
 ): Promise<void> {
   if (beats.length === 0) return
+  const card = extra.noEndCard ? null : readEndCard(extra.endCard)
   const row = await loadRow(client, generationId)
-  if (!row || row.publisher_id !== publisherId) return
+  // A read or write that fails throws, so the caller can say the captions were not saved.
+  if (!row) throw new Error('video row could not be read')
+  if (row.publisher_id !== publisherId) return
   const existing = readCaptionRecord(row.options)
   if (existing?.status === 'ready' || existing?.status === 'burning') return
   const record: AdCaptionRecord = {
     status: 'pending',
     beats: [...beats],
+    ...(card ? { endCard: card } : {}),
+    ...(extra.noEndCard ? { noEndCard: true as const } : {}),
     ...(meta
       ? { captionStyle: meta.captionStyle, hookCaptionStyle: meta.hookCaptionStyle, placement: meta.placement }
       : {}),
   }
-  await client
+  const options = withRecord(row.options, record)
+  // ENG-2007 part 2: the plan this video was started from, for Ad review's "How it was made".
+  const next = extra.adPlanId ? { ...options, adPlanId: extra.adPlanId } : options
+  const { error } = await client
     .from('ai_video_generations')
-    .update({ options: withRecord(row.options, record) })
+    .update({ options: next })
     .eq('id', generationId)
     .eq('publisher_id', publisherId)
+  if (error) throw new Error(`caption plan was not saved: ${error.message}`)
 }
 
 async function writeBoundedBody(
@@ -840,10 +859,11 @@ function logoExtension(bytes: Buffer): string | null {
  * The brand look, read late so the caption route bundle stays small (the ENG-2032 rule). Any failure
  * is the default look.
  */
-async function captionLook(client: SupabaseClient, publisherId: string): Promise<AdCaptionLook> {
+async function captionLook(client: SupabaseClient, row: Pick<CaptionRow, 'publisher_id' | 'client_workspace_id'>): Promise<AdCaptionLook> {
+  const publisherId = row.publisher_id
   try {
     const { loadAdCaptionLook } = await import('@/lib/ads/ad-caption-brand')
-    return await loadAdCaptionLook(client, publisherId)
+    return await loadAdCaptionLook(client, publisherId, row.client_workspace_id ?? null)
   } catch (error) {
     console.warn('[ad-captions] brand look not loaded', publisherId, error instanceof Error ? error.message : error)
     return DEFAULT_AD_CAPTION_LOOK
@@ -855,11 +875,11 @@ async function captionLook(client: SupabaseClient, publisherId: string): Promise
  * Left off when it would take the ad past 30 s, so the file still passes check_ad's length check.
  */
 export function planEndCard(
-  record: Pick<AdCaptionRecord, 'beats' | 'endCard'>,
+  record: Pick<AdCaptionRecord, 'beats' | 'endCard' | 'noEndCard'>,
   look: AdCaptionLook,
   clipSec: number | null,
 ): EndCardPlan | null {
-  if (!clipSec) return null
+  if (record.noEndCard || !clipSec) return null
   if (clipSec + END_CARD_SECONDS > END_CARD_MAX_AD_SECONDS) return null
   const ctaBeat = [...record.beats].reverse().find((beat) => beat.role === 'cta')
   const card: EndCardPlan = {
@@ -962,7 +982,7 @@ async function drawCaptions(
   const dest = join(dir, 'out.mp4')
   try {
     await writeSourceFile(client, row, source)
-    await renderCaptionedClip(binary, dir, source, dest, record, () => captionLook(client, row.publisher_id))
+    await renderCaptionedClip(binary, dir, source, dest, record, () => captionLook(client, row))
     return await readFile(dest)
   } finally {
     await rm(dir, { recursive: true, force: true })

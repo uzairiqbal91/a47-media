@@ -83,6 +83,7 @@ export async function POST(
     imageModel?: unknown
     typographyMode?: unknown
     referenceMode?: unknown
+    layout?: unknown
   }
   // ENG-757 — an omitted method follows the run's own intent (a real-photos deck re-renders on the
   // layered path), not the global default; an explicit method still wins.
@@ -110,6 +111,12 @@ export async function POST(
     ? body.typographyMode
     : DEFAULT_CAROUSEL_TYPOGRAPHY_MODE
 
+  // ENG-2229 — the deck layout, asked for by name while it is tried on staging (PR 2 makes it the default).
+  if (body.layout !== undefined && body.layout !== 'deck' && body.layout !== 'painted') {
+    return NextResponse.json({ error: 'Invalid carousel layout' }, { status: 400 })
+  }
+  const layout = body.layout === 'deck' && !isGraphic ? 'deck' as const : undefined
+
   try {
     const result = await renderCarouselVariantsForRun({
       runId: contentOutput.run_id as string,
@@ -121,6 +128,7 @@ export async function POST(
       typographyMode,
       referenceMode,
       deadlineAt,
+      ...(layout ? { layout } : {}),
     })
     if (result.qa && result.qaSnapshot) {
       const generatedAt = typeof result.qaSnapshot.generatedAt === 'string'

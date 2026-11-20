@@ -5,11 +5,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { POST } from '@/app/api/mcp/route'
 import { planAd } from '@/lib/ads/plan-ad'
 import { PLAN_AD_ENHANCE_QUOTE_CENTS } from '@/lib/mcp/plan-ad-enhance'
+import { loadPlanAdBrandMusic } from '@/lib/mcp/plan-ad-music'
 import { REEL_MODE_STAFF_ONLY } from '@/lib/mcp/reel-mode'
 import { createServiceClient } from '@/lib/supabase/server'
 import { PUBLISHER_ID, makeChain } from '../v1/test-helpers'
 
 vi.mock('@/lib/supabase/server', () => ({ createServiceClient: vi.fn() }))
+vi.mock('@/lib/mcp/plan-ad-music', () => ({ loadPlanAdBrandMusic: vi.fn(async () => undefined) }))
 vi.mock('@/lib/ai/openrouter', async (original) => ({
   ...(await original<typeof import('@/lib/ai/openrouter')>()),
   callOpenRouter: vi.fn(async () => { throw new Error('no model call expected') }),
@@ -128,5 +130,31 @@ describe('MCP plan_ad Reel mode is staff only (ENG-2037)', () => {
     const result = await toolResult(await callPlanAd({ ...BRIEF, enhance: false }))
     expect(result.isError).toBe(false)
     expect(JSON.parse(result.text)).not.toHaveProperty('mode')
+  })
+})
+
+describe('MCP plan_ad brand music (ENG-2227)', () => {
+  const WORKSPACE = '11111111-1111-4111-8111-111111111111'
+  const SAVED = { line: 'driving folk stomp with bright banjo, about 110 bpm', source: 'brand' as const }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    rpcCalls.length = 0
+    vi.mocked(loadPlanAdBrandMusic).mockResolvedValue(SAVED)
+  })
+
+  it('a brief music with nothing left once cleaned still uses the brand’s music', async () => {
+    installClient()
+    const result = await toolResult(await callPlanAd({ ...BRIEF, enhance: false, workspaceId: WORKSPACE, music: '@@ ""' }))
+    expect(result.isError).toBe(false)
+    expect(JSON.parse(result.text).music).toEqual(SAVED)
+    expect(loadPlanAdBrandMusic).toHaveBeenCalledWith(expect.anything(), PUBLISHER_ID, WORKSPACE)
+  })
+
+  it('a real brief music wins and the brand is not read', async () => {
+    installClient()
+    const result = await toolResult(await callPlanAd({ ...BRIEF, enhance: false, workspaceId: WORKSPACE, music: 'soft brushed drum' }))
+    expect(JSON.parse(result.text).music).toEqual({ line: 'soft brushed drum', source: 'brief' })
+    expect(loadPlanAdBrandMusic).not.toHaveBeenCalled()
   })
 })

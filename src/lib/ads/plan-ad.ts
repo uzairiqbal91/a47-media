@@ -123,11 +123,60 @@ export const AD_CAPTION_LOOK_RULE = 'Styles are the footage look. Captions take 
  * The sound line in every ad prompt (ENG-1960). Andre's 9 Nov review of the Week 45 test ads asked for
  * background music on most of them and a sound effect on a wordless hook. Instrumental only, so the
  * music never adds words or claims.
+ *
+ * ENG-2210: the music is no longer one fixed "soft instrumental" phrase, which made every Reel sound
+ * the same. It comes from the brief's `music`, then the brand's (ENG-2227), then the style's default.
+ * Every line ends with {@link AD_MUSIC_ORIGINAL}: a provider refused a 19 Nov render because "its sound
+ * may match copyrighted audio".
  */
-export const AD_SOUND_SPOKEN =
-  'Their voice is clear and in front. Soft instrumental background music that fits the ad plays low under the voice, never louder than the words. No singing.'
-export const AD_SOUND_WORDLESS =
-  'Instrumental background music that fits the ad, with the natural sound of the product and the room. A short, punchy sound effect lands on the opening hook. No speech, no voiceover and no singing.'
+export const AD_MUSIC_ORIGINAL = 'Original composition, not based on any existing song. No singing.'
+/** How each sound line starts, with someone speaking and without. The enhancer finds the line by these. */
+export const AD_SOUND_SPOKEN_OPENING = 'Their voice is clear and in front, with the background music low under it, never louder than the words.'
+export const AD_SOUND_WORDLESS_OPENING =
+  'No speech and no voiceover: the background music, the natural sound of the product and the room, and a short, punchy sound effect on the opening hook.'
+/** The longest music description kept from a brief or a brand, so the prompt stays inside Seedance's limit. */
+export const AD_MUSIC_MAX_CHARS = 200
+
+export type AdMusicSource = 'brief' | 'brand' | 'brand voice' | 'style'
+
+/**
+ * A music description as it goes into the prompt: one plain phrase. Quotes go (the enhancer reads a
+ * quoted phrase as a spoken line), and so do `@` tokens, brackets and time ranges, which the prompt
+ * uses for its own references and timeline. Cut at a word near {@link AD_MUSIC_MAX_CHARS}.
+ */
+export function cleanAdMusic(value: string | null | undefined): string {
+  let text = (value ?? '')
+    .replace(/\p{Cc}/gu, ' ')
+    .replace(/\p{Cf}/gu, '')
+    .replace(/['"‘’“”„‟«»‹›`]/g, '')
+    .replace(/@/g, '')
+    .replace(/[()[\]{}]/g, '')
+    .replace(/\b\d+(?:\.\d+)?\s*[-–]\s*\d+(?:\.\d+)?\s*s\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (text.length > AD_MUSIC_MAX_CHARS) {
+    const cut = text.slice(0, AD_MUSIC_MAX_CHARS)
+    const space = cut.lastIndexOf(' ')
+    text = space > AD_MUSIC_MAX_CHARS / 2 ? cut.slice(0, space) : cut
+  }
+  text = text.replace(/[\s.,;:!?-]+$/, '')
+  return text ? text.charAt(0).toLowerCase() + text.slice(1) : ''
+}
+
+/** The sound line for this plan. `music` is already cleaned and never empty. */
+export function adSoundLine(spoken: boolean, music: string): string {
+  const opening = spoken ? AD_SOUND_SPOKEN_OPENING : AD_SOUND_WORDLESS_OPENING
+  return `${opening} Background music: ${music}. ${AD_MUSIC_ORIGINAL}`
+}
+
+/** The music the plan uses, and where it came from: the brief, the brand, its brand voice, or the style. */
+export function pickAdMusic(brief: Pick<AdBrief, 'music' | 'brandMusic'>, style: AdStyle): { line: string; source: AdMusicSource } {
+  const fromBrief = cleanAdMusic(brief.music)
+  if (fromBrief) return { line: fromBrief, source: 'brief' }
+  const fromBrand = cleanAdMusic(brief.brandMusic?.line)
+  if (fromBrand && brief.brandMusic) return { line: fromBrand, source: brief.brandMusic.source }
+  return { line: cleanAdMusic(style.music), source: 'style' }
+}
 
 /**
  * The no-invented-claims rule. A made-up rating, price, statistic or "clinically proven" is a Meta
@@ -138,15 +187,23 @@ export const AD_CLAIM_RULE =
   'Every claim, number, price, review line and comparison in the ad comes from the client’s brief or product page, or it is left out.'
 
 /**
- * Prompt lines the ENG-1945 enhancer must keep word for word: the no-text line, the claim lines and the sound line.
+ * Prompt lines the ENG-1945 enhancer must keep word for word: the no-text line, the claim lines and the sound line
+ * (the sound line differs per plan, so the enhancer finds it with `adSoundLineIn`).
  * `enhance-ad-prompt.ts` checks the rewrite for them and falls back to the plan's prompt without them.
  */
 export const AD_PROMPT_NO_TEXT = 'No subtitles or on-screen text.'
 export const AD_PROMPT_SPOKEN_CLAIMS = 'They say only the lines written here, word for word. No other claims, numbers, prices, ratings or reviews.'
 export const AD_PROMPT_SILENT_CLAIMS = 'No claims, numbers, prices, ratings or reviews anywhere in the video.'
-/** The sound line, also kept word for word by the enhancer: with someone speaking, and without. */
-export const AD_PROMPT_SOUND_SPOKEN = AD_SOUND_SPOKEN
-export const AD_PROMPT_SOUND_SILENT = AD_SOUND_WORDLESS
+/** The plan's sound line, found in its prompt by its opening and its closing sentence. Null when it has none. */
+export function adSoundLineIn(prompt: string): string | null {
+  for (const opening of [AD_SOUND_SPOKEN_OPENING, AD_SOUND_WORDLESS_OPENING]) {
+    const start = prompt.indexOf(opening)
+    if (start === -1) continue
+    const end = prompt.indexOf(AD_MUSIC_ORIGINAL, start)
+    if (end !== -1) return prompt.slice(start, end + AD_MUSIC_ORIGINAL.length)
+  }
+  return null
+}
 
 /** Seedance must copy the pack shot. Used when a product image is the reference. */
 export const AD_PRODUCT_LABEL_RULE =
@@ -226,6 +283,13 @@ export type AdBrief = {
   promise?: string
   rehook?: string
   send?: string
+  /**
+   * ENG-2210: the background music, in a few words: instruments, feel, a rough tempo. Never a song or an
+   * artist. Wins over the brand's music and the style's default.
+   */
+  music?: string
+  /** ENG-2227: the brand's own music, set by the caller from the brand workspace. Not an MCP input. */
+  brandMusic?: { line: string; source: 'brand' | 'brand voice' }
 }
 
 export type AdPlanBeat = {
@@ -274,6 +338,8 @@ export type AdPlan = {
   captionAnchor: 'upper' | 'lower'
   /** Where the captions' font, colours and layout come from. Passed through, never loaded here. */
   captionLook: { styleSetId: string | null; source: 'style set' | 'brand default'; note: string }
+  /** ENG-2210: the background music in the prompt, and where it came from. */
+  music: { line: string; source: AdMusicSource }
   /** Brief fields the plan filled with a stand-in. The AI check (ENG-1832) fails an ad with no offer or cta. */
   missing: string[]
   /**
@@ -1001,6 +1067,7 @@ function planReel(
   const person = template.cast === 'one person' || template.cast === 'two people' ? given('person', DEFAULTS.person) : ''
   // A wordless template (storytime) has a character on screen and nobody speaking.
   const spoken = Boolean(person) && !template.wordless
+  const music = pickAdMusic(brief, style)
   const problemGiven = Boolean(clean(brief.problem))
   const shots = withHookPattern(template, pattern).beats
   const total = REEL_BEATS[REEL_BEATS.length - 1].endSec
@@ -1033,7 +1100,7 @@ function planReel(
     template.rule ? '' : 'Something changes every 2 to 3 seconds: a new shot, a zoom or a sound.',
     ...timeline,
     template.rule ?? '',
-    spoken ? AD_PROMPT_SOUND_SPOKEN : AD_PROMPT_SOUND_SILENT,
+    adSoundLine(spoken, music.line),
     `${AD_PROMPT_NO_TEXT} No logos other than the product’s own. No floating product.`,
     spoken ? AD_PROMPT_SPOKEN_CLAIMS : AD_PROMPT_SILENT_CLAIMS,
   ].filter(Boolean).join(' ')
@@ -1061,6 +1128,7 @@ function planReel(
       captionPlacement: adCaptionPlacement(template.cast),
       captionAnchor: adCaptionAnchor(template.cast),
       captionLook: captionLook(brief.styleSetId),
+      music,
       missing,
     },
   }
@@ -1188,6 +1256,7 @@ function draftAdPlan(brief: AdBrief): AdPlanResult {
   const timed = timeBeats(withHookPattern(template, pattern), durationSec)
   // A template with someone on camera always speaks its lines; a style's sound only matters without one.
   const spoken = (template.cast === 'one person' || template.cast === 'two people') && !template.wordless && timed.some((beat) => beat.line)
+  const music = pickAdMusic(brief, style)
   // A listed silent style under a talker is deliberate (presenter in a clean studio); an unlisted one gets a note.
   if (spoken && style.sound === 'silent' && !template.styles.includes(style.id)) {
     notes.push(`${style.name} is a silent style, but ${template.name} has someone talking, so the lines are spoken.`)
@@ -1319,7 +1388,7 @@ function draftAdPlan(brief: AdBrief): AdPlanResult {
     ...plannedTimeline,
     template.rule ?? '',
     speaks ? AD_PROMPT_CONTINUOUS_SPEECH : '',
-    spoken ? AD_PROMPT_SOUND_SPOKEN : AD_PROMPT_SOUND_SILENT,
+    adSoundLine(spoken, music.line),
     `${AD_PROMPT_NO_TEXT} No logos other than the product’s own. No floating product.`,
     spoken ? AD_PROMPT_SPOKEN_CLAIMS : AD_PROMPT_SILENT_CLAIMS,
   ].filter(Boolean).join(' ')
@@ -1353,6 +1422,7 @@ function draftAdPlan(brief: AdBrief): AdPlanResult {
       captionPlacement: adCaptionPlacement(template.cast),
       captionAnchor: adCaptionAnchor(template.cast),
       captionLook: captionLook(brief.styleSetId),
+      music,
       missing,
       ...(brief.shots
         ? { timing: { source: shotPlan?.ok ? ('shots' as const) : ('template' as const), shotCount: brief.shots.length, averageShotSec, jumpCuts } }

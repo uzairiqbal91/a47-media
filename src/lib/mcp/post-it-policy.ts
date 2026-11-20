@@ -28,7 +28,7 @@ export const POST_IT_NOT_CONFIRMED = 'Not confirmed yet, do not post again'
 export const POST_IT_MEDIA_GONE = "This draft's media is gone, so it can't be posted."
 export const POST_IT_MEDIA_MAKING = 'This draft is still being made. Check back in a moment. Nothing was posted.'
 export const POST_IT_PROVIDER_UNSAVED = "This video is still on the provider's link and is not in our storage, so it can't be posted."
-export const POST_IT_CAPTION_NEEDED = 'A caption is needed before this can be posted.'
+export const POST_IT_CAPTION_NEEDED = 'A caption is needed before this can be posted. Pass caption to post_it to add one.'
 export const POST_IT_VIDEO_SAVING = 'This video is still being saved to our storage. Ask again in a moment. Nothing was posted.'
 export const POST_IT_REPLACED = 'This preview was replaced by a newer preview.'
 export const POST_IT_SCORE_UNCHECKED = 'AI score: not checked yet. Staff can run check_ad to score it.'
@@ -308,21 +308,6 @@ export function scoreFromCheckPayload(result: unknown): number | null {
   if (row.overall === 'pass') return 100
   if (row.overall === 'fail') return 0
   return null
-}
-
-export function captionFromContent(content: unknown, carousel: unknown): string {
-  const carouselRow = asRecord(carousel)
-  if (typeof carouselRow?.caption === 'string' && carouselRow.caption.trim()) return carouselRow.caption.trim()
-  if (typeof content === 'string' && content.trim() && content !== 'CAROUSEL_FORMAT') return content.trim()
-  const row = asRecord(content)
-  if (!row) return ''
-  for (const key of ['text', 'caption', 'linkedin_post', 'blog_post']) {
-    const value = row[key]
-    if (typeof value === 'string' && value.trim()) return value.trim()
-  }
-  const inner = asRecord(row.content)
-  if (typeof inner?.body === 'string' && inner.body.trim()) return inner.body.trim()
-  return ''
 }
 
 export function mediaFromOutput(input: {
