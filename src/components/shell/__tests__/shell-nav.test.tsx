@@ -4,6 +4,8 @@
  * Power is the only desktop link to Power Studio, so it must stay in the gated-user allowlist
  * (docs/solutions/conventions/new-dashboard-section-must-touch-nav-and-gating-allowlist.md).
  */
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
 import { Sidebar } from '../sidebar'
@@ -244,10 +246,24 @@ describe('Sidebar', () => {
     render(<Sidebar usage={WEEK} isStaff />)
     const link = screen.getByRole('link', { name: 'Mission Control' })
     expect(link).toHaveAttribute('href', MISSION_CONTROL_HREF)
-    expect(link.querySelector('span.type-nav-md')).toHaveClass('whitespace-nowrap')
+    expect(link.querySelector('span.type-nav-md')).toHaveClass('shell-nav-label')
 
     const names = navLinkNames()
     expect(names[names.indexOf('Library') + 1]).toBe('Mission Control')
+  })
+
+  it('gives every row label one line that ends inside the right inset (17 Nov, "Website showcase")', () => {
+    render(<Sidebar usage={WEEK} isStaff showcaseReview />)
+    const rows = screen.getByRole('navigation', { name: 'Main navigation' }).querySelectorAll('a.shell-nav-row')
+    expect(rows.length).toBeGreaterThan(0)
+    rows.forEach((row) => expect(row.querySelector('span.type-nav-md')).toHaveClass('shell-nav-label'))
+
+    // The rule itself: one line, an ellipsis, capped at the open label column (216 - 1 - 24 - 44 - 16 = 131).
+    const css = readFileSync(resolve(process.cwd(), 'src/app/globals.css'), 'utf8')
+    const rule = css.match(/\.shell-nav-label \{([^}]*)\}/)?.[1] ?? ''
+    expect(rule).toContain('white-space: nowrap')
+    expect(rule).toContain('text-overflow: ellipsis')
+    expect(rule).toContain('max-width: calc(var(--shell-nav-open) - 1px - 2 * 12px - 44px - 16px)')
   })
 
   it('sends non-staff to the preview and allowlisted clients to the workbench', () => {

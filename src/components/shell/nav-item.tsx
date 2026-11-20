@@ -65,7 +65,7 @@ export const NavItem = forwardRef<HTMLAnchorElement, NavItemProps>(function NavI
       >
         <Icon className="size-5" strokeWidth={1.75} />
       </span>
-      <span className={cn('shell-nav-reveal type-nav-md whitespace-nowrap', active ? 'text-sidebar-primary' : 'text-sidebar-foreground')}>{label}</span>
+      <span className={cn('shell-nav-reveal shell-nav-label type-nav-md', active ? 'text-sidebar-primary' : 'text-sidebar-foreground')}>{label}</span>
     </Link>
   )
 })
