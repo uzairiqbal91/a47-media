@@ -22,6 +22,7 @@ import type {
   FieldOverride,
 } from '@/lib/clients/editorial-guideline-types'
 import { cn } from '@/lib/utils'
+import { isProductRulesPayload, PRODUCT_RULES_SECTION_SPEC } from '@/lib/clients/product-brand-rules'
 
 /**
  * Per-field accept / edit / reject merge dialog for the Operational
@@ -55,9 +56,9 @@ interface FieldLookup {
 }
 
 /** Build a flat map of every field in the spec so we can resolve `field_key`s in O(1). */
-function buildSpecLookup(): Map<string, FieldLookup> {
+function buildSpecLookup(sections: ReadonlyArray<SectionDescriptor>): Map<string, FieldLookup> {
   const map = new Map<string, FieldLookup>()
-  for (const section of EDITORIAL_GUIDELINE_SECTION_SPEC) {
+  for (const section of sections) {
     for (const field of section.fields) {
       map.set(field.key, { section, field })
     }
@@ -65,7 +66,9 @@ function buildSpecLookup(): Map<string, FieldLookup> {
   return map
 }
 
-const SPEC_LOOKUP = buildSpecLookup()
+const SPEC_LOOKUP = buildSpecLookup(EDITORIAL_GUIDELINE_SECTION_SPEC)
+// ENG-2209: a product brand's rules resolve proposals against the product fields.
+const PRODUCT_SPEC_LOOKUP = buildSpecLookup(PRODUCT_RULES_SECTION_SPEC)
 
 /** Truncate evidence snippet to a reasonable preview length. */
 function truncateEvidence(snippet: string): string {
@@ -211,7 +214,7 @@ export function EditorialGuidelineMergeDialog({
 
         <div className="max-h-[60vh] overflow-y-auto pr-1 space-y-4">
           {overrides.map(override => {
-            const lookup = SPEC_LOOKUP.get(override.field_key)
+            const lookup = (isProductRulesPayload(currentPayload) ? PRODUCT_SPEC_LOOKUP : SPEC_LOOKUP).get(override.field_key)
             const acceptance =
               acceptanceMap[override.field_key] ?? 'pending'
             const editedValue = editedValueMap[override.field_key]

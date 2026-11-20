@@ -2,12 +2,13 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   callOpenRouter,
   parseAIResponse,
-  OPERATIONAL_QUESTION_GENERATOR_PROMPT,
   wrapDocumentContent,
   wrapUserContent,
   PromptDocumentBudgetError,
 } from '@/lib/ai'
 import { LENS_DOCUMENT_MAX_CHARS } from '@/lib/lens/lens-assembly'
+import { questionGeneratorPromptFor } from '@/lib/ai/editorial-guideline-prompts'
+import { rulesSpecForPayload } from './product-brand-rules'
 import type {
   EditorialGuidelinePayload,
   OperationalQuestionSet,
@@ -109,7 +110,8 @@ Now produce the operational question set per the system prompt. Probes target ON
   let aiOutput: string
   try {
     aiOutput = await callOpenRouter(
-      OPERATIONAL_QUESTION_GENERATOR_PROMPT,
+      // ENG-2209: a product brand's rules are probed against the product fields.
+      questionGeneratorPromptFor(rulesSpecForPayload(params.currentPayload)),
       userPrompt,
       {
         maxTokens: QUESTION_GEN_MAX_TOKENS,

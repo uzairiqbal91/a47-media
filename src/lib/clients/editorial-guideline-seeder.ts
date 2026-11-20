@@ -14,6 +14,8 @@ import {
   type BrandResearch,
 } from './guideline-research'
 import { CONFIG_SEEDER_PROMPT } from '@/lib/ai/config-seeder-prompt-loader'
+import { PRODUCT_RULES_SEEDER_PROMPT } from '@/lib/ai/product-rules-seeder-prompt'
+import { applyProductRuleDefaults } from './product-brand-rules'
 import { validateGuidelinePayload, type ValidatorTypeMismatch } from './editorial-guideline-validator'
 import type { EditorialGuidelinePayload } from './editorial-guideline-types'
 import type { SectionDescriptor } from './editorial-guideline-schema'
@@ -103,6 +105,12 @@ export interface SeederParams {
    * copied by it. See `guideline-research.ts`.
    */
   research?: BrandResearch
+  /**
+   * ENG-2209 — `'product'` for a brand made in chat: the product rules prompt, and the three default
+   * product rules written in after the model. Pass `sections: PRODUCT_RULES_SECTION_SPEC` with it.
+   * Absent for newsroom rules, which run exactly as before.
+   */
+  rulesTemplate?: 'product'
 }
 
 export async function generateEditorialGuidelineDraft(
@@ -182,7 +190,8 @@ Now emit the editorial guideline as a single JSON object per OUTPUT_OVERRIDE. JS
   // ─── 2. Call AI ───
   let aiOutput: string
   try {
-    aiOutput = await callOpenRouter(CONFIG_SEEDER_PROMPT, userPrompt, {
+    const systemPrompt = params.rulesTemplate === 'product' ? PRODUCT_RULES_SEEDER_PROMPT : CONFIG_SEEDER_PROMPT
+    aiOutput = await callOpenRouter(systemPrompt, userPrompt, {
       maxTokens: SEEDER_MAX_TOKENS,
       temperature: SEEDER_TEMPERATURE,
       timeout: SEEDER_TIMEOUT_MS,
@@ -218,7 +227,8 @@ Now emit the editorial guideline as a single JSON object per OUTPUT_OVERRIDE. JS
   //     payload carrying both keeps the qualified one and the bare one still surfaces as `extra`;
   //   - anything else is untouched and still reported.
   // It cannot invent a field, and it cannot mask a genuinely wrong key.
-  const qualified = qualifyShortenedFieldKeys(parsed, params.sections)
+  const shortened = qualifyShortenedFieldKeys(parsed, params.sections)
+  const qualified = params.rulesTemplate === 'product' ? applyProductRuleDefaults(shortened) : shortened
 
   // ─── 3b. Overlay the research section (U17) ───
   //

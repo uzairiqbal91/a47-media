@@ -8,6 +8,7 @@ import type { OnboardingStatus } from '@/lib/workspace/workspace-types'
 import { EditorialGuidelineApproveDialog } from '@/components/clients/EditorialGuidelineApproveDialog'
 import { GuidelineRefreshControl } from '@/components/clients/GuidelineRefreshControl'
 import { summarizeGuidelineMarkers } from '@/lib/clients/editorial-guideline-markers'
+import { rulesSpecForPayload } from '@/lib/clients/product-brand-rules'
 import { useEditorialGuidelineActions } from '@/lib/clients/use-editorial-guideline-actions'
 import type { EditorialGuidelineVersion } from '@/types/database'
 import type { EditorialGuidelinePayload } from '@/lib/clients/editorial-guideline-types'
@@ -261,7 +262,8 @@ export function WorkspaceBrandGuideline({
         currentVersionNumber={version.version_number}
         expectedVersion={version.version}
         versionId={version.id}
-        markerSummary={summarizeGuidelineMarkers(payload)}
+        // ENG-2209: a product brand's rules are counted against the product fields the editor shows.
+        markerSummary={summarizeGuidelineMarkers(payload, rulesSpecForPayload(payload))}
         onApprove={actions.handleApprove}
       />
     </div>

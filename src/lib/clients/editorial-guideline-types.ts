@@ -34,6 +34,30 @@ export type StatusMarker =
   | 'NEEDS_TECH'
   | 'confirmed by interview'
   | 'confirmed by AM'
+  /**
+   * ENG-2209 (Andre, 20 Nov) — a product brand's claims or offers list, confirmed because its owner
+   * or staff checked that exact rules version in chat (`my_brand` checkRules). Set only by that
+   * check, only on `PRODUCT_CONFIRMED_ONLY_FIELD_KEYS`. A Rules-editor save keeps it only while the
+   * list's content is unchanged (a change takes the editor's normal marker); a rebuild resets it.
+   */
+  | 'confirmed by chat check'
+
+/**
+ * The markers that mean a PERSON vouched for a field. The one list every reader uses.
+ *
+ * Listed rather than derived by excluding the machine markers: a marker added to the union in future
+ * defaults to NOT confirmed, so a new state cannot start counting as a person's agreement by itself.
+ */
+const CONFIRMED_STATUS_MARKERS: ReadonlySet<StatusMarker> = new Set<StatusMarker>([
+  'confirmed by AM',
+  'confirmed by interview',
+  'confirmed by chat check',
+])
+
+/** Did a person confirm this field (an edit, an interview, or a chat check of the rules)? */
+export function isConfirmedMarker(marker: unknown): boolean {
+  return typeof marker === 'string' && CONFIRMED_STATUS_MARKERS.has(marker as StatusMarker)
+}
 
 /**
  * Top-level payload shape stored in `editorial_guideline_versions.json_payload`.
@@ -45,6 +69,12 @@ export type StatusMarker =
  */
 export interface EditorialGuidelinePayload {
   schema_version: 1
+  /**
+   * ENG-2209 — `'product'` on the rules of a brand made in chat (`product-brand-rules.ts`), which
+   * use the product section list. Absent on newsroom rules and on every rulebook built before it.
+   * Written only by the rebuild; the saver's top-level allowlist does not accept it from a patch.
+   */
+  rules_template?: 'product'
   /** Keyed by SectionDescriptor.id (e.g. 'section_3', 'appendix_a'). */
   sections: Record<string, EditorialGuidelineSectionValue>
   /** Populated by the Question Generator (U4). Null on freshly-seeded guidelines. */

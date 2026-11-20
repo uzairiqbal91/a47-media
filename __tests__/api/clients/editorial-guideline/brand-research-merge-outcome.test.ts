@@ -121,7 +121,7 @@ import { runEditorialContextResearch } from '@/lib/clients/editorial-context-eng
 import { createClient } from '@/lib/supabase/server'
 import { createStaffWorkspaceSession } from '@/lib/workspace/staff-workspace-client'
 import { getCurrentGuidelineVersion } from '@/lib/clients/editorial-guideline-persistence'
-import { mergeDeepResearchIntoGuideline } from '@/lib/clients/guideline-research'
+import { mergeDeepResearchIntoGuideline, mergeEditorialContextIntoGuideline } from '@/lib/clients/guideline-research'
 import { POST } from '@/app/api/clients/[workspaceId]/brand-research/route'
 
 const STAFF = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
@@ -131,6 +131,8 @@ const getUser = vi.fn()
 interface Captured {
   guidelineUpdate?: Record<string, unknown>
   runUpdate?: Record<string, unknown>
+  /** ENG-2209: the workspace's origin the route reads; `'error'` makes that read fail. */
+  origin?: string | 'error'
 }
 
 /** @param casRows rows the guideline CAS update returns — [] simulates a concurrent-edit miss. */
@@ -166,6 +168,19 @@ function makeClient(captured: Captured, casRows: Array<{ id: string }>) {
                   limit: () => ({ maybeSingle: () => Promise.resolve({ data: null, error: null }) }),
                 }),
               }),
+            }),
+          }),
+        }
+      }
+      if (table === 'client_workspaces') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: () => Promise.resolve(
+                captured.origin === 'error'
+                  ? { data: null, error: { message: 'boom' } }
+                  : { data: { origin: captured.origin ?? 'mission_control' }, error: null },
+              ),
             }),
           }),
         }
@@ -317,6 +332,27 @@ describe('brand-research background merge — never blinds a live client', () =>
     await runRouteAndBackgroundWork(captured, [{ id: 'v1' }])
 
     expect(captured.runUpdate!.cost_usd).toBeCloseTo(0.11, 5)
+  })
+
+  // ENG-2209 — a brand made in chat has product rules: no tier-1 outlets, no beat. The paid
+  // editorial-context sweep is skipped, and so is it when the origin cannot be read.
+  for (const origin of ['chat', 'error'] as const) {
+    it(`skips the editorial-context sweep for a ${origin === 'chat' ? 'product brand' : 'workspace whose origin cannot be read'}`, async () => {
+      mockGuideline(false)
+      const captured: Captured = { origin }
+      await runRouteAndBackgroundWork(captured, [{ id: 'v1' }])
+
+      expect(runEditorialContextResearch).not.toHaveBeenCalled()
+      expect(mergeEditorialContextIntoGuideline).not.toHaveBeenCalled()
+      // Only the competitor sweep's spend.
+      expect(captured.runUpdate!.cost_usd).toBeCloseTo(0.05, 5)
+    })
+  }
+
+  it('still runs the editorial-context sweep for a Mission Control client', async () => {
+    mockGuideline(false)
+    await runRouteAndBackgroundWork({ origin: 'mission_control' }, [{ id: 'v1' }])
+    expect(runEditorialContextResearch).toHaveBeenCalledTimes(1)
   })
 
   it('marks the run FAILED (merge_superseded) when the CAS misses — never a silent success', async () => {

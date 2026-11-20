@@ -7,6 +7,7 @@ import {
 import { extractFromTranscript } from '@/lib/clients/editorial-guideline-transcript-extractor'
 import { saveGuidelineInPlace } from '@/lib/clients/editorial-guideline-saver'
 import { EDITORIAL_GUIDELINE_SECTION_SPEC } from '@/lib/clients/editorial-guideline-schema'
+import { rulesSpecForPayload } from '@/lib/clients/product-brand-rules'
 import type {
   EditorialGuidelinePayload,
   OperationalQuestionSet,
@@ -156,7 +157,8 @@ export async function POST(request: NextRequest, { params }: Params) {
       currentPayload: versionRow.json_payload,
       questionSet,
       transcript: transcriptResult.value,
-      sections: EDITORIAL_GUIDELINE_SECTION_SPEC,
+      // ENG-2209: a product brand's rules are extracted against the product fields.
+      sections: rulesSpecForPayload(versionRow.json_payload, EDITORIAL_GUIDELINE_SECTION_SPEC),
     })
 
     if (result.status === 'ai_error') {

@@ -23,7 +23,8 @@ import path from 'node:path'
  * reviewable and the runtime contract aligned in one place.
  */
 
-const OUTPUT_OVERRIDE = `
+/** Exported for the product rules prompt (ENG-2209), which shares this JSON contract. */
+export const OUTPUT_OVERRIDE = `
 
 ---
 

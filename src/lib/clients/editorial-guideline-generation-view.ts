@@ -30,6 +30,11 @@
 import type { SectionDescriptor } from './editorial-guideline-schema'
 import { EDITORIAL_GUIDELINE_SECTION_SPEC } from './editorial-guideline-schema'
 import { renderGuidelineMarkdown } from './editorial-guideline-markdown-renderer'
+import {
+  PRODUCT_RULES_GENERATION_VIEW_FIELD_KEYS,
+  productRulesForWriter,
+  rulesSpecForPayload,
+} from './product-brand-rules'
 import type { EditorialGuidelinePayload } from './editorial-guideline-types'
 
 /**
@@ -88,7 +93,9 @@ export const GENERATION_VIEW_FIELD_KEYS: ReadonlyArray<string> = [
 export function buildGenerationViewSpec(
   sections: ReadonlyArray<SectionDescriptor> = EDITORIAL_GUIDELINE_SECTION_SPEC,
 ): SectionDescriptor[] {
-  const keep = new Set<string>(GENERATION_VIEW_FIELD_KEYS)
+  // ENG-2209: the product rules' writer fields too. None of them is a newsroom key the newsroom list
+  // holds back (§17 patterns, §20 facts), so a newsroom spec filters exactly as before.
+  const keep = new Set<string>([...GENERATION_VIEW_FIELD_KEYS, ...PRODUCT_RULES_GENERATION_VIEW_FIELD_KEYS])
   const out: SectionDescriptor[] = []
   for (const section of sections) {
     const fields = section.fields.filter((f) => keep.has(f.key))
@@ -105,7 +112,9 @@ export function buildGenerationViewSpec(
  */
 export function renderGuidelineGenerationMarkdown(
   payload: EditorialGuidelinePayload,
-  sections: ReadonlyArray<SectionDescriptor> = EDITORIAL_GUIDELINE_SECTION_SPEC,
+  sections: ReadonlyArray<SectionDescriptor> = rulesSpecForPayload(payload),
 ): string {
-  return renderGuidelineMarkdown(payload, buildGenerationViewSpec(sections))
+  // ENG-2209: product rules hold back an unconfirmed claims or offers list. Newsroom payloads are
+  // returned unchanged.
+  return renderGuidelineMarkdown(productRulesForWriter(payload), buildGenerationViewSpec(sections))
 }

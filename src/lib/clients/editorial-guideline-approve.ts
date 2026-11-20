@@ -5,6 +5,11 @@ import { renderGuidelineGenerationMarkdown } from './editorial-guideline-generat
 import type { SectionDescriptor } from './editorial-guideline-schema'
 import type { EditorialGuidelinePayload } from './editorial-guideline-types'
 import type { EditorialGuidelineVersion } from '@/types/database'
+import {
+  confirmShownProductLists,
+  rulesSpecForPayload,
+  type ProductListNotConfirmedReason,
+} from './product-brand-rules'
 
 /**
  * Editorial-guideline approval helper (U3).
@@ -55,10 +60,17 @@ import type { EditorialGuidelineVersion } from '@/types/database'
  * Best-effort — failure to write the audit row does NOT undo the approval.
  */
 
+/** ENG-2209 — what a chat check did to a product brand's claims and offers lists. */
+export interface ProductListsOutcome {
+  confirmed: string[]
+  notConfirmed: Array<{ key: string; reason: ProductListNotConfirmedReason }>
+}
+
 export type ApproveResult =
   | {
       status: 'ok'
       version: EditorialGuidelineVersion
+      productLists?: ProductListsOutcome
     }
   | {
       status: 'stale'
@@ -67,8 +79,8 @@ export type ApproveResult =
        *  may differ from the versionId the approver targeted. */
       currentVersionId: string | null
     }
-  | { status: 'already_approved' }
-  | { status: 'generation_view_backfilled' }
+  | { status: 'already_approved'; productLists?: ProductListsOutcome }
+  | { status: 'generation_view_backfilled'; productLists?: ProductListsOutcome }
   | { status: 'not_current' }
   | { status: 'not_found' }
 
@@ -78,14 +90,20 @@ export interface ApproveParams {
   approverDisplayName: string
   expectedVersion: number
   sections: ReadonlyArray<SectionDescriptor>
+  /**
+   * ENG-2209 (Andre, 20 Nov) — the chat check (`my_brand` checkRules): on a product rulebook, also
+   * confirm the claims and offers lists this version's stored rules text shows
+   * (`confirmShownProductLists`). The confirmation rides THIS approval's one CAS update, so the
+   * lists are confirmed and the rules approved together, or neither. No effect on newsroom rules.
+   */
+  confirmProductLists?: boolean
 }
 
 export async function approveCurrentVersion(
   client: SupabaseClient,
   params: ApproveParams,
 ): Promise<ApproveResult> {
-  const { versionId, approverUserId, approverDisplayName, expectedVersion, sections } =
-    params
+  const { versionId, approverUserId, approverDisplayName, expectedVersion } = params
 
   // ─── Step 1: read the target row ───
   // ONE unbroken select literal (supabase-js parses select strings at the TYPE level).
@@ -94,7 +112,7 @@ export async function approveCurrentVersion(
   const { data: row, error: readErr } = await client
     .from('editorial_guideline_versions')
     .select(
-      'id, editorial_guideline_id, version, json_payload, is_current, is_approved, version_at_approval, rendered_generation_markdown',
+      'id, editorial_guideline_id, version, json_payload, is_current, is_approved, version_at_approval, rendered_generation_markdown, rendered_markdown',
     )
     .eq('id', versionId)
     .maybeSingle()
@@ -117,7 +135,23 @@ export async function approveCurrentVersion(
     is_approved: boolean
     version_at_approval: number | null
     rendered_generation_markdown: string | null
+    rendered_markdown?: string | null
   }
+  // ENG-2209: a product brand's rules render with the product list, whatever list the caller
+  // passed (every caller passes the newsroom spec). A newsroom payload keeps the caller's list.
+  const sections = rulesSpecForPayload(current.json_payload, params.sections)
+  const nowIso = new Date().toISOString()
+  // ENG-2209: the chat check's confirmation, computed from this row's own payload and stored rules
+  // text. When it confirms anything, the payload below is the confirmed one, and the row takes the
+  // write path even if it is already approved: the confirmation is a change to publish.
+  const lists = params.confirmProductLists
+    ? confirmShownProductLists(current.json_payload, current.rendered_markdown, nowIso)
+    : null
+  const productLists: ProductListsOutcome | undefined = lists
+    ? { confirmed: lists.confirmed, notConfirmed: lists.notConfirmed }
+    : undefined
+  const listsConfirmed = (lists?.confirmed.length ?? 0) > 0
+  const payload = lists?.payload ?? current.json_payload
 
   // ─── Re-approval must actually re-approve (R18) ───
   //
@@ -140,7 +174,7 @@ export async function approveCurrentVersion(
   // this guard exists to prevent. Absent information means re-render — the recoverable direction.
   const approvedAtVersion = current.version_at_approval
   const editedSinceApproval = approvedAtVersion == null || current.version > approvedAtVersion
-  if (current.is_approved && !editedSinceApproval) {
+  if (current.is_approved && !editedSinceApproval && !listsConfirmed) {
     // ─── Repair arm: re-render the generation view whenever the stored one is STALE ───
     //
     // Every approval that pre-dates U16 is approved-and-unedited (prod: all of them), so without
@@ -180,27 +214,26 @@ export async function approveCurrentVersion(
       }
       const backfilled = Array.isArray(backfilledRows) ? backfilledRows[0] : backfilledRows
       if (backfilled) {
-        return { status: 'generation_view_backfilled' }
+        return { status: 'generation_view_backfilled', ...(productLists ? { productLists } : {}) }
       }
       // CAS miss — someone edited concurrently; the fresh-edit path will render both snapshots
       // on the NEXT approve, so the plain idempotent answer stays truthful here.
     }
-    return { status: 'already_approved' }
+    return { status: 'already_approved', ...(productLists ? { productLists } : {}) }
   }
   if (!current.is_current) {
     return { status: 'not_current' }
   }
 
   // ─── Step 2: render markdown from json_payload ───
-  const rendered = renderGuidelineMarkdown(current.json_payload, sections)
+  const rendered = renderGuidelineMarkdown(payload, sections)
   // U16: the generation view — same payload, same renderer, spec filtered to the asserted
   // business rules (`GENERATION_VIEW_FIELD_KEYS`). Derived from the SAME `sections` the full render
   // uses so the two snapshots cannot be built from different spec revisions.
-  const renderedGeneration = renderGuidelineGenerationMarkdown(current.json_payload, sections)
+  const renderedGeneration = renderGuidelineGenerationMarkdown(payload, sections)
 
   // ─── Step 3: CAS UPDATE — bump version + flip is_approved ───
   const nextVersion = expectedVersion + 1
-  const nowIso = new Date().toISOString()
 
   const { data: updatedRows, error: updateErr } = await client
     .from('editorial_guideline_versions')
@@ -221,6 +254,8 @@ export async function approveCurrentVersion(
       // immediately on approval (the CAS step bumps version by 1).
       version_at_approval: nextVersion,
       version: nextVersion,
+      // ENG-2209: the confirmed claims and offers, in the same write as the approval.
+      ...(listsConfirmed ? { json_payload: payload } : {}),
     })
     .eq('id', versionId)
     .eq('version', expectedVersion)
@@ -295,6 +330,8 @@ export async function approveCurrentVersion(
         version_number: auditVersionNumber,
         approved_at: nowIso,
         approved_by_name: approverDisplayName,
+        // ENG-2209: the lists this approval confirmed (who: `changedByUserId`, when: `approved_at`).
+        ...(listsConfirmed ? { confirmed_product_lists: lists!.confirmed } : {}),
       },
       changedByUserId: approverUserId,
     })
@@ -303,5 +340,6 @@ export async function approveCurrentVersion(
   return {
     status: 'ok',
     version: updated as EditorialGuidelineVersion,
+    ...(productLists ? { productLists } : {}),
   }
 }

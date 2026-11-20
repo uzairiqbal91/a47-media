@@ -19,6 +19,7 @@ import { createHash } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { approveCurrentVersion } from '@/lib/clients/editorial-guideline-approve'
 import { EDITORIAL_GUIDELINE_SECTION_SPEC } from '@/lib/clients/editorial-guideline-schema'
+import type { ProductListsOutcome } from '@/lib/clients/editorial-guideline-approve'
 import {
   loadConfirmedConstraints,
   recordConfirmedConstraints,
@@ -210,7 +211,7 @@ export async function readBrandRules(
             }
           : {}),
       },
-      howToFinish: 'Show the rules (pass includeRules for their text) and the writing limits, and ask whether they are right. Only when the person says yes: pass checkRules with rulesVersion to mark the rules checked, and writingLimits with agree: true, limitsBasis, and any number they changed to agree the limits. The brand\'s owner or staff can do this; a review-only account cannot.',
+      howToFinish: 'Show the rules (pass includeRules for their text) and the writing limits, and ask whether they are right. Checking the rules also confirms any product claims and offers listed in them, so the writer can use them: say so when you ask. Only when the person says yes: pass checkRules with rulesVersion to mark the rules checked, and writingLimits with agree: true, limitsBasis, and any number they changed to agree the limits. The brand\'s owner or staff can do this; a review-only account cannot.',
     }
   } catch (error) {
     console.error('[my_brand] rules could not be read', error instanceof Error ? error.message : 'unknown')
@@ -243,18 +244,28 @@ export async function checkBrandRules(
   if (rules.version !== input.seenVersion) return { ok: false, text: changed }
   const name = await (deps.displayName ?? resolvePublisherDisplayName)(service, input.userId).catch(() => null)
   // The version read is the version approved: an edit or rebuild after the read loses the CAS.
-  const result = await (deps.approveRules ?? approveCurrentVersion)(service, {
-    versionId: rules.id,
-    approverUserId: input.userId,
-    approverDisplayName: name ?? 'A47 chat',
-    expectedVersion: input.seenVersion,
-    sections: EDITORIAL_GUIDELINE_SECTION_SPEC,
-  })
+  // ENG-2209 (Andre, 20 Nov): on a product brand, the check also confirms the claims and offers
+  // lists the rules text shows, in the approval's one write: both happen, or neither does.
+  let result: Awaited<ReturnType<typeof approveCurrentVersion>>
+  try {
+    result = await (deps.approveRules ?? approveCurrentVersion)(service, {
+      versionId: rules.id,
+      approverUserId: input.userId,
+      approverDisplayName: name ?? 'A47 chat',
+      expectedVersion: input.seenVersion,
+      sections: EDITORIAL_GUIDELINE_SECTION_SPEC,
+      confirmProductLists: true,
+    })
+  } catch (error) {
+    // The approval's read or its one update failed, so nothing was written.
+    console.error('[my_brand] rules check failed', error instanceof Error ? error.message : 'unknown')
+    return { ok: false, isError: true, text: RETRY }
+  }
   switch (result.status) {
     case 'ok':
     case 'already_approved':
     case 'generation_view_backfilled':
-      return { ok: true, text: `${input.brandName}'s rules are marked checked.` }
+      return { ok: true, text: `${input.brandName}'s rules are marked checked.${productListsNote(result.productLists)}` }
     case 'stale':
     case 'not_current':
       return { ok: false, text: changed }
@@ -314,4 +325,28 @@ export async function agreeWritingLimits(
       JSON.stringify({ writingLimits: pick(checked.values), names: LIMIT_NAMES }),
     ].join('\n'),
   }
+}
+
+const LIST_NAMES: Record<string, string> = {
+  'product_claims.supported_claims': 'claims',
+  'product_offers.known_offers': 'offers',
+}
+
+/** What the check did to a product brand's claims and offers, in one or two plain sentences. */
+function productListsNote(outcome: ProductListsOutcome | undefined): string {
+  if (!outcome) return ''
+  const names = (keys: string[]) => keys.map((key) => LIST_NAMES[key] ?? key).join(' and ')
+  const notShown = outcome.notConfirmed.filter((n) => n.reason === 'not_shown').map((n) => n.key)
+  const invalid = outcome.notConfirmed.filter((n) => n.reason === 'invalid_value').map((n) => n.key)
+  const parts: string[] = []
+  if (outcome.confirmed.length > 0) {
+    parts.push(` The product ${names(outcome.confirmed)} in them are confirmed, so the writer can use them.`)
+  }
+  if (notShown.length > 0) {
+    parts.push(` The product ${names(notShown)} were not confirmed because the rules text wasn't available: read the rules with includeRules first, then check them again.`)
+  }
+  if (invalid.length > 0) {
+    parts.push(` The product ${names(invalid)} were not confirmed because they are not saved as a list: A47 staff can fix them on the Brand screen.`)
+  }
+  return parts.join('')
 }

@@ -2,9 +2,9 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   callOpenRouter,
   parseAIResponse,
-  OPERATIONAL_TRANSCRIPT_EXTRACTOR_PROMPT,
   wrapUserContent,
 } from '@/lib/ai'
+import { transcriptExtractorPromptFor } from '@/lib/ai/editorial-guideline-prompts'
 import type {
   EditorialGuidelinePayload,
   OperationalQuestionSet,
@@ -101,7 +101,8 @@ Now emit the per-field override array per the system prompt. JSON array only —
   let aiOutput: string
   try {
     aiOutput = await callOpenRouter(
-      OPERATIONAL_TRANSCRIPT_EXTRACTOR_PROMPT,
+      // The catalogue of writable keys comes from the same list the overrides are checked against.
+      transcriptExtractorPromptFor(params.sections),
       userPrompt,
       {
         maxTokens: EXTRACTOR_MAX_TOKENS,

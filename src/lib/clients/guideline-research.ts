@@ -1,13 +1,15 @@
-import type {
-  EditorialGuidelinePayload,
-  EditorialGuidelineSectionValue,
-  StatusMarker,
+import {
+  isConfirmedMarker,
+  type EditorialGuidelinePayload,
+  type EditorialGuidelineSectionValue,
+  type StatusMarker,
 } from './editorial-guideline-types'
 import type { VisualIdentity } from '@/lib/ingest/visual-identity'
 import type { WebsiteBrandSignal } from '@/lib/ingest/website'
 // Type-only — no runtime coupling to the engine's AI/search deps.
 import type { BrandResearchFindings } from './brand-research-engine'
 import type { EditorialContextFindings } from './editorial-context-engine'
+import { isProductRulesPayload } from './product-brand-rules'
 
 /**
  * Brand research → the guideline's §17.competitors, and the seeder's prompt.
@@ -194,10 +196,6 @@ export function applyResearchSections(
  * So the write set is returned explicitly rather than inferred. An empty `wroteFields` means the
  * caller must not touch the row at all.
  */
-const CONFIRMED_MARKERS: ReadonlySet<StatusMarker> = new Set([
-  'confirmed by AM',
-  'confirmed by interview',
-])
 
 export interface DeepResearchMergeResult {
   payload: EditorialGuidelinePayload
@@ -217,7 +215,7 @@ export function mergeDeepResearchIntoGuideline(
 
   const isConfirmed = (key: string): boolean => {
     const m = currentMarker(key)
-    return m !== undefined && CONFIRMED_MARKERS.has(m)
+    return isConfirmedMarker(m)
   }
 
   const setField = (key: string, value: unknown, marker: StatusMarker) => {
@@ -233,7 +231,9 @@ export function mergeDeepResearchIntoGuideline(
     setField('section_17.competitors', findings.competitors, 'INFERRED_NEEDS_VALIDATION')
   // ENG-421 U11 (R17a) — how those competitors publish. Same section, same marker, same rule: a
   // human-confirmed list is never clobbered, and an empty sweep never blanks one.
-  if (findings.competitorPatterns.length)
+  // ENG-2209: product rules have no competitor-patterns field, so nothing is written (and, when
+  // that is all there was, `wroteFields` stays empty and the row is not touched).
+  if (findings.competitorPatterns.length && !isProductRulesPayload(payload))
     setField('section_17.competitor_patterns', findings.competitorPatterns, 'INFERRED_NEEDS_VALIDATION')
 
   return { payload: { ...payload, sections }, wroteFields }
@@ -334,8 +334,8 @@ export function carryConfirmedResearchFields(
   for (const key of CARRIED_RESEARCH_FIELDS) {
     const section = sectionOf(key)
     const priorField = previous.sections?.[section]?.fields?.[key]
-    const priorMarker = priorField?.marker as StatusMarker | undefined
-    if (!priorField || priorMarker === undefined || !CONFIRMED_MARKERS.has(priorMarker)) continue
+    if (!priorField || !isConfirmedMarker(priorField.marker)) continue
+    const priorMarker = priorField.marker
 
     const existingFields = sections[section]?.fields ?? {}
     sections[section] = {
@@ -374,12 +374,16 @@ export function mergeEditorialContextIntoGuideline(
   payload: EditorialGuidelinePayload,
   findings: EditorialContextFindings,
 ): DeepResearchMergeResult {
+  // ENG-2209: this sweep is newsroom research (tier-1 outlets, review triggers for a beat). Product
+  // rules take nothing from it; the brand-research route does not run it for a product brand.
+  if (isProductRulesPayload(payload)) return { payload, wroteFields: [] }
+
   const sections: Record<string, EditorialGuidelineSectionValue> = { ...payload.sections }
   const wroteFields: string[] = []
 
   const isConfirmed = (key: string): boolean => {
     const marker = sections[sectionOf(key)]?.fields?.[key]?.marker as StatusMarker | undefined
-    return marker !== undefined && CONFIRMED_MARKERS.has(marker)
+    return isConfirmedMarker(marker)
   }
 
   const setField = (key: string, value: unknown) => {

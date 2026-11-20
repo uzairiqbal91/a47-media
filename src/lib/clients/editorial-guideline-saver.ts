@@ -3,7 +3,9 @@ import {
   EDITORIAL_GUIDELINE_SECTION_SPEC,
   transitionMarkerOnEdit,
   type FieldDescriptor,
+  type SectionDescriptor,
 } from './editorial-guideline-schema'
+import { CHAT_CHECK_MARKER, isProductRulesPayload, PRODUCT_RULES_SECTION_SPEC } from './product-brand-rules'
 import { renderGuidelineMarkdown } from './editorial-guideline-markdown-renderer'
 import { renderGuidelineGenerationMarkdown } from './editorial-guideline-generation-view'
 import { SLOP_FILTER_PAYLOAD_KEY, parseDeclaration } from '@/lib/content/slop/lens-exemptions'
@@ -151,15 +153,16 @@ export interface SaveGuidelineInPlaceParams {
 }
 
 /** Lookup map from field_key → FieldDescriptor for fast §13 detection. */
-const FIELD_INDEX = (() => {
+function fieldIndexOf(spec: ReadonlyArray<SectionDescriptor>): Map<string, FieldDescriptor> {
   const map = new Map<string, FieldDescriptor>()
-  for (const section of EDITORIAL_GUIDELINE_SECTION_SPEC) {
+  for (const section of spec) {
     for (const field of section.fields) {
       map.set(field.key, field)
     }
   }
   return map
-})()
+}
+const FIELD_INDEX = fieldIndexOf(EDITORIAL_GUIDELINE_SECTION_SPEC)
 
 /**
  * U16 review finding 4: field_key → the section id that DECLARES it. The global FIELD_INDEX alone
@@ -169,24 +172,37 @@ const FIELD_INDEX = (() => {
  * Membership is now enforced: a known key outside its declared section is dropped and reported
  * as `misplaced`, and no spec-unknown section can be created in `json_payload`.
  */
-const FIELD_SECTION = (() => {
+function fieldSectionOf(spec: ReadonlyArray<SectionDescriptor>): Map<string, string> {
   const map = new Map<string, string>()
-  for (const section of EDITORIAL_GUIDELINE_SECTION_SPEC) {
+  for (const section of spec) {
     for (const field of section.fields) {
       map.set(field.key, section.id)
     }
   }
   return map
-})()
+}
+const FIELD_SECTION = fieldSectionOf(EDITORIAL_GUIDELINE_SECTION_SPEC)
+
+/**
+ * ENG-2209 — which keys a patch may carry depends on the rulebook it lands on. Newsroom rules use the
+ * two maps above, as before. Product rules (`rules_template: 'product'`, a brand made in chat) use
+ * the product list, so its own fields save and the newsroom-only ones (§4, §9, §10) are dropped as
+ * unknown rather than brought back.
+ */
+interface FieldKeyIndexes {
+  fieldIndex: ReadonlyMap<string, FieldDescriptor>
+  fieldSection: ReadonlyMap<string, string>
+}
+const NEWSROOM_INDEXES: FieldKeyIndexes = { fieldIndex: FIELD_INDEX, fieldSection: FIELD_SECTION }
+const PRODUCT_INDEXES: FieldKeyIndexes = {
+  fieldIndex: fieldIndexOf(PRODUCT_RULES_SECTION_SPEC),
+  fieldSection: fieldSectionOf(PRODUCT_RULES_SECTION_SPEC),
+}
 
 function isNeedsTechField(fieldKey: string): boolean {
   const field = FIELD_INDEX.get(fieldKey)
   if (!field) return false
   return field.alwaysMarker === 'NEEDS_TECH'
-}
-
-function isKnownFieldKey(fieldKey: string): boolean {
-  return FIELD_INDEX.has(fieldKey)
 }
 
 /**
@@ -218,7 +234,7 @@ const ALLOWED_TOP_LEVEL_KEYS = new Set<string>([
 ])
 
 /** `schema_version` is acknowledged but never overwritten via patch. */
-const READ_ONLY_TOP_LEVEL_KEYS = new Set<string>(['schema_version'])
+const READ_ONLY_TOP_LEVEL_KEYS = new Set<string>(['schema_version', 'rules_template'])
 
 /**
  * Internal type of one parsed patched field entry — used to feed the marker
@@ -253,6 +269,7 @@ interface PatchedField {
  */
 function extractPatchedFields(
   patch: Partial<EditorialGuidelinePayload>,
+  indexes: FieldKeyIndexes = NEWSROOM_INDEXES,
 ): { patched: PatchedField[]; droppedKeys: DroppedPatchKey[] } {
   const out: PatchedField[] = []
   const dropped: DroppedPatchKey[] = []
@@ -276,11 +293,11 @@ function extractPatchedFields(
     }
 
     for (const [fieldKey, fv] of Object.entries(fields)) {
-      if (!isKnownFieldKey(fieldKey)) {
+      if (!indexes.fieldIndex.has(fieldKey)) {
         dropped.push({ key: `${sectionId}.fields.${fieldKey}`, reason: 'unknown' })
         continue
       }
-      if (FIELD_SECTION.get(fieldKey) !== sectionId) {
+      if (indexes.fieldSection.get(fieldKey) !== sectionId) {
         // Known key, wrong enclosing section (finding 4). NOTE: a §13 key smuggled under a wrong
         // section lands here (dropped + reported) rather than in the needs_tech_immutable 400 —
         // either way the value never persists; correctly-placed §13 keys still 400 below.
@@ -345,24 +362,16 @@ export async function saveGuidelineInPlace(
   // should), the patch would still be merged but markers would NOT
   // transition — that's deliberate, system writes should not claim AM or
   // interview confirmation.
-  const initialExtraction = extractPatchedFields(jsonPayloadPatch)
+  //
+  // ENG-2209: the guard reads the patch against the newsroom (global) index, before the read, as
+  // it always has; no product field is offline-handled. Which keys the patch may actually WRITE
+  // depends on the rulebook, so that extraction (and its dropped-keys warning) waits for the row.
   if (editSource !== 'system') {
-    for (const p of initialExtraction.patched) {
+    for (const p of extractPatchedFields(jsonPayloadPatch).patched) {
       if (isNeedsTechField(p.fieldKey)) {
         return { status: 'needs_tech_immutable', fieldKey: p.fieldKey }
       }
     }
-  }
-  if (initialExtraction.droppedKeys.length > 0) {
-    // C-010: structured warning so ops can see forged/stale keys land here.
-    console.warn(
-      '[editorial-guideline-saver] dropping unknown field keys from patch',
-      {
-        versionId,
-        editSource,
-        droppedKeys: initialExtraction.droppedKeys,
-      },
-    )
   }
 
   // ─── Step 1: read current row (for json_payload + markers) ───
@@ -416,6 +425,22 @@ export async function saveGuidelineInPlace(
   // ─── Step 2: build the new json_payload by merging the patch in ───
   const currentPayload = (current.json_payload ?? {}) as Record<string, unknown>
   const nextPayload: Record<string, unknown> = { ...currentPayload }
+  // ENG-2209: a product rulebook's patch is read against the product list (see PRODUCT_INDEXES).
+  const extraction = extractPatchedFields(
+    jsonPayloadPatch,
+    isProductRulesPayload(currentPayload) ? PRODUCT_INDEXES : NEWSROOM_INDEXES,
+  )
+  if (extraction.droppedKeys.length > 0) {
+    // C-010: structured warning so ops can see forged/stale keys land here.
+    console.warn(
+      '[editorial-guideline-saver] dropping unknown field keys from patch',
+      {
+        versionId,
+        editSource,
+        droppedKeys: extraction.droppedKeys,
+      },
+    )
+  }
 
   // sec-08: top-level keys — allowlist only. Anything outside
   // ALLOWED_TOP_LEVEL_KEYS is dropped with a warning. `schema_version` is
@@ -467,7 +492,7 @@ export async function saveGuidelineInPlace(
   // via the transition rule unless the patch carries an explicit marker.
   // (We already extracted patched fields at the top of the function for the
   // §13 + unknown-key guard — reuse that result here.)
-  const patchedFields = initialExtraction.patched
+  const patchedFields = extraction.patched
   if (patchedFields.length > 0) {
     const currentSections = (currentPayload.sections ?? {}) as Record<string, unknown>
     const nextSections: Record<string, EditorialGuidelineSectionValue> = {
@@ -544,10 +569,14 @@ export async function saveGuidelineInPlace(
         newValue = p.newValue
       }
 
-      const newFieldValue: EditorialGuidelineFieldValueWithMarker = {
-        value: newValue,
-        marker: newMarker,
-      }
+      // ENG-2209: a list a chat check confirmed keeps that marker through a save that leaves its
+      // content unchanged (the editor re-sends a field it did not edit); a save that changes it
+      // takes the normal marker above.
+      const keepChatCheck =
+        currentMarker === CHAT_CHECK_MARKER && JSON.stringify(fieldCurrent?.value) === JSON.stringify(newValue)
+      const newFieldValue: EditorialGuidelineFieldValueWithMarker = keepChatCheck
+        ? { ...fieldCurrent!, value: newValue }
+        : { value: newValue, marker: newMarker }
 
       const nextFields = {
         ...(sectionNext.fields ?? {}),
@@ -697,6 +726,6 @@ export async function saveGuidelineInPlace(
     jsonPayload: (updated as { json_payload: EditorialGuidelinePayload }).json_payload,
     // U16 (R47): field-level drops (C-010/misplaced/malformed) + top-level drops (sec-08 +
     // read-only), in patch order.
-    droppedKeys: [...initialExtraction.droppedKeys, ...droppedTopLevelKeys, ...droppedFactFields],
+    droppedKeys: [...extraction.droppedKeys, ...droppedTopLevelKeys, ...droppedFactFields],
   }
 }

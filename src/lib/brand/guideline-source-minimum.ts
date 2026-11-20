@@ -22,30 +22,20 @@
  * number, deliberately.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
-import type { StatusMarker } from '@/lib/clients/editorial-guideline-types'
+import { isConfirmedMarker } from '@/lib/clients/editorial-guideline-types'
 
 /** The §9 field key, spelled once. Its own section id is the prefix — the payload nests both. */
 const SECTION_ID = 'section_9'
 const FIELD_KEY = 'section_9.min_independent_sources'
 
 /**
- * The two markers that mean a PERSON accepted this number for this publication.
- *
- * The other five (`INFERRED`, `INFERRED_NEEDS_VALIDATION`, `DEFAULT_APPLIED`, `NEEDS_INTERVIEW`,
- * `NEEDS_TECH`) all mean nobody has — an inference is a pre-fill, not an agreement. Listing the
- * confirmed pair rather than excluding `DEFAULT_APPLIED` is the fail-safe direction: a marker added
- * to the union in future defaults to NOT confirmed, so a new state cannot silently start flagging
- * client work.
+ * Is this the client's own rule, or the seeder's suggestion? Only a marker meaning a PERSON accepted
+ * the value counts; `INFERRED`, `INFERRED_NEEDS_VALIDATION`, `DEFAULT_APPLIED`, `NEEDS_INTERVIEW` and
+ * `NEEDS_TECH` all mean nobody has. The list lives with the marker type (ENG-2209), listed rather than
+ * excluded, so a marker added in future defaults to NOT confirmed. (`confirmed by chat check` is set
+ * only on a product brand's claims and offers, never on this field.)
  */
-const CONFIRMED_MARKERS: ReadonlySet<StatusMarker> = new Set<StatusMarker>([
-  'confirmed by AM',
-  'confirmed by interview',
-])
-
-/** Is this the client's own rule, or the seeder's suggestion? */
-export function isConfirmedMarker(marker: unknown): boolean {
-  return typeof marker === 'string' && CONFIRMED_MARKERS.has(marker as StatusMarker)
-}
+export { isConfirmedMarker }
 
 /**
  * Pull the confirmed minimum out of a guideline payload, or null.

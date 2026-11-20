@@ -1,12 +1,11 @@
+import type { FieldDescriptor } from './editorial-guideline-schema'
 import {
-  EDITORIAL_GUIDELINE_SECTION_SPEC,
-  type FieldDescriptor,
-} from './editorial-guideline-schema'
-import type {
-  EditorialGuidelinePayload,
-  EditorialGuidelineSectionValue,
-  StatusMarker,
+  isConfirmedMarker,
+  type EditorialGuidelinePayload,
+  type EditorialGuidelineSectionValue,
+  type StatusMarker,
 } from './editorial-guideline-types'
+import { rulesSpecForPayload } from './product-brand-rules'
 
 /**
  * Effective-marker resolution + whole-guideline marker tallies.
@@ -79,10 +78,11 @@ export interface GuidelineMarkerSummary {
 
 export function summarizeGuidelineMarkers(
   payload: EditorialGuidelinePayload,
+  // ENG-2209: by default, the payload's own list (the product rules for a brand made in chat).
   sections: ReadonlyArray<{
     id: string
     fields: ReadonlyArray<FieldDescriptor>
-  }> = EDITORIAL_GUIDELINE_SECTION_SPEC,
+  }> = rulesSpecForPayload(payload),
 ): GuidelineMarkerSummary {
   const summary: GuidelineMarkerSummary = {
     confirmed: 0,
@@ -99,11 +99,11 @@ export function summarizeGuidelineMarkers(
     for (const field of section.fields) {
       const marker = resolveFieldMarker(field, sectionValue)
       summary.total += 1
+      if (isConfirmedMarker(marker)) {
+        summary.confirmed += 1
+        continue
+      }
       switch (marker) {
-        case 'confirmed by AM':
-        case 'confirmed by interview':
-          summary.confirmed += 1
-          break
         case 'INFERRED_NEEDS_VALIDATION':
           summary.needsValidation += 1
           break
