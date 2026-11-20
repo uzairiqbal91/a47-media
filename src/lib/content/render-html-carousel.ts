@@ -3984,12 +3984,17 @@ export async function composeHtmlFallbackSlideAtHeadlineSize(
   return composeFallbackSlide({ ...params, keepBody: true })
 }
 
+/** ENG-2229 — how a deck slide's words were fitted (best first). */
+export type DeckTemplateFit = 'deck_size' | 'floor_size' | 'over_template' | 'template_own'
+
 /**
  * ENG-2229 — the deck layout's slide (Andre, 21 Nov): the slide's own style-set template (its text boxes, its photo box,
- * panel or full-bleed picture, its alignment and capitals) with the words at exactly the deck's headline and body sizes,
- * and the stricter legibility. The words keep their template box when they fit it there; else the template makes room
- * (more lines, never over the photo). Should no layout at those sizes clear what the template's own layout clears, the
- * slide is composed at its template's own fit, and `matched` says so.
+ * panel or full-bleed picture, its alignment and capitals) with the words at exactly the deck's sizes, and the stricter
+ * legibility. The words keep their template box when they fit it there; else the template makes room (more lines, never
+ * over the photo). Staging, 21 Nov (Torchlight 10): a template whose boxes are made for small type could not take the
+ * deck's size without crossing its photo or logo, and the template's own fit then shrank AND cut the words ("RONALDO
+ * ENDS"). So, in order: the deck's sizes; the readable minimum (`floor`); the minimum with the words allowed past the
+ * template's other areas (the contrast check still holds); only then the template's own fit, which may shrink or cut.
  */
 export async function composeDeckTemplateSlide(params: {
   context: HtmlCarouselContext
@@ -4000,8 +4005,10 @@ export async function composeDeckTemplateSlide(params: {
   logo?: Buffer
   headlinePx: number
   bodyPx: number
+  /** The readable minimum the deck never goes under. Absent: the deck's sizes. */
+  floor?: { headlinePx: number; bodyPx: number }
   deadlineAt?: number
-}): Promise<{ result: HtmlFallbackSlideResult; matched: boolean }> {
+}): Promise<{ result: HtmlFallbackSlideResult; fit: DeckTemplateFit }> {
   const slide: CarouselRenderSlide = params.picture ? params.slide : { ...params.slide, resolvedImageUrl: undefined }
   const copy = { headline: slide.headline, body: slide.body, highlightPhrase: slide.highlightPhrase }
   const base = {
@@ -4013,20 +4020,36 @@ export async function composeDeckTemplateSlide(params: {
     ...(params.picture ? { picture: params.picture } : {}),
     ...(params.pictureProtect ? { pictureProtect: params.pictureProtect } : {}),
   }
-  const atSize = (firstMetrics?: SatoriSlideMetrics | null) => composeFallbackSlide({
+  const deckSizes = { headlinePx: params.headlinePx, bodyPx: params.bodyPx }
+  // Never larger than the deck's own size (a redo of a deck drawn smaller keeps its size).
+  const floor = params.floor
+    ? { headlinePx: Math.min(params.floor.headlinePx, deckSizes.headlinePx), bodyPx: Math.min(params.floor.bodyPx, deckSizes.bodyPx) }
+    : deckSizes
+  const atSize = (sizes: { headlinePx: number; bodyPx: number }, firstMetrics?: SatoriSlideMetrics | null, crossingsAllowed = false) => composeFallbackSlide({
     ...base,
     ...(params.deadlineAt === undefined ? {} : { deadlineAt: params.deadlineAt }),
-    headlineSizePx: params.headlinePx,
-    sizeOnly: { exact: true, fromPx: params.headlinePx, bodyFontPx: params.bodyPx, copy, carry: {}, ...(firstMetrics ? { firstMetrics } : {}) },
+    headlineSizePx: sizes.headlinePx,
+    sizeOnly: {
+      exact: true, fromPx: sizes.headlinePx, bodyFontPx: sizes.bodyPx, copy, carry: {},
+      ...(firstMetrics ? { firstMetrics } : {}),
+      ...(crossingsAllowed ? { crossingsAllowed: true } : {}),
+    },
   })
-  const exact = await atSize()
-  if (exact) return { result: exact, matched: true }
+  const exact = await atSize(deckSizes)
+  if (exact) return { result: exact, fit: 'deck_size' }
   // Every crossing was refused against no first layout: the template's own fit says what it already crosses. No
-  // deadline is passed, so it makes no second headline rewrite (the deck made its one).
+  // deadline is passed, so it makes no second headline rewrite (the deck made its one). Never shipped unless all else fails.
   const own = await composeFallbackSlide(base)
-  const again = own?.metrics ? await atSize(own.metrics) : null
-  if (again) return { result: again, matched: true }
-  return { result: own!, matched: false }
+  if (!own) throw new Error('The slide could not be composed in its template.')
+  const firstMetrics = own.metrics ?? null
+  const again = firstMetrics ? await atSize(deckSizes, firstMetrics) : null
+  if (again) return { result: again, fit: 'deck_size' }
+  const smaller = floor.headlinePx < deckSizes.headlinePx || floor.bodyPx < deckSizes.bodyPx
+  const atFloor = smaller ? await atSize(floor, firstMetrics) : null
+  if (atFloor) return { result: atFloor, fit: 'floor_size' }
+  const over = await atSize(floor, firstMetrics, true)
+  if (over) return { result: over, fit: 'over_template' }
+  return { result: own, fit: 'template_own' }
 }
 
 /**
@@ -4160,6 +4183,11 @@ export interface FallbackSizeOnly {
    * page at these sizes too.
    */
   exact?: boolean
+  /**
+   * ENG-2229 — with `exact`, the last try before the template's own fit: the words may run past the template's other
+   * areas (its photo, a panel, another block) rather than be shrunk or cut; the caller flags the slide.
+   */
+  crossingsAllowed?: boolean
   /**
    * ENG-2207 (staging 2a2d75ea slide 2) — the first compose's layout metrics: a size whose drawn text crosses
    * what the first's did not (another block's text, the safe area's edge, a protected region such as the logo
@@ -4404,7 +4432,14 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
     // block's text, the safe area's edge, a protected region) is crossed, and nothing it crossed is crossed
     // further.
     const firstCrossings = params.sizeOnly.firstMetrics ? crossingsOf(params.sizeOnly.firstMetrics) : new Map<string, number>()
-    const clear = (laid: SatoriSlideMetrics) => !crossesFurther(firstCrossings, crossingsOf(laid))
+    // ENG-2229 — the deck layout's last try may set words over the template's PHOTO; never over other words, the logo or
+    // another protected region, nor past the safe area.
+    const crossingsAllowed = exact && params.sizeOnly.crossingsAllowed === true
+    const photoFree = (metrics: Pick<SatoriSlideMetrics, 'placements' | 'textBlocks' | 'safeArea'>) => drawnCrossings(metrics, canvas, (region) => isLayoutPhotoRegion(region))
+    const firstPhotoFree = crossingsAllowed && params.sizeOnly.firstMetrics ? photoFree(params.sizeOnly.firstMetrics) : new Map<string, number>()
+    const clear = (laid: SatoriSlideMetrics) => (crossingsAllowed
+      ? !crossesFurther(firstPhotoFree, photoFree(laid))
+      : !crossesFurther(firstCrossings, crossingsOf(laid)))
     for (const [size, bodyPx] of headlineSizes.flatMap((size) => bodySizes.map((bodyPx) => [size, bodyPx] as const))) {
       if (params.deadlineAt !== undefined && Date.now() >= params.deadlineAt) return null
       // The first compose again: nothing to try (the deck layout's exact size is always tried).
@@ -4441,6 +4476,9 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
         ...(ownBoxHolds ? [() => withBodyRoom(base)] : []),
         () => withBodyRoom(holds ? grown : null),
         () => withBodyRoom(headlineRoomForLines(base, textSlide, context.input.height, { headlineLines: lines, ...(probe.body ? { bodyLines: probe.body.lines } : {}) }, { coverPhoto })),
+        // ENG-2229 — the deck layout's last try, after the room-making ones: the headline takes the lines it needs from its
+        // own box down, the body given room under it, over the template's photo if need be (`clear` still refuses the rest).
+        ...(crossingsAllowed ? [() => withBodyRoom(budgeted)] : []),
       ]
       let fitted: ReturnType<typeof trialOf> | null = null
       for (const candidate of candidates) {

@@ -8,7 +8,7 @@ import sharp from 'sharp'
 import { resolveCarouselCopySlots } from './carousel-copy-fit'
 import type { CarouselRenderInput, CarouselRenderSlide } from './carousel-render-contract'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from './carousel-style-profile'
-import { composeDeckTemplateSlide, measureDeckTemplateSlide, type HtmlCarouselContext } from './render-html-carousel'
+import { composeDeckTemplateSlide, drawnCrossings, measureDeckTemplateSlide, type HtmlCarouselContext } from './render-html-carousel'
 
 const theme = {
   background: '#101418', surface: '#1b2026', foreground: '#ffffff', muted: '#9aa3ad', accent: '#f2c230',
@@ -43,8 +43,8 @@ describe('ENG-2229 — the size search measures each slide in its own template b
 describe('ENG-2229 — a deck slide is drawn in its template at exactly the deck\'s sizes', () => {
   it('the headline and body sit in the template\'s own boxes, at the sizes asked for, aligned as the template is', async () => {
     const input = slide({ resolvedImageUrl: 'data:image/png;base64,AA==' })
-    const { result, matched } = await composeDeckTemplateSlide({ context, slide: input, picture: await photo(), headlinePx: 56, bodyPx: 30 })
-    expect(matched).toBe(true)
+    const { result, fit } = await composeDeckTemplateSlide({ context, slide: input, picture: await photo(), headlinePx: 56, bodyPx: 30 })
+    expect(fit).toBe('deck_size')
     expect(result.metrics?.headline?.fontSizePx).toBe(56)
     expect(result.metrics?.body?.fontSizePx).toBe(30)
     expect(result.metrics?.headline?.truncated).toBe(false)
@@ -77,5 +77,27 @@ describe('ENG-2229 — a deck slide is drawn in its template at exactly the deck
       picture: dark, headlinePx: 56, bodyPx: 30,
     })
     expect(result.metrics?.colorsUsed.headlineEmphasisContrast).toBeGreaterThanOrEqual(4.5)
+  })
+
+  it('staging — words that cannot take their template box are never shrunk under the minimum or cut', async () => {
+    // A headline far too long for the template's box, at a large deck size: the slide falls back to the minimum,
+    // then lets the words run past the template's other areas, before any shrinking or cutting.
+    const input = slide({
+      headline: 'Ronaldo ends a twenty-three year international career with Portugal after a record number of caps and goals',
+      body: 'He announced the end of his international career in November 2026, after 23 years representing Portugal at five World Cups.',
+      resolvedImageUrl: 'data:image/png;base64,AA==',
+    })
+    const { result, fit } = await composeDeckTemplateSlide({
+      context, slide: input, picture: await photo(), headlinePx: 88, bodyPx: 40, floor: { headlinePx: 48, bodyPx: 28 },
+    })
+    expect(fit).not.toBe('template_own')
+    expect(result.metrics?.headline?.truncated).toBe(false)
+    expect(result.metrics?.body?.truncated).toBe(false)
+    expect(result.metrics!.headline!.fontSizePx).toBeGreaterThanOrEqual(48)
+    expect(result.metrics!.body!.fontSizePx).toBeGreaterThanOrEqual(28)
+    expect(result.drawnCopy).toBeUndefined()
+    // Review — never over other words, the logo or past the safe area (only the template's photo may be covered).
+    const crossings = [...drawnCrossings(result.metrics!, { width: 1080, height: 1350 }, (region) => region.kind === 'media' && region.id === 'media').keys()]
+    expect(crossings.filter((key) => key.startsWith('text:') || key.startsWith('ink:') || key.endsWith('outside_safe_area'))).toEqual([])
   })
 })

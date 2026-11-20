@@ -422,6 +422,8 @@ const ROUTINE_SLIDE_REVIEW_HOLDS: ReadonlyArray<{
   { qaCode: 'deck_words_low_contrast', hold: HELD_REASONS.slideWordsHardToRead, carouselOnly: true, message: 'Some words on one slide are hard to read against what is behind them — have a look before it publishes.' },
   // ENG-2229 — a deck-layout slide whose words are set below the readable minimum.
   { qaCode: 'deck_words_too_small', hold: HELD_REASONS.slideWordsHardToRead, carouselOnly: true, message: 'The words on one slide are smaller than our readable minimum — have a look before it publishes.' },
+  // ENG-2229 — a deck-layout slide whose words needed more room than its template gives, so they run over its picture.
+  { qaCode: 'deck_text_over_template', hold: HELD_REASONS.slideWordsHardToRead, carouselOnly: true, message: 'The words on one slide run over its picture because they needed more room than the style gives them — have a look before it publishes.' },
   // ENG-2229 — the deck layout had to cut words to fit a slide.
   { qaCode: 'deck_words_cut', hold: HELD_REASONS.paintedWordsCut, carouselOnly: true, message: 'Some words on one slide did not fit and were cut — have a look before it publishes.' },
   { qaCode: 'word_check_unavailable', hold: HELD_REASONS.wordCheckUnavailable, carouselOnly: true, message: 'The words painted on one slide could not be checked against its copy — have a look before it publishes.' },

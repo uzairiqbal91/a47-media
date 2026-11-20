@@ -3743,7 +3743,11 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
   },
   deck_size_unmatched: {
     label: 'Text size differs from the other slides',
-    detail: 'The words would not fit this slide\'s template at the carousel\'s shared size, so they are set at the template\'s own size. Shorten them if they look out of step.',
+    detail: 'The words would not fit this slide\'s template at the carousel\'s shared size, so they are set smaller (never below the readable minimum unless flagged). Shorten them if they look out of step.',
+  },
+  deck_text_over_template: {
+    label: 'Text runs past its box',
+    detail: 'Even at the smallest readable size the words needed more room than this slide\'s template gives them, so they run over part of the picture or panel. Check they read clearly, or shorten them.',
   },
   style_text_only_slide: {
     label: 'Text-only where the style shows a picture',

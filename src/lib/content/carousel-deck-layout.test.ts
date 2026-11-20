@@ -55,12 +55,17 @@ describe('ENG-2229 — inside slides share one size, set by the tightest templat
 
 describe('ENG-2229 — the cover sizes on its own, an end card keeps its own fit', () => {
   it('groups by the template the slide is drawn in', () => {
-    expect(deckSizeGroup({}, 'cover')).toBe('cover')
-    expect(deckSizeGroup({}, 'content')).toBe('inside')
-    expect(deckSizeGroup({}, undefined)).toBe('inside')
+    expect(deckSizeGroup({ kind: 'news' }, 'cover')).toBe('cover')
+    expect(deckSizeGroup({ kind: 'news' }, 'content')).toBe('inside')
+    expect(deckSizeGroup({ kind: 'news' }, undefined)).toBe('inside')
     // Review — a story slide on a closing template sizes with the inside slides; only an end card keeps its own fit.
-    expect(deckSizeGroup({}, 'closing')).toBe('inside')
-    expect(deckSizeGroup({ endCard: true }, 'content')).toBe('end_card')
+    expect(deckSizeGroup({ kind: 'close' }, 'closing')).toBe('inside')
+    expect(deckSizeGroup({ kind: 'news', endCard: true }, 'content')).toBe('end_card')
+  })
+  it('staging — a style set that names no cover template: the copy\'s own cover is the cover', () => {
+    expect(deckSizeGroup({ kind: 'cover' }, 'content')).toBe('cover')
+    // Review — a set that does name one keeps its own routing.
+    expect(deckSizeGroup({ kind: 'cover' }, 'content', { setHasCoverTemplate: true })).toBe('inside')
   })
 })
 

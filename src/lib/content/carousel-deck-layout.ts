@@ -35,8 +35,10 @@ export const DECK_WORDS_CUT_CODE = 'deck_words_cut'
 export const DECK_WORDS_TOO_SMALL_CODE = 'deck_words_too_small'
 /** Some words still do not contrast enough with what is behind them (headline under 3, body or eyebrow under 4.5). */
 export const DECK_WORDS_LOW_CONTRAST_CODE = 'deck_words_low_contrast'
-/** No layout at the deck's sizes cleared what the slide's template clears: drawn at its template's own fit. */
+/** The slide's template could not take the deck's sizes: set at the readable minimum, or at its template's own fit. */
 export const DECK_SIZE_UNMATCHED_CODE = 'deck_size_unmatched'
+/** Even at the minimum the words did not fit the template's room: they run past its other areas (photo, panel). */
+export const DECK_TEXT_OVER_TEMPLATE_CODE = 'deck_text_over_template'
 /** The deck codes lifted from the slides onto the version's summary, for the review panel and the publish gate. */
 export const DECK_SUMMARY_CODES = [
   DECK_NO_PICTURE_CODE,
@@ -47,6 +49,7 @@ export const DECK_SUMMARY_CODES = [
   DECK_WORDS_LOW_CONTRAST_CODE,
   DECK_WORDS_TOO_SMALL_CODE,
   DECK_SIZE_UNMATCHED_CODE,
+  DECK_TEXT_OVER_TEMPLATE_CODE,
 ] as const
 
 export interface DeckTypeScale {
@@ -58,12 +61,18 @@ export interface DeckTypeScale {
 export type DeckSizeGroup = 'cover' | 'inside' | 'end_card'
 
 /**
- * Which group a slide sizes with: an end card keeps its own fit; else the class of the template it is drawn in (a
- * story slide on a closing template is an inside slide). PURE.
+ * Which group a slide sizes with: an end card keeps its own fit; the cover is the slide drawn in a cover template, or the
+ * copy's own cover where the style set names no cover template (staging, 21 Nov: Torchlight 10's set did not); every
+ * other story slide is an inside slide, a closing template's included. PURE.
  */
-export function deckSizeGroup(slide: Pick<CarouselRenderSlide, 'endCard'>, templateClass: string | undefined): DeckSizeGroup {
+export function deckSizeGroup(
+  slide: Pick<CarouselRenderSlide, 'endCard' | 'kind'>,
+  templateClass: string | undefined,
+  options: { setHasCoverTemplate?: boolean } = {},
+): DeckSizeGroup {
   if (slide.endCard) return 'end_card'
-  return templateClass === 'cover' ? 'cover' : 'inside'
+  if (templateClass === 'cover') return 'cover'
+  return !options.setHasCoverTemplate && slide.kind === 'cover' ? 'cover' : 'inside'
 }
 
 /** The sizes tried, largest first, in the template path's ×0.92 steps, ending on the floor. PURE. */

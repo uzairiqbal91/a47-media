@@ -148,7 +148,7 @@ import {
   isNamedPersonSlideAsset,
   type CarouselRenderSlide,
 } from '@/lib/content/carousel-render-contract'
-import { composeDeckTemplateSlide, composeHtmlFallbackSlide, composeHtmlFallbackSlideAtHeadlineSize, loadHtmlCarouselContext, measureDeckTemplateSlide, storyPictureTextBand, type CarouselContentStageRecord, type HtmlFallbackSlideResult } from '@/lib/content/render-html-carousel'
+import { composeDeckTemplateSlide, type DeckTemplateFit, composeHtmlFallbackSlide, composeHtmlFallbackSlideAtHeadlineSize, loadHtmlCarouselContext, measureDeckTemplateSlide, storyPictureTextBand, type CarouselContentStageRecord, type HtmlFallbackSlideResult } from '@/lib/content/render-html-carousel'
 import { rescueSlidePicture } from '@/lib/content/carousel-rescue-picture'
 import {
   DECK_BODY_OVERFLOW_CODE,
@@ -159,6 +159,7 @@ import {
   DECK_PICTURE_CONCURRENCY,
   DECK_SIZE_UNMATCHED_CODE,
   DECK_SUMMARY_CODES,
+  DECK_TEXT_OVER_TEMPLATE_CODE,
   DECK_TYPE_LIMITS,
   DECK_WORDS_CUT_CODE,
   DECK_WORDS_LOW_CONTRAST_CODE,
@@ -2170,11 +2171,12 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     /** The words each slide is drawn with: the writer's, or the deck's one shortened headline. */
     const drawn = new Map<number, Pick<CarouselRenderSlide, 'headline' | 'highlightPhrase'>>()
     const slideAt = (index: number): CarouselRenderSlide => ({ ...(pictures.get(index)?.slide ?? routed[index]), ...(drawn.get(index) ?? {}) })
+    const setHasCoverTemplate = (styleProfile.referenceSequence ?? []).some((entry) => entry.slideClass === 'cover')
     const groupOf = (index: number): DeckSizeGroup => {
       const slide = routed[index]
       const templateClass = resolveCarouselReferenceEntry(styleProfile, slide)?.slideClass
         ?? carouselSlideClassForArchetypeRole(slotsOf(slide).archetype.role)
-      return deckSizeGroup(slide, templateClass)
+      return deckSizeGroup(slide, templateClass, { setHasCoverTemplate })
     }
     const measure = (position: number, sizes: DeckTypeScale) => {
       const index = indexOf(position)
@@ -2282,13 +2284,14 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             ...(bytes ? { picture: bytes } : {}),
             ...(params.deadlineAt === undefined ? {} : { deadlineAt: params.deadlineAt }),
           })
-          return { result, matched: true }
+          return { result, fit: 'deck_size' as DeckTemplateFit }
         }
         return composeDeckTemplateSlide({
           context, slide, logo,
           ...(bytes ? { picture: bytes, ...(picture.protect?.length ? { pictureProtect: picture.protect } : {}) } : {}),
           headlinePx: scale.scale.headlinePx,
           bodyPx: scale.scale.bodyPx,
+          floor: { headlinePx: DECK_TYPE_LIMITS.headlineFloorPx, bodyPx: DECK_TYPE_LIMITS.bodyFloorPx },
           ...(params.deadlineAt === undefined ? {} : { deadlineAt: params.deadlineAt }),
         })
       }
@@ -2310,7 +2313,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           return
         }
       }
-      const { result, matched } = composed
+      const { result, fit: wordsFit } = composed
       // What the template's own fit did to the words, when it ran (an end card, an unmatched slide): on the record, the
       // review codes and the export's metric, as for the painted path's template slides.
       const composeParts = templateComposeRecord(result)
@@ -2364,7 +2367,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           ...(headlineOver ? [DECK_HEADLINE_OVERFLOW_CODE] : []),
           ...(bodyOver ? [DECK_BODY_OVERFLOW_CODE] : []),
           ...(cut ? [DECK_WORDS_CUT_CODE] : []),
-          ...(!matched ? [DECK_SIZE_UNMATCHED_CODE] : []),
+          ...(wordsFit === 'floor_size' || wordsFit === 'template_own' ? [DECK_SIZE_UNMATCHED_CODE] : []),
+          ...(wordsFit === 'over_template' ? [DECK_TEXT_OVER_TEMPLATE_CODE] : []),
           ...(tooSmall ? [DECK_WORDS_TOO_SMALL_CODE] : []),
           ...composeParts.codes,
           ...(metrics && !deckWordsReadable(metrics.colorsUsed) ? [DECK_WORDS_LOW_CONTRAST_CODE] : []),
@@ -2374,6 +2378,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         model: 'deck',
         requested_model: 'deck_layout',
         deck_group: group,
+        deck_fit: wordsFit,
         ...(referencePosition === undefined ? {} : { reference_position: referencePosition }),
         headline_font_px: metrics?.headline?.fontSizePx ?? null,
         body_font_px: metrics?.body?.fontSizePx ?? null,
