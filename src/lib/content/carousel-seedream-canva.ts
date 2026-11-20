@@ -4,6 +4,7 @@ import {
   editableCarouselManifestSchema,
   type EditableCarouselManifest,
 } from './editable-carousel-manifest'
+import { deckLayoutManifestFor } from './carousel-deck-layout-record'
 
 /**
  * ENG-698 — per-slide "Prepare for Canva" state for the Seedream layer method.
@@ -174,13 +175,16 @@ export function seedreamCanvaSlideIsOverdue(slide: SeedreamCanvaSlide | undefine
   return lastSignal !== null && now - lastSignal >= SEEDREAM_CANVA_OVERDUE_MS
 }
 
-/** The ready manifest for a slide, if the Seedream (or per-slide GPT) preparation finished. */
+/**
+ * The ready manifest for a slide, if the Seedream (or per-slide GPT) preparation finished. ENG-2229 — else the
+ * layers a deck-layout version saved as it drew the slide: they need no preparation at all.
+ */
 export function seedreamCanvaManifestFor(
   metadata: Record<string, unknown> | undefined,
   position: number,
 ): EditableCarouselManifest | null {
   const slide = readSeedreamCanvaState(metadata).slides.find((candidate) => candidate.position === position)
-  return slide?.status === 'ready' && slide.manifest ? slide.manifest : null
+  return slide?.status === 'ready' && slide.manifest ? slide.manifest : deckLayoutManifestFor(metadata, position)
 }
 
 /** Browser-safe view: drops the manifest, which the UI never needs. */

@@ -19,6 +19,7 @@ import { probedCarouselFrameHeight } from '@/lib/content/carousel-slide-canvas'
 import { CAROUSEL_RENDER_HEIGHT } from '@/lib/content/carousel-render-contract'
 import { readVariantCanvas, variantCanvasIsStored } from '@/lib/content/variant-canvas'
 import { safeFetch } from '@/lib/net/safe-fetch'
+import { withoutDeckLayoutSlide } from '@/lib/content/carousel-deck-layout-record'
 
 const PROMPT_VERSION = 'carousel-seedream-edit-v1'
 
@@ -118,6 +119,8 @@ export async function persistSeedreamCarouselEditResult(params: {
       },
       renderMetadata: {
         ...source.renderMetadata,
+        // ENG-2229 — the edited slide's saved word layers no longer match its pixels: they go, the others stay.
+        ...withoutDeckLayoutSlide(source.renderMetadata, params.slideIndex + 1),
         // ENG-976 — a slide change in flight holds the SOURCE render, never its edit.
         slide_change_claim: null,
         // ENG-2010 — how the SOURCE was put in use (and what it was stacked from, and an artwork repaint

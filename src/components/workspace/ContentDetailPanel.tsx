@@ -3708,6 +3708,30 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Redraw without people failed',
     detail: 'The first illustration showed a figure a reader could take for a person this story names, and its redraw with objects and setting only failed or could not be checked, so no picture was used. The render record says why.',
   },
+  deck_no_picture: {
+    label: 'No picture behind the words',
+    detail: 'No photo passed for this slide and no picture could be drawn in time, so its words sit on the brand colour. Retry the slide, or attach a photo for it, before approving.',
+  },
+  deck_words_cut: {
+    label: 'Words cut to fit',
+    detail: 'This slide\'s words were too long even with extra lines, so some were cut. Shorten them or retry the slide before approving.',
+  },
+  deck_headline_overflow: {
+    label: 'Headline on 3 lines',
+    detail: 'This headline was too long for 2 lines at the carousel\'s smallest size, so it takes a third line at the same size as the other slides. Shorten it if you want it on 2.',
+  },
+  deck_body_overflow: {
+    label: 'Long body text',
+    detail: 'This slide\'s body was too long for 4 lines, so it takes more at the same size as the other slides. Shorten it if it looks crowded.',
+  },
+  deck_headline_shortened: {
+    label: 'Headline shortened to fit',
+    detail: 'The headline was too long for 2 lines, so it was rewritten once to fit. The post\'s saved copy keeps the original words. Check the shorter headline still says the right thing.',
+  },
+  deck_fade_refused: {
+    label: 'Fade could not make the words read',
+    detail: 'The picture was too bright for the usual fade behind the words, so the slide uses the style\'s darker panel instead. Check the words read clearly.',
+  },
   style_text_only_slide: {
     label: 'Text-only where the style shows a picture',
     detail: 'This slide had no story picture, and although its style-set slide carries a photograph or artwork, the painted slide came out as text on a plain field (or icons and a chart). Retry the slide, or attach a photo for it, before approving.',

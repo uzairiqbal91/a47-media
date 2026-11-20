@@ -113,12 +113,17 @@ export async function rescueSlidePicture(params: {
   /** Pexels pages already on another slide of this render: never placed twice. */
   avoidStock?: Set<string>
   attribution?: CostAttribution
+  /** ENG-2229 — where the slide's words will sit (% of its height): the AI picture keeps that band calm. */
+  textBand?: { top: number; bottom: number }
+  /** ENG-2229 — an "illustrations only" deck's picture is drawn artwork, never a stock photo. Absent: photographic. */
+  pictureRegister?: 'photographic' | 'illustration'
   /** Tests: the two sources. */
   deps?: { stock?: typeof stockPicture; ai?: typeof resolveAiAsset }
 }): Promise<RescuedPicture | null> {
   const { slide } = params
   const left = () => (params.deadlineAt === undefined ? RESCUE_AI_MAX_MS + RESCUE_RESERVE_MS : params.deadlineAt - Date.now())
-  if (stockPhotoAllowed(slide) && left() >= RESCUE_STOCK_MIN_LEFT_MS) {
+  const register = params.pictureRegister ?? 'photographic'
+  if (register === 'photographic' && stockPhotoAllowed(slide) && left() >= RESCUE_STOCK_MIN_LEFT_MS) {
     const maxMs = Math.max(1_000, Math.min(RESCUE_STOCK_MAX_MS, left() - RESCUE_STOCK_MIN_LEFT_MS / 2))
     const stock = await (params.deps?.stock ?? stockPicture)(slide, rescueQueriesFor(slide, params.queries), { maxMs, ...(params.avoidStock ? { avoid: params.avoidStock } : {}) }).catch(() => null)
     if (stock) return stock
@@ -145,7 +150,8 @@ export async function rescueSlidePicture(params: {
     resolution: '1K',
     budgetMs,
     stageDeadlineAt: Date.now() + budgetMs,
-    pictureRegister: 'photographic',
+    pictureRegister: register,
+    ...(params.textBand ? { textBand: params.textBand } : {}),
     ...(params.attribution ? { attribution: params.attribution } : {}),
   }).catch(() => null)
   if (!painted?.resolvedImageUrl) return null

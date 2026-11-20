@@ -210,6 +210,8 @@ export async function renderCarouselVariantsForRun(params: {
    * decks only: the layered renderer writes the piece's pictures directly, and a Graphic has no deck.
    */
   styleSwitch?: { variantId: string; styleChoice: unknown }
+  /** ENG-2229 — 'deck': the painted method's deck layout (every word set by the compositor). Absent: painted. */
+  layout?: 'painted' | 'deck'
 }): Promise<RenderCarouselVariantsResult> {
   const output = await loadOutput(params.client, params.runId)
   if (params.expectedWorkspaceId != null && output.workspaceId !== params.expectedWorkspaceId) {
@@ -291,6 +293,7 @@ export async function renderCarouselVariantsForRun(params: {
           deadlineAt: params.deadlineAt,
           ...(params.unattended ? { unattended: true } : {}),
           ...(params.styleSwitch ? { styleSwitch: params.styleSwitch } : {}),
+          ...(params.layout ? { layout: params.layout } : {}),
         })
     if (ai.variant) await autoSelect(ai.variant.id, ai)
   }

@@ -12,6 +12,7 @@ import {
 } from './carousel-render-variants'
 import { activeNoPhotoClaim } from './carousel-no-photo-slides'
 import { EDIT_VISIBLE_CHANGE_KEY, editShowedNoChange, readSlideEditApply, SLIDE_EDIT_APPLY_KEY, type SlideEditApply, type SlideEditKeptReason } from './slide-edit-card'
+import { withoutDeckLayoutSlide } from '@/lib/content/carousel-deck-layout-record'
 
 /**
  * ENG-2010 — a finished single-slide picture edit is put in use, on top of whatever the piece shows now.
@@ -162,6 +163,8 @@ async function stackOnShowing(
   imageUrls[slideIndex] = edited.imageUrls[slideIndex]
   const inherited = { ...showing.renderMetadata }
   for (const key of NOT_INHERITED) delete inherited[key]
+  // ENG-2229 — the edited slide's saved word layers no longer match its pixels: they go, the others stay.
+  Object.assign(inherited, withoutDeckLayoutSlide(inherited, slideIndex + 1))
   const editMetadata = edited.renderMetadata
   return completeCarouselRenderVariant({
     client,

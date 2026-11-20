@@ -6,6 +6,7 @@ import sharp from 'sharp'
 import {
   brandLogoOverlay,
   composeSatoriCarouselSlide,
+  highlightSlicesByLine,
   layoutSatoriSlideText,
   legibilityTreatmentsFor,
   resolveArchetypeRenderTheme,
@@ -698,5 +699,45 @@ describe('ENG-2208 — a painted deck\'s template slide: the paste\'s photo crop
     expect(await redAt(kept.background, 395)).toBe(true)
     expect(kept.metrics.photoFit).toMatchObject({ protected: 1, edits: ['text_safe_crop'] })
     expect(centred.metrics.photoFit).toBeUndefined()
+  })
+})
+
+describe('ENG-2229 — a highlight phrase that wraps onto the next line keeps its accent', () => {
+  it('gives each line the range of the phrase it carries', () => {
+    const lines = ['Kohli retires from the', 'IPL after 18 seasons']
+    expect(highlightSlicesByLine(lines, 'retires from the IPL')).toEqual([
+      { start: 6, end: 22 },
+      { start: 0, end: 3 },
+    ])
+    expect(highlightSlicesByLine(lines, 'IPL')).toEqual([null, { start: 0, end: 3 }])
+    expect(highlightSlicesByLine(lines, 'world cup')).toEqual([null, null])
+    expect(highlightSlicesByLine(lines, '  ')).toEqual([null, null])
+  })
+
+  it('marks the occurrence the phrase reaches, not an earlier copy of the same word on the line', () => {
+    const lines = ['the vote and the', 'recount begin']
+    expect(highlightSlicesByLine(lines, 'the recount')).toEqual([
+      { start: 13, end: 16 },
+      { start: 0, end: 7 },
+    ])
+  })
+
+  it('draws the accent on both lines of a composed headline', async () => {
+    const laid = await layoutSatoriSlideText({
+      slide: { headline: 'Kohli retires from international cricket after eighteen seasons', highlightPhrase: 'international cricket after eighteen' },
+      archetype, headlineSlot: slot({ box: { x: 0.08, y: 0.4, width: 0.84, height: 0.5 }, maxLines: 6 }),
+      bodySlot: slot({ presence: 'forbidden' }),
+      theme, width: W, height: H,
+    })
+    const accent = laid.metrics.colorsUsed.headlineEmphasis!.toLowerCase()
+    expect(accent).not.toBe(laid.metrics.colorsUsed.headlineBase!.toLowerCase())
+    const lines = laid.items.filter((item) => item.fontSize === laid.metrics.headline!.fontSizePx)
+    const accented = lines.filter((item) => item.runs?.some((run) => run.color.toLowerCase() === accent))
+    expect(laid.metrics.headline!.truncated).toBe(false)
+    expect(lines.length).toBeGreaterThanOrEqual(2)
+    expect(accented.length).toBeGreaterThanOrEqual(2)
+    const drawn = accented.flatMap((item) => item.runs!.filter((run) => run.color.toLowerCase() === accent).map((run) => run.text.trim()))
+    expect(drawn.join(' ').toLowerCase()).toBe('international cricket after eighteen')
+    expect(laid.metrics.highlightRun).toBe('rendered')
   })
 })
