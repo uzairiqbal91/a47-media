@@ -3717,8 +3717,8 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     detail: 'This slide\'s words were too long even with extra lines, so some were cut. Shorten them or retry the slide before approving.',
   },
   deck_headline_overflow: {
-    label: 'Headline on 3 lines',
-    detail: 'This headline was too long for 2 lines at the carousel\'s smallest size, so it takes a third line at the same size as the other slides. Shorten it if you want it on 2.',
+    label: 'Headline on more than 2 lines',
+    detail: 'This headline is too long for 2 lines at this carousel\'s size, so it takes more lines at the same size as the other slides. Shorten it if you want it on 2.',
   },
   deck_body_overflow: {
     label: 'Long body text',

@@ -5,7 +5,7 @@
  *
  * The deck size is the largest at which every slide's words fit, headline in at most 2 lines and body in at
  * most 4, never shrunk on one slide and never cut. A long headline settles the whole deck lower rather than take
- * a third line; one that needs a third line even at the floor (56 px) sets the whole deck at the floor. Every
+ * a third line; one that needs more than 2 lines even at the floor (56 px) sets the whole deck at the floor. Every
  * slide is set the cover's way (alignment, capitals, faces, colours).
  */
 import { contrastRatio } from '@/lib/brand/text-contrast'
@@ -25,8 +25,11 @@ import type { EditableCarouselElement, EditableCarouselManifest } from '@/lib/co
 export { DECK_LAYOUT_VERSION, readDeckLayoutRecord, type DeckLayoutRecord, type DeckLayoutSlideRecord } from '@/lib/content/carousel-deck-layout-record'
 
 export const DECK_HEADLINE_MAX_LINES = 2
-/** Only a headline no rewrite could bring into 2 lines (or the operator's own words) takes a third. */
-export const DECK_HEADLINE_OVERFLOW_LINES = 3
+/**
+ * Only a headline no rewrite could bring into 2 lines (or the operator's own words) takes more, at the floor:
+ * up to 4 lines, so it is never cut (staging, 21 Nov: a 76-character capitals headline was cut on 3).
+ */
+export const DECK_HEADLINE_OVERFLOW_LINES = 4
 export const DECK_BODY_MAX_LINES = 4
 /** Only a body still too long at the floor takes more: set whole, never cut. */
 export const DECK_BODY_OVERFLOW_LINES = 7
@@ -45,7 +48,7 @@ const MIN_TEXT_CONTRAST = 4.5
 
 /** A slide's words carried on its record when the deck shortened its headline (`carousel_copy` keeps the writer's). */
 export const DECK_HEADLINE_SHORTENED_CODE = 'deck_headline_shortened'
-/** A headline still over 2 lines at the deck's smallest size (the operator's words, or no rewrite fitted): 3 lines. */
+/** A headline still over 2 lines at the deck's smallest size (the operator's words, or no rewrite fitted): up to 4 lines, never cut. */
 export const DECK_HEADLINE_OVERFLOW_CODE = 'deck_headline_overflow'
 /** A body still over 4 lines at the deck's smallest body size: set there, past 4 lines, never cut. */
 export const DECK_BODY_OVERFLOW_CODE = 'deck_body_overflow'
@@ -273,7 +276,7 @@ export interface DeckTypeScaleResult {
   scale: DeckTypeScale
   /** The headline size the slides that fit 2 lines would take: what a too-long headline's rewrite aims at. */
   naturalHeadlinePx: number
-  /** Slides whose headline does not fit 2 lines even at the floor: they need shorter words (or a third line). */
+  /** Slides whose headline does not fit 2 lines even at the floor: they need shorter words (or more lines). */
   headlineOverflow: number[]
   /** Slides whose body does not fit 4 lines even at the floor. */
   bodyOverflow: number[]
@@ -282,7 +285,7 @@ export interface DeckTypeScaleResult {
 /**
  * The deck's one headline size and one body size: the largest at which every slide fits. The headline is
  * searched first (with the body at its floor), then the body at that headline size. A slide whose headline cannot fit
- * 2 lines even at the floor is named: it takes a third line, and the whole deck is set at the floor with it (one
+ * 2 lines even at the floor is named: it takes more lines, and the whole deck is set at the floor with it (one
  * size). The size the other slides would take is returned too, for that headline's one rewrite. End cards are left
  * out: their fixed lines are not story copy. PURE.
  */
@@ -296,9 +299,10 @@ export function fitDeckTypeScale(
   const headlineFits = (input: DeckSlideInput, headlinePx: number) => deckHeadlineFits(input, { headlinePx, bodyPx: floor.bodyPx }, context)
   const headlineOverflow = story.filter((input) => !headlineFits(input, floor.headlinePx)).map((input) => input.slide.position)
   const sized = story.filter((input) => !headlineOverflow.includes(input.slide.position))
-  let naturalHeadlinePx: number = limits.headlineCapPx
+  // No slide fits 2 lines even at the floor: the floor is the only size there is.
+  let naturalHeadlinePx: number = sized.length > 0 ? limits.headlineCapPx : floor.headlinePx
   while (naturalHeadlinePx > floor.headlinePx && !sized.every((input) => headlineFits(input, naturalHeadlinePx))) naturalHeadlinePx -= 2
-  // A headline that needs a third line even at the floor sets the deck at the floor: every slide one size.
+  // A headline that needs more than 2 lines even at the floor sets the deck at the floor: every slide one size.
   const headlinePx = headlineOverflow.length > 0 ? floor.headlinePx : naturalHeadlinePx
   const bodyFits = (input: DeckSlideInput, bodyPx: number) => {
     const measured = measureSatoriSlideText(deckSlideComposeParams(input, { headlinePx, bodyPx }, context, {

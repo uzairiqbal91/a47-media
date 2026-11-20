@@ -153,6 +153,7 @@ import { rescueSlidePicture } from '@/lib/content/carousel-rescue-picture'
 import {
   DECK_BODY_OVERFLOW_CODE,
   DECK_BODY_OVERFLOW_LINES,
+  DECK_HEADLINE_MAX_LINES,
   DECK_HEADLINE_OVERFLOW_CODE,
   DECK_HEADLINE_OVERFLOW_LINES,
   DECK_HEADLINE_SHORTENED_CODE,
@@ -2102,14 +2103,15 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     const shortenHeadline = async (index: number): Promise<void> => {
       if (operatorHeadline(index) || !rewriteTime()) return
       const slide = deckSlides[index]
-      // Aimed at the size the other slides take, so one rewritten headline never pulls the deck down.
-      const capacity = deckHeadlineCapacity(fit.naturalHeadlinePx, {
+      // Asked for the room 2 lines have where it will be kept (the floor; a repaint, its source's size). The size
+      // search then takes the largest size every headline fits, so the deck settles no lower than it must.
+      const capacity = deckHeadlineCapacity(source ? fit.scale.headlinePx : DECK_TYPE_LIMITS.headlineFloorPx, {
         uppercase: deckSlideComposeParams(inputOf(index), fit.scale, layoutContext).archetype.headingUppercase === true,
         width: WIDTH,
       })
       const rewritten = await rewriteCarouselCopyRemembering({ previousRefusal: null }, {
         slide,
-        metric: { headlineLines: DECK_HEADLINE_OVERFLOW_LINES, bodyLines: 0, fitScale: 1, headlineOverflow: true },
+        metric: { headlineLines: DECK_HEADLINE_MAX_LINES + 1, bodyLines: 0, fitScale: 1, headlineOverflow: true },
         profile: context.input.styleProfile,
         articleTitle: context.articleTitle,
         articleSummary: context.articleSummary,
@@ -2122,12 +2124,14 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         headlineCapacity: capacity,
       }).catch(() => null)
       if (!rewritten?.headline || rewritten.headline.trim().split(/\s+/).length >= slide.headline.trim().split(/\s+/).length) return
-      // A shorter headline never loses a figure the slide stated: the third line is kept instead.
+      // A shorter headline never loses a figure the slide stated: the longer headline is kept instead.
       if (rewritten.droppedFigures?.length) return
       const candidate = { headline: rewritten.headline, highlightPhrase: rewritten.highlightPhrase ?? undefined }
-      // Kept only if it fits 2 lines at the size the other slides take (a repaint: its source's sizes), so the
-      // deck keeps that size.
-      const target = source ? fit.scale : { headlinePx: fit.naturalHeadlinePx, bodyPx: DECK_TYPE_LIMITS.bodyFloorPx }
+      // Kept if it fits 2 lines at least at the floor: the deck then settles lower to keep every headline on 2 lines
+      // (Andre, 20 Nov). Staging, 21 Nov: held to the other slides' size, nearly every rewrite of a 60–76 character
+      // headline that had to keep its figures was refused, and the deck took 3-line headlines. A repaint keeps its
+      // source's sizes.
+      const target = source ? fit.scale : { headlinePx: DECK_TYPE_LIMITS.headlineFloorPx, bodyPx: DECK_TYPE_LIMITS.bodyFloorPx }
       if (fitDeckSlide({ slide: { ...slide, ...candidate } }, target, layoutContext, { bodyMaxLines: DECK_BODY_OVERFLOW_LINES })) drawn.set(index, candidate)
     }
 

@@ -66,7 +66,7 @@ describe('ENG-2229 — the deck takes one headline size and one body size', () =
     expect(deck.some((input) => fitDeckSlide(input, larger, context) === null)).toBe(true)
   })
 
-  it('a headline too long for 2 lines even at the floor is named, and sets the whole deck at the floor, where it fits 3 lines uncut', () => {
+  it('a headline too long for 2 lines even at the floor is named, and sets the whole deck at the floor, where it fits its extra lines uncut', () => {
     const tooLong = slide(5, 'Kohli retires from Test cricket after eighteen seasons at the very top of the game')
     const { scale, headlineOverflow } = fitDeckTypeScale([...SHORT, tooLong], context)
     expect(headlineOverflow).toEqual([5])
@@ -80,6 +80,9 @@ describe('ENG-2229 — the deck takes one headline size and one body size', () =
     const withIt = fitDeckTypeScale([...SHORT, tooLong], context)
     expect(withIt.naturalHeadlinePx).toBe(fitDeckTypeScale(SHORT, context).scale.headlinePx)
     expect(withIt.naturalHeadlinePx).toBeGreaterThan(withIt.scale.headlinePx)
+    // Every headline too long: the floor is the only size there is, never the cap.
+    const allLong = fitDeckTypeScale([tooLong, { slide: { ...tooLong.slide, position: 6 } }], context)
+    expect(allLong.naturalHeadlinePx).toBe(DECK_TYPE_LIMITS.headlineFloorPx)
   })
 
   it('a body gets at most 4 lines; one longer is named', () => {

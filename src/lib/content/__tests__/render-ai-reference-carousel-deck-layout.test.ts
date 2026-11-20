@@ -258,7 +258,7 @@ describe('ENG-2229 — a deck-layout render paints no words', () => {
     expect(done.renderMetadata.slides[0].reason_codes).not.toContain(DECK_NO_PICTURE_CODE)
   }, 60_000)
 
-  it('review — a shorter headline that drops a figure is refused: the slide keeps its words on 3 lines', async () => {
+  it('review — a shorter headline that drops a figure is refused: the slide keeps its words on more lines', async () => {
     await deck([{ position: 1, headline: 'Kohli retires' }, { position: 2, headline: LONG_HEADLINE }])
     mocks.rewrite.mockResolvedValue({ headline: 'Kohli ends his Test career', body: 'A short line of body copy for the slide.', droppedFigures: ['eighteen'] })
     const { client } = storage()
@@ -266,5 +266,20 @@ describe('ENG-2229 — a deck-layout render paints no words', () => {
     const slide = completed().renderMetadata.slides[1]
     expect(slide.drawn_copy).toBeUndefined()
     expect(slide.reason_codes).toContain('deck_headline_overflow')
+  }, 60_000)
+
+  it('staging 21 Nov — a shorter headline that fits 2 lines only at a smaller size is kept, and the whole deck settles lower', async () => {
+    await deck([{ position: 1, headline: 'Kohli retires' }, { position: 2, headline: LONG_HEADLINE }])
+    mocks.rewrite.mockResolvedValue({ headline: 'Kohli ends his Test career after eighteen seasons', body: 'A short line of body copy for the slide.' })
+    const { client } = storage()
+    await render(client)
+    const done = completed()
+    const record = readDeckLayoutRecord(done.renderMetadata)!
+    const slide = done.renderMetadata.slides[1]
+    expect(slide.drawn_copy).toEqual({ headline: 'Kohli ends his Test career after eighteen seasons' })
+    expect(slide.reason_codes).not.toContain('deck_headline_overflow')
+    expect((slide.deck_lines as { headline: number }).headline).toBeLessThanOrEqual(2)
+    expect(record.headline_px).toBeLessThan(88)
+    expect(done.renderMetadata.slides.every((entry) => entry.headline_font_px === record.headline_px)).toBe(true)
   }, 60_000)
 })
