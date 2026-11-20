@@ -22,7 +22,7 @@ import {
 import { loadAdReviewBrand } from '@/lib/ads/ad-review-brand'
 import { findAdTemplate } from '@/lib/ads/ad-templates'
 import { AUTO_CHECK_QUEUED_NOTE, autoCheckMode, autoCheckStartInput, enqueueAutoCheck, type AutoCheckMode } from '@/lib/ads/auto-check-ad'
-import { captionBurnFromPlan, saveAdCaptionPlan, type AdCaptionBeat, type CaptionBurnMeta } from '@/lib/ads/burn-ad-captions'
+import { captionBurnFromPlan, saveAdCaptionPlan, type AdCaptionBeat, type AdEndCard, type CaptionBurnMeta } from '@/lib/ads/burn-ad-captions'
 import {
   adLookFor,
   adSetQuoteText,
@@ -91,7 +91,15 @@ export type AdVoiceLook = { voice: AdHookVoice | null; palette: string[] }
 type FactRead = (url: string, publisherId: string) => Promise<{ ok: true; facts: AdProductFacts } | { ok: false; message: string }>
 type BrandRead = (publisherId: string, workspaceId: string | null) => Promise<AdBrandLook | null>
 type StartOne = (publisherId: string, input: McpVideoStartInput) => Promise<MediaLinkResult>
-type SaveCaptions = (publisherId: string, generationId: string, beats: AdCaptionBeat[], meta?: CaptionBurnMeta) => Promise<void>
+type SaveCaptions = (
+  publisherId: string,
+  generationId: string,
+  beats: AdCaptionBeat[],
+  meta?: CaptionBurnMeta,
+  endCard?: AdEndCard,
+  /** A Reel: no held end card at all, even with a brand logo. */
+  noEndCard?: boolean,
+) => Promise<void>
 type QueueCheck = (ad: { generationId: string; publisherId: string; startInput: Record<string, unknown>; beats: AdCaptionBeat[] }) => Promise<boolean>
 type SaveProductImage = (publisherId: string, imageUrl: string) => Promise<{ ok: true; id: string } | { ok: false; message: string }>
 type ChooseBrand = (publisherId: string, requested: string | undefined) => Promise<AdBrandWorkspace>
@@ -213,6 +221,18 @@ function withHook(brief: AdBrief, hook: string | null): AdBrief {
   if (!hook) return brief
   const { claim: _claim, ...rest } = brief
   return { ...rest, hook }
+}
+
+/**
+ * ENG-2007 part 2: the product and offer the end card shows, from the same brief the ad was planned from.
+ * A Reel ends on its send line, so it saves none. The call to action stays the ad's own cta beat.
+ */
+export function endCardFor(brief: AdBrief | undefined): AdEndCard | undefined {
+  if (!brief || brief.mode === 'reel') return undefined
+  const product = brief.product?.trim()
+  const offer = brief.offer?.trim()
+  if (!product && !offer) return undefined
+  return { ...(product ? { product } : {}), ...(offer ? { offer } : {}) }
 }
 
 function brandColours(value: unknown): string[] {
@@ -339,9 +359,11 @@ async function saveStartedCaptions(
   generationId: string,
   beats: AdCaptionBeat[],
   meta?: CaptionBurnMeta,
+  endCard?: AdEndCard,
+  noEndCard?: boolean,
 ): Promise<void> {
   const service = await createServiceClient()
-  await saveAdCaptionPlan(service, publisherId, generationId, beats, meta)
+  await saveAdCaptionPlan(service, publisherId, generationId, beats, meta, { endCard, ...(noEndCard ? { noEndCard } : {}) })
 }
 
 async function queueStartedCheck(ad: Parameters<QueueCheck>[0]): Promise<boolean> {
@@ -543,7 +565,7 @@ export async function makeAd(
       ? captionBurnFromPlan(source)
       : { beats: [] as AdCaptionBeat[], meta: undefined }
     try {
-      await saveCaptions(publisherId, result.item.id, burn.beats, burn.meta)
+      await saveCaptions(publisherId, result.item.id, burn.beats, burn.meta, endCardFor(briefs[index]), request.mode === 'reel')
     } catch (error) {
       console.error('[mcp/make-ad] caption plan was not saved', {
         publisherId,

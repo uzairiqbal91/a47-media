@@ -10,6 +10,7 @@ import {
   videoObjectPathForSign,
 } from '@/lib/storage/studio-signed-playback'
 import { buildHowItWasMade, type HowItWasMade, type MadeClip } from './ad-review-made'
+import { adPlanIdOf, loadAdPlanBody } from './saved-ad-plan'
 import { AD_REVIEW_BRANDS, AD_VERDICTS, type AdReviewBrandCategory, type AdReviewRecord, type AdTestVideo, type AdVerdict } from './ad-review-view'
 
 /**
@@ -323,12 +324,20 @@ export async function loadHowItWasMade(service: SupabaseClient, video: AdTestVid
       console.error('[ad-review] how-it-was-made read failed:', error instanceof Error ? error.message : error)
     }
   }
+  // ENG-2007 part 2: a video started from a plan_ad planId points at its kept plan.
+  const planId = video.plan == null ? adPlanIdOf(saved?.options) ?? adPlanIdOf(parent?.options) : null
+  const plan = planId
+    ? await loadAdPlanBody(service, planId).catch((error: unknown) => {
+        console.error('[ad-review] saved plan read failed:', error instanceof Error ? error.message : error)
+        return null
+      })
+    : video.plan
   return buildHowItWasMade({
     clip: clip ? toMadeClip(clip) : null,
     fromParent: Boolean(parent),
     parentMissing: Boolean(saved?.parent_video_id && !parent),
     captionedOptions: saved?.options ?? null,
-    plan: video.plan,
+    plan,
     vendorCostUsd: cost.usd,
     vendorProvider: cost.provider,
     referenceUrls,

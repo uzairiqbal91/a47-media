@@ -61,6 +61,27 @@ const input = (over: Partial<HowItWasMadeInput> = {}): HowItWasMadeInput => ({
 })
 
 describe('buildHowItWasMade (ENG-1959)', () => {
+  it('ENG-2007 part 2: a plan_ad plan with no measured shots shows its beats and their spoken lines', () => {
+    const made = buildHowItWasMade(input({
+      plan: {
+        brief: { product: 'Cedar soap', offer: 'A free tin' },
+        plan: {
+          durationSec: 15,
+          prompt: 'Plan prompt.',
+          beats: [
+            { startSec: 0, endSec: 3, job: 'hook', onScreen: 'Look at this bar', line: 'Look at this bar.' },
+            { startSec: 3, endSec: 15, job: 'cta', onScreen: 'Shop now' },
+          ],
+        },
+      },
+    }))
+    expect(made.shots).toEqual([
+      { fromSec: 0, toSec: 3, action: 'hook', camera: null, onScreen: 'Look at this bar' },
+      { fromSec: 3, toSec: 15, action: 'cta', camera: null, onScreen: 'Shop now' },
+    ])
+    expect(made.spokenLines).toEqual([{ fromSec: 0, toSec: 3, line: 'Look at this bar.' }])
+  })
+
   it('reads the prompt sent, settings, reference, cost, shots, captions and offer', () => {
     const made = buildHowItWasMade(input())
     expect(made.source).toBe('clean clip')

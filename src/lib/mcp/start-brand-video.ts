@@ -7,6 +7,8 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { MediaLinkResult } from '@/lib/mcp/b2c-media-links'
 import { fileAdUnderBrand } from '@/lib/ads/brand-ad-card'
 import { cardTitle, chooseVideoBrand, type BrandVideoDeps, type VideoBrandChoice } from '@/lib/mcp/brand-videos'
+import { saveAdCaptionPlan } from '@/lib/ads/burn-ad-captions'
+import { captionsFromSavedPlan, loadAdPlan, PLAN_NOT_FOUND, type SavedAdPlan } from '@/lib/ads/saved-ad-plan'
 import { startVideo } from '@/lib/mcp/start-media'
 import type { McpVideoStartInput } from '@/lib/mcp/video-catalog'
 
@@ -26,18 +28,66 @@ function withLine(result: MediaLinkResult, line: string): MediaLinkResult {
   return { ...result, text: `${line}\n${result.text}` }
 }
 
+export const PLAN_FOR_ANOTHER_BRAND =
+  'That plan was made for another brand, so nothing was started or charged. Pass the workspaceId the plan was made for, or run plan_ad again for this brand.'
+
+export const PLAN_CAPTIONS_NOT_SAVED =
+  'The plan\'s captions could not be saved on this video, so it has none burned in.'
+
+/**
+ * ENG-2007 part 2: the started video gets its plan's captions and end card, from the server's copy of
+ * the plan, and a pointer to the plan. Safe to repeat on a replayed start (a burned record is kept).
+ */
+async function savePlanCaptions(
+  service: SupabaseClient,
+  publisherId: string,
+  generationId: string,
+  saved: SavedAdPlan,
+  save: typeof saveAdCaptionPlan,
+): Promise<boolean> {
+  const { beats, meta, endCard, noEndCard } = captionsFromSavedPlan(saved)
+  try {
+    await save(service, publisherId, generationId, beats, meta, { endCard, adPlanId: saved.id, ...(noEndCard ? { noEndCard } : {}) })
+    return true
+  } catch (error) {
+    console.error('[mcp/brand-videos] plan captions were not saved', {
+      generationId,
+      message: error instanceof Error ? error.message : 'unknown',
+    })
+    return false
+  }
+}
+
 /** `start_video` with a brand: the brand is chosen before any quote or charge, and the video filed after it starts. */
 export async function startVideoForBrand(
   service: SupabaseClient,
   publisherId: string,
   input: McpVideoStartInput & VideoBrandChoice,
-  deps: BrandVideoDeps & { start?: typeof startVideo; filedBrand?: typeof videoBrandOf } = {},
+  deps: BrandVideoDeps & {
+    start?: typeof startVideo
+    filedBrand?: typeof videoBrandOf
+    loadPlan?: typeof loadAdPlan
+    saveCaptions?: typeof saveAdCaptionPlan
+  } = {},
 ): Promise<MediaLinkResult> {
-  const { workspaceId: requested, library, ...video } = input
+  const { workspaceId: requested, library, planId, ...video } = input
+  // A planId that is not this person's video plan stops here, before any quote or charge.
+  const saved = planId ? await (deps.loadPlan ?? loadAdPlan)(service, publisherId, planId).catch(() => null) : null
+  if (planId && !saved) return { text: PLAN_NOT_FOUND, error: true }
+
   const brand = await chooseVideoBrand(service, publisherId, { workspaceId: requested, library }, deps)
   if (!brand.ok) return brand.isError ? { text: brand.text, error: true } : { text: brand.text }
+  // A brand's plan carries its product, offer and lessons: it is never burned onto another brand's video.
+  if (saved?.workspaceId && brand.workspaceId && brand.workspaceId !== saved.workspaceId) {
+    return { text: PLAN_FOR_ANOTHER_BRAND, error: true }
+  }
 
-  const result = await (deps.start ?? startVideo)(publisherId, video)
+  const started = await (deps.start ?? startVideo)(publisherId, video)
+  const startedId = started.item?.id
+  const result = saved && startedId && !started.error
+    && !(await savePlanCaptions(service, publisherId, startedId, saved, deps.saveCaptions ?? saveAdCaptionPlan))
+    ? withLine(started, PLAN_CAPTIONS_NOT_SAVED)
+    : started
   if (brand.workspaceId === null) return brand.note ? withLine(result, brand.note) : result
 
   const id = result.item?.id

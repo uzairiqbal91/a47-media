@@ -194,6 +194,9 @@ describe('make_ad quote and confirmation', () => {
     expect(started.text).toContain('This used')
     expect(startOne).toHaveBeenCalledTimes(1)
     const beats = saveCaptions.mock.calls[0]?.[2] ?? []
+    // ENG-2007 part 2: the end card gets the product and offer from the same brief.
+    expect((saveCaptions.mock.calls[0] as unknown[])[4]).toEqual({ product: 'Cedar soap', offer: 'A free tin this week.' })
+    expect((saveCaptions.mock.calls[0] as unknown[])[5]).toBe(false)
     expect(beats.length).toBeGreaterThan(0)
     expect(beats.every((beat) => beat.text.trim().length > 0)).toBe(true)
     expect(beats.some((beat) => beat.role === 'hook' && beat.text.includes(CLAIM))).toBe(true)
@@ -514,6 +517,10 @@ describe('make_ad in reel mode (ENG-2037)', () => {
     const beats = saveCaptions.mock.calls[0]?.[2] ?? []
     expect(beats.map((beat) => beat.role)).not.toContain('cta')
     expect(beats.map((beat) => beat.role)).not.toContain('offer')
+    // ENG-2007 part 2: a Reel ends on its send line, so it saves no product or offer for an end card.
+    expect((saveCaptions.mock.calls[0] as unknown[])[4]).toBeUndefined()
+    // ...and no held end card at all, even when the brand look has a logo.
+    expect((saveCaptions.mock.calls[0] as unknown[])[5]).toBe(true)
     // ENG-2072: the stand-in send line is the template's own, never the shared one.
     expect(beats.at(-1)).toMatchObject({ role: 'send' })
     expect(beats.at(-1)?.text).toMatch(/^Send this to /)
