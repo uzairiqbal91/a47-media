@@ -1,7 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { CarouselRenderInput } from '@/lib/content/carousel-render-contract'
 import {
-  loadSelectedStyleReferenceUrls,
+  loadSelectedStyleReferences,
   referenceSetContentOrdinal,
   type CarouselReferenceSlideClass,
 } from '@/lib/content/carousel-style-profile'
@@ -426,15 +426,25 @@ export async function buildCarouselReferenceManifests(params: {
 }): Promise<CarouselReferenceManifest[]> {
   const adHocStyleUrls = (params.adHocStyleReferenceUrls ?? []).filter(Boolean)
   const usingAdHocStyle = adHocStyleUrls.length > 0
+  // ENG-2238 — loaded here, each URL keeps its asset id: a picture that failed to load drops out of the list, so its
+  // neighbours' positions shift and the selection's index no longer names them.
+  const loaded = usingAdHocStyle || params.signedStyleReferenceUrls?.length
+    ? null
+    : await loadSelectedStyleReferences(params.styleReferenceAssetIds, params.client)
   const styleUrls = usingAdHocStyle
     ? adHocStyleUrls
-    : params.signedStyleReferenceUrls?.length
-      ? params.signedStyleReferenceUrls
-      : await loadSelectedStyleReferenceUrls(params.styleReferenceAssetIds, params.client)
+    : loaded
+      ? loaded.map((reference) => reference.url)
+      : params.signedStyleReferenceUrls ?? []
   // Provenance must not borrow the brand's ids for an operator's upload: a chat attachment has no
   // `brand_kit_assets` row, and labelling it with one would misattribute every downstream record.
+  // Pre-signed URLs carry no ids: they line up with the selection only when none dropped out, else none is named.
   const styleAssetIdAt = (index: number): string | undefined =>
-    usingAdHocStyle ? undefined : params.styleReferenceAssetIds[index]
+    usingAdHocStyle
+      ? undefined
+      : loaded
+        ? loaded[index]?.id
+        : styleUrls.length === params.styleReferenceAssetIds.length ? params.styleReferenceAssetIds[index] : undefined
 
   if (params.mode === 'raw') {
     return buildRawCarouselReferenceManifests({

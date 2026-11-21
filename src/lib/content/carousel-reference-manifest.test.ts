@@ -3,12 +3,17 @@ import { fitLogoInBoxPx, fitLogoInNormalizedBox } from '@/lib/content/carousel-s
 import type { CarouselRenderInput } from '@/lib/content/carousel-render-contract'
 
 const loadStyleUrlsMock = vi.fn()
+const loadStyleReferencesOverride = vi.fn()
 
 vi.mock('@/lib/content/carousel-style-profile', async (orig) => {
   const actual = await orig<typeof import('@/lib/content/carousel-style-profile')>()
   return {
     referenceSetContentOrdinal: actual.referenceSetContentOrdinal,
     loadSelectedStyleReferenceUrls: (...args: unknown[]) => loadStyleUrlsMock(...args),
+    // ENG-2238 — the manifest loads ids with the URLs; the mock's URLs pair with the selection in order.
+    loadSelectedStyleReferences: async (ids: string[], ...rest: unknown[]) =>
+      (await loadStyleReferencesOverride(ids, ...rest))
+        ?? ((await loadStyleUrlsMock(ids, ...rest)) as string[]).map((url, index) => ({ id: ids[index], url })),
   }
 })
 
@@ -308,6 +313,43 @@ describe('raw reference mapping', () => {
       })
       expect(manifest.entries.some((entry) => entry.role === 'layout')).toBe(false)
     }
+  })
+
+  it('ENG-2238 — a style picture that failed to load never lends its id to the next one', async () => {
+    // asset-2 failed to load: 2 of 3 came back.
+    loadStyleReferencesOverride.mockResolvedValueOnce([{ id: 'asset-1', url: refUrl(1) }, { id: 'asset-3', url: refUrl(3) }])
+    const manifests = await buildCarouselReferenceManifests({
+      client: {} as never,
+      input: {
+        ...input,
+        styleProfile: {} as CarouselRenderInput['styleProfile'],
+        slides: [rawSlide(1), rawSlide(2)] as CarouselRenderInput['slides'],
+      },
+      styleReferenceAssetIds: ['asset-1', 'asset-2', 'asset-3'],
+      mode: 'raw',
+    })
+    const named = manifests.flatMap((manifest) => manifest.entries)
+      .filter((entry) => entry.role === 'style')
+      .map((entry) => [entry.url, (entry as { sourceAssetId?: string }).sourceAssetId])
+    expect(named).toContainEqual([refUrl(3), 'asset-3'])
+    expect(named.some(([, id]) => id === 'asset-2')).toBe(false)
+  })
+
+  it('ENG-2238 — pre-signed URLs that came back short name no asset id at all', async () => {
+    const manifests = await buildCarouselReferenceManifests({
+      client: {} as never,
+      input: {
+        ...input,
+        styleProfile: {} as CarouselRenderInput['styleProfile'],
+        slides: [rawSlide(1)] as CarouselRenderInput['slides'],
+      },
+      styleReferenceAssetIds: ['asset-1', 'asset-2'],
+      signedStyleReferenceUrls: [refUrl(2)],
+      mode: 'raw',
+    })
+    const style = manifests[0].entries.find((entry) => entry.role === 'style') as { sourceAssetId?: string } | undefined
+    expect(style).toBeDefined()
+    expect(style?.sourceAssetId).toBeUndefined()
   })
 
   it('samples first, middle, and last raw references when counts differ', async () => {
