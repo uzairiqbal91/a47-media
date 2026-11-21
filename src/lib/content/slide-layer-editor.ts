@@ -3,6 +3,9 @@ import sharp from 'sharp'
 
 import { queueCarouselSlideLayerJob, type SeedreamLayerJobStatus } from '@/lib/ai/seedream-layer-jobs'
 import { safeFetch } from '@/lib/net/safe-fetch'
+import { mcImageObjectOf } from '@/lib/storage/mc-image-object'
+import { signDisplayLinks } from '@/lib/storage/sign-display-links'
+import { downloadMcImage } from '@/lib/storage/stored-picture-fetch'
 import { applySeedreamCarouselEdit, backToReview } from './apply-seedream-carousel-edit'
 import { completeCarouselRenderVariant, createCarouselRenderVariant, selectCarouselRenderVariant, type CarouselRenderVariant } from './carousel-render-variants'
 import { composeSlideLayerEdits } from './compose-slide-layer-edits'
@@ -183,7 +186,14 @@ async function downloadAsset(client: SupabaseClient, asset: AssetRow): Promise<B
   return Buffer.from(await data.arrayBuffer())
 }
 
-async function downloadPicture(url: string): Promise<Buffer> {
+/** A slide picture's bytes: our own stored pictures through storage (the bucket may be private), others by link. */
+async function downloadPicture(client: SupabaseClient, url: string): Promise<Buffer> {
+  const object = mcImageObjectOf(url)
+  if (object) {
+    const stored = await downloadMcImage(object, { client, timeoutMs: 30_000 })
+    if (!stored) throw new Error('The slide picture could not be read from storage.')
+    return stored.bytes
+  }
   const response = await safeFetch(url, { signal: AbortSignal.timeout(30_000) })
   if (!response.ok) throw new Error(`The slide picture could not be read (${response.status}).`)
   return Buffer.from(await response.arrayBuffer())
@@ -235,6 +245,10 @@ export async function loadSlideLayerEditor(params: {
     accentColor: null,
     expiresAt: null,
   }
+  // The stored links point into a bucket that may be private: the browser gets short-lived signed ones.
+  const signed = await signDisplayLinks(params.client, { originalUrl: view.originalUrl, slideUrl: view.slideUrl }, { runIds: [source.runId] })
+  view.originalUrl = signed.originalUrl
+  view.slideUrl = signed.slideUrl
   if (split.state !== 'ready') return view
   const assets = await readAssets(params.client, split.decompositionId)
   const classified = classify(assets, slide.logoBox)
@@ -336,7 +350,7 @@ export async function saveSlideLayerEdits(params: {
       const byId = new Map(classified.map((layer) => [layer.id, layer]))
       // Every layer, not only the changed ones: an unchanged part that overlapped a moved one is drawn back.
       const [original, basePng, layerPngs] = await Promise.all([
-        downloadPicture(slide.originalUrl),
+        downloadPicture(params.client, slide.originalUrl),
         downloadAsset(params.client, base),
         Promise.all(assets.filter((asset) => asset.kind !== 'base' && byId.has(asset.id)).map(async (asset) => [asset.id, await downloadAsset(params.client, asset)] as const)),
       ])
@@ -412,10 +426,11 @@ export async function saveSlideLayerEdits(params: {
   const row = data as { image_urls?: unknown; render_metadata?: { parent_variant_id?: unknown } | null } | null
   const urls = Array.isArray(row?.image_urls) ? row.image_urls as string[] : []
   const parent = row?.render_metadata?.parent_variant_id
+  const shown = await signDisplayLinks(params.client, { imageUrl: urls[slideIndex] ?? '' }, { runIds: [source.runId] })
   return {
     outcome,
     variantId: shownId,
-    imageUrl: urls[slideIndex] ?? '',
+    imageUrl: shown.imageUrl,
     previousVariantId: outcome.status === 'applied' && typeof parent === 'string' ? parent : null,
   }
 }

@@ -40,6 +40,15 @@ describe('classifySlideLayers', () => {
     })
   })
 
+  it('locks decorations whose descriptions mention the words beside them (staging, 21 Nov)', () => {
+    const layers: SplitLayerDescriptor[] = [
+      { id: id(1), kind: 'layer', zIndex: 1, name: 'Pink-purple donut chart decoration', description: 'Only extract the donut chart behind the headline text', boxPermille: [0, 600, 400, 900] },
+      { id: id(2), kind: 'layer', zIndex: 2, name: 'Headline divider line', description: 'The thin line under the headline text', boxPermille: [100, 700, 500, 705] },
+      { id: id(3), kind: 'layer', zIndex: 3, name: 'Orange headline text block', description: null, boxPermille: [100, 600, 900, 690] },
+    ]
+    expect(classifySlideLayers(layers, null).map((layer) => layer.role)).toEqual(['locked', 'locked', 'text'])
+  })
+
   it('locks every logo when the slide has no stamped logo', () => {
     const logo = classifySlideLayers(designThreeSlide, null).find((layer) => layer.name === 'A47 news ai logo')
     expect(logo?.role).toBe('locked')

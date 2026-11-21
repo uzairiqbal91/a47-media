@@ -105,7 +105,8 @@ export interface ClassifiedSlideLayer {
 }
 
 const TEXT_WORDS = /\b(text|texts|headline|headlines|title|heading|subheading|subtitle|body|label|caption|copy|tagline|quote|wording|words|paragraph)\b/i
-const PICTURE_WORDS = /\b(photo|photograph|portrait|picture|image|background|scene|illustration|person|people|man|woman|building|product|sign)\b/i
+// Not lettering even when named after the words it sits by ("Headline divider line", "Body underline").
+const NOT_LETTERING_WORDS = /\b(photo|photograph|portrait|picture|image|background|scene|illustration|person|people|man|woman|building|product|sign|line|lines|divider|rule|underline|decoration|decorative|shape|chart|icon|graphic|arrow|frame|border|logo)\b/i
 
 export function permilleBox(box: number[] | null | undefined): SlideBox | null {
   if (!box || box.length !== 4 || box.some((value) => !Number.isFinite(value))) return null
@@ -125,8 +126,8 @@ function overlapArea(a: SlideBox, b: SlideBox): number {
  *
  * - Our logo is the layer that covers most of the slide's stamped logo box (`logo_stamp.box`). A logo that belongs to
  *   the picture (a sign on a building) stays locked.
- * - Lettering is a layer the split names or describes as text and does not name as a picture, smaller than half the
- *   slide. The split's names are free text, so anything else stays locked.
+ * - Lettering is a layer the split NAMES as text (its description only when it has no name), not named as a picture,
+ *   line or decoration, and smaller than half the slide. The split's names are free text, so anything else stays locked.
  */
 export function classifySlideLayers(layers: SplitLayerDescriptor[], logoBox: SlideBox | null): ClassifiedSlideLayer[] {
   const located = layers.flatMap((layer) => {
@@ -154,7 +155,8 @@ export function classifySlideLayers(layers: SplitLayerDescriptor[], logoBox: Sli
       ? 'base'
       : layer.id === logoId
         ? 'logo'
-        : TEXT_WORDS.test(`${name} ${layer.description ?? ''}`) && !PICTURE_WORDS.test(name) && box.width * box.height < 0.5
+        // The name says what the layer IS; the split's descriptions mention the words near a decoration too.
+        : TEXT_WORDS.test(name || (layer.description ?? '')) && !NOT_LETTERING_WORDS.test(name) && box.width * box.height < 0.5
           ? 'text'
           : 'locked'
     return { id: layer.id, role, zIndex: layer.zIndex, name: name || (role === 'logo' ? 'Logo' : `Layer ${layer.zIndex}`), box }
