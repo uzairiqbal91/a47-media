@@ -2605,6 +2605,9 @@ function useCarouselSeedreamEdits({
 
 type CarouselSeedreamEdits = ReturnType<typeof useCarouselSeedreamEdits>
 
+/** ENG-2237 — a layer target that follows whichever version is showing (set by an on-slide save). */
+const SHOWING_VERSION = 'showing'
+
 function CarouselSlideSeedreamControls({
   contentId,
   variant,
@@ -2634,12 +2637,11 @@ function CarouselSlideSeedreamControls({
   // ENG-2237 — a painted slide opens the on-slide editor (its words and logo as movable layers) in place of the
   // read-only layer view; other renders, and deck-layout versions (words already set as layers), keep the layer view.
   const onSlideEditor = variant.method === 'ai_reference' && variant.renderMetadata?.layout !== 'deck'
-  const layerOpen = seedream.layerTarget?.variantId === variant.id && seedream.layerTarget.slideNumber === slideNumber
-  const toggleLayers = () => seedream.setLayerTarget((current) => (
-    current?.variantId === variant.id && current.slideNumber === slideNumber
-      ? null
-      : { variantId: variant.id, slideNumber }
-  ))
+  // After an on-slide save the editor follows the version SHOWING: the saved version replaces the one it opened on,
+  // and an editor tied to one version id unmounted in the moment between the two (losing the saved view).
+  const layerOpen = seedream.layerTarget?.slideNumber === slideNumber
+    && (seedream.layerTarget.variantId === variant.id || (seedream.layerTarget.variantId === SHOWING_VERSION && variant.isSelected))
+  const toggleLayers = () => seedream.setLayerTarget(layerOpen ? null : { variantId: variant.id, slideNumber })
 
   return (
     <div className={className}>
@@ -2679,7 +2681,7 @@ function CarouselSlideSeedreamControls({
           variantId={variant.id}
           slideNumber={slideNumber}
           onSaved={async (saved) => {
-            if (saved?.outcome.status === 'applied') seedream.setLayerTarget({ variantId: saved.variantId, slideNumber })
+            if (saved?.outcome.status === 'applied') seedream.setLayerTarget({ variantId: SHOWING_VERSION, slideNumber })
             await seedream.refreshCarousel()
           }}
           onClose={() => seedream.setLayerTarget(null)}
