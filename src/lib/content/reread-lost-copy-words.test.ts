@@ -14,6 +14,8 @@ import { rereadLostCopyWords } from './render-ai-reference-carousel'
 const box = (text: string, x0: number, y0: number) => ({ text, confidence: 90, x0, y0, x1: x0 + 160, y1: y0 + 50 })
 const ocrWord = (text: string, x0: number, y0: number) => ({ text, confidence: 90, bbox: { x0, y0, x1: x0 + 160, y1: y0 + 50 } })
 const read = (words: Array<ReturnType<typeof ocrWord>>) => ({ data: { blocks: [{ paragraphs: [{ lines: [{ words }] }] }] } })
+/** A close-up read that lands on the word (the crop pads 0.6x the word's height, then enlarges 3x). */
+const onTarget = (text: string) => ({ text, confidence: 90, bbox: { x0: 120, y0: 110, x1: 520, y1: 230 } })
 
 describe('close-up helpers', () => {
   it('looks again only where the composite lost the word, and needs the exact word close up', () => {
@@ -41,11 +43,28 @@ describe('rereadLostCopyWords', () => {
   it('recovers a clear word, and stops at the first that does not read close up', async () => {
     const recognize = vi.fn()
       .mockResolvedValueOnce(read([ocrWord('BOARD', 100, 900), ocrWord('SAID', 300, 900)]))
-      .mockResolvedValueOnce(read([ocrWord('BOARD', 20, 20)]))
+      .mockResolvedValueOnce(read([onTarget('BOARD')]))
       .mockResolvedValueOnce(read([]))
     // "board" is clear on the composite; "said" was lifted too faintly to stand out.
     const png = await slideWith([[100, 900]])
     expect(await rereadLostCopyWords({ worker: { recognize } as never, painted: png, composite: png, compositeWords: [], lost: ['board', 'said'] })).toEqual(['said'])
+  })
+
+  it('keeps a word lost when its letters are intact but the close-up does not read it, or reads it only on a neighbour', async () => {
+    const png = await slideWith([[100, 900]])
+    const notRead = vi.fn().mockResolvedValueOnce(read([ocrWord('BOARD', 100, 900)])).mockResolvedValueOnce(read([]))
+    expect(await rereadLostCopyWords({ worker: { recognize: notRead } as never, painted: png, composite: png, compositeWords: [], lost: ['board'] })).toEqual(['board'])
+    // The only "BOARD" the close-up reads sits in the padding, off the word itself (a neighbouring copy).
+    const neighbour = vi.fn().mockResolvedValueOnce(read([ocrWord('BOARD', 100, 900)])).mockResolvedValueOnce(read([{ text: 'BOARD', confidence: 95, bbox: { x0: 0, y0: 0, x1: 80, y1: 40 } }]))
+    expect(await rereadLostCopyWords({ worker: { recognize: neighbour } as never, painted: png, composite: png, compositeWords: [], lost: ['board'] })).toEqual(['board'])
+  })
+
+  it('uses the paint\'s own word boxes when it has them, never reading the paint again', async () => {
+    const png = await slideWith([[100, 900]])
+    const recognize = vi.fn().mockResolvedValue(read([onTarget('BOARD')]))
+    const stillLost = await rereadLostCopyWords({ worker: { recognize } as never, painted: png, composite: png, compositeWords: [], paintedWordBoxes: [box('BOARD', 100, 900)], lost: ['board'] })
+    expect(stillLost).toEqual([])
+    expect(recognize).toHaveBeenCalledTimes(1)
   })
 
   it('refuses a ghost over a busy photo even when OCR reads it close up (ENG-2060: lifted too faintly)', async () => {
@@ -61,7 +80,7 @@ describe('rereadLostCopyWords', () => {
     const recognize = vi.fn()
       .mockResolvedValueOnce(read([ocrWord('BOARD', 100, 900)]))
       // OCR would read it enlarged: the letters-intact check must refuse it first.
-      .mockResolvedValue(read([ocrWord('BOARD', 20, 20)]))
+      .mockResolvedValue(read([onTarget('BOARD')]))
     expect(await rereadLostCopyWords({ worker: { recognize } as never, painted, composite: ghost, compositeWords: [], lost: ['board'] })).toEqual(['board'])
     expect(recognize).toHaveBeenCalledTimes(1)
   })
@@ -71,7 +90,7 @@ describe('rereadLostCopyWords', () => {
       // The paint: "West" in the headline and again in the body.
       .mockResolvedValueOnce(read([ocrWord('West', 100, 300), ocrWord('West', 100, 1100)]))
       // Never asked: the faded headline fails on contrast first, and the body's "West" still reads on the composite.
-      .mockResolvedValue(read([ocrWord('West', 20, 20)]))
+      .mockResolvedValue(read([onTarget('West')]))
     // The body's "West" is clear; the headline's was lifted too faintly.
     const png = await slideWith([[100, 1100]])
     const stillLost = await rereadLostCopyWords({ worker: { recognize } as never, painted: png, composite: png, compositeWords: [box('West', 101, 1101)], lost: ['west'] })

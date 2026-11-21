@@ -1038,7 +1038,12 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
       // read missed it. Read close up, it is there.
       mocks.recognize.mockImplementation(async (input: Buffer) => {
         const read = wordsInWindow()
-        const { width, height } = await sharp(input).metadata()
+        const { width = 0, height = 0 } = await sharp(input).metadata()
+        // A close-up (one word, a few lines tall) reads that word across its middle.
+        if (height < 600) {
+          read.data.blocks[0].paragraphs[0].lines[0].words = [{ text: 'Blue', confidence: 95, bbox: { x0: Math.round(width * 0.1), y0: Math.round(height * 0.2), x1: Math.round(width * 0.9), y1: Math.round(height * 0.8) } }] as never
+          return read
+        }
         const pasted = width === 1080 && height === 1350 && !(await pixel(input, 100, 900)).every((value, index) => value === [18, 18, 22][index])
         if (pasted) read.data.blocks[0].paragraphs[0].lines[0].words = read.data.blocks[0].paragraphs[0].lines[0].words.filter((word) => word.text !== 'Blue')
         return read
