@@ -178,6 +178,18 @@ describe('checkEditedSlidePeople', () => {
     expect(await pixel(restored.png, 100, 75)).toEqual([90, 90, 90])
   })
 
+  it('never pastes the original face into an edit that brightened the whole picture', async () => {
+    const source = await sharp(await solid([120, 120, 125])).composite([{ input: await sharp({ create: { width: 40, height: 50, channels: 3, background: { r: 170, g: 110, b: 90 } } }).png().toBuffer(), left: 80, top: 50 }]).png().toBuffer()
+    const result = await sharp(source).linear(1, 40).png().toBuffer()
+    expect(await restoreOriginalFaces({ source, result, sourceFaces: [face], resultFaces: [face] })).toMatchObject({ restored: 0, redrawn: 1 })
+  })
+
+  it('leaves a face too small to judge as the edit made it, neither put back nor counted as changed', async () => {
+    const source = await solid([120, 120, 125])
+    const tiny = { x: 0.5, y: 0.5, width: 0.02, height: 0.02 }
+    expect(await restoreOriginalFaces({ source, result: await solid([10, 40, 110]), sourceFaces: [tiny], resultFaces: [tiny] })).toMatchObject({ restored: 0, redrawn: 0 })
+  })
+
   it('does not paste a face back where the edit removed the person', async () => {
     const restored = await restoreOriginalFaces({ source: await solid([230, 150, 120]), result: await solid([20, 60, 20]), sourceFaces: [face], resultFaces: [] })
     expect(restored.restored).toBe(0)

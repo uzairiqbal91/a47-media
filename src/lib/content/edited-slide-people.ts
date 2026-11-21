@@ -44,8 +44,8 @@ const FACE_RESTORE_PADDING = 0.15
 /** The ellipse's edge is feathered over this share of its smaller side, so no hard seam shows. */
 const FACE_RESTORE_FEATHER = 0.08
 /**
- * A pixel is put back only where the edit changed it by at most this much (summed RGB difference): a redrawn face
- * drifts by a few dozen, a repainted background by hundreds. Measured on staging 22 Nov (Huang, grey → blue
+ * A pixel is put back only where the edit changed it by at most this much (summed RGB difference): a face the edit
+ * left alone drifts by a few dozen as the model re-renders it, a repainted background by hundreds. Measured on staging 22 Nov (Huang, grey → blue
  * backdrop): face pixels 14 median, 73 at the 99th percentile; backdrop pixels 349 at the 10th.
  */
 const FACE_RESTORE_MAX_DIFF = 150
@@ -61,6 +61,14 @@ const FACE_RESTORE_MAX_CHROMA_SHIFT = 40
  * or recoloured it, and it is left as the edit made it and flagged (never a mix of the two faces).
  */
 const FACE_RESTORE_MIN_KEPT_FACE = 0.95
+/**
+ * ...and when the face's middle did not shift one way as a whole by more than this (mean per channel): an edit that
+ * brightens, darkens, warms or tones the picture moves every pixel alike, a re-render of the same face drifts both
+ * ways. The original face is never pasted into a retoned picture.
+ */
+const FACE_RESTORE_MAX_MEAN_SHIFT = 15
+/** A face whose middle is under this many pixels is too small to judge: left as the edit made it. */
+const FACE_RESTORE_MIN_MIDDLE_PX = 64
 
 export type EditPeopleRecord =
   | { mode: 'face_restore'; faces: number; restored: number; new_faces: number; changed_faces: number; figure?: GeneratedFigureCheck['status'] }
@@ -149,10 +157,11 @@ function iou(a: ReferenceFaceBox, b: ReferenceFaceBox): number {
 
 /**
  * Puts each given original face that is still exactly where it was (a result face overlaps it, IoU ≥ 0.9) back from
- * `source` onto `result`, when the edit left it essentially unchanged (≥ 95% of the face's own box within a redraw's
- * drift): the WHOLE face box (an inscribed ellipse) is put back, so the face is pixel-identical, and around it, out to
- * a padded ellipse, only the pixels the edit barely changed (hair, ears), so a backdrop it repainted keeps the edit.
- * A face that fails that (redrawn, relit, recoloured) is not patched at all: reported as `redrawn`. A face the edit
+ * `source` onto `result`, when the edit left it essentially alone (≥ 95% of the face's middle within a re-render's
+ * drift, and not shifted one way as a whole): every pixel the edit barely changed, within the face box and a padded
+ * ellipse around it, is put back, so the face is the original's and a backdrop the edit repainted keeps the edit. A
+ * face that fails that (drawn again, relit, recoloured, retoned) is not patched at all: reported as `redrawn`. A face
+ * too small to judge is left as the edit made it. A face the edit
  * removed is not put back. Both pictures are the same size.
  */
 export async function restoreOriginalFaces(params: {
@@ -192,23 +201,36 @@ export async function restoreOriginalFaces(params: {
       sharp(source).extract(region).removeAlpha().toColourspace('srgb').raw().toBuffer(),
       sharp(params.result).extract(region).removeAlpha().toColourspace('srgb').raw().toBuffer(),
     ])
-    // Staging, 22 Nov (Huang on a new blue backdrop): a redrawn face drifts little (≤ ~70 summed RGB at the 99th
-    // percentile), a repainted backdrop a lot (~350).
+    // Staging, 22 Nov (Huang on a new blue backdrop): a face the edit left alone still drifts a little when the model
+    // re-renders the picture (≤ ~70 summed RGB at the 99th percentile); a repainted backdrop changes a lot (~350).
     const gate = Buffer.alloc(boxWidth * boxHeight)
-    let faceArea = 0
-    let faceKept = 0
+    // The face's middle (the central 60% of its box, clear of any backdrop a loose box takes in) decides whether the
+    // edit kept the face: what share is within the drift, and whether the whole of it shifted one way (a retone).
+    const inMiddle = (i: number) => {
+      const x = i % boxWidth
+      const y = Math.floor(i / boxWidth)
+      return x >= inner.x + inner.width * 0.2 && x < inner.x + inner.width * 0.8 && y >= inner.y + inner.height * 0.2 && y < inner.y + inner.height * 0.8
+    }
+    let middle = 0
+    let middleKept = 0
+    const shift = [0, 0, 0]
     for (let i = 0; i < gate.length; i++) {
       const diff = Math.abs(before[i * 3] - after[i * 3]) + Math.abs(before[i * 3 + 1] - after[i * 3 + 1]) + Math.abs(before[i * 3 + 2] - after[i * 3 + 2])
       const chromaBefore = Math.max(before[i * 3], before[i * 3 + 1], before[i * 3 + 2]) - Math.min(before[i * 3], before[i * 3 + 1], before[i * 3 + 2])
       const chromaAfter = Math.max(after[i * 3], after[i * 3 + 1], after[i * 3 + 2]) - Math.min(after[i * 3], after[i * 3 + 1], after[i * 3 + 2])
       gate[i] = diff <= FACE_RESTORE_MAX_DIFF && Math.abs(chromaBefore - chromaAfter) <= FACE_RESTORE_MAX_CHROMA_SHIFT ? 255 : 0
-      if (innerEllipse[i] >= 128) {
-        faceArea += 1
-        if (gate[i]) faceKept += 1
+      if (inMiddle(i)) {
+        middle += 1
+        if (gate[i]) middleKept += 1
+        for (let c = 0; c < 3; c++) shift[c] += after[i * 3 + c] - before[i * 3 + c]
       }
     }
-    // Redrawn, relit or recoloured (a black-and-white edit included): never patched back, in part or whole.
-    if (faceArea === 0 || faceKept / faceArea < FACE_RESTORE_MIN_KEPT_FACE) return { redrawn: true as const }
+    // Too small to judge (a distant face in a crowd): left as the edit made it, neither put back nor counted.
+    if (middle < FACE_RESTORE_MIN_MIDDLE_PX) return null
+    // The edit re-rendered the face (drawn again, relit, recoloured, black and white, or toned the whole picture):
+    // never patched back, in part or whole, and reported.
+    const retoned = shift.some((total) => Math.abs(total / middle) > FACE_RESTORE_MAX_MEAN_SHIFT)
+    if (retoned || middleKept / middle < FACE_RESTORE_MIN_KEPT_FACE) return { redrawn: true as const }
     const raw = { raw: { width: boxWidth, height: boxHeight, channels: 1 as const } }
     const cleaned = await sharp(gate, raw).blur(2.5).threshold(128).extractChannel(0).raw().toBuffer()
     const softGate = await sharp(cleaned, raw).blur(1.2).extractChannel(0).raw().toBuffer()
@@ -217,8 +239,9 @@ export async function restoreOriginalFaces(params: {
       rgba[i * 4] = before[i * 3]
       rgba[i * 4 + 1] = before[i * 3 + 1]
       rgba[i * 4 + 2] = before[i * 3 + 2]
-      // The face itself whole; around it, only what the edit barely changed.
-      rgba[i * 4 + 3] = Math.max(innerEllipse[i], Math.round((outerEllipse[i] * softGate[i]) / 255))
+      // Within the ellipses, only what the edit barely changed: the face (≥ 95% of its middle) and the hair around it,
+      // never a pixel of a backdrop it repainted.
+      rgba[i * 4 + 3] = Math.round((Math.max(innerEllipse[i], outerEllipse[i]) * softGate[i]) / 255)
     }
     const input = await sharp(rgba, { raw: { width: boxWidth, height: boxHeight, channels: 4 } }).png().toBuffer()
     return { input, left, top }
