@@ -1071,14 +1071,41 @@ export function paintedTextReasonCodes(geometry: PaintedTextGeometry): string[] 
 const CONTENT_ASSET_REVIEW_CODES = new Set([SOURCE_VIDEO_FRAME_UNCONFIRMED, 'photo_style_picture_refused', 'generated_figure_refused', 'generated_figure_redrawn', 'generated_figure_redraw_failed', 'generated_incidental_figure_kept', 'generated_figure_check_unavailable', 'content_picture_out_of_time', 'illustrations_by_request', NO_REAL_PHOTO_TEXT_ONLY_CODE, PHOTO_DESK_NO_PHOTO_ARTWORK, NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE, NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE])
 /** ENG-2239 — at most this many close-ups per composite: past it, the words left count as lost. */
 const REREAD_MAX_CLOSE_UPS = 16
+/**
+ * ENG-2239 review — recognised is not readable: a close-up also needs this contrast between the word's lettering and
+ * what is right behind it (its box's 90th against its 10th luminance percentile). 3:1 is the floor for large text; a
+ * word lifted too faintly over the photo falls under it however clearly OCR reads its enlarged pixels.
+ */
+const REREAD_MIN_INK_CONTRAST = 3
+
+async function inkContrast(png: Buffer, word: PaintedWordBox, size: { width: number; height: number }): Promise<number> {
+  const left = Math.max(0, Math.floor(word.x0))
+  const top = Math.max(0, Math.floor(word.y0))
+  const width = Math.min(size.width - left, Math.ceil(word.x1 - word.x0))
+  const height = Math.min(size.height - top, Math.ceil(word.y1 - word.y0))
+  if (width < 2 || height < 2) return 0
+  const { data, info } = await sharp(png).extract({ left, top, width, height }).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+  const linear = (value: number) => {
+    const c = value / 255
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+  }
+  const luminances: number[] = []
+  for (let i = 0; i < data.length; i += info.channels) {
+    luminances.push(0.2126 * linear(data[i]) + 0.7152 * linear(data[i + 1]) + 0.0722 * linear(data[i + 2]))
+  }
+  luminances.sort((x, y) => x - y)
+  const at = (share: number) => luminances[Math.min(luminances.length - 1, Math.floor(share * luminances.length))]
+  return (at(0.9) + 0.05) / (at(0.1) + 0.05)
+}
 
 /**
  * ENG-2239 — the copy words a composite's whole-slide OCR lost, read again close up before the paste is refused.
  * Only the appearances the composite no longer reads are cropped (where the paint had them), enlarged 3x with no
- * contrast boost, and read alone; the read must show the exact word. A clear word over a photo or in a highlight box,
- * which the whole-slide read missed (staging, 21 Nov: "board said" in Design 9's highlight box), reads; a word lifted
- * too faintly (ENG-2060's ghost) does not. The first word that still does not read ends it: everything not yet
- * recovered is lost. Returns the words still lost.
+ * contrast boost, and read alone; the read must show the exact word, and the lettering must stand out from what is
+ * behind it (`REREAD_MIN_INK_CONTRAST`). EVERY missing appearance must pass, so a clear copy of a word elsewhere never
+ * stands in for a faded one. A clear word over a photo or in a highlight box, which the whole-slide read missed
+ * (staging, 21 Nov: "board said" in Design 9's highlight box), passes; a word lifted too faintly (ENG-2060's ghost) does
+ * not. The first word that fails ends it: everything not yet recovered is lost. Returns the words still lost.
  */
 export async function rereadLostCopyWords(params: {
   worker: CarouselOcrWorker
@@ -1097,21 +1124,25 @@ export async function rereadLostCopyWords(params: {
   let closeUps = 0
   const recovered: string[] = []
   for (const [token, times] of counts) {
-    let found = 0
-    for (const word of missingAppearancesOf(token, paintedWords, params.compositeWords)) {
-      if (found >= times || closeUps >= REREAD_MAX_CLOSE_UPS) break
+    const missing = missingAppearancesOf(token, paintedWords, params.compositeWords)
+    // Every appearance the composite lost must read: a clear one never stands in for a faded one.
+    let readable = missing.length >= times
+    for (const word of missing) {
+      if (!readable) break
+      if (closeUps >= REREAD_MAX_CLOSE_UPS) { readable = false; break }
       closeUps += 1
       const pad = Math.round((word.y1 - word.y0) * 0.6)
       const left = Math.max(0, Math.floor(word.x0) - pad)
       const top = Math.max(0, Math.floor(word.y0) - pad)
       const cropWidth = Math.min(width - left, Math.ceil(word.x1 - word.x0) + 2 * pad)
       const cropHeight = Math.min(height - top, Math.ceil(word.y1 - word.y0) + 2 * pad)
-      if (cropWidth < 4 || cropHeight < 4) continue
+      if (cropWidth < 4 || cropHeight < 4) { readable = false; break }
+      if (await inkContrast(params.composite, word, { width, height }) < REREAD_MIN_INK_CONTRAST) { readable = false; break }
       const closeUp = await sharp(params.composite).extract({ left, top, width: cropWidth, height: cropHeight }).resize({ width: cropWidth * 3 }).greyscale().png().toBuffer()
       const read = collectPaintedWords(await params.worker.recognize(closeUp, {}, { blocks: true })).map((entry) => entry.text)
-      if (closeUpReadsAs(token, read)) found += 1
+      if (!closeUpReadsAs(token, read)) readable = false
     }
-    if (found < times) {
+    if (!readable) {
       // Not every lost appearance reads close up: this word and every word not yet recovered stay lost.
       const left = [...params.lost]
       for (const token of recovered) left.splice(left.indexOf(token), 1)
@@ -4206,6 +4237,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             underCopyTried.add(paint)
             // ENG-2208 — which paint each refusal was on, when it is not the first.
             const tag = of ? { paint: of } : {}
+            /** ENG-2239 — words the close-up re-read recovered on this composite, kept on its one audit entry. */
+            let rereadRecovered: string[] | null = null
             // ENG-1893 — one photo under the copy over the FIRST spot would leave the other windows' key on
             // the slide: a several-window slide keeps its (short) window composite instead.
             if (windowPlan.spots.length > 1) {
@@ -4262,19 +4295,21 @@ async function renderAiReferenceCarouselForRunInScope(params: {
                   attempts.push({ attempt: 'full_bleed_composite', refused: 'copy_lost_in_paste', lost, ...(stillLost.length < lost.length ? { still_lost: stillLost } : {}), ...tag })
                   return null
                 }
-                attempts.push({ attempt: 'full_bleed_composite', reread_recovered: lost, ...tag })
+                // Recorded on this composite's one entry: its refusal below, or the note when it ships.
+                rereadRecovered = lost
               }
             }
             const pasted = await checkWords({ ...paint, png: finish.png })
             recordWordAttempt('full_bleed_composite', pasted)
             if (pasted.check.status === 'mismatch' && (pasted.check.missing.length > 0 || pasted.check.misspelled.length > 0)) {
-              attempts.push({ attempt: 'full_bleed_composite', refused: 'words_after_paste', ...pastedWordsDetail(pasted.check), ...tag })
+              attempts.push({ attempt: 'full_bleed_composite', refused: 'words_after_paste', ...pastedWordsDetail(pasted.check), ...(rereadRecovered ? { reread_recovered: rereadRecovered } : {}), ...tag })
               return null
             }
             if (pasted.check.status === 'unavailable') {
-              attempts.push({ attempt: 'full_bleed_composite', refused: 'words_unread', ...tag })
+              attempts.push({ attempt: 'full_bleed_composite', refused: 'words_unread', ...(rereadRecovered ? { reread_recovered: rereadRecovered } : {}), ...tag })
               return null
             }
+            if (rereadRecovered) attempts.push({ attempt: 'full_bleed_composite', reread_recovered: rereadRecovered, ...tag })
             return { finish, words: pasted }
           }
           /**
