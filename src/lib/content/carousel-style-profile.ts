@@ -1403,21 +1403,75 @@ export function referenceLedStyleProfile(brandProfile: CarouselStyleProfile): Ca
   }
 }
 
+/** The most slide archetypes a profile holds (`carouselStyleProfileSchema`). */
+const MAX_SLIDE_ARCHETYPES = 8
+const REQUIRED_ARCHETYPE_ROLES: CarouselArchetypeRole[] = [
+  'cover', 'photo_explainer', 'text_editorial', 'screenshot_card', 'close_cta',
+]
+
+/**
+ * Every category a carousel needs has an archetype: the set's own where it has one, else the house fallback.
+ *
+ * ENG-2236 — a set read as 8 archetypes that still missed a category went over the limit of 8 once the fallbacks were
+ * added, and the whole carousel failed before painting ("Design 14 Bold Narrative Editorial", 21 Nov). Now the profile
+ * keeps one archetype per category (the one its reference slides use, if any, else its first), plus as many of its
+ * other archetypes as fit, those its reference slides use first. `referenceCount`: how many reference pictures were
+ * read; a sequence entry past it is not a real slide and does not count as use. Pure.
+ */
 export function ensureCarouselCategoryFallbacks(
   profile: CarouselStyleProfile,
+  options: { referenceCount?: number } = {},
 ): CarouselStyleProfile {
-  const roles = new Set(profile.slideArchetypes.map((archetype) => archetype.role))
-  const requiredRoles: CarouselArchetypeRole[] = [
-    'cover', 'photo_explainer', 'text_editorial', 'screenshot_card', 'close_cta',
-  ]
-  const additions = requiredRoles.flatMap((role) => {
-    if (roles.has(role)) return []
+  // One archetype per id (the vision output is not de-duplicated), in the set's own order.
+  const seenIds = new Set<string>()
+  const archetypes = profile.slideArchetypes.filter((archetype) => {
+    if (seenIds.has(archetype.id)) return false
+    seenIds.add(archetype.id)
+    return true
+  })
+  const used = new Set((profile.referenceSequence ?? [])
+    .filter((entry) => options.referenceCount === undefined || entry.position <= options.referenceCount)
+    .map((entry) => entry.archetypeId))
+  const additions = REQUIRED_ARCHETYPE_ROLES.flatMap((role) => {
+    if (archetypes.some((archetype) => archetype.role === role)) return []
     const fallback = defaultSlideArchetypes.find((candidate) => candidate.role === role)
-    return fallback ? [{ ...fallback, ...(profile.colors ? { colors: profile.colors } : {}) }] : []
+    if (!fallback) return []
+    // A house fallback whose id the set already uses for another archetype gets its own, or a lookup by id finds the
+    // wrong one.
+    const id = seenIds.has(fallback.id) ? `${fallback.id}-fallback` : fallback.id
+    return [{ ...fallback, id, ...(profile.colors ? { colors: profile.colors } : {}) }]
+  })
+  if (archetypes.length + additions.length <= MAX_SLIDE_ARCHETYPES) {
+    return carouselStyleProfileSchema.parse({ ...profile, slideArchetypes: [...archetypes, ...additions] })
+  }
+  const anchors = new Set<number>()
+  for (const role of new Set(archetypes.map((archetype) => archetype.role))) {
+    const ofRole = archetypes.map((archetype, index) => ({ archetype, index })).filter(({ archetype }) => archetype.role === role)
+    anchors.add((ofRole.find(({ archetype }) => used.has(archetype.id)) ?? ofRole[0]).index)
+  }
+  const room = MAX_SLIDE_ARCHETYPES - anchors.size - additions.length
+  const extras = archetypes
+    .map((archetype, index) => ({ archetype, index }))
+    .filter(({ index }) => !anchors.has(index))
+    .sort((left, right) => Number(used.has(right.archetype.id)) - Number(used.has(left.archetype.id)) || left.index - right.index)
+    .slice(0, Math.max(0, room))
+    .map(({ index }) => index)
+  const keep = new Set([...anchors, ...extras])
+  // A reference slide whose own archetype made room keeps its kind: it points at the kept archetype of the same role,
+  // not the generic middle one (a photo slide was rebuilt with a text layout).
+  const anchorOfRole = new Map([...anchors].map((index) => [archetypes[index].role, archetypes[index].id]))
+  const roleOf = new Map(archetypes.map((archetype) => [archetype.id, archetype.role]))
+  const keptIds = new Set(archetypes.filter((_, index) => keep.has(index)).map((archetype) => archetype.id))
+  const referenceSequence = profile.referenceSequence?.map((entry) => {
+    if (keptIds.has(entry.archetypeId)) return entry
+    const role = roleOf.get(entry.archetypeId)
+    const replacement = role ? anchorOfRole.get(role) : undefined
+    return replacement ? { ...entry, archetypeId: replacement } : entry
   })
   return carouselStyleProfileSchema.parse({
     ...profile,
-    slideArchetypes: [...profile.slideArchetypes, ...additions],
+    slideArchetypes: [...archetypes.filter((_, index) => keep.has(index)), ...additions],
+    ...(referenceSequence ? { referenceSequence } : {}),
   })
 }
 
@@ -2203,7 +2257,7 @@ export async function resolveCarouselStyleProfile(
     }
   }
 
-  profile = ensureCarouselCategoryFallbacks(profile)
+  profile = ensureCarouselCategoryFallbacks(profile, { referenceCount: selectedReferenceUrls.length })
   profile = normalizeCarouselReferenceSequence(profile, selectedReferenceUrls.length)
   profile = applyExplicitReferenceAssignments(
     profile,
