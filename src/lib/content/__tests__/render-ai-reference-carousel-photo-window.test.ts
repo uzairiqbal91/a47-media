@@ -1018,8 +1018,8 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
       mocks.recognize.mockImplementation(async (input: Buffer) => {
         const read = wordsInWindow()
         const { width, height } = await sharp(input).metadata()
-        // A close-up is a crop of one word, far narrower than the slide (the paint is read whole at 1080 wide).
-        const closeUp = (width ?? 0) < 1000
+        // A close-up is a crop of one word: a few lines tall at most, never the slide's 1350 (or the paint's 1440).
+        const closeUp = (height ?? 0) < 600
         const pasted = width === 1080 && height === 1350 && !(await pixel(input, 100, 900)).every((value, index) => value === [18, 18, 22][index])
         if (pasted || closeUp) read.data.blocks[0].paragraphs[0].lines[0].words = read.data.blocks[0].paragraphs[0].lines[0].words.filter((word) => word.text !== 'Blue')
         return read

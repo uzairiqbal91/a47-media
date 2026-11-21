@@ -48,6 +48,24 @@ describe('rereadLostCopyWords', () => {
     expect(await rereadLostCopyWords({ worker: { recognize } as never, painted: png, composite: png, compositeWords: [], lost: ['board', 'said'] })).toEqual(['said'])
   })
 
+  it('refuses a ghost over a busy photo even when OCR reads it close up (ENG-2060: lifted too faintly)', async () => {
+    const painted = await slideWith([[100, 900]])
+    // The composite: the same letters, blended half-way into a striped (busy) photo behind them.
+    const stripes = Array.from({ length: 30 }, (_, i) => ({
+      input: { create: { width: 1080, height: 4, channels: 3 as const, background: i % 2 ? { r: 240, g: 240, b: 240 } : { r: 10, g: 10, b: 10 } } },
+      left: 0,
+      top: 880 + i * 4,
+    }))
+    const photo = await sharp({ create: { width: 1080, height: 1350, channels: 3, background: { r: 20, g: 20, b: 20 } } }).composite(stripes).png().toBuffer()
+    const ghost = await sharp(painted).composite([{ input: await sharp(photo).ensureAlpha(0.5).png().toBuffer() }]).png().toBuffer()
+    const recognize = vi.fn()
+      .mockResolvedValueOnce(read([ocrWord('BOARD', 100, 900)]))
+      // OCR would read it enlarged: the letters-intact check must refuse it first.
+      .mockResolvedValue(read([ocrWord('BOARD', 20, 20)]))
+    expect(await rereadLostCopyWords({ worker: { recognize } as never, painted, composite: ghost, compositeWords: [], lost: ['board'] })).toEqual(['board'])
+    expect(recognize).toHaveBeenCalledTimes(1)
+  })
+
   it('never lets a clear copy elsewhere on the slide stand in for the faded one (ENG-2060\'s "West Terminal")', async () => {
     const recognize = vi.fn()
       // The paint: "West" in the headline and again in the body.

@@ -1071,38 +1071,57 @@ export function paintedTextReasonCodes(geometry: PaintedTextGeometry): string[] 
 const CONTENT_ASSET_REVIEW_CODES = new Set([SOURCE_VIDEO_FRAME_UNCONFIRMED, 'photo_style_picture_refused', 'generated_figure_refused', 'generated_figure_redrawn', 'generated_figure_redraw_failed', 'generated_incidental_figure_kept', 'generated_figure_check_unavailable', 'content_picture_out_of_time', 'illustrations_by_request', NO_REAL_PHOTO_TEXT_ONLY_CODE, PHOTO_DESK_NO_PHOTO_ARTWORK, NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE, NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE])
 /** ENG-2239 — at most this many close-ups per composite: past it, the words left count as lost. */
 const REREAD_MAX_CLOSE_UPS = 16
-/**
- * ENG-2239 review — recognised is not readable: a close-up also needs this contrast between the word's lettering and
- * what is right behind it (its box's 90th against its 10th luminance percentile). 3:1 is the floor for large text; a
- * word lifted too faintly over the photo falls under it however clearly OCR reads its enlarged pixels.
- */
+/** ENG-2239 review — a letter pixel counts as kept when the composite has it this close to the paint's colour. */
+const LIFTED_LETTER_MAX_DRIFT = 45
+/** ...and a word counts as lifted intact when this share of its letter pixels were kept. */
+const LIFTED_LETTERS_MIN_KEPT = 0.85
+/** ENG-2239 review — the kept letters must still stand out from the slide right around the word: 3:1, large text. */
 const REREAD_MIN_INK_CONTRAST = 3
 
-async function inkContrast(png: Buffer, word: PaintedWordBox, size: { width: number; height: number }): Promise<number> {
+/**
+ * ENG-2239 review — was this word lifted onto the composite intact and readable? Measured on the letters themselves,
+ * not on a guess: the letter pixels are those of the paint's box that differ from the paint's own background around
+ * the word (its box border), so a thin font or a light highlight box is judged on its real strokes. A ghost (ENG-2060:
+ * lifted too faintly, blended toward the photo) changes those pixels and fails, however well OCR reads it enlarged or
+ * however busy the photo behind it; a word whose letters were kept must also stand 3:1 against the composite right
+ * around it. Never passes on a box it cannot measure.
+ */
+async function wordLiftedIntact(painted: Buffer, composite: Buffer, word: PaintedWordBox, size: { width: number; height: number }): Promise<boolean> {
   const left = Math.max(0, Math.floor(word.x0))
   const top = Math.max(0, Math.floor(word.y0))
   const width = Math.min(size.width - left, Math.ceil(word.x1 - word.x0))
   const height = Math.min(size.height - top, Math.ceil(word.y1 - word.y0))
-  if (width < 2 || height < 2) return 0
-  const { data, info } = await sharp(png).extract({ left, top, width, height }).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+  if (width < 4 || height < 4) return false
+  const pixels = async (png: Buffer) => (await sharp(png).extract({ left, top, width, height }).removeAlpha().toColourspace('srgb').raw().toBuffer())
+  const [paint, after] = await Promise.all([pixels(painted), pixels(composite)])
+  const at = (data: Buffer, index: number) => [data[index * 3], data[index * 3 + 1], data[index * 3 + 2]]
+  const distance = (a: number[], b: number[]) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
+  const border: number[] = []
+  for (let x = 0; x < width; x++) border.push(x, (height - 1) * width + x)
+  for (let y = 1; y < height - 1; y++) border.push(y * width, y * width + width - 1)
+  const median = (values: number[]) => values.sort((a, b) => a - b)[Math.floor(values.length / 2)]
+  const background = [0, 1, 2].map((channel) => median(border.map((index) => paint[index * 3 + channel])))
+  const letters: number[] = []
+  for (let index = 0; index < width * height; index++) if (distance(at(paint, index), background) > 60) letters.push(index)
+  if (letters.length < 0.03 * width * height) return false
+  const kept = letters.filter((index) => distance(at(after, index), at(paint, index)) <= LIFTED_LETTER_MAX_DRIFT).length / letters.length
+  if (kept < LIFTED_LETTERS_MIN_KEPT) return false
   const linear = (value: number) => {
     const c = value / 255
     return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
   }
-  const luminances: number[] = []
-  for (let i = 0; i < data.length; i += info.channels) {
-    luminances.push(0.2126 * linear(data[i]) + 0.7152 * linear(data[i + 1]) + 0.0722 * linear(data[i + 2]))
-  }
-  luminances.sort((x, y) => x - y)
-  const at = (share: number) => luminances[Math.min(luminances.length - 1, Math.floor(share * luminances.length))]
-  return (at(0.9) + 0.05) / (at(0.1) + 0.05)
+  const luminance = (rgb: number[]) => 0.2126 * linear(rgb[0]) + 0.7152 * linear(rgb[1]) + 0.0722 * linear(rgb[2])
+  const ink = median(letters.map((index) => luminance(at(after, index))))
+  const around = median(border.map((index) => luminance(at(after, index))))
+  const contrast = (Math.max(ink, around) + 0.05) / (Math.min(ink, around) + 0.05)
+  return Number.isFinite(contrast) && contrast >= REREAD_MIN_INK_CONTRAST
 }
 
 /**
  * ENG-2239 — the copy words a composite's whole-slide OCR lost, read again close up before the paste is refused.
  * Only the appearances the composite no longer reads are cropped (where the paint had them), enlarged 3x with no
  * contrast boost, and read alone; the read must show the exact word, and the lettering must stand out from what is
- * behind it (`REREAD_MIN_INK_CONTRAST`). EVERY missing appearance must pass, so a clear copy of a word elsewhere never
+ * behind it (`wordLiftedIntact`: the paint's own letter pixels kept, 3:1 against the slide around them). EVERY missing appearance must pass, so a clear copy of a word elsewhere never
  * stands in for a faded one. A clear word over a photo or in a highlight box, which the whole-slide read missed
  * (staging, 21 Nov: "board said" in Design 9's highlight box), passes; a word lifted too faintly (ENG-2060's ghost) does
  * not. The first word that fails ends it: everything not yet recovered is lost. Returns the words still lost.
@@ -1137,7 +1156,7 @@ export async function rereadLostCopyWords(params: {
       const cropWidth = Math.min(width - left, Math.ceil(word.x1 - word.x0) + 2 * pad)
       const cropHeight = Math.min(height - top, Math.ceil(word.y1 - word.y0) + 2 * pad)
       if (cropWidth < 4 || cropHeight < 4) { readable = false; break }
-      if (await inkContrast(params.composite, word, { width, height }) < REREAD_MIN_INK_CONTRAST) { readable = false; break }
+      if (!(await wordLiftedIntact(params.painted, params.composite, word, { width, height }))) { readable = false; break }
       const closeUp = await sharp(params.composite).extract({ left, top, width: cropWidth, height: cropHeight }).resize({ width: cropWidth * 3 }).greyscale().png().toBuffer()
       const read = collectPaintedWords(await params.worker.recognize(closeUp, {}, { blocks: true })).map((entry) => entry.text)
       if (!closeUpReadsAs(token, read)) readable = false
