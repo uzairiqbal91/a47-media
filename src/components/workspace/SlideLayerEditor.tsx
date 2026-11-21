@@ -264,8 +264,11 @@ export function SlideLayerEditor({
   contentId: string
   variantId: string
   slideNumber: number
-  /** Re-reads the carousel after a save or an undo. */
-  onSaved: () => Promise<void>
+  /**
+   * Re-reads the carousel after a save (with what was saved: the version now showing) or an undo (nothing). A save
+   * puts a NEW version in use, so the panel keeps this editor open on that version to show the saved slide.
+   */
+  onSaved: (saved?: SlideLayerSaveResult) => Promise<void>
   onClose: () => void
 }) {
   const endpoint = `/api/content-feed/${contentId}/render-variants/${variantId}/slide-layers`
@@ -343,7 +346,7 @@ export function SlideLayerEditor({
       const body = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(body.error || 'The slide could not be saved.')
       setSaved(body as SlideLayerSaveResult)
-      await onSaved()
+      await onSaved(body as SlideLayerSaveResult)
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : 'The slide could not be saved.')
     } finally {

@@ -68,7 +68,8 @@ describe('SlideLayerEditor', () => {
     const save = posts.find((body) => body.action === 'save')!
     expect(save).toMatchObject({ slide: 2, edits: expect.arrayContaining([expect.objectContaining({ layerId: HEADLINE, shadow: true, color: '#f6b903' })]) })
     expect(typeof save.saveId).toBe('string')
-    expect(onSaved).toHaveBeenCalled()
+    // The panel follows the saved version so the editor stays open on the result.
+    expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ variantId: 'v-2', outcome: expect.objectContaining({ status: 'applied' }) }))
     expect(screen.getByRole('img', { name: 'Slide 2 as saved' })).toHaveAttribute('src', 'https://x/edited.png')
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
     await waitFor(() => expect(posts.find((body) => body.action === 'undo')).toEqual({ action: 'undo', slide: 2, toVariantId: 'v-1' }))

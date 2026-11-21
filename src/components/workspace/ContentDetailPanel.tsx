@@ -2673,11 +2673,15 @@ function CarouselSlideSeedreamControls({
       </div>
       {layerOpen && onSlideEditor && (
         <SlideLayerEditor
-          key={`${variant.id}-${slideNumber}`}
+          // Keyed by slide only: a save switches in a new version, and the editor stays open on it to show the result.
+          key={`slide-layers-${slideNumber}`}
           contentId={contentId}
           variantId={variant.id}
           slideNumber={slideNumber}
-          onSaved={seedream.refreshCarousel}
+          onSaved={async (saved) => {
+            if (saved?.outcome.status === 'applied') seedream.setLayerTarget({ variantId: saved.variantId, slideNumber })
+            await seedream.refreshCarousel()
+          }}
           onClose={() => seedream.setLayerTarget(null)}
         />
       )}
