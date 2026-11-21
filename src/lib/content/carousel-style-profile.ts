@@ -1760,14 +1760,17 @@ export function normalizeCarouselReferenceSequence(
   })
 }
 
+/** `loadedIds`: the asset ids of the pictures that loaded, in order — the list `referenceSequence` positions count. */
 function applyExplicitReferenceAssignments(
   profile: CarouselStyleProfile,
-  selectedIds: string[],
+  loadedIds: string[],
   assignments: CarouselStyleReferenceAssignment[],
 ): CarouselStyleProfile {
   if (assignments.length === 0) return profile
   const assignmentByPosition = new Map(
-    assignments.map((assignment) => [selectedIds.indexOf(assignment.assetId) + 1, assignment]),
+    assignments
+      .filter((assignment) => loadedIds.includes(assignment.assetId))
+      .map((assignment) => [loadedIds.indexOf(assignment.assetId) + 1, assignment]),
   )
   const preferredArchetype = (slideClass: CarouselReferenceSlideClass) => {
     if (slideClass === 'cover') {
@@ -2214,15 +2217,20 @@ export async function resolveCarouselStyleProfile(
 
   let profile = DEFAULT_CAROUSEL_STYLE_PROFILE
   let styleVisionSucceeded = false
-  const selectedReferenceUrls = await loadSelectedStyleReferenceUrls(
+  const loadedReferences = await loadSelectedStyleReferences(
     selectedIds.filter((id): id is string => typeof id === 'string'),
     serviceClient,
   )
+  const selectedReferenceUrls = loadedReferences.map((reference) => reference.url)
+  // ENG-2238 — positions count the pictures that loaded: a picture that failed must not shift an assignment onto
+  // its neighbour, and an assignment for a picture that failed is not placed at all.
+  const loadedIds = loadedReferences.map((reference) => reference.id)
+  const loadedAssignments = referenceAssignments.filter((assignment) => loadedIds.includes(assignment.assetId))
   if (selectedReferenceUrls.length > 0 && process.env.OPENROUTER_API_KEY) {
     try {
-      const assignmentInstruction = referenceAssignments.length > 0
-        ? ` Operator assignments are authoritative: ${referenceAssignments.map((assignment) =>
-            `image ${selectedIds.indexOf(assignment.assetId) + 1} = ${assignment.slideClass}`
+      const assignmentInstruction = loadedAssignments.length > 0
+        ? ` Operator assignments are authoritative: ${loadedAssignments.map((assignment) =>
+            `image ${loadedIds.indexOf(assignment.assetId) + 1} = ${assignment.slideClass}`
           ).join(', ')}.`
         : ''
       const raw = await callOpenRouterVision(
@@ -2261,8 +2269,8 @@ export async function resolveCarouselStyleProfile(
   profile = normalizeCarouselReferenceSequence(profile, selectedReferenceUrls.length)
   profile = applyExplicitReferenceAssignments(
     profile,
-    selectedIds,
-    referenceAssignments,
+    loadedIds,
+    loadedAssignments,
   )
   profile = carouselStyleProfileSchema.parse({
     ...profile,
@@ -2275,11 +2283,12 @@ export async function resolveCarouselStyleProfile(
   // The model repeatedly called a reference with a black lower panel "full bleed" and invented
   // neon #00ff00 instead of reading the actual teal. In a multi-seed set, only the explicitly
   // assigned cover may control cover geometry; another seed may still supply palette evidence.
-  const assignedCoverIndex = referenceAssignments.findIndex(
+  // ENG-2238 — an assigned cover that failed to load does not count: another picture is never measured as the cover.
+  const assignedCoverIndex = loadedAssignments.findIndex(
     (assignment) => assignment.slideClass === 'cover',
   )
   const measuredIndex = assignedCoverIndex >= 0
-    ? selectedIds.indexOf(referenceAssignments[assignedCoverIndex].assetId)
+    ? loadedIds.indexOf(loadedAssignments[assignedCoverIndex].assetId)
     : 0
   const measuredIsCover = !isSeedSetReferenceKind(referenceKind) || assignedCoverIndex >= 0
   const measured = await measureSelectedCover(selectedReferenceUrls[measuredIndex])
@@ -2818,6 +2827,18 @@ export async function loadSelectedStyleReferenceUrls(
   selectedIds: string[],
   serviceClient: SupabaseClient,
 ): Promise<string[]> {
+  return (await loadSelectedStyleReferences(selectedIds, serviceClient)).map((reference) => reference.url)
+}
+
+/**
+ * ENG-2238 — the selected pictures that loaded, each with its asset id, in selection order. A picture that is missing
+ * or cannot be signed is left out, so every position (1-based) counts loaded pictures: an operator's assignment must
+ * be placed with `id`, never with its index in the full selection.
+ */
+export async function loadSelectedStyleReferences(
+  selectedIds: string[],
+  serviceClient: SupabaseClient,
+): Promise<Array<{ id: string; url: string }>> {
   if (selectedIds.length === 0) return []
   // No usability filter here: every consumer indexes these URLs by position against
   // `selectedIds`, so a shorter list silently misroutes the cover and the sequence. ENG-705's rule
@@ -2834,11 +2855,19 @@ export async function loadSelectedStyleReferenceUrls(
   // Preserve the complete carousel order. Positional routing compares the output count with
   // `referenceCount`; sampling here made a selected 16-slide style look like a 6-slide profile and
   // silently disabled exact mapping.
-  const orderedPaths = selectedIds.map((id) => pathById.get(id)).filter((path): path is string => Boolean(path))
+  const ordered = selectedIds.flatMap((id) => {
+    const path = pathById.get(id)
+    return path ? [{ id, path }] : []
+  })
+  if (ordered.length === 0) return []
   const { data: signed } = await serviceClient.storage
     .from(BRAND_KIT_BUCKET)
-    .createSignedUrls(orderedPaths, 3600)
-  return ((signed ?? []) as Array<{ signedUrl: string | null }>)
-    .map((row) => row.signedUrl)
-    .filter((url): url is string => Boolean(url))
+    .createSignedUrls(ordered.map((entry) => entry.path), 3600)
+  // Signed rows come back in request order; match by path where the row carries it.
+  const rows = (signed ?? []) as Array<{ path?: string | null; signedUrl: string | null }>
+  const urlByPath = new Map(rows.flatMap((row) => (row.path && row.signedUrl ? [[row.path, row.signedUrl] as const] : [])))
+  return ordered.flatMap((entry, index) => {
+    const url = urlByPath.get(entry.path) ?? (rows[index]?.path ? null : rows[index]?.signedUrl)
+    return url ? [{ id: entry.id, url }] : []
+  })
 }
