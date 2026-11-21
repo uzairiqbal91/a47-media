@@ -196,7 +196,7 @@ describe('ENG-2231 — a box edit is checked for people', () => {
           height: 1350,
           slides: [
             { position: 1, reason_codes: ['ai_generated_whole_slide'] },
-            { position: 2, reason_codes: ['photo_desk_no_photo_artwork'], content_asset: { asset_type: 'typographic_fallback' } },
+            { position: 2, reason_codes: ['photo_desk_no_photo_artwork'], content_asset: { asset_type: 'typographic_fallback' }, logo_stamp: { box: {} }, text_geometry: {} },
           ],
         },
       },
@@ -209,7 +209,11 @@ describe('ENG-2231 — a box edit is checked for people', () => {
       reason_codes: ['photo_desk_no_photo_artwork', 'painted_person_without_source'],
       edit_people_check: { mode: 'person_check', status: 'figure', what: 'cricketer batting' },
     })
-    // The other slides' records are untouched.
+    // The edited slide's stale logo and word records go; the other slides' records are untouched.
+    expect(saved.renderMetadata.slides[1]).not.toHaveProperty('logo_stamp')
+    expect(saved.renderMetadata.slides[1]).not.toHaveProperty('text_geometry')
     expect(saved.renderMetadata.slides[0]).toEqual({ position: 1, reason_codes: ['ai_generated_whole_slide'] })
+    // The edit's own codes, kept for stacking onto a newer version.
+    expect((saved.renderMetadata as Record<string, unknown>).edit_reason_codes).toEqual(['seedream_targeted_edit', 'human_review_required', 'painted_person_without_source'])
   })
 })

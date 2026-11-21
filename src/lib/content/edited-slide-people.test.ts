@@ -2,7 +2,15 @@ import sharp from 'sharp'
 import { describe, expect, it, vi } from 'vitest'
 
 import { PAINTED_PERSON_WITHOUT_SOURCE_CODE } from '@/lib/content/render-ai-reference-carousel'
-import { checkEditedSlidePeople, EDITED_PERSON_WITHOUT_SOURCE_CODE, restoreOriginalFaces } from '@/lib/content/edited-slide-people'
+import {
+  checkEditedSlidePeople,
+  deckCodesAfterEdit,
+  EDITED_PERSON_UNCHECKED_CODE,
+  EDITED_PERSON_WITHOUT_SOURCE_CODE,
+  editedSlideCodes,
+  restoreOriginalFaces,
+  slideShowsRealPhoto,
+} from '@/lib/content/edited-slide-people'
 
 /** ENG-2231 — a box edit never ships a drawn real person unflagged, and never changes a real photo's face. */
 
@@ -33,12 +41,48 @@ describe('checkEditedSlidePeople', () => {
     expect(checked.png).toBe(result)
   })
 
-  it('leaves a clear edit unflagged, and keeps the edit when the check cannot run', async () => {
+  it('leaves a clear edit unflagged; a check that cannot run flags the slide, never a silent pass', async () => {
     const clear = await checkEditedSlidePeople({ sourceSlide: artworkSlide, sourcePng: null, resultPng: await solid([1, 1, 1]), deps: { checkFigure: async () => ({ status: 'clear', confidence: 0.9 }) } })
     expect(clear.reasonCodes).toEqual([])
     const failed = await checkEditedSlidePeople({ sourceSlide: artworkSlide, sourcePng: null, resultPng: await solid([1, 1, 1]), deps: { checkFigure: async () => { throw new Error('vision down') } } })
-    expect(failed.reasonCodes).toEqual([])
+    expect(failed.reasonCodes).toEqual([EDITED_PERSON_UNCHECKED_CODE])
     expect(failed.record).toMatchObject({ mode: 'person_check', status: 'unavailable', reason: 'vision down' })
+    const unavailable = await checkEditedSlidePeople({ sourceSlide: artworkSlide, sourcePng: null, resultPng: await solid([1, 1, 1]), deps: { checkFigure: async () => ({ status: 'unavailable', reason: 'timeout' }) } })
+    expect(unavailable.reasonCodes).toEqual([EDITED_PERSON_UNCHECKED_CODE])
+  })
+
+  it('treats a real photo the template left off the slide as no real photo: the drawn-person check runs', async () => {
+    expect(slideShowsRealPhoto({ content_asset: { asset_type: 'real_photo', rendered: false } })).toBe(false)
+    expect(slideShowsRealPhoto({ status: 'failed', content_asset: { asset_type: 'real_photo' } })).toBe(false)
+    const checked = await checkEditedSlidePeople({
+      sourceSlide: { position: 2, content_asset: { asset_type: 'real_photo', rendered: false } },
+      sourcePng: null,
+      resultPng: await solid([1, 1, 1]),
+      deps: { checkFigure: async () => ({ status: 'figure', what: 'man batting', confidence: 0.8 }) },
+    })
+    expect(checked.reasonCodes).toEqual([EDITED_PERSON_WITHOUT_SOURCE_CODE])
+  })
+
+  it('on a real photo, flags a face the edit added (or moved): it was drawn', async () => {
+    const stadium = await solid([40, 90, 40])
+    const added = await checkEditedSlidePeople({
+      sourceSlide: realPhotoSlide,
+      sourcePng: stadium,
+      resultPng: await solid([40, 90, 41]),
+      // The stadium had nobody; the edit added a batsman in the foreground.
+      deps: { detectFaces: vi.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([face]) },
+    })
+    expect(added.reasonCodes).toEqual([EDITED_PERSON_WITHOUT_SOURCE_CODE])
+    expect(added.record).toEqual({ mode: 'face_restore', faces: 0, restored: 0, new_faces: 1 })
+    const moved = await checkEditedSlidePeople({
+      sourceSlide: realPhotoSlide,
+      sourcePng: stadium,
+      resultPng: await solid([40, 90, 41]),
+      deps: { detectFaces: vi.fn().mockResolvedValueOnce([face]).mockResolvedValueOnce([{ ...face, x: face.x + 0.12 }]) },
+    })
+    // Shifted too far to be the same face: never pasted at its old place, flagged instead.
+    expect(moved.record).toEqual({ mode: 'face_restore', faces: 1, restored: 0, new_faces: 1 })
+    expect(moved.reasonCodes).toEqual([EDITED_PERSON_WITHOUT_SOURCE_CODE])
   })
 
   it('on a real photo, puts back the original face where the edit changed it, pixel for pixel', async () => {
@@ -48,10 +92,11 @@ describe('checkEditedSlidePeople', () => {
     const detectFaces = vi.fn(async () => [face])
     const checkFigure = vi.fn()
     const checked = await checkEditedSlidePeople({ sourceSlide: realPhotoSlide, sourcePng: source, resultPng: result, deps: { detectFaces, checkFigure } })
-    expect(checked.record).toEqual({ mode: 'face_restore', faces: 1, restored: 1 })
+    expect(checked.record).toEqual({ mode: 'face_restore', faces: 1, restored: 1, new_faces: 0 })
     expect(await pixel(checked.png, 100, 75)).toEqual([230, 150, 120])
-    // The rest of the edit stays.
+    // The rest of the edit stays, the box's corners included (an ellipse, not a rectangle, is put back).
     expect(await pixel(checked.png, 10, 240)).toEqual([20, 60, 20])
+    expect(await pixel(checked.png, 75, 45)).toEqual([20, 60, 20])
     // A real photo's person is expected: no drawn-person check, no flag.
     expect(checkFigure).not.toHaveBeenCalled()
     expect(checked.reasonCodes).toEqual([])
@@ -63,11 +108,25 @@ describe('checkEditedSlidePeople', () => {
     expect(await pixel(restored.png, 100, 75)).toEqual([20, 60, 20])
   })
 
-  it('keeps the edit as it is when the real photo slide cannot be read or scanned', async () => {
+  it('keeps the edit as it is, flagged, when the real photo slide cannot be read or scanned', async () => {
     const result = await solid([5, 5, 5])
     const unread = await checkEditedSlidePeople({ sourceSlide: realPhotoSlide, sourcePng: null, resultPng: result })
-    expect(unread).toMatchObject({ png: result, reasonCodes: [], record: { mode: 'face_restore', failed: 'source_unreadable' } })
+    expect(unread).toMatchObject({ png: result, reasonCodes: [EDITED_PERSON_UNCHECKED_CODE], record: { mode: 'face_restore', failed: 'source_unreadable' } })
     const unscanned = await checkEditedSlidePeople({ sourceSlide: realPhotoSlide, sourcePng: await solid([1, 1, 1]), resultPng: result, deps: { detectFaces: async () => { throw new Error('face detection unfinished') } } })
-    expect(unscanned).toMatchObject({ png: result, record: { mode: 'face_restore', failed: 'face detection unfinished' } })
+    expect(unscanned).toMatchObject({ png: result, reasonCodes: [EDITED_PERSON_UNCHECKED_CODE], record: { mode: 'face_restore', failed: 'face detection unfinished' } })
+  })
+
+  it("an edit re-decides only its own slide's people codes, and clears a deck code no slide carries any more", () => {
+    expect(editedSlideCodes({ reason_codes: ['a', EDITED_PERSON_WITHOUT_SOURCE_CODE] }, [])).toEqual(['a'])
+    expect(editedSlideCodes({ reason_codes: ['a'] }, [EDITED_PERSON_UNCHECKED_CODE])).toEqual(['a', EDITED_PERSON_UNCHECKED_CODE])
+    const before = ['html_fallback', EDITED_PERSON_WITHOUT_SOURCE_CODE]
+    // The edit removed the drawn person from slide 3, the only slide that had one.
+    expect(deckCodesAfterEdit({ before, editedSlideBefore: { reason_codes: [EDITED_PERSON_WITHOUT_SOURCE_CODE] }, slidesAfter: [{ reason_codes: [] }], own: ['seedream_targeted_edit'] }))
+      .toEqual(['html_fallback', 'seedream_targeted_edit'])
+    // Another slide still has one: the code stays.
+    expect(deckCodesAfterEdit({ before, editedSlideBefore: { reason_codes: [EDITED_PERSON_WITHOUT_SOURCE_CODE] }, slidesAfter: [{ reason_codes: [EDITED_PERSON_WITHOUT_SOURCE_CODE] }], own: [] }))
+      .toEqual(before)
+    // The edited slide never had it: a deck code with no slide record is never dropped by an edit.
+    expect(deckCodesAfterEdit({ before, editedSlideBefore: { reason_codes: [] }, slidesAfter: [], own: [] })).toEqual(before)
   })
 })

@@ -3807,6 +3807,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Photo shorter than the style set\'s',
     detail: 'This slide\'s photo stops well short of where the style set\'s photo reaches: the copy was painted larger than the set\'s and took the space. It is repainted once when there is time and its words could be read; this one is still short. Check the slide still reads as a full photo before approving.',
   },
+  edited_person_unchecked: {
+    label: 'Edited slide not checked for people',
+    detail: 'This slide was edited with the image tool, and it could not be checked for a drawn real person afterwards. Make sure it shows no AI-drawn real person, and that a real photo\'s faces are unchanged, before approving.',
+  },
   slide_layers_edit: {
     label: 'Slide edited by hand',
     detail: 'Someone moved, recoloured or hid words or the logo on this slide with Edit on slide. Check the slide reads well before approving.',

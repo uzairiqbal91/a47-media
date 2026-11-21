@@ -20,7 +20,16 @@ import { CAROUSEL_RENDER_HEIGHT } from '@/lib/content/carousel-render-contract'
 import { readVariantCanvas, variantCanvasIsStored } from '@/lib/content/variant-canvas'
 import { safeFetch } from '@/lib/net/safe-fetch'
 import { withoutEditedSlideRecords } from '@/lib/content/edited-slide-records'
-import { checkEditedSlidePeople, EDIT_PEOPLE_CHECK_KEY, qaReasonCodes, type EditPeopleDeps } from '@/lib/content/edited-slide-people'
+import {
+  checkEditedSlidePeople,
+  deckCodesAfterEdit,
+  EDIT_PEOPLE_CHECK_KEY,
+  EDIT_REASON_CODES_KEY,
+  editedSlideCodes,
+  qaReasonCodes,
+  slideShowsRealPhoto,
+  type EditPeopleDeps,
+} from '@/lib/content/edited-slide-people'
 import { fetchStoredPicture } from '@/lib/storage/stored-picture-fetch'
 
 const PROMPT_VERSION = 'carousel-seedream-edit-v1'
@@ -140,17 +149,20 @@ export async function persistSeedreamCarouselEditResult(params: {
       .toBuffer()
     // ENG-2231 — the people rules, before the slide is stored: a real photo's faces are put back as they were; any
     // other slide is checked for a drawn person, and flagged and held when it shows one.
-    const sourceSlides = Array.isArray(source.renderMetadata.slides) ? source.renderMetadata.slides as unknown[] : []
-    const sourceSlide = sourceSlides.find((slide) => Number((slide as { position?: unknown } | null)?.position) === params.slideIndex + 1)
-    const sourcePng = await readSourceSlide(source.imageUrls[params.slideIndex], canvas)
+    // The edited slide's saved logo and word records no longer match its pixels: the patched list is the base.
+    const patched = withoutEditedSlideRecords(source.renderMetadata, params.slideIndex + 1)
+    const sourceSlides = Array.isArray(patched.slides) ? patched.slides as unknown[] : []
+    const isEdited = (slide: unknown) => Number((slide as { position?: unknown } | null)?.position) === params.slideIndex + 1
+    const sourceSlide = sourceSlides.find(isEdited)
+    // Only a real photo's faces need the slide as it was.
+    const sourcePng = slideShowsRealPhoto(sourceSlide) ? await readSourceSlide(source.imageUrls[params.slideIndex], canvas) : null
     const people = await checkEditedSlidePeople({ sourceSlide, sourcePng, resultPng: edited, deps: params.peopleDeps })
     const png = people.png
-    const slides = sourceSlides.map((slide) => {
-      if (Number((slide as { position?: unknown } | null)?.position) !== params.slideIndex + 1) return slide
-      const record = slide as Record<string, unknown>
-      const before = Array.isArray(record.reason_codes) ? record.reason_codes.filter((code): code is string => typeof code === 'string') : []
-      return { ...record, reason_codes: Array.from(new Set([...before, ...people.reasonCodes])), [EDIT_PEOPLE_CHECK_KEY]: people.record }
-    })
+    const slides = sourceSlides.map((slide) => isEdited(slide)
+      ? { ...(slide as Record<string, unknown>), reason_codes: editedSlideCodes(slide, people.reasonCodes), [EDIT_PEOPLE_CHECK_KEY]: people.record }
+      : slide)
+    // This edit's own codes; the source's carry forward, less a people code this edit cleared.
+    const ownCodes = ['seedream_targeted_edit', 'human_review_required', ...people.reasonCodes]
     // ENG-2133 — whether the marked region visibly changed (null when it could not be checked), run
     // alongside the upload: the check never fails or delays the edit beyond the upload itself.
     const [visibleChange, imageUrls] = await Promise.all([
@@ -169,15 +181,16 @@ export async function persistSeedreamCarouselEditResult(params: {
         renderedCount: imageUrls.filter(Boolean).length,
         expectedCount: imageUrls.length,
         // ENG-2231 — the source's hold reasons carry forward (an edit never clears one), with this edit's own.
-        reasonCodes: Array.from(new Set([...qaReasonCodes(source.qaSnapshot), 'seedream_targeted_edit', 'human_review_required', ...people.reasonCodes])),
+        reasonCodes: deckCodesAfterEdit({ before: qaReasonCodes(source.qaSnapshot), editedSlideBefore: sourceSlide, slidesAfter: slides, own: ownCodes }),
         safeSummary: `Slide ${params.slideIndex + 1} was edited with ${editorLabel}. Compare it with the source before selecting.`,
       },
       renderMetadata: {
         ...source.renderMetadata,
         // ENG-2229 / ENG-2237 — the edited slide's saved layers and measurements no longer match its pixels: they go,
         // the other slides' stay.
-        ...withoutEditedSlideRecords(source.renderMetadata, params.slideIndex + 1),
+        ...patched,
         ...(sourceSlides.length > 0 ? { slides } : {}),
+        [EDIT_REASON_CODES_KEY]: ownCodes,
         // ENG-976 — a slide change in flight holds the SOURCE render, never its edit.
         slide_change_claim: null,
         // ENG-2010 — how the SOURCE was put in use (and what it was stacked from, and an artwork repaint

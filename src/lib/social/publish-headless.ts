@@ -402,6 +402,8 @@ const ROUTINE_SLIDE_REVIEW_HOLDS: ReadonlyArray<{
   { qaCode: 'text_outside_safe_area', hold: HELD_REASONS.textNearEdgeNeedsReview, carouselOnly: false, message: 'One slide has words too close to its edge — have a look before it publishes.' },
   // ENG-889 — the painted-slide review codes.
   { qaCode: 'painted_person_without_source', hold: HELD_REASONS.paintedPersonNeedsReview, carouselOnly: true, message: 'One slide was painted as a photo of a person with no real photo behind it — have a look before it publishes.' },
+  // ENG-2231 — an edited slide whose people could not be checked: held as a drawn person is, never a silent pass.
+  { qaCode: 'edited_person_unchecked', hold: HELD_REASONS.paintedPersonNeedsReview, carouselOnly: true, message: 'One slide was edited, and it could not be checked for a drawn person — have a look before it publishes.' },
   { qaCode: 'painted_artwork_reads_as_photo', hold: HELD_REASONS.paintedArtworkLooksLikePhoto, carouselOnly: true, message: 'One slide was meant to be painted artwork, not a photo, but it looks like a real photograph — have a look before it publishes.' },
   // ENG-985 — only when the text-only template could not be drawn: the photo-like paint shipped.
   { qaCode: 'painted_photoreal_people_or_signs', hold: HELD_REASONS.paintedArtworkLooksLikePhoto, carouselOnly: true, message: 'One slide was painted as a photo of people, real-world signs or buildings with no real photo behind it — have a look before it publishes.' },
