@@ -227,6 +227,28 @@ export function isUsablePhotoSpace(box: NormalizedBox, slide: { width: number; h
   return Math.min(box.width * slide.width, box.height * slide.height) >= PHOTO_SPACE_MIN_SIDE_OF_WIDTH * slide.width
 }
 
+/** ENG-2239 — a spot with at least this share of its area inside a larger spot is part of that one, not a window of its own. */
+export const NESTED_PHOTO_SPOT_SHARE = 0.8
+
+/**
+ * ENG-2239 (staging, 21 Nov: Design 8) — a reference's photo spots, without those lying inside a larger one. Design 8's
+ * template asked for a photo over the top 62% of the slide AND a second spot inside it; the painter painted the large
+ * window cleanly (IoU 0.96), but a window inside a window of the same key can never be found on its own, so the slide
+ * always failed the gate and fell back to the template. The inner spot is covered by the outer window. Order kept. PURE.
+ */
+export function withoutNestedPhotoSpots<T extends Pick<CarouselPhotoSpot, 'box'>>(spots: readonly T[]): T[] {
+  const area = (box: NormalizedBox) => Math.max(0, box.width) * Math.max(0, box.height)
+  const inside = (inner: NormalizedBox, outer: NormalizedBox) => {
+    const width = Math.min(inner.x + inner.width, outer.x + outer.width) - Math.max(inner.x, outer.x)
+    const height = Math.min(inner.y + inner.height, outer.y + outer.height) - Math.max(inner.y, outer.y)
+    return width > 0 && height > 0 ? (width * height) / Math.max(1e-9, area(inner)) : 0
+  }
+  // Inside a larger spot, or a repeat of an earlier spot of the same size: either way not a window of its own.
+  return spots.filter((spot, index) => !spots.some((other, otherIndex) => otherIndex !== index
+    && (area(other.box) > area(spot.box) || (area(other.box) === area(spot.box) && otherIndex < index))
+    && inside(spot.box, other.box) >= NESTED_PHOTO_SPOT_SHARE))
+}
+
 /**
  * ENG-1977 — the largest of a reference's photo spots: the one a photo goes in when none is big enough
  * to show it (`planPhotoSlides`), so the slide keeps the copied look. The desk sizes for the same one.

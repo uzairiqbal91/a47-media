@@ -28,6 +28,7 @@ import {
   PHOTO_SPOT_MIN_CONFIDENCE,
   photoSpotOverlayRoles,
   referencePhotoSpots,
+  withoutNestedPhotoSpots,
   type CarouselPhotoSpot,
 } from '@/lib/content/carousel-photo-spots'
 import { stackedPhotoPanels } from '@/lib/content/carousel-stacked-panels'
@@ -466,7 +467,8 @@ export function planPhotoSlides(params: {
     // ENG-984 fix-up — a spot too small to show the photo (Design 5's 1080x108 strip) is never its
     // window: the next place in Andre's order takes it (the picture box, else the template).
     const referenceSpots = referencePhotoSpots(profile, style?.position)
-    const spots = referenceSpots.filter((spot) => isUsablePhotoSpace(spot.box, params.input))
+    // ENG-2239 — a spot inside a larger one is that one's, never a second window (it can never be found on its own).
+    const spots = withoutNestedPhotoSpots(referenceSpots.filter((spot) => isUsablePhotoSpace(spot.box, params.input)))
     const spotTooSmall = referenceSpots.length > 0 && spots.length === 0
     const hasPhoto = hasApprovedPhoto(slide)
     if (!hasPhoto) {
