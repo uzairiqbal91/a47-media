@@ -1013,7 +1013,29 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
       setup({ profile: profileWithSpots([FULL_BLEED]) })
       const paint = await copyOnPanel()
       mocks.generate.mockImplementation(async () => ({ bytes: paint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
-      // Production 56924e02: the headline's first words were lifted too faintly to read over the photo.
+      // Production 56924e02: the headline's first words were lifted too faintly to read over the photo. ENG-2239 — a
+      // ghost reads no better close up (a crop of the composite is not the full 1080x1350 slide).
+      mocks.recognize.mockImplementation(async (input: Buffer) => {
+        const read = wordsInWindow()
+        const { width, height } = await sharp(input).metadata()
+        // A close-up is a crop of one word, far narrower than the slide (the paint is read whole at 1080 wide).
+        const closeUp = (width ?? 0) < 1000
+        const pasted = width === 1080 && height === 1350 && !(await pixel(input, 100, 900)).every((value, index) => value === [18, 18, 22][index])
+        if (pasted || closeUp) read.data.blocks[0].paragraphs[0].lines[0].words = read.data.blocks[0].paragraphs[0].lines[0].words.filter((word) => word.text !== 'Blue')
+        return read
+      })
+      const { slides } = await render()
+      expect((slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts)
+        .toContainEqual({ attempt: 'full_bleed_composite', refused: 'copy_lost_in_paste', lost: ['blue'] })
+      expect(slides[0].photo_window).not.toMatchObject({ outcome: 'full_bleed_composite' })
+    })
+
+    it('ENG-2239 — a clear word the whole-slide read missed over the photo reads close up, and the composite ships', async () => {
+      setup({ profile: profileWithSpots([FULL_BLEED]) })
+      const paint = await copyOnPanel()
+      mocks.generate.mockImplementation(async () => ({ bytes: paint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
+      // Staging, 21 Nov (Design 9): "board said" in the highlight box was clear on the composite, but the whole-slide
+      // read missed it. Read close up, it is there.
       mocks.recognize.mockImplementation(async (input: Buffer) => {
         const read = wordsInWindow()
         const { width, height } = await sharp(input).metadata()
@@ -1023,8 +1045,8 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
       })
       const { slides } = await render()
       expect((slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts)
-        .toContainEqual({ attempt: 'full_bleed_composite', refused: 'copy_lost_in_paste', lost: ['blue'] })
-      expect(slides[0].photo_window).not.toMatchObject({ outcome: 'full_bleed_composite' })
+        .toContainEqual({ attempt: 'full_bleed_composite', reread_recovered: 1 })
+      expect(slides[0].photo_window).toMatchObject({ outcome: 'full_bleed_composite' })
     })
 
     it('no OCR on the paint: the copy cannot be kept, so no full-bleed composite is made', async () => {

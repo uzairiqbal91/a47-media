@@ -733,6 +733,20 @@ export function copyWordsUnread(
  * told the expected words, read it as a match). Counted per appearance, copy words of four or more
  * letters only (the photo's own texture can read as short words), the brand's never. PURE.
  */
+/**
+ * ENG-2239 — the painted words that carry a copy token, as OCR boxed them on the paint: where to look again for a word
+ * the composite's whole-slide read lost. PURE.
+ */
+export function paintedWordsCarrying(words: PaintedWordBox[], token: string): PaintedWordBox[] {
+  return words.filter((word) => copyTokensOf(word.text).includes(token))
+}
+
+/** ENG-2239 — whether a close-up read shows `token` (exactly, or with one letter misread as `copyWordsLostInPaste` allows). PURE. */
+export function closeUpReadsAs(token: string, texts: string[]): boolean {
+  const tokens = texts.flatMap(copyTokensOf)
+  return tokens.includes(token) || misreadOf(token, tokens)
+}
+
 export function copyWordsLostInPaste(
   paintedWords: string[],
   pastedWords: string[],

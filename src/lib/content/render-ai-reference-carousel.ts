@@ -90,6 +90,8 @@ import {
   copyLinesPaintedTwice,
   copyWordsUnread,
   copyWordsLostInPaste,
+  closeUpReadsAs,
+  paintedWordsCarrying,
   medianOf,
   paintedHeadlineCapHeightPx,
   paintedCopyBlockEdgesPx,
@@ -1070,6 +1072,46 @@ const CONTENT_ASSET_REVIEW_CODES = new Set([SOURCE_VIDEO_FRAME_UNCONFIRMED, 'pho
  * ENG-891 — thrown inside a slide's paint to send it to the template: its real photo has no window
  * to go in (or the window failed), and a real photo is never repainted. The catch places it untouched.
  */
+/**
+ * ENG-2239 — the copy words a composite's whole-slide OCR lost, read again one by one, close up: each is cropped from
+ * the composite where the paint had it, enlarged 3x and read alone. A clear word over a photo or in a highlight box,
+ * which the whole-slide read missed (staging, 21 Nov: "board said" in Design 9's highlight box, every word on Design
+ * 12's photo), reads; a word lifted too faintly (ENG-2060's ghost) still does not. No contrast boost, so a faded word is
+ * never rescued by it. Returns the words still lost.
+ */
+export async function rereadLostCopyWords(params: {
+  worker: CarouselOcrWorker
+  painted: Buffer
+  composite: Buffer
+  lost: string[]
+}): Promise<string[]> {
+  const meta = await sharp(params.composite).metadata()
+  const width = meta.width ?? 0
+  const height = meta.height ?? 0
+  const words = collectPaintedWords(await params.worker.recognize(params.painted, {}, { blocks: true }))
+  const recovered = new Map<string, number>()
+  for (const token of new Set(params.lost)) {
+    for (const word of paintedWordsCarrying(words, token)) {
+      const pad = Math.round((word.y1 - word.y0) * 0.6)
+      const left = Math.max(0, Math.floor(word.x0) - pad)
+      const top = Math.max(0, Math.floor(word.y0) - pad)
+      const cropWidth = Math.min(width - left, Math.ceil(word.x1 - word.x0) + 2 * pad)
+      const cropHeight = Math.min(height - top, Math.ceil(word.y1 - word.y0) + 2 * pad)
+      if (cropWidth < 4 || cropHeight < 4) continue
+      const closeUp = await sharp(params.composite).extract({ left, top, width: cropWidth, height: cropHeight }).resize({ width: cropWidth * 3 }).greyscale().png().toBuffer()
+      const read = collectPaintedWords(await params.worker.recognize(closeUp, {}, { blocks: true })).map((entry) => entry.text)
+      if (closeUpReadsAs(token, read)) recovered.set(token, (recovered.get(token) ?? 0) + 1)
+    }
+  }
+  const stillLost: string[] = []
+  for (const token of params.lost) {
+    const left = recovered.get(token) ?? 0
+    if (left > 0) recovered.set(token, left - 1)
+    else stillLost.push(token)
+  }
+  return stillLost
+}
+
 class PhotoPlacedInTemplate extends Error {
   constructor(reason: string) {
     super(reason)
@@ -4196,8 +4238,14 @@ async function renderAiReferenceCarouselForRunInScope(params: {
                 .then((read) => copyWordsLostInPaste(paint.paintedWords, collectPaintedWords(read).map((word) => word.text), expectedLines, brand))
                 .catch(() => null)
               if (lost && lost.length > 0) {
-                attempts.push({ attempt: 'full_bleed_composite', refused: 'copy_lost_in_paste', lost, ...tag })
-                return null
+                // ENG-2239 — the whole-slide read misses clear words over a photo or in a highlight box; each lost
+                // word is read again close up before the paste is refused. A faded (ghosted) word still fails.
+                const stillLost = await rereadLostCopyWords({ worker, painted: paint.png, composite: finish.png, lost }).catch(() => lost)
+                if (stillLost.length > 0) {
+                  attempts.push({ attempt: 'full_bleed_composite', refused: 'copy_lost_in_paste', lost: stillLost, ...(stillLost.length < lost.length ? { reread_recovered: lost.length - stillLost.length } : {}), ...tag })
+                  return null
+                }
+                attempts.push({ attempt: 'full_bleed_composite', reread_recovered: lost.length, ...tag })
               }
             }
             const pasted = await checkWords({ ...paint, png: finish.png })
