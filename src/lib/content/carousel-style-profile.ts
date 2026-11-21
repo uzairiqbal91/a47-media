@@ -2874,7 +2874,9 @@ export async function loadSelectedStyleReferences(
   // order, so a full answer whose paths are spelled differently (a leading slash) is matched by order, and logged.
   const rows = (signed ?? []) as Array<{ path?: string | null; signedUrl: string | null }>
   const urlByPath = new Map(rows.flatMap((row) => (row.path && row.signedUrl ? [[row.path, row.signedUrl] as const] : [])))
-  const byOrder = rows.length === ordered.length && ordered.some((entry, index) => rows[index]?.path && !urlByPath.has(entry.path))
+  // Spelled differently: a row that WAS signed carries a path that was never asked for (a failed row is not that).
+  const requested = new Set(ordered.map((entry) => entry.path))
+  const byOrder = rows.length === ordered.length && rows.some((row) => row.path && row.signedUrl && !requested.has(row.path))
   if (byOrder) console.warn('[carousel-style] signed style paths came back spelled differently; matched by order')
   return ordered.flatMap((entry, index) => {
     const url = urlByPath.get(entry.path) ?? (byOrder && rows[index]?.path ? rows[index].signedUrl : null)

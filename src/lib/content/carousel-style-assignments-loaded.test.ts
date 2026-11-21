@@ -56,10 +56,14 @@ describe('ENG-2238 — style references keep their asset ids', () => {
       ],
       ['ws/c.jpg'],
     )
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     expect(await loadSelectedStyleReferences([A, B, C, D], client)).toEqual([
       { id: A, url: 'https://signed.test/ws/a.jpg' },
       { id: D, url: 'https://signed.test/ws/d.jpg' },
     ])
+    // A picture that failed to sign is not a misspelled path.
+    expect(warn).not.toHaveBeenCalled()
+    warn.mockRestore()
   })
 })
 
