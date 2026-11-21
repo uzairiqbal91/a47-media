@@ -180,9 +180,10 @@ false when it clearly reads as made: illustration, painting, drawing, flat graph
  */
 const PROBE_SUBJECT_LINE = `
 Also say whether that picture shows PEOPLE: true when any person, face, figure, silhouette or human
-hand is in it. And whether it shows SIGNAGE: true when it shows a sign, a company or brand logo or mark,
-a storefront or building name, a billboard, a flag with lettering, or a phone, laptop or other screen
-showing words or numbers. The slide's own headline and body copy are not signage. And whether it shows
+hand is in it. And whether it shows SIGNAGE: true when the picture itself shows a sign, a company or brand
+logo or mark, a storefront or building name, a billboard, a flag with lettering, or a phone, laptop or other
+screen showing words or numbers. The slide's own headline, body copy, labels and any other lettering set on
+the slide around or over the picture are not signage. And whether it shows
 BUILDINGS: true when it shows a building, skyline, cityscape, landmark, monument, bridge, street or
 another place (a station hall or trading floor counts) rendered as it would look in a real photograph;
 false when the place is drawn, sketched, inked or painted, even in fine detail, and false for a
@@ -208,7 +209,8 @@ export function photographicPictureFindings(probe: { people?: boolean; writing?:
   const invented = probe.writing === true || (probe.signage === true && probe.ownMark !== true)
   const flags = [...(probe.people === true ? ['people' as const] : []), ...(invented ? ['writing' as const] : [])]
   if (flags.length === 0 && (probe.people === undefined || probe.writing === undefined)) return null
-  return { flags, named: probe.buildings === true || (probe.signage === true && probe.ownMark === true) }
+  // A read that did not say whether it shows a place or signage gets the note anyway: the picture is AI-made.
+  return { flags, named: probe.buildings !== false || (probe.signage !== false && probe.ownMark !== false) }
 }
 
 /**

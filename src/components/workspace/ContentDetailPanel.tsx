@@ -3809,7 +3809,7 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
   },
   ai_picture_named_subject: {
     label: 'AI picture of a named product or place',
-    detail: 'No real photo was found for this slide, so its picture was made by AI in a photographic style, showing the real product, vehicle, building or place the slide names. It is not a real photo of it. Check it looks right, or use Find a photo or upload a real photo, before approving.',
+    detail: 'No real photo was found for this slide, so its picture was made by AI in a photographic style, showing the real product, vehicle, building or place the slide names. It is not a real photo of it, and AI often gets logos and names slightly wrong. Check it looks right, including any logo or name on it, or use Find a photo or upload a real photo, before approving.',
   },
   edited_person_drawn: {
     label: 'Edit drew a person',
@@ -3864,8 +3864,8 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     detail: 'This slide\'s picture shows the same main subject as another slide\'s (the same person, object or scene), and repainting it once did not change that. Retry the slide for a picture of its own before approving.',
   },
   painted_photoreal_people_or_signs: {
-    label: 'Photo-like people, signs or buildings with no real photo behind it',
-    detail: 'No real photo was supplied for this slide, and its painted picture looks like a real photograph of people, of real-world signs, logos or screens, or of buildings and landmarks. Such a slide is normally repainted as an illustration or drawn text-only; this one could not be. Make sure it cannot pass for a real photo before approving.',
+    label: 'Photo-like people or invented writing with no real photo behind it',
+    detail: 'No real photo was supplied for this slide, and its painted picture looks like a real photograph showing people, or invented writing (a sign, caption, label or screen with words). On a painted-artwork slide, buildings, landmarks and logos count too. Such a slide is normally repainted or drawn text-only; this one could not be. Make sure it cannot pass for a real photo before approving.',
   },
   painted_photoreal_text_only: {
     label: 'Drawn text-only: the painting looked like a real photo',

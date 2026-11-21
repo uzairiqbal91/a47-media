@@ -1702,7 +1702,7 @@ export async function resolveAiAsset(params: {
         }
       }
       // ENG-1358 (Andre, 20 Oct) — a photo-style picture ships only when the probe READ it clean: no
-      // people, no signs or written text, no buildings or places. Flagged, or unread for any reason, it
+      // people, no invented writing (ENG-2233: the slide's named place or a thing's own mark is allowed). Flagged, or unread for any reason, it
       // is drawn ONCE as an illustration (ENG-476's prompt) in its place, checked for a figure as any
       // illustration is; with no time for that, the slide has no picture. Never shipped unread.
       let photoStyleCheck: PhotoStylePictureCheck | undefined

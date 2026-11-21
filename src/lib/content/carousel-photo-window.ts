@@ -503,9 +503,9 @@ export const PHOTO_DESK_PHOTOGRAPHIC_RULE = `- PHOTOGRAPHIC STYLE, AI-MADE: no r
 export const PHOTO_DESK_PHOTOGRAPHIC_CLOSING_NOTE = `ANY PICTURE ON THIS SLIDE IS A PHOTOGRAPHIC-STYLE AI PICTURE OF THE REAL THING ITS WORDS NAME: paint it in STYLE's light and colour as the named product, vehicle, object, building, place or scene, as it really looks. No people, faces, hands or figures; no invented words, signs or screens (only the subject's own real logo or name). Keep everything else from STYLE — palette, typography, light and composition.`
 
 /**
- * ENG-1358 — the FIRST repaint of a photographic slide whose paint showed people, signs or a real-looking
- * place (the ENG-985 codes): one photographed object, close up, painted without the story picture.
- * It must be READ clean to ship; otherwise the ENG-1132 flat icon is next, then text-only.
+ * ENG-1358 / ENG-2233 — the FIRST repaint of a photographic slide whose paint showed people or invented writing:
+ * the same named subject again with nobody and no invented writing, or a close-up of one part of it when it cannot
+ * be shown without them. It must be READ clean to ship; otherwise the ENG-1132 flat icon is next, then text-only.
  */
 export const PHOTOGRAPHIC_REPAINT_RULE = `- REPAINT WITHOUT PEOPLE OR WRITING — HARD CONSTRAINT: the first paint of this slide showed people or invented writing. Paint the same subject again, ${NO_PHOTO_STORY_SUBJECT}, in STYLE's light and colour. If it cannot be shown without people or writing (a stadium, a storefront, a busy street), paint a close-up of one part of it, or one object from it, on a plain or softly blurred background. ${NO_PHOTO_NO_PEOPLE} ${NO_PHOTO_NO_INVENTED_WRITING}`
 

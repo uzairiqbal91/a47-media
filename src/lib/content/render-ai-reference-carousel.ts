@@ -3174,9 +3174,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         const readsAsPhoto = check.made === 'artwork' && photoLike
         // The record says how a photographic picture read, as an artwork one's does.
         const madeRead = check.made === 'photographic' ? photoLike : readsAsPhoto
-        // ENG-1358 (review, 20 Oct) — a photographic picture may show no person, sign or place however
-        // it reads (photo-like or not): ANY picture read is held to that, and a read that names none of
-        // them but does not say all three is no read at all, as on the layered path.
+        // ENG-1358 (review, 20 Oct) / ENG-2233 — a photographic picture may show no person and no invented writing
+        // however it reads (photo-like or not); a read that does not answer both is no read at all, as on the
+        // layered path. The story's own named place or a thing's own mark is allowed, with a review note.
         const photographicRead = check.made === 'photographic' && output.status === 'found' && slideMediaIsPicture(output)
         // ENG-2233 (Andre, 22 Nov) — a photographic picture may show the story's own named subject (a product,
         // vehicle, building or place, its own mark included); never people or invented writing. A read that does
@@ -4931,7 +4931,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         slideMetadata[index] = {
           position: slide.position,
           status: 'needs_review',
-          reason_codes: [
+          // ENG-2233 review — the named-subject note can come from the story picture and the paint check: listed once.
+          reason_codes: Array.from(new Set([
             'ai_generated_whole_slide',
             // ENG-616 — painted by the availability fallback, not the requested model: never
             // silent. The QA surface reads reason codes, not `fell_back_from`.
@@ -4956,7 +4957,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             ...(result.referenceTrace.some((entry) => entry.faceScanFailed)
               ? ['reference_face_scan_failed']
               : []),
-          ],
+          ])),
           model: result.model,
           requested_model: requestedModel,
           fell_back_from: result.fellBackFrom,
@@ -5975,7 +5976,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             // note on the piece: the one set the slide records are lifted from.
             ...[...CONTENT_ASSET_REVIEW_CODES].filter((code) => slideReasonCodes.has(code)),
             // ENG-889 — the painted slides' look and words, lifted so the chat and the panel see them.
-            ...PAINTED_SLIDE_REVIEW_CODES.filter((code) => slideReasonCodes.has(code)),
+            // ENG-2233 review — a code on both lists (the named-subject note) is lifted once.
+            ...PAINTED_SLIDE_REVIEW_CODES.filter((code) => slideReasonCodes.has(code) && !CONTENT_ASSET_REVIEW_CODES.has(code)),
             // ENG-891 — a photo that could not go in its window, or never passed the desk.
             ...PHOTO_WINDOW_SUMMARY_CODES.filter((code) => slideReasonCodes.has(code) && !CONTENT_ASSET_REVIEW_CODES.has(code)),
             // ENG-1731 review — a template slide whose words were fitted to its box, lifted as the
