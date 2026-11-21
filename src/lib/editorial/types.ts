@@ -471,7 +471,7 @@ export const HELD_REASONS = {
   paintedPersonNeedsReview: 'painted_person_needs_review',
   /** ENG-2231 — an image edit drew a person who could pass for a real individual. */
   editedPersonDrawn: 'edited_person_drawn',
-  /** ENG-2231 — an image edit changed the face of a person in a real photo. */
+  /** ENG-2231 — an image edit touched a person in a real photo (their face changed, or was put back). */
   editedRealFaceChanged: 'edited_real_face_changed',
   /** ENG-2231 — an edited post could not be checked for a drawn person. */
   editedPersonUnchecked: 'edited_person_unchecked',

@@ -102,9 +102,9 @@ export const HELD_REASON_COPY: Record<HeldReason, HeldReasonCopy> = {
     phrase: 'an edit drew a person who could be taken for a real individual',
   },
   [HELD_REASONS.editedRealFaceChanged]: {
-    card: 'Made, but held for you: an edit changed the face of a person in a real photo. Have a look before it goes out.',
-    note: 'an edit changed the face of a person in a real photo — have a look before it goes out',
-    phrase: 'an edit changed the face of a person in a real photo',
+    card: 'Made, but held for you: an edit touched a person in a real photo. Check their face before it goes out.',
+    note: 'an edit touched a person in a real photo — check their face before it goes out',
+    phrase: 'an edit touched a person in a real photo',
   },
   [HELD_REASONS.editedPersonUnchecked]: {
     card: 'Made, but held for you: it was edited, and the edit could not be checked for a drawn person. Have a look before it goes out.',

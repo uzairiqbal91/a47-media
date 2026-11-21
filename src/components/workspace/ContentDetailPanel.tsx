@@ -3817,7 +3817,7 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
   },
   edited_face_restored: {
     label: 'Real face kept as it was',
-    detail: 'An image edit touched a slide with a real photo of a person. Their face was put back exactly as it was in the photo. Check the face sits naturally before approving.',
+    detail: 'An image edit touched a slide with a real photo of a person. Their face was put back exactly as it was in the photo. Check it is still the right person, and that the face sits naturally, before approving.',
   },
   edited_person_unchecked: {
     label: 'Edited slide not checked for people',

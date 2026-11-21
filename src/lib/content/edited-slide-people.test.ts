@@ -125,10 +125,23 @@ describe('checkEditedSlidePeople', () => {
     const png = await solid([9, 9, 9])
     const checked = await checkEditedSlidePeople({
       sourceSlide: { position: 2 }, sourcePng: png, resultPng: png,
-      deps: { detectFaces: async () => [], checkFigure: async () => ({ status: 'figure', what: 'batsman from behind', confidence: 0.8 }) },
+      deps: {
+        detectFaces: async () => [],
+        // The edited picture shows a batsman from behind; the picture before showed nobody.
+        checkFigure: vi.fn().mockResolvedValueOnce({ status: 'figure', what: 'batsman from behind', confidence: 0.8 }).mockResolvedValueOnce({ status: 'clear', confidence: 0.9 }),
+      },
     })
     expect(checked.reasonCodes).toEqual([EDITED_PERSON_DRAWN_CODE])
     expect(checked.record).toMatchObject({ mode: 'face_restore', figure: 'figure' })
+  })
+
+  it('a figure already in the picture before the edit is not the edit\'s', async () => {
+    const png = await solid([9, 9, 9])
+    const checked = await checkEditedSlidePeople({
+      sourceSlide: { position: 2 }, sourcePng: png, resultPng: png,
+      deps: { detectFaces: async () => [], checkFigure: async () => ({ status: 'figure', what: 'batsman from behind', confidence: 0.8 }) },
+    })
+    expect(checked.reasonCodes).toEqual([])
   })
 
   it('does not paste a face back where the edit removed the person', async () => {

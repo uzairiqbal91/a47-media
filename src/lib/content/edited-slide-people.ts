@@ -9,8 +9,8 @@ import { checkGeneratedFigure, type GeneratedFigureCheck } from '@/lib/content/g
  * The edit tool is an image model: asked for "a verified archival photo of MS Dhoni" (production carousel 92d6da0d,
  * 19 Nov) it cannot fetch one, so it draws one. Andre's rules (21 Nov):
  *  - the edit runs, and an edited slide with NO real photo on it is checked for a figure a reader could take for one
- *    specific person; when it has one, it gets the painted-slide hold code, so it is flagged in review and held from
- *    the unattended publish, as a new carousel's painted person is;
+ *    specific person; when it has one, it gets `edited_person_drawn`: flagged in review and held from the unattended
+ *    publish (its own held reason, carousel slides and single Graphics alike);
  *  - on a slide that shows a REAL photo, an original face the edit was not aimed at and that is still exactly where it
  *    was is put back as it was (with a review note); a face the edit was aimed at, or moved, is not pasted back (it
  *    would sit on a redrawn head) and is flagged; a face the slide did not have is flagged as drawn;
@@ -23,7 +23,10 @@ export const EDITED_PERSON_DRAWN_CODE = 'edited_person_drawn'
 export const EDITED_PERSON_UNCHECKED_CODE = 'edited_person_unchecked'
 /** A real photo's face was changed by the edit (the edit was aimed at it, or moved it), so it could not be put back. Held. */
 export const EDITED_REAL_FACE_CHANGED_CODE = 'edited_real_face_changed'
-/** A real photo's face was put back as it was: a review note (the face is the original), never a hold. */
+/**
+ * A real photo's face was put back as it was. Held too: whether the person under it is still the same person cannot be
+ * told by a face box (an edit asked to replace him may redraw a new person in the same place), so a person looks.
+ */
 export const EDITED_FACE_RESTORED_CODE = 'edited_face_restored'
 /** The codes this check decides for the edited slide: re-decided on every edit, so an edit can also clear them. */
 export const EDIT_PEOPLE_CODES: readonly string[] = [EDITED_PERSON_DRAWN_CODE, EDITED_PERSON_UNCHECKED_CODE, EDITED_REAL_FACE_CHANGED_CODE, EDITED_FACE_RESTORED_CODE]
@@ -238,15 +241,15 @@ export async function checkEditedSlidePeople(params: {
         ? await restoreOriginalFaces({ source: params.sourcePng, result: params.resultPng, sourceFaces: putBack, resultFaces })
         : { png: params.resultPng, restored: 0 }
       // No face on either side: a faceless, back-turned or small drawn figure is not a face, so the figure check looks.
-      // On a real photo, one it finds counts only if the photo had none before (a crowd or a back-turned player in
-      // the photo itself is not the edit's).
+      // One it finds counts only if the picture had none before (a crowd or a back-turned player in the photo itself
+      // is not the edit's); a picture that cannot be read before is unchecked, never "drawn".
       let figure: GeneratedFigureCheck['status'] | undefined
       if (sourceFaces.length === 0 && resultFaces.length === 0) {
         const read = (png: Buffer) => leftMs() < 5_000
           ? Promise.resolve('unavailable' as const)
           : withTimeout(checkFigure(png, leftMs()), leftMs() + 1_000, 'figure check').then((check) => check.status, () => 'unavailable' as const)
         figure = await read(params.resultPng)
-        if (figure === 'figure' && realPhoto === true) {
+        if (figure === 'figure') {
           const before = await read(params.sourcePng)
           if (before === 'figure') figure = 'clear'
           else if (before === 'unavailable') figure = 'unavailable'

@@ -87,6 +87,12 @@ function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
 }
 
+/** `slides` with `entry` placed before the first record at a higher position (at the end when none is). PURE. */
+function insertAtPosition(slides: unknown[], entry: unknown, position: number): unknown[] {
+  const index = slides.findIndex((slide) => Number(record(slide).position) > position)
+  return index < 0 ? [...slides, entry] : [...slides.slice(0, index), entry, ...slides.slice(index)]
+}
+
 /** ENG-2231 — the most the people checks may take on one edit. */
 const PEOPLE_CHECK_MAX_MS = 60_000
 /** What the upload, the switch-in (up to 20 s waiting on another change) and the settle need after the checks. */
@@ -189,7 +195,7 @@ export async function persistSeedreamCarouselEditResult(params: {
     const slides = sourceSlide
       ? sourceSlides.map((slide) => (isEdited(slide) ? editedRecord : slide))
       : sourceSlides.length > 0
-        ? [...sourceSlides, editedRecord].sort((a, b) => Number(record(a).position) - Number(record(b).position))
+        ? insertAtPosition(sourceSlides, editedRecord, params.slideIndex + 1)
         : []
     // This edit's own codes; the source's carry forward, less a people code this edit cleared.
     const ownCodes = ['seedream_targeted_edit', 'human_review_required', ...people.reasonCodes]
