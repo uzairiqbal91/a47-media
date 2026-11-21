@@ -84,8 +84,8 @@ describe('checkEditedSlidePeople', () => {
 
   it('on a real photo, puts back the original face where the edit changed it, pixel for pixel', async () => {
     const source = await sharp(await solid([200, 200, 200])).composite([{ input: await sharp({ create: { width: 40, height: 50, channels: 3, background: { r: 230, g: 150, b: 120 } } }).png().toBuffer(), left: 80, top: 50 }]).png().toBuffer()
-    // The edit redrew the face in another colour, and changed the background.
-    const result = await sharp(await solid([20, 60, 20])).composite([{ input: await sharp({ create: { width: 40, height: 50, channels: 3, background: { r: 90, g: 90, b: 200 } } }).png().toBuffer(), left: 80, top: 50 }]).png().toBuffer()
+    // The edit redrew the face with a slight drift, and repainted the background.
+    const result = await sharp(await solid([20, 60, 20])).composite([{ input: await sharp({ create: { width: 40, height: 50, channels: 3, background: { r: 215, g: 160, b: 110 } } }).png().toBuffer(), left: 80, top: 50 }]).png().toBuffer()
     const detectFaces = vi.fn(async () => [face])
     const checkFigure = vi.fn()
     const checked = await checkEditedSlidePeople({ sourceSlide: realPhotoSlide, sourcePng: source, resultPng: result, deps: { detectFaces, checkFigure } })
@@ -142,6 +142,52 @@ describe('checkEditedSlidePeople', () => {
       deps: { detectFaces: async () => [], checkFigure: async () => ({ status: 'figure', what: 'batsman from behind', confidence: 0.8 }) },
     })
     expect(checked.reasonCodes).toEqual([])
+  })
+
+  it('never patches back a face the edit redrew outright: it is reported as changed', async () => {
+    const source = await sharp(await solid([200, 200, 200])).composite([{ input: await sharp({ create: { width: 40, height: 50, channels: 3, background: { r: 230, g: 150, b: 120 } } }).png().toBuffer(), left: 80, top: 50 }]).png().toBuffer()
+    const result = await sharp(await solid([20, 60, 20])).composite([{ input: await sharp({ create: { width: 40, height: 50, channels: 3, background: { r: 60, g: 60, b: 200 } } }).png().toBuffer(), left: 80, top: 50 }]).png().toBuffer()
+    const checked = await checkEditedSlidePeople({ sourceSlide: realPhotoSlide, sourcePng: source, resultPng: result, selection: { type: 'whole' }, deps: { detectFaces: async () => [face] } })
+    expect(checked.record).toMatchObject({ restored: 0, changed_faces: 1 })
+    expect(checked.reasonCodes).toEqual([EDITED_REAL_FACE_CHANGED_CODE])
+    expect(await pixel(checked.png, 100, 75)).toEqual([60, 60, 200])
+  })
+
+  it('puts back the face but leaves the repainted background around it (no ring of the old backdrop)', async () => {
+    const source = await sharp(await solid([180, 180, 185])).composite([{ input: await sharp({ create: { width: 40, height: 50, channels: 3, background: { r: 230, g: 150, b: 120 } } }).png().toBuffer(), left: 80, top: 50 }]).png().toBuffer()
+    const result = await sharp(await solid([10, 40, 110])).composite([{ input: await sharp({ create: { width: 40, height: 50, channels: 3, background: { r: 225, g: 155, b: 118 } } }).png().toBuffer(), left: 80, top: 50 }]).png().toBuffer()
+    const restored = await restoreOriginalFaces({ source, result, sourceFaces: [face], resultFaces: [face] })
+    expect(restored.restored).toBe(1)
+    expect(await pixel(restored.png, 100, 75)).toEqual([230, 150, 120])
+    // Inside the patch but outside the face: the new backdrop stays.
+    expect(await pixel(restored.png, 78, 50)).toEqual([10, 40, 110])
+  })
+
+  it('never pastes the original colour face into an edit that made the picture black and white', async () => {
+    const source = await sharp(await solid([180, 180, 185])).composite([{ input: await sharp({ create: { width: 40, height: 50, channels: 3, background: { r: 230, g: 150, b: 120 } } }).png().toBuffer(), left: 80, top: 50 }]).png().toBuffer()
+    const result = await sharp(source).greyscale().toColourspace('srgb').png().toBuffer()
+    const restored = await restoreOriginalFaces({ source, result, sourceFaces: [face], resultFaces: [face] })
+    expect(restored).toMatchObject({ restored: 0, redrawn: 1 })
+  })
+
+  it('reads a greyscale original as colour, so its faces are compared and put back', async () => {
+    const source = await sharp(await solid([180, 180, 180])).composite([{ input: await sharp({ create: { width: 40, height: 50, channels: 3, background: { r: 90, g: 90, b: 90 } } }).png().toBuffer(), left: 80, top: 50 }]).greyscale().png().toBuffer()
+    const result = await sharp(await solid([30, 30, 30])).composite([{ input: await sharp({ create: { width: 40, height: 50, channels: 3, background: { r: 95, g: 92, b: 90 } } }).png().toBuffer(), left: 80, top: 50 }]).png().toBuffer()
+    const restored = await restoreOriginalFaces({ source, result, sourceFaces: [face], resultFaces: [face] })
+    expect(restored).toMatchObject({ restored: 1, redrawn: 0 })
+    expect(await pixel(restored.png, 100, 75)).toEqual([90, 90, 90])
+  })
+
+  it('never pastes the original face into an edit that brightened the whole picture', async () => {
+    const source = await sharp(await solid([120, 120, 125])).composite([{ input: await sharp({ create: { width: 40, height: 50, channels: 3, background: { r: 170, g: 110, b: 90 } } }).png().toBuffer(), left: 80, top: 50 }]).png().toBuffer()
+    const result = await sharp(source).linear(1, 40).png().toBuffer()
+    expect(await restoreOriginalFaces({ source, result, sourceFaces: [face], resultFaces: [face] })).toMatchObject({ restored: 0, redrawn: 1 })
+  })
+
+  it('leaves a face too small to judge as the edit made it, neither put back nor counted as changed', async () => {
+    const source = await solid([120, 120, 125])
+    const tiny = { x: 0.5, y: 0.5, width: 0.02, height: 0.02 }
+    expect(await restoreOriginalFaces({ source, result: await solid([10, 40, 110]), sourceFaces: [tiny], resultFaces: [tiny] })).toMatchObject({ restored: 0, redrawn: 0 })
   })
 
   it('does not paste a face back where the edit removed the person', async () => {
