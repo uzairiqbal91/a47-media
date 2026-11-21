@@ -41,8 +41,10 @@ export type CarouselAssetType = 'real_photo' | 'ai_fallback' | 'typographic_fall
 /** ENG-1358 — the photo-style story picture check's verdict (`asset.photoStyleCheck`). */
 export interface PhotoStylePictureCheck {
   status: 'clear' | 'flagged' | 'unread'
-  /** What it showed that a photo-style picture may not: `people`, `signage`, `buildings`. */
+  /** What it showed that a photo-style picture may not: `people`, `writing` (ENG-2233; `signage`, `buildings` on older records). */
   flags?: string[]
+  /** ENG-2233 — clear, and it shows a real-looking named place or a thing's own mark (an AI picture of a named thing). */
+  named?: true
   /** Why it could not be read (no time, no answer, a reply that did not say). */
   reason?: string
 }

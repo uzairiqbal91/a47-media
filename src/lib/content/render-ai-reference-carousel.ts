@@ -1,3 +1,4 @@
+import { AI_PICTURE_NAMED_SUBJECT_CODE } from '@/lib/content/no-photo-picture-subject'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import sharp from 'sharp'
 import { AUTO_GRAPHIC_LADDER, MAX_REFERENCES, MIN_LADDER_RUNG_MS } from '@/lib/ai/graphic-ladder-limits'
@@ -61,6 +62,7 @@ import type { GraphicModel } from '@/lib/ai/graphic-ladder-limits'
 import {
   findRepeatedCarouselPictures,
   probeCarouselSlideMedia,
+  photographicPictureFindings,
   probeCarouselSlideMediaAt,
   slideMediaIsPicture,
   type CarouselPictureRepeats,
@@ -562,6 +564,8 @@ const STYLE_MEDIA_PROBE_MIN_TIMEOUT_MS = 5_000
  * place, sign or not. The code keeps its name: it is stored on slides and read by the publish hold.
  */
 export const PAINTED_PHOTOREAL_PEOPLE_OR_SIGNS_CODE = 'painted_photoreal_people_or_signs'
+/** ENG-2233 — re-exported: the review note on an AI picture of a named product or place. */
+export { AI_PICTURE_NAMED_SUBJECT_CODE }
 /**
  * ENG-985 — the picture codes that buy the slide's ONE repaint, as an illustration; still there after
  * it (or with no time for it), the slide becomes text-only.
@@ -1074,7 +1078,7 @@ export function paintedTextReasonCodes(geometry: PaintedTextGeometry): string[] 
 // ENG-891 — and `photo_desk_no_photo_artwork`: no photo passed the desk, the set's picture is artwork.
 // ENG-917 — and the two that say a "no illustrations" slide was painted as artwork anyway, and why.
 // ENG-1893 — and `source_video_frame_unconfirmed`: the slide's still is unconfirmed, held for a check.
-const CONTENT_ASSET_REVIEW_CODES = new Set([SOURCE_VIDEO_FRAME_UNCONFIRMED, 'photo_style_picture_refused', 'generated_figure_refused', 'generated_figure_redrawn', 'generated_figure_redraw_failed', 'generated_incidental_figure_kept', 'generated_figure_check_unavailable', 'content_picture_out_of_time', 'illustrations_by_request', NO_REAL_PHOTO_TEXT_ONLY_CODE, PHOTO_DESK_NO_PHOTO_ARTWORK, NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE, NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE])
+const CONTENT_ASSET_REVIEW_CODES = new Set([SOURCE_VIDEO_FRAME_UNCONFIRMED, 'photo_style_picture_refused', 'generated_figure_refused', 'generated_figure_redrawn', 'generated_figure_redraw_failed', 'generated_incidental_figure_kept', 'generated_figure_check_unavailable', 'content_picture_out_of_time', 'illustrations_by_request', NO_REAL_PHOTO_TEXT_ONLY_CODE, PHOTO_DESK_NO_PHOTO_ARTWORK, NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE, NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE, AI_PICTURE_NAMED_SUBJECT_CODE])
 /** ENG-2239 — at most this many close-ups per composite: past it, the words left count as lost. */
 const REREAD_MAX_CLOSE_UPS = 8
 /** ENG-2239 review — the background around a word is read on a ring this many pixels outside its box (OCR boxes hug the glyphs). */
@@ -1245,6 +1249,8 @@ const PAINTED_SLIDE_REVIEW_CODES = [
   COVER_WORDS_HARD_TO_READ_CODE,
   SLIDE_WORDS_HARD_TO_READ_CODE,
   PAINTED_TYPE_TOO_SMALL_CODE,
+  // ENG-2233 — a note, lifted onto the summary like the rest.
+  AI_PICTURE_NAMED_SUBJECT_CODE,
 ]
 
 /**
@@ -1258,7 +1264,9 @@ const REPEAT_REPAINT_PROBLEM_CODES: ReadonlySet<string> = new Set([
     // ENG-1804 — written after the repeat check, on the cover only: never a repeat repaint's problem.
     && code !== COVER_WORDS_HARD_TO_READ_CODE && code !== SLIDE_WORDS_HARD_TO_READ_CODE
     // ENG-2133 — written last, by the deck's size check.
-    && code !== PAINTED_TYPE_TOO_SMALL_CODE),
+    && code !== PAINTED_TYPE_TOO_SMALL_CODE
+    // ENG-2233 — a note, never a problem a repaint brings.
+    && code !== AI_PICTURE_NAMED_SUBJECT_CODE),
   'text_outside_safe_area',
 ])
 
@@ -3166,19 +3174,24 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         const readsAsPhoto = check.made === 'artwork' && photoLike
         // The record says how a photographic picture read, as an artwork one's does.
         const madeRead = check.made === 'photographic' ? photoLike : readsAsPhoto
-        // ENG-1358 (review, 20 Oct) — a photographic picture may show no person, sign or place however
-        // it reads (photo-like or not): ANY picture read is held to that, and a read that names none of
-        // them but does not say all three is no read at all, as on the layered path.
+        // ENG-1358 (review, 20 Oct) / ENG-2233 — a photographic picture may show no person and no invented writing
+        // however it reads (photo-like or not); a read that does not answer both is no read at all, as on the
+        // layered path. The story's own named place or a thing's own mark is allowed, with a review note.
         const photographicRead = check.made === 'photographic' && output.status === 'found' && slideMediaIsPicture(output)
-        if (photographicRead && output.status === 'found' && output.people !== true && output.signage !== true && output.buildings !== true
-          && (output.people === undefined || output.signage === undefined || output.buildings === undefined)) {
+        // ENG-2233 (Andre, 22 Nov) — a photographic picture may show the story's own named subject (a product,
+        // vehicle, building or place, its own mark included); never people or invented writing. A read that does
+        // not answer both is no read at all.
+        const findings = photographicRead && output.status === 'found' ? photographicPictureFindings(output) : undefined
+        if (findings === null) {
           return { reasonCodes: [], record: { ...base, output, ...madeRecord(null, 'subjects_not_read') }, unread: true }
         }
         const pictureCodes = [
           ...(readsAsPhoto ? [PAINTED_ARTWORK_READS_AS_PHOTO_CODE] : []),
-          // ENG-985 — a photo-like picture of people, real-world signs or (follow-up) buildings and
-          // landmarks is a fake photo, made or not.
-          ...((photoLike || photographicRead) && output.status === 'found' && (output.people === true || output.signage === true || output.buildings === true) ? [PAINTED_PHOTOREAL_PEOPLE_OR_SIGNS_CODE] : []),
+          // ENG-985 — a photo-like ARTWORK picture of people, real-world signs or buildings and landmarks is a
+          // fake photo; a photographic one, of people or invented writing (ENG-2233).
+          ...(findings
+            ? (findings.flags.length > 0 ? [PAINTED_PHOTOREAL_PEOPLE_OR_SIGNS_CODE] : findings.named ? [AI_PICTURE_NAMED_SUBJECT_CODE] : [])
+            : photoLike && output.status === 'found' && (output.people === true || output.signage === true || output.buildings === true) ? [PAINTED_PHOTOREAL_PEOPLE_OR_SIGNS_CODE] : []),
         ]
         // The person check runs on any photographic read, as before ENG-985 (a small one included) —
         // unless the probe already named people or signs: the slide is repainted either way, so the
@@ -3303,7 +3316,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       if (manifest !== baseManifest) anchoredSet.add(index)
       // ENG-1358 (Andre, 20 Oct) — a slide with no real photo on it (the desk's artwork slide, STYLE's
       // picture kept with no CONTENT, or a generated story picture) is painted PHOTOGRAPHIC: a photo-style
-      // picture of a thing, with no people, writing or places. Never a window or photo-spot slide (a
+      // picture of the real thing the slide names (ENG-2233), with no people or invented writing. Never a window or photo-spot slide (a
       // real photo), a text-only one, or an end card (left as it was). "Illustrations only" and a
       // "no illustrations" deck keep today's artwork (`noPhotoPictureRegister`).
       const pictureRegister: NoPhotoPictureRegister = slide.endCard
@@ -4918,7 +4931,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         slideMetadata[index] = {
           position: slide.position,
           status: 'needs_review',
-          reason_codes: [
+          // ENG-2233 review — the named-subject note can come from the story picture and the paint check: listed once.
+          reason_codes: Array.from(new Set([
             'ai_generated_whole_slide',
             // ENG-616 — painted by the availability fallback, not the requested model: never
             // silent. The QA surface reads reason codes, not `fell_back_from`.
@@ -4943,7 +4957,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             ...(result.referenceTrace.some((entry) => entry.faceScanFailed)
               ? ['reference_face_scan_failed']
               : []),
-          ],
+          ])),
           model: result.model,
           requested_model: requestedModel,
           fell_back_from: result.fellBackFrom,
@@ -5962,7 +5976,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             // note on the piece: the one set the slide records are lifted from.
             ...[...CONTENT_ASSET_REVIEW_CODES].filter((code) => slideReasonCodes.has(code)),
             // ENG-889 — the painted slides' look and words, lifted so the chat and the panel see them.
-            ...PAINTED_SLIDE_REVIEW_CODES.filter((code) => slideReasonCodes.has(code)),
+            // ENG-2233 review — a code on both lists (the named-subject note) is lifted once.
+            ...PAINTED_SLIDE_REVIEW_CODES.filter((code) => slideReasonCodes.has(code) && !CONTENT_ASSET_REVIEW_CODES.has(code)),
             // ENG-891 — a photo that could not go in its window, or never passed the desk.
             ...PHOTO_WINDOW_SUMMARY_CODES.filter((code) => slideReasonCodes.has(code) && !CONTENT_ASSET_REVIEW_CODES.has(code)),
             // ENG-1731 review — a template slide whose words were fitted to its box, lifted as the

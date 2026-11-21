@@ -1,3 +1,4 @@
+import { NO_PHOTO_NO_INVENTED_WRITING, NO_PHOTO_NO_PEOPLE, NO_PHOTO_STORY_SUBJECT } from '@/lib/content/no-photo-picture-subject'
 import { aspectRatioLabel } from '@/lib/media/aspect-ratio-label'
 import type { BrandColorSource } from '@/lib/brand/brand-color-overrides'
 import type {
@@ -31,7 +32,7 @@ import {
 // v11 (ENG-1890): an operator's example sets layout and type; the brand kit's palette sets the colours.
 // v10 (ENG-1539): the Instagram carousel safe zone rides with the text safe area.
 // v9 (ENG-889): the no-picture and figure rules, the small-label rule and the one word repaint.
-export const CAROUSEL_AI_REFERENCE_PROMPT_VERSION = 'carousel-ai-reference-v11'
+export const CAROUSEL_AI_REFERENCE_PROMPT_VERSION = 'carousel-ai-reference-v12'
 // v3, not v2: upstream shipped its own raw-v2 (the no-content-reference identity rule) while this
 // branch was open. The raw prompt now carries BOTH that rule and the ENG-416 safe-area block, so it
 // is a different prompt from either v2 and must not reuse the name.
@@ -723,8 +724,11 @@ function textOnlyByRequest(slide: CarouselRenderSlide): boolean {
  * people or faces of any kind (not anonymous, incidental or from behind), no writing, signs, logos or
  * screens, no buildings, streets, skylines, landmarks or recognisable places. Objects, materials,
  * nature details and close-ups only. The ENG-985 picture checks still read every paint.
+ * ENG-2233 (Andre, 22 Nov) — the subject is now the real thing the copy names (product, vehicle, building,
+ * place, scene, its own mark included); people and invented writing are still never allowed
+ * (`no-photo-picture-subject.ts`).
  */
-export const NO_PHOTO_PHOTOGRAPHIC_PICTURE_RULE = '- PHOTOGRAPHIC STYLE, NOTHING REAL — HARD CONSTRAINT: there is no real photograph behind this slide, so its picture is an AI-made image with a realistic photographic look, in STYLE\'s light and colour. Its subject is an object, a material, a texture, a detail of nature or a close-up that stands for the VISIBLE COPY, never a news scene. NO PEOPLE AT ALL: no person, face, hand, body, silhouette, crowd or figure, not even anonymous, at a distance or seen from behind. NO WRITING: no words, letters, numbers, signs, labels, logos, trademarks, packaging text or screens. NO PLACES: no building, street, skyline, landmark or any recognisable real place.'
+export const NO_PHOTO_PHOTOGRAPHIC_PICTURE_RULE = `- PHOTOGRAPHIC STYLE, AI-MADE — HARD CONSTRAINT: there is no real photograph behind this slide, so its picture is an AI-made image with a realistic photographic look, in STYLE's light and colour. Its subject is ${NO_PHOTO_STORY_SUBJECT}. ${NO_PHOTO_NO_PEOPLE} ${NO_PHOTO_NO_INVENTED_WRITING}`
 
 /**
  * ENG-889 — a slide with no CONTENT picture keeps STYLE's picture, with a subject of its own.
@@ -743,8 +747,8 @@ export function noContentPictureRule(options: { figureBan?: boolean; register?: 
   // with no people at all (the figure ban is then always on), no writing and no real places.
   if (options.register === 'photographic') {
     return [
-      '- NO CONTENT REFERENCE IS AVAILABLE: do not generate any identifiable person, face, product, product design, or logo. Do not infer a spokesperson, executive, device, or branded object from the story topic.',
-      '- KEEP STYLE\'S PICTURE: where STYLE carries a photograph, illustration, collage or other artwork, this slide carries a picture in the same place, at the same scale and framing, in STYLE\'s light and colours, with a new subject drawn from the VISIBLE COPY: an object, material, texture, nature detail or close-up that stands for what it describes. Never swap it for a flat colour field, type alone, icons, charts or an infographic card unless STYLE itself is built from them. Where STYLE has no picture, keep this slide as STYLE is.',
+      '- NO CONTENT REFERENCE IS AVAILABLE: do not generate any identifiable person or face. Do not infer a spokesperson or executive from the story topic.',
+      `- KEEP STYLE'S PICTURE: where STYLE carries a photograph, illustration, collage or other artwork, this slide carries a picture in the same place, at the same scale and framing, in STYLE's light and colours, with a new subject drawn from the VISIBLE COPY: ${NO_PHOTO_STORY_SUBJECT}. Never swap it for a flat colour field, type alone, icons, charts or an infographic card unless STYLE itself is built from them. Where STYLE has no picture, keep this slide as STYLE is.`,
       NO_PHOTO_PHOTOGRAPHIC_PICTURE_RULE,
     ].join('\n')
   }
@@ -1425,9 +1429,9 @@ export function pictureSubjectRule(subject: CarouselPictureSubject): string {
   const coverPicture = subject.cover.subjects.length
     ? `The cover's picture shows ${subject.cover.subjects.slice(0, 5).map((item) => subjectText(item, 60)).join(', ')} (the cover is about "${subjectText(subject.cover.headline, 120)}").`
     : `The cover's picture is about "${subjectText(subject.cover.headline, 120)}".`
-  // ENG-1358 — a photographic picture shows a thing (no people, writing or places), not a setting.
+  // ENG-1358 / ENG-2233 — a photographic picture shows the real thing the words name (no people, no invented writing).
   const choose = subject.register === 'photographic'
-    ? 'Choose an object, material, nature detail or close-up from that: no people, writing or places.'
+    ? 'Picture the real product, vehicle, object, building, place or scene those words name, as it really looks (an object only when they name nothing that can be pictured): no people, no invented writing.'
     : 'Choose its setting, place, objects or activity from that.'
   if (subject.stylePicture === false) {
     return [

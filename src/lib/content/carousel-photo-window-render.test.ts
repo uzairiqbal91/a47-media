@@ -283,9 +283,11 @@ describe('ENG-891 — each slide\'s photo mode', () => {
   it('ENG-1358 — in the photographic register the desk\'s no-photo slide is a photo-style picture of a thing', () => {
     const rules = photoArtworkPromptRules({ register: 'photographic' })
     expect(rules.picture).toContain(PHOTO_DESK_PHOTOGRAPHIC_RULE)
-    expect(rules.picture).toContain('no people or faces of any kind (not anonymous, incidental, distant or from behind)')
-    expect(rules.picture).toContain('no writing, signs, logos, labels or screens')
-    expect(rules.picture).toContain('no buildings, streets, skylines, landmarks or recognisable places')
+    // ENG-2233 — the real thing the slide names; never people or invented writing.
+    expect(rules.picture).toContain('NO PEOPLE AT ALL')
+    expect(rules.picture).toContain('NO INVENTED WRITING')
+    expect(rules.picture).toContain('the named product, vehicle, object, building, place, interior or scene')
+    expect(rules.picture).not.toContain('no buildings, streets, skylines, landmarks or recognisable places')
     expect(rules.picture).not.toContain(PHOTO_DESK_ARTWORK_RULE)
     expect(rules.picture).not.toContain('NEVER A FAKE PHOTO')
     expect(rules.closingNote).toBe(PHOTO_DESK_PHOTOGRAPHIC_CLOSING_NOTE)
@@ -293,15 +295,16 @@ describe('ENG-891 — each slide\'s photo mode', () => {
     expect(photoArtworkPromptRules({ register: 'illustration' })).toEqual(photoArtworkPromptRules())
   })
 
-  it('ENG-1358 — the photographic repaint is one photographed object; the flat icon after it is today\'s illustrated one', () => {
+  it('ENG-1358 / ENG-2233 — the photographic repaint paints the same subject with nobody in it; the flat icon after it is today\'s illustrated one', () => {
     const photographed = photographicRepaintPromptRules()
     expect(photographed.picture).toContain(PHOTO_DESK_PHOTOGRAPHIC_RULE)
     expect(photographed.picture).toContain(PHOTOGRAPHIC_REPAINT_RULE)
     expect(photographed.picture).not.toContain(PHOTOREAL_REPAINT_RULE)
     expect(photographed.closingNote).toBe(PHOTOGRAPHIC_REPAINT_CLOSING_NOTE)
-    expect(PHOTOGRAPHIC_REPAINT_RULE).toContain('Absolutely no people')
-    expect(PHOTOGRAPHIC_REPAINT_RULE).toContain('No writing')
-    expect(PHOTOGRAPHIC_REPAINT_RULE).toContain('No places')
+    // ENG-2233 — the same subject again, with nobody and no invented writing (no longer one symbolic object).
+    expect(PHOTOGRAPHIC_REPAINT_RULE).toContain('NO PEOPLE AT ALL')
+    expect(PHOTOGRAPHIC_REPAINT_RULE).toContain('NO INVENTED WRITING')
+    expect(PHOTOGRAPHIC_REPAINT_RULE).toContain('Paint the same subject again')
     const icon = photorealRepaintPromptRules({ simplified: true })
     expect(icon.picture).toContain(PHOTO_DESK_ARTWORK_RULE)
     expect(icon.picture).toContain(SIMPLIFIED_REPAINT_RULE)

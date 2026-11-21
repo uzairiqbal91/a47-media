@@ -339,12 +339,25 @@ describe('ENG-889 — probeCarouselSlideMedia: what picture does a whole slide c
     expect(unknown).toEqual({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 1 })
   })
 
+  it('ENG-2233 — photographic findings: people or invented writing refuse; a place or the thing\'s own mark is a note; an unanswered place or sign still gets the note', async () => {
+    const { photographicPictureFindings } = await import('./extract-carousel-media-layer')
+    expect(photographicPictureFindings({ people: false, writing: false, signage: false, buildings: false })).toEqual({ flags: [], named: false })
+    expect(photographicPictureFindings({ people: false, writing: false, signage: true, ownMark: true, buildings: false })).toEqual({ flags: [], named: true })
+    expect(photographicPictureFindings({ people: false, writing: false, signage: false, buildings: true })).toEqual({ flags: [], named: true })
+    // Signage not called the thing's own mark is invented writing (a screen of headlines).
+    expect(photographicPictureFindings({ people: false, writing: false, signage: true, ownMark: false, buildings: false })).toEqual({ flags: ['writing'], named: false })
+    expect(photographicPictureFindings({ people: true, writing: true, signage: false, buildings: false })).toEqual({ flags: ['people', 'writing'], named: false })
+    // People and writing unanswered: no read at all. Place and sign unanswered: the note, conservatively.
+    expect(photographicPictureFindings({ people: false })).toBeNull()
+    expect(photographicPictureFindings({ people: false, writing: false })).toEqual({ flags: [], named: true })
+  })
+
   it('ENG-985 — says whether the picture shows people or real-world signage; unknown or null stays unknown', async () => {
     mocks.callOpenRouterVision.mockResolvedValueOnce(reply({ mediaType: 'editorial_photo', photoreal: true, people: true, signage: false }))
     expect(await probeCarouselSlideMedia(await uniform())).toEqual({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 1, photoreal: true, people: true, signage: false })
     const [system, , shape] = mocks.callOpenRouterVision.mock.calls[0] as [string, unknown, string]
     expect(system).toContain('PEOPLE: true when any person, face, figure, silhouette or human')
-    expect(system).toContain('SIGNAGE: true when it shows a sign, a company or brand logo')
+    expect(system).toContain('SIGNAGE: true when the picture itself shows a sign, a company or brand')
     expect(shape).toContain('"people":true|false,"signage":true|false')
     mocks.callOpenRouterVision.mockResolvedValueOnce(reply({ mediaType: 'editorial_photo', photoreal: true, people: null }))
     const unknown = await probeCarouselSlideMedia(await uniform())
@@ -354,8 +367,8 @@ describe('ENG-889 — probeCarouselSlideMedia: what picture does a whole slide c
   })
 
   it('ENG-985 follow-up — the same probe call says whether the picture shows buildings or landmarks', async () => {
-    mocks.callOpenRouterVision.mockResolvedValueOnce(reply({ mediaType: 'editorial_photo', photoreal: true, people: false, signage: false, buildings: true }))
-    expect(await probeCarouselSlideMedia(await uniform())).toEqual({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 1, photoreal: true, people: false, signage: false, buildings: true })
+    mocks.callOpenRouterVision.mockResolvedValueOnce(reply({ mediaType: 'editorial_photo', photoreal: true, people: false, signage: false, buildings: true, writing: false }))
+    expect(await probeCarouselSlideMedia(await uniform())).toEqual({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 1, photoreal: true, people: false, signage: false, buildings: true, writing: false })
     expect(mocks.callOpenRouterVision).toHaveBeenCalledTimes(1)
     const [system, , shape] = mocks.callOpenRouterVision.mock.calls[0] as [string, unknown, string]
     expect(system).toContain('BUILDINGS: true when it shows a building, skyline, cityscape, landmark')
@@ -456,7 +469,8 @@ describe('ENG-1501 — which slides repeat a picture subject, every slide agains
     const [system, , shape] = mocks.callOpenRouterVisionWithFinishReason.mock.calls[0] as [string, unknown, string]
     expect(system).toContain('for EVERY slide in a repeat group and every unrelated slide, name ONE new picture subject')
     expect(system).toContain('AND from every other new subject you name')
-    expect(system).toContain('no people, no writing, no places or buildings')
+    // ENG-2233 — the real thing the slide names, not a symbolic prop.
+    expect(system).toContain('another view of the named product, vehicle, object, building, place or scene its words are about')
     expect(shape).toContain('"instead"')
     mocks.callOpenRouterVisionWithFinishReason.mockResolvedValueOnce(stop(JSON.stringify({ repeats: [] })))
     await findRepeatedCarouselPictures(await deck([1, 2]))

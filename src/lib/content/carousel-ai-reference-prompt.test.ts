@@ -322,7 +322,7 @@ describe('AI-reference carousel prompt', () => {
     expect(prompt).toContain('CONTENT IMAGE FIDELITY — HARD CONSTRAINT')
     expect(prompt).toContain('Do not mirror the person, change which hand is raised')
     expect(prompt).toContain('CONTENT always wins')
-    expect(CAROUSEL_AI_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-reference-v11')
+    expect(CAROUSEL_AI_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-reference-v12')
     expect(CAROUSEL_AI_GUIDANCE_CONTRACT_VERSION).toBe(6)
   })
 
@@ -1632,14 +1632,17 @@ describe('ENG-1358 — the no-content picture in the photographic register', () 
   const slide = { position: 2, kind: 'content', headline: 'Fares rise in March', body: 'The new fares apply to every route.', asset: { assetType: 'typographic_fallback', reasonCode: 'no_semantic_image_match' } } as never
   const manifest = { version: 1, slidePosition: 2, entries: [{ role: 'style', url: 'https://storage.example/style.png' }] } as CarouselReferenceManifest
 
-  it('asks for a photo-style picture of a thing: no people of any kind, no writing, no places', () => {
+  it('ENG-2233 — asks for a photo-style picture of the real thing the copy names: no people of any kind, no invented writing', () => {
     const rule = noContentPictureRule({ register: 'photographic' })
     expect(rule).toContain(NO_PHOTO_PHOTOGRAPHIC_PICTURE_RULE)
     expect(rule).toContain('realistic photographic look, in STYLE\'s light and colour')
     expect(rule).toContain('NO PEOPLE AT ALL: no person, face, hand, body, silhouette, crowd or figure, not even anonymous, at a distance or seen from behind.')
-    expect(rule).toContain('NO WRITING: no words, letters, numbers, signs, labels, logos, trademarks, packaging text or screens.')
-    expect(rule).toContain('NO PLACES: no building, street, skyline, landmark or any recognisable real place.')
-    expect(rule).toContain('an object, material, texture, nature detail or close-up')
+    expect(rule).toContain('NO INVENTED WRITING')
+    expect(rule).toContain('the named product, vehicle, object, building, place, interior or scene')
+    // The old symbolic-prop rule and its bans on places and products are gone (Andre, 22 Nov).
+    expect(rule).not.toContain('NO PLACES')
+    expect(rule).not.toContain('product, product design, or logo')
+    expect(rule).not.toContain('stands for the VISIBLE COPY')
     // Never the illustrated register's lines, and never anonymous people.
     expect(rule).not.toContain('NEVER A FAKE PHOTO')
     expect(rule).not.toContain('Any people in that picture are anonymous')
@@ -1657,9 +1660,9 @@ describe('ENG-1358 — the no-content picture in the photographic register', () 
     expect(buildCarouselAiRawReferencePrompt({ input, slide, manifest })).toBe(illustrated)
   })
 
-  it('a photographic slide\'s own picture subject is a thing, never a setting or a place', () => {
+  it('ENG-2233 — a photographic slide\'s own picture subject is the real thing its words name', () => {
     const subject = { own: 'Fares rise in March', cover: { headline: 'Transit fares', subjects: [] }, stylePicture: true }
-    expect(pictureSubjectRule({ ...subject, register: 'photographic' })).toContain('Choose an object, material, nature detail or close-up from that: no people, writing or places.')
+    expect(pictureSubjectRule({ ...subject, register: 'photographic' })).toContain('Picture the real product, vehicle, object, building, place or scene those words name')
     expect(pictureSubjectRule(subject)).toContain('Choose its setting, place, objects or activity from that.')
   })
 

@@ -1160,7 +1160,7 @@ function photoWindowShortRule(short: PhotoWindowShortPaint, target: PixelBox, si
  * treatment line otherwise has the last word (staging, 29 Sep).
  *
  * ENG-1358 — `register: 'photographic'` (every deck but "illustrations only" / "no illustrations"):
- * the desk's no-photo slide is a photo-style picture of a thing, with no people, writing or places.
+ * the desk's no-photo slide is a photo-style picture of the real thing it names (ENG-2233), with no people or invented writing.
  * Absent, the illustrated artwork rules, word for word.
  */
 export function photoArtworkPromptRules(options: { figureBan?: boolean; register?: NoPhotoPictureRegister } = {}): CarouselPhotoPromptRules {
