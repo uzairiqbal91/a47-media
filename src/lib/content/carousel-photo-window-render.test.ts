@@ -105,8 +105,10 @@ describe('ENG-891 — each slide\'s photo mode', () => {
       { position: 3, kind: 'news', headline: 'h', asset: { assetType: 'typographic_fallback', reasonCode: 'no_semantic_image_match', reasonCodes: ['photo_desk_no_photo_artwork'] } } as CarouselRenderSlide,
       { position: 4, kind: 'news', headline: 'h', asset: { assetType: 'typographic_fallback', reasonCode: 'layout_has_no_picture' } } as CarouselRenderSlide,
     ]
+    // Two separate spots (ENG-2239: one spot twice is a single window, never two).
+    const lower = { box: { x: 0, y: 0.62, width: 1, height: 0.3 }, overlayRoles: [] }
     const plans = planPhotoSlides({
-      input: input(profile({ 1: [spot, spot], 2: [] }), slides),
+      input: input(profile({ 1: [spot, lower], 2: [] }), slides),
       manifests: [manifest(1, 1), manifest(2, 2), manifest(3, 1), manifest(4, 2)],
       analyses: [],
       requirements: [],
@@ -119,7 +121,7 @@ describe('ENG-891 — each slide\'s photo mode', () => {
       ['standard', 'no_picture_on_this_slide'],
     ])
     // ENG-1893 — every usable spot is a window for a real photo: none is left a painted panel.
-    expect(plans[0]).toMatchObject({ spots: [spot, spot], extraSpots: false, stylePosition: 1, styleUrl: 'https://set/1.png' })
+    expect(plans[0]).toMatchObject({ spots: [spot, lower], extraSpots: false, stylePosition: 1, styleUrl: 'https://set/1.png' })
     expect(plans[0]).toMatchObject({ keepReal: true })
   })
 
