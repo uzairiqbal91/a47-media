@@ -971,7 +971,7 @@ export async function normalizePaintedSlide(params: {
     textBoxes: keptWords ? paintedTextBoxes({ words: keptWords, canvas: target, brandTokens: params.brandTokens }) : [],
     wordBoxes: keptWords ? paintedTextBoxes({ words: keptWords, canvas: target }) : [],
     paintedWords: onSlide.map((word) => word.text),
-    paintedWordBoxes: onSlide,
+    ...(keptWords ? { paintedWordBoxes: onSlide } : {}),
     paintedNumberWords: keptWords
       ? paintedNumberWords({ words: keptWords, canvas: target, contract: params.contract, brandTokens: params.brandTokens })
       : [],
@@ -4347,14 +4347,16 @@ async function renderAiReferenceCarouselForRunInScope(params: {
                 // ENG-2239 — the whole-slide read misses clear words over a photo or in a highlight box; the appearances
                 // it lost are read again close up before the paste is refused. A faded (ghosted) word still fails.
                 let rereadFailed = false
-                const stillLost = await rereadLostCopyWords({ worker, painted: paint.png, composite: finish.png, compositeWords, ...(paint.paintedWordBoxes ? { paintedWordBoxes: paint.paintedWordBoxes } : {}), lost })
+                // The close-ups spend OCR time: only while the slide still has room for its fallback rungs.
+                const rereadRoom = slideLeftMs() >= FALLBACK_RUNG_RESERVE_MS + WORD_CHECK_MIN_TIMEOUT_MS
+                const stillLost = !rereadRoom ? lost : await rereadLostCopyWords({ worker, painted: paint.png, composite: finish.png, compositeWords, ...(paint.paintedWordBoxes ? { paintedWordBoxes: paint.paintedWordBoxes } : {}), lost })
                   .catch((error) => {
                     rereadFailed = true
                     console.warn('[ai-reference-carousel] close-up re-read failed; the composite is refused as before', { runId: params.runId, error: error instanceof Error ? error.message : String(error) })
                     return lost
                   })
                 if (stillLost.length > 0) {
-                  attempts.push({ attempt: 'full_bleed_composite', refused: 'copy_lost_in_paste', lost, ...(stillLost.length < lost.length ? { still_lost: stillLost } : {}), ...(rereadFailed ? { reread_failed: true } : {}), ...tag })
+                  attempts.push({ attempt: 'full_bleed_composite', refused: 'copy_lost_in_paste', lost, ...(stillLost.length < lost.length ? { still_lost: stillLost } : {}), ...(rereadFailed ? { reread_failed: true } : {}), ...(!rereadRoom ? { reread_skipped: 'no_time' } : {}), ...tag })
                   return null
                 }
                 // Recorded on this composite's one entry: its refusal below, or the note when it ships.
