@@ -67,6 +67,8 @@ const FACE_RESTORE_MIN_KEPT_FACE = 0.95
  * ways. The original face is never pasted into a retoned picture.
  */
 const FACE_RESTORE_MAX_MEAN_SHIFT = 15
+/** The faces are compared after this much blur (sigma, px), so a re-render a pixel or two off still matches. */
+const FACE_COMPARE_BLUR_SIGMA = 2
 /** A face whose middle is under this many pixels is too small to judge: left as the edit made it. */
 const FACE_RESTORE_MIN_MIDDLE_PX = 64
 
@@ -201,6 +203,10 @@ export async function restoreOriginalFaces(params: {
       sharp(source).extract(region).removeAlpha().toColourspace('srgb').raw().toBuffer(),
       sharp(params.result).extract(region).removeAlpha().toColourspace('srgb').raw().toBuffer(),
     ])
+    // Compared on softened copies: an edit model often re-renders the picture a pixel or two off, and a face it left
+    // alone must not fail on its sharp edges (eyes, brows, glasses). The ORIGINAL sharp pixels are what goes back.
+    const softened = async (png: Buffer) => sharp(png).extract(region).removeAlpha().toColourspace('srgb').blur(FACE_COMPARE_BLUR_SIGMA).raw().toBuffer()
+    const [compareBefore, compareAfter] = await Promise.all([softened(source), softened(params.result)])
     // Staging, 22 Nov (Huang on a new blue backdrop): a face the edit left alone still drifts a little when the model
     // re-renders the picture (≤ ~70 summed RGB at the 99th percentile); a repainted backdrop changes a lot (~350).
     const gate = Buffer.alloc(boxWidth * boxHeight)
@@ -215,14 +221,22 @@ export async function restoreOriginalFaces(params: {
     let middleKept = 0
     const shift = [0, 0, 0]
     for (let i = 0; i < gate.length; i++) {
-      const diff = Math.abs(before[i * 3] - after[i * 3]) + Math.abs(before[i * 3 + 1] - after[i * 3 + 1]) + Math.abs(before[i * 3 + 2] - after[i * 3 + 2])
-      const chromaBefore = Math.max(before[i * 3], before[i * 3 + 1], before[i * 3 + 2]) - Math.min(before[i * 3], before[i * 3 + 1], before[i * 3 + 2])
-      const chromaAfter = Math.max(after[i * 3], after[i * 3 + 1], after[i * 3 + 2]) - Math.min(after[i * 3], after[i * 3 + 1], after[i * 3 + 2])
+      const b0 = compareBefore[i * 3]
+      const b1 = compareBefore[i * 3 + 1]
+      const b2 = compareBefore[i * 3 + 2]
+      const a0 = compareAfter[i * 3]
+      const a1 = compareAfter[i * 3 + 1]
+      const a2 = compareAfter[i * 3 + 2]
+      const diff = Math.abs(b0 - a0) + Math.abs(b1 - a1) + Math.abs(b2 - a2)
+      const chromaBefore = Math.max(b0, b1, b2) - Math.min(b0, b1, b2)
+      const chromaAfter = Math.max(a0, a1, a2) - Math.min(a0, a1, a2)
       gate[i] = diff <= FACE_RESTORE_MAX_DIFF && Math.abs(chromaBefore - chromaAfter) <= FACE_RESTORE_MAX_CHROMA_SHIFT ? 255 : 0
       if (inMiddle(i)) {
         middle += 1
         if (gate[i]) middleKept += 1
-        for (let c = 0; c < 3; c++) shift[c] += after[i * 3 + c] - before[i * 3 + c]
+        shift[0] += a0 - b0
+        shift[1] += a1 - b1
+        shift[2] += a2 - b2
       }
     }
     // Too small to judge (a distant face in a crowd): left as the edit made it, neither put back nor counted.
