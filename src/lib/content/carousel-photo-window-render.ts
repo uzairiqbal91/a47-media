@@ -28,6 +28,7 @@ import {
   PHOTO_SPOT_MIN_CONFIDENCE,
   photoSpotOverlayRoles,
   referencePhotoSpots,
+  withoutNestedPhotoSpots,
   type CarouselPhotoSpot,
 } from '@/lib/content/carousel-photo-spots'
 import { stackedPhotoPanels } from '@/lib/content/carousel-stacked-panels'
@@ -166,6 +167,11 @@ export const PHOTO_WINDOW_CODES = {
    * the real photo instead.
    */
   paintedPeople: 'photo_window_painted_people',
+  /**
+   * ENG-2239 — the painter left a clean photo window somewhere other than where the style set put it; the real photo
+   * went into the window it left instead of the slide falling back to the template. A review note.
+   */
+  moved: 'photo_window_moved',
 } as const
 
 /** ENG-1938 — why a window slide went to the template: a made-up person outside the windows. */
@@ -461,7 +467,8 @@ export function planPhotoSlides(params: {
     // ENG-984 fix-up — a spot too small to show the photo (Design 5's 1080x108 strip) is never its
     // window: the next place in Andre's order takes it (the picture box, else the template).
     const referenceSpots = referencePhotoSpots(profile, style?.position)
-    const spots = referenceSpots.filter((spot) => isUsablePhotoSpace(spot.box, params.input))
+    // ENG-2239 — a spot inside a larger one is that one's, never a second window (it can never be found on its own).
+    const spots = withoutNestedPhotoSpots(referenceSpots.filter((spot) => isUsablePhotoSpace(spot.box, params.input)))
     const spotTooSmall = referenceSpots.length > 0 && spots.length === 0
     const hasPhoto = hasApprovedPhoto(slide)
     if (!hasPhoto) {
@@ -1200,6 +1207,31 @@ export interface PhotoWindowCheck {
   gate: { usable: boolean; reasons: PhotoWindowGateReason[] }
 }
 
+/** ENG-2239 — a moved window must still hold this share of the photo spot it was asked for... */
+export const PHOTO_WINDOW_MOVED_MIN_SHARE = 0.4
+/** ...and this share of the slide, so a sliver never carries the photo. */
+export const PHOTO_WINDOW_MOVED_MIN_SLIDE_SHARE = 0.12
+
+/**
+ * ENG-2239 — a window that failed the gate ONLY for where it is: one requested spot, the window found, solid, with no
+ * stray key or leak, and big enough to carry the photo. The painter laid the slide out differently from the style
+ * set and left a clean space for the photo somewhere else (staging, 21 Nov: Design 5 put it under the copy instead of
+ * over it, Design 13 shifted it). Such a window takes the photo where it is, rather than the slide falling back to the
+ * template. The window holds only key pixels, so the photo cannot cover the copy. PURE.
+ */
+export function photoWindowMovedUsable(check: PhotoWindowCheck): boolean {
+  if (check.requested.length !== 1 || check.det.windows.length !== 1) return false
+  if (check.gate.reasons.length !== 1 || check.gate.reasons[0] !== 'window_misplaced') return false
+  const window = check.det.windows[0]
+  const box = window.matteBox ?? window.bbox
+  if (!window.detected || !box) return false
+  const area = (box.x1 - box.x0) * (box.y1 - box.y0)
+  const req = check.requested[0]
+  const requestedArea = Math.max(1, (req.x1 - req.x0) * (req.y1 - req.y0))
+  return area >= PHOTO_WINDOW_MOVED_MIN_SHARE * requestedArea
+    && area >= PHOTO_WINDOW_MOVED_MIN_SLIDE_SHARE * check.det.width * check.det.height
+}
+
 /** Find the window(s) on a normalized 1080x1350 painted slide and run the gate. */
 export async function checkPhotoWindow(params: {
   png: Buffer
@@ -1733,6 +1765,8 @@ export function photoWindowReasonCodes(record: Record<string, unknown> | null): 
       : record.full_bleed_trigger === 'repaint_gate_failed'
         ? [PHOTO_WINDOW_CODES.window, PHOTO_WINDOW_CODES.fullBleed, PHOTO_WINDOW_CODES.repainted, PHOTO_WINDOW_CODES.gateFailed]
         : [PHOTO_WINDOW_CODES.window, PHOTO_WINDOW_CODES.fullBleed, PHOTO_WINDOW_CODES.gateFailed]
+    // ENG-2239 — the window failed only for its place: the photo went into the clean window the painter left.
+    case 'window_moved': return [PHOTO_WINDOW_CODES.window, PHOTO_WINDOW_CODES.moved, PHOTO_WINDOW_CODES.gateFailed]
     // ENG-916 — no window reference: painted with the spot left plain, the untouched photo pasted in.
     case 'spot_composite': return [PHOTO_WINDOW_CODES.spotComposite]
     // A photo that must stay real, with no window: the template placed it untouched. After a photo
@@ -1747,6 +1781,7 @@ export function photoWindowReasonCodes(record: Record<string, unknown> | null): 
 /** The photo outcomes lifted onto the variant's summary for the reviewer. */
 export const PHOTO_WINDOW_SUMMARY_CODES: string[] = [
   PHOTO_WINDOW_CODES.short,
+  PHOTO_WINDOW_CODES.moved,
   PHOTO_WINDOW_CODES.spotComposite,
   PHOTO_WINDOW_CODES.hardComposite,
   PHOTO_WINDOW_CODES.fullBleed,

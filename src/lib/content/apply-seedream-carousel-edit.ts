@@ -12,7 +12,8 @@ import {
 } from './carousel-render-variants'
 import { activeNoPhotoClaim } from './carousel-no-photo-slides'
 import { EDIT_VISIBLE_CHANGE_KEY, editShowedNoChange, readSlideEditApply, SLIDE_EDIT_APPLY_KEY, type SlideEditApply, type SlideEditKeptReason } from './slide-edit-card'
-import { withoutDeckLayoutSlide } from '@/lib/content/carousel-deck-layout-record'
+import { withoutEditedSlideRecords } from './edited-slide-records'
+import { SLIDE_LAYER_EDITS_KEY, SLIDE_LAYERS_RENDERER, slideLayersQaSnapshot } from './slide-layer-edits'
 
 /**
  * ENG-2010 — a finished single-slide picture edit is put in use, on top of whatever the piece shows now.
@@ -163,16 +164,24 @@ async function stackOnShowing(
   imageUrls[slideIndex] = edited.imageUrls[slideIndex]
   const inherited = { ...showing.renderMetadata }
   for (const key of NOT_INHERITED) delete inherited[key]
-  // ENG-2229 — the edited slide's saved word layers no longer match its pixels: they go, the others stay.
-  Object.assign(inherited, withoutDeckLayoutSlide(inherited, slideIndex + 1))
+  // ENG-2229 / ENG-2237 — the edited slide's saved layers and measurements no longer match its pixels: they go, the
+  // other slides' stay.
+  Object.assign(inherited, withoutEditedSlideRecords(inherited, slideIndex + 1))
   const editMetadata = edited.renderMetadata
+  // ENG-2237 — an on-slide edit keeps the version showing's hold reasons, and its record of how the slide was edited
+  // (so the slide reopens from the painted original).
+  const onSlide = editMetadata.renderer === SLIDE_LAYERS_RENDERER
+  const layerEdit = onSlide ? (editMetadata[SLIDE_LAYER_EDITS_KEY] as Record<string, unknown> | undefined)?.[String(slideIndex + 1)] : undefined
+  if (layerEdit) {
+    inherited[SLIDE_LAYER_EDITS_KEY] = { ...(inherited[SLIDE_LAYER_EDITS_KEY] as Record<string, unknown> | undefined), [String(slideIndex + 1)]: layerEdit }
+  }
   return completeCarouselRenderVariant({
     client,
     variantId: variant.id,
     status: 'needs_review',
     imageUrls,
     model: edited.model,
-    qaSnapshot: edited.qaSnapshot,
+    qaSnapshot: onSlide ? slideLayersQaSnapshot(showing.qaSnapshot, imageUrls, slideIndex) : edited.qaSnapshot,
     renderMetadata: {
       ...inherited,
       renderer: editMetadata.renderer ?? 'seedream_targeted_edit',
@@ -192,7 +201,7 @@ async function stackOnShowing(
 }
 
 /** Selecting resets a piece to draft; a piece that was waiting on a reviewer goes back to waiting. */
-async function backToReview(client: SupabaseClient, contentOutputId: string, before: string | null): Promise<void> {
+export async function backToReview(client: SupabaseClient, contentOutputId: string, before: string | null): Promise<void> {
   if (!before || !['pending_review', 'approved', 'rejected'].includes(before)) return
   const { error } = await client.from('content_outputs')
     .update({ review_status: 'pending_review' })

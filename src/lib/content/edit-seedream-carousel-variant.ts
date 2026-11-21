@@ -19,9 +19,57 @@ import { probedCarouselFrameHeight } from '@/lib/content/carousel-slide-canvas'
 import { CAROUSEL_RENDER_HEIGHT } from '@/lib/content/carousel-render-contract'
 import { readVariantCanvas, variantCanvasIsStored } from '@/lib/content/variant-canvas'
 import { safeFetch } from '@/lib/net/safe-fetch'
-import { withoutDeckLayoutSlide } from '@/lib/content/carousel-deck-layout-record'
+import { withoutEditedSlideRecords } from '@/lib/content/edited-slide-records'
 
 const PROMPT_VERSION = 'carousel-seedream-edit-v1'
+
+/**
+ * The painted version a single-slide edit starts from, checked to belong to this piece and workspace. A 3:4 slide, or
+ * one that could not be read, is refused before anything is saved: one edited slide cannot mix two shapes.
+ */
+export async function loadSlideEditSource(params: {
+  client: SupabaseClient
+  workspaceId: string
+  contentOutputId: string
+  sourceVariantId: string
+  source?: CarouselRenderVariant
+}): Promise<CarouselRenderVariant> {
+  let source = params.source
+  if (!source) {
+    const { data, error } = await params.client.from('content_render_variants').select('*')
+      .eq('id', params.sourceVariantId)
+      .eq('content_output_id', params.contentOutputId)
+      .eq('client_workspace_id', params.workspaceId)
+      .eq('method', 'ai_reference')
+      .single()
+    if (error || !data) throw new Error('AI carousel render variant was not found.')
+    source = mapCarouselRenderVariant(data as Record<string, unknown>)
+  }
+  if (!variantCanvasIsStored(source.renderMetadata)) {
+    const first = source.imageUrls[0]
+    const probed = first ? await probedCarouselFrameHeight(first) : null
+    if (probed !== CAROUSEL_RENDER_HEIGHT) {
+      throw new Error('This carousel was made at a different shape, so one slide cannot be edited without mixing the two shapes. Nothing was changed.')
+    }
+  }
+  return source
+}
+
+/** Stores the edited slide beside its new version and returns the source's slides with that one swapped in. */
+export async function uploadSwappedSlide(params: {
+  client: SupabaseClient
+  source: CarouselRenderVariant
+  variantId: string
+  slideIndex: number
+  png: Buffer
+}): Promise<string[]> {
+  const path = `CarouselVariants/${params.source.runId}/${params.variantId}/slide-${params.slideIndex + 1}.png`
+  const { error } = await params.client.storage.from('A47').upload(path, params.png, { contentType: 'image/png', upsert: true })
+  if (error) throw new Error(`Edited image upload failed: ${error.message}`)
+  const imageUrls = [...params.source.imageUrls]
+  imageUrls[params.slideIndex] = params.client.storage.from('A47').getPublicUrl(path).data.publicUrl
+  return imageUrls
+}
 
 export async function persistSeedreamCarouselEditResult(params: {
   client: SupabaseClient
@@ -46,25 +94,7 @@ export async function persistSeedreamCarouselEditResult(params: {
   const selection = seedreamEditSelectionSchema.parse(params.selection)
   const instruction = params.instruction.trim().slice(0, 1_000)
   if (instruction.length < 3) throw new Error('Edit instruction must be at least 3 characters.')
-  let source = params.source
-  if (!source) {
-    const { data, error } = await params.client.from('content_render_variants').select('*')
-      .eq('id', params.sourceVariantId)
-      .eq('content_output_id', params.contentOutputId)
-      .eq('client_workspace_id', params.workspaceId)
-      .eq('method', 'ai_reference')
-      .single()
-    if (error || !data) throw new Error('AI carousel render variant was not found.')
-    source = mapCarouselRenderVariant(data as Record<string, unknown>)
-  }
-  if (!variantCanvasIsStored(source.renderMetadata)) {
-    const first = source.imageUrls[0]
-    const probed = first ? await probedCarouselFrameHeight(first) : null
-    // A 3:4 slide, or a slide that could not be read, is refused before a row is saved.
-    if (probed !== CAROUSEL_RENDER_HEIGHT) {
-      throw new Error('This carousel was made at a different shape, so one slide cannot be edited without mixing the two shapes. Nothing was changed.')
-    }
-  }
+  const source = await loadSlideEditSource(params)
   const variant = await createCarouselRenderVariant({
     client: params.client,
     id: params.resultVariantId,
@@ -92,17 +122,12 @@ export async function persistSeedreamCarouselEditResult(params: {
       .resize(canvas.width, canvas.height, { fit: 'cover', position: 'centre' })
       .png()
       .toBuffer()
-    const path = `CarouselVariants/${source.runId}/${variant.id}/slide-${params.slideIndex + 1}.png`
     // ENG-2133 — whether the marked region visibly changed (null when it could not be checked), run
     // alongside the upload: the check never fails or delays the edit beyond the upload itself.
-    const [visibleChange, { error: uploadError }] = await Promise.all([
+    const [visibleChange, imageUrls] = await Promise.all([
       slideEditVisibleChange({ sourceUrl: source.imageUrls[params.slideIndex], result: png, selection, canvas }),
-      params.client.storage.from('A47').upload(path, png, { contentType: 'image/png', upsert: true }),
+      uploadSwappedSlide({ client: params.client, source, variantId: variant.id, slideIndex: params.slideIndex, png }),
     ])
-    if (uploadError) throw new Error(`Edited image upload failed: ${uploadError.message}`)
-
-    const imageUrls = [...source.imageUrls]
-    imageUrls[params.slideIndex] = params.client.storage.from('A47').getPublicUrl(path).data.publicUrl
     return await completeCarouselRenderVariant({
       client: params.client,
       variantId: variant.id,
@@ -119,8 +144,9 @@ export async function persistSeedreamCarouselEditResult(params: {
       },
       renderMetadata: {
         ...source.renderMetadata,
-        // ENG-2229 — the edited slide's saved word layers no longer match its pixels: they go, the others stay.
-        ...withoutDeckLayoutSlide(source.renderMetadata, params.slideIndex + 1),
+        // ENG-2229 / ENG-2237 — the edited slide's saved layers and measurements no longer match its pixels: they go,
+        // the other slides' stay.
+        ...withoutEditedSlideRecords(source.renderMetadata, params.slideIndex + 1),
         // ENG-976 — a slide change in flight holds the SOURCE render, never its edit.
         slide_change_claim: null,
         // ENG-2010 — how the SOURCE was put in use (and what it was stacked from, and an artwork repaint

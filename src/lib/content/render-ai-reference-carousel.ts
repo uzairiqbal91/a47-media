@@ -90,6 +90,9 @@ import {
   copyLinesPaintedTwice,
   copyWordsUnread,
   copyWordsLostInPaste,
+  closeUpReadsAs,
+  missingAppearancesOf,
+  type PaintedWordBox,
   medianOf,
   paintedHeadlineCapHeightPx,
   paintedCopyBlockEdgesPx,
@@ -148,38 +151,38 @@ import {
   isNamedPersonSlideAsset,
   type CarouselRenderSlide,
 } from '@/lib/content/carousel-render-contract'
-import { composeHtmlFallbackSlide, composeHtmlFallbackSlideAtHeadlineSize, loadHtmlCarouselContext, type CarouselContentStageRecord, type HtmlFallbackSlideResult } from '@/lib/content/render-html-carousel'
+import { composeDeckTemplateSlide, type DeckTemplateFit, composeHtmlFallbackSlide, composeHtmlFallbackSlideAtHeadlineSize, loadHtmlCarouselContext, measureDeckTemplateSlide, storyPictureTextBand, type CarouselContentStageRecord, type HtmlFallbackSlideResult } from '@/lib/content/render-html-carousel'
 import { rescueSlidePicture } from '@/lib/content/carousel-rescue-picture'
 import {
   DECK_BODY_OVERFLOW_CODE,
-  DECK_BODY_OVERFLOW_LINES,
   DECK_HEADLINE_OVERFLOW_CODE,
-  DECK_HEADLINE_OVERFLOW_LINES,
   DECK_HEADLINE_SHORTENED_CODE,
   DECK_LAYOUT_VERSION,
   DECK_NO_PICTURE_CODE,
   DECK_PICTURE_CONCURRENCY,
+  DECK_SIZE_UNMATCHED_CODE,
   DECK_SUMMARY_CODES,
+  DECK_TEXT_OVER_TEMPLATE_CODE,
   DECK_TYPE_LIMITS,
   DECK_WORDS_CUT_CODE,
-  DECK_FADE_REFUSED_CODE,
+  DECK_WORDS_LOW_CONTRAST_CODE,
+  DECK_WORDS_TOO_SMALL_CODE,
   deckHeadlineCapacity,
-  deckHeadlineFits,
-  deckSlideComposeParams,
+  deckSizeGroup,
   deckSlideManifest,
-  fitDeckSlide,
-  fitDeckTypeScale,
+  deckWordsReadable,
+  fitDeckGroupScale,
   readDeckLayoutRecord,
-  type DeckLayoutContext,
+  type DeckGroupScale,
   type DeckLayoutRecord,
   type DeckLayoutSlideRecord,
-  type DeckSlideInput,
+  type DeckSizeGroup,
   type DeckTypeScale,
 } from '@/lib/content/carousel-deck-layout'
-import { rewriteCarouselCopyRemembering } from '@/lib/content/carousel-copy-fit'
+import { resolveCarouselCopySlots, rewriteCarouselCopyRemembering } from '@/lib/content/carousel-copy-fit'
 import { OPERATOR_WORDS_FIELDS, readOperatorWordFields } from '@/lib/content/carousel-copy-meaning'
 import { PHOTO_NOTE_NOT_FOLLOWED_CODE, photoNoteFollowed, readSlidePhotoRequest } from '@/lib/content/carousel-slide-photo-request'
-import { referenceSlideHasPictureBox } from '@/lib/content/carousel-style-profile'
+import { carouselSlideClassForArchetypeRole, referenceSlideHasPictureBox, resolveCarouselReferenceEntry } from '@/lib/content/carousel-style-profile'
 import { referencePrewarmTimings } from '@/lib/content/carousel-reference-prewarm'
 import { carouselCopyFingerprint } from '@/lib/content/carousel-no-photo-slides'
 import { classifyImageErrorMessage, pictureFailureRecord } from '@/lib/ai/image-failure-class'
@@ -243,6 +246,7 @@ import {
   describePhotoSpotReferences,
   fullBleedCompositeApprovedPhoto,
   hardCompositeApprovedPhoto,
+  photoWindowMovedUsable,
   isCutoutTreatment,
   isRetryablePhotoWindowReason,
   otherPhotoWindowKey,
@@ -868,6 +872,11 @@ export interface NormalizedPaintedSlide {
   wordBoxes: Array<{ x: number; y: number; width: number; height: number }>
   /** ENG-889 — the words OCR read on the delivered slide, in reading order (the placeholder backstop). */
   paintedWords: string[]
+  /**
+   * ENG-2239 — the same words with their boxes, in delivered-slide pixels: where a composite's close-up re-read looks.
+   * Absent on a paint built without OCR boxes (the re-read then reads the paint itself).
+   */
+  paintedWordBoxes?: PaintedWordBox[]
   /** ENG-996 — of those, the confidently read words with a digit, brand mark left out (`paintedNumberWords`). */
   paintedNumberWords: string[]
 }
@@ -962,6 +971,7 @@ export async function normalizePaintedSlide(params: {
     textBoxes: keptWords ? paintedTextBoxes({ words: keptWords, canvas: target, brandTokens: params.brandTokens }) : [],
     wordBoxes: keptWords ? paintedTextBoxes({ words: keptWords, canvas: target }) : [],
     paintedWords: onSlide.map((word) => word.text),
+    ...(keptWords ? { paintedWordBoxes: onSlide } : {}),
     paintedNumberWords: keptWords
       ? paintedNumberWords({ words: keptWords, canvas: target, contract: params.contract, brandTokens: params.brandTokens })
       : [],
@@ -1065,6 +1075,140 @@ export function paintedTextReasonCodes(geometry: PaintedTextGeometry): string[] 
 // ENG-917 — and the two that say a "no illustrations" slide was painted as artwork anyway, and why.
 // ENG-1893 — and `source_video_frame_unconfirmed`: the slide's still is unconfirmed, held for a check.
 const CONTENT_ASSET_REVIEW_CODES = new Set([SOURCE_VIDEO_FRAME_UNCONFIRMED, 'photo_style_picture_refused', 'generated_figure_refused', 'generated_figure_redrawn', 'generated_figure_redraw_failed', 'generated_incidental_figure_kept', 'generated_figure_check_unavailable', 'content_picture_out_of_time', 'illustrations_by_request', NO_REAL_PHOTO_TEXT_ONLY_CODE, PHOTO_DESK_NO_PHOTO_ARTWORK, NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE, NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE])
+/** ENG-2239 — at most this many close-ups per composite: past it, the words left count as lost. */
+const REREAD_MAX_CLOSE_UPS = 8
+/** ENG-2239 review — the background around a word is read on a ring this many pixels outside its box (OCR boxes hug the glyphs). */
+const WORD_SURROUND_RING_PX = 4
+/** ENG-2239 review — a letter pixel counts as kept when the composite has it this close to the paint's colour. */
+const LIFTED_LETTER_MAX_DRIFT = 45
+/** ...and a word counts as lifted intact when this share of its letter pixels were kept. */
+const LIFTED_LETTERS_MIN_KEPT = 0.85
+/** ENG-2239 review — the kept letters must still stand out from the slide right around the word: 3:1, large text... */
+const REREAD_MIN_INK_CONTRAST = 3
+/** ...or, where the style itself paints the word at lower contrast, at least this share of the paint's own contrast. */
+const PAINTED_CONTRAST_ALLOWANCE = 0.9
+
+/**
+ * ENG-2239 review — was this word lifted onto the composite intact and readable? Measured on the letters themselves,
+ * not on a guess: the letter pixels are those of the paint's box that differ from the paint's own background around
+ * the word (its box border), so a thin font or a light highlight box is judged on its real strokes. A ghost (ENG-2060:
+ * lifted too faintly, blended toward the photo) changes those pixels and fails, however well OCR reads it enlarged or
+ * however busy the photo behind it; a word whose letters were kept must also stand against the composite right around
+ * it at 3:1, or at the paint's own contrast where the style painted it lower (the paste must not make it harder to
+ * read than it was painted). The surround is a ring just outside the box: OCR boxes hug the glyphs. Never passes on a
+ * box it cannot measure.
+ */
+async function wordLiftedIntact(painted: Buffer, composite: Buffer, word: PaintedWordBox, size: { width: number; height: number }): Promise<boolean> {
+  const ring = WORD_SURROUND_RING_PX
+  const x0 = Math.floor(word.x0)
+  const y0 = Math.floor(word.y0)
+  const x1 = Math.ceil(word.x1)
+  const y1 = Math.ceil(word.y1)
+  // The box and a ring just outside it (clamped to the slide): the ring is the background the word sits on.
+  const left = Math.max(0, x0 - ring)
+  const top = Math.max(0, y0 - ring)
+  const width = Math.min(size.width, x1 + ring) - left
+  const height = Math.min(size.height, y1 + ring) - top
+  if (x1 - x0 < 4 || y1 - y0 < 4 || width <= 0 || height <= 0) return false
+  const pixels = async (png: Buffer) => (await sharp(png).extract({ left, top, width, height }).removeAlpha().toColourspace('srgb').raw().toBuffer())
+  const [paint, after] = await Promise.all([pixels(painted), pixels(composite)])
+  const at = (data: Buffer, index: number) => [data[index * 3], data[index * 3 + 1], data[index * 3 + 2]]
+  const distance = (a: number[], b: number[]) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
+  const inBox: number[] = []
+  const border: number[] = []
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const sx = left + x
+      const sy = top + y
+      if (sx >= x0 && sx < x1 && sy >= y0 && sy < y1) inBox.push(y * width + x)
+      else border.push(y * width + x)
+    }
+  }
+  if (border.length === 0) return false
+  const median = (values: number[]) => values.sort((a, b) => a - b)[Math.floor(values.length / 2)]
+  const background = [0, 1, 2].map((channel) => median(border.map((index) => paint[index * 3 + channel])))
+  const letters = inBox.filter((index) => distance(at(paint, index), background) > 60)
+  if (letters.length < 0.03 * inBox.length) return false
+  const kept = letters.filter((index) => distance(at(after, index), at(paint, index)) <= LIFTED_LETTER_MAX_DRIFT).length / letters.length
+  if (kept < LIFTED_LETTERS_MIN_KEPT) return false
+  const linear = (value: number) => {
+    const c = value / 255
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+  }
+  const luminance = (rgb: number[]) => 0.2126 * linear(rgb[0]) + 0.7152 * linear(rgb[1]) + 0.0722 * linear(rgb[2])
+  const contrastOf = (data: Buffer) => {
+    const ink = median(letters.map((index) => luminance(at(data, index))))
+    const around = median(border.map((index) => luminance(at(data, index))))
+    return (Math.max(ink, around) + 0.05) / (Math.min(ink, around) + 0.05)
+  }
+  // The paste must not make the word harder to read than it was painted: 3:1, or the style's own lower contrast
+  // (white on an orange highlight box is 2.5:1 by design), less a small allowance.
+  const required = Math.min(REREAD_MIN_INK_CONTRAST, contrastOf(paint) * PAINTED_CONTRAST_ALLOWANCE)
+  const contrast = contrastOf(after)
+  return Number.isFinite(contrast) && Number.isFinite(required) && contrast >= required
+}
+
+/**
+ * ENG-2239 — the copy words a composite's whole-slide OCR lost, read again close up before the paste is refused.
+ * Only the appearances the composite no longer reads are cropped (where the paint had them), enlarged 3x with no
+ * contrast boost, and read alone; the read must show the exact word, and the lettering must stand out from what is
+ * behind it (`wordLiftedIntact`: the paint's own letter pixels kept, 3:1 against the slide around them). EVERY missing appearance must pass, so a clear copy of a word elsewhere never
+ * stands in for a faded one. A clear word over a photo or in a highlight box, which the whole-slide read missed
+ * (staging, 21 Nov: "board said" in Design 9's highlight box), passes; a word lifted too faintly (ENG-2060's ghost) does
+ * not. The first word that fails ends it: everything not yet recovered is lost. Returns the words still lost.
+ */
+export async function rereadLostCopyWords(params: {
+  worker: CarouselOcrWorker
+  painted: Buffer
+  composite: Buffer
+  /** The composite's whole-slide read, with boxes. */
+  compositeWords: PaintedWordBox[]
+  /** The paint's own word boxes, from the read `lost` was counted on; absent, the paint is read again. */
+  paintedWordBoxes?: PaintedWordBox[]
+  lost: string[]
+}): Promise<string[]> {
+  const meta = await sharp(params.composite).metadata()
+  const width = meta.width ?? 0
+  const height = meta.height ?? 0
+  const paintedWords = params.paintedWordBoxes ?? collectPaintedWords(await params.worker.recognize(params.painted, {}, { blocks: true }))
+  const counts = new Map<string, number>()
+  for (const token of params.lost) counts.set(token, (counts.get(token) ?? 0) + 1)
+  let closeUps = 0
+  const recovered: string[] = []
+  for (const [token, times] of counts) {
+    const missing = missingAppearancesOf(token, paintedWords, params.compositeWords)
+    // Every appearance the composite lost must read: a clear one never stands in for a faded one.
+    let readable = missing.length >= times
+    for (const word of missing) {
+      if (!readable) break
+      if (closeUps >= REREAD_MAX_CLOSE_UPS) { readable = false; break }
+      closeUps += 1
+      const pad = Math.round((word.y1 - word.y0) * 0.6)
+      const left = Math.max(0, Math.floor(word.x0) - pad)
+      const top = Math.max(0, Math.floor(word.y0) - pad)
+      const cropWidth = Math.min(width - left, Math.ceil(word.x1 - word.x0) + 2 * pad)
+      const cropHeight = Math.min(height - top, Math.ceil(word.y1 - word.y0) + 2 * pad)
+      if (cropWidth < 4 || cropHeight < 4) { readable = false; break }
+      if (!(await wordLiftedIntact(params.painted, params.composite, word, { width, height }))) { readable = false; break }
+      const closeUp = await sharp(params.composite).extract({ left, top, width: cropWidth, height: cropHeight }).resize({ width: cropWidth * 3 }).greyscale().png().toBuffer()
+      // Only a read ON the word counts: the crop's padding can take in a neighbouring copy of it.
+      const target = { x0: (word.x0 - left) * 3, y0: (word.y0 - top) * 3, x1: (word.x1 - left) * 3, y1: (word.y1 - top) * 3 }
+      const read = collectPaintedWords(await params.worker.recognize(closeUp, {}, { blocks: true }))
+        .filter((entry) => Math.min(entry.x1, target.x1) > Math.max(entry.x0, target.x0) && Math.min(entry.y1, target.y1) > Math.max(entry.y0, target.y0))
+        .map((entry) => entry.text)
+      if (!closeUpReadsAs(token, read)) readable = false
+    }
+    if (!readable) {
+      // Not every lost appearance reads close up: this word and every word not yet recovered stay lost.
+      const left = [...params.lost]
+      for (const token of recovered) left.splice(left.indexOf(token), 1)
+      return left
+    }
+    for (let i = 0; i < times; i++) recovered.push(token)
+  }
+  return []
+}
+
 /**
  * ENG-891 — thrown inside a slide's paint to send it to the template: its real photo has no window
  * to go in (or the window failed), and a real photo is never repainted. The catch places it untouched.
@@ -1646,12 +1790,26 @@ export async function loadRepaintSource(
     })
   const anchor = (metadata.deck_anchor && typeof metadata.deck_anchor === 'object' ? metadata.deck_anchor : {}) as { used?: unknown; kept_cover?: { variant_id?: unknown } }
   // A targeted edit copies its parent's record, anchor included, but has no anchor file of its own
-  // (and its cover may be the slide it edited): it gives a repaint no anchor.
-  const anchorVariantId = anchor.used !== true || metadata.renderer === 'seedream_targeted_edit'
+  // (and its cover may be the slide it edited): it gives a repaint no anchor. ENG-2237 — an on-slide edit likewise.
+  const anchorVariantId = anchor.used !== true || metadata.renderer === 'seedream_targeted_edit' || metadata.renderer === 'slide_layers'
     ? undefined
     : typeof anchor.kept_cover?.variant_id === 'string' ? anchor.kept_cover.variant_id : row.id
   const deckLayout = readDeckLayoutRecord(metadata)
   return { ok: true, source: { variantId: row.id, positions, keptFrom, imageUrls, slides, layoutMetrics, photoUrls, ...(anchorVariantId ? { anchorVariantId } : {}), ...(deckLayout ? { deckLayout } : {}) } }
+}
+
+/** ENG-2229 — a partial redo of a deck set with the earlier, fixed test layout. */
+const DECK_OLD_LAYOUT_REDO_ERROR = 'This carousel was made with an earlier test layout. Make the whole carousel again instead of redoing some slides.'
+
+/**
+ * ENG-2060 — the style-set slide a slide's template is drawn from: its manifest's LAYOUT anchor, else its own STYLE
+ * reference, only a brand style set's (one with an asset id); never the deck anchor; none for an end card. ENG-2229 —
+ * shared by the painted path's template slides and the deck layout, so both draw a slide from the same template.
+ */
+function templateReferencePosition(manifest: CarouselReferenceManifest | undefined, slide: Pick<CarouselRenderSlide, 'endCard'>): number | undefined {
+  if (!manifest || slide.endCard) return undefined
+  const own = (role: 'layout' | 'style') => manifest.entries.find((entry) => entry.role === role && !isDeckReference(entry) && Boolean(entry.sourceAssetId))
+  return (own('layout') ?? own('style'))?.position
 }
 
 export interface RenderAiReferenceCarouselResult {
@@ -1743,6 +1901,10 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     })
     if (!loaded.ok) return { ok: false, rendered: 0, total: 0, imageUrls: [], error: loaded.error }
     repaintSource = loaded.source
+    // ENG-2229 — a deck from the earlier test layout is never partly redone in the new one: refused before anything is spent.
+    if (repaintSource.deckLayout && repaintSource.deckLayout.version !== DECK_LAYOUT_VERSION) {
+      return { ok: false, rendered: 0, total: 0, imageUrls: [], error: DECK_OLD_LAYOUT_REDO_ERROR }
+    }
   }
   // ENG-983 — a repaint never places a photo a kept slide shows; ENG-453 — nor, when a redo asked for a
   // different picture, one the redone slide showed.
@@ -2050,81 +2212,43 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     }
   }
 
-  // ENG-2229 — the deck layout: every slide's text-free picture, every word set by the compositor at one size.
+  // ENG-2229 — the deck layout (Andre, 21 Nov): every slide in its own style-set template, its words set by the
+  // compositor at one headline and body size for the inside slides and the cover's own, readable on what is behind them.
   const renderDeckLayoutSlides = async (): Promise<DeckLayoutRecord> => {
+    const source = repaintSource?.deckLayout
+    if (source && source.version !== DECK_LAYOUT_VERSION) throw new Error(DECK_OLD_LAYOUT_REDO_ERROR)
     const brandMarkUrl = context.input.theme.brandMarkUrl
     const logo = brandMarkUrl
       ? await downloadImageAsBase64(brandMarkUrl).then((downloaded) => (downloaded ? Buffer.from(downloaded.base64, 'base64') : undefined)).catch(() => undefined)
       : undefined
-    // The deck draws its words in their real boxes, as the template does: the painted allowances never apply.
     const meaning = context.copyMeaning ? { ...context.copyMeaning, painted: false } : undefined
-    const layoutContext: DeckLayoutContext = {
-      styleProfile: context.input.styleProfile,
-      theme: context.input.theme,
-      width: WIDTH,
-      height: HEIGHT,
-      ...(logo ? { logo } : {}),
-      ...(meaning ? { meaning } : {}),
-    }
+    const styleProfile = context.input.styleProfile
+    const canvas = { width: WIDTH, height: HEIGHT }
     const deckSlides = context.input.slides
     const indexes = repaintIndexes ?? deckSlides.map((_, index) => index)
     const positionAt = (index: number) => deckSlides[index].position
-    /** The words each slide is drawn with: the writer's, or the deck's shortened headline. */
-    const drawn = new Map<number, Pick<CarouselRenderSlide, 'headline' | 'highlightPhrase'>>()
-    const inputOf = (index: number): DeckSlideInput => ({ slide: { ...deckSlides[index], ...(drawn.get(index) ?? {}) } })
-    const sizeOf = (index: number) => (deckSlides[index].endCard ? 'end_card' : 'story')
-    const source = repaintSource?.deckLayout
-    // A repaint is drawn at its source's sizes, so its kept slides still match; a new deck takes the largest that fits.
-    const sized = () => {
-      if (source) {
-        const scale: DeckTypeScale = { headlinePx: source.headline_px, bodyPx: source.body_px }
-        const headlineOverflow = indexes.filter((index) => sizeOf(index) === 'story'
-          && !deckHeadlineFits(inputOf(index), scale, layoutContext)).map(positionAt)
-        const bodyOverflow = indexes.filter((index) => sizeOf(index) === 'story' && !headlineOverflow.includes(positionAt(index))
-          && !fitDeckSlide(inputOf(index), scale, layoutContext)).map(positionAt)
-        return { scale, headlineOverflow, bodyOverflow }
-      }
-      return fitDeckTypeScale(deckSlides.map((_, index) => inputOf(index)), layoutContext)
-    }
-    let fit = sized()
+    const indexOf = (position: number) => deckSlides.findIndex((slide) => slide.position === position)
 
-    // A headline too long for 2 lines at the smallest size gets ONE shorter rewrite (Andre, 20 Nov); never the
-    // operator's own words, and only with time left before the deadline.
-    const storedCopy = context.carouselCopy?.slides as Array<{ copy_policy?: { operator_fields?: unknown } } | undefined> | undefined
-    const operatorHeadline = (index: number) => (meaning?.exactCopy ? OPERATOR_WORDS_FIELDS : meaning?.operatorCopy
-      ? readOperatorWordFields(storedCopy?.[positionAt(index) - 1]?.copy_policy?.operator_fields)
-      : []).includes('headline')
-    const rewriteTime = () => params.deadlineAt === undefined || Date.now() + 45_000 <= params.deadlineAt
-    const shortenHeadline = async (index: number): Promise<void> => {
-      if (operatorHeadline(index) || !rewriteTime()) return
-      const slide = deckSlides[index]
-      const capacity = deckHeadlineCapacity(fit.scale.headlinePx, {
-        uppercase: deckSlideComposeParams(inputOf(index), fit.scale, layoutContext).archetype.headingUppercase === true,
-        width: WIDTH,
-      })
-      const rewritten = await rewriteCarouselCopyRemembering({ previousRefusal: null }, {
-        slide,
-        metric: { headlineLines: DECK_HEADLINE_OVERFLOW_LINES, bodyLines: 0, fitScale: 1, headlineOverflow: true },
-        profile: context.input.styleProfile,
-        articleTitle: context.articleTitle,
-        articleSummary: context.articleSummary,
-        reasons: ['headline_overfilled'],
-        siblingSlides: deckSlides.filter((other) => other.position !== slide.position)
-          .map((other) => ({ position: other.position, kind: other.kind, headline: other.headline, body: other.body })),
-        ...(meaning ? { meaning } : {}),
-        brandVoiceBrief: context.brandVoiceBrief,
-        layered: true,
-        headlineCapacity: capacity,
-      }).catch(() => null)
-      if (!rewritten?.headline || rewritten.headline.trim().split(/\s+/).length >= slide.headline.trim().split(/\s+/).length) return
-      // A shorter headline never loses a figure the slide stated: the third line is kept instead.
-      if (rewritten.droppedFigures?.length) return
-      const candidate = { headline: rewritten.headline, highlightPhrase: rewritten.highlightPhrase ?? undefined }
-      // Asked for the deck's size; kept if it fits 2 lines at least at the floor (a new deck then sizes again), or
-      // at the source's sizes on a repaint.
-      const target = source ? fit.scale : { headlinePx: DECK_TYPE_LIMITS.headlineFloorPx, bodyPx: DECK_TYPE_LIMITS.bodyFloorPx }
-      if (fitDeckSlide({ slide: { ...slide, ...candidate } }, target, layoutContext, { bodyMaxLines: DECK_BODY_OVERFLOW_LINES })) drawn.set(index, candidate)
-    }
+    // Each slide drawn from the style-set slide the style set assigns it, as the painted path's template slides are.
+    const routing = await buildCarouselReferenceManifests({
+      client: params.serviceClient,
+      input: context.input,
+      styleReferenceAssetIds: context.styleReferenceAssetIds,
+      adHocStyleReferenceUrls: context.adHocStyleReferenceUrls,
+      signedStyleReferenceUrls: context.signedStyleReferenceUrls,
+      ...(context.signedStyleReferenceIds ? { signedStyleReferenceIds: context.signedStyleReferenceIds } : {}),
+      mode: referenceMode,
+    }).catch(() => [] as CarouselReferenceManifest[])
+    const routed = deckSlides.map((slide, index): CarouselRenderSlide => {
+      const position = templateReferencePosition(routing[index], slide)
+      return position === undefined ? slide : { ...slide, routedReferencePosition: position }
+    })
+    const slotsOf = (slide: CarouselRenderSlide) => resolveCarouselCopySlots(styleProfile, slide, {
+      hasBrandMark: Boolean(brandMarkUrl?.trim()),
+      logoPlacement: context.input.theme.logoPlacement,
+      canvas,
+      ...(meaning ? { meaning } : {}),
+    })
 
     const pictureBytes = async (url: string): Promise<Buffer | undefined> => {
       const data = /^data:image\/[a-z+.-]+;base64,(.+)$/i.exec(url.trim())
@@ -2134,7 +2258,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     }
     type DeckPicture = { bytes?: Buffer; protect?: NormalizedBox[]; slide: CarouselRenderSlide; codes: string[]; rescued?: 'stock' | 'ai' }
     const pictureFor = async (index: number): Promise<DeckPicture> => {
-      const slide = deckSlides[index]
+      const slide = routed[index]
       if (slide.endCard) return { slide, codes: [] }
       const real = approvedPhotoBytes(slide)
       if (real) return { bytes: real, protect: await photoTextOf(real, slide.asset), slide, codes: [] }
@@ -2142,7 +2266,18 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       if (own) return { bytes: own, slide, codes: [] }
       // "No illustrations" with no real photo: text only, as asked (ENG-856); never a stand-in picture.
       if (paintsNoPictureByRequest(slide.asset.reasonCodes)) return { slide, codes: [] }
+      // A slide whose template has no picture box keeps its plain page.
+      if (!referenceSlideHasPictureBox(styleProfile, slide)) return { slide, codes: [] }
       const note = slideNotes.get(slide.position)
+      const band = storyPictureTextBand(resolveCarouselReferenceEntry(styleProfile, slide)?.layout, slide) ?? (() => {
+        // No measured layout: the band the template's own text boxes take.
+        const slots = slotsOf(slide)
+        const boxes = [slots.headline, slots.body].filter((slot) => slot.presence !== 'forbidden').map((slot) => slot.box)
+        if (boxes.length === 0) return undefined
+        const top = Math.max(0, Math.min(...boxes.map((box) => box.y)) - 0.03)
+        const bottom = Math.min(1, Math.max(...boxes.map((box) => box.y + box.height)) + 0.03)
+        return { top: Math.round(top * 100), bottom: Math.round(bottom * 100) }
+      })()
       const rescued = await rescueSlidePicture({
         slide,
         total: deckSlides.length,
@@ -2152,8 +2287,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         ...(params.deadlineAt === undefined ? {} : { deadlineAt: params.deadlineAt }),
         attribution: paintAttribution,
         avoidStock: rescuedStockPages,
-        // The words sit on the lower half: the picture keeps that band calm.
-        textBand: { top: 45, bottom: 95 },
+        // Where the template sets the words over the picture: the picture keeps that band calm.
+        ...(band && band !== 'outside' ? { textBand: band } : {}),
         pictureRegister: noPhotoPictureRegister({ photoPolicy: context.photoPolicy, noIllustrations: context.noIllustrations, reasonCodes: slide.asset.reasonCodes }),
       }).catch((error) => {
         console.warn('[ai-reference-carousel] deck layout: no picture for slide', { position: slide.position, error: error instanceof Error ? error.message : String(error) })
@@ -2165,73 +2300,157 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       }
       return { slide, codes: [DECK_NO_PICTURE_CODE] }
     }
-
-    // The pictures and the rewrites side by side: neither needs the other. Pictures are asked for a few at a time,
+    // Pictures first: whether a slide has one decides its layout (its picture box, or its plain page). A few at a time,
     // so a deck with no photos does not hit the providers' rate limits at once.
     const pictures = new Map<number, DeckPicture>()
+    const measured = repaintIndexes ? new Set(indexes) : new Set(deckSlides.map((_, index) => index))
+    const pictureIndexes = [...measured]
     let nextPicture = 0
-    const pictureWorker = async () => {
-      while (nextPicture < indexes.length) {
-        const index = indexes[nextPicture++]
+    await Promise.all(Array.from({ length: Math.min(DECK_PICTURE_CONCURRENCY, pictureIndexes.length) }, async () => {
+      while (nextPicture < pictureIndexes.length) {
+        const index = pictureIndexes[nextPicture++]
         pictures.set(index, await pictureFor(index))
       }
+    }))
+
+    /** The words each slide is drawn with: the writer's, or the deck's one shortened headline. */
+    const drawn = new Map<number, Pick<CarouselRenderSlide, 'headline' | 'highlightPhrase'>>()
+    const slideAt = (index: number): CarouselRenderSlide => ({ ...(pictures.get(index)?.slide ?? routed[index]), ...(drawn.get(index) ?? {}) })
+    const setHasCoverTemplate = (styleProfile.referenceSequence ?? []).some((entry) => entry.slideClass === 'cover')
+    const groupOf = (index: number): DeckSizeGroup => {
+      const slide = routed[index]
+      const templateClass = resolveCarouselReferenceEntry(styleProfile, slide)?.slideClass
+        ?? carouselSlideClassForArchetypeRole(slotsOf(slide).archetype.role)
+      return deckSizeGroup(slide, templateClass, { setHasCoverTemplate })
     }
-    await Promise.all([
-      Promise.all(Array.from({ length: Math.min(DECK_PICTURE_CONCURRENCY, indexes.length) }, pictureWorker)),
-      Promise.all(indexes.filter((index) => fit.headlineOverflow.includes(positionAt(index))).map(shortenHeadline)),
-    ])
-    // Shortened headlines may now share the deck's size search: a new deck sizes again.
-    if (drawn.size > 0) fit = sized()
+    const measure = (position: number, sizes: DeckTypeScale) => {
+      const index = indexOf(position)
+      return measureDeckTemplateSlide({ context, slide: slideAt(index), hasPicture: Boolean(pictures.get(index)?.bytes), headlinePx: sizes.headlinePx, bodyPx: sizes.bodyPx })
+    }
+    const coverCap = (index: number) => {
+      const slots = slotsOf(routed[index])
+      const own = slots.headline.typography?.sizePx ?? slots.archetype.headingSizePx
+      return Math.min(DECK_TYPE_LIMITS.coverHeadlineMaxPx, Math.max(DECK_TYPE_LIMITS.headlineCapPx, own))
+    }
+    // A redo is drawn at its source's sizes, so its kept slides still match; a new deck takes the largest that fits.
+    const sizeGroup = (group: 'cover' | 'inside'): DeckGroupScale => {
+      const members = [...measured].filter((index) => groupOf(index) === group)
+      const positions = members.map(positionAt)
+      const fixed: DeckTypeScale | undefined = source
+        ? group === 'cover'
+          ? { headlinePx: source.cover_headline_px ?? source.headline_px, bodyPx: source.cover_body_px ?? source.body_px }
+          : { headlinePx: source.headline_px, bodyPx: source.body_px }
+        : undefined
+      if (fixed) {
+        return {
+          scale: fixed,
+          naturalHeadlinePx: fixed.headlinePx,
+          headlineOverflow: positions.filter((position) => !measure(position, fixed).headline),
+          bodyOverflow: positions.filter((position) => !measure(position, fixed).body),
+        }
+      }
+      const caps = { headlinePx: group === 'cover' && members.length > 0 ? coverCap(members[0]) : DECK_TYPE_LIMITS.headlineCapPx, bodyPx: DECK_TYPE_LIMITS.bodyCapPx }
+      return fitDeckGroupScale(positions, measure, caps)
+    }
+    let scales = { cover: sizeGroup('cover'), inside: sizeGroup('inside') }
+
+    // A headline too long for its template box even at the minimum gets ONE shorter rewrite (Andre, 20 Nov); never the
+    // operator's own words, and only with time left before the deadline.
+    const storedCopy = context.carouselCopy?.slides as Array<{ copy_policy?: { operator_fields?: unknown } } | undefined> | undefined
+    const operatorHeadline = (index: number) => (meaning?.exactCopy ? OPERATOR_WORDS_FIELDS : meaning?.operatorCopy
+      ? readOperatorWordFields(storedCopy?.[positionAt(index) - 1]?.copy_policy?.operator_fields)
+      : []).includes('headline')
+    const rewriteTime = () => params.deadlineAt === undefined || Date.now() + 45_000 <= params.deadlineAt
+    const shortenHeadline = async (index: number, group: DeckGroupScale): Promise<void> => {
+      if (operatorHeadline(index) || !rewriteTime()) return
+      const slide = slideAt(index)
+      const slots = slotsOf(slide)
+      // Asked for, and kept at, the room its template box has at the minimum (a redo: at its source's size).
+      const target: DeckTypeScale = source ? group.scale : { headlinePx: DECK_TYPE_LIMITS.headlineFloorPx, bodyPx: DECK_TYPE_LIMITS.bodyFloorPx }
+      const capacity = deckHeadlineCapacity(target.headlinePx, {
+        uppercase: slots.archetype.headingUppercase === true,
+        boxWidthPx: slots.headline.box.width * WIDTH,
+        maxLines: slots.safeArea.slots.headline.budget.maxLines,
+      })
+      const rewritten = await rewriteCarouselCopyRemembering({ previousRefusal: null }, {
+        slide,
+        metric: { headlineLines: capacity.maxLines + 1, bodyLines: 0, fitScale: 1, headlineOverflow: true },
+        profile: styleProfile,
+        articleTitle: context.articleTitle,
+        articleSummary: context.articleSummary,
+        reasons: ['headline_overfilled'],
+        siblingSlides: deckSlides.filter((other) => other.position !== slide.position)
+          .map((other) => ({ position: other.position, kind: other.kind, headline: other.headline, body: other.body })),
+        ...(meaning ? { meaning } : {}),
+        brandVoiceBrief: context.brandVoiceBrief,
+        layered: true,
+        headlineCapacity: capacity,
+      }).catch(() => null)
+      if (!rewritten?.headline || rewritten.headline.trim().split(/\s+/).length >= slide.headline.trim().split(/\s+/).length) return
+      // A shorter headline never loses a figure the slide stated: the longer headline is kept instead.
+      if (rewritten.droppedFigures?.length) return
+      const candidate = { headline: rewritten.headline, highlightPhrase: rewritten.highlightPhrase ?? undefined }
+      drawn.set(index, candidate)
+      if (!measure(positionAt(index), target).headline) drawn.delete(index)
+    }
+    const overflowing = [...measured].filter((index) => {
+      const group = groupOf(index)
+      return group !== 'end_card' && scales[group].headlineOverflow.includes(positionAt(index))
+    })
+    if (overflowing.length > 0) {
+      await Promise.all(overflowing.map((index) => shortenHeadline(index, scales[groupOf(index) as 'cover' | 'inside'])))
+      // Shortened headlines join the size search: a new deck sizes again.
+      if (drawn.size > 0) scales = { cover: sizeGroup('cover'), inside: sizeGroup('inside') }
+    }
 
     const savedSlides: DeckLayoutSlideRecord[] = [...keptDeckSlides]
     const fileBase = `CarouselVariants/${params.runId}/${variant.id}`
     const publicUrl = (path: string) => params.serviceClient.storage.from('A47').getPublicUrl(path).data.publicUrl
-    const upload = async (path: string, png: Buffer) => {
-      const { error } = await uploadWithRetry(params.serviceClient, 'A47', path, png, { contentType: 'image/png', upsert: true })
+    const upload = async (path: string, bytes: Buffer, contentType = 'image/png') => {
+      const { error } = await uploadWithRetry(params.serviceClient, 'A47', path, bytes, { contentType, upsert: true })
       if (error) throw new Error(`deck layout upload failed (${path}): ${error.message}`)
       return publicUrl(path)
     }
     await Promise.all(indexes.map(async (index) => {
       const slideStartedAt = Date.now()
-      const picture = pictures.get(index)!
+      const picture = pictures.get(index) ?? { slide: routed[index], codes: [] }
       const position = positionAt(index)
-      const headlineOver = fit.headlineOverflow.includes(position)
-      const bodyOver = fit.bodyOverflow.includes(position)
-      // An end card is not part of the size search: its fixed lines take what room they need at the deck's size.
-      const endCard = Boolean(deckSlides[index].endCard)
-      const options = {
-        ...(headlineOver || endCard ? { headlineMaxLines: DECK_HEADLINE_OVERFLOW_LINES } : {}),
-        ...(bodyOver || endCard ? { bodyMaxLines: DECK_BODY_OVERFLOW_LINES } : {}),
+      const group = groupOf(index)
+      const scale = group === 'end_card' ? undefined : scales[group]
+      const headlineOver = Boolean(scale?.headlineOverflow.includes(position))
+      const bodyOver = Boolean(scale?.bodyOverflow.includes(position))
+      const slide = slideAt(index)
+      const composeOne = async (withPicture: boolean) => {
+        const bytes = withPicture ? picture.bytes : undefined
+        if (!scale) {
+          // An end card keeps its own fit in its template: its fixed lines are not story copy.
+          const result = await composeHtmlFallbackSlide({
+            context, slide: bytes ? slide : { ...slide, resolvedImageUrl: undefined }, logo, keepBody: true, strictLegibility: true,
+            ...(bytes ? { picture: bytes } : {}),
+            ...(params.deadlineAt === undefined ? {} : { deadlineAt: params.deadlineAt }),
+          })
+          return { result, fit: 'deck_size' as DeckTemplateFit }
+        }
+        return composeDeckTemplateSlide({
+          context, slide, logo,
+          ...(bytes ? { picture: bytes, ...(picture.protect?.length ? { pictureProtect: picture.protect } : {}) } : {}),
+          headlinePx: scale.scale.headlinePx,
+          bodyPx: scale.scale.bodyPx,
+          floor: { headlinePx: DECK_TYPE_LIMITS.headlineFloorPx, bodyPx: DECK_TYPE_LIMITS.bodyFloorPx },
+          ...(params.deadlineAt === undefined ? {} : { deadlineAt: params.deadlineAt }),
+        })
       }
-      const input: DeckSlideInput = {
-        slide: { ...picture.slide, ...(drawn.get(index) ?? {}) },
-        ...(picture.bytes ? { picture: picture.bytes } : {}),
-        ...(picture.protect?.length ? { photoProtect: picture.protect } : {}),
-      }
-      const composeAndUpload = async (withInput: DeckSlideInput) => {
-        const lines = fitDeckSlide(withInput, fit.scale, layoutContext, options)
-        const composeParams = deckSlideComposeParams(withInput, fit.scale, layoutContext, { ...options, ...(lines ? { lines } : {}) })
-        const composed = await composeSatoriCarouselSlide(composeParams)
-        const url = await upload(`${fileBase}/slide-${index + 1}.png`, composed.composite)
-        const backgroundUrl = await upload(`${fileBase}/slide-${index + 1}-bg.png`, composed.background)
-        const pictureUrl = composed.picture ? await upload(`${fileBase}/slide-${index + 1}-picture.png`, composed.picture) : undefined
-        return { composeParams, composed, url, backgroundUrl, pictureUrl }
-      }
-      // One slide that cannot be composed (a damaged picture) is drawn on the brand colour; one that still fails is
-      // left out, so the version is incomplete, never the whole deck lost.
-      let drawnSlide: Awaited<ReturnType<typeof composeAndUpload>>
+      // One slide that cannot be composed (a damaged picture) is drawn with no picture; one that still fails is left
+      // out, so the version is incomplete, never the whole deck lost.
+      let composed: Awaited<ReturnType<typeof composeOne>>
       let pictureDropped = false
       try {
-        drawnSlide = await composeAndUpload(input)
+        composed = await composeOne(true)
       } catch (error) {
         console.warn('[ai-reference-carousel] deck layout: slide could not be composed', { position, error: error instanceof Error ? error.message.slice(0, 200) : String(error) })
-        if (!input.picture) {
-          slideMetadata[index] = { position, status: 'failed', reason_codes: ['deck_slide_failed'], model: 'deck', error: error instanceof Error ? error.message.slice(0, 200) : String(error) }
-          paintProgress.slideFinished()
-          return
-        }
         try {
-          drawnSlide = await composeAndUpload({ slide: input.slide })
+          if (!picture.bytes) throw error
+          composed = await composeOne(false)
           pictureDropped = true
         } catch (retryError) {
           slideMetadata[index] = { position, status: 'failed', reason_codes: ['deck_slide_failed'], model: 'deck', error: retryError instanceof Error ? retryError.message.slice(0, 200) : String(retryError) }
@@ -2239,52 +2458,97 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           return
         }
       }
-      const { composeParams, composed, url, backgroundUrl, pictureUrl } = drawnSlide
+      const { result, fit: wordsFit } = composed
+      // What the template's own fit did to the words, when it ran (an end card, an unmatched slide): on the record, the
+      // review codes and the export's metric, as for the painted path's template slides.
+      const composeParts = templateComposeRecord(result)
+      const url = await upload(`${fileBase}/slide-${index + 1}.png`, result.composite)
+      const backgroundUrl = await upload(`${fileBase}/slide-${index + 1}-bg.png`, result.background)
+      // The picture as given (not cropped): a redraw lays it in the template again.
+      const pictureUrl = picture.bytes && !pictureDropped
+        ? await upload(`${fileBase}/slide-${index + 1}-picture.jpg`, await sharp(picture.bytes).rotate().jpeg({ quality: 90 }).toBuffer(), 'image/jpeg').catch(() => undefined)
+        : undefined
       urls[index] = url
       models.add('deck')
-      // The editable export lays its words on this background, which already carries the fade: no panel of its own.
-      fallbackLayoutMetrics.push({ position, backgroundUrl, textBackdropPainted: true })
+      const referencePosition = slide.routedReferencePosition
+      fallbackLayoutMetrics.push({
+        position,
+        backgroundUrl,
+        ...(referencePosition === undefined ? {} : { referencePosition }),
+        ...composeParts.metric,
+      })
+      const metrics = result.metrics
       savedSlides.push({
         position,
         ...(pictureUrl ? { picture_url: pictureUrl } : {}),
-        manifest: deckSlideManifest({ position, variantId: variant.id, backgroundUrl, ...(brandMarkUrl && logo ? { logoUrl: brandMarkUrl } : {}), composed, composeParams }),
+        manifest: deckSlideManifest({
+          position, variantId: variant.id, backgroundUrl, ...(brandMarkUrl && logo ? { logoUrl: brandMarkUrl } : {}),
+          composed: { textItems: result.textItems ?? [], metrics: metrics! },
+          canvas: { width: WIDTH, height: HEIGHT, background: context.input.theme.background },
+          slotTypes: (() => {
+            const slots = slotsOf(slide)
+            const typeOf = (slot: typeof slots.headline, resolved: typeof slots.safeArea.slots.headline) => ({
+              ...(slot.typography ? { lineHeight: slot.typography.lineHeight, letterSpacingEm: slot.typography.letterSpacingEm } : {}),
+              maxLines: resolved.budget.maxLines,
+            })
+            return { headline: typeOf(slots.headline, slots.safeArea.slots.headline), body: typeOf(slots.body, slots.safeArea.slots.body) }
+          })(),
+        }),
       })
       const shortened = drawn.get(index)
-      const cut = Boolean(composed.metrics.headline?.truncated || composed.metrics.body?.truncated)
+      const cut = Boolean(metrics?.headline?.truncated || metrics?.body?.truncated)
+      // Only a slide drawn at its template's own fit can end up under the readable minimum: it is held for a person.
+      const tooSmall = scale !== undefined && Boolean(
+        (metrics?.headline && metrics.headline.fontSizePx < DECK_TYPE_LIMITS.headlineFloorPx - 0.5)
+        || (metrics?.body && metrics.body.fontSizePx < DECK_TYPE_LIMITS.bodyFloorPx - 0.5),
+      )
       slideMetadata[index] = {
         position,
         status: 'needs_review',
         reason_codes: Array.from(new Set([
           ...picture.codes,
-          ...(pictureDropped ? [DECK_NO_PICTURE_CODE] : []),
-          ...(composed.metrics.underCopyGradient && 'refused' in composed.metrics.underCopyGradient ? [DECK_FADE_REFUSED_CODE] : []),
+          ...(pictureDropped || result.photoDropped ? [DECK_NO_PICTURE_CODE] : []),
           ...(shortened ? [DECK_HEADLINE_SHORTENED_CODE] : []),
           ...(headlineOver ? [DECK_HEADLINE_OVERFLOW_CODE] : []),
           ...(bodyOver ? [DECK_BODY_OVERFLOW_CODE] : []),
           ...(cut ? [DECK_WORDS_CUT_CODE] : []),
+          ...(wordsFit === 'floor_size' || wordsFit === 'template_own' ? [DECK_SIZE_UNMATCHED_CODE] : []),
+          ...(wordsFit === 'over_template' ? [DECK_TEXT_OVER_TEMPLATE_CODE] : []),
+          ...(tooSmall ? [DECK_WORDS_TOO_SMALL_CODE] : []),
+          ...composeParts.codes,
+          ...(metrics && !deckWordsReadable(metrics.colorsUsed) ? [DECK_WORDS_LOW_CONTRAST_CODE] : []),
           ...(picture.rescued ? [picture.rescued === 'stock' ? 'rescue_stock_photo' : 'rescue_ai_picture'] : []),
-          ...contentAssetReviewCodes(input.slide as CarouselRenderSlide),
+          ...contentAssetReviewCodes(slide),
         ])),
         model: 'deck',
         requested_model: 'deck_layout',
-        headline_font_px: composed.metrics.headline?.fontSizePx ?? null,
-        body_font_px: composed.metrics.body?.fontSizePx ?? null,
-        deck_lines: { headline: composed.metrics.headline?.lines ?? 0, body: composed.metrics.body?.lines ?? 0 },
-        // `carousel_copy` keeps the writer's words; the slide shows these (as a template slide's `drawn_copy`).
-        ...(shortened ? { drawn_copy: { headline: shortened.headline, ...(shortened.highlightPhrase ? { highlightPhrase: shortened.highlightPhrase } : {}) } } : {}),
-        content_asset: contentAssetRecord(input.slide as CarouselRenderSlide),
+        deck_group: group,
+        deck_fit: wordsFit,
+        ...(referencePosition === undefined ? {} : { reference_position: referencePosition }),
+        headline_font_px: metrics?.headline?.fontSizePx ?? null,
+        body_font_px: metrics?.body?.fontSizePx ?? null,
+        deck_lines: { headline: metrics?.headline?.lines ?? 0, body: metrics?.body?.lines ?? 0 },
+        ...composeParts.fields,
+        // `carousel_copy` keeps the writer's words; the slide shows these (as a template slide's `drawn_copy`): the
+        // template's own fit when it changed them, else the deck's shortened headline.
+        ...(result.drawnCopy ? { drawn_copy: result.drawnCopy } : shortened ? { drawn_copy: { headline: shortened.headline, ...(shortened.highlightPhrase ? { highlightPhrase: shortened.highlightPhrase } : {}) } } : {}),
+        content_asset: contentAssetRecord(slide),
         ...(picture.slide.asset?.assetType === 'ai_fallback' && picture.slide.asset.imageRegister === 'photographic' ? { picture_register: 'photographic' } : {}),
         ...(picture.rescued ? { rescue_picture: picture.rescued } : {}),
-        colors_used: composed.metrics.colorsUsed,
-        fonts_used: composed.metrics.fontsUsed,
+        ...(metrics ? { colors_used: metrics.colorsUsed, fonts_used: metrics.fontsUsed } : {}),
         timing_ms: { total: Date.now() - slideStartedAt },
       }
       paintProgress.slideFinished()
     }))
+    const coverPositions = deckSlides.map((_, index) => index).filter((index) => groupOf(index) === 'cover')
+    const hasInside = deckSlides.some((_, index) => groupOf(index) === 'inside')
+    // No inside slides: the record's inside sizes are the cover's, so slides added later by a redo match it.
+    const insideScale = hasInside || coverPositions.length === 0 ? scales.inside.scale : scales.cover.scale
     return {
       version: DECK_LAYOUT_VERSION,
-      headline_px: fit.scale.headlinePx,
-      body_px: fit.scale.bodyPx,
+      headline_px: insideScale.headlinePx,
+      body_px: insideScale.bodyPx,
+      ...(coverPositions.length > 0 ? { cover_headline_px: scales.cover.scale.headlinePx, cover_body_px: scales.cover.scale.bodyPx } : {}),
       slides: savedSlides.sort((a, b) => a.position - b.position),
     }
   }
@@ -2339,6 +2603,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       adHocStyleReferenceUrls: context.adHocStyleReferenceUrls,
       // ENG-808 — the URLs the warm-up prepared, so each slide finds its references ready.
       signedStyleReferenceUrls: context.signedStyleReferenceUrls,
+      ...(context.signedStyleReferenceIds ? { signedStyleReferenceIds: context.signedStyleReferenceIds } : {}),
       contentReferenceUrls,
       mode: referenceMode,
     })
@@ -2525,8 +2790,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       // style reference. Only a brand style set's reference (one with an asset id: the profile's
       // positions are that set's); an operator's attached style keeps today's routing. End cards keep
       // their own look.
-      const ownReference = (role: 'layout' | 'style') => manifest.entries.find((entry) => entry.role === role && !isDeckReference(entry) && Boolean(entry.sourceAssetId))
-      const referencePosition = rescue.slide.endCard ? undefined : (ownReference('layout') ?? ownReference('style'))?.position
+      const referencePosition = templateReferencePosition(manifest, rescue.slide)
       let slide: CarouselRenderSlide = referencePosition === undefined ? rescue.slide : { ...rescue.slide, routedReferencePosition: referencePosition }
       // ENG-2038 (Andre, 11 Nov: "No slide should be empty or have no images") — a picture slide the
       // template would draw with no picture gets one first: a Pexels photo, else a photo-style AI picture.
@@ -4012,7 +4276,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           const attempts: Array<Record<string, unknown>> = []
           const firstCheck = await checkWindowOf(normalized, windowPlan.window, result.model)
           attempts.push(photoWindowAttemptRecord(firstCheck, 'first'))
-          let outcome: 'window' | 'window_height_repainted' | 'window_repainted' | 'hard_composite' | 'full_bleed_composite'
+          let outcome: 'window' | 'window_height_repainted' | 'window_repainted' | 'hard_composite' | 'full_bleed_composite' | 'window_moved'
           /** ENG-891 — the shipped window, when it stops well short of the spot it was asked for. */
           let windowShort: Record<string, unknown> | null = null
           // ENG-984 — a full-bleed spot (the photo is the whole slide, the copy on it): the painter keeps
@@ -4031,6 +4295,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             underCopyTried.add(paint)
             // ENG-2208 — which paint each refusal was on, when it is not the first.
             const tag = of ? { paint: of } : {}
+            /** ENG-2239 — words the close-up re-read recovered on this composite, kept on its one audit entry. */
+            let rereadRecovered: string[] | null = null
             // ENG-1893 — one photo under the copy over the FIRST spot would leave the other windows' key on
             // the slide: a several-window slide keeps its (short) window composite instead.
             if (windowPlan.spots.length > 1) {
@@ -4073,24 +4339,43 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             const worker = ocr?.worker
             if (worker && paint.geometry.status !== 'unmeasured') {
               const brand = await brandWordTokens()
-              const lost = await worker.recognize(finish.png, {}, { blocks: true })
-                .then((read) => copyWordsLostInPaste(paint.paintedWords, collectPaintedWords(read).map((word) => word.text), expectedLines, brand))
+              const compositeWords = await worker.recognize(finish.png, {}, { blocks: true })
+                .then((read) => collectPaintedWords(read))
                 .catch(() => null)
-              if (lost && lost.length > 0) {
-                attempts.push({ attempt: 'full_bleed_composite', refused: 'copy_lost_in_paste', lost, ...tag })
-                return null
+              const lost = compositeWords
+                ? copyWordsLostInPaste(paint.paintedWords, compositeWords.map((word) => word.text), expectedLines, brand)
+                : null
+              if (compositeWords && lost && lost.length > 0) {
+                // ENG-2239 — the whole-slide read misses clear words over a photo or in a highlight box; the appearances
+                // it lost are read again close up before the paste is refused. A faded (ghosted) word still fails.
+                let rereadFailed = false
+                // The close-ups spend OCR time: only while the slide still has room for its fallback rungs.
+                const rereadRoom = slideLeftMs() >= FALLBACK_RUNG_RESERVE_MS + WORD_CHECK_MIN_TIMEOUT_MS
+                const stillLost = !rereadRoom ? lost : await rereadLostCopyWords({ worker, painted: paint.png, composite: finish.png, compositeWords, ...(paint.paintedWordBoxes ? { paintedWordBoxes: paint.paintedWordBoxes } : {}), lost })
+                  .catch((error) => {
+                    rereadFailed = true
+                    console.warn('[ai-reference-carousel] close-up re-read failed; the composite is refused as before', { runId: params.runId, error: error instanceof Error ? error.message : String(error) })
+                    return lost
+                  })
+                if (stillLost.length > 0) {
+                  attempts.push({ attempt: 'full_bleed_composite', refused: 'copy_lost_in_paste', lost, ...(stillLost.length < lost.length ? { still_lost: stillLost } : {}), ...(rereadFailed ? { reread_failed: true } : {}), ...(!rereadRoom ? { reread_skipped: 'no_time' } : {}), ...tag })
+                  return null
+                }
+                // Recorded on this composite's one entry: its refusal below, or the note when it ships.
+                rereadRecovered = lost
               }
             }
             const pasted = await checkWords({ ...paint, png: finish.png })
             recordWordAttempt('full_bleed_composite', pasted)
             if (pasted.check.status === 'mismatch' && (pasted.check.missing.length > 0 || pasted.check.misspelled.length > 0)) {
-              attempts.push({ attempt: 'full_bleed_composite', refused: 'words_after_paste', ...pastedWordsDetail(pasted.check), ...tag })
+              attempts.push({ attempt: 'full_bleed_composite', refused: 'words_after_paste', ...pastedWordsDetail(pasted.check), ...(rereadRecovered ? { reread_recovered: rereadRecovered } : {}), ...tag })
               return null
             }
             if (pasted.check.status === 'unavailable') {
-              attempts.push({ attempt: 'full_bleed_composite', refused: 'words_unread', ...tag })
+              attempts.push({ attempt: 'full_bleed_composite', refused: 'words_unread', ...(rereadRecovered ? { reread_recovered: rereadRecovered } : {}), ...tag })
               return null
             }
+            if (rereadRecovered) attempts.push({ attempt: 'full_bleed_composite', reread_recovered: rereadRecovered, ...tag })
             return { finish, words: pasted }
           }
           /**
@@ -4179,6 +4464,24 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             }
           } else {
             let repaint: { result: GraphicImageResult; normalized: NormalizedPaintedSlide; check: PhotoWindowCheck; words: SettledPaintedWordCheck | null } | null = null
+            /**
+             * ENG-2239 — the paints a photo window gave up on, kept beside the row as evidence (never as the slide), so
+             * a slide that went to the template can be looked at. As `text_outside_safe_area` keeps its paint. Never throws.
+             */
+            const windowEvidence = async (): Promise<Record<string, string>> => {
+              const kept: Record<string, string> = {}
+              for (const [name, png] of [['first', normalized.png], ['repaint', repaint?.normalized.png]] as const) {
+                if (!png) continue
+                const path = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}-window-${name}.png`
+                try {
+                  const { error } = await uploadWithRetry(params.serviceClient, 'A47', path, png, { contentType: 'image/png', upsert: true })
+                  if (!error) kept[name] = params.serviceClient.storage.from('A47').getPublicUrl(path).data.publicUrl
+                } catch {
+                  // Evidence only: a failed upload never changes the slide.
+                }
+              }
+              return kept
+            }
             const repaintLeftMs = slideLeftMs()
             // As ENG-889's copy repaint: the repaint leaves its own word check's floor (review, 1 Oct).
             if (repaintLeftMs < FALLBACK_RUNG_RESERVE_MS + WORD_CHECK_MIN_TIMEOUT_MS) {
@@ -4231,6 +4534,14 @@ async function renderAiReferenceCarouselForRunInScope(params: {
                 repaintUnderRefused = repaintUnder === null
               }
             }
+            // Review — a repaint carries the photo only when its words were read and are the better ones: an unread
+            // repaint would ship under the first paint's word verdict.
+            // The paint with the better words carries the photo, in its moved window here or pasted in below: the first
+            // paint's moved window never ships its worse words over a repaint with the right ones.
+            const betterWorded = repaint && repaintPreferred
+              ? repaint
+              : { result, normalized, check: firstCheck, words: null }
+            const movedWindow = photoWindowMovedUsable(betterWorded.check) ? betterWorded : null
             if (repaint && repaintWindowKept) {
               ;({ result, normalized } = repaint)
               painted = result
@@ -4256,11 +4567,19 @@ async function renderAiReferenceCarouselForRunInScope(params: {
               painted = result
               outcome = shipUnderCopy(repaintUnder, repaint.words!.check, 'repaint_gate_failed')
               attempts.push({ attempt: 'full_bleed_composite', paint: 'repaint', shipped: true })
+            } else if (movedWindow) {
+              // ENG-2239 — the window failed only for its place: the photo goes into the clean window the
+              // painter left (the paint with the better words first), with a review note that it moved.
+              ;({ result, normalized } = movedWindow)
+              painted = result
+              if (movedWindow.words) wordCheck = movedWindow.words.check
+              wordChecked = normalized
+              windowFinish = await compositeApprovedPhoto({ png: normalized.png, check: movedWindow.check, photo: windowPlan.photo, photoText: await photoTextOf(windowPlan.photo, slide.asset), morePhotos: await morePhotosWithText(), spots: windowPlan.spots, treatment })
+              outcome = 'window_moved'
+              attempts.push({ attempt: 'moved_window', paint: movedWindow === repaint ? 'repaint' : 'first', shipped: true })
             } else {
               // No paint has both: the one with the better words carries the photo, pasted in.
-              const base = repaint && repaintPreferred
-                ? repaint
-                : { result, normalized, check: firstCheck, words: null }
+              const base = betterWorded
               const hard = await hardCompositeApprovedPhoto({
                 png: base.normalized.png,
                 check: base.check,
@@ -4285,14 +4604,14 @@ async function renderAiReferenceCarouselForRunInScope(params: {
                 recordWordAttempt('hard_composite', pasted)
                 if (pasted.check.status === 'mismatch' && (pasted.check.missing.length > 0 || pasted.check.misspelled.length > 0)) {
                   attempts.push({ attempt: 'hard_composite', refused: 'words_after_paste', ...pastedWordsDetail(pasted.check) })
-                  photoWindowRecord = { ...photoWindowRecord, outcome: 'template', fallback_reason: 'gate_failed', attempts, key: windowPlan.window.key }
+                  photoWindowRecord = { ...photoWindowRecord, outcome: 'template', fallback_reason: 'gate_failed', attempts, key: windowPlan.window.key, painted_urls: await windowEvidence() }
                   throw new PhotoPlacedInTemplate('the hard composite covered or changed the copy')
                 }
                 // ENG-2208 — after the repaint's full-bleed paste was refused, an unread hard composite
                 // never ships: the template, as before that paste was tried.
                 if (repaintUnderRefused && pasted.check.status === 'unavailable') {
                   attempts.push({ attempt: 'hard_composite', refused: 'words_unread' })
-                  photoWindowRecord = { ...photoWindowRecord, outcome: 'template', fallback_reason: 'gate_failed', attempts, key: windowPlan.window.key }
+                  photoWindowRecord = { ...photoWindowRecord, outcome: 'template', fallback_reason: 'gate_failed', attempts, key: windowPlan.window.key, painted_urls: await windowEvidence() }
                   throw new PhotoPlacedInTemplate('the hard composite\'s words could not be read')
                 }
               }
@@ -4309,7 +4628,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
               } else {
                 attempts.push({ attempt: 'hard_composite', refused: hard.refused })
                 // ENG-986 — a real photo is never repainted: the template places it untouched.
-                photoWindowRecord = { ...photoWindowRecord, outcome: 'template', fallback_reason: 'gate_failed', attempts, key: windowPlan.window.key }
+                photoWindowRecord = { ...photoWindowRecord, outcome: 'template', fallback_reason: 'gate_failed', attempts, key: windowPlan.window.key, painted_urls: await windowEvidence() }
                 throw new PhotoPlacedInTemplate(`photo window failed (${firstCheck.gate.reasons.join(', ')}); a real photo is never repainted`)
               }
             }

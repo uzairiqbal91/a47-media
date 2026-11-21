@@ -1250,6 +1250,11 @@ export const carouselStyleProfileSchema = z.object({
   /** Exact selection fingerprint; prevents a slow stale scan from being reused for new assets. */
   referenceAssetIds: z.array(z.string().uuid()).max(20).default([]),
   /**
+   * ENG-2238 — the asset id at each `referenceSequence` position: the selected pictures that LOADED, in order. Equal to
+   * `referenceAssetIds` unless a picture failed to load; read a position's picture from here, never from the selection.
+   */
+  referencePositionAssetIds: z.array(z.string().uuid()).max(20).optional(),
+  /**
    * Explicit operator assignments: one per selected picture. Three for a seed set (one per class);
    * up to the selection cap for a reference SET, whose middle is many content slides (ENG-785).
    */
@@ -1403,21 +1408,75 @@ export function referenceLedStyleProfile(brandProfile: CarouselStyleProfile): Ca
   }
 }
 
+/** The most slide archetypes a profile holds (`carouselStyleProfileSchema`). */
+const MAX_SLIDE_ARCHETYPES = 8
+const REQUIRED_ARCHETYPE_ROLES: CarouselArchetypeRole[] = [
+  'cover', 'photo_explainer', 'text_editorial', 'screenshot_card', 'close_cta',
+]
+
+/**
+ * Every category a carousel needs has an archetype: the set's own where it has one, else the house fallback.
+ *
+ * ENG-2236 — a set read as 8 archetypes that still missed a category went over the limit of 8 once the fallbacks were
+ * added, and the whole carousel failed before painting ("Design 14 Bold Narrative Editorial", 21 Nov). Now the profile
+ * keeps one archetype per category (the one its reference slides use, if any, else its first), plus as many of its
+ * other archetypes as fit, those its reference slides use first. `referenceCount`: how many reference pictures were
+ * read; a sequence entry past it is not a real slide and does not count as use. Pure.
+ */
 export function ensureCarouselCategoryFallbacks(
   profile: CarouselStyleProfile,
+  options: { referenceCount?: number } = {},
 ): CarouselStyleProfile {
-  const roles = new Set(profile.slideArchetypes.map((archetype) => archetype.role))
-  const requiredRoles: CarouselArchetypeRole[] = [
-    'cover', 'photo_explainer', 'text_editorial', 'screenshot_card', 'close_cta',
-  ]
-  const additions = requiredRoles.flatMap((role) => {
-    if (roles.has(role)) return []
+  // One archetype per id (the vision output is not de-duplicated), in the set's own order.
+  const seenIds = new Set<string>()
+  const archetypes = profile.slideArchetypes.filter((archetype) => {
+    if (seenIds.has(archetype.id)) return false
+    seenIds.add(archetype.id)
+    return true
+  })
+  const used = new Set((profile.referenceSequence ?? [])
+    .filter((entry) => options.referenceCount === undefined || entry.position <= options.referenceCount)
+    .map((entry) => entry.archetypeId))
+  const additions = REQUIRED_ARCHETYPE_ROLES.flatMap((role) => {
+    if (archetypes.some((archetype) => archetype.role === role)) return []
     const fallback = defaultSlideArchetypes.find((candidate) => candidate.role === role)
-    return fallback ? [{ ...fallback, ...(profile.colors ? { colors: profile.colors } : {}) }] : []
+    if (!fallback) return []
+    // A house fallback whose id the set already uses for another archetype gets its own, or a lookup by id finds the
+    // wrong one.
+    const id = seenIds.has(fallback.id) ? `${fallback.id}-fallback` : fallback.id
+    return [{ ...fallback, id, ...(profile.colors ? { colors: profile.colors } : {}) }]
+  })
+  if (archetypes.length + additions.length <= MAX_SLIDE_ARCHETYPES) {
+    return carouselStyleProfileSchema.parse({ ...profile, slideArchetypes: [...archetypes, ...additions] })
+  }
+  const anchors = new Set<number>()
+  for (const role of new Set(archetypes.map((archetype) => archetype.role))) {
+    const ofRole = archetypes.map((archetype, index) => ({ archetype, index })).filter(({ archetype }) => archetype.role === role)
+    anchors.add((ofRole.find(({ archetype }) => used.has(archetype.id)) ?? ofRole[0]).index)
+  }
+  const room = MAX_SLIDE_ARCHETYPES - anchors.size - additions.length
+  const extras = archetypes
+    .map((archetype, index) => ({ archetype, index }))
+    .filter(({ index }) => !anchors.has(index))
+    .sort((left, right) => Number(used.has(right.archetype.id)) - Number(used.has(left.archetype.id)) || left.index - right.index)
+    .slice(0, Math.max(0, room))
+    .map(({ index }) => index)
+  const keep = new Set([...anchors, ...extras])
+  // A reference slide whose own archetype made room keeps its kind: it points at the kept archetype of the same role,
+  // not the generic middle one (a photo slide was rebuilt with a text layout).
+  const anchorOfRole = new Map([...anchors].map((index) => [archetypes[index].role, archetypes[index].id]))
+  const roleOf = new Map(archetypes.map((archetype) => [archetype.id, archetype.role]))
+  const keptIds = new Set(archetypes.filter((_, index) => keep.has(index)).map((archetype) => archetype.id))
+  const referenceSequence = profile.referenceSequence?.map((entry) => {
+    if (keptIds.has(entry.archetypeId)) return entry
+    const role = roleOf.get(entry.archetypeId)
+    const replacement = role ? anchorOfRole.get(role) : undefined
+    return replacement ? { ...entry, archetypeId: replacement } : entry
   })
   return carouselStyleProfileSchema.parse({
     ...profile,
-    slideArchetypes: [...profile.slideArchetypes, ...additions],
+    slideArchetypes: [...archetypes.filter((_, index) => keep.has(index)), ...additions],
+    ...(referenceSequence ? { referenceSequence } : {}),
   })
 }
 
@@ -1706,14 +1765,17 @@ export function normalizeCarouselReferenceSequence(
   })
 }
 
+/** `loadedIds`: the asset ids of the pictures that loaded, in order — the list `referenceSequence` positions count. */
 function applyExplicitReferenceAssignments(
   profile: CarouselStyleProfile,
-  selectedIds: string[],
+  loadedIds: string[],
   assignments: CarouselStyleReferenceAssignment[],
 ): CarouselStyleProfile {
   if (assignments.length === 0) return profile
   const assignmentByPosition = new Map(
-    assignments.map((assignment) => [selectedIds.indexOf(assignment.assetId) + 1, assignment]),
+    assignments
+      .filter((assignment) => loadedIds.includes(assignment.assetId))
+      .map((assignment) => [loadedIds.indexOf(assignment.assetId) + 1, assignment]),
   )
   const preferredArchetype = (slideClass: CarouselReferenceSlideClass) => {
     if (slideClass === 'cover') {
@@ -2160,15 +2222,20 @@ export async function resolveCarouselStyleProfile(
 
   let profile = DEFAULT_CAROUSEL_STYLE_PROFILE
   let styleVisionSucceeded = false
-  const selectedReferenceUrls = await loadSelectedStyleReferenceUrls(
+  const loadedReferences = await loadSelectedStyleReferences(
     selectedIds.filter((id): id is string => typeof id === 'string'),
     serviceClient,
   )
+  const selectedReferenceUrls = loadedReferences.map((reference) => reference.url)
+  // ENG-2238 — positions count the pictures that loaded: a picture that failed must not shift an assignment onto
+  // its neighbour, and an assignment for a picture that failed is not placed at all.
+  const loadedIds = loadedReferences.map((reference) => reference.id)
+  const loadedAssignments = referenceAssignments.filter((assignment) => loadedIds.includes(assignment.assetId))
   if (selectedReferenceUrls.length > 0 && process.env.OPENROUTER_API_KEY) {
     try {
-      const assignmentInstruction = referenceAssignments.length > 0
-        ? ` Operator assignments are authoritative: ${referenceAssignments.map((assignment) =>
-            `image ${selectedIds.indexOf(assignment.assetId) + 1} = ${assignment.slideClass}`
+      const assignmentInstruction = loadedAssignments.length > 0
+        ? ` Operator assignments are authoritative: ${loadedAssignments.map((assignment) =>
+            `image ${loadedIds.indexOf(assignment.assetId) + 1} = ${assignment.slideClass}`
           ).join(', ')}.`
         : ''
       const raw = await callOpenRouterVision(
@@ -2203,17 +2270,18 @@ export async function resolveCarouselStyleProfile(
     }
   }
 
-  profile = ensureCarouselCategoryFallbacks(profile)
+  profile = ensureCarouselCategoryFallbacks(profile, { referenceCount: selectedReferenceUrls.length })
   profile = normalizeCarouselReferenceSequence(profile, selectedReferenceUrls.length)
   profile = applyExplicitReferenceAssignments(
     profile,
-    selectedIds,
-    referenceAssignments,
+    loadedIds,
+    loadedAssignments,
   )
   profile = carouselStyleProfileSchema.parse({
     ...profile,
     referenceKind,
     referenceAssetIds: selectedIds,
+    referencePositionAssetIds: loadedIds,
     referenceAssignments,
   })
 
@@ -2221,11 +2289,12 @@ export async function resolveCarouselStyleProfile(
   // The model repeatedly called a reference with a black lower panel "full bleed" and invented
   // neon #00ff00 instead of reading the actual teal. In a multi-seed set, only the explicitly
   // assigned cover may control cover geometry; another seed may still supply palette evidence.
-  const assignedCoverIndex = referenceAssignments.findIndex(
+  // ENG-2238 — an assigned cover that failed to load does not count: another picture is never measured as the cover.
+  const assignedCoverIndex = loadedAssignments.findIndex(
     (assignment) => assignment.slideClass === 'cover',
   )
   const measuredIndex = assignedCoverIndex >= 0
-    ? selectedIds.indexOf(referenceAssignments[assignedCoverIndex].assetId)
+    ? loadedIds.indexOf(loadedAssignments[assignedCoverIndex].assetId)
     : 0
   const measuredIsCover = !isSeedSetReferenceKind(referenceKind) || assignedCoverIndex >= 0
   const measured = await measureSelectedCover(selectedReferenceUrls[measuredIndex])
@@ -2764,10 +2833,23 @@ export async function loadSelectedStyleReferenceUrls(
   selectedIds: string[],
   serviceClient: SupabaseClient,
 ): Promise<string[]> {
+  return (await loadSelectedStyleReferences(selectedIds, serviceClient)).map((reference) => reference.url)
+}
+
+/**
+ * ENG-2238 — the selected pictures that loaded, each with its asset id, in selection order. A picture that is missing
+ * or cannot be signed is left out, so every position (1-based) counts loaded pictures: an operator's assignment must
+ * be placed with `id`, never with its index in the full selection.
+ */
+export async function loadSelectedStyleReferences(
+  selectedIds: string[],
+  serviceClient: SupabaseClient,
+): Promise<Array<{ id: string; url: string }>> {
   if (selectedIds.length === 0) return []
-  // No usability filter here: every consumer indexes these URLs by position against
-  // `selectedIds`, so a shorter list silently misroutes the cover and the sequence. ENG-705's rule
+  // No usability filter here: a shorter list shifts every later picture's position. ENG-705's rule
   // ("switched off for AI cannot be selected") is held by every WRITER of the selection instead.
+  // A picture that is missing or cannot be signed still drops out (ENG-2238): positions count the loaded
+  // pictures, so pair them with the returned ids, never with an index into `selectedIds`.
   const { data } = await serviceClient
     .from('brand_kit_assets')
     .select('id, storage_path')
@@ -2780,11 +2862,24 @@ export async function loadSelectedStyleReferenceUrls(
   // Preserve the complete carousel order. Positional routing compares the output count with
   // `referenceCount`; sampling here made a selected 16-slide style look like a 6-slide profile and
   // silently disabled exact mapping.
-  const orderedPaths = selectedIds.map((id) => pathById.get(id)).filter((path): path is string => Boolean(path))
+  const ordered = selectedIds.flatMap((id) => {
+    const path = pathById.get(id)
+    return path ? [{ id, path }] : []
+  })
+  if (ordered.length === 0) return []
   const { data: signed } = await serviceClient.storage
     .from(BRAND_KIT_BUCKET)
-    .createSignedUrls(orderedPaths, 3600)
-  return ((signed ?? []) as Array<{ signedUrl: string | null }>)
-    .map((row) => row.signedUrl)
-    .filter((url): url is string => Boolean(url))
+    .createSignedUrls(ordered.map((entry) => entry.path), 3600)
+  // Matched by the path each signed row carries: a row without one names no picture. Storage answers in request
+  // order, so a full answer whose paths are spelled differently (a leading slash) is matched by order, and logged.
+  const rows = (signed ?? []) as Array<{ path?: string | null; signedUrl: string | null }>
+  const urlByPath = new Map(rows.flatMap((row) => (row.path && row.signedUrl ? [[row.path, row.signedUrl] as const] : [])))
+  // Spelled differently: a row that WAS signed carries a path that was never asked for (a failed row is not that).
+  const requested = new Set(ordered.map((entry) => entry.path))
+  const byOrder = rows.length === ordered.length && rows.some((row) => row.path && row.signedUrl && !requested.has(row.path))
+  if (byOrder) console.warn('[carousel-style] signed style paths came back spelled differently; matched by order')
+  return ordered.flatMap((entry, index) => {
+    const url = urlByPath.get(entry.path) ?? (byOrder && rows[index]?.path ? rows[index].signedUrl : null)
+    return url ? [{ id: entry.id, url }] : []
+  })
 }

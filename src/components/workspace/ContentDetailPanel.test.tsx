@@ -847,7 +847,7 @@ describe('ContentDetailPanel carousel review', () => {
 
     const gallerySlide = document.querySelector('.hidden.lg\\:block [data-carousel-slide="1"]')
     expect(gallerySlide).not.toBeNull()
-    expect(within(gallerySlide as HTMLElement).getByRole('button', { name: 'Layers · slide 1', hidden: true })).toBeInTheDocument()
+    expect(within(gallerySlide as HTMLElement).getByRole('button', { name: 'Edit on slide · slide 1', hidden: true })).toBeInTheDocument()
     expect(within(gallerySlide as HTMLElement).getByRole('button', { name: 'Edit · slide 1', hidden: true })).toBeInTheDocument()
 
     const comparisonSlide = screen.getByText('AI + selected references')
@@ -856,7 +856,7 @@ describe('ContentDetailPanel carousel review', () => {
     expect(comparisonSlide).not.toBeNull()
     const comparisonActions = comparisonSlide!.querySelector('.lg\\:hidden')
     expect(comparisonActions).not.toBeNull()
-    expect(within(comparisonActions as HTMLElement).getByRole('button', { name: 'Layers · slide 1' })).toBeInTheDocument()
+    expect(within(comparisonActions as HTMLElement).getByRole('button', { name: 'Edit on slide · slide 1' })).toBeInTheDocument()
     expect(within(comparisonActions as HTMLElement).getByRole('button', { name: 'Edit · slide 1' })).toBeInTheDocument()
   })
 
@@ -1025,9 +1025,9 @@ describe('ContentDetailPanel carousel review', () => {
     const secondSlide = screen.getByAltText('ai_reference slide 2').closest('[data-carousel-slide="2"]')
     expect(firstSlide).not.toBeNull()
     expect(secondSlide).not.toBeNull()
-    expect(within(firstSlide as HTMLElement).getByRole('button', { name: 'Layers · slide 1' })).toBeInTheDocument()
+    expect(within(firstSlide as HTMLElement).getByRole('button', { name: 'Edit on slide · slide 1' })).toBeInTheDocument()
     expect(within(firstSlide as HTMLElement).getByRole('button', { name: 'Edit · slide 1' })).toBeInTheDocument()
-    expect(within(secondSlide as HTMLElement).getByRole('button', { name: 'Layers · slide 2' })).toBeInTheDocument()
+    expect(within(secondSlide as HTMLElement).getByRole('button', { name: 'Edit on slide · slide 2' })).toBeInTheDocument()
     expect(within(secondSlide as HTMLElement).getByRole('button', { name: 'Edit · slide 2' })).toBeInTheDocument()
   })
 

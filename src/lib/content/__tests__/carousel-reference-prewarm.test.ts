@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   describe: vi.fn(),
   loadBrandIdentity: vi.fn(),
   loadSelectedStyleReferenceUrls: vi.fn(),
+  loadSelectedStyleReferences: vi.fn(),
   resolveSourceImageUrls: vi.fn(),
   matchCarouselImages: vi.fn(),
   extendCarouselImageMatch: vi.fn(),
@@ -59,6 +60,7 @@ vi.mock('@/lib/content/carousel-style-profile', async (original) => ({
   ...(await original<typeof import('@/lib/content/carousel-style-profile')>()),
   resolveCarouselStyleProfile: async () => DEFAULT_CAROUSEL_STYLE_PROFILE,
   loadSelectedStyleReferenceUrls: mocks.loadSelectedStyleReferenceUrls,
+  loadSelectedStyleReferences: mocks.loadSelectedStyleReferences,
 }))
 vi.mock('@/lib/brand/workspace-font', async (original) => ({
   ...(await original<typeof import('@/lib/brand/workspace-font')>()),
@@ -145,6 +147,7 @@ beforeEach(async () => {
     logoPlacement: null,
   })
   mocks.loadSelectedStyleReferenceUrls.mockResolvedValue(SIGNED_STYLE)
+  mocks.loadSelectedStyleReferences.mockResolvedValue(SIGNED_STYLE.map((url: string, index: number) => ({ id: STYLE_IDS[index], url })))
   mocks.safeFetch.mockImplementation(async (url: unknown) =>
     new Response(new Uint8Array(Buffer.from(`bytes of ${String(url)}`)) as unknown as BodyInit, { headers: { 'content-type': 'image/png' } }))
   mocks.mask.mockImplementation(async (bytes: Buffer, mimeType: string) => ({ bytes, mimeType, facesDetected: 0, facesMasked: 0 }))
@@ -191,8 +194,10 @@ describe('loadHtmlCarouselContext — references are prepared while the photo se
     }
     // The painter's manifests are handed the URLs its references were warmed under, signed once.
     expect(context!.signedStyleReferenceUrls).toEqual(SIGNED_STYLE)
-    expect(mocks.loadSelectedStyleReferenceUrls).toHaveBeenCalledTimes(1)
-    expect(mocks.loadSelectedStyleReferenceUrls).toHaveBeenCalledWith(STYLE_IDS, expect.anything())
+    // ENG-2238 — signed with their ids, so every later reader names each URL's own picture.
+    expect(context!.signedStyleReferenceIds).toEqual(STYLE_IDS.slice(0, SIGNED_STYLE.length))
+    expect(mocks.loadSelectedStyleReferences).toHaveBeenCalledTimes(1)
+    expect(mocks.loadSelectedStyleReferences).toHaveBeenCalledWith(STYLE_IDS, expect.anything())
 
     // The record: the warm-up started before the photo search, and says how it ended against it.
     await vi.waitFor(() => expect(context!.referencePrewarm!.snapshot().finishedAt).not.toBeNull())
@@ -243,12 +248,12 @@ describe('loadHtmlCarouselContext — references are prepared while the photo se
     expect(fetched('https://brand.example/')).toBe(2)
     expect(fetched('https://kit.example/')).toBe(0)
     expect(mocks.describe).not.toHaveBeenCalled()
-    expect(mocks.loadSelectedStyleReferenceUrls).not.toHaveBeenCalled()
+    expect(mocks.loadSelectedStyleReferences).not.toHaveBeenCalled()
     expect(context!.signedStyleReferenceUrls).toBeUndefined()
   })
 
   it('an early signing that fails leaves the manifests to sign as before — the render carries on', async () => {
-    mocks.loadSelectedStyleReferenceUrls.mockRejectedValueOnce(new Error('storage down'))
+    mocks.loadSelectedStyleReferences.mockRejectedValueOnce(new Error('storage down'))
     const context = await loadHtmlCarouselContext('run-1', fakeClient(), undefined, {
       contentAssetModel: 'seedream',
       prewarmPainterReferences: { referenceMode: 'raw' },

@@ -116,6 +116,32 @@ describe('applySeedreamCarouselEdit (ENG-2010)', () => {
     expect(store.selected).toEqual([stacked])
   })
 
+  it('ENG-2237 — an on-slide edit stacked on a newer version keeps that version\'s hold reasons and its own edit record', async () => {
+    const { completeCarouselRenderVariant } = await import('./carousel-render-variants')
+    const layerRecord = { original_url: 'C', decomposition_id: 'd', result_url: 'C3', logo_box: null, edits: [], saved_at: 'n' }
+    store.variants.set('s', variant('s', ['a', 'b', 'C']))
+    store.variants.set('r1', variant('r1', ['A1', 'b', 'C'], {
+      is_selected: true,
+      qa_snapshot: { reasonCodes: ['slide_words_hard_to_read'] },
+      render_metadata: {
+        expected_count: 3,
+        slides: [{ position: 3, logo_stamp: { box: {} }, text_geometry: {} }],
+        seedream_canva: { slides: [{ position: 1 }, { position: 3 }] },
+      },
+    }))
+    store.variants.set('r2', variant('r2', ['a', 'b', 'C3'], { render_metadata: {
+      expected_count: 3, parent_variant_id: 's', edited_slide_index: 2, renderer: 'slide_layers', slide_layer_edits: { 3: layerRecord },
+    } }))
+    const result = await applySeedreamCarouselEdit(client, { editId: 'e6', resultVariantId: 'r2', actorUserId: 'u', waitMs: 0 })
+    const stacked = stackedVariantId('e6')
+    expect(result).toMatchObject({ status: 'applied', variant_id: stacked })
+    const metadata = store.variants.get(stacked)!.render_metadata as Record<string, unknown>
+    expect(metadata).toMatchObject({ renderer: 'slide_layers', slide_layer_edits: { 3: layerRecord }, seedream_canva: { slides: [{ position: 1 }] } })
+    expect(metadata.slides).toEqual([{ position: 3 }])
+    const write = vi.mocked(completeCarouselRenderVariant).mock.calls.at(-1)![0] as { qaSnapshot: { reasonCodes: string[] } }
+    expect(write.qaSnapshot.reasonCodes).toEqual(expect.arrayContaining(['slide_words_hard_to_read', 'slide_layers_edit']))
+  })
+
   it('keeps the edit aside when that slide changed meanwhile', async () => {
     store.variants.set('s', variant('s', ['a', 'b']))
     store.variants.set('other', variant('other', ['a', 'B-other'], { is_selected: true }))

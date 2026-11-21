@@ -1,7 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { CarouselRenderInput } from '@/lib/content/carousel-render-contract'
 import {
-  loadSelectedStyleReferenceUrls,
+  loadSelectedStyleReferences,
   referenceSetContentOrdinal,
   type CarouselReferenceSlideClass,
 } from '@/lib/content/carousel-style-profile'
@@ -422,19 +422,35 @@ export async function buildCarouselReferenceManifests(params: {
    * under; absent or empty, they are signed here as before. Ignored when an attachment replaces them.
    */
   signedStyleReferenceUrls?: string[]
+  /** ENG-2238 — the asset id of each `signedStyleReferenceUrls` entry, same order. */
+  signedStyleReferenceIds?: string[]
   mode?: CarouselAiReferenceMode
 }): Promise<CarouselReferenceManifest[]> {
   const adHocStyleUrls = (params.adHocStyleReferenceUrls ?? []).filter(Boolean)
   const usingAdHocStyle = adHocStyleUrls.length > 0
+  // ENG-2238 — loaded here, each URL keeps its asset id: a picture that failed to load drops out of the list, so its
+  // neighbours' positions shift and the selection's index no longer names them.
+  const loaded = usingAdHocStyle || params.signedStyleReferenceUrls?.length
+    ? null
+    : await loadSelectedStyleReferences(params.styleReferenceAssetIds, params.client)
   const styleUrls = usingAdHocStyle
     ? adHocStyleUrls
-    : params.signedStyleReferenceUrls?.length
-      ? params.signedStyleReferenceUrls
-      : await loadSelectedStyleReferenceUrls(params.styleReferenceAssetIds, params.client)
+    : loaded
+      ? loaded.map((reference) => reference.url)
+      : params.signedStyleReferenceUrls ?? []
   // Provenance must not borrow the brand's ids for an operator's upload: a chat attachment has no
   // `brand_kit_assets` row, and labelling it with one would misattribute every downstream record.
+  // Pre-signed URLs are named by the ids signed with them; without those, by the selection only when none dropped
+  // out, else not at all (a count never says WHICH picture dropped out).
+  const presignedIds = params.signedStyleReferenceIds?.length === styleUrls.length
+    ? params.signedStyleReferenceIds
+    : styleUrls.length === params.styleReferenceAssetIds.length ? params.styleReferenceAssetIds : null
   const styleAssetIdAt = (index: number): string | undefined =>
-    usingAdHocStyle ? undefined : params.styleReferenceAssetIds[index]
+    usingAdHocStyle
+      ? undefined
+      : loaded
+        ? loaded[index]?.id
+        : presignedIds?.[index]
 
   if (params.mode === 'raw') {
     return buildRawCarouselReferenceManifests({

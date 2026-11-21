@@ -1,8 +1,8 @@
 // @vitest-environment node
 /**
- * ENG-2229 — the deck layout ("option 2"): the AI supplies only each slide's picture, never its words. Every word
- * on every slide is set by the compositor at one headline size and one body size, and each slide is saved as
- * editable layers beside its text-free picture.
+ * ENG-2229 — the deck layout (Andre, 20–21 Nov): the AI supplies only each slide's picture, never its words. Every slide
+ * is set in its own style-set template by the compositor, inside slides at one headline and body size and the cover at
+ * its own, and each slide is saved as editable layers beside its picture.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import sharp from 'sharp'
@@ -18,9 +18,9 @@ const mocks = vi.hoisted(() => ({
   rewrite: vi.fn(),
 }))
 
-vi.mock('@/lib/content/render-html-carousel', () => ({
+vi.mock('@/lib/content/render-html-carousel', async (original) => ({
+  ...(await original<typeof import('@/lib/content/render-html-carousel')>()),
   loadHtmlCarouselContext: (...args: unknown[]) => mocks.loadContext(...args),
-  composeHtmlFallbackSlide: vi.fn(),
 }))
 vi.mock('@/lib/ai/generate-graphic-image', () => ({
   generateGraphicImage: (...args: unknown[]) => mocks.generate(...args),
@@ -49,7 +49,7 @@ vi.mock('@/lib/net/safe-fetch', async (original) => ({
 import { NO_REAL_PHOTO_TEXT_ONLY_CODE } from '@/lib/content/carousel-qa-snapshot'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
 import { readDeckLayoutRecord } from '@/lib/content/carousel-deck-layout-record'
-import { DECK_HEADLINE_SHORTENED_CODE, DECK_NO_PICTURE_CODE } from '@/lib/content/carousel-deck-layout'
+import { DECK_HEADLINE_OVERFLOW_CODE, DECK_HEADLINE_SHORTENED_CODE, DECK_NO_PICTURE_CODE, DECK_TYPE_LIMITS } from '@/lib/content/carousel-deck-layout'
 import { seedreamCanvaManifestFor } from '@/lib/content/carousel-seedream-canva'
 import { renderAiReferenceCarouselForRun } from '@/lib/content/render-ai-reference-carousel'
 
@@ -127,144 +127,151 @@ beforeEach(() => {
   mocks.rewrite.mockResolvedValue(null)
 })
 
-describe('ENG-2229 — a deck-layout render paints no words', () => {
-  it('a real photo, a text-free AI picture and a rescued picture: no painter call, one size, every slide saved as layers', async () => {
+const photoSlide = async (position: number, colour: string, extra: Partial<CarouselRenderSlide> = {}) => ({
+  position, resolvedImageUrl: await dataUrl(colour), asset: { assetType: 'real_photo', reasonCode: 'source_image_relevant' } as never, ...extra,
+})
+
+describe('ENG-2229 — a deck-layout render paints no words and keeps each slide\'s template', () => {
+  it('no painter call; inside slides share one size, the cover has its own; every slide saved as layers', async () => {
     await deck([
-      { position: 1, resolvedImageUrl: await dataUrl('#335577'), asset: { assetType: 'real_photo', reasonCode: 'source_image_relevant' } as never },
-      { position: 2, resolvedImageUrl: await dataUrl('#775533'), asset: { assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match', imageRegister: 'photographic' } as never },
-      { position: 3 },
+      await photoSlide(1, '#335577'),
+      await photoSlide(2, '#775533', { asset: { assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match', imageRegister: 'photographic' } as never }),
+      { position: 3, headline: 'What comes next', body: 'Selectors meet on Monday to name a new number four.' },
+      await photoSlide(4, '#557733', { headline: 'A longer inside headline about the tour', body: 'Two more lines of body copy for this slide.' }),
     ])
-    mocks.rescue.mockResolvedValue({ kind: 'ai', resolvedImageUrl: await dataUrl('#557733'), asset: { assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match' } })
     const { uploaded, client } = storage()
 
     const result = await render(client)
 
     expect(result.ok).toBe(true)
     expect(mocks.generate).not.toHaveBeenCalled()
-    // Only the slide with no picture asks for one, and the picture keeps the words' band calm.
-    expect(mocks.rescue).toHaveBeenCalledTimes(1)
-    expect(mocks.rescue.mock.calls[0][0]).toMatchObject({ slide: expect.objectContaining({ position: 3 }), textBand: { top: 45, bottom: 95 } })
-    for (const n of [1, 2, 3]) {
-      const slide = uploaded.get(`CarouselVariants/run-d/variant-d/slide-${n}.png`)!
-      expect(await sharp(slide).metadata()).toMatchObject({ width: 1080, height: 1350 })
+    // Slide 3's template (a text card) holds no picture: none is asked for.
+    expect(mocks.rescue).not.toHaveBeenCalled()
+    for (const n of [1, 2, 3, 4]) {
+      expect(await sharp(uploaded.get(`CarouselVariants/run-d/variant-d/slide-${n}.png`)!).metadata()).toMatchObject({ width: 1080, height: 1350 })
       expect(uploaded.has(`CarouselVariants/run-d/variant-d/slide-${n}-bg.png`)).toBe(true)
-      expect(uploaded.has(`CarouselVariants/run-d/variant-d/slide-${n}-picture.png`)).toBe(true)
     }
+    expect(uploaded.has('CarouselVariants/run-d/variant-d/slide-1-picture.jpg')).toBe(true)
     const done = completed()
     expect(done.model).toBe('deck')
     expect(done.qaSnapshot.reasonCodes).toContain('compositor_words')
-    expect(done.qaSnapshot.reasonCodes).not.toContain('ai_generated_whole_slide')
-    expect(done.renderMetadata.expected_count).toBe(3)
-    expect(done.renderMetadata.layout).toBe('deck')
-    expect(done.renderMetadata.provider_ladder).toBeUndefined()
     const record = readDeckLayoutRecord(done.renderMetadata)!
-    expect(record.slides.map((slide) => slide.position)).toEqual([1, 2, 3])
-    // One headline size and one body size on every slide.
-    const sizes = done.renderMetadata.slides.map((slide) => [slide.headline_font_px, slide.body_font_px])
-    expect(new Set(sizes.map((pair) => pair.join('/'))).size).toBe(1)
-    expect(sizes[0]).toEqual([record.headline_px, record.body_px])
-    expect(done.renderMetadata.slides.every((slide) => slide.model === 'deck')).toBe(true)
-    // The editable export finds the layers without any preparation, and every slide has a text-free background.
-    for (const n of [1, 2, 3]) {
+    expect(record.version).toBe(3)
+    expect(record.slides.map((slide) => slide.position)).toEqual([1, 2, 3, 4])
+    const slides = done.renderMetadata.slides
+    expect(slides[0]).toMatchObject({ deck_group: 'cover', headline_font_px: record.cover_headline_px })
+    const inside = slides.slice(1)
+    expect(inside.every((slide) => slide.deck_group === 'inside')).toBe(true)
+    expect(new Set(inside.map((slide) => slide.headline_font_px))).toEqual(new Set([record.headline_px]))
+    expect(new Set(inside.filter((slide) => slide.body_font_px !== null).map((slide) => slide.body_font_px))).toEqual(new Set([record.body_px]))
+    for (const size of [record.headline_px, record.cover_headline_px!]) expect(size).toBeGreaterThanOrEqual(DECK_TYPE_LIMITS.headlineFloorPx)
+    expect(record.body_px).toBeGreaterThanOrEqual(DECK_TYPE_LIMITS.bodyFloorPx)
+    for (const n of [1, 2, 3, 4]) {
       const manifest = seedreamCanvaManifestFor(done.renderMetadata, n)!
-      expect(manifest.elements.find((element) => element.id === `headline-${n}`)).toMatchObject({ type: 'text', fontSizePx: record.headline_px })
-      expect(record.slides[n - 1].picture_url).toBe(`https://storage.example/CarouselVariants/run-d/variant-d/slide-${n}-picture.png`)
+      expect(manifest.elements.some((element) => element.id === `headline-${n}`)).toBe(true)
     }
-    expect(done.renderMetadata.layout_metrics).toEqual(expect.arrayContaining([
-      expect.objectContaining({ position: 1, textBackdropPainted: true, backgroundUrl: 'https://storage.example/CarouselVariants/run-d/variant-d/slide-1-bg.png' }),
-    ]))
   }, 120_000)
 
   it('a "no illustrations" slide with no photo stays text only, as asked: no picture is drawn and nothing is held', async () => {
-    await deck([{ position: 1, asset: { assetType: 'typographic_fallback', reasonCode: 'no_semantic_image_match', reasonCodes: [NO_REAL_PHOTO_TEXT_ONLY_CODE] } as never }])
+    await deck([{ position: 1, kind: 'cover', asset: { assetType: 'typographic_fallback', reasonCode: 'no_semantic_image_match', reasonCodes: [NO_REAL_PHOTO_TEXT_ONLY_CODE] } as never }])
     const { client } = storage()
     await render(client)
     expect(mocks.rescue).not.toHaveBeenCalled()
     expect(completed().qaSnapshot.reasonCodes).not.toContain(DECK_NO_PICTURE_CODE)
   }, 60_000)
 
-  it('a slide that should have a picture and got none is named, so an unattended publish waits for a person', async () => {
-    await deck([{ position: 1 }, { position: 2 }])
+  it('a slide whose template holds a picture and that got none is named, so an unattended publish waits for a person', async () => {
+    await deck([{ position: 1, kind: 'cover' }, { position: 2 }])
     const { client } = storage()
     await render(client)
-    const done = completed()
-    expect(done.qaSnapshot.reasonCodes).toContain(DECK_NO_PICTURE_CODE)
-    expect(done.renderMetadata.slides[0].reason_codes).toContain(DECK_NO_PICTURE_CODE)
+    expect(mocks.rescue).toHaveBeenCalledTimes(1)
+    expect(completed().renderMetadata.slides[0].reason_codes).toContain(DECK_NO_PICTURE_CODE)
   }, 60_000)
 
-  it('a headline too long for 2 lines gets one shorter rewrite, aimed at the deck\'s room; the slide shows it, the copy keeps the writer\'s', async () => {
-    await deck([{ position: 1, headline: 'Kohli retires' }, { position: 2, headline: LONG_HEADLINE }])
+  it('a picture that cannot be read costs that slide its picture, never the deck', async () => {
+    await deck([
+      { position: 1, kind: 'cover', resolvedImageUrl: `data:image/png;base64,${Buffer.from('not a png').toString('base64')}`, asset: { assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match' } as never },
+      { position: 2 },
+    ])
+    const { client } = storage()
+    const result = await render(client)
+    expect(result.ok).toBe(true)
+    expect(completed().imageUrls.every(Boolean)).toBe(true)
+    expect(completed().renderMetadata.slides[0].reason_codes).toContain(DECK_NO_PICTURE_CODE)
+  }, 60_000)
+})
+
+describe('ENG-2229 — a headline too long for its template box', () => {
+  it('gets one rewrite aimed at its own box; the slide shows it, the copy keeps the writer\'s', async () => {
+    await deck([{ position: 1, kind: 'cover', headline: 'Kohli retires' }, { position: 2, headline: LONG_HEADLINE }])
     mocks.rewrite.mockResolvedValue({ headline: 'Kohli ends his Test career', body: 'A short line of body copy for the slide.' })
     const { client } = storage()
     await render(client)
     expect(mocks.rewrite).toHaveBeenCalledTimes(1)
     expect(mocks.rewrite.mock.calls[0][1]).toMatchObject({
       reasons: ['headline_overfilled'],
-      headlineCapacity: expect.objectContaining({ maxLines: 2 }),
+      headlineCapacity: expect.objectContaining({ maxCharacters: expect.any(Number) }),
       slide: expect.objectContaining({ position: 2, headline: LONG_HEADLINE }),
     })
     const slide = completed().renderMetadata.slides[1]
     expect(slide.reason_codes).toContain(DECK_HEADLINE_SHORTENED_CODE)
     expect(slide.drawn_copy).toEqual({ headline: 'Kohli ends his Test career' })
-    expect((slide.deck_lines as { headline: number }).headline).toBeLessThanOrEqual(2)
   }, 60_000)
 
-  it('a Fix-slides redo of a deck version stays in the deck layout at its sizes, keeping the other slides and their layers', async () => {
-    await deck([{ position: 1 }, { position: 2 }])
-    const first = storage()
-    await render(first.client)
-    const source = completed()
-    const sourceRecord = readDeckLayoutRecord(source.renderMetadata)!
-    mocks.completeVariant.mockClear()
-    mocks.createVariant.mockResolvedValue({ id: 'variant-redo', status: 'rendering' })
-    // The redo reads its source version back from the database.
-    const row = { id: 'variant-d', image_urls: source.imageUrls, render_metadata: source.renderMetadata }
-    const chain: Record<string, unknown> = {}
-    for (const method of ['select', 'eq', 'in']) chain[method] = () => chain
-    chain.maybeSingle = async () => ({ data: row, error: null })
-    const redo = storage()
-    const client = { ...redo.client, from: () => chain } as unknown as SupabaseClient
-    await deck([{ position: 1 }, { position: 2, headline: 'Headline 2, said again' }])
-
-    const result = await renderAiReferenceCarouselForRun({
-      runId: 'run-d', serviceClient: client, expectedWorkspaceId: 'workspace-d', referenceMode: 'raw', deadlineAt: Date.now() + 600_000,
-      repaint: { sourceVariantId: 'variant-d', positions: [2], artwork: false },
-    })
-
-    expect(result.ok).toBe(true)
-    expect(mocks.generate).not.toHaveBeenCalled()
-    const done = completed()
-    expect(done.imageUrls[0]).toBe(source.imageUrls[0])
-    expect(done.imageUrls[1]).toBe('https://storage.example/CarouselVariants/run-d/variant-redo/slide-2.png')
-    const record = readDeckLayoutRecord(done.renderMetadata)!
-    expect([record.headline_px, record.body_px]).toEqual([sourceRecord.headline_px, sourceRecord.body_px])
-    expect(record.slides.map((slide) => slide.position)).toEqual([1, 2])
-    expect(record.slides[0].manifest).toEqual(sourceRecord.slides[0].manifest)
-    expect(done.renderMetadata.slides[1]).toMatchObject({ model: 'deck', headline_font_px: sourceRecord.headline_px })
-  }, 120_000)
-
-  it('review — a picture that cannot be read costs that slide its picture, never the deck', async () => {
-    await deck([
-      { position: 1 },
-      { position: 2, resolvedImageUrl: `data:image/png;base64,${Buffer.from('not a png').toString('base64')}`, asset: { assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match' } as never },
-    ])
-    mocks.rescue.mockResolvedValue({ kind: 'ai', resolvedImageUrl: await dataUrl('#557733'), asset: { assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match' } })
-    const { client } = storage()
-    const result = await render(client)
-    expect(result.ok).toBe(true)
-    const done = completed()
-    expect(done.imageUrls.every(Boolean)).toBe(true)
-    expect(done.renderMetadata.slides[1].reason_codes).toContain(DECK_NO_PICTURE_CODE)
-    expect(done.renderMetadata.slides[0].reason_codes).not.toContain(DECK_NO_PICTURE_CODE)
-  }, 60_000)
-
-  it('review — a shorter headline that drops a figure is refused: the slide keeps its words on 3 lines', async () => {
-    await deck([{ position: 1, headline: 'Kohli retires' }, { position: 2, headline: LONG_HEADLINE }])
+  it('a shorter headline that drops a figure is refused: the slide keeps its words and the template makes room', async () => {
+    await deck([{ position: 1, kind: 'cover', headline: 'Kohli retires' }, { position: 2, headline: LONG_HEADLINE }])
     mocks.rewrite.mockResolvedValue({ headline: 'Kohli ends his Test career', body: 'A short line of body copy for the slide.', droppedFigures: ['eighteen'] })
     const { client } = storage()
     await render(client)
     const slide = completed().renderMetadata.slides[1]
     expect(slide.drawn_copy).toBeUndefined()
-    expect(slide.reason_codes).toContain('deck_headline_overflow')
+    expect(slide.reason_codes).toContain(DECK_HEADLINE_OVERFLOW_CODE)
+    expect(slide.reason_codes).not.toContain('deck_words_cut')
+  }, 60_000)
+})
+
+describe('ENG-2229 — a redo of a deck-layout version', () => {
+  const sourceClient = (row: Record<string, unknown>, redo: ReturnType<typeof storage>) => {
+    const chain: Record<string, unknown> = {}
+    for (const method of ['select', 'eq', 'in']) chain[method] = () => chain
+    chain.maybeSingle = async () => ({ data: row, error: null })
+    return { ...redo.client, from: () => chain } as unknown as SupabaseClient
+  }
+
+  it('stays in the deck layout at its sizes, keeping the other slides and their layers', async () => {
+    await deck([await photoSlide(1, '#335577'), { position: 2 }])
+    await render(storage().client)
+    const source = completed()
+    const sourceRecord = readDeckLayoutRecord(source.renderMetadata)!
+    mocks.completeVariant.mockClear()
+    mocks.createVariant.mockResolvedValue({ id: 'variant-redo', status: 'rendering' })
+    const redo = storage()
+    await deck([await photoSlide(1, '#335577'), { position: 2, headline: 'Headline 2, said again' }])
+    const result = await renderAiReferenceCarouselForRun({
+      runId: 'run-d', serviceClient: sourceClient({ id: 'variant-d', image_urls: source.imageUrls, render_metadata: source.renderMetadata }, redo),
+      expectedWorkspaceId: 'workspace-d', referenceMode: 'raw', deadlineAt: Date.now() + 600_000,
+      repaint: { sourceVariantId: 'variant-d', positions: [2], artwork: false },
+    })
+    expect(result.ok).toBe(true)
+    expect(mocks.generate).not.toHaveBeenCalled()
+    const done = completed()
+    expect(done.imageUrls[0]).toBe(source.imageUrls[0])
+    const record = readDeckLayoutRecord(done.renderMetadata)!
+    expect([record.headline_px, record.body_px]).toEqual([sourceRecord.headline_px, sourceRecord.body_px])
+    expect(record.slides[0].manifest).toEqual(sourceRecord.slides[0].manifest)
+    expect(done.renderMetadata.slides[1]).toMatchObject({ model: 'deck', headline_font_px: sourceRecord.headline_px })
+  }, 120_000)
+
+  it('of a deck from the earlier test layout asks for a full render instead of mixing two looks', async () => {
+    await deck([{ position: 1, kind: 'cover' }, { position: 2 }])
+    const oldRecord = { deck_layout: { version: 2, headline_px: 70, body_px: 40, slides: [] }, width: 1080, height: 1350, slides: [{ position: 1 }, { position: 2 }] }
+    const result = await renderAiReferenceCarouselForRun({
+      runId: 'run-d', serviceClient: sourceClient({ id: 'variant-old', image_urls: ['https://a/1.png', 'https://a/2.png'], render_metadata: oldRecord }, storage()),
+      expectedWorkspaceId: 'workspace-d', referenceMode: 'raw', deadlineAt: Date.now() + 600_000,
+      repaint: { sourceVariantId: 'variant-old', positions: [2], artwork: false },
+    })
+    expect(result.ok).toBe(false)
+    expect(result.error).toMatch(/earlier test layout/)
+    expect(mocks.generate).not.toHaveBeenCalled()
   }, 60_000)
 })

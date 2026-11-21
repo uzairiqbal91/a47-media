@@ -484,11 +484,58 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
     mocks.recognize.mockResolvedValue(wordsInWindow())
     const { completed, slides, anchorUploads } = await render({ deckAnchor: true })
     expect(slides[0].photo_window).toMatchObject({ outcome: 'template', fallback_reason: 'gate_failed' })
+    // ENG-2239 — the paints it gave up on are kept beside the row, never as the slide.
+    expect(slides[0].photo_window).toMatchObject({ painted_urls: { first: expect.stringContaining('slide-1-window-first.png') } })
     expect(slides[0].content_asset).toMatchObject({ asset_type: 'real_photo', credit: 'Photo: news.example' })
     // No paint ever had the photo as its CONTENT.
     expect(coverCalls().every((call) => !optionsOf(call).referenceLabels.includes('content'))).toBe(true)
     expect(anchorUploads().length).toBeLessThanOrEqual(1)
     expect(completed.renderMetadata.deck_anchor).not.toMatchObject({ source: { paint: 'photo_window' } })
+  })
+
+  it('ENG-2239 — a clean window the painter left elsewhere carries the photo there, with a review note, instead of the template', async () => {
+    vi.stubEnv('OPENROUTER_API_KEY', 'test-key')
+    setup({})
+    // Every paint lays the slide out the other way up: the window is under the copy, not over it (staging, 21 Nov:
+    // Design 5 and Design 13). The window is clean and solid, only misplaced.
+    const movedPaint = (key: [number, number, number]) => png(1080, 1440, (_x, y) => (y >= 640 ? key : [18, 18, 22]))
+    mocks.generate.mockImplementation(async (options: PaintOptions) => {
+      const prompt = options.prompt(options.model)
+      const bytes = prompt.includes('PHOTO WINDOW — HARD CONSTRAINT') ? await movedPaint(keyOf(prompt)) : plainPaint
+      return { bytes, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
+    })
+    const { slides } = await render()
+    expect(slides[0].model).not.toBe('html')
+    expect(slides[0].photo_window).toMatchObject({ outcome: 'window_moved' })
+    expect(slides[0].reason_codes).toEqual(expect.arrayContaining(['photo_window', 'photo_window_moved', 'photo_window_gate_failed']))
+    expect(slides[0].reason_codes).not.toContain('photo_placed_in_template')
+  })
+
+  it('ENG-2239 review — a moved window never ships the first paint\'s wrong words over a repaint with the right ones', async () => {
+    vi.stubEnv('OPENROUTER_API_KEY', 'test-key')
+    setup({})
+    // The first paint leaves a clean window in the wrong place and misspells the headline; the repaint forgets the
+    // window but spells it right.
+    const movedPaint = (key: [number, number, number]) => png(1080, 1440, (_x, y) => (y >= 640 ? key : [18, 18, 22]))
+    mocks.generate.mockImplementation(async (options: PaintOptions) => {
+      const prompt = options.prompt(options.model)
+      const bytes = options.usageTag === PHOTO_WINDOW_REPAINT_USAGE_TAG || !prompt.includes('PHOTO WINDOW — HARD CONSTRAINT')
+        ? plainPaint
+        : await movedPaint(keyOf(prompt))
+      return { bytes, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
+    })
+    // The first paint (its magenta window still in it) is the misspelled one, whichever order the words are read in.
+    mocks.words.mockImplementation(async (paint: Buffer, params: { expected: string[] }) => {
+      if (!params.expected.includes('Blue Line opens')) return { status: 'match', cutAtEdge: [] }
+      const [r, g, b] = await pixel(paint, 540, 1300)
+      return r > 200 && g < 60 && b > 200
+        ? { status: 'mismatch', misspelled: ['Blue Lnie opnes'], missing: [], unexpectedText: [], cutAtEdge: [] }
+        : { status: 'match', cutAtEdge: [] }
+    })
+    const { slides } = await render()
+    expect(slides[0].photo_window).not.toMatchObject({ outcome: 'window_moved' })
+    const attempts = (slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts
+    expect(attempts).not.toContainEqual(expect.objectContaining({ attempt: 'moved_window', paint: 'first' }))
   })
 
   it('never ships garbled words to rescue a window: a window repaint whose words fail loses to the first paint, hard-composited (review, 1 Oct)', async () => {
@@ -993,18 +1040,45 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
       setup({ profile: profileWithSpots([FULL_BLEED]) })
       const paint = await copyOnPanel()
       mocks.generate.mockImplementation(async () => ({ bytes: paint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
-      // Production 56924e02: the headline's first words were lifted too faintly to read over the photo.
+      // Production 56924e02: the headline's first words were lifted too faintly to read over the photo. ENG-2239 — a
+      // ghost reads no better close up (a crop of the composite is not the full 1080x1350 slide).
       mocks.recognize.mockImplementation(async (input: Buffer) => {
         const read = wordsInWindow()
         const { width, height } = await sharp(input).metadata()
+        // A close-up is a crop of one word: a few lines tall at most, never the slide's 1350 (or the paint's 1440).
+        const closeUp = (height ?? 0) < 600
         const pasted = width === 1080 && height === 1350 && !(await pixel(input, 100, 900)).every((value, index) => value === [18, 18, 22][index])
-        if (pasted) read.data.blocks[0].paragraphs[0].lines[0].words = read.data.blocks[0].paragraphs[0].lines[0].words.filter((word) => word.text !== 'Blue')
+        if (pasted || closeUp) read.data.blocks[0].paragraphs[0].lines[0].words = read.data.blocks[0].paragraphs[0].lines[0].words.filter((word) => word.text !== 'Blue')
         return read
       })
       const { slides } = await render()
       expect((slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts)
         .toContainEqual({ attempt: 'full_bleed_composite', refused: 'copy_lost_in_paste', lost: ['blue'] })
       expect(slides[0].photo_window).not.toMatchObject({ outcome: 'full_bleed_composite' })
+    })
+
+    it('ENG-2239 — a clear word the whole-slide read missed over the photo reads close up, and the composite ships', async () => {
+      setup({ profile: profileWithSpots([FULL_BLEED]) })
+      const paint = await copyOnPanel()
+      mocks.generate.mockImplementation(async () => ({ bytes: paint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
+      // Staging, 21 Nov (Design 9): "board said" in the highlight box was clear on the composite, but the whole-slide
+      // read missed it. Read close up, it is there.
+      mocks.recognize.mockImplementation(async (input: Buffer) => {
+        const read = wordsInWindow()
+        const { width = 0, height = 0 } = await sharp(input).metadata()
+        // A close-up (one word, a few lines tall) reads that word across its middle.
+        if (height < 600) {
+          read.data.blocks[0].paragraphs[0].lines[0].words = [{ text: 'Blue', confidence: 95, bbox: { x0: Math.round(width * 0.1), y0: Math.round(height * 0.2), x1: Math.round(width * 0.9), y1: Math.round(height * 0.8) } }] as never
+          return read
+        }
+        const pasted = width === 1080 && height === 1350 && !(await pixel(input, 100, 900)).every((value, index) => value === [18, 18, 22][index])
+        if (pasted) read.data.blocks[0].paragraphs[0].lines[0].words = read.data.blocks[0].paragraphs[0].lines[0].words.filter((word) => word.text !== 'Blue')
+        return read
+      })
+      const { slides } = await render()
+      expect((slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts)
+        .toContainEqual({ attempt: 'full_bleed_composite', reread_recovered: ['blue'] })
+      expect(slides[0].photo_window).toMatchObject({ outcome: 'full_bleed_composite' })
     })
 
     it('no OCR on the paint: the copy cannot be kept, so no full-bleed composite is made', async () => {
@@ -2755,11 +2829,13 @@ describe('ENG-917 — "no illustrations" slides with no photo: unattended artwor
     expect(completed.renderMetadata.deck_anchor).toMatchObject({ kept_cover: { variant_id: ORIGINAL } })
   })
 
-  it('review round 2 — an anchor file that is not there, or a targeted edit\'s inherited anchor, is no anchor', async () => {
+  it('review round 2 — an anchor file that is not there, or a targeted or on-slide edit\'s inherited anchor, is no anchor', async () => {
     setup({ second: 'artwork' })
     for (const row of [
       { id: MISSING_ANCHOR_VARIANT, image_urls: SOURCE_URLS, render_metadata: { width: 1080, height: 1350, slides: sourceRecords, deck_anchor: { used: true } } },
       { id: SOURCE_VARIANT, image_urls: SOURCE_URLS, render_metadata: { width: 1080, height: 1350, slides: sourceRecords, deck_anchor: { used: true }, renderer: 'seedream_targeted_edit', parent_variant_id: 'p' } },
+      // ENG-2237 — an on-slide edit copies its parent's anchor record too, with no anchor file of its own.
+      { id: SOURCE_VARIANT, image_urls: SOURCE_URLS, render_metadata: { width: 1080, height: 1350, slides: sourceRecords, deck_anchor: { used: true }, renderer: 'slide_layers', parent_variant_id: 'p' } },
     ]) {
       mocks.generate.mockClear()
       const storage = repaintClient(row)

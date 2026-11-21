@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { countSource, emptyCounts, folderOf, isScanned, rises, stripComments } from './check-design-drift'
+import { countFile, countSource, emptyCounts, folderOf, isScanned, rises, stripComments } from './check-design-drift'
 
 describe('design drift counter', () => {
   it('counts raw hex, skips social brand colours and comments', () => {
@@ -97,5 +97,20 @@ describe('design drift counter', () => {
 
   it('skips the generated token file', () => {
     expect(isScanned('styles/tokens.css')).toBe(false)
+  })
+})
+
+describe('ENG-2234 — the /mcp film page keeps its own palette, nothing else', () => {
+  const source = `export const X = () => <button style={{ color: '#ff3c51', background: 'rgb(7 7 8 / .55)' }} className="bg-red-500">Play</button>`
+  it('its colours are not counted, its raw buttons still are', () => {
+    const counts = countFile(source, 'components/mcp-landing/McpClient.tsx')
+    expect([counts.hex, counts.rgb, counts.palette]).toEqual([0, 0, 0])
+    expect(counts.rawButton).toBe(1)
+  })
+  it('the same code anywhere else counts its colours', () => {
+    const counts = countFile(source, 'components/workspace/Thing.tsx')
+    expect(counts.hex).toBe(1)
+    expect(counts.rgb).toBe(1)
+    expect(counts.palette).toBe(1)
   })
 })

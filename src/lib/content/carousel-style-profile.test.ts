@@ -32,7 +32,7 @@ describe('loadSelectedStyleReferenceUrls — one URL per selected id, in selecti
         from: () => ({
           createSignedUrls: async (paths: string[]) => {
             signedPaths = paths
-            return { data: paths.map((p) => ({ signedUrl: `signed:${p}` })), error: null }
+            return { data: paths.map((p) => ({ path: p, signedUrl: `signed:${p}` })), error: null }
           },
         }),
       },
@@ -143,6 +143,96 @@ describe('carouselStyleProfileSchema', () => {
     expect(profile.slideArchetypes.map((archetype) => archetype.role)).toEqual(expect.arrayContaining([
       'cover', 'photo_explainer', 'text_editorial', 'screenshot_card', 'close_cta',
     ]))
+  })
+
+  it('ENG-2236 — makes room for a missing category in a full set, keeping every archetype its slides use', () => {
+    // "Design 14 Bold Narrative Editorial" (staging, 21 Nov): read as 8 archetypes with no screenshot_card or
+    // close_cta, so adding the fallbacks went over the limit of 8 and the carousel failed before painting.
+    const [cover, photo, text] = DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes
+    const repeat = (base: typeof photo, n: number) => ({ ...base, id: `${base.id}-${n}` })
+    const slideArchetypes = [cover, photo, text, repeat(photo, 2), repeat(text, 2), repeat(photo, 3), repeat(text, 3), repeat(photo, 4)]
+    const full = carouselStyleProfileSchema.parse({
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      slideArchetypes,
+      referenceSequence: [
+        { position: 1, archetypeId: cover.id, slideClass: 'cover' },
+        { position: 2, archetypeId: `${photo.id}-4`, slideClass: 'content' },
+      ],
+    })
+    const profile = ensureCarouselCategoryFallbacks(full)
+    const ids = profile.slideArchetypes.map((archetype) => archetype.id)
+    expect(ids).toHaveLength(8)
+    expect(profile.slideArchetypes.map((archetype) => archetype.role)).toEqual(expect.arrayContaining(['screenshot_card', 'close_cta']))
+    // The slides' own archetypes stay; a repeat nobody uses made the room.
+    expect(ids).toEqual(expect.arrayContaining([cover.id, photo.id, text.id, `${photo.id}-4`]))
+  })
+
+  describe('ENG-2236 review — every category survives a full set', () => {
+    const [cover, photo, text] = DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes
+    const repeat = (base: typeof photo, n: number) => ({ ...base, id: `${base.id}-${n}` })
+    const roles = (profile: ReturnType<typeof ensureCarouselCategoryFallbacks>) => new Set(profile.slideArchetypes.map((archetype) => archetype.role))
+    const all = ['cover', 'photo_explainer', 'text_editorial', 'screenshot_card', 'close_cta']
+    const sequence = (ids: string[]) => ids.map((archetypeId, index) => ({ position: index + 1, archetypeId, slideClass: index === 0 ? 'cover' : 'content' }))
+
+    it('keeps the end card when every archetype is used by a slide', () => {
+      const archetypes = [cover, photo, repeat(photo, 2), repeat(photo, 3), text, repeat(text, 2), repeat(text, 3)]
+      const profile = ensureCarouselCategoryFallbacks(carouselStyleProfileSchema.parse({
+        ...DEFAULT_CAROUSEL_STYLE_PROFILE, slideArchetypes: archetypes, referenceSequence: sequence(archetypes.map((a) => a.id)),
+      }), { referenceCount: 7 })
+      expect(profile.slideArchetypes).toHaveLength(8)
+      expect([...roles(profile)]).toEqual(expect.arrayContaining(all))
+    })
+
+    it("keeps a category's only archetype even when no slide uses it", () => {
+      const photos = [photo, repeat(photo, 2), repeat(photo, 3), repeat(photo, 4), repeat(photo, 5), repeat(photo, 6)]
+      const profile = ensureCarouselCategoryFallbacks(carouselStyleProfileSchema.parse({
+        ...DEFAULT_CAROUSEL_STYLE_PROFILE, slideArchetypes: [cover, ...photos, text], referenceSequence: sequence([cover.id, ...photos.map((a) => a.id)]),
+      }), { referenceCount: 7 })
+      expect(profile.slideArchetypes.map((archetype) => archetype.id)).toContain(text.id)
+      expect([...roles(profile)]).toEqual(expect.arrayContaining(all))
+    })
+
+    it('does not count sequence entries past the real reference pictures as use', () => {
+      const archetypes = [cover, photo, repeat(photo, 2), repeat(photo, 3), text, repeat(text, 2), repeat(text, 3)]
+      const profile = ensureCarouselCategoryFallbacks(carouselStyleProfileSchema.parse({
+        ...DEFAULT_CAROUSEL_STYLE_PROFILE, slideArchetypes: archetypes,
+        referenceSequence: sequence([cover.id, photo.id, text.id, `${photo.id}-3`, `${text.id}-3`, `${photo.id}-2`, `${text.id}-2`]),
+      }), { referenceCount: 3 })
+      // Only positions 1–3 are real: the extras kept are the set's first ones, not the phantom positions' picks.
+      expect(profile.slideArchetypes.map((archetype) => archetype.id)).toEqual(expect.arrayContaining([cover.id, photo.id, text.id]))
+      expect([...roles(profile)]).toEqual(expect.arrayContaining(all))
+    })
+
+    it('points a slide whose own archetype made room at the kept archetype of the same kind', () => {
+      const archetypes = [cover, photo, repeat(photo, 2), repeat(photo, 3), repeat(photo, 4), text, repeat(text, 2), repeat(text, 3)]
+      const profile = ensureCarouselCategoryFallbacks(carouselStyleProfileSchema.parse({
+        ...DEFAULT_CAROUSEL_STYLE_PROFILE, slideArchetypes: archetypes, referenceSequence: sequence(archetypes.map((a) => a.id)),
+      }), { referenceCount: 8 })
+      const byId = new Map(profile.slideArchetypes.map((archetype) => [archetype.id, archetype.role]))
+      for (const [index, entry] of profile.referenceSequence.entries()) {
+        // Every slide still names an archetype that exists, of the same kind it had.
+        expect(byId.get(entry.archetypeId)).toBe(archetypes[index].role)
+      }
+    })
+
+    it('gives a house fallback its own id when the set already uses that id', () => {
+      const closeCta = DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes.find((archetype) => archetype.role === 'close_cta')!
+      const profile = ensureCarouselCategoryFallbacks(carouselStyleProfileSchema.parse({
+        ...DEFAULT_CAROUSEL_STYLE_PROFILE, slideArchetypes: [cover, { ...photo, id: closeCta.id }, text],
+      }))
+      const ids = profile.slideArchetypes.map((archetype) => archetype.id)
+      expect(new Set(ids).size).toBe(ids.length)
+      expect(profile.slideArchetypes.find((archetype) => archetype.role === 'close_cta')?.id).toBe(`${closeCta.id}-fallback`)
+    })
+
+    it('reads a repeated archetype id once', () => {
+      const profile = ensureCarouselCategoryFallbacks(carouselStyleProfileSchema.parse({
+        ...DEFAULT_CAROUSEL_STYLE_PROFILE, slideArchetypes: [cover, photo, { ...photo }, text, repeat(text, 2), repeat(text, 3), repeat(photo, 2), repeat(photo, 3)],
+      }))
+      expect(profile.slideArchetypes.length).toBeLessThanOrEqual(8)
+      expect(new Set(profile.slideArchetypes.map((archetype) => archetype.id)).size).toBe(profile.slideArchetypes.length)
+      expect([...roles(profile)]).toEqual(expect.arrayContaining(all))
+    })
   })
 
   it('reuses an explicitly assigned content seed for every middle slide', () => {

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { usePathname, useSearchParams } from 'next/navigation'
 import dynamic from 'next/dynamic'
-import { AlertTriangle, ArrowLeft, CheckCircle2, ChevronDown, Download, Layers3, Loader2, Pencil, RefreshCw, Settings2, Sparkles } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, CheckCircle2, ChevronDown, Download, Layers3, Loader2, Move, Pencil, RefreshCw, Settings2, Sparkles } from 'lucide-react'
 import { ReviewChecksNotice, type LessonCheckDetail } from '@/components/workspace/ReviewChecksNotice'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -93,6 +93,7 @@ import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { guidelineCheckNeverRan } from '@/lib/content/guideline-verdict'
 import { nameClaims, ownCopyFiguresOnSlides, readClaimList, readOwnCopyClaims } from '@/lib/content/own-copy-claims'
 import { LayerDecompositionPanel } from '@/components/ai-images/LayerDecompositionPanel'
+import { SlideLayerEditor } from '@/components/workspace/SlideLayerEditor'
 import { CarouselSeedreamCanvaPanel } from './CarouselSeedreamCanvaPanel'
 import {
   SeedreamTargetedEditDialog,
@@ -2589,6 +2590,8 @@ function useCarouselSeedreamEdits({
   return {
     layerTarget,
     setLayerTarget,
+    /** ENG-2237 — re-reads the carousel after an on-slide edit is saved or undone. */
+    refreshCarousel: onEditReady,
     editStatusTarget,
     savedEditForVariant,
     applyForEdit,
@@ -2601,6 +2604,9 @@ function useCarouselSeedreamEdits({
 }
 
 type CarouselSeedreamEdits = ReturnType<typeof useCarouselSeedreamEdits>
+
+/** ENG-2237 — a layer target that follows whichever version is showing (set by an on-slide save). */
+const SHOWING_VERSION = 'showing'
 
 function CarouselSlideSeedreamControls({
   contentId,
@@ -2628,6 +2634,14 @@ function CarouselSlideSeedreamControls({
   const visibleEditRefreshError = visibleEdit
     ? seedream.editRefreshErrors[seedreamEditSourceKey(visibleEdit)] ?? null
     : null
+  // ENG-2237 — a painted slide opens the on-slide editor (its words and logo as movable layers) in place of the
+  // read-only layer view; other renders, and deck-layout versions (words already set as layers), keep the layer view.
+  const onSlideEditor = variant.method === 'ai_reference' && variant.renderMetadata?.layout !== 'deck'
+  // After an on-slide save the editor follows the version SHOWING: the saved version replaces the one it opened on,
+  // and an editor tied to one version id unmounted in the moment between the two (losing the saved view).
+  const layerOpen = seedream.layerTarget?.slideNumber === slideNumber
+    && (seedream.layerTarget.variantId === variant.id || (seedream.layerTarget.variantId === SHOWING_VERSION && variant.isSelected))
+  const toggleLayers = () => seedream.setLayerTarget(layerOpen ? null : { variantId: variant.id, slideNumber })
 
   return (
     <div className={className}>
@@ -2636,14 +2650,10 @@ function CarouselSlideSeedreamControls({
           size="sm"
           variant="outline"
           className="h-7 type-micro"
-          onClick={() => seedream.setLayerTarget((current) => (
-            current?.variantId === variant.id && current.slideNumber === slideNumber
-              ? null
-              : { variantId: variant.id, slideNumber }
-          ))}
+          onClick={toggleLayers}
         >
-          <Layers3 className="mr-1 h-3 w-3" />
-          Layers · slide {slideNumber}
+          {onSlideEditor ? <Move className="mr-1 h-3 w-3" /> : <Layers3 className="mr-1 h-3 w-3" />}
+          {onSlideEditor ? 'Edit on slide' : 'Layers'} · slide {slideNumber}
         </Button>
         {variant.method === 'ai_reference' && (
           <Button
@@ -2663,7 +2673,23 @@ function CarouselSlideSeedreamControls({
           </Button>
         )}
       </div>
-      {seedream.layerTarget?.variantId === variant.id && seedream.layerTarget.slideNumber === slideNumber && (
+      {layerOpen && onSlideEditor && (
+        <SlideLayerEditor
+          // Keyed by slide only: a save switches in a new version, and the editor stays open on it to show the result.
+          key={`slide-layers-${slideNumber}`}
+          contentId={contentId}
+          variantId={variant.id}
+          slideNumber={slideNumber}
+          onSaved={async (saved) => {
+            // Opened on the version showing: follow it to the saved one. Opened from the versions list on another
+            // version: stay where it was opened, so its saved view (Keep / Undo) stays on screen.
+            if (saved?.outcome.status === 'applied' && variant.isSelected) seedream.setLayerTarget({ variantId: SHOWING_VERSION, slideNumber })
+            await seedream.refreshCarousel()
+          }}
+          onClose={() => seedream.setLayerTarget(null)}
+        />
+      )}
+      {layerOpen && !onSlideEditor && (
         <div className="rounded-xl bg-stage p-2">
           <LayerDecompositionPanel
             key={`${variant.id}-${slideNumber}`}
@@ -3717,20 +3743,37 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     detail: 'This slide\'s words were too long even with extra lines, so some were cut. Shorten them or retry the slide before approving.',
   },
   deck_headline_overflow: {
-    label: 'Headline on 3 lines',
-    detail: 'This headline was too long for 2 lines at the carousel\'s smallest size, so it takes a third line at the same size as the other slides. Shorten it if you want it on 2.',
+    label: 'Headline longer than its box',
+    detail: 'This headline is too long for its box in the style\'s layout at this carousel\'s size, so it takes more lines at the same size as the other slides. Shorten it if you want it shorter.',
   },
   deck_body_overflow: {
     label: 'Long body text',
-    detail: 'This slide\'s body was too long for 4 lines, so it takes more at the same size as the other slides. Shorten it if it looks crowded.',
+    detail: 'This slide\'s body is too long for its box in the style\'s layout, so it takes more lines at the same size as the other slides. Shorten it if it looks crowded.',
   },
   deck_headline_shortened: {
     label: 'Headline shortened to fit',
-    detail: 'The headline was too long for 2 lines, so it was rewritten once to fit. The post\'s saved copy keeps the original words. Check the shorter headline still says the right thing.',
+    detail: 'The headline was too long for its box in the style\'s layout, so it was rewritten once to fit. The post\'s saved copy keeps the original words. Check the shorter headline still says the same thing.',
   },
+  deck_words_too_small: {
+    label: 'Text below the readable size',
+    detail: 'This slide\'s template could not fit its words at the carousel\'s size, so they are set smaller than 48 px (headline) or 28 px (body). Shorten them or change the slide before approving.',
+  },
+  // Older deck-layout versions (#2602) still carry this code.
   deck_fade_refused: {
     label: 'Fade could not make the words read',
     detail: 'The picture was too bright for the usual fade behind the words, so the slide uses the style\'s darker panel instead. Check the words read clearly.',
+  },
+  deck_words_low_contrast: {
+    label: 'Words hard to read',
+    detail: 'Some words on this slide are too close in colour to what is behind them, even after a darker panel was tried. Change the picture or the colours before approving.',
+  },
+  deck_size_unmatched: {
+    label: 'Text size differs from the other slides',
+    detail: 'The words would not fit this slide\'s template at the carousel\'s shared size, so they are set smaller (never below the readable minimum unless flagged). Shorten them if they look out of step.',
+  },
+  deck_text_over_template: {
+    label: 'Text runs past its box',
+    detail: 'Even at the smallest readable size the words needed more room than this slide\'s template gives them, so they run over part of the picture or panel. Check they read clearly, or shorten them.',
   },
   style_text_only_slide: {
     label: 'Text-only where the style shows a picture',
@@ -3763,6 +3806,14 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
   photo_window_short: {
     label: 'Photo shorter than the style set\'s',
     detail: 'This slide\'s photo stops well short of where the style set\'s photo reaches: the copy was painted larger than the set\'s and took the space. It is repainted once when there is time and its words could be read; this one is still short. Check the slide still reads as a full photo before approving.',
+  },
+  slide_layers_edit: {
+    label: 'Slide edited by hand',
+    detail: 'Someone moved, recoloured or hid words or the logo on this slide with Edit on slide. Check the slide reads well before approving.',
+  },
+  photo_window_moved: {
+    label: 'Photo placed where the painter left room',
+    detail: 'The painter laid this slide out differently from the style set and left the photo\'s space somewhere else, so the real photo went into that space instead of the slide falling back to a plain template. Check the slide still looks right before approving. To move the words or logo, use Edit on slide.',
   },
   artwork_repeats_cover_subject: {
     label: 'Picture repeats the cover\'s subject',

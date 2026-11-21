@@ -227,6 +227,28 @@ export function isUsablePhotoSpace(box: NormalizedBox, slide: { width: number; h
   return Math.min(box.width * slide.width, box.height * slide.height) >= PHOTO_SPACE_MIN_SIDE_OF_WIDTH * slide.width
 }
 
+/** ENG-2239 — a spot with at least this share of its area inside a larger spot is part of that one, not a window of its own. */
+export const NESTED_PHOTO_SPOT_SHARE = 0.8
+
+/**
+ * ENG-2239 (staging, 21 Nov: Design 8) — a reference's photo spots, without those lying inside a larger one. Design 8's
+ * template asked for a photo over the top 62% of the slide AND a second spot inside it; the painter painted the large
+ * window cleanly (IoU 0.96), but a window inside a window of the same key can never be found on its own, so the slide
+ * always failed the gate and fell back to the template. The inner spot is covered by the outer window. Order kept. PURE.
+ */
+export function withoutNestedPhotoSpots<T extends Pick<CarouselPhotoSpot, 'box'>>(spots: readonly T[]): T[] {
+  const area = (box: NormalizedBox) => Math.max(0, box.width) * Math.max(0, box.height)
+  const inside = (inner: NormalizedBox, outer: NormalizedBox) => {
+    const width = Math.min(inner.x + inner.width, outer.x + outer.width) - Math.max(inner.x, outer.x)
+    const height = Math.min(inner.y + inner.height, outer.y + outer.height) - Math.max(inner.y, outer.y)
+    return width > 0 && height > 0 ? (width * height) / Math.max(1e-9, area(inner)) : 0
+  }
+  // Inside a larger spot, or a repeat of an earlier spot of the same size: either way not a window of its own.
+  return spots.filter((spot, index) => !spots.some((other, otherIndex) => otherIndex !== index
+    && (area(other.box) > area(spot.box) || (area(other.box) === area(spot.box) && otherIndex < index))
+    && inside(spot.box, other.box) >= NESTED_PHOTO_SPOT_SHARE))
+}
+
 /**
  * ENG-1977 — the largest of a reference's photo spots: the one a photo goes in when none is big enough
  * to show it (`planPhotoSlides`), so the slide keeps the copied look. The desk sizes for the same one.
@@ -237,9 +259,9 @@ export function largestPhotoSpot<T extends Pick<CarouselPhotoSpot, 'box'>>(spots
 }
 
 /**
- * Each slide's photo window size in slide pixels, for the photo desk's size check: the largest photo
- * spot of the reference the RAW painter routes that slide to (the same routing its manifest will
- * use), else the slide's measured picture box. Undefined for a slide with neither. `photoSpot` says
+ * Each slide's photo window size in slide pixels, for the photo desk's size check: the first usable photo
+ * spot, nested spots left out (the window the painter keys, as `planPhotoSlides`), of the reference the RAW
+ * painter routes that slide to (the same routing its manifest will use), else the slide's measured picture box. Undefined for a slide with neither. `photoSpot` says
  * which: a slide whose reference shows a photograph needs a real one (Andre, 29 Sep), photo ask or not.
  * ENG-1893 — `spotCount`: how many real photos its photo spots big enough to show one take (a
  * stacked spot one per panel; 0 for a picture box). A stacked spot's window is its main panel: each
@@ -263,7 +285,9 @@ export function photoWindowSizes(params: {
     // ENG-984 fix-up — a spot too small to show a photo (a strip) is not its window: the slide still
     // needs a real photo (its reference shows one), sized for the picture box it goes in instead
     // (`planPhotoSlides`), or for the strip as before when there is no box big enough either.
-    const usable = spots.find((candidate) => isUsablePhotoSpace(candidate.box, input))
+    // ENG-2239 review — the same windows the painter keys: a spot inside a larger one is not its own (`planPhotoSlides`).
+    const usableSpots = withoutNestedPhotoSpots(spots.filter((candidate) => isUsablePhotoSpace(candidate.box, input)))
+    const usable = usableSpots[0]
     const spot = usable?.panels?.[0] ?? usable?.box
     // The picture box of the SAME reference the painter is routed to (its key window goes there),
     // else, with no routing, the one the profile resolves for the slide.
@@ -279,7 +303,7 @@ export function photoWindowSizes(params: {
       width: Math.max(1, Math.round(box.width * input.width)),
       height: Math.max(1, Math.round(box.height * input.height)),
       photoSpot: spots.length > 0,
-      spotCount: photosForSpots(spots.filter((candidate) => isUsablePhotoSpace(candidate.box, input))),
+      spotCount: photosForSpots(usableSpots),
     })
   })
   return sizes

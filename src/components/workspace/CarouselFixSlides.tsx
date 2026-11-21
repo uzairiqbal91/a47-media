@@ -294,6 +294,9 @@ export function CarouselFixSlides({
           <p className="type-micro text-muted-foreground">
             Change the words on any slide, ask for a new picture{stills && stills.length > 0 ? ', or put a different still from the video on it' : ''}, or remove a slide. Up to {MAX_SLIDES_PER_ROUND} slides are painted again at once; every other slide stays exactly as it is.
           </p>
+          <p className="type-micro text-muted-foreground">
+            To move, resize, brighten or recolour a slide&apos;s words, or move or hide its logo, without painting it again, open “Edit slides one by one” and choose Edit on slide.
+          </p>
           <div className="space-y-1.5 rounded-lg border border-border p-3" data-testid="fix-whole-post">
             <label className="block type-micro font-semibold text-foreground" htmlFor={`fix-${contentId}-whole-note`}>Note for the whole post</label>
             <textarea
