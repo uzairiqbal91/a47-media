@@ -3805,6 +3805,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Photo shorter than the style set\'s',
     detail: 'This slide\'s photo stops well short of where the style set\'s photo reaches: the copy was painted larger than the set\'s and took the space. It is repainted once when there is time and its words could be read; this one is still short. Check the slide still reads as a full photo before approving.',
   },
+  photo_window_moved: {
+    label: 'Photo placed where the painter left room',
+    detail: 'The painter laid this slide out differently from the style set and left the photo\'s space somewhere else, so the real photo went into that space instead of the slide falling back to a plain template. Check the slide still looks right before approving. To move the words or logo, use Edit on slide.',
+  },
   artwork_repeats_cover_subject: {
     label: 'Picture repeats the cover\'s subject',
     detail: 'This slide was painted without a story picture, and its picture shows the same main subject as the cover (the same building, object or scene). Retry the slide for a picture of its own before approving.',

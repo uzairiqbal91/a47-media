@@ -493,6 +493,24 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
     expect(completed.renderMetadata.deck_anchor).not.toMatchObject({ source: { paint: 'photo_window' } })
   })
 
+  it('ENG-2239 — a clean window the painter left elsewhere carries the photo there, with a review note, instead of the template', async () => {
+    vi.stubEnv('OPENROUTER_API_KEY', 'test-key')
+    setup({})
+    // Every paint lays the slide out the other way up: the window is under the copy, not over it (staging, 21 Nov:
+    // Design 5 and Design 13). The window is clean and solid, only misplaced.
+    const movedPaint = (key: [number, number, number]) => png(1080, 1440, (_x, y) => (y >= 640 ? key : [18, 18, 22]))
+    mocks.generate.mockImplementation(async (options: PaintOptions) => {
+      const prompt = options.prompt(options.model)
+      const bytes = prompt.includes('PHOTO WINDOW — HARD CONSTRAINT') ? await movedPaint(keyOf(prompt)) : plainPaint
+      return { bytes, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
+    })
+    const { slides } = await render()
+    expect(slides[0].model).not.toBe('html')
+    expect(slides[0].photo_window).toMatchObject({ outcome: 'window_moved' })
+    expect(slides[0].reason_codes).toEqual(expect.arrayContaining(['photo_window', 'photo_window_moved', 'photo_window_gate_failed']))
+    expect(slides[0].reason_codes).not.toContain('photo_placed_in_template')
+  })
+
   it('never ships garbled words to rescue a window: a window repaint whose words fail loses to the first paint, hard-composited (review, 1 Oct)', async () => {
     vi.stubEnv('OPENROUTER_API_KEY', 'test-key')
     setup({})

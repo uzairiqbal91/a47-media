@@ -243,6 +243,7 @@ import {
   describePhotoSpotReferences,
   fullBleedCompositeApprovedPhoto,
   hardCompositeApprovedPhoto,
+  photoWindowMovedUsable,
   isCutoutTreatment,
   isRetryablePhotoWindowReason,
   otherPhotoWindowKey,
@@ -4130,7 +4131,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           const attempts: Array<Record<string, unknown>> = []
           const firstCheck = await checkWindowOf(normalized, windowPlan.window, result.model)
           attempts.push(photoWindowAttemptRecord(firstCheck, 'first'))
-          let outcome: 'window' | 'window_height_repainted' | 'window_repainted' | 'hard_composite' | 'full_bleed_composite'
+          let outcome: 'window' | 'window_height_repainted' | 'window_repainted' | 'hard_composite' | 'full_bleed_composite' | 'window_moved'
           /** ENG-891 — the shipped window, when it stops well short of the spot it was asked for. */
           let windowShort: Record<string, unknown> | null = null
           // ENG-984 — a full-bleed spot (the photo is the whole slide, the copy on it): the painter keeps
@@ -4367,6 +4368,12 @@ async function renderAiReferenceCarouselForRunInScope(params: {
                 repaintUnderRefused = repaintUnder === null
               }
             }
+            // Review — a repaint carries the photo only when its words were read and are the better ones: an unread
+            // repaint would ship under the first paint's word verdict.
+            const movedWindow = [
+              ...(repaint && repaintPreferred && repaint.words !== null ? [repaint] : []),
+              { result, normalized, check: firstCheck, words: null },
+            ].find((candidate) => photoWindowMovedUsable(candidate.check)) ?? null
             if (repaint && repaintWindowKept) {
               ;({ result, normalized } = repaint)
               painted = result
@@ -4392,6 +4399,16 @@ async function renderAiReferenceCarouselForRunInScope(params: {
               painted = result
               outcome = shipUnderCopy(repaintUnder, repaint.words!.check, 'repaint_gate_failed')
               attempts.push({ attempt: 'full_bleed_composite', paint: 'repaint', shipped: true })
+            } else if (movedWindow) {
+              // ENG-2239 — the window failed only for its place: the photo goes into the clean window the
+              // painter left (the paint with the better words first), with a review note that it moved.
+              ;({ result, normalized } = movedWindow)
+              painted = result
+              if (movedWindow.words) wordCheck = movedWindow.words.check
+              wordChecked = normalized
+              windowFinish = await compositeApprovedPhoto({ png: normalized.png, check: movedWindow.check, photo: windowPlan.photo, photoText: await photoTextOf(windowPlan.photo, slide.asset), morePhotos: await morePhotosWithText(), spots: windowPlan.spots, treatment })
+              outcome = 'window_moved'
+              attempts.push({ attempt: 'moved_window', paint: movedWindow === repaint ? 'repaint' : 'first', shipped: true })
             } else {
               // No paint has both: the one with the better words carries the photo, pasted in.
               const base = repaint && repaintPreferred
