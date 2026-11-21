@@ -259,9 +259,9 @@ export function largestPhotoSpot<T extends Pick<CarouselPhotoSpot, 'box'>>(spots
 }
 
 /**
- * Each slide's photo window size in slide pixels, for the photo desk's size check: the largest photo
- * spot of the reference the RAW painter routes that slide to (the same routing its manifest will
- * use), else the slide's measured picture box. Undefined for a slide with neither. `photoSpot` says
+ * Each slide's photo window size in slide pixels, for the photo desk's size check: the first usable photo
+ * spot, nested spots left out (the window the painter keys, as `planPhotoSlides`), of the reference the RAW
+ * painter routes that slide to (the same routing its manifest will use), else the slide's measured picture box. Undefined for a slide with neither. `photoSpot` says
  * which: a slide whose reference shows a photograph needs a real one (Andre, 29 Sep), photo ask or not.
  * ENG-1893 — `spotCount`: how many real photos its photo spots big enough to show one take (a
  * stacked spot one per panel; 0 for a picture box). A stacked spot's window is its main panel: each

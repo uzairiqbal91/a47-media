@@ -98,7 +98,7 @@ describe('/api/content-feed/[id]/render-variants/[variantId]/slide-layers', () =
   })
 
   it('refuses a deck-layout version before any paid split (its button is hidden too)', async () => {
-    variantRow = { id: 'variant-1', render_metadata: { layout: 'deck' } }
+    variantRow = { id: 'variant-1', layout: 'deck' }
     expect((await POST(request('POST', { action: 'split', slide: 2 }), params)).status).toBe(409)
     expect((await POST(request('POST', saveBody), params)).status).toBe(409)
     expect((await GET(request('GET'), params)).status).toBe(409)

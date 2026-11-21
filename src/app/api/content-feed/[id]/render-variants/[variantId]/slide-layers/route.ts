@@ -36,12 +36,12 @@ async function authorize(contentId: string, variantId: string) {
   if (!output?.client_workspace_id) return { ok: false, response: NextResponse.json({ error: 'Content not found' }, { status: 404 }) } as const
   const actor = await resolveWorkspaceActor(String(output.client_workspace_id), user.id, service, { requireOnboarded: true })
   if (!actor.ok) return { ok: false, response: workspaceActorErrorResponse(actor) } as const
-  const { data: variant, error: variantError } = await service.from('content_render_variants').select('id,render_metadata')
+  const { data: variant, error: variantError } = await service.from('content_render_variants').select('id,layout:render_metadata->>layout')
     .eq('id', variantId).eq('content_output_id', contentId).eq('client_workspace_id', actor.workspaceId).eq('method', 'ai_reference').maybeSingle()
   if (variantError) return { ok: false, response: NextResponse.json({ error: 'Could not verify carousel render' }, { status: 500 }) } as const
   if (!variant) return { ok: false, response: NextResponse.json({ error: 'Carousel render not found' }, { status: 404 }) } as const
   // A deck-layout version keeps its real text layers for export: it is not edited on the slide (the button is hidden too).
-  if ((variant.render_metadata as { layout?: unknown } | null)?.layout === 'deck') {
+  if ((variant as { layout?: unknown }).layout === 'deck') {
     return { ok: false, response: NextResponse.json({ error: 'This version is built from editable text layers. Use Layers to change it.' }, { status: 409 }) } as const
   }
   return { ok: true, user, service, workspaceId: actor.workspaceId } as const
