@@ -32,6 +32,20 @@ describe('ENG-2238 — style references keep their asset ids', () => {
     expect(await loadSelectedStyleReferences([A], client)).toEqual([])
   })
 
+  it('matches a full answer by order when storage spells the paths differently', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const client = {
+      from: () => ({ select: () => ({ in: async () => ({ data: [{ id: A, storage_path: '/ws/a.jpg' }, { id: C, storage_path: '/ws/c.jpg' }], error: null }) }) }),
+      storage: { from: () => ({ createSignedUrls: async (paths: string[]) => ({ data: paths.map((path) => ({ path: path.slice(1), signedUrl: `https://signed.test${path}` })), error: null }) }) },
+    } as unknown as SupabaseClient
+    expect(await loadSelectedStyleReferences([A, C], client)).toEqual([
+      { id: A, url: 'https://signed.test/ws/a.jpg' },
+      { id: C, url: 'https://signed.test/ws/c.jpg' },
+    ])
+    expect(warn).toHaveBeenCalled()
+    warn.mockRestore()
+  })
+
   it('leaves out a picture with no file or no signed link, and keeps each loaded picture paired with its id', async () => {
     const client = clientWith(
       [

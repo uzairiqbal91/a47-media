@@ -335,16 +335,18 @@ describe('raw reference mapping', () => {
     expect(named.some(([, id]) => id === 'asset-2')).toBe(false)
   })
 
-  it("ENG-2238 — pre-signed URLs are named from the profile's own position list when it counts the same pictures", async () => {
+  it('ENG-2238 — pre-signed URLs are named by the ids signed with them', async () => {
     const manifests = await buildCarouselReferenceManifests({
       client: {} as never,
       input: {
         ...input,
-        styleProfile: { referencePositionAssetIds: ['asset-1', 'asset-3'] } as unknown as CarouselRenderInput['styleProfile'],
+        // The profile counted different pictures; the ids signed with the URLs win.
+        styleProfile: { referencePositionAssetIds: ['asset-1', 'asset-2'] } as unknown as CarouselRenderInput['styleProfile'],
         slides: [rawSlide(1), rawSlide(2)] as CarouselRenderInput['slides'],
       },
       styleReferenceAssetIds: ['asset-1', 'asset-2', 'asset-3'],
       signedStyleReferenceUrls: [refUrl(1), refUrl(3)],
+      signedStyleReferenceIds: ['asset-1', 'asset-3'],
       mode: 'raw',
     })
     const named = manifests.flatMap((manifest) => manifest.entries)

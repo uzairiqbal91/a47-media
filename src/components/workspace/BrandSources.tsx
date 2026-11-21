@@ -1132,7 +1132,7 @@ export function BrandSources({
     })
     return textFreeSlidesNote(positions.map((position) => {
       // ENG-2238 — a position counts the pictures that loaded: its picture is read from the profile's own list.
-      const atPosition = (profile as { referencePositionAssetIds?: string[] } | null | undefined)?.referencePositionAssetIds ?? described
+      const atPosition = profile?.referencePositionAssetIds ?? described
       const tile = styled ? styled.slides.findIndex((slide) => slide.id === atPosition[position - 1]) + 1 : 0
       return tile > 0 ? { position, tile } : { position }
     }))

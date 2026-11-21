@@ -46,6 +46,7 @@ import { identityForPieceStyle, isChatReferenceChoice, readRawStyleChoice } from
 import type { BrandIdentity } from '@/lib/brand/brand-identity'
 import {
   loadSelectedStyleReferenceUrls,
+  loadSelectedStyleReferences,
   referenceSlideHasPictureBox,
   DEFAULT_CAROUSEL_STYLE_PROFILE,
   referenceLedStyleProfile,
@@ -369,6 +370,11 @@ export interface HtmlCarouselContext {
    * the manifests then sign them as before.
    */
   signedStyleReferenceUrls?: string[]
+  /**
+   * ENG-2238 — the asset id of each `signedStyleReferenceUrls` entry, same order: a picture that failed to sign drops
+   * out of both, so a URL's picture is named here, never guessed from the selection.
+   */
+  signedStyleReferenceIds?: string[]
   /**
    * ENG-891 — the photo desk's search and checks, when it ran (the painted path, on a photo ask or a
    * set whose references show photographs). The per-slide record is on each slide's `asset.photoDesk`.
@@ -2157,12 +2163,15 @@ export async function loadHtmlCarouselContext(
   // signed NOW (the manifests reuse these exact URLs). A failed signing is swallowed here — the
   // manifests then sign as they always did, at the same point as before.
   const painterAdHocStyleUrls = adHocStyleReferenceUrls(brand)
-  const earlyPainterStyleUrls: Promise<string[] | undefined> | undefined = referencePrewarm && options.prewarmPainterReferences
+  // ENG-2238 — the brand's set is signed with its ids, so every later reader names each URL's own picture.
+  const earlyPainterStyleRefs: Promise<Array<{ id?: string; url: string }> | undefined> | undefined = referencePrewarm && options.prewarmPainterReferences
     ? (painterAdHocStyleUrls.length > 0
-        ? Promise.resolve(painterAdHocStyleUrls)
-        : loadSelectedStyleReferenceUrls(styleReferenceAssetIds, serviceClient)
+        ? Promise.resolve(painterAdHocStyleUrls.map((url) => ({ url })))
+        : loadSelectedStyleReferences(styleReferenceAssetIds, serviceClient)
       ).catch(() => undefined)
     : undefined
+  const earlyPainterStyleUrls: Promise<string[] | undefined> | undefined = earlyPainterStyleRefs
+    ?.then((refs) => refs?.map((ref) => ref.url))
   // ENG-757 — read through `readFormatIntent`, which clamps the client-writable metadata and keeps
   // the field carousel-only; the graphic path reads its shape the same way.
   const formatIntent = readFormatIntent((run as { metadata?: unknown } | null)?.metadata)
@@ -3482,7 +3491,9 @@ export async function loadHtmlCarouselContext(
   // ENG-808 — settled long ago in practice (it began before the photo search). Only the brand's own
   // selected set is handed on: an attachment's URLs already reach the manifests unchanged, and an
   // empty answer leaves the manifests to sign as before.
-  const signedStyleReferenceUrls = painterAdHocStyleUrls.length === 0 ? await earlyPainterStyleUrls : undefined
+  const signedStyleReferences = painterAdHocStyleUrls.length === 0 ? await earlyPainterStyleRefs : undefined
+  const signedStyleReferenceUrls = signedStyleReferences?.map((ref) => ref.url)
+  const signedStyleReferenceIds = signedStyleReferences?.every((ref) => ref.id) ? signedStyleReferences.map((ref) => ref.id!) : undefined
 
   const gateForAssigned = new Map(
     imageMatch.gateResults
@@ -3568,7 +3579,7 @@ export async function loadHtmlCarouselContext(
     photoSearch,
     photoAsk,
     sourcePhotos,
-    ...(signedStyleReferenceUrls?.length ? { signedStyleReferenceUrls } : {}),
+    ...(signedStyleReferenceUrls?.length ? { signedStyleReferenceUrls, ...(signedStyleReferenceIds ? { signedStyleReferenceIds } : {}) } : {}),
     ...(photoDesk
       ? {
           photoDesk: {
@@ -5520,8 +5531,11 @@ async function renderHtmlCarouselForRunInScope(
     const referenceTreatmentByAssetId = new Map<string, Promise<CarouselPhotoTreatment | null>>()
     const referenceTreatmentFor = (slide: CarouselRenderSlide): Promise<CarouselPhotoTreatment | null> => {
       const entry = resolveCarouselReferenceEntry(context.input.styleProfile, slide)
-      // ENG-2238 — a position names the picture that loaded there, not the selection's entry at that index.
-      const positionIds = context.input.styleProfile?.referencePositionAssetIds ?? context.styleReferenceAssetIds
+      // ENG-2238 — a position names the picture that loaded there, not the selection's entry at that index: the
+      // picture this render's painter is handed at that position when known, else the one the profile counted.
+      const positionIds = context.signedStyleReferenceIds
+        ?? context.input.styleProfile?.referencePositionAssetIds
+        ?? context.styleReferenceAssetIds
       const assetId = entry ? positionIds[entry.position - 1] : undefined
       // ENG-846 — a photo-ask box was placed on a text layout: the reference has no photo there,
       // and measuring its plain background would tint the photo the slide's flat colour.

@@ -422,6 +422,8 @@ export async function buildCarouselReferenceManifests(params: {
    * under; absent or empty, they are signed here as before. Ignored when an attachment replaces them.
    */
   signedStyleReferenceUrls?: string[]
+  /** ENG-2238 — the asset id of each `signedStyleReferenceUrls` entry, same order. */
+  signedStyleReferenceIds?: string[]
   mode?: CarouselAiReferenceMode
 }): Promise<CarouselReferenceManifest[]> {
   const adHocStyleUrls = (params.adHocStyleReferenceUrls ?? []).filter(Boolean)
@@ -438,11 +440,10 @@ export async function buildCarouselReferenceManifests(params: {
       : params.signedStyleReferenceUrls ?? []
   // Provenance must not borrow the brand's ids for an operator's upload: a chat attachment has no
   // `brand_kit_assets` row, and labelling it with one would misattribute every downstream record.
-  // Pre-signed URLs carry no ids: they are named from the profile's own position list when it counts the same pictures,
-  // else from the selection when none dropped out, else not at all.
-  const positionIds = (params.input.styleProfile as { referencePositionAssetIds?: string[] } | undefined)?.referencePositionAssetIds
-  const presignedIds = positionIds?.length === styleUrls.length
-    ? positionIds
+  // Pre-signed URLs are named by the ids signed with them; without those, by the selection only when none dropped
+  // out, else not at all (a count never says WHICH picture dropped out).
+  const presignedIds = params.signedStyleReferenceIds?.length === styleUrls.length
+    ? params.signedStyleReferenceIds
     : styleUrls.length === params.styleReferenceAssetIds.length ? params.styleReferenceAssetIds : null
   const styleAssetIdAt = (index: number): string | undefined =>
     usingAdHocStyle
