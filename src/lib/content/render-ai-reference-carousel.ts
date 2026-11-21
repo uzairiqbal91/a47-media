@@ -2236,6 +2236,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       styleReferenceAssetIds: context.styleReferenceAssetIds,
       adHocStyleReferenceUrls: context.adHocStyleReferenceUrls,
       signedStyleReferenceUrls: context.signedStyleReferenceUrls,
+      ...(context.signedStyleReferenceIds ? { signedStyleReferenceIds: context.signedStyleReferenceIds } : {}),
       mode: referenceMode,
     }).catch(() => [] as CarouselReferenceManifest[])
     const routed = deckSlides.map((slide, index): CarouselRenderSlide => {
@@ -2602,6 +2603,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       adHocStyleReferenceUrls: context.adHocStyleReferenceUrls,
       // ENG-808 — the URLs the warm-up prepared, so each slide finds its references ready.
       signedStyleReferenceUrls: context.signedStyleReferenceUrls,
+      ...(context.signedStyleReferenceIds ? { signedStyleReferenceIds: context.signedStyleReferenceIds } : {}),
       contentReferenceUrls,
       mode: referenceMode,
     })

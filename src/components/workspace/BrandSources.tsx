@@ -1131,7 +1131,9 @@ export function BrandSources({
       return ids.length === described.length && ids.every((id, index) => id === described[index])
     })
     return textFreeSlidesNote(positions.map((position) => {
-      const tile = styled ? styled.slides.findIndex((slide) => slide.id === described[position - 1]) + 1 : 0
+      // ENG-2238 — a position counts the pictures that loaded: its picture is read from the profile's own list.
+      const atPosition = profile?.referencePositionAssetIds ?? described
+      const tile = styled ? styled.slides.findIndex((slide) => slide.id === atPosition[position - 1]) + 1 : 0
       return tile > 0 ? { position, tile } : { position }
     }))
   }, [identity?.carousel_style_profile, identity?.style_reference_asset_ids, carousels])
