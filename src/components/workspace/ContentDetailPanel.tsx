@@ -3807,6 +3807,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Photo shorter than the style set\'s',
     detail: 'This slide\'s photo stops well short of where the style set\'s photo reaches: the copy was painted larger than the set\'s and took the space. It is repainted once when there is time and its words could be read; this one is still short. Check the slide still reads as a full photo before approving.',
   },
+  ai_picture_named_subject: {
+    label: 'AI picture of a named product or place',
+    detail: 'No real photo was found for this slide, so its picture was made by AI in a photographic style, showing the real product, vehicle, building or place the slide names. It is not a real photo of it. Check it looks right, or use Find a photo or upload a real photo, before approving.',
+  },
   edited_person_drawn: {
     label: 'Edit drew a person',
     detail: 'An image edit drew a person a reader could take for a real individual (or added a face the slide did not have). The edit tool cannot fetch real photos, so this is AI-drawn. Use Find a photo or upload a real photo instead, or make sure it cannot pass for a real person, before approving.',
@@ -3877,15 +3881,15 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
   },
   photo_style_unread_text_only: {
     label: 'Drawn text-only: the photo-style picture could not be checked',
-    detail: 'This slide\'s AI photo-style picture could not be read by the check for people, signs or written text, and buildings or places, and no repaint was read clean, so it was drawn text-only with your template rather than shipped unchecked. Retry the slide or attach a photo before approving.',
+    detail: 'This slide\'s AI photo-style picture could not be read by the check for people and invented writing, and no repaint was read clean, so it was drawn text-only with your template rather than shipped unchecked. Retry the slide or attach a photo before approving.',
   },
   photo_style_picture_illustrated: {
     label: 'Photo-style picture redrawn as an illustration',
-    detail: 'The AI photo-style picture for this slide showed people, signs or written text, or a building or recognisable place, or its check could not give an answer, so it was drawn as an illustration instead. Check the illustration suits the slide.',
+    detail: 'The AI photo-style picture for this slide showed people or invented writing (a sign, caption or screen with words), or its check could not give an answer, so it was drawn as an illustration instead. Check the illustration suits the slide.',
   },
   photo_style_picture_refused: {
     label: 'Photo-style picture dropped',
-    detail: 'The AI photo-style picture for this slide failed its check for people, signs or places (or could not be checked), and there was no time or no success drawing an illustration instead, so the slide has no picture. Retry the slide or attach a photo before approving.',
+    detail: 'The AI photo-style picture for this slide failed its check for people or invented writing (or could not be checked), and there was no time or no success drawing an illustration instead, so the slide has no picture. Retry the slide or attach a photo before approving.',
   },
   generated_figure_redrawn: {
     label: 'Illustration redrawn without people',

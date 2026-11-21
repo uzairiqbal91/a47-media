@@ -1,3 +1,4 @@
+import { NO_PHOTO_NO_INVENTED_WRITING, NO_PHOTO_STORY_SUBJECT } from '@/lib/content/no-photo-picture-subject'
 import { MAX_VIDEO_STILLS, MAX_VIDEO_STILLS_FOR_PANELS, videoStillsForDeck, youtubeVideoSource, type VideoStill } from '@/lib/content/source-video-stills'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
@@ -36,7 +37,7 @@ import {
   type CarouselSourcePhotosWindow,
 } from '@/lib/content/carousel-reference-prewarm'
 import { FIGURE_CHECK_MIN_TIMEOUT_MS, checkGeneratedFigure, type GeneratedFigureCheck } from '@/lib/content/generated-figure-check'
-import { findRepeatedCarouselPictures, probeCarouselSlideMedia } from '@/lib/content/extract-carousel-media-layer'
+import { findRepeatedCarouselPictures, photographicPictureFindings, probeCarouselSlideMedia } from '@/lib/content/extract-carousel-media-layer'
 import { CAROUSEL_AI_MAX_CONCURRENCY, CAROUSEL_STORY_PICTURE_SETTINGS, carouselContentStagePlan, type CarouselAiReferenceMode, type CarouselContentStagePlan } from '@/lib/content/carousel-ai-models'
 import { FALLBACK_RUNG_RESERVE_MS } from '@/lib/ai/graphic-ladder-limits'
 import { isSeedreamConfigured } from '@/lib/ai/seedream'
@@ -959,6 +960,8 @@ export function buildAiImagePrompt(params: {
  * anything real. It replaces ENG-476's honesty rule with a stricter subject rule rather than a medium
  * rule: no people at all (so the text band never mentions faces), no writing, no places — objects,
  * materials, nature details and close-ups only. The protected names are redacted as on artwork.
+ * ENG-2233 (Andre, 22 Nov) — the subject is now the real thing the slide names; still no people or invented
+ * writing (`no-photo-picture-subject.ts`).
  */
 function buildPhotographicImagePrompt(params: Parameters<typeof buildAiImagePrompt>[0] & {
   redact: (value: string) => string
@@ -967,16 +970,15 @@ function buildPhotographicImagePrompt(params: Parameters<typeof buildAiImageProm
 }): string {
   const { redact } = params
   return [
-    `Create a text-free PHOTOGRAPHIC-STYLE image for slide ${params.position} of ${params.total} in a social carousel: an AI-made picture with a realistic photographic look, of an object, material, nature detail or close-up that stands for this slide.`,
-    'Compose it as a calm still life or close-up with depth, natural light and a gentle focus fall-off: not a news scene, and not a flat icon, pictogram, chart, diagram or infographic card.',
+    `Create a text-free PHOTOGRAPHIC-STYLE image for slide ${params.position} of ${params.total} in a social carousel: an AI-made picture with a realistic photographic look, of ${NO_PHOTO_STORY_SUBJECT.replace('the VISIBLE COPY', 'this slide')}.`,
+    'Compose it with depth, natural light and a gentle focus fall-off: not a flat icon, pictogram, chart, diagram or infographic card.',
     params.hasStyleReferences
       ? 'Match the attached STYLE references\' light, colour, framing and mood, in a realistic photographic finish.'
       : 'Use the brand palette below for its light and colour, in a realistic photographic finish.',
     'NO PEOPLE AT ALL: no person, face, hand, body part, silhouette, figure, crowd or reflection of one, not even anonymous, at a distance or seen from behind.',
-    'NO WRITING: no words, letters, numbers, signs, labels, logos, trademarks, watermarks, captions, packaging text, UI, screens or screenshots.',
-    'NO PLACES: no building, street, skyline, landmark, shop front or any recognisable real place.',
+    `${NO_PHOTO_NO_INVENTED_WRITING} No watermarks, UI or screenshots.`,
     params.objectsAndSettingOnly
-      ? 'RETRY — ONE OBJECT ONLY: the previous picture drew a person. Photograph one object or material close up, with no people at all.'
+      ? 'RETRY — NOBODY IN IT: the previous picture drew a person. Picture the same subject again with no people at all.'
       : '',
     params.namedPersonSlide
       ? 'This story concerns real, named individuals and no verified photograph of them is available. Do NOT depict, approximate, reconstruct, or imply the likeness of any real person.'
@@ -1477,16 +1479,11 @@ async function checkPhotoStylePicture(png: Buffer, leftMs: number, attribution?:
   // A whole generated picture the probe found no picture in was not read for people, signs or
   // places either: unread (review, 20 Oct), never clear.
   if (probe.status === 'none') return { status: 'unread', reason: 'the check found no picture to read' }
-  const flags = [
-    ...(probe.people ? ['people'] : []),
-    ...(probe.signage ? ['signage'] : []),
-    ...(probe.buildings ? ['buildings'] : []),
-  ]
-  if (flags.length) return { status: 'flagged', flags }
-  if (probe.people === undefined || probe.signage === undefined || probe.buildings === undefined) {
-    return { status: 'unread', reason: 'the check did not say whether it shows people, signs or buildings' }
-  }
-  return { status: 'clear' }
+  // ENG-2233 — people and invented writing refuse it; the story's own named place or a thing's own mark does not.
+  const findings = photographicPictureFindings(probe)
+  if (findings === null) return { status: 'unread', reason: 'the check did not say whether it shows people or writing' }
+  if (findings.flags.length) return { status: 'flagged', flags: findings.flags }
+  return { status: 'clear', ...(findings.named ? { named: true as const } : {}) }
 }
 
 /** Exported for its tests (ENG-720); the pipeline reaches it through `loadHtmlCarouselContext`. */
@@ -1778,6 +1775,8 @@ export async function resolveAiAsset(params: {
         ...(figureCheck?.status === 'clear' && figureCheck.incidentalFigure ? [GENERATED_INCIDENTAL_FIGURE_KEPT] : []),
         // The illustration in its place refused for a figure too: the slide has no picture (review, 20 Oct).
         ...(illustratedInstead ? [figureCheck?.status === 'figure' ? PHOTO_STYLE_PICTURE_REFUSED : PHOTO_STYLE_PICTURE_ILLUSTRATED] : []),
+        // ENG-2233 — a review note: the photo-style picture shows a named place or a thing's own mark, AI-made.
+        ...(!illustratedInstead && photoStyleCheck?.status === 'clear' && photoStyleCheck.named ? ['ai_picture_named_subject'] : []),
       ]
       if (figureCheck?.status === 'figure') {
         // The first prod run must be readable from the log line, not only from the row.

@@ -1,3 +1,4 @@
+import { NO_PHOTO_STORY_SUBJECT_SHORT } from '@/lib/content/no-photo-picture-subject'
 import sharp from 'sharp'
 import { z } from 'zod'
 
@@ -58,6 +59,8 @@ const candidateSchema = z.object({
   signage: z.boolean().nullable().optional(),
   /** ENG-985 follow-up, probe mode only: the picture shows a building, skyline, landmark or real place. */
   buildings: z.boolean().nullable().optional(),
+  /** ENG-2233, probe mode only: the picture shows invented readable writing (see {@link PROBE_SUBJECT_LINE}). */
+  writing: z.boolean().nullable().optional(),
 }).strict()
 
 export interface CarouselPrimaryMediaCandidate {
@@ -74,6 +77,8 @@ export interface CarouselPrimaryMediaCandidate {
   signage?: boolean
   /** ENG-985 follow-up, probe mode only: buildings, skylines, landmarks, real places (see {@link PROBE_SUBJECT_LINE}). */
   buildings?: boolean
+  /** ENG-2233, probe mode only: invented readable writing, a thing's own logo or name mark aside. */
+  writing?: boolean
 }
 
 export type CarouselPrimaryMediaRecovery =
@@ -177,7 +182,25 @@ showing words or numbers. The slide's own headline and body copy are not signage
 BUILDINGS: true when it shows a building, skyline, cityscape, landmark, monument, bridge, street or
 another place (a station hall or trading floor counts) rendered as it would look in a real photograph;
 false when the place is drawn, sketched, inked or painted, even in fine detail, and false for a
-close-up of objects on a desk or table.`
+close-up of objects on a desk or table. And whether it shows WRITING: true when it shows readable words
+or numbers that are not a thing's own logo, badge or name mark: a sign with words, a headline, a caption,
+a label or document with text, or a phone, laptop or other screen showing words or numbers; false when
+the only lettering is a product's, vehicle's or building's own real logo, badge or name, and false for
+the slide's own headline and body copy.`
+
+/**
+ * ENG-2233 (Andre, 22 Nov) — what a PHOTOGRAPHIC-register AI picture (no real photo behind the slide) may not
+ * show: people, and invented writing (a sign, headline, caption, label or screen with words). The story's own
+ * named subject — a product, vehicle, building, place or interior, its own real logo or name included — is
+ * allowed (Andre retired the 3 Oct "no buildings or real places" rule for these pictures). `null` when the
+ * probe did not answer both questions: never read as clear. `named`: the picture shows a real-looking place or
+ * a thing's mark, so review says it is an AI picture of a named product or place.
+ */
+export function photographicPictureFindings(probe: { people?: boolean; writing?: boolean; signage?: boolean; buildings?: boolean }): { flags: Array<'people' | 'writing'>; named: boolean } | null {
+  const flags = [...(probe.people === true ? ['people' as const] : []), ...(probe.writing === true ? ['writing' as const] : [])]
+  if (flags.length === 0 && (probe.people === undefined || probe.writing === undefined)) return null
+  return { flags, named: probe.signage === true || probe.buildings === true }
+}
 
 /**
  * The detector's answer, told apart: a picture, a clear "no picture", or a reply this code could not
@@ -233,7 +256,7 @@ dividers, badges, and tiny decorative marks. Return normalized full-slide coordi
 region whose main purpose is readable headline or body copy. Return one compact JSON object only.${options.probe ? `${PROBE_FULL_BLEED_LINE}${PROBE_PHOTOREAL_LINE}${PROBE_SUBJECT_LINE}` : ''}`,
     [{ base64: image.toString('base64'), mimeType: 'image/jpeg' }],
     `Return exactly:
-{"found":true,"mediaType":"editorial_photo|generated_illustration|chart|screenshot|decorative",${options.probe ? '"photoreal":true|false,"people":true|false,"signage":true|false,"buildings":true|false,' : ''}"box":{"x":0,"y":0,"width":1,"height":1},"confidence":0.0,"fit":"cover|contain","evidence":"short pixel-grounded reason"}
+{"found":true,"mediaType":"editorial_photo|generated_illustration|chart|screenshot|decorative",${options.probe ? '"photoreal":true|false,"people":true|false,"signage":true|false,"buildings":true|false,"writing":true|false,' : ''}"box":{"x":0,"y":0,"width":1,"height":1},"confidence":0.0,"fit":"cover|contain","evidence":"short pixel-grounded reason"}
 If there is no separable primary visual, return found=false with a valid zero-confidence placeholder box.`,
     {
       model: GEMINI_FLASH_LATEST_MODEL,
@@ -267,6 +290,7 @@ If there is no separable primary visual, return found=false with a valid zero-co
       ...(typeof parsed.data.people === 'boolean' ? { people: parsed.data.people } : {}),
       ...(typeof parsed.data.signage === 'boolean' ? { signage: parsed.data.signage } : {}),
       ...(typeof parsed.data.buildings === 'boolean' ? { buildings: parsed.data.buildings } : {}),
+      ...(typeof parsed.data.writing === 'boolean' ? { writing: parsed.data.writing } : {}),
     },
   }
 }
@@ -285,6 +309,8 @@ export type CarouselSlideMediaProbe =
       signage?: boolean
       /** ENG-985 follow-up — a building, skyline, landmark or real place. Absent when the detector did not say. */
       buildings?: boolean
+      /** ENG-2233 — invented readable writing (a thing's own logo aside). Absent when the detector did not say. */
+      writing?: boolean
     }
   | { status: 'none' }
   | { status: 'unavailable'; reason: string }
@@ -313,6 +339,7 @@ export async function probeCarouselSlideMedia(
       ...(candidate.people !== undefined ? { people: candidate.people } : {}),
       ...(candidate.signage !== undefined ? { signage: candidate.signage } : {}),
       ...(candidate.buildings !== undefined ? { buildings: candidate.buildings } : {}),
+      ...(candidate.writing !== undefined ? { writing: candidate.writing } : {}),
     }
   } catch (error) {
     return { status: 'unavailable', reason: error instanceof Error ? error.message.slice(0, 200) : String(error) }
@@ -399,7 +426,8 @@ only a different family a reader would notice. An empty list when every slide ma
 
 /** ENG-1579 — what a suggested new subject may be: a photographic picture shows a thing (ENG-1358). */
 const INSTEAD_KIND = {
-  things: 'an object, material, nature detail or close-up (no people, no writing, no places or buildings)',
+  // ENG-2233 — the photographic register: the real thing the slide names, not a symbolic prop.
+  things: NO_PHOTO_STORY_SUBJECT_SHORT,
   any: 'an object, scene, setting or activity (no real, named person)',
 } as const
 

@@ -50,7 +50,7 @@ const BASE = {
 }
 
 /** ENG-1358 — the probe's clean read of a photo-style picture: no people, signs or buildings. */
-const CLEAN_READ = { status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.9, photoreal: true, people: false, signage: false, buildings: false }
+const CLEAN_READ = { status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.9, photoreal: true, people: false, signage: false, buildings: false, writing: false }
 
 async function painted(): Promise<Buffer> {
   return sharp({ create: { width: 400, height: 500, channels: 3, background: '#e88220' } }).png().toBuffer()
@@ -539,8 +539,7 @@ describe('resolveAiAsset — ENG-1358 the photographic register, and its check',
 
   for (const [what, read, check] of [
     ['people', { ...CLEAN_READ, people: true }, { status: 'flagged', flags: ['people'] }],
-    ['signs or written text', { ...CLEAN_READ, signage: true }, { status: 'flagged', flags: ['signage'] }],
-    ['a building or place', { ...CLEAN_READ, buildings: true }, { status: 'flagged', flags: ['buildings'] }],
+    ['invented writing', { ...CLEAN_READ, writing: true }, { status: 'flagged', flags: ['writing'] }],
     ['an unreadable check', { status: 'unavailable', reason: 'media detector reply could not be read' }, { status: 'unread', reason: 'media detector reply could not be read' }],
     ['a read that says nothing about people', { status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.9, photoreal: true }, { status: 'unread' }],
     // Review, 20 Oct — a whole generated picture the probe found no picture in was never read.
@@ -564,6 +563,14 @@ describe('resolveAiAsset — ENG-1358 the photographic register, and its check',
       expect(result.asset.rationale).toContain('so it was drawn as an illustration instead')
     })
   }
+
+  it('ENG-2233 — a building, place or a thing\'s own mark is the slide\'s named subject: kept, with the review note', async () => {
+    mocks.probe.mockResolvedValue({ ...CLEAN_READ, signage: true, buildings: true })
+    const result = await resolveAiAsset(PHOTO)
+    expect(mocks.generateGraphicImage).toHaveBeenCalledTimes(1)
+    expect(result.asset).toMatchObject({ photoStyleCheck: { status: 'clear', named: true } })
+    expect(result.asset.reasonCodes).toContain('ai_picture_named_subject')
+  })
 
   it('the illustration in its place fails too: no picture on the slide, never the unchecked photo', async () => {
     mocks.probe.mockResolvedValue({ status: 'unavailable', reason: 'timeout' })
@@ -622,12 +629,12 @@ describe('resolveAiAsset — ENG-1358 the photographic register, and its check',
     expect(mocks.probe.mock.calls[0][1]).toMatchObject({ attribution })
   })
 
-  it('a refused figure on a photographic picture is named as one, and redrawn as one object', async () => {
+  it('a refused figure on a photographic picture is named as one, and redrawn with nobody in it', async () => {
     mocks.checkGeneratedFigure.mockResolvedValue({ status: 'figure', what: 'a man at a podium', confidence: 0.9 })
     const result = await resolveAiAsset({ ...BASE, protectedPersonNames: ['Rosmah Mansor'], pictureRegister: 'photographic' })
     expect(result.asset.rationale).toContain('The generated photo-style picture showed a figure')
     const retry = promptOfCall(1)
-    expect(retry).toContain('RETRY — ONE OBJECT ONLY')
+    expect(retry).toContain('RETRY — NOBODY IN IT')
     expect(retry).toContain('PHOTOGRAPHIC-STYLE')
   })
 })

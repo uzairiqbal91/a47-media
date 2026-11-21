@@ -329,7 +329,7 @@ beforeEach(() => {
   mocks.probeAt.mockResolvedValue({ status: 'unavailable', reason: 'not configured in this test' })
   // ENG-1358 — a clean read by default (a made picture, no people, signs or buildings): an unread
   // photographic paint never ships, so the tests that need one say so.
-  mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'generated_illustration', confidence: 0.9, area: 0.6, photoreal: false, people: false, signage: false, buildings: false })
+  mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'generated_illustration', confidence: 0.9, area: 0.6, photoreal: false, people: false, signage: false, buildings: false, writing: false })
   mocks.figure.mockResolvedValue({ status: 'clear', confidence: 0.9 })
   // ENG-976 — a stored deck anchor (a repaint's anchor) is there to read; nothing else is.
   mocks.download.mockImplementation(async (url: string) => (url === LOGO_URL
@@ -385,7 +385,7 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
   it('ENG-1938 — the painter drew a photo-like person outside the window: the paint is refused, the template places the real photo', async () => {
     setup({})
     // What the painter drew around our photo (our photo greyed out) reads as a photo of people.
-    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.4, photoreal: true, people: true, signage: false, buildings: false })
+    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.4, photoreal: true, people: true, signage: false, buildings: false, writing: false })
     const { slides } = await render()
     expect(slides[0].reason_codes).toEqual(expect.arrayContaining(['html_fallback', 'photo_placed_in_template', 'photo_window_painted_people']))
     expect(slides[0].reason_codes).not.toContain('photo_window_gate_failed')
@@ -1614,7 +1614,7 @@ describe('ENG-1358 — the photo desk\'s no-photo slide is a photo-style picture
 
   it('painted with the photographic rules and last word; a photo-like read of a thing ships, labelled', async () => {
     setup({ second: 'artwork', noAsk: true })
-    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.5, photoreal: true, people: false, signage: false, buildings: false })
+    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.5, photoreal: true, people: false, signage: false, buildings: false, writing: false })
     const { slides } = await render()
     const prompt = promptOf(artworkCall())
     expect(prompt).toContain(PHOTO_DESK_PHOTOGRAPHIC_RULE)
@@ -1631,15 +1631,33 @@ describe('ENG-1358 — the photo desk\'s no-photo slide is a photo-style picture
     expect(slides[0]).not.toHaveProperty('picture_register')
   })
 
-  it('a photo-like read with a building buys the photographed-object repaint', async () => {
+  it('ENG-2233 — a photo-like read of a building or a thing\'s own mark ships, with the "AI picture of a named product or place" note', async () => {
     setup({ second: 'artwork', noAsk: true })
-    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.5, photoreal: true, people: false, signage: false, buildings: true })
+    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.5, photoreal: true, people: false, signage: true, buildings: true, writing: false })
+    const { slides } = await render()
+    expect(slides[1]).not.toHaveProperty('picture_repaint')
+    expect(slides[1].reason_codes).toContain('ai_picture_named_subject')
+    expect(slides[1].reason_codes).not.toContain('painted_photoreal_people_or_signs')
+    expect(slides[1]).toMatchObject({ picture_register: 'photographic' })
+  })
+
+  it('ENG-2233 — a photo-like read with invented writing buys the photographic repaint', async () => {
+    setup({ second: 'artwork', noAsk: true })
+    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.5, photoreal: true, people: false, signage: false, buildings: false, writing: true })
     const { slides } = await render()
     expect(slides[1]).toMatchObject({ picture_repaint: { first: ['painted_photoreal_people_or_signs'] } })
     const tags = mocks.generate.mock.calls.map((call) => (optionsOf(call) as { usageTag?: string }).usageTag)
     expect(tags).toContain('carousel.photographic-repaint')
-    // Still a building after both repaints: text-only, so no photo-style label.
+    // Still writing after both repaints: text-only, so no photo-style label.
     expect(slides[1]).not.toHaveProperty('picture_register')
+  })
+
+  it('ENG-2233 — a read that does not say whether it shows writing is no read at all', async () => {
+    setup({ second: 'artwork', noAsk: true })
+    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.5, photoreal: true, people: false, signage: false, buildings: false })
+    const { slides } = await render()
+    expect(slides[1].reason_codes).not.toContain('ai_picture_named_subject')
+    expect(slides[1]).not.toMatchObject({ picture_register: 'photographic', style_media: { made_picture: { kind: 'photographic', reads_as_photo: true } } })
   })
 })
 

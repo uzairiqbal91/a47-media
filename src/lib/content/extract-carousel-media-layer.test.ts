@@ -354,8 +354,8 @@ describe('ENG-889 — probeCarouselSlideMedia: what picture does a whole slide c
   })
 
   it('ENG-985 follow-up — the same probe call says whether the picture shows buildings or landmarks', async () => {
-    mocks.callOpenRouterVision.mockResolvedValueOnce(reply({ mediaType: 'editorial_photo', photoreal: true, people: false, signage: false, buildings: true }))
-    expect(await probeCarouselSlideMedia(await uniform())).toEqual({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 1, photoreal: true, people: false, signage: false, buildings: true })
+    mocks.callOpenRouterVision.mockResolvedValueOnce(reply({ mediaType: 'editorial_photo', photoreal: true, people: false, signage: false, buildings: true, writing: false }))
+    expect(await probeCarouselSlideMedia(await uniform())).toEqual({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 1, photoreal: true, people: false, signage: false, buildings: true, writing: false })
     expect(mocks.callOpenRouterVision).toHaveBeenCalledTimes(1)
     const [system, , shape] = mocks.callOpenRouterVision.mock.calls[0] as [string, unknown, string]
     expect(system).toContain('BUILDINGS: true when it shows a building, skyline, cityscape, landmark')
@@ -456,7 +456,8 @@ describe('ENG-1501 — which slides repeat a picture subject, every slide agains
     const [system, , shape] = mocks.callOpenRouterVisionWithFinishReason.mock.calls[0] as [string, unknown, string]
     expect(system).toContain('for EVERY slide in a repeat group and every unrelated slide, name ONE new picture subject')
     expect(system).toContain('AND from every other new subject you name')
-    expect(system).toContain('no people, no writing, no places or buildings')
+    // ENG-2233 — the real thing the slide names, not a symbolic prop.
+    expect(system).toContain('the named product, vehicle, object, building, place or scene its words are about (no people, no invented writing)')
     expect(shape).toContain('"instead"')
     mocks.callOpenRouterVisionWithFinishReason.mockResolvedValueOnce(stop(JSON.stringify({ repeats: [] })))
     await findRepeatedCarouselPictures(await deck([1, 2]))

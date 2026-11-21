@@ -39,10 +39,11 @@ describe('buildAiImagePrompt', () => {
     }
     const prompt = buildAiImagePrompt({ ...params, register: 'photographic' })
     expect(prompt).toContain('PHOTOGRAPHIC-STYLE image for slide 2 of 5')
-    expect(prompt).toContain('realistic photographic look, of an object, material, nature detail or close-up')
+    // ENG-2233 — the real thing the slide names; never people or invented writing.
+    expect(prompt).toContain('realistic photographic look, of the real thing this slide names')
     expect(prompt).toContain('NO PEOPLE AT ALL: no person, face, hand, body part, silhouette, figure, crowd or reflection of one, not even anonymous, at a distance or seen from behind.')
-    expect(prompt).toContain('NO WRITING:')
-    expect(prompt).toContain('NO PLACES: no building, street, skyline, landmark, shop front or any recognisable real place.')
+    expect(prompt).toContain('NO INVENTED WRITING')
+    expect(prompt).not.toContain('NO PLACES')
     // No line may presuppose a face, and the illustrated register's lines are gone.
     expect(prompt).not.toContain('faces and the main subject')
     expect(prompt).toContain('with the main subject out of it')

@@ -61,6 +61,7 @@ import type { GraphicModel } from '@/lib/ai/graphic-ladder-limits'
 import {
   findRepeatedCarouselPictures,
   probeCarouselSlideMedia,
+  photographicPictureFindings,
   probeCarouselSlideMediaAt,
   slideMediaIsPicture,
   type CarouselPictureRepeats,
@@ -562,6 +563,11 @@ const STYLE_MEDIA_PROBE_MIN_TIMEOUT_MS = 5_000
  * place, sign or not. The code keeps its name: it is stored on slides and read by the publish hold.
  */
 export const PAINTED_PHOTOREAL_PEOPLE_OR_SIGNS_CODE = 'painted_photoreal_people_or_signs'
+/**
+ * ENG-2233 (Andre, 22 Nov) — a review note, never a hold: a photographic-style AI picture (no real photo behind
+ * the slide) shows a real-looking named place or a thing's own mark, so a reviewer knows it is not a real photo.
+ */
+export const AI_PICTURE_NAMED_SUBJECT_CODE = 'ai_picture_named_subject'
 /**
  * ENG-985 — the picture codes that buy the slide's ONE repaint, as an illustration; still there after
  * it (or with no time for it), the slide becomes text-only.
@@ -3170,15 +3176,20 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         // it reads (photo-like or not): ANY picture read is held to that, and a read that names none of
         // them but does not say all three is no read at all, as on the layered path.
         const photographicRead = check.made === 'photographic' && output.status === 'found' && slideMediaIsPicture(output)
-        if (photographicRead && output.status === 'found' && output.people !== true && output.signage !== true && output.buildings !== true
-          && (output.people === undefined || output.signage === undefined || output.buildings === undefined)) {
+        // ENG-2233 (Andre, 22 Nov) — a photographic picture may show the story's own named subject (a product,
+        // vehicle, building or place, its own mark included); never people or invented writing. A read that does
+        // not answer both is no read at all.
+        const findings = photographicRead && output.status === 'found' ? photographicPictureFindings(output) : undefined
+        if (findings === null) {
           return { reasonCodes: [], record: { ...base, output, ...madeRecord(null, 'subjects_not_read') }, unread: true }
         }
         const pictureCodes = [
           ...(readsAsPhoto ? [PAINTED_ARTWORK_READS_AS_PHOTO_CODE] : []),
-          // ENG-985 — a photo-like picture of people, real-world signs or (follow-up) buildings and
-          // landmarks is a fake photo, made or not.
-          ...((photoLike || photographicRead) && output.status === 'found' && (output.people === true || output.signage === true || output.buildings === true) ? [PAINTED_PHOTOREAL_PEOPLE_OR_SIGNS_CODE] : []),
+          // ENG-985 — a photo-like ARTWORK picture of people, real-world signs or buildings and landmarks is a
+          // fake photo; a photographic one, of people or invented writing (ENG-2233).
+          ...(findings
+            ? (findings.flags.length > 0 ? [PAINTED_PHOTOREAL_PEOPLE_OR_SIGNS_CODE] : findings.named ? [AI_PICTURE_NAMED_SUBJECT_CODE] : [])
+            : photoLike && output.status === 'found' && (output.people === true || output.signage === true || output.buildings === true) ? [PAINTED_PHOTOREAL_PEOPLE_OR_SIGNS_CODE] : []),
         ]
         // The person check runs on any photographic read, as before ENG-985 (a small one included) —
         // unless the probe already named people or signs: the slide is repainted either way, so the

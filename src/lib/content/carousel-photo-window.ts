@@ -1,3 +1,4 @@
+import { NO_PHOTO_NO_INVENTED_WRITING, NO_PHOTO_NO_PEOPLE, NO_PHOTO_STORY_SUBJECT } from '@/lib/content/no-photo-picture-subject'
 import { createHash } from 'node:crypto'
 import sharp from 'sharp'
 import { MAX_REFERENCE_BYTES } from '@/lib/ai/graphic-ladder-limits'
@@ -496,20 +497,20 @@ export const PHOTO_DESK_ARTWORK_CLOSING_NOTE = 'ANY PICTURE ON THIS SLIDE IS ART
  * kept as a photo-style AI image of a thing, never a news photo of anything real. Added after the
  * no-content picture rule's photographic branch, which it narrows to the desk's case.
  */
-export const PHOTO_DESK_PHOTOGRAPHIC_RULE = '- PHOTOGRAPHIC STYLE, NOT A NEWS PHOTO: no real photograph passed the photo checks for this slide. Where STYLE carries a picture, paint it as a realistic photographic-style image in STYLE\'s light, colour and composition, of an object, material, nature detail or close-up that stands for the slide\'s copy. It must never pass for a news photograph of a real event: no people or faces of any kind (not anonymous, incidental, distant or from behind), no writing, signs, logos, labels or screens, and no buildings, streets, skylines, landmarks or recognisable places. The same goes for any photograph on another reference.'
+export const PHOTO_DESK_PHOTOGRAPHIC_RULE = `- PHOTOGRAPHIC STYLE, AI-MADE: no real photograph passed the photo checks for this slide. Where STYLE carries a picture, paint it as a realistic photographic-style image in STYLE's light, colour and composition, of ${NO_PHOTO_STORY_SUBJECT}. ${NO_PHOTO_NO_PEOPLE} ${NO_PHOTO_NO_INVENTED_WRITING} The same goes for any photograph on another reference.`
 
 /** ENG-1358 — the photographic desk rule again, AFTER the STYLE description (as the artwork closing note). */
-export const PHOTO_DESK_PHOTOGRAPHIC_CLOSING_NOTE = 'ANY PICTURE ON THIS SLIDE IS A PHOTOGRAPHIC-STYLE CLOSE-UP OF A THING, NOT A NEWS PHOTO: paint it in STYLE\'s light and colour as an object, material, nature detail or close-up. No people, faces, hands or figures; no words, signs, logos or screens; no buildings, streets, skylines or recognisable places. Keep everything else from STYLE — palette, typography, light and composition.'
+export const PHOTO_DESK_PHOTOGRAPHIC_CLOSING_NOTE = `ANY PICTURE ON THIS SLIDE IS A PHOTOGRAPHIC-STYLE AI PICTURE OF THE REAL THING ITS WORDS NAME: paint it in STYLE's light and colour as the named product, vehicle, object, building, place or scene, as it really looks. No people, faces, hands or figures; no invented words, signs or screens (only the subject's own real logo or name). Keep everything else from STYLE — palette, typography, light and composition.`
 
 /**
  * ENG-1358 — the FIRST repaint of a photographic slide whose paint showed people, signs or a real-looking
  * place (the ENG-985 codes): one photographed object, close up, painted without the story picture.
  * It must be READ clean to ship; otherwise the ENG-1132 flat icon is next, then text-only.
  */
-export const PHOTOGRAPHIC_REPAINT_RULE = '- REPAINT AS ONE PHOTOGRAPHED OBJECT — HARD CONSTRAINT: the first paint of this slide showed people, writing, signs or a real-looking place. Paint ONE object, material or nature detail that stands for the subject, photographed close up (for a taxi story, a car key on a seat; for money, a stack of coins), in STYLE\'s light and colour, on a plain or softly blurred background. Absolutely no people: no person, face, hand, body, silhouette or reflection of one. No writing: no words, letters, numbers, signs, labels, logos, packaging text or screens. No places: no building, street, skyline, landmark, shop front or room that could be a real place.'
+export const PHOTOGRAPHIC_REPAINT_RULE = `- REPAINT WITHOUT PEOPLE OR WRITING — HARD CONSTRAINT: the first paint of this slide showed people or invented writing. Paint the same subject again, ${NO_PHOTO_STORY_SUBJECT}, in STYLE's light and colour. ${NO_PHOTO_NO_PEOPLE} ${NO_PHOTO_NO_INVENTED_WRITING}`
 
 /** ENG-1358 — the photographic repaint's last word, after the STYLE descriptions. */
-export const PHOTOGRAPHIC_REPAINT_CLOSING_NOTE = 'THE PICTURE ON THIS SLIDE IS ONE PHOTOGRAPHED OBJECT IN CLOSE-UP: a single object, material or nature detail in STYLE\'s light and colour, on a plain or softly blurred background. No people, faces or hands; no words, signs, logos or screens; no buildings, streets, skylines or recognisable places. The slide\'s headline and body are still painted exactly as given. Keep everything else from STYLE: palette, typography and composition.'
+export const PHOTOGRAPHIC_REPAINT_CLOSING_NOTE = `THE PICTURE ON THIS SLIDE IS THE REAL THING ITS WORDS NAME, WITH NOBODY IN IT: the named product, vehicle, object, building, place or scene, in STYLE's light and colour. No people, faces or hands; no invented words, signs or screens (only the subject's own real logo or name). The slide's headline and body are still painted exactly as given. Keep everything else from STYLE: palette, typography and composition.`
 
 /**
  * ENG-985 — the ONE repaint of a slide whose first paint, with no real photo behind it, came out a
