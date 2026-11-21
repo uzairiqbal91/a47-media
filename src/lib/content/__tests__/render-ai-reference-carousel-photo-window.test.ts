@@ -484,6 +484,8 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
     mocks.recognize.mockResolvedValue(wordsInWindow())
     const { completed, slides, anchorUploads } = await render({ deckAnchor: true })
     expect(slides[0].photo_window).toMatchObject({ outcome: 'template', fallback_reason: 'gate_failed' })
+    // ENG-2239 — the paints it gave up on are kept beside the row, never as the slide.
+    expect(slides[0].photo_window).toMatchObject({ painted_urls: { first: expect.stringContaining('slide-1-window-first.png') } })
     expect(slides[0].content_asset).toMatchObject({ asset_type: 'real_photo', credit: 'Photo: news.example' })
     // No paint ever had the photo as its CONTENT.
     expect(coverCalls().every((call) => !optionsOf(call).referenceLabels.includes('content'))).toBe(true)

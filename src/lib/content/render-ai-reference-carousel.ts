@@ -4297,6 +4297,24 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             }
           } else {
             let repaint: { result: GraphicImageResult; normalized: NormalizedPaintedSlide; check: PhotoWindowCheck; words: SettledPaintedWordCheck | null } | null = null
+            /**
+             * ENG-2239 — the paints a photo window gave up on, kept beside the row as evidence (never as the slide), so
+             * a slide that went to the template can be looked at. As `text_outside_safe_area` keeps its paint. Never throws.
+             */
+            const windowEvidence = async (): Promise<Record<string, string>> => {
+              const kept: Record<string, string> = {}
+              for (const [name, png] of [['first', normalized.png], ['repaint', repaint?.normalized.png]] as const) {
+                if (!png) continue
+                const path = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}-window-${name}.png`
+                try {
+                  const { error } = await uploadWithRetry(params.serviceClient, 'A47', path, png, { contentType: 'image/png', upsert: true })
+                  if (!error) kept[name] = params.serviceClient.storage.from('A47').getPublicUrl(path).data.publicUrl
+                } catch {
+                  // Evidence only: a failed upload never changes the slide.
+                }
+              }
+              return kept
+            }
             const repaintLeftMs = slideLeftMs()
             // As ENG-889's copy repaint: the repaint leaves its own word check's floor (review, 1 Oct).
             if (repaintLeftMs < FALLBACK_RUNG_RESERVE_MS + WORD_CHECK_MIN_TIMEOUT_MS) {
@@ -4403,14 +4421,14 @@ async function renderAiReferenceCarouselForRunInScope(params: {
                 recordWordAttempt('hard_composite', pasted)
                 if (pasted.check.status === 'mismatch' && (pasted.check.missing.length > 0 || pasted.check.misspelled.length > 0)) {
                   attempts.push({ attempt: 'hard_composite', refused: 'words_after_paste', ...pastedWordsDetail(pasted.check) })
-                  photoWindowRecord = { ...photoWindowRecord, outcome: 'template', fallback_reason: 'gate_failed', attempts, key: windowPlan.window.key }
+                  photoWindowRecord = { ...photoWindowRecord, outcome: 'template', fallback_reason: 'gate_failed', attempts, key: windowPlan.window.key, painted_urls: await windowEvidence() }
                   throw new PhotoPlacedInTemplate('the hard composite covered or changed the copy')
                 }
                 // ENG-2208 — after the repaint's full-bleed paste was refused, an unread hard composite
                 // never ships: the template, as before that paste was tried.
                 if (repaintUnderRefused && pasted.check.status === 'unavailable') {
                   attempts.push({ attempt: 'hard_composite', refused: 'words_unread' })
-                  photoWindowRecord = { ...photoWindowRecord, outcome: 'template', fallback_reason: 'gate_failed', attempts, key: windowPlan.window.key }
+                  photoWindowRecord = { ...photoWindowRecord, outcome: 'template', fallback_reason: 'gate_failed', attempts, key: windowPlan.window.key, painted_urls: await windowEvidence() }
                   throw new PhotoPlacedInTemplate('the hard composite\'s words could not be read')
                 }
               }
@@ -4427,7 +4445,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
               } else {
                 attempts.push({ attempt: 'hard_composite', refused: hard.refused })
                 // ENG-986 — a real photo is never repainted: the template places it untouched.
-                photoWindowRecord = { ...photoWindowRecord, outcome: 'template', fallback_reason: 'gate_failed', attempts, key: windowPlan.window.key }
+                photoWindowRecord = { ...photoWindowRecord, outcome: 'template', fallback_reason: 'gate_failed', attempts, key: windowPlan.window.key, painted_urls: await windowEvidence() }
                 throw new PhotoPlacedInTemplate(`photo window failed (${firstCheck.gate.reasons.join(', ')}); a real photo is never repainted`)
               }
             }
