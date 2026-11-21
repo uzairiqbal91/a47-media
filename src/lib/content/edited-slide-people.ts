@@ -11,23 +11,30 @@ import { checkGeneratedFigure, type GeneratedFigureCheck } from '@/lib/content/g
  *  - the edit runs, and an edited slide with NO real photo on it is checked for a figure a reader could take for one
  *    specific person; when it has one, it gets the painted-slide hold code, so it is flagged in review and held from
  *    the unattended publish, as a new carousel's painted person is;
- *  - on a slide that shows a REAL photo, every original face still where it was is put back exactly as it was, and a
- *    face that is new (or moved) is flagged the same way: the edit drew it;
+ *  - on a slide that shows a REAL photo, an original face the edit was not aimed at and that is still exactly where it
+ *    was is put back as it was (with a review note); a face the edit was aimed at, or moved, is not pasted back (it
+ *    would sit on a redrawn head) and is flagged; a face the slide did not have is flagged as drawn;
  *  - a check that cannot run flags the slide too (`edited_person_unchecked`, held the same way): never a silent pass.
  */
 
-/** The painted-slide hold code (`PAINTED_PERSON_WITHOUT_SOURCE_CODE` in the renderer): flagged in review, held from publish. */
-export const EDITED_PERSON_WITHOUT_SOURCE_CODE = 'painted_person_without_source'
-/** The edited slide's people could not be checked: held from the unattended publish like a drawn person. */
+/** The edit drew a person: one a reader could take for one specific person, or a face the slide did not have. Held. */
+export const EDITED_PERSON_DRAWN_CODE = 'edited_person_drawn'
+/** The edited slide's people could not be checked. Held. */
 export const EDITED_PERSON_UNCHECKED_CODE = 'edited_person_unchecked'
+/** A real photo's face was changed by the edit (the edit was aimed at it, or moved it), so it could not be put back. Held. */
+export const EDITED_REAL_FACE_CHANGED_CODE = 'edited_real_face_changed'
+/** A real photo's face was put back as it was: a review note (the face is the original), never a hold. */
+export const EDITED_FACE_RESTORED_CODE = 'edited_face_restored'
 /** The codes this check decides for the edited slide: re-decided on every edit, so an edit can also clear them. */
-export const EDIT_PEOPLE_CODES: readonly string[] = [EDITED_PERSON_WITHOUT_SOURCE_CODE, EDITED_PERSON_UNCHECKED_CODE]
+export const EDIT_PEOPLE_CODES: readonly string[] = [EDITED_PERSON_DRAWN_CODE, EDITED_PERSON_UNCHECKED_CODE, EDITED_REAL_FACE_CHANGED_CODE, EDITED_FACE_RESTORED_CODE]
 /** Where the check's record is kept on the edited slide's metadata. */
 export const EDIT_PEOPLE_CHECK_KEY = 'edit_people_check'
 /** The codes the edit itself adds (its own, not inherited), kept on the edit's metadata for stacking. */
 export const EDIT_REASON_CODES_KEY = 'edit_reason_codes'
 
-/** A result face is the same face when the two boxes overlap this much (intersection over union). */
+/** A result face is the original face, still in place, when the two boxes overlap this much (intersection over union). */
+const SAME_PLACE_MIN_IOU = 0.8
+/** ...and a face is (a version of) an original face at all when they overlap this much; below, it is a new face. */
 const SAME_FACE_MIN_IOU = 0.5
 /** Vision face boxes are approximate: the original is put back over an ellipse grown by this share on each side. */
 const FACE_RESTORE_PADDING = 0.15
@@ -35,7 +42,7 @@ const FACE_RESTORE_PADDING = 0.15
 const FACE_RESTORE_FEATHER = 0.08
 
 export type EditPeopleRecord =
-  | { mode: 'face_restore'; faces: number; restored: number; new_faces: number }
+  | { mode: 'face_restore'; faces: number; restored: number; new_faces: number; changed_faces: number; figure?: GeneratedFigureCheck['status'] }
   | { mode: 'face_restore'; failed: string }
   | { mode: 'person_check'; status: GeneratedFigureCheck['status']; what?: string; reason?: string }
 
@@ -116,7 +123,7 @@ function iou(a: ReferenceFaceBox, b: ReferenceFaceBox): number {
 }
 
 /**
- * Puts each original face that is still where it was (a result face overlaps it, IoU ≥ 0.5) back from `source` onto
+ * Puts each given original face that is still exactly where it was (a result face overlaps it, IoU ≥ 0.8) back from `source` onto
  * `result`: an ellipse around the face, feathered only at its rim, so the face itself is pixel-identical and nothing
  * else the edit changed reverts. A face the edit removed is not put back. Both pictures are the same size.
  */
@@ -130,7 +137,7 @@ export async function restoreOriginalFaces(params: {
   const width = meta.width ?? 0
   const height = meta.height ?? 0
   const source = await sharp(params.source).resize(width, height, { fit: 'fill' }).png().toBuffer()
-  const kept = params.sourceFaces.filter((face) => params.resultFaces.some((other) => iou(face, other) >= SAME_FACE_MIN_IOU))
+  const kept = params.sourceFaces.filter((face) => params.resultFaces.some((other) => iou(face, other) >= SAME_PLACE_MIN_IOU))
   const patches = await Promise.all(kept.map(async (face) => {
     const padX = face.width * FACE_RESTORE_PADDING
     const padY = face.height * FACE_RESTORE_PADDING
@@ -152,22 +159,51 @@ export async function restoreOriginalFaces(params: {
   return { png: await sharp(params.result).composite(composites).png().toBuffer(), restored: composites.length }
 }
 
+/** The areas the edit was aimed at, normalized 0..1; null when it was aimed at the whole picture. */
+export function editTargetBoxes(selection: unknown): ReferenceFaceBox[] | null {
+  const value = record(selection)
+  const box = (target: Record<string, unknown>): ReferenceFaceBox | null => {
+    if (target.type === 'point' && typeof target.x === 'number' && typeof target.y === 'number') {
+      // A point marks what is under it: a small box around it.
+      return { x: target.x / 1000 - 0.03, y: target.y / 1000 - 0.03, width: 0.06, height: 0.06 }
+    }
+    if (target.type === 'bbox' && [target.x1, target.y1, target.x2, target.y2].every((n) => typeof n === 'number')) {
+      return { x: (target.x1 as number) / 1000, y: (target.y1 as number) / 1000, width: ((target.x2 as number) - (target.x1 as number)) / 1000, height: ((target.y2 as number) - (target.y1 as number)) / 1000 }
+    }
+    return null
+  }
+  if (value.type === 'areas' && Array.isArray(value.areas)) {
+    return value.areas.map((area) => box(record(record(area).target))).filter((entry): entry is ReferenceFaceBox => entry !== null)
+  }
+  const single = box(value)
+  return single ? [single] : null
+}
+
+function intersects(a: ReferenceFaceBox, b: ReferenceFaceBox): boolean {
+  return Math.min(a.x + a.width, b.x + b.width) > Math.max(a.x, b.x) && Math.min(a.y + a.height, b.y + b.height) > Math.max(a.y, b.y)
+}
+
 /**
  * The people rules for one edited slide. Never throws: a check that cannot run flags the slide
- * (`edited_person_unchecked`) and keeps the edit.
+ * (`edited_person_unchecked`) and keeps the edit. The calls a timeout gives up on are not aborted (the vision client
+ * takes no signal): they finish and are paid for, which is accepted for a check this rare.
  */
 export async function checkEditedSlidePeople(params: {
   sourceSlide: unknown
   /** The slide before the edit, at the edited picture's size; null when it could not be read (only a real photo slide needs it). */
   sourcePng: Buffer | null
   resultPng: Buffer
+  /** What the edit was aimed at (its selection); a face inside it is never pasted back. */
+  selection?: unknown
   deps?: EditPeopleDeps
   /** How long the checks may take (default 60 s); below `EDIT_PEOPLE_MIN_BUDGET_MS` none is started. */
   budgetMs?: number
   /** ENG-1141 — the workspace the face scans are spent on. */
   attribution?: { workspaceId?: string | null; publisherId?: string | null }
 }): Promise<EditPeopleResult> {
+  const startedAt = Date.now()
   const budgetMs = params.budgetMs ?? 60_000
+  const leftMs = () => budgetMs - (Date.now() - startedAt)
   const detectFaces = params.deps?.detectFaces
     ?? ((png: Buffer) => detectReferenceFaces(png, 'image/png', params.attribution ? { workspaceId: params.attribution.workspaceId ?? null, publisherId: params.attribution.publisherId ?? null } : undefined))
   const checkFigure = params.deps?.checkFigure ?? ((png: Buffer, timeoutMs: number) => checkGeneratedFigure(png, { timeoutMs }))
@@ -184,27 +220,45 @@ export async function checkEditedSlidePeople(params: {
   if (realPhoto !== false) {
     if (!params.sourcePng) return { png: params.resultPng, reasonCodes: [EDITED_PERSON_UNCHECKED_CODE], record: { mode: 'face_restore', failed: 'source_unreadable' } }
     try {
-      const [sourceFaces, resultFaces] = await withTimeout(Promise.all([detectFaces(params.sourcePng), detectFaces(params.resultPng)]), budgetMs, 'face scan')
-      // A face in the result that matches no original face was drawn by the edit (a new person, or one moved).
-      const newFaces = resultFaces.filter((face) => !sourceFaces.some((original) => iou(face, original) >= SAME_FACE_MIN_IOU)).length
-      const restored = sourceFaces.length > 0
-        ? await restoreOriginalFaces({ source: params.sourcePng, result: params.resultPng, sourceFaces, resultFaces })
+      const [sourceFaces, resultFaces] = await withTimeout(Promise.all([detectFaces(params.sourcePng), detectFaces(params.resultPng)]), leftMs(), 'face scan')
+      const targets = editTargetBoxes(params.selection)
+      const aimedAt = (face: ReferenceFaceBox) => targets === null ? false : targets.some((target) => intersects(face, target))
+      const best = (face: ReferenceFaceBox, among: ReferenceFaceBox[]) => among.reduce((top, other) => Math.max(top, iou(face, other)), 0)
+      // A result face that matches no original face was drawn by the edit.
+      const newFaces = resultFaces.filter((face) => best(face, sourceFaces) < SAME_FACE_MIN_IOU).length
+      // An original face still in place and not aimed at is put back; one the edit aimed at or moved is not (it would
+      // sit on a redrawn head) and, while a face is still there, it was changed.
+      const putBack = sourceFaces.filter((face) => !aimedAt(face) && best(face, resultFaces) >= SAME_PLACE_MIN_IOU)
+      const changedFaces = sourceFaces.filter((face) => !putBack.includes(face) && best(face, resultFaces) >= SAME_FACE_MIN_IOU).length
+      const restored = putBack.length > 0
+        ? await restoreOriginalFaces({ source: params.sourcePng, result: params.resultPng, sourceFaces: putBack, resultFaces })
         : { png: params.resultPng, restored: 0 }
+      // An unknown slide with no face left may still show a faceless drawn figure: the figure check looks.
+      let figure: GeneratedFigureCheck['status'] | undefined
+      if (realPhoto === null && resultFaces.length === 0) {
+        figure = leftMs() < 5_000 ? 'unavailable' : await withTimeout(checkFigure(params.resultPng, leftMs()), leftMs() + 1_000, 'figure check').then((check) => check.status, () => 'unavailable' as const)
+      }
+      const codes = [
+        ...(newFaces > 0 || figure === 'figure' ? [EDITED_PERSON_DRAWN_CODE] : []),
+        ...(changedFaces > 0 ? [EDITED_REAL_FACE_CHANGED_CODE] : []),
+        ...(restored.restored > 0 ? [EDITED_FACE_RESTORED_CODE] : []),
+        // An unknown slide with a face left cannot be told apart from a drawn one: a person looks.
+        ...((realPhoto === null && resultFaces.length > newFaces) || figure === 'unavailable' ? [EDITED_PERSON_UNCHECKED_CODE] : []),
+      ]
       return {
         png: restored.png,
-        // An unknown slide with any face left cannot be told apart from a drawn one: flagged for a person to look.
-        reasonCodes: newFaces > 0 ? [EDITED_PERSON_WITHOUT_SOURCE_CODE] : realPhoto === null && resultFaces.length > 0 ? [EDITED_PERSON_UNCHECKED_CODE] : [],
-        record: { mode: 'face_restore', faces: sourceFaces.length, restored: restored.restored, new_faces: newFaces },
+        reasonCodes: codes,
+        record: { mode: 'face_restore', faces: sourceFaces.length, restored: restored.restored, new_faces: newFaces, changed_faces: changedFaces, ...(figure ? { figure } : {}) },
       }
     } catch (error) {
       return { png: params.resultPng, reasonCodes: [EDITED_PERSON_UNCHECKED_CODE], record: { mode: 'face_restore', failed: reason(error) } }
     }
   }
   try {
-    const figure = await withTimeout(checkFigure(params.resultPng, budgetMs), budgetMs + 1_000, 'figure check')
+    const figure = await withTimeout(checkFigure(params.resultPng, leftMs()), leftMs() + 1_000, 'figure check')
     return {
       png: params.resultPng,
-      reasonCodes: figure.status === 'figure' ? [EDITED_PERSON_WITHOUT_SOURCE_CODE] : figure.status === 'unavailable' ? [EDITED_PERSON_UNCHECKED_CODE] : [],
+      reasonCodes: figure.status === 'figure' ? [EDITED_PERSON_DRAWN_CODE] : figure.status === 'unavailable' ? [EDITED_PERSON_UNCHECKED_CODE] : [],
       record: {
         mode: 'person_check',
         status: figure.status,

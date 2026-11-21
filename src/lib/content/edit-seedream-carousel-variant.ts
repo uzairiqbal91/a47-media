@@ -174,7 +174,7 @@ export async function persistSeedreamCarouselEditResult(params: {
       ? null
       : await readSourceSlide(source.imageUrls[params.slideIndex], canvas, Math.min(30_000, peopleBudgetMs / 3))
     const people = await checkEditedSlidePeople({
-      sourceSlide, sourcePng, resultPng: edited, deps: params.peopleDeps,
+      sourceSlide, sourcePng, resultPng: edited, selection, deps: params.peopleDeps,
       budgetMs: peopleBudgetMs - (Date.now() - peopleStartedAt),
       attribution: { workspaceId: params.workspaceId },
     })

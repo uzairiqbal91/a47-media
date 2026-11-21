@@ -204,9 +204,9 @@ describe('ENG-2231 — a box edit is checked for people', () => {
     }) as unknown as { qaSnapshot: { reasonCodes: string[] }; renderMetadata: { slides: Array<Record<string, unknown>> } }
 
     expect(checkFigure).toHaveBeenCalledTimes(1)
-    expect(saved.qaSnapshot.reasonCodes).toEqual(expect.arrayContaining(['html_fallback', 'seedream_targeted_edit', 'human_review_required', 'painted_person_without_source']))
+    expect(saved.qaSnapshot.reasonCodes).toEqual(expect.arrayContaining(['html_fallback', 'seedream_targeted_edit', 'human_review_required', 'edited_person_drawn']))
     expect(saved.renderMetadata.slides[1]).toMatchObject({
-      reason_codes: ['photo_desk_no_photo_artwork', 'painted_person_without_source'],
+      reason_codes: ['photo_desk_no_photo_artwork', 'edited_person_drawn'],
       edit_people_check: { mode: 'person_check', status: 'figure', what: 'cricketer batting' },
     })
     // The edited slide's stale logo and word records go; the other slides' records are untouched.
@@ -214,7 +214,7 @@ describe('ENG-2231 — a box edit is checked for people', () => {
     expect(saved.renderMetadata.slides[1]).not.toHaveProperty('text_geometry')
     expect(saved.renderMetadata.slides[0]).toEqual({ position: 1, reason_codes: ['ai_generated_whole_slide'] })
     // The edit's own codes, kept for stacking onto a newer version.
-    expect((saved.renderMetadata as Record<string, unknown>).edit_reason_codes).toEqual(['seedream_targeted_edit', 'human_review_required', 'painted_person_without_source'])
+    expect((saved.renderMetadata as Record<string, unknown>).edit_reason_codes).toEqual(['seedream_targeted_edit', 'human_review_required', 'edited_person_drawn'])
   })
 })
 

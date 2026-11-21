@@ -3807,6 +3807,18 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Photo shorter than the style set\'s',
     detail: 'This slide\'s photo stops well short of where the style set\'s photo reaches: the copy was painted larger than the set\'s and took the space. It is repainted once when there is time and its words could be read; this one is still short. Check the slide still reads as a full photo before approving.',
   },
+  edited_person_drawn: {
+    label: 'Edit drew a person',
+    detail: 'An image edit drew a person a reader could take for a real individual (or added a face the slide did not have). The edit tool cannot fetch real photos, so this is AI-drawn. Use Find a photo or upload a real photo instead, or make sure it cannot pass for a real person, before approving.',
+  },
+  edited_real_face_changed: {
+    label: 'Edit changed a real person\'s face',
+    detail: 'An image edit was aimed at (or moved) a person in a real photo, so their face is no longer the original. To show a different person, use Find a photo or upload their real photo. Check the face before approving.',
+  },
+  edited_face_restored: {
+    label: 'Real face kept as it was',
+    detail: 'An image edit touched a slide with a real photo of a person. Their face was put back exactly as it was in the photo. Check the face sits naturally before approving.',
+  },
   edited_person_unchecked: {
     label: 'Edited slide not checked for people',
     detail: 'This slide was edited with the image tool, and it could not be checked for a drawn real person afterwards. Make sure it shows no AI-drawn real person, and that a real photo\'s faces are unchanged, before approving.',
