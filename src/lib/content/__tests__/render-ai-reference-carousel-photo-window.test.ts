@@ -2755,11 +2755,13 @@ describe('ENG-917 — "no illustrations" slides with no photo: unattended artwor
     expect(completed.renderMetadata.deck_anchor).toMatchObject({ kept_cover: { variant_id: ORIGINAL } })
   })
 
-  it('review round 2 — an anchor file that is not there, or a targeted edit\'s inherited anchor, is no anchor', async () => {
+  it('review round 2 — an anchor file that is not there, or a targeted or on-slide edit\'s inherited anchor, is no anchor', async () => {
     setup({ second: 'artwork' })
     for (const row of [
       { id: MISSING_ANCHOR_VARIANT, image_urls: SOURCE_URLS, render_metadata: { width: 1080, height: 1350, slides: sourceRecords, deck_anchor: { used: true } } },
       { id: SOURCE_VARIANT, image_urls: SOURCE_URLS, render_metadata: { width: 1080, height: 1350, slides: sourceRecords, deck_anchor: { used: true }, renderer: 'seedream_targeted_edit', parent_variant_id: 'p' } },
+      // ENG-2237 — an on-slide edit copies its parent's anchor record too, with no anchor file of its own.
+      { id: SOURCE_VARIANT, image_urls: SOURCE_URLS, render_metadata: { width: 1080, height: 1350, slides: sourceRecords, deck_anchor: { used: true }, renderer: 'slide_layers', parent_variant_id: 'p' } },
     ]) {
       mocks.generate.mockClear()
       const storage = repaintClient(row)

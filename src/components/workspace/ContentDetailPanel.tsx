@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { usePathname, useSearchParams } from 'next/navigation'
 import dynamic from 'next/dynamic'
-import { AlertTriangle, ArrowLeft, CheckCircle2, ChevronDown, Download, Layers3, Loader2, Pencil, RefreshCw, Settings2, Sparkles } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, CheckCircle2, ChevronDown, Download, Layers3, Loader2, Move, Pencil, RefreshCw, Settings2, Sparkles } from 'lucide-react'
 import { ReviewChecksNotice, type LessonCheckDetail } from '@/components/workspace/ReviewChecksNotice'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -93,6 +93,7 @@ import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { guidelineCheckNeverRan } from '@/lib/content/guideline-verdict'
 import { nameClaims, ownCopyFiguresOnSlides, readClaimList, readOwnCopyClaims } from '@/lib/content/own-copy-claims'
 import { LayerDecompositionPanel } from '@/components/ai-images/LayerDecompositionPanel'
+import { SlideLayerEditor } from '@/components/workspace/SlideLayerEditor'
 import { CarouselSeedreamCanvaPanel } from './CarouselSeedreamCanvaPanel'
 import {
   SeedreamTargetedEditDialog,
@@ -2589,6 +2590,8 @@ function useCarouselSeedreamEdits({
   return {
     layerTarget,
     setLayerTarget,
+    /** ENG-2237 — re-reads the carousel after an on-slide edit is saved or undone. */
+    refreshCarousel: onEditReady,
     editStatusTarget,
     savedEditForVariant,
     applyForEdit,
@@ -2628,6 +2631,15 @@ function CarouselSlideSeedreamControls({
   const visibleEditRefreshError = visibleEdit
     ? seedream.editRefreshErrors[seedreamEditSourceKey(visibleEdit)] ?? null
     : null
+  // ENG-2237 — a painted slide opens the on-slide editor (its words and logo as movable layers) in place of the
+  // read-only layer view; other renders, and deck-layout versions (words already set as layers), keep the layer view.
+  const onSlideEditor = variant.method === 'ai_reference' && variant.renderMetadata?.layout !== 'deck'
+  const layerOpen = seedream.layerTarget?.variantId === variant.id && seedream.layerTarget.slideNumber === slideNumber
+  const toggleLayers = () => seedream.setLayerTarget((current) => (
+    current?.variantId === variant.id && current.slideNumber === slideNumber
+      ? null
+      : { variantId: variant.id, slideNumber }
+  ))
 
   return (
     <div className={className}>
@@ -2636,14 +2648,10 @@ function CarouselSlideSeedreamControls({
           size="sm"
           variant="outline"
           className="h-7 type-micro"
-          onClick={() => seedream.setLayerTarget((current) => (
-            current?.variantId === variant.id && current.slideNumber === slideNumber
-              ? null
-              : { variantId: variant.id, slideNumber }
-          ))}
+          onClick={toggleLayers}
         >
-          <Layers3 className="mr-1 h-3 w-3" />
-          Layers · slide {slideNumber}
+          {onSlideEditor ? <Move className="mr-1 h-3 w-3" /> : <Layers3 className="mr-1 h-3 w-3" />}
+          {onSlideEditor ? 'Edit on slide' : 'Layers'} · slide {slideNumber}
         </Button>
         {variant.method === 'ai_reference' && (
           <Button
@@ -2663,7 +2671,17 @@ function CarouselSlideSeedreamControls({
           </Button>
         )}
       </div>
-      {seedream.layerTarget?.variantId === variant.id && seedream.layerTarget.slideNumber === slideNumber && (
+      {layerOpen && onSlideEditor && (
+        <SlideLayerEditor
+          key={`${variant.id}-${slideNumber}`}
+          contentId={contentId}
+          variantId={variant.id}
+          slideNumber={slideNumber}
+          onSaved={seedream.refreshCarousel}
+          onClose={() => seedream.setLayerTarget(null)}
+        />
+      )}
+      {layerOpen && !onSlideEditor && (
         <div className="rounded-xl bg-stage p-2">
           <LayerDecompositionPanel
             key={`${variant.id}-${slideNumber}`}

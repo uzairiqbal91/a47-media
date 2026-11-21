@@ -1646,8 +1646,8 @@ export async function loadRepaintSource(
     })
   const anchor = (metadata.deck_anchor && typeof metadata.deck_anchor === 'object' ? metadata.deck_anchor : {}) as { used?: unknown; kept_cover?: { variant_id?: unknown } }
   // A targeted edit copies its parent's record, anchor included, but has no anchor file of its own
-  // (and its cover may be the slide it edited): it gives a repaint no anchor.
-  const anchorVariantId = anchor.used !== true || metadata.renderer === 'seedream_targeted_edit'
+  // (and its cover may be the slide it edited): it gives a repaint no anchor. ENG-2237 — an on-slide edit likewise.
+  const anchorVariantId = anchor.used !== true || metadata.renderer === 'seedream_targeted_edit' || metadata.renderer === 'slide_layers'
     ? undefined
     : typeof anchor.kept_cover?.variant_id === 'string' ? anchor.kept_cover.variant_id : row.id
   const deckLayout = readDeckLayoutRecord(metadata)
