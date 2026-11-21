@@ -1,4 +1,4 @@
-import { NO_PHOTO_NO_INVENTED_WRITING, NO_PHOTO_STORY_SUBJECT } from '@/lib/content/no-photo-picture-subject'
+import { AI_PICTURE_NAMED_SUBJECT_CODE, NO_PHOTO_NO_INVENTED_WRITING, NO_PHOTO_STORY_SUBJECT } from '@/lib/content/no-photo-picture-subject'
 import { MAX_VIDEO_STILLS, MAX_VIDEO_STILLS_FOR_PANELS, videoStillsForDeck, youtubeVideoSource, type VideoStill } from '@/lib/content/source-video-stills'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
@@ -871,7 +871,7 @@ export function buildAiImagePrompt(params: {
   objectsAndSettingOnly?: boolean
   /**
    * ENG-1358 — what the picture is made AS (`noPhotoPictureRegister`): `photographic`, a photo-style
-   * picture of a thing with no people, writing or places; absent or `illustration`, ENG-476's artwork.
+   * picture of the real thing the slide names (ENG-2233), no people or invented writing; absent or `illustration`, ENG-476's artwork.
    */
   register?: NoPhotoPictureRegister
 }): string {
@@ -970,7 +970,7 @@ function buildPhotographicImagePrompt(params: Parameters<typeof buildAiImageProm
 }): string {
   const { redact } = params
   return [
-    `Create a text-free PHOTOGRAPHIC-STYLE image for slide ${params.position} of ${params.total} in a social carousel: an AI-made picture with a realistic photographic look, of ${NO_PHOTO_STORY_SUBJECT.replace('the VISIBLE COPY', 'this slide')}.`,
+    `Create a PHOTOGRAPHIC-STYLE image with no invented text for slide ${params.position} of ${params.total} in a social carousel: an AI-made picture with a realistic photographic look, of ${NO_PHOTO_STORY_SUBJECT.replace('the VISIBLE COPY', 'this slide')}.`,
     'Compose it with depth, natural light and a gentle focus fall-off: not a flat icon, pictogram, chart, diagram or infographic card.',
     params.hasStyleReferences
       ? 'Match the attached STYLE references\' light, colour, framing and mood, in a realistic photographic finish.'
@@ -978,7 +978,7 @@ function buildPhotographicImagePrompt(params: Parameters<typeof buildAiImageProm
     'NO PEOPLE AT ALL: no person, face, hand, body part, silhouette, figure, crowd or reflection of one, not even anonymous, at a distance or seen from behind.',
     `${NO_PHOTO_NO_INVENTED_WRITING} No watermarks, UI or screenshots.`,
     params.objectsAndSettingOnly
-      ? 'RETRY — NOBODY IN IT: the previous picture drew a person. Picture the same subject again with no people at all.'
+      ? 'RETRY — NOBODY IN IT: the previous picture drew a person. Picture the same subject again with no people at all; if it cannot be shown without people, a close-up of one part of it on a plain background.'
       : '',
     params.namedPersonSlide
       ? 'This story concerns real, named individuals and no verified photograph of them is available. Do NOT depict, approximate, reconstruct, or imply the likeness of any real person.'
@@ -1776,7 +1776,7 @@ export async function resolveAiAsset(params: {
         // The illustration in its place refused for a figure too: the slide has no picture (review, 20 Oct).
         ...(illustratedInstead ? [figureCheck?.status === 'figure' ? PHOTO_STYLE_PICTURE_REFUSED : PHOTO_STYLE_PICTURE_ILLUSTRATED] : []),
         // ENG-2233 — a review note: the photo-style picture shows a named place or a thing's own mark, AI-made.
-        ...(!illustratedInstead && photoStyleCheck?.status === 'clear' && photoStyleCheck.named ? ['ai_picture_named_subject'] : []),
+        ...(!illustratedInstead && photoStyleCheck?.status === 'clear' && photoStyleCheck.named ? [AI_PICTURE_NAMED_SUBJECT_CODE] : []),
       ]
       if (figureCheck?.status === 'figure') {
         // The first prod run must be readable from the log line, not only from the row.

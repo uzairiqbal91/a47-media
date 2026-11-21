@@ -540,6 +540,8 @@ describe('resolveAiAsset — ENG-1358 the photographic register, and its check',
   for (const [what, read, check] of [
     ['people', { ...CLEAN_READ, people: true }, { status: 'flagged', flags: ['people'] }],
     ['invented writing', { ...CLEAN_READ, writing: true }, { status: 'flagged', flags: ['writing'] }],
+    // Review — signage the probe did not call the thing's own mark is invented writing (a screen of headlines).
+    ['signage that is not the thing\'s own mark', { ...CLEAN_READ, signage: true }, { status: 'flagged', flags: ['writing'] }],
     ['an unreadable check', { status: 'unavailable', reason: 'media detector reply could not be read' }, { status: 'unread', reason: 'media detector reply could not be read' }],
     ['a read that says nothing about people', { status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.9, photoreal: true }, { status: 'unread' }],
     // Review, 20 Oct — a whole generated picture the probe found no picture in was never read.
@@ -565,7 +567,7 @@ describe('resolveAiAsset — ENG-1358 the photographic register, and its check',
   }
 
   it('ENG-2233 — a building, place or a thing\'s own mark is the slide\'s named subject: kept, with the review note', async () => {
-    mocks.probe.mockResolvedValue({ ...CLEAN_READ, signage: true, buildings: true })
+    mocks.probe.mockResolvedValue({ ...CLEAN_READ, signage: true, buildings: true, ownMark: true })
     const result = await resolveAiAsset(PHOTO)
     expect(mocks.generateGraphicImage).toHaveBeenCalledTimes(1)
     expect(result.asset).toMatchObject({ photoStyleCheck: { status: 'clear', named: true } })

@@ -1633,7 +1633,7 @@ describe('ENG-1358 — the photo desk\'s no-photo slide is a photo-style picture
 
   it('ENG-2233 — a photo-like read of a building or a thing\'s own mark ships, with the "AI picture of a named product or place" note', async () => {
     setup({ second: 'artwork', noAsk: true })
-    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.5, photoreal: true, people: false, signage: true, buildings: true, writing: false })
+    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.5, photoreal: true, people: false, signage: true, buildings: true, writing: false, ownMark: true })
     const { slides } = await render()
     expect(slides[1]).not.toHaveProperty('picture_repaint')
     expect(slides[1].reason_codes).toContain('ai_picture_named_subject')

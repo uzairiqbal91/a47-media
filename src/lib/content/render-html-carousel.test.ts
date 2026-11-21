@@ -38,7 +38,7 @@ describe('buildAiImagePrompt', () => {
       textBand: { top: 60, bottom: 90 },
     }
     const prompt = buildAiImagePrompt({ ...params, register: 'photographic' })
-    expect(prompt).toContain('PHOTOGRAPHIC-STYLE image for slide 2 of 5')
+    expect(prompt).toContain('PHOTOGRAPHIC-STYLE image with no invented text for slide 2 of 5')
     // ENG-2233 — the real thing the slide names; never people or invented writing.
     expect(prompt).toContain('realistic photographic look, of the real thing this slide names')
     expect(prompt).toContain('NO PEOPLE AT ALL: no person, face, hand, body part, silhouette, figure, crowd or reflection of one, not even anonymous, at a distance or seen from behind.')

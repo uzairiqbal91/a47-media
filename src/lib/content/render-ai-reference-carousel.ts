@@ -1,3 +1,4 @@
+import { AI_PICTURE_NAMED_SUBJECT_CODE } from '@/lib/content/no-photo-picture-subject'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import sharp from 'sharp'
 import { AUTO_GRAPHIC_LADDER, MAX_REFERENCES, MIN_LADDER_RUNG_MS } from '@/lib/ai/graphic-ladder-limits'
@@ -563,11 +564,8 @@ const STYLE_MEDIA_PROBE_MIN_TIMEOUT_MS = 5_000
  * place, sign or not. The code keeps its name: it is stored on slides and read by the publish hold.
  */
 export const PAINTED_PHOTOREAL_PEOPLE_OR_SIGNS_CODE = 'painted_photoreal_people_or_signs'
-/**
- * ENG-2233 (Andre, 22 Nov) — a review note, never a hold: a photographic-style AI picture (no real photo behind
- * the slide) shows a real-looking named place or a thing's own mark, so a reviewer knows it is not a real photo.
- */
-export const AI_PICTURE_NAMED_SUBJECT_CODE = 'ai_picture_named_subject'
+/** ENG-2233 — re-exported: the review note on an AI picture of a named product or place. */
+export { AI_PICTURE_NAMED_SUBJECT_CODE }
 /**
  * ENG-985 — the picture codes that buy the slide's ONE repaint, as an illustration; still there after
  * it (or with no time for it), the slide becomes text-only.
@@ -1080,7 +1078,7 @@ export function paintedTextReasonCodes(geometry: PaintedTextGeometry): string[] 
 // ENG-891 — and `photo_desk_no_photo_artwork`: no photo passed the desk, the set's picture is artwork.
 // ENG-917 — and the two that say a "no illustrations" slide was painted as artwork anyway, and why.
 // ENG-1893 — and `source_video_frame_unconfirmed`: the slide's still is unconfirmed, held for a check.
-const CONTENT_ASSET_REVIEW_CODES = new Set([SOURCE_VIDEO_FRAME_UNCONFIRMED, 'photo_style_picture_refused', 'generated_figure_refused', 'generated_figure_redrawn', 'generated_figure_redraw_failed', 'generated_incidental_figure_kept', 'generated_figure_check_unavailable', 'content_picture_out_of_time', 'illustrations_by_request', NO_REAL_PHOTO_TEXT_ONLY_CODE, PHOTO_DESK_NO_PHOTO_ARTWORK, NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE, NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE])
+const CONTENT_ASSET_REVIEW_CODES = new Set([SOURCE_VIDEO_FRAME_UNCONFIRMED, 'photo_style_picture_refused', 'generated_figure_refused', 'generated_figure_redrawn', 'generated_figure_redraw_failed', 'generated_incidental_figure_kept', 'generated_figure_check_unavailable', 'content_picture_out_of_time', 'illustrations_by_request', NO_REAL_PHOTO_TEXT_ONLY_CODE, PHOTO_DESK_NO_PHOTO_ARTWORK, NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE, NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE, AI_PICTURE_NAMED_SUBJECT_CODE])
 /** ENG-2239 — at most this many close-ups per composite: past it, the words left count as lost. */
 const REREAD_MAX_CLOSE_UPS = 8
 /** ENG-2239 review — the background around a word is read on a ring this many pixels outside its box (OCR boxes hug the glyphs). */
@@ -1251,6 +1249,8 @@ const PAINTED_SLIDE_REVIEW_CODES = [
   COVER_WORDS_HARD_TO_READ_CODE,
   SLIDE_WORDS_HARD_TO_READ_CODE,
   PAINTED_TYPE_TOO_SMALL_CODE,
+  // ENG-2233 — a note, lifted onto the summary like the rest.
+  AI_PICTURE_NAMED_SUBJECT_CODE,
 ]
 
 /**
@@ -1264,7 +1264,9 @@ const REPEAT_REPAINT_PROBLEM_CODES: ReadonlySet<string> = new Set([
     // ENG-1804 — written after the repeat check, on the cover only: never a repeat repaint's problem.
     && code !== COVER_WORDS_HARD_TO_READ_CODE && code !== SLIDE_WORDS_HARD_TO_READ_CODE
     // ENG-2133 — written last, by the deck's size check.
-    && code !== PAINTED_TYPE_TOO_SMALL_CODE),
+    && code !== PAINTED_TYPE_TOO_SMALL_CODE
+    // ENG-2233 — a note, never a problem a repaint brings.
+    && code !== AI_PICTURE_NAMED_SUBJECT_CODE),
   'text_outside_safe_area',
 ])
 
@@ -3314,7 +3316,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       if (manifest !== baseManifest) anchoredSet.add(index)
       // ENG-1358 (Andre, 20 Oct) — a slide with no real photo on it (the desk's artwork slide, STYLE's
       // picture kept with no CONTENT, or a generated story picture) is painted PHOTOGRAPHIC: a photo-style
-      // picture of a thing, with no people, writing or places. Never a window or photo-spot slide (a
+      // picture of the real thing the slide names (ENG-2233), with no people or invented writing. Never a window or photo-spot slide (a
       // real photo), a text-only one, or an end card (left as it was). "Illustrations only" and a
       // "no illustrations" deck keep today's artwork (`noPhotoPictureRegister`).
       const pictureRegister: NoPhotoPictureRegister = slide.endCard

@@ -1429,7 +1429,7 @@ export function pictureSubjectRule(subject: CarouselPictureSubject): string {
   const coverPicture = subject.cover.subjects.length
     ? `The cover's picture shows ${subject.cover.subjects.slice(0, 5).map((item) => subjectText(item, 60)).join(', ')} (the cover is about "${subjectText(subject.cover.headline, 120)}").`
     : `The cover's picture is about "${subjectText(subject.cover.headline, 120)}".`
-  // ENG-1358 — a photographic picture shows a thing (no people, writing or places), not a setting.
+  // ENG-1358 / ENG-2233 — a photographic picture shows the real thing the words name (no people, no invented writing).
   const choose = subject.register === 'photographic'
     ? 'Picture the real product, vehicle, object, building, place or scene those words name, as it really looks (an object only when they name nothing that can be pictured): no people, no invented writing.'
     : 'Choose its setting, place, objects or activity from that.'

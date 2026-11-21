@@ -457,7 +457,7 @@ describe('ENG-1501 — which slides repeat a picture subject, every slide agains
     expect(system).toContain('for EVERY slide in a repeat group and every unrelated slide, name ONE new picture subject')
     expect(system).toContain('AND from every other new subject you name')
     // ENG-2233 — the real thing the slide names, not a symbolic prop.
-    expect(system).toContain('the named product, vehicle, object, building, place or scene its words are about (no people, no invented writing)')
+    expect(system).toContain('another view of the named product, vehicle, object, building, place or scene its words are about')
     expect(shape).toContain('"instead"')
     mocks.callOpenRouterVisionWithFinishReason.mockResolvedValueOnce(stop(JSON.stringify({ repeats: [] })))
     await findRepeatedCarouselPictures(await deck([1, 2]))

@@ -21,4 +21,10 @@ export const NO_PHOTO_NO_PEOPLE = 'NO PEOPLE AT ALL: no person, face, hand, body
 export const NO_PHOTO_NO_INVENTED_WRITING = 'NO INVENTED WRITING: no headlines, captions, signs with words, labels, documents or screens showing words or numbers. The only lettering allowed is the subject\'s own real logo, badge or name, where it really is on it.'
 
 /** The short form, for a list of what a repainted slide may show instead. */
-export const NO_PHOTO_STORY_SUBJECT_SHORT = 'the named product, vehicle, object, building, place or scene its words are about (no people, no invented writing)'
+export const NO_PHOTO_STORY_SUBJECT_SHORT = 'another view of the named product, vehicle, object, building, place or scene its words are about (a detail, a part, its interior or another angle), or another named thing its words mention (no people, no invented writing)'
+
+/**
+ * A review note, never a hold: a photographic-style AI picture shows a real-looking named place or a thing's own
+ * mark, so a reviewer knows it is not a real photo of it ("AI picture of a named product or place").
+ */
+export const AI_PICTURE_NAMED_SUBJECT_CODE = 'ai_picture_named_subject'

@@ -61,6 +61,8 @@ const candidateSchema = z.object({
   buildings: z.boolean().nullable().optional(),
   /** ENG-2233, probe mode only: the picture shows invented readable writing (see {@link PROBE_SUBJECT_LINE}). */
   writing: z.boolean().nullable().optional(),
+  /** ENG-2233, probe mode only: all the lettering in the picture is a thing's own real logo, badge or name. */
+  own_mark: z.boolean().nullable().optional(),
 }).strict()
 
 export interface CarouselPrimaryMediaCandidate {
@@ -79,6 +81,8 @@ export interface CarouselPrimaryMediaCandidate {
   buildings?: boolean
   /** ENG-2233, probe mode only: invented readable writing, a thing's own logo or name mark aside. */
   writing?: boolean
+  /** ENG-2233, probe mode only: all its lettering is a thing's own real logo, badge or name. */
+  ownMark?: boolean
 }
 
 export type CarouselPrimaryMediaRecovery =
@@ -182,24 +186,29 @@ showing words or numbers. The slide's own headline and body copy are not signage
 BUILDINGS: true when it shows a building, skyline, cityscape, landmark, monument, bridge, street or
 another place (a station hall or trading floor counts) rendered as it would look in a real photograph;
 false when the place is drawn, sketched, inked or painted, even in fine detail, and false for a
-close-up of objects on a desk or table. And whether it shows WRITING: true when it shows readable words
-or numbers that are not a thing's own logo, badge or name mark: a sign with words, a headline, a caption,
-a label or document with text, or a phone, laptop or other screen showing words or numbers; false when
-the only lettering is a product's, vehicle's or building's own real logo, badge or name, and false for
-the slide's own headline and body copy.`
+close-up of objects on a desk or table. Judge the next two INSIDE THE PICTURE ONLY: ignore the slide's own
+headline, body copy, labels and any other lettering set on the slide around or over the picture. WRITING:
+true when the picture itself shows readable words or numbers that are not a thing's own logo, badge or
+name: a sign or billboard with words, a flag with lettering, a caption, a label or document with text, or
+a phone, laptop or other screen showing words or numbers. OWN_MARK: true when the picture has lettering or
+a logo and ALL of it is a product's, vehicle's or building's own real logo, badge or name, where it really
+is on that thing; false when it has none, or any other lettering.`
 
 /**
  * ENG-2233 (Andre, 22 Nov) — what a PHOTOGRAPHIC-register AI picture (no real photo behind the slide) may not
- * show: people, and invented writing (a sign, headline, caption, label or screen with words). The story's own
+ * show: people, and invented writing (a sign, billboard, caption, label or screen with words). The story's own
  * named subject — a product, vehicle, building, place or interior, its own real logo or name included — is
- * allowed (Andre retired the 3 Oct "no buildings or real places" rule for these pictures). `null` when the
- * probe did not answer both questions: never read as clear. `named`: the picture shows a real-looking place or
- * a thing's mark, so review says it is an AI picture of a named product or place.
+ * allowed (Andre retired the 3 Oct "no buildings or real places" rule for these pictures). Signage the probe saw
+ * counts as invented writing unless it said ALL the lettering is the thing's own mark (review: a screen of
+ * headlines must never pass as a logo). `null` when the probe did not answer people and writing: never read as
+ * clear. `named`: a real-looking place, or the thing's own mark, so review says it is an AI picture of a named
+ * product or place.
  */
-export function photographicPictureFindings(probe: { people?: boolean; writing?: boolean; signage?: boolean; buildings?: boolean }): { flags: Array<'people' | 'writing'>; named: boolean } | null {
-  const flags = [...(probe.people === true ? ['people' as const] : []), ...(probe.writing === true ? ['writing' as const] : [])]
+export function photographicPictureFindings(probe: { people?: boolean; writing?: boolean; ownMark?: boolean; signage?: boolean; buildings?: boolean }): { flags: Array<'people' | 'writing'>; named: boolean } | null {
+  const invented = probe.writing === true || (probe.signage === true && probe.ownMark !== true)
+  const flags = [...(probe.people === true ? ['people' as const] : []), ...(invented ? ['writing' as const] : [])]
   if (flags.length === 0 && (probe.people === undefined || probe.writing === undefined)) return null
-  return { flags, named: probe.signage === true || probe.buildings === true }
+  return { flags, named: probe.buildings === true || (probe.signage === true && probe.ownMark === true) }
 }
 
 /**
@@ -256,7 +265,7 @@ dividers, badges, and tiny decorative marks. Return normalized full-slide coordi
 region whose main purpose is readable headline or body copy. Return one compact JSON object only.${options.probe ? `${PROBE_FULL_BLEED_LINE}${PROBE_PHOTOREAL_LINE}${PROBE_SUBJECT_LINE}` : ''}`,
     [{ base64: image.toString('base64'), mimeType: 'image/jpeg' }],
     `Return exactly:
-{"found":true,"mediaType":"editorial_photo|generated_illustration|chart|screenshot|decorative",${options.probe ? '"photoreal":true|false,"people":true|false,"signage":true|false,"buildings":true|false,"writing":true|false,' : ''}"box":{"x":0,"y":0,"width":1,"height":1},"confidence":0.0,"fit":"cover|contain","evidence":"short pixel-grounded reason"}
+{"found":true,"mediaType":"editorial_photo|generated_illustration|chart|screenshot|decorative",${options.probe ? '"photoreal":true|false,"people":true|false,"signage":true|false,"buildings":true|false,"writing":true|false,"own_mark":true|false,' : ''}"box":{"x":0,"y":0,"width":1,"height":1},"confidence":0.0,"fit":"cover|contain","evidence":"short pixel-grounded reason"}
 If there is no separable primary visual, return found=false with a valid zero-confidence placeholder box.`,
     {
       model: GEMINI_FLASH_LATEST_MODEL,
@@ -291,6 +300,7 @@ If there is no separable primary visual, return found=false with a valid zero-co
       ...(typeof parsed.data.signage === 'boolean' ? { signage: parsed.data.signage } : {}),
       ...(typeof parsed.data.buildings === 'boolean' ? { buildings: parsed.data.buildings } : {}),
       ...(typeof parsed.data.writing === 'boolean' ? { writing: parsed.data.writing } : {}),
+      ...(typeof parsed.data.own_mark === 'boolean' ? { ownMark: parsed.data.own_mark } : {}),
     },
   }
 }
@@ -311,6 +321,8 @@ export type CarouselSlideMediaProbe =
       buildings?: boolean
       /** ENG-2233 — invented readable writing (a thing's own logo aside). Absent when the detector did not say. */
       writing?: boolean
+      /** ENG-2233 — all its lettering is a thing's own real logo, badge or name. Absent when the detector did not say. */
+      ownMark?: boolean
     }
   | { status: 'none' }
   | { status: 'unavailable'; reason: string }
@@ -340,6 +352,7 @@ export async function probeCarouselSlideMedia(
       ...(candidate.signage !== undefined ? { signage: candidate.signage } : {}),
       ...(candidate.buildings !== undefined ? { buildings: candidate.buildings } : {}),
       ...(candidate.writing !== undefined ? { writing: candidate.writing } : {}),
+      ...(candidate.ownMark !== undefined ? { ownMark: candidate.ownMark } : {}),
     }
   } catch (error) {
     return { status: 'unavailable', reason: error instanceof Error ? error.message.slice(0, 200) : String(error) }

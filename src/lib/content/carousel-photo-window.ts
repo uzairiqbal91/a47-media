@@ -507,7 +507,7 @@ export const PHOTO_DESK_PHOTOGRAPHIC_CLOSING_NOTE = `ANY PICTURE ON THIS SLIDE I
  * place (the ENG-985 codes): one photographed object, close up, painted without the story picture.
  * It must be READ clean to ship; otherwise the ENG-1132 flat icon is next, then text-only.
  */
-export const PHOTOGRAPHIC_REPAINT_RULE = `- REPAINT WITHOUT PEOPLE OR WRITING — HARD CONSTRAINT: the first paint of this slide showed people or invented writing. Paint the same subject again, ${NO_PHOTO_STORY_SUBJECT}, in STYLE's light and colour. ${NO_PHOTO_NO_PEOPLE} ${NO_PHOTO_NO_INVENTED_WRITING}`
+export const PHOTOGRAPHIC_REPAINT_RULE = `- REPAINT WITHOUT PEOPLE OR WRITING — HARD CONSTRAINT: the first paint of this slide showed people or invented writing. Paint the same subject again, ${NO_PHOTO_STORY_SUBJECT}, in STYLE's light and colour. If it cannot be shown without people or writing (a stadium, a storefront, a busy street), paint a close-up of one part of it, or one object from it, on a plain or softly blurred background. ${NO_PHOTO_NO_PEOPLE} ${NO_PHOTO_NO_INVENTED_WRITING}`
 
 /** ENG-1358 — the photographic repaint's last word, after the STYLE descriptions. */
 export const PHOTOGRAPHIC_REPAINT_CLOSING_NOTE = `THE PICTURE ON THIS SLIDE IS THE REAL THING ITS WORDS NAME, WITH NOBODY IN IT: the named product, vehicle, object, building, place or scene, in STYLE's light and colour. No people, faces or hands; no invented words, signs or screens (only the subject's own real logo or name). The slide's headline and body are still painted exactly as given. Keep everything else from STYLE: palette, typography and composition.`
