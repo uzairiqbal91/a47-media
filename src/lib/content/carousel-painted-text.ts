@@ -727,6 +727,23 @@ export function copyWordsUnread(
 }
 
 /**
+ * ENG-2239 — the painted appearances of a copy token that the composite's whole-slide read did NOT find again: where to
+ * look close up. An appearance the composite still reads (a word box of the same token overlapping it) is not lost, so
+ * a word written twice, clear in one place and faded in the other, is only re-read where it faded. PURE.
+ */
+export function missingAppearancesOf(token: string, painted: PaintedWordBox[], composite: PaintedWordBox[]): PaintedWordBox[] {
+  const overlaps = (a: PaintedWordBox, b: PaintedWordBox) =>
+    Math.min(a.x1, b.x1) > Math.max(a.x0, b.x0) && Math.min(a.y1, b.y1) > Math.max(a.y0, b.y0)
+  const stillRead = composite.filter((word) => copyTokensOf(word.text).includes(token))
+  return painted.filter((word) => copyTokensOf(word.text).includes(token) && !stillRead.some((read) => overlaps(read, word)))
+}
+
+/** ENG-2239 — whether a close-up read shows exactly `token` (no misread allowed: a close-up must be clear). PURE. */
+export function closeUpReadsAs(token: string, texts: string[]): boolean {
+  return texts.flatMap(copyTokensOf).includes(token)
+}
+
+/**
  * ENG-2060 (production 56924e02, 12 Nov, Dubai Metro slide 4) — the copy words OCR read on the paint
  * but no longer reads once the photo is pasted under the copy: a word the composite covered, or lifted
  * so faintly it ghosts over the photo ("West Terminal" shipped half-erased, and the vision word check,
