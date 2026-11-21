@@ -24,6 +24,14 @@ function clientWith(rows: Array<{ id: string; storage_path: string | null }>, un
 }
 
 describe('ENG-2238 — style references keep their asset ids', () => {
+  it('a signed row without its path names no picture', async () => {
+    const client = {
+      from: () => ({ select: () => ({ in: async () => ({ data: [{ id: A, storage_path: 'ws/a.jpg' }], error: null }) }) }),
+      storage: { from: () => ({ createSignedUrls: async () => ({ data: [{ path: null, signedUrl: 'https://signed.test/x' }], error: null }) }) },
+    } as unknown as SupabaseClient
+    expect(await loadSelectedStyleReferences([A], client)).toEqual([])
+  })
+
   it('leaves out a picture with no file or no signed link, and keeps each loaded picture paired with its id', async () => {
     const client = clientWith(
       [
@@ -74,6 +82,9 @@ describe('ENG-2238 — assignments land on the right picture when one fails to l
     const profile = await resolve([{ asset_id: D, slide_class: 'closing' }])
     expect(profile.referenceSequence).toHaveLength(3)
     expect(profile.referenceSequence.find((entry) => entry.position === 3)?.slideClass).toBe('closing')
+    // Each position names the picture that loaded there; the selection is kept as it was.
+    expect(profile.referencePositionAssetIds).toEqual([A, C, D])
+    expect(profile.referenceAssetIds).toEqual([A, B, C, D])
   })
 
   it('an assignment for the picture that failed lands on no other picture', async () => {

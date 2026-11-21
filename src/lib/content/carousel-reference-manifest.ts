@@ -438,13 +438,18 @@ export async function buildCarouselReferenceManifests(params: {
       : params.signedStyleReferenceUrls ?? []
   // Provenance must not borrow the brand's ids for an operator's upload: a chat attachment has no
   // `brand_kit_assets` row, and labelling it with one would misattribute every downstream record.
-  // Pre-signed URLs carry no ids: they line up with the selection only when none dropped out, else none is named.
+  // Pre-signed URLs carry no ids: they are named from the profile's own position list when it counts the same pictures,
+  // else from the selection when none dropped out, else not at all.
+  const positionIds = (params.input.styleProfile as { referencePositionAssetIds?: string[] } | undefined)?.referencePositionAssetIds
+  const presignedIds = positionIds?.length === styleUrls.length
+    ? positionIds
+    : styleUrls.length === params.styleReferenceAssetIds.length ? params.styleReferenceAssetIds : null
   const styleAssetIdAt = (index: number): string | undefined =>
     usingAdHocStyle
       ? undefined
       : loaded
         ? loaded[index]?.id
-        : styleUrls.length === params.styleReferenceAssetIds.length ? params.styleReferenceAssetIds[index] : undefined
+        : presignedIds?.[index]
 
   if (params.mode === 'raw') {
     return buildRawCarouselReferenceManifests({

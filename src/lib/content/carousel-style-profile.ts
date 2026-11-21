@@ -1250,6 +1250,11 @@ export const carouselStyleProfileSchema = z.object({
   /** Exact selection fingerprint; prevents a slow stale scan from being reused for new assets. */
   referenceAssetIds: z.array(z.string().uuid()).max(20).default([]),
   /**
+   * ENG-2238 — the asset id at each `referenceSequence` position: the selected pictures that LOADED, in order. Equal to
+   * `referenceAssetIds` unless a picture failed to load; read a position's picture from here, never from the selection.
+   */
+  referencePositionAssetIds: z.array(z.string().uuid()).max(20).optional(),
+  /**
    * Explicit operator assignments: one per selected picture. Three for a seed set (one per class);
    * up to the selection cap for a reference SET, whose middle is many content slides (ENG-785).
    */
@@ -2276,6 +2281,7 @@ export async function resolveCarouselStyleProfile(
     ...profile,
     referenceKind,
     referenceAssetIds: selectedIds,
+    referencePositionAssetIds: loadedIds,
     referenceAssignments,
   })
 
@@ -2864,11 +2870,11 @@ export async function loadSelectedStyleReferences(
   const { data: signed } = await serviceClient.storage
     .from(BRAND_KIT_BUCKET)
     .createSignedUrls(ordered.map((entry) => entry.path), 3600)
-  // Signed rows come back in request order; match by path where the row carries it.
+  // Matched by the path each signed row carries: a row without one names no picture.
   const rows = (signed ?? []) as Array<{ path?: string | null; signedUrl: string | null }>
   const urlByPath = new Map(rows.flatMap((row) => (row.path && row.signedUrl ? [[row.path, row.signedUrl] as const] : [])))
-  return ordered.flatMap((entry, index) => {
-    const url = urlByPath.get(entry.path) ?? (rows[index]?.path ? null : rows[index]?.signedUrl)
+  return ordered.flatMap((entry) => {
+    const url = urlByPath.get(entry.path)
     return url ? [{ id: entry.id, url }] : []
   })
 }

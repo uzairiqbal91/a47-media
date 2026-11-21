@@ -5520,7 +5520,9 @@ async function renderHtmlCarouselForRunInScope(
     const referenceTreatmentByAssetId = new Map<string, Promise<CarouselPhotoTreatment | null>>()
     const referenceTreatmentFor = (slide: CarouselRenderSlide): Promise<CarouselPhotoTreatment | null> => {
       const entry = resolveCarouselReferenceEntry(context.input.styleProfile, slide)
-      const assetId = entry ? context.styleReferenceAssetIds[entry.position - 1] : undefined
+      // ENG-2238 — a position names the picture that loaded there, not the selection's entry at that index.
+      const positionIds = context.input.styleProfile?.referencePositionAssetIds ?? context.styleReferenceAssetIds
+      const assetId = entry ? positionIds[entry.position - 1] : undefined
       // ENG-846 — a photo-ask box was placed on a text layout: the reference has no photo there,
       // and measuring its plain background would tint the photo the slide's flat colour.
       if (!entry?.layout?.mediaBox || entry.layout.mediaBoxOrigin === 'photo_ask' || !assetId) {

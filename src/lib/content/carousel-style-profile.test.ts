@@ -32,7 +32,7 @@ describe('loadSelectedStyleReferenceUrls — one URL per selected id, in selecti
         from: () => ({
           createSignedUrls: async (paths: string[]) => {
             signedPaths = paths
-            return { data: paths.map((p) => ({ signedUrl: `signed:${p}` })), error: null }
+            return { data: paths.map((p) => ({ path: p, signedUrl: `signed:${p}` })), error: null }
           },
         }),
       },
