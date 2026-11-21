@@ -4,37 +4,52 @@ import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('server-only', () => ({}))
 
-import { closeUpReadsAs, paintedWordsCarrying } from './carousel-painted-text'
+import { closeUpReadsAs, missingAppearancesOf } from './carousel-painted-text'
 import { rereadLostCopyWords } from './render-ai-reference-carousel'
 
 /**
  * ENG-2239 — a copy word the composite's whole-slide read lost is read again close up before the paste is refused
  * (staging, 21 Nov: Design 9's "board said" in its highlight box read clearly once cropped).
  */
-const word = (text: string, x0: number, y0: number) => ({ text, confidence: 90, bbox: { x0, y0, x1: x0 + 160, y1: y0 + 50 } })
-const read = (words: Array<ReturnType<typeof word>>) => ({ data: { blocks: [{ paragraphs: [{ lines: [{ words }] }] }] } })
+const box = (text: string, x0: number, y0: number) => ({ text, confidence: 90, x0, y0, x1: x0 + 160, y1: y0 + 50 })
+const ocrWord = (text: string, x0: number, y0: number) => ({ text, confidence: 90, bbox: { x0, y0, x1: x0 + 160, y1: y0 + 50 } })
+const read = (words: Array<ReturnType<typeof ocrWord>>) => ({ data: { blocks: [{ paragraphs: [{ lines: [{ words }] }] }] } })
 
 describe('close-up helpers', () => {
-  it('finds where the paint had a word, and accepts a one-letter misread close up', () => {
-    const words = [{ text: 'BOARD', confidence: 90, x0: 10, y0: 10, x1: 100, y1: 40 }, { text: 'SAID', confidence: 90, x0: 110, y0: 10, x1: 180, y1: 40 }]
-    expect(paintedWordsCarrying(words as never, 'board')).toHaveLength(1)
+  it('looks again only where the composite lost the word, and needs the exact word close up', () => {
+    const painted = [box('WEST', 100, 300), box('West', 100, 1100)]
+    // The body's "West" still reads on the composite; the headline's does not.
+    const composite = [box('West', 102, 1102)]
+    expect(missingAppearancesOf('west', painted, composite)).toEqual([painted[0]])
     expect(closeUpReadsAs('board', ['BOARD'])).toBe(true)
-    expect(closeUpReadsAs('board', ['B0ARD'])).toBe(true)
+    expect(closeUpReadsAs('board', ['B0ARD'])).toBe(false)
     expect(closeUpReadsAs('board', [])).toBe(false)
   })
 })
 
 describe('rereadLostCopyWords', () => {
-  it('keeps a word lost only when its close-up does not read either', async () => {
-    const composite = await sharp({ create: { width: 1080, height: 1350, channels: 3, background: { r: 20, g: 20, b: 20 } } }).png().toBuffer()
+  const composite = sharp({ create: { width: 1080, height: 1350, channels: 3, background: { r: 20, g: 20, b: 20 } } }).png().toBuffer()
+
+  it('recovers a clear word, and stops at the first that does not read close up', async () => {
     const recognize = vi.fn()
-      // The paint, read whole: where the words were.
-      .mockResolvedValueOnce(read([word('BOARD', 100, 900), word('SAID', 300, 900)]))
-      // Close-ups: "board" reads clearly; "said" is faded and reads as nothing.
-      .mockResolvedValueOnce(read([word('BOARD', 20, 20)]))
+      .mockResolvedValueOnce(read([ocrWord('BOARD', 100, 900), ocrWord('SAID', 300, 900)]))
+      .mockResolvedValueOnce(read([ocrWord('BOARD', 20, 20)]))
       .mockResolvedValueOnce(read([]))
-    const stillLost = await rereadLostCopyWords({ worker: { recognize } as never, painted: composite, composite, lost: ['board', 'said'] })
-    expect(stillLost).toEqual(['said'])
-    expect(recognize).toHaveBeenCalledTimes(3)
+    const png = await composite
+    expect(await rereadLostCopyWords({ worker: { recognize } as never, painted: png, composite: png, compositeWords: [], lost: ['board', 'said'] })).toEqual(['said'])
+  })
+
+  it('never lets a clear copy elsewhere on the slide stand in for the faded one (ENG-2060\'s "West Terminal")', async () => {
+    const recognize = vi.fn()
+      // The paint: "West" in the headline and again in the body.
+      .mockResolvedValueOnce(read([ocrWord('West', 100, 300), ocrWord('West', 100, 1100)]))
+      // The headline's close-up: faded, reads nothing.
+      .mockResolvedValueOnce(read([]))
+      // Never asked: the body's "West" still reads on the composite.
+      .mockResolvedValue(read([ocrWord('West', 20, 20)]))
+    const png = await composite
+    const stillLost = await rereadLostCopyWords({ worker: { recognize } as never, painted: png, composite: png, compositeWords: [box('West', 101, 1101)], lost: ['west'] })
+    expect(stillLost).toEqual(['west'])
+    expect(recognize).toHaveBeenCalledTimes(2)
   })
 })

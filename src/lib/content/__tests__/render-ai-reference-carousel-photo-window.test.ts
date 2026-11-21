@@ -1045,7 +1045,7 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
       })
       const { slides } = await render()
       expect((slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts)
-        .toContainEqual({ attempt: 'full_bleed_composite', reread_recovered: 1 })
+        .toContainEqual({ attempt: 'full_bleed_composite', reread_recovered: ['blue'] })
       expect(slides[0].photo_window).toMatchObject({ outcome: 'full_bleed_composite' })
     })
 

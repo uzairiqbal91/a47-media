@@ -91,7 +91,8 @@ import {
   copyWordsUnread,
   copyWordsLostInPaste,
   closeUpReadsAs,
-  paintedWordsCarrying,
+  missingAppearancesOf,
+  type PaintedWordBox,
   medianOf,
   paintedHeadlineCapHeightPx,
   paintedCopyBlockEdgesPx,
@@ -1068,30 +1069,38 @@ export function paintedTextReasonCodes(geometry: PaintedTextGeometry): string[] 
 // ENG-917 — and the two that say a "no illustrations" slide was painted as artwork anyway, and why.
 // ENG-1893 — and `source_video_frame_unconfirmed`: the slide's still is unconfirmed, held for a check.
 const CONTENT_ASSET_REVIEW_CODES = new Set([SOURCE_VIDEO_FRAME_UNCONFIRMED, 'photo_style_picture_refused', 'generated_figure_refused', 'generated_figure_redrawn', 'generated_figure_redraw_failed', 'generated_incidental_figure_kept', 'generated_figure_check_unavailable', 'content_picture_out_of_time', 'illustrations_by_request', NO_REAL_PHOTO_TEXT_ONLY_CODE, PHOTO_DESK_NO_PHOTO_ARTWORK, NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE, NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE])
+/** ENG-2239 — at most this many close-ups per composite: past it, the words left count as lost. */
+const REREAD_MAX_CLOSE_UPS = 16
+
 /**
- * ENG-891 — thrown inside a slide's paint to send it to the template: its real photo has no window
- * to go in (or the window failed), and a real photo is never repainted. The catch places it untouched.
- */
-/**
- * ENG-2239 — the copy words a composite's whole-slide OCR lost, read again one by one, close up: each is cropped from
- * the composite where the paint had it, enlarged 3x and read alone. A clear word over a photo or in a highlight box,
- * which the whole-slide read missed (staging, 21 Nov: "board said" in Design 9's highlight box, every word on Design
- * 12's photo), reads; a word lifted too faintly (ENG-2060's ghost) still does not. No contrast boost, so a faded word is
- * never rescued by it. Returns the words still lost.
+ * ENG-2239 — the copy words a composite's whole-slide OCR lost, read again close up before the paste is refused.
+ * Only the appearances the composite no longer reads are cropped (where the paint had them), enlarged 3x with no
+ * contrast boost, and read alone; the read must show the exact word. A clear word over a photo or in a highlight box,
+ * which the whole-slide read missed (staging, 21 Nov: "board said" in Design 9's highlight box), reads; a word lifted
+ * too faintly (ENG-2060's ghost) does not. The first word that still does not read ends it: everything not yet
+ * recovered is lost. Returns the words still lost.
  */
 export async function rereadLostCopyWords(params: {
   worker: CarouselOcrWorker
   painted: Buffer
   composite: Buffer
+  /** The composite's whole-slide read, with boxes. */
+  compositeWords: PaintedWordBox[]
   lost: string[]
 }): Promise<string[]> {
   const meta = await sharp(params.composite).metadata()
   const width = meta.width ?? 0
   const height = meta.height ?? 0
-  const words = collectPaintedWords(await params.worker.recognize(params.painted, {}, { blocks: true }))
-  const recovered = new Map<string, number>()
-  for (const token of new Set(params.lost)) {
-    for (const word of paintedWordsCarrying(words, token)) {
+  const paintedWords = collectPaintedWords(await params.worker.recognize(params.painted, {}, { blocks: true }))
+  const counts = new Map<string, number>()
+  for (const token of params.lost) counts.set(token, (counts.get(token) ?? 0) + 1)
+  let closeUps = 0
+  const recovered: string[] = []
+  for (const [token, times] of counts) {
+    let found = 0
+    for (const word of missingAppearancesOf(token, paintedWords, params.compositeWords)) {
+      if (found >= times || closeUps >= REREAD_MAX_CLOSE_UPS) break
+      closeUps += 1
       const pad = Math.round((word.y1 - word.y0) * 0.6)
       const left = Math.max(0, Math.floor(word.x0) - pad)
       const top = Math.max(0, Math.floor(word.y0) - pad)
@@ -1100,18 +1109,23 @@ export async function rereadLostCopyWords(params: {
       if (cropWidth < 4 || cropHeight < 4) continue
       const closeUp = await sharp(params.composite).extract({ left, top, width: cropWidth, height: cropHeight }).resize({ width: cropWidth * 3 }).greyscale().png().toBuffer()
       const read = collectPaintedWords(await params.worker.recognize(closeUp, {}, { blocks: true })).map((entry) => entry.text)
-      if (closeUpReadsAs(token, read)) recovered.set(token, (recovered.get(token) ?? 0) + 1)
+      if (closeUpReadsAs(token, read)) found += 1
     }
+    if (found < times) {
+      // Not every lost appearance reads close up: this word and every word not yet recovered stay lost.
+      const left = [...params.lost]
+      for (const token of recovered) left.splice(left.indexOf(token), 1)
+      return left
+    }
+    for (let i = 0; i < times; i++) recovered.push(token)
   }
-  const stillLost: string[] = []
-  for (const token of params.lost) {
-    const left = recovered.get(token) ?? 0
-    if (left > 0) recovered.set(token, left - 1)
-    else stillLost.push(token)
-  }
-  return stillLost
+  return []
 }
 
+/**
+ * ENG-891 — thrown inside a slide's paint to send it to the template: its real photo has no window
+ * to go in (or the window failed), and a real photo is never repainted. The catch places it untouched.
+ */
 class PhotoPlacedInTemplate extends Error {
   constructor(reason: string) {
     super(reason)
@@ -4234,18 +4248,21 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             const worker = ocr?.worker
             if (worker && paint.geometry.status !== 'unmeasured') {
               const brand = await brandWordTokens()
-              const lost = await worker.recognize(finish.png, {}, { blocks: true })
-                .then((read) => copyWordsLostInPaste(paint.paintedWords, collectPaintedWords(read).map((word) => word.text), expectedLines, brand))
+              const compositeWords = await worker.recognize(finish.png, {}, { blocks: true })
+                .then((read) => collectPaintedWords(read))
                 .catch(() => null)
-              if (lost && lost.length > 0) {
-                // ENG-2239 — the whole-slide read misses clear words over a photo or in a highlight box; each lost
-                // word is read again close up before the paste is refused. A faded (ghosted) word still fails.
-                const stillLost = await rereadLostCopyWords({ worker, painted: paint.png, composite: finish.png, lost }).catch(() => lost)
+              const lost = compositeWords
+                ? copyWordsLostInPaste(paint.paintedWords, compositeWords.map((word) => word.text), expectedLines, brand)
+                : null
+              if (compositeWords && lost && lost.length > 0) {
+                // ENG-2239 — the whole-slide read misses clear words over a photo or in a highlight box; the appearances
+                // it lost are read again close up before the paste is refused. A faded (ghosted) word still fails.
+                const stillLost = await rereadLostCopyWords({ worker, painted: paint.png, composite: finish.png, compositeWords, lost }).catch(() => lost)
                 if (stillLost.length > 0) {
-                  attempts.push({ attempt: 'full_bleed_composite', refused: 'copy_lost_in_paste', lost: stillLost, ...(stillLost.length < lost.length ? { reread_recovered: lost.length - stillLost.length } : {}), ...tag })
+                  attempts.push({ attempt: 'full_bleed_composite', refused: 'copy_lost_in_paste', lost, ...(stillLost.length < lost.length ? { still_lost: stillLost } : {}), ...tag })
                   return null
                 }
-                attempts.push({ attempt: 'full_bleed_composite', reread_recovered: lost.length, ...tag })
+                attempts.push({ attempt: 'full_bleed_composite', reread_recovered: lost, ...tag })
               }
             }
             const pasted = await checkWords({ ...paint, png: finish.png })
