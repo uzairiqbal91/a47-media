@@ -511,6 +511,33 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
     expect(slides[0].reason_codes).not.toContain('photo_placed_in_template')
   })
 
+  it('ENG-2239 review — a moved window never ships the first paint\'s wrong words over a repaint with the right ones', async () => {
+    vi.stubEnv('OPENROUTER_API_KEY', 'test-key')
+    setup({})
+    // The first paint leaves a clean window in the wrong place and misspells the headline; the repaint forgets the
+    // window but spells it right.
+    const movedPaint = (key: [number, number, number]) => png(1080, 1440, (_x, y) => (y >= 640 ? key : [18, 18, 22]))
+    mocks.generate.mockImplementation(async (options: PaintOptions) => {
+      const prompt = options.prompt(options.model)
+      const bytes = options.usageTag === PHOTO_WINDOW_REPAINT_USAGE_TAG || !prompt.includes('PHOTO WINDOW — HARD CONSTRAINT')
+        ? plainPaint
+        : await movedPaint(keyOf(prompt))
+      return { bytes, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
+    })
+    // The first paint (its magenta window still in it) is the misspelled one, whichever order the words are read in.
+    mocks.words.mockImplementation(async (paint: Buffer, params: { expected: string[] }) => {
+      if (!params.expected.includes('Blue Line opens')) return { status: 'match', cutAtEdge: [] }
+      const [r, g, b] = await pixel(paint, 540, 1300)
+      return r > 200 && g < 60 && b > 200
+        ? { status: 'mismatch', misspelled: ['Blue Lnie opnes'], missing: [], unexpectedText: [], cutAtEdge: [] }
+        : { status: 'match', cutAtEdge: [] }
+    })
+    const { slides } = await render()
+    expect(slides[0].photo_window).not.toMatchObject({ outcome: 'window_moved' })
+    const attempts = (slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts
+    expect(attempts).not.toContainEqual(expect.objectContaining({ attempt: 'moved_window', paint: 'first' }))
+  })
+
   it('never ships garbled words to rescue a window: a window repaint whose words fail loses to the first paint, hard-composited (review, 1 Oct)', async () => {
     vi.stubEnv('OPENROUTER_API_KEY', 'test-key')
     setup({})
