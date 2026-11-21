@@ -13,6 +13,7 @@ import {
 import { activeNoPhotoClaim } from './carousel-no-photo-slides'
 import { EDIT_VISIBLE_CHANGE_KEY, editShowedNoChange, readSlideEditApply, SLIDE_EDIT_APPLY_KEY, type SlideEditApply, type SlideEditKeptReason } from './slide-edit-card'
 import { withoutEditedSlideRecords } from './edited-slide-records'
+import { qaReasonCodes } from './edited-slide-people'
 import { SLIDE_LAYER_EDITS_KEY, SLIDE_LAYERS_RENDERER, slideLayersQaSnapshot } from './slide-layer-edits'
 
 /**
@@ -175,15 +176,22 @@ async function stackOnShowing(
   if (layerEdit) {
     inherited[SLIDE_LAYER_EDITS_KEY] = { ...(inherited[SLIDE_LAYER_EDITS_KEY] as Record<string, unknown> | undefined), [String(slideIndex + 1)]: layerEdit }
   }
+  const editedSlides = Array.isArray(editMetadata.slides) ? editMetadata.slides as unknown[] : []
+  const editedSlideRecord = onSlide ? undefined : editedSlides.find((slide) => Number((slide as { position?: unknown } | null)?.position) === slideIndex + 1)
   return completeCarouselRenderVariant({
     client,
     variantId: variant.id,
     status: 'needs_review',
     imageUrls,
     model: edited.model,
-    qaSnapshot: onSlide ? slideLayersQaSnapshot(showing.qaSnapshot, imageUrls, slideIndex) : edited.qaSnapshot,
+    // ENG-2231 — a box edit keeps the version showing's hold reasons too, beside its own (a drawn person included).
+    qaSnapshot: onSlide
+      ? slideLayersQaSnapshot(showing.qaSnapshot, imageUrls, slideIndex)
+      : { ...(edited.qaSnapshot ?? {}), reasonCodes: Array.from(new Set([...qaReasonCodes(showing.qaSnapshot), ...qaReasonCodes(edited.qaSnapshot)])) },
     renderMetadata: {
       ...inherited,
+      // ENG-2231 — the edited slide's own record (its people check and hold codes) goes with its picture.
+      ...(editedSlideRecord ? { slides: withSlideRecord(inherited.slides, slideIndex + 1, editedSlideRecord) } : {}),
       renderer: editMetadata.renderer ?? 'seedream_targeted_edit',
       parent_variant_id: showing.id,
       stacked_from_variant_id: edited.id,
@@ -198,6 +206,15 @@ async function stackOnShowing(
       [EDIT_VISIBLE_CHANGE_KEY]: editMetadata[EDIT_VISIBLE_CHANGE_KEY] ?? null,
     },
   })
+}
+
+/** `slides` with the record at `position` replaced by `record` (added when it has none). PURE. */
+function withSlideRecord(slides: unknown, position: number, record: unknown): unknown[] {
+  const list = Array.isArray(slides) ? [...slides] : []
+  const index = list.findIndex((slide) => Number((slide as { position?: unknown } | null)?.position) === position)
+  if (index >= 0) list[index] = record
+  else list.push(record)
+  return list
 }
 
 /** Selecting resets a piece to draft; a piece that was waiting on a reviewer goes back to waiting. */

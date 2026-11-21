@@ -142,6 +142,29 @@ describe('applySeedreamCarouselEdit (ENG-2010)', () => {
     expect(write.qaSnapshot.reasonCodes).toEqual(expect.arrayContaining(['slide_words_hard_to_read', 'slide_layers_edit']))
   })
 
+  it('ENG-2231 — a box edit stacked on a newer version keeps that version\'s hold reasons beside its own, and the edited slide\'s record', async () => {
+    const { completeCarouselRenderVariant } = await import('./carousel-render-variants')
+    store.variants.set('s', variant('s', ['a', 'b', 'C']))
+    store.variants.set('r1', variant('r1', ['A1', 'b', 'C'], {
+      is_selected: true,
+      qa_snapshot: { reasonCodes: ['slide_words_hard_to_read'] },
+      render_metadata: { expected_count: 3, slides: [{ position: 1, reason_codes: ['x'] }, { position: 3, reason_codes: [] }] },
+    }))
+    const editedSlide = { position: 3, reason_codes: ['painted_person_without_source'], edit_people_check: { mode: 'person_check', status: 'figure', what: 'cricketer' } }
+    store.variants.set('r2', variant('r2', ['a', 'b', 'C3'], {
+      qa_snapshot: { reasonCodes: ['seedream_targeted_edit', 'human_review_required', 'painted_person_without_source'] },
+      render_metadata: { expected_count: 3, parent_variant_id: 's', edited_slide_index: 2, instruction: 'show MS Dhoni', slides: [{ position: 1 }, editedSlide] },
+    }))
+    const result = await applySeedreamCarouselEdit(client, { editId: 'e7', resultVariantId: 'r2', actorUserId: 'u', waitMs: 0 })
+    const stacked = stackedVariantId('e7')
+    expect(result).toMatchObject({ status: 'applied', variant_id: stacked })
+    const metadata = store.variants.get(stacked)!.render_metadata as Record<string, unknown>
+    // Slide 1's record is the version showing's; slide 3's is the edit's.
+    expect(metadata.slides).toEqual([{ position: 1, reason_codes: ['x'] }, editedSlide])
+    const write = vi.mocked(completeCarouselRenderVariant).mock.calls.at(-1)![0] as { qaSnapshot: { reasonCodes: string[] } }
+    expect(write.qaSnapshot.reasonCodes).toEqual(expect.arrayContaining(['slide_words_hard_to_read', 'seedream_targeted_edit', 'painted_person_without_source']))
+  })
+
   it('keeps the edit aside when that slide changed meanwhile', async () => {
     store.variants.set('s', variant('s', ['a', 'b']))
     store.variants.set('other', variant('other', ['a', 'B-other'], { is_selected: true }))

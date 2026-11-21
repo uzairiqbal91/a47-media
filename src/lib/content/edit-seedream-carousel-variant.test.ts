@@ -166,3 +166,50 @@ describe('persistSeedreamCarouselEditResult', () => {
     })
   })
 })
+
+describe('ENG-2231 — a box edit is checked for people', () => {
+  const png = () => sharp({ create: { width: 1080, height: 1350, channels: 3, background: { r: 30, g: 30, b: 30 } } }).png().toBuffer()
+
+  it('flags and holds an edited artwork slide that now shows one specific person, keeping the source\'s hold reasons', async () => {
+    mocks.createCarouselRenderVariant.mockResolvedValue({ ...source, id: 'edit-variant', status: 'rendering', renderMetadata: {} })
+    mocks.completeCarouselRenderVariant.mockImplementation(async (input: Record<string, unknown>) => input)
+    const bytes = await png()
+    mocks.safeFetch.mockImplementation(async () => new Response(new Uint8Array(bytes)))
+    const client = { storage: { from: () => ({ upload: async () => ({ error: null }), getPublicUrl: () => ({ data: { publicUrl: 'https://stored.example/slide-2.png' } }) }) } }
+    const checkFigure = vi.fn(async () => ({ status: 'figure' as const, what: 'cricketer batting', confidence: 0.9 }))
+
+    const saved = await persistSeedreamCarouselEditResult({
+      client: client as never,
+      workspaceId: 'workspace-1',
+      contentOutputId: 'content-1',
+      sourceVariantId: source.id,
+      slideIndex: 1,
+      instruction: 'Replace the compass with a verified archival photo of young MS Dhoni.',
+      selection: { type: 'point', x: 500, y: 500 },
+      resultUrl: 'https://result.bytepluses.com/edit.png',
+      source: {
+        ...source,
+        imageUrls: ['https://source.bytepluses.com/1.png', 'https://source.bytepluses.com/2.png'],
+        qaSnapshot: { reasonCodes: ['html_fallback'] },
+        renderMetadata: {
+          width: 1080,
+          height: 1350,
+          slides: [
+            { position: 1, reason_codes: ['ai_generated_whole_slide'] },
+            { position: 2, reason_codes: ['photo_desk_no_photo_artwork'], content_asset: { asset_type: 'typographic_fallback' } },
+          ],
+        },
+      },
+      peopleDeps: { checkFigure },
+    }) as unknown as { qaSnapshot: { reasonCodes: string[] }; renderMetadata: { slides: Array<Record<string, unknown>> } }
+
+    expect(checkFigure).toHaveBeenCalledTimes(1)
+    expect(saved.qaSnapshot.reasonCodes).toEqual(expect.arrayContaining(['html_fallback', 'seedream_targeted_edit', 'human_review_required', 'painted_person_without_source']))
+    expect(saved.renderMetadata.slides[1]).toMatchObject({
+      reason_codes: ['photo_desk_no_photo_artwork', 'painted_person_without_source'],
+      edit_people_check: { mode: 'person_check', status: 'figure', what: 'cricketer batting' },
+    })
+    // The other slides' records are untouched.
+    expect(saved.renderMetadata.slides[0]).toEqual({ position: 1, reason_codes: ['ai_generated_whole_slide'] })
+  })
+})
