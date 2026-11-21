@@ -48,8 +48,11 @@ export interface EditPeopleResult {
 
 export interface EditPeopleDeps {
   detectFaces?: (png: Buffer) => Promise<ReferenceFaceBox[]>
-  checkFigure?: (png: Buffer) => Promise<GeneratedFigureCheck>
+  checkFigure?: (png: Buffer, timeoutMs: number) => Promise<GeneratedFigureCheck>
 }
+
+/** Below this much time the checks are not started: the slide is flagged as unchecked instead. */
+export const EDIT_PEOPLE_MIN_BUDGET_MS = 12_000
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
@@ -68,13 +71,24 @@ function slideCodes(slide: unknown): string[] {
 
 /**
  * Whether the slide the edit started from SHOWS a real photo: its picture record says real photo, and the photo
- * reached the slide (a template that left it off records `rendered: false`), as photo credits read it.
+ * reached the slide (a template that left it off records `rendered: false`), as photo credits read it, in either the
+ * painted shape (`content_asset.asset_type`) or the layered one (`asset.type`). `null` when no record says: unknown.
  */
-export function slideShowsRealPhoto(slideMetadata: unknown): boolean {
+export function slideShowsRealPhoto(slideMetadata: unknown): boolean | null {
   const slide = record(slideMetadata)
   if (slide.rendered === false || slide.status === 'failed') return false
-  const asset = record(slide.content_asset)
-  return asset.asset_type === 'real_photo' && asset.rendered !== false
+  const painted = record(slide.content_asset)
+  if (typeof painted.asset_type === 'string') return painted.asset_type === 'real_photo' && painted.rendered !== false
+  const layered = record(slide.asset)
+  if (typeof layered.type === 'string') return layered.type === 'real_photo' && layered.rendered !== false
+  return null
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${what} ran out of time`)), Math.max(0, ms))
+    promise.then((value) => { clearTimeout(timer); resolve(value) }, (error) => { clearTimeout(timer); reject(error) })
+  })
 }
 
 /** The edited slide's reason codes: its own before, its people codes re-decided by this edit. PURE. */
@@ -148,14 +162,29 @@ export async function checkEditedSlidePeople(params: {
   sourcePng: Buffer | null
   resultPng: Buffer
   deps?: EditPeopleDeps
+  /** How long the checks may take (default 60 s); below `EDIT_PEOPLE_MIN_BUDGET_MS` none is started. */
+  budgetMs?: number
+  /** ENG-1141 — the workspace the face scans are spent on. */
+  attribution?: { workspaceId?: string | null; publisherId?: string | null }
 }): Promise<EditPeopleResult> {
-  const detectFaces = params.deps?.detectFaces ?? ((png: Buffer) => detectReferenceFaces(png, 'image/png'))
-  const checkFigure = params.deps?.checkFigure ?? ((png: Buffer) => checkGeneratedFigure(png))
+  const budgetMs = params.budgetMs ?? 60_000
+  const detectFaces = params.deps?.detectFaces
+    ?? ((png: Buffer) => detectReferenceFaces(png, 'image/png', params.attribution ? { workspaceId: params.attribution.workspaceId ?? null, publisherId: params.attribution.publisherId ?? null } : undefined))
+  const checkFigure = params.deps?.checkFigure ?? ((png: Buffer, timeoutMs: number) => checkGeneratedFigure(png, { timeoutMs }))
   const reason = (error: unknown) => (error instanceof Error ? error.message : String(error)).slice(0, 200)
-  if (slideShowsRealPhoto(params.sourceSlide)) {
+  const realPhoto = slideShowsRealPhoto(params.sourceSlide)
+  if (budgetMs < EDIT_PEOPLE_MIN_BUDGET_MS) {
+    return {
+      png: params.resultPng,
+      reasonCodes: [EDITED_PERSON_UNCHECKED_CODE],
+      record: realPhoto === false ? { mode: 'person_check', status: 'unavailable', reason: 'no_time' } : { mode: 'face_restore', failed: 'no_time' },
+    }
+  }
+  // A real photo, or a slide whose record does not say (unknown): its faces are protected, and new ones flagged.
+  if (realPhoto !== false) {
     if (!params.sourcePng) return { png: params.resultPng, reasonCodes: [EDITED_PERSON_UNCHECKED_CODE], record: { mode: 'face_restore', failed: 'source_unreadable' } }
     try {
-      const [sourceFaces, resultFaces] = await Promise.all([detectFaces(params.sourcePng), detectFaces(params.resultPng)])
+      const [sourceFaces, resultFaces] = await withTimeout(Promise.all([detectFaces(params.sourcePng), detectFaces(params.resultPng)]), budgetMs, 'face scan')
       // A face in the result that matches no original face was drawn by the edit (a new person, or one moved).
       const newFaces = resultFaces.filter((face) => !sourceFaces.some((original) => iou(face, original) >= SAME_FACE_MIN_IOU)).length
       const restored = sourceFaces.length > 0
@@ -163,7 +192,8 @@ export async function checkEditedSlidePeople(params: {
         : { png: params.resultPng, restored: 0 }
       return {
         png: restored.png,
-        reasonCodes: newFaces > 0 ? [EDITED_PERSON_WITHOUT_SOURCE_CODE] : [],
+        // An unknown slide with any face left cannot be told apart from a drawn one: flagged for a person to look.
+        reasonCodes: newFaces > 0 ? [EDITED_PERSON_WITHOUT_SOURCE_CODE] : realPhoto === null && resultFaces.length > 0 ? [EDITED_PERSON_UNCHECKED_CODE] : [],
         record: { mode: 'face_restore', faces: sourceFaces.length, restored: restored.restored, new_faces: newFaces },
       }
     } catch (error) {
@@ -171,7 +201,7 @@ export async function checkEditedSlidePeople(params: {
     }
   }
   try {
-    const figure = await checkFigure(params.resultPng)
+    const figure = await withTimeout(checkFigure(params.resultPng, budgetMs), budgetMs + 1_000, 'figure check')
     return {
       png: params.resultPng,
       reasonCodes: figure.status === 'figure' ? [EDITED_PERSON_WITHOUT_SOURCE_CODE] : figure.status === 'unavailable' ? [EDITED_PERSON_UNCHECKED_CODE] : [],

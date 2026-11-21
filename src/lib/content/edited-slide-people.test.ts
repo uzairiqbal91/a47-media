@@ -130,3 +130,32 @@ describe('checkEditedSlidePeople', () => {
     expect(deckCodesAfterEdit({ before, editedSlideBefore: { reason_codes: [] }, slidesAfter: [], own: [] })).toEqual(before)
   })
 })
+
+describe('checkEditedSlidePeople — unknown slides and time', () => {
+  it('protects the faces on a slide whose record does not say whether its photo is real, and flags any face left', async () => {
+    const png = await solid([9, 9, 9])
+    const checkFigure = vi.fn()
+    const checked = await checkEditedSlidePeople({
+      sourceSlide: { position: 2 },
+      sourcePng: png,
+      resultPng: png,
+      deps: { detectFaces: async () => [face], checkFigure },
+    })
+    expect(checkFigure).not.toHaveBeenCalled()
+    expect(checked.record).toMatchObject({ mode: 'face_restore', faces: 1, restored: 1, new_faces: 0 })
+    expect(checked.reasonCodes).toEqual([EDITED_PERSON_UNCHECKED_CODE])
+  })
+
+  it('starts no check without time for it: the slide is flagged as unchecked', async () => {
+    const checkFigure = vi.fn()
+    const checked = await checkEditedSlidePeople({ sourceSlide: artworkSlide, sourcePng: null, resultPng: await solid([1, 1, 1]), budgetMs: 5_000, deps: { checkFigure } })
+    expect(checkFigure).not.toHaveBeenCalled()
+    expect(checked).toMatchObject({ reasonCodes: [EDITED_PERSON_UNCHECKED_CODE], record: { mode: 'person_check', status: 'unavailable', reason: 'no_time' } })
+  })
+
+  it('reads the layered slide shape too', () => {
+    expect(slideShowsRealPhoto({ asset: { type: 'real_photo' } })).toBe(true)
+    expect(slideShowsRealPhoto({ asset: { type: 'ai_fallback' } })).toBe(false)
+    expect(slideShowsRealPhoto({})).toBeNull()
+  })
+})

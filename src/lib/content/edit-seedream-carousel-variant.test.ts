@@ -217,3 +217,27 @@ describe('ENG-2231 — a box edit is checked for people', () => {
     expect((saved.renderMetadata as Record<string, unknown>).edit_reason_codes).toEqual(['seedream_targeted_edit', 'human_review_required', 'painted_person_without_source'])
   })
 })
+
+describe('ENG-2231 — an edited slide with no record gets one', () => {
+  it('adds the record, so a later edit can clear its flag', async () => {
+    mocks.createCarouselRenderVariant.mockResolvedValue({ ...source, id: 'edit-variant-2', status: 'rendering', renderMetadata: {} })
+    mocks.completeCarouselRenderVariant.mockImplementation(async (input: Record<string, unknown>) => input)
+    const bytes = await sharp({ create: { width: 1080, height: 1350, channels: 3, background: { r: 30, g: 30, b: 30 } } }).png().toBuffer()
+    mocks.safeFetch.mockImplementation(async () => new Response(new Uint8Array(bytes)))
+    const client = { storage: { from: () => ({ upload: async () => ({ error: null }), getPublicUrl: () => ({ data: { publicUrl: 'https://stored.example/slide-2.png' } }) }) } }
+    const saved = await persistSeedreamCarouselEditResult({
+      client: client as never,
+      workspaceId: 'workspace-1',
+      contentOutputId: 'content-1',
+      sourceVariantId: source.id,
+      slideIndex: 1,
+      instruction: 'Add a photo of MS Dhoni.',
+      selection: { type: 'point', x: 500, y: 500 },
+      resultUrl: 'https://result.bytepluses.com/edit.png',
+      source: { ...source, imageUrls: ['https://source.bytepluses.com/1.png', 'https://source.bytepluses.com/2.png'], renderMetadata: { width: 1080, height: 1350, slides: [{ position: 1, content_asset: { asset_type: 'ai_fallback' } }] } },
+      peopleDeps: { detectFaces: async () => [] },
+    }) as unknown as { renderMetadata: { slides: Array<Record<string, unknown>> } }
+    expect(saved.renderMetadata.slides).toHaveLength(2)
+    expect(saved.renderMetadata.slides[1]).toMatchObject({ position: 2, edit_people_check: { mode: 'face_restore', faces: 0, restored: 0, new_faces: 0 } })
+  })
+})

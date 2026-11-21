@@ -20,6 +20,8 @@ type ProviderResponse = { url?: string; model?: string; fell_back_from?: string;
 
 /** A step's own function budget is 300 s; the fallback editors stop starting new calls before this. */
 const FALLBACK_STEP_BUDGET_MS = 270_000
+/** ENG-2231 — a step's whole function budget: the saved edit's people checks must finish well inside it. */
+const STEP_FUNCTION_BUDGET_MS = 300_000
 const FALLBACK_SOURCE_MAX_BYTES = 30 * 1024 * 1024
 
 function fallbackModelFor(id: string | undefined): ImageEditFallbackModel | undefined {
@@ -31,7 +33,7 @@ function fallbackModelFor(id: string | undefined): ImageEditFallbackModel | unde
  * in use, settle the reservation. Shared by the Seedream step and the ENG-2027 fallback step, so a
  * fallback edit is saved, switched in and charged exactly like a Seedream one.
  */
-async function persistClaimedEdit(client: SupabaseClient, job: EditJob, checkpointed: ProviderResponse) {
+async function persistClaimedEdit(client: SupabaseClient, job: EditJob, checkpointed: ProviderResponse, stepDeadlineAt: number) {
   if (!checkpointed?.url) throw new Error('Seedream edit persistence has no provider result.')
   let resultUrl: string = checkpointed.url
   // ENG-2027 — a fallback picture sits in our own bucket: a resume re-signs it, so a retry after the
@@ -56,6 +58,7 @@ async function persistClaimedEdit(client: SupabaseClient, job: EditJob, checkpoi
       protectedAreas: job.protected_areas.map((area: unknown) => seedreamBoundingBoxSelectionSchema.parse(area)),
       resultUrl,
       ...(editor ? { editor } : {}),
+      stepDeadlineAt,
     })
     resultVariantId = variant.id
   } else if (job.source_kind === 'ai_image') {
@@ -118,6 +121,7 @@ async function releaseEdit(client: SupabaseClient, job: EditJob, reason: string)
 
 export async function processSeedreamImageEditStep(input: { editId: string; workflowRunId: string }) {
   'use step'
+  const stepStartedAt = Date.now()
   const { originEnv } = assertSeedreamLayerRuntimeSafe()
   const client = await createServiceClient()
   const { data: claims, error: claimError } = await client.rpc('claim_seedream_image_edit_by_id', {
@@ -170,7 +174,7 @@ export async function processSeedreamImageEditStep(input: { editId: string; work
       if (checkpointError || !checkpoint) throw new Error(`Provider response checkpoint failed: ${checkpointError?.message ?? 'claim lost'}`)
       checkpointed = true
     }
-    return await persistClaimedEdit(client, job, providerResponse)
+    return await persistClaimedEdit(client, job, providerResponse, stepStartedAt + STEP_FUNCTION_BUDGET_MS)
   } catch (reason) {
     const message = reason instanceof Error ? reason.message : String(reason)
     if (checkpointed) return markPersistenceIncomplete(client, job, message)
@@ -280,7 +284,7 @@ export async function processImageEditFallbackStep(input: { editId: string; clai
     }).eq('id', job.id).eq('claim_token', job.claim_token).eq('status', 'processing').select('id').maybeSingle()
     if (checkpointError || !checkpoint) throw new Error(`Fallback response checkpoint failed: ${checkpointError?.message ?? 'claim lost'}`)
     checkpointed = true
-    return await persistClaimedEdit(client, { ...job, status: 'persisting', provider_response: providerResponse }, providerResponse)
+    return await persistClaimedEdit(client, { ...job, status: 'persisting', provider_response: providerResponse }, providerResponse, startedAt + STEP_FUNCTION_BUDGET_MS)
   } catch (reason) {
     const message = reason instanceof Error ? reason.message : String(reason)
     if (checkpointed) return markPersistenceIncomplete(client, job, message)

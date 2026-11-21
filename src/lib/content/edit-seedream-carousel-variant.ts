@@ -83,10 +83,16 @@ export async function uploadSwappedSlide(params: {
 }
 
 /** ENG-2231 — the slide before the edit, at the edited picture's size; null when it cannot be read (never throws). */
-async function readSourceSlide(url: string | undefined, canvas: { width: number; height: number }): Promise<Buffer | null> {
+/** ENG-2231 — the most the people checks may take on one edit, and the least worth starting. */
+const PEOPLE_CHECK_MAX_MS = 60_000
+const PEOPLE_CHECK_MIN_MS = 12_000
+/** What the upload, the switch-in (up to 20 s waiting on another change) and the settle need after the checks. */
+const AFTER_PEOPLE_RESERVE_MS = 45_000
+
+async function readSourceSlide(url: string | undefined, canvas: { width: number; height: number }, timeoutMs: number): Promise<Buffer | null> {
   if (!url) return null
   try {
-    const response = await fetchStoredPicture(url, { signal: AbortSignal.timeout(30_000) }, safeFetch)
+    const response = await fetchStoredPicture(url, { signal: AbortSignal.timeout(Math.max(1_000, timeoutMs)) }, safeFetch)
     if (!response.ok) return null
     return await sharp(Buffer.from(await response.arrayBuffer())).resize(canvas.width, canvas.height, { fit: 'cover', position: 'centre' }).png().toBuffer()
   } catch {
@@ -113,6 +119,11 @@ export async function persistSeedreamCarouselEditResult(params: {
   editor?: { id: string; label: string }
   /** ENG-2231 — test seam for the people checks. */
   peopleDeps?: EditPeopleDeps
+  /**
+   * ENG-2231 — when the calling step's function budget runs out. The people checks get what is left, less the time
+   * the upload, the switch-in and the settle need; without it they get their own caps.
+   */
+  stepDeadlineAt?: number
 }): Promise<CarouselRenderVariant> {
   const editorId = params.editor?.id ?? 'seedream-pro'
   const editorLabel = params.editor?.label ?? 'Seedream 5.0 Pro'
@@ -155,12 +166,22 @@ export async function persistSeedreamCarouselEditResult(params: {
     const isEdited = (slide: unknown) => Number((slide as { position?: unknown } | null)?.position) === params.slideIndex + 1
     const sourceSlide = sourceSlides.find(isEdited)
     // Only a real photo's faces need the slide as it was.
-    const sourcePng = slideShowsRealPhoto(sourceSlide) ? await readSourceSlide(source.imageUrls[params.slideIndex], canvas) : null
-    const people = await checkEditedSlidePeople({ sourceSlide, sourcePng, resultPng: edited, deps: params.peopleDeps })
+    const peopleBudgetMs = params.stepDeadlineAt === undefined
+      ? PEOPLE_CHECK_MAX_MS
+      : Math.min(PEOPLE_CHECK_MAX_MS, params.stepDeadlineAt - Date.now() - AFTER_PEOPLE_RESERVE_MS)
+    const peopleStartedAt = Date.now()
+    const sourcePng = slideShowsRealPhoto(sourceSlide) === false || peopleBudgetMs < PEOPLE_CHECK_MIN_MS
+      ? null
+      : await readSourceSlide(source.imageUrls[params.slideIndex], canvas, Math.min(30_000, peopleBudgetMs / 3))
+    const people = await checkEditedSlidePeople({
+      sourceSlide, sourcePng, resultPng: edited, deps: params.peopleDeps,
+      budgetMs: peopleBudgetMs - (Date.now() - peopleStartedAt),
+      attribution: { workspaceId: params.workspaceId },
+    })
     const png = people.png
-    const slides = sourceSlides.map((slide) => isEdited(slide)
-      ? { ...(slide as Record<string, unknown>), reason_codes: editedSlideCodes(slide, people.reasonCodes), [EDIT_PEOPLE_CHECK_KEY]: people.record }
-      : slide)
+    const editedRecord = { ...((sourceSlide as Record<string, unknown> | undefined) ?? { position: params.slideIndex + 1 }), reason_codes: editedSlideCodes(sourceSlide, people.reasonCodes), [EDIT_PEOPLE_CHECK_KEY]: people.record }
+    // The edited slide always has a record after an edit (one is added when it had none), so its flag can be cleared.
+    const slides = sourceSlide ? sourceSlides.map((slide) => (isEdited(slide) ? editedRecord : slide)) : [...sourceSlides, editedRecord]
     // This edit's own codes; the source's carry forward, less a people code this edit cleared.
     const ownCodes = ['seedream_targeted_edit', 'human_review_required', ...people.reasonCodes]
     // ENG-2133 — whether the marked region visibly changed (null when it could not be checked), run
@@ -189,7 +210,7 @@ export async function persistSeedreamCarouselEditResult(params: {
         // ENG-2229 / ENG-2237 — the edited slide's saved layers and measurements no longer match its pixels: they go,
         // the other slides' stay.
         ...patched,
-        ...(sourceSlides.length > 0 ? { slides } : {}),
+        slides,
         [EDIT_REASON_CODES_KEY]: ownCodes,
         // ENG-976 — a slide change in flight holds the SOURCE render, never its edit.
         slide_change_claim: null,
