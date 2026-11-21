@@ -4536,10 +4536,12 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             }
             // Review — a repaint carries the photo only when its words were read and are the better ones: an unread
             // repaint would ship under the first paint's word verdict.
-            const movedWindow = [
-              ...(repaint && repaintPreferred && repaint.words !== null ? [repaint] : []),
-              { result, normalized, check: firstCheck, words: null },
-            ].find((candidate) => photoWindowMovedUsable(candidate.check)) ?? null
+            // The paint with the better words carries the photo, in its moved window here or pasted in below: the first
+            // paint's moved window never ships its worse words over a repaint with the right ones.
+            const betterWorded = repaint && repaintPreferred
+              ? repaint
+              : { result, normalized, check: firstCheck, words: null }
+            const movedWindow = photoWindowMovedUsable(betterWorded.check) ? betterWorded : null
             if (repaint && repaintWindowKept) {
               ;({ result, normalized } = repaint)
               painted = result
@@ -4577,9 +4579,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
               attempts.push({ attempt: 'moved_window', paint: movedWindow === repaint ? 'repaint' : 'first', shipped: true })
             } else {
               // No paint has both: the one with the better words carries the photo, pasted in.
-              const base = repaint && repaintPreferred
-                ? repaint
-                : { result, normalized, check: firstCheck, words: null }
+              const base = betterWorded
               const hard = await hardCompositeApprovedPhoto({
                 png: base.normalized.png,
                 check: base.check,
