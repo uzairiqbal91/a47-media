@@ -96,6 +96,21 @@ export const HELD_REASON_COPY: Record<HeldReason, HeldReasonCopy> = {
     note: 'one slide shows a painted photo of a person with no real photo behind it — have a look before it goes out',
     phrase: 'one slide showed a painted photo of a person with no real photo behind it',
   },
+  [HELD_REASONS.editedPersonDrawn]: {
+    card: 'Made, but held for you: an edit drew a person who could be taken for a real individual. Have a look before it goes out.',
+    note: 'an edit drew a person who could be taken for a real individual — have a look before it goes out',
+    phrase: 'an edit drew a person who could be taken for a real individual',
+  },
+  [HELD_REASONS.editedRealFaceChanged]: {
+    card: 'Made, but held for you: an edit touched a person in a real photo. Check their face before it goes out.',
+    note: 'an edit touched a person in a real photo — check their face before it goes out',
+    phrase: 'an edit touched a person in a real photo',
+  },
+  [HELD_REASONS.editedPersonUnchecked]: {
+    card: 'Made, but held for you: it was edited, and the edit could not be checked for a drawn person. Have a look before it goes out.',
+    note: 'it was edited, and the edit could not be checked for a drawn person — have a look before it goes out',
+    phrase: 'the edit could not be checked for a drawn person',
+  },
   [HELD_REASONS.paintedArtworkLooksLikePhoto]: {
     card: 'Made, but held for you: one slide was meant to be painted artwork, but it looks like a real photograph. Have a look before it goes out.',
     note: 'one slide was meant to be painted artwork, but it looks like a real photograph — have a look before it goes out',

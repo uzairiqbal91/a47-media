@@ -13,6 +13,7 @@ import {
 import { activeNoPhotoClaim } from './carousel-no-photo-slides'
 import { EDIT_VISIBLE_CHANGE_KEY, editShowedNoChange, readSlideEditApply, SLIDE_EDIT_APPLY_KEY, type SlideEditApply, type SlideEditKeptReason } from './slide-edit-card'
 import { withoutEditedSlideRecords } from './edited-slide-records'
+import { deckCodesAfterEdit, EDIT_REASON_CODES_KEY, qaReasonCodes } from './edited-slide-people'
 import { SLIDE_LAYER_EDITS_KEY, SLIDE_LAYERS_RENDERER, slideLayersQaSnapshot } from './slide-layer-edits'
 
 /**
@@ -40,7 +41,7 @@ const CLAIM_SECONDS = 90
 const DEFAULT_WAIT_MS = 20_000
 const CLAIM_RETRY_MS = 2_000
 /** Keys of the showing version that describe ITS making, never a version stacked on it. */
-const NOT_INHERITED = [CLAIM_KEY, 'no_photo_claim', SLIDE_EDIT_APPLY_KEY, 'slide_fix_result', 'repaint_of', 'seedream_edit_id', 'stacked_from_variant_id', EDIT_VISIBLE_CHANGE_KEY]
+const NOT_INHERITED = [CLAIM_KEY, 'no_photo_claim', SLIDE_EDIT_APPLY_KEY, 'slide_fix_result', 'repaint_of', 'seedream_edit_id', 'stacked_from_variant_id', EDIT_VISIBLE_CHANGE_KEY, EDIT_REASON_CODES_KEY]
 
 export interface ApplySeedreamCarouselEditInput {
   editId: string
@@ -175,15 +176,34 @@ async function stackOnShowing(
   if (layerEdit) {
     inherited[SLIDE_LAYER_EDITS_KEY] = { ...(inherited[SLIDE_LAYER_EDITS_KEY] as Record<string, unknown> | undefined), [String(slideIndex + 1)]: layerEdit }
   }
+  const showingSlides = Array.isArray(inherited.slides) ? inherited.slides as unknown[] : []
+  const editedSlides = Array.isArray(editMetadata.slides) ? editMetadata.slides as unknown[] : []
+  const editedSlideRecord = onSlide ? undefined : editedSlides.find((slide) => Number((slide as { position?: unknown } | null)?.position) === slideIndex + 1)
   return completeCarouselRenderVariant({
     client,
     variantId: variant.id,
     status: 'needs_review',
     imageUrls,
     model: edited.model,
-    qaSnapshot: onSlide ? slideLayersQaSnapshot(showing.qaSnapshot, imageUrls, slideIndex) : edited.qaSnapshot,
+    // ENG-2231 — a box edit keeps the version SHOWING's hold reasons (never the older source's it started from), with
+    // the edit's own (a drawn person included); a people code the edit cleared on its slide goes.
+    qaSnapshot: onSlide
+      ? slideLayersQaSnapshot(showing.qaSnapshot, imageUrls, slideIndex)
+      : {
+          ...(edited.qaSnapshot ?? {}),
+          reasonCodes: deckCodesAfterEdit({
+            before: qaReasonCodes(showing.qaSnapshot),
+            position: slideIndex + 1,
+            slidesAfter: editedSlideRecord ? withSlideRecord(inherited.slides, slideIndex + 1, editedSlideRecord) : showingSlides,
+            own: Array.isArray(editMetadata[EDIT_REASON_CODES_KEY])
+              ? (editMetadata[EDIT_REASON_CODES_KEY] as unknown[]).filter((code): code is string => typeof code === 'string')
+              : qaReasonCodes(edited.qaSnapshot),
+          }),
+        },
     renderMetadata: {
       ...inherited,
+      // ENG-2231 — the edited slide's own record (its people check and hold codes) goes with its picture.
+      ...(editedSlideRecord ? { slides: withSlideRecord(inherited.slides, slideIndex + 1, editedSlideRecord) } : {}),
       renderer: editMetadata.renderer ?? 'seedream_targeted_edit',
       parent_variant_id: showing.id,
       stacked_from_variant_id: edited.id,
@@ -198,6 +218,15 @@ async function stackOnShowing(
       [EDIT_VISIBLE_CHANGE_KEY]: editMetadata[EDIT_VISIBLE_CHANGE_KEY] ?? null,
     },
   })
+}
+
+/** `slides` with the record at `position` replaced by `record` (added when it has none). PURE. */
+function withSlideRecord(slides: unknown, position: number, record: unknown): unknown[] {
+  const list = Array.isArray(slides) ? [...slides] : []
+  const index = list.findIndex((slide) => Number((slide as { position?: unknown } | null)?.position) === position)
+  if (index >= 0) list[index] = record
+  else list.push(record)
+  return list
 }
 
 /** Selecting resets a piece to draft; a piece that was waiting on a reviewer goes back to waiting. */
