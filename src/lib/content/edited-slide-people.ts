@@ -33,7 +33,7 @@ export const EDIT_PEOPLE_CHECK_KEY = 'edit_people_check'
 export const EDIT_REASON_CODES_KEY = 'edit_reason_codes'
 
 /** A result face is the original face, still in place, when the two boxes overlap this much (intersection over union). */
-const SAME_PLACE_MIN_IOU = 0.8
+const SAME_PLACE_MIN_IOU = 0.9
 /** ...and a face is (a version of) an original face at all when they overlap this much; below, it is a new face. */
 const SAME_FACE_MIN_IOU = 0.5
 /** Vision face boxes are approximate: the original is put back over an ellipse grown by this share on each side. */
@@ -98,20 +98,24 @@ function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<
   })
 }
 
-/** The edited slide's reason codes: its own before, its people codes re-decided by this edit. PURE. */
-export function editedSlideCodes(before: unknown, people: string[]): string[] {
-  return Array.from(new Set([...slideCodes(before).filter((code) => !EDIT_PEOPLE_CODES.includes(code)), ...people]))
+/**
+ * The edited slide's reason codes: its people codes re-decided by this edit, and its old codes less any the deck's QA
+ * carried (`deckCodes`: holds and blockers measured on the old pixels), so a later edit to another slide never brings
+ * them back. PURE.
+ */
+export function editedSlideCodes(before: unknown, people: string[], deckCodes: string[] = []): string[] {
+  return Array.from(new Set([...slideCodes(before).filter((code) => !EDIT_PEOPLE_CODES.includes(code) && !deckCodes.includes(code)), ...people]))
 }
 
 /**
- * The deck's reason codes after an edit: the version's codes, plus the edit's own. A people code the edited slide had
- * before is dropped when no slide carries it any more (the edit cleared it); every other code stays (an edit never
- * clears a hold it did not re-decide). PURE.
+ * The deck's reason codes after an edit to slide `position`: the version's codes that an UNTOUCHED slide still carries
+ * on its record (they describe pixels the edit did not change), plus the edit's own. Codes only the edited slide
+ * carried, and deck-level codes no slide record carries, go, as every edit's codes always replaced them: an edit made to
+ * fix its slide (a headline overflow, a hard-to-read line) clears that slide's codes. PURE.
  */
-export function deckCodesAfterEdit(params: { before: string[]; editedSlideBefore: unknown; slidesAfter: unknown[]; own: string[] }): string[] {
-  const cleared = slideCodes(params.editedSlideBefore)
-    .filter((code) => EDIT_PEOPLE_CODES.includes(code) && !params.slidesAfter.some((slide) => slideCodes(slide).includes(code)))
-  return Array.from(new Set([...params.before.filter((code) => !cleared.includes(code)), ...params.own]))
+export function deckCodesAfterEdit(params: { before: string[]; position: number; slidesAfter: unknown[]; own: string[] }): string[] {
+  const untouched = params.slidesAfter.filter((slide) => Number(record(slide).position) !== params.position)
+  return Array.from(new Set([...params.before.filter((code) => untouched.some((slide) => slideCodes(slide).includes(code))), ...params.own]))
 }
 
 function iou(a: ReferenceFaceBox, b: ReferenceFaceBox): number {
@@ -123,7 +127,7 @@ function iou(a: ReferenceFaceBox, b: ReferenceFaceBox): number {
 }
 
 /**
- * Puts each given original face that is still exactly where it was (a result face overlaps it, IoU ≥ 0.8) back from `source` onto
+ * Puts each given original face that is still exactly where it was (a result face overlaps it, IoU ≥ 0.9) back from `source` onto
  * `result`: an ellipse around the face, feathered only at its rim, so the face itself is pixel-identical and nothing
  * else the edit changed reverts. A face the edit removed is not put back. Both pictures are the same size.
  */
@@ -233,10 +237,20 @@ export async function checkEditedSlidePeople(params: {
       const restored = putBack.length > 0
         ? await restoreOriginalFaces({ source: params.sourcePng, result: params.resultPng, sourceFaces: putBack, resultFaces })
         : { png: params.resultPng, restored: 0 }
-      // An unknown slide with no face left may still show a faceless drawn figure: the figure check looks.
+      // No face on either side: a faceless, back-turned or small drawn figure is not a face, so the figure check looks.
+      // On a real photo, one it finds counts only if the photo had none before (a crowd or a back-turned player in
+      // the photo itself is not the edit's).
       let figure: GeneratedFigureCheck['status'] | undefined
-      if (realPhoto === null && resultFaces.length === 0) {
-        figure = leftMs() < 5_000 ? 'unavailable' : await withTimeout(checkFigure(params.resultPng, leftMs()), leftMs() + 1_000, 'figure check').then((check) => check.status, () => 'unavailable' as const)
+      if (sourceFaces.length === 0 && resultFaces.length === 0) {
+        const read = (png: Buffer) => leftMs() < 5_000
+          ? Promise.resolve('unavailable' as const)
+          : withTimeout(checkFigure(png, leftMs()), leftMs() + 1_000, 'figure check').then((check) => check.status, () => 'unavailable' as const)
+        figure = await read(params.resultPng)
+        if (figure === 'figure' && realPhoto === true) {
+          const before = await read(params.sourcePng)
+          if (before === 'figure') figure = 'clear'
+          else if (before === 'unavailable') figure = 'unavailable'
+        }
       }
       const codes = [
         ...(newFaces > 0 || figure === 'figure' ? [EDITED_PERSON_DRAWN_CODE] : []),

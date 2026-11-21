@@ -469,6 +469,12 @@ export const HELD_REASONS = {
   textNearEdgeNeedsReview: 'text_near_edge_needs_review',
   /** ENG-889 — a painted photo of a person with no real photo behind it. */
   paintedPersonNeedsReview: 'painted_person_needs_review',
+  /** ENG-2231 — an image edit drew a person who could pass for a real individual. */
+  editedPersonDrawn: 'edited_person_drawn',
+  /** ENG-2231 — an image edit changed the face of a person in a real photo. */
+  editedRealFaceChanged: 'edited_real_face_changed',
+  /** ENG-2231 — an edited post could not be checked for a drawn person. */
+  editedPersonUnchecked: 'edited_person_unchecked',
   /** ENG-889 — a slide meant to be painted artwork that looks like a real photograph. */
   paintedArtworkLooksLikePhoto: 'painted_artwork_looks_like_photo',
   /** ENG-889 — the words painted on a slide are not its copy. */
@@ -569,6 +575,9 @@ export const PUBLISH_REVIEW_HOLDS = [
   HELD_REASONS.templateFallbackNeedsReview,
   HELD_REASONS.textNearEdgeNeedsReview,
   HELD_REASONS.paintedPersonNeedsReview,
+  HELD_REASONS.editedPersonDrawn,
+  HELD_REASONS.editedRealFaceChanged,
+  HELD_REASONS.editedPersonUnchecked,
   HELD_REASONS.paintedArtworkLooksLikePhoto,
   HELD_REASONS.paintedWordsMismatch,
   HELD_REASONS.textOnlySlideNeedsReview,

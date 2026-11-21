@@ -190,13 +190,14 @@ describe('ENG-2231 — a box edit is checked for people', () => {
       source: {
         ...source,
         imageUrls: ['https://source.bytepluses.com/1.png', 'https://source.bytepluses.com/2.png'],
-        qaSnapshot: { reasonCodes: ['html_fallback'] },
+        // Slide 1 is a template slide (still is); slide 2 overflowed before this edit.
+        qaSnapshot: { reasonCodes: ['html_fallback', 'headline_overflow'] },
         renderMetadata: {
           width: 1080,
           height: 1350,
           slides: [
-            { position: 1, reason_codes: ['ai_generated_whole_slide'] },
-            { position: 2, reason_codes: ['photo_desk_no_photo_artwork'], content_asset: { asset_type: 'typographic_fallback' }, logo_stamp: { box: {} }, text_geometry: {} },
+            { position: 1, reason_codes: ['ai_generated_whole_slide', 'html_fallback'] },
+            { position: 2, reason_codes: ['photo_desk_no_photo_artwork', 'headline_overflow'], content_asset: { asset_type: 'typographic_fallback' }, logo_stamp: { box: {} }, text_geometry: {} },
           ],
         },
       },
@@ -205,6 +206,8 @@ describe('ENG-2231 — a box edit is checked for people', () => {
 
     expect(checkFigure).toHaveBeenCalledTimes(1)
     expect(saved.qaSnapshot.reasonCodes).toEqual(expect.arrayContaining(['html_fallback', 'seedream_targeted_edit', 'human_review_required', 'edited_person_drawn']))
+    // The edited slide's own blocker goes with its old pixels.
+    expect(saved.qaSnapshot.reasonCodes).not.toContain('headline_overflow')
     expect(saved.renderMetadata.slides[1]).toMatchObject({
       reason_codes: ['photo_desk_no_photo_artwork', 'edited_person_drawn'],
       edit_people_check: { mode: 'person_check', status: 'figure', what: 'cricketer batting' },
@@ -212,7 +215,7 @@ describe('ENG-2231 — a box edit is checked for people', () => {
     // The edited slide's stale logo and word records go; the other slides' records are untouched.
     expect(saved.renderMetadata.slides[1]).not.toHaveProperty('logo_stamp')
     expect(saved.renderMetadata.slides[1]).not.toHaveProperty('text_geometry')
-    expect(saved.renderMetadata.slides[0]).toEqual({ position: 1, reason_codes: ['ai_generated_whole_slide'] })
+    expect(saved.renderMetadata.slides[0]).toEqual({ position: 1, reason_codes: ['ai_generated_whole_slide', 'html_fallback'] })
     // The edit's own codes, kept for stacking onto a newer version.
     expect((saved.renderMetadata as Record<string, unknown>).edit_reason_codes).toEqual(['seedream_targeted_edit', 'human_review_required', 'edited_person_drawn'])
   })

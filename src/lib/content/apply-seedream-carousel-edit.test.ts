@@ -148,7 +148,7 @@ describe('applySeedreamCarouselEdit (ENG-2010)', () => {
     store.variants.set('r1', variant('r1', ['A1', 'b', 'C'], {
       is_selected: true,
       qa_snapshot: { reasonCodes: ['slide_words_hard_to_read'] },
-      render_metadata: { expected_count: 3, slides: [{ position: 1, reason_codes: ['x'] }, { position: 3, reason_codes: [] }] },
+      render_metadata: { expected_count: 3, slides: [{ position: 1, reason_codes: ['x', 'slide_words_hard_to_read'] }, { position: 3, reason_codes: [] }] },
     }))
     const editedSlide = { position: 3, reason_codes: ['painted_person_without_source'], edit_people_check: { mode: 'person_check', status: 'figure', what: 'cricketer' } }
     store.variants.set('r2', variant('r2', ['a', 'b', 'C3'], {
@@ -164,7 +164,7 @@ describe('applySeedreamCarouselEdit (ENG-2010)', () => {
     expect(result).toMatchObject({ status: 'applied', variant_id: stacked })
     const metadata = store.variants.get(stacked)!.render_metadata as Record<string, unknown>
     // Slide 1's record is the version showing's; slide 3's is the edit's.
-    expect(metadata.slides).toEqual([{ position: 1, reason_codes: ['x'] }, editedSlide])
+    expect(metadata.slides).toEqual([{ position: 1, reason_codes: ['x', 'slide_words_hard_to_read'] }, editedSlide])
     const write = vi.mocked(completeCarouselRenderVariant).mock.calls.at(-1)![0] as { qaSnapshot: { reasonCodes: string[] } }
     expect(write.qaSnapshot.reasonCodes).toEqual(expect.arrayContaining(['slide_words_hard_to_read', 'seedream_targeted_edit', 'painted_person_without_source']))
     // The older source's cleared hold does not come back.

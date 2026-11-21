@@ -193,7 +193,7 @@ async function stackOnShowing(
           ...(edited.qaSnapshot ?? {}),
           reasonCodes: deckCodesAfterEdit({
             before: qaReasonCodes(showing.qaSnapshot),
-            editedSlideBefore: showingSlides.find((slide) => Number((slide as { position?: unknown } | null)?.position) === slideIndex + 1),
+            position: slideIndex + 1,
             slidesAfter: editedSlideRecord ? withSlideRecord(inherited.slides, slideIndex + 1, editedSlideRecord) : showingSlides,
             own: Array.isArray(editMetadata[EDIT_REASON_CODES_KEY])
               ? (editMetadata[EDIT_REASON_CODES_KEY] as unknown[]).filter((code): code is string => typeof code === 'string')

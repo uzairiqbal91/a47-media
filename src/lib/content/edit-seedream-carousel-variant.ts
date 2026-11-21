@@ -24,6 +24,7 @@ import {
   checkEditedSlidePeople,
   deckCodesAfterEdit,
   EDIT_PEOPLE_CHECK_KEY,
+  EDIT_PEOPLE_MIN_BUDGET_MS,
   EDIT_REASON_CODES_KEY,
   editedSlideCodes,
   qaReasonCodes,
@@ -82,13 +83,16 @@ export async function uploadSwappedSlide(params: {
   return imageUrls
 }
 
-/** ENG-2231 — the slide before the edit, at the edited picture's size; null when it cannot be read (never throws). */
-/** ENG-2231 — the most the people checks may take on one edit, and the least worth starting. */
+function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+}
+
+/** ENG-2231 — the most the people checks may take on one edit. */
 const PEOPLE_CHECK_MAX_MS = 60_000
-const PEOPLE_CHECK_MIN_MS = 12_000
 /** What the upload, the switch-in (up to 20 s waiting on another change) and the settle need after the checks. */
 const AFTER_PEOPLE_RESERVE_MS = 45_000
 
+/** ENG-2231 — the slide before the edit, at the edited picture's size; null when it cannot be read (never throws). */
 async function readSourceSlide(url: string | undefined, canvas: { width: number; height: number }, timeoutMs: number): Promise<Buffer | null> {
   if (!url) return null
   try {
@@ -170,7 +174,7 @@ export async function persistSeedreamCarouselEditResult(params: {
       ? PEOPLE_CHECK_MAX_MS
       : Math.min(PEOPLE_CHECK_MAX_MS, params.stepDeadlineAt - Date.now() - AFTER_PEOPLE_RESERVE_MS)
     const peopleStartedAt = Date.now()
-    const sourcePng = slideShowsRealPhoto(sourceSlide) === false || peopleBudgetMs < PEOPLE_CHECK_MIN_MS
+    const sourcePng = slideShowsRealPhoto(sourceSlide) === false || peopleBudgetMs < EDIT_PEOPLE_MIN_BUDGET_MS
       ? null
       : await readSourceSlide(source.imageUrls[params.slideIndex], canvas, Math.min(30_000, peopleBudgetMs / 3))
     const people = await checkEditedSlidePeople({
@@ -179,9 +183,14 @@ export async function persistSeedreamCarouselEditResult(params: {
       attribution: { workspaceId: params.workspaceId },
     })
     const png = people.png
-    const editedRecord = { ...((sourceSlide as Record<string, unknown> | undefined) ?? { position: params.slideIndex + 1 }), reason_codes: editedSlideCodes(sourceSlide, people.reasonCodes), [EDIT_PEOPLE_CHECK_KEY]: people.record }
-    // The edited slide always has a record after an edit (one is added when it had none), so its flag can be cleared.
-    const slides = sourceSlide ? sourceSlides.map((slide) => (isEdited(slide) ? editedRecord : slide)) : [...sourceSlides, editedRecord]
+    const editedRecord = { ...((sourceSlide as Record<string, unknown> | undefined) ?? { position: params.slideIndex + 1 }), reason_codes: editedSlideCodes(sourceSlide, people.reasonCodes, qaReasonCodes(source.qaSnapshot)), [EDIT_PEOPLE_CHECK_KEY]: people.record }
+    // A deck's edited slide always has a record after an edit (added, in position order, when it had none), so its
+    // codes stay its own. A Graphic with no slide records gets none: its one picture is re-decided by every edit.
+    const slides = sourceSlide
+      ? sourceSlides.map((slide) => (isEdited(slide) ? editedRecord : slide))
+      : sourceSlides.length > 0
+        ? [...sourceSlides, editedRecord].sort((a, b) => Number(record(a).position) - Number(record(b).position))
+        : []
     // This edit's own codes; the source's carry forward, less a people code this edit cleared.
     const ownCodes = ['seedream_targeted_edit', 'human_review_required', ...people.reasonCodes]
     // ENG-2133 — whether the marked region visibly changed (null when it could not be checked), run
@@ -202,7 +211,7 @@ export async function persistSeedreamCarouselEditResult(params: {
         renderedCount: imageUrls.filter(Boolean).length,
         expectedCount: imageUrls.length,
         // ENG-2231 — the source's hold reasons carry forward (an edit never clears one), with this edit's own.
-        reasonCodes: deckCodesAfterEdit({ before: qaReasonCodes(source.qaSnapshot), editedSlideBefore: sourceSlide, slidesAfter: slides, own: ownCodes }),
+        reasonCodes: deckCodesAfterEdit({ before: qaReasonCodes(source.qaSnapshot), position: params.slideIndex + 1, slidesAfter: slides, own: ownCodes }),
         safeSummary: `Slide ${params.slideIndex + 1} was edited with ${editorLabel}. Compare it with the source before selecting.`,
       },
       renderMetadata: {
@@ -210,7 +219,7 @@ export async function persistSeedreamCarouselEditResult(params: {
         // ENG-2229 / ENG-2237 — the edited slide's saved layers and measurements no longer match its pixels: they go,
         // the other slides' stay.
         ...patched,
-        slides,
+        ...(slides.length > 0 ? { slides } : {}),
         [EDIT_REASON_CODES_KEY]: ownCodes,
         // ENG-976 — a slide change in flight holds the SOURCE render, never its edit.
         slide_change_claim: null,

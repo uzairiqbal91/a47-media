@@ -145,18 +145,18 @@ describe('checkEditedSlidePeople', () => {
     expect(unscanned).toMatchObject({ png: result, reasonCodes: [EDITED_PERSON_UNCHECKED_CODE], record: { mode: 'face_restore', failed: 'face detection unfinished' } })
   })
 
-  it("an edit re-decides only its own slide's people codes, and clears a deck code no slide carries any more", () => {
+  it("an edit re-decides its own slide's codes and keeps only the untouched slides' codes", () => {
     expect(editedSlideCodes({ reason_codes: ['a', EDITED_PERSON_DRAWN_CODE] }, [])).toEqual(['a'])
     expect(editedSlideCodes({ reason_codes: ['a'] }, [EDITED_PERSON_UNCHECKED_CODE])).toEqual(['a', EDITED_PERSON_UNCHECKED_CODE])
-    const before = ['html_fallback', EDITED_PERSON_DRAWN_CODE]
-    // The edit removed the drawn person from slide 3, the only slide that had one.
-    expect(deckCodesAfterEdit({ before, editedSlideBefore: { reason_codes: [EDITED_PERSON_DRAWN_CODE] }, slidesAfter: [{ reason_codes: [] }], own: ['seedream_targeted_edit'] }))
+    // The old slide's QA codes (measured on its old pixels) leave its record, so they never come back.
+    expect(editedSlideCodes({ reason_codes: ['ai_generated_whole_slide', 'headline_overflow'] }, [], ['headline_overflow'])).toEqual(['ai_generated_whole_slide'])
+    const slides = [{ position: 1, reason_codes: ['html_fallback'] }, { position: 2, reason_codes: [] }]
+    // Slide 2 had the overflow and the drawn person; slide 1 is still a template slide.
+    expect(deckCodesAfterEdit({ before: ['html_fallback', 'headline_overflow', EDITED_PERSON_DRAWN_CODE], position: 2, slidesAfter: slides, own: ['seedream_targeted_edit'] }))
       .toEqual(['html_fallback', 'seedream_targeted_edit'])
-    // Another slide still has one: the code stays.
-    expect(deckCodesAfterEdit({ before, editedSlideBefore: { reason_codes: [EDITED_PERSON_DRAWN_CODE] }, slidesAfter: [{ reason_codes: [EDITED_PERSON_DRAWN_CODE] }], own: [] }))
-      .toEqual(before)
-    // The edited slide never had it: a deck code with no slide record is never dropped by an edit.
-    expect(deckCodesAfterEdit({ before, editedSlideBefore: { reason_codes: [] }, slidesAfter: [], own: [] })).toEqual(before)
+    // A code an untouched slide still carries stays, people codes included.
+    expect(deckCodesAfterEdit({ before: [EDITED_PERSON_DRAWN_CODE], position: 2, slidesAfter: [{ position: 1, reason_codes: [EDITED_PERSON_DRAWN_CODE] }], own: [] }))
+      .toEqual([EDITED_PERSON_DRAWN_CODE])
   })
 })
 
