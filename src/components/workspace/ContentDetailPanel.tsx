@@ -2681,7 +2681,9 @@ function CarouselSlideSeedreamControls({
           variantId={variant.id}
           slideNumber={slideNumber}
           onSaved={async (saved) => {
-            if (saved?.outcome.status === 'applied') seedream.setLayerTarget({ variantId: SHOWING_VERSION, slideNumber })
+            // Opened on the version showing: follow it to the saved one. Opened from the versions list on another
+            // version: stay where it was opened, so its saved view (Keep / Undo) stays on screen.
+            if (saved?.outcome.status === 'applied' && variant.isSelected) seedream.setLayerTarget({ variantId: SHOWING_VERSION, slideNumber })
             await seedream.refreshCarousel()
           }}
           onClose={() => seedream.setLayerTarget(null)}

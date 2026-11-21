@@ -65,8 +65,9 @@ const unit = z.number().finite().min(0).max(1)
 export const slideBoxSchema = z.object({
   x: unit,
   y: unit,
-  width: z.number().finite().min(0.01).max(1),
-  height: z.number().finite().min(0.01).max(1),
+  // A thin caption from the split can be under 1% of the slide: its own box must always be accepted.
+  width: z.number().finite().min(0.001).max(1),
+  height: z.number().finite().min(0.001).max(1),
 }).refine((box) => box.x + box.width <= 1.0005 && box.y + box.height <= 1.0005, { message: 'The box must stay on the slide' })
 
 export const slideLayerEditSchema = z.object({
@@ -156,7 +157,8 @@ export function classifySlideLayers(layers: SplitLayerDescriptor[], logoBox: Sli
       : layer.id === logoId
         ? 'logo'
         // The name says what the layer IS; the split's descriptions mention the words near a decoration too.
-        : TEXT_WORDS.test(name || (layer.description ?? '')) && !NOT_LETTERING_WORDS.test(name) && box.width * box.height < 0.5
+        // Review — an unnamed layer is judged by its description on both sides, never only on the "is text" side.
+        : TEXT_WORDS.test(name || (layer.description ?? '')) && !NOT_LETTERING_WORDS.test(name || (layer.description ?? '')) && box.width * box.height < 0.5
           ? 'text'
           : 'locked'
     return { id: layer.id, role, zIndex: layer.zIndex, name: name || (role === 'logo' ? 'Logo' : `Layer ${layer.zIndex}`), box }

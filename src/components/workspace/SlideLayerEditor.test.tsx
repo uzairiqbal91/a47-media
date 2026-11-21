@@ -72,7 +72,9 @@ describe('SlideLayerEditor', () => {
     expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ variantId: 'v-2', outcome: expect.objectContaining({ status: 'applied' }) }))
     expect(screen.getByRole('img', { name: 'Slide 2 as saved' })).toHaveAttribute('src', 'https://x/edited.png')
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
-    await waitFor(() => expect(posts.find((body) => body.action === 'undo')).toEqual({ action: 'undo', slide: 2, toVariantId: 'v-1' }))
+    await waitFor(() => expect(posts.find((body) => body.action === 'undo')).toEqual({ action: 'undo', slide: 2, toVariantId: 'v-1', fromVariantId: 'v-2' }))
+    // Only the changed part was sent: the untouched logo's own box never is.
+    expect((save.edits as Array<{ layerId: string }>).map((edit) => edit.layerId)).toEqual([HEADLINE])
   })
 
   it('asks before the paid split, and starts it on request', async () => {

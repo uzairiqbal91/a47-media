@@ -155,7 +155,9 @@ async function resolveSlide(client: SupabaseClient, source: CarouselRenderVarian
     originalUrl: slideUrl,
     logoBox: slideLogoBox(source.renderMetadata, position),
     split: splits.find((row) => !SPENT_STATUSES.has(row.status)) ?? splits[0] ?? null,
-    attempts: splits.length,
+    // A new split's request key names the newest earlier one, so a new try is never the old failed job (the list is
+    // capped at 20, and a count stopped changing after 20 tries).
+    newestSplitId: splits[0]?.id ?? 'none',
   }
 }
 
@@ -260,7 +262,8 @@ export async function loadSlideLayerEditor(params: {
     return { ...layer, url: data.signedUrl }
   }))
   const textAssets = classified.filter((layer) => layer.role === 'text').map((layer) => byId.get(layer.id)!)
-  view.accentColor = await accentOf(await Promise.all(textAssets.map((asset) => downloadAsset(params.client, asset)))).catch(() => null)
+  // Optional: a layer that cannot be read only means no highlight colour is offered, never that the slide won't open.
+  view.accentColor = await Promise.all(textAssets.map((asset) => downloadAsset(params.client, asset))).then(accentOf).catch(() => null)
   view.expiresAt = new Date(Date.now() + SIGNED_URL_SECONDS * 1_000).toISOString()
   return view
 }
@@ -288,7 +291,7 @@ export async function startSlideLayerSplit(params: {
     sourceVariantId: params.variantId,
     slideNumber: params.position,
     size: 'auto',
-    requestKey: stableSeedreamRequestKey(['slide-layer-editor', slide.slideUrl, String(slide.attempts ?? 0)]),
+    requestKey: stableSeedreamRequestKey(['slide-layer-editor', slide.slideUrl, slide.newestSplitId ?? 'none']),
   })
   return splitState(params.client, { id: job.id, status: job.status, workspace_id: params.workspaceId, source_image_url: slide.slideUrl, error_message: null })
 }
@@ -445,11 +448,26 @@ export async function undoSlideLayerEdit(params: {
   workspaceId: string
   contentOutputId: string
   toVariantId: string
+  /** The version the save put in use: Undo only replaces that one, never a change made after it. */
+  fromVariantId: string
 }): Promise<void> {
   const { data: piece, error } = await params.client.from('content_outputs').select('review_status').eq('id', params.contentOutputId).maybeSingle()
   if (error || !piece) throw new Error('The piece could not be read.')
   const before = (piece as { review_status?: string | null }).review_status ?? null
   if (before === 'published') throw new SlideLayerEditorError(409, 'This piece is published, so its slides cannot be changed.')
+  // Review — another edit, fix or repaint put in use after this save (or holding the carousel now) would be undone
+  // with it: Undo is refused then.
+  const { data: showing, error: showingError } = await params.client.from('content_render_variants').select('id,render_metadata')
+    .eq('content_output_id', params.contentOutputId).eq('is_selected', true).maybeSingle()
+  if (showingError) throw new Error(`The version showing could not be read: ${showingError.message}`)
+  const shown = showing as { id?: string; render_metadata?: Record<string, unknown> | null } | null
+  if (!shown || shown.id !== params.fromVariantId) {
+    throw new SlideLayerEditorError(409, 'The carousel changed after your save, so Undo would remove that change too. Pick a version from the versions list instead.')
+  }
+  const claim = shown.render_metadata?.slide_change_claim as { expires_at?: unknown } | null | undefined
+  if (claim && typeof claim.expires_at === 'string' && Date.parse(claim.expires_at) > Date.now()) {
+    throw new SlideLayerEditorError(409, 'Another change to this carousel is being made right now. Try Undo again in a minute.')
+  }
   const { data: target, error: targetError } = await params.client.from('content_render_variants').select('id')
     .eq('id', params.toVariantId)
     .eq('content_output_id', params.contentOutputId)

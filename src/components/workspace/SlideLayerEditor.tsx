@@ -341,7 +341,14 @@ export function SlideLayerEditor({
       const response = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'save', slide: slideNumber, saveId: crypto.randomUUID(), edits: Object.values(draft) }),
+        // Only the parts that changed: an untouched part's own box is never re-sent (review: a thin caption's box
+        // could fail the whole save).
+        body: JSON.stringify({
+          action: 'save',
+          slide: slideNumber,
+          saveId: crypto.randomUUID(),
+          edits: layers.filter((layer) => !slideLayerEditIsIdentity(draft[layer.id], layer.box)).map((layer) => draft[layer.id]),
+        }),
       })
       const body = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(body.error || 'The slide could not be saved.')
@@ -362,7 +369,8 @@ export function SlideLayerEditor({
       const response = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'undo', slide: slideNumber, toVariantId: saved?.previousVariantId ?? variantId }),
+        // The version this save put in use goes with it: Undo is refused once something else replaced it.
+        body: JSON.stringify({ action: 'undo', slide: slideNumber, toVariantId: saved?.previousVariantId, fromVariantId: saved?.variantId }),
       })
       const body = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(body.error || 'The earlier version could not be put back.')
@@ -392,7 +400,7 @@ export function SlideLayerEditor({
         {error && <p className="type-body-xs text-destructive">{error}</p>}
         <div className="flex flex-wrap gap-2">
           <Button size="sm" onClick={onClose}>Keep</Button>
-          {applied && (
+          {applied && saved.previousVariantId && (
             <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void undo()}>
               {busy === 'undo' ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="mr-1 h-3.5 w-3.5" />}
               Undo

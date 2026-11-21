@@ -116,9 +116,9 @@ describe('/api/content-feed/[id]/render-variants/[variantId]/slide-layers', () =
   })
 
   it('undoes to the version named, for people who may edit only', async () => {
-    const undo = { action: 'undo', slide: 2, toVariantId: SAVE_ID }
+    const undo = { action: 'undo', slide: 2, toVariantId: SAVE_ID, fromVariantId: LAYER_ID }
     expect((await POST(request('POST', undo), params)).status).toBe(200)
-    expect(mocks.undoSlideLayerEdit).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: 'workspace-1', contentOutputId: 'content-1', toVariantId: SAVE_ID, userId: 'user-1' }))
+    expect(mocks.undoSlideLayerEdit).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: 'workspace-1', contentOutputId: 'content-1', toVariantId: SAVE_ID, fromVariantId: LAYER_ID, userId: 'user-1' }))
     mocks.assertCanGenerate.mockResolvedValue(NextResponse.json({ error: 'review only' }, { status: 403 }))
     expect((await POST(request('POST', undo), params)).status).toBe(403)
     expect(mocks.undoSlideLayerEdit).toHaveBeenCalledTimes(1)

@@ -49,6 +49,18 @@ describe('classifySlideLayers', () => {
     expect(classifySlideLayers(layers, null).map((layer) => layer.role)).toEqual(['locked', 'locked', 'text'])
   })
 
+  it('judges an unnamed layer by its description on both sides: a photo described with "text" stays locked', () => {
+    const layers: SplitLayerDescriptor[] = [
+      { id: id(1), kind: 'layer', zIndex: 1, name: null, description: 'Background photo with headline text overlay', boxPermille: [0, 0, 1000, 400] },
+      { id: id(2), kind: 'layer', zIndex: 2, name: '', description: 'Body text block', boxPermille: [100, 600, 900, 700] },
+    ]
+    expect(classifySlideLayers(layers, null).map((layer) => layer.role)).toEqual(['locked', 'text'])
+  })
+
+  it('accepts a thin caption\'s own box', () => {
+    expect(slideLayerEditSchema.safeParse({ layerId: id(4), box: { x: 0.1, y: 0.9, width: 0.3, height: 0.008 } }).success).toBe(true)
+  })
+
   it('locks every logo when the slide has no stamped logo', () => {
     const logo = classifySlideLayers(designThreeSlide, null).find((layer) => layer.name === 'A47 news ai logo')
     expect(logo?.role).toBe('locked')

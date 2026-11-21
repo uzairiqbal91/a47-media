@@ -1655,14 +1655,14 @@ export async function loadRepaintSource(
   return { ok: true, source: { variantId: row.id, positions, keptFrom, imageUrls, slides, layoutMetrics, photoUrls, ...(anchorVariantId ? { anchorVariantId } : {}), ...(deckLayout ? { deckLayout } : {}) } }
 }
 
+/** ENG-2229 — a partial redo of a deck set with the earlier, fixed test layout. */
+const DECK_OLD_LAYOUT_REDO_ERROR = 'This carousel was made with an earlier test layout. Make the whole carousel again instead of redoing some slides.'
+
 /**
  * ENG-2060 — the style-set slide a slide's template is drawn from: its manifest's LAYOUT anchor, else its own STYLE
  * reference, only a brand style set's (one with an asset id); never the deck anchor; none for an end card. ENG-2229 —
  * shared by the painted path's template slides and the deck layout, so both draw a slide from the same template.
  */
-/** ENG-2229 — a partial redo of a deck set with the earlier, fixed test layout. */
-const DECK_OLD_LAYOUT_REDO_ERROR = 'This carousel was made with an earlier test layout. Make the whole carousel again instead of redoing some slides.'
-
 function templateReferencePosition(manifest: CarouselReferenceManifest | undefined, slide: Pick<CarouselRenderSlide, 'endCard'>): number | undefined {
   if (!manifest || slide.endCard) return undefined
   const own = (role: 'layout' | 'style') => manifest.entries.find((entry) => entry.role === role && !isDeckReference(entry) && Boolean(entry.sourceAssetId))

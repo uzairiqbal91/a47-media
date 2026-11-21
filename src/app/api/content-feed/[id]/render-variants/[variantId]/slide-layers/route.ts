@@ -23,7 +23,7 @@ const slideSchema = z.coerce.number().int().min(1).max(20)
 const bodySchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('split'), slide: slideSchema }),
   z.object({ action: z.literal('save'), slide: slideSchema, saveId: z.string().uuid(), edits: slideLayerEditsSchema }),
-  z.object({ action: z.literal('undo'), slide: slideSchema, toVariantId: z.string().uuid() }),
+  z.object({ action: z.literal('undo'), slide: slideSchema, toVariantId: z.string().uuid(), fromVariantId: z.string().uuid() }),
 ])
 
 async function authorize(contentId: string, variantId: string) {
@@ -83,7 +83,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   try {
     if (parsed.data.action === 'split') return NextResponse.json({ split: await startSlideLayerSplit(base) }, { status: 202 })
     if (parsed.data.action === 'undo') {
-      await undoSlideLayerEdit({ client: auth.service, userId: auth.user.id, workspaceId: auth.workspaceId, contentOutputId: id, toVariantId: parsed.data.toVariantId })
+      await undoSlideLayerEdit({ client: auth.service, userId: auth.user.id, workspaceId: auth.workspaceId, contentOutputId: id, toVariantId: parsed.data.toVariantId, fromVariantId: parsed.data.fromVariantId })
       return NextResponse.json({ ok: true })
     }
     const saved = await saveSlideLayerEdits({ ...base, saveId: parsed.data.saveId, edits: parsed.data.edits })

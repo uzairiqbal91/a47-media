@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   queue: vi.fn(),
   select: vi.fn(),
   backToReview: vi.fn(),
+  showing: { id: 'v-saved', render_metadata: {} } as Record<string, unknown> | null,
 }))
 
 vi.mock('./edit-seedream-carousel-variant', () => ({
@@ -54,7 +55,10 @@ function fakeClient(): SupabaseClient {
       const rows = () => {
         if (table === 'image_layer_decompositions') return mocks.splits.filter((row) => !filters.id || row.id === filters.id)
         if (table === 'image_layer_assets') return mocks.assets
-        if (table === 'content_render_variants') return [mocks.variants.get(filters.id as string)].filter(Boolean)
+        if (table === 'content_render_variants') {
+          if (filters.is_selected === true) return [mocks.showing].filter(Boolean)
+          return [mocks.variants.get(filters.id as string)].filter(Boolean)
+        }
         return []
       }
       builder.maybeSingle = async () => ({ data: table === 'content_outputs' ? mocks.piece : rows()[0] ?? null, error: null })
@@ -169,16 +173,29 @@ describe('startSlideLayerSplit', () => {
 })
 
 describe('undoSlideLayerEdit', () => {
+  beforeEach(() => {
+    mocks.showing = { id: 'v-saved', render_metadata: {} }
+  })
+
   it('puts the earlier version back and keeps the piece in review', async () => {
     mocks.variants.set('s', { id: 's' })
-    await undoSlideLayerEdit({ client, userId: 'u', workspaceId: 'w', contentOutputId: 'p', toVariantId: 's' })
+    await undoSlideLayerEdit({ client, userId: 'u', workspaceId: 'w', contentOutputId: 'p', toVariantId: 's', fromVariantId: 'v-saved' })
     expect(mocks.select).toHaveBeenCalledWith(expect.objectContaining({ variantId: 's', contentOutputId: 'p' }))
     expect(mocks.backToReview).toHaveBeenCalledWith(client, 'p', 'pending_review')
   })
 
   it('never changes a published piece', async () => {
     mocks.piece = { review_status: 'published' }
-    await expect(undoSlideLayerEdit({ client, userId: 'u', workspaceId: 'w', contentOutputId: 'p', toVariantId: 's' })).rejects.toThrow(/published/)
+    await expect(undoSlideLayerEdit({ client, userId: 'u', workspaceId: 'w', contentOutputId: 'p', toVariantId: 's', fromVariantId: 'v-saved' })).rejects.toThrow(/published/)
+    expect(mocks.select).not.toHaveBeenCalled()
+  })
+
+  it('never undoes a change put in use after the save, or one being made now', async () => {
+    mocks.variants.set('s', { id: 's' })
+    mocks.showing = { id: 'v-newer', render_metadata: {} }
+    await expect(undoSlideLayerEdit({ client, userId: 'u', workspaceId: 'w', contentOutputId: 'p', toVariantId: 's', fromVariantId: 'v-saved' })).rejects.toThrow(/changed after your save/)
+    mocks.showing = { id: 'v-saved', render_metadata: { slide_change_claim: { owner: 'fix', expires_at: new Date(Date.now() + 60_000).toISOString() } } }
+    await expect(undoSlideLayerEdit({ client, userId: 'u', workspaceId: 'w', contentOutputId: 'p', toVariantId: 's', fromVariantId: 'v-saved' })).rejects.toThrow(/being made right now/)
     expect(mocks.select).not.toHaveBeenCalled()
   })
 })
