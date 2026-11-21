@@ -3807,6 +3807,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Photo shorter than the style set\'s',
     detail: 'This slide\'s photo stops well short of where the style set\'s photo reaches: the copy was painted larger than the set\'s and took the space. It is repainted once when there is time and its words could be read; this one is still short. Check the slide still reads as a full photo before approving.',
   },
+  slide_layers_edit: {
+    label: 'Slide edited by hand',
+    detail: 'Someone moved, recoloured or hid words or the logo on this slide with Edit on slide. Check the slide reads well before approving.',
+  },
   photo_window_moved: {
     label: 'Photo placed where the painter left room',
     detail: 'The painter laid this slide out differently from the style set and left the photo\'s space somewhere else, so the real photo went into that space instead of the slide falling back to a plain template. Check the slide still looks right before approving. To move the words or logo, use Edit on slide.',

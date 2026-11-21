@@ -4534,9 +4534,10 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             }
             // Review — a repaint carries the photo only when its words were read and are the better ones: an unread
             // repaint would ship under the first paint's word verdict.
+            // When the repaint has the better words, only its own window is a candidate: the first paint's moved window
+            // would ship its worse words, where the hard composite below pastes the photo under the repaint's.
             const movedWindow = [
-              ...(repaint && repaintPreferred && repaint.words !== null ? [repaint] : []),
-              { result, normalized, check: firstCheck, words: null },
+              ...(repaint && repaintPreferred && repaint.words !== null ? [repaint] : [{ result, normalized, check: firstCheck, words: null }]),
             ].find((candidate) => photoWindowMovedUsable(candidate.check)) ?? null
             if (repaint && repaintWindowKept) {
               ;({ result, normalized } = repaint)

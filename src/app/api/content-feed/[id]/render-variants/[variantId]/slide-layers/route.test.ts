@@ -97,6 +97,15 @@ describe('/api/content-feed/[id]/render-variants/[variantId]/slide-layers', () =
     expect(mocks.loadSlideLayerEditor).not.toHaveBeenCalled()
   })
 
+  it('refuses a deck-layout version before any paid split (its button is hidden too)', async () => {
+    variantRow = { id: 'variant-1', render_metadata: { layout: 'deck' } }
+    expect((await POST(request('POST', { action: 'split', slide: 2 }), params)).status).toBe(409)
+    expect((await POST(request('POST', saveBody), params)).status).toBe(409)
+    expect((await GET(request('GET'), params)).status).toBe(409)
+    expect(mocks.startSlideLayerSplit).not.toHaveBeenCalled()
+    expect(mocks.saveSlideLayerEdits).not.toHaveBeenCalled()
+  })
+
   it('keeps review-only people out of splitting and saving', async () => {
     mocks.assertCanGenerate.mockResolvedValue(NextResponse.json({ error: 'review only' }, { status: 403 }))
     expect((await POST(request('POST', saveBody), params)).status).toBe(403)

@@ -26,3 +26,24 @@ describe('withoutNestedPhotoSpots', () => {
     expect(withoutNestedPhotoSpots([a, b])).toEqual([a])
   })
 })
+
+describe('photoWindowSizes — sizes the windows the painter keys (ENG-2239 review)', () => {
+  it('sizes for the large spot and counts one window when a nested spot is listed first', async () => {
+    const { photoWindowSizes } = await import('./carousel-photo-spots')
+    const { DEFAULT_CAROUSEL_STYLE_PROFILE } = await import('./carousel-style-profile')
+    const outer = { box: { x: 0, y: 0, width: 1, height: 845 / 1350 } }
+    const inner = { box: { x: 394 / 1080, y: 375 / 1350, width: 292 / 1080, height: 452 / 1350 } }
+    const styleProfile = {
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      referenceCount: 1,
+      referenceSequence: [{ position: 1, archetypeId: 'cover', layout: { photoSpots: [inner, outer] } }],
+    }
+    const input = {
+      runId: 'r', contentOutputId: 'c', width: 1080, height: 1350, theme: {},
+      styleProfile,
+      slides: [{ position: 1, kind: 'cover', headline: 'A', asset: { assetType: 'typographic_fallback', reasonCode: 'no_eligible_real_image' } }],
+    }
+    const sizes = photoWindowSizes({ input: input as never, styleCount: 1 })
+    expect(sizes.get(1)).toEqual({ width: 1080, height: 845, photoSpot: true, spotCount: 1 })
+  })
+})
