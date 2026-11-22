@@ -10,7 +10,7 @@
  *           once extra usage is carrying the work.
  * Staff, people without a weekly limit and anyone under 75% see nothing.
  */
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { Gauge, X } from 'lucide-react'
 import { useOptionalCreditBalance } from '@/components/credits/credit-balance-context'
@@ -24,6 +24,7 @@ import {
   type UsageBannerLevel,
 } from '@/lib/usage/usage-meter'
 import { cn } from '@/lib/utils'
+import { trackEventOnce } from '@/lib/analytics/gtag'
 import { USAGE_BILLING_HREF } from './UsageMeter'
 import { useMountedNow } from './use-mounted-now'
 import { Button } from '@/components/ui/button'
@@ -107,6 +108,13 @@ export function UsageBannerView({
   // reader's local time, neither of which the server knows. Rendering first and hiding after
   // would flash a dismissed banner and shift the page on every full load.
   const clock = useMountedNow()
+
+  // ENG-2252: the week ran out — once per week per browser.
+  const usedUpWeek = level === 'used-up' && usage ? usage.resetsAt ?? 'unknown' : null
+  const plan = usage?.plan
+  useEffect(() => {
+    if (usedUpWeek) trackEventOnce('usage_limit_reached', usedUpWeek, plan ? { plan } : {})
+  }, [usedUpWeek, plan])
 
   if (clock === null || !level || !usage || !key) return null
   const copy = usageBannerCopy(level, usage, now ?? clock)

@@ -32,6 +32,7 @@ import {
   EXTRA_USAGE_CEILING_CENTS,
   EXTRA_USAGE_VALID_MONTHS,
   OFFERED_PLANS,
+  isPaidPlan,
   paidPlanInfo,
   usageTimesFree,
   usageVsFreeLabel,
@@ -40,6 +41,7 @@ import {
 } from '@/lib/billing/plans'
 import type { BillingStatus } from '@/lib/billing/status-types'
 import { PlainButton } from '@/components/ui/plain-button'
+import { trackEvent, trackEventOnce } from '@/lib/analytics/gtag'
 
 
 const PROMO_CODE_HINT = 'Have a promo code? You can enter it on the payment page.'
@@ -138,14 +140,25 @@ export function BillingTab() {
 
   useEffect(() => { void loadBilling() }, [loadBilling])
 
+  // ENG-2252: someone without a plan saw the plan cards — once a day per browser.
+  const seesPlans = billing !== null && billing.planState !== 'active' && billing.planState !== 'paused' && !isStaff
+  useEffect(() => {
+    if (seesPlans) trackEventOnce('view_plans', new Date().toISOString().slice(0, 10), usage?.plan ? { plan: usage.plan } : {})
+  }, [seesPlans, usage?.plan])
+
   useEffect(() => {
     const success = searchParams.get('success')
     if (success) {
+      if (success === 'plan') {
+        const plan = searchParams.get('plan')
+        trackEvent('purchase', isPaidPlan(plan) ? { plan, value: paidPlanInfo(plan).monthlyCents / 100, currency: 'USD' } : {})
+      }
       toast.message(success === 'plan' ? 'Thanks — your plan is starting. It can take a few seconds to show.' : 'Thanks — your extra usage is on its way.')
       void refresh()
       void loadBilling()
       router.replace('/dashboard/settings?tab=billing')
     } else if (searchParams.get('cancelled') === 'true') {
+      trackEvent('checkout_cancelled')
       toast.message('Checkout cancelled. No charges were made.')
       router.replace('/dashboard/settings?tab=billing')
     }
@@ -272,7 +285,10 @@ export function BillingTab() {
                   type="button"
                   className="min-h-11"
                   disabled={busy !== null}
-                  onClick={() => void go('plan', '/api/checkout/session', { kind: 'plan', plan: selected.plan })}
+                  onClick={() => {
+                    trackEvent('begin_checkout', { plan: selected.plan, value: selected.monthlyCents / 100, currency: 'USD' })
+                    void go('plan', '/api/checkout/session', { kind: 'plan', plan: selected.plan })
+                  }}
                 >
                   {busy === 'plan' ? 'Opening checkout…' : `Continue to secure payment — ${usd(selected.monthlyCents)}/month`}
                 </Button>
