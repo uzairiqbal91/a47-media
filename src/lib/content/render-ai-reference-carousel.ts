@@ -11,6 +11,8 @@ import {
   GraphicModerationError,
   type GraphicImageResult,
 } from '@/lib/ai/generate-graphic-image'
+import { createReferenceLoadCache } from '@/lib/ai/reference-load-cache'
+import { graphicLadderReportOf, type GraphicLadderReport } from '@/lib/ai/graphic-ladder-report'
 import {
   buildCarouselAiGuidanceContract,
   buildCarouselAiRawReferencePrompt,
@@ -192,7 +194,7 @@ import { resolveCarouselCopySlots, rewriteCarouselCopyRemembering } from '@/lib/
 import { OPERATOR_WORDS_FIELDS, readOperatorWordFields } from '@/lib/content/carousel-copy-meaning'
 import { PHOTO_NOTE_NOT_FOLLOWED_CODE, photoNoteFollowed, readSlidePhotoRequest } from '@/lib/content/carousel-slide-photo-request'
 import { carouselSlideClassForArchetypeRole, referenceSlideHasPictureBox, resolveCarouselReferenceEntry } from '@/lib/content/carousel-style-profile'
-import { referencePrewarmTimings } from '@/lib/content/carousel-reference-prewarm'
+import { reducedReferenceIndexes, referencePrewarmTimings, slowReferencesForcedForTests } from '@/lib/content/carousel-reference-prewarm'
 import { carouselCopyFingerprint } from '@/lib/content/carousel-no-photo-slides'
 import { classifyImageErrorMessage, pictureFailureRecord } from '@/lib/ai/image-failure-class'
 import { brandLogoOverlay, composeSatoriCarouselSlide, type LogoBackingPlate } from '@/lib/content/carousel-satori-compositor'
@@ -668,6 +670,17 @@ export type HtmlFallbackCause =
   | 'unknown'
 
 /**
+ * ENG-2244 — whether a ladder error says the reference images were not ready inside the image budget
+ * (`withDeadline(…, '<model> references')`), in either shape it was recorded in: the rung's own
+ * "gpt-image-2.5-flare references exceeded the image budget", or the older one-model wrapper
+ * "Selected image model gpt-image-2.5-flare failed: gpt-image-2.5-flare references exceeded the image
+ * budget". PURE.
+ */
+export function isReferencesBudgetError(message: string): boolean {
+  return /\breferences exceeded(?: the image budget)?\b/i.test(message)
+}
+
+/**
  * ENG-2133 — the cause a template slide records, from its rescue's code and the last error it fell back
  * from. `afterPaint`: the slide had painted, and what failed came after (OCR, sharp, the upload): ours,
  * not the model's. PURE.
@@ -687,10 +700,18 @@ export function htmlFallbackCause(
     case 'ai_reference_render_failed': {
       if (options.afterPaint) return 'pipeline_error'
       const last = fellBackFrom.at(-1)?.error ?? ''
-      // `withDeadline(…, 'references')`: the reference images were not ready inside the image budget.
-      if (/references exceeded/i.test(last)) return 'references_budget'
-      const { errorClass } = classifyImageErrorMessage(last)
-      return errorClass === 'timeout' || errorClass === 'out_of_budget' ? 'render_time_budget' : 'model_error'
+      if (isReferencesBudgetError(last)) return 'references_budget'
+      const ranOutOfTime = (error: string) => {
+        const { errorClass } = classifyImageErrorMessage(error)
+        return errorClass === 'timeout' || errorClass === 'out_of_budget'
+      }
+      if (!ranOutOfTime(last)) return 'model_error'
+      // ENG-2244 — a rung whose references used up its window, and every rung after it out of time
+      // too (skipped, or timed out on the little left): the references are why.
+      const referencesAt = fellBackFrom.findIndex((entry) => isReferencesBudgetError(entry.error))
+      return referencesAt >= 0 && fellBackFrom.slice(referencesAt + 1).every((entry) => ranOutOfTime(entry.error))
+        ? 'references_budget'
+        : 'render_time_budget'
     }
     default: return 'unknown'
   }
@@ -1706,8 +1727,15 @@ function contentStageRecord(stage: CarouselContentStageRecord | undefined, conte
  */
 interface SlideTiming {
   wait: number
+  /**
+   * ENG-2244 — how long the kept paint's references took to prepare (fetch, resize, describe, face
+   * scan); on a slide whose paint failed, how long they had been preparing when the ladder gave up.
+   */
+  references: number | null
   paint: number | null
   normalize: number | null
+  /** ENG-2244 — from the kept paint to the upload: the word check, its repaints and the picture checks. */
+  checks: number | null
   upload: number | null
   rescue: number | null
 }
@@ -2267,6 +2295,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
   const painterPrewarm = context.photoDesk
     ? photoWindowPrewarm(context.referencePrewarm, () => preparedWindows)
     : context.referencePrewarm
+  // ENG-2244 — this render's loaded references: every slide, second paint and repaint takes a
+  // reference it already fetched and resized from here (the prewarm's own, else one of its own).
+  const referenceCache = context.referencePrewarm?.cache ?? createReferenceLoadCache()
+  // ENG-2244 staging test switch: the slides' full reference sets start late (never on production).
+  const slowReferencesForced = slowReferencesForcedForTests(workspaceId)
   let setupStage = 'materialize_content_references'
   let ocr: LazyCarouselOcrSession | null = null
   /** ENG-1822 — a stray-words repaint's own STYLE references, their words blurred by this render's OCR. */
@@ -3464,8 +3497,10 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       const fileStem = `slide-${index + 1}${repeatSuffix(index)}`
       const timing: SlideTiming = {
         wait: slideStartedAt - (paintingStartedAt ?? slideStartedAt),
+        references: null,
         paint: null,
         normalize: null,
+        checks: null,
         upload: null,
         rescue: null,
       }
@@ -3665,6 +3700,10 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       // What the ladder returned, if it did — so a failure AFTER the painting (OCR, upload) is
       // recorded against the model that painted, with the rungs before it (ENG-616).
       let painted: GraphicImageResult | null = null
+      /** ENG-2244 — where a ladder that threw spent its time (its references above all), for the record. */
+      let failedLadder: GraphicLadderReport | undefined
+      /** ENG-2244 — when the kept paint's checks began (the `checks` timing). */
+      let checksStartedAt: number | null = null
       /** ENG-1910 — the first paint was refused and painted again with STYLE's words blurred. */
       let refusalRepainted = false
       /** ENG-1910 — that repaint was refused too, and the deck's own cover alone painted the slide. */
@@ -3680,17 +3719,24 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         // Called once per slide, on every path out of it — the one place a slide is "finished".
         paintProgress.slideFinished()
         if (!slideMetadata[index]) return
+        // ENG-2244 — the references' time on every slide: the kept paint's, else the failed ladder's
+        // (how long they had been preparing when it gave up, when they never finished).
+        const ladderTimings = painted?.timings ?? failedLadder?.timings
+        timing.references = ladderTimings?.referencesMs ?? failedLadder?.referencesUnfinishedAfterMs ?? timing.references
+        const referencesReduced = painted ? painted.referencesReduced : failedLadder?.referencesReduced
         slideMetadata[index] = {
           ...slideMetadata[index],
           timing_ms: { ...timing, total: Date.now() - slideStartedAt },
-          ...(painted?.timings
+          ...(ladderTimings
             ? {
                 ladder_timing: {
-                  references_ms: painted.timings.referencesMs,
-                  rungs: painted.timings.rungs,
+                  references_ms: ladderTimings.referencesMs,
+                  rungs: ladderTimings.rungs,
+                  ...(!painted && failedLadder?.referencesUnfinishedAfterMs != null ? { references_unfinished_after_ms: failedLadder.referencesUnfinishedAfterMs } : {}),
                 },
               }
             : {}),
+          ...(referencesReduced ? { references_reduced: referencesReduced } : {}),
           ...(paintHedge ? { paint_hedge: paintHedge } : {}),
           // ENG-891 — the photo desk's record and what became of the photo window, on every path out.
           ...(slide.asset.photoDesk ? { photo_desk: slide.asset.photoDesk } : {}),
@@ -3741,6 +3787,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         maskStyleText?: true
         /** ENG-1910 — paint from these references instead (the deck's own slides, no outside example). */
         references?: CarouselReferenceManifest
+        /** ENG-2244 staging test switch: this paint's full reference set starts late (`slowReferencesForced`). */
+        slowFullReferences?: true
       }) => {
         // ENG-2231 staging test switch: on staging only, a likeness slide's paints are refused, so the
         // "both models refuse" path can be tested for real. Never on production (see likenessRefusalForcedForTests).
@@ -3923,6 +3971,12 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         // ENG-808 — the style references began preparing while the photo search ran. ENG-891 — and
         // the pre-keyed window references are served from here by their own URLs.
         ...(painterPrewarm ? { referencePrewarm: painterPrewarm } : {}),
+        // ENG-2244 — the references this render already loaded; and, when the full set misses its share
+        // of the budget, the smaller set to paint from instead of the template.
+        referenceCache,
+        reducedReferences: { indexes: reducedReferenceIndexes(paintManifest.entries) },
+        // The staging switch delays the full set past the whole paint budget, so only the retry can paint.
+        ...(options.slowFullReferences ? { fullReferencesDelayMs: options.budgetMs } : {}),
         ...(options.signal ? { signal: options.signal } : {}),
         ...(options.onProviderCall ? { onProviderCall: options.onProviderCall } : {}),
         usageTag: options.usageTag ?? CAROUSEL_PAINT_USAGE_TAG,
@@ -4100,6 +4154,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
               onProviderCall: control.onProviderCall,
               // The second paint's meter rows carry their own tag, so its cost is its own line.
               ...(attempt === 'hedge' ? { usageTag: CAROUSEL_PAINT_HEDGE_USAGE_TAG } : {}),
+              ...(slowReferencesForced ? { slowFullReferences: true as const } : {}),
             })
             const paintMs = Date.now() - paintStartedAt
             // The first paint's result (and time) is what a failure after it is recorded against,
@@ -4233,6 +4288,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         painted = result
         timing.paint = kept.paintMs
         timing.normalize = kept.normalizeMs
+        checksStartedAt = Date.now()
         let wordCheck: GraphicWordCheck | null = null
         /** ENG-891 — the paint the word check last read; the window chain may replace it. */
         let wordChecked: NormalizedPaintedSlide | null = null
@@ -5258,6 +5314,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           : { png: logoStamped.png, reasonCodes: [] as string[] }
         const stamped = { ...logoStamped, png: likenessLabel.png, reasonCodes: [...logoStamped.reasonCodes, ...likenessLabel.reasonCodes] }
         const uploadStartedAt = Date.now()
+        timing.checks = uploadStartedAt - checksStartedAt
         const { error: uploadError } = await uploadWithRetry(params.serviceClient, 'A47', path, stamped.png, {
           contentType: 'image/png',
           upsert: true,
@@ -5342,6 +5399,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         coverIsNoAnchor(photoInTemplate ? 'cover_photo_in_template' : refused ? 'cover_refused' : 'cover_not_painted')
         // The ladder itself failed (nothing painted): its time is still the paint step's.
         if (!painted) timing.paint = Date.now() - paintStartedAt
+        // ENG-2244 — the failed ladder's own report (its references' time), and the checks it reached.
+        if (!painted) failedLadder = graphicLadderReportOf(error)
+        if (checksStartedAt !== null && timing.checks === null) timing.checks = Date.now() - checksStartedAt
         // Every rung failed on availability: the ladder lists them (accepted by name too, as above).
         const exhausted =
           error instanceof GraphicLadderExhaustedError

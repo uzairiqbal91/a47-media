@@ -57,8 +57,10 @@ vi.mock('@/lib/supabase/service', () => ({
 }))
 
 import {
+  createReferenceLoadCache,
   createReferencePrewarm,
   generateGraphicImage,
+  graphicLadderReportOf,
   GraphicLadderExhaustedError,
   GraphicModerationError,
 } from '@/lib/ai/generate-graphic-image'
@@ -424,6 +426,115 @@ describe('a fallback rung gets a real share of the budget (ENG-616)', () => {
       const failure = await pending
       expect(String(failure)).toContain('gpt-image-2.5-flare references exceeded the image budget')
       expect(imageGenMock).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ENG-2244 — the full set misses its share: the slide paints from the reduced set, prepared again without descriptions', async () => {
+    vi.useFakeTimers()
+    try {
+      // Every style description hangs (a vision outage): the full set is never ready, and the
+      // ENG-2060 cut has no described style reference to paint with.
+      describeMock.mockImplementation(() => new Promise(() => {}))
+      const pending = generateGraphicImage({
+        prompt: 'a doodle', model: 'gpt-image-2.5-flare', fallbackModels: [], budgetMs: 180_000,
+        referenceImageUrls: ['https://refs.example/style.png', 'https://refs.example/anchor.png', 'https://refs.example/story.png', 'https://refs.example/body.png'],
+        referenceLabels: ['style', 'style', 'content', 'style'], describeStyleReferences: true,
+        reducedReferences: { indexes: [0, 1, 2] },
+        referenceCache: createReferenceLoadCache(),
+      })
+      // Not before one real attempt's worth of time is all that is left.
+      await vi.advanceTimersByTimeAsync(130_000)
+      expect(imageGenMock).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(6_000)
+      const result = await pending
+      expect(result.model).toBe('gpt-image-2.5-flare')
+      expect(result.referencesReduced).toEqual({ from: 4, to: 3 })
+      expect(result.referenceTrace.map((entry) => [entry.index, entry.status, entry.reason ?? null])).toEqual([
+        [0, 'loaded', null], [1, 'loaded', null], [2, 'loaded', null], [3, 'dropped', 'reference_reduced'],
+      ])
+      // The retry described nothing: the three describe calls are the full set's own.
+      expect(describeMock).toHaveBeenCalledTimes(3)
+      // The retry was face-scanned all the same (the full set's two style scans, then the retry's two).
+      expect(maskMock).toHaveBeenCalledTimes(5)
+      // Its references came from the render's cache: each URL was fetched once.
+      expect(safeFetchMock.mock.calls.filter((call) => String(call[0]).startsWith('https://refs.example/'))).toHaveLength(4)
+      const gpt = imageGenMock.mock.calls[0][1] as { timeoutMs?: number; referenceImageBase64s?: unknown[] }
+      expect(gpt.referenceImageBase64s).toHaveLength(3)
+      expect(gpt.timeoutMs).toBeGreaterThanOrEqual(43_000)
+      expect(JSON.stringify(imageGenMock.mock.calls[0])).toContain('Reference 4 (style) could not be attached')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ENG-2244 — the ready full set (the ENG-2060 cut) is still preferred over the reduced set', async () => {
+    vi.useFakeTimers()
+    try {
+      describeMock
+        .mockImplementationOnce(() => new Promise(() => {}))
+        .mockResolvedValue({ summary: 'DECK ANCHOR, DESCRIBED', palette: [], typography: '', composition: '', treatment: '', excludedSubjects: [] })
+      const pending = generateGraphicImage({
+        prompt: 'a doodle', model: 'gpt-image-2.5-flare', fallbackModels: [], budgetMs: 180_000,
+        referenceImageUrls: ['https://refs.example/style.png', 'https://refs.example/anchor.png', 'https://refs.example/story.png'],
+        referenceLabels: ['style', 'style', 'content'], describeStyleReferences: true,
+        reducedReferences: { indexes: [0, 1, 2] },
+      })
+      await vi.advanceTimersByTimeAsync(136_000)
+      const result = await pending
+      expect(result.referencesReduced).toBeUndefined()
+      expect(result.referenceTrace.find((entry) => entry.index === 0)).toMatchObject({ status: 'dropped', reason: 'reference_deadline' })
+      expect(describeMock).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ENG-2244 — a reduced set that cannot be prepared either fails as before, and the failure says how long the references ran', async () => {
+    vi.useFakeTimers()
+    try {
+      describeMock.mockImplementation(() => new Promise(() => {}))
+      // The face scan hangs too: the retry has no style reference to paint with.
+      maskMock.mockImplementation(() => new Promise(() => {}))
+      const pending = generateGraphicImage({
+        prompt: 'a doodle', model: 'gpt-image-2.5-flare', fallbackModels: [], budgetMs: 180_000,
+        referenceImageUrls: ['https://refs.example/style.png', 'https://refs.example/story.png'],
+        referenceLabels: ['style', 'content'], describeStyleReferences: true,
+        reducedReferences: { indexes: [0, 1] },
+      }).catch((e: unknown) => e)
+      await vi.advanceTimersByTimeAsync(181_000)
+      const failure = await pending
+      expect(String(failure)).toContain('Selected image model gpt-image-2.5-flare failed: gpt-image-2.5-flare references exceeded the image budget')
+      expect(imageGenMock).not.toHaveBeenCalled()
+      const report = graphicLadderReportOf(failure)
+      expect(report?.timings).toEqual({ referencesMs: null, rungs: [{ model: 'gpt-image-2.5-flare', ms: expect.any(Number), outcome: 'failed' }] })
+      expect(report?.referencesUnfinishedAfterMs).toBeGreaterThanOrEqual(179_000)
+      expect(report?.referencesReduced).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ENG-2244 — the staging switch delays the full set, so the reduced retry paints', async () => {
+    vi.useFakeTimers()
+    try {
+      const pending = generateGraphicImage({
+        prompt: 'a doodle', model: 'gpt-image-2.5-flare', fallbackModels: [], budgetMs: 180_000,
+        referenceImageUrls: ['https://refs.example/style.png', 'https://refs.example/story.png'],
+        referenceLabels: ['style', 'content'], describeStyleReferences: true,
+        reducedReferences: { indexes: [0, 1] },
+        fullReferencesDelayMs: 180_000,
+      })
+      await vi.advanceTimersByTimeAsync(130_000)
+      // Nothing was prepared yet: the full set has not started, and the retry waits for its share.
+      expect(safeFetchMock).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(6_000)
+      const result = await pending
+      expect(result.referencesReduced).toEqual({ from: 2, to: 2 })
+      expect(result.referenceTrace.every((entry) => entry.status === 'loaded' && !entry.styleDescribed)).toBe(true)
+      expect(describeMock).not.toHaveBeenCalled()
+      expect(result.timings?.referencesMs).toBeGreaterThanOrEqual(134_000)
     } finally {
       vi.useRealTimers()
     }
@@ -1339,8 +1450,9 @@ describe('ENG-808 — references prepared ahead are taken, once, with identical 
     expect(fetchesOf(STYLE)).toBe(1)
     expect(describeMock).toHaveBeenCalledTimes(1)
     expect(maskMock).toHaveBeenCalledTimes(1)
-    // The content reference was never warmed: each slide prepares its own, as before.
-    expect(fetchesOf(CONTENT)).toBe(2)
+    // The content reference was never warmed: each slide prepares it, but ENG-2244 — from the
+    // render's one load (the prewarm's cache), not a fetch of its own.
+    expect(fetchesOf(CONTENT)).toBe(1)
     expect(sentOf(imageGenMock.mock.calls[0])).toEqual(inPlaceSent)
     expect(sentOf(imageGenMock.mock.calls[1])).toEqual(inPlaceSent)
     expect(first.referenceTrace).toEqual(inPlace.referenceTrace)
@@ -1404,15 +1516,16 @@ describe('ENG-808 — references prepared ahead are taken, once, with identical 
     const prewarm = createReferencePrewarm()
     prewarm.warm([STYLE], 'style', { describeStyle: true })
     const pending = Promise.all([paint(prewarm), paint(prewarm)])
-    await vi.waitFor(() => expect(fetchesOf(CONTENT)).toBe(2))
+    await vi.waitFor(() => expect(fetchesOf(CONTENT)).toBe(1))
     gate.resolve(new Response('nope', { status: 503 }))
     // Not at once: a failure right after an upload can be a short window.
     await new Promise((resolve) => setTimeout(resolve, 100))
     expect(fetchesOf(STYLE)).toBe(1)
     const [first, second] = await pending
 
-    // The shared fetch, then one of each slide's own.
-    expect(fetchesOf(STYLE)).toBe(3)
+    // The shared fetch, then the slides' own attempt — ENG-2244: one fetch the two share (the failed
+    // load was not kept, so it was made again).
+    expect(fetchesOf(STYLE)).toBe(2)
     for (const result of [first, second]) {
       expect(result.referenceTrace[0]).toMatchObject({
         index: 0, label: 'style', status: 'loaded', styleDescribed: true, retriedAfterSharedDrop: true,
@@ -1449,7 +1562,8 @@ describe('ENG-808 — references prepared ahead are taken, once, with identical 
     expect(describeMock).not.toHaveBeenCalled()
 
     const result = await paint(prewarm)
-    expect(fetchesOf(STYLE)).toBe(2)
+    // ENG-2244 — prepared again for its description, from the bytes the warm-up already loaded.
+    expect(fetchesOf(STYLE)).toBe(1)
     expect(describeMock).toHaveBeenCalledTimes(1)
     expect(result.referenceTrace[0]).toMatchObject({ styleDescribed: true })
   })
@@ -1463,6 +1577,99 @@ describe('ENG-808 — references prepared ahead are taken, once, with identical 
     expect(snapshot.references).toBe(1)
     expect(snapshot.finishedAt!).toBeGreaterThanOrEqual(snapshot.startedAt!)
     expect(fetchesOf(STYLE)).toBe(1)
+  })
+})
+
+describe('ENG-2244 — a render loads each reference once, for all its slides', () => {
+  const STYLE = 'https://refs.example/style.png'
+  const STORY = 'https://refs.example/story.png'
+  const LOGO = 'https://refs.example/logo.png'
+  const fetchesOf = (url: string) => safeFetchMock.mock.calls.filter((call) => String(call[0]) === url).length
+  const slide = (cache: ReturnType<typeof createReferenceLoadCache>, contentReferenceMaxEdgePx?: number) => generateGraphicImage({
+    prompt: 'draw a slide', model: 'gpt-image-2.5-flare',
+    referenceImageUrls: [STYLE, STORY, LOGO], referenceLabels: ['style', 'content', 'logo'],
+    describeStyleReferences: true, referenceCache: cache,
+    ...(contentReferenceMaxEdgePx ? { contentReferenceMaxEdgePx } : {}),
+  })
+
+  it('the second slide makes no new fetch, and is handed the same bytes', async () => {
+    const cache = createReferenceLoadCache()
+    const first = await slide(cache)
+    expect(safeFetchMock).toHaveBeenCalledTimes(3)
+    const second = await slide(cache)
+    expect(safeFetchMock).toHaveBeenCalledTimes(3)
+    expect(cache.stats()).toMatchObject({ entries: 3, loads: 3, hits: 3 })
+    expect(second.referenceTrace).toEqual(first.referenceTrace)
+    const sent = (call: unknown[]) => (call[1] as { referenceImageBase64s: unknown[] }).referenceImageBase64s
+    expect(sent(imageGenMock.mock.calls[1])).toEqual(sent(imageGenMock.mock.calls[0]))
+  })
+
+  it('slides that ask at the same time share one load', async () => {
+    const cache = createReferenceLoadCache()
+    await Promise.all([slide(cache), slide(cache), slide(cache)])
+    expect(fetchesOf(STYLE)).toBe(1)
+    expect(fetchesOf(STORY)).toBe(1)
+    expect(fetchesOf(LOGO)).toBe(1)
+  })
+
+  it('without a cache, each slide loads its own, as before', async () => {
+    await generateGraphicImage({ prompt: 'a', model: 'gpt-image-2.5-flare', referenceImageUrls: [STYLE], referenceLabels: ['style'] })
+    await generateGraphicImage({ prompt: 'a', model: 'gpt-image-2.5-flare', referenceImageUrls: [STYLE], referenceLabels: ['style'] })
+    expect(fetchesOf(STYLE)).toBe(2)
+  })
+
+  it('a story picture fitted to another size is another entry', async () => {
+    const cache = createReferenceLoadCache()
+    await slide(cache)
+    await slide(cache, 1024)
+    expect(fetchesOf(STORY)).toBe(2)
+    expect(fetchesOf(STYLE)).toBe(1)
+  })
+
+  it('a load that failed is not kept: the next slide tries again', async () => {
+    safeFetchMock.mockImplementationOnce(async () => new Response('nope', { status: 503 }))
+    const cache = createReferenceLoadCache()
+    const first = await slide(cache)
+    expect(first.referenceTrace[0]).toMatchObject({ status: 'dropped', reason: 'fetch_failed' })
+    const second = await slide(cache)
+    expect(second.referenceTrace[0]).toMatchObject({ status: 'loaded' })
+    expect(fetchesOf(STYLE)).toBe(2)
+  })
+
+  it('is bounded: past its entries or bytes, the least recently used finished load goes first', async () => {
+    const load = (n: number) => async () => ({ loaded: { buf: Buffer.alloc(n), mimeType: 'image/png' } })
+    const byCount = createReferenceLoadCache({ maxEntries: 2 })
+    await byCount.load('a', load(1))
+    await byCount.load('b', load(1))
+    await byCount.load('a', load(1)) // a is now the most recent
+    await byCount.load('c', load(1))
+    await Promise.resolve()
+    expect(byCount.stats()).toMatchObject({ entries: 2, loads: 3, hits: 1 })
+    const again = vi.fn(load(1))
+    await byCount.load('a', again)
+    expect(again).not.toHaveBeenCalled()
+    await byCount.load('b', again)
+    expect(again).toHaveBeenCalledTimes(1)
+
+    const byBytes = createReferenceLoadCache({ maxBytes: 10 })
+    await byBytes.load('big', load(8))
+    await byBytes.load('next', load(8))
+    await Promise.resolve()
+    expect(byBytes.stats()).toMatchObject({ entries: 1, bytes: 8 })
+  })
+
+  it('a prewarm carries the render\'s cache, so its references and the slides\' share loads', async () => {
+    const prewarm = createReferencePrewarm()
+    prewarm.warm([STYLE], 'style', { describeStyle: false })
+    await vi.waitFor(() => expect(prewarm.snapshot().finishedAt).not.toBeNull())
+    // Handed only the prewarm: the slide asks for a described STYLE (not warmed that way) and its
+    // other references; the STYLE bytes come from the warm-up's load.
+    await generateGraphicImage({
+      prompt: 'a', model: 'gpt-image-2.5-flare', referencePrewarm: prewarm,
+      referenceImageUrls: [STYLE, LOGO], referenceLabels: ['style', 'logo'], describeStyleReferences: true,
+    })
+    expect(fetchesOf(STYLE)).toBe(1)
+    expect(prewarm.cache?.stats()).toMatchObject({ loads: 2, hits: 1 })
   })
 })
 

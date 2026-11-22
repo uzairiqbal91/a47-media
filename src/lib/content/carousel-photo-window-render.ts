@@ -1079,6 +1079,8 @@ export function photoWindowPrewarm(base: ReferencePrewarm | undefined, windows: 
       return fallback.take(url, label, describeStyle)
     },
     snapshot: () => fallback.snapshot(),
+    // ENG-2244 — the render's loaded references, shared with the base prewarm.
+    ...(fallback.cache ? { cache: fallback.cache } : {}),
   }
 }
 
