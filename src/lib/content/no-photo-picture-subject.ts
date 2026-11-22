@@ -58,6 +58,8 @@ export const PERSON_SKETCH_RULE = 'THE REAL PERSON, AS A SKETCH (the editor aske
 export const AI_PERSON_LIKENESS_CODE = 'ai_person_likeness'
 /** ENG-2231 review — the slide's picture note names someone the classifier could not place: banned from the picture, held. */
 export const PICTURE_NOTE_PERSON_UNCONFIRMED_CODE = 'picture_note_person_unconfirmed'
+/** ENG-2231 — a likeness slide whose small "AI-generated image" label could not be stamped. */
+export const AI_IMAGE_LABEL_FAILED_CODE = 'ai_image_label_failed'
 
 /** ENG-2231 — how the likeness is made: photo-real on a photographic deck, drawn on a drawn one. */
 export type PersonLikenessDepiction = 'photo_real' | 'drawn'

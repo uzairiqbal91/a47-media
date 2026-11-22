@@ -1,4 +1,4 @@
-import { AI_PERSON_LIKENESS_CODE, AI_PICTURE_NAMED_SUBJECT_CODE, PERSON_SKETCH_KEEP_DRAWN_CLOSING_NOTE, personLikenessClosingNote, REQUESTED_PERSON_SKETCH_CODE } from '@/lib/content/no-photo-picture-subject'
+import { AI_IMAGE_LABEL_FAILED_CODE, AI_PERSON_LIKENESS_CODE, AI_PICTURE_NAMED_SUBJECT_CODE, PERSON_SKETCH_KEEP_DRAWN_CLOSING_NOTE, personLikenessClosingNote, REQUESTED_PERSON_SKETCH_CODE } from '@/lib/content/no-photo-picture-subject'
 import { composedSlideLabelAvoid, stampAiImageLabel } from '@/lib/content/ai-image-label'
 import { planCarouselPictures, type CarouselPicturePlan } from '@/lib/content/carousel-picture-plan'
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -1263,7 +1263,7 @@ async function labelLikeness(
   const labelled = await stampAiImageLabel(png, { avoid })
   return labelled.stamped
     ? { png: labelled.png, reasonCodes: [], record: { ...shipped, ai_image_label: { box: labelled.box } } }
-    : { png, reasonCodes: ['ai_image_label_failed'], record: shipped }
+    : { png, reasonCodes: [AI_IMAGE_LABEL_FAILED_CODE], record: shipped }
 }
 
 /** ENG-2231 — a template-composed slide's words and logo, for its likeness label to keep clear of. */

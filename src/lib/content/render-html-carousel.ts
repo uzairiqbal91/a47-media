@@ -1,4 +1,4 @@
-import { AI_PERSON_LIKENESS_CODE, AI_PICTURE_NAMED_SUBJECT_CODE, PICTURE_NOTE_PERSON_UNCONFIRMED_CODE, NO_PHOTO_NO_INVENTED_WRITING, NO_PHOTO_STORY_SUBJECT, PERSON_SKETCH_RULE, personLikenessNames, personLikenessRule, REQUESTED_PERSON_SKETCH_CODE } from '@/lib/content/no-photo-picture-subject'
+import { AI_IMAGE_LABEL_FAILED_CODE, AI_PERSON_LIKENESS_CODE, AI_PICTURE_NAMED_SUBJECT_CODE, PICTURE_NOTE_PERSON_UNCONFIRMED_CODE, NO_PHOTO_NO_INVENTED_WRITING, NO_PHOTO_STORY_SUBJECT, PERSON_SKETCH_RULE, personLikenessNames, personLikenessRule, REQUESTED_PERSON_SKETCH_CODE } from '@/lib/content/no-photo-picture-subject'
 import { MAX_VIDEO_STILLS, MAX_VIDEO_STILLS_FOR_PANELS, videoStillsForDeck, youtubeVideoSource, type VideoStill } from '@/lib/content/source-video-stills'
 import { composedSlideLabelAvoid, stampAiImageLabel } from '@/lib/content/ai-image-label'
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -6416,7 +6416,7 @@ async function renderHtmlCarouselForRunInScope(
           })
         : null
       if (likenessLabel && !likenessLabel.stamped) {
-        slide.asset = { ...slide.asset, reasonCodes: Array.from(new Set([...(slide.asset.reasonCodes ?? []), 'ai_image_label_failed'])) }
+        slide.asset = { ...slide.asset, reasonCodes: Array.from(new Set([...(slide.asset.reasonCodes ?? []), AI_IMAGE_LABEL_FAILED_CODE])) }
       }
       const png = likenessLabel?.png ?? compose.composite
       const path = `Graphic/${runId}/html-slide-${index + 1}-${stamp}.png`
