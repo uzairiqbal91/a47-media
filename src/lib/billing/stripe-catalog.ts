@@ -100,13 +100,22 @@ async function ensureProduct(stripe: Stripe, item: CatalogItem): Promise<void> {
 }
 
 /** Read every catalog price by lookup key; create what is missing or wrong. Returns lookupKey → price id. */
+/** Stripe's limit on `lookup_keys` in one prices.list call. */
+export const STRIPE_LOOKUP_KEYS_PER_CALL = 10
+
 export async function ensureStripeCatalog(stripe: Stripe): Promise<CatalogPrices> {
-  const existing = await stripe.prices.list({
-    lookup_keys: CATALOG.map((i) => i.lookupKey),
-    active: true,
-    limit: 100,
-  })
-  const byKey = new Map(existing.data.map((p) => [p.lookup_key, p]))
+  // ENG-2257: the catalog has more lookup keys than one call accepts, so read them in groups.
+  const keys = CATALOG.map((i) => i.lookupKey)
+  const existing: Stripe.Price[] = []
+  for (let i = 0; i < keys.length; i += STRIPE_LOOKUP_KEYS_PER_CALL) {
+    const page = await stripe.prices.list({
+      lookup_keys: keys.slice(i, i + STRIPE_LOOKUP_KEYS_PER_CALL),
+      active: true,
+      limit: 100,
+    })
+    existing.push(...page.data)
+  }
+  const byKey = new Map(existing.map((p) => [p.lookup_key, p]))
   const prices: CatalogPrices = {}
   for (const item of CATALOG) {
     const found = byKey.get(item.lookupKey)

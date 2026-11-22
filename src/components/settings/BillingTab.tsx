@@ -49,6 +49,7 @@ import {
 import type { BillingStatus } from '@/lib/billing/status-types'
 import { PlainButton } from '@/components/ui/plain-button'
 import { Chip } from '@/components/ui/chip'
+import { useRadioGroup } from '@/hooks/use-radio-group'
 import { setAnalyticsPlan, trackEvent, trackEventOnce } from '@/lib/analytics/gtag'
 import { PLANS as PRICING_PLANS } from '@/components/pricing/pricing-content'
 
@@ -81,6 +82,8 @@ async function loadPlanOnce(): Promise<PlanLoadResult> {
     return { ok: false, retryable: true }
   }
 }
+
+const BILLING_INTERVALS: readonly BillingInterval[] = ['month', 'year']
 
 function usd(cents: number): string {
   return cents % 100 === 0 ? `$${(cents / 100).toLocaleString('en-US')}` : formatUsageDollars(cents)
@@ -130,6 +133,12 @@ export function BillingTab() {
   // ENG-2251: "See plans" links arrive with ?plan=editor, so that plan is already picked.
   // ENG-2257: monthly, or yearly at 2 months free.
   const [billingInterval, setBillingInterval] = useState<BillingInterval>('month')
+  const { getRadioProps: getIntervalProps } = useRadioGroup<BillingInterval>({
+    options: BILLING_INTERVALS,
+    value: billingInterval,
+    onChange: (next) => { setBillingInterval(next); setError(null) },
+    pickOnArrow: true,
+  })
   const [selectedPlan, setSelectedPlan] = useState<PaidPlan | null>(() => {
     // Not on the way back from Stripe: its success URL also carries ?plan= (ENG-2252).
     if (searchParams.get('success') || searchParams.get('cancelled')) return null
@@ -302,7 +311,8 @@ export function BillingTab() {
               One plan per person, billed monthly or yearly (2 months free). Your week starts the day your plan starts.{' '}
               <Link href="/pricing" className="font-medium underline underline-offset-2">Compare plans</Link>
             </p>
-            {wallOffer && (
+            {/* The offer halves the first month, so it shows only while Monthly is picked. */}
+            {wallOffer && !yearly && (
               <div role="status" className="rounded-xl border border-primary/40 bg-accent p-4 text-sm text-foreground">
                 <p className="font-semibold">
                   {WALL_OFFER_PERCENT_OFF}% off your first month of {paidPlanInfo(WALL_OFFER_PLAN).label}: {usd(wallOfferFirstMonthCents())}, then {usd(paidPlanInfo(WALL_OFFER_PLAN).monthlyCents)}/month.
@@ -318,14 +328,12 @@ export function BillingTab() {
               </div>
             )}
             <div role="radiogroup" aria-label="Billing" className="flex gap-2">
-              {(['month', 'year'] as const).map((value) => (
+              {BILLING_INTERVALS.map((value) => (
                 <Chip
                   key={value}
                   kind="option"
-                  role="radio"
-                  aria-checked={billingInterval === value}
                   selected={billingInterval === value}
-                  onClick={() => { setBillingInterval(value); setError(null) }}
+                  {...getIntervalProps(value)}
                 >
                   {value === 'month' ? 'Monthly' : 'Yearly · 2 months free'}
                 </Chip>

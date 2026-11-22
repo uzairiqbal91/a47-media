@@ -1,5 +1,6 @@
+import { CATALOG as ALL_ITEMS, ensureStripeCatalog, resetCatalogCache, STRIPE_LOOKUP_KEYS_PER_CALL } from '@/lib/billing/stripe-catalog'
 import { billingIntervalOf } from '@/lib/billing/status'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { OFFERED_PLANS, paidPlanInfo, planFromLookupKey, planFromPrice, planLookupKey } from '@/lib/billing/plans'
 import { CATALOG, portalFeatures } from '@/lib/billing/stripe-catalog'
 import { PLANS, yearlyLabel } from '@/components/pricing/pricing-content'
@@ -40,5 +41,29 @@ describe('ENG-2257 billing interval from the paid period', () => {
     expect(billingIntervalOf('2026-11-22T00:00:00Z', '2027-11-22T00:00:00Z')).toBe('year')
     expect(billingIntervalOf('2026-11-22T00:00:00Z', '2026-12-22T00:00:00Z')).toBe('month')
     expect(billingIntervalOf(null, '2026-12-22T00:00:00Z')).toBeNull()
+  })
+})
+
+
+describe('ENG-2257 catalog reads stay within Stripe limits', () => {
+  it('asks Stripe for at most 10 lookup keys per call and still finds every price', async () => {
+    resetCatalogCache()
+    expect(ALL_ITEMS.length).toBeGreaterThan(STRIPE_LOOKUP_KEYS_PER_CALL)
+    const list = vi.fn(async ({ lookup_keys }: { lookup_keys: string[] }) => {
+      expect(lookup_keys.length).toBeLessThanOrEqual(STRIPE_LOOKUP_KEYS_PER_CALL)
+      return {
+        data: lookup_keys.map((key) => {
+          const item = ALL_ITEMS.find((i) => i.lookupKey === key)!
+          return {
+            id: `price_${key}`, lookup_key: key, active: true, currency: 'usd', unit_amount: item.unitAmountCents,
+            product: item.productId, type: item.recurring ? 'recurring' : 'one_time',
+            recurring: item.recurring ? { interval: item.recurring, interval_count: 1 } : null,
+          }
+        }),
+      }
+    })
+    const prices = await ensureStripeCatalog({ prices: { list, create: vi.fn() } } as never)
+    expect(list.mock.calls.length).toBe(Math.ceil(ALL_ITEMS.length / STRIPE_LOOKUP_KEYS_PER_CALL))
+    expect(Object.keys(prices).sort()).toEqual(ALL_ITEMS.map((i) => i.lookupKey).sort())
   })
 })

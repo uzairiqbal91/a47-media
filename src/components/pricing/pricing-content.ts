@@ -2,6 +2,7 @@
 // Pricing-Page_Content-Brief_v1_2026-10-12.md), word for word, laid out as Fish's S2 "Night studio"
 // from the pricing canvas (16 Oct). Labels Fish added on the canvas are marked "Fish". Prices must
 // match the About page (about-content.ts) word for word. No em dashes anywhere (SOP).
+import { YEARLY_MONTHS_PAID } from '@/lib/billing/plans'
 
 export const META = {
   title: 'A47 Media Pricing | AI Studio Plans and Content Team',
@@ -88,10 +89,16 @@ export function priceLabel(plan: Plan) {
   return `$${plan.price}`
 }
 
+/** ENG-2257: the yearly price in dollars, from the same months-paid as checkout (plans.ts). */
+export function yearlyPrice(plan: Plan): number | null {
+  return plan.price > 0 ? plan.price * YEARLY_MONTHS_PAID : null
+}
+
 /** ENG-2257: "or $490 a year (2 months free)" under a paid plan's monthly price. */
 export function yearlyLabel(plan: Plan): string | null {
-  if (plan.price <= 0) return null
-  return `or $${(plan.price * 10).toLocaleString('en-US')} a year (2 months free)`
+  const yearly = yearlyPrice(plan)
+  if (yearly === null) return null
+  return `or $${yearly.toLocaleString('en-US')} a year (${12 - YEARLY_MONTHS_PAID} months free)`
 }
 
 // The brief's sentence, kept for the JSON-LD and anyone reading the HTML without styles.
