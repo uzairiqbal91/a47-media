@@ -144,7 +144,7 @@ function FirstBrandPrompt({ open }: { open: boolean }) {
           In the chat, ask: &ldquo;Add my brand from my website&rdquo; and give its address, for example
           &ldquo;Add my brand from kettleandco.com&rdquo;.
         </li>
-        <li>Your brand appears here. Answer three short questions in the chat to set its voice, then ask for posts and ads.</li>
+        <li>Your brand appears here. Answer three short questions in the chat to set its voice. If you did not give a website, also say which page the Reels should use. Then ask for posts and ads.</li>
       </ol>
     </section>
   )

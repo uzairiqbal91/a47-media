@@ -24,8 +24,15 @@ import { getDueAutomations } from '@/lib/automation/scheduler'
 import { runWorkspaceAgentTurn, DEFAULT_AGENT_TURN_CAPS } from '@/lib/automation/agent-runner'
 import { notifyAutomationOutcome } from '@/lib/automation/notify'
 import { isEvergreenBeat } from '@/lib/automation/evergreen-beat'
-import { readAutomationOutput } from '@/lib/automation/output-type'
-import { assessAdUsage, executeAdAutomation, refuseAdAutomation, refusePostAutomationNoHouseLens } from '@/lib/automation/run-ad'
+import { readAutomationOutput, resolveAdPage } from '@/lib/automation/output-type'
+import {
+  assessAdUsage,
+  executeAdAutomation,
+  refuseAdAutomation,
+  refusePostAutomationNoHouseLens,
+  retryWaitingAdAutomations,
+  waitForVideoSlot,
+} from '@/lib/automation/run-ad'
 import { findWorkspaceMasterLensId, NO_HOUSE_LENS_MESSAGE } from '@/lib/lens/approved-lens'
 
 // 300: the per-run wall-clock cap is sized well under this, so the cron's sequential loop over
@@ -56,18 +63,25 @@ export async function GET(request: NextRequest) {
     const client = await createServiceClient()
     console.log('[AutomationExecute] Starting execution cycle')
 
-    // 1. Find automations due to run
+    const cycleStart = Date.now()
+    const hasTime = () => Date.now() - cycleStart + DEFAULT_AGENT_TURN_CAPS.maxWallClockMs <= CRON_TIME_BUDGET_MS
+
+    // 1. ENG-2243: ad runs that were refused by the "videos at once" limit and are due to try again.
+    // First, because they have waited longest.
+    const results: AutomationRunSummary[] = await retryWaitingAdAutomations(client, {
+      hasTime,
+      onStarted: (row) => countActualRun(client, row.id, row.run_count),
+    })
+
+    // 2. Find automations due to run
     const dueAutomations = await getDueAutomations(client)
     console.log(`[AutomationExecute] Found ${dueAutomations.length} automation(s) due to run`)
 
-    if (dueAutomations.length === 0) {
+    if (dueAutomations.length === 0 && results.length === 0) {
       return NextResponse.json({ success: true, executed: 0, message: 'No automations due' })
     }
 
-    const results: AutomationRunSummary[] = []
-    const cycleStart = Date.now()
-
-    // 2. Execute each due automation sequentially, as its owner.
+    // 3. Execute each due automation sequentially, as its owner.
     for (const automation of dueAutomations) {
       const instruction =
         typeof automation.selection_criteria?.instruction === 'string'
@@ -77,15 +91,22 @@ export async function GET(request: NextRequest) {
       const output = readAutomationOutput(automation)
       // An ad has no instruction. It still takes a full turn, so it uses the same budget as a post.
       const takesATurn = output.type === 'ad' ? Boolean(workspaceId) : Boolean(instruction && workspaceId)
+      let resolvedProductUrl = output.type === 'ad' ? output.productUrl : ''
+      if (output.type === 'ad' && workspaceId && !output.productUrl) {
+        const page = await resolveAdPage(client, workspaceId, '')
+        if (!page.ok && page.reason === 'unread') {
+          console.warn(`[AutomationExecute] Brand page unreadable for automation ${automation.id}; retrying next tick`)
+          results.push({ automationId: automation.id, ok: false, reason: 'page_unreadable' })
+          continue
+        }
+        if (page.ok) resolvedProductUrl = page.url
+      }
 
       // Whole-cycle budget: for a row that will run, don't even claim it if a full turn can't finish
       // inside the function ceiling — leave it UNSTAMPED so the next minute's tick picks it up.
       // Later rows would also exceed, so stop the cycle. (Deferring an already-claimed row would
       // strand it: stamped-but-not-run → not re-selected until its next natural schedule window.)
-      if (
-        takesATurn &&
-        Date.now() - cycleStart + DEFAULT_AGENT_TURN_CAPS.maxWallClockMs > CRON_TIME_BUDGET_MS
-      ) {
+      if (takesATurn && !hasTime()) {
         console.log(
           '[AutomationExecute] Time budget reached; deferring remaining due automations to the next tick',
         )
@@ -153,6 +174,10 @@ export async function GET(request: NextRequest) {
       }
 
       if (output.type === 'ad' && workspaceId) {
+        if (!resolvedProductUrl) {
+          results.push({ automationId: automation.id, ok: false, reason: 'no_product_link' })
+          continue
+        }
         try {
           const usage = await assessAdUsage(client, {
             workspaceId,
@@ -179,13 +204,28 @@ export async function GET(request: NextRequest) {
               name: automation.name,
               publisherId: usage.publisherId,
               claimedAt: new Date().toISOString(),
-              fields: { ...output, confirmedRunCents: output.confirmedRunCents },
+              fields: { ...output, productUrl: resolvedProductUrl, confirmedRunCents: output.confirmedRunCents },
               billing: usage.billing,
             })
-            if (started.ok) await countActualRun(client, automation.id, automation.run_count)
-            results.push(started.ok
-              ? { automationId: automation.id, ok: true, status: 'started' }
-              : { automationId: automation.id, ok: false, reason: 'ad_failed' })
+            if (started.ok) {
+              await countActualRun(client, automation.id, automation.run_count)
+              results.push({ automationId: automation.id, ok: true, status: 'started' })
+            } else if (started.videoLimit) {
+              // ENG-2243: no free video slot. It tries again in a few minutes (step 1 of a later tick).
+              const wait = await waitForVideoSlot(client, {
+                automationId: automation.id,
+                ownerUserId: automation.publisher_id,
+                name: automation.name,
+                claimedAt: started.claimedAt,
+              })
+              results.push({
+                automationId: automation.id,
+                ok: false,
+                reason: wait.waiting ? 'waiting_for_video_slot' : 'video_slot_gave_up',
+              })
+            } else {
+              results.push({ automationId: automation.id, ok: false, reason: 'ad_failed' })
+            }
           }
         } catch (err) {
           // refuseAdAutomation and executeAdAutomation each write the one bell.

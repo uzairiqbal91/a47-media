@@ -82,6 +82,8 @@ describe('llms.txt', () => {
     const after = llmsTxt(origin)
     expect(after).toContain('`add_brand`')
     expect(after).toContain('`set_up_brand_voice`')
+    expect(after).toContain('Which page should the Reels use? A product page is best. A website is fine if there is no product page.')
+    expect(after).toContain('If they have no page, leave link out and the voice still finishes.')
     expect(after).toContain('`archive_brand`')
     expect(after).toContain('asks which brand')
     expect(after).not.toContain("the ad uses the person's own brand")

@@ -4,8 +4,11 @@ import {
   contactMethodForHref,
   decodeAuthEvent,
   encodeAuthEvent,
+  analyticsAccountType,
+  generationKindForUrl,
   identifyUser,
   trackEvent,
+  trackEventOnce,
 } from '../gtag'
 
 const NOW = Date.parse('2026-09-14T10:00:00Z')
@@ -93,5 +96,46 @@ describe('dataLayer shim', () => {
       { account_type: 'staff' },
     ])
     expect(Array.from(layer[2] as ArrayLike<unknown>)).toEqual(['set', { user_id: 'user-123' }])
+  })
+})
+
+describe('ENG-2252 free-to-paid events', () => {
+  afterEach(() => {
+    delete window.dataLayer
+    window.localStorage.clear()
+  })
+
+  const pushed = () => (window.dataLayer ?? []).map((entry) => Array.from(entry as ArrayLike<unknown>))
+
+  it('labels accounts the free-plan gate blocked, so reports can leave out throwaway sign-ups', () => {
+    expect(analyticsAccountType(true, true)).toBe('staff')
+    expect(analyticsAccountType(false, true)).toBe('blocked')
+    expect(analyticsAccountType(false)).toBe('client')
+  })
+
+  it('sends the plan as a user property', () => {
+    identifyUser('user-1', false, { plan: 'free', freeUsageBlocked: false })
+    expect(pushed()[0]).toEqual(['set', 'user_properties', { account_type: 'client', plan: 'free' }])
+  })
+
+  it('leaves the account properties alone when a layout does not know the plan', () => {
+    identifyUser('user-1', false)
+    expect(pushed()).toEqual([['set', { user_id: 'user-1' }]])
+  })
+
+  it('names the studio from the submit path', () => {
+    expect(generationKindForUrl('/api/v1/ai-images')).toBe('image')
+    expect(generationKindForUrl('/api/v1/ai-videos')).toBe('video')
+    expect(generationKindForUrl('/api/audio-scenes')).toBe('other')
+  })
+
+  it('reports a once-only event a single time per key', () => {
+    trackEventOnce('usage_limit_reached', '2026-11-29', { plan: 'free' })
+    trackEventOnce('usage_limit_reached', '2026-11-29', { plan: 'free' })
+    trackEventOnce('usage_limit_reached', '2026-12-06', { plan: 'free' })
+    expect(pushed()).toEqual([
+      ['event', 'usage_limit_reached', { plan: 'free' }],
+      ['event', 'usage_limit_reached', { plan: 'free' }],
+    ])
   })
 })

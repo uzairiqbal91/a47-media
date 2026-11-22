@@ -91,7 +91,8 @@ vi.mock('@/lib/content/carousel-photo-desk-search', () => ({ runPhotoDeskSearch:
 vi.mock('@/lib/content/carousel-entity-classifier', () => ({
   classifyCarouselEntities: async ({ phrases }: { phrases: string[] }) => {
     const { carouselEntityKey } = await import('@/lib/content/carousel-subject-requirement')
-    return { status: 'classified', kinds: Object.fromEntries(phrases.map((phrase) => [carouselEntityKey(phrase), 'other'])) }
+    // ENG-2231 — except the one real person a picture-note test names.
+    return { status: 'classified', kinds: Object.fromEntries(phrases.map((phrase) => [carouselEntityKey(phrase), /mattar al tayer/i.test(phrase) ? 'person' : 'other'])) }
   },
 }))
 vi.mock('@/lib/ai/seedream', async (original) => ({
@@ -861,6 +862,32 @@ describe('ENG-921 — a photo asked for in chat, on the slides a repaint paints'
     // Review round 1 — the matcher reads their subject on the slide too.
     // ENG-2061 — and a frame that does not show it cannot cover the slide.
     expect((search as unknown as { slides: Array<{ position: number; body?: string }> }).slides).toEqual([{ position: 2, headline: 'Headline 2', body: 'Body copy for slide 2.\nPhoto wanted: Blue Line train', photoWanted: 'Blue Line train' }])
+  })
+
+  it('ENG-2231 closing-slide gap — a picture note naming a person on a slide with no picture box takes the likeness and its hold', async () => {
+    // Staging 22 Nov (variant 3a78f758): Fix slides on the closing slide, whose layout has no picture box and
+    // which the photo desk skips, with a note naming Mattar Al Tayer — the painter drew him with no hold.
+    profile = DEFAULT_CAROUSEL_STYLE_PROFILE
+    try {
+      const copy = copyWith({ 4: { kind: 'search_again', subject: 'a real photo of Mattar Al Tayer, Director-General of Dubai RTA', excludePages: [], triedQueries: [] } })
+      const context = await loadHtmlCarouselContext('run-1', chatClient(copy), WS, {
+        contentAssetModel: 'gpt-image-2.5-flare',
+        photoDesk: true,
+        repaintOnly: [4],
+        carouselCopyOverride: copy,
+      })
+      const fourth = context!.input.slides[3]
+      // Outside the picture flow: no desk record, no story picture — the path that skipped the check.
+      expect(fourth.asset.photoDesk).toBeUndefined()
+      expect(fourth.asset.assetType).toBe('typographic_fallback')
+      expect(fourth.asset.reasonCodes).toContain('ai_person_likeness')
+      expect(fourth.asset.personLikeness).toEqual({ names: ['Mattar Al Tayer'], depiction: 'photo_real' })
+      expect(fourth.asset.pictureNoteChecked).toBe(true)
+      // The kept slides decide nothing here, and carry no note.
+      for (const slide of context!.input.slides.slice(0, 3)) expect(slide.asset.pictureNoteChecked).toBeUndefined()
+    } finally {
+      profile = PICTURE_PROFILE
+    }
   })
 
   it('ENG-977 fix-up — on a deck whose operator said "no web search", asking in chat to search again is their newer word: the desk searches', async () => {

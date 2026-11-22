@@ -60,6 +60,26 @@ export function isModerationRefusal(message: string): boolean {
   )
 }
 
+/**
+ * ENG-2231 PR B — the edit fallback's reading of an editor's DECLINE (`image-edit-fallback.ts`), kept here beside the
+ * ladder's so there is one place that says what a refusal looks like. It also reads Gemini's `PROHIBITED_CONTENT`, a
+ * Seedream copyright refusal and a "content filter" reply, which the ladder's {@link isModerationRefusal} files as
+ * availability.
+ */
+export const IMAGE_DECLINE_REASON = /moderat|safety|blocked|refus|declin|content.?policy|PolicyViolation|sensitive|content.?filter|copyright|PROHIBITED/i
+
+/**
+ * ENG-2231 PR B — did the image model REFUSE this picture (on content grounds), by either reading? Used where a
+ * refusal may be answered by a second model: today only a likeness of a named real person (Andre, 22 Nov). The
+ * ladder keeps {@link isModerationRefusal}: widening it would stop ladders that today fall through on availability.
+ */
+export function isImageRefusal(error: unknown): boolean {
+  if (!error) return false
+  if ((error as { name?: string }).name === 'GraphicModerationError') return true
+  const message = error instanceof Error ? error.message : String(error)
+  return isModerationRefusal(message) || IMAGE_DECLINE_REASON.test(message)
+}
+
 /** The status sentences the image clients write, and only those — a bare 3-digit number is not one. */
 const STATUS_PATTERNS: RegExp[] = [
   /Seedream API error (\d{3})\b/, // seedream.ts

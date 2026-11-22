@@ -184,6 +184,24 @@ describe('make_ad opening line (ENG-2070)', () => {
     expect(starts[1]?.input.idempotencyKey).toBe(starts[0]?.input.idempotencyKey)
   })
 
+  it('ENG-2243: a start refused by the videos-at-once limit is passed back as that, and its retry keeps the key', async () => {
+    const { deps, starts } = harness()
+    const cents = quoted((await makeAd('publisher', { productUrl: PRODUCT_URL }, harness().deps)).text).cents
+    const busy = vi.mocked(deps.startOne!)
+    busy.mockResolvedValueOnce({
+      text: 'You already have 2 videos generating. Please wait for one to finish.',
+      error: true,
+      videoLimit: true,
+    })
+    const refused = await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, idempotencyKey: 'automation-run-1' }, deps)
+    expect(refused).toMatchObject({ error: true, videoLimit: true })
+    expect(refused.text).toContain('Please wait for one to finish.')
+    const retried = await makeAd('publisher', { productUrl: PRODUCT_URL, confirmedUsageCents: cents, idempotencyKey: 'automation-run-1' }, deps)
+    expect(retried.text).toContain('Started 1 ad.')
+    expect(starts).toHaveLength(1)
+    expect(busy.mock.calls[1]?.[1].idempotencyKey).toBe(busy.mock.calls[0]?.[1].idempotencyKey)
+  })
+
   it('a line that was not written falls back to the product name, or to the brand claim when there is one', async () => {
     const plain = harness({ lines: [[null]] })
     expect(quoted((await makeAd('publisher', { productUrl: PRODUCT_URL }, plain.deps)).text).hooks).toEqual(["Men's Tree Runner."])

@@ -31,7 +31,8 @@ import {
   EXTRA_USAGE_AMOUNTS_USD,
   EXTRA_USAGE_CEILING_CENTS,
   EXTRA_USAGE_VALID_MONTHS,
-  PAID_PLANS,
+  OFFERED_PLANS,
+  isPaidPlan,
   paidPlanInfo,
   usageTimesFree,
   usageVsFreeLabel,
@@ -40,6 +41,7 @@ import {
 } from '@/lib/billing/plans'
 import type { BillingStatus } from '@/lib/billing/status-types'
 import { PlainButton } from '@/components/ui/plain-button'
+import { setAnalyticsPlan, trackEvent, trackEventOnce } from '@/lib/analytics/gtag'
 
 
 const PROMO_CODE_HINT = 'Have a promo code? You can enter it on the payment page.'
@@ -138,27 +140,47 @@ export function BillingTab() {
 
   useEffect(() => { void loadBilling() }, [loadBilling])
 
+  // ENG-2252: someone without a plan saw the plan cards — once a day per browser.
+  const seesPlans = billing !== null && usage !== null && billing.planState !== 'active' && billing.planState !== 'paused' && !isStaff
+  useEffect(() => {
+    if (seesPlans) trackEventOnce('view_plans', new Date().toISOString().slice(0, 10), usage?.plan ? { plan: usage.plan } : {})
+  }, [seesPlans, usage?.plan])
+
   useEffect(() => {
     const success = searchParams.get('success')
     if (success) {
+      if (success === 'plan') {
+        // No value: a promo code can change what was charged, and the page can't see it.
+        // The Checkout Session id makes it once per purchase and lets GA de-duplicate it.
+        const plan = searchParams.get('plan')
+        const sessionId = searchParams.get('session_id')
+        if (isPaidPlan(plan) && sessionId) {
+          trackEventOnce('purchase', sessionId, { plan, transaction_id: sessionId })
+          setAnalyticsPlan(plan)
+        }
+      }
       toast.message(success === 'plan' ? 'Thanks — your plan is starting. It can take a few seconds to show.' : 'Thanks — your extra usage is on its way.')
       void refresh()
       void loadBilling()
       router.replace('/dashboard/settings?tab=billing')
     } else if (searchParams.get('cancelled') === 'true') {
+      trackEvent('checkout_cancelled')
       toast.message('Checkout cancelled. No charges were made.')
       router.replace('/dashboard/settings?tab=billing')
     }
   }, [searchParams, router, refresh, loadBilling])
 
-  const go = async (key: string, path: string, body?: unknown) => {
+  const go = async (key: string, path: string, body?: unknown, onCheckoutUrl?: () => void) => {
     if (busy) return
     setBusy(key)
     setError(null)
     try {
       const result = await postForUrl(path, body)
       if (result.error) setError(result.error)
-      else if (result.url) window.location.href = result.url
+      else if (result.url) {
+        onCheckoutUrl?.()
+        window.location.href = result.url
+      }
     } catch {
       setError('Something went wrong. Try again.')
     } finally {
@@ -245,8 +267,8 @@ export function BillingTab() {
               <p className="text-base text-foreground"><span className="font-semibold">Free</span> · a little usage every week</p>
             )}
             <p className="text-sm text-muted-foreground">One plan per person, billed monthly. Your week starts the day your plan starts.</p>
-            <ul role="list" aria-label="Plans" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              {PAID_PLANS.map((p) => (
+            <ul role="list" aria-label="Plans" className="grid gap-3 sm:grid-cols-3">
+              {OFFERED_PLANS.map((p) => (
                 <li key={p.plan} className="min-w-0">
                   <PlainButton
                     type="button"
@@ -272,7 +294,10 @@ export function BillingTab() {
                   type="button"
                   className="min-h-11"
                   disabled={busy !== null}
-                  onClick={() => void go('plan', '/api/checkout/session', { kind: 'plan', plan: selected.plan })}
+                  onClick={() => void go('plan', '/api/checkout/session', { kind: 'plan', plan: selected.plan }, () => {
+                    // Only once Stripe gave a checkout page, so a refused checkout is not counted.
+                    trackEvent('begin_checkout', { plan: selected.plan, value: selected.monthlyCents / 100, currency: 'USD' })
+                  })}
                 >
                   {busy === 'plan' ? 'Opening checkout…' : `Continue to secure payment — ${usd(selected.monthlyCents)}/month`}
                 </Button>

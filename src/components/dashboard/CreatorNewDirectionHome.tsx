@@ -12,13 +12,15 @@ import { HomeRecipeDialog, variationFor } from '@/components/home/home-recipe-di
 import { saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import { VIDEO_STUDIO_TEMPLATES } from '@/lib/dashboard/video-studio-templates'
 import {
-  HOME_VIDEO_MODEL,
   HomeGenerateError,
   generateHomeMedia,
+  homeVideoChoice,
   type HomeGenerateMode,
   type HomeGenerateSuccess,
 } from '@/lib/dashboard/home-generate'
-import { getDefaultOptions } from '@/lib/ai/ai-video-models'
+import { useOptionalCreditBalance } from '@/components/credits/credit-balance-context'
+import { freeVideoChoice, shareOfWeekLabel } from '@/lib/usage/free-first-video'
+import Link from 'next/link'
 import { EXAMPLE_MEDIA, EXAMPLES } from '@/components/landing/landing-data'
 import {
   type InspirationItem,
@@ -227,7 +229,14 @@ export function CreatorNewDirectionHome({
   const [submitting, setSubmitting] = useState(false)
   const [activeMode, setActiveMode] = useState<HomeGenerateMode>('image')
   const [error, setError] = useState('')
+  const [outOfUsage, setOutOfUsage] = useState(false)
   const [result, setResult] = useState<HomeGenerateSuccess | null>(null)
+  const [heroType, setHeroType] = useState<HeroType>('video')
+  // ENG-2249: a free user's video is one their week can pay for, and they see its share first.
+  const usage = useOptionalCreditBalance()?.usage ?? null
+  const freeVideo = freeVideoChoice(usage)
+  const videoChoice = homeVideoChoice(freeVideo)
+  const videoShare = freeVideo && usage ? shareOfWeekLabel(freeVideo.cents, usage) : null
   const submittingRef = useRef(false)
   const starters = STARTER_CLIPS
   const ugc = UGC_CLIPS
@@ -239,11 +248,13 @@ export function CreatorNewDirectionHome({
     submittingRef.current = true
     setSubmitting(true)
     setError('')
+    setOutOfUsage(false)
     setResult(null)
-    void generateHomeMedia(mode, prompt)
+    void generateHomeMedia(mode, prompt, videoChoice)
       .then((job) => setResult(job))
       .catch((cause: unknown) => {
         setError(cause instanceof HomeGenerateError ? cause.message : 'Could not generate that. Try again.')
+        setOutOfUsage(cause instanceof HomeGenerateError && cause.code === 'usage')
       })
       .finally(() => {
         submittingRef.current = false
@@ -258,8 +269,8 @@ export function CreatorNewDirectionHome({
       saveCreationPrefill({
         mode: 'video',
         prompt: job.prompt,
-        model: HOME_VIDEO_MODEL,
-        options: getDefaultOptions(HOME_VIDEO_MODEL),
+        model: videoChoice.model,
+        options: videoChoice.options,
       })
     } else {
       saveCreationPrefill({ mode: 'image', prompt: job.prompt, sourceImageId: job.id })
@@ -289,14 +300,24 @@ export function CreatorNewDirectionHome({
           labelledBy={HERO_TITLE_ID}
           onCreate={createFromHero}
           busy={submitting}
-          helperText="Create saves it to Library. You stay on Home."
+          onTypeChange={setHeroType}
+          helperText={heroType === 'video' && videoShare
+            ? `${videoShare}. Create saves it to Library. You stay on Home.`
+            : 'Create saves it to Library. You stay on Home.'}
         />
       </HomeHero>
 
       {(submitting || error || result) && (
         <div role="status" aria-live="polite" className="mx-auto mt-6 w-full max-w-[856px] rounded-card border border-stage-border bg-stage-card px-6 py-4">
           {submitting && <p className="type-body-md text-stage-foreground">Making your {MODE_NOUN[activeMode]}… It will land in Library.</p>}
-          {error && <p className="type-body-md text-destructive">{error}</p>}
+          {error && (
+            <p className="type-body-md text-destructive">
+              {error}
+              {outOfUsage && (
+                <> <Link href="/dashboard/settings?tab=billing" className="font-semibold underline">See plans</Link></>
+              )}
+            </p>
+          )}
           {result && !submitting && (
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="type-body-md text-stage-foreground">Saved to Library.</p>

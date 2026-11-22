@@ -423,6 +423,20 @@ describe('ENG-1358 — a slide whose picture is a photo-style AI picture is labe
     }])
   })
 
+  it('ENG-2231 — an AI image of a named real person never says "no people"', () => {
+    const slide = {
+      position: 2,
+      photo_desk: { outcome: 'no_photo_passed', considered: 0, rejected: [] },
+      picture_register: 'photographic',
+      reason_codes: ['photo_desk_no_photo_artwork', 'ai_person_likeness'],
+      content_asset: { asset_type: 'typographic_fallback', reason_code: 'no_semantic_image_match', reason_codes: ['photo_desk_no_photo_artwork'] },
+    }
+    const [reason] = slidePhotoReasons(painted([slide]))
+    expect(reason.outcome).toBe('ai_photo_style')
+    expect(reason.why).toContain('AI made an image of the real person it names')
+    expect(reason.why).not.toContain('no people')
+  })
+
   it('a layered slide with a photo-style story picture too; an illustration or a text-only slide is not', () => {
     const layered = {
       render_metadata: {

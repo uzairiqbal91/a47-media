@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { seedanceChargeLine, seedanceChargePending, seedanceEditNote, seedanceReadyToast } from '@/lib/ai/seedance-charge-note'
+import { seedanceChargeLine, seedanceChargePending, seedanceEditNote, seedanceReadyToast, seedanceSoundNote } from '@/lib/ai/seedance-charge-note'
 
 // ENG-1334: settlement rewrites credit_cost to the final charge; heldUsageCents keeps the hold.
 const settled = {
@@ -71,5 +71,12 @@ describe('the edit note in the video panel (ENG-1730)', () => {
     expect(seedanceEditNote({ seedanceEditRetry: 'true' })).toBeNull()
     expect(seedanceEditNote({})).toBeNull()
     expect(seedanceEditNote(null)).toBeNull()
+  })
+
+  it('ENG-2247: says a video resent without music was made again without it, at no extra charge', () => {
+    expect(seedanceSoundNote({ seedanceCopyrightRetry: true })).toMatch(/made again without music\. No extra charge\./)
+    expect(seedanceSoundNote({})).toBeNull()
+    const toast = seedanceReadyToast({ ...settled, duration_sec: 15, options: { heldUsageCents: 1197, seedanceCopyrightRetry: true } })
+    expect(toast?.description).toContain('made again without music')
   })
 })

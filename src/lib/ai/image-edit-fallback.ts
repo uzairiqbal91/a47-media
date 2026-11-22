@@ -23,6 +23,7 @@ import sharp from 'sharp'
 import { callGeminiImageGen } from './gemini-image'
 import { GPT_IMAGE_25_FLARE_OPENROUTER_MODEL, callOpenRouterImageGen } from './openrouter'
 import type { CostAttribution } from './usage-meter'
+import { IMAGE_DECLINE_REASON } from './image-failure-class'
 import { seedreamEditAreas, seedreamEditInstruction, textBlockPointTarget, type SeedreamAreaSelection, type SeedreamBoundingBoxSelection, type SeedreamEditSelection } from '@/lib/content/carousel-seedream-edit'
 
 export interface ImageEditFallbackModel {
@@ -44,11 +45,10 @@ export class ImageEditFallbackExhaustedError extends Error {
   }
 }
 
-const REFUSAL_REASON = /moderat|safety|blocked|refus|declin|content.?policy|PolicyViolation|sensitive|content.?filter|copyright|PROHIBITED/i
 
 /** True when at least one fallback editor DECLINED (not just failed): the card may say "refused". PURE. */
 export function anyEditorRefused(reasons: ReadonlyArray<{ reason: string }>): boolean {
-  return reasons.some((item) => REFUSAL_REASON.test(item.reason))
+  return reasons.some((item) => IMAGE_DECLINE_REASON.test(item.reason))
 }
 
 /** GPT Image's 4.5 MB per-reference cap, with room for base64 overhead elsewhere. */

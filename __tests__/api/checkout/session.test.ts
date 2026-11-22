@@ -64,7 +64,7 @@ function mockHappyPath() {
   expireSession.mockResolvedValue({})
 }
 
-function checkoutRequest(body: unknown = { kind: 'plan', plan: 'creator' }, headers: Record<string, string> = {}): Request {
+function checkoutRequest(body: unknown = { kind: 'plan', plan: 'editor' }, headers: Record<string, string> = {}): Request {
   return new Request('http://localhost/api/checkout/session', {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...headers },
@@ -95,7 +95,7 @@ describe('POST /api/checkout/session — return URL host (ENG-28)', () => {
   it('uses x-forwarded-host + x-forwarded-proto verbatim', async () => {
     const res = await POST(checkoutRequest(undefined, { 'x-forwarded-host': 'a47media.com', 'x-forwarded-proto': 'https' }))
     expect(res.status).toBe(200)
-    expect(sessionArgs().success_url).toBe('https://a47media.com/dashboard/settings?tab=billing&success=plan')
+    expect(sessionArgs().success_url).toBe('https://a47media.com/dashboard/settings?tab=billing&success=plan&plan=editor&session_id={CHECKOUT_SESSION_ID}')
   })
 
   it('defaults proto to http for localhost and falls back through the env chain', async () => {
@@ -123,8 +123,15 @@ describe('POST /api/checkout/session — plans', () => {
     expect(createCustomer).not.toHaveBeenCalled()
   })
 
+  it('refuses Creator, which is no longer sold (ENG-2258)', async () => {
+    const res = await POST(checkoutRequest({ kind: 'plan', plan: 'creator' }))
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toMatch(/no longer offered/)
+    expect(createCustomer).not.toHaveBeenCalled()
+  })
+
   it('creates the Stripe customer once, keyed on the person', async () => {
-    await POST(checkoutRequest({ kind: 'plan', plan: 'creator' }))
+    await POST(checkoutRequest({ kind: 'plan', plan: 'editor' }))
     expect(createCustomer).toHaveBeenCalledWith(
       expect.objectContaining({ metadata: { publisher_id: 'user-1' } }),
       { idempotencyKey: 'a47-customer-user-1' },

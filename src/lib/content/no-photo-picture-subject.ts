@@ -46,3 +46,58 @@ export const PERSON_SKETCH_KEEP_DRAWN_CLOSING_NOTE = 'THE PICTURE STAYS A HAND-D
 
 /** ENG-2233 PR B — how a real person is drawn when the operator asked for it. */
 export const PERSON_SKETCH_RULE = 'THE REAL PERSON, AS A SKETCH (the editor asked for it): this picture may show the real person the slide names, drawn as a clearly hand-drawn sketch or illustration (visible pencil, ink or brush lines and simplified shading), never photoreal and never a likeness that could pass for a photograph. A neutral, respectful portrait or pose: no caricature, and no actions, props, places or company the story does not state.'
+
+/**
+ * ENG-2231 (Andre, 22 Nov) — a slide whose words, or an editor's picture note, name a real person, with no real
+ * photo of them found: the picture shows THAT person, as close to how they really look as the model can. In a
+ * photographic deck it is photo-real; in a drawn deck it is drawn in the deck's style. Either way the slide carries a
+ * small "AI-generated image" label (the image providers' policies ask for disclosure) and this code, which HOLDS the piece for a person before any unattended publish (`publish-headless.ts`), and
+ * the caption says "Some images are AI-generated.".
+ */
+export const AI_PERSON_LIKENESS_CODE = 'ai_person_likeness'
+/** ENG-2231 review — the slide's picture note names someone the classifier could not place: banned from the picture, held. */
+export const PICTURE_NOTE_PERSON_UNCONFIRMED_CODE = 'picture_note_person_unconfirmed'
+/** ENG-2231 — a likeness slide whose small "AI-generated image" label could not be stamped. */
+export const AI_IMAGE_LABEL_FAILED_CODE = 'ai_image_label_failed'
+/**
+ * ENG-2231 PR B — a review NOTE, never a hold: every image model refused to make the person (or the second had no
+ * time), so the slide shows no person and no longer carries `ai_person_likeness`.
+ */
+export const AI_PERSON_LIKENESS_REFUSED_CODE = 'ai_person_likeness_refused'
+
+/** ENG-2231 — how the likeness is made: photo-real on a photographic deck, drawn on a drawn one. */
+export type PersonLikenessDepiction = 'photo_real' | 'drawn'
+
+/** ENG-2231 — the people a likeness shows, as one phrase ("Mattar Al Tayer", "A and B"). */
+export function personLikenessNames(names: readonly string[]): string {
+  const list = [...new Set(names.map((name) => name.trim()).filter(Boolean))]
+  if (list.length <= 1) return list[0] ?? 'the person the slide names'
+  return `${list.slice(0, -1).join(', ')} and ${list.at(-1)}`
+}
+
+/**
+ * ENG-2231 — what a likeness picture may show, said the same in the story-picture prompt and the painter's. The
+ * limits are the sketch rule's: a neutral, respectful portrait, nothing the story does not state.
+ */
+export function personLikenessRule(names: readonly string[], depiction: PersonLikenessDepiction): string {
+  const who = personLikenessNames(names)
+  const look = depiction === 'photo_real'
+    ? `photo-real, as close to how ${who} really looks as you can: their real face, build, age and usual style of dress`
+    : `drawn in this carousel's own illustration style, recognisably ${who}, never photoreal`
+  return `THE REAL PERSON (no real photo of them was found, and the slide or an editor asked for them): this picture shows ${who}, ${look}. A neutral, respectful portrait or head-and-shoulders view: no caricature, and no actions, props, places or company the story does not state. Anyone else in it is anonymous and incidental. No invented writing.`
+}
+
+/**
+ * ENG-2231 — the painter's last word on a slide showing a real person's likeness: the person stays in the picture,
+ * as the rule above says, whatever the no-person lines earlier in the prompt or STYLE's description say.
+ */
+export function personLikenessClosingNote(names: readonly string[], depiction: PersonLikenessDepiction, fromContent: boolean): string {
+  const who = personLikenessNames(names)
+  const source = fromContent
+    ? `The CONTENT picture shows ${who}: keep them as it shows them`
+    : `Where STYLE shows a picture, this slide's picture shows ${who}`
+  const look = depiction === 'photo_real'
+    ? 'photo-real, as close to how they really look as you can'
+    : 'drawn in this carousel\'s illustration style, never photoreal'
+  return `THE PICTURE SHOWS ${who.toUpperCase()}: ${source}, ${look}. This overrides any earlier line that says no people or no identifiable person for this picture. A neutral, respectful portrait: no caricature, no actions, props or places the story does not state, no invented writing. Keep this slide's words, typefaces and layout as STYLE sets them.`
+}

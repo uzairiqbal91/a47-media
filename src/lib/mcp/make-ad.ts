@@ -40,6 +40,11 @@ import {
   type AdProductFacts,
 } from '@/lib/ads/ads-from-product-link'
 import type { AdBrief } from '@/lib/ads/plan-ad'
+import {
+  adVideoForceFailEnabled,
+  productLinkRequestsAdVideoFail,
+  stripAdVideoForceFailQuery,
+} from '@/lib/ads/force-ad-video-fail'
 import { NO_PRODUCT_IMAGE, readProductFacts } from '@/lib/ads/read-product-link'
 import { resolvePersonalBrandKit } from '@/lib/brand/personal-brand-kit'
 import { chooseAdBrandWorkspace, type AdBrandWorkspace } from '@/lib/mcp/ad-brand-workspace'
@@ -96,7 +101,11 @@ export type AdVoiceLook = { voice: AdHookVoice | null; palette: string[] }
 
 type FactRead = (url: string, publisherId: string) => Promise<{ ok: true; facts: AdProductFacts } | { ok: false; message: string }>
 type BrandRead = (publisherId: string, workspaceId: string | null) => Promise<AdBrandLook | null>
-type StartOne = (publisherId: string, input: McpVideoStartInput) => Promise<MediaLinkResult>
+type StartOne = (
+  publisherId: string,
+  input: McpVideoStartInput,
+  extra?: { forceAdCopyrightWorkspaceId?: string },
+) => Promise<MediaLinkResult>
 type SaveCaptions = (
   publisherId: string,
   generationId: string,
@@ -135,6 +144,8 @@ export type MakeAdDeps = {
   writeHooks?: HookWrite
   /** ENG-2227: the brand workspace's saved ad music line, or null. */
   loadMusic?: (workspaceId: string | null) => Promise<string | null>
+  /** ENG-2217: whether this brand workspace is a test workspace. Default reads client_workspaces.is_test. */
+  workspaceIsTest?: (workspaceId: string) => Promise<boolean>
 }
 
 const HEX = /^#[0-9a-fA-F]{6}$/
@@ -451,11 +462,21 @@ function asked(text: string): MediaLinkResult {
   return { text }
 }
 
+async function brandWorkspaceIsTest(workspaceId: string): Promise<boolean> {
+  const service = await createServiceClient()
+  const { data, error } = await service.from('client_workspaces').select('is_test').eq('id', workspaceId).maybeSingle()
+  if (error) return false
+  return data?.is_test === true
+}
+
 export async function makeAd(
   publisherId: string,
   input: MakeAdInput,
   deps: MakeAdDeps = {},
 ): Promise<MediaLinkResult> {
+  const forceRequested = productLinkRequestsAdVideoFail(input.productUrl)
+  const productUrl = stripAdVideoForceFailQuery(input.productUrl)
+  if (productUrl !== input.productUrl) input = { ...input, productUrl }
   const request = resolveMakeAdRequest(input)
   if (!request.ok) return asked(request.ask)
   const refused = await reelModeRefusal(publisherId, input.mode, deps.lookupActor)
@@ -479,6 +500,11 @@ export async function makeAd(
   if (!chosen.ok) return chosen.reason === 'ask' ? asked(chosen.text) : failed(chosen.text)
   const workspaceId = chosen.workspaceId
   const brandLine = chosen.name ? `Brand: ${chosen.name}.\n` : ''
+  let forceWorkspaceId: string | undefined
+  if (forceRequested && adVideoForceFailEnabled() && workspaceId) {
+    const isTest = await (deps.workspaceIsTest ?? brandWorkspaceIsTest)(workspaceId)
+    if (isTest) forceWorkspaceId = workspaceId
+  }
 
   const loadMusic = deps.loadMusic ?? defaultLoadMusic
   const [read, brand, voiceLook, savedMusic] = await Promise.all([
@@ -594,7 +620,11 @@ export async function makeAd(
   for (const [index, video] of charge.inputs.entries()) {
     let result: MediaLinkResult
     try {
-      result = await startOne(publisherId, { ...video, references: [reference] })
+      result = await startOne(
+        publisherId,
+        { ...video, references: [reference] },
+        forceWorkspaceId ? { forceAdCopyrightWorkspaceId: forceWorkspaceId } : undefined,
+      )
     } catch (error) {
       console.error('[mcp/make-ad] start failed', {
         publisherId,

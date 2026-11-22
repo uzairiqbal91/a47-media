@@ -197,7 +197,10 @@ describe('POST /api/ai-videos idempotency and caps (ENG-1781)', () => {
 
     const response = await POST(request({}))
     expect(response.status).toBe(429)
-    expect((await response.json()).error).toMatch(/already have 2 videos generating/)
+    const body = await response.json()
+    expect(body.error).toMatch(/already have 2 videos generating/)
+    // ENG-2243: an ad automation reads this code and waits for a free slot.
+    expect(body.code).toBe('VIDEO_ACTIVE_CAP')
     expect(setup.called('deduct_credits')).toBe(false)
     expect(setup.rpcs.find(call => call.fn === 'claim_media_generation_request')?.args).toMatchObject({
       p_kind: 'video',
@@ -213,7 +216,9 @@ describe('POST /api/ai-videos idempotency and caps (ENG-1781)', () => {
 
     const response = await POST(request({}))
     expect(response.status).toBe(429)
-    expect((await response.json()).error).toMatch(/hourly limit/)
+    const body = await response.json()
+    expect(body.error).toMatch(/hourly limit/)
+    expect(body.code).toBeUndefined()
     expect(setup.called('deduct_credits')).toBe(false)
   })
 

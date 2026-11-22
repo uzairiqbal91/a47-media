@@ -1,4 +1,4 @@
-import { NO_PHOTO_NO_INVENTED_WRITING, NO_PHOTO_NO_PEOPLE, NO_PHOTO_STORY_SUBJECT } from '@/lib/content/no-photo-picture-subject'
+import { NO_PHOTO_NO_INVENTED_WRITING, NO_PHOTO_NO_PEOPLE, NO_PHOTO_STORY_SUBJECT, personLikenessNames, personLikenessRule } from '@/lib/content/no-photo-picture-subject'
 import { aspectRatioLabel } from '@/lib/media/aspect-ratio-label'
 import type { BrandColorSource } from '@/lib/brand/brand-color-overrides'
 import type {
@@ -6,7 +6,7 @@ import type {
   CarouselRenderInput,
   CarouselRenderSlide,
 } from '@/lib/content/carousel-render-contract'
-import { isNamedPersonSlideAsset } from '@/lib/content/carousel-render-contract'
+import { isNamedPersonSlideAsset, personLikenessOf } from '@/lib/content/carousel-render-contract'
 import { paintsNoPictureByRequest, type NoPhotoPictureRegister } from '@/lib/content/carousel-qa-snapshot'
 import { isDeckReference, slideShowsBrandMark, type CarouselReferenceManifest } from '@/lib/content/carousel-reference-manifest'
 import type { GraphicWordCheck } from '@/lib/content/graphic-word-check'
@@ -742,7 +742,25 @@ export const NO_PHOTO_PHOTOGRAPHIC_PICTURE_RULE = `- PHOTOGRAPHIC STYLE, AI-MADE
  * honesty rule; a painted "protest photo" and a photoreal minister with a Medicare card are in the
  * 28 Sep audit). On a slide whose figure ban holds, the picture has no people at all.
  */
-export function noContentPictureRule(options: { figureBan?: boolean; register?: NoPhotoPictureRegister } = {}): string {
+export function noContentPictureRule(options: {
+  figureBan?: boolean
+  register?: NoPhotoPictureRegister
+  /**
+   * ENG-2231 (Andre, 22 Nov) — the real people this slide's picture shows as a likeness (no real photo of them
+   * passed): photo-real in the photographic register, drawn in the illustration one. Replaces the no-person lines.
+   */
+  likenessNames?: readonly string[]
+} = {}): string {
+  const likeness = (options.likenessNames ?? []).filter(Boolean)
+  // ENG-2231 — a likeness slide: the picture is the named person, as close to them as the model can.
+  if (likeness.length > 0) {
+    const depiction = options.register === 'photographic' ? 'photo_real' as const : 'drawn' as const
+    return [
+      `- NO CONTENT REFERENCE IS AVAILABLE: no real photo of ${personLikenessNames(likeness)} was found, so this slide's picture is your likeness of them. Do not add any other identifiable person.`,
+      `- KEEP STYLE'S PICTURE: where STYLE carries a photograph, illustration, collage or other artwork, this slide carries a picture in the same place, at the same scale and framing, in STYLE's ${depiction === 'photo_real' ? 'light and colours' : 'colours and treatment'}, showing ${personLikenessNames(likeness)}. Where STYLE has no picture, keep this slide as STYLE is.`,
+      `- ${personLikenessRule(likeness, depiction)}`,
+    ].join('\n')
+  }
   // ENG-1358 — the photographic register: STYLE's picture is kept, as a photo-style image of things
   // with no people at all (the figure ban is then always on), no writing and no real places.
   if (options.register === 'photographic') {
@@ -1814,7 +1832,7 @@ ${params.photoRules?.contentAuthority ?? '- CONTENT is the factual photographic 
 - If no LOGO reference exists, leave the logo area empty. Never invent one.
 ${logoPlacementRule(manifest, canvas, trim)}${hasDeckAnchor ? `${DECK_ANCHOR_RULE}\n` : ''}${hasDeckAnchor && styleShowsNoDecoration(input.styleProfile, manifest) ? `${NO_DECORATION_RULE}\n` : ''}${hasBodyType ? `${BODY_TYPE_RULE}\n` : ''}${hasDeckAnchor && params.pictureSubject && !textOnly ? `${pictureSubjectRule(params.pictureSubject)}\n` : ''}${textOnly
   ? NO_ILLUSTRATIONS_TEXT_ONLY_RULE
-  : params.photoRules ? params.photoRules.picture : hasContentReference ? '' : noContentPictureRule({ figureBan: namedPerson, register: params.pictureRegister })}
+  : params.photoRules ? params.photoRules.picture : hasContentReference ? '' : noContentPictureRule({ figureBan: namedPerson, register: params.pictureRegister, likenessNames: personLikenessOf(slide.asset)?.names })}
 ${namedPerson ? NAMED_PERSON_FIGURE_BAN : ''}
 ${clientCorrectionsBlock(input)}
 ${params.deckConstants ? `${formatCarouselDeckConstants(params.deckConstants)}\n\n` : ''}${typeSizeLine ? `${typeSizeLine}\n\n` : ''}Slide position: ${slide.position} of ${input.slides.length}

@@ -982,6 +982,76 @@ describe('ENG-615 — a refused slide falls back to the HTML template', () => {
     expect(layoutMetrics[0]).not.toHaveProperty('textBackdropPainted')
   })
 
+  describe('ENG-2231 PR B — a likeness its model refused gets ONE other model', () => {
+    const refused = (model = 'gpt-image-2.5-flare') => Object.assign(new Error('rejected by the safety system'), { name: 'GraphicModerationError', model })
+    // ENG-616 — the painter's prompt is a function of the rung that runs.
+    const promptOf = (options: { prompt?: unknown }) => String(typeof options?.prompt === 'function' ? (options.prompt as (model: string) => string)('gpt-image-2.5-flare') : options?.prompt ?? '')
+    const isSlide2 = (options: { prompt?: unknown }) => promptOf(options).includes('Headline 2')
+    const likenessTag = (options: { usageTag?: string }) => options?.usageTag === 'carousel_likeness_second_model'
+
+    /** Slide 2 shows Mattar Al Tayer's likeness (no real photo of him passed); slide 1 is an ordinary slide. */
+    async function likenessDeck() {
+      const harnessed = harness()
+      // This block has no beforeEach: the counts below are about THIS render only.
+      generateImageMock.mockClear()
+      const base = await (loadContextMock as unknown as () => Promise<{ input: CarouselRenderInput } & Record<string, unknown>>)()
+      const slides = base.input.slides.map((slide) => slide.position === 2
+        ? { ...slide, asset: { ...slide.asset, assetType: 'typographic_fallback', reasonCodes: ['photo_desk_no_photo_artwork', 'ai_person_likeness'], personLikeness: { names: ['Mattar Al Tayer'], depiction: 'photo_real' } } }
+        : slide)
+      loadContextMock.mockResolvedValue({ ...base, input: { ...base.input, slides } })
+      return harnessed
+    }
+
+    it('Flare refuses slide 2: Nano Banana Pro alone paints it, it stays held, and the record names both', async () => {
+      const { serviceClient } = await likenessDeck()
+      generateImageMock.mockImplementation(async (options: { usageTag?: string; prompt?: unknown }) => {
+        if (likenessTag(options)) return { bytes: onePixelPng, model: 'nano-banana-pro', fellBackFrom: [], referenceTrace: [] }
+        if (isSlide2(options)) throw refused()
+        return { bytes: onePixelPng, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
+      })
+      await renderAiReferenceCarouselForRun({ runId: 'run-615', serviceClient, expectedWorkspaceId: 'ws-615', referenceMode: 'raw' })
+      const seconds = generateImageMock.mock.calls.map((args) => args[0] as { usageTag?: string; model?: string; fallbackModels?: string[] }).filter(likenessTag)
+      expect(seconds).toHaveLength(1)
+      expect(seconds[0]).toMatchObject({ model: 'nano-banana-pro', fallbackModels: [] })
+      const slide2 = slideMeta().find((slide) => slide.position === 2)!
+      expect(slide2.model).not.toBe('html')
+      expect(slide2.likeness_model_fallback).toEqual({ refused_by: 'gpt-image-2.5-flare', made_by: 'nano-banana-pro' })
+      expect(slide2.reason_codes).toContain('ai_person_likeness')
+      expect(slide2.reason_codes).not.toContain('ai_person_likeness_refused')
+      expect(lastVariant().qaSnapshot.reasonCodes).toContain('ai_person_likeness')
+    })
+
+    it('both models refuse: the template slide shows no person, with the refusal note and no likeness hold', async () => {
+      const { serviceClient } = await likenessDeck()
+      generateImageMock.mockImplementation(async (options: { usageTag?: string; prompt?: unknown }) => {
+        if (likenessTag(options)) throw refused('nano-banana-pro')
+        if (isSlide2(options)) throw refused()
+        return { bytes: onePixelPng, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
+      })
+      await renderAiReferenceCarouselForRun({ runId: 'run-615', serviceClient, expectedWorkspaceId: 'ws-615', referenceMode: 'raw' })
+      const slide2 = slideMeta().find((slide) => slide.position === 2)!
+      expect(slide2.model).toBe('html')
+      expect(slide2.reason_codes).toEqual(expect.arrayContaining(['image_model_refused', 'ai_person_likeness_refused']))
+      expect(slide2.reason_codes).not.toContain('ai_person_likeness')
+      expect(lastVariant().qaSnapshot.reasonCodes).not.toContain('ai_person_likeness')
+      // The template drew the slide without the likeness.
+      const rescued = composeFallbackMock.mock.calls.map((args) => (args[0] as { slide: CarouselRenderSlide }).slide).find((slide) => slide.position === 2)!
+      expect(rescued.asset.personLikeness).toBeUndefined()
+      expect(rescued.asset.figureBan).toBe('slide')
+    })
+
+    it('an ordinary slide refused: never a second model (ENG-615 unchanged)', async () => {
+      const { serviceClient } = await likenessDeck()
+      generateImageMock.mockImplementation(async (options: { usageTag?: string; prompt?: unknown }) => {
+        if (!isSlide2(options) && !likenessTag(options)) throw refused()
+        return { bytes: onePixelPng, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
+      })
+      await renderAiReferenceCarouselForRun({ runId: 'run-615', serviceClient, expectedWorkspaceId: 'ws-615', referenceMode: 'raw' })
+      expect(generateImageMock.mock.calls.filter((args) => likenessTag(args[0] as { usageTag?: string }))).toHaveLength(0)
+      expect(slideMeta().find((slide) => slide.position === 1)!.model).toBe('html')
+    })
+  })
+
   it('ENG-2064: records that the template background already carries the backdrop for its words', async () => {
     const { serviceClient } = harness()
     composeFallbackMock.mockResolvedValue({ composite: onePixelPng, background: onePixelPng, textBackdropPainted: true })

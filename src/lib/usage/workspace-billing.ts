@@ -232,6 +232,68 @@ export async function refundWorkspaceCharge(
   return !error
 }
 
+/**
+ * The ad automation run key (`ad-auto.{id}.{stamp}`) as stored on workspace_usage_events.
+ * make_ad appends `.{16 hex}` and the video start appends `:{slot}` before the claim. Anything else is not this ledger row.
+ */
+const AD_AUTOMATION_USAGE_KEY = /^ad-auto\.([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.(.+)\.([0-9a-f]{16})(?::\d+)?$/i
+
+export function adAutomationUsageDedupeKey(idempotencyKey: string | null | undefined): string | null {
+  if (!idempotencyKey) return null
+  const match = AD_AUTOMATION_USAGE_KEY.exec(idempotencyKey)
+  if (!match) return null
+  return `ad-auto.${match[1]}.${match[2]}`
+}
+
+/**
+ * ENG-2217: an A47-paid ad run records a positive workspace_usage_events row and moves no
+ * client balance (chargeTo is null). When that video fails, mark the row reversed once.
+ * The cents stay non-negative; the table forbids a negative offset. A second call matches
+ * no row because reversed_at is already set. Client-paid runs have no such row.
+ */
+export async function reverseA47AdAutomationUsage(
+  service: SupabaseClient,
+  input: { workspaceId: string; generationId: string },
+): Promise<boolean> {
+  try {
+    const { data: generation, error: generationError } = await service
+      .from('ai_video_generations')
+      .select('media_request_id')
+      .eq('id', input.generationId)
+      .maybeSingle()
+    if (generationError || !generation?.media_request_id) return false
+    const { data: request, error: requestError } = await service
+      .from('media_generation_requests')
+      .select('idempotency_key')
+      .eq('id', generation.media_request_id)
+      .maybeSingle()
+    if (requestError) {
+      console.error('[workspace-billing] ad usage reversal could not read the claim:', requestError.message)
+      return false
+    }
+    const dedupeKey = adAutomationUsageDedupeKey(
+      (request as { idempotency_key?: string | null } | null)?.idempotency_key,
+    )
+    if (!dedupeKey) return false
+    const { data, error } = await service
+      .from('workspace_usage_events')
+      .update({ reversed_at: new Date().toISOString() })
+      .eq('workspace_id', input.workspaceId)
+      .eq('dedupe_key', dedupeKey)
+      .eq('paid_by', 'a47')
+      .is('reversed_at', null)
+      .select('id')
+    if (error) {
+      console.error('[workspace-billing] ad usage reversal failed:', error.message)
+      return false
+    }
+    return Array.isArray(data) && data.length > 0
+  } catch (error) {
+    console.error('[workspace-billing] ad usage reversal threw:', error)
+    return false
+  }
+}
+
 // ── Reading usage left (read-only — no row locks) ────────────────────────────────────────
 
 /**

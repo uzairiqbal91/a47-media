@@ -10,10 +10,11 @@
 import { timingSafeEqual } from 'crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
+import { noteAdAutomationVideoFailed } from '@/lib/automation/ad-video-failed'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { handleVideoCompletion } from '@/lib/storage/handle-video-completion'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
-import { requeueSeedanceEditRefusal } from '@/lib/ai/reconcile-generation-failure'
+import { onFailedTask, requeueSeedanceRefusal } from '@/lib/ai/reconcile-generation-failure'
 import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
 import { byteplusFailureMessage, parseSeedanceDurationSec, pollSeedanceJob } from '@/lib/ai/ai-video-providers'
 import { getKeyForAccount } from '@/lib/ai/byteplus-accounts'
@@ -102,22 +103,25 @@ export async function POST(req: NextRequest) {
     const errBody = body.error && typeof body.error === 'object' ? body.error as Record<string, unknown> : null
     const reason = errBody?.message || errBody?.code || body.message || body.reason
     const errMsg = reason ? byteplusFailureMessage(reason) : `Generation ${status}`
-    // Read as an edit: resend once as an edit at the clip's length, charge kept (ENG-1331).
-    if (await requeueSeedanceEditRefusal(serviceClient, row, errMsg)) {
+    // Read as an edit (ENG-1331), or its music refused as copyright (ENG-2247): resend once, charge kept.
+    // The row was found by this task id; the guards below apply to this task only (ENG-2247).
+    const failedRow = { ...row, external_task_id: taskId }
+    if (await requeueSeedanceRefusal(serviceClient, failedRow, errMsg)) {
       drainPendingJobs(serviceClient).catch(err =>
         console.error('[byteplus-webhook] Background drain failed:', err)
       )
       return NextResponse.json({ received: true, requeued: true })
     }
-    const { data: claimedFail } = await serviceClient
+    const { data: claimedFail } = await onFailedTask(serviceClient
       .from('ai_video_generations')
       .update({ status: 'failed', error_message: errMsg })
       .eq('id', row.id)
-      .eq('status', 'processing')
+      .eq('status', 'processing'), failedRow)
       .select('id')
       .maybeSingle()
     if (claimedFail) {
       await refundVideoCredits(serviceClient, row.id, row.publisher_id, row.credit_cost, errMsg)
+      await noteAdAutomationVideoFailed(serviceClient, { generationId: row.id, errorMessage: errMsg })
     }
     // Reflect the failure into the workspace feed (agent single-scene generations only), but ONLY
     // when THIS handler won the processing→failed CAS — a concurrent poll racer that lost must not
