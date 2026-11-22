@@ -2,6 +2,7 @@ import 'server-only'
 import { createHash } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { firstPaymentEventId, signupEventId, type AdClick } from '@/lib/analytics/openai-ads'
+import { isOpenAiAdSource } from '@/lib/analytics/event-links'
 
 /**
  * ENG-2212 — server half of ChatGPT Ads measurement: the `ad_attributions` record and the
@@ -140,6 +141,8 @@ export async function claimAdSignup(service: SupabaseClient, input: ClaimInput):
     return 'failed'
   }
   if (!data || data.length === 0) return 'already'
+  // ENG-2271: an event sign-up (`event:<slug>`) is recorded, never reported to OpenAI as an ad conversion.
+  if (!isOpenAiAdSource(input.click.source)) return 'claimed'
 
   const sent = await sendConversion({
     id: signupEventId(input.user.id),
@@ -169,8 +172,9 @@ type PaidInput = {
 }
 
 /**
- * The first paid plan invoice of an ad-attributed account: marks it and reports
- * `subscription_created` once. Accounts that did not come from an ad are left alone. Never throws,
+ * The first paid plan invoice of an attributed account (a ChatGPT ad or, since ENG-2271, an event
+ * link): marks it, and for an ad only, reports `subscription_created` once. Accounts with no
+ * `ad_attributions` row are left alone. Never throws,
  * so the Stripe webhook's billing work is unaffected.
  */
 export async function recordAdFirstPayment(service: SupabaseClient, input: PaidInput): Promise<void> {
@@ -186,13 +190,15 @@ export async function recordAdFirstPayment(service: SupabaseClient, input: PaidI
       })
       .eq('user_id', input.publisherId)
       .is('paid_at', null)
-      .select('user_id, oppref, landing_path')
+      .select('user_id, oppref, landing_path, source')
     if (error) {
       console.error('[openai-ads] first payment update failed', error.message)
       return
     }
-    const row = data?.[0] as { user_id: string; oppref: string | null; landing_path: string | null } | undefined
+    const row = data?.[0] as { user_id: string; oppref: string | null; landing_path: string | null; source: string | null } | undefined
     if (!row) return
+    // ENG-2271: an event payer's first payment is recorded above, but only ad payers go to OpenAI.
+    if (!isOpenAiAdSource(row.source)) return
 
     const { data: auth } = await service.auth.admin.getUserById(input.publisherId)
     const sent = await sendConversion({
