@@ -109,6 +109,31 @@ describe('detectReferenceFaces', () => {
     expect(visionMock).toHaveBeenCalledTimes(1)
   })
 
+  it('ENG-2244 — an own short attempt answers while the shared scan is stuck, and a finished scan is taken at once', async () => {
+    const bytes = Buffer.from('stuck-reference')
+    // The shared scan never answers; the own attempt does.
+    visionMock.mockImplementationOnce(() => new Promise(() => {}))
+    visionMock.mockResolvedValueOnce(facesResponse([{ x: 0.1, y: 0.1, width: 0.2, height: 0.2 }]))
+    void detectReferenceFaces(bytes, 'image/png')
+    const own = await detectReferenceFaces(bytes, 'image/png', undefined, { ownAttempt: { timeoutMs: 12_000 } })
+    expect(own).toEqual([{ x: 0.1, y: 0.1, width: 0.2, height: 0.2 }])
+    // One try, on its own short timeout.
+    expect(visionMock.mock.calls[1][3]).toMatchObject({ timeout: 12_000, maxRetries: 1 })
+    // Finished now: another own attempt makes no call.
+    await detectReferenceFaces(bytes, 'image/png', undefined, { ownAttempt: { timeoutMs: 12_000 } })
+    expect(visionMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('ENG-2244 (review 2) — concurrent own attempts of the same bytes pay for one scan', async () => {
+    const bytes = Buffer.from('retried-reference')
+    visionMock.mockResolvedValue(facesResponse([]))
+    await Promise.all([
+      detectReferenceFaces(bytes, 'image/png', undefined, { ownAttempt: { timeoutMs: 12_000 } }),
+      detectReferenceFaces(bytes, 'image/png', undefined, { ownAttempt: { timeoutMs: 12_000 } }),
+    ])
+    expect(visionMock).toHaveBeenCalledTimes(1)
+  })
+
   it('does not treat a length stop as no faces', async () => {
     visionMock.mockResolvedValue({ content: '{"faces":[]}', finishReason: 'length' })
     await expect(detectReferenceFaces(Buffer.from('cut-off'), 'image/png')).rejects.toThrow(/length/)

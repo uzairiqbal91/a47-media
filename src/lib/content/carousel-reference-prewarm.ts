@@ -13,7 +13,7 @@
 import type { ReferencePrewarm } from '@/lib/ai/generate-graphic-image'
 import type { CarouselAiReferenceMode } from '@/lib/content/carousel-ai-models'
 import type { CarouselRenderInput } from '@/lib/content/carousel-render-contract'
-import { buildRawCarouselReferenceManifests } from '@/lib/content/carousel-reference-manifest'
+import { buildRawCarouselReferenceManifests, type CarouselReferenceManifestEntry } from '@/lib/content/carousel-reference-manifest'
 
 /**
  * The style references the whole-slide painter will send, as far as they are knowable before the
@@ -81,4 +81,31 @@ export function referencePrewarmTimings(context: {
     references_prewarm_start_vs_photo_search_start_ms: startedAt !== null && photo ? startedAt - photo.startedAt : null,
     references_prewarm_end_vs_photo_search_end_ms: finishedAt !== null && photo ? finishedAt - photo.endedAt : null,
   }
+}
+
+/**
+ * ENG-2244 — the smaller set a slide's painter retries with when its full reference set misses its
+ * share of the budget (`reducedReferences` on `generateGraphicImage`), as positions in `entries`.
+ *
+ * Kept: the slide's own STYLE reference (its first one that is not the deck's), the DECK ANCHOR, and
+ * every reference a slide never paints without (ENG-2060 review): its LAYOUT, the story picture and
+ * the brand mark. Left out: the BODY TYPE slide and any further STYLE reference. The retry prepares
+ * what it keeps without style descriptions, so it is lighter even when nothing is left out. PURE.
+ */
+export function reducedReferenceIndexes(entries: ReadonlyArray<Pick<CarouselReferenceManifestEntry, 'role' | 'deckAnchor' | 'bodyType'>>): number[] {
+  const ownStyle = entries.findIndex((entry) => entry.role === 'style' && !entry.deckAnchor && !entry.bodyType)
+  return entries.flatMap((entry, index) => (entry.role !== 'style' || entry.deckAnchor || index === ownStyle ? [index] : []))
+}
+
+/**
+ * ENG-2244 staging test switch (real staging renders rarely run out of time on their references): the
+ * full reference set of a painted slide's first paints starts late, so the reduced retry and the
+ * per-step timings can be seen on a real render. Only when ALL hold:
+ * - `A47_FORCE_SLOW_REFERENCES_WORKSPACE` names this render's workspace (one test workspace, never all of staging);
+ * - the deployment is a Vercel preview (staging). Production, local runs and scripts (VERCEL_ENV unset) never honour it.
+ * The same pattern as `likenessRefusalForcedForTests`.
+ */
+export function slowReferencesForcedForTests(workspaceId: string | null | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
+  const target = env.A47_FORCE_SLOW_REFERENCES_WORKSPACE?.trim()
+  return Boolean(target && workspaceId && target === workspaceId && env.VERCEL_ENV === 'preview')
 }
