@@ -6522,8 +6522,8 @@ async function renderHtmlCarouselForRunInScope(
       // ENG-2231 — a likeness shown on this slide (photo-real or drawn: a "drawn" one can still come out
       // photo-real) gets its "AI-generated image" label, clear of its words and logo; a label that could not be
       // drawn is on the slide's record for the reviewer.
-      // A picture the composer dropped (no usable photo space) shows no AI image, so it gets no label.
-      const likenessLabel = likenessLabelApplies({ resolvedImageUrl: slide.resolvedImageUrl, personLikeness: slide.asset.personLikeness, photoDropped: compose.photoDropped })
+      // The Satori composer always places a resolved picture (only the deck-template composer can drop one).
+      const likenessLabel = likenessLabelApplies({ resolvedImageUrl: slide.resolvedImageUrl, personLikeness: slide.asset.personLikeness })
         ? await stampAiImageLabel(compose.composite, {
             avoid: composedSlideLabelAvoid({
               width: context.input.width,
