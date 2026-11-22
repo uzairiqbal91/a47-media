@@ -40,9 +40,9 @@ import {
 import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
 import { refundCreditsOrReport } from '@/lib/ops/report-refund-failure'
 import { MAX_VIDEO_SECONDS, MAX_WATCH_VIDEO_PER_TURN, WATCH_VIDEO_CREDIT_COST, WatchVideoError, type WatchVideoAnalysis } from './watch-video'
-import { MAX_VIDEO_SOURCES_PER_RESEARCH, notWatchedRefundCents } from './tool-costs'
+import { MAX_VIDEO_SOURCES_PER_RESEARCH, notWatchedRefundCents, WATCH_VIDEO_NOT_WATCHED_CREDIT_COST } from './tool-costs'
 import { READ_SOCIAL_POST_CENTS } from '@/lib/usage/prices'
-import { chargeAgentTool } from '@/lib/usage/workspace-billing'
+import { chargeAgentTool, lowerA47AgentToolRecord } from '@/lib/usage/workspace-billing'
 import { alertUnknownWatchLength, priceYouTubeWatch, watchVideoTarget, type YouTubeWatchPrice } from './watch-video-run'
 import { downloadSlideParts, readCarouselSlides } from './carousel-slide-read'
 import type { OperatorVideoReader } from '@/lib/ai/read-operator-url'
@@ -263,7 +263,15 @@ export function createOperatorVideoReader(deps: OperatorVideoReaderDeps): Operat
           ...(youTubePrice ? { youTubeInfo: youTubePrice.info } : {}),
         })
         // ENG-1925 — caption/captions only, nothing watched: the same lower price as `watch_video`,
-        // the difference refunded on this video's own charge ref.
+        // the difference refunded on this video's own charge ref. ENG-2123 — A47-paid: its record lowered.
+        if (result.analysis.partialReason === 'not_watched') {
+          await lowerA47AgentToolRecord(deps.serviceClient, {
+            charge: metered.charge,
+            workspaceId: deps.workspaceId,
+            dedupeId,
+            cents: WATCH_VIDEO_NOT_WATCHED_CREDIT_COST,
+          })
+        }
         if (result.analysis.partialReason === 'not_watched' && metered.charge.chargedTo) {
           const back = notWatchedRefundCents(metered.charge.cents)
           if (back > 0) {

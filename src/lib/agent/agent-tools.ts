@@ -165,7 +165,7 @@ import { DRAFTING_TOOLS, blockingUrls, researchFailureRefusesUrls, urlGateRefusa
 import { FIND_VIDEO_STILLS_CREDIT_COST, FIND_VIDEO_STILLS_TOPIC_CREDIT_COST, MAX_CHAT_VIDEO_STILLS, READ_ATTACHMENT_CREDIT_COST } from '@/lib/agent/tool-costs'
 import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
 import { refundCreditsOrReport } from '@/lib/ops/report-refund-failure'
-import { chargeAgentTool, refundWorkspaceCharge } from '@/lib/usage/workspace-billing'
+import { chargeAgentTool, lowerA47AgentToolRecord, refundWorkspaceCharge } from '@/lib/usage/workspace-billing'
 import {
   resolveSocialPostMedia,
   isResolvableSocialPost,
@@ -209,7 +209,7 @@ import {
   WATCH_VIDEO_CREDIT_COST,
   type WatchVideoAnalysis,
 } from './watch-video'
-import { notWatchedRefundCents } from './tool-costs'
+import { notWatchedRefundCents, WATCH_VIDEO_NOT_WATCHED_CREDIT_COST } from './tool-costs'
 import { WATCH_VIDEO_BASE_SECONDS, WATCH_VIDEO_EXTRA_MINUTE_CENTS } from '@/lib/usage/prices'
 // ENG-532 — the charged-scan sequence, shared with the editorial routine's morning run. Node-only
 // (it reaches `workspace-beat-loader`), so like everything else in this file it is unreachable from
@@ -5133,6 +5133,13 @@ export async function executeWatchVideo(
     // priced at the caption-only rate and the difference goes back on the same charge.
     if (analysis.partialReason === 'not_watched') {
       await refund('not watched (caption only)', notWatchedRefundCents(metered.charge.cents))
+      // ENG-2123 — when A47 pays there is nothing to refund, so lower A47's own record to match.
+      await lowerA47AgentToolRecord(serviceClient, {
+        charge: metered.charge,
+        workspaceId: scoped.workspaceId,
+        dedupeId: dedupeUuidFromIdempotencyKey(providerIdempotencyKey),
+        cents: WATCH_VIDEO_NOT_WATCHED_CREDIT_COST,
+      })
     }
 
     // Host-validated and actually watched — a video page is not a text source (R27). `rawUrl` is the
