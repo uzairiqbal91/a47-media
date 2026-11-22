@@ -67,6 +67,7 @@ import {
   photographicPictureFindings,
   probeCarouselSlideMediaAt,
   slideMediaIsPicture,
+  styleReferencesReadDrawn,
   type CarouselPictureRepeats,
   type CarouselSlideMediaProbe,
 } from '@/lib/content/extract-carousel-media-layer'
@@ -1660,6 +1661,8 @@ interface RepaintSource {
   anchorVariantId?: string
   /** ENG-2229 — the source was set by the deck layout: its sizes and each slide's saved layers. */
   deckLayout?: DeckLayoutRecord
+  /** ENG-2233 PR B — the source's AI pictures were drawn to match a drawn style set: its redone slides are too. */
+  styleSetDrawn?: true
 }
 
 /**
@@ -1807,7 +1810,8 @@ export async function loadRepaintSource(
     ? undefined
     : typeof anchor.kept_cover?.variant_id === 'string' ? anchor.kept_cover.variant_id : row.id
   const deckLayout = readDeckLayoutRecord(metadata)
-  return { ok: true, source: { variantId: row.id, positions, keptFrom, imageUrls, slides, layoutMetrics, photoUrls, ...(anchorVariantId ? { anchorVariantId } : {}), ...(deckLayout ? { deckLayout } : {}) } }
+  const styleSetDrawn = (metadata.style_set_pictures as { drawn?: unknown } | undefined)?.drawn === true
+  return { ok: true, source: { variantId: row.id, positions, keptFrom, imageUrls, slides, layoutMetrics, photoUrls, ...(anchorVariantId ? { anchorVariantId } : {}), ...(deckLayout ? { deckLayout } : {}), ...(styleSetDrawn ? { styleSetDrawn: true as const } : {}) } }
 }
 
 /** ENG-2229 — a partial redo of a deck set with the earlier, fixed test layout. */
@@ -2174,6 +2178,12 @@ async function renderAiReferenceCarouselForRunInScope(params: {
   /** ENG-2241 — what each AI picture shows, planned with the deck's others before painting; and its record. */
   let picturePlan: Promise<CarouselPicturePlan> | undefined
   let picturePlanRecord: Record<string, unknown> | null = null
+  /** ENG-2233 PR B — what the style set's pictures read as, before painting. */
+  let styleSetRecord: Record<string, unknown> | null = null
+  /** ENG-2233 PR B — every picture in the deck's style set reads as a drawing: its AI pictures are drawn too. */
+  let styleSetDrawn = false
+  /** ENG-2233 PR B — the style set's references, probed as soon as the manifests exist (shared with the paint checks). */
+  const styleSetProbes = new Map<string, Promise<CarouselSlideMediaProbe>>()
   /** ENG-2241 — the slides the plan was asked for: only these wait for it. */
   let picturePlanAsked = new Set<number>()
   /** ENG-2207 — the deck's template headline match, when the whole pass stood down. */
@@ -2654,6 +2664,18 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     // The operator asked for real photos: every placed photo keeps its real pixels. ONE definition of
     // the ask, the loader's (`carouselPhotoAsk`: the policy, "no illustrations", or their own photos).
     const photoAsk = context.photoAsk ?? carouselPhotoAsk({ photoPolicy: context.photoPolicy, noIllustrations: context.noIllustrations })
+    // ENG-2233 PR B — the style set's pictures are read while the photo windows are prepared (awaited before
+    // painting), when a slide is sure to paint a picture of its own; a deck of real photos is read only if the
+    // photo desk turns one of them into artwork.
+    const styleSetReadable = referenceMode === 'raw' && !repaintSource && !context.noIllustrations && context.photoPolicy !== 'illustrations_only'
+    const startStyleSetProbes = () => {
+      if (!styleSetReadable || styleSetProbes.size > 0) return
+      for (const url of new Set(manifests.map(ownStyleReferenceUrl).filter((url): url is string => Boolean(url)))) {
+        styleSetProbes.set(url, probeCarouselSlideMediaAt(url, { timeoutMs: STYLE_MEDIA_PROBE_TIMEOUT_MS, attribution: paintAttribution }))
+      }
+    }
+    if (context.input.slides.some((slide) => !slide.endCard && !paintsNoPictureByRequest(slide.asset?.reasonCodes)
+      && slide.asset?.assetType !== 'real_photo' && slide.asset?.assetType !== 'ai_fallback')) startStyleSetProbes()
     if (referenceMode === 'structured') {
       // ENG-891 — no photo window in structured mode: a photo that must stay real goes to the
       // template, never to the painter as CONTENT to be repainted (review, 1 Oct).
@@ -3097,7 +3119,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     }
     const referenceMedia = new Map<string, Promise<CarouselSlideMediaProbe>>()
     const probeReference = (url: string): Promise<CarouselSlideMediaProbe> => {
-      let pending = referenceMedia.get(url)
+      let pending = referenceMedia.get(url) ?? styleSetProbes.get(url)
       if (!pending) {
         pending = probeCarouselSlideMediaAt(url, { timeoutMs: STYLE_MEDIA_PROBE_TIMEOUT_MS, attribution: paintAttribution })
         referenceMedia.set(url, pending)
@@ -3330,7 +3352,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       // "no illustrations" deck keep today's artwork (`noPhotoPictureRegister`).
       const pictureRegister: NoPhotoPictureRegister = slide.endCard
         ? 'illustration'
-        : noPhotoPictureRegister({ photoPolicy: context.photoPolicy, noIllustrations: context.noIllustrations, reasonCodes: slide.asset?.reasonCodes })
+        // ENG-2233 PR B — a story picture made before the paint keeps the register it was made in.
+        : noPhotoPictureRegister({ photoPolicy: context.photoPolicy, noIllustrations: context.noIllustrations, reasonCodes: slide.asset?.reasonCodes, styleSetDrawn: styleSetDrawn && slide.asset?.assetType !== 'ai_fallback' })
       const photographic = pictureRegister === 'photographic' && !windowPlan && !spotPlan
         && !textOnlyByRequest(slide) && !carriesRealPhoto(slide, manifest)
       if (photographic) photographicSlides.add(index)
@@ -5808,6 +5831,28 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         ...(final !== first ? { final: checkRecord(final) } : {}),
       }
     }
+    // ENG-2233 PR B — before any slide paints: is every picture in the style set a drawing? Read from the set's own
+    // references (started with the manifests), awaited only when some slide paints a picture of its own. Unread,
+    // or read on fewer than half the references, the deck stays photographic, as before. A redo keeps its source
+    // render's verdict, so kept and redone slides never differ.
+    if (repaintSource) {
+      styleSetDrawn = repaintSource.styleSetDrawn === true
+      if (styleSetDrawn) styleSetRecord = { drawn: true, from: 'source_render' }
+    } else if (styleSetReadable) {
+      const paintsOwnPicture = context.input.slides.some((slide, index) => !slide.endCard && !textOnlyByRequest(slide)
+        && !(slide.asset?.assetType === 'real_photo' && photoPlans?.[index]?.mode !== 'artwork')
+        && slide.asset?.assetType !== 'ai_fallback'
+        && photoPlans?.[index]?.mode !== 'window' && photoPlans?.[index]?.mode !== 'template')
+      if (paintsOwnPicture) startStyleSetProbes()
+      if (paintsOwnPicture && styleSetProbes.size > 0) {
+        const startedAt = Date.now()
+        const probes = (await Promise.all([...styleSetProbes.values()].map((probe) => within(probe, STYLE_MEDIA_PROBE_TIMEOUT_MS))))
+          .filter((probe): probe is CarouselSlideMediaProbe => probe !== null)
+        const read = probes.filter((probe) => probe.status !== 'unavailable').length
+        styleSetDrawn = read * 2 >= styleSetProbes.size && styleReferencesReadDrawn(probes)
+        styleSetRecord = { drawn: styleSetDrawn, references: styleSetProbes.size, read, ms: Date.now() - startedAt }
+      }
+    }
     // ENG-2241 — before any slide paints: the subject of each picture a slide paints of its own, planned
     // with the others' and clear of what the real photos show. A repaint of named slides plans nothing (the
     // kept slides' pictures are not known here); a deck with nothing to keep apart plans nothing either.
@@ -5819,7 +5864,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         && !showsRealPhoto(index) && slide.asset?.assetType !== 'ai_fallback'
         && photoPlans?.[index]?.mode !== 'window' && photoPlans?.[index]?.mode !== 'template'
         && !slideNotes.has(slide.position)
-        && noPhotoPictureRegister({ photoPolicy: context.photoPolicy, noIllustrations: context.noIllustrations, reasonCodes: slide.asset?.reasonCodes }) === 'photographic'
+        && noPhotoPictureRegister({ photoPolicy: context.photoPolicy, noIllustrations: context.noIllustrations, reasonCodes: slide.asset?.reasonCodes, styleSetDrawn }) === 'photographic'
         ? [slide.position] : [])
       // The matcher's rationale says what the photo shows; an operator's photo or a source-order fallback
       // carries stock words instead, and is left out.
@@ -6161,6 +6206,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       // ENG-1501 — the deck's repeat check: what it found, what was repainted, and what it found after.
       ...(pictureRepeatsRecord ? { picture_repeats: pictureRepeatsRecord } : {}),
       ...(picturePlanRecord ? { picture_plan: picturePlanRecord } : {}),
+      ...(styleSetRecord ? { style_set_pictures: styleSetRecord } : {}),
       // ENG-2207 — why no template slide's headline was matched to the painted ones, when the pass stood down.
       ...(templateHeadlineMatchRecord ? { template_headline_match: templateHeadlineMatchRecord } : {}),
       // ENG-616 — `provider_ladder` above is the ladder each slide was given, in order: the

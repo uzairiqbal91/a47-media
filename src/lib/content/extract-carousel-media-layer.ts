@@ -559,6 +559,19 @@ export function slideMediaIsPicture(probe: CarouselSlideMediaProbe): boolean {
     && probe.confidence >= 0.5
 }
 
+/**
+ * ENG-2233 PR B (Andre, 22 Nov: "Style set is illustrated" is an exception to photo-style pictures) — a style
+ * set whose every picture is a drawing: at least one STYLE reference was read with a picture, and every one
+ * read with a picture is artwork that would not pass for a photograph. Unread references do not count either
+ * way. Production, 14 days to 22 Nov: one set read drawn on all 32 of its slides; every other set read
+ * photographic on every slide.
+ */
+export function styleReferencesReadDrawn(probes: readonly CarouselSlideMediaProbe[]): boolean {
+  const pictures = probes.filter(slideMediaIsPicture)
+  return pictures.length > 0
+    && pictures.every((probe) => probe.status === 'found' && probe.mediaType === 'generated_illustration' && probe.photoreal === false)
+}
+
 function rejectionReason(
   candidate: CarouselPrimaryMediaCandidate,
   analysis: ReferenceSlideAnalysis,

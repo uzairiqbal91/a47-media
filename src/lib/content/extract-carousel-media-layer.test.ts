@@ -20,6 +20,7 @@ import {
   probeCarouselSlideMediaAt,
   recoverPrimaryCarouselMediaLayer,
   slideMediaIsPicture,
+  styleReferencesReadDrawn,
 } from './extract-carousel-media-layer'
 
 function analysed(components: ReferenceSlideAnalysis['components']): ReferenceSlideAnalysis {
@@ -512,5 +513,20 @@ describe('ENG-1501 — which slides repeat a picture subject, every slide agains
   it('a single slide has nothing to repeat: no call', async () => {
     expect(await findRepeatedCarouselPictures(await deck([1]))).toEqual({ status: 'checked', repeats: [], unrelated: [], pictures: [] })
     expect(mocks.callOpenRouterVisionWithFinishReason).not.toHaveBeenCalled()
+  })
+})
+
+describe('ENG-2233 PR B — a style set whose pictures are all drawings', () => {
+  const drawn = { status: 'found' as const, mediaType: 'generated_illustration' as const, box: { x: 0, y: 0, width: 1, height: 0.6 }, area: 0.6, confidence: 0.9, fit: 'cover' as const, evidence: '', photoreal: false }
+  it('reads drawn only when every reference read with a picture is artwork no reader would take for a photo', () => {
+    expect(styleReferencesReadDrawn([drawn])).toBe(true)
+    expect(styleReferencesReadDrawn([drawn, { status: 'none' }, { status: 'unavailable', reason: 'timeout' }])).toBe(true)
+    expect(styleReferencesReadDrawn([drawn, { ...drawn, mediaType: 'editorial_photo', photoreal: true }])).toBe(false)
+    // "Generated" but photoreal, or not said: not a drawing.
+    expect(styleReferencesReadDrawn([{ ...drawn, photoreal: true }])).toBe(false)
+    expect(styleReferencesReadDrawn([{ ...drawn, photoreal: undefined }])).toBe(false)
+    // Nothing read with a picture: no verdict, photographic as before.
+    expect(styleReferencesReadDrawn([])).toBe(false)
+    expect(styleReferencesReadDrawn([{ status: 'none' }, { ...drawn, confidence: 0.2 }])).toBe(false)
   })
 })
