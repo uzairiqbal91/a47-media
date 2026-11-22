@@ -100,7 +100,7 @@ export function personLikenessRule(names: readonly string[], depiction: PersonLi
   const look = depiction === 'photo_real'
     ? `photo-real, as close to how ${who} really looks as you can: their real face, build, age and usual style of dress`
     : `drawn in this carousel's own illustration style, recognisably ${who}, never photoreal`
-  return `THE REAL PERSON (no real photo of them was found, and the slide or an editor asked for them): this picture shows ${who}, ${look}. ${personLikenessCountLine(names)} A neutral, respectful portrait or head-and-shoulders view: no caricature, and no actions, props, places or company the story does not state. Anyone else in it is anonymous and incidental. No invented writing.`
+  return `THE REAL PERSON (no real photo of them was found, and the slide or an editor asked for them): this picture shows ${who}, ${look}. ${personLikenessCountLine(names)} A neutral, respectful portrait or head-and-shoulders view: no caricature, and no actions, props, places or company the story does not state. No invented writing.`
 }
 
 /**

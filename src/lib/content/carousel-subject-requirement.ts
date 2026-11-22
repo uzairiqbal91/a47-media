@@ -340,22 +340,30 @@ export function nameTokens(value: string): string[] {
 }
 
 /**
- * ENG-2231 (staging 22 Nov, piece 3c622e35 slide 2) — one person, however many forms of their name the slide uses:
- * "Al Tayer" is "Mattar Al Tayer" again, never a second person to paint. A name whose words all sit inside a longer
- * name in the list folds into it (the longer form is kept, in the order first seen); names sharing no such
- * containment stay separate people.
+ * ENG-2231 (staging 22 Nov, piece 3c622e35 slide 2) — one person, however the slide shortens their name: "Al Tayer"
+ * is "Mattar Al Tayer" again, never a second person to paint. Only a SURNAME form folds: a name whose words are the
+ * last words of a longer name in the list. Anything else stays a separate person — "Sheikh Mohammed" is not
+ * "Mohammed bin Salman", "Donald Trump" is not "Donald Trump Jr", "George Bush" is not "George W Bush", and
+ * "Mattar Al Tayer" is not "Saeed Al Tayer". The same name twice (spacing or case aside) is kept once, as first
+ * written.
  */
 export function foldPersonAliases(names: readonly string[]): string[] {
-  const distinct = [...new Map(names.map((name) => [name.replace(/\s+/g, ' ').trim(), true] as const)).keys()].filter(Boolean)
+  const byKey = new Map<string, string>()
+  for (const name of names) {
+    const written = name.replace(/\s+/g, ' ').trim()
+    const key = carouselEntityKey(written)
+    if (written && !byKey.has(key)) byKey.set(key, written)
+  }
+  const distinct = [...byKey.values()]
   return distinct.filter((name) => {
     const own = nameTokens(name)
     if (own.length === 0) return true
     return !distinct.some((other) => {
       if (other === name) return false
       const theirs = nameTokens(other)
-      // Folds into a LONGER name that holds all of its words; of two equal-length forms, the first one stays.
-      if (theirs.length < own.length || !own.every((token) => theirs.includes(token))) return false
-      return theirs.length > own.length || distinct.indexOf(other) < distinct.indexOf(name)
+      if (theirs.length <= own.length) return false
+      const tail = theirs.slice(theirs.length - own.length)
+      return tail.every((token, index) => token === own[index])
     })
   })
 }

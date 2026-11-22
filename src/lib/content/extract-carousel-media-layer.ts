@@ -583,7 +583,7 @@ export function styleSetDrawnByPage(params: {
   probes: ReadonlyMap<string, CarouselSlideMediaProbe | null>
   /** The cover slide's own style reference, when it has one. */
   coverUrl?: string
-}): { cover: boolean; inside: boolean; read: number } {
+}): { cover: boolean; inside: boolean; read: number; drawnUrls: string[] } {
   const entries = [...params.probes.entries()]
   const readable = (list: Array<[string, CarouselSlideMediaProbe | null]>) => {
     const read = list.filter(([, probe]) => probe !== null && probe.status !== 'unavailable')
@@ -593,7 +593,11 @@ export function styleSetDrawnByPage(params: {
   const cover = all.enough && styleReferencesReadDrawn(all.probes)
   const insideEntries = entries.filter(([url]) => url !== params.coverUrl)
   const inside = readable(insideEntries)
-  return { cover, inside: cover || (inside.enough && styleReferencesReadDrawn(inside.probes)), read: all.read }
+  // A reference read with a picture that is itself a drawing: the slide painted from it is drawn whatever the rest read.
+  const drawnUrls = entries
+    .filter(([, probe]) => probe !== null && slideMediaIsPicture(probe) && styleReferencesReadDrawn([probe]))
+    .map(([url]) => url)
+  return { cover, inside: cover || (inside.enough && styleReferencesReadDrawn(inside.probes)), read: all.read, drawnUrls }
 }
 
 function rejectionReason(

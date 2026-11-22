@@ -381,11 +381,22 @@ describe('ENG-2231 staging (piece 3c622e35 slide 2) — one person, however many
     expect(wordsLikenessNames(slide2)).toEqual(['Mattar Al Tayer'])
   })
 
-  it('folds a shorter form into the longer one, and keeps different people apart', () => {
+  it('folds only a surname form into the longer name, and keeps different people apart', () => {
     expect(foldPersonAliases(['Al Tayer', 'Mattar Al Tayer'])).toEqual(['Mattar Al Tayer'])
     expect(foldPersonAliases(['Mattar Al Tayer', 'Saeed Al Tayer', 'Al Tayer'])).toEqual(['Mattar Al Tayer', 'Saeed Al Tayer'])
     expect(foldPersonAliases(['Elon Musk', 'Jensen Huang'])).toEqual(['Elon Musk', 'Jensen Huang'])
-    expect(foldPersonAliases(['Musk', 'Elon Musk', 'Elon  Musk'])).toEqual(['Elon Musk'])
+    expect(foldPersonAliases(['Musk', 'Elon Musk'])).toEqual(['Elon Musk'])
+    // Review (PR #2661): words held in another order, a suffix the shorter name lacks, or a middle initial are
+    // different people.
+    expect(foldPersonAliases(['Sheikh Mohammed', 'Mohammed bin Salman'])).toEqual(['Sheikh Mohammed', 'Mohammed bin Salman'])
+    expect(foldPersonAliases(['Donald Trump', 'Donald Trump Jr'])).toEqual(['Donald Trump', 'Donald Trump Jr'])
+    expect(foldPersonAliases(['George Bush', 'George W Bush'])).toEqual(['George Bush', 'George W Bush'])
+    expect(foldPersonAliases(['Mattar Al Tayer', 'Saeed Al Tayer'])).toEqual(['Mattar Al Tayer', 'Saeed Al Tayer'])
+  })
+
+  it('the same name twice is kept once, as first written', () => {
+    expect(foldPersonAliases(['Elon  Musk', 'elon musk', 'Elon Musk'])).toEqual(['Elon Musk'])
+    expect(foldPersonAliases(['Mattar AL Tayer', 'Mattar Al Tayer'])).toEqual(['Mattar AL Tayer'])
   })
 
   it('a picture note naming the full name and the surname asks for one person', () => {
@@ -396,5 +407,8 @@ describe('ENG-2231 staging (piece 3c622e35 slide 2) — one person, however many
     expect(personLikenessRule(['Mattar Al Tayer'], 'drawn')).toContain('Exactly ONE person: Mattar Al Tayer')
     expect(personLikenessClosingNote(['Mattar Al Tayer'], 'photo_real', false)).toContain('Never a second person')
     expect(personLikenessRule(['Elon Musk', 'Jensen Huang'], 'photo_real')).toContain('Exactly 2 people, one each: Elon Musk and Jensen Huang')
+    // No line beside the count invites anyone else in.
+    expect(personLikenessRule(['Mattar Al Tayer'], 'photo_real')).not.toContain('Anyone else')
+    expect(personLikenessClosingNote(['Mattar Al Tayer'], 'drawn', false)).not.toContain('Anyone else')
   })
 })

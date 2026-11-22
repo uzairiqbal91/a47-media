@@ -548,7 +548,7 @@ describe('ENG-2231 staging (Design 13 Dark Line-Art Explainer) — a photo cover
   it('the inside pages read drawn; the cover keeps its photograph', () => {
     // The whole-set rule (what staging ran) reads the set photographic.
     expect(styleReferencesReadDrawn([...probes.values()].filter((probe) => probe !== null))).toBe(false)
-    expect(styleSetDrawnByPage({ probes, coverUrl: 'cover.jpg' })).toEqual({ cover: false, inside: true, read: 4 })
+    expect(styleSetDrawnByPage({ probes, coverUrl: 'cover.jpg' })).toEqual({ cover: false, inside: true, read: 4, drawnUrls: ['inside-2.jpg', 'inside-4.jpg'] })
   })
 
   it('a whole-drawn set is drawn throughout; an inside photo keeps the inside photographic', () => {

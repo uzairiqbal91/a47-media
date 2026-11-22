@@ -2293,8 +2293,21 @@ async function renderAiReferenceCarouselForRunInScope(params: {
   let styleSetDrawn = false
   /** ENG-2231 — every picture on the set's INSIDE pages reads as a drawing: slides 2..n are drawn (the cover may not be). */
   let styleSetInsideDrawn = false
-  /** The drawn verdict for the slide at `index`: the cover follows the whole set, the inside pages their own. */
-  const styleDrawnAt = (index: number) => (index === 0 ? styleSetDrawn : styleSetInsideDrawn)
+  /** ENG-2231 — the style references that read as drawings themselves. */
+  const drawnStyleUrls = new Set<string>()
+  /**
+   * The drawn verdict for the slide at `index`, from its OWN style reference: drawn when the whole set is, when that
+   * reference read as a drawing, or when the inside pages are drawn and it is not the cover's (photo) reference. A
+   * slide reusing the cover's reference stays photographic, as the cover does.
+   */
+  const styleDrawnAt = (index: number): boolean => {
+    if (styleSetDrawn) return true
+    const own = manifests[index] ? ownStyleReferenceUrl(manifests[index]) : undefined
+    if (own && drawnStyleUrls.has(own)) return true
+    if (!styleSetInsideDrawn || index === 0) return false
+    const cover = manifests[0] ? ownStyleReferenceUrl(manifests[0]) : undefined
+    return !own || own !== cover
+  }
   /** ENG-2233 PR B — the style set's references, probed as soon as the manifests exist (shared with the paint checks). */
   const styleSetProbes = new Map<string, Promise<CarouselSlideMediaProbe>>()
   /** ENG-2241 — the slides the plan was asked for: only these wait for it. */
@@ -3815,6 +3828,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             ...(pictureSubject && !window ? { pictureSubject } : {}),
             // ENG-1358 — STYLE's picture kept with no CONTENT: photographic, as the slide's register says.
             ...(photographic ? { pictureRegister: 'photographic' as const } : {}),
+            // ENG-2231 — a drawn slide under a photographic cover takes no picture treatment from its DECK ANCHOR.
+            ...(!styleSetDrawn && styleDrawnAt(index) ? { deckAnchorPictureNotTheLook: true as const } : {}),
           })
         },
         model: options.model ?? requestedModel,
@@ -6085,7 +6100,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     if (repaintSource) {
       styleSetDrawn = repaintSource.styleSetDrawn === true
       styleSetInsideDrawn = styleSetDrawn || repaintSource.styleSetInsideDrawn === true
-      if (styleSetInsideDrawn) styleSetRecord = { drawn: styleSetDrawn, ...(styleSetInsideDrawn ? { inside_drawn: true } : {}), from: 'source_render' }
+      if (styleSetInsideDrawn) styleSetRecord = { drawn: styleSetDrawn, inside_drawn: true, from: 'source_render' }
     } else if (styleSetReadable) {
       const paintsOwnPicture = context.input.slides.some((slide, index) => !slide.endCard && !textOnlyByRequest(slide)
         && !(slide.asset?.assetType === 'real_photo' && photoPlans?.[index]?.mode !== 'artwork')
@@ -6099,6 +6114,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         const verdict = styleSetDrawnByPage({ probes: read, coverUrl: manifests[0] ? ownStyleReferenceUrl(manifests[0]) : undefined })
         styleSetDrawn = verdict.cover
         styleSetInsideDrawn = verdict.inside
+        for (const url of verdict.drawnUrls) drawnStyleUrls.add(url)
         styleSetRecord = { drawn: styleSetDrawn, ...(styleSetInsideDrawn ? { inside_drawn: true } : {}), references: styleSetProbes.size, read: verdict.read, ms: Date.now() - startedAt }
       }
     }

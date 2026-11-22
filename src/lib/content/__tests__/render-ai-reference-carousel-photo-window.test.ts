@@ -116,7 +116,7 @@ import {
 import { PHOTO_DESK_NO_PHOTO_ARTWORK } from '@/lib/content/carousel-photo-desk'
 import { COVER_WORDS_HARD_TO_READ_CODE, SLIDE_WORDS_HARD_TO_READ_CODE } from '@/lib/content/carousel-cover-readability'
 import { PHOTO_DESK_ARTWORK_CLOSING_NOTE, PHOTO_DESK_PHOTOGRAPHIC_CLOSING_NOTE, PHOTO_DESK_PHOTOGRAPHIC_RULE } from '@/lib/content/carousel-photo-window'
-import { NO_PICTURE_CLOSING_NOTE } from '@/lib/content/carousel-ai-reference-prompt'
+import { DECK_ANCHOR_DRAWN_SLIDE_RULE, NO_PICTURE_CLOSING_NOTE } from '@/lib/content/carousel-ai-reference-prompt'
 import { photoWindowFit, withPixelReadPhotoSpots } from '@/lib/content/carousel-photo-window-render'
 
 const STYLE_URL = 'https://storage.example/style-set-1.png'
@@ -1574,6 +1574,45 @@ describe('staging 29 Sep — an artwork slide must read as made, photo ask or no
     expect(promptOf(artworkCall())).not.toContain(PHOTO_DESK_PHOTOGRAPHIC_RULE)
     expect((optionsOf(artworkCall()) as WithNote).closingNote).toContain('never photoreal')
     expect(slides[1].person_likeness).toEqual({ names: ['Mattar Al Tayer'], depiction: 'drawn' })
+  })
+
+  it('ENG-2231 review — a slide that reuses the photo cover\'s reference stays photographic, its likeness photo-real', async () => {
+    const cover = 'https://storage.example/design-13-cover.jpg'
+    const inside = 'https://storage.example/design-13-inside.jpg'
+    // Four slides over two references: slides 1 and 2 are routed to the cover's reference, 3 and 4 to the inside one.
+    setup({ second: 'artwork', noAsk: true, moreArtwork: 2, secondLikeness: ['Mattar Al Tayer'], styleUrls: [cover, inside] })
+    const drawn = { status: 'found', mediaType: 'generated_illustration', confidence: 0.95, area: 0.41, photoreal: false }
+    mocks.probeAt.mockImplementation(async (url: string) => (url === cover
+      ? { status: 'found', mediaType: 'editorial_photo', confidence: 0.94, area: 0.77, photoreal: true }
+      : drawn))
+    mocks.probe.mockResolvedValue(drawn)
+    const { completed, slides } = await render()
+    expect(completed.renderMetadata.style_set_pictures).toMatchObject({ drawn: false, inside_drawn: true })
+    expect(optionsOf(artworkCall()).referenceImageUrls).toContain(cover)
+    // Asked photo-real (the record then follows what the picture shipped as).
+    expect(promptOf(artworkCall())).toContain('photo-real, as close to how Mattar Al Tayer really looks')
+    expect(promptOf(artworkCall())).not.toContain('drawn in this carousel\'s own illustration style')
+    expect(slides[1].person_likeness).toMatchObject({ names: ['Mattar Al Tayer'] })
+    // The slide on the inside reference is drawn.
+    const third = mocks.generate.mock.calls.find((call) => promptOf(call).includes('Story point 3'))!
+    expect(optionsOf(third).referenceImageUrls).toContain(inside)
+    expect(promptOf(third)).toContain('PAINTED ARTWORK, NOT A PHOTOGRAPH')
+  })
+
+  it('ENG-2231 review — a drawn slide anchored to a photo cover takes type, layout and colour from it, never its picture treatment', async () => {
+    // The anchor is only a cover whose words PASSED their check, so the check runs here.
+    vi.stubEnv('OPENROUTER_API_KEY', 'test-key')
+    const cover = 'https://storage.example/design-13-cover.jpg'
+    setup({ second: 'artwork', noAsk: true, moreArtwork: 1, styleUrls: [cover, 'https://storage.example/design-13-inside-2.jpg', 'https://storage.example/design-13-inside-3.jpg'] })
+    const drawn = { status: 'found', mediaType: 'generated_illustration', confidence: 0.95, area: 0.41, photoreal: false }
+    mocks.probeAt.mockImplementation(async (url: string) => (url === cover
+      ? { status: 'found', mediaType: 'editorial_photo', confidence: 0.94, area: 0.77, photoreal: true }
+      : drawn))
+    mocks.probe.mockResolvedValue(drawn)
+    const { anchorUploads } = await render({ deckAnchor: true })
+    expect(anchorUploads()).toHaveLength(1)
+    expect(promptOf(artworkCall())).toContain(DECK_ANCHOR_DRAWN_SLIDE_RULE)
+    expect(promptOf(coverCalls()[0])).not.toContain(DECK_ANCHOR_DRAWN_SLIDE_RULE)
   })
 
   it('ENG-2233 PR B — a photographic style set, or one the probe cannot read, keeps photo-style pictures', async () => {
