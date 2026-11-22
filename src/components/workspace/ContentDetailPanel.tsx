@@ -24,6 +24,7 @@ import { FeedbackTranscript } from './client-view/FeedbackTranscript'
 import { versionPageLinks, type ContentLogEntry } from '@/lib/content/content-log'
 import type { PieceChatLinks as PieceChatLinksData } from '@/lib/content/piece-chat-link'
 import type { ReviewSource, SlidePhotoReason } from '@/lib/content/piece-review-sources'
+import { AI_IMAGE_LABEL_FAILED_CODE, AI_PERSON_LIKENESS_CODE, PICTURE_NOTE_PERSON_UNCONFIRMED_CODE } from '@/lib/content/no-photo-picture-subject'
 import { canShowRetract } from '@/lib/compliance/retract-eligibility'
 import { reviewAffordances } from './review-affordances'
 import { phoneExcerpt, PHONE_EXCERPT_PARAGRAPHS } from '@/lib/content/phone-excerpt'
@@ -4014,7 +4015,7 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
 const QA_INFORMATIONAL_REASONS: ReadonlySet<string> = new Set(['workspace_logo_omitted_by_style', 'workspace_logo_stamped'])
 
 /** ENG-2231 — holds about a real person that a whole-slide render must still show (it lists no slides). */
-const WHOLE_SLIDE_RENDER_ALERTS: ReadonlySet<string> = new Set(['ai_person_likeness', 'ai_image_label_failed', 'picture_note_person_unconfirmed'])
+const WHOLE_SLIDE_RENDER_ALERTS: ReadonlySet<string> = new Set([AI_PERSON_LIKENESS_CODE, AI_IMAGE_LABEL_FAILED_CODE, PICTURE_NOTE_PERSON_UNCONFIRMED_CODE])
 
 function reasonGuidance(reason: string): { label: string; detail: string } {
   return QA_REASON_GUIDANCE[reason] ?? {
@@ -4220,6 +4221,7 @@ function CarouselQaDetails({
                 <div key={reason} className="rounded-md bg-warning/[0.08] p-2 text-warning">
                   <p className="font-medium">{reasonGuidance(reason).label}</p>
                   <p className="mt-0.5 type-body-xs opacity-80">{reasonGuidance(reason).detail}</p>
+                  <p className="mt-0.5 type-body-xs opacity-80">Which slide: see &ldquo;Why each photo&rdquo;, or check each slide.</p>
                 </div>
               ))}
               <p className="type-micro text-muted-foreground">
