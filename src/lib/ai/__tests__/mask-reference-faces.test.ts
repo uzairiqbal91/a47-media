@@ -124,6 +124,16 @@ describe('detectReferenceFaces', () => {
     expect(visionMock).toHaveBeenCalledTimes(2)
   })
 
+  it('ENG-2244 (review 2) — concurrent own attempts of the same bytes pay for one scan', async () => {
+    const bytes = Buffer.from('retried-reference')
+    visionMock.mockResolvedValue(facesResponse([]))
+    await Promise.all([
+      detectReferenceFaces(bytes, 'image/png', undefined, { ownAttempt: { timeoutMs: 12_000 } }),
+      detectReferenceFaces(bytes, 'image/png', undefined, { ownAttempt: { timeoutMs: 12_000 } }),
+    ])
+    expect(visionMock).toHaveBeenCalledTimes(1)
+  })
+
   it('does not treat a length stop as no faces', async () => {
     visionMock.mockResolvedValue({ content: '{"faces":[]}', finishReason: 'length' })
     await expect(detectReferenceFaces(Buffer.from('cut-off'), 'image/png')).rejects.toThrow(/length/)

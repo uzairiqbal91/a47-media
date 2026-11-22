@@ -73,7 +73,9 @@ export function createReferenceLoadCache(limits: { maxEntries?: number; maxBytes
       entry.pending = (async (): Promise<ReferenceLoad> => {
         const first = await loader().then((outcome) => ({ outcome }), (error: unknown) => ({ error }))
         if ('outcome' in first && 'loaded' in first.outcome) return first.outcome
-        if (entry.askers > 1) {
+        // Only a failed read is worth another try; a picture of a type we cannot use stays that.
+        const retryable = 'error' in first || ('dropped' in first.outcome && first.outcome.dropped === 'fetch_failed')
+        if (retryable && entry.askers > 1) {
           await new Promise((resolve) => setTimeout(resolve, SHARED_LOAD_RETRY_DELAY_MS))
           return loader()
         }

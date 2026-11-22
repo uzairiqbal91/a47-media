@@ -1085,6 +1085,13 @@ export function photoWindowPrewarm(
       return fallback.take(url, label, describeStyle)
     },
     snapshot: () => fallback.snapshot(),
+    // ENG-2244 — a pre-keyed window's synthetic link is never fetched by the reduced retry.
+    servesOnly: (url) => {
+      for (const window of windows()) {
+        if (window.prekeyedUrl === url) return true
+      }
+      return fallback.servesOnly?.(url) === true
+    },
     // ENG-2244 — the render's loaded references, shared with the base prewarm.
     ...(fallback.cache ? { cache: fallback.cache } : {}),
   }

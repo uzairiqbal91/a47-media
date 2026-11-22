@@ -540,10 +540,17 @@ function preparedWithScan(prepared: PreparedReference): boolean {
 
 /**
  * ENG-2244 — the reduced retry's preparation of one reference: a warm-up that already worked is taken
- * as it is; otherwise this call's own quick preparation starts, and the warm-up still wins if it works
- * first. The own attempt is bounded, so the retry never waits on a warm-up stuck in a scan's retries.
+ * as it is; otherwise this call's own quick preparation starts beside it. The own attempt is taken
+ * only when it fully worked, or once the warm-up has settled without working; a warm-up that works
+ * first still wins. A reference only the prewarm can serve (a pre-keyed photo window) is never
+ * fetched: the warm-up's answer is used as it is.
  */
-async function quickPrepared(warmed: Promise<PreparedReference> | undefined, own: () => Promise<PreparedReference>): Promise<PreparedReference> {
+async function quickPrepared(
+  warmed: Promise<PreparedReference> | undefined,
+  own: () => Promise<PreparedReference>,
+  servedOnlyByPrewarm: boolean,
+): Promise<PreparedReference> {
+  if (warmed && servedOnlyByPrewarm) return warmed
   const worked = warmed?.then((prepared) => (preparedWithScan(prepared) ? prepared : undefined), () => undefined)
   if (worked) {
     const already = await Promise.race([worked, new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 0))])
@@ -552,8 +559,17 @@ async function quickPrepared(warmed: Promise<PreparedReference> | undefined, own
   const mine = own()
   if (!worked) return mine
   return new Promise((resolve) => {
-    worked.then((prepared) => { if (prepared) resolve(prepared) })
-    mine.then(resolve)
+    let warmSettled = false
+    let mineAnswer: PreparedReference | undefined
+    void worked.then((prepared) => {
+      warmSettled = true
+      if (prepared) resolve(prepared)
+      else if (mineAnswer) resolve(mineAnswer)
+    })
+    void mine.then((prepared) => {
+      mineAnswer = prepared
+      if (preparedWithScan(prepared) || warmSettled) resolve(prepared)
+    })
   })
 }
 
@@ -586,6 +602,11 @@ export interface ReferencePrewarm {
   take(url: string, label: string | undefined, describeStyle: boolean): Promise<PreparedReference> | undefined
   /** Timing only: how many were warmed, when the first started and when the last one settled. */
   snapshot(): { references: number; startedAt: number | null; finishedAt: number | null }
+  /**
+   * ENG-2244 — this URL is served by the prewarm alone and never fetched (a pre-keyed photo window's
+   * synthetic link): the reduced retry takes the prewarm's answer as it is.
+   */
+  servesOnly?(url: string): boolean
   /**
    * ENG-2244 — the render's loaded references, shared by the warm-up and every image call that is
    * handed this prewarm: a preparation the warm-up could not finish cleanly is prepared again from
@@ -708,7 +729,7 @@ function startInliningReferences(
     if (quickScanMs) {
       // ENG-2244 — the reduced retry never only waits on a warm-up that may be stuck on the same scan:
       // its own quick preparation runs beside it, and the first that fully worked is taken.
-      return restamp(await quickPrepared(warmed, () => prepareReference(url, index, labels[index], host(url), describeStyle, contentMaxEdgePx, attribution, cache, quickScanMs)))
+      return restamp(await quickPrepared(warmed, () => prepareReference(url, index, labels[index], host(url), describeStyle, contentMaxEdgePx, attribution, cache, quickScanMs), prewarm?.servesOnly?.(url) === true))
     }
     if (!warmed) return prepareReference(url, index, labels[index], host(url), describeStyle, contentMaxEdgePx, attribution, cache)
     const joined = await warmed
@@ -920,9 +941,12 @@ export async function generateGraphicImage(
   const takeReducedReferences = (): boolean => {
     const result = reduced?.result
     if (!result) return false
-    const styles = reducedIndexes.filter((index) => isStyleLike(referenceLabels[index]))
     const loaded = (index: number) => result.trace.some((entry) => entry.index === index && entry.status === 'loaded')
-    if (styles.length > 0 && !styles.some(loaded)) return false
+    // The ENG-2060 rule, on the reduced set: every story picture, brand mark and LAYOUT in it loaded,
+    // and at least one STYLE (unless a LAYOUT carries the look). Short of that, the template is right.
+    const required = reducedIndexes.filter((index) => !isStyleLike(referenceLabels[index]) || referenceLabels[index] === 'layout')
+    const styles = reducedIndexes.filter((index) => referenceLabels[index] === 'style')
+    if (!required.every(loaded) || (styles.length > 0 && required.every((index) => referenceLabels[index] !== 'layout') && !styles.some(loaded))) return false
     referencesCut = true
     // `to`: the references the slide really was painted with.
     referencesReduced = { from: Math.min(refUrls.length, MAX_REFERENCES), to: reducedIndexes.filter(loaded).length }
@@ -997,6 +1021,10 @@ export async function generateGraphicImage(
       const fullSetBy = async (at: number) => (at - Date.now() > 0 ? settledWithin(fullSet, at - Date.now()) : inlined !== undefined)
       const earlyRetry = async (): Promise<boolean> => {
         if (reducedIndexes.length === 0 || reduced) return false
+        // Only where the ladder can still paint from it: on the last rung, or on the rung just before
+        // it while its start time is still ahead (a short first-rung window never starts it at once).
+        const later = fallbacksAfter(forModel)
+        if (later > 1 || (later === 1 && retryAt <= Date.now())) return false
         const settledFirst = await fullSetBy(retryAt)
         if (!settledFirst && inlined === undefined) startReducedRetry()
         return settledFirst

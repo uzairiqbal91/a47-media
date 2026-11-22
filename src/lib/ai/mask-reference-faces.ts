@@ -97,11 +97,14 @@ const DETECTION_CACHE_MAX_AGE_MS = 30 * 24 * 60 * 60_000
 const detectionCache = new Map<string, Promise<ReferenceFaceBox[]>>()
 /** ENG-2244 — finished detections, so a caller with its own short attempt takes one at once. */
 const detectedBoxes = new Map<string, ReferenceFaceBox[]>()
+/** ENG-2244 — own short attempts in flight, shared by concurrent retries of the same bytes. */
+const ownAttempts = new Map<string, Promise<ReferenceFaceBox[]>>()
 
 /** Test seam. Production never clears this — the process is the lifetime. */
 export function __resetReferenceFaceCache(): void {
   detectionCache.clear()
   detectedBoxes.clear()
+  ownAttempts.clear()
 }
 
 function isUsableBox(box: unknown): box is ReferenceFaceBox {
@@ -171,8 +174,14 @@ export async function detectReferenceFaces(
   })()
 
   if (options.ownAttempt) {
-    const own = scan(options.ownAttempt.timeoutMs, 1)
-    own.catch(() => {})
+    // Concurrent retries of the same bytes share one own attempt.
+    let own = ownAttempts.get(key)
+    if (!own) {
+      own = scan(options.ownAttempt.timeoutMs, 1)
+      ownAttempts.set(key, own)
+      const settledOwn = own
+      settledOwn.then(() => ownAttempts.delete(key), () => ownAttempts.delete(key))
+    }
     return cached ? firstAnswer([cached, own]) : own
   }
   const pending = scan(DETECTION_TIMEOUT_MS)

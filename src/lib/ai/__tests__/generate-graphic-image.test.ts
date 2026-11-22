@@ -526,6 +526,103 @@ describe('a fallback rung gets a real share of the budget (ENG-616)', () => {
     }
   })
 
+  it('ENG-2244 (review 2) — a reduced set without its story picture loaded never paints: the template is right then', async () => {
+    vi.useFakeTimers()
+    try {
+      describeMock.mockImplementation(() => new Promise(() => {}))
+      safeFetchMock.mockImplementation(async (url: unknown) => (String(url).includes('story')
+        ? new Response('nope', { status: 503 })
+        : new Response(new Uint8Array(Buffer.from(PNG_B64, 'base64')) as unknown as BodyInit, { headers: { 'content-type': 'image/png' } })))
+      const pending = generateGraphicImage({
+        prompt: 'a doodle', model: 'gpt-image-2.5-flare', fallbackModels: [], budgetMs: 180_000,
+        referenceImageUrls: ['https://refs.example/style.png', 'https://refs.example/story.png'],
+        referenceLabels: ['style', 'content'], describeStyleReferences: true,
+        reducedReferences: { indexes: [0, 1] },
+      }).catch((e: unknown) => e)
+      await vi.advanceTimersByTimeAsync(181_000)
+      expect(String(await pending)).toContain('references exceeded the image budget')
+      expect(imageGenMock).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ENG-2244 (review 2) — a pre-keyed window served only by the prewarm is never fetched by the retry', async () => {
+    vi.useFakeTimers()
+    try {
+      const WINDOW = 'prekeyed-window://slide-2'
+      const windowPrepared = { image: { base64: PNG_B64, mimeType: 'image/png' }, trace: { index: 0, status: 'loaded' as const, facesDetected: 0, facesMasked: 0 } }
+      const prewarm = {
+        warm: () => {},
+        take: (url: string) => (url === WINDOW ? Promise.resolve(windowPrepared) : undefined),
+        snapshot: () => ({ references: 0, startedAt: null, finishedAt: null }),
+        servesOnly: (url: string) => url === WINDOW,
+      }
+      const pending = generateGraphicImage({
+        prompt: 'a doodle', model: 'gpt-image-2.5-flare', fallbackModels: [], budgetMs: 180_000,
+        referenceImageUrls: [WINDOW, 'https://refs.example/story.png'], referenceLabels: ['style', 'content'],
+        describeStyleReferences: true, referencePrewarm: prewarm,
+        reducedReferences: { indexes: [0, 1] }, fullReferencesDelayMs: 180_000,
+      })
+      await vi.advanceTimersByTimeAsync(136_000)
+      const result = await pending
+      expect(result.referencesReduced).toEqual({ from: 2, to: 2 })
+      expect(safeFetchMock.mock.calls.some((call) => String(call[0]) === WINDOW)).toBe(false)
+      expect(maskMock).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ENG-2244 (review 2) — an own attempt that failed waits for a warm-up still running, and takes it when it works', async () => {
+    vi.useFakeTimers()
+    try {
+      const STYLE = 'https://refs.example/warm-style.png'
+      // The retry's own scan fails at once; the warm-up of the same reference answers 8 s after it is asked.
+      maskMock.mockImplementation(async (bytes: Buffer, mimeType: string, _a: unknown, options?: { ownAttempt?: unknown }) =>
+        (options?.ownAttempt ? { bytes, mimeType, facesDetected: 0, facesMasked: 0, detectionFailed: true } : { bytes, mimeType, facesDetected: 0, facesMasked: 0 }))
+      const warmPrepared = { image: { base64: PNG_B64, mimeType: 'image/png' }, trace: { index: 0, label: 'style', status: 'loaded' as const, facesDetected: 0, facesMasked: 0 } }
+      const prewarm = {
+        warm: () => {},
+        take: (url: string) => (url === STYLE ? new Promise<typeof warmPrepared>((resolve) => setTimeout(() => resolve(warmPrepared), 8_000)) : undefined),
+        snapshot: () => ({ references: 0, startedAt: null, finishedAt: null }),
+      }
+      const pending = generateGraphicImage({
+        prompt: 'a doodle', model: 'gpt-image-2.5-flare', fallbackModels: [], budgetMs: 180_000,
+        referenceImageUrls: [STYLE, 'https://refs.example/story.png'], referenceLabels: ['style', 'content'],
+        describeStyleReferences: true, referencePrewarm: prewarm,
+        reducedReferences: { indexes: [0, 1] }, fullReferencesDelayMs: 180_000,
+      })
+      await vi.advanceTimersByTimeAsync(136_000)
+      const result = await pending
+      expect(result.referencesReduced).toEqual({ from: 2, to: 2 })
+      expect(result.referenceTrace[0]).toMatchObject({ index: 0, status: 'loaded' })
+      expect(result.referenceTrace[0].faceScanFailed).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ENG-2244 (review 2) — a short first-rung window never starts the retry at once', async () => {
+    vi.useFakeTimers()
+    try {
+      describeMock.mockImplementation(() => new Promise(() => {}))
+      // Three rungs on 50 s: the first rung's window is 10 s, shorter than the retry's own 15 s, and it
+      // is two rungs from the last — it never starts the retry.
+      const pending = generateGraphicImage({
+        prompt: 'a doodle', model: 'auto', budgetMs: 50_000,
+        referenceImageUrls: ['https://refs.example/style.png'], referenceLabels: ['style'], describeStyleReferences: true,
+        reducedReferences: { indexes: [0] },
+      }).catch((e: unknown) => e)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(maskMock.mock.calls.filter((call) => call[3])).toHaveLength(0)
+      await vi.advanceTimersByTimeAsync(200_000)
+      await pending
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('ENG-2244 — the ready full set (the ENG-2060 cut) is still preferred over the reduced set', async () => {
     vi.useFakeTimers()
     try {
@@ -1712,6 +1809,15 @@ describe('ENG-2244 — a render loads each reference once, for all its slides', 
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('review 2 — a shared load of a type we cannot use is handed back at once, never tried again', async () => {
+    const cache = createReferenceLoadCache()
+    const loader = vi.fn(async () => ({ dropped: 'unsupported_type' as const }))
+    const [a, b] = await Promise.all([cache.load('k', loader), cache.load('k', loader)])
+    expect(a).toEqual({ dropped: 'unsupported_type' })
+    expect(b).toEqual({ dropped: 'unsupported_type' })
+    expect(loader).toHaveBeenCalledTimes(1)
   })
 
   it('review — a picture this render writes again at the same link (the deck anchor, a painted slide) is never cached', async () => {
