@@ -1539,6 +1539,44 @@ describe('staging 29 Sep — an artwork slide must read as made, photo ask or no
     expect(slides[1].style_media).toMatchObject({ made_picture: { kind: 'photographic' } })
   })
 
+  it('ENG-2233 PR B — a style set whose pictures are all drawings: the no-photo slides are drawn too, and no photo-style plan is made', async () => {
+    setup({ second: 'artwork', noAsk: true, moreArtwork: 1 })
+    const drawn = { status: 'found', mediaType: 'generated_illustration', confidence: 0.95, area: 0.53, photoreal: false }
+    mocks.probeAt.mockResolvedValue(drawn)
+    mocks.probe.mockResolvedValue(drawn)
+    const { completed, slides } = await render()
+    expect(promptOf(artworkCall())).toContain('PAINTED ARTWORK, NOT A PHOTOGRAPH')
+    expect(promptOf(artworkCall())).not.toContain(PHOTO_DESK_PHOTOGRAPHIC_RULE)
+    expect((optionsOf(artworkCall()) as WithNote).closingNote).toBe(PHOTO_DESK_ARTWORK_CLOSING_NOTE)
+    expect(slides[1].style_media).toMatchObject({ made_picture: { kind: 'artwork', reads_as_photo: false } })
+    expect(slides[1].reason_codes).not.toContain('ai_picture_named_subject')
+    expect(planMocks.plan).not.toHaveBeenCalled()
+    expect(completed.renderMetadata.style_set_pictures).toMatchObject({ drawn: true, references: 1, read: 1 })
+  })
+
+  it('ENG-2233 PR B — a photographic style set, or one the probe cannot read, keeps photo-style pictures', async () => {
+    setup({ second: 'artwork', noAsk: true })
+    mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.53, photoreal: true })
+    let { completed } = await render()
+    expect(promptOf(artworkCall())).toContain(PHOTO_DESK_PHOTOGRAPHIC_RULE)
+    expect(completed.renderMetadata.style_set_pictures).toMatchObject({ drawn: false, read: 1 })
+
+    vi.clearAllMocks()
+    setup({ second: 'artwork', noAsk: true })
+    mocks.probeAt.mockResolvedValue({ status: 'unavailable', reason: 'timeout' })
+    ;({ completed } = await render())
+    expect(promptOf(artworkCall())).toContain(PHOTO_DESK_PHOTOGRAPHIC_RULE)
+    expect(completed.renderMetadata.style_set_pictures).toMatchObject({ drawn: false, read: 0 })
+  })
+
+  it('ENG-2233 PR B — "no illustrations" wins over a drawn style set: the set is not even read for it', async () => {
+    setup({ second: 'artwork' })
+    mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'generated_illustration', confidence: 0.95, area: 0.53, photoreal: false })
+    const { completed } = await render()
+    expect(promptOf(artworkCall())).toContain(PHOTO_DESK_PHOTOGRAPHIC_RULE)
+    expect(completed.renderMetadata).not.toHaveProperty('style_set_pictures')
+  })
+
   it('no photo ask ("illustrations only"): the painter is told again after the STYLE description, and a photoreal result is held for review', async () => {
     // ENG-1358 / ENG-2038 — the illustrated artwork register is "illustrations only" alone now (no longer "no illustrations").
     setup({ second: 'artwork', noAsk: true, illustrationsOnly: true })

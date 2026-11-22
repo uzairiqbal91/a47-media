@@ -724,6 +724,13 @@ describe('ENG-889 — the painted slides a reviewer must look at, by name', () =
 })
 
 describe('ENG-1358 — the register of a no-photo slide\'s AI picture', () => {
+  it('ENG-2233 PR B — is drawn on a style set whose pictures are all drawings, unless the operator said "no illustrations"', () => {
+    expect(noPhotoPictureRegister({ styleSetDrawn: true })).toBe('illustration')
+    expect(noPhotoPictureRegister({ photoPolicy: 'real_photos', styleSetDrawn: true })).toBe('illustration')
+    expect(noPhotoPictureRegister({ photoPolicy: 'real_photos', noIllustrations: true, styleSetDrawn: true })).toBe('photographic')
+    expect(noPhotoPictureRegister({ styleSetDrawn: false })).toBe('photographic')
+  })
+
   it('is photographic for every deck, with or without a photo ask', () => {
     expect(noPhotoPictureRegister({})).toBe('photographic')
     expect(noPhotoPictureRegister({ photoPolicy: 'real_photos' })).toBe('photographic')

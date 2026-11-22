@@ -14,6 +14,7 @@ import {
   readFormatIntent,
   resolveArticlePictureAsk,
   resolveCarouselPhotoAsk,
+  textAsksForIllustrations,
   textAsksForNoIllustrations,
   textAsksForNoPhotos,
 } from '@/lib/content/format-intent'
@@ -142,6 +143,27 @@ describe('ENG-856 — "no illustrations" on the intent', () => {
     // ENG-891 — a no-illustrations deck places photos, in painted photo windows.
     expect(carouselRenderMethodForPhotoPolicy(resolveCarouselPhotoAsk({ photoPolicy: undefined, noIllustrations: true }).photoPolicy))
       .toBe('ai_reference')
+  })
+})
+
+describe('ENG-2233 PR B — "as sketches" in the words, with no policy set', () => {
+  it('reads an ask for drawn pictures, and never "no illustrations" or an unrelated "sketch"', () => {
+    for (const ask of ['Make it as sketches', 'carousel with hand-drawn pictures', 'use pencil sketches', 'sketch style please', 'illustrations only', 'only illustrations, no photos', 'in line-art style', 'a sketched look', 'as cartoons']) {
+      expect(textAsksForIllustrations(ask), ask).toBe(true)
+    }
+    for (const other of ['no illustrations', 'sketch out the story first', 'the drawing board', 'Nvidia draws a crowd', 'real photos only', 'a sketch of the plan', undefined]) {
+      expect(textAsksForIllustrations(other), String(other)).toBe(false)
+    }
+  })
+
+  it('sets illustrations only when no policy was given; an explicit policy or "no illustrations" always wins', () => {
+    expect(resolveCarouselPhotoAsk({ photoPolicy: undefined, noIllustrations: undefined, description: 'Nvidia CEO story as hand-drawn sketches' }))
+      .toEqual({ photoPolicy: 'illustrations_only' })
+    expect(resolveCarouselPhotoAsk({ photoPolicy: undefined, noIllustrations: undefined, instructions: 'sketch style' }))
+      .toEqual({ photoPolicy: 'illustrations_only' })
+    expect(resolveCarouselPhotoAsk({ photoPolicy: 'real_photos', noIllustrations: undefined, description: 'as sketches' }))
+      .toEqual({ photoPolicy: 'real_photos' })
+    expect(resolveCarouselPhotoAsk({ photoPolicy: undefined, noIllustrations: undefined, description: 'a carousel about Nvidia' })).toEqual({})
   })
 })
 

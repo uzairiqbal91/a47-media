@@ -106,6 +106,21 @@ export function textAsksForNoIllustrations(text: unknown): boolean {
 }
 
 /**
+ * ENG-2233 PR B (Andre, 22 Nov: "sketches … when the user requests") — does the text ask for drawn pictures?
+ * "as sketches", "hand-drawn", "sketch style", "illustrations only", "cartoon style". A fallback for a model
+ * that writes the words into the description and forgets `photo_policy: "illustrations_only"`, read only when
+ * no policy was set. Kept narrow: "sketch out the plan", "a drawing board" or "no illustrations" never match.
+ */
+export function textAsksForIllustrations(text: unknown): boolean {
+  if (typeof text !== 'string' || textAsksForNoIllustrations(text)) return false
+  return /\b(?:as|in|with|use|using)\s+(?:(?:hand|pencil|ink)[\s-]*drawn\s+|pencil\s+|ink\s+)?(?:sketch(?:es)?|drawings|illustrations|cartoons)\b/i.test(text)
+    || /\b(?:hand[\s-]*drawn|sketched|pencil[\s-]*drawn)\b/i.test(text)
+    || /\b(?:sketch|drawing|cartoon|line[\s-]*art)\s+style\b/i.test(text)
+    || /\billustrations?\s+only\b/i.test(text)
+    || /\bonly\s+illustrations?\b/i.test(text)
+}
+
+/**
  * ENG-856 (Andre, 27 Sept) — "real photos, no illustrations": a slide with no real photo that
  * passes the checks becomes a text-only slide, never a generated picture. The photo half of the
  * ask still decides WHICH photos may be placed, so "no illustrations" rides a photo-placing policy
@@ -132,7 +147,10 @@ export function resolveCarouselPhotoAsk(input: {
     policy !== 'illustrations_only'
     && (textAsksForNoIllustrations(input.description) || textAsksForNoIllustrations(input.instructions))
   )
-  if (!asked) return policy ? { photoPolicy: policy } : {}
+  if (!asked) {
+    if (policy) return { photoPolicy: policy }
+    return textAsksForIllustrations(input.description) || textAsksForIllustrations(input.instructions) ? { photoPolicy: 'illustrations_only' } : {}
+  }
   return { photoPolicy: photoPolicyPlacesPhotos(policy) ? policy : 'real_photos', noIllustrations: true }
 }
 
