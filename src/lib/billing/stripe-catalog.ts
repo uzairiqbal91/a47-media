@@ -13,6 +13,7 @@ import type Stripe from 'stripe'
 import {
   EXTRA_USAGE_AMOUNTS_USD,
   EXTRA_USAGE_CENTS_PER_DOLLAR,
+  OFFERED_PLANS,
   PAID_PLANS,
   extraUsageLookupKey,
   extraUsageProductId,
@@ -136,7 +137,7 @@ const PORTAL_VERSION = 'v1'
 let portalCache: { id: string; at: number } | null = null
 
 /**
- * The portal lets a subscriber switch between the four plan prices, cancel (at period end) and
+ * The portal lets a subscriber switch between the plans we still sell (not Creator, ENG-2258), cancel (at period end) and
  * update their card. Promotion codes are NOT allowed in the portal (`default_allowed_updates` is
  * price only) — promo codes are typed only on the Stripe checkout page.
  */
@@ -150,7 +151,7 @@ export function portalFeatures(prices: CatalogPrices): Stripe.BillingPortal.Conf
       enabled: true,
       default_allowed_updates: ['price'],
       proration_behavior: 'create_prorations',
-      products: PAID_PLANS.map((p) => ({ product: p.productId, prices: [prices[p.lookupKey]!] })),
+      products: OFFERED_PLANS.map((p) => ({ product: p.productId, prices: [prices[p.lookupKey]!] })),
     },
   }
 }

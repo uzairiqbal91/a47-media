@@ -55,10 +55,12 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); search.value = '' })
 
 describe('BillingTab — no plan yet', () => {
-  it('shows the four monthly plans compared with Free, never a weekly dollar amount (ENG-1637)', async () => {
+  it('shows the three plans on sale compared with Free, never a weekly dollar amount (ENG-1637, ENG-2258)', async () => {
     render(<BillingTab />)
     const plans = await screen.findByRole('list', { name: 'Plans' })
-    for (const [label, price, times] of [['Creator', '$19', 4], ['Editor', '$49', 10], ['Producer', '$99', 22], ['Publisher', '$300', 69]] as const) {
+    expect(within(plans).queryByText('Creator')).not.toBeInTheDocument()
+    expect(within(plans).queryByText(/\$19/)).not.toBeInTheDocument()
+    for (const [label, price, times] of [['Editor', '$49', 10], ['Producer', '$99', 22], ['Publisher', '$300', 69]] as const) {
       const card = within(plans).getByText(label).closest('button')!
       expect(card).toHaveTextContent(price)
       expect(card).toHaveTextContent(`About ${times}× the usage of Free`)

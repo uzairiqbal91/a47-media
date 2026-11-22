@@ -10,6 +10,7 @@ import {
   canBuyExtraUsage,
   extraUsageLookupKey,
   isExtraUsageAmount,
+  isOfferedPlan,
   isPaidPlan,
   paidPlanInfo,
 } from '@/lib/billing/plans'
@@ -69,6 +70,9 @@ export async function POST(req: Request) {
     if (body.kind === 'plan') {
       if (!isPaidPlan(body.plan)) {
         return NextResponse.json({ error: 'Unknown plan.' }, { status: 400 })
+      }
+      if (!isOfferedPlan(body.plan)) {
+        return NextResponse.json({ error: 'That plan is no longer offered. Choose Editor, Producer or Publisher.' }, { status: 400 })
       }
       const plan = body.plan
       const { data: billing, error: billingError } = await service

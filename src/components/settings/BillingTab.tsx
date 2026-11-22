@@ -31,7 +31,7 @@ import {
   EXTRA_USAGE_AMOUNTS_USD,
   EXTRA_USAGE_CEILING_CENTS,
   EXTRA_USAGE_VALID_MONTHS,
-  PAID_PLANS,
+  OFFERED_PLANS,
   paidPlanInfo,
   usageTimesFree,
   usageVsFreeLabel,
@@ -245,8 +245,8 @@ export function BillingTab() {
               <p className="text-base text-foreground"><span className="font-semibold">Free</span> · a little usage every week</p>
             )}
             <p className="text-sm text-muted-foreground">One plan per person, billed monthly. Your week starts the day your plan starts.</p>
-            <ul role="list" aria-label="Plans" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              {PAID_PLANS.map((p) => (
+            <ul role="list" aria-label="Plans" className="grid gap-3 sm:grid-cols-3">
+              {OFFERED_PLANS.map((p) => (
                 <li key={p.plan} className="min-w-0">
                   <PlainButton
                     type="button"
