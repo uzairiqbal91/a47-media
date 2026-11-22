@@ -3668,7 +3668,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       }) => {
         // ENG-2231 staging test switch: on staging only, a likeness slide's paints are refused, so the
         // "both models refuse" path can be tested for real. Never on production (see likenessRefusalForcedForTests).
-        if (slideLikeness && likenessRefusalForcedForTests()) {
+        if (slideLikeness && likenessRefusalForcedForTests(workspaceId)) {
           return Promise.reject(new GraphicModerationError((options.model ?? requestedModel) as GraphicModel, 'Forced refusal (ENG-2231 staging test switch)'))
         }
         const window = options.window ?? windowPlan?.window ?? null

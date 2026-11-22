@@ -250,11 +250,15 @@ describe('the painted slide every model refused', () => {
 })
 
 describe('ENG-2231 staging test switch', () => {
-  it('forces likeness refusals only off production', async () => {
+  it('forces likeness refusals only on staging, only for the named workspace', async () => {
     const { likenessRefusalForcedForTests } = await import('@/lib/ai/likeness-second-model')
-    expect(likenessRefusalForcedForTests({ A47_FORCE_LIKENESS_REFUSAL: '1', VERCEL_ENV: 'preview' } as unknown as NodeJS.ProcessEnv)).toBe(true)
-    expect(likenessRefusalForcedForTests({ A47_FORCE_LIKENESS_REFUSAL: '1', VERCEL_ENV: 'production' } as unknown as NodeJS.ProcessEnv)).toBe(false)
-    expect(likenessRefusalForcedForTests({ VERCEL_ENV: 'preview' } as unknown as NodeJS.ProcessEnv)).toBe(false)
-    expect(likenessRefusalForcedForTests({} as unknown as NodeJS.ProcessEnv)).toBe(false)
+    const env = (vars: Record<string, string>) => vars as unknown as NodeJS.ProcessEnv
+    const on = { A47_FORCE_LIKENESS_REFUSAL_WORKSPACE: 'ws-test', VERCEL_ENV: 'preview' }
+    expect(likenessRefusalForcedForTests('ws-test', env(on))).toBe(true)
+    expect(likenessRefusalForcedForTests('ws-other', env(on))).toBe(false)
+    expect(likenessRefusalForcedForTests(null, env(on))).toBe(false)
+    expect(likenessRefusalForcedForTests('ws-test', env({ ...on, VERCEL_ENV: 'production' }))).toBe(false)
+    expect(likenessRefusalForcedForTests('ws-test', env({ A47_FORCE_LIKENESS_REFUSAL_WORKSPACE: 'ws-test' }))).toBe(false)
+    expect(likenessRefusalForcedForTests('ws-test', env({ VERCEL_ENV: 'preview' }))).toBe(false)
   })
 })
