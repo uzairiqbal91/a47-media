@@ -64,11 +64,12 @@ vi.mock('@/lib/content/ai-image-label', () => ({
 }))
 vi.mock('@/lib/content/generated-figure-check', () => ({
   checkGeneratedFigure: (...args: unknown[]) => mocks.figure(...args),
+  FIGURE_CHECK_TIMEOUT_MS: 30_000,
 }))
 
 import { GraphicModerationError } from '@/lib/ai/generate-graphic-image'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
-import { renderGraphicForRun } from '@/lib/content/render-graphic'
+import { personCheckOptions, renderGraphicForRun } from '@/lib/content/render-graphic'
 
 const match = { status: 'match', cutAtEdge: [] }
 const portrait = 'A photo-real portrait of Mattar Al Tayer at the road works'
@@ -324,6 +325,31 @@ describe('renderGraphicForRun — a real, named person (ENG-2231 PR C)', () => {
     mocks.figure.mockResolvedValue({ status: 'clear', confidence: 0.9 })
     await renderGraphicForRun({ runId: 'run-1', serviceClient: serviceClient(), deadlineAt: Date.now() + 600_000 })
     expect(completedSlide().completed.qaSnapshot.reasonCodes).not.toContain('picture_person_undecided')
+  })
+
+  it('a positional-guess photo is never CONTENT, even when the brief names no one the picture shows', async () => {
+    mocks.loadContext.mockResolvedValue(context(
+      'A wide shot of Elon Musk\'s Texas factory floor at night',
+      { assetType: 'real_photo', reasonCode: 'verified_source_relevant_image', reasonCodes: ['legacy_source_order_assignment'] },
+      'https://example.com/unrelated-first-photo.png',
+    ))
+    mocks.classify.mockResolvedValue({ status: 'classified', kinds: { 'elon musk': 'person' } })
+    paintWith(async () => painted('factory'))
+    await renderGraphicForRun({ runId: 'run-1', serviceClient: serviceClient(), deadlineAt: Date.now() + 600_000 })
+    const manifestParams = mocks.manifest.mock.calls[0][0] as { contentReferenceUrls: unknown[]; input: { slides: Array<{ resolvedImageUrl?: string }> } }
+    expect(manifestParams.contentReferenceUrls).toEqual([undefined])
+    expect(manifestParams.input.slides[0].resolvedImageUrl).toBeUndefined()
+    expect(completedSlide().slide).toMatchObject({ person_decision: { content_photo: 'guess_dropped' } })
+  })
+
+  it('the person check fits inside the lease headroom: one attempt when only one fits, none when it cannot run', () => {
+    const now = 1_000_000
+    // 60 s headroom is left for the upload and completion.
+    expect(personCheckOptions(now + 60_000 + 120_000, now)).toEqual({ timeoutMs: 30_000, maxRetries: 1 })
+    expect(personCheckOptions(now + 60_000 + 45_000, now)).toEqual({ timeoutMs: 30_000, maxRetries: 0 })
+    expect(personCheckOptions(now + 60_000 + 20_000, now)).toEqual({ timeoutMs: 20_000, maxRetries: 0 })
+    expect(personCheckOptions(now + 30_000, now)).toEqual({ timeoutMs: 0, maxRetries: 0 })
+    expect(personCheckOptions(undefined, now)).toEqual({ timeoutMs: 30_000, maxRetries: 0 })
   })
 
   it('defence: a name the classifier placed as a firm is no person: no check, no hold', async () => {

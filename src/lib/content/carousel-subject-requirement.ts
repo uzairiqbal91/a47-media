@@ -597,7 +597,7 @@ function looksLikePerson(phrase: string, titled = false): boolean {
  * name reads as ("Erdogan" off a chyron is the classified "Recep Tayyip Erdogan"). Undefined when
  * the classifier did not run or never saw it.
  */
-function classifiedKind(phrase: string, kinds: CarouselEntityKinds | undefined): CarouselEntityKind | undefined {
+export function classifiedKind(phrase: string, kinds: CarouselEntityKinds | undefined): CarouselEntityKind | undefined {
   if (!kinds) return undefined
   // An exact key wins.
   const direct = kinds[carouselEntityKey(phrase)]
@@ -729,13 +729,11 @@ interface CarouselSubjectInput {
  */
 export function carouselSubjectCandidatePhrases(params: CarouselSubjectInput): string[] {
   return Array.from(new Set([
-    ...params.slides.flatMap((slide) => [
-      ...subjectPhrases(slide.headline),
-      ...subjectPhrases(slide.body ?? ''),
-      ...headlineNameCandidates(slide.headline),
-    ]),
+    ...params.slides.flatMap((slide) => [...subjectPhrases(slide.headline), ...subjectPhrases(slide.body ?? '')]),
     ...subjectPhrases(params.articleTitle),
     ...subjectPhrases(summarySubjectText(params.articleSummary)),
+    // Last, so the classifier's phrase cap drops these first (ENG-2231).
+    ...params.slides.flatMap((slide) => headlineNameCandidates(slide.headline)),
   ].map((cut) => cut.phrase)))
 }
 
@@ -813,6 +811,15 @@ export function deriveCarouselSubjectRequirements(params: CarouselSubjectInput &
       const confirmed = isConfirmedPerson(cut, params.entityKinds, evidenceTexts)
       if (confirmed) personEntities.push(cut.phrase)
       if (confirmed || isIdentityName(cut.phrase, params.entityKinds, cut.titled)) identityEntities.push(cut.phrase)
+    }
+    // ENG-2231 — real photo first: a person the slide's own words name (classifier-confirmed, not a role) is this
+    // slide's named person even when the research never names them, so the photo desk searches for a real photo of
+    // them and its face check verifies one. Only when none passes does the slide fall back to their likeness.
+    for (const name of wordsPersonNames) {
+      const key = carouselEntityKey(name)
+      if (!protectedEntities.some((kept) => carouselEntityKey(kept) === key)) protectedEntities.push(name)
+      if (!personEntities.some((kept) => carouselEntityKey(kept) === key)) personEntities.push(name)
+      if (!identityEntities.some((kept) => carouselEntityKey(kept) === key)) identityEntities.push(name)
     }
 
     // Event nouns are taken from THIS slide's copy only. Falling back to the article title stamped

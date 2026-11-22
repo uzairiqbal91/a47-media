@@ -60,7 +60,7 @@ import { isNamedPersonSlideAsset } from '@/lib/content/carousel-render-contract'
 import { classifyCarouselEntities } from '@/lib/content/carousel-entity-classifier'
 import { checkGeneratedFigure, FIGURE_CHECK_TIMEOUT_MS } from '@/lib/content/generated-figure-check'
 import { LEGACY_SOURCE_ORDER_ASSIGNMENT_CODE } from '@/lib/content/carousel-semantic-assignment'
-import { carouselEntityKey, looksLikePersonName, pictureNotePhrases, redactProtectedPersonNames, requestedLikenessNames, unconfirmedNoteNames } from '@/lib/content/carousel-subject-requirement'
+import { carouselEntityKey, classifiedKind, looksLikePersonName, pictureNotePhrases, redactProtectedPersonNames, requestedLikenessNames, unconfirmedNoteNames } from '@/lib/content/carousel-subject-requirement'
 import { noPhotoPictureRegister } from '@/lib/content/carousel-qa-snapshot'
 import {
   AI_IMAGE_LABEL_FAILED_CODE,
@@ -276,7 +276,7 @@ async function renderGraphicForRunInScope(params: {
    */
   const briefPersonNames = pictureNotePhrases(brief.visual_direction).filter((phrase) => {
     if (!looksLikePersonName(phrase)) return false
-    const kind = entityKinds?.[carouselEntityKey(phrase)]
+    const kind = classifiedKind(phrase, entityKinds)
     return kind === undefined || kind === 'person' || kind === 'unsure'
   })
   /** The decision on the record, so a reviewer (and the next staging test) can see why. */
@@ -289,9 +289,10 @@ async function renderGraphicForRunInScope(params: {
     likeness: likenessNames,
     unconfirmed: unconfirmedNames,
   }
-  // The guessed photo never reaches a picture of a named person as CONTENT (it would be painted in, or fight the brief).
-  // The manifest builder falls back to the slide's own photo, so the slide it is handed carries none.
-  const dropGuessedPhoto = storedPhotoIsGuess && (likenessNames.length > 0 || unconfirmedNames.length > 0)
+  // The positional guess was never chosen for this picture: it never reaches the painter as CONTENT (it would be
+  // painted in, or fight the brief). The manifest builder falls back to the slide's own photo, so the slide it is
+  // handed carries none.
+  const dropGuessedPhoto = storedPhotoIsGuess
   const manifestInput = dropGuessedPhoto
     ? { ...context.input, slides: context.input.slides.map((entry, index) => (index === 0 ? { ...entry, resolvedImageUrl: undefined } : entry)) }
     : context.input
@@ -557,7 +558,7 @@ async function renderGraphicForRunInScope(params: {
     // logo is stamped (a logo with a mascot or a face is not a person in the picture).
     const unheldPersonCheck = briefPersonNames.length > 0 && personRulesApply && !shippedLikeness && !likenessGaveUp
       && unconfirmedNames.length === 0
-      ? await checkGeneratedFigure(final.normalized.png, { timeoutMs: personCheckBudgetMs(params.deadlineAt) })
+      ? await checkGeneratedFigure(final.normalized.png, personCheckOptions(params.deadlineAt))
       : null
     const unheldPersonHeld = unheldPersonCheck !== null && unheldPersonCheck.status !== 'clear'
     if (unheldPersonCheck) {
@@ -762,17 +763,21 @@ interface GraphicPerson {
   ban: boolean
 }
 
-/** ENG-2231 PR C — the reviewer's sentences about a real person on the graphic. */
-/** ENG-2231 — what the post-paint person check leaves the upload and the record after it. */
-const GRAPHIC_PERSON_CHECK_RESERVE_MS = 5_000
-
-/** The post-paint person check's budget: the lease's time left (less the upload's), or the check's own limit. */
-function personCheckBudgetMs(deadlineAt: number | undefined, now = Date.now()): number {
-  return deadlineAt === undefined
-    ? FIGURE_CHECK_TIMEOUT_MS
-    : Math.max(0, deadlineAt - now - GRAPHIC_PERSON_CHECK_RESERVE_MS)
+/**
+ * ENG-2231 — the post-paint person check runs inside the same lease headroom rule as the paint: it ends before
+ * `deadlineAt - GRAPHIC_LEASE_HEADROOM_MS`, which is what the upload and the variant's completion are left. One attempt
+ * when one attempt is all that fits (a retry gets the full timeout again); a budget under the check's minimum means the
+ * check is not started, and the graphic is held as unchecked.
+ */
+export function personCheckOptions(deadlineAt: number | undefined, now = Date.now()): { timeoutMs: number; maxRetries: number } {
+  if (deadlineAt === undefined) return { timeoutMs: FIGURE_CHECK_TIMEOUT_MS, maxRetries: 0 }
+  const budgetMs = Math.max(0, deadlineAt - now - GRAPHIC_LEASE_HEADROOM_MS)
+  return budgetMs >= 2 * FIGURE_CHECK_TIMEOUT_MS
+    ? { timeoutMs: FIGURE_CHECK_TIMEOUT_MS, maxRetries: 1 }
+    : { timeoutMs: Math.min(FIGURE_CHECK_TIMEOUT_MS, budgetMs), maxRetries: 0 }
 }
 
+/** ENG-2231 PR C — the reviewer's sentences about a real person on the graphic. */
 export function personSummary(params: {
   likeness: { names: string[]; depiction: PersonLikenessDepiction } | null
   gaveUp?: string
