@@ -3811,6 +3811,14 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'AI picture of a named product or place',
     detail: 'No real photo was found for this slide, so its picture was made by AI in a photographic style, showing the real product, vehicle, building or place the slide names. It is not a real photo of it, and AI often gets logos and names slightly wrong. Check it looks right, including any logo or name on it, or use Find a photo or upload a real photo, before approving.',
   },
+  ai_person_likeness: {
+    label: 'AI image of a real person',
+    detail: 'No real photo was found of the person this slide (or your picture note) names, so AI made an image of them: photo-real with a small "AI-generated image" label in a photo carousel, drawn in the carousel\'s style in a drawn one. The caption says some images are AI-generated. It will not post by itself until someone approves it. Check it really looks like them, is fair and respectful, and adds nothing the story does not say, or use Find a photo or upload a real photo instead.',
+  },
+  ai_image_label_failed: {
+    label: 'AI label missing on a slide',
+    detail: 'This slide shows an AI image of a real person, but its small "AI-generated image" label could not be added. Re-render the slide, or add the label yourself, before approving.',
+  },
   requested_person_sketch: {
     label: 'Drawing of a real person (asked for)',
     detail: 'You asked for the real people to be drawn, so this slide\'s picture may show the person it names as a hand-drawn sketch made by AI. Check it is clearly a drawing, looks fair and respectful, and adds nothing the story does not say, before approving.',

@@ -1023,6 +1023,34 @@ describe('ENG-889 — the picture checks on a painted slide', () => {
     expect(slides[0]).toMatchObject({ style_media: { story_picture: 'generated', output: { status: 'found' }, figure: { status: 'figure' } } })
   })
 
+  it('ENG-2231 — a slide carrying an AI likeness of a real person is never repainted for showing that person, holds the piece, and the painter keeps them', async () => {
+    deck(1, {
+      generatedPictures: true,
+      photoPolicy: 'illustrations_only',
+      overrides: {
+        0: {
+          asset: {
+            assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match', imageRegister: 'illustration',
+            reasonCodes: ['ai_person_likeness'], figureBan: 'slide',
+            personLikeness: { names: ['Mattar Al Tayer'], depiction: 'drawn' },
+          },
+        } as Partial<CarouselRenderSlide>,
+      },
+    })
+    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'generated_illustration', photoreal: false, confidence: 0.9, area: 0.9, people: true, signage: false, buildings: false })
+    mocks.figure.mockResolvedValue({ status: 'figure', what: 'a man in a white kandura', confidence: 0.9 })
+    const { slides, completed } = await render()
+    // One paint: no illustrated repaint for the person, and no figure check at all.
+    expect(mocks.generate).toHaveBeenCalledTimes(1)
+    expect(mocks.figure).not.toHaveBeenCalled()
+    expect(slides[0].reason_codes).toContain('ai_person_likeness')
+    expect(slides[0].reason_codes).not.toContain('painted_person_without_source')
+    expect(completed.qaSnapshot.reasonCodes).toContain('ai_person_likeness')
+    // The painter is told, last, that the person stays, and no figure ban rides along.
+    expect(String(optionsOf(mocks.generate.mock.calls[0]).closingNote)).toContain('THE PICTURE SHOWS MATTAR AL TAYER')
+    expect(String(promptOf(mocks.generate.mock.calls[0]))).not.toContain('NAMED-PERSON SLIDE, NO VERIFIED PHOTOGRAPH')
+  })
+
   it('never flags on a probe that could not run, or when the STYLE reference has no picture', async () => {
     deck(1)
     mocks.probeAt.mockResolvedValue(photo)

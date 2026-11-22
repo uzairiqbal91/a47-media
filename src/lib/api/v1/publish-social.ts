@@ -73,6 +73,8 @@ export async function handleV1SocialPublish(
       publisherUserId: opened.actorId,
       ...(parsed.data.postType ? { postType: parsed.data.postType } : {}),
       ...(parsed.data.includeSources === undefined ? {} : { includeSources: parsed.data.includeSources }),
+      // ENG-2231 — no person is in front of the piece: an AI likeness of a real person is refused.
+      machineActor: true,
       reason: { kind: 'operator' },
     })
 

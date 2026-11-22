@@ -189,6 +189,8 @@ const PLACED_DESPITE_GATE = 'Placed although the checks could not confirm it sho
  * set's kind of picture as artwork (`noContentPictureRule`), a layered slide goes text only.
  */
 const INSTEAD_TEXT: Array<{ code: string; painted: string; layered: string }> = [
+  // ENG-2231 — first: the slide shows an AI image of the real person it (or the picture note) names.
+  { code: 'ai_person_likeness', painted: 'AI made an image of the real person it names, as no real photo of them was found. It waits for someone to approve it before it posts.', layered: 'AI made an image of the real person it names, as no real photo of them was found. It waits for someone to approve it before it posts.' },
   // ENG-985 — the painting looked like a real photo of people, signs or buildings, even after one repaint.
   { code: 'painted_photoreal_text_only', painted: 'Its painted picture looked like a real photo of people, signs or buildings, so the slide was set text only in the brand template.', layered: 'Its painted picture looked like a real photo of people, signs or buildings, so the slide was set text only in the brand template.' },
   // ENG-1358 — the photo-style picture could not be checked, and no repaint read clean.

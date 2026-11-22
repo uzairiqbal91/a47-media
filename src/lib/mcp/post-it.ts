@@ -76,7 +76,12 @@ export type ReadyPost = {
    * which keeps the crop note (a stored 3:4 draft still shows it).
    */
   picturesAlreadyFeedFrame?: boolean
+  /** ENG-2231 — a slide shows an AI-made image of a real person (no real photo of them was found). */
+  personLikeness?: true
 }
+
+/** ENG-2231 — said on the preview of a post whose slide shows an AI likeness of a real person. */
+export const POST_IT_PERSON_LIKENESS_LINE = 'One slide shows an AI-made image of a real person, because no real photo of them was found. Check it really looks like them before you say yes.'
 
 export type ChannelAccount = {
   platform: string
@@ -460,6 +465,7 @@ async function preview(
     dailyCap: cap,
   })
   const extra = [
+    ...(post.personLikeness ? ['', POST_IT_PERSON_LIKENESS_LINE] : []),
     ...(captioned.saved ? ['', POST_IT_CAPTION_SAVED] : []),
     ...(warnings.length > 0 ? ['', 'Brand rules (a warning, not a block):', ...warnings.map((line) => `- ${line}`)] : []),
     '',
