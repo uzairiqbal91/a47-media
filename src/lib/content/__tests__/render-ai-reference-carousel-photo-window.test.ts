@@ -3584,8 +3584,29 @@ describe('ENG-2133 — a painted slide set much smaller than its STYLE reference
         first_pass: { status: 'matched', target_source: 'style_set', wanted_px: 100, to_px: 100 },
       })
       expect(slides[1].headline_font_px).toBe(71)
+      // Now matched to paint: the legacy record says so.
+      expect(slides[1]).toMatchObject({ headline_matched_to_paint: { from_px: 40, to_px: 71, painted_median_cap_px: 50 } })
       expect(lastUploadedAt('slide-2-matched2.png')?.toString()).toBe('lowered')
       expect((completed as unknown as { imageUrls: string[] }).imageUrls[1]).toBe('https://storage.example/CarouselVariants/run-w/variant-w/slide-2-matched2.png')
+    })
+
+    it('ENG-2207 review — pass 2: ONE sibling at the style set\'s size is no reason to lower (its 2× raise cap is not its size)', async () => {
+      // First compose 40 px; pass 1 raised it to the style set's 100 px; one sibling then reads 70 px capitals (100 px type).
+      await deck({}, noSpotProfile())
+      let repainting = false
+      mocks.repeats.mockImplementationOnce((async () => {
+        repainting = true
+        return { status: 'checked', repeats: [], unrelated: [], pictures: [], typeMismatch: [{ position: 3 }] }
+      }) as never)
+      const read = (capPx: number) => ['Dubai', 'Metro', 'Harbor'].map((text, index) => ({ text, confidence: 95, bbox: { x0: 100 + index * 200, y0: 1000, x1: 280 + index * 200, y1: 1000 + capPx } }))
+      mocks.recognize.mockImplementation(async () => ({ data: { blocks: [{ confidence: 90, paragraphs: [{ confidence: 90, text: '', bbox: { x0: 0, y0: 0, x1: 1080, y1: 1440 }, lines: [{ text: '', words: repainting ? read(70) : [] }] }] }] } }))
+      mocks.composeFallback.mockResolvedValueOnce(composed(40))
+      mocks.composeAtSize.mockResolvedValueOnce(matchedResult(100))
+      const { slides } = await render({ deckAnchor: true })
+      expect(slides[2].text_geometry).toMatchObject({ headline_cap_px: 70 })
+      expect(mocks.composeAtSize).toHaveBeenCalledTimes(1)
+      expect(slides[1].headline_font_px).toBe(100)
+      expect(slides[1].headline_match).toMatchObject({ status: 'skipped', reason: 'already_close', target_source: 'painted_siblings', median_cap_px: 70, second_pass: true, first_pass: { status: 'matched', target_source: 'style_set', to_px: 100 } })
     })
 
     it('ENG-2207 review — pass 2: siblings no larger than the first compose put the first compose back (`reverted`)', async () => {

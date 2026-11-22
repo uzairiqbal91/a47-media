@@ -5815,66 +5815,100 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         return Math.round(wantedPx)
       }
       /**
-       * ENG-2207 review — a headline pass 1 raised to the style set's scaled size, larger than what its painted
-       * siblings (measured by pass 2) set: composed again from its FIRST compose (its words, and its layout as the
-       * collision check's baseline) at the largest size up to the painted one that fits above the first size; a body
-       * an earlier match raised is tried at its raised size first. With none, the first compose itself ships again.
-       * Left larger than its siblings only when the swap cannot be made (no time, an upload or the compose failed),
-       * and the record says which.
+       * ENG-2207 review — a headline pass 1 raised to the style set's scaled size, larger than its painted siblings'
+       * size (measured by pass 2; never the single-sibling cap, only 112 px): composed again from its FIRST compose (its
+       * words, and its layout as the collision check's baseline) at the largest size up to the painted one that fits
+       * above the first size. A body match due this pass is tried in the same compose (at its wanted size, never under
+       * what would ship alone); else a body an earlier match raised is kept at its size when it fits. With none, the
+       * first compose itself ships again (`reverted`); anything else that ships is `lowered`. Left larger than its
+       * siblings only when the swap cannot be made (no time, an upload or the compose failed), and the record says which.
        */
       const lowerToPaint = async (
         index: number,
         rescue: TemplateRescue,
-        headline: { wantedPx: number; sizes: Partial<TemplateHeadlineMatch>; skip: (reason: TemplateHeadlineMatchReason, extra?: Partial<TemplateHeadlineMatch>) => void },
-        skipBody: (() => void) | null,
+        headline: { uncappedPx: number; median: number; lowerSizes: Partial<TemplateHeadlineMatch>; skip: (reason: TemplateHeadlineMatchReason, extra?: Partial<TemplateHeadlineMatch>) => void },
+        body: { wantedPx: number; sizes: Partial<TemplateBodyMatch>; skip: (reason: TemplateHeadlineMatchReason, extra?: Partial<TemplateBodyMatch>) => void; standDown: TemplateHeadlineMatchReason | null } | null,
         bodyNote: (match: TemplateBodyMatch) => void,
       ): Promise<void> => {
-        skipBody?.()
         const original = rescue.original
         const raisedFromPx = rescue.first.metrics!.headline!.fontSizePx
         const firstSizePx = rescue.firstHeadlinePx ?? original.metrics?.headline?.fontSizePx ?? raisedFromPx
         const from = { lowered_from_px: raisedFromPx }
-        const leftMs = matchDeadlineAt === undefined ? undefined : Math.max(0, matchDeadlineAt - Date.now())
-        if (leftMs !== undefined && leftMs < TEMPLATE_MATCH_MIN_MS) return headline.skip('no_time', { ...from, left_ms: leftMs })
-        const timing = leftMs === undefined ? {} : { left_ms: leftMs }
         const originalBodyPx = original.metrics?.body?.fontSizePx
         const shippedBodyPx = rescue.first.metrics?.body?.fontSizePx
+        const raiseBody = Boolean(body && !body.standDown && shippedBodyPx && originalBodyPx && body.wantedPx > shippedBodyPx)
         const bodyKept = Boolean(rescue.bodyRaised && originalBodyPx && shippedBodyPx && shippedBodyPx > originalBodyPx)
+        /** Both records, once the outcome is known (a body standing down says why; one due this pass, `reason`). */
+        const fail = (reason: TemplateHeadlineMatchReason, extra: Partial<TemplateHeadlineMatch> = {}) => {
+          headline.skip(reason, { ...headline.lowerSizes, ...from, ...extra })
+          if (body?.standDown) body.skip(body.standDown)
+          else if (body) body.skip(reason, extra as Partial<TemplateBodyMatch>)
+        }
+        const leftMs = matchDeadlineAt === undefined ? undefined : Math.max(0, matchDeadlineAt - Date.now())
+        if (leftMs !== undefined && leftMs < TEMPLATE_MATCH_MIN_MS) return fail('no_time', { left_ms: leftMs })
+        const timing = leftMs === undefined ? {} : { left_ms: leftMs }
+        const lowerToPx = Math.max(headline.uncappedPx, firstSizePx)
+        const composeAt = async (bodySizePx?: number, minBodyPx?: number) => {
+          const composed = await composeHtmlFallbackSlideAtHeadlineSize({
+            context, slide: rescue.slide, logo: rescue.logo, deadlineAt: matchDeadlineAt, headlineSizePx: lowerToPx,
+            ...(original.picture ? { picture: original.picture } : {}),
+            ...(original.pictureProtect ? { pictureProtect: original.pictureProtect } : {}),
+            sizeOnly: {
+              fromPx: firstSizePx,
+              ...(originalBodyPx ? { bodyFontPx: originalBodyPx } : {}),
+              ...(bodySizePx && originalBodyPx && bodySizePx > originalBodyPx ? { bodySizePx, ...(minBodyPx ? { minBodyPx } : {}) } : {}),
+              copy: original.composedCopy!,
+              carry: { copyFitFallback: original.copyFitFallback, drawnCopy: original.drawnCopy, copyShortening: original.copyShortening },
+              firstMetrics: original.metrics ?? null,
+            },
+          })
+          const laid = composed?.metrics?.headline
+          return composed && laid && !laid.truncated && !composed.metrics?.body?.truncated && laid.fontSizePx <= lowerToPx && sameCopy(composed, original) ? composed : null
+        }
         try {
-          const lowered = headline.wantedPx > firstSizePx || bodyKept
-            ? await composeHtmlFallbackSlideAtHeadlineSize({
-              context, slide: rescue.slide, logo: rescue.logo, deadlineAt: matchDeadlineAt, headlineSizePx: Math.max(headline.wantedPx, firstSizePx),
-              ...(original.picture ? { picture: original.picture } : {}),
-              ...(original.pictureProtect ? { pictureProtect: original.pictureProtect } : {}),
-              sizeOnly: {
-                fromPx: firstSizePx,
-                ...(originalBodyPx ? { bodyFontPx: originalBodyPx } : {}),
-                ...(bodyKept ? { bodySizePx: shippedBodyPx } : {}),
-                copy: original.composedCopy!,
-                carry: { copyFitFallback: original.copyFitFallback, drawnCopy: original.drawnCopy, copyShortening: original.copyShortening },
-                firstMetrics: original.metrics ?? null,
-              },
-            })
-            : null
-          const laid = lowered?.metrics?.headline
-          const usable = lowered && laid && !laid.truncated && laid.fontSizePx <= Math.max(headline.wantedPx, firstSizePx) && sameCopy(lowered, original) ? lowered : null
-          const ships = usable ?? original
+          let lowered: HtmlFallbackSlideResult | null = null
+          let bodyRaisedNow = false
+          if (raiseBody) {
+            const tried = await composeAt(body!.wantedPx, leastShippingPx(shippedBodyPx!, body!.wantedPx))
+            const triedBodyPx = tried?.metrics?.body?.fontSizePx
+            if (tried && triedBodyPx && triedBodyPx > shippedBodyPx!) {
+              lowered = tried
+              bodyRaisedNow = true
+            } else if (tried && !bodyKept) {
+              lowered = tried
+            }
+          }
+          if (!lowered && (headline.uncappedPx > firstSizePx || bodyKept)) lowered = await composeAt(bodyKept ? shippedBodyPx : undefined)
+          const ships = lowered ?? original
+          const reverted = ships === original
           const toPx = ships.metrics?.headline?.fontSizePx ?? firstSizePx
           const bodyToPx = ships.metrics?.body?.fontSizePx
           const stillRaised = toPx > firstSizePx
-          const bodyStillRaised = Boolean(rescue.bodyRaised && bodyToPx && originalBodyPx && bodyToPx > originalBodyPx)
+          const bodyStillRaised = Boolean(bodyToPx && originalBodyPx && bodyToPx > originalBodyPx)
           const shipped = await shipMatch(index, rescue, ships, `${rescue.fileStem}-matched2`, {
             headlineRaised: stillRaised ? true : undefined,
             bodyRaised: bodyStillRaised ? true : undefined,
             headlineSource: stillRaised ? 'painted_siblings' : undefined,
           })
-          if (!shipped) return headline.skip('upload_failed', { ...from, ...timing })
-          note(index, { status: stillRaised ? 'lowered' : 'reverted', ...headline.sizes, to_px: toPx, ...from, ...timing })
-          // A body an earlier match raised that came back down with it says so.
-          if (rescue.bodyRaised && !bodyStillRaised) bodyNote({ status: 'skipped', reason: 'held_by_other', ...(shippedBodyPx ? { from_px: shippedBodyPx } : {}), ...(bodyToPx ? { to_px: bodyToPx } : {}), ...timing })
+          if (!shipped) return fail('upload_failed', timing)
+          if (!reverted) {
+            slideMetadata[index] = { ...slideMetadata[index], headline_matched_to_paint: { from_px: firstSizePx, to_px: toPx, painted_median_cap_px: Math.round(headline.median) } }
+          }
+          note(index, { status: reverted ? 'reverted' : 'lowered', ...headline.lowerSizes, to_px: toPx, ...from, ...timing })
+          if (bodyRaisedNow) {
+            const status = capHeightPx(bodyToPx!) >= TEMPLATE_MATCH_SHARE * capHeightPx(body!.wantedPx) ? 'matched' as const : 'partial' as const
+            bodyNote({ status, ...body!.sizes, to_px: bodyToPx, ...timing })
+          } else if (body?.standDown) {
+            body.skip(body.standDown)
+          } else if (body) {
+            body.skip('no_size_fit', { ...timing, ...(bodyToPx && shippedBodyPx && bodyToPx < shippedBodyPx ? { to_px: bodyToPx } : {}) })
+          } else if (rescue.bodyRaised && !bodyStillRaised) {
+            // A body an earlier match raised that came back down with the headline says so.
+            bodyNote({ status: 'skipped', reason: 'held_by_other', ...(shippedBodyPx ? { from_px: shippedBodyPx } : {}), ...(bodyToPx ? { to_px: bodyToPx } : {}), ...timing })
+          }
         } catch (error) {
           console.warn('[ai-reference-carousel] template headline lower failed', { runId: params.runId, position: rescue.slide.position, error: error instanceof Error ? error.message : String(error) })
-          headline.skip('error', { ...from, ...timing })
+          fail('error', timing)
         }
       }
       /**
@@ -5914,7 +5948,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           }
           const skip = (reason: TemplateHeadlineMatchReason, extra: Partial<TemplateHeadlineMatch> = {}) => note(index, { status: 'skipped', reason, ...sizes, ...extra })
           const standDown: TemplateHeadlineMatchReason | null = !fromPx ? null : capHeightPx(fromPx) >= TEMPLATE_MATCH_SHARE * median ? 'already_close' : wantedPx <= fromPx ? 'at_max_size' : null
-          return { wantedPx, median, sizes, skip, standDown }
+          // ENG-2207 review — the siblings' own size, never the single-sibling cap (it guards a RAISE off one reading,
+          // never how far a style-set raise comes back down): only the 112 px maximum.
+          const uncappedPx = Math.min(idealPx, TEMPLATE_HEADLINE_MAX_PX)
+          const lowerSizes = { target_source: targetSource, median_cap_px: Math.round(median), wanted_px: Math.round(uncappedPx), ...(uncappedPx < idealPx ? { cap_applied: TEMPLATE_HEADLINE_MAX_PX } : {}) }
+          return { wantedPx, uncappedPx, median, sizes, lowerSizes, skip, standDown }
         })() : null
         const fromBodyPx = rescue.first.metrics?.body?.fontSizePx
         const body = bodyRuns && fromBodyPx ? (() => {
@@ -5937,8 +5975,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           return
         }
         // ENG-2207 review — pass 1 raised this headline to the style set's size, past what its painted siblings now set.
-        if (headline && targetSource === 'painted_siblings' && rescue.headlineSource === 'style_set' && fromPx! > headline.wantedPx) {
-          return lowerToPaint(index, rescue, headline, body ? () => body.skip(body.standDown ?? 'held_by_other') : null, bodyNote)
+        if (headline && targetSource === 'painted_siblings' && rescue.headlineSource === 'style_set' && fromPx! > headline.uncappedPx) {
+          return lowerToPaint(index, rescue, headline, body, bodyNote)
         }
         if (headline?.standDown) headline.skip(headline.standDown)
         if (body?.standDown) body.skip(body.standDown)
