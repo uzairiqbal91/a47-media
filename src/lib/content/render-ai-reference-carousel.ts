@@ -443,8 +443,22 @@ interface TemplateHeadlineMatch {
   lowered_from_px?: number
   left_ms?: number
   cap_applied?: number | 'single_sibling' | 'style_set_first_size'
+  /** ENG-2207 staging test switch — the painted siblings' headlines were treated as unread (`styleSetHeadlineForcedForTests`). */
+  forced_for_test?: true
   second_pass?: true
   first_pass?: TemplateHeadlineMatch
+}
+
+/**
+ * ENG-2207 staging test switch (staging re-renders only reach the painted-siblings path): the template headline
+ * match treats every painted sibling's measured headline as unread, in both passes, so its template slides take
+ * the style-set target (the paint-to-reference ratio still reads the measures). Only when ALL hold:
+ * - `A47_FORCE_STYLE_SET_HEADLINE_WORKSPACE` names this render's workspace (one test workspace, never all of staging);
+ * - the deployment is a Vercel preview (staging). Production, local runs and scripts (VERCEL_ENV unset) never honour it.
+ */
+export function styleSetHeadlineForcedForTests(workspaceId: string | null | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
+  const target = env.A47_FORCE_STYLE_SET_HEADLINE_WORKSPACE?.trim()
+  return Boolean(target && workspaceId && target === workspaceId && env.VERCEL_ENV === 'preview')
 }
 
 /** ENG-2208 — a template body is never set past the largest body size an archetype may set (`bodySizePx`). */
@@ -5720,11 +5734,14 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       // The template slides as they ship (no repaint took their place).
       const templates = [...templateRescues].filter(([index, rescue]) => slideMetadata[index]?.model === 'html' && urls[index] === rescue.url)
       if (templates.length === 0) return
-      const note = (index: number, match: TemplateHeadlineMatch) => {
+      // ENG-2207 staging test switch: on staging only, the painted siblings' headlines count as unread here.
+      const forced = styleSetHeadlineForcedForTests(workspaceId)
+      const note = (index: number, entry: TemplateHeadlineMatch) => {
+        const match = forced ? { ...entry, forced_for_test: true as const } : entry
         const earlier = slideMetadata[index].headline_match as TemplateHeadlineMatch | undefined
         slideMetadata[index] = { ...slideMetadata[index], headline_match: pass === 2 ? { ...match, second_pass: true, ...(earlier ? { first_pass: earlier } : {}) } : match }
       }
-      const paintedCaps = [...measuredHeadlineCaps().values()]
+      const paintedCaps = forced ? [] : [...measuredHeadlineCaps().values()]
       const paintedMedian = paintedCaps.length >= TEMPLATE_MATCH_MIN_PAINTED ? medianOf(paintedCaps)! : null
       // ENG-2207 (prod 7fd8dab2 / 94301260, 22 Nov: slides 2–9 all template, every one `too_few_measured`) — with
       // no painted sibling measured, each slide's style-set reference size (the deck's inner median of them for a
