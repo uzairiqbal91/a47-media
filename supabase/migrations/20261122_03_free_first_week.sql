@@ -12,7 +12,10 @@
 -- 1. usage_free_limit_cents(anchor_at, period_start): 300 in the first window, else the free limit.
 -- 2. ensure_usage_allowance: the 'free' insert and the 'none' -> 'free' lift use it.
 -- 3. usage_lock_and_roll: when a free week rolls, the limit goes back to the free limit.
--- TS mirror: FREE_FIRST_WEEK_CENTS in src/lib/usage/prices.ts.
+-- TS mirror: FREE_FIRST_WEEK_CENTS in src/lib/usage/prices.ts (a test checks they match).
+-- Deliberately unchanged: billing_apply_subscription and the other paths that put an ended or
+-- cancelled paid plan back on 'free' still give the normal free week. Someone who paid and then
+-- left is not a brand-new free user, so the first-week amount is only for the first sign-up.
 -- Undo: re-run ensure_usage_allowance from 20261020_01_free_plan_gate_after_signup_policy.sql and
 -- usage_lock_and_roll from 20261014_02_staff_unlimited_switch.sql, then
 --   UPDATE usage_allowances SET weekly_limit_cents = 100 WHERE plan = 'free' AND weekly_limit_cents = 300;

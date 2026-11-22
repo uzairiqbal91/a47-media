@@ -256,6 +256,10 @@ export const VideoGeneratorForm = forwardRef<VideoGeneratorFormHandle, VideoGene
 function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = false, prefillData, availableSlots, onAutoSelect }, ref) {
   // ENG-2249: a free user starts on a clip their week can pay for; everyone else on the default.
   const freeStart = freeVideoChoice(useOptionalCreditBalance()?.usage ?? null)
+  /** Defaults for a model: the free clip that fits what is left, when that is the model. */
+  const defaultOptionsFor = (modelId: ModelId): Record<string, unknown> =>
+    freeStart && modelId === freeStart.model ? freeStart.options : getDefaultOptions(modelId)
+  const modelChosenRef = useRef(false)
   const [selectedModelId, setSelectedModelId] = useState<ModelId>(() => freeStart?.model ?? DEFAULT_VIDEO_MODEL_ID)
   const [prompt, setPrompt] = useState('')
   const [cameraMode, setCameraMode] = useState<CameraMode>('static')
@@ -457,7 +461,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
   // Switching family stays a full reset: those really are different products.
   function handleModelChange(newModelId: ModelId) {
     if (newModelId === selectedModelId) return
-    const defaults = getDefaultOptions(newModelId)
+    modelChosenRef.current = true
+    const defaults = defaultOptionsFor(newModelId)
     const sameFamily = getVideoModelSelection(newModelId).family === getVideoModelSelection(selectedModelId).family
     setSelectedModelId(newModelId)
     setOptions(sameFamily ? carryOverOptions(options, defaults, newModelId) : defaults)
@@ -465,9 +470,20 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     clearModelSpecificInputs()
   }
 
+  // ENG-2249: usage can arrive after mount (no server snapshot). Until the person picks a model or a
+  // prefill sets one, a free user moves from the default to the clip that fits.
+  const freeStartModel = freeStart?.model ?? null
+  useEffect(() => {
+    if (!freeStartModel || modelChosenRef.current || selectedModelId !== DEFAULT_VIDEO_MODEL_ID) return
+    setSelectedModelId(freeStartModel)
+    setOptions(defaultOptionsFor(freeStartModel))
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs when a free choice first appears
+  }, [freeStartModel])
+
   // Apply prefill data when "Try Again" is clicked
   useEffect(() => {
     if (prefillData) {
+      if (prefillData.model) modelChosenRef.current = true
       clearModelSpecificInputs()
       if (prefillData.prompt !== undefined) {
         const storedNote = prefillData.prompt === '.' && prefillData.model && genjutsuToolOf(prefillData.model)
@@ -1320,7 +1336,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     setOriginalPrompt(null)
     setLastEnhanced(null)
     setNegativePrompt('')
-    setOptions(getDefaultOptions(selectedModelId))
+    setOptions(defaultOptionsFor(selectedModelId))
     // One clearing list, not a hand-copy of it: a media state added to the helper but missed
     // here would survive into the NEXT generation as an input the operator never chose.
     clearModelSpecificInputs()

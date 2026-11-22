@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
 import { FREE_VIDEO_MODEL, freeVideoChoice, shareOfWeekLabel } from '@/lib/usage/free-first-video'
 import type { UsageSnapshot } from '@/lib/usage/usage-snapshot'
+import { readFileSync } from 'node:fs'
+import { FREE_FIRST_WEEK_CENTS } from '@/lib/usage/prices'
 
 const usage = (over: Partial<UsageSnapshot> = {}): UsageSnapshot => ({
   plan: 'free', weeklyLimitCents: 100, usedCents: 0, resetsAt: null, extraCents: 0, isStaff: false, ...over,
@@ -40,5 +42,10 @@ describe('ENG-2249: a free user\'s video fits their week', () => {
   it('shows the share of the week, never dollars', () => {
     expect(shareOfWeekLabel(98, usage())).toBe('Uses about 98% of your free week')
     expect(shareOfWeekLabel(98, usage({ weeklyLimitCents: 300 }))).toBe('Uses about 33% of your free week')
+  })
+
+  it('keeps the TS first-week amount equal to the migration (ENG-2254)', () => {
+    const sql = readFileSync('supabase/migrations/20261122_03_free_first_week.sql', 'utf8')
+    expect(sql).toContain(`now() < p_anchor_at + interval '604800 seconds' THEN ${FREE_FIRST_WEEK_CENTS}`)
   })
 })
