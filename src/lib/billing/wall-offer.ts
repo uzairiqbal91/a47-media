@@ -1,9 +1,11 @@
 /**
- * ENG-2255 — is the wall offer open for this person right now? Server-only (service client).
+ * ENG-2255 — the wall offer for this person, if it is open. Server-only (service client).
  *
- * Open when: the person is on Free, their week ran out less than WALL_OFFER_HOURS ago
- * (`usage_allowances.limit_reached_at`, cleared when the week resets), and they have never had a
- * paid plan (no `billing_subscriptions.started_at`), so each person gets it once.
+ * The offer opens the first time a person reaches the wall while eligible: on Free, the week used
+ * up (`usage_allowances.limit_reached_at`), and never on a paid plan (no
+ * `billing_subscriptions.started_at`). Opening writes one `wall_offers` row; the offer then runs
+ * WALL_OFFER_HOURS from its `started_at`. The row is never written again, so it is once per
+ * person, and a refund that clears `limit_reached_at` neither ends nor restarts the window.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { wallOfferEndsAt } from '@/lib/billing/plans'
@@ -15,19 +17,37 @@ export interface WallOffer {
 export async function loadWallOffer(
   service: SupabaseClient,
   publisherId: string,
-  nowMs: number = Date.now(),
+  options: { open?: boolean; nowMs?: number } = {},
 ): Promise<WallOffer | null> {
-  const [allowance, billing] = await Promise.all([
+  const nowMs = options.nowMs ?? Date.now()
+  const [allowance, billing, offer] = await Promise.all([
     service.from('usage_allowances').select('plan, limit_reached_at').eq('publisher_id', publisherId).maybeSingle(),
     service.from('billing_subscriptions').select('started_at, plan_state').eq('publisher_id', publisherId).maybeSingle(),
+    service.from('wall_offers').select('started_at').eq('publisher_id', publisherId).maybeSingle(),
   ])
-  if (allowance.error) throw new Error(`wall offer allowance read failed: ${allowance.error.message}`)
-  if (billing.error) throw new Error(`wall offer billing read failed: ${billing.error.message}`)
+  for (const result of [allowance, billing, offer]) {
+    if (result.error) throw new Error(`wall offer read failed: ${result.error.message}`)
+  }
   const row = allowance.data as { plan?: string; limit_reached_at?: string | null } | null
   const bill = billing.data as { started_at?: string | null; plan_state?: string | null } | null
   if (row?.plan !== 'free') return null
   if (bill && (bill.started_at || (bill.plan_state && bill.plan_state !== 'none'))) return null
-  const endsAt = wallOfferEndsAt(row.limit_reached_at)
+
+  let startedAt = (offer.data as { started_at?: string } | null)?.started_at ?? null
+  if (!startedAt) {
+    // Not offered yet: open it now if they are at the wall and the caller may open it.
+    if (!options.open || !row.limit_reached_at) return null
+    const { error } = await service.from('wall_offers').upsert(
+      { publisher_id: publisherId, started_at: new Date(nowMs).toISOString() },
+      { onConflict: 'publisher_id', ignoreDuplicates: true },
+    )
+    if (error) throw new Error(`wall offer open failed: ${error.message}`)
+    // Another request may have opened it a moment earlier: read back the one row that won.
+    const { data, error: readError } = await service.from('wall_offers').select('started_at').eq('publisher_id', publisherId).maybeSingle()
+    if (readError) throw new Error(`wall offer read failed: ${readError.message}`)
+    startedAt = (data as { started_at?: string } | null)?.started_at ?? null
+  }
+  const endsAt = wallOfferEndsAt(startedAt)
   if (!endsAt || endsAt.getTime() <= nowMs) return null
   return { endsAt: endsAt.toISOString() }
 }

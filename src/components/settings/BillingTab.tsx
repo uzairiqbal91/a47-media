@@ -37,6 +37,7 @@ import {
   WALL_OFFER_PLAN,
   isOfferedPlan,
   wallOfferFirstMonthCents,
+  wallOfferTimeLeft,
   isPaidPlan,
   paidPlanInfo,
   usageTimesFree,
@@ -235,7 +236,6 @@ export function BillingTab() {
   // ENG-2255: the wall offer, when the server says it is open for this person.
   const wallOffer = !hasPlan ? billing?.wallOffer ?? null : null
   const offerApplies = Boolean(wallOffer && selected?.plan === WALL_OFFER_PLAN)
-  const offerHoursLeft = wallOffer ? Math.max(1, Math.ceil((new Date(wallOffer.endsAt).getTime() - Date.now()) / 3_600_000)) : 0
 
   return (
     <div className="flex flex-col gap-6">
@@ -301,7 +301,7 @@ export function BillingTab() {
                   {WALL_OFFER_PERCENT_OFF}% off your first month of {paidPlanInfo(WALL_OFFER_PLAN).label}: {usd(wallOfferFirstMonthCents())}, then {usd(paidPlanInfo(WALL_OFFER_PLAN).monthlyCents)}/month.
                 </p>
                 <p className="mt-1 text-muted-foreground">
-                  Ends in {offerHoursLeft} {offerHoursLeft === 1 ? 'hour' : 'hours'}.{' '}
+                  Ends in {wallOfferTimeLeft(wallOffer.endsAt)}.{' '}
                   {selected?.plan !== WALL_OFFER_PLAN && (
                     <PlainButton type="button" className="font-medium text-primary underline underline-offset-2" onClick={() => { setSelectedPlan(WALL_OFFER_PLAN); setError(null) }}>
                       Pick {paidPlanInfo(WALL_OFFER_PLAN).label}

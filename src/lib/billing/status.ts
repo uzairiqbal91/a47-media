@@ -34,7 +34,8 @@ export async function loadBillingStatus(service: SupabaseClient, publisherId: st
       .eq('publisher_id', publisherId)
       .in('status', ['pending', 'submitted', 'succeeded'])
       .gte('created_at', monthStartUtc()),
-    loadWallOffer(service, publisherId),
+    // A failed offer read must not break the Billing tab: no offer shown is the safe answer.
+    loadWallOffer(service, publisherId, { open: true }).catch(() => null),
   ])
   for (const result of [summary, billing, lots, attempts]) {
     if (result.error) throw new Error(`billing status read failed: ${result.error.message}`)

@@ -33,13 +33,14 @@ const expireSession = vi.fn()
 const state = {
   billing: null as Record<string, unknown> | null,
   allowance: null as Record<string, unknown> | null,
+  wallOffer: null as Record<string, unknown> | null,
   summary: { plan: 'free', weekly_limit_cents: 100, used_cents: 0, resets_at: null, extra_cents: 0, is_staff: false } as Record<string, unknown>,
 }
 
 /** Chainable PostgREST stand-in: every filter returns itself; maybeSingle/await resolve the row. */
 function table(name: string) {
   const result = () => ({
-    data: name === 'billing_subscriptions' ? state.billing : name === 'usage_allowances' ? state.allowance : null,
+    data: name === 'billing_subscriptions' ? state.billing : name === 'usage_allowances' ? state.allowance : name === 'wall_offers' ? state.wallOffer : null,
     error: null,
   })
   const builder: Record<string, unknown> = {}
@@ -282,10 +283,12 @@ describe('POST /api/checkout/session — old packs and sandboxes', () => {
 })
 
 describe('POST /api/checkout/session — the wall offer (ENG-2255)', () => {
-  beforeEach(() => { mockHappyPath(); state.billing = null; state.allowance = null })
+  beforeEach(() => { mockHappyPath(); state.billing = null; state.allowance = null; state.wallOffer = null })
+  const hoursAgo = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString()
 
-  it('applies the coupon when the offer is open, instead of typed promo codes', async () => {
-    state.allowance = { plan: 'free', limit_reached_at: new Date(Date.now() - 3_600_000).toISOString() }
+  it('applies the coupon while the offer is open, instead of typed promo codes', async () => {
+    state.allowance = { plan: 'free', limit_reached_at: hoursAgo(1) }
+    state.wallOffer = { started_at: hoursAgo(1) }
     const res = await POST(checkoutRequest({ kind: 'plan', plan: 'editor', offer: 'wall' }))
     expect(res.status).toBe(200)
     const args = createCheckoutSession.mock.calls[0][0]
@@ -294,23 +297,35 @@ describe('POST /api/checkout/session — the wall offer (ENG-2255)', () => {
     expect(args.metadata).toMatchObject({ offer: 'wall', plan: 'editor' })
   })
 
-  it('refuses the offer once its 48 hours are up', async () => {
-    state.allowance = { plan: 'free', limit_reached_at: new Date(Date.now() - 49 * 3_600_000).toISOString() }
+  it('stays open after a refund clears limit_reached_at (the window is the offer row, not the wall)', async () => {
+    state.allowance = { plan: 'free', limit_reached_at: null }
+    state.wallOffer = { started_at: hoursAgo(10) }
+    expect((await POST(checkoutRequest({ kind: 'plan', plan: 'editor', offer: 'wall' }))).status).toBe(200)
+  })
+
+  it('refuses the offer once its 48 hours are up, even at the wall again (once per person)', async () => {
+    state.allowance = { plan: 'free', limit_reached_at: hoursAgo(1) }
+    state.wallOffer = { started_at: hoursAgo(24 * 8) }
     const res = await POST(checkoutRequest({ kind: 'plan', plan: 'editor', offer: 'wall' }))
     expect(res.status).toBe(410)
     expect(createCheckoutSession).not.toHaveBeenCalled()
   })
 
-  it('refuses the offer to someone who had a paid plan before (once per person)', async () => {
-    state.allowance = { plan: 'free', limit_reached_at: new Date().toISOString() }
+  it('never opens an offer at checkout: it has to have been shown first', async () => {
+    state.allowance = { plan: 'free', limit_reached_at: hoursAgo(1) }
+    expect((await POST(checkoutRequest({ kind: 'plan', plan: 'editor', offer: 'wall' }))).status).toBe(410)
+  })
+
+  it('refuses the offer to someone who had a paid plan before', async () => {
+    state.allowance = { plan: 'free', limit_reached_at: hoursAgo(1) }
+    state.wallOffer = { started_at: hoursAgo(1) }
     state.billing = { plan_state: 'ended', started_at: '2026-10-01T00:00:00Z', stripe_customer_id: 'cus_1' }
-    const res = await POST(checkoutRequest({ kind: 'plan', plan: 'editor', offer: 'wall' }))
-    expect(res.status).toBe(410)
+    expect((await POST(checkoutRequest({ kind: 'plan', plan: 'editor', offer: 'wall' }))).status).toBe(410)
   })
 
   it('refuses the offer on any plan but Editor', async () => {
-    state.allowance = { plan: 'free', limit_reached_at: new Date().toISOString() }
-    const res = await POST(checkoutRequest({ kind: 'plan', plan: 'producer', offer: 'wall' }))
-    expect(res.status).toBe(410)
+    state.allowance = { plan: 'free', limit_reached_at: hoursAgo(1) }
+    state.wallOffer = { started_at: hoursAgo(1) }
+    expect((await POST(checkoutRequest({ kind: 'plan', plan: 'producer', offer: 'wall' }))).status).toBe(410)
   })
 })

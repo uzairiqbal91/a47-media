@@ -27,6 +27,7 @@ import { cn } from '@/lib/utils'
 import { trackEventOnce } from '@/lib/analytics/gtag'
 import { USAGE_BILLING_HREF } from './UsageMeter'
 import { PLANS_HREF, wantsPlans } from '@/lib/billing/upgrade'
+import { wallOfferTimeLeft } from '@/lib/billing/plans'
 import { useMountedNow } from './use-mounted-now'
 import { Button } from '@/components/ui/button'
 
@@ -153,9 +154,9 @@ export function UsageBannerView({
       <div className="min-w-0 flex-1 text-sm">
         <p className="font-semibold text-foreground">{copy.title}</p>
         <p className="mt-0.5 text-muted-foreground">{copy.body}</p>
-        {offerEndsAt && new Date(offerEndsAt).getTime() > (now ?? clock) && (
+        {offerEndsAt && new Date(offerEndsAt).getTime() > (now ?? Date.now()) && (
           <p className="mt-0.5 font-medium text-foreground">
-            Your first month of Editor is half price for the next {Math.max(1, Math.ceil((new Date(offerEndsAt).getTime() - (now ?? clock)) / 3_600_000))} hours.
+            Your first month of Editor is half price for the next {wallOfferTimeLeft(offerEndsAt, now ?? Date.now())}.
           </p>
         )}
       </div>

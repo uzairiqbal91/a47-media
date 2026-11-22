@@ -16,7 +16,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { sendTransactionalEmail } from '@/lib/email/transactional'
 import { formatUsageDollars } from '@/lib/usage/prices'
-import { WALL_OFFER_HOURS, WALL_OFFER_PLAN, paidPlanInfo, wallOfferFirstMonthCents } from '@/lib/billing/plans'
+import { WALL_OFFER_PLAN, paidPlanInfo, wallOfferFirstMonthCents, wallOfferTimeLeft } from '@/lib/billing/plans'
 import { loadWallOffer } from '@/lib/billing/wall-offer'
 
 export interface ClaimedLimitEmail {
@@ -44,7 +44,7 @@ export function buildWeeklyLimitEmail(input: {
   extraCents: number
   /** ENG-2255: the open wall offer, when this person has one. */
   wallOffer?: { endsAt: string } | null
-}): { subject: string; text: string } {
+}, nowMs: number = Date.now()): { subject: string; text: string } {
   const when = formatResetForEmail(input.resetsAt)
   const extra = input.extraCents > 0
     ? `You have ${formatUsageDollars(input.extraCents)} of extra usage, so your work keeps running — it now comes out of that extra usage.`
@@ -59,12 +59,11 @@ export function buildWeeklyLimitEmail(input: {
     '',
     ...(input.wallOffer
       ? [
-          '',
-          `For the next ${WALL_OFFER_HOURS} hours, your first month of ${paidPlanInfo(WALL_OFFER_PLAN).label} is half price: ${formatUsageDollars(wallOfferFirstMonthCents())}, then ${formatUsageDollars(paidPlanInfo(WALL_OFFER_PLAN).monthlyCents)} a month.`,
+          `For the next ${wallOfferTimeLeft(input.wallOffer.endsAt, nowMs)}, your first month of ${paidPlanInfo(WALL_OFFER_PLAN).label} is half price: ${formatUsageDollars(wallOfferFirstMonthCents())}, then ${formatUsageDollars(paidPlanInfo(WALL_OFFER_PLAN).monthlyCents)} a month.`,
           `See plans: ${appUrl()}/dashboard/settings?tab=billing&plan=${WALL_OFFER_PLAN}`,
+          '',
         ]
       : []),
-    '',
     `See your usage: ${appUrl()}/dashboard/settings?tab=billing`,
     '',
     'We only send this once a week.',
@@ -87,7 +86,7 @@ async function emailFor(service: SupabaseClient, publisherId: string): Promise<s
 async function sendClaimed(service: SupabaseClient, row: ClaimedLimitEmail): Promise<boolean> {
   const to = await emailFor(service, row.publisher_id)
   // The offer line is a bonus: if it can't be read, the usual email still goes out.
-  const wallOffer = await loadWallOffer(service, row.publisher_id).catch(() => null)
+  const wallOffer = await loadWallOffer(service, row.publisher_id, { open: true }).catch(() => null)
   const message = buildWeeklyLimitEmail({ resetsAt: row.resets_at, extraCents: row.extra_cents, wallOffer })
   const result = to
     ? await sendTransactionalEmail({ to, ...message, tag: 'weekly-limit-reached' })
