@@ -95,7 +95,7 @@ describe('POST /api/checkout/session — return URL host (ENG-28)', () => {
   it('uses x-forwarded-host + x-forwarded-proto verbatim', async () => {
     const res = await POST(checkoutRequest(undefined, { 'x-forwarded-host': 'a47media.com', 'x-forwarded-proto': 'https' }))
     expect(res.status).toBe(200)
-    expect(sessionArgs().success_url).toBe('https://a47media.com/dashboard/settings?tab=billing&success=plan&plan=editor&session_id={CHECKOUT_SESSION_ID}')
+    expect(sessionArgs().success_url).toBe('https://a47media.com/dashboard/settings?tab=billing&success=plan')
   })
 
   it('defaults proto to http for localhost and falls back through the env chain', async () => {

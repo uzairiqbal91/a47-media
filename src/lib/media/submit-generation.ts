@@ -1,5 +1,4 @@
 import { ALREADY_STARTING_CODE } from '@/lib/ai/media-request-claim'
-import { generationKindForUrl, trackEvent } from '@/lib/analytics/gtag'
 
 const NETWORK_RETRY_WAITS_MS = [500, 1_500]
 const ALREADY_STARTING_WAITS_MS = [1_000, 2_000, 3_000, 5_000]
@@ -45,17 +44,7 @@ export async function postGenerationSubmit(
       await sleep(NETWORK_RETRY_WAITS_MS[networkRetries++])
       continue
     }
-    if (busyRetries >= ALREADY_STARTING_WAITS_MS.length || !(await isAlreadyStarting(res))) {
-      reportSubmit(url, res.status)
-      return res
-    }
+    if (busyRetries >= ALREADY_STARTING_WAITS_MS.length || !(await isAlreadyStarting(res))) return res
     await sleep(ALREADY_STARTING_WAITS_MS[busyRetries++])
   }
-}
-
-/** ENG-2252: one GA event per submit — started, or refused because the week's usage ran out (402). */
-function reportSubmit(url: string, status: number): void {
-  const kind = generationKindForUrl(url)
-  if (status >= 200 && status < 300) trackEvent('generate_submitted', { kind })
-  else if (status === 402) trackEvent('generate_refused', { kind, reason: 'usage' })
 }

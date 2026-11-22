@@ -50,6 +50,13 @@ export const PLAN_WEEKLY_LIMIT_CENTS: Record<UsagePlan, number> = {
   publisher: 6900,
 }
 
+/**
+ * ENG-2254: a new free account's first week (its first 7-day window). Mirrors
+ * `usage_free_limit_cents()` in supabase/migrations/20261122_03_free_first_week.sql; the database
+ * sets it, the browser only reads `weeklyLimitCents`.
+ */
+export const FREE_FIRST_WEEK_CENTS = 300
+
 /** The old-credit → cents rate used ONCE at the switch (migration 20261007_03, Stripe packs until step 4). */
 export const CENTS_PER_OLD_CREDIT = 15
 /** `usage_conversions.id` of the ×15 conversion. Its presence means the database counts in cents. */

@@ -66,7 +66,7 @@ export function buildPlanCheckoutParams(input: PlanCheckoutInput): Stripe.Checko
     metadata,
     subscription_data: { metadata },
     expires_at: sessionExpiresAt(input.nowMs),
-    success_url: `${input.siteUrl}/dashboard/settings?tab=billing&success=plan&plan=${input.plan}&session_id={CHECKOUT_SESSION_ID}`,
+    success_url: `${input.siteUrl}/dashboard/settings?tab=billing&success=plan`,
     cancel_url: `${input.siteUrl}/dashboard/settings?tab=billing&cancelled=true`,
   }
 }

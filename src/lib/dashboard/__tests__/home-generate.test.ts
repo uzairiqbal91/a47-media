@@ -5,7 +5,11 @@ import {
   generateHomeImage,
   generateHomeVideo,
   generateHomeVoice,
+  HOME_OUT_OF_USAGE,
+  HomeGenerateError,
+  homeVideoChoice,
 } from '@/lib/dashboard/home-generate'
+import { freeVideoChoice } from '@/lib/usage/free-first-video'
 import { getDefaultOptions } from '@/lib/ai/ai-video-models'
 
 const fetchMock = vi.fn()
@@ -107,5 +111,22 @@ describe('home generate APIs', () => {
   it('surfaces Seed Audio being off as a voice error', async () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'Not found' }, 404))
     await expect(generateHomeVoice('Rain')).rejects.toThrow('Seed Audio is not on for this environment.')
+  })
+
+  it('submits a free user\'s fitting MiniMax clip (ENG-2249)', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ids: ['v1'] }, 202))
+    const free = freeVideoChoice({ plan: 'free', weeklyLimitCents: 100, usedCents: 0, resetsAt: null, extraCents: 0, isStaff: false })
+    await generateHomeVideo('a cat on a boat', homeVideoChoice(free))
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1].body))
+    expect(body.model).toBe('minimax-h3-max')
+    expect(body.options).toMatchObject({ duration: 5 })
+  })
+
+  it('turns a 402 into plain words with a usage code, not "Insufficient credits" (ENG-2249)', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'Insufficient credits' }, 402))
+    const error = await generateHomeVideo('a cat on a boat').catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(HomeGenerateError)
+    expect((error as HomeGenerateError).message).toBe(HOME_OUT_OF_USAGE)
+    expect((error as HomeGenerateError).code).toBe('usage')
   })
 })

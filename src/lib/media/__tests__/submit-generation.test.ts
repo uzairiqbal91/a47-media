@@ -1,11 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { postGenerationSubmit } from '../submit-generation'
-
-const trackEvent = vi.hoisted(() => vi.fn())
-vi.mock('@/lib/analytics/gtag', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/analytics/gtag')>()),
-  trackEvent,
-}))
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status })
 const sentBodies = (fetchImpl: ReturnType<typeof vi.fn<typeof fetch>>) =>
@@ -52,30 +46,5 @@ describe('postGenerationSubmit (ENG-1781)', () => {
     const res = await postGenerationSubmit('/api/v1/ai-videos', {}, 'key-00000001', { fetchImpl, sleep: async () => {} })
     expect(res.status).toBe(409)
     expect(fetchImpl).toHaveBeenCalledTimes(5)
-  })
-})
-
-describe('postGenerationSubmit analytics (ENG-2252)', () => {
-  beforeEach(() => { trackEvent.mockClear() })
-  const events = () => trackEvent.mock.calls
-
-  it('reports a started submit once, after retries settle', async () => {
-    const fetchImpl = vi.fn<typeof fetch>()
-      .mockResolvedValueOnce(json(409, { code: 'already_starting' }))
-      .mockResolvedValueOnce(json(202, { ids: ['v1'] }))
-    await postGenerationSubmit('/api/v1/ai-videos', {}, 'key-00000001', { fetchImpl, sleep: async () => {} })
-    expect(events()).toEqual([['generate_submitted', { kind: 'video' }]])
-  })
-
-  it('reports a submit refused for lack of usage', async () => {
-    const fetchImpl = vi.fn<typeof fetch>(async () => json(402, { error: 'Not enough usage left.' }))
-    await postGenerationSubmit('/api/v1/ai-images', {}, 'key-00000001', { fetchImpl })
-    expect(events()).toEqual([['generate_refused', { kind: 'image', reason: 'usage' }]])
-  })
-
-  it('reports nothing for other errors', async () => {
-    const fetchImpl = vi.fn<typeof fetch>(async () => json(500, { error: 'boom' }))
-    await postGenerationSubmit('/api/v1/ai-images', {}, 'key-00000001', { fetchImpl })
-    expect(events()).toEqual([])
   })
 })

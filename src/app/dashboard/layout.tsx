@@ -119,7 +119,7 @@ export default async function DashboardLayout({
           </CreatorNewDirectionFrame>
         </CreditBalanceProvider>
       </CreditBalanceErrorBoundary>
-      <AnalyticsIdentity userId={user.id} isStaff={isStaff} plan={creditUsage?.plan ?? null} freeUsageBlocked={Boolean(creditUsage?.freeUsageBlock)} />
+      <AnalyticsIdentity userId={user.id} isStaff={isStaff} />
       <AppToaster />
     </div>
     </>

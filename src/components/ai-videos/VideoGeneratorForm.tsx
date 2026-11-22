@@ -56,6 +56,8 @@ import { calculateSeedance25ReservationCredits, isSeedance25Model, seedance25Bil
 import { formatUsageDollars, VIDEO_ENHANCE_HOLD_CENTS } from '@/lib/usage/prices'
 import { classifySeedance25InputTier } from '@/lib/ai/ai-video-providers'
 import { PlainButton } from '@/components/ui/plain-button'
+import { useOptionalCreditBalance } from '@/components/credits/credit-balance-context'
+import { freeVideoChoice } from '@/lib/usage/free-first-video'
 
 /** ENG-1142: Enhance holds a ceiling and keeps only its exact cost. */
 const ENHANCE_COST_LABEL = `up to ${formatUsageDollars(VIDEO_ENHANCE_HOLD_CENTS)}`
@@ -252,12 +254,14 @@ const PICTURE_T2V_MODEL: Partial<Record<ModelId, ModelId>> = {
 
 export const VideoGeneratorForm = forwardRef<VideoGeneratorFormHandle, VideoGeneratorFormProps>(
 function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = false, prefillData, availableSlots, onAutoSelect }, ref) {
-  const [selectedModelId, setSelectedModelId] = useState<ModelId>(DEFAULT_VIDEO_MODEL_ID)
+  // ENG-2249: a free user starts on a clip their week can pay for; everyone else on the default.
+  const freeStart = freeVideoChoice(useOptionalCreditBalance()?.usage ?? null)
+  const [selectedModelId, setSelectedModelId] = useState<ModelId>(() => freeStart?.model ?? DEFAULT_VIDEO_MODEL_ID)
   const [prompt, setPrompt] = useState('')
   const [cameraMode, setCameraMode] = useState<CameraMode>('static')
   const [cameraMoveKey, setCameraMoveKey] = useState<string | null>(null)
   const [negativePrompt, setNegativePrompt] = useState('')
-  const [options, setOptions] = useState<Record<string, unknown>>(getDefaultOptions(DEFAULT_VIDEO_MODEL_ID))
+  const [options, setOptions] = useState<Record<string, unknown>>(() => freeStart?.options ?? getDefaultOptions(DEFAULT_VIDEO_MODEL_ID))
   const [isEnhancing, setIsEnhancing] = useState(false)
   // Enhance undo + anti-compounding: snapshot the prompt BEFORE the first enhance,
   // and remember the last enhance output. Re-enhancing an UNEDITED enhanced prompt
