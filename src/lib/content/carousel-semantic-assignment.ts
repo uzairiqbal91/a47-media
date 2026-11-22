@@ -14,6 +14,11 @@ import type { CarouselSubjectKind } from '@/lib/content/carousel-subject-require
  */
 
 export const CAROUSEL_SEMANTIC_ASSIGNMENT_VERSION = 1
+/**
+ * A replay with no stored manifest pairs source photo N with slide N: a positional GUESS, not a photo anyone chose
+ * for that slide (ENG-2231: a Graphic replayed this way got the story's first photo, unrelated to its picture).
+ */
+export const LEGACY_SOURCE_ORDER_ASSIGNMENT_CODE = 'legacy_source_order_assignment'
 
 export interface CarouselSemanticAssignmentRecord {
   position: number
@@ -254,6 +259,6 @@ export function replayAssignedPhoto(params: {
     sourceUrl: legacy.sourceUrl,
     credit: legacy.sourceName,
     reasonCode: 'verified_source_relevant_image',
-    reasonCodes: ['legacy_source_order_assignment'],
+    reasonCodes: [LEGACY_SOURCE_ORDER_ASSIGNMENT_CODE],
   }
 }

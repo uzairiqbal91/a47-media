@@ -110,6 +110,8 @@ export async function checkGeneratedFigure(
      * capped to it, and a budget below `FIGURE_CHECK_MIN_TIMEOUT_MS` means the check is not started.
      */
     timeoutMs?: number
+    /** ENG-2231 — a caller close to its deadline asks for one attempt only (each retry gets the full timeout). */
+    maxRetries?: number
     vision?: typeof callOpenRouterVisionWithFinishReason
   } = {},
 ): Promise<GeneratedFigureCheck> {
@@ -132,7 +134,7 @@ export async function checkGeneratedFigure(
         temperature: 0,
         maxTokens: FIGURE_CHECK_MAX_TOKENS,
         timeout: timeoutMs,
-        maxRetries: FIGURE_CHECK_MAX_RETRIES,
+        maxRetries: options.maxRetries ?? FIGURE_CHECK_MAX_RETRIES,
         responseFormat: { type: 'json_object' },
         tag: 'carousel.figure-check',
       },
