@@ -46,6 +46,8 @@ import { verifyAutoVideoUploads, verifyHappyHorseR2VImages } from '@/lib/ai/ai-v
 import { checkRateLimit } from '@/lib/api/rate-limit'
 import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
 import { completePreviewMockRows, previewMockHttpResult, previewMockWriteShouldFail, PREVIEW_MOCK_OPTION } from '@/lib/ai/preview-mock-video-start'
+import { AD_VIDEO_FORCE_FAIL_OPTION, AD_VIDEO_FORCE_FAIL_VALUE } from '@/lib/ads/force-ad-video-fail'
+import { forcedAdCopyrightApplies } from '@/lib/ads/park-forced-ad-video'
 import { existingPortraitAccount, prepareStaffSeedanceReferences } from '@/lib/ai/byteplus-library'
 import { registerDetectedFacePortraits, retrySeedanceReferencesAsPortraits, uploadScannedPortraits, waitForAssetPool } from '@/lib/ai/seedance-face-portrait'
 import { claimSeedanceFaceSlot, falSeedanceOverflowCredits, overflowVendorWhenByteplusFull, releaseSeedanceFaceClaim } from '@/lib/ai/seedance-face-route'
@@ -1265,6 +1267,10 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   if (isSeedance25(model)) providerOpts = { ...providerOpts, [HELD_USAGE_CENTS_OPTION]: perVideoCost }
   // ENG-1956: a preview row never reaches a vendor; the queue drain skips this flag.
   if (previewVendorsMustMock()) providerOpts = { ...providerOpts, [PREVIEW_MOCK_OPTION]: true }
+  // ENG-2217: proof switch. Skip BytePlus and leave the row processing. The automation
+  // run fails it after the ledger row exists. Ignored unless every gate in forcedAdCopyrightApplies holds.
+  const forceAdCopyright = await forcedAdCopyrightApplies(client, req.headers)
+  if (forceAdCopyright) providerOpts = { ...providerOpts, [AD_VIDEO_FORCE_FAIL_OPTION]: AD_VIDEO_FORCE_FAIL_VALUE }
   if (higgsfieldJob) {
     providerOpts = {
       ...providerOpts,
@@ -1281,7 +1287,8 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
     model,
     provider: executionProvider,
     options: studioDurableValue(providerOpts),
-    status: 'pending' as const,
+    status: (forceAdCopyright ? 'processing' : 'pending') as 'pending' | 'processing',
+    ...(forceAdCopyright ? { processing_started_at: new Date().toISOString() } : {}),
     credit_cost: perVideoCost,
     ...(pinnedPortraitAccount !== null ? { account_index: pinnedPortraitAccount } : {}),
     media_request_id: mediaRequest.id,
@@ -1333,6 +1340,10 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   }
   openClaim.rowsWritten = true
   const rowIds = insertedRows.map(r => r.id)
+
+  if (forceAdCopyright) {
+    return NextResponse.json({ ids: rowIds, status: 'processing' }, { status: 202 })
+  }
 
   // Best-effort: set parent_video_id
   if (validatedParentVideoId) {

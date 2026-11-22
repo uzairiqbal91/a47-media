@@ -329,8 +329,8 @@ export default function WorkspaceAutomationsPage() {
               <p className="text-sm text-muted-foreground mt-1">
                 A post automation drops one unpublished draft in the feed. An ad automation makes one
                 video from a product page, or from the brand website when no product page is set, and
-                saves it in the library. Run now on an ad asks you to confirm the price before it starts.
-                Nothing is posted on its own.
+                saves it in the library. If that video fails, the card says why and the usage comes back.
+                Run now on an ad asks you to confirm the price before it starts. Nothing is posted on its own.
               </p>
             </div>
           </div>

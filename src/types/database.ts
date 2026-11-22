@@ -872,6 +872,8 @@ export interface NotificationPreview {
   plan_id?: string | null
   /** The agent task this automation bell already covered, so a later finish does not write a second row. */
   agentTaskId?: string
+  /** ENG-2217: the failed ad generation this bell already covered. */
+  generationId?: string
 }
 
 export interface Notification {
@@ -4316,6 +4318,7 @@ export type Database = {
           id: string
           kind: string
           paid_by: string
+          reversed_at: string | null
           workspace_id: string
         }
         Insert: {
@@ -4329,6 +4332,7 @@ export type Database = {
           id?: string
           kind: string
           paid_by: string
+          reversed_at?: string | null
           workspace_id: string
         }
         Update: {
@@ -4342,6 +4346,7 @@ export type Database = {
           id?: string
           kind?: string
           paid_by?: string
+          reversed_at?: string | null
           workspace_id?: string
         }
         Relationships: []

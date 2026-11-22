@@ -5,6 +5,7 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { failParkedAdVideo } from '@/lib/ads/park-forced-ad-video'
 import { makeAd, type MakeAdDeps } from '@/lib/mcp/make-ad'
 import { chooseAdBrandWorkspace, type AdBrandWorkspace } from '@/lib/mcp/ad-brand-workspace'
 import { readAutomationOutput, type AdAutomationFields } from '@/lib/automation/output-type'
@@ -387,6 +388,8 @@ export async function executeAdAutomation(
     title: 'Ad started',
     message: `"${name}" started an ad. It is in the library. Nothing was posted.`,
   })
+  // The ledger row and last_result_id exist now, so a parked proof failure can notify and reverse them.
+  await failParkedAdVideo(service, generationId)
   return { ok: true, generationId }
 }
 

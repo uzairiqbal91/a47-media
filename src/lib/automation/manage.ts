@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { NextResponse } from 'next/server'
+import { failedAdGenerationNote } from '@/lib/automation/ad-video-failed'
 import { authorizeAutomationById } from '@/lib/automation/authorize-automation'
 import { isEvergreenBeat } from '@/lib/automation/evergreen-beat'
 import { notifyAutomationOutcome } from '@/lib/automation/notify'
@@ -1112,11 +1113,14 @@ export async function readAutomationResult(input: {
   const draftRead = taskRow?.id ? await readDraftIdForAgentTask(auth.client, taskRow.id) : { ok: true as const, draftId: null }
   const draftId = draftRead.ok ? draftRead.draftId : null
   const output = readAutomationOutput(automation)
-  const note = draftRead.ok ? noDraftNote(output, taskRow?.status, draftId) : undefined
+  const failedNote = output.type === 'ad'
+    ? await failedAdGenerationNote(auth.client, output.lastResultId)
+    : null
+  const note = failedNote ?? (draftRead.ok ? noDraftNote(output, taskRow?.status, draftId) : undefined)
   const result: AutomationRunView = {
     ...automationSummary(automation),
     ...(note ? { note } : {}),
-    result_url: resultUrlFor(input.workspaceId, output, draftId),
+    result_url: failedNote ? null : resultUrlFor(input.workspaceId, output, draftId),
     task: taskRow?.id
       ? {
           id: taskRow.id,

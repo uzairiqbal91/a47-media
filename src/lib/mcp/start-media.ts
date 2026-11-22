@@ -50,6 +50,7 @@ import { isMcpV1VideoModel, listVideoModelsText, validateReferenceRoles, type Mc
 import { createServiceClient } from '@/lib/supabase/server'
 import { lookupMediaIdempotency, parseIdempotencyKey, replayFromLookup } from '@/lib/ai/media-request-claim'
 import { VIDEO_ACTIVE_CAP_CODE } from '@/lib/ai/video-active-cap'
+import { forceAdVideoHeaders } from '@/lib/ads/force-ad-video-fail'
 
 export const CANNOT_SPEND = 'This key can look up files but cannot spend usage.'
 export const RECONNECT_FOR_WRITE = 'This connection can view files but cannot create them. Reconnect and allow creating media.'
@@ -69,10 +70,10 @@ function imageUsagePhrase(model: string, cents: number): string {
     : usagePhrase(cents)
 }
 
-function requestFor(body: unknown): NextRequest {
+function requestFor(body: unknown, headers?: Record<string, string>): NextRequest {
   return new NextRequest('http://localhost/api/mcp', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...headers },
     body: JSON.stringify(body),
   })
 }
@@ -536,6 +537,7 @@ export async function startImage(
 export async function startVideo(
   publisherId: string,
   promptOrInput: string | McpVideoStartInput,
+  extra?: { forceAdCopyrightWorkspaceId?: string },
 ): Promise<MediaLinkResult> {
   let raw: McpVideoStartInput = typeof promptOrInput === 'string' ? { prompt: promptOrInput } : promptOrInput
   const chosen = await withReferenceChoice(publisherId, raw)
@@ -561,7 +563,10 @@ export async function startVideo(
   const key = parseIdempotencyKey(quote.body.idempotencyKey)
   const prior = typeof key === 'string' ? await priorVideoClaim(publisherId, key) : null
   if (prior?.replay) return replayedVideo(prior.replay.ids[0], prior.replay.status, input.prompt)
-  const started = await runPublisherVideoPost(requestFor(quote.body), publisherId)
+  const started = await runPublisherVideoPost(
+    requestFor(quote.body, forceAdVideoHeaders(extra?.forceAdCopyrightWorkspaceId)),
+    publisherId,
+  )
   const { status, body } = await readResponse(started)
   if (status >= 400) {
     const refused = errorText(body)

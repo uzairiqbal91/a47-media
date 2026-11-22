@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { noteAdAutomationVideoFailed } from '@/lib/automation/ad-video-failed'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { SEEDANCE_EDIT_REFUSAL_MESSAGE } from '@/lib/power-studio/video-extend'
 
@@ -63,6 +64,7 @@ export async function reconcileGenerationFailure(
     .maybeSingle()
   if (finalized) {
     await refundVideoCredits(client, row.id, userId, row.credit_cost, errMsg)
+    await noteAdAutomationVideoFailed(client, { generationId: row.id, errorMessage: errMsg })
   }
   return 'failed'
 }

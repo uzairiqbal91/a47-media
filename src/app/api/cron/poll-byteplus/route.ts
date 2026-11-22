@@ -15,6 +15,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { createServiceClient } from '@/lib/supabase/server'
 import { pollSeedanceJob } from '@/lib/ai/ai-video-providers'
 import { getKeyForAccount } from '@/lib/ai/byteplus-accounts'
+import { noteAdAutomationVideoFailed } from '@/lib/automation/ad-video-failed'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { handleVideoCompletion } from '@/lib/storage/handle-video-completion'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
@@ -113,6 +114,7 @@ export async function GET(request: NextRequest) {
           .select('id').maybeSingle()
         if (claimedFail) {
           await refundVideoCredits(client, row.id, row.publisher_id, row.credit_cost, errMsg)
+          await noteAdAutomationVideoFailed(client, { generationId: row.id as string, errorMessage: errMsg })
         }
         // Reflect the failure into the workspace feed (agent single-scene generations only), but ONLY
         // when THIS handler won the processing→failed CAS — a concurrent webhook racer that lost the
