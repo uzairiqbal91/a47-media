@@ -15,6 +15,7 @@ import {
 } from '@/lib/content/carousel-ai-reference-prompt'
 import type { NoPhotoPictureRegister } from '@/lib/content/carousel-qa-snapshot'
 import { PHOTO_DESK_NO_PHOTO_ARTWORK } from '@/lib/content/carousel-photo-desk'
+import { personLikenessClosingNote } from '@/lib/content/no-photo-picture-subject'
 import {
   applyPhotoTreatment,
   measurePhotoTreatment,
@@ -1163,7 +1164,20 @@ function photoWindowShortRule(short: PhotoWindowShortPaint, target: PixelBox, si
  * the desk's no-photo slide is a photo-style picture of the real thing it names (ENG-2233), with no people or invented writing.
  * Absent, the illustrated artwork rules, word for word.
  */
-export function photoArtworkPromptRules(options: { figureBan?: boolean; register?: NoPhotoPictureRegister } = {}): CarouselPhotoPromptRules {
+export function photoArtworkPromptRules(options: {
+  figureBan?: boolean
+  register?: NoPhotoPictureRegister
+  /** ENG-2231 — the real people the picture shows as a likeness: the desk's no-photo rule names them instead. */
+  likenessNames?: readonly string[]
+} = {}): CarouselPhotoPromptRules {
+  const likeness = (options.likenessNames ?? []).filter(Boolean)
+  if (likeness.length > 0) {
+    // ENG-2231 — the likeness rule, said again last (the desk's own closing notes say no people).
+    return {
+      picture: noContentPictureRule({ register: options.register, likenessNames: likeness }),
+      closingNote: personLikenessClosingNote(likeness, options.register === 'photographic' ? 'photo_real' : 'drawn', false),
+    }
+  }
   if (options.register === 'photographic') {
     return {
       picture: `${noContentPictureRule({ register: 'photographic' })}\n${PHOTO_DESK_PHOTOGRAPHIC_RULE}`,

@@ -130,6 +130,13 @@ export interface CarouselSlideAssetDecision {
    */
   figureBan?: 'slide' | 'piece'
   /**
+   * ENG-2231 (Andre, 22 Nov) — the slide's words, or an editor's picture note, name these real people and no real
+   * photo of them was found: the picture shows them, photo-real on a photographic deck, drawn in the deck's style
+   * on a drawn one. Set beside `figureBan` (which still keeps an unchecked stock photo off the slide); the figure
+   * ban itself stands down (`isNamedPersonSlideAsset`). The slide carries `ai_person_likeness`, a publish hold.
+   */
+  personLikeness?: { names: string[]; depiction: import('@/lib/content/no-photo-picture-subject').PersonLikenessDepiction }
+  /**
    * ENG-825 — why a generated content picture failed (`reasonCode: 'ai_generation_failed'`): the
    * error class, a short sanitized detail, and the provider/model whose failure decided it. The
    * class is also in `reasonCodes` as `picture_failed_<class>`. Recording only.
@@ -168,10 +175,24 @@ export interface CarouselExtraPhoto {
  */
 export function isNamedPersonSlideAsset(asset: CarouselSlideAssetDecision | undefined): boolean {
   if (!asset || asset.assetType === 'real_photo') return false
+  // ENG-2231 — a slide showing the person's likeness on purpose has no figure ban: its picture IS the person.
+  if (personLikenessOf(asset)) return false
   // ENG-889 — the render decides the ban (a CONFIRMED person) and records it as `figureBan` on every
   // asset it builds. The subject kind and `exact_person_photo_unavailable` no longer decide it: both
   // follow the photo gate's wider "might be a person", which includes the unsure.
   return asset.figureBan === 'slide' || asset.figureBan === 'piece'
+}
+
+/**
+ * ENG-2231 — the likeness this slide's picture shows, when it shows one (a real person no real photo was found
+ * for, named by the slide's words or an editor's note); else undefined.
+ */
+export function personLikenessOf(asset: CarouselSlideAssetDecision | undefined): CarouselSlideAssetDecision['personLikeness'] {
+  if (!asset || asset.assetType === 'real_photo') return undefined
+  const likeness = asset.personLikeness
+  return likeness && Array.isArray(likeness.names) && likeness.names.some((name) => typeof name === 'string' && name.trim())
+    ? likeness
+    : undefined
 }
 
 export interface CarouselRenderTheme {

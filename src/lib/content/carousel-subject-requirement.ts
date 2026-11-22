@@ -1019,3 +1019,58 @@ export function evaluateCarouselSubjectGate(input: {
 
   return settle(true, isGeneric ? 'generic_imagery_permitted' : 'no_identity_claim_in_frame')
 }
+
+/**
+ * ENG-2231 — the capitalised phrases of an editor's picture note (Fix slides "Find a new picture", the chat's
+ * photo ask), sent to the deck's one entity classification beside the slides' own phrases. Classifying them
+ * changes no slide's subject requirement: only {@link requestedLikenessNames} reads the answer.
+ */
+export function pictureNotePhrases(note: string | undefined): string[] {
+  return note ? Array.from(new Set(subjectPhrases(note).map((cut) => cut.phrase))) : []
+}
+
+/**
+ * "no people", "without any person", "nobody in it": the note asks for a picture with no one in it. "Nobody else",
+ * "no one else" and "no other people" ask for the named person ALONE, so they never cancel the likeness.
+ */
+const NO_PEOPLE_NOTE = /\b(?:no|without(?:\s+any)?)\s+(?:people|person|persons|humans?|figures?|faces?)\b(?!\s+(?:else|other|around|behind|beside)\b)|\bnobody\b(?!\s+else\b)|\bno\s+one\b(?!\s+else\b)/i
+
+/**
+ * ENG-2231 (Andre, 22 Nov) — the real people an editor's picture note asks the picture to SHOW: names the deck's
+ * classifier called `person` (never the heuristic: a likeness of a place or a firm is the costly mistake), that
+ * are the picture's subject. "Musk's Texas factory, no people" names Musk but asks for the factory: no likeness.
+ * Research corroboration is not asked: the editor named them, and the picture is held for a person to check.
+ */
+export function requestedLikenessNames(note: string | undefined, kinds: CarouselEntityKinds | undefined): string[] {
+  if (!note || !kinds || NO_PEOPLE_NOTE.test(note)) return []
+  const normalizedNote = normalizeText(note)
+  return pictureNotePhrases(note).filter((phrase) => {
+    if (classifiedKind(phrase, kinds) !== 'person') return false
+    // A possessive ("Musk's factory", "Huang’s keynote stage") is the name of whose thing it is, not the subject.
+    const name = normalizeText(phrase)
+    return !normalizedNote.includes(`${name}'s `) && !normalizedNote.includes(`${name}’s `)
+  })
+}
+
+/**
+ * ENG-2231 review — the capitalised phrases of a picture note the deck's classifier did not place: not called a
+ * person (that is a likeness), nor a place, an organisation or another thing. Unclassified (cut by the phrase cap,
+ * or the classifier unavailable) or `unsure`. Such a name may be a real person, so the slide keeps the figure ban
+ * and goes to review rather than painting the note as written.
+ */
+export function unconfirmedNoteNames(note: string | undefined, kinds: CarouselEntityKinds | undefined): string[] {
+  if (!note) return []
+  return pictureNotePhrases(note).filter((phrase) => {
+    const kind = classifiedKind(phrase, kinds)
+    return kind === undefined || kind === 'unsure'
+  })
+}
+
+/**
+ * ENG-2231 — the slide's own confirmed people a likeness may show when no note was given: only those the deck's
+ * classifier called `person` (the requirement's `personEntities` fall back to a heuristic without it).
+ */
+export function wordsLikenessNames(requirement: Pick<CarouselSubjectRequirement, 'personEntities' | 'entityKinds'> | undefined): string[] {
+  if (!requirement?.entityKinds) return []
+  return (requirement.personEntities ?? []).filter((name) => classifiedKind(name, requirement.entityKinds) === 'person')
+}

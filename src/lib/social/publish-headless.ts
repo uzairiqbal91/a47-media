@@ -75,6 +75,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { blockedByCancelledPlanItem, readAutoApprovalChecks } from '@/lib/editorial/sweep/approve-from-plan'
 import { SOURCE_VIDEO_FRAME_UNCONFIRMED } from '@/lib/content/carousel-subject-requirement'
+import { AI_PERSON_LIKENESS_CODE } from '@/lib/content/no-photo-picture-subject'
 import { activeLessonFindings, lessonCheckHold } from '@/lib/learning/lesson-check'
 import { loadActiveLessonIds } from '@/lib/learning/lessons'
 import {
@@ -306,6 +307,11 @@ export interface PublishHeadlessInput {
    * Never honoured when the story has a video carousel chosen (never both).
    */
   postNow?: boolean
+  /**
+   * ENG-2231 — a machine integration (the v1 API key) is publishing, with no person in front of the piece. A
+   * piece carrying an AI likeness of a real person is refused: a person posts it from A47 after looking at it.
+   */
+  machineActor?: boolean
   reason: PublishReason
 }
 
@@ -392,6 +398,9 @@ const ROUTINE_SLIDE_REVIEW_HOLDS: ReadonlyArray<{
   message: string
   carouselOnly: boolean
 }> = [
+  // ENG-2231 (Andre, 22 Nov) — first: an AI likeness of a real person no real photo was found for. Never posted
+  // unattended until a person has looked at it; on a carousel or a single Graphic alike.
+  { qaCode: AI_PERSON_LIKENESS_CODE, hold: HELD_REASONS.paintedPersonNeedsReview, carouselOnly: false, message: 'One slide shows an AI-made image of a real person, because no real photo of them was found — check it really looks like them before it publishes.' },
   // ENG-1893 — first: who is in a photo is the costliest thing to get wrong. A still from the piece's
   // own video on a slide naming a person, its face unconfirmed (`SOURCE_VIDEO_FRAME_UNCONFIRMED`).
   { qaCode: SOURCE_VIDEO_FRAME_UNCONFIRMED, hold: HELD_REASONS.sourceVideoFrameNeedsCheck, carouselOnly: false, message: 'One slide shows a still from the video this piece was made from, and the person it names could not be confirmed in it — check the photo before it publishes.' },
@@ -740,6 +749,16 @@ export async function preparePublish(
           code: !qa ? 'carousel_qa_required' : 'carousel_qa_blocked',
           reasons: qa?.reasonCodes ?? ['qa_snapshot_unavailable'],
         },
+      })
+    }
+
+    // ─── ENG-2231 — an API key never posts an AI likeness of a real person ───
+    // The key can approve a piece itself, so its approval proves no person looked: refused outright.
+    if (input.machineActor === true && qa.reasonCodes.includes(AI_PERSON_LIKENESS_CODE)) {
+      const message = 'This post shows an AI-made image of a real person. A person must check it and post it from A47.'
+      return refuse(HELD_REASONS.paintedPersonNeedsReview, 'carousel_qa', message, {
+        status: 409,
+        body: { error: message, code: HELD_REASONS.paintedPersonNeedsReview, reasons: qa.reasonCodes },
       })
     }
 
