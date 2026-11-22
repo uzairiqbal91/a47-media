@@ -32,12 +32,14 @@ export interface ReferenceLoadCache {
 
 export const REFERENCE_LOAD_CACHE_MAX_ENTRIES = 24
 export const REFERENCE_LOAD_CACHE_MAX_BYTES = 64 * 1024 * 1024
+/** A failed load that more than one slide was waiting on is tried again after this long (ENG-808's window). */
+export const SHARED_LOAD_RETRY_DELAY_MS = 1_500
 
 export function createReferenceLoadCache(limits: { maxEntries?: number; maxBytes?: number } = {}): ReferenceLoadCache {
   const maxEntries = limits.maxEntries ?? REFERENCE_LOAD_CACHE_MAX_ENTRIES
   const maxBytes = limits.maxBytes ?? REFERENCE_LOAD_CACHE_MAX_BYTES
   /** In insertion (= least recently used first) order; `bytes` is 0 while the load is in flight. */
-  const entries = new Map<string, { pending: Promise<ReferenceLoad>; bytes: number }>()
+  const entries = new Map<string, { pending: Promise<ReferenceLoad>; bytes: number; askers: number }>()
   let keptBytes = 0
   let loads = 0
   let hits = 0
@@ -59,12 +61,25 @@ export function createReferenceLoadCache(limits: { maxEntries?: number; maxBytes
       const found = entries.get(key)
       if (found) {
         hits += 1
+        found.askers += 1
         entries.delete(key)
         entries.set(key, found)
         return found.pending
       }
       loads += 1
-      const entry = { pending: loader(), bytes: 0 }
+      const entry: { pending: Promise<ReferenceLoad>; bytes: number; askers: number } = { pending: Promise.resolve({ dropped: 'fetch_failed' }), bytes: 0, askers: 1 }
+      // A load several slides are waiting on is tried once more before they are all handed its failure:
+      // one 503 must not take a reference off every slide that shared it.
+      entry.pending = (async (): Promise<ReferenceLoad> => {
+        const first = await loader().then((outcome) => ({ outcome }), (error: unknown) => ({ error }))
+        if ('outcome' in first && 'loaded' in first.outcome) return first.outcome
+        if (entry.askers > 1) {
+          await new Promise((resolve) => setTimeout(resolve, SHARED_LOAD_RETRY_DELAY_MS))
+          return loader()
+        }
+        if ('error' in first) throw first.error
+        return first.outcome
+      })()
       entries.set(key, entry)
       entry.pending.then((outcome) => {
         if (entries.get(key) !== entry) return
@@ -85,4 +100,15 @@ export function createReferenceLoadCache(limits: { maxEntries?: number; maxBytes
 /** The cache key: the same URL loaded for another target (a fitted story picture) is another entry. PURE. */
 export function referenceLoadKey(url: string, label: string | undefined, contentMaxEdgePx?: number): string {
   return `${label === 'content' && contentMaxEdgePx ? `content@${contentMaxEdgePx}` : 'capped'} ${url}`
+}
+
+/**
+ * Whether a reference may be served from the cache. Not a picture this render writes and may write
+ * AGAIN at the same link (`upsert`): the deck anchor (`…/references/deck-anchor.png`, re-uploaded when
+ * the cover is repainted) and the painted slides themselves (a kept slide used as BODY TYPE). A story
+ * picture stored before painting (`…/references/slide-N-content.*`) is written once and is cached. PURE.
+ */
+export function referenceLoadCacheable(url: string): boolean {
+  if (!/\/CarouselVariants\//.test(url)) return true
+  return /\/references\/slide-\d+-content\.[a-z0-9]+(?:$|[?#])/i.test(url)
 }

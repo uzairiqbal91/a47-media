@@ -54,7 +54,7 @@ import type { CostAttribution } from './usage-meter'
 // this ladder call a failure the same thing; the matcher itself is unchanged.
 import { isModerationRefusal } from './image-failure-class'
 import { describeStyleReference } from './describe-style-reference'
-import { createReferenceLoadCache, referenceLoadKey, type ReferenceLoad, type ReferenceLoadCache } from './reference-load-cache'
+import { createReferenceLoadCache, referenceLoadCacheable, referenceLoadKey, type ReferenceLoad, type ReferenceLoadCache } from './reference-load-cache'
 import { withLadderReport, type GraphicLadderReport, type GraphicLadderTimings, type ReferencesReduced } from './graphic-ladder-report'
 import type { CarouselAiImageModel } from '@/lib/content/carousel-ai-models'
 import {
@@ -71,7 +71,7 @@ import {
 /** Which model actually produced the bytes. Recorded on the output, never assumed. */
 export type { GraphicModel } from './graphic-ladder-limits'
 // ENG-2244 — the render's reference cache and the ladder's report live in their own light modules.
-export { createReferenceLoadCache, REFERENCE_LOAD_CACHE_MAX_BYTES, REFERENCE_LOAD_CACHE_MAX_ENTRIES, type ReferenceLoad, type ReferenceLoadCache } from './reference-load-cache'
+export { createReferenceLoadCache, REFERENCE_LOAD_CACHE_MAX_BYTES, REFERENCE_LOAD_CACHE_MAX_ENTRIES, referenceLoadCacheable, type ReferenceLoad, type ReferenceLoadCache } from './reference-load-cache'
 export { graphicLadderReportOf, type GraphicLadderReport, type GraphicLadderTimings, type ReferencesReduced } from './graphic-ladder-report'
 
 const GPT_GRAPHIC_MODELS: Array<{ model: Extract<GraphicModel, `gpt-image-${string}`>; providerModel: OpenRouterGptImageModel }> = [
@@ -298,6 +298,16 @@ const REFERENCE_FETCH_TIMEOUT_MS = 15_000
  * in it too (on 29 Sep the one slide that loaded the anchor was the one that fetched it later).
  */
 const SHARED_DROP_RETRY_DELAY_MS = 1_500
+/**
+ * ENG-2244 — the reduced retry's own time, reserved BEFORE the last rung's one real attempt: the retry
+ * starts this long before the cut point, so its preparation (its bytes are usually loaded already; its
+ * face scan is one short attempt of its own) does not come out of the paint's window.
+ */
+export const REDUCED_RETRY_PREP_MS = 15_000
+/** ENG-2244 — the retry's own face-scan attempt: short, one try, inside {@link REDUCED_RETRY_PREP_MS}. */
+export const REDUCED_RETRY_SCAN_MS = 12_000
+/** The mosaic and re-encode after a quick scan answered. */
+const QUICK_SCAN_MASK_MARGIN_MS = 2_000
 
 /**
  * Bring one reference under the provider byte ceiling, preserving its format where it can.
@@ -405,6 +415,12 @@ async function prepareReference(
   attribution?: CostAttribution,
   /** ENG-2244 — the render's loaded references: the fetch and resize are taken from here when present. */
   cache?: ReferenceLoadCache,
+  /**
+   * ENG-2244 — the reduced retry: the face scan makes a short attempt of its own (never only waits on
+   * a shared scan stuck in its retries), and a style reference whose scan did not answer within this
+   * is left out (`reference_deadline`), never painted unscanned.
+   */
+  quickScanMs?: number,
 ): Promise<{
   image?: { base64: string; mimeType: string }
   trace: ReferenceTraceEntry
@@ -412,7 +428,9 @@ async function prepareReference(
 }> {
   try {
     const load = () => loadReference(url, label, host, contentMaxEdgePx)
-    const outcome = cache ? await cache.load(referenceLoadKey(url, label, contentMaxEdgePx), load) : await load()
+    const outcome = cache && referenceLoadCacheable(url)
+      ? await cache.load(referenceLoadKey(url, label, contentMaxEdgePx), load)
+      : await load()
     if (!('loaded' in outcome)) return { trace: { index, label, host, status: 'dropped', reason: outcome.dropped } }
     let { buf, mimeType } = outcome.loaded
     const contentFit = outcome.loaded.contentFit
@@ -444,10 +462,17 @@ async function prepareReference(
       // neither needs the other's answer, so they run side by side rather than one after the
       // other (7–13 s and 3–9 s back to back at the head of a painted slide on prod). Same two
       // calls, same inputs, same outputs; only the waiting overlaps.
-      const [described, masked] = await Promise.all([
+      const [described, scanned] = await Promise.all([
         describeStyle ? describeStyleReference(buf, mimeType, attribution) : Promise.resolve(undefined),
-        maskReferenceFaces(buf, mimeType, attribution),
+        quickScanMs
+          ? withDeadline(maskReferenceFaces(buf, mimeType, attribution, { ownAttempt: { timeoutMs: quickScanMs } }), quickScanMs + QUICK_SCAN_MASK_MARGIN_MS, 'face scan').catch(() => null)
+          : maskReferenceFaces(buf, mimeType, attribution),
       ])
+      // ENG-2244 — a reduced retry's scan that did not answer: this reference is not painted unscanned.
+      if (!scanned || (quickScanMs && scanned.detectionFailed)) {
+        return { trace: { index, label, host, status: 'dropped', reason: 'reference_deadline', faceScanFailed: true } }
+      }
+      const masked = scanned
       if (described) {
         if (described.summary) styleSummary = described.summary
         styleDescription = {
@@ -506,6 +531,30 @@ function preparedCleanly(prepared: PreparedReference): boolean {
   return prepared.trace.status === 'loaded'
     && !prepared.trace.faceScanFailed
     && !prepared.trace.styleDescriptionFailed
+}
+
+/** ENG-2244 — a preparation that loaded with its face scan answered (a description may have failed). */
+function preparedWithScan(prepared: PreparedReference): boolean {
+  return prepared.trace.status === 'loaded' && !prepared.trace.faceScanFailed
+}
+
+/**
+ * ENG-2244 — the reduced retry's preparation of one reference: a warm-up that already worked is taken
+ * as it is; otherwise this call's own quick preparation starts, and the warm-up still wins if it works
+ * first. The own attempt is bounded, so the retry never waits on a warm-up stuck in a scan's retries.
+ */
+async function quickPrepared(warmed: Promise<PreparedReference> | undefined, own: () => Promise<PreparedReference>): Promise<PreparedReference> {
+  const worked = warmed?.then((prepared) => (preparedWithScan(prepared) ? prepared : undefined), () => undefined)
+  if (worked) {
+    const already = await Promise.race([worked, new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 0))])
+    if (already) return already
+  }
+  const mine = own()
+  if (!worked) return mine
+  return new Promise((resolve) => {
+    worked.then((prepared) => { if (prepared) resolve(prepared) })
+    mine.then(resolve)
+  })
 }
 
 /**
@@ -629,6 +678,8 @@ function startInliningReferences(
    * `reference_reduced`. The positions, the prompt's numbering and the mask hook's indexes are kept.
    */
   only?: ReadonlySet<number>,
+  /** ENG-2244 — the reduced retry's own short face scans (`prepareReference`'s `quickScanMs`). */
+  quickScanMs?: number,
 ): {
   done: Promise<InlinedReferences>
   /**
@@ -653,13 +704,20 @@ function startInliningReferences(
     // references only, and a warmed copy would not have been fitted.
     const fitsContent = labels[index] === 'content' && Boolean(contentMaxEdgePx)
     const warmed = fitsContent ? undefined : prewarm?.take(url, labels[index], describeStyle)
+    const restamp = (prepared: PreparedReference): PreparedReference => ({ ...prepared, trace: { ...prepared.trace, index, label: labels[index] } })
+    if (quickScanMs) {
+      // ENG-2244 — the reduced retry never only waits on a warm-up that may be stuck on the same scan:
+      // its own quick preparation runs beside it, and the first that fully worked is taken.
+      return restamp(await quickPrepared(warmed, () => prepareReference(url, index, labels[index], host(url), describeStyle, contentMaxEdgePx, attribution, cache, quickScanMs)))
+    }
     if (!warmed) return prepareReference(url, index, labels[index], host(url), describeStyle, contentMaxEdgePx, attribution, cache)
     const joined = await warmed
-    if (joined.trace.status !== 'dropped') return { ...joined, trace: { ...joined.trace, index, label: labels[index] } }
+    if (joined.trace.status !== 'dropped') return restamp(joined)
     // A shared preparation that was dropped was never THIS call's own attempt: it makes one, a
-    // moment later (still inside the rung's reference deadline).
+    // moment later (still inside the rung's reference deadline) — ENG-2244: past the render's cache,
+    // so the shared failure cannot be handed back to it.
     await new Promise((resolve) => setTimeout(resolve, SHARED_DROP_RETRY_DELAY_MS))
-    const own = await prepareReference(url, index, labels[index], host(url), describeStyle, contentMaxEdgePx, attribution, cache)
+    const own = await prepareReference(url, index, labels[index], host(url), describeStyle, contentMaxEdgePx, attribution)
     return { ...own, trace: { ...own.trace, index, label: labels[index], retriedAfterSharedDrop: true as const } }
   }
   // ENG-1822 — words blurred last: the description and the face scan read the reference as it is.
@@ -836,18 +894,22 @@ export async function generateGraphicImage(
     settle(ready)
     return true
   }
+  /** ENG-2244 staging switch — the delayed full set's timer, and whether the ladder has answered. */
+  let delayTimer: ReturnType<typeof setTimeout> | undefined
+  let ladderSettled = false
   // ENG-2244 — the reduced retry: the caller's smaller set, prepared again without style descriptions.
   const referenceCache = opts.referenceCache ?? opts.referencePrewarm?.cache
   const referenceAttribution = opts.referenceAttribution ?? opts.attribution
   const reducedIndexes = Array.from(new Set(opts.reducedReferences?.indexes ?? []))
     .filter((index) => Number.isInteger(index) && index >= 0 && index < Math.min(refUrls.length, MAX_REFERENCES))
-  let reduced: { done: Promise<void>; result?: InlinedReferences } | undefined
+  let reduced: { done: Promise<void>; result?: InlinedReferences | null } | undefined
   let referencesReduced: ReferencesReduced | undefined
   const startReducedRetry = () => {
     if (reduced || reducedIndexes.length === 0) return
-    const retry = startInliningReferences(refUrls, referenceLabels, false, opts.referencePrewarm, opts.contentReferenceMaxEdgePx, referenceAttribution, opts.maskReferenceText, referenceCache, new Set(reducedIndexes))
-    const entry: { done: Promise<void>; result?: InlinedReferences } = { done: Promise.resolve() }
-    entry.done = retry.done.then((result) => { entry.result = result }, () => {})
+    const retry = startInliningReferences(refUrls, referenceLabels, false, opts.referencePrewarm, opts.contentReferenceMaxEdgePx, referenceAttribution, opts.maskReferenceText, referenceCache, new Set(reducedIndexes), REDUCED_RETRY_SCAN_MS)
+    const entry: { done: Promise<void>; result?: InlinedReferences | null } = { done: Promise.resolve() }
+    // A retry that failed is recorded as such (null), so the wait below never races its settled promise again.
+    entry.done = retry.done.then((result) => { entry.result = result }, () => { entry.result = null })
     reduced = entry
   }
   /**
@@ -862,7 +924,8 @@ export async function generateGraphicImage(
     const loaded = (index: number) => result.trace.some((entry) => entry.index === index && entry.status === 'loaded')
     if (styles.length > 0 && !styles.some(loaded)) return false
     referencesCut = true
-    referencesReduced = { from: Math.min(refUrls.length, MAX_REFERENCES), to: reducedIndexes.length }
+    // `to`: the references the slide really was painted with.
+    referencesReduced = { from: Math.min(refUrls.length, MAX_REFERENCES), to: reducedIndexes.filter(loaded).length }
     settle(result)
     return true
   }
@@ -898,9 +961,12 @@ export async function generateGraphicImage(
           let preparing = current
           if (delayMs) {
             await new Promise<void>((resolve) => {
-              const timer = setTimeout(resolve, delayMs)
-              if (typeof timer.unref === 'function') timer.unref()
+              delayTimer = setTimeout(resolve, delayMs)
+              if (typeof delayTimer.unref === 'function') delayTimer.unref()
             })
+            delayTimer = undefined
+            // The ladder already answered: nothing (and no paid vision call) starts after it.
+            if (ladderSettled) return
             preparing = begin()
             started = preparing
           }
@@ -919,18 +985,37 @@ export async function generateGraphicImage(
       // reserves — not by the rung's provider ceiling: a slow-but-healthy reference stage must
       // not evict a rung the ladder still has room for once the references arrive.
       const windowMs = Math.max(1_000, remainingMs() - reservePerLaterRungMs * fallbacksAfter(forModel))
+      const windowEndsAt = Date.now() + windowMs
+      /**
+       * ENG-2244 — the reduced retry starts while its own preparation AND the rung that may paint from
+       * it still fit: `REDUCED_RETRY_PREP_MS` before this rung's cut point (the last rung), or before
+       * this rung's window ends (a rung with a later one, which is where it is painted from). Ready by
+       * then, it costs the paint nothing; the full set is still preferred until the cut.
+       */
+      const retryAt = windowEndsAt - (fallbacksAfter(forModel) > 0 ? 0 : FALLBACK_RUNG_RESERVE_MS) - REDUCED_RETRY_PREP_MS
+      const fullSet = inlining
+      const fullSetBy = async (at: number) => (at - Date.now() > 0 ? settledWithin(fullSet, at - Date.now()) : inlined !== undefined)
+      const earlyRetry = async (): Promise<boolean> => {
+        if (reducedIndexes.length === 0 || reduced) return false
+        const settledFirst = await fullSetBy(retryAt)
+        if (!settledFirst && inlined === undefined) startReducedRetry()
+        return settledFirst
+      }
       if (fallbacksAfter(forModel) > 0) {
-        await withDeadline(inlining, windowMs, `${forModel} references`)
+        await withDeadline((async () => {
+          if (!(await earlyRetry())) await fullSet
+        })(), windowMs, `${forModel} references`)
       } else {
-        const windowEndsAt = Date.now() + windowMs
-        const cutAfterMs = windowMs - FALLBACK_RUNG_RESERVE_MS
-        if (cutAfterMs <= 0 || !(await settledWithin(inlining, cutAfterMs))) {
+        const cutAt = windowEndsAt - FALLBACK_RUNG_RESERVE_MS
+        const settledBeforeCut = (await earlyRetry()) || (await fullSetBy(cutAt))
+        if (!settledBeforeCut) {
           // ENG-2244 — the full set missed its share: unless what is ready already paints (ENG-2060),
-          // the smaller set is prepared again now, and whichever is usable first is painted from.
+          // the smaller set paints (started above when there was room; now at the latest), whichever
+          // is usable first.
           if (inlined === undefined && !takeReadyReferences()) startReducedRetry()
           while (inlined === undefined && !takeReadyReferences() && !takeReducedReferences()) {
-            // A reduced set already prepared but not usable is not waited on again (it would never wait).
-            const waitingOn = reduced && !reduced.result ? Promise.race([inlining, reduced.done]) : inlining
+            // A reduced set already prepared (or failed) is not waited on again: it would never wait.
+            const waitingOn = reduced && reduced.result === undefined ? Promise.race([inlining, reduced.done]) : inlining
             await withDeadline(settledWithin(waitingOn, REFERENCE_CUT_POLL_MS), Math.max(1, windowEndsAt - Date.now()), `${forModel} references`)
           }
         }
@@ -1125,6 +1210,16 @@ export async function generateGraphicImage(
   const rungErrors = new Map<GraphicModel, unknown>()
   const rungTimings: NonNullable<GraphicImageResult['timings']>['rungs'] = []
 
+  try {
+    return await runLadder()
+  } finally {
+    // ENG-2244 — the staging switch's delayed full set never starts after the ladder answered.
+    ladderSettled = true
+    if (delayTimer !== undefined) clearTimeout(delayTimer)
+  }
+
+  async function runLadder(): Promise<GraphicImageResult> {
+
   for (const rung of ladder) {
     // ENG-860 — abandoned by the caller: no further rung, whatever the budget.
     opts.signal?.throwIfAborted()
@@ -1188,6 +1283,7 @@ export async function generateGraphicImage(
   // so a record does not have to parse the sentence to say which rungs were reached (ENG-616).
   const lastRung = fellBackFrom[fellBackFrom.length - 1]
   throw withLadderReport(new GraphicLadderExhaustedError(fellBackFrom, lastRung ? rungErrors.get(lastRung.model) : undefined), ladderReport())
+  }
 }
 
 /** Every configured rung failed on availability. `fellBackFrom` is each rung, in order, with its reason. */

@@ -2292,12 +2292,13 @@ async function renderAiReferenceCarouselForRunInScope(params: {
   let photoReferences = new Map<string, DescribedStyleReference>()
   const firstWindows = new Map<number, Promise<PreparedPhotoWindow | null>>()
   const preparedWindows: PreparedPhotoWindow[] = []
-  const painterPrewarm = context.photoDesk
-    ? photoWindowPrewarm(context.referencePrewarm, () => preparedWindows)
-    : context.referencePrewarm
   // ENG-2244 — this render's loaded references: every slide, second paint and repaint takes a
-  // reference it already fetched and resized from here (the prewarm's own, else one of its own).
+  // reference it already fetched and resized from here (the prewarm's own, else one of its own,
+  // which the photo desk's prewarm shares).
   const referenceCache = context.referencePrewarm?.cache ?? createReferenceLoadCache()
+  const painterPrewarm = context.photoDesk
+    ? photoWindowPrewarm(context.referencePrewarm, () => preparedWindows, referenceCache)
+    : context.referencePrewarm
   // ENG-2244 staging test switch: the slides' full reference sets start late (never on production).
   const slowReferencesForced = slowReferencesForcedForTests(workspaceId)
   let setupStage = 'materialize_content_references'

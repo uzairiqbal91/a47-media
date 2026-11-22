@@ -59,6 +59,7 @@ vi.mock('@/lib/supabase/service', () => ({
 import {
   createReferenceLoadCache,
   createReferencePrewarm,
+  referenceLoadCacheable,
   generateGraphicImage,
   graphicLadderReportOf,
   GraphicLadderExhaustedError,
@@ -469,6 +470,62 @@ describe('a fallback rung gets a real share of the budget (ENG-616)', () => {
     }
   })
 
+  it('ENG-2244 (review) — the retry starts early enough that a several-second face scan does not eat the paint\'s window', async () => {
+    vi.useFakeTimers()
+    try {
+      describeMock.mockImplementation(() => new Promise(() => {}))
+      // Every face scan takes 6 s: the full set's (stuck behind its descriptions anyway) and the retry's.
+      maskMock.mockImplementation((bytes: Buffer, mimeType: string) => new Promise((resolve) => setTimeout(() => resolve({ bytes, mimeType, facesDetected: 0, facesMasked: 0 }), 6_000)))
+      const pending = generateGraphicImage({
+        prompt: 'a doodle', model: 'gpt-image-2.5-flare', fallbackModels: [], budgetMs: 180_000,
+        referenceImageUrls: ['https://refs.example/style.png', 'https://refs.example/anchor.png', 'https://refs.example/story.png'],
+        referenceLabels: ['style', 'style', 'content'], describeStyleReferences: true,
+        reducedReferences: { indexes: [0, 1, 2] },
+      })
+      await vi.advanceTimersByTimeAsync(119_000)
+      expect(maskMock).toHaveBeenCalledTimes(2)
+      // 15 s before the cut point, the retry's own scans start…
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(maskMock).toHaveBeenCalledTimes(4)
+      // …and the slide still paints AT the cut point, with one whole attempt's window.
+      await vi.advanceTimersByTimeAsync(15_000)
+      const result = await pending
+      expect(result.referencesReduced).toEqual({ from: 3, to: 3 })
+      const gpt = imageGenMock.mock.calls[0][1] as { timeoutMs?: number }
+      expect(gpt.timeoutMs).toBeGreaterThanOrEqual(44_000)
+      // The retry asked for its own short scan, never only the shared one.
+      expect(maskMock.mock.calls.slice(2).every((call) => (call[3] as { ownAttempt?: { timeoutMs: number } })?.ownAttempt?.timeoutMs === 12_000)).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ENG-2244 (review) — a retry whose own scan does not answer leaves that reference out, never painted unscanned', async () => {
+    vi.useFakeTimers()
+    try {
+      describeMock.mockImplementation(() => new Promise(() => {}))
+      // The full set's scans answer; the retry's own scan of the STYLE hangs, the anchor's answers.
+      maskMock.mockImplementation(async (bytes: Buffer, mimeType: string, _attribution: unknown, options?: { ownAttempt?: unknown }) => {
+        if (options?.ownAttempt && bytes.length > 0 && maskMock.mock.calls.filter((call) => call[3]).length === 1) return new Promise(() => {})
+        return { bytes, mimeType, facesDetected: 0, facesMasked: 0 }
+      })
+      const pending = generateGraphicImage({
+        prompt: 'a doodle', model: 'gpt-image-2.5-flare', fallbackModels: [], budgetMs: 180_000,
+        referenceImageUrls: ['https://refs.example/style.png', 'https://refs.example/anchor.png', 'https://refs.example/story.png'],
+        referenceLabels: ['style', 'style', 'content'], describeStyleReferences: true,
+        reducedReferences: { indexes: [0, 1, 2] },
+      })
+      await vi.advanceTimersByTimeAsync(136_000)
+      const result = await pending
+      expect(result.referencesReduced).toEqual({ from: 3, to: 2 })
+      const unscanned = result.referenceTrace.find((entry) => entry.status === 'dropped')
+      expect(unscanned).toMatchObject({ reason: 'reference_deadline', faceScanFailed: true })
+      expect((imageGenMock.mock.calls[0][1] as { referenceImageBase64s?: unknown[] }).referenceImageBase64s).toHaveLength(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('ENG-2244 — the ready full set (the ENG-2060 cut) is still preferred over the reduced set', async () => {
     vi.useFakeTimers()
     try {
@@ -526,15 +583,20 @@ describe('a fallback rung gets a real share of the budget (ENG-616)', () => {
         reducedReferences: { indexes: [0, 1] },
         fullReferencesDelayMs: 180_000,
       })
-      await vi.advanceTimersByTimeAsync(130_000)
-      // Nothing was prepared yet: the full set has not started, and the retry waits for its share.
+      await vi.advanceTimersByTimeAsync(119_000)
+      // Nothing was prepared yet: the full set has not started, and the retry waits for its time.
       expect(safeFetchMock).not.toHaveBeenCalled()
-      await vi.advanceTimersByTimeAsync(6_000)
+      await vi.advanceTimersByTimeAsync(17_000)
       const result = await pending
       expect(result.referencesReduced).toEqual({ from: 2, to: 2 })
       expect(result.referenceTrace.every((entry) => entry.status === 'loaded' && !entry.styleDescribed)).toBe(true)
       expect(describeMock).not.toHaveBeenCalled()
       expect(result.timings?.referencesMs).toBeGreaterThanOrEqual(134_000)
+      // Review — once the ladder answered, the delayed full set never starts (no paid call after it).
+      const fetched = safeFetchMock.mock.calls.length
+      await vi.advanceTimersByTimeAsync(200_000)
+      expect(safeFetchMock.mock.calls.length).toBe(fetched)
+      expect(maskMock).toHaveBeenCalledTimes(1)
     } finally {
       vi.useRealTimers()
     }
@@ -1523,9 +1585,9 @@ describe('ENG-808 — references prepared ahead are taken, once, with identical 
     expect(fetchesOf(STYLE)).toBe(1)
     const [first, second] = await pending
 
-    // The shared fetch, then the slides' own attempt — ENG-2244: one fetch the two share (the failed
-    // load was not kept, so it was made again).
-    expect(fetchesOf(STYLE)).toBe(2)
+    // The shared fetch, then one of each slide's own (ENG-2244: past the render's cache, so the
+    // shared failure is never handed back to them).
+    expect(fetchesOf(STYLE)).toBe(3)
     for (const result of [first, second]) {
       expect(result.referenceTrace[0]).toMatchObject({
         index: 0, label: 'style', status: 'loaded', styleDescribed: true, retriedAfterSharedDrop: true,
@@ -1634,6 +1696,32 @@ describe('ENG-2244 — a render loads each reference once, for all its slides', 
     const second = await slide(cache)
     expect(second.referenceTrace[0]).toMatchObject({ status: 'loaded' })
     expect(fetchesOf(STYLE)).toBe(2)
+  })
+
+  it('review — a failed load several slides share is tried once more before they are handed the failure', async () => {
+    vi.useFakeTimers()
+    try {
+      safeFetchMock.mockImplementationOnce(async () => new Response('nope', { status: 503 }))
+      const cache = createReferenceLoadCache()
+      const pending = Promise.all([slide(cache), slide(cache)])
+      await vi.advanceTimersByTimeAsync(2_000)
+      const [first, second] = await pending
+      expect(first.referenceTrace[0]).toMatchObject({ status: 'loaded' })
+      expect(second.referenceTrace[0]).toMatchObject({ status: 'loaded' })
+      expect(fetchesOf(STYLE)).toBe(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('review — a picture this render writes again at the same link (the deck anchor, a painted slide) is never cached', async () => {
+    const ANCHOR = 'https://x.supabase.co/storage/v1/object/public/A47/CarouselVariants/run/var/references/deck-anchor.png'
+    const SLIDE = 'https://x.supabase.co/storage/v1/object/public/A47/CarouselVariants/run/var/slide-2.png'
+    const STORED_STORY = 'https://x.supabase.co/storage/v1/object/public/A47/CarouselVariants/run/var/references/slide-2-content.jpg'
+    expect(referenceLoadCacheable(ANCHOR)).toBe(false)
+    expect(referenceLoadCacheable(SLIDE)).toBe(false)
+    expect(referenceLoadCacheable(STORED_STORY)).toBe(true)
+    expect(referenceLoadCacheable(STYLE)).toBe(true)
   })
 
   it('is bounded: past its entries or bytes, the least recently used finished load goes first', async () => {

@@ -95,10 +95,13 @@ const DETECTION_CACHE_MAX_AGE_MS = 30 * 24 * 60 * 60_000
  * of them finishes. Process-local and unbounded by design: it lives for one render, not one deploy.
  */
 const detectionCache = new Map<string, Promise<ReferenceFaceBox[]>>()
+/** ENG-2244 — finished detections, so a caller with its own short attempt takes one at once. */
+const detectedBoxes = new Map<string, ReferenceFaceBox[]>()
 
 /** Test seam. Production never clears this — the process is the lifetime. */
 export function __resetReferenceFaceCache(): void {
   detectionCache.clear()
+  detectedBoxes.clear()
 }
 
 function isUsableBox(box: unknown): box is ReferenceFaceBox {
@@ -115,12 +118,20 @@ export async function detectReferenceFaces(
   mimeType: string,
   /** ENG-1141 — the run and workspace the scan is spent on. */
   attribution?: CostAttribution,
+  /**
+   * ENG-2244 — the reduced reference retry: a shared scan of these bytes may be stuck in its
+   * retries, so this caller also makes ONE short attempt of its own and takes whichever answers
+   * first. A finished answer is still taken at once.
+   */
+  options: { ownAttempt?: { timeoutMs: number } } = {},
 ): Promise<ReferenceFaceBox[]> {
   const key = createHash('sha256').update(bytes).digest('hex')
+  const known = detectedBoxes.get(key)
+  if (known) return known
   const cached = detectionCache.get(key)
-  if (cached) return cached
+  if (cached && !options.ownAttempt) return cached
 
-  const pending = (async () => {
+  const scan = (timeout: number, attempts?: number) => (async () => {
     // ENG-848 (A4) — the same bytes were scanned on an earlier render: take those boxes. Only a
     // FINISHED, readable detection is ever stored (below), so a stored "no faces" is a real answer,
     // never a failed scan; the mosaic is still drawn from these bytes by `maskReferenceFaces`.
@@ -137,7 +148,8 @@ export async function detectReferenceFaces(
         model: GEMINI_FLASH_LATEST_MODEL,
         temperature: 0,
         maxTokens: DETECTION_MAX_TOKENS,
-        timeout: DETECTION_TIMEOUT_MS,
+        timeout,
+        ...(attempts ? { maxRetries: attempts } : {}),
         tag: 'graphic.reference-faces',
         attribution,
       },
@@ -154,14 +166,34 @@ export async function detectReferenceFaces(
     }
     const boxes = parsed.faces.filter(isUsableBox)
     writeRenderPrep('face_boxes', key, DETECTION_CACHE_VERSION, { faces: boxes })
+    detectedBoxes.set(key, boxes)
     return boxes
   })()
 
+  if (options.ownAttempt) {
+    const own = scan(options.ownAttempt.timeoutMs, 1)
+    own.catch(() => {})
+    return cached ? firstAnswer([cached, own]) : own
+  }
+  const pending = scan(DETECTION_TIMEOUT_MS)
   // Cache the PROMISE so concurrent slides share one call, but do not cache a failure — a transient
   // vision outage must not disable masking for the rest of the process.
   detectionCache.set(key, pending)
   pending.catch(() => detectionCache.delete(key))
   return pending
+}
+
+/** The first of `pending` to resolve; rejects only when every one has (with the last error). */
+function firstAnswer<T>(pending: Array<Promise<T>>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let failed = 0
+    for (const promise of pending) {
+      promise.then(resolve, (error: unknown) => {
+        failed += 1
+        if (failed === pending.length) reject(error)
+      })
+    }
+  })
 }
 
 /**
@@ -237,10 +269,12 @@ export async function maskReferenceFaces(
   mimeType: string,
   /** ENG-1141 — the run and workspace the face scan is spent on. */
   attribution?: CostAttribution,
+  /** ENG-2244 — see `detectReferenceFaces`. */
+  options: { ownAttempt?: { timeoutMs: number } } = {},
 ): Promise<MaskedReference> {
   let boxes: ReferenceFaceBox[]
   try {
-    boxes = await detectReferenceFaces(bytes, mimeType, attribution)
+    boxes = await detectReferenceFaces(bytes, mimeType, attribution, options)
   } catch {
     return { bytes, mimeType, facesDetected: 0, facesMasked: 0, detectionFailed: true }
   }

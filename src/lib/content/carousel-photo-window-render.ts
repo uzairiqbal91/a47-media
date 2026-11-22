@@ -3,6 +3,7 @@ import sharp from 'sharp'
 import {
   createReferencePrewarm,
   type PreparedReference,
+  type ReferenceLoadCache,
   type ReferencePrewarm,
 } from '@/lib/ai/generate-graphic-image'
 import { describeStyleReference } from '@/lib/ai/describe-style-reference'
@@ -1068,8 +1069,13 @@ export function photoSpotPromptRules(params: {
 }
 
 /** The render's prewarm, plus the pre-keyed references it serves by their synthetic URLs. */
-export function photoWindowPrewarm(base: ReferencePrewarm | undefined, windows: () => Iterable<PreparedPhotoWindow>): ReferencePrewarm {
-  const fallback = base ?? createReferencePrewarm()
+export function photoWindowPrewarm(
+  base: ReferencePrewarm | undefined,
+  windows: () => Iterable<PreparedPhotoWindow>,
+  /** ENG-2244 — the render's loaded references, for the prewarm made here when there is no base. */
+  cache?: ReferenceLoadCache,
+): ReferencePrewarm {
+  const fallback = base ?? createReferencePrewarm(cache ? { cache } : {})
   return {
     warm: (urls, label, options) => fallback.warm(urls, label, options),
     take: (url, label, describeStyle) => {
