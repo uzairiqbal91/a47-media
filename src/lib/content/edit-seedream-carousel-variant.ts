@@ -26,6 +26,7 @@ import {
   EDIT_PEOPLE_CHECK_KEY,
   EDIT_PEOPLE_MIN_BUDGET_MS,
   EDIT_REASON_CODES_KEY,
+  editAsksForSketch,
   editedSlideCodes,
   qaReasonCodes,
   slideShowsRealPhoto,
@@ -187,6 +188,7 @@ export async function persistSeedreamCarouselEditResult(params: {
       sourceSlide, sourcePng, resultPng: edited, selection, deps: params.peopleDeps,
       budgetMs: peopleBudgetMs - (Date.now() - peopleStartedAt),
       attribution: { workspaceId: params.workspaceId },
+      ...(editAsksForSketch(instruction) ? { sketchAsked: true } : {}),
     })
     const png = people.png
     const editedRecord = { ...((sourceSlide as Record<string, unknown> | undefined) ?? { position: params.slideIndex + 1 }), reason_codes: editedSlideCodes(sourceSlide, people.reasonCodes, qaReasonCodes(source.qaSnapshot)), [EDIT_PEOPLE_CHECK_KEY]: people.record }

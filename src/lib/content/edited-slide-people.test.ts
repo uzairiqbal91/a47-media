@@ -7,7 +7,9 @@ import {
   EDITED_PERSON_UNCHECKED_CODE,
   EDITED_FACE_RESTORED_CODE,
   EDITED_PERSON_DRAWN_CODE,
+  EDITED_PERSON_SKETCHED_CODE,
   EDITED_REAL_FACE_CHANGED_CODE,
+  editAsksForSketch,
   editedSlideCodes,
   restoreOriginalFaces,
   slideShowsRealPhoto,
@@ -25,6 +27,53 @@ const realPhotoSlide = { position: 2, content_asset: { asset_type: 'real_photo' 
 const artworkSlide = { position: 2, content_asset: { asset_type: 'typographic_fallback' } }
 
 describe('checkEditedSlidePeople', () => {
+  describe('ENG-2233 PR B — an edit asked for a sketch of the person', () => {
+    const figure = async () => ({ status: 'figure' as const, what: 'man in a jacket, drawn', confidence: 0.9 })
+    const run = async (readsAsPhoto: (() => Promise<boolean | null>) | undefined, sketchAsked = true) => checkEditedSlidePeople({
+      sourceSlide: artworkSlide, sourcePng: await solid([0, 0, 0]), resultPng: await solid([10, 10, 10]),
+      deps: { checkFigure: figure, ...(readsAsPhoto ? { readsAsPhoto } : {}) },
+      ...(sketchAsked ? { sketchAsked: true } : {}),
+    })
+
+    it('a clearly drawn person is a note, never the held "drew a person"', async () => {
+      const checked = await run(async () => false)
+      expect(checked.reasonCodes).toEqual([EDITED_PERSON_SKETCHED_CODE])
+      expect(checked.record).toMatchObject({ mode: 'person_check', status: 'figure', sketch_asked: true, reads_as_photo: false })
+    })
+
+    it('a photo-like result, or one that cannot be read, stays held', async () => {
+      expect((await run(async () => true)).reasonCodes).toEqual([EDITED_PERSON_DRAWN_CODE])
+      expect((await run(async () => null)).reasonCodes).toEqual([EDITED_PERSON_DRAWN_CODE])
+      expect((await run(async () => { throw new Error('vision down') })).reasonCodes).toEqual([EDITED_PERSON_DRAWN_CODE])
+    })
+
+    it('never on a slide with a real photo (or one whose record does not say): its new face stays held', async () => {
+      const readsAsPhoto = vi.fn(async () => false)
+      const checked = await checkEditedSlidePeople({
+        sourceSlide: realPhotoSlide, sourcePng: await solid([0, 0, 0]), resultPng: await solid([10, 10, 10]), sketchAsked: true,
+        deps: { detectFaces: async (png: Buffer) => ((await sharp(png).stats()).channels[0].mean > 5 ? [face] : []), readsAsPhoto },
+      })
+      expect(checked.reasonCodes).toContain(EDITED_PERSON_DRAWN_CODE)
+      expect(readsAsPhoto).not.toHaveBeenCalled()
+    })
+
+    it('without a sketch ask nothing more is read', async () => {
+      const readsAsPhoto = vi.fn(async () => false)
+      expect((await run(readsAsPhoto, false)).reasonCodes).toEqual([EDITED_PERSON_DRAWN_CODE])
+      expect(readsAsPhoto).not.toHaveBeenCalled()
+    })
+
+    it('reads a sketch ask from the instruction, never a photo ask', () => {
+      for (const ask of ['make him a pencil sketch', 'add a drawing of Jensen Huang here', 'turn the picture into a cartoon', 'line art of the CEO', 'turn it into an illustration', 'hand-drawn portrait of the minister']) {
+        expect(editAsksForSketch(ask), ask).toBe(true)
+      }
+      for (const other of ['put a verified archival photo of MS Dhoni', 'replace the background with blue', 'a realistic portrait of the CEO drawn from life', 'pink background',
+        'draw attention to the minister and add him by the podium', 'figures drawn from the report', 'illustrate the point', 'ink-blue background', 'a sketch of the CEO as a photo']) {
+        expect(editAsksForSketch(other), other).toBe(false)
+      }
+    })
+  })
+
   it('flags an edited slide with no real photo that now shows one specific person (the drawn MS Dhoni, 92d6da0d)', async () => {
     const result = await solid([10, 10, 10])
     const checked = await checkEditedSlidePeople({

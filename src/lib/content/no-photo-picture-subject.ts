@@ -28,3 +28,21 @@ export const NO_PHOTO_STORY_SUBJECT_SHORT = 'another view of the named product, 
  * mark, so a reviewer knows it is not a real photo of it ("AI picture of a named product or place").
  */
 export const AI_PICTURE_NAMED_SUBJECT_CODE = 'ai_picture_named_subject'
+
+/**
+ * ENG-2233 PR B (Andre, 22 Nov: a sketch of the real person is "allowed when asked") — a review note, never a
+ * hold: the operator asked for the real people to be drawn (`photo_policy: illustrations_with_people`) and this
+ * slide's picture may show the person its words name, as a hand-drawn sketch. A photo-like result is still held
+ * by the paint checks.
+ */
+export const REQUESTED_PERSON_SKETCH_CODE = 'requested_person_sketch'
+
+/**
+ * ENG-2233 PR B — the last word on a slide carrying a requested sketch of a real person as CONTENT. Staging 22 Nov
+ * (Design 8, a photo-led set): without it the painter repainted the sketch in STYLE's photographic treatment, and
+ * Jensen Huang came out a near-realistic painted portrait.
+ */
+export const PERSON_SKETCH_KEEP_DRAWN_CLOSING_NOTE = 'THE PICTURE STAYS A HAND-DRAWN SKETCH: the CONTENT picture is a drawing of a real person, made as the editor asked. Keep it a drawing, with its visible pencil, ink or brush lines and simplified shading, whatever treatment STYLE or its description names: never a photograph, a photorealistic render or a realistic painted portrait. Keep everything else from STYLE: palette, typography, layout and composition.'
+
+/** ENG-2233 PR B — how a real person is drawn when the operator asked for it. */
+export const PERSON_SKETCH_RULE = 'THE REAL PERSON, AS A SKETCH (the editor asked for it): this picture may show the real person the slide names, drawn as a clearly hand-drawn sketch or illustration (visible pencil, ink or brush lines and simplified shading), never photoreal and never a likeness that could pass for a photograph. A neutral, respectful portrait or pose: no caricature, and no actions, props, places or company the story does not state.'

@@ -59,10 +59,18 @@ export const DEFAULT_CAROUSEL_RENDER_METHOD: CarouselRenderMethod = 'ai_referenc
  * placed at all, the matcher and the web photo search are skipped, every slide takes a generated
  * picture. An explicit ask wins over the photos-first default either way.
  */
-export const CAROUSEL_PHOTO_POLICIES = ['real_photos', 'real_photos_with_people', 'illustrations_only'] as const
+export const CAROUSEL_PHOTO_POLICIES = ['real_photos', 'real_photos_with_people', 'illustrations_only', 'illustrations_with_people'] as const
 export type CarouselPhotoPolicy = (typeof CAROUSEL_PHOTO_POLICIES)[number]
 export function isCarouselPhotoPolicy(v: unknown): v is CarouselPhotoPolicy {
   return typeof v === 'string' && (CAROUSEL_PHOTO_POLICIES as readonly string[]).includes(v)
+}
+/**
+ * ENG-2233 PR B (Andre, 22 Nov: a sketch of the real person is "allowed when asked") — a drawn deck: no photo is
+ * placed, every picture is drawn. `illustrations_with_people` is the same deck where the real people the story
+ * names may be drawn too, as clearly hand-drawn sketches, flagged on the slide for review.
+ */
+export function photoPolicyIsIllustrations(policy: unknown): policy is 'illustrations_only' | 'illustrations_with_people' {
+  return policy === 'illustrations_only' || policy === 'illustrations_with_people'
 }
 /** A policy that PLACES photos (not the illustrations-only ask). */
 export function photoPolicyPlacesPhotos(policy: CarouselPhotoPolicy | undefined): policy is 'real_photos' | 'real_photos_with_people' {
@@ -136,15 +144,15 @@ export function resolveCarouselPhotoAsk(input: {
   instructions?: unknown
 }): { photoPolicy?: CarouselPhotoPolicy; noIllustrations?: true } {
   const policy = isCarouselPhotoPolicy(input.photoPolicy) ? input.photoPolicy : undefined
-  if (input.noIllustrations === true && policy === 'illustrations_only') {
+  if (input.noIllustrations === true && photoPolicyIsIllustrations(policy)) {
     throw new Error(
-      'photo_policy "illustrations_only" and no_illustrations contradict each other, so the piece was NOT generated. '
+      `photo_policy "${policy}" and no_illustrations contradict each other, so the piece was NOT generated. `
       + 'Ask the operator which they want: real photos with text-only slides where no photo fits (no_illustrations), '
       + 'or every slide illustrated (illustrations_only). Do NOT pick for them.',
     )
   }
   const asked = input.noIllustrations === true || (
-    policy !== 'illustrations_only'
+    !photoPolicyIsIllustrations(policy)
     && (textAsksForNoIllustrations(input.description) || textAsksForNoIllustrations(input.instructions))
   )
   if (!asked) {

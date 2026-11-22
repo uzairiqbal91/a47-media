@@ -2,6 +2,7 @@ import sharp from 'sharp'
 
 import { detectReferenceFaces, type ReferenceFaceBox } from '@/lib/ai/mask-reference-faces'
 import { checkGeneratedFigure, type GeneratedFigureCheck } from '@/lib/content/generated-figure-check'
+import { probeCarouselSlideMedia } from '@/lib/content/extract-carousel-media-layer'
 
 /**
  * ENG-2231 — what a box edit (Fix slides' image edit, or the chat tool's) does about people.
@@ -28,8 +29,29 @@ export const EDITED_REAL_FACE_CHANGED_CODE = 'edited_real_face_changed'
  * told by a face box (an edit asked to replace him may redraw a new person in the same place), so a person looks.
  */
 export const EDITED_FACE_RESTORED_CODE = 'edited_face_restored'
+/**
+ * ENG-2233 PR B (Andre, 22 Nov: a sketch of the real person is "allowed when asked") — the edit was asked for a
+ * sketch or drawing and the person it drew reads as clearly drawn, not photo-like: a review note, never a hold. A
+ * photo-like result (or one that cannot be read) stays `edited_person_drawn`, held.
+ */
+export const EDITED_PERSON_SKETCHED_CODE = 'edited_person_sketched'
 /** The codes this check decides for the edited slide: re-decided on every edit, so an edit can also clear them. */
-export const EDIT_PEOPLE_CODES: readonly string[] = [EDITED_PERSON_DRAWN_CODE, EDITED_PERSON_UNCHECKED_CODE, EDITED_REAL_FACE_CHANGED_CODE, EDITED_FACE_RESTORED_CODE]
+export const EDIT_PEOPLE_CODES: readonly string[] = [EDITED_PERSON_DRAWN_CODE, EDITED_PERSON_UNCHECKED_CODE, EDITED_REAL_FACE_CHANGED_CODE, EDITED_FACE_RESTORED_CODE, EDITED_PERSON_SKETCHED_CODE]
+
+/**
+ * ENG-2233 PR B — does an edit instruction ask for a sketch or drawing? Sketch phrasing only ("a sketch of", "as a
+ * cartoon", "pencil drawing", "line art of"): bare verbs ("draw attention to", "figures drawn from", "illustrate the
+ * point") never count, nor an ask for a photo or a realistic picture.
+ */
+export function editAsksForSketch(instruction: unknown): boolean {
+  if (typeof instruction !== 'string') return false
+  if (/\b(?:photo(?:graph)?s?|photoreal(?:istic)?|realistic)\b/i.test(instruction)) return false
+  return /\bsketch(?:es|ed)?\b/i.test(instruction)
+    || /\b(?:drawing|cartoon|caricature|illustration|line[\s-]*art)\s+of\b/i.test(instruction)
+    || /\b(?:as|into)\s+(?:an?\s+)?(?:drawing|cartoon|caricature|illustration|line[\s-]*art)\b/i.test(instruction)
+    || /\b(?:pencil|ink|charcoal|hand[\s-]*drawn)\s+(?:sketch|drawing|portrait|illustration)\b/i.test(instruction)
+    || /\bhand[\s-]*drawn\b/i.test(instruction)
+}
 /** Where the check's record is kept on the edited slide's metadata. */
 export const EDIT_PEOPLE_CHECK_KEY = 'edit_people_check'
 /** The codes the edit itself adds (its own, not inherited), kept on the edit's metadata for stacking. */
@@ -72,10 +94,15 @@ const FACE_COMPARE_BLUR_SIGMA = 2
 /** A face whose middle is under this many pixels is too small to judge: left as the edit made it. */
 const FACE_RESTORE_MIN_MIDDLE_PX = 64
 
-export type EditPeopleRecord =
+export type EditPeopleRecord = (
   | { mode: 'face_restore'; faces: number; restored: number; new_faces: number; changed_faces: number; figure?: GeneratedFigureCheck['status'] }
   | { mode: 'face_restore'; failed: string }
   | { mode: 'person_check'; status: GeneratedFigureCheck['status']; what?: string; reason?: string }
+) & {
+  /** ENG-2233 PR B — the edit asked for a sketch, and whether its drawn person reads as a photo (null: unread). */
+  sketch_asked?: true
+  reads_as_photo?: boolean | null
+}
 
 export interface EditPeopleResult {
   png: Buffer
@@ -87,6 +114,8 @@ export interface EditPeopleResult {
 export interface EditPeopleDeps {
   detectFaces?: (png: Buffer) => Promise<ReferenceFaceBox[]>
   checkFigure?: (png: Buffer, timeoutMs: number) => Promise<GeneratedFigureCheck>
+  /** ENG-2233 PR B — would a reader take the edited picture for a photograph? false only when read as drawn artwork; null: not read. */
+  readsAsPhoto?: (png: Buffer, timeoutMs: number) => Promise<boolean | null>
 }
 
 /** Below this much time the checks are not started: the slide is flagged as unchecked instead. */
@@ -307,7 +336,31 @@ export async function checkEditedSlidePeople(params: {
   budgetMs?: number
   /** ENG-1141 — the workspace the face scans are spent on. */
   attribution?: { workspaceId?: string | null; publisherId?: string | null }
+  /** ENG-2233 PR B — the edit asked for a sketch or drawing (`editAsksForSketch`). */
+  sketchAsked?: boolean
 }): Promise<EditPeopleResult> {
+  const startedAt = Date.now()
+  const checked = await checkEditedSlidePeopleAsDrawn(params)
+  // ENG-2233 PR B — a person drawn because the edit asked for a sketch, on a slide with no real photo: a note when
+  // the result reads as drawn artwork. A real photo's slide, a photo-like or unread result, or no time: still held.
+  if (!params.sketchAsked || checked.record.mode !== 'person_check' || !checked.reasonCodes.includes(EDITED_PERSON_DRAWN_CODE)) return checked
+  const leftMs = (params.budgetMs ?? 60_000) - (Date.now() - startedAt)
+  if (leftMs < 5_000) return { ...checked, record: { ...checked.record, sketch_asked: true as const, reads_as_photo: null } }
+  const readsAsPhoto = params.deps?.readsAsPhoto
+    ?? ((png: Buffer, timeoutMs: number) => probeCarouselSlideMedia(png, {
+      timeoutMs,
+      ...(params.attribution?.workspaceId ? { attribution: { workspaceId: params.attribution.workspaceId } } : {}),
+    }).then((probe) => (probe.status !== 'found' ? null : !(probe.mediaType === 'generated_illustration' && probe.photoreal === false))))
+  const photoLike = await withTimeout(readsAsPhoto(checked.png, Math.min(20_000, leftMs)), Math.min(21_000, leftMs), 'sketch read').catch(() => null)
+  const sketch = photoLike === false
+  return {
+    ...checked,
+    reasonCodes: sketch ? checked.reasonCodes.map((code) => (code === EDITED_PERSON_DRAWN_CODE ? EDITED_PERSON_SKETCHED_CODE : code)) : checked.reasonCodes,
+    record: { ...checked.record, sketch_asked: true as const, reads_as_photo: photoLike },
+  }
+}
+
+async function checkEditedSlidePeopleAsDrawn(params: Parameters<typeof checkEditedSlidePeople>[0]): Promise<EditPeopleResult> {
   const startedAt = Date.now()
   const budgetMs = params.budgetMs ?? 60_000
   const leftMs = () => budgetMs - (Date.now() - startedAt)

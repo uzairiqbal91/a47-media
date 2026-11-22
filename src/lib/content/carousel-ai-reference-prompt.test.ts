@@ -123,8 +123,8 @@ describe('AI-reference carousel prompt', () => {
     })
 
     expect(prompt).toContain('NO CONTENT REFERENCE IS AVAILABLE')
-    expect(prompt).toContain('do not generate any identifiable person, face, product, product design, or logo')
-    expect(prompt).toContain('Do not infer a spokesperson, executive, device, or branded object')
+    expect(prompt).toContain('do not generate any identifiable person or face')
+    expect(prompt).toContain('Do not infer a spokesperson or executive from the story topic')
     // An ordinary no-content slide keeps the ordinary wording: the figure ban is for named-person slides.
     expect(prompt).not.toContain('NAMED-PERSON SLIDE')
   })
@@ -148,11 +148,12 @@ describe('AI-reference carousel prompt', () => {
     expect(prompt).not.toContain('typographic')
     expect(prompt).not.toContain('data-led')
     expect(prompt).toContain('in the same place, at the same scale and framing, in STYLE\'s colours and treatment')
-    expect(prompt).toContain('a new subject drawn from the VISIBLE COPY: the setting, place, objects or activity it describes')
+    // ENG-2233 PR B — real things may be drawn: the named product, vehicle, building or place, as artwork.
+    expect(prompt).toContain('a new subject drawn from the VISIBLE COPY: the real product, vehicle, building or place it names, drawn as it really looks, or the setting, objects or activity it describes')
     expect(prompt).toContain('Never swap it for a flat colour field, type alone, icons, charts or an infographic card')
     // The identity rules are as strong as before, and name a real logo too.
     expect(prompt).toContain('never a recognisable real person')
-    expect(prompt).toContain('No real company\'s logo, product, trademark or signage')
+    expect(prompt).toContain('No invented logos, signage or readable words in it; only the drawn subject\'s own real logo or name')
     // The owner's decision: never a fake photo. A photographic STYLE is matched as artwork.
     expect(prompt).toContain('When STYLE\'s picture is a photograph, match its composition, colour, light and treatment as clearly illustrated or painted artwork')
     expect(prompt).not.toContain('A photographic treatment may show')

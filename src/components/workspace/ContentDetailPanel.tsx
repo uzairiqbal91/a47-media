@@ -3811,6 +3811,14 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'AI picture of a named product or place',
     detail: 'No real photo was found for this slide, so its picture was made by AI in a photographic style, showing the real product, vehicle, building or place the slide names. It is not a real photo of it, and AI often gets logos and names slightly wrong. Check it looks right, including any logo or name on it, or use Find a photo or upload a real photo, before approving.',
   },
+  requested_person_sketch: {
+    label: 'Drawing of a real person (asked for)',
+    detail: 'You asked for the real people to be drawn, so this slide\'s picture may show the person it names as a hand-drawn sketch made by AI. Check it is clearly a drawing, looks fair and respectful, and adds nothing the story does not say, before approving.',
+  },
+  edited_person_sketched: {
+    label: 'Edit drew a person as a sketch (asked for)',
+    detail: 'The edit was asked for a sketch or drawing and drew a person, and it reads as clearly drawn, not as a photo. Check it is fair and respectful, and that it adds nothing the story does not say, before approving.',
+  },
   edited_person_drawn: {
     label: 'Edit drew a person',
     detail: 'An image edit drew a person a reader could take for a real individual (or added a face the slide did not have). The edit tool cannot fetch real photos, so this is AI-drawn. Use Find a photo or upload a real photo instead, or make sure it cannot pass for a real person, before approving.',

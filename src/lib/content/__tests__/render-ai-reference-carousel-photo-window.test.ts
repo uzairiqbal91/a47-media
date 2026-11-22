@@ -189,6 +189,8 @@ function setup(options: {
   operatorAsk?: true
   /** The cover photo's credit (a Commons CC BY-SA photo, say). */
   coverCredit?: string
+  /** ENG-2233 PR B — slide 2's generated story picture is a requested sketch of the person it names. */
+  secondSketch?: true
   /** ENG-2241 — what the photo desk said the cover's photo shows. */
   coverRationale?: string
   /** ENG-2241 — the cover's photo is the operator's own (its rationale is stock words). */
@@ -239,7 +241,7 @@ function setup(options: {
             photoDesk: { outcome: 'placed', candidate_id: 'visual-search-image-2', source_url: 'https://news.example/blue-line-2', scores: { total: 0.9, semantic: 0.9, entity: 0.2, same_event: true }, checks: {}, checks_passed: ['size', 'sharpness'] },
           }
         : options.second === 'story'
-        ? { assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match', imageRegister: 'illustration' }
+        ? { assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match', imageRegister: 'illustration', ...(options.secondSketch ? { reasonCodes: ['illustrations_by_request', 'requested_person_sketch'] } : {}) }
         : options.second === 'artwork'
         ? { assetType: 'typographic_fallback', reasonCode: 'no_semantic_image_match', reasonCodes: [PHOTO_DESK_NO_PHOTO_ARTWORK, ...(options.secondCodes ?? [])], ...(options.secondFigureBan ? { figureBan: 'slide' } : {}) }
         : { assetType: 'typographic_fallback', reasonCode: 'layout_has_no_picture' },
@@ -1706,6 +1708,34 @@ describe('ENG-1358 — the photo desk\'s no-photo slide is a photo-style picture
     const { slides } = await render()
     expect(slides[1].reason_codes).not.toContain('ai_picture_named_subject')
     expect(slides[1]).not.toMatchObject({ picture_register: 'photographic', style_media: { made_picture: { kind: 'photographic', reads_as_photo: true } } })
+  })
+})
+
+describe('ENG-2233 PR B — a requested sketch of a real person, carried as CONTENT', () => {
+  type WithNote = PaintOptions & { closingNote?: string }
+  const storyCall = () => mocks.generate.mock.calls.find((call) => promptOf(call).includes('Built for riders'))!
+
+  it('stays a drawing (its last word), and is noted for review', async () => {
+    setup({ second: 'story', secondSketch: true, noAsk: true, illustrationsOnly: true })
+    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'generated_illustration', confidence: 0.9, area: 0.6, photoreal: false, people: true })
+    const { slides } = await render()
+    expect((optionsOf(storyCall()) as WithNote).closingNote).toContain('THE PICTURE STAYS A HAND-DRAWN SKETCH')
+    expect(slides[1].reason_codes).toContain('requested_person_sketch')
+    expect(slides[1].reason_codes).not.toContain('painted_picture_unchecked')
+  })
+
+  it('a paint whose look cannot be read is held as unchecked, never shipped on the note alone', async () => {
+    setup({ second: 'story', secondSketch: true, noAsk: true, illustrationsOnly: true })
+    mocks.probe.mockResolvedValue({ status: 'unavailable', reason: 'media detector reply could not be read' })
+    const { slides } = await render()
+    expect(slides[1].reason_codes).toEqual(expect.arrayContaining(['requested_person_sketch', 'painted_picture_unchecked']))
+  })
+
+  it('a story picture that is no requested sketch gets neither', async () => {
+    setup({ second: 'story', noAsk: true, illustrationsOnly: true })
+    const { slides } = await render()
+    expect((optionsOf(storyCall()) as WithNote).closingNote ?? '').not.toContain('HAND-DRAWN SKETCH')
+    expect(slides[1].reason_codes).not.toContain('requested_person_sketch')
   })
 })
 

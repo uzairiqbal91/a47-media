@@ -129,7 +129,7 @@ export interface PhotoRuleReading {
  */
 export function slidesWithoutRealPhoto(deck: Pick<RenderedDeck, 'qaSnapshot' | 'renderMetadata'>): PhotoRuleReading | null {
   const metadata = obj(deck.renderMetadata) ?? {}
-  if (metadata.graphic === true || metadata.photo_policy === 'illustrations_only') return null
+  if (metadata.graphic === true || metadata.photo_policy === 'illustrations_only' || metadata.photo_policy === 'illustrations_with_people') return null
   const slides = obj(deck.qaSnapshot)?.slides
   if (!Array.isArray(slides) || slides.length === 0) return { missing: [], unreadable: true }
   const missing: number[] = []

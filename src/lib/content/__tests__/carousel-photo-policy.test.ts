@@ -146,6 +146,17 @@ describe('ENG-856 — "no illustrations" on the intent', () => {
   })
 })
 
+describe('ENG-2233 PR B — "illustrations_with_people": a drawn deck where the real people may be drawn', () => {
+  it('is a policy of its own, refuses "no illustrations" beside it, and is never read from loose words', () => {
+    expect(isCarouselPhotoPolicy('illustrations_with_people')).toBe(true)
+    expect(photoPolicyPlacesPhotos('illustrations_with_people')).toBe(false)
+    expect(() => resolveCarouselPhotoAsk({ photoPolicy: 'illustrations_with_people', noIllustrations: true })).toThrow(/illustrations_with_people|contradict/)
+    expect(resolveCarouselPhotoAsk({ photoPolicy: 'illustrations_with_people', noIllustrations: undefined, description: 'no illustrations please' }))
+      .toEqual({ photoPolicy: 'illustrations_with_people' })
+    expect(() => resolveOperatorSlidePhotos(['workspace/photo.jpg'], 'workspace', 'illustrations_with_people')).toThrow(/illustrations_with_people/)
+  })
+})
+
 describe('ENG-2233 PR B — "as sketches" in the words, with no policy set', () => {
   it('reads an ask for drawn pictures, and never "no illustrations" or an unrelated "sketch"', () => {
     for (const ask of ['Make it as sketches', 'carousel with hand-drawn pictures', 'use pencil sketches', 'sketch style please', 'illustrations only', 'only illustrations, no photos', 'in line-art style', 'a sketched look', 'as cartoons']) {
