@@ -871,7 +871,23 @@ async function captionLook(client: SupabaseClient, row: Pick<CaptionRow, 'publis
 }
 
 /**
- * The end card: the record's product and offer, the cta (saved, else the last cta beat), the handle and logo.
+ * The cta line without the offer, since the offer already has its own line on the end card (ENG-2007).
+ * The plan's cta beat often repeats it: "20% off this week. Shop now." becomes "Shop now.".
+ */
+export function ctaWithoutOffer(cta: string | undefined, offer: string | undefined): string | undefined {
+  const offerText = offer?.trim()
+  if (!cta || !offerText) return cta
+  const escaped = offerText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+')
+  const left = cta
+    .replace(new RegExp(`${escaped}[\\s.!,:;–—-]*`, 'gi'), ' ')
+    .replace(/^[\s.!,:;–—-]+/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return left || undefined
+}
+
+/**
+ * The end card: the record's product and offer, the cta (saved, else the last cta beat, minus the offer), the handle and logo.
  * Left off when it would take the ad past 30 s, so the file still passes check_ad's length check.
  */
 export function planEndCard(
@@ -882,11 +898,12 @@ export function planEndCard(
   if (record.noEndCard || !clipSec) return null
   if (clipSec + END_CARD_SECONDS > END_CARD_MAX_AD_SECONDS) return null
   const ctaBeat = [...record.beats].reverse().find((beat) => beat.role === 'cta')
+  const offer = record.endCard?.offer
   const card: EndCardPlan = {
     startSec: clipSec,
     product: record.endCard?.product,
-    offer: record.endCard?.offer,
-    cta: record.endCard?.cta ?? ctaBeat?.text,
+    offer,
+    cta: ctaWithoutOffer(record.endCard?.cta ?? ctaBeat?.text, offer),
     handle: look.handle,
     hasLogo: Boolean(look.logo && logoExtension(look.logo)),
   }

@@ -56,6 +56,7 @@ import {
   captionDecision,
   captionLink,
   captionStorageTarget,
+  ctaWithoutOffer,
   planEndCard,
   readCaptionRecord,
   saveAdCaptionPlan,
@@ -896,6 +897,21 @@ describe('brand look and end card (ENG-2007)', () => {
     expect(script).toMatch(/EndBody,,0,0,0,,\{\\an5\\pos\(540,\d+\)\}20% off/)
     expect(script).toMatch(/EndCta,,0,0,0,,\{\\an5\\pos\(540,\d+\)\}Shop at glossier\.com/)
     expect(script).toMatch(/EndBody,,0,0,0,,\{\\an5\\pos\(540,\d+\)\}@aurumstory/)
+  })
+
+  it('ENG-2007: shows the offer once on the end card, dropping it from the cta line', () => {
+    const offerBeats = [...beats.filter((beat) => beat.role !== 'cta'), { role: 'cta' as const, text: '20% off this week. Shop now.', startSec: 13, endSec: 15 }]
+    const record = readCaptionRecord({ adCaptions: { status: 'pending', beats: offerBeats, endCard: { product: 'Tree Runner', offer: '20% off this week' } } })!
+    const card = planEndCard(record, brandLook, 6)!
+    expect(card).toMatchObject({ product: 'Tree Runner', offer: '20% off this week', cta: 'Shop now.' })
+    const script = buildCaptionAss(offerBeats, brandLook, card)
+    const endLines = script.split('\n').filter((line) => /,End(Body|Cta),/.test(line))
+    expect(endLines.filter((line) => line.includes('20% off this week'))).toHaveLength(1)
+
+    expect(ctaWithoutOffer('Shop now. 20% OFF this week!', '20% off this week')).toBe('Shop now.')
+    expect(ctaWithoutOffer('20% off this week', '20% off this week')).toBeUndefined()
+    expect(ctaWithoutOffer('Shop at glossier.com', '20% off')).toBe('Shop at glossier.com')
+    expect(ctaWithoutOffer('Shop now.', undefined)).toBe('Shop now.')
   })
 
   it('ENG-2007 part 2: a Reel never gets the end card, even with a brand logo; other ads and older rows still do', () => {
