@@ -1,4 +1,4 @@
-import { AI_IMAGE_LABEL_FAILED_CODE, AI_PERSON_LIKENESS_CODE, AI_PICTURE_NAMED_SUBJECT_CODE, PERSON_SKETCH_KEEP_DRAWN_CLOSING_NOTE, personLikenessClosingNote, REQUESTED_PERSON_SKETCH_CODE } from '@/lib/content/no-photo-picture-subject'
+import { AI_IMAGE_LABEL_FAILED_CODE, AI_PERSON_LIKENESS_CODE, AI_PICTURE_NAMED_SUBJECT_CODE, PERSON_SKETCH_KEEP_DRAWN_CLOSING_NOTE, personLikenessClosingNote, personLikenessNames, REQUESTED_PERSON_SKETCH_CODE } from '@/lib/content/no-photo-picture-subject'
 import { composedSlideLabelAvoid, stampAiImageLabel } from '@/lib/content/ai-image-label'
 import { planCarouselPictures, type CarouselPicturePlan } from '@/lib/content/carousel-picture-plan'
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -49,7 +49,7 @@ import {
 } from '@/lib/content/carousel-ai-reference-prompt'
 import { createReferenceTextMask } from '@/lib/content/carousel-reference-text-mask'
 import { FALLBACK_RUNG_RESERVE_MS } from '@/lib/ai/graphic-ladder-limits'
-import { AI_PERSON_LIKENESS_REFUSED_CODE, isImageRefusal, likenessSecondModel, likenessSecondModelFits, LIKENESS_SECOND_MODEL_USAGE_TAG, type LikenessModelFallback } from '@/lib/ai/likeness-second-model'
+import { AI_PERSON_LIKENESS_REFUSED_CODE, likenessRefusal, likenessRefusedWhy, likenessSecondModel, likenessSecondModelFits, LIKENESS_SECOND_MODEL_USAGE_TAG, type LikenessModelFallback } from '@/lib/ai/likeness-second-model'
 import { checkGeneratedFigure } from '@/lib/content/generated-figure-check'
 import {
   checkGraphicWords,
@@ -1578,15 +1578,13 @@ function extraPhotosRecord(placed: readonly WindowPhoto[]): Record<string, unkno
  * ENG-2231 PR B — a likeness slide every image model refused (or with no time for the second): the slide drops the
  * person, keeps the figure ban its words or note put it under, and carries the refusal NOTE instead of the hold.
  */
-export function withoutRefusedLikeness(slide: CarouselRenderSlide, refusedBy: string): CarouselRenderSlide {
-  const names = personLikenessOf(slide.asset)?.names ?? []
+export function withoutRefusedLikeness(slide: CarouselRenderSlide, why: string): CarouselRenderSlide {
   const { personLikeness: _likeness, ...asset } = slide.asset
-  const why = `The image model (${refusedBy}) refused to make ${names.length ? names.join(' and ') : 'the person'}, so the slide shows no person.`
   return {
     ...slide,
     asset: {
       ...asset,
-      figureBan: 'slide',
+      figureBan: asset.figureBan ?? 'slide',
       reasonCodes: Array.from(new Set([...(asset.reasonCodes ?? []).filter((code) => code !== AI_PERSON_LIKENESS_CODE), AI_PERSON_LIKENESS_REFUSED_CODE])),
       rationale: why,
     },
@@ -2382,7 +2380,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       if (paintsNoPictureByRequest(slide.asset.reasonCodes)) return { slide, codes: [] }
       // A slide whose template has no picture box keeps its plain page.
       if (!referenceSlideHasPictureBox(styleProfile, slide)) return { slide, codes: [] }
-      const note = slideNotes.get(slide.position)
+      // ENG-2231 PR B review — never the note naming a person every model refused.
+      const note = slide.asset?.reasonCodes?.includes(AI_PERSON_LIKENESS_REFUSED_CODE) ? undefined : slideNotes.get(slide.position)
       const band = storyPictureTextBand(resolveCarouselReferenceEntry(styleProfile, slide)?.layout, slide) ?? (() => {
         // No measured layout: the band the template's own text boxes take.
         const slots = slotsOf(slide)
@@ -3484,7 +3483,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       let pictureSubject: CarouselPictureSubject | undefined
       // ENG-2061 — a slide painting its own picture with no deck anchor yet (the cover, say) has no
       // subject rule to carry the operator's picture note: it is told the note as its last word.
-      const unanchoredNote = paintedOwnPicture && !ownPicture ? slideNotes.get(slide.position) : undefined
+      // ENG-2231 PR B review — a note naming a person every model refused is no longer the slide's picture.
+      const slideNote = slide.asset?.reasonCodes?.includes(AI_PERSON_LIKENESS_REFUSED_CODE) ? undefined : slideNotes.get(slide.position)
+      const unanchoredNote = paintedOwnPicture && !ownPicture ? slideNote : undefined
       // ENG-2241 — a photographic first paint of its own picture is told the subject planned for it and the
       // others' (a repeat repaint has its own brief; an operator's picture note wins over any plan).
       const planned = photographic && paintedOwnPicture && !repeatRepaints.has(index) && picturePlan && picturePlanAsked.has(slide.position)
@@ -3506,7 +3507,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           ...(photographic ? { register: 'photographic' as const } : {}),
           ...repeatRepaints.get(index),
           // ENG-2061 — the operator's picture note is what this slide's picture shows, when no photo did.
-          ...(slideNotes.get(slide.position) ? { target: slideNotes.get(slide.position)! } : {}),
+          ...(slideNote ? { target: slideNote } : {}),
         }
       }
       // ENG-1501 — the repeat check flags such a slide, or one carrying a generated story picture; one
@@ -3571,8 +3572,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       let refusalRepaintedFromDeck = false
       /** ENG-2231 PR B — the likeness was refused by its model and painted by a second one. */
       let likenessFallback: LikenessModelFallback | undefined
-      /** ENG-2231 PR B — every model refused the likeness (or the second had no time): the slide drops the person. */
-      let likenessRefusedBy: string | undefined
+      /** ENG-2231 PR B — the person was given up on (refused, and the second refused, failed or had no time): why. */
+      let likenessGaveUp: string | undefined
       // ENG-860 — whether a second paint of this slide started and which one the slide kept.
       let paintHedge: PaintHedgeRecord | null = null
       // ENG-806 — written onto whatever record this slide ended with, on every path out.
@@ -4038,17 +4039,23 @@ async function renderAiReferenceCarouselForRunInScope(params: {
          * exception to ENG-615. Only with a real rung and the word check's floor left; anything else keeps the refusal.
          */
         const paintLikenessOnSecondModel = async (refusalError: unknown): Promise<KeptPaint | null> => {
-          const refusedBy = (refusalError as { model?: string } | null)?.model ?? requestedModel
-          const second = likenessSecondModel(refusedBy)
+          // ENG-2231 PR B review — which model refused, read from the error; an outage is never a refusal.
+          const refusal = likenessRefusal(refusalError)
+          if (!refusal) return null
+          const second = likenessSecondModel(refusal.refusedBy)
+          const names = personLikenessNames(slideLikeness?.names ?? [])
           const leftMs = slideBudgetMs - (Date.now() - paintStartedAt) - WORD_CHECK_MIN_TIMEOUT_MS
-          if (second === refusedBy || !likenessSecondModelFits(leftMs)) {
-            likenessRefusedBy = refusedBy
+          if (refusal.refusedModels.includes(second)) {
+            likenessGaveUp = likenessRefusedWhy(names, refusal.refusedBy, second, 'refused')
+            return null
+          }
+          if (!likenessSecondModelFits(leftMs)) {
+            likenessGaveUp = likenessRefusedWhy(names, refusal.refusedBy, second, 'skipped')
             return null
           }
           const secondStartedAt = Date.now()
           try {
             const secondPaint = await paintOnce({ budgetMs: leftMs, model: second, fallbackModels: [], usageTag: LIKENESS_SECOND_MODEL_USAGE_TAG })
-            likenessFallback = { refused_by: refusedBy, made_by: secondPaint.model }
             const normalizeStartedAt = Date.now()
             const secondKept: KeptPaint = {
               result: { ...secondPaint, fellBackFrom: [...((refusalError as GraphicModerationError | null)?.fellBackFrom ?? []), ...secondPaint.fellBackFrom] },
@@ -4057,10 +4064,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
               normalizeMs: 0,
             }
             secondKept.normalizeMs = Date.now() - normalizeStartedAt
+            likenessFallback = { refused_by: refusal.refusedBy, made_by: secondPaint.model }
             return secondKept
           } catch (secondError) {
             console.warn(`[render-ai-reference-carousel] likeness second model ${second} failed on slide ${slide.position}:`, secondError instanceof Error ? secondError.message : secondError)
-            likenessRefusedBy = `${refusedBy}, ${second}`
+            likenessGaveUp = likenessRefusedWhy(names, refusal.refusedBy, second, likenessRefusal(secondError, second) ? 'refused' : 'failed')
             return null
           }
         }
@@ -4108,7 +4116,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           throw hedged.error
         }
         } catch (paintError) {
-          const second = slideLikeness && isImageRefusal(paintError) ? await paintLikenessOnSecondModel(paintError) : null
+          const second = slideLikeness ? await paintLikenessOnSecondModel(paintError) : null
           if (!second) throw paintError
           kept = second
         }
@@ -5247,8 +5255,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         const rescueStartedAt = Date.now()
         // ENG-2231 PR B — every model refused to paint the person and no likeness picture is in hand: the template
         // slide shows no person (the figure ban stands) and says so in a note, never the likeness hold.
-        const rescueSlide = likenessRefusedBy && slideLikeness && !slide.resolvedImageUrl
-          ? withoutRefusedLikeness(slide, likenessRefusedBy)
+        const rescueSlide = likenessGaveUp && slideLikeness && !slide.resolvedImageUrl
+          ? withoutRefusedLikeness(slide, likenessGaveUp)
           : slide
         try {
           await rescueWithTemplate({

@@ -193,7 +193,7 @@ const INSTEAD_TEXT: Array<{ code: string; painted: string; layered: string }> = 
   // ENG-2231 — first: the slide shows an AI image of the real person it (or the picture note) names.
   { code: AI_PERSON_LIKENESS_CODE, painted: 'AI made an image of the real person it names, as no real photo of them was found. It waits for someone to approve it before it posts.', layered: 'AI made an image of the real person it names, as no real photo of them was found. It waits for someone to approve it before it posts.' },
   // ENG-2231 PR B — every image model refused to make the real person, so the picture shows no person.
-  { code: AI_PERSON_LIKENESS_REFUSED_CODE, painted: 'No real photo of the person it names was found, and the image models refused to make one, so the picture shows no person.', layered: 'No real photo of the person it names was found, and the image models refused to make one, so the picture shows no person.' },
+  { code: AI_PERSON_LIKENESS_REFUSED_CODE, painted: 'No real photo of the person it names was found, and the image model refused to make one, so the picture shows no person.', layered: 'No real photo of the person it names was found, and the image model refused to make one, so the picture shows no person.' },
   // ENG-985 — the painting looked like a real photo of people, signs or buildings, even after one repaint.
   { code: 'painted_photoreal_text_only', painted: 'Its painted picture looked like a real photo of people, signs or buildings, so the slide was set text only in the brand template.', layered: 'Its painted picture looked like a real photo of people, signs or buildings, so the slide was set text only in the brand template.' },
   // ENG-1358 — the photo-style picture could not be checked, and no repaint read clean.

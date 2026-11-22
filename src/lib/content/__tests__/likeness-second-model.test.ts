@@ -29,7 +29,8 @@ import { resolveAiAsset } from '../render-html-carousel'
 import { withoutRefusedLikeness } from '../render-ai-reference-carousel'
 import { AI_PERSON_LIKENESS_CODE, AI_PERSON_LIKENESS_REFUSED_CODE } from '../no-photo-picture-subject'
 import { slidePhotoReasons } from '../piece-review-sources'
-import { isImageRefusal, likenessSecondModel, likenessSecondModelFits, LIKENESS_SECOND_MODEL_USAGE_TAG } from '@/lib/ai/likeness-second-model'
+import { rescueSlidePicture } from '../carousel-rescue-picture'
+import { isImageRefusal, likenessRefusal, likenessSecondModel, likenessSecondModelFits, LIKENESS_SECOND_MODEL_USAGE_TAG } from '@/lib/ai/likeness-second-model'
 import { FALLBACK_RUNG_RESERVE_MS, MIN_LADDER_RUNG_MS } from '@/lib/ai/graphic-ladder-limits'
 import type { CarouselRenderSlide } from '../carousel-render-contract'
 
@@ -87,6 +88,21 @@ describe('the helpers', () => {
     expect(isImageRefusal(new Error('Seedream API error 503'))).toBe(false)
   })
 
+  it('which model refused is read from the error, never guessed from the request', () => {
+    expect(likenessRefusal(refusal('nano-banana-pro'))).toEqual({ refusedBy: 'nano-banana-pro', refusedModels: ['nano-banana-pro'] })
+    // A ladder that failed on every rung: only the rung whose own error reads as a refusal counts.
+    const exhausted = Object.assign(new Error('Image generation failed on every configured provider'), {
+      name: 'GraphicLadderExhaustedError',
+      fellBackFrom: [{ model: 'gpt-image-2.5-flare', error: 'timeout after 90 s' }, { model: 'nano-banana-pro', error: 'finishReason PROHIBITED_CONTENT' }],
+    })
+    expect(likenessRefusal(exhausted)).toEqual({ refusedBy: 'nano-banana-pro', refusedModels: ['nano-banana-pro'] })
+    // An outage is never a refusal, whatever the request.
+    expect(likenessRefusal(Object.assign(new Error('all failed'), { fellBackFrom: [{ model: 'gpt-image-2.5-flare', error: 'fetch failed' }] }))).toBeNull()
+    // A bare error counts only on a paint pinned to one model.
+    expect(likenessRefusal(new Error('PROHIBITED_CONTENT'))).toBeNull()
+    expect(likenessRefusal(new Error('PROHIBITED_CONTENT'), 'nano-banana-pro')).toEqual({ refusedBy: 'nano-banana-pro', refusedModels: ['nano-banana-pro'] })
+  })
+
   it('the second model starts only with a real rung (and what must follow it) left', () => {
     expect(likenessSecondModelFits(MIN_LADDER_RUNG_MS)).toBe(true)
     expect(likenessSecondModelFits(MIN_LADDER_RUNG_MS - 1)).toBe(false)
@@ -136,7 +152,22 @@ describe('resolveAiAsset — a refused likeness', () => {
     expect(result.asset.reasonCodes).not.toContain(AI_PERSON_LIKENESS_CODE)
     expect(result.asset.personLikeness).toBeUndefined()
     expect(result.asset.figureBan).toBe('slide')
-    expect(result.asset.rationale).toContain('refused to make Mattar Al Tayer')
+    expect(result.asset.rationale).toContain('gpt-image-2.5-flare refused to make Mattar Al Tayer, and nano-banana-pro refused too')
+  })
+
+  it('an "illustrations with people" deck: the no-person picture is never a sketch of the person', async () => {
+    mocks.generateGraphicImage
+      .mockRejectedValueOnce(refusal('gpt-image-2.5-flare'))
+      .mockRejectedValueOnce(refusal('nano-banana-pro'))
+      .mockResolvedValueOnce(await generated('gpt-image-2.5-flare'))
+    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'generated_illustration', photoreal: false, confidence: 0.9, area: 0.9, people: false, signage: false, buildings: false, writing: false })
+    const result = await resolveAiAsset({ ...BASE, personLikeness: ['Mattar Al Tayer'], personConfirmed: true, personSketch: true, pictureRegister: 'illustration' })
+    const third = mocks.generateGraphicImage.mock.calls[2][0]
+    expect(String(third.prompt)).not.toContain('THE REAL PERSON, AS A SKETCH')
+    // The figure ban is back on, so the no-person picture is checked for a figure.
+    expect(mocks.checkGeneratedFigure).toHaveBeenCalled()
+    expect(result.asset.reasonCodes).toContain(AI_PERSON_LIKENESS_REFUSED_CODE)
+    expect(result.asset.reasonCodes).not.toContain('requested_person_sketch')
   })
 
   it('no time for the second model: no second try, the slide gives up on the person', async () => {
@@ -152,6 +183,7 @@ describe('resolveAiAsset — a refused likeness', () => {
     expect(result.asset.reasonCodes).toContain(AI_PERSON_LIKENESS_REFUSED_CODE)
     expect(result.asset.reasonCodes).not.toContain(AI_PERSON_LIKENESS_CODE)
     expect(result.asset.figureBan).toBe('slide')
+    expect(result.asset.rationale).toContain('there was no time to try another model')
   })
 
   it('a picture that is not a likeness: a refusal still stops, never a second model (ENG-615)', async () => {
@@ -187,12 +219,21 @@ describe('the painted slide every model refused', () => {
   } as unknown as CarouselRenderSlide
 
   it('drops the person and the hold, keeps the figure ban, and says why', () => {
-    const stripped = withoutRefusedLikeness(slide, 'gpt-image-2.5-flare, nano-banana-pro')
+    const stripped = withoutRefusedLikeness(slide, 'gpt-image-2.5-flare refused to make Mattar Al Tayer, and nano-banana-pro refused too, so the picture shows no person.')
     expect(stripped.asset.personLikeness).toBeUndefined()
     expect(stripped.asset.figureBan).toBe('slide')
     expect(stripped.asset.reasonCodes).toContain(AI_PERSON_LIKENESS_REFUSED_CODE)
     expect(stripped.asset.reasonCodes).not.toContain(AI_PERSON_LIKENESS_CODE)
     expect(stripped.asset.rationale).toContain('refused to make Mattar Al Tayer')
+  })
+
+  it('a rescue picture keeps the refusal note and its sentence', async () => {
+    const stripped = withoutRefusedLikeness(slide, 'gpt-image-2.5-flare refused to make Mattar Al Tayer, and nano-banana-pro refused too, so the picture shows no person.')
+    const ai = vi.fn().mockResolvedValue({ resolvedImageUrl: 'data:image/png;base64,AAAA', asset: { assetType: 'ai_fallback', reasonCode: 'no_eligible_real_image', reasonCodes: [], rationale: 'A photo-style picture of the road works.' } })
+    const rescued = await rescueSlidePicture({ slide: stripped, total: 5, articleTitle: 'x', deps: { ai, stock: vi.fn() } })
+    expect(ai.mock.calls[0][0]).not.toHaveProperty('personLikeness')
+    expect(rescued!.asset.reasonCodes).toContain(AI_PERSON_LIKENESS_REFUSED_CODE)
+    expect(rescued!.asset.rationale).toContain('nano-banana-pro refused too')
   })
 
   it('the review panel says the image models refused the person, then what the slide got', () => {
@@ -204,6 +245,6 @@ describe('the painted slide every model refused', () => {
       content_asset: { asset_type: 'typographic_fallback', reason_code: 'no_semantic_image_match', reason_codes: ['photo_desk_no_photo_artwork', AI_PERSON_LIKENESS_REFUSED_CODE] },
     }
     const [reason] = slidePhotoReasons({ render_metadata: { qa_snapshot: { slides: [record] } } })
-    expect(reason.why).toContain('the image models refused to make one')
+    expect(reason.why).toContain('the image model refused to make one')
   })
 })

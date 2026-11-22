@@ -3822,7 +3822,7 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
   },
   ai_person_likeness_refused: {
     label: 'AI would not make the person',
-    detail: 'No real photo was found of the person this slide (or your picture note) names, and both image models refused to make an image of them, so the slide shows no person. Use Find a photo or upload a real photo if you want them on it.',
+    detail: 'No real photo was found of the person this slide (or your picture note) names, and the image model refused to make an image of them (a second model refused too, failed, or had no time), so the slide shows no person. Use Find a photo or upload a real photo if you want them on it.',
   },
   picture_note_person_unconfirmed: {
     label: 'Picture note names someone',

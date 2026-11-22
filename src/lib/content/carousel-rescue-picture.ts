@@ -1,7 +1,7 @@
 import type { CostAttribution } from '@/lib/ai/usage-meter'
 import { CAROUSEL_STORY_PICTURE_SETTINGS } from '@/lib/content/carousel-ai-models'
 import { personLikenessOf, type CarouselRenderSlide, type CarouselSlideAssetDecision } from '@/lib/content/carousel-render-contract'
-import { AI_PERSON_LIKENESS_CODE } from '@/lib/content/no-photo-picture-subject'
+import { AI_PERSON_LIKENESS_CODE, AI_PERSON_LIKENESS_REFUSED_CODE } from '@/lib/content/no-photo-picture-subject'
 import { searchPexelsPhotos } from '@/lib/content/pexels-photos'
 import { resolveAiAsset } from '@/lib/content/render-html-carousel'
 import { fetchSourcePhotoDetailed } from '@/lib/content/source-photo-validation'
@@ -163,9 +163,15 @@ export async function rescueSlidePicture(params: {
     ...(params.attribution ? { attribution: params.attribution } : {}),
   }).catch(() => null)
   if (!painted?.resolvedImageUrl) return null
+  // ENG-2231 PR B review — a slide whose person every model refused keeps that note (and its sentence) on the rescue.
+  const refusedPerson = slide.asset.reasonCodes?.includes(AI_PERSON_LIKENESS_REFUSED_CODE) === true
   return {
     kind: 'ai',
     resolvedImageUrl: painted.resolvedImageUrl,
-    asset: { ...painted.asset, reasonCodes: Array.from(new Set([...(painted.asset.reasonCodes ?? []), RESCUE_AI_PICTURE_CODE])) },
+    asset: {
+      ...painted.asset,
+      reasonCodes: Array.from(new Set([...(painted.asset.reasonCodes ?? []), RESCUE_AI_PICTURE_CODE, ...(refusedPerson ? [AI_PERSON_LIKENESS_REFUSED_CODE] : [])])),
+      ...(refusedPerson && slide.asset.rationale ? { rationale: painted.asset.rationale ? `${slide.asset.rationale} ${painted.asset.rationale}` : slide.asset.rationale } : {}),
+    },
   }
 }

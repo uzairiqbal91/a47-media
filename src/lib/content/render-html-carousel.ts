@@ -40,8 +40,8 @@ import {
 import { FIGURE_CHECK_MIN_TIMEOUT_MS, checkGeneratedFigure, type GeneratedFigureCheck } from '@/lib/content/generated-figure-check'
 import { findRepeatedCarouselPictures, photographicPictureFindings, probeCarouselSlideMedia, type CarouselSlideMediaProbe } from '@/lib/content/extract-carousel-media-layer'
 import { CAROUSEL_AI_MAX_CONCURRENCY, CAROUSEL_STORY_PICTURE_SETTINGS, carouselContentStagePlan, type CarouselAiReferenceMode, type CarouselContentStagePlan } from '@/lib/content/carousel-ai-models'
-import { DEFAULT_GPT_IMAGE_MODEL, FALLBACK_RUNG_RESERVE_MS } from '@/lib/ai/graphic-ladder-limits'
-import { AI_PERSON_LIKENESS_REFUSED_CODE, isImageRefusal, likenessSecondModel, LIKENESS_SECOND_MODEL_USAGE_TAG, type LikenessModelFallback } from '@/lib/ai/likeness-second-model'
+import { FALLBACK_RUNG_RESERVE_MS } from '@/lib/ai/graphic-ladder-limits'
+import { AI_PERSON_LIKENESS_REFUSED_CODE, likenessRefusal, likenessRefusedWhy, likenessSecondModel, LIKENESS_SECOND_MODEL_USAGE_TAG, type LikenessModelFallback } from '@/lib/ai/likeness-second-model'
 import { isSeedreamConfigured } from '@/lib/ai/seedream'
 import { describeGraphicFailure, pictureFailureReasonCode, pictureFailureRecord } from '@/lib/ai/image-failure-class'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
@@ -1729,29 +1729,34 @@ export async function resolveAiAsset(params: {
     // to ENG-615's "never shop a refusal"), when the share still holds a real attempt. Refused again, failed, or out
     // of time: the slide gives up on the person and gets a picture with no person (`ai_person_likeness_refused`).
     let likenessFallback: LikenessModelFallback | undefined
-    const drawFirst = async (): Promise<Awaited<ReturnType<typeof draw>> | { refusedBy: string }> => {
+    const drawFirst = async (): Promise<Awaited<ReturnType<typeof draw>> | { gaveUp: string }> => {
       try {
         return await draw(prompt, budgetMs - figureCheckReserveMs)
       } catch (error) {
-        if (likenessNames.length === 0 || !isImageRefusal(error)) throw error
-        const refusedBy = (error as { model?: string }).model ?? params.model ?? DEFAULT_GPT_IMAGE_MODEL
-        const second = likenessSecondModel(refusedBy)
+        if (likenessNames.length === 0) throw error
+        // ENG-2231 PR B review — which model refused, read from the error (never guessed from the request); an
+        // outage or a timeout is not a refusal and is never sent to a second model.
+        const refusal = likenessRefusal(error, params.fallbackModels?.length ? undefined : params.model)
+        if (!refusal) throw error
+        const second = likenessSecondModel(refusal.refusedBy)
+        const names = personLikenessNames(likenessNames)
         const leftMs = budgetMs - (Date.now() - startedAt) - figureCheckReserveMs
-        if (second === refusedBy || leftMs < CONTENT_PICTURE_MIN_BUDGET_MS) return { refusedBy }
-        console.warn(`[html-carousel] likeness refused by ${refusedBy} on slide ${params.position}, trying ${second}`)
+        if (refusal.refusedModels.includes(second)) return { gaveUp: likenessRefusedWhy(names, refusal.refusedBy, second, 'refused') }
+        if (leftMs < CONTENT_PICTURE_MIN_BUDGET_MS) return { gaveUp: likenessRefusedWhy(names, refusal.refusedBy, second, 'skipped') }
+        console.warn(`[html-carousel] likeness refused by ${refusal.refusedBy} on slide ${params.position}, trying ${second}`)
         try {
           const secondDrawn = await draw(prompt, leftMs, second)
-          likenessFallback = { refused_by: refusedBy, made_by: secondDrawn.generated.model }
+          likenessFallback = { refused_by: refusal.refusedBy, made_by: secondDrawn.generated.model }
           return secondDrawn
         } catch (secondError) {
           console.warn(`[html-carousel] likeness second model ${second} failed on slide ${params.position}:`, secondError)
-          return { refusedBy: `${refusedBy}, ${second}` }
+          return { gaveUp: likenessRefusedWhy(names, refusal.refusedBy, second, likenessRefusal(secondError, second) ? 'refused' : 'failed') }
         }
       }
     }
     try {
       const first = await drawFirst()
-      if ('refusedBy' in first) return likenessRefusedPicture(params, likenessNames, names, first.refusedBy, budgetMs - (Date.now() - startedAt))
+      if ('gaveUp' in first) return await likenessRefusedPicture(params, likenessNames, names, first.gaveUp, budgetMs - (Date.now() - startedAt))
       let drawn = first
       params.onReferencesMs?.(drawn.generated.timings?.referencesMs ?? null)
       let figureCheck = checkFigures ? await checkFigure(drawn.png) : undefined
@@ -2016,25 +2021,28 @@ async function likenessRefusedPicture(
   params: Parameters<typeof resolveAiAsset>[0],
   likenessNames: string[],
   names: string[],
-  refusedBy: string,
+  why: string,
   leftMs: number,
 ): Promise<Pick<CarouselRenderSlide, 'resolvedImageUrl' | 'asset'>> {
   const noPerson = await resolveAiAsset({
     ...params,
     personLikeness: undefined,
+    // ENG-2231 PR B review — nor a requested sketch of them (an "illustrations with people" deck): no person at all.
+    personSketch: false,
     // The note asked for the person; the picture now leaves people out.
     pictureWanted: undefined,
     personConfirmed: true,
     protectedPersonNames: Array.from(new Set([...names, ...likenessNames])),
     budgetMs: Math.max(0, leftMs),
   })
-  const why = `The image model (${refusedBy}) refused to make ${personLikenessNames(likenessNames)}, so the picture shows no person.`
+  // The figure ban is recorded only where it applied (never on a deck that asked for the real people).
+  const ban = params.allowRealPeople === true ? {} : { figureBan: 'slide' as const }
   return {
     ...noPerson,
     asset: {
       ...noPerson.asset,
-      figureBan: 'slide',
-      reasonCodes: Array.from(new Set([...(noPerson.asset.reasonCodes ?? []).filter((code) => code !== AI_PERSON_LIKENESS_CODE), AI_PERSON_LIKENESS_REFUSED_CODE])),
+      ...ban,
+      reasonCodes: Array.from(new Set([...(noPerson.asset.reasonCodes ?? []).filter((code) => code !== AI_PERSON_LIKENESS_CODE && code !== REQUESTED_PERSON_SKETCH_CODE), AI_PERSON_LIKENESS_REFUSED_CODE])),
       rationale: noPerson.asset.rationale ? `${why} ${noPerson.asset.rationale}` : why,
     },
   }

@@ -5,8 +5,47 @@
  * paint keeps the rule. Seedream is never the second model (its policy blocks real faces without consent).
  */
 import { DEFAULT_GPT_IMAGE_MODEL, MIN_LADDER_RUNG_MS, type GraphicModel } from './graphic-ladder-limits'
+import { IMAGE_DECLINE_REASON, isModerationRefusal } from './image-failure-class'
 
 export { isImageRefusal } from './image-failure-class'
+
+const refusalText = (text: string): boolean => isModerationRefusal(text) || IMAGE_DECLINE_REASON.test(text)
+
+/**
+ * ENG-2231 PR B review — WHICH model refused, read from the error itself, never guessed from the request: a
+ * `GraphicModerationError` names its model; a ladder that failed on every rung lists each rung's own error, and only
+ * a rung whose error reads as a refusal counts. A bare error counts only when the paint was pinned to `singleModel`.
+ * Null when nothing refused (an outage, a timeout): such a failure is never sent to a second model.
+ */
+export function likenessRefusal(error: unknown, singleModel?: string): { refusedBy: string; refusedModels: string[] } | null {
+  if (!error) return null
+  const named = error as { name?: string; model?: unknown; fellBackFrom?: unknown; message?: unknown }
+  const listed = Array.isArray(named.fellBackFrom)
+    ? (named.fellBackFrom as Array<{ model?: unknown; error?: unknown }>)
+        .filter((entry) => typeof entry?.model === 'string' && typeof entry.error === 'string' && refusalText(entry.error))
+        .map((entry) => entry.model as string)
+    : []
+  if (named.name === 'GraphicModerationError' && typeof named.model === 'string') {
+    return { refusedBy: named.model, refusedModels: Array.from(new Set([...listed, named.model])) }
+  }
+  if (listed.length > 0) return { refusedBy: listed[listed.length - 1], refusedModels: Array.from(new Set(listed)) }
+  const message = error instanceof Error ? error.message : String(error)
+  if (singleModel && refusalText(message)) return { refusedBy: singleModel, refusedModels: [singleModel] }
+  return null
+}
+
+/** How the second model's turn went, for the review note's wording. */
+export type LikenessSecondOutcome = 'refused' | 'failed' | 'skipped'
+
+/** The rationale when the person was given up on: what refused, and what became of the second model. */
+export function likenessRefusedWhy(names: string, refusedBy: string, second: string, outcome: LikenessSecondOutcome): string {
+  const tail = outcome === 'refused'
+    ? `and ${second} refused too`
+    : outcome === 'failed'
+      ? `and ${second} could not make it`
+      : 'and there was no time to try another model'
+  return `${refusedBy} refused to make ${names}, ${tail}, so the picture shows no person.`
+}
 
 /** The other model a refused likeness goes to: Nano Banana Pro after GPT Image Flare, else Flare. */
 export function likenessSecondModel(refusedBy: string | undefined): GraphicModel {
