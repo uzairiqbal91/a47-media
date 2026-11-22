@@ -991,6 +991,12 @@ export const DECK_ANCHOR_RULE = '- DECK ANCHOR: the reference labelled DECK ANCH
  * ENG-1877 (prod, 4 Nov: a Fix-slides repaint under a cover with no body text set slide 2's body in
  * the cover's condensed all-caps HEADLINE face) — the body face, from a kept slide that shows one.
  */
+/**
+ * ENG-2231 (staging 22 Nov, Design 13 Dark Line-Art Explainer) — a set whose cover is a photograph and whose inside
+ * pages are drawn: the inside slides' DECK ANCHOR is a photo-real cover, and its look must not leak into the drawing.
+ */
+export const DECK_ANCHOR_DRAWN_SLIDE_RULE = '- DECK ANCHOR, PICTURE: the anchor\'s picture is a photograph; this slide\'s picture is DRAWN, as its own STYLE reference draws. The anchor sets type, layout and colour only: take no photographic look, lighting, texture, depth of field or rendering from it.'
+
 export const BODY_TYPE_RULE = '- BODY TYPE: the reference labelled BODY TYPE is another slide of this carousel, already painted. Set this slide\'s body text (the smaller running text under the headline) in exactly its body typeface: the same family, width and weight, and its case unless DECK CONSTANTS say how body text is cased (they win). Never set the body in the headline\'s display face. The headline still follows the DECK ANCHOR. Never copy its words, logo, picture, layout, colours or decorative marks.'
 
 /** At most this many corrections, this long each and in all, reach the painter. */
@@ -1770,6 +1776,11 @@ export function buildCarouselAiRawReferencePrompt(params: {
    * illustration rule, as before.
    */
   pictureRegister?: NoPhotoPictureRegister
+  /**
+   * ENG-2231 (staging 22 Nov, Design 13) — this slide is drawn but its DECK ANCHOR (the painted cover) is a
+   * photograph: the anchor sets type, layout and colour only, never the picture's treatment.
+   */
+  deckAnchorPictureNotTheLook?: true
 }): string {
   const { input, slide, manifest, providerCanvas } = params
   const hasContentReference = manifest.entries.some((entry) => entry.role === 'content')
@@ -1830,7 +1841,7 @@ ${params.photoRules?.contentAuthority ?? '- CONTENT is the factual photographic 
 - LOGO is the only approved brand mark. Never copy, redraw, retype, or retain any logo, publisher name, watermark, handle, slogan, CTA, date, disclaimer, person, or factual claim from STYLE.
 - Treat every word and person visible in STYLE as disposable template material. Replace them with the supplied new copy and CONTENT subject. Do not reuse them even when they visually fit.
 - If no LOGO reference exists, leave the logo area empty. Never invent one.
-${logoPlacementRule(manifest, canvas, trim)}${hasDeckAnchor ? `${DECK_ANCHOR_RULE}\n` : ''}${hasDeckAnchor && styleShowsNoDecoration(input.styleProfile, manifest) ? `${NO_DECORATION_RULE}\n` : ''}${hasBodyType ? `${BODY_TYPE_RULE}\n` : ''}${hasDeckAnchor && params.pictureSubject && !textOnly ? `${pictureSubjectRule(params.pictureSubject)}\n` : ''}${textOnly
+${logoPlacementRule(manifest, canvas, trim)}${hasDeckAnchor ? `${DECK_ANCHOR_RULE}\n` : ''}${hasDeckAnchor && params.deckAnchorPictureNotTheLook ? `${DECK_ANCHOR_DRAWN_SLIDE_RULE}\n` : ''}${hasDeckAnchor && styleShowsNoDecoration(input.styleProfile, manifest) ? `${NO_DECORATION_RULE}\n` : ''}${hasBodyType ? `${BODY_TYPE_RULE}\n` : ''}${hasDeckAnchor && params.pictureSubject && !textOnly ? `${pictureSubjectRule(params.pictureSubject)}\n` : ''}${textOnly
   ? NO_ILLUSTRATIONS_TEXT_ONLY_RULE
   : params.photoRules ? params.photoRules.picture : hasContentReference ? '' : noContentPictureRule({ figureBan: namedPerson, register: params.pictureRegister, likenessNames: personLikenessOf(slide.asset)?.names })}
 ${namedPerson ? NAMED_PERSON_FIGURE_BAN : ''}

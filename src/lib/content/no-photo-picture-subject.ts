@@ -85,12 +85,22 @@ export function personLikenessNames(names: readonly string[]): string {
  * ENG-2231 — what a likeness picture may show, said the same in the story-picture prompt and the painter's. The
  * limits are the sketch rule's: a neutral, respectful portrait, nothing the story does not state.
  */
+/**
+ * ENG-2231 (staging 22 Nov: "Mattar Al Tayer" and "Al Tayer" painted as two different men) — how many people the
+ * picture shows, said outright: exactly one per distinct name, never a second or a duplicate of one of them.
+ */
+export function personLikenessCountLine(names: readonly string[]): string {
+  const list = [...new Set(names.map((name) => name.trim()).filter(Boolean))]
+  if (list.length <= 1) return `Exactly ONE person: ${list[0] ?? 'the person the slide names'}, shown once. Never a second person, a twin, or two versions of them.`
+  return `Exactly ${list.length} people, one each: ${personLikenessNames(list)}. Each appears once; no extra person and no duplicate of any of them.`
+}
+
 export function personLikenessRule(names: readonly string[], depiction: PersonLikenessDepiction): string {
   const who = personLikenessNames(names)
   const look = depiction === 'photo_real'
     ? `photo-real, as close to how ${who} really looks as you can: their real face, build, age and usual style of dress`
     : `drawn in this carousel's own illustration style, recognisably ${who}, never photoreal`
-  return `THE REAL PERSON (no real photo of them was found, and the slide or an editor asked for them): this picture shows ${who}, ${look}. A neutral, respectful portrait or head-and-shoulders view: no caricature, and no actions, props, places or company the story does not state. Anyone else in it is anonymous and incidental. No invented writing.`
+  return `THE REAL PERSON (no real photo of them was found, and the slide or an editor asked for them): this picture shows ${who}, ${look}. ${personLikenessCountLine(names)} A neutral, respectful portrait or head-and-shoulders view: no caricature, and no actions, props, places or company the story does not state. No invented writing.`
 }
 
 /**
@@ -105,5 +115,5 @@ export function personLikenessClosingNote(names: readonly string[], depiction: P
   const look = depiction === 'photo_real'
     ? 'photo-real, as close to how they really look as you can'
     : 'drawn in this carousel\'s illustration style, never photoreal'
-  return `THE PICTURE SHOWS ${who.toUpperCase()}: ${source}, ${look}. This overrides any earlier line that says no people or no identifiable person for this picture. A neutral, respectful portrait: no caricature, no actions, props or places the story does not state, no invented writing. Keep this slide's words, typefaces and layout as STYLE sets them.`
+  return `THE PICTURE SHOWS ${who.toUpperCase()}: ${source}, ${look}. ${personLikenessCountLine(names)} This overrides any earlier line that says no people or no identifiable person for this picture. A neutral, respectful portrait: no caricature, no actions, props or places the story does not state, no invented writing. Keep this slide's words, typefaces and layout as STYLE sets them.`
 }

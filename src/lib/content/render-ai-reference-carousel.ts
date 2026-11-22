@@ -69,7 +69,7 @@ import {
   photographicPictureFindings,
   probeCarouselSlideMediaAt,
   slideMediaIsPicture,
-  styleReferencesReadDrawn,
+  styleSetDrawnByPage,
   type CarouselPictureRepeats,
   type CarouselSlideMediaProbe,
 } from '@/lib/content/extract-carousel-media-layer'
@@ -1749,6 +1749,8 @@ interface RepaintSource {
   deckLayout?: DeckLayoutRecord
   /** ENG-2233 PR B — the source's AI pictures were drawn to match a drawn style set: its redone slides are too. */
   styleSetDrawn?: true
+  /** ENG-2231 — the source's inside pages were drawn (a set whose cover is a photo, its inside pages line art). */
+  styleSetInsideDrawn?: true
 }
 
 /**
@@ -1896,8 +1898,10 @@ export async function loadRepaintSource(
     ? undefined
     : typeof anchor.kept_cover?.variant_id === 'string' ? anchor.kept_cover.variant_id : row.id
   const deckLayout = readDeckLayoutRecord(metadata)
-  const styleSetDrawn = (metadata.style_set_pictures as { drawn?: unknown } | undefined)?.drawn === true
-  return { ok: true, source: { variantId: row.id, positions, keptFrom, imageUrls, slides, layoutMetrics, photoUrls, ...(anchorVariantId ? { anchorVariantId } : {}), ...(deckLayout ? { deckLayout } : {}), ...(styleSetDrawn ? { styleSetDrawn: true as const } : {}) } }
+  const styleSetPictures = metadata.style_set_pictures as { drawn?: unknown; inside_drawn?: unknown } | undefined
+  const styleSetDrawn = styleSetPictures?.drawn === true
+  const styleSetInsideDrawn = styleSetDrawn || styleSetPictures?.inside_drawn === true
+  return { ok: true, source: { variantId: row.id, positions, keptFrom, imageUrls, slides, layoutMetrics, photoUrls, ...(anchorVariantId ? { anchorVariantId } : {}), ...(deckLayout ? { deckLayout } : {}), ...(styleSetDrawn ? { styleSetDrawn: true as const } : {}), ...(styleSetInsideDrawn ? { styleSetInsideDrawn: true as const } : {}) } }
 }
 
 /** ENG-2229 — a partial redo of a deck set with the earlier, fixed test layout. */
@@ -2287,6 +2291,23 @@ async function renderAiReferenceCarouselForRunInScope(params: {
   let styleSetRecord: Record<string, unknown> | null = null
   /** ENG-2233 PR B — every picture in the deck's style set reads as a drawing: its AI pictures are drawn too. */
   let styleSetDrawn = false
+  /** ENG-2231 — every picture on the set's INSIDE pages reads as a drawing: slides 2..n are drawn (the cover may not be). */
+  let styleSetInsideDrawn = false
+  /** ENG-2231 — the style references that read as drawings themselves. */
+  const drawnStyleUrls = new Set<string>()
+  /**
+   * The drawn verdict for the slide at `index`, from its OWN style reference: drawn when the whole set is, when that
+   * reference read as a drawing, or when the inside pages are drawn and it is not the cover's (photo) reference. A
+   * slide reusing the cover's reference stays photographic, as the cover does.
+   */
+  const styleDrawnAt = (index: number): boolean => {
+    if (styleSetDrawn) return true
+    const own = manifests[index] ? ownStyleReferenceUrl(manifests[index]) : undefined
+    if (own && drawnStyleUrls.has(own)) return true
+    if (!styleSetInsideDrawn || index === 0) return false
+    const cover = manifests[0] ? ownStyleReferenceUrl(manifests[0]) : undefined
+    return !own || own !== cover
+  }
   /** ENG-2233 PR B — the style set's references, probed as soon as the manifests exist (shared with the paint checks). */
   const styleSetProbes = new Map<string, Promise<CarouselSlideMediaProbe>>()
   /** ENG-2241 — the slides the plan was asked for: only these wait for it. */
@@ -3486,7 +3507,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       const pictureRegister: NoPhotoPictureRegister = slide.endCard
         ? 'illustration'
         // ENG-2233 PR B — a story picture made before the paint keeps the register it was made in.
-        : noPhotoPictureRegister({ photoPolicy: context.photoPolicy, noIllustrations: context.noIllustrations, reasonCodes: slide.asset?.reasonCodes, styleSetDrawn: styleSetDrawn && slide.asset?.assetType !== 'ai_fallback' })
+        : noPhotoPictureRegister({ photoPolicy: context.photoPolicy, noIllustrations: context.noIllustrations, reasonCodes: slide.asset?.reasonCodes, styleSetDrawn: styleDrawnAt(index) && slide.asset?.assetType !== 'ai_fallback' })
       const photographic = pictureRegister === 'photographic' && !windowPlan && !spotPlan
         && !textOnlyByRequest(slide) && !carriesRealPhoto(slide, manifest)
       if (photographic) photographicSlides.add(index)
@@ -3807,6 +3828,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             ...(pictureSubject && !window ? { pictureSubject } : {}),
             // ENG-1358 — STYLE's picture kept with no CONTENT: photographic, as the slide's register says.
             ...(photographic ? { pictureRegister: 'photographic' as const } : {}),
+            // ENG-2231 — a drawn slide under a photographic cover takes no picture treatment from its DECK ANCHOR.
+            ...(!styleSetDrawn && styleDrawnAt(index) ? { deckAnchorPictureNotTheLook: true as const } : {}),
           })
         },
         model: options.model ?? requestedModel,
@@ -6076,7 +6099,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     // render's verdict, so kept and redone slides never differ.
     if (repaintSource) {
       styleSetDrawn = repaintSource.styleSetDrawn === true
-      if (styleSetDrawn) styleSetRecord = { drawn: true, from: 'source_render' }
+      styleSetInsideDrawn = styleSetDrawn || repaintSource.styleSetInsideDrawn === true
+      if (styleSetInsideDrawn) styleSetRecord = { drawn: styleSetDrawn, inside_drawn: true, from: 'source_render' }
     } else if (styleSetReadable) {
       const paintsOwnPicture = context.input.slides.some((slide, index) => !slide.endCard && !textOnlyByRequest(slide)
         && !(slide.asset?.assetType === 'real_photo' && photoPlans?.[index]?.mode !== 'artwork')
@@ -6085,12 +6109,25 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       if (paintsOwnPicture) startStyleSetProbes()
       if (paintsOwnPicture && styleSetProbes.size > 0) {
         const startedAt = Date.now()
-        const probes = (await Promise.all([...styleSetProbes.values()].map((probe) => within(probe, STYLE_MEDIA_PROBE_TIMEOUT_MS))))
-          .filter((probe): probe is CarouselSlideMediaProbe => probe !== null)
-        const read = probes.filter((probe) => probe.status !== 'unavailable').length
-        styleSetDrawn = read * 2 >= styleSetProbes.size && styleReferencesReadDrawn(probes)
-        styleSetRecord = { drawn: styleSetDrawn, references: styleSetProbes.size, read, ms: Date.now() - startedAt }
+        const read = new Map(await Promise.all([...styleSetProbes.entries()]
+          .map(async ([url, probe]) => [url, await within(probe, STYLE_MEDIA_PROBE_TIMEOUT_MS)] as const)))
+        const verdict = styleSetDrawnByPage({ probes: read, coverUrl: manifests[0] ? ownStyleReferenceUrl(manifests[0]) : undefined })
+        styleSetDrawn = verdict.cover
+        styleSetInsideDrawn = verdict.inside
+        for (const url of verdict.drawnUrls) drawnStyleUrls.add(url)
+        styleSetRecord = { drawn: styleSetDrawn, ...(styleSetInsideDrawn ? { inside_drawn: true } : {}), references: styleSetProbes.size, read: verdict.read, ms: Date.now() - startedAt }
       }
+    }
+    // ENG-2231 (staging 22 Nov, Design 13) — a likeness was decided photo-real before the set was read; on a slide
+    // the set now paints drawn, it is drawn in the deck's style (prompt, record and label agree). A story picture
+    // made before the paint keeps the look it was made in.
+    if (styleSetDrawn || styleSetInsideDrawn) {
+      context.input.slides.forEach((slide, index) => {
+        const likeness = personLikenessOf(slide.asset)
+        if (!likeness || likeness.depiction !== 'photo_real' || slide.asset.assetType === 'ai_fallback' || slide.endCard) return
+        const register = noPhotoPictureRegister({ photoPolicy: context.photoPolicy, noIllustrations: context.noIllustrations, reasonCodes: slide.asset.reasonCodes, styleSetDrawn: styleDrawnAt(index) })
+        if (register === 'illustration') slide.asset = { ...slide.asset, personLikeness: { ...likeness, depiction: 'drawn' } }
+      })
     }
     // ENG-2241 — before any slide paints: the subject of each picture a slide paints of its own, planned
     // with the others' and clear of what the real photos show. A repaint of named slides plans nothing (the
@@ -6105,7 +6142,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         && !slideNotes.has(slide.position)
         // ENG-2231 — a likeness slide shows its person: never planned a "no people" subject.
         && !personLikenessOf(slide.asset)
-        && noPhotoPictureRegister({ photoPolicy: context.photoPolicy, noIllustrations: context.noIllustrations, reasonCodes: slide.asset?.reasonCodes, styleSetDrawn }) === 'photographic'
+        && noPhotoPictureRegister({ photoPolicy: context.photoPolicy, noIllustrations: context.noIllustrations, reasonCodes: slide.asset?.reasonCodes, styleSetDrawn: styleDrawnAt(index) }) === 'photographic'
         ? [slide.position] : [])
       // The matcher's rationale says what the photo shows; an operator's photo or a source-order fallback
       // carries stock words instead, and is left out.

@@ -116,7 +116,7 @@ import {
 import { PHOTO_DESK_NO_PHOTO_ARTWORK } from '@/lib/content/carousel-photo-desk'
 import { COVER_WORDS_HARD_TO_READ_CODE, SLIDE_WORDS_HARD_TO_READ_CODE } from '@/lib/content/carousel-cover-readability'
 import { PHOTO_DESK_ARTWORK_CLOSING_NOTE, PHOTO_DESK_PHOTOGRAPHIC_CLOSING_NOTE, PHOTO_DESK_PHOTOGRAPHIC_RULE } from '@/lib/content/carousel-photo-window'
-import { NO_PICTURE_CLOSING_NOTE } from '@/lib/content/carousel-ai-reference-prompt'
+import { DECK_ANCHOR_DRAWN_SLIDE_RULE, NO_PICTURE_CLOSING_NOTE } from '@/lib/content/carousel-ai-reference-prompt'
 import { photoWindowFit, withPixelReadPhotoSpots } from '@/lib/content/carousel-photo-window-render'
 
 const STYLE_URL = 'https://storage.example/style-set-1.png'
@@ -207,6 +207,8 @@ function setup(options: {
   referenceNotReady?: true
   /** ENG-917 — further reason codes on the artwork slide 2 (why it may be artwork on a "no illustrations" deck). */
   secondCodes?: string[]
+  /** ENG-2231 — the artwork slide 2 shows a real person's likeness, decided photo-real before the set was read. */
+  secondLikeness?: string[]
   /** ENG-1579 — more artwork slides after slide 2 (positions 3, 4, …), each headed "Story point N". */
   moreArtwork?: number
   /** ENG-1877 — the cover shows a headline only, no body text (prod, 4 Nov, piece b03121a3). */
@@ -243,7 +245,7 @@ function setup(options: {
         : options.second === 'story'
         ? { assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match', imageRegister: 'illustration', ...(options.secondSketch ? { reasonCodes: ['illustrations_by_request', 'requested_person_sketch'] } : {}) }
         : options.second === 'artwork'
-        ? { assetType: 'typographic_fallback', reasonCode: 'no_semantic_image_match', reasonCodes: [PHOTO_DESK_NO_PHOTO_ARTWORK, ...(options.secondCodes ?? [])], ...(options.secondFigureBan ? { figureBan: 'slide' } : {}) }
+        ? { assetType: 'typographic_fallback', reasonCode: 'no_semantic_image_match', reasonCodes: [PHOTO_DESK_NO_PHOTO_ARTWORK, ...(options.secondCodes ?? []), ...(options.secondLikeness ? ['ai_person_likeness'] : [])], ...(options.secondFigureBan ? { figureBan: 'slide' } : {}), ...(options.secondLikeness ? { personLikeness: { names: options.secondLikeness, depiction: 'photo_real' } } : {}) }
         : { assetType: 'typographic_fallback', reasonCode: 'layout_has_no_picture' },
     },
     ...Array.from({ length: options.moreArtwork ?? 0 }, (_, offset) => ({
@@ -1554,6 +1556,63 @@ describe('staging 29 Sep — an artwork slide must read as made, photo ask or no
     expect(slides[1].reason_codes).not.toContain('ai_picture_named_subject')
     expect(planMocks.plan).not.toHaveBeenCalled()
     expect(completed.renderMetadata.style_set_pictures).toMatchObject({ drawn: true, references: 1, read: 1 })
+  })
+
+  it('ENG-2231 staging (Design 13) — a photo cover over line-art inside pages: the inside slides are drawn, the likeness too', async () => {
+    const cover = 'https://storage.example/design-13-cover.jpg'
+    setup({ second: 'artwork', noAsk: true, moreArtwork: 1, secondLikeness: ['Mattar Al Tayer'], styleUrls: [cover, 'https://storage.example/design-13-inside-2.jpg', 'https://storage.example/design-13-inside-3.jpg'] })
+    // The reads stored on staging: the cover reference is a photograph, the inside ones line art.
+    const drawn = { status: 'found', mediaType: 'generated_illustration', confidence: 0.95, area: 0.41, photoreal: false }
+    mocks.probeAt.mockImplementation(async (url: string) => (url === cover
+      ? { status: 'found', mediaType: 'editorial_photo', confidence: 0.94, area: 0.77, photoreal: true }
+      : drawn))
+    mocks.probe.mockResolvedValue(drawn)
+    const { completed, slides } = await render()
+    expect(completed.renderMetadata.style_set_pictures).toMatchObject({ drawn: false, inside_drawn: true, references: 3, read: 3 })
+    // Slide 2 paints drawn, its likeness drawn in the deck's style (staging painted it photo-real).
+    expect(promptOf(artworkCall())).toContain('drawn in this carousel\'s own illustration style, recognisably Mattar Al Tayer')
+    expect(promptOf(artworkCall())).not.toContain(PHOTO_DESK_PHOTOGRAPHIC_RULE)
+    expect((optionsOf(artworkCall()) as WithNote).closingNote).toContain('never photoreal')
+    expect(slides[1].person_likeness).toEqual({ names: ['Mattar Al Tayer'], depiction: 'drawn' })
+  })
+
+  it('ENG-2231 review — a slide that reuses the photo cover\'s reference stays photographic, its likeness photo-real', async () => {
+    const cover = 'https://storage.example/design-13-cover.jpg'
+    const inside = 'https://storage.example/design-13-inside.jpg'
+    // Four slides over two references: slides 1 and 2 are routed to the cover's reference, 3 and 4 to the inside one.
+    setup({ second: 'artwork', noAsk: true, moreArtwork: 2, secondLikeness: ['Mattar Al Tayer'], styleUrls: [cover, inside] })
+    const drawn = { status: 'found', mediaType: 'generated_illustration', confidence: 0.95, area: 0.41, photoreal: false }
+    mocks.probeAt.mockImplementation(async (url: string) => (url === cover
+      ? { status: 'found', mediaType: 'editorial_photo', confidence: 0.94, area: 0.77, photoreal: true }
+      : drawn))
+    mocks.probe.mockResolvedValue(drawn)
+    const { completed, slides } = await render()
+    expect(completed.renderMetadata.style_set_pictures).toMatchObject({ drawn: false, inside_drawn: true })
+    expect(optionsOf(artworkCall()).referenceImageUrls).toContain(cover)
+    // Asked photo-real (the record then follows what the picture shipped as).
+    expect(promptOf(artworkCall())).toContain('photo-real, as close to how Mattar Al Tayer really looks')
+    expect(promptOf(artworkCall())).not.toContain('drawn in this carousel\'s own illustration style')
+    expect(slides[1].person_likeness).toMatchObject({ names: ['Mattar Al Tayer'] })
+    // The slide on the inside reference is drawn.
+    const third = mocks.generate.mock.calls.find((call) => promptOf(call).includes('Story point 3'))!
+    expect(optionsOf(third).referenceImageUrls).toContain(inside)
+    expect(promptOf(third)).toContain('PAINTED ARTWORK, NOT A PHOTOGRAPH')
+  })
+
+  it('ENG-2231 review — a drawn slide anchored to a photo cover takes type, layout and colour from it, never its picture treatment', async () => {
+    // The anchor is only a cover whose words PASSED their check, so the check runs here.
+    vi.stubEnv('OPENROUTER_API_KEY', 'test-key')
+    const cover = 'https://storage.example/design-13-cover.jpg'
+    setup({ second: 'artwork', noAsk: true, moreArtwork: 1, styleUrls: [cover, 'https://storage.example/design-13-inside-2.jpg', 'https://storage.example/design-13-inside-3.jpg'] })
+    const drawn = { status: 'found', mediaType: 'generated_illustration', confidence: 0.95, area: 0.41, photoreal: false }
+    mocks.probeAt.mockImplementation(async (url: string) => (url === cover
+      ? { status: 'found', mediaType: 'editorial_photo', confidence: 0.94, area: 0.77, photoreal: true }
+      : drawn))
+    mocks.probe.mockResolvedValue(drawn)
+    const { anchorUploads } = await render({ deckAnchor: true })
+    expect(anchorUploads()).toHaveLength(1)
+    expect(promptOf(artworkCall())).toContain(DECK_ANCHOR_DRAWN_SLIDE_RULE)
+    expect(promptOf(coverCalls()[0])).not.toContain(DECK_ANCHOR_DRAWN_SLIDE_RULE)
   })
 
   it('ENG-2233 PR B — a photographic style set, or one the probe cannot read, keeps photo-style pictures', async () => {
