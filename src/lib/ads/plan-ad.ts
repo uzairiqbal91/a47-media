@@ -178,18 +178,20 @@ export const AD_SOUND_SPOKEN_NO_MUSIC =
  * ad, or a prompt written some other way). Only the sound line changes; every other word stays.
  */
 export function adPromptWithoutMusic(prompt: string): string | null {
-  const start = prompt.indexOf(' Background music: ')
-  const endAt = prompt.indexOf(AD_MUSIC_ORIGINAL, start)
-  if (start < 0 || endAt < 0) return null
-  const spoken = prompt.lastIndexOf(AD_SOUND_SPOKEN_OPENING, start)
-  const wordless = prompt.lastIndexOf(AD_SOUND_WORDLESS_OPENING, start)
-  const openingAt = Math.max(spoken, wordless)
-  if (openingAt < 0) return null
-  const opening = openingAt === spoken ? AD_SOUND_SPOKEN_OPENING : AD_SOUND_WORDLESS_OPENING
-  // The opening must run straight into the music line, so nothing between them is lost.
-  if (openingAt + opening.length !== start) return null
-  const replacement = opening === AD_SOUND_SPOKEN_OPENING ? AD_SOUND_SPOKEN_NO_MUSIC : AD_SOUND_WORDLESS_NO_MUSIC
-  return prompt.slice(0, openingAt) + replacement + prompt.slice(endAt + AD_MUSIC_ORIGINAL.length)
+  // The sound line is the one opening that runs straight into its music line; any other
+  // "Background music:" in the prompt (an enhanced shot line) is not it.
+  for (const [opening, replacement] of [
+    [AD_SOUND_WORDLESS_OPENING, AD_SOUND_WORDLESS_NO_MUSIC],
+    [AD_SOUND_SPOKEN_OPENING, AD_SOUND_SPOKEN_NO_MUSIC],
+  ] as const) {
+    const musicMarker = `${opening} Background music: `
+    const openingAt = prompt.lastIndexOf(musicMarker)
+    if (openingAt < 0) continue
+    const endAt = prompt.indexOf(AD_MUSIC_ORIGINAL, openingAt + musicMarker.length)
+    if (endAt < 0) return null
+    return prompt.slice(0, openingAt) + replacement + prompt.slice(endAt + AD_MUSIC_ORIGINAL.length)
+  }
+  return null
 }
 
 /** The sound line for this plan. `music` is already cleaned and never empty. */

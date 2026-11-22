@@ -14,7 +14,7 @@ import { noteAdAutomationVideoFailed } from '@/lib/automation/ad-video-failed'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { handleVideoCompletion } from '@/lib/storage/handle-video-completion'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
-import { requeueSeedanceRefusal } from '@/lib/ai/reconcile-generation-failure'
+import { onFailedTask, requeueSeedanceRefusal } from '@/lib/ai/reconcile-generation-failure'
 import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
 import { byteplusFailureMessage, parseSeedanceDurationSec, pollSeedanceJob } from '@/lib/ai/ai-video-providers'
 import { getKeyForAccount } from '@/lib/ai/byteplus-accounts'
@@ -104,17 +104,19 @@ export async function POST(req: NextRequest) {
     const reason = errBody?.message || errBody?.code || body.message || body.reason
     const errMsg = reason ? byteplusFailureMessage(reason) : `Generation ${status}`
     // Read as an edit (ENG-1331), or its music refused as copyright (ENG-2247): resend once, charge kept.
-    if (await requeueSeedanceRefusal(serviceClient, row, errMsg)) {
+    // The row was found by this task id; the guards below apply to this task only (ENG-2247).
+    const failedRow = { ...row, external_task_id: taskId }
+    if (await requeueSeedanceRefusal(serviceClient, failedRow, errMsg)) {
       drainPendingJobs(serviceClient).catch(err =>
         console.error('[byteplus-webhook] Background drain failed:', err)
       )
       return NextResponse.json({ received: true, requeued: true })
     }
-    const { data: claimedFail } = await serviceClient
+    const { data: claimedFail } = await onFailedTask(serviceClient
       .from('ai_video_generations')
       .update({ status: 'failed', error_message: errMsg })
       .eq('id', row.id)
-      .eq('status', 'processing')
+      .eq('status', 'processing'), failedRow)
       .select('id')
       .maybeSingle()
     if (claimedFail) {

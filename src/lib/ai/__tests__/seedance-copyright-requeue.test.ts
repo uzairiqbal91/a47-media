@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   isSeedanceAudioCopyrightRefusal,
+  onFailedTask,
   requeueSeedanceCopyrightRefusal,
   requeueSeedanceRefusal,
 } from '@/lib/ai/reconcile-generation-failure'
@@ -24,16 +25,17 @@ const adPrompt = (spoken = false) =>
 /** select('prompt') answers `prompt`; the update answers whether the row was still processing. */
 function clientWith(prompt: string | null, requeued = true) {
   const update = vi.fn()
+  const filters: [string, unknown][] = []
   let updating = false
   const query = {
     select: () => query,
     update: (payload: unknown) => { updating = true; update(payload); return query },
-    eq: () => query,
+    eq: (column: string, value: unknown) => { if (updating) filters.push([column, value]); return query },
     maybeSingle: async () => updating
       ? { data: requeued ? { id: 'row-1' } : null, error: null }
       : { data: prompt === null ? null : { prompt }, error: null },
   }
-  return { client: { from: () => query } as never, update }
+  return { client: { from: () => query } as never, update, filters }
 }
 
 const row = (over: Record<string, unknown> = {}) => ({
@@ -55,6 +57,11 @@ describe('adPromptWithoutMusic (ENG-2247)', () => {
     expect(adPromptWithoutMusic(adPrompt(true))).toBe(`${BEFORE} ${AD_SOUND_SPOKEN_NO_MUSIC} ${AFTER}`)
   })
 
+  it('finds the sound line itself, not an earlier "Background music:" in a shot line', () => {
+    const shot = '0-2s: The bouquet turns. Background music: kicks in softly.'
+    expect(adPromptWithoutMusic(`${shot} ${adPrompt()}`)).toBe(`${shot} ${BEFORE} ${AD_SOUND_WORDLESS_NO_MUSIC} ${AFTER}`)
+  })
+
   it('leaves a prompt that is not an ad sound line alone', () => {
     expect(adPromptWithoutMusic('A red paper boat on a pond. Background music: piano.')).toBeNull()
     expect(adPromptWithoutMusic(`Something else. ${AD_MUSIC_ORIGINAL}`)).toBeNull()
@@ -65,19 +72,28 @@ describe('requeueSeedanceCopyrightRefusal (ENG-2247)', () => {
   it('reads BytePlus\'s audio copyright refusal, and nothing else', () => {
     expect(isSeedanceAudioCopyrightRefusal(REFUSAL)).toBe(true)
     expect(isSeedanceAudioCopyrightRefusal('Output video may contain copyrighted characters')).toBe(false)
+    // A refused input or reference audio is not fixed by dropping the music.
+    expect(isSeedanceAudioCopyrightRefusal('The input audio may be related to copyright restrictions.')).toBe(false)
     expect(isSeedanceAudioCopyrightRefusal('Bad Request')).toBe(false)
   })
 
-  it('resends the ad once without its music, charge kept', async () => {
-    const { client, update } = clientWith(adPrompt())
-    expect(await requeueSeedanceCopyrightRefusal(client, row(), REFUSAL)).toBe(true)
+  it('resends the ad once without its music, charge kept, only while still on the task that failed', async () => {
+    const { client, update, filters } = clientWith(adPrompt())
+    expect(await requeueSeedanceCopyrightRefusal(client, row({ external_task_id: 'cgt-1' }), REFUSAL)).toBe(true)
     expect(update).toHaveBeenCalledWith({
       status: 'pending',
       external_task_id: null,
       error_message: null,
       prompt: `${BEFORE} ${AD_SOUND_WORDLESS_NO_MUSIC} ${AFTER}`,
-      options: { duration: 15, ratio: '9:16', generate_audio: true, seedanceCopyrightRetry: true },
+      options: {
+        duration: 15,
+        ratio: '9:16',
+        generate_audio: true,
+        seedanceCopyrightRetry: true,
+        promptBeforeCopyrightRetry: adPrompt(),
+      },
     })
+    expect(filters).toEqual([['id', 'row-1'], ['status', 'processing'], ['external_task_id', 'cgt-1']])
     // Never touches the charge or refunds: the hold stays as charged.
     expect(Object.keys(update.mock.calls[0][0])).not.toContain('credit_cost')
   })
@@ -110,5 +126,16 @@ describe('requeueSeedanceRefusal', () => {
     expect(await requeueSeedanceRefusal(music.client, row(), REFUSAL)).toBe(true)
     const other = clientWith(adPrompt())
     expect(await requeueSeedanceRefusal(other.client, row(), 'Bad Request')).toBe(false)
+  })
+})
+
+describe('onFailedTask (ENG-2247 review)', () => {
+  it('matches the task that failed, and leaves a row with no task id on the plain status check', () => {
+    const calls: [string, string][] = []
+    const query = { eq: (column: string, value: string) => { calls.push([column, value]); return query } }
+    onFailedTask(query, { external_task_id: 'cgt-1' })
+    onFailedTask(query, { external_task_id: null })
+    onFailedTask(query, {})
+    expect(calls).toEqual([['external_task_id', 'cgt-1']])
   })
 })
