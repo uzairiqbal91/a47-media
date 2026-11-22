@@ -1234,7 +1234,7 @@ class PhotoPlacedInTemplate extends Error {
 }
 
 /**
- * ENG-2231 — a slide showing a photo-real likeness of a real person gets its "AI-generated image" label, clear of
+ * ENG-2231 — a slide showing a likeness of a real person (photo-real or drawn) gets its "AI-generated image" label, clear of
  * its words and logo; a label that could not be drawn is a review code. The record says what shipped: the likeness
  * as it was finally drawn (photo-real or drawn), whatever the loader expected, and where the label went.
  */
@@ -1244,9 +1244,8 @@ async function labelLikeness(
   wordBoxes: ReadonlyArray<{ x: number; y: number; width: number; height: number }> = [],
   logoBox?: { x: number; y: number; width: number; height: number },
   /**
-   * Whether the picture that shipped is photo-real. A generated story picture says so on its asset; a slide
-   * painting its own likeness (the photo desk's artwork slide) follows the register it was painted in, which a
-   * drawn style set can turn to artwork after the loader decided.
+   * Record only (the label is stamped either way): whether the picture that shipped is photo-real. A generated
+   * story picture says so on its asset; a slide painting its own likeness follows the register it was painted in.
    */
   shippedPhotoReal?: boolean,
 ): Promise<{ png: Buffer; reasonCodes: string[]; record?: Record<string, unknown> }> {
@@ -1256,7 +1255,8 @@ async function labelLikeness(
     ? likeness.depiction === 'photo_real'
     : shippedPhotoReal
   const shipped = { person_likeness: { names: likeness.names, depiction: photoReal ? 'photo_real' : 'drawn' } }
-  if (!photoReal) return { png, reasonCodes: [], record: shipped }
+  // ENG-2231 (staging 22 Nov, closing slide `d0e52b99`): a slide recorded "drawn" from its register came out
+  // photo-real all the same, with no label. Every likeness is labelled, whatever it was meant to be.
   const avoid = [
     ...wordBoxes,
     // The logo's box is normalized (0–1); the label's are pixels.
@@ -2595,7 +2595,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       // What the template's own fit did to the words, when it ran (an end card, an unmatched slide): on the record, the
       // review codes and the export's metric, as for the painted path's template slides.
       const composeParts = templateComposeRecord(result)
-      // ENG-2231 review — the deck layout's photo-real likeness gets its label too, clear of the words and logo.
+      // ENG-2231 review — the deck layout's likeness (photo-real or drawn) gets its label too, clear of the words and logo.
       const likenessShown = Boolean(picture.bytes) && !pictureDropped && !result.photoDropped && Boolean(picture.slide.resolvedImageUrl)
       const deckLabel = likenessShown
         ? await labelLikeness(result.composite, picture.slide, templateLabelAvoid(result))
@@ -2988,7 +2988,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       })
       const fileStem = `slide-${index + 1}${repeatSuffix(index)}`
       const path = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}.png`
-      // ENG-2231 — a template slide carrying a photo-real likeness as its picture gets the label too.
+      // ENG-2231 — a template slide carrying a likeness as its picture gets the label too.
       const rescueLabel = slide.resolvedImageUrl && !fallback.photoDropped
         ? await labelLikeness(fallback.composite, slide, templateLabelAvoid(fallback))
         : { png: fallback.composite, reasonCodes: [] as string[], record: undefined }
@@ -5002,7 +5002,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             // for a human (publish-headless). Ship it flagged rather than fail the card.
             const path = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}.png`
             const logoFlagged = await stampLogo(normalized.png, manifest, normalized.wordBoxes, { cropPx: cropPxFor(result.model), offsetPx: normalized.geometry.crop_offset_px })
-            // ENG-2231 — a photo-real likeness gets its label here too.
+            // ENG-2231 — a likeness (photo-real or drawn) gets its label here too.
             const flaggedLabel = likenessCanShow
               ? await labelLikeness(logoFlagged.png, slide, normalized.wordBoxes, logoFlagged.logoStamp?.box, shippedRegister === 'photographic')
               : { png: logoFlagged.png, reasonCodes: [] as string[] }
@@ -5169,7 +5169,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         // uploads into the legacy selected output. A comparison render must remain isolated.
         const path = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}.png`
         const logoStamped = await stampLogo(slidePng, manifest, normalized.wordBoxes, { cropPx: cropPxFor(result.model), offsetPx: normalized.geometry.crop_offset_px })
-        // ENG-2231 — a photo-real likeness gets its "AI-generated image" label, last.
+        // ENG-2231 — every likeness gets its "AI-generated image" label, last.
         const likenessLabel = likenessCanShow
           ? await labelLikeness(logoStamped.png, slide, normalized.wordBoxes, logoStamped.logoStamp?.box, shippedRegister === 'photographic')
           : { png: logoStamped.png, reasonCodes: [] as string[] }
@@ -5656,7 +5656,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         const record = slideMetadata[index]
         const path = `CarouselVariants/${params.runId}/${variant.id}/${stem}.png`
         const bgPath = `CarouselVariants/${params.runId}/${variant.id}/${stem}-bg.png`
-        // ENG-2231 — the re-composed slide keeps its photo-real likeness's label, clear of its words and logo.
+        // ENG-2231 — the re-composed slide keeps its likeness's label, clear of its words and logo.
         const matchedLabel = rescue.slide.resolvedImageUrl && !matched.photoDropped
           ? await labelLikeness(matched.composite, rescue.slide, templateLabelAvoid(matched))
           : { png: matched.composite, reasonCodes: [] as string[] }
