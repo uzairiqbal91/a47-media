@@ -572,6 +572,30 @@ export function styleReferencesReadDrawn(probes: readonly CarouselSlideMediaProb
     && pictures.every((probe) => probe.status === 'found' && probe.mediaType === 'generated_illustration' && probe.photoreal === false)
 }
 
+/**
+ * ENG-2231 (staging 22 Nov, "Design 13 Dark Line-Art Explainer") — a set's cover and its inside pages are two looks:
+ * Design 13's cover is a photograph and its inside pages are line art with drawn figures, so the whole-set rule
+ * read the set photographic and every inside picture (and a likeness) came out photo-real. The inside pages are
+ * drawn when every picture on the INSIDE references is a drawing; the cover only when the whole set is.
+ */
+export function styleSetDrawnByPage(params: {
+  /** Each reference read (null when the read timed out), keyed by its URL. */
+  probes: ReadonlyMap<string, CarouselSlideMediaProbe | null>
+  /** The cover slide's own style reference, when it has one. */
+  coverUrl?: string
+}): { cover: boolean; inside: boolean; read: number } {
+  const entries = [...params.probes.entries()]
+  const readable = (list: Array<[string, CarouselSlideMediaProbe | null]>) => {
+    const read = list.filter(([, probe]) => probe !== null && probe.status !== 'unavailable')
+    return { read: read.length, enough: list.length > 0 && read.length * 2 >= list.length, probes: read.map(([, probe]) => probe as CarouselSlideMediaProbe) }
+  }
+  const all = readable(entries)
+  const cover = all.enough && styleReferencesReadDrawn(all.probes)
+  const insideEntries = entries.filter(([url]) => url !== params.coverUrl)
+  const inside = readable(insideEntries)
+  return { cover, inside: cover || (inside.enough && styleReferencesReadDrawn(inside.probes)), read: all.read }
+}
+
 function rejectionReason(
   candidate: CarouselPrimaryMediaCandidate,
   analysis: ReferenceSlideAnalysis,

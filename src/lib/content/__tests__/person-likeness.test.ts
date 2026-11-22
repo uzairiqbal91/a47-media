@@ -29,12 +29,12 @@ vi.mock('@/lib/ai/seedream', async (importOriginal) => ({
 }))
 
 import { checkedPictureNoteAsset, resolveAiAsset } from '../render-html-carousel'
-import { carouselSubjectCandidatePhrases, deriveCarouselSubjectRequirements, requestedLikenessNames, unconfirmedNoteNames, wordsLikenessNames } from '../carousel-subject-requirement'
+import { carouselSubjectCandidatePhrases, deriveCarouselSubjectRequirements, foldPersonAliases, requestedLikenessNames, unconfirmedNoteNames, wordsLikenessNames } from '../carousel-subject-requirement'
 import { rescueSlidePicture, stockPhotoAllowed } from '../carousel-rescue-picture'
 import { isNamedPersonSlideAsset, personLikenessOf, pictureNoteCleared } from '../carousel-render-contract'
 import { noContentPictureRule } from '../carousel-ai-reference-prompt'
 import { photoArtworkPromptRules } from '../carousel-photo-window-render'
-import { AI_PERSON_LIKENESS_CODE, personLikenessNames, personLikenessRule } from '../no-photo-picture-subject'
+import { AI_PERSON_LIKENESS_CODE, personLikenessClosingNote, personLikenessNames, personLikenessRule } from '../no-photo-picture-subject'
 import { aiPictureCaptionLines, AI_PICTURE_CAPTION_LINE } from '../photo-credits'
 import { aiImageLabelBox, composedSlideLabelAvoid, stampAiImageLabel } from '../ai-image-label'
 
@@ -360,5 +360,41 @@ describe('ENG-2231 staging (piece bc6c5798) — a slide whose own words name a p
   it('a title-case headline that is not a name offers nothing', () => {
     const phrases = carouselSubjectCandidatePhrases({ ...input, slides: [{ position: 1, headline: 'Eight Bridges Planned For Al Nahda', body: '' }] })
     expect(phrases).not.toContain('Eight Bridges Planned For Al Nahda')
+  })
+})
+
+describe('ENG-2231 staging (piece 3c622e35 slide 2) — one person, however many forms of their name', () => {
+  // Stored on staging: the slide's words and the deck's classification.
+  const input = {
+    articleTitle: '8 bridges planned for Al Ittihad Road at Al Nahda, plus 4.5 km of service roads',
+    slides: [
+      { position: 1, headline: '8 bridges planned for Al Ittihad Road at Al Nahda, plus 4.5 km of service roads', body: '' },
+      { position: 2, headline: 'Mattar Al Tayer’s RTA connection', body: 'Al Tayer is Dubai RTA’s Director-General. The federal Ministry of Energy and Infrastructure issued the Al Nahda tender.' },
+    ],
+  }
+  const kinds = { 'dubai': 'place', 'energy': 'other', 'al nahda': 'place', 'al tayer': 'person', 'ministry': 'organization', 'dubai rta': 'organization', 'al ittihad road': 'place', 'mattar al tayer': 'person' } as never
+
+  it('the surname is folded into the full name: one likeness, not two', () => {
+    const [, slide2] = deriveCarouselSubjectRequirements({ ...input, entityKinds: kinds })
+    // Staging recorded ["Mattar Al Tayer", "Al Tayer"].
+    expect(slide2.personEntities).toEqual(expect.arrayContaining(['Mattar Al Tayer', 'Al Tayer']))
+    expect(wordsLikenessNames(slide2)).toEqual(['Mattar Al Tayer'])
+  })
+
+  it('folds a shorter form into the longer one, and keeps different people apart', () => {
+    expect(foldPersonAliases(['Al Tayer', 'Mattar Al Tayer'])).toEqual(['Mattar Al Tayer'])
+    expect(foldPersonAliases(['Mattar Al Tayer', 'Saeed Al Tayer', 'Al Tayer'])).toEqual(['Mattar Al Tayer', 'Saeed Al Tayer'])
+    expect(foldPersonAliases(['Elon Musk', 'Jensen Huang'])).toEqual(['Elon Musk', 'Jensen Huang'])
+    expect(foldPersonAliases(['Musk', 'Elon Musk', 'Elon  Musk'])).toEqual(['Elon Musk'])
+  })
+
+  it('a picture note naming the full name and the surname asks for one person', () => {
+    expect(requestedLikenessNames('A portrait of Mattar Al Tayer. Al Tayer at the RTA podium.', kinds)).toEqual(['Mattar Al Tayer'])
+  })
+
+  it('the prompt says exactly one person per distinct name', () => {
+    expect(personLikenessRule(['Mattar Al Tayer'], 'drawn')).toContain('Exactly ONE person: Mattar Al Tayer')
+    expect(personLikenessClosingNote(['Mattar Al Tayer'], 'photo_real', false)).toContain('Never a second person')
+    expect(personLikenessRule(['Elon Musk', 'Jensen Huang'], 'photo_real')).toContain('Exactly 2 people, one each: Elon Musk and Jensen Huang')
   })
 })

@@ -339,6 +339,27 @@ export function nameTokens(value: string): string[] {
     .filter((token) => token.length >= 2 && !STOP_CAPITALS.has(token) && !HONORIFIC_TOKENS.has(token))
 }
 
+/**
+ * ENG-2231 (staging 22 Nov, piece 3c622e35 slide 2) — one person, however many forms of their name the slide uses:
+ * "Al Tayer" is "Mattar Al Tayer" again, never a second person to paint. A name whose words all sit inside a longer
+ * name in the list folds into it (the longer form is kept, in the order first seen); names sharing no such
+ * containment stay separate people.
+ */
+export function foldPersonAliases(names: readonly string[]): string[] {
+  const distinct = [...new Map(names.map((name) => [name.replace(/\s+/g, ' ').trim(), true] as const)).keys()].filter(Boolean)
+  return distinct.filter((name) => {
+    const own = nameTokens(name)
+    if (own.length === 0) return true
+    return !distinct.some((other) => {
+      if (other === name) return false
+      const theirs = nameTokens(other)
+      // Folds into a LONGER name that holds all of its words; of two equal-length forms, the first one stays.
+      if (theirs.length < own.length || !own.every((token) => theirs.includes(token))) return false
+      return theirs.length > own.length || distinct.indexOf(other) < distinct.indexOf(name)
+    })
+  })
+}
+
 /** True when every token of `name` appears in `text` (a photo page's caption / alt / description). */
 export function textNamesPerson(text: string | undefined, name: string): boolean {
   if (!text) return false
@@ -1095,12 +1116,12 @@ const NO_PEOPLE_NOTE = /\b(?:no|without(?:\s+any)?)\s+(?:people|person|persons|h
 export function requestedLikenessNames(note: string | undefined, kinds: CarouselEntityKinds | undefined): string[] {
   if (!note || !kinds || NO_PEOPLE_NOTE.test(note)) return []
   const normalizedNote = normalizeText(note)
-  return pictureNotePhrases(note).filter((phrase) => {
+  return foldPersonAliases(pictureNotePhrases(note).filter((phrase) => {
     if (classifiedKind(phrase, kinds) !== 'person') return false
     // A possessive ("Musk's factory", "Huang’s keynote stage") is the name of whose thing it is, not the subject.
     const name = normalizeText(phrase)
     return !normalizedNote.includes(`${name}'s `) && !normalizedNote.includes(`${name}’s `)
-  })
+  }))
 }
 
 /**
@@ -1126,5 +1147,5 @@ export function wordsLikenessNames(requirement: Pick<CarouselSubjectRequirement,
   const confirmed = (requirement.personEntities ?? []).filter((name) => classifiedKind(name, requirement.entityKinds) === 'person')
   // A slide's own words naming someone the research never mentions still name a person (ENG-2231, chat-written decks).
   const fromWords = (requirement.wordsPersonNames ?? []).filter((name) => !confirmed.some((kept) => carouselEntityKey(kept) === carouselEntityKey(name)))
-  return [...confirmed, ...fromWords]
+  return foldPersonAliases([...confirmed, ...fromWords])
 }

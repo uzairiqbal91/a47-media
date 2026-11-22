@@ -21,6 +21,7 @@ import {
   recoverPrimaryCarouselMediaLayer,
   slideMediaIsPicture,
   styleReferencesReadDrawn,
+  styleSetDrawnByPage,
 } from './extract-carousel-media-layer'
 
 function analysed(components: ReferenceSlideAnalysis['components']): ReferenceSlideAnalysis {
@@ -528,5 +529,37 @@ describe('ENG-2233 PR B — a style set whose pictures are all drawings', () => 
     // Nothing read with a picture: no verdict, photographic as before.
     expect(styleReferencesReadDrawn([])).toBe(false)
     expect(styleReferencesReadDrawn([{ status: 'none' }, { ...drawn, confidence: 0.2 }])).toBe(false)
+  })
+})
+
+describe('ENG-2231 staging (Design 13 Dark Line-Art Explainer) — a photo cover, line-art inside pages', () => {
+  // The four reads stored on staging (variants 260feea5 / ecc03f81 / a94c91e8): the cover reference is a
+  // photograph, the inside references are line art; the third has no picture.
+  const box = { x: 0, y: 0, width: 1, height: 0.6 }
+  const cover = { status: 'found' as const, mediaType: 'editorial_photo' as const, box, area: 0.77, confidence: 0.94, fit: 'cover' as const, evidence: '', photoreal: true }
+  const lineArt = (area: number) => ({ status: 'found' as const, mediaType: 'generated_illustration' as const, box, area, confidence: 0.95, fit: 'cover' as const, evidence: '', photoreal: false })
+  const probes = new Map<string, Parameters<typeof styleReferencesReadDrawn>[0][number] | null>([
+    ['cover.jpg', cover],
+    ['inside-2.jpg', lineArt(0.4074)],
+    ['inside-3.jpg', { status: 'none' }],
+    ['inside-4.jpg', lineArt(0.2898)],
+  ])
+
+  it('the inside pages read drawn; the cover keeps its photograph', () => {
+    // The whole-set rule (what staging ran) reads the set photographic.
+    expect(styleReferencesReadDrawn([...probes.values()].filter((probe) => probe !== null))).toBe(false)
+    expect(styleSetDrawnByPage({ probes, coverUrl: 'cover.jpg' })).toEqual({ cover: false, inside: true, read: 4 })
+  })
+
+  it('a whole-drawn set is drawn throughout; an inside photo keeps the inside photographic', () => {
+    const allDrawn = new Map([...probes].map(([url, probe]) => [url, url === 'cover.jpg' ? lineArt(0.7) : probe]))
+    expect(styleSetDrawnByPage({ probes: allDrawn, coverUrl: 'cover.jpg' })).toMatchObject({ cover: true, inside: true })
+    const insidePhoto = new Map([...probes, ['inside-4.jpg', { ...cover, area: 0.4 }]])
+    expect(styleSetDrawnByPage({ probes: insidePhoto, coverUrl: 'cover.jpg' })).toMatchObject({ cover: false, inside: false })
+  })
+
+  it('too few references read gives no verdict', () => {
+    const unread = new Map([...probes].map(([url, probe]) => [url, url === 'inside-2.jpg' ? probe : null]))
+    expect(styleSetDrawnByPage({ probes: unread, coverUrl: 'cover.jpg' })).toMatchObject({ cover: false, inside: false })
   })
 })
