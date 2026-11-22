@@ -11,6 +11,8 @@ const composeFallbackMock = vi.fn()
 
 // ENG-1358 — a photographic paint ships only when the picture check READ it: the check reads
 // "no separable picture" here, so these slides ship as before (the ladder is pinned in the look tests).
+// ENG-2241 — the deck's picture plan has its own tests (carousel-picture-plan.test.ts); here it plans nothing.
+vi.mock('@/lib/content/carousel-picture-plan', () => ({ planCarouselPictures: vi.fn(async () => ({ status: 'skipped', bySlide: new Map() })) }))
 vi.mock('@/lib/content/extract-carousel-media-layer', async (original) => ({
   ...(await original<typeof import('@/lib/content/extract-carousel-media-layer')>()),
   probeCarouselSlideMedia: async () => ({ status: 'none' }),

@@ -17,6 +17,8 @@ const mocks = vi.hoisted(() => ({
   completeVariant: vi.fn(),
 }))
 
+// ENG-2241 — the deck's picture plan has its own tests (carousel-picture-plan.test.ts); here it plans nothing.
+vi.mock('@/lib/content/carousel-picture-plan', () => ({ planCarouselPictures: vi.fn(async () => ({ status: 'skipped', bySlide: new Map() })) }))
 vi.mock('@/lib/content/render-html-carousel', () => ({
   loadHtmlCarouselContext: (...args: unknown[]) => mocks.loadContext(...args),
   composeHtmlFallbackSlide: vi.fn(),
