@@ -24,6 +24,10 @@
       "schedule": "*/5 * * * *"
     },
     {
+      "path": "/api/cron/lifecycle-emails",
+      "schedule": "17 * * * *"
+    },
+    {
       "path": "/api/cron/billing",
       "schedule": "* * * * *"
     },
