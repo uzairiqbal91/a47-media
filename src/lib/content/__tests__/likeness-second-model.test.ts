@@ -248,3 +248,13 @@ describe('the painted slide every model refused', () => {
     expect(reason.why).toContain('the image model refused to make one')
   })
 })
+
+describe('ENG-2231 staging test switch', () => {
+  it('forces likeness refusals only off production', async () => {
+    const { likenessRefusalForcedForTests } = await import('@/lib/ai/likeness-second-model')
+    expect(likenessRefusalForcedForTests({ A47_FORCE_LIKENESS_REFUSAL: '1', VERCEL_ENV: 'preview' } as unknown as NodeJS.ProcessEnv)).toBe(true)
+    expect(likenessRefusalForcedForTests({ A47_FORCE_LIKENESS_REFUSAL: '1', VERCEL_ENV: 'production' } as unknown as NodeJS.ProcessEnv)).toBe(false)
+    expect(likenessRefusalForcedForTests({ VERCEL_ENV: 'preview' } as unknown as NodeJS.ProcessEnv)).toBe(false)
+    expect(likenessRefusalForcedForTests({} as unknown as NodeJS.ProcessEnv)).toBe(false)
+  })
+})

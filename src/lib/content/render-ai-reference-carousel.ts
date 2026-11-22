@@ -49,7 +49,7 @@ import {
 } from '@/lib/content/carousel-ai-reference-prompt'
 import { createReferenceTextMask } from '@/lib/content/carousel-reference-text-mask'
 import { FALLBACK_RUNG_RESERVE_MS } from '@/lib/ai/graphic-ladder-limits'
-import { AI_PERSON_LIKENESS_REFUSED_CODE, likenessRefusal, likenessRefusedWhy, likenessSecondModel, likenessSecondModelFits, LIKENESS_SECOND_MODEL_USAGE_TAG, type LikenessModelFallback } from '@/lib/ai/likeness-second-model'
+import { AI_PERSON_LIKENESS_REFUSED_CODE, likenessRefusal, likenessRefusalForcedForTests, likenessRefusedWhy, likenessSecondModel, likenessSecondModelFits, LIKENESS_SECOND_MODEL_USAGE_TAG, type LikenessModelFallback } from '@/lib/ai/likeness-second-model'
 import { checkGeneratedFigure } from '@/lib/content/generated-figure-check'
 import {
   checkGraphicWords,
@@ -3666,6 +3666,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         /** ENG-1910 — paint from these references instead (the deck's own slides, no outside example). */
         references?: CarouselReferenceManifest
       }) => {
+        // ENG-2231 staging test switch: on staging only, a likeness slide's paints are refused, so the
+        // "both models refuse" path can be tested for real. Never on production (see likenessRefusalForcedForTests).
+        if (slideLikeness && likenessRefusalForcedForTests()) {
+          return Promise.reject(new GraphicModerationError((options.model ?? requestedModel) as GraphicModel, 'Forced refusal (ENG-2231 staging test switch)'))
+        }
         const window = options.window ?? windowPlan?.window ?? null
         const paintManifest = options.references ?? withBodyType(window
           ? withAnchor(window.manifest)
