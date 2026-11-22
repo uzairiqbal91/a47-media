@@ -23,12 +23,14 @@ export function eventSlug(raw: string | null | undefined): string | null {
   return SLUG.test(slug) ? slug : null
 }
 
-export function eventClick(slug: string, now: number = Date.now()): AdClick {
+/** `content` is the link's optional `utm_content` (e.g. which slide or poster), kept short. */
+export function eventClick(slug: string, now: number = Date.now(), content: string | null = null): AdClick {
+  const tag = content?.trim().slice(0, 200) || null
   return {
     source: `${EVENT_SOURCE_PREFIX}${slug}`,
     oppref: null,
     campaign: slug,
-    content: null,
+    content: tag,
     path: `/e/${slug}`,
     at: now,
   }

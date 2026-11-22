@@ -28,6 +28,19 @@ describe('ENG-2271 event links', () => {
     expect(click).toMatchObject({ source: 'event:pivot', path: '/e/pivot' })
   })
 
+  it('keeps the link\'s utm_content tag', async () => {
+    const res = await GET(new NextRequest('https://a47media.com/e/pivot?utm_content=slide3'), { params: Promise.resolve({ slug: 'pivot' }) })
+    expect(decodeAdClick(res.cookies.get(AD_CLICK_COOKIE)?.value)).toMatchObject({ source: 'event:pivot', content: 'slide3' })
+  })
+
+  it('never overwrites a ChatGPT ad click still waiting to be claimed', async () => {
+    const ad = encodeURIComponent(JSON.stringify({ source: 'chatgpt_ads', oppref: 'abc', campaign: null, content: null, path: '/mcp', at: Date.now() - 60_000 }))
+    const req = new NextRequest('https://a47media.com/e/pivot', { headers: { cookie: `${AD_CLICK_COOKIE}=${ad}` } })
+    const res = await GET(req, { params: Promise.resolve({ slug: 'pivot' }) })
+    expect(res.headers.get('location')).toBe('https://a47media.com/auth/sign-up')
+    expect(res.cookies.get(AD_CLICK_COOKIE)).toBeUndefined()
+  })
+
   it('/e/<bad name> goes home and stores nothing', async () => {
     const res = await GET(new NextRequest('https://a47media.com/e/x!'), { params: Promise.resolve({ slug: 'x!' }) })
     expect(res.headers.get('location')).toBe('https://a47media.com/')

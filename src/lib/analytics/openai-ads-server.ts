@@ -172,8 +172,9 @@ type PaidInput = {
 }
 
 /**
- * The first paid plan invoice of an ad-attributed account: marks it and reports
- * `subscription_created` once. Accounts that did not come from an ad are left alone. Never throws,
+ * The first paid plan invoice of an attributed account (a ChatGPT ad or, since ENG-2271, an event
+ * link): marks it, and for an ad only, reports `subscription_created` once. Accounts with no
+ * `ad_attributions` row are left alone. Never throws,
  * so the Stripe webhook's billing work is unaffected.
  */
 export async function recordAdFirstPayment(service: SupabaseClient, input: PaidInput): Promise<void> {
