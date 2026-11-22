@@ -1,7 +1,7 @@
 'use client'
 
 import Image from 'next/image'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { ImageIcon, Mic, Video, Zap } from 'lucide-react'
 import { useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/button'
@@ -79,11 +79,15 @@ export function CreatorOnboarding({ soundSceneEnabled = false }: { soundSceneEna
     } catch {
       setError('We could not save your choice. Please try again.')
       setIsSubmitting(false)
+      startingRef.current = false
     }
   }
 
+  const startingRef = useRef(false)
   const startCreating = async (idea?: string) => {
-    if (!mode) return
+    // A double-tap must not save the choice twice (the disabled state lands a render later).
+    if (!mode || startingRef.current) return
+    startingRef.current = true
     setError(null)
     setIsSubmitting(true)
     try {
@@ -167,7 +171,7 @@ export function CreatorOnboarding({ soundSceneEnabled = false }: { soundSceneEna
                         kind="filter-light"
                         title={idea.prompt}
                         disabled={isSubmitting}
-                        onClick={() => { setPrompt(idea.prompt); void startCreating(idea.prompt) }}
+                        onClick={() => void startCreating(idea.prompt)}
                       >
                         {idea.label}
                       </Chip>

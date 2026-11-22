@@ -2,10 +2,12 @@
  * ENG-2250 — one-tap starter ideas for a new user's first creation.
  *
  * 61 of 97 people who finished onboarding never made anything (ENG-2248), and step 2 was an
- * empty box. These ideas each fit the free week (the video ones run as the 5-second MiniMax clip
- * from ENG-2249) and are written for who signs up: small businesses and creators in Malaysia
- * and the UAE. Andre's picks (22 Nov): a product or small-business ad, a creator social post,
- * and a fun show-off piece. Drafts until Andre approves the staging results.
+ * empty box. These are written for who signs up: small businesses and creators in Malaysia and
+ * the UAE. Andre's picks (22 Nov): a product or small-business ad, a creator social post, and a
+ * fun show-off piece. Drafts until Andre approves the staging results.
+ *
+ * The ideas carry no model. The studio's free-user start (ENG-2249) picks a clip that fits the
+ * free week; if prefills ever start carrying the default model, these would stop fitting.
  */
 import type { CreatorMode } from '@/lib/onboarding/creator-onboarding'
 
