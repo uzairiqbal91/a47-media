@@ -27,6 +27,17 @@ describe('ENG-2258: Creator is no longer sold, but still recognised', () => {
     expect(Array.isArray(products) ? products.map((p) => p.product) : []).toEqual(['a47_plan_editor', 'a47_plan_producer', 'a47_plan_publisher'])
   })
 
+  it('keeps Creator in the switcher for someone already on it, so Stripe still lets them change plan', () => {
+    const prices = {
+      a47_plan_creator_monthly: 'price_c',
+      a47_plan_editor_monthly: 'price_e',
+      a47_plan_producer_monthly: 'price_p',
+      a47_plan_publisher_monthly: 'price_u',
+    }
+    const products = portalFeatures(prices, { keepCreator: true }).subscription_update?.products
+    expect(Array.isArray(products) ? products.map((p) => p.product) : []).toEqual(['a47_plan_creator', 'a47_plan_editor', 'a47_plan_producer', 'a47_plan_publisher'])
+  })
+
   it('shows no $19 card on the pricing page', () => {
     expect(PLANS.map((p) => p.name)).toEqual(['Free', 'Editor', 'Producer', 'Publisher'])
   })

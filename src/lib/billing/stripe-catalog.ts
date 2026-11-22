@@ -55,7 +55,7 @@ let cache: { prices: CatalogPrices; at: number } | null = null
 /** Forget cached price ids (tests; after a catalog change). */
 export function resetCatalogCache(): void {
   cache = null
-  portalCache = null
+  portalCache = {}
 }
 
 function priceMatches(price: Stripe.Price, item: CatalogItem): boolean {
@@ -133,15 +133,25 @@ export async function priceIdFor(stripe: Stripe, lookupKey: string): Promise<str
 
 // ── Customer portal ─────────────────────────────────────────────────────────────────────
 const PORTAL_MARKER = 'a47_portal'
-const PORTAL_VERSION = 'v1'
-let portalCache: { id: string; at: number } | null = null
+// v2 (ENG-2258): Creator left the plan switcher. A new version makes a fresh configuration on
+// deploy instead of waiting for an instance's cached v1 id to expire.
+const PORTAL_VERSION = 'v2'
+/** The configuration for people still on Creator: the same switcher with Creator kept in it. */
+const PORTAL_VERSION_KEEP_CREATOR = 'v2-creator'
+let portalCache: Record<string, { id: string; at: number }> = {}
 
 /**
  * The portal lets a subscriber switch between the plans we still sell (not Creator, ENG-2258), cancel (at period end) and
  * update their card. Promotion codes are NOT allowed in the portal (`default_allowed_updates` is
  * price only) — promo codes are typed only on the Stripe checkout page.
  */
-export function portalFeatures(prices: CatalogPrices): Stripe.BillingPortal.ConfigurationCreateParams.Features {
+export function portalFeatures(
+  prices: CatalogPrices,
+  { keepCreator = false }: { keepCreator?: boolean } = {},
+): Stripe.BillingPortal.ConfigurationCreateParams.Features {
+  // Someone already on Creator keeps it in their switcher, so Stripe still lets them change plan
+  // (ENG-2258: they keep Creator at $19; nobody new can pick it).
+  const plans = keepCreator ? PAID_PLANS : OFFERED_PLANS
   return {
     customer_update: { enabled: true, allowed_updates: ['email', 'address', 'name'] },
     invoice_history: { enabled: true },
@@ -151,18 +161,24 @@ export function portalFeatures(prices: CatalogPrices): Stripe.BillingPortal.Conf
       enabled: true,
       default_allowed_updates: ['price'],
       proration_behavior: 'create_prorations',
-      products: OFFERED_PLANS.map((p) => ({ product: p.productId, prices: [prices[p.lookupKey]!] })),
+      products: plans.map((p) => ({ product: p.productId, prices: [prices[p.lookupKey]!] })),
     },
   }
 }
 
 /** Find (by metadata) or create the portal configuration; keep its features current. */
-export async function ensurePortalConfiguration(stripe: Stripe, prices?: CatalogPrices): Promise<string> {
-  if (portalCache && Date.now() - portalCache.at < CACHE_MS) return portalCache.id
+export async function ensurePortalConfiguration(
+  stripe: Stripe,
+  prices?: CatalogPrices,
+  { keepCreator = false }: { keepCreator?: boolean } = {},
+): Promise<string> {
+  const version = keepCreator ? PORTAL_VERSION_KEEP_CREATOR : PORTAL_VERSION
+  const cached = portalCache[version]
+  if (cached && Date.now() - cached.at < CACHE_MS) return cached.id
   const catalog = prices ?? await catalogPrices(stripe)
-  const features = portalFeatures(catalog)
+  const features = portalFeatures(catalog, { keepCreator })
   const list = await stripe.billingPortal.configurations.list({ active: true, limit: 100 })
-  const found = list.data.find((c) => c.metadata?.[PORTAL_MARKER] === PORTAL_VERSION)
+  const found = list.data.find((c) => c.metadata?.[PORTAL_MARKER] === version)
   let id: string
   if (found) {
     await stripe.billingPortal.configurations.update(found.id, { features })
@@ -173,12 +189,12 @@ export async function ensurePortalConfiguration(stripe: Stripe, prices?: Catalog
         name: 'A47 plans',
         features,
         business_profile: { headline: 'Manage your A47 plan' },
-        metadata: { [PORTAL_MARKER]: PORTAL_VERSION },
+        metadata: { [PORTAL_MARKER]: version },
       },
-      { idempotencyKey: `a47-portal-${PORTAL_VERSION}` },
+      { idempotencyKey: `a47-portal-${version}` },
     )
     id = created.id
   }
-  portalCache = { id, at: Date.now() }
+  portalCache[version] = { id, at: Date.now() }
   return id
 }

@@ -8,7 +8,8 @@ import { ensurePortalConfiguration } from '@/lib/billing/stripe-catalog'
 
 /**
  * POST /api/billing/portal (ENG-1143): open the Stripe customer portal ("Manage plan") — switch
- * between the four plans, cancel, update the card, see invoices. No promo codes there.
+ * between the plans on sale, cancel, update the card, see invoices. No promo codes there. Someone
+ * still on Creator gets a switcher that keeps Creator (ENG-2258).
  */
 export async function POST(req: Request) {
   const supabase = await createClient()
@@ -23,7 +24,7 @@ export async function POST(req: Request) {
     const service = await createServiceClient()
     const { data: billing, error } = await service
       .from('billing_subscriptions')
-      .select('stripe_customer_id')
+      .select('stripe_customer_id, plan')
       .eq('publisher_id', user.id)
       .maybeSingle()
     if (error) throw new Error(`billing lookup failed: ${error.message}`)
@@ -31,7 +32,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'You have no plan to manage yet. Choose a plan first.' }, { status: 404 })
     }
     const stripe = getStripe()
-    const configuration = await ensurePortalConfiguration(stripe)
+    const configuration = await ensurePortalConfiguration(stripe, undefined, { keepCreator: billing.plan === 'creator' })
     const session = await stripe.billingPortal.sessions.create({
       customer: billing.stripe_customer_id as string,
       configuration,

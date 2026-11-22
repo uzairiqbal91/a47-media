@@ -27,7 +27,7 @@ import { usageSnapshotFromSummaryRow } from '@/lib/usage/usage-snapshot'
 /**
  * POST /api/checkout/session (ENG-1143)
  *
- *   { kind: 'plan', plan: 'creator' | 'editor' | 'producer' | 'publisher' }
+ *   { kind: 'plan', plan: 'editor' | 'producer' | 'publisher' }   (Creator is refused: ENG-2258)
  *   { kind: 'extra_usage', amountUsd: 20 | 50 | 100 | 500 }
  *
  * Plans are monthly subscriptions, one per person (someone with a plan switches or cancels in the
