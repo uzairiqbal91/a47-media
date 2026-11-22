@@ -25,7 +25,7 @@
  * externals), Name. Named reviewers also see Showcase after Library (see shell-nav.ts).
  */
 
-import { forwardRef, useEffect, useRef, useSyncExternalStore, type ButtonHTMLAttributes, type ReactNode } from 'react'
+import { forwardRef, useEffect, useRef, useState, useSyncExternalStore, type ButtonHTMLAttributes, type ReactNode } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { ChevronDown, CircleUserRound, PanelLeft, Settings } from 'lucide-react'
@@ -88,12 +88,26 @@ export interface SidebarProps {
   className?: string
 }
 
-/** Closed: the name is a tooltip to the right, as the Rail's tools always were. Open: nothing extra. */
+/** True when the row's label (`.shell-nav-label`, globals.css Block 4) ends in its ellipsis. */
+export function isLabelCutOff(row: Element | null): boolean {
+  const label = row?.querySelector<HTMLElement>('.shell-nav-label')
+  return Boolean(label && label.scrollWidth > label.clientWidth)
+}
+
+/**
+ * Closed: the name is a tooltip to the right, as the Rail's tools always were.
+ * Open (ENG-2224): the same tooltip, but only on a row whose label is cut off ("Website showc…"), on
+ * hover or keyboard focus. A label that fits shows nothing extra.
+ */
 export function Named({ open, label, children }: { open: boolean; label: string; children: ReactNode }) {
-  if (open) return <>{children}</>
+  // Typed as Radix's trigger (a button); asChild hands it whatever element the row renders.
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const [shown, setShown] = useState(false)
+  // A tooltip left over from the other state would point at the wrong thing once the width moves.
+  useEffect(() => setShown(false), [open])
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>{children}</TooltipTrigger>
+    <Tooltip open={shown} onOpenChange={(next) => setShown(next && (!open || isLabelCutOff(triggerRef.current)))}>
+      <TooltipTrigger asChild ref={triggerRef}>{children}</TooltipTrigger>
       <TooltipContent side="right" kind="product">{label}</TooltipContent>
     </Tooltip>
   )
