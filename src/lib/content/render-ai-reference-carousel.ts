@@ -2823,8 +2823,18 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       slide: CarouselRenderSlide,
       wordBoxes: ReadonlyArray<{ x: number; y: number; width: number; height: number }> = [],
       logoBox?: { x: number; y: number; width: number; height: number },
+      /**
+       * Whether the picture that shipped is photo-real. A generated story picture says so on its asset; a slide
+       * painting its own likeness (the photo desk's artwork slide) follows the register it was painted in, which a
+       * drawn style set can turn to artwork after the loader decided.
+       */
+      shippedPhotoReal?: boolean,
     ): Promise<{ png: Buffer; reasonCodes: string[]; record?: Record<string, unknown> }> => {
-      if (personLikenessOf(slide.asset)?.depiction !== 'photo_real') return { png, reasonCodes: [] }
+      const likeness = personLikenessOf(slide.asset)
+      const photoReal = slide.asset?.assetType === 'ai_fallback' || shippedPhotoReal === undefined
+        ? likeness?.depiction === 'photo_real'
+        : shippedPhotoReal
+      if (!likeness || !photoReal) return { png, reasonCodes: [] }
       const avoid = [
         ...wordBoxes,
         // The logo's box is normalized (0–1); the label's are pixels.
@@ -4854,7 +4864,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             const path = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}.png`
             const logoFlagged = await stampLogo(normalized.png, manifest, normalized.wordBoxes, { cropPx: cropPxFor(result.model), offsetPx: normalized.geometry.crop_offset_px })
             // ENG-2231 — a photo-real likeness gets its label here too.
-            const flaggedLabel = await labelLikeness(logoFlagged.png, slide, normalized.wordBoxes, logoFlagged.logoStamp?.box)
+            const flaggedLabel = await labelLikeness(logoFlagged.png, slide, normalized.wordBoxes, logoFlagged.logoStamp?.box, shippedRegister === 'photographic')
             const stampedFlagged = { ...logoFlagged, png: flaggedLabel.png, reasonCodes: [...logoFlagged.reasonCodes, ...flaggedLabel.reasonCodes] }
             const { error: uploadError } = await uploadWithRetry(params.serviceClient, 'A47', path, stampedFlagged.png, {
               contentType: 'image/png',
@@ -5019,7 +5029,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         const path = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}.png`
         const logoStamped = await stampLogo(slidePng, manifest, normalized.wordBoxes, { cropPx: cropPxFor(result.model), offsetPx: normalized.geometry.crop_offset_px })
         // ENG-2231 — a photo-real likeness gets its "AI-generated image" label, last.
-        const likenessLabel = await labelLikeness(logoStamped.png, slide, normalized.wordBoxes, logoStamped.logoStamp?.box)
+        const likenessLabel = await labelLikeness(logoStamped.png, slide, normalized.wordBoxes, logoStamped.logoStamp?.box, shippedRegister === 'photographic')
         const stamped = { ...logoStamped, png: likenessLabel.png, reasonCodes: [...logoStamped.reasonCodes, ...likenessLabel.reasonCodes] }
         const uploadStartedAt = Date.now()
         const { error: uploadError } = await uploadWithRetry(params.serviceClient, 'A47', path, stamped.png, {

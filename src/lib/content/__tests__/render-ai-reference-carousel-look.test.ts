@@ -1047,8 +1047,33 @@ describe('ENG-889 — the picture checks on a painted slide', () => {
     expect(slides[0].reason_codes).not.toContain('painted_person_without_source')
     expect(completed.qaSnapshot.reasonCodes).toContain('ai_person_likeness')
     // The painter is told, last, that the person stays, and no figure ban rides along.
-    expect(String(optionsOf(mocks.generate.mock.calls[0]).closingNote)).toContain('THE PICTURE SHOWS MATTAR AL TAYER')
+    expect(String((optionsOf(mocks.generate.mock.calls[0]) as { closingNote?: unknown }).closingNote)).toContain('THE PICTURE SHOWS MATTAR AL TAYER')
     expect(String(promptOf(mocks.generate.mock.calls[0]))).not.toContain('NAMED-PERSON SLIDE, NO VERIFIED PHOTOGRAPH')
+  })
+
+  it('ENG-2231 — a photo-real likeness gets its "AI-generated image" label on the slide that ships; a drawn one gets none', async () => {
+    const likenessDeck = (depiction: 'photo_real' | 'drawn') => deck(1, {
+      generatedPictures: true,
+      overrides: {
+        0: {
+          asset: {
+            assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match', imageRegister: depiction === 'photo_real' ? 'photographic' : 'illustration',
+            reasonCodes: ['ai_person_likeness'], figureBan: 'slide',
+            personLikeness: { names: ['Mattar Al Tayer'], depiction },
+          },
+        } as Partial<CarouselRenderSlide>,
+      },
+    })
+    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', photoreal: true, confidence: 0.9, area: 0.9, people: true, signage: false, buildings: false, writing: false })
+    likenessDeck('photo_real')
+    const photoReal = await render()
+    expect(photoReal.slides[0]).toMatchObject({ ai_image_label: { box: expect.objectContaining({ width: expect.any(Number) }) } })
+    expect(photoReal.slides[0].reason_codes).not.toContain('ai_image_label_failed')
+
+    likenessDeck('drawn')
+    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'generated_illustration', photoreal: false, confidence: 0.9, area: 0.9, people: true, signage: false, buildings: false })
+    const drawn = await render()
+    expect(drawn.slides[0]).not.toHaveProperty('ai_image_label')
   })
 
   it('never flags on a probe that could not run, or when the STYLE reference has no picture', async () => {

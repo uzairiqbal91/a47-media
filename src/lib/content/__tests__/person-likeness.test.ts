@@ -92,7 +92,7 @@ describe('who a likeness shows (detection)', () => {
 
 describe('the figure ban stands down on a likeness slide', () => {
   it('isNamedPersonSlideAsset is false when the picture is the person on purpose', () => {
-    const asset = { assetType: 'typographic_fallback' as const, figureBan: 'slide' as const, personLikeness: { names: ['Mattar Al Tayer'], depiction: 'photo_real' as const } }
+    const asset = { assetType: 'typographic_fallback' as const, reasonCode: 'no_eligible_real_image' as const, figureBan: 'slide' as const, personLikeness: { names: ['Mattar Al Tayer'], depiction: 'photo_real' as const } }
     expect(isNamedPersonSlideAsset(asset)).toBe(false)
     expect(personLikenessOf(asset)?.names).toEqual(['Mattar Al Tayer'])
     expect(isNamedPersonSlideAsset({ ...asset, personLikeness: undefined })).toBe(true)
