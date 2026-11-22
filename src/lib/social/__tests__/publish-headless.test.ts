@@ -478,6 +478,8 @@ describe('every gate refuses with its own code', () => {
     ['source_video_frame_unconfirmed', 'source_video_frame_needs_check', 'check the photo before it publishes'],
     // ENG-2231 — an AI likeness of a real person no real photo was found for.
     ['ai_person_likeness', 'painted_person_needs_review', 'an AI-made image of a real person'],
+    // ENG-2231 (closing-slide gap) — a picture note named someone nobody could confirm: the picture has no person.
+    ['picture_note_person_unconfirmed', 'painted_person_needs_review', 'could not be confirmed as a real person'],
   ])('ENG-889 / ENG-1005 — a routine publish of a carousel carrying %s is held for a human as %s', async (code, held, sentence) => {
     vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
       ...CAROUSEL_OUTPUT,

@@ -1341,6 +1341,27 @@ export function eligibleScoresForPhotoPolicy(params: Parameters<typeof relaxGate
   return eligible
 }
 
+/**
+ * ENG-2231 (closing-slide gap) — a slide's asset once its editor's picture note has been checked for real people.
+ * `person` is what the check found for a slide outside the picture flow (the closing slide, a layout with no
+ * picture box): the likeness and its hold, or the figure ban and its hold. Without it (the desk, a repaint's
+ * artwork, a real photo or a story picture already applied theirs) the asset only records that the note was checked.
+ */
+export function checkedPictureNoteAsset(
+  asset: CarouselRenderSlide['asset'],
+  person?: { reasonCodes: string[]; rationale?: string; figureBan?: 'slide'; personLikeness?: CarouselRenderSlide['asset']['personLikeness'] },
+): CarouselRenderSlide['asset'] {
+  return {
+    ...asset,
+    ...(person && person.reasonCodes.length > 0 ? { reasonCodes: Array.from(new Set([...(asset.reasonCodes ?? []), ...person.reasonCodes])) } : {}),
+    ...(person?.rationale ? { rationale: person.rationale } : {}),
+    // A likeness keeps the ban beside it (no unchecked stock photo); `isNamedPersonSlideAsset` stands it down.
+    ...(person?.figureBan || person?.personLikeness ? { figureBan: 'slide' as const } : {}),
+    ...(person?.personLikeness ? { personLikeness: person.personLikeness } : {}),
+    pictureNoteChecked: true,
+  }
+}
+
 export function unresolvedCarouselPhotoReason(params: {
   matcherStatus: 'matched' | 'vision_unavailable'
   candidateCount: number
@@ -3725,6 +3746,21 @@ export async function loadHtmlCarouselContext(
     ? (noPhotoArtwork.by === 'unattended' ? NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE : NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE)
     : undefined
   const noPhotoArtworkPositions: number[] = []
+  /**
+   * ENG-2231 (closing-slide gap, staging 22 Nov) — every slide carrying an editor's picture note leaves here with
+   * that note checked for real people. The photo desk, a repaint's artwork and the story picture already apply the
+   * likeness (or the ban) for theirs; a slide outside the picture flow (the closing slide, a layout with no picture
+   * box) did not, yet the painter still drew the note: Mattar Al Tayer, painted on slide 5 with no hold. Such a
+   * slide now gets the same likeness and hold, or the ban and its hold, as a desk slide. A slide kept text only on
+   * request paints no picture, so its note is left unchecked and never reaches the painter.
+   */
+  const withPictureNoteChecked = (position: number, resolved: CarouselRenderSlide): CarouselRenderSlide => {
+    if (options.assetResolution === 'stored_only' || !slideSubjects.has(position) || keptByRepaint.has(position)) return resolved
+    if (textOnlyByRequest.has(position) || textOnlyFor(position)) return resolved
+    const evaluated = repaintArtworkWithoutSearch.has(position) || realAssetsByPosition.has(position)
+      || aiAssetsByPosition.has(position) || artworkByDesk.has(position)
+    return { ...resolved, asset: checkedPictureNoteAsset(resolved.asset, evaluated ? undefined : artworkPersonFields(position)) }
+  }
   const slides = slideDrafts.map((slide) => {
     const picked = keptByRepaint.get(slide.position)
       ?? repaintArtworkWithoutSearch.get(slide.position)
@@ -3739,12 +3775,12 @@ export async function loadHtmlCarouselContext(
       && (noPhotoArtwork?.by !== 'operator' || chosenArtwork.has(slide.position))
       && (artworkByDesk.has(slide.position) || aiAssetsByPosition.has(slide.position) || repaintArtworkWithoutSearch.has(slide.position)))
     if (madeArtwork) noPhotoArtworkPositions.push(slide.position)
-    const resolved = {
+    const resolved = withPictureNoteChecked(slide.position, {
       ...slide,
       ...(madeArtwork && picked
         ? { ...picked, asset: { ...picked.asset, reasonCodes: [...(picked.asset.reasonCodes ?? []), noPhotoArtworkCode!] } }
         : picked),
-    }
+    })
     const archetype = selectCarouselSlideArchetype(styleProfile, resolved, slideDrafts.length, deckArchetypeIdAt(slide.position))
     return {
       ...resolved,
