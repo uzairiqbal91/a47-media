@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   classify: vi.fn(),
   stampLabel: vi.fn(),
   figure: vi.fn(),
+  manifest: vi.fn(),
 }))
 
 vi.mock('@/lib/content/render-html-carousel', () => ({
@@ -25,7 +26,10 @@ vi.mock('@/lib/content/render-html-carousel', () => ({
 }))
 vi.mock('@/lib/content/carousel-reference-manifest', async (original) => ({
   ...(await original<typeof import('@/lib/content/carousel-reference-manifest')>()),
-  buildCarouselReferenceManifests: async () => [{ entries: [{ url: 'https://refs.example/style.png', role: 'style' }], logoStamped: false }],
+  buildCarouselReferenceManifests: async (params: unknown) => {
+    mocks.manifest(params)
+    return [{ entries: [{ url: 'https://refs.example/style.png', role: 'style' }], logoStamped: false }]
+  },
   carouselBrandIsolationReasonCodes: () => [],
   sanitizeCarouselReferenceManifest: (manifest: unknown) => manifest,
 }))
@@ -265,9 +269,9 @@ describe('renderGraphicForRun — a real, named person (ENG-2231 PR C)', () => {
     expect(mocks.classify).not.toHaveBeenCalled()
     expect(promptPeople()[0].likeness).toBeUndefined()
     expect(completedSlide().completed.qaSnapshot.reasonCodes).not.toContain('ai_person_likeness')
-    // The brief names someone and nothing was decided: the picture is checked, and a clear one is not held.
-    expect(mocks.figure).toHaveBeenCalledTimes(1)
-    expect(completedSlide().completed.qaSnapshot.reasonCodes).not.toContain('picture_note_person_unconfirmed')
+    // A stored real photo is a decision (real photo first): no post-paint check, no hold.
+    expect(mocks.figure).not.toHaveBeenCalled()
+    expect(completedSlide().completed.qaSnapshot.reasonCodes).not.toContain('picture_person_undecided')
   })
 
   it('staging 22 Nov (Graphic 32673d06): a replay\'s positional-guess photo never switches the person rules off', async () => {
@@ -286,28 +290,49 @@ describe('renderGraphicForRun — a real, named person (ENG-2231 PR C)', () => {
     expect(completed.qaSnapshot.reasonCodes).toContain('ai_person_likeness')
     expect(slide).toMatchObject({
       ai_image_label: expect.anything(),
-      person_decision: { real_photo: 'positional_guess_ignored', rules_applied: true, likeness: ['Frank Tindle'] },
+      person_decision: { real_photo: 'positional_guess_ignored', rules_applied: true, likeness: ['Frank Tindle'], content_photo: 'guess_dropped' },
     })
+    // The guessed photo never reaches the manifest builder, which would otherwise fall back to the slide's own photo.
+    const manifestParams = mocks.manifest.mock.calls[0][0] as { contentReferenceUrls: unknown[]; input: { slides: Array<{ resolvedImageUrl?: string }> } }
+    expect(manifestParams.contentReferenceUrls).toEqual([undefined])
+    expect(manifestParams.input.slides[0].resolvedImageUrl).toBeUndefined()
   })
 
-  it('defence: a real photo kept, but the picture shows a person the brief names: held, never shipped unheld', async () => {
-    mocks.loadContext.mockResolvedValue(context(portrait, { assetType: 'real_photo', reasonCode: 'web_search_relevant_image' }, 'https://photos.example/real.jpg'))
-    mocks.figure.mockResolvedValue({ status: 'figure', what: 'a man in a kandura', confidence: 0.9 })
-    paintWith(async () => painted('real-with-person'))
+  it('defence: the brief names a person nothing decided about, and the picture shows one: held with its own code', async () => {
+    // The person is named, but not as the picture's subject: no likeness, no ban, no hold was decided.
+    mocks.loadContext.mockResolvedValue(context('A wide shot of Elon Musk\'s Texas factory floor at night'))
+    mocks.classify.mockResolvedValue({ status: 'classified', kinds: { 'elon musk': 'person' } })
+    mocks.figure.mockResolvedValue({ status: 'figure', what: 'a man in a suit', confidence: 0.9 })
+    paintWith(async () => painted('factory-with-person'))
     await renderGraphicForRun({ runId: 'run-1', serviceClient: serviceClient(), deadlineAt: Date.now() + 600_000 })
+    expect(mocks.figure).toHaveBeenCalledTimes(1)
     const { completed, slide } = completedSlide()
-    expect(completed.qaSnapshot.reasonCodes).toContain('picture_note_person_unconfirmed')
-    expect(completed.qaSnapshot.reasonCodes).not.toContain('ai_person_likeness')
-    expect(slide).toMatchObject({ person_decision: { real_photo: 'stored', figure_check: { status: 'figure', what: 'a man in a kandura' } } })
+    expect(completed.qaSnapshot.reasonCodes).toContain('picture_person_undecided')
+    expect(completed.qaSnapshot.reasonCodes).not.toContain('picture_note_person_unconfirmed')
+    expect(slide).toMatchObject({ person_decision: { figure_check: { status: 'figure', what: 'a man in a suit' } } })
     expect(completed.qaSnapshot.safeSummary).toContain('shows a person')
   })
 
-  it('defence: a person check that cannot run holds the graphic too', async () => {
-    mocks.loadContext.mockResolvedValue(context(portrait, { assetType: 'real_photo', reasonCode: 'web_search_relevant_image' }, 'https://photos.example/real.jpg'))
+  it('defence: a person check that cannot run holds the graphic too; a clear one does not', async () => {
+    mocks.loadContext.mockResolvedValue(context('A wide shot of Elon Musk\'s Texas factory floor at night'))
+    mocks.classify.mockResolvedValue({ status: 'classified', kinds: { 'elon musk': 'person' } })
     mocks.figure.mockResolvedValue({ status: 'unavailable', reason: 'timeout' })
     paintWith(async () => painted('unchecked'))
     await renderGraphicForRun({ runId: 'run-1', serviceClient: serviceClient(), deadlineAt: Date.now() + 600_000 })
-    expect(completedSlide().completed.qaSnapshot.reasonCodes).toContain('picture_note_person_unconfirmed')
+    expect(completedSlide().completed.qaSnapshot.reasonCodes).toContain('picture_person_undecided')
+
+    mocks.figure.mockResolvedValue({ status: 'clear', confidence: 0.9 })
+    await renderGraphicForRun({ runId: 'run-1', serviceClient: serviceClient(), deadlineAt: Date.now() + 600_000 })
+    expect(completedSlide().completed.qaSnapshot.reasonCodes).not.toContain('picture_person_undecided')
+  })
+
+  it('defence: a name the classifier placed as a firm is no person: no check, no hold', async () => {
+    mocks.loadContext.mockResolvedValue(context('Goldman Sachs trading floor with a trader at the screens'))
+    mocks.classify.mockResolvedValue({ status: 'classified', kinds: { 'goldman sachs': 'organization' } })
+    paintWith(async () => painted('trading-floor'))
+    await renderGraphicForRun({ runId: 'run-1', serviceClient: serviceClient(), deadlineAt: Date.now() + 600_000 })
+    expect(mocks.figure).not.toHaveBeenCalled()
+    expect(completedSlide().completed.qaSnapshot.reasonCodes).not.toContain('picture_person_undecided')
   })
 
   it('a brief that names no one asks nothing and changes nothing', async () => {

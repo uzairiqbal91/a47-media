@@ -58,14 +58,15 @@ import {
 } from '@/lib/content/carousel-reference-manifest'
 import { isNamedPersonSlideAsset } from '@/lib/content/carousel-render-contract'
 import { classifyCarouselEntities } from '@/lib/content/carousel-entity-classifier'
-import { checkGeneratedFigure } from '@/lib/content/generated-figure-check'
+import { checkGeneratedFigure, FIGURE_CHECK_TIMEOUT_MS } from '@/lib/content/generated-figure-check'
 import { LEGACY_SOURCE_ORDER_ASSIGNMENT_CODE } from '@/lib/content/carousel-semantic-assignment'
-import { looksLikePersonName, pictureNotePhrases, redactProtectedPersonNames, requestedLikenessNames, unconfirmedNoteNames } from '@/lib/content/carousel-subject-requirement'
+import { carouselEntityKey, looksLikePersonName, pictureNotePhrases, redactProtectedPersonNames, requestedLikenessNames, unconfirmedNoteNames } from '@/lib/content/carousel-subject-requirement'
 import { noPhotoPictureRegister } from '@/lib/content/carousel-qa-snapshot'
 import {
   AI_IMAGE_LABEL_FAILED_CODE,
   AI_PERSON_LIKENESS_CODE,
   PICTURE_NOTE_PERSON_UNCONFIRMED_CODE,
+  PICTURE_PERSON_UNDECIDED_CODE,
   personLikenessNames,
   type PersonLikenessDepiction,
 } from '@/lib/content/no-photo-picture-subject'
@@ -242,7 +243,8 @@ async function renderGraphicForRunInScope(params: {
   const personPhrases = personRulesApply ? pictureNotePhrases(brief.visual_direction) : []
   // The context's own classification is reused (free); only the phrases it does not place are asked about.
   const knownKinds = context.subjectEntityClassification?.status === 'classified' ? context.subjectEntityClassification.kinds : undefined
-  const unknownPhrases = personPhrases.filter((phrase) => !knownKinds || !(phrase in knownKinds))
+  // Classifier keys are normalized (lower case): look the phrase up the same way, or the free reuse never hits.
+  const unknownPhrases = personPhrases.filter((phrase) => !knownKinds || !(carouselEntityKey(phrase) in knownKinds))
   const personClassification = unknownPhrases.length > 0
     ? await classifyCarouselEntities({
         phrases: unknownPhrases,
@@ -268,8 +270,15 @@ async function renderGraphicForRunInScope(params: {
   const namedPerson = isNamedPersonSlideAsset(slide.asset) || unconfirmedNames.length > 0
   /** The names a no-person paint must not see: the picture's subject is redacted, never painted under a ban. */
   const redactedNames = [...likenessNames, ...unconfirmedNames]
-  /** A person-shaped name in the brief, whatever was decided about it: the post-paint check looks for one. */
-  const briefPersonNames = pictureNotePhrases(brief.visual_direction).filter(looksLikePersonName)
+  /**
+   * A person-shaped name in the brief that the classifier did not place as something else (a firm, a place): the
+   * post-paint check looks for one when nothing else was decided.
+   */
+  const briefPersonNames = pictureNotePhrases(brief.visual_direction).filter((phrase) => {
+    if (!looksLikePersonName(phrase)) return false
+    const kind = entityKinds?.[carouselEntityKey(phrase)]
+    return kind === undefined || kind === 'person' || kind === 'unsure'
+  })
   /** The decision on the record, so a reviewer (and the next staging test) can see why. */
   const personDecision: Record<string, unknown> = {
     named: briefPersonNames,
@@ -281,19 +290,22 @@ async function renderGraphicForRunInScope(params: {
     unconfirmed: unconfirmedNames,
   }
   // The guessed photo never reaches a picture of a named person as CONTENT (it would be painted in, or fight the brief).
-  const contentReferenceUrl = storedPhotoIsGuess && (likenessNames.length > 0 || unconfirmedNames.length > 0)
-    ? undefined
-    : slide.resolvedImageUrl
+  // The manifest builder falls back to the slide's own photo, so the slide it is handed carries none.
+  const dropGuessedPhoto = storedPhotoIsGuess && (likenessNames.length > 0 || unconfirmedNames.length > 0)
+  const manifestInput = dropGuessedPhoto
+    ? { ...context.input, slides: context.input.slides.map((entry, index) => (index === 0 ? { ...entry, resolvedImageUrl: undefined } : entry)) }
+    : context.input
+  if (dropGuessedPhoto) personDecision.content_photo = 'guess_dropped'
   let stage = 'build_reference_manifests'
   let ocr: LazyCarouselOcrSession | null = null
   let windowMs: number | undefined
   try {
     const [manifest] = await buildCarouselReferenceManifests({
       client: params.serviceClient,
-      input: context.input,
+      input: manifestInput,
       styleReferenceAssetIds: context.styleReferenceAssetIds,
       adHocStyleReferenceUrls: context.adHocStyleReferenceUrls,
-      contentReferenceUrls: [contentReferenceUrl],
+      contentReferenceUrls: [dropGuessedPhoto ? undefined : slide.resolvedImageUrl],
       mode: 'raw',
     })
     stage = 'plan'
@@ -541,9 +553,11 @@ async function renderGraphicForRunInScope(params: {
     // ENG-2231 defence (staging 22 Nov): the brief names someone, and nothing decided a likeness, a ban or a hold. The
     // painted picture is checked for a person; one that is there (or a check that cannot say) holds the graphic, so a
     // real person is never shipped unlabelled and unheld because a decision upstream went missing.
-    const unheldPersonCheck = briefPersonNames.length > 0 && !sketchPolicy && !shippedLikeness && !likenessGaveUp
+    // A stored real photo is a decision (real photo first), so is the sketch policy; the picture is read BEFORE the
+    // logo is stamped (a logo with a mascot or a face is not a person in the picture).
+    const unheldPersonCheck = briefPersonNames.length > 0 && personRulesApply && !shippedLikeness && !likenessGaveUp
       && unconfirmedNames.length === 0
-      ? await checkGeneratedFigure(stamp.png, { timeoutMs: Math.max(0, leftMs() - GRAPHIC_PERSON_CHECK_RESERVE_MS) })
+      ? await checkGeneratedFigure(final.normalized.png, { timeoutMs: personCheckBudgetMs(params.deadlineAt) })
       : null
     const unheldPersonHeld = unheldPersonCheck !== null && unheldPersonCheck.status !== 'clear'
     if (unheldPersonCheck) {
@@ -557,7 +571,8 @@ async function renderGraphicForRunInScope(params: {
       ...(shippedLikeness ? [AI_PERSON_LIKENESS_CODE] : []),
       ...(label && !label.stamped ? [AI_IMAGE_LABEL_FAILED_CODE] : []),
       ...(likenessGaveUp ? [AI_PERSON_LIKENESS_REFUSED_CODE] : []),
-      ...(unconfirmedNames.length > 0 || unheldPersonHeld ? [PICTURE_NOTE_PERSON_UNCONFIRMED_CODE] : []),
+      ...(unconfirmedNames.length > 0 ? [PICTURE_NOTE_PERSON_UNCONFIRMED_CODE] : []),
+      ...(unheldPersonHeld ? [PICTURE_PERSON_UNDECIDED_CODE] : []),
     ]
     const path = `CarouselVariants/${params.runId}/${variant.id}/slide-1.png`
     const { error: uploadError } = await params.serviceClient.storage.from('A47').upload(path, shippedPng, {
@@ -750,6 +765,13 @@ interface GraphicPerson {
 /** ENG-2231 PR C — the reviewer's sentences about a real person on the graphic. */
 /** ENG-2231 — what the post-paint person check leaves the upload and the record after it. */
 const GRAPHIC_PERSON_CHECK_RESERVE_MS = 5_000
+
+/** The post-paint person check's budget: the lease's time left (less the upload's), or the check's own limit. */
+function personCheckBudgetMs(deadlineAt: number | undefined, now = Date.now()): number {
+  return deadlineAt === undefined
+    ? FIGURE_CHECK_TIMEOUT_MS
+    : Math.max(0, deadlineAt - now - GRAPHIC_PERSON_CHECK_RESERVE_MS)
+}
 
 export function personSummary(params: {
   likeness: { names: string[]; depiction: PersonLikenessDepiction } | null
