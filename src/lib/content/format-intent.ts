@@ -59,10 +59,18 @@ export const DEFAULT_CAROUSEL_RENDER_METHOD: CarouselRenderMethod = 'ai_referenc
  * placed at all, the matcher and the web photo search are skipped, every slide takes a generated
  * picture. An explicit ask wins over the photos-first default either way.
  */
-export const CAROUSEL_PHOTO_POLICIES = ['real_photos', 'real_photos_with_people', 'illustrations_only'] as const
+export const CAROUSEL_PHOTO_POLICIES = ['real_photos', 'real_photos_with_people', 'illustrations_only', 'illustrations_with_people'] as const
 export type CarouselPhotoPolicy = (typeof CAROUSEL_PHOTO_POLICIES)[number]
 export function isCarouselPhotoPolicy(v: unknown): v is CarouselPhotoPolicy {
   return typeof v === 'string' && (CAROUSEL_PHOTO_POLICIES as readonly string[]).includes(v)
+}
+/**
+ * ENG-2233 PR B (Andre, 22 Nov: a sketch of the real person is "allowed when asked") — a drawn deck: no photo is
+ * placed, every picture is drawn. `illustrations_with_people` is the same deck where the real people the story
+ * names may be drawn too, as clearly hand-drawn sketches, flagged on the slide for review.
+ */
+export function photoPolicyIsIllustrations(policy: unknown): policy is 'illustrations_only' | 'illustrations_with_people' {
+  return policy === 'illustrations_only' || policy === 'illustrations_with_people'
 }
 /** A policy that PLACES photos (not the illustrations-only ask). */
 export function photoPolicyPlacesPhotos(policy: CarouselPhotoPolicy | undefined): policy is 'real_photos' | 'real_photos_with_people' {
@@ -106,6 +114,21 @@ export function textAsksForNoIllustrations(text: unknown): boolean {
 }
 
 /**
+ * ENG-2233 PR B (Andre, 22 Nov: "sketches … when the user requests") — does the text ask for drawn pictures?
+ * "as sketches", "hand-drawn", "sketch style", "illustrations only", "cartoon style". A fallback for a model
+ * that writes the words into the description and forgets `photo_policy: "illustrations_only"`, read only when
+ * no policy was set. Kept narrow: "sketch out the plan", "a drawing board" or "no illustrations" never match.
+ */
+export function textAsksForIllustrations(text: unknown): boolean {
+  if (typeof text !== 'string' || textAsksForNoIllustrations(text)) return false
+  return /\b(?:as|in|with|use|using)\s+(?:(?:hand|pencil|ink)[\s-]*drawn\s+|pencil\s+|ink\s+)?(?:sketch(?:es)?|drawings|illustrations|cartoons)\b/i.test(text)
+    || /\b(?:hand[\s-]*drawn|sketched|pencil[\s-]*drawn)\b/i.test(text)
+    || /\b(?:sketch|drawing|cartoon|line[\s-]*art)\s+style\b/i.test(text)
+    || /\billustrations?\s+only\b/i.test(text)
+    || /\bonly\s+illustrations?\b/i.test(text)
+}
+
+/**
  * ENG-856 (Andre, 27 Sept) — "real photos, no illustrations": a slide with no real photo that
  * passes the checks becomes a text-only slide, never a generated picture. The photo half of the
  * ask still decides WHICH photos may be placed, so "no illustrations" rides a photo-placing policy
@@ -121,18 +144,21 @@ export function resolveCarouselPhotoAsk(input: {
   instructions?: unknown
 }): { photoPolicy?: CarouselPhotoPolicy; noIllustrations?: true } {
   const policy = isCarouselPhotoPolicy(input.photoPolicy) ? input.photoPolicy : undefined
-  if (input.noIllustrations === true && policy === 'illustrations_only') {
+  if (input.noIllustrations === true && photoPolicyIsIllustrations(policy)) {
     throw new Error(
-      'photo_policy "illustrations_only" and no_illustrations contradict each other, so the piece was NOT generated. '
+      `photo_policy "${policy}" and no_illustrations contradict each other, so the piece was NOT generated. `
       + 'Ask the operator which they want: real photos with text-only slides where no photo fits (no_illustrations), '
       + 'or every slide illustrated (illustrations_only). Do NOT pick for them.',
     )
   }
   const asked = input.noIllustrations === true || (
-    policy !== 'illustrations_only'
+    !photoPolicyIsIllustrations(policy)
     && (textAsksForNoIllustrations(input.description) || textAsksForNoIllustrations(input.instructions))
   )
-  if (!asked) return policy ? { photoPolicy: policy } : {}
+  if (!asked) {
+    if (policy) return { photoPolicy: policy }
+    return textAsksForIllustrations(input.description) || textAsksForIllustrations(input.instructions) ? { photoPolicy: 'illustrations_only' } : {}
+  }
   return { photoPolicy: photoPolicyPlacesPhotos(policy) ? policy : 'real_photos', noIllustrations: true }
 }
 

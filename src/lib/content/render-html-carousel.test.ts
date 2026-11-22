@@ -38,11 +38,12 @@ describe('buildAiImagePrompt', () => {
       textBand: { top: 60, bottom: 90 },
     }
     const prompt = buildAiImagePrompt({ ...params, register: 'photographic' })
-    expect(prompt).toContain('PHOTOGRAPHIC-STYLE image for slide 2 of 5')
-    expect(prompt).toContain('realistic photographic look, of an object, material, nature detail or close-up')
+    expect(prompt).toContain('PHOTOGRAPHIC-STYLE image with no invented text for slide 2 of 5')
+    // ENG-2233 — the real thing the slide names; never people or invented writing.
+    expect(prompt).toContain('realistic photographic look, of the real thing this slide names')
     expect(prompt).toContain('NO PEOPLE AT ALL: no person, face, hand, body part, silhouette, figure, crowd or reflection of one, not even anonymous, at a distance or seen from behind.')
-    expect(prompt).toContain('NO WRITING:')
-    expect(prompt).toContain('NO PLACES: no building, street, skyline, landmark, shop front or any recognisable real place.')
+    expect(prompt).toContain('NO INVENTED WRITING')
+    expect(prompt).not.toContain('NO PLACES')
     // No line may presuppose a face, and the illustrated register's lines are gone.
     expect(prompt).not.toContain('faces and the main subject')
     expect(prompt).toContain('with the main subject out of it')
@@ -392,7 +393,9 @@ describe('buildAiImagePrompt — a generated image is an illustration, never a p
     // Photo-led sets get artwork in their colours and framing, never a fake photograph.
     expect(prompt).toContain('When the STYLE references are photographs, interpret the scene as clearly illustrated artwork')
     expect(prompt).toContain('Never make it look like a real photograph of a real event')
-    expect(prompt).toContain('logos, trademarks')
+    // ENG-2233 PR B — invented marks never; the drawn subject's own real logo may be on it.
+    expect(prompt).toContain('invented logos, watermarks')
+    expect(prompt).toContain('the real product, vehicle, building or place its copy names, drawn as it really looks')
     expect(prompt).toContain('Do not depict any identifiable real individual.')
   })
 

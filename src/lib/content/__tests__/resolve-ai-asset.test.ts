@@ -50,7 +50,7 @@ const BASE = {
 }
 
 /** ENG-1358 — the probe's clean read of a photo-style picture: no people, signs or buildings. */
-const CLEAN_READ = { status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.9, photoreal: true, people: false, signage: false, buildings: false }
+const CLEAN_READ = { status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.9, photoreal: true, people: false, signage: false, buildings: false, writing: false }
 
 async function painted(): Promise<Buffer> {
   return sharp({ create: { width: 400, height: 500, channels: 3, background: '#e88220' } }).png().toBuffer()
@@ -169,6 +169,54 @@ describe('resolveAiAsset — the figure ban is the slide\'s own, and a refusal i
     const confirmed = await resolveAiAsset({ ...BASE, protectedPersonNames: ['Recep Tayyip Erdogan'], subjectKind: 'named_person', personConfirmed: true })
     expect(confirmed.asset.figureBan).toBe('slide')
     expect(mocks.checkGeneratedFigure).toHaveBeenCalledTimes(1)
+  })
+
+  it('ENG-2233 PR B — "draw the real people": the named person is drawn as a sketch, named to the model, with no ban or figure check', async () => {
+    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'generated_illustration', confidence: 0.9, area: 0.9, photoreal: false, people: true })
+    const result = await resolveAiAsset({ ...BASE, headline: 'Recep Tayyip Erdogan met the delegation', protectedPersonNames: ['Recep Tayyip Erdogan'], subjectKind: 'named_person', personConfirmed: true, personSketch: true })
+    expect(mocks.checkGeneratedFigure).not.toHaveBeenCalled()
+    expect(result.asset.figureBan).toBeUndefined()
+    const prompt = mocks.generateGraphicImage.mock.calls[0][0].prompt as string
+    expect(prompt).toContain('Recep Tayyip Erdogan met the delegation')
+    expect(prompt).toContain('THE REAL PERSON, AS A SKETCH')
+    expect(prompt).toContain('never photoreal')
+    expect(prompt).not.toContain('Do NOT depict any human figure at all')
+    expect(prompt).toContain('an ILLUSTRATION, not a photograph')
+    expect(result.asset.assetType).toBe('ai_fallback')
+    expect(mocks.generateGraphicImage).toHaveBeenCalledTimes(1)
+  })
+
+  it('ENG-2233 PR B — a sketch that reads photo-like, or cannot be read, is redrawn once with no person', async () => {
+    for (const read of [
+      { status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.9, photoreal: true, people: true },
+      { status: 'found', mediaType: 'generated_illustration', confidence: 0.9, area: 0.9, photoreal: true, people: true },
+      { status: 'unavailable', reason: 'vision down' },
+    ]) {
+      mocks.generateGraphicImage.mockClear()
+      mocks.probe.mockResolvedValueOnce(read)
+      const result = await resolveAiAsset({ ...BASE, protectedPersonNames: ['Recep Tayyip Erdogan'], subjectKind: 'named_person', personConfirmed: true, personSketch: true })
+      expect(mocks.generateGraphicImage).toHaveBeenCalledTimes(2)
+      expect(mocks.generateGraphicImage.mock.calls[1][0].prompt).toContain('OBJECTS AND SETTING ONLY')
+      expect(result.asset.reasonCodes).toContain('generated_figure_redrawn')
+    }
+  })
+
+  it('ENG-2233 PR B — on a sketch deck a slide naming no confirmed person keeps the figure check', async () => {
+    mocks.checkGeneratedFigure.mockResolvedValue({ status: 'clear', confidence: 0.8 })
+    await resolveAiAsset({ ...BASE, personConfirmed: false, deckNamesPeople: true, personSketch: true })
+    expect(mocks.checkGeneratedFigure).toHaveBeenCalledTimes(1)
+    expect(mocks.probe).not.toHaveBeenCalled()
+  })
+
+  it('ENG-2233 PR B — a sketch ask never reaches a photo-style picture: the ban, the redaction and the check stay', async () => {
+    mocks.checkGeneratedFigure.mockResolvedValue({ status: 'clear', confidence: 0.8 })
+    mocks.probe.mockResolvedValue(CLEAN_READ)
+    const result = await resolveAiAsset({ ...BASE, headline: 'Recep Tayyip Erdogan met the delegation', protectedPersonNames: ['Recep Tayyip Erdogan'], subjectKind: 'named_person', personConfirmed: true, personSketch: true, pictureRegister: 'photographic' })
+    const prompt = mocks.generateGraphicImage.mock.calls[0][0].prompt as string
+    expect(prompt).not.toContain('Erdogan')
+    expect(prompt).not.toContain('AS A SKETCH')
+    expect(result.asset.figureBan).toBe('slide')
+    expect(mocks.checkGeneratedFigure).toHaveBeenCalled()
   })
 
   it('the operator\'s "show the real people" stands the ban and the check down', async () => {
@@ -539,8 +587,9 @@ describe('resolveAiAsset — ENG-1358 the photographic register, and its check',
 
   for (const [what, read, check] of [
     ['people', { ...CLEAN_READ, people: true }, { status: 'flagged', flags: ['people'] }],
-    ['signs or written text', { ...CLEAN_READ, signage: true }, { status: 'flagged', flags: ['signage'] }],
-    ['a building or place', { ...CLEAN_READ, buildings: true }, { status: 'flagged', flags: ['buildings'] }],
+    ['invented writing', { ...CLEAN_READ, writing: true }, { status: 'flagged', flags: ['writing'] }],
+    // Review — signage the probe did not call the thing's own mark is invented writing (a screen of headlines).
+    ['signage that is not the thing\'s own mark', { ...CLEAN_READ, signage: true }, { status: 'flagged', flags: ['writing'] }],
     ['an unreadable check', { status: 'unavailable', reason: 'media detector reply could not be read' }, { status: 'unread', reason: 'media detector reply could not be read' }],
     ['a read that says nothing about people', { status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.9, photoreal: true }, { status: 'unread' }],
     // Review, 20 Oct — a whole generated picture the probe found no picture in was never read.
@@ -564,6 +613,14 @@ describe('resolveAiAsset — ENG-1358 the photographic register, and its check',
       expect(result.asset.rationale).toContain('so it was drawn as an illustration instead')
     })
   }
+
+  it('ENG-2233 — a building, place or a thing\'s own mark is the slide\'s named subject: kept, with the review note', async () => {
+    mocks.probe.mockResolvedValue({ ...CLEAN_READ, signage: true, buildings: true, ownMark: true })
+    const result = await resolveAiAsset(PHOTO)
+    expect(mocks.generateGraphicImage).toHaveBeenCalledTimes(1)
+    expect(result.asset).toMatchObject({ photoStyleCheck: { status: 'clear', named: true } })
+    expect(result.asset.reasonCodes).toContain('ai_picture_named_subject')
+  })
 
   it('the illustration in its place fails too: no picture on the slide, never the unchecked photo', async () => {
     mocks.probe.mockResolvedValue({ status: 'unavailable', reason: 'timeout' })
@@ -622,12 +679,12 @@ describe('resolveAiAsset — ENG-1358 the photographic register, and its check',
     expect(mocks.probe.mock.calls[0][1]).toMatchObject({ attribution })
   })
 
-  it('a refused figure on a photographic picture is named as one, and redrawn as one object', async () => {
+  it('a refused figure on a photographic picture is named as one, and redrawn with nobody in it', async () => {
     mocks.checkGeneratedFigure.mockResolvedValue({ status: 'figure', what: 'a man at a podium', confidence: 0.9 })
     const result = await resolveAiAsset({ ...BASE, protectedPersonNames: ['Rosmah Mansor'], pictureRegister: 'photographic' })
     expect(result.asset.rationale).toContain('The generated photo-style picture showed a figure')
     const retry = promptOfCall(1)
-    expect(retry).toContain('RETRY — ONE OBJECT ONLY')
+    expect(retry).toContain('RETRY — NOBODY IN IT')
     expect(retry).toContain('PHOTOGRAPHIC-STYLE')
   })
 })

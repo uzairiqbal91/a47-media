@@ -1,5 +1,6 @@
 'use client'
 
+import { forwardRef, type ComponentPropsWithoutRef } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { Clapperboard, House, ListChecks, Megaphone, Plus } from 'lucide-react'
@@ -55,15 +56,7 @@ function CountBadge({ count, label }: { count: number; label: string }) {
   )
 }
 
-function Row({
-  href,
-  label,
-  active,
-  onNavigate,
-  tile,
-  badge,
-  dashed = false,
-}: {
+type RowProps = {
   href: string
   label: string
   active?: boolean
@@ -71,11 +64,25 @@ function Row({
   tile: React.ReactNode
   badge?: React.ReactNode
   dashed?: boolean
-}) {
+} & Omit<ComponentPropsWithoutRef<typeof Link>, 'href' | 'children'>
+
+/**
+ * Forwards the ref and the remaining props to the link, so `Named`'s tooltip trigger can attach (it adds
+ * pointer and focus handlers). Before ENG-2224 they were dropped, so these rows showed no tooltip at all.
+ */
+const Row = forwardRef<HTMLAnchorElement, RowProps>(function Row(
+  { href, label, active, onNavigate, tile, badge, dashed = false, onClick, ...props },
+  ref,
+) {
   return (
     <Link
+      ref={ref}
       href={href}
-      onClick={onNavigate}
+      {...props}
+      onClick={(event) => {
+        onClick?.(event)
+        if (!event.defaultPrevented) onNavigate?.()
+      }}
       aria-label={label}
       aria-current={active ? 'page' : undefined}
       className={cn('shell-nav-row rounded-control', focusRing)}
@@ -101,7 +108,7 @@ function Row({
       </span>
     </Link>
   )
-}
+})
 
 /** The launchpad and the staff pages it opens (View archived, Vendor costs, Capacity, Spend). */
 const DASHBOARD_PATHS = ['/mission-control', '/mission-control/archived', '/mission-control/costs', '/mission-control/capacity', '/mission-control/spend']

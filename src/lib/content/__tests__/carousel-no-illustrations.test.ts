@@ -35,7 +35,7 @@ vi.mock('@/lib/learning/lessons', async (original) => ({
 // ENG-1358 — the photo-style picture's check reads every picture clean here: no model call.
 vi.mock('@/lib/content/extract-carousel-media-layer', async (original) => ({
   ...(await original<typeof import('@/lib/content/extract-carousel-media-layer')>()),
-  probeCarouselSlideMedia: async () => ({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.9, photoreal: true, people: false, signage: false, buildings: false }),
+  probeCarouselSlideMedia: async () => ({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.9, photoreal: true, people: false, signage: false, buildings: false, writing: false }),
 }))
 vi.mock('@/lib/ai/generate-graphic-image', async (original) => ({
   ...(await original<typeof import('@/lib/ai/generate-graphic-image')>()),
@@ -260,8 +260,9 @@ describe('ENG-856 / ENG-2038 — "real photos, no illustrations": an uncovered s
       const prompt = (call[0] as { prompt: string }).prompt
       expect(prompt).toContain('PHOTOGRAPHIC-STYLE')
       expect(prompt).toContain('NO PEOPLE AT ALL')
-      expect(prompt).toContain('NO WRITING')
-      expect(prompt).toContain('NO PLACES')
+      expect(prompt).toContain('NO INVENTED WRITING')
+      // ENG-2233 — the real thing the slide names is allowed, places included.
+      expect(prompt).not.toContain('NO PLACES')
       expect(prompt).not.toContain('an ILLUSTRATION, not a photograph')
     }
     for (const slide of context.input.slides) {

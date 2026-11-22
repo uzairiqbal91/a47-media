@@ -404,11 +404,17 @@ export function noPhotoPictureRegister(params: {
   photoPolicy?: string | null
   noIllustrations?: boolean
   reasonCodes?: readonly string[]
+  /**
+   * ENG-2233 PR B — every picture in the deck's style set is a drawing (`styleReferencesReadDrawn`): its AI
+   * pictures are drawn to match, unless the operator said "no illustrations".
+   */
+  styleSetDrawn?: boolean
 }): NoPhotoPictureRegister {
+  if (params.styleSetDrawn && !params.noIllustrations) return 'illustration'
   // ENG-2038 (Andre, 11 Nov: AI pictures look like real photos everywhere, never a real person) — only
   // an explicit "illustrations only" ask still gets drawn artwork; "no illustrations" and the ENG-917
   // artwork codes now take the photo-style picture (objects and setting, no people the story names).
-  if (params.photoPolicy === 'illustrations_only') return 'illustration'
+  if (params.photoPolicy === 'illustrations_only' || params.photoPolicy === 'illustrations_with_people') return 'illustration'
   const codes = params.reasonCodes ?? []
   // The current policy wins over a stale slide code: a slide kept from an "illustrations only" render
   // still carries it after ENG-1162's later photo ask made the policy a photo-placing one.

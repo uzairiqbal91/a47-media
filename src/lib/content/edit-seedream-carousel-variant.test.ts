@@ -166,3 +166,81 @@ describe('persistSeedreamCarouselEditResult', () => {
     })
   })
 })
+
+describe('ENG-2231 — a box edit is checked for people', () => {
+  const png = () => sharp({ create: { width: 1080, height: 1350, channels: 3, background: { r: 30, g: 30, b: 30 } } }).png().toBuffer()
+
+  it('flags and holds an edited artwork slide that now shows one specific person, keeping the source\'s hold reasons', async () => {
+    mocks.createCarouselRenderVariant.mockResolvedValue({ ...source, id: 'edit-variant', status: 'rendering', renderMetadata: {} })
+    mocks.completeCarouselRenderVariant.mockImplementation(async (input: Record<string, unknown>) => input)
+    const bytes = await png()
+    mocks.safeFetch.mockImplementation(async () => new Response(new Uint8Array(bytes)))
+    const client = { storage: { from: () => ({ upload: async () => ({ error: null }), getPublicUrl: () => ({ data: { publicUrl: 'https://stored.example/slide-2.png' } }) }) } }
+    const checkFigure = vi.fn(async () => ({ status: 'figure' as const, what: 'cricketer batting', confidence: 0.9 }))
+
+    const saved = await persistSeedreamCarouselEditResult({
+      client: client as never,
+      workspaceId: 'workspace-1',
+      contentOutputId: 'content-1',
+      sourceVariantId: source.id,
+      slideIndex: 1,
+      instruction: 'Replace the compass with a verified archival photo of young MS Dhoni.',
+      selection: { type: 'point', x: 500, y: 500 },
+      resultUrl: 'https://result.bytepluses.com/edit.png',
+      source: {
+        ...source,
+        imageUrls: ['https://source.bytepluses.com/1.png', 'https://source.bytepluses.com/2.png'],
+        // Slide 1 is a template slide (still is); slide 2 overflowed before this edit.
+        qaSnapshot: { reasonCodes: ['html_fallback', 'headline_overflow'] },
+        renderMetadata: {
+          width: 1080,
+          height: 1350,
+          slides: [
+            { position: 1, reason_codes: ['ai_generated_whole_slide', 'html_fallback'] },
+            { position: 2, reason_codes: ['photo_desk_no_photo_artwork', 'headline_overflow'], content_asset: { asset_type: 'typographic_fallback' }, logo_stamp: { box: {} }, text_geometry: {} },
+          ],
+        },
+      },
+      peopleDeps: { checkFigure },
+    }) as unknown as { qaSnapshot: { reasonCodes: string[] }; renderMetadata: { slides: Array<Record<string, unknown>> } }
+
+    expect(checkFigure).toHaveBeenCalledTimes(1)
+    expect(saved.qaSnapshot.reasonCodes).toEqual(expect.arrayContaining(['html_fallback', 'seedream_targeted_edit', 'human_review_required', 'edited_person_drawn']))
+    // The edited slide's own blocker goes with its old pixels.
+    expect(saved.qaSnapshot.reasonCodes).not.toContain('headline_overflow')
+    expect(saved.renderMetadata.slides[1]).toMatchObject({
+      reason_codes: ['photo_desk_no_photo_artwork', 'edited_person_drawn'],
+      edit_people_check: { mode: 'person_check', status: 'figure', what: 'cricketer batting' },
+    })
+    // The edited slide's stale logo and word records go; the other slides' records are untouched.
+    expect(saved.renderMetadata.slides[1]).not.toHaveProperty('logo_stamp')
+    expect(saved.renderMetadata.slides[1]).not.toHaveProperty('text_geometry')
+    expect(saved.renderMetadata.slides[0]).toEqual({ position: 1, reason_codes: ['ai_generated_whole_slide', 'html_fallback'] })
+    // The edit's own codes, kept for stacking onto a newer version.
+    expect((saved.renderMetadata as Record<string, unknown>).edit_reason_codes).toEqual(['seedream_targeted_edit', 'human_review_required', 'edited_person_drawn'])
+  })
+})
+
+describe('ENG-2231 — an edited slide with no record gets one', () => {
+  it('adds the record, so a later edit can clear its flag', async () => {
+    mocks.createCarouselRenderVariant.mockResolvedValue({ ...source, id: 'edit-variant-2', status: 'rendering', renderMetadata: {} })
+    mocks.completeCarouselRenderVariant.mockImplementation(async (input: Record<string, unknown>) => input)
+    const bytes = await sharp({ create: { width: 1080, height: 1350, channels: 3, background: { r: 30, g: 30, b: 30 } } }).png().toBuffer()
+    mocks.safeFetch.mockImplementation(async () => new Response(new Uint8Array(bytes)))
+    const client = { storage: { from: () => ({ upload: async () => ({ error: null }), getPublicUrl: () => ({ data: { publicUrl: 'https://stored.example/slide-2.png' } }) }) } }
+    const saved = await persistSeedreamCarouselEditResult({
+      client: client as never,
+      workspaceId: 'workspace-1',
+      contentOutputId: 'content-1',
+      sourceVariantId: source.id,
+      slideIndex: 1,
+      instruction: 'Add a photo of MS Dhoni.',
+      selection: { type: 'point', x: 500, y: 500 },
+      resultUrl: 'https://result.bytepluses.com/edit.png',
+      source: { ...source, imageUrls: ['https://source.bytepluses.com/1.png', 'https://source.bytepluses.com/2.png'], renderMetadata: { width: 1080, height: 1350, slides: [{ position: 1, content_asset: { asset_type: 'ai_fallback' } }] } },
+      peopleDeps: { detectFaces: async () => [] },
+    }) as unknown as { renderMetadata: { slides: Array<Record<string, unknown>> } }
+    expect(saved.renderMetadata.slides).toHaveLength(2)
+    expect(saved.renderMetadata.slides[1]).toMatchObject({ position: 2, edit_people_check: { mode: 'face_restore', faces: 0, restored: 0, new_faces: 0 } })
+  })
+})

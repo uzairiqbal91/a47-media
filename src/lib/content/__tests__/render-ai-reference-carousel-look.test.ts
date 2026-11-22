@@ -35,6 +35,8 @@ const mocks = vi.hoisted(() => ({
   anchorPlan: vi.fn(),
 }))
 
+// ENG-2241 — the deck's picture plan has its own tests (carousel-picture-plan.test.ts); here it plans nothing.
+vi.mock('@/lib/content/carousel-picture-plan', () => ({ planCarouselPictures: vi.fn(async () => ({ status: 'skipped', bySlide: new Map() })) }))
 vi.mock('@/lib/content/carousel-ai-models', async (original) => {
   const actual = await original<typeof import('@/lib/content/carousel-ai-models')>()
   return {
@@ -259,7 +261,7 @@ beforeEach(() => {
   mocks.probeAt.mockResolvedValue({ status: 'unavailable', reason: 'not configured in this test' })
   // ENG-1358 — a clean read by default (a made picture, no people, signs or buildings): an unread
   // photographic paint never ships, so the tests that need one say so.
-  mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'generated_illustration', confidence: 0.9, area: 0.6, photoreal: false, people: false, signage: false, buildings: false })
+  mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'generated_illustration', confidence: 0.9, area: 0.6, photoreal: false, people: false, signage: false, buildings: false, writing: false })
   mocks.figure.mockResolvedValue({ status: 'clear', confidence: 0.9 })
   mocks.words.mockResolvedValue(CLEAN)
   mocks.download.mockResolvedValue(null)
@@ -1100,14 +1102,14 @@ describe('ENG-985 — a painted picture that reads as a photo of people or signs
   it('ENG-985 follow-up — a photo-like building or landmark buys the repaint; an illustrated skyline does not', async () => {
     deck(1, { generatedPictures: true })
     // A photoreal tower with no sign and no person (the Bursa building case).
-    mocks.probe.mockResolvedValueOnce({ ...photo, people: false, signage: false, buildings: true }).mockResolvedValueOnce(illustration)
+    mocks.probe.mockResolvedValueOnce({ ...photo, people: false, signage: false, buildings: true, writing: false }).mockResolvedValueOnce(illustration)
     const { slides } = await render()
     expect(repaints()).toHaveLength(1)
     expect(slides[0]).toMatchObject({ picture_repaint: { first: ['painted_photoreal_people_or_signs'], outcome: 'repainted' } })
 
     mocks.generate.mockClear()
     // A stylised skyline illustration: buildings, but clearly made — passes, no repaint.
-    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'generated_illustration', confidence: 0.9, area: 0.6, photoreal: false, people: false, signage: false, buildings: true })
+    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'generated_illustration', confidence: 0.9, area: 0.6, photoreal: false, people: false, signage: false, buildings: true, writing: false })
     const passed = await render()
     expect(mocks.generate).toHaveBeenCalledTimes(1)
     expect(passed.slides[0].reason_codes).not.toContain('painted_photoreal_people_or_signs')
@@ -1377,7 +1379,7 @@ describe('ENG-985 — a painted picture that reads as a photo of people or signs
 describe('ENG-1358 — a slide with no real photo is photographic: its checks and its repaint ladder', () => {
   const photo = { status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.6, photoreal: true }
   /** A photo-like close-up of a thing: no person, sign or building. */
-  const object = { ...photo, people: false, signage: false, buildings: false }
+  const object = { ...photo, people: false, signage: false, buildings: false, writing: false }
   const icon = { status: 'found', mediaType: 'generated_illustration', confidence: 0.9, area: 0.6, photoreal: false, people: false }
   const photographed = () => mocks.generate.mock.calls.filter((call) => optionsOf(call).usageTag === CAROUSEL_PHOTOGRAPHIC_REPAINT_USAGE_TAG)
   const illustrated = () => mocks.generate.mock.calls.filter((call) => optionsOf(call).usageTag === CAROUSEL_ILLUSTRATED_REPAINT_USAGE_TAG)
@@ -1510,7 +1512,7 @@ describe('ENG-1358 — a slide with no real photo is photographic: its checks an
 
 describe('ENG-1358 — a photographic paint the check could not read never ships', () => {
   const photo = { status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.6, photoreal: true }
-  const object = { ...photo, people: false, signage: false, buildings: false }
+  const object = { ...photo, people: false, signage: false, buildings: false, writing: false }
   const UNREAD = { status: 'unavailable', reason: 'timeout' }
   const photographed = () => mocks.generate.mock.calls.filter((call) => optionsOf(call).usageTag === CAROUSEL_PHOTOGRAPHIC_REPAINT_USAGE_TAG)
   const copyRepaints = () => mocks.generate.mock.calls.filter((call) => optionsOf(call).usageTag === CAROUSEL_COPY_REPAINT_USAGE_TAG)
@@ -1633,8 +1635,8 @@ describe('ENG-1358 (review, 20 Oct) — every picture of a photographic slide is
 
   it('a picture that reads as made but shows people buys the photographic ladder too', async () => {
     deck(1, { generatedPictures: true })
-    mocks.probe.mockResolvedValueOnce(madeWith({ people: true, signage: false, buildings: false }))
-      .mockResolvedValue(madeWith({ people: false, signage: false, buildings: false }))
+    mocks.probe.mockResolvedValueOnce(madeWith({ people: true, signage: false, buildings: false, writing: false }))
+      .mockResolvedValue(madeWith({ people: false, signage: false, buildings: false, writing: false }))
     const { slides } = await render()
     expect(slides[0]).toMatchObject({ picture_repaint: { first: ['painted_photoreal_people_or_signs'], outcome: 'repainted' } })
     expect(optionsOf(mocks.generate.mock.calls[1]).usageTag).toBe(CAROUSEL_PHOTOGRAPHIC_REPAINT_USAGE_TAG)
@@ -1642,14 +1644,14 @@ describe('ENG-1358 (review, 20 Oct) — every picture of a photographic slide is
 
   it('a read that does not say people, signs and buildings is unread: the ladder, never shipped', async () => {
     deck(1, { generatedPictures: true })
-    mocks.probe.mockResolvedValueOnce(madeWith({})).mockResolvedValue(madeWith({ people: false, signage: false, buildings: false }))
+    mocks.probe.mockResolvedValueOnce(madeWith({})).mockResolvedValue(madeWith({ people: false, signage: false, buildings: false, writing: false }))
     const { slides } = await render()
     expect(slides[0]).toMatchObject({ picture_repaint: { first: ['picture_unread'], outcome: 'repainted' } })
   })
 
   it('the person check reads a made-looking photographic picture too; the illustration register\'s does not', async () => {
     deck(1, { generatedPictures: true })
-    mocks.probe.mockResolvedValue(madeWith({ people: false, signage: false, buildings: false }))
+    mocks.probe.mockResolvedValue(madeWith({ people: false, signage: false, buildings: false, writing: false }))
     const { slides } = await render()
     expect(mocks.figure).toHaveBeenCalledTimes(1)
     expect(slides[0]).toMatchObject({ picture_register: 'photographic' })

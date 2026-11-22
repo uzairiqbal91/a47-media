@@ -1,3 +1,4 @@
+import { AI_PICTURE_NAMED_SUBJECT_CODE, NO_PHOTO_NO_INVENTED_WRITING, NO_PHOTO_STORY_SUBJECT, PERSON_SKETCH_RULE, REQUESTED_PERSON_SKETCH_CODE } from '@/lib/content/no-photo-picture-subject'
 import { MAX_VIDEO_STILLS, MAX_VIDEO_STILLS_FOR_PANELS, videoStillsForDeck, youtubeVideoSource, type VideoStill } from '@/lib/content/source-video-stills'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
@@ -17,7 +18,7 @@ import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { downloadStoredImageAsBase64 } from '@/lib/storage/stored-picture-fetch'
 import { applyPhotoTreatment, measurePhotoTreatment, takesReferenceTint, type CarouselPhotoTreatment } from '@/lib/content/carousel-photo-treatment'
 import { loadWorkspaceLessons, realPhotosOnlyLessons, visualLessonsFor, type LessonsLoad } from '@/lib/learning/lessons'
-import { carouselPhotoAsk, photoPolicyAfterLatestAsk, photoPolicyPlacesPhotos, readFormatIntent, type CarouselPhotoPolicy } from '@/lib/content/format-intent'
+import { carouselPhotoAsk, photoPolicyAfterLatestAsk, photoPolicyIsIllustrations, photoPolicyPlacesPhotos, readFormatIntent, type CarouselPhotoPolicy } from '@/lib/content/format-intent'
 import { outsidePhotosRuledOut, readOwnCopyArticle } from '@/lib/content/own-copy'
 import { readOperatorBrief } from '@/lib/content/operator-brief'
 import { withPhotoAskPictureBoxes } from '@/lib/content/carousel-photo-ask-layout'
@@ -36,7 +37,7 @@ import {
   type CarouselSourcePhotosWindow,
 } from '@/lib/content/carousel-reference-prewarm'
 import { FIGURE_CHECK_MIN_TIMEOUT_MS, checkGeneratedFigure, type GeneratedFigureCheck } from '@/lib/content/generated-figure-check'
-import { findRepeatedCarouselPictures, probeCarouselSlideMedia } from '@/lib/content/extract-carousel-media-layer'
+import { findRepeatedCarouselPictures, photographicPictureFindings, probeCarouselSlideMedia, type CarouselSlideMediaProbe } from '@/lib/content/extract-carousel-media-layer'
 import { CAROUSEL_AI_MAX_CONCURRENCY, CAROUSEL_STORY_PICTURE_SETTINGS, carouselContentStagePlan, type CarouselAiReferenceMode, type CarouselContentStagePlan } from '@/lib/content/carousel-ai-models'
 import { FALLBACK_RUNG_RESERVE_MS } from '@/lib/ai/graphic-ladder-limits'
 import { isSeedreamConfigured } from '@/lib/ai/seedream'
@@ -870,12 +871,18 @@ export function buildAiImagePrompt(params: {
   objectsAndSettingOnly?: boolean
   /**
    * ENG-1358 — what the picture is made AS (`noPhotoPictureRegister`): `photographic`, a photo-style
-   * picture of a thing with no people, writing or places; absent or `illustration`, ENG-476's artwork.
+   * picture of the real thing the slide names (ENG-2233), no people or invented writing; absent or `illustration`, ENG-476's artwork.
    */
   register?: NoPhotoPictureRegister
+  /**
+   * ENG-2233 PR B — the operator asked for the real people to be drawn: this slide's named person may be shown
+   * as a hand-drawn sketch (`PERSON_SKETCH_RULE`), named to the model. Illustrations only.
+   */
+  personSketch?: boolean
 }): string {
-  const names = (params.protectedPersonNames ?? []).filter(Boolean)
-  const namedPersonSlide = params.namedPersonSlide ?? names.length > 0
+  const personSketch = params.personSketch === true && params.register !== 'photographic'
+  const names = personSketch ? [] : (params.protectedPersonNames ?? []).filter(Boolean)
+  const namedPersonSlide = personSketch ? false : params.namedPersonSlide ?? names.length > 0
   const redact = (value: string): string => redactProtectedPersonNames(value, names)
   const hasStyleReferences = (params.styleReferenceCount ?? 1) > 0
   if (params.register === 'photographic') return buildPhotographicImagePrompt({ ...params, redact, namedPersonSlide, hasStyleReferences })
@@ -894,9 +901,11 @@ export function buildAiImagePrompt(params: {
         'Compose ONLY from the setting, objects, documents, architecture, or an abstract editorial',
         'treatment. Empty chairs, podiums and microphones are fine; nobody stands at them.',
       ]
-    : params.objectsAndSettingOnly
-      ? []
-      : ['Do not depict any identifiable real individual.']
+    : personSketch && !params.objectsAndSettingOnly
+      ? [PERSON_SKETCH_RULE, 'Anyone else in the picture is anonymous and incidental.']
+      : params.objectsAndSettingOnly
+        ? []
+        : ['Do not depict any identifiable real individual.']
   return [
     // ENG-476. A GENERATED image is an illustration, never a photograph.
     //
@@ -921,14 +930,15 @@ export function buildAiImagePrompt(params: {
     // on 26–27 Sep named "illustrated/icon-based visuals instead of photography"). The honesty rule
     // above is unchanged: never a picture that passes for a real photograph of a real event.
     `Create a text-free piece of editorial ARTWORK for slide ${params.position} of ${params.total} in a social carousel: an ILLUSTRATION, not a photograph.`,
-    'Show a scene from this slide: the setting, place, objects or activity its copy describes, composed',
+    // ENG-2233 PR B — real things as drawings: the named product, vehicle, building or place, drawn as it really looks.
+    'Show a scene from this slide: the real product, vehicle, building or place its copy names, drawn as it really looks, or the setting, objects or activity it describes, composed',
     'with depth, light and atmosphere. Not a flat icon, pictogram, chart, diagram or infographic card.',
     hasStyleReferences
       ? 'Match the attached STYLE references\' visual register and palette: their medium, texture, colour, framing and mood (for example painterly, collage, textured print, graphic poster or clean illustration). Use icons, charts or infographic cards only if the STYLE references themselves are built from them. When the STYLE references are photographs, interpret the scene as clearly illustrated artwork in their colours and framing.'
       : 'Use the brand palette below in a considered editorial illustration style: painterly, collage, textured print or graphic poster.',
     'Never make it look like a real photograph of a real event: no photorealistic rendering, no lens',
     'effects, no documentary lighting. A reader must recognise it as artwork at a glance.',
-    'Do not draw words, letters, numbers, logos, trademarks, watermarks, captions, UI, typography or screenshots.',
+    'Do not draw words, letters, numbers, invented logos, watermarks, captions, UI, typography or screenshots; only the drawn subject\'s own real logo or name, where it really is on it.',
     params.objectsAndSettingOnly
       ? 'RETRY — OBJECTS AND SETTING ONLY: the previous picture drew a person. Draw no people at all: no person, figure, silhouette, icon or avatar of a person, crowd, hand or body part. Show only the setting, objects, documents, architecture or place.'
       : '',
@@ -959,6 +969,8 @@ export function buildAiImagePrompt(params: {
  * anything real. It replaces ENG-476's honesty rule with a stricter subject rule rather than a medium
  * rule: no people at all (so the text band never mentions faces), no writing, no places — objects,
  * materials, nature details and close-ups only. The protected names are redacted as on artwork.
+ * ENG-2233 (Andre, 22 Nov) — the subject is now the real thing the slide names; still no people or invented
+ * writing (`no-photo-picture-subject.ts`).
  */
 function buildPhotographicImagePrompt(params: Parameters<typeof buildAiImagePrompt>[0] & {
   redact: (value: string) => string
@@ -967,16 +979,15 @@ function buildPhotographicImagePrompt(params: Parameters<typeof buildAiImageProm
 }): string {
   const { redact } = params
   return [
-    `Create a text-free PHOTOGRAPHIC-STYLE image for slide ${params.position} of ${params.total} in a social carousel: an AI-made picture with a realistic photographic look, of an object, material, nature detail or close-up that stands for this slide.`,
-    'Compose it as a calm still life or close-up with depth, natural light and a gentle focus fall-off: not a news scene, and not a flat icon, pictogram, chart, diagram or infographic card.',
+    `Create a PHOTOGRAPHIC-STYLE image with no invented text for slide ${params.position} of ${params.total} in a social carousel: an AI-made picture with a realistic photographic look, of ${NO_PHOTO_STORY_SUBJECT.replace('the VISIBLE COPY', 'this slide')}.`,
+    'Compose it with depth, natural light and a gentle focus fall-off: not a flat icon, pictogram, chart, diagram or infographic card.',
     params.hasStyleReferences
       ? 'Match the attached STYLE references\' light, colour, framing and mood, in a realistic photographic finish.'
       : 'Use the brand palette below for its light and colour, in a realistic photographic finish.',
     'NO PEOPLE AT ALL: no person, face, hand, body part, silhouette, figure, crowd or reflection of one, not even anonymous, at a distance or seen from behind.',
-    'NO WRITING: no words, letters, numbers, signs, labels, logos, trademarks, watermarks, captions, packaging text, UI, screens or screenshots.',
-    'NO PLACES: no building, street, skyline, landmark, shop front or any recognisable real place.',
+    `${NO_PHOTO_NO_INVENTED_WRITING} No watermarks, UI or screenshots.`,
     params.objectsAndSettingOnly
-      ? 'RETRY — ONE OBJECT ONLY: the previous picture drew a person. Photograph one object or material close up, with no people at all.'
+      ? 'RETRY — NOBODY IN IT: the previous picture drew a person. Picture the same subject again with no people at all; if it cannot be shown without people, a close-up of one part of it on a plain background.'
       : '',
     params.namedPersonSlide
       ? 'This story concerns real, named individuals and no verified photograph of them is available. Do NOT depict, approximate, reconstruct, or imply the likeness of any real person.'
@@ -1477,16 +1488,11 @@ async function checkPhotoStylePicture(png: Buffer, leftMs: number, attribution?:
   // A whole generated picture the probe found no picture in was not read for people, signs or
   // places either: unread (review, 20 Oct), never clear.
   if (probe.status === 'none') return { status: 'unread', reason: 'the check found no picture to read' }
-  const flags = [
-    ...(probe.people ? ['people'] : []),
-    ...(probe.signage ? ['signage'] : []),
-    ...(probe.buildings ? ['buildings'] : []),
-  ]
-  if (flags.length) return { status: 'flagged', flags }
-  if (probe.people === undefined || probe.signage === undefined || probe.buildings === undefined) {
-    return { status: 'unread', reason: 'the check did not say whether it shows people, signs or buildings' }
-  }
-  return { status: 'clear' }
+  // ENG-2233 — people and invented writing refuse it; the story's own named place or a thing's own mark does not.
+  const findings = photographicPictureFindings(probe)
+  if (findings === null) return { status: 'unread', reason: 'the check did not say whether it shows people or writing' }
+  if (findings.flags.length) return { status: 'flagged', flags: findings.flags }
+  return { status: 'clear', ...(findings.named ? { named: true as const } : {}) }
 }
 
 /** Exported for its tests (ENG-720); the pipeline reaches it through `loadHtmlCarouselContext`. */
@@ -1511,6 +1517,12 @@ export async function resolveAiAsset(params: {
   subjectKind?: CarouselSubjectKind
   /** ENG-757 — the operator asked for the real people; the figure ban and check stand down. */
   allowRealPeople?: boolean
+  /**
+   * ENG-2233 PR B — the operator asked for the real people to be DRAWN (`illustrations_with_people`): on a slide
+   * naming a confirmed person the figure ban and check stand down for a hand-drawn sketch of them, and the slide
+   * carries `requested_person_sketch` for review. Illustrations only.
+   */
+  personSketch?: boolean
   /**
    * ENG-889 — the slide names a CONFIRMED person (the requirement's `personEntities`): this, not
    * the photo gate's wider "named person", decides the figure ban. Absent, the kind or a given
@@ -1560,12 +1572,14 @@ export async function resolveAiAsset(params: {
   // (`figureBan: 'piece'`, still read on stored assets) put every picture of 98% of prod decks under
   // it, because "WhatsApp Share" and "Abu Dhabi" classified as people; a figure on a slide that names
   // nobody cannot be read as the named person.
-  const namedPersonSlide = params.allowRealPeople === true
-    ? false
-    : params.personConfirmed ?? (params.subjectKind === 'named_person' || names.length > 0)
+  const namesPerson = params.personConfirmed ?? (params.subjectKind === 'named_person' || names.length > 0)
+  const register: NoPhotoPictureRegister = params.pictureRegister ?? 'illustration'
+  // ENG-2233 PR B — a requested sketch of the person, only in an illustrated picture of a slide naming them.
+  const personSketch = params.personSketch === true && register === 'illustration' && namesPerson
+  const namedPersonSlide = params.allowRealPeople === true || personSketch ? false : namesPerson
   // ENG-889 — the figure CHECK reaches every story picture of a deck that names people (a figure
   // anywhere in it could be read as them); the figure BAN stays with the confirmed-person slide.
-  const checkFigures = params.allowRealPeople !== true && (namedPersonSlide || params.deckNamesPeople === true)
+  const checkFigures = params.allowRealPeople !== true && !personSketch && (namedPersonSlide || params.deckNamesPeople === true)
   const refusedWho = namedPersonSlide ? 'the named person' : 'a person this story names'
   const subjectKind = params.subjectKind ?? (names.length ? 'named_person' : undefined)
   const figureBanField = namedPersonSlide ? { figureBan: 'slide' as const } : {}
@@ -1573,7 +1587,6 @@ export async function resolveAiAsset(params: {
     contentReferenceUrls: params.contentReferenceUrls,
     brandReferenceUrls: params.referenceImageUrls,
   })
-  const register: NoPhotoPictureRegister = params.pictureRegister ?? 'illustration'
   // The rationales' word for the picture: an illustration, or (ENG-1358) a photo-style picture.
   const madePicture = register === 'photographic' ? 'photo-style picture' : 'illustration'
   const promptFor = (objectsAndSettingOnly: boolean, pictureRegister: NoPhotoPictureRegister = register) => buildAiImagePrompt({
@@ -1583,6 +1596,7 @@ export async function resolveAiAsset(params: {
     styleReferenceCount: params.referenceImageUrls.filter(Boolean).length,
     objectsAndSettingOnly,
     register: pictureRegister,
+    ...(personSketch ? { personSketch: true } : {}),
   })
   let prompt = promptFor(false)
   const startedAt = Date.now()
@@ -1602,7 +1616,7 @@ export async function resolveAiAsset(params: {
     // needs, and the picture would ship unchecked for exactly the ten seconds the floor promised.
     // ENG-1358 — and a photo-style picture's own check, so it is never shipped unread for want of time.
     const figureCheckReserveMs = (checkFigures ? FIGURE_CHECK_MIN_TIMEOUT_MS : 0)
-      + (register === 'photographic' ? PHOTO_STYLE_CHECK_MIN_TIMEOUT_MS : 0)
+      + (register === 'photographic' || personSketch ? PHOTO_STYLE_CHECK_MIN_TIMEOUT_MS : 0)
     const minBudgetMs = CONTENT_PICTURE_MIN_BUDGET_MS + figureCheckReserveMs
     if (budgetMs < minBudgetMs) {
       const secondsLeft = Math.max(0, Math.floor(budgetMs / 1000))
@@ -1704,8 +1718,51 @@ export async function resolveAiAsset(params: {
           }
         }
       }
+      // ENG-2233 PR B (Andre, 22 Nov: the sketch "must look clearly drawn") — a requested sketch of the named person
+      // ships only when the probe reads it as drawn artwork, not photoreal. Photo-like or unread, it is redrawn ONCE
+      // with objects and setting only (no person); with no time for that, or a failed redraw, the slide has no picture.
+      let sketchRead: string | undefined
+      if (personSketch) {
+        const leftMs = budgetMs - (Date.now() - startedAt)
+        const read: CarouselSlideMediaProbe = leftMs >= PHOTO_STYLE_CHECK_MIN_TIMEOUT_MS
+          ? await probeCarouselSlideMedia(drawn.png, { timeoutMs: Math.min(PHOTO_STYLE_CHECK_TIMEOUT_MS, leftMs), ...(params.attribution ? { attribution: params.attribution } : {}) })
+          : { status: 'unavailable' as const, reason: 'no time left to read the sketch' }
+        const clearlyDrawn = read.status === 'none' || (read.status === 'found' && read.mediaType === 'generated_illustration' && read.photoreal === false)
+        if (!clearlyDrawn) {
+          sketchRead = read.status === 'unavailable' ? `a likeness whose look could not be read (${read.reason})` : 'a likeness that could pass for a photograph'
+          console.warn(`[html-carousel] person sketch not clearly drawn on slide ${params.position}, redrawing objects-only: ${sketchRead}`)
+          const redrawMs = budgetMs - (Date.now() - startedAt)
+          let failure = `no time left for a redraw (${Math.max(0, Math.floor(redrawMs / 1000))} s)`
+          let redrawn: Awaited<ReturnType<typeof draw>> | undefined
+          if (redrawMs >= CONTENT_PICTURE_MIN_BUDGET_MS) {
+            try {
+              redrawn = await draw(promptFor(true), redrawMs)
+            } catch (error) {
+              failure = `the redraw failed (${(error instanceof Error ? error.message : String(error)).slice(0, 200)})`
+            }
+          }
+          if (!redrawn) {
+            return {
+              asset: {
+                assetType: 'typographic_fallback',
+                candidateCount: params.candidateCount,
+                reasonCode: params.fallbackReason,
+                reasonCodes: ['generated_figure_refused'],
+                rationale: `The sketch of the named person was ${sketchRead}, and ${failure}, so no picture is used on this slide.`,
+                ...(subjectKind ? { subjectKind } : {}),
+                generationModel: drawn.generated.model,
+                generationPrompt: prompt,
+              },
+            }
+          }
+          drawn = redrawn
+          prompt = promptFor(true)
+          firstRefusal = sketchRead
+          redraw = { outcome: 'passed' }
+        }
+      }
       // ENG-1358 (Andre, 20 Oct) — a photo-style picture ships only when the probe READ it clean: no
-      // people, no signs or written text, no buildings or places. Flagged, or unread for any reason, it
+      // people, no invented writing (ENG-2233: the slide's named place or a thing's own mark is allowed). Flagged, or unread for any reason, it
       // is drawn ONCE as an illustration (ENG-476's prompt) in its place, checked for a figure as any
       // illustration is; with no time for that, the slide has no picture. Never shipped unread.
       let photoStyleCheck: PhotoStylePictureCheck | undefined
@@ -1778,6 +1835,8 @@ export async function resolveAiAsset(params: {
         ...(figureCheck?.status === 'clear' && figureCheck.incidentalFigure ? [GENERATED_INCIDENTAL_FIGURE_KEPT] : []),
         // The illustration in its place refused for a figure too: the slide has no picture (review, 20 Oct).
         ...(illustratedInstead ? [figureCheck?.status === 'figure' ? PHOTO_STYLE_PICTURE_REFUSED : PHOTO_STYLE_PICTURE_ILLUSTRATED] : []),
+        // ENG-2233 — a review note: the photo-style picture shows a named place or a thing's own mark, AI-made.
+        ...(!illustratedInstead && photoStyleCheck?.status === 'clear' && photoStyleCheck.named ? [AI_PICTURE_NAMED_SUBJECT_CODE] : []),
       ]
       if (figureCheck?.status === 'figure') {
         // The first prod run must be readable from the log line, not only from the row.
@@ -2182,7 +2241,7 @@ export async function loadHtmlCarouselContext(
   // A caller replaying a stored render (exports, Canva) reads no lessons: it takes the lessons that
   // render recorded, so the replay lays the slides out exactly as they were painted.
   const replayedRender = options.assetResolution === 'stored_only' ? options.semanticAssignmentSource : undefined
-  const lessonPhotoOnlyIds = formatIntent?.photoPolicy === 'illustrations_only'
+  const lessonPhotoOnlyIds = photoPolicyIsIllustrations(formatIntent?.photoPolicy)
     ? []
     : options.assetResolution === 'stored_only'
       ? recordedNoIllustrationsLessons(replayedRender)
@@ -2257,7 +2316,7 @@ export async function loadHtmlCarouselContext(
   photoPolicy = photoPolicyAfterLatestAsk(photoPolicy, askingPhotoRequests)
   // ENG-761 — "illustrations only": no photo is tried (cited, web-found or the operator's), the
   // matcher and the web photo search are skipped, every story slide takes a generated picture.
-  const illustrationsOnly = photoPolicy === 'illustrations_only'
+  const illustrationsOnly = photoPolicyIsIllustrations(photoPolicy)
   // ENG-1820 (4/4) — a deck made from a pasted YouTube video gets stills from that video, taken at the
   // moments its exact quotes were said. Started as soon as an illustrations-only ask is ruled out (so
   // such a deck never pays for one), hard-stopped so the painter keeps its window; an export only
@@ -3401,6 +3460,7 @@ export async function loadHtmlCarouselContext(
       protectedPersonNames: requirement?.identityEntities ?? [],
       subjectKind: requirement?.kind,
       allowRealPeople,
+      ...(photoPolicy === 'illustrations_with_people' ? { personSketch: true } : {}),
       // ENG-889 — the figure ban is the slide's own (ENG-723's piece-wide ban is retired), and only
       // for a CONFIRMED person: a figure on a slide about a place cannot be read as anyone.
       personConfirmed: (requirement?.personEntities?.length ?? 0) > 0,
@@ -3426,7 +3486,13 @@ export async function loadHtmlCarouselContext(
       // ENG-1358 — photographic for every deck but "illustrations only" (after ENG-1162's later photo
       // ask) and a "no illustrations" deck, whose allowed artwork (ENG-917) stays illustrated.
       pictureRegister: noPhotoPictureRegister({ photoPolicy, noIllustrations }),
-    }).finally(() => {
+    }).then((resolved) => (
+      // ENG-2233 PR B — a drawn picture of a slide naming a real person, on a deck that asked for them drawn: noted for review.
+      photoPolicy === 'illustrations_with_people' && resolved.asset.assetType === 'ai_fallback' && (requirement?.personEntities?.length ?? 0) > 0
+        && !(resolved.asset.reasonCodes ?? []).includes(GENERATED_FIGURE_REDRAWN)
+        ? { ...resolved, asset: { ...resolved.asset, reasonCodes: [...(resolved.asset.reasonCodes ?? []), REQUESTED_PERSON_SKETCH_CODE] } }
+        : resolved
+    )).finally(() => {
       pictureMs[pictureIndex] = Date.now() - pictureStartedAt
     })
   })

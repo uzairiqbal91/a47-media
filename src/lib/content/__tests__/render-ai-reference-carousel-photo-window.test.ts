@@ -14,6 +14,10 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { CarouselRenderInput, CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
 
 const serviceStorage = vi.hoisted(() => ({ download: vi.fn(), from: vi.fn() }))
+// ENG-2241 — the deck's picture plan has its own tests (carousel-picture-plan.test.ts); here it plans nothing
+// unless a test says otherwise.
+const planMocks = vi.hoisted(() => ({ plan: vi.fn() }))
+vi.mock('@/lib/content/carousel-picture-plan', () => ({ planCarouselPictures: (...args: unknown[]) => planMocks.plan(...args) }))
 vi.mock('@/lib/supabase/service', () => ({ createServiceClient: async () => ({ storage: { from: serviceStorage.from } }) }))
 
 const mocks = vi.hoisted(() => ({
@@ -185,6 +189,12 @@ function setup(options: {
   operatorAsk?: true
   /** The cover photo's credit (a Commons CC BY-SA photo, say). */
   coverCredit?: string
+  /** ENG-2233 PR B — slide 2's generated story picture is a requested sketch of the person it names. */
+  secondSketch?: true
+  /** ENG-2241 — what the photo desk said the cover's photo shows. */
+  coverRationale?: string
+  /** ENG-2241 — the cover's photo is the operator's own (its rationale is stock words). */
+  coverOperatorPhoto?: true
   /** The STYLE reference's pixels (default: a two-colour photo on the top 60% over a flat panel). */
   reference?: Buffer
   /** More than one style reference: each routed to its own slide. */
@@ -212,7 +222,8 @@ function setup(options: {
       ...(options.coverExtras ? { extraResolvedImageUrls: options.coverExtras.map((bytes) => `data:image/png;base64,${bytes.toString('base64')}`) } : {}),
       asset: {
         assetType: 'real_photo', reasonCode: 'web_search_relevant_image', sourceUrl: 'https://news.example/blue-line', credit: options.coverCredit ?? 'Photo: news.example',
-        candidateId: 'visual-search-image-1', reasonCodes: ['web_photo_placed'],
+        candidateId: 'visual-search-image-1', reasonCodes: options.coverOperatorPhoto ? ['operator_supplied_photo'] : ['web_photo_placed'],
+        ...(options.coverRationale ? { rationale: options.coverRationale } : {}),
         ...(options.coverExtras
           ? { extraPhotos: options.coverExtras.map((_, index) => ({ imageUrl: `https://cdn.example/still-${index + 1}.jpg`, sourceUrl: `https://youtu.be/v?t=${index + 1}`, credit: 'Still from Aurum Story (YouTube)', candidateId: `video-still-${index + 1}` })) }
           : {}),
@@ -230,7 +241,7 @@ function setup(options: {
             photoDesk: { outcome: 'placed', candidate_id: 'visual-search-image-2', source_url: 'https://news.example/blue-line-2', scores: { total: 0.9, semantic: 0.9, entity: 0.2, same_event: true }, checks: {}, checks_passed: ['size', 'sharpness'] },
           }
         : options.second === 'story'
-        ? { assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match', imageRegister: 'illustration' }
+        ? { assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match', imageRegister: 'illustration', ...(options.secondSketch ? { reasonCodes: ['illustrations_by_request', 'requested_person_sketch'] } : {}) }
         : options.second === 'artwork'
         ? { assetType: 'typographic_fallback', reasonCode: 'no_semantic_image_match', reasonCodes: [PHOTO_DESK_NO_PHOTO_ARTWORK, ...(options.secondCodes ?? [])], ...(options.secondFigureBan ? { figureBan: 'slide' } : {}) }
         : { assetType: 'typographic_fallback', reasonCode: 'layout_has_no_picture' },
@@ -319,6 +330,7 @@ beforeEach(() => {
   // otherwise: an unread paint never beats the paint standing (review, 1 Oct).
   vi.stubEnv('OPENROUTER_API_KEY', 'test-key')
   mocks.words.mockResolvedValue({ status: 'match', cutAtEdge: [] })
+  planMocks.plan.mockResolvedValue({ status: 'skipped', bySlide: new Map() })
   mocks.createVariant.mockResolvedValue({ id: 'variant-w', status: 'rendering' })
   mocks.completeVariant.mockImplementation(async (params: { status: string; imageUrls: string[] }) => ({ id: 'variant-w', method: 'ai_reference', status: params.status, imageUrls: params.imageUrls }))
   // A once-value a failed test left queued never reaches the next one.
@@ -329,7 +341,7 @@ beforeEach(() => {
   mocks.probeAt.mockResolvedValue({ status: 'unavailable', reason: 'not configured in this test' })
   // ENG-1358 — a clean read by default (a made picture, no people, signs or buildings): an unread
   // photographic paint never ships, so the tests that need one say so.
-  mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'generated_illustration', confidence: 0.9, area: 0.6, photoreal: false, people: false, signage: false, buildings: false })
+  mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'generated_illustration', confidence: 0.9, area: 0.6, photoreal: false, people: false, signage: false, buildings: false, writing: false })
   mocks.figure.mockResolvedValue({ status: 'clear', confidence: 0.9 })
   // ENG-976 — a stored deck anchor (a repaint's anchor) is there to read; nothing else is.
   mocks.download.mockImplementation(async (url: string) => (url === LOGO_URL
@@ -385,7 +397,7 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
   it('ENG-1938 — the painter drew a photo-like person outside the window: the paint is refused, the template places the real photo', async () => {
     setup({})
     // What the painter drew around our photo (our photo greyed out) reads as a photo of people.
-    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.4, photoreal: true, people: true, signage: false, buildings: false })
+    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.4, photoreal: true, people: true, signage: false, buildings: false, writing: false })
     const { slides } = await render()
     expect(slides[0].reason_codes).toEqual(expect.arrayContaining(['html_fallback', 'photo_placed_in_template', 'photo_window_painted_people']))
     expect(slides[0].reason_codes).not.toContain('photo_window_gate_failed')
@@ -1529,6 +1541,44 @@ describe('staging 29 Sep — an artwork slide must read as made, photo ask or no
     expect(slides[1].style_media).toMatchObject({ made_picture: { kind: 'photographic' } })
   })
 
+  it('ENG-2233 PR B — a style set whose pictures are all drawings: the no-photo slides are drawn too, and no photo-style plan is made', async () => {
+    setup({ second: 'artwork', noAsk: true, moreArtwork: 1 })
+    const drawn = { status: 'found', mediaType: 'generated_illustration', confidence: 0.95, area: 0.53, photoreal: false }
+    mocks.probeAt.mockResolvedValue(drawn)
+    mocks.probe.mockResolvedValue(drawn)
+    const { completed, slides } = await render()
+    expect(promptOf(artworkCall())).toContain('PAINTED ARTWORK, NOT A PHOTOGRAPH')
+    expect(promptOf(artworkCall())).not.toContain(PHOTO_DESK_PHOTOGRAPHIC_RULE)
+    expect((optionsOf(artworkCall()) as WithNote).closingNote).toBe(PHOTO_DESK_ARTWORK_CLOSING_NOTE)
+    expect(slides[1].style_media).toMatchObject({ made_picture: { kind: 'artwork', reads_as_photo: false } })
+    expect(slides[1].reason_codes).not.toContain('ai_picture_named_subject')
+    expect(planMocks.plan).not.toHaveBeenCalled()
+    expect(completed.renderMetadata.style_set_pictures).toMatchObject({ drawn: true, references: 1, read: 1 })
+  })
+
+  it('ENG-2233 PR B — a photographic style set, or one the probe cannot read, keeps photo-style pictures', async () => {
+    setup({ second: 'artwork', noAsk: true })
+    mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.53, photoreal: true })
+    let { completed } = await render()
+    expect(promptOf(artworkCall())).toContain(PHOTO_DESK_PHOTOGRAPHIC_RULE)
+    expect(completed.renderMetadata.style_set_pictures).toMatchObject({ drawn: false, read: 1 })
+
+    vi.clearAllMocks()
+    setup({ second: 'artwork', noAsk: true })
+    mocks.probeAt.mockResolvedValue({ status: 'unavailable', reason: 'timeout' })
+    ;({ completed } = await render())
+    expect(promptOf(artworkCall())).toContain(PHOTO_DESK_PHOTOGRAPHIC_RULE)
+    expect(completed.renderMetadata.style_set_pictures).toMatchObject({ drawn: false, read: 0 })
+  })
+
+  it('ENG-2233 PR B — "no illustrations" wins over a drawn style set: the set is not even read for it', async () => {
+    setup({ second: 'artwork' })
+    mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'generated_illustration', confidence: 0.95, area: 0.53, photoreal: false })
+    const { completed } = await render()
+    expect(promptOf(artworkCall())).toContain(PHOTO_DESK_PHOTOGRAPHIC_RULE)
+    expect(completed.renderMetadata).not.toHaveProperty('style_set_pictures')
+  })
+
   it('no photo ask ("illustrations only"): the painter is told again after the STYLE description, and a photoreal result is held for review', async () => {
     // ENG-1358 / ENG-2038 — the illustrated artwork register is "illustrations only" alone now (no longer "no illustrations").
     setup({ second: 'artwork', noAsk: true, illustrationsOnly: true })
@@ -1614,7 +1664,7 @@ describe('ENG-1358 — the photo desk\'s no-photo slide is a photo-style picture
 
   it('painted with the photographic rules and last word; a photo-like read of a thing ships, labelled', async () => {
     setup({ second: 'artwork', noAsk: true })
-    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.5, photoreal: true, people: false, signage: false, buildings: false })
+    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.5, photoreal: true, people: false, signage: false, buildings: false, writing: false })
     const { slides } = await render()
     const prompt = promptOf(artworkCall())
     expect(prompt).toContain(PHOTO_DESK_PHOTOGRAPHIC_RULE)
@@ -1631,15 +1681,144 @@ describe('ENG-1358 — the photo desk\'s no-photo slide is a photo-style picture
     expect(slides[0]).not.toHaveProperty('picture_register')
   })
 
-  it('a photo-like read with a building buys the photographed-object repaint', async () => {
+  it('ENG-2233 — a photo-like read of a building or a thing\'s own mark ships, with the "AI picture of a named product or place" note', async () => {
     setup({ second: 'artwork', noAsk: true })
-    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.5, photoreal: true, people: false, signage: false, buildings: true })
+    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.5, photoreal: true, people: false, signage: true, buildings: true, writing: false, ownMark: true })
+    const { slides } = await render()
+    expect(slides[1]).not.toHaveProperty('picture_repaint')
+    expect(slides[1].reason_codes).toContain('ai_picture_named_subject')
+    expect(slides[1].reason_codes).not.toContain('painted_photoreal_people_or_signs')
+    expect(slides[1]).toMatchObject({ picture_register: 'photographic' })
+  })
+
+  it('ENG-2233 — a photo-like read with invented writing buys the photographic repaint', async () => {
+    setup({ second: 'artwork', noAsk: true })
+    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.5, photoreal: true, people: false, signage: false, buildings: false, writing: true })
     const { slides } = await render()
     expect(slides[1]).toMatchObject({ picture_repaint: { first: ['painted_photoreal_people_or_signs'] } })
     const tags = mocks.generate.mock.calls.map((call) => (optionsOf(call) as { usageTag?: string }).usageTag)
     expect(tags).toContain('carousel.photographic-repaint')
-    // Still a building after both repaints: text-only, so no photo-style label.
+    // Still writing after both repaints: text-only, so no photo-style label.
     expect(slides[1]).not.toHaveProperty('picture_register')
+  })
+
+  it('ENG-2233 — a read that does not say whether it shows writing is no read at all', async () => {
+    setup({ second: 'artwork', noAsk: true })
+    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.5, photoreal: true, people: false, signage: false, buildings: false })
+    const { slides } = await render()
+    expect(slides[1].reason_codes).not.toContain('ai_picture_named_subject')
+    expect(slides[1]).not.toMatchObject({ picture_register: 'photographic', style_media: { made_picture: { kind: 'photographic', reads_as_photo: true } } })
+  })
+})
+
+describe('ENG-2233 PR B — a requested sketch of a real person, carried as CONTENT', () => {
+  type WithNote = PaintOptions & { closingNote?: string }
+  const storyCall = () => mocks.generate.mock.calls.find((call) => promptOf(call).includes('Built for riders'))!
+
+  it('stays a drawing (its last word), and is noted for review', async () => {
+    setup({ second: 'story', secondSketch: true, noAsk: true, illustrationsOnly: true })
+    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'generated_illustration', confidence: 0.9, area: 0.6, photoreal: false, people: true })
+    const { slides } = await render()
+    expect((optionsOf(storyCall()) as WithNote).closingNote).toContain('THE PICTURE STAYS A HAND-DRAWN SKETCH')
+    expect(slides[1].reason_codes).toContain('requested_person_sketch')
+    expect(slides[1].reason_codes).not.toContain('painted_picture_unchecked')
+  })
+
+  it('a paint whose look cannot be read is held as unchecked, never shipped on the note alone', async () => {
+    setup({ second: 'story', secondSketch: true, noAsk: true, illustrationsOnly: true })
+    mocks.probe.mockResolvedValue({ status: 'unavailable', reason: 'media detector reply could not be read' })
+    const { slides } = await render()
+    expect(slides[1].reason_codes).toEqual(expect.arrayContaining(['requested_person_sketch', 'painted_picture_unchecked']))
+  })
+
+  it('a story picture that is no requested sketch gets neither', async () => {
+    setup({ second: 'story', noAsk: true, illustrationsOnly: true })
+    const { slides } = await render()
+    expect((optionsOf(storyCall()) as WithNote).closingNote ?? '').not.toContain('HAND-DRAWN SKETCH')
+    expect(slides[1].reason_codes).not.toContain('requested_person_sketch')
+  })
+})
+
+describe('ENG-2241 — each AI picture is planned with the deck\'s others before painting', () => {
+  type WithNote = PaintOptions & { closingNote?: string }
+  const noteOf = (text: string) => (optionsOf(mocks.generate.mock.calls.find((call) => promptOf(call).includes(text))!) as WithNote).closingNote ?? ''
+  const planned = new Map([[2, 'the Blue Line station platform at dusk'], [3, 'a Blue Line train carriage interior']])
+
+  it('asks once for the slides painting their own picture, told what the real photos show, and gives each its subject and the others\' as its last word', async () => {
+    setup({ second: 'artwork', noAsk: true, moreArtwork: 1 })
+    planMocks.plan.mockResolvedValue({ status: 'planned', bySlide: planned, ms: 900 })
+    const { completed, slides } = await render({ deckAnchor: true })
+    expect(planMocks.plan).toHaveBeenCalledTimes(1)
+    const asked = planMocks.plan.mock.calls[0][0] as { plan: number[]; shown: unknown[]; slides: Array<{ position: number }> }
+    expect(asked.plan).toEqual([2, 3])
+    expect(asked.slides.map((slide) => slide.position)).toEqual([1, 2, 3])
+    expect(noteOf('Built for riders')).toContain('THIS SLIDE\'S PICTURE: where STYLE shows a picture, it shows the Blue Line station platform at dusk')
+    expect(noteOf('Built for riders')).toContain('The other slides show a Blue Line train carriage interior: this picture is none of those')
+    expect(noteOf('Story point 3')).toContain('it shows a Blue Line train carriage interior')
+    expect(noteOf('Story point 3')).toContain('The other slides show the Blue Line station platform at dusk')
+    // The cover (a real photo) is never planned, and never told a plan.
+    expect((optionsOf(coverCalls()[0]) as WithNote).closingNote ?? '').not.toContain('THIS SLIDE\'S PICTURE')
+    expect(slides[1].planned_picture).toBe('the Blue Line station platform at dusk')
+    expect(slides[2].planned_picture).toBe('a Blue Line train carriage interior')
+    expect(completed.renderMetadata.picture_plan).toEqual({
+      status: 'planned', asked: [2, 3], ms: 900,
+      subjects: { 2: 'the Blue Line station platform at dusk', 3: 'a Blue Line train carriage interior' },
+    })
+  })
+
+  it('a real photo\'s description is what the plan steers clear of (the painter is told only the planned subjects)', async () => {
+    setup({ second: 'artwork', noAsk: true, coverRationale: 'A photo of the Blue Line train at Mirdif station.' })
+    planMocks.plan.mockResolvedValue({ status: 'planned', bySlide: new Map([[2, 'the Blue Line control room']]) })
+    await render({ deckAnchor: true })
+    expect((planMocks.plan.mock.calls[0][0] as { plan: number[]; shown: unknown[] })).toMatchObject({
+      plan: [2], shown: [{ position: 1, shows: 'A photo of the Blue Line train at Mirdif station.' }],
+    })
+    expect(noteOf('Built for riders')).toContain('it shows the Blue Line control room')
+    expect(noteOf('Built for riders')).not.toContain('Mirdif station')
+  })
+
+  it('an operator\'s own photo carries stock words, not what it shows: it is never listed as shown', async () => {
+    setup({ second: 'artwork', noAsk: true, moreArtwork: 1, coverRationale: 'The operator asked for this photo on slide 1.', coverOperatorPhoto: true })
+    await render({ deckAnchor: true })
+    expect((planMocks.plan.mock.calls[0][0] as { shown: unknown[] }).shown).toEqual([])
+  })
+
+  it('one slide to plan and no real photo described: nothing to keep apart, no plan', async () => {
+    setup({ second: 'artwork', noAsk: true })
+    const { completed } = await render({ deckAnchor: true })
+    expect(planMocks.plan).not.toHaveBeenCalled()
+    expect(completed.renderMetadata).not.toHaveProperty('picture_plan')
+    expect(noteOf('Built for riders')).not.toContain('THIS SLIDE\'S PICTURE')
+  })
+
+  it('a failed plan paints as before, and the record says why', async () => {
+    setup({ second: 'artwork', noAsk: true, moreArtwork: 1 })
+    planMocks.plan.mockResolvedValue({ status: 'failed', bySlide: new Map(), ms: 12000, error: 'timeout' })
+    const { completed, slides } = await render({ deckAnchor: true })
+    expect(noteOf('Built for riders')).not.toContain('THIS SLIDE\'S PICTURE')
+    expect(slides[1]).not.toHaveProperty('planned_picture')
+    expect(completed.renderMetadata.picture_plan).toEqual({ status: 'failed', asked: [2, 3], ms: 12000, error: 'timeout' })
+  })
+
+  it('an illustrations-only deck is not planned (its pictures are drawn, not the photographic subject)', async () => {
+    setup({ second: 'artwork', noAsk: true, illustrationsOnly: true, moreArtwork: 1 })
+    await render({ deckAnchor: true })
+    expect(planMocks.plan).not.toHaveBeenCalled()
+  })
+
+  it('a repeat repaint is told its repeat brief, never the plan that repeated', async () => {
+    setup({ second: 'artwork', noAsk: true, moreArtwork: 1 })
+    planMocks.plan.mockResolvedValue({ status: 'planned', bySlide: planned })
+    mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
+    mocks.repeats
+      .mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [2, 3], subject: 'a train' }], unrelated: [], pictures: [] })
+      .mockResolvedValueOnce({ status: 'checked', repeats: [], unrelated: [], pictures: [] })
+    await render({ deckAnchor: true })
+    const story3 = mocks.generate.mock.calls.filter((call) => promptOf(call).includes('Story point 3'))
+    expect(story3).toHaveLength(2)
+    expect((optionsOf(story3[0]) as WithNote).closingNote).toContain('THIS SLIDE\'S PICTURE')
+    expect((optionsOf(story3[1]) as WithNote).closingNote).toContain('LAST WORD ON THIS SLIDE\'S PICTURE')
+    expect((optionsOf(story3[1]) as WithNote).closingNote).not.toContain('THIS SLIDE\'S PICTURE: where STYLE')
   })
 })
 

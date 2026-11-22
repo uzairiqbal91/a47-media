@@ -14,9 +14,9 @@ export function resolveOperatorSlidePhotos(
   const refs = readOperatorPhotoRefs(raw)
   if (!refs) return undefined
   // ENG-761 — "illustrations only" and "put this photo on the slide" cannot both be honoured.
-  if (photoPolicy === 'illustrations_only') {
+  if (photoPolicy === 'illustrations_only' || photoPolicy === 'illustrations_with_people') {
     throw new Error(
-      'photo_policy "illustrations_only" and slide_photos contradict each other, so the piece was NOT generated. '
+      `photo_policy "${photoPolicy}" and slide_photos contradict each other, so the piece was NOT generated. `
       + 'Ask the operator which they want: their photo placed on the slides (omit photo_policy), or every '
       + 'slide illustrated (omit slide_photos). Do NOT pick for them.',
     )
