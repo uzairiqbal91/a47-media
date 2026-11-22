@@ -4013,6 +4013,9 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
  */
 const QA_INFORMATIONAL_REASONS: ReadonlySet<string> = new Set(['workspace_logo_omitted_by_style', 'workspace_logo_stamped'])
 
+/** ENG-2231 — holds about a real person that a whole-slide render must still show (it lists no slides). */
+const WHOLE_SLIDE_RENDER_ALERTS: ReadonlySet<string> = new Set(['ai_person_likeness', 'ai_image_label_failed', 'picture_note_person_unconfirmed'])
+
 function reasonGuidance(reason: string): { label: string; detail: string } {
   return QA_REASON_GUIDANCE[reason] ?? {
     label: reason.replaceAll('_', ' '),
@@ -4211,10 +4214,19 @@ function CarouselQaDetails({
           </div>
 
           {!measured ? (
-            <p className="type-micro text-muted-foreground">
-              This render draws each slide whole, so there are no per-slide measurements to show.
-              Compare the slides against the reference and check the wording before approving.
-            </p>
+            <>
+              {/* ENG-2231 — a whole-slide render has no per-slide list, so the person holds show here. */}
+              {qa.reasonCodes.filter((reason) => WHOLE_SLIDE_RENDER_ALERTS.has(reason)).map((reason) => (
+                <div key={reason} className="rounded-md bg-warning/[0.08] p-2 text-warning">
+                  <p className="font-medium">{reasonGuidance(reason).label}</p>
+                  <p className="mt-0.5 type-body-xs opacity-80">{reasonGuidance(reason).detail}</p>
+                </div>
+              ))}
+              <p className="type-micro text-muted-foreground">
+                This render draws each slide whole, so there are no per-slide measurements to show.
+                Compare the slides against the reference and check the wording before approving.
+              </p>
+            </>
           ) : measured.slides.map((slide) => (
             <div key={slide.position} className="rounded-lg border border-border p-3">
               <div className="flex items-center justify-between gap-2">
