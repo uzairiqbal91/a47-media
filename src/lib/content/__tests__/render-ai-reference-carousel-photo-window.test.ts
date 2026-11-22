@@ -112,6 +112,7 @@ import {
   paintedTypeTooSmall,
   loadRepaintSource,
   renderAiReferenceCarouselForRun,
+  styleSetHeadlineForcedForTests,
 } from '@/lib/content/render-ai-reference-carousel'
 import { PHOTO_DESK_NO_PHOTO_ARTWORK } from '@/lib/content/carousel-photo-desk'
 import { COVER_WORDS_HARD_TO_READ_CODE, SLIDE_WORDS_HARD_TO_READ_CODE } from '@/lib/content/carousel-cover-readability'
@@ -3639,6 +3640,50 @@ describe('ENG-2133 — a painted slide set much smaller than its STYLE reference
       expect(mocks.composeAtSize.mock.calls[0][0]).toMatchObject({ headlineSizePx: 71 })
       expect(slides[1].headline_match).toEqual({ status: 'matched', target_source: 'painted_siblings', median_cap_px: 50, wanted_px: 71, to_px: 71 })
       expect(slides[1]).toMatchObject({ headline_matched_to_paint: { from_px: 40, to_px: 71, painted_median_cap_px: 50 } })
+    })
+
+    it('ENG-2207 staging test switch — honoured only on a Vercel preview, for the one workspace it names', () => {
+      const on = { A47_FORCE_STYLE_SET_HEADLINE_WORKSPACE: 'workspace-w', VERCEL_ENV: 'preview' } as unknown as NodeJS.ProcessEnv
+      expect(styleSetHeadlineForcedForTests('workspace-w', on)).toBe(true)
+      expect(styleSetHeadlineForcedForTests('workspace-w', { ...on, A47_FORCE_STYLE_SET_HEADLINE_WORKSPACE: ' workspace-w ' })).toBe(true)
+      // Production, a local run or script (no VERCEL_ENV), another workspace, the switch unset or blank: off.
+      expect(styleSetHeadlineForcedForTests('workspace-w', { ...on, VERCEL_ENV: 'production' })).toBe(false)
+      expect(styleSetHeadlineForcedForTests('workspace-w', { A47_FORCE_STYLE_SET_HEADLINE_WORKSPACE: 'workspace-w' } as unknown as NodeJS.ProcessEnv)).toBe(false)
+      expect(styleSetHeadlineForcedForTests('workspace-other', on)).toBe(false)
+      expect(styleSetHeadlineForcedForTests('workspace-w', { VERCEL_ENV: 'preview' } as unknown as NodeJS.ProcessEnv)).toBe(false)
+      expect(styleSetHeadlineForcedForTests('workspace-w', { ...on, A47_FORCE_STYLE_SET_HEADLINE_WORKSPACE: '  ' })).toBe(false)
+      expect(styleSetHeadlineForcedForTests(null, on)).toBe(false)
+    })
+
+    it('ENG-2207 staging test switch — on: measured painted siblings count as unread, so the style set\'s target; the ratio still reads them', async () => {
+      vi.stubEnv('VERCEL_ENV', 'preview')
+      vi.stubEnv('A47_FORCE_STYLE_SET_HEADLINE_WORKSPACE', 'workspace-w')
+      await deck({ three: 50, four: 50 })
+      mocks.composeFallback.mockResolvedValueOnce(composed(40))
+      mocks.composeAtSize.mockResolvedValueOnce(matchedResult(100))
+      const { slides, completed } = await render({ deckAnchor: true })
+      expect(slides[2].text_geometry).toMatchObject({ headline_cap_px: 50, target_headline_cap_px: 70 })
+      expect(mocks.composeAtSize.mock.calls[0][0]).toMatchObject({ headlineSizePx: 100 })
+      // 50 / 70 measured on slides 3 and 4: under 1, held at 1.
+      expect(slides[1].headline_match).toEqual({
+        status: 'matched', target_source: 'style_set', median_cap_px: 70, style_set_cap_px: 70, scale_ratio: 1, ratio_from_slides: [3, 4],
+        wanted_px: 100, to_px: 100, forced_for_test: true,
+      })
+      expect(slides[1]).not.toHaveProperty('headline_matched_to_paint')
+      expect(completed.renderMetadata).not.toHaveProperty('template_headline_match')
+    })
+
+    it.each([
+      { when: 'on production', env: { VERCEL_ENV: 'production', A47_FORCE_STYLE_SET_HEADLINE_WORKSPACE: 'workspace-w' } },
+      { when: 'for another workspace', env: { VERCEL_ENV: 'preview', A47_FORCE_STYLE_SET_HEADLINE_WORKSPACE: 'workspace-other' } },
+      { when: 'unset', env: { VERCEL_ENV: 'preview', A47_FORCE_STYLE_SET_HEADLINE_WORKSPACE: '' } },
+    ])('ENG-2207 staging test switch — off $when: the painted siblings win as always', async ({ env }: { env: Record<string, string> }) => {
+      for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value)
+      await deck({ three: 50, four: 50 })
+      mocks.composeFallback.mockResolvedValueOnce(composed(40))
+      mocks.composeAtSize.mockResolvedValueOnce(matchedResult(71))
+      const { slides } = await render({ deckAnchor: true })
+      expect(slides[1].headline_match).toEqual({ status: 'matched', target_source: 'painted_siblings', median_cap_px: 50, wanted_px: 71, to_px: 71 })
     })
 
     it('never touches a slide whose words took the plain page, and says so', async () => {
