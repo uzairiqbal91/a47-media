@@ -137,6 +137,11 @@ export interface CarouselSlideAssetDecision {
    */
   personLikeness?: { names: string[]; depiction: import('@/lib/content/no-photo-picture-subject').PersonLikenessDepiction }
   /**
+   * ENG-2231 PR B — the likeness was refused by its image model and made by a second one (the one exception to
+   * "a refusal is never shopped to another vendor"). Recording only.
+   */
+  likenessModelFallback?: import('@/lib/ai/likeness-second-model').LikenessModelFallback
+  /**
    * ENG-825 — why a generated content picture failed (`reasonCode: 'ai_generation_failed'`): the
    * error class, a short sanitized detail, and the provider/model whose failure decided it. The
    * class is also in `reasonCodes` as `picture_failed_<class>`. Recording only.

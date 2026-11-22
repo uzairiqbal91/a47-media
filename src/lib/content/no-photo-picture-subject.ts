@@ -60,6 +60,11 @@ export const AI_PERSON_LIKENESS_CODE = 'ai_person_likeness'
 export const PICTURE_NOTE_PERSON_UNCONFIRMED_CODE = 'picture_note_person_unconfirmed'
 /** ENG-2231 — a likeness slide whose small "AI-generated image" label could not be stamped. */
 export const AI_IMAGE_LABEL_FAILED_CODE = 'ai_image_label_failed'
+/**
+ * ENG-2231 PR B — a review NOTE, never a hold: every image model refused to make the person (or the second had no
+ * time), so the slide shows no person and no longer carries `ai_person_likeness`.
+ */
+export const AI_PERSON_LIKENESS_REFUSED_CODE = 'ai_person_likeness_refused'
 
 /** ENG-2231 — how the likeness is made: photo-real on a photographic deck, drawn on a drawn one. */
 export type PersonLikenessDepiction = 'photo_real' | 'drawn'

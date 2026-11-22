@@ -51,6 +51,8 @@ const ADVERSE_ASSET_REASON_CODES = new Set([
   'ai_image_label_failed',
   // ENG-2231 review — the picture note names someone nobody could confirm is or is not a real person.
   'picture_note_person_unconfirmed',
+  // ENG-2231 PR B — a note: every image model refused to make the person, so the slide shows no person.
+  'ai_person_likeness_refused',
 ])
 
 const HARD_CAROUSEL_QA_REASON_CODES = new Set([
