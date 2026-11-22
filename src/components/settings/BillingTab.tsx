@@ -43,10 +43,12 @@ import {
   usageTimesFree,
   usageVsFreeLabel,
   type ExtraUsageAmountUsd,
+  type BillingInterval,
   type PaidPlan,
 } from '@/lib/billing/plans'
 import type { BillingStatus } from '@/lib/billing/status-types'
 import { PlainButton } from '@/components/ui/plain-button'
+import { Chip } from '@/components/ui/chip'
 import { setAnalyticsPlan, trackEvent, trackEventOnce } from '@/lib/analytics/gtag'
 import { PLANS as PRICING_PLANS } from '@/components/pricing/pricing-content'
 
@@ -126,6 +128,8 @@ export function BillingTab() {
   const [billing, setBilling] = useState<BillingStatus | null>(null)
   const [loadError, setLoadError] = useState(false)
   // ENG-2251: "See plans" links arrive with ?plan=editor, so that plan is already picked.
+  // ENG-2257: monthly, or yearly at 2 months free.
+  const [billingInterval, setBillingInterval] = useState<BillingInterval>('month')
   const [selectedPlan, setSelectedPlan] = useState<PaidPlan | null>(() => {
     // Not on the way back from Stripe: its success URL also carries ?plan= (ENG-2252).
     if (searchParams.get('success') || searchParams.get('cancelled')) return null
@@ -235,7 +239,10 @@ export function BillingTab() {
   const selected = selectedPlan ? paidPlanInfo(selectedPlan) : null
   // ENG-2255: the wall offer, when the server says it is open for this person.
   const wallOffer = !hasPlan ? billing?.wallOffer ?? null : null
-  const offerApplies = Boolean(wallOffer && selected?.plan === WALL_OFFER_PLAN)
+  // The offer halves the first MONTH, so it applies to monthly Editor only.
+  const offerApplies = Boolean(wallOffer && selected?.plan === WALL_OFFER_PLAN && billingInterval === 'month')
+  const yearly = billingInterval === 'year'
+  const priceFor = (p: { monthlyCents: number; yearlyCents: number | null }) => (yearly && p.yearlyCents ? p.yearlyCents : p.monthlyCents)
 
   return (
     <div className="flex flex-col gap-6">
@@ -266,7 +273,7 @@ export function BillingTab() {
         ) : hasPlan && currentPlan ? (
           <div className="flex flex-col gap-3">
             <p className="text-base text-foreground">
-              <span className="font-semibold">{currentPlan.label}</span> · {usd(currentPlan.monthlyCents)} a month · about {usageTimesFree(currentPlan.plan)}× the usage of Free
+              <span className="font-semibold">{currentPlan.label}</span> · {billing?.billingInterval === 'year' && currentPlan.yearlyCents ? `${usd(currentPlan.yearlyCents)} a year` : `${usd(currentPlan.monthlyCents)} a month`} · about {usageTimesFree(currentPlan.plan)}× the usage of Free
             </p>
             {billing?.planState === 'paused' ? (
               <p role="alert" className="text-sm text-destructive">
@@ -292,7 +299,7 @@ export function BillingTab() {
               <p className="text-base text-foreground"><span className="font-semibold">Free</span> · a little usage every week</p>
             )}
             <p className="text-sm text-muted-foreground">
-              One plan per person, billed monthly. Your week starts the day your plan starts.{' '}
+              One plan per person, billed monthly or yearly (2 months free). Your week starts the day your plan starts.{' '}
               <Link href="/pricing" className="font-medium underline underline-offset-2">Compare plans</Link>
             </p>
             {wallOffer && (
@@ -310,6 +317,20 @@ export function BillingTab() {
                 </p>
               </div>
             )}
+            <div role="radiogroup" aria-label="Billing" className="flex gap-2">
+              {(['month', 'year'] as const).map((value) => (
+                <Chip
+                  key={value}
+                  kind="option"
+                  role="radio"
+                  aria-checked={billingInterval === value}
+                  selected={billingInterval === value}
+                  onClick={() => { setBillingInterval(value); setError(null) }}
+                >
+                  {value === 'month' ? 'Monthly' : 'Yearly · 2 months free'}
+                </Chip>
+              ))}
+            </div>
             <ul role="list" aria-label="Plans" className="grid gap-3 sm:grid-cols-3">
               {OFFERED_PLANS.map((p) => (
                 <li key={p.plan} className="min-w-0">
@@ -325,7 +346,7 @@ export function BillingTab() {
                     )}
                   >
                     <span className="font-semibold text-foreground">{p.label}</span>
-                    <span className="font-sans text-2xl font-bold tabular-nums text-foreground">{usd(p.monthlyCents)}<span className="text-sm font-normal text-muted-foreground"> /month</span></span>
+                    <span className="font-sans text-2xl font-bold tabular-nums text-foreground">{usd(priceFor(p))}<span className="text-sm font-normal text-muted-foreground"> {yearly && p.yearlyCents ? '/year' : '/month'}</span></span>
                     {weeklyExamplesLabel(p.label) && <span className="text-sm text-foreground">{weeklyExamplesLabel(p.label)}</span>}
                     <span className="text-sm text-muted-foreground">{usageVsFreeLabel(p.plan)}</span>
                   </PlainButton>
@@ -338,12 +359,18 @@ export function BillingTab() {
                   type="button"
                   className="min-h-11"
                   disabled={busy !== null}
-                  onClick={() => void go('plan', '/api/checkout/session', { kind: 'plan', plan: selected.plan, ...(offerApplies ? { offer: 'wall' } : {}) }, () => {
+                  onClick={() => void go('plan', '/api/checkout/session', {
+                    kind: 'plan',
+                    plan: selected.plan,
+                    ...(yearly ? { interval: 'year' } : {}),
+                    ...(offerApplies ? { offer: 'wall' } : {}),
+                  }, () => {
                     // Only once Stripe gave a checkout page, so a refused checkout is not counted.
                     trackEvent('begin_checkout', {
                       plan: selected.plan,
-                      value: (offerApplies ? wallOfferFirstMonthCents() : selected.monthlyCents) / 100,
+                      value: (offerApplies ? wallOfferFirstMonthCents() : priceFor(selected)) / 100,
                       currency: 'USD',
+                      interval: billingInterval,
                       ...(offerApplies ? { offer: 'wall' } : {}),
                     })
                   })}
@@ -352,7 +379,9 @@ export function BillingTab() {
                     ? 'Opening checkout…'
                     : offerApplies
                       ? `Continue to secure payment — ${usd(wallOfferFirstMonthCents())} first month`
-                      : `Continue to secure payment — ${usd(selected.monthlyCents)}/month`}
+                      : yearly
+                        ? `Continue to secure payment — ${usd(priceFor(selected))}/year`
+                        : `Continue to secure payment — ${usd(selected.monthlyCents)}/month`}
                 </Button>
                 {!offerApplies && <p className="text-sm text-muted-foreground">{PROMO_CODE_HINT}</p>}
               </div>

@@ -88,6 +88,12 @@ export function priceLabel(plan: Plan) {
   return `$${plan.price}`
 }
 
+/** ENG-2257: "or $490 a year (2 months free)" under a paid plan's monthly price. */
+export function yearlyLabel(plan: Plan): string | null {
+  if (plan.price <= 0) return null
+  return `or $${(plan.price * 10).toLocaleString('en-US')} a year (2 months free)`
+}
+
 // The brief's sentence, kept for the JSON-LD and anyone reading the HTML without styles.
 export const EVERY_PLAN_INCLUDES =
   'AI video (Seedance, Kling, MiniMax), AI images (Nano Banana Pro, Seedream 5.0 Pro, GPT Image 2.5), voiceovers in sixteen voices, scene sound, and twelve camera moves.'
@@ -105,7 +111,7 @@ export const RUNS_ON = [
 export const USAGE = [
   { title: 'Weekly refresh', body: 'Your usage resets every seven days, counted from the day your plan started. Unused usage does not carry over.' },
   { title: 'If you run out', body: 'Upgrade to a higher plan, or wait for your weekly refresh.' },
-  { title: 'Monthly billing', body: 'Plans are paid monthly in USD. If you cancel, you keep your plan until the end of the month you paid for.' },
+  { title: 'Monthly or yearly', body: 'Pay monthly, or yearly and get 2 months free. Prices are in USD. If you cancel, you keep your plan until the end of the period you paid for.' },
 ]
 
 // Fish, 19 Oct: the FAQs speak to the reader ("you"). The page calls the self-serve product A47 Creator Suite
@@ -126,7 +132,7 @@ export const FAQ = [
   },
   {
     q: 'Can I cancel A47 Creator Suite at any time?',
-    a: 'Yes. Plans are billed monthly with no annual commitment. If you cancel, you keep your plan until the end of the month you paid for.',
+    a: 'Yes. Pay monthly, or yearly with 2 months free. If you cancel, you keep your plan until the end of the month or year you paid for.',
   },
   {
     q: 'How does Mission Control pricing work?',

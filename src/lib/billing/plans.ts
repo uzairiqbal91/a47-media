@@ -9,11 +9,19 @@ import { PLAN_WEEKLY_LIMIT_CENTS, type UsagePlan } from '@/lib/usage/prices'
 
 export type PaidPlan = 'creator' | 'editor' | 'producer' | 'publisher'
 
+/** ENG-2257: plans bill monthly, or yearly at 2 months free. */
+export type BillingInterval = 'month' | 'year'
+export const YEARLY_MONTHS_PAID = 10
+
 export interface PaidPlanInfo {
   plan: PaidPlan
   label: string
   /** Monthly price in US cents. */
   monthlyCents: number
+  /** Yearly price in US cents (10 months: 2 months free), or null where there is no yearly price. */
+  yearlyCents: number | null
+  /** Stable Stripe lookup key of the yearly price, or null. */
+  yearlyLookupKey: string | null
   weeklyLimitCents: number
   /** Stable Stripe price lookup key; the catalog creates the price under it. */
   lookupKey: string
@@ -21,11 +29,13 @@ export interface PaidPlanInfo {
   productId: string
 }
 
-function plan(planId: PaidPlan, label: string, monthlyDollars: number): PaidPlanInfo {
+function plan(planId: PaidPlan, label: string, monthlyDollars: number, { yearly = true }: { yearly?: boolean } = {}): PaidPlanInfo {
   return {
     plan: planId,
     label,
     monthlyCents: monthlyDollars * 100,
+    yearlyCents: yearly ? monthlyDollars * 100 * YEARLY_MONTHS_PAID : null,
+    yearlyLookupKey: yearly ? `a47_plan_${planId}_yearly` : null,
     weeklyLimitCents: PLAN_WEEKLY_LIMIT_CENTS[planId],
     lookupKey: `a47_plan_${planId}_monthly`,
     productId: `a47_plan_${planId}`,
@@ -37,7 +47,8 @@ function plan(planId: PaidPlan, label: string, monthlyDollars: number): PaidPlan
  * $19, so the webhook, sync and usage limits must still recognise it.
  */
 export const PAID_PLANS: readonly PaidPlanInfo[] = [
-  plan('creator', 'Creator', 19),
+  // No yearly price: Creator is no longer sold (ENG-2258).
+  plan('creator', 'Creator', 19, { yearly: false }),
   plan('editor', 'Editor', 49),
   plan('producer', 'Producer', 99),
   plan('publisher', 'Publisher', 300),
@@ -76,7 +87,14 @@ export function paidPlanInfo(planId: PaidPlan): PaidPlanInfo {
 }
 
 export function planFromLookupKey(lookupKey: string | null | undefined): PaidPlan | null {
-  return PAID_PLANS.find((p) => p.lookupKey === lookupKey)?.plan ?? null
+  if (!lookupKey) return null
+  return PAID_PLANS.find((p) => p.lookupKey === lookupKey || p.yearlyLookupKey === lookupKey)?.plan ?? null
+}
+
+/** The Stripe lookup key for a plan at an interval, or null when the plan has no such price. */
+export function planLookupKey(planId: PaidPlan, interval: BillingInterval): string | null {
+  const info = paidPlanInfo(planId)
+  return interval === 'year' ? info.yearlyLookupKey : info.lookupKey
 }
 
 /** The minimal Stripe price shape `planFromPrice` reads (browser-safe; no Stripe import). */
