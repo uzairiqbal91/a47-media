@@ -1509,6 +1509,20 @@ export function pictureNoteClosingNote(note: string): string {
   return `PICTURE TO SHOW: an editor asked for this slide's picture to show ${subjectText(note, 160)}. Where STYLE shows a picture, it shows that, before anything the slide's words suggest. Keep this slide's words, typefaces and layout as STYLE sets them.`
 }
 
+/**
+ * ENG-2241 — the last word on a first paint whose picture was planned with the deck's others
+ * (`planCarouselPictures`): its own subject, and what the other slides show, so slides painting side by
+ * side never all draw the same building.
+ */
+export function plannedPictureClosingNote(subject: string, others: readonly string[]): string {
+  const elsewhere = [...new Set(others.map((other) => subjectText(other, 80)).filter(Boolean))].slice(0, 10)
+  return [
+    `THIS SLIDE'S PICTURE: where STYLE shows a picture, it shows ${subjectText(subject, 140)}, so that no two slides of this carousel show the same thing.`,
+    ...(elsewhere.length ? [`The other slides show ${elsewhere.join('; ')}: this picture is none of those, and not the same building, product or place seen another way.`] : []),
+    'No people and no invented writing in it. Keep this slide\'s words, typefaces and layout as STYLE sets them.',
+  ].join(' ')
+}
+
 export function repeatRepaintClosingNote(subject: Pick<CarouselPictureSubject, 'avoid' | 'otherPictures' | 'target' | 'siblingTargets'>): string | undefined {
   // ENG-1579 (production 6ef34692, 23 Oct) — the other repaints' targets too: six repaints side by side,
   // each told only "not coins", all drew documents.

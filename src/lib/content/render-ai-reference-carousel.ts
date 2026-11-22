@@ -1,4 +1,5 @@
 import { AI_PICTURE_NAMED_SUBJECT_CODE } from '@/lib/content/no-photo-picture-subject'
+import { planCarouselPictures, type CarouselPicturePlan } from '@/lib/content/carousel-picture-plan'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import sharp from 'sharp'
 import { AUTO_GRAPHIC_LADDER, MAX_REFERENCES, MIN_LADDER_RUNG_MS } from '@/lib/ai/graphic-ladder-limits'
@@ -37,6 +38,7 @@ import {
   assignRepaintTargets,
   repeatRepaintClosingNote,
   pictureNoteClosingNote,
+  plannedPictureClosingNote,
   typefaceRepaintClosingNote,
   legibilityRepaintClosingNote,
   slidePictureSubject,
@@ -511,6 +513,8 @@ function templateComposeRecord(fallback: HtmlFallbackSlideResult, options: { hea
  * not assumed.
  */
 const COVER_SUBJECT_WAIT_MS = 2_000
+/** ENG-2241 — how long a slide waits for the deck's picture plan before it paints without one. */
+const PICTURE_PLAN_WAIT_MS = 10_000
 /** ENG-1501 — the deck's repeat check: its ceiling, and the least time worth starting it with. */
 const PICTURE_REPEAT_CHECK_TIMEOUT_MS = 45_000
 const PICTURE_REPEAT_CHECK_MIN_MS = 20_000
@@ -2167,6 +2171,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
   // ENG-2133 — a type-size repaint, run last, never overwrites the paint it may be undone back to either.
   const repeatSuffix = (index: number) => (typeSizeRepaints.has(index) ? '-typesize' : legibilityRepaints.has(index) ? '-legible' : secondRepaints.has(index) ? '-repeat2' : repeatRepaints.has(index) || typeRepaints.has(index) ? '-repeat' : '')
   let pictureRepeatsRecord: Record<string, unknown> | null = null
+  /** ENG-2241 — what each AI picture shows, planned with the deck's others before painting; and its record. */
+  let picturePlan: Promise<CarouselPicturePlan> | undefined
+  let picturePlanRecord: Record<string, unknown> | null = null
+  /** ENG-2241 — the slides the plan was asked for: only these wait for it. */
+  let picturePlanAsked = new Set<number>()
   /** ENG-2207 — the deck's template headline match, when the whole pass stood down. */
   let templateHeadlineMatchRecord: TemplateHeadlineMatch | null = null
   // A render that could not get as far as its slides: a FAILED variant that says which stage stopped it.
@@ -3339,6 +3348,13 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       // ENG-2061 — a slide painting its own picture with no deck anchor yet (the cover, say) has no
       // subject rule to carry the operator's picture note: it is told the note as its last word.
       const unanchoredNote = paintedOwnPicture && !ownPicture ? slideNotes.get(slide.position) : undefined
+      // ENG-2241 — a photographic first paint of its own picture is told the subject planned for it and the
+      // others' (a repeat repaint has its own brief; an operator's picture note wins over any plan).
+      const planned = photographic && paintedOwnPicture && !repeatRepaints.has(index) && picturePlan && picturePlanAsked.has(slide.position)
+        ? await within(picturePlan, PICTURE_PLAN_WAIT_MS)
+        : null
+      const plannedSubject = planned?.bySlide.get(slide.position)
+      const plannedOthers = plannedSubject ? [...planned!.bySlide].filter(([position]) => position !== slide.position).map(([, subject]) => subject) : []
       if (ownPicture) {
         const ownStyleUrl = ownStyleReferenceUrl(manifest)
         const [subjects, reference] = await Promise.all([
@@ -3570,7 +3586,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         const typeSizeNote = typeSize ? typeSizeRepaintClosingNote(typeSize.targetCapPx, typeSize.measuredCapPx) : undefined
         const legibleNote = legibleWords?.length && !typeSize ? legibilityRepaintClosingNote(legibleWords) : undefined
         const noteNote = unanchoredNote && !window ? pictureNoteClosingNote(unanchoredNote) : undefined
-        const closingNote = [endingNote, repeatNote, noteNote, typeNote, legibleNote, typeSizeNote].filter(Boolean).join('\n\n') || undefined
+        const planNote = plannedSubject && !window && !noPicture ? plannedPictureClosingNote(plannedSubject, plannedOthers) : undefined
+        const closingNote = [endingNote, repeatNote, noteNote, planNote, typeNote, legibleNote, typeSizeNote].filter(Boolean).join('\n\n') || undefined
         // ENG-2133 — a word repaint of that repaint is never told to set the type smaller.
         const copyCorrections = options.copyCorrections && typeSize
           ? { ...options.copyCorrections, keepHeadlineCapPx: capHeightFloorPx(typeSize.targetCapPx) }
@@ -4976,6 +4993,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           ...(pictureRepaintRecord ? { picture_repaint: pictureRepaintRecord } : {}),
           ...(photoStylePicture ? { picture_register: 'photographic' } : {}),
           ...(unanchoredNote ? { picture_note: unanchoredNote } : {}),
+          ...(plannedSubject ? { planned_picture: plannedSubject } : {}),
           ...(pictureSubject ? { picture_subject: { own: pictureSubject.own, cover_subjects: pictureSubject.cover.subjects, ...(pictureSubject.stylePicture !== undefined ? { style_picture: pictureSubject.stylePicture } : {}), ...(pictureSubject.avoid ? { avoid: pictureSubject.avoid } : {}), ...(pictureSubject.offCopy ? { off_copy: pictureSubject.offCopy } : {}), ...(pictureSubject.target ? { target: pictureSubject.target } : {}), ...(pictureSubject.siblingTargets?.length ? { sibling_targets: pictureSubject.siblingTargets } : {}) } } : {}),
         }
       } catch (error) {
@@ -5790,6 +5808,49 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         ...(final !== first ? { final: checkRecord(final) } : {}),
       }
     }
+    // ENG-2241 — before any slide paints: the subject of each picture a slide paints of its own, planned
+    // with the others' and clear of what the real photos show. A repaint of named slides plans nothing (the
+    // kept slides' pictures are not known here); a deck with nothing to keep apart plans nothing either.
+    if (!repaintSource && referenceMode === 'raw') {
+      const slides = context.input.slides
+      const showsRealPhoto = (index: number) => slides[index].asset?.assetType === 'real_photo'
+        && photoPlans?.[index]?.mode !== 'artwork' && !textOnlyByRequest(slides[index])
+      const plan = slides.flatMap((slide, index) => index > 0 && !slide.endCard && !textOnlyByRequest(slide)
+        && !showsRealPhoto(index) && slide.asset?.assetType !== 'ai_fallback'
+        && photoPlans?.[index]?.mode !== 'window' && photoPlans?.[index]?.mode !== 'template'
+        && !slideNotes.has(slide.position)
+        && noPhotoPictureRegister({ photoPolicy: context.photoPolicy, noIllustrations: context.noIllustrations, reasonCodes: slide.asset?.reasonCodes }) === 'photographic'
+        ? [slide.position] : [])
+      // The matcher's rationale says what the photo shows; an operator's photo or a source-order fallback
+      // carries stock words instead, and is left out.
+      const describedByMatcher = (index: number) => !(slides[index].asset?.reasonCodes ?? []).some((code) => code === 'operator_supplied_photo' || code === 'source_order_fallback')
+      const shown = slides.flatMap((slide, index) => {
+        const shows = showsRealPhoto(index) && describedByMatcher(index) ? slide.asset?.rationale?.replace(/\s+/g, ' ').trim().slice(0, 160) : undefined
+        return shows ? [{ position: slide.position, shows }] : []
+      })
+      if (plan.length >= 2 || (plan.length === 1 && shown.length > 0)) {
+        picturePlanAsked = new Set(plan)
+        picturePlan = planCarouselPictures({
+          articleTitle: context.articleTitle ?? slides[0]?.headline ?? '',
+          slides: slides.map((slide) => ({ position: slide.position, headline: slide.headline, ...(slide.body ? { body: slide.body } : {}) })),
+          plan,
+          shown,
+          // Under the slides' wait, so a plan that lands reaches every slide or none.
+          timeoutMs: PICTURE_PLAN_WAIT_MS - 1_000,
+          attribution: paintAttribution,
+        })
+        void picturePlan.then((result) => {
+          picturePlanRecord = {
+            status: result.status,
+            asked: plan,
+            ...(result.ms !== undefined ? { ms: result.ms } : {}),
+            ...(result.bySlide.size > 0 ? { subjects: Object.fromEntries(result.bySlide) } : {}),
+            ...(shown.length > 0 ? { shown } : {}),
+            ...(result.error ? { error: result.error } : {}),
+          }
+        })
+      }
+    }
     paintingStartedAt = Date.now()
     const allIndexes = repaintIndexes ?? context.input.slides.map((_, index) => index)
     // One queue for every worker. With the anchor the cover is not in it: its own worker paints it
@@ -6099,6 +6160,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           }),
       // ENG-1501 — the deck's repeat check: what it found, what was repainted, and what it found after.
       ...(pictureRepeatsRecord ? { picture_repeats: pictureRepeatsRecord } : {}),
+      ...(picturePlanRecord ? { picture_plan: picturePlanRecord } : {}),
       // ENG-2207 — why no template slide's headline was matched to the painted ones, when the pass stood down.
       ...(templateHeadlineMatchRecord ? { template_headline_match: templateHeadlineMatchRecord } : {}),
       // ENG-616 — `provider_ladder` above is the ladder each slide was given, in order: the
