@@ -29,13 +29,14 @@ vi.mock('@/lib/ai/seedream', async (importOriginal) => ({
 }))
 
 import { resolveAiAsset } from '../render-html-carousel'
-import { requestedLikenessNames, wordsLikenessNames } from '../carousel-subject-requirement'
+import { requestedLikenessNames, unconfirmedNoteNames, wordsLikenessNames } from '../carousel-subject-requirement'
+import { rescueSlidePicture, stockPhotoAllowed } from '../carousel-rescue-picture'
 import { isNamedPersonSlideAsset, personLikenessOf } from '../carousel-render-contract'
 import { noContentPictureRule } from '../carousel-ai-reference-prompt'
 import { photoArtworkPromptRules } from '../carousel-photo-window-render'
 import { AI_PERSON_LIKENESS_CODE, personLikenessNames, personLikenessRule } from '../no-photo-picture-subject'
 import { aiPictureCaptionLines, AI_PICTURE_CAPTION_LINE } from '../photo-credits'
-import { aiImageLabelBox, stampAiImageLabel } from '../ai-image-label'
+import { aiImageLabelBox, composedSlideLabelAvoid, stampAiImageLabel } from '../ai-image-label'
 
 const BASE = {
   position: 3,
@@ -205,5 +206,65 @@ describe('the caption and the label', () => {
     const meta = await sharp(stamped.png).metadata()
     expect([meta.width, meta.height]).toEqual([1080, 1350])
     expect(Buffer.compare(stamped.png, slide)).not.toBe(0)
+  })
+})
+
+describe('ENG-2231 review fixes', () => {
+  const kinds = { 'mattar al tayer': 'person', 'al ittihad road': 'place', 'rta': 'organization', 'khalid rahman': 'unsure' } as const
+
+  it('"nobody else" or "no one else" asks for the person alone: the likeness stands', () => {
+    expect(requestedLikenessNames('Mattar Al Tayer at the podium, nobody else in frame', kinds)).toEqual(['Mattar Al Tayer'])
+    expect(requestedLikenessNames('Mattar Al Tayer, no one else around', kinds)).toEqual(['Mattar Al Tayer'])
+    expect(requestedLikenessNames('Al Ittihad Road at dusk, nobody in it', kinds)).toEqual([])
+  })
+
+  it('a note name the classifier could not place (cut, unavailable or unsure) is unconfirmed; people, places and firms are not', () => {
+    expect(unconfirmedNoteNames('a real photo of Mattar Al Tayer at the RTA works on Al Ittihad Road', kinds)).toEqual([])
+    expect(unconfirmedNoteNames('a photo of Khalid Rahman at the works', kinds)).toEqual(['Khalid Rahman'])
+    expect(unconfirmedNoteNames('a real photo of Mattar Al Tayer', undefined)).toEqual(['Mattar Al Tayer'])
+  })
+
+  it('a likeness refused by the provider leaves the slide under the figure ban', async () => {
+    mocks.generateGraphicImage.mockRejectedValue(new Error('moderation: blocked'))
+    const result = await resolveAiAsset({ ...BASE, personLikeness: ['Mattar Al Tayer'], pictureRegister: 'photographic' })
+    expect(result.resolvedImageUrl).toBeUndefined()
+    expect(result.asset.figureBan).toBe('slide')
+    expect(result.asset.personLikeness).toBeUndefined()
+  })
+
+  it('a drawn likeness redrawn with nobody in it keeps the ban and is checked for any figure', async () => {
+    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', photoreal: true, confidence: 0.9, area: 0.9, people: true, signage: false, buildings: false, writing: false })
+    mocks.checkGeneratedFigure.mockResolvedValue({ status: 'clear', confidence: 0.9, incidentalFigure: 'a man in the distance' })
+    const result = await resolveAiAsset({ ...BASE, personLikeness: ['Mattar Al Tayer'], pictureRegister: 'illustration' })
+    expect(mocks.checkGeneratedFigure).toHaveBeenCalledTimes(1)
+    expect(result.resolvedImageUrl).toBeUndefined()
+    expect(result.asset.figureBan).toBe('slide')
+    expect(result.asset.reasonCodes).toContain('generated_figure_refused')
+  })
+
+  it('a stock photo never stands in for a likeness', () => {
+    const asset = { assetType: 'typographic_fallback' as const, reasonCode: 'no_eligible_real_image' as const, personLikeness: { names: ['Mattar Al Tayer'], depiction: 'photo_real' as const } }
+    expect(stockPhotoAllowed({ asset })).toBe(false)
+    expect(stockPhotoAllowed({ asset: { ...asset, personLikeness: undefined } })).toBe(true)
+  })
+
+  it('the picture rescue paints the likeness (held), never the note unheld', async () => {
+    const ai = vi.fn().mockResolvedValue({ resolvedImageUrl: 'data:image/png;base64,AA==', asset: { assetType: 'ai_fallback', reasonCode: 'no_eligible_real_image', reasonCodes: [AI_PERSON_LIKENESS_CODE] } })
+    const stock = vi.fn()
+    const slide = { position: 3, kind: 'body', headline: BASE.headline, body: BASE.body, asset: { assetType: 'typographic_fallback' as const, reasonCode: 'no_eligible_real_image' as const, personLikeness: { names: ['Mattar Al Tayer'], depiction: 'photo_real' as const } } }
+    const rescued = await rescueSlidePicture({ slide: slide as never, total: 9, articleTitle: BASE.articleTitle, pictureWanted: 'a real photo of Mattar Al Tayer', deps: { stock, ai } })
+    expect(stock).not.toHaveBeenCalled()
+    expect(ai.mock.calls[0][0]).toMatchObject({ personLikeness: ['Mattar Al Tayer'], personConfirmed: true })
+    expect(rescued?.asset.reasonCodes).toContain(AI_PERSON_LIKENESS_CODE)
+  })
+
+  it('the label keeps clear of a template slide\'s words and logo', () => {
+    const avoid = composedSlideLabelAvoid({
+      width: 1080,
+      height: 1350,
+      textItems: [{ text: 'Not your whole Dubai-Sharjah drive', x: 60, baseline: 1300, fontSize: 60 }],
+      logoBox: { x: 0.8, y: 0.03, width: 0.15, height: 0.06 },
+    })
+    expect(aiImageLabelBox(1080, 1350, avoid).corner).toBe('top_left')
   })
 })

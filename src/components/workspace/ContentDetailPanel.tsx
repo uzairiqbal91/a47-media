@@ -3819,6 +3819,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'AI label missing on a slide',
     detail: 'This slide shows an AI image of a real person, but its small "AI-generated image" label could not be added. Re-render the slide, or add the label yourself, before approving.',
   },
+  picture_note_person_unconfirmed: {
+    label: 'Picture note names someone',
+    detail: 'Your picture note for this slide names someone the app could not confirm is a real person, so the picture leaves people out to be safe. If you wanted that person shown, use Find a photo or upload a real photo, or ask again naming them in full.',
+  },
   requested_person_sketch: {
     label: 'Drawing of a real person (asked for)',
     detail: 'You asked for the real people to be drawn, so this slide\'s picture may show the person it names as a hand-drawn sketch made by AI. Check it is clearly a drawing, looks fair and respectful, and adds nothing the story does not say, before approving.',

@@ -1,5 +1,5 @@
 import { AI_PERSON_LIKENESS_CODE, AI_PICTURE_NAMED_SUBJECT_CODE, PERSON_SKETCH_KEEP_DRAWN_CLOSING_NOTE, personLikenessClosingNote, REQUESTED_PERSON_SKETCH_CODE } from '@/lib/content/no-photo-picture-subject'
-import { stampAiImageLabel } from '@/lib/content/ai-image-label'
+import { composedSlideLabelAvoid, stampAiImageLabel } from '@/lib/content/ai-image-label'
 import { planCarouselPictures, type CarouselPicturePlan } from '@/lib/content/carousel-picture-plan'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import sharp from 'sharp'
@@ -1231,10 +1231,63 @@ class PhotoPlacedInTemplate extends Error {
   }
 }
 
-function contentAssetReviewCodes(slide: CarouselRenderSlide): string[] {
+/**
+ * ENG-2231 — a slide showing a photo-real likeness of a real person gets its "AI-generated image" label, clear of
+ * its words and logo; a label that could not be drawn is a review code. The record says what shipped: the likeness
+ * as it was finally drawn (photo-real or drawn), whatever the loader expected, and where the label went.
+ */
+async function labelLikeness(
+  png: Buffer,
+  slide: CarouselRenderSlide,
+  wordBoxes: ReadonlyArray<{ x: number; y: number; width: number; height: number }> = [],
+  logoBox?: { x: number; y: number; width: number; height: number },
+  /**
+   * Whether the picture that shipped is photo-real. A generated story picture says so on its asset; a slide
+   * painting its own likeness (the photo desk's artwork slide) follows the register it was painted in, which a
+   * drawn style set can turn to artwork after the loader decided.
+   */
+  shippedPhotoReal?: boolean,
+): Promise<{ png: Buffer; reasonCodes: string[]; record?: Record<string, unknown> }> {
+  const likeness = personLikenessOf(slide.asset)
+  if (!likeness) return { png, reasonCodes: [] }
+  const photoReal = slide.asset?.assetType === 'ai_fallback' || shippedPhotoReal === undefined
+    ? likeness.depiction === 'photo_real'
+    : shippedPhotoReal
+  const shipped = { person_likeness: { names: likeness.names, depiction: photoReal ? 'photo_real' : 'drawn' } }
+  if (!photoReal) return { png, reasonCodes: [], record: shipped }
+  const avoid = [
+    ...wordBoxes,
+    // The logo's box is normalized (0–1); the label's are pixels.
+    ...(logoBox ? [{ x: logoBox.x * WIDTH, y: logoBox.y * HEIGHT, width: logoBox.width * WIDTH, height: logoBox.height * HEIGHT }] : []),
+  ]
+  const labelled = await stampAiImageLabel(png, { avoid })
+  return labelled.stamped
+    ? { png: labelled.png, reasonCodes: [], record: { ...shipped, ai_image_label: { box: labelled.box } } }
+    : { png, reasonCodes: ['ai_image_label_failed'], record: shipped }
+}
+
+/** ENG-2231 — a template-composed slide's words and logo, for its likeness label to keep clear of. */
+function templateLabelAvoid(composed: HtmlFallbackSlideResult) {
+  return composedSlideLabelAvoid({
+    width: WIDTH,
+    height: HEIGHT,
+    textItems: composed.textItems,
+    logoBox: composed.metrics?.logo?.box,
+  })
+}
+
+/**
+ * ENG-2231 review — `ai_person_likeness` holds a slide only while the likeness is on it: a slide that ships no
+ * picture (a template with no picture box, a dropped picture) carries no hold for a person who is not there.
+ */
+function contentAssetReviewCodes(
+  slide: CarouselRenderSlide,
+  likenessShown: boolean = Boolean(slide.resolvedImageUrl) || slide.asset?.assetType !== 'ai_fallback',
+): string[] {
   // ENG-2233 PR B — the sketch note belongs to the picture: a slide shipping without it carries none.
   return (slide.asset?.reasonCodes ?? []).filter((code) => CONTENT_ASSET_REVIEW_CODES.has(code)
-    && (code !== REQUESTED_PERSON_SKETCH_CODE || Boolean(slide.resolvedImageUrl)))
+    && (code !== REQUESTED_PERSON_SKETCH_CODE || Boolean(slide.resolvedImageUrl))
+    && (code !== AI_PERSON_LIKENESS_CODE || likenessShown))
 }
 
 /** ENG-889 — the painted slide's own review codes that are lifted onto the variant's summary. */
@@ -2499,7 +2552,12 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       // What the template's own fit did to the words, when it ran (an end card, an unmatched slide): on the record, the
       // review codes and the export's metric, as for the painted path's template slides.
       const composeParts = templateComposeRecord(result)
-      const url = await upload(`${fileBase}/slide-${index + 1}.png`, result.composite)
+      // ENG-2231 review — the deck layout's photo-real likeness gets its label too, clear of the words and logo.
+      const likenessShown = Boolean(picture.bytes) && !pictureDropped && !result.photoDropped && Boolean(picture.slide.resolvedImageUrl)
+      const deckLabel = likenessShown
+        ? await labelLikeness(result.composite, picture.slide, templateLabelAvoid(result))
+        : { png: result.composite, reasonCodes: [] as string[], record: undefined }
+      const url = await upload(`${fileBase}/slide-${index + 1}.png`, deckLabel.png)
       const backgroundUrl = await upload(`${fileBase}/slide-${index + 1}-bg.png`, result.background)
       // The picture as given (not cropped): a redraw lays it in the template again.
       const pictureUrl = picture.bytes && !pictureDropped
@@ -2555,8 +2613,10 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           ...composeParts.codes,
           ...(metrics && !deckWordsReadable(metrics.colorsUsed) ? [DECK_WORDS_LOW_CONTRAST_CODE] : []),
           ...(picture.rescued ? [picture.rescued === 'stock' ? 'rescue_stock_photo' : 'rescue_ai_picture'] : []),
-          ...contentAssetReviewCodes(slide),
+          ...contentAssetReviewCodes(picture.slide, likenessShown),
+          ...deckLabel.reasonCodes,
         ])),
+        ...(deckLabel.record ?? {}),
         model: 'deck',
         requested_model: 'deck_layout',
         deck_group: group,
@@ -2818,34 +2878,6 @@ async function renderAiReferenceCarouselForRunInScope(params: {
      * allows. A drawn likeness carries none (it reads as made); the caption line names both. A label that could
      * not be drawn is on the record (`ai_image_label_failed`): the slide is held for a person either way.
      */
-    const labelLikeness = async (
-      png: Buffer,
-      slide: CarouselRenderSlide,
-      wordBoxes: ReadonlyArray<{ x: number; y: number; width: number; height: number }> = [],
-      logoBox?: { x: number; y: number; width: number; height: number },
-      /**
-       * Whether the picture that shipped is photo-real. A generated story picture says so on its asset; a slide
-       * painting its own likeness (the photo desk's artwork slide) follows the register it was painted in, which a
-       * drawn style set can turn to artwork after the loader decided.
-       */
-      shippedPhotoReal?: boolean,
-    ): Promise<{ png: Buffer; reasonCodes: string[]; record?: Record<string, unknown> }> => {
-      const likeness = personLikenessOf(slide.asset)
-      const photoReal = slide.asset?.assetType === 'ai_fallback' || shippedPhotoReal === undefined
-        ? likeness?.depiction === 'photo_real'
-        : shippedPhotoReal
-      if (!likeness || !photoReal) return { png, reasonCodes: [] }
-      const avoid = [
-        ...wordBoxes,
-        // The logo's box is normalized (0–1); the label's are pixels.
-        ...(logoBox ? [{ x: logoBox.x * WIDTH, y: logoBox.y * HEIGHT, width: logoBox.width * WIDTH, height: logoBox.height * HEIGHT }] : []),
-      ]
-      const labelled = await stampAiImageLabel(png, { avoid })
-      return labelled.stamped
-        ? { png: labelled.png, reasonCodes: [], record: { ai_image_label: { box: labelled.box } } }
-        : { png, reasonCodes: ['ai_image_label_failed'] }
-    }
-
     /**
      * ENG-615 / ENG-712 — compose THIS slide with the brand template so the card completes with a
      * template-styled slide in the gap: when the image model refused or failed (615), and now when
@@ -2912,9 +2944,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       const fileStem = `slide-${index + 1}${repeatSuffix(index)}`
       const path = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}.png`
       // ENG-2231 — a template slide carrying a photo-real likeness as its picture gets the label too.
-      const rescueLabel = slide.resolvedImageUrl
-        ? await labelLikeness(fallback.composite, slide)
-        : { png: fallback.composite, reasonCodes: [] as string[] }
+      const rescueLabel = slide.resolvedImageUrl && !fallback.photoDropped
+        ? await labelLikeness(fallback.composite, slide, templateLabelAvoid(fallback))
+        : { png: fallback.composite, reasonCodes: [] as string[], record: undefined }
       const { error: uploadError } = await uploadWithRetry(params.serviceClient, 'A47', path, rescueLabel.png, {
         contentType: 'image/png',
         upsert: true,
@@ -2950,7 +2982,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           ? [...placedCodes.filter((code) => code !== PHOTO_WINDOW_CODES.inTemplate), 'photo_space_too_small']
           : placedCodes),
         ...carouselBrandIsolationReasonCodes(manifest),
-        ...contentAssetReviewCodes(slide),
+        ...contentAssetReviewCodes(slide, Boolean(slide.resolvedImageUrl) && !fallback.photoDropped),
         ...rescueLabel.reasonCodes,
         ...(rescued ? [rescued.kind === 'stock' ? 'rescue_stock_photo' : 'rescue_ai_picture'] : []),
         ...(Array.isArray(rescue.extra?.reason_codes) ? rescue.extra.reason_codes as string[] : []),
@@ -2978,6 +3010,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         // ENG-1731 — and, when it fitted the words to its box (smaller, or cut at a word), how, and the
         // words the slide actually shows.
         ...composeParts.fields,
+        // ENG-2231 — where the likeness label went.
+        ...(rescueLabel.record ?? {}),
         reference_manifest: sanitizeCarouselReferenceManifest(manifest),
         content_asset: fallback.photoDropped ? { ...contentAssetRecord(slide), rendered: false } : contentAssetRecord(slide),
         ...(rescue.guidance ? { guidance_contract: rescue.guidance } : {}),
@@ -5063,7 +5097,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             ...styleMedia.reasonCodes,
             ...carouselBrandIsolationReasonCodes(manifest),
             ...stamped.reasonCodes,
-            ...contentAssetReviewCodes(slide),
+            ...contentAssetReviewCodes(slide, !styleMedia.reasonCodes.includes(STYLE_TEXT_ONLY_SLIDE_CODE)),
             // ENG-891 — where the photo went: the window, a repaint, the hard composite, a CONTENT
             // reference, or the template.
             ...photoWindowReasonCodes(photoWindowRecord),
@@ -5506,8 +5540,12 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         const record = slideMetadata[index]
         const path = `CarouselVariants/${params.runId}/${variant.id}/${stem}.png`
         const bgPath = `CarouselVariants/${params.runId}/${variant.id}/${stem}-bg.png`
+        // ENG-2231 — the re-composed slide keeps its photo-real likeness's label, clear of its words and logo.
+        const matchedLabel = rescue.slide.resolvedImageUrl && !matched.photoDropped
+          ? await labelLikeness(matched.composite, rescue.slide, templateLabelAvoid(matched))
+          : { png: matched.composite, reasonCodes: [] as string[] }
         const [{ error: uploadError }, { error: bgError }] = await Promise.all([
-          uploadWithRetry(params.serviceClient, 'A47', path, matched.composite, { contentType: 'image/png', upsert: true }),
+          uploadWithRetry(params.serviceClient, 'A47', path, matchedLabel.png, { contentType: 'image/png', upsert: true }),
           uploadWithRetry(params.serviceClient, 'A47', bgPath, matched.background, { contentType: 'image/png', upsert: true }),
         ])
         // Both files, or nothing changes.
@@ -5524,11 +5562,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         if (at >= 0) fallbackLayoutMetrics[at] = metric
         else fallbackLayoutMetrics.push(metric)
         urls[index] = params.serviceClient.storage.from('A47').getPublicUrl(path).data.publicUrl
-        shippedSlidePngs.set(index, matched.composite)
+        shippedSlidePngs.set(index, matchedLabel.png)
         // Only the codes the compose it replaces alone added are its to replace: never a rescue's or a check's.
         const codes = (Array.isArray(record.reason_codes) ? record.reason_codes as string[] : []).filter((code) => !rescue.ownComposeCodes.includes(code))
         templateRescues.set(index, { ...rescue, ...raised, url: urls[index], bgPath, first: matched, ownComposeCodes: parts.codes.filter((code) => !codes.includes(code)) })
-        slideMetadata[index] = { ...record, ...parts.fields, reason_codes: Array.from(new Set([...codes, ...parts.codes])) }
+        slideMetadata[index] = { ...record, ...parts.fields, ...(matchedLabel.record ?? {}), reason_codes: Array.from(new Set([...codes, ...parts.codes, ...matchedLabel.reasonCodes])) }
         return true
       }
       /** Never new words: what a size-only compose drew, and its copy-fit record, are the first compose's. */

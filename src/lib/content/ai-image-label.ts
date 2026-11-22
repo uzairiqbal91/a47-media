@@ -9,6 +9,8 @@
  */
 import sharp from 'sharp'
 
+import { renderTextBox } from '@/lib/content/overlay-text-layer'
+
 export const AI_IMAGE_LABEL_TEXT = 'AI-generated image'
 
 /** A box in the slide's pixels. */
@@ -29,7 +31,8 @@ function overlaps(a: AiImageLabelBox, b: AiImageLabelBox): boolean {
 /** Where the label sits on a slide of this size, clear of `avoid` when a corner allows. Pure, for its tests. */
 export function aiImageLabelBox(width: number, height: number, avoid: readonly AiImageLabelBox[] = []): AiImageLabelBox & { corner: Corner } {
   const fontPx = Math.max(14, Math.round(width * 0.02))
-  const labelWidth = Math.round(fontPx * 0.56 * AI_IMAGE_LABEL_TEXT.length + fontPx * 1.2)
+  // Montserrat Bold runs about 0.66 em a character: the pill fits the words with room either side.
+  const labelWidth = Math.round(fontPx * 0.66 * AI_IMAGE_LABEL_TEXT.length + fontPx * 1.6)
   const labelHeight = Math.round(fontPx * 1.8)
   const margin = Math.round(width * 0.03)
   const boxAt = (corner: Corner): AiImageLabelBox & { corner: Corner } => ({
@@ -42,13 +45,36 @@ export function aiImageLabelBox(width: number, height: number, avoid: readonly A
   return CORNERS.map(boxAt).find((box) => !avoid.some((other) => overlaps(box, other))) ?? boxAt('bottom_left')
 }
 
-function escapeXml(value: string): string {
-  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+/**
+ * The words and the logo of a template-composed slide, in its pixels, for the label to keep clear of: each text
+ * line (its anchor, baseline and size, as the compositor set it) and the logo's normalized box.
+ */
+export function composedSlideLabelAvoid(params: {
+  width: number
+  height: number
+  textItems?: ReadonlyArray<{ text: string; x: number; baseline: number; fontSize: number; align?: 'left' | 'center' | 'right'; boxWidth?: number }>
+  logoBox?: { x: number; y: number; width: number; height: number }
+}): AiImageLabelBox[] {
+  const lines = (params.textItems ?? []).map((item) => {
+    const width = item.boxWidth ?? Math.round(item.text.length * item.fontSize * 0.6)
+    const left = item.align === 'center' && item.boxWidth ? item.x - item.boxWidth / 2
+      : item.align === 'right' && item.boxWidth ? item.x - item.boxWidth
+        : item.x
+    return { x: Math.round(left), y: Math.round(item.baseline - item.fontSize), width, height: Math.round(item.fontSize * 1.3) }
+  })
+  const logo = params.logoBox
+    ? [{ x: params.logoBox.x * params.width, y: params.logoBox.y * params.height, width: params.logoBox.width * params.width, height: params.logoBox.height * params.height }]
+    : []
+  return [...lines, ...logo]
 }
 
 /**
  * Stamp the label onto a finished slide PNG. Never throws: a label that cannot be drawn leaves the slide as it
  * was and says so (`stamped: false`), so the caller can record it. The slide is still held for a person.
+ *
+ * The words are drawn with the bundled Montserrat through satori (`renderTextBox`), never as SVG `<text>`:
+ * Vercel's runtime has no system fonts and librsvg ignores embedded ones, so SVG text ships as empty boxes
+ * (`overlay-text-layer.tsx`), which would make the disclosure unreadable.
  */
 export async function stampAiImageLabel(png: Buffer, options: { avoid?: readonly AiImageLabelBox[] } = {}): Promise<{ png: Buffer; stamped: boolean; box?: AiImageLabelBox }> {
   try {
@@ -58,12 +84,19 @@ export async function stampAiImageLabel(png: Buffer, options: { avoid?: readonly
     if (!width || !height) return { png, stamped: false }
     const box = aiImageLabelBox(width, height, options.avoid)
     const fontPx = Math.max(14, Math.round(width * 0.02))
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${box.width}" height="${box.height}">`
-      + `<rect x="0" y="0" width="${box.width}" height="${box.height}" rx="${Math.round(box.height / 2)}" ry="${Math.round(box.height / 2)}" fill="#000000" fill-opacity="0.62"/>`
-      + `<text x="50%" y="50%" dominant-baseline="central" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="${fontPx}" font-weight="600" fill="#ffffff">${escapeXml(AI_IMAGE_LABEL_TEXT)}</text>`
-      + '</svg>'
+    const pill = await renderTextBox(box.width, box.height, {
+      lines: [AI_IMAGE_LABEL_TEXT],
+      fontSize: fontPx,
+      fontWeight: 700,
+      color: '#ffffff',
+      textAlign: 'center',
+      // One line filling the pill's height sits in its middle.
+      lineHeight: box.height / fontPx,
+      background: { color: 'rgba(0, 0, 0, 0.62)', borderRadius: Math.round(box.height / 2) },
+    })
+    if (!pill) return { png, stamped: false }
     const out = await sharp(png)
-      .composite([{ input: Buffer.from(svg), left: box.x, top: box.y }])
+      .composite([{ input: pill, left: box.x, top: box.y }])
       .png()
       .toBuffer()
     return { png: out, stamped: true, box: { x: box.x, y: box.y, width: box.width, height: box.height } }

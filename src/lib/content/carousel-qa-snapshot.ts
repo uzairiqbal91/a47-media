@@ -47,6 +47,10 @@ const ADVERSE_ASSET_REASON_CODES = new Set([
   // ENG-2231 (Andre, 22 Nov) — the picture is an AI likeness of a real person no real photo was found for:
   // held for a person before any unattended publish (`publish-headless.ts`). A review hold, not a failure.
   'ai_person_likeness',
+  // ENG-2231 — that slide's "AI-generated image" label could not be drawn: the reviewer adds it or re-renders.
+  'ai_image_label_failed',
+  // ENG-2231 review — the picture note names someone nobody could confirm is or is not a real person.
+  'picture_note_person_unconfirmed',
 ])
 
 const HARD_CAROUSEL_QA_REASON_CODES = new Set([

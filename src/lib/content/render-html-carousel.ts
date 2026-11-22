@@ -1,6 +1,6 @@
-import { AI_PERSON_LIKENESS_CODE, AI_PICTURE_NAMED_SUBJECT_CODE, NO_PHOTO_NO_INVENTED_WRITING, NO_PHOTO_STORY_SUBJECT, PERSON_SKETCH_RULE, personLikenessNames, personLikenessRule, REQUESTED_PERSON_SKETCH_CODE } from '@/lib/content/no-photo-picture-subject'
+import { AI_PERSON_LIKENESS_CODE, AI_PICTURE_NAMED_SUBJECT_CODE, PICTURE_NOTE_PERSON_UNCONFIRMED_CODE, NO_PHOTO_NO_INVENTED_WRITING, NO_PHOTO_STORY_SUBJECT, PERSON_SKETCH_RULE, personLikenessNames, personLikenessRule, REQUESTED_PERSON_SKETCH_CODE } from '@/lib/content/no-photo-picture-subject'
 import { MAX_VIDEO_STILLS, MAX_VIDEO_STILLS_FOR_PANELS, videoStillsForDeck, youtubeVideoSource, type VideoStill } from '@/lib/content/source-video-stills'
-import { stampAiImageLabel } from '@/lib/content/ai-image-label'
+import { composedSlideLabelAvoid, stampAiImageLabel } from '@/lib/content/ai-image-label'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   composeSatoriCarouselSlide,
@@ -174,6 +174,7 @@ import {
   pictureNotePhrases,
   redactProtectedPersonNames,
   requestedLikenessNames,
+  unconfirmedNoteNames,
   wordsLikenessNames,
   SOURCE_VIDEO_FRAME_UNCONFIRMED,
   SOURCE_VIDEO_STILL_ID_PREFIX,
@@ -1616,6 +1617,9 @@ export async function resolveAiAsset(params: {
   const refusedWho = namedPersonSlide ? 'the named person' : 'a person this story names'
   const subjectKind = params.subjectKind ?? (names.length ? 'named_person' : undefined)
   const figureBanField = namedPersonSlide ? { figureBan: 'slide' as const } : {}
+  // ENG-2231 review — a likeness that does not ship (refused, failed, out of time, or redrawn with no person) leaves
+  // the slide under the figure ban its words or the editor's note put it under.
+  const unshippedBanField = likenessNames.length > 0 && params.allowRealPeople !== true ? { figureBan: 'slide' as const } : figureBanField
   const { referenceImageUrls, referenceLabels } = buildAiReferencePayload({
     contentReferenceUrls: params.contentReferenceUrls,
     brandReferenceUrls: params.referenceImageUrls,
@@ -1668,7 +1672,7 @@ export async function resolveAiAsset(params: {
           rationale: `This picture's share of the render's time was ${secondsLeft} s, below the ${minBudgetMs / 1000} s a generation${checkFigures ? ' and its figure check' : ''} needs, so none was started.`,
           generationPrompt: prompt,
           ...(subjectKind ? { subjectKind } : {}),
-          ...figureBanField,
+          ...unshippedBanField,
         },
       }
     }
@@ -1784,6 +1788,7 @@ export async function resolveAiAsset(params: {
                 reasonCode: params.fallbackReason,
                 reasonCodes: ['generated_figure_refused'],
                 rationale: `The sketch of the named person was ${sketchRead}, and ${failure}, so no picture is used on this slide.`,
+                ...unshippedBanField,
                 ...(subjectKind ? { subjectKind } : {}),
                 generationModel: drawn.generated.model,
                 generationPrompt: prompt,
@@ -1794,6 +1799,15 @@ export async function resolveAiAsset(params: {
           prompt = promptFor(true)
           firstRefusal = sketchRead
           redraw = { outcome: 'passed' }
+          // ENG-2231 review — a likeness redrawn with no person is under the slide's figure ban again: checked for
+          // ANY figure, as a named-person slide's picture is.
+          if (drawnLikeness && params.allowRealPeople !== true) {
+            const check = await checkFigure(redrawn.png)
+            figureCheck = check.status === 'clear' && check.incidentalFigure
+              ? { status: 'figure', what: check.incidentalFigure, confidence: check.confidence }
+              : check
+            if (figureCheck.status === 'figure') redraw = { outcome: 'refused', reason: figureCheck.what }
+          }
         }
       }
       // ENG-1358 (Andre, 20 Oct) — a photo-style picture ships only when the probe READ it clean: no
@@ -1836,7 +1850,7 @@ export async function resolveAiAsset(params: {
                 rationale: `The generated photo-style picture ${what}, and ${failure}, so no picture is used on this slide.`,
                 photoStyleCheck,
                 ...(subjectKind ? { subjectKind } : {}),
-                ...figureBanField,
+                ...unshippedBanField,
                 generationModel: drawn.generated.model,
                 generationPrompt: prompt,
               },
@@ -1899,7 +1913,7 @@ export async function resolveAiAsset(params: {
             figureCheck,
             ...(photoStyleCheck ? { photoStyleCheck } : {}),
             ...(subjectKind ? { subjectKind } : {}),
-            ...figureBanField,
+            ...unshippedBanField,
             ...provenance,
           },
         }
@@ -1922,7 +1936,7 @@ export async function resolveAiAsset(params: {
           ...(figureCheck ? { figureCheck } : {}),
           ...(photoStyleCheck ? { photoStyleCheck } : {}),
           ...(subjectKind ? { subjectKind } : {}),
-          ...figureBanField,
+          ...(likenessShipped ? {} : unshippedBanField),
           ...likenessField,
           ...provenance,
         },
@@ -1942,7 +1956,7 @@ export async function resolveAiAsset(params: {
           pictureFailure,
           generationPrompt: prompt,
           ...(subjectKind ? { subjectKind } : {}),
-          ...figureBanField,
+          ...unshippedBanField,
         },
       }
     }
@@ -1955,7 +1969,7 @@ export async function resolveAiAsset(params: {
       reasonCode: params.fallbackReason,
       generationPrompt: prompt,
       ...(subjectKind ? { subjectKind } : {}),
-      ...figureBanField,
+      ...unshippedBanField,
     },
   }
 }
@@ -2692,9 +2706,10 @@ export async function loadHtmlCarouselContext(
     ? Promise.resolve({ status: 'unavailable', reason: 'not asked on an export replay' })
     : classifyCarouselEntities({
         // ENG-2231 — and the names in the editors' picture notes, so a person named only there can be confirmed.
+        // FIRST: the classifier keeps only its first 40 phrases, and a note's name must never be the one cut.
         phrases: Array.from(new Set([
-          ...carouselSubjectCandidatePhrases(subjectInput),
           ...[...slideSubjects.values()].flatMap((note) => pictureNotePhrases(note)),
+          ...carouselSubjectCandidatePhrases(subjectInput),
         ])),
         articleTitle,
         articleSummary: subjectInput.articleSummary,
@@ -2740,6 +2755,39 @@ export async function loadHtmlCarouselContext(
     if (options.assetResolution === 'stored_only' || photoPolicy === 'illustrations_with_people') return []
     const note = slideSubjects.get(position)
     return note ? requestedLikenessNames(note, entityKinds) : wordsLikenessNames(requirementByPosition.get(position))
+  }
+  /**
+   * ENG-2231 review — the names in a slide's picture note the classifier did not place (cut, unavailable or unsure):
+   * possibly real people, so the slide keeps the figure ban (they are redacted from the prompt) and goes to review.
+   * Not where the note already gives a likeness, nor on an export replay.
+   */
+  const unconfirmedNoteNamesFor = (position: number): string[] => {
+    if (options.assetResolution === 'stored_only' || likenessNamesFor(position).length > 0) return []
+    return unconfirmedNoteNames(slideSubjects.get(position), entityKinds)
+  }
+  /**
+   * ENG-2231 — what a painter-drawn artwork slide (the photo desk's, or one a repaint's operator chose as artwork)
+   * carries for the person its note or words name: their likeness and its hold; or, for a note's name nobody could
+   * place, the figure ban and its hold.
+   */
+  const artworkPersonFields = (position: number): {
+    reasonCodes: string[]
+    rationale?: string
+    figureBan?: 'slide'
+    personLikeness?: { names: string[]; depiction: 'photo_real' | 'drawn' }
+  } => {
+    const likeness = likenessNamesFor(position)
+    if (likeness.length > 0) {
+      return {
+        reasonCodes: [AI_PERSON_LIKENESS_CODE],
+        rationale: `No real photo of ${personLikenessNames(likeness)} passed for this slide, so the painter paints a likeness of them. It is held for a person to check before it posts.`,
+        personLikeness: { names: likeness, depiction: noPhotoPictureRegister({ photoPolicy, noIllustrations }) === 'photographic' ? 'photo_real' : 'drawn' },
+      }
+    }
+    if (allowRealPeople !== true && unconfirmedNoteNamesFor(position).length > 0) {
+      return { reasonCodes: [PICTURE_NOTE_PERSON_UNCONFIRMED_CODE], figureBan: 'slide' }
+    }
+    return { reasonCodes: [] }
   }
 
   if (options.assetResolution === 'stored_only') {
@@ -2872,16 +2920,21 @@ export async function loadHtmlCarouselContext(
     repaintOnly
       ? allPictureSlideDrafts
           .filter((slide) => repaintOnly.has(slide.position) && chosenArtwork.has(slide.position))
-          .map((slide) => [slide.position, {
-            asset: {
-              assetType: 'typographic_fallback' as const,
-              reasonCode: 'no_semantic_image_match' as const,
-              reasonCodes: [PHOTO_DESK_NO_PHOTO_ARTWORK],
-              rationale: 'The operator chose artwork for this slide, which had no real photo: the painter draws the set\'s picture as artwork, no real face, never a photograph.',
-              ...(requirementByPosition.get(slide.position)?.kind ? { subjectKind: requirementByPosition.get(slide.position)!.kind } : {}),
-              ...((requirementByPosition.get(slide.position)?.personEntities?.length ?? 0) > 0 ? { figureBan: 'slide' as const } : {}),
-            },
-          }])
+          .map((slide) => {
+            // ENG-2231 review — a repaint's artwork slide gets the same likeness (or ban) as the photo desk's.
+            const person = artworkPersonFields(slide.position)
+            return [slide.position, {
+              asset: {
+                assetType: 'typographic_fallback' as const,
+                reasonCode: 'no_semantic_image_match' as const,
+                reasonCodes: [PHOTO_DESK_NO_PHOTO_ARTWORK, ...person.reasonCodes],
+                rationale: person.rationale ?? 'The operator chose artwork for this slide, which had no real photo: the painter draws the set\'s picture as artwork, no real face, never a photograph.',
+                ...(requirementByPosition.get(slide.position)?.kind ? { subjectKind: requirementByPosition.get(slide.position)!.kind } : {}),
+                ...((requirementByPosition.get(slide.position)?.personEntities?.length ?? 0) > 0 || person.figureBan ? { figureBan: 'slide' as const } : {}),
+                ...(person.personLikeness ? { personLikeness: person.personLikeness } : {}),
+              },
+            }] as const
+          })
       : [],
   )
   /** ENG-917 — a slide a repaint keeps: never painted, so never pictured; its record is the earlier render's. */
@@ -3420,22 +3473,18 @@ export async function loadHtmlCarouselContext(
       ? uncoveredDeskSlides.map((slide) => {
           // ENG-2231 — the painter paints the named person's likeness here (photo-real or drawn, as the slide's
           // register decides in the painter), held for a person to check.
-          const likeness = likenessNamesFor(slide.position)
+          const person = artworkPersonFields(slide.position)
           return [slide.position, {
             asset: {
               assetType: 'typographic_fallback' as const,
               reasonCode: fallbackReasonFor(slide),
               candidateCount: realImageCandidates.length,
-              reasonCodes: [PHOTO_DESK_NO_PHOTO_ARTWORK, ...(likeness.length > 0 ? [AI_PERSON_LIKENESS_CODE] : [])],
-              rationale: likeness.length > 0
-                ? `No real photo of ${personLikenessNames(likeness)} passed the photo desk for this slide, so the painter paints a likeness of them. It is held for a person to check before it posts.`
-                : 'No real photo passed the photo desk for this slide, so the painter drew the set\'s picture as artwork: no real face, never a photograph.',
+              reasonCodes: [PHOTO_DESK_NO_PHOTO_ARTWORK, ...person.reasonCodes],
+              rationale: person.rationale ?? 'No real photo passed the photo desk for this slide, so the painter drew the set\'s picture as artwork: no real face, never a photograph.',
               ...(requirementByPosition.get(slide.position)?.kind ? { subjectKind: requirementByPosition.get(slide.position)!.kind } : {}),
               // ENG-889 — a slide naming a CONFIRMED person paints its artwork with no people at all.
-              ...((requirementByPosition.get(slide.position)?.personEntities?.length ?? 0) > 0 ? { figureBan: 'slide' as const } : {}),
-              ...(likeness.length > 0
-                ? { personLikeness: { names: likeness, depiction: noPhotoPictureRegister({ photoPolicy, noIllustrations }) === 'photographic' ? 'photo_real' as const : 'drawn' as const } }
-                : {}),
+              ...((requirementByPosition.get(slide.position)?.personEntities?.length ?? 0) > 0 || person.figureBan ? { figureBan: 'slide' as const } : {}),
+              ...(person.personLikeness ? { personLikeness: person.personLikeness } : {}),
               ...(deskAssignment?.records.get(slide.position) ? { photoDesk: deskAssignment.records.get(slide.position)! } : {}),
             },
           }] as const
@@ -3525,7 +3574,7 @@ export async function loadHtmlCarouselContext(
       // The slide names people and no verified photograph of them survived the gate. Naming them to
       // the model would be asking it to invent the face we just refused to approximate. ENG-889 —
       // every name that MIGHT be a person is redacted (the wide reading, as the photo gate uses).
-      protectedPersonNames: requirement?.identityEntities ?? [],
+      protectedPersonNames: [...(requirement?.identityEntities ?? []), ...unconfirmedNoteNamesFor(slide.position)],
       subjectKind: requirement?.kind,
       allowRealPeople,
       ...(photoPolicy === 'illustrations_with_people' ? { personSketch: true } : {}),
@@ -3533,7 +3582,8 @@ export async function loadHtmlCarouselContext(
       ...(likenessNamesFor(slide.position).length > 0 ? { personLikeness: likenessNamesFor(slide.position) } : {}),
       // ENG-889 — the figure ban is the slide's own (ENG-723's piece-wide ban is retired), and only
       // for a CONFIRMED person: a figure on a slide about a place cannot be read as anyone.
-      personConfirmed: (requirement?.personEntities?.length ?? 0) > 0,
+      // ENG-2231 review — and for a name in the editor's note the classifier could not place.
+      personConfirmed: (requirement?.personEntities?.length ?? 0) > 0 || unconfirmedNoteNamesFor(slide.position).length > 0,
       // ENG-889 — but the figure CHECK covers every picture of a deck that names someone.
       deckNamesPeople,
       // ENG-857 — the picture keeps calm where this slide's text will actually sit.
@@ -3558,6 +3608,11 @@ export async function loadHtmlCarouselContext(
       // ask) and a "no illustrations" deck, whose allowed artwork (ENG-917) stays illustrated.
       pictureRegister: noPhotoPictureRegister({ photoPolicy, noIllustrations }),
     }).then((resolved) => (
+      // ENG-2231 review — a note naming someone the classifier could not place: the slide goes to review.
+      unconfirmedNoteNamesFor(slide.position).length > 0 && allowRealPeople !== true
+        ? { ...resolved, asset: { ...resolved.asset, reasonCodes: Array.from(new Set([...(resolved.asset.reasonCodes ?? []), PICTURE_NOTE_PERSON_UNCONFIRMED_CODE])) } }
+        : resolved
+    )).then((resolved) => (
       // ENG-2233 PR B — a drawn picture of a slide naming a real person, on a deck that asked for them drawn: noted for review.
       photoPolicy === 'illustrations_with_people' && resolved.asset.assetType === 'ai_fallback' && (requirement?.personEntities?.length ?? 0) > 0
         && !(resolved.asset.reasonCodes ?? []).includes(GENERATED_FIGURE_REDRAWN)
@@ -6348,10 +6403,22 @@ async function renderHtmlCarouselForRunInScope(
       })
       if (bgError) console.warn(`[html-carousel] slide ${index + 1} clean-bg upload failed:`, bgError.message)
       else layoutMetrics[index].backgroundUrl = serviceClient.storage.from('A47').getPublicUrl(bgPath).data.publicUrl
-      // ENG-2231 — a photo-real likeness shown on this slide gets its "AI-generated image" label.
-      const png = slide.resolvedImageUrl && slide.asset.personLikeness?.depiction === 'photo_real'
-        ? (await stampAiImageLabel(compose.composite)).png
-        : compose.composite
+      // ENG-2231 — a photo-real likeness shown on this slide gets its "AI-generated image" label, clear of its
+      // words and logo; a label that could not be drawn is on the slide's record for the reviewer.
+      const likenessLabel = slide.resolvedImageUrl && slide.asset.personLikeness?.depiction === 'photo_real'
+        ? await stampAiImageLabel(compose.composite, {
+            avoid: composedSlideLabelAvoid({
+              width: context.input.width,
+              height: context.input.height,
+              textItems: compose.textItems,
+              logoBox: compose.metrics?.logo?.box,
+            }),
+          })
+        : null
+      if (likenessLabel && !likenessLabel.stamped) {
+        slide.asset = { ...slide.asset, reasonCodes: Array.from(new Set([...(slide.asset.reasonCodes ?? []), 'ai_image_label_failed'])) }
+      }
+      const png = likenessLabel?.png ?? compose.composite
       const path = `Graphic/${runId}/html-slide-${index + 1}-${stamp}.png`
       const { error } = await serviceClient.storage.from('A47').upload(path, png, {
         contentType: 'image/png',
