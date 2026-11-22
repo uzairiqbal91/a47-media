@@ -556,6 +556,11 @@ function hasTitleEvidence(phrase: string, titled = false): boolean {
  * the classifier has no answer — the wrong face is the costlier mistake, so "Recep Tayyip Erdogan"
  * and "Park Geun-hye" count without being on any list.
  */
+/** ENG-2231 PR C — is a phrase shaped like a person's name (two to four name words, not a place)? No classifier. */
+export function looksLikePersonName(phrase: string): boolean {
+  return looksLikePerson(phrase)
+}
+
 function looksLikePerson(phrase: string, titled = false): boolean {
   if (hasTitleEvidence(phrase, titled)) return true
   const words = phraseWords(phrase)

@@ -58,7 +58,7 @@ import {
 } from '@/lib/content/carousel-reference-manifest'
 import { isNamedPersonSlideAsset } from '@/lib/content/carousel-render-contract'
 import { classifyCarouselEntities } from '@/lib/content/carousel-entity-classifier'
-import { pictureNotePhrases, requestedLikenessNames, unconfirmedNoteNames } from '@/lib/content/carousel-subject-requirement'
+import { looksLikePersonName, pictureNotePhrases, redactProtectedPersonNames, requestedLikenessNames, unconfirmedNoteNames } from '@/lib/content/carousel-subject-requirement'
 import { noPhotoPictureRegister } from '@/lib/content/carousel-qa-snapshot'
 import {
   AI_IMAGE_LABEL_FAILED_CODE,
@@ -228,25 +228,38 @@ async function renderGraphicForRunInScope(params: {
   const expectedWords = pictureBriefWords(brief, { brandName })
   // ENG-2231 PR C — the real person the brief asks the picture to show. A stored real photo comes first (it reaches
   // the manifest as CONTENT); otherwise the brief's visual direction is classified like an editor's picture note.
+  // Not under the ENG-2233 sketch policy (`illustrations_with_people`): the carousel paints no likeness there either.
   const hasRealPhoto = Boolean(slide.resolvedImageUrl) && slide.asset?.assetType === 'real_photo'
-  const personPhrases = hasRealPhoto ? [] : pictureNotePhrases(brief.visual_direction)
-  const personClassification = personPhrases.length > 0
+  const personRulesApply = !hasRealPhoto && context.photoPolicy !== 'illustrations_with_people'
+  const personPhrases = personRulesApply ? pictureNotePhrases(brief.visual_direction) : []
+  // The context's own classification is reused (free); only the phrases it does not place are asked about.
+  const knownKinds = context.subjectEntityClassification?.status === 'classified' ? context.subjectEntityClassification.kinds : undefined
+  const unknownPhrases = personPhrases.filter((phrase) => !knownKinds || !(phrase in knownKinds))
+  const personClassification = unknownPhrases.length > 0
     ? await classifyCarouselEntities({
-        phrases: personPhrases,
+        phrases: unknownPhrases,
         articleTitle: context.articleTitle,
         articleSummary: context.articleSummary,
         deadlineAt: params.deadlineAt,
       })
     : null
-  const entityKinds = personClassification?.status === 'classified' ? personClassification.kinds : undefined
-  const likenessNames = hasRealPhoto ? [] : requestedLikenessNames(brief.visual_direction, entityKinds)
-  const unconfirmedNames = hasRealPhoto || likenessNames.length > 0 ? [] : unconfirmedNoteNames(brief.visual_direction, entityKinds)
+  const entityKinds = knownKinds || personClassification?.status === 'classified'
+    ? { ...(knownKinds ?? {}), ...(personClassification?.status === 'classified' ? personClassification.kinds : {}) }
+    : undefined
+  const likenessNames = personRulesApply ? requestedLikenessNames(brief.visual_direction, entityKinds) : []
+  // Every graphic has a visual direction, often with places and firms in it: only a PERSON-SHAPED name nobody could
+  // place keeps the ban and holds the graphic ("Dubai Metro" with the classifier down is not a possible person).
+  const unconfirmedNames = personRulesApply && likenessNames.length === 0
+    ? unconfirmedNoteNames(brief.visual_direction, entityKinds).filter(looksLikePersonName)
+    : []
   const depiction: PersonLikenessDepiction = noPhotoPictureRegister({
     photoPolicy: context.photoPolicy,
     noIllustrations: context.noIllustrations,
   }) === 'photographic' ? 'photo_real' : 'drawn'
   const askedLikeness = likenessNames.length > 0 ? { names: likenessNames, depiction } : null
   const namedPerson = isNamedPersonSlideAsset(slide.asset) || unconfirmedNames.length > 0
+  /** The names a no-person paint must not see: the picture's subject is redacted, never painted under a ban. */
+  const redactedNames = [...likenessNames, ...unconfirmedNames]
   let stage = 'build_reference_manifests'
   let ocr: LazyCarouselOcrSession | null = null
   let windowMs: number | undefined
@@ -293,7 +306,11 @@ async function renderGraphicForRunInScope(params: {
         providerCanvas,
       })
       return buildGraphicPaintPrompt({
-        brief,
+        // ENG-2231 PR C review — a paint that must show no person never reads the person's name in its brief: a
+        // "portrait of X" under a figure ban is refused again, or painted against the ban.
+        brief: !person.likeness && person.ban && redactedNames.length > 0
+          ? { ...brief, visual_direction: redactProtectedPersonNames(brief.visual_direction, redactedNames) }
+          : brief,
         manifest,
         brandName,
         canvas,
@@ -367,10 +384,13 @@ async function renderGraphicForRunInScope(params: {
       budgetMs: number
       person: GraphicPerson
       usageTag: string
+      /** Whether a mismatch may be redrawn (never on the likeness's second model: tried ONCE). */
+      redraw?: boolean
     }) => {
-      // Attempt 1: the candidates at once, each on the full first-paint plan (fallback included).
+      // Attempt 1: the candidates at once, each on the full first-paint plan (fallback included). ENG-2231 PR C
+      // review — a likeness is never hedged (`critical-invariants.md`): one paint, as on a carousel slide.
       const firstPass = await raceFirstPassingPaint({
-        candidates: GRAPHIC_FIRST_PASS_CANDIDATES,
+        candidates: paint.person.likeness ? 1 : GRAPHIC_FIRST_PASS_CANDIDATES,
         paint: (_candidate, abandoned) => paintOnce({
           model: paint.model,
           budgetMs: paint.budgetMs,
@@ -391,7 +411,7 @@ async function renderGraphicForRunInScope(params: {
       let final: PaintAttempt = firstPass.kept
       // Attempt 2: the redraw, exactly as before — only when the kept first-pass picture mismatched
       // (so every candidate did), told the kept picture's misspellings, with no fallback model.
-      if (firstPass.kept.check.status === 'mismatch' && GRAPHIC_MAX_PAINT_ATTEMPTS > 1) {
+      if (firstPass.kept.check.status === 'mismatch' && GRAPHIC_MAX_PAINT_ATTEMPTS > 1 && paint.redraw !== false) {
         const kept = firstPass.kept.check
         // ENG-1366 — a line painted twice is named to the redraw too.
         const misspelled = [...kept.misspelled, ...kept.missing, ...kept.unexpectedText, ...(kept.repeated ?? []).map((line) => `${line} (painted twice; paint it once)`)].slice(0, 12)
@@ -399,7 +419,13 @@ async function renderGraphicForRunInScope(params: {
         const remaining = windowMs === undefined ? undefined : Math.max(0, windowMs - elapsed)
         const budgetMs = Math.min(paint.budgetMs, Math.max(0, (remaining ?? paint.budgetMs) - WORD_CHECK_TIMEOUT_MS))
         if (budgetMs >= MIN_LADDER_RUNG_MS) {
+          // ENG-2231 PR C review — a REFUSED redraw of a likeness keeps the likeness already painted (its mismatch is
+          // flagged, as any mismatch is); it never throws away a finished picture.
           const redraw = await paintOnce({ model: paint.model, budgetMs, fallbackModels: [], misspelled, person: paint.person, usageTag: paint.usageTag })
+            .catch((error: unknown) => {
+              if (paint.person.likeness && likenessRefusal(error, String(paint.model))) return null
+              throw error
+            })
           if (redraw) {
             attempts.push({ ...redraw, attemptNumber: 2 })
             final = redraw
@@ -415,6 +441,7 @@ async function renderGraphicForRunInScope(params: {
     let shippedLikeness = askedLikeness
     let likenessFallback: LikenessModelFallback | undefined
     let likenessGaveUp: string | undefined
+    let likenessRefusedBy: { refused_by: string; refused_models: string[]; error: string } | undefined
     let painted: Awaited<ReturnType<typeof paintPicture>>
     try {
       painted = await paintPicture({ model: requestedModel, fallbackModels: plan.fallbackModels, budgetMs: plan.firstBudgetMs, person: firstPerson, usageTag: 'graphic.paint' })
@@ -422,6 +449,7 @@ async function renderGraphicForRunInScope(params: {
       // ENG-2231 PR C — only a REFUSED likeness goes further; every other failure fails the graphic as before.
       const refusal = askedLikeness ? likenessRefusal(error) : null
       if (!askedLikeness || !refusal) throw error
+      likenessRefusedBy = { refused_by: refusal.refusedBy, refused_models: refusal.refusedModels, error: (error instanceof Error ? error.message : String(error)).slice(0, 300) }
       const second = likenessSecondModel(refusal.refusedBy)
       let outcome: LikenessSecondOutcome = refusal.refusedModels.includes(second) ? 'refused' : 'skipped'
       let secondPainted: Awaited<ReturnType<typeof paintPicture>> | undefined
@@ -434,6 +462,7 @@ async function renderGraphicForRunInScope(params: {
             budgetMs: Math.min(plan.firstBudgetMs, leftMs() - WORD_CHECK_MIN_TIMEOUT_MS),
             person: firstPerson,
             usageTag: LIKENESS_SECOND_MODEL_USAGE_TAG,
+            redraw: false,
           })
           likenessFallback = { refused_by: refusal.refusedBy, made_by: secondPainted.final.result.model }
         } catch (secondError) {
@@ -597,7 +626,10 @@ async function renderGraphicForRunInScope(params: {
         brand_isolation_policy: 'template_logo_slot_only_workspace_logo_artwork_v1',
         generation_tool: 'generateGraphicImage',
         requested_model: requestedModel,
-        provider_ladder: [requestedModel, ...plan.fallbackModels],
+        provider_ladder: [requestedModel, ...plan.fallbackModels, ...(likenessFallback ? [likenessFallback.made_by] : [])],
+        // ENG-2231 PR C — the likeness's refused first paint, and the model that made it after (or none).
+        ...(likenessRefusedBy ? { likeness_refusal: likenessRefusedBy } : {}),
+        ...(likenessFallback ? { likeness_model_fallback: likenessFallback } : {}),
         paint_attempts: attempts.length,
         // ENG-848 (A8) — the first pass painted this many at once. A candidate that failed on
         // availability is named; one abandoned because a sibling passed is absent from

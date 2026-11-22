@@ -3,6 +3,8 @@ import sharp from 'sharp'
 import { detectReferenceFaces, type ReferenceFaceBox } from '@/lib/ai/mask-reference-faces'
 import { checkGeneratedFigure, type GeneratedFigureCheck } from '@/lib/content/generated-figure-check'
 import { probeCarouselSlideMedia } from '@/lib/content/extract-carousel-media-layer'
+import { stampAiImageLabel } from '@/lib/content/ai-image-label'
+import { AI_IMAGE_LABEL_FAILED_CODE, AI_PERSON_LIKENESS_CODE } from '@/lib/content/no-photo-picture-subject'
 
 /**
  * ENG-2231 — what a box edit (Fix slides' image edit, or the chat tool's) does about people.
@@ -62,13 +64,16 @@ export function editAsksForSketch(instruction: unknown): boolean {
 export function editAsksForFaceChange(instruction: unknown): boolean {
   if (typeof instruction !== 'string') return false
   const text = instruction.toLowerCase()
-  const who = String.raw`(?:him|her|them|he|she|they|the\s+(?:man|woman|person|people|guy|girl|boy|player|speaker|subject|ceo|minister|official))`
-  const own = String.raw`(?:his|her|their|the\s+(?:man|woman|person|guy|girl|boy|player|speaker|subject)'?s?)`
+  // "them"/"they" only with a face verb ("make them smile"): "replace them with icons" is about things, not faces.
+  const person = String.raw`(?:him|her|he|she|the\s+(?:man|woman|person|people|guy|girl|boy|player|speaker|subject|ceo|minister|official))`
+  const who = String.raw`(?:${person}|them|they)`
+  // Straight or curly apostrophe ("the man’s face", typed on iOS and macOS).
+  const own = String.raw`(?:his|her|their|the\s+(?:man|woman|person|guy|girl|boy|player|speaker|subject)['’]?s?)`
   const facePart = String.raw`(?:face|faces|expression|smile|eyes|nose|mouth|lips|teeth|beard|moustache|mustache|hair|hairstyle|skin|complexion|features|age|look|looks|head|glasses)`
   return new RegExp(String.raw`\bmake\s+${who}\s+(?:smile|smiling|frown|laugh|look\s+(?:older|younger|happier|sad|angry|serious|thinner|heavier)|older|younger|happier|sadder|bald|thinner)\b`).test(text)
     || new RegExp(String.raw`\b(?:change|alter|edit|fix|swap|replace|redo|retouch|smooth|age|de-?age)\s+${own}\s+${facePart}\b`).test(text)
     || new RegExp(String.raw`\b${own}\s+${facePart}\s+(?:darker|lighter|longer|shorter|older|younger|bigger|smaller|different|happier|sadder)\b`).test(text)
-    || new RegExp(String.raw`\b(?:replace|swap)\s+${who}\s+(?:with|for)\b`).test(text)
+    || new RegExp(String.raw`\b(?:replace|swap)\s+${person}\s+(?:with|for)\b`).test(text)
     || new RegExp(String.raw`\bswap\s+(?:out\s+)?the\s+(?:person|man|woman|face|people)\b`).test(text)
     || /\b(?:face[\s-]?swap|change\s+(?:the\s+)?face|different\s+face|new\s+face)\b/.test(text)
 }
@@ -345,6 +350,23 @@ function intersects(a: ReferenceFaceBox, b: ReferenceFaceBox): boolean {
  * (`edited_person_unchecked`) and keeps the edit. The calls a timeout gives up on are not aborted (the vision client
  * takes no signal): they finish and are paid for, which is accepted for a check this rare.
  */
+/**
+ * ENG-2231 PR C review — a real person's face changed because the edit asked for it ("make him smile", "replace him
+ * with Dhoni") is an AI-made image of a real person: like every other one it carries the small "AI-generated image"
+ * label and `ai_person_likeness` (refused for an API key, the caption's AI line), beside `edited_real_face_changed`.
+ * Not in `EDIT_PEOPLE_CODES`: an edit never clears it.
+ */
+async function labelRequestedFaceChange(result: EditPeopleResult, faceChangeAsked: boolean | undefined): Promise<EditPeopleResult> {
+  const record = result.record as { mode: string; changed_faces?: number; new_faces?: number }
+  if (!faceChangeAsked || record.mode !== 'face_restore' || ((record.changed_faces ?? 0) === 0 && (record.new_faces ?? 0) === 0)) return result
+  const label = await stampAiImageLabel(result.png).catch(() => ({ png: result.png, stamped: false as const }))
+  return {
+    ...result,
+    png: label.stamped ? label.png : result.png,
+    reasonCodes: Array.from(new Set([...result.reasonCodes, AI_PERSON_LIKENESS_CODE, ...(label.stamped ? [] : [AI_IMAGE_LABEL_FAILED_CODE])])),
+  }
+}
+
 export async function checkEditedSlidePeople(params: {
   sourceSlide: unknown
   /** The slide before the edit, at the edited picture's size; null when it could not be read (only a real photo slide needs it). */
@@ -363,7 +385,7 @@ export async function checkEditedSlidePeople(params: {
   faceChangeAsked?: boolean
 }): Promise<EditPeopleResult> {
   const startedAt = Date.now()
-  const checked = await checkEditedSlidePeopleAsDrawn(params)
+  const checked = await labelRequestedFaceChange(await checkEditedSlidePeopleAsDrawn(params), params.faceChangeAsked)
   // ENG-2233 PR B — a person drawn because the edit asked for a sketch, on a slide with no real photo: a note when
   // the result reads as drawn artwork. A real photo's slide, a photo-like or unread result, or no time: still held.
   if (!params.sketchAsked || checked.record.mode !== 'person_check' || !checked.reasonCodes.includes(EDITED_PERSON_DRAWN_CODE)) return checked
@@ -405,8 +427,9 @@ async function checkEditedSlidePeopleAsDrawn(params: Parameters<typeof checkEdit
     try {
       const [sourceFaces, resultFaces] = await withTimeout(Promise.all([detectFaces(params.sourcePng), detectFaces(params.resultPng)]), leftMs(), 'face scan')
       const targets = editTargetBoxes(params.selection)
-      // ENG-2231 — an edit asked to change a face is aimed at every face: none is put back, each changed one is held.
-      const aimedAt = (face: ReferenceFaceBox) => params.faceChangeAsked === true || (targets === null ? false : targets.some((target) => intersects(face, target)))
+      // ENG-2231 — an edit asked to change a face is aimed at the faces it marked; with no area marked, at every face
+      // (the ask cannot say which): none is put back, each changed one is held.
+      const aimedAt = (face: ReferenceFaceBox) => (targets === null ? params.faceChangeAsked === true : targets.some((target) => intersects(face, target)))
       const best = (face: ReferenceFaceBox, among: ReferenceFaceBox[]) => among.reduce((top, other) => Math.max(top, iou(face, other)), 0)
       // A result face that matches no original face was drawn by the edit.
       const newFaces = resultFaces.filter((face) => best(face, sourceFaces) < SAME_FACE_MIN_IOU).length
