@@ -3842,7 +3842,7 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
   },
   edited_real_face_changed: {
     label: 'Edit changed a real person\'s face',
-    detail: 'An image edit was aimed at (or moved) a person in a real photo, so their face is no longer the original. To show a different person, use Find a photo or upload their real photo. Check the face before approving.',
+    detail: 'An image edit was aimed at (or moved) a person in a real photo, or asked to change their face (a smile, their age, a different person), so their face is no longer the original. To show a different person, use Find a photo or upload their real photo. Check the face before approving.',
   },
   edited_face_restored: {
     label: 'Real face kept as it was',

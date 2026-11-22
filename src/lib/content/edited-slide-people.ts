@@ -52,6 +52,27 @@ export function editAsksForSketch(instruction: unknown): boolean {
     || /\b(?:pencil|ink|charcoal|hand[\s-]*drawn)\s+(?:sketch|drawing|portrait|illustration)\b/i.test(instruction)
     || /\bhand[\s-]*drawn\b/i.test(instruction)
 }
+/**
+ * ENG-2231 (Andre, 22 Nov: "faces stay exactly as they were, unless the request is about the face itself") — does an
+ * edit instruction ask to change a person's face, expression or who they are? "make him smile", "make her look
+ * older", "change his expression", "his hair darker", "replace him with Dhoni", "swap the person". A miss keeps
+ * today's behaviour (the face is put back); a false hit only holds the slide (`edited_real_face_changed`).
+ * Background, colour or text asks ("change the background", "make the headline bigger") never count.
+ */
+export function editAsksForFaceChange(instruction: unknown): boolean {
+  if (typeof instruction !== 'string') return false
+  const text = instruction.toLowerCase()
+  const who = String.raw`(?:him|her|them|he|she|they|the\s+(?:man|woman|person|people|guy|girl|boy|player|speaker|subject|ceo|minister|official))`
+  const own = String.raw`(?:his|her|their|the\s+(?:man|woman|person|guy|girl|boy|player|speaker|subject)'?s?)`
+  const facePart = String.raw`(?:face|faces|expression|smile|eyes|nose|mouth|lips|teeth|beard|moustache|mustache|hair|hairstyle|skin|complexion|features|age|look|looks|head|glasses)`
+  return new RegExp(String.raw`\bmake\s+${who}\s+(?:smile|smiling|frown|laugh|look\s+(?:older|younger|happier|sad|angry|serious|thinner|heavier)|older|younger|happier|sadder|bald|thinner)\b`).test(text)
+    || new RegExp(String.raw`\b(?:change|alter|edit|fix|swap|replace|redo|retouch|smooth|age|de-?age)\s+${own}\s+${facePart}\b`).test(text)
+    || new RegExp(String.raw`\b${own}\s+${facePart}\s+(?:darker|lighter|longer|shorter|older|younger|bigger|smaller|different|happier|sadder)\b`).test(text)
+    || new RegExp(String.raw`\b(?:replace|swap)\s+${who}\s+(?:with|for)\b`).test(text)
+    || new RegExp(String.raw`\bswap\s+(?:out\s+)?the\s+(?:person|man|woman|face|people)\b`).test(text)
+    || /\b(?:face[\s-]?swap|change\s+(?:the\s+)?face|different\s+face|new\s+face)\b/.test(text)
+}
+
 /** Where the check's record is kept on the edited slide's metadata. */
 export const EDIT_PEOPLE_CHECK_KEY = 'edit_people_check'
 /** The codes the edit itself adds (its own, not inherited), kept on the edit's metadata for stacking. */
@@ -95,7 +116,7 @@ const FACE_COMPARE_BLUR_SIGMA = 2
 const FACE_RESTORE_MIN_MIDDLE_PX = 64
 
 export type EditPeopleRecord = (
-  | { mode: 'face_restore'; faces: number; restored: number; new_faces: number; changed_faces: number; figure?: GeneratedFigureCheck['status'] }
+  | { mode: 'face_restore'; faces: number; restored: number; new_faces: number; changed_faces: number; figure?: GeneratedFigureCheck['status']; face_change_asked?: true }
   | { mode: 'face_restore'; failed: string }
   | { mode: 'person_check'; status: GeneratedFigureCheck['status']; what?: string; reason?: string }
 ) & {
@@ -338,6 +359,8 @@ export async function checkEditedSlidePeople(params: {
   attribution?: { workspaceId?: string | null; publisherId?: string | null }
   /** ENG-2233 PR B — the edit asked for a sketch or drawing (`editAsksForSketch`). */
   sketchAsked?: boolean
+  /** ENG-2231 — the edit asked to change a person's face (`editAsksForFaceChange`): no face is put back. */
+  faceChangeAsked?: boolean
 }): Promise<EditPeopleResult> {
   const startedAt = Date.now()
   const checked = await checkEditedSlidePeopleAsDrawn(params)
@@ -382,7 +405,8 @@ async function checkEditedSlidePeopleAsDrawn(params: Parameters<typeof checkEdit
     try {
       const [sourceFaces, resultFaces] = await withTimeout(Promise.all([detectFaces(params.sourcePng), detectFaces(params.resultPng)]), leftMs(), 'face scan')
       const targets = editTargetBoxes(params.selection)
-      const aimedAt = (face: ReferenceFaceBox) => targets === null ? false : targets.some((target) => intersects(face, target))
+      // ENG-2231 — an edit asked to change a face is aimed at every face: none is put back, each changed one is held.
+      const aimedAt = (face: ReferenceFaceBox) => params.faceChangeAsked === true || (targets === null ? false : targets.some((target) => intersects(face, target)))
       const best = (face: ReferenceFaceBox, among: ReferenceFaceBox[]) => among.reduce((top, other) => Math.max(top, iou(face, other)), 0)
       // A result face that matches no original face was drawn by the edit.
       const newFaces = resultFaces.filter((face) => best(face, sourceFaces) < SAME_FACE_MIN_IOU).length
@@ -420,7 +444,7 @@ async function checkEditedSlidePeopleAsDrawn(params: Parameters<typeof checkEdit
       return {
         png: restored.png,
         reasonCodes: codes,
-        record: { mode: 'face_restore', faces: sourceFaces.length, restored: restored.restored, new_faces: newFaces, changed_faces: changedFaces, ...(figure ? { figure } : {}) },
+        record: { mode: 'face_restore', faces: sourceFaces.length, restored: restored.restored, new_faces: newFaces, changed_faces: changedFaces, ...(figure ? { figure } : {}), ...(params.faceChangeAsked ? { face_change_asked: true as const } : {}) },
       }
     } catch (error) {
       return { png: params.resultPng, reasonCodes: [EDITED_PERSON_UNCHECKED_CODE], record: { mode: 'face_restore', failed: reason(error) } }

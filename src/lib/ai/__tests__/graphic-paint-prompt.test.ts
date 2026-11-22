@@ -103,3 +103,21 @@ describe('ENG-803 — a stamped logo on a Graphic', () => {
     expect(buildGraphicPaintPrompt({ ...base, brief })).not.toContain('LOGO AREA')
   })
 })
+
+describe('ENG-2231 PR C — a Graphic whose brief asks for a real, named person', () => {
+  const brief = { headline: 'The RTA chief', elements: [], visual_direction: 'A portrait of Mattar Al Tayer', wordless: false } as never
+  it('shows THEIR likeness, photo-real: no figure ban, no "no identifiable person" line', () => {
+    const prompt = buildGraphicPaintPrompt({ ...base, brief, namedPerson: true, likeness: { names: ['Mattar Al Tayer'], depiction: 'photo_real' } })
+    expect(prompt).toContain('this picture shows Mattar Al Tayer, photo-real')
+    expect(prompt).not.toContain(NAMED_PERSON_FIGURE_BAN)
+    expect(prompt).not.toContain('do not generate any identifiable person')
+    expect(prompt).toContain('no person other than the one named below')
+  })
+  it('in a drawn look, drawn in STYLE\'s illustration style', () => {
+    const prompt = buildGraphicPaintPrompt({ ...base, brief, likeness: { names: ['Mattar Al Tayer'], depiction: 'drawn' } })
+    expect(prompt).toContain("drawn in STYLE's illustration style, recognisably Mattar Al Tayer, never photoreal")
+  })
+  it('without a likeness the ban stands, word for word', () => {
+    expect(buildGraphicPaintPrompt({ ...base, brief, namedPerson: true })).toContain(NAMED_PERSON_FIGURE_BAN)
+  })
+})
