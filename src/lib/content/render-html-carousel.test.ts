@@ -393,7 +393,9 @@ describe('buildAiImagePrompt — a generated image is an illustration, never a p
     // Photo-led sets get artwork in their colours and framing, never a fake photograph.
     expect(prompt).toContain('When the STYLE references are photographs, interpret the scene as clearly illustrated artwork')
     expect(prompt).toContain('Never make it look like a real photograph of a real event')
-    expect(prompt).toContain('logos, trademarks')
+    // ENG-2233 PR B — invented marks never; the drawn subject's own real logo may be on it.
+    expect(prompt).toContain('invented logos, watermarks')
+    expect(prompt).toContain('the real product, vehicle, building or place its copy names, drawn as it really looks')
     expect(prompt).toContain('Do not depict any identifiable real individual.')
   })
 

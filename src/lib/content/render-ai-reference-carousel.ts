@@ -1,4 +1,4 @@
-import { AI_PICTURE_NAMED_SUBJECT_CODE } from '@/lib/content/no-photo-picture-subject'
+import { AI_PICTURE_NAMED_SUBJECT_CODE, PERSON_SKETCH_KEEP_DRAWN_CLOSING_NOTE, REQUESTED_PERSON_SKETCH_CODE } from '@/lib/content/no-photo-picture-subject'
 import { planCarouselPictures, type CarouselPicturePlan } from '@/lib/content/carousel-picture-plan'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import sharp from 'sharp'
@@ -1083,7 +1083,7 @@ export function paintedTextReasonCodes(geometry: PaintedTextGeometry): string[] 
 // ENG-891 — and `photo_desk_no_photo_artwork`: no photo passed the desk, the set's picture is artwork.
 // ENG-917 — and the two that say a "no illustrations" slide was painted as artwork anyway, and why.
 // ENG-1893 — and `source_video_frame_unconfirmed`: the slide's still is unconfirmed, held for a check.
-const CONTENT_ASSET_REVIEW_CODES = new Set([SOURCE_VIDEO_FRAME_UNCONFIRMED, 'photo_style_picture_refused', 'generated_figure_refused', 'generated_figure_redrawn', 'generated_figure_redraw_failed', 'generated_incidental_figure_kept', 'generated_figure_check_unavailable', 'content_picture_out_of_time', 'illustrations_by_request', NO_REAL_PHOTO_TEXT_ONLY_CODE, PHOTO_DESK_NO_PHOTO_ARTWORK, NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE, NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE, AI_PICTURE_NAMED_SUBJECT_CODE])
+const CONTENT_ASSET_REVIEW_CODES = new Set([SOURCE_VIDEO_FRAME_UNCONFIRMED, 'photo_style_picture_refused', 'generated_figure_refused', 'generated_figure_redrawn', 'generated_figure_redraw_failed', 'generated_incidental_figure_kept', 'generated_figure_check_unavailable', 'content_picture_out_of_time', 'illustrations_by_request', NO_REAL_PHOTO_TEXT_ONLY_CODE, PHOTO_DESK_NO_PHOTO_ARTWORK, NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE, NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE, AI_PICTURE_NAMED_SUBJECT_CODE, REQUESTED_PERSON_SKETCH_CODE])
 /** ENG-2239 — at most this many close-ups per composite: past it, the words left count as lost. */
 const REREAD_MAX_CLOSE_UPS = 8
 /** ENG-2239 review — the background around a word is read on a ring this many pixels outside its box (OCR boxes hug the glyphs). */
@@ -1230,7 +1230,9 @@ class PhotoPlacedInTemplate extends Error {
 }
 
 function contentAssetReviewCodes(slide: CarouselRenderSlide): string[] {
-  return (slide.asset?.reasonCodes ?? []).filter((code) => CONTENT_ASSET_REVIEW_CODES.has(code))
+  // ENG-2233 PR B — the sketch note belongs to the picture: a slide shipping without it carries none.
+  return (slide.asset?.reasonCodes ?? []).filter((code) => CONTENT_ASSET_REVIEW_CODES.has(code)
+    && (code !== REQUESTED_PERSON_SKETCH_CODE || Boolean(slide.resolvedImageUrl)))
 }
 
 /** ENG-889 — the painted slide's own review codes that are lifted onto the variant's summary. */
@@ -1256,6 +1258,8 @@ const PAINTED_SLIDE_REVIEW_CODES = [
   PAINTED_TYPE_TOO_SMALL_CODE,
   // ENG-2233 — a note, lifted onto the summary like the rest.
   AI_PICTURE_NAMED_SUBJECT_CODE,
+  // ENG-2233 PR B — a note: a drawing of a real person, as the operator asked.
+  REQUESTED_PERSON_SKETCH_CODE,
 ]
 
 /**
@@ -1271,7 +1275,7 @@ const REPEAT_REPAINT_PROBLEM_CODES: ReadonlySet<string> = new Set([
     // ENG-2133 — written last, by the deck's size check.
     && code !== PAINTED_TYPE_TOO_SMALL_CODE
     // ENG-2233 — a note, never a problem a repaint brings.
-    && code !== AI_PICTURE_NAMED_SUBJECT_CODE),
+    && code !== AI_PICTURE_NAMED_SUBJECT_CODE && code !== REQUESTED_PERSON_SKETCH_CODE),
   'text_outside_safe_area',
 ])
 
@@ -2667,7 +2671,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     // ENG-2233 PR B — the style set's pictures are read while the photo windows are prepared (awaited before
     // painting), when a slide is sure to paint a picture of its own; a deck of real photos is read only if the
     // photo desk turns one of them into artwork.
-    const styleSetReadable = referenceMode === 'raw' && !repaintSource && !context.noIllustrations && context.photoPolicy !== 'illustrations_only'
+    const styleSetReadable = referenceMode === 'raw' && !repaintSource && !context.noIllustrations && context.photoPolicy !== 'illustrations_only' && context.photoPolicy !== 'illustrations_with_people'
     const startStyleSetProbes = () => {
       if (!styleSetReadable || styleSetProbes.size > 0) return
       for (const url of new Set(manifests.map(ownStyleReferenceUrl).filter((url): url is string => Boolean(url)))) {
@@ -3610,7 +3614,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         const legibleNote = legibleWords?.length && !typeSize ? legibilityRepaintClosingNote(legibleWords) : undefined
         const noteNote = unanchoredNote && !window ? pictureNoteClosingNote(unanchoredNote) : undefined
         const planNote = plannedSubject && !window && !noPicture ? plannedPictureClosingNote(plannedSubject, plannedOthers) : undefined
-        const closingNote = [endingNote, repeatNote, noteNote, planNote, typeNote, legibleNote, typeSizeNote].filter(Boolean).join('\n\n') || undefined
+        // ENG-2233 PR B — a requested sketch of a real person, carried as CONTENT, stays a drawing.
+        const sketchNote = !window && slide.asset?.reasonCodes?.includes(REQUESTED_PERSON_SKETCH_CODE) ? PERSON_SKETCH_KEEP_DRAWN_CLOSING_NOTE : undefined
+        const closingNote = [endingNote, repeatNote, noteNote, planNote, sketchNote, typeNote, legibleNote, typeSizeNote].filter(Boolean).join('\n\n') || undefined
         // ENG-2133 — a word repaint of that repaint is never told to set the type smaller.
         const copyCorrections = options.copyCorrections && typeSize
           ? { ...options.copyCorrections, keepHeadlineCapPx: capHeightFloorPx(typeSize.targetCapPx) }
@@ -4233,6 +4239,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           // one) is drawn text-only too: no photo-style picture ships unchecked.
           photorealTextOnly = photorealRepaintCodes(shippedPicture?.reasonCodes ?? []).length > 0
             || (shippedRegister === 'photographic' && shippedPicture?.unread === true)
+          // ENG-2233 PR B — a requested sketch of a real person never ships with its look unread: held as unchecked
+          // (staging 22 Nov: slide 1's probe reply could not be read, and the painted Jensen Huang shipped unflagged).
+          if (shippedPicture?.unread === true && slide.asset?.reasonCodes?.includes(REQUESTED_PERSON_SKETCH_CODE) && !shippedPicture.reasonCodes.includes(PAINTED_PICTURE_UNCHECKED_CODE)) {
+            shippedPicture = { ...shippedPicture, reasonCodes: [...shippedPicture.reasonCodes, PAINTED_PICTURE_UNCHECKED_CODE] }
+          }
           if (firstPhotoreal.length > 0 || firstUnreadPhotographic) {
             pictureRepaintRecord = { first: firstPhotoreal.length > 0 ? firstPhotoreal : ['picture_unread'], outcome: photorealTextOnly ? 'text_only' : 'repainted' }
           }

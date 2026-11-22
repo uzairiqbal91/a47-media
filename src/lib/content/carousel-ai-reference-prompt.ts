@@ -752,10 +752,12 @@ export function noContentPictureRule(options: { figureBan?: boolean; register?: 
       NO_PHOTO_PHOTOGRAPHIC_PICTURE_RULE,
     ].join('\n')
   }
+  // ENG-2233 PR B (Andre, 22 Nov: "real objects as sketches") — drawn artwork may show the real product,
+  // vehicle, building or place the copy names, as a drawing: it cannot pass for a photo of it.
   return [
-    '- NO CONTENT REFERENCE IS AVAILABLE: do not generate any identifiable person, face, product, product design, or logo. Do not infer a spokesperson, executive, device, or branded object from the story topic.',
-    '- KEEP STYLE\'S PICTURE: where STYLE carries a photograph, illustration, collage or other artwork, this slide carries a picture in the same place, at the same scale and framing, in STYLE\'s colours and treatment, with a new subject drawn from the VISIBLE COPY: the setting, place, objects or activity it describes. Never swap it for a flat colour field, type alone, icons, charts or an infographic card unless STYLE itself is built from them. Where STYLE has no picture, keep this slide as STYLE is.',
-    '- NEVER A FAKE PHOTO: there is no real photograph behind this slide, so its picture is artwork. When STYLE\'s picture is a photograph, match its composition, colour, light and treatment as clearly illustrated or painted artwork — never an image that could pass for a real photograph or for news. No real company\'s logo, product, trademark or signage, and no readable words in it.',
+    '- NO CONTENT REFERENCE IS AVAILABLE: do not generate any identifiable person or face. Do not infer a spokesperson or executive from the story topic.',
+    '- KEEP STYLE\'S PICTURE: where STYLE carries a photograph, illustration, collage or other artwork, this slide carries a picture in the same place, at the same scale and framing, in STYLE\'s colours and treatment, with a new subject drawn from the VISIBLE COPY: the real product, vehicle, building or place it names, drawn as it really looks, or the setting, objects or activity it describes. Never swap it for a flat colour field, type alone, icons, charts or an infographic card unless STYLE itself is built from them. Where STYLE has no picture, keep this slide as STYLE is.',
+    '- NEVER A FAKE PHOTO: there is no real photograph behind this slide, so its picture is artwork. When STYLE\'s picture is a photograph, match its composition, colour, light and treatment as clearly illustrated or painted artwork — never an image that could pass for a real photograph or for news. No invented logos, signage or readable words in it; only the drawn subject\'s own real logo or name, where it really is on it.',
     options.figureBan
       ? '- NO PEOPLE AT ALL in that picture: setting and objects only.'
       : '- Any people in that picture are anonymous and incidental (seen from behind, at a distance or in a crowd), never a recognisable real person.',
@@ -1833,7 +1835,7 @@ OUTPUT RULES:
 - ${PROPS_CARRY_NO_TEXT_RULE}
 ${textOnly
   ? '- This is a TEXT-ONLY slide: no imagery at all, only type, flat colour and simple shapes.'
-  : params.photoRules?.output ?? '- When no CONTENT reference is supplied, keep imagery non-identifying and never invent a person, face, product, product design, or logo.'}
+  : params.photoRules?.output ?? '- When no CONTENT reference is supplied, keep imagery non-identifying: never invent a person or face, and never an invented logo.'}
 ${params.deckConstants
   ? '- Follow the DECK CONSTANTS, and maintain strong text/background contrast.'
   : '- Use the brand palette where compatible with STYLE, and maintain strong text/background contrast.'}
