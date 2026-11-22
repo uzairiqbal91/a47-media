@@ -413,7 +413,7 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
             : optimistic.model === 'seedance-2-5' || optimistic.model === 'seedance-2-5-flash'
               ? `This video holds up to ${formatUsageDollars(required)} while it is made. You only pay for the video you get, but the whole hold has to fit your usage left.`
               : `This generation needs ${formatUsageDollars(required)} of usage.`,
-          code ?? OUT_OF_USAGE_CODE,
+          OUT_OF_USAGE_CODE,
         )
       }
 

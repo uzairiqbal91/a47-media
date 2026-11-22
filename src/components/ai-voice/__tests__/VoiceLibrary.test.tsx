@@ -70,7 +70,7 @@ describe('VoiceLibrary', () => {
     renderLibrary([], { availableCredits: 1 })
     expect(screen.getByRole('button', { name: /new clone/i })).toBeDisabled()
     expect(screen.getByRole('button', { name: /create your first voice/i })).toBeDisabled()
-    expect(screen.getByRole('link', { name: /add extra usage/i })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: /get more usage/i })).toHaveAttribute(
       'href',
       '/dashboard/settings?tab=billing',
     )

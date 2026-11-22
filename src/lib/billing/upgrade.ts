@@ -11,21 +11,28 @@ import type { UsageSnapshot } from '@/lib/usage/usage-snapshot'
 export const PLANS_HREF = '/dashboard/settings?tab=billing&plan=editor'
 export const EXTRA_USAGE_HREF = '/dashboard/settings?tab=billing'
 
-/** `SubmitResult.code` for a submit refused because the usage ran out (a 402). */
-export const OUT_OF_USAGE_CODE = 'out_of_usage'
+/** `SubmitResult.code` for a submit refused because the usage ran out (a 402). Shared with chat. */
+export { OUT_OF_USAGE_CODE } from '@/lib/agent/client/chat-send-errors'
 
-/** True for someone who can't buy extra usage: not staff, and on Free or no plan. */
+/**
+ * True for someone who can't buy extra usage and should see the plans: on Free, or on no plan
+ * because the free-plan gate blocked them. A paused or ended paid plan ('none' with no block) and
+ * an unconfirmed email go to Plan & usage without a plan picked, where Manage plan or the email
+ * step is what they need.
+ */
 export function wantsPlans(usage: UsageSnapshot | null): boolean {
-  return Boolean(usage && !usage.isStaff && (usage.plan === 'free' || usage.plan === 'none'))
+  if (!usage || usage.isStaff) return false
+  return usage.plan === 'free' || (usage.plan === 'none' && Boolean(usage.freeUsageBlock))
 }
 
 export interface MoreUsageLink {
-  label: 'See plans' | 'Add extra usage'
+  label: 'See plans' | 'Add extra usage' | 'Get more usage'
   href: string
 }
 
 export function moreUsageLink(usage: UsageSnapshot | null): MoreUsageLink {
-  return wantsPlans(usage)
-    ? { label: 'See plans', href: PLANS_HREF }
-    : { label: 'Add extra usage', href: EXTRA_USAGE_HREF }
+  if (wantsPlans(usage)) return { label: 'See plans', href: PLANS_HREF }
+  // Unknown usage (no provider) or a 'none' account: a neutral link, never "buy extra usage".
+  if (!usage || usage.plan === 'none') return { label: 'Get more usage', href: EXTRA_USAGE_HREF }
+  return { label: 'Add extra usage', href: EXTRA_USAGE_HREF }
 }

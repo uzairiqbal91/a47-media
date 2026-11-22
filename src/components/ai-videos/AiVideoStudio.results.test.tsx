@@ -63,7 +63,7 @@ describe('AiVideoStudio results controls', () => {
     expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ prompt: 'A newsroom at night', model: 'seedance-2-0', options: {}, idempotencyKey: expect.any(String) })
     // ENG-2251: a 402 toast also carries the more-usage action.
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(reason, status === 402
-      ? { description, action: expect.objectContaining({ label: 'Add extra usage' }) }
+      ? { description, action: expect.objectContaining({ label: 'Get more usage' }) }
       : { description }))
     await waitFor(() => expect(screen.queryAllByLabelText(/^Generating /)).toHaveLength(0))
   })

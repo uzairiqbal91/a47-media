@@ -630,7 +630,7 @@ describe('VoiceStudio', () => {
     await openVoicePicker()
     expect(screen.getByRole('button', { name: /new voice clone/i })).toBeDisabled()
     await userEvent.click(screen.getByRole('tab', { name: 'My voices' }))
-    expect(screen.getByRole('link', { name: /add extra usage/i })).toHaveAttribute('href', '/dashboard/settings?tab=billing')
+    expect(screen.getByRole('link', { name: /get more usage/i })).toHaveAttribute('href', '/dashboard/settings?tab=billing')
     await closeVoicePicker()
     fireEvent.change(scriptBox(), { target: { value: 'Stock remains usable.' } })
     expect(generateButton()).toBeEnabled()

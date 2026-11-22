@@ -26,7 +26,7 @@ export function DashboardHeader({ user, avatarUrl, publisherName }: DashboardHea
         <div className="flex flex-shrink-0 items-center gap-1">
           {/* ENG-1142 (b): the weekly usage bar, compact on phones. */}
           {wantsPlans(usage) && (
-            <Link href={PLANS_HREF} data-testid="upgrade-link" className="flex min-h-9 items-center rounded-control px-2 text-sm font-semibold text-primary hover:text-primary/80">
+            <Link href={PLANS_HREF} data-testid="upgrade-link-header" className="flex min-h-9 items-center rounded-control px-2 text-sm font-semibold text-primary hover:text-primary/80">
               Upgrade
             </Link>
           )}

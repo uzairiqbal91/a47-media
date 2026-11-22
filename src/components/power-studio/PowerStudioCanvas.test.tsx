@@ -647,7 +647,7 @@ describe('Power Studio canvas', () => {
     const panel = await screen.findByLabelText('Not enough usage left')
     expect(panel).toHaveTextContent('UGC clip needs $4.00.')
     expect(panel).not.toHaveTextContent('$0.60')
-    expect(panel).toHaveTextContent('Add extra usage')
+    expect(panel).toHaveTextContent('Get more usage')
     expect(panel).toHaveTextContent('switch to 480p for $1.82')
     expect(within(container.querySelector('[data-node-id="video-short"]') as HTMLElement).queryByText("Didn't work. Try again.")).toBeNull()
 

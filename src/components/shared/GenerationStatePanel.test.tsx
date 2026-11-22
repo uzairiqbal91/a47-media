@@ -28,7 +28,7 @@ describe('GenerationStatePanel', () => {
     render(<GenerationStatePanel status="low-credit" required={125} tone={tone} />)
     expect(screen.getByRole('alert')).toHaveTextContent('Not enough usage left')
     expect(screen.getByText('Needs $1.25')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Add extra usage' })).toHaveAttribute('href', '/dashboard/settings?tab=billing')
+    expect(screen.getByRole('link', { name: 'Get more usage' })).toHaveAttribute('href', '/dashboard/settings?tab=billing')
     expect(screen.queryByText(/credits/i)).not.toBeInTheDocument()
   })
 

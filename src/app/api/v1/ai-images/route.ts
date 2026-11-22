@@ -14,6 +14,7 @@ export const maxDuration = 300
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { INSUFFICIENT_CREDITS_ERROR } from '@/lib/api/v1/publisher-media-start-schemas'
 import {
   MAX_PROMPT_LENGTH,
   MAX_NEGATIVE_PROMPT_LENGTH,
@@ -437,6 +438,10 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
       console.error('[AI Images] Credit deduction failed:', deductError)
       await releaseMediaRequestClaim(client, publisherId, mediaRequest.id)
       openClaim.requestId = ''
+      // ENG-2251: only a real shortfall is a 402 ("See plans"); any other charge failure is a 500.
+      if (!deductError.message?.includes(INSUFFICIENT_CREDITS_ERROR)) {
+        return NextResponse.json({ error: 'Could not charge this image. Please try again.' }, { status: 500 })
+      }
       return NextResponse.json(
         { error: `Not enough usage left. ${batchCount} image(s) need ${formatUsageDollars(creditCost)}.` },
         { status: 402 }

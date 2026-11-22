@@ -123,6 +123,8 @@ export function BillingTab() {
   const [loadError, setLoadError] = useState(false)
   // ENG-2251: "See plans" links arrive with ?plan=editor, so that plan is already picked.
   const [selectedPlan, setSelectedPlan] = useState<PaidPlan | null>(() => {
+    // Not on the way back from Stripe: its success URL also carries ?plan= (ENG-2252).
+    if (searchParams.get('success') || searchParams.get('cancelled')) return null
     const fromLink = searchParams.get('plan')
     return isOfferedPlan(fromLink) ? fromLink : null
   })
