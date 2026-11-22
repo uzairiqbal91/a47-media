@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { noteAdAutomationVideoFailed } from '@/lib/automation/ad-video-failed'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { SEEDANCE_EDIT_REFUSAL_MESSAGE } from '@/lib/power-studio/video-extend'
+import { adPromptWithoutMusic } from '@/lib/ads/plan-ad'
 
 // Bounded auto-retry for TRANSIENT generation-time failures. A DashScope R2V task
 // can fail with InvalidParameter ("Field required: input.media") when it can't
@@ -105,4 +106,64 @@ export async function requeueSeedanceEditRefusal(
     .select('id')
     .maybeSingle()
   return Boolean(requeued)
+}
+
+/** Marks a row resent without its music after a copyright refusal (ENG-2247), so it is resent only once. */
+export const SEEDANCE_COPYRIGHT_RETRY_FLAG = 'seedanceCopyrightRetry'
+
+/** BytePlus's refusal of a finished video's sound: "The request failed because the output audio may be related to copyright restrictions." */
+export function isSeedanceAudioCopyrightRefusal(errMsg: string): boolean {
+  return /copyright/i.test(errMsg) && /audio/i.test(errMsg)
+}
+
+/**
+ * ENG-2247: BytePlus refused an ad video because its generated music "may be related to copyright". The
+ * same prompt passes or fails by chance, but the detailed music line makes a refusal far more likely.
+ * Resend the same Seedance 2.5 row once with the music taken out of its sound line (natural sound and
+ * the hook's sound effect stay), so a Reel automation still gets its video. Like ENG-1331, the charge
+ * stays as held and nothing new is charged: the 2.5 settlement never charges above the hold. Only ad
+ * prompts are changed; any other prompt, a draft preview or a row already resent fails as before.
+ */
+export async function requeueSeedanceCopyrightRefusal(
+  client: SupabaseClient,
+  row: { id: string; model: string; options: unknown; seedance_draft_role?: string | null },
+  errMsg: string,
+): Promise<boolean> {
+  if ((row.model !== 'seedance-2-5' && row.model !== 'seedance-2-5-flash') || row.seedance_draft_role) return false
+  if (!isSeedanceAudioCopyrightRefusal(errMsg)) return false
+  const options = row.options && typeof row.options === 'object' ? row.options as Record<string, unknown> : {}
+  if (options[SEEDANCE_COPYRIGHT_RETRY_FLAG] === true) return false
+
+  const { data: current } = await client
+    .from('ai_video_generations')
+    .select('prompt')
+    .eq('id', row.id)
+    .maybeSingle()
+  const prompt = typeof current?.prompt === 'string' ? adPromptWithoutMusic(current.prompt) : null
+  if (!prompt) return false
+
+  const { data: requeued } = await client
+    .from('ai_video_generations')
+    .update({
+      status: 'pending',
+      external_task_id: null,
+      error_message: null,
+      prompt,
+      options: { ...options, [SEEDANCE_COPYRIGHT_RETRY_FLAG]: true },
+    })
+    .eq('id', row.id)
+    .eq('status', 'processing')
+    .select('id')
+    .maybeSingle()
+  return Boolean(requeued)
+}
+
+/** A Seedance 2.5 refusal that is resent once instead of failing: read as an edit (ENG-1331), or its music (ENG-2247). */
+export async function requeueSeedanceRefusal(
+  client: SupabaseClient,
+  row: { id: string; model: string; options: unknown; seedance_draft_role?: string | null },
+  errMsg: string,
+): Promise<boolean> {
+  return await requeueSeedanceEditRefusal(client, row, errMsg)
+    || await requeueSeedanceCopyrightRefusal(client, row, errMsg)
 }

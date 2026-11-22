@@ -19,7 +19,7 @@ import { noteAdAutomationVideoFailed } from '@/lib/automation/ad-video-failed'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { handleVideoCompletion } from '@/lib/storage/handle-video-completion'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
-import { requeueSeedanceEditRefusal } from '@/lib/ai/reconcile-generation-failure'
+import { requeueSeedanceRefusal } from '@/lib/ai/reconcile-generation-failure'
 import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
 import { reconcileSeedanceCompletion } from '@/lib/ai/seedance-reconcile'
 import { reconcileSeedance25Completion } from '@/lib/ai/seedance-2-5-reconcile'
@@ -106,8 +106,8 @@ export async function GET(request: NextRequest) {
         }
       } else if (result.status === 'failed') {
         const errMsg = result.errorMessage || 'Generation failed'
-        // Read as an edit: resend once as an edit at the clip's length, charge kept (ENG-1331).
-        if (await requeueSeedanceEditRefusal(client, row, errMsg)) { requeued++; continue }
+        // Read as an edit (ENG-1331), or its music refused as copyright (ENG-2247): resend once, charge kept.
+        if (await requeueSeedanceRefusal(client, row, errMsg)) { requeued++; continue }
         const { data: claimedFail } = await client.from('ai_video_generations')
           .update({ status: 'failed', error_message: errMsg })
           .eq('id', row.id).eq('status', 'processing')

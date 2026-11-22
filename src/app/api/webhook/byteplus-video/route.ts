@@ -14,7 +14,7 @@ import { noteAdAutomationVideoFailed } from '@/lib/automation/ad-video-failed'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { handleVideoCompletion } from '@/lib/storage/handle-video-completion'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
-import { requeueSeedanceEditRefusal } from '@/lib/ai/reconcile-generation-failure'
+import { requeueSeedanceRefusal } from '@/lib/ai/reconcile-generation-failure'
 import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
 import { byteplusFailureMessage, parseSeedanceDurationSec, pollSeedanceJob } from '@/lib/ai/ai-video-providers'
 import { getKeyForAccount } from '@/lib/ai/byteplus-accounts'
@@ -103,8 +103,8 @@ export async function POST(req: NextRequest) {
     const errBody = body.error && typeof body.error === 'object' ? body.error as Record<string, unknown> : null
     const reason = errBody?.message || errBody?.code || body.message || body.reason
     const errMsg = reason ? byteplusFailureMessage(reason) : `Generation ${status}`
-    // Read as an edit: resend once as an edit at the clip's length, charge kept (ENG-1331).
-    if (await requeueSeedanceEditRefusal(serviceClient, row, errMsg)) {
+    // Read as an edit (ENG-1331), or its music refused as copyright (ENG-2247): resend once, charge kept.
+    if (await requeueSeedanceRefusal(serviceClient, row, errMsg)) {
       drainPendingJobs(serviceClient).catch(err =>
         console.error('[byteplus-webhook] Background drain failed:', err)
       )
