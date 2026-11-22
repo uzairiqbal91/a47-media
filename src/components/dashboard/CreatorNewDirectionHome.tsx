@@ -20,6 +20,8 @@ import {
 } from '@/lib/dashboard/home-generate'
 import { useOptionalCreditBalance } from '@/components/credits/credit-balance-context'
 import { freeVideoChoice, shareOfWeekLabel } from '@/lib/usage/free-first-video'
+import { STARTER_IDEAS } from '@/lib/onboarding/starter-ideas'
+import { Chip } from '@/components/ui/chip'
 import Link from 'next/link'
 import { EXAMPLE_MEDIA, EXAMPLES } from '@/components/landing/landing-data'
 import {
@@ -232,11 +234,16 @@ export function CreatorNewDirectionHome({
   const [outOfUsage, setOutOfUsage] = useState(false)
   const [result, setResult] = useState<HomeGenerateSuccess | null>(null)
   const [heroType, setHeroType] = useState<HeroType>('video')
+  const [heroPrompt, setHeroPrompt] = useState('')
   // ENG-2249: a free user's video is one their week can pay for, and they see its share first.
   const usage = useOptionalCreditBalance()?.usage ?? null
   const freeVideo = freeVideoChoice(usage)
   const videoChoice = homeVideoChoice(freeVideo)
   const videoShare = freeVideo && usage ? shareOfWeekLabel(freeVideo.cents, usage) : null
+  // ENG-2250: a free user who hasn't used anything yet gets one-tap ideas that fill the prompt.
+  const starterIdeas = usage && !usage.isStaff && usage.plan === 'free' && usage.usedCents === 0 && !result
+    ? STARTER_IDEAS[heroType === 'audio' ? 'voice' : heroType]
+    : []
   const submittingRef = useRef(false)
   const starters = STARTER_CLIPS
   const ugc = UGC_CLIPS
@@ -300,11 +307,24 @@ export function CreatorNewDirectionHome({
           labelledBy={HERO_TITLE_ID}
           onCreate={createFromHero}
           busy={submitting}
+          value={heroPrompt}
+          onValueChange={setHeroPrompt}
+          type={heroType}
           onTypeChange={setHeroType}
           helperText={heroType === 'video' && videoShare
             ? `${videoShare}. Create saves it to Library. You stay on Home.`
             : 'Create saves it to Library. You stay on Home.'}
         />
+        {starterIdeas.length > 0 && (
+          <div className="mx-auto mt-4 flex w-full max-w-[856px] flex-wrap items-center gap-2">
+            <span className="type-label-md text-stage-muted">Try one of these</span>
+            {starterIdeas.map((idea) => (
+              <Chip key={idea.label} kind="filter-stage" title={idea.prompt} onClick={() => setHeroPrompt(idea.prompt)}>
+                {idea.label}
+              </Chip>
+            ))}
+          </div>
+        )}
       </HomeHero>
 
       {(submitting || error || result) && (

@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CreatorOnboarding } from '../CreatorOnboarding'
@@ -37,6 +37,25 @@ describe('CreatorOnboarding', () => {
     await waitFor(() => expect(replace).toHaveBeenCalledWith('/dashboard/ai-images'))
     expect(fetch).toHaveBeenCalledWith('/api/onboarding/complete', expect.objectContaining({ method: 'POST', body: JSON.stringify({ mode: 'image' }) }))
     expect(consumeCreationPrefill('image')).toMatchObject({ mode: 'image', prompt: 'Aurora serum on travertine' })
+  })
+
+  it('opens the studio with a starter idea in one tap (ENG-2250)', async () => {
+    const user = userEvent.setup()
+    render(<CreatorOnboarding />)
+    await user.click(screen.getByRole('radio', { name: /Video/ }))
+    await user.click(screen.getByRole('button', { name: 'Continue' }))
+    const ideas = screen.getByRole('list', { name: 'Starter ideas' })
+    await user.click(within(ideas).getByRole('button', { name: 'Café ad' }))
+    await waitFor(() => expect(replace).toHaveBeenCalledWith('/dashboard/ai-videos'))
+    expect(consumeCreationPrefill('video')).toMatchObject({ mode: 'video', prompt: expect.stringContaining('Teh tarik') })
+  })
+
+  it('shows no sound-scene ideas when Audio is a voiceover script', async () => {
+    const user = userEvent.setup()
+    render(<CreatorOnboarding />)
+    await user.click(screen.getByRole('radio', { name: /Audio/ }))
+    await user.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(screen.queryByRole('list', { name: 'Starter ideas' })).toBeNull()
   })
 
   it('hands an Audio idea to the sound scene brief when sound scenes are on', async () => {
