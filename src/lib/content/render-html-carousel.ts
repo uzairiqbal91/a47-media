@@ -37,7 +37,7 @@ import {
   type CarouselSourcePhotosWindow,
 } from '@/lib/content/carousel-reference-prewarm'
 import { FIGURE_CHECK_MIN_TIMEOUT_MS, checkGeneratedFigure, type GeneratedFigureCheck } from '@/lib/content/generated-figure-check'
-import { findRepeatedCarouselPictures, photographicPictureFindings, probeCarouselSlideMedia } from '@/lib/content/extract-carousel-media-layer'
+import { findRepeatedCarouselPictures, photographicPictureFindings, probeCarouselSlideMedia, type CarouselSlideMediaProbe } from '@/lib/content/extract-carousel-media-layer'
 import { CAROUSEL_AI_MAX_CONCURRENCY, CAROUSEL_STORY_PICTURE_SETTINGS, carouselContentStagePlan, type CarouselAiReferenceMode, type CarouselContentStagePlan } from '@/lib/content/carousel-ai-models'
 import { FALLBACK_RUNG_RESERVE_MS } from '@/lib/ai/graphic-ladder-limits'
 import { isSeedreamConfigured } from '@/lib/ai/seedream'
@@ -1724,12 +1724,12 @@ export async function resolveAiAsset(params: {
       let sketchRead: string | undefined
       if (personSketch) {
         const leftMs = budgetMs - (Date.now() - startedAt)
-        const read = leftMs >= PHOTO_STYLE_CHECK_MIN_TIMEOUT_MS
+        const read: CarouselSlideMediaProbe = leftMs >= PHOTO_STYLE_CHECK_MIN_TIMEOUT_MS
           ? await probeCarouselSlideMedia(drawn.png, { timeoutMs: Math.min(PHOTO_STYLE_CHECK_TIMEOUT_MS, leftMs), ...(params.attribution ? { attribution: params.attribution } : {}) })
           : { status: 'unavailable' as const, reason: 'no time left to read the sketch' }
         const clearlyDrawn = read.status === 'none' || (read.status === 'found' && read.mediaType === 'generated_illustration' && read.photoreal === false)
         if (!clearlyDrawn) {
-          sketchRead = read.status === 'found' ? 'a likeness that could pass for a photograph' : `a likeness whose look could not be read (${read.status === 'unavailable' ? read.reason : read.status})`
+          sketchRead = read.status === 'unavailable' ? `a likeness whose look could not be read (${read.reason})` : 'a likeness that could pass for a photograph'
           console.warn(`[html-carousel] person sketch not clearly drawn on slide ${params.position}, redrawing objects-only: ${sketchRead}`)
           const redrawMs = budgetMs - (Date.now() - startedAt)
           let failure = `no time left for a redraw (${Math.max(0, Math.floor(redrawMs / 1000))} s)`
