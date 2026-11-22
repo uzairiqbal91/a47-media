@@ -817,6 +817,11 @@ export interface Automation {
   ad_duration_sec?: number | null
   confirmed_run_cents?: number | null
   last_result_id?: string | null
+  /** ENG-2243: an ad run waiting for a free video slot — when it first tried (its run key) and when it tries next. */
+  ad_wait_started_at?: string | null
+  ad_wait_next_at?: string | null
+  /** ENG-2243: why the last ad run did not run, in plain words. Null after a run starts. */
+  last_run_note?: string | null
   created_at: string
   updated_at: string
   last_run_at?: string
@@ -2746,6 +2751,9 @@ export type Database = {
           ad_duration_sec: number | null
           confirmed_run_cents: number | null
           last_result_id: string | null
+          ad_wait_started_at: string | null
+          ad_wait_next_at: string | null
+          last_run_note: string | null
         }
         Insert: {
           client_workspace_id?: string | null
@@ -2773,6 +2781,9 @@ export type Database = {
           ad_duration_sec?: number | null
           confirmed_run_cents?: number | null
           last_result_id?: string | null
+          ad_wait_started_at?: string | null
+          ad_wait_next_at?: string | null
+          last_run_note?: string | null
         }
         Update: {
           client_workspace_id?: string | null
@@ -2800,6 +2811,9 @@ export type Database = {
           ad_duration_sec?: number | null
           confirmed_run_cents?: number | null
           last_result_id?: string | null
+          ad_wait_started_at?: string | null
+          ad_wait_next_at?: string | null
+          last_run_note?: string | null
         }
         Relationships: [
           {

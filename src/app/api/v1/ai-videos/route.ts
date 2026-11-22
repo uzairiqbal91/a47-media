@@ -68,6 +68,7 @@ import {
 } from '@/lib/ai/genjutsu-video'
 import { recordVideoGenerationCost } from '@/lib/costs/video-cost'
 import { MINIMAX_H3_BILLING_POLICY } from '@/lib/usage/prices'
+import { VIDEO_ACTIVE_CAP_CODE, maxConcurrentVideos } from '@/lib/ai/video-active-cap'
 
 // 300s: Gemini Omni Flash is SYNCHRONOUS — the request blocks for the full generation
 // (~34s measured) + up to a 60s file-poll. generateGeminiVideo self-bounds to OVERALL_BUDGET_MS
@@ -97,6 +98,8 @@ function videoActiveCapResponse(activeCount: number, quantity: number, maxConcur
       error: activeCount >= maxConcurrent
         ? `You already have ${activeCount} video${activeCount !== 1 ? 's' : ''} generating. Please wait for one to finish.`
         : `You have ${activeCount} active and requested ${quantity}. Maximum ${maxConcurrent} concurrent videos allowed.`,
+      // ENG-2243: an ad automation reads this code and waits for a free slot instead of failing.
+      code: VIDEO_ACTIVE_CAP_CODE,
     },
     { status: 429 }
   )
@@ -257,7 +260,7 @@ export async function GET(request: NextRequest) {
       .in('generation_id', videoIds)
     : { data: [] }
 
-  const maxConcurrent = parseIntEnv('MAX_USER_CONCURRENT_JOBS', 2)
+  const maxConcurrent = maxConcurrentVideos()
   const availableSlots = Math.max(0, maxConcurrent - (activeCount ?? 0))
 
   // Strip internal fields from client response
@@ -716,7 +719,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   let quantity = Math.min(Math.max(Number(safeOptions.quantity ?? 1), 1), maxQuantityForModel)
 
   // Per-user concurrency + hourly rate limits
-  const maxConcurrent = parseIntEnv('MAX_USER_CONCURRENT_JOBS', 2)
+  const maxConcurrent = maxConcurrentVideos()
   const maxHourly = parseIntEnv('MAX_USER_HOURLY_VIDEOS', 50)
   const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString()
 

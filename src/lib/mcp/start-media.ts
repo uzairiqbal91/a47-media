@@ -49,6 +49,7 @@ import { isInsufficientUsage, notEnoughUsageText, readUsageSnapshot } from '@/li
 import { isMcpV1VideoModel, listVideoModelsText, validateReferenceRoles, type McpVideoStartInput } from '@/lib/mcp/video-catalog'
 import { createServiceClient } from '@/lib/supabase/server'
 import { lookupMediaIdempotency, parseIdempotencyKey, replayFromLookup } from '@/lib/ai/media-request-claim'
+import { VIDEO_ACTIVE_CAP_CODE } from '@/lib/ai/video-active-cap'
 
 export const CANNOT_SPEND = 'This key can look up files but cannot spend usage.'
 export const RECONNECT_FOR_WRITE = 'This connection can view files but cannot create them. Reconnect and allow creating media.'
@@ -569,7 +570,8 @@ export async function startVideo(
       const needed = typeof body?.required === 'number' && body.required > 0 ? body.required : quote.usageCents
       return startText(notEnoughUsageText(needed, await readUsageSnapshot(publisherId)), true)
     }
-    return startText(refused ?? 'The video did not start.', true)
+    const failure = startText(refused ?? 'The video did not start.', true)
+    return status === 429 && body?.code === VIDEO_ACTIVE_CAP_CODE ? { ...failure, videoLimit: true } : failure
   }
   const ids = Array.isArray(body?.ids) ? body.ids.filter((id): id is string => typeof id === 'string') : []
   const id = ids[0]

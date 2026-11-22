@@ -18,6 +18,7 @@ import {
   assessAdUsage,
   executeAdAutomation,
   refuseAdAutomation,
+  waitForVideoSlot,
 } from '@/lib/automation/run-ad'
 import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
 import {
@@ -728,6 +729,14 @@ export async function setAutomationStatus(input: {
     console.error('Error toggling automation:', error)
     return NextResponse.json({ error: 'Failed to toggle automation' }, { status: 500 })
   }
+  // ENG-2243: pausing ends a run waiting for a video slot, and either way the last-run note is old news.
+  // Its own write, best effort, so a database without these columns still toggles.
+  const { error: clearError } = await client
+    .from('automations')
+    .update({ last_run_note: null, ad_wait_started_at: null, ad_wait_next_at: null })
+    .eq('id', input.automationId)
+  if (clearError) console.error('[automation] last-run note was not cleared', input.automationId, clearError.message)
+  else Object.assign(automation as object, { last_run_note: null, ad_wait_started_at: null, ad_wait_next_at: null })
   return NextResponse.json({ success: true, automation })
 }
 
@@ -757,13 +766,21 @@ export type PreparedAutomationRun =
   | { ok: false; response: Response }
   | {
       ok: true
-      execute: () => Promise<{ taskId: string | null; generationId?: string | null; error: string | null }>
+      execute: () => Promise<{
+        taskId: string | null
+        generationId?: string | null
+        error: string | null
+        /** ENG-2243: an ad run waiting for a free video slot. Not an error: it starts by itself. */
+        waiting?: string
+      }>
     }
 
 async function claimAutomation(
   serviceClient: SupabaseClient,
   automationId: string,
-): Promise<{ ok: true; claimedAt: string } | { ok: false; response: Response }> {
+  /** ENG-2243: an ad counts its run only once it starts, since it may wait for a video slot first. */
+  options: { countRun: boolean } = { countRun: true },
+): Promise<{ ok: true; claimedAt: string; runCount: number } | { ok: false; response: Response }> {
   const claimedAt = new Date().toISOString()
   const twoMinutesAgo = new Date(Date.now() - TWO_MINUTES_MS)
   const { data: fresh } = await serviceClient
@@ -784,7 +801,7 @@ async function claimAutomation(
   const observedLastRun = fresh?.last_run_at ?? null
   let claimQuery = serviceClient
     .from('automations')
-    .update({ last_run_at: claimedAt, run_count: (fresh?.run_count ?? 0) + 1 })
+    .update({ last_run_at: claimedAt, ...(options.countRun ? { run_count: (fresh?.run_count ?? 0) + 1 } : {}) })
     .eq('id', automationId)
   claimQuery = observedLastRun === null
     ? claimQuery.is('last_run_at', null)
@@ -799,7 +816,7 @@ async function claimAutomation(
       ),
     }
   }
-  return { ok: true, claimedAt }
+  return { ok: true, claimedAt, runCount: fresh?.run_count ?? 0 }
 }
 
 function taskIdOf(outcome: AgentTurnOutcome): string | null {
@@ -898,7 +915,7 @@ export async function prepareAutomationRun(input: {
         response: NextResponse.json({ error: AD_UNPRICED_MESSAGE, reason: 'unpriced' }, { status: 400 }),
       }
     }
-    const claimed = await claimAutomation(serviceClient, input.automationId)
+    const claimed = await claimAutomation(serviceClient, input.automationId, { countRun: false })
     if (!claimed.ok) return claimed
     const publisherId = usage.publisherId
     return {
@@ -915,7 +932,25 @@ export async function prepareAutomationRun(input: {
             fields: { ...output, confirmedRunCents },
             billing: usage.billing,
           })
+          if (!result.ok && result.videoLimit) {
+            // ENG-2243: Run now waits for a free video slot too. The card shows it; the cron retries it.
+            const wait = await waitForVideoSlot(serviceClient, {
+              automationId: input.automationId,
+              ownerUserId,
+              name: automationName,
+              claimedAt: result.claimedAt,
+            })
+            return wait.waiting
+              ? { taskId: null, generationId: null, error: null, waiting: wait.message }
+              : { taskId: null, generationId: null, error: wait.message }
+          }
           if (!result.ok) return { taskId: null, generationId: null, error: result.message }
+          // Counted on start, like the cron. A run that waits is counted when the cron starts it.
+          const { error: countError } = await serviceClient
+            .from('automations')
+            .update({ run_count: claimed.runCount + 1 })
+            .eq('id', input.automationId)
+          if (countError) console.error('[RunNow] run count was not saved', input.automationId, countError.message)
           return { taskId: null, generationId: result.generationId, error: null }
         } catch (err) {
           console.error('[RunNow] Ad run failed:', err)
