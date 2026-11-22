@@ -454,6 +454,31 @@ export async function chargeAgentTool(
   return { ok: true, charge }
 }
 
+/**
+ * ENG-2123 — lower an A47-paid agent tool's usage record after the tool turned out to cost less
+ * (a caption-only `watch_video`). A client-paid charge is lowered by its credit refund instead, so
+ * its record is left alone. Only ever lowers. A record, never a gate: a failed write is logged.
+ */
+export async function lowerA47AgentToolRecord(
+  service: SupabaseClient,
+  input: { charge: Extract<WorkspaceChargeResult, { status: 'ok' }>; workspaceId: string; dedupeId: string; cents: number },
+): Promise<void> {
+  if (input.charge.paidBy !== 'a47') return
+  const cents = Math.max(0, Math.trunc(input.cents))
+  try { // rpc-trycatch-ok: a record, never a gate — { error } checked below; try guards a network throw
+    const { error } = await service
+      .from('workspace_usage_events')
+      .update({ cents })
+      .eq('workspace_id', input.workspaceId)
+      .eq('dedupe_key', `tool:${input.dedupeId}`)
+      .eq('paid_by', 'a47')
+      .gt('cents', cents)
+    if (error) console.error('[workspace-billing] usage record not lowered:', error.message)
+  } catch (error) {
+    console.error('[workspace-billing] usage record not lowered:', error)
+  }
+}
+
 // ── Background work (morning runs, reels, automations) ────────────────────────────────────
 
 /** The recorded reason when background work is paused for usage. */
