@@ -18,6 +18,7 @@ import {
   assessAdUsage,
   executeAdAutomation,
   refuseAdAutomation,
+  waitForVideoSlot,
 } from '@/lib/automation/run-ad'
 import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
 import {
@@ -757,7 +758,13 @@ export type PreparedAutomationRun =
   | { ok: false; response: Response }
   | {
       ok: true
-      execute: () => Promise<{ taskId: string | null; generationId?: string | null; error: string | null }>
+      execute: () => Promise<{
+        taskId: string | null
+        generationId?: string | null
+        error: string | null
+        /** ENG-2243: an ad run waiting for a free video slot. Not an error: it starts by itself. */
+        waiting?: string
+      }>
     }
 
 async function claimAutomation(
@@ -915,6 +922,18 @@ export async function prepareAutomationRun(input: {
             fields: { ...output, confirmedRunCents },
             billing: usage.billing,
           })
+          if (!result.ok && result.videoLimit) {
+            // ENG-2243: Run now waits for a free video slot too. The card shows it; the cron retries it.
+            const wait = await waitForVideoSlot(serviceClient, {
+              automationId: input.automationId,
+              ownerUserId,
+              name: automationName,
+              claimedAt: result.claimedAt,
+            })
+            return wait.waiting
+              ? { taskId: null, generationId: null, error: null, waiting: wait.message }
+              : { taskId: null, generationId: null, error: wait.message }
+          }
           if (!result.ok) return { taskId: null, generationId: null, error: result.message }
           return { taskId: null, generationId: result.generationId, error: null }
         } catch (err) {

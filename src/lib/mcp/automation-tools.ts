@@ -308,6 +308,7 @@ export async function runAutomationTool(
         })
         if (!prepared.ok) return textResult(await errorText(prepared.response), true)
         const started = await prepared.execute()
+        if (started.waiting) return textResult(started.waiting)
         if (!started.taskId && !started.generationId) {
           return textResult(started.error ?? 'That did not work. Try again.', true)
         }

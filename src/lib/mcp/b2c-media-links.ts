@@ -92,6 +92,8 @@ export type MediaLinkResult = {
   error?: boolean
   /** ENG-2070: a start that reused an earlier claim with the same key. Nothing new was charged. */
   replayed?: boolean
+  /** ENG-2243: refused only because the account is already making its limit of videos. Nothing was charged. */
+  videoLimit?: boolean
 }
 
 type McpContentBlock =
