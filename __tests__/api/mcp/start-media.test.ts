@@ -324,6 +324,28 @@ describe('start media', () => {
       expect(result).toMatchObject({ text: 'That prompt is too long.', error: true })
     })
 
+    it('ENG-2243: marks a refusal by the videos-at-once limit, keeping the route\'s words', async () => {
+      vi.mocked(runPublisherVideoPost).mockResolvedValue(NextResponse.json(
+        { error: 'You already have 2 videos generating. Please wait for one to finish.', code: 'VIDEO_ACTIVE_CAP' },
+        { status: 429 },
+      ))
+      const result = await startVideo(PUBLISHER_ID, 'a red paper boat')
+      expect(result).toEqual({
+        text: 'You already have 2 videos generating. Please wait for one to finish.',
+        error: true,
+        videoLimit: true,
+      })
+    })
+
+    it('ENG-2243: the hourly limit is not the videos-at-once limit', async () => {
+      vi.mocked(runPublisherVideoPost).mockResolvedValue(NextResponse.json(
+        { error: "You've hit the hourly limit (50 videos). Please wait before generating more." },
+        { status: 429 },
+      ))
+      const result = await startVideo(PUBLISHER_ID, 'a red paper boat')
+      expect(result.videoLimit).toBeUndefined()
+    })
+
     it('does not report a charge for a fresh start the route already failed', async () => {
       vi.mocked(runPublisherVideoPost).mockResolvedValue(NextResponse.json(
         { ids: [VIDEO_ID], status: 'failed' },

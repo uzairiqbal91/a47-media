@@ -24,6 +24,7 @@ import { FeedbackTranscript } from './client-view/FeedbackTranscript'
 import { versionPageLinks, type ContentLogEntry } from '@/lib/content/content-log'
 import type { PieceChatLinks as PieceChatLinksData } from '@/lib/content/piece-chat-link'
 import type { ReviewSource, SlidePhotoReason } from '@/lib/content/piece-review-sources'
+import { AI_IMAGE_LABEL_FAILED_CODE, AI_PERSON_LIKENESS_CODE, AI_PERSON_LIKENESS_REFUSED_CODE, PICTURE_NOTE_PERSON_UNCONFIRMED_CODE } from '@/lib/content/no-photo-picture-subject'
 import { canShowRetract } from '@/lib/compliance/retract-eligibility'
 import { reviewAffordances } from './review-affordances'
 import { phoneExcerpt, PHONE_EXCERPT_PARAGRAPHS } from '@/lib/content/phone-excerpt'
@@ -3811,6 +3812,22 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'AI picture of a named product or place',
     detail: 'No real photo was found for this slide, so its picture was made by AI in a photographic style, showing the real product, vehicle, building or place the slide names. It is not a real photo of it, and AI often gets logos and names slightly wrong. Check it looks right, including any logo or name on it, or use Find a photo or upload a real photo, before approving.',
   },
+  ai_person_likeness: {
+    label: 'AI image of a real person',
+    detail: 'No real photo was found of the person this slide (or your picture note) names, so AI made an image of them, photo-real in a photo carousel or drawn in the carousel\'s style in a drawn one, with a small "AI-generated image" label on the slide. The caption says some images are AI-generated. It will not post by itself until someone approves it. Check it really looks like them, is fair and respectful, and adds nothing the story does not say, or use Find a photo or upload a real photo instead.',
+  },
+  ai_image_label_failed: {
+    label: 'AI label missing on a slide',
+    detail: 'This slide shows an AI image of a real person, but its small "AI-generated image" label could not be added. Re-render the slide, or add the label yourself, before approving.',
+  },
+  ai_person_likeness_refused: {
+    label: 'AI would not make the person',
+    detail: 'No real photo was found of the person this slide (or your picture note) names, and the image model refused to make an image of them (a second model refused too, failed, or had no time), so the slide shows no person. Use Find a photo or upload a real photo if you want them on it.',
+  },
+  picture_note_person_unconfirmed: {
+    label: 'Picture note names someone',
+    detail: 'Your picture note for this slide names someone the app could not confirm is a real person, so the picture leaves people out to be safe. If you wanted that person shown, use Find a photo or upload a real photo, or ask again naming them in full.',
+  },
   requested_person_sketch: {
     label: 'Drawing of a real person (asked for)',
     detail: 'You asked for the real people to be drawn, so this slide\'s picture may show the person it names as a hand-drawn sketch made by AI. Check it is clearly a drawing, looks fair and respectful, and adds nothing the story does not say, before approving.',
@@ -3825,7 +3842,7 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
   },
   edited_real_face_changed: {
     label: 'Edit changed a real person\'s face',
-    detail: 'An image edit was aimed at (or moved) a person in a real photo, so their face is no longer the original. To show a different person, use Find a photo or upload their real photo. Check the face before approving.',
+    detail: 'An image edit was aimed at (or moved) a person in a real photo, or asked to change their face (a smile, their age, a different person), so their face is no longer the original. To show a different person, use Find a photo or upload their real photo. Check the face before approving.',
   },
   edited_face_restored: {
     label: 'Real face kept as it was',
@@ -4000,6 +4017,9 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
  * file was placed where the brand set it (ENG-803).
  */
 const QA_INFORMATIONAL_REASONS: ReadonlySet<string> = new Set(['workspace_logo_omitted_by_style', 'workspace_logo_stamped'])
+
+/** ENG-2231 — holds about a real person that a whole-slide render must still show (it lists no slides). */
+const WHOLE_SLIDE_RENDER_ALERTS: ReadonlySet<string> = new Set([AI_PERSON_LIKENESS_CODE, AI_IMAGE_LABEL_FAILED_CODE, PICTURE_NOTE_PERSON_UNCONFIRMED_CODE, AI_PERSON_LIKENESS_REFUSED_CODE])
 
 function reasonGuidance(reason: string): { label: string; detail: string } {
   return QA_REASON_GUIDANCE[reason] ?? {
@@ -4199,10 +4219,20 @@ function CarouselQaDetails({
           </div>
 
           {!measured ? (
-            <p className="type-micro text-muted-foreground">
-              This render draws each slide whole, so there are no per-slide measurements to show.
-              Compare the slides against the reference and check the wording before approving.
-            </p>
+            <>
+              {/* ENG-2231 — a whole-slide render has no per-slide list, so the person holds show here. */}
+              {qa.reasonCodes.filter((reason) => WHOLE_SLIDE_RENDER_ALERTS.has(reason)).map((reason) => (
+                <div key={reason} className="rounded-md bg-warning/[0.08] p-2 text-warning">
+                  <p className="font-medium">{reasonGuidance(reason).label}</p>
+                  <p className="mt-0.5 type-body-xs opacity-80">{reasonGuidance(reason).detail}</p>
+                  <p className="mt-0.5 type-body-xs opacity-80">Which slide: see &ldquo;Why each photo&rdquo;, or check each slide.</p>
+                </div>
+              ))}
+              <p className="type-micro text-muted-foreground">
+                This render draws each slide whole, so there are no per-slide measurements to show.
+                Compare the slides against the reference and check the wording before approving.
+              </p>
+            </>
           ) : measured.slides.map((slide) => (
             <div key={slide.position} className="rounded-lg border border-border p-3">
               <div className="flex items-center justify-between gap-2">

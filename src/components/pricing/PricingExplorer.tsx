@@ -22,7 +22,7 @@ import {
 } from './pricing-content'
 
 // Fish's S2 "Night studio" (pricing canvas, 16 Oct): the A47 reel behind the title and an Individual /
-// Business switch. Fish, 19 Oct: all five plans side by side, everything visible at once (Pika, OpenArt),
+// Business switch. Fish, 19 Oct: all four plans side by side (five until ENG-2258 dropped Creator), everything visible at once (Pika, OpenArt),
 // in place of one card opening at a time. Both sides render on the server, so every price is in the HTML.
 
 function Reel() {

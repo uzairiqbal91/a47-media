@@ -130,6 +130,24 @@ export interface CarouselSlideAssetDecision {
    */
   figureBan?: 'slide' | 'piece'
   /**
+   * ENG-2231 (Andre, 22 Nov) — the slide's words, or an editor's picture note, name these real people and no real
+   * photo of them was found: the picture shows them, photo-real on a photographic deck, drawn in the deck's style
+   * on a drawn one. Set beside `figureBan` (which still keeps an unchecked stock photo off the slide); the figure
+   * ban itself stands down (`isNamedPersonSlideAsset`). The slide carries `ai_person_likeness`, a publish hold.
+   */
+  personLikeness?: { names: string[]; depiction: import('@/lib/content/no-photo-picture-subject').PersonLikenessDepiction }
+  /**
+   * ENG-2231 (closing-slide gap) — the render checked this slide's editor picture note for real people (and set
+   * `personLikeness`, or the figure ban and its hold, from it). A painter hands a picture note on only to a slide
+   * carrying this, so a path that skipped the check can never paint an unheld real person from a note.
+   */
+  pictureNoteChecked?: true
+  /**
+   * ENG-2231 PR B — the likeness was refused by its image model and made by a second one (the one exception to
+   * "a refusal is never shopped to another vendor"). Recording only.
+   */
+  likenessModelFallback?: import('@/lib/ai/likeness-second-model').LikenessModelFallback
+  /**
    * ENG-825 — why a generated content picture failed (`reasonCode: 'ai_generation_failed'`): the
    * error class, a short sanitized detail, and the provider/model whose failure decided it. The
    * class is also in `reasonCodes` as `picture_failed_<class>`. Recording only.
@@ -168,10 +186,32 @@ export interface CarouselExtraPhoto {
  */
 export function isNamedPersonSlideAsset(asset: CarouselSlideAssetDecision | undefined): boolean {
   if (!asset || asset.assetType === 'real_photo') return false
+  // ENG-2231 — a slide showing the person's likeness on purpose has no figure ban: its picture IS the person.
+  if (personLikenessOf(asset)) return false
   // ENG-889 — the render decides the ban (a CONFIRMED person) and records it as `figureBan` on every
   // asset it builds. The subject kind and `exact_person_photo_unavailable` no longer decide it: both
   // follow the photo gate's wider "might be a person", which includes the unsure.
   return asset.figureBan === 'slide' || asset.figureBan === 'piece'
+}
+
+/**
+ * ENG-2231 (closing-slide gap) — may a painter use this slide's editor picture note as its picture? Only when the
+ * render checked the note for real people on this slide (`pictureNoteChecked`, or a likeness it decided).
+ */
+export function pictureNoteCleared(asset: CarouselSlideAssetDecision | undefined): boolean {
+  return Boolean(asset && (asset.pictureNoteChecked === true || personLikenessOf(asset)))
+}
+
+/**
+ * ENG-2231 — the likeness this slide's picture shows, when it shows one (a real person no real photo was found
+ * for, named by the slide's words or an editor's note); else undefined.
+ */
+export function personLikenessOf(asset: CarouselSlideAssetDecision | undefined): CarouselSlideAssetDecision['personLikeness'] {
+  if (!asset || asset.assetType === 'real_photo') return undefined
+  const likeness = asset.personLikeness
+  return likeness && Array.isArray(likeness.names) && likeness.names.some((name) => typeof name === 'string' && name.trim())
+    ? likeness
+    : undefined
 }
 
 export interface CarouselRenderTheme {

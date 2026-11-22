@@ -46,6 +46,8 @@ import { verifyAutoVideoUploads, verifyHappyHorseR2VImages } from '@/lib/ai/ai-v
 import { checkRateLimit } from '@/lib/api/rate-limit'
 import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
 import { completePreviewMockRows, previewMockHttpResult, previewMockWriteShouldFail, PREVIEW_MOCK_OPTION } from '@/lib/ai/preview-mock-video-start'
+import { AD_VIDEO_FORCE_FAIL_OPTION, AD_VIDEO_FORCE_FAIL_VALUE } from '@/lib/ads/force-ad-video-fail'
+import { forcedAdCopyrightApplies } from '@/lib/ads/park-forced-ad-video'
 import { existingPortraitAccount, prepareStaffSeedanceReferences } from '@/lib/ai/byteplus-library'
 import { registerDetectedFacePortraits, retrySeedanceReferencesAsPortraits, uploadScannedPortraits, waitForAssetPool } from '@/lib/ai/seedance-face-portrait'
 import { claimSeedanceFaceSlot, falSeedanceOverflowCredits, overflowVendorWhenByteplusFull, releaseSeedanceFaceClaim } from '@/lib/ai/seedance-face-route'
@@ -68,6 +70,7 @@ import {
 } from '@/lib/ai/genjutsu-video'
 import { recordVideoGenerationCost } from '@/lib/costs/video-cost'
 import { MINIMAX_H3_BILLING_POLICY } from '@/lib/usage/prices'
+import { VIDEO_ACTIVE_CAP_CODE, maxConcurrentVideos } from '@/lib/ai/video-active-cap'
 
 // 300s: Gemini Omni Flash is SYNCHRONOUS — the request blocks for the full generation
 // (~34s measured) + up to a 60s file-poll. generateGeminiVideo self-bounds to OVERALL_BUDGET_MS
@@ -97,6 +100,8 @@ function videoActiveCapResponse(activeCount: number, quantity: number, maxConcur
       error: activeCount >= maxConcurrent
         ? `You already have ${activeCount} video${activeCount !== 1 ? 's' : ''} generating. Please wait for one to finish.`
         : `You have ${activeCount} active and requested ${quantity}. Maximum ${maxConcurrent} concurrent videos allowed.`,
+      // ENG-2243: an ad automation reads this code and waits for a free slot instead of failing.
+      code: VIDEO_ACTIVE_CAP_CODE,
     },
     { status: 429 }
   )
@@ -257,7 +262,7 @@ export async function GET(request: NextRequest) {
       .in('generation_id', videoIds)
     : { data: [] }
 
-  const maxConcurrent = parseIntEnv('MAX_USER_CONCURRENT_JOBS', 2)
+  const maxConcurrent = maxConcurrentVideos()
   const availableSlots = Math.max(0, maxConcurrent - (activeCount ?? 0))
 
   // Strip internal fields from client response
@@ -716,7 +721,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   let quantity = Math.min(Math.max(Number(safeOptions.quantity ?? 1), 1), maxQuantityForModel)
 
   // Per-user concurrency + hourly rate limits
-  const maxConcurrent = parseIntEnv('MAX_USER_CONCURRENT_JOBS', 2)
+  const maxConcurrent = maxConcurrentVideos()
   const maxHourly = parseIntEnv('MAX_USER_HOURLY_VIDEOS', 50)
   const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString()
 
@@ -1262,6 +1267,10 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   if (isSeedance25(model)) providerOpts = { ...providerOpts, [HELD_USAGE_CENTS_OPTION]: perVideoCost }
   // ENG-1956: a preview row never reaches a vendor; the queue drain skips this flag.
   if (previewVendorsMustMock()) providerOpts = { ...providerOpts, [PREVIEW_MOCK_OPTION]: true }
+  // ENG-2217: proof switch. Skip BytePlus and leave the row processing. The automation
+  // run fails it after the ledger row exists. Ignored unless every gate in forcedAdCopyrightApplies holds.
+  const forceAdCopyright = await forcedAdCopyrightApplies(client, req.headers)
+  if (forceAdCopyright) providerOpts = { ...providerOpts, [AD_VIDEO_FORCE_FAIL_OPTION]: AD_VIDEO_FORCE_FAIL_VALUE }
   if (higgsfieldJob) {
     providerOpts = {
       ...providerOpts,
@@ -1278,7 +1287,8 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
     model,
     provider: executionProvider,
     options: studioDurableValue(providerOpts),
-    status: 'pending' as const,
+    status: (forceAdCopyright ? 'processing' : 'pending') as 'pending' | 'processing',
+    ...(forceAdCopyright ? { processing_started_at: new Date().toISOString() } : {}),
     credit_cost: perVideoCost,
     ...(pinnedPortraitAccount !== null ? { account_index: pinnedPortraitAccount } : {}),
     media_request_id: mediaRequest.id,
@@ -1330,6 +1340,10 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   }
   openClaim.rowsWritten = true
   const rowIds = insertedRows.map(r => r.id)
+
+  if (forceAdCopyright) {
+    return NextResponse.json({ ids: rowIds, status: 'processing' }, { status: 202 })
+  }
 
   // Best-effort: set parent_video_id
   if (validatedParentVideoId) {

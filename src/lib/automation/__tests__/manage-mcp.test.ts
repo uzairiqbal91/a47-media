@@ -242,7 +242,11 @@ describe('ENG-2094 a post automation needs a House Lens', () => {
     authAs(client)
     const response = await setAutomationStatus({ userId: USER, automationId: AUTO, workspaceId: WS, status: 'active' })
     expect(response.status).toBe(200)
-    expect(updates).toEqual([expect.objectContaining({ status: 'active' })])
+    expect(updates).toEqual([
+      expect.objectContaining({ status: 'active' }),
+      // ENG-2243: the toggle also ends any wait for a video slot and clears the last-run note.
+      { last_run_note: null, ad_wait_started_at: null, ad_wait_next_at: null },
+    ])
   })
 
   it('Run now and MCP run_automation refuse a lens-less post before any turn or spend', async () => {

@@ -158,10 +158,12 @@ export default function WorkspaceAutomationsPage() {
         setRunTarget(null)
         const row = automations.find((item) => item.id === id)
         setSuccessMessage(row?.output_type === 'ad'
-          ? 'Run started. The ad is saving to the library. Nothing is posted.'
+          ? 'Run started. The ad is saving to the library. If 2 videos are already being made, it waits for a free slot and starts by itself. Nothing is posted.'
           : 'Run started — the agent is drafting in the background. Check the Content feed shortly.')
-        // Refresh so last_run_at reflects the claim stamp.
+        // Refresh so last_run_at reflects the claim stamp. An ad decides in the background whether it
+        // waits for a video slot (ENG-2243), so look again shortly for the card's waiting line.
         fetchAutomations()
+        if (row?.output_type === 'ad') setTimeout(() => { fetchAutomations() }, 8000)
       } else {
         setError(result.error || 'Automation run failed to start')
       }
@@ -326,8 +328,9 @@ export default function WorkspaceAutomationsPage() {
               <p className="text-sm font-semibold text-foreground">How Automations Work</p>
               <p className="text-sm text-muted-foreground mt-1">
                 A post automation drops one unpublished draft in the feed. An ad automation makes one
-                video from a product link and saves it in the library. Run now on an ad asks you to
-                confirm the price before it starts. Nothing is posted on its own.
+                video from a product page, or from the brand website when no product page is set, and
+                saves it in the library. If that video fails, the card says why and the usage comes back.
+                Run now on an ad asks you to confirm the price before it starts. Nothing is posted on its own.
               </p>
             </div>
           </div>

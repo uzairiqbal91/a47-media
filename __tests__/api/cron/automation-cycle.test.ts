@@ -26,6 +26,8 @@ vi.mock('@/lib/automation/run-ad', () => ({
   executeAdAutomation: vi.fn(async () => ads.started),
   refuseAdAutomation: vi.fn(async () => undefined),
   refusePostAutomationNoHouseLens: vi.fn(async () => undefined),
+  retryWaitingAdAutomations: vi.fn(async () => []),
+  waitForVideoSlot: vi.fn(async () => ({ waiting: true, nextAt: '2026-11-22T09:03:00.000Z', message: 'waiting' })),
 }))
 vi.mock('@/lib/lens/approved-lens', () => ({
   findWorkspaceMasterLensId: vi.fn(async () => lens.result),
@@ -33,7 +35,14 @@ vi.mock('@/lib/lens/approved-lens', () => ({
 }))
 
 import { createServiceClient } from '@/lib/supabase/server'
-import { executeAdAutomation, refuseAdAutomation, refusePostAutomationNoHouseLens } from '@/lib/automation/run-ad'
+import {
+  assessAdUsage,
+  executeAdAutomation,
+  refuseAdAutomation,
+  refusePostAutomationNoHouseLens,
+  retryWaitingAdAutomations,
+  waitForVideoSlot,
+} from '@/lib/automation/run-ad'
 import { runWorkspaceAgentTurn } from '@/lib/automation/agent-runner'
 import { findWorkspaceMasterLensId } from '@/lib/lens/approved-lens'
 import { GET } from '@/app/api/cron/automation/route'
@@ -116,6 +125,32 @@ describe('automation cron cycle', () => {
     expect(svc.updates[1]).toMatchObject({ run_count: 3 })
   })
 
+  it('ENG-2243: an ad refused by the videos-at-once limit waits, from its own first try, and is not counted', async () => {
+    const svc = client()
+    vi.mocked(createServiceClient).mockResolvedValue(svc.value)
+    ads.usage = { ok: true, publisherId: 'payer' }
+    ads.started = { ok: false, videoLimit: true, claimedAt: '2026-11-22T09:00:05.000Z', message: 'busy' }
+    const res = await send()
+    expect(res.status).toBe(200)
+    await expect(res.json()).resolves.toMatchObject({
+      results: [{ automationId: AUTO, ok: false, reason: 'waiting_for_video_slot' }],
+    })
+    expect(waitForVideoSlot).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      automationId: AUTO,
+      claimedAt: '2026-11-22T09:00:05.000Z',
+    }))
+    expect(svc.updates).toHaveLength(1)
+    expect(svc.updates[0]).not.toHaveProperty('run_count')
+  })
+
+  it('ENG-2243: retries waiting ads first, even when nothing is due', async () => {
+    due.rows = []
+    vi.mocked(retryWaitingAdAutomations).mockResolvedValueOnce([{ automationId: AUTO, ok: true, status: 'started' }])
+    const res = await send()
+    await expect(res.json()).resolves.toMatchObject({ executed: 1, succeeded: 1 })
+    expect(retryWaitingAdAutomations).toHaveBeenCalledOnce()
+  })
+
   it('leaves an ad unclaimed when the time budget is already spent', async () => {
     const svc = client()
     vi.mocked(createServiceClient).mockResolvedValue(svc.value)
@@ -141,6 +176,59 @@ describe('automation cron cycle', () => {
     await expect(res.json()).resolves.toMatchObject({ executed: 0 })
     expect(svc.updates).toHaveLength(0)
     expect(executeAdAutomation).not.toHaveBeenCalled()
+  })
+
+  describe('an ad with no product link', () => {
+    function pageClient(website: string | null) {
+      const updates: Array<Record<string, unknown>> = []
+      const from = (table: string) => {
+        if (table === 'client_workspaces') {
+          const query = {
+            select: () => query,
+            eq: () => query,
+            maybeSingle: async () => ({ data: { website_url: website }, error: null }),
+          }
+          return query
+        }
+        const builder: Record<string, unknown> = {}
+        Object.assign(builder, {
+          update: (payload: Record<string, unknown>) => { updates.push(payload); return builder },
+          eq: () => builder,
+          is: () => builder,
+          select: async () => ({ data: [{ id: AUTO }], error: null }),
+        })
+        return builder
+      }
+      return { value: { from } as never, updates }
+    }
+
+    it('runs from the brand website and does not write that website onto the automation', async () => {
+      const svc = pageClient('https://brand.example/page')
+      vi.mocked(createServiceClient).mockResolvedValue(svc.value)
+      due.rows = [{ ...adRow(), ad_product_url: null }]
+      ads.usage = { ok: true, publisherId: 'payer', billing: {} }
+      ads.started = { ok: true, generationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }
+      const res = await send()
+      expect(res.status).toBe(200)
+      expect(executeAdAutomation).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+        fields: expect.objectContaining({ productUrl: 'https://brand.example/page' }),
+      }))
+      expect(svc.updates.some((row) => 'ad_product_url' in row)).toBe(false)
+    })
+
+    it('refuses before any charge when the brand has no website either', async () => {
+      const svc = pageClient(null)
+      vi.mocked(createServiceClient).mockResolvedValue(svc.value)
+      due.rows = [{ ...adRow(), ad_product_url: '' }]
+      ads.usage = { ok: true, publisherId: 'payer', billing: {} }
+      const res = await send()
+      expect(res.status).toBe(200)
+      await expect(res.json()).resolves.toMatchObject({
+        results: [{ automationId: AUTO, ok: false, reason: 'no_product_link' }],
+      })
+      expect(assessAdUsage).not.toHaveBeenCalled()
+      expect(executeAdAutomation).not.toHaveBeenCalled()
+    })
   })
 
   describe('ENG-2094 a post automation needs a House Lens', () => {

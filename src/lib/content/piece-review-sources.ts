@@ -26,6 +26,7 @@ import type { PhotoDeskCheck } from '@/lib/content/carousel-photo-desk'
 import { pieceCaptionSourcesFields } from '@/lib/agent/piece-caption-sources'
 import { normalizeSources } from '@/lib/content/sources'
 import { slideShipsAiPhotoStylePicture } from '@/lib/content/photo-credits'
+import { AI_PERSON_LIKENESS_CODE, AI_PERSON_LIKENESS_REFUSED_CODE } from '@/lib/content/no-photo-picture-subject'
 
 export interface ReviewSource {
   /** The outlet, e.g. "aljazeera.com" or the stored source name. */
@@ -189,6 +190,10 @@ const PLACED_DESPITE_GATE = 'Placed although the checks could not confirm it sho
  * set's kind of picture as artwork (`noContentPictureRule`), a layered slide goes text only.
  */
 const INSTEAD_TEXT: Array<{ code: string; painted: string; layered: string }> = [
+  // ENG-2231 — first: the slide shows an AI image of the real person it (or the picture note) names.
+  { code: AI_PERSON_LIKENESS_CODE, painted: 'AI made an image of the real person it names, as no real photo of them was found. It waits for someone to approve it before it posts.', layered: 'AI made an image of the real person it names, as no real photo of them was found. It waits for someone to approve it before it posts.' },
+  // ENG-2231 PR B — every image model refused to make the real person, so the picture shows no person.
+  { code: AI_PERSON_LIKENESS_REFUSED_CODE, painted: 'No real photo of the person it names was found, and the image model refused to make one, so the picture shows no person.', layered: 'No real photo of the person it names was found, and the image model refused to make one, so the picture shows no person.' },
   // ENG-985 — the painting looked like a real photo of people, signs or buildings, even after one repaint.
   { code: 'painted_photoreal_text_only', painted: 'Its painted picture looked like a real photo of people, signs or buildings, so the slide was set text only in the brand template.', layered: 'Its painted picture looked like a real photo of people, signs or buildings, so the slide was set text only in the brand template.' },
   // ENG-1358 — the photo-style picture could not be checked, and no repaint read clean.
@@ -412,7 +417,13 @@ function noPhotoWhy(slide: SlideRecord, gateCodes: string[]): string {
       : 'No photo passed the checks for this slide.'
   const note = INSTEAD_TEXT.find(({ code }) => slide.codes.includes(code))
   // ENG-1358 — a photo-style AI picture shipped: that is what the slide got, whatever the desk's note says.
-  const instead = slide.aiPhotoStyle
+  // ENG-2231 — unless it is an AI image of a named real person: "no people" would be false there.
+  const instead = note?.code === AI_PERSON_LIKENESS_CODE
+    ? (slide.painted ? note.painted : note.layered)
+    // ENG-2231 PR B — the models refused the person: say so, then what the slide got instead.
+    : note?.code === AI_PERSON_LIKENESS_REFUSED_CODE && slide.aiPhotoStyle
+    ? `${slide.painted ? note.painted : note.layered} ${AI_PHOTO_STYLE_INSTEAD}`
+    : slide.aiPhotoStyle
     ? AI_PHOTO_STYLE_INSTEAD
     : note
     ? (slide.painted ? note.painted : note.layered)

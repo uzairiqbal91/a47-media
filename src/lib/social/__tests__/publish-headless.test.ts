@@ -476,6 +476,10 @@ describe('every gate refuses with its own code', () => {
     ['slide_words_hard_to_read', 'slide_words_hard_to_read', 'Some words on one slide are hard to read'],
     // ENG-1893 — a still from the piece's own video on a slide naming a person, its face unconfirmed.
     ['source_video_frame_unconfirmed', 'source_video_frame_needs_check', 'check the photo before it publishes'],
+    // ENG-2231 — an AI likeness of a real person no real photo was found for.
+    ['ai_person_likeness', 'painted_person_needs_review', 'an AI-made image of a real person'],
+    // ENG-2231 (closing-slide gap) — a picture note named someone nobody could confirm: the picture has no person.
+    ['picture_note_person_unconfirmed', 'painted_person_needs_review', 'could not be confirmed as a real person'],
   ])('ENG-889 / ENG-1005 — a routine publish of a carousel carrying %s is held for a human as %s', async (code, held, sentence) => {
     vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
       ...CAROUSEL_OUTPUT,
@@ -504,6 +508,61 @@ describe('every gate refuses with its own code', () => {
     if (result.ok) return
     expect(result.refusal.code).toBe(held)
     expect(result.http).toMatchObject({ status: 409, body: { code: held, error: expect.stringContaining(sentence) } })
+    expect(rpcCalls).toHaveLength(0)
+  })
+
+  it('ENG-2231 — an AI likeness\'s hold is named before every other slide problem (a template slide included)', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
+      ...CAROUSEL_OUTPUT,
+      carousel_copy: {
+        slides: [{ headline: 'a' }, { headline: 'b' }],
+        render_metadata: {
+          renderer: 'ai_reference',
+          qa_snapshot: {
+            status: 'needs_review',
+            renderedCount: 2,
+            expectedCount: 2,
+            reasonCodes: ['ai_generated_whole_slide', 'html_fallback', 'ai_person_likeness'],
+            safeSummary: 'a slide shows an AI image of a real person',
+          },
+        },
+      },
+    } as never)
+    const result = await publishContentOutputHeadless(makeClient({
+      specName: 'Carousel 5',
+      connection: { postforme_account_id: 'acct-1' },
+    }).client as never, input())
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.refusal.code).toBe('painted_person_needs_review')
+  })
+
+  it('ENG-2231 — an API key (no person in front of the piece) never posts an AI likeness, approved or not', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
+      ...CAROUSEL_OUTPUT,
+      carousel_copy: {
+        slides: [{ headline: 'a' }, { headline: 'b' }],
+        render_metadata: {
+          renderer: 'ai_reference',
+          qa_snapshot: {
+            status: 'needs_review',
+            renderedCount: 2,
+            expectedCount: 2,
+            reasonCodes: ['ai_generated_whole_slide', 'ai_person_likeness'],
+            safeSummary: 'a slide shows an AI image of a real person',
+          },
+        },
+      },
+    } as never)
+    const { client, rpcCalls } = makeClient({
+      specName: 'Carousel 5',
+      connection: { postforme_account_id: 'acct-1' },
+      contentOutput: { review_status: 'approved', reviewed_by: 'api-key-owner' },
+    })
+    const result = await publishContentOutputHeadless(client as never, input({ reason: { kind: 'operator' }, machineActor: true }))
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.refusal.code).toBe('painted_person_needs_review')
+    expect(result.http).toMatchObject({ status: 409, body: { error: expect.stringContaining('post it from A47') } })
     expect(rpcCalls).toHaveLength(0)
   })
 

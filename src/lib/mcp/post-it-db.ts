@@ -4,6 +4,8 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { carouselCanvasMatchesFeedFrame } from '@/lib/content/carousel-render-contract'
+import { readCarouselQaFromCarouselCopy } from '@/lib/content/carousel-qa-snapshot'
+import { AI_PERSON_LIKENESS_CODE } from '@/lib/content/no-photo-picture-subject'
 import { isMadeVideoKind } from '@/lib/content/agent-media-kinds'
 import { adPostCaptions, mirroredAdGenerationId, saveAdPostCaption } from '@/lib/social/ad-post-caption'
 import { loadCaptionRules } from '@/lib/mcp/post-it-caption'
@@ -330,6 +332,8 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
         renderKey,
         ...(source ? { captionFromAd: true } : {}),
         ...(feedFrames.get(id) === true ? { picturesAlreadyFeedFrame: true } : {}),
+        // ENG-2231 — a slide shows an AI likeness of a real person: the preview says so before anyone says yes.
+        ...(readCarouselQaFromCarouselCopy(row.carousel_copy)?.reasonCodes.includes(AI_PERSON_LIKENESS_CODE) ? { personLikeness: true as const } : {}),
         version: postItContentVersion({
           kind: 'content_output',
           id,

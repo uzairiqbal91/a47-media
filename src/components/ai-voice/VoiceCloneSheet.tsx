@@ -20,6 +20,7 @@ import {
 import { inspectBrowserVoiceSample, normalizeBrowserVoiceSample } from '@/lib/audio/browser-pcm-wav'
 import { formatUsageDollars } from '@/lib/usage/prices'
 import { UsageCostHint } from '@/components/usage/UsageCostHint'
+import { useMoreUsageLink } from "@/components/usage/use-more-usage-link"
 
 type CloneStep = 'name' | 'capture' | 'review'
 
@@ -192,6 +193,7 @@ export function VoiceCloneSheet({
   onCreated,
   onCreateFinished,
 }: VoiceCloneSheetProps) {
+  const moreUsage = useMoreUsageLink()
   const [step, setStep] = useState<CloneStep>('name')
   const [name, setName] = useState(initialName)
   const [sample, setSample] = useState<Sample | null>(null)
@@ -778,8 +780,8 @@ export function VoiceCloneSheet({
                 {availableCredits !== null && availableCredits < VOICE_CLONE_COST && (
                   <p className="mt-3 text-destructive">
                     You don&apos;t have enough usage left.{' '}
-                    <Link href="/dashboard/settings?tab=billing" className="font-medium underline underline-offset-2">
-                      Get more usage
+                    <Link href={moreUsage.href} className="font-medium underline underline-offset-2">
+                      {moreUsage.label}
                     </Link>
                     .
                   </p>

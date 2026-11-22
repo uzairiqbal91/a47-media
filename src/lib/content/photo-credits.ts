@@ -218,6 +218,9 @@ export const AI_PICTURE_CAPTION_LINE = 'Some images are AI-generated.'
 export function slideShipsAiPhotoStylePicture(value: unknown): boolean {
   const slide = record(value)
   if (slide.rendered === false || slide.status === 'failed') return false
+  // ENG-2231 (Andre, 22 Nov) — an AI likeness of a real person, photo-real or drawn: the caption always says so.
+  const codes = [slide.reasonCodes, slide.reason_codes].flatMap((list) => (Array.isArray(list) ? list : []))
+  if (codes.includes('ai_person_likeness')) return true
   const asset = record(slide.asset)
   if (Object.keys(asset).length > 0) {
     return asset.type === 'ai_fallback' && asset.imageRegister === 'photographic' && asset.rendered !== false

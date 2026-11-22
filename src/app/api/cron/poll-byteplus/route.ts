@@ -15,10 +15,11 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { createServiceClient } from '@/lib/supabase/server'
 import { pollSeedanceJob } from '@/lib/ai/ai-video-providers'
 import { getKeyForAccount } from '@/lib/ai/byteplus-accounts'
+import { noteAdAutomationVideoFailed } from '@/lib/automation/ad-video-failed'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { handleVideoCompletion } from '@/lib/storage/handle-video-completion'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
-import { requeueSeedanceEditRefusal } from '@/lib/ai/reconcile-generation-failure'
+import { onFailedTask, requeueSeedanceRefusal } from '@/lib/ai/reconcile-generation-failure'
 import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
 import { reconcileSeedanceCompletion } from '@/lib/ai/seedance-reconcile'
 import { reconcileSeedance25Completion } from '@/lib/ai/seedance-2-5-reconcile'
@@ -105,14 +106,16 @@ export async function GET(request: NextRequest) {
         }
       } else if (result.status === 'failed') {
         const errMsg = result.errorMessage || 'Generation failed'
-        // Read as an edit: resend once as an edit at the clip's length, charge kept (ENG-1331).
-        if (await requeueSeedanceEditRefusal(client, row, errMsg)) { requeued++; continue }
-        const { data: claimedFail } = await client.from('ai_video_generations')
+        // Read as an edit (ENG-1331), or its music refused as copyright (ENG-2247): resend once, charge kept.
+        if (await requeueSeedanceRefusal(client, row, errMsg)) { requeued++; continue }
+        // Only while the row is still on the task that failed: a resend may already be running (ENG-2247).
+        const { data: claimedFail } = await onFailedTask(client.from('ai_video_generations')
           .update({ status: 'failed', error_message: errMsg })
-          .eq('id', row.id).eq('status', 'processing')
+          .eq('id', row.id).eq('status', 'processing'), row)
           .select('id').maybeSingle()
         if (claimedFail) {
           await refundVideoCredits(client, row.id, row.publisher_id, row.credit_cost, errMsg)
+          await noteAdAutomationVideoFailed(client, { generationId: row.id as string, errorMessage: errMsg })
         }
         // Reflect the failure into the workspace feed (agent single-scene generations only), but ONLY
         // when THIS handler won the processing→failed CAS — a concurrent webhook racer that lost the

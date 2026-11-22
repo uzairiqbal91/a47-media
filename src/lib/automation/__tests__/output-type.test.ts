@@ -10,6 +10,7 @@ import {
   postResultUrl,
   quoteAdAutomation,
   readAutomationOutput,
+  resolveAdPage,
   resultUrlFor,
 } from '@/lib/automation/output-type'
 
@@ -56,8 +57,8 @@ describe('automation output type', () => {
   it('rejects a bad output, a private link, the image template, and a short length', () => {
     expect(outputFromBody({ output_type: 'reel' })).toMatchObject({ ok: false })
     expect(outputFromBody({ output_type: 'ad' })).toMatchObject({
-      ok: false,
-      error: 'A product link is required.',
+      ok: true,
+      output: { type: 'ad', productUrl: '' },
     })
     expect(outputFromBody({ output_type: 'ad', product_url: 'http://localhost/shoe' })).toMatchObject({
       ok: false,
@@ -90,6 +91,43 @@ describe('automation output type', () => {
     const next = outputFromBody({ product_url: 'https://shop.example/boot' }, current)
     expect(next.ok).toBe(true)
     if (next.ok) expect(next.changed).toBe(true)
+  })
+
+  it('uses a saved product link, then the brand website, and refuses when both are empty', async () => {
+    const calls: string[] = []
+    const client = (website: string | null, error: unknown = null) => ({
+      from: (table: string) => {
+        calls.push(table)
+        const query = {
+          select: () => query,
+          eq: () => query,
+          maybeSingle: async () => ({ data: { website_url: website }, error }),
+        }
+        return query
+      },
+    })
+    calls.length = 0
+    await expect(resolveAdPage(client(null) as never, WS, PRODUCT)).resolves.toEqual({
+      ok: true,
+      url: PRODUCT,
+      fromWebsite: false,
+    })
+    expect(calls).toEqual([])
+
+    await expect(resolveAdPage(client('https://brand.example/page') as never, WS, '  ')).resolves.toEqual({
+      ok: true,
+      url: 'https://brand.example/page',
+      fromWebsite: true,
+    })
+    await expect(resolveAdPage(client(null) as never, WS, '')).resolves.toEqual({ ok: false, reason: 'missing' })
+    await expect(resolveAdPage(client('http://localhost/shoe') as never, WS, '')).resolves.toEqual({
+      ok: false,
+      reason: 'missing',
+    })
+    await expect(resolveAdPage(client(null, { message: 'down' }) as never, WS, '')).resolves.toEqual({
+      ok: false,
+      reason: 'unread',
+    })
   })
 
   it('quotes one short line, and the category looks cost the same at 15 seconds', () => {

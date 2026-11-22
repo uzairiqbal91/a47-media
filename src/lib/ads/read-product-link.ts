@@ -23,6 +23,7 @@ import { createPastedLinkPageReader, type ProxiedPageRead } from '@/lib/ingest/p
 import { readPageThroughJina } from '@/lib/ingest/jina-page-read'
 import { isSafeFetchRefusal, safeFetch, urlSafeToFetch, validateExternalURL } from '@/lib/net/safe-fetch'
 import { parseProductJsonLd, readProductMeta, type ProductPageMeta } from '@/lib/studio/link-reader'
+import { stripAdVideoForceFailQuery } from '@/lib/ads/force-ad-video-fail'
 import { withoutCredentials } from '@/lib/studio/product-size'
 import { fetchPageHtml, pageText } from '@/lib/studio/product-size-reader'
 import { createServiceClient } from '@/lib/supabase/server'
@@ -147,7 +148,7 @@ export const NO_PRODUCT_IMAGE = 'This page had no product image, so the ad was n
 export const PAGE_REFUSED = 'That page was refused, so the ad was not quoted. Nothing was charged.'
 
 function httpUrl(raw: string): string | null {
-  const clean = withoutCredentials(raw.trim())
+  const clean = stripAdVideoForceFailQuery(withoutCredentials(raw.trim()))
   if (!clean) return null
   try {
     const parsed = new URL(clean)

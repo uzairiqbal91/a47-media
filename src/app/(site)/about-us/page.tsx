@@ -284,7 +284,6 @@ function JsonLd() {
       publisher: { '@id': `${SITE}/#organization` },
       offers: [
         { '@type': 'Offer', name: 'Free', price: '0', priceCurrency: 'USD' },
-        { '@type': 'Offer', name: 'Creator', price: '19', priceCurrency: 'USD' },
         { '@type': 'Offer', name: 'Editor', price: '49', priceCurrency: 'USD' },
         { '@type': 'Offer', name: 'Producer', price: '99', priceCurrency: 'USD' },
         { '@type': 'Offer', name: 'Publisher', price: '300', priceCurrency: 'USD' },

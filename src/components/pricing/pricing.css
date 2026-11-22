@@ -1,6 +1,6 @@
 /* /pricing (ENG-1301): Fish's S2 "Night studio" from the pricing canvas (16 Oct). Built on the
    site tokens in src/components/site/site.css; everything here is scoped to .pricing. A dark page
-   (ink-deep) with five plan cards and a Mission Control band. Square corners, 6px buttons, hairlines. */
+   (ink-deep) with four plan cards and a Mission Control band. Square corners, 6px buttons, hairlines. */
 
 /* The shared header sits over the reel on this page, as on /about-us. */
 .site-r5:has(.pricing-top) > .nav { position: absolute; top: 0; left: 0; right: 0; z-index: 5; }
@@ -51,8 +51,8 @@
 .pricing .seg button[aria-pressed='true']:focus-visible { outline-color: var(--ink-deep); }
 @media (prefers-reduced-motion: reduce) { .pricing .reel { display: none; } }
 
-/* ── Individual Plan: all five plans side by side (Fish, 19 Oct; Pika / OpenArt) ── */
-.pricing .plans { margin-top: 40px; padding-top: 10px; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+/* ── Individual Plan: all four plans side by side (five until ENG-2258 dropped Creator) (Fish, 19 Oct; Pika / OpenArt) ── */
+.pricing .plans { margin-top: 40px; padding-top: 10px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
 .pricing .plan { position: relative; display: flex; flex-direction: column; gap: 12px; padding: 24px 20px; background: var(--card); box-shadow: 0 0 0 1px var(--on-faint); }
 .pricing .plan.hi { background: var(--color-site-plan-raised); box-shadow: 0 0 0 2px var(--on); }
 .pricing .plan .ph { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -137,9 +137,9 @@
   .pricing .mccols, .pricing .usage3 { grid-template-columns: 1fr; }
   .pricing .mccols { gap: 32px; }
 }
-/* Below 1180px the five cards stay side by side and scroll sideways, snapping to each card. */
+/* Below 1180px the four cards stay side by side and scroll sideways, snapping to each card. */
 @media (max-width: 1179px) {
-  .pricing .plans { grid-template-columns: repeat(5, minmax(232px, 1fr)); overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x mandatory; scroll-padding-inline: clamp(16px, 3.6vw, 48px); scrollbar-width: none; margin-inline: calc(-1 * clamp(16px, 3.6vw, 48px)); padding-inline: clamp(16px, 3.6vw, 48px); padding-top: 16px; padding-bottom: 4px; }
+  .pricing .plans { grid-template-columns: repeat(4, minmax(232px, 1fr)); overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x mandatory; scroll-padding-inline: clamp(16px, 3.6vw, 48px); scrollbar-width: none; margin-inline: calc(-1 * clamp(16px, 3.6vw, 48px)); padding-inline: clamp(16px, 3.6vw, 48px); padding-top: 16px; padding-bottom: 4px; }
   .pricing .plans::-webkit-scrollbar { display: none; }
   .pricing .plan { scroll-snap-align: start; }
 }

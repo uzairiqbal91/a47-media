@@ -1,6 +1,7 @@
 import type { CostAttribution } from '@/lib/ai/usage-meter'
 import { CAROUSEL_STORY_PICTURE_SETTINGS } from '@/lib/content/carousel-ai-models'
-import type { CarouselRenderSlide, CarouselSlideAssetDecision } from '@/lib/content/carousel-render-contract'
+import { personLikenessOf, type CarouselRenderSlide, type CarouselSlideAssetDecision } from '@/lib/content/carousel-render-contract'
+import { AI_PERSON_LIKENESS_CODE, AI_PERSON_LIKENESS_REFUSED_CODE } from '@/lib/content/no-photo-picture-subject'
 import { searchPexelsPhotos } from '@/lib/content/pexels-photos'
 import { resolveAiAsset } from '@/lib/content/render-html-carousel'
 import { fetchSourcePhotoDetailed } from '@/lib/content/source-photo-validation'
@@ -62,11 +63,12 @@ const RESCUE_STOCK_MIN_LEFT_MS = 8_000
 
 /**
  * Review — a stock photo is never put on a slide that names a person or one of the story's protected
- * names: nothing checked it is them. PURE.
+ * names: nothing checked it is them. ENG-2231 — nor on a slide meant to show a real person's likeness:
+ * a stranger's stock photo would be presented as them. PURE.
  */
 export function stockPhotoAllowed(slide: Pick<CarouselRenderSlide, 'asset'>): boolean {
   const kind = slide.asset.subjectKind as string | undefined
-  return slide.asset.figureBan !== 'slide' && kind !== 'named_person'
+  return slide.asset.figureBan !== 'slide' && kind !== 'named_person' && !personLikenessOf(slide.asset)
 }
 
 async function stockPicture(slide: CarouselRenderSlide, queries: string[], options: { maxMs: number; avoid?: Set<string> }): Promise<RescuedPicture | null> {
@@ -84,17 +86,20 @@ async function stockPicture(slide: CarouselRenderSlide, queries: string[], optio
   if (!picked) return null
   const { photo, bytes } = picked
   options.avoid?.add(photo.sourceUrl)
+  // ENG-2231 — a stock photo is never a likeness: it carries neither the likeness nor its hold.
+  const asset = { ...slide.asset }
+  delete asset.personLikeness
   return {
     kind: 'stock',
     resolvedImageUrl: `data:image/jpeg;base64,${bytes.toString('base64')}`,
     asset: {
-      ...slide.asset,
+      ...asset,
       assetType: 'real_photo',
       reasonCode: 'web_search_relevant_image',
       sourceUrl: photo.sourceUrl,
       credit: `Photo: ${photo.outlet ?? 'Pexels'}`,
       // Its own review code: a stock photo nothing matched to the slide, never a verified news photo.
-      reasonCodes: Array.from(new Set([...(slide.asset.reasonCodes ?? []), RESCUE_STOCK_PHOTO_CODE])),
+      reasonCodes: Array.from(new Set([...(slide.asset.reasonCodes ?? []).filter((code) => code !== AI_PERSON_LIKENESS_CODE), RESCUE_STOCK_PHOTO_CODE])),
     },
   }
 }
@@ -131,6 +136,8 @@ export async function rescueSlidePicture(params: {
   const leftMs = left()
   if (leftMs < RESCUE_AI_MIN_LEFT_MS) return null
   const budgetMs = Math.min(RESCUE_AI_MAX_MS, leftMs - RESCUE_RESERVE_MS)
+  // ENG-2231 — a slide meant to show a real person's likeness gets that likeness (held), never the note painted unheld.
+  const likeness = personLikenessOf(slide.asset)
   const painted = await (params.deps?.ai ?? resolveAiAsset)({
     position: slide.position,
     total: params.total,
@@ -141,7 +148,8 @@ export async function rescueSlidePicture(params: {
     brandContext: '',
     referenceImageUrls: [],
     ...(slide.asset.subjectKind ? { subjectKind: slide.asset.subjectKind } : {}),
-    personConfirmed: slide.asset.figureBan === 'slide',
+    personConfirmed: slide.asset.figureBan === 'slide' || Boolean(likeness),
+    ...(likeness ? { personLikeness: likeness.names } : {}),
     deckNamesPeople: params.deckNamesPeople ?? true,
     fallbackReason: 'no_eligible_real_image',
     candidateCount: 0,
@@ -155,9 +163,15 @@ export async function rescueSlidePicture(params: {
     ...(params.attribution ? { attribution: params.attribution } : {}),
   }).catch(() => null)
   if (!painted?.resolvedImageUrl) return null
+  // ENG-2231 PR B review — a slide whose person every model refused keeps that note (and its sentence) on the rescue.
+  const refusedPerson = slide.asset.reasonCodes?.includes(AI_PERSON_LIKENESS_REFUSED_CODE) === true
   return {
     kind: 'ai',
     resolvedImageUrl: painted.resolvedImageUrl,
-    asset: { ...painted.asset, reasonCodes: Array.from(new Set([...(painted.asset.reasonCodes ?? []), RESCUE_AI_PICTURE_CODE])) },
+    asset: {
+      ...painted.asset,
+      reasonCodes: Array.from(new Set([...(painted.asset.reasonCodes ?? []), RESCUE_AI_PICTURE_CODE, ...(refusedPerson ? [AI_PERSON_LIKENESS_REFUSED_CODE] : [])])),
+      ...(refusedPerson && slide.asset.rationale ? { rationale: painted.asset.rationale ? `${slide.asset.rationale} ${painted.asset.rationale}` : slide.asset.rationale } : {}),
+    },
   }
 }

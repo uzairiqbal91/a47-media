@@ -17,6 +17,7 @@
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
+import Link from 'next/link'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -31,7 +32,9 @@ import {
   EXTRA_USAGE_AMOUNTS_USD,
   EXTRA_USAGE_CEILING_CENTS,
   EXTRA_USAGE_VALID_MONTHS,
-  PAID_PLANS,
+  OFFERED_PLANS,
+  isOfferedPlan,
+  isPaidPlan,
   paidPlanInfo,
   usageTimesFree,
   usageVsFreeLabel,
@@ -40,6 +43,8 @@ import {
 } from '@/lib/billing/plans'
 import type { BillingStatus } from '@/lib/billing/status-types'
 import { PlainButton } from '@/components/ui/plain-button'
+import { setAnalyticsPlan, trackEvent, trackEventOnce } from '@/lib/analytics/gtag'
+import { PLANS as PRICING_PLANS } from '@/components/pricing/pricing-content'
 
 
 const PROMO_CODE_HINT = 'Have a promo code? You can enter it on the payment page.'
@@ -101,13 +106,28 @@ function Section({ id, title, children }: { id: string; title: string; children:
   )
 }
 
+/**
+ * ENG-2251: what a plan makes in a week, from the pricing page's examples ("About 37 images or
+ * 11 short videos a week"), so the card says more than "About 10× the usage of Free".
+ */
+function weeklyExamplesLabel(planLabel: string): string | null {
+  const weekly = PRICING_PLANS.find((p) => p.name === planLabel)?.weekly
+  return weekly ? `About ${weekly.images} images or ${weekly.short} short videos a week` : null
+}
+
 export function BillingTab() {
   const { balance: liveBalance, usage, refresh } = useCreditBalance()
   const searchParams = useSearchParams()
   const router = useRouter()
   const [billing, setBilling] = useState<BillingStatus | null>(null)
   const [loadError, setLoadError] = useState(false)
-  const [selectedPlan, setSelectedPlan] = useState<PaidPlan | null>(null)
+  // ENG-2251: "See plans" links arrive with ?plan=editor, so that plan is already picked.
+  const [selectedPlan, setSelectedPlan] = useState<PaidPlan | null>(() => {
+    // Not on the way back from Stripe: its success URL also carries ?plan= (ENG-2252).
+    if (searchParams.get('success') || searchParams.get('cancelled')) return null
+    const fromLink = searchParams.get('plan')
+    return isOfferedPlan(fromLink) ? fromLink : null
+  })
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [reloadOn, setReloadOn] = useState(false)
@@ -138,27 +158,47 @@ export function BillingTab() {
 
   useEffect(() => { void loadBilling() }, [loadBilling])
 
+  // ENG-2252: someone without a plan saw the plan cards — once a day per browser.
+  const seesPlans = billing !== null && usage !== null && billing.planState !== 'active' && billing.planState !== 'paused' && !isStaff
+  useEffect(() => {
+    if (seesPlans) trackEventOnce('view_plans', new Date().toISOString().slice(0, 10), usage?.plan ? { plan: usage.plan } : {})
+  }, [seesPlans, usage?.plan])
+
   useEffect(() => {
     const success = searchParams.get('success')
     if (success) {
+      if (success === 'plan') {
+        // No value: a promo code can change what was charged, and the page can't see it.
+        // The Checkout Session id makes it once per purchase and lets GA de-duplicate it.
+        const plan = searchParams.get('plan')
+        const sessionId = searchParams.get('session_id')
+        if (isPaidPlan(plan) && sessionId) {
+          trackEventOnce('purchase', sessionId, { plan, transaction_id: sessionId })
+          setAnalyticsPlan(plan)
+        }
+      }
       toast.message(success === 'plan' ? 'Thanks — your plan is starting. It can take a few seconds to show.' : 'Thanks — your extra usage is on its way.')
       void refresh()
       void loadBilling()
       router.replace('/dashboard/settings?tab=billing')
     } else if (searchParams.get('cancelled') === 'true') {
+      trackEvent('checkout_cancelled')
       toast.message('Checkout cancelled. No charges were made.')
       router.replace('/dashboard/settings?tab=billing')
     }
   }, [searchParams, router, refresh, loadBilling])
 
-  const go = async (key: string, path: string, body?: unknown) => {
+  const go = async (key: string, path: string, body?: unknown, onCheckoutUrl?: () => void) => {
     if (busy) return
     setBusy(key)
     setError(null)
     try {
       const result = await postForUrl(path, body)
       if (result.error) setError(result.error)
-      else if (result.url) window.location.href = result.url
+      else if (result.url) {
+        onCheckoutUrl?.()
+        window.location.href = result.url
+      }
     } catch {
       setError('Something went wrong. Try again.')
     } finally {
@@ -244,9 +284,12 @@ export function BillingTab() {
             {usage?.plan === 'free' && (
               <p className="text-base text-foreground"><span className="font-semibold">Free</span> · a little usage every week</p>
             )}
-            <p className="text-sm text-muted-foreground">One plan per person, billed monthly. Your week starts the day your plan starts.</p>
-            <ul role="list" aria-label="Plans" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              {PAID_PLANS.map((p) => (
+            <p className="text-sm text-muted-foreground">
+              One plan per person, billed monthly. Your week starts the day your plan starts.{' '}
+              <Link href="/pricing" className="font-medium underline underline-offset-2">Compare plans</Link>
+            </p>
+            <ul role="list" aria-label="Plans" className="grid gap-3 sm:grid-cols-3">
+              {OFFERED_PLANS.map((p) => (
                 <li key={p.plan} className="min-w-0">
                   <PlainButton
                     type="button"
@@ -261,6 +304,7 @@ export function BillingTab() {
                   >
                     <span className="font-semibold text-foreground">{p.label}</span>
                     <span className="font-sans text-2xl font-bold tabular-nums text-foreground">{usd(p.monthlyCents)}<span className="text-sm font-normal text-muted-foreground"> /month</span></span>
+                    {weeklyExamplesLabel(p.label) && <span className="text-sm text-foreground">{weeklyExamplesLabel(p.label)}</span>}
                     <span className="text-sm text-muted-foreground">{usageVsFreeLabel(p.plan)}</span>
                   </PlainButton>
                 </li>
@@ -272,7 +316,10 @@ export function BillingTab() {
                   type="button"
                   className="min-h-11"
                   disabled={busy !== null}
-                  onClick={() => void go('plan', '/api/checkout/session', { kind: 'plan', plan: selected.plan })}
+                  onClick={() => void go('plan', '/api/checkout/session', { kind: 'plan', plan: selected.plan }, () => {
+                    // Only once Stripe gave a checkout page, so a refused checkout is not counted.
+                    trackEvent('begin_checkout', { plan: selected.plan, value: selected.monthlyCents / 100, currency: 'USD' })
+                  })}
                 >
                   {busy === 'plan' ? 'Opening checkout…' : `Continue to secure payment — ${usd(selected.monthlyCents)}/month`}
                 </Button>

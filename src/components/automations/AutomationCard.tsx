@@ -23,6 +23,11 @@ export function AutomationCard({ automation, onToggle, onDelete, onEdit, onRunNo
   const isActive = automation.status === 'active'
   const instruction = automation.selection_criteria?.instruction?.trim()
   const makesAd = automation.output_type === 'ad'
+  const didNotStart = Boolean(automation.last_run_note?.startsWith('This ad did not run'))
+  const failedLine = makesAd && automation.last_run_note && !didNotStart ? automation.last_run_note : null
+  const waitingUntil = isActive && automation.ad_wait_next_at
+    ? new Date(automation.ad_wait_next_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    : null
 
   // Format schedule display
   const getScheduleText = () => {
@@ -128,13 +133,25 @@ export function AutomationCard({ automation, onToggle, onDelete, onEdit, onRunNo
         <p className="text-sm text-foreground line-clamp-3">
           {instruction || <span className="text-muted-foreground italic">No instruction set</span>}
         </p>
+
+        {/* ENG-2243: an ad run waiting for a free video slot, or why the last one did not start */}
+        {makesAd && (waitingUntil || didNotStart) && (
+          <p className="mt-3 rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">
+            {waitingUntil
+              ? `Waiting for a free video slot. Tries again at ${waitingUntil}.`
+              : automation.last_run_note}
+          </p>
+        )}
       </div>
 
       <div className="px-6 py-4 bg-muted/50 border-t border flex items-center justify-between">
-        <div className="flex items-center gap-4 text-sm text-muted-foreground">
-          <span>Last: {getLastRunText()}</span>
-          <span>•</span>
-          <span>{automation.run_count || 0} {(automation.run_count || 0) === 1 ? 'run' : 'runs'}</span>
+        <div className="flex flex-col gap-1 text-sm text-muted-foreground">
+          <div className="flex items-center gap-4">
+            <span>Last: {getLastRunText()}</span>
+            <span>•</span>
+            <span>{automation.run_count || 0} {(automation.run_count || 0) === 1 ? 'run' : 'runs'}</span>
+          </div>
+          {failedLine ? <span>{failedLine}</span> : null}
         </div>
 
         {/* Toggle Switch */}

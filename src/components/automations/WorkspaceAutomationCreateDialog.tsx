@@ -214,10 +214,6 @@ export function WorkspaceAutomationCreateDialog({
       setInstructionError('An instruction is required — tell the agent what to make each run.')
       return
     }
-    if (outputType === 'ad' && !productUrl.trim()) {
-      setError('A product link is required.')
-      return
-    }
     if (outputType === 'ad' && !priceLine) {
       setError(priceError || 'The price is still loading.')
       return
@@ -304,7 +300,7 @@ export function WorkspaceAutomationCreateDialog({
           </DialogTitle>
           <DialogDescription className="font-sans text-muted-foreground">
             {outputType === 'ad'
-              ? 'Each run makes one video ad from the product link and saves it in the library. Nothing is posted.'
+              ? 'Each run makes one video from a product page, or from the brand website when the product link is left empty, and saves it in the library. Nothing is posted.'
               : mode === 'guided'
                 ? 'Answer a few questions and we\u2019ll write the instruction. You can edit it before it saves.'
                 : 'The agent runs your instruction on schedule, against this client\u2019s own brand, and drops one draft into the feed for review.'}
@@ -398,6 +394,9 @@ export function WorkspaceAutomationCreateDialog({
                   placeholder="https://example.com/product"
                   inputMode="url"
                 />
+                <p className="text-xs text-muted-foreground">
+                  A product page is best. Leave this empty to use the brand website. If the brand has neither, it is not saved and nothing is charged.
+                </p>
               </div>
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-1.5">

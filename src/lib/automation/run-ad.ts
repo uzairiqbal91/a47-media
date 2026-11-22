@@ -5,9 +5,11 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { failParkedAdVideo } from '@/lib/ads/park-forced-ad-video'
 import { makeAd, type MakeAdDeps } from '@/lib/mcp/make-ad'
 import { chooseAdBrandWorkspace, type AdBrandWorkspace } from '@/lib/mcp/ad-brand-workspace'
-import type { AdAutomationFields } from '@/lib/automation/output-type'
+import { readAutomationOutput, type AdAutomationFields } from '@/lib/automation/output-type'
+import { countActiveVideos, maxConcurrentVideos } from '@/lib/ai/video-active-cap'
 import {
   chargeWorkspaceUsage,
   noteWorkspaceOutOfUsageSafely,
@@ -41,6 +43,25 @@ export const AD_BRAND_UNREAD_MESSAGE =
 
 export const AD_NO_PAYER_MESSAGE =
   'This ad did not run. There is no usage account to charge, so the automation is paused. Nothing was charged.'
+
+/** ENG-2243: how long a run refused by the "videos at once" limit waits before it tries again. */
+export const AD_VIDEO_SLOT_RETRY_MS = 3 * 60 * 1000
+/** ENG-2243: after this long without a free slot, the run gives up and says why. */
+export const AD_VIDEO_SLOT_GIVE_UP_MS = 60 * 60 * 1000
+
+export function adVideoSlotGaveUpMessage(limit: number): string {
+  return `This ad did not run. The account was already making ${limit} videos at once for a whole hour, so it never got a free slot. Nothing was charged.`
+}
+
+export const AD_EARLIER_RUN_WAITING_MESSAGE =
+  'This ad did not run. An earlier run of this automation is still waiting for a free video slot, so this one was skipped. Nothing was charged.'
+
+export const AD_RETRY_FAILED_MESSAGE =
+  'This ad did not run. It waited for a free video slot, but it could not be started. Nothing was charged.'
+
+export function adVideoSlotWaitingMessage(limit: number): string {
+  return `The account is already making ${limit} videos at once. This ad waits and starts by itself when one finishes. It tries for up to 1 hour. Nothing is charged until it starts.`
+}
 
 export type AdUsageDecision =
   | { ok: true; publisherId: string; billing: WorkspaceBilling }
@@ -112,6 +133,31 @@ export async function pauseAdAutomation(client: SupabaseClient, automationId: st
   if (error) console.error('[automation] ad pause failed', automationId, error.message)
 }
 
+/**
+ * ENG-2243: the line the automation card shows about its last ad run (null clears it). When `claimedAt`
+ * is this run's wait, the wait ends too: this run is over. Another run's wait is never touched.
+ */
+async function noteAdRun(
+  client: SupabaseClient,
+  automationId: string,
+  note: string | null,
+  claimedAt?: string,
+): Promise<void> {
+  try {
+    const { error } = await client.from('automations').update({ last_run_note: note }).eq('id', automationId)
+    if (error) console.error('[automation] ad run note was not saved', automationId, error.message)
+    if (!claimedAt) return
+    const { error: waitError } = await client
+      .from('automations')
+      .update({ ad_wait_started_at: null, ad_wait_next_at: null })
+      .eq('id', automationId)
+      .eq('ad_wait_started_at', claimedAt)
+    if (waitError) console.error('[automation] ad wait was not ended', automationId, waitError.message)
+  } catch (error) {
+    console.error('[automation] ad run note was not saved', automationId, error instanceof Error ? error.message : 'unknown')
+  }
+}
+
 async function bell(
   client: SupabaseClient,
   input: {
@@ -144,9 +190,12 @@ export async function refuseAdAutomation(
     ownerUserId: string
     name: string
     decision: Exclude<AdUsageDecision, { ok: true }>
+    /** ENG-2243: set when this refusal ends a run that was waiting for a video slot. */
+    claimedAt?: string
   },
 ): Promise<void> {
   if (input.decision.pause) await pauseAdAutomation(client, input.automationId)
+  await noteAdRun(client, input.automationId, input.decision.message, input.claimedAt)
   if (input.decision.kind === 'out_of_usage') {
     await noteWorkspaceOutOfUsageSafely(client, input.decision.billing, 'ad automations')
   }
@@ -182,7 +231,14 @@ export async function refusePostAutomationNoHouseLens(
 
 export type AdRunResult =
   | { ok: true; generationId: string }
-  | { ok: false; message: string }
+  | { ok: false; message: string; videoLimit?: false; retryLater?: false }
+  /** ENG-2243: a retry whose brand could not be read just now. Nothing was written; the wait goes on. */
+  | { ok: false; message: string; retryLater: true; videoLimit?: false }
+  /**
+   * ENG-2243: no free video slot. Nothing was started or charged and no bell was written: the caller
+   * passes this to `waitForVideoSlot`, with the same `claimedAt`, so a retry reuses this run's key.
+   */
+  | { ok: false; message: string; videoLimit: true; claimedAt: string }
 
 export async function executeAdAutomation(
   service: SupabaseClient,
@@ -197,12 +253,15 @@ export async function executeAdAutomation(
     fields: AdAutomationFields & { confirmedRunCents: number }
     /** From assessAdUsage — used to record paid_by: a47 after a successful start. */
     billing?: WorkspaceBilling
+    /** ENG-2243: a retry of a run waiting for a video slot. A brand read error keeps it waiting. */
+    retrying?: boolean
   },
   deps: {
     makeAd?: typeof makeAd
     makeAdDeps?: MakeAdDeps
     chargeUsage?: typeof chargeWorkspaceUsage
     chooseBrand?: typeof chooseAdBrandWorkspace
+    countActive?: typeof countActiveVideos
   } = {},
 ): Promise<AdRunResult> {
   const run = deps.makeAd ?? makeAd
@@ -224,7 +283,9 @@ export async function executeAdAutomation(
         ? AD_BRAND_REFUSED_MESSAGE
         : AD_BRAND_UNREAD_MESSAGE
     // A read error is not the automation's fault: the next run tries again. A refusal would repeat.
+    if (brand.reason === 'unread' && input.retrying) return { ok: false, retryLater: true, message }
     if (brand.reason !== 'unread') await pauseAdAutomation(service, input.automationId)
+    await noteAdRun(service, input.automationId, message, input.claimedAt)
     await bell(service, {
       automationId: input.automationId,
       ownerUserId: input.ownerUserId,
@@ -235,6 +296,14 @@ export async function executeAdAutomation(
     return { ok: false, message }
   }
   const chosen = brand
+
+  // ENG-2243: no free slot means the start would be refused. Asking first skips reading the product page
+  // and writing the lines again on every retry. An unreadable count goes on: the route checks again.
+  const limit = maxConcurrentVideos()
+  const active = await (deps.countActive ?? countActiveVideos)(service, input.publisherId).catch(() => null)
+  if (active !== null && active >= limit) {
+    return { ok: false, videoLimit: true, claimedAt: input.claimedAt, message: adVideoSlotWaitingMessage(limit) }
+  }
 
   let started: Awaited<ReturnType<typeof makeAd>>
   try {
@@ -251,6 +320,7 @@ export async function executeAdAutomation(
   } catch (error) {
     const message = 'This ad did not run. The ad could not be started. Nothing was posted.'
     console.error('[automation] ad run failed', error instanceof Error ? error.message : 'unknown')
+    await noteAdRun(service, input.automationId, message, input.claimedAt)
     await bell(service, {
       automationId: input.automationId,
       ownerUserId: input.ownerUserId,
@@ -262,6 +332,10 @@ export async function executeAdAutomation(
   }
 
   const generationId = started.item?.id
+  // The route refused before any claim or charge, so a retry with the same key cannot charge twice.
+  if (started.error && started.videoLimit) {
+    return { ok: false, videoLimit: true, claimedAt: input.claimedAt, message: adVideoSlotWaitingMessage(limit) }
+  }
   if (started.error || !generationId) {
     const text = started.text?.trim() || 'The ad did not start.'
     const priceChanged = text.includes('would use') && text.includes('confirmedUsageCents')
@@ -272,6 +346,7 @@ export async function executeAdAutomation(
         ? AD_OUT_OF_USAGE_MESSAGE
         : `This ad did not run. ${text}`
     if (priceChanged || outOfUsage) await pauseAdAutomation(service, input.automationId)
+    await noteAdRun(service, input.automationId, message, input.claimedAt)
     await bell(service, {
       automationId: input.automationId,
       ownerUserId: input.ownerUserId,
@@ -302,6 +377,8 @@ export async function executeAdAutomation(
     .update({ last_result_id: generationId, updated_at: new Date().toISOString() })
     .eq('id', input.automationId)
   if (error) console.error('[automation] ad result was not saved', input.automationId, error.message)
+  // Its own write, so the result id is saved even where the ENG-2243 columns are not there yet.
+  await noteAdRun(service, input.automationId, null, input.claimedAt)
 
   const name = input.name.trim() || 'Automation'
   await bell(service, {
@@ -311,5 +388,200 @@ export async function executeAdAutomation(
     title: 'Ad started',
     message: `"${name}" started an ad. It is in the library. Nothing was posted.`,
   })
+  // The ledger row and last_result_id exist now, so a parked proof failure can notify and reverse them.
+  await failParkedAdVideo(service, generationId)
   return { ok: true, generationId }
+}
+
+export type VideoSlotWait =
+  | { waiting: true; nextAt: string; message: string }
+  | { waiting: false; message: string }
+
+/**
+ * ENG-2243: a run refused only by the "videos at once" limit tries again in a few minutes instead of
+ * being dropped. After an hour without a slot it gives up, and the card and the bell say why.
+ * `claimedAt` is the first attempt's (see AdRunResult), so every retry reuses its idempotency key.
+ */
+export async function waitForVideoSlot(
+  client: SupabaseClient,
+  input: { automationId: string; ownerUserId: string; name: string; claimedAt: string; now?: Date },
+): Promise<VideoSlotWait> {
+  const now = input.now ?? new Date()
+  const limit = maxConcurrentVideos()
+  const name = input.name.trim() || 'Automation'
+  const startedMs = new Date(input.claimedAt).getTime()
+  const waitedMs = Number.isFinite(startedMs) ? now.getTime() - startedMs : AD_VIDEO_SLOT_GIVE_UP_MS
+  if (waitedMs < AD_VIDEO_SLOT_GIVE_UP_MS) {
+    const nextAt = new Date(now.getTime() + AD_VIDEO_SLOT_RETRY_MS).toISOString()
+    const payload = { ad_wait_started_at: input.claimedAt, ad_wait_next_at: nextAt, last_run_note: null }
+    // Start a wait only when none is pending, or keep this run's own. Never overwrite another run's.
+    let saved = await client.from('automations').update(payload)
+      .eq('id', input.automationId).is('ad_wait_started_at', null).select('id')
+    if (!saved.error && !saved.data?.length) {
+      saved = await client.from('automations').update(payload)
+        .eq('id', input.automationId).eq('ad_wait_started_at', input.claimedAt).select('id')
+      if (!saved.error && !saved.data?.length) {
+        // An earlier run of this automation is still waiting; it makes the same ad. Say this one was skipped.
+        await bell(client, {
+          automationId: input.automationId,
+          ownerUserId: input.ownerUserId,
+          failed: true,
+          title: 'Ad automation did not run',
+          message: `"${name}" ${AD_EARLIER_RUN_WAITING_MESSAGE.charAt(0).toLowerCase()}${AD_EARLIER_RUN_WAITING_MESSAGE.slice(1)}`,
+        })
+        return { waiting: false, message: AD_EARLIER_RUN_WAITING_MESSAGE }
+      }
+    }
+    if (!saved.error) return { waiting: true, nextAt, message: adVideoSlotWaitingMessage(limit) }
+    // The wait could not be saved, so nothing would retry it. Say so now instead of going quiet.
+    console.error('[automation] ad wait was not saved', input.automationId, saved.error.message)
+  }
+  const message = adVideoSlotGaveUpMessage(limit)
+  await noteAdRun(client, input.automationId, message, input.claimedAt)
+  await bell(client, {
+    automationId: input.automationId,
+    ownerUserId: input.ownerUserId,
+    failed: true,
+    title: 'Ad automation did not run',
+    message: `"${name}" ${message.charAt(0).toLowerCase()}${message.slice(1)}`,
+  })
+  return { waiting: false, message }
+}
+
+type WaitingAdRow = {
+  id: string
+  publisher_id: string
+  name: string | null
+  status: string
+  client_workspace_id: string | null
+  run_count: number | null
+  ad_wait_started_at: string | null
+  ad_wait_next_at: string
+} & Record<string, unknown>
+
+export type WaitingAdSummary = { automationId: string; ok: boolean; status?: string; reason?: string }
+
+/**
+ * ENG-2243: the cron's pass over ad runs waiting for a video slot whose next try is due. Each row is
+ * claimed by moving its next try forward (compare-and-set), so two overlapping ticks never both run it.
+ * `hasTime` is checked before each claim; a row left unclaimed is picked up next minute.
+ */
+export async function retryWaitingAdAutomations(
+  client: SupabaseClient,
+  input: { hasTime: () => boolean; onStarted: (row: WaitingAdRow) => Promise<void>; now?: () => Date },
+  deps: {
+    assessUsage?: typeof assessAdUsage
+    execute?: typeof executeAdAutomation
+    wait?: typeof waitForVideoSlot
+  } = {},
+): Promise<WaitingAdSummary[]> {
+  const now = input.now ?? (() => new Date())
+  const { data, error } = await client
+    .from('automations')
+    .select('*')
+    .not('ad_wait_next_at', 'is', null)
+    .lte('ad_wait_next_at', now().toISOString())
+    .order('ad_wait_next_at', { ascending: true })
+  if (error) {
+    // Never fatal: the scheduled runs below must still go.
+    console.error('[automation] waiting ads could not be read', error.message)
+    return []
+  }
+  const results: WaitingAdSummary[] = []
+  for (const row of (data ?? []) as WaitingAdRow[]) {
+    const output = readAutomationOutput(row)
+    const workspaceId = row.client_workspace_id
+    if (row.status !== 'active' || output.type !== 'ad' || !workspaceId || !row.ad_wait_started_at) {
+      // Paused, deleted from ads, or broken while it waited: stop waiting, quietly.
+      await client
+        .from('automations')
+        .update({ ad_wait_started_at: null, ad_wait_next_at: null })
+        .eq('id', row.id)
+        .eq('ad_wait_next_at', row.ad_wait_next_at)
+      results.push({ automationId: row.id, ok: false, reason: 'wait_cleared' })
+      continue
+    }
+    if (!input.hasTime()) break
+
+    const { data: claimed, error: claimError } = await client
+      .from('automations')
+      .update({ ad_wait_next_at: new Date(now().getTime() + AD_VIDEO_SLOT_RETRY_MS).toISOString() })
+      .eq('id', row.id)
+      .eq('ad_wait_next_at', row.ad_wait_next_at)
+      .select('id')
+    if (claimError || !claimed || claimed.length === 0) {
+      results.push({ automationId: row.id, ok: false, reason: claimError ? 'claim_error' : 'already_claimed' })
+      continue
+    }
+
+    const name = row.name ?? 'Automation'
+    // Postgres returns '+00:00'; the first attempt's key was built from toISOString(). Same instant, same key.
+    const claimedAt = new Date(row.ad_wait_started_at).toISOString()
+    const overdue = () => now().getTime() - new Date(claimedAt).getTime() >= AD_VIDEO_SLOT_GIVE_UP_MS
+    // A read error or a throw is not the run's fault: it keeps waiting (the claim above moved its next try),
+    // but never past the hour.
+    const retryLater = async (reason: string) => {
+      if (overdue()) {
+        await noteAdRun(client, row.id, AD_RETRY_FAILED_MESSAGE, claimedAt)
+        await bell(client, {
+          automationId: row.id,
+          ownerUserId: row.publisher_id,
+          failed: true,
+          title: 'Ad automation did not run',
+          message: `"${name.trim() || 'Automation'}" ${AD_RETRY_FAILED_MESSAGE.charAt(0).toLowerCase()}${AD_RETRY_FAILED_MESSAGE.slice(1)}`,
+        })
+      }
+      results.push({ automationId: row.id, ok: false, reason })
+    }
+    try {
+      const usage = await (deps.assessUsage ?? assessAdUsage)(client, {
+        workspaceId,
+        ownerUserId: row.publisher_id,
+        cents: output.confirmedRunCents,
+      })
+      if (!usage.ok && usage.kind === 'unread') {
+        await retryLater('usage_unread')
+        continue
+      }
+      if (!usage.ok) {
+        await refuseAdAutomation(client, { automationId: row.id, ownerUserId: row.publisher_id, name, decision: usage, claimedAt })
+        results.push({ automationId: row.id, ok: false, reason: usage.kind })
+        continue
+      }
+      // assessAdUsage refuses a missing price, so this only narrows the type.
+      const confirmedRunCents = output.confirmedRunCents as number
+      const started = await (deps.execute ?? executeAdAutomation)(client, {
+        automationId: row.id,
+        ownerUserId: row.publisher_id,
+        workspaceId,
+        name,
+        publisherId: usage.publisherId,
+        claimedAt,
+        fields: { ...output, confirmedRunCents },
+        billing: usage.billing,
+        retrying: true,
+      })
+      if (started.ok) {
+        await input.onStarted(row)
+        results.push({ automationId: row.id, ok: true, status: 'started' })
+      } else if (started.videoLimit) {
+        const wait = await (deps.wait ?? waitForVideoSlot)(client, {
+          automationId: row.id,
+          ownerUserId: row.publisher_id,
+          name,
+          claimedAt: started.claimedAt,
+          now: now(),
+        })
+        results.push({ automationId: row.id, ok: false, reason: wait.waiting ? 'waiting_for_video_slot' : 'video_slot_gave_up' })
+      } else if (started.retryLater) {
+        await retryLater('brand_unread')
+      } else {
+        results.push({ automationId: row.id, ok: false, reason: 'ad_failed' })
+      }
+    } catch (err) {
+      console.error('[automation] waiting ad run threw', row.id, err instanceof Error ? err.message : 'unknown')
+      await retryLater('infra_error')
+    }
+  }
+  return results
 }

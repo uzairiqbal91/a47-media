@@ -32,12 +32,26 @@ function plan(planId: PaidPlan, label: string, monthlyDollars: number): PaidPlan
   }
 }
 
+/**
+ * Every plan a subscription can be on. Keep Creator here: people who bought it before ENG-2258 keep it at
+ * $19, so the webhook, sync and usage limits must still recognise it.
+ */
 export const PAID_PLANS: readonly PaidPlanInfo[] = [
   plan('creator', 'Creator', 19),
   plan('editor', 'Editor', 49),
   plan('producer', 'Producer', 99),
   plan('publisher', 'Publisher', 300),
 ]
+
+/** Plans nobody new can buy (ENG-2258, Andre 22 Nov 2026: paid plans start at Editor). */
+const RETIRED_PLANS: readonly PaidPlan[] = ['creator']
+
+/** The plans we sell: the Billing tab, checkout and the portal's plan switcher. */
+export const OFFERED_PLANS: readonly PaidPlanInfo[] = PAID_PLANS.filter((p) => !RETIRED_PLANS.includes(p.plan))
+
+export function isOfferedPlan(value: unknown): value is PaidPlan {
+  return OFFERED_PLANS.some((p) => p.plan === value)
+}
 
 /**
  * "About 4× the usage of Free" — a plan's weekly usage next to Free's, rounded. Never the weekly

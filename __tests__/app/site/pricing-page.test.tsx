@@ -30,7 +30,7 @@ describe('isPricingPageEnabled', () => {
 describe('pricing copy', () => {
   it('has the five plans at the brief’s prices, matching the About page', () => {
     expect(content.PLANS.map((p) => [p.name, p.price])).toEqual([
-      ['Free', 0], ['Creator', 19], ['Editor', 49], ['Producer', 99], ['Publisher', 300],
+      ['Free', 0], ['Editor', 49], ['Producer', 99], ['Publisher', 300],
     ])
     const aboutCost = ABOUT_FAQ.find((f) => f.q === 'How much does A47 Media cost?')!.a
     for (const p of content.PLANS.filter((x) => x.price > 0)) expect(aboutCost).toContain(`$${p.price} (${p.name})`)
@@ -59,10 +59,11 @@ describe('PricingExplorer', () => {
     expect(container.querySelector('#studio')).not.toHaveAttribute('hidden')
   })
 
-  it('shows all five plans side by side, each opening with All models (Fish, 19 Oct)', () => {
+  it('shows the four plans side by side, each opening with All models (Fish, 19 Oct; no Creator since ENG-2258)', () => {
     const { container } = render(<PricingExplorer />)
     const cards = [...container.querySelectorAll('.plans .plan')] as HTMLElement[]
-    expect(cards).toHaveLength(5)
+    expect(cards).toHaveLength(4)
+    expect(container.querySelector('#plan-creator')).toBeNull()
     for (const card of cards) {
       expect(card).not.toHaveAttribute('hidden')
       expect(card.querySelector('.feats li')).toHaveTextContent('All models')

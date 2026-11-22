@@ -12,6 +12,7 @@ import { HEADLESS_DIRECTIVE } from '@/lib/automation/agent-runner'
 import { HEADLESS_FORBIDDEN_TOOLS } from '@/lib/agent/tool-registry'
 import { registerPostItTools, type PostItToolServer } from '@/lib/mcp/post-it-register'
 import {
+  POST_IT_PERSON_LIKENESS_LINE,
   runPostItTool,
   type ApprovalRecord,
   type ChannelAccount,
@@ -466,6 +467,16 @@ describe('post_it rules', () => {
     })
     expect(confirmed.content[0]?.text).toBe('https://www.instagram.com/p/abc')
     expect(box.publishCalls()).toBe(1)
+  })
+
+  it('ENG-2231 — names an AI likeness of a real person on the preview, before anyone says yes', async () => {
+    const box = harness()
+    box.setPosts([makePost({ personLikeness: true })])
+    const preview = await box.call('post_it', { post_id: POST })
+    expect(preview.content[0]?.text).toContain(POST_IT_PERSON_LIKENESS_LINE)
+    const plain = harness()
+    const plainPreview = await plain.call('post_it', { post_id: POST })
+    expect(plainPreview.content[0]?.text).not.toContain(POST_IT_PERSON_LIKENESS_LINE)
   })
 
   it('does not post without an approval id', async () => {

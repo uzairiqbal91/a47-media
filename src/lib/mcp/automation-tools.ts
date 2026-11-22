@@ -308,6 +308,7 @@ export async function runAutomationTool(
         })
         if (!prepared.ok) return textResult(await errorText(prepared.response), true)
         const started = await prepared.execute()
+        if (started.waiting) return textResult(started.waiting)
         if (!started.taskId && !started.generationId) {
           return textResult(started.error ?? 'That did not work. Try again.', true)
         }
@@ -411,7 +412,9 @@ export function registerAutomationTools(
     {
       title: 'Create automation',
       description: 'Creates one automation. output_type is post (one unpublished feed draft) or ad (one video saved to the library, never posted). '
-        + 'A post needs an instruction, 10,000 characters max. An ad needs a product link. Template, style and length are optional '
+        + 'A post needs an instruction, 10,000 characters max. An ad uses a product link when you pass one. '
+        + 'If you leave it out, the brand website is used. If the brand has neither, nothing is created and nothing is charged. '
+        + 'Template, style and length are optional '
         + '(Seedance 2.5, 9:16, 15 seconds, and the category picks the template and style when you leave them out). '
         + 'An ad returns its per-run price and saves nothing until confirm_spend is true. '
         + 'Name defaults to "Untitled automation". Schedule defaults to daily at 09:00. '
@@ -429,7 +432,7 @@ export function registerAutomationTools(
         evergreen_beat: z.boolean().optional(),
         status: z.enum(['active', 'paused']).optional(),
         output_type: z.enum(['post', 'ad']).optional().describe('post or ad. Defaults to post.'),
-        product_url: z.string().optional().describe('Product page for an ad.'),
+        product_url: z.string().optional().describe('Product page for an ad. Leave empty to use the brand website.'),
         template: z.string().optional().describe('Optional ad template. Leave empty for the category default.'),
         style: z.string().optional().describe('Optional ad style. Leave empty for the category default.'),
         duration_sec: z.number().int().min(6).max(30).optional().describe('Ad length in seconds. Defaults to 15.'),

@@ -1,7 +1,7 @@
 import { AUDIO_SCENE_MAX_PROMPT_CHARS } from '@/lib/ai/audio-scene-model'
 import type { AutoImagePlan } from '@/lib/ai/ai-image-auto-plan'
 import { MAX_PROMPT_LENGTH } from '@/lib/ai/ai-image-models'
-import { AI_VIDEO_MODELS, getDefaultOptions } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, getDefaultOptions, type ModelId } from '@/lib/ai/ai-video-models'
 import { newSubmitKey, postGenerationSubmit } from '@/lib/media/submit-generation'
 
 export const HOME_LIBRARY_HREF = '/dashboard/library'
@@ -27,10 +27,31 @@ export interface HomeGenerateSuccess {
 }
 
 export class HomeGenerateError extends Error {
-  constructor(message: string) {
+  /** 'usage': refused because the week's usage ran out, so Home can offer the plans. */
+  readonly code?: 'usage'
+  constructor(message: string, code?: 'usage') {
     super(message)
     this.name = 'HomeGenerateError'
+    this.code = code
   }
+}
+
+/** ENG-2249: the plain words for a 402, instead of the API's raw "Insufficient credits". */
+export const HOME_OUT_OF_USAGE = "This needs more usage than you have left this week."
+
+async function refusal(response: Response, fallback: string): Promise<HomeGenerateError> {
+  if (response.status === 402) return new HomeGenerateError(HOME_OUT_OF_USAGE, 'usage')
+  return new HomeGenerateError(await readError(response, fallback))
+}
+
+/** The video Home makes: a free user's fitting clip (ENG-2249), otherwise the default model. */
+export interface HomeVideoChoice {
+  model: ModelId
+  options: Record<string, unknown>
+}
+
+export function homeVideoChoice(free: { model: ModelId; options: Record<string, unknown> } | null): HomeVideoChoice {
+  return free ?? { model: HOME_VIDEO_MODEL, options: getDefaultOptions(HOME_VIDEO_MODEL) }
 }
 
 function trimmedPrompt(value: string, max: number): string {
@@ -66,7 +87,7 @@ export async function generateHomeImage(rawPrompt: string): Promise<HomeGenerate
     gpt_size: configured.plan.aspectRatio,
     autoPlan: configured.plan,
   }, newSubmitKey())
-  if (!generate.ok) throw new HomeGenerateError(await readError(generate, 'Could not generate this image.'))
+  if (!generate.ok) throw await refusal(generate, 'Could not generate this image.')
   const generated = await generate.json().catch(() => null) as { images?: Array<{ id?: unknown }> } | null
   const id = generated?.images?.find(image => typeof image.id === 'string')?.id
   if (typeof id !== 'string') throw new HomeGenerateError('The image was accepted but no file id came back. Check Library.')
@@ -80,11 +101,10 @@ export async function generateHomeImage(rawPrompt: string): Promise<HomeGenerate
   }
 }
 
-export async function generateHomeVideo(rawPrompt: string): Promise<HomeGenerateSuccess> {
-  const prompt = trimmedPrompt(rawPrompt, AI_VIDEO_MODELS[HOME_VIDEO_MODEL].maxPromptChars)
-  const options = getDefaultOptions(HOME_VIDEO_MODEL)
-  const generate = await postGenerationSubmit('/api/v1/ai-videos', { prompt, model: HOME_VIDEO_MODEL, options }, newSubmitKey())
-  if (!generate.ok) throw new HomeGenerateError(await readError(generate, 'Could not generate this video.'))
+export async function generateHomeVideo(rawPrompt: string, choice: HomeVideoChoice = homeVideoChoice(null)): Promise<HomeGenerateSuccess> {
+  const prompt = trimmedPrompt(rawPrompt, AI_VIDEO_MODELS[choice.model].maxPromptChars)
+  const generate = await postGenerationSubmit('/api/v1/ai-videos', { prompt, model: choice.model, options: choice.options }, newSubmitKey())
+  if (!generate.ok) throw await refusal(generate, 'Could not generate this video.')
   const generated = await generate.json().catch(() => null) as { ids?: unknown; id?: unknown } | null
   const id = Array.isArray(generated?.ids) && typeof generated.ids[0] === 'string'
     ? generated.ids[0]
@@ -130,8 +150,8 @@ export async function generateHomeVoice(rawPrompt: string): Promise<HomeGenerate
   }
 }
 
-export function generateHomeMedia(mode: HomeGenerateMode, prompt: string): Promise<HomeGenerateSuccess> {
+export function generateHomeMedia(mode: HomeGenerateMode, prompt: string, video?: HomeVideoChoice): Promise<HomeGenerateSuccess> {
   if (mode === 'image') return generateHomeImage(prompt)
-  if (mode === 'video') return generateHomeVideo(prompt)
+  if (mode === 'video') return generateHomeVideo(prompt, video)
   return generateHomeVoice(prompt)
 }

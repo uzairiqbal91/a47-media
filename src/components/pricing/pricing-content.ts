@@ -6,7 +6,7 @@
 export const META = {
   title: 'A47 Media Pricing | AI Studio Plans and Content Team',
   description:
-    "A47 Creator Suite is free to start, with plans from $19 a month. Mission Control, A47 Media's done-for-you content team, is priced for your volume.",
+    "A47 Creator Suite is free to start, with plans from $49 a month. Mission Control, A47 Media's done-for-you content team, is priced for your volume.",
 }
 
 export const H1 = 'A47 Media Pricing'
@@ -66,7 +66,6 @@ export type Plan = { name: string; price: number; bestFor: string; weekly: Weekl
 // an image, $0.90 a short video, $2.86 a premium video. If those change, update these numbers.
 export const PLANS: Plan[] = [
   { name: 'Free', price: 0, bestFor: 'Trying A47 Creator Suite', weekly: null },
-  { name: 'Creator', price: 19, bestFor: 'Solo creators', weekly: { images: 13, short: 4, premium: 1 } },
   { name: 'Editor', price: 49, bestFor: 'Weekly content for a brand', weekly: { images: 37, short: 11, premium: 3 } },
   { name: 'Producer', price: 99, bestFor: 'Daily content or small teams', weekly: { images: 79, short: 23, premium: 7 }, highlight: 'Best for daily content' },
   { name: 'Publisher', price: 300, bestFor: 'Agencies and high volume', weekly: { images: 255, short: 76, premium: 24 } },
@@ -80,7 +79,10 @@ export const FREE_WEEKLY = { images: 4, short: 1 }
 
 export function planButton(plan: Plan) {
   // Fish, 19 Oct: "Get Started" on every paid plan, "Start For Free" on Free.
-  return { label: plan.price === 0 ? 'Start For Free' : 'Get Started', href: '/auth/sign-up' }
+  if (plan.price === 0) return { label: 'Start For Free', href: '/auth/sign-up' }
+  // ENG-2251: the plan picked here is still picked after sign-up, on Plan & usage.
+  const next = `/dashboard/settings?tab=billing&plan=${plan.name.toLowerCase()}`
+  return { label: 'Get Started', href: `/auth/sign-up?next=${encodeURIComponent(next)}` }
 }
 export function priceLabel(plan: Plan) {
   return `$${plan.price}`
@@ -112,11 +114,11 @@ export const USAGE = [
 export const FAQ = [
   {
     q: 'Is there a free plan for A47 Creator Suite?',
-    a: "Yes. A47 Creator Suite's Free plan lets you try every model and feature, with a small weekly usage amount. Paid plans start at $19 a month if you run out of weekly usage.",
+    a: "Yes. A47 Creator Suite's Free plan lets you try every model and feature, with a small weekly usage amount. Paid plans start at $49 a month if you run out of weekly usage.",
   },
   {
     q: 'What is the difference between the A47 Creator Suite plans?',
-    a: 'Only how much you can make each week. Every plan includes every model and feature; higher plans let you make more, from about 13 images a week on Creator to about 255 on Publisher.',
+    a: 'Only how much you can make each week. Every plan includes every model and feature; higher plans let you make more, from about 37 images a week on Editor to about 255 on Publisher.',
   },
   {
     q: 'What happens if I run out of usage?',

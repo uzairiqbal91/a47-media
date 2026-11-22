@@ -105,6 +105,11 @@ export default function SignUpPage() {
         options: {
           data: { display_name: displayName },
           ...challenge.options,
+          // ENG-2251: when sign-up has somewhere to go (a plan picked on /pricing), the
+          // confirmation link comes back there. Without one, the email is unchanged.
+          ...(nextFromUrl() !== DEFAULT_DASHBOARD_ROUTE
+            ? { emailRedirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(nextFromUrl())}` }
+            : {}),
         },
       })
 

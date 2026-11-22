@@ -55,11 +55,12 @@ describe('Settings · Creator New Direction', () => {
     vi.stubGlobal('fetch', fetchMock)
     render(<BillingTab />)
     const plans = await screen.findByRole('list', { name: 'Plans' })
-    for (const label of ['Creator', 'Editor', 'Producer', 'Publisher']) expect(within(plans).getByText(label)).toBeInTheDocument()
+    for (const label of ['Editor', 'Producer', 'Publisher']) expect(within(plans).getByText(label)).toBeInTheDocument()
+    expect(within(plans).queryByText('Creator')).not.toBeInTheDocument()
 
-    await userEvent.click(within(plans).getByRole('button', { name: /Creator/ }))
-    await userEvent.click(screen.getByRole('button', { name: 'Continue to secure payment — $19/month' }))
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/checkout/session', expect.objectContaining({ body: JSON.stringify({ kind: 'plan', plan: 'creator' }) })))
+    await userEvent.click(within(plans).getByRole('button', { name: /Editor/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'Continue to secure payment — $49/month' }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/checkout/session', expect.objectContaining({ body: JSON.stringify({ kind: 'plan', plan: 'editor' }) })))
   })
 
   it('saves the default studio through the onboarding API', async () => {

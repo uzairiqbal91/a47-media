@@ -3,7 +3,7 @@
 import { Loader2, Sparkles } from "lucide-react";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
-import { USAGE_BILLING_HREF } from "@/components/usage/UsageMeter";
+import { useMoreUsageLink } from "@/components/usage/use-more-usage-link";
 import { formatUsageDollars } from "@/lib/usage/prices";
 import { cn } from "@/lib/utils";
 import { upscaleTargetLabel as targetLabel, useUpscaleJob, type UpscaleSourceProp } from "./use-upscale-job";
@@ -26,6 +26,7 @@ export function UpscaleVideoPanel({
   onFinished?: (generationId: string) => void | Promise<void>;
   className?: string;
 }) {
+  const moreUsage = useMoreUsageLink()
   const { phase, error, getQuote, confirm, reset } = useUpscaleJob({ source, onFinished });
 
   if (phase.kind === "running") {
@@ -80,7 +81,7 @@ export function UpscaleVideoPanel({
             </Button>
           ) : (
             <Button size="sm" asChild>
-              <Link href={USAGE_BILLING_HREF}>Add extra usage</Link>
+              <Link href={moreUsage.href}>{moreUsage.label}</Link>
             </Button>
           )}
           <Button size="sm" variant="ghost" onClick={reset} disabled={phase.kind === "starting"}>

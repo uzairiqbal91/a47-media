@@ -198,6 +198,7 @@ import {
   UGC_SAMPLE_PERSON_URL,
   UGC_SUGGESTED_PROMPT,
 } from '@/lib/power-studio/templates/ugc-ad'
+import { useMoreUsageLink } from '@/components/usage/use-more-usage-link'
 
 export type { PowerStudioNode }
 
@@ -2696,6 +2697,7 @@ export function PowerStudioCanvas({
   /** Extend's left Run Model. Token 0 does not start a job. */
   runRequest?: { token: number } | null
 } = {}) {
+  const moreUsage = useMoreUsageLink()
   const [nodes, setNodes] = useState<PowerStudioNode[]>(initialNodes ?? INITIAL_NODES)
   const [edges, setEdges] = useState<Edge[]>(initialEdges ?? INITIAL_EDGES)
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -4057,8 +4059,8 @@ export function PowerStudioCanvas({
             <p className="font-medium">Not enough usage left</p>
             <p className="text-muted-foreground">
               {shortfall.name} needs {formatUsageDollars(shortfall.required)}.{' '}
-              <a href="/dashboard/settings?tab=billing" className="underline">
-                Buy a pack
+              <a href={moreUsage.href} className="underline">
+                {moreUsage.label}
               </a>
               {shortfall.draft != null ? `, or switch to 480p for ${formatUsageDollars(shortfall.draft)}` : ''}.
             </p>
