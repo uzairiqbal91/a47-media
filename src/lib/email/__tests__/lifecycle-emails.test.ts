@@ -33,12 +33,23 @@ describe('ENG-2256 lifecycle emails', () => {
     expect(rpc).not.toHaveBeenCalled()
   })
 
-  it('sends each claimed email once switched on, and releases a failed send', async () => {
+  it('sends each claimed email once switched on, marks it sent, and releases a failed send', async () => {
     vi.stubEnv('LIFECYCLE_EMAILS_ENABLED', 'true')
     const { client, rpc } = service([{ publisher_id: 'u1', period_key: '' }, { publisher_id: 'u2', period_key: '' }])
     sendTransactionalEmail.mockResolvedValueOnce({ sent: true }).mockResolvedValueOnce({ sent: false, reason: 'provider-error' })
     expect(await sendLifecycleEmails(client, 'nudge', 10)).toBe(1)
-    expect(sendTransactionalEmail).toHaveBeenCalledWith(expect.objectContaining({ to: 'u1@example.com', subject: 'Your free usage is waiting', tag: 'lifecycle-nudge' }))
+    expect(sendTransactionalEmail).toHaveBeenCalledWith(expect.objectContaining({
+      to: 'u1@example.com', subject: 'Your free usage is waiting', tag: 'lifecycle-nudge', idempotencyKey: 'lifecycle-nudge-u1-',
+    }))
+    expect(rpc).toHaveBeenCalledWith('mark_lifecycle_email_sent', { p_publisher_id: 'u1', p_kind: 'nudge', p_period_key: '' })
     expect(rpc).toHaveBeenCalledWith('release_lifecycle_email', { p_publisher_id: 'u2', p_kind: 'nudge', p_period_key: '' })
+  })
+
+  it('keeps the claim when the outcome is unknown, so it is never blindly resent', async () => {
+    vi.stubEnv('LIFECYCLE_EMAILS_ENABLED', 'true')
+    const { client, rpc } = service([{ publisher_id: 'u1', period_key: '2026-11-30' }])
+    sendTransactionalEmail.mockResolvedValueOnce({ sent: false, reason: 'exception' })
+    expect(await sendLifecycleEmails(client, 'reset', 10)).toBe(0)
+    expect(rpc).not.toHaveBeenCalledWith('release_lifecycle_email', expect.anything())
   })
 })

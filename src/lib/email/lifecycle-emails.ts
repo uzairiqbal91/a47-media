@@ -21,7 +21,11 @@ import { PLANS_HREF } from '@/lib/billing/upgrade'
 export type LifecycleEmailKind = 'welcome' | 'nudge' | 'reset'
 export const LIFECYCLE_EMAIL_KINDS: readonly LifecycleEmailKind[] = ['welcome', 'nudge', 'reset']
 
-/** Before this, the switch-on time is used. Set LIFECYCLE_EMAILS_NOT_BEFORE when turning it on. */
+/**
+ * Used when LIFECYCLE_EMAILS_NOT_BEFORE is unset or not a valid time: nobody who signed up (or
+ * whose week reset) before this gets an email. Set the variable to the switch-on time.
+ * The welcome email's "a bit extra in your first week" relies on ENG-2254's $3 first week.
+ */
 const DEFAULT_NOT_BEFORE = '2026-11-23T00:00:00Z'
 
 function appUrl(): string {
@@ -110,7 +114,7 @@ export async function sendLifecycleEmails(
   limit: number,
 ): Promise<number> {
   if (!lifecycleEmailsEnabled() || !process.env.RESEND_API_KEY) return 0
-  const notBefore = process.env.LIFECYCLE_EMAILS_NOT_BEFORE || DEFAULT_NOT_BEFORE
+  const notBefore = lifecycleEmailsNotBefore()
   const { data, error } = await service.rpc('claim_lifecycle_emails', { p_kind: kind, p_limit: limit, p_not_before: notBefore })
   if (error) {
     console.error('[lifecycle-emails] claim failed:', kind, error.message)
@@ -121,20 +125,32 @@ export async function sendLifecycleEmails(
   let sent = 0
   for (const row of rows) {
     const to = await emailFor(service, row.publisher_id)
+    // The same key every time this email is tried for this person, so a send Resend already
+    // accepted (then the call timed out) is not delivered twice when the claim is picked up again.
     const result = to
-      ? await sendTransactionalEmail({ to, ...message, tag: `lifecycle-${kind}` })
+      ? await sendTransactionalEmail({ to, ...message, tag: `lifecycle-${kind}`, idempotencyKey: `lifecycle-${kind}-${row.publisher_id}-${row.period_key}` })
       : { sent: false, reason: to === null ? 'no-recipient' : 'lookup-failed' }
+    const args = { p_publisher_id: row.publisher_id, p_kind: kind, p_period_key: row.period_key }
     if (result.sent) {
       sent += 1
+      const { error: markError } = await service.rpc('mark_lifecycle_email_sent', args)
+      if (markError) console.error('[lifecycle-emails] mark sent failed:', kind, markError.message)
       continue
     }
-    if (result.reason === 'no-recipient') continue // Nobody to email: keep the claim.
-    const { error: releaseError } = await service.rpc('release_lifecycle_email', {
-      p_publisher_id: row.publisher_id,
-      p_kind: kind,
-      p_period_key: row.period_key,
-    })
+    // Nobody to email: keep the claim. An unknown outcome (a thrown call): keep the claim too; it is
+    // retried after 30 minutes with the same key, never released and blindly resent.
+    if (result.reason === 'no-recipient' || result.reason === 'exception') continue
+    const { error: releaseError } = await service.rpc('release_lifecycle_email', args)
     if (releaseError) console.error('[lifecycle-emails] release failed:', kind, releaseError.message)
   }
   return sent
+}
+
+/** LIFECYCLE_EMAILS_NOT_BEFORE when it is a valid time; otherwise DEFAULT_NOT_BEFORE, said out loud. */
+export function lifecycleEmailsNotBefore(): string {
+  const value = process.env.LIFECYCLE_EMAILS_NOT_BEFORE
+  if (!value) return DEFAULT_NOT_BEFORE
+  if (Number.isFinite(Date.parse(value))) return new Date(value).toISOString()
+  console.error('[lifecycle-emails] LIFECYCLE_EMAILS_NOT_BEFORE is not a valid time; using', DEFAULT_NOT_BEFORE)
+  return DEFAULT_NOT_BEFORE
 }
