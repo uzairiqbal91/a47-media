@@ -24,7 +24,7 @@ import { FeedbackTranscript } from './client-view/FeedbackTranscript'
 import { versionPageLinks, type ContentLogEntry } from '@/lib/content/content-log'
 import type { PieceChatLinks as PieceChatLinksData } from '@/lib/content/piece-chat-link'
 import type { ReviewSource, SlidePhotoReason } from '@/lib/content/piece-review-sources'
-import { AI_IMAGE_LABEL_FAILED_CODE, AI_PERSON_LIKENESS_CODE, PICTURE_NOTE_PERSON_UNCONFIRMED_CODE } from '@/lib/content/no-photo-picture-subject'
+import { AI_IMAGE_LABEL_FAILED_CODE, AI_PERSON_LIKENESS_CODE, AI_PERSON_LIKENESS_REFUSED_CODE, PICTURE_NOTE_PERSON_UNCONFIRMED_CODE } from '@/lib/content/no-photo-picture-subject'
 import { canShowRetract } from '@/lib/compliance/retract-eligibility'
 import { reviewAffordances } from './review-affordances'
 import { phoneExcerpt, PHONE_EXCERPT_PARAGRAPHS } from '@/lib/content/phone-excerpt'
@@ -3820,6 +3820,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'AI label missing on a slide',
     detail: 'This slide shows an AI image of a real person, but its small "AI-generated image" label could not be added. Re-render the slide, or add the label yourself, before approving.',
   },
+  ai_person_likeness_refused: {
+    label: 'AI would not make the person',
+    detail: 'No real photo was found of the person this slide (or your picture note) names, and the image model refused to make an image of them (a second model refused too, failed, or had no time), so the slide shows no person. Use Find a photo or upload a real photo if you want them on it.',
+  },
   picture_note_person_unconfirmed: {
     label: 'Picture note names someone',
     detail: 'Your picture note for this slide names someone the app could not confirm is a real person, so the picture leaves people out to be safe. If you wanted that person shown, use Find a photo or upload a real photo, or ask again naming them in full.',
@@ -4015,7 +4019,7 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
 const QA_INFORMATIONAL_REASONS: ReadonlySet<string> = new Set(['workspace_logo_omitted_by_style', 'workspace_logo_stamped'])
 
 /** ENG-2231 — holds about a real person that a whole-slide render must still show (it lists no slides). */
-const WHOLE_SLIDE_RENDER_ALERTS: ReadonlySet<string> = new Set([AI_PERSON_LIKENESS_CODE, AI_IMAGE_LABEL_FAILED_CODE, PICTURE_NOTE_PERSON_UNCONFIRMED_CODE])
+const WHOLE_SLIDE_RENDER_ALERTS: ReadonlySet<string> = new Set([AI_PERSON_LIKENESS_CODE, AI_IMAGE_LABEL_FAILED_CODE, PICTURE_NOTE_PERSON_UNCONFIRMED_CODE, AI_PERSON_LIKENESS_REFUSED_CODE])
 
 function reasonGuidance(reason: string): { label: string; detail: string } {
   return QA_REASON_GUIDANCE[reason] ?? {

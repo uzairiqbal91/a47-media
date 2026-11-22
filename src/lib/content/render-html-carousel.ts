@@ -41,6 +41,7 @@ import { FIGURE_CHECK_MIN_TIMEOUT_MS, checkGeneratedFigure, type GeneratedFigure
 import { findRepeatedCarouselPictures, photographicPictureFindings, probeCarouselSlideMedia, type CarouselSlideMediaProbe } from '@/lib/content/extract-carousel-media-layer'
 import { CAROUSEL_AI_MAX_CONCURRENCY, CAROUSEL_STORY_PICTURE_SETTINGS, carouselContentStagePlan, type CarouselAiReferenceMode, type CarouselContentStagePlan } from '@/lib/content/carousel-ai-models'
 import { FALLBACK_RUNG_RESERVE_MS } from '@/lib/ai/graphic-ladder-limits'
+import { AI_PERSON_LIKENESS_REFUSED_CODE, likenessRefusal, likenessRefusedWhy, likenessSecondModel, LIKENESS_SECOND_MODEL_USAGE_TAG, type LikenessModelFallback } from '@/lib/ai/likeness-second-model'
 import { isSeedreamConfigured } from '@/lib/ai/seedream'
 import { describeGraphicFailure, pictureFailureReasonCode, pictureFailureRecord } from '@/lib/ai/image-failure-class'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
@@ -1680,7 +1681,7 @@ export async function resolveAiAsset(params: {
     // against the model that produced the bytes rather than read as the provider's.
     let producedBy: GraphicModel | undefined
     /** One generation of the picture, resized to the slide; spends at most `attemptBudgetMs`. */
-    const draw = async (attemptPrompt: string, attemptBudgetMs: number) => {
+    const draw = async (attemptPrompt: string, attemptBudgetMs: number, onlyModel?: GraphicModel) => {
       const generated = await generateGraphicImage({
         prompt: attemptPrompt,
         aspectRatio: CAROUSEL_ASPECT_RATIO,
@@ -1688,10 +1689,15 @@ export async function resolveAiAsset(params: {
         referenceImageUrls: referenceImageUrls.length ? referenceImageUrls : undefined,
         referenceLabels: referenceImageUrls.length ? referenceLabels : undefined,
         budgetMs: attemptBudgetMs,
-        ...(params.model ? { model: params.model } : {}),
-        ...(params.fallbackModels?.length ? { fallbackModels: params.fallbackModels } : {}),
+        // ENG-2231 PR B — the likeness's second model: that model alone, no ladder behind it.
+        ...(onlyModel
+          ? { model: onlyModel, fallbackModels: [] }
+          : {
+              ...(params.model ? { model: params.model } : {}),
+              ...(params.fallbackModels?.length ? { fallbackModels: params.fallbackModels } : {}),
+            }),
         ...(params.resolution ? { resolution: params.resolution } : {}),
-        usageTag: CONTENT_PICTURE_USAGE_TAG,
+        usageTag: onlyModel ? LIKENESS_SECOND_MODEL_USAGE_TAG : CONTENT_PICTURE_USAGE_TAG,
         ...(params.referencePrewarm ? { referencePrewarm: params.referencePrewarm } : {}),
         ...(params.attribution ? { attribution: params.attribution } : {}),
       })
@@ -1719,8 +1725,39 @@ export async function resolveAiAsset(params: {
         ? { status: 'figure', what: check.incidentalFigure, confidence: check.confidence }
         : check
     }
+    // ENG-2231 PR B (Andre, 22 Nov) — a likeness its model refused is tried once on one other model (the one exception
+    // to ENG-615's "never shop a refusal"), when the share still holds a real attempt. Refused again, failed, or out
+    // of time: the slide gives up on the person and gets a picture with no person (`ai_person_likeness_refused`).
+    let likenessFallback: LikenessModelFallback | undefined
+    const drawFirst = async (): Promise<Awaited<ReturnType<typeof draw>> | { gaveUp: string }> => {
+      try {
+        return await draw(prompt, budgetMs - figureCheckReserveMs)
+      } catch (error) {
+        if (likenessNames.length === 0) throw error
+        // ENG-2231 PR B review — which model refused, read from the error (never guessed from the request); an
+        // outage or a timeout is not a refusal and is never sent to a second model.
+        const refusal = likenessRefusal(error, params.fallbackModels?.length ? undefined : params.model)
+        if (!refusal) throw error
+        const second = likenessSecondModel(refusal.refusedBy)
+        const names = personLikenessNames(likenessNames)
+        const leftMs = budgetMs - (Date.now() - startedAt) - figureCheckReserveMs
+        if (refusal.refusedModels.includes(second)) return { gaveUp: likenessRefusedWhy(names, refusal.refusedBy, second, 'refused') }
+        if (leftMs < CONTENT_PICTURE_MIN_BUDGET_MS) return { gaveUp: likenessRefusedWhy(names, refusal.refusedBy, second, 'skipped') }
+        console.warn(`[html-carousel] likeness refused by ${refusal.refusedBy} on slide ${params.position}, trying ${second}`)
+        try {
+          const secondDrawn = await draw(prompt, leftMs, second)
+          likenessFallback = { refused_by: refusal.refusedBy, made_by: secondDrawn.generated.model }
+          return secondDrawn
+        } catch (secondError) {
+          console.warn(`[html-carousel] likeness second model ${second} failed on slide ${params.position}:`, secondError)
+          return { gaveUp: likenessRefusedWhy(names, refusal.refusedBy, second, likenessRefusal(secondError, second) ? 'refused' : 'failed') }
+        }
+      }
+    }
     try {
-      let drawn = await draw(prompt, budgetMs - figureCheckReserveMs)
+      const first = await drawFirst()
+      if ('gaveUp' in first) return await likenessRefusedPicture(params, likenessNames, names, first.gaveUp, budgetMs - (Date.now() - startedAt))
+      let drawn = first
       params.onReferencesMs?.(drawn.generated.timings?.referencesMs ?? null)
       let figureCheck = checkFigures ? await checkFigure(drawn.png) : undefined
       // ENG-889 — a refused picture is redrawn ONCE with objects and setting only, when the share
@@ -1938,6 +1975,7 @@ export async function resolveAiAsset(params: {
           ...(subjectKind ? { subjectKind } : {}),
           ...(likenessShipped ? {} : unshippedBanField),
           ...likenessField,
+          ...(likenessShipped && likenessFallback ? { likenessModelFallback: likenessFallback } : {}),
           ...provenance,
         },
       }
@@ -1970,6 +2008,42 @@ export async function resolveAiAsset(params: {
       generationPrompt: prompt,
       ...(subjectKind ? { subjectKind } : {}),
       ...unshippedBanField,
+    },
+  }
+}
+
+/**
+ * ENG-2231 PR B (Andre, 22 Nov) — the person's likeness was refused by both image models (or the second had no
+ * time): the slide gets a picture with NO person instead, under the figure ban its words or the editor's note put it
+ * under, and a review note (`ai_person_likeness_refused`) — never the likeness hold, since no likeness ships.
+ */
+async function likenessRefusedPicture(
+  params: Parameters<typeof resolveAiAsset>[0],
+  likenessNames: string[],
+  names: string[],
+  why: string,
+  leftMs: number,
+): Promise<Pick<CarouselRenderSlide, 'resolvedImageUrl' | 'asset'>> {
+  const noPerson = await resolveAiAsset({
+    ...params,
+    personLikeness: undefined,
+    // ENG-2231 PR B review — nor a requested sketch of them (an "illustrations with people" deck): no person at all.
+    personSketch: false,
+    // The note asked for the person; the picture now leaves people out.
+    pictureWanted: undefined,
+    personConfirmed: true,
+    protectedPersonNames: Array.from(new Set([...names, ...likenessNames])),
+    budgetMs: Math.max(0, leftMs),
+  })
+  // The figure ban is recorded only where it applied (never on a deck that asked for the real people).
+  const ban = params.allowRealPeople === true ? {} : { figureBan: 'slide' as const }
+  return {
+    ...noPerson,
+    asset: {
+      ...noPerson.asset,
+      ...ban,
+      reasonCodes: Array.from(new Set([...(noPerson.asset.reasonCodes ?? []).filter((code) => code !== AI_PERSON_LIKENESS_CODE && code !== REQUESTED_PERSON_SKETCH_CODE), AI_PERSON_LIKENESS_REFUSED_CODE])),
+      rationale: noPerson.asset.rationale ? `${why} ${noPerson.asset.rationale}` : why,
     },
   }
 }
