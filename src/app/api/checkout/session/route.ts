@@ -10,6 +10,7 @@ import {
   canBuyExtraUsage,
   extraUsageLookupKey,
   isExtraUsageAmount,
+  isOfferedPlan,
   isPaidPlan,
   paidPlanInfo,
 } from '@/lib/billing/plans'
@@ -26,7 +27,7 @@ import { usageSnapshotFromSummaryRow } from '@/lib/usage/usage-snapshot'
 /**
  * POST /api/checkout/session (ENG-1143)
  *
- *   { kind: 'plan', plan: 'creator' | 'editor' | 'producer' | 'publisher' }
+ *   { kind: 'plan', plan: 'editor' | 'producer' | 'publisher' }   (Creator is refused: ENG-2258)
  *   { kind: 'extra_usage', amountUsd: 20 | 50 | 100 | 500 }
  *
  * Plans are monthly subscriptions, one per person (someone with a plan switches or cancels in the
@@ -69,6 +70,9 @@ export async function POST(req: Request) {
     if (body.kind === 'plan') {
       if (!isPaidPlan(body.plan)) {
         return NextResponse.json({ error: 'Unknown plan.' }, { status: 400 })
+      }
+      if (!isOfferedPlan(body.plan)) {
+        return NextResponse.json({ error: 'That plan is no longer offered. Choose Editor, Producer or Publisher.' }, { status: 400 })
       }
       const plan = body.plan
       const { data: billing, error: billingError } = await service

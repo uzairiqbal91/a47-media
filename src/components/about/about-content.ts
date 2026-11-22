@@ -214,7 +214,7 @@ export const FAQ = [
   },
   {
     q: 'How much does A47 Media cost?',
-    a: "A47 Studio is free to start, with paid plans at $19 (Creator), $49 (Editor), $99 (Producer) and $300 (Publisher) a month, each with a usage limit that refreshes weekly. Mission Control, A47 Media's done-for-you content team, is priced per client and starts with a 3-month pilot, then continues month to month.",
+    a: "A47 Studio is free to start, with paid plans at $49 (Editor), $99 (Producer) and $300 (Publisher) a month, each with a usage limit that refreshes weekly. Mission Control, A47 Media's done-for-you content team, is priced per client and starts with a 3-month pilot, then continues month to month.",
   },
   {
     q: 'How is A47 Media different from ChatGPT or Canva?',
