@@ -137,3 +137,27 @@ export const AUTO_RELOAD_DEFAULT_CAP_CENTS = 10_000
 export function canBuyExtraUsage(planId: UsagePlan | null | undefined): boolean {
   return isPaidPlan(planId)
 }
+
+// ── ENG-2255: the offer at the wall ──────────────────────────────────────────────────────
+/**
+ * When a free user's week runs out, Editor's first month is half price for 48 hours (Andre,
+ * 22 Nov 2026). Eligibility is checked on the server (`loadWallOffer`): on Free, the week used up
+ * less than 48 hours ago, and never on a paid plan before, so it is once per person. The Stripe
+ * coupon is created by the catalog (`ensureWallOfferCoupon`).
+ */
+export const WALL_OFFER_PLAN: PaidPlan = 'editor'
+export const WALL_OFFER_PERCENT_OFF = 50
+export const WALL_OFFER_HOURS = 48
+export const WALL_OFFER_COUPON_ID = 'a47_wall_editor_half_first_month'
+
+/** $24.50: Editor's first month with the offer. */
+export function wallOfferFirstMonthCents(): number {
+  return Math.round(paidPlanInfo(WALL_OFFER_PLAN).monthlyCents * (100 - WALL_OFFER_PERCENT_OFF) / 100)
+}
+
+/** When an offer that started at `limitReachedAt` ends, or null without one. */
+export function wallOfferEndsAt(limitReachedAt: string | null | undefined): Date | null {
+  if (!limitReachedAt) return null
+  const start = new Date(limitReachedAt).getTime()
+  return Number.isFinite(start) ? new Date(start + WALL_OFFER_HOURS * 3_600_000) : null
+}

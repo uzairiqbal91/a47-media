@@ -16,6 +16,7 @@ vi.mock('@/lib/stripe', () => ({ getStripe: vi.fn() }))
 vi.mock('@/lib/workspace/mc-capability-gates', () => ({ forbidExternalUser: vi.fn(async () => null) }))
 vi.mock('@/lib/billing/stripe-catalog', () => ({
   priceIdFor: vi.fn(async (_stripe: unknown, key: string) => `price_${key}`),
+  ensureWallOfferCoupon: vi.fn(async () => 'a47_wall_editor_half_first_month'),
 }))
 
 import { createClient, createServiceClient } from '@/lib/supabase/server'
@@ -31,12 +32,16 @@ const listSessions = vi.fn()
 const expireSession = vi.fn()
 const state = {
   billing: null as Record<string, unknown> | null,
+  allowance: null as Record<string, unknown> | null,
   summary: { plan: 'free', weekly_limit_cents: 100, used_cents: 0, resets_at: null, extra_cents: 0, is_staff: false } as Record<string, unknown>,
 }
 
 /** Chainable PostgREST stand-in: every filter returns itself; maybeSingle/await resolve the row. */
 function table(name: string) {
-  const result = () => ({ data: name === 'billing_subscriptions' ? state.billing : null, error: null })
+  const result = () => ({
+    data: name === 'billing_subscriptions' ? state.billing : name === 'usage_allowances' ? state.allowance : null,
+    error: null,
+  })
   const builder: Record<string, unknown> = {}
   for (const method of ['select', 'eq', 'is', 'update', 'upsert']) builder[method] = vi.fn(() => builder)
   builder.maybeSingle = vi.fn(async () => result())
@@ -273,5 +278,39 @@ describe('POST /api/checkout/session — old packs and sandboxes', () => {
     vi.stubEnv('VERCEL_GIT_COMMIT_REF', 'staging')
     const res = await POST(checkoutRequest(undefined, { host: 'stg.a47media.com' }))
     expect(res.status).toBe(200)
+  })
+})
+
+describe('POST /api/checkout/session — the wall offer (ENG-2255)', () => {
+  beforeEach(() => { mockHappyPath(); state.billing = null; state.allowance = null })
+
+  it('applies the coupon when the offer is open, instead of typed promo codes', async () => {
+    state.allowance = { plan: 'free', limit_reached_at: new Date(Date.now() - 3_600_000).toISOString() }
+    const res = await POST(checkoutRequest({ kind: 'plan', plan: 'editor', offer: 'wall' }))
+    expect(res.status).toBe(200)
+    const args = createCheckoutSession.mock.calls[0][0]
+    expect(args.discounts).toEqual([{ coupon: 'a47_wall_editor_half_first_month' }])
+    expect(args.allow_promotion_codes).toBeUndefined()
+    expect(args.metadata).toMatchObject({ offer: 'wall', plan: 'editor' })
+  })
+
+  it('refuses the offer once its 48 hours are up', async () => {
+    state.allowance = { plan: 'free', limit_reached_at: new Date(Date.now() - 49 * 3_600_000).toISOString() }
+    const res = await POST(checkoutRequest({ kind: 'plan', plan: 'editor', offer: 'wall' }))
+    expect(res.status).toBe(410)
+    expect(createCheckoutSession).not.toHaveBeenCalled()
+  })
+
+  it('refuses the offer to someone who had a paid plan before (once per person)', async () => {
+    state.allowance = { plan: 'free', limit_reached_at: new Date().toISOString() }
+    state.billing = { plan_state: 'ended', started_at: '2026-10-01T00:00:00Z', stripe_customer_id: 'cus_1' }
+    const res = await POST(checkoutRequest({ kind: 'plan', plan: 'editor', offer: 'wall' }))
+    expect(res.status).toBe(410)
+  })
+
+  it('refuses the offer on any plan but Editor', async () => {
+    state.allowance = { plan: 'free', limit_reached_at: new Date().toISOString() }
+    const res = await POST(checkoutRequest({ kind: 'plan', plan: 'producer', offer: 'wall' }))
+    expect(res.status).toBe(410)
   })
 })

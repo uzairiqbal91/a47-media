@@ -15,6 +15,10 @@ import {
   EXTRA_USAGE_CENTS_PER_DOLLAR,
   OFFERED_PLANS,
   PAID_PLANS,
+  WALL_OFFER_COUPON_ID,
+  WALL_OFFER_PERCENT_OFF,
+  WALL_OFFER_PLAN,
+  paidPlanInfo,
   extraUsageLookupKey,
   extraUsageProductId,
 } from '@/lib/billing/plans'
@@ -197,4 +201,33 @@ export async function ensurePortalConfiguration(
   }
   portalCache[version] = { id, at: Date.now() }
   return id
+}
+
+// ── ENG-2255: the wall-offer coupon ──────────────────────────────────────────────────────
+let wallCouponReady = false
+
+/**
+ * Find or create the wall-offer coupon: 50% off once, Editor only. Created lazily on the first
+ * offer checkout (Andre gave his written OK for the live coupon on 22 Nov 2026, ENG-2255).
+ */
+export async function ensureWallOfferCoupon(stripe: Stripe): Promise<string> {
+  if (wallCouponReady) return WALL_OFFER_COUPON_ID
+  try {
+    await stripe.coupons.retrieve(WALL_OFFER_COUPON_ID)
+  } catch (error) {
+    if ((error as { code?: string })?.code !== 'resource_missing') throw error
+    await stripe.coupons.create(
+      {
+        id: WALL_OFFER_COUPON_ID,
+        name: `${paidPlanInfo(WALL_OFFER_PLAN).label} — ${WALL_OFFER_PERCENT_OFF}% off the first month`,
+        percent_off: WALL_OFFER_PERCENT_OFF,
+        duration: 'once',
+        applies_to: { products: [paidPlanInfo(WALL_OFFER_PLAN).productId] },
+        metadata: { a47_kind: 'wall_offer' },
+      },
+      { idempotencyKey: `a47-coupon-${WALL_OFFER_COUPON_ID}` },
+    )
+  }
+  wallCouponReady = true
+  return WALL_OFFER_COUPON_ID
 }

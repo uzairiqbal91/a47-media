@@ -18,6 +18,8 @@ export interface BillingStatus {
   extraCents: number
   /** The soonest-expiring bought extra usage still unspent. */
   nextExpiry: { at: string; cents: number } | null
+  /** ENG-2255: the open wall offer (Editor half price, first month), or null. */
+  wallOffer: { endsAt: string } | null
   autoReload: {
     enabled: boolean
     monthlyCapCents: number

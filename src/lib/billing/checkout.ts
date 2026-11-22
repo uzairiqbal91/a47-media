@@ -35,10 +35,11 @@ export function planCheckoutIdempotency(
   publisherId: string,
   plan: PaidPlan,
   nowMs: number = Date.now(),
+  offer?: 'wall',
 ): { key: string; bucketStartMs: number } {
   const minute = Math.floor(nowMs / 60_000)
   return {
-    key: `a47-plan-checkout-${publisherId}-${plan}-${minute}`,
+    key: `a47-plan-checkout-${publisherId}-${plan}${offer ? `-${offer}` : ''}-${minute}`,
     bucketStartMs: minute * 60_000,
   }
 }
@@ -51,16 +52,24 @@ export interface PlanCheckoutInput {
   siteUrl: string
   /** The clock the session's expiry counts from (the idempotency bucket's start). */
   nowMs?: number
+  /** ENG-2255: the wall-offer coupon, already checked on the server. */
+  couponId?: string
 }
 
 export function buildPlanCheckoutParams(input: PlanCheckoutInput): Stripe.Checkout.SessionCreateParams {
-  const metadata = { kind: 'plan', publisher_id: input.publisherId, plan: input.plan }
+  const metadata = {
+    kind: 'plan',
+    publisher_id: input.publisherId,
+    plan: input.plan,
+    ...(input.couponId ? { offer: 'wall' } : {}),
+  }
   return {
     mode: 'subscription',
     customer: input.customerId,
     client_reference_id: input.publisherId,
     line_items: [{ price: input.priceId, quantity: 1 }],
-    allow_promotion_codes: true,
+    // Stripe takes a fixed discount or typed promo codes, not both.
+    ...(input.couponId ? { discounts: [{ coupon: input.couponId }] } : { allow_promotion_codes: true }),
     // A code can make month one $0; the card is still taken so month two renews.
     payment_method_collection: 'always',
     metadata,

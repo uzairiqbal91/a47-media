@@ -117,6 +117,21 @@ export function UsageBannerView({
     if (usedUpWeek) trackEventOnce('usage_limit_reached', usedUpWeek, plan ? { plan } : {})
   }, [usedUpWeek, plan])
 
+  // ENG-2255: on Free with nothing left, the server may hold a 48-hour Editor offer.
+  const offerCheck = Boolean(usedUpWeek && wantsPlans(usage) && usage?.plan === 'free')
+  const [offerEndsAt, setOfferEndsAt] = useState<string | null>(null)
+  useEffect(() => {
+    if (!offerCheck) return
+    let live = true
+    void fetch('/api/billing')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((status: { wallOffer?: { endsAt?: string } | null } | null) => {
+        if (live) setOfferEndsAt(typeof status?.wallOffer?.endsAt === 'string' ? status.wallOffer.endsAt : null)
+      })
+      .catch(() => {})
+    return () => { live = false }
+  }, [offerCheck])
+
   if (clock === null || !level || !usage || !key) return null
   const copy = usageBannerCopy(level, usage, now ?? clock)
   if (copy.dismissible && (dismissedKey === key || readDismissed(key))) return null
@@ -138,6 +153,11 @@ export function UsageBannerView({
       <div className="min-w-0 flex-1 text-sm">
         <p className="font-semibold text-foreground">{copy.title}</p>
         <p className="mt-0.5 text-muted-foreground">{copy.body}</p>
+        {offerEndsAt && new Date(offerEndsAt).getTime() > (now ?? clock) && (
+          <p className="mt-0.5 font-medium text-foreground">
+            Your first month of Editor is half price for the next {Math.max(1, Math.ceil((new Date(offerEndsAt).getTime() - (now ?? clock)) / 3_600_000))} hours.
+          </p>
+        )}
       </div>
       <Link
         href={wantsPlans(usage) ? PLANS_HREF : USAGE_BILLING_HREF}

@@ -34,6 +34,7 @@ function status(over: Partial<BillingStatus> = {}): BillingStatus {
     canBuyExtraUsage: false,
     extraCents: 660,
     nextExpiry: null,
+    wallOffer: null,
     autoReload: { enabled: false, monthlyCapCents: 10_000, spentThisMonthCents: 0, disabledReason: null },
     ...over,
   }
@@ -70,6 +71,19 @@ describe('BillingTab — no plan yet', () => {
     // ENG-2251: each card says what the plan makes, from the pricing page's examples.
     expect(within(plans).getByText('Editor').closest('button')!).toHaveTextContent('About 37 images or 11 short videos a week')
     expect(screen.getByRole('link', { name: 'Compare plans' })).toHaveAttribute('href', '/pricing')
+  })
+
+  it('shows the wall offer and checks out Editor with it (ENG-2255)', async () => {
+    billing = status({ wallOffer: { endsAt: new Date(Date.now() + 10 * 3_600_000).toISOString() } })
+    fetchMock.mockImplementation(async (url: string) => (url === '/api/billing' ? json(billing) : json({ url: 'https://checkout.stripe.com/x' })))
+    render(<BillingTab />)
+    expect(await screen.findByText(/50% off your first month of Editor: \$24\.50, then \$49\/month\./)).toBeInTheDocument()
+    expect(screen.getByText(/Ends in 10 hours/)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Pick Editor' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Continue to secure payment — $24.50 first month' }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/checkout/session', expect.objectContaining({
+      body: JSON.stringify({ kind: 'plan', plan: 'editor', offer: 'wall' }),
+    })))
   })
 
   it('picks the plan a See plans link names (ENG-2251)', async () => {
