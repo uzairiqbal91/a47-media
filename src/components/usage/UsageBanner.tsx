@@ -109,8 +109,8 @@ export function UsageBannerView({
   // would flash a dismissed banner and shift the page on every full load.
   const clock = useMountedNow()
 
-  // ENG-2252: the week ran out — once per week per browser.
-  const usedUpWeek = level === 'used-up' && usage ? usage.resetsAt ?? 'unknown' : null
+  // ENG-2252: the week ran out and nothing can run (no extra usage) — once per week per browser.
+  const usedUpWeek = level === 'used-up' && usage && usage.extraCents <= 0 ? usage.resetsAt : null
   const plan = usage?.plan
   useEffect(() => {
     if (usedUpWeek) trackEventOnce('usage_limit_reached', usedUpWeek, plan ? { plan } : {})

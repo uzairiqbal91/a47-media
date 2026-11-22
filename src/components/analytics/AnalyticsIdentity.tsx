@@ -11,18 +11,22 @@ import { AdSignupClaim } from './AdSignupClaim'
 export function AnalyticsIdentity({
   userId,
   isStaff,
-  plan = null,
-  freeUsageBlocked = false,
+  plan,
+  freeUsageBlocked,
 }: {
   userId: string
   isStaff: boolean
-  /** ENG-2252: the usage plan (free, editor, none…), so GA can split the journey by plan. */
+  /**
+   * ENG-2252: the usage plan (free, editor, none…) and whether the free-plan gate blocked the
+   * account. Layouts that don't know them omit both, and GA keeps what it already has.
+   */
   plan?: string | null
   freeUsageBlocked?: boolean
 }) {
+  const known = plan !== undefined && freeUsageBlocked !== undefined
   useEffect(() => {
-    identifyUser(userId, isStaff, { plan, freeUsageBlocked })
-  }, [userId, isStaff, plan, freeUsageBlocked])
+    identifyUser(userId, isStaff, known ? { plan: plan ?? null, freeUsageBlocked: freeUsageBlocked === true } : undefined)
+  }, [userId, isStaff, known, plan, freeUsageBlocked])
 
   // ENG-2212: every signed-in layout renders this, so it is also where a ChatGPT ad click is claimed.
   return <AdSignupClaim />

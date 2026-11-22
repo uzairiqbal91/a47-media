@@ -118,6 +118,11 @@ describe('ENG-2252 free-to-paid events', () => {
     expect(pushed()[0]).toEqual(['set', 'user_properties', { account_type: 'client', plan: 'free' }])
   })
 
+  it('leaves the account properties alone when a layout does not know the plan', () => {
+    identifyUser('user-1', false)
+    expect(pushed()).toEqual([['set', { user_id: 'user-1' }]])
+  })
+
   it('names the studio from the submit path', () => {
     expect(generationKindForUrl('/api/v1/ai-images')).toBe('image')
     expect(generationKindForUrl('/api/v1/ai-videos')).toBe('video')

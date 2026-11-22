@@ -136,19 +136,32 @@ export function trackEvent(
 export function identifyUser(
   userId: string,
   isStaff: boolean,
-  account: { plan?: string | null; freeUsageBlocked?: boolean } = {},
+  account?: { plan: string | null; freeUsageBlocked: boolean },
 ): void {
   if (typeof window === 'undefined') return
-  gtag('set', 'user_properties', {
-    account_type: analyticsAccountType(isStaff, account.freeUsageBlocked),
-    ...(account.plan ? { plan: account.plan } : {}),
-  })
+  if (account) {
+    gtag('set', 'user_properties', {
+      account_type: analyticsAccountType(isStaff, account.freeUsageBlocked),
+      plan: account.plan ?? 'unknown',
+    })
+  } else if (isStaff) {
+    gtag('set', 'user_properties', { account_type: 'staff' })
+  }
+  // A layout that doesn't know the plan or the free-plan gate leaves the properties as they are,
+  // so a blocked account opening a workspace page is not relabelled `client`.
   gtag('set', { user_id: userId })
 }
 
+/** ENG-2252: after a purchase the layout's plan is stale until the next full load. */
+export function setAnalyticsPlan(plan: string): void {
+  if (typeof window === 'undefined') return
+  gtag('set', 'user_properties', { plan })
+}
+
 /**
- * Reports an event at most once per `key` in this browser (a week, a session), so a banner that
- * re-renders or a tab revisited does not inflate the count. Blocked storage reports every time.
+ * Reports an event at most once per `key` in this browser (a week, a day, a checkout), so a banner
+ * that re-renders or a tab revisited does not inflate the count. Only the latest key is kept per
+ * event. Blocked storage reports every time.
  */
 export function trackEventOnce(
   name: AnalyticsEventName,
@@ -156,10 +169,11 @@ export function trackEventOnce(
   params: Record<string, string | number | boolean> = {},
 ): void {
   if (typeof window === 'undefined') return
-  const storageKey = `a47-ga-once:${name}:${key}`
+  // One stored value per event name (the last key sent), so storage does not grow day by day.
+  const storageKey = `a47-ga-once:${name}`
   try {
-    if (window.localStorage.getItem(storageKey) === '1') return
-    window.localStorage.setItem(storageKey, '1')
+    if (window.localStorage.getItem(storageKey) === key) return
+    window.localStorage.setItem(storageKey, key)
   } catch {
     // Blocked storage: report anyway.
   }
