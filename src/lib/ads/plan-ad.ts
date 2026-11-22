@@ -163,6 +163,37 @@ export function cleanAdMusic(value: string | null | undefined): string {
   return text ? text.charAt(0).toLowerCase() + text.slice(1) : ''
 }
 
+/**
+ * ENG-2247: the sound lines for a resend after the provider refused the video's audio as "may be related
+ * to copyright". Music made with the ENG-2210 music line was refused about 1 time in 3 (6 of 17, 22 Nov);
+ * prompts with no music words about 1 in 60. Natural sound and the hook's sound effect stay.
+ */
+export const AD_SOUND_WORDLESS_NO_MUSIC =
+  'No speech, no voiceover and no music: only the natural sound of the product and the room, and a short, punchy sound effect on the opening hook. No singing.'
+export const AD_SOUND_SPOKEN_NO_MUSIC =
+  'Their voice is clear and in front, over the natural sound of the room. No music and no singing.'
+
+/**
+ * The same ad prompt with its music taken out, or null when the prompt has no ad sound line (not an
+ * ad, or a prompt written some other way). Only the sound line changes; every other word stays.
+ */
+export function adPromptWithoutMusic(prompt: string): string | null {
+  // The sound line is the one opening that runs straight into its music line; any other
+  // "Background music:" in the prompt (an enhanced shot line) is not it.
+  for (const [opening, replacement] of [
+    [AD_SOUND_WORDLESS_OPENING, AD_SOUND_WORDLESS_NO_MUSIC],
+    [AD_SOUND_SPOKEN_OPENING, AD_SOUND_SPOKEN_NO_MUSIC],
+  ] as const) {
+    const musicMarker = `${opening} Background music: `
+    const openingAt = prompt.lastIndexOf(musicMarker)
+    if (openingAt < 0) continue
+    const endAt = prompt.indexOf(AD_MUSIC_ORIGINAL, openingAt + musicMarker.length)
+    if (endAt < 0) return null
+    return prompt.slice(0, openingAt) + replacement + prompt.slice(endAt + AD_MUSIC_ORIGINAL.length)
+  }
+  return null
+}
+
 /** The sound line for this plan. `music` is already cleaned and never empty. */
 export function adSoundLine(spoken: boolean, music: string): string {
   const opening = spoken ? AD_SOUND_SPOKEN_OPENING : AD_SOUND_WORDLESS_OPENING

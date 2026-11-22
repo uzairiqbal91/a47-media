@@ -36,7 +36,7 @@ import { formatUsageDollars } from "@/lib/usage/prices";
 import { UsageCostHint } from "@/components/usage/UsageCostHint";
 import { UpscaleVideoPanel, videoUpscaleUiEnabled } from "@/components/video-upscale/UpscaleVideoPanel";
 import { referenceVideoHoldSeconds, referenceVideoSeconds, seedanceChargedSeconds, seedanceDraftPromoteOpen } from "@/lib/ai/seedance-draft";
-import { seedanceEditNote } from "@/lib/ai/seedance-charge-note";
+import { seedanceEditNote, seedanceSoundNote } from "@/lib/ai/seedance-charge-note";
 import { videoLengthLabel } from "@/lib/ai/video-length";
 import { categorizeVideoError } from "@/lib/ai/video-error-categories";
 import type { MediaLibraryItem } from "@/lib/media-library/types";
@@ -678,6 +678,7 @@ export function VideoPreviewDialog({
   ]);
   const duration = durationLabel(item);
   const editNote = seedanceEditNote(item.videoOptions);
+  const soundNote = seedanceSoundNote(item.videoOptions);
   const references = videoReferences(item.videoOptions);
   const categorizedError = failed
     ? categorizeVideoError(item.errorMessage)
@@ -943,6 +944,7 @@ export function VideoPreviewDialog({
               ...(ratio ? [{ label: "Aspect ratio", value: ratio }] : []),
               ...(resolution ? [{ label: "Resolution", value: resolution }] : []),
               ...(editNote ? [{ label: "Length", value: editNote }] : []),
+              ...(soundNote ? [{ label: "Sound", value: soundNote }] : []),
             ]}
           />
         </div>
@@ -1012,6 +1014,12 @@ export function VideoPreviewDialog({
               <div className="col-span-2">
                 <dt className="text-muted-foreground">Length</dt>
                 <dd className="mt-1 font-medium text-foreground">{editNote}</dd>
+              </div>
+            )}
+            {soundNote && (
+              <div className="col-span-2">
+                <dt className="text-muted-foreground">Sound</dt>
+                <dd className="mt-1 font-medium text-foreground">{soundNote}</dd>
               </div>
             )}
           </dl>
@@ -1189,12 +1197,18 @@ export function VideoPreviewDialog({
         prompt={item.prompt}
         settings={ndSettings}
         extra={
-          editNote || item.negativePrompt || references.length > 0 ? (
+          editNote || soundNote || item.negativePrompt || references.length > 0 ? (
             <>
               {editNote && (
                 <section>
                   <h3 className="type-label-sm mb-2.5 font-semibold text-stage-foreground">Length</h3>
                   <p className="type-body-sm text-stage-foreground">{editNote}</p>
+                </section>
+              )}
+              {soundNote && (
+                <section>
+                  <h3 className="type-label-sm mb-2.5 font-semibold text-stage-foreground">Sound</h3>
+                  <p className="type-body-sm text-stage-foreground">{soundNote}</p>
                 </section>
               )}
               {item.negativePrompt && (

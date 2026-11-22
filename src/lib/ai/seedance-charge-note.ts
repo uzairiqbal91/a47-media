@@ -12,6 +12,14 @@ export function seedanceEditNote(options: Record<string, unknown> | null | undef
   return options?.seedanceEditRetry === true ? SEEDANCE_EDIT_NOTE : null
 }
 
+/** Why a video has no music: its first try's music was refused as possible copyright (ENG-2247). */
+const SEEDANCE_SOUND_NOTE = 'The video service blocked the first try\'s music as possible copyright, so this video was made again without music. No extra charge.'
+
+/** The sound note for a video resent without its music (flag set by the ENG-2247 retry), else null. */
+export function seedanceSoundNote(options: Record<string, unknown> | null | undefined): string | null {
+  return options?.seedanceCopyrightRetry === true ? SEEDANCE_SOUND_NOTE : null
+}
+
 const SETTLED = new Set(['applied', 'no-adjustment', 'absorbed-overage'])
 
 type ChargeRow = Pick<AiVideoGeneration, 'model' | 'status' | 'credit_cost' | 'usage_reconciliation_status' | 'options'>
@@ -37,16 +45,17 @@ export function seedanceChargeLine(video: ChargeRow): string | null {
     : `Charged ${formatUsageDollars(charged)}.`
 }
 
-/** The ready toast for a Seedance 2.5 video: its length, the edit note when it was resent as one, and the charge. */
+/** The ready toast for a Seedance 2.5 video: its length, the edit or sound note when it was resent, and the charge. */
 export function seedanceReadyToast(video: ChargeRow & Pick<AiVideoGeneration, 'duration_sec'>): { title: string; description: string } | null {
   if (!isSeedance25Model(video.model) || video.status !== 'completed') return null
   const charge = seedanceChargeLine(video)
   const editNote = seedanceEditNote(video.options)
-  if (!charge && !editNote) return null
+  const soundNote = seedanceSoundNote(video.options)
+  if (!charge && !editNote && !soundNote) return null
   const seconds = video.duration_sec ? `${video.duration_sec} s` : null
   const title = editNote
     ? (seconds ? `Your video is ready (${seconds}, same as your clip)` : 'Your video is ready')
     : (seconds ? `Your video is ready (${seconds})` : 'Your video is ready')
-  const description = [editNote, charge].filter(Boolean).join(' ')
+  const description = [editNote, soundNote, charge].filter(Boolean).join(' ')
   return { title, description }
 }
