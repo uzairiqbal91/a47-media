@@ -26,6 +26,7 @@ import {
   EDIT_PEOPLE_CHECK_KEY,
   EDIT_PEOPLE_MIN_BUDGET_MS,
   EDIT_REASON_CODES_KEY,
+  editAsksForFaceChange,
   editAsksForSketch,
   editedSlideCodes,
   qaReasonCodes,
@@ -189,6 +190,8 @@ export async function persistSeedreamCarouselEditResult(params: {
       budgetMs: peopleBudgetMs - (Date.now() - peopleStartedAt),
       attribution: { workspaceId: params.workspaceId },
       ...(editAsksForSketch(instruction) ? { sketchAsked: true } : {}),
+      // ENG-2231 — faces are put back unless the edit asked to change one.
+      ...(editAsksForFaceChange(instruction) ? { faceChangeAsked: true } : {}),
     })
     const png = people.png
     const editedRecord = { ...((sourceSlide as Record<string, unknown> | undefined) ?? { position: params.slideIndex + 1 }), reason_codes: editedSlideCodes(sourceSlide, people.reasonCodes, qaReasonCodes(source.qaSnapshot)), [EDIT_PEOPLE_CHECK_KEY]: people.record }

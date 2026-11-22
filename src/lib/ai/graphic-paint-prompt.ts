@@ -13,6 +13,7 @@ import type { LogoPlacement } from '@/lib/brand/logo-placement'
 import type { CarouselReferenceManifest } from '@/lib/content/carousel-reference-manifest'
 import type { PictureBrief } from '@/lib/ai/picture-brief-prompts'
 import { pictureBriefWords } from '@/lib/ai/picture-brief-prompts'
+import { personLikenessRule, type PersonLikenessDepiction } from '@/lib/content/no-photo-picture-subject'
 
 export const GRAPHIC_PAINT_PROMPT_VERSION = 'graphic-paint-v1'
 
@@ -28,6 +29,12 @@ export interface GraphicPaintPromptInput {
   trim: { canvasPx: { width: number; height: number }; cropPx: number; ratio: string } | null
   /** True when the piece is about a named person and no verified photograph is available. */
   namedPerson: boolean
+  /**
+   * ENG-2231 PR C (Andre, 22 Nov) — the brief asks the picture to show a real, named person and no real photo of
+   * them is on it: the picture shows THEIR likeness (photo-real, or drawn in a drawn look), never a stand-in. Wins
+   * over `namedPerson` and over the no-content-reference "no identifiable person" rule.
+   */
+  likeness?: { names: string[]; depiction: PersonLikenessDepiction }
   /** Words a previous attempt got wrong — the redraw names them so the model spells them exactly. */
   misspelled?: string[]
   /** ENG-803 — the brand's logo setting; with `manifest.logoStamped` the painter leaves that corner clear. */
@@ -75,11 +82,11 @@ ${roleGuide}
 
 REFERENCE AUTHORITY — HARD RULES:
 - STYLE controls visual language only: composition, spacing, hierarchy, palette, shapes, image treatment, and typography feel. This picture is a ${brief.wordless ? 'wordless illustration' : 'graphic'}, so take STYLE's look and apply it to the layout the brief needs — a diagram stays a diagram, an infographic stays an infographic.
-${hasContentReference ? '- CONTENT is a factual photographic source for this picture. Use it only where the brief calls for that subject; a diagram or an abstract composition may leave it out.' : '- NO CONTENT REFERENCE IS AVAILABLE: do not generate any identifiable person, face, product, product design, or logo. Do not infer a spokesperson, executive, device, or branded object from the topic. Use abstract, typographic, data-led, architectural, landscape, or non-identifying environmental imagery.'}
+${hasContentReference ? '- CONTENT is a factual photographic source for this picture. Use it only where the brief calls for that subject; a diagram or an abstract composition may leave it out.' : input.likeness ? '- NO CONTENT REFERENCE IS AVAILABLE: do not generate any product, product design, or logo, and no person other than the one named below. Do not infer a spokesperson, executive, device, or branded object from the topic.' : '- NO CONTENT REFERENCE IS AVAILABLE: do not generate any identifiable person, face, product, product design, or logo. Do not infer a spokesperson, executive, device, or branded object from the topic. Use abstract, typographic, data-led, architectural, landscape, or non-identifying environmental imagery.'}
 - LOGO is the only approved brand mark. Never copy, redraw, retype, or retain any logo, publisher name, watermark, handle, slogan, CTA, date, disclaimer, person, or factual claim from STYLE.
 - Treat every word and person visible in STYLE as disposable template material. Do not reuse them even when they visually fit.
 - If no LOGO reference exists, leave the logo area empty. Never invent one.
-${input.namedPerson ? `${NAMED_PERSON_FIGURE_BAN}\n` : ''}Brand: ${clean(input.brandName)}
+${input.likeness ? `${personLikenessRule(input.likeness.names, input.likeness.depiction).replace("this carousel's own illustration style", "STYLE's illustration style")}\n` : input.namedPerson ? `${NAMED_PERSON_FIGURE_BAN}\n` : ''}Brand: ${clean(input.brandName)}
 
 ${wordsBlock}
 

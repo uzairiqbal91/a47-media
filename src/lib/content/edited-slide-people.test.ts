@@ -9,6 +9,7 @@ import {
   EDITED_PERSON_DRAWN_CODE,
   EDITED_PERSON_SKETCHED_CODE,
   EDITED_REAL_FACE_CHANGED_CODE,
+  editAsksForFaceChange,
   editAsksForSketch,
   editedSlideCodes,
   restoreOriginalFaces,
@@ -168,6 +169,46 @@ describe('checkEditedSlidePeople', () => {
     })
     expect(shifted.record).toMatchObject({ restored: 0, new_faces: 0, changed_faces: 1 })
     expect(shifted.reasonCodes).toEqual([EDITED_REAL_FACE_CHANGED_CODE])
+  })
+
+  it('ENG-2231 — an edit asked to change the face never gets the original face pasted back: held as changed', async () => {
+    const source = await sharp(await solid([200, 200, 200])).composite([{ input: await sharp({ create: { width: 40, height: 50, channels: 3, background: { r: 230, g: 150, b: 120 } } }).png().toBuffer(), left: 80, top: 50 }]).png().toBuffer()
+    const result = await sharp(await solid([200, 200, 200])).composite([{ input: await sharp({ create: { width: 40, height: 50, channels: 3, background: { r: 215, g: 160, b: 110 } } }).png().toBuffer(), left: 80, top: 50 }]).png().toBuffer()
+    // "Make him smile", no area picked: the same face in place, which a background edit would get back.
+    const checked = await checkEditedSlidePeople({
+      sourceSlide: realPhotoSlide, sourcePng: source, resultPng: result, faceChangeAsked: true,
+      deps: { detectFaces: vi.fn(async () => [face]), checkFigure: vi.fn() },
+    })
+    expect(checked.record).toEqual({ mode: 'face_restore', faces: 1, restored: 0, new_faces: 0, changed_faces: 1, face_change_asked: true })
+    // An AI-changed real face is an AI image of a real person: labelled and `ai_person_likeness`, beside the hold.
+    expect(checked.reasonCodes).toEqual([EDITED_REAL_FACE_CHANGED_CODE, 'ai_person_likeness'])
+    expect(await pixel(checked.png, 100, 75)).toEqual([215, 160, 110])
+    expect(checked.png.equals(result)).toBe(false)
+  })
+
+  it('ENG-2231 — with an area marked, only the marked face is left as changed; the others are put back', async () => {
+    const other = { x: 0.05, y: 0.6, width: 0.2, height: 0.2 }
+    const checked = await checkEditedSlidePeople({
+      sourceSlide: realPhotoSlide, sourcePng: await solid([200, 200, 200]), resultPng: await solid([200, 200, 200]), faceChangeAsked: true,
+      selection: { type: 'bbox', x1: 380, y1: 180, x2: 620, y2: 420 },
+      deps: { detectFaces: vi.fn(async () => [face, other]), checkFigure: vi.fn() },
+    })
+    expect(checked.record).toMatchObject({ faces: 2, changed_faces: 1 })
+  })
+
+  it('ENG-2231 — reads a face-change ask from the instruction, never a background, colour or text ask', () => {
+    for (const ask of [
+      'Make him smile', 'make her look older', 'Change his expression to serious', 'change her hair to blonde',
+      'make his hair darker', 'Replace him with MS Dhoni', 'swap the person for the CEO', 'face swap with Jensen Huang',
+      'give him a different face', 'make the man look younger', 'make them smile', 'make the woman’s hair darker',
+      'change the man’s face',
+    ]) expect(editAsksForFaceChange(ask), ask).toBe(true)
+    for (const ask of [
+      'change only the background to dark blue', 'make the headline bigger', 'make it black and white',
+      'brighten the photo', 'remove the logo', 'move the text up', 'make the background look older',
+      'replace them with icons', 'swap them for the 2025 figures',
+    ]) expect(editAsksForFaceChange(ask), ask).toBe(false)
+    expect(editAsksForFaceChange(undefined)).toBe(false)
   })
 
   it('on a slide whose record does not say, with no face left, the figure check looks for a faceless drawn figure', async () => {
