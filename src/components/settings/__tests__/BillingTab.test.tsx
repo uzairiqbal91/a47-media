@@ -64,9 +64,20 @@ describe('BillingTab — no plan yet', () => {
       const card = within(plans).getByText(label).closest('button')!
       expect(card).toHaveTextContent(price)
       expect(card).toHaveTextContent(`About ${times}× the usage of Free`)
-      expect(card).not.toHaveTextContent(/a week/)
+      expect(card).not.toHaveTextContent(/\$[\d.]+ (of usage )?a week/)
     }
     expect(screen.getByText('a little usage every week', { exact: false })).toBeInTheDocument()
+    // ENG-2251: each card says what the plan makes, from the pricing page's examples.
+    expect(within(plans).getByText('Editor').closest('button')!).toHaveTextContent('About 37 images or 11 short videos a week')
+    expect(screen.getByRole('link', { name: 'Compare plans' })).toHaveAttribute('href', '/pricing')
+  })
+
+  it('picks the plan a See plans link names (ENG-2251)', async () => {
+    search.value = 'tab=billing&plan=editor'
+    render(<BillingTab />)
+    const plans = await screen.findByRole('list', { name: 'Plans' })
+    expect(within(plans).getByText('Editor').closest('button')!).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Continue to secure payment — $49/month' })).toBeInTheDocument()
   })
 
   it('shows this week as a % bar and extra usage in dollars, with no weekly dollar amount (ENG-1637)', async () => {

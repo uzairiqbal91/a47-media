@@ -38,6 +38,7 @@ import { ProductSwitcher, PRODUCTS, type ShellProduct } from './product-switcher
 import { MISSION_CONTROL_HREF } from '@/lib/dashboard/nav-items'
 import type { UsageSnapshot } from '@/lib/usage/usage-snapshot'
 import { UsageMeter } from '@/components/usage/UsageMeter'
+import { PLANS_HREF, wantsPlans } from '@/lib/billing/upgrade'
 import { SETTINGS_HREF, SHELL_TOOLS, isNavActive, isToolActive, shellNavItems, type ShellNavRole } from './shell-nav'
 import { PlainButton } from '@/components/ui/plain-button'
 
@@ -321,7 +322,7 @@ export function UsageBalance({
   align?: 'left' | 'center'
   onNavigate?: () => void
 }) {
-  return (
+  const meter = (
     <UsageMeter
       usage={usage}
       variant={align === 'center' ? 'compact' : 'panel'}
@@ -329,6 +330,21 @@ export function UsageBalance({
       onNavigate={onNavigate}
       className={shellFocusRing}
     />
+  )
+  // ENG-2251: free users always see a quiet way to the plans (Editor picked), not only "% used".
+  if (align === 'center' || !wantsPlans(usage)) return meter
+  return (
+    <div className="flex w-full flex-col items-start gap-1">
+      {meter}
+      <Link
+        href={PLANS_HREF}
+        onClick={onNavigate}
+        data-testid="upgrade-link"
+        className={cn('rounded-control px-1 text-sm font-semibold text-primary hover:text-primary/80', shellFocusRing)}
+      >
+        Upgrade
+      </Link>
+    </div>
   )
 }
 

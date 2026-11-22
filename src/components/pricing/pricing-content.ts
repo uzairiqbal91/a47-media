@@ -79,7 +79,10 @@ export const FREE_WEEKLY = { images: 4, short: 1 }
 
 export function planButton(plan: Plan) {
   // Fish, 19 Oct: "Get Started" on every paid plan, "Start For Free" on Free.
-  return { label: plan.price === 0 ? 'Start For Free' : 'Get Started', href: '/auth/sign-up' }
+  if (plan.price === 0) return { label: 'Start For Free', href: '/auth/sign-up' }
+  // ENG-2251: the plan picked here is still picked after sign-up, on Plan & usage.
+  const next = `/dashboard/settings?tab=billing&plan=${plan.name.toLowerCase()}`
+  return { label: 'Get Started', href: `/auth/sign-up?next=${encodeURIComponent(next)}` }
 }
 export function priceLabel(plan: Plan) {
   return `$${plan.price}`

@@ -5,6 +5,8 @@ import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
 import { DashboardAccountMenu } from '@/components/dashboard/DashboardAccountMenu'
 import type { User as SupabaseUser } from '@supabase/supabase-js'
 import { UsageMeter } from '@/components/usage/UsageMeter'
+import Link from 'next/link'
+import { PLANS_HREF, wantsPlans } from '@/lib/billing/upgrade'
 
 interface DashboardHeaderProps {
   user: SupabaseUser
@@ -23,6 +25,11 @@ export function DashboardHeader({ user, avatarUrl, publisherName }: DashboardHea
 
         <div className="flex flex-shrink-0 items-center gap-1">
           {/* ENG-1142 (b): the weekly usage bar, compact on phones. */}
+          {wantsPlans(usage) && (
+            <Link href={PLANS_HREF} data-testid="upgrade-link-header" className="flex min-h-9 items-center rounded-control px-2 text-sm font-semibold text-primary hover:text-primary/80">
+              Upgrade
+            </Link>
+          )}
           <UsageMeter usage={usage} variant="compact" />
           <DashboardAccountMenu user={user} avatarUrl={avatarUrl} publisherName={publisherName} />
         </div>

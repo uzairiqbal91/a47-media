@@ -124,6 +124,16 @@ describe('UsageBanner', () => {
     expect(screen.queryByRole('button', { name: 'Dismiss usage warning' })).toBeNull()
   })
 
+  it('at 100% on Free: the action is See plans, with Editor picked (ENG-2251)', () => {
+    render(<UsageBannerView usage={{ ...creator, plan: 'free', weeklyLimitCents: 100, usedCents: 100, extraCents: 0 }} now={NOW} />)
+    expect(screen.getByRole('link', { name: 'See plans' })).toHaveAttribute('href', '/dashboard/settings?tab=billing&plan=editor')
+  })
+
+  it('at 100% on a plan: the action stays See usage', () => {
+    render(<UsageBannerView usage={{ ...creator, usedCents: 375, extraCents: 0 }} now={NOW} />)
+    expect(screen.getByRole('link', { name: 'See usage' })).toBeInTheDocument()
+  })
+
   it('a dismissed 75% banner does not hide the 100% one', () => {
     window.localStorage.setItem(usageBannerDismissKey('warning', creator.resetsAt), '1')
     render(<UsageBannerView usage={{ ...creator, usedCents: 375 }} now={NOW} />)

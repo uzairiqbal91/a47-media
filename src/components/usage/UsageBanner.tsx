@@ -26,6 +26,7 @@ import {
 import { cn } from '@/lib/utils'
 import { trackEventOnce } from '@/lib/analytics/gtag'
 import { USAGE_BILLING_HREF } from './UsageMeter'
+import { PLANS_HREF, wantsPlans } from '@/lib/billing/upgrade'
 import { useMountedNow } from './use-mounted-now'
 import { Button } from '@/components/ui/button'
 
@@ -139,10 +140,10 @@ export function UsageBannerView({
         <p className="mt-0.5 text-muted-foreground">{copy.body}</p>
       </div>
       <Link
-        href={USAGE_BILLING_HREF}
+        href={wantsPlans(usage) ? PLANS_HREF : USAGE_BILLING_HREF}
         className="flex min-h-9 items-center whitespace-nowrap text-sm font-semibold text-primary hover:text-primary/80"
       >
-        {copy.action}
+        {wantsPlans(usage) ? 'See plans' : copy.action}
       </Link>
       {copy.dismissible && (
         <Button

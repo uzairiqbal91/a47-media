@@ -30,6 +30,8 @@ import type { CreationResultSort, CreationResultView } from '@/components/creati
 import { NewDirectionImageStage } from './NewDirectionImageStage'
 import { StudioShell } from '@/components/shell/studio-shell'
 import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboard/submit-result'
+import { OUT_OF_USAGE_CODE } from '@/lib/billing/upgrade'
+import { useMoreUsageLink } from '@/components/usage/use-more-usage-link'
 import { isAlreadyStarting, newSubmitKey, postGenerationSubmit } from '@/lib/media/submit-generation'
 import { animateImageToVideoPrefill, consumeCreationPrefill, importCreationReference, importInspirationReference, saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import type { OnboardingDraft } from '@/lib/onboarding/creator-onboarding'
@@ -101,6 +103,7 @@ function isImageStudioHistoryRow(image: AiImageGeneration) {
 
 export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft, initialRecreation, maxConcurrent = 4 }: Props) {
   const router = useRouter()
+  const moreUsage = useMoreUsageLink()
   const [images, setImages] = useState<AiImageGeneration[]>(initialImages)
   const [galleryReady, setGalleryReady] = useState(!galleryPromise)
   const imagesRef = useRef(initialImages)
@@ -369,7 +372,7 @@ export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft
       if (!res.ok) {
         const data = await res.json().catch(() => ({ error: 'Generation failed' }))
         removePlaceholders()
-        return submitRefused(data.error || 'Generation failed')
+        return submitRefused(data.error || 'Generation failed', undefined, res.status === 402 ? OUT_OF_USAGE_CODE : undefined)
       }
 
       const generationData = await res.json() as { images?: ImageGenerationResult[] }
@@ -409,10 +412,16 @@ export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft
       const result = modelSelection === 'auto' && !autoPlan
         ? await handleConfigure(opts)
         : await handleGenerate(opts)
-      if (!result.accepted) toast.error(result.reason, { description: result.detail })
+      if (!result.accepted) {
+        toast.error(result.reason, {
+          description: result.detail,
+          // ENG-2251: out of usage → the plans (free) or extra usage (on a plan).
+          ...(result.code === OUT_OF_USAGE_CODE ? { action: { label: moreUsage.label, onClick: () => router.push(moreUsage.href) } } : {}),
+        })
+      }
       return result
     },
-    [autoPlan, handleConfigure, handleGenerate, modelSelection]
+    [autoPlan, handleConfigure, handleGenerate, modelSelection, moreUsage.href, moreUsage.label, router]
   )
 
   const handleDelete = useCallback(async (id: string) => {

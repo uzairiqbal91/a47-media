@@ -1,6 +1,7 @@
 'use client'
 
 import { AlertCircle, CircleOff, Loader2, WalletCards } from 'lucide-react'
+import { useMoreUsageLink } from '@/components/usage/use-more-usage-link'
 import { formatUsageDollars } from '@/lib/usage/prices'
 import { PlainButton } from '@/components/ui/plain-button'
 
@@ -19,7 +20,7 @@ export function stateFor({ status, creditsCharged = 0, creditsRefunded = false, 
   if (status === 'processing' || status === 'pending' || status === 'downloading') {
     return { title: 'Generating', message: 'Your creation is in progress.', action: 'cancel' as const }
   }
-  if (status === 'low-credit') return { title: 'Not enough usage left', message: 'Add extra usage or adjust this generation to continue.', action: 'credits' as const }
+  if (status === 'low-credit') return { title: 'Not enough usage left', message: 'Get more usage or adjust this generation to continue.', action: 'credits' as const }
   if (status === 'cancelled') return { title: 'Generation cancelled', message: 'You can adjust the prompt and try again.', action: 'retry' as const }
   if (status === 'failed') {
     const charged = typeof creditsCharged === 'number' && creditsCharged > 0
@@ -49,6 +50,7 @@ export function GenerationStatePanel({ errorMessage, required, onRetry, retryLab
     ? { box: 'bg-stage-card', title: 'text-stage-foreground', muted: 'text-stage-muted', failed: 'text-stage-destructive', button: 'rounded-control bg-stage-foreground/[0.08] text-stage-foreground focus-visible:ring-stage-accent' }
     : { box: 'border border-border bg-card', title: 'text-foreground', muted: 'text-muted-foreground', failed: 'text-destructive', button: 'rounded-sm border border-border text-foreground focus-visible:ring-ring' }
   const state = stateFor(input)
+  const moreUsage = useMoreUsageLink()
   const isLoading = state.title === 'Loading' || state.action === 'cancel'
   const Icon = input.status === 'low-credit' ? WalletCards : input.status === 'failed' ? AlertCircle : input.status === 'cancelled' ? CircleOff : Loader2
   const message = input.status === 'failed' && errorMessage ? `${errorMessage}. ${state.message.replace('This generation could not be completed. ', '')}` : state.message
@@ -58,6 +60,6 @@ export function GenerationStatePanel({ errorMessage, required, onRetry, retryLab
       {input.status === 'low-credit' && required != null && <p className={`mt-1 text-xs ${c.muted}`}>Needs {formatUsageDollars(required)}</p>}</div>
     {state.action === 'retry' && onRetry && <PlainButton type="button" onClick={onRetry} className={`min-h-11 px-4 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 ${c.button}`}>{retryLabel}</PlainButton>}
     {state.action === 'cancel' && onCancel && <PlainButton type="button" onClick={onCancel} className={`min-h-11 px-4 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 ${c.button}`}>Cancel</PlainButton>}
-    {state.action === 'credits' && <div className="flex flex-wrap justify-center gap-2"><a href="/dashboard/settings?tab=credits" className={`min-h-11 px-4 py-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 ${c.button}`}>Add usage</a>{onAdjust && <PlainButton type="button" onClick={onAdjust} className={`min-h-11 px-4 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 ${c.button}`}>Adjust generation</PlainButton>}</div>}
+    {state.action === 'credits' && <div className="flex flex-wrap justify-center gap-2"><a href={moreUsage.href} className={`min-h-11 px-4 py-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 ${c.button}`}>{moreUsage.label}</a>{onAdjust && <PlainButton type="button" onClick={onAdjust} className={`min-h-11 px-4 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 ${c.button}`}>Adjust generation</PlainButton>}</div>}
   </div>
 }

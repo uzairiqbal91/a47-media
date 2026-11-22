@@ -17,6 +17,7 @@
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
+import Link from 'next/link'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -32,6 +33,7 @@ import {
   EXTRA_USAGE_CEILING_CENTS,
   EXTRA_USAGE_VALID_MONTHS,
   OFFERED_PLANS,
+  isOfferedPlan,
   isPaidPlan,
   paidPlanInfo,
   usageTimesFree,
@@ -42,6 +44,7 @@ import {
 import type { BillingStatus } from '@/lib/billing/status-types'
 import { PlainButton } from '@/components/ui/plain-button'
 import { setAnalyticsPlan, trackEvent, trackEventOnce } from '@/lib/analytics/gtag'
+import { PLANS as PRICING_PLANS } from '@/components/pricing/pricing-content'
 
 
 const PROMO_CODE_HINT = 'Have a promo code? You can enter it on the payment page.'
@@ -103,13 +106,28 @@ function Section({ id, title, children }: { id: string; title: string; children:
   )
 }
 
+/**
+ * ENG-2251: what a plan makes in a week, from the pricing page's examples ("About 37 images or
+ * 11 short videos a week"), so the card says more than "About 10× the usage of Free".
+ */
+function weeklyExamplesLabel(planLabel: string): string | null {
+  const weekly = PRICING_PLANS.find((p) => p.name === planLabel)?.weekly
+  return weekly ? `About ${weekly.images} images or ${weekly.short} short videos a week` : null
+}
+
 export function BillingTab() {
   const { balance: liveBalance, usage, refresh } = useCreditBalance()
   const searchParams = useSearchParams()
   const router = useRouter()
   const [billing, setBilling] = useState<BillingStatus | null>(null)
   const [loadError, setLoadError] = useState(false)
-  const [selectedPlan, setSelectedPlan] = useState<PaidPlan | null>(null)
+  // ENG-2251: "See plans" links arrive with ?plan=editor, so that plan is already picked.
+  const [selectedPlan, setSelectedPlan] = useState<PaidPlan | null>(() => {
+    // Not on the way back from Stripe: its success URL also carries ?plan= (ENG-2252).
+    if (searchParams.get('success') || searchParams.get('cancelled')) return null
+    const fromLink = searchParams.get('plan')
+    return isOfferedPlan(fromLink) ? fromLink : null
+  })
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [reloadOn, setReloadOn] = useState(false)
@@ -266,7 +284,10 @@ export function BillingTab() {
             {usage?.plan === 'free' && (
               <p className="text-base text-foreground"><span className="font-semibold">Free</span> · a little usage every week</p>
             )}
-            <p className="text-sm text-muted-foreground">One plan per person, billed monthly. Your week starts the day your plan starts.</p>
+            <p className="text-sm text-muted-foreground">
+              One plan per person, billed monthly. Your week starts the day your plan starts.{' '}
+              <Link href="/pricing" className="font-medium underline underline-offset-2">Compare plans</Link>
+            </p>
             <ul role="list" aria-label="Plans" className="grid gap-3 sm:grid-cols-3">
               {OFFERED_PLANS.map((p) => (
                 <li key={p.plan} className="min-w-0">
@@ -283,6 +304,7 @@ export function BillingTab() {
                   >
                     <span className="font-semibold text-foreground">{p.label}</span>
                     <span className="font-sans text-2xl font-bold tabular-nums text-foreground">{usd(p.monthlyCents)}<span className="text-sm font-normal text-muted-foreground"> /month</span></span>
+                    {weeklyExamplesLabel(p.label) && <span className="text-sm text-foreground">{weeklyExamplesLabel(p.label)}</span>}
                     <span className="text-sm text-muted-foreground">{usageVsFreeLabel(p.plan)}</span>
                   </PlainButton>
                 </li>

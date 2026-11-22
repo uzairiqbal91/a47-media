@@ -14,6 +14,8 @@ import { VideoPreviewDialog, type VideoPreviewItem } from '@/components/shared/V
 import { StudioShell } from '@/components/shell/studio-shell'
 import { normalizeVideo } from '@/lib/media-library/normalize'
 import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboard/submit-result'
+import { OUT_OF_USAGE_CODE } from '@/lib/billing/upgrade'
+import { useMoreUsageLink } from '@/components/usage/use-more-usage-link'
 import { newSubmitKey, postGenerationSubmit } from '@/lib/media/submit-generation'
 import { consumeCreationPrefill, importCreationReference, importInspirationReference, requestAnimateMotionPrompt, sanitizeVideoCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import type { OnboardingDraft } from '@/lib/onboarding/creator-onboarding'
@@ -91,6 +93,7 @@ interface AiVideoStudioProps {
 
 export function AiVideoStudio({ initialVideos = [], initialHasMore = false, initialTotalCount, galleryPromise, maxConcurrent, initialDraft, initialRecreation }: AiVideoStudioProps) {
   const router = useRouter()
+  const moreUsage = useMoreUsageLink()
   const handleRecreate = (id: string) => {
     if (initialRecreation?.id === id) router.refresh()
     else router.push(savedRecreationUrl('video', id))
@@ -410,7 +413,7 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
             : optimistic.model === 'seedance-2-5' || optimistic.model === 'seedance-2-5-flash'
               ? `This video holds up to ${formatUsageDollars(required)} while it is made. You only pay for the video you get, but the whole hold has to fit your usage left.`
               : `This generation needs ${formatUsageDollars(required)} of usage.`,
-          code,
+          OUT_OF_USAGE_CODE,
         )
       }
 
@@ -490,7 +493,12 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
   // here would freeze that at `false` and let a double-tap submit twice.
   async function submitAndToast(envelope: VideoGenerationEnvelope, optimistic: SubmitFormData | OptimisticVideoDraft, meta?: SubmitMetadata): Promise<SubmitResult> {
     const result = await submitGeneration(envelope, optimistic, meta)
-    if (!result.accepted) toast.error(result.reason, { description: result.detail })
+    if (!result.accepted) {
+      toast.error(result.reason, {
+        description: result.detail,
+        ...(result.code === OUT_OF_USAGE_CODE ? { action: { label: moreUsage.label, onClick: () => router.push(moreUsage.href) } } : {}),
+      })
+    }
     return result
   }
 

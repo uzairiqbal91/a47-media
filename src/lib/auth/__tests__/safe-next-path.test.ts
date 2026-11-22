@@ -24,7 +24,12 @@ describe('safeNextPath', () => {
   it('keeps the Settings path from the /mcp page, with only its API & MCP tab', () => {
     expect(safeNextPath('/dashboard/settings?tab=api')).toBe('/dashboard/settings?tab=api')
     expect(safeNextPath('/dashboard/settings?tab=api&x=https://evil.example')).toBe('/dashboard/settings?tab=api')
-    expect(safeNextPath('/dashboard/settings?tab=billing')).toBe('/dashboard/settings')
+    expect(safeNextPath('/dashboard/settings?tab=billing')).toBe('/dashboard/settings?tab=billing')
+    // ENG-2251: /pricing's Get Started keeps an offered plan, nothing else.
+    expect(safeNextPath('/dashboard/settings?tab=billing&plan=editor')).toBe('/dashboard/settings?tab=billing&plan=editor')
+    expect(safeNextPath('/dashboard/settings?tab=billing&plan=creator')).toBe('/dashboard/settings?tab=billing')
+    expect(safeNextPath('/dashboard/settings?tab=billing&plan=editor&x=https://evil.example')).toBe('/dashboard/settings?tab=billing&plan=editor')
+    expect(safeNextPath('/dashboard/settings?tab=other')).toBe('/dashboard/settings')
     expect(safeNextPath('/dashboard/settings/other')).toBe('/dashboard')
   })
 
