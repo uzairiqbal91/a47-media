@@ -25,7 +25,12 @@ export interface FarmWatchMetrics {
   h3_videos_24h_all: number
   reused_reference_files_24h: Array<{ f: string; accts: number }> | null
   banned_account_videos_24h: number
+  /** ENG-2270: new free accounts (last 24 hours) that already spent usage. */
+  new_free_spenders_24h: number
 }
+
+/** ENG-2270: real new users who spend usage have been about one a day (Oct to Nov 2026). */
+export const NEW_FREE_SPENDERS_ALERT = 10
 
 /** Each threshold and its line in the alert, in the order the alert lists them. */
 const CONDITIONS: Array<{ fired: (m: FarmWatchMetrics) => boolean; describe: (m: FarmWatchMetrics) => string }> = [
@@ -58,6 +63,11 @@ const CONDITIONS: Array<{ fired: (m: FarmWatchMetrics) => boolean; describe: (m:
     describe: (m) => `same reference file on 3+ new accounts: ${list(m.reused_reference_files_24h, (r) => `${r.f} (${r.accts} accounts)`)}`,
   },
   {
+    // ENG-2270: a wave of Google sign-ups passes every domain signal; spending is what gives it away.
+    fired: (m) => m.new_free_spenders_24h >= NEW_FREE_SPENDERS_ALERT,
+    describe: (m) => `${m.new_free_spenders_24h} new free accounts already spending usage (alert at ${NEW_FREE_SPENDERS_ALERT})`,
+  },
+  {
     fired: (m) => m.banned_account_videos_24h > 0,
     describe: (m) => `${m.banned_account_videos_24h} videos from banned farm accounts`,
   },
@@ -88,6 +98,7 @@ export async function readFarmWatchMetrics(service: SupabaseClient): Promise<Far
     h3_videos_24h_all: count('h3_videos_24h_all'),
     reused_reference_files_24h: rows('reused_reference_files_24h'),
     banned_account_videos_24h: count('banned_account_videos_24h'),
+    new_free_spenders_24h: count('new_free_spenders_24h'),
   }
 }
 
