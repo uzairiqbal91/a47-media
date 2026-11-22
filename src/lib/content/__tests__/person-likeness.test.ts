@@ -110,7 +110,7 @@ describe('ENG-2231 closing-slide gap — a picture note is checked on every slid
     expect(pictureNoteCleared(asset)).toBe(true)
   })
 
-  it('an unconfirmed name: the figure ban and its hold, the note checked (the painter still drops it)', () => {
+  it('an unconfirmed name: the figure ban and its hold, the note checked (painted under the ban, as on a desk slide)', () => {
     const asset = checkedPictureNoteAsset(closing, { reasonCodes: ['picture_note_person_unconfirmed'], figureBan: 'slide' })
     expect(asset.reasonCodes).toEqual(['picture_note_person_unconfirmed'])
     expect(isNamedPersonSlideAsset(asset)).toBe(true)

@@ -2088,15 +2088,17 @@ async function renderAiReferenceCarouselForRunInScope(params: {
    */
   const usableSlideNote = (slide: CarouselRenderSlide): string | undefined => {
     if (slide.asset?.reasonCodes?.includes(AI_PERSON_LIKENESS_REFUSED_CODE)) return undefined
-    // A note naming someone nobody could place keeps the slide under the figure ban: never its picture either.
-    if (slide.asset?.reasonCodes?.includes(PICTURE_NOTE_PERSON_UNCONFIRMED_CODE)) return undefined
     const note = slideNotes.get(slide.position)
     if (note && !pictureNoteCleared(slide.asset)) {
-      console.warn(`[carousel-ai] slide ${slide.position}: its picture note was never checked for real people, so the painter does not use it`)
+      if (!warnedUncheckedNote.has(slide.position)) {
+        warnedUncheckedNote.add(slide.position)
+        console.warn(`[carousel-ai] slide ${slide.position}: its picture note was never checked for real people, so the painter does not use it`)
+      }
       return undefined
     }
     return note
   }
+  const warnedUncheckedNote = new Set<number>()
 
   const promptVersion = referenceMode === 'raw'
     ? CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION
@@ -3496,6 +3498,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       const paintedOwnPicture = !windowPlan && !spotPlan && !textOnlyByRequest(slide) && manifest.endCard !== 'cover'
         && (photoPlan?.mode === 'artwork' || ((!photoPlan || photoPlan.mode === 'standard') && !slideCarriesStoryPicture(manifest)))
       const ownPicture = manifest !== baseManifest && paintedOwnPicture
+      // ENG-2231 (closing-slide gap review) — a slide that paints no picture at all (an end card in its cover's
+      // look, a text-only slide) shows no likeness: no "AI-generated image" label, and no likeness hold.
+      const likenessCanShow = manifest.endCard !== 'cover' && !textOnlyByRequest(slide)
       /** A generated (not real) story picture the painter is handed as CONTENT. */
       const aiStoryPicture = !windowPlan && !spotPlan && slide.asset?.assetType === 'ai_fallback' && slideCarriesStoryPicture(manifest)
       let pictureSubject: CarouselPictureSubject | undefined
@@ -4998,7 +5003,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             const path = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}.png`
             const logoFlagged = await stampLogo(normalized.png, manifest, normalized.wordBoxes, { cropPx: cropPxFor(result.model), offsetPx: normalized.geometry.crop_offset_px })
             // ENG-2231 — a photo-real likeness gets its label here too.
-            const flaggedLabel = await labelLikeness(logoFlagged.png, slide, normalized.wordBoxes, logoFlagged.logoStamp?.box, shippedRegister === 'photographic')
+            const flaggedLabel = likenessCanShow
+              ? await labelLikeness(logoFlagged.png, slide, normalized.wordBoxes, logoFlagged.logoStamp?.box, shippedRegister === 'photographic')
+              : { png: logoFlagged.png, reasonCodes: [] as string[] }
             const stampedFlagged = { ...logoFlagged, png: flaggedLabel.png, reasonCodes: [...logoFlagged.reasonCodes, ...flaggedLabel.reasonCodes] }
             const { error: uploadError } = await uploadWithRetry(params.serviceClient, 'A47', path, stampedFlagged.png, {
               contentType: 'image/png',
@@ -5017,7 +5024,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
                 'html_fallback_failed',
                 ...carouselBrandIsolationReasonCodes(manifest),
                 ...stampedFlagged.reasonCodes,
-                ...contentAssetReviewCodes(slide),
+                ...contentAssetReviewCodes(slide, likenessCanShow),
               ],
               model: result.model,
               requested_model: requestedModel,
@@ -5163,7 +5170,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         const path = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}.png`
         const logoStamped = await stampLogo(slidePng, manifest, normalized.wordBoxes, { cropPx: cropPxFor(result.model), offsetPx: normalized.geometry.crop_offset_px })
         // ENG-2231 — a photo-real likeness gets its "AI-generated image" label, last.
-        const likenessLabel = await labelLikeness(logoStamped.png, slide, normalized.wordBoxes, logoStamped.logoStamp?.box, shippedRegister === 'photographic')
+        const likenessLabel = likenessCanShow
+          ? await labelLikeness(logoStamped.png, slide, normalized.wordBoxes, logoStamped.logoStamp?.box, shippedRegister === 'photographic')
+          : { png: logoStamped.png, reasonCodes: [] as string[] }
         const stamped = { ...logoStamped, png: likenessLabel.png, reasonCodes: [...logoStamped.reasonCodes, ...likenessLabel.reasonCodes] }
         const uploadStartedAt = Date.now()
         const { error: uploadError } = await uploadWithRetry(params.serviceClient, 'A47', path, stamped.png, {
@@ -5197,7 +5206,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             ...styleMedia.reasonCodes,
             ...carouselBrandIsolationReasonCodes(manifest),
             ...stamped.reasonCodes,
-            ...contentAssetReviewCodes(slide, !styleMedia.reasonCodes.includes(STYLE_TEXT_ONLY_SLIDE_CODE)),
+            ...contentAssetReviewCodes(slide, likenessCanShow && !styleMedia.reasonCodes.includes(STYLE_TEXT_ONLY_SLIDE_CODE)),
             // ENG-891 — where the photo went: the window, a repaint, the hard composite, a CONTENT
             // reference, or the template.
             ...photoWindowReasonCodes(photoWindowRecord),

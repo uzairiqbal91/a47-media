@@ -147,6 +147,7 @@ import {
   CAROUSEL_ASPECT_RATIO,
   CAROUSEL_RENDER_HEIGHT,
   CAROUSEL_RENDER_WIDTH,
+  personLikenessOf,
   type CarouselRenderInput,
   type CarouselFontProvenance,
   type CarouselRenderSlide,
@@ -3759,7 +3760,12 @@ export async function loadHtmlCarouselContext(
     if (textOnlyByRequest.has(position) || textOnlyFor(position)) return resolved
     const evaluated = repaintArtworkWithoutSearch.has(position) || realAssetsByPosition.has(position)
       || aiAssetsByPosition.has(position) || artworkByDesk.has(position)
-    return { ...resolved, asset: checkedPictureNoteAsset(resolved.asset, evaluated ? undefined : artworkPersonFields(position)) }
+    if (!evaluated) return { ...resolved, asset: checkedPictureNoteAsset(resolved.asset, artworkPersonFields(position)) }
+    // Review — a path that decided for itself is "checked" only when its outcome covers the person the note names:
+    // the likeness shipped, or the note names nobody to show. A story picture out of time, failed or redrawn with
+    // nobody, or a real photo of them, leaves the note unchecked, so no painter or rescue draws that person unheld.
+    const covered = likenessNamesFor(position).length === 0 || Boolean(personLikenessOf(resolved.asset))
+    return covered ? { ...resolved, asset: checkedPictureNoteAsset(resolved.asset) } : resolved
   }
   const slides = slideDrafts.map((slide) => {
     const picked = keptByRepaint.get(slide.position)
