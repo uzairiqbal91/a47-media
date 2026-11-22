@@ -6,7 +6,7 @@ import Link from 'next/link'
 import type { Edge } from '@xyflow/react'
 import { Loader2 } from 'lucide-react'
 import { useOptionalCreditBalance } from '@/components/credits/credit-balance-context'
-import { USAGE_BILLING_HREF } from '@/components/usage/UsageMeter'
+import { useMoreUsageLink } from '@/components/usage/use-more-usage-link'
 import { formatUsageDollars } from '@/lib/usage/prices'
 import { encodePendingStart, pendingStartId, pendingStartIdFor } from '@/lib/power-studio/pending-start'
 import {
@@ -112,6 +112,7 @@ export function RemoveBackgroundBlockControls({
   source: RemoveBgSource | null
   onPatch: (partial: Partial<PowerNodeData>) => void
 }) {
+  const moreUsage = useMoreUsageLink()
   const subject = removeBgSubjectOf(data)
   const quality = removeBgQualityOf(data)
   const choiceKey = `${subject}|${quality}|${JSON.stringify(source)}`
@@ -335,8 +336,8 @@ export function RemoveBackgroundBlockControls({
           </span>
         </PlainButton>
       ) : quote && short ? (
-        <Link href={USAGE_BILLING_HREF} className={runButtonClass}>
-          <span>Add extra usage</span>
+        <Link href={moreUsage.href} className={runButtonClass}>
+          <span>{moreUsage.label}</span>
           <span className="opacity-90">{formatUsageDollars(quote.cents)}</span>
         </Link>
       ) : quote ? (

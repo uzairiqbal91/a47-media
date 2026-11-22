@@ -300,7 +300,7 @@ describe('VoiceCloneSheet guided flow', () => {
     await goToReview(user)
 
     expect(screen.getByRole('button', { name: `Create “Maya” — ${formatUsageDollars(VOICE_CLONE_COST)}` })).toBeDisabled()
-    expect(screen.getByRole('link', { name: /get more usage/i })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: /add extra usage/i })).toHaveAttribute(
       'href',
       '/dashboard/settings?tab=billing',
     )
