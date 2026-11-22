@@ -329,3 +329,21 @@ describe('POST /api/checkout/session — the wall offer (ENG-2255)', () => {
     expect((await POST(checkoutRequest({ kind: 'plan', plan: 'producer', offer: 'wall' }))).status).toBe(410)
   })
 })
+
+describe('POST /api/checkout/session — yearly (ENG-2257)', () => {
+  beforeEach(() => { mockHappyPath(); state.billing = null; state.allowance = null; state.wallOffer = null })
+
+  it('checks out the yearly price when asked', async () => {
+    const res = await POST(checkoutRequest({ kind: 'plan', plan: 'editor', interval: 'year' }))
+    expect(res.status).toBe(200)
+    const args = createCheckoutSession.mock.calls[0][0]
+    expect(args.line_items).toEqual([{ price: 'price_a47_plan_editor_yearly', quantity: 1 }])
+    expect(args.metadata).toMatchObject({ plan: 'editor', interval: 'year' })
+  })
+
+  it('keeps the half-price first month for monthly only', async () => {
+    state.allowance = { plan: 'free', limit_reached_at: new Date().toISOString() }
+    state.wallOffer = { started_at: new Date().toISOString() }
+    expect((await POST(checkoutRequest({ kind: 'plan', plan: 'editor', interval: 'year', offer: 'wall' }))).status).toBe(410)
+  })
+})

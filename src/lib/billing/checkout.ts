@@ -36,10 +36,11 @@ export function planCheckoutIdempotency(
   plan: PaidPlan,
   nowMs: number = Date.now(),
   offer?: 'wall',
+  interval: 'month' | 'year' = 'month',
 ): { key: string; bucketStartMs: number } {
   const minute = Math.floor(nowMs / 60_000)
   return {
-    key: `a47-plan-checkout-${publisherId}-${plan}${offer ? `-${offer}` : ''}-${minute}`,
+    key: `a47-plan-checkout-${publisherId}-${plan}${interval === 'year' ? '-year' : ''}${offer ? `-${offer}` : ''}-${minute}`,
     bucketStartMs: minute * 60_000,
   }
 }
@@ -54,6 +55,8 @@ export interface PlanCheckoutInput {
   nowMs?: number
   /** ENG-2255: the wall-offer coupon, already checked on the server. */
   couponId?: string
+  /** ENG-2257: the billing interval of `priceId` (recorded in the metadata). */
+  interval?: 'month' | 'year'
 }
 
 export function buildPlanCheckoutParams(input: PlanCheckoutInput): Stripe.Checkout.SessionCreateParams {
@@ -62,6 +65,7 @@ export function buildPlanCheckoutParams(input: PlanCheckoutInput): Stripe.Checko
     publisher_id: input.publisherId,
     plan: input.plan,
     ...(input.couponId ? { offer: 'wall' } : {}),
+    ...(input.interval === 'year' ? { interval: 'year' } : {}),
   }
   return {
     mode: 'subscription',

@@ -8,6 +8,17 @@ import type { BillingStatus } from '@/lib/billing/status-types'
 import { usageSnapshotFromSummaryRow } from '@/lib/usage/usage-snapshot'
 import { loadWallOffer } from '@/lib/billing/wall-offer'
 
+/**
+ * ENG-2257: yearly or monthly, from the length of the paid period (a year is far over 40 days),
+ * so no column is needed for it. Null without a period.
+ */
+export function billingIntervalOf(start: unknown, end: unknown): 'month' | 'year' | null {
+  if (typeof start !== 'string' || typeof end !== 'string') return null
+  const days = (new Date(end).getTime() - new Date(start).getTime()) / 86_400_000
+  if (!Number.isFinite(days) || days <= 0) return null
+  return days > 40 ? 'year' : 'month'
+}
+
 function monthStartUtc(now = new Date()): string {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString()
 }
@@ -17,7 +28,7 @@ export async function loadBillingStatus(service: SupabaseClient, publisherId: st
     service.rpc('usage_summary', { p_publisher_id: publisherId }),
     service
       .from('billing_subscriptions')
-      .select('stripe_customer_id, plan, plan_state, current_period_end, cancel_at_period_end, auto_reload_enabled, auto_reload_monthly_cap_cents, auto_reload_disabled_reason')
+      .select('stripe_customer_id, plan, plan_state, current_period_start, current_period_end, cancel_at_period_end, auto_reload_enabled, auto_reload_monthly_cap_cents, auto_reload_disabled_reason')
       .eq('publisher_id', publisherId)
       .maybeSingle(),
     service
@@ -51,6 +62,7 @@ export async function loadBillingStatus(service: SupabaseClient, publisherId: st
     subscribedPlan: isPaidPlan(row?.plan) ? row.plan : null,
     planState,
     currentPeriodEnd: (row?.current_period_end as string | null) ?? null,
+    billingInterval: billingIntervalOf(row?.current_period_start, row?.current_period_end),
     cancelAtPeriodEnd: row?.cancel_at_period_end === true,
     hasCustomer: Boolean(row?.stripe_customer_id),
     isStaff: usage?.isStaff === true,

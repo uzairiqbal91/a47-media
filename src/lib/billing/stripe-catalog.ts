@@ -28,7 +28,8 @@ export interface CatalogItem {
   productId: string
   productName: string
   unitAmountCents: number
-  recurring: boolean
+  /** Billing interval for a plan price; false for a one-time extra-usage price. */
+  recurring: false | 'month' | 'year'
   metadata: Record<string, string>
 }
 
@@ -38,15 +39,25 @@ export const CATALOG: readonly CatalogItem[] = [
     productId: p.productId,
     productName: `A47 ${p.label}`,
     unitAmountCents: p.monthlyCents,
-    recurring: true,
+    recurring: 'month' as const,
     metadata: { a47_kind: 'plan', a47_plan: p.plan },
   })),
+  // ENG-2257: the yearly price sits on the same product, with the same a47_plan metadata, so the
+  // webhook, sync and weekly limits treat a yearly subscriber exactly like a monthly one.
+  ...PAID_PLANS.flatMap((p) => p.yearlyLookupKey && p.yearlyCents ? [{
+    lookupKey: p.yearlyLookupKey,
+    productId: p.productId,
+    productName: `A47 ${p.label}`,
+    unitAmountCents: p.yearlyCents,
+    recurring: 'year' as const,
+    metadata: { a47_kind: 'plan', a47_plan: p.plan, a47_interval: 'year' },
+  }] : []),
   ...EXTRA_USAGE_AMOUNTS_USD.map((usd) => ({
     lookupKey: extraUsageLookupKey(usd),
     productId: extraUsageProductId(usd),
     productName: `A47 extra usage $${usd}`,
     unitAmountCents: usd * EXTRA_USAGE_CENTS_PER_DOLLAR,
-    recurring: false,
+    recurring: false as const,
     metadata: { a47_kind: 'extra_usage', a47_extra_usage_cents: String(usd * EXTRA_USAGE_CENTS_PER_DOLLAR) },
   })),
 ]
@@ -66,7 +77,7 @@ function priceMatches(price: Stripe.Price, item: CatalogItem): boolean {
   if (!price.active || price.currency !== 'usd' || price.unit_amount !== item.unitAmountCents) return false
   const productId = typeof price.product === 'string' ? price.product : price.product?.id
   if (productId !== item.productId) return false
-  if (item.recurring) return price.recurring?.interval === 'month' && price.recurring.interval_count === 1
+  if (item.recurring) return price.recurring?.interval === item.recurring && price.recurring.interval_count === 1
   return price.type === 'one_time'
 }
 
@@ -89,13 +100,22 @@ async function ensureProduct(stripe: Stripe, item: CatalogItem): Promise<void> {
 }
 
 /** Read every catalog price by lookup key; create what is missing or wrong. Returns lookupKey → price id. */
+/** Stripe's limit on `lookup_keys` in one prices.list call. */
+export const STRIPE_LOOKUP_KEYS_PER_CALL = 10
+
 export async function ensureStripeCatalog(stripe: Stripe): Promise<CatalogPrices> {
-  const existing = await stripe.prices.list({
-    lookup_keys: CATALOG.map((i) => i.lookupKey),
-    active: true,
-    limit: 100,
-  })
-  const byKey = new Map(existing.data.map((p) => [p.lookup_key, p]))
+  // ENG-2257: the catalog has more lookup keys than one call accepts, so read them in groups.
+  const keys = CATALOG.map((i) => i.lookupKey)
+  const existing: Stripe.Price[] = []
+  for (let i = 0; i < keys.length; i += STRIPE_LOOKUP_KEYS_PER_CALL) {
+    const page = await stripe.prices.list({
+      lookup_keys: keys.slice(i, i + STRIPE_LOOKUP_KEYS_PER_CALL),
+      active: true,
+      limit: 100,
+    })
+    existing.push(...page.data)
+  }
+  const byKey = new Map(existing.map((p) => [p.lookup_key, p]))
   const prices: CatalogPrices = {}
   for (const item of CATALOG) {
     const found = byKey.get(item.lookupKey)
@@ -112,7 +132,7 @@ export async function ensureStripeCatalog(stripe: Stripe): Promise<CatalogPrices
         lookup_key: item.lookupKey,
         transfer_lookup_key: true,
         metadata: item.metadata,
-        ...(item.recurring ? { recurring: { interval: 'month' as const, interval_count: 1 } } : {}),
+        ...(item.recurring ? { recurring: { interval: item.recurring, interval_count: 1 } } : {}),
       },
       { idempotencyKey: `a47-price-${item.lookupKey}-${item.unitAmountCents}-${found?.id ?? 'new'}` },
     )
@@ -165,7 +185,11 @@ export function portalFeatures(
       enabled: true,
       default_allowed_updates: ['price'],
       proration_behavior: 'create_prorations',
-      products: plans.map((p) => ({ product: p.productId, prices: [prices[p.lookupKey]!] })),
+      // ENG-2257: each plan offers its monthly and yearly price, so people can switch between them.
+      products: plans.map((p) => ({
+        product: p.productId,
+        prices: [prices[p.lookupKey]!, ...(p.yearlyLookupKey && prices[p.yearlyLookupKey] ? [prices[p.yearlyLookupKey]!] : [])],
+      })),
     },
   }
 }

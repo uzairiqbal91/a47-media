@@ -11,6 +11,8 @@ export interface BillingStatus {
   subscribedPlan: PaidPlan | null
   planState: 'none' | 'active' | 'paused' | 'ended'
   currentPeriodEnd: string | null
+  /** ENG-2257: how the plan on file is billed, from its period length; null without one. */
+  billingInterval: 'month' | 'year' | null
   cancelAtPeriodEnd: boolean
   hasCustomer: boolean
   isStaff: boolean

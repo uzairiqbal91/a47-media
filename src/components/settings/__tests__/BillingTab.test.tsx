@@ -28,6 +28,7 @@ function status(over: Partial<BillingStatus> = {}): BillingStatus {
     subscribedPlan: null,
     planState: 'none',
     currentPeriodEnd: null,
+    billingInterval: null,
     cancelAtPeriodEnd: false,
     hasCustomer: false,
     isStaff: false,
@@ -83,6 +84,18 @@ describe('BillingTab — no plan yet', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Continue to secure payment — $24.50 first month' }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/checkout/session', expect.objectContaining({
       body: JSON.stringify({ kind: 'plan', plan: 'editor', offer: 'wall' }),
+    })))
+  })
+
+  it('switches the plan cards and checkout to yearly (ENG-2257)', async () => {
+    render(<BillingTab />)
+    const plans = await screen.findByRole('list', { name: 'Plans' })
+    await userEvent.click(screen.getByRole('radio', { name: 'Yearly · 2 months free' }))
+    expect(within(plans).getByText('Editor').closest('button')!).toHaveTextContent('$490 /year')
+    await userEvent.click(within(plans).getByRole('button', { name: /Editor/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'Continue to secure payment — $490/year' }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/checkout/session', expect.objectContaining({
+      body: JSON.stringify({ kind: 'plan', plan: 'editor', interval: 'year' }),
     })))
   })
 

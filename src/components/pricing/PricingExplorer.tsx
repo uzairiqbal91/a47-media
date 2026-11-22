@@ -17,6 +17,7 @@ import {
   REEL,
   planButton,
   priceLabel,
+  yearlyLabel,
   type Plan,
   type Side,
 } from './pricing-content'
@@ -54,6 +55,7 @@ function PlanCard({ plan }: { plan: Plan }) {
         {priceLabel(plan)}
         {plan.price > 0 && <small>a month</small>}
       </p>
+      {yearlyLabel(plan) && <p className="bf">{yearlyLabel(plan)}</p>}
       <p className="bf">{plan.bestFor}</p>
       <a className={plan.highlight ? 'pill' : 'pill alt'} href={b.href} aria-label={plan.price > 0 ? `${b.label} with ${plan.name}` : undefined}>{b.label}</a>
       <ul className="feats">
