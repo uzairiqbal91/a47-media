@@ -14,9 +14,18 @@
 -- All three default NULL, so no automation changes behaviour until a run is refused. Not billing.
 
 alter table public.automations
-  add column if not exists ad_wait_started_at timestamptz,
-  add column if not exists ad_wait_next_at timestamptz,
+  add column if not exists ad_wait_started_at timestamptz(3),
+  add column if not exists ad_wait_next_at timestamptz(3),
   add column if not exists last_run_note text;
+
+-- Millisecond precision, the same as the JavaScript timestamps the code writes and compares. The code
+-- ends a wait only where ad_wait_started_at equals the run's own time. With microseconds, a value
+-- written by SQL (now()) would never equal its JavaScript copy, the wait would never end, and the
+-- give-up bell would repeat every few minutes (seen on staging, 22 Nov). Also fixes a database that
+-- already has the columns from the first version of this file.
+alter table public.automations
+  alter column ad_wait_started_at type timestamptz(3),
+  alter column ad_wait_next_at type timestamptz(3);
 
 -- The cron reads waiting rows every minute; almost every row is NULL here.
 create index if not exists automations_ad_wait_next_at_idx
