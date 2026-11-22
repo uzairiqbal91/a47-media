@@ -1,6 +1,6 @@
 import { AI_IMAGE_LABEL_FAILED_CODE, AI_PERSON_LIKENESS_CODE, AI_PICTURE_NAMED_SUBJECT_CODE, PICTURE_NOTE_PERSON_UNCONFIRMED_CODE, NO_PHOTO_NO_INVENTED_WRITING, NO_PHOTO_STORY_SUBJECT, PERSON_SKETCH_RULE, personLikenessNames, personLikenessRule, REQUESTED_PERSON_SKETCH_CODE } from '@/lib/content/no-photo-picture-subject'
 import { MAX_VIDEO_STILLS, MAX_VIDEO_STILLS_FOR_PANELS, videoStillsForDeck, youtubeVideoSource, type VideoStill } from '@/lib/content/source-video-stills'
-import { composedSlideLabelAvoid, stampAiImageLabel } from '@/lib/content/ai-image-label'
+import { composedSlideLabelAvoid, likenessLabelApplies, stampAiImageLabel } from '@/lib/content/ai-image-label'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   composeSatoriCarouselSlide,
@@ -6522,7 +6522,8 @@ async function renderHtmlCarouselForRunInScope(
       // ENG-2231 — a likeness shown on this slide (photo-real or drawn: a "drawn" one can still come out
       // photo-real) gets its "AI-generated image" label, clear of its words and logo; a label that could not be
       // drawn is on the slide's record for the reviewer.
-      const likenessLabel = slide.resolvedImageUrl && slide.asset.personLikeness
+      // A picture the composer dropped (no usable photo space) shows no AI image, so it gets no label.
+      const likenessLabel = likenessLabelApplies({ resolvedImageUrl: slide.resolvedImageUrl, personLikeness: slide.asset.personLikeness, photoDropped: compose.photoDropped })
         ? await stampAiImageLabel(compose.composite, {
             avoid: composedSlideLabelAvoid({
               width: context.input.width,

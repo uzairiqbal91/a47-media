@@ -50,9 +50,8 @@ export const PERSON_SKETCH_RULE = 'THE REAL PERSON, AS A SKETCH (the editor aske
 /**
  * ENG-2231 (Andre, 22 Nov) — a slide whose words, or an editor's picture note, name a real person, with no real
  * photo of them found: the picture shows THAT person, as close to how they really look as the model can. In a
- * photographic deck it is photo-real and the slide carries a small "AI-generated image" label (the image
- * providers' policies ask for disclosure); in a drawn deck it is drawn in the deck's style. Either way the slide
- * carries this code, which HOLDS the piece for a person before any unattended publish (`publish-headless.ts`), and
+ * photographic deck it is photo-real; in a drawn deck it is drawn in the deck's style. Either way the slide carries a
+ * small "AI-generated image" label (the image providers' policies ask for disclosure) and this code, which HOLDS the piece for a person before any unattended publish (`publish-headless.ts`), and
  * the caption says "Some images are AI-generated.".
  */
 export const AI_PERSON_LIKENESS_CODE = 'ai_person_likeness'

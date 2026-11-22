@@ -307,3 +307,16 @@ describe('ENG-2231 review fixes', () => {
     expect(aiImageLabelBox(1080, 1350, avoid).corner).toBe('top_left')
   })
 })
+
+describe('ENG-2231 — every likeness on a composed slide is labelled', () => {
+  it('photo-real or drawn, unless the composer dropped the picture', async () => {
+    const { likenessLabelApplies } = await import('@/lib/content/ai-image-label')
+    const url = 'https://x/slide.png'
+    expect(likenessLabelApplies({ resolvedImageUrl: url, personLikeness: { names: ['A'], depiction: 'photo_real' } })).toBe(true)
+    // Staging 22 Nov (closing slide d0e52b99): a "drawn" likeness came out photo-real, unlabelled.
+    expect(likenessLabelApplies({ resolvedImageUrl: url, personLikeness: { names: ['A'], depiction: 'drawn' } })).toBe(true)
+    expect(likenessLabelApplies({ resolvedImageUrl: url, personLikeness: { names: ['A'], depiction: 'drawn' }, photoDropped: true })).toBe(false)
+    expect(likenessLabelApplies({ resolvedImageUrl: url })).toBe(false)
+    expect(likenessLabelApplies({ personLikeness: { names: ['A'], depiction: 'drawn' } })).toBe(false)
+  })
+})

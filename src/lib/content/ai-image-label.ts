@@ -1,5 +1,5 @@
 /**
- * ENG-2231 (Andre, 22 Nov) — the small "AI-generated image" label on a slide whose picture is a photo-real AI
+ * ENG-2231 (Andre, 22 Nov) — the small "AI-generated image" label on every slide whose picture is an AI (photo-real or drawn)
  * likeness of a real person. The image providers' own policies ask for disclosure (OpenAI: no photo-real likeness
  * without consent; Google: no impersonation without disclosure), so the label is stamped onto the final slide
  * after it is painted, like the logo: never asked of the painter, never left to chance.
@@ -76,6 +76,14 @@ export function composedSlideLabelAvoid(params: {
  * Vercel's runtime has no system fonts and librsvg ignores embedded ones, so SVG text ships as empty boxes
  * (`overlay-text-layer.tsx`), which would make the disclosure unreadable.
  */
+/**
+ * Whether a composed slide gets the label: it shows a picture, that picture is a likeness of a real person
+ * (photo-real or drawn: a "drawn" one can still come out photo-real), and the composer did not drop it.
+ */
+export function likenessLabelApplies(slide: { resolvedImageUrl?: string | null; personLikeness?: unknown; photoDropped?: boolean }): boolean {
+  return Boolean(slide.resolvedImageUrl && slide.personLikeness && !slide.photoDropped)
+}
+
 export async function stampAiImageLabel(png: Buffer, options: { avoid?: readonly AiImageLabelBox[] } = {}): Promise<{ png: Buffer; stamped: boolean; box?: AiImageLabelBox }> {
   try {
     const meta = await sharp(png).metadata()
