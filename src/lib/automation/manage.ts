@@ -11,7 +11,9 @@ import {
   outputFromBody,
   quoteAdAutomation,
   readAutomationOutput,
+  resolveAdPage,
   resultUrlFor,
+  type AdAutomationQuote,
 } from '@/lib/automation/output-type'
 import {
   AD_UNPRICED_MESSAGE,
@@ -259,6 +261,25 @@ async function requireGenerate(userId: string): Promise<Response | null> {
   return assertCanGenerate(await createServiceClient(), userId)
 }
 
+type ResolvedAdPage = { url: string; fromWebsite: boolean }
+
+function adPageRefusal(reason: 'missing' | 'unread', missing: string): Response {
+  if (reason === 'unread') {
+    return NextResponse.json(
+      { error: 'The brand page could not be read just now. Try again. Nothing was charged.' },
+      { status: 503 },
+    )
+  }
+  return NextResponse.json({ error: missing }, { status: 400 })
+}
+
+function adConfirmBody(quote: AdAutomationQuote, page: ResolvedAdPage) {
+  const line = page.fromWebsite
+    ? `This ad uses ${quote.usageDollars} each run, from ${page.url}. Say yes to continue.`
+    : quote.line
+  return { needs_confirm: true, line, usage_cents: quote.usageCents, product_url: page.url }
+}
+
 function instructionText(criteria: unknown): string {
   if (!criteria || typeof criteria !== 'object') return ''
   const instruction = (criteria as { instruction?: unknown }).instruction
@@ -400,10 +421,12 @@ export async function createAutomation(input: {
 
   let confirmedRunCents: number | null = null
   if (parsedOutput.output.type === 'ad') {
+    const page = await resolveAdPage(await createServiceClient(), clientWorkspaceId, parsedOutput.output.productUrl)
+    if (!page.ok) return adPageRefusal(page.reason, 'A product link is required.')
     const quote = quoteAdAutomation(parsedOutput.output)
     if (!quote.ok) return NextResponse.json({ error: quote.error }, { status: 400 })
     if (body.confirm_spend !== true) {
-      return NextResponse.json({ needs_confirm: true, line: quote.line, usage_cents: quote.usageCents })
+      return NextResponse.json(adConfirmBody(quote, page))
     }
     confirmedRunCents = quote.usageCents
   }
@@ -427,7 +450,7 @@ export async function createAutomation(input: {
       format_spec_id: null,
       lens_id: null,
       output_type: parsedOutput.output.type,
-      ad_product_url: savingAd?.productUrl ?? null,
+      ad_product_url: savingAd?.productUrl || null,
       ad_template: savingAd?.template ?? null,
       ad_style: savingAd?.style ?? null,
       ad_duration_sec: savingAd?.durationSec ?? null,
@@ -577,13 +600,15 @@ export async function updateAutomation(input: {
   if (!parsedOutput.ok) return NextResponse.json({ error: parsedOutput.error }, { status: 400 })
   if (parsedOutput.changed) {
     if (parsedOutput.output.type === 'ad') {
+      const page = await resolveAdPage(client, auth.workspaceId ?? '', parsedOutput.output.productUrl)
+      if (!page.ok) return adPageRefusal(page.reason, 'A product link is required.')
       const quote = quoteAdAutomation(parsedOutput.output)
       if (!quote.ok) return NextResponse.json({ error: quote.error }, { status: 400 })
       if (body.confirm_spend !== true) {
-        return NextResponse.json({ needs_confirm: true, line: quote.line, usage_cents: quote.usageCents })
+        return NextResponse.json(adConfirmBody(quote, page))
       }
       updates.output_type = 'ad'
-      updates.ad_product_url = parsedOutput.output.productUrl
+      updates.ad_product_url = parsedOutput.output.productUrl || null
       updates.ad_template = parsedOutput.output.template
       updates.ad_style = parsedOutput.output.style
       updates.ad_duration_sec = parsedOutput.output.durationSec
@@ -624,15 +649,7 @@ function activationRefusal(existing: Row): Response | null {
   }
 
   const output = readAutomationOutput(existing)
-  if (output.type === 'ad') {
-    if (!output.productUrl) {
-      return NextResponse.json(
-        { error: 'Cannot activate: add a product link before turning this ad on.' },
-        { status: 400 },
-      )
-    }
-    return null
-  }
+  if (output.type === 'ad') return null
 
   const instruction = instructionText(existing.selection_criteria)
   const hasLegacyPipeline = Boolean(existing.format_spec_id && existing.lens_id)
@@ -690,18 +707,26 @@ export async function setAutomationStatus(input: {
   const next = input.status ?? (current === 'active' ? 'paused' : 'active')
   let confirmedRunCents: number | null = null
   if (next === 'active') {
+    const output = readAutomationOutput(existing as Row)
+    let page: ResolvedAdPage | null = null
+    if (output.type === 'ad') {
+      const resolved = await resolveAdPage(client, auth.workspaceId ?? '', output.productUrl)
+      if (!resolved.ok) {
+        return adPageRefusal(resolved.reason, 'Cannot activate: add a product link before turning this ad on.')
+      }
+      page = resolved
+    }
     const refusal = activationRefusal(existing as Row)
     if (refusal) return refusal
-    const output = readAutomationOutput(existing as Row)
     if (output.type === 'post' && auth.workspaceId) {
       const noLens = await houseLensRefusal(client, auth.workspaceId)
       if (noLens) return noLens
     }
-    if (output.type === 'ad') {
+    if (output.type === 'ad' && page) {
       const quote = quoteAdAutomation(output)
       if (!quote.ok) return NextResponse.json({ error: quote.error }, { status: 400 })
       if (input.confirmSpend !== true) {
-        return NextResponse.json({ needs_confirm: true, line: quote.line, usage_cents: quote.usageCents })
+        return NextResponse.json(adConfirmBody(quote, page))
       }
       confirmedRunCents = quote.usageCents
     }
@@ -869,23 +894,22 @@ export async function prepareAutomationRun(input: {
   const criteria = automation?.selection_criteria
 
   if (output.type === 'ad') {
-    if (!output.productUrl) {
+    const page = await resolveAdPage(serviceClient, workspaceId, output.productUrl)
+    if (!page.ok) {
       return {
         ok: false,
-        response: NextResponse.json(
-          { error: 'This automation has no product link. Edit it before running.' },
-          { status: 400 },
-        ),
+        response: adPageRefusal(page.reason, 'This automation has no product link. Edit it before running.'),
       }
     }
+    const adOutput = { ...output, productUrl: page.url }
     if (input.confirmSpend !== true) {
-      const quote = quoteAdAutomation(output)
+      const quote = quoteAdAutomation(adOutput)
       if (!quote.ok) {
         return { ok: false, response: NextResponse.json({ error: quote.error }, { status: 400 }) }
       }
       return {
         ok: false,
-        response: NextResponse.json({ needs_confirm: true, line: quote.line, usage_cents: quote.usageCents }),
+        response: NextResponse.json(adConfirmBody(quote, page)),
       }
     }
     const usage = await assessAdUsage(serviceClient, {
@@ -929,7 +953,7 @@ export async function prepareAutomationRun(input: {
             name: automationName,
             publisherId,
             claimedAt: claimed.claimedAt,
-            fields: { ...output, confirmedRunCents },
+            fields: { ...adOutput, confirmedRunCents },
             billing: usage.billing,
           })
           if (!result.ok && result.videoLimit) {

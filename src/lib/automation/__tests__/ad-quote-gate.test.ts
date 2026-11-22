@@ -9,18 +9,30 @@ vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
 }))
 
 import { authorizeAutomationById } from '@/lib/automation/authorize-automation'
-import { createAutomation, setAutomationStatus, updateAutomation } from '@/lib/automation/manage'
+import { createAutomation, prepareAutomationRun, setAutomationStatus, updateAutomation } from '@/lib/automation/manage'
+import { createServiceClient } from '@/lib/supabase/server'
 
 const USER = '11111111-1111-4111-8111-111111111111'
 const AUTO = '99999999-9999-4999-8999-999999999999'
 const WS = '22222222-2222-4222-8222-222222222222'
 const PRODUCT = 'https://shop.example/shoe'
 
-function memory(row: Record<string, unknown> | null) {
+function websiteReader(url: string | null) {
+  const query = {
+    select: () => query,
+    eq: () => query,
+    maybeSingle: async () => ({ data: { website_url: url }, error: null }),
+  }
+  return { from: () => query }
+}
+
+function memory(row: Record<string, unknown> | null, website: string | null = null) {
   const inserts: unknown[] = []
   const updates: unknown[] = []
   const client = {
-    from: () => ({
+    from: (table: string) => {
+      if (table === 'client_workspaces') return websiteReader(website).from()
+      return {
       select: (_cols?: unknown, opts?: { head?: boolean }) => {
         if (opts?.head) return { eq: async () => ({ count: 0, error: null }) }
         return {
@@ -53,7 +65,8 @@ function memory(row: Record<string, unknown> | null) {
           }),
         }
       },
-    }),
+    }
+    },
   }
   return { client, inserts, updates }
 }
@@ -223,5 +236,102 @@ describe('ad quote gate', () => {
     expect(off.status).toBe(200)
     expect(pausing.updates[0]).toMatchObject({ status: 'paused' })
     expect(pausing.updates[0]).not.toHaveProperty('confirmed_run_cents')
+  })
+
+  it('quotes an ad with no product link from the brand website and saves nothing', async () => {
+    const website = 'https://brand.example/page'
+    vi.mocked(createServiceClient).mockResolvedValue(websiteReader(website) as never)
+    const { client, inserts } = memory(null, website)
+    const held = await createAutomation({
+      userId: USER,
+      userClient: client as never,
+      body: { ...adBody, product_url: '' },
+    })
+    expect(held.status).toBe(200)
+    const body = await held.json()
+    expect(body.needs_confirm).toBe(true)
+    expect(body.product_url).toBe(website)
+    expect(body.line).toContain(website)
+    expect(inserts).toHaveLength(0)
+    vi.mocked(createServiceClient).mockResolvedValue({} as never)
+  })
+
+  it('refuses an ad when the brand has neither a product link nor a website, before any save', async () => {
+    vi.mocked(createServiceClient).mockResolvedValue(websiteReader(null) as never)
+    const { client, inserts } = memory(null, null)
+    const refused = await createAutomation({
+      userId: USER,
+      userClient: client as never,
+      body: { ...postBody, output_type: 'ad' },
+    })
+    expect(refused.status).toBe(400)
+    await expect(refused.json()).resolves.toEqual({ error: 'A product link is required.' })
+    expect(inserts).toHaveLength(0)
+    vi.mocked(createServiceClient).mockResolvedValue({} as never)
+  })
+
+  it('quotes Run now from the brand website and refuses when both links are empty', async () => {
+    const website = 'https://brand.example/page'
+    const row = {
+      name: 'Morning ad',
+      selection_criteria: {},
+      output_type: 'ad',
+      ad_product_url: null,
+      ad_template: null,
+      ad_style: null,
+      ad_duration_sec: null,
+      confirmed_run_cents: 450,
+    }
+    const withSite = memory(row, website)
+    authorize(withSite.client)
+    const quoted = await prepareAutomationRun({ userId: USER, automationId: AUTO, workspaceId: WS })
+    expect(quoted.ok).toBe(false)
+    if (quoted.ok) return
+    expect(quoted.response.status).toBe(200)
+    const quotedBody = await quoted.response.json()
+    expect(quotedBody.needs_confirm).toBe(true)
+    expect(quotedBody.product_url).toBe(website)
+    expect(quotedBody.line).toContain(website)
+
+    const bare = memory(row, null)
+    authorize(bare.client)
+    const refused = await prepareAutomationRun({ userId: USER, automationId: AUTO, workspaceId: WS })
+    expect(refused.ok).toBe(false)
+    if (refused.ok) return
+    expect(refused.response.status).toBe(400)
+    await expect(refused.response.json()).resolves.toEqual({
+      error: 'This automation has no product link. Edit it before running.',
+    })
+  })
+
+  it('quotes turning an ad on from the brand website', async () => {
+    const website = 'https://brand.example/page'
+    const paused = {
+      status: 'paused',
+      selection_criteria: {},
+      format_spec_id: null,
+      lens_id: null,
+      lenses: null,
+      client_workspaces: { archived_at: null },
+      output_type: 'ad',
+      ad_product_url: '',
+      ad_template: null,
+      ad_style: null,
+      ad_duration_sec: null,
+      confirmed_run_cents: null,
+    }
+    const { client, updates } = memory(paused, website)
+    authorize(client)
+    const held = await setAutomationStatus({
+      userId: USER,
+      automationId: AUTO,
+      workspaceId: WS,
+      status: 'active',
+    })
+    expect(held.status).toBe(200)
+    const body = await held.json()
+    expect(body.product_url).toBe(website)
+    expect(body.line).toContain(website)
+    expect(updates).toHaveLength(0)
   })
 })

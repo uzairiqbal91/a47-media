@@ -24,7 +24,7 @@ import { getDueAutomations } from '@/lib/automation/scheduler'
 import { runWorkspaceAgentTurn, DEFAULT_AGENT_TURN_CAPS } from '@/lib/automation/agent-runner'
 import { notifyAutomationOutcome } from '@/lib/automation/notify'
 import { isEvergreenBeat } from '@/lib/automation/evergreen-beat'
-import { readAutomationOutput } from '@/lib/automation/output-type'
+import { readAutomationOutput, resolveAdPage } from '@/lib/automation/output-type'
 import {
   assessAdUsage,
   executeAdAutomation,
@@ -91,6 +91,16 @@ export async function GET(request: NextRequest) {
       const output = readAutomationOutput(automation)
       // An ad has no instruction. It still takes a full turn, so it uses the same budget as a post.
       const takesATurn = output.type === 'ad' ? Boolean(workspaceId) : Boolean(instruction && workspaceId)
+      let resolvedProductUrl = output.type === 'ad' ? output.productUrl : ''
+      if (output.type === 'ad' && workspaceId && !output.productUrl) {
+        const page = await resolveAdPage(client, workspaceId, '')
+        if (!page.ok && page.reason === 'unread') {
+          console.warn(`[AutomationExecute] Brand page unreadable for automation ${automation.id}; retrying next tick`)
+          results.push({ automationId: automation.id, ok: false, reason: 'page_unreadable' })
+          continue
+        }
+        if (page.ok) resolvedProductUrl = page.url
+      }
 
       // Whole-cycle budget: for a row that will run, don't even claim it if a full turn can't finish
       // inside the function ceiling — leave it UNSTAMPED so the next minute's tick picks it up.
@@ -164,6 +174,10 @@ export async function GET(request: NextRequest) {
       }
 
       if (output.type === 'ad' && workspaceId) {
+        if (!resolvedProductUrl) {
+          results.push({ automationId: automation.id, ok: false, reason: 'no_product_link' })
+          continue
+        }
         try {
           const usage = await assessAdUsage(client, {
             workspaceId,
@@ -190,7 +204,7 @@ export async function GET(request: NextRequest) {
               name: automation.name,
               publisherId: usage.publisherId,
               claimedAt: new Date().toISOString(),
-              fields: { ...output, confirmedRunCents: output.confirmedRunCents },
+              fields: { ...output, productUrl: resolvedProductUrl, confirmedRunCents: output.confirmedRunCents },
               billing: usage.billing,
             })
             if (started.ok) {

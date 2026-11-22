@@ -4,6 +4,7 @@
  * (Seedance 2.5, 9:16, 15s unless a length is saved) saved to the library.
  * Nothing is posted to a platform.
  */
+import type { SupabaseClient } from '@supabase/supabase-js'
 
 import {
   AD_DURATION_DEFAULT,
@@ -118,6 +119,34 @@ export function makesLabel(output: AutomationOutput): string {
   return output.type === 'ad' ? 'Makes an ad' : 'Makes a post'
 }
 
+/**
+ * The page an ad run uses. A saved product link wins. An empty one uses the brand website.
+ * Both empty is a refusal: callers charge nothing. A failed read is `unread`, so a retry can try again.
+ */
+export async function resolveAdPage(
+  client: SupabaseClient,
+  workspaceId: string,
+  adProductUrl: string,
+): Promise<
+  | { ok: true; url: string; fromWebsite: boolean }
+  | { ok: false; reason: 'missing' | 'unread' }
+> {
+  const saved = adProductUrl.trim()
+  if (saved) return { ok: true, url: saved, fromWebsite: false }
+  if (!workspaceId) return { ok: false, reason: 'missing' }
+  const { data, error } = await client
+    .from('client_workspaces')
+    .select('website_url')
+    .eq('id', workspaceId)
+    .maybeSingle()
+  if (error) return { ok: false, reason: 'unread' }
+  const website = (data as { website_url?: unknown } | null)?.website_url
+  if (typeof website !== 'string' || !website.trim()) return { ok: false, reason: 'missing' }
+  const parsed = productUrl(website)
+  if (!parsed.ok) return { ok: false, reason: 'missing' }
+  return { ok: true, url: parsed.url, fromWebsite: true }
+}
+
 function productUrl(value: unknown): { ok: true; url: string } | { ok: false; error: string } {
   const raw = text(value)
   if (!raw || raw.length > URL_MAX) return { ok: false, error: 'A product link is required.' }
@@ -190,7 +219,10 @@ export function outputFromBody(
 
   const saved = current?.type === 'ad' ? current : null
   const urlField = provided(body, ['product_url', 'ad_product_url'])
-  const url = productUrl(urlField.present ? urlField.value : saved?.productUrl)
+  const rawUrl = text(urlField.present ? urlField.value : saved?.productUrl)
+  // An empty product link is allowed here. Create, turn-on, Run now and the cron fill it from
+  // the brand website, and refuse before any charge when that is empty too.
+  const url = rawUrl ? productUrl(rawUrl) : { ok: true as const, url: '' }
   if (!url.ok) return url
   const templateField = provided(body, ['template', 'ad_template'])
   const template = optionalId(templateField.present ? templateField.value : saved?.template, 'template')

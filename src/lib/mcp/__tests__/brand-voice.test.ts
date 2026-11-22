@@ -58,12 +58,23 @@ function deps(over: Partial<BrandVoiceDeps> = {}, status = 'onboarding'): BrandV
 }
 
 describe('set_up_brand_voice (ENG-2106)', () => {
-  it('with no answers, asks the three questions and changes nothing', async () => {
+  it('with no answers, asks the three questions and the Reel page, and changes nothing', async () => {
     const d = deps()
     const outcome = await runBrandVoice(db().client, USER, { workspaceId: WS }, d)
     expect(outcome).toEqual({ ok: true, text: questionsText('Kettle & Co') })
+    expect(outcome.text).toContain('Which page should the Reels use? A product page is best. A website is fine if there is no product page.')
+    expect(outcome.text).toContain('Pass the page they name as link')
+    expect(outcome.text).toContain('leave link out and the voice still finishes')
     expect(d.draft).not.toHaveBeenCalled()
     expect(d.saveLens).not.toHaveBeenCalled()
+  })
+
+  it('skips the Reel page question when add_brand already saved a website', async () => {
+    const outcome = await runBrandVoice(db({ website: 'https://kettle.example/' }).client, USER, { workspaceId: WS }, deps())
+    expect(outcome.text).toBe(questionsText('Kettle & Co', null, true))
+    expect(outcome.text).not.toContain('Which page should the Reels use?')
+    expect(outcome.text).toContain('answer three short questions')
+    expect(outcome.text).toContain('A website is already saved, so do not ask for a page.')
   })
 
   it('ENG-2111: a brand converted from a personal workspace shows the voice its owner saved as a starting point', async () => {
