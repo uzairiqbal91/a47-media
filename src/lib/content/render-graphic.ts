@@ -58,6 +58,8 @@ import {
 } from '@/lib/content/carousel-reference-manifest'
 import { isNamedPersonSlideAsset } from '@/lib/content/carousel-render-contract'
 import { classifyCarouselEntities } from '@/lib/content/carousel-entity-classifier'
+import { checkGeneratedFigure } from '@/lib/content/generated-figure-check'
+import { LEGACY_SOURCE_ORDER_ASSIGNMENT_CODE } from '@/lib/content/carousel-semantic-assignment'
 import { looksLikePersonName, pictureNotePhrases, redactProtectedPersonNames, requestedLikenessNames, unconfirmedNoteNames } from '@/lib/content/carousel-subject-requirement'
 import { noPhotoPictureRegister } from '@/lib/content/carousel-qa-snapshot'
 import {
@@ -229,8 +231,14 @@ async function renderGraphicForRunInScope(params: {
   // ENG-2231 PR C — the real person the brief asks the picture to show. A stored real photo comes first (it reaches
   // the manifest as CONTENT); otherwise the brief's visual direction is classified like an editor's picture note.
   // Not under the ENG-2233 sketch policy (`illustrations_with_people`): the carousel paints no likeness there either.
-  const hasRealPhoto = Boolean(slide.resolvedImageUrl) && slide.asset?.assetType === 'real_photo'
-  const personRulesApply = !hasRealPhoto && context.photoPolicy !== 'illustrations_with_people'
+  // ENG-2231 (staging 22 Nov, Graphic 32673d06): a stored-only replay with no stored manifest pairs the run's source
+  // photo N with slide N. That positional GUESS (the story's unrelated first photo) is no real photo of anyone the
+  // brief names, so it never switches the person rules off, and a picture of a named person never takes it as CONTENT.
+  const storedPhotoIsGuess = Boolean(slide.resolvedImageUrl)
+    && (slide.asset?.reasonCodes ?? []).includes(LEGACY_SOURCE_ORDER_ASSIGNMENT_CODE)
+  const hasRealPhoto = Boolean(slide.resolvedImageUrl) && slide.asset?.assetType === 'real_photo' && !storedPhotoIsGuess
+  const sketchPolicy = context.photoPolicy === 'illustrations_with_people'
+  const personRulesApply = !hasRealPhoto && !sketchPolicy
   const personPhrases = personRulesApply ? pictureNotePhrases(brief.visual_direction) : []
   // The context's own classification is reused (free); only the phrases it does not place are asked about.
   const knownKinds = context.subjectEntityClassification?.status === 'classified' ? context.subjectEntityClassification.kinds : undefined
@@ -260,6 +268,22 @@ async function renderGraphicForRunInScope(params: {
   const namedPerson = isNamedPersonSlideAsset(slide.asset) || unconfirmedNames.length > 0
   /** The names a no-person paint must not see: the picture's subject is redacted, never painted under a ban. */
   const redactedNames = [...likenessNames, ...unconfirmedNames]
+  /** A person-shaped name in the brief, whatever was decided about it: the post-paint check looks for one. */
+  const briefPersonNames = pictureNotePhrases(brief.visual_direction).filter(looksLikePersonName)
+  /** The decision on the record, so a reviewer (and the next staging test) can see why. */
+  const personDecision: Record<string, unknown> = {
+    named: briefPersonNames,
+    rules_applied: personRulesApply,
+    real_photo: hasRealPhoto ? 'stored' : storedPhotoIsGuess ? 'positional_guess_ignored' : 'none',
+    ...(sketchPolicy ? { sketch_policy: true } : {}),
+    classification: personClassification?.status ?? (knownKinds ? 'from_context' : 'not_asked'),
+    likeness: likenessNames,
+    unconfirmed: unconfirmedNames,
+  }
+  // The guessed photo never reaches a picture of a named person as CONTENT (it would be painted in, or fight the brief).
+  const contentReferenceUrl = storedPhotoIsGuess && (likenessNames.length > 0 || unconfirmedNames.length > 0)
+    ? undefined
+    : slide.resolvedImageUrl
   let stage = 'build_reference_manifests'
   let ocr: LazyCarouselOcrSession | null = null
   let windowMs: number | undefined
@@ -269,7 +293,7 @@ async function renderGraphicForRunInScope(params: {
       input: context.input,
       styleReferenceAssetIds: context.styleReferenceAssetIds,
       adHocStyleReferenceUrls: context.adHocStyleReferenceUrls,
-      contentReferenceUrls: [slide.resolvedImageUrl],
+      contentReferenceUrls: [contentReferenceUrl],
       mode: 'raw',
     })
     stage = 'plan'
@@ -514,11 +538,26 @@ async function renderGraphicForRunInScope(params: {
         })
       : null
     const shippedPng = label?.stamped ? label.png : stamp.png
+    // ENG-2231 defence (staging 22 Nov): the brief names someone, and nothing decided a likeness, a ban or a hold. The
+    // painted picture is checked for a person; one that is there (or a check that cannot say) holds the graphic, so a
+    // real person is never shipped unlabelled and unheld because a decision upstream went missing.
+    const unheldPersonCheck = briefPersonNames.length > 0 && !sketchPolicy && !shippedLikeness && !likenessGaveUp
+      && unconfirmedNames.length === 0
+      ? await checkGeneratedFigure(stamp.png, { timeoutMs: Math.max(0, leftMs() - GRAPHIC_PERSON_CHECK_RESERVE_MS) })
+      : null
+    const unheldPersonHeld = unheldPersonCheck !== null && unheldPersonCheck.status !== 'clear'
+    if (unheldPersonCheck) {
+      personDecision.figure_check = unheldPersonCheck.status === 'figure'
+        ? { status: 'figure', what: unheldPersonCheck.what }
+        : unheldPersonCheck.status === 'unavailable'
+          ? { status: 'unavailable', reason: unheldPersonCheck.reason }
+          : { status: 'clear' }
+    }
     const personCodes = [
       ...(shippedLikeness ? [AI_PERSON_LIKENESS_CODE] : []),
       ...(label && !label.stamped ? [AI_IMAGE_LABEL_FAILED_CODE] : []),
       ...(likenessGaveUp ? [AI_PERSON_LIKENESS_REFUSED_CODE] : []),
-      ...(unconfirmedNames.length > 0 ? [PICTURE_NOTE_PERSON_UNCONFIRMED_CODE] : []),
+      ...(unconfirmedNames.length > 0 || unheldPersonHeld ? [PICTURE_NOTE_PERSON_UNCONFIRMED_CODE] : []),
     ]
     const path = `CarouselVariants/${params.runId}/${variant.id}/slide-1.png`
     const { error: uploadError } = await params.serviceClient.storage.from('A47').upload(path, shippedPng, {
@@ -568,6 +607,7 @@ async function renderGraphicForRunInScope(params: {
       ...(likenessFallback ? { likeness_model_fallback: likenessFallback } : {}),
       ...(likenessGaveUp ? { person_likeness_refused: likenessGaveUp } : {}),
       ...(unconfirmedNames.length > 0 ? { picture_note_unconfirmed_names: unconfirmedNames } : {}),
+      person_decision: personDecision,
       // ENG-708 — the word-check record: every attempt's verdict, so "why is this needs_review?"
       // and "did the redraw help?" are both answerable from the row.
       word_check: {
@@ -606,6 +646,9 @@ async function renderGraphicForRunInScope(params: {
         safeSummary: [
           safeSummaryFor(final.check, outsideSafeArea, brief, cutAtEdge),
           ...personSummary({ likeness: shippedLikeness, gaveUp: likenessGaveUp, unconfirmed: unconfirmedNames }),
+          ...(unheldPersonHeld
+            ? [`The brief names ${briefPersonNames.slice(0, 3).map((name) => `"${name}"`).join(', ')} and the picture ${unheldPersonCheck?.status === 'figure' ? 'shows a person' : 'could not be checked for a person'}, with no AI-image label. Check who it shows before approving.`]
+            : []),
         ].join(' '),
         slides: [slideRecord],
       },
@@ -705,6 +748,9 @@ interface GraphicPerson {
 }
 
 /** ENG-2231 PR C — the reviewer's sentences about a real person on the graphic. */
+/** ENG-2231 — what the post-paint person check leaves the upload and the record after it. */
+const GRAPHIC_PERSON_CHECK_RESERVE_MS = 5_000
+
 export function personSummary(params: {
   likeness: { names: string[]; depiction: PersonLikenessDepiction } | null
   gaveUp?: string

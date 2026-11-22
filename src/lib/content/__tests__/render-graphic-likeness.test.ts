@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   buildPrompt: vi.fn(),
   classify: vi.fn(),
   stampLabel: vi.fn(),
+  figure: vi.fn(),
 }))
 
 vi.mock('@/lib/content/render-html-carousel', () => ({
@@ -56,6 +57,9 @@ vi.mock('@/lib/content/carousel-entity-classifier', () => ({
 }))
 vi.mock('@/lib/content/ai-image-label', () => ({
   stampAiImageLabel: (...args: unknown[]) => mocks.stampLabel(...args),
+}))
+vi.mock('@/lib/content/generated-figure-check', () => ({
+  checkGeneratedFigure: (...args: unknown[]) => mocks.figure(...args),
 }))
 
 import { GraphicModerationError } from '@/lib/ai/generate-graphic-image'
@@ -117,6 +121,7 @@ beforeEach(() => {
   mocks.check.mockResolvedValue(match)
   mocks.classify.mockResolvedValue({ status: 'classified', kinds: { 'Mattar Al Tayer': 'person' } })
   mocks.stampLabel.mockImplementation(async (png: Buffer) => ({ png, stamped: true, box: { x: 32, y: 1278, width: 297, height: 40 } }))
+  mocks.figure.mockResolvedValue({ status: 'clear', confidence: 0.9 })
 })
 
 /** The real generator builds its prompt for the rung's model first; the mock does the same, then paints. */
@@ -260,6 +265,49 @@ describe('renderGraphicForRun — a real, named person (ENG-2231 PR C)', () => {
     expect(mocks.classify).not.toHaveBeenCalled()
     expect(promptPeople()[0].likeness).toBeUndefined()
     expect(completedSlide().completed.qaSnapshot.reasonCodes).not.toContain('ai_person_likeness')
+    // The brief names someone and nothing was decided: the picture is checked, and a clear one is not held.
+    expect(mocks.figure).toHaveBeenCalledTimes(1)
+    expect(completedSlide().completed.qaSnapshot.reasonCodes).not.toContain('picture_note_person_unconfirmed')
+  })
+
+  it('staging 22 Nov (Graphic 32673d06): a replay\'s positional-guess photo never switches the person rules off', async () => {
+    const tindle = 'Portrait 4:5 editorial cover: a portrait of Frank Tindle, the person named in the story, centred.'
+    mocks.loadContext.mockResolvedValue(context(
+      tindle,
+      { assetType: 'real_photo', reasonCode: 'verified_source_relevant_image', reasonCodes: ['legacy_source_order_assignment'] },
+      'https://simulationdaily.com/gundam-key-art.png',
+    ))
+    // The classifier answers in lower case, as it does on staging.
+    mocks.classify.mockResolvedValue({ status: 'classified', kinds: { 'frank tindle': 'person' } })
+    paintWith(async () => painted('tindle'))
+    await renderGraphicForRun({ runId: 'run-1', serviceClient: serviceClient(), deadlineAt: Date.now() + 600_000 })
+    expect(promptPeople()[0].likeness).toEqual({ names: ['Frank Tindle'], depiction: 'photo_real' })
+    const { completed, slide } = completedSlide()
+    expect(completed.qaSnapshot.reasonCodes).toContain('ai_person_likeness')
+    expect(slide).toMatchObject({
+      ai_image_label: expect.anything(),
+      person_decision: { real_photo: 'positional_guess_ignored', rules_applied: true, likeness: ['Frank Tindle'] },
+    })
+  })
+
+  it('defence: a real photo kept, but the picture shows a person the brief names: held, never shipped unheld', async () => {
+    mocks.loadContext.mockResolvedValue(context(portrait, { assetType: 'real_photo', reasonCode: 'web_search_relevant_image' }, 'https://photos.example/real.jpg'))
+    mocks.figure.mockResolvedValue({ status: 'figure', what: 'a man in a kandura', confidence: 0.9 })
+    paintWith(async () => painted('real-with-person'))
+    await renderGraphicForRun({ runId: 'run-1', serviceClient: serviceClient(), deadlineAt: Date.now() + 600_000 })
+    const { completed, slide } = completedSlide()
+    expect(completed.qaSnapshot.reasonCodes).toContain('picture_note_person_unconfirmed')
+    expect(completed.qaSnapshot.reasonCodes).not.toContain('ai_person_likeness')
+    expect(slide).toMatchObject({ person_decision: { real_photo: 'stored', figure_check: { status: 'figure', what: 'a man in a kandura' } } })
+    expect(completed.qaSnapshot.safeSummary).toContain('shows a person')
+  })
+
+  it('defence: a person check that cannot run holds the graphic too', async () => {
+    mocks.loadContext.mockResolvedValue(context(portrait, { assetType: 'real_photo', reasonCode: 'web_search_relevant_image' }, 'https://photos.example/real.jpg'))
+    mocks.figure.mockResolvedValue({ status: 'unavailable', reason: 'timeout' })
+    paintWith(async () => painted('unchecked'))
+    await renderGraphicForRun({ runId: 'run-1', serviceClient: serviceClient(), deadlineAt: Date.now() + 600_000 })
+    expect(completedSlide().completed.qaSnapshot.reasonCodes).toContain('picture_note_person_unconfirmed')
   })
 
   it('a brief that names no one asks nothing and changes nothing', async () => {
