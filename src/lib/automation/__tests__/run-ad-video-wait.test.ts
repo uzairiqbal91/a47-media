@@ -13,6 +13,8 @@ vi.mock('@/lib/mcp/ad-brand-workspace', () => ({
 
 import { chooseAdBrandWorkspace } from '@/lib/mcp/ad-brand-workspace'
 import {
+  AD_BRAND_UNREAD_MESSAGE,
+  AD_EARLIER_RUN_WAITING_MESSAGE,
   AD_RETRY_FAILED_MESSAGE,
   AD_VIDEO_SLOT_GIVE_UP_MS,
   AD_VIDEO_SLOT_RETRY_MS,
@@ -40,7 +42,13 @@ const fields = {
 type Update = { payload: Record<string, unknown>; filters: [string, unknown][] }
 
 /** A small fake of the Supabase calls run-ad.ts makes. */
-function store(options: { waiting?: Record<string, unknown>[]; claimWins?: boolean; updateError?: boolean } = {}) {
+function store(options: {
+  waiting?: Record<string, unknown>[]
+  claimWins?: boolean
+  updateError?: boolean
+  /** Rows a filtered update matches; default every update matches one row. */
+  matches?: (update: Update) => boolean
+} = {}) {
   const updates: Update[] = []
   const notes: Record<string, unknown>[] = []
   const client = {
@@ -50,11 +58,15 @@ function store(options: { waiting?: Record<string, unknown>[]; claimWins?: boole
         updates.push(update)
         const result = () => ({
           error: options.updateError ? { message: 'column does not exist' } : null,
-          data: options.claimWins === false ? [] : [{ id: AUTO }],
+          data: options.claimWins === false || options.matches?.(update) === false ? [] : [{ id: AUTO }],
         })
         const chain = {
           eq: (column: string, value: unknown) => {
             update.filters.push([column, value])
+            return chain
+          },
+          is: (column: string, value: unknown) => {
+            update.filters.push([`${column} is`, value])
             return chain
           },
           select: async () => result(),
@@ -131,7 +143,12 @@ describe('ENG-2243 an ad run that hits the videos-at-once limit', () => {
     const makeAd = vi.fn(async () => ({ text: 'Started', item: { id: GEN, type: 'video' as const, status: 'processing', title: 'Ad' } }))
     await run(client, { makeAd, countActive: async () => 0 })
     expect(updates[0]?.payload).toMatchObject({ last_result_id: GEN })
-    expect(updates[1]?.payload).toEqual({ last_run_note: null, ad_wait_started_at: null, ad_wait_next_at: null })
+    expect(updates[1]?.payload).toEqual({ last_run_note: null })
+    // Only this run's own wait ends; another run's wait is left alone.
+    expect(updates[2]).toEqual({
+      payload: { ad_wait_started_at: null, ad_wait_next_at: null },
+      filters: [['id', AUTO], ['ad_wait_started_at', FIRST_TRY]],
+    })
   })
 
   it('a different failure still rings at once and ends any wait', async () => {
@@ -139,12 +156,25 @@ describe('ENG-2243 an ad run that hits the videos-at-once limit', () => {
     const makeAd = vi.fn(async () => ({ text: 'The product page could not be read.', error: true }))
     const result = await run(client, { makeAd, countActive: async () => 0 })
     expect(result).toEqual({ ok: false, message: 'This ad did not run. The product page could not be read.' })
-    expect(updates[0]?.payload).toEqual({
-      last_run_note: 'This ad did not run. The product page could not be read.',
-      ad_wait_started_at: null,
-      ad_wait_next_at: null,
-    })
+    expect(updates[0]?.payload).toEqual({ last_run_note: 'This ad did not run. The product page could not be read.' })
+    expect(updates[1]?.filters).toContainEqual(['ad_wait_started_at', FIRST_TRY])
     expect(notes).toHaveLength(1)
+  })
+
+  it('on a retry, a brand read error keeps waiting with no bell; a first run still rings', async () => {
+    vi.mocked(chooseAdBrandWorkspace).mockResolvedValue({ ok: false, text: 'x', isError: true, reason: 'unread' })
+    const retry = store()
+    const result = await executeAdAutomation(retry.client as never, {
+      automationId: AUTO, ownerUserId: USER, workspaceId: WS, name: 'Sole Press', publisherId: PAYER,
+      claimedAt: FIRST_TRY, fields, retrying: true,
+    }, { makeAd: vi.fn() })
+    expect(result).toEqual({ ok: false, retryLater: true, message: AD_BRAND_UNREAD_MESSAGE })
+    expect(retry.updates).toHaveLength(0)
+    expect(retry.notes).toHaveLength(0)
+
+    const first = store()
+    await run(first.client, { makeAd: vi.fn() })
+    expect(first.notes).toHaveLength(1)
   })
 })
 
@@ -160,12 +190,31 @@ describe('waitForVideoSlot', () => {
       now,
     })
     expect(wait).toMatchObject({ waiting: true, nextAt: new Date(now.getTime() + AD_VIDEO_SLOT_RETRY_MS).toISOString() })
-    expect(updates[0]?.payload).toEqual({
-      ad_wait_started_at: FIRST_TRY,
-      ad_wait_next_at: '2026-11-22T09:33:00.000Z',
-      last_run_note: null,
+    expect(updates[0]).toEqual({
+      payload: { ad_wait_started_at: FIRST_TRY, ad_wait_next_at: '2026-11-22T09:33:00.000Z', last_run_note: null },
+      filters: [['id', AUTO], ['ad_wait_started_at is', null]],
     })
     expect(notes).toHaveLength(0)
+  })
+
+  it('keeps waiting on its own wait when it is the run already waiting', async () => {
+    const { client, updates } = store({ matches: (update) => !update.filters.some(([column]) => column === 'ad_wait_started_at is') })
+    const wait = await waitForVideoSlot(client as never, {
+      automationId: AUTO, ownerUserId: USER, name: 'Sole Press', claimedAt: FIRST_TRY, now: new Date('2026-11-22T09:30:00.000Z'),
+    })
+    expect(wait.waiting).toBe(true)
+    expect(updates[1]?.filters).toEqual([['id', AUTO], ['ad_wait_started_at', FIRST_TRY]])
+  })
+
+  it('never overwrites an earlier run that is still waiting: this run is skipped and says so', async () => {
+    const { client, updates, notes } = store({ matches: () => false })
+    const wait = await waitForVideoSlot(client as never, {
+      automationId: AUTO, ownerUserId: USER, name: 'Sole Press', claimedAt: '2026-11-22T10:00:05.000Z',
+      now: new Date('2026-11-22T10:00:10.000Z'),
+    })
+    expect(wait).toEqual({ waiting: false, message: AD_EARLIER_RUN_WAITING_MESSAGE })
+    expect(updates).toHaveLength(2)
+    expect(notes).toEqual([expect.objectContaining({ type: 'automation_failed', message: expect.stringContaining('earlier run') })])
   })
 
   it('after an hour, gives up and says why on the card and in the bell', async () => {
@@ -182,7 +231,8 @@ describe('waitForVideoSlot', () => {
     expect(message).toBe(
       'This ad did not run. The account was already making 2 videos at once for a whole hour, so it never got a free slot. Nothing was charged.',
     )
-    expect(updates[0]?.payload).toEqual({ last_run_note: message, ad_wait_started_at: null, ad_wait_next_at: null })
+    expect(updates[0]?.payload).toEqual({ last_run_note: message })
+    expect(updates[1]?.payload).toEqual({ ad_wait_started_at: null, ad_wait_next_at: null })
     expect(notes).toEqual([expect.objectContaining({
       type: 'automation_failed',
       title: 'Ad automation did not run',
@@ -239,6 +289,28 @@ describe('retryWaitingAdAutomations', () => {
     expect(execute).toHaveBeenCalledWith(client, expect.objectContaining({ claimedAt: FIRST_TRY, publisherId: PAYER }))
     expect(onStarted).toHaveBeenCalledOnce()
     expect(results).toEqual([{ automationId: AUTO, ok: true, status: 'started' }])
+  })
+
+  it('retries with the same run key when Postgres returns the time as +00:00', async () => {
+    const { client } = store({ waiting: [waitingRow({ ad_wait_started_at: '2026-11-22T09:00:05+00:00' })] })
+    const execute = vi.fn(async () => ({ ok: true as const, generationId: GEN }))
+    await retryWaitingAdAutomations(client as never, { hasTime: () => true, onStarted: vi.fn(async () => {}), now }, {
+      assessUsage: okUsage,
+      execute,
+    })
+    expect(execute).toHaveBeenCalledWith(client, expect.objectContaining({ claimedAt: FIRST_TRY, retrying: true }))
+  })
+
+  it('keeps waiting, quietly, when usage cannot be read just now', async () => {
+    const { client, notes } = store({ waiting: [waitingRow()] })
+    const execute = vi.fn()
+    const results = await retryWaitingAdAutomations(client as never, { hasTime: () => true, onStarted: vi.fn(), now }, {
+      assessUsage: async () => ({ ok: false as const, pause: false, kind: 'unread' as const, message: 'x' }),
+      execute,
+    })
+    expect(execute).not.toHaveBeenCalled()
+    expect(notes).toHaveLength(0)
+    expect(results).toEqual([{ automationId: AUTO, ok: false, reason: 'usage_unread' }])
   })
 
   it('skips a row another tick already claimed', async () => {

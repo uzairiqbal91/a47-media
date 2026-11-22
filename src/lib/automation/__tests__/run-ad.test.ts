@@ -347,7 +347,7 @@ describe('ad automation run', () => {
         await expect(run(client, makeAd)).resolves.toEqual({ ok: false, message: AD_BRAND_UNREAD_MESSAGE })
         expect(makeAd).not.toHaveBeenCalled()
         // Only the card note is written; the automation is not paused.
-        expect(updates).toEqual([{ last_run_note: AD_BRAND_UNREAD_MESSAGE, ad_wait_started_at: null, ad_wait_next_at: null }])
+        expect(updates).toEqual([{ last_run_note: AD_BRAND_UNREAD_MESSAGE }, { ad_wait_started_at: null, ad_wait_next_at: null }])
         expect(notes).toHaveLength(1)
       }
     })

@@ -23,7 +23,7 @@ export function AutomationCard({ automation, onToggle, onDelete, onEdit, onRunNo
   const isActive = automation.status === 'active'
   const instruction = automation.selection_criteria?.instruction?.trim()
   const makesAd = automation.output_type === 'ad'
-  const waitingUntil = automation.ad_wait_next_at
+  const waitingUntil = isActive && automation.ad_wait_next_at
     ? new Date(automation.ad_wait_next_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
     : null
 
