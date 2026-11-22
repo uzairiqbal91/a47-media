@@ -31,6 +31,7 @@ const QUIET: FarmWatchMetrics = {
   h3_videos_24h_all: 2,
   reused_reference_files_24h: null,
   banned_account_videos_24h: 0,
+  new_free_spenders_24h: 1,
 }
 
 function metrics(overrides: Partial<FarmWatchMetrics> = {}) {
@@ -62,7 +63,7 @@ describe('farm-watch cron', () => {
   })
 
   it('stays quiet just under every threshold', async () => {
-    rpcMock.mockResolvedValue(metrics({ unknown_domain_signups_24h: 9, alias_signups_24h: 2, new_account_videos_24h: 19 }))
+    rpcMock.mockResolvedValue(metrics({ unknown_domain_signups_24h: 9, alias_signups_24h: 2, new_account_videos_24h: 19, new_free_spenders_24h: 9 }))
     const response = await GET(cronRequest())
     expect(await response.json()).toMatchObject({ fired: [], alerted: false })
   })
@@ -76,6 +77,7 @@ describe('farm-watch cron', () => {
     [{ new_account_videos_24h: 20 }, 'videos from new accounts'],
     [{ reused_reference_files_24h: [{ f: 'ref.png', accts: 5 }] }, 'ref.png (5 accounts)'],
     [{ banned_account_videos_24h: 1 }, 'banned farm accounts'],
+    [{ new_free_spenders_24h: 10 }, '10 new free accounts already spending usage'],
   ])('raises the urgent alert when %o', async (overrides, expected) => {
     rpcMock.mockResolvedValue(metrics(overrides))
     const response = await GET(cronRequest())

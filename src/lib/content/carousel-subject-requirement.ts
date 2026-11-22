@@ -52,6 +52,12 @@ export interface CarouselSubjectRequirement {
    * still reads — the gate then uses {@link personLikeNames} over `protectedEntities`.
    */
   identityEntities?: string[]
+  /**
+   * ENG-2231 (staging 22 Nov) — names in THIS slide's own words the classifier confirmed as people, corroborated by
+   * the research or not (a chat-written slide can name someone the articles never do), including a headline that is
+   * only a name. The likeness rule reads these; the photo gate and figure ban keep reading the corroborated lists.
+   */
+  wordsPersonNames?: string[]
   /** ENG-889 — the deck's entity classification, shared by every slide, for names read off a photo. */
   entityKinds?: CarouselEntityKinds
   /**
@@ -524,6 +530,23 @@ function subjectPhrases(value: string): CutPhrase[] {
 }
 
 /**
+ * ENG-2231 (staging 22 Nov, piece bc6c5798 slide 2) — a headline that IS a person's name ("Mattar Al Tayer") is all
+ * title case, so the cutter above reads nothing in it. For the likeness rule only: a 2–4-word, person-shaped headline
+ * is offered as a name (the classifier still has to say `person` before anything is drawn).
+ */
+/** A run that ENDS in a role word ("RTA Director-General", "Transport Minister") names the job, not the person. */
+function endsInTitleWord(phrase: string): boolean {
+  const words = phrase.split(/\s+/).filter(Boolean)
+  return words.length > 0 && isTitleWord(words[words.length - 1])
+}
+
+function headlineNameCandidates(headline: string): CutPhrase[] {
+  const name = (headline ?? '').replace(/[.:!?]+$/u, '').replace(/\s+/g, ' ').trim()
+  if (!name || !isTitleCaseCopy(name) || !looksLikePerson(name)) return []
+  return [{ phrase: name, titled: false }]
+}
+
+/**
  * ENG-1973 — the summary as a source of the cover's names: page chrome out, and its bracketed source
  * credits too. "[Associated Press via ABC7 News]" says who reported the story, not who it is about,
  * and a news agency protected on the cover is one more name no photo of the subject carries.
@@ -574,7 +597,7 @@ function looksLikePerson(phrase: string, titled = false): boolean {
  * name reads as ("Erdogan" off a chyron is the classified "Recep Tayyip Erdogan"). Undefined when
  * the classifier did not run or never saw it.
  */
-function classifiedKind(phrase: string, kinds: CarouselEntityKinds | undefined): CarouselEntityKind | undefined {
+export function classifiedKind(phrase: string, kinds: CarouselEntityKinds | undefined): CarouselEntityKind | undefined {
   if (!kinds) return undefined
   // An exact key wins.
   const direct = kinds[carouselEntityKey(phrase)]
@@ -709,6 +732,8 @@ export function carouselSubjectCandidatePhrases(params: CarouselSubjectInput): s
     ...params.slides.flatMap((slide) => [...subjectPhrases(slide.headline), ...subjectPhrases(slide.body ?? '')]),
     ...subjectPhrases(params.articleTitle),
     ...subjectPhrases(summarySubjectText(params.articleSummary)),
+    // Last, so the classifier's phrase cap drops these first (ENG-2231).
+    ...params.slides.flatMap((slide) => headlineNameCandidates(slide.headline)),
   ].map((cut) => cut.phrase)))
 }
 
@@ -764,6 +789,17 @@ export function deriveCarouselSubjectRequirements(params: CarouselSubjectInput &
     const protectedEntities: string[] = []
     const personEntities: string[] = []
     const identityEntities: string[] = []
+    // ENG-2231 — the likeness reads the slide's OWN words, a name-only headline included, and needs the
+    // classifier's `person` (no heuristic): corroboration guards the photo gate, not who a slide is about.
+    const wordsPersonNames = params.entityKinds
+      ? Array.from(new Set([
+          ...subjectPhrases(slide.headline),
+          ...subjectPhrases(slide.body ?? ''),
+          ...headlineNameCandidates(slide.headline),
+        ].map((cut) => cut.phrase)))
+          // Shaped like a person's name too: the classifier also calls a role ("Dubai RTA Director-General") a person.
+          .filter((phrase) => looksLikePerson(phrase) && !endsInTitleWord(phrase) && classifiedKind(phrase, params.entityKinds) === 'person')
+      : []
     for (const cut of candidates.values()) {
       if (!corroboration.includes(normalizeText(cut.phrase))) {
         reasonCodes.push('entity_not_corroborated_by_research')
@@ -775,6 +811,15 @@ export function deriveCarouselSubjectRequirements(params: CarouselSubjectInput &
       const confirmed = isConfirmedPerson(cut, params.entityKinds, evidenceTexts)
       if (confirmed) personEntities.push(cut.phrase)
       if (confirmed || isIdentityName(cut.phrase, params.entityKinds, cut.titled)) identityEntities.push(cut.phrase)
+    }
+    // ENG-2231 — real photo first: a person the slide's own words name (classifier-confirmed, not a role) is this
+    // slide's named person even when the research never names them, so the photo desk searches for a real photo of
+    // them and its face check verifies one. Only when none passes does the slide fall back to their likeness.
+    for (const name of wordsPersonNames) {
+      const key = carouselEntityKey(name)
+      if (!protectedEntities.some((kept) => carouselEntityKey(kept) === key)) protectedEntities.push(name)
+      if (!personEntities.some((kept) => carouselEntityKey(kept) === key)) personEntities.push(name)
+      if (!identityEntities.some((kept) => carouselEntityKey(kept) === key)) identityEntities.push(name)
     }
 
     // Event nouns are taken from THIS slide's copy only. Falling back to the article title stamped
@@ -801,6 +846,7 @@ export function deriveCarouselSubjectRequirements(params: CarouselSubjectInput &
       protectedEntities,
       personEntities,
       identityEntities,
+      ...(wordsPersonNames.length > 0 ? { wordsPersonNames } : {}),
       ...(params.entityKinds ? { entityKinds: params.entityKinds } : {}),
       storyEntities,
       requiresExactEvent,
@@ -1075,7 +1121,10 @@ export function unconfirmedNoteNames(note: string | undefined, kinds: CarouselEn
  * ENG-2231 — the slide's own confirmed people a likeness may show when no note was given: only those the deck's
  * classifier called `person` (the requirement's `personEntities` fall back to a heuristic without it).
  */
-export function wordsLikenessNames(requirement: Pick<CarouselSubjectRequirement, 'personEntities' | 'entityKinds'> | undefined): string[] {
+export function wordsLikenessNames(requirement: Pick<CarouselSubjectRequirement, 'personEntities' | 'entityKinds' | 'wordsPersonNames'> | undefined): string[] {
   if (!requirement?.entityKinds) return []
-  return (requirement.personEntities ?? []).filter((name) => classifiedKind(name, requirement.entityKinds) === 'person')
+  const confirmed = (requirement.personEntities ?? []).filter((name) => classifiedKind(name, requirement.entityKinds) === 'person')
+  // A slide's own words naming someone the research never mentions still name a person (ENG-2231, chat-written decks).
+  const fromWords = (requirement.wordsPersonNames ?? []).filter((name) => !confirmed.some((kept) => carouselEntityKey(kept) === carouselEntityKey(name)))
+  return [...confirmed, ...fromWords]
 }

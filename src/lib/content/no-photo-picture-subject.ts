@@ -60,6 +60,12 @@ export const PICTURE_NOTE_PERSON_UNCONFIRMED_CODE = 'picture_note_person_unconfi
 /** ENG-2231 — a likeness slide whose small "AI-generated image" label could not be stamped. */
 export const AI_IMAGE_LABEL_FAILED_CODE = 'ai_image_label_failed'
 /**
+ * ENG-2231 (staging 22 Nov, Graphic 32673d06) — the brief names someone, nothing decided a likeness, a ban or a hold,
+ * and the painted picture shows a person (or could not be checked): held, so a real person never ships unlabelled
+ * and unheld because a decision upstream went missing.
+ */
+export const PICTURE_PERSON_UNDECIDED_CODE = 'picture_person_undecided'
+/**
  * ENG-2231 PR B — a review NOTE, never a hold: every image model refused to make the person (or the second had no
  * time), so the slide shows no person and no longer carries `ai_person_likeness`.
  */

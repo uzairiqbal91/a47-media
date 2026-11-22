@@ -6,17 +6,29 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { AUTO_RELOAD_DEFAULT_CAP_CENTS, canBuyExtraUsage, isPaidPlan } from '@/lib/billing/plans'
 import type { BillingStatus } from '@/lib/billing/status-types'
 import { usageSnapshotFromSummaryRow } from '@/lib/usage/usage-snapshot'
+import { loadWallOffer } from '@/lib/billing/wall-offer'
+
+/**
+ * ENG-2257: yearly or monthly, from the length of the paid period (a year is far over 40 days),
+ * so no column is needed for it. Null without a period.
+ */
+export function billingIntervalOf(start: unknown, end: unknown): 'month' | 'year' | null {
+  if (typeof start !== 'string' || typeof end !== 'string') return null
+  const days = (new Date(end).getTime() - new Date(start).getTime()) / 86_400_000
+  if (!Number.isFinite(days) || days <= 0) return null
+  return days > 40 ? 'year' : 'month'
+}
 
 function monthStartUtc(now = new Date()): string {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString()
 }
 
 export async function loadBillingStatus(service: SupabaseClient, publisherId: string): Promise<BillingStatus> {
-  const [summary, billing, lots, attempts] = await Promise.all([
+  const [summary, billing, lots, attempts, wallOffer] = await Promise.all([
     service.rpc('usage_summary', { p_publisher_id: publisherId }),
     service
       .from('billing_subscriptions')
-      .select('stripe_customer_id, plan, plan_state, current_period_end, cancel_at_period_end, auto_reload_enabled, auto_reload_monthly_cap_cents, auto_reload_disabled_reason')
+      .select('stripe_customer_id, plan, plan_state, current_period_start, current_period_end, cancel_at_period_end, auto_reload_enabled, auto_reload_monthly_cap_cents, auto_reload_disabled_reason')
       .eq('publisher_id', publisherId)
       .maybeSingle(),
     service
@@ -33,6 +45,8 @@ export async function loadBillingStatus(service: SupabaseClient, publisherId: st
       .eq('publisher_id', publisherId)
       .in('status', ['pending', 'submitted', 'succeeded'])
       .gte('created_at', monthStartUtc()),
+    // A failed offer read must not break the Billing tab: no offer shown is the safe answer.
+    loadWallOffer(service, publisherId, { open: true }).catch(() => null),
   ])
   for (const result of [summary, billing, lots, attempts]) {
     if (result.error) throw new Error(`billing status read failed: ${result.error.message}`)
@@ -48,12 +62,14 @@ export async function loadBillingStatus(service: SupabaseClient, publisherId: st
     subscribedPlan: isPaidPlan(row?.plan) ? row.plan : null,
     planState,
     currentPeriodEnd: (row?.current_period_end as string | null) ?? null,
+    billingInterval: billingIntervalOf(row?.current_period_start, row?.current_period_end),
     cancelAtPeriodEnd: row?.cancel_at_period_end === true,
     hasCustomer: Boolean(row?.stripe_customer_id),
     isStaff: usage?.isStaff === true,
     canBuyExtraUsage: canBuyExtraUsage(plan),
     extraCents: usage?.extraCents ?? 0,
     nextExpiry: lot ? { at: lot.expires_at, cents: lot.remaining_cents } : null,
+    wallOffer,
     autoReload: {
       enabled: row?.auto_reload_enabled === true,
       monthlyCapCents: typeof capCents === 'number' ? capCents : AUTO_RELOAD_DEFAULT_CAP_CENTS,

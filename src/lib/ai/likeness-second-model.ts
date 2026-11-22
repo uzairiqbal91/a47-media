@@ -70,3 +70,14 @@ export interface LikenessModelFallback {
   refused_by: string
   made_by: string
 }
+
+/**
+ * ENG-2231 staging test switch (Andre, 23 Nov: test "both models refuse" on staging for real, not only in unit
+ * tests). Every likeness paint is refused, as a provider refusal would be, only when ALL hold:
+ * - `A47_FORCE_LIKENESS_REFUSAL_WORKSPACE` names this render's workspace (one test workspace, never all of staging);
+ * - the deployment is a Vercel preview (staging). Production, local runs and scripts (VERCEL_ENV unset) never honour it.
+ */
+export function likenessRefusalForcedForTests(workspaceId: string | null | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
+  const target = env.A47_FORCE_LIKENESS_REFUSAL_WORKSPACE?.trim()
+  return Boolean(target && workspaceId && target === workspaceId && env.VERCEL_ENV === 'preview')
+}

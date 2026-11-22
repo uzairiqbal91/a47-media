@@ -29,7 +29,7 @@ vi.mock('@/lib/ai/seedream', async (importOriginal) => ({
 }))
 
 import { checkedPictureNoteAsset, resolveAiAsset } from '../render-html-carousel'
-import { requestedLikenessNames, unconfirmedNoteNames, wordsLikenessNames } from '../carousel-subject-requirement'
+import { carouselSubjectCandidatePhrases, deriveCarouselSubjectRequirements, requestedLikenessNames, unconfirmedNoteNames, wordsLikenessNames } from '../carousel-subject-requirement'
 import { rescueSlidePicture, stockPhotoAllowed } from '../carousel-rescue-picture'
 import { isNamedPersonSlideAsset, personLikenessOf, pictureNoteCleared } from '../carousel-render-contract'
 import { noContentPictureRule } from '../carousel-ai-reference-prompt'
@@ -318,5 +318,47 @@ describe('ENG-2231 — every likeness on a composed slide is labelled', () => {
     expect(likenessLabelApplies({ resolvedImageUrl: url, personLikeness: { names: ['A'], depiction: 'drawn' }, photoDropped: true })).toBe(false)
     expect(likenessLabelApplies({ resolvedImageUrl: url })).toBe(false)
     expect(likenessLabelApplies({ personLikeness: { names: ['A'], depiction: 'drawn' } })).toBe(false)
+  })
+})
+
+describe('ENG-2231 staging (piece bc6c5798) — a slide whose own words name a person gets the likeness', () => {
+  const input = {
+    articleTitle: 'Eight bridges planned for Al Ittihad Road at Al Nahda',
+    articleSummary: 'The UAE Ministry of Energy and Infrastructure plans eight bridges on Al Ittihad Road (E11) at Al Nahda.',
+    slides: [
+      { position: 1, headline: 'Eight bridges planned for Al Ittihad Road at Al Nahda', body: '' },
+      // A chat-written slide: the headline is only the name, and the research never names him.
+      { position: 2, headline: 'Mattar Al Tayer', body: 'He is Dubai RTA Director-General. The Al Nahda bridge upgrade is a UAE Ministry of Energy and Infrastructure project.' },
+    ],
+  }
+  const kinds = { 'mattar al tayer': 'person', 'dubai rta director-general': 'person', 'al nahda': 'place' } as never
+
+  it('a name-only headline is offered to the classifier, after every other phrase', () => {
+    const phrases = carouselSubjectCandidatePhrases(input)
+    expect(phrases[phrases.length - 1]).toBe('Mattar Al Tayer')
+  })
+
+  it("a classified person in the slide's words is a likeness, corroborated or not; a role is not", () => {
+    const [cover, slide2] = deriveCarouselSubjectRequirements({ ...input, entityKinds: kinds })
+    expect(wordsLikenessNames(slide2)).toEqual(['Mattar Al Tayer'])
+    expect(wordsLikenessNames(cover)).toEqual([])
+    // Real photo first: he is the slide's named person, so the photo desk searches for him and verifies his face.
+    expect(slide2.kind).toBe('named_person')
+    expect(slide2.identityEntities).toContain('Mattar Al Tayer')
+    expect(slide2.protectedEntities).toContain('Mattar Al Tayer')
+    expect(slide2.identityEntities).not.toContain('Dubai RTA Director-General')
+    expect(slide2.reasonCodes).toContain('requires_named_person_photo')
+  })
+
+  it('without the classifier, or when it did not say person, nothing is drawn', () => {
+    const [, noKinds] = deriveCarouselSubjectRequirements(input)
+    expect(wordsLikenessNames(noKinds)).toEqual([])
+    const [, unsure] = deriveCarouselSubjectRequirements({ ...input, entityKinds: { 'mattar al tayer': 'unsure' } as never })
+    expect(wordsLikenessNames(unsure)).toEqual([])
+  })
+
+  it('a title-case headline that is not a name offers nothing', () => {
+    const phrases = carouselSubjectCandidatePhrases({ ...input, slides: [{ position: 1, headline: 'Eight Bridges Planned For Al Nahda', body: '' }] })
+    expect(phrases).not.toContain('Eight Bridges Planned For Al Nahda')
   })
 })

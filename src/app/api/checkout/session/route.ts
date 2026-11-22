@@ -12,7 +12,9 @@ import {
   isExtraUsageAmount,
   isOfferedPlan,
   isPaidPlan,
-  paidPlanInfo,
+  planLookupKey,
+  type BillingInterval,
+  WALL_OFFER_PLAN,
 } from '@/lib/billing/plans'
 import {
   buildExtraUsageCheckoutParams,
@@ -20,7 +22,8 @@ import {
   getOrCreateStripeCustomer,
   planCheckoutIdempotency,
 } from '@/lib/billing/checkout'
-import { priceIdFor } from '@/lib/billing/stripe-catalog'
+import { ensureWallOfferCoupon, priceIdFor } from '@/lib/billing/stripe-catalog'
+import { loadWallOffer } from '@/lib/billing/wall-offer'
 import { liveA47Subscriptions } from '@/lib/billing/subscription-sync'
 import { usageSnapshotFromSummaryRow } from '@/lib/usage/usage-snapshot'
 
@@ -52,6 +55,10 @@ export async function POST(req: Request) {
       plan?: string
       amountUsd?: number
       tierName?: string
+      /** ENG-2255: 'wall' asks for the wall offer; the server decides. */
+      offer?: string
+      /** ENG-2257: 'year' for the yearly price (2 months free); anything else is monthly. */
+      interval?: string
     }
     if (body.tierName !== undefined && body.kind === undefined) {
       return NextResponse.json({ error: 'Credit packs are no longer sold. Choose a plan or extra usage.' }, { status: 410 })
@@ -88,7 +95,12 @@ export async function POST(req: Request) {
         )
       }
 
-      const priceId = await priceIdFor(stripe, paidPlanInfo(plan).lookupKey)
+      const interval: BillingInterval = body.interval === 'year' ? 'year' : 'month'
+      const lookupKey = planLookupKey(plan, interval)
+      if (!lookupKey) {
+        return NextResponse.json({ error: 'That plan has no yearly price. Choose monthly.' }, { status: 400 })
+      }
+      const priceId = await priceIdFor(stripe, lookupKey)
       const customerId = await getOrCreateStripeCustomer(stripe, service, { id: user.id, email: user.email })
       if ((await liveA47Subscriptions(stripe, customerId)).length > 0) {
         return NextResponse.json(
@@ -96,8 +108,17 @@ export async function POST(req: Request) {
           { status: 409 },
         )
       }
+      // ENG-2255: the wall offer, only when the server says it is still open for this person.
+      let couponId: string | undefined
+      if (body.offer === 'wall') {
+        // The offer is half the first MONTH: monthly only.
+        if (plan !== WALL_OFFER_PLAN || interval !== 'month' || !(await loadWallOffer(service, user.id))) {
+          return NextResponse.json({ error: 'That offer has ended. You can still choose any plan.' }, { status: 410 })
+        }
+        couponId = await ensureWallOfferCoupon(stripe)
+      }
       // Same person + plan in the same minute → the same session (two tabs, double clicks).
-      const idempotency = planCheckoutIdempotency(user.id, plan)
+      const idempotency = planCheckoutIdempotency(user.id, plan, Date.now(), couponId ? 'wall' : undefined, interval)
       const session = await stripe.checkout.sessions.create(buildPlanCheckoutParams({
         publisherId: user.id,
         customerId,
@@ -105,6 +126,8 @@ export async function POST(req: Request) {
         priceId,
         siteUrl,
         nowMs: idempotency.bucketStartMs,
+        couponId,
+        interval,
       }), { idempotencyKey: idempotency.key })
       // Then close every OTHER open plan session, so an older tab can no longer be paid.
       const open = await stripe.checkout.sessions.list({ customer: customerId, status: 'open', limit: 20 })
