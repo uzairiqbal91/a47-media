@@ -1051,7 +1051,7 @@ describe('ENG-889 — the picture checks on a painted slide', () => {
     expect(String(promptOf(mocks.generate.mock.calls[0]))).not.toContain('NAMED-PERSON SLIDE, NO VERIFIED PHOTOGRAPH')
   })
 
-  it('ENG-2231 — a photo-real likeness gets its "AI-generated image" label on the slide that ships; a drawn one gets none', async () => {
+  it('ENG-2231 — every likeness gets its "AI-generated image" label on the slide that ships, photo-real or drawn', async () => {
     const likenessDeck = (depiction: 'photo_real' | 'drawn') => deck(1, {
       generatedPictures: true,
       overrides: {
@@ -1073,7 +1073,9 @@ describe('ENG-889 — the picture checks on a painted slide', () => {
     likenessDeck('drawn')
     mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'generated_illustration', photoreal: false, confidence: 0.9, area: 0.9, people: true, signage: false, buildings: false })
     const drawn = await render()
-    expect(drawn.slides[0]).not.toHaveProperty('ai_image_label')
+    // Staging 22 Nov (closing slide `d0e52b99`): a slide meant to be drawn came out photo-real, unlabelled.
+    expect(drawn.slides[0]).toMatchObject({ ai_image_label: { box: expect.objectContaining({ width: expect.any(Number) }) } })
+    expect(drawn.slides[0]).toMatchObject({ person_likeness: { depiction: 'drawn' } })
   })
 
   it('never flags on a probe that could not run, or when the STYLE reference has no picture', async () => {

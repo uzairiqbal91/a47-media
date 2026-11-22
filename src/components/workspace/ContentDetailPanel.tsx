@@ -3814,7 +3814,7 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
   },
   ai_person_likeness: {
     label: 'AI image of a real person',
-    detail: 'No real photo was found of the person this slide (or your picture note) names, so AI made an image of them: photo-real with a small "AI-generated image" label in a photo carousel, drawn in the carousel\'s style in a drawn one. The caption says some images are AI-generated. It will not post by itself until someone approves it. Check it really looks like them, is fair and respectful, and adds nothing the story does not say, or use Find a photo or upload a real photo instead.',
+    detail: 'No real photo was found of the person this slide (or your picture note) names, so AI made an image of them, photo-real in a photo carousel or drawn in the carousel\'s style in a drawn one, with a small "AI-generated image" label on the slide. The caption says some images are AI-generated. It will not post by itself until someone approves it. Check it really looks like them, is fair and respectful, and adds nothing the story does not say, or use Find a photo or upload a real photo instead.',
   },
   ai_image_label_failed: {
     label: 'AI label missing on a slide',

@@ -6519,9 +6519,10 @@ async function renderHtmlCarouselForRunInScope(
       })
       if (bgError) console.warn(`[html-carousel] slide ${index + 1} clean-bg upload failed:`, bgError.message)
       else layoutMetrics[index].backgroundUrl = serviceClient.storage.from('A47').getPublicUrl(bgPath).data.publicUrl
-      // ENG-2231 — a photo-real likeness shown on this slide gets its "AI-generated image" label, clear of its
-      // words and logo; a label that could not be drawn is on the slide's record for the reviewer.
-      const likenessLabel = slide.resolvedImageUrl && slide.asset.personLikeness?.depiction === 'photo_real'
+      // ENG-2231 — a likeness shown on this slide (photo-real or drawn: a "drawn" one can still come out
+      // photo-real) gets its "AI-generated image" label, clear of its words and logo; a label that could not be
+      // drawn is on the slide's record for the reviewer.
+      const likenessLabel = slide.resolvedImageUrl && slide.asset.personLikeness
         ? await stampAiImageLabel(compose.composite, {
             avoid: composedSlideLabelAvoid({
               width: context.input.width,

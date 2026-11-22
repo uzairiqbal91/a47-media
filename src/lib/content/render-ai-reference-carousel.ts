@@ -1256,7 +1256,8 @@ async function labelLikeness(
     ? likeness.depiction === 'photo_real'
     : shippedPhotoReal
   const shipped = { person_likeness: { names: likeness.names, depiction: photoReal ? 'photo_real' : 'drawn' } }
-  if (!photoReal) return { png, reasonCodes: [], record: shipped }
+  // ENG-2231 (staging 22 Nov, closing slide `d0e52b99`): a slide recorded "drawn" from its register came out
+  // photo-real all the same, with no label. Every likeness is labelled, whatever it was meant to be.
   const avoid = [
     ...wordBoxes,
     // The logo's box is normalized (0–1); the label's are pixels.
