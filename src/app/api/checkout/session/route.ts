@@ -12,6 +12,7 @@ import {
   isExtraUsageAmount,
   isOfferedPlan,
   isPaidPlan,
+  WALL_OFFER_PLAN,
   paidPlanInfo,
 } from '@/lib/billing/plans'
 import {
@@ -20,7 +21,8 @@ import {
   getOrCreateStripeCustomer,
   planCheckoutIdempotency,
 } from '@/lib/billing/checkout'
-import { priceIdFor } from '@/lib/billing/stripe-catalog'
+import { ensureWallOfferCoupon, priceIdFor } from '@/lib/billing/stripe-catalog'
+import { loadWallOffer } from '@/lib/billing/wall-offer'
 import { liveA47Subscriptions } from '@/lib/billing/subscription-sync'
 import { usageSnapshotFromSummaryRow } from '@/lib/usage/usage-snapshot'
 
@@ -52,6 +54,8 @@ export async function POST(req: Request) {
       plan?: string
       amountUsd?: number
       tierName?: string
+      /** ENG-2255: 'wall' asks for the wall offer; the server decides. */
+      offer?: string
     }
     if (body.tierName !== undefined && body.kind === undefined) {
       return NextResponse.json({ error: 'Credit packs are no longer sold. Choose a plan or extra usage.' }, { status: 410 })
@@ -96,8 +100,16 @@ export async function POST(req: Request) {
           { status: 409 },
         )
       }
+      // ENG-2255: the wall offer, only when the server says it is still open for this person.
+      let couponId: string | undefined
+      if (body.offer === 'wall') {
+        if (plan !== WALL_OFFER_PLAN || !(await loadWallOffer(service, user.id))) {
+          return NextResponse.json({ error: 'That offer has ended. You can still choose any plan.' }, { status: 410 })
+        }
+        couponId = await ensureWallOfferCoupon(stripe)
+      }
       // Same person + plan in the same minute → the same session (two tabs, double clicks).
-      const idempotency = planCheckoutIdempotency(user.id, plan)
+      const idempotency = planCheckoutIdempotency(user.id, plan, Date.now(), couponId ? 'wall' : undefined)
       const session = await stripe.checkout.sessions.create(buildPlanCheckoutParams({
         publisherId: user.id,
         customerId,
@@ -105,6 +117,7 @@ export async function POST(req: Request) {
         priceId,
         siteUrl,
         nowMs: idempotency.bucketStartMs,
+        couponId,
       }), { idempotencyKey: idempotency.key })
       // Then close every OTHER open plan session, so an older tab can no longer be paid.
       const open = await stripe.checkout.sessions.list({ customer: customerId, status: 'open', limit: 20 })

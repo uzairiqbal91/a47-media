@@ -6,13 +6,14 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { AUTO_RELOAD_DEFAULT_CAP_CENTS, canBuyExtraUsage, isPaidPlan } from '@/lib/billing/plans'
 import type { BillingStatus } from '@/lib/billing/status-types'
 import { usageSnapshotFromSummaryRow } from '@/lib/usage/usage-snapshot'
+import { loadWallOffer } from '@/lib/billing/wall-offer'
 
 function monthStartUtc(now = new Date()): string {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString()
 }
 
 export async function loadBillingStatus(service: SupabaseClient, publisherId: string): Promise<BillingStatus> {
-  const [summary, billing, lots, attempts] = await Promise.all([
+  const [summary, billing, lots, attempts, wallOffer] = await Promise.all([
     service.rpc('usage_summary', { p_publisher_id: publisherId }),
     service
       .from('billing_subscriptions')
@@ -33,6 +34,8 @@ export async function loadBillingStatus(service: SupabaseClient, publisherId: st
       .eq('publisher_id', publisherId)
       .in('status', ['pending', 'submitted', 'succeeded'])
       .gte('created_at', monthStartUtc()),
+    // A failed offer read must not break the Billing tab: no offer shown is the safe answer.
+    loadWallOffer(service, publisherId, { open: true }).catch(() => null),
   ])
   for (const result of [summary, billing, lots, attempts]) {
     if (result.error) throw new Error(`billing status read failed: ${result.error.message}`)
@@ -54,6 +57,7 @@ export async function loadBillingStatus(service: SupabaseClient, publisherId: st
     canBuyExtraUsage: canBuyExtraUsage(plan),
     extraCents: usage?.extraCents ?? 0,
     nextExpiry: lot ? { at: lot.expires_at, cents: lot.remaining_cents } : null,
+    wallOffer,
     autoReload: {
       enabled: row?.auto_reload_enabled === true,
       monthlyCapCents: typeof capCents === 'number' ? capCents : AUTO_RELOAD_DEFAULT_CAP_CENTS,

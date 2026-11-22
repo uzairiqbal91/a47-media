@@ -137,3 +137,33 @@ export const AUTO_RELOAD_DEFAULT_CAP_CENTS = 10_000
 export function canBuyExtraUsage(planId: UsagePlan | null | undefined): boolean {
   return isPaidPlan(planId)
 }
+
+// ── ENG-2255: the offer at the wall ──────────────────────────────────────────────────────
+/**
+ * When a free user's week runs out, Editor's first month is half price for 48 hours (Andre,
+ * 22 Nov 2026). The server decides (`loadWallOffer`): it opens once per person, the first time
+ * they reach the wall on Free with no paid plan behind them, and runs 48 hours from then
+ * (`wall_offers.started_at`). The Stripe coupon is created by the catalog (`ensureWallOfferCoupon`).
+ */
+export const WALL_OFFER_PLAN: PaidPlan = 'editor'
+export const WALL_OFFER_PERCENT_OFF = 50
+export const WALL_OFFER_HOURS = 48
+export const WALL_OFFER_COUPON_ID = 'a47_wall_editor_half_first_month'
+
+/** $24.50: Editor's first month with the offer. */
+export function wallOfferFirstMonthCents(): number {
+  return Math.round(paidPlanInfo(WALL_OFFER_PLAN).monthlyCents * (100 - WALL_OFFER_PERCENT_OFF) / 100)
+}
+
+/** When an offer that started at `startedAt` (`wall_offers.started_at`) ends, or null without one. */
+export function wallOfferEndsAt(startedAt: string | null | undefined): Date | null {
+  if (!startedAt) return null
+  const start = new Date(startedAt).getTime()
+  return Number.isFinite(start) ? new Date(start + WALL_OFFER_HOURS * 3_600_000) : null
+}
+
+/** "10 hours" / "1 hour": time left until `endsAt`, rounded up, at least one hour while open. */
+export function wallOfferTimeLeft(endsAt: string, nowMs: number = Date.now()): string {
+  const hours = Math.max(1, Math.ceil((new Date(endsAt).getTime() - nowMs) / 3_600_000))
+  return `${hours} ${hours === 1 ? 'hour' : 'hours'}`
+}

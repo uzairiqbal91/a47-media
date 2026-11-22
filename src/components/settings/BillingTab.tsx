@@ -33,7 +33,11 @@ import {
   EXTRA_USAGE_CEILING_CENTS,
   EXTRA_USAGE_VALID_MONTHS,
   OFFERED_PLANS,
+  WALL_OFFER_PERCENT_OFF,
+  WALL_OFFER_PLAN,
   isOfferedPlan,
+  wallOfferFirstMonthCents,
+  wallOfferTimeLeft,
   isPaidPlan,
   paidPlanInfo,
   usageTimesFree,
@@ -229,6 +233,9 @@ export function BillingTab() {
   const hasPlan = billing?.planState === 'active' || billing?.planState === 'paused'
   const currentPlan = billing?.subscribedPlan ? paidPlanInfo(billing.subscribedPlan) : null
   const selected = selectedPlan ? paidPlanInfo(selectedPlan) : null
+  // ENG-2255: the wall offer, when the server says it is open for this person.
+  const wallOffer = !hasPlan ? billing?.wallOffer ?? null : null
+  const offerApplies = Boolean(wallOffer && selected?.plan === WALL_OFFER_PLAN)
 
   return (
     <div className="flex flex-col gap-6">
@@ -288,6 +295,21 @@ export function BillingTab() {
               One plan per person, billed monthly. Your week starts the day your plan starts.{' '}
               <Link href="/pricing" className="font-medium underline underline-offset-2">Compare plans</Link>
             </p>
+            {wallOffer && (
+              <div role="status" className="rounded-xl border border-primary/40 bg-accent p-4 text-sm text-foreground">
+                <p className="font-semibold">
+                  {WALL_OFFER_PERCENT_OFF}% off your first month of {paidPlanInfo(WALL_OFFER_PLAN).label}: {usd(wallOfferFirstMonthCents())}, then {usd(paidPlanInfo(WALL_OFFER_PLAN).monthlyCents)}/month.
+                </p>
+                <p className="mt-1 text-muted-foreground">
+                  Ends in {wallOfferTimeLeft(wallOffer.endsAt)}.{' '}
+                  {selected?.plan !== WALL_OFFER_PLAN && (
+                    <PlainButton type="button" className="font-medium text-primary underline underline-offset-2" onClick={() => { setSelectedPlan(WALL_OFFER_PLAN); setError(null) }}>
+                      Pick {paidPlanInfo(WALL_OFFER_PLAN).label}
+                    </PlainButton>
+                  )}
+                </p>
+              </div>
+            )}
             <ul role="list" aria-label="Plans" className="grid gap-3 sm:grid-cols-3">
               {OFFERED_PLANS.map((p) => (
                 <li key={p.plan} className="min-w-0">
@@ -316,14 +338,23 @@ export function BillingTab() {
                   type="button"
                   className="min-h-11"
                   disabled={busy !== null}
-                  onClick={() => void go('plan', '/api/checkout/session', { kind: 'plan', plan: selected.plan }, () => {
+                  onClick={() => void go('plan', '/api/checkout/session', { kind: 'plan', plan: selected.plan, ...(offerApplies ? { offer: 'wall' } : {}) }, () => {
                     // Only once Stripe gave a checkout page, so a refused checkout is not counted.
-                    trackEvent('begin_checkout', { plan: selected.plan, value: selected.monthlyCents / 100, currency: 'USD' })
+                    trackEvent('begin_checkout', {
+                      plan: selected.plan,
+                      value: (offerApplies ? wallOfferFirstMonthCents() : selected.monthlyCents) / 100,
+                      currency: 'USD',
+                      ...(offerApplies ? { offer: 'wall' } : {}),
+                    })
                   })}
                 >
-                  {busy === 'plan' ? 'Opening checkout…' : `Continue to secure payment — ${usd(selected.monthlyCents)}/month`}
+                  {busy === 'plan'
+                    ? 'Opening checkout…'
+                    : offerApplies
+                      ? `Continue to secure payment — ${usd(wallOfferFirstMonthCents())} first month`
+                      : `Continue to secure payment — ${usd(selected.monthlyCents)}/month`}
                 </Button>
-                <p className="text-sm text-muted-foreground">{PROMO_CODE_HINT}</p>
+                {!offerApplies && <p className="text-sm text-muted-foreground">{PROMO_CODE_HINT}</p>}
               </div>
             )}
           </div>
