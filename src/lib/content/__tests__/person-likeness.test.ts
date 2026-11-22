@@ -28,10 +28,10 @@ vi.mock('@/lib/ai/seedream', async (importOriginal) => ({
   isSeedreamConfigured: mocks.isSeedreamConfigured,
 }))
 
-import { resolveAiAsset } from '../render-html-carousel'
+import { checkedPictureNoteAsset, resolveAiAsset } from '../render-html-carousel'
 import { requestedLikenessNames, unconfirmedNoteNames, wordsLikenessNames } from '../carousel-subject-requirement'
 import { rescueSlidePicture, stockPhotoAllowed } from '../carousel-rescue-picture'
-import { isNamedPersonSlideAsset, personLikenessOf } from '../carousel-render-contract'
+import { isNamedPersonSlideAsset, personLikenessOf, pictureNoteCleared } from '../carousel-render-contract'
 import { noContentPictureRule } from '../carousel-ai-reference-prompt'
 import { photoArtworkPromptRules } from '../carousel-photo-window-render'
 import { AI_PERSON_LIKENESS_CODE, personLikenessNames, personLikenessRule } from '../no-photo-picture-subject'
@@ -88,6 +88,45 @@ describe('who a likeness shows (detection)', () => {
     expect(wordsLikenessNames({ personEntities: ['Mattar Al Tayer'], entityKinds: kinds })).toEqual(['Mattar Al Tayer'])
     expect(wordsLikenessNames({ personEntities: ['Mattar Al Tayer'] })).toEqual([])
     expect(wordsLikenessNames({ personEntities: ['Al Ittihad Road'], entityKinds: kinds })).toEqual([])
+  })
+})
+
+describe('ENG-2231 closing-slide gap — a picture note is checked on every slide', () => {
+  // Staging 22 Nov, variant 3a78f758: Fix slides on slide 5 (the closing "Want the next update…" slide, no
+  // picture box, outside the photo desk) with "a real photo of Mattar Al Tayer" — the painter drew him, unheld.
+  const closing = { assetType: 'typographic_fallback' as const, reasonCode: 'no_eligible_real_image' as const }
+
+  it('a slide outside the picture flow takes the likeness and its hold, like a desk slide', () => {
+    const asset = checkedPictureNoteAsset(closing, {
+      reasonCodes: [AI_PERSON_LIKENESS_CODE],
+      rationale: 'No real photo of Mattar Al Tayer passed for this slide, so the painter paints a likeness of them.',
+      personLikeness: { names: ['Mattar Al Tayer'], depiction: 'photo_real' },
+    })
+    expect(asset.reasonCodes).toContain(AI_PERSON_LIKENESS_CODE)
+    expect(personLikenessOf(asset)?.depiction).toBe('photo_real')
+    // The ban stays beside it (no unchecked stock photo), and stands down for the painter.
+    expect(asset.figureBan).toBe('slide')
+    expect(isNamedPersonSlideAsset(asset)).toBe(false)
+    expect(pictureNoteCleared(asset)).toBe(true)
+  })
+
+  it('an unconfirmed name: the figure ban and its hold, the note checked (painted under the ban, as on a desk slide)', () => {
+    const asset = checkedPictureNoteAsset(closing, { reasonCodes: ['picture_note_person_unconfirmed'], figureBan: 'slide' })
+    expect(asset.reasonCodes).toEqual(['picture_note_person_unconfirmed'])
+    expect(isNamedPersonSlideAsset(asset)).toBe(true)
+    expect(personLikenessOf(asset)).toBeUndefined()
+  })
+
+  it('a slide whose own path already decided only records the check, changing nothing else', () => {
+    const desk = { ...closing, reasonCodes: ['photo_desk_no_photo_artwork'] }
+    expect(checkedPictureNoteAsset(desk)).toEqual({ ...desk, pictureNoteChecked: true })
+  })
+
+  it('a note never checked is not cleared for the painter (defence in depth)', () => {
+    expect(pictureNoteCleared(closing)).toBe(false)
+    expect(pictureNoteCleared(undefined)).toBe(false)
+    // A likeness decided by any path clears it.
+    expect(pictureNoteCleared({ ...closing, personLikeness: { names: ['Mattar Al Tayer'], depiction: 'drawn' } })).toBe(true)
   })
 })
 

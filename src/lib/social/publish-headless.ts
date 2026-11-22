@@ -75,7 +75,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { blockedByCancelledPlanItem, readAutoApprovalChecks } from '@/lib/editorial/sweep/approve-from-plan'
 import { SOURCE_VIDEO_FRAME_UNCONFIRMED } from '@/lib/content/carousel-subject-requirement'
-import { AI_PERSON_LIKENESS_CODE } from '@/lib/content/no-photo-picture-subject'
+import { AI_PERSON_LIKENESS_CODE, PICTURE_NOTE_PERSON_UNCONFIRMED_CODE } from '@/lib/content/no-photo-picture-subject'
 import { activeLessonFindings, lessonCheckHold } from '@/lib/learning/lesson-check'
 import { loadActiveLessonIds } from '@/lib/learning/lessons'
 import {
@@ -401,6 +401,9 @@ const ROUTINE_SLIDE_REVIEW_HOLDS: ReadonlyArray<{
   // ENG-2231 (Andre, 22 Nov) — first: an AI likeness of a real person no real photo was found for. Never posted
   // unattended until a person has looked at it; on a carousel or a single Graphic alike.
   { qaCode: AI_PERSON_LIKENESS_CODE, hold: HELD_REASONS.paintedPersonNeedsReview, carouselOnly: false, message: 'One slide shows an AI-made image of a real person, because no real photo of them was found — check it really looks like them before it publishes.' },
+  // ENG-2231 (closing-slide gap) — an editor's picture note named someone nobody could confirm: the picture leaves
+  // people out, and a person checks it before it posts.
+  { qaCode: PICTURE_NOTE_PERSON_UNCONFIRMED_CODE, hold: HELD_REASONS.paintedPersonNeedsReview, carouselOnly: false, message: 'One slide\'s picture note names someone who could not be confirmed as a real person, so its picture leaves people out — check it before it publishes.' },
   // ENG-1893 — first: who is in a photo is the costliest thing to get wrong. A still from the piece's
   // own video on a slide naming a person, its face unconfirmed (`SOURCE_VIDEO_FRAME_UNCONFIRMED`).
   { qaCode: SOURCE_VIDEO_FRAME_UNCONFIRMED, hold: HELD_REASONS.sourceVideoFrameNeedsCheck, carouselOnly: false, message: 'One slide shows a still from the video this piece was made from, and the person it names could not be confirmed in it — check the photo before it publishes.' },
