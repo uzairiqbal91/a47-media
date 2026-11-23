@@ -3,7 +3,7 @@ import { NextResponse, type NextRequest } from 'next/server'
 import { safeNextPath } from '@/lib/auth/safe-next-path'
 import { unusableAuthCookieNames } from '@/lib/auth/session-cookie'
 import { getRequestHost } from '@/lib/net/request-host'
-import { agentMarkdownResponse } from '@/lib/agent-ready/respond'
+import { agentMarkdownRewrite } from '@/lib/agent-ready/respond'
 
 /**
  * Redirect WITHOUT throwing away a refreshed session.
@@ -50,11 +50,11 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(url, 308)
   }
 
-  // ENG-2298: an agent asking for `Accept: text/markdown` gets the Markdown version of a public page, or a
-  // Markdown 404 for a path that cannot exist. Answered before auth: these pages are public and need no
-  // session. Browsers never send this header first, so they carry on to the HTML page below.
-  const agentResponse = agentMarkdownResponse(request)
-  if (agentResponse) return agentResponse
+  // ENG-2298: an agent asking for `Accept: text/markdown` is rewritten to /agent-markdown, which answers with
+  // the Markdown version of a public page, or a Markdown 404 for a path that cannot exist. Before auth: these
+  // pages are public. Browsers never send this header first, so they carry on to the HTML page below.
+  const agentRewrite = agentMarkdownRewrite(request)
+  if (agentRewrite) return agentRewrite
 
   // Every cookie Supabase asked to write this request, latest value per name: a second `setAll`
   // (a code verifier, then the session) must not drop the first one's cookies.

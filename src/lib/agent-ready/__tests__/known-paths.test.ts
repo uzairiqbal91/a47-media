@@ -1,67 +1,108 @@
 import { readdirSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { KNOWN_TOP_LEVEL_SEGMENTS, isUnknownTopLevelPath } from '../known-paths'
+import { KNOWN_ROUTES, OPEN_SECTIONS, isMissingPath } from '../known-paths'
 
 const ROOT = join(__dirname, '../../../..')
 const APP = join(ROOT, 'src/app')
 
-// Metadata files at the app root and the URL each one serves.
+// Metadata files whose URL has no extension of its own. favicon.ico, icon.png and the like pass as files.
 const METADATA_ROUTES: Record<string, string> = {
-  'favicon.ico': 'favicon.ico',
-  'icon.png': 'icon.png',
-  'apple-icon.png': 'apple-icon.png',
   'manifest.ts': 'manifest.webmanifest',
   'robots.ts': 'robots.txt',
   'sitemap.ts': 'sitemap.xml',
   'opengraph-image.tsx': 'opengraph-image',
 }
 
-/** First URL segments the app serves: folders (route groups flattened) and metadata files. */
-function appSegments(dir: string): string[] {
+/** Every page and route URL in src/app, route groups flattened. */
+function appRoutes(dir: string, prefix = ''): string[] {
   const out: string[] = []
   for (const name of readdirSync(dir)) {
     const full = join(dir, name)
     if (statSync(full).isDirectory()) {
-      if (name.startsWith('(') && name.endsWith(')')) out.push(...appSegments(full))
-      else if (!name.startsWith('_')) out.push(name)
+      if (name.startsWith('_')) continue // private folders and __tests__
+      out.push(...appRoutes(full, name.startsWith('(') && name.endsWith(')') ? prefix : `${prefix}/${name}`))
+    } else if (/^(page|route)\.tsx?$/.test(name)) {
+      out.push(prefix || '/')
     } else if (METADATA_ROUTES[name]) {
-      out.push(METADATA_ROUTES[name])
+      out.push(`${prefix}/${METADATA_ROUTES[name]}`)
     }
   }
   return out
 }
 
-describe('KNOWN_TOP_LEVEL_SEGMENTS (ENG-2298)', () => {
-  it('lists every top-level route in src/app, so a real page never gets a Markdown 404', () => {
-    const missing = appSegments(APP).filter((segment) => !KNOWN_TOP_LEVEL_SEGMENTS.has(segment))
-    expect(missing, 'add these to src/lib/agent-ready/known-paths.ts').toEqual([])
+function filesIn(dir: string): string[] {
+  return readdirSync(dir).flatMap((name) => {
+    const full = join(dir, name)
+    return statSync(full).isDirectory() ? filesIn(full) : [relative(join(ROOT, 'public'), full)]
+  })
+}
+
+const routes = [...new Set(appRoutes(APP))]
+const firstSegment = (route: string) => route.split('/')[1] ?? ''
+
+describe('KNOWN_ROUTES (ENG-2298)', () => {
+  it('lists exactly the routes in src/app outside the open sections', () => {
+    const closed = routes.filter((route) => !OPEN_SECTIONS.has(firstSegment(route))).sort()
+    expect([...KNOWN_ROUTES].sort(), 'update src/lib/agent-ready/known-paths.ts').toEqual(closed)
   })
 
-  it('lists every file and folder in public/', () => {
-    const missing = readdirSync(join(ROOT, 'public')).filter((name) => !name.startsWith('.') && !KNOWN_TOP_LEVEL_SEGMENTS.has(name))
-    expect(missing, 'add these to src/lib/agent-ready/known-paths.ts').toEqual([])
+  it('keeps every route with an id or catch-all inside an open section', () => {
+    const dynamic = routes.filter((route) => route.includes('['))
+    expect(dynamic.length).toBeGreaterThan(0)
+    for (const route of dynamic) expect(OPEN_SECTIONS.has(firstSegment(route)), route).toBe(true)
   })
 
-  it('has no dynamic top-level route, which would make every path real', () => {
-    expect(appSegments(APP).filter((segment) => segment.startsWith('['))).toEqual([])
+  it('every open section is a real section', () => {
+    for (const section of OPEN_SECTIONS) expect(routes.some((route) => firstSegment(route) === section), section).toBe(true)
+  })
+
+  it('every file in public/ has an extension, so file paths are never called missing', () => {
+    expect(filesIn(join(ROOT, 'public')).filter((file) => !/\.[A-Za-z0-9]+$/.test(file))).toEqual([])
   })
 })
 
-describe('isUnknownTopLevelPath', () => {
-  it('flags a path whose first segment is no route', () => {
-    expect(isUnknownTopLevelPath('/__ora-404-probe-buzagkjb')).toBe(true) // the readiness scan's own probe
-    expect(isUnknownTopLevelPath('/ora-404-probe-buzagkjb')).toBe(true)
-    expect(isUnknownTopLevelPath('/some-path-that-does-not-exist')).toBe(true)
-    expect(isUnknownTopLevelPath('/%E0%A4%A')).toBe(true)
-    expect(isUnknownTopLevelPath('/iconography')).toBe(true)
-    expect(isUnknownTopLevelPath('/opengraph-image-old/page')).toBe(false) // hashed image form
-    expect(isUnknownTopLevelPath('/opengraph-images-gallery')).toBe(true)
+describe('isMissingPath', () => {
+  it('flags paths no route can answer, at any depth', () => {
+    for (const path of [
+      '/__ora-404-probe-buzagkjb',
+      '/some-path-that-does-not-exist',
+      '/about-us/x',
+      '/pricing/old-plans',
+      '/developers/api',
+      '/landing',
+      '/auth/nope',
+      '/iconography',
+      '/%E0%A4%A',
+    ]) {
+      expect(isMissingPath(path), path).toBe(true)
+    }
   })
 
-  it('never flags real routes, the root or framework paths', () => {
-    for (const path of ['/', '/pricing', '/about-us/', '/dashboard/x', '/api/mcp', '/w/123', '/llms.txt', '/_next/data/x', '/_vercel/insights/script.js', '/__nextjs_original-stack-frame', '/opengraph-image-abc123', '/icon-x1y2.png', '/apple-icon.png']) {
-      expect(isUnknownTopLevelPath(path), path).toBe(false)
+  it('never flags real routes, open sections, files or framework paths', () => {
+    for (const path of [
+      '/',
+      '/pricing',
+      '/about-us/',
+      '/auth/login',
+      '/oauth/mcp/authorize',
+      '/dashboard/anything',
+      '/api/mcp',
+      '/w/123/today',
+      '/e/some-slug',
+      '/mission-control/demo',
+      '/.well-known/oauth-protected-resource',
+      '/llms.txt',
+      '/robots.txt',
+      '/mcp/launch-film.mp4',
+      '/a47-logo.png',
+      '/_next/data/x',
+      '/_vercel/insights/script.js',
+      '/__nextjs_original-stack-frame',
+      '/opengraph-image-abc123',
+      '/icon-x1y2.png',
+    ]) {
+      expect(isMissingPath(path), path).toBe(false)
     }
   })
 })

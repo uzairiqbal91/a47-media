@@ -157,6 +157,11 @@ export function pageMarkdown(pathname: string, origin: string): string | null {
   return page.build(origin)
 }
 
+/** True when the path has a Markdown version, even while it is switched off (it then answers a Markdown 404). */
+export function hasMarkdownVersion(pathname: string): boolean {
+  return normalise(pathname) in PAGES
+}
+
 /** The body of a 404 for an agent: what happened and where to go next. */
 export function notFoundMarkdown(pathname: string, origin: string): string {
   const o = base(origin)
