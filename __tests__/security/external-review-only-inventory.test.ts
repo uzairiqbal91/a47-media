@@ -123,8 +123,9 @@ const DELEGATED: Record<string, string> = {
   'api/automations/[id]/route.ts': 'src/lib/automation/manage.ts',
   'api/automations/[id]/run/route.ts': 'src/lib/automation/manage.ts',
   'api/automations/[id]/toggle/route.ts': 'src/lib/automation/manage.ts',
-  // ENG-2304 — the A47 Media API runs each tool through the MCP route, which refuses an external user's spend
-  // (externalSpendRefused → forbidExternalUser) exactly as it does for MCP clients.
+  // ENG-2304 — the A47 Media API runs each tool through the MCP route, so it has the MCP's gates and no more.
+  // An external user cannot get a token for either: api/api-keys and the OAuth consent both call
+  // forbidExternalUser. The MCP also refuses an external user's spend (externalSpendRefused → forbidExternalUser).
   'api/v1/tools/[tool]/route.ts': 'src/app/api/mcp/route.ts',
 }
 
