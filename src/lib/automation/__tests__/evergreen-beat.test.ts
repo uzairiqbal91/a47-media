@@ -1,4 +1,8 @@
 import { describe, expect, it } from 'vitest'
+// ENG-2307 — imported with the file, not inside a test: agent-tools is a large module graph, and a cold load on a
+// busy machine took the test past its 20 s.
+import { createTurnRecencyState } from '@/lib/agent/agent-tools'
+import { operatorAsksForBackground } from '@/lib/agent/background-guard'
 
 import { stripHeadlessOperatorBlock } from '../client-visible-instruction'
 import {
@@ -30,14 +34,12 @@ describe('ENG-1359 — the Evergreen beat switch', () => {
 
   it('the client\'s chat bubble shows only their brief, and the note does not switch on the background guard', async () => {
     const { clientVisibleUserContent } = await import('../client-visible-instruction')
-    const { operatorAsksForBackground } = await import('@/lib/agent/background-guard')
     const message = `${withEvergreenBeatNote('One prompt pattern a day.')}\n\n[Automated run — no human is watching.]`
     expect(clientVisibleUserContent(message)).toEqual({ content: 'One prompt pattern a day.', fromAutomation: true })
     expect(operatorAsksForBackground(message)).toBe(false)
   })
 
   it('the note is never read as the operator\'s own time words', async () => {
-    const { createTurnRecencyState } = await import('@/lib/agent/agent-tools')
     const state = createTurnRecencyState(withEvergreenBeatNote('One prompt pattern a day.'), 'UTC', new Date('2026-10-16T00:00:00Z'))
     expect(state).toMatchObject({ timeWordsPresent: false, requestedDays: null, olderCoverageAsked: false, evergreenBeat: true })
   })

@@ -28,12 +28,19 @@ type BuiltConfig = {
   outputFileTracingExcludes?: Record<string, string[]>
 }
 
-async function buildConfig(): Promise<BuiltConfig> {
+async function loadConfig(): Promise<BuiltConfig> {
   const factory = require('../../../../next.config.js') as (
     phase: string,
     context: { defaultConfig: Record<string, unknown> },
   ) => Promise<BuiltConfig>
   return factory('phase-production-build', { defaultConfig: {} })
+}
+
+// ENG-2307 — next.config.js pulls in a large module graph. Built once while the file loads, so a cold load on a
+// busy machine is not charged to the first test's 20 s. The tests only read it.
+const BUILT_CONFIG = await loadConfig()
+async function buildConfig(): Promise<BuiltConfig> {
+  return BUILT_CONFIG
 }
 
 const BINARY = './node_modules/ffmpeg-static/ffmpeg'
