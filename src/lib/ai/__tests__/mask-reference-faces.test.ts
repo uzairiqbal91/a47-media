@@ -139,6 +139,13 @@ describe('detectReferenceFaces', () => {
     await expect(detectReferenceFaces(Buffer.from('cut-off'), 'image/png')).rejects.toThrow(/length/)
   })
 
+  it('ENG-2297 — leaves the model room to finish its reasoning (1,024 cut off half the production scans)', async () => {
+    visionMock.mockResolvedValue(facesResponse([]))
+    await detectReferenceFaces(Buffer.from('room-to-reason'), 'image/png')
+    const options = visionMock.mock.calls.at(-1)!.at(-1) as { maxTokens: number }
+    expect(options.maxTokens).toBeGreaterThanOrEqual(4096)
+  })
+
   it('does not treat an unreadable reply as no faces', async () => {
     visionMock.mockResolvedValue({ content: 'not json', finishReason: 'stop' })
     await expect(detectReferenceFaces(Buffer.from('garbled'), 'image/png')).rejects.toThrow(/unreadable/)

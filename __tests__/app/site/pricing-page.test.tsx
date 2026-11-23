@@ -95,8 +95,8 @@ describe('PricingExplorer', () => {
 describe('footer', () => {
   it('adds Pricing to Company only when the page is on', () => {
     const company = (on: boolean) => footerColumns(on).find((c) => c.heading === 'Company')!.links.map((l) => l.href)
-    expect(company(true)).toEqual(['/about-us', '/showcase', '/contact', '/ads', '/mcp', '/pricing'])
-    expect(company(false)).toEqual(['/about-us', '/showcase', '/contact', '/ads', '/mcp'])
+    expect(company(true)).toEqual(['/about-us', '/showcase', '/contact', '/ads', '/mcp', '/developers', '/pricing'])
+    expect(company(false)).toEqual(['/about-us', '/showcase', '/contact', '/ads', '/mcp', '/developers'])
   })
 })
 
@@ -107,5 +107,10 @@ describe('landing footer', () => {
     unmount()
     render(<Landing />)
     expect(screen.queryAllByRole('link', { name: 'Pricing' }).filter((a) => a.getAttribute('href') === '/pricing')).toHaveLength(0)
+  })
+
+  it('ENG-2298: links to Developers, like the content pages', () => {
+    render(<Landing />)
+    expect(screen.getByRole('link', { name: 'Developers' })).toHaveAttribute('href', '/developers')
   })
 })

@@ -58,6 +58,14 @@ describe('chooseAdBrandWorkspace (ENG-2071)', () => {
       vi.unstubAllEnvs()
     })
 
+    it('ENG-2206: a staff check that could not run says try again, never files the ad under the personal workspace', async () => {
+      vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', '')
+      const resolveActor = actor({ ok: true, via: 'owner', workspace: personal(USER) })
+      await expect(chooseAdBrandWorkspace(service(), USER, A, { resolveActor, isStaff: vi.fn(async () => null) }))
+        .resolves.toMatchObject({ ok: false, isError: true, reason: 'unread' })
+      vi.unstubAllEnvs()
+    })
+
     it('ENG-2119: once their own brand is retired, it is refused and add_brand is offered instead', async () => {
       const resolveActor = actor({ ok: true, via: 'owner', workspace: personal(USER) })
       await expect(chooseAdBrandWorkspace(service(), USER, A, { resolveActor, isStaff: vi.fn(async () => true) }))

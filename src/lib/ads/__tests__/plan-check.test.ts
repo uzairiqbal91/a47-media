@@ -3,10 +3,10 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 
-import { DEFAULT_AD_LENGTH_RANGES } from '@/lib/ads/ad-review'
+import { checkAdLength } from '@/lib/ads/ad-review'
 import { AD_VIDEO_TEMPLATES } from '@/lib/ads/ad-templates'
 import { planAd, type AdBrief, type AdPlan } from '@/lib/ads/plan-ad'
-import { PLAN_CHECK_VERTICAL_MIN_SEC, captionPieces, checkAdPlan, planCheckNotes } from '@/lib/ads/plan-check'
+import { captionPieces, checkAdPlan, planCheckNotes } from '@/lib/ads/plan-check'
 import { stripEmoji, stripExclamations } from '@/lib/learning/lesson-check'
 import { makeAd, type MakeAdDeps } from '@/lib/mcp/make-ad'
 import type { McpVideoStartInput } from '@/lib/mcp/video-catalog'
@@ -112,7 +112,7 @@ describe('the free plan check (ENG-2015 part 4)', () => {
     expect(plan.planCheck?.issues[0].fixed).toBeUndefined()
   })
 
-  it('fails no offer, and warns on a stand-in hook, an offer the brief did not give and a cut under 9 s', () => {
+  it('fails no offer, and warns on a stand-in hook, an offer the brief did not give and passes the length of a 6 s cut-down (ENG-2289)', () => {
     const bare = video({ template: 'talking-head', product: 'Cedar soap' })
     const checks = bare.planCheck?.issues.filter((issue) => !issue.fixed).map((issue) => [issue.check, issue.severity])
     expect(checks).toContainEqual(['offer', 'fail'])
@@ -123,10 +123,9 @@ describe('the free plan check (ENG-2015 part 4)', () => {
     expect(presenter.planCheck?.issues).toContainEqual(expect.objectContaining({ check: 'offer', severity: 'warn' }))
 
     const cutdown = video({ ...TALKING_HEAD, durationSec: 6 })
-    expect(cutdown.planCheck?.issues).toContainEqual(expect.objectContaining({ check: 'length', severity: 'warn' }))
+    expect(cutdown.planCheck?.issues.find((issue) => issue.check === 'length')).toBeUndefined()
+    for (const platform of ['tiktok', 'reels', 'shorts', 'meta_feed'] as const) expect(checkAdLength(6, platform).pass).toBe(true)
     expect(cutdown.planCheck?.issues.find((issue) => issue.check === 'offer')).toBeUndefined()
-    expect(PLAN_CHECK_VERTICAL_MIN_SEC).toBe(DEFAULT_AD_LENGTH_RANGES.tiktok.minSeconds)
-    expect(PLAN_CHECK_VERTICAL_MIN_SEC).toBe(DEFAULT_AD_LENGTH_RANGES.reels.minSeconds)
   })
 
   it('fails a plan with no hook, no call to action or a length out of range', () => {
@@ -242,6 +241,9 @@ describe('make_ad gets the plan check’s fix', () => {
       startOne,
       saveCaptions,
       saveProductImage: vi.fn(async () => ({ ok: true as const, id: '22222222-2222-4222-8222-222222222222' })),
+      // No written opening line, so the brand claim stays the hook (ENG-2287). Without this, a shell with
+      // OPENROUTER_API_KEY makes a real model call, its line replaces the claim, and H2 shows the offer over the hook.
+      writeHooks: vi.fn(async (request: { slots: unknown[] }) => ({ hooks: request.slots.map(() => null), benefits: request.slots.map(() => []) })),
     } as unknown as MakeAdDeps
     const quoted = await makeAd('publisher', { productUrl: 'https://shop.example/cedar-soap' }, deps)
     const cents = Number(/confirmedUsageCents: (\d+)/.exec(quoted.text ?? '')?.[1])

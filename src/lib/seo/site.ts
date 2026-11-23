@@ -41,3 +41,34 @@ export const ORGANIZATION = {
 export function jsonLdHtml(graph: object[]): string {
   return JSON.stringify({ '@context': 'https://schema.org', '@graph': graph }).replace(/</g, '\\u003c')
 }
+
+/**
+ * ENG-2298: one standalone JSON-LD object per entity, each with its own @context. Some agent and
+ * structured-data readers only look at top-level objects and miss the name and description of an
+ * entity nested in @graph, so the homepage prints one <script> per entity. `<` is escaped as above.
+ */
+export function jsonLdEntityHtml(entity: object): string {
+  return JSON.stringify({ '@context': 'https://schema.org', ...entity }).replace(/</g, '\\u003c')
+}
+
+/** A47 Studio, the self-serve product, as a SoftwareApplication. Only the free offer: paid prices live on /pricing. */
+export const STUDIO_APPLICATION = {
+  '@type': 'SoftwareApplication',
+  '@id': `${SITE_URL}/#studio`,
+  name: 'A47 Studio',
+  alternateName: 'A47 Creator Suite',
+  description:
+    'A47 Studio makes AI video, images, voiceovers and scene sound in one web app, and connects to Claude and ChatGPT through the A47 MCP server. Every plan includes every model and feature. Free to start.',
+  url: SITE_URL,
+  applicationCategory: 'MultimediaApplication',
+  operatingSystem: 'Web',
+  publisher: { '@id': ORGANIZATION_ID },
+  offers: {
+    '@type': 'Offer',
+    name: 'Free',
+    price: '0',
+    priceCurrency: 'USD',
+    description: 'Free to start, with a small usage amount every week.',
+    url: `${SITE_URL}/auth/sign-up`,
+  },
+} as const

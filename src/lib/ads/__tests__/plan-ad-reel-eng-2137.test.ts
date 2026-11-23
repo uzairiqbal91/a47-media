@@ -116,9 +116,17 @@ describe('Reel mode respects the brief (ENG-2137)', () => {
   })
 
   it('takes "the character" out of a storytime Reel with no people, and says what it left out', () => {
+    const plan = reel({ template: 'storytime', person: 'A barista in a green apron. No people.' })
+    for (const row of timeline(plan)) expect(row).not.toMatch(/character/i)
+    expect(plan.notes.join(' ')).toContain('"A barista in a green apron." was left out')
+  })
+
+  // ENG-2290: an animal the brief names is kept as the character instead.
+  it('keeps the ginger cat of a storytime Reel with no people', () => {
     const plan = reel({ template: 'storytime', person: 'A ginger cat. No people.' })
     for (const row of timeline(plan)) expect(row).not.toMatch(/character/i)
-    expect(plan.notes.join(' ')).toContain('"A ginger cat." was left out')
+    expect(timeline(plan).join(' ')).toMatch(/The ginger cat/)
+    expect(plan.notes.join(' ')).toContain('"A ginger cat." was kept')
   })
 
   it('keeps the description when the cast words share its sentence, and reads cast words only as an instruction', () => {

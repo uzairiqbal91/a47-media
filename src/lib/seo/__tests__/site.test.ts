@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ORGANIZATION, SITE_DESCRIPTION, SITE_TITLE, jsonLdHtml } from '../site'
+import { ORGANIZATION, SITE_DESCRIPTION, SITE_TITLE, STUDIO_APPLICATION, jsonLdEntityHtml, jsonLdHtml } from '../site'
 
 describe('site SEO constants', () => {
   it('keeps the title and description inside what Google shows', () => {
@@ -15,5 +15,24 @@ describe('site SEO constants', () => {
     const html = jsonLdHtml([{ '@type': 'Thing', name: '</script><b>' }])
     expect(html).not.toContain('<')
     expect(JSON.parse(html)['@graph'][0].name).toBe('</script><b>')
+  })
+
+  it('ENG-2298: prints each entity as its own top-level object with name, description and url', () => {
+    const org = JSON.parse(jsonLdEntityHtml({ ...ORGANIZATION, description: SITE_DESCRIPTION }))
+    expect(org['@context']).toBe('https://schema.org')
+    expect(org['@type']).toBe('Organization')
+    expect(org.name).toBe('A47 Media')
+    expect(org.description).toBe(SITE_DESCRIPTION)
+    expect(org.url).toBe('https://a47media.com')
+    expect(jsonLdEntityHtml({ '@type': 'Thing', name: '</script>' })).not.toContain('<')
+  })
+
+  it('ENG-2298: describes A47 Studio with only the free offer', () => {
+    const app = JSON.parse(jsonLdEntityHtml(STUDIO_APPLICATION))
+    expect(app['@type']).toBe('SoftwareApplication')
+    expect(app.name).toBe('A47 Studio')
+    expect(app.description.length).toBeGreaterThan(50)
+    expect(app.offers).toMatchObject({ '@type': 'Offer', price: '0', priceCurrency: 'USD' })
+    expect(Array.isArray(app.offers)).toBe(false)
   })
 })

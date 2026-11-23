@@ -1078,6 +1078,32 @@ describe('ENG-889 — the picture checks on a painted slide', () => {
     expect(drawn.slides[0]).toMatchObject({ person_likeness: { depiction: 'drawn' } })
   })
 
+  it('ENG-2294 — the label keeps clear of the painted words (their boxes are normalized, the label\'s are pixels)', async () => {
+    deck(1, {
+      generatedPictures: true,
+      overrides: {
+        0: {
+          asset: {
+            assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match', imageRegister: 'photographic',
+            reasonCodes: ['ai_person_likeness'], figureBan: 'slide',
+            personLikeness: { names: ['Mattar Al Tayer'], depiction: 'photo_real' },
+          },
+        } as Partial<CarouselRenderSlide>,
+      },
+    })
+    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', photoreal: true, confidence: 0.9, area: 0.9, people: true, signage: false, buildings: false, writing: false })
+    // One line of copy low across the painted slide, still inside its safe area: over both bottom corners.
+    const line = (y0: number) => ({ data: { blocks: [{ confidence: 90, paragraphs: [{ confidence: 90, text: BODY, bbox: { x0: 0, y0: 0, x1: 1080, y1: 1440 }, lines: [{ text: BODY, words: BODY.split(' ').map((word, index, all) => {
+      const x0 = 40 + Math.round((index * 1000) / all.length)
+      return { text: word, confidence: 94, bbox: { x0, y0, x1: x0 + Math.round(1000 / all.length) - 4, y1: y0 + 48 } }
+    }) }] }] }] } })
+    mocks.recognize.mockResolvedValue(line(1250))
+    const { slides } = await render()
+    const box = (slides[0].ai_image_label as { box: { x: number; y: number; height: number } }).box
+    // Not in either bottom corner, where the words are.
+    expect(box.y + box.height).toBeLessThan(1350 / 2)
+  })
+
   it('never flags on a probe that could not run, or when the STYLE reference has no picture', async () => {
     deck(1)
     mocks.probeAt.mockResolvedValue(photo)
@@ -1527,6 +1553,8 @@ describe('ENG-1358 — a slide with no real photo is photographic: its checks an
       style_media: { made_picture: { kind: 'photographic', reads_as_photo: true } },
       picture_register: 'photographic',
     })
+    // ENG-2292 — a photo-style slide among photos: nothing to hold.
+    expect(slides[0].reason_codes).not.toContain('drawn_in_photo_carousel')
   })
 
   it('the photographed object unread never ships (no second read): the flat icon is tried, and kept when read clean', async () => {
@@ -1535,8 +1563,11 @@ describe('ENG-1358 — a slide with no real photo is photographic: its checks an
       .mockResolvedValueOnce({ ...photo, people: true })
       .mockResolvedValueOnce({ status: 'unavailable', reason: 'timeout' })
       .mockResolvedValue(icon)
-    const { slides } = await render()
+    const { slides, completed } = await render()
     expect(mocks.generate).toHaveBeenCalledTimes(3)
+    // ENG-2292 — the deck carries the hold too (auto-post reads the deck's codes), and the review says why.
+    expect(completed.qaSnapshot.reasonCodes).toContain('drawn_in_photo_carousel')
+    expect(completed.qaSnapshot.safeSummary).toContain('Slide 1 is a drawing in a carousel of photos')
     // The first paint, the photographed object (once), the flat icon: no ENG-1346 second read.
     expect(mocks.probe).toHaveBeenCalledTimes(3)
     expect(slides[0]).toMatchObject({
@@ -1547,6 +1578,8 @@ describe('ENG-1358 — a slide with no real photo is photographic: its checks an
     expect(slides[0].reason_codes).not.toContain(PAINTED_PICTURE_UNCHECKED_CODE)
     // The flat icon is an illustration: no photo-style label.
     expect(slides[0]).not.toHaveProperty('picture_register')
+    // ENG-2292 (Andre, 23 Nov) — a drawing among photos: held for a person, and named in the review note.
+    expect(slides[0].reason_codes).toContain('drawn_in_photo_carousel')
   })
 
   it('ENG-1583 — too little time for the photographed object AND the flat icon: the flat icon goes first', async () => {
@@ -1562,6 +1595,7 @@ describe('ENG-1358 — a slide with no real photo is photographic: its checks an
       picture_repaint: { outcome: 'repainted' },
       word_check: { repaint: { status: 'skipped', reason: 'no_time_for_flat_icon_after', kept: 'repaint_simplified', simplified: { status: 'painted', kept: 'repaint', after: 'photographic_not_kept' } } },
     })
+    expect(slides[0].reason_codes).toContain('drawn_in_photo_carousel')
   })
 })
 
@@ -1861,5 +1895,26 @@ describe('ENG-1366 — an end card painted from the set\'s own Ending is told, l
     const endCard = mocks.generate.mock.calls.filter((call) => promptOf(call).includes(END_LINE))
     expect(endCard.length).toBeGreaterThan(0)
     for (const call of endCard) expect(noteOf(call)).toBeUndefined()
+  })
+})
+
+describe('ENG-2292 — a story picture swapped for a drawing, in a carousel of photos', () => {
+  const drawing = { status: 'found', mediaType: 'generated_illustration', confidence: 0.9, area: 0.5, photoreal: false, people: false, signage: false, buildings: false, writing: false }
+  const swapped = { assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match', imageRegister: 'illustration', reasonCodes: ['photo_style_picture_illustrated'] }
+
+  it('is held for a person when the carousel is photos', async () => {
+    deck(1, { generatedPictures: true, overrides: { 0: { asset: swapped } as never } })
+    mocks.probe.mockResolvedValue(drawing)
+    const { slides, completed } = await render()
+    expect(slides[0].reason_codes).toContain('drawn_in_photo_carousel')
+    expect(completed.qaSnapshot.reasonCodes).toContain('drawn_in_photo_carousel')
+  })
+
+  it('is not held when the carousel asked for illustrations', async () => {
+    deck(1, { generatedPictures: true, photoPolicy: 'illustrations_only', overrides: { 0: { asset: swapped } as never } })
+    mocks.probe.mockResolvedValue(drawing)
+    const { slides, completed } = await render()
+    expect(slides[0].reason_codes).not.toContain('drawn_in_photo_carousel')
+    expect(completed.qaSnapshot.reasonCodes).not.toContain('drawn_in_photo_carousel')
   })
 })

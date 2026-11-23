@@ -290,6 +290,11 @@ export async function runPhotoDeskSearch(params: {
     return pending
   }
   const protectedEntities = Array.from(new Set(params.requirements.flatMap((requirement) => requirement.protectedEntities)))
+  /** ENG-2245 — the confirmed people these slides name (a named-person slide's own, or its picture note's). */
+  const confirmedPeople = (slides: ReadonlyArray<{ position: number }>): string[] => Array.from(new Set(params.requirements
+    .filter((requirement) => requirement.kind === 'named_person' && slides.some((slide) => slide.position === requirement.position))
+    .flatMap((requirement) => requirement.personEntities ?? [])))
+  const withPeople = (people: string[]) => (people.length > 0 ? { people } : {})
   const measureWindows = { window: params.largestWindow, ...(params.windows ? { windows: params.windows } : {}) }
   const [initialMatch, verifiedMeasured] = await Promise.all([
     // ENG-982 — the desk scores a representative photo (the airline's plane, the metro's train) as fit
@@ -333,7 +338,8 @@ export async function runPhotoDeskSearch(params: {
     const libraryQueries = await photoLibraryQueries({ articleTitle: params.articleTitle, slides: uncovered })
     // The slides' own subjects first; the places, a person and the title only fill what is left.
     const [commons, openverse] = await Promise.all([
-      searchWikimediaCommonsPhotos({ queries: libraryQueriesFor(libraryQueries.bySlide, 4), limit: libraryLimit }).catch(failedLibrary),
+      // ENG-2245 — the named people's own Wikipedia photos first.
+      searchWikimediaCommonsPhotos({ queries: libraryQueriesFor(libraryQueries.bySlide, 4), limit: libraryLimit, ...withPeople(confirmedPeople(uncovered)) }).catch(failedLibrary),
       searchOpenversePhotos({ queries: libraryQueriesFor(libraryQueries.bySlide, 3), limit: libraryLimit }).catch(failedLibrary),
     ])
     return { libraryQueries, commons, openverse }
@@ -347,6 +353,8 @@ export async function runPhotoDeskSearch(params: {
       // all three angles (event, named subjects, broader) run, and each reads more pages.
       requestedImages: again ? Math.max(5, uncovered.length * 2) : uncovered.length,
       protectedEntities,
+      // ENG-2245 — and pages whose main photo is the named people themselves.
+      ...withPeople(confirmedPeople(uncovered)),
       eventLabel: params.requirements.find((requirement) => requirement.eventLabel)?.eventLabel,
       ...(params.eventDate ? { eventDate: params.eventDate } : {}),
       sourceOutlets: params.sourceOutlets,
@@ -497,6 +505,7 @@ export async function runPhotoDeskSearch(params: {
         // All three angles (event, named subjects, broader), each reading more pages, as a search-again.
         requestedImages: Math.max(5, bare.length * 2),
         protectedEntities,
+        ...withPeople(confirmedPeople(bare)),
         eventLabel: params.requirements.find((requirement) => requirement.eventLabel)?.eventLabel,
         ...(params.eventDate ? { eventDate: params.eventDate } : {}),
         sourceOutlets: params.sourceOutlets,

@@ -4,6 +4,7 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { brandImageGenerationId } from '@/lib/content/agent-media-kinds'
 import { deriveFeedRenderState, paintProgressFrom } from '@/lib/content/feed-image-status'
 import { IN_FLIGHT_RUN_STATUSES } from '@/lib/content/graphics-queue-status'
 import { persistProviderVideo } from '@/lib/storage/persist-provider-video'
@@ -60,7 +61,7 @@ async function contentFinish(
   }
   const { data, error } = await service
     .from('content_outputs')
-    .select('video_status, created_at, run_id, generated_image_urls, carousel_structure')
+    .select('video_status, created_at, run_id, generated_image_urls, carousel_structure, content')
     .eq('id', post.id)
     .maybeSingle()
   if (error) throw new Error(error.message)
@@ -69,6 +70,14 @@ async function contentFinish(
     return {
       videoStatus: null,
       render: { state: 'unknown', renderedSlides: 0, expectedSlides: null, renderInFlight: false },
+    }
+  }
+  // ENG-2202 — a brand picture is a finished file, never rendered: it is ready once its one image is there.
+  if (brandImageGenerationId(row.content)) {
+    const count = Array.isArray(row.generated_image_urls) ? row.generated_image_urls.length : 0
+    return {
+      videoStatus: null,
+      render: { state: count > 0 ? 'ready' : 'unknown', renderedSlides: count, expectedSlides: null, renderInFlight: false },
     }
   }
   const runId = typeof row.run_id === 'string' ? row.run_id : null

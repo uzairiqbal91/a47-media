@@ -97,8 +97,10 @@ function reviewFixture(over: Partial<AdReview['checks']['hook']> = {}): AdReview
 function fakeClient(
   onTable: (table: string, filters: Filters, mode: 'maybe' | 'single') => { data: unknown; error: { message: string } | null },
   onRpc?: (name: string, args: RpcArgs, ledger: LedgerRow[]) => RpcResult | undefined,
+  onInsert?: (table: string, row: Record<string, unknown>) => { error: { message: string; code?: string } | null },
 ) {
   const queries: Query[] = []
+  const inserts: Array<{ table: string; row: Record<string, unknown> }> = []
   const rpcs: string[] = []
   const rpcArgs: Array<{ name: string; args: RpcArgs }> = []
   const ledger: LedgerRow[] = []
@@ -309,6 +311,7 @@ function fakeClient(
   }
   const client = {
     queries,
+    inserts,
     rpcs,
     rpcArgs,
     ledger,
@@ -330,6 +333,10 @@ function fakeClient(
         },
         is: () => chain,
         limit: () => chain,
+        insert: async (row: Record<string, unknown>) => {
+          inserts.push({ table, row })
+          return onInsert?.(table, row) ?? { error: null }
+        },
         maybeSingle: async () => {
           const snapshot = { ...filters }
           queries.push({ table, filters: snapshot, mode: 'maybe' })
@@ -1510,6 +1517,86 @@ describe('checkAd', () => {
     expect(replay.structured).toEqual(first.structured)
     expect(replay.error).toBeUndefined()
     expect(client.rpcs.filter((name) => name === 'deduct_credits')).toHaveLength(1)
+  })
+})
+
+describe('run traces on Ad review test videos (ENG-2265)', () => {
+  const TEST_VIDEO = '44444444-4444-4444-8444-444444444444'
+
+  function traceClient(over: { testVideo: boolean; insertError?: { message: string; code?: string } | null }) {
+    return fakeClient(
+      (table, filters) => {
+        if (table === 'ai_video_generations' && filters.publisher_id === CALLER) return { data: mediaRow(CALLER, WORKSPACE), error: null }
+        if (table === 'ad_test_videos' && filters.video_generation_id === MEDIA) {
+          return { data: over.testVideo ? { id: TEST_VIDEO, client_workspace_id: WORKSPACE } : null, error: null }
+        }
+        if (table === 'client_workspaces' && filters.id === WORKSPACE) return { data: { ...workspaceRow(CALLER), id: WORKSPACE }, error: null }
+        return { data: null, error: null }
+      },
+      undefined,
+      (table) => (table === 'ad_check_runs' ? { error: over.insertError ?? null } : { error: null }),
+    )
+  }
+  const reviewWithAnswer = vi.fn<typeof reviewAdVideo>(async (params) => {
+    await params.onCompletion?.({ content: '{"checks":{}}', costUsd: 0.01, requestId: 'req-1' } as never)
+    return reviewFixture()
+  })
+  const optionsFor = (client: ReturnType<typeof fakeClient>) => ({
+    client: client as unknown as SupabaseClient,
+    actor: { role: 'b2c' as const },
+    review: reviewWithAnswer,
+    loadBrand: async () => brand,
+    prepareVideo: async () => ({ path: '/tmp/ad.mp4', cleanup: async () => undefined }),
+  })
+
+  it('records an MCP check of a test video as an mcp run, with its input, result and raw answer', async () => {
+    const client = traceClient({ testVideo: true })
+    const quoted = await checkAd(CALLER, { mediaId: MEDIA }, optionsFor(client))
+    const result = await checkAd(CALLER, { mediaId: MEDIA, quoteId: quoteIdFrom(quoted.text) }, optionsFor(client))
+    expect(result.error).toBeUndefined()
+    const runs = client.inserts.filter((i) => i.table === 'ad_check_runs')
+    expect(runs).toHaveLength(1)
+    expect(runs[0].row).toMatchObject({
+      ad_test_video_id: TEST_VIDEO,
+      client_workspace_id: WORKSPACE,
+      source: 'mcp',
+      raw_answers: ['{"checks":{}}'],
+      input: expect.objectContaining({ platform: 'tiktok', plan: null, mode: 'ad' }),
+    })
+  })
+
+  it('records nothing for a clip that is not a test video', async () => {
+    const client = traceClient({ testVideo: false })
+    const quoted = await checkAd(CALLER, { mediaId: MEDIA }, optionsFor(client))
+    await checkAd(CALLER, { mediaId: MEDIA, quoteId: quoteIdFrom(quoted.text) }, optionsFor(client))
+    expect(client.inserts.filter((i) => i.table === 'ad_check_runs')).toHaveLength(0)
+  })
+
+  it('a failed or missing trace table leaves the result, the stored quote and the charge as they were', async () => {
+    for (const insertError of [{ message: 'boom' }, { message: 'relation "public.ad_check_runs" does not exist', code: '42P01' }]) {
+      const plain = traceClient({ testVideo: false })
+      const failing = traceClient({ testVideo: true, insertError })
+      const results = []
+      for (const client of [plain, failing]) {
+        const quoted = await checkAd(CALLER, { mediaId: MEDIA }, optionsFor(client))
+        results.push(await checkAd(CALLER, { mediaId: MEDIA, quoteId: quoteIdFrom(quoted.text) }, optionsFor(client)))
+      }
+      expect(results[1].error).toBeUndefined()
+      expect(results[1].text).toBe(results[0].text)
+      expect(failing.quoteRows[0]).toMatchObject({ state: 'done', result_text: plain.quoteRows[0].result_text })
+      const charges = (c: typeof plain) => c.ledger.map(({ type, amount }) => ({ type, amount }))
+      expect(charges(failing)).toEqual(charges(plain))
+    }
+  })
+
+  it('records the automatic make_ad check of a test video as an auto run', async () => {
+    const client = traceClient({ testVideo: true })
+    await reviewStoredAd(client as unknown as SupabaseClient, CALLER, MEDIA, 'tiktok', {
+      review: reviewWithAnswer,
+      loadBrand: async () => brand,
+      prepareVideo: async () => ({ path: '/tmp/ad.mp4', cleanup: async () => undefined }),
+    })
+    expect(client.inserts.filter((i) => i.table === 'ad_check_runs').map((i) => i.row.source)).toEqual(['auto'])
   })
 })
 

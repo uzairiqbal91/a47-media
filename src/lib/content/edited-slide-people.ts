@@ -3,7 +3,7 @@ import sharp from 'sharp'
 import { detectReferenceFaces, type ReferenceFaceBox } from '@/lib/ai/mask-reference-faces'
 import { checkGeneratedFigure, type GeneratedFigureCheck } from '@/lib/content/generated-figure-check'
 import { probeCarouselSlideMedia } from '@/lib/content/extract-carousel-media-layer'
-import { stampAiImageLabel } from '@/lib/content/ai-image-label'
+import { stampAiImageLabel, type AiImageLabelBox } from '@/lib/content/ai-image-label'
 import { AI_IMAGE_LABEL_FAILED_CODE, AI_PERSON_LIKENESS_CODE } from '@/lib/content/no-photo-picture-subject'
 
 /**
@@ -78,6 +78,13 @@ export function editAsksForFaceChange(instruction: unknown): boolean {
     || /\b(?:face[\s-]?swap|change\s+(?:the\s+)?face|different\s+face|new\s+face)\b/.test(text)
 }
 
+/**
+ * ENG-2273 — codes that say what the slide's picture IS (an AI likeness of a real person), not a check measured on its
+ * old pixels: an edit never clears them, on the slide or the deck. Without it the edited slide lost the caption's AI
+ * line and its own hold reason (production `28acad74`, 23 Nov).
+ */
+export const EDIT_KEEPS_SLIDE_CODES: readonly string[] = [AI_PERSON_LIKENESS_CODE]
+
 /** Where the check's record is kept on the edited slide's metadata. */
 export const EDIT_PEOPLE_CHECK_KEY = 'edit_people_check'
 /** The codes the edit itself adds (its own, not inherited), kept on the edit's metadata for stacking. */
@@ -137,6 +144,12 @@ export interface EditPeopleResult {
   record: EditPeopleRecord
 }
 
+/**
+ * ENG-2294 — what a label stamped on an edited slide keeps clear of, in the slide's pixels: the boxes, or how to read
+ * them off the edited picture (only called when a label is stamped; a failure avoids nothing).
+ */
+export type EditLabelAvoid = readonly AiImageLabelBox[] | ((png: Buffer) => Promise<readonly AiImageLabelBox[]>)
+
 export interface EditPeopleDeps {
   detectFaces?: (png: Buffer) => Promise<ReferenceFaceBox[]>
   checkFigure?: (png: Buffer, timeoutMs: number) => Promise<GeneratedFigureCheck>
@@ -187,21 +200,27 @@ function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<
 /**
  * The edited slide's reason codes: its people codes re-decided by this edit, and its old codes less any the deck's QA
  * carried (`deckCodes`: holds and blockers measured on the old pixels), so a later edit to another slide never brings
- * them back. PURE.
+ * them back. A code in `EDIT_KEEPS_SLIDE_CODES` stays. PURE.
  */
 export function editedSlideCodes(before: unknown, people: string[], deckCodes: string[] = []): string[] {
-  return Array.from(new Set([...slideCodes(before).filter((code) => !EDIT_PEOPLE_CODES.includes(code) && !deckCodes.includes(code)), ...people]))
+  const kept = (code: string) => !EDIT_PEOPLE_CODES.includes(code) && (EDIT_KEEPS_SLIDE_CODES.includes(code) || !deckCodes.includes(code))
+  return Array.from(new Set([...slideCodes(before).filter(kept), ...people]))
 }
 
 /**
  * The deck's reason codes after an edit to slide `position`: the version's codes that an UNTOUCHED slide still carries
  * on its record (they describe pixels the edit did not change), plus the edit's own. Codes only the edited slide
  * carried, and deck-level codes no slide record carries, go, as every edit's codes always replaced them: an edit made to
- * fix its slide (a headline overflow, a hard-to-read line) clears that slide's codes. PURE.
+ * fix its slide (a headline overflow, a hard-to-read line) clears that slide's codes. A code in `EDIT_KEEPS_SLIDE_CODES`
+ * the edited slide's record still carries stays too (ENG-2273). PURE.
  */
 export function deckCodesAfterEdit(params: { before: string[]; position: number; slidesAfter: unknown[]; own: string[] }): string[] {
-  const untouched = params.slidesAfter.filter((slide) => Number(record(slide).position) !== params.position)
-  return Array.from(new Set([...params.before.filter((code) => untouched.some((slide) => slideCodes(slide).includes(code))), ...params.own]))
+  const isEdited = (slide: unknown) => Number(record(slide).position) === params.position
+  const untouched = params.slidesAfter.filter((slide) => !isEdited(slide))
+  const edited = params.slidesAfter.filter(isEdited)
+  const stays = (code: string) => untouched.some((slide) => slideCodes(slide).includes(code))
+    || (EDIT_KEEPS_SLIDE_CODES.includes(code) && edited.some((slide) => slideCodes(slide).includes(code)))
+  return Array.from(new Set([...params.before.filter(stays), ...params.own]))
 }
 
 function iou(a: ReferenceFaceBox, b: ReferenceFaceBox): number {
@@ -356,10 +375,12 @@ function intersects(a: ReferenceFaceBox, b: ReferenceFaceBox): boolean {
  * label and `ai_person_likeness` (refused for an API key, the caption's AI line), beside `edited_real_face_changed`.
  * Not in `EDIT_PEOPLE_CODES`: an edit never clears it.
  */
-async function labelRequestedFaceChange(result: EditPeopleResult, faceChangeAsked: boolean | undefined): Promise<EditPeopleResult> {
+async function labelRequestedFaceChange(result: EditPeopleResult, faceChangeAsked: boolean | undefined, labelAvoid?: EditLabelAvoid): Promise<EditPeopleResult> {
   const record = result.record as { mode: string; changed_faces?: number; new_faces?: number }
   if (!faceChangeAsked || record.mode !== 'face_restore' || ((record.changed_faces ?? 0) === 0 && (record.new_faces ?? 0) === 0)) return result
-  const label = await stampAiImageLabel(result.png).catch(() => ({ png: result.png, stamped: false as const }))
+  // ENG-2294 — clear of the slide's words and logo, as on a painted slide (read only now that a label is stamped).
+  const avoid = typeof labelAvoid === 'function' ? await labelAvoid(result.png).catch(() => []) : labelAvoid ?? []
+  const label = await stampAiImageLabel(result.png, { avoid }).catch(() => ({ png: result.png, stamped: false as const }))
   return {
     ...result,
     png: label.stamped ? label.png : result.png,
@@ -383,9 +404,11 @@ export async function checkEditedSlidePeople(params: {
   sketchAsked?: boolean
   /** ENG-2231 — the edit asked to change a person's face (`editAsksForFaceChange`): no face is put back. */
   faceChangeAsked?: boolean
+  /** ENG-2294 — the slide's words and logo, in pixels, for an "AI-generated image" label to keep clear of. */
+  labelAvoid?: EditLabelAvoid
 }): Promise<EditPeopleResult> {
   const startedAt = Date.now()
-  const checked = await labelRequestedFaceChange(await checkEditedSlidePeopleAsDrawn(params), params.faceChangeAsked)
+  const checked = await labelRequestedFaceChange(await checkEditedSlidePeopleAsDrawn(params), params.faceChangeAsked, params.labelAvoid)
   // ENG-2233 PR B — a person drawn because the edit asked for a sketch, on a slide with no real photo: a note when
   // the result reads as drawn artwork. A real photo's slide, a photo-like or unread result, or no time: still held.
   if (!params.sketchAsked || checked.record.mode !== 'person_check' || !checked.reasonCodes.includes(EDITED_PERSON_DRAWN_CODE)) return checked

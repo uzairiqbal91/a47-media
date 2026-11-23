@@ -7,18 +7,18 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import {
-  AD_DURATION_DEFAULT,
   AD_DURATION_MAX,
   AD_DURATION_MIN,
   findAdTemplate,
+  type AdMode,
 } from '@/lib/ads/ad-templates'
 import { findAdStyle } from '@/lib/ads/ad-styles'
 import {
   chooseAdBriefs,
   planAdSet,
   quoteAdPlans,
+  resolveMakeAdRequest,
 } from '@/lib/ads/ads-from-product-link'
-import { clampAdDuration } from '@/lib/ads/plan-ad'
 import { libraryCheckPath } from '@/lib/mcp/library-check-path'
 import { CHAT_MESSAGE_TYPICAL_CENTS, formatUsageDollars, PIECE_MAX_QUOTE_CENTS } from '@/lib/usage/prices'
 import { workspaceLibraryPieceHref } from '@/components/workspace/open-piece-param'
@@ -38,6 +38,11 @@ export type AdAutomationFields = {
   template: string | null
   style: string | null
   durationSec: number | null
+  /**
+   * ENG-2158: `reel` makes make_ad's organic Reel (no offer or shop line, ends on a send line). Saved as
+   * `selection_criteria.ad_mode`, so no column. Missing reads as `ad`, so every older row is unchanged.
+   */
+  mode?: AdMode
 }
 
 export type AutomationOutput =
@@ -46,6 +51,8 @@ export type AutomationOutput =
       type: 'ad'
       confirmedRunCents: number | null
       lastResultId: string | null
+      /** ENG-2158: the saved instruction (`selection_criteria.instruction`). make_ad follows it on every run. */
+      instruction?: string | null
     } & AdAutomationFields)
 
 export type AdAutomationQuote = {
@@ -55,6 +62,8 @@ export type AdAutomationQuote = {
   /** One short line. The same words on the website and in the MCP reply. */
   line: string
   durationSec: number
+  /** ENG-2158: what one run makes, as the line names it. */
+  noun: 'ad' | 'Reel'
 }
 
 type Row = {
@@ -65,7 +74,17 @@ type Row = {
   ad_duration_sec?: unknown
   confirmed_run_cents?: unknown
   last_result_id?: unknown
+  selection_criteria?: unknown
   [key: string]: unknown
+}
+
+function criteriaOf(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+}
+
+/** ENG-2158: only `reel` is a Reel. Anything else, or nothing, is an ad. */
+function adModeOf(value: unknown): AdMode {
+  return value === 'reel' ? 'reel' : 'ad'
 }
 
 function text(value: unknown): string | null {
@@ -95,6 +114,7 @@ export function readAutomationOutput(row: object | null | undefined): Automation
   const record = row as Row | null | undefined
   if (record?.output_type !== 'ad') return { type: 'post' }
   const cents = record.confirmed_run_cents
+  const criteria = criteriaOf(record.selection_criteria)
   return {
     type: 'ad',
     productUrl: text(record.ad_product_url) ?? '',
@@ -103,8 +123,10 @@ export function readAutomationOutput(row: object | null | undefined): Automation
     durationSec: typeof record.ad_duration_sec === 'number' && Number.isInteger(record.ad_duration_sec)
       ? record.ad_duration_sec
       : null,
+    mode: adModeOf(criteria.ad_mode),
     confirmedRunCents: typeof cents === 'number' && Number.isInteger(cents) ? cents : null,
     lastResultId: text(record.last_result_id),
+    instruction: text(criteria.instruction),
   }
 }
 
@@ -113,10 +135,12 @@ export function sameAdFields(left: AdAutomationFields, right: AdAutomationFields
     && left.template === right.template
     && left.style === right.style
     && left.durationSec === right.durationSec
+    && adModeOf(left.mode) === adModeOf(right.mode)
 }
 
 export function makesLabel(output: AutomationOutput): string {
-  return output.type === 'ad' ? 'Makes an ad' : 'Makes a post'
+  if (output.type !== 'ad') return 'Makes a post'
+  return output.mode === 'reel' ? 'Makes a Reel' : 'Makes an ad'
 }
 
 /**
@@ -198,7 +222,7 @@ export function outputFromBody(
 ): { ok: true; output: AutomationOutput; changed: boolean } | { ok: false; error: string } {
   const keys = [
     'output_type', 'product_url', 'ad_product_url', 'template', 'ad_template',
-    'style', 'ad_style', 'duration_sec', 'ad_duration_sec',
+    'style', 'ad_style', 'duration_sec', 'ad_duration_sec', 'ad_mode', 'mode',
   ]
   if (current && !touched(body, keys)) return { ok: true, output: current, changed: false }
 
@@ -233,6 +257,11 @@ export function outputFromBody(
   const durationField = provided(body, ['duration_sec', 'ad_duration_sec'])
   const duration = durationSec(durationField.present ? durationField.value : saved?.durationSec)
   if (!duration.ok) return duration
+  const modeField = provided(body, ['ad_mode', 'mode'])
+  const rawMode = modeField.present ? modeField.value : saved?.mode
+  if (rawMode !== undefined && rawMode !== null && rawMode !== '' && rawMode !== 'ad' && rawMode !== 'reel') {
+    return { ok: false, error: 'Ad mode must be ad or reel.' }
+  }
 
   const next: AutomationOutput = {
     type: 'ad',
@@ -240,8 +269,10 @@ export function outputFromBody(
     template: template.id,
     style: style.id,
     durationSec: duration.durationSec,
+    mode: adModeOf(rawMode),
     confirmedRunCents: current?.type === 'ad' ? current.confirmedRunCents : null,
     lastResultId: current?.type === 'ad' ? current.lastResultId : null,
+    ...(current?.type === 'ad' && current.instruction !== undefined ? { instruction: current.instruction } : {}),
   }
   const previous: AdAutomationFields | null = current?.type === 'ad' ? current : null
   const changed = !previous || !sameAdFields(previous, next)
@@ -264,16 +295,28 @@ export function quotePostAutomation(): { pieceQuoteCents: number; typicalTurnCen
   }
 }
 
-/** The per-run price `make_ad` would quote for these choices. One ad, the saved length or 15 seconds. */
+/**
+ * The per-run price `make_ad` would quote for these choices. One ad, the saved length or 15 seconds.
+ * ENG-2158: a Reel is quoted as make_ad plans it, 15 to 20 seconds, so the run's live price matches.
+ */
 export function quoteAdAutomation(fields: {
   template?: string | null
   style?: string | null
   durationSec?: number | null
+  mode?: AdMode | null
 }): AdAutomationQuote | { ok: false; error: string } {
-  const duration = fields.durationSec == null ? AD_DURATION_DEFAULT : clampAdDuration(fields.durationSec)
+  const reel = fields.mode === 'reel'
+  const request = resolveMakeAdRequest({
+    count: 1,
+    ...(fields.durationSec != null ? { durationSec: fields.durationSec } : {}),
+    ...(reel ? { mode: 'reel' as const } : {}),
+  })
+  if (!request.ok) return { ok: false, error: request.ask }
+  const duration = request.durationSec
   const briefs = chooseAdBriefs({
     count: 1,
     durationSec: duration,
+    ...(reel ? { mode: 'reel' as const } : {}),
     facts: { product: 'Product' },
     ...(fields.template ? { template: fields.template } : {}),
     ...(fields.style ? { style: fields.style } : {}),
@@ -287,8 +330,9 @@ export function quoteAdAutomation(fields: {
     ok: true,
     usageCents: quote.usageCents,
     usageDollars: quote.usageDollars,
-    line: `This ad uses ${quote.usageDollars} each run. Say yes to continue.`,
+    line: `This ${reel ? 'Reel' : 'ad'} uses ${quote.usageDollars} each run. Say yes to continue.`,
     durationSec: duration,
+    noun: reel ? 'Reel' : 'ad',
   }
 }
 

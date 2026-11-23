@@ -14,6 +14,8 @@ import {
   SOURCE_VIDEO_FRAME_UNCONFIRMED,
   SOURCE_VIDEO_FRAME_ON_STORY_SLIDE,
   UNNAMED_PERSON_IN_FRAME,
+  withPictureNotePeople,
+  PICTURE_NOTE_NAMES_PERSON_CODE,
   type CarouselEntityKind,
   type CarouselSubjectRequirement,
 } from './carousel-subject-requirement'
@@ -1155,5 +1157,56 @@ describe('ENG-1893 — a still from the deck\'s own video of the guest it names,
     expect(isSourceVideoStillCandidate({ id: 'video-still-1', sourceUrl: 'https://example.com/a' })).toBe(false)
     expect(isSourceVideoStillCandidate({ id: 'visual-search-image-1', sourceUrl: 'https://youtu.be/abc' })).toBe(false)
     expect(isSourceVideoStillCandidate({ id: 'video-still-1' })).toBe(false)
+  })
+})
+
+describe('ENG-2245 — an editor\'s picture note naming a person makes them the slide\'s named person', () => {
+  const kinds = { 'mattar al tayer': 'person', 'al ittihad road': 'place', 'dubai': 'place', 'elon musk': 'person', 'texas': 'place' } as const
+  // Production 63600abd slide 3: its words name no one; the Fix slides note asks for him.
+  const slide3 = deriveCarouselSubjectRequirements({
+    articleTitle: 'Al Ittihad Road upgrade targets shorter Dubai–Sharjah journeys',
+    articleSummary: 'The ministry tendered phase one of the upgrade.',
+    slides: [{ position: 3, headline: 'Not your whole Dubai–Sharjah drive', body: 'The three-minute target is for key routes in the project area.' }],
+    entityKinds: kinds,
+  })
+  const note = new Map([[3, "a real photo of Mattar Al Tayer, Director-General of Dubai's RTA, at the Al Ittihad Road works"]])
+  const photoOfHim = {
+    candidateId: 'news-photo',
+    analysis: { entities: ['Mattar Al Tayer'], subjects: ['a man in a kandura speaking at a site visit'], depictsIdentifiablePeople: true, prominentPeople: 1 },
+    score: { entityMatch: 0.9, sameEvent: false },
+  }
+
+  it('was generic, so a real photo of the very person asked for was refused', () => {
+    expect(slide3[0].kind).not.toBe('named_person')
+    expect(evaluateCarouselSubjectGate({ requirement: slide3[0], ...photoOfHim })).toMatchObject({ passed: false })
+  })
+
+  it('is now a named-person slide, and a photo of him passes the face check', () => {
+    const [requirement] = withPictureNotePeople(slide3, note, kinds)
+    expect(requirement).toMatchObject({ kind: 'named_person', identityEntities: ['Mattar Al Tayer'], personEntities: ['Mattar Al Tayer'] })
+    expect(requirement.protectedEntities).toContain('Mattar Al Tayer')
+    expect(requirement.reasonCodes).toEqual(expect.arrayContaining(['requires_named_person_photo', PICTURE_NOTE_NAMES_PERSON_CODE]))
+    expect(requirement.reasonCodes).not.toContain('generic_imagery_permitted')
+    expect(evaluateCarouselSubjectGate({ requirement, ...photoOfHim })).toMatchObject({ passed: true })
+    // Someone else's face is still refused: the right person or nothing.
+    expect(evaluateCarouselSubjectGate({ requirement, ...photoOfHim, analysis: { ...photoOfHim.analysis, entities: ['Sheikh Mohammed'] } })).toMatchObject({ passed: false })
+  })
+
+  it('changes nothing for a note that names no person to show, an unclassified deck, or another slide', () => {
+    expect(withPictureNotePeople(slide3, new Map([[3, "Elon Musk's factory in Texas"]]), kinds)).toEqual(slide3)
+    expect(withPictureNotePeople(slide3, new Map([[3, 'Elon Musk at the plant, no people in the background']]), kinds)).toEqual(slide3)
+    expect(withPictureNotePeople(slide3, note, undefined)).toEqual(slide3)
+    expect(withPictureNotePeople(slide3, new Map([[4, note.get(3)!]]), kinds)).toEqual(slide3)
+  })
+
+  it('adds the note\'s person to a slide that already names people, once', () => {
+    const named = deriveCarouselSubjectRequirements({
+      articleTitle: 'RTA update',
+      articleSummary: 'Mattar Al Tayer and Elon Musk met.',
+      slides: [{ position: 3, headline: 'Mattar Al Tayer met Elon Musk', body: 'They toured the works.' }],
+      entityKinds: kinds,
+    })
+    const [requirement] = withPictureNotePeople(named, note, kinds)
+    expect(requirement.identityEntities!.filter((name) => carouselEntityKey(name) === carouselEntityKey('Mattar Al Tayer'))).toHaveLength(1)
   })
 })

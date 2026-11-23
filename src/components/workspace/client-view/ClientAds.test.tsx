@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ClientAds } from './ClientAds'
-import type { BrandAd } from '@/lib/workspace/brand-ads'
+import type { BrandAd, BrandImage } from '@/lib/workspace/brand-ads'
 
 const WS = 'ws-1'
 const ad = (over: Partial<BrandAd> = {}): BrandAd => ({
@@ -98,5 +98,59 @@ describe('ClientAds (ENG-2116)', () => {
     await user.click(screen.getByRole('button', { name: /^Post$/ }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
     expect(JSON.parse(fetchMock.mock.calls[1][1].body).draft.settings.tiktok.privacy).toBe('SELF_ONLY')
+  })
+})
+
+describe('ClientAds pictures (ENG-2202)', () => {
+  const picture: BrandImage = {
+    id: 'img-1', createdAt: '2026-11-23T10:00:00Z', prompt: 'A bottle on a desk',
+    viewUrl: 'https://signed/img.webp', downloadUrl: 'https://signed/img.webp?download', postable: true,
+  }
+
+  it('shows the brand\'s pictures with a download link; no Post while posting is off', () => {
+    render(<ClientAds workspaceId={WS} ads={[]} images={[picture]} canPost={false} connectedPlatforms={['instagram']} />)
+    expect(screen.getByRole('heading', { name: 'Pictures' })).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: 'A bottle on a desk' })).toHaveAttribute('src', 'https://signed/img.webp')
+    expect(screen.getByRole('link', { name: /Download/ })).toHaveAttribute('href', 'https://signed/img.webp?download')
+    expect(screen.queryByText(/No ads yet/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Post/ })).not.toBeInTheDocument()
+  })
+
+  it('posts a picture to Instagram through the brand pictures route, and shows it posting, then posted', async () => {
+    fetchMock
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ posts: [], caption: '' }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ posts: [{ platform: 'instagram', attempt_id: 'a1', status: 'uploading', url: null, error_message: null }], refused: [] }) })
+    const user = userEvent.setup()
+    render(<ClientAds workspaceId={WS} ads={[]} images={[picture]} canPost connectedPlatforms={['instagram', 'youtube']} />)
+    await user.click(screen.getByRole('button', { name: /Post this picture/ }))
+    // YouTube takes no pictures, so it is not offered.
+    expect(screen.queryByRole('checkbox', { name: /YouTube/ })).not.toBeInTheDocument()
+    await user.click(await screen.findByRole('checkbox', { name: /Instagram/ }))
+    await user.type(screen.getByRole('textbox', { name: /Caption/ }), 'Cold for 24 hours')
+    await user.click(screen.getByRole('button', { name: /^Post$/ }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    const [url, init] = fetchMock.mock.calls[1]!
+    expect(url).toBe(`/api/w/${WS}/images/img-1/social`)
+    expect(JSON.parse(init.body)).toEqual({ caption: 'Cold for 24 hours', platforms: ['instagram'], tiktokPublic: false })
+    expect(await screen.findByText(/Posting…/)).toBeInTheDocument()
+  })
+
+  it('shows a posted picture\'s link, and a failed one with its reason', async () => {
+    fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({ posts: [
+      { platform: 'instagram', attempt_id: 'a1', status: 'completed', url: 'https://instagram.com/p/1', error_message: null },
+      { platform: 'tiktok', attempt_id: 'a2', status: 'failed', url: null, error_message: 'TikTok refused the photo.' },
+    ], caption: 'Kept caption' }) })
+    const user = userEvent.setup()
+    render(<ClientAds workspaceId={WS} ads={[]} images={[picture]} canPost connectedPlatforms={['instagram', 'tiktok']} />)
+    await user.click(screen.getByRole('button', { name: /Post this picture/ }))
+    expect(await screen.findByRole('link', { name: 'View on Instagram' })).toHaveAttribute('href', 'https://instagram.com/p/1')
+    expect(screen.getByText(/TikTok: TikTok refused the photo\./)).toBeInTheDocument()
+    expect(screen.getByText(/· Posted/)).toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: /Caption/ })).toHaveValue('Kept caption')
+  })
+
+  it('a picture not saved yet says so', () => {
+    render(<ClientAds workspaceId={WS} ads={[ad()]} images={[{ ...picture, viewUrl: null, downloadUrl: null, postable: false }]} canPost={false} connectedPlatforms={[]} />)
+    expect(screen.getByText(/This picture is still being saved/)).toBeInTheDocument()
   })
 })

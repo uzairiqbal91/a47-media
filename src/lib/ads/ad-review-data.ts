@@ -9,6 +9,8 @@ import {
   studioObjectPathFromPublicUrl,
   videoObjectPathForSign,
 } from '@/lib/storage/studio-signed-playback'
+import { latestMarks, type AuditRun, type CheckMark } from './ad-review-audit'
+import { isMissingSchema } from './ad-review-trace'
 import { buildHowItWasMade, type HowItWasMade, type MadeClip } from './ad-review-made'
 import { adPlanIdOf, loadAdPlanBody } from './saved-ad-plan'
 import { AD_REVIEW_BRANDS, AD_VERDICTS, type AdReviewBrandCategory, type AdReviewRecord, type AdTestVideo, type AdVerdict } from './ad-review-view'
@@ -258,11 +260,18 @@ export interface AdCheckRun {
   input: unknown
   result: unknown
   rawAnswers: string[]
+  /** ENG-2265 — where the run came from. Null when not recorded (before ENG-2265's migration). */
+  source: CheckRunSource | null
 }
+
+export type CheckRunSource = 'rerun' | 'mcp' | 'auto'
+const SOURCES: readonly string[] = ['rerun', 'mcp', 'auto']
 
 export type AdCheckRuns = { available: true; runs: AdCheckRun[] } | { available: false; runs: [] }
 
 const RUN_COLUMNS = 'id, created_at, check_version, prompt_hash, model, cost_usd, attempts, input, result, raw_answers'
+/** ENG-2265 — `source` exists only after its migration; without it the runs are read as before. */
+const RUN_COLUMNS_WITH_SOURCE = `${RUN_COLUMNS}, source`
 
 interface DbRun {
   id: string
@@ -275,6 +284,7 @@ interface DbRun {
   input: unknown
   result: unknown
   raw_answers: unknown
+  source?: string | null
 }
 
 /**
@@ -282,17 +292,15 @@ interface DbRun {
  * missing (production before its migration) or the read fails, the page still loads and says so.
  */
 export async function loadCheckRuns(service: SupabaseClient, videoId: string): Promise<AdCheckRuns> {
-  const { data, error } = await service
-    .from('ad_check_runs')
-    .select(RUN_COLUMNS)
-    .eq('ad_test_video_id', videoId)
-    .order('created_at', { ascending: false })
-    .limit(50)
+  const read = (columns: string) =>
+    service.from('ad_check_runs').select(columns).eq('ad_test_video_id', videoId).order('created_at', { ascending: false }).limit(50)
+  let { data, error } = await read(RUN_COLUMNS_WITH_SOURCE)
+  if (error && isMissingSchema(error)) ({ data, error } = await read(RUN_COLUMNS))
   if (error) {
     console.error('[ad-review] check runs read failed, showing the page without them:', error.message)
     return { available: false, runs: [] }
   }
-  const runs = ((data ?? []) as DbRun[]).map((r) => ({
+  const runs = ((data ?? []) as unknown as DbRun[]).map((r) => ({
     id: r.id,
     createdAt: r.created_at,
     checkVersion: r.check_version,
@@ -303,8 +311,71 @@ export async function loadCheckRuns(service: SupabaseClient, videoId: string): P
     input: r.input,
     result: r.result,
     rawAnswers: Array.isArray(r.raw_answers) ? r.raw_answers.filter((a): a is string => typeof a === 'string') : [],
+    source: r.source && SOURCES.includes(r.source) ? (r.source as CheckRunSource) : null,
   }))
   return { available: true, runs }
+}
+
+/** ENG-2265 — the newest Right / Wrong mark per (run, check). `not_set_up`: the table is missing. */
+export type CheckMarks = { state: 'ok'; marks: Map<string, CheckMark> } | { state: 'not_set_up' | 'error'; marks: Map<string, CheckMark> }
+
+const MARK_COLUMNS = 'ad_check_run_id, check_id, verdict, note, reviewer_id, created_at'
+
+interface DbMark {
+  ad_check_run_id: string
+  check_id: string
+  verdict: string
+  note: string | null
+  reviewer_id: string | null
+  created_at: string
+}
+
+async function readMarks(service: SupabaseClient, runIds: string[] | null): Promise<CheckMarks> {
+  let q = service.from('ad_check_verdicts').select(MARK_COLUMNS).order('created_at', { ascending: false }).limit(5000)
+  if (runIds) {
+    if (runIds.length === 0) return { state: 'ok', marks: new Map() }
+    q = q.in('ad_check_run_id', runIds)
+  }
+  const { data, error } = await q
+  if (error) {
+    const missing = isMissingSchema(error)
+    console.error(`[ad-review] check marks ${missing ? 'table is missing' : 'read failed'}:`, error.message)
+    return { state: missing ? 'not_set_up' : 'error', marks: new Map() }
+  }
+  const rows = (data ?? []) as DbMark[]
+  const names = await reviewerNames(service, rows.flatMap((r) => (r.reviewer_id ? [r.reviewer_id] : [])))
+  return {
+    state: 'ok',
+    marks: latestMarks(rows.map((r) => ({ ...r, reviewerName: r.reviewer_id ? (names.get(r.reviewer_id) ?? null) : null }))),
+  }
+}
+
+/** The marks on these runs (one video's page). */
+export function loadCheckMarks(service: SupabaseClient, runIds: string[]): Promise<CheckMarks> {
+  return readMarks(service, runIds)
+}
+
+/** ENG-2265 — every run's result and every mark, for the audit summary on the list page. */
+export type AuditData =
+  | { state: 'ok'; runs: AuditRun[]; marks: Map<string, CheckMark> }
+  | { state: 'not_set_up' | 'error'; runs: AuditRun[]; marks: Map<string, CheckMark> }
+
+export async function loadAuditData(service: SupabaseClient): Promise<AuditData> {
+  const [{ data, error }, marks] = await Promise.all([
+    service.from('ad_check_runs').select('id, check_version, result').order('created_at', { ascending: false }).limit(5000),
+    readMarks(service, null),
+  ])
+  if (error) {
+    const missing = isMissingSchema(error)
+    console.error(`[ad-review] audit runs ${missing ? 'table is missing' : 'read failed'}:`, error.message)
+    return { state: missing ? 'not_set_up' : 'error', runs: [], marks: new Map() }
+  }
+  const runs = ((data ?? []) as Array<{ id: string; check_version: number; result: unknown }>).map((r) => ({
+    id: r.id,
+    checkVersion: r.check_version,
+    result: r.result,
+  }))
+  return marks.state === 'ok' ? { state: 'ok', runs, marks: marks.marks } : { state: marks.state, runs, marks: new Map() }
 }
 
 /**

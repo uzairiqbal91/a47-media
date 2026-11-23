@@ -303,10 +303,10 @@ describe('photo card', () => {
     expect(readOpening({ prompt: 'p', kind: 'save', mode: 'pick' })).toBeNull()
   })
 
-  it('a video start carries the brand; an image start and a save do not', () => {
+  it('a video and (ENG-2202) an image start carry the brand; a save does not', () => {
     const base = { prompt: 'p', cents: 120, imageId: 'img', photoToken: 'tok', dropped: false, brand: { workspaceId: BRAND } }
     expect(generateArgs({ ...base, kind: 'video' })).toMatchObject({ workspaceId: BRAND, confirmedUsageCents: 120 })
-    expect(generateArgs({ ...base, kind: 'image' })).toEqual({ prompt: 'p', references: [{ id: 'img' }] })
+    expect(generateArgs({ ...base, kind: 'image' })).toEqual({ workspaceId: BRAND, prompt: 'p', references: [{ id: 'img' }] })
     expect(generateArgs({ ...base, kind: 'save' })).toBeNull()
   })
 

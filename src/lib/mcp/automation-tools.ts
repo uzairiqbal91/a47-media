@@ -72,6 +72,8 @@ const automationId = z.uuid().describe('The automation id.')
 
 const scheduleType = z.enum(['hourly', 'daily', 'weekly'])
 const scheduleDays = z.array(z.number().int().min(0).max(6))
+const AD_MODE_FIELD = "Ad automations only. 'reel' makes an organic Reel with no offer or shop link, ending on a send line. A47 staff only."
+const adMode = z.enum(['ad', 'reel'])
 
 function textResult(text: string, isError = false): ToolResult {
   return isError
@@ -125,7 +127,7 @@ async function adRunConfirmLine(
 ): Promise<AdRunQuote> {
   const { data, error } = await service
     .from('automations')
-    .select('output_type, ad_template, ad_style, ad_duration_sec, client_workspace_id')
+    .select('output_type, ad_template, ad_style, ad_duration_sec, selection_criteria, client_workspace_id')
     .eq('id', automationId)
     .maybeSingle()
   if (error) throw new Error(error.message)
@@ -234,6 +236,7 @@ export async function runAutomationTool(
             template: typeof args.template === 'string' ? args.template : null,
             style: typeof args.style === 'string' ? args.style : null,
             durationSec: typeof args.duration_sec === 'number' ? args.duration_sec : null,
+            adMode: args.ad_mode === 'reel' ? 'reel' : args.ad_mode === 'ad' ? 'ad' : null,
             confirmSpend: args.confirm_spend === true,
           }),
         })
@@ -255,6 +258,7 @@ export async function runAutomationTool(
         if (passed(args, 'template')) body.template = args.template
         if (passed(args, 'style')) body.style = args.style
         if (passed(args, 'duration_sec')) body.duration_sec = args.duration_sec
+        if (passed(args, 'ad_mode')) body.ad_mode = args.ad_mode
         if (passed(args, 'confirm_spend')) body.confirm_spend = args.confirm_spend
         const response = await updateAutomation({
           userId,
@@ -416,6 +420,7 @@ export function registerAutomationTools(
         + 'If you leave it out, the brand website is used. If the brand has neither, nothing is created and nothing is charged. '
         + 'Template, style and length are optional '
         + '(Seedance 2.5, 9:16, 15 seconds, and the category picks the template and style when you leave them out). '
+        + 'Each ad run follows the instruction when one is saved: who is on camera, the setting, music, shot order and what never to show. '
         + 'An ad returns its per-run price and saves nothing until confirm_spend is true. '
         + 'Name defaults to "Untitled automation". Schedule defaults to daily at 09:00. '
         + 'Weekly defaults to weekdays. Evergreen beat defaults to off. '
@@ -423,7 +428,7 @@ export function registerAutomationTools(
         + `Status defaults to active. Pass paused to leave it off. The reply includes automation_url.${SHARED}`,
       inputSchema: z.object({
         workspace_id: workspaceId,
-        instruction: z.string().max(10000).optional().describe('What a post run should make. Required for a post.'),
+        instruction: z.string().max(10000).optional().describe('What each run should make. Required for a post. An ad run follows it too.'),
         name: z.string().optional(),
         schedule_type: scheduleType.optional(),
         schedule_time: z.string().optional().describe('HH:MM or HH:MM:SS. Daily and weekly default to 09:00.'),
@@ -436,6 +441,7 @@ export function registerAutomationTools(
         template: z.string().optional().describe('Optional ad template. Leave empty for the category default.'),
         style: z.string().optional().describe('Optional ad style. Leave empty for the category default.'),
         duration_sec: z.number().int().min(6).max(30).optional().describe('Ad length in seconds. Defaults to 15.'),
+        ad_mode: adMode.optional().describe(AD_MODE_FIELD),
         confirm_spend: z.boolean().optional().describe('Required before an ad is saved.'),
       }),
       annotations: { readOnlyHint: false },
@@ -447,7 +453,7 @@ export function registerAutomationTools(
     {
       title: 'Update automation',
       description: 'Edits one automation. Pass only the fields to change. '
-        + 'Changing an ad product link, template, style, length, or switching to an ad, returns the per-run price and saves nothing until confirm_spend is true. '
+        + 'Changing an ad product link, template, style, length or ad_mode, or switching to an ad, returns the per-run price and saves nothing until confirm_spend is true. '
         + `The reply includes automation_url.${SHARED}`,
       inputSchema: z.object({
         workspace_id: workspaceId,
@@ -464,6 +470,7 @@ export function registerAutomationTools(
         template: z.string().nullable().optional(),
         style: z.string().nullable().optional(),
         duration_sec: z.number().int().min(6).max(30).nullable().optional(),
+        ad_mode: adMode.optional().describe(AD_MODE_FIELD),
         confirm_spend: z.boolean().optional(),
       }),
       annotations: { readOnlyHint: false },

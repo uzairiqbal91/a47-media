@@ -2,15 +2,17 @@ import Link from 'next/link'
 import { ArrowLeft } from 'lucide-react'
 import { createServiceClient } from '@/lib/supabase/server'
 import { AdThumb, AiCheckBadge, VerdictBadge } from '@/components/mission-control/ads/AdBits'
+import { AuditSummary } from '@/components/mission-control/ads/AuditSummary'
 import { ReviewTabs } from '@/components/mission-control/ads/ReviewTabs'
-import { latestReviewByVideo, loadReviews, loadTestVideos, signTestVideos } from '@/lib/ads/ad-review-data'
+import { latestReviewByVideo, loadAuditData, loadReviews, loadTestVideos, signTestVideos } from '@/lib/ads/ad-review-data'
 import { fmtUsd, groupTestVideos, parseAiCheck, type AdReviewBrandGroup, type AdReviewRecord, type AdTestVideo } from '@/lib/ads/ad-review-view'
 import { requireStaff } from '../require-staff'
 
 /**
  * `/mission-control/ads/review` — ENG-1891, staff only: our test ad videos (ENG-1832), grouped by
  * test brand, with the AI check, the cost and Andre's latest verdict. A brand with fewer than 3 videos
- * shows "Not made yet" slots, so the page always shows the 9 planned videos.
+ * shows "Not made yet" slots, so the page always shows the 9 planned videos. ENG-2265: above them, the
+ * audit summary ("Was the AI right?"), for one check-list version (`?v=`) and mode (`?mode=`).
  */
 export const dynamic = 'force-dynamic'
 
@@ -80,8 +82,13 @@ function BrandSection({ group, thumbs }: { group: AdReviewBrandGroup; thumbs: Ma
   )
 }
 
-export default async function MissionControlAdReviewPage() {
+export default async function MissionControlAdReviewPage({
+  searchParams,
+}: { searchParams?: Promise<{ v?: string; mode?: string }> } = {}) {
   await requireStaff('mission-control/ads/review')
+  const params = (await searchParams) ?? {}
+  const wantVersion = /^\d{1,3}$/.test(params.v ?? '') ? Number(params.v) : null
+  const wantMode = params.mode === 'reel' ? 'reel' : 'ad'
 
   const service = await createServiceClient()
   let videos: AdTestVideo[] = []
@@ -95,7 +102,7 @@ export default async function MissionControlAdReviewPage() {
     console.error('[mission-control/ads/review] load failed:', error)
     loadError = 'The test videos could not be read. Try again in a minute.'
   }
-  const thumbs = await signTestVideos(service, videos)
+  const [thumbs, audit] = await Promise.all([signTestVideos(service, videos), loadAuditData(service)])
   const groups = groupTestVideos(videos, latest)
   const reviewed = videos.filter((v) => latest.has(v.id)).length
 
@@ -127,7 +134,12 @@ export default async function MissionControlAdReviewPage() {
         {loadError ? (
           <p className="text-sm text-destructive">{loadError}</p>
         ) : (
-          groups.map((g) => <BrandSection key={g.category} group={g} thumbs={thumbs} />)
+          <>
+            <AuditSummary data={audit} version={wantVersion} mode={wantMode} />
+            {groups.map((g) => (
+              <BrandSection key={g.category} group={g} thumbs={thumbs} />
+            ))}
+          </>
         )}
       </div>
     </div>

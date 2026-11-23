@@ -34,6 +34,8 @@ describe('ApiKeysTab', () => {
     expect(await screen.findByText(/No keys yet/)).toBeInTheDocument()
     expect(fetchMock).toHaveBeenCalledWith('/api/api-keys')
     expect(screen.getByText(`${window.location.origin}/api/mcp`)).toBeInTheDocument()
+    // ENG-2304: the same key works on the A47 Media API.
+    expect(screen.getByRole('link', { name: 'A47 Media API' })).toHaveAttribute('href', '/developers#api')
     expect(screen.getByRole('button', { name: 'Claude' })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByRole('button', { name: 'Cursor' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Codex' })).toBeInTheDocument()

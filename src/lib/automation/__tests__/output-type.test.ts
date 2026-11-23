@@ -6,12 +6,14 @@ import {
   adResultUrl,
   automationLinkOrigin,
   automationPageUrl,
+  makesLabel,
   outputFromBody,
   postResultUrl,
   quoteAdAutomation,
   readAutomationOutput,
   resolveAdPage,
   resultUrlFor,
+  sameAdFields,
 } from '@/lib/automation/output-type'
 
 const WS = '22222222-2222-4222-8222-222222222222'
@@ -141,6 +143,79 @@ describe('automation output type', () => {
     expect(reveal.usageCents).toBe(base.usageCents)
     expect(skin.usageCents).toBe(base.usageCents)
     expect(base.usageCents).toBeGreaterThan(0)
+  })
+})
+
+describe('ENG-2158 Reel mode on an ad automation', () => {
+  const reelRow = {
+    output_type: 'ad',
+    ad_product_url: PRODUCT,
+    confirmed_run_cents: 450,
+    selection_criteria: { instruction: 'Hands only. Sift, pour, whisk.', ad_mode: 'reel' },
+  }
+
+  it('reads ad_mode and the instruction from selection_criteria, and anything else is an ad', () => {
+    expect(readAutomationOutput(reelRow)).toMatchObject({
+      type: 'ad',
+      mode: 'reel',
+      instruction: 'Hands only. Sift, pour, whisk.',
+    })
+    expect(readAutomationOutput({ output_type: 'ad', ad_product_url: PRODUCT })).toMatchObject({ mode: 'ad', instruction: null })
+    expect(readAutomationOutput({ output_type: 'ad', selection_criteria: { ad_mode: 'story' } })).toMatchObject({ mode: 'ad' })
+    expect(readAutomationOutput({ output_type: 'ad', selection_criteria: null })).toMatchObject({ mode: 'ad' })
+    expect(readAutomationOutput({ output_type: 'post', selection_criteria: { ad_mode: 'reel' } })).toEqual({ type: 'post' })
+  })
+
+  it('parses ad_mode and mode, keeps the saved one when not mentioned, and refuses anything else', () => {
+    expect(outputFromBody({ output_type: 'ad', product_url: PRODUCT, ad_mode: 'reel' })).toMatchObject({
+      ok: true,
+      output: { mode: 'reel' },
+    })
+    expect(outputFromBody({ output_type: 'ad', product_url: PRODUCT, mode: 'reel' })).toMatchObject({ ok: true, output: { mode: 'reel' } })
+    expect(outputFromBody({ output_type: 'ad', product_url: PRODUCT })).toMatchObject({ ok: true, output: { mode: 'ad' } })
+    expect(outputFromBody({ output_type: 'ad', product_url: PRODUCT, ad_mode: 'story' })).toEqual({
+      ok: false,
+      error: 'Ad mode must be ad or reel.',
+    })
+
+    const current = readAutomationOutput(reelRow)
+    expect(outputFromBody({ name: 'Renamed' }, current)).toEqual({ ok: true, output: current, changed: false })
+    // The website edit sends every ad field but never the mode: the Reel stays a Reel, unchanged.
+    const websiteEdit = outputFromBody({ output_type: 'ad', product_url: PRODUCT, template: null, duration_sec: null }, current)
+    expect(websiteEdit).toMatchObject({ ok: true, changed: false, output: { mode: 'reel', instruction: current.type === 'ad' ? current.instruction : null } })
+    // Switching is a change, so it is quoted again before it is saved.
+    expect(outputFromBody({ ad_mode: 'ad' }, current)).toMatchObject({ ok: true, changed: true, output: { mode: 'ad' } })
+    expect(outputFromBody({ output_type: 'post' }, current)).toEqual({ ok: true, output: { type: 'post' }, changed: true })
+  })
+
+  it('counts the mode as an ad field, and a missing mode is an ad', () => {
+    const base = { productUrl: PRODUCT, template: null, style: null, durationSec: null }
+    expect(sameAdFields(base, { ...base, mode: 'ad' })).toBe(true)
+    expect(sameAdFields({ ...base, mode: 'reel' }, { ...base, mode: 'reel' })).toBe(true)
+    expect(sameAdFields(base, { ...base, mode: 'reel' })).toBe(false)
+  })
+
+  it('says it makes a Reel', () => {
+    expect(makesLabel(readAutomationOutput(reelRow))).toBe('Makes a Reel')
+    expect(makesLabel(readAutomationOutput({ output_type: 'ad' }))).toBe('Makes an ad')
+    expect(makesLabel({ type: 'post' })).toBe('Makes a post')
+  })
+
+  it('quotes a Reel as make_ad plans it: 15 to 20 seconds, and the same price as an ad that long', () => {
+    const reel = quoteAdAutomation({ mode: 'reel' })
+    const ad = quoteAdAutomation({ durationSec: 15 })
+    expect(reel.ok && ad.ok).toBe(true)
+    if (!reel.ok || !ad.ok) return
+    expect(reel).toMatchObject({ durationSec: 15, noun: 'Reel' })
+    expect(reel.line).toBe(`This Reel uses ${reel.usageDollars} each run. Say yes to continue.`)
+    expect(reel.usageCents).toBe(ad.usageCents)
+    expect(ad.noun).toBe('ad')
+    const long = quoteAdAutomation({ mode: 'reel', durationSec: 30 })
+    const short = quoteAdAutomation({ mode: 'reel', durationSec: 6 })
+    expect(long).toMatchObject({ ok: true, durationSec: 20 })
+    expect(short).toMatchObject({ ok: true, durationSec: 15 })
+    const ad20 = quoteAdAutomation({ durationSec: 20 })
+    if (long.ok && ad20.ok) expect(long.usageCents).toBe(ad20.usageCents)
   })
 })
 

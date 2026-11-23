@@ -79,7 +79,12 @@ Rules:
  * ENG-848 (A4) — the version STORED face boxes are filed under: the model and a hash of the prompt
  * and token budget it was asked with. Changing either is a clean miss.
  */
-const DETECTION_MAX_TOKENS = 1024
+/**
+ * ENG-2297 — room for the model's reasoning AND its answer. At 1,024, 20–50% of production scans a day stopped at the
+ * cap mid-reasoning (`finish_reason=length`, 1,018–1,024 tokens) and were thrown away, paid for; the finished ones
+ * reason 275–420 tokens on average and at most ~1,000. The cap is a ceiling, not a spend: an easy picture costs the same.
+ */
+const DETECTION_MAX_TOKENS = 4096
 const DETECTION_CACHE_VERSION = `${GEMINI_FLASH_LATEST_MODEL}#${createHash('sha256')
   .update(`${DETECTION_PROMPT}\n${DETECTION_MAX_TOKENS}`)
   .digest('hex')
@@ -157,9 +162,9 @@ export async function detectReferenceFaces(
         attribution,
       },
     )
-    // gemini-3.8-flash spends this budget on reasoning, so a length stop is a cut-off
-    // reply. jsonrepair would close that fragment into {"faces":[]} and a real face
-    // would look like no face. Raising maxTokens does not help: reasoning is mandatory.
+    // The model spends this budget on reasoning first, so a length stop is a cut-off reply. jsonrepair would close
+    // that fragment into {"faces":[]} and a real face would look like no face: it is refused, never read.
+    // ENG-2297 — the budget is sized so the reasoning finishes (it was 1,024, and half the scans stopped at it).
     if (completion.finishReason !== 'stop') {
       throw new Error(`face detection unfinished (finish_reason=${completion.finishReason ?? 'missing'})`)
     }

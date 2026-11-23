@@ -1,0 +1,263 @@
+/**
+ * @vitest-environment node
+ *
+ * ENG-2158: an ad automation's saved instruction reaches the video. make_ad reads it once into brief
+ * fields that win over the product page, puts the never list in the prompt, and starts the ad unchanged
+ * when the instruction could not be read. A chat call never reads one. ENG-2302: the instruction's shots
+ * are the video's timeline, in place of the template's own.
+ */
+import { describe, expect, it, vi } from 'vitest'
+import type { AdHookRequest } from '@/lib/ads/ad-hook-writer'
+import { withInstructionLines, chooseAdBriefs, planAdSet, type AdProductFacts } from '@/lib/ads/ads-from-product-link'
+import type { InstructionBriefResult } from '@/lib/ads/brief-from-instruction'
+import { makeAd, type MakeAdDeps } from '@/lib/mcp/make-ad'
+import type { McpVideoStartInput } from '@/lib/mcp/video-catalog'
+
+const PRODUCT_URL = 'https://slowgreen.example/products/ceremonial-matcha'
+const IMAGE = 'https://www.allbirds.com/matcha.jpg'
+const INSTRUCTION = 'Instagram only. One 15 second Reel for Slow Green matcha. One shot per step: sift, pour, whisk. '
+  + 'End on the finished bowl. Hands only, no faces. No prices, no shop link. End with: Save it or send it to someone.'
+
+const FACTS: AdProductFacts = {
+  product: 'Slow Green ceremonial matcha',
+  imageUrl: IMAGE,
+  person: 'A woman in a linen apron',
+}
+
+const READ: InstructionBriefResult = {
+  ok: true,
+  brief: {
+    person: 'Hands only',
+    setting: 'A pale wooden kitchen counter',
+    music: 'Soft acoustic guitar, slow tempo',
+    shots: ['Sift the matcha', 'Pour the water', 'Whisk', 'The finished bowl'],
+    avoid: ['faces', 'prices', 'shop link'],
+    send: 'Save it or send it to someone.',
+  },
+}
+
+const staff = async () => ({ role: 'staff' as const })
+
+function harness(read: InstructionBriefResult | null) {
+  const starts: McpVideoStartInput[] = []
+  const saveCaptions = vi.fn(async (_publisherId: string, _id: string, _beats: { role: string; text: string }[]) => {})
+  const readInstruction = vi.fn(async () => read ?? { ok: false as const, reason: 'no_json' })
+  const writeHooks = vi.fn(async (request: AdHookRequest) => ({
+    hooks: request.slots.map(() => null),
+    benefits: request.slots.map(() => []),
+  }))
+  const deps: MakeAdDeps = {
+    readFacts: vi.fn(async () => ({ ok: true as const, facts: FACTS })),
+    chooseBrand: async () => ({ ok: true, workspaceId: null, name: null }),
+    loadBrand: vi.fn(async () => null),
+    loadVoice: vi.fn(async () => ({ voice: { sound: 'Quiet and plain.', avoid: 'No hype.' }, palette: [] })),
+    loadMusic: vi.fn(async () => null),
+    writeHooks,
+    startOne: vi.fn(async (_publisher: string, input: McpVideoStartInput) => {
+      starts.push(input)
+      return { text: 'Video started.', item: { id: `g-${starts.length}`, type: 'video', status: 'processing', title: input.prompt } as never }
+    }),
+    saveCaptions,
+    saveProductImage: vi.fn(async () => ({ ok: true as const, id: '22222222-2222-4222-8222-222222222222' })),
+    queueCheck: vi.fn(async () => true),
+    autoCheckMode: () => 'off' as const,
+    lookupActor: staff,
+    readInstruction,
+  }
+  return { deps, starts, saveCaptions, readInstruction, writeHooks }
+}
+
+function centsFrom(text: string | undefined): number {
+  const match = /confirmedUsageCents: (\d+)/.exec(text ?? '')
+  if (!match) throw new Error(`no quote in: ${text}`)
+  return Number(match[1])
+}
+
+/** Quote, then start with the quoted cents, as an automation run does (it already holds the cents). */
+async function run(read: InstructionBriefResult | null, input: { mode?: 'reel'; instruction?: string; fromChat?: boolean }) {
+  const h = harness(read)
+  const quoted = await makeAd('publisher', { productUrl: PRODUCT_URL, ...input }, h.deps)
+  const quoteRef = /quoteRef: ([0-9a-f]+)\./.exec(quoted.text ?? '')?.[1]
+  const started = await makeAd('publisher', {
+    productUrl: PRODUCT_URL,
+    ...input,
+    confirmedUsageCents: centsFrom(quoted.text),
+    idempotencyKey: 'ad-auto.test-run',
+    // A chat yes carries the quote's ref; an automation confirms its stored price with its run key.
+    ...(input.fromChat && quoteRef ? { quoteRef } : {}),
+  }, h.deps)
+  expect(started.error).toBeUndefined()
+  return { ...h, quoted, started, prompt: h.starts[0]?.prompt ?? '' }
+}
+
+describe('ENG-2158 make_ad follows an automation instruction', () => {
+  it('a Reel takes the instruction\'s person, setting, music and send line, its shots are the timeline, and the prompt carries the never line', async () => {
+    const { prompt, saveCaptions, readInstruction, quoted } = await run(READ, { mode: 'reel', instruction: INSTRUCTION })
+    expect(readInstruction).toHaveBeenCalledWith(INSTRUCTION, { mode: 'reel', workspaceId: null })
+    expect(quoted.text).toMatch(/This Reel would use/)
+    expect(prompt).toContain('Setting: A pale wooden kitchen counter.')
+    // "Hands only" narrows the Reel's cast: no face, and not the page's woman in a linen apron.
+    expect(prompt).toContain('Only hands show. No face.')
+    expect(prompt).not.toContain('linen apron')
+    expect(prompt.toLowerCase()).toContain('soft acoustic guitar')
+    expect(prompt).toContain('0-2s: Shot 1: Sift the matcha. Start mid-action.')
+    expect(prompt).toMatch(/Shot 1: Sift the matcha\..*Shot 2: Pour the water\..*Shot 3: Whisk\..*Shot 4: The finished bowl\./)
+    expect(prompt).not.toContain('Shot order:')
+    expect(prompt).toContain('Ends on the same framing as the opening shot')
+    expect(prompt).toContain('Never show or say: faces, prices, shop link.')
+    const beats = saveCaptions.mock.calls[0]?.[2] ?? []
+    expect(beats.at(-1)).toMatchObject({ role: 'send', text: 'Save it or send it to someone.' })
+  })
+
+  it('costs the same as the ad without an instruction', async () => {
+    const withIt = await run(READ, { mode: 'reel', instruction: INSTRUCTION })
+    const without = await run(null, { mode: 'reel' })
+    expect(centsFrom(withIt.quoted.text)).toBe(centsFrom(without.quoted.text))
+    expect(withIt.starts[0]?.duration).toBe(without.starts[0]?.duration)
+  })
+
+  it('an ad keeps its presenter, takes the setting, and its written lines keep to the never list', async () => {
+    const { prompt, writeHooks } = await run(READ, { instruction: INSTRUCTION })
+    expect(prompt).toContain('Setting: A pale wooden kitchen counter.')
+    // An ad does not read "Hands only" as a cast, so the page's person stays rather than "Hands only".
+    expect(prompt).not.toMatch(/Hands only\. Same face/)
+    expect(prompt).toMatch(/^.*? 0-\d+s: Shot 1: Sift the matcha\..*Shot 2: Pour the water\..*Shot 3: Whisk\..*Shot 4: The finished bowl\./)
+    expect(prompt).not.toContain('Shot order:')
+    expect(prompt).toContain('Never show or say: faces, prices, shop link.')
+    const request = writeHooks.mock.calls[0]?.[0]
+    expect(request?.voice?.avoid).toBe('No hype.; faces, prices, shop link')
+  })
+
+  it('an instruction that could not be read starts the ad exactly as before', async () => {
+    const failedRead = await run({ ok: false, reason: 'timeout' }, { mode: 'reel', instruction: INSTRUCTION })
+    const plain = await run(null, { mode: 'reel' })
+    // Once per make_ad call: the quote and the start. An automation run makes only the start.
+    expect(failedRead.readInstruction).toHaveBeenCalledTimes(2)
+    expect(plain.readInstruction).not.toHaveBeenCalled()
+    expect(failedRead.prompt).toBe(plain.prompt)
+    expect(failedRead.starts[0]?.idempotencyKey).toBe(plain.starts[0]?.idempotencyKey)
+    expect(failedRead.started.text).toBe(plain.started.text)
+  })
+
+  it('a reader that throws is a miss too, never a failed ad', async () => {
+    const h = harness(READ)
+    h.readInstruction.mockRejectedValue(new Error('boom'))
+    const quoted = await makeAd('publisher', { productUrl: PRODUCT_URL, instruction: INSTRUCTION }, h.deps)
+    expect(quoted.error).toBeUndefined()
+    expect(quoted.text).toMatch(/This ad would use/)
+  })
+
+  it('a chat call never reads an instruction, even if one is in the input', async () => {
+    const chat = await run(READ, { instruction: INSTRUCTION, fromChat: true })
+    const plain = await run(null, { fromChat: true })
+    expect(chat.readInstruction).not.toHaveBeenCalled()
+    expect(chat.prompt).not.toBe('')
+    expect(chat.prompt).toBe(plain.prompt)
+  })
+})
+
+describe('withInstructionLines', () => {
+  function plan() {
+    const briefs = chooseAdBriefs({ count: 1, durationSec: 15, facts: FACTS })
+    if (!Array.isArray(briefs)) throw new Error(briefs.error)
+    const planned = planAdSet(briefs)
+    if (!planned.ok) throw new Error(planned.error)
+    return planned.plans[0]!
+  }
+
+  it('leaves a plan alone with nothing to add, and stays inside the prompt cap by cutting the never list from its end', () => {
+    const base = plan()
+    expect(withInstructionLines(base, {})).toBe(base)
+    const roomy = { ...base, prompt: 'x'.repeat(5000 - 60) }
+    const cut = withInstructionLines(roomy, { avoid: ['prices', 'shop link', 'faces', 'health claims', 'detox claims'] })
+    expect(cut.prompt.length).toBeLessThanOrEqual(5000)
+    expect(cut.prompt).toContain('Never show or say: prices, shop link, faces, health claims.')
+    expect(cut.prompt).not.toContain('detox claims')
+    const full = { ...base, prompt: 'x'.repeat(4999) }
+    expect(withInstructionLines(full, { avoid: ['prices'] })).toBe(full)
+  })
+
+  it('ENG-2302: the instruction\'s shots reach the planner through the overrides, for an ad and a Reel', () => {
+    for (const mode of [undefined, 'reel'] as const) {
+      const briefs = chooseAdBriefs({ count: 1, durationSec: 15, mode, facts: FACTS, overrides: { operatorShots: ['Sift the matcha', '  '] } })
+      if (!Array.isArray(briefs)) throw new Error(briefs.error)
+      expect(briefs[0]?.operatorShots).toEqual(['Sift the matcha'])
+      const none = chooseAdBriefs({ count: 1, durationSec: 15, mode, facts: FACTS, overrides: { operatorShots: [] } })
+      if (!Array.isArray(none)) throw new Error(none.error)
+      expect(none[0]).not.toHaveProperty('operatorShots')
+    }
+  })
+})
+
+describe('ENG-2303 make_ad writes the post caption an automation instruction asks for', () => {
+  const WS = '33333333-3333-4333-8333-333333333333'
+  const CAPTION = { rules: 'Who it is for, the stems, one care line.', ending: 'Save it or send it to someone.' }
+  const WITH_CAPTION: InstructionBriefResult = { ok: true, brief: { ...(READ.ok ? READ.brief : {}), caption: CAPTION } }
+
+  async function branded(read: InstructionBriefResult | null, input: { mode?: 'reel'; instruction?: string; fromChat?: boolean }, over: Partial<MakeAdDeps> = {}) {
+    const writePostCaption = vi.fn(async () => true)
+    const saveWorkspace = vi.fn(async () => {})
+    const h = harness(read)
+    Object.assign(h.deps, {
+      chooseBrand: async () => ({ ok: true, workspaceId: WS, name: 'Stem & Sunday' }),
+      saveWorkspace,
+      writePostCaption,
+      ...over,
+    })
+    const quoted = await makeAd('publisher', { productUrl: PRODUCT_URL, ...input }, h.deps)
+    const quoteRef = /quoteRef: ([0-9a-f]+)\./.exec(quoted.text ?? '')?.[1]
+    const started = await makeAd('publisher', {
+      productUrl: PRODUCT_URL,
+      ...input,
+      confirmedUsageCents: centsFrom(quoted.text),
+      idempotencyKey: 'ad-auto.test-run',
+      ...(input.fromChat && quoteRef ? { quoteRef } : {}),
+    }, h.deps)
+    expect(started.error).toBeUndefined()
+    return { ...h, started, writePostCaption: (over.writePostCaption ?? writePostCaption) as typeof writePostCaption }
+  }
+
+  it('with a caption request: written once, after the start, for the new video and its brand, in the brand voice', async () => {
+    const { writePostCaption, starts, started } = await branded(WITH_CAPTION, { mode: 'reel', instruction: INSTRUCTION })
+    // The quote starts nothing and writes nothing; the start writes once.
+    expect(starts).toHaveLength(1)
+    expect(writePostCaption).toHaveBeenCalledOnce()
+    expect(writePostCaption).toHaveBeenCalledWith({
+      generationId: 'g-1',
+      workspaceId: WS,
+      caption: CAPTION,
+      product: FACTS.product,
+      brandName: 'Stem & Sunday',
+      promise: null,
+      send: 'Save it or send it to someone.',
+      voice: { sound: 'Quiet and plain.', avoid: 'No hype.' },
+      avoid: ['faces', 'prices', 'shop link'],
+    })
+    expect(started.item?.id).toBe('g-1')
+  })
+
+  it('without a caption request, a chat call, or a video not filed under the brand: no caption written', async () => {
+    expect((await branded(READ, { mode: 'reel', instruction: INSTRUCTION })).writePostCaption).not.toHaveBeenCalled()
+    expect((await branded(null, { mode: 'reel' })).writePostCaption).not.toHaveBeenCalled()
+    expect((await branded(WITH_CAPTION, { instruction: INSTRUCTION, fromChat: true })).writePostCaption).not.toHaveBeenCalled()
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const unfiled = await branded(WITH_CAPTION, { mode: 'reel', instruction: INSTRUCTION }, {
+      saveWorkspace: vi.fn(async () => { throw new Error('not saved') }),
+    })
+    expect(unfiled.writePostCaption).not.toHaveBeenCalled()
+    quiet.mockRestore()
+  })
+
+  it('a caption write that throws changes neither the video result nor the charge', async () => {
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const failing = await branded(WITH_CAPTION, { mode: 'reel', instruction: INSTRUCTION }, {
+      writePostCaption: vi.fn(async () => { throw new Error('OpenRouter 502') }),
+    })
+    const plain = await branded(READ, { mode: 'reel', instruction: INSTRUCTION })
+    expect(failing.writePostCaption).toHaveBeenCalledOnce()
+    expect(failing.started).toEqual(plain.started)
+    expect(failing.starts[0]?.confirmedUsageCents).toBe(plain.starts[0]?.confirmedUsageCents)
+    expect(failing.starts[0]?.idempotencyKey).toBe(plain.starts[0]?.idempotencyKey)
+    quiet.mockRestore()
+  })
+})

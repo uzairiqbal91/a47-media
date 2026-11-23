@@ -169,6 +169,30 @@ describe('applySeedreamCarouselEdit (ENG-2010)', () => {
     expect(write.qaSnapshot.reasonCodes).toEqual(expect.arrayContaining(['slide_words_hard_to_read', 'seedream_targeted_edit', 'painted_person_without_source']))
     // The older source's cleared hold does not come back.
     expect(write.qaSnapshot.reasonCodes).not.toContain('html_fallback')
+    // ENG-2273 — the per-slide checks are the showing version's, with the edited slide's, never the older source's.
+    expect((write.qaSnapshot as unknown as { slides: unknown }).slides).toEqual(metadata.slides)
+  })
+
+  it('ENG-2273 — a stacked box edit keeps ai_person_likeness when the edited slide still carries it', async () => {
+    const { completeCarouselRenderVariant } = await import('./carousel-render-variants')
+    store.variants.set('s', variant('s', ['a', 'b', 'C']))
+    store.variants.set('r1', variant('r1', ['A1', 'b', 'C'], {
+      is_selected: true,
+      qa_snapshot: { reasonCodes: ['ai_person_likeness'] },
+      render_metadata: { expected_count: 3, slides: [{ position: 1, reason_codes: [] }, { position: 3, reason_codes: ['ai_person_likeness'] }] },
+    }))
+    const editedSlide = { position: 3, reason_codes: ['ai_person_likeness', 'edited_person_drawn'] }
+    store.variants.set('r2', variant('r2', ['a', 'b', 'C3'], {
+      qa_snapshot: { reasonCodes: ['ai_person_likeness', 'seedream_targeted_edit', 'human_review_required', 'edited_person_drawn'] },
+      render_metadata: {
+        expected_count: 3, parent_variant_id: 's', edited_slide_index: 2, instruction: 'change only the background', slides: [{ position: 1 }, editedSlide],
+        edit_reason_codes: ['seedream_targeted_edit', 'human_review_required', 'edited_person_drawn'],
+      },
+    }))
+    expect(await applySeedreamCarouselEdit(client, { editId: 'e11', resultVariantId: 'r2', actorUserId: 'u', waitMs: 0 })).toMatchObject({ status: 'applied' })
+    const write = vi.mocked(completeCarouselRenderVariant).mock.calls.at(-1)![0] as { qaSnapshot: { reasonCodes: string[]; slides: unknown[] } }
+    expect(write.qaSnapshot.reasonCodes).toEqual(expect.arrayContaining(['ai_person_likeness', 'edited_person_drawn']))
+    expect(write.qaSnapshot.slides).toEqual([{ position: 1, reason_codes: [] }, editedSlide])
   })
 
   it('keeps the edit aside when that slide changed meanwhile', async () => {

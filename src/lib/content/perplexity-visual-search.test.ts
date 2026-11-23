@@ -123,6 +123,15 @@ describe('buildVisualSearchPrompt', () => {
     expect(buildVisualSearchPrompt({ ...base, focus: 'broad' })).toContain('Wikimedia Commons')
     expect(event).toContain('Never a stock-photo library')
   })
+
+  it('ENG-2245 — the person angle asks for pages whose main photo is the named people, on any occasion', () => {
+    const person = buildVisualSearchPrompt({ ...base, focus: 'person', protectedEntities: ['Mattar Al Tayer'], eventLabel: 'groundbreaking' })
+    expect(person).toContain('pages whose main photograph shows the named people below')
+    expect(person).toContain('SEARCH ANGLE: pages whose MAIN photograph shows Mattar Al Tayer themselves')
+    expect(person).not.toContain('for this exact event')
+    expect(person).not.toContain('They must show the specific groundbreaking')
+    expect(person).toContain('Never a stock-photo library')
+  })
 })
 
 describe('ENG-891 — the photo desk\'s web search', () => {
@@ -153,6 +162,24 @@ describe('ENG-891 — the photo desk\'s web search', () => {
       { focus: 'entity', status: 'completed', pages: 2 },
       { focus: 'broad', status: 'failed', pages: 0, error: 'broad search down' },
     ])
+  })
+
+  it('ENG-2245 — with named people, a person angle runs first, asked about those people only', async () => {
+    vi.mocked(callOpenRouterWithCitations).mockReset()
+    vi.mocked(extractSourcePhoto).mockReset()
+    vi.mocked(callOpenRouterWithCitations).mockResolvedValue({ content: '', citations: [] })
+    const result = await discoverFocusedVisualSources({
+      articleTitle: 'Al Ittihad Road upgrade', slides: [{ position: 3, headline: 'c' }], requestedImages: 1,
+      protectedEntities: ['Mattar Al Tayer', 'Al Ittihad Road'], people: ['Mattar Al Tayer'],
+    })
+    expect(result.searches?.map((search) => search.focus)).toEqual(['person', 'event'])
+    const prompts = vi.mocked(callOpenRouterWithCitations).mock.calls.map((call) => call[1] as string)
+    expect(prompts[0]).toContain('MAIN photograph shows Mattar Al Tayer themselves')
+    expect(prompts[0]).not.toContain('Al Ittihad Road themselves')
+    // No people: the angles as before.
+    vi.mocked(callOpenRouterWithCitations).mockClear()
+    const plain = await discoverFocusedVisualSources({ articleTitle: 'x', slides: [{ position: 3, headline: 'c' }], requestedImages: 1 })
+    expect(plain.searches?.map((search) => search.focus)).toEqual(['event'])
   })
 
   it('scales to the shortfall: one angle for one or two photos, and stops reading pages once it has enough (review, 1 Oct)', async () => {

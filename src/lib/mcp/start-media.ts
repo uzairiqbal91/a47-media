@@ -509,6 +509,9 @@ export async function startImage(
   const id = (row as { id?: unknown }).id
   const imageStatus = (row as { status?: unknown }).status
   if (typeof id !== 'string') return startText('The image did not start.', true)
+  const startedIds = images
+    .map((image: unknown) => (image && typeof image === 'object' ? (image as { id?: unknown }).id : null))
+    .filter((value: unknown): value is string => typeof value === 'string')
   const model = typeof request.body.model === 'string' ? request.body.model : IMAGE_MODEL
   const spent = imageUsagePhrase(model, imageCreditsPerImage(model, typeof request.body.quality === 'string' ? request.body.quality : null))
   const item = generationViewItem({
@@ -519,19 +522,20 @@ export async function startImage(
   })
   const visible = (text: string) => (hideChoiceId ? text.replace(/\n?id:\s*\S+/g, '').trim() : text)
   if (imageStatus === 'failed') {
-    return { text: visible(`The image failed.\n${LINK_NOT_READY}\nid: ${id}`), item }
+    return { text: visible(`The image failed.\n${LINK_NOT_READY}\nid: ${id}`), item, startedIds }
   }
   if (imageStatus === 'completed') {
     const link = await getGenerationLink(publisherId, { kind: 'image', id })
     const preview: MediaLinkResult = {
       text: visible(`Started. This used ${spent}.\n${link.text}`),
       item: link.item ?? item,
+      startedIds,
     }
     if (link.image) preview.image = link.image
     if (link.audio) preview.audio = link.audio
     return preview
   }
-  return { text: visible(`Image started. This used ${spent}.\n${LINK_NOT_READY}\nid: ${id}`), item }
+  return { text: visible(`Image started. This used ${spent}.\n${LINK_NOT_READY}\nid: ${id}`), item, startedIds }
 }
 
 export async function startVideo(

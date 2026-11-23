@@ -1,4 +1,5 @@
 import sharp from 'sharp'
+import { aiImageLabelBox } from './ai-image-label'
 import { describe, expect, it, vi } from 'vitest'
 
 import {
@@ -186,6 +187,37 @@ describe('checkEditedSlidePeople', () => {
     expect(checked.png.equals(result)).toBe(false)
   })
 
+  it('ENG-2294 — the label on an edit asked to change a face keeps clear of the words it is given', async () => {
+    const source = await solid([200, 200, 200])
+    const result = await solid([190, 190, 190])
+    const run = (labelAvoid?: Array<{ x: number; y: number; width: number; height: number }>) => checkEditedSlidePeople({
+      sourceSlide: realPhotoSlide, sourcePng: source, resultPng: result, faceChangeAsked: true,
+      deps: { detectFaces: vi.fn(async () => [face]), checkFigure: vi.fn() },
+      ...(labelAvoid ? { labelAvoid } : {}),
+    })
+    // The words fill the bottom of the 200×250 slide.
+    const words = [{ x: 0, y: 180, width: 200, height: 70 }]
+    const plain = await run()
+    const clear = await run(words)
+    const bottomLeft = aiImageLabelBox(200, 250)
+    const chosen = aiImageLabelBox(200, 250, words)
+    expect(chosen.corner).toBe('top_left')
+    const centre = (box: { x: number; y: number; width: number; height: number }) => [Math.round(box.x + box.width / 2), Math.round(box.y + box.height / 2)] as const
+    // Without the words, the label is bottom-left; with them, it moves to the top and the words' corner is untouched.
+    expect(await pixel(plain.png, ...centre(bottomLeft))).not.toEqual([190, 190, 190])
+    expect(await pixel(clear.png, ...centre(bottomLeft))).toEqual([190, 190, 190])
+    expect(await pixel(clear.png, ...centre(chosen))).not.toEqual([190, 190, 190])
+    // The words can be read off the edited picture instead, only once a label is stamped.
+    const read = vi.fn(async () => words)
+    const readClear = await checkEditedSlidePeople({
+      sourceSlide: realPhotoSlide, sourcePng: source, resultPng: result, faceChangeAsked: true,
+      deps: { detectFaces: vi.fn(async () => [face]), checkFigure: vi.fn() },
+      labelAvoid: read,
+    })
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(await pixel(readClear.png, ...centre(bottomLeft))).toEqual([190, 190, 190])
+  })
+
   it('ENG-2231 — with an area marked, only the marked face is left as changed; the others are put back', async () => {
     const other = { x: 0.05, y: 0.6, width: 0.2, height: 0.2 }
     const checked = await checkEditedSlidePeople({
@@ -306,6 +338,18 @@ describe('checkEditedSlidePeople', () => {
     // A code an untouched slide still carries stays, people codes included.
     expect(deckCodesAfterEdit({ before: [EDITED_PERSON_DRAWN_CODE], position: 2, slidesAfter: [{ position: 1, reason_codes: [EDITED_PERSON_DRAWN_CODE] }], own: [] }))
       .toEqual([EDITED_PERSON_DRAWN_CODE])
+  })
+
+  it('ENG-2273: an edit never clears ai_person_likeness from its slide or the deck', () => {
+    // Production 28acad74: the deck carried the code too, so the edited slide lost it.
+    const before = { reason_codes: ['ai_generated_whole_slide', 'ai_person_likeness', 'artwork_off_copy'] }
+    expect(editedSlideCodes(before, [EDITED_PERSON_DRAWN_CODE], ['ai_person_likeness', 'artwork_off_copy']))
+      .toEqual(['ai_generated_whole_slide', 'ai_person_likeness', EDITED_PERSON_DRAWN_CODE])
+    const slidesAfter = [{ position: 1, reason_codes: [] }, { position: 3, reason_codes: ['ai_person_likeness', EDITED_PERSON_DRAWN_CODE] }]
+    expect(deckCodesAfterEdit({ before: ['ai_person_likeness', 'artwork_off_copy'], position: 3, slidesAfter, own: [EDITED_PERSON_DRAWN_CODE] }))
+      .toEqual(['ai_person_likeness', EDITED_PERSON_DRAWN_CODE])
+    // Only while the edited slide's record still carries it.
+    expect(deckCodesAfterEdit({ before: ['ai_person_likeness'], position: 3, slidesAfter: [{ position: 3, reason_codes: [] }], own: [] })).toEqual([])
   })
 })
 

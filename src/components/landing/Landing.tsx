@@ -346,6 +346,7 @@ export function Landing({ showPricing = false }: { showPricing?: boolean } = {})
             <li><Link href="/contact">Contact</Link></li>
             <li><Link href="/ads">For advertisers</Link></li>
             <li><Link href="/mcp">A47 for Claude and ChatGPT</Link></li>
+            <li><Link href="/developers">Developers</Link></li>
             {showPricing && <li><Link href="/pricing">Pricing</Link></li>}
           </ul></div>
           <div className="col"><h3>Legal</h3><ul>

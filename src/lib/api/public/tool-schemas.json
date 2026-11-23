@@ -1,0 +1,1276 @@
+{
+  "start_video": {
+    "title": "Start a video",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "duration": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30
+        },
+        "ratio": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "resolution": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10
+        },
+        "generateAudio": {
+          "type": "boolean"
+        },
+        "negativePrompt": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "confirmedUsageCents": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000
+        },
+        "references": {
+          "maxItems": 50,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "role": {
+                "type": "string",
+                "enum": [
+                  "first_frame",
+                  "last_frame",
+                  "reference_image",
+                  "reference_video",
+                  "reference_audio"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "role"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "photo": {
+          "type": "object",
+          "properties": {
+            "download_url": {
+              "type": "string",
+              "maxLength": 2000,
+              "format": "uri"
+            },
+            "file_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "mime_type": {
+              "type": "string",
+              "maxLength": 100
+            },
+            "file_name": {
+              "type": "string",
+              "maxLength": 300
+            }
+          },
+          "required": [
+            "download_url",
+            "file_id"
+          ],
+          "additionalProperties": false
+        },
+        "photoToken": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 4000
+        },
+        "referenceChoice": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 12
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 200,
+          "pattern": "^[A-Za-z0-9_.:-]+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "library": {
+          "type": "boolean"
+        },
+        "planId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "prompt"
+      ]
+    }
+  },
+  "estimate_video_cost": {
+    "title": "Estimate video cost",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "duration": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30
+        },
+        "ratio": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "resolution": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10
+        },
+        "generateAudio": {
+          "type": "boolean"
+        },
+        "negativePrompt": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "confirmedUsageCents": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000
+        },
+        "references": {
+          "maxItems": 50,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "role": {
+                "type": "string",
+                "enum": [
+                  "first_frame",
+                  "last_frame",
+                  "reference_image",
+                  "reference_video",
+                  "reference_audio"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "role"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "photo": {
+          "type": "object",
+          "properties": {
+            "download_url": {
+              "type": "string",
+              "maxLength": 2000,
+              "format": "uri"
+            },
+            "file_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "mime_type": {
+              "type": "string",
+              "maxLength": 100
+            },
+            "file_name": {
+              "type": "string",
+              "maxLength": 300
+            }
+          },
+          "required": [
+            "download_url",
+            "file_id"
+          ],
+          "additionalProperties": false
+        },
+        "photoToken": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 4000
+        },
+        "referenceChoice": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 12
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 200,
+          "pattern": "^[A-Za-z0-9_.:-]+$"
+        }
+      },
+      "required": [
+        "prompt"
+      ]
+    }
+  },
+  "list_video_models": {
+    "title": "List video models",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {}
+    }
+  },
+  "start_image": {
+    "title": "Start an image",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "shape": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "quality": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4
+        },
+        "references": {
+          "maxItems": 14,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "photo": {
+          "type": "object",
+          "properties": {
+            "download_url": {
+              "type": "string",
+              "maxLength": 2000,
+              "format": "uri"
+            },
+            "file_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "mime_type": {
+              "type": "string",
+              "maxLength": 100
+            },
+            "file_name": {
+              "type": "string",
+              "maxLength": 300
+            }
+          },
+          "required": [
+            "download_url",
+            "file_id"
+          ],
+          "additionalProperties": false
+        },
+        "photoToken": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 4000
+        },
+        "referenceChoice": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 12
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 200,
+          "pattern": "^[A-Za-z0-9_.:-]+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "library": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "prompt"
+      ]
+    }
+  },
+  "start_speech": {
+    "title": "Start a voice reading",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "voiceId": {
+          "type": "string"
+        },
+        "confirmedUsageCents": {
+          "type": "number"
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "list_voices": {
+    "title": "List voices",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {}
+    }
+  },
+  "start_sound_scene": {
+    "title": "Start a sound scene",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 3000
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 200,
+          "pattern": "^[A-Za-z0-9_.:-]+$"
+        }
+      },
+      "required": [
+        "prompt"
+      ]
+    }
+  },
+  "list_ad_templates": {
+    "title": "List ad templates",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "goal": {
+          "type": "string",
+          "enum": [
+            "awareness",
+            "sales",
+            "leads"
+          ]
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "skincare-beauty",
+            "food-drink",
+            "fashion-footwear",
+            "any"
+          ]
+        },
+        "audience": {
+          "type": "string",
+          "enum": [
+            "cold",
+            "warm"
+          ]
+        },
+        "needs": {
+          "type": "string",
+          "enum": [
+            "show-texture",
+            "show-result",
+            "explain-it",
+            "look-good"
+          ]
+        },
+        "cast": {
+          "type": "string",
+          "enum": [
+            "none",
+            "hands only",
+            "one person",
+            "two people"
+          ]
+        }
+      }
+    }
+  },
+  "plan_ad": {
+    "title": "Plan an ad",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "ad",
+            "reel"
+          ]
+        },
+        "template": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "style": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "product": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "problem": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "hook": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "offer": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "cta": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "claim": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "goal": {
+          "type": "string",
+          "enum": [
+            "awareness",
+            "sales",
+            "leads"
+          ]
+        },
+        "styleSetId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "person": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "setting": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "durationSec": {
+          "type": "integer",
+          "minimum": 6,
+          "maximum": 120
+        },
+        "hookPattern": {
+          "type": "string",
+          "enum": [
+            "H1",
+            "H2",
+            "H3",
+            "H4",
+            "H5",
+            "H6",
+            "H7",
+            "H8",
+            "H9"
+          ]
+        },
+        "personImage": {
+          "type": "boolean"
+        },
+        "productImage": {
+          "type": "boolean"
+        },
+        "shots": {
+          "minItems": 1,
+          "maxItems": 40,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "startSec": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 120
+              },
+              "endSec": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 120
+              },
+              "action": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 300
+              },
+              "camera": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "onScreen": {
+                "type": "string",
+                "maxLength": 120
+              },
+              "image": {
+                "type": "string",
+                "enum": [
+                  "person",
+                  "product"
+                ]
+              }
+            },
+            "required": [
+              "startSec",
+              "endSec",
+              "action",
+              "camera"
+            ]
+          }
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "skincare-beauty",
+            "food-drink",
+            "fashion-footwear",
+            "any"
+          ]
+        },
+        "promise": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "rehook": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "send": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "music": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "enhance": {
+          "type": "boolean"
+        },
+        "quoteId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "confirmedUsageCents": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000
+        },
+        "workspaceId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "template",
+        "product",
+        "goal"
+      ]
+    }
+  },
+  "make_ad": {
+    "title": "Make an ad",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "productUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3
+        },
+        "durationSec": {
+          "type": "integer",
+          "minimum": 6,
+          "maximum": 30
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "ad",
+            "reel"
+          ]
+        },
+        "template": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "style": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "confirmedUsageCents": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 180,
+          "pattern": "^[A-Za-z0-9_.:-]+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "hooks": {
+          "minItems": 1,
+          "maxItems": 3,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        "quoteRef": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{16}(?:[0-9a-f]{8})?$"
+        },
+        "benefits": {
+          "minItems": 1,
+          "maxItems": 3,
+          "type": "array",
+          "items": {
+            "maxItems": 2,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "offer": {
+          "description": "The offer, word for word as the person gave it (for example \"20% off this week\"). It goes on the ad and its end card. Never make one up; leave it out when they gave none.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 90
+        }
+      },
+      "required": [
+        "productUrl"
+      ]
+    }
+  },
+  "check_ad": {
+    "title": "Check an ad",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "adId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "mediaId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "platform": {
+          "type": "string",
+          "enum": [
+            "tiktok",
+            "reels",
+            "shorts",
+            "meta_feed"
+          ]
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "ad",
+            "reel"
+          ]
+        },
+        "confirmedUsageCents": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000
+        },
+        "quoteId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      }
+    }
+  },
+  "resize_ad": {
+    "title": "Resize an ad",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "mediaId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "aspectRatio": {
+          "type": "string",
+          "enum": [
+            "9:16",
+            "1:1",
+            "16:9",
+            "4:5"
+          ]
+        },
+        "upscale": {
+          "type": "boolean"
+        },
+        "confirmedUsageCents": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000
+        },
+        "quoteId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      }
+    }
+  },
+  "my_brand": {
+    "title": "My brand",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "includeVoiceGuide": {
+          "type": "boolean"
+        },
+        "colors": {
+          "type": "object",
+          "properties": {
+            "primary": {
+              "type": "string"
+            },
+            "secondary": {
+              "type": "string"
+            },
+            "accent": {
+              "type": "string"
+            },
+            "background": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            }
+          }
+        },
+        "fonts": {
+          "type": "object",
+          "properties": {
+            "heading": {
+              "type": "string",
+              "maxLength": 100
+            },
+            "body": {
+              "type": "string",
+              "maxLength": 100
+            },
+            "accent": {
+              "type": "string",
+              "maxLength": 100
+            }
+          }
+        },
+        "logoUrl": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "addReferenceImage": {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string",
+              "maxLength": 2000
+            },
+            "referenceChoice": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "photoToken": {
+              "type": "string",
+              "maxLength": 4000
+            }
+          }
+        },
+        "narrator": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "reelLook": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "carouselStyle": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "adMusic": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "includeRules": {
+          "type": "boolean"
+        },
+        "checkRules": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "writingLimits": {
+          "type": "object",
+          "properties": {
+            "agree": {
+              "type": "boolean",
+              "const": true
+            },
+            "limitsBasis": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "maxSentenceWords": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "maxParagraphSentences": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "maxParagraphWords": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "forbidBodyQuestions": {
+              "type": "boolean"
+            },
+            "forbidBodyExclamations": {
+              "type": "boolean"
+            },
+            "openingSummaryEnabled": {
+              "type": "boolean"
+            },
+            "openingSummaryBulletCount": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "openingSummaryMaxWordsPerBullet": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "researchPosture": {
+              "type": "string",
+              "enum": [
+                "evergreen",
+                "current_news"
+              ]
+            },
+            "articleMinWords": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "articleMaxWords": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "agree",
+            "limitsBasis"
+          ]
+        },
+        "fileVideos": {
+          "minItems": 1,
+          "maxItems": 10,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        },
+        "fileImages": {
+          "minItems": 1,
+          "maxItems": 10,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        },
+        "voice": {
+          "type": "string",
+          "maxLength": 5000
+        }
+      }
+    }
+  },
+  "list_library_links": {
+    "title": "List library links",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "image",
+            "video",
+            "voice"
+          ]
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10
+        }
+      }
+    }
+  },
+  "get_generation_link": {
+    "title": "Get generation link",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "image",
+            "video",
+            "voice"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ]
+    }
+  },
+  "get_video_job_link": {
+    "title": "Get video job link",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "id"
+      ]
+    }
+  },
+  "get_sound_scene_link": {
+    "title": "Get sound scene link",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "id"
+      ]
+    }
+  },
+  "cancel_generation": {
+    "title": "Cancel a generation",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      }
+    }
+  },
+  "usage_left": {
+    "title": "Usage left",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {}
+    }
+  },
+  "list_workspaces": {
+    "title": "List workspaces",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {}
+    }
+  },
+  "add_brand": {
+    "title": "Add a brand",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "website": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "client",
+            "test"
+          ]
+        }
+      },
+      "required": [
+        "name"
+      ]
+    }
+  },
+  "set_up_brand_voice": {
+    "title": "Set up a brand voice",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "link": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "brandBook": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "answers": {
+          "type": "object",
+          "properties": {
+            "audience": {
+              "type": "string",
+              "maxLength": 600
+            },
+            "sound": {
+              "type": "string",
+              "maxLength": 600
+            },
+            "avoid": {
+              "type": "string",
+              "maxLength": 600
+            }
+          }
+        },
+        "approveVersionId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "revisedGuide": {
+          "type": "string",
+          "maxLength": 60000
+        },
+        "baseVersionNumber": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "workspaceId"
+      ]
+    }
+  },
+  "archive_brand": {
+    "title": "Archive a brand",
+    "inputSchema": {
+      "type": "object",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "confirm": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "workspaceId"
+      ]
+    }
+  }
+}

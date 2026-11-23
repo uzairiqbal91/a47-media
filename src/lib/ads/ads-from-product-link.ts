@@ -15,7 +15,7 @@ import {
 } from '@/lib/ads/ad-templates'
 import { AD_HOOK_PATTERNS, type AdGoal, type AdHookPatternId } from '@/lib/ads/ad-hooks'
 import { findAdStyle } from '@/lib/ads/ad-styles'
-import { clampAdDuration, planAd, planCaptions, type AdBrief, type AdPlan } from '@/lib/ads/plan-ad'
+import { briefCast, clampAdDuration, planAd, planCaptions, type AdBrief, type AdPlan } from '@/lib/ads/plan-ad'
 import type { UgcAdBrief } from '@/lib/ai/ugc-ad-brief'
 import { prepareMcpVideoQuote, type McpVideoQuote } from '@/lib/mcp/video-quote'
 import type { McpVideoStartInput } from '@/lib/mcp/video-catalog'
@@ -254,6 +254,11 @@ export function chooseAdBriefs(input: {
   calm?: boolean
   /** ENG-2227: the brand's own music (saved, or from its brand voice). Without it, each style's own. */
   brandMusic?: AdBrief['brandMusic']
+  /**
+   * ENG-2158: an automation's saved instruction, read into brief fields. They win over the product page.
+   * `send` and `promise` are Reel lines, so an ad leaves them out.
+   */
+  overrides?: AdBriefOverrides
 }): AdBrief[] | { error: string } {
   const look = adLookFor({
     category: input.facts.category,
@@ -267,6 +272,16 @@ export function chooseAdBriefs(input: {
   const claim = optional(input.facts.claim ?? input.claim, 200)
   const productImage = Boolean(input.facts.imageUrl)
   const calmLoud = Boolean(input.calm) && !input.style && look.style === LOUD_STYLE
+  const given = input.overrides ?? {}
+  // Only a Reel reads "Hands only" or "No people at all" as a cast (plan-ad's briefCast). An ad keeps
+  // just the description that is left, so its presenter is never told "Hands only".
+  const givenPerson = reel ? given.person : given.person && briefCast('one person', given.person).person
+  const person = optional(givenPerson, 300) ?? optional(input.facts.person, 300)
+  const setting = optional(given.setting, 120)
+  const music = optional(given.music, 120)
+  const send = reel ? optional(given.send, 120) : undefined
+  const promise = reel ? optional(given.promise, 120) : undefined
+  const operatorShots = (given.operatorShots ?? []).map((shot) => clip(shot, 80)).filter(Boolean)
   return slotsFor(input.count, look, input.facts.category ?? null).map((slot) => {
     const pattern = slot.hookPattern ? AD_HOOK_PATTERNS.find((item) => item.id === slot.hookPattern) : undefined
     const hookFits = pattern?.goals.includes(goal) && pattern.pairsWith.includes(slot.template)
@@ -288,12 +303,37 @@ export function chooseAdBriefs(input: {
       ...(!reel && optional(input.facts.offer, 200) ? { offer: optional(input.facts.offer, 200) } : {}),
       ...(claim ? { claim } : {}),
       ...(!reel && optional(input.facts.cta, 120) ? { cta: optional(input.facts.cta, 120) } : {}),
-      ...(optional(input.facts.person, 300) ? { person: optional(input.facts.person, 300) } : {}),
+      ...(person ? { person } : {}),
+      ...(setting ? { setting } : {}),
+      ...(music ? { music } : {}),
+      ...(send ? { send } : {}),
+      ...(promise ? { promise } : {}),
+      ...(operatorShots.length ? { operatorShots } : {}),
       ...(optional(input.facts.labelText, 80) ? { labelText: optional(input.facts.labelText, 80) } : {}),
       ...(input.styleSetId ? { styleSetId: input.styleSetId } : {}),
       ...(input.brandMusic ? { brandMusic: input.brandMusic } : {}),
     }
   })
+}
+
+/**
+ * ENG-2158: the brief fields an automation's instruction may set. Each wins over the product page.
+ * ENG-2302: `operatorShots` are the instruction's shots; the planner lays them over the timeline.
+ */
+export type AdBriefOverrides = Pick<AdBrief, 'person' | 'setting' | 'music' | 'send' | 'promise' | 'operatorShots'>
+
+/**
+ * ENG-2158: the instruction's never list, as one prompt line. The prompt stays inside PROMPT_MAX: the
+ * list is cut from its end. Only the prompt changes, so the captions, the length and the price stay the
+ * plan's own. ENG-2302: the shots are not listed here; they are the plan's timeline (`operatorShots`).
+ */
+export function withInstructionLines(plan: AdPlan, given: { avoid?: readonly string[] }): AdPlan {
+  let avoid = (given.avoid ?? []).map((item) => clip(item, 80).replace(/[.;,]+$/, '')).filter(Boolean)
+  const lineFor = () => (avoid.length ? `Never show or say: ${avoid.join(', ')}.` : '')
+  while (avoid.length && plan.prompt.length + 1 + lineFor().length > PROMPT_MAX) avoid = avoid.slice(0, -1)
+  const line = lineFor()
+  if (!line) return plan
+  return { ...plan, prompt: `${plan.prompt} ${line}` }
 }
 
 export function withProductAnchor(plan: AdPlan, facts: AdProductFacts): AdPlan {

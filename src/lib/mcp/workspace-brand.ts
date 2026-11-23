@@ -68,6 +68,7 @@ import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { resolveWorkspaceActor, type WorkspaceActorRow } from '@/lib/workspace/resolve-workspace-actor'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 import { fileVideosUnderBrand } from '@/lib/mcp/brand-videos'
+import { fileImagesUnderBrand } from '@/lib/mcp/brand-images'
 import {
   agreeWritingLimits,
   checkBrandRules,
@@ -106,6 +107,8 @@ export type WorkspaceBrandInput = {
   writingLimits?: { agree: true; limitsBasis: string } & WritingLimitsChange
   /** ENG-2136: ids of videos in the caller's own library to move into this brand. Owner or staff, on its own call. */
   fileVideos?: string[]
+  /** ENG-2202: ids of pictures in the caller's own library to move into this brand. Owner or staff, on its own call. */
+  fileImages?: string[]
   voice?: string
 }
 
@@ -142,6 +145,7 @@ export type WorkspaceBrandDeps = {
   analyseStyle?: (service: SupabaseClient, workspaceId: string) => void
   rules?: BrandRulesDeps
   fileVideos?: typeof fileVideosUnderBrand
+  fileImages?: typeof fileImagesUnderBrand
   readAdMusic?: typeof loadSavedAdMusic
   saveAdMusic?: (service: SupabaseClient, brandKitId: string, line: string | null) => Promise<void>
 }
@@ -153,7 +157,7 @@ export const VOICE_WITH_WORKSPACE =
 const REVIEW_ONLY = 'This account can review this brand but not change it. Nothing was changed.'
 const RULES_APART = 'Check the rules and agree the writing limits in their own call, apart from colours, fonts, logo, photos, narrator, reel look, carousel style or ad music. Nothing was changed.'
 const MUSIC_CLEAR = 'none'
-const AD_MUSIC_NOTE = 'The background music this brand\'s ads use: instruments, feel and a rough tempo, never an artist, a song or a well-known track. None saved: its ads pick music that fits its brand voice, or the ad style\'s own. Change it with adMusic, or "none" to clear it.'
+const AD_MUSIC_NOTE = 'The background music this brand\'s ads use: instruments, feel and a rough tempo, never an artist, a song or a well-known track. None saved: its ads use a short mood that fits its brand voice, or the ad style\'s own. A short, plain line is refused as possible copyright less often than a detailed one. Change it with adMusic, or "none" to clear it.'
 
 /** ENG-2227: writes the brand kit's ad music line (null clears it). */
 async function saveBrandAdMusic(service: SupabaseClient, brandKitId: string, line: string | null): Promise<void> {
@@ -161,6 +165,7 @@ async function saveBrandAdMusic(service: SupabaseClient, brandKitId: string, lin
   if (error) throw new Error(`Ad music could not be saved: ${error.message}`)
 }
 const VIDEOS_APART = 'Move videos in their own call, apart from any other change. Nothing was changed.'
+const IMAGES_APART = 'Move pictures in their own call, apart from any other change and from moving videos. Nothing was changed.'
 export const NOTHING_TO_CHANGE = 'Nothing to change: every colour, font, logo, photo, narrator, reel look, carousel style and ad music given was empty. Nothing was changed.'
 const STYLE_UNKNOWN = 'That is not one of this brand\'s carousel style sets. Call my_brand with only workspaceId to see referenceImages.styleSets, then pass an id. A video or reel look is set with reelLook. New sets are made on the Brand screen. Nothing was changed.'
 const STYLE_TWO_NAMES = 'Two of this brand\'s style sets have that name. Pass the id from referenceImages.styleSets instead. Nothing was changed.'
@@ -533,7 +538,9 @@ export async function runWorkspaceBrand(
   if (rulesAsked && lookEdits) return { ok: false, text: RULES_APART }
   const videosAsked = input.fileVideos !== undefined
   if (videosAsked && (lookEdits || rulesAsked)) return { ok: false, text: VIDEOS_APART }
-  if (!lookEdits && !rulesAsked && !videosAsked) {
+  const imagesAsked = input.fileImages !== undefined
+  if (imagesAsked && (lookEdits || rulesAsked || videosAsked)) return { ok: false, text: IMAGES_APART }
+  if (!lookEdits && !rulesAsked && !videosAsked && !imagesAsked) {
     if (asked) return { ok: true, text: NOTHING_TO_CHANGE }
     const text = await readText(service, userId, workspace, input.includeVoiceGuide === true, deps, input.includeRules === true)
     return text ? { ok: true, text } : { ok: false, isError: true, text: 'The brand could not be read just now. Try again.' }
@@ -545,6 +552,7 @@ export async function runWorkspaceBrand(
   if (denial) return denial.status === 503 ? { ok: false, isError: true, text: RETRY } : { ok: false, text: REVIEW_ONLY }
   if (rulesAsked) return runRulesActions(service, userId, workspace, input, deps.rules)
   if (videosAsked) return (deps.fileVideos ?? fileVideosUnderBrand)(service, { userId, workspace, ids: input.fileVideos ?? [] })
+  if (imagesAsked) return (deps.fileImages ?? fileImagesUnderBrand)(service, { userId, workspace, ids: input.fileImages ?? [] })
 
   // Everything is checked, and the logo read, before anything is written.
   const colors: BrandColorOverrides = {}

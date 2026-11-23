@@ -20,8 +20,10 @@ import {
   type AnyCheckId,
 } from '@/lib/ads/ad-review'
 import { loadAdReviewBrand } from '@/lib/ads/ad-review-brand'
+import { recordCheckRun } from '@/lib/ads/record-check-run'
 import { AD_MODES, type AdMode } from '@/lib/ads/ad-templates'
 import { isAllowedClientVideoDownloadUrl } from '@/lib/ai/ai-video-providers'
+import type { OpenRouterCompletion } from '@/lib/ai/openrouter'
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
 import { LINK_NOT_READY, LINK_SERVER_ERROR } from '@/lib/mcp/b2c-media-links'
 import { downloadBoundedVideo, writeStreamCapped } from '@/lib/net/download-bounded-video'
@@ -886,6 +888,23 @@ export class StoredAdUnavailable extends Error {
  * with no quote and no usage charge: A47 pays (Andre, Q32). The model spend is still recorded on the
  * brand's workspace ledger. Any failure throws, so the caller can treat it as unknown, never failed.
  */
+/**
+ * Every completion: kept as the run's raw answer (ENG-2265, for the Ad review trace) and, when the
+ * brand's workspace is known, written to its cost ledger as before.
+ */
+function completionHook(client: SupabaseClient, workspaceId: string | null, publisherId: string, rawAnswers: string[]) {
+  return (completion: OpenRouterCompletion) => {
+    rawAnswers.push(completion.content ?? '')
+    if (!workspaceId) return
+    void recordOpenRouterCost(client, {
+      workspaceId,
+      actorUserId: publisherId,
+      operation: AD_REVIEW_LEDGER_OPERATION,
+      completion,
+    }).catch(() => undefined)
+  }
+}
+
 export async function reviewStoredAd(
   client: SupabaseClient,
   publisherId: string,
@@ -901,23 +920,18 @@ export async function reviewStoredAd(
   const { brand, workspaceId } = await brandFor(client, publisherId, loaded, options.loadBrand)
   const prepare = options.prepareVideo ?? ((clip: OwnedClip) => defaultPrepare(client, clip))
   const prepared = await prepare(loaded)
+  const rawAnswers: string[] = []
   try {
-    return await (options.review ?? reviewAdVideo)({
+    const review = await (options.review ?? reviewAdVideo)({
       videoPath: prepared.path,
       brand,
       platform,
       workspaceId,
-      onCompletion: workspaceId
-        ? (completion) => {
-            void recordOpenRouterCost(client, {
-              workspaceId,
-              actorUserId: publisherId,
-              operation: AD_REVIEW_LEDGER_OPERATION,
-              completion,
-            }).catch(() => undefined)
-          }
-        : undefined,
+      onCompletion: completionHook(client, workspaceId, publisherId, rawAnswers),
     })
+    // ENG-2265 — on an Ad review test video, keep the run's trace. Never throws.
+    if (loaded.source === 'media') await recordCheckRun(client, { clipId: loaded.id, source: 'auto', brand, review, rawAnswers })
+    return review
   } finally {
     await prepared.cleanup().catch(() => undefined)
   }
@@ -1020,21 +1034,13 @@ export async function checkAd(
     const file = await prepare(loaded)
     cleanup = file.cleanup
     const runReview = mode === 'reel' ? (options.reviewReel ?? reviewReelVideo) : (options.review ?? reviewAdVideo)
+    const rawAnswers: string[] = []
     const review: AnyAdReview = await runReview({
       videoPath: file.path,
       brand,
       platform,
       workspaceId,
-      onCompletion: workspaceId
-        ? (completion) => {
-            void recordOpenRouterCost(client, {
-              workspaceId,
-              actorUserId: publisherId,
-              operation: AD_REVIEW_LEDGER_OPERATION,
-              completion,
-            }).catch(() => undefined)
-          }
-        : undefined,
+      onCompletion: completionHook(client, workspaceId, publisherId, rawAnswers),
     })
     // An earlier try of this quote already settled this hold: keep what it kept, charge nothing more.
     const settled = attempt.settledCents != null
@@ -1055,6 +1061,9 @@ export async function checkAd(
     // before the result is stored. A retry then cannot take a second hold on top of this one.
     if (!saved) return text(LINK_SERVER_ERROR, true)
     finished = true
+    // ENG-2265 — on an Ad review test video, keep the run's trace. After the result and charge are
+    // saved, and it never throws, so it can't change either.
+    if (loaded.source === 'media') await recordCheckRun(client, { clipId: loaded.id, source: 'mcp', brand, review, rawAnswers })
     return text(resultText, false, adCheckData(review, settled.chargedCents))
   } catch (error) {
     if (error instanceof AdReviewUnreadable) unreadable = error

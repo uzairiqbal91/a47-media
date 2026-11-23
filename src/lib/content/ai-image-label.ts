@@ -69,6 +69,28 @@ export function composedSlideLabelAvoid(params: {
 }
 
 /**
+ * ENG-2294 — the words and the logo of a PAINTED slide, from its stored record, for a label stamped after the paint (a
+ * box edit's) to keep clear of: the copy block the painter measured (`text_geometry.gaps_px`, the space between the
+ * words and each edge) and the stamped logo's normalized box. A box edit leaves the words where they were painted.
+ * Empty when the record measured neither.
+ */
+export function paintedSlideLabelAvoid(params: { width: number; height: number; slide: unknown }): AiImageLabelBox[] {
+  const record = (value: unknown): Record<string, unknown> => (value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {})
+  const slide = record(params.slide)
+  const gaps = record(record(slide.text_geometry).gaps_px)
+  const [top, left, right, bottom] = [gaps.top, gaps.left, gaps.right, gaps.bottom].map((value) => (typeof value === 'number' && Number.isFinite(value) ? value : null))
+  const words = top !== null && left !== null && right !== null && bottom !== null
+    && params.width - left - right > 0 && params.height - top - bottom > 0
+    ? [{ x: left, y: top, width: params.width - left - right, height: params.height - top - bottom }]
+    : []
+  const logo = record(record(slide.logo_stamp).box)
+  const logoBox = [logo.x, logo.y, logo.width, logo.height].every((value) => typeof value === 'number' && Number.isFinite(value))
+    ? [{ x: Math.round(Number(logo.x) * params.width), y: Math.round(Number(logo.y) * params.height), width: Math.round(Number(logo.width) * params.width), height: Math.round(Number(logo.height) * params.height) }]
+    : []
+  return [...words, ...logoBox]
+}
+
+/**
  * Stamp the label onto a finished slide PNG. Never throws: a label that cannot be drawn leaves the slide as it
  * was and says so (`stamped: false`), so the caller can record it. The slide is still held for a person.
  *

@@ -35,11 +35,14 @@ import {
   quoteAdPlans,
   resolveMakeAdRequest,
   withBrandColours,
+  withInstructionLines,
   withProductAnchor,
   type AdBrandLook,
   type AdProductFacts,
 } from '@/lib/ads/ads-from-product-link'
 import type { AdBrief } from '@/lib/ads/plan-ad'
+import { briefFromInstruction, type InstructionBrief, type InstructionBriefResult } from '@/lib/ads/brief-from-instruction'
+import { saveAutomationPostCaption, type AutomationCaptionJob } from '@/lib/ads/automation-post-caption'
 import {
   adVideoForceFailEnabled,
   productLinkRequestsAdVideoFail,
@@ -94,6 +97,12 @@ export type MakeAdInput = {
    * confirm a stored price with their own run key instead.
    */
   fromChat?: boolean
+  /**
+   * ENG-2158: an automation's saved instruction. Set only by ad automations (never part of the tool
+   * schema). It is read once into brief fields (who is on camera, setting, music, shot order, what never
+   * to show, the closing line) that win over the product page. A failed read starts the ad without them.
+   */
+  instruction?: string
 }
 
 /** ENG-2070: the brand's voice and colours as the ad check reads them. */
@@ -146,6 +155,10 @@ export type MakeAdDeps = {
   loadMusic?: (workspaceId: string | null) => Promise<string | null>
   /** ENG-2217: whether this brand workspace is a test workspace. Default reads client_workspaces.is_test. */
   workspaceIsTest?: (workspaceId: string) => Promise<boolean>
+  /** ENG-2158: reads an automation's instruction into brief fields. Never throws. */
+  readInstruction?: (instruction: string, options: { mode: AdMode; workspaceId: string | null }) => Promise<InstructionBriefResult>
+  /** ENG-2303: writes and saves the post caption an automation's instruction asks for. Never throws. */
+  writePostCaption?: (job: AutomationCaptionJob) => Promise<boolean>
 }
 
 const HEX = /^#[0-9a-fA-F]{6}$/
@@ -420,6 +433,10 @@ async function saveStartedCaptions(
   await saveAdCaptionPlan(service, publisherId, generationId, beats, meta, { endCard, ...(noEndCard ? { noEndCard } : {}) })
 }
 
+async function savePostCaption(job: AutomationCaptionJob): Promise<boolean> {
+  return saveAutomationPostCaption(await createServiceClient(), job)
+}
+
 async function queueStartedCheck(ad: Parameters<QueueCheck>[0]): Promise<boolean> {
   const service = await createServiceClient()
   return enqueueAutoCheck(service, ad)
@@ -507,13 +524,22 @@ export async function makeAd(
   }
 
   const loadMusic = deps.loadMusic ?? defaultLoadMusic
-  const [read, brand, voiceLook, savedMusic] = await Promise.all([
+  const readInstruction = deps.readInstruction ?? ((text: string, options: { mode: AdMode; workspaceId: string | null }) =>
+    briefFromInstruction(text, options))
+  // Only automations set it; a chat call never carries one, even if one slipped into the input.
+  const instruction = input.fromChat ? undefined : input.instruction?.trim()
+  const [read, brand, voiceLook, savedMusic, instructionRead] = await Promise.all([
     readFacts(input.productUrl, publisherId),
     loadBrand(publisherId, workspaceId),
     loadVoice(workspaceId),
     loadMusic(workspaceId),
+    instruction
+      ? readInstruction(instruction, { mode: request.mode ?? 'ad', workspaceId }).catch(() => ({ ok: false as const, reason: 'threw' }))
+      : null,
   ])
   if (!read.ok) return failed(read.message)
+  // ENG-2158: fail open. An instruction that could not be read starts the ad as before, without it.
+  const fromInstruction: InstructionBrief = instructionRead?.ok ? instructionRead.brief : {}
   const imageUrl = read.facts.imageUrl
   if (!imageUrl || !(await urlSafeToFetch(imageUrl))) return failed(NO_PRODUCT_IMAGE)
 
@@ -534,6 +560,15 @@ export async function makeAd(
     style: input.style,
     calm,
     brandMusic: brandAdMusic(savedMusic, voice?.sound),
+    overrides: {
+      ...(fromInstruction.person ? { person: fromInstruction.person } : {}),
+      ...(fromInstruction.setting ? { setting: fromInstruction.setting } : {}),
+      ...(fromInstruction.music ? { music: fromInstruction.music } : {}),
+      ...(fromInstruction.send ? { send: fromInstruction.send } : {}),
+      ...(fromInstruction.promise ? { promise: fromInstruction.promise } : {}),
+      // ENG-2302: the instruction's shots become the timeline, in place of the template's own.
+      ...(fromInstruction.shots?.length ? { operatorShots: fromInstruction.shots } : {}),
+    },
   })
   if (!Array.isArray(briefs)) return failed(briefs.error)
 
@@ -547,7 +582,10 @@ export async function makeAd(
     pageNote: read.facts.pageNote ?? null,
     pageText: read.facts.pageText ?? null,
     claim: claim ?? null,
-    voice,
+    // ENG-2158: the instruction's never list joins the brand's, so the written lines keep to it too.
+    voice: !reel && fromInstruction.avoid?.length
+      ? { ...(voice ?? {}), avoid: [voice?.avoid?.trim(), fromInstruction.avoid.join(', ')].filter(Boolean).join('; ') }
+      : voice,
     slots: briefs.map(hookSlot),
   }
   const given = reel ? null : givenHooks(input.hooks, briefs.length, hookRequest)
@@ -570,7 +608,10 @@ export async function makeAd(
 
   const colours = voiceLook?.palette.length ? voiceLook.palette : brand?.colours ?? []
   const coloured = planned.plans.map((plan, index) =>
-    withProductAnchor(withBrandColours(withBenefitLines(calm ? calmAdPlan(plan) : plan, benefits[index] ?? []), colours), read.facts))
+    withInstructionLines(
+      withProductAnchor(withBrandColours(withBenefitLines(calm ? calmAdPlan(plan) : plan, benefits[index] ?? []), colours), read.facts),
+      { avoid: fromInstruction.avoid },
+    ))
   const quote = quoteAdPlans(coloured)
   if (!quote.ok) return failed(quote.message)
 
@@ -612,6 +653,8 @@ export async function makeAd(
   const started: {
     queued: boolean
     replayed?: boolean
+    brandSaved: boolean
+    brief?: AdBrief
     name: string
     id: string
     cents: number
@@ -687,11 +730,42 @@ export async function makeAd(
     started.push({
       queued,
       ...(replayed ? { replayed } : {}),
+      brandSaved: Boolean(workspaceId) && brandSaved,
+      brief: briefs[index],
       name: quote.jobs[index]?.templateName ?? 'Ad',
       id: result.item.id,
       cents: replayed ? 0 : video.confirmedUsageCents ?? 0,
       item: result.item,
     })
+  }
+
+  // ENG-2303: the post caption the automation's instruction asks for, saved on each started video's post
+  // draft. Text only, after every start: it never blocks, fails or changes the charge of a video.
+  const captionRequest = instruction ? fromInstruction.caption : undefined
+  if (captionRequest && workspaceId) {
+    const writeCaption = deps.writePostCaption ?? savePostCaption
+    for (const job of started) {
+      if (!job.brandSaved) continue
+      try {
+        await writeCaption({
+          generationId: job.id,
+          workspaceId,
+          caption: captionRequest,
+          product: read.facts.product,
+          brandName: chosen.name,
+          promise: job.brief?.promise ?? null,
+          send: job.brief?.send ?? null,
+          voice,
+          avoid: fromInstruction.avoid ?? [],
+        })
+      } catch (error) {
+        console.error('[mcp/make-ad] post caption was not written', {
+          publisherId,
+          id: job.id,
+          message: error instanceof Error ? error.message : 'unknown',
+        })
+      }
+    }
   }
 
   const usedCents = started.reduce((sum, job) => sum + job.cents, 0)

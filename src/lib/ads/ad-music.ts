@@ -12,18 +12,19 @@ import { AD_MUSIC_MAX_CHARS, cleanAdMusic, type AdBrief } from '@/lib/ads/plan-a
 
 /**
  * Tone words and the music each one suggests. The first group the tone matches wins, so the more
- * specific moods come before the broad ones. Instruments, feel and a rough tempo only: never a song,
- * an artist or a well-known track.
+ * specific moods come before the broad ones. ENG-2291: a mood only, with no instruments and no tempo,
+ * because detailed music lines were refused as possible copyright far more often. A line the person
+ * writes (the brief's `music`, the brand's saved line) is used as they wrote it.
  */
 export const AD_VOICE_MUSIC: readonly { words: RegExp; music: string }[] = [
-  { words: /\b(playful|cheeky|fun|quirky|whimsical|silly|goofy|cute)\b/i, music: 'bouncy pizzicato strings and marimba with light percussion, about 110 bpm' },
-  { words: /\b(luxur(?:y|ious)|premium|elegant|sophisticated|refined|timeless|classy)\b/i, music: 'slow, elegant piano with soft strings, about 70 bpm' },
-  { words: /\b(dreamy|moody|late[- ]night|nostalgic|romantic)\b/i, music: 'dreamy bedroom-pop with a low, warm synth pad and soft finger snaps, about 80 bpm' },
-  { words: /\b(calm|soothing|gentle|serene|peaceful|soft|mindful|relaxed)\b/i, music: 'a calm, warm synth pad with soft piano notes, about 70 bpm' },
-  { words: /\b(rugged|outdoorsy|adventurous|rustic|earthy)\b/i, music: 'a driving folk stomp with kick drum, hand claps and bright banjo, about 110 bpm' },
-  { words: /\b(bold|loud|energetic|high[- ]energy|hype|hyped|punchy|vibrant|edgy|exciting|dynamic|confident)\b/i, music: 'punchy, driving drums with hand claps and a bright synth hook, about 120 bpm' },
-  { words: /\b(warm|friendly|cosy|cozy|homely|honest|wholesome|approachable|down[- ]to[- ]earth|caring)\b/i, music: 'warm fingerpicked acoustic guitar with a soft brushed drum, about 90 bpm' },
-  { words: /\b(modern|minimal|minimalist|clean|sleek|smart|witty|clever|techy)\b/i, music: 'a crisp, minimal electronic beat with a soft synth bass, about 100 bpm' },
+  { words: /\b(playful|cheeky|fun|quirky|whimsical|silly|goofy|cute)\b/i, music: 'playful, bouncy instrumental music' },
+  { words: /\b(luxur(?:y|ious)|premium|elegant|sophisticated|refined|timeless|classy)\b/i, music: 'slow, elegant instrumental music' },
+  { words: /\b(dreamy|moody|late[- ]night|nostalgic|romantic)\b/i, music: 'dreamy, mellow instrumental music' },
+  { words: /\b(calm|soothing|gentle|serene|peaceful|soft|mindful|relaxed)\b/i, music: 'calm, gentle instrumental music' },
+  { words: /\b(rugged|outdoorsy|adventurous|rustic|earthy)\b/i, music: 'rugged, upbeat instrumental music' },
+  { words: /\b(bold|loud|energetic|high[- ]energy|hype|hyped|punchy|vibrant|edgy|exciting|dynamic|confident)\b/i, music: 'bold, energetic instrumental music' },
+  { words: /\b(warm|friendly|cosy|cozy|homely|honest|wholesome|approachable|down[- ]to[- ]earth|caring)\b/i, music: 'warm, friendly instrumental music' },
+  { words: /\b(modern|minimal|minimalist|clean|sleek|smart|witty|clever|techy)\b/i, music: 'crisp, minimal instrumental music' },
 ]
 
 /** "no hype", "not bold or loud": a negated word list, as `adVoiceIsCalm` reads it. A comma or "and" ends it. */

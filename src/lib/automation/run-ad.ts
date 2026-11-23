@@ -10,6 +10,7 @@ import { makeAd, type MakeAdDeps } from '@/lib/mcp/make-ad'
 import { chooseAdBrandWorkspace, type AdBrandWorkspace } from '@/lib/mcp/ad-brand-workspace'
 import { readAutomationOutput, type AdAutomationFields } from '@/lib/automation/output-type'
 import { countActiveVideos, maxConcurrentVideos } from '@/lib/ai/video-active-cap'
+import { mcpToolActorForPublisher } from '@/lib/mcp/tool-access'
 import {
   chargeWorkspaceUsage,
   noteWorkspaceOutOfUsageSafely,
@@ -250,7 +251,8 @@ export async function executeAdAutomation(
     name: string
     publisherId: string
     claimedAt: string
-    fields: AdAutomationFields & { confirmedRunCents: number }
+    /** ENG-2158: `instruction` is the saved one. make_ad reads it into the brief on every run. */
+    fields: AdAutomationFields & { confirmedRunCents: number; instruction?: string | null }
     /** From assessAdUsage — used to record paid_by: a47 after a successful start. */
     billing?: WorkspaceBilling
     /** ENG-2243: a retry of a run waiting for a video slot. A brand read error keeps it waiting. */
@@ -305,18 +307,28 @@ export async function executeAdAutomation(
     return { ok: false, videoLimit: true, claimedAt: input.claimedAt, message: adVideoSlotWaitingMessage(limit) }
   }
 
+  const reel = input.fields.mode === 'reel'
+  const instruction = input.fields.instruction?.trim()
   let started: Awaited<ReturnType<typeof makeAd>>
   try {
     started = await run(input.publisherId, {
       productUrl: input.fields.productUrl,
       count: 1,
       ...(input.fields.durationSec != null ? { durationSec: input.fields.durationSec } : {}),
+      ...(reel ? { mode: 'reel' as const } : {}),
       ...(input.fields.template ? { template: input.fields.template } : {}),
       ...(input.fields.style ? { style: input.fields.style } : {}),
+      ...(instruction ? { instruction } : {}),
       confirmedUsageCents: input.fields.confirmedRunCents,
       idempotencyKey: key,
       ...(chosen.workspaceId ? { workspaceId: chosen.workspaceId } : {}),
-    }, { chooseBrand: async () => chosen, ...deps.makeAdDeps })
+    }, {
+      chooseBrand: async () => chosen,
+      // ENG-2158: Reel mode is staff only. The payer may be a client account, so make_ad checks the
+      // automation's owner, the person who saved it as a Reel (create and update check the same person).
+      ...(reel ? { lookupActor: () => mcpToolActorForPublisher(input.ownerUserId, service) } : {}),
+      ...deps.makeAdDeps,
+    })
   } catch (error) {
     const message = 'This ad did not run. The ad could not be started. Nothing was posted.'
     console.error('[automation] ad run failed', error instanceof Error ? error.message : 'unknown')

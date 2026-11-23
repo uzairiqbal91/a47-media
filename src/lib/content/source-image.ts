@@ -110,6 +110,37 @@ export function parseOgImage(html: string, baseUrl: string): string | null {
   return null
 }
 
+/** The words of a person's name a picture must carry: letters and digits, two characters or more, lower case. */
+function nameTokens(name: string): string[] {
+  return name.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').split(/[^\p{L}\p{N}]+/u).filter((token) => token.length >= 2)
+}
+
+/**
+ * ENG-2245 — on a page with no share photo (a profile or leadership page: RTA's "H.E. Mattar Al Tayer" page, a
+ * summit's speaker page), the first in-page `<img>` whose alt text, title or file name carries EVERY word of one of
+ * the people's names: their portrait. Never a logo or an SVG. The face check still confirms who it shows. PURE.
+ */
+export function parseNamedPersonImage(html: string, baseUrl: string, people: readonly string[]): string | null {
+  const wanted = people.map(nameTokens).filter((tokens) => tokens.length >= 2)
+  if (wanted.length === 0) return null
+  for (const tag of html.match(/<img\b[^>]*>/gi) ?? []) {
+    const attr = (name: string) => tag.match(new RegExp(`\\b${name}\\s*=\\s*["']([^"']*)["']`, 'i'))?.[1]?.trim().replace(/&(?:amp|#0*38|#x0*26);/gi, '&') ?? ''
+    const src = attr('src') || attr('data-src')
+    if (!src || /\.svg(?:$|\?)/i.test(src) || /^data:/i.test(src)) continue
+    let file = ''
+    try { file = decodeURIComponent(new URL(src, baseUrl).pathname.split('/').pop() ?? '') } catch { continue }
+    const label = nameTokens(`${attr('alt')} ${attr('title')} ${file}`)
+    if (!wanted.some((tokens) => tokens.every((token) => label.includes(token)))) continue
+    try {
+      const abs = new URL(src, baseUrl)
+      if ((abs.protocol === 'http:' || abs.protocol === 'https:') && !looksLikeLogoUrl(abs.toString())) return abs.toString()
+    } catch {
+      // a malformed src: try the next picture
+    }
+  }
+  return null
+}
+
 /** Max characters of page text kept per photo (caption, alt text, title, description). */
 const MAX_PAGE_TEXT_CHARS = 1200
 
@@ -194,7 +225,12 @@ export async function extractSourceImageUrl(pageUrl: string): Promise<string | n
 }
 
 /** ENG-891 — {@link extractSourceImageUrl} with the page's words about the photo (`parsePageText`). */
-export async function extractSourcePhoto(pageUrl: string): Promise<{ imageUrl: string; pageText?: string } | null> {
+export async function extractSourcePhoto(
+  pageUrl: string,
+  /** ENG-2245 — the people the photo is for: with no share photo, their named portrait in the page body is taken. */
+  options: { people?: readonly string[] } = {},
+): Promise<{ imageUrl: string; pageText?: string } | null> {
+  const people = options.people ?? []
   try {
     const res = await safeFetch(pageUrl, {
       headers: { 'User-Agent': BROWSER_UA, Accept: 'text/html,application/xhtml+xml' },
@@ -216,15 +252,19 @@ export async function extractSourcePhoto(pageUrl: string): Promise<{ imageUrl: s
       if (done) break
       total += value.length
       html += decoder.decode(value, { stream: true })
-      if (total >= MAX_HTML_BYTES || /<\/head>/i.test(html)) {
+      // ENG-2245 — looking for a person's portrait reads into the body (still capped); otherwise the head is enough.
+      if (total >= MAX_HTML_BYTES || (people.length === 0 && /<\/head>/i.test(html))) {
         await reader.cancel()
         break
       }
     }
-    const imageUrl = parseOgImage(html, res.url || pageUrl)
+    const shareImage = parseOgImage(html, res.url || pageUrl)
     // Skip a masthead logo / placeholder served as the share image — let the cascade try the next
     // source, which may carry a real photo. Better a genuine picture two sources down than a logo.
-    if (!imageUrl || looksLikeLogoUrl(imageUrl)) return null
+    const imageUrl = shareImage && !looksLikeLogoUrl(shareImage)
+      ? shareImage
+      : people.length > 0 ? parseNamedPersonImage(html, res.url || pageUrl, people) : null
+    if (!imageUrl) return null
     // The page's words are extra: a page whose text cannot be read still gives its photo.
     let pageText = ''
     try {

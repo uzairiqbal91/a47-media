@@ -25,6 +25,7 @@ import {
   UNVERIFIED_WEB_PHOTO_ADMITTED,
   operatorPhotoAssignments,
   relaxGateForPhotoPolicy,
+  screenedOutPairs,
   webPhotoCreditLine,
   selectContentReferenceUrls,
   sourceOrderAssignments,
@@ -465,5 +466,23 @@ describe('ENG-762 (3) — a slide takes a picture only where its layout has a pi
     // No reference layout at all: the archetype decides.
     expect(referenceSlideHasPictureBox(base, { position: 2, kind: 'content', styleArchetypeId: textCard.id })).toBe(false)
     expect(referenceSlideHasPictureBox(base, { position: 2, kind: 'content', styleArchetypeId: photoCard.id })).toBe(true)
+  })
+})
+
+describe('ENG-2245 — screenedOutPairs: what the matcher scored and the desk never saw, and why', () => {
+  const score = (slidePosition: number, candidateId: string, totalScore: number) =>
+    ({ slidePosition, candidateId, semanticRelevance: totalScore, entityMatch: 0, sameEvent: false, totalScore, rationale: '', reasonCodes: [] })
+  it('names the gate refusal, or the score under the bar; an admitted pair is not listed', () => {
+    const match = {
+      scores: [score(3, 'person', 0.8), score(3, 'weak', 0.314), score(3, 'kept', 0.9)],
+      gateResults: [
+        { slidePosition: 3, candidateId: 'person', kind: 'generic' as const, passed: false, reasonCodes: ['depicts_unverified_person'] },
+        { slidePosition: 3, candidateId: 'weak', kind: 'generic' as const, passed: true, reasonCodes: ['generic_imagery_permitted'] },
+      ],
+    }
+    expect(screenedOutPairs({ match, eligible: [score(3, 'kept', 0.9)] })).toEqual([
+      { slidePosition: 3, candidateId: 'person', why: ['depicts_unverified_person'] },
+      { slidePosition: 3, candidateId: 'weak', why: ['match_score_below_bar:0.31'] },
+    ])
   })
 })

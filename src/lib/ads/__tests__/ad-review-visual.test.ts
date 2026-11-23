@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { OpenRouterCompletion } from '@/lib/ai/openrouter'
 import { ffmpegBinaryPath } from '@/lib/clip-reel/compose-seventy-thirty'
 
-import { AD_REVIEW_SYSTEM, reviewAdVideo, VISUAL_FAILS, visualCheck, type AdReviewBrand } from '../ad-review'
+import { AD_REVIEW_SYSTEM, REEL_REVIEW_SYSTEM, reviewAdVideo, VISUAL_FAILS, visualCheck, type AdReviewBrand } from '../ad-review'
 import { AD_CHECK_IDS, AD_CHECK_VERSION, adCheckIdsFor } from '../ad-review-checks'
 import { makeMotionSheets, MOTION_MAX_SHEETS, motionFps, motionSheetArgs, motionSheetLabel } from '../ad-review-frames'
 import { parseAiCheck } from '../ad-review-view'
@@ -88,6 +89,47 @@ describe('visualCheck', () => {
   it('fails the ad when the switch is on', () => {
     expect(visualCheck(flagged, true)).toMatchObject({ pass: false, at: '0:03' })
     expect(visualCheck(flagged, true).status).toBeUndefined()
+  })
+
+  it('flags only serious mistakes, and names small ones in a pass (ENG-2263)', () => {
+    const mixed = {
+      pass: false,
+      reason: 'x',
+      issues: [
+        { at: '0:04', what: 'Grounds fall from a scoop that stays full', serious: false },
+        { at: '0:09', what: 'Serum is dropped on one hand, then applied with both', serious: true },
+      ],
+    }
+    expect(visualCheck(mixed)).toMatchObject({
+      status: 'warn',
+      reason: 'Serum is dropped on one hand, then applied with both.',
+      at: '0:09',
+      issues: [{ at: '0:09', what: 'Serum is dropped on one hand, then applied with both' }],
+    })
+    const smallOnly = { pass: false, reason: 'x', issues: [mixed.issues[0]] }
+    expect(visualCheck(smallOnly)).toEqual({
+      pass: true,
+      reason: 'No serious AI mistakes. Small ones, not counted: Grounds fall from a scoop that stays full at 0:04.',
+    })
+    expect(visualCheck(smallOnly, true).pass).toBe(true)
+  })
+
+  it('takes the verdict from the issues, not the model\'s own pass', () => {
+    const contradicts = { pass: true, reason: 'Fine.', issues: [{ at: '0:03', what: 'The bottle melts', serious: true }] }
+    expect(visualCheck(contradicts)).toMatchObject({ status: 'warn', reason: 'The bottle melts.', at: '0:03' })
+  })
+
+  it('changes only the visual rule: the rest of the ad and Reel questions are as on staging before', () => {
+    const cut = (system: string) =>
+      system.replace(/- visual:[\s\S]*?\n(?=- caption_match:)/, '').replace(',"serious":true', '')
+    const hash = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 12)
+    expect(hash(cut(AD_REVIEW_SYSTEM))).toBe('0d0f95454193')
+    expect(hash(cut(REEL_REVIEW_SYSTEM))).toBe('773ba96f4ef4')
+  })
+
+  it('asks the model to mark each mistake serious or not', () => {
+    expect(AD_REVIEW_SYSTEM).toContain('"serious":true')
+    expect(AD_REVIEW_SYSTEM).toContain('"serious" is false for everything else')
   })
 
   it('passes a clean video, and falls back to the reason when no issue is listed', () => {

@@ -57,11 +57,6 @@ export const PLAN_CHECK_REEL_PROMISE_BY_SEC = 5
 export const PLAN_CHECK_REEL_MAX_BEAT_SEC = 5
 /** check_ad: captions "for most of the video". */
 export const PLAN_CHECK_CAPTION_SHARE = 0.5
-/**
- * check_ad's length on TikTok, Reels and Shorts starts at 9 s (`DEFAULT_AD_LENGTH_RANGES` in
- * `ad-review.ts`; a test keeps the two equal). Meta feed starts at 6 s, so a shorter cut only warns.
- */
-export const PLAN_CHECK_VERTICAL_MIN_SEC = 9
 /** The caption speed rule in `AD_CAPTION_PLACEMENT`: 10 words a second at most. */
 export const PLAN_CHECK_MAX_WORDS_PER_SEC = 10
 /**
@@ -261,14 +256,6 @@ export function checkAdPlan(plan: AdPlan, options: PlanCheckOptions = {}): { pla
       at: '',
       problem: `${plan.durationSec} s is outside ${min}–${max} s for ${reel ? 'a Reel' : plan.template.name}.`,
       fix: `Plan it at ${min}–${max} s.`,
-    })
-  } else if (!reel && plan.durationSec < PLAN_CHECK_VERTICAL_MIN_SEC) {
-    issues.push({
-      check: 'length',
-      severity: 'warn',
-      at: '',
-      problem: `${plan.durationSec} s is under ${PLAN_CHECK_VERTICAL_MIN_SEC} s: check_ad fails it on TikTok, Reels and Shorts, and passes it only on the Meta feed.`,
-      fix: `Plan ${PLAN_CHECK_VERTICAL_MIN_SEC} s or more unless it is for the Meta feed.`,
     })
   }
 

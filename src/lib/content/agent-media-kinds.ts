@@ -52,6 +52,17 @@ export function isMadeVideoKind(kind: unknown): kind is MadeVideoKind {
   return kind === CLIP_REEL_KIND || kind === SLIDESHOW_REEL_KIND || kind === VIDEO_CAROUSEL_KIND || kind === STYLED_VIDEO_KIND
 }
 
+/**
+ * ENG-2202 — a brand picture's piece: a chat picture filed under a brand, posted through the normal
+ * single-image publisher. Its generation id, or null for any other piece.
+ */
+export function brandImageGenerationId(content: unknown): string | null {
+  if (!content || typeof content !== 'object') return null
+  const row = content as { kind?: unknown; source_table?: unknown; source_generation_id?: unknown }
+  if (row.kind !== AGENT_MEDIA_CONTENT_KIND || row.source_table !== 'ai_image_generations') return null
+  return typeof row.source_generation_id === 'string' && row.source_generation_id ? row.source_generation_id : null
+}
+
 /** ENG-1268 — is this piece's `content` a style-matched video? */
 export function isStyledVideoContent(content: unknown): boolean {
   return (content as { kind?: unknown } | null | undefined)?.kind === STYLED_VIDEO_KIND

@@ -37,7 +37,13 @@ export const mcpBrandVideoStartSchema = mcpVideoStartSchema.extend(videoBrandFie
 
 export const BRAND_VIDEO_LINE = 'For a brand, pass its workspaceId: the video is filed under that brand, shows on its Ads page and can be posted from Mission Control. With none, this account\'s only brand is used and named, or the reply asks which brand when there are several; nothing is charged until it is answered. library: true keeps a video in the person\'s own library. Keep the same workspaceId when you call again with confirmedUsageCents. For a video from plan_ad, pass its planId: the plan\'s captions and end card are burned in after the video is saved.'
 
-export type VideoBrandChoice = { workspaceId?: string; library?: boolean; planId?: string }
+export type VideoBrandChoice = {
+  workspaceId?: string
+  library?: boolean
+  planId?: string
+  /** ENG-2202: start_image picks its brand here too; only the wording changes. Server-set, never a tool field. */
+  media?: 'video' | 'image'
+}
 
 export type VideoBrand =
   | { ok: true; workspaceId: string; name: string }
@@ -51,19 +57,19 @@ export type BrandVideoDeps = {
   file?: typeof fileAdUnderBrand
 }
 
-export function videoBrandLockedText(name: string): string {
-  return `${name} is not set up yet. Its voice has to be set up and approved before videos can be filed under it. ${NOTHING}`
+export function videoBrandLockedText(name: string, things = 'videos'): string {
+  return `${name} is not set up yet. Its voice has to be set up and approved before ${things} can be filed under it. ${NOTHING}`
 }
 
 export const BOTH_BRAND_AND_LIBRARY = `Pass workspaceId for a brand, or library: true for your own library, not both. ${NOTHING}`
-const LIBRARY_OPTION = 'For a video that is not for a brand, call again with library: true.'
+const libraryOption = (thing: string) => `For a ${thing} that is not for a brand, call again with library: true.`
 
 export function cardTitle(prompt: string): string {
   const line = prompt.trim().replace(/\s+/g, ' ')
   return line.length > CARD_TITLE_CHARS ? `${line.slice(0, CARD_TITLE_CHARS - 1).trimEnd()}…` : line
 }
 
-/** Which brand a chat video is for. Free: nothing is quoted or charged here. */
+/** Which brand a chat video (or, ENG-2202, a picture: `media: 'image'`) is for. Free: nothing is quoted or charged here. */
 export async function chooseVideoBrand(
   service: SupabaseClient,
   publisherId: string,
@@ -71,14 +77,15 @@ export async function chooseVideoBrand(
   deps: BrandVideoDeps = {},
 ): Promise<VideoBrand> {
   const requested = choice.workspaceId?.trim()
+  const thing = choice.media === 'image' ? 'picture' : 'video'
   if (requested && choice.library === true) return { ok: false, text: BOTH_BRAND_AND_LIBRARY, isError: false }
   if (choice.library === true) return { ok: true, workspaceId: null, name: null }
   const choose = deps.choose ?? chooseAdBrandWorkspace
   if (requested) {
     const chosen = await choose(service, publisherId, requested)
     if (chosen.ok) return chosen.workspaceId ? { ok: true, workspaceId: chosen.workspaceId, name: chosen.name ?? 'this brand' } : { ok: true, workspaceId: null, name: null }
-    if (chosen.reason === 'locked') return { ok: false, text: videoBrandLockedText(chosen.name), isError: false }
-    // Their own personal workspace once it is retired: a plain video needs no brand, so it stays in the library.
+    if (chosen.reason === 'locked') return { ok: false, text: videoBrandLockedText(chosen.name, `${thing}s`), isError: false }
+    // Their own personal workspace once it is retired: a plain video or picture needs no brand, so it stays in the library.
     if (chosen.reason === 'ask') return { ok: true, workspaceId: null, name: null }
     return { ok: false, text: chosen.text, isError: chosen.isError }
   }
@@ -92,13 +99,13 @@ export async function chooseVideoBrand(
     case 'ask':
       // A plain video needs no brand: someone with no brand yet keeps it in their library, as before.
       if (!pick.several) return { ok: true, workspaceId: null, name: null }
-      return { ok: false, text: `${pick.text}\n${LIBRARY_OPTION}`, isError: false }
+      return { ok: false, text: `${pick.text}\n${libraryOption(thing)}`, isError: false }
     case 'brand': {
       const chosen = await choose(service, publisherId, pick.workspaceId)
       if (chosen.ok && chosen.workspaceId) return { ok: true, workspaceId: chosen.workspaceId, name: chosen.name ?? pick.name }
       if (!chosen.ok && chosen.reason === 'unread') return { ok: false, text: chosen.text, isError: true }
       if (!chosen.ok && chosen.reason === 'locked') {
-        return { ok: true, workspaceId: null, name: null, note: `${pick.name} is not set up yet, so this video stays in your library.` }
+        return { ok: true, workspaceId: null, name: null, note: `${pick.name} is not set up yet, so this ${thing} stays in your library.` }
       }
       return { ok: true, workspaceId: null, name: null }
     }
