@@ -188,3 +188,76 @@ describe('withInstructionLines', () => {
     }
   })
 })
+
+describe('ENG-2303 make_ad writes the post caption an automation instruction asks for', () => {
+  const WS = '33333333-3333-4333-8333-333333333333'
+  const CAPTION = { rules: 'Who it is for, the stems, one care line.', ending: 'Save it or send it to someone.' }
+  const WITH_CAPTION: InstructionBriefResult = { ok: true, brief: { ...(READ.ok ? READ.brief : {}), caption: CAPTION } }
+
+  async function branded(read: InstructionBriefResult | null, input: { mode?: 'reel'; instruction?: string; fromChat?: boolean }, over: Partial<MakeAdDeps> = {}) {
+    const writePostCaption = vi.fn(async () => true)
+    const saveWorkspace = vi.fn(async () => {})
+    const h = harness(read)
+    Object.assign(h.deps, {
+      chooseBrand: async () => ({ ok: true, workspaceId: WS, name: 'Stem & Sunday' }),
+      saveWorkspace,
+      writePostCaption,
+      ...over,
+    })
+    const quoted = await makeAd('publisher', { productUrl: PRODUCT_URL, ...input }, h.deps)
+    const quoteRef = /quoteRef: ([0-9a-f]+)\./.exec(quoted.text ?? '')?.[1]
+    const started = await makeAd('publisher', {
+      productUrl: PRODUCT_URL,
+      ...input,
+      confirmedUsageCents: centsFrom(quoted.text),
+      idempotencyKey: 'ad-auto.test-run',
+      ...(input.fromChat && quoteRef ? { quoteRef } : {}),
+    }, h.deps)
+    expect(started.error).toBeUndefined()
+    return { ...h, started, writePostCaption: (over.writePostCaption ?? writePostCaption) as typeof writePostCaption }
+  }
+
+  it('with a caption request: written once, after the start, for the new video and its brand, in the brand voice', async () => {
+    const { writePostCaption, starts, started } = await branded(WITH_CAPTION, { mode: 'reel', instruction: INSTRUCTION })
+    // The quote starts nothing and writes nothing; the start writes once.
+    expect(starts).toHaveLength(1)
+    expect(writePostCaption).toHaveBeenCalledOnce()
+    expect(writePostCaption).toHaveBeenCalledWith({
+      generationId: 'g-1',
+      workspaceId: WS,
+      caption: CAPTION,
+      product: FACTS.product,
+      brandName: 'Stem & Sunday',
+      promise: null,
+      send: 'Save it or send it to someone.',
+      voice: { sound: 'Quiet and plain.', avoid: 'No hype.' },
+      avoid: ['faces', 'prices', 'shop link'],
+    })
+    expect(started.item?.id).toBe('g-1')
+  })
+
+  it('without a caption request, a chat call, or a video not filed under the brand: no caption written', async () => {
+    expect((await branded(READ, { mode: 'reel', instruction: INSTRUCTION })).writePostCaption).not.toHaveBeenCalled()
+    expect((await branded(null, { mode: 'reel' })).writePostCaption).not.toHaveBeenCalled()
+    expect((await branded(WITH_CAPTION, { instruction: INSTRUCTION, fromChat: true })).writePostCaption).not.toHaveBeenCalled()
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const unfiled = await branded(WITH_CAPTION, { mode: 'reel', instruction: INSTRUCTION }, {
+      saveWorkspace: vi.fn(async () => { throw new Error('not saved') }),
+    })
+    expect(unfiled.writePostCaption).not.toHaveBeenCalled()
+    quiet.mockRestore()
+  })
+
+  it('a caption write that throws changes neither the video result nor the charge', async () => {
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const failing = await branded(WITH_CAPTION, { mode: 'reel', instruction: INSTRUCTION }, {
+      writePostCaption: vi.fn(async () => { throw new Error('OpenRouter 502') }),
+    })
+    const plain = await branded(READ, { mode: 'reel', instruction: INSTRUCTION })
+    expect(failing.writePostCaption).toHaveBeenCalledOnce()
+    expect(failing.started).toEqual(plain.started)
+    expect(failing.starts[0]?.confirmedUsageCents).toBe(plain.starts[0]?.confirmedUsageCents)
+    expect(failing.starts[0]?.idempotencyKey).toBe(plain.starts[0]?.idempotencyKey)
+    quiet.mockRestore()
+  })
+})

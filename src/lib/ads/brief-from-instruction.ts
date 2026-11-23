@@ -4,8 +4,11 @@
  * Operators write rich briefs ("Hands only, no faces. One shot per step: sift, pour, whisk. No prices.")
  * and every run used to ignore them. One small model call copies the operator's own words into fields
  * (who is on camera, where, the music, the shot order, what never to show or say, the closing line). It
- * invents nothing and leaves a field out when the instruction does not say it. Caption requests and
- * posting channels are out of scope.
+ * invents nothing and leaves a field out when the instruction does not say it. Posting channels are out
+ * of scope.
+ *
+ * ENG-2303: the same call copies out the instruction's post caption request (what the caption must say,
+ * and the line it ends on), so the run can write the caption. No request, no `caption` field.
  *
  * Never throws. Any failure is `{ ok: false, reason }` and the run goes on without overrides.
  */
@@ -20,6 +23,16 @@ export const INSTRUCTION_BRIEF_TIMEOUT_MS = 20_000
 const INSTRUCTION_MAX = 6000
 export const INSTRUCTION_SHOTS_MAX = 6
 export const INSTRUCTION_AVOID_MAX = 12
+export const INSTRUCTION_CAPTION_RULES_MAX = 600
+export const INSTRUCTION_CAPTION_ENDING_MAX = 150
+
+/** ENG-2303: the instruction's post caption request, in the operator's words. */
+export type InstructionCaption = {
+  /** What the caption must say and how (who it is for, what to mention, hashtags or none). */
+  rules: string
+  /** The line the caption ends on, only when the instruction gives it word for word. */
+  ending?: string
+}
 
 export type InstructionBrief = {
   /** Who is on camera, in the template's words ("Hands only", "No people at all"). */
@@ -35,6 +48,8 @@ export type InstructionBrief = {
   send?: string
   /** Reel only: what the viewer gets if they stay. */
   promise?: string
+  /** ENG-2303: the post caption the instruction asks for. Left out when it asks for none. */
+  caption?: InstructionCaption
 }
 
 export type InstructionBriefResult = { ok: true; brief: InstructionBrief } | { ok: false; reason: string }
@@ -69,6 +84,15 @@ const ReplySchema = z.object({
   avoid: lines(60, INSTRUCTION_AVOID_MAX),
   send: line(120),
   promise: line(120),
+  caption: z
+    .object({ rules: z.unknown(), ending: z.unknown() })
+    .transform((value) => ({
+      rules: typeof value.rules === 'string' ? oneLine(value.rules, INSTRUCTION_CAPTION_RULES_MAX) : '',
+      ending: typeof value.ending === 'string' ? oneLine(value.ending, INSTRUCTION_CAPTION_ENDING_MAX) : '',
+    }))
+    .nullable()
+    .optional()
+    .catch(undefined),
 })
 
 function comparable(value: string): string {
@@ -79,7 +103,7 @@ export function instructionBriefSystemPrompt(): string {
   return [
     'You read an operator\'s saved instruction for one short vertical product video and copy out the parts a video planner uses.',
     'Copy the operator\'s words. Invent nothing. Leave a field out when the instruction does not say it.',
-    'Ignore anything about the post caption, hashtags, links in the caption, and where or when it is posted (Instagram, TikTok, a schedule).',
+    'Ignore where or when it is posted (Instagram, TikTok, a schedule). Only the caption key carries anything about the post caption or hashtags.',
     'Return one JSON object with only these optional keys:',
     '- person: who is on camera, in a few words, such as "Hands only", "No people at all", "Feet and hands only", or the person the instruction describes. "No faces" means "Hands only".',
     '- setting: where it happens, in a few words.',
@@ -88,6 +112,9 @@ export function instructionBriefSystemPrompt(): string {
     `- avoid: up to ${INSTRUCTION_AVOID_MAX} short things the video must never show or say, such as "prices", "shop link", "health claims", "faces".`,
     '- send: the line the video ends on, only when the instruction gives it word for word for the video. Never a caption line.',
     '- promise: what the viewer gets if they keep watching, only when the instruction says it.',
+    '- caption: only when the instruction asks for a post caption (such as "Write the Instagram caption"). An object:',
+    '  {"rules": what the caption must say and how, copied from the instruction (who it is for, what to mention, hashtags or none, length), "ending": the line the caption ends on, only when the instruction gives it word for word}.',
+    '  Leave caption out when the instruction asks for no caption.',
     'No other keys. No commentary.',
   ].join('\n')
 }
@@ -129,6 +156,14 @@ export function parseInstructionBrief(raw: string, instruction: string, mode: Ad
   const setting = keep(reply.setting)
   const music = keep(reply.music)
   const promise = mode === 'reel' ? keep(reply.promise) : undefined
+  // ENG-2303: a caption request needs its rules. Its ending, like the send line, is the operator's own words.
+  const captionRules = reply.caption?.rules
+  const captionEnding = reply.caption?.ending && said.includes(comparable(reply.caption.ending))
+    ? reply.caption.ending
+    : undefined
+  const caption: InstructionCaption | undefined = captionRules
+    ? { rules: captionRules, ...(captionEnding ? { ending: captionEnding } : {}) }
+    : undefined
   return {
     ok: true,
     brief: {
@@ -139,6 +174,7 @@ export function parseInstructionBrief(raw: string, instruction: string, mode: Ad
       ...(avoid.length ? { avoid } : {}),
       ...(sendKept ? { send: sendKept } : {}),
       ...(promise ? { promise } : {}),
+      ...(caption ? { caption } : {}),
     },
   }
 }
@@ -156,7 +192,8 @@ export async function briefFromInstruction(
     model: SMALL_JOB_MODEL,
     reasoning: MINIMAL_REASONING,
     temperature: 0,
-    maxTokens: 600,
+    // ENG-2303: room for the caption request too.
+    maxTokens: 900,
     timeout: INSTRUCTION_BRIEF_TIMEOUT_MS,
     maxRetries: 1,
     responseFormat: { type: 'json_object' },
