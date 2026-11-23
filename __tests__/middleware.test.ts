@@ -374,11 +374,10 @@ describe('middleware — Markdown for agents (ENG-2298)', () => {
     expect(res.headers.get('content-type')).toContain('text/markdown')
   })
 
-  it('sends browsers on to the HTML page, marked Vary: Accept', async () => {
+  it('sends browsers on to the HTML page', async () => {
     const res = await middleware(req('https://a47media.com/', { host: 'a47media.com', accept: 'text/html' }))
     expect(res.headers.get('content-type')).toBeNull()
     expect(res.headers.get('x-middleware-next')).toBe('1')
-    expect(res.headers.get('vary')).toContain('Accept')
   })
 
   it('still sends a signed-in visitor on the homepage to the dashboard', async () => {

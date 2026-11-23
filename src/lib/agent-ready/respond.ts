@@ -6,7 +6,7 @@ import { NextResponse } from 'next/server'
 import { originFromHeaderList } from '@/lib/net/request-origin'
 import { prefersMarkdown } from './accept'
 import { isUnknownTopLevelPath } from './known-paths'
-import { hasMarkdownVersion, notFoundMarkdown, pageMarkdown } from './page-markdown'
+import { notFoundMarkdown, pageMarkdown } from './page-markdown'
 
 type AgentRequest = {
   method: string
@@ -20,8 +20,10 @@ const MARKDOWN_HEADERS = {
   'X-Robots-Tag': 'noindex',
 }
 
-function markdown(body: string, status: number, method: string, cacheControl: string): NextResponse {
-  return new NextResponse(method === 'HEAD' ? null : body, {
+// HEAD gets the body too: the platform drops a HEAD body itself, and an empty body makes Vercel drop the
+// Content-Type header, which agents check before they ask with GET.
+function markdown(body: string, status: number, cacheControl: string): NextResponse {
+  return new NextResponse(body, {
     status,
     headers: { ...MARKDOWN_HEADERS, 'Cache-Control': cacheControl },
   })
@@ -35,19 +37,10 @@ export function agentMarkdownResponse(request: AgentRequest): NextResponse | nul
   const origin = originFromHeaderList(request.headers)
 
   const page = pageMarkdown(pathname, origin)
-  if (page !== null) return markdown(page, 200, request.method, 'public, max-age=300')
+  if (page !== null) return markdown(page, 200, 'public, max-age=300')
 
   if (isUnknownTopLevelPath(pathname)) {
-    return markdown(notFoundMarkdown(pathname, origin), 404, request.method, 'no-store')
+    return markdown(notFoundMarkdown(pathname, origin), 404, 'no-store')
   }
   return null
-}
-
-/** Pages that can answer in Markdown say so on their HTML response too, so caches keep the two apart. */
-export function addAcceptVary(pathname: string, response: NextResponse): NextResponse {
-  if (!hasMarkdownVersion(pathname)) return response
-  const vary = response.headers.get('vary')
-  const values = vary ? vary.split(',').map((value) => value.trim().toLowerCase()) : []
-  if (!values.includes('accept')) response.headers.set('Vary', vary ? `${vary}, Accept` : 'Accept')
-  return response
 }
