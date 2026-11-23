@@ -76,14 +76,19 @@ export type ReelBeat = {
   direction: string
   line?: string
   onScreen?: string
+  /**
+   * ENG-2137: with no caption of its own, the caption before stays on screen through this beat, so a
+   * Reel is captioned for most of its length (the plan check wants over half) without a made-up line.
+   */
+  holds?: true
 }
 
 export const REEL_BEATS: readonly ReelBeat[] = [
   { startSec: 0, endSec: 2, job: 'hook', from: ['hook'], direction: 'Start mid-action. No logo, no empty shot.', line: '{hook}', onScreen: '{hook}' },
   { startSec: 2, endSec: 4, job: 'promise', from: ['problem', 'demo'], direction: 'A new angle.', line: '{promise}', onScreen: '{promise}' },
-  { startSec: 4, endSec: 7, job: 'demo', from: ['demo', 'proof'], direction: 'Cut closer. The first small payoff.' },
+  { startSec: 4, endSec: 7, job: 'demo', from: ['demo', 'proof'], direction: 'Cut closer. The first small payoff.', onScreen: '{problem}', holds: true },
   { startSec: 7, endSec: 10, job: 'rehook', from: ['proof', 'demo', 'problem'], direction: 'A quick zoom or a new angle.', line: '{rehook}', onScreen: '{rehook}' },
-  { startSec: 10, endSec: 13, job: 'demo', from: ['demo', 'offer', 'proof'], direction: 'Build to the best moment.' },
+  { startSec: 10, endSec: 13, job: 'demo', from: ['demo', 'offer', 'proof'], direction: 'Build to the best moment.', holds: true },
   { startSec: 13, endSec: 16, job: 'payoff', from: ['proof', 'offer', 'demo'], direction: 'The best moment of the video, the one the promise set up. A zoom or a sound lands on it.' },
   { startSec: 16, endSec: 19, job: 'send', from: ['cta', 'offer'], direction: 'Hold on the finished result.', line: '{send}', onScreen: '{send}' },
   { startSec: 19, endSec: 20, job: 'loop', from: ['hook'], direction: 'Ends on the same framing as the opening shot, so the end runs straight back into the start.' },
