@@ -218,8 +218,8 @@ describe('reviewReelVideo (ENG-2037)', () => {
 
 describe('ad mode is unchanged (ENG-2037)', () => {
   it('keeps the ad question word for word', () => {
-    // Staging's ENG-2135 ad question, word for word (pinned there too).
-    expect(AD_REVIEW_PROMPT_HASH).toBe('acc247017ba3')
+    // Staging's ad question, word for word (pinned there too). ENG-2263 changed only its visual rule.
+    expect(AD_REVIEW_PROMPT_HASH).toBe('6b2a68901f8a')
     expect(AD_REVIEW_SYSTEM).not.toContain('promise:')
     expect(AD_REVIEW_SYSTEM.startsWith('You review short vertical video ads before a person sees them.')).toBe(true)
   })

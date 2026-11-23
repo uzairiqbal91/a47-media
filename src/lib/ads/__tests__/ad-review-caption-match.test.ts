@@ -26,6 +26,10 @@ import { parseAiCheck } from '../ad-review-view'
 import { CAPTION_FIX_CHECKS, failingChecks } from '../auto-check-ad'
 import type { PlanCheckId } from '../plan-check'
 
+/** The question with the visual rule and its example field cut out (ENG-2263 rewrote only those). */
+const withoutVisualRule = (system: string) =>
+  system.replace(/- visual:[\s\S]*?\n(?=- caption_match:)/, '').replace(',"serious":true', '')
+
 const brand: AdReviewBrand = {
   name: 'Ember Roast (test)',
   hasSavedLook: true,
@@ -115,16 +119,18 @@ describe('caption accuracy question', () => {
   })
 
   it('pins the new prompt fingerprint', () => {
-    expect(AD_REVIEW_PROMPT_HASH).toBe('acc247017ba3')
+    // ENG-2263 changed the visual rule only (see ad-review-visual.test.ts).
+    expect(AD_REVIEW_PROMPT_HASH).toBe('6b2a68901f8a')
   })
 
   it('leaves the other ad questions word for word as they were in version 6', () => {
-    const v6 = AD_REVIEW_SYSTEM
+    // ENG-2263 rewrote the visual rule, so it is cut out here and pinned on its own.
+    const v6 = withoutVisualRule(AD_REVIEW_SYSTEM)
       .replace(`${CAPTION_MATCH_RULE}\n`, '')
       .replace('For caption_match, the plan\'s captions are only what was meant to be burned in: compare the captions\nyou see with the speech you hear, never with the plan.\n', '')
       .replace('Judge nine things.', 'Judge eight things.')
       .replace(/,"caption_match":\{[^}]*\}\}`?$/, '}')
-    expect(createHash('sha256').update(v6).digest('hex').slice(0, 12)).toBe('542dda98f0fa')
+    expect(createHash('sha256').update(v6).digest('hex').slice(0, 12)).toBe('8d245c16394a')
   })
 })
 
