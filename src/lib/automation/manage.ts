@@ -1073,9 +1073,36 @@ export type AutomationRunView = AutomationSummary & {
 
 /** ENG-2094: what get_automation_result says for a post run that finished with nothing saved. */
 export const NO_DRAFT_SAVED_NOTE = 'The last run finished, but no draft was saved. The workspace bell says why. Fix that, then run it again.'
+/** ENG-2185: the error code of a post run that finished with nothing saved, in place of a bare "completed". */
+export const NO_DRAFT_ERROR_CODE = 'no_draft'
 
 export function noDraftNote(output: { type: string }, taskStatus: string | undefined, draftId: string | null): string | undefined {
   return output.type === 'post' && taskStatus === 'completed' && !draftId ? NO_DRAFT_SAVED_NOTE : undefined
+}
+
+/**
+ * ENG-2185: the note with the run's own reason, as the workspace bell gave it ("…ran but did not produce a draft:
+ * <reason>"), so a chat that cannot open the bell still reads why. A bell with no reason keeps the old note.
+ */
+export function noDraftNoteWithReason(bellMessage: string | null | undefined): string {
+  const after = bellMessage?.match(/did not produce a draft:\s*([\s\S]+)$/)?.[1]?.trim()
+  if (!after) return NO_DRAFT_SAVED_NOTE
+  return `The last run finished, but no draft was saved. Why: ${after}${/[.!?]$/.test(after) ? '' : '.'} Fix that, then run it again.`
+}
+
+/** ENG-2185: the bell message the run left (`automation_failed`, this automation, since the run began); null if none. */
+async function noDraftBellMessage(client: SupabaseClient, automationId: string, sinceIso: string | undefined): Promise<string | null> {
+  let query = client
+    .from('notifications')
+    .select('message, created_at')
+    .eq('related_automation_id', automationId)
+    .eq('type', 'automation_failed')
+    .order('created_at', { ascending: false })
+    .limit(1)
+  if (sinceIso) query = query.gte('created_at', sinceIso)
+  const { data, error } = await query.maybeSingle()
+  if (error || !data) return null
+  return typeof (data as { message?: unknown }).message === 'string' ? (data as { message: string }).message : null
 }
 
 export async function readAutomationResult(input: {
@@ -1100,7 +1127,7 @@ export async function readAutomationResult(input: {
 
   const { data: task } = await auth.client
     .from('agent_tasks')
-    .select('id, status, last_error_code')
+    .select('id, status, last_error_code, created_at')
     .eq('workspace_id', input.workspaceId)
     .eq('trigger_type', 'automation')
     .eq('input->>automationId', input.automationId)
@@ -1108,7 +1135,7 @@ export async function readAutomationResult(input: {
     .limit(1)
     .maybeSingle()
 
-  const taskRow = task as { id?: string; status?: string; last_error_code?: string | null } | null
+  const taskRow = task as { id?: string; status?: string; last_error_code?: string | null; created_at?: string } | null
   // ENG-2094: a failed draft lookup is not "no draft"; only an answered lookup may say none was saved.
   const draftRead = taskRow?.id ? await readDraftIdForAgentTask(auth.client, taskRow.id) : { ok: true as const, draftId: null }
   const draftId = draftRead.ok ? draftRead.draftId : null
@@ -1116,7 +1143,12 @@ export async function readAutomationResult(input: {
   const failedNote = output.type === 'ad'
     ? await failedAdGenerationNote(auth.client, output.lastResultId)
     : null
-  const note = failedNote ?? (draftRead.ok ? noDraftNote(output, taskRow?.status, draftId) : undefined)
+  const noDraft = draftRead.ok ? noDraftNote(output, taskRow?.status, draftId) : undefined
+  // ENG-2185: the bell's reason in the note itself, and an error code, so "completed" is never read as success.
+  const noDraftReason = noDraft
+    ? noDraftNoteWithReason(await noDraftBellMessage(auth.client, input.automationId, taskRow?.created_at).catch(() => null))
+    : undefined
+  const note = failedNote ?? noDraftReason
   const result: AutomationRunView = {
     ...automationSummary(automation),
     ...(note ? { note } : {}),
@@ -1125,7 +1157,7 @@ export async function readAutomationResult(input: {
       ? {
           id: taskRow.id,
           status: typeof taskRow.status === 'string' ? taskRow.status : '',
-          error_code: typeof taskRow.last_error_code === 'string' ? taskRow.last_error_code : null,
+          error_code: typeof taskRow.last_error_code === 'string' ? taskRow.last_error_code : noDraft ? NO_DRAFT_ERROR_CODE : null,
           draft_id: draftId,
         }
       : null,
