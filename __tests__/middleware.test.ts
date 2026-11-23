@@ -357,3 +357,34 @@ describe('middleware — a damaged session cookie is cleared, not looped on (ENG
     expect(res.cookies.get('sb-x-auth-token')?.value).toBe(encoded)
   })
 })
+
+describe('middleware — Markdown for agents (ENG-2298)', () => {
+  it('answers Accept: text/markdown on the homepage before any auth work', async () => {
+    const res = await middleware(req('https://a47media.com/', { host: 'a47media.com', accept: 'text/markdown' }))
+    expect(res.status).toBe(200)
+    expect(res.headers.get('content-type')).toBe('text/markdown; charset=utf-8')
+    expect(res.headers.get('vary')).toBe('Accept')
+    expect(await res.text()).toContain('# A47 Media')
+    expect(getUser).not.toHaveBeenCalled()
+  })
+
+  it('keeps a missing path at 404 with a Markdown body', async () => {
+    const res = await middleware(req('https://a47media.com/__ora-404-probe-buzagkjb', { host: 'a47media.com', accept: 'text/markdown' }))
+    expect(res.status).toBe(404)
+    expect(res.headers.get('content-type')).toContain('text/markdown')
+  })
+
+  it('sends browsers on to the HTML page, marked Vary: Accept', async () => {
+    const res = await middleware(req('https://a47media.com/', { host: 'a47media.com', accept: 'text/html' }))
+    expect(res.headers.get('content-type')).toBeNull()
+    expect(res.headers.get('x-middleware-next')).toBe('1')
+    expect(res.headers.get('vary')).toContain('Accept')
+  })
+
+  it('still sends a signed-in visitor on the homepage to the dashboard', async () => {
+    getUser.mockResolvedValue({ data: { user: { id: 'u1' } } })
+    const res = await middleware(req('https://a47media.com/', { host: 'a47media.com', accept: 'text/html' }))
+    expect(res.status).toBe(307)
+    expect(res.headers.get('location')).toBe('https://a47media.com/dashboard')
+  })
+})

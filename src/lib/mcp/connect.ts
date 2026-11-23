@@ -99,7 +99,9 @@ export function llmsTxt(origin: string): string {
   const serverUrl = mcpServerUrl(origin)
   const skills = skillPaths()
   const pageUrl = `${origin.replace(/\/$/, '')}/llms.txt`
-  return `# A47 media MCP
+  // ENG-2298: /llms.txt prints the llmstxt.org header (src/lib/agent-ready/site-guide.ts) above this guide.
+  // Kept out of this module because client components import it.
+  return `## Connect the A47 MCP
 
 Connect Claude, Cursor, Codex, or Grok Bot to one person's A47 media. The server can list files and start an image, a video, or a sound scene. Starting a file uses the account's usage (counted in dollars).
 
