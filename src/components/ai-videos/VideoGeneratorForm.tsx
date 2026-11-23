@@ -494,7 +494,12 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
         setLastEnhanced(null)
       }
       if (prefillData.negativePrompt !== undefined) setNegativePrompt(prefillData.negativePrompt ?? '')
-      if (prefillData.options) setOptions(prefillData.options)
+      if (prefillData.options) {
+        // ENG-2274: a prefill fills in what it names over the model's defaults. Onboarding's
+        // starter ideas carry `{}`, which used to wipe a free user's clip size (shown as $1.53).
+        const target = prefillData.model && prefillData.model in AI_VIDEO_MODELS ? prefillData.model as ModelId : selectedModelId
+        setOptions({ ...defaultOptionsFor(target), ...prefillData.options })
+      }
       if (prefillData.model && prefillData.model in AI_VIDEO_MODELS) {
         setSelectedModelId(prefillData.model as ModelId)
       }
