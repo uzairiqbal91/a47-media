@@ -39,8 +39,8 @@ export async function readAutoCheckClip(client: SupabaseClient, generationId: st
 
 /**
  * ENG-2071: a remake keeps the brand workspace of the ad it remakes, so it is checked against the same
- * brand and lands in the same feed. ENG-2320: it keeps the ad's saved post caption too. Best effort: a
- * miss is logged and the remake still stands.
+ * brand and lands in the same feed. ENG-2320: it keeps the saved post caption too. Best effort: a miss
+ * is logged and the remake still stands.
  */
 export async function keepBrandWorkspace(
   client: SupabaseClient,
@@ -60,14 +60,34 @@ export async function keepBrandWorkspace(
     if (typeof workspaceId !== 'string') return
     // ENG-2194: the remake gets its own postable card, like the ad it replaces.
     await fileAdUnderBrand(client, { publisherId, generationId: remakeGenerationId, workspaceId })
-    await copyAdPostCaption(client, originalGenerationId, remakeGenerationId, workspaceId).catch((error: unknown) => {
-      console.error('[ads/auto-check] remake did not keep the post caption', {
-        remakeGenerationId,
-        message: error instanceof Error ? error.message : 'unknown',
-      })
-    })
+    await keepPostCaption(client, originalGenerationId, remakeGenerationId, workspaceId)
   } catch (error) {
     console.error('[ads/auto-check] remake did not keep the brand workspace', {
+      remakeGenerationId,
+      message: error instanceof Error ? error.message : 'unknown',
+    })
+  }
+}
+
+/**
+ * ENG-2320: a remake takes the post caption of the version before it (a person may have fixed it there),
+ * else the original ad's. Never throws.
+ */
+async function keepPostCaption(
+  client: SupabaseClient,
+  originalGenerationId: string,
+  remakeGenerationId: string,
+  workspaceId: string,
+): Promise<void> {
+  try {
+    const earlier = (await supabaseAutoCheckStore(client).remakes(originalGenerationId))
+      .map((remake) => remake.remake_generation_id)
+      .filter((id): id is string => id !== null && id !== remakeGenerationId)
+    for (const source of [...earlier.reverse(), originalGenerationId]) {
+      if (await copyAdPostCaption(client, source, remakeGenerationId, workspaceId)) return
+    }
+  } catch (error) {
+    console.error('[ads/auto-check] remake did not keep the post caption', {
       remakeGenerationId,
       message: error instanceof Error ? error.message : 'unknown',
     })

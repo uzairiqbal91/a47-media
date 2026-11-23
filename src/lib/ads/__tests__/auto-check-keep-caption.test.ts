@@ -30,10 +30,12 @@ const DRAFTS = 'creator_video_social_drafts'
 const VIDEOS = 'ai_video_generations'
 const KEYS: Record<string, string> = { [DRAFTS]: 'generation_id', ad_auto_checks: 'generation_id' }
 
-/** Just enough of the Supabase client for these four tables. `fail` makes one table's calls error. */
+/** Just enough of the Supabase client for these four tables. `broken` makes one table's calls error. */
 function memoryDb() {
   const tables: Record<string, Row[]> = { [VIDEOS]: [], [DRAFTS]: [], ad_auto_checks: [], ad_auto_check_remakes: [] }
   const broken = new Set<string>()
+  /** Videos whose draft the database refuses. */
+  const refused = new Set<string>()
   const client = {
     from(name: string) {
       const rows = tables[name]
@@ -58,6 +60,7 @@ function memoryDb() {
         async insert(next: Row) { rows.push({ created_at: new Date().toISOString(), ...next }); return { error: null } },
         async upsert(next: Row, options: { ignoreDuplicates?: boolean }) {
           if (broken.has(name)) return { error: { message: `${name} is down` } }
+          if (refused.has(String(next[KEYS[name]]))) return { error: { message: 'refused' } }
           const existing = rows.find((row) => row[KEYS[name]] === next[KEYS[name]])
           if (!existing) rows.push({ ...next })
           else if (!options.ignoreDuplicates) Object.assign(existing, next)
@@ -72,7 +75,7 @@ function memoryDb() {
       return query
     },
   }
-  return { client: client as unknown as SupabaseClient, tables, broken }
+  return { client: client as unknown as SupabaseClient, tables, broken, refused }
 }
 
 function video(id: string): Row {
@@ -151,6 +154,50 @@ describe('ENG-2320: a remake keeps the post caption of the ad it remakes', () =>
     expect(await failAndRemake(db)).toBe('remade')
     expect(await automationSavesCaption(db)).toBe(true)
     expect(await captionsOf(db, [AD, 'remake-1', 'remake-2'])).toEqual([CAPTION, CAPTION, CAPTION])
+  })
+})
+
+describe('ENG-2320: later versions and repairs', () => {
+  it('a second remake keeps the caption a person fixed on the first, not the original one', async () => {
+    const db = await startedAd()
+    await automationSavesCaption(db)
+    await failAndRemake(db)
+    await saveAdPostCaption(db.client, 'remake-1', 'A person fixed this.', BRAND)
+    await failAndRemake(db)
+    expect(await captionsOf(db, [AD, 'remake-1', 'remake-2'])).toEqual([CAPTION, 'A person fixed this.', 'A person fixed this.'])
+  })
+
+  it('falls back to the original when the first remake has no caption, and never copies from itself', async () => {
+    const db = await startedAd()
+    await failAndRemake(db)
+    await saveAdPostCaption(db.client, AD, CAPTION, BRAND)
+    await failAndRemake(db)
+    expect(await captionsOf(db, ['remake-2'])).toEqual([CAPTION])
+    await keepBrandWorkspace(db.client, OWNER, AD, 'remake-2')
+    expect(await captionsOf(db, ['remake-2'])).toEqual([CAPTION])
+  })
+
+  it('a retry repairs a copy that was cut off after the caption was saved, without writing it again', async () => {
+    const db = await startedAd()
+    await failAndRemake(db)
+    await saveAdPostCaption(db.client, AD, CAPTION, BRAND)
+    const write = vi.fn(async () => ({ ok: true as const, caption: 'Another caption.' }))
+    expect(await automationSavesCaption(db, write)).toBe(false)
+    expect(write).not.toHaveBeenCalled()
+    expect(await captionsOf(db, [AD, 'remake-1'])).toEqual([CAPTION, CAPTION])
+  })
+
+  it('a failed copy to the first remake does not skip the second', async () => {
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const db = await startedAd()
+    await failAndRemake(db)
+    await failAndRemake(db)
+    db.refused.add('remake-1')
+    expect(await automationSavesCaption(db)).toBe(true)
+    expect(draftFor(db, 'remake-1')).toBeUndefined()
+    expect(draftFor(db, 'remake-2')).toMatchObject({ caption: CAPTION })
+    expect(quiet).toHaveBeenCalledOnce()
+    quiet.mockRestore()
   })
 })
 

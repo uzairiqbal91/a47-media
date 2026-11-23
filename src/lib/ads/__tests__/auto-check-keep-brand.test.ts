@@ -20,6 +20,7 @@ function client(original: { client_workspace_id: string | null } | null) {
     select: () => query,
     eq: (column: string, value: unknown) => { filters.push([column, value]); return query },
     maybeSingle: async () => ({ data: original, error: null }),
+    order: async () => ({ data: [], error: null }),
   })
   return { db: { from: vi.fn(() => query) } as unknown as SupabaseClient, filters }
 }
@@ -33,7 +34,7 @@ describe('keepBrandWorkspace (ENG-2071, ENG-2194)', () => {
   it("files the remake under the original ad's brand, with its own postable card", async () => {
     const { db, filters } = client({ client_workspace_id: BRAND })
     await keepBrandWorkspace(db, PUBLISHER, ORIGINAL, REMAKE)
-    expect(filters).toEqual([['id', ORIGINAL], ['publisher_id', PUBLISHER]])
+    expect(filters).toEqual([['id', ORIGINAL], ['publisher_id', PUBLISHER], ['original_generation_id', ORIGINAL]])
     expect(fileAdUnderBrand).toHaveBeenCalledWith(db, { publisherId: PUBLISHER, generationId: REMAKE, workspaceId: BRAND })
   })
 

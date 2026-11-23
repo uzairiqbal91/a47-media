@@ -130,28 +130,28 @@ export async function saveAdPostCaption(
 }
 
 /**
- * ENG-2320 — a remade ad starts with the caption saved on the ad it replaces. Only the caption: a cover
- * or a crop belongs to its own file. A remake that already has a draft is never touched, so a person's
- * caption stays and a repeat changes nothing. False when there is no caption to copy, or when the two
- * videos are not the same owner's, in that brand.
+ * ENG-2320 — a remade ad starts with the caption saved on an earlier version of it. Only the caption: a
+ * cover or a crop belongs to its own file. A remake that already has a draft is never touched, so a
+ * person's caption stays and a repeat changes nothing. False when there is no caption to copy, or when
+ * the two videos are not the same owner's, in that brand. Throws when a read or the write fails.
  */
 export async function copyAdPostCaption(
   service: SupabaseClient,
-  originalId: string,
+  earlierId: string,
   remakeId: string,
   workspaceId: string,
 ): Promise<boolean> {
-  const caption = (await savedAdCaptions(service, [originalId])).get(originalId)
+  const caption = (await savedAdCaptions(service, [earlierId])).get(earlierId)
   if (!caption) return false
   const { data, error } = await service
     .from('ai_video_generations')
     .select('id, publisher_id')
-    .in('id', [originalId, remakeId])
+    .in('id', [earlierId, remakeId])
     .eq('client_workspace_id', workspaceId)
   if (error) throw new Error(error.message)
   const owners = new Map((data ?? []).map((row) => [row.id as string, row.publisher_id as string | null]))
   const publisherId = owners.get(remakeId)
-  if (!publisherId || owners.get(originalId) !== publisherId) return false
+  if (!publisherId || owners.get(earlierId) !== publisherId) return false
   await startDraft(service, remakeId, publisherId, caption, new Date().toISOString())
   return true
 }

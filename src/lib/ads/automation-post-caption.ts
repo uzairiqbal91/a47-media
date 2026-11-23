@@ -246,10 +246,15 @@ export type AutomationCaptionDeps = {
 
 /**
  * ENG-2320: a run that was cut off and tried again can save its caption after the ad check already
- * remade the video, so the remakes get it here. (A remake started later copies it when it starts.)
- * Never throws: the caption itself is saved.
+ * remade the video, so the remakes without a post draft get it here. (A remake started later copies it
+ * when it starts.) One failed copy never skips the next remake. Never throws.
  */
 async function copyToRemakes(service: SupabaseClient, generationId: string, workspaceId: string): Promise<void> {
+  const log = (reason: unknown, remakeId?: string) => console.error('[ads/automation-post-caption] caption was not copied to the remakes', {
+    generationId,
+    ...(remakeId ? { remakeId } : {}),
+    reason: reason instanceof Error ? reason.message : 'unknown',
+  })
   try {
     const { data, error } = await service
       .from(AUTO_CHECK_REMAKE_TABLE)
@@ -258,19 +263,18 @@ async function copyToRemakes(service: SupabaseClient, generationId: string, work
       .not('remake_generation_id', 'is', null)
     if (error) throw new Error(error.message)
     for (const row of data ?? []) {
-      await copyAdPostCaption(service, generationId, row.remake_generation_id as string, workspaceId)
+      const remakeId = row.remake_generation_id as string
+      await copyAdPostCaption(service, generationId, remakeId, workspaceId).catch((failed: unknown) => log(failed, remakeId))
     }
   } catch (error) {
-    console.error('[ads/automation-post-caption] caption was not copied to the remakes', {
-      generationId,
-      reason: error instanceof Error ? error.message : 'unknown',
-    })
+    log(error)
   }
 }
 
 /**
  * Writes and saves the caption on the video's post draft. True when one was saved. A caption already
- * saved on the video (a person's, or a retried run's) is never replaced. Never throws.
+ * saved on the video (a person's, or a retried run's) is never replaced. Either way the video's remakes
+ * get the saved one (ENG-2320). Never throws.
  */
 export async function saveAutomationPostCaption(
   service: SupabaseClient,
@@ -283,7 +287,11 @@ export async function saveAutomationPostCaption(
   })
   try {
     const saved = await (deps.savedCaptions ?? savedAdCaptions)(service, [job.generationId])
-    if (saved.has(job.generationId)) return false
+    if (saved.has(job.generationId)) {
+      // A retry also repairs a copy to the remakes that the first try did not finish.
+      await copyToRemakes(service, job.generationId, job.workspaceId)
+      return false
+    }
     const rules = await (deps.loadRules ?? loadCaptionRules)(service, job.workspaceId)
     const { generationId, workspaceId, ...request } = job
     const written = await (deps.write ?? writePostCaption)({ ...request, rules }, { workspaceId })
