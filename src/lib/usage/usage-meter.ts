@@ -6,7 +6,7 @@
  * 0 (an unverified free user) never get a percentage — nothing here divides by zero. The week is
  * never shown as a dollar amount (Andre, 24 Oct 2026, ENG-1637): $3.75 a week reads as $15 of a $19 plan.
  */
-import { formatUsageDollars } from '@/lib/usage/prices'
+import { FREE_WALL_CENTS, formatUsageDollars } from '@/lib/usage/prices'
 import type { FreeUsageBlock, UsageSnapshot } from '@/lib/usage/usage-snapshot'
 
 /** Actions using this share of the week or less just run — no preview. */
@@ -20,6 +20,16 @@ const DAY_MS = 24 * HOUR_MS
 function meteredLimit(usage: UsageSnapshot | null | undefined): number | null {
   if (!usage || usage.isStaff) return null
   return usage.weeklyLimitCents > 0 ? usage.weeklyLimitCents : null
+}
+
+/**
+ * ENG-2275: Free with less left than the smallest video. Out of usage, though under 100%, the same
+ * rule the database uses for `limit_reached_at` (the wall offer and the limit email).
+ */
+export function freeWeekAtWall(usage: UsageSnapshot | null | undefined): boolean {
+  const limit = meteredLimit(usage)
+  if (limit === null || !usage || usage.plan !== 'free') return false
+  return limit - Math.max(0, usage.usedCents) < FREE_WALL_CENTS
 }
 
 /**
@@ -143,7 +153,7 @@ export function usageBannerLevel(usage: UsageSnapshot | null | undefined): Usage
   const limit = meteredLimit(usage)
   if (limit === null || !usage) return null
   const used = Math.max(0, usage.usedCents)
-  if (used >= limit) return 'used-up'
+  if (used >= limit || freeWeekAtWall(usage)) return 'used-up'
   return used * 100 >= limit * USAGE_WARNING_PERCENT ? 'warning' : null
 }
 

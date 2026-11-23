@@ -52,7 +52,8 @@ export function buildWeeklyLimitEmail(input: {
   const text = [
     'Hi,',
     '',
-    "You've used all of this week's usage on A47 Media.",
+    // ENG-2275: also sent to Free with a little left that no video fits, so not "all of".
+    "You've reached this week's usage limit on A47 Media.",
     '',
     `Your weekly usage resets on ${when}.`,
     extra,

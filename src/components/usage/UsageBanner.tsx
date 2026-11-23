@@ -85,9 +85,13 @@ export function usageBannerCopy(level: UsageBannerLevel, usage: UsageSnapshot, n
       dismissible: true,
     }
   }
+  // ENG-2275: Free with a little left that no video fits counts as used up.
+  const left = usage.weeklyLimitCents - Math.max(0, usage.usedCents)
   return {
-    title: "You've used all of this week's usage",
-    body: `${when} New work can't start until then.`,
+    title: left > 0 ? "You've used this week's free usage" : "You've used all of this week's usage",
+    body: left > 0
+      ? `${when} What's left isn't enough for a video.`
+      : `${when} New work can't start until then.`,
     action: 'See usage',
     dismissible: false,
   }
