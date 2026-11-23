@@ -71,6 +71,26 @@ export async function adPostCaption(service: SupabaseClient, generationId: strin
   return (await adPostCaptions(service, [row])).get(row.id) ?? ''
 }
 
+/** Starts a video's post draft with this caption. A draft that is already there is left as it is. */
+async function startDraft(
+  service: SupabaseClient,
+  generationId: string,
+  publisherId: string,
+  caption: string,
+  now: string,
+): Promise<void> {
+  const { error } = await service
+    .from('creator_video_social_drafts')
+    .upsert({
+      ...defaultCreatorVideoSocialDraft(),
+      caption,
+      generation_id: generationId,
+      publisher_id: publisherId,
+      updated_at: now,
+    }, { onConflict: 'generation_id', ignoreDuplicates: true })
+  if (error) throw new Error(error.message)
+}
+
 /**
  * Saves the caption on the video's post draft. An existing draft keeps its channels, cover and
  * settings; only the caption changes. False when the video is not found in that brand.
@@ -99,21 +119,39 @@ export async function saveAdPostCaption(
     .select('generation_id')
   if (updateError) throw new Error(updateError.message)
   if ((updated ?? []).length > 0) return true
-  const { error: insertError } = await service
-    .from('creator_video_social_drafts')
-    .upsert({
-      ...defaultCreatorVideoSocialDraft(),
-      caption,
-      generation_id: generationId,
-      publisher_id: publisherId,
-      updated_at: now,
-    }, { onConflict: 'generation_id', ignoreDuplicates: true })
-  if (insertError) throw new Error(insertError.message)
+  await startDraft(service, generationId, publisherId, caption, now)
   // A draft saved at the same moment (ignoreDuplicates kept it): put this caption on it.
   const { error: retryError } = await service
     .from('creator_video_social_drafts')
     .update({ caption, updated_at: now })
     .eq('generation_id', generationId)
   if (retryError) throw new Error(retryError.message)
+  return true
+}
+
+/**
+ * ENG-2320 — a remade ad starts with the caption saved on the ad it replaces. Only the caption: a cover
+ * or a crop belongs to its own file. A remake that already has a draft is never touched, so a person's
+ * caption stays and a repeat changes nothing. False when there is no caption to copy, or when the two
+ * videos are not the same owner's, in that brand.
+ */
+export async function copyAdPostCaption(
+  service: SupabaseClient,
+  originalId: string,
+  remakeId: string,
+  workspaceId: string,
+): Promise<boolean> {
+  const caption = (await savedAdCaptions(service, [originalId])).get(originalId)
+  if (!caption) return false
+  const { data, error } = await service
+    .from('ai_video_generations')
+    .select('id, publisher_id')
+    .in('id', [originalId, remakeId])
+    .eq('client_workspace_id', workspaceId)
+  if (error) throw new Error(error.message)
+  const owners = new Map((data ?? []).map((row) => [row.id as string, row.publisher_id as string | null]))
+  const publisherId = owners.get(remakeId)
+  if (!publisherId || owners.get(originalId) !== publisherId) return false
+  await startDraft(service, remakeId, publisherId, caption, new Date().toISOString())
   return true
 }

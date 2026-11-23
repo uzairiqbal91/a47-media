@@ -21,10 +21,11 @@ import { extractFirstJsonObject } from '@/lib/ai/extract-json-object'
 import { callOpenRouter } from '@/lib/ai/openrouter'
 import { CAPTION_FIT_MODEL, NO_REASONING } from '@/lib/ai/text-models'
 import type { AdHookVoice } from '@/lib/ads/ad-hook-writer'
+import { AUTO_CHECK_REMAKE_TABLE } from '@/lib/ads/auto-check-ad'
 import type { InstructionCaption } from '@/lib/ads/brief-from-instruction'
 import { stripEmoji, stripExclamations, stripHashtags } from '@/lib/learning/lesson-check'
 import { instagramCaptionRefusal, loadCaptionRules, type CaptionRules } from '@/lib/mcp/post-it-caption'
-import { saveAdPostCaption, savedAdCaptions } from '@/lib/social/ad-post-caption'
+import { copyAdPostCaption, saveAdPostCaption, savedAdCaptions } from '@/lib/social/ad-post-caption'
 
 export const POST_CAPTION_ATTEMPTS = 2
 export const POST_CAPTION_TIMEOUT_MS = 12_000
@@ -244,6 +245,30 @@ export type AutomationCaptionDeps = {
 }
 
 /**
+ * ENG-2320: a run that was cut off and tried again can save its caption after the ad check already
+ * remade the video, so the remakes get it here. (A remake started later copies it when it starts.)
+ * Never throws: the caption itself is saved.
+ */
+async function copyToRemakes(service: SupabaseClient, generationId: string, workspaceId: string): Promise<void> {
+  try {
+    const { data, error } = await service
+      .from(AUTO_CHECK_REMAKE_TABLE)
+      .select('remake_generation_id')
+      .eq('original_generation_id', generationId)
+      .not('remake_generation_id', 'is', null)
+    if (error) throw new Error(error.message)
+    for (const row of data ?? []) {
+      await copyAdPostCaption(service, generationId, row.remake_generation_id as string, workspaceId)
+    }
+  } catch (error) {
+    console.error('[ads/automation-post-caption] caption was not copied to the remakes', {
+      generationId,
+      reason: error instanceof Error ? error.message : 'unknown',
+    })
+  }
+}
+
+/**
  * Writes and saves the caption on the video's post draft. True when one was saved. A caption already
  * saved on the video (a person's, or a retried run's) is never replaced. Never throws.
  */
@@ -268,6 +293,7 @@ export async function saveAutomationPostCaption(
     }
     const ok = await (deps.saveCaption ?? saveAdPostCaption)(service, generationId, written.caption, workspaceId)
     if (!ok) log('video_not_in_brand')
+    else await copyToRemakes(service, generationId, workspaceId)
     return ok
   } catch (error) {
     log(error instanceof Error ? error.message : 'unknown')

@@ -14,6 +14,7 @@ import { startVideo } from '@/lib/mcp/start-media'
 import { mcpToolActorForPublisher } from '@/lib/mcp/tool-access'
 import { mcpVideoStartSchema } from '@/lib/mcp/video-catalog'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
+import { copyAdPostCaption } from '@/lib/social/ad-post-caption'
 import { REUPLOAD_COMPLETED } from '@/lib/storage/reupload-claim'
 
 const FAILED_STATUSES = new Set(['failed', 'cancelled', 'canceled'])
@@ -38,7 +39,8 @@ export async function readAutoCheckClip(client: SupabaseClient, generationId: st
 
 /**
  * ENG-2071: a remake keeps the brand workspace of the ad it remakes, so it is checked against the same
- * brand and lands in the same feed. Best effort: a miss is logged and the remake still stands.
+ * brand and lands in the same feed. ENG-2320: it keeps the ad's saved post caption too. Best effort: a
+ * miss is logged and the remake still stands.
  */
 export async function keepBrandWorkspace(
   client: SupabaseClient,
@@ -58,6 +60,12 @@ export async function keepBrandWorkspace(
     if (typeof workspaceId !== 'string') return
     // ENG-2194: the remake gets its own postable card, like the ad it replaces.
     await fileAdUnderBrand(client, { publisherId, generationId: remakeGenerationId, workspaceId })
+    await copyAdPostCaption(client, originalGenerationId, remakeGenerationId, workspaceId).catch((error: unknown) => {
+      console.error('[ads/auto-check] remake did not keep the post caption', {
+        remakeGenerationId,
+        message: error instanceof Error ? error.message : 'unknown',
+      })
+    })
   } catch (error) {
     console.error('[ads/auto-check] remake did not keep the brand workspace', {
       remakeGenerationId,

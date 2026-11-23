@@ -3,6 +3,8 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 const fileAdUnderBrand = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/ads/brand-ad-card', () => ({ fileAdUnderBrand }))
+// ENG-2320: the caption copy has its own tests (auto-check-keep-caption.test.ts).
+vi.mock('@/lib/social/ad-post-caption', () => ({ copyAdPostCaption: async () => false }))
 
 import { keepBrandWorkspace } from '../auto-check-live'
 
