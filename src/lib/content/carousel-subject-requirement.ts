@@ -1102,8 +1102,8 @@ export function evaluateCarouselSubjectGate(input: {
 
 /**
  * ENG-2231 — the capitalised phrases of an editor's picture note (Fix slides "Find a new picture", the chat's
- * photo ask), sent to the deck's one entity classification beside the slides' own phrases. Classifying them
- * changes no slide's subject requirement: only {@link requestedLikenessNames} reads the answer.
+ * photo ask), sent to the deck's one entity classification beside the slides' own phrases. The people among them
+ * ({@link requestedLikenessNames}) become the slide's named people ({@link withPictureNotePeople}, ENG-2245).
  */
 export function pictureNotePhrases(note: string | undefined): string[] {
   return note ? Array.from(new Set(subjectPhrases(note).map((cut) => cut.phrase))) : []
@@ -1157,3 +1157,48 @@ export function wordsLikenessNames(requirement: Pick<CarouselSubjectRequirement,
   const fromWords = (requirement.wordsPersonNames ?? []).filter((name) => !confirmed.some((kept) => carouselEntityKey(kept) === carouselEntityKey(name)))
   return foldPersonAliases([...confirmed, ...fromWords])
 }
+
+/**
+ * ENG-2245 — real photo first for an editor's picture note, as ENG-2231 does for a slide's own words. A note asking
+ * the picture to SHOW a confirmed real person ("a real photo of Mattar Al Tayer…") makes that person the slide's
+ * named person, so the photo desk looks for a photo of them and the face check confirms it.
+ *
+ * Before, the note changed no requirement: a slide whose words name no one stayed `generic`, where a photo of an
+ * unnamed person is refused (`depicts_unverified_person`). A real photo of the very person asked for was thrown
+ * away, and the slide fell back to an AI likeness held for approval (production `63600abd`, 23 Nov: 12 photos found,
+ * 0 compared). Only when no photo of them passes does the slide still get the likeness. PURE.
+ */
+export function withPictureNotePeople(
+  requirements: readonly CarouselSubjectRequirement[],
+  notes: ReadonlyMap<number, string>,
+  kinds: CarouselEntityKinds | undefined,
+): CarouselSubjectRequirement[] {
+  return requirements.map((requirement) => {
+    const names = requestedLikenessNames(notes.get(requirement.position), kinds)
+    if (names.length === 0) return requirement
+    const withNames = (list: readonly string[] | undefined): string[] => {
+      const out = [...(list ?? [])]
+      for (const name of names) {
+        if (!out.some((kept) => carouselEntityKey(kept) === carouselEntityKey(name))) out.push(name)
+      }
+      return out
+    }
+    return {
+      ...requirement,
+      kind: 'named_person',
+      protectedEntities: withNames(requirement.protectedEntities),
+      personEntities: withNames(requirement.personEntities),
+      identityEntities: withNames(requirement.identityEntities),
+      // The editor named them for this story: a photo of them is never "unrelated to the story".
+      storyEntities: withNames(requirement.storyEntities),
+      reasonCodes: Array.from(new Set([
+        ...requirement.reasonCodes.filter((code) => code !== 'generic_imagery_permitted'),
+        'requires_named_person_photo',
+        PICTURE_NOTE_NAMES_PERSON_CODE,
+      ])),
+    }
+  })
+}
+
+/** ENG-2245 — the slide's named person came from the editor's picture note, not its words. */
+export const PICTURE_NOTE_NAMES_PERSON_CODE = 'picture_note_names_person'

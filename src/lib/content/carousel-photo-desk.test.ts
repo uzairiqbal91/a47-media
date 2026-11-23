@@ -529,6 +529,34 @@ describe('ENG-891 — the desk\'s checks and assignment', () => {
       rejected: [{ candidate_id: 'blurry', source_url: 'https://news.example/blurry', failed: ['sharpness'] }],
     })
   })
+
+  it('ENG-2245 — a slide no photo reached says what was found and dropped before the checks, and why', () => {
+    const result = assignWithPhotoDesk({
+      slides: [{ position: 3, headline: 'x' }],
+      candidates: [candidate('person'), candidate('weak')],
+      eligible: [],
+      analyses: [analysis('person'), analysis('weak')],
+      measurements: new Map(),
+      windowFor: () => WINDOW,
+      requirements: [generic(3)],
+      minScore: 0.5,
+      screened: [
+        { slidePosition: 3, candidateId: 'person', why: ['depicts_unverified_person'] },
+        { slidePosition: 3, candidateId: 'weak', why: ['match_score_below_bar:0.31'] },
+        { slidePosition: 4, candidateId: 'weak', why: ['match_score_below_bar:0.2'] },
+      ],
+    })
+    expect(result.records.get(3)).toEqual({
+      outcome: 'no_photo_passed',
+      considered: 0,
+      rejected: [],
+      screened_out: 2,
+      screened: [
+        { candidate_id: 'person', source_url: 'https://news.example/person', why: ['depicts_unverified_person'] },
+        { candidate_id: 'weak', source_url: 'https://news.example/weak', why: ['match_score_below_bar:0.31'] },
+      ],
+    })
+  })
 })
 
 describe('ENG-983 — the same photo is used once in a deck', () => {

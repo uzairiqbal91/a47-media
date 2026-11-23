@@ -509,6 +509,12 @@ export type PhotoDeskRecord =
       outcome: 'no_photo_passed'
       considered: number
       rejected: Array<{ candidate_id: string; source_url?: string; failed: PhotoDeskCheck[] }>
+      /**
+       * ENG-2245 — the photos found for this slide that never reached the desk's checks, and why (a gate refusal's
+       * codes, or the match score under the bar): "0 considered" is never silent. Count, and up to 4 examples.
+       */
+      screened_out?: number
+      screened?: Array<{ candidate_id: string; source_url?: string; why: string[] }>
       /** ENG-1841 — this slide's photo showed what another slide's shows, and no other photo passed. */
       scene_repeat?: PhotoSceneRepeatNote
     }
@@ -757,6 +763,8 @@ export function assignWithPhotoDesk(params: {
    * photos of one building): each group is used once, like a near-duplicate photo.
    */
   sameScene?: string[][]
+  /** ENG-2245 — the pairs the matcher scored but `eligible` left out, with why: written on a slide no photo passed. */
+  screened?: ReadonlyArray<{ slidePosition: number; candidateId: string; why: string[] }>
 }): {
   assignments: CarouselImageAssignment[]
   verdicts: PhotoDeskPairVerdict[]
@@ -860,10 +868,17 @@ export function assignWithPhotoDesk(params: {
       .filter((verdict) => verdict.slidePosition === slide.position && !verdict.pass)
       .slice(0, 4)
       .map((verdict) => ({ candidate_id: verdict.candidateId, source_url: candidateById.get(verdict.candidateId)?.sourceUrl, failed: verdict.failed }))
+    const screened = (params.screened ?? []).filter((pair) => pair.slidePosition === slide.position)
     records.set(slide.position, {
       outcome: 'no_photo_passed',
       considered: verdicts.filter((verdict) => verdict.slidePosition === slide.position).length,
       rejected,
+      ...(screened.length > 0
+        ? {
+            screened_out: screened.length,
+            screened: screened.slice(0, 4).map((pair) => ({ candidate_id: pair.candidateId, source_url: candidateById.get(pair.candidateId)?.sourceUrl, why: pair.why })),
+          }
+        : {}),
     })
   }
   return { assignments, verdicts, duplicates, samePhoto, penalised, records }
