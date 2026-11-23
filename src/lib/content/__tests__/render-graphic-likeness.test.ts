@@ -1,3 +1,4 @@
+import sharp from 'sharp'
 /**
  * ENG-2231 PR C (Andre, 22 Nov) — a single Graphic whose brief asks the picture to show a real, named person follows
  * the carousel's rules: their likeness with the "AI-generated image" label and the `ai_person_likeness` hold; a
@@ -157,6 +158,18 @@ describe('renderGraphicForRun — a real, named person (ENG-2231 PR C)', () => {
     expect(completed.qaSnapshot.reasonCodes).toContain('ai_person_likeness')
     expect(slide).toMatchObject({ person_likeness: { names: ['Mattar Al Tayer'], depiction: 'photo_real' }, ai_image_label: { box: { width: 297 } } })
     expect(completed.qaSnapshot.safeSummary).toContain('AI made an image of them')
+  })
+
+  it('ENG-2294 — the label is told where the painted words are, in pixels (their boxes are normalized)', async () => {
+    paintWith(async () => painted('likeness'))
+    mocks.normalize.mockImplementation(async (params: { bytes: Buffer }) => ({ png: params.bytes, geometry: null, verdict: undefined, wordBoxes: [{ x: 0.1, y: 0.8, width: 0.5, height: 0.1 }] }))
+    await renderGraphicForRun({ runId: 'run-1', serviceClient: serviceClient(), deadlineAt: Date.now() + 600_000 })
+    const options = mocks.stampLabel.mock.calls[0][1] as { avoid: Array<{ x: number; y: number; width: number; height: number }> }
+    const [words] = options.avoid
+    // Pixels on the graphic's canvas, not the 0–1 fractions the painter measured.
+    expect(words.width).toBeGreaterThan(100)
+    expect(words.x / words.width).toBeCloseTo(0.2)
+    expect(words.y / words.height).toBeCloseTo(8)
   })
 
   it('a label that cannot be drawn ships the picture with a review code', async () => {

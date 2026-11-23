@@ -1317,6 +1317,7 @@ class PhotoPlacedInTemplate extends Error {
 async function labelLikeness(
   png: Buffer,
   slide: CarouselRenderSlide,
+  /** The slide's words, in PIXELS (a painted slide's normalized boxes go through `wordBoxesPx`). */
   wordBoxes: ReadonlyArray<{ x: number; y: number; width: number; height: number }> = [],
   logoBox?: { x: number; y: number; width: number; height: number },
   /**
@@ -1342,6 +1343,14 @@ async function labelLikeness(
   return labelled.stamped
     ? { png: labelled.png, reasonCodes: [], record: { ...shipped, ai_image_label: { box: labelled.box } } }
     : { png, reasonCodes: [AI_IMAGE_LABEL_FAILED_CODE], record: shipped }
+}
+
+/**
+ * ENG-2294 — a painted slide's word boxes (`paintedTextBoxes`: normalized, 0–1) in the slide's pixels, for its likeness
+ * label. Passed unscaled, they sat in the top-left few pixels and were never in the label's way.
+ */
+function wordBoxesPx(boxes: ReadonlyArray<{ x: number; y: number; width: number; height: number }>): Array<{ x: number; y: number; width: number; height: number }> {
+  return boxes.map((box) => ({ x: box.x * WIDTH, y: box.y * HEIGHT, width: box.width * WIDTH, height: box.height * HEIGHT }))
 }
 
 /** ENG-2231 — a template-composed slide's words and logo, for its likeness label to keep clear of. */
@@ -5163,7 +5172,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             const logoFlagged = await stampLogo(normalized.png, manifest, normalized.wordBoxes, { cropPx: cropPxFor(result.model), offsetPx: normalized.geometry.crop_offset_px })
             // ENG-2231 — a likeness (photo-real or drawn) gets its label here too.
             const flaggedLabel = likenessCanShow
-              ? await labelLikeness(logoFlagged.png, slide, normalized.wordBoxes, logoFlagged.logoStamp?.box, shippedRegister === 'photographic')
+              ? await labelLikeness(logoFlagged.png, slide, wordBoxesPx(normalized.wordBoxes), logoFlagged.logoStamp?.box, shippedRegister === 'photographic')
               : { png: logoFlagged.png, reasonCodes: [] as string[] }
             const stampedFlagged = { ...logoFlagged, png: flaggedLabel.png, reasonCodes: [...logoFlagged.reasonCodes, ...flaggedLabel.reasonCodes] }
             const { error: uploadError } = await uploadWithRetry(params.serviceClient, 'A47', path, stampedFlagged.png, {
@@ -5330,7 +5339,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         const logoStamped = await stampLogo(slidePng, manifest, normalized.wordBoxes, { cropPx: cropPxFor(result.model), offsetPx: normalized.geometry.crop_offset_px })
         // ENG-2231 — every likeness gets its "AI-generated image" label, last.
         const likenessLabel = likenessCanShow
-          ? await labelLikeness(logoStamped.png, slide, normalized.wordBoxes, logoStamped.logoStamp?.box, shippedRegister === 'photographic')
+          ? await labelLikeness(logoStamped.png, slide, wordBoxesPx(normalized.wordBoxes), logoStamped.logoStamp?.box, shippedRegister === 'photographic')
           : { png: logoStamped.png, reasonCodes: [] as string[] }
         const stamped = { ...logoStamped, png: likenessLabel.png, reasonCodes: [...logoStamped.reasonCodes, ...likenessLabel.reasonCodes] }
         const uploadStartedAt = Date.now()

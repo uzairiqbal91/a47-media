@@ -543,7 +543,8 @@ async function renderGraphicForRunInScope(params: {
     const label = shippedLikeness
       ? await stampAiImageLabel(stamp.png, {
           avoid: [
-            ...(final.normalized.wordBoxes ?? []),
+            // ENG-2294 — the word boxes are normalized (0–1); the label's are pixels.
+            ...(final.normalized.wordBoxes ?? []).map((box) => ({ x: box.x * canvas.width, y: box.y * canvas.height, width: box.width * canvas.width, height: box.height * canvas.height })),
             ...(stamp.logoBox
               ? [{ x: stamp.logoBox.x * canvas.width, y: stamp.logoBox.y * canvas.height, width: stamp.logoBox.width * canvas.width, height: stamp.logoBox.height * canvas.height }]
               : []),

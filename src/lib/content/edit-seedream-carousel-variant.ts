@@ -34,7 +34,9 @@ import {
   type EditPeopleDeps,
 } from '@/lib/content/edited-slide-people'
 import { fetchStoredPicture } from '@/lib/storage/stored-picture-fetch'
-import { paintedSlideLabelAvoid } from '@/lib/content/ai-image-label'
+import { paintedSlideLabelAvoid, type AiImageLabelBox } from '@/lib/content/ai-image-label'
+import { collectPaintedWords } from '@/lib/content/carousel-painted-text'
+import { createLazyCarouselOcrSession } from '@/lib/content/eval/carousel-ocr-worker'
 
 const PROMPT_VERSION = 'carousel-seedream-edit-v1'
 
@@ -101,6 +103,33 @@ const PEOPLE_CHECK_MAX_MS = 60_000
 /** What the upload, the switch-in (up to 20 s waiting on another change) and the settle need after the checks. */
 const AFTER_PEOPLE_RESERVE_MS = 45_000
 
+/** ENG-2294 — the most, and the least worth starting, a label's word read may take on an edit. */
+const LABEL_WORDS_MAX_MS = 20_000
+const LABEL_WORDS_MIN_MS = 3_000
+
+/**
+ * ENG-2294 — the words on an edited slide, in its pixels, read by the painter's OCR: where an "AI-generated image" label
+ * must not go. Null when the read failed or ran out of time (never throws). An earlier edit drops the slide's stored
+ * measurements (staging `cab04f83`: the record had none, and the label sat on "him as CEO"), so the picture is read.
+ */
+export async function readEditedSlideWordBoxes(png: Buffer, timeoutMs: number): Promise<AiImageLabelBox[] | null> {
+  const ocr = createLazyCarouselOcrSession()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const result = await Promise.race([
+      ocr.worker.recognize(png, {}, { blocks: true }),
+      new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs) }),
+    ])
+    if (!result) return null
+    return collectPaintedWords(result).map((word) => ({ x: word.x0, y: word.y0, width: word.x1 - word.x0, height: word.y1 - word.y0 }))
+  } catch {
+    return null
+  } finally {
+    clearTimeout(timer)
+    await ocr.terminate().catch(() => undefined)
+  }
+}
+
 /** ENG-2231 — the slide before the edit, at the edited picture's size; null when it cannot be read (never throws). */
 async function readSourceSlide(url: string | undefined, canvas: { width: number; height: number }, timeoutMs: number): Promise<Buffer | null> {
   if (!url) return null
@@ -132,6 +161,8 @@ export async function persistSeedreamCarouselEditResult(params: {
   editor?: { id: string; label: string }
   /** ENG-2231 — test seam for the people checks. */
   peopleDeps?: EditPeopleDeps
+  /** ENG-2294 — test seam: reads the edited slide's words (`readEditedSlideWordBoxes`). */
+  readLabelWords?: (png: Buffer, timeoutMs: number) => Promise<AiImageLabelBox[] | null>
   /**
    * ENG-2231 — when the calling step's function budget runs out. The people checks get what is left, less the time
    * the upload, the switch-in and the settle need; without it they get their own caps.
@@ -193,12 +224,20 @@ export async function persistSeedreamCarouselEditResult(params: {
       ...(editAsksForSketch(instruction) ? { sketchAsked: true } : {}),
       // ENG-2231 — faces are put back unless the edit asked to change one.
       ...(editAsksForFaceChange(instruction) ? { faceChangeAsked: true } : {}),
-      // ENG-2294 — a label keeps clear of the words and logo as they were painted (the patched record dropped them).
-      labelAvoid: paintedSlideLabelAvoid({
-        width: canvas.width,
-        height: canvas.height,
-        slide: (Array.isArray(source.renderMetadata.slides) ? source.renderMetadata.slides as unknown[] : []).find(isEdited),
-      }),
+      // ENG-2294 — a label keeps clear of the words read off the edited picture, and of the words and logo as they were
+      // painted (the source's own record: the patched one dropped them).
+      labelAvoid: async (png: Buffer) => {
+        const recorded = paintedSlideLabelAvoid({
+          width: canvas.width,
+          height: canvas.height,
+          slide: (Array.isArray(source.renderMetadata.slides) ? source.renderMetadata.slides as unknown[] : []).find(isEdited),
+        })
+        const leftMs = params.stepDeadlineAt === undefined
+          ? LABEL_WORDS_MAX_MS
+          : Math.min(LABEL_WORDS_MAX_MS, params.stepDeadlineAt - Date.now() - AFTER_PEOPLE_RESERVE_MS)
+        const read = leftMs >= LABEL_WORDS_MIN_MS ? await (params.readLabelWords ?? readEditedSlideWordBoxes)(png, leftMs) : null
+        return [...(read ?? []), ...recorded]
+      },
     })
     const png = people.png
     const editedRecord = { ...((sourceSlide as Record<string, unknown> | undefined) ?? { position: params.slideIndex + 1 }), reason_codes: editedSlideCodes(sourceSlide, people.reasonCodes, qaReasonCodes(source.qaSnapshot)), [EDIT_PEOPLE_CHECK_KEY]: people.record }

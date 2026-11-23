@@ -144,6 +144,12 @@ export interface EditPeopleResult {
   record: EditPeopleRecord
 }
 
+/**
+ * ENG-2294 — what a label stamped on an edited slide keeps clear of, in the slide's pixels: the boxes, or how to read
+ * them off the edited picture (only called when a label is stamped; a failure avoids nothing).
+ */
+export type EditLabelAvoid = readonly AiImageLabelBox[] | ((png: Buffer) => Promise<readonly AiImageLabelBox[]>)
+
 export interface EditPeopleDeps {
   detectFaces?: (png: Buffer) => Promise<ReferenceFaceBox[]>
   checkFigure?: (png: Buffer, timeoutMs: number) => Promise<GeneratedFigureCheck>
@@ -369,10 +375,11 @@ function intersects(a: ReferenceFaceBox, b: ReferenceFaceBox): boolean {
  * label and `ai_person_likeness` (refused for an API key, the caption's AI line), beside `edited_real_face_changed`.
  * Not in `EDIT_PEOPLE_CODES`: an edit never clears it.
  */
-async function labelRequestedFaceChange(result: EditPeopleResult, faceChangeAsked: boolean | undefined, avoid: readonly AiImageLabelBox[] = []): Promise<EditPeopleResult> {
+async function labelRequestedFaceChange(result: EditPeopleResult, faceChangeAsked: boolean | undefined, labelAvoid?: EditLabelAvoid): Promise<EditPeopleResult> {
   const record = result.record as { mode: string; changed_faces?: number; new_faces?: number }
   if (!faceChangeAsked || record.mode !== 'face_restore' || ((record.changed_faces ?? 0) === 0 && (record.new_faces ?? 0) === 0)) return result
-  // ENG-2294 — clear of the slide's words and logo, as on a painted slide.
+  // ENG-2294 — clear of the slide's words and logo, as on a painted slide (read only now that a label is stamped).
+  const avoid = typeof labelAvoid === 'function' ? await labelAvoid(result.png).catch(() => []) : labelAvoid ?? []
   const label = await stampAiImageLabel(result.png, { avoid }).catch(() => ({ png: result.png, stamped: false as const }))
   return {
     ...result,
@@ -397,8 +404,8 @@ export async function checkEditedSlidePeople(params: {
   sketchAsked?: boolean
   /** ENG-2231 — the edit asked to change a person's face (`editAsksForFaceChange`): no face is put back. */
   faceChangeAsked?: boolean
-  /** ENG-2294 — the slide's words and logo (`paintedSlideLabelAvoid`), for an "AI-generated image" label to keep clear of. */
-  labelAvoid?: readonly AiImageLabelBox[]
+  /** ENG-2294 — the slide's words and logo, in pixels, for an "AI-generated image" label to keep clear of. */
+  labelAvoid?: EditLabelAvoid
 }): Promise<EditPeopleResult> {
   const startedAt = Date.now()
   const checked = await labelRequestedFaceChange(await checkEditedSlidePeopleAsDrawn(params), params.faceChangeAsked, params.labelAvoid)

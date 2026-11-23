@@ -1078,6 +1078,32 @@ describe('ENG-889 — the picture checks on a painted slide', () => {
     expect(drawn.slides[0]).toMatchObject({ person_likeness: { depiction: 'drawn' } })
   })
 
+  it('ENG-2294 — the label keeps clear of the painted words (their boxes are normalized, the label\'s are pixels)', async () => {
+    deck(1, {
+      generatedPictures: true,
+      overrides: {
+        0: {
+          asset: {
+            assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match', imageRegister: 'photographic',
+            reasonCodes: ['ai_person_likeness'], figureBan: 'slide',
+            personLikeness: { names: ['Mattar Al Tayer'], depiction: 'photo_real' },
+          },
+        } as Partial<CarouselRenderSlide>,
+      },
+    })
+    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', photoreal: true, confidence: 0.9, area: 0.9, people: true, signage: false, buildings: false, writing: false })
+    // One line of copy low across the painted slide, still inside its safe area: over both bottom corners.
+    const line = (y0: number) => ({ data: { blocks: [{ confidence: 90, paragraphs: [{ confidence: 90, text: BODY, bbox: { x0: 0, y0: 0, x1: 1080, y1: 1440 }, lines: [{ text: BODY, words: BODY.split(' ').map((word, index, all) => {
+      const x0 = 40 + Math.round((index * 1000) / all.length)
+      return { text: word, confidence: 94, bbox: { x0, y0, x1: x0 + Math.round(1000 / all.length) - 4, y1: y0 + 48 } }
+    }) }] }] }] } })
+    mocks.recognize.mockResolvedValue(line(1250))
+    const { slides } = await render()
+    const box = (slides[0].ai_image_label as { box: { x: number; y: number; height: number } }).box
+    // Not in either bottom corner, where the words are.
+    expect(box.y + box.height).toBeLessThan(1350 / 2)
+  })
+
   it('never flags on a probe that could not run, or when the STYLE reference has no picture', async () => {
     deck(1)
     mocks.probeAt.mockResolvedValue(photo)
