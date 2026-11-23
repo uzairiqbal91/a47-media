@@ -3660,6 +3660,76 @@ describe('ENG-2133 — a painted slide set much smaller than its STYLE reference
       expect(slides[1]).toMatchObject({ headline_matched_to_paint: { from_px: 40, to_px: 71, painted_median_cap_px: 50 } })
     })
 
+    describe('ENG-2318 — a cover that falls back to the template', () => {
+      /** Prod 937bef38: the cover's STYLE reference sets 48 px type (34 px capitals); the inside reference 51 px (36 px capitals). */
+      const coverProfile = (coverPx = 48, innerPx = 51) => {
+        const base = sizedProfile()
+        const slotAt = (sizePx: number) => ({ ...(base.referenceSequence[0].layout as unknown as { headlineSlot: Record<string, unknown> }).headlineSlot, typography: { family: 'serif', sizePx, weight: 700, lineHeight: 1.1, letterSpacingEm: 0 } })
+        return {
+          ...base,
+          referenceKind: 'reference_set',
+          referenceCount: 2,
+          referenceSequence: [
+            { ...base.referenceSequence[0], layout: { ...base.referenceSequence[0].layout!, headlineSlot: slotAt(coverPx) } },
+            { ...base.referenceSequence[0], position: 2, archetypeId: DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[1].id, slideClass: 'content', layout: { ...base.referenceSequence[0].layout!, headlineSlot: slotAt(innerPx) } },
+          ],
+        } as unknown as CarouselStyleProfile
+      }
+      const COVER_COPY = { headline: 'Red Metro Hub', body: 'Cover body.' }
+      const COVER = { composedCopy: COVER_COPY }
+      /** The cover fails to paint (the template draws it); the inner slides paint. */
+      const coverDeck = async (caps: { three?: number; four?: number; body?: number }, profile: CarouselStyleProfile) => {
+        await deck(caps, profile, profile.referenceSequence.length > 1 ? { styleUrls: ['https://storage.example/style-set-1.png', 'https://storage.example/style-set-2.png'] } : {})
+        await coverHeadline()
+        const read = mocks.generate.getMockImplementation()!
+        mocks.generate.mockImplementation(async (paintOptions: PaintOptions) => {
+          const prompt = paintOptions.prompt(paintOptions.model)
+          if (prompt.includes('Red Metro Hub') && !['Built for riders', 'Dubai Metro Harbor', 'Abu Dhabi Rail'].some((headline) => prompt.includes(headline))) throw new Error('OpenRouter Image API error: 500')
+          if (prompt.includes('Built for riders')) return { ...(await read({ ...paintOptions, prompt: () => 'Dubai Metro Harbor' } as PaintOptions)) }
+          return read(paintOptions)
+        })
+      }
+
+      it('is raised to its OWN style-set size times the deck\'s paint-to-reference ratio, never its siblings\' size; its body is left alone', async () => {
+        // The siblings paint 72 px capitals on a 36 px target: 2×. The cover's 34 px capitals become 68 — 97 px type (the siblings' is 103).
+        await coverDeck({ three: 72, four: 72, body: 28 }, coverProfile())
+        mocks.composeFallback.mockResolvedValueOnce(composed(48, { ...COVER, metrics: { headline: { fontSizePx: 48, truncated: false }, body: { fontSizePx: 21 } } }))
+        mocks.composeAtSize.mockResolvedValueOnce(matchedResult(97, { ...COVER, metrics: { headline: { fontSizePx: 97, truncated: false }, body: { fontSizePx: 21 } } }))
+        const { slides, completed, lastUploadedAt } = await render({ deckAnchor: true })
+        expect(slides[0].model).toBe('html')
+        expect(mocks.composeAtSize).toHaveBeenCalledTimes(1)
+        const asked = mocks.composeAtSize.mock.calls[0][0] as { sizeOnly: Record<string, unknown> }
+        expect(asked).toMatchObject({ headlineSizePx: 97, slide: { position: 1 }, sizeOnly: { fromPx: 48, bodyFontPx: 21, copy: COVER_COPY, overTint: true } })
+        expect(asked.sizeOnly).not.toHaveProperty('bodySizePx')
+        expect(slides[0].headline_match).toEqual({
+          status: 'matched', target_source: 'style_set', median_cap_px: 68, style_set_cap_px: 34, scale_ratio: 2, ratio_from_slides: [3, 4], wanted_px: 97, to_px: 97,
+        })
+        expect(slides[0]).toMatchObject({ headline_font_px: 97, body_font_px: 21, body_match: { status: 'skipped', reason: 'not_inner' } })
+        // Not matched to its painted siblings: the legacy record stays off.
+        expect(slides[0]).not.toHaveProperty('headline_matched_to_paint')
+        expect(completed.renderMetadata).not.toHaveProperty('template_headline_match')
+        expect(lastUploadedAt('slide-1-matched.png')?.toString()).toBe('matched-composite')
+        expect((completed as unknown as { imageUrls: string[] }).imageUrls[0]).toBe('https://storage.example/CarouselVariants/run-w/variant-w/slide-1-matched.png')
+      })
+
+      it('its own size stands when no slide was measured (ratio 1), and one already at 85% of it is left alone', async () => {
+        await coverDeck({}, coverProfile(48, 100))
+        mocks.composeFallback.mockResolvedValueOnce(composed(48, COVER))
+        const { slides } = await render({ deckAnchor: true })
+        expect(mocks.composeAtSize).not.toHaveBeenCalled()
+        // Never the inside references' 100 px.
+        expect(slides[0].headline_match).toEqual({ status: 'skipped', reason: 'already_close', target_source: 'style_set', median_cap_px: 34, style_set_cap_px: 34, scale_ratio: 1, ratio_from_slides: [], wanted_px: 49 })
+      })
+
+      it('with no style-set size of its own (prod 88cd00d4: no style set), it takes its painted siblings\' size', async () => {
+        await coverDeck({ three: 73, four: 73 }, unsizedProfile())
+        mocks.composeFallback.mockResolvedValueOnce(composed(78, COVER))
+        mocks.composeAtSize.mockResolvedValueOnce(matchedResult(96, COVER))
+        const { slides } = await render({ deckAnchor: true })
+        expect(slides[0].headline_match).toEqual({ status: 'matched', target_source: 'painted_siblings', median_cap_px: 73, wanted_px: 104, to_px: 96 })
+      })
+    })
+
     it('ENG-2207 staging test switch — honoured only on a Vercel preview, for the one workspace it names', () => {
       const on = { A47_FORCE_STYLE_SET_HEADLINE_WORKSPACE: 'workspace-w', VERCEL_ENV: 'preview' } as unknown as NodeJS.ProcessEnv
       expect(styleSetHeadlineForcedForTests('workspace-w', on)).toBe(true)

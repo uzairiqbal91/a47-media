@@ -4610,6 +4610,11 @@ export interface FallbackSizeOnly {
    * or a panel layout's photo), or crosses it further, is refused (`drawnCrossings`). Absent: every crossing is.
    */
   firstMetrics?: SatoriSlideMetrics | null
+  /**
+   * ENG-2318 — a cover over an under-tint photo (drawn full-bleed, `underTintFallbackLayout`): the headline may grow
+   * over the photo as far as the reference's own tint reaches, never over its clear part (`photoRegionAboveTint`).
+   */
+  overTint?: boolean
 }
 
 interface FallbackComposeParams {
@@ -4836,7 +4841,8 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
     // ENG-2207 review — the style decides whether the headline may cover the photo (Andre, 19 Nov): one whose
     // own box already lies over the photo's area (text over it, under a fade) may grow over more of it; one
     // beside it (a text panel) stays clear. A full-bleed photo is no region at all.
-    const photo = copySlots.safeArea.protectedRegions.find(isLayoutPhotoRegion)
+    const roomSlots = params.sizeOnly.overTint ? photoRegionAboveTint(copySlots, referenceLayout) : copySlots
+    const photo = roomSlots.safeArea.protectedRegions.find(isLayoutPhotoRegion)
     const coverPhoto = Boolean(photo && carouselBoxesOverlap(copySlots.safeArea.slots.headline.box, photo.box, CAROUSEL_PROTECTED_OVERLAP_TOLERANCE))
     // ENG-2208 — the body the same way: one the style already sets over the photo may grow over more of it.
     const bodyCoverPhoto = Boolean(photo && carouselBoxesOverlap(copySlots.safeArea.slots.body.box, photo.box, CAROUSEL_PROTECTED_OVERLAP_TOLERANCE))
@@ -4870,7 +4876,7 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
       // The first compose again: nothing to try (the deck layout's exact size is always tried).
       if (!exact && size === fromPx && bodyPx === bodyFontPx) continue
       // ENG-2207 — the body is set at the size it was drawn (never smaller), not shrunk toward it.
-      const atSizes = withBodySizePx(withHeadlineSizePx(copySlots, size), bodyPx)
+      const atSizes = withBodySizePx(withHeadlineSizePx(roomSlots, size), bodyPx)
       // How many lines the headline takes at this size (the line count only, no background read: a word
       // wider than the box is not helped by more lines).
       const probeOf = (slots: typeof copySlots) => {
@@ -5553,6 +5559,23 @@ export function bodyRoomForLines<S extends Pick<CarouselResolvedCopySlots, 'arch
 /** ENG-2207 — the layout's photo area (`mediaBox`, region id `media`); a screenshot, also kind `media`, is not it. PURE. */
 function isLayoutPhotoRegion(region: Pick<CarouselProtectedRegion, 'id' | 'kind'>): boolean {
   return region.kind === 'media' && region.id === 'media'
+}
+
+/**
+ * ENG-2318 (prod 937bef38: an A47 News cover drawn full-bleed under its tint was held under the ANALYSED photo box, so
+ * no size near the style set's fitted) — the slots with the layout's photo region ending where the reference's own
+ * tint starts, for an under-tint layout (`underTintFallbackLayout`); any other layout's slots as they are. PURE.
+ */
+export function photoRegionAboveTint<S extends Pick<CarouselResolvedCopySlots, 'safeArea'>>(slots: S, layout: CarouselReferenceLayout | undefined): S {
+  if (!underTintFallbackLayout(layout, [])) return slots
+  const { side, extent } = layout!.photoSpots![0].scrims!.at(-1)!
+  const clear = (region: CarouselProtectedRegion): CarouselProtectedRegion => {
+    const foot = region.box.y + region.box.height
+    const y = side === 'top' ? Math.min(foot, Math.max(region.box.y, extent)) : region.box.y
+    const end = side === 'bottom' ? Math.max(region.box.y, Math.min(foot, 1 - extent)) : foot
+    return { ...region, box: { ...region.box, y, height: end - y } }
+  }
+  return { ...slots, safeArea: { ...slots.safeArea, protectedRegions: slots.safeArea.protectedRegions.map((region) => isLayoutPhotoRegion(region) ? clear(region) : region) } }
 }
 
 /** ENG-2207 review — how much further than the first compose a size-only compose may cross what it crossed: the overlap tolerance's band across the slide. */
