@@ -494,7 +494,18 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
         setLastEnhanced(null)
       }
       if (prefillData.negativePrompt !== undefined) setNegativePrompt(prefillData.negativePrompt ?? '')
-      if (prefillData.options) setOptions(prefillData.options)
+      if (prefillData.options) {
+        // ENG-2274: a prefill without a size (onboarding's starter ideas carry `{}`) keeps the
+        // model's size, the free clip for a free user. Without it the price fell back to a rate
+        // MiniMax doesn't have ($1.53). Only size is filled in, so Try again restores the rest exactly.
+        const target = prefillData.model && prefillData.model in AI_VIDEO_MODELS ? prefillData.model as ModelId : selectedModelId
+        const defaults = defaultOptionsFor(target)
+        const restored = { ...prefillData.options }
+        for (const key of ['resolution', 'duration'] as const) {
+          if (restored[key] === undefined && defaults[key] !== undefined) restored[key] = defaults[key]
+        }
+        setOptions(restored)
+      }
       if (prefillData.model && prefillData.model in AI_VIDEO_MODELS) {
         setSelectedModelId(prefillData.model as ModelId)
       }
