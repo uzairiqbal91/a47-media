@@ -1,4 +1,5 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { submitAccepted } from '@/lib/dashboard/submit-result'
 import { describe, expect, it, vi } from 'vitest'
 import { CreditBalanceContext } from '@/components/credits/credit-balance-context'
 import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
@@ -26,7 +27,21 @@ describe('ENG-2274: an onboarding starter idea keeps the free-week clip', () => 
     expect(screen.getByRole('button', { name: '768p' })).toHaveAttribute('aria-pressed', 'true')
     const generate = screen.getByRole('button', { name: /Generate/ })
     expect(generate).toHaveTextContent(dollars(calculateVideoCreditCost(FREE_VIDEO_MODEL, 5, '768p')))
-    expect(generate).not.toHaveTextContent('$1.53')
+    // The bug priced the clip at the 720p fallback rate, which MiniMax doesn't sell.
+    expect(generate).not.toHaveTextContent(dollars(calculateVideoCreditCost(FREE_VIDEO_MODEL, 5, '720p')))
+  })
+
+  it('Try again restores a stored clip without adding settings it lacked', async () => {
+    const onSubmit = vi.fn().mockResolvedValue(submitAccepted())
+    render(
+      <CreditBalanceContext.Provider value={{ balance: 300, usage: freeWeek, refresh: vi.fn() }}>
+        <VideoGeneratorForm onSubmit={onSubmit} isSubmitting={false} availableSlots={2}
+          prefillData={{ prompt: 'Again', model: FREE_VIDEO_MODEL, options: { resolution: '480p', duration: 3, ratio: '9:16' } }} />
+      </CreditBalanceContext.Provider>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Generate/ }))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled())
+    expect(onSubmit.mock.calls[0][0].options).toEqual({ resolution: '480p', duration: 3, ratio: '9:16' })
   })
 
   it('a prefill that names its settings keeps them', () => {
