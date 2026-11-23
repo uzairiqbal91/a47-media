@@ -34,7 +34,7 @@ export interface VisualSearchCandidate {
  * (event + place + date), the named subjects (official sources count), then the story's setting.
  * Absent: the single search every deck without a photo ask runs, unchanged.
  */
-export type VisualSearchFocus = 'event' | 'entity' | 'broad'
+export type VisualSearchFocus = 'event' | 'entity' | 'broad' | 'person'
 
 export interface PerplexityVisualSearchResult {
   provider: 'openrouter'
@@ -66,6 +66,15 @@ function focusLines(params: {
 }): string[] {
   if (!params.focus) return []
   const occurrence = [params.eventLabel ?? params.articleTitle, params.eventDate ? `(${params.eventDate})` : ''].filter(Boolean).join(' ')
+  // ENG-2245 — the named people themselves, on any occasion: the event angles return pages whose lead photo is the
+  // event's scene (the bridges), never the person the slide is about.
+  if (params.focus === 'person') {
+    return [
+      `SEARCH ANGLE: pages whose MAIN photograph shows ${params.entities.join(', ')} themselves — a clear photo of the person, on any occasion, not only this story's. Interviews, profiles, official biography or leadership pages, and news reports where they are pictured.`,
+      'Never a stock-photo library (Getty Images, Shutterstock, Alamy, iStock, Adobe Stock and the like).',
+      '',
+    ]
+  }
   const lines = params.focus === 'event'
     ? [`SEARCH ANGLE: photographs of the exact occurrence — ${occurrence} — at its place and date. News reports and agency pages first.`]
     : params.focus === 'entity'
@@ -90,14 +99,17 @@ export function buildVisualSearchPrompt(params: {
   // query. Searching the headline alone returned pages about the topic whose photographs showed
   // someone else entirely — on topic, wrong subject.
   const entities = (params.protectedEntities ?? []).filter(Boolean)
+  const person = params.focus === 'person'
   return [
-    `Find up to ${Math.min(MAX_VISUAL_SEARCH_RESULTS, Math.max(requestedImages * 3, requestedImages))} image-rich article pages for this exact event.`,
+    person
+      ? `Find up to ${Math.min(MAX_VISUAL_SEARCH_RESULTS, Math.max(requestedImages * 3, requestedImages))} pages whose main photograph shows the named people below.`
+      : `Find up to ${Math.min(MAX_VISUAL_SEARCH_RESULTS, Math.max(requestedImages * 3, requestedImages))} image-rich article pages for this exact event.`,
     '',
     ...focusLines({ focus: params.focus, articleTitle, entities, eventLabel: params.eventLabel, eventDate: params.eventDate }),
     entities.length
       ? `The photographs must depict these named subjects: ${entities.join(', ')}.`
       : '',
-    params.eventLabel
+    params.eventLabel && !person
       ? `They must show the specific ${params.eventLabel} described below, not the general topic.`
       : '',
     params.sourceOutlets?.length
@@ -238,13 +250,28 @@ export async function discoverPerplexityVisualSources(params: {
  * slide (not only what the source photos left uncovered), merged in that order with duplicates
  * (same page or same image) dropped. Fails open per search: one failed angle leaves the others.
  */
-export async function discoverFocusedVisualSources(params: Omit<Parameters<typeof discoverPerplexityVisualSources>[0], 'focus' | 'stopAfterUsable'>): Promise<PerplexityVisualSearchResult> {
+export async function discoverFocusedVisualSources(params: Omit<Parameters<typeof discoverPerplexityVisualSources>[0], 'focus' | 'stopAfterUsable'> & {
+  /**
+   * ENG-2245 — the confirmed people the uncovered slides name: one more angle, first, for pages whose main photo is
+   * them (their own photos are what a named-person slide needs; the other angles find the event's scene).
+   */
+  people?: string[]
+}): Promise<PerplexityVisualSearchResult> {
   // Scaled to the shortfall (review, 1 Oct): one angle per two photos needed (at most three), each
   // reading pages a few at a time until it has twice what is needed (the desk's checks refuse some).
   const requested = Math.max(0, Math.floor(params.requestedImages))
-  const focuses: VisualSearchFocus[] = (['event', 'entity', 'broad'] as VisualSearchFocus[])
-    .slice(0, Math.min(3, Math.max(1, Math.ceil(requested / 2))))
-  const results = await Promise.all(focuses.map((focus) => discoverPerplexityVisualSources({ ...params, focus, stopAfterUsable: requested * 2 })))
+  const people = Array.from(new Set((params.people ?? []).filter(Boolean)))
+  const { people: _people, ...searchParams } = params
+  const focuses: VisualSearchFocus[] = [
+    ...(people.length > 0 && requested > 0 ? ['person' as const] : []),
+    ...(['event', 'entity', 'broad'] as VisualSearchFocus[]).slice(0, Math.min(3, Math.max(1, Math.ceil(requested / 2)))),
+  ]
+  const results = await Promise.all(focuses.map((focus) => discoverPerplexityVisualSources({
+    ...searchParams,
+    focus,
+    stopAfterUsable: requested * 2,
+    ...(focus === 'person' ? { protectedEntities: people } : {}),
+  })))
   const seenPages = new Set<string>()
   const seenImages = new Set<string>()
   const candidatePages: VisualSearchCandidate[] = []
