@@ -211,7 +211,9 @@ export function checkAdPlan(plan: AdPlan, options: PlanCheckOptions = {}): { pla
       severity: 'fail',
       at: span(gap.startSec, gap.endSec),
       problem: `Captions show for ${tenths(captioned)} of ${plan.durationSec} s. check_ad wants them for most of the video.`,
-      fix: 'Add on-screen text to more beats (an offer or a problem in the brief fills some), or pick a template with more on-screen text.',
+      fix: reel
+        ? 'Give a problem in the brief: a Reel shows it after the promise. Or give hook, promise and rehook lines so each one holds on screen.'
+        : 'Add on-screen text to more beats (an offer or a problem in the brief fills some), or pick a template with more on-screen text.',
     })
   }
   beats.forEach((beat) => {
