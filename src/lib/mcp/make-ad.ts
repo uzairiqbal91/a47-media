@@ -559,6 +559,8 @@ export async function makeAd(
       ...(fromInstruction.music ? { music: fromInstruction.music } : {}),
       ...(fromInstruction.send ? { send: fromInstruction.send } : {}),
       ...(fromInstruction.promise ? { promise: fromInstruction.promise } : {}),
+      // ENG-2302: the instruction's shots become the timeline, in place of the template's own.
+      ...(fromInstruction.shots?.length ? { operatorShots: fromInstruction.shots } : {}),
     },
   })
   if (!Array.isArray(briefs)) return failed(briefs.error)
@@ -601,7 +603,7 @@ export async function makeAd(
   const coloured = planned.plans.map((plan, index) =>
     withInstructionLines(
       withProductAnchor(withBrandColours(withBenefitLines(calm ? calmAdPlan(plan) : plan, benefits[index] ?? []), colours), read.facts),
-      fromInstruction,
+      { avoid: fromInstruction.avoid },
     ))
   const quote = quoteAdPlans(coloured)
   if (!quote.ok) return failed(quote.message)

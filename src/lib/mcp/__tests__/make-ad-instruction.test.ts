@@ -2,8 +2,9 @@
  * @vitest-environment node
  *
  * ENG-2158: an ad automation's saved instruction reaches the video. make_ad reads it once into brief
- * fields that win over the product page, puts the shot order and the never list in the prompt, and
- * starts the ad unchanged when the instruction could not be read. A chat call never reads one.
+ * fields that win over the product page, puts the never list in the prompt, and starts the ad unchanged
+ * when the instruction could not be read. A chat call never reads one. ENG-2302: the instruction's shots
+ * are the video's timeline, in place of the template's own.
  */
 import { describe, expect, it, vi } from 'vitest'
 import type { AdHookRequest } from '@/lib/ads/ad-hook-writer'
@@ -90,7 +91,7 @@ async function run(read: InstructionBriefResult | null, input: { mode?: 'reel'; 
 }
 
 describe('ENG-2158 make_ad follows an automation instruction', () => {
-  it('a Reel takes the instruction\'s person, setting, music and send line, and the prompt carries the shot order and the never line', async () => {
+  it('a Reel takes the instruction\'s person, setting, music and send line, its shots are the timeline, and the prompt carries the never line', async () => {
     const { prompt, saveCaptions, readInstruction, quoted } = await run(READ, { mode: 'reel', instruction: INSTRUCTION })
     expect(readInstruction).toHaveBeenCalledWith(INSTRUCTION, { mode: 'reel', workspaceId: null })
     expect(quoted.text).toMatch(/This Reel would use/)
@@ -99,7 +100,10 @@ describe('ENG-2158 make_ad follows an automation instruction', () => {
     expect(prompt).toContain('Only hands show. No face.')
     expect(prompt).not.toContain('linen apron')
     expect(prompt.toLowerCase()).toContain('soft acoustic guitar')
-    expect(prompt).toContain('Shot order: 1. Sift the matcha. 2. Pour the water. 3. Whisk. 4. The finished bowl.')
+    expect(prompt).toContain('0-2s: Shot 1: Sift the matcha. Start mid-action.')
+    expect(prompt).toMatch(/Shot 1: Sift the matcha\..*Shot 2: Pour the water\..*Shot 3: Whisk\..*Shot 4: The finished bowl\./)
+    expect(prompt).not.toContain('Shot order:')
+    expect(prompt).toContain('Ends on the same framing as the opening shot')
     expect(prompt).toContain('Never show or say: faces, prices, shop link.')
     const beats = saveCaptions.mock.calls[0]?.[2] ?? []
     expect(beats.at(-1)).toMatchObject({ role: 'send', text: 'Save it or send it to someone.' })
@@ -117,6 +121,8 @@ describe('ENG-2158 make_ad follows an automation instruction', () => {
     expect(prompt).toContain('Setting: A pale wooden kitchen counter.')
     // An ad does not read "Hands only" as a cast, so the page's person stays rather than "Hands only".
     expect(prompt).not.toMatch(/Hands only\. Same face/)
+    expect(prompt).toMatch(/^.*? 0-\d+s: Shot 1: Sift the matcha\..*Shot 2: Pour the water\..*Shot 3: Whisk\..*Shot 4: The finished bowl\./)
+    expect(prompt).not.toContain('Shot order:')
     expect(prompt).toContain('Never show or say: faces, prices, shop link.')
     const request = writeHooks.mock.calls[0]?.[0]
     expect(request?.voice?.avoid).toBe('No hype.; faces, prices, shop link')
@@ -159,16 +165,26 @@ describe('withInstructionLines', () => {
     return planned.plans[0]!
   }
 
-  it('leaves a plan alone with nothing to add, and stays inside the prompt cap by cutting the never list first', () => {
+  it('leaves a plan alone with nothing to add, and stays inside the prompt cap by cutting the never list from its end', () => {
     const base = plan()
     expect(withInstructionLines(base, {})).toBe(base)
-    const roomy = { ...base, prompt: 'x'.repeat(5000 - 120) }
-    const cut = withInstructionLines(roomy, { shots: ['Sift', 'Pour'], avoid: ['prices', 'shop link', 'faces', 'health claims', 'detox claims'] })
+    const roomy = { ...base, prompt: 'x'.repeat(5000 - 60) }
+    const cut = withInstructionLines(roomy, { avoid: ['prices', 'shop link', 'faces', 'health claims', 'detox claims'] })
     expect(cut.prompt.length).toBeLessThanOrEqual(5000)
-    expect(cut.prompt).toContain('Shot order: 1. Sift. 2. Pour.')
-    expect(cut.prompt).toContain('Never show or say: prices.')
+    expect(cut.prompt).toContain('Never show or say: prices, shop link, faces, health claims.')
     expect(cut.prompt).not.toContain('detox claims')
     const full = { ...base, prompt: 'x'.repeat(4999) }
-    expect(withInstructionLines(full, { shots: ['Sift'], avoid: ['prices'] })).toBe(full)
+    expect(withInstructionLines(full, { avoid: ['prices'] })).toBe(full)
+  })
+
+  it('ENG-2302: the instruction\'s shots reach the planner through the overrides, for an ad and a Reel', () => {
+    for (const mode of [undefined, 'reel'] as const) {
+      const briefs = chooseAdBriefs({ count: 1, durationSec: 15, mode, facts: FACTS, overrides: { operatorShots: ['Sift the matcha', '  '] } })
+      if (!Array.isArray(briefs)) throw new Error(briefs.error)
+      expect(briefs[0]?.operatorShots).toEqual(['Sift the matcha'])
+      const none = chooseAdBriefs({ count: 1, durationSec: 15, mode, facts: FACTS, overrides: { operatorShots: [] } })
+      if (!Array.isArray(none)) throw new Error(none.error)
+      expect(none[0]).not.toHaveProperty('operatorShots')
+    }
   })
 })
