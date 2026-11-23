@@ -98,6 +98,8 @@ describe('start media', () => {
         title: 'Image',
         src: 'https://proj.supabase.co/owned/image.png',
       },
+      // ENG-2202: every picture row the start made, for filing under a brand (never sent to the host).
+      startedIds: [IMAGE_ID],
     })
     expect(runPublisherImagePost).toHaveBeenCalledWith(
       expect.anything(),

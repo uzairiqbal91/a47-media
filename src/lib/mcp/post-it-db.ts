@@ -6,7 +6,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { carouselCanvasMatchesFeedFrame } from '@/lib/content/carousel-render-contract'
 import { readCarouselQaFromCarouselCopy } from '@/lib/content/carousel-qa-snapshot'
 import { AI_PERSON_LIKENESS_CODE } from '@/lib/content/no-photo-picture-subject'
-import { isMadeVideoKind } from '@/lib/content/agent-media-kinds'
+import { brandImageGenerationId, isMadeVideoKind } from '@/lib/content/agent-media-kinds'
 import { adPostCaptions, mirroredAdGenerationId, saveAdPostCaption } from '@/lib/social/ad-post-caption'
 import { loadCaptionRules } from '@/lib/mcp/post-it-caption'
 import { withSlideshowCarouselCaption } from '@/lib/clip-reel/slideshow-caption'
@@ -346,6 +346,79 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
     return { posts, pending, skipped, busy }
   }
 
+  /**
+   * ENG-2202 — a chat picture filed under the brand waits here as its piece (brand-image-piece.ts),
+   * until it is posted, with the caption saved on it (or none). Posted like any piece, by the publisher.
+   */
+  async function brandImagePosts(workspaceId: string, name: string, skip: Set<string>): Promise<DraftScan> {
+    const rows: Array<Record<string, unknown>> = []
+    let from = 0
+    for (;;) {
+      const { data, error } = await service
+        .from('content_outputs')
+        .select('id, created_at, review_status, content, generated_image_urls, guideline_verdict')
+        .eq('client_workspace_id', workspaceId)
+        .eq('is_current', true)
+        .eq('content->>kind', 'agent_media')
+        .eq('content->>source_table', 'ai_image_generations')
+        .in('review_status', WAITING)
+        .order('created_at', { ascending: false })
+        .range(from, from + PAGE - 1)
+      if (error) throw new Error(error.message)
+      const page = (data ?? []) as Array<Record<string, unknown>>
+      rows.push(...page)
+      if (page.length < PAGE) break
+      from += PAGE
+    }
+    const busyIds = await instagramBusy(rows.map((row) => String(row.id)), 'content_output_posts', 'content_output_id')
+    const posts: ReadyPost[] = []
+    let skipped = 0
+    let busy = 0
+    for (const row of rows) {
+      const id = String(row.id)
+      if (!brandImageGenerationId(row.content)) continue
+      if (skip.has(`content_output:${id}`)) {
+        skipped += 1
+        continue
+      }
+      if (busyIds.has(id)) {
+        busy += 1
+        continue
+      }
+      const media = mediaFromOutput({ generatedImageUrls: row.generated_image_urls })
+      // The words publishContentOutputHeadless posts for this piece: its saved caption (content.text).
+      const caption = extractCaption({ content: row.content } as ContentOutputDetails)
+      posts.push({
+        id,
+        kind: 'content_output',
+        brandName: name,
+        caption,
+        mediaUrls: media.urls,
+        mediaKind: 'image',
+        aiScore: scoreFromCheckPayload(row.guideline_verdict),
+        createdAt: typeof row.created_at === 'string' ? row.created_at : new Date(0).toISOString(),
+        renderKey: '',
+        version: postItContentVersion({ kind: 'content_output', id, caption, mediaUrls: media.urls, renderKey: '' }),
+      })
+    }
+    return { posts, pending: 0, skipped, busy }
+  }
+
+  /** Automation drafts and (ENG-2202) brand pictures: both are pieces, posted the same way. */
+  async function piecePosts(workspaceId: string, name: string, skip: Set<string>): Promise<DraftScan> {
+    const [drafts, pictures] = await Promise.all([
+      automationPosts(workspaceId, name, skip),
+      brandImagePosts(workspaceId, name, skip),
+    ])
+    const seen = new Set(drafts.posts.map((post) => post.id))
+    return {
+      posts: [...drafts.posts, ...pictures.posts.filter((post) => !seen.has(post.id))],
+      pending: drafts.pending,
+      skipped: drafts.skipped + pictures.skipped,
+      busy: drafts.busy + pictures.busy,
+    }
+  }
+
   async function adPosts(workspaceId: string, name: string, skip: Set<string>): Promise<DraftScan> {
     const rows: Array<Record<string, unknown>> = []
     let from = 0
@@ -473,7 +546,8 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
     const source = mirroredAdGenerationId(row.content)
     if (source) return (await saveAdPostCaption(service, source, caption, workspaceId)) ? 'saved' : 'unsupported'
     const content = row.content && typeof row.content === 'object' ? row.content as Record<string, unknown> : null
-    if (!content || !isMadeVideoKind(content.kind)) return 'unsupported'
+    // ENG-2202: a brand picture's caption is its piece's content.text too.
+    if (!content || !(isMadeVideoKind(content.kind) || brandImageGenerationId(content))) return 'unsupported'
     const readText = typeof content.text === 'string' ? content.text : null
     const next = { ...content, text: caption, ...(typeof content.caption === 'string' ? { caption } : {}) }
     let write = service.from('content_outputs').update({ content: next }).eq('id', post.id).eq('content->>kind', String(content.kind))
@@ -493,7 +567,7 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
   async function loadKind(workspaceId: string, postId: string, kind: PostItKind): Promise<ReadyPost | null> {
     const name = await brandName(workspaceId)
     const posts = kind === 'content_output'
-      ? await automationPosts(workspaceId, name, await skippedKeys(workspaceId))
+      ? await piecePosts(workspaceId, name, await skippedKeys(workspaceId))
       : await adPosts(workspaceId, name, await skippedKeys(workspaceId))
     return posts.posts.find((post) => post.id === postId) ?? null
   }
@@ -530,7 +604,7 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
       const name = await brandName(workspaceId)
       const skip = await skippedKeys(workspaceId)
       const [drafts, ads, pendingReview] = await Promise.all([
-        automationPosts(workspaceId, name, skip),
+        piecePosts(workspaceId, name, skip),
         adPosts(workspaceId, name, skip),
         pendingReviewCount(workspaceId),
       ])

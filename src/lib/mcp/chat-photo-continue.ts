@@ -25,7 +25,8 @@ export async function continueDroppedPhoto(
 ): Promise<{ text: string; item: ContinueItem | null }> {
   const name = input.kind === 'image' ? 'start_image' : 'start_video'
   // ENG-2136: a video keeps the brand chosen when the card opened, on the retry with the price too.
-  const brand = input.kind === 'video' ? input.brand ?? {} : {}
+  // ENG-2202: a picture keeps it as well.
+  const brand = input.brand ?? {}
   const args: Record<string, unknown> = { ...brand, prompt: input.prompt, photoToken: input.token }
   let result = await call(name, args)
   // ENG-2120: a quote is a normal answer now, so retry on the quote itself (no item yet, a confirmedUsageCents

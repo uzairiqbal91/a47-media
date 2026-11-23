@@ -11,7 +11,7 @@ export const SAVED_NOTE = 'Saved in your library. Nothing was generated.'
 export type PickerKind = 'video' | 'image' | 'save'
 export type PickerMode = 'drop' | 'pick'
 
-/** ENG-2136: which brand a video from this card is for, as start_video takes it. Empty for images. */
+/** ENG-2136: which brand a video from this card is for, as start_video takes it. ENG-2202: a picture's too, as start_image takes it. Empty for a save. */
 export type BrandArgs = { workspaceId: string } | { library: true } | Record<string, never>
 
 export type Opening = {
@@ -114,6 +114,6 @@ export function generateArgs(input: {
     }
     return { ...input.brand, prompt, confirmedUsageCents: input.cents, photoToken: input.photoToken }
   }
-  if (fromLibrary) return { prompt, references: [{ id: input.imageId }] }
-  return { prompt, photoToken: input.photoToken }
+  if (fromLibrary) return { ...input.brand, prompt, references: [{ id: input.imageId }] }
+  return { ...input.brand, prompt, photoToken: input.photoToken }
 }

@@ -131,7 +131,7 @@ export type LensPin =
  *                            and a discarded `client_workspaces` read error is not "workspace has
  *                            no lens" either (each gets its own reason).
  */
-async function resolveLensPin(
+export async function resolveLensPin(
   serviceClient: SupabaseClient,
   workspaceId: string,
 ): Promise<LensPin> {
