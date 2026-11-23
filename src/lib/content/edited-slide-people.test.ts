@@ -207,6 +207,15 @@ describe('checkEditedSlidePeople', () => {
     expect(await pixel(plain.png, ...centre(bottomLeft))).not.toEqual([190, 190, 190])
     expect(await pixel(clear.png, ...centre(bottomLeft))).toEqual([190, 190, 190])
     expect(await pixel(clear.png, ...centre(chosen))).not.toEqual([190, 190, 190])
+    // The words can be read off the edited picture instead, only once a label is stamped.
+    const read = vi.fn(async () => words)
+    const readClear = await checkEditedSlidePeople({
+      sourceSlide: realPhotoSlide, sourcePng: source, resultPng: result, faceChangeAsked: true,
+      deps: { detectFaces: vi.fn(async () => [face]), checkFigure: vi.fn() },
+      labelAvoid: read,
+    })
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(await pixel(readClear.png, ...centre(bottomLeft))).toEqual([190, 190, 190])
   })
 
   it('ENG-2231 — with an area marked, only the marked face is left as changed; the others are put back', async () => {
