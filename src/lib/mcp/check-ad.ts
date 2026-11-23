@@ -54,7 +54,7 @@ const FOREIGN_FILE = 'That video is not in this account.'
 const NOT_CHARGED = 'The usage charge did not go through, so nothing was used and this was not checked. Try again with the same quoteId.'
 const CHARGE_UNKNOWN = 'We could not tell whether the usage charge went through, so this was not checked. Try again with the same quoteId: it is never charged twice.'
 const TOO_MANY_TRIES = 'That quote was tried too many times. Ask for a new quote.'
-export const CHECK_AD_ID_NOT_FOUND = 'Not found. This account has no item with that id. Pass mediaId for an id from list_library_links. Pass adId for a workspace draft video.'
+export const CHECK_AD_ID_NOT_FOUND = 'Not found. This account has no video with that id. Pass mediaId with the id from make_ad, start_video or list_library_links.'
 /** Charge ids one quote may use. A refunded attempt keeps its id for good, so a retry after a refund moves on to the next. */
 export const MAX_CHARGE_ATTEMPTS = 5
 export const CHECK_AD_UNKNOWN_CHARGE_ALERT = 'check_ad_unknown_charge'
@@ -957,8 +957,8 @@ export async function checkAd(
   if (hasAd === hasMedia) {
     return text(
       hasAd
-        ? 'Pass one id, the library ad or the media id.'
-        : 'Pass the ad id from your library, or a media id.',
+        ? 'Pass one id: mediaId, the id from make_ad, start_video or list_library_links.'
+        : 'Pass mediaId: the id from make_ad, start_video or list_library_links.',
       true,
     )
   }
