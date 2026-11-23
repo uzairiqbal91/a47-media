@@ -30,11 +30,14 @@ describe('when to use A47 (ENG-2298)', () => {
     expect(whenToUseMarkdown(origin)).toContain('`add_brand`')
   })
 
-  it('never promises a REST API that a customer key cannot call', () => {
-    const all = [llmsTxtHeader(origin, { pricing: true }), developerPageMarkdown(origin), pageMarkdown('/', origin)!].join('\n')
-    expect(all).not.toContain('/api/v1')
-    expect(all).not.toContain('openapi')
-    expect(all).toContain('A47 has no public REST API yet')
+  it('ENG-2304: points agents at the A47 Media API and its OpenAPI document everywhere', () => {
+    for (const text of [llmsTxtHeader(origin, { pricing: true }), developerPageMarkdown(origin), pageMarkdown('/', origin)!]) {
+      expect(text).toContain('https://a47media.com/openapi.json')
+      expect(text).toContain('A47 Media API')
+      expect(text).not.toContain('no public REST API')
+    }
+    expect(llmsTxtHeader(origin, { pricing: true })).toContain('`POST https://a47media.com/api/v1/tools/{tool}`')
+    expect(developerPageMarkdown(origin)).toContain('curl -X POST https://a47media.com/api/v1/tools/usage_left')
   })
 })
 

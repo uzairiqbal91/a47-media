@@ -37,6 +37,7 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   '/oauth/mcp/register',
   '/oauth/mcp/token',
   '/onboarding',
+  '/openapi.json',
   '/pricing',
   '/privacy-policy',
   '/showcase',

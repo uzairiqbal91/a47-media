@@ -1,22 +1,23 @@
-// ENG-2298: copy for /developers ("A47 Media for Developers"). The HTML page (src/app/(site)/developers) and
-// its Markdown version both render from here. Every tool named is one a customer account can call
-// (the descriptions are MCP_PUBLIC_TOOLS, the same lines Settings shows). There is no public REST API yet: a
-// customer's a47_live_ key works on the MCP server only.
+// ENG-2298: copy for /developers ("A47 Media API and MCP for Developers", ENG-2304). The HTML page
+// (src/app/(site)/developers) and its Markdown version both render from here. Every tool named is one a
+// customer account can call (the descriptions are MCP_PUBLIC_TOOLS, the same lines Settings shows). The
+// A47 Media API runs the same tools over plain HTTP (src/lib/api/public).
+import { API_RATE_LIMIT, API_TOOL_PATH_PREFIX, OPENAPI_JSON_PATH, OPENAPI_YAML_PATH } from '@/lib/api/public/constants'
 import { claudeCodeCommand, codexAddCommand, mcpServerUrl } from '@/lib/mcp/connect'
 import { MCP_PUBLIC_TOOLS } from '@/lib/mcp/public-tools'
 import { brandsOpenToCustomers } from '@/lib/workspace/brand-launch'
 import { HELP_CENTER_URL } from './site-guide'
 
 export const DEVELOPERS_META = {
-  title: 'A47 Media for Developers: MCP server, keys and tools',
+  title: 'A47 Media API and MCP for Developers',
   description:
-    'Connect Claude, ChatGPT, Cursor, Codex or Grok Bot to A47 Media through the A47 MCP server, and make on-brand AI video, images, voice and ads from any agent.',
+    'Make on-brand AI video, images, voice and ads from code with the A47 Media API (OpenAPI 3.1), or from Claude, ChatGPT, Cursor, Codex or Grok Bot with the A47 MCP server.',
 }
 
-export const DEVELOPERS_H1 = 'A47 Media for Developers'
+export const DEVELOPERS_H1 = 'A47 Media API and MCP for Developers'
 
 export const DEVELOPERS_INTRO =
-  'The A47 MCP server lets an AI agent make video, images, voiceovers, scene sound and video ads in a person’s A47 account, on brand. It works in Claude, ChatGPT, Cursor, Codex, Claude Code and Grok Bot.'
+  'The A47 MCP server and the A47 Media API let an AI agent or your own code make video, images, voiceovers, scene sound and video ads in a person’s A47 account, on brand. Both run the same tools, with the same keys, prices and usage.'
 
 export type ToolGroup = { heading: string; tools: { name: string; does: string }[] }
 
@@ -35,7 +36,7 @@ export const TOOL_GROUP_NAMES: { heading: string; names: readonly string[] }[] =
 ]
 
 // Open to customers only with the brands launch switch (ENG-2119); MCP_PUBLIC_TOOLS does not list them.
-const BRAND_TOOLS = [
+export const BRAND_TOOLS = [
   { name: 'add_brand', does: 'Sets up another brand from its website, so each client keeps its own look and voice.' },
   { name: 'set_up_brand_voice', does: 'Writes and saves a brand\u2019s written voice.' },
   { name: 'archive_brand', does: 'Archives a brand that is no longer used.' },
@@ -74,12 +75,28 @@ export const USAGE_RULES = [
   'A file that is not ready yet returns an id. Poll get_video_job_link for a video, get_sound_scene_link for a sound scene, and get_generation_link for an image or a voice clip.',
 ]
 
-export const REST_API_NOTE =
-  'A47 has no public REST API yet. Use the MCP server: any MCP client can call the tools above with an a47_live_ key or OAuth.'
+/** The A47 Media API section: one POST endpoint per tool, described by the OpenAPI document. */
+export function apiFacts(origin: string): { label: string; value: string; code?: boolean }[] {
+  const o = origin.replace(/\/$/, '')
+  return [
+    { label: 'Endpoints', value: `POST ${o}${API_TOOL_PATH_PREFIX}/{tool}, one for each tool above. The body is a JSON object of the tool's arguments ({} when there are none).` },
+    { label: 'OpenAPI 3.1', value: `${o}${OPENAPI_JSON_PATH} (also ${o}${OPENAPI_YAML_PATH}). Each operationId is the tool name, so the operations work with LLM function calling.` },
+    { label: 'Sign-in', value: 'Authorization: Bearer <a47_live_ key>, the same key as the MCP. Create it in Settings → API & MCP.' },
+    { label: 'Answers', value: 'JSON with the tool name, the answer as text (links, ids, prices and next steps) and the MCP content blocks.' },
+    { label: 'Errors', value: 'JSON: { "error": { "code", "message", "hint", "docs" } }, with the HTTP status (400, 401, 403, 404, 422, 429 or 502).' },
+    { label: 'Limits', value: `${API_RATE_LIMIT.max} calls a minute per key. Over that, a 429 with Retry-After.` },
+  ]
+}
+
+export function apiExample(origin: string): string {
+  const o = origin.replace(/\/$/, '')
+  return `curl -X POST ${o}${API_TOOL_PATH_PREFIX}/usage_left -H "Authorization: Bearer $A47_API_KEY" -H "Content-Type: application/json" -d '{}'`
+}
 
 export function developerResources(origin: string): { label: string; href: string; note: string }[] {
   const o = origin.replace(/\/$/, '')
   return [
+    { label: 'OpenAPI 3.1 description', href: `${o}${OPENAPI_JSON_PATH}`, note: 'Every A47 Media API endpoint, its arguments, answers and errors.' },
     { label: 'llms.txt', href: `${o}/llms.txt`, note: 'Full setup steps for every app, and how to use each tool.' },
     { label: 'OAuth protected resource metadata', href: `${o}/.well-known/oauth-protected-resource`, note: 'Lets MCP clients find A47’s sign-in (RFC 9728).' },
     { label: 'A47 for Claude and ChatGPT', href: `${o}/mcp`, note: 'What the MCP can make, with examples.' },
@@ -119,9 +136,15 @@ ${tools}
 
 ${USAGE_RULES.map((rule) => `- ${rule}`).join('\n')}
 
-## REST API
+## A47 Media API
 
-${REST_API_NOTE}
+${apiFacts(o).map((fact) => `- ${fact.label}: ${fact.value}`).join('\n')}
+
+Example:
+
+\`\`\`sh
+${apiExample(o)}
+\`\`\`
 
 ## Resources
 

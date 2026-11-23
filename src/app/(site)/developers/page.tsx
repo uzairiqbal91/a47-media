@@ -4,8 +4,9 @@ import {
   DEVELOPERS_H1,
   DEVELOPERS_INTRO,
   DEVELOPERS_META,
-  REST_API_NOTE,
   USAGE_RULES,
+  apiExample,
+  apiFacts,
   connectSteps,
   developerResources,
   toolGroups,
@@ -13,7 +14,7 @@ import {
 import { originFromHeaderList } from '@/lib/net/request-origin'
 import { SITE_OG_IMAGE } from '@/lib/seo/site'
 
-// /developers (ENG-2298): the A47 MCP server for developers and agents, in the legal pages' layout.
+// /developers (ENG-2298, ENG-2304): the A47 Media API and the A47 MCP server, in the legal pages' layout.
 // Copy lives in src/lib/agent-ready/developer-guide.ts, which also builds this page's Markdown version.
 export const metadata: Metadata = {
   title: { absolute: `${DEVELOPERS_META.title} | A47 Media` },
@@ -79,8 +80,14 @@ export default async function DevelopersPage() {
         </section>
 
         <section id="api">
-          <h2>REST API</h2>
-          <p>{REST_API_NOTE}</p>
+          <h2>A47 Media API</h2>
+          <ul>
+            {apiFacts(origin).map((fact) => (
+              <li key={fact.label}><strong>{fact.label}:</strong> {fact.value}</li>
+            ))}
+          </ul>
+          <p>Example:</p>
+          <p><code>{apiExample(origin)}</code></p>
         </section>
 
         <section>
