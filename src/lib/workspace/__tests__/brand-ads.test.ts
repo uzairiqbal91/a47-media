@@ -68,6 +68,15 @@ describe('listBrandAds (ENG-2116)', () => {
     }])
   })
 
+  it('a staff Reel-mode check on an ad never replaces its ad check (ENG-2222)', async () => {
+    const adCheck = { clip_id: 'ad-1', clip_path: `${OWNER}/ad-1.mp4`, result_text: JSON.stringify({ text: 'This ad passed.', data: { overall: 'pass' } }) }
+    const reelCheck = { clip_id: 'ad-1', clip_path: `${OWNER}/ad-1.mp4#reel`, result_text: JSON.stringify({ text: 'This Reel did not pass.', data: { overall: 'fail' } }) }
+    const [withAdCheck] = await listBrandAds(db([row()], { manual: [adCheck, reelCheck] }).client, BRAND)
+    expect(withAdCheck.check).toEqual({ passed: true, text: 'This ad passed.' })
+    const [reelOnly] = await listBrandAds(db([row()], { manual: [reelCheck] }).client, BRAND)
+    expect(reelOnly.check).toBeNull()
+  })
+
   it('an ad not saved yet has no links', async () => {
     const [ad] = await listBrandAds(db([row({ storage_provider: 'tos' })]).client, BRAND)
     expect(ad).toMatchObject({ playUrl: null, downloadUrl: null, check: null, postable: false })
