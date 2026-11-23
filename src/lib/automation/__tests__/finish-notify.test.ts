@@ -13,6 +13,7 @@ function finishClient(input: {
   status: 'completed' | 'failed'
   draftId?: string
   messageAutomationId?: string
+  output?: Record<string, unknown>
 }) {
   const inserts: Array<Record<string, unknown>> = []
   const client = {
@@ -63,7 +64,7 @@ function finishClient(input: {
                   input: input.automationId ? { automationId: input.automationId } : { message: 'hello' },
                   conversation_id: '55555555-5555-4555-8555-555555555555',
                   last_error_message: 'boom',
-                  output: null,
+                  output: input.output ?? null,
                   status: input.status,
                 },
                 error: null,
@@ -168,6 +169,26 @@ describe('automation finish bell', () => {
       type: 'automation_failed',
       related_automation_id: AUTO,
       preview_data: { agentTaskId: TASK },
+    })
+  })
+
+  it('ENG-2185: a nothing-new run says why in the bell', async () => {
+    const stopped = finishClient({
+      automationId: AUTO,
+      status: 'completed',
+      output: { nothingNew: true, stopReason: 'Nothing new today on sourdough.' },
+    })
+    await notifyFinishedAutomationTurn(stopped.client, TASK)
+    expect(stopped.inserts[0]).toMatchObject({
+      type: 'automation_failed',
+      message: '"Daily roundup" ran but did not produce a draft: Nothing new today on sourdough.',
+    })
+
+    // Cut off (step limit, failure guard): one earlier empty search is not why it ended.
+    const cutOff = finishClient({ automationId: AUTO, status: 'completed', output: { nothingNew: true } })
+    await notifyFinishedAutomationTurn(cutOff.client, TASK)
+    expect(cutOff.inserts[0]).toMatchObject({
+      message: '"Daily roundup" ran but did not produce a draft (completed). Review its instruction and try again.',
     })
   })
 
