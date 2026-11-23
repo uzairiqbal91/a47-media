@@ -298,7 +298,10 @@ export type AdBrief = {
    * all" here narrows the template's cast and silences it (ENG-2137, `briefCast`).
    */
   person?: string
-  /** ENG-2137: where it happens, in a few words. Replaces the style's own setting in the prompt. */
+  /**
+   * ENG-2137: where it happens, in a few words. Replaces the style's own setting in the prompt. In a Reel,
+   * "No people at all" here reads as it does in `person` (ENG-2319, `noPeopleFromSetting`).
+   */
   setting?: string
   durationSec?: number
   /** H1–H9 from list_ad_templates. Sets the opening shot and the hook caption. Unset keeps the template's own. */
@@ -917,18 +920,20 @@ export type BriefCast = {
 const BRIEF_ANIMAL =
   /\b(?:an?|the|one|our|your|their|my)\s+((?:[a-z-]+\s+){0,2}?(?:kittens?|cats?|pupp(?:y|ies)|dogs?|pups?|hamsters?|rabbits?|bunn(?:y|ies)|guinea pigs?|parrots?|budgies?|birds?|goldfish|fish|horses?|pon(?:y|ies)|ferrets?|tortoises?|turtles?|lizards?|geckos?|pets?))\b/i
 
+// Clauses keep their own punctuation, so the description that is left reads as it was written.
+const castClauses = (value: string | undefined) => clean(value).split(/(?<=[.!?;,])\s*/).filter(Boolean)
+const bareClause = (clause: string) => clause.replace(/[.!?;,]+$/, '').trim()
+
 /**
  * ENG-2137: reads "No speech. Hands only." or "No people at all" from the brief's person. A faceless
  * brand writes these where it would describe the person, so they narrow the template's cast (a POV with a
  * person becomes hands only; a hands template becomes product only) and silence it. They never widen it.
  */
 export function briefCast(templateCast: AdCast, person: string | undefined): BriefCast {
-  // Clauses keep their own punctuation, so the description that is left reads as it was written.
-  const clauses = clean(person).split(/(?<=[.!?;,])\s*/).filter(Boolean)
-  const bare = (clause: string) => clause.replace(/[.!?;,]+$/, '').trim()
+  const clauses = castClauses(person)
   const asked: string[] = []
   const said = (pattern: RegExp) => {
-    const found = clauses.map(bare).filter((clause) => pattern.test(clause))
+    const found = clauses.map(bareClause).filter((clause) => pattern.test(clause))
     asked.push(...found)
     return found.length > 0
   }
@@ -937,10 +942,55 @@ export function briefCast(templateCast: AdCast, person: string | undefined): Bri
   const noSpeech = said(BRIEF_NO_SPEECH)
   const wanted: AdCast = noPeople ? 'none' : handsOnly ? 'hands only' : templateCast
   const cast = CAST_ORDER[Math.min(CAST_ORDER.indexOf(wanted), CAST_ORDER.indexOf(templateCast))]
-  const rest = clauses.filter((clause) => !CAST_PATTERNS.some((pattern) => pattern.test(bare(clause))))
+  const rest = clauses.filter((clause) => !CAST_PATTERNS.some((pattern) => pattern.test(bareClause(clause))))
   const described = rest.join(' ').replace(/[,;]\s*$/, '').trim()
   const animal = cast === 'none' ? described.match(BRIEF_ANIMAL)?.[1].toLowerCase() : undefined
   return { cast, speech: !noSpeech, person: described, asked, ...(animal ? { animal } : {}) }
+}
+
+// ENG-2319: in a setting an animal is the character only as the subject of its clause ("a kitten on the rug",
+// "only a kitten"), never a word for the place ("a pet shop", "a shelf with a dog bowl").
+const SETTING_ANIMAL = new RegExp(
+  `^(?:and |but |just |only |except (?:for )?|the (?:only|main) character is )?${BRIEF_ANIMAL.source}(?=$| (?:is|are|sits?|sitting|sleeps?|sleeping|naps?|plays?|playing|walks?|walking|watches|in|on|at|by|beside|under|near|alone|only)\\b)`,
+  'i',
+)
+/** A setting that keeps someone on screen ("except the barista", "a woman sips tea"), so its people are not taken out. */
+const SETTING_KEEPS_SOMEONE =
+  /^(?:and |but )?(?:except|apart|aside|other than|besides|unless|but|just|only)\b|\b(?:(?:the only|one|a) (?:person|human)|someone|m[ae]n|wom[ae]n|girls?|boys?|child(?:ren)?|kids?|characters?)\b(?!['’])/i
+
+/**
+ * ENG-2319: a Reel's "No people at all" written in `setting` moves to `person`, with the animal it names as the
+ * character, so both fields plan the same Reel. The place stays in `setting`. Who `person` (or a person photo)
+ * says is on screen always wins, and so does anyone the setting keeps; the note then says where the words go.
+ */
+function noPeopleFromSetting(templateCast: AdCast, brief: AdBrief): { brief: AdBrief; note?: string } {
+  const clauses = castClauses(brief.setting)
+  const noPeople = clauses.filter((clause) => BRIEF_NO_PEOPLE.test(bareClause(clause)))
+  const given = briefCast(templateCast, brief.person)
+  if (!noPeople.length || given.cast === 'none') return { brief }
+  const said = bareClause(noPeople[0])
+  const isAnimal = (clause: string) => SETTING_ANIMAL.test(bareClause(clause))
+  const isCast = (clause: string) => isAnimal(clause) || CAST_PATTERNS.some((pattern) => pattern.test(bareClause(clause)))
+  const withSetting = (kept: string[]): AdBrief => ({ ...brief, setting: kept.join(' ').replace(/[,;]\s*$/, '') })
+  // "A quiet street, no people" describes the place. A sentence of its own, or an animal as the character, is an instruction.
+  const instruction = clauses.some(isAnimal) || clauses.some((clause, index) => noPeople.includes(clause) && !/,$/.test(clauses[index - 1] ?? ''))
+  if (given.person || brief.personImage || given.asked.some((phrase) => BRIEF_HANDS_ONLY.test(phrase))) {
+    if (!instruction) return { brief }
+    return {
+      brief: withSetting(clauses.filter((clause) => !noPeople.includes(clause))),
+      note: `"${said}" in setting was left out: person or personImage says who is on screen. For a Reel with no people, write "${said}" in person instead.`,
+    }
+  }
+  const place = clauses.filter((clause) => !isCast(clause))
+  if (!instruction || place.some((clause) => SETTING_KEEPS_SOMEONE.test(clause))) {
+    return { brief, note: `"${said}" in setting was read as part of the place, so the people or hands of this template stay. For a Reel with no people, write "${said}" in person.` }
+  }
+  return {
+    brief: {
+      ...withSetting(place),
+      person: [sentence(clean(brief.person)), ...clauses.filter(isCast)].filter(Boolean).join(' '),
+    },
+  }
 }
 
 /** A shot that shows a person, a character or a hand, so a Reel with no people cannot use it. */
@@ -1233,6 +1283,9 @@ function planReel(
   const goal: AdGoal = brief.goal ?? 'awareness'
   const missing: string[] = []
   const notes: string[] = []
+  const fromSetting = noPeopleFromSetting(chosen.cast, brief)
+  brief = fromSetting.brief
+  if (fromSetting.note) notes.push(fromSetting.note)
   // ENG-2137: "No speech. Hands only." or "No people at all" in the brief narrows the cast and silences it.
   const cast = briefCast(chosen.cast, brief.person)
   const narrowed = cast.cast !== chosen.cast
