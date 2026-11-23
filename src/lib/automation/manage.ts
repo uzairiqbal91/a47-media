@@ -1087,7 +1087,8 @@ export function noDraftNote(output: { type: string }, taskStatus: string | undef
 export function noDraftNoteWithReason(bellMessage: string | null | undefined): string {
   const after = bellMessage?.match(/did not produce a draft:\s*([\s\S]+)$/)?.[1]?.trim()
   if (!after) return NO_DRAFT_SAVED_NOTE
-  return `The last run finished, but no draft was saved. Why: ${after}${/[.!?]$/.test(after) ? '' : '.'} Fix that, then run it again.`
+  // A bell cut short ends on "…": no full stop after it.
+  return `The last run finished, but no draft was saved. Why: ${after}${/[.!?…]$/.test(after) ? '' : '.'} Fix that, then run it again.`
 }
 
 /** ENG-2185: the bell message the run left (`automation_failed`, this automation, since the run began); null if none. */
