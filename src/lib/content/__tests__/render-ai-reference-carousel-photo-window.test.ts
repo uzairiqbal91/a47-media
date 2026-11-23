@@ -309,14 +309,18 @@ function setup(options: {
   })
 }
 
-async function render(options: { deckAnchor?: boolean; referenceMode?: 'raw' | 'structured'; deadlineAt?: number; failUpload?: string } = {}) {
+async function render(options: { deckAnchor?: boolean; referenceMode?: 'raw' | 'structured'; deadlineAt?: number; failUpload?: string; redoCoverOf?: Record<string, unknown> } = {}) {
   const storageApi = {
     upload: vi.fn().mockImplementation(async (path: string) => ({ error: options.failUpload && path.endsWith(`/${options.failUpload}`) ? { message: 'storage down' } : null })),
     getPublicUrl: vi.fn().mockImplementation((path: string) => ({ data: { publicUrl: `https://storage.example/${path}` } })),
     createSignedUrl: vi.fn().mockResolvedValue({ data: { signedUrl: CONTENT_URL }, error: null }),
   }
-  const serviceClient = { storage: { from: () => storageApi } } as unknown as SupabaseClient
-  await renderAiReferenceCarouselForRun({ runId: 'run-w', serviceClient, expectedWorkspaceId: 'workspace-w', referenceMode: options.referenceMode ?? 'raw', deckAnchor: options.deckAnchor ?? false, ...(options.deadlineAt ? { deadlineAt: options.deadlineAt } : {}) })
+  // A redo of slide 1 alone: the source render's row (its other slides are kept as they were).
+  const chain: Record<string, unknown> = {}
+  for (const method of ['select', 'eq', 'in']) chain[method] = () => chain
+  chain.maybeSingle = async () => ({ data: options.redoCoverOf, error: null })
+  const serviceClient = { storage: { from: () => storageApi }, ...(options.redoCoverOf ? { from: () => chain } : {}) } as unknown as SupabaseClient
+  await renderAiReferenceCarouselForRun({ ...(options.redoCoverOf ? { repaint: { sourceVariantId: 'variant-source', positions: [1], artwork: false } } : {}), runId: 'run-w', serviceClient, expectedWorkspaceId: 'workspace-w', referenceMode: options.referenceMode ?? 'raw', deckAnchor: options.deckAnchor ?? false, ...(options.deadlineAt ? { deadlineAt: options.deadlineAt } : {}) })
   const completed = mocks.completeVariant.mock.calls.at(-1)![0] as {
     qaSnapshot: { reasonCodes: string[] }
     renderMetadata: Record<string, unknown> & { slides: Array<Record<string, unknown>> }
@@ -3727,6 +3731,35 @@ describe('ENG-2133 — a painted slide set much smaller than its STYLE reference
         mocks.composeAtSize.mockResolvedValueOnce(matchedResult(96, COVER))
         const { slides } = await render({ deckAnchor: true })
         expect(slides[0].headline_match).toEqual({ status: 'matched', target_source: 'painted_siblings', median_cap_px: 73, wanted_px: 104, to_px: 96 })
+      })
+
+      it('review — measured siblings with no STYLE target give no ratio: the cover takes their own median, never ratio 1', async () => {
+        // The inside reference sets no headline size; the siblings paint 72 px capitals.
+        const profile = coverProfile()
+        delete (profile.referenceSequence[1].layout as unknown as { headlineSlot: { typography?: unknown } }).headlineSlot.typography
+        await coverDeck({ three: 72, four: 72 }, profile)
+        mocks.composeFallback.mockResolvedValueOnce(composed(48, COVER))
+        mocks.composeAtSize.mockResolvedValueOnce(matchedResult(103, COVER))
+        const { slides } = await render({ deckAnchor: true })
+        expect(slides[2].text_geometry).not.toHaveProperty('target_headline_cap_px')
+        expect(slides[0].headline_match).toEqual({ status: 'matched', target_source: 'painted_siblings', median_cap_px: 72, wanted_px: 103, to_px: 103 })
+      })
+
+      it.each([
+        ['their ratio', { headline_cap_px: 72, target_headline_cap_px: 36 }, { target_source: 'style_set', median_cap_px: 68, style_set_cap_px: 34, scale_ratio: 2, ratio_from_slides: [2, 3, 4], wanted_px: 97 }],
+        ['with no STYLE target, their median', { headline_cap_px: 72 }, { target_source: 'painted_siblings', median_cap_px: 72, wanted_px: 103 }],
+      ])('review — a redo of the cover alone reads the kept slides\' records: %s', async (_name, text_geometry, wanted) => {
+        await coverDeck({}, coverProfile())
+        mocks.composeFallback.mockResolvedValueOnce(composed(48, COVER))
+        mocks.composeAtSize.mockResolvedValueOnce(matchedResult(wanted.wanted_px, COVER))
+        const { slides } = await render({
+          redoCoverOf: {
+            id: 'variant-source', image_urls: [1, 2, 3, 4].map((n) => `https://storage.example/source-${n}.png`),
+            render_metadata: { width: 1080, height: 1350, slides: [{ position: 1, model: 'html' }, ...[2, 3, 4].map((position) => ({ position, model: 'gpt-image-2.5-flare', status: 'needs_review', reason_codes: [], text_geometry }))] },
+          },
+        })
+        expect(slides[1]).toMatchObject({ kept_from_variant: 'variant-source' })
+        expect(slides[0].headline_match).toEqual({ status: 'matched', ...wanted, to_px: wanted.wanted_px })
       })
     })
 

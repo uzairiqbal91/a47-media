@@ -4612,7 +4612,8 @@ export interface FallbackSizeOnly {
   firstMetrics?: SatoriSlideMetrics | null
   /**
    * ENG-2318 — a cover over an under-tint photo (drawn full-bleed, `underTintFallbackLayout`): the headline may grow
-   * over the photo as far as the reference's own tint reaches, never over its clear part (`photoRegionAboveTint`).
+   * over the photo where the reference's own tint is really dark, never over its clear part (`photoRegionAboveTint`).
+   * With it, no size whose words cover a face in this photo (`photoFaces`) further than the first compose's did.
    */
   overTint?: boolean
 }
@@ -4868,9 +4869,10 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
       return crossings
     }
     const firstPhotoFree = crossingsAllowed && params.sizeOnly.firstMetrics ? photoFree(params.sizeOnly.firstMetrics) : new Map<string, number>()
+    const firstFaces = params.sizeOnly.firstMetrics ? faceCoverPx(params.sizeOnly.firstMetrics) : 0
     const clear = (laid: SatoriSlideMetrics) => (crossingsAllowed
       ? !crossesFurther(firstPhotoFree, photoFree(laid))
-      : !crossesFurther(firstCrossings, crossingsOf(laid)))
+      : !crossesFurther(firstCrossings, crossingsOf(laid))) && !(params.sizeOnly!.overTint && faceCoverPx(laid) > firstFaces)
     for (const [size, bodyPx] of headlineSizes.flatMap((size) => bodySizes.map((bodyPx) => [size, bodyPx] as const))) {
       if (params.deadlineAt !== undefined && Date.now() >= params.deadlineAt) return null
       // The first compose again: nothing to try (the deck layout's exact size is always tried).
@@ -5561,21 +5563,34 @@ function isLayoutPhotoRegion(region: Pick<CarouselProtectedRegion, 'id' | 'kind'
   return region.kind === 'media' && region.id === 'media'
 }
 
+/** ENG-2318 — the least tint (share of black) a raised cover headline may be set over, and the most of the photo's height it may take. */
+const TINT_COVERS_FROM = 0.4
+const TINT_MAX_PHOTO_SHARE = 1 / 3
+
 /**
  * ENG-2318 (prod 937bef38: an A47 News cover drawn full-bleed under its tint was held under the ANALYSED photo box, so
- * no size near the style set's fitted) — the slots with the layout's photo region ending where the reference's own
- * tint starts, for an under-tint layout (`underTintFallbackLayout`); any other layout's slots as they are. PURE.
+ * no size near the style set's fitted) — the slots with the layout's photo region given up only where the reference's
+ * tint is drawn `TINT_COVERS_FROM` strong or more over the photo's inner edge: the band is `extent` of the ANALYSED
+ * box's height, at full strength at that edge and fading linearly (`spotScrimsPx`, `blendReferenceScrims`). Never more
+ * than a third of the photo. Only an under-tint layout (`underTintFallbackLayout`); any other's slots as they are. PURE.
  */
 export function photoRegionAboveTint<S extends Pick<CarouselResolvedCopySlots, 'safeArea'>>(slots: S, layout: CarouselReferenceLayout | undefined): S {
   if (!underTintFallbackLayout(layout, [])) return slots
-  const { side, extent } = layout!.photoSpots![0].scrims!.at(-1)!
-  const clear = (region: CarouselProtectedRegion): CarouselProtectedRegion => {
-    const foot = region.box.y + region.box.height
-    const y = side === 'top' ? Math.min(foot, Math.max(region.box.y, extent)) : region.box.y
-    const end = side === 'bottom' ? Math.max(region.box.y, Math.min(foot, 1 - extent)) : foot
-    return { ...region, box: { ...region.box, y, height: end - y } }
-  }
+  const spot = layout!.photoSpots![0]
+  const { side, extent, opacity } = spot.scrims!.at(-1)!
+  const { height } = spot.pixelReading!.analysedBox
+  const reach = height * Math.min(TINT_MAX_PHOTO_SHARE, extent * Math.max(0, 1 - TINT_COVERS_FROM / Math.max(opacity, 0.01)))
+  const clear = (region: CarouselProtectedRegion): CarouselProtectedRegion => ({
+    ...region,
+    box: { ...region.box, y: region.box.y + (side === 'top' ? reach : 0), height: region.box.height - reach },
+  })
   return { ...slots, safeArea: { ...slots.safeArea, protectedRegions: slots.safeArea.protectedRegions.map((region) => isLayoutPhotoRegion(region) ? clear(region) : region) } }
+}
+
+/** ENG-2318 — how much of the photo's faces a laid-out slide's words cover (px²). PURE. */
+function faceCoverPx(metrics: Pick<SatoriSlideMetrics, 'photoFaces' | 'textBlocks'>): number {
+  return (metrics.photoFaces ?? []).reduce((sum, face) => sum + (metrics.textBlocks ?? []).reduce((covered, block) => covered
+    + Math.max(0, Math.min(face.x1, block.right) - Math.max(face.x0, block.left)) * Math.max(0, Math.min(face.y1, block.bottom) - Math.max(face.y0, block.top)), 0), 0)
 }
 
 /** ENG-2207 review — how much further than the first compose a size-only compose may cross what it crossed: the overlap tolerance's band across the slide. */

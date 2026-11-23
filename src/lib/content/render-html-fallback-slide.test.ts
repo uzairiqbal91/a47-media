@@ -16,7 +16,8 @@ vi.mock('@/lib/content/carousel-copy-fit', async (importActual) => {
   return { ...actual, rewriteCarouselCopyRemembering: (...args: unknown[]) => rewriteMock(...args) }
 })
 
-import { composeHtmlFallbackSlide, composeHtmlFallbackSlideAtHeadlineSize, coverHeadlineInEmptyPanel, underTintFallbackLayout, underTintReferenceScrims } from '@/lib/content/render-html-carousel'
+import { composeHtmlFallbackSlide, composeHtmlFallbackSlideAtHeadlineSize, coverHeadlineInEmptyPanel, photoRegionAboveTint, underTintFallbackLayout, underTintReferenceScrims } from '@/lib/content/render-html-carousel'
+import { personKeepBoxes } from '@/lib/content/carousel-photo-window'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
 
 function context(): { input: CarouselRenderInput } {
@@ -1269,7 +1270,7 @@ describe('composeHtmlFallbackSlide — a painted deck\'s template keeps its type
 
     describe('ENG-2318 — a cover over an under-tint photo (the A47 News cover, prod 937bef38)', () => {
       const COVER_BODY = 'A survival thriller about courage, loyalty and the fight to stay alive.'
-      /** The A47 News cover reference as compiled: 48 px type under a photo box to 63.7%; its tint starts at 43% (the render's pixel reading). */
+      /** The A47 News cover reference as compiled: 48 px type under a photo box to 63.7%; the reading's tint is 0.57 of that box's height, 0.85 strong. */
       const coverSet = (underTint: boolean) => {
         const profile = set(
           { ...headlineSlot(0.687, 0.092, 'bottom', 14), box: { x: 0.054, y: 0.687, width: 0.852, height: 0.092 }, maxLines: 3, typography: { family: 'serif', sizePx: 48, weight: 700, lineHeight: 1.2, letterSpacingEm: -0.01 } },
@@ -1288,17 +1289,18 @@ describe('composeHtmlFallbackSlide — a painted deck\'s template keeps its type
         // The A47 set writes its headlines as they are.
         return { ...profile, slideArchetypes: DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes.map((entry) => ({ ...entry, headingUppercase: false })) }
       }
-      const coverAt97 = async (headline: string, options: { underTint: boolean; overTint: boolean }) => {
+      const coverAt97 = async (headline: string, options: { underTint: boolean; overTint: boolean; faces?: Array<{ x: number; y: number; width: number; height: number }> }) => {
         composeMock.mockReset()
         composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
         const slide = { ...(await photoSlide(headline)), position: 1, kind: 'cover', body: COVER_BODY } as CarouselRenderSlide
         const context = ctx(coverSet(options.underTint))
-        await composeHtmlFallbackSlide({ context, slide, keepBody: true })
+        const pictureProtect = options.faces ? personKeepBoxes(options.faces) : []
+        await composeHtmlFallbackSlide({ context, slide, keepBody: true, pictureProtect })
         const first = (await drawn()).metrics
         expect(first.headline!.fontSizePx).toBe(48)
         composeMock.mockClear()
         const result = await composeHtmlFallbackSlideAtHeadlineSize({
-          context, slide, headlineSizePx: 97,
+          context, slide, headlineSizePx: 97, pictureProtect,
           sizeOnly: { fromPx: 48, bodyFontPx: first.body!.fontSizePx, copy: { headline, body: COVER_BODY }, carry: {}, firstMetrics: first, ...(options.overTint ? { overTint: true } : {}) },
         })
         return result ? { ...(await drawn()), first } : null
@@ -1315,11 +1317,48 @@ describe('composeHtmlFallbackSlide — a painted deck\'s template keeps its type
         expect(at.headlineWords).toEqual(headline.split(/\s+/))
         expect(at.metrics.body!.fontSizePx).toBe(at.first.body!.fontSizePx)
         const block = (slot: string) => at.metrics.textBlocks!.find((candidate) => candidate.slot === slot)!
-        // The tint starts at 43% of the slide: never a line over the photo's clear part; never onto the body.
-        expect(block('headline').top).toBeGreaterThanOrEqual(0.43 * 1350)
+        // The tint is drawn at 40% black or more from 44.5% of the slide down: never a line above it; never onto the body.
+        expect(block('headline').top).toBeGreaterThanOrEqual(0.445 * 1350)
         expect(block('headline').bottom).toBeLessThanOrEqual(block('body').top)
         expect(at.metrics.textOverlap).toBeFalsy()
         expect(at.metrics.safeArea!.violations).toEqual([])
+      })
+
+      it('review — the photo region ends where the drawn tint is 40% strong or more, and never gives up more than a third of the photo', async () => {
+        const regionOf = (analysed: { x: number; y: number; width: number; height: number }, scrim: { side: string; extent: number; opacity: number }) => {
+          const layout = { photoSpots: [{ box: { x: 0, y: 0, width: 1, height: 1 }, overlayRoles: [], scrims: [scrim], pixelReading: { analysedBox: analysed, runOn: 0, underTint: true } }] }
+          const logo = { id: 'logo', kind: 'logo', box: { x: 0, y: 0, width: 0.1, height: 0.1 } }
+          const slots = { safeArea: { protectedRegions: [logo, { id: 'media', kind: 'media', box: analysed }] } }
+          const [kept, media] = photoRegionAboveTint(slots as never, layout as never).safeArea.protectedRegions
+          expect(kept).toEqual(logo)
+          return media.box
+        }
+        const top = (height: number) => ({ x: 0, y: 0, width: 1, height })
+        // `extent` is a share of the ANALYSED box's height (A47: 0.57 of 63.7% — a band of 36.3% of the slide).
+        expect(regionOf(top(0.637), { side: 'bottom', extent: 0.57, opacity: 0.85 }).height).toBeCloseTo(0.445, 3)
+        // A short photo over a long tint (extent past 1): a third of it at most.
+        expect(regionOf(top(0.45), { side: 'bottom', extent: 1.222, opacity: 0.9 }).height).toBeCloseTo(0.3, 3)
+        // A weak tint: only the part of it that is really dark; one never 40% strong gives up nothing.
+        expect(regionOf(top(0.544), { side: 'bottom', extent: 0.838, opacity: 0.5 }).height).toBeCloseTo(0.453, 3)
+        expect(regionOf(top(0.544), { side: 'bottom', extent: 0.838, opacity: 0.35 }).height).toBeCloseTo(0.544, 3)
+        // The photo at the foot, the tint above it.
+        const foot = regionOf({ x: 0, y: 0.363, width: 1, height: 0.637 }, { side: 'top', extent: 0.57, opacity: 0.85 })
+        expect([foot.y, foot.y + foot.height]).toEqual([expect.closeTo(0.555, 3), expect.closeTo(1, 3)])
+      })
+
+      it('review — a size that would cover a face in the photo is stepped down; without the cover\'s rule (an inside slide) nothing changes', async () => {
+        const headline = 'Malaysia’s Passport Is Now the World’s 2nd Most Powerful'
+        const face = { x: 0.2, y: 0.4, width: 0.2, height: 0.15 }
+        const clear = (await coverAt97(headline, { underTint: true, overTint: true }))!
+        const faced = (await coverAt97(headline, { underTint: true, overTint: true, faces: [face] }))!
+        const topOf = (metrics: typeof faced.metrics) => metrics.textBlocks!.find((block) => block.slot === 'headline')!.top
+        // The face ends at 55% of the slide (742 px).
+        expect(topOf(clear.metrics)).toBeLessThan(700)
+        expect(topOf(faced.metrics)).toBeGreaterThanOrEqual(740 - 15)
+        expect(faced.metrics.headline!.fontSizePx).toBeLessThan(clear.metrics.headline!.fontSizePx)
+        expect(faced.metrics.headline!.fontSizePx).toBeGreaterThan(48)
+        const inside = async (faces: typeof face[]) => (await coverAt97(headline, { underTint: true, overTint: false, faces }))!.metrics.headline!.fontSizePx
+        expect(await inside([face])).toBe(await inside([]))
       })
 
       it('a photo in its own box beside a real panel keeps the headline in the panel, whatever the caller asks', async () => {

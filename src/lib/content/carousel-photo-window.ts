@@ -1142,6 +1142,8 @@ export interface FittedPhoto {
   neededScale: number
   /** Where the photo sits inside the window when it is letterboxed (window pixels). */
   letterbox?: { left: number; top: number; width: number; height: number }
+  /** ENG-2318 — where the whole photo lies (window pixels) when a keep-box crop moved it; its crop may run past the window. */
+  photoRect?: { left: number; top: number; width: number; height: number }
   edits: string[]
 }
 
@@ -1212,12 +1214,16 @@ export async function fitPhotoToWindow(
   return { raw, width, height, scale: applied, neededScale: needed, letterbox: { left, top, ...inner }, edits }
 }
 
+/** ENG-2318 — a head-and-shoulders keep box and the face it was drawn around. */
+export type PersonKeepBox = NormalizedBox & { face?: NormalizedBox }
+
 /**
  * ENG-1889 (staging 8bb28edd, 4 Nov: a podcast still of Dennis Tan, sat on the left, was cropped by
  * saliency to the patterned cushion and empty armchair on the right) — each face found in a photo, as
- * the head and shoulders around it: the crop keeps them whole, like the photo's own lettering. PURE.
+ * the head and shoulders around it: the crop keeps them whole, like the photo's own lettering. ENG-2318 — each
+ * carries the `face` itself, which a raised cover headline never covers. PURE.
  */
-export function personKeepBoxes(faces: readonly NormalizedBox[]): NormalizedBox[] {
+export function personKeepBoxes(faces: readonly NormalizedBox[]): PersonKeepBox[] {
   const clamp = (v: number) => Math.min(1, Math.max(0, v))
   return faces
     .filter((face) => face.width > 0 && face.height > 0)
@@ -1226,7 +1232,7 @@ export function personKeepBoxes(faces: readonly NormalizedBox[]): NormalizedBox[
       const x1 = clamp(face.x + face.width * 1.5)
       const y0 = clamp(face.y - face.height * 0.15)
       const y1 = clamp(face.y + face.height * 2.2)
-      return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }
+      return { x: x0, y: y0, width: x1 - x0, height: y1 - y0, face: { x: face.x, y: face.y, width: face.width, height: face.height } }
     })
 }
 
@@ -1263,7 +1269,7 @@ async function textSafeFit(
     const raw = await sharpen(sharp(photo).rotate().resize(sw, sh, { fit: 'fill', kernel: 'lanczos3' })
       .extract(horizontal ? { left: offset, top: 0, width: p.width, height: p.height } : { left: 0, top: offset, width: p.width, height: p.height }))
       .removeAlpha().raw().toBuffer()
-    return { raw, width: p.width, height: p.height, scale: p.needed, neededScale: p.needed, edits: [...edits, 'text_safe_crop'] }
+    return { raw, width: p.width, height: p.height, scale: p.needed, neededScale: p.needed, edits: [...edits, 'text_safe_crop'], photoRect: { left: horizontal ? -offset : 0, top: horizontal ? 0 : -offset, width: sw, height: sh } }
   }
   const scale = Math.min(p.width / p.pw, p.height / p.ph)
   const inner = { width: Math.min(p.width, Math.round(p.pw * scale)), height: Math.min(p.height, Math.round(p.ph * scale)) }
@@ -1272,7 +1278,7 @@ async function textSafeFit(
   const backdrop = await sharp(photo).rotate().resize(p.width, p.height, { fit: 'cover' }).blur(28).modulate({ brightness: 0.7 }).removeAlpha().png().toBuffer()
   const front = await sharp(photo).rotate().resize(inner.width, inner.height, { fit: 'fill', kernel: 'lanczos3' }).removeAlpha().png().toBuffer()
   const raw = await sharp(backdrop).composite([{ input: front, left, top }]).removeAlpha().raw().toBuffer()
-  return { raw, width: p.width, height: p.height, scale, neededScale: p.needed, letterbox: { left, top, ...inner }, edits: ['text_safe_contain_on_blur'] }
+  return { raw, width: p.width, height: p.height, scale, neededScale: p.needed, letterbox: { left, top, ...inner }, photoRect: { left, top, ...inner }, edits: ['text_safe_contain_on_blur'] }
 }
 
 /**

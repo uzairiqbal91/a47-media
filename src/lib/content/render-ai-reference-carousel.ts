@@ -5646,7 +5646,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     const paintedSlideIndexes = () => context.input.slides.map((_, index) => index)
       .filter((index) => shippedSlidePngs.has(index) && urls[index] && slideMetadata[index] && slideMetadata[index].model !== 'html')
     /** ENG-2133 — the painted inner slides' measured headline capitals (`text_geometry.headline_cap_px`), by index. */
-    const measuredHeadlineCaps = () => new Map(paintedSlideIndexes().filter(innerSlide).flatMap((index) => {
+    const measuredHeadlineCaps = (indexes = paintedSlideIndexes()) => new Map(indexes.filter(innerSlide).flatMap((index) => {
       const cap = (slideMetadata[index].text_geometry as PaintedTextGeometry | undefined)?.headline_cap_px
       return cap ? [[index, cap] as const] : []
     }))
@@ -5672,8 +5672,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
      * median of measured / STYLE-target capitals over every painted slide with both (the cover and end cards too: a
      * ratio, never a sibling size), held to 1–2.5×; 1 with none. With the slides it was read from (positions).
      */
-    const paintToReferenceRatio = (): { ratio: number; from: number[] } => {
-      const pairs = paintedSlideIndexes().flatMap((index) => {
+    const paintToReferenceRatio = (indexes = paintedSlideIndexes()): { ratio: number; from: number[] } => {
+      const pairs = indexes.flatMap((index) => {
         const geometry = slideMetadata[index].text_geometry as PaintedTextGeometry | undefined
         return geometry?.headline_cap_px && geometry.target_headline_cap_px
           ? [{ position: context.input.slides[index].position, ratio: geometry.headline_cap_px / geometry.target_headline_cap_px }]
@@ -5822,7 +5822,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
      * match, or a gain of 15% or more; otherwise the slide stays as it was. Never a painted slide or an end card.
      * ENG-2318 (prod 937bef38, 23 Nov: a fallback cover left at 48 px beside painted headlines of 76–134 px) — a
      * fallback cover's headline too, aimed at its OWN style-set reference's size × the deck's paint-to-reference ratio
-     * (a cover is set to its own scale); only with none, at what the inner slides are aimed at. Never its body.
+     * (a cover is set to its own scale); with none, or no ratio to read while a sibling measured, at its siblings' median.
+     * Never its body.
      * ENG-2207 — raw decks only (a structured deck records nothing). Pass 1 runs straight after the paint,
      * before the review passes (it makes no model call), never into the repeat-picture check's window while that
      * check can still run; pass 2 after them, when the siblings' repaints raised their median by 10% (or gave
@@ -5851,14 +5852,22 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       const styleSetScale = paintToReferenceRatio()
       // ENG-2318 — a cover's own STYLE reference's size (its own scale, never its siblings'): its target whenever the set
       // measured one, in pass 1 (as any style-set target). A cover with none takes the deck's source, as an inner slide.
+      // Review — read off the slides painted now or, on a redo of the cover, the kept ones' records; when none gives a
+      // ratio but some measured, their median (never ratio 1 beside headlines known to be larger).
       const coverSizePx = (index: number, rescue: TemplateRescue) => isCover(index) ? rescue.styleSetHeadlinePx : undefined
+      const coverSiblings = context.input.slides.map((_, index) => index).filter((index) => urls[index] && slideMetadata[index] && slideMetadata[index].model !== 'html'
+        && (shippedSlidePngs.has(index) || slideMetadata[index].kept_from_variant))
+      const coverScale = paintToReferenceRatio(coverSiblings)
+      const coverCaps = forced ? [] : [...measuredHeadlineCaps(coverSiblings).values()]
+      const sourceOf = (index: number, rescue: TemplateRescue): TemplateHeadlineTargetSource | undefined => !isCover(index) ? targetSource
+        : coverSizePx(index, rescue) && (coverScale.from.length > 0 || coverCaps.length === 0) ? 'style_set' : coverCaps.length > 0 ? 'painted_siblings' : targetSource
       const targetSource: TemplateHeadlineTargetSource | undefined = paintedMedian !== null ? 'painted_siblings' : styleSetMedian !== null ? 'style_set' : undefined
       // ENG-2208 review — the headline match and the body match each stand on their own siblings' measures.
       let headlineRuns = targetSource !== undefined
       if (targetSource === undefined) {
         if (pass === 1) {
-          const unsourced = templates.filter(([index, rescue]) => !coverSizePx(index, rescue))
-          if (unsourced.length > 0) templateHeadlineMatchRecord = { status: 'skipped', reason: 'no_size_source' }
+          const unsourced = templates.filter(([index, rescue]) => !sourceOf(index, rescue))
+          if (unsourced.length === templates.length) templateHeadlineMatchRecord = { status: 'skipped', reason: 'no_size_source' }
           for (const [index] of unsourced) note(index, { status: 'skipped', reason: 'no_size_source' })
         }
       } else if (pass === 2) {
@@ -6050,24 +6059,25 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         // The headline's plan (when its match runs this pass): what it wants, or why it stands down.
         const fromPx = rescue.first.metrics?.headline?.fontSizePx
         const firstPx = rescue.firstHeadlinePx ?? fromPx
-        const coverPx = coverSizePx(index, rescue)
-        const source = coverPx ? 'style_set' as const : targetSource
-        const headline = (coverPx ? pass === 1 : headlineRuns) && source ? (() => {
+        const source = sourceOf(index, rescue)
+        const siblingCaps = isCover(index) ? coverCaps : paintedCaps
+        const scale = isCover(index) ? coverScale : styleSetScale
+        const headline = (coverSizePx(index, rescue) ? pass === 1 : headlineRuns || (isCover(index) && pass === 1)) && source ? (() => {
           // The capitals aimed at: the painted siblings' median, or this slide's style-set size × the deck's ratio.
           const styleSetCap = source === 'style_set' ? (rescue.styleSetHeadlinePx ? capHeightPx(rescue.styleSetHeadlinePx) : styleSetMedian!) : undefined
-          const median = styleSetCap !== undefined ? styleSetCap * styleSetScale.ratio : paintedMedian!
+          const median = styleSetCap !== undefined ? styleSetCap * scale.ratio : medianOf(siblingCaps)!
           const idealPx = fontSizeForCapHeightPx(median)
           // One OCR reading could be wrong: twice the first compose's size. The style set's scaled size: 2.5× it.
           const limitPx = !firstPx ? Number.POSITIVE_INFINITY
             : source === 'style_set' ? TEMPLATE_STYLE_SET_FIRST_SIZE_MAX * firstPx
-              : paintedCaps.length === 1 ? 2 * firstPx : Number.POSITIVE_INFINITY
+              : siblingCaps.length === 1 ? 2 * firstPx : Number.POSITIVE_INFINITY
           const wantedPx = Math.min(idealPx, TEMPLATE_HEADLINE_MAX_PX, limitPx)
           const capApplied = wantedPx >= idealPx ? undefined
             : wantedPx === limitPx && limitPx < TEMPLATE_HEADLINE_MAX_PX ? (source === 'style_set' ? 'style_set_first_size' as const : 'single_sibling' as const)
               : TEMPLATE_HEADLINE_MAX_PX
           const sizes = {
             target_source: source, median_cap_px: Math.round(median),
-            ...(styleSetCap !== undefined ? { style_set_cap_px: Math.round(styleSetCap), scale_ratio: Math.round(styleSetScale.ratio * 100) / 100, ratio_from_slides: styleSetScale.from } : {}),
+            ...(styleSetCap !== undefined ? { style_set_cap_px: Math.round(styleSetCap), scale_ratio: Math.round(scale.ratio * 100) / 100, ratio_from_slides: scale.from } : {}),
             wanted_px: Math.round(wantedPx), ...(capApplied ? { cap_applied: capApplied } : {}),
           }
           const skip = (reason: TemplateHeadlineMatchReason, extra: Partial<TemplateHeadlineMatch> = {}) => note(index, { status: 'skipped', reason, ...sizes, ...extra })

@@ -28,7 +28,7 @@ import {
   type FullBleedCopyScrim,
   type ReferenceScrim,
 } from '@/lib/content/carousel-photo-full-bleed'
-import { fitPhotoToWindow, hexToRgb, type FittedPhoto, type NormalizedBox } from '@/lib/content/carousel-photo-window'
+import { fitPhotoToWindow, hexToRgb, type FittedPhoto, type NormalizedBox, type PersonKeepBox, type PixelBox } from '@/lib/content/carousel-photo-window'
 import { LOGO_HALO_COLOURS, LOGO_PLATE_MIN_CONTRAST, logoHalo, logoHaloPad } from '@/lib/content/logo-halo'
 import { measureLineWidth, wrapAndClampLines, wrapTextToWidth } from '@/lib/content/text-metrics'
 import {
@@ -99,6 +99,8 @@ export interface SatoriSlideMetrics {
   logoBackingPlate?: LogoBackingPlate
   /** ENG-2208 — how the photo was cropped (`photoFit`): the paste's crop, its text and people kept whole. */
   photoFit?: { edits: string[]; scale: number; protected: number }
+  /** ENG-2318 — the faces in the photo (`PersonKeepBox.face`), where its crop put them (slide px). */
+  photoFaces?: PixelBox[]
   /**
    * ENG-2208 — the under-copy gradient drawn (`underCopyGradient`): the paste's copy scrims and the weakest
    * contrast the copy reads at over them; or why none was (the style's fade drew instead).
@@ -816,6 +818,7 @@ interface CleanBackground {
   /** ENG-2229 — the fitted photo alone, before the fade (`keepPicture` with `photoFit` / `underCopyGradient`). */
   picture?: Buffer
   photoFit?: SatoriSlideMetrics['photoFit']
+  photoFaces?: PixelBox[]
   underCopyGradient?: SatoriSlideMetrics['underCopyGradient']
   /** The copy regions the drawn gradient was read against: every drawn word must lie in one. */
   gradientRegions?: CopyGradientRegion[]
@@ -865,6 +868,12 @@ async function composeCleanBackground(params: ComposeSatoriSlideParams): Promise
       const protect = params.photoFit?.protect ?? []
       const fitted = await fittedPhotoFor(params.background, media.width, media.height, protect)
       clean.photoFit = { edits: fitted.edits, scale: Math.round(fitted.scale * 100) / 100, protected: protect.length }
+      const rect = fitted.photoRect ?? { left: 0, top: 0, width: media.width, height: media.height }
+      const faces = protect.flatMap(({ face }: PersonKeepBox) => face ? [{
+        x0: media.left + rect.left + face.x * rect.width, y0: media.top + rect.top + face.y * rect.height,
+        x1: media.left + rect.left + (face.x + face.width) * rect.width, y1: media.top + rect.top + (face.y + face.height) * rect.height,
+      }] : [])
+      if (faces.length > 0) clean.photoFaces = faces
       if (params.keepPicture) clean.picture = await sharp(fitted.raw, { raw: { width: media.width, height: media.height, channels: 3 } }).png().toBuffer()
       let raw: Buffer = fitted.raw
       if (params.underCopyGradient) {
@@ -1126,6 +1135,7 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
       : {}),
     safeArea: null,
     ...(clean.photoFit ? { photoFit: clean.photoFit } : {}),
+    ...(clean.photoFaces ? { photoFaces: clean.photoFaces } : {}),
     ...(clean.underCopyGradient ? { underCopyGradient: clean.underCopyGradient } : {}),
     colorsUsed: {
       headlineRequested: null,
