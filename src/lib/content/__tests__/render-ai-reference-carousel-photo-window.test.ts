@@ -139,7 +139,18 @@ async function png(width: number, height: number, paint: (x: number, y: number) 
 const PHOTO = await png(1200, 800, (x, y) => (x < 600 ? (y < 400 ? [200, 60, 50] : [40, 160, 70]) : (y < 400 ? [50, 70, 190] : [220, 190, 40])))
 const REFERENCE = await png(540, 675, (x, y) => (y < 405 ? (x < 270 ? [180, 90, 60] : [60, 120, 170]) : [18, 18, 22]))
 /** GPT paints 1080x1440, the slide itself (ENG-1591); the window is asked for from the top edge to 864 px (60%). */
-const windowPaint = (key: [number, number, number], bottom = 864) => png(1080, 1440, (_x, y) => (y < bottom ? key : [18, 18, 22]))
+// ENG-2307 — the same key and edge always paint the same 1080x1440 PNG, so it is drawn once per worker instead of
+// pixel by pixel on every fake paint (that redraw was about half of this file's CPU time).
+const windowPaints = new Map<string, Promise<Buffer>>()
+const windowPaint = (key: [number, number, number], bottom = 864): Promise<Buffer> => {
+  const id = `${key.join(',')}:${bottom}`
+  let painted = windowPaints.get(id)
+  if (!painted) {
+    painted = png(1080, 1440, (_x, y) => (y < bottom ? key : [18, 18, 22]))
+    windowPaints.set(id, painted)
+  }
+  return painted
+}
 const plainPaint = await png(1080, 1440, () => [18, 18, 22])
 
 const profileWithSpots = (spots: typeof SPOT[], options: { mediaBox?: false } = {}): CarouselStyleProfile => ({
@@ -336,6 +347,10 @@ beforeEach(() => {
   planMocks.plan.mockResolvedValue({ status: 'skipped', bySlide: new Map() })
   mocks.createVariant.mockResolvedValue({ id: 'variant-w', status: 'rendering' })
   mocks.completeVariant.mockImplementation(async (params: { status: string; imageUrls: string[] }) => ({ id: 'variant-w', method: 'ai_reference', status: params.status, imageUrls: params.imageUrls }))
+  // ENG-2307 — clearAllMocks keeps a test's own implementation, so the describer one test left hanging
+  // (review round 3, "never answers") held every later slide for the full 2 s cover-subject wait. Back to the
+  // instant default here; a test that wants a slow or different describer sets it after setup.
+  mocks.describe.mockReset()
   // A once-value a failed test left queued never reaches the next one.
   mocks.composeFallback.mockReset()
   mocks.composeAtSize.mockReset()
@@ -2410,6 +2425,7 @@ describe('staging 29 Sep (item 16) — no two slides show the cover\'s picture s
     }
   })
 
+  // ENG-2307 — this test waits out the real probe timeouts on purpose (about 18 s alone), so it gets its own limit.
   it('review round 3 — a probe that is unavailable, or too late, asserts no picture: the subject rule is conditional', async () => {
     const conditional = 'If this slide\'s STYLE reference shows a picture, this slide\'s picture shows what THIS slide\'s copy is about: Built for riders'
     // Unavailable (the default in this file).
@@ -2442,7 +2458,7 @@ describe('staging 29 Sep (item 16) — no two slides show the cover\'s picture s
     expect(promptOf(secondCall())).toContain(conditional)
     expect(promptOf(secondCall())).not.toContain('- This slide\'s picture shows what THIS slide\'s copy is about')
     expect(slides[1].picture_subject).not.toHaveProperty('style_picture')
-  })
+  }, 45_000)
 
   it('review round 3 — a slow cover description never holds slides 2..n: they paint within the prompt\'s short wait, the cover named by its copy', async () => {
     setup({ second: 'artwork', noAsk: true })

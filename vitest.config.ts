@@ -3,6 +3,12 @@ import react from '@vitejs/plugin-react';
 import path from 'node:path';
 import { DOM_TS_TEST_FILES } from './vitest.dom-files';
 
+// ENG-2307 — sharp (libvips) uses every core for each operation by default. With Vitest's ~9 workers that is
+// close to 100 threads on a 10-core machine, and CPU-bound tests time out in a full run that pass alone
+// (26 failures in one full run, 11 with this set). One libvips thread per worker; tests only, the app is
+// unchanged. Set here, before any worker starts, so every worker inherits it.
+process.env.VIPS_CONCURRENCY ??= '1';
+
 // Vitest config for the unit suite. Two projects (ENG-1963): `node` for plain-logic tests and
 // `dom` (jsdom) for screen tests, so React 19 component tests still work out of the box.
 // Path alias `@` mirrors tsconfig.json so existing imports resolve in tests.
