@@ -1,10 +1,14 @@
 import Link from 'next/link'
 import { cn } from '@/lib/utils'
 
-/** ENG-1942 — the Ad review page's two tabs: our test videos, and competitor recipes to approve. */
+/**
+ * ENG-1942 — the Ad review page's tabs: our test videos, competitor recipes to approve, and (ENG-2266)
+ * the slop dashboard of how often each AI check fails.
+ */
 const TABS = [
   { id: 'videos', label: 'Test videos', href: '/mission-control/ads/review' },
   { id: 'recipes', label: 'Recipes', href: '/mission-control/ads/review/recipes' },
+  { id: 'slop', label: 'Slop', href: '/mission-control/ads/review/slop' },
 ] as const
 
 export function ReviewTabs({ current }: { current: (typeof TABS)[number]['id'] }) {
