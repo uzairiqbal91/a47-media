@@ -23,7 +23,7 @@ export function useCases(origin: string): UseCase[] {
       title: 'Make AI video, images and voice',
       href: `${o}/mcp`,
       body:
-        'Use A47 when someone asks for a short video, a picture, a voiceover or background sound and wants the file made, not described. Call `start_video`, `start_image`, `start_speech` or `start_sound_scene` on the A47 MCP server. Video is quoted first: call `estimate_video_cost`, show the price, then start with `confirmedUsageCents`.',
+        'Use A47 when someone asks for a short video, a picture, a voiceover or background sound and wants the file made, not described. Call `start_video`, `start_image`, `start_speech` or `start_sound_scene` on the A47 MCP server. A prompt-only `start_video` uses the default video; any other video option is quoted first: call `estimate_video_cost`, show the price, then start with `confirmedUsageCents`.',
     },
     {
       title: 'Make video ads for a product or brand',
@@ -76,30 +76,35 @@ export function howToCallMarkdown(origin: string): string {
 Every file uses the account's weekly usage, counted in US dollars. Quote before spending when the tool offers a quote, and pass the same \`idempotencyKey\` on a retry so nothing is charged twice.`
 }
 
-export function developerResourcesMarkdown(origin: string): string {
+/** `inLlmsTxt`: the list is printed inside llms.txt itself, where the setup steps follow it. */
+export function developerResourcesMarkdown(origin: string, { inLlmsTxt = false }: { inLlmsTxt?: boolean } = {}): string {
   const o = base(origin)
+  const guide = inLlmsTxt
+    ? 'this file. Setup steps for Claude, ChatGPT, Cursor, Codex and Grok Bot are below.'
+    : 'setup steps for Claude, ChatGPT, Cursor, Codex and Grok Bot, and how to use each tool.'
   return `## Developer resources
 
 - [A47 Media for Developers](${o}/developers): the A47 MCP server, its tools, keys and limits on one page.
 - [OAuth protected resource metadata](${o}/.well-known/oauth-protected-resource): how MCP clients find A47's sign-in (RFC 9728).
-- [A47 MCP connection guide](${o}/llms.txt): this file. Setup steps for Claude, ChatGPT, Cursor, Codex and Grok Bot are below.
+- [A47 MCP connection guide](${o}/llms.txt): ${guide}
 - [A47 Help Center](${HELP_CENTER_URL}): how to use A47 Studio, plans and usage.`
 }
 
 export function pageLinksMarkdown(origin: string, { pricing }: { pricing: boolean }): string {
   const o = base(origin)
   const lines = [
-    `- [Home](${o}/): what A47 Media is, A47 Studio and Mission Control.`,
-    ...(pricing ? [`- [Pricing](${o}/pricing): A47 Studio plans (free to start) and Mission Control.`] : []),
-    `- [About A47 Media](${o}/about-us): the company, the team and the services.`,
-    `- [A47 for Claude and ChatGPT](${o}/mcp): what the MCP can make.`,
+    `- [Home](${o}/): what A47 Media is, A47 Studio and Mission Control. (Markdown)`,
+    ...(pricing ? [`- [Pricing](${o}/pricing): A47 Studio plans (free to start) and Mission Control. (Markdown)`] : []),
+    `- [About A47 Media](${o}/about-us): the company, the team and the services. (Markdown)`,
+    `- [A47 for Claude and ChatGPT](${o}/mcp): what the MCP can make. (Markdown)`,
+    `- [A47 Media for Developers](${o}/developers): the MCP server, its tools and keys. (Markdown)`,
     `- [Showcase](${o}/showcase): work made with A47.`,
     `- [Contact](${o}/contact): talk to the team about Mission Control.`,
     `- [Sitemap](${o}/sitemap.xml): every public page.`,
   ]
   return `## Pages
 
-Each page below also answers \`Accept: text/markdown\` with a Markdown version.
+Pages marked (Markdown) also answer \`Accept: text/markdown\` with a Markdown version. The others are HTML only.
 
 ${lines.join('\n')}`
 }
@@ -119,7 +124,7 @@ ${whenToUseMarkdown(origin)}
 
 ${howToCallMarkdown(origin)}
 
-${developerResourcesMarkdown(origin)}
+${developerResourcesMarkdown(origin, { inLlmsTxt: true })}
 
 ${pageLinksMarkdown(origin, { pricing })}
 `

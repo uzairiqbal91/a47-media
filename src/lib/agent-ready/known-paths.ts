@@ -67,6 +67,8 @@ export const KNOWN_TOP_LEVEL_SEGMENTS: ReadonlySet<string> = new Set([
 
 // Next.js and Vercel internals. A bare leading underscore is not enough: the readiness probe is /__ora-404-probe-….
 const FRAMEWORK_PREFIXES = ['_next', '_vercel', '__nextjs']
+// Next.js serves generated metadata images with a hash suffix (opengraph-image-abc123, icon-x1y2.png).
+const HASHED_METADATA_IMAGE = /^(icon|apple-icon|opengraph-image)(-[A-Za-z0-9_]+)?(\.\w+)?$/
 
 /**
  * True only when the path cannot match any route: its first segment is unknown. Framework paths
@@ -82,7 +84,6 @@ export function isUnknownTopLevelPath(pathname: string): boolean {
     return true
   }
   if (FRAMEWORK_PREFIXES.some((prefix) => segment.startsWith(prefix))) return false
-  // Next.js serves generated images with a hash suffix (opengraph-image-abc123).
-  if (segment.startsWith('opengraph-image') || segment.startsWith('icon') || segment.startsWith('apple-icon')) return false
+  if (HASHED_METADATA_IMAGE.test(segment)) return false
   return !KNOWN_TOP_LEVEL_SEGMENTS.has(segment)
 }

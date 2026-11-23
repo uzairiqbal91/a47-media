@@ -8,8 +8,6 @@
 
 import { ADS_USAGE_GUIDE, a47SkillFile, type McpHarness } from '@/lib/mcp/public-tools'
 import { brandsOpenToCustomers } from '@/lib/workspace/brand-launch'
-import { llmsTxtHeader } from '@/lib/agent-ready/site-guide'
-import { isPricingPageEnabled } from '@/lib/site/pricing-page'
 
 export const MCP_PATH = '/api/mcp'
 export const KEY_ENV = 'A47_API_KEY'
@@ -101,10 +99,9 @@ export function llmsTxt(origin: string): string {
   const serverUrl = mcpServerUrl(origin)
   const skills = skillPaths()
   const pageUrl = `${origin.replace(/\/$/, '')}/llms.txt`
-  // ENG-2298: the llmstxt.org header (name, summary, when to use A47, developer links) comes first;
-  // the MCP connection guide below it is unchanged.
-  return `${llmsTxtHeader(origin, { pricing: isPricingPageEnabled() })}
-## Connect the A47 MCP
+  // ENG-2298: /llms.txt prints the llmstxt.org header (src/lib/agent-ready/site-guide.ts) above this guide.
+  // Kept out of this module because client components import it.
+  return `## Connect the A47 MCP
 
 Connect Claude, Cursor, Codex, or Grok Bot to one person's A47 media. The server can list files and start an image, a video, or a sound scene. Starting a file uses the account's usage (counted in dollars).
 

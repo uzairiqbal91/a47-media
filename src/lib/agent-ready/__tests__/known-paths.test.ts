@@ -54,10 +54,13 @@ describe('isUnknownTopLevelPath', () => {
     expect(isUnknownTopLevelPath('/ora-404-probe-buzagkjb')).toBe(true)
     expect(isUnknownTopLevelPath('/some-path-that-does-not-exist')).toBe(true)
     expect(isUnknownTopLevelPath('/%E0%A4%A')).toBe(true)
+    expect(isUnknownTopLevelPath('/iconography')).toBe(true)
+    expect(isUnknownTopLevelPath('/opengraph-image-old/page')).toBe(false) // hashed image form
+    expect(isUnknownTopLevelPath('/opengraph-images-gallery')).toBe(true)
   })
 
   it('never flags real routes, the root or framework paths', () => {
-    for (const path of ['/', '/pricing', '/about-us/', '/dashboard/x', '/api/mcp', '/w/123', '/llms.txt', '/_next/data/x', '/_vercel/insights/script.js', '/__nextjs_original-stack-frame', '/opengraph-image-abc123']) {
+    for (const path of ['/', '/pricing', '/about-us/', '/dashboard/x', '/api/mcp', '/w/123', '/llms.txt', '/_next/data/x', '/_vercel/insights/script.js', '/__nextjs_original-stack-frame', '/opengraph-image-abc123', '/icon-x1y2.png', '/apple-icon.png']) {
       expect(isUnknownTopLevelPath(path), path).toBe(false)
     }
   })

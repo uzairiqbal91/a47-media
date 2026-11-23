@@ -3,7 +3,7 @@ import { MCP_B2C_TOOL_NAMES } from '@/lib/mcp/tool-access'
 import { MCP_PUBLIC_TOOLS } from '@/lib/mcp/public-tools'
 import { PLANS } from '@/components/pricing/pricing-content'
 import { TOOL_GROUP_NAMES, developerPageMarkdown, toolGroups } from '../developer-guide'
-import { pageMarkdown } from '../page-markdown'
+import { MARKDOWN_PATHS, pageMarkdown } from '../page-markdown'
 import { llmsTxtHeader, useCases, whenToUseMarkdown } from '../site-guide'
 
 const origin = 'https://a47media.com'
@@ -90,5 +90,26 @@ describe('page Markdown', () => {
 
   it('has no Markdown for pages without a version', () => {
     expect(pageMarkdown('/contact', origin)).toBeNull()
+  })
+})
+
+describe('review fixes (ENG-2298)', () => {
+  it('marks (Markdown) exactly on the pages that have a Markdown version', () => {
+    const text = llmsTxtHeader(origin, { pricing: true })
+    const marked = [...text.matchAll(/^- \[[^\]]+\]\(https:\/\/a47media\.com([^)]*)\):.*\(Markdown\)$/gm)].map((m) => m[1] || '/')
+    expect(marked.sort()).toEqual([...MARKDOWN_PATHS].sort())
+  })
+
+  it('calls llms.txt "this file" only inside llms.txt', () => {
+    expect(llmsTxtHeader(origin, { pricing: true })).toContain('this file. Setup steps')
+    expect(pageMarkdown('/', origin)).not.toContain('this file')
+  })
+
+  it('names the right tool to poll for each kind of file, and quotes only non-default video', () => {
+    const md = developerPageMarkdown(origin)
+    expect(md).toContain('get_video_job_link for a video')
+    expect(md).toContain('get_sound_scene_link for a sound scene')
+    expect(md).toContain('A prompt-only start_video uses the default video')
+    expect(whenToUseMarkdown(origin)).toContain('A prompt-only `start_video` uses the default video')
   })
 })

@@ -19,7 +19,7 @@ export const FOOTER_COLUMNS: { heading: string; links: { label: string; href: st
       { label: 'Video ads for e-commerce', href: '/ads' },
       // ENG-2143: A47 inside Claude and ChatGPT (Andre, 17 Nov: footer and a homepage banner, not the header).
       { label: 'A47 for Claude and ChatGPT', href: '/mcp' },
-      // ENG-2298: the MCP server and REST API for developers and agents (Andre, 23 Nov: footer link).
+      // ENG-2298: the A47 MCP server for developers and agents (Andre, 23 Nov: footer link).
       { label: 'Developers', href: '/developers' },
     ],
   },

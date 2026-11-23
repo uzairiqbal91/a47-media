@@ -68,10 +68,10 @@ export function connectSteps(origin: string): ConnectStep[] {
 
 export const USAGE_RULES = [
   'Every file uses the account’s weekly usage, counted in US dollars. Tools marked Free cost nothing.',
-  'Video is quoted first: call estimate_video_cost, show the person the price, then pass confirmedUsageCents to start.',
+  'A prompt-only start_video uses the default video. Any other video option is quoted first: call estimate_video_cost, show the person the price, then pass confirmedUsageCents to start.',
   'Pass the same idempotencyKey when retrying a start, so a retry never charges twice.',
   'Files save to the person’s A47 library. Nothing is posted to social media.',
-  'A long file returns an id. Poll get_generation_link until it is ready.',
+  'A file that is not ready yet returns an id. Poll get_video_job_link for a video, get_sound_scene_link for a sound scene, and get_generation_link for an image or a voice clip.',
 ]
 
 export const REST_API_NOTE =
