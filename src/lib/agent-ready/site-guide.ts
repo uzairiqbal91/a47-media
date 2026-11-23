@@ -1,6 +1,7 @@
 // ENG-2298: what an AI agent reads about a47media.com before it decides to use A47, in one place. llms.txt,
 // the Markdown pages and /developers all build from these, so the "when to use" guidance cannot drift
 // between them. Plain strings only: the middleware imports this file.
+import { API_TOOL_PATH_PREFIX, OPENAPI_JSON_PATH } from '@/lib/api/public/constants'
 import { SITE_DESCRIPTION } from '@/lib/seo/site'
 import { brandsOpenToCustomers } from '@/lib/workspace/brand-launch'
 
@@ -23,7 +24,7 @@ export function useCases(origin: string): UseCase[] {
       title: 'Make AI video, images and voice',
       href: `${o}/mcp`,
       body:
-        'Use A47 when someone asks for a short video, a picture, a voiceover or background sound and wants the file made, not described. Call `start_video`, `start_image`, `start_speech` or `start_sound_scene` on the A47 MCP server. A prompt-only `start_video` uses the default video; any other video option is quoted first: call `estimate_video_cost`, show the price, then start with `confirmedUsageCents`.',
+        'Use A47 when someone asks for a short video, a picture, a voiceover or background sound and wants the file made, not described. Call `start_video`, `start_image`, `start_speech` or `start_sound_scene` on the A47 MCP server, or POST to the same tool on the A47 Media API. A prompt-only `start_video` uses the default video; any other video option is quoted first: call `estimate_video_cost`, show the price, then start with `confirmedUsageCents`.',
     },
     {
       title: 'Make video ads for a product or brand',
@@ -71,7 +72,8 @@ export function howToCallMarkdown(origin: string): string {
   return `## How an agent should call A47
 
 - [A47 MCP server](${o}/api/mcp): Streamable HTTP. On Claude.ai and ChatGPT the person signs in on A47 (OAuth) and no key is needed. Cursor, Claude Code, Codex and Grok Bot send \`Authorization: Bearer <a47_live_ key>\`. The key is made in [Settings → API & MCP](${o}/dashboard/settings?tab=api).
-- [A47 Media for Developers](${o}/developers): the tools, keys, usage and limits on one page. A47 has no public REST API yet: use the MCP server.
+- [A47 Media API](${o}/developers#api): for code. \`POST ${o}${API_TOOL_PATH_PREFIX}/{tool}\` runs the same tool as the MCP, with the same \`a47_live_\` key as a Bearer token and a JSON object of arguments. Errors are JSON with a code, a message and a hint.
+- [OpenAPI 3.1 description](${o}${OPENAPI_JSON_PATH}): every API endpoint; each operationId is the tool name, ready for function calling.
 
 Every file uses the account's weekly usage, counted in US dollars. Quote before spending when the tool offers a quote, and pass the same \`idempotencyKey\` on a retry so nothing is charged twice.`
 }
@@ -84,7 +86,8 @@ export function developerResourcesMarkdown(origin: string, { inLlmsTxt = false }
     : 'setup steps for Claude, ChatGPT, Cursor, Codex and Grok Bot, and how to use each tool.'
   return `## Developer resources
 
-- [A47 Media for Developers](${o}/developers): the A47 MCP server, its tools, keys and limits on one page.
+- [A47 Media API and MCP for Developers](${o}/developers): the A47 Media API and the A47 MCP server, their tools, keys and limits on one page.
+- [OpenAPI 3.1 description](${o}${OPENAPI_JSON_PATH}): machine-readable description of the A47 Media API.
 - [OAuth protected resource metadata](${o}/.well-known/oauth-protected-resource): how MCP clients find A47's sign-in (RFC 9728).
 - [A47 MCP connection guide](${o}/llms.txt): ${guide}
 - [A47 Help Center](${HELP_CENTER_URL}): how to use A47 Studio, plans and usage.`
@@ -97,7 +100,7 @@ export function pageLinksMarkdown(origin: string, { pricing }: { pricing: boolea
     ...(pricing ? [`- [Pricing](${o}/pricing): A47 Studio plans (free to start) and Mission Control. (Markdown)`] : []),
     `- [About A47 Media](${o}/about-us): the company, the team and the services. (Markdown)`,
     `- [A47 for Claude and ChatGPT](${o}/mcp): what the MCP can make. (Markdown)`,
-    `- [A47 Media for Developers](${o}/developers): the MCP server, its tools and keys. (Markdown)`,
+    `- [A47 Media API and MCP for Developers](${o}/developers): the API, the MCP server, their tools and keys. (Markdown)`,
     `- [Showcase](${o}/showcase): work made with A47.`,
     `- [Contact](${o}/contact): talk to the team about Mission Control.`,
     `- [Sitemap](${o}/sitemap.xml): every public page.`,
@@ -118,7 +121,7 @@ export function llmsTxtHeader(origin: string, { pricing }: { pricing: boolean })
 
 > ${SITE_DESCRIPTION}
 
-A47 Media makes AI video, images, voiceovers, scene sound and video ads, on brand, through the A47 MCP server, for Claude, ChatGPT, Cursor, Codex and Grok Bot. Its done-for-you content team, Mission Control, makes social posts for B2B companies.
+A47 Media makes AI video, images, voiceovers, scene sound and video ads, on brand, through the A47 MCP server (for Claude, ChatGPT, Cursor, Codex and Grok Bot) and the A47 Media API (for code). Its done-for-you content team, Mission Control, makes social posts for B2B companies.
 
 ${whenToUseMarkdown(origin)}
 

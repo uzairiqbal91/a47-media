@@ -106,7 +106,7 @@ ${faqMarkdown(ABOUT_FAQ)}
 
 - [Get your first week, done for you](${o}/contact)
 - [Start A47 Studio free](${o}/auth/sign-up)
-- [Developers](${o}/developers)
+- [A47 Media API and MCP](${o}/developers)
 `
 }
 
@@ -176,7 +176,7 @@ Try one of these instead:
 - [Home](${o}/)
 - [Sitemap](${o}/sitemap.xml): every public page.
 - [llms.txt](${o}/llms.txt): what A47 does and how agents connect to it.
-- [A47 Media for Developers](${o}/developers): the A47 MCP server, its tools and keys.
+- [A47 Media API and MCP for Developers](${o}/developers): the API, the MCP server, their tools and keys.
 - [A47 Help Center](${HELP_CENTER_URL})
 `
 }

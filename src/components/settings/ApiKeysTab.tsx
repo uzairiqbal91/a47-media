@@ -404,7 +404,9 @@ export function ApiKeysTab() {
         <div>
           <h3 id="api-keys-heading" className="type-title-lg text-foreground">API keys</h3>
           <p className="type-body-sm mt-1 text-muted-foreground">
-            A key lets an AI tool use your A47 account. Signing out doesn’t stop it, so revoke a key here when you’re done with it.
+            A key lets an AI tool or your own code use your A47 account, through MCP or the{' '}
+            {/* ENG-2304: the same key works on the A47 Media API. */}
+            <a href="/developers#api" className="underline underline-offset-2 hover:text-foreground">A47 Media API</a>. Signing out doesn’t stop it, so revoke a key here when you’re done with it.
           </p>
         </div>
 
