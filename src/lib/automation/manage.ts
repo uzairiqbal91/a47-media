@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { NextResponse } from 'next/server'
+import { NOTHING_NEW_REASON, taskFoundNothingNew } from '@/lib/agent/automation-finish-line'
 import { failedAdGenerationNote } from '@/lib/automation/ad-video-failed'
 import { authorizeAutomationById } from '@/lib/automation/authorize-automation'
 import { isEvergreenBeat } from '@/lib/automation/evergreen-beat'
@@ -1131,12 +1132,15 @@ export function noDraftNote(output: { type: string }, taskStatus: string | undef
 /**
  * ENG-2185: the note with the run's own reason, as the workspace bell gave it ("…ran but did not produce a draft:
  * <reason>"), so a chat that cannot open the bell still reads why. A bell with no reason keeps the old note.
+ * A nothing-new run has nothing to fix, so its note ends on what would help instead.
  */
-export function noDraftNoteWithReason(bellMessage: string | null | undefined): string {
+export function noDraftNoteWithReason(bellMessage: string | null | undefined, nothingNew = false): string {
   const after = bellMessage?.match(/did not produce a draft:\s*([\s\S]+)$/)?.[1]?.trim()
+    || (nothingNew ? NOTHING_NEW_REASON : null)
   if (!after) return NO_DRAFT_SAVED_NOTE
+  const next = nothingNew ? 'Run it again later, or give it a wider topic or time window.' : 'Fix that, then run it again.'
   // A bell cut short ends on "…": no full stop after it.
-  return `The last run finished, but no draft was saved. Why: ${after}${/[.!?…]$/.test(after) ? '' : '.'} Fix that, then run it again.`
+  return `The last run finished, but no draft was saved. Why: ${after}${/[.!?…]$/.test(after) ? '' : '.'} ${next}`
 }
 
 /** ENG-2185: the bell message the run left (`automation_failed`, this automation, since the run began); null if none. */
@@ -1176,7 +1180,7 @@ export async function readAutomationResult(input: {
 
   const { data: task } = await auth.client
     .from('agent_tasks')
-    .select('id, status, last_error_code, created_at')
+    .select('id, status, last_error_code, created_at, output')
     .eq('workspace_id', input.workspaceId)
     .eq('trigger_type', 'automation')
     .eq('input->>automationId', input.automationId)
@@ -1184,7 +1188,7 @@ export async function readAutomationResult(input: {
     .limit(1)
     .maybeSingle()
 
-  const taskRow = task as { id?: string; status?: string; last_error_code?: string | null; created_at?: string } | null
+  const taskRow = task as { id?: string; status?: string; last_error_code?: string | null; created_at?: string; output?: unknown } | null
   // ENG-2094: a failed draft lookup is not "no draft"; only an answered lookup may say none was saved.
   const draftRead = taskRow?.id ? await readDraftIdForAgentTask(auth.client, taskRow.id) : { ok: true as const, draftId: null }
   const draftId = draftRead.ok ? draftRead.draftId : null
@@ -1195,7 +1199,10 @@ export async function readAutomationResult(input: {
   const noDraft = draftRead.ok ? noDraftNote(output, taskRow?.status, draftId) : undefined
   // ENG-2185: the bell's reason in the note itself, and an error code, so "completed" is never read as success.
   const noDraftReason = noDraft
-    ? noDraftNoteWithReason(await noDraftBellMessage(auth.client, input.automationId, taskRow?.created_at).catch(() => null))
+    ? noDraftNoteWithReason(
+      await noDraftBellMessage(auth.client, input.automationId, taskRow?.created_at).catch(() => null),
+      taskRow ? taskFoundNothingNew(taskRow) : false,
+    )
     : undefined
   const note = failedNote ?? noDraftReason
   const result: AutomationRunView = {

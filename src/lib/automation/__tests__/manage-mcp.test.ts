@@ -14,6 +14,7 @@ import {
   noDraftNote,
   noDraftNoteWithReason,
   prepareAutomationRun,
+  readAutomationResult,
   resolveAutomationTimezone,
   setAutomationStatus,
 } from '@/lib/automation/manage'
@@ -286,5 +287,69 @@ describe('ENG-2094 a post automation needs a House Lens', () => {
     // Staging 23 Nov: a bell cut short ends on an ellipsis, and gets no full stop after it.
     expect(noDraftNoteWithReason('"X" ran but did not produce a draft: I cannot make video files. The tools are: 1. makereel 2.…'))
       .toBe('The last run finished, but no draft was saved. Why: I cannot make video files. The tools are: 1. makereel 2.… Fix that, then run it again.')
+  })
+
+  /** A finished post run with no draft: its task row, and the bell it left. */
+  function finishedRunClient(output: Record<string, unknown> | null, bell: string) {
+    const rows: Record<string, unknown> = {
+      automations: { id: AUTO, name: 'X', status: 'active', publisher_id: USER, client_workspace_id: WS, output_type: 'post' },
+      agent_tasks: { id: 'task-1', status: 'completed', last_error_code: null, created_at: '2026-11-23T12:36:00Z', output },
+      notifications: { message: bell },
+    }
+    return {
+      from(table: string) {
+        let columns = ''
+        const read = async () => {
+          const row = rows[table] as Record<string, unknown> | undefined
+          // Like PostgREST, a row carries only the columns asked for.
+          const data = !row || columns.includes('*')
+            ? row ?? null
+            : Object.fromEntries(columns.split(',').map((name) => name.trim()).map((name) => [name, row[name]]))
+          return { data, error: null }
+        }
+        const query: Record<string, unknown> = {
+          select: (value = '*') => { columns = value; return query },
+          single: read,
+          maybeSingle: read,
+          then: (resolve: (value: unknown) => unknown) => resolve({ data: [], error: null }),
+        }
+        for (const name of ['eq', 'in', 'is', 'gte', 'order', 'limit']) query[name] = () => query
+        return query
+      },
+    }
+  }
+
+  async function resultOf(output: Record<string, unknown> | null, bell: string) {
+    authAs(finishedRunClient(output, bell))
+    const response = await readAutomationResult({ userId: USER, automationId: AUTO, workspaceId: WS })
+    return (await response.json()).result as { note?: string; task: { status: string; error_code: string | null } }
+  }
+
+  it('ENG-2185: a nothing-new run reads why, and is never told to fix something', async () => {
+    const result = await resultOf(
+      { nothingNew: true, stopReason: 'Nothing new today on sourdough.' },
+      '"X" ran but did not produce a draft: Nothing new today on sourdough.',
+    )
+    expect(result.note).toBe('The last run finished, but no draft was saved. Why: Nothing new today on sourdough.'
+      + ' Run it again later, or give it a wider topic or time window.')
+    expect(result.task).toMatchObject({ status: 'completed', error_code: 'no_draft' })
+  })
+
+  it('ENG-2185: a nothing-new run whose bell carried no reason (before this fix) still reads why', async () => {
+    const result = await resultOf(
+      { nothingNew: true },
+      '"X" ran but did not produce a draft (completed). Review its instruction and try again.',
+    )
+    expect(result.note).toBe('The last run finished, but no draft was saved. Why: Its search found nothing new.'
+      + ' Run it again later, or give it a wider topic or time window.')
+  })
+
+  it('ENG-2185: any other run with no draft keeps its note', async () => {
+    const result = await resultOf(
+      { stopReason: 'I need a photo.' },
+      '"X" ran but did not produce a draft: I need a photo.',
+    )
+    expect(result.note).toBe('The last run finished, but no draft was saved. Why: I need a photo. Fix that, then run it again.')
+    expect(result.task.error_code).toBe('no_draft')
   })
 })

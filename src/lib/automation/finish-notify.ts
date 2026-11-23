@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { NOTHING_NEW_REASON, taskFoundNothingNew } from '@/lib/agent/automation-finish-line'
 import type { AgentTurnOutcome } from '@/lib/automation/agent-runner'
 import { notifyAutomationOutcome } from '@/lib/automation/notify'
 
@@ -147,7 +148,9 @@ export async function notifyFinishedAutomationTurn(
     const output = row.output && typeof row.output === 'object' && !Array.isArray(row.output)
       ? row.output as Record<string, unknown>
       : null
-    const stopReason = typeof output?.stopReason === 'string' ? output.stopReason : null
+    const stopReason = typeof output?.stopReason === 'string'
+      ? output.stopReason
+      : taskFoundNothingNew(row) ? NOTHING_NEW_REASON : null
     const draftId = row.status === 'completed' ? await draftIdForAgentTask(client, taskId) : null
     await notifyAutomationOutcome(client, {
       automationId,

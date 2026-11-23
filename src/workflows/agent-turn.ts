@@ -2528,11 +2528,12 @@ export async function runProductionAgent(input: {
     // the conversation. When the model stopped by itself, its own reply stands. Either way the task
     // records it, so the routine's settlement watch can hold the pick as "nothing new today".
     const nothingNew = finishedDraft ? null : finishLine?.nothingNew() ?? null
-    if (nothingNew && finishLine?.reached()) {
+    const nothingNewNote = nothingNew && finishLine?.reached() ? automationNothingNewSummary(nothingNew) : null
+    if (nothingNewNote) {
       await persistAssistantText({
         runtime,
         task: loaded.task,
-        content: automationNothingNewSummary(nothingNew),
+        content: nothingNewNote,
         outputIndex: lastStepNumber + 1,
         done: true,
       })
@@ -2541,9 +2542,10 @@ export async function runProductionAgent(input: {
     // ENG-1580 — an unattended turn that made no draft and stopped on purpose: its own last words go on
     // the task, so the routine's card says why instead of "the run finished without producing a piece".
     // Only a closing reply counts: never one the step limit or the failure guard cut off (review).
-    const closingReply = finishLine && !finishedDraft && !nothingNew && !repeatedFailures.tripped()
+    // ENG-2185 — a nothing-new run says why too: the fixed note that closed it, or its own last words.
+    const closingReply = nothingNewNote ?? (finishLine && !finishedDraft && !repeatedFailures.tripped()
       ? finalAssistantReply(result.messages, result.inputMessageCount)
-      : null
+      : null)
     const stopReason = closingReply ? automationStopReason([closingReply]) : null
     const shouldFallbackPersistMessages = persistedAssistantCount === 0
     for (let index = 0; shouldFallbackPersistMessages && index < assistantTexts.length; index += 1) {

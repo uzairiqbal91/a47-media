@@ -137,6 +137,14 @@ export function automationNothingNewSummary(finding: string): string {
   ].join('\n\n')
 }
 
+/** ENG-991 — the run ended because its strict window had nothing new (`output.nothingNew`). */
+export function taskFoundNothingNew(task: { output?: unknown }): boolean {
+  return record(task.output)?.nothingNew === true
+}
+
+/** ENG-2185 — the reason shown for a nothing-new run that recorded no words of its own (it was cut off). */
+export const NOTHING_NEW_REASON = 'Its search found nothing new.'
+
 /** ENG-1580 — how much of an unattended turn's stop reason the routine's card carries. */
 export const AUTOMATION_STOP_REASON_MAX_CHARS = 300
 
