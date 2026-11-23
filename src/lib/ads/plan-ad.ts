@@ -908,7 +908,14 @@ export type BriefCast = {
   person: string
   /** The phrases that narrowed the cast or silenced it, for the plan's notes. */
   asked: string[]
+  /** With no people, the animal the brief names as its character ("kitten", "ginger cat"), lower case (ENG-2290). */
+  animal?: string
 }
+
+// ENG-2290: "No people at all. A kitten is the only character." keeps the kitten. Up to two words before the
+// animal ("ginger cat", "fluffy white kitten") are kept; the article is not.
+const BRIEF_ANIMAL =
+  /\b(?:an?|the|one|our|your|their|my)\s+((?:[a-z-]+\s+){0,2}?(?:kittens?|cats?|pupp(?:y|ies)|dogs?|pups?|hamsters?|rabbits?|bunn(?:y|ies)|guinea pigs?|parrots?|budgies?|birds?|goldfish|fish|horses?|pon(?:y|ies)|ferrets?|tortoises?|turtles?|lizards?|geckos?|pets?))\b/i
 
 /**
  * ENG-2137: reads "No speech. Hands only." or "No people at all" from the brief's person. A faceless
@@ -931,7 +938,9 @@ export function briefCast(templateCast: AdCast, person: string | undefined): Bri
   const wanted: AdCast = noPeople ? 'none' : handsOnly ? 'hands only' : templateCast
   const cast = CAST_ORDER[Math.min(CAST_ORDER.indexOf(wanted), CAST_ORDER.indexOf(templateCast))]
   const rest = clauses.filter((clause) => !CAST_PATTERNS.some((pattern) => pattern.test(bare(clause))))
-  return { cast, speech: !noSpeech, person: rest.join(' ').replace(/[,;]\s*$/, '').trim(), asked }
+  const described = rest.join(' ').replace(/[,;]\s*$/, '').trim()
+  const animal = cast === 'none' ? described.match(BRIEF_ANIMAL)?.[1].toLowerCase() : undefined
+  return { cast, speech: !noSpeech, person: described, asked, ...(animal ? { animal } : {}) }
 }
 
 /** A shot that shows a person, a character or a hand, so a Reel with no people cannot use it. */
@@ -971,7 +980,20 @@ const PRODUCT_ONLY_SHOTS: readonly { camera: string; action: string }[] = [
   { camera: 'Slow pull-back.', action: 'The frame opens out from a detail to the whole of {product}.' },
 ]
 
-function castLines(template: AdTemplate, person: string, brief: AdBrief): string[] {
+/**
+ * Shots for a Reel with no people whose brief names an animal as the character (ENG-2290). The animal and the
+ * product, no person, hand or claim. `{animal}` is the brief's animal, for example "kitten".
+ */
+const ANIMAL_SHOTS: readonly { camera: string; action: string }[] = [
+  { camera: 'Close, at {animal} height.', action: 'The {animal} sniffs {product}.' },
+  { camera: 'Low angle, shallow focus.', action: 'The {animal} pads into frame towards {product}.' },
+  { camera: 'Macro.', action: 'A paw taps {product}.' },
+  { camera: 'Top-down.', action: 'The {animal} curls up beside {product}.' },
+  { camera: 'Close-up, slow push-in.', action: 'The {animal} looks up from {product}, whiskers twitching.' },
+  { camera: 'Wide, locked off.', action: 'The {animal} and {product} in the setting, the {animal} the only one moving.' },
+]
+
+function castLines(template: AdTemplate, person: string, brief: AdBrief, animal?: { name: string; described: string }): string[] {
   const lines: string[] = []
   if (template.cast === 'one person') {
     lines.push(`${sentence(person)} ${template.castNote ?? 'Same face and clothes in every moment.'}`)
@@ -979,6 +1001,8 @@ function castLines(template: AdTemplate, person: string, brief: AdBrief): string
     lines.push('Two people, the same two in every moment.')
   } else if (template.cast === 'hands only') {
     lines.push('Only hands show. No face.')
+  } else if (animal) {
+    lines.push(`No people and no hands. ${sentence(animal.described)} The same ${animal.name} in every moment.`)
   } else {
     lines.push('No people.')
   }
@@ -1268,7 +1292,11 @@ function planReel(
     const parts = [who && `${who} on screen`, !cast.speech && 'no one speaking'].filter(Boolean).join(' and ')
     notes.push(`The brief says "${cast.asked.join('", "')}", so this Reel is planned with ${parts}.`)
   }
-  if (narrowed && template.cast === 'none' && cast.person) {
+  // ENG-2290: a narrowed Reel with no people keeps an animal the brief names as its character.
+  const animal = narrowed && template.cast === 'none' && cast.animal ? cast.animal : undefined
+  if (animal) {
+    notes.push(`"${cast.person}" was kept: the ${animal} is the character, with no person or hand in any shot.`)
+  } else if (narrowed && template.cast === 'none' && cast.person) {
     notes.push(`"${cast.person}" was left out: with no people, every shot shows only the product.`)
   }
   // The narrowed cast numbers the product @Image 1 (`imageNumbers`), so a person photo would be read as the product.
@@ -1280,7 +1308,9 @@ function planReel(
   // A narrowed cast swaps every shot it may not show: any person for a product-only shot, or a face (or a
   // person not framed on the hands) for a hands-only shot.
   const noPeople = template.cast === 'none'
-  const replacements = noPeople ? PRODUCT_ONLY_SHOTS : HANDS_ONLY_SHOTS
+  const replacements = animal
+    ? ANIMAL_SHOTS.map((shot) => ({ camera: shot.camera.replaceAll('{animal}', animal), action: shot.action.replaceAll('{animal}', animal) }))
+    : noPeople ? PRODUCT_ONLY_SHOTS : HANDS_ONLY_SHOTS
   let swaps = 0
   const allowed = <T extends ReelShot>(shot: T): T => {
     if (!narrowed) return shot
@@ -1329,7 +1359,7 @@ function planReel(
     `Vertical ${AD_RATIO}, exactly ${durationSec} seconds. ${template.name} Reel for ${product}.`,
     `${sentence(template.camera ?? style.camera)} ${sentence(style.texture)}`,
     settingLine(brief, style),
-    ...castLines(template, person, brief),
+    ...castLines(template, person, brief, animal ? { name: animal, described: cast.person } : undefined),
     template.rule ? '' : 'Something changes every 2 to 3 seconds: a new shot, a zoom or a sound.',
     ...timeline,
     template.rule ?? '',
