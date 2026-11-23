@@ -39,6 +39,7 @@ import {
   stripCaptionEmoji,
   type AdCaptionLook,
 } from '@/lib/ads/ad-caption-look'
+import { logoPlateDrawing, measureLogoForPlate, type LogoInk } from '@/lib/ads/ad-logo-plate'
 import { adPlanCaptions, type AdPlanBeat } from '@/lib/ads/plan-ad'
 import { probeMediaWith } from '@/lib/clip-reel/probe-media'
 import { REEL_FRAME, REEL_SAFE_RECT } from '@/lib/clip-reel/reel-safe-zone'
@@ -644,6 +645,8 @@ export type EndCardPlan = {
   cta?: string
   handle?: string | null
   hasLogo: boolean
+  /** ENG-2322: the ink of a dark logo on a dark card, which sits on a white plate. */
+  logoPlate?: LogoInk | null
 }
 
 /** The logo's box on the end card, in the 1080×1920 play space, inside the safe rect. */
@@ -661,6 +664,9 @@ function endCardEvents(card: EndCardPlan): string[] {
   const events = [
     `Dialogue: 0,${start},${end},EndGround,,0,0,0,,{\\an7\\pos(0,0)\\p1}m 0 0 l ${width} 0 ${width} ${height} 0 ${height}{\\p0}`,
   ]
+  if (card.logoPlate) {
+    events.push(`Dialogue: 1,${start},${end},EndPlate,,0,0,0,,{\\an7\\pos(0,0)\\p1}${logoPlateDrawing(card.logoPlate, END_CARD_LOGO_BOX, width)}{\\p0}`)
+  }
   let y = card.hasLogo ? END_CARD_LOGO_BOX.top + END_CARD_LOGO_BOX.height + 90 : 760
   const blocks: [string, string | undefined, number, number][] = [
     ['EndTitle', card.product, 64, 36],
@@ -701,6 +707,7 @@ export function buildCaptionAss(
     const ground = assColour(look.boxHex, 0x30)
     styles.push(
       `Style: EndGround,${look.fontName},10,${ground},${ground},&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1`,
+      ...(endCard.logoPlate ? [`Style: EndPlate,${look.fontName},10,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1`] : []),
       assStyle('EndTitle', look, 64, look.textHex, null),
       assStyle('EndBody', look, 52, look.textHex, null),
       assStyle('EndCta', look, 60, look.accentTextHex, { hex: look.accentHex, alpha: 0, pad: 22 }),
@@ -1128,6 +1135,7 @@ export async function localSpeechWords(mediaPath: string): Promise<SpeechWord[] 
 type EncodePlan = { filterArgs: string[]; extraInputs: string[]; untilSec: number | null }
 
 async function assEncodePlan(
+  binary: string,
   dir: string,
   record: AdCaptionRecord,
   look: AdCaptionLook,
@@ -1135,6 +1143,14 @@ async function assEncodePlan(
   options: CaptionBurnOptions,
 ): Promise<EncodePlan> {
   const endCard = planEndCard(record, look, probe.durationSeconds)
+  const logoType = endCard?.hasLogo && look.logo ? logoExtension(look.logo) : null
+  const logoPath = logoType ? join(dir, `logo.${logoType}`) : null
+  const box = END_CARD_LOGO_BOX
+  const fit = `scale=w=${box.width}:h=${box.height}:force_original_aspect_ratio=decrease`
+  if (endCard && logoPath && look.logo) {
+    await writeFile(logoPath, look.logo)
+    endCard.logoPlate = await measureLogoForPlate(binary, logoPath, fit, look.boxHex)
+  }
   const script = buildCaptionAss(record.beats, look, endCard, options)
   if (!script.includes('Dialogue:')) throw new Error('no caption text')
   const assPath = join(dir, 'captions.ass')
@@ -1145,16 +1161,12 @@ async function assEncodePlan(
   if (look.fontFile) await writeFile(join(fontsDir, look.fontFile.fileName), look.fontFile.bytes)
   const hold = endCard ? `,tpad=stop_mode=clone:stop_duration=${END_CARD_SECONDS}` : ''
   const captions = `${PHONE_SCALE}${hold},subtitles=${filterPath(assPath)}:fontsdir=${filterPath(fontsDir)}`
-  const logoType = endCard?.hasLogo && look.logo ? logoExtension(look.logo) : null
-  if (!endCard || !logoType || !look.logo) {
+  if (!endCard || !logoPath) {
     return { filterArgs: ['-vf', captions], extraInputs: [], untilSec: endCard ? endCard.startSec + END_CARD_SECONDS : null }
   }
-  const logoPath = join(dir, `logo.${logoType}`)
-  await writeFile(logoPath, look.logo)
-  const box = END_CARD_LOGO_BOX
   const graph = [
     `[0:v]${captions}[cap]`,
-    `[1:v]scale=w=${box.width}:h=${box.height}:force_original_aspect_ratio=decrease[logo]`,
+    `[1:v]${fit}[logo]`,
     `[cap][logo]overlay=x=(W-w)/2:y=${box.top}+(${box.height}-h)/2:enable='gte(t\\,${endCard.startSec.toFixed(2)})'[out]`,
   ].join(';')
   return {
@@ -1212,7 +1224,7 @@ export async function renderCaptionedClip(
     if (!filter) throw new Error('no caption text')
     plan = { filterArgs: ['-vf', `${PHONE_SCALE},${filter}`], extraInputs: [], untilSec: null }
   } else {
-    plan = await assEncodePlan(dir, record, await loadLook(), probe, options)
+    plan = await assEncodePlan(binary, dir, record, await loadLook(), probe, options)
   }
   const args = [
     '-hide_banner', '-loglevel', 'error', '-y',

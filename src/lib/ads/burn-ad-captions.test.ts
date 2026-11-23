@@ -145,7 +145,8 @@ function memory(initial: Row) {
 }
 
 function encodeCalls(): unknown[][] {
-  return execFile.mock.calls.filter((call) => Array.isArray(call[1]) && (call[1] as string[]).includes('-i'))
+  // ENG-2322: the logo is measured before the encode, to a pipe.
+  return execFile.mock.calls.filter((call) => Array.isArray(call[1]) && (call[1] as string[]).includes('-i') && !(call[1] as string[]).includes('pipe:1'))
 }
 
 const beats = [

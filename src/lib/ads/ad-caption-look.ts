@@ -77,7 +77,8 @@ function readable(text: string, ground: string): boolean {
   return (colorContrastRatio(text, ground) ?? 0) >= 4.5
 }
 
-function inkOn(ground: string): string {
+/** Black or white, whichever stands out more on `ground`. */
+export function inkOn(ground: string): string {
   return (colorContrastRatio('#FFFFFF', ground) ?? 0) >= (colorContrastRatio('#000000', ground) ?? 0) ? '#FFFFFF' : '#000000'
 }
 
