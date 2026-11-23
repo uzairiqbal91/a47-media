@@ -12,7 +12,11 @@ import { isMissingPath } from './known-paths'
 import { hasMarkdownVersion, notFoundMarkdown, pageMarkdown } from './page-markdown'
 
 export const AGENT_MARKDOWN_ROUTE = '/agent-markdown'
-export const AGENT_MARKDOWN_PATH_PARAM = 'path'
+/**
+ * The path the agent asked for travels to the route in a request header the middleware sets, not in the query
+ * string, so a query on the original request can never change which page is answered.
+ */
+export const AGENT_PATH_HEADER = 'x-a47-agent-path'
 
 const MARKDOWN_HEADERS = {
   'Content-Type': 'text/markdown; charset=utf-8',
@@ -30,8 +34,9 @@ export function agentMarkdownRewrite(request: NextRequest): NextResponse | null 
   const url = request.nextUrl.clone()
   url.pathname = AGENT_MARKDOWN_ROUTE
   url.search = ''
-  url.searchParams.set(AGENT_MARKDOWN_PATH_PARAM, pathname)
-  return NextResponse.rewrite(url)
+  const headers = new Headers(request.headers)
+  headers.set(AGENT_PATH_HEADER, pathname)
+  return NextResponse.rewrite(url, { request: { headers } })
 }
 
 /** The Markdown for a path: its page (200), or a 404 when it has none or the page is switched off. */

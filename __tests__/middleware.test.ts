@@ -368,14 +368,15 @@ describe('middleware — Markdown for agents (ENG-2298)', () => {
     const res = await middleware(req('https://a47media.com/', { host: 'a47media.com', accept: 'text/markdown' }))
     const target = rewriteOf(res)!
     expect(target.pathname).toBe('/agent-markdown')
-    expect(target.searchParams.get('path')).toBe('/')
+    expect(res.headers.get('x-middleware-request-x-a47-agent-path')).toBe('/')
     expect(getUser).not.toHaveBeenCalled()
   })
 
   it('rewrites a missing path, top-level or deeper, so it gets a Markdown 404', async () => {
     for (const path of ['/__ora-404-probe-buzagkjb', '/about-us/x']) {
       const res = await middleware(req(`https://a47media.com${path}`, { host: 'a47media.com', accept: 'text/markdown' }))
-      expect(rewriteOf(res)?.searchParams.get('path'), path).toBe(path)
+      expect(rewriteOf(res)?.pathname, path).toBe('/agent-markdown')
+      expect(res.headers.get('x-middleware-request-x-a47-agent-path'), path).toBe(path)
     }
   })
 

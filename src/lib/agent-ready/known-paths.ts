@@ -51,6 +51,38 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   '/sitemap.xml',
 ])
 
+/** Top-level entries of public/ plus the icon files in src/app. A dotted path can be a file only under these. */
+export const PUBLIC_ENTRIES: ReadonlySet<string> = new Set([
+  'ChatGPT Image Aug 16, 2026, 05_56_50 PM.png',
+  'a47-logo-seedance.png',
+  'a47-logo.png',
+  'about',
+  'brand',
+  'dashboard',
+  'figma-plugin',
+  'fonts',
+  'home',
+  'icons',
+  'inspiration',
+  'landing',
+  'marketing',
+  'mcp',
+  'mission-control-demo',
+  'og',
+  'power-studio',
+  'pricing',
+  'provider-marks',
+  'sample-reels',
+  'showcase',
+  'studio',
+  'style-sets',
+  'video-studio',
+  // src/app/favicon.ico, icon.png, apple-icon.png
+  'apple-icon.png',
+  'favicon.ico',
+  'icon.png',
+])
+
 // Next.js and Vercel internals. A bare leading underscore is not enough: the readiness probe is /__ora-404-probe-….
 const FRAMEWORK_PREFIXES = ['_next', '_vercel', '__nextjs']
 // Next.js serves generated metadata images with a hash suffix (opengraph-image-abc123, icon-x1y2.png).
@@ -71,9 +103,12 @@ export function isMissingPath(pathname: string): boolean {
   }
   if (segments.length === 0) return false
   const [first] = segments
+  const last = segments[segments.length - 1]
   if (OPEN_SECTIONS.has(first)) return false
   if (FRAMEWORK_PREFIXES.some((prefix) => first.startsWith(prefix))) return false
-  if (HASHED_METADATA_IMAGE.test(first)) return false
-  if (FILE_NAME.test(segments[segments.length - 1])) return false
+  // An encoded slash (%2F) is not a path separator to the router, so no route can match it.
+  if (segments.some((part) => part.includes('/'))) return true
+  if (HASHED_METADATA_IMAGE.test(last)) return false
+  if (FILE_NAME.test(last) && PUBLIC_ENTRIES.has(first)) return false
   return !KNOWN_ROUTES.has(`/${segments.join('/')}`)
 }

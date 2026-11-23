@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 import { GET } from '@/app/agent-markdown/route'
-import { agentMarkdownRewrite } from '../respond'
+import { AGENT_PATH_HEADER, agentMarkdownRewrite } from '../respond'
 import { MARKDOWN_PATHS } from '../page-markdown'
 
 const BROWSER = 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8'
@@ -12,21 +12,24 @@ function req(path: string, accept: string | null, method = 'GET', host = 'a47med
   return new NextRequest(`https://${host}${path}`, { headers, method })
 }
 
-/** What an agent gets: the middleware's rewrite, then the /agent-markdown route at the rewritten URL. */
+/** What an agent gets: the middleware's rewrite, then the /agent-markdown route with the headers it set. */
 function agentGet(path: string, accept = 'text/markdown', method = 'GET', host = 'a47media.com') {
   const rewrite = agentMarkdownRewrite(req(path, accept, method, host))
   if (!rewrite) return null
   const target = rewrite.headers.get('x-middleware-rewrite')!
-  return GET(new NextRequest(target, { headers: { host, accept, 'x-forwarded-proto': 'https' }, method }))
+  const asked = rewrite.headers.get(`x-middleware-request-${AGENT_PATH_HEADER}`)!
+  return GET(new NextRequest(target, { headers: { host, accept, 'x-forwarded-proto': 'https', [AGENT_PATH_HEADER]: asked }, method }))
 }
 
 afterEach(() => vi.unstubAllEnvs())
 
 describe('agentMarkdownRewrite (ENG-2298)', () => {
-  it('rewrites an agent to /agent-markdown, keeping the path it asked for', () => {
-    const target = new URL(agentMarkdownRewrite(req('/about-us', 'text/markdown'))!.headers.get('x-middleware-rewrite')!)
+  it('rewrites an agent to /agent-markdown, naming the path it asked for in a request header', () => {
+    const rewrite = agentMarkdownRewrite(req('/about-us?path=/pricing', 'text/markdown'))!
+    const target = new URL(rewrite.headers.get('x-middleware-rewrite')!)
     expect(target.pathname).toBe('/agent-markdown')
-    expect(target.searchParams.get('path')).toBe('/about-us')
+    expect(target.search).toBe('')
+    expect(rewrite.headers.get(`x-middleware-request-${AGENT_PATH_HEADER}`)).toBe('/about-us')
   })
 
   it('leaves browsers, wildcards and other methods on the HTML page', () => {
@@ -94,6 +97,11 @@ describe('/agent-markdown answers', () => {
     const res = (await agentGet('/pricing'))!
     expect(res.status).toBe(404)
     expect(await res.text()).toContain('# Page not found (404)')
+  })
+
+  it('a query on the original request cannot pick another page', async () => {
+    const body = await (await agentGet('/about-us?path=/pricing'))!.text()
+    expect(body.startsWith('# About A47 Media')).toBe(true)
   })
 
   it('a direct visit with no path as a 404', async () => {

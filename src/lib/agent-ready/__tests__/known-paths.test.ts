@@ -1,7 +1,7 @@
 import { readdirSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { KNOWN_ROUTES, OPEN_SECTIONS, isMissingPath } from '../known-paths'
+import { KNOWN_ROUTES, OPEN_SECTIONS, PUBLIC_ENTRIES, isMissingPath } from '../known-paths'
 
 const ROOT = join(__dirname, '../../../..')
 const APP = join(ROOT, 'src/app')
@@ -22,7 +22,7 @@ function appRoutes(dir: string, prefix = ''): string[] {
     if (statSync(full).isDirectory()) {
       if (name.startsWith('_')) continue // private folders and __tests__
       out.push(...appRoutes(full, name.startsWith('(') && name.endsWith(')') ? prefix : `${prefix}/${name}`))
-    } else if (/^(page|route)\.tsx?$/.test(name)) {
+    } else if (/^(page|route)\.(tsx?|jsx?|mdx?)$/.test(name)) {
       out.push(prefix || '/')
     } else if (METADATA_ROUTES[name]) {
       out.push(`${prefix}/${METADATA_ROUTES[name]}`)
@@ -57,6 +57,12 @@ describe('KNOWN_ROUTES (ENG-2298)', () => {
     for (const section of OPEN_SECTIONS) expect(routes.some((route) => firstSegment(route) === section), section).toBe(true)
   })
 
+  it('PUBLIC_ENTRIES lists public/ and the icon files in src/app exactly', () => {
+    const icons = readdirSync(APP).filter((name) => /^(favicon\.ico|icon\.\w+|apple-icon\.\w+)$/.test(name))
+    const expected = [...readdirSync(join(ROOT, 'public')).filter((name) => !name.startsWith('.')), ...icons].sort()
+    expect([...PUBLIC_ENTRIES].sort(), 'update PUBLIC_ENTRIES in src/lib/agent-ready/known-paths.ts').toEqual(expected)
+  })
+
   it('every file in public/ has an extension, so file paths are never called missing', () => {
     expect(filesIn(join(ROOT, 'public')).filter((file) => !/\.[A-Za-z0-9]+$/.test(file))).toEqual([])
   })
@@ -74,6 +80,10 @@ describe('isMissingPath', () => {
       '/auth/nope',
       '/iconography',
       '/%E0%A4%A',
+      '/about-us/x.html',
+      '/wp-login.php',
+      '/developers/v1.2',
+      '/auth%2Flogin',
     ]) {
       expect(isMissingPath(path), path).toBe(true)
     }
@@ -101,6 +111,10 @@ describe('isMissingPath', () => {
       '/__nextjs_original-stack-frame',
       '/opengraph-image-abc123',
       '/icon-x1y2.png',
+      '/favicon.ico',
+      '/pricing/reel.mp4',
+      '/pricing/v1.2', // public/pricing exists, so this may be a file
+      '/about-us/opengraph-image-abc123',
     ]) {
       expect(isMissingPath(path), path).toBe(false)
     }
