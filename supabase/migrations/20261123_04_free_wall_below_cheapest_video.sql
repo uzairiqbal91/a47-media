@@ -24,9 +24,10 @@ LANGUAGE sql
 IMMUTABLE
 SET search_path = pg_catalog, public
 AS $$
+  -- Used is clamped at 0, as freeWeekAtWall does in the app.
   SELECT COALESCE(p_limit_cents, 0) > 0
-     AND (COALESCE(p_used_cents, 0) >= p_limit_cents
-          OR (p_plan = 'free' AND p_limit_cents - COALESCE(p_used_cents, 0) < public.usage_free_wall_cents()))
+     AND (greatest(COALESCE(p_used_cents, 0), 0) >= p_limit_cents
+          OR (p_plan = 'free' AND p_limit_cents - greatest(COALESCE(p_used_cents, 0), 0) < public.usage_free_wall_cents()))
 $$;
 
 -- Both stay executable by every role: pure arithmetic on their arguments, no data, and the
@@ -102,11 +103,13 @@ BEGIN
 END;
 $function$;
 
--- 5. Free users stuck right now, in a week that hasn't ended: mark them at the wall. Touching
---    used_cents fires the trigger, which stamps limit_reached_at = now().
+-- 5. Free users stuck right now: mark them at the wall. Touching used_cents fires the trigger,
+--    which stamps limit_reached_at = now(). Weeks that ended in the last day are included so
+--    those people still get the reset email (its window is days 7–8); the limit email only
+--    goes out inside the week.
 UPDATE public.usage_allowances
    SET used_cents = used_cents
  WHERE plan = 'free'
    AND limit_reached_at IS NULL
-   AND now() < period_start + interval '7 days'
+   AND now() < period_start + interval '8 days'
    AND public.usage_week_used_up(plan, used_cents, weekly_limit_cents);

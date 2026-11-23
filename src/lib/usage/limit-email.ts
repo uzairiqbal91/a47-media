@@ -47,8 +47,9 @@ export function buildWeeklyLimitEmail(input: {
 }, nowMs: number = Date.now()): { subject: string; text: string } {
   const when = formatResetForEmail(input.resetsAt)
   const extra = input.extraCents > 0
-    ? `You have ${formatUsageDollars(input.extraCents)} of extra usage, so your work keeps running — it now comes out of that extra usage.`
-    : 'New work will not start until then. Anything already running will finish.'
+    ? `You have ${formatUsageDollars(input.extraCents)} of extra usage, so your work keeps running — what this week can't cover comes out of that extra usage.`
+    // ENG-2275: Free can have a few cents left (an image may still fit), so this names videos.
+    : "Until then there isn't enough left for a new video. Anything already running will finish."
   const text = [
     'Hi,',
     '',

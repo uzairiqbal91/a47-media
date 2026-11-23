@@ -77,16 +77,18 @@ export function usageBannerCopy(level: UsageBannerLevel, usage: UsageSnapshot, n
   }
   const moment = formatResetMoment(usage.resetsAt)
   const when = moment ? `It resets ${moment}${resetsLower ? ` (${resetsLower.replace(/^resets /, '')})` : ''}.` : 'It resets next week.'
+  // ENG-2275: Free with a little left that no video fits counts as used up.
+  const left = usage.weeklyLimitCents - Math.max(0, usage.usedCents)
   if (usage.extraCents > 0) {
     return {
-      title: "You've used all of this week's usage",
-      body: `${when} Until then, your extra usage is being used — ${formatUsageDollars(usage.extraCents)} left.`,
+      title: left > 0 ? "You've used this week's free usage" : "You've used all of this week's usage",
+      body: left > 0
+        ? `${when} What doesn't fit in what's left comes out of your extra usage — ${formatUsageDollars(usage.extraCents)} left.`
+        : `${when} Until then, your extra usage is being used — ${formatUsageDollars(usage.extraCents)} left.`,
       action: 'See usage',
       dismissible: true,
     }
   }
-  // ENG-2275: Free with a little left that no video fits counts as used up.
-  const left = usage.weeklyLimitCents - Math.max(0, usage.usedCents)
   return {
     title: left > 0 ? "You've used this week's free usage" : "You've used all of this week's usage",
     body: left > 0

@@ -43,5 +43,13 @@ describe('ENG-2275: a free week is used up once the smallest video no longer fit
   it('the email no longer claims all of the week was used', () => {
     const { text } = buildWeeklyLimitEmail({ resetsAt: new Date(Date.now() + 86_400_000).toISOString(), extraCents: 0 })
     expect(text).toContain("You've reached this week's usage limit on A47 Media.")
+    expect(text).toContain("there isn't enough left for a new video")
+    expect(text).not.toContain('New work will not start')
+  })
+
+  it('with extra usage, a free user at the wall is not told the whole week is gone', () => {
+    const copy = usageBannerCopy('used-up', usage({ usedCents: 270, extraCents: 500 }))
+    expect(copy.title).toBe("You've used this week's free usage")
+    expect(copy.body).toContain("What doesn't fit in what's left comes out of your extra usage")
   })
 })
