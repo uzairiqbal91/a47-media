@@ -204,6 +204,8 @@ import { downloadStoredImageAsBase64 } from '@/lib/storage/stored-picture-fetch'
 import { uploadWithRetry } from '@/lib/storage/upload-retry'
 import { serializeCarouselSemanticAssignments } from '@/lib/content/carousel-semantic-assignment'
 import {
+  DRAWN_IN_PHOTO_CAROUSEL_CODE,
+  PHOTO_STYLE_PICTURE_ILLUSTRATED_CODE,
   NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE,
   NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE,
   NO_REAL_PHOTO_TEXT_ONLY_CODE,
@@ -1395,6 +1397,8 @@ const PAINTED_SLIDE_REVIEW_CODES = [
   AI_PERSON_LIKENESS_CODE,
   // ENG-2231 PR B — a note: both image models refused the person, so the slide shows no person.
   AI_PERSON_LIKENESS_REFUSED_CODE,
+  // ENG-2292 — a hold: the drawn backup shipped in a carousel of photos.
+  DRAWN_IN_PHOTO_CAROUSEL_CODE,
 ]
 
 /**
@@ -2395,6 +2399,21 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     const cover = manifests[0] ? ownStyleReferenceUrl(manifests[0]) : undefined
     return !own || own !== cover
   }
+  /**
+   * ENG-2292 — the slide's story picture was made photo-style, failed its check and was swapped for an illustration
+   * (ENG-1358), on a slide that would otherwise be photo-style: a drawing among photos.
+   */
+  const storyPictureDrawnAmongPhotos = (slide: { asset?: { assetType?: string; reasonCodes?: string[] } }, index: number): boolean => {
+    const codes = slide.asset?.reasonCodes ?? []
+    if (slide.asset?.assetType !== 'ai_fallback' || !codes.includes(PHOTO_STYLE_PICTURE_ILLUSTRATED_CODE)) return false
+    return noPhotoPictureRegister({
+      photoPolicy: context.photoPolicy,
+      noIllustrations: context.noIllustrations,
+      reasonCodes: codes.filter((code) => code !== PHOTO_STYLE_PICTURE_ILLUSTRATED_CODE),
+      styleSetDrawn: styleDrawnAt(index),
+    }) === 'photographic'
+  }
+
   /** ENG-2233 PR B — the style set's references, probed as soon as the manifests exist (shared with the paint checks). */
   const styleSetProbes = new Map<string, Promise<CarouselSlideMediaProbe>>()
   /** ENG-2241 — the slides the plan was asked for: only these wait for it. */
@@ -5345,6 +5364,13 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             // ENG-889 — what the word check said of the paint that shipped (after its one repaint).
             ...(wordCheck ? paintedWordCheckReasonCodes(wordCheck) : []),
             ...styleMedia.reasonCodes,
+            // ENG-2292 — the slide was meant to be photo-style (its style set is not drawn) and the repaint ladder
+            // shipped its drawn backup: held for a person, as Andre decided (23 Nov).
+            // (`shippedRegister` is set inside the repaint closure, which narrowing does not follow.)
+            ...(photographic && (shippedRegister as NoPhotoPictureRegister | undefined) === 'illustration' ? [DRAWN_IN_PHOTO_CAROUSEL_CODE] : []),
+            // ...and a story picture swapped for an illustration before the paint (ENG-1358), on a slide that would
+            // otherwise be photo-style.
+            ...(storyPictureDrawnAmongPhotos(slide, index) && !windowFinish ? [DRAWN_IN_PHOTO_CAROUSEL_CODE] : []),
             ...carouselBrandIsolationReasonCodes(manifest),
             ...stamped.reasonCodes,
             ...contentAssetReviewCodes(slide, likenessCanShow && !styleMedia.reasonCodes.includes(STYLE_TEXT_ONLY_SLIDE_CODE)),
@@ -6679,6 +6705,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             photorealTextOnly: slidePositionsWith(slideMetadata, PAINTED_PHOTOREAL_TEXT_ONLY_CODE),
             photorealPeopleOrSigns: slidePositionsWith(slideMetadata, PAINTED_PHOTOREAL_PEOPLE_OR_SIGNS_CODE),
             pictureUnchecked: slidePositionsWith(slideMetadata, PAINTED_PICTURE_UNCHECKED_CODE),
+            drawnInPhotoCarousel: slidePositionsWith(slideMetadata, DRAWN_IN_PHOTO_CAROUSEL_CODE),
           }),
         ].filter(Boolean).join(' ') || undefined,
       ),

@@ -410,6 +410,13 @@ export const PHOTO_STYLE_PICTURE_ILLUSTRATED_CODE = 'photo_style_picture_illustr
  * deck reads photographic here), and a "no illustrations" deck (ENG-856 / ENG-917), whose no-photo
  * slides stay text-only or the illustrated artwork the operator or the unattended run allowed.
  */
+/**
+ * ENG-2292 (Andre, 23 Nov: "keep drawing, hold it") — a slide meant to carry a photo-style picture shipped the
+ * drawn backup (the ENG-1132 / ENG-1358 repaint ladder) in a carousel whose style set is not drawn: one drawing among
+ * photos breaks the one-picture-style rule (ENG-2233), so a person approves it before it posts.
+ */
+export const DRAWN_IN_PHOTO_CAROUSEL_CODE = 'drawn_in_photo_carousel'
+
 export function noPhotoPictureRegister(params: {
   photoPolicy?: string | null
   noIllustrations?: boolean
@@ -472,6 +479,8 @@ export function paintedSlideReviewNote(params: {
   photorealPeopleOrSigns?: readonly number[]
   /** ENG-1346 — repainted as an illustration, words checked, picture not checked for a photo look. */
   pictureUnchecked?: readonly number[]
+  /** ENG-2292 — a drawing shipped in a photo carousel, after its photo-style picture failed its checks. */
+  drawnInPhotoCarousel?: readonly number[]
 }): string | undefined {
   const textOnly = slideListLabel(params.styleTextOnly)
   const mismatch = slideListLabel(params.paintedTextMismatch)
@@ -484,10 +493,12 @@ export function paintedSlideReviewNote(params: {
   const photorealTextOnly = slideListLabel(params.photorealTextOnly ?? [])
   const photorealShipped = slideListLabel(params.photorealPeopleOrSigns ?? [])
   const unchecked = slideListLabel(params.pictureUnchecked ?? [])
+  const drawnInPhotos = slideListLabel(params.drawnInPhotoCarousel ?? [])
   const capitalised = (list: { label: string; count: number }) => `${list.count === 1 ? 'Slide' : 'Slides'} ${list.label.replace(/^slides? /, '')}`
   const sentences = [
     photorealTextOnly ? `${capitalised(photorealTextOnly)} ${photorealTextOnly.count === 1 ? 'was' : 'were'} painted to look like a real photograph with no real photo behind ${photorealTextOnly.count === 1 ? 'it' : 'them'}, and repainting it as an illustration did not fix it in the time there was, so ${photorealTextOnly.count === 1 ? 'it was' : 'they were'} drawn text-only with the template; attach a real photo or approve knowingly.` : '',
     photorealShipped ? `${capitalised(photorealShipped)} ${photorealShipped.count === 1 ? 'was' : 'were'} painted to look like a real photo of people, signs or buildings with no real photo behind ${photorealShipped.count === 1 ? 'it' : 'them'}; replace or approve knowingly.` : '',
+    drawnInPhotos ? `${capitalised(drawnInPhotos)} ${drawnInPhotos.count === 1 ? 'is a drawing' : 'are drawings'} in a carousel of photos: the photo-style picture failed its check for people, signs or places, so a simple drawing was made instead. ${drawnInPhotos.count === 1 ? 'It waits' : 'They wait'} for your approval; retry ${drawnInPhotos.count === 1 ? 'it' : 'them'} or attach a real photo to keep one picture style.` : '',
     unchecked ? `${capitalised(unchecked)} ${unchecked.count === 1 ? 'was' : 'were'} repainted as an illustration, but the check for a real-photo look could not run; make sure ${unchecked.count === 1 ? 'it' : 'they'} cannot pass for a real photo before approving.` : '',
     person ? `${capitalised(person)} ${person.count === 1 ? 'was' : 'were'} painted as a photo of a person with no real photo behind it; make sure it cannot pass for a real person before approving.` : '',
     artwork ? `${capitalised(artwork)} ${artwork.count === 1 ? 'was' : 'were'} meant to be painted artwork, not a photo, but ${artwork.count === 1 ? 'it looks like a real photograph' : 'they look like real photographs'}; replace or approve knowingly.` : '',
