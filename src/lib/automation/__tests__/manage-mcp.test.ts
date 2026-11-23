@@ -283,5 +283,8 @@ describe('ENG-2094 a post automation needs a House Lens', () => {
     // No reason in the bell (its "(status). Review its instruction" form), or no bell at all: the old note.
     expect(noDraftNoteWithReason('"X" ran but did not produce a draft (completed). Review its instruction and try again.')).toBe(NO_DRAFT_SAVED_NOTE)
     expect(noDraftNoteWithReason(null)).toBe(NO_DRAFT_SAVED_NOTE)
+    // Staging 23 Nov: a bell cut short ends on an ellipsis, and gets no full stop after it.
+    expect(noDraftNoteWithReason('"X" ran but did not produce a draft: I cannot make video files. The tools are: 1. makereel 2.…'))
+      .toBe('The last run finished, but no draft was saved. Why: I cannot make video files. The tools are: 1. makereel 2.… Fix that, then run it again.')
   })
 })
