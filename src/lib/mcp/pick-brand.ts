@@ -22,7 +22,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { listOwnBrands, ownBrandLine, truncatedBrandsLine, type OwnBrand, type OwnBrandList } from '@/lib/workspace/own-brands'
 import { personalBrandRetired } from '@/lib/workspace/brand-launch'
 import { findPersonalWorkspaceId } from '@/lib/workspace/provision-personal-workspace'
-import { isStaffActor } from '@/lib/workspace/resolve-workspace-actor'
+import { readStaffActor } from '@/lib/workspace/resolve-workspace-actor'
 
 export type BrandPick =
   /** The person's own brand is still in use (a customer before the launch, or staff with no brand and no personal workspace). */
@@ -33,7 +33,7 @@ export type BrandPick =
   | { kind: 'unread'; text: string }
 
 export type PickBrandDeps = {
-  isStaff?: typeof isStaffActor
+  isStaff?: typeof readStaffActor
   listBrands?: typeof listOwnBrands
   findPersonal?: typeof findPersonalWorkspaceId
 }
@@ -62,7 +62,10 @@ export async function pickBrandWhenNoneNamed(
   publisherId: string,
   deps: PickBrandDeps = {},
 ): Promise<BrandPick> {
-  const staff = await (deps.isStaff ?? isStaffActor)(service, publisherId)
+  // ENG-2206: a staff check that could not run is asked again, never read as "a customer" (whose own brand
+  // would then be picked for a staff member's work).
+  const staff = await (deps.isStaff ?? readStaffActor)(service, publisherId)
+  if (staff === null) return { kind: 'unread', text: PICK_RETRY }
   if (!personalBrandRetired(staff)) return { kind: 'own' }
 
   let list: OwnBrandList
