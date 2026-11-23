@@ -57,6 +57,15 @@ export const PLAN_WEEKLY_LIMIT_CENTS: Record<UsagePlan, number> = {
  */
 export const FREE_FIRST_WEEK_CENTS = 300
 
+/**
+ * ENG-2275: a free week counts as used up once less than this is left, the price of the smallest
+ * free video (MiniMax H3, 480p, 3 s; free-first-video.ts). Below it nothing a free user starts
+ * with fits, and waiting for exactly 100% left them stuck at ~90% with no offer or email.
+ * Mirrored by `usage_free_wall_cents()` in 20261123_04_free_wall_below_cheapest_video.sql; a test
+ * keeps the three equal.
+ */
+export const FREE_WALL_CENTS = 37
+
 /** The old-credit → cents rate used ONCE at the switch (migration 20261007_03, Stripe packs until step 4). */
 export const CENTS_PER_OLD_CREDIT = 15
 /** `usage_conversions.id` of the ×15 conversion. Its presence means the database counts in cents. */
