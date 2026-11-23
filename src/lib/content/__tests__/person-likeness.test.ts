@@ -36,7 +36,7 @@ import { noContentPictureRule } from '../carousel-ai-reference-prompt'
 import { photoArtworkPromptRules } from '../carousel-photo-window-render'
 import { AI_PERSON_LIKENESS_CODE, personLikenessClosingNote, personLikenessNames, personLikenessRule } from '../no-photo-picture-subject'
 import { aiPictureCaptionLines, AI_PICTURE_CAPTION_LINE } from '../photo-credits'
-import { aiImageLabelBox, composedSlideLabelAvoid, stampAiImageLabel } from '../ai-image-label'
+import { aiImageLabelBox, composedSlideLabelAvoid, paintedSlideLabelAvoid, stampAiImageLabel } from '../ai-image-label'
 
 const BASE = {
   position: 3,
@@ -236,6 +236,20 @@ describe('the caption and the label', () => {
     expect(aiImageLabelBox(1080, 1350, words).corner).toBe('top_left')
     const everywhere = [{ x: 0, y: 0, width: 1080, height: 1350 }]
     expect(aiImageLabelBox(1080, 1350, everywhere).corner).toBe('bottom_left')
+  })
+
+  it('ENG-2294 — a painted slide\'s stored copy block and logo keep a later label clear of them', () => {
+    // Copy low on the slide (as on staging 5dd61d9c slide 1), the logo top-left.
+    const slide = { text_geometry: { gaps_px: { top: 1050, left: 60, right: 60, bottom: 40 } }, logo_stamp: { box: { x: 0.05, y: 0.04, width: 0.13, height: 0.07 } } }
+    const avoid = paintedSlideLabelAvoid({ width: 1080, height: 1350, slide })
+    expect(avoid).toEqual([
+      { x: 60, y: 1050, width: 960, height: 260 },
+      { x: 54, y: 54, width: 140, height: 95 },
+    ])
+    // Both bottom corners touch the words and top-left has the logo: top-right.
+    expect(aiImageLabelBox(1080, 1350, avoid).corner).toBe('top_right')
+    // Nothing measured: nothing to avoid (bottom-left, as before).
+    expect(paintedSlideLabelAvoid({ width: 1080, height: 1350, slide: { position: 1 } })).toEqual([])
   })
 
   it('stamps the label onto the slide, changing only its corner', async () => {
