@@ -17,6 +17,7 @@ import {
   resolveSourceImageUrls,
   looksLikeLogoUrl,
   storyThumbnails,
+  parseNamedPersonImage,
 } from './source-image'
 import type { Source } from './sources'
 
@@ -309,5 +310,36 @@ describe('ENG-1486 — storyThumbnails, the morning card\'s story pictures', () 
     const started = Date.now()
     expect(await storyThumbnails(['https://slow.com/a'], 50)).toEqual({ 'https://slow.com/a': null })
     expect(Date.now() - started).toBeLessThan(1_000)
+  })
+})
+
+describe('ENG-2245 — a named person\'s portrait on a page with no share photo', () => {
+  // The RTA's own page for him (23 Nov): no og:image; the portrait is an <img> named in its alt text.
+  const rta = `<html><head><title>HE Mattar Al Tayer</title></head><body>
+    <img src="/logo.png" alt="RTA logo">
+    <img src="/icons/share.svg" alt="Mattar Al Tayer share">
+    <img class="profile-img" src="/wps/wcm/connect/rta/8124/Mattar.jpg?MOD=AJPERES&amp;CACHEID=X" alt='HE Mattar Al Tayer' title='HE Mattar Al Tayer'>
+  </body></html>`
+  const base = 'https://rta.ae/wps/portal/rta/ae/home/about-rta/details/he-mattar-al-tayer'
+
+  it('takes the first picture whose alt, title or file name carries every word of the name; never a logo or an SVG', () => {
+    expect(parseNamedPersonImage(rta, base, ['Mattar Al Tayer'])).toBe('https://rta.ae/wps/wcm/connect/rta/8124/Mattar.jpg?MOD=AJPERES&CACHEID=X')
+    // The file name alone can name them.
+    expect(parseNamedPersonImage('<img src="/media/colette-kress-portrait.jpg">', 'https://nvidia.example/', ['Colette Kress'])).toBe('https://nvidia.example/media/colette-kress-portrait.jpg')
+  })
+
+  it('never a picture that carries only part of the name, or someone else\'s', () => {
+    expect(parseNamedPersonImage('<img src="/a.jpg" alt="Saeed Mohammed Al Tayer">', base, ['Mattar Al Tayer'])).toBeNull()
+    expect(parseNamedPersonImage(rta, base, ['Jensen Huang'])).toBeNull()
+    expect(parseNamedPersonImage(rta, base, [])).toBeNull()
+  })
+
+  it('extractSourcePhoto reads into the body for it, only when asked for people; a share photo still wins', async () => {
+    mockedFetch.mockResolvedValueOnce(htmlResponse(rta, { url: base }))
+    expect(await extractSourcePhoto(base, { people: ['Mattar Al Tayer'] })).toMatchObject({ imageUrl: 'https://rta.ae/wps/wcm/connect/rta/8124/Mattar.jpg?MOD=AJPERES&CACHEID=X' })
+    mockedFetch.mockResolvedValueOnce(htmlResponse(rta, { url: base }))
+    expect(await extractSourcePhoto(base)).toBeNull()
+    mockedFetch.mockResolvedValueOnce(htmlResponse(`<html><head><meta property="og:image" content="https://rta.ae/share.jpg"></head><body>${rta}</body></html>`))
+    expect(await extractSourcePhoto(base, { people: ['Mattar Al Tayer'] })).toMatchObject({ imageUrl: 'https://rta.ae/share.jpg' })
   })
 })

@@ -192,7 +192,8 @@ export async function discoverPerplexityVisualSources(params: {
         ...citationToCandidate(citation),
         ...(params.focus ? { focus: params.focus } : {}),
       }
-      const photo = await extractSourcePhoto(citation.url)
+      // ENG-2245 — a person search also takes the named portrait on a profile page with no share photo.
+      const photo = await extractSourcePhoto(citation.url, params.focus === 'person' && params.protectedEntities?.length ? { people: params.protectedEntities } : {})
       if (!photo) return candidate
       const { imageUrl } = photo
       const found = { ...candidate, imageUrl, ...(photo.pageText ? { pageText: photo.pageText } : {}) }
