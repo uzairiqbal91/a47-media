@@ -12,6 +12,7 @@ import {
   DEFAULT_WEEKDAYS,
   NO_DRAFT_SAVED_NOTE,
   noDraftNote,
+  noDraftNoteWithReason,
   prepareAutomationRun,
   resolveAutomationTimezone,
   setAutomationStatus,
@@ -271,5 +272,16 @@ describe('ENG-2094 a post automation needs a House Lens', () => {
     expect(noDraftNote({ type: 'post' }, 'completed', 'draft-1')).toBeUndefined()
     expect(noDraftNote({ type: 'post' }, 'running', null)).toBeUndefined()
     expect(noDraftNote({ type: 'ad' }, 'completed', null)).toBeUndefined()
+  })
+
+  it('ENG-2185: the note carries the bell\'s own reason, so a chat that cannot open the bell reads why', () => {
+    // The bell text `notifyAutomationOutcome` writes for a run that produced no draft.
+    expect(noDraftNoteWithReason('"Low Light Daily Reel 1" ran but did not produce a draft: this chat has no tool to make a brand video'))
+      .toBe('The last run finished, but no draft was saved. Why: this chat has no tool to make a brand video. Fix that, then run it again.')
+    expect(noDraftNoteWithReason('"X" ran but did not produce a draft: Could not verify the sources.'))
+      .toBe('The last run finished, but no draft was saved. Why: Could not verify the sources. Fix that, then run it again.')
+    // No reason in the bell (its "(status). Review its instruction" form), or no bell at all: the old note.
+    expect(noDraftNoteWithReason('"X" ran but did not produce a draft (completed). Review its instruction and try again.')).toBe(NO_DRAFT_SAVED_NOTE)
+    expect(noDraftNoteWithReason(null)).toBe(NO_DRAFT_SAVED_NOTE)
   })
 })
