@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { NextRequest, NextResponse } from 'next/server'
-import { addAcceptVary, agentMarkdownResponse } from '../respond'
+import { NextRequest } from 'next/server'
+import { agentMarkdownResponse } from '../respond'
 import { MARKDOWN_PATHS } from '../page-markdown'
 
 function req(path: string, accept: string | null, method = 'GET') {
@@ -41,10 +41,12 @@ describe('agentMarkdownResponse (ENG-2298)', () => {
     expect(agentMarkdownResponse(req('/', 'text/markdown', 'POST'))).toBeNull()
   })
 
-  it('answers HEAD with the headers and no body', async () => {
+  it('answers HEAD with the Markdown headers (stg, 23 Nov: an empty body lost Content-Type on Vercel)', async () => {
     const res = agentMarkdownResponse(req('/', 'text/markdown', 'HEAD'))!
-    expect(res.headers.get('content-type')).toContain('text/markdown')
-    expect(await res.text()).toBe('')
+    expect(res.status).toBe(200)
+    expect(res.headers.get('content-type')).toBe('text/markdown; charset=utf-8')
+    expect(res.headers.get('vary')).toBe('Accept')
+    expect((await res.text()).length).toBeGreaterThan(0)
   })
 
   it('keeps the 404 status and explains it in Markdown, with links onward', async () => {
@@ -82,19 +84,5 @@ describe('agentMarkdownResponse (ENG-2298)', () => {
     const body = await agentMarkdownResponse(r)!.text()
     expect(body).toContain('https://stg.a47media.com/api/mcp')
     expect(body).not.toContain('https://a47media.com/api/mcp')
-  })
-})
-
-describe('addAcceptVary', () => {
-  it('adds Accept to Vary on pages that also answer in Markdown', () => {
-    const res = NextResponse.next()
-    res.headers.set('Vary', 'rsc')
-    expect(addAcceptVary('/', res).headers.get('vary')).toBe('rsc, Accept')
-    expect(addAcceptVary('/', res).headers.get('vary')).toBe('rsc, Accept')
-  })
-
-  it('leaves other pages alone', () => {
-    const res = NextResponse.next()
-    expect(addAcceptVary('/contact', res).headers.get('vary')).toBeNull()
   })
 })

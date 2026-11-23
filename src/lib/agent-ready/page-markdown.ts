@@ -143,7 +143,7 @@ const PAGES: Record<string, { build: PageBuilder; enabled?: () => boolean }> = {
   '/developers': { build: developerPageMarkdown },
 }
 
-/** Every path that can answer with Markdown, so its HTML response also says `Vary: Accept`. */
+/** Every path that can answer with Markdown (llms.txt marks these pages "(Markdown)"). */
 export const MARKDOWN_PATHS = Object.keys(PAGES)
 
 function normalise(pathname: string): string {
@@ -155,10 +155,6 @@ export function pageMarkdown(pathname: string, origin: string): string | null {
   const page = PAGES[normalise(pathname)]
   if (!page || (page.enabled && !page.enabled())) return null
   return page.build(origin)
-}
-
-export function hasMarkdownVersion(pathname: string): boolean {
-  return normalise(pathname) in PAGES
 }
 
 /** The body of a 404 for an agent: what happened and where to go next. */

@@ -3,7 +3,7 @@ import { NextResponse, type NextRequest } from 'next/server'
 import { safeNextPath } from '@/lib/auth/safe-next-path'
 import { unusableAuthCookieNames } from '@/lib/auth/session-cookie'
 import { getRequestHost } from '@/lib/net/request-host'
-import { addAcceptVary, agentMarkdownResponse } from '@/lib/agent-ready/respond'
+import { agentMarkdownResponse } from '@/lib/agent-ready/respond'
 
 /**
  * Redirect WITHOUT throwing away a refreshed session.
@@ -134,7 +134,7 @@ export async function middleware(request: NextRequest) {
     return redirectWithSession(request, response, next)
   }
 
-  return addAcceptVary(request.nextUrl.pathname, response)
+  return response
 }
 
 export const config = {
