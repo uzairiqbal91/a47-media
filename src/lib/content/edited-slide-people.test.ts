@@ -307,6 +307,18 @@ describe('checkEditedSlidePeople', () => {
     expect(deckCodesAfterEdit({ before: [EDITED_PERSON_DRAWN_CODE], position: 2, slidesAfter: [{ position: 1, reason_codes: [EDITED_PERSON_DRAWN_CODE] }], own: [] }))
       .toEqual([EDITED_PERSON_DRAWN_CODE])
   })
+
+  it('ENG-2273: an edit never clears ai_person_likeness from its slide or the deck', () => {
+    // Production 28acad74: the deck carried the code too, so the edited slide lost it.
+    const before = { reason_codes: ['ai_generated_whole_slide', 'ai_person_likeness', 'artwork_off_copy'] }
+    expect(editedSlideCodes(before, [EDITED_PERSON_DRAWN_CODE], ['ai_person_likeness', 'artwork_off_copy']))
+      .toEqual(['ai_generated_whole_slide', 'ai_person_likeness', EDITED_PERSON_DRAWN_CODE])
+    const slidesAfter = [{ position: 1, reason_codes: [] }, { position: 3, reason_codes: ['ai_person_likeness', EDITED_PERSON_DRAWN_CODE] }]
+    expect(deckCodesAfterEdit({ before: ['ai_person_likeness', 'artwork_off_copy'], position: 3, slidesAfter, own: [EDITED_PERSON_DRAWN_CODE] }))
+      .toEqual(['ai_person_likeness', EDITED_PERSON_DRAWN_CODE])
+    // Only while the edited slide's record still carries it.
+    expect(deckCodesAfterEdit({ before: ['ai_person_likeness'], position: 3, slidesAfter: [{ position: 3, reason_codes: [] }], own: [] })).toEqual([])
+  })
 })
 
 describe('checkEditedSlidePeople — unknown slides and time', () => {

@@ -25,6 +25,7 @@ vi.mock('@/lib/content/carousel-render-variants', async (original) => {
 vi.mock('@/lib/net/safe-fetch', () => ({ safeFetch: mocks.safeFetch }))
 
 import { persistSeedreamCarouselEditResult } from './edit-seedream-carousel-variant'
+import { AI_PICTURE_CAPTION_LINE, aiPictureCaptionLines, webPhotoCreditLines } from './photo-credits'
 import type { CarouselRenderVariant } from './carousel-render-variants'
 
 const source: CarouselRenderVariant = {
@@ -218,6 +219,48 @@ describe('ENG-2231 — a box edit is checked for people', () => {
     expect(saved.renderMetadata.slides[0]).toEqual({ position: 1, reason_codes: ['ai_generated_whole_slide', 'html_fallback'] })
     // The edit's own codes, kept for stacking onto a newer version.
     expect((saved.renderMetadata as Record<string, unknown>).edit_reason_codes).toEqual(['seedream_targeted_edit', 'human_review_required', 'edited_person_drawn'])
+  })
+})
+
+describe('ENG-2273 — a box edit keeps every slide\'s checks', () => {
+  it('carries the per-slide checks into the edit\'s QA snapshot, so the caption keeps its photo credit and AI line', async () => {
+    mocks.createCarouselRenderVariant.mockResolvedValue({ ...source, id: 'edit-variant-3', status: 'rendering', renderMetadata: {} })
+    mocks.completeCarouselRenderVariant.mockImplementation(async (input: Record<string, unknown>) => input)
+    const bytes = await sharp({ create: { width: 1080, height: 1350, channels: 3, background: { r: 30, g: 30, b: 30 } } }).png().toBuffer()
+    mocks.safeFetch.mockImplementation(async () => new Response(new Uint8Array(bytes)))
+    const client = { storage: { from: () => ({ upload: async () => ({ error: null }), getPublicUrl: () => ({ data: { publicUrl: 'https://stored.example/slide-2.png' } }) }) } }
+    // As production 63600abd: slide 1 a web photo, slide 2 an AI likeness of a named official.
+    const slides = [
+      { position: 1, reason_codes: ['ai_generated_whole_slide'], content_asset: { asset_type: 'real_photo', web_photo: true, credit: 'Photo: gulfnews.com', source_url: 'https://gulfnews.com/a' } },
+      { position: 2, reason_codes: ['ai_generated_whole_slide', 'ai_person_likeness', 'artwork_off_copy'], picture_register: 'photographic', person_likeness: { names: ['Mattar Al Tayer'], depiction: 'photo_real' }, content_asset: { asset_type: 'typographic_fallback' } },
+    ]
+    const saved = await persistSeedreamCarouselEditResult({
+      client: client as never,
+      workspaceId: 'workspace-1',
+      contentOutputId: 'content-1',
+      sourceVariantId: source.id,
+      slideIndex: 1,
+      instruction: 'change only the background to the Dubai skyline at dusk; keep the man exactly as he is',
+      selection: { type: 'whole' },
+      resultUrl: 'https://result.bytepluses.com/edit.png',
+      source: {
+        ...source,
+        imageUrls: ['https://source.bytepluses.com/1.png', 'https://source.bytepluses.com/2.png'],
+        qaSnapshot: { reasonCodes: ['ai_generated_whole_slide', 'ai_person_likeness', 'artwork_off_copy'], slides },
+        renderMetadata: { width: 1080, height: 1350, slides },
+      },
+      peopleDeps: { checkFigure: async () => ({ status: 'figure' as const, what: 'man in Emirati dress', confidence: 0.9 }) },
+    }) as unknown as { qaSnapshot: { reasonCodes: string[]; slides: Array<Record<string, unknown>> }; renderMetadata: { slides: unknown[] } }
+
+    expect(saved.qaSnapshot.slides).toEqual(saved.renderMetadata.slides)
+    expect(saved.qaSnapshot.slides[0]).toEqual(slides[0])
+    // The deck's codes leave the edited slide's record as before; the likeness code stays.
+    expect(saved.qaSnapshot.slides[1]!.reason_codes).toEqual(['ai_person_likeness', 'edited_person_drawn'])
+    expect(saved.qaSnapshot.reasonCodes).toEqual(expect.arrayContaining(['ai_person_likeness', 'edited_person_drawn', 'human_review_required']))
+    // What the caption reads once this version is selected (`select_content_render_variant` copies qa_snapshot).
+    const carouselCopy = { render_metadata: { qa_snapshot: saved.qaSnapshot } }
+    expect(webPhotoCreditLines(carouselCopy)).toEqual(['Photo: gulfnews.com'])
+    expect(aiPictureCaptionLines(carouselCopy)).toEqual([AI_PICTURE_CAPTION_LINE])
   })
 })
 

@@ -78,6 +78,13 @@ export function editAsksForFaceChange(instruction: unknown): boolean {
     || /\b(?:face[\s-]?swap|change\s+(?:the\s+)?face|different\s+face|new\s+face)\b/.test(text)
 }
 
+/**
+ * ENG-2273 — codes that say what the slide's picture IS (an AI likeness of a real person), not a check measured on its
+ * old pixels: an edit never clears them, on the slide or the deck. Without it the edited slide lost the caption's AI
+ * line and its own hold reason (production `28acad74`, 23 Nov).
+ */
+export const EDIT_KEEPS_SLIDE_CODES: readonly string[] = [AI_PERSON_LIKENESS_CODE]
+
 /** Where the check's record is kept on the edited slide's metadata. */
 export const EDIT_PEOPLE_CHECK_KEY = 'edit_people_check'
 /** The codes the edit itself adds (its own, not inherited), kept on the edit's metadata for stacking. */
@@ -187,21 +194,27 @@ function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<
 /**
  * The edited slide's reason codes: its people codes re-decided by this edit, and its old codes less any the deck's QA
  * carried (`deckCodes`: holds and blockers measured on the old pixels), so a later edit to another slide never brings
- * them back. PURE.
+ * them back. A code in `EDIT_KEEPS_SLIDE_CODES` stays. PURE.
  */
 export function editedSlideCodes(before: unknown, people: string[], deckCodes: string[] = []): string[] {
-  return Array.from(new Set([...slideCodes(before).filter((code) => !EDIT_PEOPLE_CODES.includes(code) && !deckCodes.includes(code)), ...people]))
+  const kept = (code: string) => !EDIT_PEOPLE_CODES.includes(code) && (EDIT_KEEPS_SLIDE_CODES.includes(code) || !deckCodes.includes(code))
+  return Array.from(new Set([...slideCodes(before).filter(kept), ...people]))
 }
 
 /**
  * The deck's reason codes after an edit to slide `position`: the version's codes that an UNTOUCHED slide still carries
  * on its record (they describe pixels the edit did not change), plus the edit's own. Codes only the edited slide
  * carried, and deck-level codes no slide record carries, go, as every edit's codes always replaced them: an edit made to
- * fix its slide (a headline overflow, a hard-to-read line) clears that slide's codes. PURE.
+ * fix its slide (a headline overflow, a hard-to-read line) clears that slide's codes. A code in `EDIT_KEEPS_SLIDE_CODES`
+ * the edited slide's record still carries stays too (ENG-2273). PURE.
  */
 export function deckCodesAfterEdit(params: { before: string[]; position: number; slidesAfter: unknown[]; own: string[] }): string[] {
-  const untouched = params.slidesAfter.filter((slide) => Number(record(slide).position) !== params.position)
-  return Array.from(new Set([...params.before.filter((code) => untouched.some((slide) => slideCodes(slide).includes(code))), ...params.own]))
+  const isEdited = (slide: unknown) => Number(record(slide).position) === params.position
+  const untouched = params.slidesAfter.filter((slide) => !isEdited(slide))
+  const edited = params.slidesAfter.filter(isEdited)
+  const stays = (code: string) => untouched.some((slide) => slideCodes(slide).includes(code))
+    || (EDIT_KEEPS_SLIDE_CODES.includes(code) && edited.some((slide) => slideCodes(slide).includes(code)))
+  return Array.from(new Set([...params.before.filter(stays), ...params.own]))
 }
 
 function iou(a: ReferenceFaceBox, b: ReferenceFaceBox): number {

@@ -179,6 +179,7 @@ async function stackOnShowing(
   const showingSlides = Array.isArray(inherited.slides) ? inherited.slides as unknown[] : []
   const editedSlides = Array.isArray(editMetadata.slides) ? editMetadata.slides as unknown[] : []
   const editedSlideRecord = onSlide ? undefined : editedSlides.find((slide) => Number((slide as { position?: unknown } | null)?.position) === slideIndex + 1)
+  const slidesAfter = editedSlideRecord ? withSlideRecord(inherited.slides, slideIndex + 1, editedSlideRecord) : showingSlides
   return completeCarouselRenderVariant({
     client,
     variantId: variant.id,
@@ -194,16 +195,19 @@ async function stackOnShowing(
           reasonCodes: deckCodesAfterEdit({
             before: qaReasonCodes(showing.qaSnapshot),
             position: slideIndex + 1,
-            slidesAfter: editedSlideRecord ? withSlideRecord(inherited.slides, slideIndex + 1, editedSlideRecord) : showingSlides,
+            slidesAfter,
             own: Array.isArray(editMetadata[EDIT_REASON_CODES_KEY])
               ? (editMetadata[EDIT_REASON_CODES_KEY] as unknown[]).filter((code): code is string => typeof code === 'string')
               : qaReasonCodes(edited.qaSnapshot),
           }),
+          // ENG-2273 — the per-slide checks are the version SHOWING's, with the edited slide's swapped in (never the
+          // older source's the edit carried).
+          ...(slidesAfter.length > 0 ? { slides: slidesAfter } : {}),
         },
     renderMetadata: {
       ...inherited,
       // ENG-2231 — the edited slide's own record (its people check and hold codes) goes with its picture.
-      ...(editedSlideRecord ? { slides: withSlideRecord(inherited.slides, slideIndex + 1, editedSlideRecord) } : {}),
+      ...(editedSlideRecord ? { slides: slidesAfter } : {}),
       renderer: editMetadata.renderer ?? 'seedream_targeted_edit',
       parent_variant_id: showing.id,
       stacked_from_variant_id: edited.id,
