@@ -97,12 +97,64 @@ describe('ENG-2158 briefFromInstruction', () => {
     quiet.mockRestore()
   })
 
-  it('tells the model to copy the operator, invent nothing, and leave captions and channels out', () => {
+  it('tells the model to copy the operator, invent nothing, keep captions to the caption key, and leave channels out', () => {
     const system = instructionBriefSystemPrompt()
     expect(system).toContain('Copy the operator\'s words. Invent nothing. Leave a field out when the instruction does not say it.')
-    expect(system).toMatch(/Ignore anything about the post caption/)
+    expect(system).toMatch(/Ignore where or when it is posted/)
+    expect(system).toMatch(/Only the caption key carries anything about the post caption/)
+    expect(system).toMatch(/Leave caption out when the instruction asks for no caption/)
     expect(system).toMatch(/Never an artist or a song/)
     expect(instructionBriefUserPrompt(SLOW_GREEN, 'reel')).toContain('organic Reel')
     expect(instructionBriefUserPrompt(SLOW_GREEN, 'reel')).toContain(SLOW_GREEN)
+  })
+})
+
+const STEM_AND_SUNDAY = 'One 15 second Reel for Stem & Sunday. Hands only. A stem-by-stem build of the Sunday bunch. '
+  + 'No prices, no delivery promises. Write the Instagram caption and save it on the piece: who it is for, the stems, '
+  + 'one care line. End with: Save it or send it to someone.'
+
+describe('ENG-2303 the instruction\'s caption request', () => {
+  it('is read into caption, from the same one model call, with its ending in the operator\'s words', async () => {
+    const call = vi.fn(async () => JSON.stringify({
+      person: 'Hands only',
+      caption: { rules: 'Who it is for, the stems, one care line.', ending: 'Save it or send it to someone.' },
+    }))
+    const result = await briefFromInstruction(STEM_AND_SUNDAY, { mode: 'reel', call })
+    expect(call).toHaveBeenCalledOnce()
+    expect(result).toEqual({
+      ok: true,
+      brief: {
+        person: 'Hands only',
+        caption: { rules: 'Who it is for, the stems, one care line.', ending: 'Save it or send it to someone.' },
+      },
+    })
+  })
+
+  it('keeps hashtags the operator asks for in the rules, drops an ending the operator did not write, and caps the rules', async () => {
+    const tags = await briefFromInstruction(SLOW_GREEN, {
+      mode: 'reel',
+      call: async () => JSON.stringify({ caption: { rules: 'Three steps, one bowl. #matcha #slowgreen', ending: 'Tag a friend.' } }),
+    })
+    expect(tags).toEqual({ ok: true, brief: { caption: { rules: 'Three steps, one bowl. #matcha #slowgreen' } } })
+    const long = await briefFromInstruction(SLOW_GREEN, {
+      call: async () => JSON.stringify({ caption: { rules: 'x '.repeat(800) } }),
+    })
+    expect(long.ok && long.brief.caption?.rules.length).toBeLessThanOrEqual(600)
+  })
+
+  it('is left out when the instruction asks for none: null, missing, empty rules or the wrong shape', async () => {
+    const plain = 'One 15 second Reel. Hands only.'
+    for (const caption of [null, undefined, { rules: '' }, { ending: 'Save it.' }, 'Write a caption', 42]) {
+      const result = await briefFromInstruction(plain, { mode: 'reel', call: async () => JSON.stringify({ person: 'Hands only', caption }) })
+      expect(result).toEqual({ ok: true, brief: { person: 'Hands only' } })
+    }
+  })
+
+  it('a model failure stays fail-open: no brief, no caption', async () => {
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await expect(briefFromInstruction(STEM_AND_SUNDAY, { call: async () => { throw new Error('OpenRouter 502') } }))
+      .resolves.toEqual({ ok: false, reason: 'call_failed' })
+    await expect(briefFromInstruction(STEM_AND_SUNDAY, { call: async () => 'no json' })).resolves.toEqual({ ok: false, reason: 'no_json' })
+    quiet.mockRestore()
   })
 })

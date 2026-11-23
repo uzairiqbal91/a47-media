@@ -1,0 +1,174 @@
+/**
+ * ENG-2303: an ad or Reel automation writes the post caption its instruction asks for, in the brand's
+ * voice and inside Instagram's limits, and saves it on the video's post draft. A miss saves nothing.
+ */
+import type { SupabaseClient } from '@supabase/supabase-js'
+import { describe, expect, it, vi } from 'vitest'
+import {
+  checkPostCaption,
+  postCaptionSystemPrompt,
+  saveAutomationPostCaption,
+  writePostCaption,
+  type AutomationCaptionJob,
+  type PostCaptionRequest,
+} from '@/lib/ads/automation-post-caption'
+import { NO_CAPTION_RULES } from '@/lib/mcp/post-it-caption'
+
+const ENDING = 'Save it or send it to someone.'
+
+/** The Stem & Sunday instruction's caption request, as briefFromInstruction reads it. */
+const STEM_AND_SUNDAY: PostCaptionRequest = {
+  caption: { rules: 'Who it is for, the stems, one care line.', ending: ENDING },
+  product: 'The Sunday Bunch',
+  brandName: 'Stem & Sunday',
+  promise: null,
+  send: ENDING,
+  voice: { sound: 'Warm, plain and unhurried.', audience: 'People who buy flowers for their own table.', avoid: 'No hype, no exclamation marks.' },
+  avoid: ['prices', 'delivery promises'],
+  rules: { bans: ['emoji', 'hashtags', 'exclamation_marks'], wordsToAvoid: ['stunning', 'cheap'] },
+}
+
+/** A fixture reply, not a real model call. */
+const REPLY = {
+  caption: 'For anyone who keeps Sunday on the table all week. 🌷\n'
+    + 'Ranunculus, garden roses and a little eucalyptus, built stem by stem.\n'
+    + 'Trim the stems and change the water every two days!\n'
+    + '#flowers #stemandsunday',
+}
+
+const EXPECTED = 'For anyone who keeps Sunday on the table all week.\n'
+  + 'Ranunculus, garden roses and a little eucalyptus, built stem by stem.\n'
+  + 'Trim the stems and change the water every two days.\n\n'
+  + ENDING
+
+const reply = (caption: string) => JSON.stringify({ caption })
+
+describe('ENG-2303 writePostCaption', () => {
+  it('writes the Stem & Sunday caption: the instruction\'s rules, the brand\'s bans stripped, ending on the operator\'s line', async () => {
+    const call = vi.fn(async () => JSON.stringify(REPLY))
+    const result = await writePostCaption(STEM_AND_SUNDAY, { call })
+    expect(result).toEqual({ ok: true, caption: EXPECTED })
+    expect(call).toHaveBeenCalledOnce()
+    const [system, user] = call.mock.calls[0] as unknown as [string, string]
+    expect(system).toBe(postCaptionSystemPrompt())
+    expect(system).toMatch(/Never invent a fact\. No prices/)
+    expect(system).toMatch(/delivery or shipping promises/)
+    expect(user).toContain('Product: The Sunday Bunch')
+    expect(user).toContain('Brand: Stem & Sunday')
+    expect(user).toContain('Who it is for, the stems, one care line.')
+    expect(user).toContain(`End the caption with exactly: ${ENDING}`)
+    expect(user).toContain('How it sounds: Warm, plain and unhurried.')
+    expect(user).toContain('Never say: No hype, no exclamation marks.')
+    expect(user).toContain('Never use these words or mention these things: prices; delivery promises; stunning; cheap')
+    expect(user).toContain("This brand's captions never have: emoji, hashtags, exclamation marks.")
+  })
+
+  it('moves an ending written mid-caption to the end, once', async () => {
+    const call = async () => reply(`${ENDING} Ranunculus and garden roses for your own table.`)
+    await expect(writePostCaption(STEM_AND_SUNDAY, { call })).resolves.toEqual({
+      ok: true,
+      caption: `Ranunculus and garden roses for your own table.\n\n${ENDING}`,
+    })
+  })
+
+  it('keeps hashtags and emoji when the brand does not ban them', async () => {
+    const call = async () => reply('Three steps, one bowl. 🍵 #matcha')
+    const result = await writePostCaption({ ...STEM_AND_SUNDAY, rules: NO_CAPTION_RULES }, { call })
+    expect(result).toEqual({ ok: true, caption: `Three steps, one bowl. 🍵 #matcha\n\n${ENDING}` })
+  })
+
+  it('rewrites once, naming the problem, when the caption uses a word to avoid; a second miss saves nothing', async () => {
+    const call = vi.fn()
+      .mockResolvedValueOnce(reply('A stunning bunch for your table.'))
+      .mockResolvedValueOnce(reply('A quiet bunch for your table.'))
+    await expect(writePostCaption(STEM_AND_SUNDAY, { call })).resolves.toEqual({ ok: true, caption: `A quiet bunch for your table.\n\n${ENDING}` })
+    expect(call).toHaveBeenCalledTimes(2)
+    expect(call.mock.calls[1]?.[1]).toContain('It used "stunning", which this brand avoids.')
+
+    const twice = vi.fn(async () => reply('Cheap flowers, stunning roses.'))
+    const result = await writePostCaption(STEM_AND_SUNDAY, { call: twice })
+    expect(result.ok).toBe(false)
+    expect(twice).toHaveBeenCalledTimes(2)
+  })
+
+  it('stays inside Instagram\'s limits: too long or too many hashtags is refused', async () => {
+    const long = vi.fn(async (_system: string, _user: string) => reply('Roses. '.repeat(400)))
+    await expect(writePostCaption(STEM_AND_SUNDAY, { call: long })).resolves.toMatchObject({ ok: false })
+    expect(long.mock.calls[1]?.[1]).toMatch(/characters over Instagram's 2,200/)
+
+    const tags = Array.from({ length: 31 }, (_, index) => `#tag${index}`).join(' ')
+    const many = vi.fn(async (_system: string, _user: string) => reply(`Roses for your table. ${tags}`))
+    await expect(writePostCaption({ ...STEM_AND_SUNDAY, rules: NO_CAPTION_RULES }, { call: many })).resolves.toMatchObject({ ok: false })
+    expect(many.mock.calls[1]?.[1]).toMatch(/31 hashtags\. Instagram allows 30\./)
+
+    const fits = checkPostCaption('Roses. '.repeat(300), STEM_AND_SUNDAY)
+    expect(fits.problems).toEqual([])
+    expect(fits.caption.length).toBeLessThanOrEqual(2200)
+  })
+
+  it('refuses a price, percentage or delivery promise the instruction did not give, and allows one it did', () => {
+    expect(checkPostCaption('Yours for $25.', STEM_AND_SUNDAY).problems).toEqual(['It stated "$25", which the instruction did not give.'])
+    expect(checkPostCaption('Delivered tomorrow, free delivery.', STEM_AND_SUNDAY).problems[0]).toMatch(/Delivered tomorrow/)
+    expect(checkPostCaption('Now 20% off.', STEM_AND_SUNDAY).problems).toHaveLength(1)
+    const offer = { ...STEM_AND_SUNDAY, caption: { rules: 'Mention 20% off this week.', ending: ENDING } }
+    expect(checkPostCaption('Now 20% off this week.', offer).problems).toEqual([])
+  })
+
+  it('a model failure, a timeout or a non-JSON reply writes nothing and never throws', async () => {
+    await expect(writePostCaption(STEM_AND_SUNDAY, { call: async () => { throw new Error('OpenRouter 502') } }))
+      .resolves.toEqual({ ok: false, reason: 'OpenRouter 502' })
+    await expect(writePostCaption(STEM_AND_SUNDAY, { call: () => new Promise<string>(() => {}), timeoutMs: 5 }))
+      .resolves.toEqual({ ok: false, reason: 'timeout' })
+    await expect(writePostCaption(STEM_AND_SUNDAY, { call: async () => 'Sure! Here is a caption.' }))
+      .resolves.toMatchObject({ ok: false })
+    const never = vi.fn(async () => JSON.stringify(REPLY))
+    await expect(writePostCaption({ ...STEM_AND_SUNDAY, caption: { rules: '  ' } }, { call: never }))
+      .resolves.toEqual({ ok: false, reason: 'no_caption_request' })
+    expect(never).not.toHaveBeenCalled()
+  })
+})
+
+describe('ENG-2303 saveAutomationPostCaption', () => {
+  const service = {} as SupabaseClient
+  const { rules: _rules, ...request } = STEM_AND_SUNDAY
+  const JOB: AutomationCaptionJob = { ...request, generationId: 'gen-1', workspaceId: 'ws-1' }
+
+  function deps(over: Partial<Parameters<typeof saveAutomationPostCaption>[2]> = {}) {
+    return {
+      savedCaptions: vi.fn(async () => new Map<string, string>()),
+      loadRules: vi.fn(async () => STEM_AND_SUNDAY.rules),
+      saveCaption: vi.fn(async () => true),
+      write: vi.fn(async () => ({ ok: true as const, caption: EXPECTED })),
+      ...over,
+    }
+  }
+
+  it('writes with the brand\'s rules and saves once on the new video\'s draft, in its brand', async () => {
+    const d = deps()
+    await expect(saveAutomationPostCaption(service, JOB, d)).resolves.toBe(true)
+    expect(d.loadRules).toHaveBeenCalledWith(service, 'ws-1')
+    expect(d.write).toHaveBeenCalledWith({ ...request, rules: STEM_AND_SUNDAY.rules }, { workspaceId: 'ws-1' })
+    expect(d.saveCaption).toHaveBeenCalledOnce()
+    expect(d.saveCaption).toHaveBeenCalledWith(service, 'gen-1', EXPECTED, 'ws-1')
+  })
+
+  it('never replaces a caption already saved on the video', async () => {
+    const d = deps({ savedCaptions: vi.fn(async () => new Map([['gen-1', 'A person wrote this.']])) })
+    await expect(saveAutomationPostCaption(service, JOB, d)).resolves.toBe(false)
+    expect(d.write).not.toHaveBeenCalled()
+    expect(d.saveCaption).not.toHaveBeenCalled()
+  })
+
+  it('a miss or a failed read or save saves nothing and never throws', async () => {
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const missed = deps({ write: vi.fn(async () => ({ ok: false as const, reason: 'timeout' })) })
+    await expect(saveAutomationPostCaption(service, JOB, missed)).resolves.toBe(false)
+    expect(missed.saveCaption).not.toHaveBeenCalled()
+    const unread = deps({ savedCaptions: vi.fn(async () => { throw new Error('db down') }) })
+    await expect(saveAutomationPostCaption(service, JOB, unread)).resolves.toBe(false)
+    expect(unread.saveCaption).not.toHaveBeenCalled()
+    const unsaved = deps({ saveCaption: vi.fn(async () => { throw new Error('db down') }) })
+    await expect(saveAutomationPostCaption(service, JOB, unsaved)).resolves.toBe(false)
+    quiet.mockRestore()
+  })
+})

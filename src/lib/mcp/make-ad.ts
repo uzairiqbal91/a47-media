@@ -42,6 +42,7 @@ import {
 } from '@/lib/ads/ads-from-product-link'
 import type { AdBrief } from '@/lib/ads/plan-ad'
 import { briefFromInstruction, type InstructionBrief, type InstructionBriefResult } from '@/lib/ads/brief-from-instruction'
+import { saveAutomationPostCaption, type AutomationCaptionJob } from '@/lib/ads/automation-post-caption'
 import {
   adVideoForceFailEnabled,
   productLinkRequestsAdVideoFail,
@@ -156,6 +157,8 @@ export type MakeAdDeps = {
   workspaceIsTest?: (workspaceId: string) => Promise<boolean>
   /** ENG-2158: reads an automation's instruction into brief fields. Never throws. */
   readInstruction?: (instruction: string, options: { mode: AdMode; workspaceId: string | null }) => Promise<InstructionBriefResult>
+  /** ENG-2303: writes and saves the post caption an automation's instruction asks for. Never throws. */
+  writePostCaption?: (job: AutomationCaptionJob) => Promise<boolean>
 }
 
 const HEX = /^#[0-9a-fA-F]{6}$/
@@ -430,6 +433,10 @@ async function saveStartedCaptions(
   await saveAdCaptionPlan(service, publisherId, generationId, beats, meta, { endCard, ...(noEndCard ? { noEndCard } : {}) })
 }
 
+async function savePostCaption(job: AutomationCaptionJob): Promise<boolean> {
+  return saveAutomationPostCaption(await createServiceClient(), job)
+}
+
 async function queueStartedCheck(ad: Parameters<QueueCheck>[0]): Promise<boolean> {
   const service = await createServiceClient()
   return enqueueAutoCheck(service, ad)
@@ -646,6 +653,8 @@ export async function makeAd(
   const started: {
     queued: boolean
     replayed?: boolean
+    brandSaved: boolean
+    brief?: AdBrief
     name: string
     id: string
     cents: number
@@ -721,11 +730,42 @@ export async function makeAd(
     started.push({
       queued,
       ...(replayed ? { replayed } : {}),
+      brandSaved: Boolean(workspaceId) && brandSaved,
+      brief: briefs[index],
       name: quote.jobs[index]?.templateName ?? 'Ad',
       id: result.item.id,
       cents: replayed ? 0 : video.confirmedUsageCents ?? 0,
       item: result.item,
     })
+  }
+
+  // ENG-2303: the post caption the automation's instruction asks for, saved on each started video's post
+  // draft. Text only, after every start: it never blocks, fails or changes the charge of a video.
+  const captionRequest = instruction ? fromInstruction.caption : undefined
+  if (captionRequest && workspaceId) {
+    const writeCaption = deps.writePostCaption ?? savePostCaption
+    for (const job of started) {
+      if (!job.brandSaved) continue
+      try {
+        await writeCaption({
+          generationId: job.id,
+          workspaceId,
+          caption: captionRequest,
+          product: read.facts.product,
+          brandName: chosen.name,
+          promise: job.brief?.promise ?? null,
+          send: job.brief?.send ?? null,
+          voice,
+          avoid: fromInstruction.avoid ?? [],
+        })
+      } catch (error) {
+        console.error('[mcp/make-ad] post caption was not written', {
+          publisherId,
+          id: job.id,
+          message: error instanceof Error ? error.message : 'unknown',
+        })
+      }
+    }
   }
 
   const usedCents = started.reduce((sum, job) => sum + job.cents, 0)
