@@ -148,6 +148,8 @@ const windowPaint = (key: [number, number, number], bottom = 864): Promise<Buffe
   if (!painted) {
     painted = png(1080, 1440, (_x, y) => (y < bottom ? key : [18, 18, 22]))
     windowPaints.set(id, painted)
+    // A paint that failed is drawn again next time, so one failure never spreads to later tests.
+    painted.catch(() => windowPaints.delete(id))
   }
   return painted
 }

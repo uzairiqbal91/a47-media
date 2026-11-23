@@ -14,7 +14,7 @@
 import { createRequire } from 'node:module'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it } from 'vitest'
 
 const require = createRequire(import.meta.url)
 const picomatch = require('next/dist/compiled/picomatch') as (
@@ -36,16 +36,22 @@ async function loadConfig(): Promise<BuiltConfig> {
   return factory('phase-production-build', { defaultConfig: {} })
 }
 
-// ENG-2307 — next.config.js pulls in a large module graph. Built once while the file loads, so a cold load on a
-// busy machine is not charged to the first test's 20 s. The tests only read it.
-const BUILT_CONFIG = await loadConfig()
-async function buildConfig(): Promise<BuiltConfig> {
-  return BUILT_CONFIG
+// ENG-2307 — next.config.js pulls in a large module graph. It is built once, in the config tests' own beforeAll
+// with its own allowance, so a cold load on a busy machine is not charged to the first test's 20 s, and a config
+// that fails to build fails only those tests. The tests only read it.
+let builtConfig: Promise<BuiltConfig> | undefined
+function buildConfig(): Promise<BuiltConfig> {
+  builtConfig ??= loadConfig()
+  return builtConfig
 }
 
 const BINARY = './node_modules/ffmpeg-static/ffmpeg'
 
 describe('next.config.js — the clip compositor\'s deployment contract', () => {
+  beforeAll(async () => {
+    await buildConfig()
+  }, 120_000)
+
   it('keeps ffmpeg-static out of the server bundle', async () => {
     // Bundling it rewrites `__dirname` into `.next/`, where the 78MB binary is not.
     const config = await buildConfig()
