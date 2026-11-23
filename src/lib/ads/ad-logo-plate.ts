@@ -21,6 +21,8 @@ export const LOGO_INK_SHARE = 0.2
 const OPAQUE_COVER = 0.98
 /** Ink under this against white is near white: the plate would hide it. */
 const NEAR_WHITE_CONTRAST = 1.5
+/** A badge with no holes and at least this share of near-white ink carries its own light lettering. */
+const BADGE_LETTERING_SHARE = 0.02
 
 /** The visible part of the logo, in pixels of the logo at its end card size. */
 export type LogoInk = { logoWidth: number; logoHeight: number; x: number; y: number; width: number; height: number }
@@ -30,15 +32,18 @@ export type LogoInk = { logoWidth: number; logoHeight: number; x: number; y: num
  *
  * Judged on visible pixels (alpha at least 50%), so each part of a two-tone logo counts: the A47
  * wordmark's red "A47" reads on black, its navy "Media" does not. Null when the card is light, when the
- * logo is opaque artwork, when no more than a fifth of it is dark ink under 3:1 against the card, and
- * when more than a fifth of it is near white. Dark ink is ink white stands out on more than black, so a
- * bright colour never counts.
+ * logo is opaque artwork (or a round badge with its own light lettering), when no more than a fifth of it
+ * is dark ink under 3:1 against the card, when more than a fifth of it is near white, and when white would
+ * not let more of it reach 3:1 than the card does. Dark ink is ink white stands out on more than black, so
+ * a bright colour never counts.
  */
 export function logoInkForPlate(rgba: Uint8Array, logoWidth: number, logoHeight: number, groundHex: string): LogoInk | null {
   if (!isBrandHex(groundHex) || inkOn(groundHex) !== '#FFFFFF') return null
   const counts = new Map<number, number>()
   let ink = 0
-  let [left, top, right, bottom] = [logoWidth, logoHeight, -1, -1]
+  // The first and last ink pixel of every row and column.
+  const rows = Array.from({ length: logoHeight }, () => ({ from: logoWidth, to: -1 }))
+  const columns = Array.from({ length: logoWidth }, () => ({ from: logoHeight, to: -1 }))
   for (let y = 0; y < logoHeight; y += 1) {
     for (let x = 0; x < logoWidth; x += 1) {
       const i = (y * logoWidth + x) * 4
@@ -46,21 +51,37 @@ export function logoInkForPlate(rgba: Uint8Array, logoWidth: number, logoHeight:
       ink += 1
       const colour = (rgba[i]! << 16) | (rgba[i + 1]! << 8) | rgba[i + 2]!
       counts.set(colour, (counts.get(colour) ?? 0) + 1)
-      left = Math.min(left, x)
-      right = Math.max(right, x)
-      top = Math.min(top, y)
-      bottom = Math.max(bottom, y)
+      rows[y]!.from = Math.min(rows[y]!.from, x)
+      rows[y]!.to = x
+      columns[x]!.from = Math.min(columns[x]!.from, y)
+      columns[x]!.to = y
     }
   }
   if (ink === 0 || ink >= logoWidth * logoHeight * OPAQUE_COVER) return null
   let dark = 0
   let nearWhite = 0
+  let readsOnCard = 0
+  let readsOnWhite = 0
   for (const [colour, count] of counts) {
     const hex = `#${colour.toString(16).padStart(6, '0')}`
-    if (inkOn(hex) === '#FFFFFF' && (colorContrastRatio(hex, groundHex) ?? 0) < LOGO_MIN_CONTRAST) dark += count
-    if ((colorContrastRatio(hex, '#FFFFFF') ?? 0) < NEAR_WHITE_CONTRAST) nearWhite += count
+    const onWhite = colorContrastRatio(hex, '#FFFFFF') ?? 0
+    if ((colorContrastRatio(hex, groundHex) ?? 0) >= LOGO_MIN_CONTRAST) readsOnCard += count
+    else if (inkOn(hex) === '#FFFFFF') dark += count
+    if (onWhite >= LOGO_MIN_CONTRAST) readsOnWhite += count
+    if (onWhite < NEAR_WHITE_CONTRAST) nearWhite += count
   }
-  if (dark <= ink * LOGO_INK_SHARE || nearWhite > ink * LOGO_INK_SHARE) return null
+  if (dark <= ink * LOGO_INK_SHARE || nearWhite > ink * LOGO_INK_SHARE || readsOnWhite <= readsOnCard) return null
+  if (nearWhite >= ink * BADGE_LETTERING_SHARE) {
+    let outline = 0
+    rows.forEach((row, y) => {
+      for (let x = row.from; x <= row.to; x += 1) if (y >= columns[x]!.from && y <= columns[x]!.to) outline += 1
+    })
+    if (ink >= outline * OPAQUE_COVER) return null
+  }
+  const left = columns.findIndex((column) => column.to >= 0)
+  const right = columns.findLastIndex((column) => column.to >= 0)
+  const top = rows.findIndex((row) => row.to >= 0)
+  const bottom = rows.findLastIndex((row) => row.to >= 0)
   return { logoWidth, logoHeight, x: left, y: top, width: right - left + 1, height: bottom - top + 1 }
 }
 

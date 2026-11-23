@@ -17,6 +17,7 @@ const NAVY: Rgb = [18, 18, 44]
 const RED: Rgb = [255, 63, 85]
 const WHITE: Rgb = [255, 255, 255]
 const ORANGE: Rgb = [247, 166, 0]
+const SILVER: Rgb = [176, 176, 176]
 const GOOGLE_BLUE: Rgb = [66, 133, 244]
 
 /** 100×40, transparent, with a 50×20 block of ink at (25, 10): column by column in the shares given. */
@@ -35,7 +36,7 @@ describe('logoInkForPlate', () => {
     const ink = { logoWidth: 100, logoHeight: 40, x: 25, y: 10, width: 50, height: 20 }
     expect(plate(logo([[NAVY, 50]]))).toEqual(ink)
     expect(plate(logo([[RED, 20], [NAVY, 30]]))).toEqual(ink)
-    expect(plate(logo([[ORANGE, 35], [NAVY, 15]]))).toEqual(ink)
+    expect(plate(logo([[ORANGE, 20], [NAVY, 30]]))).toEqual(ink)
     expect(plate(logo([[RED, 20], [NAVY, 30]]), '#254b48')).toEqual(ink)
   })
 
@@ -54,6 +55,32 @@ describe('logoInkForPlate', () => {
     expect(plate(logo([[WHITE, 25], [NAVY, 25]]))).toBeNull()
     expect(plate(new Uint8Array(100 * 40 * 4))).toBeNull()
     expect(plate(logo([[NAVY, 50]]), 'not a colour')).toBeNull()
+  })
+
+  it('leaves a logo more of which reads on the card than would on the plate', () => {
+    expect(plate(logo([[SILVER, 37], [NAVY, 13]]))).toBeNull()
+    expect(plate(logo([[ORANGE, 35], [NAVY, 15]]))).toBeNull()
+  })
+
+  it('leaves a round badge that carries its own light lettering, and plates a solid dark mark', () => {
+    const size = 100
+    const disc = (inside: (x: number, y: number) => Rgb | null) => {
+      const rgba = new Uint8Array(size * size * 4)
+      for (let y = 0; y < size; y += 1) {
+        for (let x = 0; x < size; x += 1) {
+          const colour = Math.hypot(x - 49.5, y - 49.5) <= 49 ? inside(x, y) : null
+          if (colour) rgba.set([...colour, 255], (y * size + x) * 4)
+        }
+      }
+      return logoInkForPlate(rgba, size, size, '#000000')
+    }
+    const lettering = (x: number, y: number) => x >= 30 && x < 70 && y >= 40 && y < 60
+    expect(disc((x, y) => (lettering(x, y) ? WHITE : NAVY))).toBeNull()
+    expect(disc(() => NAVY)).not.toBeNull()
+    // Lettering cut out of the disc has nothing behind it, so the plate shows through it.
+    expect(disc((x, y) => (lettering(x, y) ? null : NAVY))).not.toBeNull()
+    // Half red, half navy, with no lettering: the navy half still needs the plate.
+    expect(disc((x) => (x < 50 ? RED : NAVY))).not.toBeNull()
   })
 
   it('uses the carousel shares', () => {
