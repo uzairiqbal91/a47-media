@@ -22,7 +22,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { createServiceClient } from '@/lib/supabase/server'
 import { generateSlug } from './workspace-types'
 import { BRAND_NEEDED, mayCreatePersonalWorkspace } from './brand-launch'
-import { isStaffActor } from './resolve-workspace-actor'
+import { readStaffActor } from './resolve-workspace-actor'
 
 /** How many times to re-probe a fresh slug when a DIFFERENT user's identical slug base races us. */
 const SLUG_RETRY_ATTEMPTS = 5
@@ -55,10 +55,17 @@ export interface ProvisionPersonalWorkspaceError {
   reason: string
 }
 
+/**
+ * ENG-2206 — the staff check could not run: nothing is created, and the caller can try again. Before, a failed
+ * check read as "not staff", so a database hiccup could give a staff member the personal workspace staff no
+ * longer get (ENG-2111).
+ */
+export const STAFF_CHECK_UNAVAILABLE = 'staff_check_unavailable'
+
 export async function provisionPersonalWorkspace(
   userId: string,
   injectedClient?: SupabaseClient,
-  deps: { isStaff?: typeof isStaffActor } = {},
+  deps: { isStaff?: typeof readStaffActor } = {},
 ): Promise<ProvisionPersonalWorkspaceResult | ProvisionPersonalWorkspaceError> {
   const client = injectedClient ?? (await createServiceClient())
   try {
@@ -69,8 +76,11 @@ export async function provisionPersonalWorkspace(
     }
 
     // ENG-2111: personal workspaces are retired. Staff create a brand instead; customers still get one
-    // until the brand tools open to them (`brand-launch.ts`). A failed staff check counts as a customer.
-    if (!mayCreatePersonalWorkspace(await (deps.isStaff ?? isStaffActor)(client, userId))) {
+    // until the brand tools open to them (`brand-launch.ts`). ENG-2206: a staff check that could not run
+    // creates nothing (it used to count as a customer).
+    const staff = await (deps.isStaff ?? readStaffActor)(client, userId)
+    if (staff === null) return { ok: false, reason: STAFF_CHECK_UNAVAILABLE }
+    if (!mayCreatePersonalWorkspace(staff)) {
       return { ok: false, reason: BRAND_NEEDED }
     }
 

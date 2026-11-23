@@ -13,7 +13,7 @@
  * reads the clip's own workspace first, so the video and its check follow the same brand.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { isStaffActor, resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+import { readStaffActor, resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { personalBrandRetired } from '@/lib/workspace/brand-launch'
 import { FIRST_BRAND_FROM_PERSONAL_TEXT } from '@/lib/mcp/pick-brand'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
@@ -38,7 +38,7 @@ export function lockedBrandText(name: string): string {
 
 export type AdBrandDeps = {
   resolveActor?: typeof resolveWorkspaceActor
-  isStaff?: typeof isStaffActor
+  isStaff?: typeof readStaffActor
 }
 
 export async function chooseAdBrandWorkspace(
@@ -61,7 +61,11 @@ export async function chooseAdBrandWorkspace(
   if (actor.workspace.is_personal === true) {
     if (actor.workspace.created_by !== publisherId) return { ok: false, text: AD_WORKSPACE_REFUSAL, isError: false, reason: 'refused' }
     // ENG-2119: once their own brand is retired, the old personal workspace becomes a brand with add_brand.
-    if (personalBrandRetired(await (deps.isStaff ?? isStaffActor)(service, publisherId))) {
+    // ENG-2206: a staff check that could not run is retried, never read as "a customer" (whose personal
+    // workspace would then take a staff member's ad).
+    const staff = await (deps.isStaff ?? readStaffActor)(service, publisherId)
+    if (staff === null) return { ok: false, text: RETRY, isError: true, reason: 'unread' }
+    if (personalBrandRetired(staff)) {
       return { ok: false, text: FIRST_BRAND_FROM_PERSONAL_TEXT, isError: false, reason: 'ask' }
     }
     return { ok: true, workspaceId: null, name: null }

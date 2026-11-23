@@ -16,9 +16,9 @@ const service = {} as SupabaseClient
 const KETTLE: OwnBrand = { id: 'ws-kettle', name: 'Kettle & Co', live: true, href: '/w/ws-kettle/approvals', origin: 'chat' }
 const LOOM: OwnBrand = { id: 'ws-loom', name: 'Vale & Loom', live: false, href: '/w/ws-loom/approvals', origin: 'chat' }
 
-function deps(over: { staff?: boolean; brands?: OwnBrand[] | Error; personal?: string | null } = {}): PickBrandDeps {
+function deps(over: { staff?: boolean | null; brands?: OwnBrand[] | Error; personal?: string | null } = {}): PickBrandDeps {
   return {
-    isStaff: vi.fn(async () => over.staff ?? false),
+    isStaff: vi.fn(async () => (over.staff === undefined ? false : over.staff)),
     listBrands: vi.fn(async () => {
       if (over.brands instanceof Error) throw over.brands
       const brands = over.brands ?? []
@@ -35,6 +35,13 @@ describe('pickBrandWhenNoneNamed (ENG-2119)', () => {
     vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', '')
     const d = deps({ brands: [KETTLE] })
     expect(await pickBrandWhenNoneNamed(service, USER, d)).toEqual({ kind: 'own' })
+    expect(d.listBrands).not.toHaveBeenCalled()
+  })
+
+  it('ENG-2206: a staff check that could not run says try again, never picks the own brand', async () => {
+    vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', '')
+    const d = deps({ staff: null, brands: [KETTLE] })
+    expect(await pickBrandWhenNoneNamed(service, USER, d)).toEqual({ kind: 'unread', text: PICK_RETRY })
     expect(d.listBrands).not.toHaveBeenCalled()
   })
 
