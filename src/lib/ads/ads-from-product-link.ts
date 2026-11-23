@@ -281,6 +281,7 @@ export function chooseAdBriefs(input: {
   const music = optional(given.music, 120)
   const send = reel ? optional(given.send, 120) : undefined
   const promise = reel ? optional(given.promise, 120) : undefined
+  const operatorShots = (given.operatorShots ?? []).map((shot) => clip(shot, 80)).filter(Boolean)
   return slotsFor(input.count, look, input.facts.category ?? null).map((slot) => {
     const pattern = slot.hookPattern ? AD_HOOK_PATTERNS.find((item) => item.id === slot.hookPattern) : undefined
     const hookFits = pattern?.goals.includes(goal) && pattern.pairsWith.includes(slot.template)
@@ -307,6 +308,7 @@ export function chooseAdBriefs(input: {
       ...(music ? { music } : {}),
       ...(send ? { send } : {}),
       ...(promise ? { promise } : {}),
+      ...(operatorShots.length ? { operatorShots } : {}),
       ...(optional(input.facts.labelText, 80) ? { labelText: optional(input.facts.labelText, 80) } : {}),
       ...(input.styleSetId ? { styleSetId: input.styleSetId } : {}),
       ...(input.brandMusic ? { brandMusic: input.brandMusic } : {}),
@@ -314,29 +316,24 @@ export function chooseAdBriefs(input: {
   })
 }
 
-/** ENG-2158: the brief fields an automation's instruction may set. Each wins over the product page. */
-export type AdBriefOverrides = Pick<AdBrief, 'person' | 'setting' | 'music' | 'send' | 'promise'>
+/**
+ * ENG-2158: the brief fields an automation's instruction may set. Each wins over the product page.
+ * ENG-2302: `operatorShots` are the instruction's shots; the planner lays them over the timeline.
+ */
+export type AdBriefOverrides = Pick<AdBrief, 'person' | 'setting' | 'music' | 'send' | 'promise' | 'operatorShots'>
 
 /**
- * ENG-2158: the instruction's shot order and its never list, as two prompt lines. The prompt stays inside
- * PROMPT_MAX: the never list is cut first (from its end), then the shot order. Only the prompt changes,
- * so the captions, the length and the price stay the plan's own.
+ * ENG-2158: the instruction's never list, as one prompt line. The prompt stays inside PROMPT_MAX: the
+ * list is cut from its end. Only the prompt changes, so the captions, the length and the price stay the
+ * plan's own. ENG-2302: the shots are not listed here; they are the plan's timeline (`operatorShots`).
  */
-export function withInstructionLines(plan: AdPlan, given: { shots?: readonly string[]; avoid?: readonly string[] }): AdPlan {
-  const tidy = (items: readonly string[] | undefined) =>
-    (items ?? []).map((item) => clip(item, 80).replace(/[.;,]+$/, '')).filter(Boolean)
-  let shots = tidy(given.shots)
-  let avoid = tidy(given.avoid)
-  const linesFor = () => [
-    shots.length ? `Shot order: ${shots.map((shot, index) => `${index + 1}. ${shot}.`).join(' ')} Show these, in this order, across the timeline above.` : '',
-    avoid.length ? `Never show or say: ${avoid.join(', ')}.` : '',
-  ].filter(Boolean).join(' ')
-  const fits = () => plan.prompt.length + 1 + linesFor().length <= PROMPT_MAX
-  while (!fits() && avoid.length) avoid = avoid.slice(0, -1)
-  while (!fits() && shots.length) shots = shots.slice(0, -1)
-  const lines = linesFor()
-  if (!lines) return plan
-  return { ...plan, prompt: `${plan.prompt} ${lines}` }
+export function withInstructionLines(plan: AdPlan, given: { avoid?: readonly string[] }): AdPlan {
+  let avoid = (given.avoid ?? []).map((item) => clip(item, 80).replace(/[.;,]+$/, '')).filter(Boolean)
+  const lineFor = () => (avoid.length ? `Never show or say: ${avoid.join(', ')}.` : '')
+  while (avoid.length && plan.prompt.length + 1 + lineFor().length > PROMPT_MAX) avoid = avoid.slice(0, -1)
+  const line = lineFor()
+  if (!line) return plan
+  return { ...plan, prompt: `${plan.prompt} ${line}` }
 }
 
 export function withProductAnchor(plan: AdPlan, facts: AdProductFacts): AdPlan {

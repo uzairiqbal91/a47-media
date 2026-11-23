@@ -311,6 +311,12 @@ export type AdBrief = {
   /** The competitor ad's measured shots. Used for the timeline when they keep plan_ad's rules. Not used for a Reel. */
   shots?: AdShot[]
   /**
+   * ENG-2302: an automation's own shots, in order, a few words each. They replace the template's shots in
+   * the timeline (ad and Reel), spread over its windows; the windows, captions and Reel directions stay.
+   * Set by make_ad from the saved instruction. Not an MCP input.
+   */
+  operatorShots?: string[]
+  /**
    * ENG-2072: the product's category. A template or hook pattern with wording for it uses that wording
    * (texture: skincare keeps the drop and the skin; food and drink are poured, cut or pulled apart).
    * Unset or `any` keeps the wording that suits any product.
@@ -1144,6 +1150,49 @@ function borrowedShot(
   return shot
 }
 
+/** ENG-2302: the instruction reader keeps at most six shots, each a few words. */
+const OPERATOR_SHOTS_MAX = 6
+const OPERATOR_SHOT_CHARS = 80
+
+function operatorShotSentences(shots: readonly string[] | undefined): string[] {
+  return (shots ?? [])
+    .map((shot) => sentence(clean(shot).slice(0, OPERATOR_SHOT_CHARS).replace(/[.;,]+$/, '')))
+    .filter(Boolean)
+    .slice(0, OPERATOR_SHOTS_MAX)
+}
+
+/**
+ * ENG-2302: the operator's shots over the plan's windows, in order, one description per window. With
+ * fewer shots than windows, each shot takes the windows whose middle falls in its even share of the
+ * length (by window order if that would skip a shot), and a shot that runs on says so rather than
+ * happening twice. With more shots than windows, a window holds more than one.
+ */
+function operatorShotWindows(shots: readonly string[], windows: readonly { startSec: number; endSec: number }[]): string[] {
+  const n = shots.length
+  const m = windows.length
+  if (n === 0 || m === 0) return []
+  let groups: number[][]
+  if (n >= m) {
+    groups = windows.map((_, i) => {
+      const from = Math.floor((i * n) / m)
+      const to = Math.floor(((i + 1) * n) / m)
+      return Array.from({ length: to - from }, (_unused, k) => from + k)
+    })
+  } else {
+    const start = windows[0].startSec
+    const span = Math.max(1, windows[m - 1].endSec - start)
+    const byTime = windows.map((w) => Math.min(n - 1, Math.floor(((((w.startSec + w.endSec) / 2) - start) / span) * n)))
+    const picked = new Set(byTime).size === n ? byTime : windows.map((_, i) => Math.floor((i * n) / m))
+    groups = picked.map((k) => [k])
+  }
+  const shown = new Set<number>()
+  return groups.map((group) => group.map((k) => {
+    const again = shown.has(k)
+    shown.add(k)
+    return again ? `Shot ${k + 1} continues.` : `Shot ${k + 1}: ${shots[k]}`
+  }).join(' '))
+}
+
 /**
  * ENG-2037: a Reel. The template keeps its cast, camera and look; the timeline is the second-by-second
  * Reel (`REEL_BEATS`): hook by 2 s, a promise, something new every few seconds, a rehook, the best
@@ -1249,6 +1298,13 @@ function planReel(
   const timeline: string[] = []
   const used = new Map<ReelShot, number>()
   const extras = (template.reelShots ?? []).map(allowed)
+  // ENG-2302: the operator's shots fill every window but the loop, which returns to the opening framing.
+  const ownShots = operatorShotSentences(brief.operatorShots)
+  const ownWindows = operatorShotWindows(
+    ownShots,
+    REEL_BEATS.filter((reelBeat) => reelBeat.job !== 'loop').map((reelBeat) => ({ startSec: at(reelBeat.startSec), endSec: at(reelBeat.endSec) })),
+  )
+  if (ownShots.length) notes.push(`The instruction’s ${ownShots.length} shots set the timeline, so ${template.name}’s own shots were not used.`)
   for (const [index, reelBeat] of REEL_BEATS.entries()) {
     // A template with its own Reel mapping names the six shots between the hook and the loop (ENG-2072).
     // The hook and the loop keep the opening shot (`shots[0]`, with the hook pattern applied).
@@ -1263,7 +1319,10 @@ function planReel(
     const said = line ? ` They say: "${line}"` : ''
     // The loop is the hook's shot again; its direction says so, so the hook's action is not repeated.
     const action = reelBeat.job === 'loop' ? '' : sentence(promptFill(shot.action, values, problemGiven))
-    timeline.push(`${startSec}-${endSec}s: ${sentence(promptFill(shot.camera, values, problemGiven))} ${action} ${reelBeat.direction}${said}`.replace(/\s+/g, ' '))
+    const pictured = ownWindows.length
+      ? (reelBeat.job === 'loop' ? '' : ownWindows[index] ?? '')
+      : `${sentence(promptFill(shot.camera, values, problemGiven))} ${action}`
+    timeline.push(`${startSec}-${endSec}s: ${pictured} ${reelBeat.direction}${said}`.replace(/\s+/g, ' '))
   }
 
   const prompt = [
@@ -1551,7 +1610,14 @@ function draftAdPlan(brief: AdBrief): AdPlanResult {
     }, !shotPlan?.ok)
     : { beats, timeline }
   const plannedBeats = paced.beats
-  const plannedTimeline = paced.timeline
+  // ENG-2302: the operator's shots replace the template's in each window; the times and lines stay.
+  const ownShots = shotPlan?.ok ? [] : operatorShotSentences(brief.operatorShots)
+  const ownWindows = operatorShotWindows(ownShots, plannedBeats)
+  if (ownShots.length) notes.push(`The instruction’s ${ownShots.length} shots set the timeline, so ${template.name}’s own shots were not used.`)
+  if (shotPlan?.ok && brief.operatorShots?.length) notes.push('The measured shots set the timeline, so the instruction’s shots were not used.')
+  const plannedTimeline = ownWindows.length
+    ? plannedBeats.map((beat, index) => `${beat.startSec}-${beat.endSec}s: ${ownWindows[index] ?? ''}${beat.line ? ` They say: "${beat.line}"` : ''}`)
+    : paced.timeline
 
   const prompt = [
     `Vertical ${AD_RATIO}, exactly ${durationSec} seconds. ${template.name} ad for ${product}.`,
