@@ -224,6 +224,9 @@ export async function persistSeedreamCarouselEditResult(params: {
         // ENG-2231 — the source's hold reasons carry forward (an edit never clears one), with this edit's own.
         reasonCodes: deckCodesAfterEdit({ before: qaReasonCodes(source.qaSnapshot), position: params.slideIndex + 1, slidesAfter: slides, own: ownCodes }),
         safeSummary: `Slide ${params.slideIndex + 1} was edited with ${editorLabel}. Compare it with the source before selecting.`,
+        // ENG-2273 — the per-slide checks go with the version (as the painter writes them, the same list as
+        // `render_metadata.slides`): the caption's photo credits and AI line, and the review's photo notes, read them.
+        ...(slides.length > 0 ? { slides } : {}),
       },
       renderMetadata: {
         ...source.renderMetadata,
