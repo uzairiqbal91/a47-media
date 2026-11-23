@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { NextResponse } from 'next/server'
-import { NOTHING_NEW_REASON, taskFoundNothingNew } from '@/lib/agent/automation-finish-line'
+import { isFixedNothingNewReason, NOTHING_NEW_REASON, taskFoundNothingNew } from '@/lib/agent/automation-finish-line'
 import { failedAdGenerationNote } from '@/lib/automation/ad-video-failed'
 import { authorizeAutomationById } from '@/lib/automation/authorize-automation'
 import { isEvergreenBeat } from '@/lib/automation/evergreen-beat'
@@ -1132,13 +1132,16 @@ export function noDraftNote(output: { type: string }, taskStatus: string | undef
 /**
  * ENG-2185: the note with the run's own reason, as the workspace bell gave it ("…ran but did not produce a draft:
  * <reason>"), so a chat that cannot open the bell still reads why. A bell with no reason keeps the old note.
- * A nothing-new run has nothing to fix, so its note ends on what would help instead.
+ * A nothing-new run has nothing to fix, so its note ends on what would help instead. With no reason in the bell it
+ * says what the search found, not "why": a run cut off later may have ended for something else.
  */
 export function noDraftNoteWithReason(bellMessage: string | null | undefined, nothingNew = false): string {
   const after = bellMessage?.match(/did not produce a draft:\s*([\s\S]+)$/)?.[1]?.trim()
-    || (nothingNew ? NOTHING_NEW_REASON : null)
-  if (!after) return NO_DRAFT_SAVED_NOTE
-  const next = nothingNew ? 'Run it again later, or give it a wider topic or time window.' : 'Fix that, then run it again.'
+  const widen = 'Run it again later, or give it a wider topic or time window.'
+  if (!after) return nothingNew ? `The last run finished, but no draft was saved. ${NOTHING_NEW_REASON} ${widen}` : NO_DRAFT_SAVED_NOTE
+  const next = !nothingNew
+    ? 'Fix that, then run it again.'
+    : isFixedNothingNewReason(after) ? widen : 'Run it again later, or change its instruction.'
   // A bell cut short ends on "…": no full stop after it.
   return `The last run finished, but no draft was saved. Why: ${after}${/[.!?…]$/.test(after) ? '' : '.'} ${next}`
 }

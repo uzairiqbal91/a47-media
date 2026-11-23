@@ -129,10 +129,12 @@ export function nothingNewFromToolResult(toolName: string, result: unknown): str
   return parseNothingNewFinding(outer.error)
 }
 
+const NOTHING_NEW_LEAD = 'Nothing new today, so I made no piece rather than present older news as new. Nothing was published.'
+
 /** ENG-991 — the closing message of an unattended turn that found nothing new in its window. */
 export function automationNothingNewSummary(finding: string): string {
   return [
-    'Nothing new today, so I made no piece rather than present older news as new. Nothing was published.',
+    NOTHING_NEW_LEAD,
     finding,
   ].join('\n\n')
 }
@@ -142,8 +144,13 @@ export function taskFoundNothingNew(task: { output?: unknown }): boolean {
   return record(task.output)?.nothingNew === true
 }
 
-/** ENG-2185 — the reason shown for a nothing-new run that recorded no words of its own (it was cut off). */
+/** ENG-2185 — the reason of a nothing-new run that ended by itself and wrote no words. */
 export const NOTHING_NEW_REASON = 'Its search found nothing new.'
+
+/** ENG-2185 — true when a stop reason is our own nothing-new text, not the model's words (which may name another cause). */
+export function isFixedNothingNewReason(reason: string): boolean {
+  return reason === NOTHING_NEW_REASON || reason.startsWith(NOTHING_NEW_LEAD)
+}
 
 /** ENG-1580 — how much of an unattended turn's stop reason the routine's card carries. */
 export const AUTOMATION_STOP_REASON_MAX_CHARS = 300

@@ -184,11 +184,11 @@ describe('automation finish bell', () => {
       message: '"Daily roundup" ran but did not produce a draft: Nothing new today on sourdough.',
     })
 
-    // Cut off after the search came back empty: no words of its own, but the verdict is recorded.
+    // Cut off (step limit, failure guard): one earlier empty search is not why it ended.
     const cutOff = finishClient({ automationId: AUTO, status: 'completed', output: { nothingNew: true } })
     await notifyFinishedAutomationTurn(cutOff.client, TASK)
     expect(cutOff.inserts[0]).toMatchObject({
-      message: '"Daily roundup" ran but did not produce a draft: Its search found nothing new.',
+      message: '"Daily roundup" ran but did not produce a draft (completed). Review its instruction and try again.',
     })
   })
 
