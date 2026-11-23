@@ -153,7 +153,7 @@ export const VOICE_WITH_WORKSPACE =
 const REVIEW_ONLY = 'This account can review this brand but not change it. Nothing was changed.'
 const RULES_APART = 'Check the rules and agree the writing limits in their own call, apart from colours, fonts, logo, photos, narrator, reel look, carousel style or ad music. Nothing was changed.'
 const MUSIC_CLEAR = 'none'
-const AD_MUSIC_NOTE = 'The background music this brand\'s ads use: instruments, feel and a rough tempo, never an artist, a song or a well-known track. None saved: its ads pick music that fits its brand voice, or the ad style\'s own. Change it with adMusic, or "none" to clear it.'
+const AD_MUSIC_NOTE = 'The background music this brand\'s ads use: instruments, feel and a rough tempo, never an artist, a song or a well-known track. None saved: its ads use a short mood that fits its brand voice, or the ad style\'s own. A short, plain line is refused as possible copyright less often than a detailed one. Change it with adMusic, or "none" to clear it.'
 
 /** ENG-2227: writes the brand kit's ad music line (null clears it). */
 async function saveBrandAdMusic(service: SupabaseClient, brandKitId: string, line: string | null): Promise<void> {

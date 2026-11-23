@@ -22,6 +22,8 @@
  * ENG-2210: the sound line names each style's own music, and the plan gains `music`. Every video hash moves;
  * with the sound line and `music` left out, all 10,879 plans checked (every template, style, pattern, goal,
  * ad and Reel) matched staging b59c5afc exactly.
+ * ENG-2291: the style music is a mood only (no instruments, no tempo). Every video hash moves; with every
+ * style's music set to one line, the digests matched staging before the change exactly.
  */
 import { createHash } from 'node:crypto'
 import { AD_TEMPLATES } from '@/lib/ads/ad-templates'
