@@ -32,6 +32,8 @@ const QUIET: FarmWatchMetrics = {
   reused_reference_files_24h: null,
   banned_account_videos_24h: 0,
   new_free_spenders_24h: 1,
+  event_free_spenders_24h: 0,
+  event_free_spenders_by_event_24h: null,
 }
 
 function metrics(overrides: Partial<FarmWatchMetrics> = {}) {
@@ -63,7 +65,7 @@ describe('farm-watch cron', () => {
   })
 
   it('stays quiet just under every threshold', async () => {
-    rpcMock.mockResolvedValue(metrics({ unknown_domain_signups_24h: 9, alias_signups_24h: 2, new_account_videos_24h: 19, new_free_spenders_24h: 9 }))
+    rpcMock.mockResolvedValue(metrics({ unknown_domain_signups_24h: 9, alias_signups_24h: 2, new_account_videos_24h: 19, new_free_spenders_24h: 9, event_free_spenders_24h: 29 }))
     const response = await GET(cronRequest())
     expect(await response.json()).toMatchObject({ fired: [], alerted: false })
   })
@@ -78,6 +80,7 @@ describe('farm-watch cron', () => {
     [{ reused_reference_files_24h: [{ f: 'ref.png', accts: 5 }] }, 'ref.png (5 accounts)'],
     [{ banned_account_videos_24h: 1 }, 'banned farm accounts'],
     [{ new_free_spenders_24h: 10 }, '10 new free accounts already spending usage'],
+    [{ event_free_spenders_24h: 30, event_free_spenders_by_event_24h: [{ ev: 'made-up', n: 30 }] }, '30 new free accounts from event links already spending usage (alert at 30): made-up ×30'],
   ])('raises the urgent alert when %o', async (overrides, expected) => {
     rpcMock.mockResolvedValue(metrics(overrides))
     const response = await GET(cronRequest())
@@ -87,6 +90,12 @@ describe('farm-watch cron', () => {
     expect(report).toMatchObject({ kind: 'farm_watch', dedupeKey: 'farm_watch_daily', context: { test: false } })
     expect(report.message).toContain(expected)
     expect(report.message).toContain('Nothing has been blocked')
+  })
+
+  it('stays quiet on an event day like PIVOT: event sign-ups that spend leave the 10-account count (ENG-2293)', async () => {
+    rpcMock.mockResolvedValue(metrics({ new_free_spenders_24h: 1, event_free_spenders_24h: 10, event_free_spenders_by_event_24h: [{ ev: 'pivot', n: 10 }] }))
+    const response = await GET(cronRequest())
+    expect(await response.json()).toMatchObject({ fired: [], alerted: false })
   })
 
   it('raises a marked test alert on its own row with ?test=1, even on a quiet day', async () => {

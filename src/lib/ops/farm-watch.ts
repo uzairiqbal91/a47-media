@@ -25,12 +25,20 @@ export interface FarmWatchMetrics {
   h3_videos_24h_all: number
   reused_reference_files_24h: Array<{ f: string; accts: number }> | null
   banned_account_videos_24h: number
-  /** ENG-2270: new free accounts (last 24 hours) that already spent usage. */
+  /** ENG-2270: new free accounts (last 24 hours) that already spent usage, not counting event sign-ups. */
   new_free_spenders_24h: number
+  /** ENG-2293: the same, for accounts that signed up through an event link (`/e/<event>`). */
+  event_free_spenders_24h: number
+  event_free_spenders_by_event_24h: Array<{ ev: string; n: number }> | null
 }
 
 /** ENG-2270: real new users who spend usage have been about one a day (Oct to Nov 2026). */
 export const NEW_FREE_SPENDERS_ALERT = 10
+/**
+ * ENG-2293: event-link sign-ups that spend, counted apart so a real event day stays quiet (PIVOT,
+ * 17 Nov 2026: 10). Anyone can open `/e/<any-name>`, so a farm hiding behind a made-up event still alerts.
+ */
+export const EVENT_FREE_SPENDERS_ALERT = 30
 
 /** Each threshold and its line in the alert, in the order the alert lists them. */
 const CONDITIONS: Array<{ fired: (m: FarmWatchMetrics) => boolean; describe: (m: FarmWatchMetrics) => string }> = [
@@ -68,6 +76,10 @@ const CONDITIONS: Array<{ fired: (m: FarmWatchMetrics) => boolean; describe: (m:
     describe: (m) => `${m.new_free_spenders_24h} new free accounts already spending usage (alert at ${NEW_FREE_SPENDERS_ALERT})`,
   },
   {
+    fired: (m) => m.event_free_spenders_24h >= EVENT_FREE_SPENDERS_ALERT,
+    describe: (m) => `${m.event_free_spenders_24h} new free accounts from event links already spending usage (alert at ${EVENT_FREE_SPENDERS_ALERT}): ${list(m.event_free_spenders_by_event_24h, (r) => `${r.ev} ×${r.n}`)}`,
+  },
+  {
     fired: (m) => m.banned_account_videos_24h > 0,
     describe: (m) => `${m.banned_account_videos_24h} videos from banned farm accounts`,
   },
@@ -99,6 +111,8 @@ export async function readFarmWatchMetrics(service: SupabaseClient): Promise<Far
     reused_reference_files_24h: rows('reused_reference_files_24h'),
     banned_account_videos_24h: count('banned_account_videos_24h'),
     new_free_spenders_24h: count('new_free_spenders_24h'),
+    event_free_spenders_24h: count('event_free_spenders_24h'),
+    event_free_spenders_by_event_24h: rows('event_free_spenders_by_event_24h'),
   }
 }
 
