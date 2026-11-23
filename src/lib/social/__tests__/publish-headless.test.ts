@@ -468,6 +468,8 @@ describe('every gate refuses with its own code', () => {
     ['painted_artwork_reads_as_photo', 'painted_artwork_looks_like_photo', 'meant to be painted artwork, not a photo, but it looks like a real photograph'],
     // ENG-1346 — a repaint kept with its picture unchecked.
     ['painted_picture_unchecked', 'painted_picture_unchecked', 'could not be checked for a real-photo look'],
+    // ENG-2292 — the drawn backup shipped in a carousel of photos.
+    ['drawn_in_photo_carousel', 'drawn_in_photo_carousel', 'a drawing in a carousel of photos'],
     // ENG-1501 — two slides still show the same picture after the deck's repeat repaint.
     ['artwork_repeats_cover_subject', 'painted_picture_repeated', 'Two slides show the same picture'],
     ['artwork_repeats_other_slide', 'painted_picture_repeated', 'Two slides show the same picture'],

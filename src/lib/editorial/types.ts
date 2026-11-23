@@ -487,6 +487,8 @@ export const HELD_REASONS = {
   paintedWordsCut: 'painted_words_cut',
   /** ENG-1346 — a slide repainted as an illustration shipped with its picture unchecked for a photo look. */
   paintedPictureUnchecked: 'painted_picture_unchecked',
+  /** ENG-2292 — a drawing shipped in a carousel of photos (its photo-style picture failed its checks). */
+  drawnInPhotoCarousel: 'drawn_in_photo_carousel',
   /** ENG-1501 — two slides show the same picture, still so after the repeat repaint. */
   paintedPictureRepeated: 'painted_picture_repeated',
   /** ENG-1804 — words on a painted cover sit on a ground too close to their own colour. */
@@ -584,6 +586,7 @@ export const PUBLISH_REVIEW_HOLDS = [
   HELD_REASONS.wordCheckUnavailable,
   HELD_REASONS.paintedWordsCut,
   HELD_REASONS.paintedPictureUnchecked,
+  HELD_REASONS.drawnInPhotoCarousel,
   HELD_REASONS.paintedPictureRepeated,
   HELD_REASONS.coverWordsHardToRead,
   HELD_REASONS.slideWordsHardToRead,

@@ -3904,6 +3904,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Repainted picture not checked for a photo look',
     detail: 'This slide\'s first painting looked like a real photo, so it was repainted as an illustration. The repaint\'s words were checked and are right, but the check that tells artwork from a real-looking photo could not give an answer. Make sure the picture cannot pass for a real photo before approving.',
   },
+  drawn_in_photo_carousel: {
+    label: 'A drawing in a carousel of photos',
+    detail: 'This slide was meant to have an AI photo-style picture like the rest of the carousel, but the picture failed its check for people, signs or places, so a simple drawing was made instead. It waits for your approval before it posts. Retry the slide or attach a real photo to keep one picture style, or approve it as it is.',
+  },
   painted_artwork_reads_as_photo: {
     label: 'Artwork that looks like a real photo',
     detail: 'This slide\'s picture was meant to be painted artwork, not a photo (no real photo passed the photo checks), but it came out looking like a real photograph. Retry the slide, or attach a real photo for it, before approving.',
