@@ -52,6 +52,14 @@ describe('ad music (ENG-2210)', () => {
     }
   })
 
+  it('keeps every default music line to a mood: no instruments and no tempo (ENG-2291)', () => {
+    const defaults = [...AD_STYLES.map((style) => style.music), ...AD_VOICE_MUSIC.map((entry) => entry.music)]
+    for (const line of defaults) {
+      expect(line).toMatch(/^[a-z]+, [a-z-]+ instrumental music$/)
+      expect(line).not.toMatch(/\d|\b(bpm|piano|guitar|synth|drums?|percussion|strings|marimba|banjo|bass|beat)\b/i)
+    }
+  })
+
   it('cleans a music line so it cannot break the prompt', () => {
     expect(cleanAdMusic('  "Lo-fi" beat (chill) @Image 2, 0-3s build.  ')).toBe('lo-fi beat chill Image 2, build')
     expect(cleanAdMusic('x '.repeat(300)).length).toBeLessThanOrEqual(AD_MUSIC_MAX_CHARS)
@@ -65,9 +73,9 @@ describe('ad music (ENG-2210)', () => {
 
 describe('brand music (ENG-2227)', () => {
   it('picks music that fits the brand voice’s tone', () => {
-    expect(adMusicFromVoice('Playful, cheeky and a bit silly')).toContain('pizzicato')
-    expect(adMusicFromVoice('Warm, friendly, like a neighbour')).toContain('fingerpicked acoustic guitar')
-    expect(adMusicFromVoice('Elegant and refined')).toContain('piano')
+    expect(adMusicFromVoice('Playful, cheeky and a bit silly')).toBe('playful, bouncy instrumental music')
+    expect(adMusicFromVoice('Warm, friendly, like a neighbour')).toBe('warm, friendly instrumental music')
+    expect(adMusicFromVoice('Elegant and refined')).toBe('slow, elegant instrumental music')
     expect(adMusicFromVoice('Calm, never loud or hype')).toContain('calm')
     expect(adMusicFromVoice('Plain facts, short sentences')).toBeNull()
     expect(adMusicFromVoice(null)).toBeNull()
@@ -80,7 +88,7 @@ describe('brand music (ENG-2227)', () => {
     expect(brandAdMusic('', '')).toBeUndefined()
     const plan = videoPlan({ template: 'motion', brandMusic: brandAdMusic(null, 'Playful and fun') })
     expect(plan.music.source).toBe('brand voice')
-    expect(plan.prompt).toContain('pizzicato')
+    expect(plan.prompt).toContain('Background music: playful, bouncy instrumental music.')
   })
 
   it('refuses a saved line that is not text or is too long', () => {
@@ -109,6 +117,6 @@ describe('brand music (ENG-2227)', () => {
       loadSound: async () => 'Rugged and outdoorsy',
     })
     expect(fromVoice).toMatchObject({ source: 'brand voice' })
-    expect(fromVoice?.line).toContain('banjo')
+    expect(fromVoice?.line).toBe('rugged, upbeat instrumental music')
   })
 })
