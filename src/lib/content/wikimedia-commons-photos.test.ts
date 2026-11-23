@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('@/lib/net/safe-fetch', () => ({ safeFetch: vi.fn() }))
 
 import { safeFetch } from '@/lib/net/safe-fetch'
-import { commonsPhotoCandidate, isFreeLicence, searchWikimediaCommonsPhotos } from '@/lib/content/wikimedia-commons-photos'
+import { commonsPhotoCandidate, isFreeLicence, searchWikimediaCommonsPhotos, wikipediaPersonPhoto } from '@/lib/content/wikimedia-commons-photos'
 
 /** A Commons `imageinfo` row, as the API returns it for the Blue Line photo the feasibility run used. */
 const blueLine = {
@@ -108,5 +108,49 @@ describe('ENG-891 — Wikimedia Commons photos for the photo desk', () => {
     expect(await searchWikimediaCommonsPhotos({ queries: [' ', ''], limit: 3 })).toMatchObject({ status: 'skipped', photos: [] })
     vi.mocked(safeFetch).mockRejectedValueOnce(new Error('down'))
     expect(await searchWikimediaCommonsPhotos({ queries: ['Dubai'], limit: 3 })).toMatchObject({ status: 'failed', photos: [], error: 'down' })
+  })
+})
+
+describe('ENG-2245 — a named person\'s own Wikipedia photo', () => {
+  beforeEach(() => vi.mocked(safeFetch).mockReset())
+  const kress = { ...blueLine, descriptionurl: 'https://commons.wikimedia.org/wiki/File:Colette_Kress_(1).png', extmetadata: { ...blueLine.extmetadata, ObjectName: { value: 'Colette Kress (1)' }, LicenseShortName: { value: 'CC BY-SA 4.0' } } }
+
+  it('takes the page photo when it is a free-licence Commons file, with the person named in its page text', async () => {
+    vi.mocked(safeFetch)
+      .mockResolvedValueOnce(apiResponse({ 83502113: { title: 'Colette Kress', pageimage: 'Colette_Kress_(1).png' } }))
+      .mockResolvedValueOnce(apiResponse({ '-1': { title: 'File:Colette_Kress_(1).png', imageinfo: [kress] } }))
+    const photo = await wikipediaPersonPhoto('Colette Kress')
+    expect(photo).toMatchObject({ sourceName: 'Colette Kress', sourceUrl: kress.descriptionurl, outlet: 'Rob Dammers / Wikimedia Commons, CC BY-SA 4.0' })
+    expect(photo?.pageText).toMatch(/^Colette Kress \(Wikipedia\)/)
+    expect(String(vi.mocked(safeFetch).mock.calls[0][0])).toContain('titles=Colette+Kress')
+  })
+
+  it('takes nothing with no page, no photo, a Wikipedia-only (fair use) file, or a non-free licence', async () => {
+    vi.mocked(safeFetch).mockResolvedValueOnce(apiResponse({ '-1': { title: 'Mattar Al Tayer', missing: '' } }))
+    expect(await wikipediaPersonPhoto('Mattar Al Tayer')).toBeNull()
+    vi.mocked(safeFetch)
+      .mockResolvedValueOnce(apiResponse({ 1: { title: 'Someone', pageimage: 'Local.jpg' } }))
+      .mockResolvedValueOnce(apiResponse({ '-1': { title: 'File:Local.jpg', missing: '' } }))
+    expect(await wikipediaPersonPhoto('Someone')).toBeNull()
+    vi.mocked(safeFetch)
+      .mockResolvedValueOnce(apiResponse({ 1: { title: 'Someone', pageimage: 'Nc.jpg' } }))
+      .mockResolvedValueOnce(apiResponse({ 2: { title: 'File:Nc.jpg', imageinfo: [{ ...kress, extmetadata: { ...kress.extmetadata, LicenseShortName: { value: 'CC BY-NC 4.0' } } }] } }))
+    expect(await wikipediaPersonPhoto('Someone')).toBeNull()
+  })
+
+  it('puts the people\'s photos first in the Commons search, and a failed lookup leaves the rest', async () => {
+    vi.mocked(safeFetch)
+      .mockResolvedValueOnce(apiResponse({ 1: { title: 'Colette Kress', pageimage: 'Colette_Kress_(1).png' } }))
+      .mockResolvedValueOnce(apiResponse({ 2: { title: 'File:Colette_Kress_(1).png', imageinfo: [kress] } }))
+      .mockRejectedValueOnce(new Error('wikipedia down'))
+      .mockResolvedValueOnce(apiResponse({ 3: { title: 'File:Dubai_Blue_Line.jpg', index: 1, imageinfo: [blueLine] } }))
+    const result = await searchWikimediaCommonsPhotos({ queries: ['Dubai Metro'], limit: 4, people: ['Colette Kress', 'Jensen Huang'] })
+    expect(result.status).toBe('completed')
+    expect(result.photos.map((photo) => photo.sourceUrl)).toEqual([kress.descriptionurl, blueLine.descriptionurl])
+    expect(result.searches).toEqual([
+      { query: 'wikipedia:Colette Kress', photos: 1 },
+      { query: 'wikipedia:Jensen Huang', photos: 0, error: 'wikipedia down' },
+      { query: 'Dubai Metro', photos: 1 },
+    ])
   })
 })

@@ -120,13 +120,67 @@ async function searchOnce(query: string, limit: number): Promise<ResolvedSourceI
     .slice(0, limit)
 }
 
+const WIKIPEDIA_API = 'https://en.wikipedia.org/w/api.php'
+/** ENG-2245 — at most this many people's Wikipedia photos are looked up per search. */
+const MAX_PEOPLE = 3
+
+/**
+ * ENG-2245 — the photo on a named person's English Wikipedia page, when that photo is a free-licence Commons file:
+ * for a public figure, the most dependable real photo of THEM (Commons' word search returns other people). The page
+ * is looked up by the exact name (redirects followed); a file local to Wikipedia (fair use) is never taken. Null
+ * when there is no page, no photo, or no free Commons file. The person's name leads its page text, so the face
+ * check reads who it shows.
+ */
+export async function wikipediaPersonPhoto(name: string): Promise<ResolvedSourceImage | null> {
+  const page = new URLSearchParams({
+    action: 'query', format: 'json', titles: name, redirects: '1', prop: 'pageimages', piprop: 'name', origin: '*',
+  })
+  const pageRes = await safeFetch(`${WIKIPEDIA_API}?${page.toString()}`, {
+    headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' },
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+  })
+  if (!pageRes.ok) throw new Error(`wikipedia page ${pageRes.status}`)
+  const pageBody = await pageRes.json() as { query?: { pages?: Record<string, { title?: string; missing?: string; pageimage?: string }> } }
+  const found = Object.values(pageBody.query?.pages ?? {}).find((entry) => entry.missing === undefined && entry.pageimage)
+  if (!found?.pageimage) return null
+  const file = new URLSearchParams({
+    action: 'query', format: 'json', titles: `File:${found.pageimage}`, prop: 'imageinfo',
+    iiprop: 'url|size|mime|extmetadata', iiurlwidth: String(THUMB_WIDTH),
+    iiextmetadatafilter: 'ObjectName|ImageDescription|Artist|LicenseShortName', origin: '*',
+  })
+  const fileRes = await safeFetch(`${API}?${file.toString()}`, {
+    headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' },
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+  })
+  if (!fileRes.ok) throw new Error(`commons file ${fileRes.status}`)
+  const fileBody = await fileRes.json() as { query?: { pages?: Record<string, { title?: string; missing?: string; imageinfo?: CommonsImageInfo[] }> } }
+  // A Wikipedia-only (fair use) file is "missing" on Commons: never reused.
+  const info = Object.values(fileBody.query?.pages ?? {}).find((entry) => entry.missing === undefined && entry.imageinfo?.[0])
+  const photo = info?.imageinfo?.[0] ? commonsPhotoCandidate(info.title ?? '', info.imageinfo[0]) : null
+  if (!photo) return null
+  return { ...photo, sourceName: `${found.title ?? name}`.slice(0, 200), pageText: [`${found.title ?? name} (Wikipedia)`, photo.pageText].filter(Boolean).join(' — ').slice(0, 1200) }
+}
+
 /**
  * Search Commons with each query (most specific first) and return up to `limit` distinct photos,
  * the queries' results taken in turn. Fails open: a Commons outage leaves the desk with the other sources.
+ * ENG-2245 — `people`: the named people's own Wikipedia photos come first (searched as `wikipedia:<name>`).
  */
-export async function searchWikimediaCommonsPhotos(params: { queries: string[]; limit: number }): Promise<CommonsPhotoSearchResult> {
+export async function searchWikimediaCommonsPhotos(params: { queries: string[]; limit: number; people?: string[] }): Promise<CommonsPhotoSearchResult> {
   const queries = Array.from(new Set(params.queries.map((query) => query.replace(/\s+/g, ' ').trim()).filter((query) => query.length >= 3))).slice(0, MAX_QUERIES)
-  if (queries.length === 0 || params.limit <= 0) return { status: 'skipped', queries, photos: [] }
+  const people = Array.from(new Set((params.people ?? []).map((name) => name.replace(/\s+/g, ' ').trim()).filter((name) => name.length >= 3))).slice(0, MAX_PEOPLE)
+  if ((queries.length === 0 && people.length === 0) || params.limit <= 0) return { status: 'skipped', queries, photos: [] }
+  const portraits: ResolvedSourceImage[] = []
+  const portraitSearches: Array<{ query: string; photos: number; error?: string }> = []
+  for (const name of people) {
+    try {
+      const photo = await wikipediaPersonPhoto(name)
+      if (photo) portraits.push(photo)
+      portraitSearches.push({ query: `wikipedia:${name}`, photos: photo ? 1 : 0 })
+    } catch (error) {
+      portraitSearches.push({ query: `wikipedia:${name}`, photos: 0, error: String(error instanceof Error ? error.message : error).slice(0, 200) })
+    }
+  }
   // One query at a time: Commons refused parallel connections from one client in testing (29 Sep,
   // "fetch failed" on 2 of 3 concurrent searches, 0 of 3 sequential). Each answers in under a second.
   const settled: Array<PromiseSettledResult<ResolvedSourceImage[]>> = []
@@ -140,8 +194,8 @@ export async function searchWikimediaCommonsPhotos(params: { queries: string[]; 
   // ENG-982 — the queries' photos taken in turn (each query's best first), so one query's results
   // never fill every place: each query is one slide's subject.
   const lists = settled.map((result) => (result.status === 'fulfilled' ? result.value : []))
-  const seen = new Set<string>()
-  const photos: ResolvedSourceImage[] = []
+  const seen = new Set<string>(portraits.map((photo) => photo.sourceUrl))
+  const photos: ResolvedSourceImage[] = [...portraits]
   for (let round = 0; lists.some((list) => list.length > round); round++) {
     for (const list of lists) {
       const photo = list[round]
@@ -153,12 +207,12 @@ export async function searchWikimediaCommonsPhotos(params: { queries: string[]; 
   const reason = (result: PromiseSettledResult<unknown>) => result.status === 'rejected'
     ? String(result.reason instanceof Error ? result.reason.message : result.reason).slice(0, 200)
     : undefined
-  const searches = settled.map((result, index) => ({
+  const searches = [...portraitSearches, ...settled.map((result, index) => ({
     query: queries[index],
     photos: result.status === 'fulfilled' ? result.value.length : 0,
     ...(result.status === 'rejected' ? { error: reason(result) } : {}),
-  }))
-  if (settled.every((result) => result.status === 'rejected')) {
+  }))]
+  if (settled.length > 0 && settled.every((result) => result.status === 'rejected') && portraits.length === 0) {
     return { status: 'failed', queries, photos: [], searches, error: reason(settled[0]) }
   }
   return { status: 'completed', queries, photos: photos.slice(0, params.limit), searches }
