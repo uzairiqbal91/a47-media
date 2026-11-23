@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { brandAdFilePath, listBrandAds, readCheck } from '../brand-ads'
+import { brandAdFilePath, brandImageFilePath, listBrandAds, listBrandImages, readCheck } from '../brand-ads'
 
 const OWNER = '03404dfe-8092-4620-9c09-e025a3d00892'
 const BRAND = '7d1e7d6a-5f0a-4b8e-9a51-0c5a1b2c3d4e'
@@ -85,5 +85,48 @@ describe('listBrandAds (ENG-2116)', () => {
   it('an ad still being captioned plays its clip with a note and cannot be posted yet', async () => {
     const [ad] = await listBrandAds(db([row({ options: { adCaptions: { status: 'pending', beats, originalStoragePath: `${OWNER}/ad-1.mp4` } } })]).client, BRAND)
     expect(ad).toMatchObject({ captionNote: 'Captions are still being added.', postable: false, playUrl: `https://signed/${OWNER}/ad-1.mp4` })
+  })
+})
+
+describe('listBrandImages (ENG-2202)', () => {
+  function db(images: unknown[]) {
+    const calls: Array<[string, string, unknown[]]> = []
+    const buckets: string[] = []
+    const from = vi.fn((table: string) => {
+      const q: Record<string, unknown> = {}
+      for (const name of ['select', 'eq', 'is', 'order', 'limit']) {
+        q[name] = (...args: unknown[]) => { calls.push([table, name, args]); return q }
+      }
+      q.then = (resolve: (v: unknown) => void) => resolve({ data: images, error: null })
+      return q
+    })
+    const createSignedUrl = vi.fn(async (path: string, _s: number, opts?: { download?: string }) => ({ data: { signedUrl: `https://signed/${path}${opts?.download ? `?download=${opts.download}` : ''}` } }))
+    const storage = { from: (bucket: string) => { buckets.push(bucket); return { createSignedUrl } } }
+    return { client: { from, storage } as unknown as SupabaseClient, calls, buckets }
+  }
+  const image = (over: Record<string, unknown> = {}) => ({
+    id: 'img-12345678', created_at: '2026-11-23T10:00:00Z', publisher_id: OWNER, prompt: ' A bottle on a desk ', storage_path: `${OWNER}/img-1.webp`, ...over,
+  })
+
+  it('lists only this brand\'s finished, kept pictures, newest first, with view and download links', async () => {
+    const { client, calls, buckets } = db([image()])
+    const images = await listBrandImages(client, BRAND)
+    expect(calls).toContainEqual(['ai_image_generations', 'eq', ['client_workspace_id', BRAND]])
+    expect(calls).toContainEqual(['ai_image_generations', 'eq', ['status', 'completed']])
+    expect(calls).toContainEqual(['ai_image_generations', 'is', ['deleted_at', null]])
+    expect(calls).toContainEqual(['ai_image_generations', 'order', ['created_at', { ascending: false }]])
+    expect(buckets).toEqual(['ai-generated-images'])
+    expect(images).toEqual([{
+      id: 'img-12345678', createdAt: '2026-11-23T10:00:00Z', prompt: 'A bottle on a desk',
+      viewUrl: `https://signed/${OWNER}/img-1.webp`, downloadUrl: `https://signed/${OWNER}/img-1.webp?download=picture-img-1234.webp`,
+    }])
+  })
+
+  it('never signs a file outside its maker\'s folder', async () => {
+    expect(brandImageFilePath({ publisher_id: OWNER, storage_path: 'someone-else/x.png' })).toBeNull()
+    expect(brandImageFilePath({ publisher_id: OWNER, storage_path: `${OWNER}/../x.png` })).toBeNull()
+    expect(brandImageFilePath({ publisher_id: OWNER, storage_path: null })).toBeNull()
+    const [unsaved] = await listBrandImages(db([image({ storage_path: null })]).client, BRAND)
+    expect(unsaved).toMatchObject({ viewUrl: null, downloadUrl: null })
   })
 })

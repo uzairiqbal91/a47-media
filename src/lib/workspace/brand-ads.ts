@@ -4,9 +4,14 @@
  * check. The page has already checked the viewer may open this brand (`requireClientViewer`).
  *
  * The file is the ad's captioned version once captions are burned in, the stored clip until then.
+ *
+ * ENG-2202 — the same page lists the pictures filed under this brand (`listBrandImages`): made in chat
+ * with start_image for the brand, or moved in with my_brand fileImages. They can be viewed and
+ * downloaded. Posting a picture from here is not built yet: the brand post pipeline is video only.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { CAPTIONS_PENDING_NOTE, captionStorageTarget } from '@/lib/ads/burn-ad-captions'
+import { STORAGE_BUCKET as AI_IMAGE_BUCKET } from '@/lib/ai/ai-image-models'
 import { videoObjectPathForSign } from '@/lib/storage/studio-signed-playback'
 
 export const BRAND_ADS_LIMIT = 30
@@ -124,6 +129,55 @@ export async function listBrandAds(service: SupabaseClient, workspaceId: string)
       captionNote,
       postable: Boolean(path) && captionNote !== CAPTIONS_PENDING_NOTE,
     }
+  }))
+}
+
+export const BRAND_IMAGES_LIMIT = 30
+
+export type BrandImage = {
+  id: string
+  createdAt: string
+  prompt: string
+  /** Null when the file is not in our storage (it is then left without links). */
+  viewUrl: string | null
+  downloadUrl: string | null
+}
+
+type ImageRow = { id: string; created_at: string; publisher_id: string; prompt: string | null; storage_path: string | null }
+
+/** The stored picture's path, only inside its maker's own folder. */
+export function brandImageFilePath(row: Pick<ImageRow, 'publisher_id' | 'storage_path'>): string | null {
+  const path = typeof row.storage_path === 'string' ? row.storage_path.trim() : ''
+  if (!path.startsWith(`${row.publisher_id}/`) || path.includes('..')) return null
+  return path
+}
+
+/** ENG-2202 — the finished pictures filed under this brand, newest first, each with short-lived view and download links. */
+export async function listBrandImages(service: SupabaseClient, workspaceId: string): Promise<BrandImage[]> {
+  const { data, error } = await service
+    .from('ai_image_generations')
+    .select('id, created_at, publisher_id, prompt, storage_path')
+    .eq('client_workspace_id', workspaceId)
+    .eq('status', 'completed')
+    .is('deleted_at', null)
+    .order('created_at', { ascending: false })
+    .limit(BRAND_IMAGES_LIMIT)
+  if (error) throw new Error(`Brand images read failed: ${error.message}`)
+  const bucket = service.storage.from(AI_IMAGE_BUCKET)
+  return Promise.all(((data ?? []) as ImageRow[]).map(async (row) => {
+    const path = brandImageFilePath(row)
+    let viewUrl: string | null = null
+    let downloadUrl: string | null = null
+    if (path) {
+      const extension = /\.([a-z0-9]{2,5})$/i.exec(path)?.[1] ?? 'png'
+      const [view, download] = await Promise.all([
+        bucket.createSignedUrl(path, LINK_SECONDS),
+        bucket.createSignedUrl(path, LINK_SECONDS, { download: `picture-${row.id.slice(0, 8)}.${extension}` }),
+      ])
+      viewUrl = view.data?.signedUrl ?? null
+      downloadUrl = download.data?.signedUrl ?? null
+    }
+    return { id: row.id, createdAt: row.created_at, prompt: row.prompt?.trim() ?? '', viewUrl, downloadUrl }
   }))
 }
 

@@ -16,6 +16,7 @@ import { forbidIfLimited } from '@/lib/workspace/mc-capability-gates'
 import { MAX_GUIDELINES_LENGTH, type BrandColors } from '@/types/brand-kit'
 import { hasEditValue, runWorkspaceBrand, type WorkspaceBrandDeps } from '@/lib/mcp/workspace-brand'
 import { MAX_FILED_VIDEOS } from '@/lib/mcp/brand-videos'
+import { MAX_FILED_IMAGES } from '@/lib/mcp/brand-images'
 
 const HEX_COLOR = /^#[0-9A-Fa-f]{6}$/
 const COLOR_KEYS = ['primary', 'secondary', 'accent', 'background', 'text'] as const satisfies readonly (keyof BrandColors)[]
@@ -77,11 +78,13 @@ export const myBrandInputSchema = z.object({
   }).optional(),
   /** ENG-2136: ids of videos in this person's own library to move into the brand. Only with workspaceId. */
   fileVideos: z.array(z.uuid()).min(1).max(MAX_FILED_VIDEOS).optional(),
+  /** ENG-2202: ids of pictures in this person's own library to move into the brand. Only with workspaceId. */
+  fileImages: z.array(z.uuid()).min(1).max(MAX_FILED_IMAGES).optional(),
   voice: z.string().max(MAX_GUIDELINES_LENGTH).optional(),
 })
 
 /** The my_brand tool description (the MCP route adds the reply guide). Kept here so a test pins it. */
-export const MY_BRAND_DESCRIPTION = "Reads this account's brand: colours, logo, fonts, written voice, and chosen style. Pass colors (primary, secondary, accent, background, text as hex), logoUrl, or voice to change only those. Leave a field out to keep it. Where this account has brands (made with add_brand or in Mission Control), it lists them with their workspaceIds instead. Pass workspaceId to read one brand: its approved voice summary and version, any newer voice draft waiting with its summary, colours, fonts, logo and chosen style (add includeVoiceGuide for the whole voice guide, and the waiting draft's). It also lists its brand photos (each with an assetId and a title, and a preview link that lasts an hour: show it, never save it), how many pictures came from its website or social pages, and its style sets. With workspaceId, pass colors, fonts (heading, body and accent font names; a font A47 does not have is not saved, the rest of the call still is, and the reply names the closest one it has, to offer the person) or logoUrl (a direct link to the logo picture) to change only those, or addReferenceImage with exactly one of url, referenceChoice or photoToken (from save_chat_photo) to add one brand photo (PNG, JPEG, WebP or GIF, up to 10 MB; a photo with lots of text is saved but switched off). referenceChoice is ONLY a number from the pick_reference list of this person's library, never a brand photo from this tool. A brand read also shows its narrator (who reads narrated pieces) and its reel look (the style new reels are made in), each with its choices: pass narrator (a stock slug, a cloned voice id, or \"house\") or reelLook (an id from its choices, or \"house\") with workspaceId to change them. Its owner or staff can change these, a review-only account cannot. carouselStyle (an id from referenceImages.styleSets, which marks the chosen one) chooses which style set the brand's carousels use. adMusic (with workspaceId) saves the background music its ads use, in a few words: only the instruments, the feel and a rough tempo. Never name an artist, a band, a song or a well-known track, not even as \"in the style of\" (up to 200 characters); \"none\" clears it, and its ads then pick music that fits its brand voice, or the style's own. A brand read shows adMusic. A brand read shows colors (what designs paint with) and savedColors (the five roles as saved); there is no slot for a sixth colour. A brand read also shows its rules (status, rulesVersion, and their text with includeRules) and its writing limits (agreed values, or suggested ones). Until the rules are checked and the limits agreed, Brand Setup shows Rules as needing a check. After the person has seen them and said yes, pass checkRules with that rulesVersion to mark the rules checked (for a product brand this also confirms the claims and offers they list), and writingLimits with agree: true, the read's limitsBasis, and only the numbers they changed to agree the limits. Its owner or staff can do this, a review-only account cannot. To move videos already in this person's own library into a brand (so they show on its Ads page and can be posted), pass fileVideos with their ids (up to 10) and workspaceId, on its own call; only the person who made a video can move it. A moved video also waits in staff's list_ready_posts, with its on-screen lines as the caption, or none, until post_it is given one. A brand's voice is changed with set_up_brand_voice, never here."
+export const MY_BRAND_DESCRIPTION = "Reads this account's brand: colours, logo, fonts, written voice, and chosen style. Pass colors (primary, secondary, accent, background, text as hex), logoUrl, or voice to change only those. Leave a field out to keep it. Where this account has brands (made with add_brand or in Mission Control), it lists them with their workspaceIds instead. Pass workspaceId to read one brand: its approved voice summary and version, any newer voice draft waiting with its summary, colours, fonts, logo and chosen style (add includeVoiceGuide for the whole voice guide, and the waiting draft's). It also lists its brand photos (each with an assetId and a title, and a preview link that lasts an hour: show it, never save it), how many pictures came from its website or social pages, and its style sets. With workspaceId, pass colors, fonts (heading, body and accent font names; a font A47 does not have is not saved, the rest of the call still is, and the reply names the closest one it has, to offer the person) or logoUrl (a direct link to the logo picture) to change only those, or addReferenceImage with exactly one of url, referenceChoice or photoToken (from save_chat_photo) to add one brand photo (PNG, JPEG, WebP or GIF, up to 10 MB; a photo with lots of text is saved but switched off). referenceChoice is ONLY a number from the pick_reference list of this person's library, never a brand photo from this tool. A brand read also shows its narrator (who reads narrated pieces) and its reel look (the style new reels are made in), each with its choices: pass narrator (a stock slug, a cloned voice id, or \"house\") or reelLook (an id from its choices, or \"house\") with workspaceId to change them. Its owner or staff can change these, a review-only account cannot. carouselStyle (an id from referenceImages.styleSets, which marks the chosen one) chooses which style set the brand's carousels use. adMusic (with workspaceId) saves the background music its ads use, in a few words: only the instruments, the feel and a rough tempo. Never name an artist, a band, a song or a well-known track, not even as \"in the style of\" (up to 200 characters); \"none\" clears it, and its ads then pick music that fits its brand voice, or the style's own. A brand read shows adMusic. A brand read shows colors (what designs paint with) and savedColors (the five roles as saved); there is no slot for a sixth colour. A brand read also shows its rules (status, rulesVersion, and their text with includeRules) and its writing limits (agreed values, or suggested ones). Until the rules are checked and the limits agreed, Brand Setup shows Rules as needing a check. After the person has seen them and said yes, pass checkRules with that rulesVersion to mark the rules checked (for a product brand this also confirms the claims and offers they list), and writingLimits with agree: true, the read's limitsBasis, and only the numbers they changed to agree the limits. Its owner or staff can do this, a review-only account cannot. To move videos already in this person's own library into a brand (so they show on its Ads page and can be posted), pass fileVideos with their ids (up to 10) and workspaceId, on its own call; only the person who made a video can move it. A moved video also waits in staff's list_ready_posts, with its on-screen lines as the caption, or none, until post_it is given one. To move pictures already in their library into a brand (so they show on its Ads page), pass fileImages with their ids (up to 10) and workspaceId, on its own call; only the person who made a picture can move it. A brand's voice is changed with set_up_brand_voice, never here."
 
 export type MyBrandInput = z.infer<typeof myBrandInputSchema>
 
@@ -165,6 +168,7 @@ export function myBrandEdits(input: {
   checkRules?: unknown
   writingLimits?: unknown
   fileVideos?: unknown
+  fileImages?: unknown
   voice?: unknown
 }): boolean {
   // An empty colours or fonts object, or blank values in one, change nothing (ENG-2131).
@@ -175,6 +179,7 @@ export function myBrandEdits(input: {
     || input.logoUrl !== undefined || input.voice !== undefined
     || input.narrator !== undefined || input.reelLook !== undefined || input.carouselStyle !== undefined
     || input.adMusic !== undefined || input.checkRules !== undefined || input.writingLimits !== undefined || input.fileVideos !== undefined
+    || input.fileImages !== undefined
 }
 
 const PHOTOS_NEED_WORKSPACE =
@@ -187,6 +192,8 @@ const RULES_NEED_WORKSPACE =
   "Rules and writing limits are set per brand. Call my_brand with the brand's workspaceId to read them, then checkRules or writingLimits with it. Nothing was changed."
 const VIDEOS_NEED_WORKSPACE =
   "Videos are moved into one brand at a time. Call my_brand with the brand's workspaceId and fileVideos. Nothing was changed."
+const IMAGES_NEED_WORKSPACE =
+  "Pictures are moved into one brand at a time. Call my_brand with the brand's workspaceId and fileImages. Nothing was changed."
 const MUSIC_NEEDS_WORKSPACE =
   "Ad music is set per brand. Call my_brand with the brand's workspaceId and adMusic. Nothing was changed."
 const STAFF_CHECK_FAILED = 'Your account could not be checked just now. Try again. Nothing was changed.'
@@ -214,6 +221,7 @@ export async function runMyBrand(
   }
   if (myBrandEdits({ addReferenceImage: input.addReferenceImage })) return { ok: false, text: PHOTOS_NEED_WORKSPACE }
   if (input.fileVideos !== undefined) return { ok: false, text: VIDEOS_NEED_WORKSPACE }
+  if (input.fileImages !== undefined) return { ok: false, text: IMAGES_NEED_WORKSPACE }
   const colors = suppliedColors(input.colors)
   const editing = colors !== null || input.logoUrl !== undefined || input.voice !== undefined
   // ENG-2119: once this person's own brand is retired, each brand has its own look and voice.

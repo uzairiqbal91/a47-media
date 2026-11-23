@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ClientAds } from './ClientAds'
-import type { BrandAd } from '@/lib/workspace/brand-ads'
+import type { BrandAd, BrandImage } from '@/lib/workspace/brand-ads'
 
 const WS = 'ws-1'
 const ad = (over: Partial<BrandAd> = {}): BrandAd => ({
@@ -98,5 +98,26 @@ describe('ClientAds (ENG-2116)', () => {
     await user.click(screen.getByRole('button', { name: /^Post$/ }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
     expect(JSON.parse(fetchMock.mock.calls[1][1].body).draft.settings.tiktok.privacy).toBe('SELF_ONLY')
+  })
+})
+
+describe('ClientAds pictures (ENG-2202)', () => {
+  const picture: BrandImage = {
+    id: 'img-1', createdAt: '2026-11-23T10:00:00Z', prompt: 'A bottle on a desk',
+    viewUrl: 'https://signed/img.webp', downloadUrl: 'https://signed/img.webp?download',
+  }
+
+  it('shows the brand\'s pictures with a download link, and no post button', () => {
+    render(<ClientAds workspaceId={WS} ads={[]} images={[picture]} canPost connectedPlatforms={['instagram']} />)
+    expect(screen.getByRole('heading', { name: 'Pictures' })).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: 'A bottle on a desk' })).toHaveAttribute('src', 'https://signed/img.webp')
+    expect(screen.getByRole('link', { name: /Download/ })).toHaveAttribute('href', 'https://signed/img.webp?download')
+    expect(screen.queryByText(/No ads yet/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Post/ })).not.toBeInTheDocument()
+  })
+
+  it('a picture not saved yet says so', () => {
+    render(<ClientAds workspaceId={WS} ads={[ad()]} images={[{ ...picture, viewUrl: null, downloadUrl: null }]} canPost={false} connectedPlatforms={[]} />)
+    expect(screen.getByText(/This picture is still being saved/)).toBeInTheDocument()
   })
 })

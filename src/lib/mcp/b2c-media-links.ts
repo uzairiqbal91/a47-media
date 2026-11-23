@@ -94,6 +94,8 @@ export type MediaLinkResult = {
   replayed?: boolean
   /** ENG-2243: refused only because the account is already making its limit of videos. Nothing was charged. */
   videoLimit?: boolean
+  /** ENG-2202: every picture row a start_image call made (count up to 4), for filing under a brand. Server only; never sent. */
+  startedIds?: string[]
 }
 
 type McpContentBlock =

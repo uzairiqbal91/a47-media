@@ -2200,6 +2200,7 @@ export type Database = {
       ai_image_generations: {
         Row: {
           batch_id: string | null
+          client_workspace_id: string | null
           created_at: string
           deleted_at: string | null
           error_message: string | null
@@ -2220,6 +2221,7 @@ export type Database = {
         }
         Insert: {
           batch_id?: string | null
+          client_workspace_id?: string | null
           created_at?: string
           deleted_at?: string | null
           error_message?: string | null
@@ -2240,6 +2242,7 @@ export type Database = {
         }
         Update: {
           batch_id?: string | null
+          client_workspace_id?: string | null
           created_at?: string
           deleted_at?: string | null
           error_message?: string | null
@@ -2258,7 +2261,14 @@ export type Database = {
           status?: string
           updated_at?: string
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "ai_image_generations_client_workspace_id_fkey"
+            columns: ["client_workspace_id"]
+            referencedRelation: "client_workspaces"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       media_asset_metadata: {
         Row: {

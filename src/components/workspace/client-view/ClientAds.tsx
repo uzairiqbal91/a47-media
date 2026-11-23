@@ -6,13 +6,16 @@ import { CheckCircle2, Download, Loader2, Send, TriangleAlert } from 'lucide-rea
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { defaultCreatorVideoSocialDraft, type CreatorSocialPlatform, type CreatorVideoSocialPost } from '@/lib/social/creator-video-contract'
-import type { BrandAd } from '@/lib/workspace/brand-ads'
+import type { BrandAd, BrandImage } from '@/lib/workspace/brand-ads'
 import { ClientPageTitle } from './ClientPageTitle'
 
 /**
  * ENG-2116 — a brand's Ads page: each ad made in chat for this brand, to play, download, read its ad check,
  * and post to the brand's own connected accounts (`/api/w/[workspaceId]/ads/[id]/social`). Making ads stays
  * in chat.
+ *
+ * ENG-2202: below the ads, the pictures made in chat for this brand, to view and download. Pictures cannot
+ * be posted from here yet.
  */
 
 const PLATFORM_NAMES: Record<CreatorSocialPlatform, string> = { instagram: 'Instagram', tiktok: 'TikTok', youtube: 'YouTube' }
@@ -171,6 +174,38 @@ function PostPanel({ workspaceId, ad, connectedPlatforms }: { workspaceId: strin
   )
 }
 
+function pictureLabel(image: BrandImage): string {
+  const when = new Date(image.createdAt).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
+  return `Picture · ${when}`
+}
+
+function BrandPictures({ images }: { images: BrandImage[] }) {
+  return (
+    <section className="space-y-3" aria-labelledby="brand-pictures">
+      <h2 id="brand-pictures" className="text-base font-semibold text-foreground">Pictures</h2>
+      <p className="text-sm text-muted-foreground">Pictures made in chat for this brand. Download one to post it yourself.</p>
+      <ul className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+        {images.map((image) => (
+          <li key={image.id} className="space-y-3 rounded-card border border-border bg-card p-4">
+            <p className="text-sm font-semibold text-foreground">{pictureLabel(image)}</p>
+            {image.viewUrl ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={image.viewUrl} alt={image.prompt} loading="lazy" decoding="async" className="max-h-[480px] w-full rounded-control bg-muted object-contain" />
+            ) : (
+              <p className="text-sm text-muted-foreground">This picture is still being saved. Refresh in a minute.</p>
+            )}
+            {image.downloadUrl && (
+              <a href={image.downloadUrl} className="inline-flex min-h-11 items-center gap-2 text-sm font-semibold text-foreground underline-offset-4 hover:underline">
+                <Download className="size-4" aria-hidden /> Download
+              </a>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
+
 /** The post form loads its status only when opened, so the page does not ask for every ad on load. */
 function PostOpener({ workspaceId, ad, connectedPlatforms }: { workspaceId: string; ad: BrandAd; connectedPlatforms: string[] }) {
   const [open, setOpen] = useState(false)
@@ -187,18 +222,20 @@ function PostOpener({ workspaceId, ad, connectedPlatforms }: { workspaceId: stri
 export function ClientAds({
   workspaceId,
   ads,
+  images = [],
   canPost,
   connectedPlatforms,
 }: {
   workspaceId: string
   ads: BrandAd[]
+  images?: BrandImage[]
   canPost: boolean
   connectedPlatforms: string[]
 }) {
   return (
     <div className="space-y-6">
       <ClientPageTitle>Ads</ClientPageTitle>
-      {ads.length === 0 ? (
+      {ads.length === 0 && images.length > 0 ? null : ads.length === 0 ? (
         <p className="rounded-card border border-border bg-card p-4 text-sm text-muted-foreground">
           No ads yet. Ask A47 in Claude or ChatGPT to make an ad for this brand, and it shows up here.
         </p>
@@ -234,6 +271,7 @@ export function ClientAds({
           ))}
         </ul>
       )}
+      {images.length > 0 && <BrandPictures images={images} />}
     </div>
   )
 }
