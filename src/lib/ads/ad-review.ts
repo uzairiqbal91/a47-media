@@ -85,7 +85,10 @@ export interface AdLengthRange {
   maxSeconds: number
 }
 
-/** Ken, ENG-1832: TikTok and Reels about 9–60 seconds. Callers may pass their own ranges. */
+/**
+ * Ken, ENG-1832: TikTok and Reels about 9–60 seconds. Callers may pass their own ranges.
+ * `checkAdLength` passes a shorter ad that fits `meta_feed` (ENG-2289).
+ */
 export const DEFAULT_AD_LENGTH_RANGES: Record<AdPlatform, AdLengthRange> = {
   tiktok: { minSeconds: 9, maxSeconds: 60 },
   reels: { minSeconds: 9, maxSeconds: 60 },
@@ -433,7 +436,15 @@ export function checkAdLength(
   if (durationSeconds == null) return { pass: false, reason: 'The video length could not be read.' }
   const seconds = Math.round(durationSeconds * 10) / 10
   const window = `${range.minSeconds}–${range.maxSeconds}s for ${platform}`
-  if (seconds < range.minSeconds) return { pass: false, reason: `${seconds}s is shorter than ${window}.` }
+  if (seconds < range.minSeconds) {
+    // ENG-2289 (Andre, 23 Nov): make_ad takes 6–30 s, so a short ad is judged against the Meta feed range.
+    const short = ranges.meta_feed
+    if (platform !== 'meta_feed' && seconds >= short.minSeconds && seconds <= short.maxSeconds) {
+      return { pass: true, reason: `${seconds}s is under ${window}, and within ${short.minSeconds}–${short.maxSeconds}s for meta_feed.` }
+    }
+    const alsoShort = platform === 'meta_feed' ? '' : ` and ${short.minSeconds}–${short.maxSeconds}s for meta_feed`
+    return { pass: false, reason: `${seconds}s is shorter than ${window}${alsoShort}.` }
+  }
   if (seconds > range.maxSeconds) return { pass: false, reason: `${seconds}s is longer than ${window}.` }
   return { pass: true, reason: `${seconds}s is within ${window}.` }
 }

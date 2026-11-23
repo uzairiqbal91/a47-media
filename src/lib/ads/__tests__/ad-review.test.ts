@@ -61,9 +61,22 @@ afterAll(async () => rm(dir, { recursive: true, force: true }))
 describe('checkAdLength', () => {
   it('passes inside the platform range and fails outside it', () => {
     expect(checkAdLength(15, 'tiktok').pass).toBe(true)
-    expect(checkAdLength(8.2, 'reels')).toEqual({ pass: false, reason: '8.2s is shorter than 9–60s for reels.' })
+    expect(checkAdLength(9, 'reels').pass).toBe(true)
+    expect(checkAdLength(5.9, 'reels')).toEqual({ pass: false, reason: '5.9s is shorter than 9–60s for reels and 6–30s for meta_feed.' })
+    expect(checkAdLength(5.9, 'meta_feed')).toEqual({ pass: false, reason: '5.9s is shorter than 6–30s for meta_feed.' })
     expect(checkAdLength(61, 'tiktok').pass).toBe(false)
     expect(checkAdLength(null, 'tiktok').pass).toBe(false)
+  })
+  it('passes a short make_ad ad against the meta_feed range, end card included (ENG-2289)', () => {
+    // make_ad takes 6–30 s; a 6 s ad measured 8.6 s with its end card on 23 Nov.
+    for (const platform of ['tiktok', 'reels', 'shorts'] as const) {
+      expect(checkAdLength(6, platform).pass).toBe(true)
+      expect(checkAdLength(8.6, platform)).toEqual({ pass: true, reason: `8.6s is under 9–60s for ${platform}, and within 6–30s for meta_feed.` })
+    }
+    // From 9 s up nothing changes: 9–60 s passes, over 60 s fails.
+    expect(checkAdLength(9, 'tiktok')).toEqual({ pass: true, reason: '9s is within 9–60s for tiktok.' })
+    expect(checkAdLength(45, 'shorts').pass).toBe(true)
+    expect(checkAdLength(60.4, 'tiktok')).toEqual({ pass: false, reason: '60.4s is longer than 9–60s for tiktok.' })
   })
   it('takes configurable ranges', () => {
     const ranges = { tiktok: { minSeconds: 5, maxSeconds: 10 }, reels: { minSeconds: 9, maxSeconds: 60 }, shorts: { minSeconds: 9, maxSeconds: 60 }, meta_feed: { minSeconds: 6, maxSeconds: 30 } }
@@ -73,6 +86,12 @@ describe('checkAdLength', () => {
 })
 
 describe('reviewAdVideo', () => {
+  it('passes a 6 s make_ad ad that is otherwise fine on tiktok (ENG-2289)', async () => {
+    const callModel = vi.fn().mockResolvedValue(completion(JSON.stringify(allPass)))
+    const review = await reviewAdVideo({ videoPath: video, brand, platform: 'tiktok', callModel, probeDuration: async () => 8.6 })
+    expect(review.checks.length.pass).toBe(true)
+    expect(review.overall).toBe('pass')
+  })
   it('returns ten checks, an overall pass, the version and the model cost', async () => {
     const callModel = vi.fn().mockResolvedValue(completion(JSON.stringify(allPass)))
     const review = await reviewAdVideo({ videoPath: video, brand, platform: 'tiktok', callModel, probeDuration: async () => 14.2 })
