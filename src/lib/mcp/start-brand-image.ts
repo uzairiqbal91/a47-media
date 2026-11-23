@@ -7,6 +7,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { MediaLinkResult } from '@/lib/mcp/b2c-media-links'
 import type { BrandVideoDeps } from '@/lib/mcp/brand-videos'
 import { chooseImageBrand, saveImagesUnderBrand, type ImageBrandChoice } from '@/lib/mcp/brand-images'
+import { openBrandImagePieces } from '@/lib/social/brand-image-piece'
 import { startImage, type ImageStart } from '@/lib/mcp/start-media'
 
 function withLine(result: MediaLinkResult, line: string): MediaLinkResult {
@@ -18,7 +19,7 @@ export async function startImageForBrand(
   service: SupabaseClient,
   publisherId: string,
   input: ImageStart & ImageBrandChoice,
-  deps: BrandVideoDeps & { start?: typeof startImage; save?: typeof saveImagesUnderBrand } = {},
+  deps: BrandVideoDeps & { start?: typeof startImage; save?: typeof saveImagesUnderBrand; openPieces?: typeof openBrandImagePieces } = {},
 ): Promise<MediaLinkResult> {
   const { workspaceId, library, ...image } = input
   const brand = await chooseImageBrand(service, publisherId, { workspaceId, library }, deps)
@@ -40,12 +41,14 @@ export async function startImageForBrand(
       `Brand: ${brand.name}. The picture could not be filed under it just now, so it is in your library. Move it with my_brand, workspaceId and fileImages.`,
     )
   }
+  // Each picture's post, so it can be posted from the Ads page, Mission Control and post_it. Best effort.
+  if (saved.length > 0) await (deps.openPieces ?? openBrandImagePieces)(service, brand.workspaceId, saved)
   // A replayed start returns earlier pictures. One already filed under another brand stays there.
   if (saved.length === 0) {
     return withLine(started, `This picture is already filed under another brand, so it stays there. It was not filed under ${brand.name}.`)
   }
   if (saved.length < ids.length) {
-    return withLine(started, `Brand: ${brand.name}. Some of these pictures were already filed under another brand, so they stay there. The others show on ${brand.name}'s Ads page.`)
+    return withLine(started, `Brand: ${brand.name}. Some of these pictures were already filed under another brand, so they stay there. The others show on ${brand.name}'s Ads page, where they can be posted.`)
   }
-  return withLine(started, `Brand: ${brand.name}. ${ids.length === 1 ? 'It shows' : 'They show'} on ${brand.name}'s Ads page.`)
+  return withLine(started, `Brand: ${brand.name}. ${ids.length === 1 ? 'It shows' : 'They show'} on ${brand.name}'s Ads page, where ${ids.length === 1 ? 'it' : 'they'} can be posted.`)
 }

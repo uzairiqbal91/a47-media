@@ -14,14 +14,22 @@ import { ClientPageTitle } from './ClientPageTitle'
  * and post to the brand's own connected accounts (`/api/w/[workspaceId]/ads/[id]/social`). Making ads stays
  * in chat.
  *
- * ENG-2202: below the ads, the pictures made in chat for this brand, to view and download. Pictures cannot
- * be posted from here yet.
+ * ENG-2202: below the ads, the pictures made in chat for this brand, to view, download and post with the same
+ * post box (`/api/w/[workspaceId]/images/[id]/social`). A picture posts to Instagram or TikTok; YouTube takes
+ * no pictures.
  */
 
 const PLATFORM_NAMES: Record<CreatorSocialPlatform, string> = { instagram: 'Instagram', tiktok: 'TikTok', youtube: 'YouTube' }
 const POSTABLE: readonly CreatorSocialPlatform[] = ['instagram', 'tiktok', 'youtube']
+const PICTURE_POSTABLE: readonly CreatorSocialPlatform[] = ['instagram', 'tiktok']
 
-type SocialState = { posts: CreatorVideoSocialPost[] }
+/** What the post box posts: an ad video, or (ENG-2202) a picture. */
+type PostTarget = { kind: 'ad' | 'picture'; id: string }
+
+/** One post on one platform, as both routes report it. */
+type PostRow = Pick<CreatorVideoSocialPost, 'attempt_id' | 'platform' | 'status' | 'url' | 'error_message'>
+
+type SocialState = { posts: PostRow[]; caption?: string; refused?: Array<{ platform: string; error: string }> }
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init)
@@ -35,15 +43,16 @@ function adLabel(ad: BrandAd): string {
   return ad.durationSec ? `Ad · ${when} · ${ad.durationSec}s` : `Ad · ${when}`
 }
 
-function PostPanel({ workspaceId, ad, connectedPlatforms }: { workspaceId: string; ad: BrandAd; connectedPlatforms: string[] }) {
-  const endpoint = `/api/w/${workspaceId}/ads/${ad.id}/social`
-  const available = POSTABLE.filter((platform) => connectedPlatforms.includes(platform))
+function PostPanel({ workspaceId, target, connectedPlatforms }: { workspaceId: string; target: PostTarget; connectedPlatforms: string[] }) {
+  const picture = target.kind === 'picture'
+  const endpoint = picture ? `/api/w/${workspaceId}/images/${target.id}/social` : `/api/w/${workspaceId}/ads/${target.id}/social`
+  const available = (picture ? PICTURE_POSTABLE : POSTABLE).filter((platform) => connectedPlatforms.includes(platform))
   const [platforms, setPlatforms] = useState<CreatorSocialPlatform[]>([])
   const [caption, setCaption] = useState('')
   const [youtubeTitle, setYoutubeTitle] = useState('')
   // TikTok asks the person to choose who sees a post; it starts as only me, as in the personal flow.
   const [tiktokPublic, setTiktokPublic] = useState(false)
-  const [posts, setPosts] = useState<CreatorVideoSocialPost[]>([])
+  const [posts, setPosts] = useState<PostRow[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const uploading = posts.some((post) => post.status === 'uploading')
@@ -51,6 +60,8 @@ function PostPanel({ workspaceId, ad, connectedPlatforms }: { workspaceId: strin
   const refresh = useCallback(async (signal?: AbortSignal) => {
     const data = await requestJson<SocialState>(endpoint, { signal, cache: 'no-store' })
     setPosts(data.posts ?? [])
+    // A picture keeps the caption it was last posted with.
+    if (typeof data.caption === 'string' && data.caption) setCaption((current) => current || data.caption!)
   }, [endpoint])
 
   useEffect(() => {
@@ -68,7 +79,7 @@ function PostPanel({ workspaceId, ad, connectedPlatforms }: { workspaceId: strin
   if (available.length === 0) {
     return (
       <p className="text-sm text-muted-foreground">
-        Connect Instagram, TikTok or YouTube on the <Link href={`/w/${workspaceId}/channels`} className="font-semibold text-foreground underline-offset-4 hover:underline">Channels</Link> page to post this ad.
+        Connect {picture ? 'Instagram or TikTok' : 'Instagram, TikTok or YouTube'} on the <Link href={`/w/${workspaceId}/channels`} className="font-semibold text-foreground underline-offset-4 hover:underline">Channels</Link> page to post this {picture ? 'picture' : 'ad'}.
       </p>
     )
   }
@@ -82,18 +93,28 @@ function PostPanel({ workspaceId, ad, connectedPlatforms }: { workspaceId: strin
   const submit = async () => {
     setBusy(true)
     setError(null)
-    const draft = defaultCreatorVideoSocialDraft(youtubeTitle.trim())
-    draft.caption = caption.trim()
-    draft.platforms = platforms
-    draft.settings.tiktok.privacy = tiktokPublic ? 'PUBLIC_TO_EVERYONE' : 'SELF_ONLY'
+    let body: Record<string, unknown>
+    if (picture) {
+      body = { caption: caption.trim(), platforms, tiktokPublic }
+    } else {
+      const draft = defaultCreatorVideoSocialDraft(youtubeTitle.trim())
+      draft.caption = caption.trim()
+      draft.platforms = platforms
+      draft.settings.tiktok.privacy = tiktokPublic ? 'PUBLIC_TO_EVERYONE' : 'SELF_ONLY'
+      body = { draft, platforms }
+    }
     try {
       const data = await requestJson<SocialState>(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ draft, platforms }),
+        body: JSON.stringify(body),
       })
       setPosts(data.posts ?? [])
       setPlatforms([])
+      const refused = data.refused ?? []
+      if (refused.length > 0) {
+        setError(refused.map((item) => `${PLATFORM_NAMES[item.platform as CreatorSocialPlatform] ?? item.platform}: ${item.error}`).join(' '))
+      }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Could not post. Try again.')
     } finally {
@@ -179,11 +200,11 @@ function pictureLabel(image: BrandImage): string {
   return `Picture · ${when}`
 }
 
-function BrandPictures({ images }: { images: BrandImage[] }) {
+function BrandPictures({ workspaceId, images, canPost, connectedPlatforms }: { workspaceId: string; images: BrandImage[]; canPost: boolean; connectedPlatforms: string[] }) {
   return (
     <section className="space-y-3" aria-labelledby="brand-pictures">
       <h2 id="brand-pictures" className="text-base font-semibold text-foreground">Pictures</h2>
-      <p className="text-sm text-muted-foreground">Pictures made in chat for this brand. Download one to post it yourself.</p>
+      <p className="text-sm text-muted-foreground">Pictures made in chat for this brand. Post one to the brand&apos;s Instagram or TikTok, or download it.</p>
       <ul className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
         {images.map((image) => (
           <li key={image.id} className="space-y-3 rounded-card border border-border bg-card p-4">
@@ -199,6 +220,7 @@ function BrandPictures({ images }: { images: BrandImage[] }) {
                 <Download className="size-4" aria-hidden /> Download
               </a>
             )}
+            {canPost && image.postable && <PostOpener workspaceId={workspaceId} target={{ kind: 'picture', id: image.id }} connectedPlatforms={connectedPlatforms} />}
           </li>
         ))}
       </ul>
@@ -207,16 +229,16 @@ function BrandPictures({ images }: { images: BrandImage[] }) {
 }
 
 /** The post form loads its status only when opened, so the page does not ask for every ad on load. */
-function PostOpener({ workspaceId, ad, connectedPlatforms }: { workspaceId: string; ad: BrandAd; connectedPlatforms: string[] }) {
+function PostOpener({ workspaceId, target, connectedPlatforms }: { workspaceId: string; target: PostTarget; connectedPlatforms: string[] }) {
   const [open, setOpen] = useState(false)
   if (!open) {
     return (
       <Button variant="outline" onClick={() => setOpen(true)}>
-        <Send className="size-4" aria-hidden /> Post this ad
+        <Send className="size-4" aria-hidden /> {target.kind === 'picture' ? 'Post this picture' : 'Post this ad'}
       </Button>
     )
   }
-  return <PostPanel workspaceId={workspaceId} ad={ad} connectedPlatforms={connectedPlatforms} />
+  return <PostPanel workspaceId={workspaceId} target={target} connectedPlatforms={connectedPlatforms} />
 }
 
 export function ClientAds({
@@ -266,12 +288,12 @@ export function ClientAds({
                 </a>
               )}
               {ad.captionNote && <p className="text-sm text-muted-foreground">{ad.captionNote}</p>}
-              {canPost && ad.postable && <PostOpener workspaceId={workspaceId} ad={ad} connectedPlatforms={connectedPlatforms} />}
+              {canPost && ad.postable && <PostOpener workspaceId={workspaceId} target={{ kind: 'ad', id: ad.id }} connectedPlatforms={connectedPlatforms} />}
             </li>
           ))}
         </ul>
       )}
-      {images.length > 0 && <BrandPictures images={images} />}
+      {images.length > 0 && <BrandPictures workspaceId={workspaceId} images={images} canPost={canPost} connectedPlatforms={connectedPlatforms} />}
     </div>
   )
 }

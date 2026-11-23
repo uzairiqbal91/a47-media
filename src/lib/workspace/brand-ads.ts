@@ -6,8 +6,8 @@
  * The file is the ad's captioned version once captions are burned in, the stored clip until then.
  *
  * ENG-2202 — the same page lists the pictures filed under this brand (`listBrandImages`): made in chat
- * with start_image for the brand, or moved in with my_brand fileImages. They can be viewed and
- * downloaded. Posting a picture from here is not built yet: the brand post pipeline is video only.
+ * with start_image for the brand, or moved in with my_brand fileImages. They can be viewed, downloaded
+ * and posted (`/api/w/[workspaceId]/images/[id]/social`, through the Mission Control publisher).
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { CAPTIONS_PENDING_NOTE, captionStorageTarget } from '@/lib/ads/burn-ad-captions'
@@ -141,6 +141,8 @@ export type BrandImage = {
   /** Null when the file is not in our storage (it is then left without links). */
   viewUrl: string | null
   downloadUrl: string | null
+  /** False while the file is not in our storage: posting waits for it. */
+  postable: boolean
 }
 
 type ImageRow = { id: string; created_at: string; publisher_id: string; prompt: string | null; storage_path: string | null }
@@ -177,7 +179,7 @@ export async function listBrandImages(service: SupabaseClient, workspaceId: stri
       viewUrl = view.data?.signedUrl ?? null
       downloadUrl = download.data?.signedUrl ?? null
     }
-    return { id: row.id, createdAt: row.created_at, prompt: row.prompt?.trim() ?? '', viewUrl, downloadUrl }
+    return { id: row.id, createdAt: row.created_at, prompt: row.prompt?.trim() ?? '', viewUrl, downloadUrl, postable: Boolean(path) }
   }))
 }
 

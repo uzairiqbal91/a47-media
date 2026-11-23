@@ -1,7 +1,8 @@
--- ENG-2202 — a chat picture can belong to a brand, as a chat video does (ENG-2136).
+-- ENG-2202 — a chat picture can belong to a brand, as a chat video does (ENG-2136), and be posted from it.
 --
 -- `start_image` and `my_brand fileImages` save the brand on the picture row
--- (`ai_image_generations.client_workspace_id`); the brand's Ads page lists the pictures filed under it.
+-- (`ai_image_generations.client_workspace_id`); the brand's Ads page lists the pictures filed under it
+-- and posts them through the Mission Control publisher (see the unique index at the end).
 --
 -- Additive and nullable: nothing writes or reads the column before this code ships, so applying it
 -- first is safe. NULL means "in the maker's own library", which is every existing row. Not billing.
@@ -56,6 +57,16 @@ DROP TRIGGER IF EXISTS ai_image_generations_block_client_workspace_writes_trg ON
 CREATE TRIGGER ai_image_generations_block_client_workspace_writes_trg
   BEFORE INSERT OR UPDATE ON public.ai_image_generations
   FOR EACH ROW EXECUTE FUNCTION public.ai_image_generations_block_client_workspace_writes();
+
+-- A brand picture is posted as one Mission Control piece (`content_outputs`, content.kind 'agent_media',
+-- content.source_table 'ai_image_generations'), made by src/lib/social/brand-image-piece.ts. One piece
+-- per picture per brand: the publisher's one-post-per-platform claim is per piece, so a second piece for
+-- the same picture could post it twice. A second insert fails here and the code reads the first.
+-- No existing row matches the predicate (nothing wrote this source_table before), so the build cannot
+-- fail on old data, and old code never writes such a row.
+CREATE UNIQUE INDEX IF NOT EXISTS content_outputs_brand_image_piece_uniq
+  ON public.content_outputs (client_workspace_id, (content->>'source_generation_id'))
+  WHERE content->>'kind' = 'agent_media' AND content->>'source_table' = 'ai_image_generations';
 
 -- Verify (expect one row: client_workspace_id | uuid | YES):
 --   SELECT column_name, data_type, is_nullable FROM information_schema.columns

@@ -104,17 +104,20 @@ describe('startImageForBrand', () => {
   it('starts without the brand fields, saves every picture under the brand and names it', async () => {
     const start = vi.fn(async () => ({ ...started, startedIds: [IMAGE, IMAGE_2] }))
     const save = vi.fn(async () => [IMAGE, IMAGE_2])
-    const result = await startImageForBrand(service, USER, { prompt: 'A bottle', count: 2, workspaceId: BRAND }, { ...deps(), start, save })
+    const openPieces = vi.fn(async () => undefined)
+    const result = await startImageForBrand(service, USER, { prompt: 'A bottle', count: 2, workspaceId: BRAND }, { ...deps(), start, save, openPieces })
     expect(start).toHaveBeenCalledWith(USER, { prompt: 'A bottle', count: 2 })
     expect(save).toHaveBeenCalledWith(service, { publisherId: USER, workspaceId: BRAND, ids: [IMAGE, IMAGE_2] })
-    expect(result.text).toMatch(/^Brand: Everflask\. They show on Everflask's Ads page\.\nStarted\./)
+    // Each saved picture's post is opened, so it can be posted from the Ads page and with post_it.
+    expect(openPieces).toHaveBeenCalledWith(service, BRAND, [IMAGE, IMAGE_2])
+    expect(result.text).toMatch(/^Brand: Everflask\. They show on Everflask's Ads page, where they can be posted\.\nStarted\./)
     expect(result.item).toEqual(started.item)
   })
 
   it('the only brand is used when none is named', async () => {
     const save = vi.fn(async () => [IMAGE])
     const result = await startImageForBrand(service, USER, { prompt: 'A bottle' }, {
-      ...deps({ pick: { kind: 'brand', workspaceId: BRAND, name: 'Everflask' } }), start: vi.fn(async () => started), save,
+      ...deps({ pick: { kind: 'brand', workspaceId: BRAND, name: 'Everflask' } }), start: vi.fn(async () => started), save, openPieces: vi.fn(async () => undefined),
     })
     expect(save).toHaveBeenCalledWith(service, { publisherId: USER, workspaceId: BRAND, ids: [IMAGE] })
     expect(result.text).toMatch(/^Brand: Everflask\. It shows/)
@@ -137,7 +140,9 @@ describe('startImageForBrand', () => {
   })
 
   it('a replayed picture already in another brand stays there; a save that failed is reported, not an error', async () => {
-    const elsewhere = await startImageForBrand(service, USER, { prompt: 'A bottle', workspaceId: BRAND }, { ...deps(), start: vi.fn(async () => started), save: vi.fn(async () => []) })
+    const openPieces = vi.fn()
+    const elsewhere = await startImageForBrand(service, USER, { prompt: 'A bottle', workspaceId: BRAND }, { ...deps(), start: vi.fn(async () => started), save: vi.fn(async () => []), openPieces })
+    expect(openPieces).not.toHaveBeenCalled()
     expect(elsewhere.text).toMatch(/^This picture is already filed under another brand/)
     const failed = await startImageForBrand(service, USER, { prompt: 'A bottle', workspaceId: BRAND }, {
       ...deps(), start: vi.fn(async () => started), save: vi.fn(async () => { throw new Error('boom') }),
@@ -189,12 +194,14 @@ describe('fileImagesUnderBrand', () => {
     const deleted = { id: IMAGE_2, status: 'completed', deleted_at: '2026-11-20T00:00:00Z', client_workspace_id: null }
     const { client, query } = imageService([mine, elsewhere, deleted])
     const save = vi.fn(async () => [IMAGE])
+    const openPieces = vi.fn(async () => undefined)
     const missing = '77777777-7777-4777-8777-777777777777'
-    const result = await fileImagesUnderBrand(client, { userId: USER, workspace, ids: [IMAGE, OTHER, IMAGE_2, missing] }, { save })
+    const result = await fileImagesUnderBrand(client, { userId: USER, workspace, ids: [IMAGE, OTHER, IMAGE_2, missing] }, { save, openPieces })
     expect(query.eq).toHaveBeenCalledWith('publisher_id', USER)
     expect(save).toHaveBeenCalledWith(client, { publisherId: USER, workspaceId: BRAND, ids: [IMAGE] })
+    expect(openPieces).toHaveBeenCalledWith(client, BRAND, [IMAGE])
     expect(result.ok).toBe(true)
-    expect(result.text).toContain('Moved 1 picture into Everflask. It shows on its Ads page.')
+    expect(result.text).toContain('Moved 1 picture into Everflask. It shows on its Ads page, where it can be posted.')
     expect(result.text).toContain(`${OTHER} is already filed under another brand`)
     expect(result.text).toContain(`${IMAGE_2} is not a picture in your library.`)
     expect(result.text).toContain(`${missing} is not a picture in your library.`)
@@ -202,7 +209,7 @@ describe('fileImagesUnderBrand', () => {
 
   it('a picture filed elsewhere between the read and the write stays there', async () => {
     const { client } = imageService([{ id: IMAGE, status: 'completed', deleted_at: null, client_workspace_id: null }])
-    const result = await fileImagesUnderBrand(client, { userId: USER, workspace, ids: [IMAGE] }, { save: vi.fn(async () => []) })
+    const result = await fileImagesUnderBrand(client, { userId: USER, workspace, ids: [IMAGE] }, { save: vi.fn(async () => []), openPieces: vi.fn(async () => undefined) })
     expect(result.ok).toBe(false)
     expect(result.text).toContain('already filed under another brand')
     expect(result.text).toMatch(/Nothing was changed\.$/)

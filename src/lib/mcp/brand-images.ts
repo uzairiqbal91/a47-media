@@ -5,7 +5,8 @@
  * with the video chooser (`chooseVideoBrand` with `media: 'image'`) before anything is charged: the only
  * brand is used and named, several are asked about, a locked brand is refused, and `library: true` keeps a
  * picture in the person's own library. The picture is then saved with the brand
- * (`ai_image_generations.client_workspace_id`), so it shows on the brand's Ads page.
+ * (`ai_image_generations.client_workspace_id`), so it shows on the brand's Ads page, and its post is
+ * opened (`openBrandImagePieces`), so it can be posted there, in Mission Control and with post_it.
  *
  * Only the server writes that column: migration 20261123_06 refuses it from a signed-in session, so a
  * person cannot put a picture into a brand they cannot open by writing their own row.
@@ -16,6 +17,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { z } from 'zod'
 import { chooseVideoBrand, type BrandVideoDeps, type VideoBrand } from '@/lib/mcp/brand-videos'
+import { openBrandImagePieces } from '@/lib/social/brand-image-piece'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 
 export const MAX_FILED_IMAGES = 10
@@ -27,7 +29,7 @@ export const imageBrandFields = {
 
 export type ImageBrandChoice = { workspaceId?: string; library?: boolean }
 
-export const BRAND_IMAGE_LINE = 'For a brand, pass its workspaceId: the picture is saved under that brand and shows on its Ads page. With none, this account\'s only brand is used and named, or the reply asks which brand when there are several; nothing is charged until it is answered. library: true keeps a picture in the person\'s own library.'
+export const BRAND_IMAGE_LINE = 'For a brand, pass its workspaceId: the picture is saved under that brand and shows on its Ads page, where it can be posted. With none, this account\'s only brand is used and named, or the reply asks which brand when there are several; nothing is charged until it is answered. library: true keeps a picture in the person\'s own library.'
 
 /** Which brand a chat picture is for, by the same rules as a video. Free: nothing is charged here. */
 export function chooseImageBrand(
@@ -72,7 +74,7 @@ const FAILED_STATUSES = new Set(['failed', 'cancelled', 'canceled'])
 export async function fileImagesUnderBrand(
   service: SupabaseClient,
   input: { userId: string; workspace: { id: string; name: string; onboarding_status: string | null; is_personal?: boolean | null }; ids: string[] },
-  deps: { save?: typeof saveImagesUnderBrand } = {},
+  deps: { save?: typeof saveImagesUnderBrand; openPieces?: typeof openBrandImagePieces } = {},
 ): Promise<{ ok: boolean; text: string; isError?: boolean }> {
   const { userId, workspace } = input
   const ids = [...new Set(input.ids)]
@@ -109,6 +111,7 @@ export async function fileImagesUnderBrand(
     try {
       const saved = new Set(await (deps.save ?? saveImagesUnderBrand)(service, { publisherId: userId, workspaceId: workspace.id, ids: movable }))
       filed = saved.size
+      await (deps.openPieces ?? openBrandImagePieces)(service, workspace.id, [...saved])
       // Filed under another brand between the read and the write: it stays there.
       for (const id of movable) if (!saved.has(id)) problems.push(`${id} is already filed under another brand, so it was not moved.`)
     } catch (saveError) {
@@ -118,7 +121,7 @@ export async function fileImagesUnderBrand(
   }
   const lines: string[] = []
   if (filed > 0) {
-    lines.push(`Moved ${filed === 1 ? '1 picture' : `${filed} pictures`} into ${workspace.name}. ${filed === 1 ? 'It shows' : 'They show'} on its Ads page.`)
+    lines.push(`Moved ${filed === 1 ? '1 picture' : `${filed} pictures`} into ${workspace.name}. ${filed === 1 ? 'It shows' : 'They show'} on its Ads page, where ${filed === 1 ? 'it' : 'they'} can be posted.`)
   }
   lines.push(...problems)
   return filed > 0 ? { ok: true, text: lines.join('\n') } : { ok: false, text: `${lines.join('\n')} Nothing was changed.` }

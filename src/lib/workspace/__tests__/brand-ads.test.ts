@@ -119,6 +119,7 @@ describe('listBrandImages (ENG-2202)', () => {
     expect(images).toEqual([{
       id: 'img-12345678', createdAt: '2026-11-23T10:00:00Z', prompt: 'A bottle on a desk',
       viewUrl: `https://signed/${OWNER}/img-1.webp`, downloadUrl: `https://signed/${OWNER}/img-1.webp?download=picture-img-1234.webp`,
+      postable: true,
     }])
   })
 
@@ -127,6 +128,6 @@ describe('listBrandImages (ENG-2202)', () => {
     expect(brandImageFilePath({ publisher_id: OWNER, storage_path: `${OWNER}/../x.png` })).toBeNull()
     expect(brandImageFilePath({ publisher_id: OWNER, storage_path: null })).toBeNull()
     const [unsaved] = await listBrandImages(db([image({ storage_path: null })]).client, BRAND)
-    expect(unsaved).toMatchObject({ viewUrl: null, downloadUrl: null })
+    expect(unsaved).toMatchObject({ viewUrl: null, downloadUrl: null, postable: false })
   })
 })

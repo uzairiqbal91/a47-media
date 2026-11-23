@@ -53,7 +53,7 @@ export type McpDeskToolName = (typeof MCP_DESK_TOOLS)[number]['name']
 
 /** Shown in Settings and in the downloadable skill. The MCP route must register these names. */
 export const MCP_PUBLIC_TOOLS = [
-  { name: 'start_image', line: `Makes one image. A prompt alone uses the usual picture. ${MCP_IMAGE_PRICE_LINE}. Optional references are library image ids. workspaceId saves it under that brand, where it shows on the brand's Ads page; with several brands and none named, it asks which.` },
+  { name: 'start_image', line: `Makes one image. A prompt alone uses the usual picture. ${MCP_IMAGE_PRICE_LINE}. Optional references are library image ids. workspaceId saves it under that brand, where it can be posted from the brand's Ads page; with several brands and none named, it asks which.` },
   { name: 'list_video_models', line: 'Lists video models. Free. A plain video request does not need this list.' },
   { name: 'estimate_video_cost', line: 'Quotes one video in one line and returns confirmedUsageCents. Free.' },
   { name: 'start_video', line: `A prompt alone is Kling 3.0, ${MCP_VIDEO.seconds}s, 720p, 16:9, silent. ${MCP_VIDEO_PRICE_LINE}. Any other option needs confirmedUsageCents. workspaceId files it under that brand, where it can be posted; with several brands and none named, it asks which.` },
