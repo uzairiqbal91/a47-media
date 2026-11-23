@@ -11,6 +11,7 @@ import {
   AUTO_REMAKE_SPEND_CAP_CENTS,
   BRIEF_FIX_CHECKS,
   MAX_REMAKES,
+  SAME_INPUT_CHECKS,
   autoCheckLine,
   autoCheckMode,
   autoCheckLineFor,
@@ -439,6 +440,34 @@ describe('the re-check rules', () => {
     expect(String(h.db.remakeRows[0].input.prompt)).not.toContain('offer:')
     expect(h.db.rows.get(AD)!.remakes).toBe(1)
     expect(h.db.rows.get(AD)!.flag_reason).toMatch(/offer failed/)
+  })
+
+  it('a 6 second staff ad that fails only on length is flagged with 0 remakes (ENG-2228)', async () => {
+    const short = (): AdReview => ({
+      ...review(['length']),
+      durationSeconds: 6,
+      checks: { ...review(['length']).checks, length: { pass: false, reason: '6s is shorter than 9–60s for tiktok.' } },
+    })
+    const h = harness({ reviews: () => short() })
+    h.db.add({ start_input: { prompt: 'A coffee ad.', model: 'seedance-2-5', duration: 6 } })
+    expect(await runToEnd(h)).toEqual(['flagged'])
+    expect(h.starts).toEqual([])
+    expect(h.db.remakeRows).toEqual([])
+    const row = h.db.rows.get(AD)!
+    expect(row.remakes).toBe(0)
+    expect(row.spent_cents).toBe(usageCents(0.006))
+    expect(row.flag_reason).toMatch(/length failed: a remake keeps the same length/)
+    expect(h.alerts.map((alert) => alert.kind)).toEqual([AUTO_CHECK_ALERT])
+    expect(SAME_INPUT_CHECKS).toEqual(['length'])
+  })
+
+  it('length next to a fixable fail is still flagged with 0 remakes: the remake would fail length again (ENG-2228)', async () => {
+    const h = harness({ reviews: () => review(['length', 'hook']) })
+    h.db.add()
+    expect(await runToEnd(h)).toEqual(['flagged'])
+    expect(h.starts).toEqual([])
+    expect(h.db.rows.get(AD)!.remakes).toBe(0)
+    expect(h.db.rows.get(AD)!.flag_reason).toMatch(/length failed/)
   })
 
   it('keeps the prompt within the 5000-character limit', () => {
