@@ -9,7 +9,7 @@
 type Row = Record<string, unknown>
 
 interface Filter {
-  kind: 'eq' | 'in' | 'like' | 'is' | 'gte' | 'lt'
+  kind: 'eq' | 'in' | 'like' | 'is' | 'gte' | 'gt' | 'lt'
   column: string
   value: unknown
 }
@@ -29,6 +29,7 @@ function matches(row: Row, filter: Filter): boolean {
     }
     case 'gte': return String(value ?? '') >= String(filter.value ?? '')
     case 'lt': return String(value ?? '') < String(filter.value ?? '')
+    case 'gt': return Number(value) > Number(filter.value)
   }
 }
 
@@ -110,6 +111,7 @@ class Query implements PromiseLike<{ data: unknown; error: unknown; count?: numb
   is(column: string, value: unknown) { this.filters.push({ kind: 'is', column, value }); return this }
   gte(column: string, value: unknown) { this.filters.push({ kind: 'gte', column, value }); return this }
   lt(column: string, value: unknown) { this.filters.push({ kind: 'lt', column, value }); return this }
+  gt(column: string, value: unknown) { this.filters.push({ kind: 'gt', column, value }); return this }
   order() { return this }
   contains() { return this }
   limit() { return this }

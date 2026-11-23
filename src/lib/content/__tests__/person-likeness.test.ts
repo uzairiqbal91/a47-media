@@ -29,12 +29,12 @@ vi.mock('@/lib/ai/seedream', async (importOriginal) => ({
 }))
 
 import { checkedPictureNoteAsset, resolveAiAsset } from '../render-html-carousel'
-import { requestedLikenessNames, unconfirmedNoteNames, wordsLikenessNames } from '../carousel-subject-requirement'
+import { carouselSubjectCandidatePhrases, deriveCarouselSubjectRequirements, foldPersonAliases, requestedLikenessNames, unconfirmedNoteNames, wordsLikenessNames } from '../carousel-subject-requirement'
 import { rescueSlidePicture, stockPhotoAllowed } from '../carousel-rescue-picture'
 import { isNamedPersonSlideAsset, personLikenessOf, pictureNoteCleared } from '../carousel-render-contract'
 import { noContentPictureRule } from '../carousel-ai-reference-prompt'
 import { photoArtworkPromptRules } from '../carousel-photo-window-render'
-import { AI_PERSON_LIKENESS_CODE, personLikenessNames, personLikenessRule } from '../no-photo-picture-subject'
+import { AI_PERSON_LIKENESS_CODE, personLikenessClosingNote, personLikenessNames, personLikenessRule } from '../no-photo-picture-subject'
 import { aiPictureCaptionLines, AI_PICTURE_CAPTION_LINE } from '../photo-credits'
 import { aiImageLabelBox, composedSlideLabelAvoid, stampAiImageLabel } from '../ai-image-label'
 
@@ -318,5 +318,97 @@ describe('ENG-2231 — every likeness on a composed slide is labelled', () => {
     expect(likenessLabelApplies({ resolvedImageUrl: url, personLikeness: { names: ['A'], depiction: 'drawn' }, photoDropped: true })).toBe(false)
     expect(likenessLabelApplies({ resolvedImageUrl: url })).toBe(false)
     expect(likenessLabelApplies({ personLikeness: { names: ['A'], depiction: 'drawn' } })).toBe(false)
+  })
+})
+
+describe('ENG-2231 staging (piece bc6c5798) — a slide whose own words name a person gets the likeness', () => {
+  const input = {
+    articleTitle: 'Eight bridges planned for Al Ittihad Road at Al Nahda',
+    articleSummary: 'The UAE Ministry of Energy and Infrastructure plans eight bridges on Al Ittihad Road (E11) at Al Nahda.',
+    slides: [
+      { position: 1, headline: 'Eight bridges planned for Al Ittihad Road at Al Nahda', body: '' },
+      // A chat-written slide: the headline is only the name, and the research never names him.
+      { position: 2, headline: 'Mattar Al Tayer', body: 'He is Dubai RTA Director-General. The Al Nahda bridge upgrade is a UAE Ministry of Energy and Infrastructure project.' },
+    ],
+  }
+  const kinds = { 'mattar al tayer': 'person', 'dubai rta director-general': 'person', 'al nahda': 'place' } as never
+
+  it('a name-only headline is offered to the classifier, after every other phrase', () => {
+    const phrases = carouselSubjectCandidatePhrases(input)
+    expect(phrases[phrases.length - 1]).toBe('Mattar Al Tayer')
+  })
+
+  it("a classified person in the slide's words is a likeness, corroborated or not; a role is not", () => {
+    const [cover, slide2] = deriveCarouselSubjectRequirements({ ...input, entityKinds: kinds })
+    expect(wordsLikenessNames(slide2)).toEqual(['Mattar Al Tayer'])
+    expect(wordsLikenessNames(cover)).toEqual([])
+    // Real photo first: he is the slide's named person, so the photo desk searches for him and verifies his face.
+    expect(slide2.kind).toBe('named_person')
+    expect(slide2.identityEntities).toContain('Mattar Al Tayer')
+    expect(slide2.protectedEntities).toContain('Mattar Al Tayer')
+    expect(slide2.identityEntities).not.toContain('Dubai RTA Director-General')
+    expect(slide2.reasonCodes).toContain('requires_named_person_photo')
+  })
+
+  it('without the classifier, or when it did not say person, nothing is drawn', () => {
+    const [, noKinds] = deriveCarouselSubjectRequirements(input)
+    expect(wordsLikenessNames(noKinds)).toEqual([])
+    const [, unsure] = deriveCarouselSubjectRequirements({ ...input, entityKinds: { 'mattar al tayer': 'unsure' } as never })
+    expect(wordsLikenessNames(unsure)).toEqual([])
+  })
+
+  it('a title-case headline that is not a name offers nothing', () => {
+    const phrases = carouselSubjectCandidatePhrases({ ...input, slides: [{ position: 1, headline: 'Eight Bridges Planned For Al Nahda', body: '' }] })
+    expect(phrases).not.toContain('Eight Bridges Planned For Al Nahda')
+  })
+})
+
+describe('ENG-2231 staging (piece 3c622e35 slide 2) — one person, however many forms of their name', () => {
+  // Stored on staging: the slide's words and the deck's classification.
+  const input = {
+    articleTitle: '8 bridges planned for Al Ittihad Road at Al Nahda, plus 4.5 km of service roads',
+    slides: [
+      { position: 1, headline: '8 bridges planned for Al Ittihad Road at Al Nahda, plus 4.5 km of service roads', body: '' },
+      { position: 2, headline: 'Mattar Al Tayer’s RTA connection', body: 'Al Tayer is Dubai RTA’s Director-General. The federal Ministry of Energy and Infrastructure issued the Al Nahda tender.' },
+    ],
+  }
+  const kinds = { 'dubai': 'place', 'energy': 'other', 'al nahda': 'place', 'al tayer': 'person', 'ministry': 'organization', 'dubai rta': 'organization', 'al ittihad road': 'place', 'mattar al tayer': 'person' } as never
+
+  it('the surname is folded into the full name: one likeness, not two', () => {
+    const [, slide2] = deriveCarouselSubjectRequirements({ ...input, entityKinds: kinds })
+    // Staging recorded ["Mattar Al Tayer", "Al Tayer"].
+    expect(slide2.personEntities).toEqual(expect.arrayContaining(['Mattar Al Tayer', 'Al Tayer']))
+    expect(wordsLikenessNames(slide2)).toEqual(['Mattar Al Tayer'])
+  })
+
+  it('folds only a surname form into the longer name, and keeps different people apart', () => {
+    expect(foldPersonAliases(['Al Tayer', 'Mattar Al Tayer'])).toEqual(['Mattar Al Tayer'])
+    expect(foldPersonAliases(['Mattar Al Tayer', 'Saeed Al Tayer', 'Al Tayer'])).toEqual(['Mattar Al Tayer', 'Saeed Al Tayer'])
+    expect(foldPersonAliases(['Elon Musk', 'Jensen Huang'])).toEqual(['Elon Musk', 'Jensen Huang'])
+    expect(foldPersonAliases(['Musk', 'Elon Musk'])).toEqual(['Elon Musk'])
+    // Review (PR #2661): words held in another order, a suffix the shorter name lacks, or a middle initial are
+    // different people.
+    expect(foldPersonAliases(['Sheikh Mohammed', 'Mohammed bin Salman'])).toEqual(['Sheikh Mohammed', 'Mohammed bin Salman'])
+    expect(foldPersonAliases(['Donald Trump', 'Donald Trump Jr'])).toEqual(['Donald Trump', 'Donald Trump Jr'])
+    expect(foldPersonAliases(['George Bush', 'George W Bush'])).toEqual(['George Bush', 'George W Bush'])
+    expect(foldPersonAliases(['Mattar Al Tayer', 'Saeed Al Tayer'])).toEqual(['Mattar Al Tayer', 'Saeed Al Tayer'])
+  })
+
+  it('the same name twice is kept once, as first written', () => {
+    expect(foldPersonAliases(['Elon  Musk', 'elon musk', 'Elon Musk'])).toEqual(['Elon Musk'])
+    expect(foldPersonAliases(['Mattar AL Tayer', 'Mattar Al Tayer'])).toEqual(['Mattar AL Tayer'])
+  })
+
+  it('a picture note naming the full name and the surname asks for one person', () => {
+    expect(requestedLikenessNames('A portrait of Mattar Al Tayer. Al Tayer at the RTA podium.', kinds)).toEqual(['Mattar Al Tayer'])
+  })
+
+  it('the prompt says exactly one person per distinct name', () => {
+    expect(personLikenessRule(['Mattar Al Tayer'], 'drawn')).toContain('Exactly ONE person: Mattar Al Tayer')
+    expect(personLikenessClosingNote(['Mattar Al Tayer'], 'photo_real', false)).toContain('Never a second person')
+    expect(personLikenessRule(['Elon Musk', 'Jensen Huang'], 'photo_real')).toContain('Exactly 2 people, one each: Elon Musk and Jensen Huang')
+    // No line beside the count invites anyone else in.
+    expect(personLikenessRule(['Mattar Al Tayer'], 'photo_real')).not.toContain('Anyone else')
+    expect(personLikenessClosingNote(['Mattar Al Tayer'], 'drawn', false)).not.toContain('Anyone else')
   })
 })

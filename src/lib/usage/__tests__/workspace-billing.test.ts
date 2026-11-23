@@ -9,6 +9,7 @@ import {
   chargeWorkspaceUsage,
   currentWindowStart,
   decideWorkspaceBilling,
+  lowerA47AgentToolRecord,
   noteWorkspaceOutOfUsage,
   outOfUsageMessage,
   recordStaffConfirmedTurn,
@@ -284,6 +285,42 @@ describe('agent tools bill the workspace, not the acting human', () => {
     expect(charged.ok && charged.charge).toMatchObject({ paidBy: 'a47', a47Reason: 'staff_confirmed', chargedTo: null })
     expect(db.left['staff-limited']).toBe(600)
     expect(db.left['client-1']).toBe(0)
+  })
+})
+
+describe('ENG-2123 — lowering an A47-paid tool record', () => {
+  const recorded = (db: BillingFakeDb, dedupeId: string) =>
+    db.rows('workspace_usage_events').find((r) => r.dedupe_key === `tool:${dedupeId}`)?.cents
+
+  it('a caption-only watch A47 paid for is recorded at 21¢, not 34¢; never raised', async () => {
+    const db = new BillingFakeDb()
+    seedWorkspace(db, { billing_publisher_id: null })
+    const dedupeId = '00000000-0000-4000-8000-000000000021'
+    const charged = await chargeAgentTool(db as never, {
+      workspaceId: 'ws-1', actorUserId: 'staff-owner', kind: 'watch_video', cents: 34, dedupeId, description: 'watch',
+    })
+    expect(charged.ok && charged.charge).toMatchObject({ paidBy: 'a47' })
+    expect(recorded(db, dedupeId)).toBe(34)
+    if (!charged.ok) throw new Error('not charged')
+
+    await lowerA47AgentToolRecord(db as never, { charge: charged.charge, workspaceId: 'ws-1', dedupeId, cents: 21 })
+    expect(recorded(db, dedupeId)).toBe(21)
+    await lowerA47AgentToolRecord(db as never, { charge: charged.charge, workspaceId: 'ws-1', dedupeId, cents: 30 })
+    expect(recorded(db, dedupeId)).toBe(21)
+  })
+
+  it('a client-paid watch keeps its record (its credit refund lowers what the client paid)', async () => {
+    const db = new BillingFakeDb()
+    seedWorkspace(db)
+    setUsage(db, 'client-1', { limit: 375, used: 0, extra: 0 })
+    const dedupeId = '00000000-0000-4000-8000-000000000022'
+    const charged = await chargeAgentTool(db as never, {
+      workspaceId: 'ws-1', actorUserId: 'staff-actor', kind: 'watch_video', cents: 34, dedupeId, description: 'watch',
+    })
+    if (!charged.ok) throw new Error('not charged')
+    expect(charged.charge.paidBy).toBe('client')
+    await lowerA47AgentToolRecord(db as never, { charge: charged.charge, workspaceId: 'ws-1', dedupeId, cents: 21 })
+    expect(recorded(db, dedupeId)).toBe(34)
   })
 })
 

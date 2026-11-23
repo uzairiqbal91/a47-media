@@ -28,12 +28,14 @@ function status(over: Partial<BillingStatus> = {}): BillingStatus {
     subscribedPlan: null,
     planState: 'none',
     currentPeriodEnd: null,
+    billingInterval: null,
     cancelAtPeriodEnd: false,
     hasCustomer: false,
     isStaff: false,
     canBuyExtraUsage: false,
     extraCents: 660,
     nextExpiry: null,
+    wallOffer: null,
     autoReload: { enabled: false, monthlyCapCents: 10_000, spentThisMonthCents: 0, disabledReason: null },
     ...over,
   }
@@ -64,9 +66,45 @@ describe('BillingTab — no plan yet', () => {
       const card = within(plans).getByText(label).closest('button')!
       expect(card).toHaveTextContent(price)
       expect(card).toHaveTextContent(`About ${times}× the usage of Free`)
-      expect(card).not.toHaveTextContent(/a week/)
+      expect(card).not.toHaveTextContent(/\$[\d.]+ (of usage )?a week/)
     }
     expect(screen.getByText('a little usage every week', { exact: false })).toBeInTheDocument()
+    // ENG-2251: each card says what the plan makes, from the pricing page's examples.
+    expect(within(plans).getByText('Editor').closest('button')!).toHaveTextContent('About 37 images or 11 short videos a week')
+    expect(screen.getByRole('link', { name: 'Compare plans' })).toHaveAttribute('href', '/pricing')
+  })
+
+  it('shows the wall offer and checks out Editor with it (ENG-2255)', async () => {
+    billing = status({ wallOffer: { endsAt: new Date(Date.now() + 10 * 3_600_000).toISOString() } })
+    fetchMock.mockImplementation(async (url: string) => (url === '/api/billing' ? json(billing) : json({ url: 'https://checkout.stripe.com/x' })))
+    render(<BillingTab />)
+    expect(await screen.findByText(/50% off your first month of Editor: \$24\.50, then \$49\/month\./)).toBeInTheDocument()
+    expect(screen.getByText(/Ends in 10 hours/)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Pick Editor' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Continue to secure payment — $24.50 first month' }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/checkout/session', expect.objectContaining({
+      body: JSON.stringify({ kind: 'plan', plan: 'editor', offer: 'wall' }),
+    })))
+  })
+
+  it('switches the plan cards and checkout to yearly (ENG-2257)', async () => {
+    render(<BillingTab />)
+    const plans = await screen.findByRole('list', { name: 'Plans' })
+    await userEvent.click(screen.getByRole('radio', { name: 'Yearly · 2 months free' }))
+    expect(within(plans).getByText('Editor').closest('button')!).toHaveTextContent('$490 /year')
+    await userEvent.click(within(plans).getByRole('button', { name: /Editor/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'Continue to secure payment — $490/year' }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/checkout/session', expect.objectContaining({
+      body: JSON.stringify({ kind: 'plan', plan: 'editor', interval: 'year' }),
+    })))
+  })
+
+  it('picks the plan a See plans link names (ENG-2251)', async () => {
+    search.value = 'tab=billing&plan=editor'
+    render(<BillingTab />)
+    const plans = await screen.findByRole('list', { name: 'Plans' })
+    expect(within(plans).getByText('Editor').closest('button')!).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Continue to secure payment — $49/month' })).toBeInTheDocument()
   })
 
   it('shows this week as a % bar and extra usage in dollars, with no weekly dollar amount (ENG-1637)', async () => {

@@ -870,8 +870,34 @@ async function captionLook(client: SupabaseClient, row: Pick<CaptionRow, 'publis
   }
 }
 
+/** The offer as a case-insensitive pattern that tolerates any run of spaces. */
+function offerPattern(offer: string): string {
+  return offer.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+')
+}
+
 /**
- * The end card: the record's product and offer, the cta (saved, else the last cta beat), the handle and logo.
+ * The cta line without the offer, since the offer already has its own line on the end card (ENG-2007).
+ * The plan's cta beat often repeats it: "20% off this week. Shop now." becomes "Shop now.".
+ * Only an offer that stands as its own sentence or clause is taken out. "Get 20% off this week"
+ * keeps it, since taking it out would leave "Get"; `planEndCard` drops the offer line instead.
+ */
+export function ctaWithoutOffer(cta: string | undefined, offer: string | undefined): string | undefined {
+  const offerText = offer?.trim()
+  if (!cta || !offerText) return cta
+  const clause = new RegExp(`(^|[.!?,:;–—-])\\s*${offerPattern(offerText)}(?=\\s*(?:[.!?,:;–—-]|$))[\\s.!?,:;–—-]*`, 'gi')
+  const left = cta
+    .replace(clause, '$1 ')
+    .replace(/^[\s.!?,:;–—-]+/, '')
+    .replace(/[\s,:;–—-]+$/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return left || undefined
+}
+
+/**
+ * The end card: the record's product and offer, the cta (saved, else the last cta beat, minus the offer), the handle and logo.
+ * When the offer sits inside the cta's sentence, the cta carries it and the offer line is left off,
+ * so the offer still shows once.
  * Left off when it would take the ad past 30 s, so the file still passes check_ad's length check.
  */
 export function planEndCard(
@@ -882,11 +908,14 @@ export function planEndCard(
   if (record.noEndCard || !clipSec) return null
   if (clipSec + END_CARD_SECONDS > END_CARD_MAX_AD_SECONDS) return null
   const ctaBeat = [...record.beats].reverse().find((beat) => beat.role === 'cta')
+  const offer = record.endCard?.offer
+  const cta = ctaWithoutOffer(record.endCard?.cta ?? ctaBeat?.text, offer)
+  const ctaHasOffer = Boolean(cta && offer?.trim() && new RegExp(offerPattern(offer.trim()), 'i').test(cta))
   const card: EndCardPlan = {
     startSec: clipSec,
     product: record.endCard?.product,
-    offer: record.endCard?.offer,
-    cta: record.endCard?.cta ?? ctaBeat?.text,
+    offer: ctaHasOffer ? undefined : offer,
+    cta,
     handle: look.handle,
     hasLogo: Boolean(look.logo && logoExtension(look.logo)),
   }

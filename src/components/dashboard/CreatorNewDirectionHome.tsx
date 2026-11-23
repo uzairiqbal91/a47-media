@@ -20,6 +20,9 @@ import {
 } from '@/lib/dashboard/home-generate'
 import { useOptionalCreditBalance } from '@/components/credits/credit-balance-context'
 import { freeVideoChoice, shareOfWeekLabel } from '@/lib/usage/free-first-video'
+import { STARTER_IDEAS } from '@/lib/onboarding/starter-ideas'
+import { PLAN_WEEKLY_LIMIT_CENTS } from '@/lib/usage/prices'
+import { Chip } from '@/components/ui/chip'
 import Link from 'next/link'
 import { EXAMPLE_MEDIA, EXAMPLES } from '@/components/landing/landing-data'
 import {
@@ -218,6 +221,7 @@ function HomeSections({ starters, ugc, publishedCards, onSelectItem, onRecreateI
 export function CreatorNewDirectionHome({
   publishedCards = [],
   publishedCardsPromise,
+  soundSceneEnabled = false,
 }: {
   soundSceneEnabled?: boolean
   soundSceneTimingEnabled?: boolean
@@ -232,11 +236,21 @@ export function CreatorNewDirectionHome({
   const [outOfUsage, setOutOfUsage] = useState(false)
   const [result, setResult] = useState<HomeGenerateSuccess | null>(null)
   const [heroType, setHeroType] = useState<HeroType>('video')
+  const [heroPrompt, setHeroPrompt] = useState('')
   // ENG-2249: a free user's video is one their week can pay for, and they see its share first.
   const usage = useOptionalCreditBalance()?.usage ?? null
   const freeVideo = freeVideoChoice(usage)
   const videoChoice = homeVideoChoice(freeVideo)
   const videoShare = freeVideo && usage ? shareOfWeekLabel(freeVideo.cents, usage) : null
+  // ENG-2250: one-tap ideas that fill the prompt, for a new free user who hasn't made anything.
+  // "New" = still in the first-week allowance (ENG-2254: a bigger limit than a normal free week);
+  // this week's spend alone resets every week, so it would show returning users the ideas again.
+  const isNewFreeUser = Boolean(usage && !usage.isStaff && usage.plan === 'free'
+    && usage.usedCents === 0 && usage.weeklyLimitCents > PLAN_WEEKLY_LIMIT_CENTS.free)
+  const ideasMode = heroType === 'audio' ? 'voice' : heroType
+  const starterIdeas = isNewFreeUser && !result && (ideasMode !== 'voice' || soundSceneEnabled)
+    ? STARTER_IDEAS[ideasMode]
+    : []
   const submittingRef = useRef(false)
   const starters = STARTER_CLIPS
   const ugc = UGC_CLIPS
@@ -300,11 +314,28 @@ export function CreatorNewDirectionHome({
           labelledBy={HERO_TITLE_ID}
           onCreate={createFromHero}
           busy={submitting}
+          value={heroPrompt}
+          onValueChange={setHeroPrompt}
+          type={heroType}
           onTypeChange={setHeroType}
           helperText={heroType === 'video' && videoShare
             ? `${videoShare}. Create saves it to Library. You stay on Home.`
             : 'Create saves it to Library. You stay on Home.'}
         />
+        {starterIdeas.length > 0 && (
+          <div className="mx-auto mt-4 flex w-full max-w-[856px] flex-wrap items-center gap-2">
+            <span id="home-starter-ideas" className="type-label-md text-stage-muted">Try one of these</span>
+            <ul role="list" aria-labelledby="home-starter-ideas" className="flex flex-wrap gap-2">
+              {starterIdeas.map((idea) => (
+                <li key={idea.label}>
+                  <Chip kind="filter-stage" title={idea.prompt} onClick={() => setHeroPrompt(idea.prompt)}>
+                    {idea.label}
+                  </Chip>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
       </HomeHero>
 
       {(submitting || error || result) && (

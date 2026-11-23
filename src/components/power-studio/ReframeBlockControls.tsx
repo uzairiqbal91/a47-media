@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import Link from 'next/link'
 import type { Edge } from '@xyflow/react'
 import { Loader2 } from 'lucide-react'
-import { USAGE_BILLING_HREF } from '@/components/usage/UsageMeter'
+import { useMoreUsageLink } from '@/components/usage/use-more-usage-link'
 import {
   useReframeJob,
   type ReframeQuote,
@@ -536,6 +536,7 @@ export function ReframeInspectorFields({
   fieldClassName: string
   onPatch: (partial: Partial<PowerNodeData>) => void
 }) {
+  const moreUsage = useMoreUsageLink()
   const choice = reframeChoiceOf(data)
   const choiceKey = JSON.stringify({ ...choice, prompt: choice.mode === 'crop_follow' ? choice.prompt : '' })
   const running = data.status === 'running'
@@ -840,8 +841,8 @@ export function ReframeInspectorFields({
             </span>
           </PlainButton>
         ) : quote && short ? (
-          <Link href={USAGE_BILLING_HREF} className={runButtonClass}>
-            <span>Add extra usage</span>
+          <Link href={moreUsage.href} className={runButtonClass}>
+            <span>{moreUsage.label}</span>
             <span className="text-sm opacity-90">{formatUsageDollars(quote.cents)}</span>
           </Link>
         ) : quote ? (

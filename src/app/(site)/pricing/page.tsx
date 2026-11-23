@@ -1,7 +1,7 @@
 import type { Metadata } from 'next'
 import { notFound } from 'next/navigation'
 import { PricingExplorer } from '@/components/pricing/PricingExplorer'
-import { META, FAQ, PLANS, MISSION_CONTROL, STUDIO, EVERY_PLAN_INCLUDES } from '@/components/pricing/pricing-content'
+import { META, FAQ, PLANS, MISSION_CONTROL, STUDIO, EVERY_PLAN_INCLUDES, yearlyPrice } from '@/components/pricing/pricing-content'
 import { NOT_FOUND_METADATA } from '@/components/site/not-found-content'
 import { isPricingPageEnabled } from '@/lib/site/pricing-page'
 import '@/components/pricing/pricing.css'
@@ -40,7 +40,13 @@ function JsonLd() {
         priceCurrency: 'USD',
         url: `${SITE}/pricing`,
         ...(p.price > 0
-          ? { priceSpecification: { '@type': 'UnitPriceSpecification', price: String(p.price), priceCurrency: 'USD', billingDuration: 'P1M', unitText: 'MONTH' } }
+          ? {
+              // ENG-2257: monthly, and yearly at 2 months free.
+              priceSpecification: [
+                { '@type': 'UnitPriceSpecification', price: String(p.price), priceCurrency: 'USD', billingDuration: 'P1M', unitText: 'MONTH' },
+                { '@type': 'UnitPriceSpecification', price: String(yearlyPrice(p)), priceCurrency: 'USD', billingDuration: 'P1Y', unitText: 'YEAR' },
+              ],
+            }
           : {}),
       })),
     },

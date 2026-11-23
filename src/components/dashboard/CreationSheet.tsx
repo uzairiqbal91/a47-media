@@ -5,6 +5,9 @@ import { AlertCircle, Plus } from 'lucide-react'
 import { BottomSheet } from '@/components/dashboard/BottomSheet'
 import type { SubmitResult } from '@/lib/dashboard/submit-result'
 import { PlainButton } from '@/components/ui/plain-button'
+import Link from 'next/link'
+import { OUT_OF_USAGE_CODE } from '@/lib/billing/upgrade'
+import { useMoreUsageLink } from '@/components/usage/use-more-usage-link'
 
 /**
  * Wraps a studio's real submit call. Returns the same result so the caller can still
@@ -55,7 +58,8 @@ export function CreationSheet({
   triggerLabel,
   children,
 }: CreationSheetProps) {
-  const [refusal, setRefusal] = useState<{ reason: string; detail?: string } | null>(null)
+  const [refusal, setRefusal] = useState<{ reason: string; detail?: string; code?: string } | null>(null)
+  const moreUsage = useMoreUsageLink()
 
   // A refusal belongs to the attempt that caused it. Reopening the sheet is a new
   // attempt, so it starts clean rather than re-accusing the user of the last one.
@@ -75,7 +79,7 @@ export function CreationSheet({
       } else {
         // R25 — stay open. The reason renders inside the sheet, where the on-screen
         // keyboard cannot cover it, and it does not time out.
-        setRefusal({ reason: result.reason, detail: result.detail })
+        setRefusal({ reason: result.reason, detail: result.detail, code: result.code })
       }
       return result
     },
@@ -116,6 +120,11 @@ export function CreationSheet({
             <div>
               <p>{refusal.reason}</p>
               {refusal.detail && <p className="mt-1 text-destructive/80">{refusal.detail}</p>}
+              {refusal.code === OUT_OF_USAGE_CODE && (
+                <Link href={moreUsage.href} className="mt-2 inline-block font-semibold underline underline-offset-2">
+                  {moreUsage.label}
+                </Link>
+              )}
             </div>
           </div>
         )}

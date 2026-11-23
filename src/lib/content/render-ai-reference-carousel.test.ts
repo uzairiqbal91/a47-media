@@ -74,6 +74,7 @@ vi.mock('@/lib/net/safe-fetch', async (original) => ({
 import {
   CAROUSEL_PAINTER_STORY_PICTURE_MAX_EDGE_PX,
   htmlFallbackCause,
+  isReferencesBudgetError,
   keptSlidePhotoUrls,
   materializeResolvedContentReferences,
   remeasureShippedSlide,
@@ -805,9 +806,10 @@ describe('ENG-454 — a failed slide keeps its position', () => {
 
     // A slide that shipped: every step it ran has a time, and the ladder's rungs ride along.
     const shipped = metadata.slides[0]
+    // ENG-2244 — with the references' own time and the checks' between the paint and the upload.
     expect(shipped.timing_ms).toEqual({
-      wait: expect.any(Number), paint: expect.any(Number), normalize: expect.any(Number),
-      upload: expect.any(Number), rescue: null, total: expect.any(Number),
+      wait: expect.any(Number), references: 12, paint: expect.any(Number), normalize: expect.any(Number),
+      checks: expect.any(Number), upload: expect.any(Number), rescue: null, total: expect.any(Number),
     })
     const shippedTiming = shipped.timing_ms as { paint: number; total: number }
     expect(shippedTiming.paint).toBeGreaterThanOrEqual(5)
@@ -1129,6 +1131,77 @@ describe('ENG-615 — a refused slide falls back to the HTML template', () => {
     expect(html[0].fell_back_from).toEqual([{ model: 'gpt-image-2.5-flare', error: 'The operation was aborted due to timeout' }])
     // ENG-2133 — a timeout is the render's time budget.
     expect(html[0]).toMatchObject({ fallback_cause: 'render_time_budget', fallback_detail: 'The operation was aborted due to timeout' })
+  })
+
+  it('ENG-2244 — a slide that ran out of time on its references says how long they ran, and why it is a template', async () => {
+    const { serviceClient } = harness()
+    const { withLadderReport } = await import('@/lib/ai/graphic-ladder-report')
+    let call = 0
+    generateImageMock.mockClear()
+    generateImageMock.mockImplementation(async () => {
+      call += 1
+      if (call === 1) {
+        throw withLadderReport(
+          new Error('Selected image model gpt-image-2.5-flare failed: gpt-image-2.5-flare references exceeded the image budget'),
+          { timings: { referencesMs: null, rungs: [{ model: 'gpt-image-2.5-flare', ms: 180_000, outcome: 'failed' }] }, referencesUnfinishedAfterMs: 180_000 },
+        )
+      }
+      return {
+        bytes: onePixelPng, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [],
+        timings: { referencesMs: 30_000, rungs: [{ model: 'gpt-image-2.5-flare', ms: 70_000, outcome: 'painted' }] },
+        ...(call === 2 ? { referencesReduced: { from: 4, to: 3 } } : {}),
+      }
+    })
+
+    await renderAiReferenceCarouselForRun({
+      runId: 'run-615', serviceClient, expectedWorkspaceId: 'ws-615', referenceMode: 'raw',
+    })
+
+    const slides = slideMeta()
+    const html = slides.filter((slide) => slide.model === 'html')
+    expect(html).toHaveLength(1)
+    expect(html[0].fallback_cause).toBe('references_budget')
+    expect(html[0].timing_ms).toMatchObject({ references: 180_000, paint: expect.any(Number), checks: null, rescue: expect.any(Number) })
+    expect(html[0].ladder_timing).toEqual({
+      references_ms: null,
+      rungs: [{ model: 'gpt-image-2.5-flare', ms: 180_000, outcome: 'failed' }],
+      references_unfinished_after_ms: 180_000,
+    })
+    // A painted slide records its references' time, and that it was painted from the smaller set.
+    const painted = slides.filter((slide) => slide.model === 'gpt-image-2.5-flare')
+    for (const slide of painted) expect(slide.timing_ms).toMatchObject({ references: 30_000, checks: expect.any(Number) })
+    expect(painted.filter((slide) => slide.references_reduced)).toEqual([expect.objectContaining({ references_reduced: { from: 4, to: 3 } })])
+
+    // Every paint of the render was handed the SAME cache, and its slide's smaller set.
+    const options = generateImageMock.mock.calls.map((args) => args[0] as { referenceCache?: unknown; reducedReferences?: { indexes: number[] }; fullReferencesDelayMs?: number })
+    expect(options.length).toBeGreaterThan(1)
+    expect(new Set(options.map((option) => option.referenceCache)).size).toBe(1)
+    expect(options[0].referenceCache).toBeDefined()
+    for (const option of options) expect(option.reducedReferences?.indexes).toEqual(expect.any(Array))
+    // The staging switch is off here: no paint's full set was delayed.
+    expect(options.every((option) => option.fullReferencesDelayMs === undefined)).toBe(true)
+  })
+
+  it('ENG-2244 — the staging switch delays the first paints\' full sets, only for its workspace on a preview', async () => {
+    const run = async (workspace: string) => {
+      const { serviceClient } = harness()
+      generateImageMock.mockClear()
+      generateImageMock.mockImplementation(async () => ({ bytes: onePixelPng, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
+      await renderAiReferenceCarouselForRun({ runId: 'run-615', serviceClient, expectedWorkspaceId: workspace, referenceMode: 'raw' })
+      return generateImageMock.mock.calls.map((args) => (args[0] as { fullReferencesDelayMs?: number; budgetMs?: number }))
+    }
+    vi.stubEnv('A47_FORCE_SLOW_REFERENCES_WORKSPACE', 'ws-615')
+    try {
+      vi.stubEnv('VERCEL_ENV', 'production')
+      expect((await run('ws-615')).every((option) => option.fullReferencesDelayMs === undefined)).toBe(true)
+      vi.stubEnv('VERCEL_ENV', 'preview')
+      expect((await run('ws-other')).every((option) => option.fullReferencesDelayMs === undefined)).toBe(true)
+      const forced = await run('ws-615')
+      expect(forced.length).toBeGreaterThan(0)
+      for (const option of forced) expect(option.fullReferencesDelayMs).toBe(option.budgetMs)
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 
   it('records EVERY rung the ladder reached when all of them failed on availability (ENG-616)', async () => {
@@ -1675,6 +1748,24 @@ describe('htmlFallbackCause (ENG-2133)', () => {
     expect(failed('OpenRouter Image API error: 502')).toBe('model_error')
     expect(failed('upload failed: bucket unavailable')).toBe('model_error')
     expect(htmlFallbackCause('ai_reference_render_failed', [])).toBe('model_error')
+  })
+  it('ENG-2244 — both shapes of the references error map to references_budget', () => {
+    // The one-model wrapper the older records carry (production, the 7 days to 23 Nov).
+    const old = 'Selected image model gpt-image-2.5-flare failed: gpt-image-2.5-flare references exceeded the image budget'
+    expect(isReferencesBudgetError(old)).toBe(true)
+    expect(htmlFallbackCause('ai_reference_render_failed', [{ error: old }])).toBe('references_budget')
+    expect(htmlFallbackCause('ai_reference_render_failed', [{ error: 'gpt-image-2.5-flare references exceeded the image budget' }])).toBe('references_budget')
+    expect(isReferencesBudgetError('gpt-image-2.5-flare exceeded the image budget')).toBe(false)
+    expect(isReferencesBudgetError('The operation was aborted due to timeout')).toBe(false)
+  })
+  it('ENG-2244 — references that used up the window, then rungs out of time after them: still the references', () => {
+    const references = { error: 'gpt-image-2.5-flare references exceeded the image budget' }
+    expect(htmlFallbackCause('ai_reference_render_failed', [references, { error: 'skipped: out of time budget' }])).toBe('references_budget')
+    expect(htmlFallbackCause('ai_reference_render_failed', [references, { error: 'The operation was aborted due to timeout' }])).toBe('references_budget')
+    // A later rung that failed for its own reason is that reason.
+    expect(htmlFallbackCause('ai_reference_render_failed', [references, { error: 'OpenRouter Image API error: 502' }])).toBe('model_error')
+    // A timeout with no references failure before it is the render's time.
+    expect(htmlFallbackCause('ai_reference_render_failed', [{ error: 'OpenRouter Image API error: 502' }, { error: 'skipped: out of time budget' }])).toBe('render_time_budget')
   })
   it('review — a slide that painted and failed afterwards (OCR, sharp, the upload) is our pipeline, not the model', () => {
     expect(htmlFallbackCause('ai_reference_render_failed', [{ error: 'upload failed: bucket unavailable' }], { afterPaint: true })).toBe('pipeline_error')

@@ -10,11 +10,14 @@ import {
 } from '@/lib/analytics/openai-ads'
 import { claimAdSignup } from '@/lib/analytics/openai-ads-server'
 import { clientIp } from '@/lib/auth/signup-event'
+import { isOpenAiAdSource } from '@/lib/analytics/event-links'
 
 /**
  * ENG-2212 — a signed-in browser that carries a ChatGPT ad click hands it in once. A new account
  * gets an `ad_attributions` row and a `registration_completed` conversion; an existing account
  * logging in after an ad click is not a sign-up. Either way the click cookie is cleared.
+ * ENG-2271: the same cookie also carries event clicks (`/e/<event>`, source `event:<slug>`). They
+ * get a row too, so `ad_attributions` is "where a sign-up came from", but no OpenAI conversion.
  */
 export async function POST() {
   const supabase = await createClient()
@@ -32,11 +35,13 @@ export async function POST() {
   if (!isSignupFromClick(user.created_at, click)) return response('existing_account')
 
   const h = await headers()
+  // ENG-2271: an event click (`event:<slug>`) never carries OpenAI's ids, so no report keys it as an ad.
+  const fromAd = isOpenAiAdSource(click.source)
   const outcome = await claimAdSignup(await createServiceClient(), {
     user: { id: user.id, email: user.email, created_at: user.created_at },
     click,
-    oppref: jar.get(OPENAI_OPPREF_COOKIE)?.value?.slice(0, 200) || null,
-    obref: jar.get(OPENAI_OBREF_COOKIE)?.value?.slice(0, 200) || null,
+    oppref: fromAd ? jar.get(OPENAI_OPPREF_COOKIE)?.value?.slice(0, 200) || null : null,
+    obref: fromAd ? jar.get(OPENAI_OBREF_COOKIE)?.value?.slice(0, 200) || null : null,
     ipAddress: clientIp(h),
     userAgent: h.get('user-agent')?.slice(0, 500) ?? null,
   })

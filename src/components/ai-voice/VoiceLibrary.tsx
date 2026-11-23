@@ -15,6 +15,7 @@ import { Label } from '@/components/ui/label'
 import { VOICE_CLONE_COST, type StudioClonedVoice } from '@/lib/ai/voice-clones'
 import { formatUsageDollars } from '@/lib/usage/prices'
 import { UsageCostHint } from '@/components/usage/UsageCostHint'
+import { useMoreUsageLink } from "@/components/usage/use-more-usage-link"
 
 const POLL_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000] as const
 const PREVIEW_EVENT = 'a47:voice-preview'
@@ -177,6 +178,7 @@ export function VoiceLibrary({
   onDeleteStarted,
   onDeleted,
 }: VoiceLibraryProps) {
+  const moreUsage = useMoreUsageLink()
   const [localVoices, setLocalVoices] = useState(voices)
   const [renameVoice, setRenameVoice] = useState<StudioClonedVoice | null>(null)
   const [renameName, setRenameName] = useState('')
@@ -500,8 +502,8 @@ export function VoiceLibrary({
           {availableCredits !== null && availableCredits < VOICE_CLONE_COST && (
             <p className="mt-2 text-xs text-destructive">
               You don&apos;t have enough usage left.{' '}
-              <Link href="/dashboard/settings?tab=billing" className="font-medium underline underline-offset-2">
-                Get more usage
+              <Link href={moreUsage.href} className="font-medium underline underline-offset-2">
+                {moreUsage.label}
               </Link>
               .
             </p>

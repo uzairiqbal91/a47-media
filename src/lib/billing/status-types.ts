@@ -11,6 +11,8 @@ export interface BillingStatus {
   subscribedPlan: PaidPlan | null
   planState: 'none' | 'active' | 'paused' | 'ended'
   currentPeriodEnd: string | null
+  /** ENG-2257: how the plan on file is billed, from its period length; null without one. */
+  billingInterval: 'month' | 'year' | null
   cancelAtPeriodEnd: boolean
   hasCustomer: boolean
   isStaff: boolean
@@ -18,6 +20,8 @@ export interface BillingStatus {
   extraCents: number
   /** The soonest-expiring bought extra usage still unspent. */
   nextExpiry: { at: string; cents: number } | null
+  /** ENG-2255: the open wall offer (Editor half price, first month), or null. */
+  wallOffer: { endsAt: string } | null
   autoReload: {
     enabled: boolean
     monthlyCapCents: number

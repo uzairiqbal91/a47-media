@@ -2,6 +2,7 @@
 // Pricing-Page_Content-Brief_v1_2026-10-12.md), word for word, laid out as Fish's S2 "Night studio"
 // from the pricing canvas (16 Oct). Labels Fish added on the canvas are marked "Fish". Prices must
 // match the About page (about-content.ts) word for word. No em dashes anywhere (SOP).
+import { YEARLY_MONTHS_PAID } from '@/lib/billing/plans'
 
 export const META = {
   title: 'A47 Media Pricing | AI Studio Plans and Content Team',
@@ -79,10 +80,25 @@ export const FREE_WEEKLY = { images: 4, short: 1 }
 
 export function planButton(plan: Plan) {
   // Fish, 19 Oct: "Get Started" on every paid plan, "Start For Free" on Free.
-  return { label: plan.price === 0 ? 'Start For Free' : 'Get Started', href: '/auth/sign-up' }
+  if (plan.price === 0) return { label: 'Start For Free', href: '/auth/sign-up' }
+  // ENG-2251: the plan picked here is still picked after sign-up, on Plan & usage.
+  const next = `/dashboard/settings?tab=billing&plan=${plan.name.toLowerCase()}`
+  return { label: 'Get Started', href: `/auth/sign-up?next=${encodeURIComponent(next)}` }
 }
 export function priceLabel(plan: Plan) {
   return `$${plan.price}`
+}
+
+/** ENG-2257: the yearly price in dollars, from the same months-paid as checkout (plans.ts). */
+export function yearlyPrice(plan: Plan): number | null {
+  return plan.price > 0 ? plan.price * YEARLY_MONTHS_PAID : null
+}
+
+/** ENG-2257: "or $490 a year (2 months free)" under a paid plan's monthly price. */
+export function yearlyLabel(plan: Plan): string | null {
+  const yearly = yearlyPrice(plan)
+  if (yearly === null) return null
+  return `or $${yearly.toLocaleString('en-US')} a year (${12 - YEARLY_MONTHS_PAID} months free)`
 }
 
 // The brief's sentence, kept for the JSON-LD and anyone reading the HTML without styles.
@@ -102,7 +118,7 @@ export const RUNS_ON = [
 export const USAGE = [
   { title: 'Weekly refresh', body: 'Your usage resets every seven days, counted from the day your plan started. Unused usage does not carry over.' },
   { title: 'If you run out', body: 'Upgrade to a higher plan, or wait for your weekly refresh.' },
-  { title: 'Monthly billing', body: 'Plans are paid monthly in USD. If you cancel, you keep your plan until the end of the month you paid for.' },
+  { title: 'Monthly or yearly', body: 'Pay monthly, or yearly and get 2 months free. Prices are in USD. If you cancel, you keep your plan until the end of the period you paid for.' },
 ]
 
 // Fish, 19 Oct: the FAQs speak to the reader ("you"). The page calls the self-serve product A47 Creator Suite
@@ -123,7 +139,7 @@ export const FAQ = [
   },
   {
     q: 'Can I cancel A47 Creator Suite at any time?',
-    a: 'Yes. Plans are billed monthly with no annual commitment. If you cancel, you keep your plan until the end of the month you paid for.',
+    a: 'Yes. Pay monthly, or yearly with 2 months free. If you cancel, you keep your plan until the end of the month or year you paid for.',
   },
   {
     q: 'How does Mission Control pricing work?',

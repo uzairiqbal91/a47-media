@@ -5,7 +5,7 @@ import { useEffect, useRef } from 'react'
 import Link from 'next/link'
 import type { Edge } from '@xyflow/react'
 import { Loader2 } from 'lucide-react'
-import { USAGE_BILLING_HREF } from '@/components/usage/UsageMeter'
+import { useMoreUsageLink } from '@/components/usage/use-more-usage-link'
 import {
   upscaleTargetLabel,
   useUpscaleJob,
@@ -114,6 +114,7 @@ export function UpscaleBlockControls({
   source: UpscaleSourceProp | null
   onPatch: (partial: Partial<PowerNodeData>) => void
 }) {
+  const moreUsage = useMoreUsageLink()
   const target = upscaleTargetOf(data)
   const model = topazModelOf(data)
   const choice = topazChoiceOf(data)
@@ -199,8 +200,8 @@ export function UpscaleBlockControls({
           {phase.progress != null && phase.progress > 0 ? <span>{Math.round(phase.progress)}%</span> : null}
         </PlainButton>
       ) : quote && short ? (
-        <Link href={USAGE_BILLING_HREF} className={runButtonClass}>
-          <span>Add extra usage</span>
+        <Link href={moreUsage.href} className={runButtonClass}>
+          <span>{moreUsage.label}</span>
           <span className="opacity-90">{formatUsageDollars(quote.cents)}</span>
         </Link>
       ) : quote ? (
