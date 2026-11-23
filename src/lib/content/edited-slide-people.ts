@@ -3,7 +3,7 @@ import sharp from 'sharp'
 import { detectReferenceFaces, type ReferenceFaceBox } from '@/lib/ai/mask-reference-faces'
 import { checkGeneratedFigure, type GeneratedFigureCheck } from '@/lib/content/generated-figure-check'
 import { probeCarouselSlideMedia } from '@/lib/content/extract-carousel-media-layer'
-import { stampAiImageLabel } from '@/lib/content/ai-image-label'
+import { stampAiImageLabel, type AiImageLabelBox } from '@/lib/content/ai-image-label'
 import { AI_IMAGE_LABEL_FAILED_CODE, AI_PERSON_LIKENESS_CODE } from '@/lib/content/no-photo-picture-subject'
 
 /**
@@ -369,10 +369,11 @@ function intersects(a: ReferenceFaceBox, b: ReferenceFaceBox): boolean {
  * label and `ai_person_likeness` (refused for an API key, the caption's AI line), beside `edited_real_face_changed`.
  * Not in `EDIT_PEOPLE_CODES`: an edit never clears it.
  */
-async function labelRequestedFaceChange(result: EditPeopleResult, faceChangeAsked: boolean | undefined): Promise<EditPeopleResult> {
+async function labelRequestedFaceChange(result: EditPeopleResult, faceChangeAsked: boolean | undefined, avoid: readonly AiImageLabelBox[] = []): Promise<EditPeopleResult> {
   const record = result.record as { mode: string; changed_faces?: number; new_faces?: number }
   if (!faceChangeAsked || record.mode !== 'face_restore' || ((record.changed_faces ?? 0) === 0 && (record.new_faces ?? 0) === 0)) return result
-  const label = await stampAiImageLabel(result.png).catch(() => ({ png: result.png, stamped: false as const }))
+  // ENG-2294 — clear of the slide's words and logo, as on a painted slide.
+  const label = await stampAiImageLabel(result.png, { avoid }).catch(() => ({ png: result.png, stamped: false as const }))
   return {
     ...result,
     png: label.stamped ? label.png : result.png,
@@ -396,9 +397,11 @@ export async function checkEditedSlidePeople(params: {
   sketchAsked?: boolean
   /** ENG-2231 — the edit asked to change a person's face (`editAsksForFaceChange`): no face is put back. */
   faceChangeAsked?: boolean
+  /** ENG-2294 — the slide's words and logo (`paintedSlideLabelAvoid`), for an "AI-generated image" label to keep clear of. */
+  labelAvoid?: readonly AiImageLabelBox[]
 }): Promise<EditPeopleResult> {
   const startedAt = Date.now()
-  const checked = await labelRequestedFaceChange(await checkEditedSlidePeopleAsDrawn(params), params.faceChangeAsked)
+  const checked = await labelRequestedFaceChange(await checkEditedSlidePeopleAsDrawn(params), params.faceChangeAsked, params.labelAvoid)
   // ENG-2233 PR B — a person drawn because the edit asked for a sketch, on a slide with no real photo: a note when
   // the result reads as drawn artwork. A real photo's slide, a photo-like or unread result, or no time: still held.
   if (!params.sketchAsked || checked.record.mode !== 'person_check' || !checked.reasonCodes.includes(EDITED_PERSON_DRAWN_CODE)) return checked

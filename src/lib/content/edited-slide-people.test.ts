@@ -1,4 +1,5 @@
 import sharp from 'sharp'
+import { aiImageLabelBox } from './ai-image-label'
 import { describe, expect, it, vi } from 'vitest'
 
 import {
@@ -184,6 +185,28 @@ describe('checkEditedSlidePeople', () => {
     expect(checked.reasonCodes).toEqual([EDITED_REAL_FACE_CHANGED_CODE, 'ai_person_likeness'])
     expect(await pixel(checked.png, 100, 75)).toEqual([215, 160, 110])
     expect(checked.png.equals(result)).toBe(false)
+  })
+
+  it('ENG-2294 — the label on an edit asked to change a face keeps clear of the words it is given', async () => {
+    const source = await solid([200, 200, 200])
+    const result = await solid([190, 190, 190])
+    const run = (labelAvoid?: Array<{ x: number; y: number; width: number; height: number }>) => checkEditedSlidePeople({
+      sourceSlide: realPhotoSlide, sourcePng: source, resultPng: result, faceChangeAsked: true,
+      deps: { detectFaces: vi.fn(async () => [face]), checkFigure: vi.fn() },
+      ...(labelAvoid ? { labelAvoid } : {}),
+    })
+    // The words fill the bottom of the 200×250 slide.
+    const words = [{ x: 0, y: 180, width: 200, height: 70 }]
+    const plain = await run()
+    const clear = await run(words)
+    const bottomLeft = aiImageLabelBox(200, 250)
+    const chosen = aiImageLabelBox(200, 250, words)
+    expect(chosen.corner).toBe('top_left')
+    const centre = (box: { x: number; y: number; width: number; height: number }) => [Math.round(box.x + box.width / 2), Math.round(box.y + box.height / 2)] as const
+    // Without the words, the label is bottom-left; with them, it moves to the top and the words' corner is untouched.
+    expect(await pixel(plain.png, ...centre(bottomLeft))).not.toEqual([190, 190, 190])
+    expect(await pixel(clear.png, ...centre(bottomLeft))).toEqual([190, 190, 190])
+    expect(await pixel(clear.png, ...centre(chosen))).not.toEqual([190, 190, 190])
   })
 
   it('ENG-2231 — with an area marked, only the marked face is left as changed; the others are put back', async () => {

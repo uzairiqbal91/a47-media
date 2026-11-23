@@ -34,6 +34,7 @@ import {
   type EditPeopleDeps,
 } from '@/lib/content/edited-slide-people'
 import { fetchStoredPicture } from '@/lib/storage/stored-picture-fetch'
+import { paintedSlideLabelAvoid } from '@/lib/content/ai-image-label'
 
 const PROMPT_VERSION = 'carousel-seedream-edit-v1'
 
@@ -192,6 +193,12 @@ export async function persistSeedreamCarouselEditResult(params: {
       ...(editAsksForSketch(instruction) ? { sketchAsked: true } : {}),
       // ENG-2231 — faces are put back unless the edit asked to change one.
       ...(editAsksForFaceChange(instruction) ? { faceChangeAsked: true } : {}),
+      // ENG-2294 — a label keeps clear of the words and logo as they were painted (the patched record dropped them).
+      labelAvoid: paintedSlideLabelAvoid({
+        width: canvas.width,
+        height: canvas.height,
+        slide: (Array.isArray(source.renderMetadata.slides) ? source.renderMetadata.slides as unknown[] : []).find(isEdited),
+      }),
     })
     const png = people.png
     const editedRecord = { ...((sourceSlide as Record<string, unknown> | undefined) ?? { position: params.slideIndex + 1 }), reason_codes: editedSlideCodes(sourceSlide, people.reasonCodes, qaReasonCodes(source.qaSnapshot)), [EDIT_PEOPLE_CHECK_KEY]: people.record }
