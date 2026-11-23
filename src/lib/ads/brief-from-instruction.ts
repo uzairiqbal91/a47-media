@@ -1,0 +1,188 @@
+/**
+ * ENG-2158: an ad automation's saved instruction, as the parts of an ad brief the video planner uses.
+ *
+ * Operators write rich briefs ("Hands only, no faces. One shot per step: sift, pour, whisk. No prices.")
+ * and every run used to ignore them. One small model call copies the operator's own words into fields
+ * (who is on camera, where, the music, the shot order, what never to show or say, the closing line). It
+ * invents nothing and leaves a field out when the instruction does not say it. Caption requests and
+ * posting channels are out of scope.
+ *
+ * Never throws. Any failure is `{ ok: false, reason }` and the run goes on without overrides.
+ */
+
+import { z } from 'zod'
+import type { AdMode } from '@/lib/ads/ad-templates'
+import { extractFirstJsonObject } from '@/lib/ai/extract-json-object'
+import { callOpenRouter } from '@/lib/ai/openrouter'
+import { MINIMAL_REASONING, SMALL_JOB_MODEL } from '@/lib/ai/text-models'
+
+export const INSTRUCTION_BRIEF_TIMEOUT_MS = 20_000
+const INSTRUCTION_MAX = 6000
+export const INSTRUCTION_SHOTS_MAX = 6
+export const INSTRUCTION_AVOID_MAX = 12
+
+export type InstructionBrief = {
+  /** Who is on camera, in the template's words ("Hands only", "No people at all"). */
+  person?: string
+  setting?: string
+  /** Instruments, feel and tempo. Never an artist or a song (plan-ad drops those). */
+  music?: string
+  /** The shots in order, each a few words. */
+  shots?: string[]
+  /** Things the video must never show or say. */
+  avoid?: string[]
+  /** The line the video ends on, only when the instruction gives it word for word. */
+  send?: string
+  /** Reel only: what the viewer gets if they stay. */
+  promise?: string
+}
+
+export type InstructionBriefResult = { ok: true; brief: InstructionBrief } | { ok: false; reason: string }
+
+export type InstructionBriefCall = (system: string, user: string) => Promise<string>
+
+/** Words about the post caption or hashtags. A field that carries them is caption text, not the video. */
+const CAPTION_TEXT = /#\w|\b(captions?|hashtags?)\b/i
+const HASHTAG = /#\w/
+
+function oneLine(value: string, max: number): string {
+  return value.replace(/\s+/g, ' ').trim().slice(0, max).trim()
+}
+
+/** A string field: trimmed, one line, capped. Anything else is dropped, not a failure. */
+const line = (max: number) => z.string().transform((value) => oneLine(value, max)).optional().catch(undefined)
+const lines = (max: number, count: number) => z
+  .array(z.unknown())
+  .transform((items) => items
+    .filter((item): item is string => typeof item === 'string')
+    .map((item) => oneLine(item, max))
+    .filter(Boolean)
+    .slice(0, count))
+  .optional()
+  .catch(undefined)
+
+const ReplySchema = z.object({
+  person: line(120),
+  setting: line(120),
+  music: line(120),
+  shots: lines(80, INSTRUCTION_SHOTS_MAX),
+  avoid: lines(60, INSTRUCTION_AVOID_MAX),
+  send: line(120),
+  promise: line(120),
+})
+
+function comparable(value: string): string {
+  return value.toLowerCase().replace(/[“”"‘’'.!?,:;]/g, '').replace(/\s+/g, ' ').trim()
+}
+
+export function instructionBriefSystemPrompt(): string {
+  return [
+    'You read an operator\'s saved instruction for one short vertical product video and copy out the parts a video planner uses.',
+    'Copy the operator\'s words. Invent nothing. Leave a field out when the instruction does not say it.',
+    'Ignore anything about the post caption, hashtags, links in the caption, and where or when it is posted (Instagram, TikTok, a schedule).',
+    'Return one JSON object with only these optional keys:',
+    '- person: who is on camera, in a few words, such as "Hands only", "No people at all", "Feet and hands only", or the person the instruction describes. "No faces" means "Hands only".',
+    '- setting: where it happens, in a few words.',
+    '- music: the instruments, feel and tempo the instruction asks for. Never an artist or a song.',
+    `- shots: the shots in order, up to ${INSTRUCTION_SHOTS_MAX}, each a few words, such as "Sift the matcha".`,
+    `- avoid: up to ${INSTRUCTION_AVOID_MAX} short things the video must never show or say, such as "prices", "shop link", "health claims", "faces".`,
+    '- send: the line the video ends on, only when the instruction gives it word for word for the video. Never a caption line.',
+    '- promise: what the viewer gets if they keep watching, only when the instruction says it.',
+    'No other keys. No commentary.',
+  ].join('\n')
+}
+
+export function instructionBriefUserPrompt(instruction: string, mode: AdMode): string {
+  const what = mode === 'reel'
+    ? 'An organic Reel: no offer, no shop line, it ends on a send line.'
+    : 'A product ad.'
+  return [
+    `Video: ${what}`,
+    'Instruction:',
+    '"""',
+    instruction.trim().slice(0, INSTRUCTION_MAX),
+    '"""',
+  ].join('\n')
+}
+
+/** The model's reply, checked. Exported for tests. */
+export function parseInstructionBrief(raw: string, instruction: string, mode: AdMode): InstructionBriefResult {
+  const json = extractFirstJsonObject(raw)
+  if (!json) return { ok: false, reason: 'no_json' }
+  let value: unknown
+  try {
+    value = JSON.parse(json)
+  } catch {
+    return { ok: false, reason: 'bad_json' }
+  }
+  const parsed = ReplySchema.safeParse(value)
+  if (!parsed.success) return { ok: false, reason: 'bad_shape' }
+  const reply = parsed.data
+  const keep = (text: string | undefined) => (text && !CAPTION_TEXT.test(text) ? text : undefined)
+  const said = comparable(instruction)
+  // The send line must be the operator's own words, or it is left out.
+  const send = keep(reply.send)
+  const sendKept = send && said.includes(comparable(send)) ? send : undefined
+  const shots = reply.shots?.filter((shot) => !CAPTION_TEXT.test(shot)) ?? []
+  const avoid = reply.avoid?.filter((item) => !HASHTAG.test(item)) ?? []
+  const person = keep(reply.person)
+  const setting = keep(reply.setting)
+  const music = keep(reply.music)
+  const promise = mode === 'reel' ? keep(reply.promise) : undefined
+  return {
+    ok: true,
+    brief: {
+      ...(person ? { person } : {}),
+      ...(setting ? { setting } : {}),
+      ...(music ? { music } : {}),
+      ...(shots.length ? { shots } : {}),
+      ...(avoid.length ? { avoid } : {}),
+      ...(sendKept ? { send: sendKept } : {}),
+      ...(promise ? { promise } : {}),
+    },
+  }
+}
+
+export async function briefFromInstruction(
+  instruction: string | null | undefined,
+  options: { mode?: AdMode; call?: InstructionBriefCall; workspaceId?: string | null; timeoutMs?: number } = {},
+): Promise<InstructionBriefResult> {
+  const text = instruction?.trim() ?? ''
+  if (!text) return { ok: false, reason: 'no_instruction' }
+  const mode: AdMode = options.mode ?? 'ad'
+  // No model key (tests, local builds without one): no overrides, never a request bound to fail.
+  if (!options.call && !process.env.OPENROUTER_API_KEY) return { ok: false, reason: 'no_model_key' }
+  const call = options.call ?? ((system: string, user: string) => callOpenRouter(system, user, {
+    model: SMALL_JOB_MODEL,
+    reasoning: MINIMAL_REASONING,
+    temperature: 0,
+    maxTokens: 600,
+    timeout: INSTRUCTION_BRIEF_TIMEOUT_MS,
+    maxRetries: 1,
+    responseFormat: { type: 'json_object' },
+    tag: 'ads.brief-from-instruction',
+    workspaceId: options.workspaceId ?? null,
+  }))
+  // The run waits on this, so it has its own ceiling whatever the client's retries do.
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timedOut = new Promise<'timeout'>((resolve) => {
+    timer = setTimeout(() => resolve('timeout'), options.timeoutMs ?? INSTRUCTION_BRIEF_TIMEOUT_MS)
+  })
+  try {
+    const raw = await Promise.race([call(instructionBriefSystemPrompt(), instructionBriefUserPrompt(text, mode)), timedOut])
+    if (raw === 'timeout') {
+      console.error('[ads/brief-from-instruction] instruction was not read', { reason: 'timeout' })
+      return { ok: false, reason: 'timeout' }
+    }
+    const result = parseInstructionBrief(raw, text, mode)
+    if (!result.ok) console.error('[ads/brief-from-instruction] instruction was not read', { reason: result.reason })
+    return result
+  } catch (error) {
+    console.error('[ads/brief-from-instruction] instruction was not read', {
+      reason: error instanceof Error ? error.message : 'unknown',
+    })
+    return { ok: false, reason: 'call_failed' }
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}

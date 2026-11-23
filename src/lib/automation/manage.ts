@@ -15,6 +15,7 @@ import {
   resolveAdPage,
   resultUrlFor,
   type AdAutomationQuote,
+  type AutomationOutput,
 } from '@/lib/automation/output-type'
 import {
   AD_UNPRICED_MESSAGE,
@@ -23,6 +24,8 @@ import {
   refuseAdAutomation,
   waitForVideoSlot,
 } from '@/lib/automation/run-ad'
+import { reelModeRefusal } from '@/lib/mcp/reel-mode'
+import { mcpToolActorForPublisher } from '@/lib/mcp/tool-access'
 import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
 import {
   resolveWorkspaceActor,
@@ -230,6 +233,8 @@ export function buildMcpCreateBody(input: {
   template?: string | null
   style?: string | null
   durationSec?: number | null
+  /** ENG-2158: `reel` makes an organic Reel each run. Staff only. */
+  adMode?: 'ad' | 'reel' | null
   confirmSpend?: boolean | null
 }): Record<string, unknown> {
   const scheduleType = input.scheduleType ?? 'daily'
@@ -252,6 +257,7 @@ export function buildMcpCreateBody(input: {
           template: input.template ?? null,
           style: input.style ?? null,
           duration_sec: input.durationSec ?? null,
+          ...(input.adMode ? { ad_mode: input.adMode } : {}),
           confirm_spend: input.confirmSpend === true,
         }
       : {}),
@@ -276,9 +282,36 @@ function adPageRefusal(reason: 'missing' | 'unread', missing: string): Response 
 
 function adConfirmBody(quote: AdAutomationQuote, page: ResolvedAdPage) {
   const line = page.fromWebsite
-    ? `This ad uses ${quote.usageDollars} each run, from ${page.url}. Say yes to continue.`
+    ? `This ${quote.noun} uses ${quote.usageDollars} each run, from ${page.url}. Say yes to continue.`
     : quote.line
   return { needs_confirm: true, line, usage_cents: quote.usageCents, product_url: page.url }
+}
+
+/**
+ * ENG-2158: Reel mode is staff only, as on make_ad. The owner is who the automation runs as, so it is
+ * the owner who must be staff. A failed lookup counts as a customer (reelModeRefusal fails closed).
+ */
+async function reelAutomationRefusal(output: AutomationOutput, ownerUserId: string): Promise<Response | null> {
+  if (output.type !== 'ad' || output.mode !== 'reel') return null
+  const service = await createServiceClient()
+  const refused = await reelModeRefusal(ownerUserId, 'reel', (id) => mcpToolActorForPublisher(id, service))
+  return refused ? NextResponse.json({ error: refused, reason: 'reel_staff_only' }, { status: 403 }) : null
+}
+
+/**
+ * ENG-2158: the saved criteria with `ad_mode` matching the output: `reel` on a Reel, gone otherwise.
+ * Every other key (the instruction, evergreen_beat) is kept. Unchanged criteria come back as the same value.
+ */
+export function criteriaWithAdMode(criteria: unknown, output: AutomationOutput): unknown {
+  const record = criteria && typeof criteria === 'object' && !Array.isArray(criteria)
+    ? criteria as Record<string, unknown>
+    : null
+  if (output.type === 'ad' && output.mode === 'reel') {
+    return record?.ad_mode === 'reel' ? criteria : { ...(record ?? {}), ad_mode: 'reel' }
+  }
+  if (!record || !Object.prototype.hasOwnProperty.call(record, 'ad_mode')) return criteria
+  const { ad_mode: _dropped, ...rest } = record
+  return rest
 }
 
 function instructionText(criteria: unknown): string {
@@ -408,6 +441,9 @@ export async function createAutomation(input: {
   const capabilityDenial = await requireGenerate(userId)
   if (capabilityDenial) return capabilityDenial
 
+  const reelDenial = await reelAutomationRefusal(parsedOutput.output, userId)
+  if (reelDenial) return reelDenial
+
   const clientWorkspaceId = actor.workspaceId
   const { count } = await userClient
     .from('automations')
@@ -447,6 +483,7 @@ export async function createAutomation(input: {
       selection_criteria: {
         ...(instruction ? { instruction } : {}),
         ...(body.evergreen_beat === true ? { evergreen_beat: true } : {}),
+        ...(savingAd?.mode === 'reel' ? { ad_mode: 'reel' } : {}),
       },
       format_spec_id: null,
       lens_id: null,
@@ -600,6 +637,8 @@ export async function updateAutomation(input: {
   const parsedOutput = outputFromBody(body, currentOutput)
   if (!parsedOutput.ok) return NextResponse.json({ error: parsedOutput.error }, { status: 400 })
   if (parsedOutput.changed) {
+    const reelDenial = await reelAutomationRefusal(parsedOutput.output, auth.ownerUserId)
+    if (reelDenial) return reelDenial
     if (parsedOutput.output.type === 'ad') {
       const page = await resolveAdPage(client, auth.workspaceId ?? '', parsedOutput.output.productUrl)
       if (!page.ok) return adPageRefusal(page.reason, 'A product link is required.')
@@ -623,6 +662,15 @@ export async function updateAutomation(input: {
       updates.confirmed_run_cents = null
     }
   }
+
+  // ENG-2158: the mode lives in selection_criteria. A body that rewrites the criteria (the website edit
+  // does) without saying the mode keeps the saved one; a switch to an ad or a post takes it out.
+  const savedOutput = parsedOutput.changed ? parsedOutput.output : currentOutput
+  const criteriaBase = updates.selection_criteria !== undefined
+    ? updates.selection_criteria
+    : (currentRow as Row).selection_criteria
+  const criteria = criteriaWithAdMode(criteriaBase, savedOutput)
+  if (criteria !== criteriaBase) updates.selection_criteria = criteria
 
   const { data: automation, error } = await client
     .from('automations')

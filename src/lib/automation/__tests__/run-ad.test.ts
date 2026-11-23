@@ -153,6 +153,54 @@ describe('ad automation run', () => {
     expect(notes[0]).toMatchObject({ type: 'automation_complete', title: 'Ad started' })
   })
 
+  it('ENG-2158: passes the saved Reel mode and the instruction to make_ad, and checks the owner is staff', async () => {
+    const { client } = store()
+    const makeAd = vi.fn(async () => ({
+      text: 'Started',
+      item: { id: GEN, type: 'video' as const, status: 'processing', title: 'Reel' },
+    }))
+    const instruction = 'Hands only, no faces. One shot per step: sift, pour, whisk. No prices.'
+    const started = await executeAdAutomation(client as never, {
+      automationId: AUTO,
+      ownerUserId: USER,
+      workspaceId: WS,
+      name: 'Slow Green Reel',
+      publisherId: PAYER,
+      claimedAt: '2026-11-13T09:00:00.000Z',
+      fields: { ...fields, mode: 'reel', instruction: `  ${instruction}  ` },
+    }, { makeAd })
+    expect(started).toEqual({ ok: true, generationId: GEN })
+    expect(makeAd).toHaveBeenCalledWith(PAYER, expect.objectContaining({
+      mode: 'reel',
+      instruction,
+      confirmedUsageCents: 450,
+    }), expect.objectContaining({ lookupActor: expect.any(Function) }))
+    const input = (makeAd.mock.calls[0] as unknown[] | undefined)?.[1] as Record<string, unknown> | undefined
+    expect(input).not.toHaveProperty('fromChat')
+  })
+
+  it('ENG-2158: an ad with no instruction is sent exactly as before', async () => {
+    const { client } = store()
+    const makeAd = vi.fn(async () => ({
+      text: 'Started',
+      item: { id: GEN, type: 'video' as const, status: 'processing', title: 'Ad' },
+    }))
+    await executeAdAutomation(client as never, {
+      automationId: AUTO,
+      ownerUserId: USER,
+      workspaceId: WS,
+      name: 'Morning ad',
+      publisherId: PAYER,
+      claimedAt: '2026-11-13T09:00:00.000Z',
+      fields: { ...fields, mode: 'ad', instruction: null },
+    }, { makeAd })
+    const input = (makeAd.mock.calls[0] as unknown[] | undefined)?.[1] as Record<string, unknown> | undefined
+    const passed = (makeAd.mock.calls[0] as unknown[] | undefined)?.[2] as Record<string, unknown> | undefined
+    expect(input).not.toHaveProperty('mode')
+    expect(input).not.toHaveProperty('instruction')
+    expect(passed).not.toHaveProperty('lookupActor')
+  })
+
   it('pauses when the live price no longer matches the confirmed cents', async () => {
     const { client, updates, notes } = store()
     const makeAd = vi.fn(async () => ({

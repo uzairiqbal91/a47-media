@@ -159,6 +159,29 @@ describe('automation tool links', () => {
     expect(textOf(reply)).toBe('This ad uses $4.50 each run. Say yes to continue.')
   })
 
+  it('ENG-2158: passes ad_mode through to create and update', async () => {
+    vi.mocked(createAutomation).mockResolvedValue(NextResponse.json({ automation: row }))
+    vi.mocked(updateAutomation).mockResolvedValue(NextResponse.json({ automation: row }))
+    const deps = { toolActor: staff, serviceClient: {} as never }
+    await runAutomationTool('create_automation', {
+      workspace_id: WS,
+      output_type: 'ad',
+      product_url: 'https://shop.example/matcha',
+      instruction: 'Hands only.',
+      ad_mode: 'reel',
+      confirm_spend: true,
+    }, actor, deps)
+    expect(vi.mocked(createAutomation).mock.calls[0]?.[0].body).toMatchObject({
+      output_type: 'ad',
+      instruction: 'Hands only.',
+      ad_mode: 'reel',
+    })
+    await runAutomationTool('create_automation', { workspace_id: WS, instruction: 'Write a note.' }, actor, deps)
+    expect(vi.mocked(createAutomation).mock.calls[1]?.[0].body).not.toHaveProperty('ad_mode')
+    await runAutomationTool('update_automation', { workspace_id: WS, automation_id: AUTO, ad_mode: 'ad' }, actor, deps)
+    expect(vi.mocked(updateAutomation).mock.calls[0]?.[0].body).toEqual({ ad_mode: 'ad' })
+  })
+
   it('returns the ad price when a run is not confirmed', async () => {
     const serviceClient = {
       from: () => ({

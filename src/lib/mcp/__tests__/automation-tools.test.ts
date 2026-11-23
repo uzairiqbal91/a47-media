@@ -136,6 +136,57 @@ describe('staff automation tools', () => {
     expect(started.content[0]?.text).not.toBe(RUN_AUTOMATION_CONFIRM_LINE)
   })
 
+  it('ENG-2158: create and update take an optional ad_mode of ad or reel', () => {
+    const schemas = new Map<string, { inputSchema: { safeParse: (value: unknown) => { success: boolean }; shape: Record<string, { description?: string }> } }>()
+    const registerTool = ((name: string, config: never) => {
+      schemas.set(name, config)
+    }) as unknown as McpServer['registerTool']
+    registerAutomationTools({ registerTool }, {
+      actorFromAuth: () => null,
+      externalSpendRefused: async () => false,
+    })
+    for (const name of ['create_automation', 'update_automation']) {
+      const schema = schemas.get(name)?.inputSchema
+      expect(schema?.shape.ad_mode?.description).toBe(
+        "Ad automations only. 'reel' makes an organic Reel with no offer or shop link, ending on a send line. A47 staff only.",
+      )
+      const base = name === 'create_automation' ? {} : { automation_id: AUTO }
+      expect(schema?.safeParse({ ...base, ad_mode: 'reel' }).success).toBe(true)
+      expect(schema?.safeParse({ ...base, ad_mode: 'ad' }).success).toBe(true)
+      expect(schema?.safeParse({ ...base }).success).toBe(true)
+      expect(schema?.safeParse({ ...base, ad_mode: 'story' }).success).toBe(false)
+    }
+    expect(schemas.get('set_automation_status')?.inputSchema.shape).not.toHaveProperty('ad_mode')
+  })
+
+  it('ENG-2158: quotes a saved Reel as a Reel before a run', async () => {
+    const client = {
+      from() {
+        const builder = {
+          select() { return builder },
+          eq() { return builder },
+          maybeSingle: async () => ({
+            data: {
+              output_type: 'ad',
+              ad_template: null,
+              ad_style: null,
+              ad_duration_sec: null,
+              selection_criteria: { instruction: 'Hands only.', ad_mode: 'reel' },
+              client_workspace_id: WS,
+            },
+            error: null,
+          }),
+        }
+        return builder
+      },
+    }
+    const quoted = await runAutomationTool('run_automation', {
+      workspace_id: WS,
+      automation_id: AUTO,
+    }, actor, { toolActor: staff, serviceClient: client as never })
+    expect(quoted.content[0]?.text).toMatch(/^This Reel uses \$[\d.]+ each run\. Say yes to continue\.$/)
+  })
+
   it('asks before delete and does not delete', async () => {
     const result = await runAutomationTool('delete_automation', {
       workspace_id: WS,
