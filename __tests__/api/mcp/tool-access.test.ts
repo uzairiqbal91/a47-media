@@ -226,7 +226,7 @@ describe('POST /api/mcp tool access', () => {
     }))
     const missingText = missing.result?.content?.map((part) => part.text).join('\n') ?? ''
     expect(missing.result?.isError).toBe(true)
-    expect(missingText).toContain('media id')
+    expect(missingText).toContain('Pass mediaId')
     expect(missingText).not.toContain(MCP_TOOL_ROLE_REFUSAL_SUFFIX)
 
     const unknown = await rpcPayload(await post({
