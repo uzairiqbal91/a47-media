@@ -35,11 +35,13 @@ import {
   quoteAdPlans,
   resolveMakeAdRequest,
   withBrandColours,
+  withInstructionLines,
   withProductAnchor,
   type AdBrandLook,
   type AdProductFacts,
 } from '@/lib/ads/ads-from-product-link'
 import type { AdBrief } from '@/lib/ads/plan-ad'
+import { briefFromInstruction, type InstructionBrief, type InstructionBriefResult } from '@/lib/ads/brief-from-instruction'
 import {
   adVideoForceFailEnabled,
   productLinkRequestsAdVideoFail,
@@ -94,6 +96,12 @@ export type MakeAdInput = {
    * confirm a stored price with their own run key instead.
    */
   fromChat?: boolean
+  /**
+   * ENG-2158: an automation's saved instruction. Set only by ad automations (never part of the tool
+   * schema). It is read once into brief fields (who is on camera, setting, music, shot order, what never
+   * to show, the closing line) that win over the product page. A failed read starts the ad without them.
+   */
+  instruction?: string
 }
 
 /** ENG-2070: the brand's voice and colours as the ad check reads them. */
@@ -146,6 +154,8 @@ export type MakeAdDeps = {
   loadMusic?: (workspaceId: string | null) => Promise<string | null>
   /** ENG-2217: whether this brand workspace is a test workspace. Default reads client_workspaces.is_test. */
   workspaceIsTest?: (workspaceId: string) => Promise<boolean>
+  /** ENG-2158: reads an automation's instruction into brief fields. Never throws. */
+  readInstruction?: (instruction: string, options: { mode: AdMode; workspaceId: string | null }) => Promise<InstructionBriefResult>
 }
 
 const HEX = /^#[0-9a-fA-F]{6}$/
@@ -507,13 +517,22 @@ export async function makeAd(
   }
 
   const loadMusic = deps.loadMusic ?? defaultLoadMusic
-  const [read, brand, voiceLook, savedMusic] = await Promise.all([
+  const readInstruction = deps.readInstruction ?? ((text: string, options: { mode: AdMode; workspaceId: string | null }) =>
+    briefFromInstruction(text, options))
+  // Only automations set it; a chat call never carries one, even if one slipped into the input.
+  const instruction = input.fromChat ? undefined : input.instruction?.trim()
+  const [read, brand, voiceLook, savedMusic, instructionRead] = await Promise.all([
     readFacts(input.productUrl, publisherId),
     loadBrand(publisherId, workspaceId),
     loadVoice(workspaceId),
     loadMusic(workspaceId),
+    instruction
+      ? readInstruction(instruction, { mode: request.mode ?? 'ad', workspaceId }).catch(() => ({ ok: false as const, reason: 'threw' }))
+      : null,
   ])
   if (!read.ok) return failed(read.message)
+  // ENG-2158: fail open. An instruction that could not be read starts the ad as before, without it.
+  const fromInstruction: InstructionBrief = instructionRead?.ok ? instructionRead.brief : {}
   const imageUrl = read.facts.imageUrl
   if (!imageUrl || !(await urlSafeToFetch(imageUrl))) return failed(NO_PRODUCT_IMAGE)
 
@@ -534,6 +553,13 @@ export async function makeAd(
     style: input.style,
     calm,
     brandMusic: brandAdMusic(savedMusic, voice?.sound),
+    overrides: {
+      ...(fromInstruction.person ? { person: fromInstruction.person } : {}),
+      ...(fromInstruction.setting ? { setting: fromInstruction.setting } : {}),
+      ...(fromInstruction.music ? { music: fromInstruction.music } : {}),
+      ...(fromInstruction.send ? { send: fromInstruction.send } : {}),
+      ...(fromInstruction.promise ? { promise: fromInstruction.promise } : {}),
+    },
   })
   if (!Array.isArray(briefs)) return failed(briefs.error)
 
@@ -547,7 +573,10 @@ export async function makeAd(
     pageNote: read.facts.pageNote ?? null,
     pageText: read.facts.pageText ?? null,
     claim: claim ?? null,
-    voice,
+    // ENG-2158: the instruction's never list joins the brand's, so the written lines keep to it too.
+    voice: !reel && fromInstruction.avoid?.length
+      ? { ...(voice ?? {}), avoid: [voice?.avoid?.trim(), fromInstruction.avoid.join(', ')].filter(Boolean).join('; ') }
+      : voice,
     slots: briefs.map(hookSlot),
   }
   const given = reel ? null : givenHooks(input.hooks, briefs.length, hookRequest)
@@ -570,7 +599,10 @@ export async function makeAd(
 
   const colours = voiceLook?.palette.length ? voiceLook.palette : brand?.colours ?? []
   const coloured = planned.plans.map((plan, index) =>
-    withProductAnchor(withBrandColours(withBenefitLines(calm ? calmAdPlan(plan) : plan, benefits[index] ?? []), colours), read.facts))
+    withInstructionLines(
+      withProductAnchor(withBrandColours(withBenefitLines(calm ? calmAdPlan(plan) : plan, benefits[index] ?? []), colours), read.facts),
+      fromInstruction,
+    ))
   const quote = quoteAdPlans(coloured)
   if (!quote.ok) return failed(quote.message)
 
