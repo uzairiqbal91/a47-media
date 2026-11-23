@@ -11,7 +11,8 @@
  *   first. Every remake goes through the whole check again, and any fail counts toward the same limit.
  *   Only a fail starts a remake, never a warning. A captions fail is flagged for a person for now: the
  *   cheap caption re-render needs ENG-2007 (PR 2441). A fail only on offer is flagged too, never remade:
- *   the fix is in the brief, not the video (ENG-2095).
+ *   the fix is in the brief, not the video (ENG-2095). Any length fail is flagged as well: a remake keeps
+ *   the asked-for length, so it would fail again (ENG-2228).
  *
  * Guards (Ken, 12 Nov):
  * - The count lives on the original ad's row, in the database. A remake is a row in
@@ -68,6 +69,13 @@ export const CAPTION_FIX_CHECKS: readonly AdCheckId[] = ['captions', 'caption_ma
  * is flagged for a person at once, and A47 spends only the check (14 Nov: 2 remakes, $17, no change).
  */
 export const BRIEF_FIX_CHECKS: readonly AdCheckId[] = ['offer']
+
+/**
+ * ENG-2228: checks a remake can never pass. A remake changes only the prompt and keeps the length it was
+ * asked for, so a length fail comes back every time (20 Nov: a 6 s ad, 2 remakes, about $7, no change).
+ * Unlike offer, any fail here flags the ad, even next to a fixable fail: the remake would still fail.
+ */
+export const SAME_INPUT_CHECKS: readonly AdCheckId[] = ['length']
 
 const WAIT_RETRY_MS = 60 * 1000
 const ERROR_RETRY_MS = 5 * 60 * 1000
@@ -360,6 +368,10 @@ async function remakeOrFlag(
   const captionFails = failing.filter((id) => CAPTION_FIX_CHECKS.includes(id))
   if (captionFails.length > 0) {
     return flag(deps, row, token, 'captions failed: a caption re-render is needed (not automatic until ENG-2007 merges)', patch, nowIso)
+  }
+  const sameInputFails = failing.filter((id) => SAME_INPUT_CHECKS.includes(id))
+  if (sameInputFails.length > 0) {
+    return flag(deps, row, token, `${sameInputFails.join(', ')} failed: a remake keeps the same length, so it would fail again; change the length asked for, not the video`, patch, nowIso)
   }
   if (failing.every((id) => BRIEF_FIX_CHECKS.includes(id))) {
     return flag(deps, row, token, `${failing.join(', ')} failed: a remake can't add an offer the brief does not give; fix the brief or product page, not the video`, patch, nowIso)

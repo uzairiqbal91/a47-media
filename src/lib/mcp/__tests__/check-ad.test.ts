@@ -2206,3 +2206,24 @@ describe('settleExpiredCheckAdHolds (ENG-2055)', () => {
     expect(HOLD_CLEANUP_GRACE_MS).toBeGreaterThanOrEqual(seconds * 1000 + 5 * 60 * 1000)
   })
 })
+
+describe('check_ad id wording (ENG-2170)', () => {
+  it('tells the caller to pass mediaId, the id make_ad and list_library_links return', async () => {
+    const none = await checkAd(CALLER, {}, { actor: { role: 'b2c' as const } })
+    expect(none.text).toBe('Pass mediaId: the id from make_ad, start_video or list_library_links.')
+    const both = await checkAd(CALLER, { adId: MEDIA, mediaId: MEDIA }, { actor: { role: 'b2c' as const } })
+    expect(both.text).toContain('Pass one id: mediaId')
+    expect(CHECK_AD_ID_NOT_FOUND).toContain('Pass mediaId')
+    expect(CHECK_AD_ID_NOT_FOUND).not.toContain('adId')
+  })
+
+  it('names mediaId first in the tool description, the connect guide and the public tool line', () => {
+    const route = readFileSync(join(process.cwd(), 'src/app/api/mcp/route.ts'), 'utf8')
+    expect(route).toContain('Is this ad good before you post it? Pass mediaId: the id that make_ad')
+    expect(route).not.toContain('Pass adId (a video in your workspace library)')
+    const connect = readFileSync(join(process.cwd(), 'src/lib/mcp/connect.ts'), 'utf8')
+    expect(connect).not.toContain('Pass \\`adId\\` or \\`mediaId\\`')
+    const publicTools = readFileSync(join(process.cwd(), 'src/lib/mcp/public-tools.ts'), 'utf8')
+    expect(publicTools).not.toContain('Pass adId or mediaId')
+  })
+})

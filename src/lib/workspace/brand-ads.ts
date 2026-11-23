@@ -65,12 +65,15 @@ async function latestChecks(service: SupabaseClient, ids: string[]): Promise<Map
   const checks = new Map<string, BrandAdCheck>()
   if (ids.length === 0) return checks
   const [manual, auto] = await Promise.all([
-    service.from('check_ad_quotes').select('clip_id, result_text, created_at')
+    service.from('check_ad_quotes').select('clip_id, clip_path, result_text, created_at')
       .in('clip_id', ids).eq('state', 'done').order('created_at', { ascending: true }),
     service.from('ad_auto_checks').select('generation_id, result, updated_at').in('generation_id', ids),
   ])
   // A failed read shows no check rather than breaking the page; the ads still list.
-  for (const row of (manual.data ?? []) as Array<{ clip_id: string; result_text: unknown }>) {
+  for (const row of (manual.data ?? []) as Array<{ clip_id: string; clip_path: unknown; result_text: unknown }>) {
+    // ENG-2222 — a staff Reel-mode check is stored in the same table under a `#reel` key
+    // (`quoteClipPath` in check-ad.ts). It is not this ad's ad check, so it never shows here.
+    if (typeof row.clip_path === 'string' && row.clip_path.endsWith('#reel')) continue
     const check = readCheck(row.result_text)
     if (check) checks.set(row.clip_id, check)
   }

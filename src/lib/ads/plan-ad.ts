@@ -21,6 +21,7 @@ import {
   AD_TEMPLATE_MAX_DEFAULT,
   AD_TEMPLATES,
   REEL_BEATS,
+  REEL_DEFAULT_LINES,
   adReelLines,
   adTemplateForCategory,
   REEL_DURATION_MAX,
@@ -292,8 +293,13 @@ export type AdBrief = {
   goal?: AdGoal
   /** The brand's reel style set for the captions (font, colours, layout). Unset: the brand's default reel look. */
   styleSetId?: string
-  /** Who is on camera, for templates with a person. */
+  /**
+   * Who is on camera, for templates with a person. In a Reel, "No speech", "Hands only" or "No people at
+   * all" here narrows the template's cast and silences it (ENG-2137, `briefCast`).
+   */
   person?: string
+  /** ENG-2137: where it happens, in a few words. Replaces the style's own setting in the prompt. */
+  setting?: string
   durationSec?: number
   /** H1–H9 from list_ad_templates. Sets the opening shot and the hook caption. Unset keeps the template's own. */
   hookPattern?: string
@@ -771,6 +777,12 @@ export function adPlanCaptions(beats: readonly AdPlanBeat[]): { job: AdBeatJob; 
   for (const beat of beats) {
     const text = beat.onScreen?.replace(/\s+/g, ' ').trim().slice(0, 180) ?? ''
     if (!text || beat.endSec <= beat.startSec) continue
+    // A caption held over the next beat (a Reel's `holds`, ENG-2137) stays one caption, not a flash and a repeat.
+    const last = captions[captions.length - 1]
+    if (last && last.text === text && Math.abs(last.endSec - beat.startSec) < 0.05) {
+      last.endSec = beat.endSec
+      continue
+    }
     captions.push({ job: beat.job, startSec: beat.startSec, endSec: beat.endSec, text })
   }
   return captions
@@ -863,6 +875,96 @@ function imageNumbers(template: AdTemplate, brief: AdBrief): { person?: number; 
   }
 }
 
+/** The brief's setting when it gives one, else the style's (ENG-2137). */
+function settingLine(brief: Pick<AdBrief, 'setting'>, style: AdStyle): string {
+  return `Setting: ${sentence(clean(brief.setting) || style.setting)}`
+}
+
+const CAST_ORDER: readonly AdCast[] = ['none', 'hands only', 'one person', 'two people']
+// Each is matched against a whole clause of the brief's person (split at . ! ? ; ,), never a word inside a
+// description: "A silent, thoughtful barista" or "Product only in the opening, then a woman" stays a description.
+const BRIEF_NO_PEOPLE =
+  /^(no (people|person|humans?|hands)( at all| on screen| in (the )?shot)?|(nobody|no one) on screen|(the )?product only|only the product|without (any )?(people|a person))$/i
+const BRIEF_HANDS_ONLY = /^(hands? only|only (the |their |a )?hands?( on screen| show)?|just (the )?hands|no faces?( on screen)?|faceless)$/i
+const SPEECH_WORD = '(speech|speaking|talking|voice|voices|voiceover|voice-over|dialogue|narration|spoken (lines|words))'
+const BRIEF_NO_SPEECH = new RegExp(
+  `^(no ${SPEECH_WORD}(( or| and|,) ${SPEECH_WORD})*( at all)?|silent|wordless|(no one|nobody) (speaks|talks)|(they |he |she )?(doesn['’]t|does not|don['’]t|do not|never) (speak|speaks|talk|talks))$`,
+  'i',
+)
+const CAST_PATTERNS = [BRIEF_NO_PEOPLE, BRIEF_HANDS_ONLY, BRIEF_NO_SPEECH]
+
+export type BriefCast = {
+  /** The template's cast, or a narrower one the brief asked for. Never a wider one. */
+  cast: AdCast
+  /** False when the brief says no one speaks. */
+  speech: boolean
+  /** The brief's person without the cast and speech sentences: what is left describes who is on screen. */
+  person: string
+  /** The phrases that narrowed the cast or silenced it, for the plan's notes. */
+  asked: string[]
+}
+
+/**
+ * ENG-2137: reads "No speech. Hands only." or "No people at all" from the brief's person. A faceless
+ * brand writes these where it would describe the person, so they narrow the template's cast (a POV with a
+ * person becomes hands only; a hands template becomes product only) and silence it. They never widen it.
+ */
+export function briefCast(templateCast: AdCast, person: string | undefined): BriefCast {
+  // Clauses keep their own punctuation, so the description that is left reads as it was written.
+  const clauses = clean(person).split(/(?<=[.!?;,])\s*/).filter(Boolean)
+  const bare = (clause: string) => clause.replace(/[.!?;,]+$/, '').trim()
+  const asked: string[] = []
+  const said = (pattern: RegExp) => {
+    const found = clauses.map(bare).filter((clause) => pattern.test(clause))
+    asked.push(...found)
+    return found.length > 0
+  }
+  const noPeople = said(BRIEF_NO_PEOPLE)
+  const handsOnly = !noPeople && said(BRIEF_HANDS_ONLY)
+  const noSpeech = said(BRIEF_NO_SPEECH)
+  const wanted: AdCast = noPeople ? 'none' : handsOnly ? 'hands only' : templateCast
+  const cast = CAST_ORDER[Math.min(CAST_ORDER.indexOf(wanted), CAST_ORDER.indexOf(templateCast))]
+  const rest = clauses.filter((clause) => !CAST_PATTERNS.some((pattern) => pattern.test(bare(clause))))
+  return { cast, speech: !noSpeech, person: rest.join(' ').replace(/[,;]\s*$/, '').trim(), asked }
+}
+
+/** A shot that shows a person, a character or a hand, so a Reel with no people cannot use it. */
+const SHOWS_A_PERSON =
+  /\b(hands?|fingers?|fingertips?|palms?|arms?|wrists?|they|them|their|someone|person|people|characters?|woman|man|girl|boy|friends?|kids?|child|faces?|skin|lips|cheeks?|smiles?)\b/i
+/** A shot that shows a face or more than hands, so a hands-only Reel cannot use it. */
+const SHOWS_A_FACE =
+  /\b(faces?|smiles?|smiling|grins?|grinning|eyes|eyebrows?|wide-eyed|stares?|staring|lips|mouth|cheeks?|nods?|laughs?|shrugs?|expression|selfie|head|front camera|(to|at|into) the camera|medium shot|wide shot|upper body|talks?|speaks?|says?)\b/i
+/** A shot about a person that never says it is close on the hands: in a hands-only Reel it may show a face. */
+const SHOWS_SOMEONE = /\b(they|them|their|someone|person|characters?)\b/i
+const ON_THE_HANDS = /\b(hands?|fingers?|fingertips?|first person|pov)\b/i
+
+function hidesTheFace(shot: { camera: string; action: string }): boolean {
+  const text = `${shot.camera} ${shot.action}`
+  return !SHOWS_A_FACE.test(text) && (!SHOWS_SOMEONE.test(text) || ON_THE_HANDS.test(text))
+}
+
+/** Hands-only shots for a Reel whose brief asked for hands only (ENG-2137). No face, no claims. */
+const HANDS_ONLY_SHOTS: readonly { camera: string; action: string }[] = [
+  { camera: 'Close-up on the hands.', action: 'A hand picks up {product}.' },
+  { camera: 'Close, from above.', action: 'Two hands turn {product} over once.' },
+  { camera: 'Macro.', action: 'A fingertip traces the edge of {product}.' },
+  { camera: 'First person, looking down.', action: 'A hand sets {product} down on the table.' },
+  { camera: 'Close-up on the hands.', action: 'Hands hold {product} up close to the lens.' },
+  { camera: 'Top-down.', action: 'Hands slide {product} into the centre of the frame.' },
+]
+
+/** Product-only shots for a Reel whose brief asked for no people (ENG-2137). No hands, no claims. */
+const PRODUCT_ONLY_SHOTS: readonly { camera: string; action: string }[] = [
+  { camera: 'Slow push-in.', action: '{product} stands alone in frame and the light moves across it.' },
+  { camera: 'Close-up, shallow focus.', action: 'The focus pulls slowly across {product}.' },
+  { camera: 'Slow orbit.', action: 'The camera circles {product}, which stands still.' },
+  { camera: 'Top-down.', action: '{product} sits centre frame on its own.' },
+  { camera: 'Low angle, close.', action: 'A soft shadow slides across {product}.' },
+  { camera: 'Macro.', action: 'A close detail of {product} fills the frame.' },
+  { camera: 'Wide, locked off.', action: '{product} stands in the setting, nothing else moving.' },
+  { camera: 'Slow pull-back.', action: 'The frame opens out from a detail to the whole of {product}.' },
+]
+
 function castLines(template: AdTemplate, person: string, brief: AdBrief): string[] {
   const lines: string[] = []
   if (template.cast === 'one person') {
@@ -944,7 +1046,7 @@ function planImageAd(brief: AdBrief, template: AdTemplate, style: AdStyle, alias
   const prompt = [
     `Portrait ${AD_RATIO} still image. ${template.name} ad for ${product}.`,
     `${sentence(template.camera ?? style.camera)} ${sentence(style.texture)}`,
-    `Setting: ${sentence(style.setting)}`,
+    settingLine(brief, style),
     ...castLines(template, '', brief),
     sentence(fill(template.still?.action, values)),
     template.rule ?? '',
@@ -1049,7 +1151,7 @@ function borrowedShot(
  */
 function planReel(
   brief: AdBrief,
-  template: AdTemplate,
+  chosen: AdTemplate,
   style: AdStyle,
   alias: ReturnType<typeof findAdFormatAlias>,
   pattern: AdHookPattern | null,
@@ -1058,14 +1160,26 @@ function planReel(
   const goal: AdGoal = brief.goal ?? 'awareness'
   const missing: string[] = []
   const notes: string[] = []
-  const given = (key: 'hook' | 'problem' | 'person' | 'promise' | 'rehook' | 'send', fallback: string): string => {
+  // ENG-2137: "No speech. Hands only." or "No people at all" in the brief narrows the cast and silences it.
+  const cast = briefCast(chosen.cast, brief.person)
+  const narrowed = cast.cast !== chosen.cast
+  const template: AdTemplate = narrowed ? { ...chosen, cast: cast.cast } : chosen
+  const given = (key: 'hook' | 'problem' | 'promise' | 'rehook' | 'send', fallback: string): string => {
     const value = clean(brief[key])
     if (value) return value
     missing.push(key)
     return fallback
   }
   const claim = clean(brief.claim)
-  const reelLines = adReelLines(template)
+  // A template line that promises a face or a reaction a narrowed cast took out ("Wait for the face.")
+  // falls back to the neutral default line.
+  const ownLines = adReelLines(template)
+  const fitsCast = (line: string) => !narrowed || !/\b(faces?|react(ion|s|ed)?|smiles?|expression)\b/i.test(line)
+  const reelLines = {
+    promise: fitsCast(ownLines.promise) ? ownLines.promise : REEL_DEFAULT_LINES.promise,
+    rehook: fitsCast(ownLines.rehook) ? ownLines.rehook : REEL_DEFAULT_LINES.rehook,
+    send: fitsCast(ownLines.send) ? ownLines.send : REEL_DEFAULT_LINES.send,
+  }
   const values: Record<string, string> = {
     product,
     hook: given('hook', DEFAULTS.hook),
@@ -1095,25 +1209,54 @@ function planReel(
   if (Number.isFinite(asked) && asked !== durationSec) {
     notes.push(`A Reel runs ${REEL_DURATION_MIN} to ${REEL_DURATION_MAX} s. ${asked} s was planned at ${durationSec} s.`)
   }
-  const person = template.cast === 'one person' || template.cast === 'two people' ? given('person', DEFAULTS.person) : ''
+  const showsPerson = template.cast === 'one person' || template.cast === 'two people'
+  if (showsPerson && !cast.person) missing.push('person')
+  const person = showsPerson ? cast.person || DEFAULTS.person : ''
   // A wordless template (storytime) has a character on screen and nobody speaking.
-  const spoken = Boolean(person) && !template.wordless
+  const spoken = Boolean(person) && !template.wordless && cast.speech
+  if (narrowed || !cast.speech) {
+    const who = template.cast === 'none' ? 'no people' : template.cast === 'hands only' ? 'only hands' : null
+    const parts = [who && `${who} on screen`, !cast.speech && 'no one speaking'].filter(Boolean).join(' and ')
+    notes.push(`The brief says "${cast.asked.join('", "')}", so this Reel is planned with ${parts}.`)
+  }
+  if (narrowed && template.cast === 'none' && cast.person) {
+    notes.push(`"${cast.person}" was left out: with no people, every shot shows only the product.`)
+  }
+  // The narrowed cast numbers the product @Image 1 (`imageNumbers`), so a person photo would be read as the product.
+  if (narrowed && brief.personImage) {
+    notes.push('personImage was not used: this Reel shows no face. Pass only the product image id as reference_image.')
+  }
   const music = pickAdMusic(brief, style)
   const problemGiven = Boolean(clean(brief.problem))
-  const shots = withHookPattern(template, pattern).beats
+  // A narrowed cast swaps every shot it may not show: any person for a product-only shot, or a face (or a
+  // person not framed on the hands) for a hands-only shot.
+  const noPeople = template.cast === 'none'
+  const replacements = noPeople ? PRODUCT_ONLY_SHOTS : HANDS_ONLY_SHOTS
+  let swaps = 0
+  const allowed = <T extends ReelShot>(shot: T): T => {
+    if (!narrowed) return shot
+    if (noPeople ? !SHOWS_A_PERSON.test(`${shot.camera} ${shot.action}`) : hidesTheFace(shot)) return shot
+    const swap = replacements[swaps % replacements.length]
+    swaps += 1
+    return { ...shot, ...swap }
+  }
+  const shots = withHookPattern(template, pattern).beats.map(allowed)
+  const middle = template.reelMiddle?.map(allowed)
   const total = REEL_BEATS[REEL_BEATS.length - 1].endSec
   const at = (sec: number) => Math.round((sec / total) * durationSec)
 
   const beats: AdPlanBeat[] = []
   const timeline: string[] = []
   const used = new Map<ReelShot, number>()
-  const extras = template.reelShots ?? []
+  const extras = (template.reelShots ?? []).map(allowed)
   for (const [index, reelBeat] of REEL_BEATS.entries()) {
     // A template with its own Reel mapping names the six shots between the hook and the loop (ENG-2072).
     // The hook and the loop keep the opening shot (`shots[0]`, with the hook pattern applied).
-    const shot = template.reelMiddle ? (template.reelMiddle[index - 1] ?? shots[0]) : borrowedShot(shots, extras, reelBeat.from, used, index)
+    const shot = middle ? (middle[index - 1] ?? shots[0]) : borrowedShot(shots, extras, reelBeat.from, used, index)
     const line = spoken ? sentence(promptFill(reelBeat.line, values, problemGiven).replace(/^["']|["']$/g, '')) : ''
-    const onScreen = fill(briefCaption(reelBeat.onScreen, reelBeat.job, values, problemGiven), values)
+    const own = fill(briefCaption(reelBeat.onScreen, reelBeat.job, values, problemGiven), values)
+    // ENG-2137: a beat with no caption of its own keeps the one before on screen, so most of the Reel is captioned.
+    const onScreen = own || (reelBeat.holds ? beats[beats.length - 1]?.onScreen ?? '' : '')
     const startSec = at(reelBeat.startSec)
     const endSec = reelBeat === REEL_BEATS[REEL_BEATS.length - 1] ? durationSec : at(reelBeat.endSec)
     beats.push({ startSec, endSec, job: reelBeat.job, ...(line ? { line } : {}), ...(onScreen ? { onScreen } : {}) })
@@ -1126,7 +1269,7 @@ function planReel(
   const prompt = [
     `Vertical ${AD_RATIO}, exactly ${durationSec} seconds. ${template.name} Reel for ${product}.`,
     `${sentence(template.camera ?? style.camera)} ${sentence(style.texture)}`,
-    `Setting: ${sentence(style.setting)}`,
+    settingLine(brief, style),
     ...castLines(template, person, brief),
     template.rule ? '' : 'Something changes every 2 to 3 seconds: a new shot, a zoom or a sound.',
     ...timeline,
@@ -1413,7 +1556,7 @@ function draftAdPlan(brief: AdBrief): AdPlanResult {
   const prompt = [
     `Vertical ${AD_RATIO}, exactly ${durationSec} seconds. ${template.name} ad for ${product}.`,
     `${sentence(template.camera ?? style.camera)} ${sentence(style.texture)}`,
-    `Setting: ${sentence(style.setting)}`,
+    settingLine(brief, style),
     ...castLines(template, person, brief),
     jumpCuts ? 'Quick jump cuts: a hard cut at every shot change below, no slow transitions.' : '',
     ...plannedTimeline,

@@ -138,7 +138,7 @@ describe('the email', () => {
     expect(formatResetForEmail('2026-10-14T15:00:00.000Z')).toBe('Wednesday 14 October at 15:00 UTC')
     const none = buildWeeklyLimitEmail({ resetsAt: ROW.resets_at, extraCents: 0 })
     expect(none.text).toContain('Your weekly usage resets on Wednesday 14 October at 15:00 UTC.')
-    expect(none.text).toContain('New work will not start until then.')
+    expect(none.text).toContain("Until then there isn't enough left for a new video.")
     const extra = buildWeeklyLimitEmail({ resetsAt: ROW.resets_at, extraCents: 1240 })
     expect(extra.text).toContain('You have $12.40 of extra usage, so your work keeps running')
     expect(extra.text).not.toMatch(/credit/i)
