@@ -1,4 +1,7 @@
-import type { AdCheckRuns } from '@/lib/ads/ad-review-data'
+import type { SaveCheckVerdictState } from '@/app/mission-control/(staff)/ads/review/[videoId]/actions'
+import { CheckVerdictButtons } from '@/components/mission-control/ads/CheckVerdictButtons'
+import { markKey } from '@/lib/ads/ad-review-audit'
+import type { AdCheckRuns, CheckMarks, CheckRunSource } from '@/lib/ads/ad-review-data'
 import { parseRunInput } from '@/lib/ads/ad-review-trace'
 import {
   aiHumanAgreement,
@@ -42,7 +45,7 @@ export function CheckStatusBadge({ status, className }: { status: AdCheckStatus;
 }
 
 /** One check: its result, reason, and (ENG-2015) where it happens and why a warning is not a fail. */
-export function CheckItem({ c }: { c: ParsedAiCheckItem }) {
+export function CheckItem({ c, children }: { c: ParsedAiCheckItem; children?: React.ReactNode }) {
   return (
     <li className="space-y-0.5" data-testid={`check-${c.id}`}>
       <div className="flex items-center justify-between gap-2">
@@ -54,6 +57,7 @@ export function CheckItem({ c }: { c: ParsedAiCheckItem }) {
         {c.at ? <span className="text-foreground"> · at {c.at}</span> : null}
       </p>
       {c.whyNotFail ? <p className="text-xs text-muted-foreground break-words">Not a fail: {c.whyNotFail}</p> : null}
+      {children}
     </li>
   )
 }
@@ -132,67 +136,110 @@ function Given({ input }: { input: unknown }) {
   )
 }
 
-export function AdCheckTrace({ runs, verdict }: { runs: AdCheckRuns; verdict: AdVerdict | null }) {
+const SOURCE_LABEL: Record<CheckRunSource, string> = {
+  rerun: 'Re-run script',
+  mcp: 'check_ad (MCP)',
+  auto: 'Automatic check after make_ad',
+}
+
+function MarksNote({ marks }: { marks: CheckMarks | null }) {
+  if (!marks || marks.state === 'ok') return null
+  return (
+    <p className="text-sm text-muted-foreground" data-testid="audit-not-set-up">
+      {marks.state === 'not_set_up'
+        ? "The audit isn't set up yet, so checks can't be marked right or wrong here."
+        : "The right / wrong marks couldn't be read. Try again in a minute."}
+    </p>
+  )
+}
+
+export function AdCheckTrace({
+  runs,
+  verdict,
+  marks = null,
+  verdictAction,
+}: {
+  runs: AdCheckRuns
+  verdict: AdVerdict | null
+  /** ENG-2265 — the Right / Wrong marks; null leaves the buttons out. */
+  marks?: CheckMarks | null
+  verdictAction?: (prev: SaveCheckVerdictState, form: FormData) => Promise<SaveCheckVerdictState>
+}) {
   if (!runs.available) {
     return <p className="text-sm text-muted-foreground">The check history can&apos;t be read here yet.</p>
   }
   if (runs.runs.length === 0) {
     return <p className="text-sm text-muted-foreground">No check runs are recorded for this video yet.</p>
   }
+  const canMark = marks?.state === 'ok' && verdictAction ? { marks: marks.marks, action: verdictAction } : null
   return (
-    <ol className="space-y-4" aria-label="AI check runs" data-testid="check-trace">
-      {runs.runs.map((run, i) => {
-        const check = parseAiCheck(run.result)
-        return (
-          <li key={run.id} className="space-y-3 rounded-sm border p-4" data-testid={`check-run-${run.id}`}>
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-              <span className="font-medium text-foreground">
-                {i === 0 ? 'Latest run' : `Run ${runs.runs.length - i}`} · {dateFmt.format(new Date(run.createdAt))}
-              </span>
-              {check ? <CheckStatusBadge status={check.overall === 'pass' ? 'pass' : 'fail'} /> : null}
-            </div>
-            <p className="text-xs text-muted-foreground break-words">
-              Check list version {run.checkVersion}
-              {run.promptHash ? ` · questions ${run.promptHash}` : ''} · {run.model ?? 'model unknown'} · {fmtUsd(run.costUsd)} ·{' '}
-              {run.attempts} {run.attempts === 1 ? 'call' : 'calls'}
-            </p>
-            <AiHumanLine check={check} verdict={verdict} />
-            {check ? (
-              <ul className="space-y-2 text-sm">
-                {check.checks.map((c) => (
-                  <CheckItem key={c.id} c={c} />
-                ))}
-              </ul>
-            ) : (
-              <p className="text-sm text-muted-foreground">This run&apos;s result could not be read.</p>
-            )}
-            <details className="text-sm">
-              <summary className="inline-flex min-h-11 cursor-pointer items-center text-muted-foreground hover:text-foreground sm:min-h-0">
-                What the checker was given
-              </summary>
-              <div className="mt-2">
-                <Given input={run.input} />
+    <>
+      <MarksNote marks={marks} />
+      <ol className="space-y-4" aria-label="AI check runs" data-testid="check-trace">
+        {runs.runs.map((run, i) => {
+          const check = parseAiCheck(run.result)
+          return (
+            <li key={run.id} className="space-y-3 rounded-sm border p-4" data-testid={`check-run-${run.id}`}>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+                <span className="font-medium text-foreground">
+                  {i === 0 ? 'Latest run' : `Run ${runs.runs.length - i}`} · {dateFmt.format(new Date(run.createdAt))}
+                </span>
+                {check ? <CheckStatusBadge status={check.overall === 'pass' ? 'pass' : 'fail'} /> : null}
               </div>
-            </details>
-            <details className="text-sm">
-              <summary className="inline-flex min-h-11 cursor-pointer items-center text-muted-foreground hover:text-foreground sm:min-h-0">
-                The AI&apos;s full answer ({run.rawAnswers.length} {run.rawAnswers.length === 1 ? 'answer' : 'answers'})
-              </summary>
-              <div className="mt-2 space-y-2">
-                {run.rawAnswers.length === 0 ? <p className="text-muted-foreground">No answer was recorded.</p> : null}
-                {run.rawAnswers.map((raw, n) => (
-                  <pre
-                    key={n}
-                    className="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-sm bg-muted p-3 text-xs text-foreground"
-                  >
-                    {raw}
-                  </pre>
-                ))}
-              </div>
-            </details>
-          </li>
-        )
-      })}
-    </ol>
+              <p className="text-xs text-muted-foreground break-words">
+                Check list version {run.checkVersion}
+                {run.promptHash ? ` · questions ${run.promptHash}` : ''} · {run.model ?? 'model unknown'} · {fmtUsd(run.costUsd)} ·{' '}
+                {run.attempts} {run.attempts === 1 ? 'call' : 'calls'}
+                {run.source ? ` · ${SOURCE_LABEL[run.source]}` : ''}
+              </p>
+              <AiHumanLine check={check} verdict={verdict} />
+              {check ? (
+                <ul className="space-y-3 text-sm">
+                  {check.checks.map((c) => (
+                    <CheckItem key={c.id} c={c}>
+                      {canMark ? (
+                        <CheckVerdictButtons
+                          runId={run.id}
+                          checkId={c.id}
+                          label={c.label}
+                          mark={canMark.marks.get(markKey(run.id, c.id)) ?? null}
+                          action={canMark.action}
+                        />
+                      ) : null}
+                    </CheckItem>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-sm text-muted-foreground">This run&apos;s result could not be read.</p>
+              )}
+              <details className="text-sm">
+                <summary className="inline-flex min-h-11 cursor-pointer items-center text-muted-foreground hover:text-foreground sm:min-h-0">
+                  What the checker was given
+                </summary>
+                <div className="mt-2">
+                  <Given input={run.input} />
+                </div>
+              </details>
+              <details className="text-sm">
+                <summary className="inline-flex min-h-11 cursor-pointer items-center text-muted-foreground hover:text-foreground sm:min-h-0">
+                  The AI&apos;s full answer ({run.rawAnswers.length} {run.rawAnswers.length === 1 ? 'answer' : 'answers'})
+                </summary>
+                <div className="mt-2 space-y-2">
+                  {run.rawAnswers.length === 0 ? <p className="text-muted-foreground">No answer was recorded.</p> : null}
+                  {run.rawAnswers.map((raw, n) => (
+                    <pre
+                      key={n}
+                      className="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-sm bg-muted p-3 text-xs text-foreground"
+                    >
+                      {raw}
+                    </pre>
+                  ))}
+                </div>
+              </details>
+            </li>
+          )
+        })}
+      </ol>
+    </>
   )
 }

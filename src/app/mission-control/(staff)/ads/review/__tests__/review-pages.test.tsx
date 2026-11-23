@@ -14,6 +14,10 @@ const mocks = vi.hoisted(() => ({
   generations: { value: [] as Record<string, unknown>[] },
   ledger: { value: [] as Record<string, unknown>[] },
   ledgerError: { value: null as { message: string } | null },
+  checkRuns: { value: [] as Record<string, unknown>[] },
+  runsError: { value: null as { message: string; code?: string } | null },
+  verdicts: { value: [] as Record<string, unknown>[] },
+  verdictsError: { value: null as { message: string; code?: string } | null },
   planMissing: { value: false },
   planReads: { value: 0 },
   insertError: { value: null as null | { message: string } },
@@ -60,7 +64,11 @@ function query(table: string) {
               ? mocks.generations.value
               : table === 'workspace_cost_ledger'
                 ? mocks.ledger.value
-                : []
+                : table === 'ad_check_runs'
+                  ? mocks.checkRuns.value
+                  : table === 'ad_check_verdicts'
+                    ? mocks.verdicts.value
+                    : []
     return all.filter((r) => filters.every(([k, v]) => r[k] === v))
   }
   const q: Record<string, unknown> = {}
@@ -71,8 +79,9 @@ function query(table: string) {
   }
   q.insert = (row: unknown) => {
     mocks.inserts(table, row)
-    const result = { data: mocks.insertError.value ? null : { id: 'review-1' }, error: mocks.insertError.value }
-    return { select: () => ({ single: async () => result }) }
+    const error = table === 'ad_check_verdicts' ? mocks.verdictsError.value : mocks.insertError.value
+    const result = { data: error ? null : { id: 'review-1' }, error }
+    return { select: () => ({ single: async () => result }), then: (resolve: (v: unknown) => unknown) => resolve(result) }
   }
   q.maybeSingle = async () => {
     if (table === 'ad_test_videos' && mocks.planMissing.value) {
@@ -86,10 +95,17 @@ function query(table: string) {
     }
     return { data: row, error: null }
   }
-  q.then = (resolve: (v: unknown) => unknown) => resolve({
-    data: table === 'workspace_cost_ledger' && mocks.ledgerError.value ? null : rows(),
-    error: table === 'workspace_cost_ledger' ? mocks.ledgerError.value : null,
-  })
+  q.then = (resolve: (v: unknown) => unknown) => {
+    const error =
+      table === 'workspace_cost_ledger'
+        ? mocks.ledgerError.value
+        : table === 'ad_check_runs'
+          ? mocks.runsError.value
+          : table === 'ad_check_verdicts'
+            ? mocks.verdictsError.value
+            : null
+    return resolve({ data: error ? null : rows(), error })
+  }
   return q
 }
 
@@ -113,7 +129,7 @@ vi.mock('@/lib/supabase/server', () => ({
 import userEvent from '@testing-library/user-event'
 import ReviewListPage from '../page'
 import ReviewVideoPage from '../[videoId]/page'
-import { saveAdReview } from '../[videoId]/actions'
+import { saveAdReview, saveCheckVerdict } from '../[videoId]/actions'
 
 const pass = (reason: string) => ({ pass: true, reason })
 const CAPTIONED = '2b2b2b2b-2b6e-4f1e-9a51-6f1f0c9b1d2e'
@@ -171,6 +187,10 @@ describe('/mission-control/ads/review (ENG-1891)', () => {
     mocks.generations.value = []
     mocks.ledger.value = []
     mocks.ledgerError.value = null
+    mocks.checkRuns.value = []
+    mocks.runsError.value = null
+    mocks.verdicts.value = []
+    mocks.verdictsError.value = null
     mocks.planMissing.value = false
     mocks.planReads.value = 0
     mocks.insertError.value = null
@@ -264,6 +284,137 @@ describe('/mission-control/ads/review (ENG-1891)', () => {
     expect(saved.getByText('Drop')).toBeInTheDocument()
     expect(saved.getByText('Too slow at 0:04')).toBeInTheDocument()
     expect(saved.getByText(/Andre/)).toBeInTheDocument()
+  })
+
+  describe('audit: was the AI right? (ENG-2265)', () => {
+    const RUN = '5e5e5e5e-2b6e-4f1e-9a51-6f1f0c9b1d2a'
+    const MISSING = { message: 'relation "public.ad_check_verdicts" does not exist', code: '42P01' }
+    const runRow = (over: Record<string, unknown> = {}) => ({
+      id: RUN,
+      ad_test_video_id: VIDEO_ID,
+      created_at: '2026-11-12T10:00:00Z',
+      check_version: 2,
+      prompt_hash: 'abc123',
+      model: 'google/gemini-test',
+      cost_usd: 0.01,
+      attempts: 1,
+      input: {},
+      source: 'mcp',
+      result: {
+        v: 2,
+        overall: 'fail',
+        checks: {
+          brand: pass('ok'), hook: pass('ok'), offer: pass('ok'), cta: pass('ok'), length: pass('ok'),
+          captions: { pass: false, reason: 'No text after 0:05.' },
+          payoff: { pass: true, status: 'warn', reason: 'Weak reward.' },
+          audio: pass('Clear voice.'),
+        },
+      },
+      raw_answers: ['{}'],
+      ...over,
+    })
+    const markRow = (over: Record<string, unknown> = {}) => ({
+      ad_check_run_id: RUN,
+      check_id: 'captions',
+      verdict: 'wrong',
+      note: 'text is there at 0:07',
+      reviewer_id: STAFF,
+      created_at: '2026-11-23T10:00:00Z',
+      ...over,
+    })
+
+    it('shows Right / Wrong on every check of a run, the saved mark, and where the run came from', async () => {
+      mocks.videos.value = [testVideo()]
+      mocks.checkRuns.value = [runRow()]
+      mocks.verdicts.value = [markRow()]
+      render(await ReviewVideoPage({ params: Promise.resolve({ videoId: VIDEO_ID }) }))
+      const run = within(screen.getByTestId(`check-run-${RUN}`))
+      expect(run.getByText(/check_ad \(MCP\)/)).toBeInTheDocument()
+      expect(run.getAllByRole('form', { name: /Was the AI right on/ })).toHaveLength(8)
+      const captions = within(run.getByTestId('check-captions'))
+      expect(captions.getByTestId('check-mark')).toHaveTextContent('Marked wrong: text is there at 0:07 · Andre')
+      expect(captions.getByRole('button', { name: 'Right' })).toBeInTheDocument()
+      await userEvent.click(captions.getByRole('button', { name: 'Wrong' }))
+      expect(captions.getByLabelText('Where the AI was wrong on Captions')).toBeInTheDocument()
+    })
+
+    it('without the marks table, the runs still show and the page says the audit is not set up', async () => {
+      mocks.videos.value = [testVideo()]
+      mocks.checkRuns.value = [runRow()]
+      mocks.verdictsError.value = MISSING
+      render(await ReviewVideoPage({ params: Promise.resolve({ videoId: VIDEO_ID }) }))
+      expect(screen.getByTestId('audit-not-set-up')).toHaveTextContent("The audit isn't set up yet")
+      expect(screen.getByTestId(`check-run-${RUN}`)).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Right' })).toBeNull()
+    })
+
+    it('the list shows the audit summary, and its counts follow the marks', async () => {
+      mocks.videos.value = [testVideo()]
+      mocks.checkRuns.value = [runRow()]
+      mocks.verdicts.value = [markRow(), markRow({ check_id: 'payoff', verdict: 'right', note: null })]
+      render(await ReviewListPage())
+      expect(screen.getByTestId('audit-summary-line')).toHaveTextContent('Check list version 2, ad checks: 1 run, 2 checks marked.')
+      const captions = within(screen.getByTestId('audit-row-captions'))
+      expect(captions.getAllByRole('cell').map((c) => c.textContent)).toEqual(['1 of 1', '1', '0', '0', '1'])
+      const payoff = within(screen.getByTestId('audit-row-payoff'))
+      expect(payoff.getAllByRole('cell').map((c) => c.textContent)).toEqual(['1 of 1', '1', '1', '0', '0'])
+    })
+
+    it('the list still loads when the audit tables are missing', async () => {
+      mocks.videos.value = [testVideo()]
+      mocks.runsError.value = { message: 'relation "public.ad_check_runs" does not exist', code: '42P01' }
+      render(await ReviewListPage())
+      expect(screen.getByTestId('audit-not-set-up')).toHaveTextContent("The audit isn't set up yet. The videos below still work.")
+      expect(screen.getByTestId(`review-row-${VIDEO_ID}`)).toBeInTheDocument()
+    })
+
+    it('a real read error is not reported as "not set up"', async () => {
+      mocks.videos.value = [testVideo()]
+      mocks.runsError.value = { message: 'permission denied', code: '42501' }
+      render(await ReviewListPage())
+      expect(screen.getByTestId('audit-not-set-up')).toHaveTextContent("The audit couldn't be read.")
+    })
+
+    it('saving a mark re-checks staff first, then saves with the reviewer from the server', async () => {
+      const fields = { runId: RUN, checkId: 'captions', verdict: 'wrong', note: 'text at 0:07', reviewer_id: 'someone-else' }
+      mocks.user.value = null
+      await expect(saveCheckVerdict({ status: 'idle' }, form(fields))).rejects.toThrow('REDIRECT:/auth/login')
+      mocks.user.value = { id: STAFF }
+      mocks.isStaff.value = false
+      await expect(saveCheckVerdict({ status: 'idle' }, form(fields))).rejects.toThrow('REDIRECT:/dashboard')
+      expect(mocks.serviceCreated).not.toHaveBeenCalled()
+
+      mocks.isStaff.value = true
+      mocks.checkRuns.value = [runRow()]
+      await expect(saveCheckVerdict({ status: 'idle' }, form(fields))).resolves.toEqual({ status: 'saved' })
+      expect(mocks.inserts).toHaveBeenCalledWith('ad_check_verdicts', {
+        ad_check_run_id: RUN,
+        check_id: 'captions',
+        verdict: 'wrong',
+        note: 'text at 0:07',
+        reviewer_id: STAFF,
+      })
+      expect(mocks.revalidatePath).toHaveBeenCalledWith(`/mission-control/ads/review/${VIDEO_ID}`)
+      expect(mocks.revalidatePath).toHaveBeenCalledWith('/mission-control/ads/review')
+    })
+
+    it('refuses an unknown run, a check the run does not have, and says when the table is missing', async () => {
+      await expect(saveCheckVerdict({ status: 'idle' }, form({ runId: RUN, checkId: 'captions', verdict: 'right' }))).resolves.toEqual({
+        status: 'error',
+        message: 'This check could not be found.',
+      })
+      mocks.checkRuns.value = [runRow()]
+      await expect(saveCheckVerdict({ status: 'idle' }, form({ runId: RUN, checkId: 'visual', verdict: 'right' }))).resolves.toEqual({
+        status: 'error',
+        message: 'This check could not be found.',
+      })
+      expect(mocks.inserts).not.toHaveBeenCalled()
+      mocks.verdictsError.value = MISSING
+      await expect(saveCheckVerdict({ status: 'idle' }, form({ runId: RUN, checkId: 'captions', verdict: 'right' }))).resolves.toEqual({
+        status: 'error',
+        message: "The audit isn't set up yet, so this can't be saved.",
+      })
+    })
   })
 
   it('404s an unknown or malformed video id', async () => {

@@ -4,7 +4,9 @@ import { revalidatePath } from 'next/cache'
 import { after } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { recordRejectionLearning } from '@/lib/learning/record-rejection'
-import { parseReviewForm } from '@/lib/ads/ad-review-view'
+import { parseCheckVerdictForm } from '@/lib/ads/ad-review-audit'
+import { isMissingSchema } from '@/lib/ads/ad-review-trace'
+import { parseAiCheck, parseReviewForm } from '@/lib/ads/ad-review-view'
 import { requireStaff } from '../../require-staff'
 
 export type SaveAdReviewState =
@@ -100,4 +102,51 @@ export async function saveAdReview(_prev: SaveAdReviewState, formData: FormData)
     return { status: 'saved', note: LESSON_FAILED_NOTE }
   }
   return { status: 'saved', note: LESSON_QUEUED_NOTE }
+}
+
+export type SaveCheckVerdictState = { status: 'idle' } | { status: 'saved' } | { status: 'error'; message: string }
+
+const VERDICT_SAVE_FAILED = 'This could not be saved. Try again in a minute.'
+
+/**
+ * ENG-2265 — "Was the AI right?" on one check of one AI check run. A server action is a public
+ * endpoint, so it re-runs the `is_staff` gate itself before any service-role read or write. The form
+ * names the run and the check; the server confirms the run exists and that its result has that check.
+ * The reviewer is the logged-in user. Append-only: marking again adds a row, and the newest counts.
+ */
+export async function saveCheckVerdict(_prev: SaveCheckVerdictState, formData: FormData): Promise<SaveCheckVerdictState> {
+  const { userId } = await requireStaff('mission-control/ads/review/check-verdict')
+
+  const parsed = parseCheckVerdictForm(formData)
+  if (!parsed.ok) return { status: 'error', message: parsed.error }
+  const { runId, checkId, verdict, note } = parsed.value
+
+  const service = await createServiceClient()
+  const { data: run, error: runError } = await service
+    .from('ad_check_runs')
+    .select('id, ad_test_video_id, result')
+    .eq('id', runId)
+    .maybeSingle()
+  if (runError) {
+    console.error('[mission-control/ads/review] check run read failed:', runError)
+    return { status: 'error', message: VERDICT_SAVE_FAILED }
+  }
+  const check = run ? parseAiCheck((run as { result: unknown }).result) : null
+  if (!run || !check?.checks.some((c) => c.id === checkId)) return { status: 'error', message: 'This check could not be found.' }
+
+  const { error } = await service
+    .from('ad_check_verdicts')
+    .insert({ ad_check_run_id: runId, check_id: checkId, verdict, note, reviewer_id: userId })
+  if (error) {
+    console.error('[mission-control/ads/review] check verdict save failed:', error)
+    return {
+      status: 'error',
+      message: isMissingSchema(error) ? "The audit isn't set up yet, so this can't be saved." : VERDICT_SAVE_FAILED,
+    }
+  }
+
+  const videoId = (run as { ad_test_video_id: string | null }).ad_test_video_id
+  if (videoId) revalidatePath(`/mission-control/ads/review/${videoId}`)
+  revalidatePath('/mission-control/ads/review')
+  return { status: 'saved' }
 }

@@ -86,6 +86,16 @@ export function checkRunRow(params: {
   }
 }
 
+/**
+ * ENG-2265 — a table or column that doesn't exist yet (production before a migration). Only these
+ * errors mean "not set up yet"; any other error is a real fault and is reported as one.
+ */
+export function isMissingSchema(error: { code?: string | null; message?: string | null } | null | undefined): boolean {
+  if (!error) return false
+  if (error.code && ['42P01', '42703', 'PGRST204', 'PGRST205'].includes(error.code)) return true
+  return /does not exist|could not find the .* (table|column)/i.test(error.message ?? '')
+}
+
 /** A saved run's input, read defensively. Missing parts read as not given. */
 export function parseRunInput(value: unknown): AdCheckRunInput | null {
   const r = rec(value)

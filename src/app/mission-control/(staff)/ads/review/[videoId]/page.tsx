@@ -6,10 +6,10 @@ import { AiCheckBadge, VerdictBadge } from '@/components/mission-control/ads/AdB
 import { AdCheckTrace, AiHumanLine, CheckItem } from '@/components/mission-control/ads/AdCheckTrace'
 import { AdReviewForm } from '@/components/mission-control/ads/AdReviewForm'
 import { HowItWasMade } from '@/components/mission-control/ads/HowItWasMade'
-import { loadCheckRuns, loadHowItWasMade, loadReviews, loadTestVideo, signTestVideos } from '@/lib/ads/ad-review-data'
+import { loadCheckMarks, loadCheckRuns, loadHowItWasMade, loadReviews, loadTestVideo, signTestVideos } from '@/lib/ads/ad-review-data'
 import { AD_REVIEW_BRAND_LABELS, fmtUsd, parseAiCheck } from '@/lib/ads/ad-review-view'
 import { requireStaff } from '../../require-staff'
-import { saveAdReview } from './actions'
+import { saveAdReview, saveCheckVerdict } from './actions'
 
 /**
  * `/mission-control/ads/review/[videoId]` — ENG-1891, staff only: one test ad video. It plays through
@@ -49,6 +49,7 @@ export default async function MissionControlAdReviewVideoPage({ params }: { para
     loadHowItWasMade(service, video),
     loadCheckRuns(service, video.id),
   ])
+  const marks = runs.available ? await loadCheckMarks(service, runs.runs.map((r) => r.id)) : null
   const url = video.videoPath ? (urls.get(video.videoPath) ?? null) : null
   const check = parseAiCheck(video.aiCheck)
   const latestRun = runs.runs[0] ? parseAiCheck(runs.runs[0].result) : null
@@ -143,7 +144,7 @@ export default async function MissionControlAdReviewVideoPage({ params }: { para
         </Section>
 
         <Section title="AI check runs">
-          <AdCheckTrace runs={runs} verdict={verdict} />
+          <AdCheckTrace runs={runs} verdict={verdict} marks={marks} verdictAction={saveCheckVerdict} />
         </Section>
 
         <Section title="Your review">
