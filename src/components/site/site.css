@@ -74,6 +74,9 @@
 .site-r5 .legal p + p, .site-r5 .legal p + ul { margin-top: 12px; }
 .site-r5 .legal ul { list-style: square; padding-left: 1.25em; display: grid; gap: 6px; }
 .site-r5 .legal li::marker { color: var(--accent); }
+/* ENG-2298: /developers uses sub-headings and code (tool names, commands). Long commands wrap on a phone. */
+.site-r5 .legal h3 { font-size: 17px; font-weight: 600; margin: 20px 0 8px; }
+.site-r5 .legal code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; overflow-wrap: anywhere; }
 
 /* Inline links in running text: ink, underlined, rust on hover. */
 .site-r5 .inline { color: var(--ink); text-decoration: underline; text-decoration-color: var(--rule-strong); text-underline-offset: 3px; transition: color .15s ease, text-decoration-color .15s ease; }
