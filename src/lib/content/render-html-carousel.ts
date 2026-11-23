@@ -172,6 +172,7 @@ import {
 import {
   carouselSubjectCandidatePhrases,
   deriveCarouselSubjectRequirements,
+  withPictureNotePeople,
   identityNames,
   pictureNotePhrases,
   redactProtectedPersonNames,
@@ -1300,6 +1301,27 @@ export function relaxGateForPhotoPolicy(params: {
   const candidateById = new Map(params.candidates.map((candidate) => [candidate.id, candidate]))
   return assignCarouselImages(params.slides, params.candidates, eligibleScoresForPhotoPolicy(params), PHOTO_POLICY_MIN_SCORE, params.sameAs)
     .map((assignment) => ({ ...assignment, candidate: candidateById.get(assignment.candidateId) ?? assignment.candidate }))
+}
+
+/**
+ * ENG-2245 — the pairs the matcher scored that {@link eligibleScoresForPhotoPolicy} left out, and why: the gate's
+ * refusal codes, or `match_score_below_bar` with the score. A slide no photo passes says what was found and dropped.
+ */
+export function screenedOutPairs(params: {
+  match: Pick<CarouselImageMatchResult, 'scores' | 'gateResults'>
+  eligible: readonly CarouselSlideImageScore[]
+}): Array<{ slidePosition: number; candidateId: string; why: string[] }> {
+  const admitted = new Set(params.eligible.map((score) => `${score.slidePosition}:${score.candidateId}`))
+  const gateByPair = new Map(params.match.gateResults.map((gate) => [`${gate.slidePosition}:${gate.candidateId}`, gate]))
+  return params.match.scores.flatMap((score) => {
+    const key = `${score.slidePosition}:${score.candidateId}`
+    if (admitted.has(key)) return []
+    const gate = gateByPair.get(key)
+    const why = gate && !gate.passed
+      ? gate.reasonCodes
+      : [`match_score_below_bar:${Math.round(score.totalScore * 100) / 100}`]
+    return [{ slidePosition: score.slidePosition, candidateId: score.candidateId, why }]
+  })
 }
 
 /**
@@ -2834,10 +2856,15 @@ export async function loadHtmlCarouselContext(
   ].slice(0, storedSlides.length)
 
   const subjectEntityClassification = await entityClassification
-  const subjectRequirements = deriveCarouselSubjectRequirements({
+  const derivedRequirements = deriveCarouselSubjectRequirements({
     ...subjectInput,
     ...(subjectEntityClassification.status === 'classified' ? { entityKinds: subjectEntityClassification.kinds } : {}),
   })
+  // ENG-2245 — a picture note asking to show a real person makes them the slide's named person: the photo desk
+  // looks for a real photo of them first (never on an export replay, which re-derives nothing).
+  const subjectRequirements = options.assetResolution === 'stored_only' || subjectEntityClassification.status !== 'classified'
+    ? derivedRequirements
+    : withPictureNotePeople(derivedRequirements, slideSubjects, subjectEntityClassification.kinds)
   const requirementByPosition = new Map(
     subjectRequirements.map((requirement) => [requirement.position, requirement]),
   )
@@ -3155,16 +3182,19 @@ export async function loadHtmlCarouselContext(
     // they nor a copy of them (same address, same page unmeasured, or dHash) is placed again.
     const taken = takenPhotoCandidates(params.candidates, params.measurements, params.operatorAssignments)
     const free = (candidateId: string) => !candidateId.startsWith(OPERATOR_PHOTO_ID_PREFIX) && !taken.has(candidateId)
+    const eligible = eligibleScoresForPhotoPolicy({
+      match: params.match,
+      slides: matchSlides,
+      candidates: params.candidates,
+      requirements: subjectRequirements,
+      policy: photoPolicy,
+    })
     const deskAssignment = assignWithPhotoDesk({
       slides: matchSlides.filter((slide) => deskPositions.has(slide.position) && !operatorTaken.has(slide.position)),
       candidates: params.candidates.filter((candidate) => free(candidate.id)),
-      eligible: eligibleScoresForPhotoPolicy({
-        match: params.match,
-        slides: matchSlides,
-        candidates: params.candidates,
-        requirements: subjectRequirements,
-        policy: photoPolicy,
-      }).filter((score) => free(score.candidateId)),
+      eligible: eligible.filter((score) => free(score.candidateId)),
+      // ENG-2245 — what was found for each slide and dropped before the desk, so a slide's "no photo" says why.
+      screened: screenedOutPairs({ match: params.match, eligible }).filter((pair) => free(pair.candidateId)),
       analyses: params.match.analyses,
       measurements: params.measurements,
       windowFor: (position) => deskWindows?.get(position),
