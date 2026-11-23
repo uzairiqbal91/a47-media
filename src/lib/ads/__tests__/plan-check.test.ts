@@ -242,6 +242,9 @@ describe('make_ad gets the plan check’s fix', () => {
       startOne,
       saveCaptions,
       saveProductImage: vi.fn(async () => ({ ok: true as const, id: '22222222-2222-4222-8222-222222222222' })),
+      // No written opening line, so the brand claim stays the hook (ENG-2287). Without this, a shell with
+      // OPENROUTER_API_KEY makes a real model call, its line replaces the claim, and H2 shows the offer over the hook.
+      writeHooks: vi.fn(async (request: { slots: unknown[] }) => ({ hooks: request.slots.map(() => null), benefits: request.slots.map(() => []) })),
     } as unknown as MakeAdDeps
     const quoted = await makeAd('publisher', { productUrl: 'https://shop.example/cedar-soap' }, deps)
     const cents = Number(/confirmedUsageCents: (\d+)/.exec(quoted.text ?? '')?.[1])
