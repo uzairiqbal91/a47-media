@@ -56,6 +56,7 @@ const HOUSEKEEPING: Record<string, string> = {
   'api/power-studio/resign-previews/route.ts': 'read-only: re-signs URLs of objects the caller owns',
   'api/connected-apps/[clientId]/route.ts': 'ENG-1986 — disconnect an MCP app from the caller\'s own account; only removes access, so everyone may (Andre, 14 Nov)',
   'api/attribution/claim/route.ts': 'ENG-2212 — records the caller\'s own ad-click sign-up once and clears the click cookie; touches no workspace',
+  'api/[[...path]]/route.ts': 'ENG-2304 — the JSON 404 for an /api path no route answers; reads nothing and changes nothing',
 }
 
 /** Refused for an external user by an inline staff/admin check (an external user is never staff). */
@@ -122,6 +123,10 @@ const DELEGATED: Record<string, string> = {
   'api/automations/[id]/route.ts': 'src/lib/automation/manage.ts',
   'api/automations/[id]/run/route.ts': 'src/lib/automation/manage.ts',
   'api/automations/[id]/toggle/route.ts': 'src/lib/automation/manage.ts',
+  // ENG-2304 — the A47 Media API runs each tool through the MCP route, so it has the MCP's gates and no more.
+  // An external user cannot get a token for either: api/api-keys and the OAuth consent both call
+  // forbidExternalUser. The MCP also refuses an external user's spend (externalSpendRefused → forbidExternalUser).
+  'api/v1/tools/[tool]/route.ts': 'src/app/api/mcp/route.ts',
 }
 
 /** No user session: provider webhooks and the internal effect executor authenticate a machine. */
