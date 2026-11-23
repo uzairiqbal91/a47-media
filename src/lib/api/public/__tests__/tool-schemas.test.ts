@@ -62,6 +62,11 @@ describe('API tools (ENG-2304)', () => {
     expect([...split].sort()).toEqual([...MCP_B2C_TOOL_NAMES].sort())
   })
 
+  it('opens the same brand tools as the brands launch switch', async () => {
+    const { BRAND_TOOLS } = await import('@/lib/workspace/brand-launch')
+    expect([...BRAND_API_TOOL_NAMES]).toEqual([...BRAND_TOOLS])
+  })
+
   it('tool-schemas.json matches the input schemas the MCP lists', async () => {
     vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', 'true')
     installCustomerKey()

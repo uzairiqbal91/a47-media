@@ -93,6 +93,17 @@ describe('OpenAPI document (ENG-2304)', () => {
     expect(toolSpends('usage_left')).toBe(false)
     expect(ops.start_video.security).toContainEqual({ oauth2: ['media:read', 'media:write'] })
     expect(ops.usage_left.security).toContainEqual({ oauth2: ['media:read'] })
+    // plan_ad spends only when it confirms an enhance; it still needs media:write then.
+    expect(ops.plan_ad.security).toContainEqual({ oauth2: ['media:read', 'media:write'] })
+  })
+
+  it('leaves out the arguments only a chat app can fill', () => {
+    for (const tool of ['start_video', 'estimate_video_cost', 'start_image']) {
+      const schema = doc.paths[`/api/v1/tools/${tool}`].post.requestBody.content['application/json'].schema
+      for (const argument of ['photo', 'photoToken', 'referenceChoice']) expect(schema.properties[argument], `${tool} ${argument}`).toBeUndefined()
+      expect(schema.properties.prompt, tool).toBeDefined()
+      expect(schema.required).toEqual(['prompt'])
+    }
   })
 
   it('lists the brand tools only while brands are open to customers', () => {

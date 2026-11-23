@@ -2,8 +2,9 @@
 // forwards to the MCP server (src/lib/api/public/call-tool.ts), so sign-in, tool access, scopes, quotes and
 // charges are the MCP's own. Chat-only tools draw cards or upload chat photos, which need a chat app.
 import { BRAND_TOOLS, TOOL_GROUP_NAMES } from '@/lib/agent-ready/developer-guide'
+import { spendToolName } from '@/lib/mcp/oauth/scopes'
 import { MCP_PUBLIC_TOOLS } from '@/lib/mcp/public-tools'
-import { brandsOpenToCustomers } from '@/lib/workspace/brand-launch'
+import { BRAND_TOOLS as BRAND_TOOL_NAMES, brandsOpenToCustomers } from '@/lib/workspace/brand-launch'
 
 /** Customer tools that are API endpoints. Brand tools join while the brands switch is on (ENG-2119). */
 export const API_TOOL_NAMES = [
@@ -29,7 +30,14 @@ export const API_TOOL_NAMES = [
   'list_workspaces',
 ] as const
 
-export const BRAND_API_TOOL_NAMES = ['add_brand', 'set_up_brand_voice', 'archive_brand'] as const
+/** The brand-launch switch's own list, so a new brand tool opens on the API with it. */
+export const BRAND_API_TOOL_NAMES = BRAND_TOOL_NAMES
+
+/**
+ * Arguments that only a chat app can fill: a photo attached in ChatGPT, a token from save_chat_photo, a number
+ * picked on the pick_reference card. Those producers are chat-only, so the API description leaves them out.
+ */
+export const CHAT_ONLY_ARGUMENTS = ['photo', 'photoToken', 'referenceChoice'] as const
 
 /** Customer tools that stay MCP-only: they draw a card or a gallery in the chat, or upload a chat photo. */
 export const CHAT_ONLY_TOOL_NAMES = [
@@ -61,6 +69,15 @@ export function apiToolLine(name: string): string {
     BRAND_TOOLS.find((tool) => tool.name === name)?.does ??
     ''
   )
+}
+
+/**
+ * True when a call can spend usage, so it needs media:write (the MCP's own rule, spendToolName). plan_ad
+ * spends only when it confirms an enhance; asking with confirmedUsageCents finds those tools too.
+ */
+export function toolSpends(name: string): boolean {
+  const probe = (args: Record<string, unknown>) => spendToolName({ method: 'tools/call', params: { name, arguments: args } }) === name
+  return probe({}) || probe({ confirmedUsageCents: 1, confirm_spend: true })
 }
 
 /** The /developers group a tool is listed under, used as its OpenAPI tag. */

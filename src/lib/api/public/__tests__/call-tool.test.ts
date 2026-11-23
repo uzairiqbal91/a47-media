@@ -3,10 +3,19 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { checkDbRateLimit } from '@/lib/api/db-rate-limit'
+import { authenticatePersonalApiKey } from '@/lib/api/v1/api-key-auth'
+import { LINK_SERVER_ERROR } from '@/lib/mcp/b2c-media-links'
+import { CANNOT_SPEND, RECONNECT_FOR_WRITE } from '@/lib/mcp/start-media'
 import { MCP_TOOL_ROLE_REFUSAL_SUFFIX } from '@/lib/mcp/tool-access'
-import { API_RATE_LIMIT, callApiTool, rateLimitKey } from '../call-tool'
+import { API_RATE_LIMIT, callApiTool, rateLimitBucket } from '../call-tool'
 
 vi.mock('@/lib/api/db-rate-limit', () => ({ checkDbRateLimit: vi.fn() }))
+vi.mock('@/lib/api/v1/api-key-auth', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api/v1/api-key-auth')>()),
+  authenticatePersonalApiKey: vi.fn(),
+}))
+
+const KEY_HASH = 'f'.repeat(64)
 
 const KEY = 'a47_live_testkeytestkeytestkey'
 
@@ -35,6 +44,7 @@ async function errorOf(res: Response) {
 
 beforeEach(() => {
   vi.mocked(checkDbRateLimit).mockResolvedValue({ allowed: true })
+  vi.mocked(authenticatePersonalApiKey).mockResolvedValue({ publisherId: '11111111-1111-4111-8111-111111111111', scopes: ['media:read', 'media:write'], keyHash: KEY_HASH } as never)
 })
 afterEach(() => {
   vi.clearAllMocks()
@@ -43,7 +53,7 @@ afterEach(() => {
 
 describe('callApiTool (ENG-2304)', () => {
   it('forwards one tools/call to the MCP with the caller’s own key, and answers its result as JSON', async () => {
-    const callMcp = vi.fn(async () => toolResult({ content: [{ type: 'text', text: '40% of this week used.' }], structuredContent: { leftCents: 345 } }))
+    const callMcp = vi.fn(async (_request: Request) => toolResult({ content: [{ type: 'text', text: '40% of this week used.' }], structuredContent: { leftCents: 345 } }))
     const res = await callApiTool(apiRequest('{"x":1}'), 'usage_left', callMcp)
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({
@@ -52,7 +62,7 @@ describe('callApiTool (ENG-2304)', () => {
       content: [{ type: 'text', text: '40% of this week used.' }],
       structuredContent: { leftCents: 345 },
     })
-    const forwarded = callMcp.mock.calls[0][0] as Request
+    const forwarded = callMcp.mock.calls[0][0]
     expect(new URL(forwarded.url).pathname).toBe('/api/mcp')
     expect(forwarded.headers.get('authorization')).toBe(`Bearer ${KEY}`)
     expect(forwarded.headers.get('accept')).toContain('text/event-stream')
@@ -60,10 +70,10 @@ describe('callApiTool (ENG-2304)', () => {
   })
 
   it('reads a plain JSON answer as well as a server-sent event, and an empty body as {}', async () => {
-    const callMcp = vi.fn(async () => Response.json({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: 'ok' }] } }))
+    const callMcp = vi.fn(async (_request: Request) => Response.json({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: 'ok' }] } }))
     const res = await callApiTool(apiRequest(''), 'usage_left', callMcp)
     expect((await res.json()).text).toBe('ok')
-    expect((await (callMcp.mock.calls[0][0] as Request).json()).params.arguments).toEqual({})
+    expect((await callMcp.mock.calls[0][0].json()).params.arguments).toEqual({})
   })
 
   it('refuses an unknown, chat-only or staff-only tool before anything else', async () => {
@@ -95,7 +105,7 @@ describe('callApiTool (ENG-2304)', () => {
     expect(error.docs).toBe('https://a47media.com/developers#api')
   })
 
-  it('counts calls per key, by a hash of the key, and answers 429 with Retry-After past the limit', async () => {
+  it('counts calls per verified key, by the key hash, and answers 429 with Retry-After past the limit', async () => {
     vi.mocked(checkDbRateLimit).mockResolvedValue({ allowed: false, retryAfterSec: 17, window: API_RATE_LIMIT })
     const callMcp = vi.fn()
     const res = await callApiTool(apiRequest(), 'usage_left', callMcp)
@@ -103,9 +113,51 @@ describe('callApiTool (ENG-2304)', () => {
     expect(res.headers.get('retry-after')).toBe('17')
     expect((await errorOf(res)).error.code).toBe('rate_limited')
     expect(callMcp).not.toHaveBeenCalled()
-    expect(checkDbRateLimit).toHaveBeenCalledWith(rateLimitKey(KEY), [{ windowSeconds: 60, max: 60 }])
-    expect(rateLimitKey(KEY)).not.toContain(KEY)
-    expect(rateLimitKey(KEY).length).toBeLessThanOrEqual(200)
+    const bucket = `public-api:key:${KEY_HASH.slice(0, 40)}`
+    expect(checkDbRateLimit).toHaveBeenCalledWith(bucket, [{ windowSeconds: 60, max: 60 }])
+    expect(await rateLimitBucket(KEY, 'https://a47media.com')).toBe(bucket)
+    expect(bucket).not.toContain(KEY)
+  })
+
+  it('answers a key that is not live with 401, without counting it or calling the MCP', async () => {
+    vi.mocked(authenticatePersonalApiKey).mockResolvedValue(null)
+    const callMcp = vi.fn()
+    const res = await callApiTool(apiRequest(), 'usage_left', callMcp)
+    expect(res.status).toBe(401)
+    expect((await errorOf(res)).error.code).toBe('invalid_token')
+    expect(checkDbRateLimit).not.toHaveBeenCalled()
+    expect(callMcp).not.toHaveBeenCalled()
+  })
+
+  it('reads Authorization the way the MCP does, and forwards it in one form', async () => {
+    for (const header of ['Bearer  two-spaces', 'Bearer', 'Basic abc', `Bearer ${KEY} extra`]) {
+      const res = await callApiTool(apiRequest('{}', header), 'usage_left', vi.fn())
+      expect(res.status, header).toBe(401)
+      expect((await errorOf(res)).error.code).toBe('unauthorized')
+    }
+    const callMcp = vi.fn(async (_request: Request) => toolResult({ content: [{ type: 'text', text: 'ok' }] }))
+    await callApiTool(apiRequest('{}', `bearer ${KEY}`), 'usage_left', callMcp)
+    expect(callMcp.mock.calls[0][0].headers.get('authorization')).toBe(`Bearer ${KEY}`)
+  })
+
+  it('maps the MCP refusals that come back as plain text to 403, and its server error to 502', async () => {
+    const answer = (text: string) => async () => toolResult({ content: [{ type: 'text', text }] })
+    const reconnect = await callApiTool(apiRequest(), 'start_image', answer(RECONNECT_FOR_WRITE))
+    expect(reconnect.status).toBe(403)
+    expect((await errorOf(reconnect)).error.code).toBe('insufficient_scope')
+    const cannot = await callApiTool(apiRequest(), 'start_image', answer(CANNOT_SPEND))
+    expect(cannot.status).toBe(403)
+    expect((await errorOf(cannot)).error.code).toBe('tool_not_allowed')
+    const broken = await callApiTool(apiRequest(), 'get_generation_link', async () => toolResult({ isError: true, content: [{ type: 'text', text: LINK_SERVER_ERROR }] }))
+    expect(broken.status).toBe(502)
+    expect((await errorOf(broken)).error.code).toBe('server_error')
+  })
+
+  it('warns against a blind retry when a tool that spends gave an unreadable answer', async () => {
+    const spend = await callApiTool(apiRequest(), 'start_image', async () => new Response('not json'))
+    expect((await errorOf(spend)).error.hint).toContain('same idempotencyKey')
+    const free = await callApiTool(apiRequest(), 'usage_left', async () => new Response('not json'))
+    expect((await errorOf(free)).error.hint).toBe('Try again in a minute.')
   })
 
   it('rejects a body that is not a JSON object', async () => {
@@ -120,9 +172,12 @@ describe('callApiTool (ENG-2304)', () => {
     const unauthorized = await callApiTool(apiRequest(), 'usage_left', async () => Response.json({ error: 'invalid_token' }, { status: 401 }))
     expect(unauthorized.status).toBe(401)
     expect((await errorOf(unauthorized)).error.code).toBe('invalid_token')
-    const scope = await callApiTool(apiRequest(), 'start_image', async () => Response.json({ error: 'insufficient_scope' }, { status: 403 }))
+    const scope = await callApiTool(apiRequest(), 'start_image', async () =>
+      Response.json({ error: 'insufficient_scope', error_description: 'Creating media needs media:write' }, { status: 403 }))
     expect(scope.status).toBe(403)
-    expect((await errorOf(scope)).error.code).toBe('insufficient_scope')
+    const { error } = await errorOf(scope)
+    expect(error.code).toBe('insufficient_scope')
+    expect(error.message).toBe('Creating media needs media:write')
   })
 
   it('maps a refused, invalid or failed tool to 403, 400 and 422, keeping the tool text', async () => {

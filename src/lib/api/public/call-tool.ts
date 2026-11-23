@@ -1,15 +1,19 @@
 // ENG-2304: POST /api/v1/tools/{name} runs the MCP tool of that name for the caller. It forwards one JSON-RPC
-// `tools/call` to the MCP route with the caller's own Authorization header, so the MCP decides everything that
-// matters: who the key belongs to, whether the tool is open to them, whether the key may spend, the quote and
-// the charge. This file only checks the request, counts it against the per-key limit and turns the MCP answer
-// into JSON with HTTP status codes and the API error shape (errors.ts).
-import { createHash } from 'node:crypto'
+// `tools/call` to the MCP route with the caller's own token, so the MCP decides everything that matters: who
+// the key belongs to, whether the tool is open to them, whether the key may spend, the quote and the charge.
+// This file checks the request, verifies the token once so only real keys are counted against the per-key
+// limit, and turns the MCP answer into JSON with HTTP status codes and the API error shape (errors.ts).
 import { checkDbRateLimit } from '@/lib/api/db-rate-limit'
+import { authenticatePersonalApiKey } from '@/lib/api/v1/api-key-auth'
+import { LINK_SERVER_ERROR } from '@/lib/mcp/b2c-media-links'
+import { jwtLooksLike } from '@/lib/mcp/oauth/scopes'
+import { verifyMcpOAuthAccessToken } from '@/lib/mcp/oauth/verify'
+import { CANNOT_SPEND, RECONNECT_FOR_WRITE } from '@/lib/mcp/start-media'
 import { MCP_TOOL_ROLE_REFUSAL_SUFFIX } from '@/lib/mcp/tool-access'
 import { requestOrigin } from '@/lib/net/request-origin'
 import { API_RATE_LIMIT } from './constants'
 import { apiError } from './errors'
-import { isApiTool } from './tools'
+import { isApiTool, toolSpends } from './tools'
 
 export { API_RATE_LIMIT } from './constants'
 
@@ -23,15 +27,24 @@ type ToolPayload = {
 
 const KEY_HINT = 'Send Authorization: Bearer <your a47_live_ key>. Create a key in Settings → API & MCP.'
 
+/** The token from `Authorization: Bearer <token>`, read the same way as the MCP (one space, then the token). */
 function bearerToken(request: Request): string | null {
-  const header = request.headers.get('authorization')
-  const match = header?.match(/^Bearer\s+(\S+)$/i)
-  return match ? match[1] : null
+  const [type, token, ...rest] = (request.headers.get('authorization') ?? '').split(' ')
+  return type?.toLowerCase() === 'bearer' && token && rest.length === 0 ? token : null
 }
 
-/** The rate-limit bucket for a key: a hash, so the raw key is never stored. */
-export function rateLimitKey(token: string): string {
-  return `public-api:${createHash('sha256').update(token).digest('hex').slice(0, 40)}`
+/**
+ * The rate-limit bucket for a verified caller: the key's own hash, or the person an OAuth token belongs to (a
+ * token refreshes every hour, so it cannot be the bucket). Null when the token is not a live key or token.
+ */
+export async function rateLimitBucket(token: string, origin: string): Promise<string | null> {
+  if (jwtLooksLike(token)) {
+    const oauth = await verifyMcpOAuthAccessToken(token, origin)
+    const publisherId = oauth?.extra?.publisherId
+    return typeof publisherId === 'string' ? `public-api:oauth:${publisherId}` : null
+  }
+  const key = await authenticatePersonalApiKey(token)
+  return key ? `public-api:key:${key.keyHash.slice(0, 40)}` : null
 }
 
 async function readArguments(request: Request): Promise<Record<string, unknown> | null> {
@@ -61,16 +74,27 @@ async function readPayload(response: Response): Promise<ToolPayload | null> {
   }
 }
 
-function forwardHeaders(request: Request): Headers {
+function forwardHeaders(request: Request, token: string): Headers {
   const headers = new Headers({
+    authorization: `Bearer ${token}`,
     'content-type': 'application/json',
     accept: 'application/json, text/event-stream',
   })
-  for (const name of ['authorization', 'host', 'x-forwarded-host', 'x-forwarded-proto', 'x-forwarded-for', 'user-agent']) {
+  for (const name of ['host', 'x-forwarded-host', 'x-forwarded-proto', 'x-forwarded-for', 'user-agent']) {
     const value = request.headers.get(name)
     if (value) headers.set(name, value)
   }
   return headers
+}
+
+/**
+ * What to do after an answer we could not read. A tool that spends may already have started and charged, so
+ * a blind retry could pay twice (critical invariants: unknown effects are checked, never retried blindly).
+ */
+function retryHint(tool: string): string {
+  return toolSpends(tool)
+    ? 'It may already have started. Check list_library_links before trying again, and retry only with the same idempotencyKey.'
+    : 'Try again in a minute.'
 }
 
 export async function callApiTool(request: Request, tool: string, callMcp: McpCall): Promise<Response> {
@@ -84,7 +108,9 @@ export async function callApiTool(request: Request, tool: string, callMcp: McpCa
       headers: { 'WWW-Authenticate': 'Bearer realm="A47 Media API"' },
     })
   }
-  const limit = await checkDbRateLimit(rateLimitKey(token), [API_RATE_LIMIT])
+  const bucket = await rateLimitBucket(token, origin)
+  if (!bucket) return invalidToken(origin)
+  const limit = await checkDbRateLimit(bucket, [API_RATE_LIMIT])
   if (!limit.allowed) {
     return apiError(
       origin,
@@ -103,27 +129,30 @@ export async function callApiTool(request: Request, tool: string, callMcp: McpCa
   const mcpResponse = await callMcp(
     new Request(new URL('/api/mcp', request.url), {
       method: 'POST',
-      headers: forwardHeaders(request),
+      headers: forwardHeaders(request, token),
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: tool, arguments: args } }),
     }),
   )
 
-  if (mcpResponse.status === 401) {
-    return apiError(origin, 401, 'invalid_token', 'The API key or token was not accepted.', `${KEY_HINT} A revoked key stops working at once.`, {
-      headers: { 'WWW-Authenticate': 'Bearer realm="A47 Media API", error="invalid_token"' },
-    })
-  }
+  if (mcpResponse.status === 401) return invalidToken(origin)
   if (mcpResponse.status === 403) {
-    return apiError(origin, 403, 'insufficient_scope', `${tool} creates media and needs the media:write scope.`, 'Use an a47_live_ key, or sign in again and leave "View and create media" on.')
+    const detail = (await mcpResponse.json().catch(() => null)) as { error?: string; error_description?: string } | null
+    return apiError(
+      origin,
+      403,
+      'insufficient_scope',
+      detail?.error_description ?? `This key or token cannot run ${tool}.`,
+      'Use an a47_live_ key, or sign in again and leave "View and create media" on.',
+    )
   }
   if (!mcpResponse.ok) {
     console.error('[api/v1/tools] MCP answered', mcpResponse.status, 'for', tool)
-    return apiError(origin, 502, 'server_error', `${tool} could not be run.`, 'Try again in a minute.')
+    return apiError(origin, 502, 'server_error', `${tool} could not be run.`, retryHint(tool))
   }
 
   const payload = await readPayload(mcpResponse)
   if (!payload || (!payload.result && !payload.error)) {
-    return apiError(origin, 502, 'server_error', `${tool} gave an answer that could not be read.`, 'Try again in a minute.')
+    return apiError(origin, 502, 'server_error', `${tool} gave an answer that could not be read.`, retryHint(tool))
   }
   if (payload.error) {
     const invalid = payload.error.code === -32602
@@ -132,7 +161,7 @@ export async function callApiTool(request: Request, tool: string, callMcp: McpCa
       invalid ? 400 : 502,
       invalid ? 'invalid_arguments' : 'server_error',
       payload.error.message ?? `${tool} failed.`,
-      invalid ? `Check the arguments against ${origin}/openapi.json.` : 'Try again in a minute.',
+      invalid ? `Check the arguments against ${origin}/openapi.json.` : retryHint(tool),
     )
   }
 
@@ -144,6 +173,17 @@ export async function callApiTool(request: Request, tool: string, callMcp: McpCa
     content,
     ...(payload.result?.structuredContent ? { structuredContent: payload.result.structuredContent } : {}),
   }
+
+  // These refusals come back from the MCP as ordinary text, without isError, so they are matched exactly.
+  if (text === RECONNECT_FOR_WRITE) {
+    return apiError(origin, 403, 'insufficient_scope', text, 'Use an a47_live_ key, or sign in again and leave "View and create media" on.', { extra: body })
+  }
+  if (text === CANNOT_SPEND) {
+    return apiError(origin, 403, 'tool_not_allowed', text, 'This account can look up files but cannot spend usage through a key.', { extra: body })
+  }
+  if (text === LINK_SERVER_ERROR) {
+    return apiError(origin, 502, 'server_error', text, retryHint(tool), { extra: body })
+  }
   if (!payload.result?.isError) return Response.json(body, { headers: { 'Cache-Control': 'no-store' } })
 
   if (text.endsWith(MCP_TOOL_ROLE_REFUSAL_SUFFIX)) {
@@ -154,4 +194,10 @@ export async function callApiTool(request: Request, tool: string, callMcp: McpCa
     return apiError(origin, 400, 'invalid_arguments', text, `Check the arguments against ${origin}/openapi.json.`, { extra: body })
   }
   return apiError(origin, 422, 'tool_error', text || `${tool} could not finish.`, 'Read the message: it says what to change, or when to try again.', { extra: body })
+}
+
+function invalidToken(origin: string): Response {
+  return apiError(origin, 401, 'invalid_token', 'The API key or token was not accepted.', `${KEY_HINT} A revoked key stops working at once.`, {
+    headers: { 'WWW-Authenticate': 'Bearer realm="A47 Media API", error="invalid_token"' },
+  })
 }

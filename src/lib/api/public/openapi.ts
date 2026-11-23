@@ -3,10 +3,9 @@
 // straight to LLM function calling. The request body is the MCP tool's own input schema (tool-schemas.json,
 // kept in step by its test), and the description is the line Settings and /developers show.
 import { MCP_OAUTH_AUTHORIZE_PATH, MCP_OAUTH_REGISTER_PATH, MCP_OAUTH_SCOPES, MCP_OAUTH_TOKEN_PATH } from '@/lib/mcp/oauth/constants'
-import { spendToolName } from '@/lib/mcp/oauth/scopes'
 import { API_DOCS_PATH } from './errors'
 import { API_RATE_LIMIT, API_TOOL_PATH_PREFIX } from './constants'
-import { apiToolGroup, apiToolLine, apiToolNames } from './tools'
+import { CHAT_ONLY_ARGUMENTS, apiToolGroup, apiToolLine, apiToolNames, toolSpends } from './tools'
 import TOOL_SCHEMAS from './tool-schemas.json'
 
 type JsonSchema = Record<string, unknown>
@@ -14,14 +13,17 @@ const SCHEMAS = TOOL_SCHEMAS as Record<string, { title: string | null; inputSche
 
 export const OPENAPI_VERSION = '3.1.0'
 
-/** True when calling the tool can spend usage (it then needs media:write, as on the MCP). */
-export function toolSpends(name: string): boolean {
-  return spendToolName({ method: 'tools/call', params: { name, arguments: {} } }) === name
-}
+export { toolSpends } from './tools'
 
+/** The MCP input schema without its $schema line and without the arguments only a chat app can fill. */
 function requestSchema(name: string): JsonSchema {
   const { $schema: _dialect, ...schema } = SCHEMAS[name]?.inputSchema ?? { type: 'object', properties: {} }
-  return schema
+  const properties = { ...((schema.properties as Record<string, unknown> | undefined) ?? {}) }
+  for (const argument of CHAT_ONLY_ARGUMENTS) delete properties[argument]
+  const required = Array.isArray(schema.required)
+    ? (schema.required as string[]).filter((field) => !(CHAT_ONLY_ARGUMENTS as readonly string[]).includes(field))
+    : undefined
+  return { ...schema, properties, ...(required ? { required } : {}) }
 }
 
 function errorResponse(description: string, headers?: Record<string, unknown>) {
@@ -43,7 +45,7 @@ export function buildOpenApi(origin: string): Record<string, unknown> {
       post: {
         operationId: name,
         summary: SCHEMAS[name]?.title ?? name,
-        description: `${line}${spends ? ' Uses the account’s usage; needs the media:write scope.' : ''}`,
+        description: `${line}${spends ? ' Can use the account’s usage, so it needs the media:write scope.' : ''}`,
         tags: [apiToolGroup(name)],
         security: [{ apiKey: [] }, { oauth2: spends ? ['media:read', 'media:write'] : ['media:read'] }],
         requestBody: {
