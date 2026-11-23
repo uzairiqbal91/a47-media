@@ -102,4 +102,46 @@ describe('Reel mode respects the brief (ENG-2137)', () => {
     expect(plan.notes.join(' ')).not.toMatch(/The brief says/)
     expect(findAdTemplate('pov')?.cast).toBe('one person')
   })
+
+  // ENG-2281 review of ENG-2137.
+  it('asks for no face, medium shot or look to camera in any shot of a hands-only Reel, on every template with a person', () => {
+    for (const template of AD_VIDEO_TEMPLATES.filter((t) => t.cast === 'one person' || t.cast === 'two people')) {
+      const plan = reel({ template: template.id, person: 'Hands only' })
+      expect(plan.prompt, template.id).toContain('Only hands show. No face.')
+      for (const row of timeline(plan)) {
+        expect(row, `${template.id}: ${row}`).not.toMatch(/\b(faces?|grin|smiles?|eyebrow|wide-eyed|shrug|front camera|medium shot|(to|at) the camera)\b/i)
+        if (/\b(they|them|their|someone|person)\b/i.test(row)) expect(row, `${template.id}: ${row}`).toMatch(/\b(hands?|fingers?|first person)\b/i)
+      }
+    }
+  })
+
+  it('takes "the character" out of a storytime Reel with no people, and says what it left out', () => {
+    const plan = reel({ template: 'storytime', person: 'A ginger cat. No people.' })
+    for (const row of timeline(plan)) expect(row).not.toMatch(/character/i)
+    expect(plan.notes.join(' ')).toContain('"A ginger cat." was left out')
+  })
+
+  it('keeps the description when the cast words share its sentence, and reads cast words only as an instruction', () => {
+    const comma = reel({ template: 'talking-head', person: 'A woman in her thirties in a denim jacket, no speech' })
+    expect(comma.prompt).toContain('A woman in her thirties in a denim jacket. Same face and clothes in every moment.')
+    expect(comma.missing).not.toContain('person')
+    expect(comma.beats.some((beat) => beat.line)).toBe(false)
+
+    const silent = reel({ template: 'talking-head', person: 'A silent, thoughtful barista' })
+    expect(silent.beats.some((beat) => beat.line)).toBe(true)
+    expect(silent.prompt).toContain('A silent, thoughtful barista.')
+    expect(briefCast('one person', 'Product only in the opening, then a woman explains it')).toMatchObject({ cast: 'one person', speech: true })
+    expect(briefCast('one person', 'No speech or voiceover, hands only')).toMatchObject({ cast: 'hands only', speech: false, person: '' })
+  })
+
+  it('drops template lines that promise a face once the cast is narrowed', () => {
+    const plan = reel({ template: 'reaction', person: 'No people at all' })
+    expect(plan.captions.map((caption) => caption.text).join(' ')).not.toMatch(/face|react/i)
+  })
+
+  it('says personImage is not used when a narrowed Reel numbers the product @Image 1', () => {
+    const plan = reel({ template: 'talking-head', person: 'Hands only', personImage: true, productImage: true })
+    expect(plan.prompt).toContain('@Image 1 (Everflask bottle) supplies the product')
+    expect(plan.notes.join(' ')).toContain('Pass only the product image id as reference_image')
+  })
 })
