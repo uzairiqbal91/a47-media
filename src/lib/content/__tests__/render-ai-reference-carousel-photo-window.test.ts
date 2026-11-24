@@ -44,6 +44,7 @@ vi.mock('@/lib/content/render-html-carousel', () => ({
   loadHtmlCarouselContext: (...args: unknown[]) => mocks.loadContext(...args),
   composeHtmlFallbackSlide: (...args: unknown[]) => mocks.composeFallback(...args),
   composeHtmlFallbackSlideAtHeadlineSize: (...args: unknown[]) => mocks.composeAtSize(...args),
+  underTintFallbackLayout: (layout?: { photoSpots?: Array<{ pixelReading?: { underTint?: boolean } }> }) => layout?.photoSpots?.[0]?.pixelReading?.underTint ? layout : null,
 }))
 vi.mock('@/lib/ai/generate-graphic-image', () => ({
   generateGraphicImage: (...args: unknown[]) => mocks.generate(...args),
@@ -3460,6 +3461,29 @@ describe('ENG-2133 — a painted slide set much smaller than its STYLE reference
       mocks.composeFallback.mockResolvedValueOnce(composed(40))
       mocks.composeAtSize.mockResolvedValueOnce(matchedResult(74))
       expect((await render({ deckAnchor: true })).slides[1].headline_match).toMatchObject({ status: 'matched', to_px: 74 })
+    })
+
+    it('ENG-2207 (prod 613dc514 slide 7) — only an inner slide whose photo is drawn under a tint may grow its headline over it', async () => {
+      const innerProfile = (underTint: boolean) => {
+        const base = sizedProfile()
+        const [entry] = base.referenceSequence
+        const [spot] = (entry.layout as unknown as { photoSpots: Array<Record<string, unknown>> }).photoSpots
+        const layout = { ...entry.layout!, photoSpots: [underTint ? { ...spot, pixelReading: { analysedBox: { x: 0, y: 0, width: 1, height: 0.636 }, runOn: 0, underTint: true } } : { ...spot, fade: 'bottom' }] }
+        return {
+          ...base, referenceKind: 'reference_set', referenceCount: 2,
+          referenceSequence: [{ ...entry }, { ...entry, position: 2, archetypeId: DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[1].id, slideClass: 'content', layout }],
+        } as unknown as CarouselStyleProfile
+      }
+      const styleUrls = ['https://storage.example/style-set-1.png', 'https://storage.example/style-set-2.png']
+      for (const [underTint, overTint] of [[true, true], [false, undefined]] as const) {
+        vi.clearAllMocks()
+        await deck({ three: 60, four: 60 }, innerProfile(underTint), { styleUrls })
+        mocks.composeFallback.mockResolvedValueOnce(composed(40))
+        mocks.composeAtSize.mockResolvedValueOnce(matchedResult(86))
+        await render({ deckAnchor: true })
+        const asked = mocks.composeAtSize.mock.calls[0][0] as { slide: { position: number }; sizeOnly: { overTint?: boolean } }
+        expect([asked.slide.position, asked.sizeOnly.overTint]).toEqual([2, overTint])
+      }
     })
 
     it('leaves a template headline already at 85% of the painted median alone', async () => {
