@@ -2,7 +2,7 @@
  * @vitest-environment node
  *
  * ENG-2213 review — where createPostItStore saves a caption from the chat, against a small fake
- * database: the field the publisher and Mission Control read, never a carousel's copy, only within
+ * database: the field the publisher and Mission Control read, only within
  * the brand, and never over words that changed after they were read.
  */
 import { describe, expect, it } from 'vitest'
@@ -30,6 +30,17 @@ function valueAt(row: Row, column: string): unknown {
 
 function fakeService(tables: Record<string, Row[]>, hooks: { beforeUpdate?: () => void } = {}) {
   const client = {
+    // ENG-2325 — `save_carousel_caption`, as the database does it for these shapes.
+    rpc(_name: string, args: Row) {
+      hooks.beforeUpdate?.()
+      const row = (tables.content_outputs ?? []).find((item) => item.id === args.p_output_id && item.client_workspace_id === args.p_workspace_id)
+      if (!row) return Promise.resolve({ data: { outcome: 'not_found' }, error: null })
+      const copy = row.carousel_copy as Row
+      if (row.review_status === 'published') return Promise.resolve({ data: { outcome: 'locked' }, error: null })
+      if ((copy.caption ?? '') !== args.p_expected) return Promise.resolve({ data: { outcome: 'stale', caption: copy.caption }, error: null })
+      row.carousel_copy = { ...copy, caption: args.p_caption }
+      return Promise.resolve({ data: { outcome: 'saved', caption: args.p_caption, review_status: row.review_status ?? null }, error: null })
+    },
     from(name: string) {
       const rows = (tables[name] ??= [])
       const filters: Array<(row: Row) => boolean> = []
@@ -88,11 +99,28 @@ describe('createPostItStore.saveCaption', () => {
     expect(outputs[0]!.carousel_copy).toBe(carouselCopy)
   })
 
-  it("refuses a carousel, whose caption is changed in Mission Control", async () => {
-    const outputs: Row[] = [{ id: PIECE, client_workspace_id: BRAND, content: 'CAROUSEL_FORMAT', carousel_copy: { caption: 'Kept.' } }]
+  it("saves a carousel's caption, and only its caption (ENG-2325)", async () => {
+    const outputs: Row[] = [{ id: PIECE, client_workspace_id: BRAND, content: 'CAROUSEL_FORMAT', carousel_copy: { caption: 'Read.', slides: [{ headline: 'One' }] } }]
     const store = createPostItStore(fakeService({ content_outputs: outputs }))
-    expect(await store.saveCaption!(BRAND, post({ mediaKind: 'image' }), 'New.', STAFF)).toBe('unsupported')
-    expect(outputs[0]!.carousel_copy).toEqual({ caption: 'Kept.' })
+    expect(await store.saveCaption!(BRAND, post({ mediaKind: 'image', caption: 'Read.' }), 'From chat.', STAFF)).toBe('saved')
+    expect(outputs[0]).toMatchObject({ content: 'CAROUSEL_FORMAT', carousel_copy: { caption: 'From chat.', slides: [{ headline: 'One' }] } })
+    // Only within the brand.
+    expect(await store.saveCaption!(OTHER_BRAND, post({ caption: 'From chat.' }), 'Elsewhere.', STAFF)).toBe('unsupported')
+    expect((outputs[0]!.carousel_copy as Row).caption).toBe('From chat.')
+  })
+
+  it("does not write over a carousel caption that changed after it was read, nor on a posted one (ENG-2325)", async () => {
+    const outputs: Row[] = [{ id: PIECE, client_workspace_id: BRAND, content: 'CAROUSEL_FORMAT', carousel_copy: { caption: 'Edited in Mission Control.' } }]
+    const store = createPostItStore(fakeService({ content_outputs: outputs }))
+    expect(await store.saveCaption!(BRAND, post({ mediaKind: 'image', caption: 'Read.' }), 'From chat.', STAFF)).toBe('changed')
+    outputs[0]!.review_status = 'published'
+    expect(await store.saveCaption!(BRAND, post({ mediaKind: 'image', caption: 'Edited in Mission Control.' }), 'From chat.', STAFF)).toBe('unsupported')
+    expect(outputs[0]!.carousel_copy).toEqual({ caption: 'Edited in Mission Control.' })
+  })
+
+  it('still refuses a shape with nowhere to keep a caption', async () => {
+    const outputs: Row[] = [{ id: PIECE, client_workspace_id: BRAND, content: { body: 'An article.' }, carousel_copy: null }]
+    expect(await createPostItStore(fakeService({ content_outputs: outputs })).saveCaption!(BRAND, post(), 'New.', STAFF)).toBe('unsupported')
   })
 
   it("does not write over words that changed after they were read", async () => {

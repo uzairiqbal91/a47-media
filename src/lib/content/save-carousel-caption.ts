@@ -1,0 +1,129 @@
+/**
+ * ENG-2325 — the ONE save for a carousel's (or single graphic's) caption, `carousel_copy.caption`.
+ *
+ * The piece view's caption editor and post_it both call it. Everything that shows or posts the caption
+ * reads that field, so a save is seen everywhere. The write is `save_carousel_caption` (20261124_01):
+ * only the caption key, only over the caption the person was looking at.
+ *
+ * - An approved piece stays approved (Andre, 24 Nov). A regulated client's piece goes back to review.
+ * - A regulated client's required disclaimer, once on the piece, is put back if the edit dropped it.
+ * - A published or posted piece is never changed.
+ *
+ * The CALLER authorizes the person for the workspace before calling.
+ */
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+import { extractDisclaimerBlock } from '@/lib/compliance/disclaimers'
+import { onContentEdited } from '@/lib/compliance/gate'
+import { composeDisclosedCaption } from '@/lib/compliance/graphic-caption'
+import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
+import { appendPieceVersion, readPieceLogSnapshot, resolveCreator } from '@/lib/content/content-log'
+import { isMissingFunction } from '@/lib/content/write-carousel-copy'
+import { instagramCaptionProblem } from '@/lib/social/instagram-caption'
+
+export const CAPTION_LOG_LINE = 'Edited the caption.'
+
+export type CarouselCaptionSave =
+  | { status: 'saved'; caption: string; reviewStatus: string | null; disclaimerKept: boolean }
+  /** The same words are already saved: nothing was written. */
+  | { status: 'unchanged'; caption: string; reviewStatus: string | null; disclaimerKept: boolean }
+  /** Someone else changed it meanwhile. `caption` is the one saved now. */
+  | { status: 'stale'; caption: string }
+  /** Instagram would refuse it, or it is empty. */
+  | { status: 'refused'; message: string }
+  /** Published or posted (`locked`), superseded, not a carousel caption, gone, or the migration is missing. */
+  | { status: 'locked' | 'not_current' | 'unsupported' | 'not_found' | 'unavailable' }
+
+export async function saveCarouselCaption(
+  service: SupabaseClient,
+  input: {
+    workspaceId: string
+    contentOutputId: string
+    caption: string
+    /** The caption the person was looking at ('' when there was none). */
+    expected: string
+    actorUserId: string
+  },
+): Promise<CarouselCaptionSave> {
+  const typed = input.caption.trim()
+  if (!typed) return { status: 'refused', message: 'Write a caption first.' }
+
+  const { data, error } = await service
+    .from('content_outputs')
+    .select('carousel_copy')
+    .eq('id', input.contentOutputId)
+    .eq('client_workspace_id', input.workspaceId)
+    .maybeSingle()
+  if (error) throw new Error(error.message)
+  if (!data) return { status: 'not_found' }
+
+  // The disclaimer the compliance gate put on this piece lives in the caption: never lost by an edit.
+  const caption = composeDisclosedCaption(typed, extractDisclaimerBlock((data as { carousel_copy?: unknown }).carousel_copy))
+  const disclaimerKept = caption !== typed
+  const problem = instagramCaptionProblem(caption)
+  if (problem) {
+    return { status: 'refused', message: disclaimerKept ? `With the required disclaimer added: ${problem}` : problem }
+  }
+
+  const { data: result, error: saveError } = await service.rpc('save_carousel_caption', {
+    p_output_id: input.contentOutputId,
+    p_workspace_id: input.workspaceId,
+    p_expected: input.expected,
+    p_caption: caption,
+    p_back_to_review: await isRegulatedWorkspace(service, input.workspaceId),
+  })
+  if (saveError) {
+    if (isMissingFunction(saveError)) return { status: 'unavailable' }
+    throw new Error(saveError.message)
+  }
+  const row = (result ?? {}) as { outcome?: string; caption?: string; review_status?: string | null }
+  switch (row.outcome) {
+    case 'saved':
+    case 'unchanged':
+      if (row.outcome === 'saved') await afterSave(service, input)
+      return { status: row.outcome, caption, reviewStatus: row.review_status ?? null, disclaimerKept }
+    case 'stale':
+      return { status: 'stale', caption: row.caption ?? '' }
+    case 'locked':
+    case 'not_current':
+    case 'unsupported':
+    case 'not_found':
+      return { status: row.outcome }
+    default:
+      throw new Error('save_carousel_caption gave no outcome')
+  }
+}
+
+/** The caption is saved: void a regulated approval, then log who changed it and when. Neither undoes the save. */
+async function afterSave(
+  service: SupabaseClient,
+  input: { contentOutputId: string; actorUserId: string },
+): Promise<void> {
+  try {
+    await onContentEdited(service, input.contentOutputId, input.actorUserId)
+  } catch (error) {
+    // The compliance hash covers the caption, so a missed void is still refused at publish.
+    console.error('[carousel-caption] compliance edit hook failed', { contentOutputId: input.contentOutputId, error: error instanceof Error ? error.message : 'unknown' })
+  }
+  try {
+    const at = new Date().toISOString()
+    const [snapshot, maker, selected] = await Promise.all([
+      readPieceLogSnapshot(service, input.contentOutputId),
+      resolveCreator(service, input.actorUserId),
+      service.from('content_render_variants').select('id').eq('content_output_id', input.contentOutputId).eq('is_selected', true).maybeSingle(),
+    ])
+    const variantId = (selected.data as { id?: unknown } | null)?.id
+    await appendPieceVersion(service, snapshot, {
+      createdBy: maker.createdBy,
+      createdByKind: maker.createdByKind,
+      changed: CAPTION_LOG_LINE,
+      key: `caption:${at}`,
+      generatedAt: at,
+      // Same pictures as before: the version it replaces keeps them.
+      ...(typeof variantId === 'string' ? { previousVariantId: variantId } : {}),
+    })
+  } catch (error) {
+    console.error('[carousel-caption] version log failed', { contentOutputId: input.contentOutputId, error: error instanceof Error ? error.message : 'unknown' })
+  }
+  console.info('[carousel-caption] saved', { contentOutputId: input.contentOutputId, actorUserId: input.actorUserId })
+}

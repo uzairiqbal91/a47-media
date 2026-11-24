@@ -15,6 +15,7 @@ import {
   POST_IT_PERSON_LIKENESS_LINE,
   runPostItTool,
   type ApprovalRecord,
+  type CaptionSave,
   type ChannelAccount,
   type ClaimResult,
   type PostItPublisher,
@@ -31,6 +32,7 @@ import {
   NO_CAPTION_RULES,
   POST_IT_AI_LABEL_LINE,
   POST_IT_CAPTION_SAVED,
+  POST_IT_CAPTION_CHANGED,
   POST_IT_CAPTION_UNSUPPORTED,
   type CaptionRules,
 } from '@/lib/mcp/post-it-caption'
@@ -108,7 +110,7 @@ function harness(options?: { role?: 'staff' | 'b2c'; cap?: number; pickWorkspace
   let claimTail: Promise<void> = Promise.resolve()
   let queueLine = ''
   let captionRules: CaptionRules = NO_CAPTION_RULES
-  let saveCaptionResult: 'saved' | 'unsupported' = 'saved'
+  let saveCaptionResult: CaptionSave = 'saved'
   const savedCaptions: Array<{ postId: string; caption: string }> = []
   let prepareImpl: (post: ReadyPost) => Promise<PreparedMedia> = async (post) => ({
     ok: true,
@@ -275,7 +277,7 @@ function harness(options?: { role?: 'staff' | 'b2c'; cap?: number; pickWorkspace
       skipped.add(`${input.post.kind}:${input.post.id}`)
     },
     async saveCaption(_workspaceId, post, caption) {
-      if (saveCaptionResult === 'unsupported') return 'unsupported'
+      if (saveCaptionResult !== 'saved') return saveCaptionResult
       savedCaptions.push({ postId: post.id, caption })
       posts = posts.map((row) => (row.id === post.id ? makePost({ ...row, caption }) : row))
       return 'saved'
@@ -341,7 +343,7 @@ function harness(options?: { role?: 'staff' | 'b2c'; cap?: number; pickWorkspace
     setQueueLine(line: string) { queueLine = line },
     setNow(next: Date) { now = next },
     setCaptionRules(next: CaptionRules) { captionRules = next },
-    setSaveCaptionResult(next: 'saved' | 'unsupported') { saveCaptionResult = next },
+    setSaveCaptionResult(next: CaptionSave) { saveCaptionResult = next },
     savedCaptions,
   }
 }
@@ -1005,6 +1007,14 @@ describe('ENG-2213 — a caption from the chat', () => {
     expect(result.content[0]?.text).toBe(POST_IT_CAPTION_UNSUPPORTED)
     // ENG-2325: names the place, not only "Mission Control".
     expect(result.content[0]?.text).toContain('choose Publish on its card, then Instagram')
+    expect(box.approvals.size).toBe(0)
+  })
+
+  it('ENG-2325: says so, and previews nothing, when the saved caption changed meanwhile', async () => {
+    const box = harness()
+    box.setSaveCaptionResult('changed')
+    const result = await box.call('post_it', { post_id: POST, caption: 'New words.' })
+    expect(result.content[0]?.text).toBe(POST_IT_CAPTION_CHANGED)
     expect(box.approvals.size).toBe(0)
   })
 
