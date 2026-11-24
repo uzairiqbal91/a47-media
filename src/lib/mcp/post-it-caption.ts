@@ -13,7 +13,7 @@ export const POST_IT_MAX_HASHTAGS = 30
 export const POST_IT_CAPTION_MAX = 2200
 /** Post for Me sets the AI-made flag for TikTok only. Its Instagram settings have no such field. */
 export const POST_IT_AI_LABEL_LINE = "Instagram's AI-made label: off. Our posting service can't set it on Instagram."
-export const POST_IT_CAPTION_UNSUPPORTED = "This kind of post can't take a caption from the chat. To change a carousel's caption, open it in Mission Control, choose Publish, then Instagram, and edit the caption there before you post. Nothing was posted."
+export const POST_IT_CAPTION_UNSUPPORTED = "This kind of post can't take a caption from the chat. To change a carousel's caption, approve it in Mission Control, choose Publish on its card, then Instagram, and edit the caption and post it from there. Nothing was posted."
 /** Said in the preview when the chat's caption was saved, since it stays on the post even if this is never posted. */
 export const POST_IT_CAPTION_SAVED = 'Caption saved on this post. The Library and Mission Control now open with it too.'
 /** At most this many of the brand's words to avoid are listed in a preview. */

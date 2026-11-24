@@ -73,11 +73,15 @@ describe('ENG-2325 — the caption says where it is edited', () => {
     expect(await screen.findByText(line)).toBeInTheDocument()
   })
 
-  it('not on a published piece, and not for an invited client', async () => {
+  it('not on a published or rejected piece, and not for an invited client', async () => {
     const { unmount } = mountWith(undefined, { reviewStatus: 'published' })
     expect(await screen.findByText('A caption.')).toBeInTheDocument()
     expect(screen.queryByText(line)).toBeNull()
     unmount()
+    const rejected = mountWith(undefined, { reviewStatus: 'rejected' })
+    expect(await screen.findByText('A caption.')).toBeInTheDocument()
+    expect(screen.queryByText(line)).toBeNull()
+    rejected.unmount()
     mountWith(undefined, { reviewStatus: 'approved', viewOnly: true })
     expect(await screen.findByText('A caption.')).toBeInTheDocument()
     expect(screen.queryByText(line)).toBeNull()
