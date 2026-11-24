@@ -37,10 +37,11 @@ const SYSTEM = `You plan the pictures of one social carousel so that no two slid
 ALREADY SHOWN says what some slides already show. For each slide under TO PLAN, name ONE thing its picture shows: a real product, vehicle, object, building, place, interior, material or scene, shown as it really looks.
 ON THE STORY, always: the thing is one the slide's own words name or plainly imply, or else one the story names: the thing itself, one of its parts or materials, an ingredient or tool the words mention, what it is worn with or kept in, or the place where it happens, is used or is made. A reader of the slide must see at once why it is there.
 - Never a metaphor or stand-in: no weighing scale for "lighter", no lock or fingerprint for "check your account", no hourglass for "soon".
-- Never an unrelated prop to fill the space: no pen, notebook, clock, watch, key, plant, lamp, mug, laptop, calculator or piggy bank the story does not name.
+- Never an unrelated prop to fill the space: no pen, notebook, clock, watch, key, plant, lamp, mug, laptop, calculator, wallet or piggy bank the story does not name.
 - An app, an account or a message on a phone: the phone itself, its glass blank, unless another slide shows a phone; then the thing the app is for.
 - A date, a figure or a rule with nothing to picture: the thing, place or part of the story that it is about.
-- A CLOSING SLIDE (follow, save, share, a question to the reader): one more of the story's or the brand's own things that no slide shows yet (a part, a material, a place the slides name).
+- A CLOSING SLIDE (follow, save, share, a question to the reader): one more of the story's or the brand's own things that no slide shows yet (a part, a material, a place the slides name). Its own thing only, never what a reader carries or uses (a wallet, a phone, a bag); with none left, an empty subject.
+- A BRAND OR PRODUCT DECK (it presents, reviews or sells one company's product, rather than report news): never another company's product, brand or logo, named to compare or not. Picture the deck's own product, the part of it the words compare, or a plain unbranded material or place. Put that product under "own" and every other company's brand and product name in its words under "rivals"; "own": "" and [] for a news report.
 DIFFERENT FROM EVERY OTHER SLIDE:
 - Every picture has one MAIN THING. No two slides, planned or ALREADY SHOWN, share it: not the same building, product, garment, bowl, phone, train or view, not from another angle, in another colour or state (folded, open, in use), or beside other things. Two kinds of one thing are the same main thing (two pairs of trousers, two phones, gold bars on a scale and gold ingots, a building and its entrance).
 - Slide 1 is the cover. Unless ALREADY SHOWN lists it, assume its picture shows the whole of the main thing its words name, and plan the other slides away from that.
@@ -50,7 +51,7 @@ If a slide has nothing left that is on the story and different, give it an empty
 - Never a person, face, hand, crowd or body; never a person's name; never words, signs, screens, maps, calendars, charts or documents.
 Each subject is 4 to 12 words, concrete enough to paint. "main" is the plainest everyday name of what fills its picture in one or two words (a part by the part's name: "strap" for a close-up of a watch's strap), the same name for two kinds of one thing ("phone" for a smartphone, "gold bar" for an ingot, "court" for a tennis court and its net). Give "main" for every ALREADY SHOWN slide too.
 Before you answer, compare every "main" with every other one, ALREADY SHOWN included, and replace each planned subject that shares one.
-Return ONLY one JSON object: {"shown":[{"position":1,"main":"..."}],"slides":[{"position":2,"subject":"...","main":"..."}]}`
+Return ONLY one JSON object: {"shown":[{"position":1,"main":"..."}],"own":"...","rivals":["..."],"slides":[{"position":2,"subject":"...","main":"..."}]}`
 
 const replySchema = z.object({
   slides: z.array(z.object({
@@ -60,6 +61,8 @@ const replySchema = z.object({
   }).passthrough()),
   // Read on its own: a slip here never costs the plan.
   shown: z.array(z.object({ position: z.number().int(), main: z.string() }).passthrough()).optional().catch(undefined),
+  own: z.string().optional().catch(undefined),
+  rivals: z.array(z.string()).optional().catch(undefined),
 }).passthrough()
 
 type PlanReply = z.infer<typeof replySchema>
@@ -77,6 +80,26 @@ export function sameMainThing(a: string | null | undefined, b: string | null | u
   return left.every((word) => right.includes(word)) || right.every((word) => left.includes(word))
 }
 
+const GENERIC_NAME_WORD = new Set(['the', 'and', 'for', 'shoe', 'shoes', 'running', 'pro', 'max', 'plus', 'mini', 'air', 'one', 'new', 'company', 'group', 'brand'])
+
+/**
+ * The words that name a rival on a deck about one company's product (ENG-2326's rule: never another company's
+ * product): from names that are in the deck's words, less the words of the deck's own product and brand.
+ */
+export function rivalNameWords(names: readonly string[], own: readonly string[], slides: ReadonlyArray<{ headline: string; body?: string }>): string[] {
+  const words = (value: string) => value.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
+  const ours = new Set(own.flatMap(words))
+  const deck = ` ${slides.map((slide) => `${slide.headline} ${slide.body ?? ''}`).flatMap(words).join(' ')} `
+  return [...new Set(names.filter((name) => words(name).length > 0 && deck.includes(` ${words(name).join(' ')} `)).flatMap(words))]
+    .filter((word) => word.length >= 3 && !ours.has(word) && !GENERIC_NAME_WORD.has(word) && !/^\d+$/.test(word))
+}
+
+/** The subject names one of them. */
+export function namesRival(subject: string, rivals: readonly string[]): boolean {
+  const words = new Set(subject.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])
+  return rivals.some((rival) => words.has(rival))
+}
+
 export interface CarouselPicturePlan {
   status: 'planned' | 'failed' | 'skipped'
   /** Slide position → the one subject its picture shows. */
@@ -85,7 +108,17 @@ export interface CarouselPicturePlan {
   /** Subjects that shared another slide's main thing (or showed writing or people), and how many the second ask cleared; the rest were dropped. */
   clashed?: number
   replanned?: number
+  /** The words that name another company's product on a brand's deck: never in a subject, first paint or redraw. */
+  rivals?: string[]
   error?: string
+}
+
+/** The other companies of a deck whose own words name the publishing brand (a product deck, never a news report). */
+export function brandDeckCompanies(deck: { brand?: string; companies?: string[]; slides: ReadonlyArray<{ position: number; headline: string; body?: string }>; closing?: number[] }): string[] {
+  const brand = deck.brand?.trim().toLowerCase().replace(/\s*\(.*\)$/, '')
+  if (!brand) return []
+  const own = deck.slides.filter((slide) => !deck.closing?.includes(slide.position)).some((slide) => `${slide.headline} ${slide.body ?? ''}`.toLowerCase().includes(brand))
+  return own ? (deck.companies ?? []).filter((company) => !company.toLowerCase().includes(brand) && !brand.includes(company.toLowerCase())) : []
 }
 
 export async function planCarouselPictures(params: {
@@ -101,6 +134,13 @@ export async function planCarouselPictures(params: {
   closing?: number[]
   /** On a redraw: what a slide to plan showed before, which must not come back. */
   tried?: Array<{ position: number; showed: string }>
+  /** The story's own people (and names that may be people's): a subject about one shows people. */
+  people?: { people?: string[]; maybe?: string[] }
+  /** Planned slides under a named person's figure ban: a subject that only MAY show people is dropped there too. */
+  figureBan?: number[]
+  /** The publishing brand, and the companies the deck's words name: on the brand's own deck the others are rivals. */
+  brand?: string
+  companies?: string[]
   timeoutMs?: number
   attribution?: CostAttribution
 }): Promise<CarouselPicturePlan> {
@@ -115,6 +155,7 @@ export async function planCarouselPictures(params: {
   }
   const promptFor = (plan: number[], shown: Array<{ position: number; shows: string }>) => [
     `Story: ${params.articleTitle}`,
+    ...(params.brand ? [`Published by: ${params.brand}`] : []),
     '',
     'Slides:',
     JSON.stringify(params.slides.map((slide) => ({ position: slide.position, headline: slide.headline, body: slide.body ?? '' }))),
@@ -169,30 +210,42 @@ export async function planCarouselPictures(params: {
       planned.set(row.position, { subject, main: row.main?.trim() ?? '' })
     }
     const shownMains = (reply.shown ?? []).filter((entry) => params.shown.some((shown) => shown.position === entry.position)).map((entry) => entry.main)
-    /** Never painted: writing, people, or a main thing another slide has. */
-    const unusable = (entry: { subject: string; main: string }, others: ReadonlyArray<{ subject: string; main: string }>) => subjectIsWriting(entry.subject) || subjectShowsPeople(entry.subject)
+    const own = [params.brand ?? '', reply.own ?? '']
+    // A company the title or the cover names is part of the story unless the plan itself called it a rival.
+    const front = [params.articleTitle, params.slides.find((slide) => slide.position === 1)?.headline ?? '']
+    const rivals = [...new Set([
+      ...(reply.own?.trim() ? rivalNameWords(reply.rivals ?? [], own, params.slides) : []),
+      ...rivalNameWords(brandDeckCompanies(params), [...own, ...front], params.slides),
+    ])]
+    /** Never painted: writing, people, a rival's product, or a main thing another slide has. */
+    const showsPeople = (position: number, subject: string) => {
+      const verdict = subjectShowsPeople(subject, params.people)
+      return verdict === 'yes' || (verdict === 'maybe' && Boolean(params.figureBan?.includes(position)))
+    }
+    const unusable = (position: number, entry: { subject: string; main: string }, others: ReadonlyArray<{ subject: string; main: string }>) => subjectIsWriting(entry.subject) || showsPeople(position, entry.subject)
+      || namesRival(entry.subject, rivals)
       || shownMains.some((main) => sameMainThing(main, entry.main))
       || others.some((other) => other.subject.toLowerCase() === entry.subject.toLowerCase() || sameMainThing(other.main, entry.main))
     const usable = new Map<number, { subject: string; main: string }>()
-    for (const [position, entry] of [...planned].sort(([a], [b]) => a - b)) if (!unusable(entry, [...usable.values()])) usable.set(position, entry)
+    for (const [position, entry] of [...planned].sort(([a], [b]) => a - b)) if (!unusable(position, entry, [...usable.values()])) usable.set(position, entry)
     const clashing = [...planned.keys()].filter((position) => !usable.has(position)).sort((a, b) => a - b)
     let replanned = 0
     if (clashing.length > 0 && deadlineAt - Date.now() >= REPLAN_MIN_MS) {
       const keep = [...usable].map(([position, entry]) => ({ position, shows: entry.subject }))
       const tried = clashing.map((position) => `slide ${position}: ${planned.get(position)!.subject}`).join('; ')
-      const again = await ask(`${promptFor(clashing, [...params.shown, ...keep])}\nThese share another slide's main thing, or show writing or people, so give each a different one: ${tried}`).catch(() => null)
+      const again = await ask(`${promptFor(clashing, [...params.shown, ...keep])}\nThese share another slide's main thing, or show writing, people or another company's product, so give each a different one: ${tried}`).catch(() => null)
       for (const row of again?.slides ?? []) {
         const subject = row.subject?.replace(/\s+/g, ' ').trim()
         if (!clashing.includes(row.position) || usable.has(row.position) || !subject || subject.length > MAX_SUBJECT_CHARS) continue
         const entry = { subject, main: row.main?.trim() ?? '' }
-        if (unusable(entry, [...usable.values()])) continue
+        if (unusable(row.position, entry, [...usable.values()])) continue
         usable.set(row.position, entry)
         replanned += 1
       }
     }
     // A subject still unusable is dropped: its slide paints (or is redrawn) with none, never told to repeat another.
     const bySlide = new Map([...usable].sort(([a], [b]) => a - b).map(([position, { subject }]) => [position, subject] as const))
-    return { status: 'planned', bySlide, ms: Date.now() - startedAt, ...(clashing.length ? { clashed: clashing.length, replanned } : {}) }
+    return { status: 'planned', bySlide, ms: Date.now() - startedAt, ...(clashing.length ? { clashed: clashing.length, replanned } : {}), ...(rivals.length ? { rivals } : {}) }
   } catch (error) {
     return { status: 'failed', bySlide: new Map(), ms: Date.now() - startedAt, error: (error instanceof Error ? error.message : String(error)).slice(0, 200) }
   }

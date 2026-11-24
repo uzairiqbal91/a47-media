@@ -1955,6 +1955,27 @@ describe('ENG-2241 — each AI picture is planned with the deck\'s others before
     expect(noteOf('Story point 3')).toContain('No recognisable person and no invented writing')
   })
 
+  it('review — the plan is waited for out of spare time only: a hanging plan never takes a slide\'s paint time, and one that has landed is used with none to spare', async () => {
+    for (const illustrationsOnly of [true, false]) {
+      setup({ second: 'artwork', noAsk: true, moreArtwork: 1, ...(illustrationsOnly ? { illustrationsOnly: true as const } : {}) })
+      planMocks.plan.mockImplementation(() => new Promise(() => {}))
+      const startedAt = Date.now()
+      const { slides } = await render({ deckAnchor: false, deadlineAt: Date.now() + 60_000 + 33_000 })
+      expect(Date.now() - startedAt).toBeLessThan(4_000)
+      expect(slides.every((slide) => slide.model !== 'html')).toBe(true)
+    }
+    setup({ second: 'artwork', noAsk: true, moreArtwork: 1 })
+    planMocks.plan.mockResolvedValue({ status: 'planned', bySlide: planned })
+    const { slides } = await render({ deckAnchor: false, deadlineAt: Date.now() + 60_000 + 33_000 })
+    expect(slides[2].planned_picture).toBe('a Blue Line train carriage interior')
+  })
+
+  it('review — the planner is told the publishing brand, and which slides ban people', async () => {
+    setup({ second: 'artwork', noAsk: true, illustrationsOnly: true, moreArtwork: 1, secondFigureBan: true })
+    await render({ deckAnchor: true })
+    expect(planMocks.plan.mock.calls[0][0]).toMatchObject({ brand: 'A47', figureBan: [2] })
+  })
+
   it('the planned subject leads the slide\'s picture rule too, so its words no longer ask for the thing they name', async () => {
     setup({ second: 'artwork', noAsk: true, moreArtwork: 1 })
     planMocks.plan.mockResolvedValue({ status: 'planned', bySlide: planned })
@@ -2325,6 +2346,32 @@ describe('staging 29 Sep (item 16) — no two slides show the cover\'s picture s
       expect(optionsOf(redraw).referenceLabels).toContain('content')
       expect(noteOf(redraw)).toContain('LAST WORD ON THIS SLIDE\'S PICTURE (where STYLE shows a picture):')
       expect(noteOf(redraw)).toContain('take only how the thing looks from it')
+      // One instruction, not two: on the redraw CONTENT no longer "always wins"; on the first paint it does.
+      const [first] = secondCalls()
+      expect(promptOf(first)).toContain('CONTENT always wins')
+      expect(promptOf(redraw)).not.toContain('CONTENT always wins')
+      expect(promptOf(redraw)).not.toContain('CONTENT subject')
+      expect(promptOf(redraw)).toContain('It is a reference ONLY for how its thing looks')
+    })
+
+    it('review — a sketch of a person the operator asked for is never redrawn as something else, anchored or not', async () => {
+      for (const deckAnchor of [true, false]) {
+        mocks.generate.mockClear()
+        setup({ second: 'story', noAsk: true, illustrationsOnly: true, secondSketch: true })
+        mocks.repeats.mockResolvedValueOnce(found([1, 2], [[1, 'a man'], [2, 'a man']], [{ position: 2, subject: 'a boardroom' }]) as never)
+        const { completed, slides } = await render({ deckAnchor })
+        expect(secondCalls()).toHaveLength(1)
+        expect(completed.renderMetadata.picture_repeats).toMatchObject({ repainted: [{ position: 2, status: 'skipped', reason: 'person_sketch' }] })
+        expect(slides[1].reason_codes).toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
+      }
+    })
+
+    it('review — planning a redraw\'s subject never takes the time the redraw needs', async () => {
+      setup({ second: 'artwork', noAsk: true, moreArtwork: 1 })
+      mocks.repeats.mockResolvedValueOnce(found([2, 3], [[2, 'oat trousers'], [3, 'ink trousers']]) as never).mockResolvedValueOnce(clean as never)
+      const { completed } = await render({ deckAnchor: false, deadlineAt: Date.now() + 60_000 + 97_500 })
+      expect(planMocks.plan.mock.calls.some((call) => (call[0] as { tried?: unknown }).tried)).toBe(false)
+      expect(completed.renderMetadata.picture_repeats).toMatchObject({ repainted: [{ position: 3, status: 'kept' }] })
     })
 
     it('review — a deck never pays for more than seven redraws, both rounds together: repeats first, the rest skipped by name', async () => {

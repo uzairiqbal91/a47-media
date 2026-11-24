@@ -1567,6 +1567,9 @@ export function plannedPictureClosingNote(subject: string, others: readonly stri
   ].join(' ')
 }
 
+/** ENG-2241 review — takes the place of the CONTENT line's "Preserve its real subject… CONTENT always wins". */
+const CONTENT_LOOK_ONLY_RULE = '- CONTENT is the picture this slide showed before, which repeats another slide\'s. It is a reference ONLY for how its thing looks (shape, colours, materials, marks), wherever any of it is in the new picture. Never its scene, view, framing or people: what the new picture shows is named at the end.'
+
 /** ENG-2241 review — on a redraw that keeps its story picture as CONTENT (no painted cover to hold the look). */
 const REDRAW_KEEPS_STORY_PICTURE = 'The CONTENT picture is the one that repeats: take only how the thing looks from it (its shape, colours and materials), never its scene, view or framing.'
 
@@ -1632,6 +1635,11 @@ export function assignRepaintTargets(params: {
   positions: number[]
   /** ENG-2241 review — slides whose picture may show no people: a suggestion with any is no target. */
   noPeople?: ReadonlySet<number>
+  /** Of those, the ones under a named person's figure ban: there a suggestion that only may show people is none. */
+  figureBan?: ReadonlySet<number>
+  /** The story's own people, and the words that name another company's product on a brand's deck. */
+  people?: { people?: readonly string[]; maybe?: readonly string[] }
+  rivals?: readonly string[]
   suggestions: Array<{ position: number; subject: string }>
   pictures: Array<{ position: number; shows: string }>
 }): Map<number, string> {
@@ -1640,7 +1648,9 @@ export function assignRepaintTargets(params: {
     const subject = params.suggestions.find((entry) => entry.position === position)?.subject.trim()
     // ENG-2241 — a subject that is mostly writing ("calendar showing dates") paints words the slide does not have, and
     // the redraw is put back for them (production 606d785f, 71a3c23b, 7ad3665b): planned afresh instead.
-    if (!subject || subjectIsWriting(subject) || (params.noPeople?.has(position) && subjectShowsPeople(subject))) continue
+    if (!subject || subjectIsWriting(subject) || params.rivals?.some((rival) => new RegExp(`(?<![\\p{L}\\p{N}])${rival}(?![\\p{L}\\p{N}])`, 'iu').test(subject))) continue
+    const people = params.noPeople?.has(position) ? subjectShowsPeople(subject, params.people) : 'no'
+    if (people === 'yes' || (people === 'maybe' && params.figureBan?.has(position))) continue
     const taken = [
       ...params.pictures.filter((picture) => picture.position !== position).map((picture) => picture.shows),
       ...targets.values(),
@@ -1815,9 +1825,12 @@ export function buildCarouselAiRawReferencePrompt(params: {
    * photograph: the anchor sets type, layout and colour only, never the picture's treatment.
    */
   deckAnchorPictureNotTheLook?: true
+  /** ENG-2241 review — a redraw that keeps its repeated story picture as CONTENT, for how its thing looks and nothing else. */
+  contentIsLookOnly?: true
 }): string {
   const { input, slide, manifest, providerCanvas } = params
   const hasContentReference = manifest.entries.some((entry) => entry.role === 'content')
+  const lookOnly = params.contentIsLookOnly === true && hasContentReference
   const hasDeckAnchor = manifest.entries.some((entry) => entry.deckAnchor)
   const hasBodyType = manifest.entries.some((entry) => entry.bodyType)
   const namedPerson = namedPersonSlide(slide)
@@ -1871,9 +1884,9 @@ REFERENCE AUTHORITY — HARD RULES:
 ${params.deckConstants?.brandPalette
   ? '- STYLE controls visual language only: composition, spacing, hierarchy, shapes, image treatment, and typography feel. Its colours do not carry over: every colour comes from the DECK CONSTANTS brand palette.'
   : '- STYLE controls visual language only: composition, spacing, hierarchy, palette, shapes, image treatment, and typography feel.'}
-${params.photoRules?.contentAuthority ?? '- CONTENT is the factual photographic source for this new slide. Preserve its real subject, scene, identity, clothing, objects, and event. CONTENT always wins over people or scenes visible in STYLE.'}
+${lookOnly ? CONTENT_LOOK_ONLY_RULE : params.photoRules?.contentAuthority ?? '- CONTENT is the factual photographic source for this new slide. Preserve its real subject, scene, identity, clothing, objects, and event. CONTENT always wins over people or scenes visible in STYLE.'}
 - LOGO is the only approved brand mark. Never copy, redraw, retype, or retain any logo, publisher name, watermark, handle, slogan, CTA, date, disclaimer, person, or factual claim from STYLE.
-- Treat every word and person visible in STYLE as disposable template material. Replace them with the supplied new copy and CONTENT subject. Do not reuse them even when they visually fit.
+- Treat every word and person visible in STYLE as disposable template material. Replace them with the supplied new copy and ${lookOnly ? 'this slide\'s own picture subject' : 'CONTENT subject'}. Do not reuse them even when they visually fit.
 - If no LOGO reference exists, leave the logo area empty. Never invent one.
 ${logoPlacementRule(manifest, canvas, trim)}${hasDeckAnchor ? `${DECK_ANCHOR_RULE}\n` : ''}${hasDeckAnchor && params.deckAnchorPictureNotTheLook ? `${DECK_ANCHOR_DRAWN_SLIDE_RULE}\n` : ''}${hasDeckAnchor && styleShowsNoDecoration(input.styleProfile, manifest) ? `${NO_DECORATION_RULE}\n` : ''}${hasBodyType ? `${BODY_TYPE_RULE}\n` : ''}${hasDeckAnchor && params.pictureSubject && !textOnly ? `${pictureSubjectRule(params.pictureSubject)}\n` : ''}${textOnly
   ? NO_ILLUSTRATIONS_TEXT_ONLY_RULE

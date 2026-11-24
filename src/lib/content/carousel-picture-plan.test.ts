@@ -6,7 +6,8 @@ vi.mock('@/lib/ai/openrouter', async (original) => ({
   callOpenRouterWithFinishReason: (...args: unknown[]) => mocks.call(...args),
 }))
 
-import { CAROUSEL_PICTURE_PLAN_TAG, planCarouselPictures, sameMainThing } from '@/lib/content/carousel-picture-plan'
+import { brandDeckCompanies, CAROUSEL_PICTURE_PLAN_TAG, planCarouselPictures, rivalNameWords, sameMainThing } from '@/lib/content/carousel-picture-plan'
+import { subjectShowsPeople } from '@/lib/content/no-photo-picture-subject'
 import { plannedPictureClosingNote } from '@/lib/content/carousel-ai-reference-prompt'
 
 // The staging Nvidia test (22 Nov, Design 9): slides 2 and 3 both drew the Nvidia building, and slide 4's
@@ -182,6 +183,55 @@ describe('ENG-2241 — each AI picture of a carousel gets its own subject, plann
     expect(prompt).toContain('ALSO ALREADY MADE: slides 1 each show the main thing their own words name.')
     expect(prompt).toContain('CLOSING SLIDES: 4\n')
     expect(prompt).toContain('TRIED AND REPEATED (never again, or a version of it): [{"position":2,"showed":"the tower"}]')
+  })
+
+  it('review — a person\'s word inside a thing\'s name is the thing', () => {
+    for (const thing of ['a jar of face cream on marble', 'close-up of watch hands at noon', 'a vintage record player', 'a family SUV on a coast road', 'a runner\'s shoe print in sand', 'women running shoes on a bench', 'a hand-drawn oak table', 'a pilot light on a stove', 'baby stroller by a window', 'a Bluetooth speaker on a shelf', 'the workers\' lockers', 'a child car seat', 'kitchen hand soap', 'a nurse uniform on a hanger', 'trouser legs over a chair', 'a man-made lake', 'Nvidia headquarters building', 'building facade in Penang', 'an empty boardroom table']) {
+      expect([thing, subjectShowsPeople(thing)]).toEqual([thing, 'no'])
+    }
+  })
+
+  it('review — a person, a role, a body part or one of the story\'s people is people, wherever in the subject', () => {
+    for (const people of ['a pilot in a cockpit', 'a nurse at a desk', 'anonymous hands signing a letter', 'Two people\'s hands holding drinks', 'a woman\'s face in close-up', 'shoe on a foot', 'a man seated alone', 'an empty stage with a singer', 'woman running on a track', 'crowds outside a stadium', 'an executive at a window']) {
+      expect([people, subjectShowsPeople(people)]).toEqual([people, 'yes'])
+    }
+    const names = { people: ['jensen huang', 'Mattar Al Tayer'], maybe: ['Zayed'] }
+    expect(subjectShowsPeople('Jensen Huang on stage', names)).toBe('yes')
+    expect(subjectShowsPeople('Huang at a podium', names)).toBe('yes')
+    expect(subjectShowsPeople('Jensen Huang\'s leather jacket on a hook', names)).toBe('no')
+    expect(subjectShowsPeople('Zayed at the opening', names)).toBe('maybe')
+    expect(subjectShowsPeople('Zayed Sports City stadium', names)).toBe('no')
+    for (const unsure of ['a lone figure', 'a family on a beach', 'a bronze statue of a man', 'a table and a model']) expect([unsure, subjectShowsPeople(unsure)]).toEqual([unsure, 'maybe'])
+  })
+
+  it('review — an unsure subject is dropped only where the slide bans people; elsewhere it stays', async () => {
+    mocks.call.mockResolvedValueOnce(reply([{ position: 2, subject: 'A bronze statue of a man', main: 'statue' }, { position: 3, subject: 'A shadowy figure in fog', main: 'fog' }]))
+    mocks.call.mockResolvedValueOnce(reply([]))
+    const result = await planCarouselPictures({ articleTitle: 't', slides, plan: [2, 3], shown: [], figureBan: [2] })
+    expect([...result.bySlide]).toEqual([[3, 'A shadowy figure in fog']])
+  })
+
+  it('review (ENG-2326) — on a brand\'s deck a rival\'s product is never a subject, though the words name it to compare', async () => {
+    const brooks = [
+      { position: 1, headline: 'Glycerin Max is the softest Brooks yet' },
+      { position: 2, headline: 'How it compares: the Nike Vomero', body: 'The Vomero weighs 20g more.' },
+      { position: 3, headline: 'DNA Tuned foam, heel to toe' },
+    ]
+    const answer = (own: string, rivals: string[]) => ({ finishReason: 'stop', content: JSON.stringify({ own, rivals, slides: [{ position: 2, subject: 'Nike Vomero running shoe on a scale', main: 'running shoe' }, { position: 3, subject: 'A block of white foam', main: 'foam' }] }) })
+    mocks.call.mockResolvedValueOnce(answer('Brooks Glycerin Max', ['Nike Vomero'])).mockResolvedValueOnce(reply([{ position: 2, subject: 'A Vomero outsole close up', main: 'outsole' }]))
+    const ruled = await planCarouselPictures({ articleTitle: 'Brooks Glycerin Max', slides: brooks, plan: [2, 3], shown: [] })
+    expect([...ruled.bySlide]).toEqual([[3, 'A block of white foam']])
+    expect(ruled.rivals).toEqual(['nike', 'vomero'])
+    // The reply names no rival: on the brand's own deck the companies its words name are the backstop.
+    mocks.call.mockResolvedValueOnce(answer('', [])).mockResolvedValueOnce(reply([{ position: 2, subject: 'A mesh upper close up', main: 'mesh' }]))
+    const backstop = await planCarouselPictures({ articleTitle: 'Brooks Glycerin Max', slides: brooks, plan: [2, 3], shown: [], brand: 'Brooks (MCP)', companies: ['nike', 'brooks'] })
+    expect([...backstop.bySlide]).toEqual([[2, 'A mesh upper close up'], [3, 'A block of white foam']])
+    expect(mocks.call.mock.calls[0][0]).toMatch(/never another company's product, brand or logo, named to compare or not/)
+    // A news report about several companies has no rivals, whatever the publisher.
+    mocks.call.mockResolvedValueOnce(answer('', ['Nike Vomero']))
+    expect((await planCarouselPictures({ articleTitle: 'Nike and Brooks shares rise', slides: brooks, plan: [2, 3], shown: [], brand: 'A47 News', companies: ['nike', 'brooks'] })).bySlide.get(2)).toBe('Nike Vomero running shoe on a scale')
+    expect(brandDeckCompanies({ brand: 'A47 News', companies: ['nike'], slides: [...brooks, { position: 4, headline: 'Follow A47 News for more' }], closing: [4] })).toEqual([])
+    expect(rivalNameWords(['Midnight Kettle', 'Never Named'], ['Kettle & Co'], [{ headline: 'Not a Midnight Kettle' }])).toEqual(['midnight'])
   })
 
   it('two names of one main thing are one thing', () => {

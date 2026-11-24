@@ -1744,6 +1744,9 @@ describe('ENG-1579 (production 6ef34692, 23 Oct: six repaints side by side all d
     const { assignRepaintTargets } = await import('./carousel-ai-reference-prompt')
     const suggestions = [{ position: 2, subject: "Two people's hands holding drinks" }, { position: 3, subject: "a runner's shoe print in sand" }, { position: 4, subject: 'an executive at a window' }]
     expect([...assignRepaintTargets({ positions: [2, 3, 4], noPeople: new Set([2, 3]), suggestions, pictures: [] })]).toEqual([[3, "a runner's shoe print in sand"], [4, 'an executive at a window']])
+    // Unsure: dropped only under the figure ban. One of the story's people, or a rival's product, never.
+    const unsure = [{ position: 2, subject: 'a lone figure' }, { position: 3, subject: 'a family tree' }, { position: 4, subject: 'Huang in a hall' }, { position: 5, subject: 'a Nike outsole' }, { position: 6, subject: 'a table and a model' }]
+    expect([...assignRepaintTargets({ positions: [2, 3, 4, 5, 6], noPeople: new Set([2, 3, 4, 6]), figureBan: new Set([2]), people: { people: ['Jensen Huang'] }, rivals: ['nike'], suggestions: unsure, pictures: [] })].map(([position]) => position)).toEqual([3, 6])
   })
 
   it('ENG-2241 review — an unanchored redraw\'s last word is all it is told: what repeats even when unread, its off-copy picture, the people rule, and what to take from a kept story picture', async () => {
