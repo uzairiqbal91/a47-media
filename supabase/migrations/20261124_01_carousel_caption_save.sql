@@ -1,0 +1,145 @@
+-- ENG-2325 — a carousel's caption can be edited while its slides are being changed or painted.
+-- Staging first.
+--
+-- `content_outputs.carousel_copy` is one JSON value holding the slides AND the caption. PostgREST can
+-- only replace a whole JSON column, so a caption save and a slide write undid each other. Two functions,
+-- each one atomic write on the locked row:
+--
+--   save_carousel_caption  changes only the `caption` key, and only over the caption the editor opened.
+--   write_carousel_copy    a slide writer's whole copy, keeping the caption saved at that moment.
+--
+-- Not billing. No table, column or row is changed. Idempotent. Code that ships first falls back to
+-- re-reading the caption before its write, and refuses a caption edit, until this is applied.
+
+BEGIN;
+
+-- Returns {"outcome": saved | unchanged | stale | not_current | locked | unsupported | not_found, "caption", "review_status"}.
+-- p_back_to_review (a regulated client): an approved or queued piece returns to draft in the same write.
+CREATE OR REPLACE FUNCTION public.save_carousel_caption(
+  p_output_id uuid,
+  p_workspace_id uuid,
+  p_expected text,
+  p_caption text,
+  p_back_to_review boolean DEFAULT false
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+  v_row public.content_outputs%ROWTYPE;
+  v_saved text;
+  v_status text;
+BEGIN
+  IF auth.role() IS DISTINCT FROM 'service_role' THEN
+    RAISE EXCEPTION 'service role required' USING ERRCODE = '42501';
+  END IF;
+  IF p_workspace_id IS NULL OR btrim(COALESCE(p_caption, '')) = '' THEN
+    RAISE EXCEPTION 'a workspace and a caption are required' USING ERRCODE = '22023';
+  END IF;
+
+  SELECT * INTO v_row
+  FROM public.content_outputs
+  WHERE id = p_output_id
+    AND client_workspace_id = p_workspace_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('outcome', 'not_found');
+  END IF;
+
+  v_saved := COALESCE(v_row.carousel_copy->>'caption', '');
+
+  IF v_row.is_current IS FALSE THEN
+    RETURN jsonb_build_object('outcome', 'not_current');
+  END IF;
+
+  -- Only where carousel_copy is the caption that posts (`extractCaption` reads these content keys
+  -- first). A made video or a brand picture keeps its caption on content.text.
+  IF jsonb_typeof(v_row.carousel_copy) IS DISTINCT FROM 'object'
+     OR v_row.video_url IS NOT NULL
+     OR (jsonb_typeof(v_row.content) = 'object'
+         AND v_row.content ?| ARRAY['kind', 'text', 'linkedin_post', 'blog_post', 'content', 'body', 'full_text']) THEN
+    RETURN jsonb_build_object('outcome', 'unsupported');
+  END IF;
+
+  IF v_row.review_status = 'published'
+     OR EXISTS (
+       SELECT 1 FROM public.content_output_posts AS post
+       WHERE post.content_output_id = p_output_id
+         AND post.status IS DISTINCT FROM 'failed'
+     ) THEN
+    RETURN jsonb_build_object('outcome', 'locked', 'caption', v_saved);
+  END IF;
+
+  IF btrim(v_saved, E' \t\r\n') <> btrim(COALESCE(p_expected, ''), E' \t\r\n') THEN
+    RETURN jsonb_build_object('outcome', 'stale', 'caption', v_saved);
+  END IF;
+
+  IF v_saved = p_caption THEN
+    RETURN jsonb_build_object('outcome', 'unchanged', 'caption', v_saved, 'review_status', v_row.review_status);
+  END IF;
+
+  v_status := CASE
+    WHEN p_back_to_review AND v_row.review_status IN ('approved', 'pending_review', 'rejected') THEN 'draft'
+    ELSE v_row.review_status
+  END;
+
+  UPDATE public.content_outputs
+  SET carousel_copy = jsonb_set(carousel_copy, '{caption}', to_jsonb(p_caption), true),
+      review_status = v_status
+  WHERE id = p_output_id;
+
+  RETURN jsonb_build_object('outcome', 'saved', 'caption', p_caption, 'review_status', v_status);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.save_carousel_caption(uuid, uuid, text, text, boolean) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.save_carousel_caption(uuid, uuid, text, text, boolean) TO service_role;
+
+-- A writer's whole carousel_copy. The caption saved NOW stays, whatever the writer read earlier.
+-- p_caption_from set (the compliance gate, which adds a disclaimer to the caption): the writer's own
+-- caption is written, and only while the saved caption is still the one it started from.
+-- Returns false when nothing was written.
+CREATE OR REPLACE FUNCTION public.write_carousel_copy(
+  p_output_id uuid,
+  p_copy jsonb,
+  p_workspace_id uuid DEFAULT NULL,
+  p_image_urls jsonb DEFAULT NULL,
+  p_caption_from text DEFAULT NULL
+) RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+  IF auth.role() IS DISTINCT FROM 'service_role' THEN
+    RAISE EXCEPTION 'service role required' USING ERRCODE = '42501';
+  END IF;
+  IF jsonb_typeof(p_copy) IS DISTINCT FROM 'object' THEN
+    RAISE EXCEPTION 'carousel copy must be an object' USING ERRCODE = '22023';
+  END IF;
+
+  -- One statement: under READ COMMITTED a concurrent save is waited for, and this row is read again.
+  UPDATE public.content_outputs
+  SET carousel_copy = CASE
+        WHEN p_caption_from IS NULL AND jsonb_typeof(carousel_copy) = 'object' AND carousel_copy ? 'caption'
+          THEN jsonb_set(p_copy, '{caption}', carousel_copy->'caption', true)
+        ELSE p_copy
+      END,
+      generated_image_urls = COALESCE(p_image_urls, generated_image_urls)
+  WHERE id = p_output_id
+    AND (p_workspace_id IS NULL OR client_workspace_id = p_workspace_id)
+    AND (p_caption_from IS NULL OR COALESCE(carousel_copy->>'caption', '') = p_caption_from);
+
+  RETURN FOUND;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.write_carousel_copy(uuid, jsonb, uuid, jsonb, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.write_carousel_copy(uuid, jsonb, uuid, jsonb, text) TO service_role;
+
+COMMIT;
+
+-- Verify (expect two rows, each with service_role=X and no anon/authenticated/public):
+--   SELECT proname, proacl FROM pg_proc WHERE proname IN ('save_carousel_caption', 'write_carousel_copy');

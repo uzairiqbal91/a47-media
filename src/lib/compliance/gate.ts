@@ -27,6 +27,7 @@ import {
   validateDisclaimerContentEquality,
 } from './disclaimers';
 import { GRAPHIC_CAPTION_MAX_CHARS } from '@/lib/content/caption-limits';
+import { writeCarouselCopy } from '@/lib/content/write-carousel-copy';
 import {
   captionCarriesDisclaimers,
   composeDisclosedCaption,
@@ -104,6 +105,8 @@ const STATUS_BY_CODE: Record<string, number> = {
   regulated_video_unsupported: 409,
   // ENG-859 — an article's pictures are still being made; the piece is not finished yet.
   pictures_pending: 409,
+  // ENG-2325 — the caption changed between reading it and adding the disclaimer to it.
+  caption_changed: 409,
   // ENG-185. Its OWN code, not `content_missing` — that one also means "the content_output row is
   // gone" (see loadPieceArtifact), and a client keying off the code could not tell an operator-
   // actionable "write a caption" from an internal lookup failure.
@@ -290,8 +293,12 @@ export async function loadPieceArtifact(client: DbClient, contentOutputId: strin
       carriesPublishableCaption: true,
       publishableCaption: carouselCaption(data.carousel_copy),
       persistScanContent: async (updated) => {
-        const { error: e } = await client.from('content_outputs').update({ carousel_copy: updated }).eq('id', contentOutputId);
+        // ENG-2325 — the disclaimer is added to the caption read above, so it is written only over that
+        // caption. With no caption there is nothing to add to, and one saved meanwhile is kept.
+        const captionFrom = carouselCaption(data.carousel_copy) ?? undefined;
+        const { written, error: e } = await writeCarouselCopy(client, { contentOutputId, copy: updated, captionFrom });
         if (e) throw new GateError('disclaimer_inject_failed', e.message);
+        if (!written && captionFrom !== undefined) throw new GateError('caption_changed', 'The caption was edited while this was being submitted. Submit it again.');
       },
     };
   }

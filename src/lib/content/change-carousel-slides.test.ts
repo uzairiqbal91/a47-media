@@ -97,6 +97,16 @@ function fakeClient(tables: { content_outputs: Row[]; content_render_variants: R
   }
   mocks.variants = tables.content_render_variants
   const rpc = async (name: string, args: Row) => {
+    // ENG-2325 — as the database does it: the writer's copy, with the caption saved at that moment.
+    if (name === 'write_carousel_copy') {
+      const row = tables.content_outputs.find((candidate) => candidate.id === args.p_output_id && (!args.p_workspace_id || candidate.client_workspace_id === args.p_workspace_id))
+      if (!row) return { data: false, error: null }
+      const saved = row.carousel_copy as Row
+      const copy = { ...(args.p_copy as Row), ...(saved && 'caption' in saved ? { caption: saved.caption } : {}) }
+      updates.push({ table: 'content_outputs', patch: { carousel_copy: copy }, filters: [['id', args.p_output_id]] })
+      row.carousel_copy = copy
+      return { data: true, error: null }
+    }
     const error = await mocks.select(name, args)
     if (!error) {
       for (const row of tables.content_render_variants) row.is_selected = row.id === args.p_variant_id
@@ -310,6 +320,44 @@ describe('ENG-1256 — a new generation appends a version and keeps the reject',
       { version: 1, rejection: { issue: 'Too long', feedback: 'cut the last line' } },
       { version: 2, rejection: null, changed: 'Added slide 4.', key: `variant:${NEW_VARIANT}` },
     ])
+  })
+})
+
+describe('ENG-2325 — a caption edit and a slide change never undo each other', () => {
+  it('a caption saved while the slides were painted and applied survives the change', async () => {
+    const { client, tables } = world()
+    const target = await prepareCarouselSlideChange(client, add())
+    // The edit lands after the change read the piece, right before its write.
+    const rpc = client.rpc.bind(client) as unknown as (name: string, args: Row) => Promise<unknown>
+    ;(client as unknown as { rpc: unknown }).rpc = async (name: string, args: Row) => {
+      if (name === 'write_carousel_copy') tables.content_outputs[0].carousel_copy = { ...(tables.content_outputs[0].carousel_copy as Row), caption: 'Edited by staff.' }
+      return rpc(name, args)
+    }
+    expect((await applyCarouselSlideChange(client, target, { actorUserId: 'user-1' })).status).toBe('rendered')
+    const saved = tables.content_outputs[0].carousel_copy as { caption: string; slides: unknown[] }
+    expect(saved.caption).toBe('Edited by staff.')
+    expect(saved.slides).toHaveLength(4)
+  })
+
+  it('a caption edit does not refuse the slide change: the fingerprint is the slides only', async () => {
+    const { client, tables } = world()
+    const target = await prepareCarouselSlideChange(client, add())
+    tables.content_outputs[0].carousel_copy = { ...(tables.content_outputs[0].carousel_copy as Row), caption: 'Edited during the paint.' }
+    expect((await applyCarouselSlideChange(client, target, { actorUserId: 'user-1' })).status).toBe('rendered')
+    expect(tables.content_outputs[0].carousel_copy).toMatchObject({ caption: 'Edited during the paint.' })
+  })
+
+  it('putting the words back after a failed selection keeps the edited caption too', async () => {
+    const { client, tables } = world()
+    const target = await prepareCarouselSlideChange(client, add())
+    mocks.select.mockImplementation(async () => {
+      tables.content_outputs[0].carousel_copy = { ...(tables.content_outputs[0].carousel_copy as Row), caption: 'Edited by staff.' }
+      return { message: 'nope' }
+    })
+    expect((await applyCarouselSlideChange(client, target, { actorUserId: 'user-1' })).status).toBe('failed')
+    const saved = tables.content_outputs[0].carousel_copy as { caption: string; slides: unknown[] }
+    expect(saved.caption).toBe('Edited by staff.')
+    expect(saved.slides).toHaveLength(3)
   })
 })
 
