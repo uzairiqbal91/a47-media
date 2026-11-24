@@ -109,6 +109,7 @@ describe('checkReelLine', () => {
     expect(problem('A hyperlocal pair.')).toBeNull()
     expect(problem('One shot of espresso.', { rules: { bans: [], wordsToAvoid: ['hot'] } })).toBeNull()
     expect(problem('The price of a calm hour.', { avoid: ['prices'] })).toMatch(/rules out/)
+    expect(problem('A calm hour — at home.', { rules: { bans: [], wordsToAvoid: ['—'] } })).toMatch(/avoids/)
   })
 
   it('refuses numbers, claims, emoji, hashtags and long lines', () => {

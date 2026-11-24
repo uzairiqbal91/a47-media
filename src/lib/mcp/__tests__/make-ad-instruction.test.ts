@@ -239,6 +239,29 @@ describe('ENG-2341 an automation\'s Reel shows its own lines', () => {
     expect(await flag(false)).toEqual([])
   })
 
+  it('an unquoted send line still starts with a capital', async () => {
+    expect((await reel(brief({ send: 'save it or send it to someone' }))).beats.at(-1)).toMatch(/^Save it or send it to someone/)
+  })
+
+  it('the post caption is told only the lines the Reel shows, and an ad\'s is told what it was before', async () => {
+    const WS_ID = '44444444-4444-4444-8444-444444444444'
+    const told = async (mode: 'reel' | undefined, instruction: string) => {
+      const h = harness(brief({ onScreen: undefined, caption: { rules: 'One line.' } }))
+      const writePostCaption = vi.fn(async (_job: unknown) => true)
+      Object.assign(h.deps, {
+        writePostCaption, writeReelLines: async () => WRITTEN, saveWorkspace: async () => {},
+        chooseBrand: async () => ({ ok: true, workspaceId: WS_ID, name: 'Slow Green' }),
+      })
+      const base = { productUrl: PRODUCT_URL, ...(mode ? { mode } : {}), instruction }
+      const quoted = await makeAd('publisher', base, h.deps)
+      await makeAd('publisher', { ...base, confirmedUsageCents: centsFrom(quoted.text), idempotencyKey: 'ad-auto.test-run' }, h.deps)
+      return writePostCaption.mock.calls[0]?.[0]
+    }
+    expect(await told('reel', INSTRUCTION)).toMatchObject({ promise: null, send: 'Save it or send it to someone.' })
+    expect(await told('reel', `${INSTRUCTION} No on-screen text.`)).toMatchObject({ promise: null, send: null })
+    expect(await told(undefined, INSTRUCTION)).toMatchObject({ promise: null, send: null })
+  })
+
   it('a chat Reel is unchanged', async () => {
     const { writeReelLines, beats } = await reel(null, {}, { fromChat: true })
     expect(writeReelLines).not.toHaveBeenCalled()

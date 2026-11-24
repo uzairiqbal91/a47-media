@@ -68,41 +68,60 @@ export type InstructionBriefCall = (system: string, user: string) => Promise<str
 const CAPTION_TEXT = /#\w|\b(captions?|hashtags?)\b/i
 const HASHTAG = /#\w/
 
-const SHOWN_WORDS = '(?:text|words?|lines?|captions?|titles?)'
+const SHOWN_WORDS = '(?:text|words?|lines?|captions?)'
 const NO_WORD = `(?:no|zero|without(?: any)?|(?:never|do not|don['’]?t|avoid)(?: (?:add|adding|show|showing|burn|burning|use|using|put|include|have))?(?: any)?)`
-const TEXT_ON_VIDEO = `(?:(?:on[- ]?screen|burned(?:[- ]in)?|overlaid|overlay) ${SHOWN_WORDS}(?: overlays?)?|(?:text|caption) overlays?|${SHOWN_WORDS}(?: or ${SHOWN_WORDS})?(?: at all)? (?:on[- ]?screen|(?:on|onto|in|over) (?:the )?(?:screen|video|reel)))`
-/** Right after the "no", so "no emoji in on-screen text" and "no more than three on-screen lines" do not count. */
+const TEXT_ON_VIDEO = `(?:(?:on[- ]?screen|burned(?:[- ]in)?|overlaid|overlay) ${SHOWN_WORDS}|(?:text|caption) overlays?|${SHOWN_WORDS}(?: or ${SHOWN_WORDS})?(?: at all)? (?:on[- ]?screen|(?:on|onto|in|over) (?:the )?(?:screen|video|reel)))`
+/** Nothing may follow but the end of the clause: "no on-screen text saying the price" or "…, only the hook" is not "none". */
+const CLAUSE_END = `(?=\\s*(?:$|[.;!\\n)]|,(?!\\s*(?:only|just|except|but|besides|apart|unless|other)\\b)))`
 const NO_ON_SCREEN = new RegExp(
-  `\\b${NO_WORD} ${TEXT_ON_VIDEO}\\b(?!\\s+(?:(?:in|on|during|for|at)\\s+(?!(?:this|the|these|any|all)\\s+(?:reel|video)s?\\b)|longer|bigger|smaller|than|except|until|before|after|about|that|which|with)\\b)`
-  + `|\\bon[- ]?screen ${SHOWN_WORDS}\\s*[:=]\\s*(?:none|no|off)\\b|\\btext[- ]free\\b`,
+  `\\b${NO_WORD} ${TEXT_ON_VIDEO}(?: or ${SHOWN_WORDS})?(?: at all)?(?: (?:in|on|during|for) (?:this|the|any|all|these) (?:reel|video)s?)?${CLAUSE_END}`
+  + `|\\bon[- ]?screen ${SHOWN_WORDS}\\s*[:=]\\s*(?:none|no|off)${CLAUSE_END}|\\btext[- ]free (?:reel|video)${CLAUSE_END}`,
   'i',
 )
 
 /** ENG-2341: the instruction says its Reel shows no on-screen text. Read by code, never by the model. */
 export function asksForNoOnScreenText(instruction: string | null | undefined): boolean {
-  return NO_ON_SCREEN.test((instruction ?? '').replace(/\s+/g, ' '))
+  return NO_ON_SCREEN.test((instruction ?? '').replace(/[ \t]+/g, ' '))
 }
 
-const FORBIDS = /\b(?:never|no|not|don['’]?t|avoid|without)\b/i
+/** A line's words alone, so a model's dash, dots or capitals still match the operator's line. */
+function lineKey(value: string): string {
+  return value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+}
+
+const DOUBLE_QUOTED = /(?<=^|[\s(:[,])["“”]([^"“”\n]+)["“”](?=$|[\s.,;:!?)\]])/g
+/** Apostrophes inside a word do not close it. */
+const SINGLE_QUOTED = /(?<=^|[\s(:[,])['‘]([^\n]+?)['’](?=$|[\s.,;:!?)\]])/g
+/** "Never show or say: …" and "no …" right before a quote. Not "do not change them" or "no capitals". */
+const FORBIDS = /\b(?:never|do not|don['’]?t|avoid|no)\s+(?:ever\s+)?(?:show|say|writ|us|put|includ|mention|add)(?:e|ing)?\b(?!\s+(?:any\s+)?other\b)|\b(?:never|not|no|avoid|without)\s*:?\s*$/gi
+/** Words that bring in a line to show. The last cue before a quote decides. */
+const SHOWS = /\b(?:open(?:s|ing)?|starts?|begins?|ends?)\s+(?:with|on)\b|\bon[- ]?screen lines?\b|\bthen\b|\bexcept\b|\bother than\b|\bbesides\b|\bapart from\b|\bonly\b|\binstead\b/gi
+
+function lastIndex(text: string, pattern: RegExp): number {
+  return [...text.matchAll(pattern)].at(-1)?.index ?? -1
+}
 
 /**
- * The lines the instruction quotes, by their comparable words: the exact text inside the quotes. A quote
- * in a sentence that forbids something (Never show or say: "Shop now") is not a line to show.
+ * The lines the instruction quotes, by their words: the exact text inside the quotes. A quote the
+ * sentence forbids (Never show or say: "Shop now") is not a line to show.
  */
 function quotedLines(instruction: string): Map<string, string> {
+  const spans: { index: number; text: string }[] = []
+  let rest = instruction
+  for (const pattern of [DOUBLE_QUOTED, SINGLE_QUOTED]) {
+    for (const match of rest.matchAll(pattern)) spans.push({ index: match.index, text: match[1] })
+    // Quotes already read are blanked out. One that ends its sentence (`"Amazing." Then …`) still ends it.
+    rest = rest.replace(pattern, (whole: string, text: string, at: number) =>
+      (/[.!?]$/.test(text.trim()) && /^\s+\p{Lu}/u.test(rest.slice(at + whole.length)) ? '.' : ' ').padEnd(whole.length))
+  }
   const found = new Map<string, string>()
-  let before = ''
-  let from = 0
-  for (const match of instruction.matchAll(/["“”]([^"“”\n]+)["“”]/g)) {
-    before += instruction.slice(from, match.index)
-    from = match.index + match[0].length
-    // The sentence up to this quote, leaving out the quotes already passed.
-    const sentence = before.split(/\n|[.!?](?:\s|$)/).at(-1) ?? ''
-    const text = match[1].replace(/\s+/g, ' ').trim()
-    const key = comparable(text)
-    // `"Amazing." Then …`: a quote that ends its sentence ends what that sentence forbids.
-    if (/[.!?]$/.test(text) && /^\s+\p{Lu}/u.test(instruction.slice(from))) before += '. '
-    if (key && text.length <= ON_SCREEN_LINE_MAX && !CAPTION_TEXT.test(text) && !FORBIDS.test(sentence) && !found.has(key)) found.set(key, text)
+  for (const { index, text: raw } of spans.sort((a, b) => a.index - b.index)) {
+    const text = raw.replace(/\s+/g, ' ').trim()
+    const key = lineKey(text)
+    const sentence = rest.slice(0, index).split(/\n|[.!?](?:\s|$)/).at(-1) ?? ''
+    if (!key || text.length > ON_SCREEN_LINE_MAX || CAPTION_TEXT.test(text) || found.has(key)) continue
+    if (lastIndex(sentence, FORBIDS) > lastIndex(sentence, SHOWS)) continue
+    found.set(key, text)
   }
   return found
 }
@@ -206,9 +225,9 @@ export function parseInstructionBrief(raw: string, instruction: string, mode: Ad
   const music = keep(reply.music)
   const promise = mode === 'reel' ? keep(reply.promise) : undefined
   // ENG-2341: an on-screen line is one the operator quoted, exactly as quoted, or it is left out.
-  const notShown = [sendKept, reply.caption?.ending, ...avoid].map((text) => comparable(text ?? ''))
+  const notShown = [sendKept, reply.caption?.ending, ...avoid].map((text) => lineKey(text ?? ''))
   const quoted = mode === 'reel' ? quotedLines(instruction) : new Map<string, string>()
-  const onScreen = [...new Set((reply.onScreen ?? []).map(comparable))]
+  const onScreen = [...new Set((reply.onScreen ?? []).map(lineKey))]
     .filter((key) => quoted.has(key) && !notShown.includes(key))
     .map((key) => quoted.get(key) as string)
     .slice(0, INSTRUCTION_ON_SCREEN_MAX)

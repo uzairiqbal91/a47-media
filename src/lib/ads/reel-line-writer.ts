@@ -66,7 +66,9 @@ function words(value: string): string {
 }
 
 function saysPhrase(line: string, phrase: string): boolean {
-  return Boolean(comparable(phrase)) && words(line).includes(words(phrase))
+  // A symbol, or a script that does not put spaces between words: matched as written.
+  if (!/[a-z0-9]/i.test(phrase)) return Boolean(phrase.trim()) && line.toLowerCase().includes(phrase.trim().toLowerCase())
+  return words(line).includes(words(phrase))
 }
 
 /** Every line a template puts on a Reel by default. */

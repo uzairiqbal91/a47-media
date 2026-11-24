@@ -455,8 +455,8 @@ async function savePostCaption(job: AutomationCaptionJob): Promise<boolean> {
 const REEL_LINE_READS_MS = 4_000
 
 /**
- * ENG-2341: the plan with its Reel lines exactly as written. The planner starts every caption with a
- * capital and fills its placeholders, so an operator's "pour it at camp" would not stay as typed.
+ * ENG-2341: the plan with the lines the operator quoted exactly as typed. The planner starts every
+ * caption with a capital, so "pour it at camp" would not stay as it is.
  */
 function withReelLines(plan: AdPlan, lines: ReelOnScreenLines): AdPlan {
   if (Object.keys(lines).length === 0) return plan
@@ -645,15 +645,12 @@ export async function makeAd(
   let briefs = chosenBriefs
   const ownReelLines = request.mode === 'reel' && !input.fromChat && input.confirmedUsageCents !== undefined
   const [hook, promise, rehook] = fromInstruction.onScreen ?? []
-  const operatorLines: ReelOnScreenLines = {
-    ...(hook ? { hook } : {}),
-    ...(promise ? { promise } : {}),
-    ...(rehook ? { rehook } : {}),
-    ...(fromInstruction.send ? { send: fromInstruction.send } : {}),
-  }
-  // Lines the instruction asks to show win over "no on-screen text" said about something else.
+  const quoted: ReelOnScreenLines = ownReelLines
+    ? { ...(hook ? { hook } : {}), ...(promise ? { promise } : {}), ...(rehook ? { rehook } : {}) }
+    : {}
+  const operatorLines: ReelOnScreenLines = { ...quoted, ...(ownReelLines && fromInstruction.send ? { send: fromInstruction.send } : {}) }
+  // Quoted on-screen lines win over "no on-screen text"; a send line alone does not.
   const noOnScreenText = ownReelLines && !hook && asksForNoOnScreenText(instruction)
-  let reelLines: ReelOnScreenLines = {}
   if (ownReelLines) {
     // The operator's own promise is a line only when it is their words.
     const said = fromInstruction.promise
@@ -678,7 +675,7 @@ export async function makeAd(
         given: operatorLines,
       }, workspaceId)
       : {}
-    reelLines = { ...writtenLines, ...operatorLines }
+    const reelLines: ReelOnScreenLines = { ...writtenLines, ...operatorLines }
     briefs = chosenBriefs.map((brief) => {
       const opening = reelLines.hook ?? (brief.hook || brief.claim ? null : plainAdHook(read.facts.product))
       return {
@@ -727,7 +724,7 @@ export async function makeAd(
   const colours = voiceLook?.palette.length ? voiceLook.palette : brand?.colours ?? []
   const coloured = planned.plans.map((plan, index) =>
     withInstructionLines(
-      withProductAnchor(withBrandColours(withBenefitLines(withReelLines(calm ? calmAdPlan(plan) : plan, reelLines), benefits[index] ?? []), colours), read.facts),
+      withProductAnchor(withBrandColours(withBenefitLines(withReelLines(calm ? calmAdPlan(plan) : plan, quoted), benefits[index] ?? []), colours), read.facts),
       { avoid: fromInstruction.avoid },
     ))
   const quote = quoteAdPlans(coloured)
@@ -823,7 +820,7 @@ export async function makeAd(
       : { beats: [] as AdCaptionBeat[], meta: undefined }
     try {
       const spoken = source && source.medium === 'video' ? spokenBeatsFromPlan(source) : []
-      await saveCaptions(publisherId, result.item.id, burn.beats, burn.meta, endCardFor(briefs[index]), request.mode === 'reel', spoken, ...(replayed ? [true] : []))
+      await saveCaptions(publisherId, result.item.id, burn.beats, burn.meta, endCardFor(briefs[index]), request.mode === 'reel', spoken, ...(replayed && ownReelLines ? [true] : []))
     } catch (error) {
       console.error('[mcp/make-ad] caption plan was not saved', {
         publisherId,
@@ -873,9 +870,9 @@ export async function makeAd(
           caption: captionRequest,
           product: read.facts.product,
           brandName: chosen.name,
-          // Only the operator's own lines, and only when the video shows them: a written line is no fact.
-          promise: noOnScreenText ? null : operatorLines.promise ?? fromInstruction.promise ?? null,
-          send: noOnScreenText ? null : operatorLines.send ?? null,
+          // A Reel: only the operator's own lines, and only when the video shows them. A written line is no fact.
+          promise: ownReelLines ? (noOnScreenText ? null : operatorLines.promise ?? fromInstruction.promise ?? null) : job.brief?.promise ?? null,
+          send: ownReelLines ? (noOnScreenText ? null : operatorLines.send ?? null) : job.brief?.send ?? null,
           voice,
           avoid: fromInstruction.avoid ?? [],
         })
