@@ -552,6 +552,15 @@
           "type": "string",
           "maxLength": 200
         },
+        "cast": {
+          "type": "string",
+          "enum": [
+            "none",
+            "hands only",
+            "one person",
+            "two people"
+          ]
+        },
         "durationSec": {
           "type": "integer",
           "minimum": 6,
