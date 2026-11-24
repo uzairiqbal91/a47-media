@@ -3,6 +3,7 @@ import {
   refToken,
   constraintTail,
   withConstraintTail,
+  seedancePromptWithNegatives,
   negativesList,
   applyCameraPhrase,
   applyCameraAssets,
@@ -167,5 +168,27 @@ describe('CAMERA_VOCAB', () => {
     expect(lowKeys).toContain('slow_push_in')
     expect(lowKeys).toContain('slow_pull_out')
     expect(lowKeys).toContain('slow_drift')
+  })
+})
+
+describe('ENG-2268 seedancePromptWithNegatives', () => {
+  it('is the plain constraint tail with no negative prompt', () => {
+    expect(seedancePromptWithNegatives('A bottle on a desk.', null)).toBe(withConstraintTail('A bottle on a desk.'))
+  })
+
+  it('leads the Avoid list with the negative prompt instead of dropping it', () => {
+    const sent = seedancePromptWithNegatives('A bottle on a desk.', 'warped or deformed hands, flicker.')
+    expect(sent).toMatch(/^A bottle on a desk\. Avoid: warped or deformed hands, flicker, morphing/)
+    expect(sent.match(/Avoid:/g)).toHaveLength(1)
+    expect(sent).toContain('Keep exactly one of each subject')
+  })
+
+  it('adds the negative as its own line when the prompt brings its own Avoid line', () => {
+    expect(seedancePromptWithNegatives('A bottle. Avoid: smoke.', 'flicker')).toBe('A bottle. Avoid: smoke.\n\nAvoid: flicker')
+  })
+
+  it('does not add a negative the prompt already carries', () => {
+    const once = seedancePromptWithNegatives('A bottle.', 'flicker')
+    expect(seedancePromptWithNegatives(once, 'flicker')).toBe(once)
   })
 })

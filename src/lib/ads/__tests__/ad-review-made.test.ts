@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { AD_NEVER_PROMPT } from '../ad-never-list'
 import { buildHowItWasMade, fmtCents, type HowItWasMadeInput, type MadeClip } from '../ad-review-made'
 
 const clip = (over: Partial<MadeClip> = {}): MadeClip => ({
@@ -191,5 +192,10 @@ describe('buildHowItWasMade (ENG-1959)', () => {
   it('formats usage cents as dollars', () => {
     expect(fmtCents(858)).toBe('$8.58')
     expect(fmtCents(null)).toBe('Not recorded')
+  })
+
+  it('ENG-2268: shows the never list sent with the ad under "Negative prompt"', () => {
+    const made = buildHowItWasMade(input({ clip: clip({ negativePrompt: AD_NEVER_PROMPT }) }))
+    expect(made.settings.find((s) => s.label === 'Negative prompt')?.value).toBe(AD_NEVER_PROMPT)
   })
 })

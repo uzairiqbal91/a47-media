@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { forbidIfLimited } from '@/lib/workspace/mc-capability-gates'
 import { classifySeedance25InputTier, seedance2OptionsFromStored, seedanceReferenceFileName, submitSeedanceJob, submitSeedance2Job, withSeedanceRuntimeOptions } from '@/lib/ai/ai-video-providers'
-import { withConstraintTail, foldNegativeIntoPrompt } from '@/lib/ai/seedance-prompt-kit'
+import { foldNegativeIntoPrompt, seedancePromptWithNegatives } from '@/lib/ai/seedance-prompt-kit'
 import type { Seedance2Options, Seedance2Reference, Seedance2ReferenceRole } from '@/lib/ai/ai-video-providers'
 import { submitWanJob, storeWanTaskUnlessCancelled, getDashScopeUserMessage, buildWanInput, buildWanOptions } from '@/lib/ai/dashscope-video-provider'
 import { generateGeminiVideo, reconcileGeminiCredit } from '@/lib/ai/gemini-video-provider'
@@ -1442,7 +1442,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
               : storedSeedance
             taskId = await submitSeedance2Job(
               modelConfig.modelId,
-              withConstraintTail(prompt.trim()),
+              seedancePromptWithNegatives(prompt.trim(), negativePromptStr),
               withSeedanceRuntimeOptions(seedanceSubmitOptions, publisherId, callbackUrlForRow(callbackUrl, rowId)),
               apiKey,
             )

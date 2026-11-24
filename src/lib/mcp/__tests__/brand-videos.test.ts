@@ -13,6 +13,7 @@ import {
   type BrandVideoDeps,
 } from '@/lib/mcp/brand-videos'
 import { startVideoForBrand } from '@/lib/mcp/start-brand-video'
+import { AD_NEVER_PROMPT } from '@/lib/ads/ad-never-list'
 import { continueDroppedPhoto } from '@/lib/mcp/chat-photo-continue'
 import { generateArgs, readOpening } from '@/lib/mcp/gallery/upload/picker-plan'
 import type { AdBrandWorkspace } from '@/lib/mcp/ad-brand-workspace'
@@ -124,7 +125,7 @@ describe('startVideoForBrand', () => {
       { prompt: 'A bottle', workspaceId: BRAND, planId: PLAN },
       { ...deps(), start, filedBrand: vi.fn(async () => null), loadPlan: vi.fn(async () => savedPlan), saveCaptions },
     )
-    expect(start).toHaveBeenCalledWith(USER, { prompt: 'A bottle' })
+    expect(start).toHaveBeenCalledWith(USER, { prompt: 'A bottle', negativePrompt: AD_NEVER_PROMPT })
     expect(saveCaptions).toHaveBeenCalledWith(
       service,
       USER,
@@ -137,6 +138,23 @@ describe('startVideoForBrand', () => {
       { endCard: { product: 'Everflask', offer: '2 for 1 this week' }, adPlanId: PLAN },
     )
     expect(result.text).toMatch(/^Brand: Everflask\./)
+  })
+
+  it('ENG-2268: a video from an ad plan carries the never list, with the caller\'s own negatives after it', async () => {
+    const start = vi.fn(async () => started)
+    await startVideoForBrand(
+      service,
+      USER,
+      { prompt: 'A bottle', workspaceId: BRAND, planId: PLAN, negativePrompt: 'flicker, a red cap' },
+      { ...deps(), start, filedBrand: vi.fn(async () => null), loadPlan: vi.fn(async () => savedPlan), saveCaptions: vi.fn(async () => undefined) },
+    )
+    expect(start).toHaveBeenCalledWith(USER, { prompt: 'A bottle', negativePrompt: `${AD_NEVER_PROMPT}, a red cap` })
+  })
+
+  it('ENG-2268: a video without an ad plan is sent as asked, with no never list added', async () => {
+    const start = vi.fn(async () => started)
+    await startVideoForBrand(service, USER, { prompt: 'A bottle', workspaceId: BRAND }, { ...deps(), start, filedBrand: vi.fn(async () => null) })
+    expect(start).toHaveBeenCalledWith(USER, { prompt: 'A bottle' })
   })
 
   it('ENG-2007 part 2: a Reel plan is saved with no end card', async () => {

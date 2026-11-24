@@ -38,6 +38,7 @@ import {
   type AdProductNeed,
   type AdTemplate,
 } from '@/lib/ads/ad-templates'
+import { AD_NEVER_PROMPT } from '@/lib/ads/ad-never-list'
 import { AD_STYLES, findAdStyle, type AdStyle } from '@/lib/ads/ad-styles'
 import { REEL_FRAME, REEL_SAFE_RECT } from '@/lib/clip-reel/reel-safe-zone'
 import { AD_HOOK_PATTERNS, AD_HOOK_VAULT_SOURCE, adHookPatternForCategory, findAdHookPattern, type AdGoal, type AdHookPattern } from '@/lib/ads/ad-hooks'
@@ -371,6 +372,8 @@ export type AdPlan = {
     ratio: typeof AD_RATIO
     resolution: typeof AD_VIDEO_RESOLUTION
     generateAudio: boolean
+    /** ENG-2268: the shared never list (`AD_NEVER_PROMPT`), sent as the video's negative prompt. */
+    negativePrompt: typeof AD_NEVER_PROMPT
   }
   beats: AdPlanBeat[]
   /** Burned in after the render. The video itself has no text. */
@@ -1385,7 +1388,7 @@ function planReel(
       durationSec,
       cutdown: false,
       prompt,
-      startVideo: { model: AD_VIDEO_MODEL, duration: durationSec, ratio: AD_RATIO, resolution: AD_VIDEO_RESOLUTION, generateAudio: true },
+      startVideo: { model: AD_VIDEO_MODEL, duration: durationSec, ratio: AD_RATIO, resolution: AD_VIDEO_RESOLUTION, generateAudio: true, negativePrompt: AD_NEVER_PROMPT },
       beats,
       captions: planCaptions(beats),
       captionStyle: style.captions,
@@ -1686,6 +1689,7 @@ function draftAdPlan(brief: AdBrief): AdPlanResult {
         resolution: AD_VIDEO_RESOLUTION,
         // Always on: nothing adds sound later, and Seedance 2.5 costs the same either way (ENG-1960).
         generateAudio: true,
+        negativePrompt: AD_NEVER_PROMPT,
       },
       beats: plannedBeats,
       captions: planCaptions(plannedBeats),

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { AD_AUDIENCES, AD_CATEGORIES, AD_DURATION_MAX, AD_FORMAT_ALIASES, AD_FORMAT_IDS, AD_PRODUCT_NEEDS, AD_TEMPLATES, AD_VIDEO_TEMPLATES, adTemplateMaxSec, findAdFormatAlias, findAdTemplate } from '@/lib/ads/ad-templates'
 import { AD_STYLES, findAdStyle } from '@/lib/ads/ad-styles'
+import { AD_NEVER_PROMPT } from '@/lib/ads/ad-never-list'
 import { AD_GOALS, AD_HOOK_PATTERN_IDS, AD_HOOK_PATTERNS, findAdHookPattern } from '@/lib/ads/ad-hooks'
 import { AD_CAPTION_LOOK_RULE, AD_IMAGE_CAPTIONS_NOT_ADDED, AD_CAPTION_PLACEMENT_LOWER, AD_CAPTION_PLACEMENT_UPPER, AD_CAPTION_SAFE_AREA, AD_CLAIM_RULE, AD_MUSIC_ORIGINAL, AD_PROMPT_CONTINUOUS_SPEECH, AD_SOUND_SPOKEN_OPENING, AD_SOUND_WORDLESS_OPENING, adSoundLine, listAdLibrary, planAd, productReferenceName, speechWordFloor, spokenWordCount } from '@/lib/ads/plan-ad'
 
@@ -158,7 +159,7 @@ describe('planAd', () => {
     const { plan } = result
     expect(plan.template).toMatchObject({ id: 'talking-head', name: 'Talking head' })
     expect(plan.style.id).toBe('phone-ugc')
-    expect(plan.startVideo).toEqual({ model: 'seedance-2-5', duration: 15, ratio: '9:16', resolution: '720p', generateAudio: true })
+    expect(plan.startVideo).toEqual({ model: 'seedance-2-5', duration: 15, ratio: '9:16', resolution: '720p', generateAudio: true, negativePrompt: AD_NEVER_PROMPT })
     expect(plan.prompt).toContain('Vertical 9:16, exactly 15 seconds. Talking head ad for Dew Drop serum.')
     expect(plan.prompt).toContain('0-3s:')
     expect(plan.prompt).toContain('They say: "My skin used to look like a cracker by lunch."')

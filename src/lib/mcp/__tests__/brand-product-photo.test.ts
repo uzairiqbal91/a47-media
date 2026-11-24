@@ -4,6 +4,7 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { describe, expect, it, vi } from 'vitest'
+import { AD_NEVER_PROMPT } from '@/lib/ads/ad-never-list'
 import { planAd, type AdBrief } from '@/lib/ads/plan-ad'
 import {
   findBrandProductPhoto,
@@ -182,12 +183,16 @@ describe('start_video with a plan (startVideoForBrand)', () => {
       { prompt: 'p', workspaceId: BRAND, planId: PLAN },
       deps({ product: 'Everflask', productImage: true, productPhotoId: PHOTO }, start),
     )
-    expect(start).toHaveBeenCalledWith(USER, { prompt: 'p', references: [{ id: PHOTO, role: 'reference_image' }] })
+    expect(start).toHaveBeenCalledWith(USER, {
+      prompt: 'p',
+      references: [{ id: PHOTO, role: 'reference_image' }],
+      negativePrompt: AD_NEVER_PROMPT,
+    })
     expect(result.text).toContain(PRODUCT_PHOTO_ATTACHED)
     expect(result.text).toContain('confirmedUsageCents: 120')
   })
 
-  it('a quote for a plan with no product photo says so, and the request is unchanged', async () => {
+  it('a quote for a plan with no product photo says so, and the request adds only the never list', async () => {
     const start = vi.fn(async () => ({ text: 'This would use $1.20. Say yes to start it. confirmedUsageCents: 120.' }))
     const result = await startVideoForBrand(
       {} as SupabaseClient,
@@ -195,7 +200,7 @@ describe('start_video with a plan (startVideoForBrand)', () => {
       { prompt: 'p', workspaceId: BRAND, planId: PLAN },
       deps({ product: 'Everflask' }, start),
     )
-    expect(start).toHaveBeenCalledWith(USER, { prompt: 'p' })
+    expect(start).toHaveBeenCalledWith(USER, { prompt: 'p', negativePrompt: AD_NEVER_PROMPT })
     expect(result.text).toContain(NO_PRODUCT_PHOTO)
   })
 
@@ -211,6 +216,7 @@ describe('start_video with a plan (startVideoForBrand)', () => {
       prompt: 'p',
       confirmedUsageCents: 120,
       references: [{ id: PHOTO, role: 'reference_image' }],
+      negativePrompt: AD_NEVER_PROMPT,
     })
   })
 })

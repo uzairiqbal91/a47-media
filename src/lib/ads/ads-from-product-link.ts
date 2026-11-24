@@ -413,6 +413,7 @@ function startFromPlan(plan: AdPlan): McpVideoStartInput {
     ratio: plan.startVideo.ratio,
     resolution: plan.startVideo.resolution,
     generateAudio: plan.startVideo.generateAudio,
+    negativePrompt: plan.startVideo.negativePrompt,
   }
 }
 

@@ -254,11 +254,11 @@ const klingRow = (id: string, over: Record<string, unknown> = {}) => ({
   ...over,
 })
 
-const seedanceRow = (id: string) => ({
+const seedanceRow = (id: string, negative: string | null = null) => ({
   id,
   publisher_id: '123e4567-e89b-12d3-a456-426614174000',
   prompt: 'a quiet street',
-  negative_prompt: null,
+  negative_prompt: negative,
   model: 'seedance-2-0',
   provider: 'byteplus',
   options: { duration: 5, resolution: '720p', ratio: '16:9', generate_audio: true, watermark: false },
@@ -350,6 +350,16 @@ describe('drainPendingJobs — provider-scoped admission (KTD1)', () => {
     })
     expect(row.options).not.toHaveProperty('safetyIdentifier')
     expect(row.options).not.toHaveProperty('callbackUrl')
+  })
+
+  it('ENG-2268: folds a queued Seedance job\'s negative prompt into its Avoid list instead of dropping it', async () => {
+    submitSeedance2Job.mockResolvedValue('seedance-task-1')
+    const { client } = makeClient({ active: [], pending: [seedanceRow('s1', 'warped or deformed hands, flicker')] })
+
+    await drainPendingJobs(client)
+
+    const sent = submitSeedance2Job.mock.calls[0][1] as string
+    expect(sent.startsWith('a quiet street Avoid: warped or deformed hands, flicker, morphing')).toBe(true)
   })
 
   it('holds a Seedance job whose submit got no answer: no refund, no resend, no backup model (ENG-1335)', async () => {
