@@ -137,9 +137,13 @@ describe('ENG-2252 free-to-paid events', () => {
     window.google_tag_manager = { [GA_MEASUREMENT_ID]: {} }
     try {
       const left = vi.fn()
+      const hidden = vi.fn()
+      window.addEventListener('pagehide', hidden, { once: true })
       const leaving = trackEventBeforeLeaving('begin_checkout', { plan: 'editor' }).then(left)
       expect(pushed()).toEqual([['event', 'begin_checkout', { plan: 'editor' }]])
       await vi.advanceTimersByTimeAsync(LEAVE_WAIT_MS - 1)
+      // Told the page is leaving, so the tag sends now, with time left for the request.
+      expect(hidden).toHaveBeenCalledOnce()
       expect(left).not.toHaveBeenCalled()
       await vi.advanceTimersByTimeAsync(1)
       await leaving
