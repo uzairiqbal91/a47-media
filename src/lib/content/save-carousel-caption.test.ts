@@ -93,7 +93,14 @@ describe('saveCarouselCaption', () => {
     expect(rpc).not.toHaveBeenCalled()
   })
 
-  it.each(['locked', 'not_current', 'unsupported', 'not_found'] as const)('%s: nothing is voided or logged', async (outcome) => {
+  it('locked says whether the piece is rejected or posted; nothing is voided or logged', async () => {
+    expect(await saveCarouselCaption(service({ outcome: { outcome: 'locked', review_status: 'rejected' } }).client, INPUT)).toEqual({ status: 'locked', rejected: true })
+    expect(await saveCarouselCaption(service({ outcome: { outcome: 'locked', review_status: 'approved' } }).client, INPUT)).toEqual({ status: 'locked', rejected: false })
+    expect(mocks.edited).not.toHaveBeenCalled()
+    expect(mocks.append).not.toHaveBeenCalled()
+  })
+
+  it.each(['not_current', 'unsupported', 'not_found'] as const)('%s: nothing is voided or logged', async (outcome) => {
     const { client } = service({ outcome: { outcome } })
     expect(await saveCarouselCaption(client, INPUT)).toEqual({ status: outcome })
     expect(mocks.edited).not.toHaveBeenCalled()

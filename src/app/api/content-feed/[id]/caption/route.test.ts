@@ -82,7 +82,8 @@ describe('/api/content-feed/[id]/caption', () => {
 
   it.each([
     [{ status: 'stale', caption: 'Theirs.' }, 409, 'caption_changed'],
-    [{ status: 'locked' }, 409, 'posted'],
+    [{ status: 'locked', rejected: false }, 409, 'posted'],
+    [{ status: 'locked', rejected: true }, 409, 'rejected'],
     [{ status: 'not_current' }, 409, 'not_current'],
     [{ status: 'refused', message: 'Too long.' }, 422, 'caption_refused'],
     [{ status: 'unsupported' }, 422, 'unsupported'],
@@ -94,6 +95,13 @@ describe('/api/content-feed/[id]/caption', () => {
     const json = await res.json()
     expect(json.code).toBe(code)
     if (code === 'caption_changed') expect(json).toMatchObject({ error: 'The caption changed since you opened it. Nothing was saved.', caption: 'Theirs.' })
+  })
+
+  it('a retried save that had landed is a plain success', async () => {
+    m.save.mockResolvedValue({ status: 'unchanged', caption: 'New.', reviewStatus: 'approved', disclaimerKept: false })
+    const res = await post(BODY)
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({ caption: 'New.', reviewStatus: 'approved' })
   })
 
   it('a failed save is a 500 in plain words', async () => {

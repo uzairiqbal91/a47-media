@@ -63,25 +63,26 @@ BEGIN
     RETURN jsonb_build_object('outcome', 'unsupported');
   END IF;
 
-  IF v_row.review_status = 'published'
+  IF v_row.review_status IN ('published', 'rejected')
      OR EXISTS (
        SELECT 1 FROM public.content_output_posts AS post
        WHERE post.content_output_id = p_output_id
          AND post.status IS DISTINCT FROM 'failed'
      ) THEN
-    RETURN jsonb_build_object('outcome', 'locked', 'caption', v_saved);
+    RETURN jsonb_build_object('outcome', 'locked', 'caption', v_saved, 'review_status', v_row.review_status);
+  END IF;
+
+  -- Before the stale check: a save that landed but whose answer was lost is sent again, and is saved.
+  IF v_saved = p_caption THEN
+    RETURN jsonb_build_object('outcome', 'unchanged', 'caption', v_saved, 'review_status', v_row.review_status);
   END IF;
 
   IF btrim(v_saved, E' \t\r\n') <> btrim(COALESCE(p_expected, ''), E' \t\r\n') THEN
     RETURN jsonb_build_object('outcome', 'stale', 'caption', v_saved);
   END IF;
 
-  IF v_saved = p_caption THEN
-    RETURN jsonb_build_object('outcome', 'unchanged', 'caption', v_saved, 'review_status', v_row.review_status);
-  END IF;
-
   v_status := CASE
-    WHEN p_back_to_review AND v_row.review_status IN ('approved', 'pending_review', 'rejected') THEN 'draft'
+    WHEN p_back_to_review AND v_row.review_status IN ('approved', 'pending_review') THEN 'draft'
     ELSE v_row.review_status
   END;
 

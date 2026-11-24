@@ -8,7 +8,7 @@ import { readCarouselQaFromCarouselCopy } from '@/lib/content/carousel-qa-snapsh
 import { AI_PERSON_LIKENESS_CODE } from '@/lib/content/no-photo-picture-subject'
 import { brandImageGenerationId, isMadeVideoKind } from '@/lib/content/agent-media-kinds'
 import { adPostCaptions, mirroredAdGenerationId, saveAdPostCaption } from '@/lib/social/ad-post-caption'
-import { loadCaptionRules } from '@/lib/mcp/post-it-caption'
+import { loadCaptionRules, POST_IT_CAPTION_OLD_VERSION, POST_IT_CAPTION_POSTED, POST_IT_CAPTION_REJECTED, POST_IT_CAPTION_UNAVAILABLE } from '@/lib/mcp/post-it-caption'
 import { saveCarouselCaption } from '@/lib/content/save-carousel-caption'
 import { withSlideshowCarouselCaption } from '@/lib/clip-reel/slideshow-caption'
 import { onContentEdited } from '@/lib/compliance/gate'
@@ -551,8 +551,24 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
     if (!content || !(isMadeVideoKind(content.kind) || brandImageGenerationId(content))) {
       if (!row.carousel_copy || typeof row.carousel_copy !== 'object') return 'unsupported'
       const saved = await saveCarouselCaption(service, { workspaceId, contentOutputId: post.id, caption, expected: post.caption, actorUserId })
-      if (saved.status === 'saved' || saved.status === 'unchanged') return 'saved'
-      return saved.status === 'stale' ? 'changed' : 'unsupported'
+      switch (saved.status) {
+        case 'saved':
+        case 'unchanged':
+          return 'saved'
+        case 'stale':
+          return 'changed'
+        case 'refused':
+          return { notSaved: `${saved.message} Nothing was saved or posted.` }
+        case 'locked':
+          return { notSaved: saved.rejected ? POST_IT_CAPTION_REJECTED : POST_IT_CAPTION_POSTED }
+        case 'not_current':
+          return { notSaved: POST_IT_CAPTION_OLD_VERSION }
+        case 'unavailable':
+          return { notSaved: POST_IT_CAPTION_UNAVAILABLE }
+        case 'unsupported':
+        case 'not_found':
+          return 'unsupported'
+      }
     }
     const readText = typeof content.text === 'string' ? content.text : null
     const next = { ...content, text: caption, ...(typeof content.caption === 'string' ? { caption } : {}) }

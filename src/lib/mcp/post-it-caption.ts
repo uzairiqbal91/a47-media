@@ -14,6 +14,10 @@ export const POST_IT_AI_LABEL_LINE = "Instagram's AI-made label: off. Our postin
 export const POST_IT_CAPTION_UNSUPPORTED = "This kind of post can't take a caption from the chat. To change its caption, approve it in Mission Control, choose Publish on its card, then Instagram, and edit the caption and post it from there. Nothing was posted."
 /** The saved caption changed between reading the post and saving the chat's caption. */
 export const POST_IT_CAPTION_CHANGED = 'The caption on this post changed while yours was being saved, so yours was not saved. Ask for a new preview. Nothing was posted.'
+export const POST_IT_CAPTION_POSTED = 'This post is already posted or being posted, so its caption can no longer be changed. Nothing was saved or posted.'
+export const POST_IT_CAPTION_REJECTED = 'This post is rejected, so its caption can no longer be changed. Nothing was saved or posted.'
+export const POST_IT_CAPTION_OLD_VERSION = 'This is an earlier version of the post. Ask for the list of ready posts and use the current one. Nothing was saved or posted.'
+export const POST_IT_CAPTION_UNAVAILABLE = 'Saving a caption on a carousel is not set up on this server yet. Nothing was saved or posted.'
 /** Said in the preview when the chat's caption was saved, since it stays on the post even if this is never posted. */
 export const POST_IT_CAPTION_SAVED = 'Caption saved on this post. The Library and Mission Control now open with it too.'
 const WORDS_TO_AVOID_KEY = 'product_words.words_to_avoid'

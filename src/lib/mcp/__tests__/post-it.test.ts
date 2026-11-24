@@ -1018,6 +1018,14 @@ describe('ENG-2213 — a caption from the chat', () => {
     expect(box.approvals.size).toBe(0)
   })
 
+  it('ENG-2325: names the reason a caption was not saved, and previews nothing', async () => {
+    const box = harness()
+    box.setSaveCaptionResult({ notSaved: 'This post is rejected. Nothing was saved or posted.' })
+    const result = await box.call('post_it', { post_id: POST, caption: 'New words.' })
+    expect(result.content[0]?.text).toBe('This post is rejected. Nothing was saved or posted.')
+    expect(box.approvals.size).toBe(0)
+  })
+
   it('checks limits and rules as pure functions', () => {
     expect(instagramCaptionRefusal('fine')).toBeNull()
     expect(captionRuleWarnings('Hello!', { bans: ['exclamation_marks'], wordsToAvoid: [] })).toEqual([

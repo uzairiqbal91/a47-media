@@ -7,7 +7,7 @@
  *
  * - An approved piece stays approved (Andre, 24 Nov). A regulated client's piece goes back to review.
  * - A regulated client's required disclaimer, once on the piece, is put back if the edit dropped it.
- * - A published or posted piece is never changed.
+ * - A published, posted or rejected piece is never changed.
  *
  * The CALLER authorizes the person for the workspace before calling.
  */
@@ -31,8 +31,10 @@ export type CarouselCaptionSave =
   | { status: 'stale'; caption: string }
   /** Instagram would refuse it, or it is empty. */
   | { status: 'refused'; message: string }
-  /** Published or posted (`locked`), superseded, not a carousel caption, gone, or the migration is missing. */
-  | { status: 'locked' | 'not_current' | 'unsupported' | 'not_found' | 'unavailable' }
+  /** Published, posted or being posted; or rejected. */
+  | { status: 'locked'; rejected: boolean }
+  /** Superseded, not a carousel caption, gone, or the migration is missing. */
+  | { status: 'not_current' | 'unsupported' | 'not_found' | 'unavailable' }
 
 export async function saveCarouselCaption(
   service: SupabaseClient,
@@ -85,6 +87,7 @@ export async function saveCarouselCaption(
     case 'stale':
       return { status: 'stale', caption: row.caption ?? '' }
     case 'locked':
+      return { status: 'locked', rejected: row.review_status === 'rejected' }
     case 'not_current':
     case 'unsupported':
     case 'not_found':

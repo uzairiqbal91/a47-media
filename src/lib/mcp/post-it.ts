@@ -133,7 +133,8 @@ export type PreparedMedia =
   | { ok: true; displayUrls: string[]; canonicalUrls: string[]; notes: string[] }
   | { ok: false; message: string }
 
-export type CaptionSave = 'saved' | 'unsupported' | 'changed'
+/** `notSaved` is the sentence to show when the caption was not saved for that named reason. */
+export type CaptionSave = 'saved' | 'unsupported' | 'changed' | { notSaved: string }
 
 export type PostItStore = {
   channels(workspaceId: string): Promise<ChannelAccount[]>
@@ -512,6 +513,7 @@ async function withGivenCaption(
   const saved = await store.saveCaption(workspaceId, post, caption, actorUserId)
   if (saved === 'unsupported') return { ok: false, message: POST_IT_CAPTION_UNSUPPORTED }
   if (saved === 'changed') return { ok: false, message: POST_IT_CAPTION_CHANGED }
+  if (saved !== 'saved') return { ok: false, message: saved.notSaved }
   const fresh = await store.loadPost(workspaceId, post.id)
   if (!fresh) return { ok: false, message: 'That post is not waiting.' }
   // A regulated client's required disclaimer may follow the given words (ENG-2325).
