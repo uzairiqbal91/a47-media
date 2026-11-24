@@ -50,7 +50,7 @@ import type { BillingStatus } from '@/lib/billing/status-types'
 import { PlainButton } from '@/components/ui/plain-button'
 import { Chip } from '@/components/ui/chip'
 import { useRadioGroup } from '@/hooks/use-radio-group'
-import { setAnalyticsPlan, trackEvent, trackEventOnce } from '@/lib/analytics/gtag'
+import { setAnalyticsPlan, trackEvent, trackEventBeforeLeaving, trackEventOnce } from '@/lib/analytics/gtag'
 import { PLANS as PRICING_PLANS } from '@/components/pricing/pricing-content'
 
 
@@ -205,7 +205,7 @@ export function BillingTab() {
     }
   }, [searchParams, router, refresh, loadBilling])
 
-  const go = async (key: string, path: string, body?: unknown, onCheckoutUrl?: () => void) => {
+  const go = async (key: string, path: string, body?: unknown, onCheckoutUrl?: () => Promise<void>) => {
     if (busy) return
     setBusy(key)
     setError(null)
@@ -213,7 +213,7 @@ export function BillingTab() {
       const result = await postForUrl(path, body)
       if (result.error) setError(result.error)
       else if (result.url) {
-        onCheckoutUrl?.()
+        await onCheckoutUrl?.()
         window.location.href = result.url
       }
     } catch {
@@ -372,16 +372,15 @@ export function BillingTab() {
                     plan: selected.plan,
                     ...(yearly ? { interval: 'year' } : {}),
                     ...(offerApplies ? { offer: 'wall' } : {}),
-                  }, () => {
+                  }, () =>
                     // Only once Stripe gave a checkout page, so a refused checkout is not counted.
-                    trackEvent('begin_checkout', {
+                    trackEventBeforeLeaving('begin_checkout', {
                       plan: selected.plan,
                       value: (offerApplies ? wallOfferFirstMonthCents() : priceFor(selected)) / 100,
                       currency: 'USD',
                       interval: billingInterval,
                       ...(offerApplies ? { offer: 'wall' } : {}),
-                    })
-                  })}
+                    }))}
                 >
                   {busy === 'plan'
                     ? 'Opening checkout…'
