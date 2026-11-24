@@ -5582,7 +5582,7 @@ export function photoRegionAboveTint<S extends Pick<CarouselResolvedCopySlots, '
   const reach = height * Math.min(TINT_MAX_PHOTO_SHARE, extent * Math.max(0, 1 - TINT_COVERS_FROM / Math.max(opacity, 0.01)))
   const clear = (region: CarouselProtectedRegion): CarouselProtectedRegion => ({
     ...region,
-    box: { ...region.box, y: region.box.y + (side === 'top' ? reach : 0), height: region.box.height - reach },
+    box: { ...region.box, y: region.box.y + (side === 'top' ? reach : 0), height: Math.max(0, region.box.height - reach) },
   })
   return { ...slots, safeArea: { ...slots.safeArea, protectedRegions: slots.safeArea.protectedRegions.map((region) => isLayoutPhotoRegion(region) ? clear(region) : region) } }
 }
