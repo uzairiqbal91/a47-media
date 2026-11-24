@@ -7,14 +7,15 @@
  *
  * - An approved piece stays approved (Andre, 24 Nov). A regulated client's piece goes back to review.
  * - A regulated client's required disclaimer, once on the piece, is put back if the edit dropped it.
- * - A published, posted or rejected piece is never changed.
+ * - A published, posted or rejected piece is never changed, nor a regulated one that went to publishing:
+ *   its approved words are bound to the approval, and an edit there could never be published or resubmitted.
  *
  * The CALLER authorizes the person for the workspace before calling.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { extractDisclaimerBlock } from '@/lib/compliance/disclaimers'
-import { onContentEdited } from '@/lib/compliance/gate'
+import { onContentEdited, voidApprovalForEdit } from '@/lib/compliance/gate'
 import { composeDisclosedCaption } from '@/lib/compliance/graphic-caption'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { appendPieceVersion, readPieceLogSnapshot, resolveCreator } from '@/lib/content/content-log'
@@ -39,8 +40,8 @@ export type CarouselCaptionSave =
   | { status: 'stale'; caption: string }
   /** Instagram would refuse it, or it is empty. */
   | { status: 'refused'; message: string }
-  /** Published, posted or being posted; or rejected. */
-  | { status: 'locked'; rejected: boolean }
+  /** Published, posted or being posted; rejected; or a regulated piece that went to publishing. */
+  | { status: 'locked'; reason: 'posted' | 'rejected' | 'regulated_publish' }
   /** Superseded, not a carousel caption, gone, or the migration is missing. */
   | { status: 'not_current' | 'unsupported' | 'not_found' | 'unavailable' }
 
@@ -81,7 +82,7 @@ export async function saveCarouselCaption(
   const regulated = await isRegulatedWorkspace(service, input.workspaceId)
   const numbers = recheckCaptionNumbers(piece.carousel_copy, caption, piece.reviewed_at ?? null)
 
-  const { data: result, error: saveError } = await service.rpc('save_carousel_caption', {
+  const save = () => service.rpc('save_carousel_caption', {
     p_output_id: input.contentOutputId,
     p_workspace_id: input.workspaceId,
     p_expected: input.expected,
@@ -89,11 +90,18 @@ export async function saveCarouselCaption(
     p_back_to_review: regulated,
     p_caption_check: numbers,
   })
+  let { data: result, error: saveError } = await save()
+  // Everything else allows the save: void the open approval, then save. A publish that started first
+  // wins (the void is refused), and the second call answers `locked`.
+  if (!saveError && (result as { outcome?: string } | null)?.outcome === 'approval_open') {
+    await voidOpenApproval(service, input)
+    ;({ data: result, error: saveError } = await save())
+  }
   if (saveError) {
     if (isMissingFunction(saveError)) return { status: 'unavailable' }
     throw new Error(saveError.message)
   }
-  const row = (result ?? {}) as { outcome?: string; caption?: string; review_status?: string | null }
+  const row = (result ?? {}) as { outcome?: string; caption?: string; review_status?: string | null; compliance_status?: string | null }
   switch (row.outcome) {
     case 'saved':
     case 'unchanged':
@@ -109,13 +117,29 @@ export async function saveCarouselCaption(
     case 'stale':
       return { status: 'stale', caption: row.caption ?? '' }
     case 'locked':
-      return { status: 'locked', rejected: row.review_status === 'rejected' }
+      return { status: 'locked', reason: row.compliance_status ? 'regulated_publish' : row.review_status === 'rejected' ? 'rejected' : 'posted' }
     case 'not_current':
     case 'unsupported':
     case 'not_found':
       return { status: row.outcome }
     default:
-      throw new Error('save_carousel_caption gave no outcome')
+      // Includes an approval that could not be voided: nothing was saved.
+      throw new Error(`save_carousel_caption answered ${row.outcome ?? 'nothing'}`)
+  }
+}
+
+/** Compare-and-set on the piece's version, against a publish or an approval landing now. Never throws. */
+async function voidOpenApproval(
+  service: SupabaseClient,
+  input: { contentOutputId: string; actorUserId: string },
+): Promise<void> {
+  try {
+    const { data, error } = await service.from('compliance_pieces').select('id, version').eq('content_output_id', input.contentOutputId).maybeSingle()
+    if (error) throw new Error(error.message)
+    const piece = data as { id: string; version: number } | null
+    if (piece) await voidApprovalForEdit(service, { pieceId: piece.id, userId: input.actorUserId, reason: 'content edited', expectedVersion: piece.version })
+  } catch (error) {
+    console.warn('[carousel-caption] open approval not voided', { contentOutputId: input.contentOutputId, error: error instanceof Error ? error.message : 'unknown' })
   }
 }
 

@@ -133,7 +133,7 @@ export function actionForRefusal(code: PublishRefusalCode, submitted?: 'unknown'
     case 'claim_check':
     case 'caption_too_long':
     case 'caption_required':
-    // ENG-2325 — the publisher already tried once more with the new caption (`publishContentOutputHeadless`).
+    // ENG-2325 — the publisher already started over once with the new caption (`preparePublish`).
     case 'caption_changed':
     case 'not_postable':
       return { kind: 'failed', code: FAILURE_REASONS.publishRefused }

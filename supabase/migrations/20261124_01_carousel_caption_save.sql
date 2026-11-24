@@ -16,7 +16,10 @@ BEGIN;
 -- An earlier draft of this file had no p_caption_check; two overloads would make the call ambiguous.
 DROP FUNCTION IF EXISTS public.save_carousel_caption(uuid, uuid, text, text, boolean);
 
--- Returns {"outcome": saved | unchanged | stale | not_current | locked | unsupported | not_found, "caption", "review_status"}.
+-- Returns {"outcome": saved | unchanged | stale | not_current | locked | unsupported | not_found | approval_open, "caption", "review_status"}.
+-- A regulated piece: once it went to publishing its approved words are what posts (or is tried again), so it
+-- is locked. While an approval is open on it (approved, queued), the caller voids that first (a signed
+-- audit row this function cannot write) and calls again: the caption never changes under an approval.
 -- p_back_to_review (a regulated client): an approved or queued piece returns to draft in the same write.
 -- p_caption_check: the number check re-run on this caption, kept at number_check.caption_check with the
 -- approval it found (reviewed_at). Only where the piece has a number check.
@@ -37,6 +40,7 @@ DECLARE
   v_saved text;
   v_status text;
   v_copy jsonb;
+  v_compliance text;
 BEGIN
   IF auth.role() IS DISTINCT FROM 'service_role' THEN
     RAISE EXCEPTION 'service role required' USING ERRCODE = '42501';
@@ -70,6 +74,16 @@ BEGIN
     RETURN jsonb_build_object('outcome', 'unsupported');
   END IF;
 
+  -- Locked until commit: a publish cannot start, nor an approval land, between this read and the write.
+  SELECT status INTO v_compliance
+  FROM public.compliance_pieces
+  WHERE content_output_id = p_output_id
+  FOR SHARE;
+
+  IF v_compliance IN ('publishing', 'publish_failed', 'partially_published', 'published', 'retracted') THEN
+    RETURN jsonb_build_object('outcome', 'locked', 'caption', v_saved, 'review_status', v_row.review_status, 'compliance_status', v_compliance);
+  END IF;
+
   IF v_row.review_status IN ('published', 'rejected')
      OR EXISTS (
        SELECT 1 FROM public.content_output_posts AS post
@@ -86,6 +100,10 @@ BEGIN
 
   IF btrim(v_saved, E' \t\r\n') <> btrim(COALESCE(p_expected, ''), E' \t\r\n') THEN
     RETURN jsonb_build_object('outcome', 'stale', 'caption', v_saved);
+  END IF;
+
+  IF v_compliance IS NOT NULL AND v_compliance NOT IN ('draft', 'not_regulated', 'legacy_exempt') THEN
+    RETURN jsonb_build_object('outcome', 'approval_open', 'caption', v_saved, 'compliance_status', v_compliance);
   END IF;
 
   v_status := CASE

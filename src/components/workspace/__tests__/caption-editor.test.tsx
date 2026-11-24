@@ -79,6 +79,7 @@ describe('who sees Edit', () => {
     ['a published piece', { reviewStatus: 'published' }, {}],
     ['a rejected piece', { reviewStatus: 'rejected' }, {}],
     ['a posted piece', { reviewStatus: 'approved', socialPosts: [{ status: 'completed' }] }, {}],
+    ['a regulated piece whose post failed', { reviewStatus: 'approved', regulated: true, compliancePieceStatus: 'publish_failed', socialPosts: [{ status: 'failed' }] }, {}],
     ['a piece being posted', { reviewStatus: 'approved', socialPosts: [{ status: 'uploading' }] }, {}],
   ])('not for %s', async (_who, over, props) => {
     mount(over as Json, props as Json)

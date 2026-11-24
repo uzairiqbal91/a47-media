@@ -42,11 +42,16 @@ function fakeService(tables: Record<string, Row[]>, hooks: { beforeUpdate?: () =
       if (!row.carousel_copy || typeof row.carousel_copy !== 'object' || row.video_url) return done({ outcome: 'unsupported' })
       const saved = (row.carousel_copy as Row).caption ?? ''
       const posted = (tables.content_output_posts ?? []).some((item) => item.content_output_id === row.id && item.status !== 'failed')
+      const compliance = (tables.compliance_pieces ?? []).find((item) => item.content_output_id === row.id)?.status as string | undefined
+      if (compliance && ['publishing', 'publish_failed', 'partially_published', 'published', 'retracted'].includes(compliance)) {
+        return done({ outcome: 'locked', caption: saved, review_status: row.review_status ?? null, compliance_status: compliance })
+      }
       if (row.review_status === 'published' || row.review_status === 'rejected' || posted) {
         return done({ outcome: 'locked', caption: saved, review_status: row.review_status ?? null })
       }
       if (saved === args.p_caption) return done({ outcome: 'unchanged', caption: saved, review_status: row.review_status ?? null })
       if (trimmed(saved) !== trimmed(args.p_expected)) return done({ outcome: 'stale', caption: saved })
+      if (compliance && !['draft', 'not_regulated', 'legacy_exempt'].includes(compliance)) return done({ outcome: 'approval_open', caption: saved })
       if (args.p_back_to_review && (row.review_status === 'approved' || row.review_status === 'pending_review')) row.review_status = 'draft'
       row.carousel_copy = { ...(row.carousel_copy as Row), caption: args.p_caption }
       return done({ outcome: 'saved', caption: args.p_caption, review_status: row.review_status ?? null })

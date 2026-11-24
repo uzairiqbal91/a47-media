@@ -275,6 +275,8 @@ function canSwitchStyle(detail: ContentDetail): boolean {
 function canEditCaption(detail: ContentDetail, canReview: boolean, viewOnly: boolean): boolean {
   if (!canReview || viewOnly) return false
   if (!detail.carouselCopy || detail.videoUrl || detail.videoCarousel || isStyledVideoContent(detail.content)) return false
+  // A regulated piece that went to publishing keeps its approved words, whatever became of the post.
+  if (['publishing', 'publish_failed', 'partially_published', 'published', 'retracted'].includes(detail.compliancePieceStatus ?? '')) return false
   return ['draft', 'pending_review', 'approved'].includes(detail.reviewStatus)
     && !detail.socialPosts?.some((post) => post.status !== 'failed')
 }

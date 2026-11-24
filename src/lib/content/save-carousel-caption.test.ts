@@ -9,9 +9,9 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { buildDisclaimerBlock, COMPLIANCE_DISCLAIMER_KEY } from '@/lib/compliance/disclaimers'
 
 const mocks = vi.hoisted(() => ({
-  edited: vi.fn(), regulated: vi.fn(), append: vi.fn(), snapshot: vi.fn(), creator: vi.fn(),
+  edited: vi.fn(), voided: vi.fn(), regulated: vi.fn(), append: vi.fn(), snapshot: vi.fn(), creator: vi.fn(),
 }))
-vi.mock('@/lib/compliance/gate', () => ({ onContentEdited: mocks.edited }))
+vi.mock('@/lib/compliance/gate', () => ({ onContentEdited: mocks.edited, voidApprovalForEdit: mocks.voided }))
 vi.mock('@/lib/compliance/regulated', () => ({ isRegulatedWorkspace: mocks.regulated }))
 vi.mock('@/lib/content/content-log', () => ({ appendPieceVersion: mocks.append, readPieceLogSnapshot: mocks.snapshot, resolveCreator: mocks.creator }))
 
@@ -30,7 +30,9 @@ function service(options: { copy?: Row | null; outcome?: Row; rpcError?: { code?
       const query = {
         select: () => query,
         eq: () => query,
-        maybeSingle: async () => table === 'content_render_variants'
+        maybeSingle: async () => table === 'compliance_pieces'
+          ? { data: { id: 'piece-1', version: 7 }, error: null }
+          : table === 'content_render_variants'
           ? { data: { id: 'variant-1' }, error: null }
           : { data: options.copy === null ? null : { carousel_copy: options.copy ?? { caption: 'Old.', slides: [] } }, error: null },
       }
@@ -103,10 +105,47 @@ describe('saveCarouselCaption', () => {
   })
 
   it('locked says whether the piece is rejected or posted; nothing is voided or logged', async () => {
-    expect(await saveCarouselCaption(service({ outcome: { outcome: 'locked', review_status: 'rejected' } }).client, INPUT)).toEqual({ status: 'locked', rejected: true })
-    expect(await saveCarouselCaption(service({ outcome: { outcome: 'locked', review_status: 'approved' } }).client, INPUT)).toEqual({ status: 'locked', rejected: false })
+    expect(await saveCarouselCaption(service({ outcome: { outcome: 'locked', review_status: 'rejected' } }).client, INPUT)).toEqual({ status: 'locked', reason: 'rejected' })
+    expect(await saveCarouselCaption(service({ outcome: { outcome: 'locked', review_status: 'approved' } }).client, INPUT)).toEqual({ status: 'locked', reason: 'posted' })
     expect(mocks.edited).not.toHaveBeenCalled()
     expect(mocks.append).not.toHaveBeenCalled()
+  })
+
+  describe('a regulated piece', () => {
+    beforeEach(() => { mocks.regulated.mockResolvedValue(true) })
+    const answers = (...outcomes: Row[]) => {
+      const { client, rpc } = service()
+      for (const outcome of outcomes) rpc.mockResolvedValueOnce({ data: outcome, error: null } as never)
+      return { client, rpc }
+    }
+
+    it('that went to publishing is locked: nothing is voided, so nothing can be stranded', async () => {
+      const { client } = answers({ outcome: 'locked', review_status: 'pending_review', compliance_status: 'publish_failed' })
+      expect(await saveCarouselCaption(client, INPUT)).toEqual({ status: 'locked', reason: 'regulated_publish' })
+      expect(mocks.voided).not.toHaveBeenCalled()
+      expect(mocks.edited).not.toHaveBeenCalled()
+    })
+
+    it('with an open approval: the approval is voided (compare-and-set) BEFORE the caption is written', async () => {
+      const { client, rpc } = answers({ outcome: 'approval_open' }, { outcome: 'saved', review_status: 'draft' })
+      mocks.voided.mockImplementation(async () => { expect(rpc).toHaveBeenCalledTimes(1) })
+      expect(await saveCarouselCaption(client, INPUT)).toMatchObject({ status: 'saved', reviewStatus: 'draft' })
+      expect(mocks.voided).toHaveBeenCalledWith(client, { pieceId: 'piece-1', userId: 'staff-1', reason: 'content edited', expectedVersion: 7 })
+      expect(rpc).toHaveBeenCalledTimes(2)
+    })
+
+    it('a publish that started first wins: the void is refused and the caption is locked', async () => {
+      const { client } = answers({ outcome: 'approval_open' }, { outcome: 'locked', compliance_status: 'publishing' })
+      mocks.voided.mockRejectedValue(new Error('stale compliance piece'))
+      expect(await saveCarouselCaption(client, INPUT)).toEqual({ status: 'locked', reason: 'regulated_publish' })
+      expect(mocks.edited).not.toHaveBeenCalled()
+    })
+
+    it('an approval that could not be voided saves nothing', async () => {
+      const { client } = answers({ outcome: 'approval_open' }, { outcome: 'approval_open' })
+      mocks.voided.mockRejectedValue(new Error('audit down'))
+      await expect(saveCarouselCaption(client, INPUT)).rejects.toThrow('approval_open')
+    })
   })
 
   it.each(['not_current', 'unsupported', 'not_found'] as const)('%s: nothing is voided or logged', async (outcome) => {

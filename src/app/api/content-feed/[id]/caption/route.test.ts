@@ -82,8 +82,9 @@ describe('/api/content-feed/[id]/caption', () => {
 
   it.each([
     [{ status: 'stale', caption: 'Theirs.' }, 409, 'caption_changed'],
-    [{ status: 'locked', rejected: false }, 409, 'posted'],
-    [{ status: 'locked', rejected: true }, 409, 'rejected'],
+    [{ status: 'locked', reason: 'posted' }, 409, 'posted'],
+    [{ status: 'locked', reason: 'regulated_publish' }, 409, 'posted'],
+    [{ status: 'locked', reason: 'rejected' }, 409, 'rejected'],
     [{ status: 'not_current' }, 409, 'not_current'],
     [{ status: 'refused', message: 'Too long.' }, 422, 'caption_refused'],
     [{ status: 'unsupported' }, 422, 'unsupported'],

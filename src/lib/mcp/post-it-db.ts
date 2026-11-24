@@ -560,7 +560,7 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
         case 'refused':
           return { notSaved: `${saved.message} Nothing was saved or posted.` }
         case 'locked':
-          return { notSaved: saved.rejected ? POST_IT_CAPTION_REJECTED : POST_IT_CAPTION_POSTED }
+          return { notSaved: saved.reason === 'rejected' ? POST_IT_CAPTION_REJECTED : POST_IT_CAPTION_POSTED }
         case 'not_current':
           return { notSaved: POST_IT_CAPTION_OLD_VERSION }
         case 'unavailable':

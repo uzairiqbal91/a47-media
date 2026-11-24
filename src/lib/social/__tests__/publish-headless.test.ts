@@ -68,6 +68,7 @@ vi.mock('@/lib/learning/lessons', async (io) => ({
 import { verifyContentOutputWorkspace } from '@/lib/social/verify-ownership'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { assertPublishAllowed, PublishBlockedError } from '@/lib/compliance/publish-guard'
+import { beginPublishing } from '@/lib/compliance/publish-state'
 import { createPost } from '@/lib/social/postforme-client'
 import { prepareMediaForPostForMe } from '@/lib/social/prepare-media'
 import { recordPublishRefusal } from '@/lib/content/publish-refusals'
@@ -123,6 +124,8 @@ interface ClientOptions {
   regulated?: boolean
   /** The `content_outputs` row a direct read returns (ENG-987's who-approved-it read). */
   contentOutput?: Record<string, unknown> | null
+  /** ENG-2325 — the same row once the slot has been claimed, when it changed in between. */
+  contentOutputAfterClaim?: Record<string, unknown> | null
   /** ENG-989 — the `content_outputs` check read fails. */
   contentOutputReadError?: boolean
 }
@@ -153,6 +156,9 @@ function makeClient(options: ClientOptions = {}) {
         return options.regulated ? { jurisdiction: 'UAE' } : null
       // ENG-1862 — the approval is read again after the claim; an approved piece unless a test says.
       case 'content_outputs':
+        if (options.contentOutputAfterClaim !== undefined && rpcCalls.some((call) => call.name === 'try_claim_post_upload')) {
+          return options.contentOutputAfterClaim
+        }
         return options.contentOutput === null ? null : { review_status: 'approved', ...(options.contentOutput ?? {}) }
       default:
         return null
@@ -268,32 +274,47 @@ describe('the row it writes', () => {
       })
     }
 
-    it('a caption saved while the publish ran: the slot is given up and nothing is sent', async () => {
-      const { client, updates } = setup('Old words.', 'New words.')
+    const after = (caption: unknown, over: Record<string, unknown> = {}) => ({ contentOutputAfterClaim: { review_status: 'approved', carousel_copy: { caption, slides: [] }, ...over } })
+
+    it('a caption saved while the checks ran: refused before anything is claimed or sent', async () => {
+      const { client, updates, rpcCalls } = setup('Old words.', 'New words.')
       const result = await publishContentOutputHeadless(client as never, input({ reason: { kind: 'operator' } }))
       expect(result).toMatchObject({ ok: false, refusal: { code: 'caption_changed', gate: 'caption' }, http: { status: 409 } })
+      expect(updates).toEqual([])
+      expect(rpcCalls).toEqual([])
+      expect(assertPublishAllowed).not.toHaveBeenCalled()
+      expect(createPost).not.toHaveBeenCalled()
+    })
+
+    it('saved between that check and the claim: the slot is given up and nothing is sent', async () => {
+      const { client, updates } = setup('Old words.', 'Old words.', {}, after('New words.'))
+      const result = await publishContentOutputHeadless(client as never, input({ reason: { kind: 'operator' } }))
+      expect(result).toMatchObject({ ok: false, refusal: { code: 'caption_changed' } })
       expect(updates).toEqual([{ table: 'content_output_posts', payload: expect.objectContaining({ status: 'failed' }) }])
       expect(createPost).not.toHaveBeenCalled()
     })
 
-    it('a regulated piece too, and one that cannot be read', async () => {
+    it('a regulated piece is refused before it moves to publishing; a read that fails never refuses it', async () => {
       vi.mocked(assertPublishAllowed).mockResolvedValue({ regulated: true } as never)
       const changed = setup('Old words.', 'New words.', {}, { regulated: true })
-      expect(await preparePublish(changed.client as never, input())).toMatchObject({ ok: false, refusal: { code: 'caption_changed' } })
+      expect(await preparePublish(changed.client as never, input({ reason: { kind: 'operator' } }))).toMatchObject({ ok: false, refusal: { code: 'caption_changed' } })
+      expect(beginPublishing).not.toHaveBeenCalled()
       const unreadable = setup('Old words.', 'Old words.', {}, { regulated: true, contentOutput: null })
-      expect(await preparePublish(unreadable.client as never, input())).toMatchObject({ ok: false, refusal: { code: 'caption_changed' } })
+      expect((await preparePublish(unreadable.client as never, input())).ok).toBe(true)
+      const unreadableLater = setup('Old words.', 'Old words.', {}, { regulated: true, contentOutputAfterClaim: null })
+      expect((await preparePublish(unreadableLater.client as never, input())).ok).toBe(true)
     })
 
     it('the same caption posts; an approval taken back is still named first', async () => {
       const same = setup('Old words.', 'Old words.')
       expect((await preparePublish(same.client as never, input())).ok).toBe(true)
-      const takenBack = setup('Old words.', 'New words.', {}, { contentOutput: { review_status: 'pending_review', carousel_copy: { caption: 'New words.' } } })
+      const takenBack = setup('Old words.', 'Old words.', {}, after('New words.', { review_status: 'pending_review' }))
       expect(await preparePublish(takenBack.client as never, input())).toMatchObject({ ok: false, refusal: { code: 'approval_gate' } })
     })
 
     it('a piece with no caption that got one meanwhile is refused, not posted bare', async () => {
       const { client } = setup(undefined, 'New words.')
-      expect(await preparePublish(client as never, input())).toMatchObject({ ok: false, refusal: { code: 'caption_changed' } })
+      expect(await preparePublish(client as never, input({ reason: { kind: 'operator' } }))).toMatchObject({ ok: false, refusal: { code: 'caption_changed' } })
     })
 
     it('never refuses words given for this post: the Publish dialog, or a captionOverride', async () => {
@@ -318,22 +339,34 @@ describe('the row it writes', () => {
       expect(await preparePublish(same.client as never, input({ reason: { kind: 'operator' }, expectedCaption: 'Previewed.' }))).toMatchObject({ ok: true, caption: 'Previewed.' })
     })
 
-    it('the routine tries once more with the new caption, and posts that', async () => {
-      const { client, rpcCalls } = setup('Old words.', 'New words.')
+    it('the routine starts over once, before any post row exists, and posts the new caption', async () => {
+      const { client, rpcCalls, updates } = setup('Old words.', 'New words.')
       vi.mocked(verifyContentOutputWorkspace)
         .mockResolvedValueOnce(piece('Old words.') as never)
         .mockResolvedValue(piece('New words.') as never)
       const result = await publishContentOutputHeadless(client as never, input())
       expect(result.ok).toBe(true)
-      expect(rpcCalls.filter((call) => call.name === 'try_claim_post_upload')).toHaveLength(2)
+      // One claim, and the row is never `failed`: the settlement cannot fail an item that is posting.
+      expect(rpcCalls.filter((call) => call.name === 'try_claim_post_upload')).toHaveLength(1)
+      expect(updates.some((update) => update.payload.status === 'failed')).toBe(false)
       expect(vi.mocked(createPost).mock.calls).toHaveLength(1)
       expect(JSON.stringify(vi.mocked(createPost).mock.calls[0])).toContain('New words.')
     })
 
-    it('the routine gives up after the second try', async () => {
-      const { client } = setup('Old words.', 'New words.')
+    it('changed again: refused with no row written', async () => {
+      const { client, updates, rpcCalls } = setup('Old words.', 'New words.')
       expect(await publishContentOutputHeadless(client as never, input())).toMatchObject({ ok: false, refusal: { code: 'caption_changed' } })
+      expect(updates).toEqual([])
+      expect(rpcCalls).toEqual([])
+    })
+
+    it('changed after the claim: failed once and never tried again, so it cannot post while being settled as failed', async () => {
+      const { client, rpcCalls, updates } = setup('Old words.', 'Old words.', {}, after('New words.'))
+      expect(await publishContentOutputHeadless(client as never, input())).toMatchObject({ ok: false, refusal: { code: 'caption_changed' } })
+      expect(rpcCalls.filter((call) => call.name === 'try_claim_post_upload')).toHaveLength(1)
+      expect(updates).toEqual([{ table: 'content_output_posts', payload: expect.objectContaining({ status: 'failed' }) }])
       expect(createPost).not.toHaveBeenCalled()
+      expect(verifyContentOutputWorkspace).toHaveBeenCalledTimes(1)
     })
   })
 

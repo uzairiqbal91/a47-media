@@ -500,6 +500,8 @@ async function personApproval(service: SupabaseClient, contentOutputId: string):
 export async function preparePublish(
   service: SupabaseClient,
   input: PublishHeadlessInput,
+  /** ENG-2325 — internal: this is the one fresh start after the caption changed. */
+  startedOver = false,
 ): Promise<PreparePublishResult> {
   const { contentOutputId, platform } = input
   const boundWorkspaceId = input.workspaceId ?? null
@@ -994,6 +996,20 @@ export async function preparePublish(
     })
   }
 
+  // ENG-2325 — the caption read at the top may have been edited while the checks above ran. Before
+  // anything is claimed or a regulated piece moves to publishing, so nothing has to be undone. Nobody is
+  // there to post a routine's piece again: it starts over once, so every gate reads the new caption.
+  if (gatedWorkspaceId && savedCarouselCaption !== null) {
+    const { data: now } = await service.from('content_outputs').select('carousel_copy').eq('id', contentOutputId).maybeSingle()
+    if (now && carouselCopyCaption((now as { carousel_copy?: unknown }).carousel_copy) !== savedCarouselCaption) {
+      if (input.reason.kind === 'daily_routine' && !startedOver) return preparePublish(service, input, true)
+      return refuse('caption_changed', 'caption', CAPTION_CHANGED_MESSAGE, {
+        status: 409,
+        body: { error: CAPTION_CHANGED_MESSAGE, code: 'caption_changed' },
+      })
+    }
+  }
+
   // ─── The compliance chokepoint ───
   // A regulated piece without a valid independent approval, an unchanged artifact and a fresh
   // ruleset is REFUSED here. The unattended caller records it as held; nothing bypasses it.
@@ -1060,8 +1076,11 @@ export async function preparePublish(
   // the compliance chokepoint above, not this column.
   // Only where the gate above asked for an approval (a workspace piece), and only a status the gate
   // would now refuse: a piece already `published` on one channel still posts to another.
-  // ENG-2325 — and its caption: one saved while this ran must post, or nothing does. Regulated pieces
-  // too. From here the claim locks the caption (`save_carousel_caption` refuses a piece being posted).
+  // ENG-2325 — and its caption, for an edit that landed since the check above. From here the claim locks
+  // it (`save_carousel_caption` refuses a piece being posted). A regulated piece's caption can differ here
+  // only when its approval was voided first (that function never edits under one, nor after publishing
+  // started), so a refusal leaves it a draft to submit again. Never retried: the row says `failed`, and
+  // the routine's settlement may already have read that. A read that failed is not a change.
   if (gatedWorkspaceId && (!clearance.regulated || savedCarouselCaption !== null)) {
     const { data: freshRow } = await service.from('content_outputs').select('review_status, carousel_copy').eq('id', contentOutputId).maybeSingle()
     const fresh = freshRow as { review_status?: string | null; carousel_copy?: unknown } | null
@@ -1079,7 +1098,7 @@ export async function preparePublish(
         body: { error: APPROVAL_REQUIRED_MESSAGE },
       })
     }
-    if (savedCarouselCaption !== null && (!fresh || carouselCopyCaption(fresh.carousel_copy) !== savedCarouselCaption)) {
+    if (savedCarouselCaption !== null && fresh && carouselCopyCaption(fresh.carousel_copy) !== savedCarouselCaption) {
       await giveUpSlot(CAPTION_CHANGED_MESSAGE)
       return refuse('caption_changed', 'caption', CAPTION_CHANGED_MESSAGE, {
         status: 409,
@@ -1365,12 +1384,7 @@ export async function publishContentOutputHeadless(
   service: SupabaseClient,
   input: PublishHeadlessInput,
 ): Promise<PublishHeadlessResult> {
-  let prepared = await preparePublish(service, input)
-  // ENG-2325 — nobody is there to post a routine's piece again, and nothing was sent: once more from the
-  // start, so every gate reads the new caption. A person, agent or API caller asks again themselves.
-  if (!prepared.ok && prepared.refusal.code === 'caption_changed' && input.reason.kind === 'daily_routine') {
-    prepared = await preparePublish(service, input)
-  }
+  const prepared = await preparePublish(service, input)
   if (!prepared.ok) return prepared
   return submitPublish(prepared)
 }

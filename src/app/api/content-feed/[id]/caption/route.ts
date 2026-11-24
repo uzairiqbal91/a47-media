@@ -86,7 +86,10 @@ export async function POST(req: NextRequest, { params }: RouteParams): Promise<R
     case 'stale':
       return NextResponse.json({ error: 'The caption changed since you opened it. Nothing was saved.', code: 'caption_changed', caption: saved.caption }, { status: 409 })
     case 'locked':
-      if (saved.rejected) {
+      if (saved.reason === 'regulated_publish') {
+        return NextResponse.json({ error: 'This piece has already gone to publishing with its approved words, so its caption can no longer be edited.', code: 'posted' }, { status: 409 })
+      }
+      if (saved.reason === 'rejected') {
         return NextResponse.json({ error: 'This piece is rejected, so its caption can no longer be edited.', code: 'rejected' }, { status: 409 })
       }
       return NextResponse.json({ error: 'This piece is posted or being posted, so its caption can no longer be edited.', code: 'posted' }, { status: 409 })
