@@ -279,7 +279,7 @@ interface ContentDetail {
   formatName: string
   formatCategory: string
   reviewStatus: string
-  /** Posts of this piece, newest first; a completed one can't have its caption edited any more. */
+  /** Posts of this piece, a completed one can't have its caption edited any more. */
   socialPosts?: Array<{ status: string }>
   rejectionReason: string | null
   content: unknown
