@@ -146,13 +146,31 @@ describe('detectReferenceFaces', () => {
     expect(options.maxTokens).toBeGreaterThanOrEqual(4096)
   })
 
+  it('ENG-2297 — a careful scan that runs out of time or room is asked again with less thinking, not the same way', async () => {
+    const face = { x: 0.1, y: 0.1, width: 0.2, height: 0.2 }
+    visionMock.mockRejectedValueOnce(new Error('OpenRouter Vision API timed out')).mockResolvedValueOnce(facesResponse([face]))
+    expect(await detectReferenceFaces(Buffer.from('busy-picture'), 'image/png')).toHaveLength(1)
+    visionMock.mockResolvedValueOnce({ content: '{"faces":[]}', finishReason: 'length' }).mockResolvedValueOnce(facesResponse([face]))
+    expect(await detectReferenceFaces(Buffer.from('very-busy-picture'), 'image/png')).toHaveLength(1)
+    const options = visionMock.mock.calls.map((call) => call.at(-1) as { maxRetries: number; reasoning?: { effort: string } })
+    expect(options.map((option) => option.reasoning?.effort)).toEqual([undefined, 'low', undefined, 'low'])
+    expect(options.map((option) => option.maxRetries)).toEqual([1, 2, 1, 2])
+  })
+
+  it('ENG-2297 — a failure that is not about time keeps the careful scan', async () => {
+    visionMock.mockRejectedValueOnce(new Error('HTTP 429')).mockResolvedValueOnce(facesResponse([]))
+    await detectReferenceFaces(Buffer.from('rate-limited'), 'image/png')
+    expect(visionMock).toHaveBeenCalledTimes(2)
+    expect((visionMock.mock.calls[1].at(-1) as { reasoning?: unknown }).reasoning).toBeUndefined()
+  })
+
   it('does not treat an unreadable reply as no faces', async () => {
     visionMock.mockResolvedValue({ content: 'not json', finishReason: 'stop' })
     await expect(detectReferenceFaces(Buffer.from('garbled'), 'image/png')).rejects.toThrow(/unreadable/)
   })
 
   it('does not cache a failure — a transient outage must not disable masking for the process', async () => {
-    visionMock.mockRejectedValueOnce(new Error('vision down'))
+    visionMock.mockRejectedValueOnce(new Error('vision down')).mockRejectedValueOnce(new Error('vision down'))
     visionMock.mockResolvedValueOnce(facesResponse([{ x: 0.1, y: 0.1, width: 0.2, height: 0.2 }]))
     const bytes = Buffer.from('retry-me')
     await expect(detectReferenceFaces(bytes, 'image/png')).rejects.toThrow('vision down')

@@ -76,15 +76,24 @@ Rules:
 - If there are no human faces, return {"faces":[]}.`
 
 /**
- * ENG-848 (A4) — the version STORED face boxes are filed under: the model and a hash of the prompt
- * and token budget it was asked with. Changing either is a clean miss.
- */
-/**
  * ENG-2297 — room for the model's reasoning AND its answer. At 1,024, 20–50% of production scans a day stopped at the
  * cap mid-reasoning (`finish_reason=length`, 1,018–1,024 tokens) and were thrown away, paid for; the finished ones
  * reason 275–420 tokens on average and at most ~1,000. The cap is a ceiling, not a spend: an easy picture costs the same.
  */
 const DETECTION_MAX_TOKENS = 4096
+/**
+ * ENG-2297 — a busy picture can think past `DETECTION_TIMEOUT_MS` (2,500–4,000 tokens), and at temperature 0 every retry
+ * thought the same way and timed out too (production: 26 of 114 calls, 9 pictures). So the careful scan is asked once;
+ * one that does not finish is asked again with less thinking (so are the ENG-2244 short attempts). Measured on 104 style references and 40 slides: 4 did not
+ * finish in 20 s, all did with `low` (slowest 8.8 s), and only tiny faces in a crowd differed.
+ */
+const BRIEF_REASONING = { effort: 'low', exclude: true } as const
+/** After the one careful scan; the same three attempts in all as before. */
+const RETRY_ATTEMPTS = 2
+/**
+ * ENG-848 (A4) — the version STORED face boxes are filed under: the model and a hash of the prompt
+ * and token budget it was asked with. Changing either is a clean miss.
+ */
 const DETECTION_CACHE_VERSION = `${GEMINI_FLASH_LATEST_MODEL}#${createHash('sha256')
   .update(`${DETECTION_PROMPT}\n${DETECTION_MAX_TOKENS}`)
   .digest('hex')
@@ -148,31 +157,41 @@ export async function detectReferenceFaces(
     })
     const storedFaces = (stored as { faces?: unknown } | undefined)?.faces
     if (Array.isArray(storedFaces)) return storedFaces.filter(isUsableBox)
-    const completion = await callOpenRouterVisionWithFinishReason(
-      DETECTION_PROMPT,
-      [{ base64: bytes.toString('base64'), mimeType }],
-      'List every human face in this image.',
-      {
-        model: GEMINI_FLASH_LATEST_MODEL,
-        temperature: 0,
-        maxTokens: DETECTION_MAX_TOKENS,
-        timeout,
-        ...(attempts ? { maxRetries: attempts } : {}),
-        tag: 'graphic.reference-faces',
-        attribution,
-      },
-    )
-    // The model spends this budget on reasoning first, so a length stop is a cut-off reply. jsonrepair would close
-    // that fragment into {"faces":[]} and a real face would look like no face: it is refused, never read.
-    // ENG-2297 — the budget is sized so the reasoning finishes (it was 1,024, and half the scans stopped at it).
-    if (completion.finishReason !== 'stop') {
-      throw new Error(`face detection unfinished (finish_reason=${completion.finishReason ?? 'missing'})`)
+    const ask = async (extra: { timeout: number; maxRetries: number; reasoning?: typeof BRIEF_REASONING }) => {
+      const completion = await callOpenRouterVisionWithFinishReason(
+        DETECTION_PROMPT,
+        [{ base64: bytes.toString('base64'), mimeType }],
+        'List every human face in this image.',
+        {
+          model: GEMINI_FLASH_LATEST_MODEL,
+          temperature: 0,
+          maxTokens: DETECTION_MAX_TOKENS,
+          tag: 'graphic.reference-faces',
+          attribution,
+          ...extra,
+        },
+      )
+      // The model spends this budget on reasoning first, so a length stop is a cut-off reply. jsonrepair would close
+      // that fragment into {"faces":[]} and a real face would look like no face: it is refused, never read.
+      // ENG-2297 — the budget is sized so the reasoning finishes (it was 1,024, and half the scans stopped at it).
+      if (completion.finishReason !== 'stop') {
+        throw new Error(`face detection unfinished (finish_reason=${completion.finishReason ?? 'missing'})`)
+      }
+      const parsed = parseAIResponse(completion.content) as { faces?: unknown } | null
+      if (!parsed || !Array.isArray(parsed.faces)) {
+        throw new Error('face detection reply was unreadable')
+      }
+      return parsed.faces.filter(isUsableBox)
     }
-    const parsed = parseAIResponse(completion.content) as { faces?: unknown } | null
-    if (!parsed || !Array.isArray(parsed.faces)) {
-      throw new Error('face detection reply was unreadable')
-    }
-    const boxes = parsed.faces.filter(isUsableBox)
+    const boxes = attempts
+      ? await ask({ timeout, maxRetries: attempts, reasoning: BRIEF_REASONING })
+      : await ask({ timeout, maxRetries: 1 }).catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : ''
+        if (/unreadable/.test(message)) throw error
+        // Out of time or out of room: think less. Anything else (a 429, a network error): the same question again.
+        const overlong = /timed out|finish_reason=length/i.test(message)
+        return ask({ timeout, maxRetries: RETRY_ATTEMPTS, ...(overlong ? { reasoning: BRIEF_REASONING } : {}) })
+      })
     writeRenderPrep('face_boxes', key, DETECTION_CACHE_VERSION, { faces: boxes })
     detectedBoxes.set(key, boxes)
     return boxes
