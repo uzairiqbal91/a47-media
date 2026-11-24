@@ -142,8 +142,10 @@ describe('detectReferenceFaces', () => {
   it('ENG-2297 — leaves the model room to finish its reasoning (1,024 cut off half the production scans)', async () => {
     visionMock.mockResolvedValue(facesResponse([]))
     await detectReferenceFaces(Buffer.from('room-to-reason'), 'image/png')
-    const options = visionMock.mock.calls.at(-1)!.at(-1) as { maxTokens: number }
+    const options = visionMock.mock.calls.at(-1)!.at(-1) as { maxTokens: number; reasoning?: { effort?: string } }
     expect(options.maxTokens).toBeGreaterThanOrEqual(4096)
+    // Unlimited thinking runs past the 20 s timeout on a busy picture, and every retry repeats it.
+    expect(options.reasoning?.effort).toBe('minimal')
   })
 
   it('does not treat an unreadable reply as no faces', async () => {

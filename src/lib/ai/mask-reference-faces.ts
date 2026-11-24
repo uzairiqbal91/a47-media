@@ -76,8 +76,8 @@ Rules:
 - If there are no human faces, return {"faces":[]}.`
 
 /**
- * ENG-848 (A4) — the version STORED face boxes are filed under: the model and a hash of the prompt
- * and token budget it was asked with. Changing either is a clean miss.
+ * ENG-848 (A4) — the version STORED face boxes are filed under: the model and a hash of the prompt,
+ * token budget and thinking level it was asked with. Changing either is a clean miss.
  */
 /**
  * ENG-2297 — room for the model's reasoning AND its answer. At 1,024, 20–50% of production scans a day stopped at the
@@ -85,8 +85,15 @@ Rules:
  * reason 275–420 tokens on average and at most ~1,000. The cap is a ceiling, not a spend: an easy picture costs the same.
  */
 const DETECTION_MAX_TOKENS = 4096
+/**
+ * ENG-2297 — the least thinking this model allows. With the room above and no limit, a busy picture reasoned past
+ * `DETECTION_TIMEOUT_MS` (2,500–4,000 tokens), and the retries, at temperature 0, timed out the same way. Measured on
+ * 104 style references: unlimited, 4 did not finish in 20 s; minimal, all did (slowest 12 s, half the usual time), with
+ * the same 61 of 61 faces at least 6% of the width. Only tiny faces in a crowd differ. `low` missed one of the 61.
+ */
+const DETECTION_REASONING = { effort: 'minimal', exclude: true } as const
 const DETECTION_CACHE_VERSION = `${GEMINI_FLASH_LATEST_MODEL}#${createHash('sha256')
-  .update(`${DETECTION_PROMPT}\n${DETECTION_MAX_TOKENS}`)
+  .update(`${DETECTION_PROMPT}\n${DETECTION_MAX_TOKENS}\n${DETECTION_REASONING.effort}`)
   .digest('hex')
   .slice(0, 16)}`
 /** Stored boxes older than this are detected again (the `latest` model alias moves). */
@@ -156,6 +163,7 @@ export async function detectReferenceFaces(
         model: GEMINI_FLASH_LATEST_MODEL,
         temperature: 0,
         maxTokens: DETECTION_MAX_TOKENS,
+        reasoning: DETECTION_REASONING,
         timeout,
         ...(attempts ? { maxRetries: attempts } : {}),
         tag: 'graphic.reference-faces',
