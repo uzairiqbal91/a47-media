@@ -117,7 +117,9 @@ export interface CarouselPicturePlan {
 export function brandDeckCompanies(deck: { brand?: string; companies?: string[]; slides: ReadonlyArray<{ position: number; headline: string; body?: string }>; closing?: number[] }): string[] {
   const brand = deck.brand?.trim().toLowerCase().replace(/\s*\(.*\)$/, '')
   if (!brand) return []
-  const own = deck.slides.filter((slide) => !deck.closing?.includes(slide.position)).some((slide) => `${slide.headline} ${slide.body ?? ''}`.toLowerCase().includes(brand))
+  // Whole words: "The Star" is not in "from the start".
+  const named = new RegExp(`(?<![\\p{L}\\p{N}])${brand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'iu')
+  const own = deck.slides.filter((slide) => !deck.closing?.includes(slide.position)).some((slide) => named.test(`${slide.headline} ${slide.body ?? ''}`))
   return own ? (deck.companies ?? []).filter((company) => !company.toLowerCase().includes(brand) && !brand.includes(company.toLowerCase())) : []
 }
 

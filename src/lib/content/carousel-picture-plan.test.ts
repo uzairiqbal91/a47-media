@@ -231,6 +231,8 @@ describe('ENG-2241 — each AI picture of a carousel gets its own subject, plann
     mocks.call.mockResolvedValueOnce(answer('', ['Nike Vomero']))
     expect((await planCarouselPictures({ articleTitle: 'Nike and Brooks shares rise', slides: brooks, plan: [2, 3], shown: [], brand: 'A47 News', companies: ['nike', 'brooks'] })).bySlide.get(2)).toBe('Nike Vomero running shoe on a scale')
     expect(brandDeckCompanies({ brand: 'A47 News', companies: ['nike'], slides: [...brooks, { position: 4, headline: 'Follow A47 News for more' }], closing: [4] })).toEqual([])
+    expect(brandDeckCompanies({ brand: 'The Star', companies: ['Maybank'], slides: [{ position: 1, headline: 'From the start, banks said no' }] })).toEqual([])
+    expect(brandDeckCompanies({ brand: 'Kettle & Co (MCP)', companies: ['Nike'], slides: [{ position: 1, headline: 'Why Kettle & Co, not Nike' }] })).toEqual(['Nike'])
     expect(rivalNameWords(['Midnight Kettle', 'Never Named'], ['Kettle & Co'], [{ headline: 'Not a Midnight Kettle' }])).toEqual(['midnight'])
   })
 
