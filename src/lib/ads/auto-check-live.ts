@@ -5,6 +5,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 
+import { a47PaysForRemakes, recordA47PaidRemake, reverseA47PaidRemake } from '@/lib/ads/a47-pays-remake'
 import { requoteChargeInput } from '@/lib/ads/ads-from-product-link'
 import { fileAdUnderBrand } from '@/lib/ads/brand-ad-card'
 import { autoCheckMode, supabaseAutoCheckStore, type AutoCheckDeps, type ClipState } from '@/lib/ads/auto-check-ad'
@@ -105,7 +106,11 @@ export function liveAutoCheckDeps(client: SupabaseClient): AutoCheckDeps {
   return {
     mode: autoCheckMode(),
     store: supabaseAutoCheckStore(client),
-    readClip: (generationId) => readAutoCheckClip(client, generationId),
+    readClip: async (generationId) => {
+      const clip = await readAutoCheckClip(client, generationId)
+      if (clip.state === 'failed' && a47PaysForRemakes()) await reverseA47PaidRemake(client, generationId)
+      return clip
+    },
     review: (publisherId, generationId, platform) => reviewStoredAd(client, publisherId, generationId, platform),
     format: (review, cents) => ({ text: formatAdCheck(review, cents), data: adCheckData(review, cents) }),
     isStaff: async (publisherId) => (await mcpToolActorForPublisher(publisherId, client)).role === 'staff',
@@ -119,10 +124,18 @@ export function liveAutoCheckDeps(client: SupabaseClient): AutoCheckDeps {
       const parsed = mcpVideoStartSchema.safeParse({ ...input, confirmedUsageCents: usageCents, idempotencyKey })
       if (!parsed.success) return { ok: false, unknown: false, message: 'the remake input is not valid' }
       try {
-        // Staff brands only: a staff account is never decremented, so A47 pays (critical invariants).
-        const started = await startVideo(publisherId, parsed.data)
+        // Staff brands only. ENG-2321: with AD_REMAKE_A47_PAYS_ENABLED on, A47 pays and the staff member's
+        // usage is not touched. Off, the remake is charged to them like any video (no one has had unlimited
+        // usage since ENG-1636).
+        const a47Pays = a47PaysForRemakes()
+        const started = a47Pays
+          ? await startVideo(publisherId, parsed.data, { a47Pays: true })
+          : await startVideo(publisherId, parsed.data)
         if (started.error || !started.item?.id) return { ok: false, unknown: false, message: started.text.slice(0, 200) }
         await keepBrandWorkspace(client, publisherId, originalGenerationId, started.item.id)
+        if (a47Pays) {
+          await recordA47PaidRemake(client, { publisherId, originalGenerationId, remakeGenerationId: started.item.id })
+        }
         return { ok: true, generationId: started.item.id }
       } catch (error) {
         return { ok: false, unknown: true, message: error instanceof Error ? error.message.slice(0, 200) : 'unknown' }
