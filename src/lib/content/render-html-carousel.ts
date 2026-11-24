@@ -4621,11 +4621,13 @@ export interface FallbackSizeOnly {
    */
   firstMetrics?: SatoriSlideMetrics | null
   /**
-   * ENG-2318 — a cover over an under-tint photo (drawn full-bleed, `underTintFallbackLayout`): the headline may grow
-   * over the photo where the reference's own tint is really dark, never over its clear part (`photoRegionAboveTint`).
-   * With it, no size whose words cover a face in this photo (`photoFaces`) further than the first compose's did.
+   * ENG-2318 / ENG-2207 — a slide over an under-tint photo (drawn full-bleed, `underTintFallbackLayout`): the headline
+   * may grow over the photo where the reference's own tint is really dark, never over its clear part
+   * (`photoRegionAboveTint`). A cover: no size whose words cover a face in this photo (`photoFaces`) further than the
+   * first compose's did. An inner slide: what its own layout finds without the rule is the floor (never a smaller headline
+   * or body), and no size whose words cover more of any face than that or the first compose does.
    */
-  overTint?: boolean
+  overTint?: 'cover' | 'inner'
 }
 
 interface FallbackComposeParams {
@@ -4849,19 +4851,7 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
     if (exact) headlineSizes.push(Math.round(params.headlineSizePx))
     else for (let size = Math.round(params.headlineSizePx); size > fromPx; size = Math.round(size * 0.92)) if (!raiseBody || size >= minHeadlinePx) headlineSizes.push(size)
     if (raiseBody) headlineSizes.push(fromPx)
-    // ENG-2207 review — the style decides whether the headline may cover the photo (Andre, 19 Nov): one whose
-    // own box already lies over the photo's area (text over it, under a fade) may grow over more of it; one
-    // beside it (a text panel) stays clear. A full-bleed photo is no region at all.
-    const roomSlots = params.sizeOnly.overTint ? photoRegionAboveTint(copySlots, referenceLayout) : copySlots
-    // ENG-2208 — the body the same way: one the style already sets over the photo may grow over more of it.
-    const { coverPhoto, bodyCoverPhoto, mayCover } = layoutPhotoCover(copySlots, roomSlots.safeArea.protectedRegions)
     const canvas = { width: context.input.width, height: context.input.height }
-    const crossingsOf = (metrics: SatoriSlideMetrics) => drawnCrossings(metrics, canvas, mayCover)
-    // ENG-2207 (staging 2a2d75ea slide 2: a four-line headline in a two-line box ran down over the body line)
-    // — read off the drawn lines, never the slot boxes: nothing the first compose kept clear of (another
-    // block's text, the safe area's edge, a protected region) is crossed, and nothing it crossed is crossed
-    // further.
-    const firstCrossings = params.sizeOnly.firstMetrics ? crossingsOf(params.sizeOnly.firstMetrics) : new Map<string, number>()
     // ENG-2229 — the deck layout's last try may set words over the template's photo area, and over no more than the edge
     // of a framed photo or portrait (a fifth of it: staging 2a2d75ea slide 3's polaroid), so never across a face; never
     // over other words, the logo, a date pill, a chart, a document or a screenshot, nor past the safe area.
@@ -4876,96 +4866,139 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
       return crossings
     }
     const firstPhotoFree = crossingsAllowed && params.sizeOnly.firstMetrics ? photoFree(params.sizeOnly.firstMetrics) : new Map<string, number>()
-    const firstFaces = params.sizeOnly.firstMetrics ? faceCoverPx(params.sizeOnly.firstMetrics) : 0
-    const clear = (laid: SatoriSlideMetrics) => (crossingsAllowed
-      ? !crossesFurther(firstPhotoFree, photoFree(laid))
-      : !crossesFurther(firstCrossings, crossingsOf(laid))) && !(params.sizeOnly!.overTint && faceCoverPx(laid) > firstFaces)
-    for (const [size, bodyPx] of headlineSizes.flatMap((size) => bodySizes.map((bodyPx) => [size, bodyPx] as const))) {
-      if (params.deadlineAt !== undefined && Date.now() >= params.deadlineAt) return null
-      // The first compose again: nothing to try (the deck layout's exact size is always tried).
-      if (!exact && size === fromPx && bodyPx === bodyFontPx) continue
-      // ENG-2207 — the body is set at the size it was drawn (never smaller), not shrunk toward it.
-      const atSizes = withBodySizePx(withHeadlineSizePx(roomSlots, size), bodyPx)
-      // How many lines the headline takes at this size (the line count only, no background read: a word
-      // wider than the box is not helped by more lines).
-      const probeOf = (slots: typeof copySlots) => {
-        const headlineBudget = withLineBudget(slots, 'headline', HEADLINE_MAX_LINES)
-        return { budgeted: headlineBudget, probe: measureSatoriSlideText(trialOf(size, bodyCutBefore ? headlineBudget : withLineBudget(headlineBudget, 'body', BODY_MAX_LINES), bodyPx).trial) }
-      }
-      // ENG-2229 (staging, Torchlight 10) — a body column made for small type that cannot hold its words at the deck's size
-      // is widened, by the same rule the deck's size search measured with (`deckBodySlots`).
-      const base = exact && !bodyCutBefore
-        ? deckBodySlots(atSizes, (slots) => !measureSatoriSlideText(trialOf(size, slots, bodyPx).trial).body?.truncated)
-        : atSizes
-      const { budgeted, probe } = probeOf(base)
-      if (!whole(probe, size, bodyPx)) continue
-      // ENG-2208 — and the body's: more lines than its budget, or more height than its box (review: three lines at
-      // 24 px in a box drawn for 13 px), it is given room for them (`bodyRoomForLines`), or the size is refused.
-      const bodyLines = probe.body?.lines ?? 0
-      const withBodyRoom = (drawn: typeof copySlots | null) => {
-        if (!drawn || bodyCutBefore || !probe.body || !bodyPx) return drawn
-        // A body as tall as the first compose drew it (which may already run past a tight box) needs no more room.
-        const fits = bodyLines <= drawn.safeArea.slots.body.budget.maxLines
-          && Math.max(drawn.safeArea.slots.body.box.height * context.input.height, firstBodyInkPx) >= drawnHeightPx(drawn, 'body', bodyPx, bodyLines)
-        return fits ? drawn : bodyRoomForLines(drawn, textSlide, context.input.height, { bodyLines }, { coverPhoto: bodyCoverPhoto })
-      }
-      // ENG-2207 (prod: a centred headline kept its two-line box and no larger size fitted) — the free space
-      // by it first (ENG-2133) when its box HOLDS those lines (a line budget alone lets them run past the box),
-      // else room made for them whatever its alignment, the body moved, never smaller. Each candidate's
-      // layout composes its own clean background: its copy boxes set the treatments under the text.
-      const lines = probe.headline!.lines
-      const grown = headlineGrownIntoFreeSpace(base, textSlide, context.input.height) ?? base
-      const holds = grown.safeArea.slots.headline.budget.maxLines >= lines
-        && grown.safeArea.slots.headline.box.height * context.input.height >= drawnHeightPx(grown, 'headline', size, lines, textSlide)
-      // ENG-2229 — the deck layout keeps the words in their own template box when they fit it there.
-      const ownBoxHolds = exact && base.safeArea.slots.headline.budget.maxLines >= lines
-        && base.safeArea.slots.headline.box.height * context.input.height >= drawnHeightPx(base, 'headline', size, lines, textSlide)
-      const candidates = [
-        ...(ownBoxHolds ? [() => withBodyRoom(base)] : []),
-        () => withBodyRoom(holds ? grown : null),
-        () => withBodyRoom(headlineRoomForLines(base, textSlide, context.input.height, { headlineLines: lines, ...(probe.body ? { bodyLines: probe.body.lines } : {}) }, { coverPhoto })),
-        // ENG-2219 — last, the room the first compose clears a headline by (the body clear of its descenders, never out of the safe area).
-        () => withBodyRoom(headlineRoomForLines(base, textSlide, context.input.height, { headlineLines: lines, ...(probe.body ? { bodyLines: probe.body.lines } : {}) },
-          {
-            coverPhoto, bodyGap: Math.max(GROWN_HEADLINE_GAP, (descendersPx(base, size, lines) + 1) / context.input.height), keepBodyInside: true,
-            panels: panelsHolding(base, pictureCompose(size, base).composeParams.referenceLayout, params.sizeOnly!.firstMetrics?.placements),
-          })),
-        // ENG-2229 — the deck layout's last try, after the room-making ones: the headline takes the lines it needs from its
-        // own box down, the body given room under it, over the template's photo if need be (`clear` still refuses the rest).
-        ...(crossingsAllowed ? [() => withBodyRoom(budgeted)] : []),
-      ]
-      let fitted: ReturnType<typeof trialOf> | null = null
-      for (const candidate of candidates) {
-        const drawn = candidate()
-        if (!drawn) continue
+    const { firstMetrics } = params.sizeOnly
+    type Laid = Pick<SatoriSlideMetrics, 'placements' | 'textBlocks' | 'safeArea' | 'photoFaces'>
+    /** The room a size is looked for in: its slots, and the free space its headline is given (clear of `keepClear`, each tried in turn). */
+    const roomOf = (slots: typeof copySlots, facesClear: (laid: Laid) => boolean = () => true, keepClearOf: SlotBox[][] = [[]]) => {
+      // ENG-2207 review — the style decides whether the headline may cover the photo (Andre, 19 Nov): one whose
+      // own box already lies over the photo's area (text over it, under a fade) may grow over more of it; one
+      // beside it (a text panel) stays clear. A full-bleed photo is no region at all.
+      // ENG-2208 — the body the same way: one the style already sets over the photo may grow over more of it.
+      const { coverPhoto, bodyCoverPhoto, mayCover } = layoutPhotoCover(copySlots, slots.safeArea.protectedRegions)
+      const crossingsOf = (metrics: Parameters<typeof drawnCrossings>[0]) => drawnCrossings(metrics, canvas, mayCover)
+      // ENG-2207 (staging 2a2d75ea slide 2: a four-line headline in a two-line box ran down over the body line)
+      // — read off the drawn lines, never the slot boxes: nothing the first compose kept clear of (another
+      // block's text, the safe area's edge, a protected region) is crossed, and nothing it crossed is crossed
+      // further.
+      const firstCrossings = firstMetrics ? crossingsOf(firstMetrics) : new Map<string, number>()
+      const clear = (laid: Laid) => (crossingsAllowed
+        ? !crossesFurther(firstPhotoFree, photoFree(laid))
+        : !crossesFurther(firstCrossings, crossingsOf(laid))) && facesClear(laid)
+      return { slots, coverPhoto, bodyCoverPhoto, crossingsOf, clear, keepClearOf }
+    }
+    type SizePair = readonly [size: number, bodyPx: number | undefined]
+    /** The first of `pairs` that fits in `room`; `geometryOnly`: where its words land, no background composed or read. */
+    const fitIn = async (room: ReturnType<typeof roomOf>, pairs: readonly SizePair[], geometryOnly = false) => {
+      for (const [size, bodyPx] of pairs) {
         if (params.deadlineAt !== undefined && Date.now() >= params.deadlineAt) return null
-        const attempt = trialOf(size, drawn, bodyPx)
-        const laid = (await layoutSatoriSlideText(attempt.trial)).metrics
-        if (whole(laid, size, bodyPx) && clear(laid)) {
-          fitted = attempt
-          break
+        // The first compose again: nothing to try (the deck layout's exact size is always tried).
+        if (!exact && size === fromPx && bodyPx === bodyFontPx) continue
+        // ENG-2207 — the body is set at the size it was drawn (never smaller), not shrunk toward it.
+        const atSizes = withBodySizePx(withHeadlineSizePx(room.slots, size), bodyPx)
+        // How many lines the headline takes at this size (the line count only, no background read: a word
+        // wider than the box is not helped by more lines).
+        const probeOf = (slots: typeof copySlots) => {
+          const headlineBudget = withLineBudget(slots, 'headline', HEADLINE_MAX_LINES)
+          return { budgeted: headlineBudget, probe: measureSatoriSlideText(trialOf(size, bodyCutBefore ? headlineBudget : withLineBudget(headlineBudget, 'body', BODY_MAX_LINES), bodyPx).trial) }
+        }
+        // ENG-2229 (staging, Torchlight 10) — a body column made for small type that cannot hold its words at the deck's size
+        // is widened, by the same rule the deck's size search measured with (`deckBodySlots`).
+        const base = exact && !bodyCutBefore
+          ? deckBodySlots(atSizes, (slots) => !measureSatoriSlideText(trialOf(size, slots, bodyPx).trial).body?.truncated)
+          : atSizes
+        const { budgeted, probe } = probeOf(base)
+        if (!whole(probe, size, bodyPx)) continue
+        // ENG-2208 — and the body's: more lines than its budget, or more height than its box (review: three lines at
+        // 24 px in a box drawn for 13 px), it is given room for them (`bodyRoomForLines`), or the size is refused.
+        const bodyLines = probe.body?.lines ?? 0
+        const withBodyRoom = (drawn: typeof copySlots | null) => {
+          if (!drawn || bodyCutBefore || !probe.body || !bodyPx) return drawn
+          // A body as tall as the first compose drew it (which may already run past a tight box) needs no more room.
+          const fits = bodyLines <= drawn.safeArea.slots.body.budget.maxLines
+            && Math.max(drawn.safeArea.slots.body.box.height * context.input.height, firstBodyInkPx) >= drawnHeightPx(drawn, 'body', bodyPx, bodyLines)
+          return fits ? drawn : bodyRoomForLines(drawn, textSlide, context.input.height, { bodyLines }, { coverPhoto: room.bodyCoverPhoto })
+        }
+        // ENG-2207 (prod: a centred headline kept its two-line box and no larger size fitted) — the free space
+        // by it first (ENG-2133) when its box HOLDS those lines (a line budget alone lets them run past the box),
+        // else room made for them whatever its alignment, the body moved, never smaller. Each candidate's
+        // layout composes its own clean background: its copy boxes set the treatments under the text.
+        const lines = probe.headline!.lines
+        const grown = headlineGrownIntoFreeSpace(base, textSlide, context.input.height) ?? base
+        const holds = grown.safeArea.slots.headline.budget.maxLines >= lines
+          && grown.safeArea.slots.headline.box.height * context.input.height >= drawnHeightPx(grown, 'headline', size, lines, textSlide)
+        // ENG-2229 — the deck layout keeps the words in their own template box when they fit it there.
+        const ownBoxHolds = exact && base.safeArea.slots.headline.budget.maxLines >= lines
+          && base.safeArea.slots.headline.box.height * context.input.height >= drawnHeightPx(base, 'headline', size, lines, textSlide)
+        const candidates = [
+          ...(ownBoxHolds ? [() => withBodyRoom(base)] : []),
+          () => withBodyRoom(holds ? grown : null),
+          ...room.keepClearOf.map((keepClear) => () => withBodyRoom(headlineRoomForLines(base, textSlide, context.input.height, { headlineLines: lines, ...(probe.body ? { bodyLines: probe.body.lines } : {}) }, { coverPhoto: room.coverPhoto, keepClear }))),
+          // ENG-2219 — last, the room the first compose clears a headline by (the body clear of its descenders, never out of the safe area).
+          ...room.keepClearOf.map((keepClear) => () => withBodyRoom(headlineRoomForLines(base, textSlide, context.input.height, { headlineLines: lines, ...(probe.body ? { bodyLines: probe.body.lines } : {}) },
+            {
+              coverPhoto: room.coverPhoto, keepClear, bodyGap: Math.max(GROWN_HEADLINE_GAP, (descendersPx(base, size, lines) + 1) / context.input.height), keepBodyInside: true,
+              panels: panelsHolding(base, pictureCompose(size, base).composeParams.referenceLayout, params.sizeOnly!.firstMetrics?.placements),
+            }))),
+          // ENG-2229 — the deck layout's last try, after the room-making ones: the headline takes the lines it needs from its
+          // own box down, the body given room under it, over the template's photo if need be (`clear` still refuses the rest).
+          ...(crossingsAllowed ? [() => withBodyRoom(budgeted)] : []),
+        ]
+        for (const candidate of candidates) {
+          const drawn = candidate()
+          if (!drawn) continue
+          if (params.deadlineAt !== undefined && Date.now() >= params.deadlineAt) return null
+          const attempt = trialOf(size, drawn, bodyPx)
+          // ENG-2207 — where its words land first, no background composed: a refused candidate costs milliseconds.
+          const placed = (await layoutSatoriSlideGeometry(attempt.trial)).metrics
+          if (!whole(placed, size, bodyPx) || !room.clear({ ...placed, photoFaces: firstMetrics?.photoFaces })) continue
+          if (geometryOnly) return { ...attempt, room, size, bodyPx, placed }
+          const laid = (await layoutSatoriSlideText(attempt.trial)).metrics
+          if (whole(laid, size, bodyPx) && room.clear(laid)) return { ...attempt, room, size, bodyPx, placed: laid }
         }
       }
-      if (!fitted) continue
-      const { sized, trial } = fitted
-      const composed = await composeSatoriCarouselSlide(trial)
-      return {
-        ...composed,
-        ...(photoDropped ? { photoDropped: true as const } : {}),
-        ...(sized.textBackdropPainted ? { textBackdropPainted: true as const } : {}),
-        ...(carry.copyFitFallback ? { copyFitFallback: carry.copyFitFallback } : {}),
-        ...(carry.drawnCopy ? { drawnCopy: carry.drawnCopy } : {}),
-        ...(carry.copyShortening ? { copyShortening: carry.copyShortening } : {}),
-        // ENG-2219 — a headline the first compose left over other content, still over it at this size, stays flagged.
-        ...(carry.headlineClear?.outcome === 'left' && [...crossingsOf(composed.metrics)].some(([key]) => key.includes('headline') && key !== 'headline:outside_safe_area')
-          ? { headlineClear: carry.headlineClear }
-          : {}),
-        composedCopy: copy,
-        ...(background ? { picture: background } : {}),
-        ...(pictureProtect ? { pictureProtect } : {}),
-      }
+      return null
     }
-    return null
+    const pairs: SizePair[] = headlineSizes.flatMap((size) => bodySizes.map((bodyPx) => [size, bodyPx] as const))
+    const { overTint } = params.sizeOnly
+    const tintSlots = overTint ? photoRegionAboveTint(copySlots, referenceLayout) : copySlots
+    const firstFaces = firstMetrics ? faceCoverPx(firstMetrics) : 0
+    const ownRoom = overTint === 'cover' ? roomOf(tintSlots, (laid) => faceCoverPx(laid) <= firstFaces) : roomOf(copySlots)
+    let fitted: Awaited<ReturnType<typeof fitIn>> = null
+    // ENG-2207 — an inner slide over its photo's dark tint. A style that sets the headline over its photo already may grow
+    // over it. What the slide's own room gives is the floor: only a headline and body no smaller are looked for over the tint.
+    const photo = copySlots.safeArea.protectedRegions.find(isLayoutPhotoRegion)?.box
+    if (overTint === 'inner' && photo && tintSlots !== copySlots && !ownRoom.coverPhoto) {
+      const floor = await fitIn(ownRoom, pairs, true)
+      const [floorPx, floorBodyPx = 0] = floor ? [floor.size, floor.bodyPx] : [fromPx, bodyFontPx]
+      // Each face in two: over the photo, and past its edge (where the style sets its text). Neither part is covered more.
+      const edges = [0, photo.y * canvas.height, (photo.y + photo.height) * canvas.height, canvas.height]
+      const faces = (firstMetrics?.photoFaces ?? []).flatMap((face) => edges.slice(1).map((end, index) => ({ ...face, y0: Math.max(face.y0, edges[index]), y1: Math.min(face.y1, end) })))
+        .filter((face) => face.y1 > face.y0)
+      const covered = (laid: Pick<Laid, 'textBlocks'> | null | undefined) => faces.map((face) => laid ? faceCoverPx({ photoFaces: [face], textBlocks: laid.textBlocks }) : 0)
+      const [byFirst, byFloor] = [covered(firstMetrics), covered(floor?.placed)]
+      const tintRoom = roomOf(tintSlots, (laid) => covered(laid).every((px, index) => px <= Math.max(byFirst[index], byFloor[index])),
+        faces.length === 0 ? [[]] : [[], faces.map((face) => ({ x: face.x0 / canvas.width, y: face.y0 / canvas.height, width: (face.x1 - face.x0) / canvas.width, height: (face.y1 - face.y0) / canvas.height }))])
+      fitted = await fitIn(tintRoom, pairs.filter(([size, bodyPx]) => size >= floorPx && (bodyPx ?? 0) >= floorBodyPx && (size > floorPx || (bodyPx ?? 0) > floorBodyPx)))
+    }
+    fitted ??= await fitIn(ownRoom, pairs)
+    if (!fitted) return null
+    const { sized, trial, room } = fitted
+    const composed = await composeSatoriCarouselSlide(trial)
+    return {
+      ...composed,
+      ...(photoDropped ? { photoDropped: true as const } : {}),
+      ...(sized.textBackdropPainted ? { textBackdropPainted: true as const } : {}),
+      ...(carry.copyFitFallback ? { copyFitFallback: carry.copyFitFallback } : {}),
+      ...(carry.drawnCopy ? { drawnCopy: carry.drawnCopy } : {}),
+      ...(carry.copyShortening ? { copyShortening: carry.copyShortening } : {}),
+      // ENG-2219 — a headline the first compose left over other content, still over it at this size, stays flagged.
+      ...(carry.headlineClear?.outcome === 'left' && [...room.crossingsOf(composed.metrics)].some(([key]) => key.includes('headline') && key !== 'headline:outside_safe_area')
+        ? { headlineClear: carry.headlineClear }
+        : {}),
+      composedCopy: copy,
+      ...(background ? { picture: background } : {}),
+      ...(pictureProtect ? { pictureProtect } : {}),
+    }
   }
   if (textOnlyPage) {
     const page = textOnlyPageSlots(copySlots.headline, copySlots.body, context.input.height)
@@ -5607,7 +5640,7 @@ function isLayoutPhotoRegion(region: Pick<CarouselProtectedRegion, 'id' | 'kind'
   return region.kind === 'media' && region.id === 'media'
 }
 
-/** ENG-2318 — the least tint (share of black) a raised cover headline may be set over, and the most of the photo's height it may take. */
+/** ENG-2318 — the least tint (share of black) a raised headline may be set over, and the most of the photo's height it may take. */
 const TINT_COVERS_FROM = 0.4
 const TINT_MAX_PHOTO_SHARE = 1 / 3
 
@@ -5756,7 +5789,7 @@ function layoutPhotoCover(slots: Pick<CarouselResolvedCopySlots, 'safeArea'>, re
  * the `headlineLines` it takes at its size, whatever its vertical alignment: its box grows first the way
  * its alignment grows it (down when top-aligned, up when bottom-aligned, both ways when centred), then the
  * other way, inside the safe area and a gap clear of the eyebrow, the header zone and the protected regions
- * (the logo; the photo's own area unless `coverPhoto` — the style sets the headline over it). A body
+ * (the logo; the photo's own area unless `coverPhoto` — the style sets the headline over it) and `keepClear`. A body
  * under it keeps its size and width; only when the free space is too little does it move down, never past
  * the safe area or what is below it in its own columns. Null when those lines do not fit. PURE.
  */
@@ -5765,7 +5798,7 @@ export function headlineRoomForLines<S extends Pick<CarouselResolvedCopySlots, '
   slide: Pick<CarouselRenderSlide, 'body' | 'eyebrow' | 'secondaryBody'>,
   canvasHeight: number,
   need: { headlineLines: number; bodyLines?: number },
-  options: { coverPhoto?: boolean; gap?: number; bodyGap?: number; keepBodyInside?: boolean; panels?: HeldByPanels } = {},
+  options: { coverPhoto?: boolean; gap?: number; bodyGap?: number; keepBodyInside?: boolean; panels?: HeldByPanels; keepClear?: readonly SlotBox[] } = {},
 ): S | null {
   const contract = slots.safeArea
   // ENG-2219 — the clear space kept to what the headline grows towards, and to a body under it.
@@ -5790,7 +5823,7 @@ export function headlineRoomForLines<S extends Pick<CarouselResolvedCopySlots, '
   // the headline over it (`coverPhoto`): there "the headline may cover more of the photo" (Andre, 19 Nov); a
   // photo in its own area beside a text panel keeps the headline in the panel. A full-bleed photo is no region.
   const regions = contract.protectedRegions.filter((region) => !(options.coverPhoto && isLayoutPhotoRegion(region)))
-  const obstacles = [bodyBelow ? null : bodyBox, secondaryBox, eyebrowBox, contract.headerZone, ...regions.map((region) => region.box)]
+  const obstacles = [bodyBelow ? null : bodyBox, secondaryBox, eyebrowBox, contract.headerZone, ...regions.map((region) => region.box), ...(options.keepClear ?? [])]
     .filter((other): other is Box => Boolean(other))
   const fixed = obstacles.filter(across)
   const safe = contract.safeArea
