@@ -35,7 +35,7 @@ export const videoBrandFields = {
 /** start_video's input: the video, and which brand it is for (ENG-2136). Not used by estimate_video_cost. */
 export const mcpBrandVideoStartSchema = mcpVideoStartSchema.extend(videoBrandFields)
 
-export const BRAND_VIDEO_LINE = 'For a brand, pass its workspaceId: the video is filed under that brand, shows on its Ads page and can be posted from Mission Control. With none, this account\'s only brand is used and named, or the reply asks which brand when there are several; nothing is charged until it is answered. library: true keeps a video in the person\'s own library. Keep the same workspaceId when you call again with confirmedUsageCents. For a video from plan_ad, pass its planId: the plan\'s captions and end card are burned in after the video is saved.'
+export const BRAND_VIDEO_LINE = 'For a brand, pass its workspaceId: the video is filed under that brand, shows on its Ads page and can be posted from Mission Control. With none, this account\'s only brand is used and named, or the reply asks which brand when there are several; nothing is charged until it is answered. library: true keeps a video in the person\'s own library. Keep the same workspaceId when you call again with confirmedUsageCents. For a video from plan_ad, pass its planId: the plan\'s captions and end card are burned in after the video is saved. When the plan has the brand\'s product photo and you attach no image, it goes in as @Image 1 by itself; the quote says so, or says the ad has no product photo.'
 
 export type VideoBrandChoice = {
   workspaceId?: string
