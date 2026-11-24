@@ -39,6 +39,7 @@ import {
   stripCaptionEmoji,
   type AdCaptionLook,
 } from '@/lib/ads/ad-caption-look'
+import { cleanEdgeScale, writeLogoOutline } from '@/lib/ads/ad-logo-outline'
 import { adPlanCaptions, type AdPlanBeat } from '@/lib/ads/plan-ad'
 import { probeMediaWith } from '@/lib/clip-reel/probe-media'
 import { REEL_FRAME, REEL_SAFE_RECT } from '@/lib/clip-reel/reel-safe-zone'
@@ -1125,9 +1126,16 @@ export async function localSpeechWords(mediaPath: string): Promise<SpeechWord[] 
 }
 
 /** `untilSec`: the held end card's end, so the sound is padded with silence to it. */
-type EncodePlan = { filterArgs: string[]; extraInputs: string[]; untilSec: number | null }
+type EncodePlan = {
+  filterArgs: string[]
+  extraInputs: string[]
+  untilSec: number | null
+  /** ENG-2322: the same encode without the logo's outline, run when the outlined one fails. */
+  plain?: EncodePlan
+}
 
 async function assEncodePlan(
+  binary: string,
   dir: string,
   record: AdCaptionRecord,
   look: AdCaptionLook,
@@ -1152,15 +1160,26 @@ async function assEncodePlan(
   const logoPath = join(dir, `logo.${logoType}`)
   await writeFile(logoPath, look.logo)
   const box = END_CARD_LOGO_BOX
-  const graph = [
-    `[0:v]${captions}[cap]`,
-    `[1:v]scale=w=${box.width}:h=${box.height}:force_original_aspect_ratio=decrease[logo]`,
-    `[cap][logo]overlay=x=(W-w)/2:y=${box.top}+(${box.height}-h)/2:enable='gte(t\\,${endCard.startSec.toFixed(2)})'[out]`,
-  ].join(';')
-  return {
-    filterArgs: ['-filter_complex', graph, '-map', '[out]', '-map', '0:a?'],
-    extraInputs: ['-i', logoPath],
+  const fit = `scale=w=${box.width}:h=${box.height}:force_original_aspect_ratio=decrease`
+  const place = `overlay=x=(W-w)/2:y=${box.top}+(${box.height}-h)/2:enable='gte(t\\,${endCard.startSec.toFixed(2)})'`
+  // ENG-2322: a dark logo on a dark card gets a white outline, laid under it.
+  const outlinePath = join(dir, 'logo-outline.pam')
+  const outlined = await writeLogoOutline(binary, logoPath, fit, look.boxHex, outlinePath)
+  const withLogo = (extraInputs: string[], ...steps: string[]): EncodePlan => ({
+    filterArgs: ['-filter_complex', [`[0:v]${captions}[cap]`, ...steps].join(';'), '-map', '[out]', '-map', '0:a?'],
+    extraInputs,
     untilSec: endCard.startSec + END_CARD_SECONDS,
+  })
+  const plain = withLogo(['-i', logoPath], `[1:v]${fit}[logo]`, `[cap][logo]${place}[out]`)
+  if (!outlined) return plain
+  return {
+    ...withLogo(
+      ['-i', logoPath, '-i', outlinePath],
+      `[1:v]${cleanEdgeScale(fit)}[logo]`,
+      `[cap][2:v]${place}[lit]`,
+      `[lit][logo]${place}[out]`,
+    ),
+    plain,
   }
 }
 
@@ -1212,8 +1231,20 @@ export async function renderCaptionedClip(
     if (!filter) throw new Error('no caption text')
     plan = { filterArgs: ['-vf', `${PHONE_SCALE},${filter}`], extraInputs: [], untilSec: null }
   } else {
-    plan = await assEncodePlan(dir, record, await loadLook(), probe, options)
+    plan = await assEncodePlan(binary, dir, record, await loadLook(), probe, options)
   }
+  try {
+    await encodeClip(binary, source, dest, plan, probe.hasAudio)
+  } catch (error) {
+    // A run out of time is not repeated: two of them do not fit in the caption route.
+    const timedOut = error instanceof Error && 'killed' in error && error.killed === true
+    if (!plan.plain || timedOut) throw error
+    console.warn('[ad-captions] encode failed; run once more without the logo outline', error instanceof Error ? error.message : error)
+    await encodeClip(binary, source, dest, plan.plain, probe.hasAudio)
+  }
+}
+
+async function encodeClip(binary: string, source: string, dest: string, plan: EncodePlan, hasAudio: boolean): Promise<void> {
   const args = [
     '-hide_banner', '-loglevel', 'error', '-y',
     '-i', source,
@@ -1222,7 +1253,7 @@ export async function renderCaptionedClip(
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-pix_fmt', 'yuv420p',
   ]
   // The held end card is longer than the sound: pad the sound with silence to the video's end.
-  const audio = plan.untilSec && probe.hasAudio ? ['-af', `apad=whole_dur=${plan.untilSec.toFixed(2)}`] : []
+  const audio = plan.untilSec && hasAudio ? ['-af', `apad=whole_dur=${plan.untilSec.toFixed(2)}`] : []
   const tail = ['-movflags', '+faststart', dest]
   try {
     await execFileAsync(binary, [...args, ...audio, '-c:a', 'aac', '-b:a', '128k', ...tail], { timeout: CAPTION_FFMPEG_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 })

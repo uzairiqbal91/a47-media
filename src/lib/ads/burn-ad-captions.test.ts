@@ -145,7 +145,8 @@ function memory(initial: Row) {
 }
 
 function encodeCalls(): unknown[][] {
-  return execFile.mock.calls.filter((call) => Array.isArray(call[1]) && (call[1] as string[]).includes('-i'))
+  // ENG-2322: the logo is measured before the encode, to a pipe.
+  return execFile.mock.calls.filter((call) => Array.isArray(call[1]) && (call[1] as string[]).includes('-i') && !(call[1] as string[]).includes('pipe:1'))
 }
 
 const beats = [
@@ -987,6 +988,50 @@ describe('brand look and end card (ENG-2007)', () => {
     expect(argv).toContain('apad=whole_dur=17.57')
     expect(argv.filter((arg) => arg === '-i')).toHaveLength(2)
     expect((client.row().options?.adCaptions as AdCaptionRecord).status).toBe('ready')
+  })
+
+  /** The logo measures as a dark block on an empty ground; `encode` decides how an encode ends. */
+  function darkLogoBinary(encode: (argv: string[]) => Error | null): void {
+    const rgba = Buffer.alloc(40 * 20 * 4)
+    for (let x = 10; x < 30; x += 1) for (let y = 5; y < 15; y += 1) rgba[(y * 40 + x) * 4 + 3] = 255
+    const pam = Buffer.concat([Buffer.from('P7\nWIDTH 40\nHEIGHT 20\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n'), rgba])
+    execFile.mockImplementation((...args: unknown[]) => {
+      const argv = args[1] as string[]
+      const done = args.at(-1) as (error: Error | null, result?: unknown) => void
+      if (argv.includes('-filters')) return done(null, ' ... subtitles  V->V Render text subtitles\n')
+      if (argv.includes('pipe:1')) return done(null, { stdout: pam })
+      const error = encode(argv)
+      if (!error) writeFileSync(argv.at(-1) as string, 'captioned')
+      done(error)
+    })
+  }
+  const isOutlined = (argv: string[]) => argv.some((arg) => arg.endsWith('logo-outline.pam'))
+
+  it('ENG-2322: an encode that fails with the logo outline is run once more without it, and logged', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    loadAdCaptionLook.mockResolvedValue(brandLook)
+    darkLogoBinary((argv) => (isOutlined(argv) ? new Error('Error reinitializing filters') : null))
+    await expect(burnStoredAdCaptions(pendingRow() as never, 'vid-1', now)).resolves.toMatchObject({ state: 'ready' })
+    const [first, second, ...more] = encodeCalls().map((call) => call[1] as string[])
+    expect([isOutlined(first!), isOutlined(second!), more.length]).toEqual([true, false, 0])
+    const graph = second![second!.indexOf('-filter_complex') + 1]
+    expect(graph).toContain('[1:v]scale=w=440:h=200:force_original_aspect_ratio=decrease[logo];[cap][logo]overlay=')
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('without the logo outline'), expect.stringContaining('reinitializing'))
+    warn.mockRestore()
+  })
+
+  it('ENG-2322: an encode that ran out of time, or fails without the outline too, is not run again', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    loadAdCaptionLook.mockResolvedValue(brandLook)
+    darkLogoBinary(() => Object.assign(new Error('Command failed'), { killed: true }))
+    await expect(burnStoredAdCaptions(pendingRow() as never, 'vid-1', now)).resolves.toEqual({ state: 'failed' })
+    expect(encodeCalls()).toHaveLength(1)
+
+    execFile.mockClear()
+    darkLogoBinary(() => new Error('Command failed'))
+    await expect(burnStoredAdCaptions(pendingRow() as never, 'vid-1', now)).resolves.toEqual({ state: 'failed' })
+    expect(encodeCalls()).toHaveLength(2)
+    warn.mockRestore()
   })
 
   it('uses the default look when the brand look cannot be loaded', async () => {
