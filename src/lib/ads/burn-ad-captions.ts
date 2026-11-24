@@ -897,7 +897,7 @@ export async function saveAdCaptionPlan(
   generationId: string,
   beats: readonly AdCaptionBeat[],
   meta?: CaptionBurnMeta,
-  extra: { endCard?: AdEndCard; adPlanId?: string; noEndCard?: boolean; spoken?: readonly AdCaptionBeat[] } = {},
+  extra: { endCard?: AdEndCard; adPlanId?: string; noEndCard?: boolean; spoken?: readonly AdCaptionBeat[]; keepPending?: boolean } = {},
 ): Promise<void> {
   if (beats.length === 0) return
   const card = extra.noEndCard ? null : readEndCard(extra.endCard)
@@ -907,6 +907,8 @@ export async function saveAdCaptionPlan(
   if (row.publisher_id !== publisherId) return
   const existing = readCaptionRecord(row.options)
   if (existing?.status === 'ready' || existing?.status === 'burning') return
+  // ENG-2341: a replayed start keeps the lines the video was made with (a spoken line is in its sound).
+  if (extra.keepPending && existing?.status === 'pending') return
   const record: AdCaptionRecord = {
     status: 'pending',
     beats: [...beats],

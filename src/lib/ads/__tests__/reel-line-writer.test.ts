@@ -65,6 +65,14 @@ describe('ENG-2341 writeReelLines', () => {
     expect(call).toHaveBeenCalledTimes(2)
   })
 
+  it('both attempts share one deadline', async () => {
+    const call = vi.fn(() => new Promise<string>(() => {}))
+    const before = Date.now()
+    expect(await writeReelLines(request(), { call, timeoutMs: 40 })).toEqual({})
+    expect(Date.now() - before).toBeLessThan(1000)
+    expect(call).toHaveBeenCalledOnce()
+  })
+
   it('never throws: bad JSON, an error, a timeout or no model key writes nothing', async () => {
     expect(await writeReelLines(request(), { call: async () => 'no json here' })).toEqual({})
     expect(await writeReelLines(request(), { call: async () => { throw new Error('boom') } })).toEqual({})
@@ -97,8 +105,10 @@ describe('checkReelLine', () => {
     expect(problem('One quiet pair!', { voice: null, rules: { bans: ['exclamation_marks'], wordsToAvoid: [] } })).toMatch(/exclamation/)
   })
 
-  it('a ruled-out word inside another word is not a match', () => {
+  it('a ruled-out word inside another word is not a match, its plural is', () => {
     expect(problem('A hyperlocal pair.')).toBeNull()
+    expect(problem('One shot of espresso.', { rules: { bans: [], wordsToAvoid: ['hot'] } })).toBeNull()
+    expect(problem('The price of a calm hour.', { avoid: ['prices'] })).toMatch(/rules out/)
   })
 
   it('refuses numbers, claims, emoji, hashtags and long lines', () => {
@@ -112,9 +122,8 @@ describe('recentReelHooks', () => {
   function client(result: { data?: unknown; error?: { message: string } | null }) {
     const eq = vi.fn()
     const chain: Record<string, unknown> = {}
-    for (const name of ['select', 'not', 'order']) chain[name] = () => chain
-    chain.eq = (...args: unknown[]) => { eq(...args); return chain }
-    chain.limit = async () => ({ data: null, error: null, ...result })
+    for (const name of ['select', 'eq', 'not', 'order']) chain[name] = (...args: unknown[]) => { eq(name, ...args); return chain }
+    chain.limit = async (...args: unknown[]) => { eq('limit', ...args); return { data: null, error: null, ...result } }
     return { client: { from: () => chain } as unknown as SupabaseClient, eq }
   }
 
@@ -126,7 +135,13 @@ describe('recentReelHooks', () => {
       { beats: [{ role: 'promise', text: 'No hook here.' }] },
     ] })
     expect(await recentReelHooks(db, 'ws-1')).toEqual(['One.'])
-    expect(eq).toHaveBeenCalledWith('client_workspace_id', 'ws-1')
+    expect(eq.mock.calls).toEqual([
+      ['select', 'beats:options->adCaptions->beats'],
+      ['eq', 'client_workspace_id', 'ws-1'],
+      ['not', 'options->adCaptions', 'is', null],
+      ['order', 'created_at', { ascending: false }],
+      ['limit', 12],
+    ])
   })
 
   it('a failed read is none', async () => {

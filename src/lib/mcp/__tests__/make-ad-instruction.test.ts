@@ -174,7 +174,7 @@ describe('ENG-2341 an automation\'s Reel shows its own lines', () => {
     }, h.deps)
     expect(started.error).toBeUndefined()
     const beats = (h.saveCaptions.mock.calls[0]?.[2] ?? []).map((beat) => beat.text)
-    return { ...h, writeReelLines, beats, prompt: h.starts[0]?.prompt ?? '' }
+    return { ...h, writeReelLines, beats, cents: centsFrom(quoted.text), prompt: h.starts[0]?.prompt ?? '' }
   }
 
   it('uses the instruction\'s lines word for word, over written ones', async () => {
@@ -184,6 +184,18 @@ describe('ENG-2341 an automation\'s Reel shows its own lines', () => {
       instruction: INSTRUCTION,
       given: { hook: OWN[0], promise: OWN[1], rehook: OWN[2], send: 'Save it or send it to someone.' },
     }), null)
+  })
+
+  it('shows them exactly as typed: no added capital, and the holding beat keeps the same words', async () => {
+    const typed = ['pour it at camp...', 'iPhone. e.g. you', 'matcha, daily']
+    const { beats } = await reel(brief({ onScreen: typed }))
+    expect(beats).toEqual([...typed, 'Save it or send it to someone.'])
+  })
+
+  it('a promise the operator did not write does not replace a written one', async () => {
+    expect((await reel(brief({ promise: 'A paraphrase.' }))).beats[1]).toBe(WRITTEN.promise)
+    const own = await reel(brief({ promise: 'One shot per step' }))
+    expect(own.beats[1]).toBe('One shot per step')
   })
 
   it('writes the lines the instruction does not give', async () => {
@@ -204,10 +216,27 @@ describe('ENG-2341 an automation\'s Reel shows its own lines', () => {
     expect((await reel(READ, { loadBrand, writeReelLines: async () => ({}) })).beats[0]).toBe('Stone-ground every day.')
   })
 
-  it('"No on-screen text" burns none, at the same price', async () => {
-    const off = await reel(brief({ noOnScreenText: true }))
-    expect(off.beats).toEqual([])
-    expect(off.starts[0]?.duration).toBe(15)
+  it('"No on-screen text" burns none, writes none and costs the same, even when the instruction could not be read', async () => {
+    const plain = await reel(READ)
+    for (const read of [READ, { ok: false as const, reason: 'timeout' }]) {
+      const off = await reel(read, {}, { instruction: `${INSTRUCTION} No on-screen text.` })
+      expect(off.beats).toEqual([])
+      expect(off.cents).toBe(plain.cents)
+      expect(off.starts[0]?.duration).toBe(plain.starts[0]?.duration)
+    }
+    const silent = await reel(READ, {}, { instruction: `${INSTRUCTION} No on-screen text.` })
+    expect(silent.writeReelLines).not.toHaveBeenCalled()
+  })
+
+  it('quoted lines win over "no on-screen text"', async () => {
+    expect((await reel(brief({ onScreen: OWN }), {}, { instruction: `${INSTRUCTION} No on-screen text.` })).beats[0]).toBe(OWN[0])
+  })
+
+  it('a replayed start keeps the lines already saved', async () => {
+    const start = (replayed: boolean) => vi.fn(async () => ({ text: 'Video started.', replayed, item: { id: 'g-1', type: 'video', status: 'processing', title: 't' } as never }))
+    const flag = async (replayed: boolean) => (await reel(READ, { startOne: start(replayed) as never })).saveCaptions.mock.calls[0]?.slice(7)
+    expect(await flag(true)).toEqual([true])
+    expect(await flag(false)).toEqual([])
   })
 
   it('a chat Reel is unchanged', async () => {

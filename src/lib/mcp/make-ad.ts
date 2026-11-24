@@ -40,10 +40,10 @@ import {
   type AdBrandLook,
   type AdProductFacts,
 } from '@/lib/ads/ads-from-product-link'
-import type { AdBrief } from '@/lib/ads/plan-ad'
-import { recentReelHooks, writeReelLines, type ReelLineRequest, type ReelOnScreenLines } from '@/lib/ads/reel-line-writer'
+import { planAd, planCaptions, type AdBrief, type AdPlan } from '@/lib/ads/plan-ad'
+import { recentReelHooks, REEL_LINE_TIMEOUT_MS, withinMs, writeReelLines, type ReelLineRequest, type ReelOnScreenLines } from '@/lib/ads/reel-line-writer'
 import { loadCaptionRules, NO_CAPTION_RULES } from '@/lib/mcp/post-it-caption'
-import { briefFromInstruction, type InstructionBrief, type InstructionBriefResult } from '@/lib/ads/brief-from-instruction'
+import { asksForNoOnScreenText, briefFromInstruction, type InstructionBrief, type InstructionBriefResult } from '@/lib/ads/brief-from-instruction'
 import { saveAutomationPostCaption, type AutomationCaptionJob } from '@/lib/ads/automation-post-caption'
 import {
   adVideoForceFailEnabled,
@@ -127,6 +127,8 @@ type SaveCaptions = (
   noEndCard?: boolean,
   /** ENG-2267: the plan's spoken lines, kept for a re-burn after a captions fail. */
   spoken?: AdCaptionBeat[],
+  /** ENG-2341: a replayed start: lines already saved and waiting to be burned stay. */
+  keepPending?: boolean,
 ) => Promise<void>
 type QueueCheck = (ad: { generationId: string; publisherId: string; startInput: Record<string, unknown>; beats: AdCaptionBeat[] }) => Promise<boolean>
 type SaveProductImage = (publisherId: string, imageUrl: string) => Promise<{ ok: true; id: string } | { ok: false; message: string }>
@@ -435,12 +437,14 @@ async function saveStartedCaptions(
   endCard?: AdEndCard,
   noEndCard?: boolean,
   spoken?: AdCaptionBeat[],
+  keepPending?: boolean,
 ): Promise<void> {
   const service = await createServiceClient()
   await saveAdCaptionPlan(service, publisherId, generationId, beats, meta, {
     endCard,
     ...(noEndCard ? { noEndCard } : {}),
     ...(spoken && spoken.length > 0 ? { spoken } : {}),
+    ...(keepPending ? { keepPending } : {}),
   })
 }
 
@@ -448,16 +452,54 @@ async function savePostCaption(job: AutomationCaptionJob): Promise<boolean> {
   return saveAutomationPostCaption(await createServiceClient(), job)
 }
 
+const REEL_LINE_READS_MS = 4_000
+
+/**
+ * ENG-2341: the plan with its Reel lines exactly as written. The planner starts every caption with a
+ * capital and fills its placeholders, so an operator's "pour it at camp" would not stay as typed.
+ */
+function withReelLines(plan: AdPlan, lines: ReelOnScreenLines): AdPlan {
+  if (Object.keys(lines).length === 0) return plan
+  let before: string | undefined
+  let after: string | undefined
+  const beats = plan.beats.map((beat) => {
+    const own = lines[beat.job as keyof ReelOnScreenLines]
+    // A beat with no line of its own holds the one before it.
+    const next = own && beat.onScreen ? own : beat.onScreen && beat.onScreen === before ? after : beat.onScreen
+    before = beat.onScreen
+    after = next
+    return next === beat.onScreen ? beat : { ...beat, onScreen: next }
+  })
+  return { ...plan, beats, captions: planCaptions(beats) }
+}
+
+function plainWords(text: string): string {
+  return text.toLowerCase().replace(/[^\p{L}\p{N} ]/gu, '').replace(/\s+/g, ' ').trim()
+}
+
+function sameLine(a: string, b: string): boolean {
+  return plainWords(a) === plainWords(b)
+}
+
+function includesLine(text: string, line: string): boolean {
+  return ` ${plainWords(text)} `.includes(` ${plainWords(line)} `)
+}
+
 async function writeAutomationReelLines(
   request: Omit<ReelLineRequest, 'rules' | 'recentHooks'>,
   workspaceId: string | null,
 ): Promise<ReelOnScreenLines> {
   try {
-    const service = workspaceId ? await createServiceClient() : null
-    const [rules, recentHooks] = service && workspaceId
-      ? await Promise.all([loadCaptionRules(service, workspaceId).catch(() => NO_CAPTION_RULES), recentReelHooks(service, workspaceId)])
-      : [NO_CAPTION_RULES, []]
-    return await writeReelLines({ ...request, rules, recentHooks }, { workspaceId })
+    const deadline = Date.now() + REEL_LINE_TIMEOUT_MS
+    const reads = workspaceId
+      ? createServiceClient().then((service) => Promise.all([
+        loadCaptionRules(service, workspaceId).catch(() => NO_CAPTION_RULES),
+        recentReelHooks(service, workspaceId),
+      ]))
+      : null
+    const read = reads ? await withinMs(reads, REEL_LINE_READS_MS) : null
+    const [rules, recentHooks] = read ?? [NO_CAPTION_RULES, []]
+    return await writeReelLines({ ...request, rules, recentHooks }, { workspaceId, timeoutMs: deadline - Date.now() })
   } catch (error) {
     console.error('[mcp/make-ad] Reel lines were not written', { workspaceId, message: error instanceof Error ? error.message : 'unknown' })
     return {}
@@ -598,35 +640,54 @@ export async function makeAd(
     },
   })
   if (!Array.isArray(chosenBriefs)) return failed(chosenBriefs.error)
-  // ENG-2341: an automation's Reel shows its own lines: the instruction's, word for word, and the rest
+  // ENG-2341: an automation's Reel shows its own lines: the instruction's, exactly as quoted, and the rest
   // written from the instruction and the brand's voice. A quote shows no Reel lines, so it writes none.
   let briefs = chosenBriefs
-  if (request.mode === 'reel' && !input.fromChat && input.confirmedUsageCents !== undefined) {
-    const [hook, promise, rehook] = fromInstruction.onScreen ?? []
-    const given: ReelOnScreenLines = {
-      ...(hook ? { hook } : {}),
-      ...(promise ?? fromInstruction.promise ? { promise: promise ?? fromInstruction.promise } : {}),
-      ...(rehook ? { rehook } : {}),
-      ...(fromInstruction.send ? { send: fromInstruction.send } : {}),
+  const ownReelLines = request.mode === 'reel' && !input.fromChat && input.confirmedUsageCents !== undefined
+  const [hook, promise, rehook] = fromInstruction.onScreen ?? []
+  const operatorLines: ReelOnScreenLines = {
+    ...(hook ? { hook } : {}),
+    ...(promise ? { promise } : {}),
+    ...(rehook ? { rehook } : {}),
+    ...(fromInstruction.send ? { send: fromInstruction.send } : {}),
+  }
+  // Lines the instruction asks to show win over "no on-screen text" said about something else.
+  const noOnScreenText = ownReelLines && !hook && asksForNoOnScreenText(instruction)
+  let reelLines: ReelOnScreenLines = {}
+  if (ownReelLines) {
+    // The operator's own promise is a line only when it is their words.
+    const said = fromInstruction.promise
+    if (said && !operatorLines.promise && instruction && includesLine(instruction, said) && !Object.values(operatorLines).some((line) => sameLine(line, said))) {
+      operatorLines.promise = said
     }
-    const writtenLines = await (deps.writeReelLines ?? writeAutomationReelLines)({
-      instruction: instruction ?? '',
-      product: read.facts.product,
-      category: read.facts.category ?? null,
-      labelText: read.facts.labelText ?? null,
-      pageNote: read.facts.pageNote ?? null,
-      shots: fromInstruction.shots,
-      voice,
-      avoid: fromInstruction.avoid,
-      given,
-    }, workspaceId)
-    const lines = { ...writtenLines, ...given }
-    briefs = chosenBriefs.map((brief) => ({
-      ...withHook(brief, lines.hook ?? (brief.hook || brief.claim ? null : plainAdHook(read.facts.product))),
-      ...(lines.promise ? { promise: lines.promise } : {}),
-      ...(lines.rehook ? { rehook: lines.rehook } : {}),
-      ...(lines.send ? { send: lines.send } : {}),
-    }))
+    // With no text on screen, lines matter only when someone says them.
+    const speaks = !noOnScreenText || chosenBriefs.some((brief) => {
+      const plan = planAd(brief)
+      return plan.ok && plan.plan.medium === 'video' && plan.plan.beats.some((beat) => beat.line)
+    })
+    const writtenLines = speaks
+      ? await (deps.writeReelLines ?? writeAutomationReelLines)({
+        instruction: instruction ?? '',
+        product: read.facts.product,
+        category: read.facts.category ?? null,
+        labelText: read.facts.labelText ?? null,
+        pageNote: read.facts.pageNote ?? null,
+        shots: fromInstruction.shots,
+        voice,
+        avoid: fromInstruction.avoid,
+        given: operatorLines,
+      }, workspaceId)
+      : {}
+    reelLines = { ...writtenLines, ...operatorLines }
+    briefs = chosenBriefs.map((brief) => {
+      const opening = reelLines.hook ?? (brief.hook || brief.claim ? null : plainAdHook(read.facts.product))
+      return {
+        ...withHook(brief, opening),
+        ...(reelLines.promise ? { promise: reelLines.promise } : {}),
+        ...(reelLines.rehook ? { rehook: reelLines.rehook } : {}),
+        ...(reelLines.send ? { send: reelLines.send } : {}),
+      }
+    })
   }
 
   // ENG-2070: each ad opens on a line written in the brand's voice. A Reel keeps its own plan.
@@ -666,7 +727,7 @@ export async function makeAd(
   const colours = voiceLook?.palette.length ? voiceLook.palette : brand?.colours ?? []
   const coloured = planned.plans.map((plan, index) =>
     withInstructionLines(
-      withProductAnchor(withBrandColours(withBenefitLines(calm ? calmAdPlan(plan) : plan, benefits[index] ?? []), colours), read.facts),
+      withProductAnchor(withBrandColours(withBenefitLines(withReelLines(calm ? calmAdPlan(plan) : plan, reelLines), benefits[index] ?? []), colours), read.facts),
       { avoid: fromInstruction.avoid },
     ))
   const quote = quoteAdPlans(coloured)
@@ -757,12 +818,12 @@ export async function makeAd(
     }
     const source = coloured[index]
     // ENG-2341: an instruction that asks for no on-screen text burns none.
-    const burn = source && source.medium === 'video' && !fromInstruction.noOnScreenText
+    const burn = source && source.medium === 'video' && !noOnScreenText
       ? captionBurnFromPlan(source)
       : { beats: [] as AdCaptionBeat[], meta: undefined }
     try {
       const spoken = source && source.medium === 'video' ? spokenBeatsFromPlan(source) : []
-      await saveCaptions(publisherId, result.item.id, burn.beats, burn.meta, endCardFor(briefs[index]), request.mode === 'reel', spoken)
+      await saveCaptions(publisherId, result.item.id, burn.beats, burn.meta, endCardFor(briefs[index]), request.mode === 'reel', spoken, ...(replayed ? [true] : []))
     } catch (error) {
       console.error('[mcp/make-ad] caption plan was not saved', {
         publisherId,
@@ -812,8 +873,9 @@ export async function makeAd(
           caption: captionRequest,
           product: read.facts.product,
           brandName: chosen.name,
-          promise: job.brief?.promise ?? null,
-          send: job.brief?.send ?? null,
+          // Only the operator's own lines, and only when the video shows them: a written line is no fact.
+          promise: noOnScreenText ? null : operatorLines.promise ?? fromInstruction.promise ?? null,
+          send: noOnScreenText ? null : operatorLines.send ?? null,
           voice,
           avoid: fromInstruction.avoid ?? [],
         })

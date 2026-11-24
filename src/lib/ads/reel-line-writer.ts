@@ -24,7 +24,9 @@ export type ReelLineKey = (typeof REEL_LINE_KEYS)[number]
 export type ReelOnScreenLines = Partial<Record<ReelLineKey, string>>
 
 export const REEL_LINE_ATTEMPTS = 2
-export const REEL_LINE_TIMEOUT_MS = 12_000
+/** For both attempts and the reads before them: a run waits on this before it starts the video. */
+export const REEL_LINE_TIMEOUT_MS = 14_000
+const ATTEMPT_MIN_MS = 1_500
 const RECENT_REELS = 12
 const INSTRUCTION_PROMPT_MAX = 2500
 
@@ -56,6 +58,15 @@ function oneLine(value: string | null | undefined, max: number): string {
 
 function comparable(value: string): string {
   return value.toLowerCase().replace(/[^\p{L}\p{N} ]/gu, '').replace(/\s+/g, ' ').trim()
+}
+
+/** The words, each without a plural s, so "prices" also finds "price". */
+function words(value: string): string {
+  return ` ${comparable(value).split(' ').map((word) => (word.length > 3 ? word.replace(/s$/, '') : word)).join(' ')} `
+}
+
+function saysPhrase(line: string, phrase: string): boolean {
+  return Boolean(comparable(phrase)) && words(line).includes(words(phrase))
 }
 
 /** Every line a template puts on a Reel by default. */
@@ -159,19 +170,19 @@ export function checkReelLine(
   if (key === 'hook' && request.recentHooks.some((hook) => comparable(hook) === said)) {
     return { problem: `hook: "${line}" opened a recent Reel.` }
   }
-  const avoid = (request.avoid ?? []).map(comparable).filter(Boolean)
-  const banned = avoid.find((item) => ` ${said} `.includes(` ${item} `))
+  const banned = (request.avoid ?? []).find((item) => saysPhrase(line, item))
   if (banned) return { problem: `${key}: it says "${banned}", which the instruction rules out.` }
   // checkAdHook has already refused emoji and hashtags.
   if (line.includes('!') && request.rules.bans.some((ban) => ban !== 'emoji' && ban !== 'hashtags')) {
     return { problem: `${key}: this brand uses no exclamation marks.` }
   }
-  const word = request.rules.wordsToAvoid.find((phrase) => phrase.trim() && line.toLowerCase().includes(phrase.trim().toLowerCase()))
+  const word = request.rules.wordsToAvoid.find((phrase) => saysPhrase(line, phrase))
   if (word) return { problem: `${key}: it used "${word.trim()}", which this brand avoids.` }
   return { line }
 }
 
-async function withCeiling(work: Promise<string>, ms: number): Promise<string | null> {
+/** The work, or null when it takes longer. */
+export async function withinMs<T>(work: Promise<T>, ms: number): Promise<T | null> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const timedOut = new Promise<null>((resolve) => {
     timer = setTimeout(() => resolve(null), ms)
@@ -191,13 +202,13 @@ export async function writeReelLines(
   const written: ReelOnScreenLines = {}
   // No model key (tests, local builds without one): nothing written, never a request bound to fail.
   if (!options.call && !process.env.OPENROUTER_API_KEY) return written
-  const timeoutMs = options.timeoutMs ?? REEL_LINE_TIMEOUT_MS
+  const deadline = Date.now() + (options.timeoutMs ?? REEL_LINE_TIMEOUT_MS)
   const call = options.call ?? ((system: string, user: string) => callOpenRouter(system, user, {
     model: CAPTION_FIT_MODEL,
     reasoning: NO_REASONING,
     temperature: 0.9,
     maxTokens: 400,
-    timeout: timeoutMs,
+    timeout: Math.max(1, deadline - Date.now()),
     maxRetries: 1,
     responseFormat: { type: 'json_object' },
     tag: 'ads.reel-lines',
@@ -206,8 +217,10 @@ export async function writeReelLines(
   let keys = REEL_LINE_KEYS.filter((key) => !request.given[key])
   let refused: string[] = []
   for (let attempt = 0; attempt < REEL_LINE_ATTEMPTS && keys.length > 0; attempt += 1) {
+    const left = deadline - Date.now()
+    if (attempt > 0 && left < ATTEMPT_MIN_MS) break
     try {
-      const raw = await withCeiling(call(reelLineSystemPrompt(), reelLineUserPrompt({ ...request, given: { ...request.given, ...written } }, keys, refused)), timeoutMs)
+      const raw = await withinMs(call(reelLineSystemPrompt(), reelLineUserPrompt({ ...request, given: { ...request.given, ...written } }, keys, refused)), left)
       const reply = raw === null ? null : replyFrom(raw)
       if (!reply) {
         console.error('[ads/reel-line-writer] lines were not written', { reason: raw === null ? 'timeout' : 'no_json' })

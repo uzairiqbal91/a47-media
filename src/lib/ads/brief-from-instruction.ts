@@ -10,8 +10,8 @@
  * ENG-2303: the same call copies out the instruction's post caption request (what the caption must say,
  * and the line it ends on), so the run can write the caption. No request, no `caption` field.
  *
- * ENG-2341: and a Reel's on-screen lines, when the instruction gives them word for word, or that the Reel
- * shows no on-screen text.
+ * ENG-2341: and a Reel's on-screen lines, when the instruction gives them in quotes. Whether the Reel shows
+ * no on-screen text is read by code (`asksForNoOnScreenText`), so a failed model call cannot miss it.
  *
  * Never throws. Any failure is `{ ok: false, reason }` and the run goes on without overrides.
  */
@@ -54,10 +54,8 @@ export type InstructionBrief = {
   send?: string
   /** Reel only: what the viewer gets if they stay. */
   promise?: string
-  /** ENG-2341, Reel only: the on-screen lines in order, only when the instruction gives them word for word. */
+  /** ENG-2341, Reel only: the on-screen lines in order, exactly as the instruction quotes them. */
   onScreen?: string[]
-  /** ENG-2341, Reel only: the instruction asks for no on-screen text at all. */
-  noOnScreenText?: true
   /** ENG-2303: the post caption the instruction asks for. Left out when it asks for none. */
   caption?: InstructionCaption
 }
@@ -69,8 +67,45 @@ export type InstructionBriefCall = (system: string, user: string) => Promise<str
 /** Words about the post caption or hashtags. A field that carries them is caption text, not the video. */
 const CAPTION_TEXT = /#\w|\b(captions?|hashtags?)\b/i
 const HASHTAG = /#\w/
-/** The instruction's own words for "no text on the video". The model's reading alone is not enough. */
-const NO_ON_SCREEN = /\b(?:no|without|never (?:add|show|burn)|don['’]?t (?:add|show|burn)|do not (?:add|show|burn))\b[^.\n]{0,30}\b(?:on[- ]?screen|burned(?:[- ]in)?|overlaid)\s+(?:text|words?|lines?|captions?)\b|\b(?:no|without|never (?:add|show|burn)|don['’]?t (?:add|show|burn)|do not (?:add|show|burn))(?: any)? (?:text|words|lines|captions) (?:on[- ]?screen|(?:on|onto|in) (?:the )?(?:screen|video|reel))\b/i
+
+const SHOWN_WORDS = '(?:text|words?|lines?|captions?|titles?)'
+const NO_WORD = `(?:no|zero|without(?: any)?|(?:never|do not|don['’]?t|avoid)(?: (?:add|adding|show|showing|burn|burning|use|using|put|include|have))?(?: any)?)`
+const TEXT_ON_VIDEO = `(?:(?:on[- ]?screen|burned(?:[- ]in)?|overlaid|overlay) ${SHOWN_WORDS}(?: overlays?)?|(?:text|caption) overlays?|${SHOWN_WORDS}(?: or ${SHOWN_WORDS})?(?: at all)? (?:on[- ]?screen|(?:on|onto|in|over) (?:the )?(?:screen|video|reel)))`
+/** Right after the "no", so "no emoji in on-screen text" and "no more than three on-screen lines" do not count. */
+const NO_ON_SCREEN = new RegExp(
+  `\\b${NO_WORD} ${TEXT_ON_VIDEO}\\b(?!\\s+(?:(?:in|on|during|for|at)\\s+(?!(?:this|the|these|any|all)\\s+(?:reel|video)s?\\b)|longer|bigger|smaller|than|except|until|before|after|about|that|which|with)\\b)`
+  + `|\\bon[- ]?screen ${SHOWN_WORDS}\\s*[:=]\\s*(?:none|no|off)\\b|\\btext[- ]free\\b`,
+  'i',
+)
+
+/** ENG-2341: the instruction says its Reel shows no on-screen text. Read by code, never by the model. */
+export function asksForNoOnScreenText(instruction: string | null | undefined): boolean {
+  return NO_ON_SCREEN.test((instruction ?? '').replace(/\s+/g, ' '))
+}
+
+const FORBIDS = /\b(?:never|no|not|don['’]?t|avoid|without)\b/i
+
+/**
+ * The lines the instruction quotes, by their comparable words: the exact text inside the quotes. A quote
+ * in a sentence that forbids something (Never show or say: "Shop now") is not a line to show.
+ */
+function quotedLines(instruction: string): Map<string, string> {
+  const found = new Map<string, string>()
+  let before = ''
+  let from = 0
+  for (const match of instruction.matchAll(/["“”]([^"“”\n]+)["“”]/g)) {
+    before += instruction.slice(from, match.index)
+    from = match.index + match[0].length
+    // The sentence up to this quote, leaving out the quotes already passed.
+    const sentence = before.split(/\n|[.!?](?:\s|$)/).at(-1) ?? ''
+    const text = match[1].replace(/\s+/g, ' ').trim()
+    const key = comparable(text)
+    // `"Amazing." Then …`: a quote that ends its sentence ends what that sentence forbids.
+    if (/[.!?]$/.test(text) && /^\s+\p{Lu}/u.test(instruction.slice(from))) before += '. '
+    if (key && text.length <= ON_SCREEN_LINE_MAX && !CAPTION_TEXT.test(text) && !FORBIDS.test(sentence) && !found.has(key)) found.set(key, text)
+  }
+  return found
+}
 
 function oneLine(value: string, max: number): string {
   return value.replace(/\s+/g, ' ').trim().slice(0, max).trim()
@@ -96,9 +131,7 @@ const ReplySchema = z.object({
   avoid: lines(60, INSTRUCTION_AVOID_MAX),
   send: line(120),
   promise: line(120),
-  // Longer than a line may be, so one that is too long is dropped, never cut mid-sentence.
   onScreen: lines(ON_SCREEN_LINE_MAX * 2, INSTRUCTION_ON_SCREEN_MAX * 2),
-  noOnScreenText: z.boolean().optional().catch(undefined),
   caption: z
     .object({ rules: z.unknown(), ending: z.unknown() })
     .transform((value) => ({
@@ -128,7 +161,6 @@ export function instructionBriefSystemPrompt(): string {
     '- send: the line the video ends on, only when the instruction gives it word for word as the closing or send line for the video. Never a caption line, never the line it opens with.',
     '- promise: what the viewer gets if they keep watching, only when the instruction says it.',
     `- onScreen: the text to show on screen during the video, in order, up to ${INSTRUCTION_ON_SCREEN_MAX}, copied word for word. Only lines the instruction gives as exact text (such as: On-screen lines: open with "Pour it at camp." Then "…"). Never the send line, a caption line, or a shot.`,
-    '- noOnScreenText: true, only when the instruction says the video has no on-screen text.',
     '- caption: only when the instruction asks for a post caption (such as "Write the Instagram caption"). An object:',
     '  {"rules": what the caption must say and how, copied from the instruction (who it is for, what to mention, hashtags or none, length), "ending": the line the caption ends on, only when the instruction gives it word for word}.',
     '  Leave caption out when the instruction asks for no caption.',
@@ -173,16 +205,13 @@ export function parseInstructionBrief(raw: string, instruction: string, mode: Ad
   const setting = keep(reply.setting)
   const music = keep(reply.music)
   const promise = mode === 'reel' ? keep(reply.promise) : undefined
-  // ENG-2341: on-screen lines are the operator's own words, or they are left out.
-  const onScreen = mode === 'reel'
-    ? (reply.onScreen ?? []).filter((text) => text.length <= ON_SCREEN_LINE_MAX
-      && !CAPTION_TEXT.test(text)
-      && Boolean(comparable(text))
-      && said.includes(comparable(text))
-      && comparable(text) !== (sendKept ? comparable(sendKept) : ''))
-      .slice(0, INSTRUCTION_ON_SCREEN_MAX)
-    : []
-  const noOnScreenText = mode === 'reel' && onScreen.length === 0 && reply.noOnScreenText === true && NO_ON_SCREEN.test(instruction)
+  // ENG-2341: an on-screen line is one the operator quoted, exactly as quoted, or it is left out.
+  const notShown = [sendKept, reply.caption?.ending, ...avoid].map((text) => comparable(text ?? ''))
+  const quoted = mode === 'reel' ? quotedLines(instruction) : new Map<string, string>()
+  const onScreen = [...new Set((reply.onScreen ?? []).map(comparable))]
+    .filter((key) => quoted.has(key) && !notShown.includes(key))
+    .map((key) => quoted.get(key) as string)
+    .slice(0, INSTRUCTION_ON_SCREEN_MAX)
   // ENG-2303: a caption request needs its rules. Its ending, like the send line, is the operator's own words.
   const captionRules = reply.caption?.rules
   const captionEnding = reply.caption?.ending && said.includes(comparable(reply.caption.ending))
@@ -202,7 +231,6 @@ export function parseInstructionBrief(raw: string, instruction: string, mode: Ad
       ...(sendKept ? { send: sendKept } : {}),
       ...(promise ? { promise } : {}),
       ...(onScreen.length ? { onScreen } : {}),
-      ...(noOnScreenText ? { noOnScreenText: true as const } : {}),
       ...(caption ? { caption } : {}),
     },
   }
