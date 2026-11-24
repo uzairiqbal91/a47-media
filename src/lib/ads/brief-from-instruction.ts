@@ -69,19 +69,29 @@ const CAPTION_TEXT = /#\w|\b(captions?|hashtags?)\b/i
 const HASHTAG = /#\w/
 
 const SHOWN_WORDS = '(?:text|words?|lines?|captions?)'
-const NO_WORD = `(?:no|zero|without(?: any)?|(?:never|do not|don['’]?t|avoid)(?: (?:add|adding|show|showing|burn|burning|use|using|put|include|have))?(?: any)?)`
-const TEXT_ON_VIDEO = `(?:(?:on[- ]?screen|burned(?:[- ]in)?|overlaid|overlay) ${SHOWN_WORDS}|(?:text|caption) overlays?|${SHOWN_WORDS}(?: or ${SHOWN_WORDS})?(?: at all)? (?:on[- ]?screen|(?:on|onto|in|over) (?:the )?(?:screen|video|reel)))`
-/** Nothing may follow but the end of the clause: "no on-screen text saying the price" or "…, only the hook" is not "none". */
-const CLAUSE_END = `(?=\\s*(?:$|[.;!\\n)]|,(?!\\s*(?:only|just|except|but|besides|apart|unless|other)\\b)))`
+const NO_WORD = `(?:no|zero|without(?: any)?|(?:never|do not|don['’]?t|avoid)(?: (?:add|adding|show|showing|burn|burning|use|using|put|write|include|have))?(?: any)?)(?: (?:[\\w-]+(?:,| or|, or) ){1,3})?`
+const TEXT_ON_VIDEO = `(?:(?:on[- ]?screen|burned(?:[- ]in)?|overlaid|overlay) ${SHOWN_WORDS}|(?:text|caption) overlays?|${SHOWN_WORDS}(?: or ${SHOWN_WORDS})?(?: at all)? (?:on[- ]?screen|(?:on|onto|in|over) (?:the |this )?(?:screen|video|reel)))`
+/** Only the end of the clause may follow: "no on-screen text saying the price" or "…, only the hook" is not "none". */
+const ONLY = '(?!\\s*(?:only|just|except|but|besides|apart|unless|other)\\b)'
+const CLAUSE_END = `(?=\\s*(?:$|[.;!\\n)]|(?:[,:(]|[-–—] )${ONLY}|(?:and|or)(?: no)? (?:voice|voice-?over|music|speech|people|faces|hashtags|logos?)\\b))`
 const NO_ON_SCREEN = new RegExp(
-  `\\b${NO_WORD} ${TEXT_ON_VIDEO}(?: or ${SHOWN_WORDS})?(?: at all)?(?: (?:in|on|during|for) (?:this|the|any|all|these) (?:reel|video)s?)?${CLAUSE_END}`
-  + `|\\bon[- ]?screen ${SHOWN_WORDS}\\s*[:=]\\s*(?:none|no|off)${CLAUSE_END}|\\btext[- ]free (?:reel|video)${CLAUSE_END}`,
-  'i',
+  `\\b${NO_WORD} ?${TEXT_ON_VIDEO}(?: or ${SHOWN_WORDS})?(?: (?:at all|of any kind|anywhere|whatsoever|please))?(?: (?:in|on|during|for) (?:this|the|any|all|these) (?:reel|video)s?)?${CLAUSE_END}`
+  + `|\\bon[- ]?screen ${SHOWN_WORDS}\\s*[:=]\\s*(?:none|no|off)${CLAUSE_END}|\\btext[- ]free (?:reel|video)${CLAUSE_END}|\\bno subtitles${CLAUSE_END}`,
+  'gi',
 )
+/** Said about one shot or a few seconds, not about the Reel. */
+const ONE_SHOT = /\bshot \d|\b(?:first|last|opening|final) (?:[\w-]+ )?(?:shots?|scenes?|frames?|seconds?)\b|\ba (?:shot|scene|frame) with\b|^\s*\d+\s*-\s*\d+\s*s\b/i
+/** "…. Only the hook." and "…, hook line only" keep a line. */
+const THEN_ONLY = /^[\s.,;:)]*(?:only|just)\b|^[^.\n]{0,40}\b(?:hook|send line|line)s? only\b|^[\s.,;]*then the hook\b/i
 
 /** ENG-2341: the instruction says its Reel shows no on-screen text. Read by code, never by the model. */
 export function asksForNoOnScreenText(instruction: string | null | undefined): boolean {
-  return NO_ON_SCREEN.test((instruction ?? '').replace(/[ \t]+/g, ' '))
+  // A line that only wraps is one sentence; a new line that starts with a capital is a new one.
+  const text = (instruction ?? '').replace(/[ \t ]+/g, ' ').replace(/ ?\n(?=\p{Ll})/gu, ' ')
+  return [...text.matchAll(NO_ON_SCREEN)].some((match) => {
+    const sentence = text.slice(0, match.index).split(/[.;!\n]/).at(-1) ?? ''
+    return !ONE_SHOT.test(sentence) && !THEN_ONLY.test(text.slice(match.index + match[0].length))
+  })
 }
 
 /** A line's words alone, so a model's dash, dots or capitals still match the operator's line. */
@@ -92,10 +102,10 @@ function lineKey(value: string): string {
 const DOUBLE_QUOTED = /(?<=^|[\s(:[,])["“”]([^"“”\n]+)["“”](?=$|[\s.,;:!?)\]])/g
 /** Apostrophes inside a word do not close it. */
 const SINGLE_QUOTED = /(?<=^|[\s(:[,])['‘]([^\n]+?)['’](?=$|[\s.,;:!?)\]])/g
-/** "Never show or say: …" and "no …" right before a quote. Not "do not change them" or "no capitals". */
-const FORBIDS = /\b(?:never|do not|don['’]?t|avoid|no)\s+(?:ever\s+)?(?:show|say|writ|us|put|includ|mention|add)(?:e|ing)?\b(?!\s+(?:any\s+)?other\b)|\b(?:never|not|no|avoid|without)\s*:?\s*$/gi
+/** "Never show or say: …", "do not open with" and "no …" right before a quote. Not "do not change them" or "do not add emoji". */
+const FORBIDS = /\b(?:never|do not|don['’]?t|avoid|no)\s+(?:ever\s+)?(?:show|say|writ|mention|includ|claim|promis|call|open|start|begin|end)(?:e|ing)?\b(?!\s+(?:any\s+)?other\b)|\b(?:never|do not|don['’]?t|avoid)\s+(?:use|using|put|add)\s*(?:the\s+)?(?:words?|lines?)?\s*:?\s*$|\b(?:never|not|no|avoid|without|like|such as)\s*:?\s*$/gi
 /** Words that bring in a line to show. The last cue before a quote decides. */
-const SHOWS = /\b(?:open(?:s|ing)?|starts?|begins?|ends?)\s+(?:with|on)\b|\bon[- ]?screen lines?\b|\bthen\b|\bexcept\b|\bother than\b|\bbesides\b|\bapart from\b|\bonly\b|\binstead\b/gi
+const SHOWS = /(?<!\b(?:never|not|don['’]?t|avoid) )\b(?:open(?:s|ing)?|starts?|begins?|ends?)\s+(?:with|on)\b|\bon[- ]?screen lines?\b|\bthen\b|\bexcept\b|\bother than\b|\bbesides\b|\bapart from\b|\bonly\b|\binstead\b/gi
 
 function lastIndex(text: string, pattern: RegExp): number {
   return [...text.matchAll(pattern)].at(-1)?.index ?? -1
