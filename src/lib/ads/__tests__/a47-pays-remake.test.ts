@@ -25,11 +25,11 @@ const INPUT = { prompt: 'A bouquet ad.', model: 'seedance-2-5', duration: 15 }
 
 type Row = Record<string, unknown>
 
-function memoryDb(setup: { paidCents?: number; creditCost?: number; workspace?: string | null; status?: string } = {}) {
+function memoryDb(setup: { paidCents?: number; creditCost?: number; workspace?: string | null; status?: string; row?: Row } = {}) {
   const tables: Record<string, Row[]> = {
     ai_video_generations: [
       { id: AD, publisher_id: OWNER, client_workspace_id: setup.workspace === undefined ? BRAND : setup.workspace, status: 'completed' },
-      { id: REMAKE, publisher_id: OWNER, media_request_id: 'request-1', credit_cost: setup.creditCost ?? 0, status: setup.status ?? 'processing' },
+      { id: REMAKE, publisher_id: OWNER, media_request_id: 'request-1', credit_cost: setup.creditCost ?? 0, status: setup.status ?? 'processing', ...setup.row },
     ],
     media_generation_requests: [
       { id: 'request-1', publisher_id: OWNER, settings: setup.paidCents === undefined ? {} : { a47PaidCents: setup.paidCents } },
@@ -146,14 +146,14 @@ describe('the A47-paid record', () => {
     expect(db.rpc).not.toHaveBeenCalled()
   })
 
-  it('is reversed once when the remake failed, and kept when it was cancelled or is running', async () => {
-    for (const status of ['processing', 'completed', 'cancelled']) {
+  it('is reversed once when the remake failed, and kept while it runs or once it is made', async () => {
+    for (const status of ['pending', 'processing', 'completed']) {
       const db = memoryDb({ paidCents: 844, status })
       await record(db)
       await reverseA47PaidRemake(db.client, REMAKE)
       expect(db.tables.workspace_usage_events[0].reversed_at ?? null).toBeNull()
     }
-    const failed = memoryDb({ paidCents: 844, status: 'failed' })
+    const failed = memoryDb({ paidCents: 844, status: 'failed', row: { external_task_id: 'task-1' } })
     await record(failed)
     await reverseA47PaidRemake(failed.client, REMAKE)
     const at = failed.tables.workspace_usage_events[0].reversed_at
@@ -164,17 +164,86 @@ describe('the A47-paid record', () => {
     expect(failed.rpc).not.toHaveBeenCalled()
   })
 
-  it('the loop reverses it when it sees the remake failed, only with the switch on', async () => {
+  it('is reversed when the remake was cancelled before any vendor had it', async () => {
+    const db = memoryDb({ paidCents: 844, status: 'cancelled', row: { provider: 'byteplus', external_task_id: null } })
+    await record(db)
+    await reverseA47PaidRemake(db.client, REMAKE)
+    expect(db.tables.workspace_usage_events[0].reversed_at).toEqual(expect.any(String))
+  })
+
+  it.each([
+    ['sent to the vendor', { external_task_id: 'task-1' }],
+    ['being sent when it was cancelled', { processing_started_at: '2026-11-24T00:00:00Z' }],
+    ['sent with no answer', { options: { submitIndeterminate: { provider: 'byteplus', at: '2026-11-24T00:00:00Z', accountIndex: 0, reason: 'timeout' } } }],
+    ['made by Google while still pending', { provider: 'google' }],
+  ])('is kept when a cancelled remake was %s', async (_name, row) => {
+    const db = memoryDb({ paidCents: 844, status: 'cancelled', row })
+    await record(db)
+    await reverseA47PaidRemake(db.client, REMAKE)
+    expect(db.tables.workspace_usage_events[0].reversed_at ?? null).toBeNull()
+  })
+
+  it('never throws and moves nothing when the remake row is missing', async () => {
+    const db = memoryDb({ paidCents: 844, status: 'failed' })
+    db.tables.ai_video_generations.length = 0
+    await reverseA47PaidRemake(db.client, REMAKE)
+    expect(db.touched).toEqual(['ai_video_generations'])
+  })
+})
+
+describe('the switch goes off while a remake A47 paid for is running (rollback)', () => {
+  beforeEach(() => vi.stubEnv('AD_REMAKE_A47_PAYS_ENABLED', undefined))
+
+  it('its record is still reversed when the loop sees it failed', async () => {
     const db = memoryDb({ paidCents: 844, status: 'failed' })
     await record(db)
-    vi.stubEnv('AD_REMAKE_A47_PAYS_ENABLED', undefined)
-    expect(await liveAutoCheckDeps(db.client).readClip(REMAKE)).toEqual({ state: 'failed' })
-    expect(db.tables.workspace_usage_events[0].reversed_at ?? null).toBeNull()
-    vi.stubEnv('AD_REMAKE_A47_PAYS_ENABLED', 'true')
     expect(await liveAutoCheckDeps(db.client).readClip(REMAKE)).toEqual({ state: 'failed' })
     expect(db.tables.workspace_usage_events[0].reversed_at).toEqual(expect.any(String))
   })
 
+  it('a replay of its start still records what A47 paid, once', async () => {
+    startVideo.mockResolvedValue({ text: 'This video already started.', item: { id: REMAKE }, replayed: true })
+    const db = memoryDb({ paidCents: 844 })
+    expect(await startRemake(db)).toEqual({ ok: true, generationId: REMAKE })
+    await startRemake(db)
+    expect(db.tables.workspace_usage_events).toEqual([expect.objectContaining({ cents: 844, paid_by: 'a47' })])
+    expect(startVideo.mock.calls[0]).toHaveLength(2)
+  })
+
+  it('a replay of a charged start records nothing, and reads only its own row', async () => {
+    startVideo.mockResolvedValue({ text: 'This video already started.', item: { id: REMAKE }, replayed: true })
+    const db = memoryDb({ creditCost: 844 })
+    expect(await startRemake(db)).toEqual({ ok: true, generationId: REMAKE })
+    expect(db.tables.workspace_usage_events).toEqual([])
+    expect(db.touched).not.toContain('media_generation_requests')
+  })
+})
+
+describe('switch never used: no new reads', () => {
+  beforeEach(() => vi.stubEnv('AD_REMAKE_A47_PAYS_ENABLED', undefined))
+
+  it('a clip that is waiting or ready is read once, as before', async () => {
+    for (const row of [{ status: 'processing' }, { status: 'completed', reupload_status: 'completed', storage_path: 'p/clip.mp4' }]) {
+      const db = memoryDb({ creditCost: 844, row })
+      await liveAutoCheckDeps(db.client).readClip(REMAKE)
+      expect(db.touched).toEqual(['ai_video_generations'])
+    }
+  })
+
+  it('a failed clip that was charged costs one more read of its row and nothing else', async () => {
+    const db = memoryDb({ creditCost: 844, status: 'failed' })
+    expect(await liveAutoCheckDeps(db.client).readClip(REMAKE)).toEqual({ state: 'failed' })
+    expect(db.touched).toEqual(['ai_video_generations', 'ai_video_generations'])
+  })
+
+  it('a failed row at 0 whose claim does not say A47 paid touches no record', async () => {
+    const db = memoryDb({ creditCost: 0, status: 'failed' })
+    await liveAutoCheckDeps(db.client).readClip(REMAKE)
+    expect(db.touched).not.toContain('workspace_usage_events')
+  })
+})
+
+describe('a record that cannot be written', () => {
   it('never fails the remake when it cannot be written', async () => {
     const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
     const down = { from: () => { throw new Error('down') } } as unknown as SupabaseClient

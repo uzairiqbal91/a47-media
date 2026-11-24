@@ -161,7 +161,15 @@ To turn it on for staging: in Vercel, project settings, Environment Variables, a
 
 **Who pays for a remake (ENG-2321).** Remakes are charged to the staff brand's owner (their week, then extra usage), like any video, because no account has had unlimited usage since ENG-1636. With `AD_REMAKE_A47_PAYS_ENABLED` = `true`, A47 pays instead: nothing is taken from the staff member, an account out of usage no longer blocks the remake, the video shows 0 usage, and nothing is given back when it fails or settles. Any other value, or unset, is off. The caps and the 2 remakes per ad are the same either way. If the owner cannot be confirmed as staff, the remake is not started and the ad is flagged. Do not set it in production without Andre's written OK.
 
-What A47 paid: `select * from workspace_usage_events where dedupe_key like 'ad-remake:%' and reversed_at is null` (the quoted price, as for A47-paid ad automations; the vendor's own cost is in `workspace_cost_ledger`). An ad with no brand workspace has no row there; its price is on `media_generation_requests.settings.a47PaidCents` and `ad_auto_check_remakes.cost_cents`.
+What A47 paid: `select * from workspace_usage_events where dedupe_key like 'ad-remake:%' and reversed_at is null` (the quoted price, as for A47-paid ad automations; the vendor's own cost is in `workspace_cost_ledger`). The row is reversed when the remake fails, or is cancelled before any vendor had it; a cancelled one that was sent keeps it.
+
+Known limits of that record (no usage moves either way):
+
+- It holds the quoted price and is not settled down to the vendor's final cost.
+- A start replayed after its video already failed is not reversed, so A47's cost can be overstated.
+- It is best effort: a write that fails is logged and not tried again, unless the start itself is replayed.
+- An ad with no brand workspace has no row. Its price is on `ad_auto_check_remakes.cost_cents` and on its claim (`media_generation_requests.settings.a47PaidCents`). A released claim keeps that number, so count only claims with a video row that did not fail.
+- The video shows $0.00 of usage, and cancelling one says its usage was already returned.
 
 The spend cap is USD 20 of usage per ad (`AUTO_REMAKE_SPEND_CAP_CENTS = 2000`, Ken, 13 Nov; Andre to confirm). A 15-second remake is about $5 of usage at 720p, so both remakes fit; at 1080p (about $12.60) one fits, then the ad is flagged.
 

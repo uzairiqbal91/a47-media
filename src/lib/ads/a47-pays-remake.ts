@@ -10,6 +10,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 
+import { isSubmitIndeterminate } from '@/lib/ai/submit-indeterminate'
 import { chargeWorkspaceUsage } from '@/lib/usage/workspace-billing'
 import { loadStaffIds } from '@/lib/usage/workspace-payer'
 
@@ -41,6 +42,33 @@ function usageKey(remakeGenerationId: string): string {
   return `ad-remake:${remakeGenerationId}`
 }
 
+type StartedRow = { media_request_id?: unknown; credit_cost?: unknown }
+
+/**
+ * The cents A47 paid for this video, or null when the person was charged. Asked of the video's own row and
+ * claim, never of the switch: the switch may have changed since the start. A charged row needs no read.
+ */
+async function a47PaidCents(client: SupabaseClient, row: StartedRow | null): Promise<number | null> {
+  if (typeof row?.media_request_id !== 'string' || row.credit_cost !== 0) return null
+  const { data, error } = await client
+    .from('media_generation_requests')
+    .select('settings')
+    .eq('id', row.media_request_id)
+    .maybeSingle()
+  if (error) throw new Error(error.message)
+  const cents = (data?.settings as Record<string, unknown> | null | undefined)?.[A47_PAID_CENTS]
+  return typeof cents === 'number' && cents > 0 ? cents : null
+}
+
+/** No vendor was ever handed this video. Any sign that one may have been means false. */
+function neverSent(row: { external_task_id?: unknown; processing_started_at?: unknown; provider?: unknown; options?: unknown }): boolean {
+  return !row.external_task_id
+    && !row.processing_started_at
+    // Google makes its video while the row is still pending.
+    && row.provider !== 'google'
+    && !isSubmitIndeterminate(row.options)
+}
+
 /**
  * The A47-paid record (`workspace_usage_events`), as A47-paid ad automations have (ENG-2082). Written only
  * when this video's own claim says A47 paid, so a replay of a charged start never records one. Moves no
@@ -59,16 +87,8 @@ export async function recordA47PaidRemake(
       .eq('publisher_id', input.publisherId)
       .maybeSingle()
     if (error) throw new Error(error.message)
-    if (!remake?.media_request_id || remake.credit_cost !== 0) return
-    const { data: claim, error: claimError } = await client
-      .from('media_generation_requests')
-      .select('settings')
-      .eq('id', remake.media_request_id)
-      .eq('publisher_id', input.publisherId)
-      .maybeSingle()
-    if (claimError) throw new Error(claimError.message)
-    const cents = (claim?.settings as Record<string, unknown> | null | undefined)?.[A47_PAID_CENTS]
-    if (typeof cents !== 'number' || cents <= 0) return
+    const cents = await a47PaidCents(client, remake)
+    if (cents === null) return
     const { data: original, error: originalError } = await client
       .from('ai_video_generations')
       .select('client_workspace_id')
@@ -101,12 +121,21 @@ export async function recordA47PaidRemake(
   }
 }
 
-/** A remake that failed cost A47 nothing: its record is marked reversed, once (ENG-2217). Moves no usage. */
+/**
+ * A remake that failed, or was cancelled before any vendor had it, cost A47 nothing: its record is marked
+ * reversed, once (ENG-2217). A cancelled one that was sent keeps it: it may have been made and billed.
+ * Moves no usage. Called only for a clip that did not come; one that was charged stops after its own row.
+ */
 export async function reverseA47PaidRemake(client: SupabaseClient, remakeGenerationId: string): Promise<void> {
   try {
-    const { data } = await client.from('ai_video_generations').select('status').eq('id', remakeGenerationId).maybeSingle()
-    // A cancelled video may still have been made and billed, so its record stays.
-    if (data?.status !== 'failed') return
+    const { data: row, error: rowError } = await client
+      .from('ai_video_generations')
+      .select('status, credit_cost, media_request_id, provider, external_task_id, processing_started_at, options')
+      .eq('id', remakeGenerationId)
+      .maybeSingle()
+    if (rowError) throw new Error(rowError.message)
+    if (!row || !(row.status === 'failed' || (row.status === 'cancelled' && neverSent(row)))) return
+    if (await a47PaidCents(client, row) === null) return
     const { error } = await client
       .from('workspace_usage_events')
       .update({ reversed_at: new Date().toISOString() })

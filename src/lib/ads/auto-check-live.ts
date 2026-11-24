@@ -108,7 +108,7 @@ export function liveAutoCheckDeps(client: SupabaseClient): AutoCheckDeps {
     store: supabaseAutoCheckStore(client),
     readClip: async (generationId) => {
       const clip = await readAutoCheckClip(client, generationId)
-      if (clip.state === 'failed' && a47PaysForRemakes()) await reverseA47PaidRemake(client, generationId)
+      if (clip.state === 'failed') await reverseA47PaidRemake(client, generationId)
       return clip
     },
     review: (publisherId, generationId, platform) => reviewStoredAd(client, publisherId, generationId, platform),
@@ -133,7 +133,8 @@ export function liveAutoCheckDeps(client: SupabaseClient): AutoCheckDeps {
           : await startVideo(publisherId, parsed.data)
         if (started.error || !started.item?.id) return { ok: false, unknown: false, message: started.text.slice(0, 200) }
         await keepBrandWorkspace(client, publisherId, originalGenerationId, started.item.id)
-        if (a47Pays) {
+        // A replay may be of a start made under the other switch state: its own claim says who paid.
+        if (a47Pays || started.replayed) {
           await recordA47PaidRemake(client, { publisherId, originalGenerationId, remakeGenerationId: started.item.id })
         }
         return { ok: true, generationId: started.item.id }
