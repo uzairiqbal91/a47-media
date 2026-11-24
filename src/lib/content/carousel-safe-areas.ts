@@ -223,7 +223,7 @@ const MINIMUM_READABLE_FONT_PX: Record<CarouselTextSlotName, number> = {
  * gives up and ellipsizes. Mirrors `layoutSlot`'s shrink loop in `carousel-satori-compositor.ts`
  * — a copy budget measured above this floor claims a slot holds less than the renderer can paint.
  */
-const RENDERER_SHRINK_FLOOR = 0.7
+export const RENDERER_SHRINK_FLOOR = 0.7
 
 /** Mirrors `overlayWeight` in the satori text layer without importing the React/satori module. */
 const metricWeight = (weight: number): OverlayTextWeight => (weight >= 600 ? 700 : 400)

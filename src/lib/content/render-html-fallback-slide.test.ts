@@ -1492,6 +1492,93 @@ describe('composeHtmlFallbackSlide — a painted deck\'s template keeps its type
     })
   })
 
+  describe('a headline drawn past its box never lands on what is under it (ENG-2219)', () => {
+    // The style allows three lines; the box holds three at 70% of the size, two at the size drawn (64 px).
+    const THREE_LINES = 'Dubai Fitness Challenge begins its tenth edition on Saturday with free events'
+    const slots = (bodyY: number, verticalAlign = 'top', headlineY = 0.56) => [
+      { ...headlineSlot(headlineY, 0.11, verticalAlign), maxLines: 3, targetLines: 3 },
+      bodySlot(bodyY),
+    ] as const
+    const compose = async (profile: unknown, options: { keepBody?: boolean; headline?: string } = {}) => {
+      composeMock.mockReset()
+      composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+      await composeHtmlFallbackSlide({ context: ctx(profile), slide: await photoSlide(options.headline ?? THREE_LINES), keepBody: options.keepBody ?? true })
+      const { call, metrics, headlineWords } = await drawn()
+      const block = (slot: string) => metrics.textBlocks!.find((candidate) => candidate.slot === slot)!
+      return { call, metrics, headlineWords, headline: block('headline'), body: block('body'), box: call.safeArea.slots.headline.box }
+    }
+    const inside = (slide: Awaited<ReturnType<typeof compose>>) => {
+      const bottomPx = (slide.box.y + slide.box.height) * 1350
+      expect(slide.metrics.headline!.lines * slide.metrics.headline!.fontSizePx * 1.05).toBeLessThanOrEqual(bottomPx - slide.box.y * 1350 + 1)
+      expect(slide.headline.bottom).toBeLessThanOrEqual(slide.body.top)
+      expect(slide.metrics.textOverlap).toBeFalsy()
+    }
+
+    it('keeps its size: its box grows and the body moves down for it, with or without the painted deck', async () => {
+      for (const keepBody of [true, false]) {
+        const slide = await compose(set(...slots(0.675)), { keepBody })
+        expect(slide.metrics.headline).toMatchObject({ fontSizePx: 64, lines: 3, truncated: false })
+        expect(slide.metrics.body).toMatchObject({ fontSizePx: 30, truncated: false })
+        expect(slide.box.height).toBeGreaterThan(0.11)
+        expect(slide.call.safeArea.slots.body.box.y).toBeGreaterThan(0.675)
+        expect(slide.headlineWords).toEqual(THREE_LINES.split(/\s+/))
+        inside(slide)
+      }
+    })
+
+    it('a bottom-aligned headline grows up into the free space, and the body stays', async () => {
+      // No painted deck: its own growth (ENG-2133) would take the lines first.
+      const slide = await compose(set(...slots(0.81, 'bottom', 0.68)), { keepBody: false })
+      expect(slide.metrics.headline).toMatchObject({ fontSizePx: 64, lines: 3 })
+      expect(slide.box.y).toBeLessThan(0.68)
+      expect(slide.call.safeArea.slots.body.box.y).toBeCloseTo(0.81, 5)
+      inside(slide)
+    })
+
+    it('no room anywhere: set smaller, only to the largest size that clears, never under 70%', async () => {
+      // The photo ends at the headline's top and the body stands at the safe area's foot.
+      const tight = set(...slots(0.885, 'top', 0.77)) as { referenceSequence: Array<{ layout: Record<string, unknown> }> }
+      for (const entry of tight.referenceSequence) entry.layout = { ...entry.layout, mediaBox: { x: 0, y: 0.3, width: 1, height: 0.465 } }
+      const slide = await compose(tight)
+      expect(slide.metrics.headline!.lines).toBeGreaterThanOrEqual(2)
+      expect(slide.metrics.headline!.truncated).toBe(false)
+      expect(slide.metrics.headline!.fontSizePx).toBeLessThan(64)
+      expect(slide.metrics.headline!.fontSizePx).toBeGreaterThanOrEqual(Math.round(0.7 * 64))
+      expect(slide.metrics.body!.fontSizePx).toBe(30)
+      expect(slide.headlineWords).toEqual(THREE_LINES.split(/\s+/))
+      expect(slide.headline.bottom).toBeLessThanOrEqual(slide.body.top)
+    })
+
+    it('a headline into the safe area\'s margin alone, with no room, keeps its size', async () => {
+      const headline = { ...headlineSlot(0.885, 0.08), maxLines: 3, targetLines: 3, typography: { family: 'sans', sizePx: 48, weight: 700, lineHeight: 1.05, letterSpacingEm: 0 } }
+      const margin = set(headline, bodySlot(0.16)) as { referenceSequence: Array<{ layout: Record<string, unknown> }> }
+      for (const entry of margin.referenceSequence) entry.layout = { ...entry.layout, mediaBox: { x: 0, y: 0.35, width: 1, height: 0.53 } }
+      const slide = await compose(margin, { headline: HEADLINE })
+      expect(slide.metrics.headline).toMatchObject({ fontSizePx: 48, lines: 3, truncated: false })
+      expect(slide.metrics.safeArea!.violations.map((violation) => violation.code)).toEqual(['text_outside_safe_area'])
+    })
+
+    it('a body set touching the headline never moves past the safe area to make the gap (headlineRoomForLines)', async () => {
+      const { headlineRoomForLines } = await import('@/lib/content/render-html-carousel')
+      const { resolveCarouselCopySlots } = await import('@/lib/content/carousel-copy-fit')
+      const profile = set({ ...headlineSlot(0.76, 0.11), maxLines: 3 }, { ...bodySlot(0.87), box: { x: 0.08, y: 0.87, width: 0.84, height: 0.1 } })
+      const base = resolveCarouselCopySlots(profile as never, { position: 2, kind: 'news' }, { canvas: { width: 1080, height: 1350 } })
+      const at = (bodyLines: number) => headlineRoomForLines(base, { body: BODY, eyebrow: undefined, secondaryBody: undefined }, 1350, { headlineLines: 3, bodyLines }, { keepBodyInside: true })!
+      // Four body lines already reach the safe area's foot: the body stays, and the headline grows up.
+      const held = at(4)
+      expect(held.safeArea.slots.body.box.y).toBeCloseTo(base.safeArea.slots.body.box.y, 5)
+      expect(held.safeArea.slots.headline.box.y).toBeLessThan(0.76)
+    })
+
+    it('a headline past its box over nothing is drawn exactly as before', async () => {
+      const slide = await compose(set(...slots(0.8)), { keepBody: false })
+      expect(slide.metrics.headline).toMatchObject({ fontSizePx: 64, lines: 3 })
+      expect(slide.box.height).toBeCloseTo(0.11, 5)
+      expect(slide.call.safeArea.slots.body.box.y).toBeCloseTo(0.8, 5)
+      expect(slide.headline.bottom).toBeLessThanOrEqual(slide.body.top)
+    })
+  })
+
   it('keptTypeFloorPx: 85% of each slot\'s size, never under the readable minimum', async () => {
     const { keptTypeFloorPx } = await import('@/lib/content/render-html-carousel')
     const slots = (headline: number, body: number) => ({
