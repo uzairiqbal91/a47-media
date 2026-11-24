@@ -118,61 +118,44 @@ describe('ClientAds saved post (ENG-2328)', () => {
   }
   const posted = () => JSON.parse(fetchMock.mock.calls.find(([, init]) => init?.method === 'POST')![1].body)
 
-  it('opens with the saved caption and posts it with the saved cover, crop and settings', async () => {
+  it('opens with the saved caption and posts it, without the saved cover, crop or privacy', async () => {
     fetchMock.mockResolvedValue(reply({ posts: [], draft: saved }))
-    const user = await open(['instagram', 'youtube'])
+    const user = await open(['instagram', 'youtube', 'tiktok'])
     await waitFor(() => expect(screen.getByRole('textbox', { name: 'Caption' })).toHaveValue('Saved by the automation'))
-    await user.click(screen.getByRole('checkbox', { name: /Instagram/ }))
+    for (const name of [/Instagram/, /YouTube/, /TikTok/]) await user.click(screen.getByRole('checkbox', { name }))
+    expect(screen.getByRole('textbox', { name: 'YouTube title' })).toHaveValue('Saved title')
     await user.click(screen.getByRole('button', { name: /^Post$/ }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
-    expect(posted()).toEqual({ draft: saved, platforms: ['instagram'] })
+    // The server refuses a brand ad with a cover or crop, and this page has no control for the rest.
+    expect(posted().draft).toMatchObject({
+      caption: 'Saved by the automation', cover_seconds: 0, cover_path: null, vertical_path: null,
+      settings: { youtube: { title: 'Saved title', privacy: 'public' }, tiktok: { privacy: 'SELF_ONLY' } },
+    })
   })
 
-  it('posts the words the person changed, and the saved YouTube title fills its box', async () => {
+  it('posts the words the person changed', async () => {
     fetchMock.mockResolvedValue(reply({ posts: [], draft: saved }))
-    const user = await open(['youtube'])
+    const user = await open(['instagram'])
     const caption = screen.getByRole('textbox', { name: 'Caption' })
     await waitFor(() => expect(caption).toHaveValue('Saved by the automation'))
     await user.clear(caption)
     await user.type(caption, 'My words')
-    await user.click(screen.getByRole('checkbox', { name: /YouTube/ }))
-    expect(screen.getByRole('textbox', { name: 'YouTube title' })).toHaveValue('Saved title')
+    await user.click(screen.getByRole('checkbox', { name: /Instagram/ }))
     await user.click(screen.getByRole('button', { name: /^Post$/ }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
-    expect(posted().draft).toMatchObject({ caption: 'My words', settings: { youtube: { title: 'Saved title', privacy: 'unlisted' } } })
+    expect(posted().draft.caption).toBe('My words')
   })
 
-  it('a TikTok post is only public when the person ticks it here, whatever was saved', async () => {
-    fetchMock.mockResolvedValue(reply({ posts: [], draft: saved }))
-    const user = await open(['tiktok'])
-    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Caption' })).toHaveValue('Saved by the automation'))
-    await user.click(screen.getByRole('checkbox', { name: /TikTok/ }))
-    await user.click(screen.getByRole('button', { name: /^Post$/ }))
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
-    expect(posted().draft.settings.tiktok).toMatchObject({ privacy: 'SELF_ONLY', allow_comment: true })
-  })
-
-  it('keeps words typed before the saved post loads, and still keeps the saved cover', async () => {
+  it('keeps words typed before the saved caption loads', async () => {
     let load: (value: unknown) => void = () => {}
-    fetchMock.mockReturnValueOnce(new Promise((resolve) => { load = resolve })).mockResolvedValue(reply({ posts: [], draft: saved }))
-    const user = await open(['instagram'])
+    fetchMock.mockReturnValueOnce(new Promise((resolve) => { load = resolve }))
+    const user = await open(['instagram', 'youtube'])
     const caption = screen.getByRole('textbox', { name: 'Caption' })
     await user.type(caption, 'Typed first')
+    await user.click(screen.getByRole('checkbox', { name: /YouTube/ }))
     load(reply({ posts: [], draft: saved }))
-    await user.click(screen.getByRole('checkbox', { name: /Instagram/ }))
-    await user.click(screen.getByRole('button', { name: /^Post$/ }))
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
-    expect(posted().draft).toMatchObject({ caption: 'Typed first', cover_path: 'pub/uploads/cover.png' })
-  })
-
-  it('when the saved post could not be loaded it is loaded before posting, and nothing posts if that fails too', async () => {
-    fetchMock.mockResolvedValue({ ok: false, json: async () => ({ error: 'Could not load this ad. Please try again.' }) })
-    const user = await open(['instagram'])
-    await user.type(screen.getByRole('textbox', { name: 'Caption' }), 'Words')
-    await user.click(screen.getByRole('checkbox', { name: /Instagram/ }))
-    await user.click(screen.getByRole('button', { name: /^Post$/ }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load this ad. Please try again.')
-    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'YouTube title' })).toHaveValue('Saved title'))
+    expect(caption).toHaveValue('Typed first')
   })
 
   it('a cleared box stays empty while a post is being checked', async () => {

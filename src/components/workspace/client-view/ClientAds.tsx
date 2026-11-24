@@ -29,7 +29,7 @@ type PostTarget = { kind: 'ad' | 'picture'; id: string }
 /** One post on one platform, as both routes report it. */
 type PostRow = Pick<CreatorVideoSocialPost, 'attempt_id' | 'platform' | 'status' | 'url' | 'error_message'>
 
-/** `draft` is an ad's saved post (its caption, cover and settings); `caption` is a picture's. */
+/** `draft` is an ad's saved post; `caption` is the one a picture was last posted with. */
 type SocialState = { posts: PostRow[]; draft?: CreatorVideoSocialDraftInput | null; caption?: string; refused?: Array<{ platform: string; error: string }> }
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -57,16 +57,13 @@ function PostPanel({ workspaceId, target, connectedPlatforms }: { workspaceId: s
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const uploading = posts.some((post) => post.status === 'uploading')
-  // ENG-2328: the ad's saved post. Undefined until it has loaded; null when there is none.
-  const savedDraft = useRef<CreatorVideoSocialDraftInput | null | undefined>(undefined)
   const filled = useRef(false)
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
     const data = await requestJson<SocialState>(endpoint, { signal, cache: 'no-store' })
     setPosts(data.posts ?? [])
-    savedDraft.current = data.draft ?? null
     // Filled once, so a box the person has cleared stays empty. A picture keeps the caption it was last
-    // posted with; an ad has the caption its automation or the chat saved.
+    // posted with; an ad opens with the caption its automation or the chat saved (ENG-2328).
     if (filled.current) return
     filled.current = true
     const savedCaption = data.draft?.caption || data.caption
@@ -104,34 +101,25 @@ function PostPanel({ workspaceId, target, connectedPlatforms }: { workspaceId: s
   const submit = async () => {
     setBusy(true)
     setError(null)
+    let body: Record<string, unknown>
+    if (picture) {
+      body = { caption: caption.trim(), platforms, tiktokPublic }
+    } else {
+      // No saved cover, crop or privacy: a brand ad posts as it is (the server refuses a cover or crop),
+      // and this page shows no control for them.
+      const draft = defaultCreatorVideoSocialDraft(youtubeTitle.trim())
+      draft.caption = caption.trim()
+      draft.platforms = platforms
+      draft.settings.tiktok.privacy = tiktokPublic ? 'PUBLIC_TO_EVERYONE' : 'SELF_ONLY'
+      body = { draft, platforms }
+    }
     try {
-      let body: Record<string, unknown>
-      if (picture) {
-        body = { caption: caption.trim(), platforms, tiktokPublic }
-      } else {
-        // The saved cover, crop and settings stay; posting replaces the whole saved post.
-        if (savedDraft.current === undefined) await refresh()
-        const saved = savedDraft.current ?? defaultCreatorVideoSocialDraft()
-        const { youtube, tiktok } = saved.settings
-        const draft: CreatorVideoSocialDraftInput = {
-          ...saved,
-          caption: caption.trim(),
-          platforms,
-          settings: {
-            youtube: { ...youtube, title: youtubeTitle.trim() || youtube.title },
-            // The box shows who sees a TikTok post only when it posts to TikTok.
-            tiktok: platforms.includes('tiktok') ? { ...tiktok, privacy: tiktokPublic ? 'PUBLIC_TO_EVERYONE' : 'SELF_ONLY' } : tiktok,
-          },
-        }
-        body = { draft, platforms }
-      }
       const data = await requestJson<SocialState>(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       })
       setPosts(data.posts ?? [])
-      if (data.draft) savedDraft.current = data.draft
       setPlatforms([])
       const refused = data.refused ?? []
       if (refused.length > 0) {
