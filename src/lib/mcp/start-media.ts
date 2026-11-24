@@ -51,6 +51,7 @@ import { createServiceClient } from '@/lib/supabase/server'
 import { lookupMediaIdempotency, parseIdempotencyKey, replayFromLookup } from '@/lib/ai/media-request-claim'
 import { VIDEO_ACTIVE_CAP_CODE } from '@/lib/ai/video-active-cap'
 import { forceAdVideoHeaders } from '@/lib/ads/force-ad-video-fail'
+import type { VideoStartServerOptions } from '@/lib/ads/a47-pays-remake'
 
 export const CANNOT_SPEND = 'This key can look up files but cannot spend usage.'
 export const RECONNECT_FOR_WRITE = 'This connection can view files but cannot create them. Reconnect and allow creating media.'
@@ -541,7 +542,8 @@ export async function startImage(
 export async function startVideo(
   publisherId: string,
   promptOrInput: string | McpVideoStartInput,
-  extra?: { forceAdCopyrightWorkspaceId?: string },
+  // Set by our own code only, never from tool input.
+  extra?: { forceAdCopyrightWorkspaceId?: string } & VideoStartServerOptions,
 ): Promise<MediaLinkResult> {
   let raw: McpVideoStartInput = typeof promptOrInput === 'string' ? { prompt: promptOrInput } : promptOrInput
   const chosen = await withReferenceChoice(publisherId, raw)
@@ -570,6 +572,7 @@ export async function startVideo(
   const started = await runPublisherVideoPost(
     requestFor(quote.body, forceAdVideoHeaders(extra?.forceAdCopyrightWorkspaceId)),
     publisherId,
+    extra?.a47Pays === true ? { a47Pays: true } : undefined,
   )
   const { status, body } = await readResponse(started)
   if (status >= 400) {

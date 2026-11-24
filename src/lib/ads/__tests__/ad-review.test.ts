@@ -98,7 +98,8 @@ describe('reviewAdVideo', () => {
     expect(review.overall).toBe('pass')
     expect(review.reason).toBe('All 9 checks passed.')
     // Caption accuracy (ENG-2135) is skipped here: this answer has none, so 9 checks are counted.
-    expect(Object.keys(review.checks).sort()).toEqual(['audio', 'brand', 'caption_match', 'captions', 'cta', 'hook', 'length', 'offer', 'payoff', 'visual'])
+    // Product match (ENG-2260) and on-plan (ENG-2261) are skipped too: no product photo or plan was given.
+    expect(Object.keys(review.checks).sort()).toEqual(['audio', 'brand', 'caption_match', 'captions', 'cta', 'hook', 'length', 'native', 'offer', 'on_plan', 'payoff', 'product_match', 'visual'])
     expect(review.v).toBe(AD_CHECK_VERSION)
     expect(review.promptHash).toBe(AD_REVIEW_PROMPT_HASH)
     expect(review.checks.payoff).toEqual({ pass: true, reason: 'The pour fills the glass and the bag is shown.', at: '0:06' })
@@ -206,7 +207,7 @@ describe('reviewAdVideo on a file with no sound (ENG-1960)', () => {
     // Audio quality on a silent file is measured, not heard: a warning that does not fail the ad.
     expect(review.checks.audio).toEqual(AD_AUDIO_SILENT)
     expect(review.reason).toBe(`Passed with a warning. Warning on audio quality: ${AD_AUDIO_SILENT.reason} ${AD_REVIEW_NO_SOUND}`)
-    expect(Object.keys(review.checks)).toHaveLength(10)
+    expect(Object.keys(review.checks)).toHaveLength(13)
   })
 
   it('never returns a reason that mentions a voiceover for a silent file', async () => {

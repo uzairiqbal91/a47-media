@@ -239,8 +239,8 @@ export function withSeedanceRuntimeOptions(
  * Build the `content[]` array for Seedance 2.0 API.
  * Order: images (first_frame → last_frame → reference_image) → videos → audio → text
  * Mutual exclusivity: first/last frame roles cannot mix with reference_* roles (enforced by caller).
- * Note: Seedance 2.0 does not document a negative_prompt field — it is intentionally not
- * emitted here even when callers pass one, to avoid polluting the prompt with `--negative_prompt`.
+ * Note: Seedance 2.0 does not document a negative_prompt field, so none is emitted here. Callers
+ * fold the request's negative prompt into the text first (`seedancePromptWithNegatives`, ENG-2268).
  */
 function buildSeedance2Content(
   prompt: string,

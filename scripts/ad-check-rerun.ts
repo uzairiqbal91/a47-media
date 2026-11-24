@@ -12,6 +12,10 @@
  * the model's full answers, cost and time. `ad_test_videos.ai_check` is never changed. Each model call
  * is written to `workspace_cost_ledger` (operation `ad_review`), like `check_ad`. The run stops before
  * a video when the spend so far (`--spent` plus this run) could pass `--cap`.
+ *
+ * ENG-2260: an ad run also gets the video's product photos (the reference images it was made from,
+ * read from its own storage; a captioned copy uses its source generation's). The dry run lists them.
+ * ENG-2261: the plan also carries the brand's ad lessons and on-screen bans in force, for on-plan.
  */
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -20,6 +24,8 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 
 import { AD_REVIEW_LEDGER_OPERATION, adReviewBrandBlock, adReviewUserText, reviewVideo } from '../src/lib/ads/ad-review'
 import { loadAdReviewBrand } from '../src/lib/ads/ad-review-brand'
+import { lessonsInForce, withLessons } from '../src/lib/ads/ad-review-plan'
+import { loadProductPhotos, NO_PRODUCT_PHOTOS } from '../src/lib/ads/ad-review-product'
 import { checkRunRow, planForReview, type AdCheckRunInput } from '../src/lib/ads/ad-review-trace'
 import { recordOpenRouterCost } from '../src/lib/ai/openrouter-cost-ledger'
 
@@ -41,13 +47,19 @@ function stagingClient(): SupabaseClient {
   return createClient(url, key, { auth: { persistSession: false } })
 }
 
+interface Generation {
+  id: string
+  publisher_id: string
+  storage_path: string | null
+}
+
 interface Row {
   id: string
   client_workspace_id: string
   brand_category: string
   template: string
   plan: unknown
-  generation: { storage_path: string | null } | Array<{ storage_path: string | null }> | null
+  generation: Generation | Generation[] | null
 }
 
 async function main() {
@@ -61,7 +73,7 @@ async function main() {
 
   let q = service
     .from('ad_test_videos')
-    .select('id, client_workspace_id, brand_category, template, plan, generation:ai_video_generations(storage_path)')
+    .select('id, client_workspace_id, brand_category, template, plan, generation:ai_video_generations(id, publisher_id, storage_path)')
     .order('brand_category')
     .order('created_at')
   if (only) q = q.eq('id', only)
@@ -77,8 +89,10 @@ async function main() {
       console.log(`${label}: no file, skipped.`)
       continue
     }
+    // Free: a storage read, no model call.
+    const photos = mode === 'reel' ? NO_PRODUCT_PHOTOS : await loadProductPhotos(service, gen.publisher_id, gen.id)
     if (!apply) {
-      console.log(`${label}: would check ${gen.storage_path}`)
+      console.log(`${label}: would check ${gen.storage_path} with ${photos.paths.length} product photo(s) ${photos.paths.join(', ')}`)
       continue
     }
     if (spent + WORST_CASE_PER_VIDEO_USD > cap) {
@@ -92,7 +106,8 @@ async function main() {
       const videoPath = join(dir, 'ad.mp4')
       await writeFile(videoPath, Buffer.from(await blob.arrayBuffer()))
       const brand = await loadAdReviewBrand(service, row.client_workspace_id)
-      const plan = planForReview(row.plan)
+      const testPlan = planForReview(row.plan)
+      const plan = testPlan && mode !== 'reel' ? withLessons(testPlan, await lessonsInForce(service, row.client_workspace_id)) : testPlan
       const rawAnswers: string[] = []
       const ledger: Array<Promise<unknown>> = []
       const review = await reviewVideo({
@@ -102,6 +117,7 @@ async function main() {
         mode,
         workspaceId: row.client_workspace_id,
         plan,
+        productPhotos: photos.photos,
         onCompletion: (completion) => {
           rawAnswers.push(completion.content ?? '')
           ledger.push(
@@ -122,9 +138,9 @@ async function main() {
         hasAudio: review.hasAudio,
         brandBlock: adReviewBrandBlock(brand),
         plan,
-        lessons: [],
-        productPhotos: [],
-        userText: adReviewUserText({ brand, platform: review.platform, durationSeconds: review.durationSeconds, hasAudio: review.hasAudio, plan, motion: review.motion, ...(mode === 'reel' ? { mode } : {}) }),
+        lessons: plan?.lessons ?? [],
+        productPhotos: photos.paths,
+        userText: adReviewUserText({ brand, platform: review.platform, durationSeconds: review.durationSeconds, hasAudio: review.hasAudio, plan, motion: review.motion, ...(mode === 'reel' ? { mode } : { productPhotos: photos.photos.length }) }),
         motion: review.motion ?? null,
         mode,
       }
@@ -138,7 +154,7 @@ async function main() {
         .map(([id, c]) => `${id} ${c.status === 'warn' ? 'WARN' : c.status === 'skipped' ? 'SKIP' : c.pass ? 'PASS' : 'FAIL'}`)
         .join(' | ')
       console.log(
-        `${label} → ${review.overall.toUpperCase()} ($${review.costUsd?.toFixed(4) ?? 'unknown'}, ${review.attempts} call) run ${saved?.id ?? 'not saved'}\n  ${marks}\n  payoff: ${review.checks.payoff.reason}${review.checks.payoff.at ? ` [at ${review.checks.payoff.at}]` : ''}\n  audio: ${review.checks.audio.reason}\n  visual: ${review.checks.visual.reason}${review.checks.visual.at ? ` [at ${review.checks.visual.at}]` : ''}`,
+        `${label} → ${review.overall.toUpperCase()} ($${review.costUsd?.toFixed(4) ?? 'unknown'}, ${review.attempts} call) run ${saved?.id ?? 'not saved'}\n  ${marks}\n  payoff: ${review.checks.payoff.reason}${review.checks.payoff.at ? ` [at ${review.checks.payoff.at}]` : ''}\n  audio: ${review.checks.audio.reason}\n  visual: ${review.checks.visual.reason}${review.checks.visual.at ? ` [at ${review.checks.visual.at}]` : ''}${newerCheckLines(review)}`,
       )
     } catch (err) {
       console.error(`${label}: ${err instanceof Error ? err.message : err}`)
@@ -147,6 +163,16 @@ async function main() {
     }
   }
   if (apply) console.log(`Spend so far: $${spent.toFixed(4)} of the $${cap.toFixed(2)} cap.`)
+}
+
+/** ENG-2260 / ENG-2261 / ENG-2262 — the newer checks' reasons, when the result has them. */
+function newerCheckLines(review: { checks: object }): string {
+  const checks = review.checks as Record<string, { reason: string; at?: string } | undefined>
+  const names: Array<[string, string]> = [['product_match', 'product match'], ['on_plan', 'on plan'], ['native', 'feels native']]
+  return names
+    .map(([id, name]) => checks[id])
+    .map((c, i) => (c ? `\n  ${names[i][1]}: ${c.reason}${c.at ? ` [at ${c.at}]` : ''}` : ''))
+    .join('')
 }
 
 main().catch((err) => {

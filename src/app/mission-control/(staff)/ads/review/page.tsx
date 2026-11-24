@@ -2,17 +2,19 @@ import Link from 'next/link'
 import { ArrowLeft } from 'lucide-react'
 import { createServiceClient } from '@/lib/supabase/server'
 import { AdThumb, AiCheckBadge, VerdictBadge } from '@/components/mission-control/ads/AdBits'
+import { AiVsHuman } from '@/components/mission-control/ads/AiVsHuman'
 import { AuditSummary } from '@/components/mission-control/ads/AuditSummary'
 import { ReviewTabs } from '@/components/mission-control/ads/ReviewTabs'
-import { latestReviewByVideo, loadAuditData, loadReviews, loadTestVideos, signTestVideos } from '@/lib/ads/ad-review-data'
+import { latestReviewByVideo, loadAuditData, loadLatestRunResults, loadReviews, loadTestVideos, signTestVideos } from '@/lib/ads/ad-review-data'
 import { fmtUsd, groupTestVideos, parseAiCheck, type AdReviewBrandGroup, type AdReviewRecord, type AdTestVideo } from '@/lib/ads/ad-review-view'
 import { requireStaff } from '../require-staff'
 
 /**
  * `/mission-control/ads/review` — ENG-1891, staff only: our test ad videos (ENG-1832), grouped by
  * test brand, with the AI check, the cost and Andre's latest verdict. A brand with fewer than 3 videos
- * shows "Not made yet" slots, so the page always shows the 9 planned videos. ENG-2265: above them, the
- * audit summary ("Was the AI right?"), for one check-list version (`?v=`) and mode (`?mode=`).
+ * shows "Not made yet" slots, so the page always shows the 9 planned videos. Above them: the ENG-2265
+ * audit summary ("Was the AI right?"), for one check-list version (`?v=`) and mode (`?mode=`), and the
+ * ENG-2264 comparison of each video's latest AI check run with the human review.
  */
 export const dynamic = 'force-dynamic'
 
@@ -93,11 +95,13 @@ export default async function MissionControlAdReviewPage({
   const service = await createServiceClient()
   let videos: AdTestVideo[] = []
   let latest = new Map<string, AdReviewRecord>()
+  let runResults: Map<string, unknown> | null = null
   let loadError: string | null = null
   try {
-    const [v, reviews] = await Promise.all([loadTestVideos(service), loadReviews(service)])
+    const [v, reviews, runs] = await Promise.all([loadTestVideos(service), loadReviews(service), loadLatestRunResults(service)])
     videos = v
     latest = latestReviewByVideo(reviews)
+    runResults = runs
   } catch (error) {
     console.error('[mission-control/ads/review] load failed:', error)
     loadError = 'The test videos could not be read. Try again in a minute.'
@@ -136,6 +140,7 @@ export default async function MissionControlAdReviewPage({
         ) : (
           <>
             <AuditSummary data={audit} version={wantVersion} mode={wantMode} />
+            <AiVsHuman videos={videos} latest={latest} runResults={runResults} />
             {groups.map((g) => (
               <BrandSection key={g.category} group={g} thumbs={thumbs} />
             ))}

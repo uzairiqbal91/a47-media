@@ -13,7 +13,7 @@
  * the same status PR 2452 gives them in check_ad.
  */
 
-import { AD_DURATION_MIN, REEL_DURATION_MAX, REEL_DURATION_MIN, adTemplateMaxSec, findAdTemplate } from '@/lib/ads/ad-templates'
+import { AD_DURATION_MIN, REEL_DURATION_MAX, REEL_DURATION_MIN, adTemplateMaxSec, findAdTemplate, type AdTemplate } from '@/lib/ads/ad-templates'
 import type { AdCheckId } from '@/lib/ads/ad-review-checks'
 import type { AdPlan, AdPlanBeat } from '@/lib/ads/plan-ad'
 
@@ -57,6 +57,13 @@ export const PLAN_CHECK_REEL_PROMISE_BY_SEC = 5
 export const PLAN_CHECK_REEL_MAX_BEAT_SEC = 5
 /** check_ad: captions "for most of the video". */
 export const PLAN_CHECK_CAPTION_SHARE = 0.5
+/**
+ * ENG-2285: this many beats with no caption warn in an ad, even when most of it is captioned. check_ad's
+ * captions check warns on such a video, so the plan says so before anything is paid for.
+ */
+export const PLAN_CHECK_UNCAPTIONED_BEATS = 2
+/** The brief fields a template can put on screen, in the order a fix names them, with how a fix says them. */
+const CAPTION_FIELDS = { hook: 'a hook line', problem: 'a problem', claim: 'a claim', offer: 'an offer', cta: 'a call to action' } as const
 /** The caption speed rule in `AD_CAPTION_PLACEMENT`: 10 words a second at most. */
 export const PLAN_CHECK_MAX_WORDS_PER_SEC = 10
 /**
@@ -134,6 +141,35 @@ function longestGap(beats: readonly AdPlanBeat[], durationSec: number): { startS
   return best
 }
 
+/** "a", "a and b", "a, b and c". */
+const listed = (items: readonly string[]) => (items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`)
+
+/**
+ * ENG-2285: the brief fields that would caption these beats. Each beat is matched to the template's
+ * beats with the same job; a `{field}` in their on-screen text is a caption the brief left empty.
+ */
+function captionFieldsFor(template: AdTemplate | null, bare: readonly AdPlanBeat[]): string[] {
+  if (!template) return []
+  const templateBeats = [...template.beats, ...(template.long ?? [])]
+  const wanted = new Set<string>()
+  for (const beat of bare) {
+    for (const own of templateBeats.filter((candidate) => candidate.job === beat.job)) {
+      for (const [, field] of (own.onScreen ?? '').matchAll(/\{(\w+)\}/g)) wanted.add(field)
+    }
+  }
+  return Object.keys(CAPTION_FIELDS).filter((field) => wanted.has(field))
+}
+
+/** ENG-2285: the fix for beats with no caption in an ad: the brief fields that fill them, else a template or shots. */
+function uncaptionedFix(template: AdTemplate | null, bare: readonly AdPlanBeat[], silent: boolean): string {
+  const fields = captionFieldsFor(template, bare)
+  const story = silent ? ' Nobody speaks in this ad, so its captions carry it.' : ''
+  if (!fields.length) return `Pass shots with on-screen text, or pick a template with more on-screen text.${story}`
+  const named = fields.map((field) => CAPTION_FIELDS[field as keyof typeof CAPTION_FIELDS])
+  const each = fields.length > 1 ? 'each one is' : 'it is'
+  return `Give ${listed(named)} in the brief: ${each} a caption here.${story}`
+}
+
 /** The text of the plan the viewer sees or hears, for "does the offer show up anywhere". */
 const planText = (beats: readonly AdPlanBeat[]) => beats.map((beat) => `${beat.line ?? ''} ${beat.onScreen ?? ''}`).join(' ').toLowerCase()
 
@@ -197,18 +233,31 @@ export function checkAdPlan(plan: AdPlan, options: PlanCheckOptions = {}): { pla
     beats.push(...captionedFromLine(beat, caption))
   })
 
-  // 2. Captions for most of the video (check_ad: captions).
+  // 2. Captions for most of the video (check_ad: captions). ENG-2285: in an ad, the fix names the brief
+  // fields that would caption the bare beats, and 2 or more bare beats warn even when most of it is captioned.
+  const template = findAdTemplate(plan.template.id)
   const captioned = beats.filter(shown).reduce((sum, beat) => sum + (beat.endSec - beat.startSec), 0)
+  const bare = beats.filter((beat) => !shown(beat))
+  const silent = !beats.some(said)
+  const bareList = bare.map((beat) => `${beat.job} ${span(beat.startSec, beat.endSec)}`).join(', ')
   if (captioned < plan.durationSec * PLAN_CHECK_CAPTION_SHARE) {
     const gap = longestGap(beats, plan.durationSec)
     issues.push({
       check: 'captions',
       severity: 'fail',
       at: span(gap.startSec, gap.endSec),
-      problem: `Captions show for ${tenths(captioned)} of ${plan.durationSec} s. check_ad wants them for most of the video.`,
+      problem: `Captions show for ${tenths(captioned)} of ${plan.durationSec} s. check_ad wants them for most of the video.${reel ? '' : ` No caption on: ${bareList}.`}`,
       fix: reel
         ? 'Give a problem in the brief: a Reel shows it on screen after the promise. If the brand’s caption rules took lines out, check those rules.'
-        : 'Add on-screen text to more beats (an offer or a problem in the brief fills some), or pick a template with more on-screen text.',
+        : uncaptionedFix(template, bare, silent),
+    })
+  } else if (!reel && bare.length >= PLAN_CHECK_UNCAPTIONED_BEATS) {
+    issues.push({
+      check: 'captions',
+      severity: 'warn',
+      at: span(bare[0].startSec, bare[bare.length - 1].endSec),
+      problem: `${bare.length} beats show no caption (${bareList}), so check_ad may warn that parts of the ad do not work with the sound off.`,
+      fix: uncaptionedFix(template, bare, silent),
     })
   }
   beats.forEach((beat) => {
@@ -247,7 +296,6 @@ export function checkAdPlan(plan: AdPlan, options: PlanCheckOptions = {}): { pla
   }
 
   // 4. Length in the template’s or the mode’s range (check_ad: length).
-  const template = findAdTemplate(plan.template.id)
   const [min, max] = reel ? [REEL_DURATION_MIN, REEL_DURATION_MAX] : [AD_DURATION_MIN, template ? adTemplateMaxSec(template) : plan.durationSec]
   if (plan.durationSec < min || plan.durationSec > max) {
     issues.push({

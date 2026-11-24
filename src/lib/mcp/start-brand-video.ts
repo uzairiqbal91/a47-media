@@ -5,10 +5,12 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { MediaLinkResult } from '@/lib/mcp/b2c-media-links'
+import { withAdNeverList } from '@/lib/ads/ad-never-list'
 import { fileAdUnderBrand } from '@/lib/ads/brand-ad-card'
 import { cardTitle, chooseVideoBrand, type BrandVideoDeps, type VideoBrandChoice } from '@/lib/mcp/brand-videos'
 import { saveAdCaptionPlan } from '@/lib/ads/burn-ad-captions'
 import { captionsFromSavedPlan, loadAdPlan, PLAN_NOT_FOUND, type SavedAdPlan } from '@/lib/ads/saved-ad-plan'
+import { withPlanProductPhoto } from '@/lib/mcp/brand-product-photo'
 import { startVideo } from '@/lib/mcp/start-media'
 import type { McpVideoStartInput } from '@/lib/mcp/video-catalog'
 
@@ -82,7 +84,14 @@ export async function startVideoForBrand(
     return { text: PLAN_FOR_ANOTHER_BRAND, error: true }
   }
 
-  const started = await (deps.start ?? startVideo)(publisherId, video)
+  // ENG-2259: the plan's product photo goes in as @Image 1 when nothing was attached; the quote says either way.
+  // ENG-2268: a video from an ad plan always carries the shared never list, even when the caller left it out.
+  const photo = saved ? withPlanProductPhoto(video, saved.brief) : { video, line: null }
+  const toStart = saved
+    ? { ...photo.video, negativePrompt: withAdNeverList(video.negativePrompt) }
+    : photo.video
+  const reply = await (deps.start ?? startVideo)(publisherId, toStart)
+  const started = photo.line ? withLine(reply, photo.line) : reply
   const startedId = started.item?.id
   const result = saved && startedId && !started.error
     && !(await savePlanCaptions(service, publisherId, startedId, saved, deps.saveCaptions ?? saveAdCaptionPlan))

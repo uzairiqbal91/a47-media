@@ -1,5 +1,7 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  GA_MEASUREMENT_ID,
+  LEAVE_WAIT_MS,
   authEventForUser,
   contactMethodForHref,
   decodeAuthEvent,
@@ -8,6 +10,7 @@ import {
   generationKindForUrl,
   identifyUser,
   trackEvent,
+  trackEventBeforeLeaving,
   trackEventOnce,
 } from '../gtag'
 
@@ -127,6 +130,36 @@ describe('ENG-2252 free-to-paid events', () => {
     expect(generationKindForUrl('/api/v1/ai-images')).toBe('image')
     expect(generationKindForUrl('/api/v1/ai-videos')).toBe('video')
     expect(generationKindForUrl('/api/audio-scenes')).toBe('other')
+  })
+
+  it('gives an event sent right before leaving the site time to go out', async () => {
+    vi.useFakeTimers()
+    window.google_tag_manager = { [GA_MEASUREMENT_ID]: {} }
+    try {
+      const left = vi.fn()
+      const hidden = vi.fn()
+      window.addEventListener('pagehide', hidden, { once: true })
+      const leaving = trackEventBeforeLeaving('begin_checkout', { plan: 'editor' }).then(left)
+      expect(pushed()).toEqual([['event', 'begin_checkout', { plan: 'editor' }]])
+      await vi.advanceTimersByTimeAsync(LEAVE_WAIT_MS - 1)
+      // Told the page is leaving, so the tag sends now, with time left for the request.
+      expect(hidden).toHaveBeenCalledOnce()
+      expect(left).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      await leaving
+      expect(left).toHaveBeenCalledOnce()
+    } finally {
+      delete window.google_tag_manager
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not wait when the tag is blocked or absent', async () => {
+    window.google_tag_manager = {}
+    await trackEventBeforeLeaving('begin_checkout', { plan: 'editor' })
+    delete window.google_tag_manager
+    await trackEventBeforeLeaving('begin_checkout', { plan: 'editor' })
+    expect(pushed()).toHaveLength(2)
   })
 
   it('reports a once-only event a single time per key', () => {

@@ -16,7 +16,7 @@
 
 import { SupabaseClient } from '@supabase/supabase-js'
 import { seedance2OptionsFromStored, submitSeedanceJob, submitSeedance2Job, submitSeedance25DraftFinal, withSeedanceRuntimeOptions, type Seedance2Reference, type SeedanceOptions } from '@/lib/ai/ai-video-providers'
-import { withConstraintTail } from '@/lib/ai/seedance-prompt-kit'
+import { foldNegativeIntoPrompt, seedancePromptWithNegatives } from '@/lib/ai/seedance-prompt-kit'
 import { contentBlockedMessage, isModelReadyForSubmission, isSeedance2, isValidModelId, AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
 import { submitWanJob, storeWanTaskUnlessCancelled, buildWanInput, buildWanOptions } from '@/lib/ai/dashscope-video-provider'
 import type { WanModel } from '@/lib/ai/dashscope-video-provider'
@@ -128,7 +128,7 @@ async function fetchableReferenceUrl(client: SupabaseClient, publisherId: string
  */
 async function sendSeedanceFaceToFal(
   client: SupabaseClient,
-  row: { id: string; model: string; prompt: string },
+  row: { id: string; model: string; prompt: string; negative_prompt?: string | null },
   options: Record<string, unknown>,
   args: { imageUrl: string; duration: number; resolution: string },
 ): Promise<string> {
@@ -143,7 +143,7 @@ async function sendSeedanceFaceToFal(
   const siteUrl = process.env.NEXT_PUBLIC_SITE_URL
   return submitFalSeedanceFace({
     model: row.model,
-    prompt: row.prompt,
+    prompt: foldNegativeIntoPrompt(row.prompt, row.negative_prompt),
     ...args,
     webhookUrl: falCallbackUrlForRow(siteUrl ? `${siteUrl}/api/webhook/fal-kling-video` : undefined, row.id),
   })
@@ -549,7 +549,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
             const stored = seedance2OptionsFromStored(opts)
             taskId = await submitSeedance2Job(
               modelConfig.modelId,
-              withConstraintTail(row.prompt),
+              seedancePromptWithNegatives(row.prompt, row.negative_prompt),
               withSeedanceRuntimeOptions(
                 draftRole === 'preview' ? { ...stored, draft: true, resolution: '480p' } : stored,
                 row.publisher_id,
@@ -834,7 +834,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
       const storedImageUrl = references.find(reference => typeof reference.url === 'string' && !reference.url.startsWith('asset://'))?.url
       const faceArgs = {
         model: row.model,
-        prompt: row.prompt,
+        prompt: foldNegativeIntoPrompt(row.prompt, row.negative_prompt),
         imageUrl: storedImageUrl ?? '',
         duration: typeof opts.duration === 'number' ? opts.duration : 5,
         resolution: typeof opts.resolution === 'string' ? opts.resolution : '720p',

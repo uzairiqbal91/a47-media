@@ -55,8 +55,9 @@ const OBJECT_PHYSICS_NEGATIVES = 'warping or melting objects, merging geometry, 
  * WITHOUT the "Avoid:"/"Keep" wrapper. For callers that build their own Avoid line
  * (e.g. Story Studio's storyboard instruction) but still want one source of truth.
  */
-export function negativesList(opts: { visualStyle?: VisualStyle | null } = {}): string {
+export function negativesList(opts: { visualStyle?: VisualStyle | null; extra?: string | null } = {}): string {
   return [
+    opts.extra?.trim().replace(/[.\s]+$/, '') ?? '',
     opts.visualStyle ? STYLE_NEGATIVES[opts.visualStyle] : '',
     MOTION_NEGATIVES,
     DEDUP_NEGATIVES,
@@ -70,7 +71,7 @@ export function negativesList(opts: { visualStyle?: VisualStyle | null } = {}): 
  * `i2v` adds a first-frame-preservation clause (move only the camera, keep the frame)
  * for i2v/first-frame calls — the prompt-builder "Model notes" clause from plan -001-.
  */
-export function constraintTail(opts: { visualStyle?: VisualStyle | null; subject?: string | null; i2v?: boolean } = {}): string {
+export function constraintTail(opts: { visualStyle?: VisualStyle | null; subject?: string | null; i2v?: boolean; extra?: string | null } = {}): string {
   const keepCount = opts.subject ? `exactly one ${opts.subject.trim()}` : 'exactly one of each subject'
   const i2vClause = opts.i2v
     ? " Preserve the first frame's subject, framing, lighting and screen direction — apply only the described camera movement."
@@ -100,6 +101,19 @@ export function foldNegativeIntoPrompt(prompt: string, rawNegative?: string | nu
   const neg = rawNegative?.trim()
   if (!neg) return prompt.trim()
   return `${prompt.trim()}\n\nAvoid: ${neg}`
+}
+
+/**
+ * ENG-2268 — the Seedance 2.x prompt as submitted to BytePlus. Seedance has no `negative_prompt`
+ * field, so the request's negative prompt (for an ad, the shared never list) leads the kit's `Avoid:`
+ * list instead of being dropped. A prompt that already brings its own `Avoid:` line keeps it and gets
+ * the negative as one more line; a negative already in the prompt is not added again.
+ */
+export function seedancePromptWithNegatives(prompt: string, negative?: string | null): string {
+  const neg = negative?.trim()
+  if (!neg || prompt.includes(neg)) return withConstraintTail(prompt)
+  if (/\bAvoid:/i.test(prompt)) return foldNegativeIntoPrompt(prompt, neg)
+  return `${prompt.trim()} ${constraintTail({ extra: neg })}`
 }
 
 // ── 3. Camera-movement vocabulary ──────────────────────────────────

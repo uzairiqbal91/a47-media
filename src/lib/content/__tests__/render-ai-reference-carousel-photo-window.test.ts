@@ -309,14 +309,18 @@ function setup(options: {
   })
 }
 
-async function render(options: { deckAnchor?: boolean; referenceMode?: 'raw' | 'structured'; deadlineAt?: number; failUpload?: string } = {}) {
+async function render(options: { deckAnchor?: boolean; referenceMode?: 'raw' | 'structured'; deadlineAt?: number; failUpload?: string; redoCoverOf?: Record<string, unknown> } = {}) {
   const storageApi = {
     upload: vi.fn().mockImplementation(async (path: string) => ({ error: options.failUpload && path.endsWith(`/${options.failUpload}`) ? { message: 'storage down' } : null })),
     getPublicUrl: vi.fn().mockImplementation((path: string) => ({ data: { publicUrl: `https://storage.example/${path}` } })),
     createSignedUrl: vi.fn().mockResolvedValue({ data: { signedUrl: CONTENT_URL }, error: null }),
   }
-  const serviceClient = { storage: { from: () => storageApi } } as unknown as SupabaseClient
-  await renderAiReferenceCarouselForRun({ runId: 'run-w', serviceClient, expectedWorkspaceId: 'workspace-w', referenceMode: options.referenceMode ?? 'raw', deckAnchor: options.deckAnchor ?? false, ...(options.deadlineAt ? { deadlineAt: options.deadlineAt } : {}) })
+  // A redo of slide 1 alone: the source render's row (its other slides are kept as they were).
+  const chain: Record<string, unknown> = {}
+  for (const method of ['select', 'eq', 'in']) chain[method] = () => chain
+  chain.maybeSingle = async () => ({ data: options.redoCoverOf, error: null })
+  const serviceClient = { storage: { from: () => storageApi }, ...(options.redoCoverOf ? { from: () => chain } : {}) } as unknown as SupabaseClient
+  await renderAiReferenceCarouselForRun({ ...(options.redoCoverOf ? { repaint: { sourceVariantId: 'variant-source', positions: [1], artwork: false } } : {}), runId: 'run-w', serviceClient, expectedWorkspaceId: 'workspace-w', referenceMode: options.referenceMode ?? 'raw', deckAnchor: options.deckAnchor ?? false, ...(options.deadlineAt ? { deadlineAt: options.deadlineAt } : {}) })
   const completed = mocks.completeVariant.mock.calls.at(-1)![0] as {
     qaSnapshot: { reasonCodes: string[] }
     renderMetadata: Record<string, unknown> & { slides: Array<Record<string, unknown>> }
@@ -3658,6 +3662,105 @@ describe('ENG-2133 — a painted slide set much smaller than its STYLE reference
       expect(mocks.composeAtSize.mock.calls[0][0]).toMatchObject({ headlineSizePx: 71 })
       expect(slides[1].headline_match).toEqual({ status: 'matched', target_source: 'painted_siblings', median_cap_px: 50, wanted_px: 71, to_px: 71 })
       expect(slides[1]).toMatchObject({ headline_matched_to_paint: { from_px: 40, to_px: 71, painted_median_cap_px: 50 } })
+    })
+
+    describe('ENG-2318 — a cover that falls back to the template', () => {
+      /** Prod 937bef38: the cover's STYLE reference sets 48 px type (34 px capitals); the inside reference 51 px (36 px capitals). */
+      const coverProfile = (coverPx = 48, innerPx = 51) => {
+        const base = sizedProfile()
+        const slotAt = (sizePx: number) => ({ ...(base.referenceSequence[0].layout as unknown as { headlineSlot: Record<string, unknown> }).headlineSlot, typography: { family: 'serif', sizePx, weight: 700, lineHeight: 1.1, letterSpacingEm: 0 } })
+        return {
+          ...base,
+          referenceKind: 'reference_set',
+          referenceCount: 2,
+          referenceSequence: [
+            { ...base.referenceSequence[0], layout: { ...base.referenceSequence[0].layout!, headlineSlot: slotAt(coverPx) } },
+            { ...base.referenceSequence[0], position: 2, archetypeId: DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[1].id, slideClass: 'content', layout: { ...base.referenceSequence[0].layout!, headlineSlot: slotAt(innerPx) } },
+          ],
+        } as unknown as CarouselStyleProfile
+      }
+      const COVER_COPY = { headline: 'Red Metro Hub', body: 'Cover body.' }
+      const COVER = { composedCopy: COVER_COPY }
+      /** The cover fails to paint (the template draws it); the inner slides paint. */
+      const coverDeck = async (caps: { three?: number; four?: number; body?: number }, profile: CarouselStyleProfile) => {
+        await deck(caps, profile, profile.referenceSequence.length > 1 ? { styleUrls: ['https://storage.example/style-set-1.png', 'https://storage.example/style-set-2.png'] } : {})
+        await coverHeadline()
+        const read = mocks.generate.getMockImplementation()!
+        mocks.generate.mockImplementation(async (paintOptions: PaintOptions) => {
+          const prompt = paintOptions.prompt(paintOptions.model)
+          if (prompt.includes('Red Metro Hub') && !['Built for riders', 'Dubai Metro Harbor', 'Abu Dhabi Rail'].some((headline) => prompt.includes(headline))) throw new Error('OpenRouter Image API error: 500')
+          if (prompt.includes('Built for riders')) return { ...(await read({ ...paintOptions, prompt: () => 'Dubai Metro Harbor' } as PaintOptions)) }
+          return read(paintOptions)
+        })
+      }
+
+      it('is raised to its OWN style-set size times the deck\'s paint-to-reference ratio, never its siblings\' size; its body is left alone', async () => {
+        // The siblings paint 72 px capitals on a 36 px target: 2×. The cover's 34 px capitals become 68 — 97 px type (the siblings' is 103).
+        await coverDeck({ three: 72, four: 72, body: 28 }, coverProfile())
+        mocks.composeFallback.mockResolvedValueOnce(composed(48, { ...COVER, metrics: { headline: { fontSizePx: 48, truncated: false }, body: { fontSizePx: 21 } } }))
+        mocks.composeAtSize.mockResolvedValueOnce(matchedResult(97, { ...COVER, metrics: { headline: { fontSizePx: 97, truncated: false }, body: { fontSizePx: 21 } } }))
+        const { slides, completed, lastUploadedAt } = await render({ deckAnchor: true })
+        expect(slides[0].model).toBe('html')
+        expect(mocks.composeAtSize).toHaveBeenCalledTimes(1)
+        const asked = mocks.composeAtSize.mock.calls[0][0] as { sizeOnly: Record<string, unknown> }
+        expect(asked).toMatchObject({ headlineSizePx: 97, slide: { position: 1 }, sizeOnly: { fromPx: 48, bodyFontPx: 21, copy: COVER_COPY, overTint: true } })
+        expect(asked.sizeOnly).not.toHaveProperty('bodySizePx')
+        expect(slides[0].headline_match).toEqual({
+          status: 'matched', target_source: 'style_set', median_cap_px: 68, style_set_cap_px: 34, scale_ratio: 2, ratio_from_slides: [3, 4], wanted_px: 97, to_px: 97,
+        })
+        expect(slides[0]).toMatchObject({ headline_font_px: 97, body_font_px: 21, body_match: { status: 'skipped', reason: 'not_inner' } })
+        // Not matched to its painted siblings: the legacy record stays off.
+        expect(slides[0]).not.toHaveProperty('headline_matched_to_paint')
+        expect(completed.renderMetadata).not.toHaveProperty('template_headline_match')
+        expect(lastUploadedAt('slide-1-matched.png')?.toString()).toBe('matched-composite')
+        expect((completed as unknown as { imageUrls: string[] }).imageUrls[0]).toBe('https://storage.example/CarouselVariants/run-w/variant-w/slide-1-matched.png')
+      })
+
+      it('its own size stands when no slide was measured (ratio 1), and one already at 85% of it is left alone', async () => {
+        await coverDeck({}, coverProfile(48, 100))
+        mocks.composeFallback.mockResolvedValueOnce(composed(48, COVER))
+        const { slides } = await render({ deckAnchor: true })
+        expect(mocks.composeAtSize).not.toHaveBeenCalled()
+        // Never the inside references' 100 px.
+        expect(slides[0].headline_match).toEqual({ status: 'skipped', reason: 'already_close', target_source: 'style_set', median_cap_px: 34, style_set_cap_px: 34, scale_ratio: 1, ratio_from_slides: [], wanted_px: 49 })
+      })
+
+      it('with no style-set size of its own (prod 88cd00d4: no style set), it takes its painted siblings\' size', async () => {
+        await coverDeck({ three: 73, four: 73 }, unsizedProfile())
+        mocks.composeFallback.mockResolvedValueOnce(composed(78, COVER))
+        mocks.composeAtSize.mockResolvedValueOnce(matchedResult(96, COVER))
+        const { slides } = await render({ deckAnchor: true })
+        expect(slides[0].headline_match).toEqual({ status: 'matched', target_source: 'painted_siblings', median_cap_px: 73, wanted_px: 104, to_px: 96 })
+      })
+
+      it('review — measured siblings with no STYLE target give no ratio: the cover takes their own median, never ratio 1', async () => {
+        // The inside reference sets no headline size; the siblings paint 72 px capitals.
+        const profile = coverProfile()
+        delete (profile.referenceSequence[1].layout as unknown as { headlineSlot: { typography?: unknown } }).headlineSlot.typography
+        await coverDeck({ three: 72, four: 72 }, profile)
+        mocks.composeFallback.mockResolvedValueOnce(composed(48, COVER))
+        mocks.composeAtSize.mockResolvedValueOnce(matchedResult(103, COVER))
+        const { slides } = await render({ deckAnchor: true })
+        expect(slides[2].text_geometry).not.toHaveProperty('target_headline_cap_px')
+        expect(slides[0].headline_match).toEqual({ status: 'matched', target_source: 'painted_siblings', median_cap_px: 72, wanted_px: 103, to_px: 103 })
+      })
+
+      it.each([
+        ['their ratio', { headline_cap_px: 72, target_headline_cap_px: 36 }, { target_source: 'style_set', median_cap_px: 68, style_set_cap_px: 34, scale_ratio: 2, ratio_from_slides: [2, 3, 4], wanted_px: 97 }],
+        ['with no STYLE target, their median', { headline_cap_px: 72 }, { target_source: 'painted_siblings', median_cap_px: 72, wanted_px: 103 }],
+      ])('review — a redo of the cover alone reads the kept slides\' records: %s', async (_name, text_geometry, wanted) => {
+        await coverDeck({}, coverProfile())
+        mocks.composeFallback.mockResolvedValueOnce(composed(48, COVER))
+        mocks.composeAtSize.mockResolvedValueOnce(matchedResult(wanted.wanted_px, COVER))
+        const { slides } = await render({
+          redoCoverOf: {
+            id: 'variant-source', image_urls: [1, 2, 3, 4].map((n) => `https://storage.example/source-${n}.png`),
+            render_metadata: { width: 1080, height: 1350, slides: [{ position: 1, model: 'html' }, ...[2, 3, 4].map((position) => ({ position, model: 'gpt-image-2.5-flare', status: 'needs_review', reason_codes: [], text_geometry }))] },
+          },
+        })
+        expect(slides[1]).toMatchObject({ kept_from_variant: 'variant-source' })
+        expect(slides[0].headline_match).toEqual({ status: 'matched', ...wanted, to_px: wanted.wanted_px })
+      })
     })
 
     it('ENG-2207 staging test switch — honoured only on a Vercel preview, for the one workspace it names', () => {

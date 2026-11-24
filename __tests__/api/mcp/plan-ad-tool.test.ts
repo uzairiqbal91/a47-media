@@ -4,6 +4,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { POST } from '@/app/api/mcp/route'
 import { planAd } from '@/lib/ads/plan-ad'
+import { NO_PRODUCT_PHOTO } from '@/lib/mcp/brand-product-photo'
 import { PLAN_AD_ENHANCE_QUOTE_CENTS } from '@/lib/mcp/plan-ad-enhance'
 import { loadPlanAdBrandMusic } from '@/lib/mcp/plan-ad-music'
 import { REEL_MODE_STAFF_ONLY } from '@/lib/mcp/reel-mode'
@@ -69,7 +70,7 @@ describe('MCP plan_ad enhance charge', () => {
     const plan = planAd(BRIEF)
     expect(plan.ok).toBe(true)
     expect(result.isError).toBe(false)
-    expect(result.text).toBe(JSON.stringify(plan.ok && plan.plan))
+    expect(JSON.parse(result.text)).toEqual(plan.ok && { ...plan.plan, notes: [...plan.plan.notes, NO_PRODUCT_PHOTO] })
     expect(result.text).not.toContain('enhanced')
     expect(rpcCalls.filter((name) => CHARGE_RPCS.includes(name))).toEqual([])
   })
@@ -121,7 +122,7 @@ describe('MCP plan_ad Reel mode is staff only (ENG-2037)', () => {
     const result = await toolResult(await callPlanAd({ ...BRIEF, mode: 'reel', enhance: false }))
     expect(result.isError).toBe(false)
     const plan = planAd({ ...BRIEF, mode: 'reel' })
-    expect(result.text).toBe(JSON.stringify(plan.ok && plan.plan))
+    expect(JSON.parse(result.text)).toEqual(plan.ok && { ...plan.plan, notes: [...plan.plan.notes, NO_PRODUCT_PHOTO] })
     expect(JSON.parse(result.text)).toMatchObject({ mode: 'reel', durationSec: 15 })
   })
 

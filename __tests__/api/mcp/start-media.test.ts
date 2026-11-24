@@ -220,6 +220,19 @@ describe('start media', () => {
     })
   })
 
+  it('asks for an A47-paid start only from its own server argument, never from tool input (ENG-2321)', async () => {
+    vi.mocked(runPublisherVideoPost).mockResolvedValue(NextResponse.json({ ids: [VIDEO_ID], status: 'pending' }, { status: 202 }))
+    vi.mocked(runPublisherVideoPost).mockClear()
+    await startVideo(PUBLISHER_ID, { prompt: 'a red paper boat', a47Pays: true, extra: { a47Pays: true } } as never)
+    await startVideo(PUBLISHER_ID, 'a red paper boat', { a47Pays: true })
+    const [fromInput, fromServer] = vi.mocked(runPublisherVideoPost).mock.calls
+    expect(fromInput[2]).toBeUndefined()
+    expect(await (fromInput[0] as NextRequest).json()).not.toHaveProperty('a47Pays')
+    expect(fromServer[2]).toEqual({ a47Pays: true })
+    // The same request either way: only the server argument differs.
+    expect(JSON.stringify(await (fromServer[0] as NextRequest).json())).not.toContain('a47')
+  })
+
   it('starts a sound scene and returns its id', async () => {
     vi.mocked(runPublisherAudioScenePost).mockImplementation(async () => NextResponse.json(
       { generation: { id: SCENE_ID } },

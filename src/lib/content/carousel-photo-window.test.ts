@@ -836,6 +836,15 @@ describe('ENG-1889 — a photo window keeps the person, not the busiest corner',
     expect(kept.edits).toContain('text_safe_crop')
     // The face is 160 x 162 px at 1600 x 900; at the window's scale (600/900) that is ~11.5k pixels, all kept.
     expect(await showsFace(kept.raw, 450, 600)).toBeGreaterThan(11_000)
+    // ENG-2318 — where that crop put the face: the skin, and only it, is there.
+    const [{ face }] = personKeepBoxes([FACE])
+    const at = { left: kept.photoRect!.left + face!.x * kept.photoRect!.width, top: kept.photoRect!.top + face!.y * kept.photoRect!.height, width: face!.width * kept.photoRect!.width, height: face!.height * kept.photoRect!.height }
+    const skinAt = async (left: number) => {
+      const crop = await sharp(kept.raw, { raw: { width: 450, height: 600, channels: 3 } }).extract({ left: Math.round(left), top: Math.round(at.top + 4), width: Math.round(at.width - 8), height: Math.round(at.height - 8) }).raw().toBuffer()
+      return showsFace(crop, Math.round(at.width - 8), Math.round(at.height - 8))
+    }
+    expect(await skinAt(at.left + 4)).toBeGreaterThan(0.97 * Math.round(at.width - 8) * Math.round(at.height - 8))
+    expect(await skinAt(at.left + at.width + 4)).toBe(0)
   })
 })
 

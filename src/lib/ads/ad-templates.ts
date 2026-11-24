@@ -135,6 +135,9 @@ export type AdBeat = {
  */
 export const AD_CATEGORIES = ['skincare-beauty', 'food-drink', 'fashion-footwear', 'any'] as const
 export type AdCategory = (typeof AD_CATEGORIES)[number]
+/** ENG-2283: `none` is a product sold with no pack (a loaf, a plant), so the prompt asks for no label or pack shot. */
+export const AD_PACKAGING = ['pack', 'none'] as const
+export type AdPackaging = (typeof AD_PACKAGING)[number]
 /** `cold` = people new to the brand; `warm` = people who already know it. Offer-first suits warm. */
 export const AD_AUDIENCES = ['cold', 'warm'] as const
 export type AdAudience = (typeof AD_AUDIENCES)[number]

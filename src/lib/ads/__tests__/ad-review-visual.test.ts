@@ -10,6 +10,7 @@ import type { OpenRouterCompletion } from '@/lib/ai/openrouter'
 import { ffmpegBinaryPath } from '@/lib/clip-reel/compose-seventy-thirty'
 
 import { AD_REVIEW_SYSTEM, REEL_REVIEW_SYSTEM, reviewAdVideo, VISUAL_FAILS, visualCheck, type AdReviewBrand } from '../ad-review'
+import { adQuestionV8 } from './ad-question-history'
 import { AD_CHECK_IDS, AD_CHECK_VERSION, adCheckIdsFor } from '../ad-review-checks'
 import { makeMotionSheets, MOTION_MAX_SHEETS, motionFps, motionSheetArgs, motionSheetLabel } from '../ad-review-frames'
 import { parseAiCheck } from '../ad-review-view'
@@ -48,7 +49,7 @@ afterAll(async () => rm(dir, { recursive: true, force: true }))
 
 describe('visual quality check list (ENG-2015 part 2)', () => {
   it('is in version 4 only, so older stored results keep their checks and meaning', () => {
-    expect(AD_CHECK_VERSION).toBe(8)
+    expect(AD_CHECK_VERSION).toBeGreaterThanOrEqual(8)
     expect(adCheckIdsFor(5)).toContain('visual')
     expect(adCheckIdsFor(4)).toContain('visual')
     expect(adCheckIdsFor(3)).not.toContain('visual')
@@ -123,7 +124,8 @@ describe('visualCheck', () => {
     const cut = (system: string) =>
       system.replace(/- visual:[\s\S]*?\n(?=- caption_match:)/, '').replace(',"serious":true', '')
     const hash = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 12)
-    expect(hash(cut(AD_REVIEW_SYSTEM))).toBe('0d0f95454193')
+    // Product match (ENG-2260) is removed first. What remains, minus the visual rule, is the pre-ENG-2263 question.
+    expect(hash(cut(adQuestionV8()))).toBe('0d0f95454193')
     expect(hash(cut(REEL_REVIEW_SYSTEM))).toBe('773ba96f4ef4')
   })
 

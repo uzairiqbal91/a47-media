@@ -2,6 +2,7 @@
  * @vitest-environment node
  */
 import { describe, expect, it, vi } from 'vitest'
+import { AD_NEVER_PROMPT } from '@/lib/ads/ad-never-list'
 import { AD_RATIO } from '@/lib/ads/ad-templates'
 import {
   adLookFor,
@@ -207,8 +208,13 @@ describe('make_ad quote and confirmation', () => {
     expect(input?.duration).toBe(15)
     expect(input?.prompt).toContain(AD_PRODUCT_LABEL_RULE)
     expect(input?.references).toEqual([{ id: PRODUCT_IMAGE_ID, role: 'reference_image' }])
+    // ENG-2268: the shared never list goes as the video's negative prompt, and the price is unchanged.
+    expect(input?.negativePrompt).toBe(AD_NEVER_PROMPT)
     const again = requoteChargeInput(input as McpVideoStartInput)
     expect(again.ok && again.usageCents).toBe(cents)
+    const { negativePrompt: _never, ...withoutNever } = input as McpVideoStartInput
+    const bare = requoteChargeInput(withoutNever)
+    expect(bare.ok && bare.usageCents).toBe(cents)
   })
 
   it('starts three ads only after one confirmation, and the charges add up to that quote', async () => {

@@ -68,7 +68,8 @@ function RuleRow({
           </p>
           {rule.origin_reason && (
             <p className="font-sans text-xs text-muted-foreground">
-              From rejection: &ldquo;{rule.origin_reason.slice(0, 240)}&rdquo;
+              {/* ENG-2267: proposed by the automatic ad check after a repeat fail, not by a rejection. */}
+              {rule.failure_signature.startsWith('ad_check_') ? 'From the ad check' : 'From rejection'}: &ldquo;{rule.origin_reason.slice(0, 240)}&rdquo;
             </p>
           )}
         </div>
@@ -158,7 +159,7 @@ export function LearningRulesPanel({ workspaceId }: { workspaceId: string }) {
       {proposed.length > 0 && (
         <div className="space-y-3">
           <h4 className="font-sans text-xs font-medium uppercase tracking-wide text-muted-foreground">
-            Waiting — from before lessons applied automatically ({proposed.length})
+            Waiting for you to activate ({proposed.length})
           </h4>
           {proposed.map((rule) => (
             <RuleRow key={rule.id} rule={rule} workspaceId={workspaceId} onAction={loadRules} />

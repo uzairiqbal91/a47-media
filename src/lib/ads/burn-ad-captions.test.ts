@@ -59,7 +59,11 @@ import {
   ctaWithoutOffer,
   planEndCard,
   readCaptionRecord,
+  requeueAdCaptions,
   saveAdCaptionPlan,
+  captionBeatsWithSpeech,
+  spokenBeatsFromPlan,
+  SPEECH_CAPTION_ROLE,
   type AdCaptionRecord,
 } from '@/lib/ads/burn-ad-captions'
 import { REUPLOAD_CLAIM_STALE_MS } from '@/lib/storage/reupload-claim'
@@ -141,7 +145,8 @@ function memory(initial: Row) {
 }
 
 function encodeCalls(): unknown[][] {
-  return execFile.mock.calls.filter((call) => Array.isArray(call[1]) && (call[1] as string[]).includes('-i'))
+  // ENG-2322: the logo is measured before the encode, to a pipe.
+  return execFile.mock.calls.filter((call) => Array.isArray(call[1]) && (call[1] as string[]).includes('-i') && !(call[1] as string[]).includes('pipe:1'))
 }
 
 const beats = [
@@ -500,6 +505,28 @@ describe('caption claim', () => {
     await saveAdCaptionPlan(reel.client as never, 'user-1', 'vid-1', beats, undefined, { endCard: { product: 'Tree Runner' }, noEndCard: true })
     expect(readCaptionRecord(reel.writes[0]?.options)).toMatchObject({ noEndCard: true })
     expect(readCaptionRecord(reel.writes[0]?.options)?.endCard).toBeUndefined()
+  })
+
+  it('ENG-2341: a replayed start keeps the lines already waiting to be burned, and writes them when there are none', async () => {
+    const at = (options: Record<string, unknown>) => {
+      const writes: Array<Record<string, unknown>> = []
+      const chain = {
+        select: () => chain,
+        eq: () => chain,
+        maybeSingle: async () => ({ data: brandRow({ options }), error: null }),
+        update: (values: Record<string, unknown>) => { writes.push(values); return chain },
+        then: (resolve: (value: { error: null }) => void) => resolve({ error: null }),
+      }
+      return { client: { from: () => chain }, writes }
+    }
+    const pending = at({ adCaptions: { status: 'pending', beats } })
+    await saveAdCaptionPlan(pending.client as never, 'user-1', 'vid-1', beats, undefined, { keepPending: true })
+    expect(pending.writes).toEqual([])
+    await saveAdCaptionPlan(pending.client as never, 'user-1', 'vid-1', beats)
+    expect(pending.writes).toHaveLength(1)
+    const none = at({})
+    await saveAdCaptionPlan(none.client as never, 'user-1', 'vid-1', beats, undefined, { keepPending: true })
+    expect(none.writes).toHaveLength(1)
   })
 
   it('ENG-2007 part 2: a caption plan that could not be read or written throws, so start_video can say so', async () => {
@@ -985,6 +1012,50 @@ describe('brand look and end card (ENG-2007)', () => {
     expect((client.row().options?.adCaptions as AdCaptionRecord).status).toBe('ready')
   })
 
+  /** The logo measures as a dark block on an empty ground; `encode` decides how an encode ends. */
+  function darkLogoBinary(encode: (argv: string[]) => Error | null): void {
+    const rgba = Buffer.alloc(40 * 20 * 4)
+    for (let x = 10; x < 30; x += 1) for (let y = 5; y < 15; y += 1) rgba[(y * 40 + x) * 4 + 3] = 255
+    const pam = Buffer.concat([Buffer.from('P7\nWIDTH 40\nHEIGHT 20\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n'), rgba])
+    execFile.mockImplementation((...args: unknown[]) => {
+      const argv = args[1] as string[]
+      const done = args.at(-1) as (error: Error | null, result?: unknown) => void
+      if (argv.includes('-filters')) return done(null, ' ... subtitles  V->V Render text subtitles\n')
+      if (argv.includes('pipe:1')) return done(null, { stdout: pam })
+      const error = encode(argv)
+      if (!error) writeFileSync(argv.at(-1) as string, 'captioned')
+      done(error)
+    })
+  }
+  const isOutlined = (argv: string[]) => argv.some((arg) => arg.endsWith('logo-outline.pam'))
+
+  it('ENG-2322: an encode that fails with the logo outline is run once more without it, and logged', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    loadAdCaptionLook.mockResolvedValue(brandLook)
+    darkLogoBinary((argv) => (isOutlined(argv) ? new Error('Error reinitializing filters') : null))
+    await expect(burnStoredAdCaptions(pendingRow() as never, 'vid-1', now)).resolves.toMatchObject({ state: 'ready' })
+    const [first, second, ...more] = encodeCalls().map((call) => call[1] as string[])
+    expect([isOutlined(first!), isOutlined(second!), more.length]).toEqual([true, false, 0])
+    const graph = second![second!.indexOf('-filter_complex') + 1]
+    expect(graph).toContain('[1:v]scale=w=440:h=200:force_original_aspect_ratio=decrease[logo];[cap][logo]overlay=')
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('without the logo outline'), expect.stringContaining('reinitializing'))
+    warn.mockRestore()
+  })
+
+  it('ENG-2322: an encode that ran out of time, or fails without the outline too, is not run again', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    loadAdCaptionLook.mockResolvedValue(brandLook)
+    darkLogoBinary(() => Object.assign(new Error('Command failed'), { killed: true }))
+    await expect(burnStoredAdCaptions(pendingRow() as never, 'vid-1', now)).resolves.toEqual({ state: 'failed' })
+    expect(encodeCalls()).toHaveLength(1)
+
+    execFile.mockClear()
+    darkLogoBinary(() => new Error('Command failed'))
+    await expect(burnStoredAdCaptions(pendingRow() as never, 'vid-1', now)).resolves.toEqual({ state: 'failed' })
+    expect(encodeCalls()).toHaveLength(2)
+    warn.mockRestore()
+  })
+
   it('uses the default look when the brand look cannot be loaded', async () => {
     loadAdCaptionLook.mockRejectedValue(new Error('brand read failed'))
     libassBinary()
@@ -993,5 +1064,134 @@ describe('brand look and end card (ENG-2007)', () => {
     const argv = encodeCalls()[0]?.[1] as string[]
     expect(argv[argv.indexOf('-vf') + 1]).toContain('scale=1080:1920')
     expect(argv).not.toContain('-filter_complex')
+  })
+})
+
+describe('ENG-2267: burning the captions again after a captions fail', () => {
+  const now = 1_700_000_000_000
+  const spoken = [
+    { role: SPEECH_CAPTION_ROLE, startSec: 0, endSec: 3, text: 'Dull skin every morning?' },
+    { role: SPEECH_CAPTION_ROLE, startSec: 3, endSec: 7, text: 'One drop and it glows.' },
+    { role: SPEECH_CAPTION_ROLE, startSec: 7, endSec: 12, text: 'It soaks in, no shine.' },
+  ]
+  const readyRow = (extra: Partial<AdCaptionRecord> = {}): Row => ({
+    id: 'vid-1',
+    publisher_id: 'user-1',
+    video_url: 'https://cdn.example/captioned-1.mp4',
+    storage_path: 'user-1/vid-1-captions-a.mp4',
+    storage_provider: 'supabase',
+    client_workspace_id: 'brand-1',
+    options: {
+      adCaptions: record({
+        status: 'ready',
+        spoken,
+        originalStoragePath: 'user-1/vid-1.mp4',
+        originalVideoUrl: 'https://cdn.example/plain.mp4',
+        captionedStoragePath: 'user-1/vid-1-captions-a.mp4',
+        captionedVideoUrl: 'https://cdn.example/captioned-1.mp4',
+        ...extra,
+      }),
+    },
+  })
+
+  it('captions the speech that had no on-screen line, and leaves the existing captions as they are', () => {
+    const fixed = captionBeatsWithSpeech(beats, spoken)
+    // 0–3 has the hook and 7–11 the proof: speech gets 3–7 and the 1 s left at 11–12.
+    expect(fixed).toEqual([
+      beats[0],
+      { role: SPEECH_CAPTION_ROLE, startSec: 3, endSec: 7, text: 'One drop and it glows.' },
+      beats[1],
+      { role: SPEECH_CAPTION_ROLE, startSec: 11, endSec: 12, text: 'It soaks in, no shine.' },
+      beats[2],
+    ])
+    // A stretch under 0.8 s gets nothing.
+    expect(captionBeatsWithSpeech(beats, [{ role: SPEECH_CAPTION_ROLE, startSec: 2.5, endSec: 3.5, text: 'Hi' }])).toEqual(beats)
+    expect(captionBeatsWithSpeech(beats, [])).toEqual(beats)
+  })
+
+  it('make_ad keeps the plan\'s spoken lines, and they survive the claim and the burn', async () => {
+    const planned = planAd({ template: 'talking-head', product: 'Futuredew', problem: 'dull skin', hook: 'Look at this glow', cta: 'Shop now.' })
+    if (!planned.ok || planned.plan.medium !== 'video') throw new Error('no video plan')
+    const lines = spokenBeatsFromPlan(planned.plan)
+    expect(lines.length).toBeGreaterThan(0)
+    expect(lines.every((line) => line.role === SPEECH_CAPTION_ROLE && line.text.length > 0)).toBe(true)
+    const client = memory({
+      id: 'vid-1',
+      publisher_id: 'user-1',
+      video_url: 'https://cdn.example/plain.mp4',
+      storage_path: 'user-1/vid-1.mp4',
+      storage_provider: 'supabase',
+      options: { adCaptions: record({ spoken }) },
+    })
+    await burnStoredAdCaptions(client as never, 'vid-1', now)
+    const saved = readCaptionRecord(client.row().options)
+    expect(saved?.status).toBe('ready')
+    expect(saved?.spoken).toEqual(spoken)
+  })
+
+  it('requeues a ready ad with the fix written in, burns it from the uncaptioned original, and moves the card', async () => {
+    const client = memory(readyRow())
+    const downloads: string[] = []
+    client.storage.from = () => ({
+      download: async (path: string) => {
+        downloads.push(path)
+        return { data: new Blob([Buffer.from('video')]), error: null }
+      },
+    }) as never
+    const queued = await requeueAdCaptions(client as never, 'user-1', 'vid-1')
+    expect(queued).toMatchObject({ state: 'queued', added: 2 })
+    const pending = readCaptionRecord(client.row().options)!
+    expect(pending.status).toBe('pending')
+    expect(pending.reburns).toBe(1)
+    expect(pending.beats.some((beat) => beat.text === 'One drop and it glows.')).toBe(true)
+    // Until the new file is ready, the first captioned file is still the one played and posted.
+    expect(captionLink(client.row().options)).toEqual({ url: 'https://cdn.example/captioned-1.mp4', note: null })
+    expect(captionStorageTarget(client.row().options, client.row().storage_path)).toEqual({
+      kind: 'file', path: 'user-1/vid-1-captions-a.mp4', note: null,
+    })
+
+    const burned = await burnStoredAdCaptions(client as never, 'vid-1', now)
+    expect(burned.state).toBe('ready')
+    expect(downloads).toEqual(['user-1/vid-1.mp4'])
+    const ready = readCaptionRecord(client.row().options)!
+    expect(ready.status).toBe('ready')
+    expect(ready.originalStoragePath).toBe('user-1/vid-1.mp4')
+    expect(pointFeedCardAtFile).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      fromUrl: 'https://cdn.example/captioned-1.mp4',
+      toUrl: 'https://cdn.example/captioned.mp4',
+    }))
+
+    // Once only.
+    await expect(requeueAdCaptions(client as never, 'user-1', 'vid-1')).resolves.toMatchObject({ state: 'not_possible' })
+  })
+
+  it('a re-burn that fails goes back to the first captioned file', async () => {
+    const client = memory(readyRow())
+    await requeueAdCaptions(client as never, 'user-1', 'vid-1')
+    probeMedia.mockResolvedValue({ width: null, height: null, durationSeconds: null, hasAudio: false })
+    await expect(burnStoredAdCaptions(client as never, 'vid-1', now)).resolves.toEqual({ state: 'failed' })
+    const back = readCaptionRecord(client.row().options)!
+    expect(back.status).toBe('ready')
+    expect(back.captionedStoragePath).toBe('user-1/vid-1-captions-a.mp4')
+    expect(back.captionedVideoUrl).toBe('https://cdn.example/captioned-1.mp4')
+    expect(back.reburnFailure).toMatch(/could not read/)
+    expect(client.row().storage_path).toBe('user-1/vid-1-captions-a.mp4')
+    expect(captionLink(client.row().options).url).toBe('https://cdn.example/captioned-1.mp4')
+  })
+
+  it('does not requeue when nothing would change, a burn is running or failed, or the row is someone else\'s', async () => {
+    const covered = memory(readyRow({ spoken: [{ role: SPEECH_CAPTION_ROLE, startSec: 0, endSec: 3, text: 'Hook said' }] }))
+    await expect(requeueAdCaptions(covered as never, 'user-1', 'vid-1')).resolves.toEqual({ state: 'unchanged' })
+    expect(readCaptionRecord(covered.row().options)?.status).toBe('ready')
+
+    const burning = memory(readyRow({ status: 'burning', claimedAt: new Date(now).toISOString(), token: 't' }))
+    await expect(requeueAdCaptions(burning as never, 'user-1', 'vid-1')).resolves.toEqual({ state: 'busy' })
+
+    const failed = memory(readyRow({ status: 'failed', failure: 'stored file is too large' }))
+    await expect(requeueAdCaptions(failed as never, 'user-1', 'vid-1')).resolves.toMatchObject({ state: 'not_possible' })
+
+    const other = memory(readyRow())
+    await expect(requeueAdCaptions(other as never, 'user-2', 'vid-1')).resolves.toMatchObject({ state: 'not_possible' })
+    expect(readCaptionRecord(other.row().options)?.status).toBe('ready')
   })
 })

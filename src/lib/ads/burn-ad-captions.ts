@@ -39,6 +39,7 @@ import {
   stripCaptionEmoji,
   type AdCaptionLook,
 } from '@/lib/ads/ad-caption-look'
+import { cleanEdgeScale, writeLogoOutline } from '@/lib/ads/ad-logo-outline'
 import { adPlanCaptions, type AdPlanBeat } from '@/lib/ads/plan-ad'
 import { probeMediaWith } from '@/lib/clip-reel/probe-media'
 import { REEL_FRAME, REEL_SAFE_RECT } from '@/lib/clip-reel/reel-safe-zone'
@@ -279,6 +280,21 @@ export type AdEndCard = {
 export type AdCaptionRecord = {
   status: AdCaptionStatus
   beats: AdCaptionBeat[]
+  /**
+   * ENG-2267: the plan's spoken lines, kept so a re-burn after a captions fail can caption the speech
+   * that had no on-screen line. Not burned on the first pass. Missing on older rows.
+   */
+  spoken?: AdCaptionBeat[]
+  /** ENG-2267: how many times the auto check asked for these captions to be burned again. */
+  reburns?: number
+  /**
+   * ENG-2267: the captioned file a re-burn replaces. Served while the re-burn runs, put back if it fails,
+   * and the brand card is moved off it once the new file is ready.
+   */
+  replacedCaptionedStoragePath?: string
+  replacedCaptionedVideoUrl?: string
+  /** ENG-2267: why the last re-burn failed. The record went back to the file it replaced. */
+  reburnFailure?: string
   endCard?: AdEndCard
   /**
    * ENG-2007 part 2: a Reel ends on its send line and loops back to its first frame, so it never gets
@@ -347,6 +363,50 @@ export function captionBeatsFromPlan(plan: { beats: readonly AdPlanBeat[] }): Ad
   return beats
 }
 
+/** ENG-2267: the role of a caption added from the speech on a re-burn. Never `hook` or `cta`. */
+export const SPEECH_CAPTION_ROLE = 'speech'
+/** A stretch of speech shorter than this, once the existing captions are taken out, gets no caption. */
+const SPEECH_GAP_MIN_SEC = 0.8
+
+/** ENG-2267: the plan's spoken lines with their beat times, kept on the record for a re-burn. */
+export function spokenBeatsFromPlan(plan: { beats: readonly AdPlanBeat[] }): AdCaptionBeat[] {
+  const spoken: AdCaptionBeat[] = []
+  for (const beat of plan.beats) {
+    const text = beat.line?.replace(/\s+/g, ' ').trim().slice(0, 180) ?? ''
+    if (!text || beat.endSec <= beat.startSec) continue
+    spoken.push({ role: SPEECH_CAPTION_ROLE, startSec: beat.startSec, endSec: beat.endSec, text })
+  }
+  return spoken
+}
+
+/**
+ * ENG-2267: the fix written into the caption step before a re-burn. Each spoken line gets a caption
+ * over the longest stretch of its time that no on-screen caption covers (the 12 Nov fail: text at
+ * 0:00–0:03 and on the end card, nothing during the spoken problem and demo). Existing captions are
+ * kept as they are, so nothing overlaps.
+ */
+export function captionBeatsWithSpeech(beats: readonly AdCaptionBeat[], spoken: readonly AdCaptionBeat[]): AdCaptionBeat[] {
+  const shown = [...beats].sort((a, b) => a.startSec - b.startSec)
+  const added: AdCaptionBeat[] = []
+  for (const line of spoken) {
+    let best: { startSec: number; endSec: number } | null = null
+    let cursor = line.startSec
+    for (const caption of [...shown, ...added].sort((a, b) => a.startSec - b.startSec)) {
+      if (caption.endSec <= cursor || caption.startSec >= line.endSec) continue
+      if (caption.startSec > cursor && (!best || caption.startSec - cursor > best.endSec - best.startSec)) {
+        best = { startSec: cursor, endSec: caption.startSec }
+      }
+      cursor = Math.max(cursor, caption.endSec)
+    }
+    if (cursor < line.endSec && (!best || line.endSec - cursor > best.endSec - best.startSec)) {
+      best = { startSec: cursor, endSec: line.endSec }
+    }
+    if (!best || best.endSec - best.startSec < SPEECH_GAP_MIN_SEC) continue
+    added.push({ role: SPEECH_CAPTION_ROLE, startSec: best.startSec, endSec: best.endSec, text: line.text })
+  }
+  return [...shown, ...added].sort((a, b) => a.startSec - b.startSec)
+}
+
 /** The longest product, offer or call to action the end card keeps (make_ad's `offer` input uses it too). */
 export const END_CARD_TEXT_MAX = 90
 
@@ -361,15 +421,9 @@ function readEndCard(value: unknown): AdEndCard | null {
   return Object.keys(card).length > 0 ? card : null
 }
 
-export function readCaptionRecord(options: unknown): AdCaptionRecord | null {
-  const root = asRecord(options)
-  const raw = asRecord(root?.[AD_CAPTIONS_KEY])
-  if (!raw) return null
-  const status = raw.status
-  if (typeof status !== 'string' || !CAPTION_STATUSES.includes(status as AdCaptionStatus)) return null
-  const beatsRaw = Array.isArray(raw.beats) ? raw.beats : []
+function readBeats(value: unknown): AdCaptionBeat[] {
   const beats: AdCaptionBeat[] = []
-  for (const item of beatsRaw) {
+  for (const item of Array.isArray(value) ? value : []) {
     const beat = asRecord(item)
     if (!beat) continue
     const text = typeof beat.text === 'string' ? beat.text.replace(/\s+/g, ' ').trim() : ''
@@ -379,7 +433,19 @@ export function readCaptionRecord(options: unknown): AdCaptionRecord | null {
     if (!text || !role || startSec == null || endSec == null || endSec <= startSec) continue
     beats.push({ role, startSec, endSec, text: text.slice(0, 180) })
   }
+  return beats
+}
+
+export function readCaptionRecord(options: unknown): AdCaptionRecord | null {
+  const root = asRecord(options)
+  const raw = asRecord(root?.[AD_CAPTIONS_KEY])
+  if (!raw) return null
+  const status = raw.status
+  if (typeof status !== 'string' || !CAPTION_STATUSES.includes(status as AdCaptionStatus)) return null
+  const beats = readBeats(raw.beats)
   if (beats.length === 0) return null
+  const spoken = readBeats(raw.spoken)
+  const reburns = finite(raw.reburns)
   const textField = (key: string) => (typeof raw[key] === 'string' && raw[key] ? raw[key] as string : undefined)
   const endCard = readEndCard(raw.endCard)
   const styleField = (key: string): CaptionBurnStyle | undefined => {
@@ -392,6 +458,11 @@ export function readCaptionRecord(options: unknown): AdCaptionRecord | null {
     beats,
     ...(endCard ? { endCard } : {}),
     ...(raw.noEndCard === true ? { noEndCard: true as const } : {}),
+    ...(spoken.length > 0 ? { spoken } : {}),
+    ...(reburns != null && reburns > 0 ? { reburns: Math.floor(reburns) } : {}),
+    ...(textField('replacedCaptionedStoragePath') ? { replacedCaptionedStoragePath: textField('replacedCaptionedStoragePath') } : {}),
+    ...(textField('replacedCaptionedVideoUrl') ? { replacedCaptionedVideoUrl: textField('replacedCaptionedVideoUrl') } : {}),
+    ...(textField('reburnFailure') ? { reburnFailure: textField('reburnFailure') } : {}),
     captionStyle: styleField('captionStyle'),
     hookCaptionStyle: styleField('hookCaptionStyle'),
     placement,
@@ -432,6 +503,8 @@ export function captionLink(options: unknown): { url: string | null; note: strin
       return { url: record.captionedVideoUrl ?? null, note: null }
     case 'pending':
     case 'burning':
+      // ENG-2267: a re-burn keeps the first captioned file playing until the new one is ready.
+      if (record.replacedCaptionedVideoUrl) return { url: record.replacedCaptionedVideoUrl, note: null }
       return { url: null, note: CAPTIONS_PENDING_NOTE }
     case 'failed':
       return { url: null, note: record.failure?.startsWith(NOT_PHONE_SHAPE_LEAD) ? record.failure : CAPTIONS_FAILED_NOTE }
@@ -466,6 +539,9 @@ export function captionStorageTarget(options: unknown, storagePath?: string | nu
     return path ? { kind: 'file', path, note: null } : { kind: 'retry' }
   }
   const note = record.status === 'failed' ? CAPTIONS_FAILED_NOTE : CAPTIONS_PENDING_NOTE
+  // ENG-2267: while a re-burn runs, the first captioned file is still the one to play and post.
+  const replaced = record.status !== 'failed' ? ownedCaptionPath(record.replacedCaptionedStoragePath) : null
+  if (replaced) return { kind: 'file', path: replaced, note: null }
   const path = ownedCaptionPath(record.originalStoragePath) ?? ownedCaptionPath(storagePath)
   return path ? { kind: 'file', path, note } : { kind: 'retry' }
 }
@@ -727,13 +803,101 @@ export async function closeCaptionsForFailedVideo(client: SupabaseClient, genera
   return writeRecord(client, row.id, row.options, closed, 'pending')
 }
 
+/** ENG-2267: at most this many re-burns per video. The same plan burned twice gives the same file. */
+export const MAX_CAPTION_REBURNS = 1
+
+export type CaptionRequeue =
+  | { state: 'queued'; beats: AdCaptionBeat[]; added: number }
+  /** Nothing would change: no spoken line is left without a caption. */
+  | { state: 'unchanged' }
+  /** No caption plan, a burn that did not work, or already burned again: a person looks. */
+  | { state: 'not_possible'; reason: string }
+  /** A burn holds the record, or the write lost a race. Nothing was changed. */
+  | { state: 'busy' }
+
+/**
+ * ENG-2267: after the ad check fails on captions, the caption step is fixed and the same video is
+ * burned again. The fix is written into the record first (the spoken lines that had no caption are
+ * added), then the record goes back to `pending` and the caption job burns it from the stored
+ * original. Only a `ready` record with a captioned file moves (a `failed` burn failed for a reason a
+ * second burn would meet again), by a write conditional on that status and no claim token, so a burn
+ * in progress is never touched. The first captioned file stays the one played until the new one is
+ * ready, and comes back if the re-burn fails. No new video, no charge.
+ */
+export async function requeueAdCaptions(
+  client: SupabaseClient,
+  publisherId: string,
+  generationId: string,
+): Promise<CaptionRequeue> {
+  const row = await loadRow(client, generationId)
+  if (!row || row.publisher_id !== publisherId) return { state: 'not_possible', reason: 'the video was not found' }
+  const record = readCaptionRecord(row.options)
+  if (!record) return { state: 'not_possible', reason: 'the video has no caption plan' }
+  if (record.status === 'pending' || record.status === 'burning') return { state: 'busy' }
+  if (record.status === 'failed') {
+    return { state: 'not_possible', reason: `the caption burn did not work (${record.failure ?? 'no reason saved'})` }
+  }
+  if ((record.reburns ?? 0) >= MAX_CAPTION_REBURNS) return { state: 'not_possible', reason: 'the captions were already burned again once' }
+  if (row.reupload_status !== REUPLOAD_COMPLETED || !ownedCaptionPath(record.originalStoragePath) || !ownedCaptionPath(record.captionedStoragePath)) {
+    return { state: 'not_possible', reason: 'the uncaptioned original is not on record' }
+  }
+  const beats = captionBeatsWithSpeech(record.beats, record.spoken ?? [])
+  const added = beats.length - record.beats.length
+  if (added === 0) return { state: 'unchanged' }
+  const next: AdCaptionRecord = {
+    ...record,
+    status: 'pending',
+    beats,
+    reburns: (record.reburns ?? 0) + 1,
+    claimedAt: undefined,
+    token: undefined,
+    failure: undefined,
+    reburnFailure: undefined,
+    replacedCaptionedStoragePath: record.captionedStoragePath,
+    replacedCaptionedVideoUrl: record.captionedVideoUrl,
+    captionedStoragePath: undefined,
+    captionedVideoUrl: undefined,
+  }
+  const moved = await writeRecord(client, row.id, row.options, next, 'ready', {}, REUPLOAD_COMPLETED)
+  return moved ? { state: 'queued', beats, added } : { state: 'busy' }
+}
+
+/**
+ * The record a burn that did not finish leaves. ENG-2267: a failed RE-burn goes back to the captioned
+ * file it was replacing (the row's file never moved off it), so the ad keeps its first captions.
+ */
+function unfinishedRecord(record: AdCaptionRecord, row: Pick<CaptionRow, 'storage_path'>, failure: string): AdCaptionRecord {
+  if (record.replacedCaptionedStoragePath && record.replacedCaptionedVideoUrl) {
+    return {
+      ...record,
+      status: 'ready',
+      claimedAt: undefined,
+      token: undefined,
+      failure: undefined,
+      reburnFailure: failure.slice(0, 180),
+      captionedStoragePath: record.replacedCaptionedStoragePath,
+      captionedVideoUrl: record.replacedCaptionedVideoUrl,
+      replacedCaptionedStoragePath: undefined,
+      replacedCaptionedVideoUrl: undefined,
+    }
+  }
+  return {
+    ...record,
+    status: 'failed',
+    claimedAt: undefined,
+    token: undefined,
+    originalStoragePath: record.originalStoragePath ?? row.storage_path ?? undefined,
+    failure: failure.slice(0, 180),
+  }
+}
+
 export async function saveAdCaptionPlan(
   client: SupabaseClient,
   publisherId: string,
   generationId: string,
   beats: readonly AdCaptionBeat[],
   meta?: CaptionBurnMeta,
-  extra: { endCard?: AdEndCard; adPlanId?: string; noEndCard?: boolean } = {},
+  extra: { endCard?: AdEndCard; adPlanId?: string; noEndCard?: boolean; spoken?: readonly AdCaptionBeat[]; keepPending?: boolean } = {},
 ): Promise<void> {
   if (beats.length === 0) return
   const card = extra.noEndCard ? null : readEndCard(extra.endCard)
@@ -743,11 +907,14 @@ export async function saveAdCaptionPlan(
   if (row.publisher_id !== publisherId) return
   const existing = readCaptionRecord(row.options)
   if (existing?.status === 'ready' || existing?.status === 'burning') return
+  // ENG-2341: a replayed start keeps the lines the video was made with (a spoken line is in its sound).
+  if (extra.keepPending && existing?.status === 'pending') return
   const record: AdCaptionRecord = {
     status: 'pending',
     beats: [...beats],
     ...(card ? { endCard: card } : {}),
     ...(extra.noEndCard ? { noEndCard: true as const } : {}),
+    ...(extra.spoken && extra.spoken.length > 0 ? { spoken: [...extra.spoken] } : {}),
     ...(meta
       ? { captionStyle: meta.captionStyle, hookCaptionStyle: meta.hookCaptionStyle, placement: meta.placement }
       : {}),
@@ -961,9 +1128,16 @@ export async function localSpeechWords(mediaPath: string): Promise<SpeechWord[] 
 }
 
 /** `untilSec`: the held end card's end, so the sound is padded with silence to it. */
-type EncodePlan = { filterArgs: string[]; extraInputs: string[]; untilSec: number | null }
+type EncodePlan = {
+  filterArgs: string[]
+  extraInputs: string[]
+  untilSec: number | null
+  /** ENG-2322: the same encode without the logo's outline, run when the outlined one fails. */
+  plain?: EncodePlan
+}
 
 async function assEncodePlan(
+  binary: string,
   dir: string,
   record: AdCaptionRecord,
   look: AdCaptionLook,
@@ -988,15 +1162,26 @@ async function assEncodePlan(
   const logoPath = join(dir, `logo.${logoType}`)
   await writeFile(logoPath, look.logo)
   const box = END_CARD_LOGO_BOX
-  const graph = [
-    `[0:v]${captions}[cap]`,
-    `[1:v]scale=w=${box.width}:h=${box.height}:force_original_aspect_ratio=decrease[logo]`,
-    `[cap][logo]overlay=x=(W-w)/2:y=${box.top}+(${box.height}-h)/2:enable='gte(t\\,${endCard.startSec.toFixed(2)})'[out]`,
-  ].join(';')
-  return {
-    filterArgs: ['-filter_complex', graph, '-map', '[out]', '-map', '0:a?'],
-    extraInputs: ['-i', logoPath],
+  const fit = `scale=w=${box.width}:h=${box.height}:force_original_aspect_ratio=decrease`
+  const place = `overlay=x=(W-w)/2:y=${box.top}+(${box.height}-h)/2:enable='gte(t\\,${endCard.startSec.toFixed(2)})'`
+  // ENG-2322: a dark logo on a dark card gets a white outline, laid under it.
+  const outlinePath = join(dir, 'logo-outline.pam')
+  const outlined = await writeLogoOutline(binary, logoPath, fit, look.boxHex, outlinePath)
+  const withLogo = (extraInputs: string[], ...steps: string[]): EncodePlan => ({
+    filterArgs: ['-filter_complex', [`[0:v]${captions}[cap]`, ...steps].join(';'), '-map', '[out]', '-map', '0:a?'],
+    extraInputs,
     untilSec: endCard.startSec + END_CARD_SECONDS,
+  })
+  const plain = withLogo(['-i', logoPath], `[1:v]${fit}[logo]`, `[cap][logo]${place}[out]`)
+  if (!outlined) return plain
+  return {
+    ...withLogo(
+      ['-i', logoPath, '-i', outlinePath],
+      `[1:v]${cleanEdgeScale(fit)}[logo]`,
+      `[cap][2:v]${place}[lit]`,
+      `[lit][logo]${place}[out]`,
+    ),
+    plain,
   }
 }
 
@@ -1048,8 +1233,20 @@ export async function renderCaptionedClip(
     if (!filter) throw new Error('no caption text')
     plan = { filterArgs: ['-vf', `${PHONE_SCALE},${filter}`], extraInputs: [], untilSec: null }
   } else {
-    plan = await assEncodePlan(dir, record, await loadLook(), probe, options)
+    plan = await assEncodePlan(binary, dir, record, await loadLook(), probe, options)
   }
+  try {
+    await encodeClip(binary, source, dest, plan, probe.hasAudio)
+  } catch (error) {
+    // A run out of time is not repeated: two of them do not fit in the caption route.
+    const timedOut = error instanceof Error && 'killed' in error && error.killed === true
+    if (!plan.plain || timedOut) throw error
+    console.warn('[ad-captions] encode failed; run once more without the logo outline', error instanceof Error ? error.message : error)
+    await encodeClip(binary, source, dest, plan.plain, probe.hasAudio)
+  }
+}
+
+async function encodeClip(binary: string, source: string, dest: string, plan: EncodePlan, hasAudio: boolean): Promise<void> {
   const args = [
     '-hide_banner', '-loglevel', 'error', '-y',
     '-i', source,
@@ -1058,7 +1255,7 @@ export async function renderCaptionedClip(
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-pix_fmt', 'yuv420p',
   ]
   // The held end card is longer than the sound: pad the sound with silence to the video's end.
-  const audio = plan.untilSec && probe.hasAudio ? ['-af', `apad=whole_dur=${plan.untilSec.toFixed(2)}`] : []
+  const audio = plan.untilSec && hasAudio ? ['-af', `apad=whole_dur=${plan.untilSec.toFixed(2)}`] : []
   const tail = ['-movflags', '+faststart', dest]
   try {
     await execFileAsync(binary, [...args, ...audio, '-c:a', 'aac', '-b:a', '128k', ...tail], { timeout: CAPTION_FFMPEG_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 })
@@ -1145,6 +1342,15 @@ async function pointCardAtCaptions(
       fromUrl: record.originalVideoUrl,
       toUrl: record.captionedVideoUrl,
     })
+    // ENG-2267: after a re-burn, a card holding the first captioned file moves to the new one.
+    if (record.replacedCaptionedVideoUrl && record.replacedCaptionedVideoUrl !== record.captionedVideoUrl) {
+      await pointFeedCardAtFile(client, {
+        generationId,
+        workspaceId,
+        fromUrl: record.replacedCaptionedVideoUrl,
+        toUrl: record.captionedVideoUrl,
+      })
+    }
   } catch (error) {
     console.error('[ad-captions] card still has the uncaptioned file', generationId, error instanceof Error ? error.message : error)
   }
@@ -1156,14 +1362,7 @@ async function markFailed(
   record: AdCaptionRecord,
   failure: string,
 ): Promise<void> {
-  const next: AdCaptionRecord = {
-    ...record,
-    status: 'failed',
-    claimedAt: undefined,
-    token: undefined,
-    originalStoragePath: record.originalStoragePath ?? row.storage_path ?? undefined,
-    failure: failure.slice(0, 180),
-  }
+  const next = unfinishedRecord(record, row, failure)
   await writeRecord(client, row.id, row.options, next, 'burning', {
     token: record.token,
     claimedAt: record.claimedAt,
@@ -1187,14 +1386,7 @@ export async function burnStoredAdCaptions(
   const hasFile = Boolean(row.storage_path?.trim())
   const decision = captionDecision(record, nowMs, hasFile)
   if (decision.action === 'expire' && record) {
-    const expired: AdCaptionRecord = {
-      ...record,
-      status: 'failed',
-      claimedAt: undefined,
-      token: undefined,
-      originalStoragePath: record.originalStoragePath ?? row.storage_path ?? undefined,
-      failure: 'caption burn did not finish',
-    }
+    const expired = unfinishedRecord(record, row, 'caption burn did not finish')
     const marked = await writeRecord(client, row.id, row.options, expired, 'burning', {
       token: record.token,
       claimedAt: record.claimedAt,
@@ -1240,7 +1432,9 @@ export async function burnStoredAdCaptions(
   if (!won) return { state: 'busy' }
   const held = { ...row, options: withRecord(row.options, burning) }
   try {
-    const burned = await drawCaptions(ffmpeg, client, held, burning)
+    // ENG-2267: a re-burn reads the uncaptioned original, never the file that already has captions on it.
+    const source = ownedCaptionPath(record.originalStoragePath) ?? row.storage_path
+    const burned = await drawCaptions(ffmpeg, client, { ...held, storage_path: source }, burning)
     const ready = await publishCaption(client, held, burning, burned)
     await pointCardAtCaptions(client, row.id, ready.workspaceId, ready.record)
     return { state: 'ready', videoUrl: ready.record.captionedVideoUrl }

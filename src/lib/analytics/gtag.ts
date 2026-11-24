@@ -109,6 +109,8 @@ export function contactMethodForHref(href: string | null | undefined): 'email' |
 declare global {
   interface Window {
     dataLayer?: unknown[]
+    /** Set by gtag.js, keyed by measurement id, once the tag has loaded. */
+    google_tag_manager?: Record<string, unknown>
   }
 }
 
@@ -127,6 +129,29 @@ export function trackEvent(
 ): void {
   if (typeof window === 'undefined') return
   gtag('event', name, params)
+}
+
+/** How long the tag gets to take the event in, before it is told to send. */
+const FLUSH_AFTER_MS = 50
+/** How long a page waits before leaving the site, so a phone connection can deliver the event. */
+export const LEAVE_WAIT_MS = 800
+
+/**
+ * ENG-2252: for an event sent right before leaving the site. On 24 Nov `begin_checkout` never reached GA
+ * from a phone that went to Stripe at once, while the same visit's other events did. The tag keeps events
+ * for about 5 seconds unless the page is being hidden, so a plain wait sends nothing: the page tells it
+ * that it is leaving, then waits for the request to go out. Only when the tag has loaded: with none (a
+ * blocker, a preview), nothing is being sent.
+ */
+export async function trackEventBeforeLeaving(
+  name: AnalyticsEventName,
+  params: Record<string, string | number | boolean> = {},
+): Promise<void> {
+  trackEvent(name, params)
+  if (typeof window === 'undefined' || !window.google_tag_manager?.[GA_MEASUREMENT_ID]) return
+  await new Promise((resolve) => setTimeout(resolve, FLUSH_AFTER_MS))
+  window.dispatchEvent(new Event('pagehide'))
+  await new Promise((resolve) => setTimeout(resolve, LEAVE_WAIT_MS - FLUSH_AFTER_MS))
 }
 
 /**

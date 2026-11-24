@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  asksForNoOnScreenText,
   briefFromInstruction,
   instructionBriefSystemPrompt,
   instructionBriefUserPrompt,
@@ -156,5 +157,100 @@ describe('ENG-2303 the instruction\'s caption request', () => {
       .resolves.toEqual({ ok: false, reason: 'call_failed' })
     await expect(briefFromInstruction(STEM_AND_SUNDAY, { call: async () => 'no json' })).resolves.toEqual({ ok: false, reason: 'no_json' })
     quiet.mockRestore()
+  })
+})
+
+describe('ENG-2341 a Reel\'s on-screen lines', () => {
+  const CAMP = 'Organic Reel for the Everflask Trail Bottle. Only gloved hands. '
+    + 'On-screen lines: open with "Pour it at camp." Then “A press-on lid that stops spills.” Then "Keep the cap on and it holds its temperature." '
+    + 'Send line, word for word: "Save it or send it to someone."'
+  const LINES = ['Pour it at camp.', 'A press-on lid that stops spills.', 'Keep the cap on and it holds its temperature.']
+  const read = async (reply: unknown, instruction = CAMP, mode: 'reel' | 'ad' = 'reel') => {
+    const result = await briefFromInstruction(instruction, { mode, call: async () => JSON.stringify(reply) })
+    if (!result.ok) throw new Error(result.reason)
+    return result.brief
+  }
+
+  it('keeps the operator\'s lines in order, word for word', async () => {
+    expect(await read({ onScreen: LINES, send: 'Save it or send it to someone.' })).toEqual({ onScreen: LINES, send: 'Save it or send it to someone.' })
+  })
+
+  it('keeps the operator\'s capitals and punctuation, whatever the model does to them', async () => {
+    expect((await read({ onScreen: ['Pour it at camp', 'iphone, then ipad'] }, 'On-screen lines: "pour it at camp..." then "iPhone, then iPad."')).onScreen)
+      .toEqual(['pour it at camp...', 'iPhone, then iPad.'])
+  })
+
+  it('drops a line the operator did not quote, the send line, the caption\'s ending, a never item, a repeat, and one that is too long', async () => {
+    const long = `${'A very long line '.repeat(9)}end.`
+    const brief = await read({
+      onScreen: ['Pour it anywhere.', 'camp', 'Save it or send it to someone.', 'Pour it at camp.', 'pour it at camp', 'A press-on lid that stops spills. Then Keep the cap on and it holds its temperature.'],
+      send: 'Save it or send it to someone.',
+    })
+    expect(brief.onScreen).toEqual(['Pour it at camp.'])
+    expect((await read({ onScreen: [long] }, `${CAMP} Then "${long}"`)).onScreen).toBeUndefined()
+    expect((await read({ onScreen: ['Caption: pour it'] }, '"Caption: pour it"')).onScreen).toBeUndefined()
+    expect((await read({ onScreen: ['Sift the matcha'] }, 'Shots: Sift the matcha, then whisk.')).onScreen).toBeUndefined()
+    const caption = { rules: 'One line.', ending: 'See you Sunday.' }
+    expect((await read({ onScreen: ['See you Sunday.'], caption }, 'Write the caption: one line. End it with "See you Sunday."')).onScreen).toBeUndefined()
+  })
+
+  it('never takes a quote from a sentence that forbids something', async () => {
+    const instruction = 'Only hands. On-screen lines: open with "Pour it at camp."\nNever show or say: "unbreakable", "Shop now", or "Brewed slow, drunk fast". Don\'t write "Amazing." Then "Keep it cold."'
+    const brief = await read({ onScreen: ['Shop now', 'Brewed slow, drunk fast', 'Amazing.', 'Pour it at camp.', 'Keep it cold.'] }, instruction)
+    expect(brief.onScreen).toEqual(['Pour it at camp.', 'Keep it cold.'])
+    for (const said of ['Do not open with "Wait for it."', 'Never start with "Wait for it."', 'Avoid hype like "Wait for it."', 'Never claim "Wait for it."', 'Never use the words "Wait for it."']) {
+      expect((await read({ onScreen: ['Wait for it.'] }, said)).onScreen, said).toBeUndefined()
+    }
+  })
+
+  it('keeps the lines of an operator who insists on them, in any quote style', async () => {
+    const three = ['A bowl.', 'A whisk.', 'A cup.']
+    for (const instruction of [
+      'On-screen lines, word for word, do not change them: "A bowl." "A whisk." "A cup."',
+      'On-screen lines, no capitals or emoji: "A bowl." "A whisk." "A cup."',
+      'Only these lines and no others: "A bowl." "A whisk." "A cup."',
+      'Calm, not loud: open with "A bowl." then "A whisk." then "A cup."',
+      'On-screen lines (do not reword): "A bowl." "A whisk." "A cup."',
+      'Hands only, no faces, open with "A bowl." Then "A whisk." Then "A cup."',
+      'Never show prices, open with "A bowl." then "A whisk." then "A cup."',
+      'No on-screen text other than "A bowl." then "A whisk." then "A cup."',
+      'Put these on screen and do not add emoji: "A bowl." "A whisk." "A cup."',
+      'On-screen lines (don\'t add punctuation): "A bowl." "A whisk." "A cup."',
+      'Use these lines exactly, never use your own: "A bowl." "A whisk." "A cup."',
+      'A 6" pour. On-screen lines: "A bowl." Then "A whisk." Then "A cup."',
+      'On-screen lines: \'A bowl.\' Then \'A whisk.\' Then \'A cup.\'',
+      'On-screen lines: ‘A bowl.’ Then ‘A whisk.’ Then ‘A cup.’',
+    ]) expect((await read({ onScreen: three }, instruction)).onScreen, instruction).toEqual(three)
+    expect((await read({ onScreen: ['wait...', 'slow-down', "You can't pick at it."] }, 'Lines: “wait…” then "slow—down" then \'You can\'t pick at it.\'')).onScreen)
+      .toEqual(['wait…', 'slow—down', "You can't pick at it."])
+  })
+
+  it('an ad has no Reel lines', async () => {
+    expect(await read({ onScreen: LINES }, CAMP, 'ad')).toEqual({})
+  })
+
+  it('reads "no on-screen text" by code, in the ways people write it', () => {
+    for (const said of [
+      'No on-screen text.', 'no on screen text', 'No text on screen; the words go in the caption.', 'Do not burn any captions on the video.',
+      'Without any on-screen words.', 'No burned-in captions.', 'Do not use on-screen text.', 'Don’t use any on-screen text', 'Don\'t put any text on screen',
+      'Never use on-screen text', 'Avoid on-screen text', 'On-screen text: none', 'No text overlays.', 'No overlay text', 'no text at all on screen',
+      'no text or captions on screen', 'A text-free Reel.', 'No on-screen text at all.', 'Hands only, no on-screen text, no faces.', 'No on-screen text or captions',
+      'No on-screen text and no voiceover.', 'No on-screen text or music.', 'No captions or on-screen text.', 'No people, voice or on-screen text.',
+      'No on-screen text - let the visuals speak.', 'No on-screen text: the words go in the caption.', 'No on-screen text (clean look).', 'No on-screen text of any kind',
+      'Do not write any text on screen', 'No text or captions in this Reel', 'No subtitles.', 'No on-screen\ntext.', 'A 15 second Reel with no on-screen text.',
+      'No on-screen text. Send line: "Save it."', 'No on-screen text. Never show or say: "Shop now".', 'No on-screen text in this Reel.', 'Never show captions on the video',
+    ]) expect(asksForNoOnScreenText(`Organic Reel. Hands only. ${said}`), said).toBe(true)
+    for (const said of [
+      '', 'No faces.', 'No prices. On-screen lines in lower case.', 'Never show readable text on jars or labels.', 'No hashtags in the caption.',
+      'No emoji in on-screen text.', 'No more than three on-screen lines.', 'No on-screen text longer than six words.', 'No on-screen text on the first shot.',
+      'No on-screen text saying the price.', 'No on-screen text mentioning prices.', 'No on-screen text like "Shop now".', 'No on-screen words such as hype.',
+      'Do not use on-screen words like hype.', 'No on-screen text over the product.', 'No text on the video cover.', 'No text on the reel\'s first frame.',
+      'No on-screen text other than the hook.', 'No on-screen text besides the hook line.', 'No on-screen text unless it is quoted.',
+      'No on-screen captions, only the hook and the send line.', 'No on-screen text (only the hook).', 'Text-free packaging: never show a label.',
+      'Open on a text-free frame, then the hook.', 'No title on screen, start mid-pour.', 'On-screen text: no prices.', 'First shot: no on-screen text. Then the hook line.', '0-2 s: no on-screen text; from 2 s show the hook.',
+      'Shot 2 (no on-screen text): pour.', 'Opening shot, no on-screen text, then the hook.', 'Keep the last two seconds without on-screen text.',
+      'Never leave a shot with no on-screen text.', 'No on-screen text, hook line only.', 'No on-screen text. Only the hook.', 'On-screen text: white.', 'No prices in the on-screen text.', 'On-screen lines: open with "Pour it at camp."',
+    ]) expect(asksForNoOnScreenText(said), said).toBe(false)
+    expect(asksForNoOnScreenText(undefined)).toBe(false)
   })
 })

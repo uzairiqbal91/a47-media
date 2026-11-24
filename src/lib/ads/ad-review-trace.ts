@@ -6,8 +6,13 @@
 /** The parts of a `plan_ad` plan the checker is given. */
 export interface AdReviewPlan {
   hookLine: string | null
-  shots: Array<{ startSec: number; endSec: number; action: string | null; onScreen: string | null }>
+  /** ENG-2261 — `line` is what the plan has said aloud in that shot, when it has a spoken line. */
+  shots: Array<{ startSec: number; endSec: number; action: string | null; onScreen: string | null; line?: string | null }>
   captions: Array<{ startSec: number; endSec: number; text: string }>
+  /** ENG-2261 — the brand's ad lessons in force when the video is checked. */
+  lessons?: string[]
+  /** ENG-2261 — the brand's bans in force, in plain words ("No emoji in on-screen text"). */
+  bans?: string[]
 }
 
 /** What one run of the checker was given, as saved in `ad_check_runs.input`. */
@@ -21,6 +26,8 @@ export interface AdCheckRunInput {
   lessons: string[]
   /** Product photos it compared against. None are passed to the checker in version 2. */
   productPhotos: string[]
+  /** ENG-2264 — the shared "never" list in force (ENG-2006). Left out: none was given. */
+  neverList?: string[]
   /** The exact user message sent with the video. */
   userText: string
   /** ENG-2015 — the close-together frames sent with the video for visual quality. Null: none. */
@@ -33,6 +40,16 @@ type Rec = Record<string, unknown>
 const rec = (v: unknown): Rec | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Rec) : null)
 const text = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null)
 const fin = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+
+/**
+ * ENG-2261 — a source ad's shots keep the recipe's `{hook}`, `{product}`, `{offer}` and `{cta}` slots.
+ * They are filled from the brief, so the checker reads what the ad was meant to say. A slot the brief
+ * leaves empty stays as it was.
+ */
+export function fillPlanSlots(value: string | null, brief: Rec | null): string | null {
+  if (!value) return value
+  return value.replace(/\{(hook|product|offer|cta)\}/g, (slot, key: string) => text(brief?.[key]) ?? slot)
+}
 
 /**
  * The hook line, shots and captions from a saved `ad_test_videos.plan` (the ENG-1959 shape:
@@ -49,7 +66,7 @@ export function planForReview(saved: unknown): AdReviewPlan | null {
     const startSec = fin(r?.startSec)
     const endSec = fin(r?.endSec)
     if (!r || startSec == null || endSec == null) return []
-    return [{ startSec, endSec, action: text(r.action), onScreen: text(r.onScreen) }]
+    return [{ startSec, endSec, action: fillPlanSlots(text(r.action), brief), onScreen: fillPlanSlots(text(r.onScreen), brief) }]
   })
   const captions = (Array.isArray(plan?.captions) ? plan.captions : []).flatMap((c) => {
     const r = rec(c)
@@ -115,6 +132,7 @@ export function parseRunInput(value: unknown): AdCheckRunInput | null {
       : null,
     lessons: Array.isArray(r.lessons) ? r.lessons.filter((l): l is string => typeof l === 'string') : [],
     productPhotos: Array.isArray(r.productPhotos) ? r.productPhotos.filter((l): l is string => typeof l === 'string') : [],
+    ...(Array.isArray(r.neverList) ? { neverList: r.neverList.filter((l): l is string => typeof l === 'string') } : {}),
     userText: text(r.userText) ?? '',
     motion: motionOf(r.motion),
     ...(r.mode === 'reel' ? { mode: 'reel' as const } : {}),

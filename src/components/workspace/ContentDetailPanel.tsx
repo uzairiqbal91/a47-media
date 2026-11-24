@@ -279,6 +279,8 @@ interface ContentDetail {
   formatName: string
   formatCategory: string
   reviewStatus: string
+  /** Posts of this piece, a completed one can't have its caption edited any more. */
+  socialPosts?: Array<{ status: string }>
   rejectionReason: string | null
   content: unknown
   carouselCopy: { slides?: DetailSlide[]; caption?: string; style_contract?: unknown; own_copy_claims?: unknown } | null
@@ -823,6 +825,11 @@ function DetailBody({
         // ENG-708 — a Graphic is one painted picture with no slide copy to reconstruct; the
         // Canva/PPTX export would OCR words that are not carousel copy. The server refuses too.
         exportEnabled={detail.formatName !== 'Graphic'}
+        captionEditedAtPublish={
+          canReview && !viewOnly
+          && ['draft', 'pending_review', 'approved'].includes(detail.reviewStatus)
+          && !detail.socialPosts?.some((post) => post.status === 'completed')
+        }
         readOnly={viewOnly}
         style={viewOnly ? undefined : (
           <PieceStyleBlock
@@ -1421,6 +1428,7 @@ function CarouselDetail({
   exportEnabled = true,
   decision,
   style,
+  captionEditedAtPublish = false,
   readOnly = false,
 }: {
   contentId: string
@@ -1455,6 +1463,8 @@ function CarouselDetail({
   decision?: ReactNode
   /** ENG-1561 — the "Style" block (set in use, why, switch), above the decision. */
   style?: ReactNode
+  /** ENG-2325 — this viewer can still publish the piece, where its caption is edited. */
+  captionEditedAtPublish?: boolean
   /** ENG-930 — hide render, edit, and export for an external viewer. */
   readOnly?: boolean
 }) {
@@ -1943,6 +1953,10 @@ function CarouselDetail({
                   </span>
                 )}
               </div>
+              {/* ENG-2325 — the caption is edited in the post box behind Publish, not here. */}
+              {caption && captionEditedAtPublish && (
+                <p className="text-xs text-muted-foreground">You can edit this caption when you publish.</p>
+              )}
             </div>
           )}
           {ownCopyFigures.length > 0 && (

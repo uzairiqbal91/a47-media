@@ -4,8 +4,14 @@
  *
  * Nine checks are judged by the video model in ONE call (brand look, hook, offer, call to action,
  * captions, since ENG-2015 payoff, audio quality and visual quality, and since ENG-2135 caption
- * accuracy: the captions match the spoken words and show while they are said). Length is measured, never
- * judged: the file's own duration against the platform's range.
+ * accuracy: the captions match the spoken words and show while they are said, and since ENG-2260 product
+ * match: the product on screen against its product photo). Length is measured, never judged: the
+ * file's own duration against the platform's range.
+ * Product match is skipped, never guessed, when no product photo is given (`ad-review-product.ts`).
+ * Since ENG-2261, on-plan judges the video against its saved plan (`ad-review-plan.ts`): the hook line,
+ * the shots, and the brand's lessons and bans. It is skipped, never guessed, when there is no plan.
+ * Since ENG-2262, feels native warns when the video looks like every other AI ad (plastic skin, a
+ * glossy stock look). It never fails the ad.
  * Visual quality (AI-video mistakes) also gets close-together frames ("motion sheets",
  * `ad-review-frames.ts`) in the same call, because the model looks at about one frame a second.
  * Sound is measured too (ENG-1960): a file with no audio track is told so, and any reason that still
@@ -47,7 +53,9 @@ import {
   COMMENT_KEYWORD_FAILS,
   LOOP_FAILS,
   PACING_FAILS,
+  ON_PLAN_FAILS,
   PAYOFF_FAILS,
+  PRODUCT_MATCH_FAILS,
   PROMISE_FAILS,
   REEL_CHECK_IDS,
   REEL_LENGTH_FAILS,
@@ -58,6 +66,7 @@ import {
   type ReelCheckId,
 } from './ad-review-checks'
 import { makeMotionSheets, motionSheetLabel, type MotionSheets } from './ad-review-frames'
+import type { ProductPhoto } from './ad-review-product'
 import { REEL_DURATION_MAX, REEL_DURATION_MIN, type AdMode } from './ad-templates'
 
 import type { AdReviewPlan } from './ad-review-trace'
@@ -66,7 +75,9 @@ export {
   AD_CHECK_IDS,
   AD_CHECK_VERSION,
   CAPTION_MATCH_FAILS,
+  ON_PLAN_FAILS,
   PAYOFF_FAILS,
+  PRODUCT_MATCH_FAILS,
   REEL_CHECK_IDS,
   VISUAL_FAILS,
   type AdCheckId,
@@ -122,7 +133,7 @@ export interface AdCheckResult {
   at?: string
   /** ENG-2015 — for a warning, why it is not a fail. */
   whyNotFail?: string
-  /** ENG-2015 — visual quality: each AI-video mistake, with its second. */
+  /** ENG-2015 — visual quality (and ENG-2260 product match): each mistake, with its second. */
   issues?: Array<{ at: string; what: string }>
 }
 
@@ -146,6 +157,8 @@ export interface AdReview {
   attempts: number
   /** ENG-2015 — the close-together frames sent with the video. Null when none were made. */
   motion?: { fps: number; sheets: number } | null
+  /** ENG-2260 — how many product photos the video was compared against. Left out: none were given. */
+  productPhotos?: number
 }
 
 /** ENG-2037 — a Reel's result: the same shape as an ad's, with the Reel checks. */
@@ -204,6 +217,57 @@ const captionMatchReply = z
   .optional()
   .catch(undefined)
 
+// ENG-2260. Optional: a missing or odd answer skips this check, it never throws the other answers away.
+const productMatchReply = z
+  .object({
+    verdict: z.enum(['pass', 'fail', 'skip']),
+    reason: z.string().min(1).max(400),
+    at: atField,
+    issues: visualReply.shape.issues,
+  })
+  .optional()
+  .catch(undefined)
+
+// ENG-2261. Optional: a missing or odd answer skips this check, it never throws the other answers away.
+export const ON_PLAN_KINDS = ['hook', 'ban', 'shot', 'lesson'] as const
+const onPlanReply = z
+  .object({
+    verdict: z.enum(['pass', 'warn', 'fail', 'skip']),
+    reason: z.string().min(1).max(400),
+    at: atField,
+    issues: z
+      .array(z.object({
+        kind: z.enum(ON_PLAN_KINDS),
+        at: z.string().max(40).catch(''),
+        what: z.string().min(1).max(300),
+      }))
+      .max(8)
+      .optional()
+      .catch(undefined),
+  })
+  .optional()
+  .catch(undefined)
+
+// ENG-2262. Optional: a missing or odd answer skips this check, it never throws the other answers away.
+export const NATIVE_SIGNS = ['skin', 'stock', 'generic'] as const
+const nativeReply = z
+  .object({
+    verdict: z.enum(['pass', 'warn', 'fail']),
+    reason: z.string().min(1).max(400),
+    at: atField,
+    signs: z
+      .array(z.object({
+        kind: z.enum(NATIVE_SIGNS),
+        at: z.string().max(40).catch(''),
+        what: z.string().min(1).max(300),
+      }))
+      .max(6)
+      .optional()
+      .catch(undefined),
+  })
+  .optional()
+  .catch(undefined)
+
 export const adReviewReplySchema = z.object({
   brand: judgedCheck,
   hook: judgedCheck,
@@ -214,6 +278,9 @@ export const adReviewReplySchema = z.object({
   visual: visualReply,
   audio: audioReply,
   caption_match: captionMatchReply,
+  product_match: productMatchReply,
+  on_plan: onPlanReply,
+  native: nativeReply,
 })
 export type AdReviewReply = z.infer<typeof adReviewReplySchema>
 
@@ -336,6 +403,59 @@ export const CAPTION_MATCH_RULE = `- caption_match: do the captions on screen sa
   pass when every caption matches its spoken words and appears with those words, not before them.
   "at" is the worst mismatch ("0:04-0:06"). Leave "caption" and "heard" empty on a pass or a skip.`
 
+/**
+ * ENG-2260 — product match, ad question only. It compares the video with the PRODUCT PHOTO pictures;
+ * a change from one moment of the video to the next is visual quality's job.
+ */
+export const PRODUCT_MATCH_RULE = `- product_match: does the product in the video look like the real product in the PRODUCT PHOTO
+  pictures? "verdict" is pass, fail or skip. Compare the product each time it is clearly on screen
+  with the photos: the text on its label, the logo, its shape and its colours.
+  fail when one of those clearly differs from the photos: a label that says other words or is
+  misspelled, a different or missing logo, a different shape or kind of package, or a different colour.
+  Do not flag light, shadow, angle, motion blur, a partial or distant view, a hand covering part of it,
+  or text too small or blurred to read: flag only what you can see and point to.
+  A photo that shows no product (a person, a face, a room) is not a product photo: ignore it.
+  skip when there are no PRODUCT PHOTO pictures, when none of them shows a product, or when the
+  product never appears clearly in the video.
+  List each difference in "issues" as {"at":"0:04","what":"..."}: "what" is one plain sentence naming
+  the shot and what differs ("in shot 2 the label reads STRADE, the photo says Stride"). At most 5.
+  issues is empty on a pass or a skip.`
+
+/**
+ * ENG-2261 — on-plan, ad question only. Here the PLAN block is what the video is judged against; for
+ * every other check it stays context only.
+ */
+export const ON_PLAN_RULE = `- on_plan: did the video follow its PLAN block? This is the one check judged against the plan.
+  "verdict" is pass, warn, fail or skip. skip when there is no PLAN block. Otherwise look for these, and list each one you find in "issues" as
+  {"kind":"hook","at":"0:00-0:03","what":"..."}:
+  kind "hook": the plan's hook line is not said in the first 3 seconds in the same or nearly the same
+  words, or, when nobody speaks, not shown on screen then. A different opening line, or none, counts.
+  kind "ban": something the plan's BANS forbid is on screen or said. Name it and where.
+  kind "shot": a planned shot is missing, or happens more than about 2 seconds away from its planned
+  time. A different camera angle, a small shift in timing, or wording that keeps the meaning is fine.
+  kind "lesson": a LESSON in the plan is clearly not followed.
+  "what" is one plain sentence naming the shot and what differs. At most 6. issues is empty on a pass.
+  verdict is fail when any issue is a hook or a ban, warn when there are only shot or lesson issues,
+  pass when there are none.`
+
+/**
+ * ENG-2262 — feels native, ad question only. It asks for signs a viewer would point at, not a taste
+ * score, so the answer holds run to run. Creator-style footage passes on purpose: that is native.
+ */
+export const NATIVE_RULE = `- native: would a viewer scrolling their feed take this for something a real person filmed, or does
+  it look like every other AI ad? "verdict" is pass or warn; this check never fails. warn only for a
+  sign you can see and point to, listed in "signs" as {"kind":"skin","at":"0:04","what":"..."}:
+  kind "skin": skin that looks plastic, waxy, airbrushed or poreless, like a doll or a render.
+  kind "stock": a glossy stock-footage or TV-commercial look: everything spotless and perfectly lit,
+  the product gleaming on a seamless backdrop, slow glossy pans, nothing that looks lived in.
+  kind "generic": the scene feels like every other AI ad: a posed model with a fixed smile, a generic
+  luxury setting, or a look you could swap onto any product.
+  Phone-style footage, a person talking to a selfie camera, hands at a real counter, natural light,
+  clutter and imperfect framing are native: pass them. A clean, well-lit product shot on its own is
+  not a sign, nor is slow motion, a dark moody setting or a styled tabletop. A sign must be clear and
+  last a whole shot, not one moment. When you are unsure, pass. "what" is one plain sentence naming
+  the shot and what looks fake. At most 4. signs is empty on a pass.`
+
 const PLAN_AND_FORMAT = `A PLAN block, when there is one, says what the ad was meant to show. It helps you find the hook and
 the promised reward; judge what the video actually shows and plays, never the plan.
 For caption_match, the plan's captions are only what was meant to be burned in: compare the captions
@@ -347,7 +467,7 @@ const SHARED_JSON_TAIL = `"captions":{"pass":true,"reason":"...","at":""},"payof
 
 export const AD_REVIEW_SYSTEM = `You review short vertical video ads before a person sees them.
 ${SOUND_RULE}
-${reasonRule('nine')}
+${reasonRule('twelve')}
 
 ${BRAND_RULE}
 - hook: something in the first 3 seconds grabs attention: a bold claim or question, on-screen text,
@@ -361,9 +481,12 @@ ${PAYOFF_RULE}
 ${AUDIO_RULE}
 ${VISUAL_RULE}
 ${CAPTION_MATCH_RULE}
+${PRODUCT_MATCH_RULE}
+${ON_PLAN_RULE}
+${NATIVE_RULE}
 
 ${PLAN_AND_FORMAT}
-{"brand":{"pass":true,"reason":"...","at":""},"hook":{"pass":true,"reason":"...","at":"0:00-0:03"},"offer":{"pass":true,"reason":"...","at":""},"cta":{"pass":true,"reason":"...","at":""},${SHARED_JSON_TAIL}`
+{"brand":{"pass":true,"reason":"...","at":""},"hook":{"pass":true,"reason":"...","at":"0:00-0:03"},"offer":{"pass":true,"reason":"...","at":""},"cta":{"pass":true,"reason":"...","at":""},"product_match":{"verdict":"fail","reason":"...","at":"0:05","issues":[{"at":"0:05","what":"..."}]},"on_plan":{"verdict":"warn","reason":"...","at":"0:06","issues":[{"kind":"shot","at":"0:06","what":"..."}]},"native":{"verdict":"warn","reason":"...","at":"0:02","signs":[{"kind":"skin","at":"0:02","what":"..."}]},${SHARED_JSON_TAIL}`
 
 /** A short fingerprint of the question wording, stored with every result and trace. */
 export const AD_REVIEW_PROMPT_HASH = createHash('sha256').update(AD_REVIEW_SYSTEM).digest('hex').slice(0, 12)
@@ -566,6 +689,8 @@ export interface ReviewAdVideoParams {
   plan?: AdReviewPlan | null
   /** Tests inject the close-together frames. Production makes them with ffmpeg; null skips them. */
   motionSheets?: (path: string, durationSeconds: number) => Promise<MotionSheets | null>
+  /** ENG-2260 — the product photos for product match (`loadProductPhotos`). None: product match is skipped. */
+  productPhotos?: ProductPhoto[] | null
 }
 
 const PLAN_LINES_MAX = 12
@@ -578,10 +703,17 @@ export function adReviewPlanBlock(plan: AdReviewPlan | null | undefined): string
   const lines: string[] = []
   if (plan.hookLine) lines.push(`Hook line: ${clip(plan.hookLine)}`)
   for (const [i, s] of plan.shots.slice(0, PLAN_LINES_MAX).entries()) {
-    const parts = [s.action ? clip(s.action) : null, s.onScreen ? `on screen: ${clip(s.onScreen)}` : null].filter(Boolean)
+    const parts = [
+      s.action ? clip(s.action) : null,
+      s.line ? `said: ${clip(s.line)}` : null,
+      s.onScreen ? `on screen: ${clip(s.onScreen)}` : null,
+    ].filter(Boolean)
     lines.push(`Shot ${i + 1}, ${sec(s.startSec)}–${sec(s.endSec)}: ${parts.join('; ') || 'no description'}`)
   }
   for (const c of plan.captions.slice(0, PLAN_LINES_MAX)) lines.push(`Caption ${sec(c.startSec)}–${sec(c.endSec)}: ${clip(c.text)}`)
+  // ENG-2261 — what on-plan also judges. Only listed when there are any.
+  for (const lesson of (plan.lessons ?? []).slice(0, PLAN_LINES_MAX)) lines.push(`LESSON: ${clip(lesson)}`)
+  for (const ban of (plan.bans ?? []).slice(0, PLAN_LINES_MAX)) lines.push(`BANS: ${clip(ban)}`)
   return lines.length ? `PLAN (what the ad was meant to show):\n${lines.join('\n')}` : ''
 }
 
@@ -596,6 +728,8 @@ export function adReviewUserText(params: {
   motion?: { fps: number; sheets: number } | null
   /** ENG-2037 — `reel` names the Reel checks in the no-sound note. Ad text is unchanged. */
   mode?: AdMode
+  /** ENG-2260 — how many product photos follow the motion sheets. Ad mode only. */
+  productPhotos?: number
 }): string {
   return [
     adReviewBrandBlock(params.brand),
@@ -603,6 +737,7 @@ export function adReviewUserText(params: {
     params.durationSeconds != null ? `The video is ${params.durationSeconds.toFixed(1)} seconds long.` : '',
     soundFact(params.hasAudio, params.mode),
     motionFact(params.motion),
+    params.mode === 'reel' ? '' : productFact(params.productPhotos ?? 0),
     adReviewPlanBlock(params.plan),
   ].filter(Boolean).join('\n')
 }
@@ -612,6 +747,11 @@ function motionFact(motion: { fps: number; sheets: number } | null | undefined):
     return 'MOTION SHEETS: none were made. Judge visual quality from the video alone.'
   }
   return `MOTION SHEETS: ${motion.sheets} picture(s) above, after the video, each with 8 frames taken ${motion.fps} times a second. Use them for the visual check.`
+}
+
+function productFact(count: number): string {
+  if (count === 0) return 'PRODUCT PHOTOS: none were given. Answer product_match with "skip".'
+  return `PRODUCT PHOTOS: ${count} picture(s) above, after the motion sheets, each labelled PRODUCT PHOTO. Use them for product_match.`
 }
 
 export const AD_AUDIO_SILENT: AdCheckResult = {
@@ -670,6 +810,118 @@ export function visualCheck(reply: AdReviewReply['visual'], fails: boolean = VIS
   const check: AdCheckResult = { pass: false, reason, ...(at ? { at } : {}), ...(issues.length ? { issues } : {}) }
   if (fails) return check
   return { ...check, pass: true, status: 'warn', whyNotFail: 'Visual quality is set to warn, not fail.' }
+}
+
+export const PRODUCT_MATCH_NO_PHOTO: AdCheckResult = {
+  pass: true,
+  status: 'skipped',
+  reason: 'Product match was not checked: no product photo was found for this video.',
+}
+
+/**
+ * ENG-2260 product match. Skipped when no photo was given, whatever the model said, and when the model
+ * skipped or gave no answer. A difference fails the ad while `PRODUCT_MATCH_FAILS` is on (the default);
+ * with it off it warns. The reason lists each difference with its second, like visual quality.
+ */
+export function productMatchCheck(
+  reply: AdReviewReply['product_match'],
+  photoCount: number,
+  fails: boolean = PRODUCT_MATCH_FAILS,
+): AdCheckResult {
+  if (photoCount === 0) return PRODUCT_MATCH_NO_PHOTO
+  if (!reply) return { pass: true, status: 'skipped', reason: 'Product match was not checked: the check gave no answer for it.' }
+  if (reply.verdict === 'skip') return { pass: true, status: 'skipped', reason: reply.reason }
+  if (reply.verdict === 'pass') return judged({ pass: true, reason: reply.reason, at: reply.at })
+  const check = visualCheck({ pass: false, reason: reply.reason, at: reply.at, issues: reply.issues }, true)
+  if (fails) return check
+  return { ...check, pass: true, status: 'warn', whyNotFail: 'Product match is set to warn, not fail.' }
+}
+
+export const ON_PLAN_NO_PLAN: AdCheckResult = {
+  pass: true,
+  status: 'skipped',
+  reason: 'On-plan was not checked: this video has no saved plan (it was not made with plan_ad and start_video).',
+}
+
+const ON_PLAN_KIND_LABELS: Record<(typeof ON_PLAN_KINDS)[number], string> = {
+  hook: 'Hook line',
+  ban: 'Ban',
+  shot: 'Shot',
+  lesson: 'Lesson',
+}
+
+/**
+ * ENG-2261 on-plan. Skipped when there is no plan, whatever the model said, and when the model skipped
+ * or gave no answer. The kind of each miss decides, not the model's own verdict: a hook line not said
+ * (or shown) or a broken ban fails the ad while `ON_PLAN_FAILS` is on; shots and lessons only warn.
+ * A verdict with no issue to point to warns, never fails.
+ */
+export function onPlanCheck(
+  reply: AdReviewReply['on_plan'],
+  hasPlan: boolean,
+  fails: boolean = ON_PLAN_FAILS,
+): AdCheckResult {
+  if (!hasPlan) return ON_PLAN_NO_PLAN
+  if (!reply) return { pass: true, status: 'skipped', reason: 'On-plan was not checked: the check gave no answer for it.' }
+  if (reply.verdict === 'skip') return { pass: true, status: 'skipped', reason: reply.reason }
+  const hard = (kind: string) => kind === 'hook' || kind === 'ban'
+  const found = (reply.issues ?? [])
+    .map((i) => ({ kind: i.kind, at: i.at.trim(), what: `${ON_PLAN_KIND_LABELS[i.kind]}: ${i.what.trim().replace(/[.\s]+$/, '')}` }))
+    .sort((a, b) => Number(hard(b.kind)) - Number(hard(a.kind)))
+    .slice(0, 6)
+  if (found.length === 0) {
+    if (reply.verdict === 'pass') return judged({ pass: true, reason: reply.reason, at: reply.at })
+    return { ...judged({ pass: true, reason: reply.reason, at: reply.at }), status: 'warn', whyNotFail: 'No hook line or ban was named, so this only warns.' }
+  }
+  const issues = found.map(({ at, what }) => ({ at, what }))
+  const reason = (issues.length === 1
+    ? `${issues[0].what}.`
+    : `${issues.map((i) => (i.at ? `${i.what} at ${i.at}` : i.what)).join('; ')}.`).slice(0, 600)
+  const at = issues.find((i) => i.at)?.at ?? reply.at?.trim()
+  const check: AdCheckResult = { pass: false, reason, ...(at ? { at } : {}), issues }
+  const failing = found.some((i) => hard(i.kind))
+  if (failing && fails) return check
+  return {
+    ...check,
+    pass: true,
+    status: 'warn',
+    whyNotFail: failing ? 'On-plan is set to warn, not fail.' : 'Only shots or lessons differ from the plan: they warn, they do not fail.',
+  }
+}
+
+const NATIVE_SIGN_LABELS: Record<(typeof NATIVE_SIGNS)[number], string> = {
+  skin: 'Plastic skin',
+  stock: 'Stock look',
+  generic: 'Generic AI ad',
+}
+
+/**
+ * ENG-2262 feels native. It only ever warns, never fails (the ticket: warn only). A warning needs a
+ * sign the model points to; a "warn" or "fail" with none passes, so a vague feeling never shows up.
+ * Skipped when the model gave no answer.
+ */
+export function nativeCheck(reply: AdReviewReply['native']): AdCheckResult {
+  if (!reply) return { pass: true, status: 'skipped', reason: 'Feels native was not checked: the check gave no answer for it.' }
+  const signs = (reply.signs ?? [])
+    .map((sign) => ({ at: sign.at.trim(), what: `${NATIVE_SIGN_LABELS[sign.kind]}: ${sign.what.trim().replace(/[.\s]+$/, '')}` }))
+    .slice(0, 4)
+  if (signs.length === 0) {
+    return reply.verdict === 'pass'
+      ? judged({ pass: true, reason: reply.reason, at: reply.at })
+      : { pass: true, reason: 'Nothing named looks like a stock or AI ad.' }
+  }
+  const reason = (signs.length === 1
+    ? `${signs[0].what}.`
+    : `${signs.map((i) => (i.at ? `${i.what} at ${i.at}` : i.what)).join('; ')}.`).slice(0, 600)
+  const at = signs.find((i) => i.at)?.at ?? reply.at?.trim()
+  return {
+    pass: true,
+    status: 'warn',
+    reason,
+    ...(at ? { at } : {}),
+    issues: signs,
+    whyNotFail: 'Feels native only warns: how real a video looks is a judgement, not a mistake.',
+  }
 }
 
 /** A weak payoff warns while `PAYOFF_FAILS` is off (the default); with it on, it fails the ad. */
@@ -849,10 +1101,18 @@ async function judgeVideo<Reply, Id>(
   const call = params.callModel ?? callOpenRouterVideoDetailed
   const sheets = await (params.motionSheets ?? makeMotionSheets)(params.videoPath, durationSeconds).catch(() => null)
   const motion = sheets ? { fps: sheets.fps, sheets: sheets.sheets.length } : null
-  const extraParts = (sheets?.sheets ?? []).flatMap((sheet) => [
-    { type: 'text' as const, text: motionSheetLabel(sheet, sheets!.fps) },
-    { type: 'image' as const, base64: sheet.base64, mimeType: sheet.mimeType },
-  ])
+  // ENG-2260 — product photos go after the motion sheets, ad mode only.
+  const photos = question.mode === 'reel' ? [] : (params.productPhotos ?? [])
+  const extraParts = [
+    ...(sheets?.sheets ?? []).flatMap((sheet) => [
+      { type: 'text' as const, text: motionSheetLabel(sheet, sheets!.fps) },
+      { type: 'image' as const, base64: sheet.base64, mimeType: sheet.mimeType },
+    ]),
+    ...photos.flatMap((photo, i) => [
+      { type: 'text' as const, text: `PRODUCT PHOTO ${i + 1} of ${photos.length}: the real product.` },
+      { type: 'image' as const, base64: photo.base64, mimeType: photo.mimeType },
+    ]),
+  ]
   const userText = adReviewUserText({
     brand: params.brand,
     platform: params.platform,
@@ -860,7 +1120,7 @@ async function judgeVideo<Reply, Id>(
     hasAudio,
     plan: params.plan,
     motion,
-    ...(question.mode === 'reel' ? { mode: question.mode } : {}),
+    ...(question.mode === 'reel' ? { mode: question.mode } : { productPhotos: photos.length }),
   })
 
   let attempts = 0
@@ -917,6 +1177,7 @@ async function judgeVideo<Reply, Id>(
 }
 
 export async function reviewAdVideo(params: ReviewAdVideoParams): Promise<AdReview> {
+  const photoCount = params.productPhotos?.length ?? 0
   const ranges = params.lengthRanges ?? DEFAULT_AD_LENGTH_RANGES
   const { durationSeconds, hasAudio } = await measuredFacts(params)
   const length = checkAdLength(durationSeconds, params.platform, ranges)
@@ -937,6 +1198,9 @@ export async function reviewAdVideo(params: ReviewAdVideoParams): Promise<AdRevi
       audio: hasAudio === false ? AD_AUDIO_SILENT : skipped,
       visual: skipped,
       caption_match: hasAudio === false ? AD_CAPTION_MATCH_SILENT : skipped,
+      product_match: photoCount === 0 ? PRODUCT_MATCH_NO_PHOTO : skipped,
+      on_plan: params.plan ? skipped : ON_PLAN_NO_PLAN,
+      native: { pass: true, status: 'skipped', reason: skipped.reason },
     }
     if (!params.brand.hasSavedLook) checks.brand = uncheckedBrand(params.brand.name)
     return {
@@ -974,6 +1238,10 @@ export async function reviewAdVideo(params: ReviewAdVideoParams): Promise<AdRevi
     audio: hasAudio === false ? AD_AUDIO_SILENT : reply ? audioCheck(reply.audio) : unjudged,
     visual: reply ? visualCheck(reply.visual) : unjudged,
     caption_match: reply ? captionMatchCheck(reply.caption_match, hasAudio) : hasAudio === false ? AD_CAPTION_MATCH_SILENT : unjudged,
+    product_match: reply || photoCount === 0 ? productMatchCheck(reply?.product_match, photoCount) : unjudged,
+    on_plan: reply || !params.plan ? onPlanCheck(reply?.on_plan, Boolean(params.plan)) : unjudged,
+    // It only warns, so with no answer it is left out, never failed.
+    native: reply ? nativeCheck(reply.native) : { pass: true, status: 'skipped', reason: unjudged.reason },
   }
   for (const id of judgement.heardOnSilent) {
     // Visual quality never fails the ad on its own setting; an untrusted answer is left out instead.
@@ -995,6 +1263,7 @@ export async function reviewAdVideo(params: ReviewAdVideoParams): Promise<AdRevi
     model: judgement.model,
     attempts: judgement.attempts,
     motion: judgement.motion,
+    ...(photoCount ? { productPhotos: photoCount } : {}),
   }
 }
 
