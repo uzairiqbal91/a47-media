@@ -1107,16 +1107,33 @@ async function layoutOnCleanBackground(params: ComposeSatoriSlideParams): Promis
   return { ...again, clean: fallbackClean }
 }
 
-async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: CleanBackground): Promise<LayoutSatoriSlideTextResult & { eyebrowInk?: { x: number; y: number; w: number; h: number } }> {
+/**
+ * ENG-2219 — where every word lands and what it crosses (`metrics.placements`, `textBlocks`, `safeArea`, the items'
+ * lines), as `layoutSatoriSlideText` lays them, with no background composed or sampled: a caller may try many sizes.
+ * Its colours and panels are not judged (read against the plain page), so they are not returned.
+ */
+export async function layoutSatoriSlideGeometry(params: ComposeSatoriSlideParams): Promise<{
+  items: AbsoluteTextItem[]
+  itemSlots: SatoriTextItemSlot[]
+  metrics: Pick<SatoriSlideMetrics, 'headline' | 'body' | 'placements' | 'textBlocks' | 'safeArea'>
+}> {
+  const { items, itemSlots, metrics: { headline, body, placements, textBlocks, safeArea } } = await layoutOnBackground(params, null)
+  return { items, itemSlots, metrics: { headline, body, placements, textBlocks, safeArea } }
+}
+
+/** `clean` null: the geometry alone (`layoutSatoriSlideGeometry`), no background read. */
+async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: CleanBackground | null): Promise<LayoutSatoriSlideTextResult & { eyebrowInk?: { x: number; y: number; w: number; h: number } }> {
   const { width, height, archetype, theme } = params
-  const background = clean.png
   let eyebrowInk: { x: number; y: number; w: number; h: number } | undefined
 
-  const gradientOpacity = archetypeScrimOpacity(params, clean)
+  const gradientOpacity = clean ? archetypeScrimOpacity(params, clean) : 0
   const scrim = gradientOpacity > 0 ? scrimSvg(width, height, gradientOpacity) : null
-  const legibilitySurface = scrim
-    ? await sharp(background).composite([{ input: scrim }]).png().toBuffer()
-    : background
+  const legibilitySurface = clean && scrim
+    ? await sharp(clean.png).composite([{ input: scrim }]).png().toBuffer()
+    : clean?.png
+  const sampledUnder = async (box: CarouselNormalizedBox) => legibilitySurface
+    ? sampleBackgroundColors(legibilitySurface, box, width, height)
+    : [theme.background]
   const items: AbsoluteTextItem[] = []
   const itemSlots: SatoriTextItemSlot[] = []
   const pushItem = (slot: SatoriTextItemSlot, item: AbsoluteTextItem) => {
@@ -1134,9 +1151,9 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
       ? { catalogFonts: { heading: catalogHeading.status, body: catalogBody.status } }
       : {}),
     safeArea: null,
-    ...(clean.photoFit ? { photoFit: clean.photoFit } : {}),
-    ...(clean.photoFaces ? { photoFaces: clean.photoFaces } : {}),
-    ...(clean.underCopyGradient ? { underCopyGradient: clean.underCopyGradient } : {}),
+    ...(clean?.photoFit ? { photoFit: clean.photoFit } : {}),
+    ...(clean?.photoFaces ? { photoFaces: clean.photoFaces } : {}),
+    ...(clean?.underCopyGradient ? { underCopyGradient: clean.underCopyGradient } : {}),
     colorsUsed: {
       headlineRequested: null,
       headlineBase: null,
@@ -1163,12 +1180,7 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
     const { box, family, weight, lineHeight, headingScale, layout } = headlineFit
     const requestedColor = slot.colorSemantics?.baseColor ?? slot.typography?.color ?? theme.foreground
     const requestedEmphasisColor = slot.colorSemantics?.emphasisColor ?? theme.accent
-    const sampledBackgrounds = await sampleBackgroundColors(
-      legibilitySurface,
-      resolved?.box ?? slot.box,
-      width,
-      height,
-    )
+    const sampledBackgrounds = await sampledUnder(resolved?.box ?? slot.box)
     let resolvedColor = resolveReadableTextColor({
       preferred: requestedColor,
       backgrounds: sampledBackgrounds,
@@ -1290,10 +1302,10 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
       let eyebrowColor = theme.accent
       if (params.strictLegibility) {
         const ink = eyebrowInk
-        const under = await sampleBackgroundColors(legibilitySurface, {
+        const under = await sampledUnder({
           x: Math.max(0, ink.x / width), y: Math.max(0, ink.y / height),
           width: Math.max(1, Math.min(ink.w, width - ink.x)) / width, height: Math.max(1, Math.min(ink.h, height - ink.y)) / height,
-        }, width, height)
+        })
         const readable = resolveReadableTextColor({ preferred: theme.accent, backgrounds: under, fallbacks: [theme.foreground, theme.accent], minimumContrast: 4.5, bestWhenShort: true })
         eyebrowColor = readable.color
         metrics.colorsUsed.eyebrowContrast = readable.contrast
@@ -1327,12 +1339,7 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
     const resolved = params.safeArea?.slots.body
     const { box, weight, lineHeight, bodyScale, layout } = bodyFit
     const requestedColor = slot.colorSemantics?.baseColor ?? slot.typography?.color ?? theme.foreground
-    const sampledBackgrounds = await sampleBackgroundColors(
-      legibilitySurface,
-      resolved?.box ?? slot.box,
-      width,
-      height,
-    )
+    const sampledBackgrounds = await sampledUnder(resolved?.box ?? slot.box)
     let resolvedColor = resolveReadableTextColor({
       preferred: requestedColor,
       backgrounds: sampledBackgrounds,
@@ -1423,12 +1430,7 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
     const secondaryExtent = extentAt(box.y)
     blocks.push(inkBlock('secondary_body', secondaryExtent, box, lines, sizePx, weight, secondarySlot.align, secondaryScale))
     const requestedColor = secondarySlot.colorSemantics?.baseColor ?? secondarySlot.typography?.color ?? theme.foreground
-    const sampledBackgrounds = await sampleBackgroundColors(
-      legibilitySurface,
-      { ...secondarySlot.box, y: box.y / height },
-      width,
-      height,
-    )
+    const sampledBackgrounds = await sampledUnder({ ...secondarySlot.box, y: box.y / height })
     const fallbacks = [theme.foreground, archetype.colors?.foreground ?? '', '#111111', theme.accent]
     let resolvedColor = resolveReadableTextColor({
       preferred: requestedColor,

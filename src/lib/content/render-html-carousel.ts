@@ -4,6 +4,7 @@ import { composedSlideLabelAvoid, likenessLabelApplies, stampAiImageLabel } from
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   composeSatoriCarouselSlide,
+  layoutSatoriSlideGeometry,
   layoutSatoriSlideText,
   legibilityTreatmentsFor,
   measureSatoriSlideText,
@@ -217,7 +218,7 @@ import { slidePhotoRequestsFor } from '@/lib/content/carousel-slide-photo-reques
 import { carouselSetHasPhotoSpot, isUsablePhotoSpace, photoWindowSizes } from '@/lib/content/carousel-photo-spots'
 import { readRoutedPhotoSpots } from '@/lib/content/carousel-photo-window-render'
 import { spotScrimsPx, type ReferenceScrim } from '@/lib/content/carousel-photo-full-bleed'
-import type { NormalizedBox } from '@/lib/content/carousel-photo-window'
+import type { NormalizedBox, PersonKeepBox } from '@/lib/content/carousel-photo-window'
 import { resolveSourceImageUrls, type ResolvedSourceImage } from '@/lib/content/source-image'
 import { fetchUsableSourcePhoto } from '@/lib/content/source-photo-validation'
 import { normalizeSources } from '@/lib/content/sources'
@@ -543,6 +544,8 @@ interface CarouselLayoutMetric {
   secondaryBodyShiftPx?: number
   /** ENG-857 — two text blocks still overlap after every move the canvas allowed; QA reviews it. */
   textOverlap?: boolean
+  /** ENG-2219 — the headline ran past its box onto something else: what was done (`left` goes to review). */
+  headlineClear?: HeadlineClear
 }
 
 function workspaceProvenance(font: WorkspaceResolvedFont): CarouselFontProvenance {
@@ -4214,6 +4217,8 @@ export interface HtmlFallbackSlideResult {
   pictureProtect?: NormalizedBox[]
   /** ENG-2229 — the words as drawn, line by line with their slot: the slide's editable text layers. */
   textItems?: ComposeSatoriSlideResult['textItems']
+  /** ENG-2219 — the headline ran past its box onto something else, and what was done about it. */
+  headlineClear?: HeadlineClear
 }
 
 /** ENG-2060 — how far above the copy the under-tint fade starts, as a share of the slide's height. */
@@ -4594,7 +4599,7 @@ export interface FallbackSizeOnly {
   /** The words the first compose drew. */
   copy: { headline: string; body?: string; highlightPhrase?: string }
   /** The first compose's copy-fit record, carried onto the result as it was. */
-  carry: Pick<HtmlFallbackSlideResult, 'copyFitFallback' | 'drawnCopy' | 'copyShortening'>
+  carry: Pick<HtmlFallbackSlideResult, 'copyFitFallback' | 'drawnCopy' | 'copyShortening' | 'headlineClear'>
   /**
    * ENG-2229 — the deck layout: exactly `headlineSizePx` and `bodyFontPx`, no search; the words keep their template box
    * when they fit it, else the template makes room (as for a raised size). A slide with no picture is set on its plain
@@ -4918,7 +4923,10 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
         () => withBodyRoom(headlineRoomForLines(base, textSlide, context.input.height, { headlineLines: lines, ...(probe.body ? { bodyLines: probe.body.lines } : {}) }, { coverPhoto })),
         // ENG-2219 — last, the room the first compose clears a headline by (the body clear of its descenders, never out of the safe area).
         () => withBodyRoom(headlineRoomForLines(base, textSlide, context.input.height, { headlineLines: lines, ...(probe.body ? { bodyLines: probe.body.lines } : {}) },
-          { coverPhoto, bodyGap: Math.max(GROWN_HEADLINE_GAP, (descendersPx(base, size, lines) + 1) / context.input.height), keepBodyInside: true })),
+          {
+            coverPhoto, bodyGap: Math.max(GROWN_HEADLINE_GAP, (descendersPx(base, size, lines) + 1) / context.input.height), keepBodyInside: true,
+            panels: panelsHolding(base, pictureCompose(size, base).composeParams.referenceLayout),
+          })),
         // ENG-2229 — the deck layout's last try, after the room-making ones: the headline takes the lines it needs from its
         // own box down, the body given room under it, over the template's photo if need be (`clear` still refuses the rest).
         ...(crossingsAllowed ? [() => withBodyRoom(budgeted)] : []),
@@ -4945,6 +4953,10 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
         ...(carry.copyFitFallback ? { copyFitFallback: carry.copyFitFallback } : {}),
         ...(carry.drawnCopy ? { drawnCopy: carry.drawnCopy } : {}),
         ...(carry.copyShortening ? { copyShortening: carry.copyShortening } : {}),
+        // ENG-2219 — a headline the first compose left over other content, still over it at this size, stays flagged.
+        ...(carry.headlineClear?.outcome === 'left' && [...crossingsOf(composed.metrics)].some(([key]) => key.includes('headline') && key !== 'headline:outside_safe_area')
+          ? { headlineClear: carry.headlineClear }
+          : {}),
         composedCopy: copy,
         ...(background ? { picture: background } : {}),
         ...(pictureProtect ? { pictureProtect } : {}),
@@ -5060,12 +5072,15 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
     ...(keptTypeFloor ? { floorPx: keptTypeFloor } : {}),
   })
   // ENG-2219 — never a headline drawn past its box onto what is under it (a plain page has no such box).
+  let headlineClear: HeadlineClear | undefined
   if (!textOnlyPage) {
     const fitted = composeParams
     const cleared = await headlineClearOfCrossings({
       slots: drawnSlots,
       slide: { ...slide, ...fit?.copy },
       deadlineAt: params.deadlineAt,
+      // ENG-2133 — a painted deck's template headline is at most 15% smaller than its style's.
+      ...(params.keepBody ? { minShare: KEPT_TYPE_SHARE } : {}),
       composeOn: (on, headlineFloorPx) => ({
         ...pictureCompose(undefined, on).composeParams,
         slide: { ...fitted.slide, ...fit?.copy },
@@ -5075,9 +5090,10 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
       console.warn('[html-carousel] fallback slide: headline left as it was drawn:', error instanceof Error ? error.message : error)
       return null
     })
-    if (cleared) {
-      composeParams = cleared
-      textBackdropPainted = legibilityTreatmentsFor(cleared).length > 0
+    headlineClear = cleared?.record
+    if (cleared?.compose) {
+      composeParams = cleared.compose
+      textBackdropPainted = legibilityTreatmentsFor(cleared.compose).length > 0
     }
   }
   const layoutFlags = {
@@ -5092,19 +5108,20 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
   const quoteLost = (drawn: Pick<CarouselRenderSlide, 'headline' | 'body'>) =>
     quoteBody && !drawnCopyKeepsQuotation(originalBody, drawn)
   if (!fit) {
-    const composedAsIs = await composeSatoriCarouselSlide(composeParams)
+    const composedAsIs = withHeadlineScale(await composeSatoriCarouselSlide(composeParams), headlineClear)
     return {
       ...composedAsIs,
       ...layoutFlags,
+      ...(headlineClear ? { headlineClear } : {}),
       composedCopy: { headline: composeParams.slide.headline, body: composeParams.slide.body, highlightPhrase: composeParams.slide.highlightPhrase },
       ...(quoteLost({ headline: composeParams.slide.headline, body: composeParams.slide.body }) ? { copyShortening: ['copy_did_not_fit' as const] } : {}),
     }
   }
-  const composed = await composeSatoriCarouselSlide({
+  const composed = withHeadlineScale(await composeSatoriCarouselSlide({
     ...composeParams,
     slide: { ...composeParams.slide, ...fit.copy },
     fitFloorPx: { ...fit.fitFloorPx, ...composeParams.fitFloorPx },
-  })
+  }), headlineClear)
   const shortening: CarouselCopyShortening[] = [
     ...(fit.operatorKeptOverBox ? ['operator_words_kept_over_box' as const] : []),
     ...(fit.verbatimKeptOverBox || quoteLost(fit.copy) ? ['copy_did_not_fit' as const] : []),
@@ -5112,6 +5129,7 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
   return {
     ...composed,
     ...layoutFlags,
+    ...(headlineClear ? { headlineClear } : {}),
     composedCopy: { ...composeParams.slide, ...fit.copy },
     ...(Object.keys(fit.fallback).length > 0 ? { copyFitFallback: fit.fallback, drawnCopy: fit.copy } : {}),
     ...(shortening.length > 0 ? { copyShortening: shortening } : {}),
@@ -5622,12 +5640,14 @@ const CROSSING_TOLERANCE = CAROUSEL_PROTECTED_OVERLAP_TOLERANCE
 /**
  * ENG-2207 review — what a laid-out slide's drawn text crosses, keyed by what it crosses (another block's text
  * or ink, the safe area's edge, a protected region by kind and id), with how much (the crossing's area, as a
- * share of the slide's). `ignoreRegion`: a region the text of that slot may cover. PURE.
+ * share of the slide's). `ignoreRegion`: a region the text of that slot may cover. `panels`: the colour panel that
+ * holds a slot's own box (ENG-2219): its text running off it is a crossing too. PURE.
  */
 export function drawnCrossings(
   metrics: Pick<SatoriSlideMetrics, 'placements' | 'textBlocks' | 'safeArea'>,
   canvas: { width: number; height: number },
   ignoreRegion?: (region: CarouselProtectedRegion, slot: CarouselTextPlacement['slot']) => boolean,
+  panels?: HeldByPanels,
 ): Map<string, number> {
   type Box = { x: number; y: number; width: number; height: number }
   const crossings = new Map<string, number>()
@@ -5638,6 +5658,11 @@ export function drawnCrossings(
     * Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y))
   const placements = metrics.placements ?? []
   const audit = metrics.safeArea
+  // ENG-2219 — words running off the colour panel that holds their own box.
+  for (const placement of placements) {
+    const panel = placement.slot === 'headline' || placement.slot === 'body' ? panels?.[placement.slot] : undefined
+    if (panel && !carouselBoxInside(placement.box, panel)) add(`${placement.slot}:leaves_panel`, placement.box.width * placement.box.height - shared(placement.box, panel))
+  }
   for (const placement of placements) {
     if (!audit) break
     if (!carouselBoxInside(placement.box, audit.safeArea)) add(`${placement.slot}:outside_safe_area`, placement.box.width * placement.box.height - shared(placement.box, audit.safeArea))
@@ -5670,6 +5695,27 @@ export function crossesFurther(first: ReadonlyMap<string, number>, next: Readonl
   return [...next].some(([key, amount]) => !first.has(key) || amount > first.get(key)! + CROSSING_TOLERANCE)
 }
 
+/** ENG-2219 — the colour panel that holds each slot's own box. */
+type HeldByPanels = { headline?: SlotBox; body?: SlotBox }
+/** ENG-2219 — the least share of a slot's box on a colour panel for the panel to hold it. */
+const PANEL_HOLDS_FROM = 0.95
+
+/**
+ * ENG-2219 review — the style's own colour panels (its background treatment and overlays) that hold the headline's and
+ * the body's boxes: a bound on both, so neither grows or moves off it (onto the photo, half on and half off). A fade is
+ * not one: it has no edge, and the compositor reads each text's colour against what is really under it. PURE.
+ */
+export function panelsHolding(slots: Pick<CarouselResolvedCopySlots, 'safeArea'>, layout: CarouselReferenceLayout | undefined): HeldByPanels {
+  const panels = [layout?.backgroundTreatment, ...(layout?.overlayTreatments ?? [])].flatMap((treatment) => treatment?.type === 'solid_panel' && treatment.box ? [treatment.box] : [])
+  const holding = (box: SlotBox): SlotBox | undefined => panels
+    .filter((panel) => Math.max(0, Math.min(box.x + box.width, panel.x + panel.width) - Math.max(box.x, panel.x))
+      * Math.max(0, Math.min(box.y + box.height, panel.y + panel.height) - Math.max(box.y, panel.y)) >= PANEL_HOLDS_FROM * box.width * box.height)
+    .sort((a, b) => a.width * a.height - b.width * b.height)[0]
+  const headline = holding(slots.safeArea.slots.headline.box)
+  const body = holding(slots.safeArea.slots.body.box)
+  return { ...(headline ? { headline } : {}), ...(body ? { body } : {}) }
+}
+
 /**
  * ENG-2207 / ENG-2208 — whether the style itself sets the headline (or the body) over the layout's photo area: text it
  * sets there may cover more of it (Andre, 19 Nov), any other text stays clear. PURE.
@@ -5698,7 +5744,7 @@ export function headlineRoomForLines<S extends Pick<CarouselResolvedCopySlots, '
   slide: Pick<CarouselRenderSlide, 'body' | 'eyebrow' | 'secondaryBody'>,
   canvasHeight: number,
   need: { headlineLines: number; bodyLines?: number },
-  options: { coverPhoto?: boolean; gap?: number; bodyGap?: number; keepBodyInside?: boolean } = {},
+  options: { coverPhoto?: boolean; gap?: number; bodyGap?: number; keepBodyInside?: boolean; panels?: HeldByPanels } = {},
 ): S | null {
   const contract = slots.safeArea
   // ENG-2219 — the clear space kept to what the headline grows towards, and to a body under it.
@@ -5729,21 +5775,23 @@ export function headlineRoomForLines<S extends Pick<CarouselResolvedCopySlots, '
   const safe = contract.safeArea
   const span = freeSpanAround(box, fixed, safe, gap)
   // An eyebrow with no slot of its own is set a step above the headline BOX: its top stays.
-  const top = eyebrowShown && !eyebrowBox ? box.y : Math.min(box.y, span.top)
-  const floor = Math.max(bottomOf(box), span.floor)
+  // ENG-2219 — a panel that holds a slot bounds it: the headline's growth, the body's move.
+  const { headline: headlinePanel, body: bodyPanel } = options.panels ?? {}
+  const top = eyebrowShown && !eyebrowBox ? box.y : Math.min(box.y, Math.max(span.top, headlinePanel ? headlinePanel.y + gap : 0))
+  const floor = Math.max(bottomOf(box), Math.min(span.floor, headlinePanel ? bottomOf(headlinePanel) - gap : 1))
   const bodyPx = slots.body.typography?.sizePx ?? CAROUSEL_BODY_TEXT_DEFAULTS.sizePx
   const bodyInk = bodyBelow ? (need.bodyLines ? (need.bodyLines * bodyPx * (slots.body.typography?.lineHeight ?? CAROUSEL_BODY_TEXT_DEFAULTS.lineHeight)) / canvasHeight : bodyBelow.height) : 0
   // A moved body stops above whatever sits under it in ITS columns too (a logo beside a narrow headline).
   const bodyFloor = bodyBelow
-    ? Math.min(floor, ...obstacles
+    ? Math.min(Math.max(bottomOf(box), span.floor), ...obstacles
       .filter((other) => Math.min(other.x + other.width, bodyBelow.x + bodyBelow.width) - Math.max(other.x, bodyBelow.x) > 0 && other.y >= bodyBelow.y - 0.001)
-      .map((other) => other.y - gap))
+      .map((other) => other.y - gap), bodyPanel ? bottomOf(bodyPanel) - gap : 1)
     : floor
   const upRoom = box.y - top
   const downFree = Math.max(0, (bodyBelow ? Math.min(bodyBelow.y - bodyGap, floor) : floor) - bottomOf(box))
   // The body moves only down, and only with nothing between it and the headline's free space.
   const downMoved = bodyBelow && bodyFloor >= bodyBelow.y + bodyInk - 0.001
-    ? Math.max(downFree, bodyFloor - bodyInk - bodyGap - bottomOf(box))
+    ? Math.max(downFree, Math.min(bodyFloor - bodyInk - bodyGap, floor) - bottomOf(box))
     : downFree
   const grow = growByAlignment(extra, slots.headline.verticalAlign, { up: upRoom, down: downFree }, downMoved)
   if (!grow) return null
@@ -5772,60 +5820,93 @@ export function headlineRoomForLines<S extends Pick<CarouselResolvedCopySlots, '
   }
 }
 
-/** ENG-2219 — how fast a headline with no room steps down (each size 2% under the last). */
-const CLEAR_HEADLINE_STEP = 0.98
 /** ENG-2219 — a last line whose letters reach below the baseline (Latin descenders, any other script). */
 const DESCENDING_LETTERS = /[gjpqyQ,;()[\]{}]|[^\u0000-\u024f\u2010-\u2027]/u
+/** ENG-2219 review — the render's time a search never uses, and the most one slide's search takes. */
+const CLEAR_HEADLINE_RESERVE_MS = 15_000
+const CLEAR_HEADLINE_BUDGET_MS = 2_000
+
+/**
+ * ENG-2219 — what was done about a headline drawn past its box onto something else: `room` (its own size, its box grown
+ * or the body moved), `smaller` (no room: set at `toPx`), or `left` (its letters are over other content, drawn as before:
+ * a reviewer looks). `scale`: the size drawn against the style's own for this slot.
+ */
+export interface HeadlineClear {
+  outcome: 'room' | 'smaller' | 'left'
+  fromPx: number
+  toPx: number
+  scale: number
+}
+
+/** ENG-2219 — the compose's headline scale against the style's own size: a lowered slot size reads as 1 to the compositor. PURE. */
+function withHeadlineScale<T extends ComposeSatoriSlideResult>(composed: T, record: HeadlineClear | undefined): T {
+  const headline = composed.metrics?.headline
+  if (!record || record.outcome === 'left' || !headline) return composed
+  return { ...composed, metrics: { ...composed.metrics, headline: { ...headline, fitScale: record.scale } } }
+}
 
 /**
  * ENG-2219 — a template headline drawn past its box onto something else. A slot's line budget is measured at the
  * smallest size its copy may shrink to (70%), and a headline within that budget is never shrunk, so at its full size
- * the lines can be taller than the box and run down onto the body, the photo or the logo, or out of the safe area
- * (staging: 13 of 79 template slides).
+ * the lines can be taller than the box and run down onto the body, the photo or the logo, off their panel, or out of
+ * the safe area (staging: 13 of 79 template slides).
  *
  * Nothing changes unless the lines past the box really cross something the lines inside it do not (`drawnCrossings`).
  * Then, in order: the same size with room made for its lines (`headlineRoomForLines`: its box grows into free space,
- * the body moves, never smaller; a tight 8 px gap if the usual one is too much); only when there is none and its letters
- * are over other content or cut off by the slide's edge (never for the safe area's margin alone), the largest smaller
- * size whose letters clear it, never under 70% of the slot's size nor its readable minimum. The words are unchanged.
- * Returns the compose to draw instead, or null when the first one stands (nothing crossed, or nothing clears it).
+ * the body moves, never smaller, neither off a panel that holds it; a tight 8 px gap if the usual one is too much); only
+ * when there is none and its letters are over other content or cut off by the slide's edge (never for the safe area's
+ * margin alone), the largest smaller size whose letters clear it, never under `minShare` of the slot's size (a painted
+ * deck's 85%, ENG-2133; else the compositor's own 70%) nor its readable minimum. The words are unchanged. Geometry only,
+ * within `CLEAR_HEADLINE_BUDGET_MS` and never in the render's last `CLEAR_HEADLINE_RESERVE_MS`. Returns the record, with
+ * the compose to draw instead; null when nothing is crossed, or only a margin or descenders with no room.
  */
 export async function headlineClearOfCrossings<S extends Pick<CarouselResolvedCopySlots, 'archetype' | 'headline' | 'body' | 'secondaryBody' | 'safeArea'>>(params: {
   slots: S
   slide: Pick<CarouselRenderSlide, 'body' | 'eyebrow' | 'secondaryBody'>
   /** The slide's compose on these slots, its headline no smaller than `headlineFloorPx` when given. */
   composeOn: (slots: S, headlineFloorPx?: number) => ComposeSatoriSlideParams
+  /** The least share of the slot's size it may be set at. */
+  minShare?: number
   deadlineAt?: number
-}): Promise<ComposeSatoriSlideParams | null> {
+}): Promise<{ record: HeadlineClear; compose?: ComposeSatoriSlideParams } | null> {
   const { slots, slide, composeOn } = params
-  const late = () => params.deadlineAt !== undefined && Date.now() >= params.deadlineAt
+  const stopAt = Math.min(Date.now() + CLEAR_HEADLINE_BUDGET_MS, (params.deadlineAt ?? Infinity) - CLEAR_HEADLINE_RESERVE_MS)
+  const late = () => Date.now() >= stopAt
+  if (late()) return null
   const first = composeOn(slots)
   const canvas = { width: first.width, height: first.height }
   const box = slots.safeArea.slots.headline.box
   const fitted = measureSatoriSlideText(first).headline
-  if (!fitted || late()) return null
+  if (!fitted) return null
   const lineHeight = slots.headline.typography?.lineHeight ?? slots.archetype.headingLineHeight
-  // No background read for a headline its box holds: that slide is drawn exactly as before.
+  // A headline its box holds is drawn exactly as before.
   if (fitted.lines * fitted.fontSizePx * lineHeight <= box.height * canvas.height + 1) return null
-  const firstLayout = await layoutSatoriSlideText(first)
+  type Layout = Awaited<ReturnType<typeof layoutSatoriSlideGeometry>>
+  const firstLayout = await layoutSatoriSlideGeometry(first)
   const firstLaid = firstLayout.metrics
   const { coverPhoto, mayCover } = layoutPhotoCover(slots)
-  const crossingsOf = (metrics: Parameters<typeof drawnCrossings>[0]) => drawnCrossings(metrics, canvas, mayCover)
+  const panels = panelsHolding(slots, first.referenceLayout)
+  const crossingsOf = (metrics: Parameters<typeof drawnCrossings>[0]) => drawnCrossings(metrics, canvas, mayCover, panels)
   // What the lines inside the box cross, and how far below it their descenders reach: the style's own, never a reason to act.
   const boxEnd = (box.y + box.height) * canvas.height
   const held = crossingsOf(headlineEndedAt(firstLaid, boxEnd, boxEnd + descendersPx(slots, fitted.fontSizePx, fitted.lines), canvas.height))
   if (!crossesFurther(held, crossingsOf(firstLaid))) return null
   // Where the headline's own letters end (its ink block keeps room for descenders its last line may not have).
-  const lettersEnd = (layout: typeof firstLayout) => {
+  const lettersEnd = (layout: Layout) => {
     const lastLine = layout.items.filter((_, index) => layout.itemSlots[index] === 'headline').at(-1)
     return (lastLine?.baseline ?? 0) + (lastLine?.fontSize ?? 0) * (DESCENDING_LETTERS.test(lastLine?.text ?? '') ? 0.22 : 0.02)
   }
-  const letterCrossings = (layout: typeof firstLayout, air = 0) => crossingsOf(headlineEndedAt(layout.metrics, lettersEnd(layout) + air, lettersEnd(layout) + air, canvas.height))
-  // Set smaller only for letters over other content or cut off by the slide's edge: never for the safe area's margin alone.
+  const letterCrossings = (layout: Layout, air = 0) => crossingsOf(headlineEndedAt(layout.metrics, lettersEnd(layout) + air, lettersEnd(layout) + air, canvas.height))
+  // Set smaller, or flagged, only for letters over other content or cut off by the slide's edge: never for the margin alone.
   const overContent = new Map([...letterCrossings(firstLayout)].filter(([key]) => key !== 'headline:outside_safe_area'))
   const lettersCross = crossesFurther(held, overContent) || lettersEnd(firstLayout) > canvas.height
-  const firstFaces = faceCoverPx(firstLaid)
-  const clears = (layout: typeof firstLayout, sizePx: number) => {
+  const slotPx = slots.headline.typography?.sizePx ?? slots.archetype.headingSizePx
+  const recordOf = (outcome: HeadlineClear['outcome'], toPx: number): HeadlineClear => ({ outcome, fromPx: fitted.fontSizePx, toPx, scale: toPx / slotPx })
+  const left = lettersCross ? { record: recordOf('left', fitted.fontSizePx) } : null
+  // The faces in the photo, where its crop puts them (the one thing geometry cannot say): read once, only for a photo with some.
+  const photoFaces = first.photoFit?.protect?.some((kept: PersonKeepBox) => kept.face) ? (await layoutSatoriSlideText(first)).metrics.photoFaces : undefined
+  const faceCover = (laid: Layout['metrics']) => faceCoverPx({ photoFaces, textBlocks: laid.textBlocks })
+  const clears = (layout: Layout, sizePx: number) => {
     const { metrics: laid } = layout
     return Boolean(laid.headline
       && laid.headline.fontSizePx === sizePx
@@ -5833,25 +5914,25 @@ export async function headlineClearOfCrossings<S extends Pick<CarouselResolvedCo
       && laid.headline.truncated === fitted.truncated
       && laid.body?.fontSizePx === firstLaid.body?.fontSizePx && laid.body?.truncated === firstLaid.body?.truncated
       && !crossesFurther(held, sizePx < fitted.fontSizePx ? letterCrossings(layout, TEXT_BLOCK_GAP_PX) : crossingsOf(laid))
-      && faceCoverPx(laid) <= firstFaces)
+      && faceCover(laid) <= faceCover(firstLaid))
   }
-  const slotPx = slots.headline.typography?.sizePx ?? slots.archetype.headingSizePx
-  const floorPx = lettersCross ? Math.max(slots.safeArea.slots.headline.budget.minFontSizePx, Math.round(RENDERER_SHRINK_FLOOR * slotPx)) : fitted.fontSizePx
-  for (let sizePx = fitted.fontSizePx; sizePx === fitted.fontSizePx || sizePx >= floorPx; sizePx = Math.min(sizePx - 1, Math.round(sizePx * CLEAR_HEADLINE_STEP))) {
+  const floorPx = lettersCross
+    ? Math.max(slots.safeArea.slots.headline.budget.minFontSizePx, Math.round((params.minShare ?? RENDERER_SHRINK_FLOOR) * slotPx))
+    : fitted.fontSizePx
+  for (let sizePx = fitted.fontSizePx; sizePx === fitted.fontSizePx || sizePx >= floorPx; sizePx -= 1) {
     const sized = withHeadlineSizePx(slots, sizePx)
     const lines = measureSatoriSlideText(composeOn(sized, sizePx)).headline?.lines ?? fitted.lines
     const descenders = (descendersPx(sized, sizePx, lines) + 1) / canvas.height
     const roomAt = (gap: number) => headlineRoomForLines(sized, slide, canvas.height, { headlineLines: lines, ...(firstLaid.body ? { bodyLines: firstLaid.body.lines } : {}) },
-      { coverPhoto, gap, bodyGap: Math.max(gap, descenders), keepBodyInside: true })
-    const candidates = [...(sizePx < fitted.fontSizePx ? [sized] : []), roomAt(GROWN_HEADLINE_GAP), roomAt(TEXT_BLOCK_GAP_PX / canvas.height)]
-    for (const candidate of candidates) {
+      { coverPhoto, gap, bodyGap: Math.max(gap, descenders), keepBodyInside: true, panels })
+    for (const candidate of [...(sizePx < fitted.fontSizePx ? [sized] : []), roomAt(GROWN_HEADLINE_GAP), roomAt(TEXT_BLOCK_GAP_PX / canvas.height)]) {
       if (!candidate) continue
-      if (late()) return null
+      if (late()) return left
       const compose = composeOn(candidate, sizePx)
-      if (clears(await layoutSatoriSlideText(compose), sizePx)) return compose
+      if (clears(await layoutSatoriSlideGeometry(compose), sizePx)) return { record: recordOf(sizePx < fitted.fontSizePx ? 'smaller' : 'room', sizePx), compose }
     }
   }
-  return null
+  return left
 }
 
 /** ENG-2219 — how far a headline's last descenders reach below its lines' own height (a tight line height draws them under it). PURE. */
@@ -5860,7 +5941,7 @@ function descendersPx(slots: Pick<CarouselResolvedCopySlots, 'archetype' | 'head
 }
 
 /** ENG-2219 — a laid-out slide with its headline's lines ended at `linesEndPx` and its ink at `inkEndPx`, where they run past them. PURE. */
-function headlineEndedAt(metrics: SatoriSlideMetrics, linesEndPx: number, inkEndPx: number, canvasHeight: number): Pick<SatoriSlideMetrics, 'placements' | 'textBlocks' | 'safeArea'> {
+function headlineEndedAt(metrics: Pick<SatoriSlideMetrics, 'placements' | 'textBlocks' | 'safeArea'>, linesEndPx: number, inkEndPx: number, canvasHeight: number): Pick<SatoriSlideMetrics, 'placements' | 'textBlocks' | 'safeArea'> {
   return {
     safeArea: metrics.safeArea,
     placements: metrics.placements?.map((placement) => placement.slot === 'headline'
@@ -6688,7 +6769,7 @@ async function renderHtmlCarouselForRunInScope(
         continue
       }
       // ENG-2219 — never a headline drawn past its box onto what is under it.
-      const clearedParams = await headlineClearOfCrossings({
+      const cleared = await headlineClearOfCrossings({
         slots: copySlots,
         slide,
         deadlineAt: options.deadlineAt,
@@ -6701,13 +6782,15 @@ async function renderHtmlCarouselForRunInScope(
         console.warn(`[html-carousel] slide ${slide.position}: headline left as it was drawn:`, error instanceof Error ? error.message : error)
         return null
       })
-      const compose = await composeSatoriCarouselSlide(clearedParams ?? composeParams())
+      const compose = withHeadlineScale(await composeSatoriCarouselSlide(cleared?.compose ?? composeParams()), cleared?.record)
       layoutMetrics[index] = {
         ...layoutMetrics[index],
-        ...(clearedParams
+        ...(cleared ? { headlineClear: cleared.record } : {}),
+        ...(cleared?.compose
           ? {
               headlineSize: compose.metrics.headline?.fontSizePx ?? layoutMetrics[index].headlineSize,
               headlineLines: compose.metrics.headline?.lines ?? layoutMetrics[index].headlineLines,
+              fitScale: Math.min(compose.metrics.headline?.fitScale ?? 1, compose.metrics.body?.fitScale ?? 1),
               safeArea: compose.metrics.safeArea,
               safeAreaStatus: compose.metrics.safeArea?.status,
               safeAreaReasonCodes: [

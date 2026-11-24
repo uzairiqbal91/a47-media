@@ -4022,6 +4022,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Copy was scaled down',
     detail: 'The text had to be reduced beyond the preferred scale to fit the reference layout.',
   },
+  headline_over_other_content: {
+    label: 'Headline runs over other content',
+    detail: 'The headline on this template slide is longer than its box and runs over other words or the picture. There was no room to move it, and setting it small enough would have made it too small. Shorten the headline, or re-render, before approving.',
+  },
   assigned_image_not_rendered: {
     label: 'Selected image did not render',
     detail: 'An image was assigned to this slide but did not appear in the final output.',
