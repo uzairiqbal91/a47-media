@@ -10,6 +10,9 @@
  * ENG-2303: the same call copies out the instruction's post caption request (what the caption must say,
  * and the line it ends on), so the run can write the caption. No request, no `caption` field.
  *
+ * ENG-2341: and a Reel's on-screen lines, when the instruction gives them word for word, or that the Reel
+ * shows no on-screen text.
+ *
  * Never throws. Any failure is `{ ok: false, reason }` and the run goes on without overrides.
  */
 
@@ -25,6 +28,9 @@ export const INSTRUCTION_SHOTS_MAX = 6
 export const INSTRUCTION_AVOID_MAX = 12
 export const INSTRUCTION_CAPTION_RULES_MAX = 600
 export const INSTRUCTION_CAPTION_ENDING_MAX = 150
+/** A Reel has three on-screen lines before its send line: hook, promise, rehook. */
+export const INSTRUCTION_ON_SCREEN_MAX = 3
+const ON_SCREEN_LINE_MAX = 120
 
 /** ENG-2303: the instruction's post caption request, in the operator's words. */
 export type InstructionCaption = {
@@ -48,6 +54,10 @@ export type InstructionBrief = {
   send?: string
   /** Reel only: what the viewer gets if they stay. */
   promise?: string
+  /** ENG-2341, Reel only: the on-screen lines in order, only when the instruction gives them word for word. */
+  onScreen?: string[]
+  /** ENG-2341, Reel only: the instruction asks for no on-screen text at all. */
+  noOnScreenText?: true
   /** ENG-2303: the post caption the instruction asks for. Left out when it asks for none. */
   caption?: InstructionCaption
 }
@@ -59,6 +69,8 @@ export type InstructionBriefCall = (system: string, user: string) => Promise<str
 /** Words about the post caption or hashtags. A field that carries them is caption text, not the video. */
 const CAPTION_TEXT = /#\w|\b(captions?|hashtags?)\b/i
 const HASHTAG = /#\w/
+/** The instruction's own words for "no text on the video". The model's reading alone is not enough. */
+const NO_ON_SCREEN = /\b(?:no|without|never (?:add|show|burn)|don['’]?t (?:add|show|burn)|do not (?:add|show|burn))\b[^.\n]{0,30}\b(?:on[- ]?screen|burned(?:[- ]in)?|overlaid)\s+(?:text|words?|lines?|captions?)\b|\b(?:no|without|never (?:add|show|burn)|don['’]?t (?:add|show|burn)|do not (?:add|show|burn))(?: any)? (?:text|words|lines|captions) (?:on[- ]?screen|(?:on|onto|in) (?:the )?(?:screen|video|reel))\b/i
 
 function oneLine(value: string, max: number): string {
   return value.replace(/\s+/g, ' ').trim().slice(0, max).trim()
@@ -84,6 +96,9 @@ const ReplySchema = z.object({
   avoid: lines(60, INSTRUCTION_AVOID_MAX),
   send: line(120),
   promise: line(120),
+  // Longer than a line may be, so one that is too long is dropped, never cut mid-sentence.
+  onScreen: lines(ON_SCREEN_LINE_MAX * 2, INSTRUCTION_ON_SCREEN_MAX * 2),
+  noOnScreenText: z.boolean().optional().catch(undefined),
   caption: z
     .object({ rules: z.unknown(), ending: z.unknown() })
     .transform((value) => ({
@@ -110,8 +125,10 @@ export function instructionBriefSystemPrompt(): string {
     '- music: the instruments, feel and tempo the instruction asks for. Never an artist or a song.',
     `- shots: the shots in order, up to ${INSTRUCTION_SHOTS_MAX}, each a few words, such as "Sift the matcha".`,
     `- avoid: up to ${INSTRUCTION_AVOID_MAX} short things the video must never show or say, such as "prices", "shop link", "health claims", "faces".`,
-    '- send: the line the video ends on, only when the instruction gives it word for word for the video. Never a caption line.',
+    '- send: the line the video ends on, only when the instruction gives it word for word as the closing or send line for the video. Never a caption line, never the line it opens with.',
     '- promise: what the viewer gets if they keep watching, only when the instruction says it.',
+    `- onScreen: the text to show on screen during the video, in order, up to ${INSTRUCTION_ON_SCREEN_MAX}, copied word for word. Only lines the instruction gives as exact text (such as: On-screen lines: open with "Pour it at camp." Then "…"). Never the send line, a caption line, or a shot.`,
+    '- noOnScreenText: true, only when the instruction says the video has no on-screen text.',
     '- caption: only when the instruction asks for a post caption (such as "Write the Instagram caption"). An object:',
     '  {"rules": what the caption must say and how, copied from the instruction (who it is for, what to mention, hashtags or none, length), "ending": the line the caption ends on, only when the instruction gives it word for word}.',
     '  Leave caption out when the instruction asks for no caption.',
@@ -156,6 +173,16 @@ export function parseInstructionBrief(raw: string, instruction: string, mode: Ad
   const setting = keep(reply.setting)
   const music = keep(reply.music)
   const promise = mode === 'reel' ? keep(reply.promise) : undefined
+  // ENG-2341: on-screen lines are the operator's own words, or they are left out.
+  const onScreen = mode === 'reel'
+    ? (reply.onScreen ?? []).filter((text) => text.length <= ON_SCREEN_LINE_MAX
+      && !CAPTION_TEXT.test(text)
+      && Boolean(comparable(text))
+      && said.includes(comparable(text))
+      && comparable(text) !== (sendKept ? comparable(sendKept) : ''))
+      .slice(0, INSTRUCTION_ON_SCREEN_MAX)
+    : []
+  const noOnScreenText = mode === 'reel' && onScreen.length === 0 && reply.noOnScreenText === true && NO_ON_SCREEN.test(instruction)
   // ENG-2303: a caption request needs its rules. Its ending, like the send line, is the operator's own words.
   const captionRules = reply.caption?.rules
   const captionEnding = reply.caption?.ending && said.includes(comparable(reply.caption.ending))
@@ -174,6 +201,8 @@ export function parseInstructionBrief(raw: string, instruction: string, mode: Ad
       ...(avoid.length ? { avoid } : {}),
       ...(sendKept ? { send: sendKept } : {}),
       ...(promise ? { promise } : {}),
+      ...(onScreen.length ? { onScreen } : {}),
+      ...(noOnScreenText ? { noOnScreenText: true as const } : {}),
       ...(caption ? { caption } : {}),
     },
   }

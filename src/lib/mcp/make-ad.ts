@@ -41,6 +41,8 @@ import {
   type AdProductFacts,
 } from '@/lib/ads/ads-from-product-link'
 import type { AdBrief } from '@/lib/ads/plan-ad'
+import { recentReelHooks, writeReelLines, type ReelLineRequest, type ReelOnScreenLines } from '@/lib/ads/reel-line-writer'
+import { loadCaptionRules, NO_CAPTION_RULES } from '@/lib/mcp/post-it-caption'
 import { briefFromInstruction, type InstructionBrief, type InstructionBriefResult } from '@/lib/ads/brief-from-instruction'
 import { saveAutomationPostCaption, type AutomationCaptionJob } from '@/lib/ads/automation-post-caption'
 import {
@@ -161,6 +163,8 @@ export type MakeAdDeps = {
   readInstruction?: (instruction: string, options: { mode: AdMode; workspaceId: string | null }) => Promise<InstructionBriefResult>
   /** ENG-2303: writes and saves the post caption an automation's instruction asks for. Never throws. */
   writePostCaption?: (job: AutomationCaptionJob) => Promise<boolean>
+  /** ENG-2341: writes the on-screen lines of an automation's Reel that its instruction does not give. Never throws. */
+  writeReelLines?: (request: Omit<ReelLineRequest, 'rules' | 'recentHooks'>, workspaceId: string | null) => Promise<ReelOnScreenLines>
 }
 
 const HEX = /^#[0-9a-fA-F]{6}$/
@@ -444,6 +448,22 @@ async function savePostCaption(job: AutomationCaptionJob): Promise<boolean> {
   return saveAutomationPostCaption(await createServiceClient(), job)
 }
 
+async function writeAutomationReelLines(
+  request: Omit<ReelLineRequest, 'rules' | 'recentHooks'>,
+  workspaceId: string | null,
+): Promise<ReelOnScreenLines> {
+  try {
+    const service = workspaceId ? await createServiceClient() : null
+    const [rules, recentHooks] = service && workspaceId
+      ? await Promise.all([loadCaptionRules(service, workspaceId).catch(() => NO_CAPTION_RULES), recentReelHooks(service, workspaceId)])
+      : [NO_CAPTION_RULES, []]
+    return await writeReelLines({ ...request, rules, recentHooks }, { workspaceId })
+  } catch (error) {
+    console.error('[mcp/make-ad] Reel lines were not written', { workspaceId, message: error instanceof Error ? error.message : 'unknown' })
+    return {}
+  }
+}
+
 async function queueStartedCheck(ad: Parameters<QueueCheck>[0]): Promise<boolean> {
   const service = await createServiceClient()
   return enqueueAutoCheck(service, ad)
@@ -556,7 +576,7 @@ export async function makeAd(
   // end card (endCardFor reads it from the brief).
   const offer = callerOffer(input, request.mode)
   const facts = offer ? { ...read.facts, offer } : read.facts
-  const briefs = chooseAdBriefs({
+  const chosenBriefs = chooseAdBriefs({
     count: request.count,
     durationSec: request.durationSec,
     mode: request.mode,
@@ -577,7 +597,37 @@ export async function makeAd(
       ...(fromInstruction.shots?.length ? { operatorShots: fromInstruction.shots } : {}),
     },
   })
-  if (!Array.isArray(briefs)) return failed(briefs.error)
+  if (!Array.isArray(chosenBriefs)) return failed(chosenBriefs.error)
+  // ENG-2341: an automation's Reel shows its own lines: the instruction's, word for word, and the rest
+  // written from the instruction and the brand's voice. A quote shows no Reel lines, so it writes none.
+  let briefs = chosenBriefs
+  if (request.mode === 'reel' && !input.fromChat && input.confirmedUsageCents !== undefined) {
+    const [hook, promise, rehook] = fromInstruction.onScreen ?? []
+    const given: ReelOnScreenLines = {
+      ...(hook ? { hook } : {}),
+      ...(promise ?? fromInstruction.promise ? { promise: promise ?? fromInstruction.promise } : {}),
+      ...(rehook ? { rehook } : {}),
+      ...(fromInstruction.send ? { send: fromInstruction.send } : {}),
+    }
+    const writtenLines = await (deps.writeReelLines ?? writeAutomationReelLines)({
+      instruction: instruction ?? '',
+      product: read.facts.product,
+      category: read.facts.category ?? null,
+      labelText: read.facts.labelText ?? null,
+      pageNote: read.facts.pageNote ?? null,
+      shots: fromInstruction.shots,
+      voice,
+      avoid: fromInstruction.avoid,
+      given,
+    }, workspaceId)
+    const lines = { ...writtenLines, ...given }
+    briefs = chosenBriefs.map((brief) => ({
+      ...withHook(brief, lines.hook ?? (brief.hook || brief.claim ? null : plainAdHook(read.facts.product))),
+      ...(lines.promise ? { promise: lines.promise } : {}),
+      ...(lines.rehook ? { rehook: lines.rehook } : {}),
+      ...(lines.send ? { send: lines.send } : {}),
+    }))
+  }
 
   // ENG-2070: each ad opens on a line written in the brand's voice. A Reel keeps its own plan.
   const reel = request.mode === 'reel'
@@ -706,7 +756,8 @@ export async function makeAd(
       }
     }
     const source = coloured[index]
-    const burn = source && source.medium === 'video'
+    // ENG-2341: an instruction that asks for no on-screen text burns none.
+    const burn = source && source.medium === 'video' && !fromInstruction.noOnScreenText
       ? captionBurnFromPlan(source)
       : { beats: [] as AdCaptionBeat[], meta: undefined }
     try {
