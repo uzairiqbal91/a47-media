@@ -127,7 +127,7 @@ BEGIN
           THEN jsonb_set(p_copy, '{caption}', carousel_copy->'caption', true)
         ELSE p_copy
       END,
-      generated_image_urls = COALESCE(p_image_urls, generated_image_urls)
+      generated_image_urls = CASE WHEN jsonb_typeof(p_image_urls) = 'array' THEN p_image_urls ELSE generated_image_urls END
   WHERE id = p_output_id
     AND (p_workspace_id IS NULL OR client_workspace_id = p_workspace_id)
     AND (p_caption_from IS NULL OR COALESCE(carousel_copy->>'caption', '') = p_caption_from);
