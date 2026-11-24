@@ -577,6 +577,13 @@
         "productImage": {
           "type": "boolean"
         },
+        "packaging": {
+          "type": "string",
+          "enum": [
+            "pack",
+            "none"
+          ]
+        },
         "shots": {
           "minItems": 1,
           "maxItems": 40,

@@ -35,6 +35,7 @@ import {
   type AdCast,
   type AdCategory,
   type AdMode,
+  type AdPackaging,
   type AdProductNeed,
   type AdTemplate,
 } from '@/lib/ads/ad-templates'
@@ -242,6 +243,9 @@ export function adSoundLineIn(prompt: string): string | null {
 export const AD_PRODUCT_LABEL_RULE =
   'Keep the product label and packaging text exactly as in the reference image.'
 
+/** ENG-2283: the product rule for a product with no pack. Used instead of `AD_PRODUCT_LABEL_RULE`. */
+export const AD_PRODUCT_NO_PACK_RULE = 'Keep its exact shape, surface and colour as in the reference image.'
+
 /** The call to action when the brief has none. */
 export const AD_GOAL_CTA: Record<AdGoal, string> = {
   awareness: 'Learn more.',
@@ -309,6 +313,12 @@ export type AdBrief = {
   productImage?: boolean
   /** Exact words printed on the pack, copied from the product page. The prompt asks the model to render these and no other writing. */
   labelText?: string
+  /**
+   * ENG-2283: `none` for a product sold with no pack (a loaf, a plant, a cut flower). The product line then
+   * asks for its exact shape, surface and colour instead of its label, packaging text and a front-of-pack
+   * shot, and `labelText` is not used. Unset or `pack` keeps the pack lines.
+   */
+  packaging?: AdPackaging
   /** The competitor ad's measured shots. Used for the timeline when they keep plan_ad's rules. Not used for a Reel. */
   shots?: AdShot[]
   /**
@@ -1037,7 +1047,10 @@ function castLines(template: AdTemplate, person: string, brief: AdBrief, animal?
   if (images.person) {
     lines.push(`@Image ${images.person} supplies the person’s face and clothes.`)
   }
-  if (images.product) {
+  if (images.product && brief.packaging === 'none') {
+    const name = productReferenceName(brief.product)
+    lines.push(`@Image ${images.product} (${name}) supplies the product. ${AD_PRODUCT_NO_PACK_RULE} Show it large in frame, with no extra writing. Keep its exact proportions.`)
+  } else if (images.product) {
     const name = productReferenceName(brief.product)
     const label = packLabelText(brief.labelText)
     const framing = label
