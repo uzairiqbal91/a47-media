@@ -4925,7 +4925,7 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
         () => withBodyRoom(headlineRoomForLines(base, textSlide, context.input.height, { headlineLines: lines, ...(probe.body ? { bodyLines: probe.body.lines } : {}) },
           {
             coverPhoto, bodyGap: Math.max(GROWN_HEADLINE_GAP, (descendersPx(base, size, lines) + 1) / context.input.height), keepBodyInside: true,
-            panels: panelsHolding(base, pictureCompose(size, base).composeParams.referenceLayout),
+            panels: panelsHolding(base, pictureCompose(size, base).composeParams.referenceLayout, params.sizeOnly!.firstMetrics?.placements),
           })),
         // ENG-2229 — the deck layout's last try, after the room-making ones: the headline takes the lines it needs from its
         // own box down, the body given room under it, over the template's photo if need be (`clear` still refuses the rest).
@@ -5641,7 +5641,7 @@ const CROSSING_TOLERANCE = CAROUSEL_PROTECTED_OVERLAP_TOLERANCE
  * ENG-2207 review — what a laid-out slide's drawn text crosses, keyed by what it crosses (another block's text
  * or ink, the safe area's edge, a protected region by kind and id), with how much (the crossing's area, as a
  * share of the slide's). `ignoreRegion`: a region the text of that slot may cover. `panels`: the colour panel that
- * holds a slot's own box (ENG-2219): its text running off it is a crossing too. PURE.
+ * holds a slot (ENG-2219): its text running off the panel's top or bottom is a crossing too. PURE.
  */
 export function drawnCrossings(
   metrics: Pick<SatoriSlideMetrics, 'placements' | 'textBlocks' | 'safeArea'>,
@@ -5658,10 +5658,10 @@ export function drawnCrossings(
     * Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y))
   const placements = metrics.placements ?? []
   const audit = metrics.safeArea
-  // ENG-2219 — words running off the colour panel that holds their own box.
+  // ENG-2219 — words running off the top or bottom of the colour panel that holds them.
   for (const placement of placements) {
     const panel = placement.slot === 'headline' || placement.slot === 'body' ? panels?.[placement.slot] : undefined
-    if (panel && !carouselBoxInside(placement.box, panel)) add(`${placement.slot}:leaves_panel`, placement.box.width * placement.box.height - shared(placement.box, panel))
+    if (panel) add(`${placement.slot}:leaves_panel`, placement.box.width * offPanel(placement.box, panel))
   }
   for (const placement of placements) {
     if (!audit) break
@@ -5695,25 +5695,43 @@ export function crossesFurther(first: ReadonlyMap<string, number>, next: Readonl
   return [...next].some(([key, amount]) => !first.has(key) || amount > first.get(key)! + CROSSING_TOLERANCE)
 }
 
-/** ENG-2219 — the colour panel that holds each slot's own box. */
+/** ENG-2219 — the colour panel that holds each slot. */
 type HeldByPanels = { headline?: SlotBox; body?: SlotBox }
-/** ENG-2219 — the least share of a slot's box on a colour panel for the panel to hold it. */
-const PANEL_HOLDS_FROM = 0.95
+/** ENG-2219 — the least share of a slot's box on a colour panel for the panel to hold it whatever is drawn. */
+const PANEL_HOLDS_FROM = 0.5
 
 /**
- * ENG-2219 review — the style's own colour panels (its background treatment and overlays) that hold the headline's and
- * the body's boxes: a bound on both, so neither grows or moves off it (onto the photo, half on and half off). A fade is
- * not one: it has no edge, and the compositor reads each text's colour against what is really under it. PURE.
+ * ENG-2219 review — the style's own colour panels (its background treatment and overlays) that hold the headline and the
+ * body: where its words are drawn inside the panel's top and bottom (`placements`, the first layout's: a box may overshoot
+ * its panel with its words well inside), or at least half its box is on it. A bound on both, so neither grows or moves off
+ * it (onto the photo, half on and half off). A fade is not one: it has no edge, and the compositor reads each text's
+ * colour against what is really under it. PURE.
  */
-export function panelsHolding(slots: Pick<CarouselResolvedCopySlots, 'safeArea'>, layout: CarouselReferenceLayout | undefined): HeldByPanels {
+export function panelsHolding(
+  slots: Pick<CarouselResolvedCopySlots, 'safeArea'>,
+  layout: CarouselReferenceLayout | undefined,
+  placements: readonly Pick<CarouselTextPlacement, 'slot' | 'box'>[] = [],
+): HeldByPanels {
   const panels = [layout?.backgroundTreatment, ...(layout?.overlayTreatments ?? [])].flatMap((treatment) => treatment?.type === 'solid_panel' && treatment.box ? [treatment.box] : [])
-  const holding = (box: SlotBox): SlotBox | undefined => panels
-    .filter((panel) => Math.max(0, Math.min(box.x + box.width, panel.x + panel.width) - Math.max(box.x, panel.x))
-      * Math.max(0, Math.min(box.y + box.height, panel.y + panel.height) - Math.max(box.y, panel.y)) >= PANEL_HOLDS_FROM * box.width * box.height)
-    .sort((a, b) => a.width * a.height - b.width * b.height)[0]
-  const headline = holding(slots.safeArea.slots.headline.box)
-  const body = holding(slots.safeArea.slots.body.box)
+  const across = (box: SlotBox, panel: SlotBox) => Math.max(0, Math.min(box.x + box.width, panel.x + panel.width) - Math.max(box.x, panel.x))
+  const down = (box: SlotBox, panel: SlotBox) => Math.max(0, Math.min(box.y + box.height, panel.y + panel.height) - Math.max(box.y, panel.y))
+  const holding = (slot: 'headline' | 'body'): SlotBox | undefined => {
+    const { box } = slots.safeArea.slots[slot]
+    const drawn = placements.find((placement) => placement.slot === slot)?.box
+    return panels
+      .filter((panel) => across(box, panel) * down(box, panel) >= PANEL_HOLDS_FROM * box.width * box.height
+        || Boolean(drawn && drawn.height > 0 && across(drawn, panel) >= PANEL_HOLDS_FROM * drawn.width && offPanel(drawn, panel) === 0))
+      .sort((a, b) => a.width * a.height - b.width * b.height)[0]
+  }
+  const headline = holding('headline')
+  const body = holding('body')
   return { ...(headline ? { headline } : {}), ...(body ? { body } : {}) }
+}
+
+/** ENG-2219 — how far a box runs off a panel's top and bottom edges (a share of the height; its sides are the style's own). PURE. */
+function offPanel(box: SlotBox, panel: SlotBox): number {
+  const past = Math.max(0, panel.y - box.y) + Math.max(0, box.y + box.height - panel.y - panel.height)
+  return past > 0.002 ? past : 0
 }
 
 /**
@@ -5870,7 +5888,7 @@ export async function headlineClearOfCrossings<S extends Pick<CarouselResolvedCo
   deadlineAt?: number
 }): Promise<{ record: HeadlineClear; compose?: ComposeSatoriSlideParams } | null> {
   const { slots, slide, composeOn } = params
-  const stopAt = Math.min(Date.now() + CLEAR_HEADLINE_BUDGET_MS, (params.deadlineAt ?? Infinity) - CLEAR_HEADLINE_RESERVE_MS)
+  let stopAt = (params.deadlineAt ?? Infinity) - CLEAR_HEADLINE_RESERVE_MS
   const late = () => Date.now() >= stopAt
   if (late()) return null
   const first = composeOn(slots)
@@ -5885,7 +5903,7 @@ export async function headlineClearOfCrossings<S extends Pick<CarouselResolvedCo
   const firstLayout = await layoutSatoriSlideGeometry(first)
   const firstLaid = firstLayout.metrics
   const { coverPhoto, mayCover } = layoutPhotoCover(slots)
-  const panels = panelsHolding(slots, first.referenceLayout)
+  const panels = panelsHolding(slots, first.referenceLayout, firstLaid.placements)
   const crossingsOf = (metrics: Parameters<typeof drawnCrossings>[0]) => drawnCrossings(metrics, canvas, mayCover, panels)
   // What the lines inside the box cross, and how far below it their descenders reach: the style's own, never a reason to act.
   const boxEnd = (box.y + box.height) * canvas.height
@@ -5905,6 +5923,8 @@ export async function headlineClearOfCrossings<S extends Pick<CarouselResolvedCo
   const left = lettersCross ? { record: recordOf('left', fitted.fontSizePx) } : null
   // The faces in the photo, where its crop puts them (the one thing geometry cannot say): read once, only for a photo with some.
   const photoFaces = first.photoFit?.protect?.some((kept: PersonKeepBox) => kept.face) ? (await layoutSatoriSlideText(first)).metrics.photoFaces : undefined
+  // The search's own two seconds: that read's time is not its.
+  stopAt = Math.min(Date.now() + CLEAR_HEADLINE_BUDGET_MS, stopAt)
   const faceCover = (laid: Layout['metrics']) => faceCoverPx({ photoFaces, textBlocks: laid.textBlocks })
   const clears = (layout: Layout, sizePx: number) => {
     const { metrics: laid } = layout

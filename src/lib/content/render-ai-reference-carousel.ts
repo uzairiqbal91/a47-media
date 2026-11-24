@@ -5944,7 +5944,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         // Only the codes the compose it replaces alone added are its to replace: never a rescue's or a check's.
         const codes = (Array.isArray(record.reason_codes) ? record.reason_codes as string[] : []).filter((code) => !rescue.ownComposeCodes.includes(code))
         templateRescues.set(index, { ...rescue, ...raised, url: urls[index], bgPath, first: matched, ownComposeCodes: parts.codes.filter((code) => !codes.includes(code)) })
-        slideMetadata[index] = { ...record, ...parts.fields, ...(matchedLabel.record ?? {}), reason_codes: Array.from(new Set([...codes, ...parts.codes, ...matchedLabel.reasonCodes])) }
+        // ENG-2219 — what was done about the replaced compose's headline goes with it (the matched one carries its own).
+        const { headline_clear: _replaced, ...kept } = record
+        slideMetadata[index] = { ...kept, ...parts.fields, ...(matchedLabel.record ?? {}), reason_codes: Array.from(new Set([...codes, ...parts.codes, ...matchedLabel.reasonCodes])) }
         return true
       }
       /** Never new words: what a size-only compose drew, and its copy-fit record, are the first compose's. */

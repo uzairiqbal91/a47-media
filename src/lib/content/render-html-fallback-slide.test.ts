@@ -1611,6 +1611,26 @@ describe('composeHtmlFallbackSlide — a painted deck\'s template keeps its type
       }
     })
 
+    it('the two seconds are the search\'s own: a slow read of the photo\'s faces before it does not spend them', async () => {
+      const slow = Date.now
+      let offset = 0
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => slow() + offset)
+      // Each background read takes three seconds.
+      layoutCalls.mockImplementation(() => { offset += 3_000 })
+      try {
+        composeMock.mockReset()
+        composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+        const face = { x: 0.4, y: 0.05, width: 0.1, height: 0.1 }
+        const result = await composeHtmlFallbackSlide({
+          context: ctx(set(...slots(0.675))), slide: await photoSlide(THREE_LINES), keepBody: true, pictureProtect: [{ x: 0.3, y: 0.02, width: 0.3, height: 0.3, face }] as never,
+        })
+        expect(result.headlineClear).toMatchObject({ outcome: 'room' })
+      } finally {
+        clock.mockRestore()
+        layoutCalls.mockReset()
+      }
+    })
+
     it('a centred headline takes the room around it, at its size', async () => {
       for (const keepBody of [true, false]) {
         const slide = await compose(set(...slots(0.675, 'center')), { keepBody })
@@ -1621,12 +1641,12 @@ describe('composeHtmlFallbackSlide — a painted deck\'s template keeps its type
     })
 
     describe('a panel that holds the words bounds them', () => {
-      const panelSet = (panelBottom: number, bodyY = 0.675) => {
+      const panelSet = (panelBottom: number, bodyY = 0.675, bodyHeight = 0.07) => {
         const profile = set(...slots(bodyY)) as { referenceSequence: Array<{ layout: Record<string, unknown> }> }
         for (const entry of profile.referenceSequence) {
           entry.layout = {
             ...entry.layout, mediaBox: { x: 0, y: 0, width: 1, height: 1 },
-            bodySlot: { ...(entry.layout.bodySlot as Record<string, unknown>), box: { x: 0.08, y: bodyY, width: 0.84, height: 0.07 }, maxLines: 2, targetLines: 2 },
+            bodySlot: { ...(entry.layout.bodySlot as Record<string, unknown>), box: { x: 0.08, y: bodyY, width: 0.84, height: bodyHeight }, maxLines: 2, targetLines: 2 },
             backgroundTreatment: { type: 'solid_panel', box: { x: 0, y: 0.545, width: 1, height: panelBottom - 0.545 }, color: '#101418', opacity: 1, source: 'reconciled', confidence: 0.9 },
           }
         }
@@ -1638,6 +1658,23 @@ describe('composeHtmlFallbackSlide — a painted deck\'s template keeps its type
         expect(slide.body.bottom).toBeLessThanOrEqual(Math.round(0.755 * 1350))
         expect(slide.headline.top).toBeGreaterThanOrEqual(Math.round(0.545 * 1350))
         expect(slide.metrics.body!.fontSizePx).toBe(30)
+      })
+
+      it('a body whose box overshoots the panel but whose words are inside it is held too', async () => {
+        for (const bodyHeight of [0.1, 0.119, 0.16]) {
+          const slide = await compose(panelSet(0.765, 0.675, bodyHeight))
+          expect(slide.body.bottom).toBeLessThanOrEqual(Math.round(0.765 * 1350))
+          expect(slide.metrics.body).toMatchObject({ fontSizePx: 30, lines: 2 })
+        }
+      })
+
+      it('only the panel\'s top and bottom edges are judged: words wider than it are the style\'s own', async () => {
+        const { drawnCrossings } = await import('@/lib/content/render-html-carousel')
+        const at = (y: number, height: number) => [...drawnCrossings({ placements: [{ slot: 'headline', box: { x: 0.05, y, width: 0.9, height } }] as never, textBlocks: [], safeArea: null },
+          { width: 1080, height: 1350 }, undefined, { headline: { x: 0.1, y: 0.4, width: 0.8, height: 0.3 } }).keys()]
+        expect(at(0.45, 0.2)).toEqual([])
+        expect(at(0.45, 0.3)).toEqual(['headline:leaves_panel'])
+        expect(at(0.35, 0.2)).toEqual(['headline:leaves_panel'])
       })
 
       it('with room in the panel the headline keeps its size and the body moves inside it', async () => {

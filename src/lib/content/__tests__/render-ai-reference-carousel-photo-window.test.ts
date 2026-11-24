@@ -3557,7 +3557,11 @@ describe('ENG-2133 — a painted slide set much smaller than its STYLE reference
       await deck({}, big, { allTemplate: true })
       mocks.composeFallback.mockResolvedValue(composed(36, { headlineClear: { outcome: 'smaller', fromPx: 40, toPx: 36, scale: 0.9 } }))
       mocks.composeAtSize.mockResolvedValue(matchedResult(100))
-      await render({ deckAnchor: true })
+      const { slides } = await render({ deckAnchor: true })
+      // The matched slide is not set smaller any more: nothing on its record says it is.
+      expect(slides[1]).toMatchObject({ headline_match: { status: 'matched' } })
+      expect(slides[1]).not.toHaveProperty('headline_clear')
+      expect(slides[1].reason_codes).not.toContain('copy_fit_below_threshold')
       // 2.5 × 40, not 2.5 × 36; it searches up from the size drawn.
       expect(mocks.composeAtSize.mock.calls[0][0]).toMatchObject({ headlineSizePx: 100, sizeOnly: { fromPx: 36, carry: { headlineClear: { outcome: 'smaller' } } } })
     })
