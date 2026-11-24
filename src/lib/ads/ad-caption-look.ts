@@ -77,6 +77,9 @@ function readable(text: string, ground: string): boolean {
   return (colorContrastRatio(text, ground) ?? 0) >= 4.5
 }
 
+/** The light ink, for callers that only need white. */
+export const WHITE_INK = '#FFFFFF'
+
 /** Black or white, whichever stands out more on `ground`. */
 export function inkOn(ground: string): string {
   return (colorContrastRatio('#FFFFFF', ground) ?? 0) >= (colorContrastRatio('#000000', ground) ?? 0) ? '#FFFFFF' : '#000000'

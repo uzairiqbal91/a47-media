@@ -10,7 +10,7 @@ import { execFile } from 'node:child_process'
 import { writeFile } from 'node:fs/promises'
 import { promisify } from 'node:util'
 
-import { inkOn } from '@/lib/ads/ad-caption-look'
+import { inkOn, WHITE_INK } from '@/lib/ads/ad-caption-look'
 import { colorContrastRatio, isBrandHex } from '@/lib/brand/brand-color-overrides'
 
 const execFileAsync = promisify(execFile)
@@ -45,7 +45,7 @@ function outlineWidth(inkHeight: number): number {
  * 3:1 on white, in a logo more of which reads on the card than on white (silver with a little navy).
  */
 export function logoOutline(rgba: Uint8Array, logoWidth: number, logoHeight: number, groundHex: string): Picture | null {
-  if (!isBrandHex(groundHex) || inkOn(groundHex) !== '#FFFFFF') return null
+  if (!isBrandHex(groundHex) || inkOn(groundHex) !== WHITE_INK) return null
   const colourAt = (i: number) => (rgba[i]! << 16) | (rgba[i + 1]! << 8) | rgba[i + 2]!
   const counts = new Map<number, number>()
   let ink = 0
@@ -66,9 +66,9 @@ export function logoOutline(rgba: Uint8Array, logoWidth: number, logoHeight: num
   const onWhite = new Map<number, number>()
   for (const [colour, count] of counts) {
     const hex = `#${colour.toString(16).padStart(6, '0')}`
-    onWhite.set(colour, colorContrastRatio(hex, '#FFFFFF') ?? 0)
+    onWhite.set(colour, colorContrastRatio(hex, WHITE_INK) ?? 0)
     if ((colorContrastRatio(hex, groundHex) ?? 0) >= LOGO_MIN_CONTRAST) readsOnCard += count
-    else if (inkOn(hex) === '#FFFFFF') dark += count
+    else if (inkOn(hex) === WHITE_INK) dark += count
     if (onWhite.get(colour)! >= LOGO_MIN_CONTRAST) readsOnWhite += count
   }
   if (dark <= ink * LOGO_DARK_INK_SHARE) return null
