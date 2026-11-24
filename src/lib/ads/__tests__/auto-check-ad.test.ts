@@ -504,8 +504,9 @@ describe('the re-check rules', () => {
     expect(row.flag_reason).toMatch(/product_match failed: a person checks it before anything is remade/)
     expect(row.result?.failed).toEqual(expect.arrayContaining(['product_match', 'captions', 'hook']))
     expect(row.result?.action).toBe('flagged')
-    expect(PERSON_CHECKS).toEqual(['product_match'])
+    expect(PERSON_CHECKS).toContain('product_match')
     expect(FIX_ROUTES.product_match).toBe('person')
+    expect(FIX_ROUTES.on_plan).toBe('person')
   })
 
   it('keeps the prompt within the 5000-character limit', () => {

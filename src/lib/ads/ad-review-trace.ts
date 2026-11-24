@@ -6,8 +6,13 @@
 /** The parts of a `plan_ad` plan the checker is given. */
 export interface AdReviewPlan {
   hookLine: string | null
-  shots: Array<{ startSec: number; endSec: number; action: string | null; onScreen: string | null }>
+  /** ENG-2261 — `line` is what the plan has said aloud in that shot, when it has a spoken line. */
+  shots: Array<{ startSec: number; endSec: number; action: string | null; onScreen: string | null; line?: string | null }>
   captions: Array<{ startSec: number; endSec: number; text: string }>
+  /** ENG-2261 — the brand's ad lessons in force when the video is checked. */
+  lessons?: string[]
+  /** ENG-2261 — the brand's bans in force, in plain words ("No emoji in on-screen text"). */
+  bans?: string[]
 }
 
 /** What one run of the checker was given, as saved in `ad_check_runs.input`. */
@@ -37,6 +42,16 @@ const text = (v: unknown): string | null => (typeof v === 'string' && v.trim() ?
 const fin = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
 
 /**
+ * ENG-2261 — a source ad's shots keep the recipe's `{hook}`, `{product}`, `{offer}` and `{cta}` slots.
+ * They are filled from the brief, so the checker reads what the ad was meant to say. A slot the brief
+ * leaves empty stays as it was.
+ */
+export function fillPlanSlots(value: string | null, brief: Rec | null): string | null {
+  if (!value) return value
+  return value.replace(/\{(hook|product|offer|cta)\}/g, (slot, key: string) => text(brief?.[key]) ?? slot)
+}
+
+/**
  * The hook line, shots and captions from a saved `ad_test_videos.plan` (the ENG-1959 shape:
  * `{ brief: { hook, shots }, plan: { captions } }`). Null when none of them is there.
  */
@@ -51,7 +66,7 @@ export function planForReview(saved: unknown): AdReviewPlan | null {
     const startSec = fin(r?.startSec)
     const endSec = fin(r?.endSec)
     if (!r || startSec == null || endSec == null) return []
-    return [{ startSec, endSec, action: text(r.action), onScreen: text(r.onScreen) }]
+    return [{ startSec, endSec, action: fillPlanSlots(text(r.action), brief), onScreen: fillPlanSlots(text(r.onScreen), brief) }]
   })
   const captions = (Array.isArray(plan?.captions) ? plan.captions : []).flatMap((c) => {
     const r = rec(c)

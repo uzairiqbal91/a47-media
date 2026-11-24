@@ -5,6 +5,7 @@
  * A stored result is judged only on the checks of the version that made it. Version 1 (results saved
  * before ENG-2015, with no `v`) had six checks. Version 2 adds payoff and audio quality. Version 4 adds
  * visual quality. Version 7 adds caption accuracy (ENG-2135). Version 9 adds product match (ENG-2260).
+ * Version 10 adds on-plan (ENG-2261).
  * Adding a check never turns an old stored result into a fail.
  *
  * ENG-2037 — Reel mode (`mode: 'reel'`, from version 8) checks an organic Reel instead of a paid ad.
@@ -18,7 +19,8 @@ export const AD_CHECK_IDS_V1 = ['brand', 'hook', 'offer', 'cta', 'length', 'capt
 export const AD_CHECK_IDS_V2 = [...AD_CHECK_IDS_V1, 'payoff', 'audio'] as const
 export const AD_CHECK_IDS_V4 = [...AD_CHECK_IDS_V2, 'visual'] as const
 export const AD_CHECK_IDS_V7 = [...AD_CHECK_IDS_V4, 'caption_match'] as const
-export const AD_CHECK_IDS = [...AD_CHECK_IDS_V7, 'product_match'] as const
+export const AD_CHECK_IDS_V9 = [...AD_CHECK_IDS_V7, 'product_match'] as const
+export const AD_CHECK_IDS = [...AD_CHECK_IDS_V9, 'on_plan'] as const
 export type AdCheckId = (typeof AD_CHECK_IDS)[number]
 
 /**
@@ -44,8 +46,10 @@ export type AnyCheckId = AdCheckId | ReelCheckId
  *    is version 7's, word for word, so an ad result reads the same checks as version 7.
  * 9: product match added to the ad question (ENG-2260): the product on screen against its product
  *    photo. The Reel question is version 8's, word for word.
+ * 10: on-plan added to the ad question (ENG-2261): the video against its saved plan (hook line, shots,
+ *     lessons and bans in force). The Reel question is still version 8's, word for word.
  */
-export const AD_CHECK_VERSION = 9
+export const AD_CHECK_VERSION = 10
 
 /** The first version that can carry `mode: 'reel'`. */
 export const REEL_CHECK_VERSION = 8
@@ -62,6 +66,7 @@ export const AD_CHECK_LABELS: Record<AnyCheckId, string> = {
   visual: 'Visual quality',
   caption_match: 'Caption accuracy',
   product_match: 'Product match',
+  on_plan: 'On plan',
   promise: 'Promise',
   pacing: 'Pacing',
   send: 'Send line',
@@ -97,6 +102,13 @@ export const CAPTION_MATCH_FAILS = false
  */
 export const PRODUCT_MATCH_FAILS = true
 
+/**
+ * On (ENG-2261): a video that never says (or shows) its plan's hook line, or that breaks one of the
+ * brand's bans, fails the ad. A missed shot, a shot far off its time or a lesson not followed only
+ * warns. A video with no saved plan is skipped. Set to false to make every miss warn.
+ */
+export const ON_PLAN_FAILS = true
+
 /*
  * ENG-2037, Reel mode only. Off (Ken, 11 Nov: warn first): each new Reel check warns instead of
  * failing the Reel until the Reel test set (Andre's 15 Reels) proves it. Set one to true to fail.
@@ -124,7 +136,8 @@ export const COMMENT_KEYWORD_FAILS = false
 export function adCheckIdsFor(version: unknown, mode?: unknown): readonly AnyCheckId[] {
   if (mode === 'reel' && typeof version === 'number' && version >= REEL_CHECK_VERSION) return REEL_CHECK_IDS
   if (typeof version !== 'number') return AD_CHECK_IDS_V1
-  if (version >= 9) return AD_CHECK_IDS
+  if (version >= 10) return AD_CHECK_IDS
+  if (version >= 9) return AD_CHECK_IDS_V9
   if (version >= 7) return AD_CHECK_IDS_V7
   if (version >= 4) return AD_CHECK_IDS_V4
   return version >= 2 ? AD_CHECK_IDS_V2 : AD_CHECK_IDS_V1

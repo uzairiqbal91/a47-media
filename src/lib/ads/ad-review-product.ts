@@ -86,7 +86,8 @@ export function sourceGenerationIdOf(options: unknown): string | null {
   return typeof id === 'string' && UUID.test(id) ? id : null
 }
 
-async function generationOptions(client: SupabaseClient, publisherId: string, id: string): Promise<unknown> {
+/** A generation's `options`, only when it is this publisher's. Null when missing or unreadable. */
+export async function generationOptions(client: SupabaseClient, publisherId: string, id: string): Promise<unknown> {
   const { data, error } = await client
     .from('ai_video_generations')
     .select('options')

@@ -1,21 +1,32 @@
 /**
  * The ad question as it was before each later check was added, rebuilt from today's question. Tests
- * use it to show an older version's wording is kept word for word: strip the newer check, then compare
- * the fingerprint with the one pinned for that version.
+ * use it to show an older version's wording is kept word for word: strip the newer checks, then
+ * compare the fingerprint with the one pinned for that version.
  */
 import { createHash } from 'node:crypto'
 
-import { AD_REVIEW_SYSTEM, PRODUCT_MATCH_RULE } from '../ad-review'
+import { AD_REVIEW_SYSTEM, ON_PLAN_RULE, PRODUCT_MATCH_RULE } from '../ad-review'
 
 export const fingerprint = (question: string) => createHash('sha256').update(question).digest('hex').slice(0, 12)
 
+/** Version 9's ad question (ENG-2260): today's without on-plan (ENG-2261). */
+export function adQuestionV9(question: string = AD_REVIEW_SYSTEM): string {
+  return question
+    .replace(`${ON_PLAN_RULE}\n`, '')
+    .replace('Judge eleven things.', 'Judge ten things.')
+    .replace(/"on_plan":\{"verdict":"warn","reason":"\.\.\.","at":"0:06","issues":\[\{"kind":"shot","at":"0:06","what":"\.\.\."\}\]\},/, '')
+}
+
+/** Version 9's fingerprint: staging's question with product match, after ENG-2263 rewrote the visual rule. */
+export const AD_QUESTION_V9_HASH = '79d926aae4cf'
+
 /**
- * The ad question before product match (ENG-2260): today's question with that check removed.
+ * The ad question before product match (ENG-2260): version 9's with that check removed.
  * ENG-2263 rewrote the visual rule on staging, so this is staging's question (`6b2a68901f8a`),
  * not the older ENG-2135 pin `acc247017ba3`.
  */
 export function adQuestionV8(question: string = AD_REVIEW_SYSTEM): string {
-  return question
+  return adQuestionV9(question)
     .replace(`${PRODUCT_MATCH_RULE}\n`, '')
     .replace('Judge ten things.', 'Judge nine things.')
     .replace(/"product_match":\{"verdict":"fail","reason":"\.\.\.","at":"0:05","issues":\[\{"at":"0:05","what":"\.\.\."\}\]\},/, '')

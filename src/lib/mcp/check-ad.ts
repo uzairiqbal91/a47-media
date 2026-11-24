@@ -20,7 +20,9 @@ import {
   type AnyCheckId,
 } from '@/lib/ads/ad-review'
 import { loadAdReviewBrand } from '@/lib/ads/ad-review-brand'
+import { loadReviewPlan } from '@/lib/ads/ad-review-plan'
 import { loadProductPhotos, NO_PRODUCT_PHOTOS, type LoadedProductPhotos } from '@/lib/ads/ad-review-product'
+import type { AdReviewPlan } from '@/lib/ads/ad-review-trace'
 import { recordCheckRun } from '@/lib/ads/record-check-run'
 import { AD_MODES, type AdMode } from '@/lib/ads/ad-templates'
 import { isAllowedClientVideoDownloadUrl } from '@/lib/ai/ai-video-providers'
@@ -74,6 +76,7 @@ const CHECK_NAMES: Record<AnyCheckId, string> = {
   visual: 'visual quality',
   caption_match: 'caption accuracy',
   product_match: 'product match',
+  on_plan: 'on plan',
   promise: 'promise',
   pacing: 'pacing',
   send: 'send line',
@@ -125,6 +128,8 @@ type CheckAdOptions = {
   prepareVideo?: (clip: OwnedClip) => Promise<{ path: string; cleanup: () => Promise<void> }>
   /** ENG-2260 — the product photos for a clip. Tests inject it. */
   loadPhotos?: (client: SupabaseClient, clip: OwnedClip) => Promise<LoadedProductPhotos>
+  /** ENG-2261 — the saved plan for a clip, with the brand's lessons and bans. Tests inject it. */
+  loadPlan?: (client: SupabaseClient, clip: OwnedClip, workspaceId: string | null) => Promise<AdReviewPlan | null>
   createId?: () => string
   now?: () => number
 }
@@ -242,8 +247,8 @@ export function formatAdCheck(review: AnyAdReview, _usageCents: number): string 
   const warnings = rows
     .filter(({ check }) => check.status === 'warn')
     .map(({ id, check }) => `Warning, ${CHECK_NAMES[id]}: ${check.reason}${where(check.at)}`)
-  // A skipped brand or product match is said, so nobody takes it as checked.
-  const skipped = (['brand', 'product_match'] as const)
+  // A skipped brand, product match or on-plan is said, so nobody takes it as checked.
+  const skipped = (['brand', 'product_match', 'on_plan'] as const)
     .map((id) => reviewCheck(review, id))
     .filter((check) => check?.status === 'skipped')
     .map((check) => check!.reason)
@@ -893,6 +898,18 @@ function photosFor(client: SupabaseClient, clip: OwnedClip, load: CheckAdOptions
   return loadProductPhotos(client, clip.publisherId, clip.id)
 }
 
+/** ENG-2261 — a generation's saved plan. A library ad (`content_outputs`) has none, so on-plan is skipped. */
+function planFor(
+  client: SupabaseClient,
+  clip: OwnedClip,
+  workspaceId: string | null,
+  load: CheckAdOptions['loadPlan'],
+): Promise<AdReviewPlan | null> {
+  if (load) return load(client, clip, workspaceId).catch(() => null)
+  if (clip.source !== 'media') return Promise.resolve(null)
+  return loadReviewPlan(client, clip.publisherId, clip.id, workspaceId)
+}
+
 /** Thrown by `reviewStoredAd` when the ad cannot be read yet. The automatic check treats it as unknown. */
 export class StoredAdUnavailable extends Error {
   constructor(message: string) {
@@ -928,7 +945,7 @@ export async function reviewStoredAd(
   publisherId: string,
   generationId: string,
   platform: AdPlatform,
-  options: Pick<CheckAdOptions, 'review' | 'loadBrand' | 'prepareVideo' | 'loadPhotos'> = {},
+  options: Pick<CheckAdOptions, 'review' | 'loadBrand' | 'prepareVideo' | 'loadPhotos' | 'loadPlan'> = {},
 ): Promise<AdReview> {
   const loaded = await loadMedia(client, publisherId, generationId)
   if (loaded === 'error') throw new StoredAdUnavailable('the ad could not be read')
@@ -937,7 +954,11 @@ export async function reviewStoredAd(
   if (file !== 'ok') throw new StoredAdUnavailable(file === 'foreign' ? 'the file is not in this account' : 'the file is not stored yet')
   const { brand, workspaceId } = await brandFor(client, publisherId, loaded, options.loadBrand)
   const prepare = options.prepareVideo ?? ((clip: OwnedClip) => defaultPrepare(client, clip))
-  const [prepared, photos] = await Promise.all([prepare(loaded), photosFor(client, loaded, options.loadPhotos)])
+  const [prepared, photos, plan] = await Promise.all([
+    prepare(loaded),
+    photosFor(client, loaded, options.loadPhotos),
+    planFor(client, loaded, workspaceId, options.loadPlan),
+  ])
   const rawAnswers: string[] = []
   try {
     const review = await (options.review ?? reviewAdVideo)({
@@ -946,6 +967,7 @@ export async function reviewStoredAd(
       platform,
       workspaceId,
       productPhotos: photos.photos,
+      plan,
       onCompletion: completionHook(client, workspaceId, publisherId, rawAnswers),
     })
     // ENG-2265 — on an Ad review test video, keep the run's trace. Never throws.
@@ -1050,10 +1072,11 @@ export async function checkAd(
     deducted = true
 
     const prepare = options.prepareVideo ?? ((clip: OwnedClip) => defaultPrepare(client, clip))
-    // ENG-2260 — Reel mode has no product match, so it reads no photos.
-    const [file, photos] = await Promise.all([
+    // ENG-2260 / ENG-2261 — Reel mode has no product match or on-plan, so it reads no photos or plan.
+    const [file, photos, plan] = await Promise.all([
       prepare(loaded),
       mode === 'reel' ? Promise.resolve(NO_PRODUCT_PHOTOS) : photosFor(client, loaded, options.loadPhotos),
+      mode === 'reel' ? Promise.resolve(null) : planFor(client, loaded, workspaceId, options.loadPlan),
     ])
     cleanup = file.cleanup
     const runReview = mode === 'reel' ? (options.reviewReel ?? reviewReelVideo) : (options.review ?? reviewAdVideo)
@@ -1064,6 +1087,7 @@ export async function checkAd(
       platform,
       workspaceId,
       productPhotos: photos.photos,
+      plan,
       onCompletion: completionHook(client, workspaceId, publisherId, rawAnswers),
     })
     // An earlier try of this quote already settled this hold: keep what it kept, charge nothing more.

@@ -39,7 +39,7 @@ import {
 } from '../ad-review-product'
 import { parseAiCheck } from '../ad-review-view'
 import { failingChecks } from '../auto-check-ad'
-import { AD_QUESTION_V8_HASH, adQuestionV8, fingerprint } from './ad-question-history'
+import { AD_QUESTION_V8_HASH, AD_QUESTION_V9_HASH, adQuestionV8, adQuestionV9, fingerprint } from './ad-question-history'
 
 const SUPABASE = 'https://proj.supabase.co'
 const ME = 'a69e93c4-894f-4cb3-8c49-24660d58f41e'
@@ -132,14 +132,15 @@ describe('product match check list (ENG-2260)', () => {
 describe('product match question', () => {
   it('is asked in the ad question, as a tenth thing', () => {
     expect(AD_REVIEW_SYSTEM).toContain(PRODUCT_MATCH_RULE)
-    expect(AD_REVIEW_SYSTEM).toContain('Judge ten things.')
+    expect(adQuestionV9()).toContain('Judge ten things.')
     expect(AD_REVIEW_SYSTEM).toContain('"product_match":{"verdict":"fail"')
     expect(PRODUCT_MATCH_RULE).toContain('A photo that shows no product (a person, a face, a room) is not a product photo')
   })
 
   it('pins the new fingerprint, and leaves every other ad question word for word', () => {
-    // Staging's question (ENG-2263 visual rule) plus product match. Stripping product match is staging's hash.
-    expect(AD_REVIEW_PROMPT_HASH).toBe('79d926aae4cf')
+    // Version 9's question, once the checks added after it are taken out (ENG-2261).
+    expect(fingerprint(adQuestionV9())).toBe(AD_QUESTION_V9_HASH)
+    expect(AD_REVIEW_PROMPT_HASH).not.toBe(AD_QUESTION_V8_HASH)
     expect(fingerprint(adQuestionV8())).toBe(AD_QUESTION_V8_HASH)
   })
 
@@ -208,6 +209,7 @@ describe('reviewAdVideo with a product photo', () => {
     ])
     expect(result.checks.product_match).toEqual({ pass: true, reason: 'Label matches.' })
     expect(result.productPhotos).toBe(1)
+    // On-plan (ENG-2261) is skipped here: no plan was given.
     expect(result.reason).toBe('All 11 checks passed.')
   })
 

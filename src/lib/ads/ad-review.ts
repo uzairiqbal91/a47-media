@@ -8,6 +8,8 @@
  * match: the product on screen against its product photo). Length is measured, never judged: the
  * file's own duration against the platform's range.
  * Product match is skipped, never guessed, when no product photo is given (`ad-review-product.ts`).
+ * Since ENG-2261, on-plan judges the video against its saved plan (`ad-review-plan.ts`): the hook line,
+ * the shots, and the brand's lessons and bans. It is skipped, never guessed, when there is no plan.
  * Visual quality (AI-video mistakes) also gets close-together frames ("motion sheets",
  * `ad-review-frames.ts`) in the same call, because the model looks at about one frame a second.
  * Sound is measured too (ENG-1960): a file with no audio track is told so, and any reason that still
@@ -49,6 +51,7 @@ import {
   COMMENT_KEYWORD_FAILS,
   LOOP_FAILS,
   PACING_FAILS,
+  ON_PLAN_FAILS,
   PAYOFF_FAILS,
   PRODUCT_MATCH_FAILS,
   PROMISE_FAILS,
@@ -70,6 +73,7 @@ export {
   AD_CHECK_IDS,
   AD_CHECK_VERSION,
   CAPTION_MATCH_FAILS,
+  ON_PLAN_FAILS,
   PAYOFF_FAILS,
   PRODUCT_MATCH_FAILS,
   REEL_CHECK_IDS,
@@ -222,6 +226,26 @@ const productMatchReply = z
   .optional()
   .catch(undefined)
 
+// ENG-2261. Optional: a missing or odd answer skips this check, it never throws the other answers away.
+export const ON_PLAN_KINDS = ['hook', 'ban', 'shot', 'lesson'] as const
+const onPlanReply = z
+  .object({
+    verdict: z.enum(['pass', 'warn', 'fail', 'skip']),
+    reason: z.string().min(1).max(400),
+    at: atField,
+    issues: z
+      .array(z.object({
+        kind: z.enum(ON_PLAN_KINDS),
+        at: z.string().max(40).catch(''),
+        what: z.string().min(1).max(300),
+      }))
+      .max(8)
+      .optional()
+      .catch(undefined),
+  })
+  .optional()
+  .catch(undefined)
+
 export const adReviewReplySchema = z.object({
   brand: judgedCheck,
   hook: judgedCheck,
@@ -233,6 +257,7 @@ export const adReviewReplySchema = z.object({
   audio: audioReply,
   caption_match: captionMatchReply,
   product_match: productMatchReply,
+  on_plan: onPlanReply,
 })
 export type AdReviewReply = z.infer<typeof adReviewReplySchema>
 
@@ -373,6 +398,23 @@ export const PRODUCT_MATCH_RULE = `- product_match: does the product in the vide
   the shot and what differs ("in shot 2 the label reads STRADE, the photo says Stride"). At most 5.
   issues is empty on a pass or a skip.`
 
+/**
+ * ENG-2261 — on-plan, ad question only. Here the PLAN block is what the video is judged against; for
+ * every other check it stays context only.
+ */
+export const ON_PLAN_RULE = `- on_plan: did the video follow its PLAN block? This is the one check judged against the plan.
+  "verdict" is pass, warn, fail or skip. skip when there is no PLAN block. Otherwise look for these, and list each one you find in "issues" as
+  {"kind":"hook","at":"0:00-0:03","what":"..."}:
+  kind "hook": the plan's hook line is not said in the first 3 seconds in the same or nearly the same
+  words, or, when nobody speaks, not shown on screen then. A different opening line, or none, counts.
+  kind "ban": something the plan's BANS forbid is on screen or said. Name it and where.
+  kind "shot": a planned shot is missing, or happens more than about 2 seconds away from its planned
+  time. A different camera angle, a small shift in timing, or wording that keeps the meaning is fine.
+  kind "lesson": a LESSON in the plan is clearly not followed.
+  "what" is one plain sentence naming the shot and what differs. At most 6. issues is empty on a pass.
+  verdict is fail when any issue is a hook or a ban, warn when there are only shot or lesson issues,
+  pass when there are none.`
+
 const PLAN_AND_FORMAT = `A PLAN block, when there is one, says what the ad was meant to show. It helps you find the hook and
 the promised reward; judge what the video actually shows and plays, never the plan.
 For caption_match, the plan's captions are only what was meant to be burned in: compare the captions
@@ -384,7 +426,7 @@ const SHARED_JSON_TAIL = `"captions":{"pass":true,"reason":"...","at":""},"payof
 
 export const AD_REVIEW_SYSTEM = `You review short vertical video ads before a person sees them.
 ${SOUND_RULE}
-${reasonRule('ten')}
+${reasonRule('eleven')}
 
 ${BRAND_RULE}
 - hook: something in the first 3 seconds grabs attention: a bold claim or question, on-screen text,
@@ -399,9 +441,10 @@ ${AUDIO_RULE}
 ${VISUAL_RULE}
 ${CAPTION_MATCH_RULE}
 ${PRODUCT_MATCH_RULE}
+${ON_PLAN_RULE}
 
 ${PLAN_AND_FORMAT}
-{"brand":{"pass":true,"reason":"...","at":""},"hook":{"pass":true,"reason":"...","at":"0:00-0:03"},"offer":{"pass":true,"reason":"...","at":""},"cta":{"pass":true,"reason":"...","at":""},"product_match":{"verdict":"fail","reason":"...","at":"0:05","issues":[{"at":"0:05","what":"..."}]},${SHARED_JSON_TAIL}`
+{"brand":{"pass":true,"reason":"...","at":""},"hook":{"pass":true,"reason":"...","at":"0:00-0:03"},"offer":{"pass":true,"reason":"...","at":""},"cta":{"pass":true,"reason":"...","at":""},"product_match":{"verdict":"fail","reason":"...","at":"0:05","issues":[{"at":"0:05","what":"..."}]},"on_plan":{"verdict":"warn","reason":"...","at":"0:06","issues":[{"kind":"shot","at":"0:06","what":"..."}]},${SHARED_JSON_TAIL}`
 
 /** A short fingerprint of the question wording, stored with every result and trace. */
 export const AD_REVIEW_PROMPT_HASH = createHash('sha256').update(AD_REVIEW_SYSTEM).digest('hex').slice(0, 12)
@@ -618,10 +661,17 @@ export function adReviewPlanBlock(plan: AdReviewPlan | null | undefined): string
   const lines: string[] = []
   if (plan.hookLine) lines.push(`Hook line: ${clip(plan.hookLine)}`)
   for (const [i, s] of plan.shots.slice(0, PLAN_LINES_MAX).entries()) {
-    const parts = [s.action ? clip(s.action) : null, s.onScreen ? `on screen: ${clip(s.onScreen)}` : null].filter(Boolean)
+    const parts = [
+      s.action ? clip(s.action) : null,
+      s.line ? `said: ${clip(s.line)}` : null,
+      s.onScreen ? `on screen: ${clip(s.onScreen)}` : null,
+    ].filter(Boolean)
     lines.push(`Shot ${i + 1}, ${sec(s.startSec)}–${sec(s.endSec)}: ${parts.join('; ') || 'no description'}`)
   }
   for (const c of plan.captions.slice(0, PLAN_LINES_MAX)) lines.push(`Caption ${sec(c.startSec)}–${sec(c.endSec)}: ${clip(c.text)}`)
+  // ENG-2261 — what on-plan also judges. Only listed when there are any.
+  for (const lesson of (plan.lessons ?? []).slice(0, PLAN_LINES_MAX)) lines.push(`LESSON: ${clip(lesson)}`)
+  for (const ban of (plan.bans ?? []).slice(0, PLAN_LINES_MAX)) lines.push(`BANS: ${clip(ban)}`)
   return lines.length ? `PLAN (what the ad was meant to show):\n${lines.join('\n')}` : ''
 }
 
@@ -743,6 +793,58 @@ export function productMatchCheck(
   const check = visualCheck({ pass: false, reason: reply.reason, at: reply.at, issues: reply.issues }, true)
   if (fails) return check
   return { ...check, pass: true, status: 'warn', whyNotFail: 'Product match is set to warn, not fail.' }
+}
+
+export const ON_PLAN_NO_PLAN: AdCheckResult = {
+  pass: true,
+  status: 'skipped',
+  reason: 'On-plan was not checked: this video has no saved plan (it was not made with plan_ad and start_video).',
+}
+
+const ON_PLAN_KIND_LABELS: Record<(typeof ON_PLAN_KINDS)[number], string> = {
+  hook: 'Hook line',
+  ban: 'Ban',
+  shot: 'Shot',
+  lesson: 'Lesson',
+}
+
+/**
+ * ENG-2261 on-plan. Skipped when there is no plan, whatever the model said, and when the model skipped
+ * or gave no answer. The kind of each miss decides, not the model's own verdict: a hook line not said
+ * (or shown) or a broken ban fails the ad while `ON_PLAN_FAILS` is on; shots and lessons only warn.
+ * A verdict with no issue to point to warns, never fails.
+ */
+export function onPlanCheck(
+  reply: AdReviewReply['on_plan'],
+  hasPlan: boolean,
+  fails: boolean = ON_PLAN_FAILS,
+): AdCheckResult {
+  if (!hasPlan) return ON_PLAN_NO_PLAN
+  if (!reply) return { pass: true, status: 'skipped', reason: 'On-plan was not checked: the check gave no answer for it.' }
+  if (reply.verdict === 'skip') return { pass: true, status: 'skipped', reason: reply.reason }
+  const hard = (kind: string) => kind === 'hook' || kind === 'ban'
+  const found = (reply.issues ?? [])
+    .map((i) => ({ kind: i.kind, at: i.at.trim(), what: `${ON_PLAN_KIND_LABELS[i.kind]}: ${i.what.trim().replace(/[.\s]+$/, '')}` }))
+    .sort((a, b) => Number(hard(b.kind)) - Number(hard(a.kind)))
+    .slice(0, 6)
+  if (found.length === 0) {
+    if (reply.verdict === 'pass') return judged({ pass: true, reason: reply.reason, at: reply.at })
+    return { ...judged({ pass: true, reason: reply.reason, at: reply.at }), status: 'warn', whyNotFail: 'No hook line or ban was named, so this only warns.' }
+  }
+  const issues = found.map(({ at, what }) => ({ at, what }))
+  const reason = (issues.length === 1
+    ? `${issues[0].what}.`
+    : `${issues.map((i) => (i.at ? `${i.what} at ${i.at}` : i.what)).join('; ')}.`).slice(0, 600)
+  const at = issues.find((i) => i.at)?.at ?? reply.at?.trim()
+  const check: AdCheckResult = { pass: false, reason, ...(at ? { at } : {}), issues }
+  const failing = found.some((i) => hard(i.kind))
+  if (failing && fails) return check
+  return {
+    ...check,
+    pass: true,
+    status: 'warn',
+    whyNotFail: failing ? 'On-plan is set to warn, not fail.' : 'Only shots or lessons differ from the plan: they warn, they do not fail.',
+  }
 }
 
 /** A weak payoff warns while `PAYOFF_FAILS` is off (the default); with it on, it fails the ad. */
@@ -1020,6 +1122,7 @@ export async function reviewAdVideo(params: ReviewAdVideoParams): Promise<AdRevi
       visual: skipped,
       caption_match: hasAudio === false ? AD_CAPTION_MATCH_SILENT : skipped,
       product_match: photoCount === 0 ? PRODUCT_MATCH_NO_PHOTO : skipped,
+      on_plan: params.plan ? skipped : ON_PLAN_NO_PLAN,
     }
     if (!params.brand.hasSavedLook) checks.brand = uncheckedBrand(params.brand.name)
     return {
@@ -1058,6 +1161,7 @@ export async function reviewAdVideo(params: ReviewAdVideoParams): Promise<AdRevi
     visual: reply ? visualCheck(reply.visual) : unjudged,
     caption_match: reply ? captionMatchCheck(reply.caption_match, hasAudio) : hasAudio === false ? AD_CAPTION_MATCH_SILENT : unjudged,
     product_match: reply || photoCount === 0 ? productMatchCheck(reply?.product_match, photoCount) : unjudged,
+    on_plan: reply || !params.plan ? onPlanCheck(reply?.on_plan, Boolean(params.plan)) : unjudged,
   }
   for (const id of judgement.heardOnSilent) {
     // Visual quality never fails the ad on its own setting; an untrusted answer is left out instead.

@@ -704,7 +704,7 @@ describe('checkAd', () => {
     expect(lookup?.filters).toEqual({ id: MEDIA, publisher_id: CALLER })
   })
 
-  it('gives the check the clip\'s product photos, and reads none for a Reel (ENG-2260)', async () => {
+  it('gives the check the clip\'s product photos and plan, and reads neither for a Reel (ENG-2260, ENG-2261)', async () => {
     const client = fakeClient((table, filters) => {
       if (table === 'ai_video_generations' && filters.publisher_id === CALLER && filters.id === MEDIA) {
         return { data: mediaRow(CALLER), error: null }
@@ -713,6 +713,8 @@ describe('checkAd', () => {
     })
     const photo = { base64: 'cGhvdG8=', mimeType: 'image/jpeg' }
     const loadPhotos = vi.fn(async () => ({ photos: [photo], paths: [`${CALLER}/uploads/p.png`] }))
+    const plan = { hookLine: 'Stop scrolling', shots: [], captions: [], bans: ['No emoji in the on-screen text.'] }
+    const loadPlan = vi.fn(async () => plan)
     const review = vi.fn(async (params: { platform: AdReview['platform'] }) => ({ ...reviewFixture(), platform: params.platform }))
     const reviewReel = vi.fn()
     const options = {
@@ -721,18 +723,21 @@ describe('checkAd', () => {
       review,
       reviewReel,
       loadPhotos,
+      loadPlan,
       prepareVideo: async () => ({ path: '/tmp/ad.mp4', cleanup: async () => undefined }),
     }
     const quoted = await checkAd(CALLER, { mediaId: MEDIA }, options)
     await checkAd(CALLER, { mediaId: MEDIA, quoteId: quoteIdFrom(quoted.text) }, options)
     expect(loadPhotos).toHaveBeenCalledOnce()
-    expect(review.mock.calls[0][0]).toMatchObject({ productPhotos: [photo] })
+    expect(review.mock.calls[0][0]).toMatchObject({ productPhotos: [photo], plan })
+    expect(loadPlan).toHaveBeenCalledOnce()
 
     const reelQuote = await checkAd(CALLER, { mediaId: MEDIA, mode: 'reel' }, options)
     await checkAd(CALLER, { mediaId: MEDIA, mode: 'reel', quoteId: quoteIdFrom(reelQuote.text) }, options)
     expect(loadPhotos).toHaveBeenCalledOnce()
     expect(reviewReel).toHaveBeenCalledOnce()
-    expect(reviewReel.mock.calls[0][0]).toMatchObject({ productPhotos: [] })
+    expect(reviewReel.mock.calls[0][0]).toMatchObject({ productPhotos: [], plan: null })
+    expect(loadPlan).toHaveBeenCalledOnce()
   })
 
   it('refuses a workspace ad the caller cannot open', async () => {

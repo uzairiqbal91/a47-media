@@ -12,10 +12,12 @@
  *   Only a fail starts a remake, never a warning. A fail only on offer is flagged, never remade: the fix
  *   is in the brief, not the video (ENG-2095). Any length fail is flagged as well: a remake keeps the
  *   asked-for length, so it would fail again (ENG-2228). Any product match fail is flagged for a
- *   person before a re-burn or a remake, until a remake is shown to fix a wrong label or logo (ENG-2260).
+ *   person before a re-burn or a remake, until a remake is shown to fix a wrong label or logo (ENG-2260),
+ *   and so is an on-plan fail (ENG-2261).
  *
  * ENG-2267, each fail goes to its cheapest fix (`FIX_ROUTES`, ENG-2015 Part 4):
  * - Product match: a person, before any re-burn or remake. It is never a video fail.
+ * - On plan: a person too. A missing hook line or a broken ban may need the plan changed (ENG-2261).
  * - Captions (with or without an offer fail): the caption step is fixed (the spoken lines that had no
  *   caption are added) and the SAME video is burned again, then checked again. No new video. At most
  *   `MAX_REBURNS` per ad, counted in the database before the burn is queued. A47 pays the re-check,
@@ -116,6 +118,8 @@ export const FIX_ROUTES: Readonly<Record<AdCheckId, FixRoute>> = {
   visual: 'person',
   // ENG-2260: a wrong label or logo. A remake keeps the same product photo, so a person looks.
   product_match: 'person',
+  // ENG-2261: a missing hook line or a broken ban may need the plan changed, so a person looks.
+  on_plan: 'person',
 }
 
 /** What was done about a check run's fails. */
@@ -123,10 +127,11 @@ export type FailAction = 'reburn' | 'remake' | 'flagged' | 'delivered'
 
 /**
  * ENG-2260: checks a person looks at before a re-burn or a remake. A remake keeps the same product
- * photo and only adds words to the prompt. Any fail here flags the ad, so it never counts as a video
+ * photo and only adds words to the prompt. ENG-2261: on-plan too. A missing hook line or a broken ban
+ * may need the plan changed, not the video. Any fail here flags the ad, so it never counts as a video
  * fail and never starts a re-burn or a paid remake.
  */
-export const PERSON_CHECKS: readonly AdCheckId[] = ['product_match']
+export const PERSON_CHECKS: readonly AdCheckId[] = ['product_match', 'on_plan']
 
 const WAIT_RETRY_MS = 60 * 1000
 const ERROR_RETRY_MS = 5 * 60 * 1000
