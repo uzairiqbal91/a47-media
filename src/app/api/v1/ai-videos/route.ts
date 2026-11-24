@@ -48,6 +48,7 @@ import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
 import { completePreviewMockRows, previewMockHttpResult, previewMockWriteShouldFail, PREVIEW_MOCK_OPTION } from '@/lib/ai/preview-mock-video-start'
 import { AD_VIDEO_FORCE_FAIL_OPTION, AD_VIDEO_FORCE_FAIL_VALUE } from '@/lib/ads/force-ad-video-fail'
 import { forcedAdCopyrightApplies } from '@/lib/ads/park-forced-ad-video'
+import { A47_PAID_CENTS, staffForA47Pays, type VideoStartServerOptions } from '@/lib/ads/a47-pays-remake'
 import { existingPortraitAccount, prepareStaffSeedanceReferences } from '@/lib/ai/byteplus-library'
 import { registerDetectedFacePortraits, retrySeedanceReferencesAsPortraits, uploadScannedPortraits, waitForAssetPool } from '@/lib/ai/seedance-face-portrait'
 import { claimSeedanceFaceSlot, falSeedanceOverflowCredits, overflowVendorWhenByteplusFull, releaseSeedanceFaceClaim } from '@/lib/ai/seedance-face-route'
@@ -287,8 +288,11 @@ export async function POST(req: NextRequest) {
   return runPublisherVideoPost(req, user.id)
 }
 
-/** Shared by the cookie route and Bearer `/api/v1`. `publisherId` is the human who is charged. */
-export async function runPublisherVideoPost(req: NextRequest, publisherId: string) {
+/**
+ * Shared by the cookie route and Bearer `/api/v1`. `publisherId` is the human who is charged.
+ * `server` is set only by our own code (ENG-2321): nothing in the request reaches it.
+ */
+export async function runPublisherVideoPost(req: NextRequest, publisherId: string, server: VideoStartServerOptions = {}) {
   let releaseFaceClaim: (() => Promise<void>) | null = null
   const openClaim: OpenMediaClaim = { requestId: '', charged: false, rowsWritten: false, deducting: false }
   let claimAmount = 0
@@ -1009,6 +1013,19 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
     }
   }
 
+  // ENG-2321: A47 pays for a staff brand's automatic ad remake. Staff is read again here, where the charge
+  // is waived: not staff, or not readable, starts nothing.
+  const a47Pays = server.a47Pays === true
+  if (a47Pays) {
+    const staff = await staffForA47Pays(client, publisherId)
+    if (staff !== true) {
+      return NextResponse.json(
+        { error: staff === null ? 'Could not confirm who pays for this video, so nothing was started.' : 'A47 pays only for staff accounts, so nothing was started.' },
+        { status: staff === null ? 503 : 403 },
+      )
+    }
+  }
+
   // Upfront credit deduction. An idempotency key is claimed on this row first, so a replay
   // returns the existing generation and never reaches deduct_credits.
   const modelLabel = AI_VIDEO_MODELS[model].label
@@ -1039,6 +1056,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
           routerOperation: autoEnvelope.autoPlan.operation,
           routerReasonCode: autoEnvelope.autoPlan.reasonCode,
         }),
+        ...(a47Pays && { [A47_PAID_CENTS]: totalCost }),
       },
     }),
   })
@@ -1058,13 +1076,19 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   }
   const mediaRequest = claimed.row
   openClaim.requestId = mediaRequest.id
+  // ENG-2321: from here the person's price is 0, so the row's credit_cost is 0 and no refund or
+  // settlement has anything to give back. The price A47 pays is on the claim above.
+  if (a47Pays) {
+    perVideoCost = 0
+    totalCost = 0
+  }
   claimAmount = totalCost
   // supabase-js .rpc() resolves with { error } on a Postgres RAISE EXCEPTION — it does NOT
   // throw — so a try/catch here would be dead code and let an insufficient-credits deduct
   // fall through to a free render. Inspect { error } explicitly. A throw from the client
   // itself is different: the charge may have landed, so the catch leaves this claim.
-  openClaim.deducting = true
-  const { error: deductErr } = await client.rpc('deduct_credits', {
+  openClaim.deducting = !a47Pays
+  const { error: deductErr } = a47Pays ? { error: null } : await client.rpc('deduct_credits', {
     p_publisher_id: publisherId,
     p_amount: totalCost,
     p_description: description,
@@ -1083,7 +1107,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
     console.error('[ai-videos] credit deduction failed:', deductErr.message)
     return NextResponse.json({ error: 'Credit deduction failed' }, { status: 500 })
   }
-  openClaim.charged = true
+  openClaim.charged = !a47Pays
 
   // Build provider-specific options for DB storage
   let providerOpts: Record<string, unknown>
@@ -1252,7 +1276,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
     // This runs after deduct_credits and before a generation row exists. A config
     // rejection here used to return 500 and keep the charge plus the idempotency key.
     const message = (err instanceof Error ? err.message : 'This video could not start.').slice(0, 200)
-    const { error: refundErrResult } = await client.rpc('refund_credits', {
+    const { error: refundErrResult } = a47Pays ? { error: null } : await client.rpc('refund_credits', {
       p_publisher_id: publisherId,
       p_amount: totalCost,
       p_description: `AI Video refund — did not start — ${totalCost} cents of usage`,
@@ -1312,7 +1336,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
 
   if (insertError || !insertedRows) {
     try { // rpc-trycatch-ok: best-effort refund — { error } logged below; try guards a network throw
-      const { error: refundErrResult } = await client.rpc('refund_credits', {
+      const { error: refundErrResult } = a47Pays ? { error: null } : await client.rpc('refund_credits', {
         p_publisher_id: publisherId,
         p_amount: totalCost,
         p_description: `AI Video refund — batch insert failed — ${totalCost} cents of usage`,
