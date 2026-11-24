@@ -156,6 +156,119 @@ describe('ENG-2158 make_ad follows an automation instruction', () => {
   })
 })
 
+describe('ENG-2341 an automation\'s Reel shows its own lines', () => {
+  const OWN = ['Pour it at camp.', 'A press-on lid that stops spills.', 'Keep the cap on and it holds its temperature.']
+  const brief = (over: object): InstructionBriefResult => ({ ok: true, brief: { ...(READ.ok ? READ.brief : {}), ...over } })
+  const WRITTEN = { hook: 'A bowl begins quietly.', promise: 'Sift, pour, whisk.', rehook: 'The whisk finds its pace.', send: 'Written send line.' }
+
+  async function reel(read: InstructionBriefResult | null, over: Partial<MakeAdDeps> = {}, input: { fromChat?: boolean; instruction?: string } = { instruction: INSTRUCTION }) {
+    const h = harness(read)
+    const writeReelLines = vi.fn(async () => WRITTEN)
+    Object.assign(h.deps, { writeReelLines, ...over })
+    const quoted = await makeAd('publisher', { productUrl: PRODUCT_URL, mode: 'reel', ...input }, h.deps)
+    expect(writeReelLines).not.toHaveBeenCalled()
+    const quoteRef = /quoteRef: ([0-9a-f]+)\./.exec(quoted.text ?? '')?.[1]
+    const started = await makeAd('publisher', {
+      productUrl: PRODUCT_URL, mode: 'reel', ...input, confirmedUsageCents: centsFrom(quoted.text), idempotencyKey: 'ad-auto.test-run',
+      ...(input.fromChat && quoteRef ? { quoteRef } : {}),
+    }, h.deps)
+    expect(started.error).toBeUndefined()
+    const beats = (h.saveCaptions.mock.calls[0]?.[2] ?? []).map((beat) => beat.text)
+    return { ...h, writeReelLines, beats, cents: centsFrom(quoted.text), prompt: h.starts[0]?.prompt ?? '' }
+  }
+
+  it('uses the instruction\'s lines word for word, over written ones', async () => {
+    const { beats, writeReelLines } = await reel(brief({ onScreen: OWN }))
+    expect(beats).toEqual([...OWN, 'Save it or send it to someone.'])
+    expect(writeReelLines).toHaveBeenCalledWith(expect.objectContaining({
+      instruction: INSTRUCTION,
+      given: { hook: OWN[0], promise: OWN[1], rehook: OWN[2], send: 'Save it or send it to someone.' },
+    }), null)
+  })
+
+  it('shows them exactly as typed: no added capital, and the holding beat keeps the same words', async () => {
+    const typed = ['pour it at camp...', 'iPhone. e.g. you', 'matcha, daily']
+    const { beats } = await reel(brief({ onScreen: typed }))
+    expect(beats).toEqual([...typed, 'Save it or send it to someone.'])
+  })
+
+  it('a promise the operator did not write does not replace a written one', async () => {
+    expect((await reel(brief({ promise: 'A paraphrase.' }))).beats[1]).toBe(WRITTEN.promise)
+    const own = await reel(brief({ promise: 'One shot per step' }))
+    expect(own.beats[1]).toBe('One shot per step')
+  })
+
+  it('writes the lines the instruction does not give', async () => {
+    const { beats } = await reel(READ)
+    expect(beats).toEqual([WRITTEN.hook, WRITTEN.promise, WRITTEN.rehook, 'Save it or send it to someone.'])
+  })
+
+  it('an instruction that could not be read still gets its lines written, and one with no written hook opens on the product\'s name', async () => {
+    expect((await reel({ ok: false, reason: 'timeout' })).beats).toEqual(Object.values(WRITTEN))
+    const none = await reel(READ, { writeReelLines: async () => ({}) })
+    expect(none.beats[0]).toBe('Slow Green ceremonial matcha.')
+    expect(none.beats).not.toContain('Wait, you need to see this.')
+  })
+
+  it('a written hook opens the Reel, not the brand\'s saved claim', async () => {
+    const loadBrand = async () => ({ claim: 'Stone-ground every day.' }) as never
+    expect((await reel(READ, { loadBrand })).beats[0]).toBe(WRITTEN.hook)
+    expect((await reel(READ, { loadBrand, writeReelLines: async () => ({}) })).beats[0]).toBe('Stone-ground every day.')
+  })
+
+  it('"No on-screen text" burns none, writes none and costs the same, even when the instruction could not be read', async () => {
+    const plain = await reel(READ)
+    for (const read of [READ, { ok: false as const, reason: 'timeout' }]) {
+      const off = await reel(read, {}, { instruction: `${INSTRUCTION} No on-screen text.` })
+      expect(off.beats).toEqual([])
+      expect(off.cents).toBe(plain.cents)
+      expect(off.starts[0]?.duration).toBe(plain.starts[0]?.duration)
+    }
+    const silent = await reel(READ, {}, { instruction: `${INSTRUCTION} No on-screen text.` })
+    expect(silent.writeReelLines).not.toHaveBeenCalled()
+  })
+
+  it('quoted lines win over "no on-screen text"', async () => {
+    expect((await reel(brief({ onScreen: OWN }), {}, { instruction: `${INSTRUCTION} No on-screen text.` })).beats[0]).toBe(OWN[0])
+  })
+
+  it('a replayed start keeps the lines already saved', async () => {
+    const start = (replayed: boolean) => vi.fn(async () => ({ text: 'Video started.', replayed, item: { id: 'g-1', type: 'video', status: 'processing', title: 't' } as never }))
+    const flag = async (replayed: boolean) => (await reel(READ, { startOne: start(replayed) as never })).saveCaptions.mock.calls[0]?.slice(7)
+    expect(await flag(true)).toEqual([true])
+    expect(await flag(false)).toEqual([])
+  })
+
+  it('an unquoted send line still starts with a capital', async () => {
+    expect((await reel(brief({ send: 'save it or send it to someone' }))).beats.at(-1)).toMatch(/^Save it or send it to someone/)
+  })
+
+  it('the post caption is told only the lines the Reel shows, and an ad\'s is told what it was before', async () => {
+    const WS_ID = '44444444-4444-4444-8444-444444444444'
+    const told = async (mode: 'reel' | undefined, instruction: string) => {
+      const h = harness(brief({ onScreen: undefined, caption: { rules: 'One line.' } }))
+      const writePostCaption = vi.fn(async (_job: unknown) => true)
+      Object.assign(h.deps, {
+        writePostCaption, writeReelLines: async () => WRITTEN, saveWorkspace: async () => {},
+        chooseBrand: async () => ({ ok: true, workspaceId: WS_ID, name: 'Slow Green' }),
+      })
+      const base = { productUrl: PRODUCT_URL, ...(mode ? { mode } : {}), instruction }
+      const quoted = await makeAd('publisher', base, h.deps)
+      await makeAd('publisher', { ...base, confirmedUsageCents: centsFrom(quoted.text), idempotencyKey: 'ad-auto.test-run' }, h.deps)
+      return writePostCaption.mock.calls[0]?.[0]
+    }
+    expect(await told('reel', INSTRUCTION)).toMatchObject({ promise: null, send: 'Save it or send it to someone.' })
+    expect(await told('reel', `${INSTRUCTION} No on-screen text.`)).toMatchObject({ promise: null, send: null })
+    expect(await told(undefined, INSTRUCTION)).toMatchObject({ promise: null, send: null })
+  })
+
+  it('a chat Reel is unchanged', async () => {
+    const { writeReelLines, beats } = await reel(null, {}, { fromChat: true })
+    expect(writeReelLines).not.toHaveBeenCalled()
+    expect(beats[0]).toBe('Wait, you need to see this.')
+  })
+})
+
 describe('withInstructionLines', () => {
   function plan() {
     const briefs = chooseAdBriefs({ count: 1, durationSec: 15, facts: FACTS })

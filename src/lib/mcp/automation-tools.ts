@@ -421,6 +421,7 @@ export function registerAutomationTools(
         + 'Template, style and length are optional '
         + '(Seedance 2.5, 9:16, 15 seconds, and the category picks the template and style when you leave them out). '
         + 'Each ad run follows the instruction when one is saved: who is on camera, the setting, music, shot order and what never to show. '
+        + 'A Reel shows the on-screen lines the instruction gives in quotes, word for word (up to three and a send line), writes the ones it leaves out from the instruction and the brand voice, and shows none when it says "No on-screen text". '
         + 'An ad returns its per-run price and saves nothing until confirm_spend is true. '
         + 'Name defaults to "Untitled automation". Schedule defaults to daily at 09:00. '
         + 'Weekly defaults to weekdays. Evergreen beat defaults to off. '

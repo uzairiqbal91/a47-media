@@ -507,6 +507,28 @@ describe('caption claim', () => {
     expect(readCaptionRecord(reel.writes[0]?.options)?.endCard).toBeUndefined()
   })
 
+  it('ENG-2341: a replayed start keeps the lines already waiting to be burned, and writes them when there are none', async () => {
+    const at = (options: Record<string, unknown>) => {
+      const writes: Array<Record<string, unknown>> = []
+      const chain = {
+        select: () => chain,
+        eq: () => chain,
+        maybeSingle: async () => ({ data: brandRow({ options }), error: null }),
+        update: (values: Record<string, unknown>) => { writes.push(values); return chain },
+        then: (resolve: (value: { error: null }) => void) => resolve({ error: null }),
+      }
+      return { client: { from: () => chain }, writes }
+    }
+    const pending = at({ adCaptions: { status: 'pending', beats } })
+    await saveAdCaptionPlan(pending.client as never, 'user-1', 'vid-1', beats, undefined, { keepPending: true })
+    expect(pending.writes).toEqual([])
+    await saveAdCaptionPlan(pending.client as never, 'user-1', 'vid-1', beats)
+    expect(pending.writes).toHaveLength(1)
+    const none = at({})
+    await saveAdCaptionPlan(none.client as never, 'user-1', 'vid-1', beats, undefined, { keepPending: true })
+    expect(none.writes).toHaveLength(1)
+  })
+
   it('ENG-2007 part 2: a caption plan that could not be read or written throws, so start_video can say so', async () => {
     const failing = (read: { data: unknown; error: unknown }, write: { error: unknown }) => {
       const chain = {

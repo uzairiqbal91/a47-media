@@ -10,6 +10,9 @@
  * ENG-2303: the same call copies out the instruction's post caption request (what the caption must say,
  * and the line it ends on), so the run can write the caption. No request, no `caption` field.
  *
+ * ENG-2341: and a Reel's on-screen lines, when the instruction gives them in quotes. Whether the Reel shows
+ * no on-screen text is read by code (`asksForNoOnScreenText`), so a failed model call cannot miss it.
+ *
  * Never throws. Any failure is `{ ok: false, reason }` and the run goes on without overrides.
  */
 
@@ -25,6 +28,9 @@ export const INSTRUCTION_SHOTS_MAX = 6
 export const INSTRUCTION_AVOID_MAX = 12
 export const INSTRUCTION_CAPTION_RULES_MAX = 600
 export const INSTRUCTION_CAPTION_ENDING_MAX = 150
+/** A Reel has three on-screen lines before its send line: hook, promise, rehook. */
+export const INSTRUCTION_ON_SCREEN_MAX = 3
+const ON_SCREEN_LINE_MAX = 120
 
 /** ENG-2303: the instruction's post caption request, in the operator's words. */
 export type InstructionCaption = {
@@ -48,6 +54,8 @@ export type InstructionBrief = {
   send?: string
   /** Reel only: what the viewer gets if they stay. */
   promise?: string
+  /** ENG-2341, Reel only: the on-screen lines in order, exactly as the instruction quotes them. */
+  onScreen?: string[]
   /** ENG-2303: the post caption the instruction asks for. Left out when it asks for none. */
   caption?: InstructionCaption
 }
@@ -59,6 +67,74 @@ export type InstructionBriefCall = (system: string, user: string) => Promise<str
 /** Words about the post caption or hashtags. A field that carries them is caption text, not the video. */
 const CAPTION_TEXT = /#\w|\b(captions?|hashtags?)\b/i
 const HASHTAG = /#\w/
+
+const SHOWN_WORDS = '(?:text|words?|lines?|captions?)'
+const NO_WORD = `(?:no|zero|without(?: any)?|(?:never|do not|don['’]?t|avoid)(?: (?:add|adding|show|showing|burn|burning|use|using|put|write|include|have))?(?: any)?)(?: (?:[\\w-]+(?:,| or|, or) ){1,3})?`
+const TEXT_ON_VIDEO = `(?:(?:on[- ]?screen|burned(?:[- ]in)?|overlaid|overlay) ${SHOWN_WORDS}|(?:text|caption) overlays?|${SHOWN_WORDS}(?: or ${SHOWN_WORDS})?(?: at all)? (?:on[- ]?screen|(?:on|onto|in|over) (?:the |this )?(?:screen|video|reel)))`
+/** Only the end of the clause may follow: "no on-screen text saying the price" or "…, only the hook" is not "none". */
+const ONLY = '(?!\\s*(?:only|just|except|but|besides|apart|unless|other)\\b)'
+const CLAUSE_END = `(?=\\s*(?:$|[.;!\\n)]|(?:[,:(]|[-–—] )${ONLY}|(?:and|or)(?: no)? (?:voice|voice-?over|music|speech|people|faces|hashtags|logos?)\\b))`
+const NO_ON_SCREEN = new RegExp(
+  `\\b${NO_WORD} ?${TEXT_ON_VIDEO}(?: or ${SHOWN_WORDS})?(?: (?:at all|of any kind|anywhere|whatsoever|please))?(?: (?:in|on|during|for) (?:this|the|any|all|these) (?:reel|video)s?)?${CLAUSE_END}`
+  + `|\\bon[- ]?screen ${SHOWN_WORDS}\\s*[:=]\\s*(?:none|no|off)${CLAUSE_END}|\\btext[- ]free (?:reel|video)${CLAUSE_END}|\\bno subtitles${CLAUSE_END}`,
+  'gi',
+)
+/** Said about one shot or a few seconds, not about the Reel. */
+const ONE_SHOT = /\bshot \d|\b(?:first|last|opening|final) (?:[\w-]+ )?(?:shots?|scenes?|frames?|seconds?)\b|\ba (?:shot|scene|frame) with\b|^\s*\d+\s*-\s*\d+\s*s\b/i
+/** "…. Only the hook." and "…, hook line only" keep a line. */
+const THEN_ONLY = /^[\s.,;:)]*(?:only|just)\b|^[^.\n]{0,40}\b(?:hook|send line|line)s? only\b|^[\s.,;]*then the hook\b/i
+
+/** ENG-2341: the instruction says its Reel shows no on-screen text. Read by code, never by the model. */
+export function asksForNoOnScreenText(instruction: string | null | undefined): boolean {
+  // A line that only wraps is one sentence; a new line that starts with a capital is a new one.
+  const text = (instruction ?? '').replace(/[ \t ]+/g, ' ').replace(/ ?\n(?=\p{Ll})/gu, ' ')
+  return [...text.matchAll(NO_ON_SCREEN)].some((match) => {
+    const sentence = text.slice(0, match.index).split(/[.;!\n]/).at(-1) ?? ''
+    return !ONE_SHOT.test(sentence) && !THEN_ONLY.test(text.slice(match.index + match[0].length))
+  })
+}
+
+/** A line's words alone, so a model's dash, dots or capitals still match the operator's line. */
+function lineKey(value: string): string {
+  return value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+}
+
+const DOUBLE_QUOTED = /(?<=^|[\s(:[,])["“”]([^"“”\n]+)["“”](?=$|[\s.,;:!?)\]])/g
+/** Apostrophes inside a word do not close it. */
+const SINGLE_QUOTED = /(?<=^|[\s(:[,])['‘]([^\n]+?)['’](?=$|[\s.,;:!?)\]])/g
+/** "Never show or say: …", "do not open with" and "no …" right before a quote. Not "do not change them" or "do not add emoji". */
+const FORBIDS = /\b(?:never|do not|don['’]?t|avoid|no)\s+(?:ever\s+)?(?:show|say|writ|mention|includ|claim|promis|call|open|start|begin|end)(?:e|ing)?\b(?!\s+(?:any\s+)?other\b)|\b(?:never|do not|don['’]?t|avoid)\s+(?:use|using|put|add)\s*(?:the\s+)?(?:words?|lines?)?\s*:?\s*$|\b(?:never|not|no|avoid|without|like|such as)\s*:?\s*$/gi
+/** Words that bring in a line to show. The last cue before a quote decides. */
+const SHOWS = /(?<!\b(?:never|not|don['’]?t|avoid) )\b(?:open(?:s|ing)?|starts?|begins?|ends?)\s+(?:with|on)\b|\bon[- ]?screen lines?\b|\bthen\b|\bexcept\b|\bother than\b|\bbesides\b|\bapart from\b|\bonly\b|\binstead\b/gi
+
+function lastIndex(text: string, pattern: RegExp): number {
+  return [...text.matchAll(pattern)].at(-1)?.index ?? -1
+}
+
+/**
+ * The lines the instruction quotes, by their words: the exact text inside the quotes. A quote the
+ * sentence forbids (Never show or say: "Shop now") is not a line to show.
+ */
+function quotedLines(instruction: string): Map<string, string> {
+  const spans: { index: number; text: string }[] = []
+  let rest = instruction
+  for (const pattern of [DOUBLE_QUOTED, SINGLE_QUOTED]) {
+    for (const match of rest.matchAll(pattern)) spans.push({ index: match.index, text: match[1] })
+    // Quotes already read are blanked out. One that ends its sentence (`"Amazing." Then …`) still ends it.
+    rest = rest.replace(pattern, (whole: string, text: string, at: number) =>
+      (/[.!?]$/.test(text.trim()) && /^\s+\p{Lu}/u.test(rest.slice(at + whole.length)) ? '.' : ' ').padEnd(whole.length))
+  }
+  const found = new Map<string, string>()
+  for (const { index, text: raw } of spans.sort((a, b) => a.index - b.index)) {
+    const text = raw.replace(/\s+/g, ' ').trim()
+    const key = lineKey(text)
+    const sentence = rest.slice(0, index).split(/\n|[.!?](?:\s|$)/).at(-1) ?? ''
+    if (!key || text.length > ON_SCREEN_LINE_MAX || CAPTION_TEXT.test(text) || found.has(key)) continue
+    if (lastIndex(sentence, FORBIDS) > lastIndex(sentence, SHOWS)) continue
+    found.set(key, text)
+  }
+  return found
+}
 
 function oneLine(value: string, max: number): string {
   return value.replace(/\s+/g, ' ').trim().slice(0, max).trim()
@@ -84,6 +160,7 @@ const ReplySchema = z.object({
   avoid: lines(60, INSTRUCTION_AVOID_MAX),
   send: line(120),
   promise: line(120),
+  onScreen: lines(ON_SCREEN_LINE_MAX * 2, INSTRUCTION_ON_SCREEN_MAX * 2),
   caption: z
     .object({ rules: z.unknown(), ending: z.unknown() })
     .transform((value) => ({
@@ -110,8 +187,9 @@ export function instructionBriefSystemPrompt(): string {
     '- music: the instruments, feel and tempo the instruction asks for. Never an artist or a song.',
     `- shots: the shots in order, up to ${INSTRUCTION_SHOTS_MAX}, each a few words, such as "Sift the matcha".`,
     `- avoid: up to ${INSTRUCTION_AVOID_MAX} short things the video must never show or say, such as "prices", "shop link", "health claims", "faces".`,
-    '- send: the line the video ends on, only when the instruction gives it word for word for the video. Never a caption line.',
+    '- send: the line the video ends on, only when the instruction gives it word for word as the closing or send line for the video. Never a caption line, never the line it opens with.',
     '- promise: what the viewer gets if they keep watching, only when the instruction says it.',
+    `- onScreen: the text to show on screen during the video, in order, up to ${INSTRUCTION_ON_SCREEN_MAX}, copied word for word. Only lines the instruction gives as exact text (such as: On-screen lines: open with "Pour it at camp." Then "…"). Never the send line, a caption line, or a shot.`,
     '- caption: only when the instruction asks for a post caption (such as "Write the Instagram caption"). An object:',
     '  {"rules": what the caption must say and how, copied from the instruction (who it is for, what to mention, hashtags or none, length), "ending": the line the caption ends on, only when the instruction gives it word for word}.',
     '  Leave caption out when the instruction asks for no caption.',
@@ -156,6 +234,13 @@ export function parseInstructionBrief(raw: string, instruction: string, mode: Ad
   const setting = keep(reply.setting)
   const music = keep(reply.music)
   const promise = mode === 'reel' ? keep(reply.promise) : undefined
+  // ENG-2341: an on-screen line is one the operator quoted, exactly as quoted, or it is left out.
+  const notShown = [sendKept, reply.caption?.ending, ...avoid].map((text) => lineKey(text ?? ''))
+  const quoted = mode === 'reel' ? quotedLines(instruction) : new Map<string, string>()
+  const onScreen = [...new Set((reply.onScreen ?? []).map(lineKey))]
+    .filter((key) => quoted.has(key) && !notShown.includes(key))
+    .map((key) => quoted.get(key) as string)
+    .slice(0, INSTRUCTION_ON_SCREEN_MAX)
   // ENG-2303: a caption request needs its rules. Its ending, like the send line, is the operator's own words.
   const captionRules = reply.caption?.rules
   const captionEnding = reply.caption?.ending && said.includes(comparable(reply.caption.ending))
@@ -174,6 +259,7 @@ export function parseInstructionBrief(raw: string, instruction: string, mode: Ad
       ...(avoid.length ? { avoid } : {}),
       ...(sendKept ? { send: sendKept } : {}),
       ...(promise ? { promise } : {}),
+      ...(onScreen.length ? { onScreen } : {}),
       ...(caption ? { caption } : {}),
     },
   }
