@@ -5867,8 +5867,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       const styleSetScale = paintToReferenceRatio()
       // ENG-2318 / ENG-2207 (prod 613dc514 slide 7, ddedc251 slide 5: 64 of 106 px and 77 of 99 px) — a cover's headline may
       // grow over its photo's dark tint, and so may an inner slide's whose photo is drawn under one. Any other inner layout as it was.
-      const mayGrowOverTint = (index: number, rescue: TemplateRescue) => isCover(index)
-        || underTintFallbackLayout(resolveCarouselReferenceEntry(context.input.styleProfile, rescue.slide)?.layout, []) !== null
+      const overTintOf = (index: number, rescue: TemplateRescue): { overTint?: 'cover' | 'inner' } => isCover(index) ? { overTint: 'cover' }
+        : underTintFallbackLayout(resolveCarouselReferenceEntry(context.input.styleProfile, rescue.slide)?.layout, []) ? { overTint: 'inner' } : {}
       // ENG-2318 — a cover's own STYLE reference's size (its own scale, never its siblings'): its target whenever the set
       // measured one, in pass 1 (as any style-set target). A cover with none takes the deck's source, as an inner slide.
       // Review — read off the slides painted now or, on a redo of the cover, the kept ones' records; when none gives a
@@ -6011,7 +6011,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
               copy: original.composedCopy!,
               carry: { copyFitFallback: original.copyFitFallback, drawnCopy: original.drawnCopy, copyShortening: original.copyShortening, headlineClear: original.headlineClear },
               firstMetrics: original.metrics ?? null,
-              ...(mayGrowOverTint(index, rescue) ? { overTint: true } : {}),
+              ...overTintOf(index, rescue),
             },
           })
           const laid = composed?.metrics?.headline
@@ -6161,7 +6161,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
               copy: rescue.first.composedCopy!,
               carry: { copyFitFallback: rescue.first.copyFitFallback, drawnCopy: rescue.first.drawnCopy, copyShortening: rescue.first.copyShortening, headlineClear: rescue.first.headlineClear },
               firstMetrics: rescue.first.metrics ?? null,
-              ...(mayGrowOverTint(index, rescue) ? { overTint: true } : {}),
+              ...overTintOf(index, rescue),
             },
           })
           const toPx = matched?.metrics?.headline?.fontSizePx

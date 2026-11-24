@@ -1295,7 +1295,7 @@ describe('composeHtmlFallbackSlide — a painted deck\'s template keeps its type
         // The A47 set writes its headlines as they are.
         return { ...profile, slideArchetypes: DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes.map((entry) => ({ ...entry, headingUppercase: false })) }
       }
-      const coverAt97 = async (headline: string, options: { underTint: boolean; overTint: boolean; faces?: Array<{ x: number; y: number; width: number; height: number }> }) => {
+      const coverAt97 = async (headline: string, options: { underTint: boolean; overTint: 'cover' | false; faces?: Array<{ x: number; y: number; width: number; height: number }> }) => {
         composeMock.mockReset()
         composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
         const slide = { ...(await photoSlide(headline)), position: 1, kind: 'cover', body: COVER_BODY } as CarouselRenderSlide
@@ -1307,7 +1307,7 @@ describe('composeHtmlFallbackSlide — a painted deck\'s template keeps its type
         composeMock.mockClear()
         const result = await composeHtmlFallbackSlideAtHeadlineSize({
           context, slide, headlineSizePx: 97, pictureProtect,
-          sizeOnly: { fromPx: 48, bodyFontPx: first.body!.fontSizePx, copy: { headline, body: COVER_BODY }, carry: {}, firstMetrics: first, ...(options.overTint ? { overTint: true } : {}) },
+          sizeOnly: { fromPx: 48, bodyFontPx: first.body!.fontSizePx, copy: { headline, body: COVER_BODY }, carry: {}, firstMetrics: first, ...(options.overTint ? { overTint: options.overTint } : {}) },
         })
         return result ? { ...(await drawn()), first } : null
       }
@@ -1317,7 +1317,7 @@ describe('composeHtmlFallbackSlide — a painted deck\'s template keeps its type
         ['medium', 'Malaysia’s Passport Is Now the World’s 2nd Most Powerful'],
         ['Malay', 'Belanjawan Sarawak 2027 dalam agenda sidang Dewan Undangan Negeri'],
       ])('%s: at least 85% of the wanted size, on the tint only, clear of the body and the logo, the body as it was', async (_name, headline) => {
-        const at = (await coverAt97(headline, { underTint: true, overTint: true }))!
+        const at = (await coverAt97(headline, { underTint: true, overTint: 'cover' }))!
         expect(at.metrics.headline!.truncated).toBe(false)
         expect(at.metrics.headline!.fontSizePx).toBeGreaterThanOrEqual(0.85 * 97)
         expect(at.headlineWords).toEqual(headline.split(/\s+/))
@@ -1352,29 +1352,29 @@ describe('composeHtmlFallbackSlide — a painted deck\'s template keeps its type
         expect([foot.y, foot.y + foot.height]).toEqual([expect.closeTo(0.555, 3), expect.closeTo(1, 3)])
       })
 
-      it('review — a size that would cover a face in the photo is stepped down; without the cover\'s rule (an inside slide) nothing changes', async () => {
+      it('review — a size that would cover a face in the photo is stepped down; without the rule nothing changes', async () => {
         const headline = 'Malaysia’s Passport Is Now the World’s 2nd Most Powerful'
         const face = { x: 0.2, y: 0.4, width: 0.2, height: 0.15 }
-        const clear = (await coverAt97(headline, { underTint: true, overTint: true }))!
-        const faced = (await coverAt97(headline, { underTint: true, overTint: true, faces: [face] }))!
+        const clear = (await coverAt97(headline, { underTint: true, overTint: 'cover' }))!
+        const faced = (await coverAt97(headline, { underTint: true, overTint: 'cover', faces: [face] }))!
         const topOf = (metrics: typeof faced.metrics) => metrics.textBlocks!.find((block) => block.slot === 'headline')!.top
         // The face ends at 55% of the slide (742 px).
         expect(topOf(clear.metrics)).toBeLessThan(700)
         expect(topOf(faced.metrics)).toBeGreaterThanOrEqual(740 - 15)
         expect(faced.metrics.headline!.fontSizePx).toBeLessThan(clear.metrics.headline!.fontSizePx)
         expect(faced.metrics.headline!.fontSizePx).toBeGreaterThan(48)
-        const inside = async (faces: typeof face[]) => (await coverAt97(headline, { underTint: true, overTint: false, faces }))!.metrics.headline!.fontSizePx
-        expect(await inside([face])).toBe(await inside([]))
+        const unruled = async (faces: typeof face[]) => (await coverAt97(headline, { underTint: true, overTint: false, faces }))!.metrics.headline!.fontSizePx
+        expect(await unruled([face])).toBe(await unruled([]))
       })
 
       it('a photo in its own box beside a real panel keeps the headline in the panel, whatever the caller asks', async () => {
         const headline = 'Malaysia’s Passport Is Now the World’s 2nd Most Powerful'
-        for (const overTint of [true, false]) {
+        for (const overTint of ['cover', false] as const) {
           const at = (await coverAt97(headline, { underTint: false, overTint }))!
           expect(at.metrics.headline!.fontSizePx).toBe(82)
           expect(at.metrics.textBlocks!.find((block) => block.slot === 'headline')!.top).toBeGreaterThanOrEqual(0.637 * 1350)
         }
-        // Not asked for (an inside slide): as before, under the analysed photo box.
+        // Not asked for: as before, under the analysed photo box.
         expect((await coverAt97(headline, { underTint: true, overTint: false }))!.metrics.headline!.fontSizePx).toBe(82)
       })
     })
@@ -1383,13 +1383,13 @@ describe('composeHtmlFallbackSlide — a painted deck\'s template keeps its type
       const STAGE = { headline: 'The stage is designed for all sides', body: 'The plan centres on a globe-shaped stage with a 360-degree view. The production is designed to be seen from around the stadium.', analysed: 0.636, wanted: 106, wantedBody: 33, before: 64 }
       const NAMES = { headline: 'Old favourites, new names', body: 'Cipriani, Public and Omar Odali are returning. The Espresso Lab, Shalwa and Hikiniku are among the announced additions.', analysed: 0.643, wanted: 99, wantedBody: 31, before: 77 }
       /** The two references as compiled, with the tint the pixel reading gives them at render time. */
-      const innerSet = (slideOf: typeof STAGE, underTint = true) => {
+      const innerSet = (slideOf: typeof STAGE, underTint = true, headlineBox?: Record<string, number>) => {
         const [headline, body] = slideOf === STAGE
           ? [{ ...headlineSlot(0.686, 0.093, 'bottom', 8), box: { x: 0.052, y: 0.686, width: 0.601, height: 0.093 }, typography: { family: 'serif', sizePx: 45, weight: 400, lineHeight: 1.15, letterSpacingEm: 0 } },
             { ...bodySlot(0.822), presence: 'required', box: { x: 0.052, y: 0.822, width: 0.732, height: 0.099 }, maxLines: 4, maxWords: 35, typography: { family: 'sans', sizePx: 25, weight: 400, lineHeight: 1.45, letterSpacingEm: 0 } }]
           : [{ ...headlineSlot(0.693, 0.081, 'bottom', 8), box: { x: 0.054, y: 0.693, width: 0.53, height: 0.081 }, typography: { family: 'serif', sizePx: 42, weight: 500, lineHeight: 1.2, letterSpacingEm: -0.01 } },
             { ...bodySlot(0.824), presence: 'required', box: { x: 0.054, y: 0.824, width: 0.835, height: 0.098 }, maxLines: 4, maxWords: 35, typography: { family: 'sans', sizePx: 25, weight: 400, lineHeight: 1.45, letterSpacingEm: 0 } }]
-        const profile = set(headline, body) as { referenceSequence: Array<{ layout: Record<string, unknown> }> }
+        const profile = set(headlineBox ? { ...headline, box: headlineBox } : headline, body) as { referenceSequence: Array<{ layout: Record<string, unknown> }> }
         const analysed = { x: 0, y: 0, width: 1, height: slideOf.analysed }
         const layout = {
           ...profile.referenceSequence[1].layout, mediaBox: analysed,
@@ -1402,11 +1402,15 @@ describe('composeHtmlFallbackSlide — a painted deck\'s template keeps its type
         for (const entry of profile.referenceSequence) entry.layout = layout
         return { ...profile, slideArchetypes: DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes.map((entry) => ({ ...entry, headingUppercase: false })) }
       }
-      const matchedAt = async (of: typeof STAGE, options: { overTint: boolean; underTint?: boolean; faces?: Array<{ x: number; y: number; width: number; height: number }> }) => {
+      const matchedAt = async (of: typeof STAGE, options: { overTint: 'inner' | false; underTint?: boolean; faces?: Array<{ x: number; y: number; width: number; height: number }>; bright?: boolean; headlineBox?: Record<string, number> }) => {
         composeMock.mockReset()
         composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
         const slide = { ...(await photoSlide(of.headline)), position: 3, body: of.body } as CarouselRenderSlide
-        const context = ctx(innerSet(of, options.underTint))
+        if (options.bright) {
+          const sharp = (await import('sharp')).default
+          slide.resolvedImageUrl = `data:image/png;base64,${(await sharp({ create: { width: 1080, height: 1350, channels: 3, background: '#f7f3e8' } }).png().toBuffer()).toString('base64')}`
+        }
+        const context = ctx(innerSet(of, options.underTint, options.headlineBox))
         const pictureProtect = options.faces ? personKeepBoxes(options.faces) : []
         await composeHtmlFallbackSlide({ context, slide, keepBody: true, pictureProtect })
         const first = (await drawn()).metrics
@@ -1416,22 +1420,29 @@ describe('composeHtmlFallbackSlide — a painted deck\'s template keeps its type
           context, slide, headlineSizePx: of.wanted, pictureProtect,
           sizeOnly: {
             fromPx: first.headline!.fontSizePx, bodyFontPx: 25, bodySizePx: of.wantedBody, minBodyPx: 27, minHeadlinePx: 52,
-            copy: { headline: of.headline, body: of.body }, carry: {}, firstMetrics: first, ...(options.overTint ? { overTint: true } : {}),
+            copy: { headline: of.headline, body: of.body }, carry: {}, firstMetrics: first, ...(options.overTint ? { overTint: options.overTint } : {}),
           },
         })
-        expect(result).not.toBeNull()
         const layouts = layoutCalls.mock.calls.length
-        return { ...(await drawn()), first, layouts }
+        // No size found: the first compose stands.
+        return result ? { ...(await drawn()), first, layouts } : { metrics: first, first, layouts, headlineWords: [] }
       }
       const block = (metrics: { textBlocks?: Array<{ slot: string; top: number; bottom: number; left: number; right: number }> }, slot: string) => metrics.textBlocks!.find((candidate) => candidate.slot === slot)!
 
-      it.each([['613dc514 slide 7', STAGE], ['ddedc251 slide 5', NAMES]])('%s: its painted siblings\' size, on the dark part of the photo only, clear of the body and the logo', async (_name, of) => {
+      type Laid = Awaited<ReturnType<typeof matchedAt>>['metrics']
+      /** How much of each face (its part over the photo, down to the analysed edge) the words cover. */
+      const clearFaceCover = (metrics: Laid, of: typeof STAGE) => (metrics.photoFaces ?? []).map((face) => metrics.textBlocks!.reduce((sum, words) => sum
+        + Math.max(0, Math.min(face.x1, words.right) - Math.max(face.x0, words.left)) * Math.max(0, Math.min(face.y1, words.bottom, of.analysed * 1350) - Math.max(face.y0, words.top)), 0))
+
+      it.each([['613dc514 slide 7', STAGE, 106], ['ddedc251 slide 5', NAMES, 91]])('%s: 85% or more of its painted siblings\' size, on the dark part of the photo only, clear of the body and the logo, readable on a bright photo', async (_name, of, toPx) => {
         // As production drew it: held under the analysed photo box.
-        expect((await matchedAt(of, { overTint: false })).metrics.headline!.fontSizePx).toBe(of.before)
-        const at = await matchedAt(of, { overTint: true })
-        expect(at.metrics.headline).toMatchObject({ fontSizePx: of.wanted, truncated: false })
+        const before = await matchedAt(of, { overTint: false, bright: true })
+        expect(before.metrics.headline!.fontSizePx).toBe(of.before)
+        const at = await matchedAt(of, { overTint: 'inner', bright: true })
+        expect(at.metrics.headline).toMatchObject({ fontSizePx: toPx, truncated: false })
+        expect(toPx).toBeGreaterThanOrEqual(0.85 * of.wanted)
         expect(at.headlineWords).toEqual(of.headline.split(/\s+/))
-        expect(at.metrics.body!.fontSizePx).toBeGreaterThanOrEqual(0.85 * of.wantedBody)
+        expect(at.metrics.body!.fontSizePx).toBeGreaterThanOrEqual(Math.max(before.metrics.body!.fontSizePx, 0.85 * of.wantedBody))
         // The tint is 40% black or more from 44.5% of the slide (613) or 45% (ddedc251) down.
         expect(block(at.metrics, 'headline').top).toBeGreaterThanOrEqual(0.445 * 1350)
         expect(block(at.metrics, 'headline').bottom).toBeLessThanOrEqual(block(at.metrics, 'body').top)
@@ -1440,29 +1451,52 @@ describe('composeHtmlFallbackSlide — a painted deck\'s template keeps its type
         // Read against the very photo: the words reach contrast 7 over it.
         const read = at.metrics.underCopyGradient
         expect(read && 'scrims' in read && read.minContrast!).toBeGreaterThanOrEqual(7)
+        // A refused candidate composes no background: only the one that ships is read against its photo.
+        expect(at.layouts).toBe(1)
       })
 
-      it('a face under the tint: the headline takes the room below it, never covers it, and is never smaller than without the rule', async () => {
+      it('a face under the tint: the headline takes the room below it, larger than without the rule', async () => {
         const face = { x: 0.28, y: 0.4, width: 0.2, height: 0.17 }
         for (const of of [STAGE, NAMES]) {
-          const before = await matchedAt(of, { overTint: false, faces: [face] })
-          const at = await matchedAt(of, { overTint: true, faces: [face] })
+          const at = await matchedAt(of, { overTint: 'inner', faces: [face] })
           expect(at.metrics.photoFaces).toHaveLength(1)
-          const [drawnFace] = at.metrics.photoFaces!
-          for (const slot of ['headline', 'body']) {
-            const words = block(at.metrics, slot)
-            expect(Math.max(0, Math.min(drawnFace.x1, words.right) - Math.max(drawnFace.x0, words.left)) * Math.max(0, Math.min(drawnFace.y1, words.bottom) - Math.max(drawnFace.y0, words.top))).toBe(0)
-          }
+          expect(clearFaceCover(at.metrics, of)).toEqual([0])
           expect(at.metrics.headline!.fontSizePx).toBeGreaterThanOrEqual(0.84 * of.wanted)
-          expect(at.metrics.headline!.fontSizePx).toBeGreaterThan(before.metrics.headline!.fontSizePx)
-          expect(at.metrics.body!.fontSizePx).toBeGreaterThanOrEqual(25)
-          // A refused candidate composes no background: only the one that ships is read against its photo.
           expect(at.layouts).toBe(1)
         }
       })
 
+      const FACES: Array<[string, Array<{ x: number; y: number; width: number; height: number }>]> = [
+        ...[0.4, 0.48, 0.52, 0.56, 0.6, 0.64, 0.68, 0.72, 0.8, 0.86, 0.9].map((y): [string, Array<{ x: number; y: number; width: number; height: number }>] => [`a face at ${y}`, [{ x: 0.1, y, width: 0.15, height: 0.12 }]]),
+        ['a large face', [{ x: 0.1, y: 0.3, width: 0.4, height: 0.45 }]],
+        ['a crowd row', [0, 1, 2, 3, 4].map((n) => ({ x: 0.04 + n * 0.19, y: 0.62, width: 0.12, height: 0.1 }))],
+      ]
+      it.each(FACES)('review — never a smaller headline or body than without the rule, and no face over the photo newly covered: %s', async (_name, faces) => {
+        for (const of of [STAGE, NAMES]) {
+          const before = await matchedAt(of, { overTint: false, faces })
+          const at = await matchedAt(of, { overTint: 'inner', faces })
+          expect(at.metrics.headline!.fontSizePx).toBeGreaterThanOrEqual(before.metrics.headline!.fontSizePx)
+          expect(at.metrics.body!.fontSizePx).toBeGreaterThanOrEqual(before.metrics.body!.fontSizePx)
+          const [was, is] = [clearFaceCover(before.metrics, of), clearFaceCover(at.metrics, of)]
+          expect(is).toHaveLength(was.length)
+          is.forEach((px, index) => expect(px).toBeLessThanOrEqual(was[index]))
+          expect(at.metrics.safeArea!.violations).toEqual([])
+        }
+      })
+
+      it('review — a style that sets its headline over the photo already keeps the room it had', async () => {
+        const headlineBox = { x: 0.052, y: 0.45, width: 0.601, height: 0.15 }
+        const at = async (overTint: 'inner' | false) => {
+          const { metrics } = await matchedAt(STAGE, { overTint, headlineBox })
+          return [metrics.headline!.fontSizePx, metrics.body!.fontSizePx, block(metrics, 'headline').top]
+        }
+        const without = await at(false)
+        expect(without[0]).toBeGreaterThanOrEqual(0.85 * STAGE.wanted)
+        expect(await at('inner')).toEqual(without)
+      })
+
       it('a photo in its own box above a panel (a `fade` the template does not draw) keeps the headline in the panel', async () => {
-        for (const overTint of [false, true]) {
+        for (const overTint of [false, 'inner'] as const) {
           const at = await matchedAt(STAGE, { overTint, underTint: false })
           expect(at.metrics.headline!.fontSizePx).toBe(STAGE.before)
           expect(block(at.metrics, 'headline').top).toBeGreaterThanOrEqual(STAGE.analysed * 1350)

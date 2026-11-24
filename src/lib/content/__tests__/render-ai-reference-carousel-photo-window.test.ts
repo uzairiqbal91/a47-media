@@ -3475,13 +3475,13 @@ describe('ENG-2133 — a painted slide set much smaller than its STYLE reference
         } as unknown as CarouselStyleProfile
       }
       const styleUrls = ['https://storage.example/style-set-1.png', 'https://storage.example/style-set-2.png']
-      for (const [underTint, overTint] of [[true, true], [false, undefined]] as const) {
+      for (const [underTint, overTint] of [[true, 'inner'], [false, undefined]] as const) {
         vi.clearAllMocks()
         await deck({ three: 60, four: 60 }, innerProfile(underTint), { styleUrls })
         mocks.composeFallback.mockResolvedValueOnce(composed(40))
         mocks.composeAtSize.mockResolvedValueOnce(matchedResult(86))
         await render({ deckAnchor: true })
-        const asked = mocks.composeAtSize.mock.calls[0][0] as { slide: { position: number }; sizeOnly: { overTint?: boolean } }
+        const asked = mocks.composeAtSize.mock.calls[0][0] as { slide: { position: number }; sizeOnly: { overTint?: string } }
         expect([asked.slide.position, asked.sizeOnly.overTint]).toEqual([2, overTint])
       }
     })
@@ -3691,6 +3691,30 @@ describe('ENG-2133 — a painted slide set much smaller than its STYLE reference
       expect(slides[1].headline_match).toMatchObject({ status: 'skipped', reason: 'already_close', target_source: 'painted_siblings', median_cap_px: 70, second_pass: true, first_pass: { status: 'matched', target_source: 'style_set', to_px: 100 } })
     })
 
+    it('ENG-2207 review — pass 2 sets an under-tint inner slide back down by the same rule (`overTint`)', async () => {
+      // Slide 2's reference is the under-tint one; slides 3 and 4 paint from references with no photo spot (their lettering repaints may run).
+      const base = noSpotProfile()
+      const [entry] = base.referenceSequence
+      const tinted = { ...entry.layout!, photoSpots: [{ box: SPOT, overlayRoles: [], pixelReading: { analysedBox: { x: 0, y: 0, width: 1, height: 0.636 }, runOn: 0, underTint: true } }] }
+      const profile = {
+        ...base, referenceKind: 'reference_set', referenceCount: 4,
+        referenceSequence: [entry, ...[2, 3, 4].map((position) => ({ ...entry, position, archetypeId: DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[1].id, slideClass: 'content', layout: position === 2 ? tinted : entry.layout }))],
+      } as unknown as CarouselStyleProfile
+      await deck({}, profile, { styleUrls: [1, 2, 3, 4].map((n) => `https://storage.example/style-set-${n}.png`) })
+      let repainting = false
+      mocks.repeats.mockImplementationOnce((async () => {
+        repainting = true
+        return { status: 'checked', repeats: [], unrelated: [], pictures: [], typeMismatch: [{ position: 3 }, { position: 4 }] }
+      }) as never)
+      const read = (capPx: number) => [['Dubai', 'Metro', 'Harbor'], ['Abu', 'Dhabi', 'Rail']].flatMap((texts) => texts.map((text, index) => ({ text, confidence: 95, bbox: { x0: 100 + index * 200, y0: 1000, x1: 280 + index * 200, y1: 1000 + capPx } })))
+      mocks.recognize.mockImplementation(async () => ({ data: { blocks: [{ confidence: 90, paragraphs: [{ confidence: 90, text: '', bbox: { x0: 0, y0: 0, x1: 1080, y1: 1440 }, lines: [{ text: '', words: repainting ? read(50) : [] }] }] }] } }))
+      mocks.composeFallback.mockResolvedValueOnce(composed(40))
+      mocks.composeAtSize.mockResolvedValueOnce(matchedResult(100)).mockResolvedValueOnce(matchedResult(71))
+      const { slides } = await render({ deckAnchor: true })
+      expect(slides[1].headline_match).toMatchObject({ status: 'lowered', to_px: 71, lowered_from_px: 100 })
+      expect(mocks.composeAtSize.mock.calls.map(([asked]) => [(asked as { headlineSizePx: number }).headlineSizePx, (asked as { sizeOnly: { overTint?: string } }).sizeOnly.overTint])).toEqual([[100, 'inner'], [71, 'inner']])
+    })
+
     it('ENG-2207 review — pass 2: siblings no larger than the first compose put the first compose back (`reverted`)', async () => {
       await deck({}, noSpotProfile())
       // The deck check (after pass 1) reads slides 3 and 4 in another typeface: their repaints' headlines read clean.
@@ -3762,7 +3786,7 @@ describe('ENG-2133 — a painted slide set much smaller than its STYLE reference
         expect(slides[0].model).toBe('html')
         expect(mocks.composeAtSize).toHaveBeenCalledTimes(1)
         const asked = mocks.composeAtSize.mock.calls[0][0] as { sizeOnly: Record<string, unknown> }
-        expect(asked).toMatchObject({ headlineSizePx: 97, slide: { position: 1 }, sizeOnly: { fromPx: 48, bodyFontPx: 21, copy: COVER_COPY, overTint: true } })
+        expect(asked).toMatchObject({ headlineSizePx: 97, slide: { position: 1 }, sizeOnly: { fromPx: 48, bodyFontPx: 21, copy: COVER_COPY, overTint: 'cover' } })
         expect(asked.sizeOnly).not.toHaveProperty('bodySizePx')
         expect(slides[0].headline_match).toEqual({
           status: 'matched', target_source: 'style_set', median_cap_px: 68, style_set_cap_px: 34, scale_ratio: 2, ratio_from_slides: [3, 4], wanted_px: 97, to_px: 97,
