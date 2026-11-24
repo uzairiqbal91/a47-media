@@ -1329,7 +1329,7 @@ describe('composeHtmlFallbackSlide — a painted deck\'s template keeps its type
           const layout = { photoSpots: [{ box: { x: 0, y: 0, width: 1, height: 1 }, overlayRoles: [], scrims: [scrim], pixelReading: { analysedBox: analysed, runOn: 0, underTint: true } }] }
           const logo = { id: 'logo', kind: 'logo', box: { x: 0, y: 0, width: 0.1, height: 0.1 } }
           const slots = { safeArea: { protectedRegions: [logo, { id: 'media', kind: 'media', box: analysed }] } }
-          const [kept, media] = photoRegionAboveTint(slots as never, layout as never).safeArea.protectedRegions
+          const [kept, media] = photoRegionAboveTint(slots as unknown as Parameters<typeof photoRegionAboveTint>[0], layout as never).safeArea.protectedRegions
           expect(kept).toEqual(logo)
           return media.box
         }
