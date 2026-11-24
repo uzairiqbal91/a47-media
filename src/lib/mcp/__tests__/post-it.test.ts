@@ -1003,6 +1003,8 @@ describe('ENG-2213 — a caption from the chat', () => {
     box.setSaveCaptionResult('unsupported')
     const result = await box.call('post_it', { post_id: POST, caption: 'New words.' })
     expect(result.content[0]?.text).toBe(POST_IT_CAPTION_UNSUPPORTED)
+    // ENG-2325: names the place, not only "Mission Control".
+    expect(result.content[0]?.text).toContain('choose Publish on its card, then Instagram')
     expect(box.approvals.size).toBe(0)
   })
 
