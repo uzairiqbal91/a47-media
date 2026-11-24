@@ -129,7 +129,9 @@ describe('ENG-2303 writePostCaption', () => {
 })
 
 describe('ENG-2303 saveAutomationPostCaption', () => {
-  const service = {} as SupabaseClient
+  // No remakes: the copy to them (ENG-2320) is tested in auto-check-keep-caption.test.ts.
+  const remakes = { select: () => remakes, eq: () => remakes, not: async () => ({ data: [], error: null }) }
+  const service = { from: () => remakes } as unknown as SupabaseClient
   const { rules: _rules, ...request } = STEM_AND_SUNDAY
   const JOB: AutomationCaptionJob = { ...request, generationId: 'gen-1', workspaceId: 'ws-1' }
 

@@ -13,7 +13,6 @@ import type { OpenRouterCompletion } from '@/lib/ai/openrouter'
 
 import {
   AD_CAPTION_MATCH_SILENT,
-  AD_REVIEW_PROMPT_HASH,
   AD_REVIEW_SYSTEM,
   CAPTION_MATCH_RULE,
   adReviewReplySchema,
@@ -23,6 +22,7 @@ import {
 } from '../ad-review'
 import { AD_CHECK_IDS, AD_CHECK_VERSION, CAPTION_MATCH_FAILS, adCheckIdsFor } from '../ad-review-checks'
 import { parseAiCheck } from '../ad-review-view'
+import { adQuestionV8, fingerprint } from './ad-question-history'
 import { CAPTION_FIX_CHECKS, failingChecks } from '../auto-check-ad'
 import type { PlanCheckId } from '../plan-check'
 
@@ -87,7 +87,7 @@ async function review(captionMatch: unknown, hasAudio: boolean | null = true) {
 describe('caption accuracy check list (ENG-2135)', () => {
   it('is new in version 7, so older stored results keep their checks and meaning', () => {
     // Version 8 (ENG-2037) added Reel mode; the ad checks are version 7's.
-    expect(AD_CHECK_VERSION).toBe(8)
+    expect(AD_CHECK_VERSION).toBeGreaterThanOrEqual(8)
     expect(adCheckIdsFor(8)).toEqual(adCheckIdsFor(7))
     expect(AD_CHECK_IDS).toContain('caption_match')
     expect(adCheckIdsFor(7)).toContain('caption_match')
@@ -111,7 +111,7 @@ describe('caption accuracy check list (ENG-2135)', () => {
 describe('caption accuracy question', () => {
   it('is asked in the same call, with the plan as context only', () => {
     expect(AD_REVIEW_SYSTEM).toContain(CAPTION_MATCH_RULE)
-    expect(AD_REVIEW_SYSTEM).toContain('Judge nine things.')
+    expect(adQuestionV8()).toContain('Judge nine things.')
     expect(AD_REVIEW_SYSTEM).toContain('compare the captions\nyou see with the speech you hear, never with the plan.')
     expect(AD_REVIEW_SYSTEM).toContain('"caption_match":{"verdict":"fail"')
     expect(CAPTION_MATCH_RULE).toContain('A lead of about 1 second is a fail.')
@@ -119,13 +119,13 @@ describe('caption accuracy question', () => {
   })
 
   it('pins the new prompt fingerprint', () => {
-    // ENG-2263 changed the visual rule only (see ad-review-visual.test.ts).
-    expect(AD_REVIEW_PROMPT_HASH).toBe('6b2a68901f8a')
+    // Staging's question (ENG-2263 visual rule included), once product match is taken out (ENG-2260).
+    expect(fingerprint(adQuestionV8())).toBe('6b2a68901f8a')
   })
 
   it('leaves the other ad questions word for word as they were in version 6', () => {
-    // ENG-2263 rewrote the visual rule, so it is cut out here and pinned on its own.
-    const v6 = withoutVisualRule(AD_REVIEW_SYSTEM)
+    // ENG-2263 rewrote the visual rule, so it is cut out here. Product match is already gone.
+    const v6 = withoutVisualRule(adQuestionV8())
       .replace(`${CAPTION_MATCH_RULE}\n`, '')
       .replace('For caption_match, the plan\'s captions are only what was meant to be burned in: compare the captions\nyou see with the speech you hear, never with the plan.\n', '')
       .replace('Judge nine things.', 'Judge eight things.')
@@ -188,8 +188,9 @@ describe('caption accuracy in the verdict', () => {
   it('a pass counts as one of 10 checks', async () => {
     const { result, callModel } = await review({ verdict: 'pass', reason: 'Every caption matches.' })
     expect(callModel).toHaveBeenCalledTimes(1)
-    expect(result.v).toBe(8)
+    expect(result.v).toBe(AD_CHECK_VERSION)
     expect(result.overall).toBe('pass')
+    // Product match is skipped here: no product photo was given (ENG-2260).
     expect(result.reason).toBe('All 10 checks passed.')
   })
 

@@ -2419,7 +2419,12 @@ describe('ENG-848 unattended finish line', () => {
     ])
     expect(deps.markTaskTerminal).toHaveBeenCalledWith(expect.objectContaining({
       status: 'completed',
-      output: expect.objectContaining({ nothingNew: true }),
+      // ENG-2185: the fixed note is also the reason the bell and get_automation_result show.
+      output: expect.objectContaining({
+        nothingNew: true,
+        stopReason: 'Nothing new today, so I made no piece rather than present older news as new. Nothing was published.'
+          + ' Nothing on "UAE fintech news" published in the last 24 hours could be verified.',
+      }),
     }))
   })
 
@@ -2470,7 +2475,13 @@ describe('ENG-848 unattended finish line', () => {
           error: buildNothingNewMessage({ topic: 'MENA fintech', days: 1, newestSourceDate: null }),
         })
         await input.onStepEnd?.(step({ stepNumber: 0, text: 'Nothing new today on MENA fintech.', finishReason: 'stop' }))
-        return { messages: [{ role: 'user' as const, content: 'Write the story' }], inputMessageCount: 1 }
+        return {
+          messages: [
+            { role: 'user' as const, content: 'Write the story' },
+            { role: 'assistant' as const, content: 'Nothing new today on MENA fintech.' },
+          ],
+          inputMessageCount: 1,
+        }
       }),
     })
 
@@ -2482,8 +2493,97 @@ describe('ENG-848 unattended finish line', () => {
       .map((row) => row.content)
     expect(contents).toEqual(['Nothing new today on MENA fintech.'])
     expect(deps.markTaskTerminal).toHaveBeenCalledWith(expect.objectContaining({
-      output: expect.objectContaining({ nothingNew: true }),
+      // ENG-2185: the model's own reply is the reason.
+      output: expect.objectContaining({ nothingNew: true, stopReason: 'Nothing new today on MENA fintech.' }),
     }))
+  })
+
+  it('ENG-2185 — one "nothing new" then a cut-off turn: its narration is never the reason', async () => {
+    const deps = runtime({
+      loadTask: vi.fn(async () => automationTask()),
+      runAgentStream: vi.fn(async (input) => {
+        input.finishLine?.observe('research_topic', {
+          success: false,
+          error: buildNothingNewMessage({ topic: 'MENA fintech', days: 1, newestSourceDate: null }),
+        })
+        return {
+          messages: [
+            { role: 'user' as const, content: 'Write the story' },
+            { role: 'assistant' as const, content: [{ type: 'text' as const, text: 'Let me try another story.' }, { type: 'tool-call' as const, toolCallId: 'c1', toolName: 'research_topic', input: {} }] },
+          ] as never,
+          inputMessageCount: 1,
+        }
+      }),
+    })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    const output = ((deps.markTaskTerminal as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0] as { output?: Record<string, unknown> })?.output
+    expect(output).toMatchObject({ nothingNew: true })
+    expect(output).not.toHaveProperty('stopReason')
+  })
+
+  // The directive's own shape: the reply and complete_task in one step, so the last message is the tool's.
+  const repliedAndCompleted = (text: string) => ({
+    messages: [
+      { role: 'user' as const, content: 'Write the story' },
+      { role: 'assistant' as const, content: [{ type: 'text' as const, text }, { type: 'tool-call' as const, toolCallId: 'c1', toolName: 'complete_task', input: {} }] },
+      { role: 'tool' as const, content: [{ type: 'tool-result' as const, toolCallId: 'c1', toolName: 'complete_task', output: { type: 'json' as const, value: { success: true } } }] },
+    ] as never,
+    inputMessageCount: 1,
+    completedReply: text,
+  })
+  const terminalOutput = (deps: ReturnType<typeof runtime>) =>
+    ((deps.markTaskTerminal as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0] as { output?: Record<string, unknown> }).output
+  const oneNothingNew = { success: false, error: buildNothingNewMessage({ topic: 'MENA fintech', days: 1, newestSourceDate: null }) }
+
+  it('ENG-2185 — a nothing-new reply written beside complete_task is the reason', async () => {
+    const deps = runtime({
+      loadTask: vi.fn(async () => automationTask()),
+      runAgentStream: vi.fn(async (input) => {
+        input.finishLine?.observe('research_topic', oneNothingNew)
+        return repliedAndCompleted('Nothing new on **MENA fintech** today.')
+      }),
+    })
+    await runProductionAgent({ taskId, runtime: deps })
+    expect(terminalOutput(deps)).toMatchObject({ nothingNew: true, stopReason: 'Nothing new on MENA fintech today.' })
+  })
+
+  it('ENG-2185 — an ordinary no-draft reply written beside complete_task is the reason', async () => {
+    const deps = runtime({
+      loadTask: vi.fn(async () => automationTask()),
+      runAgentStream: vi.fn(async () => repliedAndCompleted('I stopped: I have no tool for a brand video.')),
+    })
+    await runProductionAgent({ taskId, runtime: deps })
+    expect(terminalOutput(deps)).toMatchObject({ stopReason: 'I stopped: I have no tool for a brand video.' })
+    expect(terminalOutput(deps)).not.toHaveProperty('nothingNew')
+  })
+
+  it('ENG-2185 — the failure guard still rules out a reply, beside complete_task or not', async () => {
+    const deps = runtime({
+      loadTask: vi.fn(async () => automationTask()),
+      runAgentStream: vi.fn(async (input) => {
+        input.finishLine?.observe('research_topic', oneNothingNew)
+        for (let i = 0; i < 3; i += 1) input.repeatedFailures?.observe('make_reel', {}, { success: false, error: 'no photo' })
+        return repliedAndCompleted('All done.')
+      }),
+    })
+    await runProductionAgent({ taskId, runtime: deps })
+    expect(terminalOutput(deps)).toMatchObject({ nothingNew: true })
+    expect(terminalOutput(deps)).not.toHaveProperty('stopReason')
+  })
+
+  it('ENG-2185 — a nothing-new turn that ends by itself with no words gets the plain reason', async () => {
+    const deps = runtime({
+      loadTask: vi.fn(async () => automationTask()),
+      runAgentStream: vi.fn(async (input) => {
+        input.finishLine?.observe('research_topic', oneNothingNew)
+        await input.onStepEnd?.(step({ stepNumber: 1, text: '', finishReason: 'stop' }))
+        return { messages: [{ role: 'user' as const, content: 'Write the story' }], inputMessageCount: 1 }
+      }),
+    })
+    await runProductionAgent({ taskId, runtime: deps })
+    expect(terminalOutput(deps)).toMatchObject({ nothingNew: true, stopReason: 'Its search found nothing new.' })
   })
 
   it('ENG-991 — a turn that made its draft never records "nothing new"', async () => {

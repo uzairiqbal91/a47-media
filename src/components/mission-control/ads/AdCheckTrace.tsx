@@ -2,6 +2,7 @@ import type { SaveCheckVerdictState } from '@/app/mission-control/(staff)/ads/re
 import { CheckVerdictButtons } from '@/components/mission-control/ads/CheckVerdictButtons'
 import { markKey } from '@/lib/ads/ad-review-audit'
 import type { AdCheckRuns, CheckMarks, CheckRunSource } from '@/lib/ads/ad-review-data'
+import { pointOutcomes, reviewPoints, type PointOutcome } from '@/lib/ads/ad-review-points'
 import { parseRunInput } from '@/lib/ads/ad-review-trace'
 import {
   aiHumanAgreement,
@@ -18,7 +19,9 @@ import { cn } from '@/lib/utils'
 /**
  * ENG-2015 — the AI check's trace on one Ad review video: every saved run, newest first, with each
  * check's evidence, what the checker was given, the check-list version, the model's full answer and
- * the time, plus a line comparing the AI verdict with the human review. Server component.
+ * the time, plus a line comparing the AI verdict with the human review. ENG-2264 adds the reviewer's
+ * points on each run. ENG-2265 adds where the run came from and Right / Wrong on each check.
+ * Server component.
  */
 
 const TAG = 'inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-medium'
@@ -78,6 +81,44 @@ export function AiHumanLine({ check, verdict }: { check: ParsedAiCheck | null; v
   )
 }
 
+const POINT_STATUS: Record<'fail' | 'warn', string> = { fail: 'failed', warn: 'warned' }
+
+function outcomeText(o: PointOutcome): string {
+  if (o.kind === 'uncovered') return 'No check covers this.'
+  if (o.kind === 'caught') return o.by.map((c) => `${c.label} ${POINT_STATUS[c.status]}`).join(' · ')
+  return `${o.checks.map((c) => c.label).join(' · ')} passed: no check caught it.`
+}
+
+/**
+ * ENG-2264 — the reviewer's critical points, each beside what the matching check said in this run.
+ * Matched by keywords: a guide for staff, not a verdict.
+ */
+export function ReviewerPoints({ check, comment, reviewer }: { check: ParsedAiCheck | null; comment: string | null; reviewer: string | null }) {
+  const outcomes = pointOutcomes(reviewPoints(comment), check)
+  if (!check || outcomes.length === 0) return null
+  const missed = outcomes.filter((o) => o.kind !== 'caught').length
+  return (
+    <div className="space-y-1 text-sm" data-testid="reviewer-points">
+      <p className="font-medium text-foreground">
+        {reviewer ?? 'The reviewer'}&apos;s points: {outcomes.length - missed} of {outcomes.length} caught by a check
+      </p>
+      <ul className="space-y-1">
+        {outcomes.map((o, n) => (
+          <li
+            key={n}
+            className={cn('rounded-sm border-l-2 pl-2 break-words', o.kind === 'caught' ? 'border-success' : 'border-destructive')}
+            data-testid={`point-${o.kind}`}
+          >
+            <span className="text-foreground">&ldquo;{o.point.text}&rdquo;</span>
+            <span className="block text-xs text-muted-foreground">{outcomeText(o)}</span>
+          </li>
+        ))}
+      </ul>
+      <p className="text-xs text-muted-foreground">Points are matched to checks by keywords, so read them yourself.</p>
+    </div>
+  )
+}
+
 function Given({ input }: { input: unknown }) {
   const given = parseRunInput(input)
   if (!given) return <p className="text-sm text-muted-foreground">Not recorded.</p>
@@ -122,6 +163,10 @@ function Given({ input }: { input: unknown }) {
       </dd>
       <dt className="text-muted-foreground">Lessons in force</dt>
       <dd className="text-foreground break-words">{given.lessons.length ? given.lessons.join(' · ') : 'None given to the checker'}</dd>
+      <dt className="text-muted-foreground">Never list</dt>
+      <dd className="text-foreground break-words">
+        {given.neverList?.length ? given.neverList.join(' · ') : 'None given to the checker'}
+      </dd>
       <dt className="text-muted-foreground">Close-up frames</dt>
       <dd className="text-foreground break-words">
         {given.motion
@@ -156,11 +201,15 @@ function MarksNote({ marks }: { marks: CheckMarks | null }) {
 export function AdCheckTrace({
   runs,
   verdict,
+  comment = null,
+  reviewer = null,
   marks = null,
   verdictAction,
 }: {
   runs: AdCheckRuns
   verdict: AdVerdict | null
+  comment?: string | null
+  reviewer?: string | null
   /** ENG-2265 — the Right / Wrong marks; null leaves the buttons out. */
   marks?: CheckMarks | null
   verdictAction?: (prev: SaveCheckVerdictState, form: FormData) => Promise<SaveCheckVerdictState>
@@ -193,6 +242,7 @@ export function AdCheckTrace({
                 {run.source ? ` · ${SOURCE_LABEL[run.source]}` : ''}
               </p>
               <AiHumanLine check={check} verdict={verdict} />
+              <ReviewerPoints check={check} comment={comment} reviewer={reviewer} />
               {check ? (
                 <ul className="space-y-3 text-sm">
                   {check.checks.map((c) => (

@@ -5,11 +5,12 @@ const mocks = vi.hoisted(() => ({
   createServiceClient: vi.fn(),
   model: vi.fn(() => ({})),
   agent: vi.fn(),
+  stream: vi.fn(async (_config: any): Promise<unknown> => ({ messages: [], steps: [] })),
 }))
 vi.mock('@/lib/ai/openrouter-workflow-model', () => ({ createOpenRouterWorkflowModel: mocks.model }))
 vi.mock('@ai-sdk/workflow', () => ({ WorkflowAgent: class {
-  constructor(config: unknown) { mocks.agent(config) }
-  async stream() { return { messages: [] } }
+  constructor(private config: unknown) { mocks.agent(config) }
+  async stream() { return mocks.stream(this.config) }
 } }))
 
 vi.mock('workflow', () => ({
@@ -139,6 +140,27 @@ describe('persisted preview runtime boundary', () => {
     expect(conditions.some((condition) => condition({ steps: [replied] }))).toBe(true)
     expect(conditions.some((condition) => condition({ steps: [{ ...replied, text: '' }] }))).toBe(false)
     expect(conditions.every((condition) => typeof condition({ steps: [replied] }) === 'boolean')).toBe(true)
+  })
+  it('ENG-2185 — hands back the reply of a step that replied and completed, and only that', async () => {
+    const call = { type: 'tool-call', toolCallId: 'c-1', toolName: 'complete_task' }
+    const replied = { text: 'I made nothing: no new story.', finishReason: 'tool-calls', toolCalls: [call] }
+    const run = async (last: Record<string, unknown>, executed: boolean) => {
+      mocks.stream.mockImplementationOnce(async (config: any) => {
+        // A call the SDK refused for bad input never reaches execute, so it is not a completion.
+        if (executed) {
+          await config.tools.complete_task.execute({ summary: 'none' }, {
+            toolCallId: 'c-1',
+            messages: [{ role: 'assistant', content: [{ type: 'text', text: replied.text }, call] }],
+          }).catch(() => undefined)
+        }
+        return { messages: [], steps: [last] }
+      })
+      return await createProductionAgentRuntime().runAgentStream({ task: { ...previewTask, executionProfile: 'workspace', triggerType: 'automation' }, systemPrompt: 'Production', enabledTools: ['complete_task'], messages: [], inputMessageCount: 0, userInstruction: 'Help' })
+    }
+    expect(await run(replied, true)).toMatchObject({ completedReply: replied.text })
+    expect((await run(replied, false)).completedReply).toBeNull()
+    expect((await run({ ...replied, text: '' }, true)).completedReply).toBeNull()
+    expect((await run({ ...replied, toolCalls: [{ ...call, toolName: 'make_reel' }] }, true)).completedReply).toBeNull()
   })
   it('ENG-1004 — a chat turn that asks for questions first holds the pipeline; one that does not, and a cron, do not', async () => {
     const enabledTools = ['generate_full_pipeline', 'ask_operator', 'complete_task'] as never

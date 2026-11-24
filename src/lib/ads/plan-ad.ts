@@ -333,6 +333,8 @@ export type AdBrief = {
   music?: string
   /** ENG-2227: the brand's own music, set by the caller from the brand workspace. Not an MCP input. */
   brandMusic?: { line: string; source: 'brand' | 'brand voice' }
+  /** ENG-2259: the brand's product photo (a library id) that start_video sends as @Image 1. Not an MCP input. */
+  productPhotoId?: string
 }
 
 export type AdPlanBeat = {

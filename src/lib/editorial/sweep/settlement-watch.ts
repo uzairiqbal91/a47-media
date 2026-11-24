@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
+import { taskFoundNothingNew } from '@/lib/agent/automation-finish-line'
 import { plainReasonOrNull } from '@/lib/editorial/plain-reason'
 import {
   carouselQaHasHardBlocker,
@@ -711,12 +712,6 @@ export function taskStopReason(task: Pick<AgentTaskProbe, 'output'>): string | n
   const output = task.output
   const reason = output && typeof output === 'object' ? (output as { stopReason?: unknown }).stopReason : null
   return typeof reason === 'string' ? plainReasonOrNull(reason) : null
-}
-
-/** ENG-991 — the run ended because its strict window had nothing new (`output.nothingNew`). */
-export function taskFoundNothingNew(task: Pick<AgentTaskProbe, 'output'>): boolean {
-  const output = task.output
-  return !!output && typeof output === 'object' && (output as { nothingNew?: unknown }).nothingNew === true
 }
 
 /**

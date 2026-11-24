@@ -751,6 +751,22 @@ describe('ENG-991 — nothing new in the window holds the pick instead of failin
     expect(String(note?.message)).toContain('no piece was made rather than use older news')
   })
 
+  it('ENG-2185: a nothing-new run that also records its reason is still held, never failed', async () => {
+    const db = buildDb({
+      plans: [confirmed()],
+      items: [making()],
+      agentTasks: [task({ output: { runtime: 'workflow', assistantMessageCount: 1, nothingNew: true, stopReason: 'Nothing new today, so I made no piece.' } })],
+    })
+
+    const summary = await runSettlementWatch(await buildContext(db))
+
+    expect(summary).toMatchObject({ making: 1, held: 1, failed: 0, made: 0 })
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({
+      execution_status: 'held',
+      held_reason: HELD_REASONS.nothingNew,
+    })
+  })
+
   it('still fails a run that made nothing for any other reason', async () => {
     const db = buildDb({
       plans: [confirmed()],

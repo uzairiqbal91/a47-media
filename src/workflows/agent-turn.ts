@@ -116,6 +116,7 @@ import {
   automationNothingNewSummary,
   automationStopReason,
   createAutomationFinishLine,
+  NOTHING_NEW_REASON,
 } from '@/lib/agent/automation-finish-line'
 import {
   collectToolInputRejections,
@@ -243,6 +244,13 @@ export type WorkflowAgentStep = Pick<
 
 export type WorkflowAgentStepEnd = (step: WorkflowAgentStep) => Promise<void>
 
+interface AgentStreamResult {
+  messages: ModelMessage[]
+  inputMessageCount: number
+  /** ENG-2185 — the last step's text when that step replied and completed (`stepRepliedAndCompleted`), else null. */
+  completedReply?: string | null
+}
+
 /**
  * ENG-848 (A6a) — an optional stop condition fed by tool results. `observe` sees every tool's
  * result as the adapters return it; `reached` is checked by the agent loop after each step.
@@ -353,7 +361,7 @@ export interface ProductionAgentRuntime {
       /** ENG-1336 — counts identical tool failures; tripped ends the loop. */
       repeatedFailures?: RepeatedFailureGuard
     },
-  ) => Promise<{ messages: ModelMessage[]; inputMessageCount: number }>
+  ) => Promise<AgentStreamResult>
   now: () => Date
 }
 
@@ -1011,7 +1019,7 @@ async function runWorkflowAgentStream(
     stopTurn?: () => boolean
     repeatedFailures?: RepeatedFailureGuard
   },
-): Promise<{ messages: ModelMessage[]; inputMessageCount: number }> {
+): Promise<AgentStreamResult> {
   const policy = executionPolicyFor(loaded.task.executionProfile ?? 'workspace')
   const preview = loaded.task.executionProfile === 'mission_control_preview'
   // ENG-848 — a chat turn takes CHAT_AGENT_SETTINGS; unattended turns keep the policy's model.
@@ -1097,9 +1105,11 @@ async function runWorkflowAgentStream(
     writable: loaded.writable,
     onStepEnd: loaded.onStepEnd,
   })
+  const lastStep: WorkflowAgentStep | undefined = result.steps.at(-1)
   return {
     messages: result.messages,
     inputMessageCount: loaded.inputMessageCount,
+    completedReply: lastStep && stepRepliedAndCompleted(lastStep, soleCompletionCallIds) ? lastStep.text : null,
   }
 }
 
@@ -2445,6 +2455,7 @@ export async function runProductionAgent(input: {
 
     let persistedAssistantCount = 0
     let lastStepNumber = -1
+    let lastFinishReason: string = ''
     // ENG-848 (A6a) — nobody reads an unattended turn's closing reply, so it ends when its draft
     // exists (see automation-finish-line.ts). Chat turns keep the model's own reply.
     const finishLine = loaded.task.triggerType !== 'chat'
@@ -2463,6 +2474,7 @@ export async function runProductionAgent(input: {
       writable: input.writable,
       onStepEnd: async (step) => {
         lastStepNumber = Math.max(lastStepNumber, step.stepNumber)
+        lastFinishReason = step.finishReason
         if (step.finishReason === 'tool-calls' && toolActivityForStep(step).length === 0) {
           rejectionFingerprintSteps += 1
         }
@@ -2528,11 +2540,12 @@ export async function runProductionAgent(input: {
     // the conversation. When the model stopped by itself, its own reply stands. Either way the task
     // records it, so the routine's settlement watch can hold the pick as "nothing new today".
     const nothingNew = finishedDraft ? null : finishLine?.nothingNew() ?? null
-    if (nothingNew && finishLine?.reached()) {
+    const nothingNewNote = nothingNew && finishLine?.reached() ? automationNothingNewSummary(nothingNew) : null
+    if (nothingNewNote) {
       await persistAssistantText({
         runtime,
         task: loaded.task,
-        content: automationNothingNewSummary(nothingNew),
+        content: nothingNewNote,
         outputIndex: lastStepNumber + 1,
         done: true,
       })
@@ -2541,9 +2554,14 @@ export async function runProductionAgent(input: {
     // ENG-1580 — an unattended turn that made no draft and stopped on purpose: its own last words go on
     // the task, so the routine's card says why instead of "the run finished without producing a piece".
     // Only a closing reply counts: never one the step limit or the failure guard cut off (review).
-    const closingReply = finishLine && !finishedDraft && !nothingNew && !repeatedFailures.tripped()
-      ? finalAssistantReply(result.messages, result.inputMessageCount)
-      : null
+    // ENG-2185 — a reply written beside `complete_task` (the directive's own shape) is one too, though the
+    // tool's result is the last message. A nothing-new run says why as well: the fixed note that closed it,
+    // its own last words, or the plain reason when it ended by itself with none.
+    const closingReply = nothingNewNote ?? (finishLine && !finishedDraft && !repeatedFailures.tripped()
+      ? result.completedReply
+        ?? finalAssistantReply(result.messages, result.inputMessageCount)
+        ?? (nothingNew && lastFinishReason === 'stop' ? NOTHING_NEW_REASON : null)
+      : null)
     const stopReason = closingReply ? automationStopReason([closingReply]) : null
     const shouldFallbackPersistMessages = persistedAssistantCount === 0
     for (let index = 0; shouldFallbackPersistMessages && index < assistantTexts.length; index += 1) {

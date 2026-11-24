@@ -10,7 +10,10 @@ import {
   AUTO_CHECK_CLAIM_STALE_MS,
   AUTO_REMAKE_SPEND_CAP_CENTS,
   BRIEF_FIX_CHECKS,
+  FIX_ROUTES,
+  MAX_REBURNS,
   MAX_REMAKES,
+  PERSON_CHECKS,
   SAME_INPUT_CHECKS,
   autoCheckLine,
   autoCheckMode,
@@ -73,6 +76,7 @@ class FakeDb implements AutoCheckStore {
       result: null,
       results: [],
       remakes: 0,
+      reburns: 0,
       check_errors: 0,
       spent_cents: 0,
       flag_reason: null,
@@ -114,6 +118,7 @@ class FakeDb implements AutoCheckStore {
     const next = { ...row, ...patch }
     // The migration's check constraints: the real store answers 'refused' for these.
     if (next.remakes < 0 || next.remakes > 2) return 'refused' as const
+    if (next.reburns < 0 || next.reburns > 1) return 'refused' as const
     if (next.spent_cents < 0 || next.spent_cents > 2000) return 'refused' as const
     if (next.check_errors < 0 || next.check_errors > 3) return 'refused' as const
     this.rows.set(id, next)
@@ -165,6 +170,8 @@ function harness(options: {
   quote?: number | null
   clip?: AutoCheckDeps['readClip']
   mode?: AutoCheckDeps['mode']
+  reburn?: AutoCheckDeps['reburnCaptions']
+  proposeLessons?: AutoCheckDeps['proposeLessons']
 } = {}): Harness {
   const db = new FakeDb()
   const clock = { now: T0 }
@@ -195,6 +202,8 @@ function harness(options: {
       return { ok: true, generationId: id }
     },
     saveCaptions: async () => undefined,
+    ...(options.reburn ? { reburnCaptions: options.reburn } : {}),
+    ...(options.proposeLessons ? { proposeLessons: options.proposeLessons } : {}),
     alert: async (alert) => {
       alerts.push({ kind: alert.kind, message: alert.message })
     },
@@ -407,12 +416,17 @@ describe('the re-check rules', () => {
     expect(inputs[1]).toContain('Fix from the ad check (remake 2): visual: fix the visual')
   })
 
-  it('a captions fail is flagged for a person, not remade (needs PR 2441)', async () => {
-    const h = harness({ reviews: () => review(['captions', 'hook']) })
+  it('a captions fail next to a hook fail is flagged, not remade: the remake would fail captions again (ENG-2267)', async () => {
+    const reburns: string[] = []
+    const h = harness({
+      reviews: () => review(['captions', 'hook']),
+      reburn: async (_p, id) => { reburns.push(id); return { state: 'queued', added: 1 } },
+    })
     h.db.add()
     expect(await runToEnd(h)).toEqual(['flagged'])
     expect(h.starts).toEqual([])
-    expect(h.db.rows.get(AD)!.flag_reason).toMatch(/caption re-render/)
+    expect(reburns).toEqual([])
+    expect(h.db.rows.get(AD)!.flag_reason).toMatch(/captions and hook failed/)
   })
 
   it('an ad that fails only on offer is flagged at once: no remake, A47 spends only the check (ENG-2095)', async () => {
@@ -468,6 +482,30 @@ describe('the re-check rules', () => {
     expect(h.starts).toEqual([])
     expect(h.db.rows.get(AD)!.remakes).toBe(0)
     expect(h.db.rows.get(AD)!.flag_reason).toMatch(/length failed/)
+  })
+
+  it('a product match fail is handed to a person, with no reburn and no remake, even next to a captions fail and a hook fail (ENG-2260)', async () => {
+    const queued: string[] = []
+    const h = harness({
+      reviews: () => review(['product_match', 'captions', 'hook']),
+      reburn: async (_publisher, id) => {
+        queued.push(id)
+        return { state: 'queued', added: 1 }
+      },
+    })
+    h.db.add()
+    expect(await runToEnd(h)).toEqual(['flagged'])
+    expect(h.starts).toEqual([])
+    expect(queued).toEqual([])
+    expect(h.db.remakeRows).toEqual([])
+    const row = h.db.rows.get(AD)!
+    expect(row.remakes).toBe(0)
+    expect(row.reburns).toBe(0)
+    expect(row.flag_reason).toMatch(/product_match failed: a person checks it before anything is remade/)
+    expect(row.result?.failed).toEqual(expect.arrayContaining(['product_match', 'captions', 'hook']))
+    expect(row.result?.action).toBe('flagged')
+    expect(PERSON_CHECKS).toEqual(['product_match'])
+    expect(FIX_ROUTES.product_match).toBe('person')
   })
 
   it('keeps the prompt within the 5000-character limit', () => {
@@ -826,5 +864,169 @@ describe('a refused database write (Ken, 13 Nov)', () => {
     expect(row.remakes).toBe(1)
     // One check (2 cents) and one remake (844 cents) counted once.
     expect(row.spent_cents).toBe(2 + 844)
+  })
+})
+
+describe('ENG-2267: a captions fail re-burns the same video, then checks it again', () => {
+  /** A caption job that burns the queued file at once, as the caption cron would. */
+  function captionJob() {
+    const state = { reburns: 0, failed: false, queued: [] as string[] }
+    return {
+      state,
+      reburn: async (_publisher: string, id: string) => {
+        state.queued.push(id)
+        state.reburns += 1
+        return { state: 'queued' as const, added: 2 }
+      },
+      clip: async () => ({ state: 'ready' as const, captionReburns: state.reburns, ...(state.failed ? { captionsFailed: true } : {}) }),
+    }
+  }
+
+  it('a video that fails only on captions is re-burned and checked again, with no new video', async () => {
+    const job = captionJob()
+    const h = harness({
+      reviews: (_id, call) => (call === 1 ? review(['captions']) : review()),
+      reburn: job.reburn,
+      clip: job.clip,
+    })
+    h.db.add()
+    expect(await runToEnd(h)).toEqual(['reburned', 'passed'])
+    expect(h.starts).toEqual([])
+    expect(job.state.queued).toEqual([AD])
+    expect(h.reviews).toEqual([AD, AD])
+    const row = h.db.rows.get(AD)!
+    expect(row.reburns).toBe(1)
+    expect(row.remakes).toBe(0)
+    expect(row.status).toBe('passed')
+    expect(row.results.map((r) => [r.failed ?? [], r.action ?? null])).toEqual([[['captions'], 'reburn'], [[], null]])
+    // Two checks, A47 pays them; no remake cost.
+    expect(row.spent_cents).toBe(usageCents(0.006) * 2)
+  })
+
+  it('an offer fail next to the captions fail still re-burns (the offer is the brief, not the video)', async () => {
+    const job = captionJob()
+    const h = harness({ reviews: (_id, call) => (call === 1 ? review(['captions', 'offer']) : review(['offer'])), reburn: job.reburn, clip: job.clip })
+    h.db.add()
+    expect(await runToEnd(h)).toEqual(['reburned', 'flagged'])
+    expect(h.starts).toEqual([])
+    expect(h.db.rows.get(AD)!.flag_reason).toMatch(/offer failed/)
+  })
+
+  it('captions still failing after one re-burn are flagged: never a 2nd re-burn, never a remake', async () => {
+    const job = captionJob()
+    const h = harness({ reviews: () => review(['captions']), reburn: job.reburn, clip: job.clip })
+    h.db.add()
+    expect(await runToEnd(h)).toEqual(['reburned', 'flagged'])
+    expect(job.state.queued).toHaveLength(1)
+    expect(h.starts).toEqual([])
+    const row = h.db.rows.get(AD)!
+    expect(row.flag_reason).toMatch(/still failing after the captions were burned again/)
+    expect(row.results.map((r) => r.action)).toEqual(['reburn', 'flagged'])
+  })
+
+  it('the database refuses a 2nd re-burn even if the count in hand is stale', async () => {
+    const job = captionJob()
+    const h = harness({ reviews: () => review(['captions']), reburn: job.reburn, clip: job.clip })
+    h.db.add({ reburns: 1 })
+    const row = h.db.rows.get(AD)!
+    // The loop reads 1, so it flags without asking; the fake would refuse 2 as well.
+    expect(await runAutoCheck(h.deps, AD)).toBe('flagged')
+    expect(job.state.queued).toEqual([])
+    expect(await h.db.update(AD, 'x', { reburns: 2 })).not.toBe('ok')
+    expect(row.reburns).toBe(1)
+  })
+
+  it('a re-burn that failed is flagged without paying for another check', async () => {
+    const job = captionJob()
+    const h = harness({ reviews: () => review(['captions']), reburn: async (p, id) => { const r = await job.reburn(p, id); job.state.failed = true; return r }, clip: job.clip })
+    h.db.add()
+    expect(await runToEnd(h)).toEqual(['reburned', 'flagged'])
+    expect(h.reviews).toEqual([AD])
+    expect(h.db.rows.get(AD)!.flag_reason).toMatch(/re-burn failed; the video keeps its first captions/)
+  })
+
+  it('a crash after the count but before the re-burn was queued flags without another check', async () => {
+    const h = harness({
+      reviews: () => review(['captions']),
+      reburn: async () => { throw new Error('connection reset') },
+      clip: async () => ({ state: 'ready' }),
+    })
+    h.db.add()
+    // An unknown answer is never retried: flagged at once.
+    expect(await runAutoCheck(h.deps, AD)).toBe('flagged')
+    expect(h.db.rows.get(AD)!.flag_reason).toMatch(/may or may not have been queued/)
+
+    // A row left counted but waiting (the function died before the queue) is flagged, not checked.
+    const h2 = harness({ reviews: () => review(['captions']), clip: async () => ({ state: 'ready' }) })
+    h2.db.add({ reburns: 1, result: { text: 'x', data: {} as never, generationId: AD, attempt: 0, checkedAt: new Date(T0).toISOString(), failed: ['captions'] } })
+    expect(await runAutoCheck(h2.deps, AD)).toBe('flagged')
+    expect(h2.reviews).toEqual([])
+    expect(h2.db.rows.get(AD)!.flag_reason).toMatch(/counted but never queued/)
+  })
+
+  it('nothing to add to the captions, or a clip that cannot be burned again, flags the ad', async () => {
+    for (const answer of [{ state: 'unchanged' as const }, { state: 'not_possible' as const, reason: 'the clip is not 9:16' }, { state: 'busy' as const }]) {
+      const h = harness({ reviews: () => review(['captions']), reburn: async () => answer })
+      h.db.add()
+      expect(await runToEnd(h)).toEqual(['flagged'])
+      expect(h.reviews).toHaveLength(1)
+      expect(h.starts).toEqual([])
+    }
+  })
+
+  it('a customer ad is never re-burned or remade: it is delivered with its fixes', async () => {
+    const job = captionJob()
+    const lessons = vi.fn(async () => undefined)
+    const h = harness({ staff: false, reviews: () => review(['captions']), reburn: job.reburn, clip: job.clip, proposeLessons: lessons })
+    h.db.add()
+    expect(await runToEnd(h)).toEqual(['failed'])
+    expect(job.state.queued).toEqual([])
+    expect(h.db.rows.get(AD)!.result?.action).toBe('delivered')
+    expect(lessons).not.toHaveBeenCalled()
+  })
+
+  it('check mode never re-burns', async () => {
+    const job = captionJob()
+    const h = harness({ mode: 'check', reviews: () => review(['captions']), reburn: job.reburn, clip: job.clip })
+    h.db.add()
+    expect(await runToEnd(h)).toEqual(['flagged'])
+    expect(job.state.queued).toEqual([])
+  })
+
+  it('caption accuracy is handed to a person, not re-burned', async () => {
+    const job = captionJob()
+    const h = harness({ reviews: () => review(['caption_match']), reburn: job.reburn, clip: job.clip })
+    h.db.add()
+    expect(await runToEnd(h)).toEqual(['flagged'])
+    expect(job.state.queued).toEqual([])
+    expect(h.db.rows.get(AD)!.flag_reason).toMatch(/caption accuracy failed/)
+  })
+
+  it('a staff brand fail asks for a lesson with the checks that failed; a lesson error changes nothing', async () => {
+    const lessons = vi.fn(async () => { throw new Error('db down') })
+    const h = harness({ reviews: () => review(['hook']), quote: 844, proposeLessons: lessons })
+    h.db.add()
+    expect(await runAutoCheck(h.deps, AD)).toBe('remade')
+    expect(lessons).toHaveBeenCalledWith({ generationId: AD, publisherId: OWNER, failed: ['hook'] })
+    expect(h.db.rows.get(AD)!.result?.action).toBe('remake')
+  })
+
+  it('the get_generation_link line says the captions are being burned again', () => {
+    const line = autoCheckLine({
+      generation_id: AD,
+      status: 'waiting',
+      current_generation_id: AD,
+      remakes: 0,
+      flag_reason: null,
+      result: { text: 'This ad did not pass.', data: {} as never, generationId: AD, attempt: 0, checkedAt: '' },
+    }, AD, false)
+    expect(line).toMatch(/being burned again on the same video/)
+    expect(line).not.toMatch(/remake/)
+  })
+
+  it('every check has a route, and only captions go to a re-burn', () => {
+    for (const id of AD_CHECK_IDS) expect(FIX_ROUTES[id]).toBeDefined()
+    expect(AD_CHECK_IDS.filter((id) => FIX_ROUTES[id] === 'caption')).toEqual(['captions'])
+    expect(MAX_REBURNS).toBe(1)
   })
 })
