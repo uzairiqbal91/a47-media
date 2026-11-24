@@ -24,6 +24,74 @@ export const NO_PHOTO_NO_INVENTED_WRITING = 'NO INVENTED WRITING: no headlines, 
 export const NO_PHOTO_STORY_SUBJECT_SHORT = 'another view of the named product, vehicle, object, building, place or scene its words are about (a detail, a part, its interior or another angle), or another named thing its words mention (no people, no invented writing)'
 
 /**
+ * ENG-2241 — a subject that is mostly words, figures or a screen ("calendar showing dates"): it paints words the
+ * slide does not have, so it is planned again, and never given to a redraw.
+ */
+export function subjectIsWriting(subject: string): boolean {
+  return /\b(?:calendars?|charts?|graphs?|checklists?|screens?|screenshots?|interfaces?|webpages?|websites?|profile pages?|posters?|signs?|signage)\b/i.test(subject)
+}
+
+/** Nouns that are people, as the thing a phrase is about ("a nurse", "anonymous hands"). */
+const PEOPLE_NOUNS = new Set(`people person persons man men woman women child children kid kids baby babies toddler toddlers boy boys girl girls teen teens teenager teenagers adult adults
+crowd crowds audience audiences spectator spectators passenger passengers commuter commuters pedestrian pedestrians tourist tourists visitor visitors shopper shoppers customer customers diner diners guest guests
+hand hands finger fingers fingertip fingertips foot feet face faces selfie selfies
+worker workers employee employees colleague colleagues staff boss manager managers executive executives ceo official officials officer officers minister ministers president presidents politician politicians mayor governor judge judges lawyer lawyers
+pilot pilots captain captains sailor sailors soldier soldiers police policeman policewoman firefighter firefighters nurse nurses doctor doctors surgeon surgeons dentist dentists patient patients paramedic paramedics pharmacist pharmacists
+teacher teachers student students pupil pupils professor scientist scientists researcher researchers engineer engineers technician technicians mechanic mechanics electrician electricians plumber plumbers carpenter carpenters builder builders architect architects
+farmer farmers fisherman fishermen gardener gardeners chef chefs waiter waiters waitress waitresses barista baristas bartender bartenders butcher baker tailor tailors weaver weavers potter artisan artisans craftsman craftsmen
+athlete athletes footballer footballers cyclist cyclists swimmer swimmers jogger joggers hiker hikers climber climbers golfer golfers goalkeeper referee dancer dancers singer singers musician musicians actor actors actress artist artists painter photographer photographers
+journalist journalists reporter reporters presenter presenters influencer influencers speaker speakers founder founders entrepreneur investor investors trader traders banker bankers cashier cashiers shopkeeper vendor vendors salesperson accountant accountants analyst analysts operator operators driver drivers courier couriers guard guards resident residents family families couple couples bride groom mother father parent parents grandmother grandfather king queen prince princess celebrity celebrities`.split(/\s+/))
+/** Nouns that may be people or a thing ("a table runner", "trainers", "a robot arm"). */
+const MAYBE_PEOPLE_NOUNS = new Set('figure figures model models team teams player players runner runners fan fans server servers host coach star guide trainer trainers cook head heads body bodies arm arms leg legs eye eyes silhouette silhouettes portrait portraits family families couple couples speaker speakers driver drivers operator baker butcher tailor potter judge captain king queen'.split(' '))
+/** A thing whose name ends on such a noun. */
+const THING_COMPOUNDS = /\b(?:(?:watch|clock|second|minute|hour)[- ]hands?|(?:watch|clock|rock|cliff|building|card|coin|mountain)[- ]faces?|(?:record|music|media|dvd|cd|vinyl|video|cassette|mp3|disc|blu-ray)[- ]players?|(?:golf|screw|disk|flash|hard|graphics)[- ]?drivers?|(?:table|carpet|rug|hallway|stair)[- ]runners?|(?:audio|loud|bluetooth|stereo|bookshelf|smart|wireless|portable|concert|tower)[- ]?speakers?|(?:shower|sprinkler|arrow|bed|toothbrush|pump)[- ]?heads?|(?:robot|robotic|crane|chair|sofa|tone)[- ]arms?|(?:chair|table|desk|trouser|pant|piano|tripod)[- ]legs?|(?:car|camera|guitar|bottle|watch)[- ]bod(?:y|ies)|(?:scale|architectural|house|building|train|aircraft|car|ship|data)[- ]models?|(?:ceiling|desk|electric|extractor|exhaust|cooling)[- ]fans?|(?:web|data|rack|network|file)[- ]servers?|(?:running|walking|cross|white|leather|retro)[- ]trainers?)\b/giu
+/** A gerund that names a kind of product ("women running shoes"), not what someone is doing. */
+const PRODUCT_GERUND = 'running|hiking|walking|training|cycling|climbing|swimming|riding|fishing|cooking|racing|driving|sleeping|dining|living|washing|shopping|sewing|knitting|drinking|brewing|baking|writing|working|building|ceiling|railing|clothing|packaging|painting|string|ring|spring|king|wedding|evening|morning|clothing'
+
+const phrasesOf = (subject: string): string[][] => subject.toLowerCase()
+  .replace(/\bhand[- ]?(?:drawn|made|crafted|painted|held|woven|stitched|rolled|poured|built|cut|finished)\b/g, ' ')
+  .replace(THING_COMPOUNDS, ' thing ')
+  // "a worker's helmet" is a helmet; "a woman's face" is a face.
+  .replace(/\p{L}+['’]s?(?=\s+\p{L})/gu, ' ')
+  .split(new RegExp(`[,;:()—–]|\\b(?:on|in|at|of|with|by|beside|behind|near|over|under|above|below|from|to|into|onto|inside|outside|against|across|through|around|between|among|for|and|or|while|as|who|that|which|where|is|are)\\b|\\b(?!(?:${PRODUCT_GERUND})\\b)\\p{L}+ing\\b`, 'u'))
+  .map((phrase) => (phrase.match(/[\p{L}\p{N}-]+/gu) ?? []))
+  // What the phrase is about: its last word, past what is said of it ("a man seated alone").
+  .map((words) => {
+    const said = /(?:ed|ing|ly)$|^(?:alone|together|outdoors|indoors|asleep|seen|shown|worn|held)$/
+    let end = words.length
+    while (end > 1 && said.test(words[end - 1]) && !PEOPLE_NOUNS.has(words[end - 1]) && !MAYBE_PEOPLE_NOUNS.has(words[end - 1])) end -= 1
+    return words.slice(0, end)
+  })
+  .filter((words) => words.length > 0)
+
+/**
+ * ENG-2241 review — does a subject put people in the picture? `yes` when a phrase of it is ABOUT a person or a body
+ * part ("a nurse at a desk", "shoe on a foot") or one of the story's own people ("Jensen Huang on stage"); `maybe`
+ * when the word may be either, or the name may be a person's. A person's word inside a thing's name ("face cream",
+ * "record player", "family SUV", "a runner's shoe print") is the thing: `no`.
+ */
+export function subjectShowsPeople(subject: string, names: { people?: readonly string[]; maybe?: readonly string[] } = {}): 'yes' | 'maybe' | 'no' {
+  const phrases = phrasesOf(subject)
+  const endsOn = (words: string[], name: string) => {
+    const parts = name.toLowerCase().match(/[\p{L}\p{N}-]+/gu) ?? []
+    const tail = words.join(' ')
+    const full = parts.join(' ')
+    return parts.length > 0 && (tail === full || tail.endsWith(` ${full}`) || (parts.length > 1 && parts.at(-1)!.length >= 4 && words.at(-1) === parts.at(-1)))
+  }
+  // A likeness of someone that is itself a thing.
+  const effigy = /\b(?:statues?|sculptures?|busts?|mannequins?|figurines?|dolls?|murals?|paintings?)\b/i.test(subject)
+  let verdict: 'yes' | 'maybe' | 'no' = 'no'
+  for (const words of phrases) {
+    const head = words.at(-1)!
+    if (names.people?.some((name) => endsOn(words, name)) || (PEOPLE_NOUNS.has(head) && !MAYBE_PEOPLE_NOUNS.has(head))) {
+      if (!effigy) return 'yes'
+      verdict = 'maybe'
+    } else if (MAYBE_PEOPLE_NOUNS.has(head) || names.maybe?.some((name) => endsOn(words, name))) verdict = 'maybe'
+  }
+  return verdict
+}
+
+/**
  * A review note, never a hold: a photographic-style AI picture shows a real-looking named place or a thing's own
  * mark, so a reviewer knows it is not a real photo of it ("AI picture of a named product or place").
  */

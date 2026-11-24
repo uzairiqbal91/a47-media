@@ -6,7 +6,8 @@ vi.mock('@/lib/ai/openrouter', async (original) => ({
   callOpenRouterWithFinishReason: (...args: unknown[]) => mocks.call(...args),
 }))
 
-import { CAROUSEL_PICTURE_PLAN_TAG, planCarouselPictures } from '@/lib/content/carousel-picture-plan'
+import { brandDeckCompanies, CAROUSEL_PICTURE_PLAN_TAG, planCarouselPictures, rivalNameWords, sameMainThing } from '@/lib/content/carousel-picture-plan'
+import { subjectShowsPeople } from '@/lib/content/no-photo-picture-subject'
 import { plannedPictureClosingNote } from '@/lib/content/carousel-ai-reference-prompt'
 
 // The staging Nvidia test (22 Nov, Design 9): slides 2 and 3 both drew the Nvidia building, and slide 4's
@@ -46,7 +47,7 @@ describe('ENG-2241 — each AI picture of a carousel gets its own subject, plann
       [3, 'An Nvidia H100 GPU close-up on a dark bench'],
     ])
     const [system, prompt, options] = mocks.call.mock.calls[0]
-    expect(system).toMatch(/never the same building, product, place or scene again/)
+    expect(system).toMatch(/Every picture has one MAIN THING\. No two slides, planned or ALREADY SHOWN, share it/)
     expect(system).toMatch(/Never a person/)
     expect(prompt).toContain('ALREADY SHOWN: [{"position":4,"shows":"Representative photograph of Nvidia headquarters"}]')
     expect(prompt).toContain('TO PLAN: slides 2, 3')
@@ -77,11 +78,172 @@ describe('ENG-2241 — each AI picture of a carousel gets its own subject, plann
     mocks.call.mockResolvedValueOnce({ finishReason: 'length', content: '{"slides":[' })
     mocks.call.mockResolvedValueOnce({ finishReason: 'stop', content: 'not json' })
     mocks.call.mockRejectedValueOnce(new Error('timeout'))
-    for (let i = 0; i < 3; i++) {
+    mocks.call.mockRejectedValueOnce(new Error('timeout'))
+    for (let i = 0; i < 2; i++) {
       const result = await planCarouselPictures({ articleTitle: 't', slides, plan: [2, 3], shown })
       expect(result.status).toBe('failed')
       expect(result.bySlide.size).toBe(0)
     }
+    expect(mocks.call).toHaveBeenCalledTimes(4)
+  })
+
+  const reply = (rows: Array<{ position: number; subject: string; main?: string }>, shownMains: Array<{ position: number; main: string }> = []) => ({
+    finishReason: 'stop', content: JSON.stringify({ shown: shownMains, slides: rows }),
+  })
+
+  it('a call that fails is asked once more', async () => {
+    mocks.call.mockResolvedValueOnce({ finishReason: 'stop', content: 'not json' })
+    mocks.call.mockResolvedValueOnce(reply([{ position: 2, subject: 'An empty boardroom', main: 'boardroom' }]))
+    const result = await planCarouselPictures({ articleTitle: 't', slides, plan: [2], shown })
+    expect([...result.bySlide]).toEqual([[2, 'An empty boardroom']])
+    expect(mocks.call).toHaveBeenCalledTimes(2)
+  })
+
+  it('production 613dc514 — a call that hangs is asked again beside it after 5 s, and the first reply back is the plan', async () => {
+    vi.useFakeTimers()
+    try {
+      mocks.call.mockImplementationOnce(() => new Promise(() => {}))
+      mocks.call.mockResolvedValueOnce(reply([{ position: 2, subject: 'An empty boardroom', main: 'boardroom' }]))
+      const pending = planCarouselPictures({ articleTitle: 't', slides, plan: [2], shown, timeoutMs: 9_000 })
+      await vi.advanceTimersByTimeAsync(4_900)
+      expect(mocks.call).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(200)
+      const result = await pending
+      expect([...result.bySlide]).toEqual([[2, 'An empty boardroom']])
+      expect(result.ms).toBeLessThan(9_000)
+      // Both asks end by the plan's own deadline, so the slides' wait is never outlived.
+      expect((mocks.call.mock.calls[1][2] as { timeout: number }).timeout).toBeLessThanOrEqual(4_000)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('production 21d96d02, dded9f52 — a subject sharing another slide\'s main thing (a real photo\'s, or an earlier slide\'s) is planned again, told what it clashed with', async () => {
+    mocks.call.mockResolvedValueOnce(reply([
+      { position: 2, subject: 'A precision scale weighing a gold bar', main: 'gold bar' },
+      { position: 3, subject: 'A modern smartphone on a wooden table', main: 'phone' },
+      { position: 5, subject: 'A smartphone side edge showing its buttons', main: 'phone' },
+    ], [{ position: 4, main: 'gold bars' }, { position: 9, main: 'never shown' }]))
+    mocks.call.mockResolvedValueOnce(reply([
+      { position: 2, subject: 'A brass jeweller balance', main: 'balance scale' },
+      { position: 5, subject: 'A SIM card tray pulled open', main: 'SIM tray' },
+      { position: 3, subject: 'not asked again', main: 'x' },
+    ]))
+    const result = await planCarouselPictures({ articleTitle: 't', slides, plan: [2, 3, 5], shown: [{ position: 4, shows: 'Gold ingots' }] })
+    expect([...result.bySlide].sort((a, b) => a[0] - b[0])).toEqual([
+      [2, 'A brass jeweller balance'], [3, 'A modern smartphone on a wooden table'], [5, 'A SIM card tray pulled open'],
+    ])
+    expect(result).toMatchObject({ clashed: 2, replanned: 2 })
+    const again = mocks.call.mock.calls[1][1] as string
+    expect(again).toContain('TO PLAN: slides 2, 5')
+    expect(again).toContain('"A modern smartphone on a wooden table"')
+    expect(again).toContain('slide 2: A precision scale weighing a gold bar; slide 5: A smartphone side edge showing its buttons')
+  })
+
+  it('a subject that is mostly writing ("a desk calendar open to January") is planned again, never taken over a thing', async () => {
+    mocks.call.mockResolvedValueOnce(reply([{ position: 2, subject: 'A desk calendar open to January', main: 'calendar' }, { position: 3, subject: 'A brass door handle', main: 'door handle' }]))
+    mocks.call.mockResolvedValueOnce(reply([{ position: 2, subject: 'A pair of folded sunglasses', main: 'sunglasses' }]))
+    expect([...(await planCarouselPictures({ articleTitle: 't', slides, plan: [2, 3], shown: [] })).bySlide]).toEqual([[2, 'A pair of folded sunglasses'], [3, 'A brass door handle']])
+  })
+
+  it('review — a subject whose re-plan clashes again, or never comes, is dropped: its slide paints with none, never told to repeat another', async () => {
+    const first = reply([{ position: 2, subject: 'Nvidia tower', main: 'building' }, { position: 3, subject: 'Nvidia lobby doors', main: 'building' }])
+    mocks.call.mockResolvedValueOnce(first).mockResolvedValueOnce(reply([{ position: 3, subject: 'Nvidia campus', main: 'building' }]))
+    const clashed = await planCarouselPictures({ articleTitle: 't', slides, plan: [2, 3], shown: [] })
+    expect(clashed).toMatchObject({ status: 'planned', clashed: 1, replanned: 0 })
+    expect([...clashed.bySlide]).toEqual([[2, 'Nvidia tower']])
+    mocks.call.mockResolvedValueOnce(first).mockRejectedValueOnce(new Error('429'))
+    expect([...(await planCarouselPictures({ articleTitle: 't', slides, plan: [2, 3], shown: [] })).bySlide]).toEqual([[2, 'Nvidia tower']])
+    // Two subjects that are both writing are both dropped.
+    mocks.call.mockResolvedValueOnce(reply([{ position: 2, subject: 'A desk calendar', main: 'calendar' }, { position: 3, subject: 'A calendar page', main: 'calendar' }])).mockResolvedValueOnce(reply([]))
+    expect((await planCarouselPictures({ articleTitle: 't', slides, plan: [2, 3], shown: [] })).bySlide.size).toBe(0)
+  })
+
+  it('review ("Jensen Huang steps down" planned as anonymous hands) — people are never planned, on any slide', async () => {
+    mocks.call.mockResolvedValueOnce(reply([{ position: 2, subject: 'Anonymous hands signing a letter', main: 'hands' }, { position: 3, subject: 'A hand-drawn oak boardroom table', main: 'table' }]))
+    mocks.call.mockResolvedValueOnce(reply([{ position: 2, subject: 'An executive at a window', main: 'window' }]))
+    const result = await planCarouselPictures({ articleTitle: 't', slides, plan: [2, 3], shown: [] })
+    expect([...result.bySlide]).toEqual([[3, 'A hand-drawn oak boardroom table']])
+    expect(mocks.call.mock.calls[0][0]).not.toMatch(/anonymous hands/)
+  })
+
+  it('review — the plan is told to stay on the story: no metaphor, no filler prop, an empty subject over either', async () => {
+    mocks.call.mockResolvedValueOnce(reply([{ position: 2, subject: '', main: '' }, { position: 3, subject: 'A GPU close-up', main: 'GPU' }]))
+    const result = await planCarouselPictures({ articleTitle: 't', slides, plan: [2, 3], shown: [] })
+    expect([...result.bySlide]).toEqual([[3, 'A GPU close-up']])
+    expect(mocks.call).toHaveBeenCalledTimes(1)
+    expect(mocks.call.mock.calls[0][0]).toMatch(/Never a metaphor or stand-in: no weighing scale for "lighter"/)
+    expect(mocks.call.mock.calls[0][0]).toMatch(/Never an unrelated prop/)
+  })
+
+  it('names the closing and already-made slides, and what a redraw already tried', async () => {
+    mocks.call.mockResolvedValueOnce(reply([{ position: 2, subject: 'An empty boardroom', main: 'boardroom' }]))
+    await planCarouselPictures({ articleTitle: 't', slides, plan: [2, 4], shown: [], made: [1], closing: [4, 9], tried: [{ position: 2, showed: 'the tower' }] })
+    const prompt = mocks.call.mock.calls[0][1] as string
+    expect(prompt).toContain('ALSO ALREADY MADE: slides 1 each show the main thing their own words name.')
+    expect(prompt).toContain('CLOSING SLIDES: 4\n')
+    expect(prompt).toContain('TRIED AND REPEATED (never again, or a version of it): [{"position":2,"showed":"the tower"}]')
+  })
+
+  it('review — a person\'s word inside a thing\'s name is the thing', () => {
+    for (const thing of ['a jar of face cream on marble', 'close-up of watch hands at noon', 'a vintage record player', 'a family SUV on a coast road', 'a runner\'s shoe print in sand', 'women running shoes on a bench', 'a hand-drawn oak table', 'a pilot light on a stove', 'baby stroller by a window', 'a Bluetooth speaker on a shelf', 'the workers\' lockers', 'a child car seat', 'kitchen hand soap', 'a nurse uniform on a hanger', 'trouser legs over a chair', 'a man-made lake', 'Nvidia headquarters building', 'building facade in Penang', 'an empty boardroom table']) {
+      expect([thing, subjectShowsPeople(thing)]).toEqual([thing, 'no'])
+    }
+  })
+
+  it('review — a person, a role, a body part or one of the story\'s people is people, wherever in the subject', () => {
+    for (const people of ['a pilot in a cockpit', 'a nurse at a desk', 'anonymous hands signing a letter', 'Two people\'s hands holding drinks', 'a woman\'s face in close-up', 'shoe on a foot', 'a man seated alone', 'an empty stage with a singer', 'woman running on a track', 'crowds outside a stadium', 'an executive at a window']) {
+      expect([people, subjectShowsPeople(people)]).toEqual([people, 'yes'])
+    }
+    const names = { people: ['jensen huang', 'Mattar Al Tayer'], maybe: ['Zayed'] }
+    expect(subjectShowsPeople('Jensen Huang on stage', names)).toBe('yes')
+    expect(subjectShowsPeople('Huang at a podium', names)).toBe('yes')
+    expect(subjectShowsPeople('Jensen Huang\'s leather jacket on a hook', names)).toBe('no')
+    expect(subjectShowsPeople('Zayed at the opening', names)).toBe('maybe')
+    expect(subjectShowsPeople('Zayed Sports City stadium', names)).toBe('no')
+    for (const unsure of ['a lone figure', 'a family on a beach', 'a bronze statue of a man', 'a table and a model']) expect([unsure, subjectShowsPeople(unsure)]).toEqual([unsure, 'maybe'])
+  })
+
+  it('review — an unsure subject is dropped only where the slide bans people; elsewhere it stays', async () => {
+    mocks.call.mockResolvedValueOnce(reply([{ position: 2, subject: 'A bronze statue of a man', main: 'statue' }, { position: 3, subject: 'A shadowy figure in fog', main: 'fog' }]))
+    mocks.call.mockResolvedValueOnce(reply([]))
+    const result = await planCarouselPictures({ articleTitle: 't', slides, plan: [2, 3], shown: [], figureBan: [2] })
+    expect([...result.bySlide]).toEqual([[3, 'A shadowy figure in fog']])
+  })
+
+  it('review (ENG-2326) — on a brand\'s deck a rival\'s product is never a subject, though the words name it to compare', async () => {
+    const brooks = [
+      { position: 1, headline: 'Glycerin Max is the softest Brooks yet' },
+      { position: 2, headline: 'How it compares: the Nike Vomero', body: 'The Vomero weighs 20g more.' },
+      { position: 3, headline: 'DNA Tuned foam, heel to toe' },
+    ]
+    const answer = (own: string, rivals: string[]) => ({ finishReason: 'stop', content: JSON.stringify({ own, rivals, slides: [{ position: 2, subject: 'Nike Vomero running shoe on a scale', main: 'running shoe' }, { position: 3, subject: 'A block of white foam', main: 'foam' }] }) })
+    mocks.call.mockResolvedValueOnce(answer('Brooks Glycerin Max', ['Nike Vomero'])).mockResolvedValueOnce(reply([{ position: 2, subject: 'A Vomero outsole close up', main: 'outsole' }]))
+    const ruled = await planCarouselPictures({ articleTitle: 'Brooks Glycerin Max', slides: brooks, plan: [2, 3], shown: [] })
+    expect([...ruled.bySlide]).toEqual([[3, 'A block of white foam']])
+    expect(ruled.rivals).toEqual(['nike', 'vomero'])
+    // The reply names no rival: on the brand's own deck the companies its words name are the backstop.
+    mocks.call.mockResolvedValueOnce(answer('', [])).mockResolvedValueOnce(reply([{ position: 2, subject: 'A mesh upper close up', main: 'mesh' }]))
+    const backstop = await planCarouselPictures({ articleTitle: 'Brooks Glycerin Max', slides: brooks, plan: [2, 3], shown: [], brand: 'Brooks (MCP)', companies: ['nike', 'brooks'] })
+    expect([...backstop.bySlide]).toEqual([[2, 'A mesh upper close up'], [3, 'A block of white foam']])
+    expect(mocks.call.mock.calls[0][0]).toMatch(/never another company's product, brand or logo, named to compare or not/)
+    // A news report about several companies has no rivals, whatever the publisher.
+    mocks.call.mockResolvedValueOnce(answer('', ['Nike Vomero']))
+    expect((await planCarouselPictures({ articleTitle: 'Nike and Brooks shares rise', slides: brooks, plan: [2, 3], shown: [], brand: 'A47 News', companies: ['nike', 'brooks'] })).bySlide.get(2)).toBe('Nike Vomero running shoe on a scale')
+    expect(brandDeckCompanies({ brand: 'A47 News', companies: ['nike'], slides: [...brooks, { position: 4, headline: 'Follow A47 News for more' }], closing: [4] })).toEqual([])
+    expect(brandDeckCompanies({ brand: 'The Star', companies: ['Maybank'], slides: [{ position: 1, headline: 'From the start, banks said no' }] })).toEqual([])
+    expect(brandDeckCompanies({ brand: 'Kettle & Co (MCP)', companies: ['Nike'], slides: [{ position: 1, headline: 'Why Kettle & Co, not Nike' }] })).toEqual(['Nike'])
+    expect(rivalNameWords(['Midnight Kettle', 'Never Named'], ['Kettle & Co'], [{ headline: 'Not a Midnight Kettle' }])).toEqual(['midnight'])
+  })
+
+  it('two names of one main thing are one thing', () => {
+    expect(sameMainThing('shoe', 'Walking shoes')).toBe(true)
+    expect(sameMainThing('gold bars', 'gold bar')).toBe(true)
+    expect(sameMainThing('lace cord', 'shoe')).toBe(false)
+    // A part is not its whole: a close-up of one is what the plan is for.
+    expect(sameMainThing('watch', 'watch strap')).toBe(false)
+    expect(sameMainThing('bottle cap', 'bottle')).toBe(false)
+    expect(sameMainThing('', 'shoe')).toBe(false)
   })
 
   it('tells the painter its own subject and what the other slides show, as its last word', () => {
@@ -90,5 +252,8 @@ describe('ENG-2241 — each AI picture of a carousel gets its own subject, plann
     expect(note).toContain('The other slides show An empty Nvidia boardroom; Representative photograph of Nvidia headquarters: this picture is none of those')
     expect(note).toMatch(/No people and no invented writing/)
     expect(plannedPictureClosingNote('A GPU', [])).not.toContain('The other slides show')
+    expect(note).toContain('never the DECK ANCHOR\'s background, table, room or view')
+    // A drawn picture keeps the people rules of its own register.
+    expect(plannedPictureClosingNote('A GPU', [], { peopleAllowed: true })).toContain('No recognisable person and no invented writing')
   })
 })

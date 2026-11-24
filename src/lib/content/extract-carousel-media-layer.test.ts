@@ -19,6 +19,8 @@ import {
   probeCarouselSlideMedia,
   probeCarouselSlideMediaAt,
   recoverPrimaryCarouselMediaLayer,
+  repeatsWithoutPairs,
+  settleDisputedPictureRepeats,
   slideMediaIsPicture,
   styleReferencesReadDrawn,
   styleSetDrawnByPage,
@@ -440,6 +442,35 @@ describe('ENG-1501 — which slides repeat a picture subject, every slide agains
     expect(images.map((image) => image.label)).toEqual(['Slide 1:', 'Slide 2:', 'Slide 3:', 'Slide 4:', 'Slide 5:', 'Slide 6:'])
     expect(options).toMatchObject({ model: 'anthropic/claude-sonnet-4.5', maxTokens: 3072, reasoning: { effort: 'low', exclude: true }, tag: 'carousel.picture-repeats' })
     expect(system).toContain('First describe each slide\'s picture in a few words')
+  })
+
+  it('ENG-2241 — the third look: only an explicit "not the same" clears a pair, and it sends only the slides in question', async () => {
+    mocks.callOpenRouterVisionWithFinishReason.mockResolvedValueOnce(stop(JSON.stringify({ pairs: [{ slides: [1, 2], same: false }, { slides: [5, 1], same: true }, { slides: [2, 5] }] })))
+    expect(await settleDisputedPictureRepeats(await deck([1, 2, 3, 5]), [[1, 2], [1, 5], [2, 5], [3, 5]])).toEqual({ status: 'checked', same: [[1, 5], [2, 5], [3, 5]] })
+    const [prompt, images, shape, options] = mocks.callOpenRouterVisionWithFinishReason.mock.calls.at(-1)!
+    expect(prompt).toContain('When unsure, "same": true.')
+    expect((images as unknown[]).length).toBe(4)
+    expect(shape).toContain('Pairs: [1,2], [1,5], [2,5], [3,5]')
+    expect(options).toMatchObject({ model: 'anthropic/claude-sonnet-4.5', maxRetries: 0, tag: 'carousel.picture-repeats-tiebreak' })
+    mocks.callOpenRouterVisionWithFinishReason.mockResolvedValueOnce(stop(JSON.stringify({ pairs: [{ slides: [2, 1], same: false }] })))
+    expect(await settleDisputedPictureRepeats(await deck([1, 2, 3]), [[1, 2]])).toEqual({ status: 'checked', same: [] })
+    expect((mocks.callOpenRouterVisionWithFinishReason.mock.calls.at(-1)![1] as unknown[]).length).toBe(2)
+  })
+
+  it('ENG-2241 — a third look that is cut off, unreadable or refused settles nothing', async () => {
+    mocks.callOpenRouterVisionWithFinishReason.mockResolvedValueOnce(stop('{"pairs":[', 'length'))
+    expect(await settleDisputedPictureRepeats(await deck([1, 2]), [[1, 2]])).toMatchObject({ status: 'unavailable' })
+    mocks.callOpenRouterVisionWithFinishReason.mockResolvedValueOnce(stop('nope'))
+    expect(await settleDisputedPictureRepeats(await deck([1, 2]), [[1, 2]])).toMatchObject({ status: 'unavailable' })
+    mocks.callOpenRouterVisionWithFinishReason.mockRejectedValueOnce(new Error('503'))
+    expect(await settleDisputedPictureRepeats(await deck([1, 2]), [[1, 2]])).toMatchObject({ status: 'unavailable' })
+  })
+
+  it('ENG-2241 (production c231cce6) — a group that lost a pair is its remaining pairs; one that lost none is untouched', () => {
+    const groups = [{ positions: [1, 2, 6], subject: 'bottle' }, { positions: [3, 4], subject: 'mug' }]
+    expect(repeatsWithoutPairs(groups, [[2, 1]])).toEqual([{ positions: [1, 6], subject: 'bottle' }, { positions: [2, 6], subject: 'bottle' }, { positions: [3, 4], subject: 'mug' }])
+    expect(repeatsWithoutPairs(groups, [])).toEqual(groups)
+    expect(repeatsWithoutPairs([{ positions: [1, 2] }], [[1, 2]])).toEqual([])
   })
 
   it('no repeats is a verdict; an unreadable, cut-off or unkeyed check is unavailable, never "no repeats"', async () => {
