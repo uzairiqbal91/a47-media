@@ -33,6 +33,10 @@ function outlineWidth(inkHeight: number): number {
   return Math.max(6, Math.min(8, Math.round(inkHeight * 0.04)))
 }
 
+function isDarkCard(groundHex: string): boolean {
+  return isBrandHex(groundHex) && inkOn(groundHex) === WHITE_INK
+}
+
 /**
  * The white outline to lay under the logo (`rgba`, at its end card size), or null when it needs none.
  *
@@ -45,7 +49,7 @@ function outlineWidth(inkHeight: number): number {
  * 3:1 on white, in a logo more of which reads on the card than on white (silver with a little navy).
  */
 export function logoOutline(rgba: Uint8Array, logoWidth: number, logoHeight: number, groundHex: string): Picture | null {
-  if (!isBrandHex(groundHex) || inkOn(groundHex) !== WHITE_INK) return null
+  if (!isDarkCard(groundHex)) return null
   const colourAt = (i: number) => (rgba[i]! << 16) | (rgba[i + 1]! << 8) | rgba[i + 2]!
   const counts = new Map<number, number>()
   let ink = 0
@@ -148,9 +152,13 @@ function pam({ width, height, rgba }: Picture): Buffer {
   return Buffer.concat([Buffer.from(`P7\nWIDTH ${width}\nHEIGHT ${height}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n`), rgba])
 }
 
-/** Scaled premultiplied, so a soft edge keeps the ink's colour and not that of the empty pixels beside it. */
+/**
+ * Scaled premultiplied, so a soft edge keeps the ink's colour and not that of the empty pixels beside it.
+ * A large logo is shrunk to four times the end card's logo box first: premultiplying it at full size would
+ * hold a second copy of it in memory.
+ */
 export function cleanEdgeScale(fit: string): string {
-  return `format=gbrap,premultiply=inplace=1,${fit},unpremultiply=inplace=1,format=rgba`
+  return `scale=w='min(iw,1760)':h='min(ih,800)':force_original_aspect_ratio=decrease,format=gbrap,premultiply=inplace=1,${fit},unpremultiply=inplace=1,format=rgba`
 }
 
 /**
@@ -159,6 +167,8 @@ export function cleanEdgeScale(fit: string): string {
  * this never fails the burn.
  */
 export async function writeLogoOutline(binary: string, logoPath: string, fit: string, groundHex: string, outlinePath: string): Promise<boolean> {
+  // A JPEG has no transparency: it is always opaque artwork.
+  if (!isDarkCard(groundHex) || logoPath.endsWith('.jpg')) return false
   try {
     const { stdout } = await execFileAsync(
       binary,

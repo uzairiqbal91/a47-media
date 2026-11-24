@@ -7,7 +7,7 @@ import sharp from 'sharp'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { captionLookFromBrand } from '@/lib/ads/ad-caption-look'
-import { LOGO_DARK_INK_SHARE, LOGO_MIN_CONTRAST, OUTLINE_MARGIN, logoOutline, writeLogoOutline } from '@/lib/ads/ad-logo-outline'
+import { cleanEdgeScale, LOGO_DARK_INK_SHARE, LOGO_MIN_CONTRAST, OUTLINE_MARGIN, logoOutline, writeLogoOutline } from '@/lib/ads/ad-logo-outline'
 import { renderCaptionedClip } from '@/lib/ads/burn-ad-captions'
 import { colorContrastRatio } from '@/lib/brand/brand-color-overrides'
 import { ffmpegBinaryPath } from '@/lib/clip-reel/compose-seventy-thirty'
@@ -118,6 +118,15 @@ describe('the outline', () => {
   })
 })
 
+it('does not start ffmpeg for a JPEG or a light card, and shrinks a large logo before premultiplying it', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  expect(await writeLogoOutline('/no/such/ffmpeg', '/tmp/logo.jpg', 'scale', '#000000', '/tmp/outline.pam')).toBe(false)
+  expect(await writeLogoOutline('/no/such/ffmpeg', '/tmp/logo.png', 'scale', '#f5f0e6', '/tmp/outline.pam')).toBe(false)
+  expect(warn).not.toHaveBeenCalled()
+  warn.mockRestore()
+  expect(cleanEdgeScale('FIT')).toMatch(/^scale=w='min\(iw,\d+\)':h='min\(ih,\d+\)':force_original_aspect_ratio=decrease,format=gbrap,premultiply=inplace=1,FIT,/)
+})
+
 const binary = ffmpegBinaryPath()
 describe.runIf(binary)('with the real ffmpeg', () => {
   let dir: string
@@ -129,6 +138,11 @@ describe.runIf(binary)('with the real ffmpeg', () => {
   it('draws one for the A47 logo, none for its white and flat copies, and never throws on a bad file', async () => {
     const made = (logo: string, ffmpeg = binary!) => writeLogoOutline(ffmpeg, logo, FIT, '#000000', join(dir, 'outline.pam'))
     expect(await made(A47)).toBe(true)
+    expect((await readFile(join(dir, 'outline.pam'))).subarray(0, 40).toString('latin1')).toMatch(/^P7\nWIDTH 472\nHEIGHT 125\n/)
+
+    const large = join(dir, 'large.png')
+    await writeFile(large, await sharp(A47).resize(3500).png().toBuffer())
+    expect(await made(large)).toBe(true)
     expect((await readFile(join(dir, 'outline.pam'))).subarray(0, 40).toString('latin1')).toMatch(/^P7\nWIDTH 472\nHEIGHT 125\n/)
 
     const white = join(dir, 'white.png')
