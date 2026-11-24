@@ -122,7 +122,7 @@ export function useCaptionEditor({ pieceId, savedCaption, onSaved }: {
         body: JSON.stringify({ caption, baseCaption: base }),
       })
       const data = (await res.json().catch(() => ({}))) as {
-        caption?: unknown; reviewStatus?: unknown; disclaimerKept?: unknown; error?: unknown; code?: unknown
+        caption?: unknown; reviewStatus?: unknown; disclaimerKept?: unknown; unbackedNumbers?: unknown; error?: unknown; code?: unknown
       }
       if (!res.ok) {
         if (data.code === 'caption_changed' && typeof data.caption === 'string' && currentPiece.current === pieceId) setNewer(data.caption)
@@ -135,6 +135,10 @@ export function useCaptionEditor({ pieceId, savedCaption, onSaved }: {
         onSaved({ caption: saved, reviewStatus })
       }
       if (data.disclaimerKept === true) toast.message('The required disclaimer was kept in the caption.')
+      const unbacked = Array.isArray(data.unbackedNumbers) ? data.unbackedNumbers.filter((figure): figure is string => typeof figure === 'string') : []
+      if (unbacked.length > 0) {
+        toast.message(`Not in its sources: ${unbacked.slice(0, 3).map((figure) => `"${figure}"`).join(', ')}. The daily routine will not post the piece until a person approves it with that.`)
+      }
       return { ok: true }
     } catch {
       return fail(COULD_NOT_SAVE)

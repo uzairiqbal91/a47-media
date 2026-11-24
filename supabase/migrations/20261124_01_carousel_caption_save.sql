@@ -5,7 +5,7 @@
 -- only replace a whole JSON column, so a caption save and a slide write undid each other. Two functions,
 -- each one atomic write on the locked row:
 --
---   save_carousel_caption  changes only the `caption` key, and only over the caption the editor opened.
+--   save_carousel_caption  changes only the caption (and its number check), over the caption the editor opened.
 --   write_carousel_copy    a slide writer's whole copy, keeping the caption saved at that moment.
 --
 -- Not billing. No table, column or row is changed. Idempotent. Code that ships first falls back to
@@ -13,14 +13,20 @@
 
 BEGIN;
 
+-- An earlier draft of this file had no p_caption_check; two overloads would make the call ambiguous.
+DROP FUNCTION IF EXISTS public.save_carousel_caption(uuid, uuid, text, text, boolean);
+
 -- Returns {"outcome": saved | unchanged | stale | not_current | locked | unsupported | not_found, "caption", "review_status"}.
 -- p_back_to_review (a regulated client): an approved or queued piece returns to draft in the same write.
+-- p_caption_check: the number check re-run on this caption, kept at number_check.caption_check with the
+-- approval it found (reviewed_at). Only where the piece has a number check.
 CREATE OR REPLACE FUNCTION public.save_carousel_caption(
   p_output_id uuid,
   p_workspace_id uuid,
   p_expected text,
   p_caption text,
-  p_back_to_review boolean DEFAULT false
+  p_back_to_review boolean DEFAULT false,
+  p_caption_check jsonb DEFAULT NULL
 ) RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -30,6 +36,7 @@ DECLARE
   v_row public.content_outputs%ROWTYPE;
   v_saved text;
   v_status text;
+  v_copy jsonb;
 BEGIN
   IF auth.role() IS DISTINCT FROM 'service_role' THEN
     RAISE EXCEPTION 'service role required' USING ERRCODE = '42501';
@@ -86,8 +93,17 @@ BEGIN
     ELSE v_row.review_status
   END;
 
+  v_copy := jsonb_set(v_row.carousel_copy, '{caption}', to_jsonb(p_caption), true);
+  IF jsonb_typeof(v_copy->'number_check') = 'object' THEN
+    v_copy := CASE
+      WHEN jsonb_typeof(p_caption_check) = 'object' THEN
+        jsonb_set(v_copy, '{number_check,caption_check}', p_caption_check || jsonb_build_object('reviewed_at', v_row.reviewed_at), true)
+      ELSE v_copy #- '{number_check,caption_check}'
+    END;
+  END IF;
+
   UPDATE public.content_outputs
-  SET carousel_copy = jsonb_set(carousel_copy, '{caption}', to_jsonb(p_caption), true),
+  SET carousel_copy = v_copy,
       review_status = v_status
   WHERE id = p_output_id;
 
@@ -95,10 +111,11 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.save_carousel_caption(uuid, uuid, text, text, boolean) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.save_carousel_caption(uuid, uuid, text, text, boolean) TO service_role;
+REVOKE ALL ON FUNCTION public.save_carousel_caption(uuid, uuid, text, text, boolean, jsonb) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.save_carousel_caption(uuid, uuid, text, text, boolean, jsonb) TO service_role;
 
--- A writer's whole carousel_copy. The caption saved NOW stays, whatever the writer read earlier.
+-- A writer's whole carousel_copy. The caption saved NOW stays, whatever the writer read earlier, and so
+-- does its number check (number_check.caption_check).
 -- p_caption_from set (the compliance gate, which adds a disclaimer to the caption): the writer's own
 -- caption is written, and only while the saved caption is still the one it started from.
 -- Returns false when nothing was written.
@@ -124,9 +141,17 @@ BEGIN
   -- One statement: under READ COMMITTED a concurrent save is waited for, and this row is read again.
   UPDATE public.content_outputs
   SET carousel_copy = CASE
-        WHEN p_caption_from IS NULL AND jsonb_typeof(carousel_copy) = 'object' AND carousel_copy ? 'caption'
-          THEN jsonb_set(p_copy, '{caption}', carousel_copy->'caption', true)
-        ELSE p_copy
+        WHEN jsonb_typeof(carousel_copy) IS DISTINCT FROM 'object' THEN p_copy
+        ELSE
+          CASE
+            WHEN jsonb_typeof(p_copy->'number_check') IS DISTINCT FROM 'object' THEN p_copy
+            WHEN carousel_copy #> '{number_check,caption_check}' IS NULL THEN p_copy #- '{number_check,caption_check}'
+            ELSE jsonb_set(p_copy, '{number_check,caption_check}', carousel_copy #> '{number_check,caption_check}', true)
+          END
+          || CASE
+            WHEN p_caption_from IS NULL AND carousel_copy ? 'caption' THEN jsonb_build_object('caption', carousel_copy->'caption')
+            ELSE '{}'::jsonb
+          END
       END,
       generated_image_urls = CASE WHEN jsonb_typeof(p_image_urls) = 'array' THEN p_image_urls ELSE generated_image_urls END
   WHERE id = p_output_id

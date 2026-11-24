@@ -141,7 +141,7 @@ import { GRAPHIC_SPEC_NAME } from '@/lib/content/format-intent'
 import { isStyledVideoContent, isVideoCarouselContent } from '@/lib/content/agent-media-kinds'
 import { styledVideoContent, styledVideoNotPostable } from '@/lib/content/styled-video'
 import { staleVideoCarouselReason } from '@/lib/clip-reel/video-carousel-source'
-import { inventedNumbersSentence, numberCheckHold } from '@/lib/content/source-numbers'
+import { figuresAddedSinceApproval, inventedNumbersSentence, numberCheckHold } from '@/lib/content/source-numbers'
 import { loadBrandClaimsForOutput } from '@/lib/content/brand-claim-gate'
 import { HELD_REASONS, type PublishReviewHold } from '@/lib/editorial/types'
 
@@ -484,13 +484,17 @@ const IMAGE_POST_TYPES: ReadonlySet<string> = new Set([
  * names them. ENG-987 and ENG-989 hold an unattended routine publish until one did.
  */
 async function approvedByPerson(service: SupabaseClient, contentOutputId: string): Promise<boolean> {
-  const { data: reviewed } = await service
+  return (await personApproval(service, contentOutputId)) !== null
+}
+
+async function personApproval(service: SupabaseClient, contentOutputId: string): Promise<{ reviewedAt: string | null } | null> {
+  const { data } = await service
     .from('content_outputs')
-    .select('review_status, reviewed_by')
+    .select('review_status, reviewed_by, reviewed_at')
     .eq('id', contentOutputId)
     .maybeSingle()
-  return (reviewed as { review_status?: string | null } | null)?.review_status === 'approved'
-    && Boolean((reviewed as { reviewed_by?: string | null } | null)?.reviewed_by)
+  const reviewed = data as { review_status?: string | null; reviewed_by?: string | null; reviewed_at?: string | null } | null
+  return reviewed?.review_status === 'approved' && reviewed.reviewed_by ? { reviewedAt: reviewed.reviewed_at ?? null } : null
 }
 
 export async function preparePublish(
@@ -658,8 +662,11 @@ export async function preparePublish(
   if (input.reason.kind === 'daily_routine' && !['published', 'rejected'].includes(output.review_status ?? '')) {
     const invented = numberCheckHold(output.carousel_copy)
     if (invented && invented.length > 0 && !(gatedWorkspaceId && await isRegulatedWorkspace(service, gatedWorkspaceId))) {
-      if (!(await approvedByPerson(service, contentOutputId))) {
-        const message = `${inventedNumbersSentence(invented)} Check the numbers and approve it before it publishes.`
+      // ENG-2325 — a person's approval does not answer for a figure a caption edit added after it.
+      const approval = await personApproval(service, contentOutputId)
+      const unanswered = approval ? figuresAddedSinceApproval(output.carousel_copy, approval.reviewedAt) : invented
+      if (unanswered.length > 0) {
+        const message = `${inventedNumbersSentence(unanswered)} Check the numbers and approve it before it publishes.`
         return refuse(HELD_REASONS.inventedNumbers, 'approval', message, {
           status: 409,
           body: { error: message, code: HELD_REASONS.inventedNumbers },

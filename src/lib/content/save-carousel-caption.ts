@@ -19,14 +19,22 @@ import { composeDisclosedCaption } from '@/lib/compliance/graphic-caption'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { appendPieceVersion, readPieceLogSnapshot, resolveCreator } from '@/lib/content/content-log'
 import { isMissingFunction } from '@/lib/content/write-carousel-copy'
+import { recheckCaptionNumbers } from '@/lib/content/source-numbers'
 import { instagramCaptionProblem } from '@/lib/social/instagram-caption'
 
 export const CAPTION_LOG_LINE = 'Edited the caption.'
 
 export type CarouselCaptionSave =
-  | { status: 'saved'; caption: string; reviewStatus: string | null; disclaimerKept: boolean }
+  | {
+      status: 'saved'
+      caption: string
+      reviewStatus: string | null
+      disclaimerKept: boolean
+      /** Figures this caption brought in that the piece's sources do not hold. */
+      unbackedNumbers: string[]
+    }
   /** The same words are already saved: nothing was written. */
-  | { status: 'unchanged'; caption: string; reviewStatus: string | null; disclaimerKept: boolean }
+  | { status: 'unchanged'; caption: string; reviewStatus: string | null; disclaimerKept: boolean; unbackedNumbers: string[] }
   /** Someone else changed it meanwhile. `caption` is the one saved now. */
   | { status: 'stale'; caption: string }
   /** Instagram would refuse it, or it is empty. */
@@ -52,7 +60,7 @@ export async function saveCarouselCaption(
 
   const { data, error } = await service
     .from('content_outputs')
-    .select('carousel_copy')
+    .select('carousel_copy, reviewed_at')
     .eq('id', input.contentOutputId)
     .eq('client_workspace_id', input.workspaceId)
     .maybeSingle()
@@ -60,19 +68,26 @@ export async function saveCarouselCaption(
   if (!data) return { status: 'not_found' }
 
   // The disclaimer the compliance gate put on this piece lives in the caption: never lost by an edit.
-  const caption = composeDisclosedCaption(typed, extractDisclaimerBlock((data as { carousel_copy?: unknown }).carousel_copy))
+  const piece = data as { carousel_copy?: unknown; reviewed_at?: string | null }
+  const caption = composeDisclosedCaption(typed, extractDisclaimerBlock(piece.carousel_copy))
   const disclaimerKept = caption !== typed
   const problem = instagramCaptionProblem(caption)
   if (problem) {
     return { status: 'refused', message: disclaimerKept ? `With the required disclaimer added: ${problem}` : problem }
   }
 
+  // Andre, 24 Nov — the number check runs again on every save (no model call). It never blocks the save
+  // or the approval: a new figure nobody's sources hold only waits, at an unattended post, for a person.
+  const regulated = await isRegulatedWorkspace(service, input.workspaceId)
+  const numbers = recheckCaptionNumbers(piece.carousel_copy, caption, piece.reviewed_at ?? null)
+
   const { data: result, error: saveError } = await service.rpc('save_carousel_caption', {
     p_output_id: input.contentOutputId,
     p_workspace_id: input.workspaceId,
     p_expected: input.expected,
     p_caption: caption,
-    p_back_to_review: await isRegulatedWorkspace(service, input.workspaceId),
+    p_back_to_review: regulated,
+    p_caption_check: numbers,
   })
   if (saveError) {
     if (isMissingFunction(saveError)) return { status: 'unavailable' }
@@ -83,7 +98,14 @@ export async function saveCarouselCaption(
     case 'saved':
     case 'unchanged':
       if (row.outcome === 'saved') await afterSave(service, input)
-      return { status: row.outcome, caption, reviewStatus: row.review_status ?? null, disclaimerKept }
+      return {
+        status: row.outcome,
+        caption,
+        reviewStatus: row.review_status ?? null,
+        disclaimerKept,
+        // A regulated client's piece is never held for this: its compliance approver decides.
+        unbackedNumbers: row.outcome === 'saved' && !regulated ? numbers?.unapproved ?? [] : [],
+      }
     case 'stale':
       return { status: 'stale', caption: row.caption ?? '' }
     case 'locked':

@@ -53,15 +53,24 @@ beforeEach(() => {
 describe('saveCarouselCaption', () => {
   it('saves over the caption the person saw; an approved piece stays approved; the edit is logged', async () => {
     const { client, rpc } = service()
-    expect(await saveCarouselCaption(client, INPUT)).toEqual({ status: 'saved', caption: 'New words.', reviewStatus: 'approved', disclaimerKept: false })
+    expect(await saveCarouselCaption(client, INPUT)).toEqual({ status: 'saved', caption: 'New words.', reviewStatus: 'approved', disclaimerKept: false, unbackedNumbers: [] })
     expect(rpc).toHaveBeenCalledWith('save_carousel_caption', {
-      p_output_id: 'co-1', p_workspace_id: 'ws-1', p_expected: 'Old.', p_caption: 'New words.', p_back_to_review: false,
+      p_output_id: 'co-1', p_workspace_id: 'ws-1', p_expected: 'Old.', p_caption: 'New words.', p_back_to_review: false, p_caption_check: null,
     })
     expect(mocks.edited).toHaveBeenCalledWith(client, 'co-1', 'staff-1')
     expect(mocks.creator).toHaveBeenCalledWith(client, 'staff-1')
     expect(mocks.append).toHaveBeenCalledWith(client, { id: 'co-1' }, expect.objectContaining({
       createdBy: 'Amna', createdByKind: 'staff', changed: 'Edited the caption.', previousVariantId: 'variant-1', generatedAt: expect.any(String),
     }))
+  })
+
+  it('re-runs the number check with the save, and never lets it block the save or the approval', async () => {
+    const copy = { caption: 'Old.', number_check: { version: 1, pool: [{ m: 55, b: 55, s: 1, u: '', p: true, w: ['tool'] }], allowedYears: [2026] } }
+    const { client, rpc } = service({ copy })
+    expect(await saveCarouselCaption(client, { ...INPUT, caption: 'A striking 91% of firms.' })).toMatchObject({ status: 'saved', reviewStatus: 'approved', unbackedNumbers: ['91%'] })
+    expect(rpc.mock.calls[0]![1]).toMatchObject({ p_back_to_review: false, p_caption_check: { invented: ['91%'], unapproved: ['91%'] } })
+    expect(await saveCarouselCaption(client, { ...INPUT, caption: 'The tool: 55% of users.' })).toMatchObject({ status: 'saved', unbackedNumbers: [] })
+    expect(rpc.mock.calls[1]![1]).toMatchObject({ p_caption_check: { invented: [], unapproved: [] } })
   })
 
   it('a regulated client goes back to review', async () => {

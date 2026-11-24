@@ -146,7 +146,7 @@ describe('every writer of carousel_copy', () => {
 
   it('the migration is service-role only and pins its search path', () => {
     const sql = readFileSync(path.join(ROOT, 'supabase/migrations/20261124_01_carousel_caption_save.sql'), 'utf8')
-    for (const signature of ['save_carousel_caption(uuid, uuid, text, text, boolean)', 'write_carousel_copy(uuid, jsonb, uuid, jsonb, text)']) {
+    for (const signature of ['save_carousel_caption(uuid, uuid, text, text, boolean, jsonb)', 'write_carousel_copy(uuid, jsonb, uuid, jsonb, text)']) {
       expect(sql).toContain(`REVOKE ALL ON FUNCTION public.${signature} FROM PUBLIC, anon, authenticated;`)
       expect(sql).toContain(`GRANT EXECUTE ON FUNCTION public.${signature} TO service_role;`)
     }

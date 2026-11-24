@@ -43,7 +43,7 @@ beforeEach(() => {
   m.piece = { id: 'co-1', client_workspace_id: 'ws-1' }
   m.forbid.mockResolvedValue(null)
   m.actor.mockResolvedValue({ ok: true })
-  m.save.mockResolvedValue({ status: 'saved', caption: 'New.', reviewStatus: 'approved', disclaimerKept: false })
+  m.save.mockResolvedValue({ status: 'saved', caption: 'New.', reviewStatus: 'approved', disclaimerKept: false, unbackedNumbers: ['91%'] })
   m.rules.mockResolvedValue({ bans: ['emoji'], wordsToAvoid: [] })
 })
 
@@ -51,7 +51,7 @@ describe('/api/content-feed/[id]/caption', () => {
   it('saves for an allowed person, on the piece\'s own workspace (never one from the request)', async () => {
     const res = await post({ ...BODY, workspaceId: 'ws-other', actorUserId: 'someone' })
     expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ caption: 'New.', reviewStatus: 'approved', disclaimerKept: false })
+    expect(await res.json()).toEqual({ caption: 'New.', reviewStatus: 'approved', disclaimerKept: false, unbackedNumbers: ['91%'] })
     expect(m.actor).toHaveBeenCalledWith('ws-1', 'staff-1')
     expect(m.save).toHaveBeenCalledWith(expect.anything(), { workspaceId: 'ws-1', contentOutputId: 'co-1', caption: 'New.', expected: 'Old.', actorUserId: 'staff-1' })
   })
@@ -98,7 +98,7 @@ describe('/api/content-feed/[id]/caption', () => {
   })
 
   it('a retried save that had landed is a plain success', async () => {
-    m.save.mockResolvedValue({ status: 'unchanged', caption: 'New.', reviewStatus: 'approved', disclaimerKept: false })
+    m.save.mockResolvedValue({ status: 'unchanged', caption: 'New.', reviewStatus: 'approved', disclaimerKept: false, unbackedNumbers: [] })
     const res = await post(BODY)
     expect(res.status).toBe(200)
     expect(await res.json()).toMatchObject({ caption: 'New.', reviewStatus: 'approved' })

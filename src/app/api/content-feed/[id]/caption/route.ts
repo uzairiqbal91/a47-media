@@ -80,7 +80,7 @@ export async function POST(req: NextRequest, { params }: RouteParams): Promise<R
   switch (saved.status) {
     case 'saved':
     case 'unchanged':
-      return NextResponse.json({ caption: saved.caption, reviewStatus: saved.reviewStatus, disclaimerKept: saved.disclaimerKept })
+      return NextResponse.json({ caption: saved.caption, reviewStatus: saved.reviewStatus, disclaimerKept: saved.disclaimerKept, unbackedNumbers: saved.unbackedNumbers })
     case 'refused':
       return NextResponse.json({ error: saved.message, code: 'caption_refused' }, { status: 422 })
     case 'stale':

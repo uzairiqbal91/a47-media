@@ -914,6 +914,37 @@ describe('every gate refuses with its own code', () => {
       expect(rpcCalls).toHaveLength(0)
     })
 
+    describe('ENG-2325 — a figure a caption edit added after a person approved', () => {
+      const approvedAt = '2026-11-24T08:00:00+00:00'
+      const caption = 'A striking 91% of firms changed course.'
+      const edited = {
+        ...heldCopy,
+        caption,
+        slides: [{ content: { headline: 'Set the rules', body: '' } }],
+        number_check: { ...heldCopy.number_check, caption_check: { checkedAt: 'x', invented: ['91%'], unapproved: ['91%'], reviewed_at: approvedAt } },
+      }
+      const run = (copy: Record<string, unknown>, reviewedAt: string, over: Partial<PublishHeadlessInput> = {}) => {
+        vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({ ...GRAPHIC_OUTPUT, review_status: 'approved', carousel_copy: copy } as never)
+        return publishContentOutputHeadless(makeClient({
+          connection: { postforme_account_id: 'acct-1' },
+          contentOutput: { review_status: 'approved', reviewed_by: 'user-reviewer', reviewed_at: reviewedAt, carousel_copy: copy },
+        }).client as never, input(over))
+      }
+
+      it('holds the unattended post, naming it, until a person approves', async () => {
+        const held = await run(edited, approvedAt)
+        expect(held).toMatchObject({ ok: false, refusal: { code: 'invented_numbers', reason: expect.stringContaining('"91%"') } })
+        expect(createPost).not.toHaveBeenCalled()
+        expect((await run(edited, '2026-11-24T09:30:00+00:00')).ok).toBe(true)
+      })
+
+      it('taking it out lifts the hold; a person posting by hand is never held', async () => {
+        const removed = { ...edited, caption: 'Set the rules this week.', number_check: { ...edited.number_check, caption_check: { checkedAt: 'y', invented: [], unapproved: [], reviewed_at: approvedAt } } }
+        expect((await run(removed, approvedAt)).ok).toBe(true)
+        expect((await run(edited, approvedAt, { reason: { kind: 'operator' } })).ok).toBe(true)
+      })
+    })
+
     it('a REGULATED client is never held here: its compliance approver decides', async () => {
       vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({ ...GRAPHIC_OUTPUT, review_status: 'pending_review', carousel_copy: heldCopy } as never)
       const result = await publishContentOutputHeadless(makeClient({

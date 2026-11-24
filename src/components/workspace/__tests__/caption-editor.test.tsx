@@ -181,6 +181,17 @@ describe('editing', () => {
     expect(toast.message).toHaveBeenCalledWith('This client’s posts go back to review after an edit.')
   })
 
+  it('a figure the sources do not hold is said, never blocks the save, and the piece stays approved', async () => {
+    saveResponse.body = { caption: 'New caption.', reviewStatus: 'approved', unbackedNumbers: ['91%'] }
+    const onReviewChanged = vi.fn()
+    mount({ reviewStatus: 'approved' }, { onReviewChanged })
+    fireEvent.change(await openEditor(), { target: { value: 'New caption.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(toast.message).toHaveBeenCalledWith('Not in its sources: "91%". The daily routine will not post the piece until a person approves it with that.'))
+    expect(screen.queryByRole('textbox', { name: 'Caption' })).toBeNull()
+    expect(onReviewChanged).not.toHaveBeenCalled()
+  })
+
   it('leaving with an unsaved caption asks first', async () => {
     const onClose = vi.fn()
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
@@ -295,7 +306,7 @@ describe.each([['desktop', false], ['phone', true]] as const)('Save and approve 
     mount()
     fireEvent.change(await openEditor(), { target: { value: 'New caption.' } })
     const failing = globalThis.fetch as unknown as ReturnType<typeof vi.fn>
-    const answer = failing.getMockImplementation()!
+    const answer = failing.getMockImplementation() as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
     failing.mockImplementationOnce(async (input: RequestInfo | URL, init?: RequestInit) => { await answer(input, init); throw new TypeError('network') })
     fireEvent.click(screen.getByRole('button', { name: 'Save and approve' }))
     await waitFor(() => expect(screen.getAllByText(/Could not save the caption/).length).toBeGreaterThan(0))
