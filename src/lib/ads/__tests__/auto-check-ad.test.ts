@@ -507,6 +507,7 @@ describe('the re-check rules', () => {
     expect(PERSON_CHECKS).toContain('product_match')
     expect(FIX_ROUTES.product_match).toBe('person')
     expect(FIX_ROUTES.on_plan).toBe('person')
+    expect(FIX_ROUTES.native).toBe('person')
   })
 
   it('keeps the prompt within the 5000-character limit', () => {

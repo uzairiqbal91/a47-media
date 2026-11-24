@@ -5,7 +5,7 @@
  * A stored result is judged only on the checks of the version that made it. Version 1 (results saved
  * before ENG-2015, with no `v`) had six checks. Version 2 adds payoff and audio quality. Version 4 adds
  * visual quality. Version 7 adds caption accuracy (ENG-2135). Version 9 adds product match (ENG-2260).
- * Version 10 adds on-plan (ENG-2261).
+ * Version 10 adds on-plan (ENG-2261). Version 11 adds feels native (ENG-2262).
  * Adding a check never turns an old stored result into a fail.
  *
  * ENG-2037 — Reel mode (`mode: 'reel'`, from version 8) checks an organic Reel instead of a paid ad.
@@ -20,7 +20,8 @@ export const AD_CHECK_IDS_V2 = [...AD_CHECK_IDS_V1, 'payoff', 'audio'] as const
 export const AD_CHECK_IDS_V4 = [...AD_CHECK_IDS_V2, 'visual'] as const
 export const AD_CHECK_IDS_V7 = [...AD_CHECK_IDS_V4, 'caption_match'] as const
 export const AD_CHECK_IDS_V9 = [...AD_CHECK_IDS_V7, 'product_match'] as const
-export const AD_CHECK_IDS = [...AD_CHECK_IDS_V9, 'on_plan'] as const
+export const AD_CHECK_IDS_V10 = [...AD_CHECK_IDS_V9, 'on_plan'] as const
+export const AD_CHECK_IDS = [...AD_CHECK_IDS_V10, 'native'] as const
 export type AdCheckId = (typeof AD_CHECK_IDS)[number]
 
 /**
@@ -48,8 +49,10 @@ export type AnyCheckId = AdCheckId | ReelCheckId
  *    photo. The Reel question is version 8's, word for word.
  * 10: on-plan added to the ad question (ENG-2261): the video against its saved plan (hook line, shots,
  *     lessons and bans in force). The Reel question is still version 8's, word for word.
+ * 11: feels native added to the ad question (ENG-2262): plastic skin, a glossy stock look, an ad that
+ *     looks like every other AI ad. It only ever warns. The Reel question is still version 8's.
  */
-export const AD_CHECK_VERSION = 10
+export const AD_CHECK_VERSION = 11
 
 /** The first version that can carry `mode: 'reel'`. */
 export const REEL_CHECK_VERSION = 8
@@ -67,6 +70,7 @@ export const AD_CHECK_LABELS: Record<AnyCheckId, string> = {
   caption_match: 'Caption accuracy',
   product_match: 'Product match',
   on_plan: 'On plan',
+  native: 'Feels native',
   promise: 'Promise',
   pacing: 'Pacing',
   send: 'Send line',
@@ -136,7 +140,8 @@ export const COMMENT_KEYWORD_FAILS = false
 export function adCheckIdsFor(version: unknown, mode?: unknown): readonly AnyCheckId[] {
   if (mode === 'reel' && typeof version === 'number' && version >= REEL_CHECK_VERSION) return REEL_CHECK_IDS
   if (typeof version !== 'number') return AD_CHECK_IDS_V1
-  if (version >= 10) return AD_CHECK_IDS
+  if (version >= 11) return AD_CHECK_IDS
+  if (version >= 10) return AD_CHECK_IDS_V10
   if (version >= 9) return AD_CHECK_IDS_V9
   if (version >= 7) return AD_CHECK_IDS_V7
   if (version >= 4) return AD_CHECK_IDS_V4

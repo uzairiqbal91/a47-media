@@ -26,7 +26,7 @@
  * - Caption accuracy (warn-only today): the words or timing on screen are wrong; a person looks.
  * - Hook, call to action, brand: the ENG-2049 remake (the fix is written into the plan's prompt).
  * - Offer: the brief. Length: the length asked for. Both flagged for a person.
- * - Payoff, audio, visual: warnings only, a person decides. Nothing automatic.
+ * - Payoff, audio, visual, feels native: warnings only, a person decides. Nothing automatic.
  * Every check run keeps its failed checks and what was done (`StoredAutoResult.failed` / `action`), and
  * a fail that repeats on 3 ads of one staff brand is proposed as a brand ad lesson (`proposeLessons`).
  *
@@ -120,6 +120,8 @@ export const FIX_ROUTES: Readonly<Record<AdCheckId, FixRoute>> = {
   product_match: 'person',
   // ENG-2261: a missing hook line or a broken ban may need the plan changed, so a person looks.
   on_plan: 'person',
+  // ENG-2262: feels native only warns, so nothing is automatic. A person decides, like payoff and visual.
+  native: 'person',
 }
 
 /** What was done about a check run's fails. */

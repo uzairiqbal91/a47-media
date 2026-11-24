@@ -28,7 +28,15 @@ import { banSentences, lessonsInForce, loadReviewPlan, reviewPlanFromSaved, with
 import { planForReview, type AdReviewPlan } from '../ad-review-trace'
 import { parseAiCheck } from '../ad-review-view'
 import { PERSON_CHECKS, failingChecks } from '../auto-check-ad'
-import { AD_QUESTION_V8_HASH, AD_QUESTION_V9_HASH, adQuestionV8, adQuestionV9, fingerprint } from './ad-question-history'
+import {
+  AD_QUESTION_V10_HASH,
+  AD_QUESTION_V8_HASH,
+  AD_QUESTION_V9_HASH,
+  adQuestionV10,
+  adQuestionV8,
+  adQuestionV9,
+  fingerprint,
+} from './ad-question-history'
 
 const ME = 'a69e93c4-894f-4cb3-8c49-24660d58f41e'
 const OTHER = 'b69e93c4-894f-4cb3-8c49-24660d58f41e'
@@ -129,13 +137,15 @@ describe('on-plan check list (ENG-2261)', () => {
 describe('on-plan question', () => {
   it('is asked in the ad question, as an eleventh thing, judged against the plan', () => {
     expect(AD_REVIEW_SYSTEM).toContain(ON_PLAN_RULE)
-    expect(AD_REVIEW_SYSTEM).toContain('Judge eleven things.')
+    expect(adQuestionV10()).toContain('Judge eleven things.')
     expect(AD_REVIEW_SYSTEM).toContain('"on_plan":{"verdict":"warn"')
     expect(ON_PLAN_RULE).toContain('This is the one check judged against the plan.')
   })
 
   it('pins the new fingerprint, and leaves version 9 and 8\'s questions word for word', () => {
-    expect(AD_REVIEW_PROMPT_HASH).toBe('6af35d113fcd')
+    // Version 10's question, once the checks added after it are taken out (ENG-2262).
+    expect(fingerprint(adQuestionV10())).toBe(AD_QUESTION_V10_HASH)
+    expect(AD_REVIEW_PROMPT_HASH).not.toBe(AD_QUESTION_V9_HASH)
     expect(fingerprint(adQuestionV9())).toBe(AD_QUESTION_V9_HASH)
     expect(fingerprint(adQuestionV8())).toBe(AD_QUESTION_V8_HASH)
   })

@@ -77,6 +77,7 @@ const CHECK_NAMES: Record<AnyCheckId, string> = {
   caption_match: 'caption accuracy',
   product_match: 'product match',
   on_plan: 'on plan',
+  native: 'feels native',
   promise: 'promise',
   pacing: 'pacing',
   send: 'send line',

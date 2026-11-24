@@ -34,7 +34,7 @@ const pass = { pass: true, reason: 'ok' }
 const review = (costUsd: number | null): AdReview => ({
   v: AD_CHECK_VERSION,
   promptHash: 'test',
-  checks: { brand: pass, hook: pass, offer: pass, cta: pass, length: pass, captions: pass, payoff: pass, audio: pass, visual: pass, caption_match: pass, product_match: pass, on_plan: pass },
+  checks: { brand: pass, hook: pass, offer: pass, cta: pass, length: pass, captions: pass, payoff: pass, audio: pass, visual: pass, caption_match: pass, product_match: pass, on_plan: pass, native: pass },
   overall: 'pass',
   reason: 'All checks pass.',
   durationSeconds: 14.2,

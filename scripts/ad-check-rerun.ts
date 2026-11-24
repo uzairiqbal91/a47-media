@@ -165,10 +165,10 @@ async function main() {
   if (apply) console.log(`Spend so far: $${spent.toFixed(4)} of the $${cap.toFixed(2)} cap.`)
 }
 
-/** ENG-2260 / ENG-2261 — the newer checks' reasons, when the result has them. */
+/** ENG-2260 / ENG-2261 / ENG-2262 — the newer checks' reasons, when the result has them. */
 function newerCheckLines(review: { checks: object }): string {
   const checks = review.checks as Record<string, { reason: string; at?: string } | undefined>
-  const names: Array<[string, string]> = [['product_match', 'product match'], ['on_plan', 'on plan']]
+  const names: Array<[string, string]> = [['product_match', 'product match'], ['on_plan', 'on plan'], ['native', 'feels native']]
   return names
     .map(([id, name]) => checks[id])
     .map((c, i) => (c ? `\n  ${names[i][1]}: ${c.reason}${c.at ? ` [at ${c.at}]` : ''}` : ''))

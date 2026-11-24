@@ -5,13 +5,24 @@
  */
 import { createHash } from 'node:crypto'
 
-import { AD_REVIEW_SYSTEM, ON_PLAN_RULE, PRODUCT_MATCH_RULE } from '../ad-review'
+import { AD_REVIEW_SYSTEM, NATIVE_RULE, ON_PLAN_RULE, PRODUCT_MATCH_RULE } from '../ad-review'
 
 export const fingerprint = (question: string) => createHash('sha256').update(question).digest('hex').slice(0, 12)
 
-/** Version 9's ad question (ENG-2260): today's without on-plan (ENG-2261). */
-export function adQuestionV9(question: string = AD_REVIEW_SYSTEM): string {
+/** Version 10's ad question (ENG-2261): today's without feels native (ENG-2262). */
+export function adQuestionV10(question: string = AD_REVIEW_SYSTEM): string {
   return question
+    .replace(`${NATIVE_RULE}\n`, '')
+    .replace('Judge twelve things.', 'Judge eleven things.')
+    .replace(/"native":\{"verdict":"warn","reason":"\.\.\.","at":"0:02","signs":\[\{"kind":"skin","at":"0:02","what":"\.\.\."\}\]\},/, '')
+}
+
+/** Version 10's fingerprint (ENG-2261), re-pinned after ENG-2263 rewrote the visual rule. */
+export const AD_QUESTION_V10_HASH = '6af35d113fcd'
+
+/** Version 9's ad question (ENG-2260): version 10's without on-plan (ENG-2261). */
+export function adQuestionV9(question: string = AD_REVIEW_SYSTEM): string {
+  return adQuestionV10(question)
     .replace(`${ON_PLAN_RULE}\n`, '')
     .replace('Judge eleven things.', 'Judge ten things.')
     .replace(/"on_plan":\{"verdict":"warn","reason":"\.\.\.","at":"0:06","issues":\[\{"kind":"shot","at":"0:06","what":"\.\.\."\}\]\},/, '')

@@ -10,6 +10,8 @@
  * Product match is skipped, never guessed, when no product photo is given (`ad-review-product.ts`).
  * Since ENG-2261, on-plan judges the video against its saved plan (`ad-review-plan.ts`): the hook line,
  * the shots, and the brand's lessons and bans. It is skipped, never guessed, when there is no plan.
+ * Since ENG-2262, feels native warns when the video looks like every other AI ad (plastic skin, a
+ * glossy stock look). It never fails the ad.
  * Visual quality (AI-video mistakes) also gets close-together frames ("motion sheets",
  * `ad-review-frames.ts`) in the same call, because the model looks at about one frame a second.
  * Sound is measured too (ENG-1960): a file with no audio track is told so, and any reason that still
@@ -246,6 +248,26 @@ const onPlanReply = z
   .optional()
   .catch(undefined)
 
+// ENG-2262. Optional: a missing or odd answer skips this check, it never throws the other answers away.
+export const NATIVE_SIGNS = ['skin', 'stock', 'generic'] as const
+const nativeReply = z
+  .object({
+    verdict: z.enum(['pass', 'warn', 'fail']),
+    reason: z.string().min(1).max(400),
+    at: atField,
+    signs: z
+      .array(z.object({
+        kind: z.enum(NATIVE_SIGNS),
+        at: z.string().max(40).catch(''),
+        what: z.string().min(1).max(300),
+      }))
+      .max(6)
+      .optional()
+      .catch(undefined),
+  })
+  .optional()
+  .catch(undefined)
+
 export const adReviewReplySchema = z.object({
   brand: judgedCheck,
   hook: judgedCheck,
@@ -258,6 +280,7 @@ export const adReviewReplySchema = z.object({
   caption_match: captionMatchReply,
   product_match: productMatchReply,
   on_plan: onPlanReply,
+  native: nativeReply,
 })
 export type AdReviewReply = z.infer<typeof adReviewReplySchema>
 
@@ -415,6 +438,24 @@ export const ON_PLAN_RULE = `- on_plan: did the video follow its PLAN block? Thi
   verdict is fail when any issue is a hook or a ban, warn when there are only shot or lesson issues,
   pass when there are none.`
 
+/**
+ * ENG-2262 — feels native, ad question only. It asks for signs a viewer would point at, not a taste
+ * score, so the answer holds run to run. Creator-style footage passes on purpose: that is native.
+ */
+export const NATIVE_RULE = `- native: would a viewer scrolling their feed take this for something a real person filmed, or does
+  it look like every other AI ad? "verdict" is pass or warn; this check never fails. warn only for a
+  sign you can see and point to, listed in "signs" as {"kind":"skin","at":"0:04","what":"..."}:
+  kind "skin": skin that looks plastic, waxy, airbrushed or poreless, like a doll or a render.
+  kind "stock": a glossy stock-footage or TV-commercial look: everything spotless and perfectly lit,
+  the product gleaming on a seamless backdrop, slow glossy pans, nothing that looks lived in.
+  kind "generic": the scene feels like every other AI ad: a posed model with a fixed smile, a generic
+  luxury setting, or a look you could swap onto any product.
+  Phone-style footage, a person talking to a selfie camera, hands at a real counter, natural light,
+  clutter and imperfect framing are native: pass them. A clean, well-lit product shot on its own is
+  not a sign, nor is slow motion, a dark moody setting or a styled tabletop. A sign must be clear and
+  last a whole shot, not one moment. When you are unsure, pass. "what" is one plain sentence naming
+  the shot and what looks fake. At most 4. signs is empty on a pass.`
+
 const PLAN_AND_FORMAT = `A PLAN block, when there is one, says what the ad was meant to show. It helps you find the hook and
 the promised reward; judge what the video actually shows and plays, never the plan.
 For caption_match, the plan's captions are only what was meant to be burned in: compare the captions
@@ -426,7 +467,7 @@ const SHARED_JSON_TAIL = `"captions":{"pass":true,"reason":"...","at":""},"payof
 
 export const AD_REVIEW_SYSTEM = `You review short vertical video ads before a person sees them.
 ${SOUND_RULE}
-${reasonRule('eleven')}
+${reasonRule('twelve')}
 
 ${BRAND_RULE}
 - hook: something in the first 3 seconds grabs attention: a bold claim or question, on-screen text,
@@ -442,9 +483,10 @@ ${VISUAL_RULE}
 ${CAPTION_MATCH_RULE}
 ${PRODUCT_MATCH_RULE}
 ${ON_PLAN_RULE}
+${NATIVE_RULE}
 
 ${PLAN_AND_FORMAT}
-{"brand":{"pass":true,"reason":"...","at":""},"hook":{"pass":true,"reason":"...","at":"0:00-0:03"},"offer":{"pass":true,"reason":"...","at":""},"cta":{"pass":true,"reason":"...","at":""},"product_match":{"verdict":"fail","reason":"...","at":"0:05","issues":[{"at":"0:05","what":"..."}]},"on_plan":{"verdict":"warn","reason":"...","at":"0:06","issues":[{"kind":"shot","at":"0:06","what":"..."}]},${SHARED_JSON_TAIL}`
+{"brand":{"pass":true,"reason":"...","at":""},"hook":{"pass":true,"reason":"...","at":"0:00-0:03"},"offer":{"pass":true,"reason":"...","at":""},"cta":{"pass":true,"reason":"...","at":""},"product_match":{"verdict":"fail","reason":"...","at":"0:05","issues":[{"at":"0:05","what":"..."}]},"on_plan":{"verdict":"warn","reason":"...","at":"0:06","issues":[{"kind":"shot","at":"0:06","what":"..."}]},"native":{"verdict":"warn","reason":"...","at":"0:02","signs":[{"kind":"skin","at":"0:02","what":"..."}]},${SHARED_JSON_TAIL}`
 
 /** A short fingerprint of the question wording, stored with every result and trace. */
 export const AD_REVIEW_PROMPT_HASH = createHash('sha256').update(AD_REVIEW_SYSTEM).digest('hex').slice(0, 12)
@@ -847,6 +889,41 @@ export function onPlanCheck(
   }
 }
 
+const NATIVE_SIGN_LABELS: Record<(typeof NATIVE_SIGNS)[number], string> = {
+  skin: 'Plastic skin',
+  stock: 'Stock look',
+  generic: 'Generic AI ad',
+}
+
+/**
+ * ENG-2262 feels native. It only ever warns, never fails (the ticket: warn only). A warning needs a
+ * sign the model points to; a "warn" or "fail" with none passes, so a vague feeling never shows up.
+ * Skipped when the model gave no answer.
+ */
+export function nativeCheck(reply: AdReviewReply['native']): AdCheckResult {
+  if (!reply) return { pass: true, status: 'skipped', reason: 'Feels native was not checked: the check gave no answer for it.' }
+  const signs = (reply.signs ?? [])
+    .map((sign) => ({ at: sign.at.trim(), what: `${NATIVE_SIGN_LABELS[sign.kind]}: ${sign.what.trim().replace(/[.\s]+$/, '')}` }))
+    .slice(0, 4)
+  if (signs.length === 0) {
+    return reply.verdict === 'pass'
+      ? judged({ pass: true, reason: reply.reason, at: reply.at })
+      : { pass: true, reason: 'Nothing named looks like a stock or AI ad.' }
+  }
+  const reason = (signs.length === 1
+    ? `${signs[0].what}.`
+    : `${signs.map((i) => (i.at ? `${i.what} at ${i.at}` : i.what)).join('; ')}.`).slice(0, 600)
+  const at = signs.find((i) => i.at)?.at ?? reply.at?.trim()
+  return {
+    pass: true,
+    status: 'warn',
+    reason,
+    ...(at ? { at } : {}),
+    issues: signs,
+    whyNotFail: 'Feels native only warns: how real a video looks is a judgement, not a mistake.',
+  }
+}
+
 /** A weak payoff warns while `PAYOFF_FAILS` is off (the default); with it on, it fails the ad. */
 export function payoffCheck(reply: AdReviewReply['payoff'], fails: boolean = PAYOFF_FAILS): AdCheckResult {
   const check = judged(reply)
@@ -1123,6 +1200,7 @@ export async function reviewAdVideo(params: ReviewAdVideoParams): Promise<AdRevi
       caption_match: hasAudio === false ? AD_CAPTION_MATCH_SILENT : skipped,
       product_match: photoCount === 0 ? PRODUCT_MATCH_NO_PHOTO : skipped,
       on_plan: params.plan ? skipped : ON_PLAN_NO_PLAN,
+      native: { pass: true, status: 'skipped', reason: skipped.reason },
     }
     if (!params.brand.hasSavedLook) checks.brand = uncheckedBrand(params.brand.name)
     return {
@@ -1162,6 +1240,8 @@ export async function reviewAdVideo(params: ReviewAdVideoParams): Promise<AdRevi
     caption_match: reply ? captionMatchCheck(reply.caption_match, hasAudio) : hasAudio === false ? AD_CAPTION_MATCH_SILENT : unjudged,
     product_match: reply || photoCount === 0 ? productMatchCheck(reply?.product_match, photoCount) : unjudged,
     on_plan: reply || !params.plan ? onPlanCheck(reply?.on_plan, Boolean(params.plan)) : unjudged,
+    // It only warns, so with no answer it is left out, never failed.
+    native: reply ? nativeCheck(reply.native) : { pass: true, status: 'skipped', reason: unjudged.reason },
   }
   for (const id of judgement.heardOnSilent) {
     // Visual quality never fails the ad on its own setting; an untrusted answer is left out instead.
