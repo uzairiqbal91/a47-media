@@ -9,11 +9,24 @@
  * - A customer's ad is never remade. It is delivered with the result and one fix for each miss.
  * - A staff brand's ad is remade, at most `MAX_REMAKES` times, with the fix written into its inputs
  *   first. Every remake goes through the whole check again, and any fail counts toward the same limit.
- *   Only a fail starts a remake, never a warning. A captions fail is flagged for a person for now: the
- *   cheap caption re-render needs ENG-2007 (PR 2441). A fail only on offer is flagged too, never remade:
- *   the fix is in the brief, not the video (ENG-2095). Any length fail is flagged as well: a remake keeps
- *   the asked-for length, so it would fail again (ENG-2228). Any product match fail is flagged for a
- *   person until a remake is shown to fix a wrong label or logo (ENG-2260).
+ *   Only a fail starts a remake, never a warning. A fail only on offer is flagged, never remade: the fix
+ *   is in the brief, not the video (ENG-2095). Any length fail is flagged as well: a remake keeps the
+ *   asked-for length, so it would fail again (ENG-2228). Any product match fail is flagged for a
+ *   person before a re-burn or a remake, until a remake is shown to fix a wrong label or logo (ENG-2260).
+ *
+ * ENG-2267, each fail goes to its cheapest fix (`FIX_ROUTES`, ENG-2015 Part 4):
+ * - Product match: a person, before any re-burn or remake. It is never a video fail.
+ * - Captions (with or without an offer fail): the caption step is fixed (the spoken lines that had no
+ *   caption are added) and the SAME video is burned again, then checked again. No new video. At most
+ *   `MAX_REBURNS` per ad, counted in the database before the burn is queued. A47 pays the re-check,
+ *   staff brands in `remake` mode only, like a remake. A captions fail next to a video fail (hook, cta,
+ *   brand) is still flagged: a remake would get the old caption plan and fail captions again.
+ * - Caption accuracy (warn-only today): the words or timing on screen are wrong; a person looks.
+ * - Hook, call to action, brand: the ENG-2049 remake (the fix is written into the plan's prompt).
+ * - Offer: the brief. Length: the length asked for. Both flagged for a person.
+ * - Payoff, audio, visual: warnings only, a person decides. Nothing automatic.
+ * Every check run keeps its failed checks and what was done (`StoredAutoResult.failed` / `action`), and
+ * a fail that repeats on 3 ads of one staff brand is proposed as a brand ad lesson (`proposeLessons`).
  *
  * Guards (Ken, 12 Nov):
  * - The count lives on the original ad's row, in the database. A remake is a row in
@@ -42,6 +55,8 @@ export const AUTO_CHECK_REMAKE_TABLE = 'ad_auto_check_remakes'
 
 /** Andre, ENG-2016 Q30: at most 2 remakes per ad. The database refuses a 3rd as well. */
 export const MAX_REMAKES = 2
+/** ENG-2267: caption re-burns per ad. The same fix burned twice gives the same file. The database caps it too. */
+export const MAX_REBURNS = 1
 /** A check that errors is retried, then flagged. The database caps the column at 3. */
 export const MAX_CHECK_ERRORS = 3
 /**
@@ -58,9 +73,9 @@ export const AUTO_CHECK_ALERT = 'ad_auto_check_flagged'
 export const UNKNOWN_CHECK_COST_CENTS = AD_REVIEW_HOLD_CENTS
 
 /**
- * Checks whose cheapest fix is a caption re-render on the same video (ENG-2015 Part 4). Until PR 2441
- * merges, a fail here is flagged for a person instead. There is no separate end-card check today.
- * Caption accuracy (ENG-2135) is here too: a remade video would drift again, the captions need fixing.
+ * Checks whose cheapest fix is a caption re-render on the same video (ENG-2015 Part 4, ENG-2267). There
+ * is no separate end-card check today: the end card is burned in the caption step, so its misses show
+ * up as a captions fail. Caption accuracy (ENG-2135) is here too: a remade video would drift again.
  */
 export const CAPTION_FIX_CHECKS: readonly AdCheckId[] = ['captions', 'caption_match']
 
@@ -79,15 +94,45 @@ export const BRIEF_FIX_CHECKS: readonly AdCheckId[] = ['offer']
 export const SAME_INPUT_CHECKS: readonly AdCheckId[] = ['length']
 
 /**
- * ENG-2260: checks a person looks at before anything is remade. A remake keeps the same product photo
- * and only adds words to the prompt, and nobody has shown yet that this fixes a wrong label or logo.
- * Any fail here flags the ad, so a new check can't start paid remakes until it is proven.
+ * ENG-2267: where each check's fail is fixed, cheapest first (ENG-2015 Part 4 table).
+ * caption: burn the captions again on the same video. remake: the plan's prompt, then a new video
+ * (ENG-2049). brief / length: the person's brief or the length asked for; a person is asked.
+ * person: a warning today, or a check a person must look at before a re-burn or a remake.
+ */
+export type FixRoute = 'caption' | 'remake' | 'brief' | 'length' | 'person'
+
+export const FIX_ROUTES: Readonly<Record<AdCheckId, FixRoute>> = {
+  captions: 'caption',
+  // Wrong words or timing in the captions already burned. The plan's lines at the plan's times would
+  // not fix that (there is no speech timing without a local transcript), so a person looks.
+  caption_match: 'person',
+  hook: 'remake',
+  cta: 'remake',
+  brand: 'remake',
+  offer: 'brief',
+  length: 'length',
+  payoff: 'person',
+  audio: 'person',
+  visual: 'person',
+  // ENG-2260: a wrong label or logo. A remake keeps the same product photo, so a person looks.
+  product_match: 'person',
+}
+
+/** What was done about a check run's fails. */
+export type FailAction = 'reburn' | 'remake' | 'flagged' | 'delivered'
+
+/**
+ * ENG-2260: checks a person looks at before a re-burn or a remake. A remake keeps the same product
+ * photo and only adds words to the prompt. Any fail here flags the ad, so it never counts as a video
+ * fail and never starts a re-burn or a paid remake.
  */
 export const PERSON_CHECKS: readonly AdCheckId[] = ['product_match']
 
 const WAIT_RETRY_MS = 60 * 1000
 const ERROR_RETRY_MS = 5 * 60 * 1000
 const REMAKE_FIRST_LOOK_MS = 2 * 60 * 1000
+/** The caption job runs every few minutes; look again once it has had time to burn. */
+const REBURN_FIRST_LOOK_MS = 3 * 60 * 1000
 const PROMPT_MAX = 5000
 const MISSING_TABLE_CODES = new Set(['42P01', 'PGRST205', 'PGRST204', '42703'])
 
@@ -114,6 +159,10 @@ export type StoredAutoResult = {
   /** 0 for the ad itself, then the remake number. */
   attempt: number
   checkedAt: string
+  /** ENG-2267: the checks that failed on this run. Missing on older results. */
+  failed?: AdCheckId[]
+  /** ENG-2267: what was done about them. Missing while undecided, on a pass, and on older results. */
+  action?: FailAction
 }
 
 export type AutoCheckRow = {
@@ -127,6 +176,8 @@ export type AutoCheckRow = {
   result: StoredAutoResult | null
   results: StoredAutoResult[]
   remakes: number
+  /** ENG-2267: caption re-burns done on this ad (0 when the column is not there yet). */
+  reburns: number
   check_errors: number
   spent_cents: number
   flag_reason: string | null
@@ -148,7 +199,7 @@ export type RemakeRow = {
 }
 
 export type AutoCheckPatch = Partial<Pick<AutoCheckRow,
-  'status' | 'current_generation_id' | 'result' | 'results' | 'remakes' | 'check_errors' | 'spent_cents'
+  'status' | 'current_generation_id' | 'result' | 'results' | 'remakes' | 'reburns' | 'check_errors' | 'spent_cents'
   | 'flag_reason' | 'next_run_at'>>
 
 /** The database, behind one seam so tests can run the loop against a fake with the same constraints. */
@@ -170,7 +221,21 @@ export interface AutoCheckStore {
   setRemakeGeneration(id: string, attempt: number, generationId: string): Promise<boolean>
 }
 
-export type ClipState = { state: 'ready' } | { state: 'waiting' } | { state: 'failed' }
+/**
+ * `captionsFailed`: the file is ready but its last caption burn (or re-burn) failed.
+ * `captionReburns`: how many re-burns this file's caption record has been through.
+ */
+export type ClipState =
+  | { state: 'ready'; captionsFailed?: boolean; captionReburns?: number }
+  | { state: 'waiting' }
+  | { state: 'failed' }
+
+/** ENG-2267: what asking for a caption re-burn did. Mirrors `requeueAdCaptions`. */
+export type ReburnStart =
+  | { state: 'queued'; added: number }
+  | { state: 'unchanged' }
+  | { state: 'not_possible'; reason: string }
+  | { state: 'busy' }
 
 export type RemakeStart =
   | { ok: true; generationId: string }
@@ -209,6 +274,16 @@ export type AutoCheckDeps = {
     originalGenerationId: string,
   ) => Promise<RemakeStart>
   saveCaptions: (publisherId: string, generationId: string, beats: AdCaptionBeat[]) => Promise<void>
+  /**
+   * ENG-2267: fixes the caption step and queues the same video to be burned again. Left out: a captions
+   * fail is flagged for a person. Throws when the outcome is unknown: the loop flags, never retries.
+   */
+  reburnCaptions?: (publisherId: string, generationId: string) => Promise<ReburnStart>
+  /**
+   * ENG-2267: a staff brand's fail was recorded; propose a brand ad lesson when a check now fails on
+   * enough of that brand's ads. Best effort: a failure here is logged and changes nothing else.
+   */
+  proposeLessons?: (ad: { generationId: string; publisherId: string; failed: AdCheckId[] }) => Promise<void>
   alert: (alert: AutoCheckAlert) => Promise<void>
   now?: () => number
   newToken?: () => string
@@ -223,6 +298,7 @@ export type AutoCheckOutcome =
   | 'flagged'
   | 'video_failed'
   | 'remade'
+  | 'reburned'
   | 'retry'
   | 'lost_claim'
 
@@ -361,6 +437,60 @@ async function startWrittenRemake(
   return 'remade'
 }
 
+/**
+ * ENG-2267: a fail only the caption step can fix. The count goes into the database first (it refuses a
+ * 2nd), then the same video is queued to be burned again. Any answer but `queued` flags the ad; an
+ * unknown one is never retried here.
+ */
+async function reburnOrFlag(
+  deps: AutoCheckDeps,
+  row: AutoCheckRow,
+  token: string,
+  captionFails: AdCheckId[],
+  patch: AutoCheckPatch,
+  nowMs: number,
+): Promise<AutoCheckOutcome> {
+  const nowIso = new Date(nowMs).toISOString()
+  const failed = captionFails.join(', ')
+  if (!deps.reburnCaptions) {
+    return flag(deps, row, token, `${failed} failed: the captions need burning again, and that is not switched on here`, patch, nowIso)
+  }
+  if (row.reburns >= MAX_REBURNS) {
+    return flag(deps, row, token, `${failed} still failing after the captions were burned again`, patch, nowIso)
+  }
+  const spent = patch.spent_cents ?? row.spent_cents
+  if (spent + UNKNOWN_CHECK_COST_CENTS > AUTO_REMAKE_SPEND_CAP_CENTS) {
+    return flag(deps, row, token, `spend cap reached: no room for the check after a caption re-burn`, patch, nowIso)
+  }
+  const counted = await put(deps, row.generation_id, token, {
+    ...patch,
+    reburns: row.reburns + 1,
+    next_run_at: new Date(nowMs + REBURN_FIRST_LOOK_MS).toISOString(),
+  }, nowIso)
+  if (!counted) return 'lost_claim'
+  let started: ReburnStart
+  try {
+    started = await deps.reburnCaptions(row.publisher_id, row.current_generation_id)
+  } catch (error) {
+    const message = error instanceof Error ? error.message.slice(0, 200) : 'unknown error'
+    return flag(deps, row, token, `the caption re-burn may or may not have been queued: ${message}`, {}, nowIso)
+  }
+  switch (started.state) {
+    case 'queued':
+      return 'reburned'
+    case 'unchanged':
+      return flag(deps, row, token, `${failed} failed, and burning the captions again would change nothing (no spoken line is left without a caption)`, {}, nowIso)
+    case 'not_possible':
+      return flag(deps, row, token, `${failed} failed, and the captions cannot be burned again: ${started.reason}`, {}, nowIso)
+    case 'busy':
+      return flag(deps, row, token, `${failed} failed, and the captions were busy, so they were not burned again`, {}, nowIso)
+    default: {
+      const unreachable: never = started
+      return unreachable
+    }
+  }
+}
+
 async function remakeOrFlag(
   deps: AutoCheckDeps,
   row: AutoCheckRow,
@@ -373,10 +503,6 @@ async function remakeOrFlag(
   const nowIso = new Date(nowMs).toISOString()
   const remakes = row.remakes
   const spent = patch.spent_cents ?? row.spent_cents
-  const captionFails = failing.filter((id) => CAPTION_FIX_CHECKS.includes(id))
-  if (captionFails.length > 0) {
-    return flag(deps, row, token, 'captions failed: a caption re-render is needed (not automatic until ENG-2007 merges)', patch, nowIso)
-  }
   const sameInputFails = failing.filter((id) => SAME_INPUT_CHECKS.includes(id))
   if (sameInputFails.length > 0) {
     return flag(deps, row, token, `${sameInputFails.join(', ')} failed: a remake keeps the same length, so it would fail again; change the length asked for, not the video`, patch, nowIso)
@@ -385,7 +511,21 @@ async function remakeOrFlag(
   if (personFails.length > 0) {
     return flag(deps, row, token, `${personFails.join(', ')} failed: a person checks it before anything is remade`, patch, nowIso)
   }
-  if (failing.every((id) => BRIEF_FIX_CHECKS.includes(id))) {
+  const captionFails = failing.filter((id) => CAPTION_FIX_CHECKS.includes(id))
+  // What only a new video can fix. Captions are burned in the caption step, an offer is in the brief,
+  // and a person check is never a video fail.
+  const videoFails = failing.filter((id) => !CAPTION_FIX_CHECKS.includes(id) && !BRIEF_FIX_CHECKS.includes(id) && !PERSON_CHECKS.includes(id))
+  if (captionFails.length > 0 && videoFails.length > 0) {
+    // A remake gets the old caption plan, so its captions would fail again. A person picks the fix.
+    return flag(deps, row, token, `${captionFails.join(', ')} and ${videoFails.join(', ')} failed: the captions need burning again and the video needs a remake; a person decides`, patch, nowIso)
+  }
+  if (captionFails.includes('caption_match')) {
+    return flag(deps, row, token, 'caption accuracy failed: the captions show other words than the speech, or at the wrong time; a person fixes them', patch, nowIso)
+  }
+  if (captionFails.length > 0) {
+    return reburnOrFlag(deps, row, token, captionFails, patch, nowMs)
+  }
+  if (videoFails.length === 0) {
     return flag(deps, row, token, `${failing.join(', ')} failed: a remake can't add an offer the brief does not give; fix the brief or product page, not the video`, patch, nowIso)
   }
   if (remakes >= MAX_REMAKES) {
@@ -393,7 +533,7 @@ async function remakeOrFlag(
   }
   const attempt = remakes + 1
   // A brief-level fix never goes into the video prompt: it would ask the model to invent an offer.
-  const reason = reasonFor(review, failing.filter((id) => !BRIEF_FIX_CHECKS.includes(id)))
+  const reason = reasonFor(review, videoFails)
   // Every remake builds on the latest inputs, so an earlier fix is kept.
   const previous = (await deps.store.remakes(row.generation_id)).sort((a, b) => b.attempt - a.attempt)[0]
   const input = inputWithFix(previous?.input ?? row.start_input, attempt, reason)
@@ -483,6 +623,17 @@ async function runClaimed(deps: AutoCheckDeps, row: AutoCheckRow, token: string,
     return saved ? 'waiting' : 'lost_claim'
   }
 
+  // ENG-2267: this same file was sent for a re-burn. If the burn failed, or the re-burn was counted but
+  // never reached the video (a crash in between), checking it again would only fail again: no check.
+  if (row.reburns > 0 && row.result?.generationId === row.current_generation_id) {
+    if (clip.captionsFailed) {
+      return flag(deps, row, token, 'the caption re-burn failed; the video keeps its first captions', {}, nowIso)
+    }
+    if ((clip.captionReburns ?? 0) < row.reburns) {
+      return flag(deps, row, token, 'a caption re-burn was counted but never queued on the video', {}, nowIso)
+    }
+  }
+
   let review: AdReview
   try {
     review = await deps.review(row.publisher_id, row.current_generation_id, row.platform)
@@ -508,27 +659,69 @@ async function runClaimed(deps: AutoCheckDeps, row: AutoCheckRow, token: string,
     attempt: row.remakes,
     checkedAt: nowIso,
   }
+  const failing = failingChecks(review)
+  if (failing.length > 0) result.failed = failing
   const patch: AutoCheckPatch = {
     result,
     results: [...row.results, result],
     check_errors: 0,
     spent_cents: Math.min(AUTO_REMAKE_SPEND_CAP_CENTS, row.spent_cents + costCents(review)),
   }
-  const failing = failingChecks(review)
   if (review.overall === 'pass' || failing.length === 0) {
     const saved = await put(deps, row.generation_id, token, { ...patch, status: 'passed' }, nowIso)
     return saved ? 'passed' : 'lost_claim'
   }
   // A customer's ad is never remade: it is delivered with the result and its fixes.
   const staff = await deps.isStaff(row.publisher_id).catch(() => false)
+  let outcome: AutoCheckOutcome
   if (!staff) {
     const saved = await put(deps, row.generation_id, token, { ...patch, status: 'failed' }, nowIso)
-    return saved ? 'failed' : 'lost_claim'
+    outcome = saved ? 'failed' : 'lost_claim'
+  } else if (deps.mode !== 'remake') {
+    outcome = await flag(deps, row, token, 'failed, and remakes are switched off (AD_AUTO_CHECK_ENABLED is not remake)', patch, nowIso)
+  } else {
+    outcome = await remakeOrFlag(deps, row, token, review, failing, patch, nowMs)
   }
-  if (deps.mode !== 'remake') {
-    return flag(deps, row, token, 'failed, and remakes are switched off (AD_AUTO_CHECK_ENABLED is not remake)', patch, nowIso)
+  await recordAction(deps, row, token, result, outcome, staff)
+  return outcome
+}
+
+function failAction(outcome: AutoCheckOutcome): FailAction | null {
+  switch (outcome) {
+    case 'failed': return 'delivered'
+    case 'reburned': return 'reburn'
+    case 'remade': return 'remake'
+    case 'flagged': return 'flagged'
+    // Another run holds the row, or the step will run again: that run records it.
+    default: return null
   }
-  return remakeOrFlag(deps, row, token, review, failing, patch, nowMs)
+}
+
+/**
+ * ENG-2267: writes what was done onto this run's result (the claim is still held), then, for a staff
+ * brand, asks for a lesson. Best effort: nothing here changes what the loop already did.
+ */
+async function recordAction(
+  deps: AutoCheckDeps,
+  row: AutoCheckRow,
+  token: string,
+  result: StoredAutoResult,
+  outcome: AutoCheckOutcome,
+  staff: boolean,
+): Promise<void> {
+  const action = failAction(outcome)
+  if (!action || !result.failed) return
+  const done: StoredAutoResult = { ...result, action }
+  const nowIso = new Date(deps.now?.() ?? Date.now()).toISOString()
+  const written = await deps.store.update(row.generation_id, token, { result: done, results: [...row.results, done] }, nowIso)
+    .catch(() => 'refused' as const)
+  if (written !== 'ok') console.error('[ads/auto-check] action not recorded', row.generation_id, written)
+  if (!staff || !deps.proposeLessons) return
+  try {
+    await deps.proposeLessons({ generationId: row.generation_id, publisherId: row.publisher_id, failed: result.failed })
+  } catch (error) {
+    console.error('[ads/auto-check] lesson not proposed', row.generation_id, error instanceof Error ? error.message : 'unknown')
+  }
 }
 
 /** One step for one ad: claim it, do what is due, release it. */
@@ -660,6 +853,10 @@ export function autoCheckLine(row: ReadRow, viewedId: string, carried: boolean):
   switch (row.status) {
     case 'waiting':
       if (!row.result) return `${head} it runs once the ad is ready.`
+      // ENG-2267: the same file is checked again after its captions are burned again.
+      if (row.result.generationId === row.current_generation_id) {
+        return `${head} the captions did not pass, so they are being burned again on the same video, then checked again.\n${row.result.text}${latest}`
+      }
       return `${head} the last version did not pass, so it is being remade (remake ${row.remakes} of ${MAX_REMAKES}).\n${row.result.text}${latest}`
     case 'passed':
     case 'failed':
@@ -708,6 +905,7 @@ function asAutoRow(data: unknown): AutoCheckRow | null {
     ...row,
     caption_beats: Array.isArray(row.caption_beats) ? row.caption_beats : [],
     results: Array.isArray(row.results) ? row.results : [],
+    reburns: typeof row.reburns === 'number' ? row.reburns : 0,
   }
 }
 

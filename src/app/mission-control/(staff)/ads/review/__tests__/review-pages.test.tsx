@@ -72,7 +72,7 @@ function query(table: string) {
     return all.filter((r) => filters.every(([k, v]) => r[k] === v))
   }
   const q: Record<string, unknown> = {}
-  for (const m of ['select', 'order', 'limit', 'in']) q[m] = () => q
+  for (const m of ['select', 'order', 'limit', 'in', 'or']) q[m] = () => q
   q.eq = (k: string, v: unknown) => {
     filters.push([k, v])
     return q

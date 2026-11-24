@@ -34,7 +34,10 @@ describe('readAutoCheckClip: the check runs only on the final clip (after captio
   it('is ready once captions are burned, or failed and left off', async () => {
     const beats = [{ role: 'hook', startSec: 0, endSec: 2, text: 'Hi' }]
     expect(await readAutoCheckClip(client({ ...stored, options: { adCaptions: { status: 'ready', beats } } }), 'id')).toEqual({ state: 'ready' })
-    expect(await readAutoCheckClip(client({ ...stored, options: { adCaptions: { status: 'failed', beats } } }), 'id')).toEqual({ state: 'ready' })
+    // ENG-2267: still checked (the person gets the result), and the loop is told the burn failed.
+    expect(await readAutoCheckClip(client({ ...stored, options: { adCaptions: { status: 'failed', beats } } }), 'id')).toEqual({ state: 'ready', captionsFailed: true })
+    expect(await readAutoCheckClip(client({ ...stored, options: { adCaptions: { status: 'ready', beats, reburns: 1, reburnFailure: 'x' } } }), 'id'))
+      .toEqual({ state: 'ready', captionsFailed: true, captionReburns: 1 })
     expect(await readAutoCheckClip(client({ ...stored, options: {} }), 'id')).toEqual({ state: 'ready' })
   })
 

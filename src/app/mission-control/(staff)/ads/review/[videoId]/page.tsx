@@ -5,8 +5,9 @@ import { createServiceClient } from '@/lib/supabase/server'
 import { AiCheckBadge, VerdictBadge } from '@/components/mission-control/ads/AdBits'
 import { AdCheckTrace, AiHumanLine, CheckItem, ReviewerPoints } from '@/components/mission-control/ads/AdCheckTrace'
 import { AdReviewForm } from '@/components/mission-control/ads/AdReviewForm'
+import { FixLoop } from '@/components/mission-control/ads/FixLoop'
 import { HowItWasMade } from '@/components/mission-control/ads/HowItWasMade'
-import { loadCheckMarks, loadCheckRuns, loadHowItWasMade, loadReviews, loadTestVideo, signTestVideos } from '@/lib/ads/ad-review-data'
+import { loadCheckMarks, loadCheckRuns, loadFixLoop, loadHowItWasMade, loadReviews, loadTestVideo, signTestVideos } from '@/lib/ads/ad-review-data'
 import { AD_REVIEW_BRAND_LABELS, fmtUsd, parseAiCheck } from '@/lib/ads/ad-review-view'
 import { requireStaff } from '../../require-staff'
 import { saveAdReview, saveCheckVerdict } from './actions'
@@ -45,10 +46,11 @@ export default async function MissionControlAdReviewVideoPage({ params }: { para
   const [video, reviews] = await Promise.all([loadTestVideo(service, videoId), loadReviews(service, videoId)])
   if (!video) notFound()
 
-  const [urls, made, runs] = await Promise.all([
+  const [urls, made, runs, loop] = await Promise.all([
     signTestVideos(service, [video]),
     loadHowItWasMade(service, video),
     loadCheckRuns(service, video.id),
+    loadFixLoop(service, video.videoGenerationId),
   ])
   const marks = runs.available ? await loadCheckMarks(service, runs.runs.map((r) => r.id)) : null
   const url = video.videoPath ? (urls.get(video.videoPath) ?? null) : null
@@ -156,6 +158,10 @@ export default async function MissionControlAdReviewVideoPage({ params }: { para
             marks={marks}
             verdictAction={saveCheckVerdict}
           />
+        </Section>
+
+        <Section title="Fails and fixes">
+          <FixLoop loop={loop} />
         </Section>
 
         <Section title="Your review">

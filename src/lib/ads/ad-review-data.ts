@@ -12,6 +12,8 @@ import {
 import { latestMarks, type AuditRun, type CheckMark } from './ad-review-audit'
 import { isMissingSchema } from './ad-review-trace'
 import { buildHowItWasMade, type HowItWasMade, type MadeClip } from './ad-review-made'
+import { buildFixLoopView, type FixLoopView } from './ad-fix-loop-view'
+import { AUTO_CHECK_REMAKE_TABLE, AUTO_CHECK_TABLE, isMissingTable } from './auto-check-ad'
 import { adPlanIdOf, loadAdPlanBody } from './saved-ad-plan'
 import { AD_REVIEW_BRANDS, AD_VERDICTS, type AdReviewBrandCategory, type AdReviewRecord, type AdTestVideo, type AdVerdict } from './ad-review-view'
 
@@ -436,4 +438,46 @@ export async function loadHowItWasMade(service: SupabaseClient, video: AdTestVid
     referenceUrls,
     aiCheck: video.aiCheck,
   })
+}
+
+/**
+ * ENG-2267 — the automatic check row for this video's make_ad ad (the ad itself, a remake of it, or a
+ * resize copy of either), with its remakes. `available: false` when the tables are not there yet.
+ */
+export async function loadFixLoop(
+  service: SupabaseClient,
+  generationId: string | null,
+): Promise<{ available: boolean; view: FixLoopView | null }> {
+  if (!generationId) return { available: true, view: null }
+  try {
+    const clip = await loadClip(service, generationId)
+    for (const id of [generationId, clip?.parent_video_id].filter((v): v is string => typeof v === 'string')) {
+      let row = await service.from(AUTO_CHECK_TABLE).select('*')
+        .or(`generation_id.eq.${id},current_generation_id.eq.${id}`)
+        .limit(1)
+        .maybeSingle()
+      if (row.error) {
+        if (isMissingTable(row.error)) return { available: false, view: null }
+        throw new Error(row.error.message)
+      }
+      if (!row.data) {
+        const remake = await service.from(AUTO_CHECK_REMAKE_TABLE).select('original_generation_id')
+          .eq('remake_generation_id', id)
+          .maybeSingle()
+        const original = (remake.data as { original_generation_id?: unknown } | null)?.original_generation_id
+        if (typeof original !== 'string') continue
+        row = await service.from(AUTO_CHECK_TABLE).select('*').eq('generation_id', original).maybeSingle()
+        if (row.error || !row.data) continue
+      }
+      const originalId = (row.data as { generation_id: string }).generation_id
+      const remakes = await service.from(AUTO_CHECK_REMAKE_TABLE).select('attempt, reason')
+        .eq('original_generation_id', originalId)
+        .order('attempt')
+      return { available: true, view: buildFixLoopView(row.data, remakes.data ?? []) }
+    }
+    return { available: true, view: null }
+  } catch (error) {
+    console.error('[ad-review] fix loop read failed:', error instanceof Error ? error.message : error)
+    return { available: false, view: null }
+  }
 }

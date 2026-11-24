@@ -8,7 +8,8 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { requoteChargeInput } from '@/lib/ads/ads-from-product-link'
 import { fileAdUnderBrand } from '@/lib/ads/brand-ad-card'
 import { autoCheckMode, supabaseAutoCheckStore, type AutoCheckDeps, type ClipState } from '@/lib/ads/auto-check-ad'
-import { readCaptionRecord, saveAdCaptionPlan } from '@/lib/ads/burn-ad-captions'
+import { proposeRepeatFailLessons } from '@/lib/ads/ad-check-lessons'
+import { readCaptionRecord, requeueAdCaptions, saveAdCaptionPlan } from '@/lib/ads/burn-ad-captions'
 import { adCheckData, formatAdCheck, reviewStoredAd } from '@/lib/mcp/check-ad'
 import { startVideo } from '@/lib/mcp/start-media'
 import { mcpToolActorForPublisher } from '@/lib/mcp/tool-access'
@@ -34,7 +35,13 @@ export async function readAutoCheckClip(client: SupabaseClient, generationId: st
   }
   const captions = readCaptionRecord(row.options)
   if (captions && (captions.status === 'pending' || captions.status === 'burning')) return { state: 'waiting' }
-  return { state: 'ready' }
+  // ENG-2267: a burn that failed, or a re-burn that failed and went back to the first captions.
+  const captionsFailed = captions?.status === 'failed' || Boolean(captions?.reburnFailure)
+  return {
+    state: 'ready',
+    ...(captionsFailed ? { captionsFailed } : {}),
+    ...(captions?.reburns ? { captionReburns: captions.reburns } : {}),
+  }
 }
 
 /**
@@ -122,6 +129,18 @@ export function liveAutoCheckDeps(client: SupabaseClient): AutoCheckDeps {
       }
     },
     saveCaptions: (publisherId, generationId, beats) => saveAdCaptionPlan(client, publisherId, generationId, beats),
+    // ENG-2267: no ffmpeg here. The record is fixed and set pending; the caption job burns it. A throw
+    // (no answer from the database) reaches the loop as unknown, which flags and never retries.
+    reburnCaptions: async (publisherId, generationId) => {
+      const requeued = await requeueAdCaptions(client, publisherId, generationId)
+      return requeued.state === 'queued' ? { state: 'queued', added: requeued.added } : requeued
+    },
+    proposeLessons: async (ad) => {
+      const outcome = await proposeRepeatFailLessons(client, ad)
+      if ('proposed' in outcome && outcome.proposed.length > 0) {
+        console.info('[ads/auto-check] brand ad lessons proposed', ad.generationId, outcome.proposed)
+      }
+    },
     alert: async (alert) => {
       await reportOpsAlert(client, alert)
     },

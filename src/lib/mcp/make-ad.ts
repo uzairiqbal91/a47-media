@@ -23,7 +23,7 @@ import { loadAdReviewBrand } from '@/lib/ads/ad-review-brand'
 import { brandAdMusic, loadSavedAdMusic } from '@/lib/ads/ad-music'
 import { findAdTemplate } from '@/lib/ads/ad-templates'
 import { AUTO_CHECK_QUEUED_NOTE, autoCheckMode, autoCheckStartInput, enqueueAutoCheck, type AutoCheckMode } from '@/lib/ads/auto-check-ad'
-import { captionBurnFromPlan, END_CARD_TEXT_MAX, saveAdCaptionPlan, type AdCaptionBeat, type AdEndCard, type CaptionBurnMeta } from '@/lib/ads/burn-ad-captions'
+import { captionBurnFromPlan, END_CARD_TEXT_MAX, saveAdCaptionPlan, spokenBeatsFromPlan, type AdCaptionBeat, type AdEndCard, type CaptionBurnMeta } from '@/lib/ads/burn-ad-captions'
 import {
   adLookFor,
   adSetQuoteText,
@@ -123,6 +123,8 @@ type SaveCaptions = (
   endCard?: AdEndCard,
   /** A Reel: no held end card at all, even with a brand logo. */
   noEndCard?: boolean,
+  /** ENG-2267: the plan's spoken lines, kept for a re-burn after a captions fail. */
+  spoken?: AdCaptionBeat[],
 ) => Promise<void>
 type QueueCheck = (ad: { generationId: string; publisherId: string; startInput: Record<string, unknown>; beats: AdCaptionBeat[] }) => Promise<boolean>
 type SaveProductImage = (publisherId: string, imageUrl: string) => Promise<{ ok: true; id: string } | { ok: false; message: string }>
@@ -428,9 +430,14 @@ async function saveStartedCaptions(
   meta?: CaptionBurnMeta,
   endCard?: AdEndCard,
   noEndCard?: boolean,
+  spoken?: AdCaptionBeat[],
 ): Promise<void> {
   const service = await createServiceClient()
-  await saveAdCaptionPlan(service, publisherId, generationId, beats, meta, { endCard, ...(noEndCard ? { noEndCard } : {}) })
+  await saveAdCaptionPlan(service, publisherId, generationId, beats, meta, {
+    endCard,
+    ...(noEndCard ? { noEndCard } : {}),
+    ...(spoken && spoken.length > 0 ? { spoken } : {}),
+  })
 }
 
 async function savePostCaption(job: AutomationCaptionJob): Promise<boolean> {
@@ -703,7 +710,8 @@ export async function makeAd(
       ? captionBurnFromPlan(source)
       : { beats: [] as AdCaptionBeat[], meta: undefined }
     try {
-      await saveCaptions(publisherId, result.item.id, burn.beats, burn.meta, endCardFor(briefs[index]), request.mode === 'reel')
+      const spoken = source && source.medium === 'video' ? spokenBeatsFromPlan(source) : []
+      await saveCaptions(publisherId, result.item.id, burn.beats, burn.meta, endCardFor(briefs[index]), request.mode === 'reel', spoken)
     } catch (error) {
       console.error('[mcp/make-ad] caption plan was not saved', {
         publisherId,
