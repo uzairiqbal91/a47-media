@@ -811,6 +811,26 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
     expect(completed.qaSnapshot.reasonCodes).toContain('operator_words_kept_over_box')
   })
 
+  it('ENG-2219 — a template headline set smaller, or left over other content, says so to the reviewer; one given room does not', async () => {
+    for (const [headlineClear, code] of [
+      [{ outcome: 'smaller', fromPx: 84, toPx: 74, scale: 0.88 }, 'copy_fit_below_threshold'],
+      [{ outcome: 'left', fromPx: 84, toPx: 84, scale: 1 }, 'headline_over_other_content'],
+      [{ outcome: 'room', fromPx: 84, toPx: 84, scale: 1 }, null],
+    ] as const) {
+      vi.clearAllMocks()
+      setup({})
+      mocks.generate.mockImplementation(async () => ({ bytes: plainPaint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
+      mocks.recognize.mockResolvedValue(wordsInWindow())
+      mocks.composeFallback.mockResolvedValue({ composite: plainPaint, background: plainPaint, headlineClear })
+      const { slides, completed } = await render()
+      expect(slides[0]).toMatchObject({ headline_clear: { outcome: headlineClear.outcome, from_px: 84, to_px: headlineClear.toPx } })
+      for (const known of ['copy_fit_below_threshold', 'headline_over_other_content']) {
+        expect((slides[0].reason_codes as string[]).includes(known)).toBe(known === code)
+        expect(completed.qaSnapshot.reasonCodes.includes(known)).toBe(known === code)
+      }
+    }
+  })
+
   it('ENG-1731 — the template rescue is handed the render\'s deadline', async () => {
     setup({})
     mocks.generate.mockImplementation(async () => ({ bytes: plainPaint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
@@ -3529,6 +3549,21 @@ describe('ENG-2133 — a painted slide set much smaller than its STYLE reference
       const sane = await render({ deckAnchor: true })
       expect(mocks.composeAtSize.mock.calls[0][0]).toMatchObject({ headlineSizePx: 100 })
       expect(sane.slides[1].headline_match).toMatchObject({ status: 'matched', target_source: 'style_set', median_cap_px: 98, wanted_px: 100, to_px: 100, cap_applied: 'style_set_first_size' })
+    })
+
+    it('ENG-2219 — a template headline set smaller to clear what is under it: the 2.5× limit is read against its size before', async () => {
+      const big = sizedProfile()
+      ;(big.referenceSequence[0].layout as unknown as { headlineSlot: { typography: { sizePx: number } } }).headlineSlot.typography.sizePx = 140
+      await deck({}, big, { allTemplate: true })
+      mocks.composeFallback.mockResolvedValue(composed(36, { headlineClear: { outcome: 'smaller', fromPx: 40, toPx: 36, scale: 0.9 } }))
+      mocks.composeAtSize.mockResolvedValue(matchedResult(100))
+      const { slides } = await render({ deckAnchor: true })
+      // The matched slide is not set smaller any more: nothing on its record says it is.
+      expect(slides[1]).toMatchObject({ headline_match: { status: 'matched' } })
+      expect(slides[1]).not.toHaveProperty('headline_clear')
+      expect(slides[1].reason_codes).not.toContain('copy_fit_below_threshold')
+      // 2.5 × 40, not 2.5 × 36; it searches up from the size drawn.
+      expect(mocks.composeAtSize.mock.calls[0][0]).toMatchObject({ headlineSizePx: 100, sizeOnly: { fromPx: 36, carry: { headlineClear: { outcome: 'smaller' } } } })
     })
 
     it('ENG-2207 — prod 94301260: the set\'s size scaled by how much the painter enlarged it in this deck (cover 58 px capitals on a 34 px target)', async () => {

@@ -215,7 +215,10 @@ import {
   noRealPhotoTextOnlyNote,
   paintedSlideReviewNote,
   withTextOnlyNote,
+  COPY_FIT_BELOW_THRESHOLD_CODE,
   COPY_FIT_FALLBACK_USED_CODE,
+  COPY_FIT_SCALE_THRESHOLD,
+  HEADLINE_OVER_CONTENT_CODE,
   type NoPhotoPictureRegister,
 } from '@/lib/content/carousel-qa-snapshot'
 import {
@@ -535,8 +538,17 @@ function templateComposeRecord(fallback: HtmlFallbackSlideResult, options: { hea
   const metrics = fallback.metrics
   const geometry = metrics ? templateTextGeometry(metrics) : null
   return {
-    codes: [...(fallback.copyFitFallback ? [COPY_FIT_FALLBACK_USED_CODE] : []), ...(fallback.copyShortening ?? [])],
+    codes: [
+      ...(fallback.copyFitFallback ? [COPY_FIT_FALLBACK_USED_CODE] : []),
+      ...(fallback.copyShortening ?? []),
+      // ENG-2219 — the headline ran past its box onto something else: set smaller for it, or left over it.
+      ...(fallback.headlineClear?.outcome === 'smaller' && fallback.headlineClear.scale < COPY_FIT_SCALE_THRESHOLD ? [COPY_FIT_BELOW_THRESHOLD_CODE] : []),
+      ...(fallback.headlineClear?.outcome === 'left' ? [HEADLINE_OVER_CONTENT_CODE] : []),
+    ],
     fields: {
+      ...(fallback.headlineClear
+        ? { headline_clear: { outcome: fallback.headlineClear.outcome, from_px: fallback.headlineClear.fromPx, to_px: fallback.headlineClear.toPx } }
+        : {}),
       ...(metrics?.headline ? { headline_font_px: metrics.headline.fontSizePx } : {}),
       ...(metrics?.body ? { body_font_px: metrics.body.fontSizePx } : {}),
       // ENG-2208 — the template's text, photo crop, gradient and logo on the record, in the painted slides' terms
@@ -559,6 +571,7 @@ function templateComposeRecord(fallback: HtmlFallbackSlideResult, options: { hea
       ...(fallback.textBackdropPainted ? { textBackdropPainted: true as const } : {}),
       ...(fallback.copyFitFallback ? { copyFitFallback: fallback.copyFitFallback } : {}),
       ...(fallback.copyShortening ? { copyShortening: fallback.copyShortening } : {}),
+      ...(fallback.headlineClear ? { headlineClear: fallback.headlineClear } : {}),
       ...(options.headlineMatched && fallback.metrics?.headline ? { headlineFontPx: fallback.metrics.headline.fontSizePx } : {}),
       ...(options.bodyMatched && fallback.metrics?.body ? { bodyFontPx: fallback.metrics.body.fontSizePx } : {}),
       // ENG-2208 — where the logo was stamped, so the editable export puts it there (as a template deck's slides do).
@@ -2277,7 +2290,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
   // that already has the text baked in. Read off `render_metadata.layout_metrics[position].backgroundUrl`.
   // ENG-1731 review — and how the template fitted the words, which the QA snapshot turns into
   // `copy_fit_fallback_used` / `operator_words_kept_over_box`, as it does for the html loop's slides.
-  const fallbackLayoutMetrics: Array<StoredLayoutMetric & Pick<HtmlFallbackSlideResult, 'copyFitFallback' | 'copyShortening'>> = [...keptLayoutMetrics]
+  const fallbackLayoutMetrics: Array<StoredLayoutMetric & Pick<HtmlFallbackSlideResult, 'copyFitFallback' | 'copyShortening' | 'headlineClear'>> = [...keptLayoutMetrics]
   let manifests: CarouselReferenceManifest[] = []
   /** ENG-1904 — STYLE URLs of a saved set's painted samples: their photo colour is ours, not a treatment. */
   let paintedSampleStyleUrls = new Set<string>()
@@ -3172,7 +3185,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       // siblings' size; and the codes only that compose added (the only ones a recompose may replace).
       const styleSetHeadlinePx = referenceTypeSizes(context.input.styleProfile, referencePosition ?? routedStylePosition(manifest))?.headline?.sizePx
       templateRescues.set(index, {
-        slide, logo, url: urls[index], fileStem, bgPath, first: fallback, original: fallback, firstHeadlinePx: fallback.metrics?.headline?.fontSizePx,
+        slide, logo, url: urls[index], fileStem, bgPath, first: fallback, original: fallback,
+        // ENG-2219 — a headline set smaller to clear what was under it: the match's limits are read against its size before.
+        firstHeadlinePx: fallback.headlineClear?.outcome === 'smaller' ? fallback.headlineClear.fromPx : fallback.metrics?.headline?.fontSizePx,
         ownComposeCodes: composeParts.codes.filter((code) => !otherCodes.includes(code)),
         ...(referencePosition === undefined ? {} : { referencePosition }),
         ...(styleSetHeadlinePx ? { styleSetHeadlinePx } : {}),
@@ -5929,7 +5944,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         // Only the codes the compose it replaces alone added are its to replace: never a rescue's or a check's.
         const codes = (Array.isArray(record.reason_codes) ? record.reason_codes as string[] : []).filter((code) => !rescue.ownComposeCodes.includes(code))
         templateRescues.set(index, { ...rescue, ...raised, url: urls[index], bgPath, first: matched, ownComposeCodes: parts.codes.filter((code) => !codes.includes(code)) })
-        slideMetadata[index] = { ...record, ...parts.fields, ...(matchedLabel.record ?? {}), reason_codes: Array.from(new Set([...codes, ...parts.codes, ...matchedLabel.reasonCodes])) }
+        // ENG-2219 — what was done about the replaced compose's headline goes with it (the matched one carries its own).
+        const { headline_clear: _replaced, ...kept } = record
+        slideMetadata[index] = { ...kept, ...parts.fields, ...(matchedLabel.record ?? {}), reason_codes: Array.from(new Set([...codes, ...parts.codes, ...matchedLabel.reasonCodes])) }
         return true
       }
       /** Never new words: what a size-only compose drew, and its copy-fit record, are the first compose's. */
@@ -5962,7 +5979,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       ): Promise<void> => {
         const original = rescue.original
         const raisedFromPx = rescue.first.metrics!.headline!.fontSizePx
-        const firstSizePx = rescue.firstHeadlinePx ?? original.metrics?.headline?.fontSizePx ?? raisedFromPx
+        const firstSizePx = original.metrics?.headline?.fontSizePx ?? rescue.firstHeadlinePx ?? raisedFromPx
         const from = { lowered_from_px: raisedFromPx }
         const originalBodyPx = original.metrics?.body?.fontSizePx
         const shippedBodyPx = rescue.first.metrics?.body?.fontSizePx
@@ -5988,7 +6005,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
               ...(originalBodyPx ? { bodyFontPx: originalBodyPx } : {}),
               ...(bodySizePx && originalBodyPx && bodySizePx > originalBodyPx ? { bodySizePx, ...(minBodyPx ? { minBodyPx } : {}) } : {}),
               copy: original.composedCopy!,
-              carry: { copyFitFallback: original.copyFitFallback, drawnCopy: original.drawnCopy, copyShortening: original.copyShortening },
+              carry: { copyFitFallback: original.copyFitFallback, drawnCopy: original.drawnCopy, copyShortening: original.copyShortening, headlineClear: original.headlineClear },
               firstMetrics: original.metrics ?? null,
               ...(isCover(index) ? { overTint: true } : {}),
             },
@@ -6138,7 +6155,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
                 ...(raiseHeadline ? { minHeadlinePx: leastShippingPx(headlineFrom, headlineWanted) } : {}),
               } : {}),
               copy: rescue.first.composedCopy!,
-              carry: { copyFitFallback: rescue.first.copyFitFallback, drawnCopy: rescue.first.drawnCopy, copyShortening: rescue.first.copyShortening },
+              carry: { copyFitFallback: rescue.first.copyFitFallback, drawnCopy: rescue.first.drawnCopy, copyShortening: rescue.first.copyShortening, headlineClear: rescue.first.headlineClear },
               firstMetrics: rescue.first.metrics ?? null,
               ...(isCover(index) ? { overTint: true } : {}),
             },
@@ -6709,7 +6726,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             ...PHOTO_WINDOW_SUMMARY_CODES.filter((code) => slideReasonCodes.has(code) && !CONTENT_ASSET_REVIEW_CODES.has(code)),
             // ENG-1731 review — a template slide whose words were fitted to its box, lifted as the
             // html loop's snapshot raises them.
-            ...[COPY_FIT_FALLBACK_USED_CODE, 'operator_words_kept_over_box'].filter((code) => slideReasonCodes.has(code)),
+            ...[COPY_FIT_FALLBACK_USED_CODE, 'operator_words_kept_over_box', COPY_FIT_BELOW_THRESHOLD_CODE, HEADLINE_OVER_CONTENT_CODE].filter((code) => slideReasonCodes.has(code)),
           ]
         : ['missing_rendered_slide', 'ai_reference_render_failed'],
       // ENG-856 — the text-only slides by name, so the chat can say which had no suitable photo.
