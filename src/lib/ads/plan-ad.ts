@@ -948,6 +948,28 @@ export function briefCast(templateCast: AdCast, person: string | undefined): Bri
   return { cast, speech: !noSpeech, person: described, asked, ...(animal ? { animal } : {}) }
 }
 
+/** The people forms of BRIEF_NO_PEOPLE. "No hands" or "Product only" in a setting is not a statement about people. */
+const SAYS_PEOPLE = /\b(people|person|humans?|nobody|no one)\b/i
+const ANIMAL_CHARACTER = new RegExp(`^${BRIEF_ANIMAL.source} is the (only|main) character$`, 'i')
+
+/**
+ * ENG-2319: `setting` is only where it happens, so "No people at all" there is not read and the Reel keeps its
+ * person or hands. This note says so, and what to write in `person`. It changes nothing else in the plan.
+ */
+function noPeopleInSettingNote(setting: string | undefined, cast: AdCast, described: boolean): string | null {
+  if (cast === 'none') return null
+  const clauses = clean(setting).split(/(?<=[.!?;,])\s*/)
+  const bare = clauses.map((clause) => clause.replace(/[.!?;,]+$/, '').trim())
+  const said = bare.find((clause, index) =>
+    BRIEF_NO_PEOPLE.test(clause) && SAYS_PEOPLE.test(clause)
+    // "A quiet street, no people" is only the place when `person` says who is on screen.
+    && !(described && clauses[index - 1]?.endsWith(',')))
+  if (!said) return null
+  const animal = bare.find((clause) => ANIMAL_CHARACTER.test(clause))
+  const shows = cast === 'hands only' ? 'hands' : cast === 'two people' ? 'two people' : 'a person'
+  return `"${said}" in setting is not read: this Reel still shows ${shows}. To plan it with no people, write "No people at all.${animal ? ` ${sentence(animal)}` : ''}" in person.`
+}
+
 /** A shot that shows a person, a character or a hand, so a Reel with no people cannot use it. */
 const SHOWS_A_PERSON =
   /\b(hands?|fingers?|fingertips?|palms?|arms?|wrists?|they|them|their|someone|person|people|characters?|woman|man|girl|boy|friends?|kids?|child|faces?|skin|lips|cheeks?|smiles?)\b/i
@@ -1308,6 +1330,8 @@ function planReel(
   if (narrowed && brief.personImage) {
     notes.push('personImage was not used: this Reel shows no face. Pass only the product image id as reference_image.')
   }
+  const settingNote = noPeopleInSettingNote(brief.setting, template.cast, Boolean(cast.person))
+  if (settingNote) notes.push(settingNote)
   const music = pickAdMusic(brief, style)
   const problemGiven = Boolean(clean(brief.problem))
   // A narrowed cast swaps every shot it may not show: any person for a product-only shot, or a face (or a
