@@ -56,7 +56,8 @@ async function publishOutput(input: {
     reason: { kind: 'operator' },
     // ENG-2213 — a piece that mirrors an ad has no caption of its own: post the ad's, as previewed.
     // Every other piece posts the caption the preview read with the publisher's own reader.
-    ...(input.post.captionFromAd ? { captionOverride: input.post.caption } : {}),
+    // ENG-2325 — refused when that is no longer the caption it would post.
+    ...(input.post.captionFromAd ? { captionOverride: input.post.caption } : { expectedCaption: input.post.caption }),
   })
   if (!result.ok && result.submitted !== 'unknown' && result.refusal.code !== 'already_in_flight') {
     if (stamped) await revertApproval(input.service, input.post.id, input.actorUserId)

@@ -184,6 +184,8 @@ export type PublishRefusalCode =
   | 'claim_check'
   | 'caption_too_long'
   | 'caption_required'
+  /** ENG-2325 — the saved caption is no longer the one this publish was built from (or previewed). Nothing was sent. */
+  | 'caption_changed'
   | 'qa_gate'
   /**
    * ENG-615 / ENG-712 / ENG-889 — an unattended routine publish of a carousel whose slide check
@@ -302,6 +304,11 @@ export interface PublishHeadlessInput {
   includeSources?: boolean
   /** Publish exactly this caption, before the source block is appended. */
   captionOverride?: string
+  /**
+   * ENG-2325 — the caption a person saw in a preview (post_it). Refused before anything is claimed when
+   * it is not the one this would post.
+   */
+  expectedCaption?: string
   /**
    * ENG-1666 — the operator was told this piece is booked on Today and pressed "Post now anyway".
    * Never honoured when the story has a video carousel chosen (never both).
@@ -797,6 +804,17 @@ export async function preparePublish(
   const operatorText = ['text', 'caption', 'commentary'].some((key) => typeof input.payload?.[key] === 'string')
   const baseCaption = input.captionOverride
     ?? extractCaption(operatorText ? output : await withSlideshowCarouselCaption(service, output), input.payload)
+  if (input.expectedCaption !== undefined && baseCaption !== input.expectedCaption) {
+    return refuse('caption_changed', 'caption', CAPTION_CHANGED_MESSAGE, {
+      status: 409,
+      body: { error: CAPTION_CHANGED_MESSAGE, code: 'caption_changed' },
+    })
+  }
+  // ENG-2325 — set only when this posts the piece's own saved carousel caption; compared again below.
+  const savedCarouselCaption = input.captionOverride === undefined && !operatorText && output.carousel_copy
+    && extractCaption({ ...output, carousel_copy: null } as ContentOutputDetails) === ''
+    ? carouselCopyCaption(output.carousel_copy)
+    : null
   if (eligible.postType === 'text' && !baseCaption.trim()) {
     return refuse('caption_required', 'caption', `${platformName} requires text for this post.`, {
       status: 422,
@@ -1035,19 +1053,30 @@ export async function preparePublish(
   // the compliance chokepoint above, not this column.
   // Only where the gate above asked for an approval (a workspace piece), and only a status the gate
   // would now refuse: a piece already `published` on one channel still posts to another.
-  if (gatedWorkspaceId && !clearance.regulated) {
-    const { data: fresh } = await service.from('content_outputs').select('review_status').eq('id', contentOutputId).maybeSingle()
-    const nowStatus = (fresh as { review_status?: string | null } | null)?.review_status ?? null
-    if (nowStatus !== 'approved' && nowStatus !== 'published') {
-      await service
-        .from('content_output_posts')
-        .update({ status: 'failed', error_message: 'Its approval was taken back before it was sent, so nothing was posted.' })
-        .eq('content_output_id', contentOutputId)
-        .eq('platform', platform)
-        .eq('status', 'uploading')
+  // ENG-2325 — and its caption: one saved while this ran must post, or nothing does. Regulated pieces
+  // too. From here the claim locks the caption (`save_carousel_caption` refuses a piece being posted).
+  if (gatedWorkspaceId && (!clearance.regulated || savedCarouselCaption !== null)) {
+    const { data: freshRow } = await service.from('content_outputs').select('review_status, carousel_copy').eq('id', contentOutputId).maybeSingle()
+    const fresh = freshRow as { review_status?: string | null; carousel_copy?: unknown } | null
+    const giveUpSlot = (errorMessage: string) => service
+      .from('content_output_posts')
+      .update({ status: 'failed', error_message: errorMessage })
+      .eq('content_output_id', contentOutputId)
+      .eq('platform', platform)
+      .eq('status', 'uploading')
+    const nowStatus = fresh?.review_status ?? null
+    if (!clearance.regulated && nowStatus !== 'approved' && nowStatus !== 'published') {
+      await giveUpSlot('Its approval was taken back before it was sent, so nothing was posted.')
       return refuse('approval_gate', 'approval', APPROVAL_REQUIRED_MESSAGE, {
         status: 400,
         body: { error: APPROVAL_REQUIRED_MESSAGE },
+      })
+    }
+    if (savedCarouselCaption !== null && (!fresh || carouselCopyCaption(fresh.carousel_copy) !== savedCarouselCaption)) {
+      await giveUpSlot(CAPTION_CHANGED_MESSAGE)
+      return refuse('caption_changed', 'caption', CAPTION_CHANGED_MESSAGE, {
+        status: 409,
+        body: { error: CAPTION_CHANGED_MESSAGE, code: 'caption_changed' },
       })
     }
   }
@@ -1329,7 +1358,12 @@ export async function publishContentOutputHeadless(
   service: SupabaseClient,
   input: PublishHeadlessInput,
 ): Promise<PublishHeadlessResult> {
-  const prepared = await preparePublish(service, input)
+  let prepared = await preparePublish(service, input)
+  // ENG-2325 — nobody is there to post a routine's piece again, and nothing was sent: once more from the
+  // start, so every gate reads the new caption. A person, agent or API caller asks again themselves.
+  if (!prepared.ok && prepared.refusal.code === 'caption_changed' && input.reason.kind === 'daily_routine') {
+    prepared = await preparePublish(service, input)
+  }
   if (!prepared.ok) return prepared
   return submitPublish(prepared)
 }
@@ -1497,6 +1531,14 @@ export async function resolveMedia(
     items.push({ url, ...timestamp })
   }
   return items
+}
+
+const CAPTION_CHANGED_MESSAGE = 'The caption changed before this was sent, so nothing was posted. Check the new caption, then post again.'
+
+/** `carousel_copy.caption` as stored; '' when there is none. */
+function carouselCopyCaption(copy: unknown): string {
+  const caption = copy && typeof copy === 'object' ? (copy as { caption?: unknown }).caption : null
+  return typeof caption === 'string' ? caption : ''
 }
 
 export function extractCaption(

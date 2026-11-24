@@ -257,6 +257,86 @@ describe('the row it writes', () => {
     expect((await preparePublish(client as never, input())).ok).toBe(true)
   })
 
+  describe('ENG-2325 — the caption saved now is the one that posts', () => {
+    const piece = (caption: unknown, over: Record<string, unknown> = {}) => ({ ...GRAPHIC_OUTPUT, carousel_copy: { caption, slides: [] }, ...over })
+    const setup = (caption: unknown, savedNow: unknown, over: Record<string, unknown> = {}, options: ClientOptions = {}) => {
+      vi.mocked(verifyContentOutputWorkspace).mockResolvedValue(piece(caption, over) as never)
+      return makeClient({
+        connection: { postforme_account_id: 'acct-1' },
+        contentOutput: { review_status: 'approved', carousel_copy: { caption: savedNow, slides: [] } },
+        ...options,
+      })
+    }
+
+    it('a caption saved while the publish ran: the slot is given up and nothing is sent', async () => {
+      const { client, updates } = setup('Old words.', 'New words.')
+      const result = await publishContentOutputHeadless(client as never, input({ reason: { kind: 'operator' } }))
+      expect(result).toMatchObject({ ok: false, refusal: { code: 'caption_changed', gate: 'caption' }, http: { status: 409 } })
+      expect(updates).toEqual([{ table: 'content_output_posts', payload: expect.objectContaining({ status: 'failed' }) }])
+      expect(createPost).not.toHaveBeenCalled()
+    })
+
+    it('a regulated piece too, and one that cannot be read', async () => {
+      vi.mocked(assertPublishAllowed).mockResolvedValue({ regulated: true } as never)
+      const changed = setup('Old words.', 'New words.', {}, { regulated: true })
+      expect(await preparePublish(changed.client as never, input())).toMatchObject({ ok: false, refusal: { code: 'caption_changed' } })
+      const unreadable = setup('Old words.', 'Old words.', {}, { regulated: true, contentOutput: null })
+      expect(await preparePublish(unreadable.client as never, input())).toMatchObject({ ok: false, refusal: { code: 'caption_changed' } })
+    })
+
+    it('the same caption posts; an approval taken back is still named first', async () => {
+      const same = setup('Old words.', 'Old words.')
+      expect((await preparePublish(same.client as never, input())).ok).toBe(true)
+      const takenBack = setup('Old words.', 'New words.', {}, { contentOutput: { review_status: 'pending_review', carousel_copy: { caption: 'New words.' } } })
+      expect(await preparePublish(takenBack.client as never, input())).toMatchObject({ ok: false, refusal: { code: 'approval_gate' } })
+    })
+
+    it('a piece with no caption that got one meanwhile is refused, not posted bare', async () => {
+      const { client } = setup(undefined, 'New words.')
+      expect(await preparePublish(client as never, input())).toMatchObject({ ok: false, refusal: { code: 'caption_changed' } })
+    })
+
+    it('never refuses words given for this post: the Publish dialog, or a captionOverride', async () => {
+      for (const given of [{ payload: { text: 'For this post only.' } }, { payload: { caption: 'x' } }, { captionOverride: 'Exactly this.' }]) {
+        const { client } = setup('Old words.', 'New words.')
+        expect((await preparePublish(client as never, input(given))).ok).toBe(true)
+      }
+    })
+
+    it('never refuses a piece whose caption is not its carousel copy (`content.text` is read first)', async () => {
+      const { client } = setup('Copied.', 'Copied, edited.', { content: { text: 'Its own caption.' } })
+      const prepared = await preparePublish(client as never, input())
+      expect(prepared).toMatchObject({ ok: true, caption: 'Its own caption.' })
+    })
+
+    it('post_it: the previewed caption posts, or it is refused before anything is claimed', async () => {
+      const edited = setup('Edited after the preview.', 'Edited after the preview.')
+      expect(await preparePublish(edited.client as never, input({ reason: { kind: 'operator' }, expectedCaption: 'Previewed.' })))
+        .toMatchObject({ ok: false, refusal: { code: 'caption_changed' } })
+      expect(edited.rpcCalls).toEqual([])
+      const same = setup('Previewed.', 'Previewed.')
+      expect(await preparePublish(same.client as never, input({ reason: { kind: 'operator' }, expectedCaption: 'Previewed.' }))).toMatchObject({ ok: true, caption: 'Previewed.' })
+    })
+
+    it('the routine tries once more with the new caption, and posts that', async () => {
+      const { client, rpcCalls } = setup('Old words.', 'New words.')
+      vi.mocked(verifyContentOutputWorkspace)
+        .mockResolvedValueOnce(piece('Old words.') as never)
+        .mockResolvedValue(piece('New words.') as never)
+      const result = await publishContentOutputHeadless(client as never, input())
+      expect(result.ok).toBe(true)
+      expect(rpcCalls.filter((call) => call.name === 'try_claim_post_upload')).toHaveLength(2)
+      expect(vi.mocked(createPost).mock.calls).toHaveLength(1)
+      expect(JSON.stringify(vi.mocked(createPost).mock.calls[0])).toContain('New words.')
+    })
+
+    it('the routine gives up after the second try', async () => {
+      const { client } = setup('Old words.', 'New words.')
+      expect(await publishContentOutputHeadless(client as never, input())).toMatchObject({ ok: false, refusal: { code: 'caption_changed' } })
+      expect(createPost).not.toHaveBeenCalled()
+    })
+  })
+
   it('claims through try_claim_post_upload with uploading semantics and a non-null publisher', async () => {
     // THE REGRESSION. Pinned by RPC NAME and ARGUMENT, because the defect was an argument: the old
     // agent write sent `status: 'pending'` (rejected by the CHECK) with no `publisher_id` (NOT NULL)
