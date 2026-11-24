@@ -93,6 +93,8 @@ describe('post_it and a brand picture', () => {
     const settled = await publishReadyPost({ service: db.client, post: post!, workspaceId: BRAND, actorUserId: STAFF, accountId: 'acc-1' })
     expect(mocks.publish).toHaveBeenCalledWith(db.client, expect.objectContaining({
       contentOutputId: 'piece-1', workspaceId: BRAND, platform: 'instagram', actorUserId: STAFF, reason: { kind: 'operator' },
+      // ENG-2325 — refused when the caption it would post is no longer the previewed one.
+      expectedCaption: post!.caption,
     }))
     expect(db.tables.content_outputs![0]).toMatchObject({ review_status: 'approved', reviewed_by: STAFF })
     // Still uploading: the poll settles it, as for any piece.

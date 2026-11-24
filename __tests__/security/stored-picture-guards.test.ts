@@ -123,6 +123,7 @@ const VIDEO_CAROUSEL_LISTS = [
  */
 const SAVE_BOUNDARIES: Record<string, RegExp> = {
   'src/app/api/content-feed/[id]/edit-text/route.ts': /durableDisplayLinks\(payload\.body/,
+  'src/app/api/content-feed/[id]/caption/route.ts': /durableDisplayLinks\(await req\.json\(\)/,
   'src/app/api/content-feed/[id]/review/route.ts': /durableDisplayLinks\(await req\.json\(\)\)/,
   'src/app/api/social/caption/rewrite/route.ts': /durableDisplayLinks\(body\.caption\)/,
   'src/app/api/social/post/route.ts': /durableDisplayLinks\(payload\)/,

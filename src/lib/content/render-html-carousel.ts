@@ -224,6 +224,7 @@ import { fetchUsableSourcePhoto } from '@/lib/content/source-photo-validation'
 import { normalizeSources } from '@/lib/content/sources'
 import { coverScopeAfterRender } from '@/lib/content/cover-scope'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
+import { writeCarouselCopy } from '@/lib/content/write-carousel-copy'
 import { addCostAttribution, withCostAttribution } from '@/lib/ai/cost-attribution-context'
 import { runCostAttribution } from '@/lib/costs/attribution'
 import type { CostAttribution } from '@/lib/ai/usage-meter'
@@ -4167,10 +4168,12 @@ async function saveSlideUrls(
   })
   renderMetadata.qa_snapshot = qaSnapshot
   context.carouselCopy.render_metadata = renderMetadata
-  const { error } = await serviceClient
-    .from('content_outputs')
-    .update({ generated_image_urls: urls.filter(Boolean), carousel_copy: context.carouselCopy })
-    .eq('id', context.input.contentOutputId)
+  // ENG-2325 — this copy was loaded before the paint: a caption saved since then is kept.
+  const { error } = await writeCarouselCopy(serviceClient, {
+    contentOutputId: context.input.contentOutputId,
+    copy: context.carouselCopy,
+    generated_image_urls: urls.filter(Boolean),
+  })
   if (error) throw new Error(`content output update failed: ${error.message}`)
   return qaSnapshot
 }

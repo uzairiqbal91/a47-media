@@ -50,6 +50,7 @@ import {
   instagramCaptionRefusal,
   NO_CAPTION_RULES,
   POST_IT_AI_LABEL_LINE,
+  POST_IT_CAPTION_CHANGED,
   POST_IT_CAPTION_SAVED,
   POST_IT_CAPTION_UNSUPPORTED,
   type CaptionRules,
@@ -132,6 +133,9 @@ export type PreparedMedia =
   | { ok: true; displayUrls: string[]; canonicalUrls: string[]; notes: string[] }
   | { ok: false; message: string }
 
+/** `notSaved` is the sentence to show when the caption was not saved for that named reason. */
+export type CaptionSave = 'saved' | 'unsupported' | 'changed' | { notSaved: string }
+
 export type PostItStore = {
   channels(workspaceId: string): Promise<ChannelAccount[]>
   readyPosts(workspaceId: string): Promise<ReadyQueue>
@@ -186,9 +190,10 @@ export type PostItStore = {
   }): Promise<void>
   /**
    * ENG-2213 — saves a caption from the chat on the post itself, so the Library and Mission
-   * Control open with it too. 'unsupported' when this kind of post has nowhere to keep one.
+   * Control open with it too. 'unsupported' when this kind of post has nowhere to keep one; 'changed'
+   * when the saved caption is no longer the one `post` was read with (nothing saved).
    */
-  saveCaption?(workspaceId: string, post: ReadyPost, caption: string, actorUserId: string): Promise<'saved' | 'unsupported'>
+  saveCaption?(workspaceId: string, post: ReadyPost, caption: string, actorUserId: string): Promise<CaptionSave>
   /** ENG-2213 — the brand's caption rules, for warnings. */
   captionRules?(workspaceId: string): Promise<CaptionRules>
 }
@@ -507,9 +512,12 @@ async function withGivenCaption(
   if (!store.saveCaption) return { ok: false, message: POST_IT_CAPTION_UNSUPPORTED }
   const saved = await store.saveCaption(workspaceId, post, caption, actorUserId)
   if (saved === 'unsupported') return { ok: false, message: POST_IT_CAPTION_UNSUPPORTED }
+  if (saved === 'changed') return { ok: false, message: POST_IT_CAPTION_CHANGED }
+  if (saved !== 'saved') return { ok: false, message: saved.notSaved }
   const fresh = await store.loadPost(workspaceId, post.id)
   if (!fresh) return { ok: false, message: 'That post is not waiting.' }
-  if (fresh.caption.trim() !== caption) return { ok: false, message: 'The caption could not be saved. Ask again. Nothing was posted.' }
+  // A regulated client's required disclaimer may follow the given words (ENG-2325).
+  if (!fresh.caption.trim().startsWith(caption)) return { ok: false, message: 'The caption could not be saved. Ask again. Nothing was posted.' }
   return { ok: true, post: fresh, saved: true }
 }
 

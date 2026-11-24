@@ -122,6 +122,26 @@ export interface NumberCheckRecord {
    * record made before it: then claim words are not checked.
    */
   claims?: ClaimWordPool
+  /** ENG-2325 — the same check, re-run when a person saved the caption. Absent until one did. */
+  caption_check?: CaptionNumberCheck
+}
+
+/**
+ * ENG-2325 — what a caption save's re-run found. Set and kept only by the database (`save_carousel_caption`,
+ * `write_carousel_copy`), in the same write as the caption.
+ */
+export interface CaptionNumberCheck {
+  checkedAt: string
+  /** Figures (and claim words) on the saved caption the pool does not support. */
+  invented: string[]
+  /** Those a caption edit added that no person has approved since: see `reviewed_at`. */
+  unapproved: string[]
+  /**
+   * The piece's `reviewed_at` as the edit found it. A later approval by a person writes a new one, so
+   * the same value means nobody approved it since. Added by the database under the row's lock; no clock
+   * is compared.
+   */
+  reviewed_at?: string | null
 }
 
 export interface ClaimWordPool {
@@ -623,6 +643,48 @@ export function numberCheckWithOperatorWords(
       ...(claims ? { claims } : {}),
     },
   }
+}
+
+function captionCheck(stored: ReturnType<typeof storedNumberCheck>): CaptionNumberCheck | null {
+  const raw = stored?.record.caption_check
+  if (!raw || typeof raw !== 'object') return null
+  const { unapproved, reviewed_at } = raw as Partial<CaptionNumberCheck>
+  if (!Array.isArray(unapproved)) return null
+  return { ...(raw as CaptionNumberCheck), unapproved: unapproved.filter((figure): figure is string => typeof figure === 'string'), reviewed_at: typeof reviewed_at === 'string' ? reviewed_at : null }
+}
+
+function sameMoment(a: string | null | undefined, b: string | null | undefined): boolean {
+  return a && b ? Date.parse(a) === Date.parse(b) : !a && !b
+}
+
+/**
+ * ENG-2325 — the number check, re-run on a caption a person is saving over `copy`'s. No model call: the
+ * pool is stored on the copy. Null when the copy carries no number check (then, as everywhere, nothing
+ * is checked). A figure the old caption already carried is not new: whoever approved it saw it.
+ */
+export function recheckCaptionNumbers(copy: unknown, nextCaption: string, reviewedAt: string | null, now: Date = new Date()): CaptionNumberCheck | null {
+  const stored = storedNumberCheck(copy)
+  if (!stored) return null
+  const found = (caption: unknown) => surfaces(inventedFigures({ caption }, stored.pool, stored.allowedYears, stored.claims))
+  const invented = found(nextCaption)
+  const before = found((copy as CarouselCopy).caption)
+  const previous = captionCheck(stored)
+  const stillUnapproved = previous && sameMoment(previous.reviewed_at, reviewedAt) ? previous.unapproved : []
+  return {
+    checkedAt: now.toISOString(),
+    invented,
+    unapproved: invented.filter((figure) => !before.includes(figure) || stillUnapproved.includes(figure)),
+  }
+}
+
+/**
+ * ENG-2325 — figures a caption edit added after the approval at `reviewedAt`, still on the CURRENT copy
+ * and still not in its pool. That approval never saw them, so it does not answer for them.
+ */
+export function figuresAddedSinceApproval(carouselCopy: unknown, reviewedAt: string | null): InventedFigure[] {
+  const check = captionCheck(storedNumberCheck(carouselCopy))
+  if (!check || !sameMoment(check.reviewed_at, reviewedAt)) return []
+  return (numberCheckHold(carouselCopy) ?? []).filter((figure) => figure.where === 'caption' && check.unapproved.includes(figure.surface))
 }
 
 /** The sentence a person reads for a held piece. */

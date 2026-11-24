@@ -141,7 +141,7 @@ import { GRAPHIC_SPEC_NAME } from '@/lib/content/format-intent'
 import { isStyledVideoContent, isVideoCarouselContent } from '@/lib/content/agent-media-kinds'
 import { styledVideoContent, styledVideoNotPostable } from '@/lib/content/styled-video'
 import { staleVideoCarouselReason } from '@/lib/clip-reel/video-carousel-source'
-import { inventedNumbersSentence, numberCheckHold } from '@/lib/content/source-numbers'
+import { figuresAddedSinceApproval, inventedNumbersSentence, numberCheckHold } from '@/lib/content/source-numbers'
 import { loadBrandClaimsForOutput } from '@/lib/content/brand-claim-gate'
 import { HELD_REASONS, type PublishReviewHold } from '@/lib/editorial/types'
 
@@ -184,6 +184,8 @@ export type PublishRefusalCode =
   | 'claim_check'
   | 'caption_too_long'
   | 'caption_required'
+  /** ENG-2325 — the saved caption is no longer the one this publish was built from (or previewed). Nothing was sent. */
+  | 'caption_changed'
   | 'qa_gate'
   /**
    * ENG-615 / ENG-712 / ENG-889 — an unattended routine publish of a carousel whose slide check
@@ -302,6 +304,11 @@ export interface PublishHeadlessInput {
   includeSources?: boolean
   /** Publish exactly this caption, before the source block is appended. */
   captionOverride?: string
+  /**
+   * ENG-2325 — the caption a person saw in a preview (post_it). Refused before anything is claimed when
+   * it is not the one this would post.
+   */
+  expectedCaption?: string
   /**
    * ENG-1666 — the operator was told this piece is booked on Today and pressed "Post now anyway".
    * Never honoured when the story has a video carousel chosen (never both).
@@ -477,18 +484,24 @@ const IMAGE_POST_TYPES: ReadonlySet<string> = new Set([
  * names them. ENG-987 and ENG-989 hold an unattended routine publish until one did.
  */
 async function approvedByPerson(service: SupabaseClient, contentOutputId: string): Promise<boolean> {
-  const { data: reviewed } = await service
+  return (await personApproval(service, contentOutputId)) !== null
+}
+
+async function personApproval(service: SupabaseClient, contentOutputId: string): Promise<{ reviewedAt: string | null } | null> {
+  const { data } = await service
     .from('content_outputs')
-    .select('review_status, reviewed_by')
+    .select('review_status, reviewed_by, reviewed_at')
     .eq('id', contentOutputId)
     .maybeSingle()
-  return (reviewed as { review_status?: string | null } | null)?.review_status === 'approved'
-    && Boolean((reviewed as { reviewed_by?: string | null } | null)?.reviewed_by)
+  const reviewed = data as { review_status?: string | null; reviewed_by?: string | null; reviewed_at?: string | null } | null
+  return reviewed?.review_status === 'approved' && reviewed.reviewed_by ? { reviewedAt: reviewed.reviewed_at ?? null } : null
 }
 
 export async function preparePublish(
   service: SupabaseClient,
   input: PublishHeadlessInput,
+  /** ENG-2325 — internal: this is the one fresh start after the caption changed. */
+  startedOver = false,
 ): Promise<PreparePublishResult> {
   const { contentOutputId, platform } = input
   const boundWorkspaceId = input.workspaceId ?? null
@@ -651,8 +664,11 @@ export async function preparePublish(
   if (input.reason.kind === 'daily_routine' && !['published', 'rejected'].includes(output.review_status ?? '')) {
     const invented = numberCheckHold(output.carousel_copy)
     if (invented && invented.length > 0 && !(gatedWorkspaceId && await isRegulatedWorkspace(service, gatedWorkspaceId))) {
-      if (!(await approvedByPerson(service, contentOutputId))) {
-        const message = `${inventedNumbersSentence(invented)} Check the numbers and approve it before it publishes.`
+      // ENG-2325 — a person's approval does not answer for a figure a caption edit added after it.
+      const approval = await personApproval(service, contentOutputId)
+      const unanswered = approval ? figuresAddedSinceApproval(output.carousel_copy, approval.reviewedAt) : invented
+      if (unanswered.length > 0) {
+        const message = `${inventedNumbersSentence(unanswered)} Check the numbers and approve it before it publishes.`
         return refuse(HELD_REASONS.inventedNumbers, 'approval', message, {
           status: 409,
           body: { error: message, code: HELD_REASONS.inventedNumbers },
@@ -797,6 +813,17 @@ export async function preparePublish(
   const operatorText = ['text', 'caption', 'commentary'].some((key) => typeof input.payload?.[key] === 'string')
   const baseCaption = input.captionOverride
     ?? extractCaption(operatorText ? output : await withSlideshowCarouselCaption(service, output), input.payload)
+  if (input.expectedCaption !== undefined && baseCaption !== input.expectedCaption) {
+    return refuse('caption_changed', 'caption', CAPTION_CHANGED_MESSAGE, {
+      status: 409,
+      body: { error: CAPTION_CHANGED_MESSAGE, code: 'caption_changed' },
+    })
+  }
+  // ENG-2325 — set only when this posts the piece's own saved carousel caption; compared again below.
+  const savedCarouselCaption = input.captionOverride === undefined && !operatorText && output.carousel_copy
+    && extractCaption({ ...output, carousel_copy: null } as ContentOutputDetails) === ''
+    ? carouselCopyCaption(output.carousel_copy)
+    : null
   if (eligible.postType === 'text' && !baseCaption.trim()) {
     return refuse('caption_required', 'caption', `${platformName} requires text for this post.`, {
       status: 422,
@@ -969,6 +996,20 @@ export async function preparePublish(
     })
   }
 
+  // ENG-2325 — the caption read at the top may have been edited while the checks above ran. Before
+  // anything is claimed or a regulated piece moves to publishing, so nothing has to be undone. Nobody is
+  // there to post a routine's piece again: it starts over once, so every gate reads the new caption.
+  if (gatedWorkspaceId && savedCarouselCaption !== null) {
+    const { data: now } = await service.from('content_outputs').select('carousel_copy').eq('id', contentOutputId).maybeSingle()
+    if (now && carouselCopyCaption((now as { carousel_copy?: unknown }).carousel_copy) !== savedCarouselCaption) {
+      if (input.reason.kind === 'daily_routine' && !startedOver) return preparePublish(service, input, true)
+      return refuse('caption_changed', 'caption', CAPTION_CHANGED_MESSAGE, {
+        status: 409,
+        body: { error: CAPTION_CHANGED_MESSAGE, code: 'caption_changed' },
+      })
+    }
+  }
+
   // ─── The compliance chokepoint ───
   // A regulated piece without a valid independent approval, an unchanged artifact and a fresh
   // ruleset is REFUSED here. The unattended caller records it as held; nothing bypasses it.
@@ -1035,19 +1076,33 @@ export async function preparePublish(
   // the compliance chokepoint above, not this column.
   // Only where the gate above asked for an approval (a workspace piece), and only a status the gate
   // would now refuse: a piece already `published` on one channel still posts to another.
-  if (gatedWorkspaceId && !clearance.regulated) {
-    const { data: fresh } = await service.from('content_outputs').select('review_status').eq('id', contentOutputId).maybeSingle()
-    const nowStatus = (fresh as { review_status?: string | null } | null)?.review_status ?? null
-    if (nowStatus !== 'approved' && nowStatus !== 'published') {
-      await service
-        .from('content_output_posts')
-        .update({ status: 'failed', error_message: 'Its approval was taken back before it was sent, so nothing was posted.' })
-        .eq('content_output_id', contentOutputId)
-        .eq('platform', platform)
-        .eq('status', 'uploading')
+  // ENG-2325 — and its caption, for an edit that landed since the check above. From here the claim locks
+  // it (`save_carousel_caption` refuses a piece being posted). A regulated piece's caption can differ here
+  // only when its approval was voided first (that function never edits under one, nor after publishing
+  // started), so a refusal leaves it a draft to submit again. Never retried: the row says `failed`, and
+  // the routine's settlement may already have read that. A read that failed is not a change.
+  if (gatedWorkspaceId && (!clearance.regulated || savedCarouselCaption !== null)) {
+    const { data: freshRow } = await service.from('content_outputs').select('review_status, carousel_copy').eq('id', contentOutputId).maybeSingle()
+    const fresh = freshRow as { review_status?: string | null; carousel_copy?: unknown } | null
+    const giveUpSlot = (errorMessage: string) => service
+      .from('content_output_posts')
+      .update({ status: 'failed', error_message: errorMessage })
+      .eq('content_output_id', contentOutputId)
+      .eq('platform', platform)
+      .eq('status', 'uploading')
+    const nowStatus = fresh?.review_status ?? null
+    if (!clearance.regulated && nowStatus !== 'approved' && nowStatus !== 'published') {
+      await giveUpSlot('Its approval was taken back before it was sent, so nothing was posted.')
       return refuse('approval_gate', 'approval', APPROVAL_REQUIRED_MESSAGE, {
         status: 400,
         body: { error: APPROVAL_REQUIRED_MESSAGE },
+      })
+    }
+    if (savedCarouselCaption !== null && fresh && carouselCopyCaption(fresh.carousel_copy) !== savedCarouselCaption) {
+      await giveUpSlot(CAPTION_CHANGED_MESSAGE)
+      return refuse('caption_changed', 'caption', CAPTION_CHANGED_MESSAGE, {
+        status: 409,
+        body: { error: CAPTION_CHANGED_MESSAGE, code: 'caption_changed' },
       })
     }
   }
@@ -1497,6 +1552,14 @@ export async function resolveMedia(
     items.push({ url, ...timestamp })
   }
   return items
+}
+
+const CAPTION_CHANGED_MESSAGE = 'The caption changed before this was sent, so nothing was posted. Check the new caption, then post again.'
+
+/** `carousel_copy.caption` as stored; '' when there is none. */
+function carouselCopyCaption(copy: unknown): string {
+  const caption = copy && typeof copy === 'object' ? (copy as { caption?: unknown }).caption : null
+  return typeof caption === 'string' ? caption : ''
 }
 
 export function extractCaption(

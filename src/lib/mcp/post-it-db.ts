@@ -8,13 +8,14 @@ import { readCarouselQaFromCarouselCopy } from '@/lib/content/carousel-qa-snapsh
 import { AI_PERSON_LIKENESS_CODE } from '@/lib/content/no-photo-picture-subject'
 import { brandImageGenerationId, isMadeVideoKind } from '@/lib/content/agent-media-kinds'
 import { adPostCaptions, mirroredAdGenerationId, saveAdPostCaption } from '@/lib/social/ad-post-caption'
-import { loadCaptionRules } from '@/lib/mcp/post-it-caption'
+import { loadCaptionRules, POST_IT_CAPTION_OLD_VERSION, POST_IT_CAPTION_POSTED, POST_IT_CAPTION_REJECTED, POST_IT_CAPTION_UNAVAILABLE } from '@/lib/mcp/post-it-caption'
+import { saveCarouselCaption } from '@/lib/content/save-carousel-caption'
 import { withSlideshowCarouselCaption } from '@/lib/clip-reel/slideshow-caption'
 import { onContentEdited } from '@/lib/compliance/gate'
 import { extractCaption } from '@/lib/social/publish-headless'
 import type { ContentOutputDetails } from '@/types/content-output'
 import { resolveAutomationTimezone } from '@/lib/automation/manage'
-import { PostItSetupError, type ApprovalRecord, type ChannelAccount, type ClaimResult, type DayStats, type PostItStore, type ReadyPost, type ReadyQueue } from '@/lib/mcp/post-it'
+import { PostItSetupError, type ApprovalRecord, type CaptionSave, type ChannelAccount, type ClaimResult, type DayStats, type PostItStore, type ReadyPost, type ReadyQueue } from '@/lib/mcp/post-it'
 import {
   isExpiringProviderHost,
   mediaFromOutput,
@@ -530,25 +531,45 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
   /**
    * ENG-2213 — where a caption from the chat is saved, so every post box opens with it. A piece that
    * mirrors an ad saves on that ad's post draft. A made video saves on `content.text`, the field
-   * Mission Control and the publisher read. A carousel's caption is edited in the post box behind
-   * Publish in Mission Control, not here: its `carousel_copy` is rewritten by slide edits and checks, and a
-   * second writer could undo them.
+   * Mission Control and the publisher read. A carousel or single graphic saves on `carousel_copy.caption`
+   * through `saveCarouselCaption` (ENG-2325), the same save as Mission Control's caption editor.
    */
-  async function saveOutputCaption(workspaceId: string, post: ReadyPost, caption: string, actorUserId: string): Promise<'saved' | 'unsupported'> {
+  async function saveOutputCaption(workspaceId: string, post: ReadyPost, caption: string, actorUserId: string): Promise<CaptionSave> {
     const { data, error } = await service
       .from('content_outputs')
-      .select('id, content')
+      .select('id, content, carousel_copy')
       .eq('id', post.id)
       .eq('client_workspace_id', workspaceId)
       .maybeSingle()
     if (error) throw new Error(error.message)
     if (!data) return 'unsupported'
-    const row = data as { content?: unknown }
+    const row = data as { content?: unknown; carousel_copy?: unknown }
     const source = mirroredAdGenerationId(row.content)
     if (source) return (await saveAdPostCaption(service, source, caption, workspaceId)) ? 'saved' : 'unsupported'
     const content = row.content && typeof row.content === 'object' ? row.content as Record<string, unknown> : null
     // ENG-2202: a brand picture's caption is its piece's content.text too.
-    if (!content || !(isMadeVideoKind(content.kind) || brandImageGenerationId(content))) return 'unsupported'
+    if (!content || !(isMadeVideoKind(content.kind) || brandImageGenerationId(content))) {
+      if (!row.carousel_copy || typeof row.carousel_copy !== 'object') return 'unsupported'
+      const saved = await saveCarouselCaption(service, { workspaceId, contentOutputId: post.id, caption, expected: post.caption, actorUserId })
+      switch (saved.status) {
+        case 'saved':
+        case 'unchanged':
+          return 'saved'
+        case 'stale':
+          return 'changed'
+        case 'refused':
+          return { notSaved: `${saved.message} Nothing was saved or posted.` }
+        case 'locked':
+          return { notSaved: saved.reason === 'rejected' ? POST_IT_CAPTION_REJECTED : POST_IT_CAPTION_POSTED }
+        case 'not_current':
+          return { notSaved: POST_IT_CAPTION_OLD_VERSION }
+        case 'unavailable':
+          return { notSaved: POST_IT_CAPTION_UNAVAILABLE }
+        case 'unsupported':
+        case 'not_found':
+          return 'unsupported'
+      }
+    }
     const readText = typeof content.text === 'string' ? content.text : null
     const next = { ...content, text: caption, ...(typeof content.caption === 'string' ? { caption } : {}) }
     let write = service.from('content_outputs').update({ content: next }).eq('id', post.id).eq('content->>kind', String(content.kind))

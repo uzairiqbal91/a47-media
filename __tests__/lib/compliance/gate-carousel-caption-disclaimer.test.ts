@@ -65,7 +65,7 @@ import type { ResolvedRuleset } from '@/lib/compliance/ruleset';
 
 type Row = Record<string, unknown>;
 
-function makeClient(rows: Record<string, Row | Row[] | null>, opts: { onUpdate?: (t: string, p: Row) => void } = {}) {
+function makeClient(rows: Record<string, Row | Row[] | null>, opts: { onUpdate?: (t: string, p: Row) => void; beforeCopyWrite?: () => void } = {}) {
   const make = (table: string) => {
     const canned = rows[table] ?? null;
     const value = () => (Array.isArray(canned) ? (canned[0] ?? null) : canned);
@@ -91,7 +91,21 @@ function makeClient(rows: Record<string, Row | Row[] | null>, opts: { onUpdate?:
     };
     return builder;
   };
-  return { from: make, rpc: vi.fn(async () => ({ data: null, error: null })) } as any;
+  // ENG-2325 — `write_carousel_copy`, as the database does it.
+  const rpc = vi.fn(async (name: string, args: Row) => {
+    if (name !== 'write_carousel_copy') return { data: null, error: null };
+    opts.beforeCopyWrite?.();
+    const row = rows.content_outputs as Row;
+    const saved = (row.carousel_copy ?? {}) as Row;
+    if (args.p_caption_from != null && (saved.caption ?? '') !== args.p_caption_from) return { data: false, error: null };
+    const copy = args.p_caption_from == null && 'caption' in saved
+      ? { ...(args.p_copy as Row), caption: saved.caption }
+      : args.p_copy as Row;
+    opts.onUpdate?.('content_outputs', { carousel_copy: copy });
+    row.carousel_copy = copy;
+    return { data: true, error: null };
+  });
+  return { from: make, rpc } as any;
 }
 
 const PIECE = {
@@ -188,6 +202,21 @@ describe('submit — the disclaimer is composed into the carousel caption', () =
     expect(next.caption).toContain(DISCLAIMER);
     // The slides are the approved artifact; composing a caption must not disturb them.
     expect(next.slides).toEqual(SLIDES);
+  });
+
+  it('ENG-2325 — a caption edited while it is being submitted is never overwritten: submit again', async () => {
+    const row = carouselRow({ caption: CAPTION, slides: SLIDES });
+    const client = makeClient(submitRows(row), {
+      beforeCopyWrite: () => { (row.carousel_copy as Row).caption = 'Edited meanwhile.'; },
+    });
+    await expect(submitForApproval(client, { pieceId: 'p1', userId: 'creator' })).rejects.toMatchObject({ code: 'caption_changed' });
+    expect(row.carousel_copy).toEqual({ caption: 'Edited meanwhile.', slides: SLIDES });
+    expect(appendAuditAndTransition).not.toHaveBeenCalled();
+
+    // The second submit reads the edited caption and adds the disclaimer to it.
+    const again = makeClient(submitRows(row));
+    await submitForApproval(again, { pieceId: 'p1', userId: 'creator' });
+    expect((row.carousel_copy as Row).caption).toBe(`Edited meanwhile.\n${DISCLAIMER}`);
   });
 
   it('is idempotent — a second submit does not stack a second copy', async () => {
