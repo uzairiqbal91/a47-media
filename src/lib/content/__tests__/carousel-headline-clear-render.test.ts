@@ -99,6 +99,11 @@ async function render(profile: unknown, options: Parameters<typeof renderHtmlCar
       chain.then = (resolve: (value: unknown) => unknown) => resolve({ data: [], error: null })
       return chain
     },
+    // ENG-2325 stores the copy through the `write_carousel_copy` function.
+    rpc: async (_name: string, args: Record<string, unknown>) => {
+      if (args?.p_copy) updates.push({ carousel_copy: args.p_copy })
+      return { data: true, error: null }
+    },
     storage: { from: () => ({ upload: async () => ({ error: null }), getPublicUrl: (path: string) => ({ data: { publicUrl: `https://files.example/${path}` } }) }) },
   } as unknown as SupabaseClient
   const result = await renderHtmlCarouselForRun('run-1', serviceClient, undefined, options)
