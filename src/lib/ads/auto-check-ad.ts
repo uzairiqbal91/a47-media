@@ -12,7 +12,8 @@
  *   Only a fail starts a remake, never a warning. A captions fail is flagged for a person for now: the
  *   cheap caption re-render needs ENG-2007 (PR 2441). A fail only on offer is flagged too, never remade:
  *   the fix is in the brief, not the video (ENG-2095). Any length fail is flagged as well: a remake keeps
- *   the asked-for length, so it would fail again (ENG-2228).
+ *   the asked-for length, so it would fail again (ENG-2228). Any product match fail is flagged for a
+ *   person until a remake is shown to fix a wrong label or logo (ENG-2260).
  *
  * Guards (Ken, 12 Nov):
  * - The count lives on the original ad's row, in the database. A remake is a row in
@@ -76,6 +77,13 @@ export const BRIEF_FIX_CHECKS: readonly AdCheckId[] = ['offer']
  * Unlike offer, any fail here flags the ad, even next to a fixable fail: the remake would still fail.
  */
 export const SAME_INPUT_CHECKS: readonly AdCheckId[] = ['length']
+
+/**
+ * ENG-2260: checks a person looks at before anything is remade. A remake keeps the same product photo
+ * and only adds words to the prompt, and nobody has shown yet that this fixes a wrong label or logo.
+ * Any fail here flags the ad, so a new check can't start paid remakes until it is proven.
+ */
+export const PERSON_CHECKS: readonly AdCheckId[] = ['product_match']
 
 const WAIT_RETRY_MS = 60 * 1000
 const ERROR_RETRY_MS = 5 * 60 * 1000
@@ -372,6 +380,10 @@ async function remakeOrFlag(
   const sameInputFails = failing.filter((id) => SAME_INPUT_CHECKS.includes(id))
   if (sameInputFails.length > 0) {
     return flag(deps, row, token, `${sameInputFails.join(', ')} failed: a remake keeps the same length, so it would fail again; change the length asked for, not the video`, patch, nowIso)
+  }
+  const personFails = failing.filter((id) => PERSON_CHECKS.includes(id))
+  if (personFails.length > 0) {
+    return flag(deps, row, token, `${personFails.join(', ')} failed: a person checks it before anything is remade`, patch, nowIso)
   }
   if (failing.every((id) => BRIEF_FIX_CHECKS.includes(id))) {
     return flag(deps, row, token, `${failing.join(', ')} failed: a remake can't add an offer the brief does not give; fix the brief or product page, not the video`, patch, nowIso)

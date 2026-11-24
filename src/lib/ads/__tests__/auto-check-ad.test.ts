@@ -11,6 +11,7 @@ import {
   AUTO_REMAKE_SPEND_CAP_CENTS,
   BRIEF_FIX_CHECKS,
   MAX_REMAKES,
+  PERSON_CHECKS,
   SAME_INPUT_CHECKS,
   autoCheckLine,
   autoCheckMode,
@@ -468,6 +469,17 @@ describe('the re-check rules', () => {
     expect(h.starts).toEqual([])
     expect(h.db.rows.get(AD)!.remakes).toBe(0)
     expect(h.db.rows.get(AD)!.flag_reason).toMatch(/length failed/)
+  })
+
+  it('a product match fail is flagged for a person with 0 remakes, even next to a fixable fail (ENG-2260)', async () => {
+    const h = harness({ reviews: () => review(['product_match', 'hook']) })
+    h.db.add()
+    expect(await runToEnd(h)).toEqual(['flagged'])
+    expect(h.starts).toEqual([])
+    expect(h.db.remakeRows).toEqual([])
+    expect(h.db.rows.get(AD)!.remakes).toBe(0)
+    expect(h.db.rows.get(AD)!.flag_reason).toMatch(/product_match failed: a person checks it before anything is remade/)
+    expect(PERSON_CHECKS).toEqual(['product_match'])
   })
 
   it('keeps the prompt within the 5000-character limit', () => {

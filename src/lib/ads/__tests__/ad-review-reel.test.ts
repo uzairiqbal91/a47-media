@@ -34,6 +34,7 @@ import {
   adCheckIdsFor,
 } from '../ad-review-checks'
 import { parseAiCheck } from '../ad-review-view'
+import { adQuestionV8, fingerprint } from './ad-question-history'
 
 const brand: AdReviewBrand = {
   name: 'Kettle & Co (test)',
@@ -218,8 +219,9 @@ describe('reviewReelVideo (ENG-2037)', () => {
 
 describe('ad mode is unchanged (ENG-2037)', () => {
   it('keeps the ad question word for word', () => {
-    // Staging's ad question, word for word (pinned there too). ENG-2263 changed only its visual rule.
-    expect(AD_REVIEW_PROMPT_HASH).toBe('6b2a68901f8a')
+    // Staging's ad question, once product match is taken out (ENG-2260). ENG-2263 changed only its visual rule.
+    expect(fingerprint(adQuestionV8())).toBe('6b2a68901f8a')
+    expect(AD_REVIEW_PROMPT_HASH).not.toBe('6b2a68901f8a')
     expect(AD_REVIEW_SYSTEM).not.toContain('promise:')
     expect(AD_REVIEW_SYSTEM.startsWith('You review short vertical video ads before a person sees them.')).toBe(true)
   })
@@ -264,11 +266,12 @@ describe('ad mode is unchanged (ENG-2037)', () => {
 
 describe('the check-list version and stored results (ENG-2037)', () => {
   it('bumps the version to 8, and only a version 8 result can be a Reel', () => {
-    expect(AD_CHECK_VERSION).toBe(8)
+    expect(AD_CHECK_VERSION).toBeGreaterThanOrEqual(8)
     expect(adCheckIdsFor(8, 'reel')).toEqual(REEL_CHECK_IDS)
-    expect(adCheckIdsFor(8)).toEqual(AD_CHECK_IDS)
+    expect(adCheckIdsFor(AD_CHECK_VERSION, 'reel')).toEqual(REEL_CHECK_IDS)
+    expect(adCheckIdsFor(8)).toEqual(adCheckIdsFor(7))
     // Version 7 is staging's caption accuracy list; it never carried a Reel.
-    expect(adCheckIdsFor(7, 'reel')).toEqual(AD_CHECK_IDS)
+    expect(adCheckIdsFor(7, 'reel')).toEqual(adCheckIdsFor(7))
     expect(adCheckIdsFor(6, 'reel')).toEqual(adCheckIdsFor(6))
     expect(adCheckIdsFor(undefined, 'reel')).toHaveLength(6)
   })
@@ -284,7 +287,7 @@ describe('the check-list version and stored results (ENG-2037)', () => {
     const review = await reel(answer({ ...reelPass, loop: { pass: false, reason: 'Fades to black.' } }))
     const stored = JSON.parse(JSON.stringify(review))
     const parsed = parseAiCheck(stored)
-    expect(parsed).toMatchObject({ mode: 'reel', version: 8, overall: 'pass', warned: 1 })
+    expect(parsed).toMatchObject({ mode: 'reel', version: AD_CHECK_VERSION, overall: 'pass', warned: 1 })
     expect(parsed?.checks.map((c) => c.id)).toEqual([...REEL_CHECK_IDS])
     expect(parsed?.checks.find((c) => c.id === 'loop')?.label).toBe('Loop')
 
