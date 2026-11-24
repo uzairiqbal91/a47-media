@@ -32,6 +32,16 @@ export function subjectIsWriting(subject: string): boolean {
 }
 
 /**
+ * ENG-2241 review — a subject that puts people in the picture: never planned, and never given to a redraw of a slide
+ * whose picture may show none (the photographic register, or the figure ban on a slide naming a real person).
+ */
+export function subjectShowsPeople(subject: string): boolean {
+  return /\b(?:people|persons?|m[ae]n|wom[ae]n|child(?:ren)?|kids?|boys?|girls?|crowds?|famil(?:y|ies)|couples?|hands?|fingers?|feet|faces?|figures?|silhouettes?|portraits?|players?|workers?|athletes?|runners?|customers?|shoppers?|engineers?|technicians?|doctors?|officers?|students?|farmers?|chefs?|executives?|officials?)\b/i
+    // "hand-drawn", "a clock face" and "a worker's helmet" put no one in the picture.
+    .test(subject.replace(/\b(?:hand[- ]?(?:drawn|made|crafted|painted|held|woven|stitched|rolled|poured)|(?:clock|watch|rock|cliff|building) faces?|(?:second|minute|hour) hands?|\p{L}+['’]s?(?=\s+\p{L}))/giu, ' '))
+}
+
+/**
  * A review note, never a hold: a photographic-style AI picture shows a real-looking named place or a thing's own
  * mark, so a reviewer knows it is not a real photo of it ("AI picture of a named product or place").
  */

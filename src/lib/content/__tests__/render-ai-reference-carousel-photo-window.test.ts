@@ -1605,7 +1605,7 @@ describe('staging 29 Sep — an artwork slide must read as made, photo ask or no
     expect((optionsOf(artworkCall()) as WithNote).closingNote).toBe(PHOTO_DESK_ARTWORK_CLOSING_NOTE)
     expect(slides[1].style_media).toMatchObject({ made_picture: { kind: 'artwork', reads_as_photo: false } })
     expect(slides[1].reason_codes).not.toContain('ai_picture_named_subject')
-    expect(planMocks.plan.mock.calls[0][0]).toMatchObject({ plan: [2, 3], drawn: [2, 3] })
+    expect(planMocks.plan.mock.calls[0][0]).toMatchObject({ plan: [2, 3] })
     expect(completed.renderMetadata.style_set_pictures).toMatchObject({ drawn: true, references: 1, read: 1 })
   })
 
@@ -1914,7 +1914,7 @@ describe('ENG-2241 — each AI picture is planned with the deck\'s others before
     setup({ second: 'artwork', noAsk: true, illustrationsOnly: true, moreArtwork: 1 })
     planMocks.plan.mockResolvedValue({ status: 'planned', bySlide: planned })
     const { slides } = await render({ deckAnchor: true })
-    expect(planMocks.plan.mock.calls[0][0]).toMatchObject({ plan: [2, 3], drawn: [2, 3] })
+    expect(planMocks.plan.mock.calls[0][0]).toMatchObject({ plan: [2, 3] })
     expect(noteOf('Story point 3')).toContain('it shows a Blue Line train carriage interior')
     expect(noteOf('Story point 3')).toContain('No recognisable person and no invented writing')
     expect(slides[2].planned_picture).toBe('a Blue Line train carriage interior')
@@ -1937,6 +1937,22 @@ describe('ENG-2241 — each AI picture is planned with the deck\'s others before
     setup({ second: 'story', noAsk: true, illustrationsOnly: true, moreArtwork: 2 })
     await render({ deckAnchor: true })
     expect(planMocks.plan.mock.calls[0][0]).toMatchObject({ plan: [3, 4], made: [2] })
+  })
+
+  it('review — a story picture and one closing slide are enough to plan: the closing slide is kept apart from it', async () => {
+    setup({ second: 'story', noAsk: true, illustrationsOnly: true, moreArtwork: 1, lastIsEndCard: true, styleUrls: [] })
+    await render({ deckAnchor: true })
+    expect(planMocks.plan.mock.calls[0]?.[0]).toMatchObject({ plan: [3], made: [2], closing: [3] })
+  })
+
+  it('review — a drawn slide under a named person\'s figure ban is told no people with its planned subject; its neighbour keeps its own rule', async () => {
+    setup({ second: 'artwork', noAsk: true, illustrationsOnly: true, moreArtwork: 1, secondFigureBan: true })
+    planMocks.plan.mockResolvedValue({ status: 'planned', bySlide: planned })
+    await render({ deckAnchor: true })
+    expect(noteOf('Built for riders')).toContain('No people and no invented writing')
+    const call = mocks.generate.mock.calls.find((entry) => promptOf(entry).includes('Built for riders'))!
+    expect(promptOf(call)).toContain('not the other things those words name. No people.')
+    expect(noteOf('Story point 3')).toContain('No recognisable person and no invented writing')
   })
 
   it('the planned subject leads the slide\'s picture rule too, so its words no longer ask for the thing they name', async () => {
@@ -2223,7 +2239,6 @@ describe('staging 29 Sep (item 16) — no two slides show the cover\'s picture s
       const { completed } = await render({ deckAnchor: true })
       const asked = planMocks.plan.mock.calls.at(-1)![0]
       expect(asked).toMatchObject({ plan: [3], tried: [{ position: 3, showed: 'ink trousers' }], shown: [{ position: 1, shows: 'a shirt' }, { position: 2, shows: 'oat trousers' }] })
-      expect(asked).not.toHaveProperty('drawn')
       expect(noteOf(callsFor('Story point 3')[1])).toContain('Draw this instead: a horn button close up.')
       expect(completed.renderMetadata.picture_repeats).toMatchObject({ repainted: [{ position: 3, status: 'kept', target: 'a horn button close up' }] })
     })
@@ -2257,20 +2272,76 @@ describe('staging 29 Sep (item 16) — no two slides show the cover\'s picture s
       const { completed, slides } = await render({ deckAnchor: false })
       const [first, redraw] = callsFor('Story point 3')
       expect(promptOf(first)).not.toContain('DECK ANCHOR')
-      expect(noteOf(redraw)).toContain('LAST WORD ON THIS SLIDE\'S PICTURE: other slides of this carousel already show linen trousers; a stadium.')
+      expect(noteOf(redraw)).toContain('LAST WORD ON THIS SLIDE\'S PICTURE (where STYLE shows a picture): other slides of this carousel already show linen trousers; a stadium.')
       expect(noteOf(redraw)).toContain('Draw this instead: a silver trophy.')
       expect(completed.renderMetadata.picture_repeats).toMatchObject({ repainted: [{ position: 3, status: 'kept', target: 'a silver trophy' }] })
       expect(slides[2].reason_codes).not.toContain(ARTWORK_REPEATS_OTHER_SLIDE_CODE)
     })
 
-    it('a slide showing a real person\'s likeness is never redrawn without it, and the record says why', async () => {
-      setup({ second: 'artwork', noAsk: true, secondLikeness: ['Mattar Al Tayer'] })
-      mocks.repeats.mockResolvedValue(found([1, 2], [[1, 'a man'], [2, 'a man']]) as never)
-      const { completed } = await render({ deckAnchor: false })
-      mocks.repeats.mockReset()
-      mocks.repeats.mockResolvedValue({ status: 'checked', repeats: [], unrelated: [], pictures: [] })
-      expect(secondCalls()).toHaveLength(1)
-      expect(completed.renderMetadata.picture_repeats).toMatchObject({ repainted: [{ position: 2, status: 'skipped', reason: 'person_likeness' }] })
+    it('review (ENG-2231) — a slide showing a real person\'s likeness is never redrawn for its picture, anchored or not, and no subject is planned for it', async () => {
+      for (const deckAnchor of [true, false]) {
+        mocks.generate.mockClear()
+        planMocks.plan.mockClear()
+        setup({ second: 'artwork', noAsk: true, secondLikeness: ['Mattar Al Tayer'], moreArtwork: 1 })
+        mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
+        mocks.repeats.mockResolvedValueOnce(found([1, 2], [[1, 'a man'], [2, 'a man']]) as never)
+        const { completed, slides } = await render({ deckAnchor })
+        expect(secondCalls()).toHaveLength(1)
+        expect(planMocks.plan.mock.calls.some((call) => (call[0] as { tried?: unknown; plan: number[] }).tried || (call[0] as { plan: number[] }).plan.includes(2))).toBe(false)
+        expect(slides[1].reason_codes).toContain('ai_person_likeness')
+        expect(completed.renderMetadata.picture_repeats).toMatchObject({ repainted: [{ position: 2, status: 'skipped', reason: 'person_likeness' }] })
+      }
+    })
+
+    it('review (ENG-2231) — repainted for its lettering, a likeness slide still keeps its picture: no repeat brief', async () => {
+      setup({ second: 'artwork', noAsk: true, secondLikeness: ['Mattar Al Tayer'], moreArtwork: 1 })
+      mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
+      mocks.repeats.mockResolvedValueOnce({ ...found([1, 2], [[1, 'a man'], [2, 'a man']]), typeMismatch: [{ position: 2 }] } as never).mockResolvedValueOnce(clean as never)
+      await render({ deckAnchor: true })
+      const [, repaint] = secondCalls()
+      expect(noteOf(repaint)).toContain('TYPEFACE:')
+      expect(noteOf(repaint)).not.toContain('LAST WORD ON THIS SLIDE')
+      expect(promptOf(repaint)).not.toContain('REPEATED PICTURE')
+      expect(planMocks.plan.mock.calls.some((call) => (call[0] as { tried?: unknown }).tried)).toBe(false)
+    })
+
+    it('review — a drawn slide under a named person\'s figure ban is never redrawn with people: the check\'s "hands" is dropped, the redraw says none', async () => {
+      setup({ second: 'artwork', noAsk: true, illustrationsOnly: true, secondFigureBan: true, moreArtwork: 1 })
+      mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
+      mocks.repeats.mockResolvedValueOnce(found([1, 2], [[1, 'a tower'], [2, 'a tower']], [{ position: 2, subject: 'anonymous hands signing a letter' }]) as never).mockResolvedValueOnce(clean as never)
+      planMocks.plan.mockImplementation(async (asked: { tried?: unknown }) => (asked.tried ? { status: 'planned', bySlide: new Map([[2, 'an empty boardroom table']]) } : { status: 'skipped', bySlide: new Map() }))
+      await render({ deckAnchor: true })
+      const [, redraw] = secondCalls()
+      expect(noteOf(redraw)).toContain('Draw this instead: an empty boardroom table.')
+      expect(noteOf(redraw)).toContain('No people in it.')
+      expect(noteOf(redraw)).not.toContain('hands')
+    })
+
+    it('review — an unanchored redraw of a story picture keeps it as the look of its thing (an anchored one drops it, as before)', async () => {
+      setup({ second: 'story', noAsk: true, illustrationsOnly: true })
+      mocks.repeats.mockResolvedValueOnce(found([1, 2], [[1, 'the bottle'], [2, 'the bottle']], [{ position: 2, subject: 'a cap close up' }]) as never).mockResolvedValueOnce(clean as never)
+      await render({ deckAnchor: false })
+      const [, redraw] = secondCalls()
+      expect(optionsOf(redraw).referenceLabels).toContain('content')
+      expect(noteOf(redraw)).toContain('LAST WORD ON THIS SLIDE\'S PICTURE (where STYLE shows a picture):')
+      expect(noteOf(redraw)).toContain('take only how the thing looks from it')
+    })
+
+    it('review — a deck never pays for more than seven redraws, both rounds together: repeats first, the rest skipped by name', async () => {
+      setup({ second: 'artwork', noAsk: true, moreArtwork: 8 })
+      mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
+      const all = Array.from({ length: 10 }, (_, at) => at + 1)
+      const everySlide = { ...found(all.filter((position) => position !== 2), []), unrelated: [{ position: 2, picture: 'a street' }] }
+      mocks.repeats.mockResolvedValueOnce(everySlide as never).mockResolvedValueOnce(everySlide as never)
+      const first = mocks.generate.mock.calls.length
+      const { completed } = await render({ deckAnchor: true })
+      expect(mocks.generate.mock.calls.length - first).toBe(10 + 7)
+      const repainted = (completed.renderMetadata.picture_repeats as { repainted: Array<Record<string, unknown>> }).repainted
+      expect(repainted.filter((entry) => entry.status !== 'skipped')).toHaveLength(7)
+      // Eight repeats and one off-copy slide in round 1: the off-copy one goes first, then the last repeat.
+      expect(repainted.filter((entry) => entry.reason === 'redraw_cap' && !entry.round).map((entry) => entry.position)).toEqual([2, 10])
+      // Nothing left for a second round, so no second check is paid for either.
+      expect(mocks.repeats).toHaveBeenCalledTimes(2)
     })
 
     it('production 606d785f, 2b796c0e — a redraw put back for a new problem gets its one more, told a new subject and what it tried', async () => {
@@ -2338,6 +2409,46 @@ describe('staging 29 Sep (item 16) — no two slides show the cover\'s picture s
         expect(callsFor('Built for riders')).toHaveLength(2)
         expect(slides[1].reason_codes).toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
       }
+    })
+
+    it('review — a pair an EARLIER look flagged is never disputed, even when the look between left it out: the flag stands', async () => {
+      deckOf4()
+      mocks.repeats
+        .mockResolvedValueOnce(look([[2, 3], [1, 4]]) as never)
+        .mockResolvedValueOnce(look([[1, 4]]) as never)
+        .mockResolvedValueOnce(look([[2, 3], [1, 4]]) as never)
+      // Slide 3 was redrawn after look 1, so look 1 saw other pixels: [2, 3] on look 3 is judged against look 2 alone.
+      planMocks.settle.mockResolvedValue({ status: 'checked', same: [] })
+      await render({ deckAnchor: true })
+      expect(planMocks.settle.mock.calls.flatMap((call) => call[1] as number[][])).toEqual([[2, 3]])
+      // The same pair unchanged throughout (a likeness slide is never redrawn): look 1's flag is a second vote.
+      planMocks.settle.mockClear()
+      mocks.generate.mockClear()
+      setup({ second: 'artwork', noAsk: true, moreArtwork: 2, secondLikeness: ['Mattar Al Tayer'] })
+      mocks.repeats
+        .mockResolvedValueOnce(look([[1, 2], [1, 4]]) as never)
+        .mockResolvedValueOnce(look([[1, 4]]) as never)
+        .mockResolvedValueOnce(look([[1, 2], [1, 4]]) as never)
+      const { slides } = await render({ deckAnchor: true })
+      expect(planMocks.settle).not.toHaveBeenCalled()
+      expect(slides[1].reason_codes).toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
+    })
+
+    it('review — the third look never takes the time round 2 needs: with too little left the flag stands; with enough it runs', async () => {
+      for (const [spareMs, asked] of [[105_000, 0], [150_000, 1]] as const) {
+        planMocks.settle.mockClear()
+        mocks.generate.mockClear()
+        deckOf4()
+        mocks.repeats
+          .mockResolvedValueOnce(look([[1, 4]]) as never)
+          .mockResolvedValueOnce(look([[1, 2]]) as never)
+          .mockResolvedValue(look([]) as never)
+        planMocks.settle.mockResolvedValue({ status: 'checked', same: [] })
+        await render({ deckAnchor: false, deadlineAt: Date.now() + 60_000 + spareMs })
+        expect(planMocks.settle).toHaveBeenCalledTimes(asked)
+      }
+      mocks.repeats.mockReset()
+      mocks.repeats.mockResolvedValue({ status: 'checked', repeats: [], unrelated: [], pictures: [] })
     })
 
     it('a pair flagged by every look, or with a redrawn slide in it, is never asked about: today\'s hold', async () => {

@@ -98,20 +98,20 @@ describe('ENG-2241 — each AI picture of a carousel gets its own subject, plann
     expect(mocks.call).toHaveBeenCalledTimes(2)
   })
 
-  it('production 613dc514 — a call that hangs is asked again beside it after 4 s, and the first reply back is the plan', async () => {
+  it('production 613dc514 — a call that hangs is asked again beside it after 5 s, and the first reply back is the plan', async () => {
     vi.useFakeTimers()
     try {
       mocks.call.mockImplementationOnce(() => new Promise(() => {}))
       mocks.call.mockResolvedValueOnce(reply([{ position: 2, subject: 'An empty boardroom', main: 'boardroom' }]))
       const pending = planCarouselPictures({ articleTitle: 't', slides, plan: [2], shown, timeoutMs: 9_000 })
-      await vi.advanceTimersByTimeAsync(3_900)
+      await vi.advanceTimersByTimeAsync(4_900)
       expect(mocks.call).toHaveBeenCalledTimes(1)
       await vi.advanceTimersByTimeAsync(200)
       const result = await pending
       expect([...result.bySlide]).toEqual([[2, 'An empty boardroom']])
       expect(result.ms).toBeLessThan(9_000)
       // Both asks end by the plan's own deadline, so the slides' wait is never outlived.
-      expect((mocks.call.mock.calls[1][2] as { timeout: number }).timeout).toBeLessThanOrEqual(5_000)
+      expect((mocks.call.mock.calls[1][2] as { timeout: number }).timeout).toBeLessThanOrEqual(4_000)
     } finally {
       vi.useRealTimers()
     }
@@ -145,21 +145,42 @@ describe('ENG-2241 — each AI picture of a carousel gets its own subject, plann
     expect([...(await planCarouselPictures({ articleTitle: 't', slides, plan: [2, 3], shown: [] })).bySlide]).toEqual([[2, 'A pair of folded sunglasses'], [3, 'A brass door handle']])
   })
 
-  it('a second plan that clashes again, or cannot be read, keeps the first subject: a plan is never lost to its re-plan', async () => {
+  it('review — a subject whose re-plan clashes again, or never comes, is dropped: its slide paints with none, never told to repeat another', async () => {
     const first = reply([{ position: 2, subject: 'Nvidia tower', main: 'building' }, { position: 3, subject: 'Nvidia lobby doors', main: 'building' }])
     mocks.call.mockResolvedValueOnce(first).mockResolvedValueOnce(reply([{ position: 3, subject: 'Nvidia campus', main: 'building' }]))
-    expect([...(await planCarouselPictures({ articleTitle: 't', slides, plan: [2, 3], shown: [] })).bySlide]).toEqual([[2, 'Nvidia tower'], [3, 'Nvidia lobby doors']])
+    const clashed = await planCarouselPictures({ articleTitle: 't', slides, plan: [2, 3], shown: [] })
+    expect(clashed).toMatchObject({ status: 'planned', clashed: 1, replanned: 0 })
+    expect([...clashed.bySlide]).toEqual([[2, 'Nvidia tower']])
     mocks.call.mockResolvedValueOnce(first).mockRejectedValueOnce(new Error('429'))
-    expect((await planCarouselPictures({ articleTitle: 't', slides, plan: [2, 3], shown: [] }))).toMatchObject({ status: 'planned', clashed: 1, replanned: 0 })
+    expect([...(await planCarouselPictures({ articleTitle: 't', slides, plan: [2, 3], shown: [] })).bySlide]).toEqual([[2, 'Nvidia tower']])
+    // Two subjects that are both writing are both dropped.
+    mocks.call.mockResolvedValueOnce(reply([{ position: 2, subject: 'A desk calendar', main: 'calendar' }, { position: 3, subject: 'A calendar page', main: 'calendar' }])).mockResolvedValueOnce(reply([]))
+    expect((await planCarouselPictures({ articleTitle: 't', slides, plan: [2, 3], shown: [] })).bySlide.size).toBe(0)
   })
 
-  it('names the closing, drawn and already-made slides, and what a redraw already tried', async () => {
+  it('review ("Jensen Huang steps down" planned as anonymous hands) — people are never planned, on any slide', async () => {
+    mocks.call.mockResolvedValueOnce(reply([{ position: 2, subject: 'Anonymous hands signing a letter', main: 'hands' }, { position: 3, subject: 'A hand-drawn oak boardroom table', main: 'table' }]))
+    mocks.call.mockResolvedValueOnce(reply([{ position: 2, subject: 'An executive at a window', main: 'window' }]))
+    const result = await planCarouselPictures({ articleTitle: 't', slides, plan: [2, 3], shown: [] })
+    expect([...result.bySlide]).toEqual([[3, 'A hand-drawn oak boardroom table']])
+    expect(mocks.call.mock.calls[0][0]).not.toMatch(/anonymous hands/)
+  })
+
+  it('review — the plan is told to stay on the story: no metaphor, no filler prop, an empty subject over either', async () => {
+    mocks.call.mockResolvedValueOnce(reply([{ position: 2, subject: '', main: '' }, { position: 3, subject: 'A GPU close-up', main: 'GPU' }]))
+    const result = await planCarouselPictures({ articleTitle: 't', slides, plan: [2, 3], shown: [] })
+    expect([...result.bySlide]).toEqual([[3, 'A GPU close-up']])
+    expect(mocks.call).toHaveBeenCalledTimes(1)
+    expect(mocks.call.mock.calls[0][0]).toMatch(/Never a metaphor or stand-in: no weighing scale for "lighter"/)
+    expect(mocks.call.mock.calls[0][0]).toMatch(/Never an unrelated prop/)
+  })
+
+  it('names the closing and already-made slides, and what a redraw already tried', async () => {
     mocks.call.mockResolvedValueOnce(reply([{ position: 2, subject: 'An empty boardroom', main: 'boardroom' }]))
-    await planCarouselPictures({ articleTitle: 't', slides, plan: [2, 4], shown: [], made: [1], closing: [4, 9], drawn: [2], tried: [{ position: 2, showed: 'the tower' }] })
+    await planCarouselPictures({ articleTitle: 't', slides, plan: [2, 4], shown: [], made: [1], closing: [4, 9], tried: [{ position: 2, showed: 'the tower' }] })
     const prompt = mocks.call.mock.calls[0][1] as string
     expect(prompt).toContain('ALSO ALREADY MADE: slides 1 each show the main thing their own words name.')
     expect(prompt).toContain('CLOSING SLIDES: 4\n')
-    expect(prompt).toContain('DRAWN SLIDES: 2\n')
     expect(prompt).toContain('TRIED AND REPEATED (never again, or a version of it): [{"position":2,"showed":"the tower"}]')
   })
 
@@ -167,6 +188,9 @@ describe('ENG-2241 — each AI picture of a carousel gets its own subject, plann
     expect(sameMainThing('shoe', 'Walking shoes')).toBe(true)
     expect(sameMainThing('gold bars', 'gold bar')).toBe(true)
     expect(sameMainThing('lace cord', 'shoe')).toBe(false)
+    // A part is not its whole: a close-up of one is what the plan is for.
+    expect(sameMainThing('watch', 'watch strap')).toBe(false)
+    expect(sameMainThing('bottle cap', 'bottle')).toBe(false)
     expect(sameMainThing('', 'shoe')).toBe(false)
   })
 
@@ -178,6 +202,6 @@ describe('ENG-2241 — each AI picture of a carousel gets its own subject, plann
     expect(plannedPictureClosingNote('A GPU', [])).not.toContain('The other slides show')
     expect(note).toContain('never the DECK ANCHOR\'s background, table, room or view')
     // A drawn picture keeps the people rules of its own register.
-    expect(plannedPictureClosingNote('A GPU', [], { photographic: false })).toContain('No recognisable person and no invented writing')
+    expect(plannedPictureClosingNote('A GPU', [], { peopleAllowed: true })).toContain('No recognisable person and no invented writing')
   })
 })
