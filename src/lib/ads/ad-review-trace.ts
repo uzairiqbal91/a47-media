@@ -21,6 +21,8 @@ export interface AdCheckRunInput {
   lessons: string[]
   /** Product photos it compared against. None are passed to the checker in version 2. */
   productPhotos: string[]
+  /** ENG-2264 — the shared "never" list in force (ENG-2006). Left out: none was given. */
+  neverList?: string[]
   /** The exact user message sent with the video. */
   userText: string
   /** ENG-2015 — the close-together frames sent with the video for visual quality. Null: none. */
@@ -115,6 +117,7 @@ export function parseRunInput(value: unknown): AdCheckRunInput | null {
       : null,
     lessons: Array.isArray(r.lessons) ? r.lessons.filter((l): l is string => typeof l === 'string') : [],
     productPhotos: Array.isArray(r.productPhotos) ? r.productPhotos.filter((l): l is string => typeof l === 'string') : [],
+    ...(Array.isArray(r.neverList) ? { neverList: r.neverList.filter((l): l is string => typeof l === 'string') } : {}),
     userText: text(r.userText) ?? '',
     motion: motionOf(r.motion),
     ...(r.mode === 'reel' ? { mode: 'reel' as const } : {}),

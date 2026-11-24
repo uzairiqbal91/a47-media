@@ -286,6 +286,114 @@ describe('/mission-control/ads/review (ENG-1891)', () => {
     expect(saved.getByText(/Andre/)).toBeInTheDocument()
   })
 
+  describe('check traces (ENG-2264)', () => {
+    const runResult = (over: Record<string, unknown> = {}) => ({
+      v: 3,
+      promptHash: 'abc123',
+      mode: 'ad',
+      overall: 'pass',
+      checks: {
+        brand: pass('Brand ok.'),
+        hook: pass('Pour at 0:00.'),
+        offer: pass('20% off.'),
+        cta: pass('Order now.'),
+        length: pass('15 s.'),
+        captions: pass('Text throughout.'),
+        payoff: { pass: true, status: 'warn', reason: 'The pour is the only reward.', at: '0:06', whyNotFail: 'Payoff only warns for now.' },
+        audio: pass('Voice is clear.'),
+      },
+      ...over,
+    })
+    const runRow = (id: string, created: string, over: Record<string, unknown> = {}) => ({
+      id,
+      ad_test_video_id: VIDEO_ID,
+      created_at: created,
+      check_version: 3,
+      prompt_hash: 'abc123',
+      model: 'google/gemini-test',
+      cost_usd: 0.0123,
+      attempts: 1,
+      input: { platform: 'tiktok', durationSeconds: 15, hasAudio: true, brandBlock: 'b', userText: 'u', plan: { hookLine: 'Cold brew in 3 s', shots: [], captions: [] }, lessons: [], productPhotos: [] },
+      result: runResult(),
+      raw_answers: ['{"checks":{}}'],
+      ...over,
+    })
+    const dropReview = {
+      id: 'r9',
+      ad_test_video_id: VIDEO_ID,
+      verdict: 'drop',
+      stop_scrolling: true,
+      comment: 'The hook is good. But the payoff is very bad. There should be background music.',
+      reviewer_id: STAFF,
+      created_at: '2026-11-09T09:00:00Z',
+    }
+
+    it('shows every run, newest first, with its evidence, input, version, full answer and time; an older run stays', async () => {
+      mocks.videos.value = [testVideo()]
+      mocks.reviews.value = [dropReview]
+      mocks.checkRuns.value = [runRow('run-2', '2026-11-12T10:00:00Z'), runRow('run-1', '2026-11-11T10:00:00Z', { check_version: 2, raw_answers: ['first answer'] })]
+      render(await ReviewVideoPage({ params: Promise.resolve({ videoId: VIDEO_ID }) }))
+      const trace = within(screen.getByTestId('check-trace'))
+      const latest = within(trace.getByTestId('check-run-run-2'))
+      expect(latest.getByText(/Latest run · 12 Nov 2026/)).toBeInTheDocument()
+      expect(latest.getByText(/Check list version 3 · questions abc123 · google\/gemini-test/)).toBeInTheDocument()
+      expect(latest.getByText(/· at 0:06/)).toBeInTheDocument()
+      expect(latest.getByText('Not a fail: Payoff only warns for now.')).toBeInTheDocument()
+      expect(latest.getByText('Cold brew in 3 s')).toBeInTheDocument()
+      expect(latest.getByText('Never list')).toBeInTheDocument()
+      const older = within(trace.getByTestId('check-run-run-1'))
+      expect(older.getByText(/Run 1 · 11 Nov 2026/)).toBeInTheDocument()
+      expect(older.getByText(/Check list version 2/)).toBeInTheDocument()
+      expect(older.getByText('first answer')).toBeInTheDocument()
+    })
+
+    it("compares each run with the human review, and shows which of the reviewer's points a check caught", async () => {
+      mocks.videos.value = [testVideo()]
+      mocks.reviews.value = [dropReview]
+      mocks.checkRuns.value = [runRow('run-2', '2026-11-12T10:00:00Z')]
+      render(await ReviewVideoPage({ params: Promise.resolve({ videoId: VIDEO_ID }) }))
+      const run = within(screen.getByTestId('check-run-run-2'))
+      expect(run.getByTestId('ai-vs-human')).toHaveTextContent('AI check: pass (1 warning). Human review: Drop. They disagree.')
+      const points = within(run.getByTestId('reviewer-points'))
+      expect(points.getByText("Andre's points: 1 of 2 caught by a check")).toBeInTheDocument()
+      expect(points.getByText('Payoff warned')).toBeInTheDocument()
+      expect(points.getByText('Audio quality passed: no check caught it.')).toBeInTheDocument()
+    })
+
+    it('still loads when the runs table is missing, and says so', async () => {
+      mocks.videos.value = [testVideo()]
+      mocks.runsError.value = { message: 'relation "public.ad_check_runs" does not exist' }
+      render(await ReviewVideoPage({ params: Promise.resolve({ videoId: VIDEO_ID }) }))
+      expect(screen.getByText("The check history can't be read here yet.")).toBeInTheDocument()
+      expect(screen.getByLabelText('Reveal video')).toBeInTheDocument()
+    })
+
+    it('the list compares the latest run with the human verdict for every video', async () => {
+      const KEEP_ID = '9e9e9e9e-2b6e-4f1e-9a51-6f1f0c9b1d2a'
+      mocks.videos.value = [testVideo(), testVideo({ id: KEEP_ID, template: 'Texture', created_at: '2026-11-05T11:00:00Z' })]
+      mocks.reviews.value = [dropReview, { ...dropReview, id: 'r10', ad_test_video_id: KEEP_ID, verdict: 'keep', comment: '' }]
+      mocks.checkRuns.value = [
+        runRow('run-k', '2026-11-12T11:00:00Z', { ad_test_video_id: KEEP_ID }),
+        runRow('run-2', '2026-11-12T10:00:00Z'),
+        runRow('run-1', '2026-11-11T10:00:00Z', { result: runResult({ overall: 'fail', checks: { ...runResult().checks, payoff: { pass: false, reason: 'No payoff.' } } }) }),
+      ]
+      render(await ReviewListPage())
+      expect(screen.getByTestId('ai-vs-human-summary')).toHaveTextContent('The AI and the human review agree on 1 of 2 reviewed videos.')
+      const drop = within(screen.getByTestId(`ai-vs-human-${VIDEO_ID}`))
+      expect(drop.getByText('Disagree')).toBeInTheDocument()
+      expect(drop.getByText('1 of 2 points caught')).toBeInTheDocument()
+      expect(within(screen.getByTestId(`ai-vs-human-${KEEP_ID}`)).getByText('Agree')).toBeInTheDocument()
+    })
+
+    it('the list falls back to the saved check when the runs cannot be read', async () => {
+      mocks.videos.value = [testVideo()]
+      mocks.reviews.value = [dropReview]
+      mocks.runsError.value = { message: 'relation "public.ad_check_runs" does not exist' }
+      render(await ReviewListPage())
+      expect(screen.getByTestId('ai-vs-human-summary')).toHaveTextContent('agree on 1 of 1 reviewed video. Uses the check saved with each video.')
+    })
+  })
+
   describe('audit: was the AI right? (ENG-2265)', () => {
     const RUN = '5e5e5e5e-2b6e-4f1e-9a51-6f1f0c9b1d2a'
     const MISSING = { message: 'relation "public.ad_check_verdicts" does not exist', code: '42P01' }

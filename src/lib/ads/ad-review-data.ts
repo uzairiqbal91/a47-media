@@ -379,6 +379,28 @@ export async function loadAuditData(service: SupabaseClient): Promise<AuditData>
 }
 
 /**
+ * ENG-2264 — the newest check run's result for each test video, for the list page's AI-vs-human
+ * table. Only the result is read, not the input or raw answers. Null when the runs can't be read
+ * (production before ENG-2015's migration): the page then compares with the result saved on the video.
+ */
+export async function loadLatestRunResults(service: SupabaseClient): Promise<Map<string, unknown> | null> {
+  const { data, error } = await service
+    .from('ad_check_runs')
+    .select('ad_test_video_id, result, created_at')
+    .order('created_at', { ascending: false })
+    .limit(2000)
+  if (error) {
+    console.error('[ad-review] latest check runs read failed, comparing with the saved check:', error.message)
+    return null
+  }
+  const out = new Map<string, unknown>()
+  for (const r of (data ?? []) as Array<{ ad_test_video_id: string | null; result: unknown }>) {
+    if (r.ad_test_video_id && !out.has(r.ad_test_video_id)) out.set(r.ad_test_video_id, r.result)
+  }
+  return out
+}
+
+/**
  * ENG-1959 — "How it was made". The prompt, settings and references come from the clean clip: the
  * saved file's `parent_video_id` when it has one (the captioned file), else the saved file itself.
  */

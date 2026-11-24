@@ -3,7 +3,7 @@ import { notFound } from 'next/navigation'
 import { ArrowLeft } from 'lucide-react'
 import { createServiceClient } from '@/lib/supabase/server'
 import { AiCheckBadge, VerdictBadge } from '@/components/mission-control/ads/AdBits'
-import { AdCheckTrace, AiHumanLine, CheckItem } from '@/components/mission-control/ads/AdCheckTrace'
+import { AdCheckTrace, AiHumanLine, CheckItem, ReviewerPoints } from '@/components/mission-control/ads/AdCheckTrace'
 import { AdReviewForm } from '@/components/mission-control/ads/AdReviewForm'
 import { HowItWasMade } from '@/components/mission-control/ads/HowItWasMade'
 import { loadCheckMarks, loadCheckRuns, loadHowItWasMade, loadReviews, loadTestVideo, signTestVideos } from '@/lib/ads/ad-review-data'
@@ -16,7 +16,8 @@ import { saveAdReview, saveCheckVerdict } from './actions'
  * a signed link on the private `ai_videos` bucket that expires within an hour, made here on the
  * server. Shows the six ENG-1832 checks with their reasons, the cost, the competitor ad it copied,
  * how it was made (ENG-1959: prompt, settings, references, shots and captions), every AI check run
- * with its evidence, input, version and full answer (ENG-2015), how the AI verdict compares with the
+ * with its evidence, input, version and full answer (ENG-2015), the reviewer's points against that
+ * run (ENG-2264), Right or Wrong on each check (ENG-2265), how the AI verdict compares with the
  * human review, Andre's form, and every saved review, newest first.
  */
 export const dynamic = 'force-dynamic'
@@ -54,6 +55,8 @@ export default async function MissionControlAdReviewVideoPage({ params }: { para
   const check = parseAiCheck(video.aiCheck)
   const latestRun = runs.runs[0] ? parseAiCheck(runs.runs[0].result) : null
   const verdict = reviews[0]?.verdict ?? null
+  const comment = reviews[0]?.comment || null
+  const reviewer = reviews[0]?.reviewerName ?? null
 
   return (
     <div className="p-4 sm:p-6 lg:p-8">
@@ -104,6 +107,7 @@ export default async function MissionControlAdReviewVideoPage({ params }: { para
 
             <Section title="AI check">
               <AiHumanLine check={latestRun ?? check} verdict={verdict} />
+              <ReviewerPoints check={latestRun ?? check} comment={comment} reviewer={reviewer} />
               {latestRun ? (
                 <p className="text-xs text-muted-foreground">
                   Compared using the latest check run. The result saved with the video is below.
@@ -144,7 +148,14 @@ export default async function MissionControlAdReviewVideoPage({ params }: { para
         </Section>
 
         <Section title="AI check runs">
-          <AdCheckTrace runs={runs} verdict={verdict} marks={marks} verdictAction={saveCheckVerdict} />
+          <AdCheckTrace
+            runs={runs}
+            verdict={verdict}
+            comment={comment}
+            reviewer={reviewer}
+            marks={marks}
+            verdictAction={saveCheckVerdict}
+          />
         </Section>
 
         <Section title="Your review">
