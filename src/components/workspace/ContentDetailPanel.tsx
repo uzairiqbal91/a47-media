@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { PhoneDecisionBar } from './PhoneDecisionBar'
 import { PieceDecisionRow } from './PieceDecisionRow'
+import { CaptionBlock, useCaptionEditor, type CaptionEditor } from './caption-editor'
 import { PieceSources } from './PieceSources'
 import { SlideshowButton } from './SlideshowButton'
 import { VideoCarouselButton } from './VideoCarouselButton'
@@ -266,6 +267,18 @@ function canSwitchStyle(detail: ContentDetail): boolean {
   return !variants.some((variant) => renderInFlight(variant.status, variant.updatedAt))
 }
 
+/**
+ * ENG-2325 — the caption can be edited here: a carousel's or single graphic's own caption (a made video
+ * keeps its caption elsewhere), by someone who reviews this client, until the piece is posted. The server
+ * decides again on save.
+ */
+function canEditCaption(detail: ContentDetail, canReview: boolean, viewOnly: boolean): boolean {
+  if (!canReview || viewOnly) return false
+  if (!detail.carouselCopy || detail.videoUrl || detail.videoCarousel || isStyledVideoContent(detail.content)) return false
+  return ['draft', 'pending_review', 'approved'].includes(detail.reviewStatus)
+    && !detail.socialPosts?.some((post) => post.status !== 'failed')
+}
+
 interface DetailSlide {
   content?: { image_url?: string; headline?: string; body?: string } & Record<string, unknown>
   source_content?: { headline?: string; body?: string } & Record<string, unknown>
@@ -279,7 +292,7 @@ interface ContentDetail {
   formatName: string
   formatCategory: string
   reviewStatus: string
-  /** Posts of this piece, a completed one can't have its caption edited any more. */
+  /** Posts of this piece: posted or being posted, its caption can't be edited any more. */
   socialPosts?: Array<{ status: string }>
   rejectionReason: string | null
   content: unknown
@@ -498,11 +511,28 @@ export function ContentDetailPanel({
    */
   const [approveBlockedReason, setApproveBlockedReason] = useState<string | undefined>(undefined)
 
+  const captionEditor = useCaptionEditor({
+    pieceId: contentOutputId,
+    savedCaption: detail?.carouselCopy?.caption ?? '',
+    onSaved: ({ caption, reviewStatus }) => {
+      setDetail((prev) => (prev && prev.id === contentOutputId
+        ? { ...prev, carouselCopy: { ...prev.carouselCopy, caption }, reviewStatus: reviewStatus ?? prev.reviewStatus }
+        : prev))
+      if (reviewStatus && detail && reviewStatus !== detail.reviewStatus) {
+        if (reviewStatus === 'draft') toast.message('This client’s posts go back to review after an edit.')
+        onReviewChanged?.(contentOutputId, reviewStatus)
+      }
+    },
+  })
+  const captionEditable = Boolean(detail) && canEditCaption(detail as ContentDetail, canReview, viewOnly)
+  const captionDirty = captionEditable && captionEditor.dirty
+  const unsavedEdits = editDirty || captionDirty
+
   useEffect(() => setEditDirty(false), [contentOutputId])
   useEffect(() => setApproveBlockedReason(undefined), [contentOutputId])
 
   function handleClose() {
-    if (editDirty && !window.confirm('Discard your unsaved edits?')) return
+    if (unsavedEdits && !window.confirm('Discard your unsaved edits?')) return
     onClose()
   }
 
@@ -530,6 +560,17 @@ export function ContentDetailPanel({
           if (prev && prev.reviewStatus !== data.reviewStatus) onReviewChanged?.(contentOutputId, data.reviewStatus)
           return data
         })
+      })
+      .catch(() => undefined)
+  }
+
+  // ENG-2325 — after a caption save, show who changed it. Only the log: the rest is already on screen,
+  // and a status read before a quick Approve must never put the piece back to waiting here.
+  function refreshContentLog() {
+    void fetch(`/api/content-feed/${contentOutputId}/detail`, { cache: 'no-store' })
+      .then(async (res) => (res.ok ? ((await res.json()) as ContentDetail) : null))
+      .then((data) => {
+        if (data?.contentLog) setDetail((prev) => (prev && prev.id === data.id ? { ...prev, contentLog: data.contentLog } : prev))
       })
       .catch(() => undefined)
   }
@@ -648,7 +689,7 @@ export function ContentDetailPanel({
           chatLinks={detail.chatLinks}
           workspaceId={workspaceId}
           pieceId={detail.id}
-          confirmLeave={() => !editDirty || window.confirm('Discard your unsaved edits?')}
+          confirmLeave={() => !unsavedEdits || window.confirm('Discard your unsaved edits?')}
         />
       )}
 
@@ -690,6 +731,8 @@ export function ContentDetailPanel({
             canReview={canReview}
             viewOnly={viewOnly}
             previewVariantId={searchParams?.get('variant') ?? null}
+            captionEditor={captionEditable ? captionEditor : undefined}
+            onCaptionSaved={refreshContentLog}
           />
         )}
       </div>
@@ -705,6 +748,7 @@ export function ContentDetailPanel({
           }
           onApproved={handleApproved}
           onRequestReject={onRequestReject}
+          saveFirst={captionDirty ? captionEditor.save : undefined}
         />
       )}
     </div>
@@ -724,6 +768,8 @@ function DetailBody({
   viewOnly = false,
   onRefresh,
   previewVariantId = null,
+  captionEditor,
+  onCaptionSaved,
 }: {
   detail: ContentDetail
   workspaceId: string
@@ -745,6 +791,9 @@ function DetailBody({
   viewOnly?: boolean
   /** When set, the slides shown are this saved render instead of the current one. */
   previewVariantId?: string | null
+  /** ENG-2325 — present when this viewer may edit the caption. */
+  captionEditor?: CaptionEditor
+  onCaptionSaved?: () => void
 }) {
   const [editing, setEditing] = useState(false)
   // A different article in the same panel always exits edit mode (and clears the dirty guard).
@@ -825,11 +874,8 @@ function DetailBody({
         // ENG-708 — a Graphic is one painted picture with no slide copy to reconstruct; the
         // Canva/PPTX export would OCR words that are not carousel copy. The server refuses too.
         exportEnabled={detail.formatName !== 'Graphic'}
-        captionEditedAtPublish={
-          canReview && !viewOnly
-          && ['draft', 'pending_review', 'approved'].includes(detail.reviewStatus)
-          && !detail.socialPosts?.some((post) => post.status === 'completed')
-        }
+        captionEditor={captionEditor}
+        onCaptionSaved={onCaptionSaved}
         readOnly={viewOnly}
         style={viewOnly ? undefined : (
           <PieceStyleBlock
@@ -852,6 +898,7 @@ function DetailBody({
               onApproved={onApproved}
               onRequestReject={onRequestReject}
               onTakenBack={onTakenBack}
+              saveFirst={captionEditor?.dirty ? captionEditor.save : undefined}
             />
           ) : undefined
         }
@@ -1428,7 +1475,8 @@ function CarouselDetail({
   exportEnabled = true,
   decision,
   style,
-  captionEditedAtPublish = false,
+  captionEditor,
+  onCaptionSaved,
   readOnly = false,
 }: {
   contentId: string
@@ -1463,8 +1511,9 @@ function CarouselDetail({
   decision?: ReactNode
   /** ENG-1561 — the "Style" block (set in use, why, switch), above the decision. */
   style?: ReactNode
-  /** ENG-2325 — this viewer can still publish the piece, where its caption is edited. */
-  captionEditedAtPublish?: boolean
+  /** ENG-2325 — the caption editor, for a viewer who may edit it. */
+  captionEditor?: CaptionEditor
+  onCaptionSaved?: () => void
   /** ENG-930 — hide render, edit, and export for an external viewer. */
   readOnly?: boolean
 }) {
@@ -1940,25 +1989,13 @@ function CarouselDetail({
         <div className="space-y-4">
           {style}
           {decision}
-          {(caption || photoCredits.length > 0) && (
-            <div className="space-y-1.5">
-              <p className="type-micro uppercase text-muted-foreground">Caption</p>
-              <div className="rounded-xl bg-muted/40 p-4 type-label-sm text-foreground whitespace-pre-wrap">
-                {caption}
-                {/* ENG-845 — a web-found photo is credited in the caption, not on the slide. Shown here
-                    so the approver sees the line before the post goes out. */}
-                {photoCredits.length > 0 && (
-                  <span className="block mt-3 text-muted-foreground" data-testid="caption-photo-credits">
-                    {photoCredits.join('\n')}
-                  </span>
-                )}
-              </div>
-              {/* ENG-2325 — the caption is edited in the post box behind Publish, not here. */}
-              {caption && captionEditedAtPublish && (
-                <p className="text-xs text-muted-foreground">You can edit this caption when you publish.</p>
-              )}
-            </div>
-          )}
+          <CaptionBlock
+            caption={caption ?? ''}
+            photoCredits={photoCredits}
+            editor={captionEditor}
+            hasSources={(sources?.length ?? 0) > 0}
+            onSave={onCaptionSaved}
+          />
           {ownCopyFigures.length > 0 && (
             <p className="rounded-xl border border-warning/30 bg-warning/[0.08] p-3 text-xs font-medium text-warning">
               These figures are the operator&apos;s own, from their copy, and no source backs them: {nameClaims(ownCopyFigures, 12)}.

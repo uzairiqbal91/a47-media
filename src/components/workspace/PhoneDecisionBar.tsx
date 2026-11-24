@@ -6,6 +6,7 @@ import { Loader2 } from 'lucide-react'
 import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
 import { isStyledVideoContent } from '@/lib/content/agent-media-kinds'
 import { reviewAffordances } from './review-affordances'
+import type { SaveFirst } from './caption-editor'
 
 /**
  * Approve and Reject, pinned above the tab bar while a piece is open on a phone (ENG-439 U7, R13).
@@ -55,6 +56,7 @@ export function PhoneDecisionBar({
   approveBlockedReason,
   onApproved,
   onRequestReject,
+  saveFirst,
 }: {
   detail: { id: string; reviewStatus: string; regulated?: boolean; content?: unknown }
   /**
@@ -71,6 +73,8 @@ export function PhoneDecisionBar({
   approveBlockedReason?: string
   onApproved: () => void
   onRequestReject?: (id: string) => void
+  /** ENG-2325 — present while a caption edit is unsaved: saved first, and approved only if that worked. */
+  saveFirst?: SaveFirst
 }) {
   const isPhone = useIsPhoneViewport()
   const [approving, setApproving] = useState(false)
@@ -137,6 +141,11 @@ export function PhoneDecisionBar({
     setApproving(true)
     setRefusal(null)
     try {
+      const saved = saveFirst ? await saveFirst() : null
+      if (saved && !saved.ok) {
+        setRefusal(saved.message)
+        return
+      }
       const res = await fetch(`/api/content-feed/${detail.id}/review`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -210,7 +219,7 @@ export function PhoneDecisionBar({
                 className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-lg bg-primary type-label-sm text-primary-foreground disabled:opacity-50"
               >
                 {approving && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
-                Approve
+                {saveFirst ? 'Save and approve' : 'Approve'}
               </button>
             )}
           </div>
