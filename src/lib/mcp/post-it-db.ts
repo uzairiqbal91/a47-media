@@ -530,8 +530,9 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
   /**
    * ENG-2213 — where a caption from the chat is saved, so every post box opens with it. A piece that
    * mirrors an ad saves on that ad's post draft. A made video saves on `content.text`, the field
-   * Mission Control and the publisher read. A carousel's caption is edited in Mission Control, not
-   * here: its `carousel_copy` is rewritten by slide edits and checks, and a second writer could undo them.
+   * Mission Control and the publisher read. A carousel's caption is edited in the post box behind
+   * Publish in Mission Control, not here: its `carousel_copy` is rewritten by slide edits and checks, and a
+   * second writer could undo them.
    */
   async function saveOutputCaption(workspaceId: string, post: ReadyPost, caption: string, actorUserId: string): Promise<'saved' | 'unsupported'> {
     const { data, error } = await service

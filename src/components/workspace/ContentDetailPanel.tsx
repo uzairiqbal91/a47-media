@@ -1943,6 +1943,10 @@ function CarouselDetail({
                   </span>
                 )}
               </div>
+              {/* ENG-2325 — the caption is edited in the post box behind Publish, not here. */}
+              {!readOnly && reviewStatus !== 'published' && (
+                <p className="text-xs text-muted-foreground">You can edit this caption when you publish.</p>
+              )}
             </div>
           )}
           {ownCopyFigures.length > 0 && (
