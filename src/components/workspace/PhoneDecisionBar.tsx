@@ -57,6 +57,7 @@ export function PhoneDecisionBar({
   onApproved,
   onRequestReject,
   saveFirst,
+  confirmLeave = () => true,
 }: {
   detail: { id: string; reviewStatus: string; regulated?: boolean; content?: unknown }
   /**
@@ -75,6 +76,8 @@ export function PhoneDecisionBar({
   onRequestReject?: (id: string) => void
   /** ENG-2325 — present while a caption edit is unsaved: saved first, and approved only if that worked. */
   saveFirst?: SaveFirst
+  /** ENG-2325 — asks before unsaved edits are left behind by the compliance link. */
+  confirmLeave?: () => boolean
 }) {
   const isPhone = useIsPhoneViewport()
   const [approving, setApproving] = useState(false)
@@ -192,6 +195,7 @@ export function PhoneDecisionBar({
           <span>Approval for this client happens through the compliance gate.</span>
           <Link
             href={`/dashboard/clients/${workspaceId}/approvals`}
+            onClick={(event) => { if (!confirmLeave()) event.preventDefault() }}
             className="inline-flex min-h-[44px] items-center font-semibold text-foreground underline underline-offset-2"
           >
             Open compliance approvals

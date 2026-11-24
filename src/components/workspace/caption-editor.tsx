@@ -196,6 +196,19 @@ export function CaptionBlock({ caption, photoCredits, editor, hasSources = false
   )
 }
 
+/** The piece stopped being editable (posted, rejected) while its caption was being typed: the words stay, to copy. */
+export function LostCaptionDraft({ text, onDismiss }: { text: string; onDismiss?: () => void }) {
+  return (
+    <div className="mx-auto mb-4 max-w-[520px] space-y-2 rounded-xl border border-warning/30 bg-warning/[0.08] p-3">
+      <label htmlFor="caption-lost-draft" className="type-label-sm text-warning">
+        This caption can no longer be edited, so your words were not saved. Copy them if you need them.
+      </label>
+      <Textarea id="caption-lost-draft" value={text} readOnly rows={6} />
+      {onDismiss && <Button type="button" size="sm" variant="outline" className="h-11 px-4 lg:h-9" onClick={onDismiss}>Discard</Button>}
+    </div>
+  )
+}
+
 function CaptionForm({ editor, photoCredits, hasSources, onSave }: {
   editor: CaptionEditor
   photoCredits: string[]

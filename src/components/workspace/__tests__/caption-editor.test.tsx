@@ -3,7 +3,7 @@
  * desktop and on a phone, warnings, limits, the lines added at posting, and a caption changed meanwhile.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { configure, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, configure, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { toast } from 'sonner'
 
 import { ContentDetailPanel } from '../ContentDetailPanel'
@@ -193,6 +193,72 @@ describe('editing', () => {
   })
 })
 
+describe('a draft is never lost silently', () => {
+  const painting = { renderRun: { inFlight: true, rowAgeMs: 60_000 } }
+
+  async function poll() {
+    const before = calls.filter((call) => call.url.endsWith('/detail')).length
+    for (let step = 0; step < 6 && calls.filter((call) => call.url.endsWith('/detail')).length === before; step += 1) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+    }
+    expect(calls.filter((call) => call.url.endsWith('/detail')).length).toBeGreaterThan(before)
+  }
+
+  beforeEach(() => { vi.useFakeTimers({ shouldAdvanceTime: true }) })
+  afterEach(() => { vi.useRealTimers() })
+
+  it('the panel refreshing while slides are painted keeps the typed words, and the caption they were typed over', async () => {
+    mount(painting)
+    const box = await openEditor()
+    fireEvent.change(box, { target: { value: 'Half typed' } })
+    detail = payload({ ...painting, carouselCopy: { caption: 'Someone else saved this.', slides: [{ content: { headline: 'Painted' } }] } })
+    await poll()
+    expect(screen.getByRole('textbox', { name: 'Caption' })).toHaveValue('Half typed')
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(posted('/caption')).toHaveLength(1))
+    expect(posted('/caption')[0]!.body).toEqual({ caption: 'Half typed', baseCaption: 'Old caption.' })
+  })
+
+  it.each([['published', {}], ['rejected', {}], ['approved', { socialPosts: [{ status: 'uploading' }] }]] as const)('the piece became uneditable (%s): the typed words stay to copy, and there is nothing to save', async (reviewStatus, over) => {
+    mount(painting)
+    fireEvent.change(await openEditor(), { target: { value: 'Half typed' } })
+    detail = payload({ ...painting, ...over, reviewStatus })
+    await poll()
+    const kept = await screen.findByRole('textbox', { name: /can no longer be edited/ })
+    expect(kept).toHaveValue('Half typed')
+    expect(kept).toHaveAttribute('readonly')
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Save and approve' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
+    expect(screen.queryByRole('textbox')).toBeNull()
+  })
+
+  it.each([['desktop', false], ['phone', true]] as const)('Reject asks first, as Back does (%s)', async (_name, phone) => {
+    setPhone(phone)
+    const onRequestReject = vi.fn()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    mount({}, { onRequestReject })
+    fireEvent.change(await openEditor(), { target: { value: 'Half typed' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Reject' }))
+    expect(confirm).toHaveBeenCalledWith('Discard your unsaved edits?')
+    expect(onRequestReject).not.toHaveBeenCalled()
+    confirm.mockReturnValue(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Reject' }))
+    expect(onRequestReject).toHaveBeenCalledWith('co-1')
+    confirm.mockRestore()
+  })
+
+  it.each([['desktop', false], ['phone', true]] as const)('the compliance link asks first (%s)', async (_name, phone) => {
+    setPhone(phone)
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    mount({ regulated: true })
+    fireEvent.change(await openEditor(), { target: { value: 'Half typed' } })
+    expect(fireEvent.click(screen.getByRole('link', { name: 'Open compliance approvals' }))).toBe(false)
+    expect(confirm).toHaveBeenCalledWith('Discard your unsaved edits?')
+    confirm.mockRestore()
+  })
+})
+
 describe.each([['desktop', false], ['phone', true]] as const)('Save and approve (%s)', (_name, phone) => {
   beforeEach(() => setPhone(phone))
 
@@ -221,6 +287,37 @@ describe.each([['desktop', false], ['phone', true]] as const)('Save and approve 
     expect(posted('/review')).toEqual([])
     expect(onReviewChanged).not.toHaveBeenCalled()
     expect(screen.getByRole('textbox', { name: 'Caption' })).toHaveValue('New caption.')
+  })
+
+  it('a retried save that had landed (same words already saved) goes on to approve', async () => {
+    // The server's answer for a save whose first answer was lost: the words are saved.
+    saveResponse = { status: 200, body: { caption: 'New caption.', reviewStatus: 'pending_review', disclaimerKept: false } }
+    mount()
+    fireEvent.change(await openEditor(), { target: { value: 'New caption.' } })
+    const failing = globalThis.fetch as unknown as ReturnType<typeof vi.fn>
+    const answer = failing.getMockImplementation()!
+    failing.mockImplementationOnce(async (input: RequestInfo | URL, init?: RequestInit) => { await answer(input, init); throw new TypeError('network') })
+    fireEvent.click(screen.getByRole('button', { name: 'Save and approve' }))
+    await waitFor(() => expect(screen.getAllByText(/Could not save the caption/).length).toBeGreaterThan(0))
+    expect(posted('/review')).toEqual([])
+    fireEvent.click(screen.getByRole('button', { name: 'Save and approve' }))
+    await waitFor(() => expect(posted('/review')).toHaveLength(1))
+    expect(posted('/caption').map((call) => call.body)).toEqual([
+      { caption: 'New caption.', baseCaption: 'Old caption.' },
+      { caption: 'New caption.', baseCaption: 'Old caption.' },
+    ])
+  })
+
+  it('pressed twice, or Save pressed with it: one save, one approval', async () => {
+    mount()
+    fireEvent.change(await openEditor(), { target: { value: 'New caption.' } })
+    const approve = screen.getByRole('button', { name: 'Save and approve' })
+    const save = screen.getByRole('button', { name: 'Save' })
+    for (const button of [save, save, approve, approve]) fireEvent.click(button)
+    await waitFor(() => expect(posted('/review')).not.toHaveLength(0))
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Caption' })).toBeNull())
+    expect(posted('/caption')).toHaveLength(1)
+    expect(posted('/review')).toHaveLength(1)
   })
 
   it('a caption Instagram would refuse is never sent, and nothing is approved', async () => {

@@ -5,6 +5,7 @@
  */
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import path from 'node:path'
+import ts from 'typescript'
 import { describe, expect, it, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
@@ -77,9 +78,64 @@ describe('every writer of carousel_copy', () => {
     })
   }
 
+  /** Property names written by the argument of an `.update(...)`/`.upsert(...)`, following a variable (and spreads) in the file. */
+  function writesCarouselCopy(file: string): boolean {
+    const text = readFileSync(file, 'utf8')
+    if (!text.includes('carousel_copy')) return false
+    return codeWritesCarouselCopy(text, file)
+  }
+
+  function codeWritesCarouselCopy(text: string, file: string): boolean {
+    const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS)
+    /** Every value an identifier of this name is given, and every `name.carousel_copy = …` on it. */
+    const values = new Map<string, ts.Expression[]>()
+    const assigned = new Set<string>()
+    const add = (name: string, value: ts.Expression) => values.set(name, [...(values.get(name) ?? []), value])
+    const updates: ts.Expression[] = []
+    const visit = (node: ts.Node) => {
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) add(node.name.text, node.initializer)
+      if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+        const left = node.left
+        if (ts.isIdentifier(left)) add(left.text, node.right)
+        if (ts.isPropertyAccessExpression(left) && left.name.text === 'carousel_copy' && ts.isIdentifier(left.expression)) assigned.add(left.expression.text)
+        if (ts.isElementAccessExpression(left) && ts.isStringLiteralLike(left.argumentExpression) && left.argumentExpression.text === 'carousel_copy' && ts.isIdentifier(left.expression)) assigned.add(left.expression.text)
+      }
+      if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && ['update', 'upsert'].includes(node.expression.name.text) && node.arguments[0]) updates.push(node.arguments[0])
+      ts.forEachChild(node, visit)
+    }
+    visit(source)
+    const carries = (expression: ts.Expression, seen: Set<string>): boolean => {
+      if (ts.isParenthesizedExpression(expression) || ts.isAsExpression(expression) || ts.isSatisfiesExpression(expression)) return carries(expression.expression, seen)
+      if (ts.isConditionalExpression(expression)) return carries(expression.whenTrue, seen) || carries(expression.whenFalse, seen)
+      if (ts.isBinaryExpression(expression)) return carries(expression.left, seen) || carries(expression.right, seen)
+      if (ts.isArrayLiteralExpression(expression)) return expression.elements.some((element) => carries(element, seen))
+      if (ts.isIdentifier(expression)) {
+        if (seen.has(expression.text)) return false
+        seen.add(expression.text)
+        return assigned.has(expression.text) || (values.get(expression.text) ?? []).some((value) => carries(value, seen))
+      }
+      if (!ts.isObjectLiteralExpression(expression)) return false
+      return expression.properties.some((property) => {
+        if (ts.isSpreadAssignment(property)) return carries(property.expression, seen)
+        return property.name !== undefined && (ts.isIdentifier(property.name) || ts.isStringLiteralLike(property.name)) && property.name.text === 'carousel_copy'
+      })
+    }
+    return updates.some((argument) => carries(argument, new Set()))
+  }
+
+  it('the scan sees a patch however it is held (self-check)', () => {
+    const write = (code: string) => codeWritesCarouselCopy(code, 'a.ts')
+    expect(write('client.from("t").update({ carousel_copy: next })')).toBe(true)
+    expect(write('const patch = { a: 1, carousel_copy: next }; client.from("t").update(patch)')).toBe(true)
+    expect(write('const patch: Row = { a: 1 }; if (x) patch.carousel_copy = next; client.from("t").update(patch)')).toBe(true)
+    expect(write('const patch = {}; patch["carousel_copy"] = next; client.from("t").upsert(patch as never)')).toBe(true)
+    expect(write('const extra = { carousel_copy }; client.from("t").update({ a: 1, ...(x ? extra : {}) })')).toBe(true)
+    expect(write('let patch; patch = { carousel_copy: next }; client.from("t").update(patch)')).toBe(true)
+    expect(write('const row = { carousel_copy: x }; client.from("t").update({ a: 1 }); client.from("t").insert(row)')).toBe(false)
+  })
+
   it('updates an existing row only through writeCarouselCopy', () => {
-    const direct = sources(path.join(ROOT, 'src')).filter((file) =>
-      /\.update\(\s*\{[^}]*\bcarousel_copy\b/.test(readFileSync(file, 'utf8')))
+    const direct = sources(path.join(ROOT, 'src')).filter(writesCarouselCopy)
     expect(direct.map((file) => path.relative(ROOT, file))).toEqual(['src/lib/content/write-carousel-copy.ts'])
   })
 

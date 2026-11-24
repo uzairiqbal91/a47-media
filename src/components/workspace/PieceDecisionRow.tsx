@@ -43,6 +43,7 @@ export function PieceDecisionRow({
   onRequestReject,
   onTakenBack,
   saveFirst,
+  confirmLeave = () => true,
 }: {
   detail: { id: string; reviewStatus: string; regulated?: boolean }
   workspaceId: string
@@ -52,6 +53,8 @@ export function PieceDecisionRow({
   onTakenBack?: () => void
   /** ENG-2325 — present while a caption edit is unsaved: saved first, and approved only if that worked. */
   saveFirst?: SaveFirst
+  /** ENG-2325 — asks before unsaved edits are left behind by the compliance link. */
+  confirmLeave?: () => boolean
 }) {
   const isPhone = useIsPhoneViewport()
   const [approving, setApproving] = useState(false)
@@ -84,6 +87,7 @@ export function PieceDecisionRow({
         <p>Approval for this client happens through the compliance gate.</p>
         <Link
           href={`/dashboard/clients/${workspaceId}/approvals`}
+          onClick={(event) => { if (!confirmLeave()) event.preventDefault() }}
           className="font-semibold text-foreground underline underline-offset-2"
         >
           Open compliance approvals

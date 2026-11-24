@@ -10,7 +10,7 @@ import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { PhoneDecisionBar } from './PhoneDecisionBar'
 import { PieceDecisionRow } from './PieceDecisionRow'
-import { CaptionBlock, useCaptionEditor, type CaptionEditor } from './caption-editor'
+import { CaptionBlock, LostCaptionDraft, useCaptionEditor, type CaptionEditor } from './caption-editor'
 import { PieceSources } from './PieceSources'
 import { SlideshowButton } from './SlideshowButton'
 import { VideoCarouselButton } from './VideoCarouselButton'
@@ -526,15 +526,23 @@ export function ContentDetailPanel({
   })
   const captionEditable = Boolean(detail) && canEditCaption(detail as ContentDetail, canReview, viewOnly)
   const captionDirty = captionEditable && captionEditor.dirty
-  const unsavedEdits = editDirty || captionDirty
+  // The piece was posted, rejected or published while the caption was being typed: the words stay, to copy.
+  const lostCaptionDraft = !captionEditable && !viewOnly && captionEditor.dirty ? captionEditor.draft : null
+  const unsavedEdits = editDirty || captionEditor.dirty
+  const confirmLeave = () => !unsavedEdits || window.confirm('Discard your unsaved edits?')
 
   useEffect(() => setEditDirty(false), [contentOutputId])
   useEffect(() => setApproveBlockedReason(undefined), [contentOutputId])
 
   function handleClose() {
-    if (unsavedEdits && !window.confirm('Discard your unsaved edits?')) return
+    if (!confirmLeave()) return
     onClose()
   }
+
+  // Rejecting closes the piece, so it asks first, as Back does.
+  const requestReject = onRequestReject
+    ? (id: string) => { if (confirmLeave()) onRequestReject(id) }
+    : undefined
 
   // Mirror the server's answer locally so the panel's own "waiting for a decision" line clears
   // immediately, and tell the feed so its card agrees.
@@ -689,7 +697,7 @@ export function ContentDetailPanel({
           chatLinks={detail.chatLinks}
           workspaceId={workspaceId}
           pieceId={detail.id}
-          confirmLeave={() => !unsavedEdits || window.confirm('Discard your unsaved edits?')}
+          confirmLeave={confirmLeave}
         />
       )}
 
@@ -726,13 +734,16 @@ export function ContentDetailPanel({
             onApproved={handleApproved}
             onTakenBack={viewOnly ? undefined : handleTakenBack}
             onRefresh={refreshDetail}
-            onRequestReject={onRequestReject}
+            onRequestReject={requestReject}
             onApproveBlockedReasonChange={setApproveBlockedReason}
             canReview={canReview}
             viewOnly={viewOnly}
             previewVariantId={searchParams?.get('variant') ?? null}
             captionEditor={captionEditable ? captionEditor : undefined}
             onCaptionSaved={refreshContentLog}
+            lostCaptionDraft={lostCaptionDraft}
+            onDismissLostCaption={captionEditor.cancel}
+            confirmLeave={confirmLeave}
           />
         )}
       </div>
@@ -747,7 +758,8 @@ export function ContentDetailPanel({
             approveBlockedReason ?? (detailPicturesPending ? ARTICLE_PICTURES_APPROVE_WAIT : undefined)
           }
           onApproved={handleApproved}
-          onRequestReject={onRequestReject}
+          onRequestReject={requestReject}
+          confirmLeave={confirmLeave}
           saveFirst={captionDirty ? captionEditor.save : undefined}
         />
       )}
@@ -770,6 +782,9 @@ function DetailBody({
   previewVariantId = null,
   captionEditor,
   onCaptionSaved,
+  lostCaptionDraft = null,
+  onDismissLostCaption,
+  confirmLeave,
 }: {
   detail: ContentDetail
   workspaceId: string
@@ -794,6 +809,10 @@ function DetailBody({
   /** ENG-2325 — present when this viewer may edit the caption. */
   captionEditor?: CaptionEditor
   onCaptionSaved?: () => void
+  /** ENG-2325 — words typed into a caption that can no longer be edited. Shown to copy. */
+  lostCaptionDraft?: string | null
+  onDismissLostCaption?: () => void
+  confirmLeave?: () => boolean
 }) {
   const [editing, setEditing] = useState(false)
   // A different article in the same panel always exits edit mode (and clears the dirty guard).
@@ -852,6 +871,7 @@ function DetailBody({
     return (
       <>
       <ReviewChecksNotice lessonCheck={detail.lessonCheck} approvedAutomatically={detail.approvedAutomatically} />
+      {lostCaptionDraft !== null && <LostCaptionDraft text={lostCaptionDraft} onDismiss={onDismissLostCaption} />}
       <CarouselDetail
         contentId={detail.id}
         workspaceId={workspaceId}
@@ -899,6 +919,7 @@ function DetailBody({
               onRequestReject={onRequestReject}
               onTakenBack={onTakenBack}
               saveFirst={captionEditor?.dirty ? captionEditor.save : undefined}
+              confirmLeave={confirmLeave}
             />
           ) : undefined
         }
