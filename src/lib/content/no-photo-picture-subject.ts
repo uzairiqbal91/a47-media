@@ -24,6 +24,14 @@ export const NO_PHOTO_NO_INVENTED_WRITING = 'NO INVENTED WRITING: no headlines, 
 export const NO_PHOTO_STORY_SUBJECT_SHORT = 'another view of the named product, vehicle, object, building, place or scene its words are about (a detail, a part, its interior or another angle), or another named thing its words mention (no people, no invented writing)'
 
 /**
+ * ENG-2241 — a subject that is mostly words, figures or a screen ("calendar showing dates"): it paints words the
+ * slide does not have, so it is planned again, and never given to a redraw.
+ */
+export function subjectIsWriting(subject: string): boolean {
+  return /\b(?:calendars?|charts?|graphs?|checklists?|screens?|screenshots?|interfaces?|webpages?|websites?|profile pages?|posters?|signs?|signage)\b/i.test(subject)
+}
+
+/**
  * A review note, never a hold: a photographic-style AI picture shows a real-looking named place or a thing's own
  * mark, so a reviewer knows it is not a real photo of it ("AI picture of a named product or place").
  */

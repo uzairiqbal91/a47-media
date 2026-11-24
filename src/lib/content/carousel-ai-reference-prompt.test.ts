@@ -1704,9 +1704,9 @@ describe('ENG-1579 (production 6ef34692, 23 Oct: six repaints side by side all d
       siblingTargets: ['a brass gavel', 'a sukuk certificate'],
       target: 'a calculator beside a ledger',
     })
-    expect(note).toBe('LAST WORD ON THIS SLIDE\'S PICTURE: other slides of this carousel already show stacks of gold coins. Other slides being repainted now will show a brass gavel; a sukuk certificate. Do not draw any of these, or anything close to them (the same object, material or scene in another form). Draw this instead: a calculator beside a ledger.')
+    expect(note).toBe('LAST WORD ON THIS SLIDE\'S PICTURE: other slides of this carousel already show stacks of gold coins. Other slides being repainted now will show a brass gavel; a sukuk certificate. Do not draw any of these, or anything close to them (the same object, material or scene in another form). Draw this instead: a calculator beside a ledger. Fill the picture with that: a part, material or tool is shown close up, without the whole thing it belongs to. Give it a setting of its own: never the DECK ANCHOR\'s background, table, room or view, or another slide\'s.')
     // A target alone is still said last.
-    expect(repeatRepaintClosingNote({ target: 'a brass gavel' })).toBe('LAST WORD ON THIS SLIDE\'S PICTURE: Draw this instead: a brass gavel.')
+    expect(repeatRepaintClosingNote({ target: 'a brass gavel' })).toBe('LAST WORD ON THIS SLIDE\'S PICTURE: Draw this instead: a brass gavel. Fill the picture with that: a part, material or tool is shown close up, without the whole thing it belongs to. Give it a setting of its own: never the DECK ANCHOR\'s background, table, room or view, or another slide\'s.')
   })
 
   it('the mid-prompt rule carries the target and the other repaints\' targets', () => {
@@ -1714,6 +1714,28 @@ describe('ENG-1579 (production 6ef34692, 23 Oct: six repaints side by side all d
     expect(rule).toContain('- OTHER SLIDES BEING REPAINTED NOW WILL SHOW: a brass gavel. This slide\'s picture is none of those either.')
     expect(rule).toContain('- DRAW THIS INSTEAD: a sukuk certificate. It fits this slide\'s words and no other slide shows it.')
     expect(pictureSubjectRule({ own: 'x', cover: { headline: 'y', subjects: [] }, stylePicture: true })).not.toContain('DRAW THIS INSTEAD')
+  })
+
+  it('ENG-2241 (production 0d1b14c2: "POUR into the waiting bowl" kept the bowl over its target) — an assigned subject leads the rule: the words no longer choose the picture', () => {
+    const subject = { own: 'POUR into the waiting bowl', cover: { headline: 'Your first bowl', subjects: [] }, register: 'photographic' as const }
+    for (const stylePicture of [true, undefined]) {
+      for (const assigned of [{ target: 'an iron kettle spout' }, { planned: 'an iron kettle spout' }]) {
+        const rule = pictureSubjectRule({ ...subject, stylePicture, ...assigned })
+        expect(rule).toContain('picture shows an iron kettle spout, chosen for its words (POUR into the waiting bowl); paint that, and not the other things those words name. No people, no invented writing.')
+        expect(rule).not.toContain('Picture the real product')
+      }
+    }
+    // A redraw's own target wins over the plan that repeated; with neither, the words choose, as before.
+    expect(pictureSubjectRule({ ...subject, stylePicture: true, planned: 'the bowl', target: 'a kettle' })).toContain('picture shows a kettle, chosen')
+    expect(pictureSubjectRule({ ...subject, stylePicture: true })).toContain('shows what THIS slide\'s copy is about: POUR into the waiting bowl. Picture the real product')
+    expect(pictureSubjectRule({ ...subject, stylePicture: false, planned: 'a kettle' })).not.toContain('a kettle')
+  })
+
+  it('ENG-2241 (production 606d785f, 71a3c23b: "calendar showing dates" painted dates the slide does not have, and was put back) — a subject that is mostly writing is no target', async () => {
+    const { assignRepaintTargets } = await import('./carousel-ai-reference-prompt')
+    const suggestions = ['calendar showing dates', 'shoe sizing chart', 'System testing interface', 'the phone screen showing the profile page', 'a brass key']
+      .map((subject, at) => ({ position: at + 2, subject }))
+    expect([...assignRepaintTargets({ positions: [2, 3, 4, 5, 6], suggestions, pictures: [] })]).toEqual([[6, 'a brass key']])
   })
 
   it('two subjects clash on what the picture IS, not on how it is shown', async () => {

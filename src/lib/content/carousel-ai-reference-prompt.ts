@@ -1,4 +1,4 @@
-import { NO_PHOTO_NO_INVENTED_WRITING, NO_PHOTO_NO_PEOPLE, NO_PHOTO_STORY_SUBJECT, personLikenessNames, personLikenessRule } from '@/lib/content/no-photo-picture-subject'
+import { NO_PHOTO_NO_INVENTED_WRITING, NO_PHOTO_NO_PEOPLE, NO_PHOTO_STORY_SUBJECT, personLikenessNames, personLikenessRule, subjectIsWriting } from '@/lib/content/no-photo-picture-subject'
 import { aspectRatioLabel } from '@/lib/media/aspect-ratio-label'
 import type { BrandColorSource } from '@/lib/brand/brand-color-overrides'
 import type {
@@ -1407,6 +1407,8 @@ export interface CarouselPictureSubject {
    * cannot all settle on the same next-best thing.
    */
   target?: string
+  /** ENG-2241 — on a first paint: the subject the deck's picture plan gave this slide (`planCarouselPictures`). */
+  planned?: string
   /** ENG-1579 — what the OTHER repaints of the same round were told to draw: this one draws none of them. */
   siblingTargets?: string[]
 }
@@ -1473,11 +1475,17 @@ export function pictureSubjectRule(subject: CarouselPictureSubject): string {
     ...(subject.siblingTargets?.length ? [`- OTHER SLIDES BEING REPAINTED NOW WILL SHOW: ${subject.siblingTargets.slice(0, 10).map((other) => subjectText(other, 80)).join('; ')}. This slide's picture is none of those either.`] : []),
     ...(subject.target ? [`- DRAW THIS INSTEAD: ${subjectText(subject.target, 120)}. It fits this slide's words and no other slide shows it.`] : []),
   ]
+  // ENG-2241 — with a subject assigned, the words no longer choose the picture: told both, the painter drew the thing
+  // the words name again (production 0d1b14c2: "POUR into the waiting bowl" kept the bowl over its target).
+  const assigned = subject.target ?? subject.planned
+  const shows = assigned
+    ? `shows ${subjectText(assigned, 140)}, chosen for its words (${subject.own}); paint that, and not the other things those words name.${subject.register === 'photographic' ? ' No people, no invented writing.' : ''}`
+    : `shows what THIS slide's copy is about: ${subject.own}. ${choose}`
   if (subject.stylePicture === undefined) {
     // Unknown is not "a picture": whether this slide has one is STYLE's to say.
     return [
       'PICTURE SUBJECT — THIS SLIDE\'S OWN:',
-      `- If this slide's STYLE reference shows a picture, this slide's picture shows what THIS slide's copy is about: ${subject.own}. ${choose} If STYLE shows no picture, this slide has none: type, flat colour and shapes, as STYLE is.`,
+      `- If this slide's STYLE reference shows a picture, this slide's picture ${shows} If STYLE shows no picture, this slide has none: type, flat colour and shapes, as STYLE is.`,
       `- ${coverPicture} Any picture on this slide is a DIFFERENT subject: never the cover's building, object, place or scene, and never its view or composition, redrawn, recoloured or reframed.`,
       ...avoidLines,
       '- The DECK ANCHOR gives type, palette and spacing only. Its picture and decorations are the cover\'s own and are not repeated on any other slide.',
@@ -1485,7 +1493,7 @@ export function pictureSubjectRule(subject: CarouselPictureSubject): string {
   }
   return [
     'PICTURE SUBJECT — THIS SLIDE\'S OWN:',
-    `- This slide's picture shows what THIS slide's copy is about: ${subject.own}. ${choose}`,
+    `- This slide's picture ${shows}`,
     `- ${coverPicture} This slide's picture is a DIFFERENT subject: never the cover's building, object, place or scene, and never its view or composition, redrawn, recoloured or reframed.`,
     ...avoidLines,
     '- The DECK ANCHOR gives type, palette and spacing only. Its picture and decorations are the cover\'s own and are not repeated on any other slide.',
@@ -1536,16 +1544,24 @@ export function pictureNoteClosingNote(note: string): string {
 }
 
 /**
+ * ENG-2241 (production 22–24 Nov: a matcha deck's bowl, a candle deck's terrace and a bottle deck's mountain lake
+ * came back behind every slide's own subject) — a slide's picture shows its subject and nothing of the others'.
+ */
+const PICTURE_SHOWS_ONLY_ITS_SUBJECT = 'Fill the picture with that: a part, material or tool is shown close up, without the whole thing it belongs to. Give it a setting of its own: never the DECK ANCHOR\'s background, table, room or view, or another slide\'s.'
+
+/**
  * ENG-2241 — the last word on a first paint whose picture was planned with the deck's others
  * (`planCarouselPictures`): its own subject, and what the other slides show, so slides painting side by
  * side never all draw the same building.
  */
-export function plannedPictureClosingNote(subject: string, others: readonly string[]): string {
+export function plannedPictureClosingNote(subject: string, others: readonly string[], options: { photographic?: boolean } = {}): string {
   const elsewhere = [...new Set(others.map((other) => subjectText(other, 80)).filter(Boolean))].slice(0, 10)
   return [
     `THIS SLIDE'S PICTURE: where STYLE shows a picture, it shows ${subjectText(subject, 140)}, so that no two slides of this carousel show the same thing.`,
     ...(elsewhere.length ? [`The other slides show ${elsewhere.join('; ')}: this picture is none of those, and not the same building, product or place seen another way.`] : []),
-    'No people and no invented writing in it. Keep this slide\'s words, typefaces and layout as STYLE sets them.',
+    PICTURE_SHOWS_ONLY_ITS_SUBJECT,
+    // A drawn picture may show anonymous people where its own rules allow them; a photographic one shows none.
+    `${options.photographic === false ? 'No recognisable person' : 'No people'} and no invented writing in it. Keep this slide's words, typefaces and layout as STYLE sets them.`,
   ].join(' ')
 }
 
@@ -1562,7 +1578,7 @@ export function repeatRepaintClosingNote(subject: Pick<CarouselPictureSubject, '
     ...(coming.length ? [`Other slides being repainted now will show ${coming.join('; ')}.`] : []),
   ]
   const draw = subject.target
-    ? `Draw this instead: ${subjectText(subject.target, 120)}.`
+    ? `Draw this instead: ${subjectText(subject.target, 120)}. ${PICTURE_SHOWS_ONLY_ITS_SUBJECT}`
     : 'Draw one clearly different subject that fits this slide\'s own words.'
   if (lines.length === 0) return subject.target ? `LAST WORD ON THIS SLIDE'S PICTURE: ${draw}` : undefined
   return `LAST WORD ON THIS SLIDE'S PICTURE: ${lines.join(' ')} Do not draw any of these, or anything close to them (the same object, material or scene in another form). ${draw}`
@@ -1606,7 +1622,9 @@ export function assignRepaintTargets(params: {
   const targets = new Map<number, string>()
   for (const position of [...params.positions].sort((a, b) => a - b)) {
     const subject = params.suggestions.find((entry) => entry.position === position)?.subject.trim()
-    if (!subject) continue
+    // ENG-2241 — a subject that is mostly writing ("calendar showing dates") paints words the slide does not have, and
+    // the redraw is put back for them (production 606d785f, 71a3c23b, 7ad3665b): planned afresh instead.
+    if (!subject || subjectIsWriting(subject)) continue
     const taken = [
       ...params.pictures.filter((picture) => picture.position !== position).map((picture) => picture.shows),
       ...targets.values(),

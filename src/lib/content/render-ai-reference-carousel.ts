@@ -70,6 +70,8 @@ import {
   probeCarouselSlideMedia,
   photographicPictureFindings,
   probeCarouselSlideMediaAt,
+  repeatsWithoutPairs,
+  settleDisputedPictureRepeats,
   slideMediaIsPicture,
   styleSetDrawnByPage,
   type CarouselPictureRepeats,
@@ -593,6 +595,11 @@ const PICTURE_PLAN_WAIT_MS = 10_000
 /** ENG-1501 — the deck's repeat check: its ceiling, and the least time worth starting it with. */
 const PICTURE_REPEAT_CHECK_TIMEOUT_MS = 45_000
 const PICTURE_REPEAT_CHECK_MIN_MS = 20_000
+/** ENG-2241 — the tie-break on a pair two looks disagree about (13–25 s measured), and the least time worth it. */
+const PICTURE_REPEAT_TIEBREAK_TIMEOUT_MS = 30_000
+const PICTURE_REPEAT_TIEBREAK_MIN_MS = 20_000
+/** ENG-2241 — how long a round of redraws waits for the subjects the check did not give. */
+const REPAINT_PLAN_TIMEOUT_MS = 8_000
 /** ENG-1501 — the least slide time a repeat repaint starts with (a paint and its own checks). */
 const PICTURE_REPEAT_REPAINT_MIN_MS = 75_000
 /**
@@ -3664,9 +3671,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       // ENG-2231 PR B review — a note naming a person every model refused is no longer the slide's picture.
       const slideNote = usableSlideNote(slide)
       const unanchoredNote = paintedOwnPicture && !ownPicture ? slideNote : undefined
-      // ENG-2241 — a photographic first paint of its own picture is told the subject planned for it and the
-      // others' (a repeat repaint has its own brief; an operator's picture note wins over any plan).
-      const planned = photographic && paintedOwnPicture && !repeatRepaints.has(index) && picturePlan && picturePlanAsked.has(slide.position)
+      // ENG-2241 — a first paint of its own picture, photographic or drawn, is told the subject planned for it and
+      // the others' (a repeat repaint has its own brief; an operator's picture note wins over any plan).
+      const planned = paintedOwnPicture && !repeatRepaints.has(index) && picturePlan && picturePlanAsked.has(slide.position)
         ? await within(picturePlan, PICTURE_PLAN_WAIT_MS)
         : null
       const plannedSubject = planned?.bySlide.get(slide.position)
@@ -3683,6 +3690,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           // Its own STYLE shows no picture (read, not unknown): it gets none.
           ...(reference && reference.status !== 'unavailable' ? { stylePicture: slideMediaIsPicture(reference) } : {}),
           ...(photographic ? { register: 'photographic' as const } : {}),
+          ...(plannedSubject ? { planned: plannedSubject } : {}),
           ...repeatRepaints.get(index),
           // ENG-2061 — the operator's picture note is what this slide's picture shows, when no photo did.
           ...(slideNote ? { target: slideNote } : {}),
@@ -3696,7 +3704,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       if ((paintedOwnPicture && pictureSubject?.stylePicture !== false) || aiStoryPicture) {
         aiPictureSlides.add(index)
         // Repainted under the anchor, a story-picture slide paints its own picture and is told its subject.
-        if (pictureSubject || (aiStoryPicture && manifest !== baseManifest)) ownPictureSlides.add(index)
+        // ENG-2241 (production: 30 slides in 17 days skipped `not_anchored`) — so is one with no painted cover: its
+        // redraw's last word names its subject. Never a slide showing a real person's likeness (it would lose them).
+        if (pictureSubject || (aiStoryPicture && manifest !== baseManifest) || !personLikenessOf(slide.asset)) ownPictureSlides.add(index)
       }
       // An artwork slide (no photo passed the desk) keeps ENG-889's figure ban for a CONFIRMED person.
       // ENG-1358 — in the photographic register, a photo-style picture of a thing instead.
@@ -3918,7 +3928,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           ? [lookNote, END_CARD_SET_ENDING_CLOSING_NOTE].filter(Boolean).join('\n\n')
           : lookNote
         // ENG-1579 — a repeat repaint is told, last, the subjects it must not draw.
-        const repeatNote = pictureSubject && repeatRepaints.has(index) && !noPicture ? repeatRepaintClosingNote(pictureSubject) : undefined
+        // ENG-2241 — with no deck anchor there is no subject rule (`pictureSubject`): its brief alone says it.
+        const repeatBrief = repeatRepaints.get(index)
+        const repeatNote = repeatBrief && !noPicture && (pictureSubject || paintedOwnPicture) ? repeatRepaintClosingNote(pictureSubject ?? repeatBrief) : undefined
         // ENG-1822 — the last word on a slide repainted because its lettering left the deck's typeface.
         const typeRepaint = typeRepaints.get(index)
         const typeNote = typeRepaint ? typefaceRepaintClosingNote(typeRepaint.note) : undefined
@@ -3930,7 +3942,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         const typeSizeNote = typeSize ? typeSizeRepaintClosingNote(typeSize.targetCapPx, typeSize.measuredCapPx) : undefined
         const legibleNote = legibleWords?.length && !typeSize ? legibilityRepaintClosingNote(legibleWords) : undefined
         const noteNote = unanchoredNote && !window ? pictureNoteClosingNote(unanchoredNote) : undefined
-        const planNote = plannedSubject && !window && !noPicture ? plannedPictureClosingNote(plannedSubject, plannedOthers) : undefined
+        const planNote = plannedSubject && !window && !noPicture ? plannedPictureClosingNote(plannedSubject, plannedOthers, { photographic }) : undefined
         // ENG-2233 PR B — a requested sketch of a real person, carried as CONTENT, stays a drawing.
         const sketchNote = !window && slide.asset?.reasonCodes?.includes(REQUESTED_PERSON_SKETCH_CODE) ? PERSON_SKETCH_KEEP_DRAWN_CLOSING_NOTE : undefined
         // ENG-2231 — a likeness carried as CONTENT keeps the person as it shows them (the desk's artwork slide
@@ -6225,6 +6237,40 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       const positionOf = (index: number) => context.input.slides[index].position
       /** The slides whose repaint shipped in place of their first paint. */
       const kept = new Set<number>()
+      /** ENG-2241 — repainted, but put back for a new review problem (a target full of words, say): worth one more try. */
+      const notKept = new Set<number>()
+      // Only a painted picture of a slide's own is ever flagged: a real photo is never the repeat.
+      const flaggable = (index: number) => index > 0 && aiPictureSlides.has(index)
+      /** ENG-2241 — every look so far: the pixels it saw, and the pairs it said repeat. */
+      const looks: Array<{ pngs: Map<number, Buffer>; pairs: Set<string> }> = []
+      const pairsOf = (positions: readonly number[]) => [...positions].sort((a, b) => a - b)
+        .flatMap((a, at, sorted) => sorted.slice(at + 1).map((b): [number, number] => [a, b]))
+      /**
+       * ENG-2241 — a look after a redraw that flags two slides nobody touched, which the look before had cleared,
+       * contradicts it on the very same pictures: a third look settles it (`settleDisputedPictureRepeats`). With no
+       * time for one, or none to be had, the flag stands.
+       */
+      const settleDisputes = async (
+        check: Extract<CarouselPictureRepeats, { status: 'checked' }>,
+        shown: Array<{ position: number; png: Buffer }>,
+      ): Promise<Extract<CarouselPictureRepeats, { status: 'checked' }>> => {
+        const pngAt = new Map(shown.map((slide) => [slide.position, slide.png]))
+        const aiPicture = (position: number) => flaggable(context.input.slides.findIndex((slide) => slide.position === position))
+        const disputed = [...new Map(check.repeats.flatMap((group) => pairsOf(group.positions)).map((pair) => [pair.join(','), pair])).values()]
+          .filter(([a, b]) => {
+            if (!aiPicture(a) && !aiPicture(b)) return false
+            const before = [...looks].reverse().find((look) => look.pngs.get(a) === pngAt.get(a) && look.pngs.get(b) === pngAt.get(b))
+            return Boolean(before) && !before!.pairs.has(`${a},${b}`)
+          })
+        if (disputed.length === 0) return check
+        const timeoutMs = carouselAiSlideBudgetMs({ planBudgetMs: PICTURE_REPEAT_TIEBREAK_TIMEOUT_MS, deadlineAt: params.deadlineAt })
+        if (timeoutMs < PICTURE_REPEAT_TIEBREAK_MIN_MS) return check
+        const verdict = await settleDisputedPictureRepeats(shown, disputed, { timeoutMs })
+        if (verdict.status !== 'checked') return check
+        const upheld = new Set(verdict.same.map((pair) => pair.join(',')))
+        const dismissed = disputed.filter((pair) => !upheld.has(pair.join(',')))
+        return { ...check, repeats: repeatsWithoutPairs(check.repeats, dismissed), disputed: { dismissed, upheld: verdict.same } }
+      }
       const checkShipped = async (): Promise<CarouselPictureRepeats> => {
         const timeoutMs = carouselAiSlideBudgetMs({ planBudgetMs: PICTURE_REPEAT_CHECK_TIMEOUT_MS, deadlineAt: params.deadlineAt })
         if (timeoutMs < PICTURE_REPEAT_CHECK_MIN_MS) return { status: 'unavailable', reason: 'no time left before the deadline' }
@@ -6234,7 +6280,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           .map(([index, png]) => ({ position: positionOf(index), png }))
         // ENG-1579 — a photographic slide's new subject is a thing (ENG-1358): the check suggests one.
         const thingsOnly = [...aiPictureSlides].some((index) => photographicSlides.has(index))
-        return findRepeatedCarouselPictures(shown, { timeoutMs, typeCheck: true, ...(thingsOnly ? { thingsOnly } : {}) })
+        const check = await findRepeatedCarouselPictures(shown, { timeoutMs, typeCheck: true, ...(thingsOnly ? { thingsOnly } : {}) })
+        if (check.status !== 'checked') return check
+        const settled = await settleDisputes(check, shown)
+        looks.push({ pngs: new Map(shown.map((slide) => [slide.position, slide.png])), pairs: new Set(settled.repeats.flatMap((group) => pairsOf(group.positions)).map(([a, b]) => `${a},${b}`)) })
+        return settled
       }
       /** Per repeated slide, what the slides it repeats show; the keeper of each group is left out. */
       const repeatedSlides = (check: CarouselPictureRepeats) => {
@@ -6244,8 +6294,6 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           const indexes = group.positions
             .map((position) => context.input.slides.findIndex((slide) => slide.position === position))
             .filter((index) => index >= 0)
-          // Only a painted picture of a slide's own is ever flagged: a real photo is never the repeat.
-          const flaggable = (index: number) => index > 0 && aiPictureSlides.has(index)
           // ENG-1579 (production 6ef34692: slide 8's repaint drew slide 7's papers, and slide 7 — never
           // repainted — was flagged) — a slide still showing its first paint keeps it over a repaint that
           // came to look like it: the repaint is the newcomer, and the one repainted again.
@@ -6288,9 +6336,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         .sort((a, b) => a - b)
       const repaintBudgetMs = carouselAiSlideBudgetMs({ planBudgetMs: slidePlan?.budgetMs ?? 0, deadlineAt: params.deadlineAt })
       const repainted: Array<Record<string, unknown>> = []
-      // Found, but painted without the cover to steer by: there is no subject rule to tell its repaint.
+      // Found, but never redrawn: the operator named its picture, or (with no painted cover) it shows a person's likeness.
       for (const index of new Set([...firstRepeats.keys(), ...firstOffCopy.keys()])) {
-        if (!toRepaint.includes(index)) repainted.push({ position: positionOf(index), status: 'skipped', reason: 'not_anchored' })
+        if (!toRepaint.includes(index)) repainted.push({ position: positionOf(index), status: 'skipped', reason: slideNotes.has(positionOf(index)) ? 'picture_note' : 'person_likeness' })
       }
       let final = first
       /** ENG-1579 — the check after round 1, kept when a round 2 runs (its own check may not). */
@@ -6300,6 +6348,40 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         repainted.push(...toRepaint.map((index) => ({ position: positionOf(index), status: 'skipped', reason: 'no_time_left', left_ms: repaintBudgetMs })))
       } else if (toRepaint.length > 0) {
         const templateBefore = models.has('html')
+        /**
+         * ENG-2241 — every redraw is told ONE subject to draw. Production, 8–25 Nov: of the first redraws that had
+         * one, 130 of 140 cleared the repeat; of those without, 16 of 50 (the check's suggestion was dropped
+         * because it shared a word with another slide's picture, as nearly every one does on a product deck, and
+         * the painter drew the same thing again). A slide left without a usable suggestion is planned with the
+         * others', clear of what every other slide shows and of what it already tried.
+         */
+        const repaintTargets = async (positions: number[], check: Extract<CarouselPictureRepeats, { status: 'checked' }>): Promise<Map<number, string>> => {
+          const targets = assignRepaintTargets({ positions, suggestions: check.instead ?? [], pictures: check.pictures })
+          const missing = positions.filter((position) => !targets.has(position))
+          if (missing.length === 0) return targets
+          const budgetMs = Math.min(REPAINT_PLAN_TIMEOUT_MS, carouselAiSlideBudgetMs({ planBudgetMs: REPAINT_PLAN_TIMEOUT_MS, deadlineAt: params.deadlineAt }))
+          const slides = context.input.slides
+          const at = (position: number) => slides.findIndex((slide) => slide.position === position)
+          const planned = await planCarouselPictures({
+            articleTitle: context.articleTitle ?? slides[0]?.headline ?? '',
+            slides: slides.map((slide) => ({ position: slide.position, headline: slide.headline, ...(slide.body ? { body: slide.body } : {}) })),
+            plan: missing,
+            shown: [
+              ...check.pictures.filter((picture) => !positions.includes(picture.position)),
+              ...[...targets].map(([position, subject]) => ({ position, shows: subject })),
+            ],
+            tried: missing.flatMap((position) => [
+              ...check.pictures.filter((picture) => picture.position === position).map((picture) => ({ position, showed: picture.shows })),
+              ...(repeatRepaints.get(at(position))?.target ? [{ position, showed: repeatRepaints.get(at(position))!.target! }] : []),
+            ]),
+            ...(missing.some((position) => slides[at(position)]?.endCard) ? { closing: missing.filter((position) => slides[at(position)]?.endCard) } : {}),
+            ...(missing.some((position) => !photographicSlides.has(at(position)) && !slides[at(position)]?.endCard) ? { drawn: missing.filter((position) => !photographicSlides.has(at(position)) && !slides[at(position)]?.endCard) } : {}),
+            timeoutMs: budgetMs,
+            attribution: paintAttribution,
+          }).catch(() => null)
+          for (const [position, subject] of planned?.bySlide ?? []) if (missing.includes(position)) targets.set(position, subject)
+          return targets
+        }
         /** One round of repaints, told what `check` found; a repaint not kept leaves the slide as it was. */
         const repaintRound = async (indexes: number[], check: CarouselPictureRepeats, round: 1 | 2): Promise<void> => {
           const roundRepeats = repeatedSlides(check)
@@ -6310,7 +6392,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           // draw, all drew documents) — each slide of the round gets its own target up front, unlike every
           // other slide's picture and every other target, and is told the others' targets.
           const targets = check.status === 'checked'
-            ? assignRepaintTargets({ positions: indexes.map(positionOf), suggestions: check.instead ?? [], pictures: check.pictures })
+            ? await repaintTargets(indexes.filter((index) => roundRepeats.has(index) || roundOffCopy.has(index)).map(positionOf), check)
             : new Map<number, string>()
           const roundTypeMismatch = typeMismatchSlides(check)
           for (const index of indexes) {
@@ -6371,6 +6453,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             urls[index] = previous.url
             slideMetadata[index] = previous.record
             if (previous.png) shippedSlidePngs.set(index, previous.png)
+            if (reason === 'new_problem') notKept.add(index)
             repainted.push({ position: positionOf(index), status: 'not_kept', reason, ...(target ? { target } : {}), ...roundTag })
           }))
         }
@@ -6408,7 +6491,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         // takes this round too, as its one repaint; and so does one whose lettering still left the deck's.
         const again = final.status === 'checked'
           ? [...new Set([...repeatedSlides(final).keys(), ...typeMismatchSlides(final).keys()])]
-            .filter((index) => repaintable(index, final) && !secondRepaints.has(index) && (kept.has(index) || !toRepaint.includes(index)))
+            .filter((index) => repaintable(index, final) && !secondRepaints.has(index) && (kept.has(index) || notKept.has(index) || !toRepaint.includes(index)))
             .sort((a, b) => a - b)
           : []
         if (again.length > 0) {
@@ -6448,7 +6531,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       const finalTypeMismatch = verdict ? typeMismatchSlides(verdict) : unchanged(firstTypeMismatch)
       for (const [index, mismatch] of finalTypeMismatch) flag(index, TYPEFACE_DIFFERS_FROM_COVER_CODE, { typeface_mismatch: mismatch })
       const checkRecord = (check: CarouselPictureRepeats) => check.status === 'checked'
-        ? { status: 'checked', repeats: check.repeats, ...(check.unrelated.length > 0 ? { unrelated: check.unrelated } : {}), ...(check.pictures.length > 0 ? { pictures: check.pictures } : {}), ...(check.typeMismatch?.length ? { type_mismatch: check.typeMismatch } : {}) }
+        ? { status: 'checked', repeats: check.repeats, ...(check.unrelated.length > 0 ? { unrelated: check.unrelated } : {}), ...(check.pictures.length > 0 ? { pictures: check.pictures } : {}), ...(check.typeMismatch?.length ? { type_mismatch: check.typeMismatch } : {}), ...(check.disputed ? { disputed: check.disputed } : {}) }
         : check
       pictureRepeatsRecord = {
         first: checkRecord(first),
@@ -6500,14 +6583,23 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       const slides = context.input.slides
       const showsRealPhoto = (index: number) => slides[index].asset?.assetType === 'real_photo'
         && photoPlans?.[index]?.mode !== 'artwork' && !textOnlyByRequest(slides[index])
-      const plan = slides.flatMap((slide, index) => index > 0 && !slide.endCard && !textOnlyByRequest(slide)
+      const drawnAt = (index: number) => noPhotoPictureRegister({ photoPolicy: context.photoPolicy, noIllustrations: context.noIllustrations, reasonCodes: slides[index].asset?.reasonCodes, styleSetDrawn: styleDrawnAt(index) }) !== 'photographic'
+      // Every slide painting a picture of its own, in its own register (a drawn one too). A closing slide with no
+      // STYLE reference of its own has only the cover to follow, and painted the cover's picture again (production
+      // c231cce6, a74899aa, 24bfed09); one painted from the set's own Ending keeps the Ending's picture.
+      const plan = slides.flatMap((slide, index) => index > 0 && !textOnlyByRequest(slide)
+        && !(slide.endCard && (manifests[index]?.endCard === 'cover' || ownStyleReferenceUrl(manifests[index])))
         && !showsRealPhoto(index) && slide.asset?.assetType !== 'ai_fallback'
         && photoPlans?.[index]?.mode !== 'window' && photoPlans?.[index]?.mode !== 'template'
         && !slideNotes.has(slide.position)
         // ENG-2231 — a likeness slide shows its person: never planned a "no people" subject.
         && !personLikenessOf(slide.asset)
-        && noPhotoPictureRegister({ photoPolicy: context.photoPolicy, noIllustrations: context.noIllustrations, reasonCodes: slide.asset?.reasonCodes, styleSetDrawn: styleDrawnAt(index) }) === 'photographic'
         ? [slide.position] : [])
+      const positionsWhere = (holds: (index: number) => boolean) => slides.flatMap((slide, index) => (plan.includes(slide.position) && holds(index) ? [slide.position] : []))
+      const closing = positionsWhere((index) => slides[index].endCard === true)
+      const drawn = positionsWhere((index) => !slides[index].endCard && drawnAt(index))
+      // A story picture made before the paint (production 606d785f): its subject is read off its words.
+      const made = slides.flatMap((slide) => (slide.asset?.assetType === 'ai_fallback' ? [slide.position] : []))
       // The matcher's rationale says what the photo shows; an operator's photo or a source-order fallback
       // carries stock words instead, and is left out.
       const describedByMatcher = (index: number) => !(slides[index].asset?.reasonCodes ?? []).some((code) => code === 'operator_supplied_photo' || code === 'source_order_fallback')
@@ -6522,6 +6614,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           slides: slides.map((slide) => ({ position: slide.position, headline: slide.headline, ...(slide.body ? { body: slide.body } : {}) })),
           plan,
           shown,
+          ...(made.length > 0 ? { made } : {}),
+          ...(closing.length > 0 ? { closing } : {}),
+          ...(drawn.length > 0 ? { drawn } : {}),
           // Under the slides' wait, so a plan that lands reaches every slide or none.
           timeoutMs: PICTURE_PLAN_WAIT_MS - 1_000,
           attribution: paintAttribution,
@@ -6533,6 +6628,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             ...(result.ms !== undefined ? { ms: result.ms } : {}),
             ...(result.bySlide.size > 0 ? { subjects: Object.fromEntries(result.bySlide) } : {}),
             ...(shown.length > 0 ? { shown } : {}),
+            ...(result.clashed ? { clashed: result.clashed, replanned: result.replanned ?? 0 } : {}),
             ...(result.error ? { error: result.error } : {}),
           }
         })
