@@ -170,10 +170,10 @@ export interface CarouselSlideAssetDecision {
   extraPhotos?: CarouselExtraPhoto[]
   /**
    * ENG-2326 — the slide's picture is the brand's own saved product photo (`brand-product-pictures.ts`): which saved
-   * photo, what it shows, why this slide, and the words printed on the product. The painter paints that product from
-   * it; a photo window, a template and an export place the photo itself.
+   * photo, what it shows, why this slide, and the words printed on the product. `use`: `reference` — the painter
+   * paints the product from it; `photo` — the photo itself is placed (a window, a real-photo deck, the layered page).
    */
-  brandProduct?: { assetId: string; product: string; why: string; labelWords?: string[] }
+  brandProduct?: { assetId: string; product: string; why: string; labelWords?: string[]; use: 'reference' | 'photo' }
 }
 
 /** ENG-1893 — one further photo of a several-panel slide (`CarouselSlideAssetDecision.extraPhotos`). */

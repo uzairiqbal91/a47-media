@@ -212,6 +212,7 @@ import {
   placedPhotoRecord,
   type CandidatePhotoMeasurement,
   type PhotoDeskRecord,
+  photoFitsWindow,
 } from '@/lib/content/carousel-photo-desk'
 import { runPhotoDeskSearch, type PhotoDeskSearchAgain } from '@/lib/content/carousel-photo-desk-search'
 import { slidePhotoRequestsFor } from '@/lib/content/carousel-slide-photo-request'
@@ -2516,6 +2517,8 @@ export async function loadHtmlCarouselContext(
     && [...photoRequests.values()].every((request) => request.kind === 'keep_photo')
     && (options.repaintOnly ?? []).some((position) => !photoRequests.has(position))
   const askingPhotoRequests = keptPhotoOnly ? 0 : photoRequests.size
+  // ENG-2326 — the deck's OWN ask for real photos, before a chat photo request on some of its slides is added.
+  const deckPhotoAsk = carouselPhotoAsk({ photoPolicy, noIllustrations, operatorPhotoCount: operatorPhotoRows.length })
   // ENG-1162 — a later search-again / own-photo ask outranks a stored illustrations-only intent.
   photoPolicy = photoPolicyAfterLatestAsk(photoPolicy, askingPhotoRequests)
   // ENG-761 — "illustrations only": no photo is tried (cited, web-found or the operator's), the
@@ -2844,12 +2847,14 @@ export async function loadHtmlCarouselContext(
       excerpt: source.excerpt,
     })),
   }
-  // ENG-2326 — a product brand with a saved product photo: which slides show its own product, asked while the photo
+  // ENG-2326 — a product brand with a saved product photo: which slides are about exactly that product, asked while the photo
   // search runs. Null (and no call) for every other workspace. A slide whose layout has no picture box is asked about
   // only where the painter paints it a picture anyway: a painted deck with no style set or example to follow.
   const paintsPicturesWithoutBox = options.prewarmPainterReferences !== undefined
     && styleReferenceAssetIds.length === 0 && adHocReferences.length === 0
-  const brandProductPromise = options.assetResolution === 'stored_only' || !workspaceId
+  // Never where the operator chose: an illustrations-only deck, a slide's own photo, note or search, chosen artwork.
+  // A real-photo deck takes the photo itself, so only on a layout with a picture box.
+  const brandProductPromise = options.assetResolution === 'stored_only' || !workspaceId || illustrationsOnly
     ? Promise.resolve(null)
     : (async () => {
         const photos = await loadBrandProductPhotos(serviceClient, workspaceId, styleReferenceAssetIds)
@@ -2863,13 +2868,10 @@ export async function loadHtmlCarouselContext(
           slides: slideDrafts
             .filter((slide) => slide.styleArchetypeRole !== 'close_cta'
               && (!repainted || repainted.has(slide.position))
-              && (paintsPicturesWithoutBox || referenceSlideHasPictureBox(styleProfile, slide)))
-            .map((slide) => ({
-              position: slide.position,
-              headline: slide.headline,
-              ...(slide.body ? { body: slide.body } : {}),
-              ...(slideSubjects.has(slide.position) ? { note: slideSubjects.get(slide.position) } : {}),
-            })),
+              && !photoRequests.has(slide.position) && !chosenArtwork.has(slide.position) && !textOnlyFor(slide.position)
+              && ((paintsPicturesWithoutBox && !deckPhotoAsk) || referenceSlideHasPictureBox(styleProfile, slide)))
+            .map((slide) => ({ position: slide.position, headline: slide.headline, ...(slide.body ? { body: slide.body } : {}) })),
+          ...(options.deadlineAt === undefined ? {} : { deadlineAt: options.deadlineAt }),
           attribution: runCostAttribution(runId, run as { client_workspace_id?: string | null; metadata?: unknown } | null),
         })
         return plan.status === 'no_product_photo' ? null : { photos, plan }
@@ -3640,32 +3642,51 @@ export async function loadHtmlCarouselContext(
     }))
   }
 
-  // ENG-2326 — a product brand's slides that show its own product take its saved photo, over any photo the search
-  // found (or kept from an earlier render); the operator's own photo for a slide still wins, and a slide showing a
-  // real person keeps that person. Every other found photo is checked: one that shows another company's product, or
-  // could not be checked, is left off, and the slide takes an AI picture as a slide with no photo does.
+  // ENG-2326 — a slide about exactly the product in a saved photo takes that photo, over any the search found. The
+  // operator's own photo and a slide showing a real person always win. The photo ITSELF (a photo window, a real-photo
+  // deck, the layered page) is placed on one slide of the deck at most, and only where it is big enough; a painted
+  // slide paints the product from it. A slide about the brand's own product that takes none is guarded: a found photo
+  // on it that shows another company's product (or could not be checked) is left off. Every other slide is as it was.
   const brandProduct = await brandProductPromise
   const brandProductAssets = new Map<number, ReturnType<typeof brandProductAsset>>()
   const droppedFoundPhotos = new Map<number, string>()
+  const guardedSlides = new Set<number>()
   let brandProductDeck: BrandProductDeck | undefined
   if (brandProduct) {
     const brandName = publicBrandName(baseTheme.brandName)
-    const operatorChose = (position: number): boolean => {
+    const keptForOperatorOrPerson = (position: number): boolean => {
       const candidate = realAssetsByPosition.has(position) ? assignmentByPosition.get(position)?.candidate : undefined
-      return Boolean(candidate && isOperatorPhotoCandidate(candidate) && candidate.kept !== true)
+      return Boolean(candidate && isOperatorPhotoCandidate(candidate))
+        || (requirementByPosition.get(position)?.personEntities?.length ?? 0) > 0
+        || likenessNamesFor(position).length > 0 || unconfirmedNoteNamesFor(position).length > 0
     }
-    const leftToOperatorOrPerson: number[] = []
-    for (const [position, entry] of brandProduct.plan.bySlide) {
-      if (operatorChose(position) || (requirementByPosition.get(position)?.personEntities?.length ?? 0) > 0
-        || likenessNamesFor(position).length > 0 || unconfirmedNoteNamesFor(position).length > 0) {
-        leftToOperatorOrPerson.push(position)
+    /** The photo itself would be on the slide, not a picture painted from it. */
+    const placesPhotoItself = (position: number): boolean => options.prewarmPainterReferences === undefined || deckPhotoAsk
+      || deskWindows?.get(position)?.photoSpot === true
+    const placedPhotos = new Set(options.keptPhotoUrls ?? [])
+    const notUsed: Array<{ position: number; why: string }> = []
+    for (const [position, entry] of [...brandProduct.plan.bySlide].sort(([a], [b]) => a - b)) {
+      if (keptForOperatorOrPerson(position)) {
+        notUsed.push({ position, why: 'the operator\'s photo or a real person' })
         continue
       }
-      brandProductAssets.set(position, brandProductAsset(entry))
+      const itself = placesPhotoItself(position)
+      const problem = !itself ? null
+        : placedPhotos.has(entry.photo.ref) ? 'the photo is on another slide'
+        : !photoFitsWindow(entry.photo, deskWindows?.get(position) ?? { width: CAROUSEL_RENDER_WIDTH, height: CAROUSEL_RENDER_HEIGHT }).pass ? 'the photo is too small for this slide'
+        : null
+      if (problem) {
+        notUsed.push({ position, why: problem })
+        guardedSlides.add(position)
+        continue
+      }
+      if (itself) placedPhotos.add(entry.photo.ref)
+      brandProductAssets.set(position, brandProductAsset(entry, itself ? 'photo' : 'reference'))
       realAssetsByPosition.delete(position)
       assignmentByPosition.delete(position)
     }
-    const found = [...realAssetsByPosition].filter(([position]) => !operatorChose(position)).flatMap(([position, placed]) => {
+    for (const position of brandProduct.plan.ownOther.keys()) if (!keptForOperatorOrPerson(position)) guardedSlides.add(position)
+    const found = [...realAssetsByPosition].filter(([position]) => guardedSlides.has(position)).flatMap(([position, placed]) => {
       const slide = slideDrafts.find((draft) => draft.position === position)
       return [placed.resolvedImageUrl, ...(placed.extraResolvedImageUrls ?? [])].flatMap((url) => {
         const bytes = url?.startsWith('data:') ? Buffer.from(url.slice(url.indexOf(',') + 1), 'base64') : undefined
@@ -3674,9 +3695,10 @@ export async function loadHtmlCarouselContext(
     })
     const check = await checkFoundPhotosForOtherProducts({
       brandName,
-      product: brandProduct.plan.product,
+      product: brandProduct.plan.products,
       photos: brandProduct.photos,
       found,
+      ...(options.deadlineAt === undefined ? {} : { deadlineAt: options.deadlineAt }),
       attribution: matcherAttribution,
     })
     for (const [position, why] of check.drop) {
@@ -3686,21 +3708,22 @@ export async function loadHtmlCarouselContext(
     }
     brandProductDeck = {
       brandName,
-      product: brandProduct.plan.product,
+      guarded: guardedSlides,
       record: {
         plan: brandProduct.plan.status,
         ...(brandProduct.plan.error ? { plan_error: brandProduct.plan.error } : {}),
-        product: brandProduct.plan.product,
+        products: brandProduct.plan.products,
         saved_photos: brandProduct.photos.map((photo) => photo.assetId),
         slides: [...brandProductAssets].map(([position, placed]) => ({ position, ...placed.asset.brandProduct })),
-        ...(leftToOperatorOrPerson.length > 0 ? { left_to_operator_or_person: leftToOperatorOrPerson } : {}),
+        ...(notUsed.length > 0 ? { not_used: notUsed } : {}),
+        ...(brandProduct.plan.ownOther.size > 0 ? { other_product_of_brand: [...brandProduct.plan.ownOther].map(([position, why]) => ({ position, why })) } : {}),
         found_photos: check.status,
         ...(check.error ? { found_photos_error: check.error } : {}),
         ...(droppedFoundPhotos.size > 0 ? { dropped: [...droppedFoundPhotos].map(([position, why]) => ({ position, why })) } : {}),
       },
     }
   }
-  const brandProductNote = brandProductDeck ? brandProductDeckNote(brandProductDeck) : undefined
+  const brandProductNoteFor = (position: number): string | undefined => (brandProductDeck && guardedSlides.has(position) ? brandProductDeckNote(brandProductDeck) : undefined)
 
   const photoSearch: CarouselPhotoSearchWindow = { startedAt: photoSearchStartedAt, endedAt: Date.now() }
   const uncoveredSlides = pictureSlideDrafts.filter((slide) => !realAssetsByPosition.has(slide.position) && !brandProductAssets.has(slide.position))
@@ -3778,8 +3801,7 @@ export async function loadHtmlCarouselContext(
   const candidateById = new Map(realImageCandidates.map((candidate) => [candidate.id, candidate]))
   // An operator's photo is placed as pixels on ONE slide; it is never handed to the painter as a
   // content reference for another, which would repaint its people onto a slide they were not given.
-  // ENG-2326 — nor, on a product brand's deck, is a found photo: nothing checked it for another company's product.
-  const contentReferencesByPosition = brandProductDeck ? new Map<number, string[]>() : selectContentReferenceUrls({
+  const contentReferencesByPosition = selectContentReferenceUrls({
     match: imageMatch,
     candidates: realImageCandidates.filter((candidate) => !isOperatorPhotoCandidate(candidate)),
     allowPeople: allowRealPeople,
@@ -3840,11 +3862,12 @@ export async function loadHtmlCarouselContext(
       deckNamesPeople,
       // ENG-857 — the picture keeps calm where this slide's text will actually sit.
       textBand: storyPictureTextBand(resolveCarouselReferenceEntry(styleProfile, slide)?.layout, slide),
-      ...(brandProductNote ? { brandProductNote } : {}),
+      ...(brandProductNoteFor(slide.position) ? { brandProductNote: brandProductNoteFor(slide.position) } : {}),
       // Never on a named-person slide: the only researched photo worth grounding on there would be
       // of the person, and that is a likeness the model must not be asked to reproduce.
       // ENG-2231 — nor on a likeness slide: its picture is the person, never another photo's scene.
-      contentReferenceUrls: requirement?.kind === 'named_person' || likenessNamesFor(slide.position).length > 0
+      // ENG-2326 — nor is a found photo on a guarded slide: nothing checked it for another company's product.
+      contentReferenceUrls: requirement?.kind === 'named_person' || likenessNamesFor(slide.position).length > 0 || guardedSlides.has(slide.position)
         ? undefined
         : contentReferencesByPosition.get(slide.position),
       fallbackReason,
@@ -3935,7 +3958,7 @@ export async function loadHtmlCarouselContext(
       ?? noPictureByPosition.get(slide.position)
     // ENG-2038 (review) — every uncovered slide now takes a picture; only the slides the operator chose
     // (ENG-917) are recorded as their choice.
-    const madeArtwork = Boolean(noPhotoArtworkCode && picked?.asset && !brandProductAssets.has(slide.position)
+    const madeArtwork = Boolean(noPhotoArtworkCode && picked?.asset
       && (noPhotoArtwork?.by !== 'operator' || chosenArtwork.has(slide.position))
       && (artworkByDesk.has(slide.position) || aiAssetsByPosition.has(slide.position) || repaintArtworkWithoutSearch.has(slide.position)))
     if (madeArtwork) noPhotoArtworkPositions.push(slide.position)

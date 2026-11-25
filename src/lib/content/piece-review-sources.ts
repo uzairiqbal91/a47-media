@@ -238,11 +238,23 @@ const BRAND_PRODUCT_REASON = 'brand_product_photo' satisfies MainReasonCode
 /** ENG-2326 — a found photo was left off: another company's product, or it could not be checked. */
 const OTHER_PRODUCT_DROPPED = 'other_product_photo_dropped'
 
+/** ENG-2326 — the photo itself is on the slide, or a picture AI painted or drew from it. A painted slide whose record does not say is never called a photo. */
+function brandProductShown(slide: SlideRecord): 'photo' | 'painted' | 'drawn' {
+  if (!slide.painted) return 'photo'
+  if (slide.aiPhotoStyle) return 'painted'
+  return slide.brandProduct?.shown === 'photo' ? 'photo' : slide.brandProduct?.shown === 'painted' ? 'painted' : 'drawn'
+}
+const BRAND_PRODUCT_MADE = {
+  photo: '',
+  painted: ' AI painted the picture from that photo, and the caption says some images are AI-generated.',
+  drawn: ' AI drew the picture from that photo; it is not the photo itself.',
+} as const
+
 /** ENG-2326 — which product the picture shows, how it was made, and why this slide. */
 function brandProductWhy(slide: SlideRecord): string {
   const product = slide.brandProduct?.product ? ` It shows: ${slide.brandProduct.product}.` : ''
   const why = slide.brandProduct?.why ? ` Why this slide: ${slide.brandProduct.why.replace(/\.$/, '')}.` : ''
-  const made = slide.aiPhotoStyle ? ' AI painted the picture from that photo, and the caption says some images are AI-generated.' : ''
+  const made = BRAND_PRODUCT_MADE[brandProductShown(slide)]
   return `${MAIN_REASON_TEXT[BRAND_PRODUCT_REASON]}${product}${why}${made}`
 }
 
@@ -309,7 +321,7 @@ interface SlideRecord {
   credit: string
   rendered: boolean
   /** ENG-2326 — the brand's own product this slide shows, and why (painted snapshots). */
-  brandProduct?: { product: string; why: string }
+  brandProduct?: { product: string; why: string; shown: string }
   redrawFrom?: { url?: string; credit: string }
   /** The photo desk's record — painted snapshots only; the layered snapshot does not keep it. */
   desk: Record<string, unknown>
@@ -355,7 +367,7 @@ function readSlide(value: unknown, index: number): SlideRecord | null {
     // `rendered: false` on a product photo: the template page had no picture box for it (ENG-2326).
     rendered: content.reason_code !== BRAND_PRODUCT_REASON || content.rendered !== false,
     ...(Object.keys(record(content.brand_product)).length > 0
-      ? { brandProduct: { product: text(record(content.brand_product).product), why: text(record(content.brand_product).why) } }
+      ? { brandProduct: { product: text(record(content.brand_product).product), why: text(record(content.brand_product).why), shown: text(record(content.brand_product).shown) } }
       : {}),
     redrawFrom: Object.keys(redraw).length > 0
       ? { url: httpUrl(redraw.source_url), credit: text(redraw.credit) }
@@ -483,7 +495,7 @@ export function slidePhotoReasons(
 
     // ENG-2326 — first: the picture is the brand's own product, painted from its photo or the photo itself.
     if (slide.reasonCode === BRAND_PRODUCT_REASON && slide.assetType === 'real_photo' && slide.rendered) {
-      out.push({ position: slide.position, outcome: slide.aiPhotoStyle ? 'ai_photo_style' : 'photo', why: brandProductWhy(slide) })
+      out.push({ position: slide.position, outcome: ({ photo: 'photo', painted: 'ai_photo_style', drawn: 'no_photo' } as const)[brandProductShown(slide)], why: brandProductWhy(slide) })
       return
     }
     // ENG-1358 — the picture that ships is a photo-style AI picture: labelled so, whatever else the record says.

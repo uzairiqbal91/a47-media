@@ -47,11 +47,11 @@ import { planPhotoSlides } from '@/lib/content/carousel-photo-window-render'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
 import { AI_PICTURE_NAMED_SUBJECT_CODE } from '@/lib/content/no-photo-picture-subject'
 
-const PRODUCT = { assetId: 'can', product: 'orange Kettle & Co cold brew can', why: 'names the can', labelWords: ['COLD BREW'] }
+const PRODUCT = { assetId: 'can', product: 'orange Kettle & Co cold brew can', why: 'names the can', labelWords: ['COLD BREW'], use: 'reference' as const }
 const CLEAR = { status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.5, photoreal: true, people: false, signage: true, buildings: false, writing: false, ownMark: true }
 let png: Buffer
 
-function deck(withProduct: boolean) {
+function deck(withProduct: boolean, guarded: number[] = [2]) {
   const product = (position: number): Partial<CarouselRenderSlide> => ({
     resolvedImageUrl: `data:image/png;base64,${png.toString('base64')}`,
     asset: { assetType: 'real_photo', reasonCode: 'brand_product_photo', reasonCodes: ['brand_product_photo'], candidateId: 'brand-product-photo', sourceUrl: 'brand-kit-assets/ws/can.png', rationale: `The brand's own product from its saved photo: ${PRODUCT.product}.`, brandProduct: PRODUCT },
@@ -74,12 +74,12 @@ function deck(withProduct: boolean) {
     },
     articleTitle: 'What is in the can', styleReferenceAssetIds: [], adHocStyleReferenceUrls: [], subjectRequirements: [], semanticAssignments: [],
     imageMatch: { model: 'test', status: 'matched', analyses: [], scores: [], gateResults: [], assignments: [] },
-    ...(withProduct ? { brandProduct: { brandName: 'Kettle & Co', product: PRODUCT.product, record: { plan: 'planned', slides: [{ position: 1 }] } } } : {}),
+    ...(withProduct ? { brandProduct: { brandName: 'Kettle & Co', guarded: new Set(guarded), record: { plan: 'planned', slides: [{ position: 1 }] } } } : {}),
   }
 }
 
-async function render(withProduct: boolean) {
-  mocks.context.mockResolvedValue(deck(withProduct))
+async function render(withProduct: boolean, guarded?: number[]) {
+  mocks.context.mockResolvedValue(deck(withProduct, guarded))
   const storage = {
     upload: async () => ({ error: null }),
     getPublicUrl: (path: string) => ({ data: { publicUrl: `https://storage.example/${path}` } }),
@@ -115,14 +115,19 @@ describe('ENG-2326 — painting a slide that shows the brand\'s own product', ()
     // Which picture and why, on the slide's record and the deck's.
     expect(metadata.slides[2]).toMatchObject({
       picture_register: 'photographic',
-      content_asset: { asset_type: 'real_photo', reason_code: 'brand_product_photo', brand_product: { asset_id: 'can', product: PRODUCT.product, why: 'names the can' } },
+      content_asset: { asset_type: 'real_photo', reason_code: 'brand_product_photo', brand_product: { asset_id: 'can', product: PRODUCT.product, why: 'names the can', shown: 'painted' } },
     })
     expect(metadata.brand_product_pictures).toMatchObject({ plan: 'planned' })
     // It IS the brand's own mark: not the "AI picture of a named product, no real photo was found" note.
     expect(metadata.slides[2].reason_codes).not.toContain(AI_PICTURE_NAMED_SUBJECT_CODE)
   })
 
-  it('another slide of the deck is told to show no other company\'s product, and takes no product photo', async () => {
+  it('a slide about nothing of the brand\'s is told nothing (review 3)', async () => {
+    const { on } = await render(true, [])
+    expect(on(2)[0].closing ?? '').not.toContain('OWN CAROUSEL')
+  })
+
+  it('a guarded slide is told to show no other company\'s product, and takes no product photo', async () => {
     const { on } = await render(true)
     const [paint] = on(2)
     expect(paint.labels).not.toContain('content')
@@ -154,11 +159,29 @@ describe('ENG-2326 — painting a slide that shows the brand\'s own product', ()
     expect(mocks.words.mock.calls.filter((call) => (call[1].allowed as string[]).includes('COLD BREW'))).toHaveLength(2)
   })
 
-  it('a photo ask or a redo paints it from its photo too, never a bare template page', () => {
-    const input = deck(true).input as never
-    const plans = planPhotoSlides({ input, manifests: [1, 2, 3].map((slidePosition) => ({ version: 1 as const, slidePosition, entries: [] })), analyses: [], requirements: [{ position: 1, kind: 'named_person' }], photoAsk: true })
-    expect(plans[0]).toEqual({ mode: 'standard', reason: 'brand_product_photo' })
-    expect(plans[2]).toEqual({ mode: 'standard', reason: 'brand_product_photo' })
+  it('review 5 — a painted product is never a window or template page; the photo ITSELF keeps its real pixels', () => {
+    const manifests = [1, 2, 3].map((slidePosition) => ({ version: 1 as const, slidePosition, entries: [] }))
+    const planned = (use: 'reference' | 'photo') => {
+      const input = deck(true).input
+      for (const { asset } of input.slides) if (asset?.brandProduct) asset.brandProduct = { ...asset.brandProduct, use }
+      return planPhotoSlides({ input: input as never, manifests, analyses: [], requirements: [], photoAsk: true })
+    }
+    expect(planned('reference')[0]).toEqual({ mode: 'standard', reason: 'brand_product_photo' })
+    expect(planned('photo')[0]).toMatchObject({ mode: 'template', keepReal: true })
+  })
+
+  it('review 8 — every illustrated repaint, the flat icon too, still draws the product', async () => {
+    // Every paint and repaint shows people: the ladder runs to its last round.
+    mocks.probe.mockResolvedValue({ ...CLEAR, people: true })
+    const { paints } = await render(true)
+    const drawn = paints.filter((paint) => paint.tag === 'carousel.illustrated-repaint' && paint.prompt.includes('Slide position: 3 of 3'))
+    expect(drawn.length).toBeGreaterThan(0)
+    for (const paint of drawn) {
+      expect(paint.labels).toContain('content')
+      expect(paint.prompt).toContain('CONTENT is the brand\'s own photo of the product this slide shows')
+      expect(paint.prompt).toContain('The one thing drawn is the product in CONTENT')
+      expect(paint.closing).toContain('never another product')
+    }
   })
 
   it('a deck with no product photo is painted exactly as before: no note, no rules, no record', async () => {

@@ -166,7 +166,7 @@ import {
 } from '@/lib/content/carousel-render-contract'
 import { composeDeckTemplateSlide, type DeckTemplateFit, composeHtmlFallbackSlide, composeHtmlFallbackSlideAtHeadlineSize, loadHtmlCarouselContext, measureDeckTemplateSlide, storyPictureTextBand, underTintFallbackLayout, type CarouselContentStageRecord, type HtmlFallbackSlideResult } from '@/lib/content/render-html-carousel'
 import { rescueSlidePicture } from '@/lib/content/carousel-rescue-picture'
-import { brandProductDeckNote, brandProductOf, brandProductPromptRules, OTHER_PRODUCT_PHOTO_DROPPED_CODE } from '@/lib/content/brand-product-pictures'
+import { brandProductDeckNote, brandProductIllustratedRules, brandProductOf, brandProductPromptRules, OTHER_PRODUCT_PHOTO_DROPPED_CODE } from '@/lib/content/brand-product-pictures'
 import {
   DECK_BODY_OVERFLOW_CODE,
   DECK_HEADLINE_OVERFLOW_CODE,
@@ -1732,7 +1732,7 @@ function contentAssetRecord(slide: CarouselRenderSlide): Record<string, unknown>
     ...(slide.asset?.rationale ? { rationale: slide.asset.rationale } : {}),
     // ENG-2326 — the brand's own product photo: which one, what it shows, and why this slide.
     ...(slide.asset?.brandProduct
-      ? { brand_product: { asset_id: slide.asset.brandProduct.assetId, product: slide.asset.brandProduct.product, why: slide.asset.brandProduct.why } }
+      ? { brand_product: { asset_id: slide.asset.brandProduct.assetId, product: slide.asset.brandProduct.product, why: slide.asset.brandProduct.why, shown: 'photo' } }
       : {}),
     // ENG-825 — why the story picture failed (class, detail, provider, model), when it did.
     ...(slide.asset?.pictureFailure ? { picture_failure: pictureFailureRecord(slide.asset.pictureFailure) } : {}),
@@ -2618,7 +2618,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         ...(params.deadlineAt === undefined ? {} : { deadlineAt: params.deadlineAt }),
         attribution: paintAttribution,
         avoidStock: rescuedStockPages,
-        ...(context.brandProduct ? { brandProductNote: brandProductDeckNote(context.brandProduct) } : {}),
+        ...(context.brandProduct?.guarded.has(slide.position) ? { brandProductNote: brandProductDeckNote(context.brandProduct) } : {}),
         // Where the template sets the words over the picture: the picture keeps that band calm.
         ...(band && band !== 'outside' ? { textBand: band } : {}),
         pictureRegister: noPhotoPictureRegister({ photoPolicy: context.photoPolicy, noIllustrations: context.noIllustrations, reasonCodes: slide.asset.reasonCodes }),
@@ -3169,7 +3169,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           ...(params.deadlineAt === undefined ? {} : { deadlineAt: params.deadlineAt }),
           attribution: paintAttribution,
           avoidStock: rescuedStockPages,
-          ...(context.brandProduct ? { brandProductNote: brandProductDeckNote(context.brandProduct) } : {}),
+          ...(context.brandProduct?.guarded.has(slide.position) ? { brandProductNote: brandProductDeckNote(context.brandProduct) } : {}),
         }).catch((error) => {
           console.warn('[render-ai-reference-carousel] no rescue picture:', error instanceof Error ? error.message : error)
           return null
@@ -3979,6 +3979,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           : spotPlan ? photoSpotPromptRules({ spots: spotPlan.spots, slide: { width: WIDTH, height: HEIGHT }, cropPx: cropPxFor(model) })
           : slideProduct && !options.illustrated ? slidePhotoRules
           : options.photographic ? photographicRepaintPromptRules()
+          // ENG-2326 — an illustrated repaint of a product slide draws the product, whichever round it is.
+          : slideProduct ? brandProductIllustratedRules(slideProduct, photorealRepaintPromptRules({ simplified: options.simplifiedIllustration === true }))
           : options.illustrated ? photorealRepaintPromptRules({ figureBan: isNamedPersonSlideAsset(slide.asset), simplified: options.simplifiedIllustration === true }) : slidePhotoRules
         // Review, round 3 — a slide whose own STYLE shows no picture is never told its picture is
         // artwork: its last word is that it has none.
@@ -3990,9 +3992,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           ? NO_PICTURE_CLOSING_NOTE
           : options.photographic && !slideProduct
             ? PHOTOGRAPHIC_REPAINT_CLOSING_NOTE
-          : options.illustrated
+          : options.illustrated && !slideProduct
             ? (options.simplifiedIllustration ? SIMPLIFIED_REPAINT_CLOSING_NOTE : PHOTOREAL_REPAINT_CLOSING_NOTE)
-            : referenceMode !== 'raw' ? undefined : paintRules(options.model ?? requestedModel)?.closingNote
+            : referenceMode !== 'raw' && !(slideProduct && options.illustrated) ? undefined : paintRules(options.model ?? requestedModel)?.closingNote
         // ENG-1366 — an end card painted from the set's own Ending is told, last, that STYLE's other
         // text boxes stay empty: the STYLE description just before names them, and the painter
         // filled them with the follow line again or with STYLE's own words.
@@ -4028,8 +4030,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         const likenessNote = !window && slideLikeness && !sketchNote && (aiStoryPicture || ownPictureLikeness)
           ? personLikenessClosingNote(slideLikeness.names, slideLikeness.depiction, aiStoryPicture)
           : undefined
-        // ENG-2326 — every other picture of a product brand's deck: no other company's product (a window's photo was checked).
-        const productDeckNote = context.brandProduct && !slideProduct && !window && !spotPlan && !noPicture && !slide.endCard
+        // ENG-2326 — a slide about the brand's own product that does not take its photo: no other company's product.
+        const productDeckNote = context.brandProduct?.guarded.has(slide.position) && !slideProduct && !window && !spotPlan && !noPicture && !slide.endCard
           ? brandProductDeckNote(context.brandProduct)
           : undefined
         const closingNote = [endingNote, repeatNote, noteNote, planNote, sketchNote, likenessNote, productDeckNote, typeNote, legibleNote, typeSizeNote].filter(Boolean).join('\n\n') || undefined
@@ -5516,7 +5518,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           content_asset: {
             ...contentAssetRecord(slide),
             ...extraPhotosRecord(placedExtraPhotos),
-            // ENG-2326 — the product photo never reached the painter (it could not be stored for it): not on this slide.
+            // ENG-2326 — painted or drawn from the product photo, not the photo itself; or, when the photo never reached
+            // the painter (it could not be stored for it), not on this slide at all.
+            ...(slideProduct ? { brand_product: { ...(contentAssetRecord(slide).brand_product as Record<string, unknown>), shown: shippedRegister === 'photographic' ? 'painted' : 'drawn' } } : {}),
             ...(brandProductOf(slide.asset) && !slideProduct && !windowPlan && !spotPlan ? { rendered: false } : {}),
           },
           ...(guidance ? { guidance_contract: guidance } : {}),
