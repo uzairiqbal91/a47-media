@@ -528,6 +528,8 @@ export const COPY_FIT_SCALE_THRESHOLD = 0.94
 export const COPY_FIT_BELOW_THRESHOLD_CODE = 'copy_fit_below_threshold'
 /** ENG-2219 — a template headline's letters run past its box over other content, and no room or size cleared them. */
 export const HEADLINE_OVER_CONTENT_CODE = 'headline_over_other_content'
+/** ENG-2337 — words in a right-to-left script or letter the template cannot draw: held for a person. */
+export const UNDRAWABLE_SCRIPT_CODE = 'undrawable_script'
 
 type WithheldSlide = {
   position: number
@@ -623,6 +625,7 @@ export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): Ca
     if (Array.isArray(metric.legibilityPanels) && metric.legibilityPanels.length > 0) reasons.push('legibility_panel_added')
     // ENG-857 — two text blocks still overlap (the renderer moved what the canvas allowed).
     if (metric.textOverlap === true) reasons.push('text_blocks_overlap')
+    if (metric.undrawableScript === true) reasons.push(UNDRAWABLE_SCRIPT_CODE)
     if (metric.headlineOverflow === true) reasons.push('headline_overflow')
     if (metric.bodyOverflow === true) reasons.push('body_overflow')
     // ENG-890 — type set smaller BY DESIGN (the cover's meaning floor, the operator's own words) is

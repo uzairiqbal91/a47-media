@@ -221,6 +221,7 @@ import {
   COPY_FIT_FALLBACK_USED_CODE,
   COPY_FIT_SCALE_THRESHOLD,
   HEADLINE_OVER_CONTENT_CODE,
+  UNDRAWABLE_SCRIPT_CODE,
   type NoPhotoPictureRegister,
 } from '@/lib/content/carousel-qa-snapshot'
 import {
@@ -546,6 +547,7 @@ function templateComposeRecord(fallback: HtmlFallbackSlideResult, options: { hea
       // ENG-2219 — the headline ran past its box onto something else: set smaller for it, or left over it.
       ...(fallback.headlineClear?.outcome === 'smaller' && fallback.headlineClear.scale < COPY_FIT_SCALE_THRESHOLD ? [COPY_FIT_BELOW_THRESHOLD_CODE] : []),
       ...(fallback.headlineClear?.outcome === 'left' ? [HEADLINE_OVER_CONTENT_CODE] : []),
+      ...(metrics?.undrawableScript ? [UNDRAWABLE_SCRIPT_CODE] : []),
     ],
     fields: {
       ...(fallback.headlineClear
@@ -6901,7 +6903,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             ...PHOTO_WINDOW_SUMMARY_CODES.filter((code) => slideReasonCodes.has(code) && !CONTENT_ASSET_REVIEW_CODES.has(code)),
             // ENG-1731 review — a template slide whose words were fitted to its box, lifted as the
             // html loop's snapshot raises them.
-            ...[COPY_FIT_FALLBACK_USED_CODE, 'operator_words_kept_over_box', COPY_FIT_BELOW_THRESHOLD_CODE, HEADLINE_OVER_CONTENT_CODE].filter((code) => slideReasonCodes.has(code)),
+            ...[COPY_FIT_FALLBACK_USED_CODE, 'operator_words_kept_over_box', COPY_FIT_BELOW_THRESHOLD_CODE, HEADLINE_OVER_CONTENT_CODE, UNDRAWABLE_SCRIPT_CODE].filter((code) => slideReasonCodes.has(code)),
           ]
         : ['missing_rendered_slide', 'ai_reference_render_failed'],
       // ENG-856 — the text-only slides by name, so the chat can say which had no suitable photo.

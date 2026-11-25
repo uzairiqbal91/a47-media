@@ -545,6 +545,8 @@ interface CarouselLayoutMetric {
   secondaryBodyShiftPx?: number
   /** ENG-857 — two text blocks still overlap after every move the canvas allowed; QA reviews it. */
   textOverlap?: boolean
+  /** ENG-2337 — a word is in a right-to-left script or letter the template cannot draw; QA holds it. */
+  undrawableScript?: boolean
   /** ENG-2219 — the headline ran past its box onto something else: what was done (`left` goes to review). */
   headlineClear?: HeadlineClear
 }
@@ -6885,6 +6887,7 @@ async function renderHtmlCarouselForRunInScope(
         // ENG-857 — the second block moved clear of the headline, and any overlap left over.
         ...(compose.metrics.secondaryBody?.shiftedPx ? { secondaryBodyShiftPx: compose.metrics.secondaryBody.shiftedPx } : {}),
         ...(compose.metrics.textOverlap ? { textOverlap: true } : {}),
+        ...(compose.metrics.undrawableScript ? { undrawableScript: true } : {}),
         ...(compose.metrics.logo
           ? {
               logoStamp: {

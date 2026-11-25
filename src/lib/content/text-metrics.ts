@@ -15,6 +15,7 @@
  * over-wrapping is safe and under-wrapping is the clip.
  */
 import { MONTSERRAT_ADVANCES } from './fonts/montserrat-metrics'
+import { hasRtl, rtlAdvanceUnits } from './rtl-text'
 
 export type OverlayTextWeight = 400 | 700
 
@@ -64,8 +65,13 @@ export function measureLineWidth(
   letterSpacing = 0,
 ): number {
   let units = 0
-  for (const ch of text) {
-    units += advanceUnits(ch.codePointAt(0)!, weight)
+  if (hasRtl(text)) {
+    // ENG-2337 — Arabic letters are measured in the joined forms they are drawn in, at Noto Sans Arabic's own advances.
+    units = rtlAdvanceUnits(text, weight, (codePoint) => advanceUnits(codePoint, weight))
+  } else {
+    for (const ch of text) {
+      units += advanceUnits(ch.codePointAt(0)!, weight)
+    }
   }
   // CSS letter-spacing grows each character's advance (incl. the last — a slight overestimate,
   // which is the safe direction for a fit guarantee).
