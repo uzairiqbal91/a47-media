@@ -116,6 +116,8 @@ export interface PaintedTextOffender {
   overshootPx: number
   /** How far the word's box is from the NEAREST canvas edge; ≤ 0 means part of it is off the slide. */
   edgeGapPx: number
+  /** ENG-2387 — at the edge, but not a word (or a cut piece of a word) of the slide's copy: the paint is kept. */
+  notCopy?: true
 }
 
 export interface PaintedTextVerdict {
@@ -691,9 +693,10 @@ export function copyWordsUnread(
   paintedWords: string[],
   copyLines: string[],
   brandTokens: Set<string> = new Set(),
-  options: { minRun?: number; countRepeats?: boolean } = {},
+  options: { minRun?: number; countRepeats?: boolean; minLetters?: number } = {},
 ): string[] {
   const minRun = Math.max(1, options.minRun ?? UNREAD_COPY_RUN_MIN_WORDS)
+  const minLetters = options.minLetters ?? REPEATED_LINE_MIN_LETTERS
   const paintedTokens = paintedWords.flatMap(copyTokensOf)
   const left = readCounts(paintedTokens)
   const read = (token: string) => (left.get(token) ?? 0) > 0
@@ -706,7 +709,7 @@ export function copyWordsUnread(
     for (const word of line.split(/\s+/)) {
       const parts = copyTokensOf(word)
       const joined = normalizeToken(word)
-      const meaningful = parts.filter((part) => part.length >= REPEATED_LINE_MIN_LETTERS && !brandTokens.has(part))
+      const meaningful = parts.filter((part) => part.length >= minLetters && !brandTokens.has(part))
       if (meaningful.length === 0) continue
       const asWhole = read(joined)
       const asParts = !asWhole && meaningful.every((part) => read(part))
@@ -785,16 +788,96 @@ export function shiftPaintedWords(words: PaintedWordBox[], offset: { x: number; 
   }))
 }
 
+/** How far each side of a word's box is from the canvas edge it faces; ≤ 0 is off the slide. */
+function edgeGapsOf(word: PaintedWordBox, canvas: { width: number; height: number }): Record<PaintedTextEdge, number> {
+  return { top: word.y0, left: word.x0, bottom: canvas.height - word.y1, right: canvas.width - word.x1 }
+}
+
+/** ENG-2387 — an edge reading this long that sits inside a copy word (or holds one) is that word, whatever the edge. */
+const COPY_PIECE_MIN_LETTERS = 3
+/** ENG-2387 — a cut word keeps the letters away from the edge: this many of them alike make it a piece of that word. */
+const COPY_CUT_MIN_LETTERS = 2
+
+/** How many letters two tokens share from the start (or, `fromEnd`, from the end). */
+function sharedLetters(a: string, b: string, fromEnd = false): number {
+  const at = (token: string, index: number) => token[fromEnd ? token.length - 1 - index : index]
+  let shared = 0
+  while (shared < a.length && shared < b.length && at(a, shared) === at(b, shared)) shared += 1
+  return shared
+}
+
+/**
+ * ENG-2387 — could this reading at the canvas edge be a word of the copy, whole, misread or cut there?
+ * The right edge takes a word's last letters, so what is left is how the word STARTS ("th" of "the"); the
+ * left edge leaves how it ENDS ("he" of "the"). A word that only comes near the edge, or meets the top or
+ * the bottom, can lose either.
+ */
+function couldBeCopyWord(word: PaintedWordBox, canvas: { width: number; height: number }, copyTokens: readonly string[]): boolean {
+  const gaps = edgeGapsOf(word, canvas)
+  const cutBy = (Object.keys(gaps) as PaintedTextEdge[]).filter((edge) => gaps[edge] < PAINTED_TEXT_CUT_PX)
+  const onlyEdge = cutBy.length === 1 && gaps[cutBy[0]] <= PAINTED_TEXT_TOLERANCE_PX ? cutBy[0] : null
+  return copyTokensOf(word.text).some((read) => copyTokens.some((copy) =>
+    sameWord(read, copy)
+    // A one-letter word ("a"): any reading that holds its letter.
+    || (copy.length < PAINTED_WORD_MIN_CHARS && read.includes(copy))
+    || misreadOf(copy, [read])
+    || (Math.min(read.length, copy.length) >= COPY_PIECE_MIN_LETTERS && (copy.includes(read) || read.includes(copy)))
+    || (onlyEdge !== 'left' && sharedLetters(read, copy) >= COPY_CUT_MIN_LETTERS)
+    || (onlyEdge !== 'right' && sharedLetters(read, copy, true) >= COPY_CUT_MIN_LETTERS)))
+}
+
+/**
+ * ENG-2387 review — can OCR's reads of this copy word be counted? It reads Latin letters and digits, and a single glyph is
+ * never kept as a word (`collectPaintedWords`): "$5", "I", "5%" or letter-spaced Chinese cut at the edge would not be
+ * missed inside. The article "a" is let through (most English copy has one): a reading holding an "a" counts as copy instead.
+ */
+function copyCanBeCounted(token: string): boolean {
+  return !/[^\p{Script=Latin}0-9]/u.test(token) && (token.length >= PAINTED_WORD_MIN_CHARS || token === 'a')
+}
+
+/**
+ * ENG-2387 (staging 58907d16, 25 Nov) — OCR read "he" in a shop window at the right edge, and a good cover
+ * went to the template. Returns whether a reading at the edge is NOT the slide's copy: it fits no copy word
+ * there ({@link couldBeCopyWord}), AND every copy word of two or more letters, each time the copy says it, was
+ * read clear of every edge. A cut copy word is not read clear anywhere, so while one is missing (a garbled
+ * read) the reading counts as it always did; so it does on copy whose words can't be counted
+ * ({@link copyCanBeCounted}). PURE.
+ */
+function notCopyReader(params: {
+  words: readonly PaintedWordBox[]
+  canvas: { width: number; height: number }
+  copyLines: readonly string[]
+}): (word: PaintedWordBox) => boolean {
+  const { canvas } = params
+  const copyTokens = params.copyLines.flatMap(copyTokensOf)
+  if (copyTokens.length === 0 || !copyTokens.every(copyCanBeCounted)) return () => false
+  const clear = params.words.filter((word) => Object.values(edgeGapsOf(word, canvas)).every((gap) => gap >= PAINTED_TEXT_CUT_PX))
+  // OCR can run two words of the copy together ("withthe"): read as the two it is.
+  const pairs = new Map(copyTokens.slice(1).map((token, index) => [`${copyTokens[index]}${token}`, `${copyTokens[index]} ${token}`]))
+  const single = new Set(copyTokens)
+  const readClear = clear.map((word) => {
+    const token = normalizeToken(word.text)
+    return single.has(token) ? word.text : pairs.get(token) ?? word.text
+  })
+  const copyIsWhole = copyWordsUnread(readClear, [...params.copyLines], new Set(), { minRun: 1, countRepeats: true, minLetters: PAINTED_WORD_MIN_CHARS }).length === 0
+  return (word) => copyIsWhole && !couldBeCopyWord(word, canvas, copyTokens)
+}
+
 /**
  * The verdict on the delivered slide. Every non-brand word must sit inside the contract's safe
  * area (tolerance {@link PAINTED_TEXT_TOLERANCE_PX}); a word that crossed the canvas edge itself
  * was cut, and its overshoot says by how much.
+ *
+ * ENG-2387 — with the slide's `copyLines`, a reading at the canvas edge that is not the copy's
+ * ({@link notCopyReader}) is still reported, and never fails the slide.
  */
 export function auditPaintedText(params: {
   words: PaintedWordBox[]
   canvas: { width: number; height: number }
   contract: PaintedTextBoundary
   brandTokens?: Set<string>
+  /** ENG-2387 — the slide's copy, as the painter was handed it. Without it every word counts. */
+  copyLines?: readonly string[]
 }): PaintedTextVerdict {
   const { canvas, contract } = params
   const brandTokens = params.brandTokens ?? new Set<string>()
@@ -804,6 +887,7 @@ export function auditPaintedText(params: {
     right: (contract.safeArea.x + contract.safeArea.width) * canvas.width,
     bottom: (contract.safeArea.y + contract.safeArea.height) * canvas.height,
   }
+  const notCopy = notCopyReader({ words: params.words, canvas, copyLines: params.copyLines ?? [] })
   const offenders: PaintedTextOffender[] = []
   let wordCount = 0
   let brandWordCount = 0
@@ -850,6 +934,7 @@ export function auditPaintedText(params: {
         // otherwise report a comfortable bottom gap and slip past the cut line.
         // A word in the slide counter is a hard miss even when it is clear of the canvas edge.
         edgeGapPx: inCounter ? 0 : edgeGapPx,
+        ...(!inCounter && edgeGapPx < PAINTED_TEXT_CUT_PX && notCopy(word) ? { notCopy: true as const } : {}),
       })
     }
   }
@@ -858,10 +943,11 @@ export function auditPaintedText(params: {
     return { status: 'no_text_detected', wordCount, brandWordCount, gapsPx: null, offenders: [] }
   }
   offenders.sort((a, b) => b.overshootPx - a.overshootPx)
-  const cut = offenders.some((offender) => offender.edgeGapPx < PAINTED_TEXT_CUT_PX)
+  const copyOffenders = offenders.filter((offender) => !offender.notCopy)
+  const cut = copyOffenders.some((offender) => offender.edgeGapPx < PAINTED_TEXT_CUT_PX)
   // Generated sets: any word inside the Instagram zone fails the slide, not only a word cut at the
   // edge. Existing sets keep the old split (inside the margin is a review note, a cut is a redraw).
-  const hardZone = contract.instagram?.enforcement === 'hard' && offenders.length > 0
+  const hardZone = contract.instagram?.enforcement === 'hard' && copyOffenders.length > 0
   return {
     status: cut || hardZone ? 'outside_safe_area' : offenders.length > 0 ? 'inside_margin' : 'inside_safe_area',
     wordCount,
