@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { callOpenRouterWithFinishReason, GEMINI_FLASH_MODEL, parseAIResponse } from '@/lib/ai/openrouter'
+import { PRODUCT_VIEW_PLAN_RULES, sameProductView, type ProductViewSlide } from '@/lib/content/brand-product-views'
 import { subjectIsWriting, subjectShowsPeople } from '@/lib/content/no-photo-picture-subject'
 import type { CostAttribution } from '@/lib/ai/usage-meter'
 
@@ -32,6 +33,8 @@ const SECOND_ASK_AFTER_MS = 5_000
 /** The least time worth re-planning clashing subjects with. */
 const REPLAN_MIN_MS = 3_000
 const MAX_SUBJECT_CHARS = 140
+/** A product slide's subject says how its product is seen. */
+const MAX_VIEW_CHARS = 240
 
 const SYSTEM = `You plan the pictures of one social carousel so that no two slides show the same thing.
 ALREADY SHOWN says what some slides already show. For each slide under TO PLAN, name ONE thing its picture shows: a real product, vehicle, object, building, place, interior, material or scene, shown as it really looks.
@@ -58,6 +61,8 @@ const replySchema = z.object({
     position: z.number().int().positive(),
     subject: z.string().nullable().optional(),
     main: z.string().nullable().optional().catch(undefined),
+    whole: z.boolean().nullable().optional().catch(undefined),
+    setting: z.string().nullable().optional().catch(undefined),
   }).passthrough()),
   // Read on its own: a slip here never costs the plan.
   shown: z.array(z.object({ position: z.number().int(), main: z.string() }).passthrough()).optional().catch(undefined),
@@ -134,6 +139,8 @@ export async function planCarouselPictures(params: {
   made?: number[]
   /** Planned slides that close the deck (a follow, save or share line). */
   closing?: number[]
+  /** ENG-2326 — planned slides that paint the brand's own product from its saved photo: each its own view of it. */
+  products?: ProductViewSlide[]
   /** On a redraw: what a slide to plan showed before, which must not come back. */
   tried?: Array<{ position: number; showed: string }>
   /** The story's own people (and names that may be people's): a subject about one shows people. */
@@ -147,6 +154,8 @@ export async function planCarouselPictures(params: {
   attribution?: CostAttribution
 }): Promise<CarouselPicturePlan> {
   const wanted = new Set(params.plan)
+  const products = new Map((params.products ?? []).filter((slide) => wanted.has(slide.position)).map((slide) => [slide.position, slide]))
+  const system = products.size > 0 ? `${SYSTEM}\n${PRODUCT_VIEW_PLAN_RULES}` : SYSTEM
   if (wanted.size === 0) return { status: 'skipped', bySlide: new Map() }
   if (!process.env.OPENROUTER_API_KEY?.trim()) return { status: 'skipped', bySlide: new Map(), error: 'OPENROUTER_API_KEY is unset' }
   const startedAt = Date.now()
@@ -166,10 +175,11 @@ export async function planCarouselPictures(params: {
     ...(params.made?.length ? [`ALSO ALREADY MADE: slides ${params.made.join(', ')} each show the main thing their own words name.`] : []),
     ...(params.tried?.length ? [`TRIED AND REPEATED (never again, or a version of it): ${JSON.stringify(params.tried)}`] : []),
     ...listed('CLOSING SLIDES', params.closing),
+    ...(products.size > 0 ? [`PRODUCT SLIDES: ${JSON.stringify([...products.values()].map(({ position, product, closing }) => ({ position, product, ...(closing ? { closing: true } : {}) })))}`] : []),
     `TO PLAN: slides ${plan.join(', ')}`,
   ].join('\n')
   const ask = async (prompt: string): Promise<PlanReply> => {
-    const completion = await callOpenRouterWithFinishReason(SYSTEM, prompt, {
+    const completion = await callOpenRouterWithFinishReason(system, prompt, {
       model: GEMINI_FLASH_MODEL,
       temperature: 0.2,
       maxTokens: 2048,
@@ -205,11 +215,22 @@ export async function planCarouselPictures(params: {
   })
   try {
     const reply = await askTwice(promptFor([...wanted].sort((a, b) => a - b), params.shown))
-    const planned = new Map<number, { subject: string; main: string }>()
-    for (const row of reply.slides) {
+    type Entry = { subject: string; main: string; whole?: boolean; setting?: string }
+    const entryOf = (row: PlanReply['slides'][number]): Entry | null => {
+      const product = products.has(row.position)
       const subject = row.subject?.replace(/\s+/g, ' ').trim()
-      if (!wanted.has(row.position) || planned.has(row.position) || !subject || subject.length > MAX_SUBJECT_CHARS) continue
-      planned.set(row.position, { subject, main: row.main?.trim() ?? '' })
+      if (!subject || subject.length > (product ? MAX_VIEW_CHARS : MAX_SUBJECT_CHARS)) return null
+      return {
+        subject,
+        main: row.main?.trim() ?? '',
+        ...(product && typeof row.whole === 'boolean' ? { whole: row.whole } : {}),
+        ...(product && row.setting?.trim() ? { setting: row.setting.trim() } : {}),
+      }
+    }
+    const planned = new Map<number, Entry>()
+    for (const row of reply.slides) {
+      const entry = wanted.has(row.position) && !planned.has(row.position) ? entryOf(row) : null
+      if (entry) planned.set(row.position, entry)
     }
     const shownMains = (reply.shown ?? []).filter((entry) => params.shown.some((shown) => shown.position === entry.position)).map((entry) => entry.main)
     const own = [params.brand ?? '', reply.own ?? '']
@@ -224,12 +245,18 @@ export async function planCarouselPictures(params: {
       const verdict = subjectShowsPeople(subject, params.people)
       return verdict === 'yes' || (verdict === 'maybe' && Boolean(params.figureBan?.includes(position)))
     }
-    const unusable = (position: number, entry: { subject: string; main: string }, others: ReadonlyArray<{ subject: string; main: string }>) => subjectIsWriting(entry.subject) || showsPeople(position, entry.subject)
+    /** The cover's product, and the closing slide's, is shown whole. */
+    const mustBeWhole = (position: number) => position === 1 || Boolean(products.get(position)?.closing)
+    const unusable = (position: number, entry: Entry, others: ReadonlyMap<number, Entry>) => subjectIsWriting(entry.subject) || showsPeople(position, entry.subject)
       || namesRival(entry.subject, rivals)
-      || shownMains.some((main) => sameMainThing(main, entry.main))
-      || others.some((other) => other.subject.toLowerCase() === entry.subject.toLowerCase() || sameMainThing(other.main, entry.main))
-    const usable = new Map<number, { subject: string; main: string }>()
-    for (const [position, entry] of [...planned].sort(([a], [b]) => a - b)) if (!unusable(position, entry, [...usable.values()])) usable.set(position, entry)
+      || (products.has(position)
+        ? (entry.whole === false && mustBeWhole(position)) || [...others].some(([other, view]) => products.has(other) && sameProductView(view, entry, sameMainThing))
+        : shownMains.some((main) => sameMainThing(main, entry.main))
+          || [...others.values()].some((other) => other.subject.toLowerCase() === entry.subject.toLowerCase() || sameMainThing(other.main, entry.main)))
+    const usable = new Map<number, Entry>()
+    // The product's slides first: what another slide shows is kept clear of them.
+    const inOrder = [...planned].sort(([a], [b]) => Number(products.has(b)) - Number(products.has(a)) || a - b)
+    for (const [position, entry] of inOrder) if (!unusable(position, entry, usable)) usable.set(position, entry)
     const clashing = [...planned.keys()].filter((position) => !usable.has(position)).sort((a, b) => a - b)
     let replanned = 0
     if (clashing.length > 0 && deadlineAt - Date.now() >= REPLAN_MIN_MS) {
@@ -237,10 +264,8 @@ export async function planCarouselPictures(params: {
       const tried = clashing.map((position) => `slide ${position}: ${planned.get(position)!.subject}`).join('; ')
       const again = await ask(`${promptFor(clashing, [...params.shown, ...keep])}\nThese share another slide's main thing, or show writing, people or another company's product, so give each a different one: ${tried}`).catch(() => null)
       for (const row of again?.slides ?? []) {
-        const subject = row.subject?.replace(/\s+/g, ' ').trim()
-        if (!clashing.includes(row.position) || usable.has(row.position) || !subject || subject.length > MAX_SUBJECT_CHARS) continue
-        const entry = { subject, main: row.main?.trim() ?? '' }
-        if (unusable(row.position, entry, [...usable.values()])) continue
+        const entry = clashing.includes(row.position) && !usable.has(row.position) ? entryOf(row) : null
+        if (!entry || unusable(row.position, entry, usable)) continue
         usable.set(row.position, entry)
         replanned += 1
       }

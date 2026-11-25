@@ -1,3 +1,4 @@
+import { productRepeatRule, productTieBreakRule } from '@/lib/content/brand-product-views'
 import { NO_PHOTO_STORY_SUBJECT_SHORT } from '@/lib/content/no-photo-picture-subject'
 import sharp from 'sharp'
 import { z } from 'zod'
@@ -454,7 +455,7 @@ const INSTEAD_KIND = {
 
 export async function findRepeatedCarouselPictures(
   slides: Array<{ position: number; png: Buffer }>,
-  options: { timeoutMs?: number; thingsOnly?: boolean; typeCheck?: boolean; attribution?: CostAttribution; maxRetries?: number } = {},
+  options: { timeoutMs?: number; thingsOnly?: boolean; typeCheck?: boolean; attribution?: CostAttribution; maxRetries?: number; sameProduct?: readonly number[] } = {},
 ): Promise<CarouselPictureRepeats> {
   if (slides.length < 2) return { status: 'checked', repeats: [], unrelated: [], pictures: [] }
   // ENG-1822 — typefaces are told apart on a slightly larger thumbnail than pictures need.
@@ -476,7 +477,7 @@ place or scene, even when it is redrawn, recoloured, cropped or seen from a litt
 Two different scenes of one topic (a factory exterior and a production line) are different subjects,
 and a small prop seen again (a coin jar on a desk) is not a repeat when the main subjects differ. A
 slide with no picture repeats nothing. List each group of slides that repeat one subject; an empty
-list when none do.
+list when none do.${options.sameProduct?.length ? productRepeatRule(options.sameProduct) : ''}
 Then read each slide's own words and list each slide whose picture has NOTHING to do with them (a
 mountain path on a slide about how money raised will be spent). A picture that fits loosely or as a
 fair symbol is fine: list only a clear mismatch.
@@ -557,7 +558,7 @@ Return one compact JSON object only.`,
 export async function settleDisputedPictureRepeats(
   slides: Array<{ position: number; png: Buffer }>,
   pairs: ReadonlyArray<readonly [number, number]>,
-  options: { timeoutMs?: number; attribution?: CostAttribution } = {},
+  options: { timeoutMs?: number; attribution?: CostAttribution; sameProduct?: readonly number[] } = {},
 ): Promise<{ status: 'checked'; same: Array<[number, number]> } | { status: 'unavailable'; reason: string }> {
   if (pairs.length === 0) return { status: 'checked', same: [] }
   if (!process.env.OPENROUTER_API_KEY?.trim()) return { status: 'unavailable', reason: 'media detector not configured' }
@@ -575,7 +576,7 @@ First say what each slide's picture shows: its main thing, how much of it is in 
 Then, for each pair, "same": true when someone swiping would feel they are shown the same picture again: the same person, building, object, product, vehicle, place or scene is the main thing on both, seen as a whole on both or with the same part on both, even from another angle, redrawn, recoloured, in another setting, as a model of it or with other things beside it. Painted pictures of one thing rarely match in detail: one company's building drawn twice with other windows, or one kind of object in another design, is still the same.
 A person is the same person in any pose, place or framing.
 "same": false only when the two are clearly different pictures: their main things are different kinds of thing, or one fills its picture with a close-up of one part, material, inside or step that the other does not show close up. A detail is not different because it is cropped tighter: a crop of the other picture is the same picture.
-When unsure, "same": true.
+When unsure, "same": true.${options.sameProduct?.length ? productTieBreakRule(options.sameProduct) : ''}
 Return one compact JSON object only.`,
       images,
       `Pairs: ${pairs.map(([a, b]) => `[${a},${b}]`).join(', ')}
