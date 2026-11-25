@@ -5549,7 +5549,8 @@ export function unspacedWordsBroken(text: string, widthPx: number, sizePx: numbe
     if (fits(word) || !UNSPACED_SCRIPT.test(word)) return [word]
     const pieces: string[] = []
     let piece: string[] = []
-    for (const character of word) {
+    // A figure or a Latin word stays whole: "3.08亿" is never split inside its number.
+    for (const character of word.match(/[A-Za-z0-9][A-Za-z0-9.,%+\-]*|[\s\S]/gu) ?? []) {
       if (piece.length === 0 || fits([...piece, character].join(''))) {
         piece.push(character)
         continue

@@ -2,7 +2,7 @@ import sharp from 'sharp'
 import { describe, expect, it } from 'vitest'
 import { colorContrastRatio } from '@/lib/brand/brand-color-overrides'
 import type { CarouselRenderInput, CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
-import { composeHtmlFallbackSlide, composeHtmlFallbackSlideAtHeadlineSize } from '@/lib/content/render-html-carousel'
+import { composeHtmlFallbackSlide, composeHtmlFallbackSlideAtHeadlineSize, unspacedWordsBroken } from '@/lib/content/render-html-carousel'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
 
 /**
@@ -167,6 +167,15 @@ describe('a fallback cover keeps its headline and body apart when its style has 
     expect(cover.metrics.body!.lines).toBeGreaterThan(1)
     expect(cover.result.composedCopy!.body!.replace(/\s/g, '')).toBe(words.body)
     expect(cover.headline.bottom).toBeLessThan(cover.body.top)
+  })
+
+  it('review 2 — a figure or a Latin word is never split between two Chinese lines', () => {
+    const text = '公司本季度收入3.08亿美元同比增长12.5%净利润达到1,250万美元CEO黄仁勋表示将继续投资'
+    for (let width = 160; width <= 420; width += 10) {
+      const lines = unspacedWordsBroken(text, width, 26, 400).split(' ')
+      expect(lines.join('')).toBe(text)
+      for (const figure of ['3.08', '12.5%', '1,250', 'CEO']) expect(lines.some((line) => line.includes(figure)), `${figure} at ${width}`).toBe(true)
+    }
   })
 
   it('no picture: the plain page shows the headline large and the body under it', async () => {
