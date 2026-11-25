@@ -1914,6 +1914,69 @@ describe('composeHtmlFallbackSlide — a painted deck\'s template keeps its type
       expect(held.safeArea.slots.headline.box.y).toBeLessThan(0.76)
     })
 
+    describe('a four-line headline on the default cover, whose style sets the body right under it at the foot (ENG-2388)', () => {
+      const COVER = 'Take the original Tree Runner in Jet Black on a city walk'
+      const COVER_BODY = 'Allbirds positions this lightweight shoe for everyday walking and commuting through the city.'
+      const cover = async (options: { headline?: string; body?: string; keepBody?: boolean; eyebrow?: string } = {}) => {
+        composeMock.mockReset()
+        composeMock.mockImplementation(async (call) => ({ composite: png, background: bg, metrics: (await (await import('@/lib/content/carousel-satori-compositor')).layoutSatoriSlideText(call as never)).metrics }))
+        const result = await composeHtmlFallbackSlide({
+          context: context() as never, keepBody: options.keepBody ?? true,
+          slide: { ...(await photoSlide(options.headline ?? COVER)), position: 1, kind: 'cover', body: options.body ?? COVER_BODY, ...(options.eyebrow ? { eyebrow: options.eyebrow } : {}) } as CarouselRenderSlide,
+        })
+        const { metrics } = await drawn()
+        const box = (slot: string) => metrics.placements!.find((placement) => placement.slot === slot)!.box
+        const ink = (slot: string) => metrics.textBlocks!.find((block) => block.slot === slot)!
+        // From the last headline line's own height to the body's, and with the room kept for descenders too (px).
+        return { result, metrics, gapPx: (box('body').y - box('headline').y - box('headline').height) * 1350, inkGapPx: ink('body').top - ink('headline').bottom }
+      }
+
+      it('leaves the usual gap over a two-line body, at the same sizes and in the same words', async () => {
+        for (const keepBody of [true, false]) {
+          const slide = await cover({ keepBody })
+          expect(slide.metrics.headline).toMatchObject({ fontSizePx: 78, lines: 4, truncated: false })
+          expect(slide.metrics.body).toMatchObject({ lines: 2, truncated: false })
+          expect(slide.result.headlineClear).toMatchObject({ outcome: 'room', fromPx: 78, toPx: 78 })
+          expect(slide.gapPx).toBeGreaterThanOrEqual(0.015 * 1350 - 0.5)
+          expect(slide.inkGapPx).toBeGreaterThanOrEqual(0)
+        }
+      })
+
+      it('a last line that reaches below the baseline has the gap under those letters', async () => {
+        const slide = await cover({ headline: 'Take the original Tree Runner in Jet Black on a quay, quickly' })
+        expect(slide.metrics.headline).toMatchObject({ fontSizePx: 78, lines: 4 })
+        expect(slide.inkGapPx).toBeGreaterThanOrEqual(0.015 * 1350 - 1.5)
+      })
+
+      it('a one-line body leaves the gap too', async () => {
+        const slide = await cover({ body: 'A light shoe for the city.' })
+        expect(slide.metrics.body).toMatchObject({ lines: 1 })
+        expect(slide.gapPx).toBeGreaterThanOrEqual(0.015 * 1350 - 0.5)
+      })
+
+      it('under an eyebrow with no slot of its own the headline is never lifted: set smaller, as before', async () => {
+        const slide = await cover({ eyebrow: 'New in' })
+        expect(slide.result.headlineClear).toMatchObject({ outcome: 'smaller', fromPx: 78, toPx: 76 })
+        expect(slide.metrics.placements!.find((placement) => placement.slot === 'headline')!.box.y).toBeCloseTo(0.7, 5)
+      })
+    })
+
+    it('a body that moved clear of the headline is not lifted off again: only one with no room to move is (ENG-2388)', async () => {
+      const { headlineRoomForLines } = await import('@/lib/content/render-html-carousel')
+      const { resolveCarouselCopySlots } = await import('@/lib/content/carousel-copy-fit')
+      const at = (bodyY: number, bodyLines: number, liftOffBody?: number) => {
+        const profile = set({ ...headlineSlot(bodyY - 0.11, 0.11), maxLines: 3 }, { ...bodySlot(bodyY), box: { x: 0.08, y: bodyY, width: 0.84, height: 0.1 } })
+        const base = resolveCarouselCopySlots(profile as never, { position: 2, kind: 'news' }, { canvas: { width: 1080, height: 1350 } })
+        const room = headlineRoomForLines(base, { body: BODY, eyebrow: undefined, secondaryBody: undefined }, 1350, { headlineLines: 3, bodyLines }, { keepBodyInside: true, ...(liftOffBody ? { liftOffBody } : {}) })!
+        return { headline: room.safeArea.slots.headline.box, body: room.safeArea.slots.body.box }
+      }
+      expect(at(0.7, 2, 0.04)).toEqual(at(0.7, 2))
+      const [held, lifted] = [at(0.87, 4), at(0.87, 4, 0.03)]
+      expect(lifted.body).toEqual(held.body)
+      expect(lifted.headline.height).toBeCloseTo(held.headline.height, 6)
+      expect(lifted.body.y - lifted.headline.y - lifted.headline.height).toBeCloseTo(0.03, 6)
+    })
+
     it('a headline past its box over nothing is drawn exactly as before', async () => {
       const slide = await compose(set(...slots(0.8)), { keepBody: false })
       expect(slide.metrics.headline).toMatchObject({ fontSizePx: 64, lines: 3 })

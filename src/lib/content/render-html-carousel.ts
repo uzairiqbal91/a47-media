@@ -6178,14 +6178,15 @@ function layoutPhotoCover(slots: Pick<CarouselResolvedCopySlots, 'safeArea'>, re
  * other way, inside the safe area and a gap clear of the eyebrow, the header zone and the protected regions
  * (the logo; the photo's own area unless `coverPhoto` — the style sets the headline over it) and `keepClear`. A body
  * under it keeps its size and width; only when the free space is too little does it move down, never past
- * the safe area or what is below it in its own columns. Null when those lines do not fit. PURE.
+ * the safe area or what is below it in its own columns. `liftOffBody` (ENG-2388): a body that cannot move and is left closer
+ * than the gap has the headline lifted off it, up to that gap, as far as there is room above. Null when those lines do not fit. PURE.
  */
 export function headlineRoomForLines<S extends Pick<CarouselResolvedCopySlots, 'archetype' | 'headline' | 'body' | 'secondaryBody' | 'safeArea'>>(
   slots: S,
   slide: Pick<CarouselRenderSlide, 'body' | 'eyebrow' | 'secondaryBody'>,
   canvasHeight: number,
   need: { headlineLines: number; bodyLines?: number },
-  options: { coverPhoto?: boolean; gap?: number; bodyGap?: number; keepBodyInside?: boolean; panels?: HeldByPanels; keepClear?: readonly SlotBox[] } = {},
+  options: { coverPhoto?: boolean; gap?: number; bodyGap?: number; keepBodyInside?: boolean; liftOffBody?: number; panels?: HeldByPanels; keepClear?: readonly SlotBox[] } = {},
 ): S | null {
   const contract = slots.safeArea
   // ENG-2219 — the clear space kept to what the headline grows towards, and to a body under it.
@@ -6243,6 +6244,11 @@ export function headlineRoomForLines<S extends Pick<CarouselResolvedCopySlots, '
   // ENG-2219 — a body closer to the headline than the gap (a style that sets them touching) moves only as far as it has room.
   const bodyRoom = options.keepBodyInside && bodyBelow ? Math.max(0, bodyFloor - bodyInk - bodyBelow.y) : Infinity
   const shift = bodyBelow ? Math.min(Math.max(0, bottomOf(grown) + bodyGap - bodyBelow.y), bodyRoom) : 0
+  // ENG-2388 — a body left closer than the gap (it has no room to move): the headline is lifted off it, into the free space above.
+  const clearOfBody = bodyBelow ? bodyBelow.y + shift - bottomOf(grown) : Infinity
+  if (options.liftOffBody && clearOfBody < bodyGap - 0.0005) {
+    grown.y -= Math.min(Math.max(bodyGap, options.liftOffBody) - clearOfBody, Math.max(0, upRoom - grow.up))
+  }
   const movedBody = bodyBelow && shift > 0
     ? { ...bodyBelow, y: bodyBelow.y + shift, height: Math.max(bodyInk, Math.min(bodyBelow.height, bodyFloor - bodyBelow.y - shift)) }
     : null
@@ -6346,6 +6352,8 @@ export async function headlineClearOfCrossings<S extends Pick<CarouselResolvedCo
   const left = lettersCross ? { record: recordOf('left', fitted.fontSizePx) } : null
   // The faces in the photo, where its crop puts them (the one thing geometry cannot say): read once, only for a photo with some.
   const photoFaces = first.photoFit?.protect?.some((kept: PersonKeepBox) => kept.face) ? (await layoutSatoriSlideText(first)).metrics.photoFaces : undefined
+  // ENG-2388 — the gap a headline is lifted to: the usual one under its last letters, descenders and all.
+  const lastLetters = firstLayout.items.filter((_, index) => firstLayout.itemSlots[index] === 'headline').at(-1)?.text ?? ''
   // The search's own two seconds: that read's time is not its.
   stopAt = Math.min(Date.now() + CLEAR_HEADLINE_BUDGET_MS, stopAt)
   const faceCover = (laid: Layout['metrics']) => faceCoverPx({ photoFaces, textBlocks: laid.textBlocks })
@@ -6366,9 +6374,15 @@ export async function headlineClearOfCrossings<S extends Pick<CarouselResolvedCo
     const sized = withHeadlineSizePx(slots, sizePx)
     const lines = measureSatoriSlideText(composeOn(sized, sizePx)).headline?.lines ?? fitted.lines
     const descenders = (descendersPx(sized, sizePx, lines) + 1) / canvas.height
-    const roomAt = (gap: number) => headlineRoomForLines(sized, slide, canvas.height, { headlineLines: lines, ...(firstLaid.body ? { bodyLines: firstLaid.body.lines } : {}) },
-      { coverPhoto, gap, bodyGap: Math.max(gap, descenders), keepBodyInside: true, panels })
-    for (const candidate of [...(sizePx < fitted.fontSizePx ? [sized] : []), roomAt(GROWN_HEADLINE_GAP), roomAt(TEXT_BLOCK_GAP_PX / canvas.height)]) {
+    const liftOffBody = GROWN_HEADLINE_GAP + (DESCENDING_LETTERS.test(lastLetters) ? descenders : 0)
+    // ENG-2388 — lifted off a body that cannot move, where there is room above it; else as it was.
+    const roomAt = (gap: number) => {
+      const room = (lift?: number) => headlineRoomForLines(sized, slide, canvas.height, { headlineLines: lines, ...(firstLaid.body ? { bodyLines: firstLaid.body.lines } : {}) },
+        { coverPhoto, gap, bodyGap: Math.max(gap, descenders), keepBodyInside: true, panels, ...(lift ? { liftOffBody: lift } : {}) })
+      const [plain, lifted] = [room(), room(liftOffBody)]
+      return lifted && plain && lifted.safeArea.slots.headline.box.y < plain.safeArea.slots.headline.box.y ? [lifted, plain] : [plain]
+    }
+    for (const candidate of [...(sizePx < fitted.fontSizePx ? [sized] : []), ...roomAt(GROWN_HEADLINE_GAP), ...roomAt(TEXT_BLOCK_GAP_PX / canvas.height)]) {
       if (!candidate) continue
       if (late()) return left
       const compose = composeOn(candidate, sizePx)
