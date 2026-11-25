@@ -1,5 +1,6 @@
 import sharp from 'sharp'
 import { describe, expect, it } from 'vitest'
+import { colorContrastRatio } from '@/lib/brand/brand-color-overrides'
 import type { CarouselRenderInput, CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
 import { composeHtmlFallbackSlide, composeHtmlFallbackSlideAtHeadlineSize } from '@/lib/content/render-html-carousel'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
@@ -41,17 +42,31 @@ function contextFor(layout: Layout, bodySlot: object = noBody) {
   } as never
 }
 
-async function compose(layout: Layout, words: Partial<CarouselRenderSlide> = {}, options: { bodySlot?: object; keepBody?: boolean; strictLegibility?: boolean } = {}) {
-  const photo = await sharp({ create: { width: 1080, height: 1350, channels: 3, background: '#8899aa' } }).png().toBuffer()
+async function compose(layout: Layout, words: Partial<CarouselRenderSlide> = {}, options: { bodySlot?: object; keepBody?: boolean; strictLegibility?: boolean; photo?: string; noPhoto?: boolean; planned?: boolean } = {}) {
+  const photo = await sharp({ create: { width: 1080, height: 1350, channels: 3, background: options.photo ?? '#8899aa' } }).png().toBuffer()
   const slide = {
     position: 1, kind: 'cover', headline: HEADLINE, body: BODY, ...words,
-    resolvedImageUrl: `data:image/png;base64,${photo.toString('base64')}`, asset: { assetType: 'real_photo', reasonCode: 'web_search_relevant_image' },
+    ...(options.noPhoto ? {} : { resolvedImageUrl: `data:image/png;base64,${photo.toString('base64')}` }), asset: { assetType: 'real_photo', reasonCode: 'web_search_relevant_image' },
   } as unknown as CarouselRenderSlide
-  const context = contextFor(layout, options.bodySlot)
+  const context = { ...(contextFor(layout, options.bodySlot) as object), ...(options.planned ? { carouselCopy: { slides: [{ source_content: { headline: slide.headline, body: slide.body } }] } } : {}) } as never
   const result = await composeHtmlFallbackSlide({ context, slide, keepBody: options.keepBody ?? true, ...(options.strictLegibility ? { strictLegibility: true } : {}) })
   const metrics = result.metrics!
   const block = (slot: string) => metrics.textBlocks!.find((candidate) => candidate.slot === slot)
   return { context, slide, result, metrics, headline: block('headline')!, body: block('body')! }
+}
+
+/** The least contrast of a block's colour against any row really under it (the drawn background), where no plate was laid. */
+async function leastContrast(result: Awaited<ReturnType<typeof composeHtmlFallbackSlide>>, slot: 'headline' | 'body') {
+  const metrics = result.metrics!
+  const block = metrics.textBlocks!.find((candidate) => candidate.slot === slot)!
+  const plate = slot === 'headline' ? metrics.colorsUsed.headlinePanel : metrics.colorsUsed.bodyPanel
+  const colour = slot === 'headline' ? metrics.colorsUsed.headlineBase! : metrics.colorsUsed.bodyBase!
+  if (plate) return 21
+  const { data, info } = await sharp(result.background)
+    .extract({ left: block.left, top: block.top, width: block.right - block.left, height: block.bottom - block.top })
+    .resize(1, block.bottom - block.top, { fit: 'fill' }).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+  const rows = Array.from({ length: info.height }, (_, row) => `#${[0, 1, 2].map((channel) => data[row * info.channels + channel].toString(16).padStart(2, '0')).join('')}`)
+  return Math.min(...rows.map((row) => colorContrastRatio(colour, row)!))
 }
 
 /** Headline and body whole, as two sizes, neither over the other nor over anything else, and nothing flagged. */
@@ -89,21 +104,81 @@ describe('a fallback cover keeps its headline and body apart when its style has 
     expect(bottom.body.bottom).toBeGreaterThan(center.body.bottom)
   })
 
-  it('a headline too long for what is left is set a little smaller, never under 85% of its size', async () => {
-    const headline = 'Huang offered to return as chief executive this week, but Nvidia’s board of directors has said no.'
-    const cover = await compose(design12, { headline })
-    expectTwoSizes(cover, { headline, body: BODY })
-    expect(cover.metrics.headline!.fontSizePx).toBeLessThanOrEqual(52)
-    expect(cover.metrics.headline!.fontSizePx).toBeGreaterThanOrEqual(44)
+  // Review — a headline box regrown over the photo was coloured for it: black words on a near-black panel.
+  it.each([['white', '#ffffff'], ['sky', '#bfe0ff'], ['grey', '#8899aa'], ['dark', '#101418']])('its words read on what is under them, whatever the photo (%s)', async (_name, photo) => {
+    for (const [layout, headline] of [[design12, HEADLINE], [design14, 'Nvidia’s board said no.'], [withHeadlineSlot(design12, { box: { x: 0.068, y: 0.81, width: 0.848, height: 0.12 } }), HEADLINE]] as const) {
+      const cover = await compose(layout as Layout, { headline }, { photo })
+      expect(cover.result.composedCopy).toMatchObject({ headline })
+      expect(await leastContrast(cover.result, 'headline')).toBeGreaterThanOrEqual(4.5)
+      if (cover.metrics.body) expect(await leastContrast(cover.result, 'body')).toBeGreaterThanOrEqual(4.5)
+      expect(cover.metrics.colorsUsed.headlinePanel).toBe(false)
+      // Raised (ENG-2318): still whole on its panel, never half on the photo.
+      const fromPx = cover.metrics.headline!.fontSizePx
+      const raised = await composeHtmlFallbackSlideAtHeadlineSize({
+        context: cover.context, slide: cover.slide, headlineSizePx: 76, picture: cover.result.picture,
+        sizeOnly: { fromPx, ...(cover.metrics.body ? { bodyFontPx: cover.metrics.body.fontSizePx } : {}), copy: cover.result.composedCopy!, carry: {}, firstMetrics: cover.metrics, overTint: 'cover' },
+      })
+      if (!raised) continue
+      expect(raised.metrics!.textBlocks!.find((block) => block.slot === 'headline')!.top).toBeGreaterThanOrEqual(layout.backgroundTreatment.box.y * 1350)
+      expect(await leastContrast(raised, 'headline')).toBeGreaterThanOrEqual(4.5)
+    }
   })
 
-  it('a box too small for both at full size lets the headline grow into the free space above it, never over the photo', async () => {
-    const short = withHeadlineSlot(design12, { box: { x: 0.068, y: 0.81, width: 0.848, height: 0.12 } })
-    const cover = await compose(short)
-    expectTwoSizes(cover)
+  it('a headline is never set smaller for its body: one that fits joined at its size stays joined', async () => {
+    const headline = 'Huang offered to return as chief executive this week, but Nvidia’s board of directors has said no.'
+    for (const layout of [design12, design14, withHeadlineSlot(design12, { box: { x: 0.068, y: 0.81, width: 0.848, height: 0.12 } })]) {
+      const cover = await compose(layout as Layout, { headline })
+      const before = await compose(layout as Layout, { headline }, { strictLegibility: true })
+      expect(cover.metrics.headline!.fontSizePx).toBeGreaterThanOrEqual(before.metrics.headline!.fontSizePx)
+    }
+  })
+
+  it('a box too small for both lets the headline grow into the free space of its panel, never over the photo', async () => {
+    const short = withHeadlineSlot(design12, { box: { x: 0.068, y: 0.82, width: 0.848, height: 0.11 }, maxLines: 2 })
+    const cover = await compose(short, { body: 'He had said he was ready to return as CEO.' })
+    expectTwoSizes(cover, { headline: HEADLINE, body: 'He had said he was ready to return as CEO.' })
     expect(cover.metrics.headline!.fontSizePx).toBe(52)
-    expect(cover.headline.top).toBeLessThan(0.81 * 1350)
+    expect(cover.headline.top).toBeLessThan(0.82 * 1350)
     expect(cover.headline.top).toBeGreaterThan(0.738 * 1350)
+  })
+
+  it('joined words that do not fit: the two apart instead of a cut, the planned headline alone as before', async () => {
+    const long = 'Jensen Huang said he was ready to return as chief executive officer if the board offered him the job, and that he would stay until the next generation of chips had shipped to every customer waiting for them.'
+    const words = { headline: 'Nvidia’s board said no.', body: long }
+    const layout = withHeadlineSlot(design14, { minWords: 1 })
+    const cut = await compose(withHeadlineSlot(design14, { minWords: 9 }), words, { photo: '#ffffff' })
+    expectTwoSizes(cut, { headline: words.headline, body: long })
+    const planned = await compose(layout, words, { planned: true })
+    expect(planned.result.composedCopy).toMatchObject({ headline: words.headline, body: '' })
+    expect(planned.result.copyFitFallback).toEqual({ headline: 'planned_copy' })
+  })
+
+  it('a tight line height: the body starts under the headline\'s descenders', async () => {
+    const tight = withHeadlineSlot(design14, { typography: { ...design14.headlineSlot.typography, sizePx: 84, lineHeight: 0.85 }, box: { x: 0.08, y: 0.66, width: 0.84, height: 0.24 } })
+    const cover = await compose(tight, { headline: 'Grumpy guppy jigs' })
+    expectTwoSizes(cover, { headline: 'Grumpy guppy jigs', body: BODY })
+  })
+
+  it('Chinese words with no spaces take their lines, none lost', async () => {
+    const words = { headline: '英伟达董事会说不', body: '黄仁勋表示，如果董事会邀请他担任首席执行官，他已准备好在本周末之前回到公司并继续领导团队完成新一代芯片的发布。' }
+    const cover = await compose(design14, words, { planned: true })
+    expect(cover.metrics.headline).toMatchObject({ fontSizePx: 54, truncated: false })
+    expect(cover.metrics.body).toMatchObject({ truncated: false })
+    expect(cover.metrics.body!.lines).toBeGreaterThan(1)
+    expect(cover.result.composedCopy!.body!.replace(/\s/g, '')).toBe(words.body)
+    expect(cover.headline.bottom).toBeLessThan(cover.body.top)
+  })
+
+  it('no picture: the plain page shows the headline large and the body under it', async () => {
+    for (const layout of [design12, { ...design14, headlineSlot: { ...design14.headlineSlot, box: { x: 0.068, y: 0.83, width: 0.848, height: 0.07 } } }]) {
+      const cover = await compose(layout as Layout, {}, { noPhoto: true })
+      expect(cover.result.textOnlyPage).toBe(true)
+      expect(cover.result.composedCopy).toMatchObject({ headline: HEADLINE, body: BODY })
+      expect(cover.metrics.headline!.fontSizePx).toBeGreaterThanOrEqual(76)
+      expect(cover.metrics.body).toMatchObject({ fontSizePx: 38, truncated: false })
+      expect(cover.headline.bottom).toBeLessThan(cover.body.top)
+      expect(cover.result.copyFitFallback).toBeUndefined()
+    }
   })
 
   it('a raised headline (ENG-2318) keeps the body\'s words and size', async () => {
