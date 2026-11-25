@@ -1,7 +1,7 @@
 // Copy for /mcp (ENG-2143), the A47 MCP page for marketing teams and agencies. Every claim is checked
 // against the live tools (src/lib/mcp/tool-access.ts):
-// - make_ad, resize_ad (9:16, 1:1, 16:9, 4:5), check_ad, start_video, start_image and start_speech are
-//   open to every account.
+// - make_ad, plan_ad, resize_ad (9:16, 1:1, 16:9, 4:5), check_ad, start_video, start_image and start_speech are
+//   open to every account. make_ad still needs a product page with a product image. plan_ad takes a product name, not a URL.
 // - add_brand and set_up_brand_voice open to customers with BRANDS_OPEN_TO_CUSTOMERS (Andre, 17 Nov: the
 //   brands launch and this page go live together).
 // - Automations are staff-only, so the autopilot step carries "Coming soon" (Andre, 17 Nov).
@@ -36,8 +36,8 @@ export const STEPS: { id: StepId; num: string; label: string; title: string; bod
     id: 'ads',
     num: '02',
     label: 'Ads',
-    title: 'Ads in every size, from a product page.',
-    body: 'Give it a link. A47 writes and designs the ad, then resizes it for Feed, Stories, Reels and YouTube.',
+    title: 'Ads in every size, from a product page or a brief.',
+    body: 'Give it a product page, or describe the product. A47 writes and designs the ad, then resizes it for Feed, Stories, Reels and YouTube.',
   },
   {
     id: 'media',
@@ -83,6 +83,7 @@ export const PROMPTS = [
   'Make a launch film for Lumastride.',
   'Set up my brand from lumastride.com',
   'Make an ad from lumastride.com/volt',
+  'Plan a 15-second talking-head ad for Lumastride.',
   'Now resize it for Stories and YouTube.',
   'A voiceover for the launch, upbeat.',
   'Three product shots on black.',

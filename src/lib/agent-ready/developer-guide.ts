@@ -38,7 +38,7 @@ export const TOOL_GROUP_NAMES: { heading: string; names: readonly string[] }[] =
 // Open to customers only with the brands launch switch (ENG-2119); MCP_PUBLIC_TOOLS does not list them.
 export const BRAND_TOOLS = [
   { name: 'add_brand', does: 'Sets up another brand from its website, so each client keeps its own look and voice.' },
-  { name: 'set_up_brand_voice', does: 'Writes and saves a brand\u2019s written voice.' },
+  { name: 'set_up_brand_voice', does: 'Writes and saves a brand\u2019s written voice from three short questions, and, if no website was saved, which page the Reels should use (a product page is best; a website is fine).' },
   { name: 'archive_brand', does: 'Archives a brand that is no longer used.' },
 ]
 
