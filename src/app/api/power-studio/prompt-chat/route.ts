@@ -162,7 +162,7 @@ export async function POST(req: NextRequest) {
 
   // External Mission Control users cannot generate. Regular creators and staff can.
   {
-    const capabilityDenial = await forbidIfLimited(await createServiceClient(), user.id)
+    const capabilityDenial = await forbidIfLimited(await createServiceClient(), user.id, 'own_account')
     if (capabilityDenial) return capabilityDenial
   }
 

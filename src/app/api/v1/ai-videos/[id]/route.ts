@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
+import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
+import { guestCheckResponse } from '@/lib/workspace/access-refusals'
+import { checkGuestGeneration } from '@/lib/workspace/guest-own-account'
 import { pollSeedanceJob } from '@/lib/ai/ai-video-providers'
 import { pollWanJob, getDashScopeUserMessage } from '@/lib/ai/dashscope-video-provider'
 import { pollKlingJob } from '@/lib/ai/kling-video-provider'
@@ -22,7 +25,6 @@ import { releaseVirtualPortraits, withPortraitReferencePreviews } from '@/lib/ai
 import { advanceHiggsfieldPublisherJob } from '@/lib/ai/power-studio-seedance-higgsfield'
 import { withStudioVideoPlayback } from '@/lib/storage/studio-signed-playback'
 import { persistProviderVideo, providerVideoStillSaveable } from '@/lib/storage/persist-provider-video'
-import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
 
 function isStorageProvider(v: unknown): v is StorageProvider {
   return v === 'supabase' || v === 'tos'
@@ -391,7 +393,8 @@ export async function DELETE(
   // External Mission Control users cannot delete a video. Regular creators and staff can.
   const serviceClient = await createServiceClient()
   {
-    const capabilityDenial = await forbidIfExternal(serviceClient, user.id)
+    const capabilityDenial = await forbidIfExternal(serviceClient, user.id, 'own_account')
+      ?? guestCheckResponse(await checkGuestGeneration(serviceClient, user.id, 'ai_video_generations', id))
     if (capabilityDenial) return capabilityDenial
   }
 
@@ -411,7 +414,7 @@ export async function DELETE(
     if (cancelled.kind === 'refunded' || cancelled.kind === 'stopped') {
       return NextResponse.json({ success: true, refunded: cancelled.refunded })
     }
-    return NextResponse.json({ error: cancelled.text }, { status: cancelled.kind === 'missing' ? 404 : 409 })
+    return NextResponse.json({ error: cancelled.text }, { status: cancelled.kind === 'missing' ? 404 : cancelled.kind === 'unavailable' ? 503 : 409 })
   }
 
   // Delete the row before its file. The creator-social DB guard refuses an uploading video and

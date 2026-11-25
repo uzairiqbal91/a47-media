@@ -22,6 +22,8 @@ import { readOwnedLibraryPicture } from '@/lib/mcp/library-picture'
 import { referenceImageAt } from '@/lib/mcp/reference-images'
 import { durableDisplayLinks } from '@/lib/storage/durable-display-links'
 import { MAX_AVATAR_SIZE } from '@/types/brand-kit'
+import { IMAGE_REFERENCE_NOT_IN_LIBRARY } from '@/lib/mcp/image-references'
+import { ACCESS_CHECK_UNAVAILABLE_MESSAGE, checkGuestGeneration } from '@/lib/workspace/guest-own-account'
 
 /** How many brand photos a read lists. */
 export const MAX_LISTED_BRAND_PHOTOS = 12
@@ -85,6 +87,11 @@ export async function readReferencePicture(
     ? await (deps.pickLibrary ?? referenceImageAt)(publisherId, source.choice)
     : await (deps.chatPhoto ?? chatPhotoForRequest)(publisherId, source.token)
   if (!picked.ok) return { ok: false, text: `${picked.message} Nothing was changed.` }
+  // ENG-2365: a guest's own picture filed under a brand they only review is that brand's.
+  const guest = await checkGuestGeneration(service, publisherId, 'ai_image_generations', picked.id)
+  if (guest !== 'clear') {
+    return { ok: false, text: `${guest === 'unknown' ? ACCESS_CHECK_UNAVAILABLE_MESSAGE : IMAGE_REFERENCE_NOT_IN_LIBRARY} Nothing was changed.` }
+  }
   const library = await (deps.readLibrary ?? readOwnedLibraryPicture)(service, publisherId, picked.id, MAX_AVATAR_SIZE)
   if (!library.ok) return { ok: false, text: `${library.message} Nothing was changed.` }
   const sniffed = sniffRasterImage(library.bytes)

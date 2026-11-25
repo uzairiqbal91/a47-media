@@ -9,6 +9,8 @@ import {
   type WordPressConnectionConfig,
 } from '@/lib/social/wordpress/wordpress-connection-store'
 import { testWordPressConnection } from '@/lib/social/wordpress/wordpress-client'
+import { guestCheckResponse } from '@/lib/workspace/access-refusals'
+import { checkGuestConnector } from '@/lib/workspace/guest-own-account'
 
 // POST verifies credentials (REST 30s → XML-RPC 30s worst case) before saving, so
 // give it headroom over the connection test's ~60s ceiling.
@@ -66,6 +68,8 @@ export async function POST(
 
     const actor = await resolveWorkspaceActor(workspaceId, user.id)
     if (!actor.ok) return workspaceActorErrorResponse(actor)
+    const guestDenial = guestCheckResponse(await checkGuestConnector(actor))
+    if (guestDenial) return guestDenial
 
     const body = await request.json().catch(() => ({}))
     const siteUrl = normalizeSiteUrl(body.siteUrl)
@@ -127,6 +131,8 @@ export async function DELETE(
 
     const actor = await resolveWorkspaceActor(workspaceId, user.id)
     if (!actor.ok) return workspaceActorErrorResponse(actor)
+    const guestDenial = guestCheckResponse(await checkGuestConnector(actor))
+    if (guestDenial) return guestDenial
 
     await deleteWordPressConnection(workspaceId)
     return NextResponse.json({ success: true })

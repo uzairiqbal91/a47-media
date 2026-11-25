@@ -9,6 +9,7 @@ import { defaultUpstreamPorts, videoUpstream, type UpstreamPorts } from '@/lib/m
 import { decideCancelRefund, type CancelPhase } from '@/lib/media/cancel-rule'
 import { clipSecondsFromOptions, isGenerationStuck, type StuckKind } from '@/lib/media/generation-stuck'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
+import { ACCESS_CHECK_UNAVAILABLE_MESSAGE, checkGuestGeneration } from '@/lib/workspace/guest-own-account'
 
 const TOO_LATE = 'This one already started. It is too late to cancel. It will finish on its own.'
 const REFUNDED_WAITING = 'Cancelled. It had not started, so the usage was returned.'
@@ -19,6 +20,7 @@ const NONE = 'Nothing is still running.'
 const MISSING = 'That job was not found.'
 const FINISHED = 'That one is already finished.'
 const ALREADY_CANCELLED = 'That one is already cancelled.'
+const CHECK_FAILED = `${ACCESS_CHECK_UNAVAILABLE_MESSAGE} Nothing was cancelled.`
 const SAVING = 'That video is already being saved. It is too late to cancel.'
 
 const VIDEO_OPEN = ['pending', 'processing', 'downloading'] as const
@@ -41,7 +43,7 @@ const STOP_FROM: Record<StuckKind, readonly string[]> = {
 type JobKind = StuckKind
 
 export type CancelResult = {
-  kind: 'refunded' | 'stopped' | 'too_late' | 'choose' | 'none' | 'missing' | 'finished' | 'saving'
+  kind: 'refunded' | 'stopped' | 'too_late' | 'choose' | 'none' | 'missing' | 'finished' | 'saving' | 'unavailable'
   text: string
   refunded: boolean
 }
@@ -246,7 +248,17 @@ function refundFor(deps: CancelDeps, client: SupabaseClient, publisherId: string
   }
 }
 
+/** ENG-2365: a guest's own picture or video filed under a brand they only review is that brand's. Null to go on. */
+async function refusedForGuest(client: SupabaseClient, publisherId: string, kind: JobKind, row: Row): Promise<CancelResult | null> {
+  if (kind !== 'video' && kind !== 'image') return null
+  const guest = await checkGuestGeneration(client, publisherId, kind === 'video' ? 'ai_video_generations' : 'ai_image_generations', row.id)
+  if (guest === 'clear') return null
+  return guest === 'unknown' ? outcome('unavailable', CHECK_FAILED) : outcome('missing', MISSING)
+}
+
 async function cancelJob(client: SupabaseClient, deps: CancelDeps, publisherId: string, kind: JobKind, row: Row, table: string): Promise<CancelResult> {
+  const refused = await refusedForGuest(client, publisherId, kind, row)
+  if (refused) return refused
   if (row.status === 'cancelled') return outcome('finished', ALREADY_CANCELLED)
   if (row.status === 'completed' || row.status === 'failed' || row.status === 'ready') return outcome('finished', FINISHED)
   if (kind === 'video' && row.status === 'downloading' && text(row.storage_path)) return outcome('saving', SAVING)

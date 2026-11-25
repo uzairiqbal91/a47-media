@@ -2,7 +2,6 @@ import { NextResponse } from 'next/server'
 import Stripe from 'stripe'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { getStripe } from '@/lib/stripe'
-import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 import { getSiteUrl, stripeSandboxRefusal } from '@/lib/billing/route-helpers'
 import { ensurePortalConfiguration } from '@/lib/billing/stripe-catalog'
 
@@ -10,13 +9,14 @@ import { ensurePortalConfiguration } from '@/lib/billing/stripe-catalog'
  * POST /api/billing/portal (ENG-1143): open the Stripe customer portal ("Manage plan") — switch
  * between the plans on sale, cancel, update the card, see invoices. No promo codes there. Someone
  * still on Creator gets a switcher that keeps Creator (ENG-2258).
+ *
+ * Open to a review-only guest (ENG-2323): it manages only the session user's own Stripe customer, it
+ * cannot start a plan, and someone who pays must always be able to cancel or change their card.
  */
 export async function POST(req: Request) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  const externalDenial = await forbidExternalUser(user.id)
-  if (externalDenial) return externalDenial
   const sandboxRefusal = stripeSandboxRefusal()
   if (sandboxRefusal) return sandboxRefusal
 

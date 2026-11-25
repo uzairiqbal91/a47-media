@@ -8,6 +8,7 @@ import {
   type McpVideoReferenceRole,
 } from '@/lib/mcp/video-catalog'
 import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
+import { checkGuestGeneration } from '@/lib/workspace/guest-own-account'
 
 const VIDEO_BUCKET = 'ai_videos'
 /** ENG-2124: the most the copy fallback holds in memory. Larger files are refused from their listed size. */
@@ -245,5 +246,12 @@ export async function resolveMcpVideoReferences(
   modelId: string,
 ): Promise<{ ok: true; options: Record<string, unknown> } | { ok: false; message: string }> {
   const client = await createServiceClient()
+  // ENG-2365: a guest's own file filed under a brand they only review is that brand's now.
+  const ids = references.map((reference) => reference.id)
+  for (const table of ['ai_image_generations', 'ai_video_generations'] as const) {
+    const guest = await checkGuestGeneration(client, publisherId, table, ids)
+    if (guest === 'unknown') return { ok: false, message: 'Could not read that library file. Try again.' }
+    if (guest === 'refused') return { ok: false, message: 'That file is not in this library.' }
+  }
   return resolveMcpVideoReferencesWith(publisherId, references, modelId, referenceLibraryFrom(client))
 }

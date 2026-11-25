@@ -42,6 +42,7 @@ import { findPersonalWorkspaceId } from '@/lib/workspace/provision-personal-work
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { fullyDecodePath, ownedStoragePath } from '@/lib/storage/owned-storage-path'
 import { DEFAULT_BRAND_COLORS } from '@/types/brand-kit'
+import { checkGuestWorkspace } from '@/lib/workspace/guest-own-account'
 
 export { fullyDecodePath, ownedStoragePath } from '@/lib/storage/owned-storage-path'
 
@@ -398,7 +399,11 @@ async function workspaceAccess(
   publisherId: string,
 ): Promise<'ok' | 'no' | 'error'> {
   const access = await resolveWorkspaceActor(workspaceId, publisherId, client)
-  if (access.ok) return 'ok'
+  if (access.ok) {
+    // ENG-2365: the resolver admits a guest to a brand they review. Making ads there is not reviewing.
+    const guest = await checkGuestWorkspace(client, publisherId, workspaceId)
+    return guest === 'clear' ? 'ok' : guest === 'unknown' ? 'error' : 'no'
+  }
   if (access.reason === 'infra_error') return 'error'
   return 'no'
 }

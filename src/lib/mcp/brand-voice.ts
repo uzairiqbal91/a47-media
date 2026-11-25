@@ -48,6 +48,7 @@ import { BRAND_BOOK_TEXT_MAX, brandBookRefusal, readBrandBook } from '@/lib/mcp/
 import { claimFreeDraft, draftLimitText, notifyStaffOfSelfApprovedVoice } from '@/lib/mcp/brand-voice-self-serve'
 import { isStaffActor, resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
+import { checkGuestWorkspace } from '@/lib/workspace/guest-own-account'
 
 export const VOICE_QUESTIONS = [
   { key: 'audience', text: 'Who is the brand for? Describe the people who buy from it.' },
@@ -413,6 +414,13 @@ export function waitingDraftText(
 const MISSION_CONTROL_TEXT = (name: string) =>
   `${possessive(name)} voice is being set up in Mission Control, so it cannot be set up or approved from chat. Nothing was changed.`
 
+/** ENG-2365: owning the row is not enough for a guest (they must pay for it and not review it). Null to go on. */
+async function guestBrandRefusal(service: SupabaseClient, publisherId: string, workspaceId: string): Promise<BrandVoiceOutcome | null> {
+  const guest = await checkGuestWorkspace(service, publisherId, workspaceId)
+  if (guest === 'clear') return null
+  return guest === 'unknown' ? { ok: false, text: RETRY, isError: true } : { ok: false, text: NOT_YOURS }
+}
+
 export async function runBrandVoice(
   service: SupabaseClient,
   publisherId: string,
@@ -426,6 +434,8 @@ export async function runBrandVoice(
   if (actor.via !== 'owner' && actor.via !== 'staff') return { ok: false, text: NOT_YOURS }
   const workspace = actor.workspace
   const name = workspace.name
+  const notOwn = await guestBrandRefusal(service, publisherId, workspace.id)
+  if (notOwn) return notOwn
   // ENG-2115: a customer working on a brand they created. Their yes makes the voice live (staff are told
   // afterwards), and their free drafts are capped. A failed staff check counts as a customer: the cap applies.
   const selfServe = actor.via === 'owner' && !(await (deps.isStaff ?? isStaffActor)(service, publisherId))
@@ -461,6 +471,8 @@ export async function runBrandVoice(
     const lensId = await masterLensOfVersion(service, workspace.id, versionId)
     if (lensId === 'error') return { ok: false, text: RETRY, isError: true }
     if (!lensId) return { ok: false, text: `That versionId is not a draft voice for ${name}. Nothing was changed.` }
+    const lost = await guestBrandRefusal(service, publisherId, workspace.id)
+    if (lost) return lost
     const result = await (deps.approve ?? markMasterDefinitive)(service, {
       workspaceId: workspace.id,
       lensId,
@@ -592,6 +604,9 @@ export async function runBrandVoice(
   }
   if (!voice) return { ok: false, isError: true, text: 'The voice could not be drafted just now. Try again. Nothing was charged.' }
 
+  // The pages and the draft can take a minute: the brand is still theirs when it is saved.
+  const lost = await guestBrandRefusal(service, publisherId, workspace.id)
+  if (lost) return lost
   const saved = await (deps.saveLens ?? saveDraftLens)(service, {
     workspaceId: workspace.id,
     name,

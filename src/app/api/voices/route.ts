@@ -32,6 +32,8 @@ import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { recordVendorCost } from '@/lib/costs/record-vendor-cost'
 import { VOICE_CLONE_USD, withTax } from '@/lib/costs/vendor-rates'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
+import { guestCheckResponse } from '@/lib/workspace/access-refusals'
+import { checkGuestVoice, checkGuestWorkspace } from '@/lib/workspace/guest-own-account'
 import { formatUsageDollars } from '@/lib/usage/prices'
 
 const PROVIDER_BUDGET_MS = 100_000
@@ -227,7 +229,7 @@ export async function POST(request: Request) {
   const auth = await createClient()
   const { data: { user }, error: authError } = await auth.auth.getUser()
   if (authError || !user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  const externalDenial = await forbidExternalUser(user.id)
+  const externalDenial = await forbidExternalUser(user.id, 'own_account')
   if (externalDenial) return externalDenial
 
   let form: FormData
@@ -279,6 +281,9 @@ export async function POST(request: Request) {
     // "your access was revoked" — telling a staff member they lack permission when the RPC simply
     // failed sends them hunting for a problem that is not theirs.
     if (!actor.ok) return workspaceActorErrorResponse(actor)
+    // ENG-2365: the resolver admits a guest to a brand they review. They may not file a voice there.
+    const guestDenial = guestCheckResponse(await checkGuestWorkspace(actor.client, user.id, clientWorkspaceId))
+    if (guestDenial) return guestDenial
   }
 
   const duration = Number(form.get('sample_duration_seconds'))
@@ -290,6 +295,10 @@ export async function POST(request: Request) {
   try { row = await load(service, cloneId, user.id) } catch {
     console.error('[voices] retry lookup failed')
     return NextResponse.json({ error: 'Could not create voice' }, { status: 500 })
+  }
+  if (row) {
+    const guestDenial = guestCheckResponse(await checkGuestVoice(service, user.id, row))
+    if (guestDenial) return guestDenial
   }
   if (row && clientWorkspaceId && !row.client_workspace_id) {
     // A durable retry: the row already exists (a first attempt that failed at upload or at the

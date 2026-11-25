@@ -17,6 +17,7 @@ import { MAX_GUIDELINES_LENGTH, type BrandColors } from '@/types/brand-kit'
 import { hasEditValue, runWorkspaceBrand, type WorkspaceBrandDeps } from '@/lib/mcp/workspace-brand'
 import { MAX_FILED_VIDEOS } from '@/lib/mcp/brand-videos'
 import { MAX_FILED_IMAGES } from '@/lib/mcp/brand-images'
+import { checkGuestPersonalWorkspace, checkGuestPictureLink, GUEST_PICTURE_LINK_REFUSAL } from '@/lib/workspace/guest-own-account'
 
 const HEX_COLOR = /^#[0-9A-Fa-f]{6}$/
 const COLOR_KEYS = ['primary', 'secondary', 'accent', 'background', 'text'] as const satisfies readonly (keyof BrandColors)[]
@@ -270,6 +271,8 @@ export async function runMyBrand(
   }
 
   if (input.logoUrl !== undefined) {
+    const guest = await checkGuestPictureLink(service, userId, null, input.logoUrl)
+    if (guest !== 'clear') return { ok: false, text: guest === 'unknown' ? STAFF_CHECK_FAILED : GUEST_PICTURE_LINK_REFUSAL }
     const logoUrl = httpLogoUrl(durableDisplayLinks(input.logoUrl))
     if (!logoUrl) return { ok: false, text: 'Logo must be an http or https link.' }
     patch.avatar_url = logoUrl
@@ -290,9 +293,12 @@ async function brandChangeDenied(
   service: SupabaseClient,
   userId: string,
 ): Promise<MyBrandOutcome | null> {
-  const denial = await forbidIfLimited(service, userId)
-  if (!denial) return null
-  return { ok: false, text: 'This account cannot change its brand.' }
+  const denial = await forbidIfLimited(service, userId, 'own_account')
+  if (denial) return { ok: false, text: 'This account cannot change its brand.' }
+  // ENG-2365: a guest's own brand is their personal workspace, when they do not also review it.
+  const guest = await checkGuestPersonalWorkspace(service, userId)
+  if (guest === 'clear') return null
+  return { ok: false, text: guest === 'unknown' ? STAFF_CHECK_FAILED : 'This account cannot change its brand.' }
 }
 
 function suppliedColors(colors: MyBrandInput['colors']): Partial<BrandColors> | null {

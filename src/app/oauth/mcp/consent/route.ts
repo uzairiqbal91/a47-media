@@ -53,7 +53,7 @@ export async function POST(request: Request) {
     }), SEE_OTHER)
   }
 
-  const externalDenial = await forbidExternalUser(user.id)
+  const externalDenial = await forbidExternalUser(user.id, 'own_account')
   if (externalDenial) return externalDenial
 
   const scopes = grantedMediaScopes(payload.scopes, form.get('create_media') === 'yes')

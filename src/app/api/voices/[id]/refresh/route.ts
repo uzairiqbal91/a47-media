@@ -15,6 +15,8 @@ import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
+import { checkGuestVoice } from '@/lib/workspace/guest-own-account'
+import { unavailableResponse } from '@/lib/workspace/access-refusals'
 
 const REJECTION_CLAIM_LEASE_MS = 5 * 60 * 1000
 
@@ -197,7 +199,7 @@ export async function POST(
   const auth = await createClient()
   const { data: { user }, error: authError } = await auth.auth.getUser()
   if (authError || !user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  const externalDenial = await forbidExternalUser(user.id)
+  const externalDenial = await forbidExternalUser(user.id, 'own_account')
   if (externalDenial) return externalDenial
 
   const { id } = await params
@@ -205,6 +207,10 @@ export async function POST(
   let row: Row | null
   try {
     row = await load(service, id, user.id)
+    // ENG-2365: `load` admits a guest to a voice of a brand they review. Theirs only.
+    const guest = row ? await checkGuestVoice(service, user.id, row) : 'clear'
+    if (guest === 'unknown') return unavailableResponse()
+    if (guest === 'refused') row = null
   } catch {
     console.error('[voice-refresh] owned clone lookup failed')
     return NextResponse.json({ error: 'Voice status could not be checked' }, { status: 500 })

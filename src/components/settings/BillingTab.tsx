@@ -101,8 +101,9 @@ async function postForUrl(path: string, body?: unknown): Promise<{ url?: string;
     headers: { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
-  const data = await response.json().catch(() => ({})) as { url?: string; error?: string }
-  if (!response.ok || !data.url) return { error: data.error ?? 'Something went wrong. Try again.' }
+  const data = await response.json().catch(() => ({})) as { url?: string; error?: string; message?: string }
+  // An access refusal's `error` is a code ("Forbidden"); its reason is in `message` (ENG-2323).
+  if (!response.ok || !data.url) return { error: data.message ?? data.error ?? 'Something went wrong. Try again.' }
   return { url: data.url }
 }
 
@@ -233,8 +234,8 @@ export function BillingTab() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ enabled: reloadOn, monthlyCapUsd: Number(capUsd) }),
       })
-      const data = await response.json().catch(() => ({})) as { error?: string }
-      setReloadMessage(response.ok ? 'Saved.' : data.error ?? 'Could not save auto-reload.')
+      const data = await response.json().catch(() => ({})) as { error?: string; message?: string }
+      setReloadMessage(response.ok ? 'Saved.' : data.message ?? data.error ?? 'Could not save auto-reload.')
       if (response.ok) void loadBilling()
     } catch {
       setReloadMessage('Could not save auto-reload.')

@@ -6,6 +6,8 @@ import {
 } from '@/lib/workspace/resolve-workspace-actor'
 import { disconnectProviderAccount } from '@/lib/social/disconnect-provider-account'
 import { VALID_SOCIAL_PLATFORMS } from '@/lib/social/posting-registry'
+import { guestCheckResponse } from '@/lib/workspace/access-refusals'
+import { checkGuestConnector } from '@/lib/workspace/guest-own-account'
 
 async function getActor(workspaceId: string) {
   const supabase = await createClient()
@@ -52,6 +54,9 @@ export async function DELETE(
     const { workspaceId } = await params
     const result = await getActor(workspaceId)
     if ('response' in result) return result.response
+    const { actor } = result
+    const guestDenial = guestCheckResponse(await checkGuestConnector(actor))
+    if (guestDenial) return guestDenial
 
     const body = await req.json().catch(() => ({}))
     const platform = typeof body.platform === 'string' ? body.platform : ''
