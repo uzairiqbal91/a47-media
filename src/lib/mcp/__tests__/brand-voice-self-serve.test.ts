@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { BRAND_LIMIT } from '../add-brand'
 import { claimFreeDraft, draftLimitText, FREE_DRAFTS_PER_DAY, notifyStaffOfSelfApprovedVoice } from '../brand-voice-self-serve'
 
 const WS = '22222222-2222-4222-8222-222222222222'
@@ -50,6 +52,11 @@ describe('notifyStaffOfSelfApprovedVoice (ENG-2115)', () => {
 })
 
 it('the limit text names the number and says nothing was charged', () => {
-  expect(draftLimitText('Kettle & Co')).toContain(`gets ${FREE_DRAFTS_PER_DAY} a day`)
-  expect(draftLimitText('Kettle & Co')).toContain('Nothing was charged')
+  expect(draftLimitText('Kettle & Co', false)).toContain(`gets ${FREE_DRAFTS_PER_DAY} in 24 hours`)
+  expect(draftLimitText('Kettle & Co', false)).toContain('Nothing was charged')
+})
+
+it('ENG-2384: the most brands the database counts is the most a customer can have', () => {
+  const sql = readFileSync('supabase/migrations/20261125_06_brand_voice_drafts_per_person.sql', 'utf8')
+  expect(sql).toContain(`p_limit * LEAST(v_live_brands, ${BRAND_LIMIT})`)
 })

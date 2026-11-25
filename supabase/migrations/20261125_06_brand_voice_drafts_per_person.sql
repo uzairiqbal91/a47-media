@@ -10,6 +10,9 @@
 -- count, and archiving then adding leaves the number of live brands the same, so it gives nothing. Somebody who
 -- archives nothing gets exactly what they get today.
 --
+-- It also refuses ('brand_not_claimable') a brand that is archived, or is not the caller's own brand made in chat.
+-- The only caller checked that moments before, so this covers a brand archived while the call was running.
+--
 -- Same name, arguments and answer as before (20261115_04), so deployed code works before and after this, and a
 -- Vercel rollback is safe. Still SECURITY INVOKER and service role only. No data change. Idempotent.
 -- Rollback: supabase/prepared/ROLLBACK_20261125_06_brand_voice_drafts_per_person.sql
@@ -43,6 +46,17 @@ BEGIN
   -- see the same count. Always in this order, so two claims never wait for each other.
   PERFORM pg_advisory_xact_lock(hashtextextended('brand_voice_draft_person:' || p_publisher_id::text, 0));
   PERFORM pg_advisory_xact_lock(hashtextextended('brand_voice_draft:' || p_workspace_id::text, 0));
+
+  IF NOT EXISTS (
+    SELECT 1 FROM public.client_workspaces
+    WHERE id = p_workspace_id
+      AND created_by = p_publisher_id
+      AND origin = 'chat'
+      AND is_personal = false
+      AND archived_at IS NULL
+  ) THEN
+    RAISE EXCEPTION 'brand_not_claimable';
+  END IF;
 
   SELECT count(*) INTO v_count
     FROM public.brand_voice_draft_attempts

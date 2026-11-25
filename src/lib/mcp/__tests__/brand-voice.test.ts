@@ -219,12 +219,28 @@ describe('a customer on their own brand (ENG-2115)', () => {
     const d = customer({ claimDraft: vi.fn(async () => false) })
     const outcome = await runBrandVoice(db().client, USER, { workspaceId: WS, link: 'kettleandco.com', answers: ANSWERS }, d)
     expect(outcome).toMatchObject({ ok: false })
-    expect(outcome.text).toContain('Each brand gets 5 a day, and drafts for a brand archived today still count')
+    expect(outcome.text).toContain('Each brand gets 5 in 24 hours')
+    expect(outcome.text).not.toContain('approve')
     expect(outcome.text).toContain('Nothing was charged')
     expect(d.claimDraft).toHaveBeenCalledWith(expect.anything(), WS, USER)
     expect(d.readSite).not.toHaveBeenCalled()
     expect(d.draft).not.toHaveBeenCalled()
     expect(d.saveLens).not.toHaveBeenCalled()
+  })
+
+  it('ENG-2384: a brand that never had a draft is not told to approve one; a brand with one waiting is', async () => {
+    const refused = (voiceVersions: unknown) => runBrandVoice(db().client, USER, { workspaceId: WS, answers: ANSWERS },
+      customer({ claimDraft: vi.fn(async () => false), voiceVersions: vi.fn(async () => voiceVersions) as never }))
+    const waiting = { lensId: 'lens-1', current: { versionId: VERSION, versionNumber: 2, jsonPayload: {} }, approved: null }
+    // Brand B, never drafted: the 5 were used on another brand, archived today.
+    const never = await refused(null)
+    expect(never).toMatchObject({ ok: false })
+    expect(never.text).toContain('drafts used on a brand you archived still count')
+    expect(never.text).toContain('opens within 24 hours')
+    expect(never.text).not.toContain('approve')
+    expect((await refused('error')).text).not.toContain('approve')
+    expect((await refused({ ...waiting, approved: { versionId: VERSION } })).text).not.toContain('approve')
+    expect((await refused(waiting)).text).toContain('You can approve the draft Kettle & Co already has')
   })
 
   it('a claimed slot drafts as usual; a failed claim says try again and runs nothing', async () => {

@@ -12,15 +12,16 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 export const FREE_DRAFTS_PER_DAY = 5
 
-export function draftLimitText(name: string): string {
-  return `No free voice drafts are left for ${name} today. Each brand gets ${FREE_DRAFTS_PER_DAY} a day, and drafts for a brand archived today still count. Try again tomorrow, or approve a draft you already have. Nothing was charged.`
+/** `draftWaiting`: this brand has a draft to approve. The refusal also reaches a brand that never had one. */
+export function draftLimitText(name: string, draftWaiting: boolean): string {
+  return `No free voice draft can be made for ${name} right now. Each brand gets ${FREE_DRAFTS_PER_DAY} in 24 hours, and drafts used on a brand you archived still count. The next one opens within 24 hours.${draftWaiting ? ` You can approve the draft ${name} already has.` : ''} Nothing was charged.`
 }
 
 /**
  * Claim one free draft slot for this brand and person, before the website read and the AI call. Atomic per
  * person and per brand (`claim_brand_voice_draft` locks and counts attempts, not saved drafts), so parallel
  * calls and failed drafts both count. True: go ahead. False: the brand or the person has none left today.
- * 'error': it could not be checked, so nothing runs. Until `20261125_06` is applied, the database counts per
+ * 'error': it could not be checked (or the brand is no longer theirs to draft for), so nothing runs. Until `20261125_06` is applied, the database counts per
  * brand only, as before.
  */
 export async function claimFreeDraft(

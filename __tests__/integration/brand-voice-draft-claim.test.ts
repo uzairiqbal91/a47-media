@@ -152,14 +152,36 @@ describe('claim_brand_voice_draft, per person (ENG-2384)', () => {
     expect(result).toEqual({ mine: 5, again: 0, theirs: 5 })
   })
 
-  it('a brand archived while the call was running claims nothing', async () => {
-    const ok = await inRolledBackTxn(async (db) => {
+  it('two live brands, 5 used on A, A archived: B waits, though it never had a draft (Andre decides this rule)', async () => {
+    const result = await inRolledBackTxn(async (db) => {
       const user = await seedUser(db)
-      const brand = await seedBrand(db, user)
-      await archive(db, brand)
-      return claim(db, brand, user)
+      const a = await seedBrand(db, user, 'A')
+      const b = await seedBrand(db, user, 'B')
+      const usedOnA = await claims(db, a, user)
+      await archive(db, a)
+      const onB = await claim(db, b, user)
+      await db.query(`UPDATE brand_voice_draft_attempts SET created_at = now() - interval '25 hours' WHERE publisher_id = $1`, [user])
+      return { usedOnA, onB, aDayLater: await claims(db, b, user) }
     })
-    expect(ok).toBe(false)
+    expect(result).toEqual({ usedOnA: 5, onB: false, aDayLater: 5 })
+  })
+
+  it.each([
+    ['archived while the call was running', async (db: PoolClient, mine: string) => { await archive(db, mine); return mine }],
+    ['another person\'s', async (db: PoolClient) => seedBrand(db, await seedUser(db), 'Theirs')],
+    ['not made in chat', async (db: PoolClient, _mine: string, user: string) => seedWorkspace(db, user, 'Agency')],
+  ])('a brand that is %s claims nothing, even with another live brand', async (_name, pick) => {
+    const result = await inRolledBackTxn(async (db) => {
+      const user = await seedUser(db)
+      const mine = await seedBrand(db, user, 'Mine')
+      const other = await seedBrand(db, user, 'Other')
+      const brand = await pick(db, mine, user)
+      await db.query('SAVEPOINT before_claim')
+      const error = await claim(db, brand, user).then(() => null, (e: Error) => e.message)
+      await db.query('ROLLBACK TO SAVEPOINT before_claim')
+      return { error, other: await claim(db, other, user) }
+    })
+    expect(result).toEqual({ error: 'brand_not_claimable', other: true })
   })
 
   it('two calls at once on two brands cannot both take the last draft', async () => {
