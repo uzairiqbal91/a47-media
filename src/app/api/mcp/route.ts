@@ -76,6 +76,8 @@ import {
 } from '@/lib/mcp/tool-access'
 import { reelModeRefusal } from '@/lib/mcp/reel-mode'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
+import { guestOwnAccountEnabled } from '@/lib/workspace/guest-own-account'
+import { refusedGuestCall, toolCallsNamingAWorkspace } from '@/lib/mcp/guest-workspace-gate'
 import {
   MCP_IMAGE_PRICE_LINE,
   MCP_SOUND_PRICE_LINE,
@@ -255,7 +257,7 @@ const handler = createMcpHandler(
         const actor = actorFromAuth(ctx.http?.authInfo)
         if (!actor) return serverError()
         if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
-        if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
+        if (await guestSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
         // ENG-2202: the brand is chosen before any charge, and the picture saved under it.
         return readMedia(startImageForBrand(await createServiceClient(), actor.publisherId, { prompt, model, shape, quality, count, references, photo, photoToken, referenceChoice, idempotencyKey, workspaceId, library }), ctx)
       },
@@ -411,7 +413,7 @@ const handler = createMcpHandler(
         if (!actor) return serverError()
         if (input.confirmedUsageCents !== undefined) {
           if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
-          if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
+          if (await guestSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
         }
         return readMedia(makeAd(actor.publisherId, { ...input, fromChat: true }), ctx)
       },
@@ -447,7 +449,7 @@ const handler = createMcpHandler(
         const actor = actorFromAuth(ctx.http?.authInfo)
         if (!actor) return serverError()
         if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
-        if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
+        if (await guestSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
         return readMedia(startVideoForBrand(await createServiceClient(), actor.publisherId, input), ctx)
       },
     )
@@ -481,7 +483,7 @@ const handler = createMcpHandler(
         const actor = actorFromAuth(ctx.http?.authInfo)
         if (!actor) return serverError()
         if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
-        if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
+        if (await guestSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
         return readMedia(startSpeech(actor.publisherId, input), ctx)
       },
     )
@@ -503,7 +505,7 @@ const handler = createMcpHandler(
         const actor = actorFromAuth(ctx.http?.authInfo)
         if (!actor) return serverError()
         if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
-        if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
+        if (await guestSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
         return readMedia(startSoundScene(actor.publisherId, prompt, idempotencyKey), ctx)
       },
     )
@@ -680,7 +682,7 @@ const handler = createMcpHandler(
           const toolActor = await mcpToolActorForPublisher(actor.publisherId)
           assertToolAllowed('check_ad', toolActor)
           if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
-          if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
+          if (await guestSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
           const result = await checkAd(actor.publisherId, input, { actor: toolActor })
           if (result.error) return { isError: true as const, content: [{ type: 'text' as const, text: result.text }] }
           return textResult(result.text, result.structured)
@@ -736,7 +738,7 @@ const handler = createMcpHandler(
           assertToolAllowed('resize_ad', toolActor)
           if (input.quoteId !== undefined || input.confirmedUsageCents !== undefined) {
             if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
-            if (await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
+            if (await guestSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
           }
           const result = await resizeAd(actor.publisherId, input, { actor: toolActor })
           if (result.error) return { isError: true as const, content: [{ type: 'text' as const, text: result.text }] }
@@ -793,9 +795,15 @@ const handler = createMcpHandler(
   },
 )
 
-/** Review-only Mission Control users must not spend through a personal media key (ENG-925). */
+/** Review-only Mission Control users must not spend through a personal media key (ENG-925). Staff tools. */
 async function externalSpendRefused(publisherId: string): Promise<boolean> {
   const denial = await forbidExternalUser(publisherId)
+  return denial !== null
+}
+
+/** The customer tools, which make things on the key's own account: a guest may, with the ENG-2365 switch on. */
+async function guestSpendRefused(publisherId: string): Promise<boolean> {
+  const denial = await forbidExternalUser(publisherId, 'own_account')
   return denial !== null
 }
 
@@ -969,6 +977,26 @@ async function refuseDisallowedToolCall(req: Request): Promise<Response | null> 
   return null
 }
 
+/** ENG-2365: a guest's call that names a workspace which is not their own account is refused before the tool runs. */
+async function refuseGuestWorkspaceCall(req: Request): Promise<Response | null> {
+  if (!guestOwnAccountEnabled() || req.method !== 'POST') return null
+  let body: unknown
+  try {
+    body = await req.clone().json()
+  } catch {
+    return null
+  }
+  const calls = toolCallsNamingAWorkspace(body)
+  if (calls.length === 0) return null
+  // No valid token: the handler answers that with its 401.
+  const publisherId = publisherIdFromAuth(await verifyToken(req, bearerToken(req)))
+  if (!publisherId) return null
+  const refused = await refusedGuestCall(await createServiceClient(), publisherId, calls)
+  return refused
+    ? mcpToolRefusalResponse(refused.call.id, refused.call.name, req.headers.get('accept'), refused.text)
+    : null
+}
+
 async function filterListedTools(req: Request, response: Response): Promise<Response> {
   if (req.method !== 'POST' || !response.ok) return response
   const contentType = response.headers.get('content-type') ?? ''
@@ -1002,6 +1030,8 @@ async function mcpRoute(req: Request): Promise<Response> {
   if (stepUp) return stepUp
   const refused = await refuseDisallowedToolCall(req)
   if (refused) return refused
+  const guestRefused = await refuseGuestWorkspaceCall(req)
+  if (guestRefused) return guestRefused
   const response = advertiseConnectorScopes(await filterListedTools(req, await authHandler(req)))
   if (!postItLocalStubEnabled()) return response
   const headers = new Headers(response.headers)

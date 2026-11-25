@@ -8,6 +8,8 @@ import {
 import { listAiImageSeedreamEdits, queueAiImageSeedreamEdit } from '@/lib/ai/seedream-image-edit-jobs'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
+import { guestCheckResponse } from '@/lib/workspace/access-refusals'
+import { checkGuestGeneration } from '@/lib/workspace/guest-own-account'
 import { SEEDREAM_EDIT_CENTS } from '@/lib/usage/prices'
 
 const bodySchema = z.object({
@@ -61,8 +63,10 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   }
   const auth = await authenticatedSource(id)
   if ('response' in auth) return auth.response
-  const externalDenial = await forbidIfExternal(auth.service, auth.user.id)
+  const externalDenial = await forbidIfExternal(auth.service, auth.user.id, 'own_account')
   if (externalDenial) return externalDenial
+  const guestDenial = guestCheckResponse(await checkGuestGeneration(auth.service, auth.user.id, 'ai_image_generations', id))
+  if (guestDenial) return guestDenial
   if (auth.source.status !== 'completed' || !auth.source.image_url) {
     return NextResponse.json({ error: 'Only a completed image can be edited' }, { status: 422 })
   }

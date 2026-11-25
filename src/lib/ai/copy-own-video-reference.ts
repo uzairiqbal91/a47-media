@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
+import { checkGuestGeneration } from '@/lib/workspace/guest-own-account'
 
 /**
  * ENG-1245 — a clip made on the board (e.g. a Cyber casting clip) is saved at `{uid}/{job}.mp4`,
@@ -41,6 +42,9 @@ export async function copyOwnVideoToUploads(args: {
   // A finished clip is copied off the provider shortly after it completes.
   if (!sourcePath) return { ok: false, status: 404, error: 'This clip is still being saved. Try again in a minute.' }
   if (!ownedStoragePath(userId, sourcePath)) return { ok: false, status: 404, error: 'Source video not found' }
+  const guest = await checkGuestGeneration(service, userId, 'ai_video_generations', generationId)
+  if (guest === 'unknown') return { ok: false, status: 500, error: 'Failed to load source video' }
+  if (guest === 'refused') return { ok: false, status: 404, error: 'Source video not found' }
 
   const duration = (row.options as Record<string, unknown> | null)?.duration
   const durationSec = typeof duration === 'number' && Number.isFinite(duration) && duration > 0 ? duration : null

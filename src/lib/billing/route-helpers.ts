@@ -34,24 +34,14 @@ export function stripeSandboxRefusal(): NextResponse | null {
 }
 
 /**
- * ENG-2323 — may a review-only guest BUY (a plan, extra usage, switch auto-reload on)?
- *
- * Andre, 24 Nov: yes, for their own account only. Off unless `GUEST_PURCHASES_ENABLED=true`: every
- * route that makes something still refuses a guest, on their own account too (ENG-925), so today they
- * could not use what they bought. Turn it on only with Andre's OK and once that is settled.
- */
-export function guestPurchasesEnabled(): boolean {
-  return process.env.GUEST_PURCHASES_ENABLED?.trim() === 'true'
-}
-
-/**
- * The gate for buying on the caller's OWN account. With the switch off it is `forbidExternalUser`
- * (a guest gets the review-only 403, a failed lookup a 503). It decides only who may buy: the caller
+ * ENG-2323 / ENG-2365 — the gate for BUYING on the caller's OWN account (a plan, extra usage, switching
+ * auto-reload on). A review-only guest may buy only with `GUEST_OWN_ACCOUNT_ENABLED` on, the same switch that
+ * lets them create there, so nobody is sold a plan they cannot use. Off, it is `forbidExternalUser` (a guest
+ * gets the review-only 403). A failed lookup is a 503 either way. It decides only who may buy: the caller
  * must take the account, Stripe customer and subscription from `userId`, never from the request.
  *
  * @param userId - The session user (`auth.getUser()`), whose own account pays and is credited.
  */
 export async function forbidGuestPurchase(userId: string): Promise<NextResponse | null> {
-  if (guestPurchasesEnabled()) return null
-  return forbidExternalUser(userId)
+  return forbidExternalUser(userId, 'own_account')
 }

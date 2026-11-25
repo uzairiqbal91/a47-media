@@ -115,7 +115,7 @@ function errorText(text: string) {
 }
 
 async function externalSpendRefused(publisherId: string): Promise<boolean> {
-  const denial = await forbidExternalUser(publisherId)
+  const denial = await forbidExternalUser(publisherId, 'own_account')
   return denial !== null
 }
 

@@ -423,7 +423,7 @@ export async function openShowcaseCanvas(formData: FormData) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) throw new Error('Sign in required')
-  const denial = await forbidExternalUser(user.id)
+  const denial = await forbidExternalUser(user.id, 'own_account')
   if (denial) throw new Error('Power Studio is not available for this account')
   const id = formData.get('id')
   if (typeof id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {

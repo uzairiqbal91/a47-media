@@ -56,6 +56,7 @@ import {
   type ReframeMode,
   type ReframeResolution,
 } from './reframe-shape'
+import { checkGuestGeneration } from '@/lib/workspace/guest-own-account'
 
 const execFileAsync = promisify(execFile)
 
@@ -238,6 +239,10 @@ export async function resolveReframeSource(
     .eq('publisher_id', userId)
     .maybeSingle()
   if (!row) throw new ReframeError('Video not found', 404, 'not_found')
+  // ENG-2365: a guest's own video filed under a brand they only review is that brand's now.
+  if ((await checkGuestGeneration(service, userId, 'ai_video_generations', row.id)) !== 'clear') {
+    throw new ReframeError('Video not found', 404, 'not_found')
+  }
   if (row.status !== 'completed') throw new ReframeError('Wait until the video finishes', 409, 'not_ready')
   const stored = typeof row.storage_path === 'string' ? row.storage_path : null
   if (stored && !ownedStoragePath(userId, stored)) throw new ReframeError(FOREIGN_PATH, 403, 'foreign_path')

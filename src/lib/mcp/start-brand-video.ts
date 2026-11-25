@@ -23,6 +23,7 @@ import { saveAdCaptionPlan } from '@/lib/ads/burn-ad-captions'
 import { captionsFromSavedPlan, loadAdPlan, PLAN_NOT_FOUND, saveCaptionsFromPlan, type SavedAdPlan } from '@/lib/ads/saved-ad-plan'
 import { withPlanProductPhoto } from '@/lib/mcp/brand-product-photo'
 import { startVideo } from '@/lib/mcp/start-media'
+import { guestOwnAccountEnabled } from '@/lib/workspace/guest-own-account'
 import type { McpVideoStartInput } from '@/lib/mcp/video-catalog'
 
 /** The brand a video of this person's is filed under, or null (none, or not readable: filing then decides). */
@@ -136,7 +137,11 @@ export async function startVideoForBrand(
   const toStart = saved
     ? { ...photo.video, negativePrompt: withAdNeverList(video.negativePrompt) }
     : photo.video
-  const reply = await (deps.start ?? startVideo)(publisherId, toStart)
+  const start = deps.start ?? startVideo
+  // ENG-2365: this is the chat tool's own path, so a guest's start is on their own account.
+  const reply = guestOwnAccountEnabled()
+    ? await start(publisherId, toStart, { guestOwnAccount: true })
+    : await start(publisherId, toStart)
   const started = photo.line ? withLine(reply, photo.line) : reply
   const startedId = started.item?.id
   const result = saved && startedId && !started.error

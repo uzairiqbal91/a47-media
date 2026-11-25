@@ -73,7 +73,7 @@ export async function POST(request: NextRequest) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Sign in required.' }, { status: 401 })
-  const externalDenial = await forbidExternalUser(user.id)
+  const externalDenial = await forbidExternalUser(user.id, 'own_account')
   if (externalDenial) return externalDenial
 
   const parsed = bodySchema.safeParse(await request.json().catch(() => null))

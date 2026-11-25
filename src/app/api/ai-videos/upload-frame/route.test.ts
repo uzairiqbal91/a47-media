@@ -182,7 +182,7 @@ describe('POST /api/ai-videos/upload-frame with a source creation', () => {
 
       expect(response.status).toBe(200)
       expect(await response.json()).toEqual({ url: `https://signed.test/${path}` })
-      expect(mocks.forbidExternalUser).toHaveBeenCalledWith(actorId)
+      expect(mocks.forbidExternalUser).toHaveBeenCalledWith(actorId, 'own_account')
       expect(mocks.download).toHaveBeenCalledWith(path)
       expect(mocks.createSignedUrls).toHaveBeenCalledWith([path], 3600)
       expect(mocks.createSignedUploadUrl).not.toHaveBeenCalled()

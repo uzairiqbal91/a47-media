@@ -22,7 +22,7 @@ export async function POST(_request: Request, { params }: Params) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  const externalDenial = await forbidExternalUser(user.id)
+  const externalDenial = await forbidExternalUser(user.id, 'own_account')
   if (externalDenial) return externalDenial
 
   const service = await createServiceClient()

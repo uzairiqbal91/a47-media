@@ -61,7 +61,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   if (prepare.success) {
     const drop = readRequestToken(prepare.data.token, key)
     if (!drop) return json({ message: PHOTO_EXPIRED_ERROR }, 401)
-    const denied = await forbidExternalUser(drop.publisherId)
+    const denied = await forbidExternalUser(drop.publisherId, 'own_account')
     if (denied) return denied
     const ready = await prepareChatPhotoUpload(drop.publisherId, {
       contentType: prepare.data.contentType,
@@ -75,7 +75,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   if (!finish.success) return json({ message: PHOTO_SAVE_ERROR }, 400)
   const upload = readUploadToken(finish.data.token, key)
   if (!upload) return json({ message: PHOTO_EXPIRED_ERROR }, 400)
-  const denied = await forbidExternalUser(upload.publisherId)
+  const denied = await forbidExternalUser(upload.publisherId, 'own_account')
   if (denied) return denied
   const saved = await finishChatPhotoUpload(upload.publisherId, finish.data.token)
   if (!saved.ok) return json({ message: saved.message }, 400)

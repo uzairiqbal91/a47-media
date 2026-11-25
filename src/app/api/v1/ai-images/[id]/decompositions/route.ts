@@ -8,6 +8,8 @@ import {
   type SeedreamLayerJobSize,
 } from '@/lib/ai/seedream-layer-jobs'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
+import { guestCheckResponse } from '@/lib/workspace/access-refusals'
+import { checkGuestGeneration, checkGuestPictureSource } from '@/lib/workspace/guest-own-account'
 import { formatUsageDollars } from '@/lib/usage/prices'
 import { namesForeignObject } from '@/lib/storage/owned-media-url'
 
@@ -48,7 +50,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const supabase = await createClient()
     const { data: { user }, error: authError } = await supabase.auth.getUser()
     if (authError || !user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    const externalDenial = await forbidExternalUser(user.id)
+    const externalDenial = await forbidExternalUser(user.id, 'own_account')
     if (externalDenial) return externalDenial
 
     const body = await request.json().catch(() => ({})) as {
@@ -81,6 +83,10 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     }
 
     const service = await createServiceClient()
+    // ENG-2365: a guest splits only their own picture, from a file in their own folder.
+    const guestDenial = guestCheckResponse(await checkGuestGeneration(service, user.id, 'ai_image_generations', source.id))
+      ?? guestCheckResponse(await checkGuestPictureSource(service, user.id, source.image_url))
+    if (guestDenial) return guestDenial
     try {
       const job = await queueSeedreamLayerJob(service, {
         publisherId: user.id,

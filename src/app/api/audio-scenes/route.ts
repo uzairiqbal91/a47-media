@@ -62,7 +62,7 @@ async function balance(service: Awaited<ReturnType<typeof createServiceClient>>,
 export async function POST(request: Request) {
   try {
     const { user } = await audioSceneActor()
-    const externalDenial = await forbidExternalUser(user.id)
+    const externalDenial = await forbidExternalUser(user.id, 'own_account')
     if (externalDenial) return externalDenial
     return await runPublisherAudioScenePost(request, user.id)
   } catch (error) {

@@ -45,6 +45,7 @@ import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 import { reportProviderQuotaExhausted } from '@/lib/ops/report-provider-quota'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
+import { checkGuestVoice } from '@/lib/workspace/guest-own-account'
 
 // Must match the RAISE EXCEPTION text in deduct_credits()
 const INSUFFICIENT_CREDITS_ERROR = 'Insufficient credits'
@@ -164,9 +165,12 @@ function normalizeGenerationRequest(body: unknown): NormalizedGenerationRequest 
  * Setup screen tells them.
  */
 async function mayUseClone(
+  service: Awaited<ReturnType<typeof createServiceClient>>,
   clone: { publisher_id?: string | null; client_workspace_id?: string | null },
   actorUserId: string,
 ): Promise<boolean> {
+  // ENG-2365: never the voice of a brand this person only reviews (consent was given to that brand).
+  if ((await checkGuestVoice(service, actorUserId, clone)) !== 'clear') return false
   if (clone.publisher_id === actorUserId) return true
   if (!clone.client_workspace_id) return false
   const access = await resolveWorkspaceActor(clone.client_workspace_id, actorUserId)
@@ -218,7 +222,7 @@ export async function POST(request: NextRequest) {
   if (authError || !user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
-  const externalDenial = await forbidExternalUser(user.id)
+  const externalDenial = await forbidExternalUser(user.id, 'own_account')
   if (externalDenial) return externalDenial
   return runPublisherVoicePost(request, user.id)
 }
@@ -382,7 +386,7 @@ export async function runPublisherVoicePost(request: NextRequest, publisherId: s
         .not('dashscope_voice_id', 'is', null)
         .maybeSingle()
       const cloneVoice = voiceCloneConfigFromStoredRow(clone)
-      if (cloneError || !clone || !cloneVoice || !(await mayUseClone(clone, publisherId))) {
+      if (cloneError || !clone || !cloneVoice || !(await mayUseClone(serviceClient, clone, publisherId))) {
         if (cloneError) console.error('[ai-voice] clone lookup failed')
         // Same 404 whether it is missing or not theirs: distinguishing them confirms an id exists.
         return NextResponse.json({ error: CLONE_UNAVAILABLE_ERROR }, { status: 404 })

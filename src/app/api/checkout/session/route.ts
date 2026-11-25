@@ -38,7 +38,7 @@ import { usageSnapshotFromSummaryRow } from '@/lib/usage/usage-snapshot'
  * expires their other open plan sessions, so two tabs cannot both start a subscription. Extra usage
  * is a one-off payment for people on a paid plan. Promo codes are typed on Stripe's own checkout
  * page, never here. The old credit packs are no longer sold. A review-only guest may buy only for
- * their own account, and only with GUEST_PURCHASES_ENABLED (ENG-2323); the buyer is always the session user.
+ * their own account, and only with GUEST_OWN_ACCOUNT_ENABLED (ENG-2323); the buyer is always the session user.
  */
 export async function POST(req: Request) {
   try { // rpc-trycatch-ok: every .rpc() here destructures { error } and throws; the catch maps to a response

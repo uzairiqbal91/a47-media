@@ -15,6 +15,8 @@ import {
   videoObjectPathForSign,
 } from '@/lib/storage/studio-signed-playback'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
+import { guestCheckResponse } from '@/lib/workspace/access-refusals'
+import { checkGuestGeneration } from '@/lib/workspace/guest-own-account'
 
 export const maxDuration = 30
 
@@ -40,7 +42,7 @@ export async function POST(request: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  const externalDenial = await forbidExternalUser(user.id)
+  const externalDenial = await forbidExternalUser(user.id, 'own_account')
   if (externalDenial) return externalDenial
 
   const body = (await request.json().catch(() => null)) as {
@@ -83,6 +85,8 @@ export async function POST(request: NextRequest) {
     )
   }
 
+  const guestDenial = guestCheckResponse(await checkGuestGeneration(await createServiceClient(), user.id, 'ai_video_generations', row.id))
+  if (guestDenial) return guestDenial
   const sourcePath = videoObjectPathForSign(row)
   if (!sourcePath) {
     return NextResponse.json({ error: 'This clip is not stored where we can attach it.' }, { status: 400 })

@@ -39,6 +39,7 @@ import { topazCostUsd, topazUpscaleCents } from '@/lib/usage/prices'
 import { absentJobGraceElapsed } from '@/lib/video/absent-job-grace'
 import { refundErrorMessage } from '@/lib/video/refund-error'
 import { DEFAULT_TOPAZ_MODEL_ID, topazModelLabel, type TopazChoice } from '@/lib/ai/topaz-models'
+import { checkGuestGeneration } from '@/lib/workspace/guest-own-account'
 
 /** Off unless switched on: a new paid action, held off production until Andre's written OK. */
 export function videoUpscaleEnabled(env: Record<string, string | undefined> = process.env): boolean {
@@ -134,6 +135,10 @@ export async function resolveUpscaleSource(
     .eq('publisher_id', userId)
     .maybeSingle()
   if (!row) throw new UpscaleError('Video not found', 404, 'not_found')
+  // ENG-2365: a guest's own video filed under a brand they only review is that brand's now.
+  if ((await checkGuestGeneration(service, userId, 'ai_video_generations', row.id)) !== 'clear') {
+    throw new UpscaleError('Video not found', 404, 'not_found')
+  }
   if (row.status !== 'completed') throw new UpscaleError('Wait until the video finishes', 409, 'not_ready')
   const stored = typeof row.storage_path === 'string' ? row.storage_path : null
   if (stored && !ownedStoragePath(userId, stored)) throw new UpscaleError(FOREIGN_PATH, 403, 'foreign_path')

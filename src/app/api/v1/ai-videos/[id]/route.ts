@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
+import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
+import { guestCheckResponse } from '@/lib/workspace/access-refusals'
+import { checkGuestGeneration } from '@/lib/workspace/guest-own-account'
 import { pollSeedanceJob } from '@/lib/ai/ai-video-providers'
 import { pollWanJob, getDashScopeUserMessage } from '@/lib/ai/dashscope-video-provider'
 import { pollKlingJob } from '@/lib/ai/kling-video-provider'
@@ -391,7 +394,8 @@ export async function DELETE(
   // External Mission Control users cannot delete a video. Regular creators and staff can.
   const serviceClient = await createServiceClient()
   {
-    const capabilityDenial = await forbidIfExternal(serviceClient, user.id)
+    const capabilityDenial = await forbidIfExternal(serviceClient, user.id, 'own_account')
+      ?? guestCheckResponse(await checkGuestGeneration(serviceClient, user.id, 'ai_video_generations', id))
     if (capabilityDenial) return capabilityDenial
   }
 

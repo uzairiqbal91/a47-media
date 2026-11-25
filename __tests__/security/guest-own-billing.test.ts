@@ -90,16 +90,12 @@ vi.mock('@/lib/billing/stripe-catalog', () => ({
   resetCatalogCache: vi.fn(),
 }))
 
-import { EXTERNAL_REVIEW_ONLY_MESSAGE } from '@/lib/workspace/mc-capability-gates'
+import { EXTERNAL_REVIEW_ONLY_MESSAGE, GUEST_OWN_ACCOUNT_MESSAGE } from '@/lib/workspace/mc-capability-gates'
 import { POST as checkout } from '@/app/api/checkout/session/route'
 import { POST as portal } from '@/app/api/billing/portal/route'
 import { POST as autoReload } from '@/app/api/billing/auto-reload/route'
 import { POST as catalog } from '@/app/api/billing/catalog/route'
 import { GET as billingStatus } from '@/app/api/billing/route'
-import { POST as createStudioProject } from '@/app/api/power-studio/projects/route'
-import { POST as makeImage } from '@/app/api/v1/ai-images/route'
-import { POST as cloneVoice } from '@/app/api/voices/route'
-import { POST as createApiKey } from '@/app/api/api-keys/route'
 import { POST as postToX } from '@/app/api/x/post/route'
 
 /** Everything a caller could try to smuggle in to reach another person's account. */
@@ -206,7 +202,7 @@ function expectOnlyMine() {
   for (const update of h.updates) expect(update.filters.publisher_id).toBe(ME)
 }
 
-describe('GUEST_PURCHASES_ENABLED off (the default)', () => {
+describe('GUEST_OWN_ACCOUNT_ENABLED off (the default)', () => {
   describe.each(GUEST)('%s', (_who, become) => {
     it.each(PURCHASES)('is refused %s before Stripe is reached, and told why', async (name, call) => {
       become()
@@ -226,8 +222,8 @@ describe('GUEST_PURCHASES_ENABLED off (the default)', () => {
     })
   })
 
-  it.each(['', 'false', '1', 'TRUE'])('%j does not switch it on', async (value) => {
-    vi.stubEnv('GUEST_PURCHASES_ENABLED', value)
+  it.each(['', 'false', '1', 'TRUE', ' true', 'true\n'])('%j does not switch it on', async (value) => {
+    vi.stubEnv('GUEST_OWN_ACCOUNT_ENABLED', value)
     GUEST[0]![1]()
     expect((await run('a plan', buyPlan)).status).toBe(403)
   })
@@ -246,8 +242,8 @@ describe('GUEST_PURCHASES_ENABLED off (the default)', () => {
   })
 })
 
-describe('GUEST_PURCHASES_ENABLED=true', () => {
-  beforeEach(() => vi.stubEnv('GUEST_PURCHASES_ENABLED', 'true'))
+describe('GUEST_OWN_ACCOUNT_ENABLED=true', () => {
+  beforeEach(() => vi.stubEnv('GUEST_OWN_ACCOUNT_ENABLED', 'true'))
 
   describe.each(GUEST)('%s', (_who, become) => {
     it.each([...PURCHASES, ...ALWAYS])('may use %s, on their own account only', async (name, call) => {
@@ -294,18 +290,19 @@ describe('GUEST_PURCHASES_ENABLED=true', () => {
     expect(createSession).not.toHaveBeenCalled()
   })
 
-  // What ENG-925 blocks stays blocked, on the guest's own account too. Buying opens nothing else.
-  it.each<[string, () => Promise<Response>]>([
-    ['create a Power Studio project', () => createStudioProject(post({ name: 'x' }) as never)],
-    ['make an image', () => makeImage(post({ prompt: 'x' }) as never)],
-    ['clone a voice', () => cloneVoice(post() as never)],
-    ['create an API key', () => createApiKey(post({ name: 'x' }) as never)],
-    ['post to X', () => postToX(post({ content_output_id: WS, tweet_text: 'x' }) as never)],
-  ])('a guest on a paid plan still cannot %s', async (_name, call) => {
+  it.each(PURCHASES)('a failed access lookup still refuses %s with a retryable 503 (fails closed)', async (name, call) => {
+    actAs({ lookupFails: true })
+    expect((await run(name, call)).status).toBe(503)
+    expect(createSession).not.toHaveBeenCalled()
+    expect(h.updates).toEqual([])
+  })
+
+  // The same switch opens creating (guest-own-account.test.ts). Publishing and brand work stay blocked.
+  it('a guest on a paid plan still cannot post to X, and is told what they can do', async () => {
     GUEST[0]![1]()
-    const res = await call()
+    const res = await postToX(post({ content_output_id: WS, tweet_text: 'x' }) as never)
     expect(res.status).toBe(403)
-    expect((await res.json()).error).toBe('Forbidden')
+    expect(await res.json()).toEqual({ error: 'Forbidden', message: GUEST_OWN_ACCOUNT_MESSAGE })
   })
 
   it('the Stripe catalog stays staff only', async () => {
@@ -314,8 +311,8 @@ describe('GUEST_PURCHASES_ENABLED=true', () => {
   })
 })
 
-describe.each(['', 'true'])('GUEST_PURCHASES_ENABLED=%j, everyone else is unchanged', (value) => {
-  beforeEach(() => vi.stubEnv('GUEST_PURCHASES_ENABLED', value))
+describe.each(['', 'true'])('GUEST_OWN_ACCOUNT_ENABLED=%j, everyone else is unchanged', (value) => {
+  beforeEach(() => vi.stubEnv('GUEST_OWN_ACCOUNT_ENABLED', value))
 
   describe.each(NOT_GUEST)('%s', (_who, become) => {
     it.each([...PURCHASES, ...ALWAYS])('may use %s, on their own account only', async (name, call) => {
