@@ -16,6 +16,8 @@ describe('isUrgentAlert', () => {
     ['vendor_wallet', 'vendor_wallet:byteplus:auth'],
     ['provider_quota_exhausted', 'apify:2026-10-16'],
     ['refund_failure', 'gen-1'],
+    ['video_charge_missing', 'gen-2'],
+    ['video_queue_ledger_unreadable', 'video_queue'],
     ['billing_dispute', 'dp_1'],
     ['billing_extra_usage_refund_after_use', 'pi_1'],
     ['billing_extra_usage_over_ceiling', 'pi_2'],
@@ -47,6 +49,10 @@ describe('isUrgentAlert', () => {
 describe('firingsBeforeFirstNotice', () => {
   it('waits for a second failed check before "cannot be read" emails anyone', () => {
     expect(firingsBeforeFirstNotice({ kind: 'vendor_wallet', dedupeKey: 'vendor_wallet:monid:could_not_measure' })).toBe(2)
+  })
+
+  it('waits for a third report that the video queue cannot read the ledger (ENG-2374)', () => {
+    expect(firingsBeforeFirstNotice({ kind: 'video_queue_ledger_unreadable', dedupeKey: 'video_queue' })).toBe(3)
   })
 
   it('tells at once for everything else that is urgent', () => {
