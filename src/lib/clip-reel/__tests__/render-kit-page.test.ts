@@ -364,7 +364,7 @@ describe('ENG-1664: words cut to their space', () => {
 })
 
 describe('renderKitPage logo (ENG-2035)', () => {
-  it('a style\'s white logo tile is not drawn: a white logo gets a soft dark halo instead', async () => {
+  it('a style\'s white logo tile is not drawn: a white logo gets a dark outline instead', async () => {
     const ink = await sharp({ create: { width: 160, height: 60, channels: 4, background: '#ffffff' } }).png().toBuffer()
     const whiteLogo = await sharp({ create: { width: 200, height: 100, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
       .composite([{ input: ink, left: 20, top: 20 }])
@@ -377,13 +377,13 @@ describe('renderKitPage logo (ENG-2035)', () => {
     // The tile's corner (84,250)–(234,400) used to be solid white; the footage now shows through.
     expect(await alphaAt(out.png, 88, 254)).toBe(0)
     expect(await alphaAt(out.png, 230, 396)).toBe(0)
-    // Around the logo's ink: a dark, partly see-through halo.
+    // Around the logo's ink: a thin dark outline (ENG-2327), then nothing.
     const { data, info } = await sharp(out.png).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
     const at = (x: number, y: number) => data.subarray((y * info.width + x) * 4, (y * info.width + x) * 4 + 4)
     // The logo is fitted to 0.78 of the 150 px tile (117 × 59) at (101, 296): its ink starts at x ≈ 113.
-    const halo = at(109, 325)
-    expect(halo[0]).toBeLessThan(40)
-    expect(halo[3]).toBeGreaterThan(30)
-    expect(halo[3]).toBeLessThan(255)
+    const outline = at(111, 325)
+    expect(outline[0]).toBeLessThan(40)
+    expect(outline[3]).toBeGreaterThan(200)
+    expect(at(106, 325)[3]).toBe(0)
   })
 })
