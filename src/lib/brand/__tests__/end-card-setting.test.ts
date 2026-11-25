@@ -38,6 +38,14 @@ describe('ENG-997 — the follow slide setting', () => {
     await expect(read('mission_control', { always_end_card: false, video_config: { carouselEnding: 'product' } })).resolves.toEqual({ always: false, handle: null })
   })
 
+  it('ENG-2330 — a product brand whose kit could not be read still has no follow card it did not choose', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const results = [{ data: null, error: { message: 'timeout' } }, { data: { origin: 'chat' }, error: null }]
+    const builder = { select: () => builder, eq: () => builder, maybeSingle: async () => results.shift() }
+    await expect(loadBrandEndCardSetting({ from: () => builder } as never, 'ws-1')).resolves.toEqual({ always: false, handle: null, ending: 'product' })
+    warn.mockRestore()
+  })
+
   it('parses a handle: @ dropped, empty is none, anything else refused', () => {
     expect(parseEndCardHandle(' @a47.news ')).toBe('a47.news')
     expect(parseEndCardHandle('')).toBeNull()

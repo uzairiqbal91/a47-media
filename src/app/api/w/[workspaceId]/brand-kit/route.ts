@@ -22,6 +22,7 @@ import { parseBrandKitClaims } from '@/lib/brand/brand-kit-claims'
 import { parseEndCardHandle } from '@/lib/brand/end-card-setting'
 import { carouselEndingOf, isCarouselEnding, parseCarouselEndingLine, type CarouselEnding } from '@/lib/brand/carousel-ending-setting'
 import { isProductBrandOrigin, readIsProductBrand } from '@/lib/clients/product-brand-rules'
+import { makesNoClaim } from '@/lib/content/carousel-ending'
 import { parseAdMusic } from '@/lib/ads/ad-music'
 
 export const maxDuration = 30
@@ -209,6 +210,7 @@ export async function POST(
     if (endingLineProvided) {
       try {
         endingLine = parseCarouselEndingLine((body as { carousel_ending_line?: unknown }).carousel_ending_line)
+        if (endingLine && !makesNoClaim(endingLine)) throw new Error('The line for the last slide cannot make a claim (a figure, a comparison, a health, money or legal word). Keep it to the brand\'s own plain words.')
       } catch (error) {
         return NextResponse.json({ error: (error as Error).message }, { status: 400 })
       }

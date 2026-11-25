@@ -502,13 +502,6 @@ export function ownCopySlideCount(operatorCopy: string | null | undefined): numb
   return blocks.length >= 2 ? blocks.length : null
 }
 
-/** ENG-2330 — own copy whose last laid-out slide is only a closing card ("Slide 5: End card …", "Follow for more"). */
-export function ownCopyEndsOnCard(operatorCopy: string | null | undefined): boolean {
-  const { text } = splitOwnCopyCaption(operatorCopy)
-  const last = text.split(/^[^\p{L}\p{N}\n]*slide\s*#?\s*\d{1,2}\b/gimu).at(-1) ?? ''
-  return /\b(?:end|closing)[\s-]+(?:card|slide)\b|\bfollow\b/iu.test(last) && last.trim().split(/\s+/).length <= 24
-}
-
 /**
  * ENG-918 — the most slides a draft that states no count can fill without padding: one per block of
  * its copy (`exactCopyBlocks`' plain-paragraph reading — its paragraphs, else its lines), or — when

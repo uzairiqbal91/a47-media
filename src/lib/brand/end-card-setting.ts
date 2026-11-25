@@ -1,7 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { carouselEndingOf, type CarouselEnding } from '@/lib/brand/carousel-ending-setting'
+import { carouselEndingOf, DEFAULT_PRODUCT_CAROUSEL_ENDING, type CarouselEnding } from '@/lib/brand/carousel-ending-setting'
 import { resolveVideoConfig } from '@/lib/brand/video-config'
-import { isProductBrandOrigin } from '@/lib/clients/product-brand-rules'
+import { isProductBrandOrigin, readIsProductBrand } from '@/lib/clients/product-brand-rules'
 
 /**
  * ENG-997 — Brand Setup › "End every carousel with a follow slide" (`brand_kits.always_end_card`) and
@@ -84,6 +84,9 @@ export async function loadBrandEndCardSetting(
     }
   } catch (error) {
     console.warn(`[brand] could not read the follow-slide setting for workspace ${workspaceId}; treating it as off:`, error)
-    return NO_BRAND_END_CARD_SETTING
+    // ENG-2330 — a product brand whose kit could not be read still never gets a follow card it did not choose.
+    return await readIsProductBrand(client, workspaceId) === true
+      ? { ...NO_BRAND_END_CARD_SETTING, ending: DEFAULT_PRODUCT_CAROUSEL_ENDING }
+      : NO_BRAND_END_CARD_SETTING
   }
 }

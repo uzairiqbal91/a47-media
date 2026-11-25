@@ -496,6 +496,7 @@ describe('how a carousel ends', () => {
     lastUpdate = null
     expect((await POST(send({ carousel_ending_line: 'See https://x.example' }), context)).status).toBe(400)
     expect((await POST(send({ carousel_ending_line: 'x'.repeat(61) }), context)).status).toBe(400)
+    expect((await POST(send({ carousel_ending_line: 'Cures acne' }), context)).status).toBe(400)
     expect(lastUpdate).toBeNull()
   })
 

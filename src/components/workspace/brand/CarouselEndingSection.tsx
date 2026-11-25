@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { Loader2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -22,7 +22,7 @@ const CHOICES: ReadonlyArray<{ value: CarouselEnding; label: string; help: strin
   {
     value: 'product',
     label: 'On the product',
-    help: 'Your saved product photo and the product\'s name. With no photo of exactly that product, the name alone. With no saved photo at all, the last point.',
+    help: 'Your saved product photo and the product\'s name. When no saved photo shows exactly the one product the carousel is about, it ends on the last point.',
   },
   { value: 'last_point', label: 'On the last point', help: 'The last slide is the last tip or fact. No closing card.' },
   { value: 'follow', label: 'On a follow card', help: 'The last slide says "Follow (your brand) for more".' },
@@ -72,7 +72,7 @@ export function CarouselEndingChoice({
       testId="carousel-ending-tile"
       action={saving ? <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" aria-label="Saving" /> : undefined}
     >
-      <fieldset className="space-y-2.5" disabled={!canEdit || saving}>
+      <fieldset className="space-y-2.5" disabled={!canEdit}>
         <legend className="sr-only">How a carousel ends</legend>
         {CHOICES.map((choice) => (
           <label key={choice.value} className="flex cursor-pointer items-start gap-3">
@@ -120,8 +120,14 @@ export function CarouselEndingChoice({
   )
 }
 
+/** Arrow keys move through the choices: only the one a person stops on is saved. */
+const SAVE_AFTER_MS = 600
+
 export function CarouselEndingSection({ workspaceId, canEdit = true }: { workspaceId: string; canEdit?: boolean }) {
   const [state, setState] = useState<EndingState | null>(null)
+  const [loadFailed, setLoadFailed] = useState(false)
+  const saved = useRef<EndingState | null>(null)
+  const pending = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [line, setLine] = useState('')
   const [saving, setSaving] = useState(false)
 
@@ -130,25 +136,36 @@ export function CarouselEndingSection({ workspaceId, canEdit = true }: { workspa
     ;(async () => {
       try {
         const response = await fetch(`/api/w/${workspaceId}/brand-kit`)
-        const payload = response.ok ? await response.json() : null
-        const read = toState(payload?.carouselEnding)
+        if (!response.ok) throw new Error(`HTTP ${response.status}`)
+        const read = toState((await response.json())?.carouselEnding)
         if (cancelled || !read) return
+        saved.current = read
         setState(read)
         setLine(read.line ?? '')
       } catch (error) {
         console.error('[CarouselEndingSection] load error:', error)
+        if (!cancelled) setLoadFailed(true)
       }
     })()
     return () => {
       cancelled = true
+      clearTimeout(pending.current)
     }
   }, [workspaceId])
 
-  // Not a product brand, not read yet, or the read failed: nothing to show and nothing to save over.
+  if (loadFailed) {
+    return (
+      <BrandTile title="How a carousel ends" testId="carousel-ending-tile">
+        <p className="font-sans text-xs text-destructive">This setting could not be loaded. Reload the page to see or change it.</p>
+      </BrandTile>
+    )
+  }
+  // Not a product brand, or not read yet.
   if (!state) return null
 
   async function save(body: { carousel_ending?: CarouselEnding; carousel_ending_line?: string | null }, success: string) {
     setSaving(true)
+    const before = saved.current
     try {
       const response = await fetch(`/api/w/${workspaceId}/brand-kit`, {
         method: 'POST',
@@ -156,13 +173,16 @@ export function CarouselEndingSection({ workspaceId, canEdit = true }: { workspa
         body: JSON.stringify(body),
       })
       const payload = await response.json().catch(() => ({}))
-      const saved = toState(payload.carouselEnding)
-      if (!response.ok || !saved) throw new Error(payload.error ?? 'Could not save how carousels end')
-      setState(saved)
+      const stored = toState(payload.carouselEnding)
+      if (!response.ok || !stored) throw new Error(payload.error ?? 'Could not save how carousels end')
+      saved.current = stored
+      if (!pending.current) setState(stored)
       // Choosing an ending never throws away a line typed but not yet saved.
-      if (body.carousel_ending_line !== undefined) setLine(saved.line ?? '')
+      if (body.carousel_ending_line !== undefined) setLine(stored.line ?? '')
       toast.success(success)
     } catch (error) {
+      // What is on screen is what is saved.
+      if (body.carousel_ending && before) setState(before)
       toast.error(error instanceof Error ? error.message : 'Could not save how carousels end')
     } finally {
       setSaving(false)
@@ -176,7 +196,14 @@ export function CarouselEndingSection({ workspaceId, canEdit = true }: { workspa
       line={line}
       canEdit={canEdit}
       saving={saving}
-      onChoose={(ending) => void save({ carousel_ending: ending }, SAVED[ending])}
+      onChoose={(ending) => {
+        setState({ ...state, ending })
+        clearTimeout(pending.current)
+        pending.current = setTimeout(() => {
+          pending.current = undefined
+          void save({ carousel_ending: ending }, SAVED[ending])
+        }, SAVE_AFTER_MS)
+      }}
       onLine={setLine}
       onSaveLine={() => void save({ carousel_ending_line: typed || null }, typed ? 'The line will show on the last slide.' : 'The last slide shows the name only.')}
     />

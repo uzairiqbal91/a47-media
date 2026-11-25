@@ -228,6 +228,7 @@ import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
 import {
   BRAND_PRODUCT_CANDIDATE_ID,
   BRAND_PRODUCT_PHOTO_CODE,
+  CLOSING_WITHOUT_PRODUCT_CODE,
   OTHER_PRODUCT_PHOTO_DROPPED_CODE,
   brandProductAsset,
   brandProductDeckNote,
@@ -2759,7 +2760,7 @@ export async function loadHtmlCarouselContext(
       kind,
       ...(isEndCard ? { styleArchetypeRole: 'close_cta' as const } : {}),
       ...(closingCallToAction ? { endCard: true as const } : {}),
-      // ENG-2330 — the closing slide of a product brand's deck: the product, or its name alone.
+      // ENG-2330 — the closing slide of a product brand's deck: the product, from the photo matched when it was written.
       ...(closingCallToAction && storedMeaning?.closing === 'product' ? { productClose: true as const } : {}),
       // ENG-975 — an exact-copy deck carries the operator's words and nothing else: no date badge, no
       // source footer (above), and no article title standing in for a cover they left without a headline.
@@ -2863,10 +2864,13 @@ export async function loadHtmlCarouselContext(
     && styleReferenceAssetIds.length === 0 && adHocReferences.length === 0
   // Never where the operator chose: an illustrations-only deck, a slide's own photo, note or search, chosen artwork.
   // A real-photo deck takes the photo itself, so only on a layout with a picture box.
+  const brandProductPhotos = options.assetResolution === 'stored_only' || !workspaceId || illustrationsOnly
+    ? Promise.resolve(null)
+    : loadBrandProductPhotos(serviceClient, workspaceId, styleReferenceAssetIds)
   const brandProductPromise = options.assetResolution === 'stored_only' || !workspaceId || illustrationsOnly
     ? Promise.resolve(null)
     : (async () => {
-        const photos = await loadBrandProductPhotos(serviceClient, workspaceId, styleReferenceAssetIds)
+        const photos = await brandProductPhotos
         if (!photos) return null
         const repainted = options.repaintOnly ? new Set(options.repaintOnly) : undefined
         const plan = await planBrandProductSlides({
@@ -2875,10 +2879,10 @@ export async function loadHtmlCarouselContext(
           articleTitle,
           ...(formatIntent?.instructions ? { brief: formatIntent.instructions } : {}),
           slides: slideDrafts
-            .filter((slide) => (slide.styleArchetypeRole !== 'close_cta' || slide.productClose)
+            .filter((slide) => slide.styleArchetypeRole !== 'close_cta'
               && (!repainted || repainted.has(slide.position))
               && !photoRequests.has(slide.position) && !chosenArtwork.has(slide.position) && !textOnlyFor(slide.position)
-              && ((paintsPicturesWithoutBox && !deckPhotoAsk) || referenceSlideHasPictureBox(styleProfile, slide.productClose ? asPictureSlide(slide) : slide)))
+              && ((paintsPicturesWithoutBox && !deckPhotoAsk) || referenceSlideHasPictureBox(styleProfile, slide)))
             .map((slide) => ({ position: slide.position, headline: slide.headline, ...(slide.body ? { body: slide.body } : {}) })),
           ...(options.deadlineAt === undefined ? {} : { deadlineAt: options.deadlineAt }),
           attribution: runCostAttribution(runId, run as { client_workspace_id?: string | null; metadata?: unknown } | null),
@@ -3662,6 +3666,21 @@ export async function loadHtmlCarouselContext(
   const droppedFoundPhotos = new Map<number, string>()
   const guardedSlides = new Set<number>()
   let brandProductDeck: BrandProductDeck | undefined
+  /** The photo itself would be on the slide, not a picture painted from it. */
+  const placesPhotoItself = (position: number): boolean => options.prewarmPainterReferences === undefined || deckPhotoAsk
+    || deskWindows?.get(position)?.photoSpot === true
+  const placedPhotos = new Set(options.keptPhotoUrls ?? [])
+  // ENG-2330 — the closing product slide takes the photo matched when the deck was written, never asked again; and first:
+  // where the photo itself goes on one slide only, that is the slide the deck closes on.
+  const closingSlide = slideDrafts.find((slide) => slide.productClose && !keptByRepaint.has(slide.position))
+  const closingPhoto = closingSlide && storedMeaning?.closingProduct
+    ? (await brandProductPhotos)?.find((photo) => photo.assetId === storedMeaning.closingProduct!.assetId)
+    : undefined
+  if (closingSlide && closingPhoto) {
+    const itself = placesPhotoItself(closingSlide.position)
+    if (itself) placedPhotos.add(closingPhoto.ref)
+    brandProductAssets.set(closingSlide.position, brandProductAsset({ photo: closingPhoto, slide: storedMeaning!.closingProduct! }, itself ? 'photo' : 'reference'))
+  }
   if (brandProduct) {
     const brandName = publicBrandName(baseTheme.brandName)
     const keptForOperatorOrPerson = (position: number): boolean => {
@@ -3670,15 +3689,8 @@ export async function loadHtmlCarouselContext(
         || (requirementByPosition.get(position)?.personEntities?.length ?? 0) > 0
         || likenessNamesFor(position).length > 0 || unconfirmedNoteNamesFor(position).length > 0
     }
-    /** The photo itself would be on the slide, not a picture painted from it. */
-    const placesPhotoItself = (position: number): boolean => options.prewarmPainterReferences === undefined || deckPhotoAsk
-      || deskWindows?.get(position)?.photoSpot === true
-    const placedPhotos = new Set(options.keptPhotoUrls ?? [])
     const notUsed: Array<{ position: number; why: string }> = []
-    // ENG-2330 — a deck that ends on the product shows it there: where the photo itself goes on one slide only, that is
-    // the closing slide's.
-    const closesAt = slideDrafts.find((slide) => slide.productClose)?.position
-    for (const [position, entry] of [...brandProduct.plan.bySlide].sort(([a], [b]) => (a === closesAt ? -1 : b === closesAt ? 1 : a - b))) {
+    for (const [position, entry] of [...brandProduct.plan.bySlide].sort(([a], [b]) => a - b)) {
       if (keptForOperatorOrPerson(position)) {
         notUsed.push({ position, why: 'the operator\'s photo or a real person' })
         continue
@@ -3982,6 +3994,8 @@ export async function loadHtmlCarouselContext(
         : picked),
     })
     // ENG-2326 — a product photo on a layout with no picture box is only the painter's reference: the layout stays.
+    // ENG-2330 — the closing product slide: a picture slide with its photo. Its photo gone since the deck was written
+    // (removed from the brand kit), it has its words and no picture, and a person checks it before it posts.
     const closesOnProduct = Boolean(slide.productClose && brandProductOf(resolved.asset))
     const layoutSlide = closesOnProduct
       ? asPictureSlide(resolved)
@@ -3991,6 +4005,9 @@ export async function loadHtmlCarouselContext(
     const archetype = selectCarouselSlideArchetype(styleProfile, layoutSlide, slideDrafts.length, deckArchetypeIdAt(slide.position))
     return {
       ...resolved,
+      ...(slide.productClose && !closesOnProduct && !keptByRepaint.has(slide.position)
+        ? { asset: { ...resolved.asset, reasonCodes: Array.from(new Set([...(resolved.asset.reasonCodes ?? []), CLOSING_WITHOUT_PRODUCT_CODE])) } }
+        : {}),
       ...(droppedFoundPhotos.has(slide.position) && !brandProductOf(resolved.asset)
         ? { asset: { ...resolved.asset, reasonCodes: Array.from(new Set([...(resolved.asset.reasonCodes ?? []), OTHER_PRODUCT_PHOTO_DROPPED_CODE])) } }
         : {}),

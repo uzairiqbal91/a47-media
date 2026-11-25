@@ -52,6 +52,7 @@ import {
   finalStoryPositionFromPolicy,
   headlineIsFragmented,
   headlineIsTopicKeywords,
+  isAsWrittenClosing,
   isCarouselEndCardSlide,
   isCarouselStorySlide,
   isBareFigureStatement,
@@ -709,9 +710,17 @@ export function carouselSlideKindForPosition(
 export const END_CARD_NARRATIVE_JOB =
   'The brand end card. Headline: exactly "Follow <the publisher\'s name> for more". No body, no second text block, no eyebrow. NO facts, numbers, names or claims from the story — none.'
 
-/** ENG-2330 — the closing product slide's job (a product brand's deck), as the writer and any later rewrite read it. */
+/** ENG-2330 — the closing product slide's job (a product brand's deck): its words are set by the pipeline. */
 export const PRODUCT_CLOSE_NARRATIVE_JOB =
-  'The closing product slide. Headline: the name of the product this carousel is about, exactly as the brand writes it. No body, no second text block, no eyebrow. NO facts, numbers or claims from the story, no follow line and no call to action.'
+  'The closing product slide. Headline: the product\'s name, exactly as it is. NO facts, numbers or claims from the story, no follow line and no call to action.'
+
+/** ENG-2330 — the last slide is the one the request describes: its job, for the writer and every later rewrite. */
+export function asWrittenClosingJob(asWritten: string): string {
+  return `The last slide, as the request describes it: "${asWritten}". Write only what that describes, in as few words as it needs: no story fact, takeaway or minimum length. No follow line or call to action unless those words ask for one.`
+}
+
+/** ENG-2330 — what a slide the request describes can still get wrong: words that do not fit its box. */
+const AS_WRITTEN_REASONS: ReadonlySet<CarouselCopyFitReason> = new Set(['headline_forbidden', 'body_forbidden', 'headline_overfilled', 'body_overfilled'])
 
 /**
  * ENG-890 review, finding 2 — the "tell the beat in full" rule, stated per story slide by what its
@@ -758,15 +767,10 @@ export const CLOSING_TAKEAWAY_JOB =
 export const REFERENCE_CTA_NARRATIVE_JOB =
   'The style\'s call-to-action closer: a short follow / save / share line in the reference\'s manner. NO facts, numbers, names or claims from the story — the story ended on the slide before.'
 
-/** ENG-2330 — the slide before the closing product slide: its "next slide" is the product, never a call to action. */
-const CONCLUDING_BEFORE_PRODUCT_JOB = CONCLUDING_STORY_SLIDE_JOB.replace('The next slide is a call to action with none of the story.', 'The next slide is the product with none of the story.')
-
 function narrativeJob(
   kind: CarouselSlideKind,
   options?: {
     endCard?: boolean
-    /** ENG-2330 — the closing card shows the product with its name (a product brand's deck). */
-    productClose?: boolean
     position?: number
     totalSlides?: number
     /** ENG-890 — the storyboard's beat for this position. */
@@ -775,7 +779,7 @@ function narrativeJob(
     newsDeck?: boolean
   },
 ): string {
-  if (options?.endCard && options.position === options.totalSlides) return options.productClose ? PRODUCT_CLOSE_NARRATIVE_JOB : END_CARD_NARRATIVE_JOB
+  if (options?.endCard && options.position === options.totalSlides) return END_CARD_NARRATIVE_JOB
   const beat = options?.beat?.trim()
   const beatJob = beat ? `Storyboard beat for this slide — ${beat}. Tell this beat in full, in the story's order.` : ''
   if (kind === 'cover') {
@@ -866,7 +870,6 @@ export function compileCarouselGenerationCopyContracts(
       source: slots.source,
       narrativeJob: narrativeJob(kind, {
         endCard: Boolean(options?.endCard) && totalSlides >= 2,
-        productClose: options?.meaning?.closing === 'product',
         position,
         totalSlides,
         beat: options?.beats?.[index],
@@ -904,13 +907,24 @@ export function compileCarouselGenerationCopyContracts(
     const finalStory = finalStorySlidePosition(profile, ending)
     if (finalStory !== null && finalStory < totalSlides) {
       const concluding = contracts[finalStory - 1]
-      concluding.narrativeJob = `${concluding.narrativeJob} ${options.meaning.closing === 'product' ? CONCLUDING_BEFORE_PRODUCT_JOB : CONCLUDING_STORY_SLIDE_JOB}`
+      concluding.narrativeJob = `${concluding.narrativeJob} ${CONCLUDING_STORY_SLIDE_JOB}`
     }
     // PR #1254 review, round 2 finding 4 — the last slide of a 3- or 4-slide deck is kind receipt or
     // decode, not close: it lands the story all the same, and is told so.
     const last = contracts[totalSlides - 1]
     if (finalStory === totalSlides && last && last.kind !== 'close') last.narrativeJob = `${last.narrativeJob} ${CLOSING_TAKEAWAY_JOB}`
     if (!options.endCard && last && deckClosesOnCallToAction(profile, ending)) last.narrativeJob = REFERENCE_CTA_NARRATIVE_JOB
+    // ENG-2330 — the product's name, or the slide the request describes: its own job and no story contract.
+    if (last && options.endCard && options.meaning.closing === 'product') {
+      last.narrativeJob = PRODUCT_CLOSE_NARRATIVE_JOB
+      const before = contracts[totalSlides - 2]
+      before.narrativeJob = before.narrativeJob.replace('The next slide is a call to action with none of the story.', 'The next slide is the product with none of the story.')
+    }
+    if (last && isAsWrittenClosing(totalSlides, options.meaning) && options.meaning.closingText) {
+      last.narrativeJob = asWrittenClosingJob(options.meaning.closingText)
+      last.headline = { ...last.headline, minWords: Math.min(1, last.headline.minWords) }
+      if (last.body.presence !== 'forbidden') last.body = { ...last.body, presence: 'optional', minWords: 0 }
+    }
   }
   return contracts
 }
@@ -1310,7 +1324,8 @@ export function evaluateCarouselCopyContract(
   }
   if (meaning) reasons.push(...carouselMeaningReasons(slide, slots, meaning, { endCard, finalStory, headlineWords, bodyWords }))
 
-  const uniqueReasons = dedupeReasons(reasons)
+  // ENG-2330 — the slide the request describes is as short as it says, and lands no story.
+  const uniqueReasons = dedupeReasons(reasons).filter((reason) => !isAsWrittenClosing(slide.position, meaning) || AS_WRITTEN_REASONS.has(reason))
   return { status: uniqueReasons.length ? 'rewrite' : 'pass', reasons: uniqueReasons }
 }
 
@@ -1523,7 +1538,7 @@ export function evaluateCarouselCopyFit(
   // ENG-890 — the underfill the contract excused (a short end card) is not re-flagged by the metric.
   const endCard = meaning
     ? isCarouselEndCardSlide({ position: slide.position, styleArchetypeRole: slide.styleArchetypeRole ?? slots.archetype.role }, meaning)
-      && finalStorySlidePosition(profile, meaning) !== slide.position
+      && finalStorySlidePosition(profile, meaning) !== slide.position || isAsWrittenClosing(slide.position, meaning)
     : false
   if (
     headlineSlot.presence !== 'forbidden' &&
@@ -1717,7 +1732,7 @@ Current body: ${params.slide.body || ''}
 Current highlighted phrase: ${params.slide.highlightPhrase || '(none)'}
 
 ${params.narrativeJob
-  ? `This slide's job: ${params.narrativeJob}${endCard ? '\nThis is the END CARD: keep it a follow / call-to-action line. Never put a fact, name, number or claim from the story on it.' : ''}`
+  ? `This slide's job: ${params.narrativeJob}${endCard ? params.meaning?.closing === 'product' ? '\nThis is the closing product slide: keep the product\'s name and nothing else on it.' : '\nThis is the END CARD: keep it a follow / call-to-action line. Never put a fact, name, number or claim from the story on it.' : ''}`
   : `This slide must own a distinct narrative job:
 - news: state a new event or development
 - receipt: explain the numbers, transaction, evidence, or mechanism

@@ -82,8 +82,6 @@ import {
 import { describeStyleReference } from '@/lib/ai/describe-style-reference'
 import { isGptImageModelId } from '@/lib/ai/ai-image-models'
 import {
-  CAROUSEL_PROTECTED_OVERLAP_TOLERANCE,
-  carouselBoxesOverlap,
   GPT_IMAGE_PROVIDER_ASPECT,
   projectSafeMarginsOntoProviderCanvas,
   resolveCarouselSafeAreaContract,
@@ -109,7 +107,6 @@ import {
   missingAppearancesOf,
   type PaintedWordBox,
   medianOf,
-  normalizeToken,
   paintedHeadlineCapHeightPx,
   paintedCopyBlockEdgesPx,
   paintedNumberWords,
@@ -171,7 +168,7 @@ import {
 } from '@/lib/content/carousel-render-contract'
 import { composeDeckTemplateSlide, type DeckTemplateFit, composeHtmlFallbackSlide, composeHtmlFallbackSlideAtHeadlineSize, loadHtmlCarouselContext, measureDeckTemplateSlide, storyPictureTextBand, underTintFallbackLayout, type CarouselContentStageRecord, type HtmlFallbackSlideResult } from '@/lib/content/render-html-carousel'
 import { rescueSlidePicture } from '@/lib/content/carousel-rescue-picture'
-import { brandProductDeckNote, brandProductIllustratedRules, brandProductOf, brandProductPromptRules, OTHER_PRODUCT_PHOTO_DROPPED_CODE } from '@/lib/content/brand-product-pictures'
+import { brandProductDeckNote, brandProductIllustratedRules, brandProductOf, brandProductPromptRules, CLOSING_WITHOUT_PRODUCT_CODE, OTHER_PRODUCT_PHOTO_DROPPED_CODE } from '@/lib/content/brand-product-pictures'
 import {
   DECK_BODY_OVERFLOW_CODE,
   DECK_HEADLINE_OVERFLOW_CODE,
@@ -1201,7 +1198,7 @@ export function paintedTextReasonCodes(geometry: PaintedTextGeometry): string[] 
 // ENG-891 — and `photo_desk_no_photo_artwork`: no photo passed the desk, the set's picture is artwork.
 // ENG-917 — and the two that say a "no illustrations" slide was painted as artwork anyway, and why.
 // ENG-1893 — and `source_video_frame_unconfirmed`: the slide's still is unconfirmed, held for a check.
-const CONTENT_ASSET_REVIEW_CODES = new Set([OTHER_PRODUCT_PHOTO_DROPPED_CODE, SOURCE_VIDEO_FRAME_UNCONFIRMED, 'photo_style_picture_refused', 'generated_figure_refused', 'generated_figure_redrawn', 'generated_figure_redraw_failed', 'generated_incidental_figure_kept', 'generated_figure_check_unavailable', 'content_picture_out_of_time', 'illustrations_by_request', NO_REAL_PHOTO_TEXT_ONLY_CODE, PHOTO_DESK_NO_PHOTO_ARTWORK, NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE, NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE, AI_PICTURE_NAMED_SUBJECT_CODE, REQUESTED_PERSON_SKETCH_CODE, AI_PERSON_LIKENESS_CODE, AI_PERSON_LIKENESS_REFUSED_CODE, PICTURE_NOTE_PERSON_UNCONFIRMED_CODE])
+const CONTENT_ASSET_REVIEW_CODES = new Set([OTHER_PRODUCT_PHOTO_DROPPED_CODE, CLOSING_WITHOUT_PRODUCT_CODE, SOURCE_VIDEO_FRAME_UNCONFIRMED, 'photo_style_picture_refused', 'generated_figure_refused', 'generated_figure_redrawn', 'generated_figure_redraw_failed', 'generated_incidental_figure_kept', 'generated_figure_check_unavailable', 'content_picture_out_of_time', 'illustrations_by_request', NO_REAL_PHOTO_TEXT_ONLY_CODE, PHOTO_DESK_NO_PHOTO_ARTWORK, NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE, NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE, AI_PICTURE_NAMED_SUBJECT_CODE, REQUESTED_PERSON_SKETCH_CODE, AI_PERSON_LIKENESS_CODE, AI_PERSON_LIKENESS_REFUSED_CODE, PICTURE_NOTE_PERSON_UNCONFIRMED_CODE])
 /** ENG-2239 — at most this many close-ups per composite: past it, the words left count as lost. */
 const REREAD_MAX_CLOSE_UPS = 8
 /** ENG-2239 review — the background around a word is read on a ring this many pixels outside its box (OCR boxes hug the glyphs). */
@@ -1387,44 +1384,6 @@ async function labelLikeness(
  * ENG-2294 — a painted slide's word boxes (`paintedTextBoxes`: normalized, 0–1) in the slide's pixels, for its likeness
  * label. Passed unscaled, they sat in the top-left few pixels and were never in the label's way.
  */
-/** ENG-2330 — a headline word under the logo, which the whole-slide read missed. */
-export const LOGO_OVER_WORDS_CODE = 'logo_over_words'
-
-/**
- * ENG-2330 (prod 0265594e, Everflask slides 3 and 5) — the slide's own copy that sits where the logo is about to be
- * stamped. The whole-slide OCR read 22 of 24 and 23 of 27 words, so the stamp, which moves off every word it knows of,
- * covered ones it did not. The same OCR reads just that corner, enlarged; only a word of this slide's copy counts (a
- * mark on the product, a texture read as letters never moves the logo). Never throws: unread is none.
- */
-export async function copyWordsUnderLogo(params: {
-  png: Buffer
-  box: { x: number; y: number; width: number; height: number }
-  ocr: CarouselOcrWorker | null
-  copy: string
-}): Promise<Array<{ x: number; y: number; width: number; height: number }>> {
-  if (!params.ocr) return []
-  try {
-    const { width = 0, height = 0 } = await sharp(params.png).metadata()
-    const left = Math.max(0, Math.floor((params.box.x - 0.2) * width))
-    const top = Math.max(0, Math.floor((params.box.y - 0.04) * height))
-    const right = Math.min(width, Math.ceil((params.box.x + params.box.width + 0.2) * width))
-    const bottom = Math.min(height, Math.ceil((params.box.y + params.box.height + 0.04) * height))
-    if (right - left < 20 || bottom - top < 20) return []
-    const corner = await sharp(params.png).extract({ left, top, width: right - left, height: bottom - top })
-      .resize((right - left) * 2).greyscale().normalise().png().toBuffer()
-    const copyTokens = params.copy.split(/\s+/).map(normalizeToken).filter(Boolean)
-    // A word cut by the crop's edge is read in part: three letters of a copy word are that word.
-    const isCopy = (token: string) => token.length >= 3 && copyTokens.some((word) => word.startsWith(token) || word.endsWith(token))
-    return collectPaintedWords(await params.ocr.recognize(corner, {}, { blocks: true })).flatMap((word) => {
-      if (!isCopy(normalizeToken(word.text))) return []
-      const box = { x: (left + word.x0 / 2) / width, y: (top + word.y0 / 2) / height, width: (word.x1 - word.x0) / 2 / width, height: (word.y1 - word.y0) / 2 / height }
-      return carouselBoxesOverlap(box, params.box, CAROUSEL_PROTECTED_OVERLAP_TOLERANCE) ? [box] : []
-    })
-  } catch {
-    return []
-  }
-}
-
 function wordBoxesPx(boxes: ReadonlyArray<{ x: number; y: number; width: number; height: number }>): Array<{ x: number; y: number; width: number; height: number }> {
   return boxes.map((box) => ({ x: box.x * WIDTH, y: box.y * HEIGHT, width: box.width * WIDTH, height: box.height * HEIGHT }))
 }
@@ -3113,8 +3072,6 @@ async function renderAiReferenceCarouselForRunInScope(params: {
        * (`offsetPx`), so the cleared rows land `cropPx - offsetPx` lower on the delivered slide.
        */
       crop?: { cropPx: number; offsetPx: number },
-      /** ENG-2330 — the slide's copy, on a product brand's deck: the logo's corner is read once more before it is stamped. */
-      copy?: string,
     ): Promise<{ png: Buffer; reasonCodes: string[]; logoStamp?: { box: StampedLogoBox['box']; moved_off_text: boolean; backing_plate?: LogoBackingPlate } }> => {
       if (!manifest.logoStamped) return { png, reasonCodes: [] }
       try {
@@ -3124,8 +3081,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         // covering them. ENG-979 follow-up (staging deck e58e233f) — EVERY word, the brand's name
         // included (`wordBoxes`): a stamped slide's painter paints no logo, so "TORCHLIGHT 10"
         // opening the headline is copy, and the stamp (now with its plate) sat on top of it.
-        const overlayClearOf = async (avoid: NormalizedPaintedSlide['textBoxes']) => (logo
-          ? brandLogoOverlay({
+        const overlay = logo
+          ? await brandLogoOverlay({
               logo,
               width: WIDTH,
               height: HEIGHT,
@@ -3135,7 +3092,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
               ...(!context.input.theme.logoPlacement && manifest.logo && manifest.logo.placement !== 'none'
                 ? { detectedBox: croppedLogoBox(manifest.logo.box, crop, HEIGHT) }
                 : {}),
-              avoid,
+              avoid: textBoxes,
               // ENG-1539 — a generated set's stamp stays inside the Instagram zone, clear of the counter.
               instagram: resolveInstagramCarouselSafeZone({
                 enforcement: context.input.styleProfile?.safeZoneEnforcement ?? 'advisory',
@@ -3144,25 +3101,12 @@ async function renderAiReferenceCarouselForRunInScope(params: {
               // ENG-979 follow-up — a logo that would not read on the painted pixels under it gets a plate.
               background: png,
             })
-          : null)
-        let overlay = await overlayClearOf(textBoxes)
+          : null
         if (!overlay) return { png, reasonCodes: ['workspace_logo_stamp_failed'] }
-        let overWords = false
-        if (copy && context.brandProduct) {
-          const under = await copyWordsUnderLogo({ png, box: overlay.stamped.box, ocr: ocr?.worker ?? null, copy })
-          if (under.length > 0) {
-            const known = [...textBoxes, ...under]
-            const moved = await overlayClearOf(known) ?? overlay
-            overWords = moved.stamped.box.x === overlay.stamped.box.x && moved.stamped.box.y === overlay.stamped.box.y
-              || (await copyWordsUnderLogo({ png, box: moved.stamped.box, ocr: ocr?.worker ?? null, copy })).length > 0
-            overlay = moved
-          }
-        }
         const { stamped, backingPlate, ...layer } = overlay
         return {
           png: await sharp(png).composite([layer]).png().toBuffer(),
-          // Every corner holds words: the slide says so, for the reviewer.
-          reasonCodes: overWords ? [LOGO_OVER_WORDS_CODE] : [],
+          reasonCodes: [],
           logoStamp: {
             box: stamped.box,
             moved_off_text: stamped.movedOffText,
@@ -5351,7 +5295,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             // is a slide, cut word and all, and `text_outside_safe_area` holds a routine publish
             // for a human (publish-headless). Ship it flagged rather than fail the card.
             const path = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}.png`
-            const logoFlagged = await stampLogo(normalized.png, manifest, normalized.wordBoxes, { cropPx: cropPxFor(result.model), offsetPx: normalized.geometry.crop_offset_px }, expectedLines.join(' '))
+            const logoFlagged = await stampLogo(normalized.png, manifest, normalized.wordBoxes, { cropPx: cropPxFor(result.model), offsetPx: normalized.geometry.crop_offset_px })
             // ENG-2231 — a likeness (photo-real or drawn) gets its label here too.
             const flaggedLabel = likenessCanShow
               ? await labelLikeness(logoFlagged.png, slide, wordBoxesPx(normalized.wordBoxes), logoFlagged.logoStamp?.box, shippedRegister === 'photographic')
@@ -5519,7 +5463,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         // Deliberately outside Graphic/{runId}: that namespace has a storage trigger which projects
         // uploads into the legacy selected output. A comparison render must remain isolated.
         const path = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}.png`
-        const logoStamped = await stampLogo(slidePng, manifest, normalized.wordBoxes, { cropPx: cropPxFor(result.model), offsetPx: normalized.geometry.crop_offset_px }, expectedLines.join(' '))
+        const logoStamped = await stampLogo(slidePng, manifest, normalized.wordBoxes, { cropPx: cropPxFor(result.model), offsetPx: normalized.geometry.crop_offset_px })
         // ENG-2231 — every likeness gets its "AI-generated image" label, last.
         const likenessLabel = likenessCanShow
           ? await labelLikeness(logoStamped.png, slide, wordBoxesPx(normalized.wordBoxes), logoStamped.logoStamp?.box, shippedRegister === 'photographic')

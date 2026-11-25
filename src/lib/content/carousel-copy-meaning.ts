@@ -38,11 +38,15 @@ export interface CarouselCopyMeaningPolicy {
   /** The last slide is the brand end card (ENG-609). */
   endCard?: boolean
   /**
-   * ENG-2330 — a product brand's deck: its last slide is the closing product slide (`endCard`, with the product's name
-   * as its words), the follow card (`endCard`), or a story slide whatever layout the style closes on. Absent on every
-   * other brand's deck.
+   * ENG-2330 — a product brand's deck, absent on every other brand's: its last slide is the product with its name
+   * (`endCard`), the follow card (`endCard`), the slide the request describes (`as_written`), or a story slide whatever
+   * layout the style closes on.
    */
-  closing?: 'product' | 'follow' | 'story'
+  closing?: 'product' | 'follow' | 'as_written' | 'story'
+  /** ENG-2330 — with `closing: 'product'`: the saved photo it shows, matched before the deck was written. */
+  closingProduct?: { assetId: string; product: string; why: string; labelWords?: string[] }
+  /** ENG-2330 — with `closing: 'as_written'`: the request's own words for the last slide. */
+  closingText?: string
   /**
    * The painter draws its own type (`ai_reference`): a slot may carry more words than its measured
    * box, set smaller. The layered path (`html_css`) opens a slot only where its box has room.
@@ -167,11 +171,17 @@ export function isCarouselEndCardSlide(
   return finalStoryPositionFromPolicy(meaning) !== slide.position
 }
 
+/** ENG-2330 — the last slide is the one the request describes: it has that slide's few words, and no story to fit. */
+export function isAsWrittenClosing(position: number, meaning: Pick<CarouselCopyMeaningPolicy, 'totalSlides' | 'closing'> | undefined): boolean {
+  return meaning?.closing === 'as_written' && meaning.totalSlides >= 2 && position === meaning.totalSlides
+}
+
 /** A story slide: not the cover, not the close, not a call-to-action / end card. */
 export function isCarouselStorySlide(
   slide: { position: number; kind: string; styleArchetypeRole?: string },
-  meaning: Pick<CarouselCopyMeaningPolicy, 'totalSlides' | 'endCard'>,
+  meaning: Pick<CarouselCopyMeaningPolicy, 'totalSlides' | 'endCard' | 'closing'>,
 ): boolean {
+  if (isAsWrittenClosing(slide.position, meaning)) return false
   if (slide.position === 1 || slide.kind === 'cover' || slide.kind === 'close') return false
   return !isCarouselEndCardSlide(slide, meaning)
 }
@@ -1451,6 +1461,25 @@ export function serializeCarouselCopyMeaning(meaning: CarouselCopyMeaningPolicy)
     ...(meaning.sourceNames ? { sourceNames: cleanSourceNames(meaning.sourceNames) } : {}),
     ...(meaning.exactCopy === true ? { exactCopy: true } : {}),
     ...(meaning.closing ? { closing: meaning.closing } : {}),
+    ...(meaning.closing === 'product' && meaning.closingProduct ? { closingProduct: meaning.closingProduct } : {}),
+    ...(meaning.closing === 'as_written' && meaning.closingText ? { closingText: meaning.closingText } : {}),
+  }
+}
+
+/** ENG-2330 — the stored closing, read back; anything off-shape is none (the deck then ends as any other). */
+function readClosing(record: Record<string, unknown>): Pick<CarouselCopyMeaningPolicy, 'closing' | 'closingProduct' | 'closingText'> {
+  const { closing } = record
+  if (closing === 'follow' || closing === 'story') return { closing }
+  if (closing === 'as_written') return { closing, ...(typeof record.closingText === 'string' ? { closingText: record.closingText.slice(0, 300) } : {}) }
+  if (closing !== 'product') return {}
+  const photo = record.closingProduct as Record<string, unknown> | undefined
+  const text = (value: unknown, max: number) => (typeof value === 'string' ? value.slice(0, max) : '')
+  const labelWords = Array.isArray(photo?.labelWords) ? photo.labelWords.filter((word): word is string => typeof word === 'string').slice(0, 12) : []
+  return {
+    closing,
+    ...(typeof photo?.assetId === 'string' && typeof photo.product === 'string'
+      ? { closingProduct: { assetId: photo.assetId, product: text(photo.product, 120), why: text(photo.why, 140), ...(labelWords.length > 0 ? { labelWords } : {}) } }
+      : {}),
   }
 }
 
@@ -1496,9 +1525,10 @@ export function readCarouselCopyMeaning(
   // them from the article's sources (`carouselSourceNames`), which is where the deck pass read them.
   const sourceNames = Array.isArray(record.sourceNames) ? cleanSourceNames(record.sourceNames) : undefined
   const endCard = record.endCard === true && totalSlides >= 2
-  // ENG-2330 — a product brand's deck that ends on a story slide closes on no call to action, whatever its layout.
-  const closing = record.closing === 'product' || record.closing === 'follow' || record.closing === 'story' ? record.closing : undefined
-  const closesOnCallToAction = closing === 'story' ? false : typeof lastSlideSavedRole === 'string'
+  const closing = readClosing(record)
+  // ENG-2330 — a product brand's deck whose last slide is a story or the request's own closes on no call to action,
+  // whatever layout its style ends with.
+  const closesOnCallToAction = closing.closing === 'story' || closing.closing === 'as_written' ? false : typeof lastSlideSavedRole === 'string'
     ? endCard || (lastSlideSavedRole === 'close_cta' && totalSlides >= 3)
     : typeof record.closesOnCallToAction === 'boolean' ? record.closesOnCallToAction : undefined
   return {
@@ -1512,6 +1542,6 @@ export function readCarouselCopyMeaning(
     ...(closesOnCallToAction === undefined ? {} : { closesOnCallToAction }),
     ...(sourceNames ? { sourceNames } : {}),
     ...(record.exactCopy === true ? { exactCopy: true } : {}),
-    ...(closing ? { closing } : {}),
+    ...closing,
   }
 }

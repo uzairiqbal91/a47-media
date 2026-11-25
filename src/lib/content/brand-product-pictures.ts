@@ -7,6 +7,8 @@ import { readIsProductBrand } from '@/lib/clients/product-brand-rules'
 import type { NoPhotoPictureRegister } from '@/lib/content/carousel-qa-snapshot'
 import type { CarouselSlideAssetDecision } from '@/lib/content/carousel-render-contract'
 import type { CarouselPhotoPromptRules } from '@/lib/content/carousel-ai-reference-prompt'
+import { photoFitsWindow } from '@/lib/content/carousel-photo-desk'
+import { CAROUSEL_RENDER_HEIGHT, CAROUSEL_RENDER_WIDTH } from '@/lib/content/carousel-render-contract'
 import { NO_PHOTO_NO_PEOPLE } from '@/lib/content/no-photo-picture-subject'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
 
@@ -38,6 +40,11 @@ import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
 export const BRAND_PRODUCT_PHOTO_CODE = 'brand_product_photo'
 /** A photo the search found was left off this slide: it shows another company's product. */
 export const OTHER_PRODUCT_PHOTO_DROPPED_CODE = 'other_product_photo_dropped'
+/**
+ * ENG-2330 — a closing product slide whose saved photo is gone since its deck was written: the same code, label and
+ * publish hold as any painted slide that came out with no picture (`style_text_only_slide`).
+ */
+export const CLOSING_WITHOUT_PRODUCT_CODE = 'style_text_only_slide'
 /** The candidate id a brand product photo is stored under; an export signs its `sourceUrl` again. */
 export const BRAND_PRODUCT_CANDIDATE_ID = 'brand-product-photo'
 
@@ -132,27 +139,6 @@ export async function loadBrandProductPhotos(
   } catch (error) {
     console.warn('[brand-product-pictures] product photos unread; the deck renders without them:', error instanceof Error ? error.message : error)
     return null
-  }
-}
-
-/**
- * ENG-2330 — whether this brand has a saved photo its closing product slide could show (the rows
- * {@link loadBrandProductPhotos} reads, none downloaded). An unread answer is yes: the render decides.
- */
-export async function brandHasSavedPhoto(client: SupabaseClient, workspaceId: string): Promise<boolean> {
-  try {
-    const { data, error } = await client
-      .from('brand_kit_assets')
-      .select('id, is_usable, brand_kit_reference_set_items!left(asset_id)')
-      .eq('client_workspace_id', workspaceId)
-      .eq('kind', 'image')
-      .is('ingest_run_id', null)
-      .is('brand_kit_reference_set_items', null)
-      .limit(MAX_PRODUCT_PHOTOS * 3)
-    if (error) return true
-    return ((data ?? []) as Array<{ is_usable: boolean | null }>).some((row) => row.is_usable !== false)
-  } catch {
-    return true
   }
 }
 
@@ -451,6 +437,57 @@ export async function planBrandProductSlides(params: {
     const message = (error instanceof Error ? error.message : String(error)).slice(0, 200)
     console.warn('[brand-product-pictures] plan failed; the deck renders without the saved photo:', message)
     return { status: 'failed', ...NOTHING_PLANNED, error: message }
+  }
+}
+
+/** ENG-2330 — the saved photo a deck closes on: which one, what it shows, what is printed on it. Stored with the deck. */
+export type ClosingProductPhoto = Omit<BrandProductSlide, 'use'>
+
+const CLOSING_MATCH_MS = 25_000
+
+/**
+ * ENG-2330 — the saved photo that shows exactly the one product the deck is about, or null. Asked before the deck is
+ * written, with the same two looks a product slide gets: the product's name as a slide of its own, beside what each
+ * story slide is planned to say. A story slide about another of the brand's products or versions, or one the match is
+ * unsure of, makes it a deck about more than one. Never throws; a failed, slow or unread match is null.
+ */
+export async function matchClosingProduct(params: {
+  client: SupabaseClient
+  workspaceId: string
+  styleReferenceAssetIds: readonly string[]
+  brandName: string
+  product: string
+  beats: readonly string[]
+  articleTitle: string
+  brief: string
+  /** The deck places photos themselves: the photo must be big enough for a slide. */
+  placesPhoto: boolean
+  attribution?: CostAttribution
+}): Promise<ClosingProductPhoto | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const match = async (): Promise<ClosingProductPhoto | null> => {
+    const photos = await loadBrandProductPhotos(params.client, params.workspaceId, params.styleReferenceAssetIds)
+    if (!photos) return null
+    const plan = await planBrandProductSlides({
+      brandName: params.brandName,
+      photos,
+      articleTitle: params.articleTitle,
+      brief: params.brief,
+      slides: [{ position: 1, headline: params.product }, ...params.beats.map((beat, index) => ({ position: index + 2, headline: clip(beat, 300) }))],
+      ...(params.attribution ? { attribution: params.attribution } : {}),
+    })
+    const entry = plan.bySlide.get(1)
+    if (!entry || [...plan.ownOther.keys()].some((position) => position !== 1)) return null
+    if (params.placesPhoto && !photoFitsWindow(entry.photo, { width: CAROUSEL_RENDER_WIDTH, height: CAROUSEL_RENDER_HEIGHT }).pass) return null
+    return entry.slide
+  }
+  try {
+    return await Promise.race([match(), new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), CLOSING_MATCH_MS) })])
+  } catch (error) {
+    console.warn('[brand-product-pictures] closing product unmatched; the deck ends on its last point:', error instanceof Error ? error.message : error)
+    return null
+  } finally {
+    clearTimeout(timer)
   }
 }
 

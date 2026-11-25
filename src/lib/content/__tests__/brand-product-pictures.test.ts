@@ -85,6 +85,7 @@ import {
   brandProductCallMs,
   brandProductDeckNote,
   brandProductIllustratedRules,
+  matchClosingProduct,
   brandProductPromptRules,
   checkFoundPhotosForOtherProducts,
   loadBrandProductPhotos,
@@ -383,47 +384,73 @@ describe('ENG-2326 — another company\'s product is never used as the brand\'s'
 
 describe('ENG-2330 — the closing product slide', () => {
   const closing: Deck = [...KETTLE.slice(0, 4), { headline: 'Kettle & Co Cold Brew', role: 'close_cta' }]
-  const meaning = (kind?: string) => ({ version: 1, totalSlides: 5, endCard: true, painted: true, topicTexts: [], closesOnCallToAction: true, ...(kind ? { closing: kind } : {}) })
-  const load = async (kind: string | undefined, options: Record<string, unknown> = PAINTED, formatIntent?: Record<string, unknown>) =>
-    (await loadHtmlCarouselContext('run-1', fakeClient({ deck: closing, origin: 'chat', photos: [{ id: 'can' }], meaning: meaning(kind), ...(formatIntent ? { formatIntent } : {}) }), WORKSPACE, options))!
+  const CLOSING_PHOTO = { assetId: 'can', product: 'orange Kettle & Co cold brew can', why: 'names the can', labelWords: ['COLD BREW'] }
+  const meaning = (kind?: string, photo: unknown = CLOSING_PHOTO) => ({ version: 1, totalSlides: 5, endCard: true, painted: true, topicTexts: [], closesOnCallToAction: true, ...(kind ? { closing: kind } : {}), ...(kind === 'product' ? { closingProduct: photo } : {}) })
+  const load = async (kind: string | undefined, options: Record<string, unknown> = PAINTED, extra: { formatIntent?: Record<string, unknown>; photos?: Array<{ id: string }> } = {}) =>
+    (await loadHtmlCarouselContext('run-1', fakeClient({ deck: closing, origin: 'chat', photos: extra.photos ?? [{ id: 'can' }], meaning: meaning(kind), ...(extra.formatIntent ? { formatIntent: extra.formatIntent } : {}) }), WORKSPACE, options))!
 
-  it('shows the saved photo when it shows exactly that product', async () => {
+  it('shows the photo matched when the deck was written, and is never asked about again', async () => {
+    answerVision({ own: [1] })
     const last = (await load('product')).input.slides[4]
-    expect(last).toMatchObject({ endCard: true, productClose: true, asset: { reasonCode: 'brand_product_photo', brandProduct: { assetId: 'can', use: 'reference' } } })
-    expect(last.styleArchetypeRole).toBe('photo_explainer')
+    expect(last).toMatchObject({ endCard: true, productClose: true, styleArchetypeRole: 'photo_explainer', asset: { reasonCode: 'brand_product_photo', brandProduct: { ...CLOSING_PHOTO, use: 'reference' } } })
+    expect(visionCalls('plan')[0][2]).not.toContain('"position":5')
   })
 
-  it('a photo that does not show exactly it is never used: the name alone, with no picture, stays the closing card', async () => {
-    answerVision({ own: [1], other: [5] })
-    const context = await load('product')
-    expect(context.input.slides[4]).toMatchObject({ endCard: true, productClose: true, styleArchetypeRole: 'close_cta' })
-    expect(context.input.slides[4].asset.brandProduct).toBeUndefined()
-    expect(context.input.slides[4].resolvedImageUrl).toBeUndefined()
+  it.each(['plan', 'verify'] as const)('a failed %s call at render changes nothing of it', async (fail) => {
+    answerVision({ own: [1], fail })
+    expect((await load('product')).input.slides[4].asset.brandProduct).toMatchObject({ assetId: 'can' })
   })
 
-  it('the plain template lays it out with the photo itself', async () => {
+  it('the plain template lays it out with the photo itself, before any other slide takes it', async () => {
     canPng = await sharp({ create: { width: 1200, height: 1500, channels: 3, background: '#f26a21' } }).png().toBuffer()
-    const last = (await load('product', { contentAssetModel: 'gpt-image-2.5-flare' })).input.slides[4]
-    expect(last).toMatchObject({ styleArchetypeRole: 'photo_explainer', asset: { brandProduct: { use: 'photo' } } })
-    expect(last.resolvedImageUrl).toMatch(/^data:image\/png/)
+    const slides = (await load('product', { contentAssetModel: 'gpt-image-2.5-flare' })).input.slides
+    expect(slides[4]).toMatchObject({ styleArchetypeRole: 'photo_explainer', asset: { brandProduct: { use: 'photo' } } })
+    expect(slides[0].asset.brandProduct).toBeUndefined()
   })
 
-  it.each(['plan', 'verify'] as const)('a failed %s call leaves the name alone', async (fail) => {
-    answerVision({ own: [1, 5], fail })
-    expect((await load('product')).input.slides[4].asset.brandProduct).toBeUndefined()
-  })
-
-  it('an illustrations-only deck never takes the photo', async () => {
-    const last = (await load('product', PAINTED, { photoPolicy: 'illustrations_only' })).input.slides[4]
+  it.each([['removed from the brand kit', { photos: [{ id: 'another' }] }], ['an illustrations-only deck', { formatIntent: { photoPolicy: 'illustrations_only' } }]] as const)('a photo it cannot use (%s) leaves no picture, held like any slide that came out with none', async (_name, extra) => {
+    const last = (await load('product', PAINTED, extra as never)).input.slides[4]
     expect(last.productClose).toBe(true)
     expect(last.asset.brandProduct).toBeUndefined()
+    expect(last.resolvedImageUrl).toBeUndefined()
+    expect(last.asset.reasonCodes).toContain('style_text_only_slide')
   })
 
-  it.each([undefined, 'follow'])('a follow card (closing: %s) is never asked about and never takes a photo', async (kind) => {
-    const context = await load(kind)
-    expect(context.input.slides[4]).not.toHaveProperty('productClose')
-    expect(context.input.slides[4].asset.brandProduct).toBeUndefined()
-    expect(visionCalls('plan')[0][2]).not.toContain('"position":5')
+  it.each([undefined, 'follow'])('a follow card (closing: %s) never takes a photo', async (kind) => {
+    const last = (await load(kind)).input.slides[4]
+    expect(last).not.toHaveProperty('productClose')
+    expect(last.asset.brandProduct).toBeUndefined()
+    expect(last.asset.reasonCodes ?? []).not.toContain('style_text_only_slide')
+  })
+})
+
+describe('ENG-2330 — the photo is matched when the deck is written', () => {
+  const match = (answers: Parameters<typeof answerVision>[0], origin: 'chat' | 'mission_control' = 'chat', placesPhoto = false) => {
+    answerVision(answers)
+    return matchClosingProduct({
+      client: fakeClient({ deck: KETTLE, origin, photos: [{ id: 'can' }] }), workspaceId: WORKSPACE, styleReferenceAssetIds: [], brandName: 'Kettle & Co',
+      product: 'Kettle & Co cold brew', beats: ['Steeped for a day', 'Pour over ice'], articleTitle: 'In the can', brief: 'Kettle & Co cold brew.', placesPhoto,
+    })
+  }
+  it('the one product, exactly', async () => {
+    expect(await match({ own: [1] })).toMatchObject({ assetId: 'can', product: 'orange Kettle & Co cold brew can' })
+  })
+  it.each<[string, Parameters<typeof answerVision>[0]]>([
+    ['another version than the photo shows', { other: [1] }],
+    ['a deck with a slide about another of its products', { own: [1], other: [3] }],
+    ['what the second look misses', { own: [1], missing: { 1: ['Oat'] } }],
+    ['a failed plan', { own: [1], fail: 'plan' }],
+    ['a failed second look', { own: [1], fail: 'verify' }],
+  ])('%s is no match', async (_name, answers) => {
+    expect(await match(answers)).toBeNull()
+  })
+  it('a photo too small to be the slide is none where photos are placed, and another brand makes no call', async () => {
+    canPng = await sharp({ create: { width: 300, height: 400, channels: 3, background: '#f26a21' } }).png().toBuffer()
+    expect(await match({ own: [1] }, 'chat', true)).toBeNull()
+    expect(await match({ own: [1] })).not.toBeNull()
+    mocks.vision.mockClear()
+    expect(await match({ own: [1] }, 'mission_control')).toBeNull()
+    expect(mocks.vision).not.toHaveBeenCalled()
   })
 })
 

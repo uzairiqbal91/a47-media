@@ -325,8 +325,8 @@ export interface CarouselRenderSlide {
   endCard?: true
   /**
    * ENG-2330 — with `endCard`: the closing slide of a product brand's deck, the product's name as its words. Its picture
-   * is the brand's own saved product photo (`asset.brandProduct`) when one shows exactly that product; else it has no
-   * picture at all.
+   * is the brand's own saved product photo (`asset.brandProduct`), matched when the deck was written; that photo gone
+   * since, it has no picture at all and is held for a person.
    */
   productClose?: true
   asset: CarouselSlideAssetDecision

@@ -26,7 +26,7 @@ describe('CarouselEndingSection', () => {
     render(<CarouselEndingSection workspaceId="ws-1" />)
     expect(await screen.findByRole('radio', { name: /On the product/ })).toBeChecked()
     fireEvent.click(screen.getByRole('radio', { name: /On the last point/ }))
-    await waitFor(() => expect(posts).toEqual([{ carousel_ending: 'last_point' }]))
+    await waitFor(() => expect(posts).toEqual([{ carousel_ending: 'last_point' }]), { timeout: 2_000 })
     await waitFor(() => expect(screen.getByRole('radio', { name: /On the last point/ })).toBeChecked())
     expect(screen.queryByLabelText(/short line/)).toBeNull()
   })
@@ -42,6 +42,21 @@ describe('CarouselEndingSection', () => {
     render(<CarouselEndingSection workspaceId="ws-1" canEdit={false} />)
     expect(await screen.findByRole('radio', { name: /On the product/ })).toBeDisabled()
     expect(screen.queryByRole('button', { name: 'Save line' })).toBeNull()
+  })
+
+  it('the choices stay usable while saving, and only the one a person stops on is saved', async () => {
+    render(<CarouselEndingSection workspaceId="ws-1" />)
+    fireEvent.click(await screen.findByRole('radio', { name: /On the last point/ }))
+    const follow = screen.getByRole('radio', { name: /On a follow card/ })
+    expect(follow).toBeEnabled()
+    fireEvent.click(follow)
+    await waitFor(() => expect(posts).toEqual([{ carousel_ending: 'follow' }]), { timeout: 2_000 })
+  })
+
+  it('a failed load says so', async () => {
+    global.fetch = vi.fn(async () => new Response('{}', { status: 500 })) as unknown as typeof fetch
+    render(<CarouselEndingSection workspaceId="ws-1" />)
+    expect(await screen.findByText(/could not be loaded/)).toBeInTheDocument()
   })
 
   it('a brand that is no product brand sees nothing', async () => {

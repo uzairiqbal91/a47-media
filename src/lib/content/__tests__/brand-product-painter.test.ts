@@ -42,7 +42,7 @@ vi.mock('@/lib/net/safe-fetch', async (original) => ({
   downloadImageAsBase64: async () => null,
 }))
 
-import { copyWordsUnderLogo, renderAiReferenceCarouselForRun } from '@/lib/content/render-ai-reference-carousel'
+import { renderAiReferenceCarouselForRun } from '@/lib/content/render-ai-reference-carousel'
 import { planPhotoSlides } from '@/lib/content/carousel-photo-window-render'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
 import { AI_PICTURE_NAMED_SUBJECT_CODE } from '@/lib/content/no-photo-picture-subject'
@@ -194,7 +194,7 @@ describe('ENG-2326 — painting a slide that shows the brand\'s own product', ()
     expect(paint.closing).not.toContain('END CARD')
   })
 
-  it('ENG-2330 — with no photo that shows exactly it, the closing slide is its name and no picture at all', async () => {
+  it('ENG-2330 — a closing slide whose photo is gone has its words and no picture at all', async () => {
     const { on } = await render(true, [2, 3], { kind: 'close', endCard: true, productClose: true, headline: 'Forest Trail Bottle', body: '', resolvedImageUrl: undefined, asset: { assetType: 'typographic_fallback', reasonCode: 'layout_has_no_picture' } })
     const [paint] = on(3)
     expect(paint.labels).not.toContain('content')
@@ -205,20 +205,6 @@ describe('ENG-2326 — painting a slide that shows the brand\'s own product', ()
   it('ENG-2330 — a follow card is told what it was told before', async () => {
     const { on } = await render(true, [2], { kind: 'close', endCard: true, headline: 'Follow Kettle & Co for more', body: '', resolvedImageUrl: undefined, asset: { assetType: 'typographic_fallback', reasonCode: 'layout_has_no_picture' } })
     expect(on(3)[0].closing).toContain('THIS IS THE DECK\'S END CARD')
-  })
-
-  it('ENG-2330 — a word of the slide\'s copy under the logo is found; anything else there never moves it', async () => {
-    const slide = await sharp({ create: { width: 1080, height: 1350, channels: 3, background: '#f26a21' } }).png().toBuffer()
-    const box = { x: 0.82, y: 0.0733, width: 0.14, height: 0.12 }
-    const under = (text: string) => copyWordsUnderLogo({
-      png: slide, box, copy: 'HOOK THE CARRY-LOOP CAP TO YOUR PACK',
-      ocr: { recognize: async () => ({ data: { blocks: [{ paragraphs: [{ lines: [{ words: [{ text, confidence: 90, bbox: { x0: 500, y0: 120, x1: 700, y1: 220 } }] }] }] }] } }) } as never,
-    })
-    expect(await under('PACK')).toHaveLength(1)
-    expect(await under('EVERFLASK')).toEqual([])
-    expect(await under('PA')).toEqual([])
-    expect(await copyWordsUnderLogo({ png: slide, box, copy: 'PACK', ocr: null })).toEqual([])
-    expect(await copyWordsUnderLogo({ png: slide, box, copy: 'PACK', ocr: { recognize: async () => { throw new Error('gone') } } as never })).toEqual([])
   })
 
   it('a deck with no product photo is painted exactly as before: no note, no rules, no record', async () => {
