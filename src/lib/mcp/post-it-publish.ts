@@ -77,7 +77,8 @@ async function publishOutput(input: {
       status: row?.status ?? 'queued',
       url: row?.url,
       error: row?.error_message,
-      handedOver: Boolean(row?.external_id),
+      // Another try holds the slot: the row's id may be an earlier attempt's, so nobody may say Sent.
+      handedOver: false,
     })
   }
   return settleVendorPost({

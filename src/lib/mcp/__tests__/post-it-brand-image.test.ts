@@ -100,4 +100,14 @@ describe('post_it and a brand picture', () => {
     // Still uploading: the poll settles it, as for any piece.
     expect(settled).toEqual({ kind: 'not_confirmed', sent: true })
   })
+
+  it('ENG-2317: another try in flight is not confirmed, even when the row keeps an earlier attempt\'s id', async () => {
+    const db = fakeDb(tables({ posts: [{ content_output_id: 'piece-1', platform: 'instagram', status: 'failed', url: null, error_message: null, external_id: 'old-1', created_at: '2026-11-23T10:00:00Z' }] }))
+    mocks.publish.mockImplementation(async () => {
+      db.tables.content_output_posts![0]!.status = 'uploading'
+      return { ok: false, submitted: 'no', refusal: { code: 'already_in_flight', reason: 'busy' } }
+    })
+    const settled = await publishReadyPost({ service: db.client, post: { id: 'piece-1', kind: 'content_output', caption: 'x', mediaUrls: [PICTURE_URL] } as never, workspaceId: BRAND, actorUserId: STAFF, accountId: 'acc-1' })
+    expect(settled).toEqual({ kind: 'not_confirmed' })
+  })
 })
