@@ -104,7 +104,7 @@ import {
   type CarouselCopyMeaningPolicy,
 } from '@/lib/content/carousel-copy-meaning'
 import { brandEndCardAsked, brandEndCardCopy, readsAsEndCard } from '@/lib/content/carousel-end-card'
-import { closingProductName, makesNoClaim, productCloseWriterRule, readEndingRequest, wantedEnding, type EndingRequest } from '@/lib/content/carousel-ending'
+import { closingLineAllowed, closingProductName, productCloseWriterRule, readEndingRequest, wantedEnding, type EndingRequest } from '@/lib/content/carousel-ending'
 import { matchClosingProduct, publicBrandName, type ClosingProductPhoto } from '@/lib/content/brand-product-pictures'
 import { loadBrandEndCardSetting, NO_BRAND_END_CARD_SETTING, type BrandEndCardSetting } from '@/lib/brand/end-card-setting'
 import { buildCarouselVoiceBlock } from '@/lib/lens/carousel-voice-block'
@@ -175,6 +175,7 @@ import {
   operatorDirectionBlock,
   CRAFT_PRECEDENCE_SENTENCE,
   isCarouselRenderedModality,
+  photoPolicyIsIllustrations,
   photoPolicyPlacesPhotos,
   GRAPHIC_SPEC_NAME,
   DEFAULT_CAROUSEL_RENDER_METHOD,
@@ -478,7 +479,7 @@ async function productClosingFor(client: SupabaseClient, run: { client_workspace
   if (params.ownCopy) return { kind: 'story' }
   if (wanted === 'as_written' && request.asWritten) return { kind: 'as_written', text: request.asWritten }
   const name = closingProductName(request.product)
-  if (wanted !== 'product' || !name || params.slideCount < 3 || !params.hasPictureBox || params.intent?.photoPolicy === 'illustrations_only') return { kind: 'story' }
+  if (wanted !== 'product' || !name || params.slideCount < 3 || !params.hasPictureBox || photoPolicyIsIllustrations(params.intent?.photoPolicy)) return { kind: 'story' }
   const photo = await matchClosingProduct({
     client,
     workspaceId: run.client_workspace_id,
@@ -2088,7 +2089,9 @@ async function generateContentForRunInScope(
     // not plan takes its generic job, and the brand end card never takes a beat.
     // PR #1254 review, findings 8 and 9 — nor does the style's own CTA closer (staging 7bd4c0d9 gave it
     // the Outlook beat and ended on a figure): the story's last beat goes to the slide before it.
-    let storyboardBeats = extractStoryBeats(storyboard, closesOnCallToAction ? slideCount - 1 : slideCount, { reservedLastSlide: closesOnCallToAction })
+    // ENG-2330 — the slide the request describes takes no beat either.
+    const reservesLastSlide = () => closesOnCallToAction || productClosing?.kind === 'as_written'
+    let storyboardBeats = extractStoryBeats(storyboard, reservesLastSlide() ? slideCount - 1 : slideCount, { reservedLastSlide: reservesLastSlide() })
     // ENG-890 follow-up — an origin / profile deck is a story deck too (`originArcRule`: the article's
     // background parts, else the ask's words; never over the operator's own copy).
     const originArc = originArcRule(intent, news, operatorCopy)
@@ -2210,7 +2213,7 @@ Rules:
 - EXACTLY ${slideCount} slide(s). Slide 1 is the hook. ${productClosing?.kind === 'product'
   ? productCloseWriterRule(slideCount, productClosing.name)
   : productClosing?.kind === 'as_written'
-  ? `Slide ${slideCount}: ${asWrittenClosingJob(productClosing.text)}`
+  ? `Slide ${slideCount}: ${asWrittenClosingJob(productClosing.text)}${slideCount >= 3 ? ` Slide ${slideCount - 1} is therefore the LAST story slide and must complete the story on its own: its own new fact, then its takeaway — a short sentence that says in words what it means for the reader. Never a bare figure, never a recap of what earlier slides said.` : ''}`
   : endCard
   ? `Slide ${slideCount} is the BRAND END CARD: its headline is exactly "Follow <this client's name, as its readers know it> for more" (the client's own short name, never the article's outlet), written in the deck's language, and its highlight_phrase, eyebrow, body and secondary_body are empty strings. NO facts, numbers, names or claims from the story. Slide ${slideCount - 1} is therefore the LAST story slide and must complete the story on its own: its own new fact, then its takeaway — a short sentence that says in words what it means for the reader. Never a bare figure, never a recap of what earlier slides said.`
   : closesOnCallToAction
@@ -2329,9 +2332,10 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
       english: isEnglishDeck({ language: recordedLanguage ?? undefined }),
       handle: endCardSetting.handle,
     }
-    // ENG-2330 — the closing product slide's words: the product's name, and the brand's own short line on a deck in the
-    // brand's own language, when the line makes no claim. Never the writer's.
-    const closingLine = endCardSetting.endingLine && (recordedLanguage ?? 'en') === (run.client_workspaces?.content_language ?? 'en') && makesNoClaim(endCardSetting.endingLine)
+    // ENG-2330 — the closing product slide's words: the product's name, and the brand's own short line on an English
+    // brand's English deck, never for a brand whose claims are always checked. Never the writer's.
+    const closingLine = endCardSetting.endingLine && !brandClaimContext.regulated && isEnglishDeck({ language: recordedLanguage ?? undefined })
+      && isEnglishDeck({ language: run.client_workspaces?.content_language ?? undefined }) && closingLineAllowed(endCardSetting.endingLine)
       ? endCardSetting.endingLine
       : ''
     const closingCardCopy = (written: Record<string, unknown>) => (productClosing?.kind === 'product'
@@ -2362,7 +2366,7 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
       if (productClosing && !endCard) productClosing = { kind: 'story' }
       closesOnCallToAction = deckClosesOnCard()
       copyMeaning = { ...copyMeaning, totalSlides: slideCount, endCard, closesOnCallToAction, ...closingMeaning() }
-      storyboardBeats = extractStoryBeats(storyboard, closesOnCallToAction ? slideCount - 1 : slideCount, { reservedLastSlide: closesOnCallToAction })
+      storyboardBeats = extractStoryBeats(storyboard, reservesLastSlide() ? slideCount - 1 : slideCount, { reservedLastSlide: reservesLastSlide() })
       const notice = `The copy was planned as ${expected} slide(s); the writer made ${parsed.slides.length} of it, and ${slideCount} were kept. Check that no slide of the copy was merged or dropped.`
       styleContract = {
         ...reshaped,

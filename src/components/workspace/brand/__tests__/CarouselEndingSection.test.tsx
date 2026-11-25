@@ -26,7 +26,7 @@ describe('CarouselEndingSection', () => {
     render(<CarouselEndingSection workspaceId="ws-1" />)
     expect(await screen.findByRole('radio', { name: /On the product/ })).toBeChecked()
     fireEvent.click(screen.getByRole('radio', { name: /On the last point/ }))
-    await waitFor(() => expect(posts).toEqual([{ carousel_ending: 'last_point' }]), { timeout: 2_000 })
+    await waitFor(() => expect(posts).toEqual([{ carousel_ending: 'last_point' }]))
     await waitFor(() => expect(screen.getByRole('radio', { name: /On the last point/ })).toBeChecked())
     expect(screen.queryByLabelText(/short line/)).toBeNull()
   })
@@ -44,13 +44,14 @@ describe('CarouselEndingSection', () => {
     expect(screen.queryByRole('button', { name: 'Save line' })).toBeNull()
   })
 
-  it('the choices stay usable while saving, and only the one a person stops on is saved', async () => {
+  it('every choice is saved at once, in order, and the choices stay usable', async () => {
     render(<CarouselEndingSection workspaceId="ws-1" />)
     fireEvent.click(await screen.findByRole('radio', { name: /On the last point/ }))
     const follow = screen.getByRole('radio', { name: /On a follow card/ })
     expect(follow).toBeEnabled()
     fireEvent.click(follow)
-    await waitFor(() => expect(posts).toEqual([{ carousel_ending: 'follow' }]), { timeout: 2_000 })
+    await waitFor(() => expect(posts).toEqual([{ carousel_ending: 'last_point' }, { carousel_ending: 'follow' }]))
+    await waitFor(() => expect(follow).toBeChecked())
   })
 
   it('a failed load says so', async () => {

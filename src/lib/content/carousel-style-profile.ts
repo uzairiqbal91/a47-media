@@ -610,6 +610,8 @@ export function resolveCarouselReferenceEntry(
     styleArchetypeId?: string
     styleArchetypeRole?: CarouselArchetypeRole
     routedReferencePosition?: number
+    /** ENG-2330 — a product brand's last slide that closes on no card: a story slide's layout, never the style's closer. */
+    endsOnStory?: true
   },
 ): CarouselStyleProfile['referenceSequence'][number] | undefined {
   if (slide.routedReferencePosition !== undefined) {
@@ -661,7 +663,7 @@ export function resolveCarouselReferenceEntry(
       || profile.slideArchetypes.find((candidate) => candidate.id === entry.archetypeId)?.role === 'close_cta'
     const positional = profile.referenceSequence.find((entry) => entry.position === slide.position)
     const lastReference = profile.referenceSequence.reduce((max, entry) => Math.max(max, entry.position), 0)
-    if (profile.referenceKind === 'complete_carousel' && slide.position > 1) {
+    if ((profile.referenceKind === 'complete_carousel' || slide.endsOnStory) && slide.position > 1) {
       if (slide.kind === 'close' && slide.position > lastReference) {
         return profile.referenceSequence.find(isCloser) ?? positional
       }

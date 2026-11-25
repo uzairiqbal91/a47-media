@@ -24,6 +24,7 @@ const persistLessonCheckMock = vi.hoisted(() => vi.fn())
 // ENG-2330 — the request reader and the photo match.
 const readMock = vi.hoisted(() => vi.fn())
 const matchMock = vi.hoisted(() => vi.fn())
+const claimContext = vi.hoisted(() => ({ regulated: null as boolean | null }))
 const realOpenRouter = vi.hoisted(() => ({ call: null as null | ((...args: unknown[]) => unknown) }))
 
 vi.mock('@/lib/ai/openrouter', async (importOriginal) => {
@@ -38,6 +39,15 @@ vi.mock('@/lib/ai/openrouter', async (importOriginal) => {
       return { content: await judgeMock(...args), finishReason: 'stop', model: null, usage: null }
     },
     callOpenRouter: judgeMock,
+  }
+})
+vi.mock('@/lib/brand/brand-kit-claims', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@/lib/brand/brand-kit-claims')>()
+  return {
+    ...original,
+    loadBrandClaimContext: async (...args: Parameters<typeof original.loadBrandClaimContext>) => (claimContext.regulated === null
+      ? original.loadBrandClaimContext(...args)
+      : { names: ['Everflask'], regulated: claimContext.regulated, kitClaims: [] }),
   }
 })
 vi.mock('@/lib/content/carousel-ending', async (importOriginal) => ({
@@ -804,9 +814,24 @@ describe('ENG-2330 — how a product brand\'s carousel ends', () => {
     seamBudgetMock.mockImplementation(() => ({ remainingRewrites: 2, deadlineAt: Date.now() + 12_000 }))
     readMock.mockReset().mockResolvedValue({ ending: 'none' })
     matchMock.mockReset().mockResolvedValue(null)
+    claimContext.regulated = null
   })
   afterEach(() => {
+    claimContext.regulated = null
     vi.mocked(loadBrandEndCardSetting).mockResolvedValue({ always: false, handle: null })
+  })
+
+  it.each<[string, boolean, Record<string, unknown>, string]>([
+    ['an always-checked brand has no line', true, {}, ''],
+    ['a deck in another language has no line', false, { language: 'ms' }, ''],
+    ['an English brand\'s English deck has its line', false, {}, 'Keep the cap on'],
+  ])('%s', async (_name, regulated, meta, body) => {
+    claimContext.regulated = regulated
+    setting('product', { endingLine: 'Keep the cap on' })
+    readMock.mockResolvedValue({ ending: 'none', product: 'Forest Trail Bottle' })
+    matchMock.mockResolvedValue(PHOTO)
+    write(5)
+    expect((await generate({ ...metadata(), ...meta })).deck.slides[4].content).toMatchObject({ headline: 'Forest Trail Bottle', body })
   })
 
   it('on the product: five slides on a five-slide ask, the last one the product\'s name in the request\'s words', async () => {
@@ -817,7 +842,7 @@ describe('ENG-2330 — how a product brand\'s carousel ends', () => {
     const { prompt, deck } = await generate(metadata({ slides: 6, endCard: true }))
     expect(prompt).toContain('- EXACTLY 5 slide(s). Slide 1 is the hook. Slide 5 is the CLOSING PRODUCT SLIDE: its headline is exactly "Forest Trail Bottle"')
     expect(deck.slides).toHaveLength(5)
-    expect(deck.slides[4].content).toMatchObject({ headline: 'Forest Trail Bottle', body: 'Keep the cap on', eyebrow: '' })
+    expect(deck.slides[4].content).toMatchObject({ headline: 'Forest Trail Bottle', body: '', eyebrow: '' })
     expect(deck.copy_meaning).toMatchObject({ endCard: true, closing: 'product', closingProduct: PHOTO })
   })
 
@@ -852,6 +877,15 @@ describe('ENG-2330 — how a product brand\'s carousel ends', () => {
     expect(prompt).toContain('- EXACTLY 4 slide(s).')
   })
 
+  it.each(['illustrations_only', 'illustrations_with_people'])('a deck of illustrations (%s) never asks for the photo', async (photoPolicy) => {
+    setting('product')
+    readMock.mockResolvedValue({ ending: 'none', product: 'Forest Trail Bottle' })
+    matchMock.mockResolvedValue(PHOTO)
+    write(5)
+    await generate(metadata({ photoPolicy }))
+    expect(matchMock).not.toHaveBeenCalled()
+  })
+
   it('on the follow card: today\'s card, word for word', async () => {
     setting('follow')
     write(5, { headline: 'Follow us for more' })
@@ -867,6 +901,7 @@ describe('ENG-2330 — how a product brand\'s carousel ends', () => {
     write(5, { headline: 'Keep the water clean', body: '' })
     const { prompt, deck } = await generate(metadata({ endCard: true }))
     expect(prompt).toContain('Slide 5: The last slide, as the request describes it: "then the care card as the last slide".')
+    expect(prompt).toContain('Slide 4 is therefore the LAST story slide')
     expect(deck.slides[4].content.headline).toBe('Keep the water clean')
     expect(deck.copy_meaning).toMatchObject({ endCard: false, closing: 'as_written', closingText: 'then the care card as the last slide' })
     expect(matchMock).not.toHaveBeenCalled()

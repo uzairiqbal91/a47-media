@@ -144,9 +144,11 @@ export function coverHeadlineFloorWords(meaning: CarouselCopyMeaningPolicy): num
  * stores no decision (the caller then reads the style profile).
  */
 export function finalStoryPositionFromPolicy(
-  meaning: Pick<CarouselCopyMeaningPolicy, 'totalSlides' | 'endCard' | 'closesOnCallToAction'>,
+  meaning: Pick<CarouselCopyMeaningPolicy, 'totalSlides' | 'endCard' | 'closesOnCallToAction' | 'closing'>,
 ): number | null | undefined {
   const total = meaning.totalSlides
+  // ENG-2330 — the slide the request describes carries none of the story: it ends on the one before.
+  if (isAsWrittenClosing(total, meaning)) return total >= 3 ? total - 1 : null
   const closes = total < 2
     ? false
     : meaning.endCard === true
@@ -164,8 +166,10 @@ export function finalStoryPositionFromPolicy(
  */
 export function isCarouselEndCardSlide(
   slide: { position: number; styleArchetypeRole?: string },
-  meaning: Pick<CarouselCopyMeaningPolicy, 'totalSlides' | 'endCard' | 'closesOnCallToAction'>,
+  meaning: Pick<CarouselCopyMeaningPolicy, 'totalSlides' | 'endCard' | 'closesOnCallToAction' | 'closing'>,
 ): boolean {
+  // ENG-2330 — a product brand's deck that closes on no card has none, whatever its style's last layout.
+  if (meaning.closing === 'story' || meaning.closing === 'as_written') return false
   if (meaning.endCard === true && meaning.totalSlides >= 2 && slide.position === meaning.totalSlides) return true
   if (slide.styleArchetypeRole !== 'close_cta') return false
   return finalStoryPositionFromPolicy(meaning) !== slide.position

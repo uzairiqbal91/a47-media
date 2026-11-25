@@ -15,7 +15,7 @@ import { BrandTile } from './BrandTile'
 /**
  * ENG-2330 — Brand Setup › Identity › how a product brand's carousels end. One choice of three; the follow card is
  * the follow switch itself (`always_end_card`, ENG-997), so there is no second switch to disagree with it. Saved
- * through the brand-kit route, which refuses it for any other brand. Another brand's Identity shows nothing here.
+ * through the brand-kit route, which refuses it for any other brand. Only a product brand's Identity renders this tile.
  */
 
 const CHOICES: ReadonlyArray<{ value: CarouselEnding; label: string; help: string }> = [
@@ -120,14 +120,13 @@ export function CarouselEndingChoice({
   )
 }
 
-/** Arrow keys move through the choices: only the one a person stops on is saved. */
-const SAVE_AFTER_MS = 600
-
 export function CarouselEndingSection({ workspaceId, canEdit = true }: { workspaceId: string; canEdit?: boolean }) {
   const [state, setState] = useState<EndingState | null>(null)
   const [loadFailed, setLoadFailed] = useState(false)
   const saved = useRef<EndingState | null>(null)
-  const pending = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  /** Saves run one after another: the last choice made is the one kept, however fast they come. */
+  const queue = useRef<Promise<void>>(Promise.resolve())
+  const waiting = useRef(0)
   const [line, setLine] = useState('')
   const [saving, setSaving] = useState(false)
 
@@ -149,7 +148,6 @@ export function CarouselEndingSection({ workspaceId, canEdit = true }: { workspa
     })()
     return () => {
       cancelled = true
-      clearTimeout(pending.current)
     }
   }, [workspaceId])
 
@@ -160,11 +158,16 @@ export function CarouselEndingSection({ workspaceId, canEdit = true }: { workspa
       </BrandTile>
     )
   }
-  // Not a product brand, or not read yet.
+  // Not read yet (or a server that says this is no product brand).
   if (!state) return null
 
-  async function save(body: { carousel_ending?: CarouselEnding; carousel_ending_line?: string | null }, success: string) {
+  function save(body: { carousel_ending?: CarouselEnding; carousel_ending_line?: string | null }, success: string) {
+    waiting.current += 1
     setSaving(true)
+    queue.current = queue.current.then(() => saveNow(body, success))
+  }
+
+  async function saveNow(body: { carousel_ending?: CarouselEnding; carousel_ending_line?: string | null }, success: string) {
     const before = saved.current
     try {
       const response = await fetch(`/api/w/${workspaceId}/brand-kit`, {
@@ -176,16 +179,17 @@ export function CarouselEndingSection({ workspaceId, canEdit = true }: { workspa
       const stored = toState(payload.carouselEnding)
       if (!response.ok || !stored) throw new Error(payload.error ?? 'Could not save how carousels end')
       saved.current = stored
-      if (!pending.current) setState(stored)
+      if (waiting.current === 1) setState(stored)
       // Choosing an ending never throws away a line typed but not yet saved.
       if (body.carousel_ending_line !== undefined) setLine(stored.line ?? '')
       toast.success(success)
     } catch (error) {
       // What is on screen is what is saved.
-      if (body.carousel_ending && before) setState(before)
+      if (body.carousel_ending && before && waiting.current === 1) setState(before)
       toast.error(error instanceof Error ? error.message : 'Could not save how carousels end')
     } finally {
-      setSaving(false)
+      waiting.current -= 1
+      if (waiting.current === 0) setSaving(false)
     }
   }
 
@@ -198,14 +202,10 @@ export function CarouselEndingSection({ workspaceId, canEdit = true }: { workspa
       saving={saving}
       onChoose={(ending) => {
         setState({ ...state, ending })
-        clearTimeout(pending.current)
-        pending.current = setTimeout(() => {
-          pending.current = undefined
-          void save({ carousel_ending: ending }, SAVED[ending])
-        }, SAVE_AFTER_MS)
+        save({ carousel_ending: ending }, SAVED[ending])
       }}
       onLine={setLine}
-      onSaveLine={() => void save({ carousel_ending_line: typed || null }, typed ? 'The line will show on the last slide.' : 'The last slide shows the name only.')}
+      onSaveLine={() => save({ carousel_ending_line: typed || null }, typed ? 'The line will show on the last slide.' : 'The last slide shows the name only.')}
     />
   )
 }

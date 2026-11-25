@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
-import { closingProductName, makesNoClaim, quotedFrom, readEndingRequest, statedTotal, wantedEnding, type EndingRequest } from '@/lib/content/carousel-ending'
+import { closingLineAllowed, closingProductName, quotedFrom, readEndingRequest, statedTotal, wantedEnding, type EndingRequest } from '@/lib/content/carousel-ending'
 import { readCarouselCopyMeaning, serializeCarouselCopyMeaning, type CarouselCopyMeaningPolicy } from '@/lib/content/carousel-copy-meaning'
 import { carouselStorySlideWordsRule, compileCarouselGenerationCopyContracts, evaluateCarouselCopyContract } from '@/lib/content/carousel-copy-fit'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
+import { AURUM_PROFILE } from '@/lib/content/__tests__/fixtures/eng890-style-profiles'
 import { buildRawCarouselReferenceManifests } from '@/lib/content/carousel-reference-manifest'
 import { deckClosesOnCallToAction } from '@/lib/content/carousel-slide-change'
 import type { CarouselRenderInput, CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
@@ -11,7 +12,7 @@ import type { CarouselRenderInput, CarouselRenderSlide } from '@/lib/content/car
 const KETTLE = 'Make one Instagram carousel of 5 slides, 3:4, for Kettle & Co specialty cold brew.\nExactly 5 slides with one end card. No "Follow for more" slide.'
 const SOLE = 'Make one Instagram carousel for Sole Press sneakers. 3:4 slides. One point per slide.'
 
-interface Reply { ending?: Record<string, unknown>; no_follow?: Record<string, unknown>; slides?: Record<string, unknown>; product?: string | null }
+interface Reply { ending?: Record<string, unknown>; no_follow?: Record<string, unknown>; no_product?: Record<string, unknown>; slides?: Record<string, unknown>; product?: string | null }
 const read = async (request: string, reply: Reply | string, finishReason = 'stop') => readEndingRequest({
   request,
   call: (async () => ({ content: typeof reply === 'string' ? reply : JSON.stringify({ ending: { is: 'none', quote: null, sure: true }, ...reply }), finishReason })) as never,
@@ -32,6 +33,7 @@ describe('ENG-2330 — the request is read by one call, and believed only where 
     ['no words for the end of the carousel', { ending: { is: 'last_point', quote: 'One point per slide', marker: 'last slide', sure: true } }],
     ['a reading it is not sure of', { ending: { is: 'as_written', quote: 'One point per slide', marker: 'slide', sure: false } }],
     ['a product that is not there', { product: 'Hydro Flask' }],
+    ['a rule against the product that is not there', { no_product: { quote: 'do not end on the product' } }],
     // Production: "3:4 slides" was read as four slides (8 of 42 requests).
     ['a shape read as a count', { slides: { total: 4, quote: '4 slides', sure: true } }],
     ['a shape quoted whole', { slides: { total: 4, quote: '3:4 slides', sure: true } }],
@@ -49,6 +51,10 @@ describe('ENG-2330 — the request is read by one call, and believed only where 
     expect(await readEndingRequest({ request: '  ', call })).toEqual({ ending: 'none' })
     expect(call).not.toHaveBeenCalled()
     warn.mockRestore()
+  })
+
+  it('a rule against ending on the product', async () => {
+    expect(await read('Six slides. Do not end on the product.', { no_product: { quote: 'Do not end on the product' } })).toEqual({ ending: 'none', noProduct: true })
   })
 
   it('any language', async () => {
@@ -87,17 +93,22 @@ describe('ENG-2330 — how a product brand\'s deck is to end', () => {
     ['follow', { ending: 'card', noFollow: true }, 'product'],
     ['follow', { ending: 'as_written', asWritten: 'care card as the last slide' }, 'as_written'],
     ['follow', { ending: 'as_written' }, 'last_point'],
+    ['product', { ending: 'none', noProduct: true }, 'last_point'],
+    ['product', { ending: 'card', noProduct: true }, 'last_point'],
+    ['follow', { ending: 'none', noProduct: true }, 'follow'],
   ])('%s + %o → %s', (setting, request, expected) => {
     expect(wantedEnding(setting, request)).toBe(expected)
   })
 
-  it.each([['Forest Trail Bottle', 'Forest Trail Bottle'], ['Country Sourdough.', 'Country Sourdough'], ['Cures anxiety', null], ['Cold For 24 Hours', null], ['best cold brew', null], ['better than Hydro Flask', null], ['a product name that is really a whole sentence of words', null], ['', null], [undefined, null]])('"%s" is the closing slide\'s name: %s', (product, name) => {
+  it.each([['Forest Trail Bottle', 'Forest Trail Bottle'], ['Country Sourdough.', 'Country Sourdough'], ['Cures anxiety', null], ['Cold For 24 Hours', null], ['XT-6', 'XT-6'], ['Trail Bottle 750ml', 'Trail Bottle 750ml'], ['Pain Relief Balm', null], ['best cold brew', null], ['better than Hydro Flask', null], ['a product name that is really a whole sentence of words', null], ['', null], [undefined, null]])('"%s" is the closing slide\'s name: %s', (product, name) => {
     expect(closingProductName(product)).toBe(name)
   })
 
-  it('the short line makes no claim', () => {
-    expect(makesNoClaim('Baked fresh every morning')).toBe(true)
-    for (const line of ['Cures acne', 'Keeps cold 24 hours', 'The best loaf in town', 'Better than Costa']) expect(makesNoClaim(line)).toBe(false)
+  it.each(['Baked fresh every morning', 'From the trail, for the trail', 'Made in small batches'])('the short line "%s" may stand', (line) => {
+    expect(closingLineAllowed(line)).toBe(true)
+  })
+  it.each(['Cures acne', 'Kills germs', 'Safe for babies', 'Pain relief', 'The softest loaf', 'Keeps cold 24 hours', 'Better than Costa', 'Roti segar setiap pagi', '每天早上新鲜烘焙', 'Sugar-free', 'Our best yet'])('the short line "%s" may not', (line) => {
+    expect(closingLineAllowed(line)).toBe(false)
   })
 })
 
@@ -138,8 +149,21 @@ describe('ENG-2330 — what the deck stores and every later reader reads', () =>
     expect(carouselStorySlideWordsRule(contracts, meaning)).not.toMatch(/\b4\b/)
     const slide = { position: 4, kind: 'decode', headline: 'Vale & Loom', body: '' } as CarouselRenderSlide
     expect(evaluateCarouselCopyContract(slide, DEFAULT_CAROUSEL_STYLE_PROFILE, [], meaning)).toEqual({ status: 'pass', reasons: [] })
+    // The story ends on the slide before, which is told to conclude it.
+    expect(contracts[2].narrativeJob).toContain('This is the LAST story slide')
+    expect(contracts[2].narrativeJob).toContain('The next slide is the closing one, with none of the story.')
     // The same words on a story slide are asked for again.
     expect(evaluateCarouselCopyContract(slide, DEFAULT_CAROUSEL_STYLE_PROFILE, [], { ...meaning, closing: 'story' }).status).toBe('rewrite')
+  })
+
+  it.each(['story', 'as_written'] as const)('a set with a closing layout gives a %s last slide a story slide\'s layout, never the closer\'s', (closing) => {
+    const meaning: CarouselCopyMeaningPolicy = { totalSlides: 5, endCard: false, closesOnCallToAction: false, painted: true, closing, ...(closing === 'as_written' ? { closingText: 'care card' } : {}) }
+    const contracts = compileCarouselGenerationCopyContracts(AURUM_PROFILE, 5, { meaning })
+    const before = compileCarouselGenerationCopyContracts(AURUM_PROFILE, 5, { meaning: { totalSlides: 5, endCard: false, painted: true } })
+    expect(before[4].archetypeRole).toBe('close_cta')
+    expect(contracts[4]).toMatchObject({ kind: 'news' })
+    expect(contracts[4].archetypeRole).not.toBe('close_cta')
+    expect(contracts[4].body.textMode).not.toBe('cta')
   })
 
   it('the painter: the product is a picture, a photo gone has none, the follow card is as it was', () => {

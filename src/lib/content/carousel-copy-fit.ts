@@ -690,11 +690,13 @@ export function carouselEyebrowForPosition(params: {
 export function carouselSlideKindForPosition(
   position: number,
   totalSlides: number,
+  /** ENG-2330 — a product brand's deck that closes on no card: its last slide is a story slide, never the style's closer. */
+  closing?: CarouselCopyMeaningPolicy['closing'],
 ): CarouselSlideKind {
   if (position === 1) return 'cover'
   if (position === 3) return 'receipt'
   if (position === 4) return 'decode'
-  if (position === totalSlides && totalSlides > 1) return 'close'
+  if (position === totalSlides && totalSlides > 1 && closing !== 'story' && closing !== 'as_written') return 'close'
   return 'news'
 }
 
@@ -842,11 +844,11 @@ export function compileCarouselGenerationCopyContracts(
     : null
   const contracts = Array.from({ length: totalSlides }, (_, index) => {
     const position = index + 1
-    const kind = carouselSlideKindForPosition(position, totalSlides)
+    const kind = carouselSlideKindForPosition(position, totalSlides, options?.meaning?.closing)
     const isEndCard = Boolean(options?.endCard) && position === totalSlides && totalSlides >= 2
     const slide = isEndCard
       ? { position, kind, styleArchetypeRole: 'close_cta' as const }
-      : { position, kind }
+      : { position, kind, ...(position === totalSlides && (options?.meaning?.closing === 'story' || options?.meaning?.closing === 'as_written') ? { endsOnStory: true as const } : {}) }
     const slots = resolveCarouselCopySlots(profile, slide, options?.meaning ? { meaning: options.meaning } : undefined)
     const maxWordLetters = carouselHeadlineMaxWordLetters(slots)
     const semanticPattern = resolveCarouselReferenceEntry(profile, slide)
@@ -922,6 +924,8 @@ export function compileCarouselGenerationCopyContracts(
     }
     if (last && isAsWrittenClosing(totalSlides, options.meaning) && options.meaning.closingText) {
       last.narrativeJob = asWrittenClosingJob(options.meaning.closingText)
+      const before = contracts[totalSlides - 2]
+      before.narrativeJob = before.narrativeJob.replace('The next slide is a call to action with none of the story.', 'The next slide is the closing one, with none of the story.')
       last.headline = { ...last.headline, minWords: Math.min(1, last.headline.minWords) }
       if (last.body.presence !== 'forbidden') last.body = { ...last.body, presence: 'optional', minWords: 0 }
     }
@@ -1358,7 +1362,7 @@ const CAROUSEL_MEANING_REASONS = new Set<CarouselCopyFitReason>([
  */
 export function deckClosesOnCallToAction(
   profile: CarouselStyleProfile,
-  meaning: Pick<CarouselCopyMeaningPolicy, 'totalSlides' | 'endCard' | 'closesOnCallToAction'>,
+  meaning: Pick<CarouselCopyMeaningPolicy, 'totalSlides' | 'endCard' | 'closesOnCallToAction' | 'closing'>,
 ): boolean {
   const last = meaning.totalSlides
   if (last < 2) return false
@@ -1379,7 +1383,7 @@ export function deckClosesOnCallToAction(
  */
 export function finalStorySlidePosition(
   profile: CarouselStyleProfile,
-  meaning: Pick<CarouselCopyMeaningPolicy, 'totalSlides' | 'endCard' | 'closesOnCallToAction'>,
+  meaning: Pick<CarouselCopyMeaningPolicy, 'totalSlides' | 'endCard' | 'closesOnCallToAction' | 'closing'>,
 ): number | null {
   // Round 3, finding 8 — the policy's own decision first (what `isCarouselEndCardSlide` reads too).
   const fromPolicy = finalStoryPositionFromPolicy(meaning)

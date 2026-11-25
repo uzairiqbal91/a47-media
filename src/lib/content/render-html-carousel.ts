@@ -2722,16 +2722,18 @@ export async function loadHtmlCarouselContext(
   const sourceLineOverBudgetPositions: number[] = []
   const slideDrafts: CarouselRenderSlide[] = storedSlides.map((slide, index) => {
     const content = slide.content ?? {}
-    const kind = carouselSlideKindForPosition(index + 1, storedSlides.length)
+    const kind = carouselSlideKindForPosition(index + 1, storedSlides.length, storedMeaning?.closing)
     // ENG-609 — the copy pass persists the brand end card as `copy_policy.archetype_role:
     // 'close_cta'`, and every re-render (variants, regenerate-slide, export) rebuilds its slides
     // from THIS row, so the role has to be read back here or the end card is re-rendered as a
     // "The takeaway" content slide on the second pass.
     const persistedRole = (slide as { copy_policy?: { archetype_role?: unknown } }).copy_policy?.archetype_role
     const isEndCard = persistedRole === 'close_cta' && index === storedSlides.length - 1
+    const endsOnStory = index > 0 && index === storedSlides.length - 1 && (storedMeaning?.closing === 'story' || storedMeaning?.closing === 'as_written')
     const referenceLayout = resolveCarouselReferenceEntry(styleProfile, {
       position: index + 1,
       kind,
+      ...(endsOnStory ? { endsOnStory: true as const } : {}),
       ...(isEndCard ? { styleArchetypeRole: 'close_cta' as const } : {}),
     })?.layout
     const dateBadge = referenceLayout?.dateBadge
@@ -2763,6 +2765,7 @@ export async function loadHtmlCarouselContext(
       ...(closingCallToAction ? { endCard: true as const } : {}),
       // ENG-2330 — the closing slide of a product brand's deck: the product, from the photo matched when it was written.
       ...(closingCallToAction && storedMeaning?.closing === 'product' ? { productClose: true as const } : {}),
+      ...(endsOnStory ? { endsOnStory: true as const } : {}),
       // ENG-975 — an exact-copy deck carries the operator's words and nothing else: no date badge, no
       // source footer (above), and no article title standing in for a cover they left without a headline.
       dateLabel: carouselSlideDateLabel({ sourceDate, dateBadge, exactCopy, ownCopy: ownCopyDeck }),

@@ -329,6 +329,8 @@ export interface CarouselRenderSlide {
    * since, it has no picture at all and is held for a person.
    */
   productClose?: true
+  /** ENG-2330 — a product brand's last slide that closes on no card: a story slide's layout (`resolveCarouselReferenceEntry`). */
+  endsOnStory?: true
   asset: CarouselSlideAssetDecision
 }
 
