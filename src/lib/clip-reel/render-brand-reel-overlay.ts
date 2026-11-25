@@ -21,6 +21,7 @@ import sharp from 'sharp'
 import { colorContrastRatio, isBrandHex } from '@/lib/brand/brand-color-overrides'
 import { renderAbsoluteTextLayer, type AbsoluteTextItem } from '@/lib/content/overlay-text-layer'
 import { haloedLogoLayer } from '@/lib/content/logo-halo'
+import { paragraphLines } from '@/lib/content/rtl-text'
 import { wrapTextToWidth } from '@/lib/content/text-metrics'
 
 import type { ReelLayout, ReelTemplateId } from './brand-reel-layout'
@@ -249,10 +250,12 @@ export async function renderReelOverlay(params: RenderReelOverlayParams): Promis
       color: ink,
       ...(params.fontFamily ? { fontFamily: params.fontFamily } : {}),
     })
-    const items: AbsoluteTextItem[] = fit.lines.map((line, index) => lineItem(line, top + index * fit.lineHeight, fit, 700))
+    const bidi = paragraphLines(fit.lines)
+    const items: AbsoluteTextItem[] = fit.lines.map((line, index) => ({ ...lineItem(line, top + index * fit.lineHeight, fit, 700), ...bidi[index] }))
     if (fit.context) {
       const contextTop = top + fit.lines.length * fit.lineHeight + fit.context.gap
-      items.push(...fit.context.lines.map((line, index) => lineItem(line, contextTop + index * fit.context!.lineHeight, fit.context!, CONTEXT_WEIGHT)))
+      const contextBidi = paragraphLines(fit.context.lines)
+      items.push(...fit.context.lines.map((line, index) => ({ ...lineItem(line, contextTop + index * fit.context!.lineHeight, fit.context!, CONTEXT_WEIGHT), ...contextBidi[index] })))
     }
     textLayer = await renderAbsoluteTextLayer(REEL_FRAME.width, REEL_FRAME.height, items)
     if (textLayer) {

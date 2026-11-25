@@ -15,7 +15,7 @@
  * over-wrapping is safe and under-wrapping is the clip.
  */
 import { MONTSERRAT_ADVANCES } from './fonts/montserrat-metrics'
-import { hasRtl, rtlAdvanceUnits } from './rtl-text'
+import { hasRtl, layoutRtlLine, rtlAdvance, type LineBidi } from './rtl-text'
 
 export type OverlayTextWeight = 400 | 700
 
@@ -64,18 +64,38 @@ export function measureLineWidth(
   weight: OverlayTextWeight,
   letterSpacing = 0,
 ): number {
-  let units = 0
   if (hasRtl(text)) {
     // ENG-2337 — Arabic letters are measured in the joined forms they are drawn in, at Noto Sans Arabic's own advances.
-    units = rtlAdvanceUnits(text, weight, (codePoint) => advanceUnits(codePoint, weight))
-  } else {
-    for (const ch of text) {
-      units += advanceUnits(ch.codePointAt(0)!, weight)
-    }
+    const { units, spaced } = rtlAdvance(text, weight, (codePoint) => advanceUnits(codePoint, weight))
+    return (units / 1000) * fontSize + letterSpacing * spaced
+  }
+  let units = 0
+  for (const ch of text) {
+    units += advanceUnits(ch.codePointAt(0)!, weight)
   }
   // CSS letter-spacing grows each character's advance (incl. the last — a slight overestimate,
   // which is the safe direction for a fit guarantee).
   return (units / 1000) * fontSize + letterSpacing * text.length
+}
+
+/**
+ * ENG-2337 — where a line's last word is drawn (`tail`, px from the line's left edge) and how wide the line is: left to
+ * right, after the rest of it; with right-to-left words, wherever the bidi order puts it. `ratio`: the face's width against
+ * Montserrat, which Arabic letters (drawn in their own face) never take.
+ */
+export function lastWordAt(
+  head: string,
+  tail: string,
+  bidi: LineBidi | undefined,
+  face: { size: number; weight: OverlayTextWeight; spacing: number; ratio: number },
+): { tail: number; line: number } {
+  const width = (text: string, ratio = face.ratio) => measureLineWidth(text, face.size, face.weight, face.spacing) * ratio
+  if (!bidi) return { tail: width(head), line: width(head) + width(tail) }
+  const segments = layoutRtlLine({ runs: [{ text: head, color: 'head' }, { text: tail, color: 'tail' }], weight: face.weight, ...bidi })
+  const widths = segments.map((segment) => width(segment.text, segment.arabic ? 1 : face.ratio))
+  const at = Math.max(0, segments.findIndex((segment) => segment.color === 'tail'))
+  const sum = (values: readonly number[]) => values.reduce((total, value) => total + value, 0)
+  return { tail: sum(widths.slice(0, at)), line: sum(widths) }
 }
 
 /**

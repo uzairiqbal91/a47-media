@@ -7,8 +7,9 @@ import { renderAbsoluteTextLayer, renderTextBox } from './overlay-text-layer'
 import { measureLineWidth, wrapTextToWidth } from './text-metrics'
 import { NOTO_ARABIC_GLYPHS } from './fonts/noto-arabic-metrics'
 import { buildCarouselQaSnapshot } from './carousel-qa-snapshot'
+import { evaluateCarouselCopyFit } from './carousel-copy-fit'
 import { composeSatoriCarouselSlide, layoutSatoriSlideText, type ComposeSatoriSlideParams } from './carousel-satori-compositor'
-import type { CarouselSlideArchetype, CarouselTextSlotContract } from './carousel-style-profile'
+import { DEFAULT_CAROUSEL_STYLE_PROFILE, type CarouselSlideArchetype, type CarouselTextSlotContract } from './carousel-style-profile'
 
 const drawn = (text: string, direction: 'ltr' | 'rtl' = 'rtl') =>
   layoutRtlLine({ runs: [{ text, color: '#fff' }], direction, weight: 700 }).map((segment) => segment.text).join('')
@@ -76,6 +77,21 @@ describe('right-to-left text (ENG-2337)', () => {
     expect(drawn('\u0627\u0654')).toBe('\ufe83')
   })
 
+  it('a stretched word (tatweel) is drawn joined, and is not a word it cannot draw', () => {
+    expect(hasUndrawableRtl('مـــرحبا')).toBe(false)
+    expect(drawn('مـر')).toBe('\ufeae\u0640\ufee3')
+  })
+
+  it('an emoji is a picture between words, never a left-to-right letter, and is kept whole', () => {
+    // As a browser orders them: the percent sign left of its Arabic number, the emoji on its own side of the words.
+    expect(drawn('السعر 🔥 12% اليوم')).toMatch(/^\S+ %12 🔥 \S+$/u)
+    expect(drawn('🔥 Tesla في دبي')).toMatch(/^\S+ \S+ Tesla 🔥$/u)
+    expect(drawn('عائلة 👨‍👩‍👧 هنا')).toMatch(/^\S+ 👨‍👩‍👧 \S+$/u)
+    expect(drawn('علم 🇵🇰 هنا 👍🏽')).toMatch(/^👍🏽 \S+ 🇵🇰 \S+$/u)
+    // A letter outside the BMP keeps its own direction.
+    expect(drawn('رقم 𝟏𝟐 هنا')).toMatch(/ 𝟏𝟐 /u)
+  })
+
   it('names what it cannot draw, and nothing it can', () => {
     for (const text of ['پاکستان میں بجلی کی قیمت ٹڈڑژگچھ', 'أسعار الكهرباء في دبي ٢٠٢٧، لا؟', 'زکوٰۃ نمونۂ وزیرِ اعظم ﷺ', 'Plain English']) {
       expect(hasUndrawableRtl(text), text).toBe(false)
@@ -87,6 +103,9 @@ describe('right-to-left text (ENG-2337)', () => {
     expect(textDirection('Tesla نے لاہور میں شوروم کھولا')).toBe('rtl')
     expect(textDirection('Al Jazeera (الجزيرة) opens Lahore bureau')).toBe('ltr')
     expect(textDirection('预算案 2027')).toBe('ltr')
+    // One word each: the first one's side.
+    expect(textDirection('What "صبر"')).toBe('ltr')
+    expect(textDirection('دبي Dubai')).toBe('rtl')
     expect(hasRtl('Göteborg – 预算案 हिंदी')).toBe(false)
   })
 
@@ -173,7 +192,7 @@ describe('a right-to-left carousel slide (ENG-2337)', () => {
     expect(bySlot('headline')[0]).toMatchObject({ align: 'right', x: Math.round(0.08 * W) + Math.round(0.84 * W) })
     expect(bySlot('eyebrow')[0]).toMatchObject({ align: 'right', x: Math.round(0.08 * W) + Math.round(0.84 * W) })
     expect(bySlot('body')[0]).toMatchObject({ align: 'left' })
-    expect(bySlot('body')[0].rtl).toBeUndefined()
+    expect(bySlot('body')[0].bidi).toBeUndefined()
   })
 
   it('keeps the dots of one line off the next, inside the box', async () => {
@@ -187,8 +206,37 @@ describe('a right-to-left carousel slide (ENG-2337)', () => {
 
   it('an English slide is laid out exactly as before', async () => {
     const laid = await layoutSatoriSlideText(params({ headline: 'State Bank holds its rate as inflation slows across the country', body: 'It said so on Monday.' }))
-    expect(laid.items.every((item) => item.align === 'left' && item.rtl === undefined)).toBe(true)
+    expect(laid.items.every((item) => item.align === 'left' && item.bidi === undefined)).toBe(true)
     expect(laid.items[1].baseline - laid.items[0].baseline).toBe(Math.round(64 * 1.04))
+  })
+
+  it('every wrapped line of an English headline reads as the headline does, whatever words it holds', async () => {
+    const slide = { headline: 'What "صبر جميل" means, and why Dubai readers love it', highlightPhrase: 'What', body: '' }
+    const result = await composeSatoriCarouselSlide(params(slide, { box: { x: 0.08, y: 0.1, width: 0.56, height: 0.4 }, maxLines: 5 }))
+    expect(result.textItems[0].text).toBe('What "صبر جميل"')
+    const { data, info } = await sharp(result.composite).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+    // The accent-coloured "What" starts its line, at the left edge of the box.
+    let left = W
+    for (let i = 0; i < data.length; i += 3) if (data[i] > 220 && data[i + 1] > 160 && data[i + 2] < 60) left = Math.min(left, (i / 3) % info.width)
+    expect(left).toBeLessThan(0.08 * W + 10)
+  })
+
+  it('room between its lines is never a copy that did not fit: no rewrite, no review', async () => {
+    const slide = { headline: 'اسٹیٹ بینک آف پاکستان نے شرح سود برقرار رکھنے کا فیصلہ کیا ہے', body: '' }
+    const { metrics } = await layoutSatoriSlideText(params(slide, { box: { x: 0.08, y: 0.1, width: 0.84, height: 0.09 } }))
+    expect(metrics.headline!.fontSizePx).toBeLessThan(0.94 * 64)
+    expect(metrics.headline).toMatchObject({ fitScale: 1, truncated: false })
+    const verdict = evaluateCarouselCopyFit(
+      { position: 2, kind: 'body', ...slide, asset: {} } as never,
+      { headlineLines: metrics.headline!.lines, bodyLines: 0, fitScale: metrics.headline!.fitScale, headlineOverflow: false },
+      DEFAULT_CAROUSEL_STYLE_PROFILE,
+    )
+    expect(verdict.reasons).not.toContain('layout_scaled')
+    const snapshot = buildCarouselQaSnapshot({
+      runId: 'run-1', contentOutputId: 'output-1', phase: 'complete', expectedSlideCount: 1, imageUrls: ['u1'],
+      renderMetadata: { layout_metrics: [{ position: 1, fitScale: metrics.headline!.fitScale }] },
+    })
+    expect(snapshot.slides[0].reasonCodes).not.toContain('copy_fit_below_threshold')
   })
 
   it('words it cannot draw are flagged, and the flag holds the slide', async () => {

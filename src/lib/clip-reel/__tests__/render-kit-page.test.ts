@@ -91,6 +91,40 @@ describe('page text', () => {
     expect(overflow).toBe(true)
   })
 
+  it.each([['condensed_sans', 'Bebas Neue'], ['heavy_sans', undefined], ['sans', undefined]])('ENG-2337 — Arabic words in a %s style stay inside their box', async (family, expected) => {
+    const words = 'پاکستان میں بجلی کی قیمتوں میں بڑا اضافہ کر دیا گیا ہے'
+    const cover = kitPageFor(videoPreset('evolving_carousel'), 'cover')
+    const slot = { ...cover.texts.find((t) => t.content === 'headline')!, family: family as never, sizePx: 90, weight: 700, letterSpacingEm: 0, align: 'left' as const, shadow: false, highlight: undefined, maxLines: 4, box: { x: 140 / 1080, y: 0.3, width: 800 / 1080, height: 0.25 } }
+    if (expected) expect(kitFontFace(slot, undefined)).toBe(expected)
+    const out = await renderKitPage({ page: { ...cover, texts: [slot], logo: undefined }, format: 'carousel', colours: T10, text: { headline: words } as KitPageText, logo: null })
+    const { data, info } = await sharp(out.png).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
+    let right = 0
+    for (let y = Math.round(0.3 * info.height); y < Math.round(0.55 * info.height); y++) for (let x = 0; x < info.width; x++) if (data[(y * info.width + x) * info.channels] > 200) right = Math.max(right, x)
+    expect(right).toBeGreaterThan(500)
+    expect(right).toBeLessThanOrEqual(940 + 2)
+  })
+
+  it('ENG-2337 — the filled block sits under the last word, on the left of an Urdu line', async () => {
+    const cover = kitPageFor(videoPreset('evolving_carousel'), 'cover')
+    const slot = { ...cover.texts.find((t) => t.content === 'headline')!, sizePx: 90, weight: 700, letterSpacingEm: 0, align: 'left' as const, shadow: false, highlight: { style: 'block' as const, colour: 'accent' as never }, maxLines: 1, box: { x: 140 / 1080, y: 0.3, width: 800 / 1080, height: 0.25 } }
+    const render = async (headline: string) => {
+      const out = await renderKitPage({ page: { ...cover, texts: [slot], logo: undefined }, format: 'carousel', colours: T10, text: { headline } as KitPageText, logo: null })
+      const { data, info } = await sharp(out.png).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
+      let left = info.width; let right = 0
+      for (let y = Math.round(0.3 * info.height); y < Math.round(0.55 * info.height); y++) for (let x = 0; x < info.width; x++) {
+        const i = (y * info.width + x) * info.channels
+        if (data[i] > 150 && data[i + 1] < 80 && data[i + 2] < 80) { left = Math.min(left, x); right = Math.max(right, x) }
+      }
+      return { left, right }
+    }
+    const urdu = await render('پاکستان میں بجلی')
+    expect(urdu.left).toBeLessThan(140)
+    expect(urdu.right).toBeLessThan(140 + 400)
+    // English keeps its block at the end of the line; a Latin name that ends an Urdu line is drawn on its left.
+    expect((await render('Torchlight 10')).left).toBeGreaterThan(400)
+    expect((await render('لاہور میں Tesla')).left).toBeLessThan(140)
+  })
+
   it('tries the floor size itself before giving up', () => {
     const slot = { ...videoPreset('evolving_carousel').pages.inside!.texts.find((t) => t.content === 'headline')!, sizePx: 49, maxLines: 2 }
     const words = 'Google signs a twenty year nuclear power deal'

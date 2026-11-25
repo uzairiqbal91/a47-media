@@ -419,6 +419,8 @@ const ROUTINE_SLIDE_REVIEW_HOLDS: ReadonlyArray<{
   // ENG-1893 — first: who is in a photo is the costliest thing to get wrong. A still from the piece's
   // own video on a slide naming a person, its face unconfirmed (`SOURCE_VIDEO_FRAME_UNCONFIRMED`).
   { qaCode: SOURCE_VIDEO_FRAME_UNCONFIRMED, hold: HELD_REASONS.sourceVideoFrameNeedsCheck, carouselOnly: false, message: 'One slide shows a still from the video this piece was made from, and the person it names could not be confirmed in it — check the photo before it publishes.' },
+  // ENG-2337 — words in a script the template cannot draw (Urdu and Arabic it can). Before the template hold it always comes with.
+  { qaCode: 'undrawable_script', hold: HELD_REASONS.slideScriptNotDrawn, carouselOnly: true, message: 'One slide has words in a script we can\'t draw properly — retry that slide or change its words before it publishes.' },
   // ENG-615 — a refused slide was drawn with the brand template. ENG-985 — or one whose painted picture
   // looked like a real photo of people or signs, drawn text-only.
   { qaCode: 'html_fallback', hold: HELD_REASONS.templateFallbackNeedsReview, carouselOnly: false, message: 'One slide was drawn with your template because the image tool would not draw it, drew its words off the edge, or painted a picture that looked like a real photo — have a look before it publishes.' },
@@ -451,8 +453,6 @@ const ROUTINE_SLIDE_REVIEW_HOLDS: ReadonlyArray<{
   { qaCode: 'deck_no_picture', hold: HELD_REASONS.textOnlySlideNeedsReview, carouselOnly: true, message: 'One slide has no picture behind its words — have a look before it publishes.' },
   // ENG-2229 — words on a deck-layout slide that still do not contrast with what is behind them.
   { qaCode: 'deck_words_low_contrast', hold: HELD_REASONS.slideWordsHardToRead, carouselOnly: true, message: 'Some words on one slide are hard to read against what is behind them — have a look before it publishes.' },
-  // ENG-2337 — words in a script the template cannot draw (Urdu and Arabic it can).
-  { qaCode: 'undrawable_script', hold: HELD_REASONS.slideWordsHardToRead, carouselOnly: true, message: 'One slide has words in a script the template cannot draw properly — have a look before it publishes.' },
   // ENG-2229 — a deck-layout slide whose words are set below the readable minimum.
   { qaCode: 'deck_words_too_small', hold: HELD_REASONS.slideWordsHardToRead, carouselOnly: true, message: 'The words on one slide are smaller than our readable minimum — have a look before it publishes.' },
   // ENG-2229 — a deck-layout slide whose words needed more room than its template gives, so they run over its picture.

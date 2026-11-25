@@ -16,7 +16,7 @@
 import React from 'react'
 import { ImageResponse } from 'next/og'
 import { gunzipSync } from 'node:zlib'
-import { hasRtl, layoutRtlLine, textDirection, type TextDirection } from './rtl-text'
+import { hasRtl, layoutRtlLine, textDirection, type LineBidi, type TextDirection } from './rtl-text'
 import { MONTSERRAT_700_GZIP_B64, MONTSERRAT_400_GZIP_B64 } from './fonts/montserrat-data'
 import {
   NOTO_SC_700_GZIP_B64,
@@ -160,10 +160,10 @@ export interface AbsoluteTextItem {
    *  unregistered names silently resolve down the stack, so callers gate on hasOverlayFont. */
   fontFamily?: string
   /**
-   * ENG-2337 — a right-to-left paragraph's line: the whole paragraph, and where this line starts in it. Absent, a line
-   * with right-to-left letters is ordered on its own, in the direction most of its words read.
+   * ENG-2337 — the paragraph this line was wrapped from, when it holds right-to-left words (`paragraphLines`). Absent, a
+   * line with right-to-left letters is ordered on its own, in the direction most of its words read.
    */
-  rtl?: { paragraph: string; start: number }
+  bidi?: LineBidi
 }
 
 const ARABIC_FAMILY = 'Noto Sans Arabic'
@@ -247,9 +247,9 @@ function absoluteChild(it: AbsoluteTextItem, key: number): React.ReactElement {
     style.width = Math.round(it.boxWidth)
     style.justifyContent = 'flex-end'
   }
-  const content = it.rtl || hasRtl(it.text)
+  const content = it.bidi || hasRtl(it.text)
     ? rtlChildren(it.runs?.length ? it.runs : [{ text: it.text, color: it.color }], {
-        direction: it.rtl ? 'rtl' : textDirection(it.text), ...it.rtl,
+        ...(it.bidi ?? { direction: textDirection(it.text) }),
         fontSize: it.fontSize, fontWeight: it.fontWeight, fontFamily: it.fontFamily,
       })
     : it.runs?.length

@@ -33,16 +33,39 @@ export function hasRtl(text: string): boolean {
 
 /**
  * The direction a text reads in: the side most of its words are written in. Not the first letter's (as a browser's
- * `dir=auto`): an Urdu headline often opens with a Latin brand name. A draw takes the right-to-left side.
+ * `dir=auto`): an Urdu headline often opens with a Latin brand name. A draw reads as its first letter does.
  */
 export function textDirection(text: string): TextDirection {
   let rtl = 0
   let ltr = 0
+  let first: TextDirection | null = null
   for (const word of text.split(/\s+/)) {
-    if (RTL_LETTER.test(word)) rtl += 1
-    else if (/\p{L}/u.test(word)) ltr += 1
+    const reads = RTL_LETTER.test(word) ? 'rtl' : /\p{L}/u.test(word) ? 'ltr' : null
+    if (!reads) continue
+    first ??= reads
+    if (reads === 'rtl') rtl += 1
+    else ltr += 1
   }
-  return rtl > 0 && rtl >= ltr ? 'rtl' : 'ltr'
+  return rtl > ltr || (rtl === ltr && first === 'rtl') ? 'rtl' : 'ltr'
+}
+
+/** The paragraph a wrapped line belongs to: its whole text, where the line starts in it, and the side it reads from. */
+export interface LineBidi { paragraph: string; start: number; direction: TextDirection }
+
+/**
+ * Each wrapped line (`lines` joined by one space) with its paragraph: every line is ordered as the block reads, never by
+ * the few words it happens to hold. Nothing for a block with no right-to-left letter.
+ */
+export function paragraphLines(lines: readonly string[], direction?: TextDirection): Array<{ bidi?: LineBidi }> {
+  const paragraph = lines.join(' ')
+  if (!hasRtl(paragraph)) return lines.map(() => ({}))
+  const reads = direction ?? textDirection(paragraph)
+  let next = 0
+  return lines.map((line) => {
+    const start = next
+    next += line.length + 1
+    return { bidi: { paragraph, start, direction: reads } }
+  })
 }
 
 interface LetterForms { isolated: string; final?: string; initial?: string; medial?: string }
@@ -94,10 +117,27 @@ interface Cluster {
   marks: string[]
 }
 
+const EMOJI_START = /^(?:\p{Extended_Pictographic}|\p{Regional_Indicator}{2}|[0-9#*]\ufe0f?\u20e3)/u
+const graphemes = new Intl.Segmenter('en', { granularity: 'grapheme' })
+
+/** The whole emoji that starts at `index`, or null. */
+function emojiAt(text: string, index: number): string | null {
+  if (!EMOJI_START.test(text.slice(index, index + 4))) return null
+  for (const { segment } of graphemes.segment(text.slice(index, index + 64))) return segment
+  return null
+}
+
 /** A text's drawn characters, in reading order: Arabic letters in their joined forms, invisible controls gone. */
 function shape(text: string): Cluster[] {
   const bases: Array<{ char: string; index: number; marks: string[] }> = []
   for (let index = 0; index < text.length;) {
+    // An emoji is one drawn thing whatever it is spelled with (joiners, skin tones, flags).
+    const emoji = emojiAt(text, index)
+    if (emoji) {
+      bases.push({ char: emoji, index, marks: [] })
+      index += emoji.length
+      continue
+    }
     const char = String.fromCodePoint(text.codePointAt(index)!)
     const previous = bases.at(-1)
     if (MARK.test(char) && previous) {
@@ -130,7 +170,7 @@ function shape(text: string): Cluster[] {
       at += 1
       continue
     }
-    if (INVISIBLE.test(base.char)) continue
+    if (INVISIBLE.test(base.char) && !EMOJI_START.test(base.char)) continue
     const beforeJoin = Boolean(forms?.initial) && joinsPrevious(bases[at + 1])
     const char = !forms ? base.char
       : afterJoin && beforeJoin ? forms.medial!
@@ -148,15 +188,31 @@ function shape(text: string): Cluster[] {
 
 const glyphBox = (char: string, weight: 400 | 700) => NOTO_ARABIC_GLYPHS[weight][char.codePointAt(0)!]
 
-/** The advance of every drawn character, in font units: the Arabic ones' own, any other's from `advanceOf`. */
-export function rtlAdvanceUnits(text: string, weight: 400 | 700, advanceOf: (codePoint: number) => number): number {
+/**
+ * The advance of every drawn character, in font units: the Arabic ones' own, any other's from `advanceOf`. `spaced`: how
+ * many of them take letter spacing (Arabic letters are never spaced apart).
+ */
+export function rtlAdvance(text: string, weight: 400 | 700, advanceOf: (codePoint: number) => number): { units: number; spaced: number } {
   let units = 0
+  let spaced = 0
   for (const cluster of shape(text)) {
     const box = glyphBox(cluster.char, weight)
-    if (cluster.arabic && box) units += box[0]
-    else for (const char of cluster.char) units += advanceOf(char.codePointAt(0)!)
+    if (cluster.arabic && box) {
+      units += box[0]
+      continue
+    }
+    for (const char of cluster.char) units += advanceOf(char.codePointAt(0)!)
+    spaced += 1
   }
-  return units
+  return { units, spaced }
+}
+
+/**
+ * Right-to-left words are drawn in Noto Sans Arabic, whatever the slot's face, and measured at its advances: a chosen
+ * face narrower than Montserrat gives their line no extra room.
+ */
+export function faceWidthScale(scale: number, text: string): number {
+  return hasRtl(text) ? Math.max(1, scale) : scale
 }
 
 /** The Arabic letters drawn as written: they join to nothing, so they need no form. */
@@ -168,11 +224,27 @@ export function hasUndrawableRtl(text: string): boolean {
     if (!RTL_LETTER.test(cluster.char)) continue
     if (!cluster.arabic) return true
     const [char] = [...cluster.char]
-    if (!/\p{L}/u.test(char) || NON_JOINING.test(char)) continue
+    // Letters only: a stretch mark (tatweel) and the small raised letters are drawn as written.
+    if (!/\p{Lo}/u.test(char) || NON_JOINING.test(char)) continue
     // Every letter with forms is drawn as one of them; what is left as an Arabic-block letter has none.
     if (char < '\ufb50' && !(LETTER_FORMS.get(char)?.isolated === char)) return true
   }
   return false
+}
+
+/**
+ * Each character's bidi level. `bidi-js` reads one UTF-16 unit at a time and takes every surrogate for a left-to-right
+ * letter, so an emoji would pull the words beside it out of order: each astral character is read as one that has its class.
+ */
+function embeddingLevels(text: string, direction: TextDirection): Uint8Array {
+  const sameClass = text.replace(/[\u{10000}-\u{10ffff}]/gu, (char) => (
+    RTL_LETTER.test(char) ? '\u05d0'
+      : /\p{Nd}/u.test(char) ? '0'
+        : /[\p{L}\p{N}\p{Regional_Indicator}]/u.test(char) ? 'A'
+          : /\p{M}/u.test(char) ? '\u0300'
+            : '\u263a'
+  ).repeat(2))
+  return bidi.getEmbeddingLevels(sameClass, direction).levels
 }
 
 /** A vowel mark, placed from its segment's left edge and the baseline (em; y runs up). */
@@ -221,8 +293,8 @@ export function layoutRtlLine(params: {
   const start = params.start ?? 0
   const inParagraph = params.paragraph !== undefined && params.paragraph.slice(start, start + line.length) === line
   const levels = inParagraph
-    ? bidi.getEmbeddingLevels(params.paragraph!, params.direction).levels.slice(start, start + line.length)
-    : bidi.getEmbeddingLevels(line, params.direction).levels
+    ? embeddingLevels(params.paragraph!, params.direction).slice(start, start + line.length)
+    : embeddingLevels(line, params.direction)
   const colors = params.runs.flatMap((run) => Array.from({ length: run.text.length }, () => run.color))
   const ordered = visualOrder(shape(line).map((cluster) => ({ ...cluster, level: levels[cluster.index] })))
 

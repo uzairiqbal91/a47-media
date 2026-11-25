@@ -589,6 +589,8 @@ describe('every gate refuses with its own code', () => {
     ['cover_words_hard_to_read', 'cover_words_hard_to_read', 'Some words on the cover are hard to read'],
     // ENG-2036 — the same on another painted slide, still so after its one repaint.
     ['slide_words_hard_to_read', 'slide_words_hard_to_read', 'Some words on one slide are hard to read'],
+    // ENG-2337 — its own reason and words, never "hard to read against the picture".
+    ['undrawable_script', 'slide_script_not_drawn', 'in a script we can\'t draw properly'],
     // ENG-1893 — a still from the piece's own video on a slide naming a person, its face unconfirmed.
     ['source_video_frame_unconfirmed', 'source_video_frame_needs_check', 'check the photo before it publishes'],
     // ENG-2231 — an AI likeness of a real person no real photo was found for.

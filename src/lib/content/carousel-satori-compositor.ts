@@ -30,7 +30,7 @@ import {
 } from '@/lib/content/carousel-photo-full-bleed'
 import { fitPhotoToWindow, hexToRgb, type FittedPhoto, type NormalizedBox, type PersonKeepBox, type PixelBox } from '@/lib/content/carousel-photo-window'
 import { LOGO_HALO_COLOURS, LOGO_PLATE_MIN_CONTRAST, logoHalo, logoHaloPad } from '@/lib/content/logo-halo'
-import { hasRtl, hasUndrawableRtl, textDirection } from '@/lib/content/rtl-text'
+import { faceWidthScale, hasRtl, hasUndrawableRtl, paragraphLines, textDirection } from '@/lib/content/rtl-text'
 import { measureLineWidth, wrapAndClampLines, wrapTextToWidth } from '@/lib/content/text-metrics'
 import {
   DEFAULT_CAROUSEL_LOGO_BOX,
@@ -505,14 +505,6 @@ function slotForText<T extends CarouselTextSlotContract>(slot: T, rtl: boolean):
 }
 
 /**
- * ENG-2337 — right-to-left words are drawn in Noto Sans Arabic, whatever the slot's face, and measured at its advances: a
- * chosen face narrower than Montserrat gives their line no extra room.
- */
-function faceWidthScale(scale: number, text: string): number {
-  return hasRtl(text) ? Math.max(1, scale) : scale
-}
-
-/**
  * ENG-2337 — Arabic letters reach further above and below the line than Latin ones: at a Latin headline's line height
  * (1.04) the dots under one line print over the next. `needed` clears them; `wanted` is what a block with room gets.
  */
@@ -542,20 +534,15 @@ function layoutSlotLines(params: {
   while (!layout.truncated && layout.lines.length > 1 && roomPerLine() < RTL_LINE_HEIGHT.needed && params.lineHeight < RTL_LINE_HEIGHT.needed && layout.sizePx > floorPx) {
     const smaller = at(Math.max(Math.ceil(floorPx), Math.round(layout.sizePx * 0.92)))
     if (smaller.sizePx >= layout.sizePx) break
-    layout = { ...smaller, fitScale: smaller.sizePx / params.sizePx }
+    // Only the copy's own fit is a fit (`fitScale`): room between the lines is no reason to rewrite or review the words.
+    layout = { ...smaller, fitScale: layout.fitScale }
   }
   return { layout, lineHeight: Math.max(params.lineHeight, Math.min(RTL_LINE_HEIGHT.wanted, roomPerLine())) }
 }
 
-/** ENG-2337 — each line with its place in the paragraph it was wrapped from (the lines joined by one space); nothing for a left-to-right block. */
-function rtlLines(lines: readonly string[], rtl: boolean): Array<{ rtl?: AbsoluteTextItem['rtl'] }> {
-  const paragraph = lines.join(' ')
-  let start = 0
-  return lines.map((line) => {
-    const at = start
-    start += line.length + 1
-    return rtl ? { rtl: { paragraph, start: at } } : {}
-  })
+/** ENG-2337 — a block's lines with their paragraph, read from the side the block is set on. */
+function blockLines(lines: readonly string[], rtl: boolean) {
+  return paragraphLines(lines, rtl ? 'rtl' : 'ltr')
 }
 
 /** Split one line into ≤3 semantic colour runs. The renderer keeps these runs in one text line,
@@ -1328,7 +1315,7 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
     // ENG-2229 — a phrase on one line keeps today's match; one that wraps is drawn on each line it reaches.
     const wholeOnOneLine = layout.lines.some((line) => line.toLowerCase().includes(matchTarget.toLowerCase()))
     const slices = canRunHighlight && !wholeOnOneLine ? highlightSlicesByLine(layout.lines, matchTarget) : null
-    const order = rtlLines(layout.lines, headlineRtl)
+    const order = blockLines(layout.lines, headlineRtl)
     layout.lines.forEach((line, index) => {
       const baseline = firstBaseline(box.y, box.h, layout.sizePx, lineHeight, layout.lines.length, slot.verticalAlign)
         + index * Math.round(layout.sizePx * lineHeight)
@@ -1409,7 +1396,7 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
         fontFamily: bodyFace ?? headingFace ?? carouselFamilyFor(slot.typography?.family ?? 'sans'),
         align: slot.align === 'right' ? 'right' : slot.align === 'center' ? 'center' : 'left',
         boxWidth: eyebrowAt.boxWidth,
-        ...rtlLines([eyebrow], readsRtl(eyebrow, params.slide))[0],
+        ...blockLines([eyebrow], readsRtl(eyebrow, params.slide))[0],
       })
       if (eyebrowBox) {
         placements.push(paintedPlacement({
@@ -1461,7 +1448,7 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
     metrics.colorsUsed.bodyBase = color
     metrics.colorsUsed.bodyContrast = resolvedColor.contrast
     metrics.colorsUsed.bodyAdjusted = resolvedColor.adjusted
-    const order = rtlLines(layout.lines, bodyRtl)
+    const order = blockLines(layout.lines, bodyRtl)
     layout.lines.forEach((line, index) => {
       const baseline = firstBaseline(box.y, box.h, layout.sizePx, lineHeight, layout.lines.length, slot.verticalAlign)
         + index * Math.round(layout.sizePx * lineHeight)
@@ -1549,7 +1536,7 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
     }
     const family = bodyFace ?? carouselFamilyFor(secondarySlot.typography?.family ?? 'sans')
     const anchor = anchorX(secondarySlot, box)
-    const order = laid.flatMap((row) => rtlLines(row.lines, secondaryRtl))
+    const order = laid.flatMap((row) => blockLines(row.lines, secondaryRtl))
     lines.forEach((line, index) => {
       const baseline = firstBaseline(box.y, box.h, sizePx, lineHeight, lines.length, secondarySlot.verticalAlign)
         + index * Math.round(sizePx * lineHeight)
