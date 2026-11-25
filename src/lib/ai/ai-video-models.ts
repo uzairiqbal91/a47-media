@@ -325,7 +325,7 @@ export const AI_VIDEO_MODELS = {
   'gemini-omni-flash': {
     label: 'Gemini Omni Flash',
     provider: 'google' as const,
-    modelId: 'gemini-omni-flash-preview',
+    modelId: 'gemini-omni-1.2-flash',
     description: 'Google — ~10s clip with native audio, 720p',
     maxPromptChars: 5000,
     maxNegativePromptChars: 500, // kept for shape parity; the google route never forwards it to Omni

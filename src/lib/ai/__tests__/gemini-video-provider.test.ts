@@ -113,6 +113,18 @@ describe('generateGeminiVideo when Google gives no answer', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
+  it('ENG-2361: asks Omni 1.2 for the 10 seconds we charge, whatever length the words ask for', async () => {
+    process.env.GEMINI_API_KEY = 'test-gemini-key'
+    const fetchMock = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await generateGeminiVideo('a 15 second walk down a street at night', opts).catch(() => undefined)
+    expect(JSON.parse(fetchMock.mock.calls[0]![1].body)).toMatchObject({
+      model: 'gemini-omni-1.2-flash',
+      response_format: { type: 'video', aspect_ratio: '16:9', duration: '10s' },
+    })
+  })
+
   it('still retries a 500 Google answered', async () => {
     process.env.GEMINI_API_KEY = 'test-gemini-key'
     const fetchMock = vi.fn()

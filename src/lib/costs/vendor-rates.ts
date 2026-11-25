@@ -145,7 +145,8 @@ const MINIMAX_H3_MAX_PER_SECOND: PerSecond = {
   '1080p': listFromOurCost(0.1728, FAL_TAX_MULTIPLIER),
 }
 
-const GEMINI_OMNI_FLASH_PER_SECOND: PerSecond = { '720p': listFromOurCost(0.109, GOOGLE_TAX_MULTIPLIER) }
+/** Omni 1.2 Flash (ENG-2361): $12 per 1M video tokens at 5,792 a second of 720p. */
+const GEMINI_OMNI_FLASH_PER_SECOND: PerSecond = { '720p': 0.0695 }
 
 /** Genjutsu (Higgsfield), per SOURCE second. Higgsfield adds no tax. */
 const GENJUTSU_PER_SOURCE_SECOND: PerSecond = { '480p': 0.318, '720p': 0.681, '1080p': 1.63 }
