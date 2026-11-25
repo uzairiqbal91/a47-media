@@ -15,6 +15,7 @@ import { AI_VIDEO_MODELS, contentBlockedMessage, isValidModelId, isHiddenVideoMo
 import type { SeedanceResolution } from '@/lib/ai/ai-video-models'
 import type { SeedanceOptions } from '@/lib/ai/ai-video-providers'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
+import { isChargeHeld } from '@/lib/ai/queue-charge-check'
 import { callbackUrlForRow, isIndeterminateSubmitError, isSubmitIndeterminate, markSubmitIndeterminate } from '@/lib/ai/submit-indeterminate'
 import { accountForSeedanceJob, getAccountCount, getAccountCounts, getKeyForAccount, pickFillFirstAccount, portraitAccountCandidates } from '@/lib/ai/byteplus-accounts'
 import { getFalH3MaxConcurrent, getProviderConcurrencyCap, isFalH3Model } from '@/lib/ai/provider-concurrency'
@@ -170,6 +171,8 @@ async function cleanupStaleJobs(
     // An unanswered submit is not stale: the provider may still deliver it. The queue cron's
     // settle step decides it; this sweep must never refund it (ENG-1335).
     if (isSubmitIndeterminate(r.options)) return false
+    // Held because no charge is on record: staff decide it, never this sweep (ENG-2374).
+    if (isChargeHeld(r.options)) return false
     // A DashScope task is settled by DashScope's own answer, which poll-dashscope reads every
     // minute: never failed or refunded on time alone while it may still be rendering (ENG-1533).
     if (r.provider === 'dashscope' && r.status === 'processing' && r.external_task_id) return false

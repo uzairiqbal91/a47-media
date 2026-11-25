@@ -273,6 +273,16 @@ describe('POST /api/ai-videos persisted options', () => {
     expect(state.updates.filter(patch => patch.error_message === 'Generation timed out')).toHaveLength(1)
   })
 
+  it('never times out a video held for a missing charge (ENG-2374)', async () => {
+    const longAgo = new Date(Date.now() - 5 * 60 * 60 * 1000).toISOString()
+    state.staleRows.push({
+      id: 'held', credit_cost: 99999, status: 'pending', external_task_id: null, provider: 'byteplus',
+      created_at: longAgo, processing_started_at: null, options: { chargeHeldAt: longAgo },
+    })
+    await storedOptions({ model: 'seedance-2-0', options: {} })
+    expect(state.updates.filter(patch => patch.error_message === 'Generation timed out')).toEqual([])
+  })
+
   it('never times out a DashScope task that may still be rendering (ENG-1533)', async () => {
     const longAgo = new Date(Date.now() - 35 * 60 * 1000).toISOString()
     state.staleRows.push({

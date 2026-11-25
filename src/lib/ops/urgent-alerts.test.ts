@@ -16,6 +16,7 @@ describe('isUrgentAlert', () => {
     ['vendor_wallet', 'vendor_wallet:byteplus:auth'],
     ['provider_quota_exhausted', 'apify:2026-10-16'],
     ['refund_failure', 'gen-1'],
+    ['video_charge_missing', 'gen-2'],
     ['billing_dispute', 'dp_1'],
     ['billing_extra_usage_refund_after_use', 'pi_1'],
     ['billing_extra_usage_over_ceiling', 'pi_2'],

@@ -11,6 +11,7 @@
 const URGENT_KINDS: ReadonlySet<string> = new Set([
   'provider_quota_exhausted',
   'refund_failure',
+  'video_charge_missing',
   'billing_dispute',
   'billing_extra_usage_refund_after_use',
   'billing_extra_usage_over_ceiling',
