@@ -11,6 +11,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { archiveWorkspace } from '@/lib/clients/archive-workspace'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+import { checkGuestWorkspace } from '@/lib/workspace/guest-own-account'
 
 export type ArchiveBrandInput = { workspaceId: string; confirm?: boolean }
 export type ArchiveBrandOutcome = { ok: boolean; text: string; isError?: boolean }
@@ -46,6 +47,11 @@ export async function archiveBrand(
   if (workspace.is_personal === true || workspace.origin !== 'chat') {
     return { ok: false, text: `${workspace.name} was not made in chat, so it is archived in Mission Control, not here. Nothing was changed.` }
   }
+
+  // ENG-2365: owning the row is not enough for a guest. Read here, beside the write: it may have changed since the call began.
+  const guest = await checkGuestWorkspace(service, publisherId, workspace.id)
+  if (guest === 'unknown') return { ok: false, text: RETRY, isError: true }
+  if (guest === 'refused') return { ok: false, text: NOT_YOURS }
 
   if (input.confirm !== true) return { ok: true, text: archiveQuestionText(workspace.name) }
 

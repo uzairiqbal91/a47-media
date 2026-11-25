@@ -25,7 +25,7 @@ export async function GET(_request: Request, context: Context) {
 export async function DELETE(_request: Request, context: Context) {
   try {
     const { service, user, row } = await ownedGeneration(context)
-    const externalDenial = await forbidIfExternal(service, user.id)
+    const externalDenial = await forbidIfExternal(service, user.id, 'own_account')
     if (externalDenial) return externalDenial
     if (row.status !== 'completed' && !(row.status === 'failed' && row.credits_refunded)) throw new AudioSceneRequestError('This audio scene must finish being checked before it can be deleted.', 409)
     const prefix = `${user.id}/generations/${row.id}`

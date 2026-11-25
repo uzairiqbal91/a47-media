@@ -59,6 +59,16 @@ const HOUSEKEEPING: Record<string, string> = {
   'api/[[...path]]/route.ts': 'ENG-2304 — the JSON 404 for an /api path no route answers; reads nothing and changes nothing',
 }
 
+/**
+ * ENG-2323 — the caller's OWN billing. The account, Stripe customer and card come from the session user
+ * alone; `guest-own-billing.test.ts` proves it. Buying also needs `forbidGuestPurchase`.
+ */
+const OWN_BILLING: Record<string, string> = {
+  'api/checkout/session/route.ts': 'buy a plan or extra usage for own account (forbidGuestPurchase)',
+  'api/billing/auto-reload/route.ts': 'own auto-reload: on is a purchase (forbidGuestPurchase), off is open to everyone',
+  'api/billing/portal/route.ts': 'Stripe portal for own customer: cancel, card, invoices, switch an existing plan',
+}
+
 /** Refused for an external user by an inline staff/admin check (an external user is never staff). */
 const STAFF_ONLY: Record<string, string> = {
   'api/clients/[workspaceId]/archive/route.ts': 'publishers.is_staff',
@@ -196,7 +206,7 @@ const rel = (file: string) => path.relative(APP, file).split(path.sep).join('/')
 const allFiles = walk(APP)
 const mutatingRoutes = allFiles.filter((f) => f.endsWith('route.ts') && MUTATING_EXPORT.test(readFileSync(f, 'utf8')))
 const serverActionFiles = allFiles.filter((f) => /^\s*['"]use server['"]/.test(readFileSync(f, 'utf8')))
-const classified = { ...REVIEW, ...CONNECTORS, ...HOUSEKEEPING, ...STAFF_ONLY, ...DELEGATED, ...MACHINE }
+const classified = { ...REVIEW, ...CONNECTORS, ...HOUSEKEEPING, ...OWN_BILLING, ...STAFF_ONLY, ...DELEGATED, ...MACHINE }
 
 describe('ENG-925 external review-only inventory', () => {
   it('finds the route surface (guards the walker itself)', () => {
@@ -219,6 +229,15 @@ describe('ENG-925 external review-only inventory', () => {
     const REVIEW_AUTH = /\bassertCanReview\(|\bisApprover\b|\bhandleV1ComplianceDecision\(|\bhandleV1ReviewDecision\(/
     for (const key of Object.keys(REVIEW)) {
       expect(REVIEW_AUTH.test(sourceWithReexports(path.join(APP, key))), key).toBe(true)
+    }
+  })
+
+  it('the own-billing list is exactly these three routes, and every way to spend keeps the purchase gate (ENG-2323)', () => {
+    expect(Object.keys(OWN_BILLING).sort()).toEqual([
+      'api/billing/auto-reload/route.ts', 'api/billing/portal/route.ts', 'api/checkout/session/route.ts',
+    ])
+    for (const key of ['api/checkout/session/route.ts', 'api/billing/auto-reload/route.ts']) {
+      expect(/\bforbidGuestPurchase\(user\.id\)/.test(readFileSync(path.join(APP, key), 'utf8')), key).toBe(true)
     }
   })
 

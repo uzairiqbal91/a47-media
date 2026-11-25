@@ -5,11 +5,10 @@ import type { Database } from '@/types/database'
 import { getAudioSceneFeature } from './audio-scene-feature'
 import { serializePublicAudioScene } from './audio-scene-model'
 import { AUDIO_SCENE_BUCKET } from './audio-scene-references'
+import { AudioSceneRequestError } from './audio-scene-request-error'
 
 export type AudioSceneRow = Database['public']['Tables']['audio_scene_generations']['Row']
-export class AudioSceneRequestError extends Error {
-  constructor(message: string, public status: number) { super(message) }
-}
+export { AudioSceneRequestError }
 export function audioSceneResponse(body: unknown, status = 200) {
   return NextResponse.json(body, { status, headers: { 'Cache-Control': 'private, no-store' } })
 }

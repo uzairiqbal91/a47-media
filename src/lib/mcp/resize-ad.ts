@@ -40,6 +40,7 @@ import {
   type ReframeSource,
   type StartReframeResult,
 } from '@/lib/video-reframe/reframe-service'
+import { checkGuestWorkspace } from '@/lib/workspace/guest-own-account'
 
 const QUOTE_TTL_MS = 15 * 60 * 1000
 const QUOTE_TABLE = 'resize_ad_quotes'
@@ -180,7 +181,11 @@ async function defaultWorkspaceAccess(
   publisherId: string,
 ): Promise<'ok' | 'no' | 'error'> {
   const access = await resolveWorkspaceActor(workspaceId, publisherId, client)
-  if (access.ok) return 'ok'
+  if (access.ok) {
+    // ENG-2365: the resolver admits a guest to a brand they review. Making ads there is not reviewing.
+    const guest = await checkGuestWorkspace(client, publisherId, workspaceId)
+    return guest === 'clear' ? 'ok' : guest === 'unknown' ? 'error' : 'no'
+  }
   if (access.reason === 'infra_error') return 'error'
   return 'no'
 }

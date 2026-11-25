@@ -17,6 +17,7 @@ import { readStaffActor, resolveWorkspaceActor } from '@/lib/workspace/resolve-w
 import { personalBrandRetired } from '@/lib/workspace/brand-launch'
 import { FIRST_BRAND_FROM_PERSONAL_TEXT } from '@/lib/mcp/pick-brand'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
+import { checkGuestWorkspace } from '@/lib/workspace/guest-own-account'
 
 export type AdBrandWorkspace =
   /** `workspaceId: null` is the caller's own (personal) brand, as before brand workspaces. */
@@ -55,6 +56,12 @@ export async function chooseAdBrandWorkspace(
       : { ok: false, text: AD_WORKSPACE_REFUSAL, isError: false, reason: 'refused' }
   }
   if (actor.via !== 'owner' && actor.via !== 'staff') return { ok: false, text: AD_WORKSPACE_REFUSAL, isError: false, reason: 'refused' }
+  // ENG-2365: a guest's own brand is one they also pay for and do not review. Owning the row is not enough.
+  if (actor.via === 'owner') {
+    const guest = await checkGuestWorkspace(service, publisherId, requested)
+    if (guest === 'unknown') return { ok: false, text: RETRY, isError: true, reason: 'unread' }
+    if (guest === 'refused') return { ok: false, text: AD_WORKSPACE_REFUSAL, isError: false, reason: 'refused' }
+  }
   // ENG-2114 review: a personal workspace is not a brand workspace. Its owner's ad uses their own brand,
   // exactly as before, and stays untagged: a tagged video is hidden from dashboard posting and the
   // library's posting filters. Nobody else may make ads for someone's personal workspace.

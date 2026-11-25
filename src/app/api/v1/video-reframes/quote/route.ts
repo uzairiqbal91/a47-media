@@ -23,7 +23,7 @@ export async function POST(request: Request) {
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const service = await createServiceClient()
-  const denial = await forbidIfExternal(service, user.id)
+  const denial = await forbidIfExternal(service, user.id, 'own_account')
   if (denial) return denial
 
   const parsed = parseReframeBody(await request.json().catch(() => null))

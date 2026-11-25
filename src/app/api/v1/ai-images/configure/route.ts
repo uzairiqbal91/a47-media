@@ -81,7 +81,7 @@ export async function POST(request: NextRequest) {
     logConfigureRejection(startedAt, 'authentication_rejected')
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
-  const externalDenial = await forbidExternalUser(user.id)
+  const externalDenial = await forbidExternalUser(user.id, 'own_account')
   if (externalDenial) return externalDenial
 
   let payload: unknown

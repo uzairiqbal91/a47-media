@@ -2,8 +2,7 @@ import { NextResponse } from 'next/server'
 import Stripe from 'stripe'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { getStripe } from '@/lib/stripe'
-import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
-import { getSiteUrl, stripeSandboxRefusal } from '@/lib/billing/route-helpers'
+import { forbidGuestPurchase, getSiteUrl, stripeSandboxRefusal } from '@/lib/billing/route-helpers'
 import {
   EXTRA_USAGE_CEILING_CENTS,
   EXTRA_USAGE_CENTS_PER_DOLLAR,
@@ -38,7 +37,8 @@ import { usageSnapshotFromSummaryRow } from '@/lib/usage/usage-snapshot'
  * A47 subscription (active, trialing, past_due, unpaid, incomplete, paused), and opening one
  * expires their other open plan sessions, so two tabs cannot both start a subscription. Extra usage
  * is a one-off payment for people on a paid plan. Promo codes are typed on Stripe's own checkout
- * page, never here. The old credit packs are no longer sold.
+ * page, never here. The old credit packs are no longer sold. A review-only guest may buy only for
+ * their own account, and only with GUEST_OWN_ACCOUNT_ENABLED (ENG-2323); the buyer is always the session user.
  */
 export async function POST(req: Request) {
   try { // rpc-trycatch-ok: every .rpc() here destructures { error } and throws; the catch maps to a response
@@ -47,8 +47,8 @@ export async function POST(req: Request) {
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
-    const externalDenial = await forbidExternalUser(user.id)
-    if (externalDenial) return externalDenial
+    const guestDenial = await forbidGuestPurchase(user.id)
+    if (guestDenial) return guestDenial
 
     const body = await req.json().catch(() => ({})) as {
       kind?: string

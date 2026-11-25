@@ -76,6 +76,7 @@ import {
   type BrandRulesDeps,
   type WritingLimitsChange,
 } from '@/lib/mcp/workspace-rules'
+import { checkGuestPictureLink, checkGuestWorkspace, type GuestCheck, GUEST_PICTURE_LINK_REFUSAL } from '@/lib/workspace/guest-own-account'
 
 const HEX_COLOR = /^#[0-9A-Fa-f]{6}$/
 /** The weight each role renders at (heading and body: `loadAdReviewBrand`; accent: the carousel renderer), so the closest face of the family is chosen. */
@@ -506,6 +507,18 @@ function pictureRefusal(error: unknown): string {
 }
 
 /** Read with only workspaceId. Pass colors, fonts or logoUrl to change only those. */
+/** ENG-2365: a guest changes only a brand of their own (created, paid for and not reviewed by them). Null to go on. */
+async function guestBrandRefusal(service: SupabaseClient, userId: string, workspaceId: string): Promise<WorkspaceBrandOutcome | null> {
+  const guest = await checkGuestWorkspace(service, userId, workspaceId)
+  if (guest === 'clear') return null
+  return guest === 'unknown' ? { ok: false, isError: true, text: RETRY } : { ok: false, text: REVIEW_ONLY }
+}
+
+function guestLinkRefusal(guest: GuestCheck): WorkspaceBrandOutcome | null {
+  if (guest === 'clear') return null
+  return guest === 'unknown' ? { ok: false, isError: true, text: RETRY } : { ok: false, text: GUEST_PICTURE_LINK_REFUSAL }
+}
+
 export async function runWorkspaceBrand(
   service: SupabaseClient,
   userId: string,
@@ -548,8 +561,10 @@ export async function runWorkspaceBrand(
 
   // Any change (the look, or the rules and limits): the owner or staff, never a review-only account.
   if (actor.via === 'allowlist') return { ok: false, text: REVIEW_ONLY }
-  const denial = await (deps.forbidExternal ?? forbidIfExternal)(service, userId)
+  const denial = await (deps.forbidExternal ?? forbidIfExternal)(service, userId, 'own_account')
   if (denial) return denial.status === 503 ? { ok: false, isError: true, text: RETRY } : { ok: false, text: REVIEW_ONLY }
+  const notOwn = await guestBrandRefusal(service, userId, workspace.id)
+  if (notOwn) return notOwn
   if (rulesAsked) return runRulesActions(service, userId, workspace, input, deps.rules)
   if (videosAsked) return (deps.fileVideos ?? fileVideosUnderBrand)(service, { userId, workspace, ids: input.fileVideos ?? [] })
   if (imagesAsked) return (deps.fileImages ?? fileImagesUnderBrand)(service, { userId, workspace, ids: input.fileImages ?? [] })
@@ -592,6 +607,8 @@ export async function runWorkspaceBrand(
   let logoSource = ''
   if (logoInput) {
     if (!httpLogoUrl(logoInput)) return withFontNote({ ok: false, text: 'The logo must be an http or https link to a picture. Nothing was changed.' })
+    const linkRefused = guestLinkRefusal(await checkGuestPictureLink(service, userId, workspace.id, logoInput))
+    if (linkRefused) return withFontNote(linkRefused)
     try {
       // The link as given (a signed link of ours still reads); only its lasting form is kept.
       picture = await (deps.readPicture ?? readPictureForActor)(service, logoInput, userId)
@@ -602,6 +619,10 @@ export async function runWorkspaceBrand(
   }
   let reference: ReferencePicture | null = null
   if (referenceSource) {
+    if (referenceSource.kind === 'url') {
+      const linkRefused = guestLinkRefusal(await checkGuestPictureLink(service, userId, workspace.id, referenceSource.url))
+      if (linkRefused) return withFontNote(linkRefused)
+    }
     const read = await readReferencePicture(service, userId, referenceSource, deps.referencePicture)
     if (!read.ok) return withFontNote({ ok: false, text: read.text })
     reference = read.picture
@@ -629,6 +650,10 @@ export async function runWorkspaceBrand(
     console.error('[my_brand] narrator, reel look or carousel style could not be checked', error instanceof Error ? error.message : 'unknown')
     return withFontNote({ ok: false, isError: true, text: RETRY })
   }
+
+  // The pictures above can take a while to read: the brand is still theirs when it is written.
+  const lost = await guestBrandRefusal(service, userId, workspace.id)
+  if (lost) return withFontNote(lost)
 
   const brandKitId = await (deps.ensureKit ?? ensureWorkspaceBrandKitId)(service, workspace.id, workspace.brand_kit_id)
   const changed: string[] = []

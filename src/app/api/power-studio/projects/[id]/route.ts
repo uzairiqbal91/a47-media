@@ -83,7 +83,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     data: { user },
   } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  const externalDenial = await forbidExternalUser(user.id)
+  const externalDenial = await forbidExternalUser(user.id, 'own_account')
   if (externalDenial) return externalDenial
 
   const body = await req.json().catch(() => null)
@@ -146,7 +146,7 @@ export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ 
     data: { user },
   } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  const externalDenial = await forbidExternalUser(user.id)
+  const externalDenial = await forbidExternalUser(user.id, 'own_account')
   if (externalDenial) return externalDenial
 
   const { data, error } = await supabase

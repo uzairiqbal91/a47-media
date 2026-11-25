@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
+import { ACCESS_CHECK_UNAVAILABLE_MESSAGE, checkGuestGeneration } from '@/lib/workspace/guest-own-account'
 
 /**
  * ENG-1245 — a clip made on the board (e.g. a Cyber casting clip) is saved at `{uid}/{job}.mp4`,
@@ -12,7 +13,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export type CopyOwnVideoResult =
   | { ok: true; path: string; durationSec: number | null }
-  | { ok: false; status: 400 | 404 | 500; error: string }
+  | { ok: false; status: 400 | 404 | 500 | 503; error: string }
 
 export function uploadsCopyPath(userId: string, generationId: string, sourcePath: string): string {
   const ext = sourcePath.toLowerCase().endsWith('.mov') ? 'mov' : 'mp4'
@@ -41,6 +42,9 @@ export async function copyOwnVideoToUploads(args: {
   // A finished clip is copied off the provider shortly after it completes.
   if (!sourcePath) return { ok: false, status: 404, error: 'This clip is still being saved. Try again in a minute.' }
   if (!ownedStoragePath(userId, sourcePath)) return { ok: false, status: 404, error: 'Source video not found' }
+  const guest = await checkGuestGeneration(service, userId, 'ai_video_generations', generationId)
+  if (guest === 'unknown') return { ok: false, status: 503, error: ACCESS_CHECK_UNAVAILABLE_MESSAGE }
+  if (guest === 'refused') return { ok: false, status: 404, error: 'Source video not found' }
 
   const duration = (row.options as Record<string, unknown> | null)?.duration
   const durationSec = typeof duration === 'number' && Number.isFinite(duration) && duration > 0 ? duration : null

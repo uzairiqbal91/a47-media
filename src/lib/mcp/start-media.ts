@@ -572,7 +572,9 @@ export async function startVideo(
   const started = await runPublisherVideoPost(
     requestFor(quote.body, forceAdVideoHeaders(extra?.forceAdCopyrightWorkspaceId)),
     publisherId,
-    extra?.a47Pays === true ? { a47Pays: true } : undefined,
+    extra?.a47Pays === true
+      ? { a47Pays: true }
+      : extra?.guestOwnAccount === true ? { guestOwnAccount: true } : undefined,
   )
   const { status, body } = await readResponse(started)
   if (status >= 400) {

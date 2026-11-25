@@ -40,7 +40,7 @@ function sameSubmission(row: MusicRow, input: z.infer<typeof requestSchema>) {
 export async function POST(request: Request) {
   try { // rpc-trycatch-ok: this outer handler maps validation, dispatch, and transport errors; the RPC result is checked below.
     const user = await musicActor(true)
-    const externalDenial = await forbidExternalUser(user.id)
+    const externalDenial = await forbidExternalUser(user.id, 'own_account')
     if (externalDenial) return externalDenial
     const parsed = requestSchema.safeParse(await request.json().catch(() => null))
     if (!parsed.success) throw new MusicRequestError('Invalid Music request.', 400)

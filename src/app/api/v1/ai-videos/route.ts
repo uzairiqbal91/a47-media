@@ -288,7 +288,7 @@ export async function POST(req: NextRequest) {
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  return runPublisherVideoPost(req, user.id)
+  return runPublisherVideoPost(req, user.id, { guestOwnAccount: true })
 }
 
 /**
@@ -704,7 +704,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   // External Mission Control users cannot generate. After storage checks so a stale
   // upload is refused before the allowlist lookup, and before any credit charge.
   {
-    const capabilityDenial = await forbidIfLimited(client, publisherId)
+    const capabilityDenial = await forbidIfLimited(client, publisherId, server.guestOwnAccount === true ? 'own_account' : undefined)
     if (capabilityDenial) return capabilityDenial
   }
 

@@ -48,7 +48,7 @@ export async function POST(request: NextRequest) {
     const client = await createClient()
     const { data: { user }, error } = await client.auth.getUser()
     if (error || !user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    const externalDenial = await forbidExternalUser(user.id)
+    const externalDenial = await forbidExternalUser(user.id, 'own_account')
     if (externalDenial) return externalDenial
     const feature = getAudioSceneFeature()
     if (!feature.soundScene) return NextResponse.json({ error: 'Not found' }, { status: 404 })

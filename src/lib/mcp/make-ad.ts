@@ -61,6 +61,7 @@ import { saveProductReference } from '@/lib/mcp/product-reference'
 import { reelModeRefusal, type ActorLookup } from '@/lib/mcp/reel-mode'
 import { urlSafeToFetch } from '@/lib/net/safe-fetch'
 import { startVideo } from '@/lib/mcp/start-media'
+import { guestOwnAccountEnabled } from '@/lib/workspace/guest-own-account'
 import type { McpVideoStartInput } from '@/lib/mcp/video-catalog'
 import type { AdMode } from '@/lib/ads/ad-templates'
 import { createServiceClient } from '@/lib/supabase/server'
@@ -115,7 +116,7 @@ type BrandRead = (publisherId: string, workspaceId: string | null) => Promise<Ad
 type StartOne = (
   publisherId: string,
   input: McpVideoStartInput,
-  extra?: { forceAdCopyrightWorkspaceId?: string },
+  extra?: { forceAdCopyrightWorkspaceId?: string; guestOwnAccount?: boolean },
 ) => Promise<MediaLinkResult>
 type SaveCaptions = (
   publisherId: string,
@@ -775,13 +776,21 @@ export async function makeAd(
     cents: number
     item: NonNullable<MediaLinkResult['item']>
   }[] = []
+  // ENG-2365: only the person's own chat call may start a guest's ad. An automation's run never does.
+  const ownAccount = input.fromChat === true && guestOwnAccountEnabled()
+  const startOptions = forceWorkspaceId || ownAccount
+    ? {
+        ...(forceWorkspaceId ? { forceAdCopyrightWorkspaceId: forceWorkspaceId } : {}),
+        ...(ownAccount ? { guestOwnAccount: true } : {}),
+      }
+    : undefined
   for (const [index, video] of charge.inputs.entries()) {
     let result: MediaLinkResult
     try {
       result = await startOne(
         publisherId,
         { ...video, references: [reference] },
-        forceWorkspaceId ? { forceAdCopyrightWorkspaceId: forceWorkspaceId } : undefined,
+        startOptions,
       )
     } catch (error) {
       console.error('[mcp/make-ad] start failed', {

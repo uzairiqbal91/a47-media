@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
+import { guestCheckResponse } from '@/lib/workspace/access-refusals'
+import { checkGuestGeneration } from '@/lib/workspace/guest-own-account'
 import { normalizeOwnedReferenceVideo } from '@/lib/ai/normalize-reference-video'
 import { extendClipError } from '@/lib/power-studio/extend-graph'
 import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
@@ -21,8 +23,10 @@ export async function POST(
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const serviceClient = await createServiceClient()
-  const capabilityDenial = await forbidIfExternal(serviceClient, user.id)
+  const capabilityDenial = await forbidIfExternal(serviceClient, user.id, 'own_account')
   if (capabilityDenial) return capabilityDenial
+  const guestDenial = guestCheckResponse(await checkGuestGeneration(serviceClient, user.id, 'ai_video_generations', id))
+  if (guestDenial) return guestDenial
 
   const { data: video } = await serviceClient
     .from('ai_video_generations')

@@ -9,6 +9,8 @@ import { ownAiImageStoragePath } from '@/lib/ai/upload-url-guard'
 import { IMAGE_SIGNED_TTL_SECONDS, studioSignedResponseUrl } from '@/lib/storage/studio-signed-playback'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
+import { guestCheckResponse } from '@/lib/workspace/access-refusals'
+import { checkGuestGeneration } from '@/lib/workspace/guest-own-account'
 
 export async function POST(request: NextRequest) {
   try {
@@ -17,7 +19,7 @@ export async function POST(request: NextRequest) {
     if (authError || !user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
-    const externalDenial = await forbidExternalUser(user.id)
+    const externalDenial = await forbidExternalUser(user.id, 'own_account')
     if (externalDenial) return externalDenial
 
     if (request.headers.get('content-type')?.includes('application/json')) {
@@ -25,6 +27,8 @@ export async function POST(request: NextRequest) {
       if (!body || typeof body.sourceImageId !== 'string') {
         return NextResponse.json({ error: 'Invalid source image' }, { status: 400 })
       }
+      const guestDenial = guestCheckResponse(await checkGuestGeneration(await createServiceClient(), user.id, 'ai_image_generations', body.sourceImageId))
+      if (guestDenial) return guestDenial
       const { data: image, error } = await supabase
         .from('ai_image_generations')
         .select('image_url, storage_path')

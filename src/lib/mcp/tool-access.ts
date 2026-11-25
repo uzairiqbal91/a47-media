@@ -258,13 +258,13 @@ export function mcpToolCalls(body: unknown): { id: unknown; name: string }[] {
   return calls
 }
 
-export function mcpToolRefusalResponse(id: unknown, name: string, accept: string | null): Response {
+export function mcpToolRefusalResponse(id: unknown, name: string, accept: string | null, text = mcpToolRoleRefusal(name)): Response {
   const message = {
     jsonrpc: '2.0' as const,
     id: id ?? null,
     result: {
       isError: true as const,
-      content: [{ type: 'text' as const, text: mcpToolRoleRefusal(name) }],
+      content: [{ type: 'text' as const, text }],
     },
   }
   const body = JSON.stringify(message)
