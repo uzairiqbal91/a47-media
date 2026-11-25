@@ -529,6 +529,12 @@ export const HELD_REASONS = {
    */
   lessonReview: 'lesson_review',
   /**
+   * ENG-2344. The caption still has a blank nobody filled in ("[stem names]"). Never published unattended.
+   * Looking at it does not fill it in, so it is not a {@link PUBLISH_REVIEW_HOLDS} hold and Today offers no
+   * "Looks right — post it": a person finishes the caption and publishes the piece.
+   */
+  captionHasBlank: 'caption_has_blank',
+  /**
    * ENG-1007. The routine is set NOT to post without approval (`deadline_silence_action = 'hold'`)
    * and nobody approved the day by the deadline, so the pick is held instead of approved for them.
    */
@@ -628,6 +634,8 @@ export const HOLDS_AWAITING_APPROVAL: ReadonlySet<string> = new Set<string>([
  */
 export function isTakeBackable(item: { execution_status: string; held_reason?: string | null; approval_taken_back_at?: string | null }): boolean {
   if (item.approval_taken_back_at) return false
+  // ENG-2344 — nothing lifts this hold: a person publishes the finished piece, so there is nothing to take back.
+  if (item.held_reason === HELD_REASONS.captionHasBlank) return false
   if (item.execution_status === 'held') return !HOLDS_AWAITING_APPROVAL.has(item.held_reason ?? '')
   return item.execution_status === 'queued' || item.execution_status === 'making' || item.execution_status === 'made'
 }

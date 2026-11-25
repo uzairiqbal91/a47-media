@@ -121,6 +121,7 @@ import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { applyCaptionSources } from '@/lib/content/publish-sources'
 import { withSlideshowCarouselCaption } from '@/lib/clip-reel/slideshow-caption'
 import { captionLength, platformCaptionLimit } from '@/lib/social/fit-caption'
+import { captionPlaceholder, captionPlaceholderMessage } from '@/lib/social/caption-placeholder'
 import { recordPublishRefusal, type PublishRefusalSurface } from '@/lib/content/publish-refusals'
 import { ROUTINE_PLATFORM, scheduledSlotFor, scheduledSlotMessage } from '@/lib/editorial/scheduled-slot'
 import { beginPublishing } from '@/lib/compliance/publish-state'
@@ -186,6 +187,8 @@ export type PublishRefusalCode =
   | 'caption_required'
   /** ENG-2325 — the saved caption is no longer the one this publish was built from (or previewed). Nothing was sent. */
   | 'caption_changed'
+  /** ENG-2344 — with nobody in front of it, a caption with a blank to fill in. Not broken — waiting. */
+  | 'caption_has_blank'
   | 'qa_gate'
   /**
    * ENG-615 / ENG-712 / ENG-889 — an unattended routine publish of a carousel whose slide check
@@ -818,6 +821,20 @@ export async function preparePublish(
       status: 409,
       body: { error: CAPTION_CHANGED_MESSAGE, code: 'caption_changed' },
     })
+  }
+  // ENG-2344 — a blank nobody filled in ("[stem names]") never goes out with no person in front of it. Approval
+  // does not answer for it: the caption has to be finished. A person posting by hand is not stopped here
+  // (post_it refuses one itself). A REGULATED client is not held here, as in the holds above: its compliance
+  // approver reads the exact caption, and this would block the request that is its approval.
+  if (input.reason.kind === 'daily_routine' || input.machineActor === true) {
+    const blank = captionPlaceholder(baseCaption)
+    if (blank && !(gatedWorkspaceId && await isRegulatedWorkspace(service, gatedWorkspaceId))) {
+      const message = `${captionPlaceholderMessage(blank)} Finish the caption before it publishes.`
+      return refuse('caption_has_blank', 'caption', message, {
+        status: 409,
+        body: { error: message, code: 'caption_has_blank' },
+      })
+    }
   }
   // ENG-2325 — set only when this posts the piece's own saved carousel caption; compared again below.
   const savedCarouselCaption = input.captionOverride === undefined && !operatorText && output.carousel_copy

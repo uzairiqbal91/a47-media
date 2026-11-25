@@ -70,6 +70,9 @@ describe('held reason copy', () => {
     for (const hold of PUBLISH_REVIEW_HOLDS) expect(isPublishReviewHold(hold)).toBe(true)
     expect(isPublishReviewHold(HELD_REASONS.noConnection)).toBe(false)
     expect(isPublishReviewHold('template_fallback_review')).toBe(false)
+    // ENG-2344 — finished, not looked at: the card says so and offers no "Looks right — post it".
+    expect(isPublishReviewHold(HELD_REASONS.captionHasBlank)).toBe(false)
+    expect(heldSentence(HELD_REASONS.captionHasBlank)).toContain('Finish the caption, then publish it.')
   })
 })
 

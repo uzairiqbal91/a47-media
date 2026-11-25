@@ -5,6 +5,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { loadWorkspaceLessons } from '@/lib/learning/lessons'
+import { captionPlaceholder, captionPlaceholderMessage } from '@/lib/social/caption-placeholder'
 import { instagramCaptionProblem, type CaptionRules } from '@/lib/social/instagram-caption'
 
 export { captionRuleWarnings, NO_CAPTION_RULES, type CaptionRules } from '@/lib/social/instagram-caption'
@@ -33,6 +34,12 @@ export function captionArgument(raw: unknown): string | null {
 export function instagramCaptionRefusal(caption: string): string | null {
   const problem = instagramCaptionProblem(caption)
   return problem ? `${problem.slice(0, -1)}, then ask for a new preview. Nothing was posted.` : null
+}
+
+/** ENG-2344: a blank nobody filled in ("[stem names]"), refused before anything is posted. Null when there is none. */
+export function captionPlaceholderRefusal(caption: string): string | null {
+  const blank = captionPlaceholder(caption)
+  return blank ? `${captionPlaceholderMessage(blank)} Ask for a new preview with the finished caption. Nothing was posted.` : null
 }
 
 function wordsToAvoidFrom(payload: unknown): string[] {

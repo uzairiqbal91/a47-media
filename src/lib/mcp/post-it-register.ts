@@ -94,7 +94,7 @@ export function registerPostItTools(
         + 'The reply is the live link, Failed and a reason, or "Not confirmed yet, do not post again". Do not call it again with the same approval_id to retry a post that is still unconfirmed. '
         + 'Caption: a post with no caption, or one the person wants to change, takes caption on the preview. '
         + 'The person may give the words, or ask you to write them: then read the brand\'s voice with my_brand, write one caption in that voice, show it, and pass it only after they say yes. '
-        + 'The caption is saved on the post, so the Library and Mission Control open with it too, and the confirm posts exactly that caption. A caption over 2,200 characters or 30 hashtags is refused. '
+        + 'The caption is saved on the post, so the Library and Mission Control open with it too, and the confirm posts exactly that caption. A caption over 2,200 characters or 30 hashtags is refused, and so is one with a blank still to fill in, such as "[stem names]". '
         + 'The preview warns, and does not block, when the caption breaks the brand\'s rules, and says whether Instagram\'s AI-made label is on. '
         + 'Instagram only. Staff only. Nothing is posted until confirm is true.',
       inputSchema: z.object({

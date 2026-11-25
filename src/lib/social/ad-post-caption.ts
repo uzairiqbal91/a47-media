@@ -13,6 +13,26 @@ import { defaultCreatorVideoSocialDraft } from '@/lib/social/creator-video-contr
 
 const ID_CHUNK = 80
 
+/** ENG-2344: how an automation card's line about its video's post caption starts. */
+export const CAPTION_NOTE_PREFIX = 'Post caption: '
+
+/**
+ * ENG-2344: a caption is on the video now, so the automation that made it stops saying there is none (or
+ * that one was cut). Best effort: the save is never undone by it.
+ */
+export async function clearCaptionNote(service: SupabaseClient, generationId: string): Promise<void> {
+  try {
+    const { error } = await service
+      .from('automations')
+      .update({ last_run_note: null })
+      .eq('last_result_id', generationId)
+      .like('last_run_note', `${CAPTION_NOTE_PREFIX}%`)
+    if (error) throw new Error(error.message)
+  } catch (error) {
+    console.error('[ad-post-caption] the automation note was not cleared', { generationId, reason: error instanceof Error ? error.message : 'unknown' })
+  }
+}
+
 /** The ad's on-screen lines as one caption, or '' when it has none. */
 export function adCaptionFromOptions(options: unknown): string {
   const record = readCaptionRecord(options)
@@ -118,7 +138,10 @@ export async function saveAdPostCaption(
     .eq('generation_id', generationId)
     .select('generation_id')
   if (updateError) throw new Error(updateError.message)
-  if ((updated ?? []).length > 0) return true
+  if ((updated ?? []).length > 0) {
+    await clearCaptionNote(service, generationId)
+    return true
+  }
   await startDraft(service, generationId, publisherId, caption, now)
   // A draft saved at the same moment (ignoreDuplicates kept it): put this caption on it.
   const { error: retryError } = await service
@@ -126,6 +149,7 @@ export async function saveAdPostCaption(
     .update({ caption, updated_at: now })
     .eq('generation_id', generationId)
   if (retryError) throw new Error(retryError.message)
+  await clearCaptionNote(service, generationId)
   return true
 }
 

@@ -188,6 +188,12 @@ export const HELD_REASON_COPY: Record<HeldReason, HeldReasonCopy> = {
     note: 'it breaks one of this client’s lessons and we could not fix it automatically, so it waits for you — have a look before it goes out',
     phrase: 'they broke one of the client’s lessons and we could not fix them automatically, so they waited for a person',
   },
+  // ENG-2344 — a blank nobody filled in is still in the caption.
+  [HELD_REASONS.captionHasBlank]: {
+    card: 'Made, but not posted: its caption still has a blank to fill in. Finish the caption, then publish it.',
+    note: 'its caption still has a blank to fill in — finish the caption, then publish it',
+    phrase: 'their captions still had a blank to fill in, so they waited for a person',
+  },
   // ENG-991 — the scheduled run found nothing new in its window and made no piece.
   [HELD_REASONS.nothingNew]: {
     card: 'Nothing new today: nothing on this story was published in the time window, so we made no piece rather than use older news.',

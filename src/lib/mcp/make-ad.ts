@@ -44,7 +44,7 @@ import { planAd, planCaptions, type AdBrief, type AdPlan } from '@/lib/ads/plan-
 import { recentReelHooks, REEL_LINE_TIMEOUT_MS, withinMs, writeReelLines, type ReelLineRequest, type ReelOnScreenLines } from '@/lib/ads/reel-line-writer'
 import { loadCaptionRules, NO_CAPTION_RULES } from '@/lib/mcp/post-it-caption'
 import { asksForNoOnScreenText, briefFromInstruction, type InstructionBrief, type InstructionBriefResult } from '@/lib/ads/brief-from-instruction'
-import { saveAutomationPostCaption, type AutomationCaptionJob } from '@/lib/ads/automation-post-caption'
+import { saveAutomationPostCaption, type AutomationCaptionJob, type AutomationCaptionOutcome } from '@/lib/ads/automation-post-caption'
 import {
   adVideoForceFailEnabled,
   productLinkRequestsAdVideoFail,
@@ -164,7 +164,7 @@ export type MakeAdDeps = {
   /** ENG-2158: reads an automation's instruction into brief fields. Never throws. */
   readInstruction?: (instruction: string, options: { mode: AdMode; workspaceId: string | null }) => Promise<InstructionBriefResult>
   /** ENG-2303: writes and saves the post caption an automation's instruction asks for. Never throws. */
-  writePostCaption?: (job: AutomationCaptionJob) => Promise<boolean>
+  writePostCaption?: (job: AutomationCaptionJob) => Promise<AutomationCaptionOutcome>
   /** ENG-2341: writes the on-screen lines of an automation's Reel that its instruction does not give. Never throws. */
   writeReelLines?: (request: Omit<ReelLineRequest, 'rules' | 'recentHooks'>, workspaceId: string | null) => Promise<ReelOnScreenLines>
 }
@@ -448,7 +448,7 @@ async function saveStartedCaptions(
   })
 }
 
-async function savePostCaption(job: AutomationCaptionJob): Promise<boolean> {
+async function savePostCaption(job: AutomationCaptionJob): Promise<AutomationCaptionOutcome> {
   return saveAutomationPostCaption(await createServiceClient(), job)
 }
 
@@ -859,12 +859,13 @@ export async function makeAd(
   // ENG-2303: the post caption the automation's instruction asks for, saved on each started video's post
   // draft. Text only, after every start: it never blocks, fails or changes the charge of a video.
   const captionRequest = instruction ? fromInstruction.caption : undefined
+  let captionNote: string | undefined
   if (captionRequest && workspaceId) {
     const writeCaption = deps.writePostCaption ?? savePostCaption
     for (const job of started) {
       if (!job.brandSaved) continue
       try {
-        await writeCaption({
+        const outcome = await writeCaption({
           generationId: job.id,
           workspaceId,
           caption: captionRequest,
@@ -875,7 +876,12 @@ export async function makeAd(
           send: ownReelLines ? (noOnScreenText ? null : operatorLines.send ?? null) : job.brief?.send ?? null,
           voice,
           avoid: fromInstruction.avoid ?? [],
+          // ENG-2344: the instruction's own rules hold for the caption, and the page says what may be named.
+          instruction,
+          pageText: read.facts.pageText ?? null,
+          labelText: read.facts.labelText ?? null,
         })
+        if (outcome.note) captionNote = outcome.note
       } catch (error) {
         console.error('[mcp/make-ad] post caption was not written', {
           publisherId,
@@ -898,5 +904,6 @@ export async function makeAd(
   return {
     text: `${brandLine}${library} Saved to your library. Nothing was posted.\n${lines.join('\n')}${checkNote}`,
     item: started[0]?.item,
+    ...(captionNote ? { captionNote } : {}),
   }
 }

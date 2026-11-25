@@ -46,6 +46,7 @@ import {
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import {
   captionArgument,
+  captionPlaceholderRefusal,
   captionRuleWarnings,
   instagramCaptionRefusal,
   NO_CAPTION_RULES,
@@ -440,7 +441,7 @@ async function preview(
   if (!post.caption.trim()) {
     return noteResult(textResult(POST_IT_CAPTION_NEEDED), workspace.line)
   }
-  const tooLong = instagramCaptionRefusal(post.caption)
+  const tooLong = instagramCaptionRefusal(post.caption) ?? captionPlaceholderRefusal(post.caption)
   if (tooLong) return noteResult(textResult(tooLong), workspace.line)
   const warnings = captionRuleWarnings(post.caption, await captionRulesFor(store, workspace.workspaceId))
   const ready = withCanonical(post, opened.canonicalUrls)
@@ -506,7 +507,7 @@ async function withGivenCaption(
   caption: string,
   actorUserId: string,
 ): Promise<{ ok: true; post: ReadyPost; saved: boolean } | { ok: false; message: string }> {
-  const refused = instagramCaptionRefusal(caption)
+  const refused = instagramCaptionRefusal(caption) ?? captionPlaceholderRefusal(caption)
   if (refused) return { ok: false, message: refused }
   if (caption === post.caption.trim()) return { ok: true, post, saved: false }
   if (!store.saveCaption) return { ok: false, message: POST_IT_CAPTION_UNSUPPORTED }
@@ -589,7 +590,7 @@ async function confirmPost(
   if (bind) return textResult(postItFailed(bind))
   if (post.version !== postItContentVersion(post)) return textResult(LINK_SERVER_ERROR, true)
   if (!post.caption.trim()) return textResult(postItFailed(POST_IT_CAPTION_NEEDED))
-  const tooLong = instagramCaptionRefusal(post.caption)
+  const tooLong = instagramCaptionRefusal(post.caption) ?? captionPlaceholderRefusal(post.caption)
   if (tooLong) return textResult(postItFailed(tooLong))
   const opened = await openMedia(post, deps, workspace.service, now.getTime())
   if (!opened.ok) return textResult(postItFailed(opened.message))

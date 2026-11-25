@@ -1141,6 +1141,38 @@ describe('every gate refuses with its own code', () => {
     expect(rpcCalls).toHaveLength(0)
   })
 
+  it('ENG-2344 caption_has_blank — with no person in front of it, a caption with a blank waits; by hand it goes out', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
+      ...GRAPHIC_OUTPUT,
+      content: { text: 'This week’s stems: [stem names].' },
+    } as never)
+    for (const unattended of [input(), input({ reason: { kind: 'operator' }, machineActor: true })]) {
+      const { client, rpcCalls } = makeClient({ connection: { postforme_account_id: 'acct-1' } })
+      const result = await publishContentOutputHeadless(client as never, unattended)
+      expect(result).toMatchObject({
+        ok: false,
+        refusal: { code: 'caption_has_blank', reason: expect.stringContaining('"[stem names]"') },
+        http: { status: 409 },
+      })
+      expect(rpcCalls).toHaveLength(0)
+    }
+    expect(createPost).not.toHaveBeenCalled()
+
+    const { client } = makeClient({ connection: { postforme_account_id: 'acct-1' } })
+    const byHand = await publishContentOutputHeadless(client as never, input({ reason: { kind: 'operator' } }))
+    expect(byHand.ok).toBe(true)
+
+    // A regulated client's compliance approver reads the exact caption, as with the other holds.
+    vi.mocked(assertPublishAllowed).mockResolvedValueOnce({ regulated: true } as never)
+    const approver = makeClient({ connection: { postforme_account_id: 'acct-1' }, regulated: true })
+    expect(await publishContentOutputHeadless(approver.client as never, input())).not.toMatchObject({ refusal: { code: 'caption_has_blank' } })
+
+    // Real brackets are not a blank.
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({ ...GRAPHIC_OUTPUT, content: { text: 'Listen from [12:57].' } } as never)
+    const real = makeClient({ connection: { postforme_account_id: 'acct-1' } })
+    expect((await publishContentOutputHeadless(real.client as never, input())).ok).toBe(true)
+  })
+
   it('not_onboarded — a client that has not gone live, forwarded for the route to render', async () => {
     vi.mocked(resolveWorkspaceActor).mockResolvedValue({
       ok: false,
