@@ -51,7 +51,7 @@ const PRODUCT = { assetId: 'can', product: 'orange Kettle & Co cold brew can', w
 const CLEAR = { status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.5, photoreal: true, people: false, signage: true, buildings: false, writing: false, ownMark: true }
 let png: Buffer
 /** What one test changes of the deck, or redoes of a stored one. */
-let tweak: { change?: (slides: CarouselRenderSlide[]) => void; redo?: { positions: number[]; source: unknown } } = {}
+let tweak: { change?: (slides: CarouselRenderSlide[]) => void; redo?: { positions: number[]; source: unknown; avoidRedonePhotos?: unknown } } = {}
 
 function deck(withProduct: boolean, guarded: number[] = [2]) {
   const product = (position: number): Partial<CarouselRenderSlide> => ({
@@ -93,7 +93,7 @@ async function render(withProduct: boolean, guarded?: number[]) {
   for (const step of ['select', 'eq', 'in']) query[step] = () => query
   await renderAiReferenceCarouselForRun({
     runId: 'run-1', serviceClient: { storage: { from: () => storage }, from: () => query } as unknown as SupabaseClient, expectedWorkspaceId: 'ws', referenceMode: 'raw', deckAnchor: false,
-    ...(redo ? { repaint: { sourceVariantId: 'variant-0', positions: redo.positions } as never } : {}),
+    ...(redo ? { repaint: { sourceVariantId: 'variant-0', positions: redo.positions, ...(redo.avoidRedonePhotos ? { avoidRedonePhotos: redo.avoidRedonePhotos } : {}) } as never } : {}),
   })
   const metadata = mocks.complete.mock.calls.at(-1)![0].renderMetadata as { slides: Array<Record<string, unknown>>; brand_product_pictures?: unknown; picture_plan?: unknown; picture_repeats?: { repainted?: unknown[] } }
   const paints = mocks.paint.mock.calls.map((call) => ({ prompt: String(call[0].prompt('gpt-image-2.5-flare')), labels: call[0].referenceLabels as string[], closing: call[0].closingNote as string | undefined, tag: call[0].usageTag as string }))
@@ -256,7 +256,7 @@ describe('ENG-2326 / ENG-2241 — every slide showing the product shows it in a 
     expect(repaint.labels).toContain('content')
     expect(repaint.closing).toContain('COPIED FROM THE CONTENT PHOTO: orange Kettle & Co cold brew can')
     expect(repaint.closing).toContain('OWN VIEW OF THE PRODUCT: the can small on a park bench')
-    expect(repaint.closing).toContain('The slides now show: can on a counter 1')
+    expect(repaint.closing).toContain('Never again, or close to it: can on a counter 1')
     expect(metadata.picture_repeats!.repainted).toEqual([{ position: 3, status: 'kept', target: 'the can small on a park bench' }])
     expect(metadata.slides[2].reason_codes).not.toContain('artwork_repeats_cover_subject')
     expect(metadata.slides[2].planned_picture).toBe('the can small on a park bench')
@@ -290,6 +290,25 @@ describe('ENG-2326 / ENG-2241 — every slide showing the product shows it in a 
     const flagged = await redone(['artwork_repeats_cover_subject'])
     expect(flagged).toContain('OWN VIEW OF THE PRODUCT: ')
     expect(flagged).not.toContain(`OWN VIEW OF THE PRODUCT: ${views.get(3)}`)
+  })
+
+  it('review 3, 4 — "a different picture" never keeps the old view, however often it is asked; the check is told the kept slides show the product too', async () => {
+    let view = views.get(3)!
+    const had = [view]
+    for (const avoidRedonePhotos of [true, [3]]) {
+      tweak.redo = { positions: [3], avoidRedonePhotos, source: { id: 'variant-0', image_urls: [1, 2, 3].map((n) => `https://storage.example/${n}.png`), render_metadata: { width: 1080, height: 1350, slides: [
+        { position: 1, planned_picture: views.get(1), content_asset: { brand_product: { asset_id: 'can', shown: 'painted' } } }, { position: 2 },
+        { position: 3, planned_picture: view, content_asset: { brand_product: { asset_id: 'can', shown: 'painted' } } },
+      ] } } }
+      mocks.paint.mockClear()
+      mocks.repeats.mockClear()
+      const { on, metadata } = await render(true)
+      view = metadata.slides[2].planned_picture as string
+      expect(had).not.toContain(view)
+      had.push(view)
+      expect(on(3)[0].closing).toContain('Never again, or close to it: ')
+      for (const [, options] of mocks.repeats.mock.calls) expect(options).toMatchObject({ sameProduct: [1, 3] })
+    }
   })
 
   it('the photo itself, placed once, is never planned or redrawn', async () => {

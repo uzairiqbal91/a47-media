@@ -2396,6 +2396,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
    * painted pictures above are. Empty on every other deck.
    */
   const productViews = new Map<number, number>()
+  /** The views each was painted in so far, the last one last. */
+  const productViewsPainted = new Map<number, string[]>()
   const repeatRepaints = new Map<number, Pick<CarouselPictureSubject, 'avoid' | 'offCopy' | 'otherPictures' | 'target' | 'siblingTargets'>>()
   /** ENG-1579 — the slides painted in the photographic register: the repeat check suggests things for them. */
   const photographicSlides = new Set<number>()
@@ -3365,6 +3367,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     const productViewSlide = (slide: CarouselRenderSlide) => ({
       position: slide.position,
       product: brandProductOf(slide.asset)!.product,
+      ...(brandProductOf(slide.asset)!.visibleParts ? { parts: brandProductOf(slide.asset)!.visibleParts } : {}),
       ...(closesOnProduct(slide) ? { closing: true } : {}),
     })
     /** A redo: the source render's record of a slide, and the product view it was painted in. */
@@ -3373,26 +3376,43 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       const from = repaintSource?.keptFrom[index] ?? (params.repaint?.added ? undefined : context.input.slides[index]?.position)
       return repaintSource?.slides.find((entry) => entry.position === from)
     }
-    const keepsProduct = (index: number): boolean => {
-      const shown = (sourceRecord(index)?.content_asset as { brand_product?: { shown?: string } } | undefined)?.brand_product?.shown
-      return shown === 'painted' || shown === 'drawn'
+    /** What a kept slide shows of the brand's product: painted from its photo, or the photo itself. */
+    const productShown = (index: number): string | undefined => {
+      const asset = sourceRecord(index)?.content_asset as { rendered?: boolean; brand_product?: { shown?: string } } | undefined
+      return asset?.rendered === false ? undefined : asset?.brand_product?.shown
     }
+    const keepsProduct = (index: number): boolean => ['painted', 'drawn'].includes(productShown(index) ?? '')
     const keptProductView = (index: number): string | undefined => {
       const view = keepsProduct(index) ? sourceRecord(index)?.planned_picture : undefined
       return typeof view === 'string' ? view : undefined
     }
-    /** A slide redone alone keeps the view it had, unless the repeat check found it repeats. */
-    const storedProductView = (position: number): string | undefined => {
-      const index = context.input.slides.findIndex((slide) => slide.position === position)
+    /** The views the kept slides of a redo were painted in. */
+    const keptViews = () => (repaintIndexes ? context.input.slides.flatMap((_, index) => (repaintIndexes.includes(index) ? [] : keptProductView(index) ?? [])) : [])
+    /** A slide redone alone keeps the view it had, unless a different picture was asked for or that one repeats. */
+    const redoneProductView = (index: number): { view?: string; replaced?: true } => {
+      const view = keptProductView(index)
+      const asked = params.repaint?.avoidRedonePhotos
       const codes = sourceRecord(index)?.reason_codes
-      const repeated = Array.isArray(codes) && codes.some((code) => code === ARTWORK_REPEATS_COVER_SUBJECT_CODE || code === ARTWORK_REPEATS_OTHER_SLIDE_CODE)
-      return repeated ? undefined : keptProductView(index)
+      const replaced = (Array.isArray(asked) ? asked.includes(context.input.slides[index].position) : Boolean(asked))
+        || (Array.isArray(codes) && codes.some((code) => code === ARTWORK_REPEATS_COVER_SUBJECT_CODE || code === ARTWORK_REPEATS_OTHER_SLIDE_CODE))
+      return { ...(view ? { view } : {}), ...(replaced ? { replaced: true } : {}) }
+    }
+    /** The view a product slide is painted in: a redraw's, the plan's, the one it had, or a plain one by its place. */
+    const productViewOf = (index: number, plannedSubject: string | undefined): string => {
+      const brief = repeatRepaints.get(index)
+      const given = brief?.target ?? plannedSubject ?? (brief ? productViewsPainted.get(index)?.at(-1) : undefined)
+      if (given) return given
+      const redone = redoneProductView(index)
+      return redone.view && !redone.replaced ? redone.view : fallbackProductView(productViews.get(index)!, [...keptViews(), redone.view])
     }
     /** Its view as the painter's last word, clear of the others': planned, kept by a redo, or seen by the repeat check. */
     const productViewNote = (index: number, view: string, plannedOthers: readonly string[]): string => {
       const brief = repeatRepaints.get(index)
-      const kept = repaintIndexes ? context.input.slides.flatMap((_, other) => (other !== index && !repaintIndexes.includes(other) ? keptProductView(other) ?? [] : [])) : []
-      return productViewClosingNote(view, [...plannedOthers, ...kept, ...(brief?.siblingTargets ?? [])], brief ? (brief.otherPictures ?? []).map((other) => other.shows) : [])
+      const redone = redoneProductView(index)
+      return productViewClosingNote(view, [...plannedOthers, ...keptViews(), ...(brief?.siblingTargets ?? [])], [
+        ...(brief?.otherPictures ?? []).map((other) => other.shows),
+        ...(redone.replaced && redone.view && redone.view !== view ? [redone.view] : []),
+      ])
     }
     // ENG-976 / ENG-453 — a repaint that keeps the cover paints its slides against the SAME deck anchor
     // the source deck's slides 2..n were painted with (ENG-889): its stored file — the cover unstamped,
@@ -3823,10 +3843,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       // ENG-2326 — the brand's own product, painted from its saved photo (CONTENT). A window, spot or template slide
       // places the photo itself.
       const slideProduct = !windowPlan && !spotPlan && slideCarriesStoryPicture(manifest) ? brandProductOf(slide.asset) : undefined
-      // ENG-2326 / ENG-2241 — its own view of it: a redraw's, the plan's, the one it had (a slide redone alone), or one by its place.
-      const productView = slideProduct && productViews.has(index)
-        ? repeatRepaints.get(index)?.target ?? plannedSubject ?? storedProductView(slide.position) ?? fallbackProductView(productViews.get(index)!, { ...(closesOnProduct(slide) ? { closing: true } : {}), ...(repeatRepaints.has(index) ? { attempt: secondRepaints.has(index) ? 2 : 1 } : {}) })
-        : undefined
+      // ENG-2326 / ENG-2241 — its own view of it.
+      const productView = slideProduct && productViews.has(index) ? productViewOf(index, plannedSubject) : undefined
+      if (productView) productViewsPainted.set(index, [...productViewsPainted.get(index) ?? [], productView])
       const slidePhotoRules = slideProduct
         ? brandProductPromptRules(slideProduct, pictureRegister)
         : photoPlan?.mode === 'artwork'
@@ -6386,7 +6405,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       // its own is one): a real photo is never the repeat.
       const flaggable = (index: number) => index > 0 && (aiPictureSlides.has(index) || productViews.has(index))
       /** The slides showing the brand's own product, its photo itself included: between them, the VIEW must differ. */
-      const sameProduct = productViews.size === 0 ? [] : context.input.slides.flatMap((slide) => (brandProductOf(slide.asset) ? [slide.position] : []))
+      const sameProduct = productViews.size === 0 ? [] : context.input.slides.flatMap((slide, index) => (
+        (repaintIndexes && !repaintIndexes.includes(index) ? productShown(index) : brandProductOf(slide.asset)) ? [slide.position] : []))
       /** ENG-2241 — every look so far: the pixels it saw, and the pairs it said repeat. */
       const looks: Array<{ pngs: Map<number, Buffer>; pairs: Set<string> }> = []
       const pairsOf = (positions: readonly number[]) => [...positions].sort((a, b) => a - b)
@@ -6570,7 +6590,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             else typeRepaints.delete(index)
             // What every OTHER slide shows (as the check read it): a repaint lands on none of them.
             const otherPictures = check.status === 'checked' ? check.pictures.filter((picture) => picture.position !== positionOf(index)) : []
-            const target = targets.get(positionOf(index))
+            // ENG-2326 — a product slide the planner gave no new view (no time, no answer) still gets one it has not had.
+            const target = targets.get(positionOf(index)) ?? (productViews.has(index) && roundRepeats.has(index) ? fallbackProductView(productViews.get(index)!, productViewsPainted.get(index)) : undefined)
             const siblingTargets = [...targets].filter(([position]) => position !== positionOf(index)).map(([, subject]) => subject)
             // ENG-1822 — a slide repainted for its lettering alone keeps its picture: no new subject rule for
             // it. One an earlier round repainted for its picture is told what it shows now, not that round's

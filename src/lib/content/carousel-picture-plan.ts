@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { callOpenRouterWithFinishReason, GEMINI_FLASH_MODEL, parseAIResponse } from '@/lib/ai/openrouter'
-import { PRODUCT_VIEW_PLAN_RULES, sameProductView, type ProductViewSlide } from '@/lib/content/brand-product-views'
+import { PRODUCT_VIEW_PLAN_RULES, productViewFrom, type ProductViewSlide } from '@/lib/content/brand-product-views'
 import { subjectIsWriting, subjectShowsPeople } from '@/lib/content/no-photo-picture-subject'
 import type { CostAttribution } from '@/lib/ai/usage-meter'
 
@@ -33,8 +33,6 @@ const SECOND_ASK_AFTER_MS = 5_000
 /** The least time worth re-planning clashing subjects with. */
 const REPLAN_MIN_MS = 3_000
 const MAX_SUBJECT_CHARS = 140
-/** A product slide's subject says how its product is seen. */
-const MAX_VIEW_CHARS = 240
 
 const SYSTEM = `You plan the pictures of one social carousel so that no two slides show the same thing.
 ALREADY SHOWN says what some slides already show. For each slide under TO PLAN, name ONE thing its picture shows: a real product, vehicle, object, building, place, interior, material or scene, shown as it really looks.
@@ -56,13 +54,19 @@ Each subject is 4 to 12 words, concrete enough to paint. "main" is the plainest 
 Before you answer, compare every "main" with every other one, ALREADY SHOWN included, and replace each planned subject that shares one.
 Return ONLY one JSON object: {"shown":[{"position":1,"main":"..."}],"own":"...","rivals":["..."],"slides":[{"position":2,"subject":"...","main":"..."}]}`
 
+const viewField = z.string().nullable().optional().catch(undefined)
 const replySchema = z.object({
   slides: z.array(z.object({
     position: z.number().int().positive(),
     subject: z.string().nullable().optional(),
     main: z.string().nullable().optional().catch(undefined),
-    whole: z.boolean().nullable().optional().catch(undefined),
-    setting: z.string().nullable().optional().catch(undefined),
+    // ENG-2326 — what a product slide's view is put together from (`productViewFrom`).
+    part: viewField,
+    surface: viewField,
+    behind: viewField,
+    light: viewField,
+    beside: viewField,
+    distance: viewField,
   }).passthrough()),
   // Read on its own: a slip here never costs the plan.
   shown: z.array(z.object({ position: z.number().int(), main: z.string() }).passthrough()).optional().catch(undefined),
@@ -175,7 +179,7 @@ export async function planCarouselPictures(params: {
     ...(params.made?.length ? [`ALSO ALREADY MADE: slides ${params.made.join(', ')} each show the main thing their own words name.`] : []),
     ...(params.tried?.length ? [`TRIED AND REPEATED (never again, or a version of it): ${JSON.stringify(params.tried)}`] : []),
     ...listed('CLOSING SLIDES', params.closing),
-    ...(products.size > 0 ? [`PRODUCT SLIDES: ${JSON.stringify([...products.values()].map(({ position, product, closing }) => ({ position, product, ...(closing ? { closing: true } : {}) })))}`] : []),
+    ...(products.size > 0 ? [`PRODUCT SLIDES: ${JSON.stringify([...products.values()].map(({ position, product, parts, closing }) => ({ position, product, parts: parts ?? [], ...(closing ? { closing: true } : {}) })))}`] : []),
     `TO PLAN: slides ${plan.join(', ')}`,
   ].join('\n')
   const ask = async (prompt: string): Promise<PlanReply> => {
@@ -215,21 +219,22 @@ export async function planCarouselPictures(params: {
   })
   try {
     const reply = await askTwice(promptFor([...wanted].sort((a, b) => a - b), params.shown))
-    type Entry = { subject: string; main: string; whole?: boolean; setting?: string }
-    const entryOf = (row: PlanReply['slides'][number]): Entry | null => {
-      const product = products.has(row.position)
-      const subject = row.subject?.replace(/\s+/g, ' ').trim()
-      if (!subject || subject.length > (product ? MAX_VIEW_CHARS : MAX_SUBJECT_CHARS)) return null
-      return {
-        subject,
-        main: row.main?.trim() ?? '',
-        ...(product && typeof row.whole === 'boolean' ? { whole: row.whole } : {}),
-        ...(product && row.setting?.trim() ? { setting: row.setting.trim() } : {}),
+    type Entry = { subject: string; main: string; part?: string; surface?: string }
+    const entryOf = (row: PlanReply['slides'][number], usedParts: ReadonlySet<string>): Entry | null => {
+      const main = row.main?.trim() ?? ''
+      const product = products.get(row.position)
+      if (product) {
+        const view = productViewFrom(row, product, usedParts)
+        return view && { ...view, main: view.part ?? main }
       }
+      const subject = row.subject?.replace(/\s+/g, ' ').trim()
+      return subject && subject.length <= MAX_SUBJECT_CHARS ? { subject, main } : null
     }
+    /** One slide per close-up part: a second one shows the whole product. */
+    const partsOf = (entries: Iterable<Entry>) => new Set([...entries].flatMap((entry) => (entry.part ? [entry.part] : [])))
     const planned = new Map<number, Entry>()
     for (const row of reply.slides) {
-      const entry = wanted.has(row.position) && !planned.has(row.position) ? entryOf(row) : null
+      const entry = wanted.has(row.position) && !planned.has(row.position) ? entryOf(row, partsOf(planned.values())) : null
       if (entry) planned.set(row.position, entry)
     }
     const shownMains = (reply.shown ?? []).filter((entry) => params.shown.some((shown) => shown.position === entry.position)).map((entry) => entry.main)
@@ -245,26 +250,26 @@ export async function planCarouselPictures(params: {
       const verdict = subjectShowsPeople(subject, params.people)
       return verdict === 'yes' || (verdict === 'maybe' && Boolean(params.figureBan?.includes(position)))
     }
-    /** The cover's product, and the closing slide's, is shown whole. */
-    const mustBeWhole = (position: number) => position === 1 || Boolean(products.get(position)?.closing)
     const unusable = (position: number, entry: Entry, others: ReadonlyMap<number, Entry>) => subjectIsWriting(entry.subject) || showsPeople(position, entry.subject)
       || namesRival(entry.subject, rivals)
       || (products.has(position)
-        ? (entry.whole === false && mustBeWhole(position)) || [...others].some(([other, view]) => products.has(other) && sameProductView(view, entry, sameMainThing))
+        ? [...others].some(([other, view]) => products.has(other) && sameMainThing(view.surface, entry.surface))
         : shownMains.some((main) => sameMainThing(main, entry.main))
           || [...others.values()].some((other) => other.subject.toLowerCase() === entry.subject.toLowerCase() || sameMainThing(other.main, entry.main)))
     const usable = new Map<number, Entry>()
     // The product's slides first: what another slide shows is kept clear of them.
     const inOrder = [...planned].sort(([a], [b]) => Number(products.has(b)) - Number(products.has(a)) || a - b)
     for (const [position, entry] of inOrder) if (!unusable(position, entry, usable)) usable.set(position, entry)
-    const clashing = [...planned.keys()].filter((position) => !usable.has(position)).sort((a, b) => a - b)
+    // A product slide always has a view to plan: one the reply left out, or asked of a side its photo does not show, too.
+    const clashing = [...new Set([...planned.keys(), ...products.keys()])].filter((position) => !usable.has(position)).sort((a, b) => a - b)
     let replanned = 0
     if (clashing.length > 0 && deadlineAt - Date.now() >= REPLAN_MIN_MS) {
       const keep = [...usable].map(([position, entry]) => ({ position, shows: entry.subject }))
-      const tried = clashing.map((position) => `slide ${position}: ${planned.get(position)!.subject}`).join('; ')
-      const again = await ask(`${promptFor(clashing, [...params.shown, ...keep])}\nThese share another slide's main thing, or show writing, people or another company's product, so give each a different one: ${tried}`).catch(() => null)
+      const tried = clashing.flatMap((position) => (planned.has(position) ? [`slide ${position}: ${planned.get(position)!.subject}`] : [])).join('; ')
+      const productNote = products.size > 0 ? ' (a product slide: share another one\'s surface, or ask for a side or part of the product its photo does not show)' : ''
+      const again = await ask(`${promptFor(clashing, [...params.shown, ...keep])}\nThese share another slide's main thing, or show writing, people or another company's product${productNote}, so give each a different one: ${tried}`).catch(() => null)
       for (const row of again?.slides ?? []) {
-        const entry = clashing.includes(row.position) && !usable.has(row.position) ? entryOf(row) : null
+        const entry = clashing.includes(row.position) && !usable.has(row.position) ? entryOf(row, partsOf(usable.values())) : null
         if (!entry || unusable(row.position, entry, usable)) continue
         usable.set(row.position, entry)
         replanned += 1

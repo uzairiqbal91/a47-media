@@ -178,9 +178,11 @@ type Answers = {
   /** The found-photo check. */
   shows?: Record<number, string>
   check?: Record<string, unknown>
-  fail?: 'plan' | 'verify' | 'check'
+  /** The parts seen in the saved photo. */
+  parts?: string[]
+  fail?: 'plan' | 'verify' | 'check' | 'parts'
 }
-const CALL = { plan: 'which slides of a brand', verify: 'that each slide may show the product', check: 'photos a search found' }
+const CALL = { plan: 'which slides of a brand', verify: 'that each slide may show the product', check: 'photos a search found', parts: 'Each picture is a photo of one product' }
 const kindOf = (system: string) => (Object.keys(CALL) as Array<keyof typeof CALL>).find((kind) => system.includes(CALL[kind]))!
 function answerVision(params: Answers) {
   mocks.vision.mockImplementation(async (system: string, _images: unknown, prompt: string) => {
@@ -200,6 +202,7 @@ function answerVision(params: Answers) {
         }
       : kind === 'verify'
         ? { slides: positions.map((position) => ({ position, missing: params.missing?.[position] ?? [] })) }
+        : kind === 'parts' ? { photos: [{ photo: 1, parts: params.parts ?? [] }] }
         : { photos: positions.map((position) => ({ position, shows: params.shows?.[position] ?? 'other', company: 'Hydro Flask', mark: 'Hydro Flask logo', what: 'Hydro Flask bottles', ...params.check })) }
     return { content: JSON.stringify(content), finishReason: 'stop' }
   })
@@ -268,6 +271,19 @@ describe('ENG-2326 — a slide that shows the brand\'s own product uses its save
     expect(visionCalls('verify')).toHaveLength(1)
     expect(context.brandProduct!.brandName).toBe('Kettle & Co')
     expect(context.brandProduct!.record).toMatchObject({ plan: 'planned', saved_photos: ['can'], slides: [{ position: 1, assetId: 'can', why: 'names the can' }, { position: 5 }], found_photos: 'skipped' })
+  })
+
+  it('review of #2773 — the parts the photo plainly shows are read off the photo alone, and never an inside or underside; unread, there are none', async () => {
+    const partsOf = async () => {
+      const context = (await loadHtmlCarouselContext('run-1', fakeClient({ deck: KETTLE, origin: 'chat', photos: [{ id: 'can' }] }), WORKSPACE, PAINTED))!
+      return context.input.slides[0].asset!.brandProduct!.visibleParts
+    }
+    answerVision({ own: [1, 5], parts: ['Pull tab', 'front label', 'inner lining', 'bottom'] })
+    expect(await partsOf()).toEqual(['pull tab', 'front label'])
+    // Told nothing of the slides: their words named parts no photo showed.
+    expect(String(visionCalls('parts')[0][2])).not.toContain('headline')
+    answerVision({ own: [1, 5], parts: ['Pull tab'], fail: 'parts' })
+    expect(await partsOf()).toBeUndefined()
   })
 
   it('a text layout keeps its layout: the photo is only the painter\'s reference', async () => {
