@@ -65,7 +65,10 @@ vi.mock('@/lib/social/wordpress/wordpress-connection-store', () => ({
     config: { postStatus: 'publish' },
   })),
 }))
-vi.mock('@/lib/social/wordpress/wordpress-client', () => ({ publishToWordPress: vi.fn() }))
+vi.mock('@/lib/social/wordpress/wordpress-client', async (io) => ({
+  ...(await io<typeof import('@/lib/social/wordpress/wordpress-client')>()),
+  publishToWordPress: vi.fn(),
+}))
 vi.mock('@/lib/content/claim-check', () => ({ checkClaims: vi.fn(async () => ({ ok: true })) }))
 vi.mock('@/lib/workspace/resolve-workspace-actor', async (io) => ({
   ...(await io<typeof import('@/lib/workspace/resolve-workspace-actor')>()),

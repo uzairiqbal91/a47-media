@@ -19,10 +19,14 @@ import { AGENT_VIDEO_STORYBOARD_KIND } from '@/lib/agent/media-bridge'
 import { unusableScenes, unusableScenesMessage } from './scene-ownership'
 import { withAdvisoryLock, hashLockKey } from '@/lib/api/advisory-lock'
 import { studioUrlForVendorFetch, studioUrlForVendorFetchOptional } from '@/lib/storage/studio-signed-playback'
+import { scenesAreOwn } from '@/lib/storage/piece-file-owner'
+import { AGENT_VIDEO_SOURCE } from './agent-video-source'
 
 export interface TriggerStitchResult {
   triggered: boolean
   reason?: string
+  /** Trying again cannot help: a scene's video or file may not be used. */
+  permanent?: boolean
 }
 
 /**
@@ -174,7 +178,7 @@ export async function postStitchJob(params: {
   contentOutputId: string
   aspectRatio: string
   sections: StoryboardSection[]
-  /** ENG-2383: whose videos these may be. */
+  /** ENG-2383, ENG-2375: whose videos and files these may be. */
   serviceClient: SupabaseClient
   workspaceId: string
   runId: string
@@ -187,9 +191,8 @@ export async function postStitchJob(params: {
 
   // Only completed scenes, in order, with their (permanent) clip + narration URLs. A failed scene is
   // skipped — the combined video is the scenes that rendered.
-  const scenes = params.sections
-    .filter((s) => s.render_status === 'completed' && s.clip_url)
-    .map((s) => ({ clipUrl: s.clip_url as string, narrationUrl: s.narration_url ?? null }))
+  const completed = params.sections.filter((s) => s.render_status === 'completed' && s.clip_url)
+  const scenes = completed.map((s) => ({ clipUrl: s.clip_url as string, narrationUrl: s.narration_url ?? null }))
   if (scenes.length === 0) return { triggered: false, reason: 'no completed scenes to stitch' }
 
   const unusable = await unusableScenes(params.serviceClient, {
@@ -200,10 +203,19 @@ export async function postStitchJob(params: {
   if (unusable === null) return { triggered: false, reason: 'could not check whose videos these are — try again' }
   if (unusable.length > 0) {
     console.error('[stitch] refused: a scene cannot be used', { contentOutputId: params.contentOutputId, runId: params.runId, unusable })
-    return { triggered: false, reason: unusableScenesMessage(unusable) }
+    return { triggered: false, reason: unusableScenesMessage(unusable), permanent: true }
   }
 
   try {
+    // ENG-2375: the storyboard is its run's maker's to edit, and every file it names is signed below.
+    const own = await scenesAreOwn(params.serviceClient, {
+      outputId: params.contentOutputId,
+      runId: params.runId,
+      workspaceId: params.workspaceId,
+      generationSource: AGENT_VIDEO_SOURCE,
+    }, completed)
+    if (own === 'unknown') return { triggered: false, reason: 'the scenes could not be checked just now' }
+    if (own === 'foreign') return { triggered: false, reason: 'a scene names a file that is not this video\'s own', permanent: true }
     // Clips and narration sit in the private ai_videos bucket: the worker needs signed links.
     const fetchableScenes = await Promise.all(scenes.map(async (scene) => ({
       clipUrl: await studioUrlForVendorFetch(scene.clipUrl),
@@ -272,7 +284,7 @@ export async function triggerStitch(params: {
     return { triggered: false, reason: 'stitch identity stamp failed — will retry' }
   }
 
-  const posted = await postStitchJob({ contentOutputId, aspectRatio, sections, serviceClient, workspaceId, runId, stitchJobId: stamp === 'stamped' ? jobId : null })
+  const posted = await postStitchJob({ serviceClient, workspaceId, runId, contentOutputId, aspectRatio, sections, stitchJobId: stamp === 'stamped' ? jobId : null })
   if (!posted.triggered) {
     await markAwaitingStitch(serviceClient, workspaceId, contentOutputId)
   }

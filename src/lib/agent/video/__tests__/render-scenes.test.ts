@@ -6,6 +6,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 // ─── mock the paid generation + narration substrate ───
 // ENG-2383: whose videos these are has its own tests; here they are this workspace's unless a test says so.
+vi.mock('@/lib/storage/piece-file-owner', async (io) => ({
+  ...(await io<typeof import('@/lib/storage/piece-file-owner')>()),
+  scenesAreOwn: vi.fn(async () => 'own'),
+}))
 vi.mock('@/lib/agent/video/scene-ownership', async (io) => ({
   ...(await io<typeof import('@/lib/agent/video/scene-ownership')>()),
   unusableScenes: vi.fn(async () => []),

@@ -67,7 +67,10 @@ vi.mock('@/lib/workspace/resolve-workspace-actor', async (io) => ({
   resolveWorkspaceActor: vi.fn(),
 }))
 vi.mock('@/lib/social/wordpress/wordpress-connection-store', () => ({ getWordPressCredentials: vi.fn() }))
-vi.mock('@/lib/social/wordpress/wordpress-client', () => ({ publishToWordPress: vi.fn() }))
+vi.mock('@/lib/social/wordpress/wordpress-client', async (io) => ({
+  ...(await io<typeof import('@/lib/social/wordpress/wordpress-client')>()),
+  publishToWordPress: vi.fn(),
+}))
 // sharp is a heavy native import at the top of the WordPress route; it is never invoked here
 // (no featured image), so a bare stub keeps the module importable.
 vi.mock('sharp', () => ({ default: vi.fn() }))

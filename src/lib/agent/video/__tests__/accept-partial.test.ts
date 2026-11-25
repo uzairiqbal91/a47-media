@@ -6,6 +6,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 let lockAcquired = true
 // ENG-2383: whose videos these are has its own tests; here they are this workspace's unless a test says so.
+vi.mock('@/lib/storage/piece-file-owner', async (io) => ({
+  ...(await io<typeof import('@/lib/storage/piece-file-owner')>()),
+  scenesAreOwn: vi.fn(async () => 'own'),
+}))
 vi.mock('@/lib/agent/video/scene-ownership', async (io) => ({
   ...(await io<typeof import('@/lib/agent/video/scene-ownership')>()),
   unusableScenes: vi.fn(async () => []),
@@ -16,6 +20,7 @@ vi.mock('@/lib/api/advisory-lock', () => ({
     lockAcquired ? { acquired: true, result: await work() } : { acquired: false },
 }))
 
+import { unusableScenes } from '@/lib/agent/video/scene-ownership'
 import { acceptPartialAndStitch } from '@/lib/agent/video/accept-partial'
 import { STITCH_FAILED_RETRYABLE_STAGE } from '@/lib/agent/video/stitch'
 import { AGENT_VIDEO_STORYBOARD_KIND } from '@/lib/agent/media-bridge'
@@ -261,5 +266,15 @@ describe('acceptPartialAndStitch — retry_stitch', () => {
     })
     const res = await acceptPartialAndStitch({ serviceClient: client, ...BASE, mode: 'retry_stitch' })
     expect(res.ok).toBe(true)
+  })
+
+  it.each([
+    ['a scene may never be used', { unusable: [{ index: 0, reason: 'foreign' as const }] }, 422],
+    ['that could not be checked', { unusable: null }, 502],
+  ])('ENG-2375: answers the right status when %s', async (_name, { unusable }, status) => {
+    vi.mocked(unusableScenes).mockResolvedValueOnce(unusable)
+    const { client } = fakeClient({ video_stage: STITCH_FAILED_RETRYABLE_STAGE })
+    const res = await acceptPartialAndStitch({ serviceClient: client, workspaceId: 'ws-1', contentOutputId: 'co-1', actor: { userId: 'u', via: 'route' }, mode: 'retry_stitch' })
+    expect(res).toMatchObject({ ok: false, status })
   })
 })

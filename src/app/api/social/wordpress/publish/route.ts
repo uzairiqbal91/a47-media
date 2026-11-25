@@ -3,9 +3,10 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { getWordPressCredentials } from '@/lib/social/wordpress/wordpress-connection-store'
-import { publishToWordPress } from '@/lib/social/wordpress/wordpress-client'
+import { articlePictureUrls, publishToWordPress } from '@/lib/social/wordpress/wordpress-client'
 import { fetchFeaturedImage } from '@/lib/social/wordpress/featured-image'
 import { extractWordPressContent, extractWordPressImageUrl } from '@/lib/social/wordpress/wordpress-content'
+import { piecePictureDenial } from '@/lib/social/piece-picture-denial'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
 import { recordPublishRefusal } from '@/lib/content/publish-refusals'
 import { blockedByCancelledPlanItem } from '@/lib/editorial/sweep/approve-from-plan'
@@ -222,6 +223,28 @@ export async function executeWordPressPublish(
         ? wpContent.markdown + verifiedFootnote
         : wpContent.markdown
 
+    // ENG-2375: the article's pictures and the featured one are read with the service key, and the text that
+    // names them can be edited. Each must be the piece's own. Above the chokepoint, like every refusal here.
+    const imageUrl = extractWordPressImageUrl(details)
+    const { data: run, error: runError } = await service
+      .from('runs')
+      .select('publisher_id')
+      .eq('id', details.run_id)
+      .maybeSingle()
+    if (runError) {
+      return NextResponse.json(
+        { error: 'We could not check these pictures just now. Please try again in a moment.' },
+        { status: 503, headers: { 'Retry-After': '5' } },
+      )
+    }
+    const pictureDenial = await piecePictureDenial(
+      service,
+      { id: details.id, run_id: details.run_id, client_workspace_id: workspaceId },
+      (run as { publisher_id?: string | null } | null)?.publisher_id ?? '',
+      [...articlePictureUrls(contentMarkdown), ...(imageUrl ? [imageUrl] : [])],
+    )
+    if (pictureDenial) return pictureDenial
+
     // ─── The compliance chokepoint (ENG-172) ───
     //
     // The sixth publish surface finally calls it. Until this landed, a regulated piece could reach a
@@ -317,7 +340,6 @@ export async function executeWordPressPublish(
     // Fetch the hero/featured image so it can be uploaded and set as the post
     // thumbnail. Non-fatal — a missing or failed image still publishes the text, and the operator
     // is told (`warning` in the response, `featuredImageError` on the post row).
-    const imageUrl = extractWordPressImageUrl(details)
     const featured = imageUrl ? await fetchFeaturedImage(imageUrl, wpContent.title) : null
     const featuredImage = featured?.image ?? null
     if (featured?.error) {
