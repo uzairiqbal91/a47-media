@@ -156,6 +156,8 @@ export function photoRefusalPhrase(code: string): string | undefined {
 
 /** Why a placed photo fits — each completes "Picked because it …". */
 const PICK_TEXT: Record<string, string> = {
+  // ENG-2385 — a portrait on a slide that mentions an event whose photo was not found (`NAMED_PERSON_PORTRAIT`).
+  named_person_portrait: 'is a portrait of the person the slide names (not a photo of the event it mentions)',
   // ENG-982 — the photo desk's representative reading (`REPRESENTATIVE_PHOTO`).
   representative_photo: 'shows the kind of thing the slide is about (not this exact event)',
   exact_named_entity_match: 'shows who or what the slide names',

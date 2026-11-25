@@ -567,3 +567,75 @@ describe('matchCarouselImages — a slide with a picture note (ENG-2061)', () =>
     expect(String(visionMock.mock.calls[0][0])).not.toContain('shows_photo_wanted')
   })
 })
+
+describe('ENG-2385 — a portrait of the named person on a slide that mentions an event', () => {
+  const headshot = (over: Record<string, unknown> = {}, scoreOver: Record<string, unknown> = {}) => JSON.stringify({
+    candidates: [{
+      candidate_index: 0,
+      visual_summary: 'A headshot of Francis Halzen',
+      subjects: ['man'],
+      entities: ['Francis Halzen'],
+      depicts_identifiable_people: true,
+      prominent_people: 1,
+      text_density: 0,
+      editorial_photo: true,
+      crop_suitability: 0.9,
+      ...over,
+      slide_scores: [{ slide_position: 1, semantic_relevance: 0.35, entity_match: 1, same_event: false, named_portrait: true, rationale: 'Him.', ...scoreOver }],
+    }],
+  })
+  const slides = [{ position: 1, headline: 'Francis Halzen wins', body: 'The physicist received the award.' }]
+  const candidates = [{ id: 'headshot', imageUrl: 'https://cdn/h.jpg', sourceUrl: 'https://news/h' }]
+  const requirement = (over: Record<string, unknown> = {}) => ({
+    position: 1, kind: 'named_person' as const, protectedEntities: ['Francis Halzen'], identityEntities: ['Francis Halzen'], storyEntities: ['Francis Halzen'], requiresExactEvent: true, eventLabel: 'award', reasonCodes: [], ...over,
+  })
+
+  it('is asked about, scored and placed, and says it is a portrait', async () => {
+    visionMock.mockResolvedValue(headshot())
+    const result = await matchCarouselImages(slides, candidates, [requirement()])
+    // 0.35×0.52 + 1×0.2 + 0.9×0.12 = 0.49, + 0.16 portrait.
+    expect(result.scores[0]).toMatchObject({ namedPortrait: true, totalScore: 0.65 })
+    expect(result.assignments).toHaveLength(1)
+    expect(result.assignments[0].reasonCodes).toContain('named_person_portrait')
+    expect(result.assignments[0].reasonCodes).not.toContain('same_event_match')
+    const [system, , user] = visionMock.mock.calls[0]
+    expect(system).toContain('named_portrait (per slide, only for slide 1)')
+    expect(user).toContain('"named_portrait":false')
+  })
+
+  it('a deck with no such slide is asked exactly what it was, and a portrait reply counts for nothing', async () => {
+    visionMock.mockResolvedValue(headshot())
+    const result = await matchCarouselImages(slides, candidates, [requirement({ requiresExactEvent: false, eventLabel: undefined })])
+    expect(result.scores[0]).toMatchObject({ totalScore: 0.49 })
+    expect(result.scores[0]).not.toHaveProperty('namedPortrait')
+    const [system, , user] = visionMock.mock.calls[0]
+    expect(`${system}${user}`).not.toContain('named_portrait')
+  })
+
+  it.each([
+    ['a wrong person', { entities: ['Takaaki Kajita'] }, {}],
+    ['two people', { prominent_people: 2 }, {}],
+    ['an unsure reading', {}, { entity_match: 0.5 }],
+    ['a frame that could pass for the event', {}, { named_portrait: false }],
+    ['an omitted answer', {}, { named_portrait: undefined }],
+  ])('never places %s', async (_, over, scoreOver) => {
+    visionMock.mockResolvedValue(headshot(over, { semantic_relevance: 0.95, ...scoreOver }))
+    const result = await matchCarouselImages(slides, candidates, [requirement()])
+    expect(result.assignments).toEqual([])
+    expect(result.scores[0].reasonCodes).toContain('exact_event_not_confirmed')
+  })
+
+  it('a null for the printed mark is "none", never a failed reply', async () => {
+    visionMock.mockResolvedValue(headshot({ embedded_text: null }))
+    const result = await matchCarouselImages(slides, candidates, [requirement()])
+    expect(result.status).toBe('matched')
+    expect(result.analyses[0]).not.toHaveProperty('embeddedText')
+  })
+
+  it('a photo of the event is never also a portrait', async () => {
+    visionMock.mockResolvedValue(headshot({}, { same_event: true }))
+    const result = await matchCarouselImages(slides, candidates, [requirement()])
+    expect(result.scores[0]).not.toHaveProperty('namedPortrait')
+    expect(result.assignments[0].reasonCodes).not.toContain('named_person_portrait')
+  })
+})

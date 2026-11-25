@@ -5,9 +5,15 @@ import {
   deriveCarouselSubjectRequirements,
   entityNamesAlign,
   evaluateCarouselSubjectGate,
+  foldPersonAliases,
   identityNames,
   isSourceVideoStillCandidate,
   isTitleCaseCopy,
+  NAMED_PERSON_PORTRAIT,
+  properNounPhrases,
+  redactProtectedPersonNames,
+  textNamesPerson,
+  wordsLikenessNames,
   PHOTO_CONTRADICTS_SLIDE,
   PHOTO_SHOWS_WRONG_PLACE,
   QUOTED_SPEAKER_AT_THIS_MOMENT,
@@ -1208,5 +1214,115 @@ describe('ENG-2245 — an editor\'s picture note naming a person makes them the 
     })
     const [requirement] = withPictureNotePeople(named, note, kinds)
     expect(requirement.identityEntities!.filter((name) => carouselEntityKey(name) === carouselEntityKey('Mattar Al Tayer'))).toHaveLength(1)
+  })
+})
+
+describe('ENG-2385 — titles and long Gulf names stay one person', () => {
+  it.each([
+    ['Sheikh Dr Sultan bin Mohammed Al Qasimi directed the payment.', ['Sultan bin Mohammed Al Qasimi']],
+    ['Sharjah Ruler Sheikh Dr Sultan bin Mohammed Al Qasimi ordered it.', ['Sharjah', 'Sultan bin Mohammed Al Qasimi']],
+    ['The Ruler of Sharjah Sheikh Dr Sultan bin Mohammed Al Qasimi ordered it.', ['Sharjah', 'Sultan bin Mohammed Al Qasimi']],
+    ['Dubai Crown Prince Sheikh Hamdan bin Mohammed bin Rashid al Maktoum opened it.', ['Dubai', 'Hamdan bin Mohammed bin Rashid al Maktoum']],
+    ['Deputy Prime Minister Sheikh Saif bin Zayed Al Nahyan spoke.', ['Saif bin Zayed Al Nahyan']],
+    ['Dr Sultan Al Jaber spoke.', ['Sultan Al Jaber']],
+    ['DP World chairman Sultan Ahmed bin Sulayem spoke.', ['DP World', 'Sultan Ahmed bin Sulayem']],
+    ['He met Sultan Haitham bin Tariq in Muscat.', ['Sultan Haitham bin Tariq', 'Muscat']],
+    ['He met Sheikh Mohamed bin Hamad al-Thani there.', ['Mohamed bin Hamad al-Thani']],
+    ['Datuk Seri Anwar bin Ibrahim spoke.', ['Anwar bin Ibrahim']],
+    // Unchanged: a title still splits the portfolio and the holder, and a place named after a person is a place.
+    ['Transport Minister Anthony Loke spoke.', ['Anthony Loke']],
+    ['Grant Thornton CEO Hisham Farouk spoke.', ['Grant Thornton', 'Hisham Farouk']],
+    ['Work began at the Mohammed bin Rashid Space Centre.', ['Mohammed bin Rashid Space Centre']],
+    ['Put it in the recycling bin today.', []],
+  ])('%s', (text, names) => {
+    expect(properNounPhrases(text)).toEqual(names)
+  })
+
+  it('the Sharjah Ruler (production 4a04bbfc, 25 Nov) is one named person on the slide, with no classifier or with it', () => {
+    const input = {
+      articleTitle: 'Sharjah Ruler Orders Dh20,000 Payments to Social Services Beneficiaries',
+      articleSummary: 'Sharjah’s Ruler, Sheikh Dr Sultan bin Muhammad Al Qasimi, has ordered a Dh20,000 payment.',
+      slides: [{ position: 2, headline: 'Who gets the payment', body: 'Sheikh Dr Sultan bin Mohammed Al Qasimi directed the payment to registered beneficiaries.' }],
+    }
+    const [alone] = deriveCarouselSubjectRequirements(input)
+    expect(alone).toMatchObject({ kind: 'named_person', identityEntities: ['Sultan bin Mohammed Al Qasimi'], personEntities: ['Sultan bin Mohammed Al Qasimi'] })
+    const [classified] = deriveCarouselSubjectRequirements({ ...input, entityKinds: { 'sultan bin mohammed al qasimi': 'person' } })
+    expect(classified.identityEntities).toEqual(['Sultan bin Mohammed Al Qasimi'])
+    expect(wordsLikenessNames(classified)).toEqual(['Sultan bin Mohammed Al Qasimi'])
+  })
+
+  it('a headline in title case stays title case with a "bin" in it', () => {
+    expect(isTitleCaseCopy('Sultan bin Mohammed Al Qasimi Orders Payment')).toBe(true)
+    expect(isTitleCaseCopy('Sultan bin Mohammed Al Qasimi orders payment')).toBe(false)
+  })
+
+  it('reads a title, a spelling of Mohammed and a regnal number as the same man', () => {
+    const ruler = 'Sultan bin Mohammed Al Qasimi'
+    expect(entityNamesAlign(ruler, ['Sheikh Dr Sultan bin Muhammad Al Qasimi'])).toBe(true)
+    expect(entityNamesAlign(ruler, ['Sultan Al Qasimi'])).toBe(true)
+    expect(textNamesPerson('Reception for Sheikh Sultan III bin Mohamed Al-Qasimi in Cologne', ruler)).toBe(true)
+    expect(entityNamesAlign('Anwar Ibrahim', ['Datuk Seri Anwar bin Ibrahim'])).toBe(true)
+    expect(foldPersonAliases(['Sheikh Dr Sultan bin Mohammed Al Qasimi', ruler, 'Al Qasimi'])).toEqual(['Sheikh Dr Sultan bin Mohammed Al Qasimi'])
+  })
+
+  it.each([
+    ['Sultan bin Mohammed Al Qasimi', 'Sultan bin Mohammed bin Sultan Al Qasimi'],
+    ['Sultan bin Mohammed Al Qasimi', 'Sultan bin Ahmed Al Qasimi'],
+    ['Sultan bin Mohammed Al Qasimi', 'Mohammed Al Qasimi'],
+    ['Sultan bin Mohammed Al Qasimi', 'Al Qasimi'],
+    ['Mohamed bin Zayed Al Nahyan', 'Khalid bin Mohamed bin Zayed Al Nahyan'],
+    ['Mohammed bin Rashid Al Maktoum', 'Hamdan bin Mohammed bin Rashid Al Maktoum'],
+    ['Ahmed bin Sulayem', 'Sultan Ahmed bin Sulayem'],
+  ])('a relative is another person: %s is not %s', (named, other) => {
+    expect(entityNamesAlign(named, [other])).toBe(false)
+    expect(entityNamesAlign(other, [named])).toBe(false)
+  })
+
+  it('a page that names only the son does not name the father', () => {
+    const son = 'Sheikh Hamdan bin Mohammed bin Rashid Al Maktoum, Crown Prince of Dubai'
+    expect(textNamesPerson(son, 'Mohammed bin Rashid Al Maktoum')).toBe(false)
+    expect(textNamesPerson(`${son}, with Sheikh Mohammed bin Rashid Al Maktoum`, 'Mohammed bin Rashid Al Maktoum')).toBe(true)
+    expect(textNamesPerson('Sheikh Sultan bin Mohammed bin Sultan Al Qasimi', 'Sultan bin Mohammed Al Qasimi')).toBe(false)
+    expect(foldPersonAliases(['Mohammed bin Rashid Al Maktoum', 'Hamdan bin Mohammed bin Rashid Al Maktoum'])).toHaveLength(2)
+  })
+
+  it('takes the whole name out of a prompt, and never the English word "bin"', () => {
+    expect(redactProtectedPersonNames('Sultan bin Mohammed Al Qasimi by a recycling bin', ['Sultan bin Mohammed Al Qasimi'])).toBe('the subject by a recycling bin')
+  })
+})
+
+describe('ENG-2385 — a portrait of the right person when no photo of the event is found', () => {
+  // Production 552d6049, 20 Nov: "award" in the words refused every picture of Francis Halzen.
+  const requirement = requirementFor({ protectedEntities: ['Francis Halzen'], identityEntities: ['Francis Halzen'], storyEntities: ['Francis Halzen', 'Takaaki Kajita'], requiresExactEvent: true, eventLabel: 'award' })
+  const portrait = {
+    requirement,
+    candidateId: 'portrait',
+    analysis: { entities: ['Francis Halzen'], subjects: ['headshot'], depictsIdentifiablePeople: true, prominentPeople: 1 },
+    score: { entityMatch: 1, sameEvent: false, namedPortrait: true },
+  }
+
+  it('passes, as a portrait and never as the event', () => {
+    const gate = evaluateCarouselSubjectGate(portrait)
+    expect(gate).toMatchObject({ passed: true, reasonCodes: [NAMED_PERSON_PORTRAIT] })
+    expect(gate.reasonCodes).not.toContain('exact_event_confirmed')
+  })
+
+  it.each([
+    ['someone else', { analysis: { ...portrait.analysis, entities: ['Takaaki Kajita'] } }],
+    ['a face nobody could name', { analysis: { ...portrait.analysis, entities: [] } }],
+    ['the person with someone else named', { analysis: { ...portrait.analysis, entities: ['Francis Halzen', 'Takaaki Kajita'] } }],
+    ['a second main person', { analysis: { ...portrait.analysis, prominentPeople: 2 } }],
+    ['an uncounted frame', { analysis: { ...portrait.analysis, prominentPeople: undefined } }],
+    ['an unsure reading', { score: { ...portrait.score, entityMatch: 0.6 } }],
+    ['a frame that could pass for the event (a prize in hand, on a stage)', { score: { ...portrait.score, namedPortrait: false } }],
+    ['a frame nobody was asked about', { score: { entityMatch: 1, sameEvent: false } }],
+  ])('refuses %s', (_, change) => {
+    expect(evaluateCarouselSubjectGate({ ...portrait, ...change })).toMatchObject({ passed: false, reasonCodes: ['exact_event_not_confirmed'] })
+  })
+
+  it('refuses another place or a contradiction first, and an event slide that names no person', () => {
+    expect(evaluateCarouselSubjectGate({ ...portrait, score: { ...portrait.score, placeMismatch: true } }).reasonCodes).toEqual([PHOTO_SHOWS_WRONG_PLACE])
+    expect(evaluateCarouselSubjectGate({ ...portrait, score: { ...portrait.score, contradictsSlide: true } }).reasonCodes).toEqual([PHOTO_CONTRADICTS_SLIDE])
+    expect(evaluateCarouselSubjectGate({ ...portrait, requirement: { ...requirement, kind: 'specific_event', identityEntities: [], protectedEntities: [] } }).passed).toBe(false)
   })
 })

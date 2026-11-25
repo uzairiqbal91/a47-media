@@ -176,6 +176,7 @@ import {
 import {
   carouselSubjectCandidatePhrases,
   deriveCarouselSubjectRequirements,
+  NAMED_PERSON_PORTRAIT,
   withPictureNotePeople,
   identityNames,
   pictureNotePhrases,
@@ -3302,8 +3303,11 @@ export async function loadHtmlCarouselContext(
   /**
    * The picture slides a pool covers under the desk's own checks: the operator's photos, the desk's
    * assignments and the other picture slides' (one rule for before and after the search, ENG-1358).
+   * ENG-2385 — before the search a portrait standing in for an event's photo covers nothing (`countPortraits`): the
+   * event's own photo is looked for first, as it was.
    */
-  const slidesCoveredBy = (pool: { match: CarouselImageMatchResult; candidates: CarouselImageCandidate[]; measured: Map<string, { measurement: CandidatePhotoMeasurement }> }) => {
+  const slidesCoveredBy = (pool: { match: CarouselImageMatchResult; candidates: CarouselImageCandidate[]; measured: Map<string, { measurement: CandidatePhotoMeasurement }> }, countPortraits = true) => {
+    const covers = (assignment: CarouselImageAssignment) => countPortraits || !assignment.reasonCodes.includes(NAMED_PERSON_PORTRAIT)
     const operatorPlaced = operatorPhotoAssignments({ match: pool.match, slides: matchSlides, candidates: pool.candidates.filter(notKept), pinned: pinnedOperatorPhotos })
     const planned = assignForDesk({
       match: pool.match,
@@ -3313,8 +3317,8 @@ export async function loadHtmlCarouselContext(
     })
     return new Set([
       ...operatorPlaced.map((assignment) => assignment.slidePosition),
-      ...(planned.deskAssignment?.assignments ?? []).map((assignment) => assignment.slidePosition),
-      ...planned.otherAssignments.map((assignment) => assignment.slidePosition),
+      ...(planned.deskAssignment?.assignments ?? []).filter(covers).map((assignment) => assignment.slidePosition),
+      ...planned.otherAssignments.filter(covers).map((assignment) => assignment.slidePosition),
     ])
   }
   // ENG-1141 — the photo matcher's calls are spent on this run.
@@ -3344,7 +3348,7 @@ export async function loadHtmlCarouselContext(
         // sources' photos leave uncovered — none at all when they cover every one (review, 1 Oct).
         // ENG-2061 (production 6982aaae) — a slide with a picture note is always searched for it: the
         // story's own Metro photo "covered" the slide asked for an airplane, so nothing was searched.
-        coveredSlides: ({ match, measured }) => new Set([...slidesCoveredBy({ match, candidates: verifiedCandidates, measured })]
+        coveredSlides: ({ match, measured }) => new Set([...slidesCoveredBy({ match, candidates: verifiedCandidates, measured }, false)]
           .filter((position) => !slideSubjects.has(position))),
         // ENG-1358 (Andre, 16 Oct) — "try harder for real photos": the slides the whole first pool
         // leaves without a photo get one wider, bounded round before any of them goes to artwork or
@@ -3366,7 +3370,7 @@ export async function loadHtmlCarouselContext(
     : undefined
   const initialMatch = photoDesk?.initialMatch ?? await matchCarouselImages(matchSlides, verifiedCandidates, subjectRequirements, { attribution: matcherAttribution })
   const initiallyCoveredSlides = initialMatch.status === 'matched'
-    ? initialMatch.assignments.length
+    ? initialMatch.assignments.filter((assignment) => !assignment.reasonCodes.includes(NAMED_PERSON_PORTRAIT)).length
     : 0
   const initialShortfall = Math.max(0, pictureSlideDrafts.length - initiallyCoveredSlides)
   const visualSearch = photoDesk?.visualSearch ?? await discoverPerplexityVisualSources({

@@ -12,8 +12,11 @@ import {
   evaluateCarouselSubjectGate,
   isSourceVideoStillCandidate,
   MIN_ORG_PLACE_ENTITY_MATCH,
+  MIN_PERSON_IDENTITY_ENTITY_MATCH,
+  NAMED_PERSON_PORTRAIT,
   QUOTED_SPEAKER_AT_THIS_MOMENT,
   SOURCE_VIDEO_FRAME_UNCONFIRMED,
+  takesPortraitForEvent,
   type CarouselSubjectGateResult,
   type CarouselSubjectRequirement,
 } from '@/lib/content/carousel-subject-requirement'
@@ -42,6 +45,14 @@ export const CAROUSEL_IMAGE_MATCHER_TAG = 'carousel.image-matcher'
 export const REPRESENTATIVE_PHOTO_BONUS = 0.12
 /** ENG-982 — the score's reason code when the representative bonus applied. */
 export const REPRESENTATIVE_PHOTO = 'representative_photo'
+
+/**
+ * ENG-2385 — what a plain portrait of the slide's named person gets on a slide that mentions an event: the same as a
+ * photo of the event would, in place of the same-event bonus it cannot have. Without it a good portrait of Sachin
+ * Tendulkar scored 0.45 on his museum tribute, under the 0.58 bar, because it does not show the museum. The gate
+ * still decides whether it may be used, and {@link assignmentWeight} ranks it under every event photo.
+ */
+export const NAMED_PORTRAIT_BONUS = 0.16
 
 export interface CarouselImageMatchSlide {
   position: number
@@ -151,6 +162,11 @@ export interface CarouselSlideImageScore {
   ownMaterial?: boolean
   /** ENG-2061 — the slide asked for a picture (`photoWanted`) this frame does not show: score capped. */
   notPhotoWanted?: boolean
+  /**
+   * ENG-2385 — a plain portrait of the slide's named person, not of the event the slide mentions. Asked only for a
+   * slide that names a person and an event. Absent: not asked, or not one.
+   */
+  namedPortrait?: boolean
   totalScore: number
   rationale: string
   reasonCodes: string[]
@@ -197,7 +213,8 @@ const responseSchema = z.object({
     // ENG-763 — defaulted so an older reply shape cannot take every photo down with it; `false`
     // keeps today's behaviour for a model that omits the field, and `embedded_text` names the mark.
     watermarked: z.boolean().default(false),
-    embedded_text: z.string().max(200).default(''),
+    // ENG-2385 — null is "none" (production, 2–22 Nov: 23 of 270 decks lost a batch of photos, or all, to a null here).
+    embedded_text: z.string().max(200).nullish().transform((value) => value ?? ''),
     // ENG-891 — defaulted like `watermarked`: an older reply shape keeps today's behaviour.
     unsafe: z.boolean().default(false),
     // ENG-1822 — named edges in thousandths of the image, or null; never fatal (named, so no model's own
@@ -218,6 +235,8 @@ const responseSchema = z.object({
       own_material: z.boolean().nullish().catch(false),
       // ENG-2061 — asked only for a slide with `photoWanted`; omitted or unreadable is false (not shown).
       shows_photo_wanted: z.boolean().nullish().catch(false),
+      // ENG-2385 — asked only for a slide naming a person and an event; omitted or unreadable is false.
+      named_portrait: z.boolean().nullish().catch(false),
       rationale: z.string().max(300),
     })),
   })),
@@ -300,6 +319,22 @@ const PHOTO_WANTED_RULE = `- shows_photo_wanted (per slide, only for a slide wit
   it shows something else, however well it fits the slide's words.`
 
 /**
+ * ENG-2385 — the matcher's extra instruction when a slide names a person AND an occurrence ("during a visit to
+ * Canada"): may a plain portrait of that person stand there? Kept out of the shared prompt, so a deck with no such
+ * slide is scored as before.
+ */
+function namedPortraitRule(positions: number[]): string {
+  return `- named_portrait (per slide, only for slide ${positions.join(', ')}): that slide names a person and mentions an
+  occurrence (an award, a visit, a tour, a match…). True only when the frame is a plain picture of WHO that person
+  is: you recognise them, they are alone as its one main subject, and it is a portrait, a headshot, an official or
+  posed picture, or them simply standing, sitting or talking. A picture taken at another time is fine. False when the
+  frame shows, or a reader could take it for, the occurrence itself: them playing, performing, racing, holding a prize
+  or a medal, on a stage or a podium, greeting or meeting anyone, at an accident, a court or a protest. False for
+  anyone else, and when you are not sure who it is. On that slide entity_match is for the people IN the frame: 1 when
+  you are sure each is someone the slide names, however many others it names; 0 for anyone else.`
+}
+
+/**
  * ENG-982 — the matcher's extra instruction on the photo desk: what a representative photo is. Kept
  * out of the shared prompt so no other path's scoring moves.
  */
@@ -353,6 +388,8 @@ export function calculateImageMatchScore(input: {
   isCover: boolean
   /** ENG-982 — a representative photo on a slide the desk scores that way (never with `sameEvent`). */
   representative?: boolean
+  /** ENG-2385 — a plain portrait of the named person on a slide that mentions an event (never with `sameEvent`). */
+  namedPortrait?: boolean
 }): number {
   const base =
     input.semanticRelevance * 0.52 +
@@ -364,7 +401,17 @@ export function calculateImageMatchScore(input: {
     Math.max(0, input.textDensity - 0.18) * 0.45
   const coverBonus = input.isCover && input.sameEvent && input.cropSuitability >= 0.6 ? 0.04 : 0
   const representativeBonus = input.representative && !input.sameEvent && input.editorialPhoto ? REPRESENTATIVE_PHOTO_BONUS : 0
-  return Number(clamp01(base - qualityPenalty + coverBonus + representativeBonus).toFixed(4))
+  const portraitBonus = input.namedPortrait && !input.sameEvent && input.editorialPhoto ? NAMED_PORTRAIT_BONUS : 0
+  return Number(clamp01(base - qualityPenalty + coverBonus + representativeBonus + portraitBonus).toFixed(4))
+}
+
+/**
+ * ENG-2385 — a portrait standing in for an event photo weighs half its score when photos are dealt out, so any photo
+ * OF the event that passed goes first, and so does that portrait's use on a slide that mentions no event. The score on
+ * the record stays the matcher's own.
+ */
+function assignmentWeight(score: Pick<CarouselSlideImageScore, 'totalScore' | 'reasonCodes'>): number {
+  return score.reasonCodes.includes(NAMED_PERSON_PORTRAIT) ? score.totalScore / 2 : score.totalScore
 }
 
 /**
@@ -400,7 +447,7 @@ export function assignCarouselImages(
     scoresBySlide.set(score.slidePosition, rows)
   }
   for (const rows of scoresBySlide.values()) {
-    rows.sort((a, b) => b.totalScore - a.totalScore || a.candidateId.localeCompare(b.candidateId))
+    rows.sort((a, b) => assignmentWeight(b) - assignmentWeight(a) || a.candidateId.localeCompare(b.candidateId))
   }
 
   type State = { total: number; picks: CarouselSlideImageScore[] }
@@ -413,7 +460,7 @@ export function assignCarouselImages(
         const index = candidateIndex.get(score.candidateId)
         if (index == null || (mask & (1 << index)) !== 0) continue
         const nextMask = mask | (1 << index)
-        const proposal = { total: state.total + score.totalScore, picks: [...state.picks, score] }
+        const proposal = { total: state.total + assignmentWeight(score), picks: [...state.picks, score] }
         const current = next.get(nextMask)
         if (
           !current ||
@@ -502,6 +549,8 @@ async function scoreCandidates(
   ownMaterial = false,
   /** ENG-1141 — the run and workspace the call is spent on. */
   attribution?: CostAttribution,
+  /** ENG-2385 — the slides that may take a portrait of their named person ({@link namedPortraitRule}). */
+  portraitPositions: number[] = [],
 ): Promise<ScoreOutcome> {
   if (slides.length === 0 || candidates.length === 0) return EMPTY_SCORED
 
@@ -530,6 +579,7 @@ async function scoreCandidates(
   const attachedCandidates = attached.map((row) => row.candidate)
 
   const photoWanted = new Set(slides.filter((slide) => slide.photoWanted?.trim()).map((slide) => slide.position))
+  const portraits = new Set(portraitPositions.filter((position) => slides.some((slide) => slide.position === position)))
   const userText = `Slides:
 ${JSON.stringify(slides)}
 
@@ -542,11 +592,11 @@ ${JSON.stringify(attachedCandidates.map((candidate, candidate_index) => ({
 })))}
 
 Return:
-{"candidates":[{"candidate_index":0,"visual_summary":"...","subjects":[],"entities":[],"depicts_identifiable_people":false,"prominent_people":0,"text_density":0,"editorial_photo":true,"crop_suitability":0,"scene_text_box":null,"slide_scores":[{"slide_position":1,"semantic_relevance":0,"entity_match":0,"same_event":false,"place_mismatch":false,"contradicts_slide":false,${representativeFor ? '"representative":false,' : ''}${ownMaterial ? '"own_material":false,' : ''}${photoWanted.size > 0 ? '"shows_photo_wanted":false,' : ''}"rationale":"..."}]}]}`
+{"candidates":[{"candidate_index":0,"visual_summary":"...","subjects":[],"entities":[],"depicts_identifiable_people":false,"prominent_people":0,"text_density":0,"editorial_photo":true,"crop_suitability":0,"scene_text_box":null,"slide_scores":[{"slide_position":1,"semantic_relevance":0,"entity_match":0,"same_event":false,"place_mismatch":false,"contradicts_slide":false,${representativeFor ? '"representative":false,' : ''}${ownMaterial ? '"own_material":false,' : ''}${photoWanted.size > 0 ? '"shows_photo_wanted":false,' : ''}${portraits.size > 0 ? '"named_portrait":false,' : ''}"rationale":"..."}]}]}`
 
   try {
     const completion = await callOpenRouterVisionWithFinishReason(
-      [MATCHER_SYSTEM, representativeFor ? REPRESENTATIVE_RULE : '', ownMaterial ? OWN_MATERIAL_RULE : '', photoWanted.size > 0 ? PHOTO_WANTED_RULE : ''].filter(Boolean).join('\n'),
+      [MATCHER_SYSTEM, representativeFor ? REPRESENTATIVE_RULE : '', ownMaterial ? OWN_MATERIAL_RULE : '', photoWanted.size > 0 ? PHOTO_WANTED_RULE : '', portraits.size > 0 ? namedPortraitRule([...portraits]) : ''].filter(Boolean).join('\n'),
       attached.map((row) => row.image),
       userText,
       {
@@ -610,6 +660,8 @@ Return:
           && !row.depicts_identifiable_people && (row.prominent_people ?? 0) <= 0
           && representativeFor?.(score.slide_position, score.entity_match) === true
         const own = ownMaterial && !row.unsafe && score.own_material === true
+        const namedPortrait = portraits.has(score.slide_position) && score.named_portrait === true && !score.same_event
+          && row.prominent_people === 1 && score.entity_match >= MIN_PERSON_IDENTITY_ENTITY_MATCH
         const totalScore = calculateImageMatchScore({
           semanticRelevance: score.semantic_relevance,
           entityMatch: score.entity_match,
@@ -621,6 +673,7 @@ Return:
           textDensity: own ? 0 : row.text_density,
           isCover: score.slide_position === 1,
           representative,
+          namedPortrait,
         })
         const notPhotoWanted = photoWanted.has(score.slide_position) && score.shows_photo_wanted !== true
         const scored = {
@@ -634,6 +687,7 @@ Return:
           ...(representative ? { representative: true } : {}),
           ...(own ? { ownMaterial: true } : {}),
           ...(notPhotoWanted ? { notPhotoWanted: true } : {}),
+          ...(namedPortrait ? { namedPortrait: true } : {}),
           totalScore: notPhotoWanted ? Math.min(totalScore, PHOTO_WANTED_MISS_MAX_SCORE) : totalScore,
           rationale: score.rationale,
         }
@@ -728,6 +782,7 @@ function gateAndAssign(
         sameEvent: score.sameEvent,
         placeMismatch: score.placeMismatch,
         contradictsSlide: score.contradictsSlide,
+        namedPortrait: score.namedPortrait,
       },
       // ENG-1893 — a still from the deck's own video, with its video page's words.
       ...(still ? { sourceVideoStill: { pageText: still.pageText } } : {}),
@@ -736,13 +791,19 @@ function gateAndAssign(
     if (gate.passed) {
       // ENG-1893 — the gate's codes the slide and the desk read on: a still placed on an unconfirmed face
       // (its review code), and a still cut at the named person's own quote (ENG-1907; not re-judged).
-      for (const code of [SOURCE_VIDEO_FRAME_UNCONFIRMED, QUOTED_SPEAKER_AT_THIS_MOMENT]) {
+      // ENG-2385 — and a portrait standing in for the event's photo.
+      for (const code of [SOURCE_VIDEO_FRAME_UNCONFIRMED, QUOTED_SPEAKER_AT_THIS_MOMENT, NAMED_PERSON_PORTRAIT]) {
         if (gate.reasonCodes.includes(code) && !score.reasonCodes.includes(code)) score.reasonCodes.push(code)
       }
       eligibleScores.push(score)
     } else score.reasonCodes.push(...gate.reasonCodes)
   }
   return { scores, gateResults, assignments: assignCarouselImages(slides, candidates, eligibleScores) }
+}
+
+/** ENG-2385 — the slides {@link namedPortraitRule} is asked about. */
+function portraitPositionsOf(requirements: CarouselSubjectRequirement[]): number[] {
+  return requirements.filter(takesPortraitForEvent).map((requirement) => requirement.position)
 }
 
 function emptyMatch(): CarouselImageMatchResult {
@@ -763,7 +824,7 @@ export async function matchCarouselImages(
     attribution?: CostAttribution
   } = {},
 ): Promise<CarouselImageMatchResult> {
-  const scored = await scoreCandidates(slides, candidates, options.fetchPhoto, representativeSlidesFor(options.representative, requirements), options.ownMaterial, options.attribution)
+  const scored = await scoreCandidates(slides, candidates, options.fetchPhoto, representativeSlidesFor(options.representative, requirements), options.ownMaterial, options.attribution, portraitPositionsOf(requirements))
   if (!scored.ok) {
     return { ...emptyMatch(), status: 'vision_unavailable', error: scored.error }
   }
@@ -844,7 +905,7 @@ export async function extendCarouselImageMatch(params: {
   const size = params.batchSize && params.batchSize > 0 ? params.batchSize : newCandidates.length
   const batches = Array.from({ length: Math.ceil(newCandidates.length / size) }, (_, index) => newCandidates.slice(index * size, (index + 1) * size))
   const representativeFor = representativeSlidesFor(params.representative, params.requirements)
-  const outcomes = await Promise.all(batches.map((batch) => scoreCandidates(params.slides, batch, params.fetchPhoto, representativeFor, params.ownMaterial, params.attribution)))
+  const outcomes = await Promise.all(batches.map((batch) => scoreCandidates(params.slides, batch, params.fetchPhoto, representativeFor, params.ownMaterial, params.attribution, portraitPositionsOf(params.requirements))))
   const succeeded = outcomes.filter((outcome): outcome is Extract<ScoreOutcome, { ok: true }> => outcome.ok)
   const failed = outcomes.filter((outcome): outcome is Extract<ScoreOutcome, { ok: false }> => !outcome.ok)
   if (succeeded.length === 0) {

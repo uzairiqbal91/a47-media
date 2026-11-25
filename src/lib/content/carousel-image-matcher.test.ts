@@ -101,3 +101,23 @@ describe('assignCarouselImages', () => {
     expect(assignCarouselImages(slides, candidates, scores, 0.5, sameAs).map((item) => item.candidateId)).toEqual(['court'])
   })
 })
+
+describe('ENG-2385 — a portrait standing in for an event photo', () => {
+  const portrait = (slidePosition: number, candidateId: string, totalScore: number): CarouselSlideImageScore => ({
+    ...score(slidePosition, candidateId, totalScore), reasonCodes: ['named_person_portrait'],
+  })
+
+  it('goes after any photo of the event, however well the portrait scores', () => {
+    const picked = assignCarouselImages([{ position: 1, headline: 'Award' }], candidates, [portrait(1, 'court', 0.95), score(1, 'protest', 0.6)])
+    expect(picked.map((entry) => [entry.candidateId, entry.totalScore])).toEqual([['protest', 0.6]])
+  })
+
+  it('fills the slide the one event photo was not enough for, with its own score on the record', () => {
+    const picked = assignCarouselImages(
+      [{ position: 1, headline: 'Award' }, { position: 2, headline: 'Award again' }],
+      candidates,
+      [portrait(1, 'court', 0.7), score(1, 'protest', 0.9), portrait(2, 'court', 0.7), score(2, 'protest', 0.8)],
+    )
+    expect(picked.map((entry) => [entry.slidePosition, entry.candidateId, entry.totalScore])).toEqual([[1, 'protest', 0.9], [2, 'court', 0.7]])
+  })
+})

@@ -355,6 +355,22 @@ describe('why each photo — the other slide kinds', () => {
     expect(reason.why).toContain('Picked because it shows the kind of thing the slide is about (not this exact event) and shows who or what the slide names.')
   })
 
+  it('ENG-2385: a portrait on a slide that mentions an event says it is a portrait, never the event', () => {
+    const slide = {
+      position: 1,
+      content_asset: {
+        asset_type: 'real_photo',
+        reason_code: 'web_search_relevant_image',
+        credit: 'Photo: example.com',
+        source_url: 'https://example.com/halzen',
+        reason_codes: ['web_photo_placed', 'exact_named_entity_match', 'strong_semantic_match', 'named_person_portrait'],
+      },
+    }
+    const [reason] = slidePhotoReasons(painted([slide]))
+    expect(reason.why).toContain('is a portrait of the person the slide names (not a photo of the event it mentions)')
+    expect(reason.why).not.toContain('from the same event')
+  })
+
   it('a photo supplied for the piece names no outlet and no checks it was never held to', () => {
     const slide = {
       position: 1,

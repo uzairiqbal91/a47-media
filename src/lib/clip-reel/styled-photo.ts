@@ -16,7 +16,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { MIN_IMAGE_MATCH_SCORE, matchCarouselImages, type CarouselImageCandidate, type CarouselImageMatchResult, type CarouselImageMatchSlide } from '@/lib/content/carousel-image-matcher'
 import { assignWithPhotoDesk, type CandidatePhotoMeasurement, type MeasuredCandidate } from '@/lib/content/carousel-photo-desk'
 import { runPhotoDeskSearch } from '@/lib/content/carousel-photo-desk-search'
-import { deriveCarouselSubjectRequirements } from '@/lib/content/carousel-subject-requirement'
+import { deriveCarouselSubjectRequirements, NAMED_PERSON_PORTRAIT } from '@/lib/content/carousel-subject-requirement'
 import { resolveSourceImageUrls } from '@/lib/content/source-image'
 import type { Source } from '@/lib/content/sources'
 
@@ -68,7 +68,8 @@ export function deskPick(params: {
   const ids = new Set(shown.map((c) => c.id))
   const eligible = params.match.scores.filter((s) => {
     const g = gate.get(`${s.slidePosition}:${s.candidateId}`)
-    return ids.has(s.candidateId) && (!g || g.passed) && s.totalScore >= MIN_IMAGE_MATCH_SCORE
+    // ENG-2385 — a portrait in place of an event's photo is the carousels' rule: a video page's photo is as it was.
+    return ids.has(s.candidateId) && (!g || g.passed) && s.totalScore >= MIN_IMAGE_MATCH_SCORE && !s.reasonCodes.includes(NAMED_PERSON_PORTRAIT)
   })
   const measurements = new Map<string, CandidatePhotoMeasurement>([...params.measured].map(([id, entry]) => [id, entry.measurement]))
   return assignWithPhotoDesk({
