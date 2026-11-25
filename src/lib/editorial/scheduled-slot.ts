@@ -18,6 +18,7 @@ import { STYLED_VIDEO_KIND, VIDEO_CAROUSEL_KIND } from '@/lib/content/agent-medi
 
 import { readAcceptedVideoCarousel } from './morning-slideshow-state'
 import { isAnswerable } from './outlet-trust'
+import { HELD_REASONS } from './types'
 
 /** The one platform a Today slot posts to (D1: Instagram only). The publish sweep posts with this. */
 export const ROUTINE_PLATFORM = 'instagram'
@@ -53,7 +54,7 @@ const ON_THEIR_WAY = new Set(['queued', 'making', 'made'])
 /** Not yet on their way: booked only while their slot is ahead. */
 const AHEAD_ONLY = new Set(['pending', 'scheduled'])
 const BOOKED_STATUSES = ['held', ...ON_THEIR_WAY, ...AHEAD_ONLY]
-const ITEM_SELECT = 'id, content_output_id, execution_status, slot_at, material, daily_plans!inner (timezone, status, plan_date)'
+const ITEM_SELECT = 'id, content_output_id, execution_status, held_reason, slot_at, material, daily_plans!inner (timezone, status, plan_date)'
 
 export interface ScheduledSlot {
   itemId: string
@@ -69,14 +70,16 @@ export interface ScheduledSlot {
 }
 
 type PlanJoin = { timezone: string | null; status: string | null; plan_date?: string | null }
-type ItemRow = { id: string; content_output_id: string | null; execution_status: string; slot_at: string | null; material: unknown; daily_plans: PlanJoin | PlanJoin[] }
+type ItemRow = { id: string; content_output_id: string | null; execution_status: string; held_reason?: string | null; slot_at: string | null; material: unknown; daily_plans: PlanJoin | PlanJoin[] }
 
 /** Whether this item still posts at (or after) its slot. PURE. */
-export function isBooked(item: { execution_status: string; slot_at: string | null }, plan: PlanJoin | null, now: Date): boolean {
+export function isBooked(item: { execution_status: string; held_reason?: string | null; slot_at: string | null }, plan: PlanJoin | null, now: Date): boolean {
   if (!item.slot_at || !plan || plan.status === 'cancelled') return false
   if (ON_THEIR_WAY.has(item.execution_status)) return true
   const ahead = Date.parse(item.slot_at) > now.getTime()
   if (item.execution_status === 'held') {
+    // ENG-2344 — nothing on the card releases this hold, so its slot never posts it: a person does.
+    if (item.held_reason === HELD_REASONS.captionHasBlank) return false
     return ahead || isAnswerable({ status: plan.status ?? '', plan_date: plan.plan_date ?? '', timezone: plan.timezone }, now)
   }
   return AHEAD_ONLY.has(item.execution_status) && ahead

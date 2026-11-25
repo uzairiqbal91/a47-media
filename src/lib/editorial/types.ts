@@ -634,6 +634,8 @@ export const HOLDS_AWAITING_APPROVAL: ReadonlySet<string> = new Set<string>([
  */
 export function isTakeBackable(item: { execution_status: string; held_reason?: string | null; approval_taken_back_at?: string | null }): boolean {
   if (item.approval_taken_back_at) return false
+  // ENG-2344 — nothing lifts this hold: a person publishes the finished piece, so there is nothing to take back.
+  if (item.held_reason === HELD_REASONS.captionHasBlank) return false
   if (item.execution_status === 'held') return !HOLDS_AWAITING_APPROVAL.has(item.held_reason ?? '')
   return item.execution_status === 'queued' || item.execution_status === 'making' || item.execution_status === 'made'
 }

@@ -39,22 +39,27 @@ export type CaptionBrief = {
 const INSTRUCTION_MAX = 2500
 const PAGE_TEXT_MAX = 1500
 
-/** From here a product page is its reviews, not its facts. */
-const REVIEWS_FROM = /\b(?:customer reviews?|(?:ratings?|reviews?) (?:and|&) (?:ratings?|reviews?)|write a review|based on \d[\d,]* reviews?|testimonials?|what (?:our )?(?:customers|people|others) (?:say|are saying)|verified (?:buyer|purchase|customer))\b/i
-const REVIEW_WORDS = /\breview(?:s|ed|ers?)?\b|\brat(?:ed|ings?)\b|\b(?:\d(?:\.\d)?|one|two|three|four|five)[- ]stars?\b|\b\d(?:\.\d)?\s*(?:\/\s*5|out of (?:5|five))\b|[★⭐]|\bcustomers? (?:say|love)/i
-/** A sentence someone is quoted as saying ("I wore them all day"). */
-const QUOTED_PERSON = /["“][^"”]{15,}["”]/g
+/** A rating or a customer's word: the short sentence that carries it goes. */
+const RATING = /\b\d(?:\.\d)?\s*(?:\/\s*5\b|out of (?:5|five)\b|[- ]?stars?\b)|\b(?:one|two|three|four|five)[- ]stars?\b|[★⭐]+|\b(?:top|highly|best)[- ]rated\b|\bbased on \d[\d,]* (?:reviews?|ratings?)\b|\bverified (?:buyer|purchase|customer)s?\b|\bcustomer reviews?\b|\b(?:customers?|reviewers?) (?:say|said|love|loved)\b/i
+/** A heading or a menu link: only the words go, never what comes after them. */
+const REVIEW_LINK = /\b(?:testimonials?|(?:read|write|see) (?:a |all |our |the )?reviews?|reviews? (?:and|&) ratings?|ratings? (?:and|&) reviews?|what (?:our )?customers (?:say|are saying))\b/gi
+/** A sentence a person is quoted as saying: their own words, or a name after them. Never 10" x 12". */
+const QUOTED_PERSON = /(?<=^|[\s(])["“](?=\p{L})([^"”]{15,200})["”](?=$|[\s.,)\-–—])(?=(\s*(?:[-–—]\s*\p{Lu}|said\b))?)/gu
+const FIRST_PERSON = /\b(?:I|I[’']m|I[’']ve|my|me|we|our)\b/
+/** A sentence no longer than this goes whole. A page without full stops is one long one, and keeps its facts. */
+const SHORT_SPAN = 160
 
 /**
- * What a product page says about the product: its text without reviews and ratings, which are not the
- * brand's facts. Read by the writer, by the check and as the words the brand gives.
+ * What a product page says about the product: its text without ratings and customers' words, which are not
+ * the brand's facts. Read by the writer, by the check and as the words the brand gives. When in doubt the
+ * text stays: it is fenced, and the models are told praise in it is no fact.
  */
 export function captionPageFacts(pageText: string | null | undefined): string {
-  const text = oneLine(pageText, PAGE_TEXT_MAX)
-  return (text.split(REVIEWS_FROM)[0] ?? '')
-    .replace(QUOTED_PERSON, ' ')
-    .split(/(?<=[.!?])\s+/)
-    .filter((sentence) => !REVIEW_WORDS.test(sentence))
+  return oneLine(pageText, PAGE_TEXT_MAX)
+    .replace(QUOTED_PERSON, (whole: string, said: string, by: string | undefined) => (by || FIRST_PERSON.test(said) ? ' ' : whole))
+    .replace(REVIEW_LINK, ' ')
+    .split(/(?<=[.!?])\s+|\s+[|•·]\s+/)
+    .map((span) => (!RATING.test(span) ? span : span.length <= SHORT_SPAN ? '' : span.replace(new RegExp(RATING.source, 'gi'), ' ')))
     .join(' ')
     .replace(/\s+/g, ' ')
     .trim()
@@ -134,24 +139,17 @@ function onlyListBreaks(own: string, brief: CaptionBrief): CaptionBreak[] {
 }
 
 /**
- * The never list is about the video too ("faces", "other people", "jump cuts"). In code only a phrase that
- * could be caption words counts: more than one word, or hyphenated ("must-have"), and nothing to see or
- * hear. The model's check reads the rest.
+ * The rules code can read. The never list is not one of them: it is also about what the video shows
+ * ("faces", "kitchen counter", "open window"), so the model's check reads it. Code bans the words the brief
+ * says never to say, and `checkPostCaption` the brand's own words to avoid.
  */
-const SEEN_OR_HEARD = /\b(?:faces?|hands?|feet|foot|fingers?|skin|hair|body|bodies|people|persons?|humans?|men|women|kids?|child(?:ren)?|bab(?:y|ies)|crowds?|models?|actors?|animals?|pets?|dogs?|cats?|shots?|cuts?|close-?ups?|camera|zooms?|transitions?|slow-?mo(?:tion)?|filters?|lights?|lighting|shadows?|backgrounds?|props?|rooms?|tables?|screens?|text|captions?|subtitles?|logos?|labels?|packag(?:es?|ing)|music|songs?|sounds?|voices?|voice-?overs?|speech|speaking|talking|dialogue|on-?camera|on-?screen|video|footage|stock)\b/i
-
-function couldBeSaid(item: string): boolean {
-  return /[\s-]/.test(item.trim()) && !SEEN_OR_HEARD.test(item)
-}
-
-/** The rules code can read. */
 export function codeBreaks(caption: string, brief: CaptionBrief): CaptionBreak[] {
   const breaks: CaptionBreak[] = []
   const own = ownCaptionWords(caption, brief)
   const blank = WRITER_BLANK.exec(own)?.[0] ?? captionPlaceholder(caption)
   if (blank) breaks.push({ problem: `It has a blank: "${blank}". Leave out what is not known.`, words: blank })
   const asked = comparable(brief.rules)
-  const banned = [...brief.avoid.filter(couldBeSaid), ...forbiddenPhrases(brief.instruction), ...forbiddenPhrases(brief.voice?.avoid)]
+  const banned = [...forbiddenPhrases(brief.instruction), ...forbiddenPhrases(brief.voice?.avoid)]
   for (const phrase of new Set(banned.map((item) => oneLine(item, 60)).filter(Boolean))) {
     // A phrase the caption was asked to say is not one it may not say.
     if (saysPhrase(asked, phrase) || !saysPhrase(own, phrase)) continue

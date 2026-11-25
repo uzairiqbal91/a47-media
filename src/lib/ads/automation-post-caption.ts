@@ -179,15 +179,19 @@ function tidy(text: string): string {
 
 /**
  * The caption ends on the ending line, once. A copy of it elsewhere is moved to the end: the whole
- * sentence, or the line without its full stop at the end of a line. Never words inside a sentence ("Shop."
- * is not in "Summer shopping").
+ * sentence (quoted or not), the line without its full stop at the end of a line, or after a dash there.
+ * Never words inside a sentence ("Shop." is not in "Summer shopping").
  */
 function withEnding(caption: string, ending: string | undefined): string {
   const line = ending?.trim()
   if (!line) return caption
   const bare = line.replace(/[.!?…\s]+$/, '') || line
   const starts = '(?<=^|\\n|[.!?…:][”"’)]?\\s|\\p{Extended_Pictographic}\\uFE0F?\\s)'
-  const copy = new RegExp(`${starts}${escaped(bare)}(?:[.!?…]+(?=\\s|$)|(?=\\s*(?:\\n|$)))`, 'giu')
+  const atLineEnd = '(?=\\s*(?:\\n|$))'
+  const copy = new RegExp(
+    `${starts}["“]?${escaped(bare)}(?:[.!?…]+["”]?[.!?…]*(?=\\s|$)|["”]?${atLineEnd})|\\s*(?:[–—]|\\s-)\\s*["“]?${escaped(bare)}[.!?…]*["”]?[.!?…]*${atLineEnd}`,
+    'giu',
+  )
   const body = tidy(caption.replace(copy, ' '))
   return body ? `${body}\n\n${line}` : line
 }

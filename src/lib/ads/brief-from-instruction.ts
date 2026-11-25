@@ -144,11 +144,19 @@ function quotedLines(instruction: string): Map<string, string> {
 }
 
 /** "Never say I picked these": the words after it, up to the end of the sentence. */
-const NEVER_SAY = /\b(?:never|do not|don['’]?t)\s+(?:ever\s+)?(?:say|write)\s*:?\s+([^.;:!?\n"“”]+)/gi
+const NEVER_SAY = /\b(?:never|do not|don['’]?t)\s+(?:ever\s+)?(?:say|write|mention)\s*:?\s+([^.;:!?\n"“”]+)/gi
 /** A description of what not to say, not the words ("never say anything about price"). */
 const NOT_WORDS = /^(?:any|anything|something|that|how|what|when|where|why|if|it|more|things?|say|write|use)\b/i
 /** `Never say "cheap", say "good value"`: from here on it is what to say instead. */
 const SAY_INSTEAD = /(?:[,;]|\s[-–—]\s|\bbut\b)\s*(?:but\s+)?(?:just|only|say|use|write|try|call it|go with|rather)\b|\binstead\b/i
+
+/** "cheap, bargain, or deal" is three phrases. After a comma that starts a new clause there is nothing to ban. */
+function listed(clause: string): string[] {
+  const parts = clause.split(/\s*,\s*(?:or\s+|nor\s+|and\s+)?|\s+(?:or|nor)\s+/i).map((part) => part.replace(/\s+/g, ' ').replace(/\s+(?:ever|again|please|at all)$/i, '').trim())
+  const list = /,\s*(?:or|nor|and)\s|\s(?:or|nor)\s/i.test(clause) || parts.every((part) => part.split(' ').length <= 2)
+  return (list ? parts : parts.slice(0, 1))
+    .filter((part) => part && part.split(' ').length <= 5 && !NOT_WORDS.test(part) && !/^(?:ever|again|please|at all)$/i.test(part))
+}
 
 /** ENG-2344: phrases the text says never to say, quoted or after "Never say", as written. */
 export function forbiddenPhrases(text: string | null | undefined): string[] {
@@ -156,10 +164,7 @@ export function forbiddenPhrases(text: string | null | undefined): string[] {
   const quoted = quotes(value)
     .filter((quote) => quote.forbidden && quote.key && !SAY_INSTEAD.test(quote.sentence.slice(lastIndex(quote.sentence, FORBIDS))))
     .map((quote) => quote.text)
-  // Only the first clause: after its comma it is how often, or what to say instead.
-  const said = [...value.matchAll(NEVER_SAY)].flatMap((match) => match[1].split(/,|\s[-–—]\s|\bbut\b|\binstead\b/i)[0].split(/ or /i))
-    .map((part) => part.replace(/\s+/g, ' ').replace(/ (?:ever|again|please|at all)$/i, '').trim())
-    .filter((part) => part && part.split(' ').length <= 5 && !NOT_WORDS.test(part))
+  const said = [...value.matchAll(NEVER_SAY)].flatMap((match) => listed(match[1].split(SAY_INSTEAD)[0] ?? ''))
   return [...new Set([...quoted, ...said])]
 }
 

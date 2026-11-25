@@ -224,6 +224,11 @@ describe('ENG-2344 the caption follows its brief', () => {
     expect(ending('Come home.', 'A sofa. Come home. Softly.')).toBe('A sofa. Softly.\n\nCome home.')
     expect(ending('Come home.', 'A sofa.\n\ncome home\n\nSoftly.')).toBe('A sofa.\n\nSoftly.\n\nCome home.')
     expect(ending('Come home.', 'A sofa. Come home')).toBe('A sofa.\n\nCome home.')
+    // After a dash at the end, or in quotes: said once too.
+    expect(ending('Come home.', 'A sofa for the evening — come home.')).toBe('A sofa for the evening\n\nCome home.')
+    expect(ending('Come home.', 'A sofa for the evening. “Come home.”')).toBe('A sofa for the evening.\n\nCome home.')
+    expect(ending('Come home.', 'A sofa.\n\n"Come home"')).toBe('A sofa.\n\nCome home.')
+    expect(ending('Come home.', 'A sofa — come home to it.')).toBe('A sofa — come home to it.\n\nCome home.')
   })
 
   it('a rating is never the brand\'s fact, and the page is fenced in the writer\'s prompt', async () => {

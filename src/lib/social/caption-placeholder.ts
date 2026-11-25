@@ -3,60 +3,48 @@
  *
  * Brackets on their own are not a blank. Real captions carry times ("[12:57]"), citations ("[Edoxi,
  * October 5, 2026]"), headings ("[Full story here]"), and in news quotes an editor's own words ("[the
- * company]"). A bracket is a blank only when its words name a thing to fill in. Client-safe: no imports.
+ * company]"). A bracket is a blank only when it reads as an instruction to fill something in. A short title
+ * ("[Launch day]") or a noun with its number ("[Size 8]") is not. Client-safe: no imports.
  */
 
-const BRACKETED = /\[([^[\]{}<>\n]{1,60})\]|\{([^{}\n]{1,60})\}|<+([^<>\n]{1,60})>+/g
-/** A template's own slot. Nobody writes one by hand, whatever is inside. */
-const TEMPLATE = /\{\{[^{}\n]{0,60}\}\}/
+const SQUARE_OR_ANGLE = /\[([^[\]{}<>\n]{1,60})\]|<+([^<>\n]{1,60})>+/g
+/** A template's own slot: "{{price}}", "{product name}". Nobody writes one by hand. */
+const CURLY = /\{\{[^{}\n]{0,60}\}\}|\{(?=[^{}\n]*\p{L})[^{}\n]{1,60}\}/u
 const UNBRACKETED = /\blorem ipsum\b|\binsert (?:[\w’'-]+ ){1,4}here\b/i
-const TBD = /\bTBD\b/
-const SLOT_START = /^(?:insert|placeholder|todo|tbd|tbc|xx+)\b/i
-/** "Add your price", "enter brand name": a slot only when what is asked for is one ("Enter now" is not). */
-const ASKS = /^(?:add|enter|fill in|your|my|write|choose|select)\s+/i
-/** The last word names something missing, whatever comes before it ("this week’s stems", "the stem names"). */
-const STRONG = /(?:^|\s)(?:names?|stems?|ingredients?|flavou?rs?|scents?|placeholder|(?:not|never) (?:provided|given|known|listed|available)|to be (?:confirmed|decided|added)|(?:names?|titles?|links?|urls?|text|copy|captions?|prices?|dates?|handles?|hashtags?|products?|brands?|address|city|details|emojis?) here)$/i
-/** The last word names something missing only on its own or after a word that says whose ("product price"). "Oil price" does not. */
-const WEAK = /^(.*?)(?:titles?|prices?|dates?|day|time|city|location|address|handle|username|url|link|number|amount|percentage|brand|product|company|flowers?|colou?rs?|materials?|sizes?|details?|benefits?|features?|facts?|phrase|line|body|caption|headline|hook|cta|call to action|hashtags?|emojis?|text|copy|words?|topic|blank)$/i
-const WHOSE = /^(?:(?:product|brand|company|business|store|shop|client|customer|item|event|launch|release|sale|retail|unit|ticket|contact|phone|website|web|page|profile|social|instagram|ig|account|stem|flower|colou?r|main|key|anchor|small|supporting|post|video|reel|campaign|collection)\s+)*$/i
-/** "New colours", "More details": on their own these words are a heading, not a blank. */
-const ONLY_WITH_WHOSE = /^(?:day|details|time|facts|words|features|sizes)$/i
-/** "[nama produk]", "[nombre del producto]", "[اسم المنتج]": the same blank in the languages brands write in. */
-const OTHER_LANGUAGES = /^(?:nama|harga|tarikh|masukkan|nombre (?:del?|de la)|nom (?:du|de)|nome (?:do|da|del)|اسم|أدخل|ادخل)(?:\s|$)/i
-const TIME = /^\d{1,2}:\d{2}(?::\d{2})?$/
+/** "Venue TBD" is an announcement. A line that is only "TBD" is a blank. */
+const TBD_LINE = /^[ \t]*TBD[.!]?[ \t]*$/m
+
+/** Reads as an instruction to the writer, whatever it asks for. */
+const INSTRUCTION = /^(?:insert|describe|placeholder|todo|xx+)\b|\b(?:tbd|tbc)\b|^(?:name|title|price|date|type) of\b|^(?:price|cost|amount) in \S+$|\b(?:not|never) (?:provided|given|known|listed|available)$|\bto be (?:confirmed|decided|added)$|^nama(?: \S+)?$|^(?:harga|tarikh) produk$|^masukkan\b|^nombre (?:del?|de la)\b|^nom (?:du|de)\b|^(?:اسم|أدخل|ادخل)(?:\s|$)/i
+/** Ends on what is missing, whatever comes before it: "[stem names]", "[the stem names]", "[Stem 1]". */
+const NAMES = /(?:^|\s)(?:names?|stems?)$|(?:^|\s)(?:names?|links?|urls?|text|copy|caption|price|date|handle|hashtags?|product|brand|address|city) here$/i
+const NOUN = '(?:title|price|date|day|time|city|location|address|handle|username|url|link|number|amount|percentage|brand|product|company|flowers?|colou?rs?|ingredients?|flavou?rs?|scents?|materials?|size|details?|benefits?|features?|fact|phrase|headline|hook|cta|caption|hashtags?|emoji|text|copy|topic|blank)'
+/** "[your price]", "[this week’s flowers]": somebody's, and not said. */
+const WHOSE_NOUN = new RegExp(`^(?:your|.*\\p{L}[’']s)\\s(?:\\S+\\s)?${NOUN}$`, 'iu')
+/** "[price]", "[product price]". In lower case only: "[Launch day]" and "[Price]" are headings. */
+const LOWER_NOUN = new RegExp(`^(?:(?:product|brand|company|store|shop|customer|client|item|event|launch|ticket|contact|website|profile|main|key)\\s)*${NOUN}$`)
+const SNAKE = /^[a-z0-9]+(?:_[a-z0-9]+)+$/i
 const CITATION = /\b(?:19|20)\d{2}\b/
 
-/** "stem_names", "productName." and "Stem 1" as plain words. */
-function plain(inner: string): string {
-  return inner
-    .replace(/([a-z])([A-Z])/g, '$1 $2')
-    .replace(/[_\s]+/g, ' ')
-    .replace(/^[\s.,;:!?…*#"'“”‘’-]+|[\s.,;:!?…*"'“”‘’-]+$/g, '')
-    .replace(/\s*#?\d{1,2}$/, '')
-    .trim()
-}
-
 function isSlot(inner: string): boolean {
-  if (TIME.test(inner.trim()) || CITATION.test(inner)) return false
-  const words = plain(inner)
+  const text = inner.trim()
+  if (SNAKE.test(text)) return /\p{L}/u.test(text)
+  if (CITATION.test(text)) return false
+  const words = text.replace(/\s+/g, ' ').replace(/^[\s.,;:!?…*#"'“”‘’-]+|[\s.,;:!?…*"'“”‘’-]+$/g, '')
   if (!words || words.split(' ').length > 6) return false
-  if (SLOT_START.test(words) || OTHER_LANGUAGES.test(words) || STRONG.test(words)) return true
-  const wanted = words.replace(ASKS, '')
-  if (wanted === words && ONLY_WITH_WHOSE.test(words)) return false
-  const weak = WEAK.exec(wanted)
-  return weak !== null && WHOSE.test(weak[1])
+  return INSTRUCTION.test(words) || NAMES.test(words.replace(/\s+\d{1,2}$/, '')) || WHOSE_NOUN.test(words) || LOWER_NOUN.test(words)
 }
 
 /** The blank, as the caption shows it, or null when every word is filled in. */
 export function captionPlaceholder(caption: string): string | null {
-  const template = TEMPLATE.exec(caption)?.[0]
-  if (template) return template
-  for (const match of caption.matchAll(BRACKETED)) {
+  const curly = CURLY.exec(caption)?.[0]
+  if (curly) return curly
+  for (const match of caption.matchAll(SQUARE_OR_ANGLE)) {
     // "[read more](https://…)" is a link, not a blank.
     if (match[0].startsWith('[') && caption[match.index + match[0].length] === '(') continue
-    if (isSlot(match[1] ?? match[2] ?? match[3] ?? '')) return match[0]
+    if (isSlot(match[1] ?? match[2] ?? '')) return match[0]
   }
-  return UNBRACKETED.exec(caption)?.[0] ?? TBD.exec(caption)?.[0] ?? null
+  return UNBRACKETED.exec(caption)?.[0] ?? TBD_LINE.exec(caption)?.[0].trim() ?? null
 }
 
 /** Said when a post's caption still has a blank. Nothing is posted until the caption is finished. */

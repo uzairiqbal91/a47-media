@@ -9,7 +9,6 @@ describe('ENG-2344 captionPlaceholder', () => {
     // The old writer, on the live Stem & Sunday instruction.
     ['This week’s Sunday Bouquet is filled with [stems].', '[stems]'],
     ['This week’s Sunday Bouquet: [stems not provided].', '[stems not provided]'],
-    ['[Anchor phrase] You know the spiral.', '[Anchor phrase]'],
     // Review of c8fe6a884: each of these passed. Every one is the only blank in its caption.
     ['Meet {{product_name}}.', '{{product_name}}'],
     ['Meet {{ x }}.', '{{ x }}'],
@@ -20,7 +19,12 @@ describe('ENG-2344 captionPlaceholder', () => {
     ['With [the stem names].', '[the stem names]'],
     ['With [Stem 1] and [Stem 2].', '[Stem 1]'],
     ['With [stem names.]', '[stem names.]'],
-    ['Opens at TBD.', 'TBD'],
+    ['Opens:\nTBD', 'TBD'],
+    ['Colour [colour TBC].', '[colour TBC]'],
+    ['With [this week’s flowers].', '[this week’s flowers]'],
+    ['In [describe the colour].', '[describe the colour]'],
+    ['Only [price in RM].', '[price in RM]'],
+    ['Meet [name of product].', '[name of product]'],
     ['Beli [nama produk] hari ini.', '[nama produk]'],
     ['Now in <colour>.', '<colour>'],
     ['Find us at [insert address].', '[insert address]'],
@@ -53,6 +57,17 @@ describe('ENG-2344 captionPlaceholder', () => {
     '[New colours] are in.',
     '[Your turn] Tell us below.',
     '[Enter now] [Add to cart] [More details] [Details]',
+    // Re-review of d37755693: these were refused.
+    '[Size 8]',
+    '[Number 1] seller',
+    '[Fact 1] Linen creases.',
+    '[New flavours]',
+    '[3 ingredients]',
+    '[Event details]',
+    '[Launch day]',
+    '[Harga runtuh]',
+    'Venue TBD, doors at 7.',
+    '[Price] RM 30 [Date] 5 October',
   ])('not a blank: %s', (caption) => {
     expect(captionPlaceholder(caption)).toBeNull()
   })
