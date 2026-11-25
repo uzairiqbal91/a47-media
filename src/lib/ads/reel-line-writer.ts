@@ -14,6 +14,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { AD_HOOK_MAX_CHARS, AD_HOOK_MAX_WORDS, checkAdHook, type AdHookVoice } from '@/lib/ads/ad-hook-writer'
 import { AD_VIDEO_TEMPLATES, REEL_DEFAULT_LINES, adReelLines } from '@/lib/ads/ad-templates'
+import { isWriterDirection } from '@/lib/ads/brief-from-instruction'
 import { extractFirstJsonObject } from '@/lib/ai/extract-json-object'
 import { callOpenRouter } from '@/lib/ai/openrouter'
 import { CAPTION_FIT_MODEL, NO_REASONING } from '@/lib/ai/text-models'
@@ -90,7 +91,7 @@ const JOBS: Record<ReelLineKey, string> = {
 
 export function reelLineSystemPrompt(): string {
   return [
-    'You write the on-screen lines of a short vertical Reel for the brand below. The operator\'s instruction says what the Reel shows and how it should read.',
+    'You write the on-screen lines of a short vertical Reel for the brand below. The operator\'s instruction is a brief: it says what the Reel shows and how it should read. Never copy a direction onto the screen ("End with a send line and a question.", "Write the caption"). Only a line the instruction quotes, or gives after "End with:" / "Send line:", may be used word for word.',
     'Write each line for this product and these shots. A line that would fit another brand is wrong: no "you need to see this", "wait for it", "watch till the end", "look closer".',
     'Rules:',
     `- At most ${AD_HOOK_MAX_WORDS} words and ${AD_HOOK_MAX_CHARS} characters each, one line. No hashtags, emoji, quotation marks or links.`,
@@ -168,6 +169,7 @@ export function checkReelLine(
   const line = checkAdHook(raw, request)
   if (!line) return { problem: `${key}: it was empty, longer than ${AD_HOOK_MAX_WORDS} words or ${AD_HOOK_MAX_CHARS} characters, or had a number, claim, emoji, hashtag or quote.` }
   const said = comparable(line)
+  if (isWriterDirection(line)) return { problem: `${key}: "${line}" copies a direction from the instruction.` }
   if (STOCK_LINES.has(said) || GENERAL_LINE.test(line)) return { problem: `${key}: "${line}" would fit any brand.` }
   if (others.some((other) => comparable(other) === said)) return { problem: `${key}: "${line}" repeats another line.` }
   if (key === 'hook' && request.recentHooks.some((hook) => comparable(hook) === said)) {

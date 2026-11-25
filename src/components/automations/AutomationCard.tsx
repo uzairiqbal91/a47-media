@@ -23,8 +23,9 @@ export function AutomationCard({ automation, onToggle, onDelete, onEdit, onRunNo
   const isActive = automation.status === 'active'
   const instruction = automation.selection_criteria?.instruction?.trim()
   const makesAd = automation.output_type === 'ad'
-  const didNotStart = Boolean(automation.last_run_note?.startsWith('This ad did not run'))
-  const failedLine = makesAd && automation.last_run_note && !didNotStart ? automation.last_run_note : null
+  const skipNote = automation.last_run_note?.trim() || null
+  const didNotStart = Boolean(skipNote && /^(This ad did not run|This post did not run)/.test(skipNote))
+  const failedLine = skipNote && !didNotStart ? skipNote : null
   const waitingUntil = isActive && automation.ad_wait_next_at && !didNotStart
     ? new Date(automation.ad_wait_next_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
     : null
@@ -135,11 +136,11 @@ export function AutomationCard({ automation, onToggle, onDelete, onEdit, onRunNo
         </p>
 
         {/* ENG-2243: an ad run waiting for a free video slot, or why the last one did not start */}
-        {makesAd && (waitingUntil || didNotStart) && (
+        {(waitingUntil || didNotStart) && (
           <p className="mt-3 rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">
             {waitingUntil
               ? `Waiting for a free video slot. Tries again at ${waitingUntil}.`
-              : automation.last_run_note}
+              : skipNote}
           </p>
         )}
       </div>

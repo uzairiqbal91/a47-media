@@ -74,8 +74,13 @@ function centsFrom(text: string | undefined): number {
 }
 
 /** Quote, then start with the quoted cents, as an automation run does (it already holds the cents). */
-async function run(read: InstructionBriefResult | null, input: { mode?: 'reel'; instruction?: string; fromChat?: boolean }) {
+async function run(
+  read: InstructionBriefResult | null,
+  input: { mode?: 'reel'; instruction?: string; fromChat?: boolean },
+  over: Partial<MakeAdDeps> = {},
+) {
   const h = harness(read)
+  Object.assign(h.deps, over)
   const quoted = await makeAd('publisher', { productUrl: PRODUCT_URL, ...input }, h.deps)
   const quoteRef = /quoteRef: ([0-9a-f]+)\./.exec(quoted.text ?? '')?.[1]
   const started = await makeAd('publisher', {
@@ -129,8 +134,9 @@ describe('ENG-2158 make_ad follows an automation instruction', () => {
   })
 
   it('an instruction that could not be read starts the ad exactly as before', async () => {
-    const failedRead = await run({ ok: false, reason: 'timeout' }, { mode: 'reel', instruction: INSTRUCTION })
-    const plain = await run(null, { mode: 'reel' })
+    const noLines = { writeReelLines: async () => ({}) }
+    const failedRead = await run({ ok: false, reason: 'timeout' }, { mode: 'reel', instruction: INSTRUCTION }, noLines)
+    const plain = await run(null, { mode: 'reel' }, noLines)
     // Once per make_ad call: the quote and the start. An automation run makes only the start.
     expect(failedRead.readInstruction).toHaveBeenCalledTimes(2)
     expect(plain.readInstruction).not.toHaveBeenCalled()
@@ -266,6 +272,17 @@ describe('ENG-2341 an automation\'s Reel shows its own lines', () => {
     const { writeReelLines, beats } = await reel(null, {}, { fromChat: true })
     expect(writeReelLines).not.toHaveBeenCalled()
     expect(beats[0]).toBe('Wait, you need to see this.')
+  })
+
+  it('ENG-2351: a writer direction is not burned as the send line or caption ending', async () => {
+    const direction = 'End with a send line and a question.'
+    const { beats } = await reel(
+      brief({ send: direction, caption: { rules: 'One line.', ending: direction } }),
+      { writeReelLines: async () => WRITTEN },
+      { instruction: `Tiny characters on a desk. ${direction}` },
+    )
+    expect(beats.join('\n')).not.toContain(direction)
+    expect(beats.at(-1)).toBe(WRITTEN.send)
   })
 })
 

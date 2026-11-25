@@ -8,57 +8,57 @@ import type { Automation } from '@/types/database'
 /**
  * Get the current hour (0-23) in a given IANA timezone.
  */
-function getCurrentHourInTimezone(timezone: string): number {
+function getCurrentHourInTimezone(timezone: string, now: Date): number {
   try {
     const formatter = new Intl.DateTimeFormat('en-US', {
       hour: 'numeric',
       hour12: false,
       timeZone: timezone,
     })
-    const parts = formatter.formatToParts(new Date())
+    const parts = formatter.formatToParts(now)
     const hourPart = parts.find(p => p.type === 'hour')
     return parseInt(hourPart?.value || '0', 10)
   } catch {
     // Fallback to UTC if timezone is invalid
     console.warn(`[Scheduler] Invalid timezone "${timezone}", falling back to UTC`)
-    return new Date().getUTCHours()
+    return now.getUTCHours()
   }
 }
 
 /**
  * Get the current day of week (0=Sunday, 6=Saturday) in a given IANA timezone.
  */
-function getCurrentDayInTimezone(timezone: string): number {
+function getCurrentDayInTimezone(timezone: string, now: Date): number {
   try {
     const formatter = new Intl.DateTimeFormat('en-US', {
       weekday: 'short',
       timeZone: timezone,
     })
-    const dayStr = formatter.format(new Date())
+    const dayStr = formatter.format(now)
     const dayMap: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }
     return dayMap[dayStr] ?? 0
   } catch {
     console.warn(`[Scheduler] Invalid timezone "${timezone}", falling back to UTC`)
-    return new Date().getUTCDay()
+    return now.getUTCDay()
   }
 }
 
 /**
  * Get the current minute (0-59) in a given IANA timezone.
  */
-function getCurrentMinuteInTimezone(timezone: string): number {
+function getCurrentMinuteInTimezone(timezone: string, now: Date): number {
   try {
     const formatter = new Intl.DateTimeFormat('en-US', {
       minute: 'numeric',
       timeZone: timezone,
     })
-    const parts = formatter.formatToParts(new Date())
+    const parts = formatter.formatToParts(now)
     const minutePart = parts.find(p => p.type === 'minute')
     return parseInt(minutePart?.value || '0', 10)
   } catch {
     // Fallback to UTC if timezone is invalid
     console.warn(`[Scheduler] Invalid timezone "${timezone}", falling back to UTC`)
-    return new Date().getUTCMinutes()
+    return now.getUTCMinutes()
   }
 }
 
@@ -70,7 +70,8 @@ function getCurrentMinuteInTimezone(timezone: string): number {
  *            AND last_run_at is NULL or > 23 hours ago
  */
 export async function getDueAutomations(
-  client: SupabaseClient
+  client: SupabaseClient,
+  now: Date = new Date(),
 ): Promise<Automation[]> {
   // An ARCHIVED workspace never runs, whatever an automation's own status says. The DB trigger
   // (20260830_01) pauses these at the moment of archiving, but it fires only on that TRANSITION —
@@ -98,7 +99,6 @@ export async function getDueAutomations(
     return []
   }
 
-  const now = new Date()
   const oneHourAgo = new Date(now.getTime() - 60 * 60 * 1000)
   const twentyThreeHoursAgo = new Date(now.getTime() - 23 * 60 * 60 * 1000)
 
@@ -120,8 +120,9 @@ export async function getDueAutomations(
       }
 
       const [scheduledHour, scheduledMinute] = automation.schedule_time.split(':').map(Number)
-      const currentHourInTz = getCurrentHourInTimezone(automation.timezone || 'UTC')
-      const currentMinuteInTz = getCurrentMinuteInTimezone(automation.timezone || 'UTC')
+      const timezone = automation.timezone || 'UTC'
+      const currentHourInTz = getCurrentHourInTimezone(timezone, now)
+      const currentMinuteInTz = getCurrentMinuteInTimezone(timezone, now)
 
       // Run if current hour matches AND current minute >= scheduled minute
       // This allows a 5-minute window (e.g., 03:30 automation runs between 03:30-03:34)
@@ -137,15 +138,16 @@ export async function getDueAutomations(
         return false
       }
 
-      const currentDayInTz = getCurrentDayInTimezone(automation.timezone || 'UTC')
+      const timezone = automation.timezone || 'UTC'
+      const currentDayInTz = getCurrentDayInTimezone(timezone, now)
       if (!automation.schedule_days.includes(currentDayInTz)) {
         return false
       }
 
       // Check time match (same logic as daily)
       const [scheduledHour, scheduledMinute] = automation.schedule_time.split(':').map(Number)
-      const currentHourInTz = getCurrentHourInTimezone(automation.timezone || 'UTC')
-      const currentMinuteInTz = getCurrentMinuteInTimezone(automation.timezone || 'UTC')
+      const currentHourInTz = getCurrentHourInTimezone(timezone, now)
+      const currentMinuteInTz = getCurrentMinuteInTimezone(timezone, now)
       return currentHourInTz === scheduledHour && currentMinuteInTz >= scheduledMinute
     }
 

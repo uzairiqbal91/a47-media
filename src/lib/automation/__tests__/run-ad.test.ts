@@ -25,6 +25,8 @@ import {
   adBrandLockedMessage,
   assessAdUsage,
   executeAdAutomation,
+  OWNER_CANNOT_GENERATE_MESSAGE,
+  pauseRefusedAutomation,
   refuseAdAutomation,
 } from '@/lib/automation/run-ad'
 
@@ -396,6 +398,20 @@ describe('ad automation run', () => {
       await expect(run(client, makeAd)).resolves.toEqual({ ok: false, message: AD_BRAND_REFUSED_MESSAGE })
       expect(makeAd).not.toHaveBeenCalled()
       expect(updates[0]).toMatchObject({ status: 'paused' })
+    })
+
+    it('ENG-2351: a paused skip writes the reason on the automation card', async () => {
+      const { client, updates } = store()
+      await pauseRefusedAutomation(client as never, {
+        automationId: AUTO,
+        ownerUserId: USER,
+        name: 'Morning ad',
+        message: OWNER_CANNOT_GENERATE_MESSAGE,
+      })
+      expect(updates).toEqual([
+        expect.objectContaining({ status: 'paused' }),
+        { last_run_note: OWNER_CANNOT_GENERATE_MESSAGE },
+      ])
     })
 
     it('does not pause when the brand could not be read, or the check throws', async () => {
