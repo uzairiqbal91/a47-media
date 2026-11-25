@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/lib/automation/authorize-automation', () => ({ authorizeAutomationById: vi.fn() }))
-vi.mock('@/lib/workspace/mc-capability-gates', () => ({ assertCanGenerate: vi.fn(async () => null) }))
+vi.mock('@/lib/workspace/mc-capability-gates', () => ({
+  assertCanGenerate: vi.fn(async () => null),
+  ACCESS_CHECK_UNAVAILABLE_MESSAGE: 'try again',
+}))
 vi.mock('@/lib/supabase/server', () => ({ createServiceClient: vi.fn(async () => ({})) }))
 
 import { automationNothingNewSummary, automationStopReason } from '@/lib/agent/automation-finish-line'
@@ -374,25 +377,29 @@ describe('ENG-2094 a post automation needs a House Lens', () => {
 
 describe('ENG-2377 who a run belongs to', () => {
   const OWNER = '33333333-3333-4333-8333-333333333333'
-  const client = { from: vi.fn(() => { throw new Error('nothing may be read or claimed') }) }
-  const owned = (ownerUserId: string) => vi.mocked(authorizeAutomationById).mockResolvedValueOnce({
-    ok: true, client, ownerUserId, workspaceId: WS, via: 'staff',
-  } as never)
+  const service = (workspace: { data: unknown; error: unknown }) => ({
+    from: vi.fn((table: string) => {
+      if (table !== 'client_workspaces') throw new Error('nothing else may be read or claimed')
+      const query = { select: () => query, eq: () => query, maybeSingle: async () => workspace }
+      return query
+    }),
+  })
+  const prepare = (client: unknown) => {
+    vi.mocked(authorizeAutomationById).mockResolvedValueOnce({ ok: true, client, ownerUserId: OWNER, workspaceId: WS, via: 'staff' } as never)
+    return prepareAutomationRun({ userId: USER, automationId: AUTO, workspaceId: WS })
+  }
 
   it.each([
-    [403, 403, 'owner_review_only'],
-    [503, 503, undefined],
-  ])('Run now on another person\'s automation refuses when that owner check answers %s', async (status, expected, reason) => {
-    owned(OWNER)
-    vi.mocked(assertCanGenerate)
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(new Response('{}', { status }) as never)
-    const prepared = await prepareAutomationRun({ userId: USER, automationId: AUTO, workspaceId: WS })
+    ['is review-only', { data: { created_by: USER, billing_publisher_id: USER }, error: null }, 403, 403, 'owner_review_only'],
+    ['could not be checked', { data: { created_by: USER, billing_publisher_id: null }, error: null }, 503, 503, undefined],
+    ['has a workspace that could not be read', { data: null, error: { message: 'down' } }, 0, 503, undefined],
+  ])('Run now is refused when the owner %s', async (_name, workspace, denial, status, reason) => {
+    vi.mocked(assertCanGenerate).mockResolvedValueOnce(null)
+    if (denial) vi.mocked(assertCanGenerate).mockResolvedValueOnce(new Response('{}', { status: denial }) as never)
+    const prepared = await prepare(service(workspace))
     expect(prepared.ok).toBe(false)
     if (prepared.ok) return
-    expect(prepared.response.status).toBe(expected)
+    expect(prepared.response.status).toBe(status)
     expect((await prepared.response.json()).reason).toBe(reason)
-    expect(vi.mocked(assertCanGenerate).mock.calls.map((call) => call[1])).toEqual([USER, OWNER])
-    expect(client.from).not.toHaveBeenCalled()
   })
 })

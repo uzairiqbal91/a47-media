@@ -35,7 +35,7 @@ import {
   waitForVideoSlot,
 } from '@/lib/automation/run-ad'
 import { findWorkspaceMasterLensId, NO_HOUSE_LENS_MESSAGE } from '@/lib/lens/approved-lens'
-import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
+import { ownerMayRun } from '@/lib/automation/owner-may-run'
 
 // 300: the per-run wall-clock cap is sized well under this, so the cron's sequential loop over
 // multiple due automations makes progress within one function invocation.
@@ -115,18 +115,17 @@ export async function GET(request: NextRequest) {
         break
       }
 
-      // ENG-2377: the owner must still be allowed to generate, the same check as creating and Run now. A
-      // review-only person's row never runs. Read BEFORE the claim: a failed read runs nothing and leaves
-      // the row for the next minute.
+      // ENG-2377: the owner must still be allowed to make content in this workspace. Read BEFORE the claim:
+      // a failed read runs nothing and leaves the row for the next minute.
       let ownerRefused = false
-      if (takesATurn) {
-        const denial = await assertCanGenerate(client, automation.publisher_id)
-        if (denial && denial.status !== 403) {
+      if (takesATurn && workspaceId) {
+        const allowed = await ownerMayRun(client, automation.publisher_id, workspaceId)
+        if (allowed === 'unreadable') {
           console.warn(`[AutomationExecute] Owner access unreadable for automation ${automation.id}; retrying next tick`)
           results.push({ automationId: automation.id, ok: false, reason: 'owner_access_unreadable' })
           continue
         }
-        ownerRefused = denial !== null
+        ownerRefused = allowed === 'review_only'
       }
 
       // ENG-2094: a post needs the workspace's House Lens. Read it BEFORE the claim: a failed read

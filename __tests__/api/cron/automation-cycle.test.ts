@@ -7,7 +7,7 @@ import { NextRequest } from 'next/server'
 
 const due = vi.hoisted(() => ({ rows: [] as Array<Record<string, unknown>> }))
 const lens = vi.hoisted(() => ({ result: { ok: true, lensId: 'lens-1', lensName: 'Master' } as Record<string, unknown> }))
-const access = vi.hoisted(() => ({ denial: null as Response | null }))
+const access = vi.hoisted(() => ({ answer: 'yes' }))
 const ads = vi.hoisted(() => ({
   usage: { ok: false, pause: true, kind: 'out_of_usage', message: 'out', billing: {} } as Record<string, unknown>,
   started: { ok: false, message: 'no' } as Record<string, unknown>,
@@ -31,7 +31,7 @@ vi.mock('@/lib/automation/run-ad', () => ({
   retryWaitingAdAutomations: vi.fn(async () => []),
   waitForVideoSlot: vi.fn(async () => ({ waiting: true, nextAt: '2026-11-22T09:03:00.000Z', message: 'waiting' })),
 }))
-vi.mock('@/lib/workspace/mc-capability-gates', () => ({ assertCanGenerate: vi.fn(async () => access.denial) }))
+vi.mock('@/lib/automation/owner-may-run', () => ({ ownerMayRun: vi.fn(async () => access.answer) }))
 vi.mock('@/lib/lens/approved-lens', () => ({
   findWorkspaceMasterLensId: vi.fn(async () => lens.result),
   NO_HOUSE_LENS_MESSAGE: 'This workspace has no House Lens yet. Finish Brand Setup first.',
@@ -47,7 +47,7 @@ import {
   waitForVideoSlot,
 } from '@/lib/automation/run-ad'
 import { runWorkspaceAgentTurn } from '@/lib/automation/agent-runner'
-import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
+import { ownerMayRun } from '@/lib/automation/owner-may-run'
 import { findWorkspaceMasterLensId } from '@/lib/lens/approved-lens'
 import { GET } from '@/app/api/cron/automation/route'
 
@@ -98,7 +98,7 @@ beforeEach(() => {
   vi.spyOn(Date, 'now').mockReturnValue(1_000)
   ads.usage = { ok: false, pause: true, kind: 'out_of_usage', message: 'out', billing: {} }
   ads.started = { ok: false, message: 'no' }
-  access.denial = null
+  access.answer = 'yes'
   lens.result = { ok: true, lensId: 'lens-1', lensName: 'Master' }
   const svc = client()
   vi.mocked(createServiceClient).mockResolvedValue(svc.value)
@@ -292,10 +292,10 @@ describe('automation cron cycle', () => {
       const svc = client()
       vi.mocked(createServiceClient).mockResolvedValue(svc.value)
       due.rows = [row()]
-      access.denial = new Response(null, { status: 403 })
+      access.answer = 'review_only'
       const res = await send()
       await expect(res.json()).resolves.toMatchObject({ results: [{ automationId: AUTO, ok: false, reason: 'owner_review_only' }] })
-      expect(assertCanGenerate).toHaveBeenCalledWith(expect.anything(), '11111111-1111-4111-8111-111111111111')
+      expect(ownerMayRun).toHaveBeenCalledWith(expect.anything(), '11111111-1111-4111-8111-111111111111', WS)
       // Claimed once, so it is not picked again every minute.
       expect(svc.updates).toEqual([{ last_run_at: expect.any(String) }])
       expect(pauseRefusedAutomation).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({ automationId: AUTO, message: 'review-only' }))
@@ -308,7 +308,7 @@ describe('automation cron cycle', () => {
       const svc = client()
       vi.mocked(createServiceClient).mockResolvedValue(svc.value)
       due.rows = [row()]
-      access.denial = new Response(null, { status: 503 })
+      access.answer = 'unreadable'
       const res = await send()
       await expect(res.json()).resolves.toMatchObject({ results: [{ automationId: AUTO, ok: false, reason: 'owner_access_unreadable' }] })
       expect(svc.updates).toEqual([])
@@ -319,7 +319,7 @@ describe('automation cron cycle', () => {
 
     it('one refused row does not stop the next', async () => {
       due.rows = [post(), post()]
-      vi.mocked(assertCanGenerate).mockResolvedValueOnce(new Response(null, { status: 403 }) as never)
+      vi.mocked(ownerMayRun).mockResolvedValueOnce('review_only')
       await send()
       expect(runWorkspaceAgentTurn).toHaveBeenCalledOnce()
     })

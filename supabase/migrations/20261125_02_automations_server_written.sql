@@ -15,6 +15,11 @@
 -- to insert with the person's session; with the old code and this migration, creating an automation on the
 -- website answers "Failed to create automation" (nothing else is affected). New code works either way.
 --
+-- A branch preview shares staging's database: a preview built from code older than this change cannot create
+-- automations on the website once this is applied there. Rebase it, or use MCP or stg.a47media.com.
+-- A Vercel rollback to a deployment before this change does the same to production: run the rollback file
+-- too, or roll forward. MCP creates, edits, pauses and runs are never affected.
+--
 -- No data change, idempotent, brief locks.
 -- Rollback: supabase/prepared/ROLLBACK_20261125_02_automations_server_written.sql
 

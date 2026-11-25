@@ -5,6 +5,7 @@ import { failedAdGenerationNote } from '@/lib/automation/ad-video-failed'
 import { authorizeAutomationById } from '@/lib/automation/authorize-automation'
 import { isEvergreenBeat } from '@/lib/automation/evergreen-beat'
 import { notifyAutomationOutcome } from '@/lib/automation/notify'
+import { ownerMayRun } from '@/lib/automation/owner-may-run'
 import { runWorkspaceAgentTurn, type AgentTurnOutcome } from '@/lib/automation/agent-runner'
 import { readDraftIdForAgentTask } from '@/lib/automation/finish-notify'
 import {
@@ -28,7 +29,7 @@ import {
 } from '@/lib/automation/run-ad'
 import { reelModeRefusal } from '@/lib/mcp/reel-mode'
 import { mcpToolActorForPublisher } from '@/lib/mcp/tool-access'
-import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
+import { ACCESS_CHECK_UNAVAILABLE_MESSAGE, assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
 import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
@@ -930,18 +931,6 @@ export async function prepareAutomationRun(input: {
   if (capabilityDenial) return { ok: false, response: capabilityDenial }
 
   const { client: serviceClient, ownerUserId, workspaceId } = auth
-  // ENG-2377: the run is the owner's, whoever presses the button, as on the schedule.
-  if (ownerUserId !== input.userId) {
-    const ownerDenial = await requireGenerate(ownerUserId)
-    if (ownerDenial) {
-      return {
-        ok: false,
-        response: ownerDenial.status === 403
-          ? NextResponse.json({ error: OWNER_CANNOT_GENERATE_MESSAGE, reason: 'owner_review_only' }, { status: 403 })
-          : ownerDenial,
-      }
-    }
-  }
   if (!workspaceId) {
     return {
       ok: false,
@@ -949,6 +938,22 @@ export async function prepareAutomationRun(input: {
         { error: 'This automation is not attached to a client workspace and cannot run in the new engine.' },
         { status: 400 },
       ),
+    }
+  }
+
+  // ENG-2377: the run is the owner's, whoever presses the button, as on the schedule.
+  if (ownerUserId !== input.userId) {
+    const allowed = await ownerMayRun(serviceClient, ownerUserId, workspaceId)
+    if (allowed !== 'yes') {
+      return {
+        ok: false,
+        response: allowed === 'review_only'
+          ? NextResponse.json({ error: OWNER_CANNOT_GENERATE_MESSAGE, reason: 'owner_review_only' }, { status: 403 })
+          : NextResponse.json(
+              { error: 'access_check_unavailable', message: ACCESS_CHECK_UNAVAILABLE_MESSAGE },
+              { status: 503, headers: { 'Retry-After': '5' } },
+            ),
+      }
     }
   }
 

@@ -11,7 +11,8 @@
 -- Staging still let every role run `touch_api_key_last_used`; production does not. Revoked here so both match.
 -- Kept: SELECT and DELETE of a person's own keys, as today.
 --
--- Deploy order: any. No data change, idempotent, brief locks.
+-- Deploy order: any. Previews and a Vercel rollback are unaffected: every deployed version writes keys with the
+-- service role. No data change, idempotent, brief locks.
 -- Rollback: supabase/prepared/ROLLBACK_20261125_03_api_keys_server_written.sql
 
 BEGIN;

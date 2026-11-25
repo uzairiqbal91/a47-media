@@ -26,6 +26,7 @@ vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn(), createServiceCl
 vi.mock('@/lib/automation/authorize-automation', () => ({ authorizeAutomationById: vi.fn() }))
 vi.mock('@/lib/automation/agent-runner', () => ({ runWorkspaceAgentTurn: vi.fn() }))
 vi.mock('@/lib/automation/notify', () => ({ notifyAutomationOutcome: vi.fn() }))
+vi.mock('@/lib/automation/owner-may-run', () => ({ ownerMayRun: vi.fn(async () => 'yes') }))
 
 import { createClient } from '@/lib/supabase/server'
 import { authorizeAutomationById } from '@/lib/automation/authorize-automation'
