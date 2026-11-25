@@ -191,6 +191,8 @@ export function photoNoteFollowed(record: Record<string, unknown>, note: string)
   const codes = Array.isArray(record.reason_codes) ? record.reason_codes as string[] : []
   const asset = record.content_asset && typeof record.content_asset === 'object' ? record.content_asset as Record<string, unknown> : {}
   if (asset.rendered === false) return false
+  // ENG-2326 — the brand's saved product photo is nobody's answer to a note.
+  if (asset.reason_code === 'brand_product_photo') return false
   if (asset.asset_type === 'real_photo' || asset.asset_type === 'ai_fallback') return true
   if (codes.includes('rescue_stock_photo') || codes.includes('rescue_ai_picture')) return true
   if (record.picture_note === note) return true

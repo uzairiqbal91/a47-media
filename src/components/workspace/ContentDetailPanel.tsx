@@ -3890,6 +3890,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'AI picture of a named product or place',
     detail: 'No real photo was found for this slide, so its picture was made by AI in a photographic style, showing the real product, vehicle, building or place the slide names. It is not a real photo of it, and AI often gets logos and names slightly wrong. Check it looks right, including any logo or name on it, or use Find a photo or upload a real photo, before approving.',
   },
+  other_product_photo_dropped: {
+    label: 'A found photo was left off',
+    detail: 'The photo found for this slide showed another company\'s product, so it was not used. The slide has an AI picture instead. Check it looks right, or upload a photo, before approving.',
+  },
   ai_person_likeness: {
     label: 'AI image of a real person',
     detail: 'No real photo was found of the person this slide (or your picture note) names, so AI made an image of them, photo-real in a photo carousel or drawn in the carousel\'s style in a drawn one, with a small "AI-generated image" label on the slide. The caption says some images are AI-generated. It will not post by itself until someone approves it. Check it really looks like them, is fair and respectful, and adds nothing the story does not say, or use Find a photo or upload a real photo instead.',

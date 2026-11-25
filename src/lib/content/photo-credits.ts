@@ -74,6 +74,8 @@ interface WebPhotoSlide {
 
 /** A photo the operator supplied (`resolveOperatorAsset`): theirs, so never credited to an outlet. */
 const OPERATOR_UPLOAD_REASON = 'operator_upload_selected'
+/** ENG-2326 — the brand's own saved product photo (`brand-product-pictures.ts`): its own, never credited. */
+const BRAND_PRODUCT_REASON = 'brand_product_photo'
 /** The id prefix of an operator photo's candidate (`OPERATOR_PHOTO_ID_PREFIX` in render-html-carousel). */
 const OPERATOR_CANDIDATE_PREFIX = 'operator-photo-'
 /** The id prefix of a video still's candidate (`SOURCE_VIDEO_STILL_ID_PREFIX`). */
@@ -121,7 +123,7 @@ function webPhotoOnSlide(value: unknown, index: number): WebPhotoSlide | null {
       const outlet = outletOf(stringOf(asset.credit), stringOf(asset.sourceUrl))
       return { position, outlet: outlet || 'web', kind: 'photo' }
     }
-    if (asset.type === 'real_photo' && asset.reasonCode !== OPERATOR_UPLOAD_REASON) {
+    if (asset.type === 'real_photo' && asset.reasonCode !== OPERATOR_UPLOAD_REASON && asset.reasonCode !== BRAND_PRODUCT_REASON) {
       return sourcePhotoCredit(position, stringOf(asset.credit), stringOf(asset.sourceUrl), stringOf(asset.candidateId))
     }
     return null
@@ -136,7 +138,7 @@ function webPhotoOnSlide(value: unknown, index: number): WebPhotoSlide | null {
     return { position, outlet: outlet || 'web', kind: 'photo' }
   }
   // ENG-1978 — a cited article's photo (here: placed full-bleed through the photo window) is credited too.
-  if (content.asset_type === 'real_photo' && content.reason_code !== OPERATOR_UPLOAD_REASON) {
+  if (content.asset_type === 'real_photo' && content.reason_code !== OPERATOR_UPLOAD_REASON && content.reason_code !== BRAND_PRODUCT_REASON) {
     return sourcePhotoCredit(position, stringOf(content.credit), stringOf(content.source_url))
   }
   // ENG-891 — a slide redrawn from a photo (web-found or cited): not the photo, but made from it.
