@@ -209,7 +209,7 @@ export async function acceptPartialAndStitch(params: {
       }
 
       const aspectRatio = run.metadata?.agent_video?.aspectRatio ?? '9:16'
-      const posted = await postStitchJob({ contentOutputId: co.id, aspectRatio, sections, stitchJobId: stamp === 'stamped' ? jobId : null })
+      const posted = await postStitchJob({ contentOutputId: co.id, aspectRatio, sections, serviceClient, workspaceId, runId: run.id, stitchJobId: stamp === 'stamped' ? jobId : null })
       if (!posted.triggered) {
         // Revert to the retryable resting state, restoring the pre-claim progress (leaving 90 would
         // show a near-done bar on an item that is not stitching). The provenance stamp stays —

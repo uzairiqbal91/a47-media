@@ -9,9 +9,10 @@ import { afterAll, describe, expect, it } from 'vitest'
 import type { PoolClient } from 'pg'
 import {
   asAdmin,
+  asOwnerWithOldGrants,
   asRole,
   closePool,
-  pgErrorCode,
+  isTriggerRefusal,
   seedRun,
   seedUser,
   seedWorkspace,
@@ -51,10 +52,10 @@ describe('runs generation context is server-managed', () => {
     const f = await asAdmin(seedGuardFixture)
 
     await expect(
-      asRole('authenticated', f.ownerId, (db) =>
+      asOwnerWithOldGrants(f.ownerId, (db) =>
         db.query(`UPDATE runs SET ${column} = $1 WHERE id = $2`, [value(f), f.runId]),
       ),
-    ).rejects.toSatisfy((err) => pgErrorCode(err) === '42501')
+    ).rejects.toSatisfy(isTriggerRefusal)
   })
 
   it.each(['news_id', 'lens_version_id', 'brand_context_cache'])(
@@ -73,17 +74,17 @@ describe('runs generation context is server-managed', () => {
       })
 
       await expect(
-        asRole('authenticated', f.ownerId, (db) =>
+        asOwnerWithOldGrants(f.ownerId, (db) =>
           db.query(`UPDATE runs SET ${column} = NULL WHERE id = $1`, [f.runId]),
         ),
-      ).rejects.toSatisfy((err) => pgErrorCode(err) === '42501')
+      ).rejects.toSatisfy(isTriggerRefusal)
     },
   )
 
   it('lets the same owner update an ordinary run field, proving RLS reaches the row', async () => {
     const f = await asAdmin(seedGuardFixture)
 
-    const result = await asRole('authenticated', f.ownerId, (db) =>
+    const result = await asOwnerWithOldGrants(f.ownerId, (db) =>
       db.query(`UPDATE runs SET selected_angle_index = 2 WHERE id = $1 RETURNING id`, [f.runId]),
     )
 
@@ -100,19 +101,19 @@ describe('runs generation context is server-managed', () => {
     const f = await asAdmin(seedGuardFixture)
 
     await expect(
-      asRole('authenticated', f.ownerId, (db) =>
+      asOwnerWithOldGrants(f.ownerId, (db) =>
         db.query(
           `INSERT INTO runs (publisher_id, format_spec_id, ${column}) VALUES ($1, $2, $3)`,
           [f.ownerId, f.formatSpecId, value(f)],
         ),
       ),
-    ).rejects.toSatisfy((err) => pgErrorCode(err) === '42501')
+    ).rejects.toSatisfy(isTriggerRefusal)
   })
 
   it('still permits an owner-created run shell with only server-managed defaults', async () => {
     const f = await asAdmin(seedGuardFixture)
 
-    const result = await asRole('authenticated', f.ownerId, (db) =>
+    const result = await asOwnerWithOldGrants(f.ownerId, (db) =>
       db.query(
         `INSERT INTO runs (publisher_id, format_spec_id) VALUES ($1, $2) RETURNING id`,
         [f.ownerId, f.formatSpecId],

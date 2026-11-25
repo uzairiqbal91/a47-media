@@ -6,11 +6,17 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 // The watchdog takes the per-content-output advisory lock around each revert; run the work inline.
+// ENG-2383: whose videos these are has its own tests; here they are this workspace's unless a test says so.
+vi.mock('@/lib/agent/video/scene-ownership', async (io) => ({
+  ...(await io<typeof import('@/lib/agent/video/scene-ownership')>()),
+  unusableScenes: vi.fn(async () => []),
+}))
 vi.mock('@/lib/api/advisory-lock', () => ({
   hashLockKey: (k: string) => k,
   withAdvisoryLock: async (_c: unknown, _k: unknown, work: () => Promise<unknown>) => ({ acquired: true, result: await work() }),
 }))
 
+import { unusableScenes } from '@/lib/agent/video/scene-ownership'
 import {
   triggerStitch,
   stampStitchJob,
@@ -121,6 +127,22 @@ describe('triggerStitch', () => {
     expect(fetchMock).not.toHaveBeenCalled()
     expect(updates).toHaveLength(0)
     expect(metaWrites).toHaveLength(0)
+  })
+
+  it.each([
+    ['a scene is somebody else\'s', [{ index: 2, reason: 'foreign' as const }], /scene 3 uses a video from outside this workspace/],
+    ['a scene\'s library video was deleted', [{ index: 0, reason: 'missing' as const }], /scene 1 uses a video that no longer exists/],
+    ['that could not be read', null, /could not check/],
+  ])('ENG-2383: sends nothing and goes back to rendered when %s', async (_name, foreign, reason) => {
+    const fetchMock = vi.fn(async () => new Response('{}', { status: 202 }))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.mocked(unusableScenes).mockResolvedValueOnce(foreign)
+    const { client, updates } = fakeClient()
+    const res = await triggerStitch({ serviceClient: client, ...BASE, sections: sections() })
+    expect(res).toMatchObject({ triggered: false, reason: expect.stringMatching(reason) })
+    expect(unusableScenes).toHaveBeenCalledWith(client, { runId: BASE.runId, workspaceId: BASE.workspaceId, sections: sections() })
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(updates[updates.length - 1]).toMatchObject({ video_status: 'rendered' })
   })
 
   it('reverts the item to rendered (never throws) when the worker rejects', async () => {

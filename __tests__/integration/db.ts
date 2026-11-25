@@ -71,6 +71,38 @@ export async function asRole<T>(
 }
 
 /**
+ * ENG-2383: a signed-in owner as they were before `20261125_05` took INSERT and UPDATE on pieces and runs.
+ *
+ * The grant now refuses first, with the same 42501, so a trigger test through {@link asRole} would pass with
+ * the trigger gone. This gives the grants and policies back inside the transaction that is always rolled
+ * back, so what refuses is the trigger. Pair it with {@link isTriggerRefusal}.
+ */
+export async function asOwnerWithOldGrants<T>(userId: string, fn: (client: PoolClient) => Promise<T>): Promise<T> {
+  const client = await getPool().connect()
+  try {
+    await client.query('BEGIN')
+    await client.query(`
+      GRANT INSERT, UPDATE ON public.content_outputs, public.runs TO authenticated;
+      CREATE POLICY old_pieces_insert ON public.content_outputs FOR INSERT TO authenticated
+        WITH CHECK (run_id IN (SELECT id FROM public.runs WHERE publisher_id = auth.uid()));
+      CREATE POLICY old_runs_insert ON public.runs FOR INSERT WITH CHECK (auth.uid() = publisher_id);
+      CREATE POLICY old_runs_update ON public.runs FOR UPDATE USING (auth.uid() = publisher_id);
+    `)
+    await client.query(`SELECT set_config('request.jwt.claims', $1, true)`, [JSON.stringify({ sub: userId, role: 'authenticated' })])
+    await client.query('SET LOCAL ROLE authenticated')
+    return await fn(client)
+  } finally {
+    await client.query('ROLLBACK').catch(() => {})
+    client.release()
+  }
+}
+
+/** Refused by a guard trigger, not by a missing grant or a policy (both are 42501 too). */
+export function isTriggerRefusal(err: unknown): boolean {
+  return pgErrorCode(err) === '42501' && /server-managed/.test((err as Error)?.message ?? '')
+}
+
+/**
  * A superuser connection, for arranging fixtures. NOT for assertions — the superuser
  * bypasses RLS, so asserting through it proves nothing about what a user can see.
  *

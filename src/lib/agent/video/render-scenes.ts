@@ -42,6 +42,7 @@ import { getProvider, getVoiceIdFromConfig, type VoiceConfig } from '@/lib/ai/tt
 import { resolveWorkspaceBrandVoice } from '@/lib/brand/brand-identity'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { triggerStitch, patchAgentVideoMeta, MAX_STITCH_REDISPATCHES, STITCH_FAILED_RETRYABLE_STAGE, type AgentVideoMeta } from './stitch'
+import { generationBelongs } from './scene-ownership'
 import { AGENT_VIDEO_SOURCE } from './submit-single-scene'
 import type { StoryboardSection, SceneRenderStatus } from './build-storyboard'
 import type { StoryAspectRatio, VisualStyle } from '@/types/story-studio'
@@ -664,7 +665,7 @@ export async function reconcileAgentVideoScenes(params: {
         }
         const { data: gen, error: genReadError } = await serviceClient
           .from('ai_video_generations')
-          .select('status, video_url, storage_path')
+          .select('status, video_url, storage_path, publisher_id, client_workspace_id')
           .eq('id', s.generation_id)
           .maybeSingle()
         if (genReadError) {
@@ -697,6 +698,17 @@ export async function reconcileAgentVideoScenes(params: {
             reconciled++
           }
           allSettled = false // re-queued (or still within grace) → not terminal; item stays `rendering`
+          continue
+        }
+        // ENG-2383: only a video of the run's owner or this workspace. Its address is never copied here.
+        if (!generationBelongs(gen, publisherId, workspaceId)) {
+          console.error('[render-scenes] a scene names a video from outside its workspace', { runId, generationId: s.generation_id })
+          if (s.render_status !== 'failed' || s.clip_url) {
+            s.render_status = 'failed'
+            s.clip_url = null
+            s.error = 'This scene named a video from outside this workspace.'
+            reconciled++
+          }
           continue
         }
         const mapped = genStatusToScene(gen.status)
