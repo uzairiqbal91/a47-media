@@ -1,6 +1,7 @@
 /**
  * @vitest-environment node
  */
+import { inferProductAdCategory } from '@/lib/ads/ads-from-product-link'
 import { describe, expect, it, vi } from 'vitest'
 
 const httpsProbe = vi.hoisted(() => vi.fn())
@@ -197,6 +198,13 @@ describe('readProductFacts', () => {
 })
 
 describe('ENG-2342 a candle page', () => {
+  it('is read at once whatever the page calls itself', () => {
+    const started = performance.now()
+    expect(inferProductAdCategory(`Candle ${'1'.repeat(27)}x`)).toBeNull()
+    expect(inferProductAdCategory('Soy Candle (No. 4, 220 g) Gift Set')).toBe('home fragrance')
+    expect(performance.now() - started).toBeLessThan(250)
+  })
+
   it('is home fragrance when only its title and its structured category say so', async () => {
     const html = `<html><head>
       <title>Last Light · Low Light Candle Co.</title>

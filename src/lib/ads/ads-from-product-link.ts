@@ -72,8 +72,8 @@ const PERFUME = /\b(?:perfumes?|parfum|cologne|aftershave|eau de|body (?:mist|sp
 const SOLD_BESIDE = /\b(?:wash|soap|oil|butter|mist|aftershave)\b/i
 /** Things for a candle, never one. */
 const CANDLE_ACCESSORY = /\b(?:warmer|making|maker|holder|snuffer|trimmer|lighter|lantern|lamp|stand|tray|lid|cover|sleeve|mou?ld|wicks?|kit)s?\b/i
-/** What may follow the candle in its own name: a size, a number, a set. */
-const NAME_ENDS = /^[\s(,]*(?:(?:no\.? ?\d+|\d+(?:[.,]\d+)? ?(?:g|kg|ml|cl|l|oz|fl oz|hours?|wicks?)?|small|medium|large|mini|travel|refill|gift|set|trio|duo|size)[\s),]*)*$/i
+/** What may follow the candle in its own name: a size, a number, a set. Bounded: the name is the page's own text. */
+const NAME_ENDS = /^[\s(,]*(?:(?:no\.? ?\d+(?!\d)|\d+(?:[.,]\d+)?(?!\d) ?(?:g|kg|ml|cl|l|oz|fl oz|hours?|wicks?)?|small|medium|large|mini|travel|refill|gift|set|trio|duo|size)[\s),]*){0,6}$/i
 
 /**
  * ENG-2342: a candle page says "fragrance", and that made it beauty. The product's own name decides. With no
