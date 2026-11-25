@@ -60,8 +60,18 @@ export const AD_EARLIER_RUN_WAITING_MESSAGE =
 export const AD_RETRY_FAILED_MESSAGE =
   'This ad did not run. It waited for a free video slot, but it could not be started. Nothing was charged.'
 
+export const AD_VIDEO_SLOT_WAIT_UNSAVED_MESSAGE =
+  'This ad did not run. It could not be set to wait for a free video slot, so it was not retried. Nothing was charged.'
+
 export function adVideoSlotWaitingMessage(limit: number): string {
   return `The account is already making ${limit} videos at once. This ad waits and starts by itself when one finishes. It tries for up to 1 hour. Nothing is charged until it starts.`
+}
+
+/** True when two wait timestamps are the same instant, even if one is Z and the other is +00:00. */
+export function sameWaitInstant(left: string, right: string): boolean {
+  const a = Date.parse(left)
+  const b = Date.parse(right)
+  return Number.isFinite(a) && a === b
 }
 
 export type AdUsageDecision =
@@ -134,6 +144,54 @@ export async function pauseAdAutomation(client: SupabaseClient, automationId: st
   if (error) console.error('[automation] ad pause failed', automationId, error.message)
 }
 
+async function readWaitStartedAt(
+  client: SupabaseClient,
+  automationId: string,
+): Promise<string | null> {
+  const { data, error } = await client
+    .from('automations')
+    .select('ad_wait_started_at')
+    .eq('id', automationId)
+    .maybeSingle()
+  if (error) {
+    console.error('[automation] ad wait could not be read', automationId, error.message)
+    return null
+  }
+  const value = data?.ad_wait_started_at
+  return typeof value === 'string' && value.length > 0 ? value : null
+}
+
+/**
+ * End this run's wait. First try the JavaScript timestamp. If that matches no row (Postgres +00:00
+ * vs Z, leftover microseconds), read the stored value and clear only when it is the same instant.
+ */
+async function endOwnAdWait(
+  client: SupabaseClient,
+  automationId: string,
+  claimedAt: string,
+): Promise<void> {
+  const clear = { ad_wait_started_at: null, ad_wait_next_at: null }
+  const { data, error } = await client
+    .from('automations')
+    .update(clear)
+    .eq('id', automationId)
+    .eq('ad_wait_started_at', claimedAt)
+    .select('id')
+  if (error) {
+    console.error('[automation] ad wait was not ended', automationId, error.message)
+    return
+  }
+  if (data?.length) return
+  const stored = await readWaitStartedAt(client, automationId)
+  if (!stored || !sameWaitInstant(stored, claimedAt)) return
+  const { error: retryError } = await client
+    .from('automations')
+    .update(clear)
+    .eq('id', automationId)
+    .eq('ad_wait_started_at', stored)
+  if (retryError) console.error('[automation] ad wait was not ended', automationId, retryError.message)
+}
+
 /**
  * ENG-2243: the line the automation card shows about its last ad run (null clears it). When `claimedAt`
  * is this run's wait, the wait ends too: this run is over. Another run's wait is never touched.
@@ -148,12 +206,7 @@ async function noteAdRun(
     const { error } = await client.from('automations').update({ last_run_note: note }).eq('id', automationId)
     if (error) console.error('[automation] ad run note was not saved', automationId, error.message)
     if (!claimedAt) return
-    const { error: waitError } = await client
-      .from('automations')
-      .update({ ad_wait_started_at: null, ad_wait_next_at: null })
-      .eq('id', automationId)
-      .eq('ad_wait_started_at', claimedAt)
-    if (waitError) console.error('[automation] ad wait was not ended', automationId, waitError.message)
+    await endOwnAdWait(client, automationId, claimedAt)
   } catch (error) {
     console.error('[automation] ad run note was not saved', automationId, error instanceof Error ? error.message : 'unknown')
   }
@@ -436,6 +489,13 @@ export async function waitForVideoSlot(
       saved = await client.from('automations').update(payload)
         .eq('id', input.automationId).eq('ad_wait_started_at', input.claimedAt).select('id')
       if (!saved.error && !saved.data?.length) {
+        const stored = await readWaitStartedAt(client, input.automationId)
+        if (stored && sameWaitInstant(stored, input.claimedAt)) {
+          saved = await client.from('automations').update(payload)
+            .eq('id', input.automationId).eq('ad_wait_started_at', stored).select('id')
+        }
+      }
+      if (!saved.error && !saved.data?.length) {
         // An earlier run of this automation is still waiting; it makes the same ad. Say this one was skipped.
         await bell(client, {
           automationId: input.automationId,
@@ -450,6 +510,16 @@ export async function waitForVideoSlot(
     if (!saved.error) return { waiting: true, nextAt, message: adVideoSlotWaitingMessage(limit) }
     // The wait could not be saved, so nothing would retry it. Say so now instead of going quiet.
     console.error('[automation] ad wait was not saved', input.automationId, saved.error.message)
+    const unsaved = AD_VIDEO_SLOT_WAIT_UNSAVED_MESSAGE
+    await noteAdRun(client, input.automationId, unsaved, input.claimedAt)
+    await bell(client, {
+      automationId: input.automationId,
+      ownerUserId: input.ownerUserId,
+      failed: true,
+      title: 'Ad automation did not run',
+      message: `"${name}" ${unsaved.charAt(0).toLowerCase()}${unsaved.slice(1)}`,
+    })
+    return { waiting: false, message: unsaved }
   }
   const message = adVideoSlotGaveUpMessage(limit)
   await noteAdRun(client, input.automationId, message, input.claimedAt)
