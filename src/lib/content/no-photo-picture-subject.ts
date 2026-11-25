@@ -12,26 +12,26 @@
  */
 
 /** The subject, as one phrase: what the VISIBLE COPY names, as it really looks. */
-export const NO_PHOTO_STORY_SUBJECT = 'the real thing the VISIBLE COPY names: the named product, vehicle, object, building, place, interior or scene it is about, shown as it really looks (its own real logo, badge or name may appear on it), never the cover, sleeve, poster, box or artwork of an album, song, book, film, show, game, magazine or artist it names. Only when the copy names nothing that can be pictured (a figure, a percentage, a rule) is it an object or close-up that fits what the copy says'
+export const NO_PHOTO_STORY_SUBJECT = 'the real thing the VISIBLE COPY names: the named product, vehicle, object, building, place, interior or scene it is about, shown as it really looks (its own real logo, badge or name may appear on it). Only when the copy names nothing that can be pictured (a figure, a percentage, a rule) is it an object or close-up that fits what the copy says'
 
 /** No people of any kind. */
 export const NO_PHOTO_NO_PEOPLE = 'NO PEOPLE AT ALL: no person, face, hand, body, silhouette, crowd or figure, not even anonymous, at a distance or seen from behind.'
 
 /**
- * ENG-2346 (Andre, 25 Nov) — an AI-made cover, sleeve, poster or artwork is never painted: the model has not seen the
- * real one, so a reader takes a fake for it (production 6292ec2a slide 2: a made-up "Disco Jazz" sleeve stood in for
- * Rupa Biswas Sen's real one). A plain thing of its kind, or of its story, is shown instead.
+ * ENG-2346 (Andre, 25 Nov) — AI never makes the cover, sleeve or poster of a real work: it has not seen the real one, so
+ * a reader takes a fake for it (production 6292ec2a slide 2: a made-up "Disco Jazz" sleeve stood in for Rupa Biswas
+ * Sen's real one). Covers of WORKS only: a product, a vehicle or a building keeps its own real logo or name (ENG-2233).
  */
-export const NO_MADE_UP_ARTWORK = 'NO MADE-UP COVER OR ARTWORK: you have not seen the real one, so never paint, whole or in part, a record sleeve or album cover, the front of a book, magazine or newspaper, a film, show or event poster, a game or video box, a painting or any other artwork. When the words name an album, song, book, film, show, game, magazine or artwork, show something plain of its kind or of its story instead: a bare record or a turntable, a closed book with nothing on it, empty cinema seats, a games console, a bare easel, or a place or an object the words name. Any label, sleeve or cover that is in the picture is blank: no title, name, portrait or design on it.'
+export const NO_MADE_UP_ARTWORK = 'NO MADE-UP COVERS: when the words name a work (an album, song, book, film, show, game, magazine issue or painting), never paint it, a copy of it, or its cover, sleeve, case or poster: you have not seen the real one, so it would be a fake. Show something plain of its kind or of its story instead: a record with no sleeve, a closed book with nothing on it, empty cinema seats, a games console, or a place or an object the words name.'
 
 /** ENG-2346 — the same, in a few words: in a closing note, and beside a person's likeness (which shows nothing instead). */
-export const NO_MADE_UP_ARTWORK_SHORT = 'no made-up cover, sleeve, poster or artwork'
+export const NO_MADE_UP_ARTWORK_SHORT = 'no made-up cover, sleeve or poster of an album, book, film, game or magazine'
 
 /** No invented writing; the subject's own mark is allowed. */
 export const NO_PHOTO_NO_INVENTED_WRITING = 'NO INVENTED WRITING: no headlines, captions, signs with words, labels, documents or screens showing words or numbers. The only lettering allowed is the subject\'s own real logo, badge or name, where it really is on it.'
 
 /** The short form, for a list of what a repainted slide may show instead. */
-export const NO_PHOTO_STORY_SUBJECT_SHORT = 'another view of the named product, vehicle, object, building, place or scene its words are about (a detail, a part, its interior or another angle), or another named thing its words mention (no people, no invented writing, never the cover, sleeve, poster or artwork of an album, song, book, film, show, game or magazine)'
+export const NO_PHOTO_STORY_SUBJECT_SHORT = 'another view of the named product, vehicle, object, building, place or scene its words are about (a detail, a part, its interior or another angle), or another named thing its words mention (no people, no invented writing)'
 
 /**
  * ENG-2241 — a subject that is mostly words, figures or a screen ("calendar showing dates"): it paints words the
@@ -41,28 +41,36 @@ export function subjectIsWriting(subject: string): boolean {
   return /\b(?:calendars?|charts?|graphs?|checklists?|screens?|screenshots?|interfaces?|webpages?|websites?|profile pages?|posters?|signs?|signage)\b/i.test(subject)
 }
 
-const MADE_UP_ARTWORK = new RegExp([
-  // "the Disco Jazz album cover", "a record in its sleeve".
-  '\\b(?:albums?|records?|vinyls?|lps?|mixtapes?|cds?|cassettes?)\\b.*\\b(?:covers?|sleeves?|inlay|artworks?|(?:cover|record|album) art)\\b',
-  // "a novel's cover", "book jacket", "magazine front", "game box art".
-  '\\b(?:books?|novels?|memoirs?|comics?|magazines?)[’\']?s?\\s+(?:front\\s+)?(?:covers?|jackets?|fronts?)\\b',
-  '\\b(?:games?|dvds?|films?|movies?)[’\']?s?\\s+(?:covers?|box(?:es)?|boxart)\\b|\\b(?:cover|key|box|album) ?art\\b',
-  // "the cover of the 1982 album".
-  '\\b(?:covers?|sleeves?|artworks?)\\s+(?:of|for|from)\\b.*\\b(?:album|record|lp|mixtape|song|book|novel|memoir|comic|magazine|film|movie|game)\\b',
-  // The artwork itself; not what one is made with.
-  '\\b(?:posters?|(?:newspaper )?front pages?|artworks?|murals?|fresco(?:e?s)?|lithographs?|engravings?)\\b',
-  '\\bpaintings?\\b(?!\\s+(?:brush(?:es)?|tools?|studio|kit|supplies|rollers?|easel|palette|knife|set)\\b)',
-].join('|'), 'iu')
-/** Said to have nothing on it: a plain thing of its kind, which stands for no real one. */
-const PLAIN_ARTWORK = /\b(?:blank|plain|unmarked|untitled|unlabell?ed|bare)\b[^,;]*/gi
+/** A cover named outright. What a subject MEANS is the planner's to say (`copy_of`); this is the belt beside it. */
+const NAMED_COVER = /\b(?:albums?|records?|lps?|books?|novels?|magazines?|comics?|(?:video ?)?games?|dvds?|blu-?rays?)(?:['’]s?)?\s+(?:front\s+)?(?:covers?|sleeves?|jackets?)\b|\b(?:front\s+)?(?:covers?|sleeves?|jackets?|front)\s+of\s+(?:\p{L}+['’]?s?\s+){0,3}(?:album|record|lp|book|novel|magazine|comic|game|dvd)\b|\b(?:cover|album|key) art(?:work)?\b/giu
+/** A cover with nothing on it, said right before it, stands for no real one. */
+const PLAIN_COVER = /\b(?:blank|plain|unmarked|unprinted)\s+(?:(?:album|record|lp|book|novel|magazine)\s+)?(?:covers?|sleeves?|jackets?)\b/giu
 
 /**
- * ENG-2346 — a subject that is the cover, sleeve, poster or artwork of something real ("The 1982 Disco Jazz album
- * cover by Rupa Biswas Sen", the repeat check's own words): what is painted would be a fake of it, so it is planned
- * again, and never given to a redraw. A blank one, and a brush, an easel or a gallery, are fine.
+ * ENG-2346 — a subject that names a work's cover outright ("The 1982 Disco Jazz album cover by Rupa Biswas Sen", the
+ * repeat check's own words), or one of the story's `works` by its title, as a thing to show ("the Disco Jazz record",
+ * "the Vogue September issue"), in whatever language: painted, it would be a fake of the real one, so it is planned
+ * again, and never given to a redraw.
  */
-export function subjectIsMadeUpArtwork(subject: string): boolean {
-  return MADE_UP_ARTWORK.test(subject.replace(PLAIN_ARTWORK, ' '))
+export function subjectIsMadeUpArtwork(subject: string, works: readonly string[] = []): boolean {
+  return (subject.replace(PLAIN_COVER, ' ').match(NAMED_COVER)?.length ?? 0) > 0 || works.some((title) => namesTitle(subject, title))
+}
+
+const titleWords = (value: string): string[] => value.match(/[\p{L}\p{N}]+/gu) ?? []
+
+/** The title's words stand together in the subject, written as a title is: "a sand dune" does not name "Dune". */
+function namesTitle(subject: string, title: string): boolean {
+  const wanted = titleWords(title)
+  const words = titleWords(subject)
+  if (wanted.join('').length < 3) return false
+  return words.some((_, at) => wanted.every((word, index) => words[at + index]?.toLowerCase() === word.toLowerCase())
+    && (wanted.length > 1 || /^(?:\p{Lu}|\p{N})/u.test(words[at]) || !/^\p{Lu}/u.test(wanted[0])))
+}
+
+/** The works the slides really name: a title the planner listed that stands in the deck's own words. */
+export function worksNamedIn(titles: readonly string[], texts: readonly string[]): string[] {
+  const deck = ` ${texts.flatMap(titleWords).join(' ').toLowerCase()} `
+  return [...new Set(titles.map((title) => title.trim()).filter((title) => title && deck.includes(` ${titleWords(title).join(' ').toLowerCase()} `)))]
 }
 
 /** Nouns that are people, as the thing a phrase is about ("a nurse", "anonymous hands"). */
@@ -202,7 +210,7 @@ export function personLikenessRule(names: readonly string[], depiction: PersonLi
   const look = depiction === 'photo_real'
     ? `photo-real, as close to how ${who} really looks as you can: their real face, build, age and usual style of dress`
     : `drawn in this carousel's own illustration style, recognisably ${who}, never photoreal`
-  return `THE REAL PERSON (no real photo of them was found, and the slide or an editor asked for them): this picture shows ${who}, ${look}. ${personLikenessCountLine(names)} A neutral, respectful portrait or head-and-shoulders view: no caricature, and no actions, props, places or company the story does not state. No invented writing. The person themself, never a picture of them on a record sleeve, book or magazine cover, poster, artwork or screen: ${NO_MADE_UP_ARTWORK_SHORT}.`
+  return `THE REAL PERSON (no real photo of them was found, and the slide or an editor asked for them): this picture shows ${who}, ${look}. ${personLikenessCountLine(names)} A neutral, respectful portrait or head-and-shoulders view: no caricature, and no actions, props, places or company the story does not state. No invented writing. The person themself, never a picture of them on a record sleeve, a book or magazine cover or a poster: ${NO_MADE_UP_ARTWORK_SHORT}.`
 }
 
 /**

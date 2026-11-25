@@ -1470,7 +1470,7 @@ export function pictureSubjectRule(subject: CarouselPictureSubject): string {
     : `The cover's picture is about "${subjectText(subject.cover.headline, 120)}".`
   // ENG-1358 / ENG-2233 — a photographic picture shows the real thing the words name (no people, no invented writing).
   const choose = subject.register === 'photographic'
-    ? 'Picture the real product, vehicle, object, building, place or scene those words name, as it really looks (an object only when they name nothing that can be pictured): no people, no invented writing, no made-up cover, sleeve, poster or artwork.'
+    ? 'Picture the real product, vehicle, object, building, place or scene those words name, as it really looks (an object only when they name nothing that can be pictured): no people, no invented writing.'
     : 'Choose its setting, place, objects or activity from that.'
   if (subject.stylePicture === false) {
     return [
@@ -1649,6 +1649,8 @@ export function assignRepaintTargets(params: {
   /** The story's own people, and the words that name another company's product on a brand's deck. */
   people?: { people?: readonly string[]; maybe?: readonly string[] }
   rivals?: readonly string[]
+  /** ENG-2346 — the titles of the works the story names ({@link subjectIsMadeUpArtwork}). */
+  works?: readonly string[]
   suggestions: Array<{ position: number; subject: string }>
   pictures: Array<{ position: number; shows: string }>
 }): Map<number, string> {
@@ -1657,8 +1659,8 @@ export function assignRepaintTargets(params: {
     const subject = params.suggestions.find((entry) => entry.position === position)?.subject.trim()
     // ENG-2241 — a subject that is mostly writing ("calendar showing dates") paints words the slide does not have, and
     // the redraw is put back for them (production 606d785f, 71a3c23b, 7ad3665b): planned afresh instead.
-    // ENG-2346 — nor a cover or an artwork: the redraw would be a fake of the real one (production 6292ec2a).
-    if (!subject || subjectIsWriting(subject) || subjectIsMadeUpArtwork(subject) || params.rivals?.some((rival) => new RegExp(`(?<![\\p{L}\\p{N}])${rival}(?![\\p{L}\\p{N}])`, 'iu').test(subject))) continue
+    // ENG-2346 — nor a work's cover: the redraw would be a fake of the real one (production 6292ec2a).
+    if (!subject || subjectIsWriting(subject) || subjectIsMadeUpArtwork(subject, params.works) || params.rivals?.some((rival) => new RegExp(`(?<![\\p{L}\\p{N}])${rival}(?![\\p{L}\\p{N}])`, 'iu').test(subject))) continue
     const people = params.noPeople?.has(position) ? subjectShowsPeople(subject, params.people) : 'no'
     if (people === 'yes' || (people === 'maybe' && params.figureBan?.has(position))) continue
     const taken = [

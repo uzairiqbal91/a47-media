@@ -427,8 +427,8 @@ describe('ENG-2231 staging (piece 3c622e35 slide 2) — one person, however many
   })
   it('ENG-2346 (production 6292ec2a: her likeness came out on a made-up "Disco Jazz" sleeve) — the person, never a picture of them on a cover', () => {
     for (const depiction of ['photo_real', 'drawn'] as const) {
-      expect(personLikenessRule(['Rupa Biswas Sen'], depiction)).toContain('never a picture of them on a record sleeve, book or magazine cover, poster, artwork or screen')
-      expect(personLikenessClosingNote(['Rupa Biswas Sen'], depiction, false)).toContain('no made-up cover, sleeve, poster or artwork')
+      expect(personLikenessRule(['Rupa Biswas Sen'], depiction)).toContain('never a picture of them on a record sleeve, a book or magazine cover or a poster')
+      expect(personLikenessClosingNote(['Rupa Biswas Sen'], depiction, false)).toContain('no made-up cover, sleeve or poster')
       // ENG-2231's portrait itself is as it was.
       expect(personLikenessRule(['Rupa Biswas Sen'], depiction)).toContain('A neutral, respectful portrait or head-and-shoulders view')
     }
@@ -436,8 +436,8 @@ describe('ENG-2231 staging (piece 3c622e35 slide 2) — one person, however many
     // A picture with no likeness is told what to show instead; a likeness is never given a record to hold.
     const params = { position: 2, total: 7, articleTitle: 'Disco Jazz', headline: 'Meet Aaj Shanibar', body: '', brandContext: '' }
     for (const register of ['photographic', undefined] as const) {
-      expect(buildAiImagePrompt({ ...params, ...(register ? { register } : {}) })).toContain('a bare record or a turntable')
-      expect(buildAiImagePrompt({ ...params, ...(register ? { register } : {}), personLikeness: ['Rupa Biswas Sen'] })).not.toContain('a bare record or a turntable')
+      expect(buildAiImagePrompt({ ...params, ...(register ? { register } : {}) })).toContain('a record with no sleeve')
+      expect(buildAiImagePrompt({ ...params, ...(register ? { register } : {}), personLikeness: ['Rupa Biswas Sen'] })).not.toContain('a record with no sleeve')
     }
   })
 })

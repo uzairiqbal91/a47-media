@@ -2405,6 +2405,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
   const photographicSlides = new Set<number>()
   /** ENG-2241 review — the words that name another company's product on a brand's deck (`planCarouselPictures`). */
   let pictureRivals: string[] = []
+  let pictureWorks: string[] = []
   /** ENG-2241 review — the story's own people, confirmed and possible, as the deck's entity reading has them. */
   const storyPeople = (): { people: string[]; maybe: string[] } => {
     const kinds = context.subjectEntityClassification?.status === 'classified' ? context.subjectEntityClassification.kinds : {}
@@ -6542,7 +6543,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           const figureBan = new Set(positions.filter((position) => isNamedPersonSlideAsset(slides[at(position)]?.asset)))
           // ENG-2326 — a product slide's new view is always planned: the check's suggestion names the product every time.
           const productAt = (position: number) => productViews.has(at(position))
-          const targets = assignRepaintTargets({ positions: positions.filter((position) => !productAt(position)), noPeople, figureBan, people: storyPeople(), rivals: pictureRivals, suggestions: check.instead ?? [], pictures: check.pictures })
+          const targets = assignRepaintTargets({ positions: positions.filter((position) => !productAt(position)), noPeople, figureBan, people: storyPeople(), rivals: pictureRivals, works: pictureWorks, suggestions: check.instead ?? [], pictures: check.pictures })
           const missing = positions.filter((position) => !targets.has(position))
           if (missing.length === 0) return targets
           const products = missing.flatMap((position) => (productAt(position) ? [productViewSlide(slides[at(position)])] : []))
@@ -6839,6 +6840,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         })
         void picturePlan.then((result) => {
           pictureRivals = result.rivals ?? pictureRivals
+          pictureWorks = result.works ?? pictureWorks
           picturePlanRecord = {
             status: result.status,
             asked,
@@ -6848,6 +6850,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             ...(shown.length > 0 ? { shown } : {}),
             ...(result.clashed ? { clashed: result.clashed, replanned: result.replanned ?? 0 } : {}),
             ...(result.rivals?.length ? { rivals: result.rivals } : {}),
+            ...(result.works?.length ? { works: result.works } : {}),
             ...(result.error ? { error: result.error } : {}),
           }
         })
