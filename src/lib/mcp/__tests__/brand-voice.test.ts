@@ -219,7 +219,7 @@ describe('a customer on their own brand (ENG-2115)', () => {
     const d = customer({ claimDraft: vi.fn(async () => false) })
     const outcome = await runBrandVoice(db().client, USER, { workspaceId: WS, link: 'kettleandco.com', answers: ANSWERS }, d)
     expect(outcome).toMatchObject({ ok: false })
-    expect(outcome.text).toContain('5 free voice drafts')
+    expect(outcome.text).toContain('Each brand gets 5 a day, and drafts for a brand archived today still count')
     expect(outcome.text).toContain('Nothing was charged')
     expect(d.claimDraft).toHaveBeenCalledWith(expect.anything(), WS, USER)
     expect(d.readSite).not.toHaveBeenCalled()

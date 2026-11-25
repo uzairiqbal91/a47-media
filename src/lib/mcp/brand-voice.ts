@@ -20,7 +20,7 @@
  * allowlisted review-only account cannot. The AI step is A47's cost (metered, never charged).
  *
  * ENG-2115: on a brand a customer created themselves, their own yes approves the voice (no account
- * manager needed; staff get a bell notice), and they get 5 free drafts a day (brand-voice-self-serve.ts).
+ * manager needed; staff get a bell notice), and they get 5 free drafts a day per brand (brand-voice-self-serve.ts).
  *
  * ENG-2131: a LIVE brand made in Mission Control has a full voice guide (often with writing limits staff
  * confirmed), so it is never redrafted from three answers. Staff edit the guide itself, the Brand screen's

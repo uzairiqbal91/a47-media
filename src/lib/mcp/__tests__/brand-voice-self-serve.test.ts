@@ -16,7 +16,7 @@ describe('claimFreeDraft (ENG-2115)', () => {
     expect(rpc).toHaveBeenCalledWith('claim_brand_voice_draft', { p_workspace_id: WS, p_publisher_id: 'user-1', p_limit: FREE_DRAFTS_PER_DAY })
   })
 
-  it('false when the brand used its drafts; an error or odd answer is "error", never a pass', async () => {
+  it('false when the brand or the person used their drafts; an error or odd answer is "error", never a pass', async () => {
     await expect(claimFreeDraft(rpcClient({ data: false, error: null }).client, WS, 'u')).resolves.toBe(false)
     await expect(claimFreeDraft(rpcClient({ data: null, error: { message: 'down' } }).client, WS, 'u')).resolves.toBe('error')
     await expect(claimFreeDraft(rpcClient({ data: null, error: null }).client, WS, 'u')).resolves.toBe('error')
@@ -50,6 +50,6 @@ describe('notifyStaffOfSelfApprovedVoice (ENG-2115)', () => {
 })
 
 it('the limit text names the number and says nothing was charged', () => {
-  expect(draftLimitText('Kettle & Co')).toContain(`${FREE_DRAFTS_PER_DAY} free voice drafts`)
+  expect(draftLimitText('Kettle & Co')).toContain(`gets ${FREE_DRAFTS_PER_DAY} a day`)
   expect(draftLimitText('Kettle & Co')).toContain('Nothing was charged')
 })
