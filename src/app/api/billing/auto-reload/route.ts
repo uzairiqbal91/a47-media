@@ -2,8 +2,7 @@ import { NextResponse } from 'next/server'
 import Stripe from 'stripe'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { getStripe } from '@/lib/stripe'
-import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
-import { stripeSandboxRefusal } from '@/lib/billing/route-helpers'
+import { forbidGuestPurchase, stripeSandboxRefusal } from '@/lib/billing/route-helpers'
 import { resolvePaymentMethod } from '@/lib/billing/auto-reload'
 import { AUTO_RELOAD_CAP_MAX_CENTS, AUTO_RELOAD_CAP_MIN_CENTS } from '@/lib/billing/plans'
 
@@ -12,18 +11,21 @@ import { AUTO_RELOAD_CAP_MAX_CENTS, AUTO_RELOAD_CAP_MIN_CENTS } from '@/lib/bill
  *
  * Auto-reload buys $20 of extra usage on the saved card when the week is used up and extra usage
  * is below $2, up to the monthly cap (whole dollars, $20–$10,000). Only someone on an active plan
- * with a saved card can switch it on. Switching it on clears the last "why it stopped" note.
+ * with a saved card can switch it on (a review-only guest: ENG-2323, `forbidGuestPurchase`). Switching it on clears the last "why it stopped" note.
  */
 export async function POST(req: Request) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  const externalDenial = await forbidExternalUser(user.id)
-  if (externalDenial) return externalDenial
 
   const body = await req.json().catch(() => ({})) as { enabled?: unknown; monthlyCapUsd?: unknown }
   if (typeof body.enabled !== 'boolean') {
     return NextResponse.json({ error: 'Say whether auto-reload is on.' }, { status: 400 })
+  }
+  // ENG-2323: switching it ON spends, so it is a purchase. Anyone may always switch their own OFF.
+  if (body.enabled) {
+    const guestDenial = await forbidGuestPurchase(user.id)
+    if (guestDenial) return guestDenial
   }
   const capUsd = body.monthlyCapUsd
   const capCents = typeof capUsd === 'number' && Number.isInteger(capUsd) ? capUsd * 100 : Number.NaN

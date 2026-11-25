@@ -130,6 +130,15 @@ describe('BillingTab — no plan yet', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Stripe error')
   })
 
+  it('shows the reason a checkout was refused, not just "Forbidden" (ENG-2323)', async () => {
+    fetchMock.mockImplementation(async (url: string) => (url === '/api/billing' ? json(billing) : json({ error: 'Forbidden', message: 'Your access is review-only.' }, 403)))
+    render(<BillingTab />)
+    await userEvent.click(await screen.findByRole('button', { name: /Editor/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'Continue to secure payment — $49/month' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Your access is review-only.')
+    expect(screen.queryByText('Forbidden')).not.toBeInTheDocument()
+  })
+
   it('does not sell extra usage without a plan', async () => {
     render(<BillingTab />)
     expect(await screen.findByText('Extra usage is for people on a plan. Choose a plan first.')).toBeInTheDocument()

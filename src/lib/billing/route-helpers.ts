@@ -3,6 +3,7 @@
  */
 import { NextResponse } from 'next/server'
 import { getRequestHost } from '@/lib/net/request-host'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 import { previewCheckoutAllowed, stripeSecretMode } from '@/lib/ops/preview-vendor-safety'
 
 /**
@@ -30,4 +31,27 @@ export function stripeSandboxRefusal(): NextResponse | null {
     ? 'Preview checkout is blocked because STRIPE_SECRET_KEY is a live key. Set a Preview-only test key (sk_test_ or rk_test_), or set PREVIEW_ALLOW_LIVE_STRIPE=true if you intend to charge.'
     : 'Preview checkout needs a Preview-scoped Stripe test key (STRIPE_SECRET_KEY=sk_test_… or rk_test_…). Pay with a Stripe test card (docs.stripe.com/testing), then fire the test webhook to /api/webhook/stripe.'
   return NextResponse.json({ error: message, stripeMode: mode }, { status: 503 })
+}
+
+/**
+ * ENG-2323 — may a review-only guest BUY (a plan, extra usage, switch auto-reload on)?
+ *
+ * Andre, 24 Nov: yes, for their own account only. Off unless `GUEST_PURCHASES_ENABLED=true`: every
+ * route that makes something still refuses a guest, on their own account too (ENG-925), so today they
+ * could not use what they bought. Turn it on only with Andre's OK and once that is settled.
+ */
+export function guestPurchasesEnabled(): boolean {
+  return process.env.GUEST_PURCHASES_ENABLED?.trim() === 'true'
+}
+
+/**
+ * The gate for buying on the caller's OWN account. With the switch off it is `forbidExternalUser`
+ * (a guest gets the review-only 403, a failed lookup a 503). It decides only who may buy: the caller
+ * must take the account, Stripe customer and subscription from `userId`, never from the request.
+ *
+ * @param userId - The session user (`auth.getUser()`), whose own account pays and is credited.
+ */
+export async function forbidGuestPurchase(userId: string): Promise<NextResponse | null> {
+  if (guestPurchasesEnabled()) return null
+  return forbidExternalUser(userId)
 }
