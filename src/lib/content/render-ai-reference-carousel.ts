@@ -1033,6 +1033,8 @@ export async function normalizePaintedSlide(params: {
   headlineCopy?: { headline: string; other: string }
   /** ENG-2208 — the slide's body and the rest of its copy: its body's capital height is measured too. */
   bodyCopy?: { body: string; rest: string }
+  /** ENG-2387 — the slide's copy: a reading at the edge that is not its own never fails the slide. */
+  copyLines?: readonly string[]
 }): Promise<NormalizedPaintedSlide> {
   const startedAt = Date.now()
   const target = params.target ?? { width: WIDTH, height: HEIGHT }
@@ -1088,6 +1090,7 @@ export async function normalizePaintedSlide(params: {
         canvas: target,
         contract: params.contract,
         brandTokens: params.brandTokens,
+        ...(params.copyLines ? { copyLines: params.copyLines } : {}),
       })
     : null
   return {
@@ -4231,6 +4234,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         brandTokens,
         ...(headlineCopy.headline ? { headlineCopy } : {}),
         ...(bodyCopy.body ? { bodyCopy } : {}),
+        copyLines: expectedLines,
         // ENG-993 — the painted logo's box, as the prompt named it (`logoPlacementRule`): kept by the crop.
         // ENG-979 — and the box an attached logo is stamped in, which the painter left clear: the crop
         // keeps the cleared rows in frame, so the stamp lands on the calm area it was promised.
