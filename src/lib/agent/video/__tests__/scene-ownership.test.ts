@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { foreignScenes, generationBelongs } from '@/lib/agent/video/scene-ownership'
+import { unusableScenes, unusableScenesMessage, generationBelongs } from '@/lib/agent/video/scene-ownership'
 import type { StoryboardSection } from '@/lib/agent/video/build-storyboard'
 
 const BASE = 'https://proj.supabase.co'
@@ -26,7 +26,7 @@ const section = (over: Partial<StoryboardSection>): StoryboardSection => ({
   title: 't', duration: 6, narration: '', image_prompt: '', render_status: 'completed',
   generation_id: 'gen', clip_url: file('owner', 'gen.mp4'), narration_url: null, ...over,
 })
-const check = (client: never, ...sections: StoryboardSection[]) => foreignScenes(client, { runId: 'run', workspaceId: 'ws', sections })
+const check = (client: never, ...sections: StoryboardSection[]) => unusableScenes(client, { runId: 'run', workspaceId: 'ws', sections })
 const gen = (publisher_id: string, client_workspace_id: string | null = null, id = 'gen') => ({ id, publisher_id, client_workspace_id })
 
 beforeEach(() => { vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', BASE) })
@@ -45,7 +45,7 @@ describe('generationBelongs', () => {
   })
 })
 
-describe('foreignScenes (ENG-2383)', () => {
+describe('unusableScenes (ENG-2383)', () => {
   it('passes the owner\'s clips and a colleague\'s retry with its narration', async () => {
     expect(await check(db({ gens: [gen('owner'), gen('colleague', 'ws', 'gen-2')] }),
       section({ narration_url: file('owner', 'n.wav') }),
@@ -55,13 +55,19 @@ describe('foreignScenes (ENG-2383)', () => {
 
   it.each([
     ['somebody else\'s video', [gen('stranger', 'other')], {}],
-    ['a video that does not exist', [], {}],
     ['a clip address in somebody else\'s folder', [gen('owner')], { clip_url: file('stranger', 'x.mp4') }],
     ['a narration address in somebody else\'s folder', [gen('owner')], { narration_url: file('stranger', 'x.wav') }],
     ['an address that climbs out', [gen('owner')], { clip_url: file('owner', '..%2fstranger/x.mp4') }],
     ['no video id and somebody else\'s address', [], { generation_id: null, clip_url: file('stranger', 'x.mp4') }],
   ])('refuses %s', async (_name, gens, over) => {
-    expect(await check(db({ gens }), section({ render_status: 'failed' }), section(over))).toEqual([1])
+    expect(await check(db({ gens }), section({ render_status: 'failed' }), section(over))).toEqual([{ index: 1, reason: 'foreign' }])
+  })
+
+  it('says a deleted library video is missing, not somebody else\'s', async () => {
+    const scenes = await check(db({ gens: [gen('stranger', 'other', 'gen-2')] }), section({}), section({ generation_id: 'gen-2' }))
+    expect(scenes).toEqual([{ index: 0, reason: 'missing' }, { index: 1, reason: 'foreign' }])
+    expect(unusableScenesMessage(scenes!)).toBe('scene 2 uses a video from outside this workspace; scene 1 uses a video that no longer exists')
+    expect(unusableScenesMessage([{ index: 0, reason: 'missing' }, { index: 2, reason: 'missing' }])).toBe('scenes 1, 3 use videos that no longer exist')
   })
 
   it('looks only at scenes that would be stitched', async () => {

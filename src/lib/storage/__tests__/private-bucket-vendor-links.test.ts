@@ -20,7 +20,7 @@ const mocks = vi.hoisted(() => ({
 }))
 
 // ENG-2383: whose videos these are has its own tests (scene-ownership).
-vi.mock('@/lib/agent/video/scene-ownership', () => ({ foreignScenes: vi.fn(async () => []), generationBelongs: () => true }))
+vi.mock('@/lib/agent/video/scene-ownership', () => ({ unusableScenes: vi.fn(async () => []), generationBelongs: () => true, unusableScenesMessage: () => '' }))
 vi.mock('@/lib/storage/studio-signed-playback', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/storage/studio-signed-playback')>()),
   studioUrlForVendorFetch: mocks.studioUrlForVendorFetch,

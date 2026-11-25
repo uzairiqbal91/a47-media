@@ -16,7 +16,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { StoryboardSection } from './build-storyboard'
 import { AGENT_VIDEO_STORYBOARD_KIND } from '@/lib/agent/media-bridge'
-import { foreignScenes } from './scene-ownership'
+import { unusableScenes, unusableScenesMessage } from './scene-ownership'
 import { withAdvisoryLock, hashLockKey } from '@/lib/api/advisory-lock'
 import { studioUrlForVendorFetch, studioUrlForVendorFetchOptional } from '@/lib/storage/studio-signed-playback'
 
@@ -192,15 +192,15 @@ export async function postStitchJob(params: {
     .map((s) => ({ clipUrl: s.clip_url as string, narrationUrl: s.narration_url ?? null }))
   if (scenes.length === 0) return { triggered: false, reason: 'no completed scenes to stitch' }
 
-  const foreign = await foreignScenes(params.serviceClient, {
+  const unusable = await unusableScenes(params.serviceClient, {
     runId: params.runId,
     workspaceId: params.workspaceId,
     sections: params.sections,
   })
-  if (foreign === null) return { triggered: false, reason: 'could not check whose videos these are — try again' }
-  if (foreign.length > 0) {
-    console.error('[stitch] refused: a scene uses a video from outside its workspace', { contentOutputId: params.contentOutputId, runId: params.runId, scenes: foreign })
-    return { triggered: false, reason: `scene ${foreign.map((index) => index + 1).join(', ')} uses a video from outside this workspace` }
+  if (unusable === null) return { triggered: false, reason: 'could not check whose videos these are — try again' }
+  if (unusable.length > 0) {
+    console.error('[stitch] refused: a scene cannot be used', { contentOutputId: params.contentOutputId, runId: params.runId, unusable })
+    return { triggered: false, reason: unusableScenesMessage(unusable) }
   }
 
   try {

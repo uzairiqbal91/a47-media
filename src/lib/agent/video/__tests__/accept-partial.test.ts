@@ -8,7 +8,7 @@ let lockAcquired = true
 // ENG-2383: whose videos these are has its own tests; here they are this workspace's unless a test says so.
 vi.mock('@/lib/agent/video/scene-ownership', async (io) => ({
   ...(await io<typeof import('@/lib/agent/video/scene-ownership')>()),
-  foreignScenes: vi.fn(async () => []),
+  unusableScenes: vi.fn(async () => []),
 }))
 vi.mock('@/lib/api/advisory-lock', () => ({
   hashLockKey: (k: string) => k,

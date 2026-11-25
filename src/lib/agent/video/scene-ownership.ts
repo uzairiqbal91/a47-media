@@ -17,11 +17,14 @@ export function generationBelongs(generation: Generation, runPublisherId: string
   return Boolean(generation.client_workspace_id) && generation.client_workspace_id === workspaceId
 }
 
-/** The indexes of scenes that would be stitched and may not be. Null when it could not be read. */
-export async function foreignScenes(
+/** A scene that would be stitched and may not be. `missing`: its video was deleted from the library. */
+export type UnusableScene = { index: number; reason: 'missing' | 'foreign' }
+
+/** The scenes that would be stitched and may not be. Null when it could not be read. */
+export async function unusableScenes(
   serviceClient: SupabaseClient,
   input: { runId: string; workspaceId: string; sections: StoryboardSection[] },
-): Promise<number[] | null> {
+): Promise<UnusableScene[] | null> {
   const stitched = input.sections
     .map((section, index) => ({ section, index }))
     .filter(({ section }) => section.render_status === 'completed' && section.clip_url)
@@ -46,17 +49,30 @@ export async function foreignScenes(
       for (const row of data as Array<Generation & { id: string }>) generations.set(row.id, row)
     }
 
-    return stitched.flatMap(({ section, index }) => {
+    return stitched.flatMap(({ section, index }): UnusableScene[] => {
       const generation = section.generation_id ? generations.get(section.generation_id) : null
-      if (section.generation_id && (!generation || !generationBelongs(generation, runPublisherId, input.workspaceId))) return [index]
+      if (section.generation_id && !generation) return [{ index, reason: 'missing' }]
+      if (generation && !generationBelongs(generation, runPublisherId, input.workspaceId)) return [{ index, reason: 'foreign' }]
       // The addresses are signed as they are, so each must be a file of the clip's maker or the run's owner.
       const owners = [generation?.publisher_id, runPublisherId].filter((id): id is string => Boolean(id))
       const foreign = [section.clip_url, section.narration_url]
         .some((url) => url && !owners.some((owner) => !namesForeignObject(url, owner)))
-      return foreign ? [index] : []
+      return foreign ? [{ index, reason: 'foreign' }] : []
     })
   } catch (error) {
     console.error('[scene-ownership] check threw', input.runId, error instanceof Error ? error.message : error)
     return null
   }
+}
+
+/** What the person is told. A foreign scene is named first: it is the one that must not be retried as is. */
+export function unusableScenesMessage(scenes: UnusableScene[]): string {
+  const list = (reason: UnusableScene['reason']) =>
+    scenes.filter((scene) => scene.reason === reason).map((scene) => scene.index + 1)
+  const said = (numbers: number[], one: string, many: string) =>
+    numbers.length === 0 ? [] : [`${numbers.length === 1 ? 'scene' : 'scenes'} ${numbers.join(', ')} ${numbers.length === 1 ? one : many}`]
+  return [
+    ...said(list('foreign'), 'uses a video from outside this workspace', 'use videos from outside this workspace'),
+    ...said(list('missing'), 'uses a video that no longer exists', 'use videos that no longer exist'),
+  ].join('; ')
 }
