@@ -295,6 +295,8 @@ export type AdCaptionRecord = {
   replacedCaptionedVideoUrl?: string
   /** ENG-2354: how many times this burn was put back to wait after a network error. */
   networkRetries?: number
+  /** ENG-2354: not burned again before this time, so people opening the video can't use the tries up in a second. */
+  retryAt?: string
   /** ENG-2267: why the last re-burn failed. The record went back to the file it replaced. */
   reburnFailure?: string
   endCard?: AdEndCard
@@ -466,6 +468,7 @@ export function readCaptionRecord(options: unknown): AdCaptionRecord | null {
     ...(networkRetries != null && networkRetries > 0 ? { networkRetries: Math.floor(networkRetries) } : {}),
     ...(textField('replacedCaptionedStoragePath') ? { replacedCaptionedStoragePath: textField('replacedCaptionedStoragePath') } : {}),
     ...(textField('replacedCaptionedVideoUrl') ? { replacedCaptionedVideoUrl: textField('replacedCaptionedVideoUrl') } : {}),
+    ...(textField('retryAt') ? { retryAt: textField('retryAt') } : {}),
     ...(textField('reburnFailure') ? { reburnFailure: textField('reburnFailure') } : {}),
     captionStyle: styleField('captionStyle'),
     hookCaptionStyle: styleField('hookCaptionStyle'),
@@ -490,6 +493,7 @@ export function captionDecision(record: AdCaptionRecord | null, nowMs: number, h
     case 'burning':
       return claimIsFresh(record.claimedAt, nowMs) ? { action: 'wait' } : { action: 'expire' }
     case 'pending':
+      if (record.retryAt && Date.parse(record.retryAt) > nowMs) return { action: 'wait' }
       return hasFile ? { action: 'burn' } : { action: 'wait' }
     default: {
       const unreachable: never = record.status
@@ -879,6 +883,7 @@ function unfinishedRecord(record: AdCaptionRecord, row: Pick<CaptionRow, 'storag
       token: undefined,
       failure: undefined,
       networkRetries: undefined,
+      retryAt: undefined,
       reburnFailure: failure.slice(0, 180),
       captionedStoragePath: record.replacedCaptionedStoragePath,
       captionedVideoUrl: record.replacedCaptionedVideoUrl,
@@ -1296,6 +1301,7 @@ async function publishCaption(
     token: undefined,
     failure: undefined,
     networkRetries: undefined,
+    retryAt: undefined,
     originalStoragePath,
     originalVideoUrl,
     captionedStoragePath: uploaded.storagePath,
@@ -1367,6 +1373,7 @@ async function pointCardAtCaptions(
 
 /** ENG-2354: a burn stopped by a network error waits for the next run this many times, then fails. */
 const MAX_NETWORK_RETRIES = 2
+const NETWORK_RETRY_GAP_MS = 90_000
 
 const NETWORK_ERROR = /fetch failed|network|socket hang ?up|connection (?:closed|reset|error)|other side closed|\bterminated\b|\b(?:ECONNRESET|ECONNREFUSED|ECONNABORTED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|EPIPE|UND_ERR_\w+)\b|aborted due to timeout|download failed \((?:408|429|5\d\d)\)/i
 
@@ -1459,7 +1466,13 @@ export async function burnStoredAdCaptions(
     client,
     generationId,
     held.options,
-    { ...burning, status: 'pending', claimedAt: undefined, token: undefined, ...(networkRetries ? { networkRetries } : {}) },
+    {
+      ...burning,
+      status: 'pending',
+      claimedAt: undefined,
+      token: undefined,
+      ...(networkRetries ? { networkRetries, retryAt: new Date(Date.now() + NETWORK_RETRY_GAP_MS).toISOString() } : {}),
+    },
     'burning',
     { token: claim.token },
   )
@@ -1488,7 +1501,8 @@ export async function burnStoredAdCaptions(
     const blip = isCaptionNetworkError(error) || message === 'lost caption claim'
     if (blip && retries <= MAX_NETWORK_RETRIES) {
       console.warn('[ad-captions] network error; the next run tries again', generationId, retries, message)
-      if (await release(retries).catch(() => false)) return { state: 'pending' }
+      // Not written: another run has it, or the database can't be reached and the claim goes stale.
+      return { state: await release(retries).catch(() => false) ? 'pending' : 'busy' }
     }
     console.error('[ad-captions] encode failed', generationId, message)
     await markFailed(client, held, burning, message)
@@ -1505,6 +1519,7 @@ export async function burnNextPendingAdCaption(client: SupabaseClient, binary?: 
       .eq('reupload_status', 'completed')
       .not('storage_path', 'is', null)
       .filter('options->adCaptions->>status', 'eq', status)
+      .or(`options->adCaptions->>retryAt.is.null,options->adCaptions->>retryAt.lte."${new Date().toISOString()}"`)
       .limit(1)
       .maybeSingle()
     const id = (data as { id?: string } | null)?.id
