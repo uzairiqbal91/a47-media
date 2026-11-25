@@ -25,7 +25,7 @@ If you had tokens in the `videos` bucket before applying this migration, copy th
 
 Using the Supabase service role client, list objects in `videos` whose name ends with `/token.json`, then for each: download, upload to `oauth_tokens` with the same path, then optionally remove from `videos`. Run once (e.g. a one-off API route or local script).
 
-**After migration**
+**After migration** (done: ENG-2378 removed the read from `videos`, and 0 token files were left there on 25 Nov 2026)
 
 - New connections will write only to `oauth_tokens`.
 - Existing token files in `videos` can be deleted once you’ve confirmed all connections work from `oauth_tokens`.
