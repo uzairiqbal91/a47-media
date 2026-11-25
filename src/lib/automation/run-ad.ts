@@ -390,7 +390,9 @@ export async function executeAdAutomation(
     .eq('id', input.automationId)
   if (error) console.error('[automation] ad result was not saved', input.automationId, error.message)
   // Its own write, so the result id is saved even where the ENG-2243 columns are not there yet.
-  await noteAdRun(service, input.automationId, null, input.claimedAt)
+  // ENG-2344: a video whose post caption was not saved waits for a person, and the card says why.
+  const captionNote = started.captionNote ?? null
+  await noteAdRun(service, input.automationId, captionNote, input.claimedAt)
 
   const name = input.name.trim() || 'Automation'
   await bell(service, {
@@ -398,7 +400,7 @@ export async function executeAdAutomation(
     ownerUserId: input.ownerUserId,
     failed: false,
     title: 'Ad started',
-    message: `"${name}" started an ad. It is in the library. Nothing was posted.`,
+    message: `"${name}" started an ad. It is in the library. Nothing was posted.${captionNote ? ` ${captionNote}` : ''}`,
   })
   // The ledger row and last_result_id exist now, so a parked proof failure can notify and reverse them.
   await failParkedAdVideo(service, generationId)

@@ -121,6 +121,7 @@ import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { applyCaptionSources } from '@/lib/content/publish-sources'
 import { withSlideshowCarouselCaption } from '@/lib/clip-reel/slideshow-caption'
 import { captionLength, platformCaptionLimit } from '@/lib/social/fit-caption'
+import { captionPlaceholder, captionPlaceholderMessage } from '@/lib/social/caption-placeholder'
 import { recordPublishRefusal, type PublishRefusalSurface } from '@/lib/content/publish-refusals'
 import { ROUTINE_PLATFORM, scheduledSlotFor, scheduledSlotMessage } from '@/lib/editorial/scheduled-slot'
 import { beginPublishing } from '@/lib/compliance/publish-state'
@@ -818,6 +819,19 @@ export async function preparePublish(
       status: 409,
       body: { error: CAPTION_CHANGED_MESSAGE, code: 'caption_changed' },
     })
+  }
+  // ENG-2344 — a blank nobody filled in ("[stem names]") never goes out with no person in front of it. Approval
+  // does not answer for it: the caption has to be finished. A person posting by hand is not stopped here
+  // (post_it refuses one itself).
+  if (input.reason.kind === 'daily_routine' || input.machineActor === true) {
+    const blank = captionPlaceholder(baseCaption)
+    if (blank) {
+      const message = `${captionPlaceholderMessage(blank)} Finish the caption before it publishes.`
+      return refuse(HELD_REASONS.captionHasBlank, 'caption', message, {
+        status: 409,
+        body: { error: message, code: HELD_REASONS.captionHasBlank },
+      })
+    }
   }
   // ENG-2325 — set only when this posts the piece's own saved carousel caption; compared again below.
   const savedCarouselCaption = input.captionOverride === undefined && !operatorText && output.carousel_copy

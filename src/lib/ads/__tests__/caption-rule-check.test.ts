@@ -1,0 +1,142 @@
+/**
+ * ENG-2344: an automation's caption is checked against its brief's own rules. The instructions and the
+ * broken captions are the live ones of 24 Nov (Sole Press, Stem & Sunday, Vale & Loom).
+ */
+import { describe, expect, it } from 'vitest'
+import { forbiddenPhrases } from '@/lib/ads/brief-from-instruction'
+import { codeBreaks, parseCaptionBreaks, withoutBreaks, type CaptionBrief } from '@/lib/ads/caption-rule-check'
+
+const ENDING = 'Save it or send it to someone.'
+
+const SOLE: CaptionBrief = {
+  rules: 'one detail, then where it goes. No hashtags.',
+  ending: ENDING,
+  instruction: 'One 15 second Reel for Sole Press sneakers. No faces. Nothing loud: no hype and no drop-day talk. No grip, weather, or comfort claims. No prices, no shop link. Write the Instagram caption: one detail, then where it goes. End with: Save it or send it to someone.',
+  product: 'The Commute Pair',
+  avoid: ['hype', 'drop-day talk', 'grip claims', 'prices'],
+  wordsToAvoid: [],
+}
+const STEM: CaptionBrief = {
+  rules: 'who it is for, the stems, one care line.',
+  ending: ENDING,
+  instruction: 'One 15 second Reel for Stem & Sunday. No delivery days or areas. Never say I picked these. Only name stems that are in the bouquet. Write the Instagram caption: who it is for, the stems, one care line.',
+  product: 'The Sunday Bouquet',
+  pageText: "A fresh bouquet of this week's stems, tied with a sage ribbon.",
+  voice: { avoid: 'Never say I picked these. No longevity promises.' },
+  avoid: [],
+  wordsToAvoid: [],
+}
+const VALE: CaptionBrief = {
+  rules: 'the garment, the colour, how the linen feels.',
+  ending: ENDING,
+  instruction: 'One 15 second Reel for Vale & Loom, everyday linen. No must-have. Name only these colours: Chalk, Ink, Sage, Oat, Clay, Sky. Write the Instagram caption: the garment, the colour, how the linen feels.',
+  product: 'The Everyday Linen Shirt',
+  pageText: 'A washed linen shirt in six colours: Chalk, Ink, Sage, Oat, Clay and Sky.',
+  avoid: ['must-have'],
+  wordsToAvoid: [],
+}
+const words = (caption: string, brief: CaptionBrief) => codeBreaks(caption, brief).map((item) => item.words)
+
+describe('ENG-2344 codeBreaks', () => {
+  it('finds any bracket or TBD the writer left', () => {
+    expect(words('This week’s stems: [stem names]. Trim the ends.', STEM)).toEqual(['[stem names]'])
+    expect(words('This week: [stems]. Colour: TBD.', STEM)).toEqual(['[stems]'])
+    expect(words('Trim the ends and give them fresh water.', STEM)).toEqual([])
+  })
+
+  it('finds a phrase the instruction or the brand says never to say, and one on the never list', () => {
+    expect(words('For a friend. I picked these this morning.', STEM)).toEqual(['I picked these'])
+    expect(words('This season’s must-have shirt.', VALE)).toEqual(['must-have'])
+    // Asked for by the caption rules: not one it may not say.
+    expect(words('Good grip claims.', { ...SOLE, rules: 'say the grip claims', avoid: ['grip claims'] })).toEqual([])
+  })
+
+  it('an "only these colours" list: another colour, and one picked with nothing to say so', () => {
+    // Production, Vale & Loom 46c6caea.
+    expect(words('The Everyday Linen Shirt in a washed, natural linen weave.', VALE)).toEqual(['natural'])
+    expect(words('The Everyday Linen Shirt in soft white.', VALE)).toEqual(['white'])
+    expect(words('The Everyday Linen Shirt in Sage.', VALE)).toEqual(['Sage'])
+    expect(words('In Chalk, Ink, Sage, Oat, Clay and Sky.', VALE)).toEqual([])
+    expect(words('Washed linen, soft from the first wear.', VALE)).toEqual([])
+    // "Sky" is a name on the list; the sky is not.
+    expect(words('Under a wide sky, the first warm day.', VALE)).toEqual([])
+    // The page, the product or the shots say which one.
+    expect(words('The shirt in Sage.', { ...VALE, pageText: 'A washed linen shirt. Colour: Sage.' })).toEqual([])
+    expect(words('In Sage.', { ...VALE, product: 'The Sage Shirt' })).toEqual([])
+    expect(words('In Sage.', { ...VALE, instruction: `${VALE.instruction} Open on the Sage shirt.` })).toEqual([])
+    // No such rule: any colour may be named, and a list of plain words is not a list of names.
+    expect(words('Grey mesh.', SOLE)).toEqual([])
+    expect(words('Clean stitching.', { ...SOLE, instruction: 'Mention only these parts: the stitching, the sole.' })).toEqual([])
+  })
+
+  it('reads "Never say …" as words, not a description of what not to say', () => {
+    expect(forbiddenPhrases('Never say I picked these. Never say anything about price. Do not write "Shop now". Never say: cheap, or deal.'))
+      .toEqual(['Shop now', 'I picked these', 'cheap', 'deal'])
+    expect(forbiddenPhrases(null)).toEqual([])
+  })
+})
+
+describe('ENG-2344 parseCaptionBreaks', () => {
+  const CAPTION = 'The Commute Pair. Clean lines, easy to wear.\n\nWith tailored trousers for the office.\n\nSave it or send it to someone.'
+  const reply = (...breaks: unknown[]) => JSON.stringify({ breaks })
+
+  it('keeps a finding whose words are in the caption and whose rule is in the brief', () => {
+    expect(parseCaptionBreaks(reply({ kind: 'rule', words: 'easy to wear', rule: 'No grip, weather, or comfort claims' }), CAPTION, SOLE))
+      .toEqual([{ problem: 'It says "easy to wear". The brief says "No grip, weather, or comfort claims".', words: 'easy to wear' }])
+  })
+
+  it('drops an invented rule, words that are not there, the closing line and the product\'s name', () => {
+    expect(parseCaptionBreaks(reply(
+      { kind: 'rule', words: 'Clean lines', rule: 'No adjectives' },
+      { kind: 'rule', words: 'runs true to size', rule: 'No hype' },
+      { kind: 'made_up', words: 'Save it or send it to someone.', rule: '' },
+      { kind: 'stand_in', words: 'The Commute Pair', rule: '' },
+      { kind: 'other', words: 'Clean lines', rule: '' },
+      { kind: 'rule', words: '', rule: '' },
+      null,
+    ), CAPTION, SOLE)).toEqual([])
+  })
+
+  it('a product name that fills in for its list is a finding (production, Stem & Sunday 772db5c4)', () => {
+    const found = parseCaptionBreaks(
+      reply({ kind: 'stand_in', words: 'The Sunday Bouquet', rule: '' }),
+      'For a friend.\n\nThis week’s stems: The Sunday Bouquet.\n\nTrim the stems.',
+      STEM,
+    )
+    expect(found?.map((item) => item.words)).toEqual(['The Sunday Bouquet'])
+  })
+
+  it('words the product page gives are not made up, and a rule can still forbid them', () => {
+    const caption = 'The shirt in a washed linen.\n\nTop-grade, soft from the first wear.'
+    const brief = { ...VALE, pageText: 'A washed linen shirt. Top-grade.', instruction: 'No grade claims.' }
+    expect(parseCaptionBreaks(reply(
+      { kind: 'stand_in', words: 'washed linen', rule: '' },
+      { kind: 'made_up', words: 'Top-grade', rule: '' },
+      { kind: 'rule', words: 'Top-grade', rule: 'No grade claims' },
+    ), caption, brief)?.map((item) => item.words)).toEqual(['Top-grade'])
+  })
+
+  it('an unreadable reply is not a pass', () => {
+    expect(parseCaptionBreaks('Looks fine to me.', CAPTION, SOLE)).toBeNull()
+    expect(parseCaptionBreaks('{"ok":true}', CAPTION, SOLE)).toBeNull()
+    expect(parseCaptionBreaks('```json\n{"breaks":[]}\n```\nAll good.', CAPTION, SOLE)).toEqual([])
+  })
+})
+
+describe('ENG-2344 withoutBreaks', () => {
+  it('cuts only the sentence that breaks a rule, and keeps the rest and the closing line', () => {
+    expect(withoutBreaks(
+      'For fresh flowers at home every week, or a small Sunday gift.\n\nThis week’s stems: [stem names]. Trim the ends and place them in fresh water.\n\nSave it or send it to someone.',
+      [{ problem: 'p', words: '[stem names]' }],
+      ENDING,
+    )).toBe('For fresh flowers at home every week, or a small Sunday gift.\n\nTrim the ends and place them in fresh water.\n\nSave it or send it to someone.')
+  })
+
+  it('is no caption when too little is left, when nothing can be cut, or when the closing line is the break', () => {
+    const caption = 'Cloud-soft underfoot.\n\nFor the office.\n\nSave it or send it to someone.'
+    expect(withoutBreaks(caption, [{ problem: 'p', words: 'Cloud-soft' }], ENDING)).toBeNull()
+    expect(withoutBreaks(caption, [{ problem: 'It was too long.' }], ENDING)).toBeNull()
+    expect(withoutBreaks(`Seven quiet words for a good morning walk. ${ENDING}`, [{ problem: 'p', words: 'send it' }], ENDING)).toBeNull()
+    expect(withoutBreaks(caption, [], ENDING)).toBeNull()
+  })
+})

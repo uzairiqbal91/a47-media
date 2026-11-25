@@ -247,7 +247,7 @@ describe('ENG-2341 an automation\'s Reel shows its own lines', () => {
     const WS_ID = '44444444-4444-4444-8444-444444444444'
     const told = async (mode: 'reel' | undefined, instruction: string) => {
       const h = harness(brief({ onScreen: undefined, caption: { rules: 'One line.' } }))
-      const writePostCaption = vi.fn(async (_job: unknown) => true)
+      const writePostCaption = vi.fn(async (_job: unknown) => ({ saved: true }))
       Object.assign(h.deps, {
         writePostCaption, writeReelLines: async () => WRITTEN, saveWorkspace: async () => {},
         chooseBrand: async () => ({ ok: true, workspaceId: WS_ID, name: 'Slow Green' }),
@@ -308,7 +308,7 @@ describe('ENG-2303 make_ad writes the post caption an automation instruction ask
   const WITH_CAPTION: InstructionBriefResult = { ok: true, brief: { ...(READ.ok ? READ.brief : {}), caption: CAPTION } }
 
   async function branded(read: InstructionBriefResult | null, input: { mode?: 'reel'; instruction?: string; fromChat?: boolean }, over: Partial<MakeAdDeps> = {}) {
-    const writePostCaption = vi.fn(async () => true)
+    const writePostCaption = vi.fn(async () => ({ saved: true }))
     const saveWorkspace = vi.fn(async () => {})
     const h = harness(read)
     Object.assign(h.deps, {
@@ -345,7 +345,12 @@ describe('ENG-2303 make_ad writes the post caption an automation instruction ask
       send: 'Save it or send it to someone.',
       voice: { sound: 'Quiet and plain.', avoid: 'No hype.' },
       avoid: ['faces', 'prices', 'shop link'],
+      // ENG-2344: the whole instruction, and what the product page says.
+      instruction: INSTRUCTION,
+      pageText: null,
+      labelText: null,
     })
+    expect(started.captionNote).toBeUndefined()
     expect(started.item?.id).toBe('g-1')
   })
 
@@ -359,6 +364,15 @@ describe('ENG-2303 make_ad writes the post caption an automation instruction ask
     })
     expect(unfiled.writePostCaption).not.toHaveBeenCalled()
     quiet.mockRestore()
+  })
+
+  it('ENG-2344: says why no caption was saved, on the result of the started video', async () => {
+    const note = 'No post caption was saved: it kept breaking the brief.'
+    const unsaved = await branded(WITH_CAPTION, { mode: 'reel', instruction: INSTRUCTION }, {
+      writePostCaption: vi.fn(async () => ({ saved: false, note })),
+    })
+    expect(unsaved.started).toMatchObject({ captionNote: note, item: { id: 'g-1' } })
+    expect(unsaved.started.error).toBeUndefined()
   })
 
   it('a caption write that throws changes neither the video result nor the charge', async () => {

@@ -111,11 +111,10 @@ function lastIndex(text: string, pattern: RegExp): number {
   return [...text.matchAll(pattern)].at(-1)?.index ?? -1
 }
 
-/**
- * The lines the instruction quotes, by their words: the exact text inside the quotes. A quote the
- * sentence forbids (Never show or say: "Shop now") is not a line to show.
- */
-function quotedLines(instruction: string): Map<string, string> {
+type Quote = { key: string; text: string; forbidden: boolean }
+
+/** Every quote in the text, in order, and whether its sentence forbids it (Never show or say: "Shop now"). */
+function quotes(instruction: string): Quote[] {
   const spans: { index: number; text: string }[] = []
   let rest = instruction
   for (const pattern of [DOUBLE_QUOTED, SINGLE_QUOTED]) {
@@ -124,16 +123,39 @@ function quotedLines(instruction: string): Map<string, string> {
     rest = rest.replace(pattern, (whole: string, text: string, at: number) =>
       (/[.!?]$/.test(text.trim()) && /^\s+\p{Lu}/u.test(rest.slice(at + whole.length)) ? '.' : ' ').padEnd(whole.length))
   }
-  const found = new Map<string, string>()
-  for (const { index, text: raw } of spans.sort((a, b) => a.index - b.index)) {
+  return spans.sort((a, b) => a.index - b.index).map(({ index, text: raw }) => {
     const text = raw.replace(/\s+/g, ' ').trim()
-    const key = lineKey(text)
     const sentence = rest.slice(0, index).split(/\n|[.!?](?:\s|$)/).at(-1) ?? ''
-    if (!key || text.length > ON_SCREEN_LINE_MAX || CAPTION_TEXT.test(text) || found.has(key)) continue
-    if (lastIndex(sentence, FORBIDS) > lastIndex(sentence, SHOWS)) continue
+    return { key: lineKey(text), text, forbidden: lastIndex(sentence, FORBIDS) > lastIndex(sentence, SHOWS) }
+  })
+}
+
+/**
+ * The lines the instruction quotes, by their words: the exact text inside the quotes. A quote the
+ * sentence forbids (Never show or say: "Shop now") is not a line to show.
+ */
+function quotedLines(instruction: string): Map<string, string> {
+  const found = new Map<string, string>()
+  for (const { key, text, forbidden } of quotes(instruction)) {
+    if (!key || text.length > ON_SCREEN_LINE_MAX || CAPTION_TEXT.test(text) || found.has(key) || forbidden) continue
     found.set(key, text)
   }
   return found
+}
+
+/** "Never say I picked these": the words after it, up to the end of the sentence. */
+const NEVER_SAY = /\b(?:never|do not|don['’]?t)\s+(?:ever\s+)?(?:say|write)\s*:?\s+([^.;:!?\n"“”]+)/gi
+/** A description of what not to say, not the words ("never say anything about price"). */
+const NOT_WORDS = /^(?:any|anything|something|that|how|what|when|where|why|if|it|more|things?)\b/i
+
+/** ENG-2344: phrases the text says never to say, quoted or after "Never say", as written. */
+export function forbiddenPhrases(text: string | null | undefined): string[] {
+  const value = text ?? ''
+  const quoted = quotes(value).filter((quote) => quote.forbidden && quote.key).map((quote) => quote.text)
+  const said = [...value.matchAll(NEVER_SAY)].flatMap((match) => match[1].split(/,| or /i))
+    .map((part) => part.replace(/\s+/g, ' ').trim())
+    .filter((part) => part && part.split(' ').length <= 5 && !NOT_WORDS.test(part))
+  return [...new Set([...quoted, ...said])]
 }
 
 function oneLine(value: string, max: number): string {

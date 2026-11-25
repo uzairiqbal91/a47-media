@@ -987,6 +987,26 @@ describe('ENG-2213 — a caption from the chat', () => {
     expect(box.approvals.size).toBe(0)
   })
 
+  it('ENG-2344: a caption with a blank still to fill in is refused before saving, previewing or posting', async () => {
+    const box = harness()
+    const given = await box.call('post_it', { post_id: POST, caption: 'This week’s stems: [stem names].' })
+    expect(given.content[0]?.text).toContain('This caption still has a blank to fill in: "[stem names]".')
+    expect(given.content[0]?.text).toContain('Nothing was posted.')
+    expect(box.savedCaptions).toEqual([])
+    expect(box.approvals.size).toBe(0)
+
+    // Saved on the post already (production e9ec6d08): no preview, and an older preview cannot be confirmed.
+    const saved = harness()
+    saved.setPosts([makePost({ caption: 'This week’s stems: [stem names].' })])
+    const preview = await saved.call('post_it', { post_id: POST })
+    expect(preview.content[0]?.text).toContain('"[stem names]"')
+    expect(saved.approvals.size).toBe(0)
+
+    // Real brackets still preview.
+    const fine = await box.call('post_it', { post_id: POST, caption: 'From [12:57]. [link in bio]' })
+    expect(fine.structuredContent?.approvalId).toMatch(UUID_IN_TEXT)
+  })
+
   it("warns, and does not block, when the caption breaks the brand's rules", async () => {
     const box = harness()
     box.setCaptionRules({ bans: ['emoji', 'hashtags'], wordsToAvoid: ['Complete meal', 'Health, nutrition or vet claims'] })

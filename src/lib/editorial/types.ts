@@ -528,6 +528,8 @@ export const HELD_REASONS = {
    * lesson check's record is `flagged` for a lesson still active). Never published unattended.
    */
   lessonReview: 'lesson_review',
+  /** ENG-2344. The caption still has a blank nobody filled in ("[stem names]"). Never published unattended. */
+  captionHasBlank: 'caption_has_blank',
   /**
    * ENG-1007. The routine is set NOT to post without approval (`deadline_silence_action = 'hold'`)
    * and nobody approved the day by the deadline, so the pick is held instead of approved for them.
@@ -593,6 +595,7 @@ export const PUBLISH_REVIEW_HOLDS = [
   HELD_REASONS.sourceVideoFrameNeedsCheck,
   HELD_REASONS.inventedNumbers,
   HELD_REASONS.lessonReview,
+  HELD_REASONS.captionHasBlank,
 ] as const
 export type PublishReviewHold = (typeof PUBLISH_REVIEW_HOLDS)[number]
 
