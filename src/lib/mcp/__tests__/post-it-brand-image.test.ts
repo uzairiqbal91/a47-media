@@ -86,7 +86,7 @@ describe('post_it and a brand picture', () => {
   it('posts it through the piece publisher, after recording the approval', async () => {
     const db = fakeDb(tables())
     mocks.publish.mockImplementation(async () => {
-      db.tables.content_output_posts!.push({ content_output_id: 'piece-1', platform: 'instagram', status: 'uploading', url: null, error_message: null, created_at: '2026-11-23T10:01:00Z' })
+      db.tables.content_output_posts!.push({ content_output_id: 'piece-1', platform: 'instagram', status: 'uploading', url: null, error_message: null, external_id: 'ext-1', created_at: '2026-11-23T10:01:00Z' })
       return { ok: true, status: 'uploading', postRowId: 'p1', externalId: 'ext-1', sourcesOmitted: false }
     })
     const [post] = (await createPostItStore(db.client).readyPosts(BRAND)).posts

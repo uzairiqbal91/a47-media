@@ -596,6 +596,7 @@ describe('post_it rules', () => {
     const first = await box.call('post_it', { post_id: POST, confirm: true, approval_id: approvalId })
     expect(first.content[0]?.text).toBe(POST_IT_SENT)
     expect(POST_IT_SENT).toContain('do not post again')
+    expect(JSON.stringify(first.structuredContent)).toContain('"postedToday":1')
     const status = await box.call('get_post_status', { approval_id: approvalId })
     expect(status.content[0]?.text).toBe(POST_IT_SENT)
     expect(JSON.stringify(status.structuredContent)).toContain('"postedToday":1')
@@ -1100,7 +1101,9 @@ describe('ENG-2213 — a caption from the chat', () => {
 describe('post_it wording and widget', () => {
   it('maps vendor rows to the three allowed lines', () => {
     expect(settleVendorPost({ submitted: 'unknown' })).toEqual({ kind: 'not_confirmed' })
-    expect(settleVendorPost({ submitted: 'accepted', status: 'queued' })).toEqual({ kind: 'not_confirmed', sent: true })
+    expect(settleVendorPost({ submitted: 'accepted', status: 'queued', handedOver: true })).toEqual({ kind: 'not_confirmed', sent: true })
+    // A lost answer: the row waits with no id from the posting service, so nobody may say it was sent.
+    expect(settleVendorPost({ submitted: 'accepted', status: 'uploading', handedOver: false })).toEqual({ kind: 'not_confirmed' })
     expect(postItOutcomeLine(settleVendorPost({ submitted: 'unknown' }))).toBe(POST_IT_NOT_CONFIRMED)
     expect(settleVendorPost({ submitted: 'accepted', status: 'uploading' }).kind).toBe('not_confirmed')
     expect(settleVendorPost({ submitted: 'accepted', status: 'queued' }).kind).toBe('not_confirmed')

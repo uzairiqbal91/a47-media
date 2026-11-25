@@ -635,7 +635,8 @@ async function confirmPost(
     }
   }
   const saved = await store.saveOutcome(claimed.record.id, settled, text)
-  const card = previewCard(post, instagram.handle, claimed.postedToday, cap, saved.id, workspace.workspaceId, text)
+  // The claim's count is from before this post.
+  const card = previewCard(post, instagram.handle, claimed.postedToday + (settled.kind === 'failed' ? 0 : 1), cap, saved.id, workspace.workspaceId, text)
   return noteResult(cardResult(text, card), workspace.line)
 }
 

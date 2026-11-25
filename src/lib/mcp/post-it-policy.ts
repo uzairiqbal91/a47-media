@@ -135,6 +135,8 @@ export function settleVendorPost(input: {
   status?: string | null
   url?: string | null
   error?: string | null
+  /** The posting service gave its own id for this post. Without one, nobody knows whether it took it. */
+  handedOver?: boolean
   /** The vendor was never called. The same preview can be tried again. */
   releasesPreview?: boolean
 }): PostItSettle {
@@ -147,7 +149,7 @@ export function settleVendorPost(input: {
   if (input.status === 'failed') {
     return { kind: 'failed', reason: input.error?.trim() || 'The post did not go out.', ...release }
   }
-  return input.submitted === 'accepted' ? { kind: 'not_confirmed', sent: true } : { kind: 'not_confirmed' }
+  return input.submitted === 'accepted' && input.handedOver ? { kind: 'not_confirmed', sent: true } : { kind: 'not_confirmed' }
 }
 
 export function capRefusal(input: {
