@@ -37,6 +37,7 @@ import {
 } from '@/lib/content/overlay-text-layer'
 import { carouselFamilyFor } from '@/lib/content/carousel-satori-fonts'
 import { FRAUNCES_SERIF_FACE } from '@/lib/content/carousel-font-registry'
+import { paragraphLines } from '@/lib/content/rtl-text'
 import { measureLineWidth, wrapAndClampLines, wrapTextToWidth } from '@/lib/content/text-metrics'
 import { colorContrastRatio, isBrandHex } from '@/lib/brand/brand-color-overrides'
 import {
@@ -501,9 +502,11 @@ export async function renderReelStill(params: RenderReelStillParams): Promise<Re
   const items: AbsoluteTextItem[] = []
   const blockHeight = fit.lines.length * fit.fontSizePx * lineHeightRatio
   const blockTop = Math.max(headlineCeiling, headlineFloor - blockHeight)
+  const bidi = paragraphLines(fit.lines)
   fit.lines.forEach((line, index) => {
     items.push({
       text: line,
+      ...bidi[index],
       x: safe.left,
       baseline: Math.round(blockTop + (index + 0.86) * fit.fontSizePx * lineHeightRatio),
       fontSize: fit.fontSizePx,

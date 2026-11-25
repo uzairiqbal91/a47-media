@@ -16,6 +16,7 @@
 import React from 'react'
 import { ImageResponse } from 'next/og'
 import { gunzipSync } from 'node:zlib'
+import { hasRtl, layoutRtlLine, textDirection, type LineBidi, type TextDirection } from './rtl-text'
 import { MONTSERRAT_700_GZIP_B64, MONTSERRAT_400_GZIP_B64 } from './fonts/montserrat-data'
 import {
   NOTO_SC_700_GZIP_B64,
@@ -158,7 +159,67 @@ export interface AbsoluteTextItem {
   /** Preferred face, PREPENDED to the fallback stack. Must be registered via registerOverlayFonts —
    *  unregistered names silently resolve down the stack, so callers gate on hasOverlayFont. */
   fontFamily?: string
+  /**
+   * ENG-2337 — the paragraph this line was wrapped from, when it holds right-to-left words (`paragraphLines`). Absent, a
+   * line with right-to-left letters is ordered on its own, in the direction most of its words read.
+   */
+  bidi?: LineBidi
 }
+
+const ARABIC_FAMILY = 'Noto Sans Arabic'
+
+/** How far satori sets a face's baseline under the top of a line of height 1 (its own rule, from the face's `hhea`). */
+function satoriBaseline(family: string, weight: 400 | 700, fontSize: number): number {
+  const faces = loadOverlayFonts()
+  const face = faces.find((font) => font.name === family && font.weight === weight)
+    ?? faces.find((font) => font.name === family)
+    ?? faces[0]
+  const view = new DataView(face.data)
+  const tableAt = (tag: string) => {
+    for (let record = 12; record < 12 + view.getUint16(4) * 16; record += 16) {
+      if (view.getUint32(record) === [...tag].reduce((value, char) => value * 256 + char.charCodeAt(0), 0)) return view.getUint32(record + 8)
+    }
+    return null
+  }
+  const [head, hhea] = [tableAt('head'), tableAt('hhea')]
+  if (head === null || hhea === null) return Math.round(fontSize * BASELINE_RATIO)
+  const unitsPerEm = view.getUint16(head + 18)
+  const ascent = view.getInt16(hhea + 4) / unitsPerEm
+  const descent = view.getInt16(hhea + 6) / unitsPerEm
+  return Math.round(fontSize * (ascent + (1 - (ascent - descent)) / 2))
+}
+
+/**
+ * ENG-2337 — a line with right-to-left text, as satori children in drawing order (`layoutRtlLine`). Arabic stretches are
+ * set in Noto Sans Arabic by name (the face the joined forms and marks are measured on), on the line's own baseline, and
+ * never letter-spaced (that would break the joins). A mark is laid over its stretch; satori draws no text of zero width,
+ * so it rides on a no-break space.
+ */
+function rtlChildren(
+  runs: ReadonlyArray<{ text: string; color: string }>,
+  options: { direction: TextDirection; paragraph?: string; start?: number; fontSize: number; fontWeight?: number; fontFamily?: string },
+): React.ReactElement[] {
+  const weight = overlayWeight(options.fontWeight)
+  const { fontSize } = options
+  const family = options.fontFamily && hasOverlayFont(options.fontFamily) ? options.fontFamily : OVERLAY_FONT_FAMILY
+  const drop = satoriBaseline(family, weight, fontSize) - satoriBaseline(ARABIC_FAMILY, weight, fontSize)
+  const stack = `${ARABIC_FAMILY}, ${options.fontFamily ? `${options.fontFamily}, ` : ''}${OVERLAY_FONT_STACK}`
+  return layoutRtlLine({ ...options, runs, weight }).map((segment, key) => segment.arabic
+    ? React.createElement(
+        'div',
+        { key, style: { position: 'relative', display: 'flex', flexShrink: 0, top: drop, fontFamily: stack, letterSpacing: 0, color: segment.color } },
+        segment.text,
+        ...segment.marks.map((mark, index) => React.createElement(
+          'div',
+          { key: `mark-${index}`, style: { position: 'absolute', display: 'flex', left: (mark.x - ARABIC_NBSP) * fontSize, top: -mark.y * fontSize, color: segment.color } },
+          `\u00a0${mark.char}`,
+        )),
+      )
+    : React.createElement('span', { key, style: { color: segment.color, flexShrink: 0 } }, segment.text))
+}
+
+/** Noto Sans Arabic's no-break space (em). */
+const ARABIC_NBSP = 0.26
 
 function absoluteChild(it: AbsoluteTextItem, key: number): React.ReactElement {
   const top = Math.round(it.baseline - BASELINE_RATIO * it.fontSize)
@@ -186,7 +247,12 @@ function absoluteChild(it: AbsoluteTextItem, key: number): React.ReactElement {
     style.width = Math.round(it.boxWidth)
     style.justifyContent = 'flex-end'
   }
-  const content = it.runs?.length
+  const content = it.bidi || hasRtl(it.text)
+    ? rtlChildren(it.runs?.length ? it.runs : [{ text: it.text, color: it.color }], {
+        ...(it.bidi ?? { direction: textDirection(it.text) }),
+        fontSize: it.fontSize, fontWeight: it.fontWeight, fontFamily: it.fontFamily,
+      })
+    : it.runs?.length
     ? it.runs.map((run, index) => React.createElement('span', { key: index, style: { color: run.color } }, run.text))
     : it.text
   return React.createElement('div', { key, style }, content)
@@ -287,7 +353,11 @@ export async function renderTextBox(
           whiteSpace: 'pre',
         } as React.CSSProperties,
       },
-      line,
+      hasRtl(line)
+        ? rtlChildren([{ text: line, color: opts.color }], {
+            direction: textDirection(line), fontSize: opts.fontSize, fontWeight: opts.fontWeight, fontFamily: opts.fontFamily,
+          })
+        : line,
     ),
   )
   const root = React.createElement('div', { style: rootStyle }, ...children)

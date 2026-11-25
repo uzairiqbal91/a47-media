@@ -3741,6 +3741,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Two lines of text overlap',
     detail: 'Two text blocks on this slide overlap, and there was no room on the slide to move one clear of the other. Shorten one of them, or re-render, before approving.',
   },
+  undrawable_script: {
+    label: 'Words in a script we cannot draw',
+    detail: 'This slide has words in a right-to-left script or letter the template cannot draw properly (Urdu and Arabic it can). Retry the slide so the image tool paints it, or change the words, before approving.',
+  },
   illustrations_by_request: {
     label: 'Illustration by request',
     detail: 'The operator asked for illustrations only, so no photo was tried for this slide and a generated illustration was used. Nothing to fix; check the picture suits the slide\u2019s claim.',

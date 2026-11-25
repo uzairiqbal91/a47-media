@@ -23,6 +23,7 @@ import { GEMINI_FLASH_MODEL, callOpenRouterWithFinishReason, parseAIResponse } f
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
 import { renderAbsoluteTextLayer, type AbsoluteTextItem } from '@/lib/content/overlay-text-layer'
 import { CONTENT_LANGUAGE_NAMES } from '@/lib/i18n/content-languages'
+import { paragraphLines } from '@/lib/content/rtl-text'
 import { wrapTextToWidth } from '@/lib/content/text-metrics'
 import { assertLiveVendorCallsAllowed } from '@/lib/ops/preview-vendor-safety'
 import type { KeepClearBand, ReelLayout } from './brand-reel-layout'
@@ -268,12 +269,13 @@ export async function drawSubtitleFrame(cue: SubtitleCue, lit: number | null, re
   const centreX = band.x + band.width / 2
   let wordIndex = 0
   const items: AbsoluteTextItem[] = []
+  const bidi = paragraphLines(lines)
   lines.forEach((line, i) => {
     const lineWords = line.split(' ').filter(Boolean)
     const runs = lineWords.map((text, k) => ({ text: k < lineWords.length - 1 ? `${text} ` : text, color: lit !== null && wordIndex + k === lit ? highlight : WHITE }))
     wordIndex += lineWords.length
     const baseline = firstBaseline + i * LINE_HEIGHT
-    const base = { text: line, x: centreX, boxWidth: band.width, align: 'center' as const, baseline, fontSize: size, fontWeight: 700 }
+    const base = { text: line, ...bidi[i], x: centreX, boxWidth: band.width, align: 'center' as const, baseline, fontSize: size, fontWeight: 700 }
     // Bare text keeps a dark outline (eight offsets) so it reads over any picture.
     if (recipe.box === 'none') {
       for (const [dx, dy] of [[-3, 0], [3, 0], [0, -3], [0, 3], [-2, -2], [2, -2], [-2, 2], [2, 2]]) {

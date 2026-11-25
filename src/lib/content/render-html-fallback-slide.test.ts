@@ -1850,15 +1850,20 @@ describe('composeHtmlFallbackSlide — a painted deck\'s template keeps its type
       })
     })
 
-    it('letters decide a smaller size, not the room kept for descenders: capitals keep theirs, Arabic (which reaches below the baseline) does not', async () => {
-      // The third line runs 8 px past the box: its capitals end above it, Arabic's tails do not.
+    it('letters decide a smaller size, not the room kept for descenders: capitals keep theirs, Hindi (which reaches below the baseline) does not', async () => {
+      // The third line runs 8 px past the box: its capitals end above it, Hindi's vowel signs do not.
       const profile = tightSet(0.77, (3 * 64 * 1.05 - 8) / 1350, 0)
       const caps = await compose(profile, { headline: 'DUBAI FITNESS CHALLENGE OPENS ITS TENTH EDITION HERE' })
       expect(caps.metrics.headline).toMatchObject({ fontSizePx: 64, lines: 3 })
       expect(caps.result.headlineClear).toBeUndefined()
+      const hindi = await compose(profile, { headline: 'दुबई फिटनेस चैलेंज का दसवां संस्करण आज शुरू' })
+      expect(hindi.metrics.headline!.lines).toBe(3)
+      expect(hindi.result.headlineClear).toBeDefined()
+      // ENG-2337 — Arabic is fitted inside its box, with room between its lines, before any of this: nothing to clear.
       const arabic = await compose(profile, { headline: 'دبي تعلن توسعة شارع الاتحاد لتقليل زمن الرحلات بين دبي والشارقة خلال العام المقبل' })
-      expect(arabic.metrics.headline!.lines).toBe(3)
-      expect(arabic.result.headlineClear).toBeDefined()
+      expect(arabic.metrics.headline).toMatchObject({ truncated: false })
+      expect(arabic.metrics.headline!.lines * arabic.metrics.headline!.fontSizePx * 1.2).toBeLessThanOrEqual(3 * 64 * 1.05)
+      expect(arabic.result.headlineClear).toBeUndefined()
     })
 
     it('the size match may use the same room: a touching body held inside the safe area, the headline grown up', async () => {
