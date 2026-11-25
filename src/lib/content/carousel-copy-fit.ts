@@ -2078,7 +2078,7 @@ function abridgeQuotation(text: string, maxWords: number): string {
   const close = open === '“' ? '”' : open === '«' ? '»' : open === '‘' ? '’' : open
   const inner = text.trim().slice(1).replace(/["“”«»‘’']+\s*$/u, '').trim()
   const words = wordsWithinKeepingNames(inner.split(/\s+/).filter(Boolean), Math.max(1, maxWords - 1))
-  const kept = words.join(' ').replace(/[,;:—–.!?…-]+$/u, '').trim()
+  const kept = words.join(' ').replace(/[,;:—–.!?…۔؟؛،-]+$/u, '').trim()
   return `${open}${kept}…${close}`
 }
 
@@ -2138,7 +2138,7 @@ function firstClauseWithin(text: string, maxWords: number): string {
   const clause = text.split(CLAUSE_BREAK)[0]?.trim() ?? text
   const candidate = carouselWordCount(clause) <= maxWords && carouselWordCount(clause) > 0 ? clause : text
   const words = wordsWithinKeepingNames(candidate.split(/\s+/).filter(Boolean), maxWords)
-  let out = words.join(' ').replace(/[,;:—–-]+$/u, '')
+  let out = words.join(' ').replace(/[,;:—–؛،-]+$/u, '')
   let guard = 0
   while (guard++ < 3 && TRAILING_FILLER.test(out) && carouselWordCount(out) > 1) out = out.replace(TRAILING_FILLER, '')
   return out.trim()
@@ -2174,7 +2174,7 @@ function leadingSentencesWithin(text: string, maxWords: number, keepTakeaway = f
     }
   }
   // Terminal punctuation must be followed by whitespace or the end: "RM1.69 billion" is one sentence.
-  const sentences = text.match(/[\s\S]+?[.!?…۔؟]+(?:["'”’\])}]+)?(?=\s|$)/gu)?.map((part) => part.trim()).filter(Boolean) ?? []
+  const sentences = text.match(/[\s\S]+?[.!?…۔؟]+(?:["'”’“»\])}]+)?(?=\s|$)/gu)?.map((part) => part.trim()).filter(Boolean) ?? []
   const kept: string[] = []
   let used = 0
   for (const sentence of sentences) {
@@ -2185,8 +2185,8 @@ function leadingSentencesWithin(text: string, maxWords: number, keepTakeaway = f
   }
   if (kept.length > 0) return kept.join(' ')
   const first = sentences[0] ?? text.trim()
-  const clause = firstClauseWithin(first.replace(/[.!?…۔؟]+(?:["'”’\])}]+)?$/u, ''), maxWords)
-  return clause ? `${clause}.` : ''
+  const clause = firstClauseWithin(first.replace(/[.!?…۔؟]+(?:["'”’“»\])}]+)?$/u, ''), maxWords)
+  return clause ? `${clause}${text.includes('۔') ? '۔' : '.'}` : ''
 }
 
 /** ENG-2353 — words a shortened English sentence may not end on: each needs more after it. */

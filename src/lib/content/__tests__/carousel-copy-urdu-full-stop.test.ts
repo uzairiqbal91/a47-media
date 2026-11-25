@@ -20,6 +20,13 @@ describe('Urdu and Arabic sentence ends', () => {
     for (const words of [4, 6, 9, 30]) for (const text of shortened(arabic, words, 'ar')) expect(text, text).not.toMatch(/؟\./u)
   })
 
+  it('review — a clause cut at ؛ or closed by a quote mark ends once, an Urdu one in ۔', () => {
+    const cut = shortened('قیمت میں اضافہ ہوا؛ نیپرا نے بجلی کی فی یونٹ قیمت میں 3.25 روپے اضافے کی منظوری دے دی۔', 4, 'ur')
+    for (const text of cut) expect(text, text).not.toMatch(/[؛،۔؟][“”»"]*[.۔]/u)
+    expect(cut).toContain('قیمت میں اضافہ ہوا۔')
+    for (const text of shortened('وزیر نے کہا ”قیمت میں اضافہ ہوا۔“ اطلاق یکم نومبر سے ہوگا۔', 8, 'ur')) expect(text, text).not.toMatch(/۔[“”»"]*\./u)
+  })
+
   it('keeps a whole Urdu sentence that fits, with its own ending', () => {
     const body = 'قیمت میں اضافہ ہوا۔ نیپرا نے بجلی کی فی یونٹ قیمت میں 3.25 روپے اضافے کی منظوری دے دی۔'
     expect(shortened(body, 6, 'ur')).toContain('قیمت میں اضافہ ہوا۔')
