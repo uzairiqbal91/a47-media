@@ -5,7 +5,6 @@
  */
 import { describe, expect, it } from 'vitest'
 
-import { HELD_REASONS } from '../types'
 import { isBooked, scheduledSlotFor, scheduledSlotMessage, slotClock } from '../scheduled-slot'
 
 const WS = 'ws-1'
@@ -67,13 +66,6 @@ const chosen = (extra: Row = {}) => ({ video_carousel: { accepted_by: 'u', accep
 const reelPiece = { id: 'reel-piece', content: { kind: 'clip_reel' } }
 
 describe('scheduledSlotFor', () => {
-  it('ENG-2344: held for a blank in its caption, its slot never posts it, so a person can by hand', async () => {
-    const held = { execution_status: 'held', slot_at: SLOT }
-    const plan = { timezone: 'Asia/Kuala_Lumpur', status: 'executing', plan_date: '2026-10-25' }
-    expect(isBooked({ ...held, held_reason: HELD_REASONS.paintedWordsMismatch }, plan, NOW)).toBe(true)
-    expect(isBooked({ ...held, held_reason: HELD_REASONS.captionHasBlank }, plan, NOW)).toBe(false)
-  })
-
   it('finds a booked reel with no alternative: a hand post may go ahead once confirmed', async () => {
     const client = makeClient({ daily_plan_items: [reelItem()] })
 

@@ -19,8 +19,8 @@ const INSTRUCTION = /^(?:insert|describe|placeholder|todo|xx+)\b|\b(?:tbd|tbc)\b
 /** Ends on what is missing, whatever comes before it: "[stem names]", "[the stem names]", "[Stem 1]". */
 const NAMES = /(?:^|\s)(?:names?|stems?)$|(?:^|\s)(?:names?|links?|urls?|text|copy|caption|price|date|handle|hashtags?|product|brand|address|city) here$/i
 const NOUN = '(?:title|price|date|day|time|city|location|address|handle|username|url|link|number|amount|percentage|brand|product|company|flowers?|colou?rs?|ingredients?|flavou?rs?|scents?|materials?|size|details?|benefits?|features?|fact|phrase|headline|hook|cta|caption|hashtags?|emoji|text|copy|topic|blank)'
-/** "[your price]", "[this week’s flowers]": somebody's, and not said. */
-const WHOSE_NOUN = new RegExp(`^(?:your|.*\\p{L}[’']s)\\s(?:\\S+\\s)?${NOUN}$`, 'iu')
+/** "[your price]", "[this week’s flowers]": somebody's, and not said. Not "[Mother’s Day]" or "[Trump’s company]". */
+const WHOSE_NOUN = new RegExp(`^(?:[Yy]our|(?:[Tt]his|[Tt]he|[Oo]ur|[Ll]ast|[Nn]ext)\\s\\p{L}+[’']s|(?:[Tt]oday|[Tt]omorrow|[Bb]rand|[Pp]roduct|[Cc]ustomer|[Cc]lient|[Cc]ompany)[’']s)\\s(?:\\S+\\s)?${NOUN}$`, 'u')
 /** "[price]", "[product price]". In lower case only: "[Launch day]" and "[Price]" are headings. */
 const LOWER_NOUN = new RegExp(`^(?:(?:product|brand|company|store|shop|customer|client|item|event|launch|ticket|contact|website|profile|main|key)\\s)*${NOUN}$`)
 const SNAKE = /^[a-z0-9]+(?:_[a-z0-9]+)+$/i

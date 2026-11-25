@@ -65,6 +65,8 @@ describe('ENG-2344 captionPlaceholder', () => {
     '[3 ingredients]',
     '[Event details]',
     '[Launch day]',
+    '[Mother’s Day]',
+    '[Trump’s company]',
     '[Harga runtuh]',
     'Venue TBD, doors at 7.',
     '[Price] RM 30 [Date] 5 October',
