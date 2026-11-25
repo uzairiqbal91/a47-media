@@ -1369,8 +1369,30 @@ describe('connecting accounts: a guest\'s own brand stays closed (posting and so
     })
   })
 
-  describe.each(['', 'true'])('switch %j', (value) => {
-    beforeEach(() => vi.stubEnv('GUEST_OWN_ACCOUNT_ENABLED', value))
+  describe('switch off', () => {
+    /** The access lookups a request makes beyond `resolveWorkspaceActor`, which needs none for an owner. */
+    const lookups = () => h.rpcs.filter(({ name }) => name === 'is_staff' || name === 'get_allowlisted_workspaces')
+    it.each(CONNECT)('an owner who also reviews another client may still %s, with no extra lookup and no new 503', async (_name, call) => {
+      for (const person of [{ allowlisted: true }, { lookupFails: true }, {}]) {
+        become(person)
+        h.rpcs = []
+        for (const workspaceId of [OWN_BRAND, OWN_MIXED, OTHER_PAYS, A47_PAYS]) {
+          expect([403, 503], workspaceId).not.toContain((await call(workspaceId)).status)
+        }
+        expect(lookups()).toEqual([])
+      }
+    })
+    it('nor is the OAuth callback refused', async () => {
+      become({ allowlisted: true })
+      const res = await socialCallback(withContext(OWN_BRAND))
+      expect(res.headers.get('location') ?? '').not.toContain('limited_access')
+      expect(getAccount).toHaveBeenCalled()
+      expect(lookups()).toEqual([])
+    })
+  })
+
+  describe('switch on', () => {
+    beforeEach(on)
     it.each(CONNECT)('a guest may not %s on a brand they own', async (_name, call) => {
       become({ allowlisted: true })
       for (const workspaceId of [OWN_BRAND, OWN_MIXED, OWN_MIXED.toUpperCase(), OTHER_PAYS, A47_PAYS]) {

@@ -245,7 +245,8 @@ export async function checkGuestPictureLink(
 /**
  * Connecting, testing or disconnecting a publishing account on a workspace. A guest may on a client they review
  * (ENG-1017), never on one they only own: `resolveWorkspaceActor` admits an owner, and posting stays closed to a
- * guest's own brand. The same with the switch off: on 25 Nov no guest owned a workspace these routes reach.
+ * guest's own brand. Off, nothing is read and nothing is refused: an owner who was also invited to review another
+ * client keeps their own accounts as before.
  */
 export async function checkGuestConnector(actor: {
   client: SupabaseClient
@@ -254,8 +255,8 @@ export async function checkGuestConnector(actor: {
   workspace: { id: string }
 }): Promise<GuestCheck> {
   if (actor.via !== 'owner') return 'clear'
-  const capabilities = await getMcCapabilities(actor.client, actor.actorUserId)
-  if (capabilities.kind === 'unknown') return 'unknown'
-  if (capabilities.kind !== 'external') return 'clear'
-  return capabilities.workspaceIds.some((reviewed) => reviewed.toLowerCase() === actor.workspace.id.toLowerCase()) ? 'clear' : 'refused'
+  const guest = await lookUpGuest(actor.client, actor.actorUserId)
+  if (guest.kind === 'not_guest') return 'clear'
+  if (guest.kind === 'unknown') return 'unknown'
+  return guest.reviewedWorkspaceIds.some((reviewed) => reviewed.toLowerCase() === actor.workspace.id.toLowerCase()) ? 'clear' : 'refused'
 }
