@@ -25,6 +25,11 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
+// ENG-2382: the connection check has its own tests; here it is ok unless a test says otherwise.
+vi.mock('@/lib/social/connection-ownership', async (io) => ({
+  ...(await io<typeof import('@/lib/social/connection-ownership')>()),
+  verifyPostingConnection: vi.fn(async () => 'ok'),
+}))
 vi.mock('@/lib/social/verify-ownership', async (io) => ({
   ...(await io<typeof import('@/lib/social/verify-ownership')>()),
   verifyContentOutputWorkspace: vi.fn(),
@@ -70,6 +75,7 @@ import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { assertPublishAllowed, PublishBlockedError } from '@/lib/compliance/publish-guard'
 import { beginPublishing } from '@/lib/compliance/publish-state'
 import { createPost } from '@/lib/social/postforme-client'
+import { verifyPostingConnection } from '@/lib/social/connection-ownership'
 import { prepareMediaForPostForMe } from '@/lib/social/prepare-media'
 import { recordPublishRefusal } from '@/lib/content/publish-refusals'
 import { loadActiveLessonIds } from '@/lib/learning/lessons'
@@ -118,7 +124,7 @@ interface ClientOptions {
   format?: string
   specName?: string
   /** `null` = no connection; an object = one row; `'ambiguous'` = maybeSingle errors (>1 row). */
-  connection?: { postforme_account_id: string } | null | 'ambiguous'
+  connection?: { postforme_account_id: string } | null | 'ambiguous' | 'two_rows'
   claim?: boolean
   /** A compliance jurisdiction configured for the workspace. */
   regulated?: boolean
@@ -149,7 +155,7 @@ function makeClient(options: ClientOptions = {}) {
       case 'runs':
         return { format_specs: { format, spec_name: specName } }
       case 'social_connections':
-        return options.connection === 'ambiguous' ? null : options.connection ?? null
+        return typeof options.connection === 'string' ? null : options.connection ?? null
       case 'content_output_posts':
         return { id: 'post-row-1' }
       case 'compliance_workspace_config':
@@ -188,8 +194,8 @@ function makeClient(options: ClientOptions = {}) {
       }
       builder.single = async () => ({ data: rowFor(table), error: null })
       builder.maybeSingle = async () =>
-        table === 'social_connections' && options.connection === 'ambiguous'
-          ? { data: null, error: { message: 'JSON object requested, multiple (or no) rows returned' } }
+        table === 'social_connections' && typeof options.connection === 'string'
+          ? { data: null, error: { message: 'JSON object requested, multiple (or no) rows returned', ...(options.connection === 'two_rows' ? { code: 'PGRST116' } : {}) } }
           : table === 'content_outputs' && options.contentOutputReadError
             ? { data: null, error: { message: 'connection reset' } }
             : { data: rowFor(table), error: null }
@@ -1089,6 +1095,32 @@ describe('every gate refuses with its own code', () => {
     if (result.ok) return
     expect(result.refusal.code).toBe('connection_ambiguous')
     expect(result.http).toMatchObject({ status: 500 })
+  })
+
+  it('ENG-2382: two rows are refused in words, and nothing is claimed', async () => {
+    const { client, rpcCalls } = makeClient({ connection: 'two_rows' })
+    const result = await publishContentOutputHeadless(client as never, input())
+    expect(result).toMatchObject({ ok: false, refusal: { code: 'connection_ambiguous', reason: expect.stringMatching(/More than one Instagram account.*Ask A47 to remove the extra one/) }, http: { status: 409 } })
+    expect(rpcCalls).toEqual([])
+    expect(createPost).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['not_workspace_owner', 409, 'no_connection'],
+    ['account_in_use', 409, 'connection_ambiguous'],
+    ['unreadable', 500, 'connection_ambiguous'],
+  ] as const)('ENG-2382: a connection that is %s is refused before the claim, compliance or the vendor', async (verdict, status, code) => {
+    vi.mocked(verifyPostingConnection).mockResolvedValueOnce(verdict)
+    const { client, rpcCalls, updates } = makeClient({ connection: { id: 'conn-1', publisher_id: 'forger', postforme_account_id: 'acct-1' } as never })
+    const result = await publishContentOutputHeadless(client as never, input())
+    expect(result).toMatchObject({ ok: false, refusal: { code, gate: 'connection' }, http: { status } })
+    expect(verifyPostingConnection).toHaveBeenCalledWith(expect.anything(), {
+      connection: { id: 'conn-1', publisher_id: 'forger', postforme_account_id: 'acct-1' }, workspaceId: WORKSPACE, platform: 'instagram',
+    })
+    expect(rpcCalls).toEqual([])
+    expect(updates).toEqual([])
+    expect(assertPublishAllowed).not.toHaveBeenCalled()
+    expect(createPost).not.toHaveBeenCalled()
   })
 
   it('compliance_blocked — the guard refuses, and its reason survives verbatim', async () => {

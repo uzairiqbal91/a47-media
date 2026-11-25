@@ -4,6 +4,7 @@ import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
+import { accountUsedElsewhere, DISCONNECT_UNREADABLE_MESSAGE, isMoreThanOneRow } from '@/lib/social/connection-ownership'
 import { disconnectProviderAccount } from '@/lib/social/disconnect-provider-account'
 import { VALID_SOCIAL_PLATFORMS } from '@/lib/social/posting-registry'
 import { guestCheckResponse } from '@/lib/workspace/access-refusals'
@@ -70,9 +71,23 @@ export async function DELETE(
       .eq('client_workspace_id', workspaceId)
       .eq('platform', platform)
       .maybeSingle()
+    if (isMoreThanOneRow(readError)) {
+      return NextResponse.json(
+        { error: 'More than one account is saved for this client. Nothing was disconnected. Ask A47 to remove the extra one.' },
+        { status: 409 },
+      )
+    }
     if (readError) throw readError
 
-    if (connection?.postforme_account_id) {
+    // ENG-2382: never revoke an account another connection still posts through. When that cannot be read,
+    // nothing changes: clearing our row would lose the account id while the vendor stays connected.
+    const usedElsewhere = connection?.postforme_account_id
+      ? await accountUsedElsewhere(result.actor.client, connection.postforme_account_id, connection.id)
+      : false
+    if (usedElsewhere === null) {
+      return NextResponse.json({ error: DISCONNECT_UNREADABLE_MESSAGE }, { status: 503 })
+    }
+    if (connection?.postforme_account_id && !usedElsewhere) {
       try {
         await disconnectProviderAccount(connection.postforme_account_id)
       } catch (error) {

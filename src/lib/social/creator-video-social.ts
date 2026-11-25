@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { ownAiVideoStoragePath } from '@/lib/ai/upload-url-guard'
 import { videoObjectPathForSign } from '@/lib/storage/studio-signed-playback'
 import { CAPTIONS_PENDING_NOTE, captionStorageTarget } from '@/lib/ads/burn-ad-captions'
+import { connectionRefusalMessage, verifyPostingConnection, type PostingConnection } from './connection-ownership'
 import { placeSignedMediaForVendor } from './postforme-media'
 import { prepareMediaForPostForMe } from './prepare-media'
 import { clearCaptionNote } from './ad-post-caption'
@@ -265,6 +266,8 @@ export function creatorVideoPlatformConfiguration(platform: CreatorSocialPlatfor
   return { instagram: { placement: 'reels' } }
 }
 
+const ACCOUNT_NAMES = { youtube: 'YouTube', instagram: 'Instagram', tiktok: 'TikTok' } as const
+
 export async function claimCreatorVideoSocialPosts(
   service: SupabaseClient, source: CreatorVideoSource, draft: CreatorVideoSocialDraftInput, requested?: unknown,
   /** ENG-2116: the person posting a brand ad, who is told the result. */
@@ -299,17 +302,27 @@ export async function claimCreatorVideoSocialPosts(
     : brandPath ? canonicalStorageUrl(brandPath) : sourceStorageUrl(source)
   const path = brandPath ?? videoObjectPathForSign(source)
   if (!draft.vertical_path && path) await verifyStoredAsset(service, path, 'video/', 100 * 1024 * 1024)
-  const accounts = service.from('social_connections').select('platform,postforme_account_id')
+  const accounts = service.from('social_connections').select('id,publisher_id,platform,postforme_account_id')
   const { data: connections, error } = await (brandId
     ? accounts.eq('client_workspace_id', brandId)
     : accounts.eq('publisher_id', source.publisher_id).is('client_workspace_id', null))
     .eq('connected', true).in('platform', platforms)
   if (error) throw new CreatorSocialError('Could not check connected accounts. Please try again.', 503)
-  const posts = platforms.map(platform => {
+  const chosen = new Map(platforms.map(platform => {
     const matching = (connections ?? []).filter(c => c.platform === platform && typeof c.postforme_account_id === 'string')
     if (matching.length !== 1 || !matching[0].postforme_account_id.trim()) throw new CreatorSocialError(`Connect one ${platform} account before posting.`, 422)
+    return [platform, matching[0] as PostingConnection] as const
+  }))
+  // ENG-2382: the same check as every other post, before anything is claimed.
+  for (const [platform, connection] of chosen) {
+    const verdict = await verifyPostingConnection(service, { connection, workspaceId: brandId ?? null, platform })
+    const problem = connectionRefusalMessage(verdict, ACCOUNT_NAMES[platform])
+    if (problem) throw new CreatorSocialError(problem, verdict === 'unreadable' ? 503 : 409)
+  }
+  const posts = platforms.map(platform => {
+    const connection = chosen.get(platform)!
     const payload: CreatorVideoPostSnapshot = {
-      caption: draft.caption, accountId: matching[0].postforme_account_id,
+      caption: draft.caption, accountId: connection.postforme_account_id,
       mediaUrl, coverSeconds: draft.cover_seconds,
       coverUrl: draft.cover_path ? canonicalStorageUrl(draft.cover_path) : null, settings: draft.settings,
       ...(brandId ? { workspaceId: brandId, ...(posterId ? { posterId } : {}) } : {}),

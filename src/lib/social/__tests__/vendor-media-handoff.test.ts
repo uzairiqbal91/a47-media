@@ -14,6 +14,11 @@ const mocks = vi.hoisted(() => ({
   uploadToSignedUrl: vi.fn(),
 }))
 
+// ENG-2382: the connection check has its own tests; here it is ok unless a test says otherwise.
+vi.mock('@/lib/social/connection-ownership', async (io) => ({
+  ...(await io<typeof import('@/lib/social/connection-ownership')>()),
+  verifyPostingConnection: vi.fn(async () => 'ok'),
+}))
 vi.mock('@/lib/net/safe-fetch', async (io) => ({
   ...(await io<typeof import('@/lib/net/safe-fetch')>()),
   safeFetch: mocks.safeFetch,

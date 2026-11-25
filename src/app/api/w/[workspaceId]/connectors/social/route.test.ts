@@ -13,8 +13,13 @@ const mocks = vi.hoisted(() => ({
   createClient: vi.fn(),
   createServiceClient: vi.fn(),
   disconnectProviderAccount: vi.fn(),
+  accountUsedElsewhere: vi.fn(async (): Promise<boolean | null> => false),
 }))
 
+vi.mock('@/lib/social/connection-ownership', async (io) => ({
+  ...(await io<typeof import('@/lib/social/connection-ownership')>()),
+  accountUsedElsewhere: mocks.accountUsedElsewhere,
+}))
 vi.mock('@/lib/supabase/server', () => ({ createClient: mocks.createClient }))
 vi.mock('@/lib/supabase/service', () => ({ createServiceClient: mocks.createServiceClient }))
 vi.mock('@/lib/social/disconnect-provider-account', () => ({
@@ -32,13 +37,12 @@ const connections = [
   { platform: 'linkedin', connected: true, connected_at: '2026-09-01T00:00:00Z', platform_username: 'client' },
 ]
 
-function externalServiceClient(opts: { allowlisted?: boolean } = {}) {
+function externalServiceClient(opts: { allowlisted?: boolean; twoRows?: boolean } = {}) {
   const updateEq = vi.fn(async () => ({ error: null }))
   const update = vi.fn(() => ({ eq: updateEq }))
-  const maybeSingle = vi.fn(async () => ({
-    data: { id: 'row-1', postforme_account_id: 'pfm-1' },
-    error: null,
-  }))
+  const maybeSingle = vi.fn(async () => opts.twoRows
+    ? { data: null, error: { code: 'PGRST116', message: 'multiple rows' } }
+    : { data: { id: 'row-1', postforme_account_id: 'pfm-1' }, error: null })
   const readConnections = vi.fn(function eqChain() {
     return {
       eq: eqChain,
@@ -143,5 +147,45 @@ describe('workspace social connectors — allowlisted external on their own clie
     expect(res.status).toBe(200)
     expect(mocks.disconnectProviderAccount).toHaveBeenCalledWith('pfm-1')
     expect(service.update).toHaveBeenCalled()
+  })
+
+  const del = () => DELETE(
+    new NextRequest(`http://localhost/api/w/${WORKSPACE_ID}/connectors/social`, {
+      method: 'DELETE',
+      body: JSON.stringify({ platform: 'linkedin' }),
+    }),
+    params,
+  )
+
+  it('ENG-2382: DELETE never revokes an account another connection uses, and still disconnects this row', async () => {
+    const service = externalServiceClient({ allowlisted: true })
+    mocks.createServiceClient.mockResolvedValue(service)
+    mocks.accountUsedElsewhere.mockResolvedValueOnce(true)
+
+    expect((await del())!.status).toBe(200)
+    expect(mocks.accountUsedElsewhere).toHaveBeenCalledWith(expect.anything(), 'pfm-1', 'row-1')
+    expect(mocks.disconnectProviderAccount).not.toHaveBeenCalled()
+    expect(service.update).toHaveBeenCalled()
+  })
+
+  it('ENG-2382: DELETE changes nothing when that could not be read', async () => {
+    const service = externalServiceClient({ allowlisted: true })
+    mocks.createServiceClient.mockResolvedValue(service)
+    mocks.accountUsedElsewhere.mockResolvedValueOnce(null)
+
+    expect((await del())!.status).toBe(503)
+    expect(mocks.disconnectProviderAccount).not.toHaveBeenCalled()
+    expect(service.update).not.toHaveBeenCalled()
+  })
+
+  it('ENG-2382: DELETE with two rows says so and touches neither', async () => {
+    const service = externalServiceClient({ allowlisted: true, twoRows: true })
+    mocks.createServiceClient.mockResolvedValue(service)
+
+    const res = (await del())!
+    expect(res.status).toBe(409)
+    expect((await res.json()).error).toContain('More than one account')
+    expect(mocks.disconnectProviderAccount).not.toHaveBeenCalled()
+    expect(service.update).not.toHaveBeenCalled()
   })
 })
