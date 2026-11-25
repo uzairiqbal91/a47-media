@@ -181,6 +181,19 @@ describe('cleanStyleReferencePng', () => {
     expect(took).toBeLessThan(6_000)
   })
 
+  it('ENG-2370 review — nothing of the sharp picture shows through the blur of an opaque picture with an alpha channel', async () => {
+    const width = 1600, height = 2000
+    // Fine black and white stripes: blurred they are an even grey, and a trace of them would be a pattern.
+    const png = await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="#fff"/><g>${Array.from({ length: 100 }, (_, i) => `<rect x="${i * 16}" y="0" width="8" height="2000" fill="#000"/>`).join('')}</g></svg>`)).ensureAlpha().png().toBuffer()
+    const out = await cleanStyleReferencePng(png, { pictures: [{ x: 0.1, y: 0.1, width: 0.8, height: 0.8 }], logos: [], words: [], window: false })
+    const { data, info } = await sharp(out.bytes).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
+    const at = (x: number, y: number, c: number) => data[(y * info.width + x) * info.channels + c]!
+    let widest = 0
+    for (let x = 700; x < 900; x += 1) widest = Math.max(widest, Math.abs(at(x, 1000, 0) - at(x + 8, 1000, 0)))
+    expect(widest).toBeLessThanOrEqual(1)
+    expect(at(800, 1000, 3)).toBe(255)
+  })
+
   it('hands back the bytes it was given when nothing could be cleaned', async () => {
     const png = await examplePng()
     const { bytes, cleaned } = await cleanStyleReferencePng(png, { pictures: [], logos: [], words: [], window: false })

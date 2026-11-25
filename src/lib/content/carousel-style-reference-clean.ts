@@ -117,6 +117,17 @@ function contains(outer: PixelBox, inner: PixelBox): boolean {
     && outer.left + outer.width >= inner.left + inner.width && outer.top + outer.height >= inner.top + inner.height
 }
 
+/** No pixel of the area is see-through (or the picture has no alpha). */
+function isOpaqueArea(raw: { data: Buffer; width: number; channels: number }, area: PixelBox): boolean {
+  if (raw.channels !== 2 && raw.channels !== 4) return true
+  for (let y = area.top; y < area.top + area.height; y += 1) {
+    for (let x = area.left; x < area.left + area.width; x += 1) {
+      if (raw.data[(y * raw.width + x) * raw.channels + raw.channels - 1] !== 255) return false
+    }
+  }
+  return true
+}
+
 /**
  * ENG-2370 — one picture, blurred as `pictureBlurSigma` asks, but on a shrunk copy: a blur's cost grows with its
  * radius, and on A47 News' 3277 px examples it took the paint's whole time and held up the network calls beside it.
@@ -184,9 +195,14 @@ export async function cleanStyleReferencePng(bytes: Buffer, cleaning: StyleRefer
   const pictureAreas = cleaning.pictures.map((picture) => toPixels(picture, raw.width, raw.height)).filter((area): area is PixelBox => Boolean(area))
   for (const [index, area] of pictureAreas.entries()) {
     blurredAreas.push(area)
-    // The photo spot, media box and media component are often one picture: one a later box covers whole is never seen.
-    if (pictureAreas.slice(index + 1).some((later) => contains(later, area))) continue
-    layers.push({ input: await blurredPicture(decoded().extract(area), area), left: area.left, top: area.top })
+    const opaque = isOpaqueArea(raw, area)
+    // The photo spot, media box and media component are often one picture: one a later box covers whole is never seen
+    // (bar see-through pixels, where every blur adds to the one under it).
+    if (opaque && pictureAreas.slice(index + 1).some((later) => contains(later, area))) continue
+    // An opaque picture is blurred without its alpha: a resized alpha falls a little short of solid, and the sharp
+    // picture under the blur would show through it.
+    const picture = decoded().extract(area)
+    layers.push({ input: await blurredPicture(opaque ? picture.removeAlpha() : picture, area), left: area.left, top: area.top })
   }
   const wordAreas = cleaning.words.map((word) => toPixels(word, raw.width, raw.height)).filter((area): area is PixelBox => Boolean(area))
   for (const area of wordAreas) {
