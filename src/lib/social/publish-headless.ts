@@ -187,6 +187,8 @@ export type PublishRefusalCode =
   | 'caption_required'
   /** ENG-2325 — the saved caption is no longer the one this publish was built from (or previewed). Nothing was sent. */
   | 'caption_changed'
+  /** ENG-2344 — with nobody in front of it, a caption with a blank to fill in. Not broken — waiting. */
+  | 'caption_has_blank'
   | 'qa_gate'
   /**
    * ENG-615 / ENG-712 / ENG-889 — an unattended routine publish of a carousel whose slide check
@@ -822,14 +824,15 @@ export async function preparePublish(
   }
   // ENG-2344 — a blank nobody filled in ("[stem names]") never goes out with no person in front of it. Approval
   // does not answer for it: the caption has to be finished. A person posting by hand is not stopped here
-  // (post_it refuses one itself).
+  // (post_it refuses one itself). A REGULATED client is not held here, as in the holds above: its compliance
+  // approver reads the exact caption, and this would block the request that is its approval.
   if (input.reason.kind === 'daily_routine' || input.machineActor === true) {
     const blank = captionPlaceholder(baseCaption)
-    if (blank) {
+    if (blank && !(gatedWorkspaceId && await isRegulatedWorkspace(service, gatedWorkspaceId))) {
       const message = `${captionPlaceholderMessage(blank)} Finish the caption before it publishes.`
-      return refuse(HELD_REASONS.captionHasBlank, 'caption', message, {
+      return refuse('caption_has_blank', 'caption', message, {
         status: 409,
-        body: { error: message, code: HELD_REASONS.captionHasBlank },
+        body: { error: message, code: 'caption_has_blank' },
       })
     }
   }

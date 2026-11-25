@@ -190,8 +190,8 @@ export const HELD_REASON_COPY: Record<HeldReason, HeldReasonCopy> = {
   },
   // ENG-2344 — a blank nobody filled in is still in the caption.
   [HELD_REASONS.captionHasBlank]: {
-    card: 'Made, but held for you: its caption still has a blank to fill in. Finish the caption before it goes out.',
-    note: 'its caption still has a blank to fill in, so it waits for you — finish the caption before it goes out',
+    card: 'Made, but not posted: its caption still has a blank to fill in. Finish the caption, then publish it.',
+    note: 'its caption still has a blank to fill in — finish the caption, then publish it',
     phrase: 'their captions still had a blank to fill in, so they waited for a person',
   },
   // ENG-991 — the scheduled run found nothing new in its window and made no piece.

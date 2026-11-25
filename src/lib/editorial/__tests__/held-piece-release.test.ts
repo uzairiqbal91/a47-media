@@ -66,6 +66,8 @@ describe('releaseHeldPiece', () => {
   it.each([
     ['the plan is another newsroom’s', { plan: { client_workspace_id: 'ws-other' } }, 'not_found'],
     ['the hold waits for something else (no Instagram)', { item: { held_reason: HELD_REASONS.noConnection } }, 'not_releasable'],
+    ['ENG-2344: the caption has a blank, which looking at it does not fill in', { item: { held_reason: HELD_REASONS.captionHasBlank } }, 'not_releasable'],
+    ['ENG-2344: the same on a clip reel', { item: { held_reason: HELD_REASONS.captionHasBlank, format: 'clip_reel' } }, 'not_releasable'],
     ['a video waits for its own Approve video', { item: { held_reason: HELD_REASONS.videoNotWatched } }, 'not_releasable'],
     ['the story is not held', { item: { execution_status: 'made', held_reason: null } }, 'not_releasable'],
     ['the card is an older day’s', { plan: { plan_date: '2026-10-25' } }, 'too_late'],

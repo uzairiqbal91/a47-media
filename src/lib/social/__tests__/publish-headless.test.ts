@@ -1162,6 +1162,11 @@ describe('every gate refuses with its own code', () => {
     const byHand = await publishContentOutputHeadless(client as never, input({ reason: { kind: 'operator' } }))
     expect(byHand.ok).toBe(true)
 
+    // A regulated client's compliance approver reads the exact caption, as with the other holds.
+    vi.mocked(assertPublishAllowed).mockResolvedValueOnce({ regulated: true } as never)
+    const approver = makeClient({ connection: { postforme_account_id: 'acct-1' }, regulated: true })
+    expect(await publishContentOutputHeadless(approver.client as never, input())).not.toMatchObject({ refusal: { code: 'caption_has_blank' } })
+
     // Real brackets are not a blank.
     vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({ ...GRAPHIC_OUTPUT, content: { text: 'Listen from [12:57].' } } as never)
     const real = makeClient({ connection: { postforme_account_id: 'acct-1' } })

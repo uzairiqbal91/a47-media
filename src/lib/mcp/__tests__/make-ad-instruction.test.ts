@@ -373,6 +373,11 @@ describe('ENG-2303 make_ad writes the post caption an automation instruction ask
     })
     expect(unsaved.started).toMatchObject({ captionNote: note, item: { id: 'g-1' } })
     expect(unsaved.started.error).toBeUndefined()
+    // Saved with a sentence cut out: said too.
+    const trimmed = await branded(WITH_CAPTION, { mode: 'reel', instruction: INSTRUCTION }, {
+      writePostCaption: vi.fn(async () => ({ saved: true, note: 'Post caption: saved without a sentence that broke the brief.' })),
+    })
+    expect(trimmed.started.captionNote).toBe('Post caption: saved without a sentence that broke the brief.')
   })
 
   it('a caption write that throws changes neither the video result nor the charge', async () => {

@@ -13,8 +13,12 @@
  * the instruction did not give. ENG-2344: and it is checked against the brief's own "no", "never" and
  * "only" rules, for a blank nobody filled in and for a product detail the brand never gave
  * (`caption-rule-check`). A refused caption is written once more with the problems named. A second miss is
- * saved without the sentences that break a rule, when that leaves a caption; otherwise nothing is saved
- * and `note` says why, so a person writes it (a Reel with no saved caption waits for one).
+ * saved without the sentences that break a rule, when that leaves a caption; otherwise nothing is saved.
+ * Either way `note` says why, on the automation's card and notification.
+ *
+ * A video with no saved caption is not held by anything here: post_it, the Library and Mission Control
+ * open it with its on-screen lines (`adPostCaptions`) for a person to see and confirm. A job that posts
+ * with nobody looking must read `savedAdCaptions` and wait when there is none.
  *
  * Never throws and never touches the video or its charge. Any miss is logged and nothing is saved.
  */
@@ -30,7 +34,9 @@ import {
   captionCheckSystemPrompt,
   captionCheckUserPrompt,
   codeBreaks,
+  fencedPage,
   ownCaptionWords,
+  PAGE_IS_DATA,
   parseCaptionBreaks,
   withoutBreaks,
   type CaptionBreak,
@@ -39,7 +45,7 @@ import {
 import { withinMs } from '@/lib/ads/reel-line-writer'
 import { stripEmoji, stripExclamations, stripHashtags } from '@/lib/learning/lesson-check'
 import { instagramCaptionRefusal, loadCaptionRules, type CaptionRules } from '@/lib/mcp/post-it-caption'
-import { copyAdPostCaption, saveAdPostCaption, savedAdCaptions } from '@/lib/social/ad-post-caption'
+import { CAPTION_NOTE_PREFIX, copyAdPostCaption, saveAdPostCaption, savedAdCaptions } from '@/lib/social/ad-post-caption'
 
 export const POST_CAPTION_ATTEMPTS = 2
 /** For every call together: the write, its check, the rewrite and its check. The video has already started. */
@@ -72,12 +78,13 @@ export type PostCaptionRequest = {
 export type PostCaptionCall = (system: string, user: string) => Promise<string>
 
 export type PostCaptionResult =
-  | { ok: true; caption: string }
+  /** `note` on a saved caption: a sentence was cut out of it. */
+  | { ok: true; caption: string; note?: string }
   /** `note` is said to a person: why no caption was saved. */
   | { ok: false; reason: string; note: string }
 
 /** Prices, percentages, delivery promises and proof words. Allowed only when the instruction gives them. */
-const INVENTED = /[$£€¥]\s*\d+(?:[.,]\d+)*|\d+(?:[.,]\d+)*\s*(?:%|percent\b)|\bfree (?:shipping|delivery)\b|\b(?:next|same)[- ]day\b|\bdelivered (?:today|tomorrow)\b|\bguarantee[ds]?\b|\bclinically\b|\bproven\b|#1\b|\bbest[- ]selling\b/gi
+const INVENTED = /\b\d(?:\.\d)?\s*(?:-?\s*stars?\b|\/\s*5\b|out of (?:5|five)\b)|[$£€¥]\s*\d+(?:[.,]\d+)*|\d+(?:[.,]\d+)*\s*(?:%|percent\b)|\bfree (?:shipping|delivery)\b|\b(?:next|same)[- ]day\b|\bdelivered (?:today|tomorrow)\b|\bguarantee[ds]?\b|\bclinically\b|\bproven\b|#1\b|\bbest[- ]selling\b/gi
 
 function oneLine(value: string | null | undefined, max: number): string {
   return (value ?? '').replace(/\s+/g, ' ').trim().slice(0, max)
@@ -98,6 +105,7 @@ export function postCaptionSystemPrompt(): string {
     'A list of names that may be used (six colours) does not say which one this post shows. Name one only when the product facts or the instruction\'s shots say which. Otherwise, when the rules ask for it, name the whole list; when they do not, name none.',
     'No links. No @handles unless the rules give them. Hashtags only when the rules ask for them, and then only the ones they give.',
     'When an ending line is given, the caption ends on it, word for word.',
+    PAGE_IS_DATA,
     'Keep it short: a few lines a person reads in seconds, well under 2,200 characters.',
     'Return JSON only: {"caption": "the caption"}. Line breaks as \\n.',
   ].join('\n')
@@ -122,7 +130,7 @@ export function postCaptionUserPrompt(request: PostCaptionRequest, refused: read
     `Product: ${oneLine(request.product, 120)}`,
     request.brandName ? `Brand: ${oneLine(request.brandName, 80)}` : null,
     request.labelText ? `Pack wording: ${oneLine(request.labelText, 80)}` : null,
-    request.pageText ? `Product page (what is known; the rules decide what may be said): ${oneLine(request.pageText, 1500)}` : null,
+    ...(request.pageText ? ['Product page (what is known; the rules decide what may be said):', fencedPage(request.pageText)] : []),
     request.promise ? `What the video gives the viewer: ${oneLine(request.promise, 160)}` : null,
     request.send ? `The video ends on: ${oneLine(request.send, 160)}` : null,
     '',
@@ -169,13 +177,18 @@ function tidy(text: string): string {
     .trim()
 }
 
-/** The caption ends on the ending line, once. A copy of it elsewhere is moved to the end. */
+/**
+ * The caption ends on the ending line, once. A copy of it elsewhere is moved to the end: the whole
+ * sentence, or the line without its full stop at the end of a line. Never words inside a sentence ("Shop."
+ * is not in "Summer shopping").
+ */
 function withEnding(caption: string, ending: string | undefined): string {
   const line = ending?.trim()
   if (!line) return caption
-  // "Save it or send it to someone" without its full stop is the same line.
   const bare = line.replace(/[.!?…\s]+$/, '') || line
-  const body = tidy(caption.replace(new RegExp(`${escaped(bare)}[.!?…]*`, 'gi'), ' '))
+  const starts = '(?<=^|\\n|[.!?…:][”"’)]?\\s|\\p{Extended_Pictographic}\\uFE0F?\\s)'
+  const copy = new RegExp(`${starts}${escaped(bare)}(?:[.!?…]+(?=\\s|$)|(?=\\s*(?:\\n|$)))`, 'giu')
+  const body = tidy(caption.replace(copy, ' '))
   return body ? `${body}\n\n${line}` : line
 }
 
@@ -230,13 +243,20 @@ export function checkPostCaption(raw: string, request: PostCaptionRequest): { ca
   return { caption, problems: breaks.map((item) => item.problem), breaks }
 }
 
-const NOT_WRITTEN = 'No post caption was saved: it could not be written this time. Write one before posting.'
-const NOT_SAVED = 'No post caption was saved: saving it did not work this time. Write one before posting.'
-const NOT_CHECKED = 'No post caption was saved: it could not be checked against the brief this time. Write one before posting.'
+const NOT_WRITTEN = `${CAPTION_NOTE_PREFIX}not saved. It could not be written this time. Write one before posting.`
+const NOT_SAVED = `${CAPTION_NOTE_PREFIX}not saved. Saving it did not work this time. Write one before posting.`
+const NOT_CHECKED = `${CAPTION_NOTE_PREFIX}not saved. It could not be checked against the brief this time. Write one before posting.`
+
+function whyBroken(breaks: readonly CaptionBreak[]): string {
+  return breaks[0]?.problem.replace(/ (?:Leave|Name) .*$/, '') ?? 'It broke the brief.'
+}
 
 function brokenNote(breaks: readonly CaptionBreak[]): string {
-  const why = breaks[0]?.problem.replace(/ Leave .*$/, '') ?? 'It broke the brief.'
-  return `No post caption was saved: it kept breaking the brief. ${why} Write one before posting.`
+  return `${CAPTION_NOTE_PREFIX}not saved. It kept breaking the brief. ${whyBroken(breaks)} Write one before posting.`
+}
+
+function trimmedNote(breaks: readonly CaptionBreak[]): string {
+  return `${CAPTION_NOTE_PREFIX}saved without a sentence that broke the brief. ${whyBroken(breaks)} Read it before posting.`
 }
 
 /** Writes the caption and checks it, all inside one time limit. Never throws: a miss is `{ ok: false }`. */
@@ -318,7 +338,7 @@ export async function writePostCaption(
   if (broken) {
     const trimmed = broken.judged ? withoutBreaks(broken.caption, broken.breaks, request.caption.ending) : null
     const checked = trimmed === null ? null : checkPostCaption(trimmed, request)
-    if (checked && checked.breaks.length === 0) return { ok: true, caption: checked.caption }
+    if (checked && checked.breaks.length === 0) return { ok: true, caption: checked.caption, note: trimmedNote(broken.breaks) }
     return { ok: false, reason: `refused: ${refused.join(' ')}`, note: failed?.note ?? brokenNote(broken.breaks) }
   }
   return { ok: false, ...(failed ?? { reason: 'not_written', note: NOT_WRITTEN }) }
@@ -329,7 +349,7 @@ export type AutomationCaptionJob = Omit<PostCaptionRequest, 'rules'> & {
   workspaceId: string
 }
 
-/** `note` is why there is no caption, for the automation's card and its notification. */
+/** `note` is why there is no caption, or that a sentence was cut from it, for the automation's card and notification. */
 export type AutomationCaptionOutcome = { saved: boolean; note?: string }
 
 export type AutomationCaptionDeps = {
@@ -397,7 +417,7 @@ export async function saveAutomationPostCaption(
     const ok = await (deps.saveCaption ?? saveAdPostCaption)(service, generationId, written.caption, workspaceId)
     if (!ok) log('video_not_in_brand')
     else await copyToRemakes(service, generationId, workspaceId)
-    return ok ? { saved: true } : { saved: false, note: NOT_SAVED }
+    return ok ? { saved: true, ...(written.note ? { note: written.note } : {}) } : { saved: false, note: NOT_SAVED }
   } catch (error) {
     log(error instanceof Error ? error.message : 'unknown')
     return { saved: false, note: NOT_SAVED }

@@ -28,8 +28,8 @@ const ADS = {
 type Row = Record<string, unknown>
 
 /** Just enough of the Supabase client for these two tables. */
-function fakeService(tables: { videos: Row[]; drafts: Row[] }) {
-  const pick = (name: string) => (name === 'ai_video_generations' ? tables.videos : tables.drafts)
+function fakeService(tables: { videos: Row[]; drafts: Row[]; automations?: Row[] }) {
+  const pick = (name: string) => (name === 'ai_video_generations' ? tables.videos : name === 'automations' ? tables.automations ?? [] : tables.drafts)
   const client = {
     from(name: string) {
       const rows = pick(name)
@@ -38,6 +38,7 @@ function fakeService(tables: { videos: Row[]; drafts: Row[] }) {
       const query = {
         select() { return query },
         eq(column: string, value: unknown) { filters.push((row) => row[column] === value); return query },
+        like(column: string, pattern: string) { filters.push((row) => String(row[column] ?? '').startsWith(pattern.replace('%', ''))); return query },
         in(column: string, values: unknown[]) { filters.push((row) => values.includes(row[column])); return query },
         update(next: Row) { patch = next; return query },
         upsert(next: Row, options: { ignoreDuplicates?: boolean }) {
@@ -76,6 +77,18 @@ describe('ENG-2213 — the caption an ad video posts with', () => {
     expect(drafts).toHaveLength(1)
     expect(drafts[0]).toMatchObject({ generation_id: VIDEO, publisher_id: OWNER, caption: 'One bowl at a time.', platforms: [] })
     expect(await adPostCaption(service, VIDEO)).toBe('One bowl at a time.')
+  })
+
+  it('ENG-2344: saving a caption clears the automation card\'s line about it, and no other line', async () => {
+    const drafts: Row[] = [{ generation_id: VIDEO, publisher_id: OWNER, caption: '' }]
+    const automations: Row[] = [
+      { id: 'a', last_result_id: VIDEO, last_run_note: 'Post caption: not saved. It kept breaking the brief.' },
+      { id: 'b', last_result_id: VIDEO, last_run_note: 'The video failed.' },
+      { id: 'c', last_result_id: 'another-video', last_run_note: 'Post caption: not saved. It kept breaking the brief.' },
+    ]
+    const service = fakeService({ videos: [{ id: VIDEO, publisher_id: OWNER, client_workspace_id: BRAND, options: ADS }], drafts, automations })
+    expect(await saveAdPostCaption(service, VIDEO, 'Grey mesh.', BRAND)).toBe(true)
+    expect(automations.map((row) => row.last_run_note)).toEqual([null, 'The video failed.', 'Post caption: not saved. It kept breaking the brief.'])
   })
 
   it("keeps an existing draft's channels and cover, and changes only the caption", async () => {

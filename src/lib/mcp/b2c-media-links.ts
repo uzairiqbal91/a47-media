@@ -94,7 +94,7 @@ export type MediaLinkResult = {
   replayed?: boolean
   /** ENG-2243: refused only because the account is already making its limit of videos. Nothing was charged. */
   videoLimit?: boolean
-  /** ENG-2344: an automation's video started without the post caption its instruction asks for, and why. Server only; never sent. */
+  /** ENG-2344: what a person should know about an automation's post caption: not saved and why, or a sentence cut out. Server only; never sent. */
   captionNote?: string
   /** ENG-2202: every picture row a start_image call made (count up to 4), for filing under a brand. Server only; never sent. */
   startedIds?: string[]

@@ -390,7 +390,8 @@ export async function executeAdAutomation(
     .eq('id', input.automationId)
   if (error) console.error('[automation] ad result was not saved', input.automationId, error.message)
   // Its own write, so the result id is saved even where the ENG-2243 columns are not there yet.
-  // ENG-2344: a video whose post caption was not saved waits for a person, and the card says why.
+  // ENG-2344: the card says when the post caption was not saved, or had a sentence cut out. A person saving a
+  // caption on the video clears it (`clearCaptionNote`).
   const captionNote = started.captionNote ?? null
   await noteAdRun(service, input.automationId, captionNote, input.claimedAt)
 

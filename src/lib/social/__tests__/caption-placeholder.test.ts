@@ -10,11 +10,25 @@ describe('ENG-2344 captionPlaceholder', () => {
     ['This week’s Sunday Bouquet is filled with [stems].', '[stems]'],
     ['This week’s Sunday Bouquet: [stems not provided].', '[stems not provided]'],
     ['[Anchor phrase] You know the spiral.', '[Anchor phrase]'],
-    ['Meet {{product_name}}? No, {product name}.', '{product name}'],
+    // Review of c8fe6a884: each of these passed. Every one is the only blank in its caption.
+    ['Meet {{product_name}}.', '{{product_name}}'],
+    ['Meet {{ x }}.', '{{ x }}'],
+    ['Meet {product name}.', '{product name}'],
+    ['Meet {productName}.', '{productName}'],
+    ['This week: [stem_names].', '[stem_names]'],
+    ['With [this week’s stems], tied.', '[this week’s stems]'],
+    ['With [the stem names].', '[the stem names]'],
+    ['With [Stem 1] and [Stem 2].', '[Stem 1]'],
+    ['With [stem names.]', '[stem names.]'],
+    ['Opens at TBD.', 'TBD'],
+    ['Beli [nama produk] hari ini.', '[nama produk]'],
     ['Now in <colour>.', '<colour>'],
     ['Find us at [insert address].', '[insert address]'],
     ['Say hi to [your name].', '[your name]'],
+    ['Only [your price].', '[your price]'],
+    ['Only [product price] or [price].', '[product price]'],
     ['Opens [TBD].', '[TBD]'],
+    ['Tap [link here].', '[link here]'],
     ['Insert product name here.', 'Insert product name here'],
   ])('%s', (caption, blank) => {
     expect(captionPlaceholder(caption)).toBe(blank)
@@ -22,13 +36,23 @@ describe('ENG-2344 captionPlaceholder', () => {
 
   it.each([
     'The Everyday Linen Shirt in Chalk.\n\nSave it or send it to someone.',
-    'Listen from [12:57] and again at [14:08].',
+    // Production carousels.
+    'Listen from [12:57] and again at [14:08] and [00:09].',
     'Sources: [Edoxi, October 5, 2026], [Dima Tools, September 30, 2026]',
-    '"We told [the government] in May," she said of [the company].',
+    'Dates: TBA. Winter Garden at Al Habtoor Palace is open.',
+    'We are not allowed to insert any mitigating factors. This is your insight.',
+    '"We told [the government] in May," she said of [the company] and [the] [oil price].',
     'New drop [link in bio]. [sound on] [ad] [paid link]',
     'Read more: [our price](https://example.com)',
     'We <3 Sundays > Mondays. Email <hello@example.com>.',
-    'Trim, water, rest […] and repeat [sic].',
+    'Trim, water, rest […] and repeat [sic]. [1] [2]',
+    // Review of c8fe6a884: these were refused.
+    '[Swipe for more details]',
+    '[Full story here]',
+    '[Independence Day] A long weekend.',
+    '[New colours] are in.',
+    '[Your turn] Tell us below.',
+    '[Enter now] [Add to cart] [More details] [Details]',
   ])('not a blank: %s', (caption) => {
     expect(captionPlaceholder(caption)).toBeNull()
   })

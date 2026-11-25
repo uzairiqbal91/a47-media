@@ -881,7 +881,7 @@ export async function makeAd(
           pageText: read.facts.pageText ?? null,
           labelText: read.facts.labelText ?? null,
         })
-        if (!outcome.saved && outcome.note) captionNote = outcome.note
+        if (outcome.note) captionNote = outcome.note
       } catch (error) {
         console.error('[mcp/make-ad] post caption was not written', {
           publisherId,

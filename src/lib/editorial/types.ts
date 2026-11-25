@@ -528,7 +528,11 @@ export const HELD_REASONS = {
    * lesson check's record is `flagged` for a lesson still active). Never published unattended.
    */
   lessonReview: 'lesson_review',
-  /** ENG-2344. The caption still has a blank nobody filled in ("[stem names]"). Never published unattended. */
+  /**
+   * ENG-2344. The caption still has a blank nobody filled in ("[stem names]"). Never published unattended.
+   * Looking at it does not fill it in, so it is not a {@link PUBLISH_REVIEW_HOLDS} hold and Today offers no
+   * "Looks right — post it": a person finishes the caption and publishes the piece.
+   */
   captionHasBlank: 'caption_has_blank',
   /**
    * ENG-1007. The routine is set NOT to post without approval (`deadline_silence_action = 'hold'`)
@@ -595,7 +599,6 @@ export const PUBLISH_REVIEW_HOLDS = [
   HELD_REASONS.sourceVideoFrameNeedsCheck,
   HELD_REASONS.inventedNumbers,
   HELD_REASONS.lessonReview,
-  HELD_REASONS.captionHasBlank,
 ] as const
 export type PublishReviewHold = (typeof PUBLISH_REVIEW_HOLDS)[number]
 

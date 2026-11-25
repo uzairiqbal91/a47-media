@@ -1002,6 +1002,17 @@ describe('ENG-2213 — a caption from the chat', () => {
     expect(preview.content[0]?.text).toContain('"[stem names]"')
     expect(saved.approvals.size).toBe(0)
 
+    // Previewed before this check existed, for these exact words: the confirm is refused, nothing is sent.
+    const old = harness()
+    const clean = await old.call('post_it', { post_id: POST })
+    const blank = makePost({ caption: 'This week’s stems: [stem names].' })
+    old.setPosts([blank])
+    old.approvals.get(approvalIdFrom(clean))!.contentVersion = blank.version
+    const confirmed = await old.call('post_it', { post_id: POST, confirm: true, approval_id: approvalIdFrom(clean) })
+    expect(confirmed.content[0]?.text).toContain('This caption still has a blank to fill in: "[stem names]".')
+    expect(old.publishCalls()).toBe(0)
+    expect(old.approvals.get(approvalIdFrom(clean))?.consumedAt).toBeNull()
+
     // Real brackets still preview.
     const fine = await box.call('post_it', { post_id: POST, caption: 'From [12:57]. [link in bio]' })
     expect(fine.structuredContent?.approvalId).toMatch(UUID_IN_TEXT)

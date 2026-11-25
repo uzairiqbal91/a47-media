@@ -6,6 +6,7 @@ import { videoObjectPathForSign } from '@/lib/storage/studio-signed-playback'
 import { CAPTIONS_PENDING_NOTE, captionStorageTarget } from '@/lib/ads/burn-ad-captions'
 import { placeSignedMediaForVendor } from './postforme-media'
 import { prepareMediaForPostForMe } from './prepare-media'
+import { clearCaptionNote } from './ad-post-caption'
 import {
   assertVendorMediaFetchable,
   isBareVendorInvalidRequest,
@@ -213,6 +214,7 @@ export async function saveCreatorVideoSocialDraft(
     ...draft, generation_id: source.id, publisher_id: source.publisher_id, updated_at: new Date().toISOString(),
   }, { onConflict: 'generation_id' }).select('*').single()
   if (error || !data) throw new CreatorSocialError('Could not save the post draft. Please try again.', 503)
+  if (draft.caption.trim()) await clearCaptionNote(service, source.id)
   return data as CreatorVideoSocialDraft
 }
 

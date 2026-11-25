@@ -111,7 +111,7 @@ function lastIndex(text: string, pattern: RegExp): number {
   return [...text.matchAll(pattern)].at(-1)?.index ?? -1
 }
 
-type Quote = { key: string; text: string; forbidden: boolean }
+type Quote = { key: string; text: string; forbidden: boolean; sentence: string }
 
 /** Every quote in the text, in order, and whether its sentence forbids it (Never show or say: "Shop now"). */
 function quotes(instruction: string): Quote[] {
@@ -126,7 +126,7 @@ function quotes(instruction: string): Quote[] {
   return spans.sort((a, b) => a.index - b.index).map(({ index, text: raw }) => {
     const text = raw.replace(/\s+/g, ' ').trim()
     const sentence = rest.slice(0, index).split(/\n|[.!?](?:\s|$)/).at(-1) ?? ''
-    return { key: lineKey(text), text, forbidden: lastIndex(sentence, FORBIDS) > lastIndex(sentence, SHOWS) }
+    return { key: lineKey(text), text, forbidden: lastIndex(sentence, FORBIDS) > lastIndex(sentence, SHOWS), sentence }
   })
 }
 
@@ -146,14 +146,19 @@ function quotedLines(instruction: string): Map<string, string> {
 /** "Never say I picked these": the words after it, up to the end of the sentence. */
 const NEVER_SAY = /\b(?:never|do not|don['’]?t)\s+(?:ever\s+)?(?:say|write)\s*:?\s+([^.;:!?\n"“”]+)/gi
 /** A description of what not to say, not the words ("never say anything about price"). */
-const NOT_WORDS = /^(?:any|anything|something|that|how|what|when|where|why|if|it|more|things?)\b/i
+const NOT_WORDS = /^(?:any|anything|something|that|how|what|when|where|why|if|it|more|things?|say|write|use)\b/i
+/** `Never say "cheap", say "good value"`: from here on it is what to say instead. */
+const SAY_INSTEAD = /(?:[,;]|\s[-–—]\s|\bbut\b)\s*(?:but\s+)?(?:just|only|say|use|write|try|call it|go with|rather)\b|\binstead\b/i
 
 /** ENG-2344: phrases the text says never to say, quoted or after "Never say", as written. */
 export function forbiddenPhrases(text: string | null | undefined): string[] {
   const value = text ?? ''
-  const quoted = quotes(value).filter((quote) => quote.forbidden && quote.key).map((quote) => quote.text)
-  const said = [...value.matchAll(NEVER_SAY)].flatMap((match) => match[1].split(/,| or /i))
-    .map((part) => part.replace(/\s+/g, ' ').trim())
+  const quoted = quotes(value)
+    .filter((quote) => quote.forbidden && quote.key && !SAY_INSTEAD.test(quote.sentence.slice(lastIndex(quote.sentence, FORBIDS))))
+    .map((quote) => quote.text)
+  // Only the first clause: after its comma it is how often, or what to say instead.
+  const said = [...value.matchAll(NEVER_SAY)].flatMap((match) => match[1].split(/,|\s[-–—]\s|\bbut\b|\binstead\b/i)[0].split(/ or /i))
+    .map((part) => part.replace(/\s+/g, ' ').replace(/ (?:ever|again|please|at all)$/i, '').trim())
     .filter((part) => part && part.split(' ').length <= 5 && !NOT_WORDS.test(part))
   return [...new Set([...quoted, ...said])]
 }
