@@ -1,5 +1,5 @@
 import { productRepeatRule, productTieBreakRule } from '@/lib/content/brand-product-views'
-import { NO_PHOTO_STORY_SUBJECT_SHORT } from '@/lib/content/no-photo-picture-subject'
+import { copiedWork, NO_PHOTO_STORY_SUBJECT_SHORT } from '@/lib/content/no-photo-picture-subject'
 import sharp from 'sharp'
 import { z } from 'zod'
 
@@ -437,7 +437,7 @@ const insteadEntrySchema = z.object({
   slide: z.number().int(),
   subject: z.string().max(200),
   // ENG-2346 — the work it would be a fake of; unreadable or absent is none.
-  copy_of: z.string().nullish().catch(undefined),
+  copy_of: z.unknown().optional(),
 }).passthrough()
 
 /**
@@ -494,7 +494,7 @@ could show instead: ${options.thingsOnly ? INSTEAD_KIND.things : INSTEAD_KIND.an
 enough to paint, that fits that slide's own words. Each one must differ from what every other slide's
 picture shows AND from every other new subject you name: no two slides get the same thing, or the same
 kind of thing (two kinds of paperwork, two piles of money). Never a work the words name (an album, song,
-book, film, show, game, magazine issue or painting), a copy of it, or its cover, sleeve, case or poster: painted,
+book, film, show, game, magazine issue or painting, or a real, named mural or street artwork), a copy of it, or its cover, sleeve, case or poster: painted,
 it would be a fake. "copy_of": the title of the work a subject would be a copy or a cover of, in whatever
 language; "" for anything else, its story's own places and things included. An empty list when no slide needs one.${options.typeCheck ? `
 ${TYPE_CHECK_RULE}` : ''}
@@ -536,7 +536,7 @@ Return one compact JSON object only.`,
     const instead = (Array.isArray(parsed.data.instead) ? parsed.data.instead : [])
       .flatMap((entry) => {
         const read = insteadEntrySchema.safeParse(entry)
-        return read.success && !read.data.copy_of?.trim() ? [read.data] : []
+        return read.success && !copiedWork(read.data.copy_of) ? [read.data] : []
       })
       .filter((entry, index, all) => shown.has(entry.slide) && entry.subject.trim() && all.findIndex((other) => other.slide === entry.slide) === index)
       .map((entry) => ({ position: entry.slide, subject: entry.subject.trim() }))

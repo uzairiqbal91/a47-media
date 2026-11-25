@@ -22,10 +22,10 @@ export const NO_PHOTO_NO_PEOPLE = 'NO PEOPLE AT ALL: no person, face, hand, body
  * a reader takes a fake for it (production 6292ec2a slide 2: a made-up "Disco Jazz" sleeve stood in for Rupa Biswas
  * Sen's real one). Covers of WORKS only: a product, a vehicle or a building keeps its own real logo or name (ENG-2233).
  */
-export const NO_MADE_UP_ARTWORK = 'NO MADE-UP COVERS: when the words name a work (an album, song, book, film, show, game, magazine issue or painting), never paint it, a copy of it, or its cover, sleeve, case or poster: you have not seen the real one, so it would be a fake. Show something plain of its kind or of its story instead: a record with no sleeve, a closed book with nothing on it, empty cinema seats, a games console, or a place or an object the words name.'
+export const NO_MADE_UP_ARTWORK = 'NO MADE-UP COVERS: when the words name a work (an album, song, book, film, show, game, magazine issue or painting, or a real, named mural or street artwork), never paint it, a copy of it, or its cover, sleeve, case or poster: you have not seen the real one, so it would be a fake. Show something plain of its kind or of its story instead: a record with no sleeve, a closed book with nothing on it, empty cinema seats, a games console, for a mural the street, the wall or the tools, or a place or an object the words name.'
 
 /** ENG-2346 — the same, in a few words: in a closing note, and beside a person's likeness (which shows nothing instead). */
-export const NO_MADE_UP_ARTWORK_SHORT = 'no made-up cover, sleeve or poster of an album, book, film, game or magazine'
+export const NO_MADE_UP_ARTWORK_SHORT = 'no made-up cover, sleeve or poster of an album, book, film, game or magazine, nor a real, named mural'
 
 /** No invented writing; the subject's own mark is allowed. */
 export const NO_PHOTO_NO_INVENTED_WRITING = 'NO INVENTED WRITING: no headlines, captions, signs with words, labels, documents or screens showing words or numbers. The only lettering allowed is the subject\'s own real logo, badge or name, where it really is on it.'
@@ -46,20 +46,26 @@ const NAMED_COVER = /\b(?:albums?|records?|lps?|books?|novels?|magazines?|comics
 /** A cover with nothing on it, said right before it, stands for no real one. */
 const PLAIN_COVER = /\b(?:blank|plain|unmarked|unprinted)\s+(?:(?:album|record|lp|book|novel|magazine)\s+)?(?:covers?|sleeves?|jackets?)\b/giu
 
+/** A thing that is a copy of a work. With none of them a title is the real thing's own name: "the Titanic wreck". */
+const COPY_OF_A_WORK = /\b(?:albums?|records?|vinyls?|lps?|cds?|cassettes?|discs?|dvds?|blu-?rays?|books?|novels?|paperbacks?|hardbacks?|hardcovers?|editions?|cop(?:y|ies)|issues?|magazines?|comics?|covers?|sleeves?|jackets?|cases?|box(?:es)?|cartridges?|posters?|paintings?|canvas(?:es)?|prints?|artworks?|murals?|graffiti|stencils?)\b/iu
+
 /**
  * ENG-2346 — a subject that names a work's cover outright ("The 1982 Disco Jazz album cover by Rupa Biswas Sen", the
- * repeat check's own words), or one of the story's `works` by its title, as a thing to show ("the Disco Jazz record",
- * "the Vogue September issue"), in whatever language: painted, it would be a fake of the real one, so it is planned
- * again, and never given to a redraw.
+ * repeat check's own words), or a copy of one of the story's `works` by its title ("the Disco Jazz record", "the Vogue
+ * September issue"): painted, it would be a fake of the real one, so it is planned again, and never given to a redraw.
  */
 export function subjectIsMadeUpArtwork(subject: string, works: readonly string[] = []): boolean {
-  return (subject.replace(PLAIN_COVER, ' ').match(NAMED_COVER)?.length ?? 0) > 0 || works.some((title) => namesTitle(subject, title))
+  return (subject.replace(PLAIN_COVER, ' ').match(NAMED_COVER)?.length ?? 0) > 0 || (COPY_OF_A_WORK.test(subject) && works.some((title) => namesTitle(subject, title)))
 }
+
+/** Chinese, Japanese and Thai are written without spaces: a title there is found as written, marks or none. */
+const WRITTEN_WITHOUT_SPACES = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u
 
 const titleWords = (value: string): string[] => value.match(/[\p{L}\p{N}]+/gu) ?? []
 
 /** The title's words stand together in the subject, written as a title is: "a sand dune" does not name "Dune". */
 function namesTitle(subject: string, title: string): boolean {
+  if (WRITTEN_WITHOUT_SPACES.test(title)) return subject.includes(title)
   const wanted = titleWords(title)
   const words = titleWords(subject)
   if (wanted.join('').length < 3) return false
@@ -70,7 +76,14 @@ function namesTitle(subject: string, title: string): boolean {
 /** The works the slides really name: a title the planner listed that stands in the deck's own words. */
 export function worksNamedIn(titles: readonly string[], texts: readonly string[]): string[] {
   const deck = ` ${texts.flatMap(titleWords).join(' ').toLowerCase()} `
-  return [...new Set(titles.map((title) => title.trim()).filter((title) => title && deck.includes(` ${titleWords(title).join(' ').toLowerCase()} `)))]
+  return [...new Set(titles.map((title) => title.trim().replace(/^[《「『“"']+|[》」』”"']+$/gu, ''))
+    .filter((title) => title && (WRITTEN_WITHOUT_SPACES.test(title) ? texts.some((text) => text.includes(title)) : deck.includes(` ${titleWords(title).join(' ').toLowerCase()} `))))]
+}
+
+/** The work a subject would be a copy of, as a model answered: undefined for nothing, however it says nothing. */
+export function copiedWork(answer: unknown): string | undefined {
+  const work = typeof answer === 'string' ? answer.trim().replace(/^["'“]+|["'”.]+$/gu, '').trim() : ''
+  return /[\p{L}\p{N}]/u.test(work) && !/^(?:none|no|nil|null|n\/?a|not applicable|false|undefined|unknown|nothing|empty|unnamed|untitled|generic|tiada|无|無)$/iu.test(work) ? work : undefined
 }
 
 /** Nouns that are people, as the thing a phrase is about ("a nurse", "anonymous hands"). */

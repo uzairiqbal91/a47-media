@@ -7,7 +7,7 @@ vi.mock('@/lib/ai/openrouter', async (original) => ({
 }))
 
 import { brandDeckCompanies, CAROUSEL_PICTURE_PLAN_TAG, planCarouselPictures, rivalNameWords, sameMainThing } from '@/lib/content/carousel-picture-plan'
-import { subjectIsMadeUpArtwork, subjectShowsPeople, worksNamedIn } from '@/lib/content/no-photo-picture-subject'
+import { copiedWork, subjectIsMadeUpArtwork, subjectShowsPeople, worksNamedIn } from '@/lib/content/no-photo-picture-subject'
 import { plannedPictureClosingNote } from '@/lib/content/carousel-ai-reference-prompt'
 
 // The staging Nvidia test (22 Nov, Design 9): slides 2 and 3 both drew the Nvidia building, and slide 4's
@@ -177,6 +177,38 @@ describe('ENG-2241 — each AI picture of a carousel gets its own subject, plann
     mocks.call.mockResolvedValueOnce(workReply(['Disco Jazz', 'Salina'], [{ position: 2, subject: 'the Disco Jazz record on a shelf', main: 'record' }, { position: 3, subject: 'sampul novel lama', main: 'novel', copy_of: 'Salina' }]))
     mocks.call.mockResolvedValueOnce(workReply(['Disco Jazz'], [{ position: 2, subject: 'A copy of disco jazz on vinyl', main: 'record' }, { position: 3, subject: 'An old edition', main: 'book', copy_of: 'Salina' }]))
     expect([...(await planCarouselPictures({ articleTitle: 't', slides: disco, plan: [2, 3], shown: [] })).bySlide]).toEqual([])
+  })
+
+  it('ENG-2346 (Andre, 26 Nov) — a real, named mural is a work; the street, the wall or the tools stand in, and an unnamed mural is fine', async () => {
+    const mural = [{ position: 1, headline: 'Penang restores its most loved mural', body: '' }, { position: 2, headline: 'Kids on a Bicycle is back', body: 'Ernest Zacharevic painted Kids on a Bicycle on Armenian Street in 2012.' }]
+    mocks.call.mockResolvedValueOnce(workReply(['Kids on a Bicycle'], [{ position: 2, subject: 'The Kids on a Bicycle mural on a street wall', main: 'mural', copy_of: 'Kids on a Bicycle' }]))
+    mocks.call.mockResolvedValueOnce(workReply(['Kids on a Bicycle'], [{ position: 2, subject: 'Armenian Street shophouses with a weathered wall', main: 'street', copy_of: '' }]))
+    expect([...(await planCarouselPictures({ articleTitle: 't', slides: mural, plan: [2], shown: [] })).bySlide]).toEqual([[2, 'Armenian Street shophouses with a weathered wall']])
+    const system = mocks.call.mock.calls[0][0] as string
+    expect(system).toContain('or a real, named mural or street artwork')
+    expect(system).toContain('an unnamed mural')
+    expect(subjectIsMadeUpArtwork('the Kids on a Bicycle mural', ['Kids on a Bicycle'])).toBe(true)
+    expect(subjectIsMadeUpArtwork('a colourful mural behind a street stall', ['Kids on a Bicycle'])).toBe(false)
+  })
+
+  it.each(['', ' ', 'none', 'None.', 'n/a', 'N/A', '-', '—', 'null', 'false', '""', 'no', null, undefined, false, 0, []])('ENG-2346 — %j says the subject copies nothing', (answer) => {
+    expect(copiedWork(answer)).toBeUndefined()
+  })
+
+  it('ENG-2346 — a real title is read whatever marks stand round it', () => {
+    expect(['Salina', '"Disco Jazz"', '三体', '1984', 'It'].map(copiedWork)).toEqual(['Salina', 'Disco Jazz', '三体', '1984', 'It'])
+  })
+
+  it.each([
+    ['the Titanic wreck on the sea floor', 'Titanic'], ['a Casablanca street at dusk', 'Casablanca'], ['the Chernobyl reactor sarcophagus', 'Chernobyl'], ["Oppenheimer's laboratory at Los Alamos", 'Oppenheimer'],
+  ])('ENG-2346 — the real thing is no copy of the work named after it: %s', (subject, title) => {
+    expect(subjectIsMadeUpArtwork(subject, [title])).toBe(false)
+    expect(subjectIsMadeUpArtwork(`a ${title} DVD`, [title])).toBe(true)
+  })
+
+  it('ENG-2346 — a Chinese title is found with its marks or without', () => {
+    expect(worksNamedIn(['《三体》', '流浪地球'], ['小说三体重新出版'])).toEqual(['三体'])
+    expect(subjectIsMadeUpArtwork('an old edition of 三体 on a desk', ['三体'])).toBe(true)
   })
 
   it('ENG-2346 — a title the slides do not name, or a work that is no text, changes nothing', async () => {

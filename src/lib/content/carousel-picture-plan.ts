@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { callOpenRouterWithFinishReason, GEMINI_FLASH_MODEL, parseAIResponse } from '@/lib/ai/openrouter'
 import { PRODUCT_VIEW_PLAN_RULES, productViewFrom, type ProductViewSlide } from '@/lib/content/brand-product-views'
-import { subjectIsMadeUpArtwork, subjectIsWriting, subjectShowsPeople, worksNamedIn } from '@/lib/content/no-photo-picture-subject'
+import { copiedWork, subjectIsMadeUpArtwork, subjectIsWriting, subjectShowsPeople, worksNamedIn } from '@/lib/content/no-photo-picture-subject'
 import type { CostAttribution } from '@/lib/ai/usage-meter'
 
 /**
@@ -40,7 +40,7 @@ ON THE STORY, always: the thing is one the slide's own words name or plainly imp
 - Never a metaphor or stand-in: no weighing scale for "lighter", no lock or fingerprint for "check your account", no hourglass for "soon".
 - Never an unrelated prop to fill the space: no pen, notebook, clock, watch, key, plant, lamp, mug, laptop, calculator, wallet or piggy bank the story does not name.
 - An app, an account or a message on a phone: the phone itself, its glass blank, unless another slide shows a phone; then the thing the app is for.
-- A WORK the slides name (an album, song, book, film, show, game, magazine issue or painting), in any language: never the work itself, a copy or edition of it, or its cover, sleeve, case, poster or a page of it, with or without its title (painted, it would be a fake of the real one). Something plain of its kind or of its story, with nothing on it: a record with no sleeve, a games console, empty cinema seats, or a place or object the words name. Put every such title under "works", as the slides write it ([] for none); "copy_of" is the title of the work a slide's picture would be a copy, an edition or a cover of; "" for everything that only belongs to its story (a place, a wreck, a printing press, a cinema seat, a bare record). A holy book, a textbook, an untitled book, a mural, a venue, a brand, an app, a newspaper and an event are no works.
+- A WORK the slides name (an album, song, book, film, show, game, magazine issue or painting, or a real, named mural or street artwork), in any language: never the work itself, a copy or edition of it, or its cover, sleeve, case, poster or a page of it, with or without its title (painted, it would be a fake of the real one). Something plain of its kind or of its story, with nothing on it: a record with no sleeve, a games console, empty cinema seats, for a mural the street, the wall or the painter's tools, or a place or object the words name. Put every such title under "works", as the slides write it ([] for none); "copy_of" is the title of the work a slide's picture would be a copy, an edition or a cover of; "" for everything that only belongs to its story (a place, a wreck, a printing press, a cinema seat, a bare record). A holy book, a textbook, an untitled book, an unnamed mural, a venue, a brand, an app, a newspaper and an event are no works.
 - A date, a figure or a rule with nothing to picture: the thing, place or part of the story that it is about.
 - A CLOSING SLIDE (follow, save, share, a question to the reader): one more of the story's or the brand's own things that no slide shows yet (a part, a material, a place the slides name). Its own thing only, never what a reader carries or uses (a wallet, a phone, a bag); with none left, an empty subject.
 - A BRAND OR PRODUCT DECK (it presents, reviews or sells one company's product, rather than report news): never another company's product, brand or logo, named to compare or not. Picture the deck's own product, the part of it the words compare, or a plain unbranded material or place. Put that product under "own" and every other company's brand and product name in its words under "rivals"; "own": "" and [] for a news report.
@@ -62,7 +62,7 @@ const replySchema = z.object({
     subject: z.string().nullable().optional(),
     main: z.string().nullable().optional().catch(undefined),
     // ENG-2346 — the work its picture would be a fake of; unreadable or absent is none.
-    copy_of: z.string().nullable().optional().catch(undefined),
+    copy_of: z.unknown().optional(),
     // ENG-2326 — what a product slide's view is put together from (`productViewFrom`).
     part: viewField,
     surface: viewField,
@@ -234,7 +234,7 @@ export async function planCarouselPictures(params: {
         return view && { ...view, main: view.part ?? main }
       }
       const subject = row.subject?.replace(/\s+/g, ' ').trim()
-      return subject && subject.length <= MAX_SUBJECT_CHARS ? { subject, main, ...(row.copy_of?.trim() ? { copyOf: row.copy_of.trim() } : {}) } : null
+      return subject && subject.length <= MAX_SUBJECT_CHARS ? { subject, main, ...(copiedWork(row.copy_of) ? { copyOf: copiedWork(row.copy_of) } : {}) } : null
     }
     /** One slide per close-up part: a second one shows the whole product. */
     const partsOf = (entries: Iterable<Entry>) => new Set([...entries].flatMap((entry) => (entry.part ? [entry.part] : [])))
