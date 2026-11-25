@@ -818,6 +818,8 @@ function couldBeCopyWord(word: PaintedWordBox, canvas: { width: number; height: 
   const onlyEdge = cutBy.length === 1 && gaps[cutBy[0]] <= PAINTED_TEXT_TOLERANCE_PX ? cutBy[0] : null
   return copyTokensOf(word.text).some((read) => copyTokens.some((copy) =>
     sameWord(read, copy)
+    // A one-letter word ("a"): any reading that holds its letter.
+    || (copy.length < PAINTED_WORD_MIN_CHARS && read.includes(copy))
     || misreadOf(copy, [read])
     || (Math.min(read.length, copy.length) >= COPY_PIECE_MIN_LETTERS && (copy.includes(read) || read.includes(copy)))
     || (onlyEdge !== 'left' && sharedLetters(read, copy) >= COPY_CUT_MIN_LETTERS)
@@ -825,11 +827,21 @@ function couldBeCopyWord(word: PaintedWordBox, canvas: { width: number; height: 
 }
 
 /**
+ * ENG-2387 review — can OCR's reads of this copy word be counted? It reads Latin letters and digits, and a single glyph is
+ * never kept as a word (`collectPaintedWords`): "$5", "I", "5%" or letter-spaced Chinese cut at the edge would not be
+ * missed inside. The article "a" is let through (most English copy has one): a reading holding an "a" counts as copy instead.
+ */
+function copyCanBeCounted(token: string): boolean {
+  return !/[^\p{Script=Latin}0-9]/u.test(token) && (token.length >= PAINTED_WORD_MIN_CHARS || token === 'a')
+}
+
+/**
  * ENG-2387 (staging 58907d16, 25 Nov) — OCR read "he" in a shop window at the right edge, and a good cover
  * went to the template. Returns whether a reading at the edge is NOT the slide's copy: it fits no copy word
  * there ({@link couldBeCopyWord}), AND every copy word of two or more letters, each time the copy says it, was
  * read clear of every edge. A cut copy word is not read clear anywhere, so while one is missing (a garbled
- * read, a script OCR can't read) the reading counts as it always did. PURE.
+ * read) the reading counts as it always did; so it does on copy whose words can't be counted
+ * ({@link copyCanBeCounted}). PURE.
  */
 function notCopyReader(params: {
   words: readonly PaintedWordBox[]
@@ -838,7 +850,7 @@ function notCopyReader(params: {
 }): (word: PaintedWordBox) => boolean {
   const { canvas } = params
   const copyTokens = params.copyLines.flatMap(copyTokensOf)
-  if (copyTokens.length === 0) return () => false
+  if (copyTokens.length === 0 || !copyTokens.every(copyCanBeCounted)) return () => false
   const clear = params.words.filter((word) => Object.values(edgeGapsOf(word, canvas)).every((gap) => gap >= PAINTED_TEXT_CUT_PX))
   // OCR can run two words of the copy together ("withthe"): read as the two it is.
   const pairs = new Map(copyTokens.slice(1).map((token, index) => [`${copyTokens[index]}${token}`, `${copyTokens[index]} ${token}`]))

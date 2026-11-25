@@ -429,6 +429,22 @@ describe('ENG-2387 — an edge reading that is not the slide\'s copy never throw
     expect(audit([atRight('xqz')], ['افتتاح الخط الأزرق في دبي']).status).toBe('outside_safe_area')
   })
 
+  it('copy with a word OCR never counts (one character, another script) keeps the old rule', () => {
+    const stray = atRight('he')
+    for (const line of ['Now $5', 'Up 5% today', 'You and I', '城 市 漫 步', 'د ب ي', 'Москва рядом', 'In ١٢ days']) {
+      // Every word the OCR can count is read inside; the one it cannot may be the one cut.
+      const read = line.split(' ').filter((text) => text.replace(/[^\p{L}\p{N}]/gu, '').length > 1).map((text, index) => word(text, { x0: 100, y0: 800 + index * 60, x1: 300, y1: 840 + index * 60 }))
+      expect(audit([...READ, ...read, stray], [...COPY, line]).status, line).toBe('outside_safe_area')
+    }
+    const counted = ['Costs', '50', 'today'].map((text, index) => word(text, { x0: 100, y0: 800 + index * 60, x1: 300, y1: 840 + index * 60 }))
+    expect(audit([...READ, ...counted, stray], [...COPY, 'Costs 50 today']).status).toBe('inside_margin')
+  })
+
+  it('the article "a" in the copy: a reading that holds its letter is redrawn', () => {
+    expect(audit([...READ, atRight('aL')]).status).toBe('outside_safe_area')
+    expect(audit([...READ, atRight('xq')]).status).toBe('inside_margin')
+  })
+
   it('two copy words OCR ran together are read; a stray beside a copy word that is cut never hides it', () => {
     const merged = [...without('Take').filter((read) => read.y0 !== 130 || read.text !== 'the'), word('Takethe', { x0: 122, y0: 130, x1: 441, y1: 204 })]
     expect(audit([...merged, atRight('he')]).status).toBe('inside_margin')

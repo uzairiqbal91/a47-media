@@ -5336,6 +5336,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             upsert: true,
           })
           const offenders = normalized.verdict.offenders
+            .filter((offender) => !offender.notCopy)
             .map((offender) => `"${offender.text}" ${offender.overshootPx}px past the ${offender.edge}`)
             .join(', ')
           const rescueStartedAt = Date.now()
