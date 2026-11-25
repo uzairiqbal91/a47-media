@@ -142,6 +142,17 @@ vi.mock('@/lib/ai/seedream-layer-runtime', async (importOriginal) => ({ ...(awai
 vi.mock('@/lib/ai/seedream-targeted-edit', async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), requireSeedreamTargetedEditApiKey: () => 'key' }))
 vi.mock('@/lib/ai/seedream-image-edit-dispatch', () => ({ dispatchSeedreamImageEditSafely: vi.fn(async () => undefined) }))
 
+// No social vendor is ever reached.
+const getAccount = vi.hoisted(() => vi.fn(async () => { throw new Error('no vendor in tests') }))
+const readContext = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/social/postforme-client', async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), getAccount, getAuthUrl: vi.fn(async () => ({ url: 'https://vendor.example/auth', platform: 'instagram' })) }))
+vi.mock('@/lib/social/social-vendor', async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), isPostizConfigured: () => true, activeSocialVendor: () => 'postforme' }))
+vi.mock('@/lib/social/postiz-connect', async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), completePostizConnection: vi.fn(async () => ({ ok: false, error: 'none' })) }))
+vi.mock('@/lib/social/disconnect-provider-account', () => ({ disconnectProviderAccount: vi.fn() }))
+vi.mock('@/lib/social/workspace-connect-context', async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), readWorkspaceConnectContext: readContext }))
+vi.mock('@/lib/social/wordpress/wordpress-connection-store', () => ({ getWordPressConnection: vi.fn(async () => null), saveWordPressConnection: vi.fn(), updateWordPressConnectionConfig: vi.fn(), deleteWordPressConnection: vi.fn() }))
+vi.mock('@/lib/social/wordpress/wordpress-client', async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), testWordPressConnection: vi.fn(async () => ({ success: false, message: 'no' })) }))
+
 import { ACCESS_CHECK_UNAVAILABLE_MESSAGE, EXTERNAL_REVIEW_ONLY_MESSAGE, GUEST_OWN_ACCOUNT_MESSAGE, forbidExternalUser, forbidIfLimited } from '@/lib/workspace/mc-capability-gates'
 import { checkGuestGeneration, checkGuestPictureLink, checkGuestPictureSource, checkGuestVoice, checkGuestWorkspace, guestOwnAccountEnabled } from '@/lib/workspace/guest-own-account'
 import { chooseAdBrandWorkspace } from '@/lib/mcp/ad-brand-workspace'
@@ -205,6 +216,13 @@ import { POST as socialPost } from '@/app/api/social/post/route'
 import { POST as socialConnect } from '@/app/api/social/connect/route'
 import { DELETE as disconnectSocial } from '@/app/api/social/disconnect/route'
 import { PATCH as draftVideoPost, POST as postVideo } from '@/app/api/ai-videos/[id]/social/route'
+import { POST as connectSocial } from '@/app/api/w/[workspaceId]/connectors/social/connect/route'
+import { DELETE as disconnectWorkspaceSocial } from '@/app/api/w/[workspaceId]/connectors/social/route'
+import { DELETE as removeWordPress, POST as saveWordPress } from '@/app/api/w/[workspaceId]/connectors/wordpress/route'
+import { POST as testWordPress } from '@/app/api/w/[workspaceId]/connectors/wordpress/test/route'
+import { GET as socialCallback } from '@/app/api/social/callback/route'
+import { POST as finishPostiz } from '@/app/api/social/postiz/complete/route'
+import { disconnectProviderAccount } from '@/lib/social/disconnect-provider-account'
 import { POST as createPresenter } from '@/app/api/presenters/route'
 import { POST as researchTopic } from '@/app/api/search/topic/route'
 import { POST as agentChat } from '@/app/api/agent/[workspaceId]/chat/route'
@@ -1322,5 +1340,63 @@ describe('a voice whose check could not be read is a retryable 503', () => {
     expect(res.status).toBe(503)
     expect((await bodyOf(res)).message).toBe(ACCESS_CHECK_UNAVAILABLE_MESSAGE)
     expect(h.writes).toEqual([])
+  })
+})
+
+describe('connecting accounts: a guest\'s own brand stays closed (posting and social)', () => {
+  const at = (workspaceId: string) => ctx({ workspaceId })
+  const CONNECT: Array<[string, (workspaceId: string) => Promise<Response>]> = [
+    ['connect a social account', (w) => connectSocial(send({ platform: 'instagram' }), at(w))],
+    ['disconnect a social account', (w) => disconnectWorkspaceSocial(send({ platform: 'nope' }, 'PATCH'), at(w)) as Promise<Response>],
+    ['connect WordPress', (w) => saveWordPress(send({}), at(w))],
+    ['disconnect WordPress', (w) => removeWordPress(send({}), at(w))],
+    ['test WordPress', (w) => testWordPress(send({}), at(w))],
+    ['finish a Postiz connection', (w) => finishPostiz(withContext(w, 'POST'))],
+  ]
+  const withContext = (workspaceId: string, method = 'GET') => {
+    const context = { workspaceId, platform: 'instagram', returnTo: '/x', createdAt: Date.now(), seenIntegrationIds: [] }
+    return new NextRequest('http://localhost/api/social/callback?provider=instagram&isSuccess=true&accountIds=acc_1', {
+      method,
+      headers: { cookie: `pfm_workspace_connect=${Buffer.from(JSON.stringify(context)).toString('base64url')}` },
+    })
+  }
+  beforeEach(() => {
+    getAccount.mockClear()
+    vi.mocked(disconnectProviderAccount).mockClear()
+    readContext.mockImplementation((req: NextRequest) => {
+      const raw = req.cookies.get('pfm_workspace_connect')?.value
+      return raw ? JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) : null
+    })
+  })
+
+  describe.each(['', 'true'])('switch %j', (value) => {
+    beforeEach(() => vi.stubEnv('GUEST_OWN_ACCOUNT_ENABLED', value))
+    it.each(CONNECT)('a guest may not %s on a brand they own', async (_name, call) => {
+      become({ allowlisted: true })
+      for (const workspaceId of [OWN_BRAND, OWN_MIXED, OWN_MIXED.toUpperCase(), OTHER_PAYS, A47_PAYS]) {
+        const res = await call(workspaceId)
+        expect(res.status, workspaceId).toBe(403)
+        expect((await bodyOf(res)).error).toBe('Forbidden')
+      }
+      expect(h.writes).toEqual([])
+    })
+    it('nor bind one in the OAuth callback', async () => {
+      become({ allowlisted: true })
+      const res = await socialCallback(withContext(OWN_BRAND))
+      expect(res.headers.get('location')).toContain('error=limited_access')
+      expect(getAccount).not.toHaveBeenCalled()
+      expect(h.writes).toEqual([])
+    })
+    it.each(CONNECT)('a failed check is refused, try again: %s', async (_name, call) => {
+      become({ lookupFails: true })
+      expect((await call(OWN_BRAND)).status).toBe(503)
+      expect(h.writes).toEqual([])
+    })
+    it.each(CONNECT)('on a client they review they may still %s (ENG-1017), and so may an owner who is no guest', async (_name, call) => {
+      become({ allowlisted: true })
+      for (const workspaceId of [REVIEWED, OWN_AND_REVIEWED]) expect((await call(workspaceId)).status, workspaceId).not.toBe(403)
+      become({})
+      expect((await call(OWN_BRAND)).status).not.toBe(403)
+    })
   })
 })

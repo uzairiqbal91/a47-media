@@ -28,8 +28,8 @@ const MCP_HREF = '/mcp'
  * their empty state says so and points to Mission Control instead of promising a brand. Staff still go
  * to Mission Control.
  *
- * ENG-2365: with the guest switch on, an invited client may also have their own brands: those link (the client view
- * opens them), and one they also review, or another account pays for, stays plain text. Off, the page is unchanged.
+ * ENG-2365: with the guest switch on, an invited client may also have their own brands, managed from chat only: they
+ * are named, never linked (the client view stays closed to them). Off, the page is unchanged.
  *
  * A brand is a link only when the client view would open it for this viewer (`ownBrandOpensFor`, the
  * view's own rule): an invited client who also made brands in chat sees them as plain text, since the
@@ -96,9 +96,7 @@ function GuestBrands({ own, notOwn }: { own: OwnBrand[]; notOwn: OwnBrand[] }) {
         </p>
       </div>
       {own.length > 0 ? (
-        <ul className="divide-y divide-border overflow-hidden rounded-card border border-border bg-card">
-          {own.map((brand) => <li key={brand.id}><BrandLink brand={brand} /></li>)}
-        </ul>
+        <PlainBrandList brands={own} note="Manage these brands from Claude or ChatGPT." />
       ) : (
         <FirstBrandPrompt open={brandsOpenToCustomers()} />
       )}
@@ -110,7 +108,12 @@ function GuestBrands({ own, notOwn }: { own: OwnBrand[]; notOwn: OwnBrand[] }) {
         </p>
       </section>
       {notOwn.length > 0 && (
-        <PlainBrandList brands={notOwn} note="You review these, or another account pays for them, so they cannot be changed here." />
+        <PlainBrandList
+          brands={notOwn}
+          id="other-brands"
+          title="Other brands you made"
+          note="You review these, or another account pays for them, so you cannot change them."
+        />
       )}
     </div>
   )
@@ -127,25 +130,19 @@ function BrandLinks({ brands, capabilities }: { brands: OwnBrand[]; capabilities
       {brands.map((brand) => (
         <li key={brand.id}>
           {ownBrandOpensFor(capabilities, { origin: brand.origin, is_personal: false }) ? (
-            <BrandLink brand={brand} />
+            <Link
+              href={brand.href}
+              className="flex items-center gap-3 px-4 py-3 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <BrandLine brand={brand} />
+              <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+            </Link>
           ) : (
             <div className="flex items-center gap-3 px-4 py-3"><BrandLine brand={brand} /></div>
           )}
         </li>
       ))}
     </ul>
-  )
-}
-
-function BrandLink({ brand }: { brand: OwnBrand }) {
-  return (
-    <Link
-      href={brand.href}
-      className="flex items-center gap-3 px-4 py-3 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-    >
-      <BrandLine brand={brand} />
-      <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-    </Link>
   )
 }
 
@@ -159,10 +156,15 @@ function BrandLine({ brand }: { brand: OwnBrand }) {
 }
 
 /** An invited client's own chat brands: named, never linked (the client view does not open them for this account). */
-function PlainBrandList({ brands, note = 'Open these from a regular A47 account.' }: { brands: OwnBrand[]; note?: string }) {
+function PlainBrandList({
+  brands,
+  id = 'own-brands',
+  title = 'Brands you made in chat',
+  note = 'Open these from a regular A47 account.',
+}: { brands: OwnBrand[]; id?: string; title?: string; note?: string }) {
   return (
-    <section aria-labelledby="own-brands" className="space-y-2">
-      <h2 id="own-brands" className="font-semibold text-foreground">Brands you made in chat</h2>
+    <section aria-labelledby={id} className="space-y-2">
+      <h2 id={id} className="font-semibold text-foreground">{title}</h2>
       <p className="text-sm text-muted-foreground">{note}</p>
       <ul className="divide-y divide-border overflow-hidden rounded-card border border-border bg-card">
         {brands.map((brand) => (

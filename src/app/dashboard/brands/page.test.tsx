@@ -110,12 +110,13 @@ describe('the Brands page (ENG-2142)', () => {
       mocks.getMcCapabilities.mockResolvedValue({ kind: 'external' })
       mocks.checkGuestWorkspace.mockImplementation(async (_client: unknown, _user: string, id: string) => (id === 'ws-1' ? 'clear' : 'refused'))
     })
-    it('links a guest\'s own brand, and names one they review or do not pay for without a link', async () => {
+    it('names a guest\'s own brand as managed from chat, and links no brand at all', async () => {
       mocks.listOwnBrands.mockResolvedValue({ brands: [KETTLE, REVIEWED], total: 2 })
       const page = await html()
-      expect(page).toContain('href="/w/ws-1/approvals"')
+      expect(page).toContain('Kettle &amp; Co')
+      expect(page).toContain('Manage these brands from Claude or ChatGPT.')
       expect(page).toContain('Client Co')
-      expect(page).not.toContain('href="/w/ws-2/approvals"')
+      expect(page).not.toContain('href="/w/')
       expect(page).toContain('The brands you were invited to are review-only')
       expect(page).toContain('href="/mission-control"')
       expect(page).not.toContain('cannot create brands')

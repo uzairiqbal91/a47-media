@@ -275,6 +275,22 @@ describe('ENG-2365 guest own-account inventory', () => {
     expect(source('lib/automation/run-ad.ts')).not.toContain('fromChat')
   })
 
+  it('every place that connects, tests or disconnects a workspace\'s account refuses a guest who only owns it', () => {
+    const CONNECTORS: Record<string, number> = {
+      'app/api/w/[workspaceId]/connectors/social/connect/route.ts': 1,
+      'app/api/w/[workspaceId]/connectors/social/route.ts': 1, // DELETE; GET reads
+      'app/api/w/[workspaceId]/connectors/wordpress/route.ts': 2, // POST, DELETE; GET reads
+      'app/api/w/[workspaceId]/connectors/wordpress/test/route.ts': 1,
+      'app/api/social/callback/route.ts': 1,
+      'app/api/social/postiz/complete/route.ts': 1,
+    }
+    for (const [key, count] of Object.entries(CONNECTORS)) {
+      expect(source(key).match(/await checkGuestConnector\(actor\)/g) ?? [], key).toHaveLength(count)
+    }
+    const found = walk(path.join(SRC, 'app/api/w/[workspaceId]/connectors')).map((file) => path.relative(SRC, file).split(path.sep).join('/'))
+    expect(found.filter((key) => !(key in CONNECTORS))).toEqual([])
+  })
+
   it('no object check is missing from the routes and helpers that take an id', () => {
     const CHECKS: Record<string, RegExp> = {
       'app/api/v1/ai-images/[id]/route.ts': /checkGuestGeneration\(/,

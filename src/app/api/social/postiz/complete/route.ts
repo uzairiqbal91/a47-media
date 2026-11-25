@@ -13,6 +13,8 @@ import {
   clearWorkspaceConnectContext,
   readWorkspaceConnectContext,
 } from '@/lib/social/workspace-connect-context'
+import { guestCheckResponse } from '@/lib/workspace/access-refusals'
+import { checkGuestConnector } from '@/lib/workspace/guest-own-account'
 
 /**
  * POST /api/social/postiz/complete
@@ -44,6 +46,8 @@ export async function POST(req: NextRequest) {
   if (context.workspaceId) {
     const actor = await resolveWorkspaceActor(context.workspaceId, user.id)
     if (!actor.ok) return workspaceActorErrorResponse(actor)
+    const guestDenial = guestCheckResponse(await checkGuestConnector(actor))
+    if (guestDenial) return guestDenial
     publisherId = actor.workspace.created_by
   } else {
     const externalDenial = await forbidExternalUser(user.id)

@@ -14,6 +14,8 @@ import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
+import { guestCheckResponse } from '@/lib/workspace/access-refusals'
+import { checkGuestConnector } from '@/lib/workspace/guest-own-account'
 
 /**
  * Mission Control's workspace-only Post for Me connection entry point.
@@ -36,6 +38,8 @@ export async function POST(
 
     const actor = await resolveWorkspaceActor(workspaceId, user.id)
     if (!actor.ok) return workspaceActorErrorResponse(actor)
+    const guestDenial = guestCheckResponse(await checkGuestConnector(actor))
+    if (guestDenial) return guestDenial
 
     // ENG-1017: allowlist users may connect on their own client. Staff keep the same flow.
     // `resolveWorkspaceActor` already refuses a workspace they are not allowlisted for.
