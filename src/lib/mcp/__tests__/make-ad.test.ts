@@ -493,15 +493,18 @@ describe('ENG-2342 a candle is home fragrance, a perfume stays beauty', () => {
     title: 'Last Light · Low Light Candle Co.',
     name: 'Last Light',
     meta: 'Last Light is the end of a summer evening. It smells of cool stone, fig leaf and a trace of smoke.',
-    jsonLd: 'Home fragrance Last Light Scent: Cool stone, fig leaf, a trace of smoke',
+    jsonLd: 'Last Light Scent: Cool stone, fig leaf, a trace of smoke',
+    category: 'Home fragrance',
     pageUrl: 'https://lowlight-last-light-sample.vercel.app/',
   }
-  const category = (parts: Parameters<typeof productCategoryCorpus>[0]) =>
-    inferProductAdCategory(productCategoryCorpus(parts), parts)
+  const category = (parts: Parameters<typeof productCategoryCorpus>[0] & { category?: string }) =>
+    inferProductAdCategory(productCategoryCorpus({ ...parts, jsonLd: [parts.category, parts.jsonLd].filter(Boolean).join(' ') }), {
+      name: parts.name, category: parts.category, description: parts.meta,
+    })
 
   it('reads a candle as home fragrance', () => {
     expect(category(lowLight)).toBe('home fragrance')
-    expect(category({ name: 'Last Light', jsonLd: 'Home fragrance' })).toBe('home fragrance')
+    expect(category({ name: 'Last Light', category: 'Home & Garden > Home Fragrances > Candles' })).toBe('home fragrance')
     expect(category({ name: 'Wild Fig Candle', meta: 'A fragrance of fig in a cream tin.' })).toBe('home fragrance')
     expect(category({ name: 'Boot Room Candle' })).toBe('home fragrance')
     expect(category({ name: 'Fig Reed Diffuser', meta: 'Our home fragrance range.' })).toBe('home fragrance')
@@ -518,6 +521,30 @@ describe('ENG-2342 a candle is home fragrance, a perfume stays beauty', () => {
     expect(category({ name: 'Candlelit fragrance mist' })).toBe('beauty')
     expect(category({ name: 'Brass Candle Holder' })).toBeNull()
     expect(category({ name: 'Canvas tote bag' })).toBeNull()
+  })
+
+  it('a shop title, or a candle beside the product, never makes it a candle (review of #2744)', () => {
+    // Each gives what it gave before this change.
+    expect(category({ name: 'Body Oil', title: 'Body Oil | Fig Candle Co.', meta: 'A light body oil with a fig fragrance.' })).toBe('beauty')
+    expect(category({ name: 'Body Oil', title: 'Body Oil | Fig Candle Co.' })).toBeNull()
+    expect(category({ name: 'Aftershave', title: 'Aftershave | The Candle Shop', meta: 'A woody fragrance.' })).toBe('beauty')
+    expect(category({ name: 'Hand Wash', title: 'Hand Wash | Fig Candle Co.', meta: 'Fig fragrance.' })).toBe('beauty')
+    expect(category({ name: 'Birthday Cake', meta: 'Chocolate cake. It comes with a candle.' })).toBeNull()
+    expect(category({ name: 'Body Butter', meta: 'Pairs with our soy wax candle. Fig fragrance.' })).toBe('beauty')
+    expect(category({ name: 'Velvet', meta: 'A body butter that pairs with our candle.' })).toBeNull()
+    expect(category({ name: 'Velvet', meta: 'A body oil to match the soy wax candle.' })).toBeNull()
+    expect(category({ name: 'Gift Card', title: 'Gift Card | Fig Candle Co.', meta: 'For our soy wax candle shop.' })).toBeNull()
+    expect(category({ name: 'Fig Hand Soap', category: 'Candles & home fragrance' })).toBe('beauty')
+    expect(category({ name: 'Fig', category: 'Candles & Soap' })).toBeNull()
+    expect(category({ name: 'Candle and Soap Set' })).toBeNull()
+    // A page with no product data: its name is its title.
+    expect(category({ name: 'Body Oil | Fig Candle Co.' })).toBeNull()
+    expect(category({ name: 'Gift Card · Fig Candle Co.' })).toBeNull()
+    expect(category({ name: 'Fig Candle Co. | Gift Card' })).toBeNull()
+    expect(category({ name: 'Wild Fig Candle | Fig Candle Co.' })).toBe('home fragrance')
+    // The name still decides on its own, whatever else the shop sells.
+    expect(category({ name: 'Shea Butter Candle' })).toBe('home fragrance')
+    expect(category({ name: 'Linen Room Mist' })).toBe('home fragrance')
   })
 
   it('plans a candle the way a product with no category is planned, and names it in the prompt', () => {

@@ -146,6 +146,20 @@ describe('ENG-2342 a place named in a shot is the setting', () => {
     expect(await settingOf({ person: 'Hands only' })).toBeUndefined()
   })
 
+  it('a place word that describes the product is not a place (review of #2744)', async () => {
+    for (const shot of [
+      'Folded on a beach towel', 'Slice with a hand on the kitchen knife', 'Coat draped on an office chair', 'Salsa poured on a street taco',
+      'A cup by the garden hose', 'Hands on the beach bag', 'The bottle in the park picnic basket', 'Cards in the bathroom cabinet set',
+    ]) {
+      expect(await settingOf({ shots: [shot] }), shot).toBeUndefined()
+    }
+    expect(await settingOf({ shots: ['Full ceramic vessel in the room.'] })).toBe('in the room')
+    expect(await settingOf({ shots: ['In the kitchen, hands pour'] })).toBe('in the kitchen')
+    expect(await settingOf({ shots: ['The mug on the kitchen counter with steam'] })).toBe('on the kitchen counter')
+    expect(await settingOf({ shots: ['Walk across the park and sit'] })).toBe('across the park')
+    expect(await settingOf({ shots: ['Steps on pavement at dusk while it rains'] })).toBe('on pavement at dusk')
+  })
+
   it('never takes the brand for the place', async () => {
     const stem = 'One 15 second Reel for Stem & Sunday, a weekly florist. A water drop on a petal, ending on the tag.'
     expect(await settingOf({ setting: 'Stem & Sunday', shots: ['A water drop on a petal'] }, stem)).toBeUndefined()

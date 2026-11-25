@@ -253,9 +253,10 @@ export function instructionBriefUserPrompt(instruction: string, mode: AdMode): s
 const PLACE = '(?:(?:living |dining )?room|bedroom|bathroom|kitchen|hallway|office|balcony|porch|patio|terrace|garden|caf[eé]|restaurant|park|beach|forest|street|pavement|sidewalk)'
 const PLACE_IN_SHOT = new RegExp(
   `(?<![\\p{L}-])(?:[Ii]n|[Ii]nside|[Ii]nto|[Oo]n|[Oo]nto|[Aa]t|[Bb]y|[Bb]eside|[Aa]cross|[Tt]hrough|[Aa]long|[Oo]utside|touching) `
-  + `(?:(?:a|an|the|their|your) )?(?:(?!(?:in|on|at|by|of|to|from|and|with|a|an|the)\\b)[\\p{Ll}-]+ ){0,2}${PLACE}(?![\\p{L}-])`
-  + `(?! (?:temperature|spray|mist|scent|fragrance|diffuser|to|for)\\b)(?: (?:table|counter|sink|floor|wall|window|bench|shelf|steps?)(?![\\p{L}-]))?`
-  + '(?: at (?:dawn|sunrise|midday|noon|sunset|dusk|night))?',
+  + `(?:(?:a|an|the|their|your) )?(?:(?!(?:in|on|at|by|of|to|from|and|with|a|an|the)\\b)[\\p{Ll}-]+ ){0,2}${PLACE}`
+  + '(?: (?:table|counter|sink|floor|wall|window|bench|shelf|steps?))?(?: at (?:dawn|sunrise|midday|noon|sunset|dusk|night))?'
+  // Then the phrase ends. Any other word makes the place its adjective: "beach towel", "kitchen knife", "room spray".
+  + '(?=\\s*(?:$|[.,;:!?)\\]"”–—])| - | (?:in|on|at|by|with|and|or|as|while|under|over|near|beside|behind|before|after|during|then|where|when|through|across|from|of)(?![\\p{L}-]))',
   'gu',
 )
 

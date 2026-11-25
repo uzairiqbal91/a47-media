@@ -293,7 +293,7 @@ export async function readProductFacts(
     meta: card.description,
     jsonLd: [card.categoryText, card.jsonLd].filter(Boolean).join(' '),
     pageUrl: card.pageUrl,
-  }), { name: card.name, title: card.pageTitle })
+  }), { name: card.name, category: card.categoryText, description: card.description })
   let facts: AdProductFacts | null = null
   if (card.excerpt) {
     const brief = await briefFromPage({ title: card.name, excerpt: card.excerpt }, Date.now(), deps.writeBrief)

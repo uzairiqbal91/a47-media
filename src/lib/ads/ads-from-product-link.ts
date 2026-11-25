@@ -59,22 +59,32 @@ const BEAUTY = /\b(beauty|makeup|make-up|lipstick|mascara|foundation|cosmetic|co
 
 /** ENG-2342: scent for a room, never for a person. */
 const HOME_FRAGRANCE = /\b(?:candles?(?![\s-]?(?:lit|light|stick|holder)s?\b)|tealights?|wax melts?|home fragrances?|room (?:spray|mist|fragrance|scent)s?|(?:reed|aroma|scent|fragrance|oil) diffusers?|incense (?:sticks?|cones?))\b/i
-/** One candle, not the "candles" a perfume shop lists in its title and links. */
-const CANDLE_PAGE = /\b(?:candle(?![\s-]?(?:lit|light|stick|holder))|home fragrance|(?:soy|beeswax|coconut|rapeseed) wax|wax melts?|reed diffuser)\b/i
-const PERFUME = /\b(?:perfumes?|parfum|cologne|eau de|body (?:mist|spray)|makeup|make-up|lipstick|mascara)\b/i
+/** A description of the product itself ("A soy wax candle"): never a shop ("candle shop") or a thing beside it ("with our candle"). */
+const CANDLE_DESCRIBED = /(?<!\b(?:with|and|or|beside|like|from)\s(?:(?:a|an|our|the|your|its)\s)?)\b(?:(?:soy|beeswax|coconut|rapeseed)(?:[\s-]wax)?|wax|scented) candle(?![\s-]?(?:lit|light|stick|holder|shop|store|co|company|maker|studio|brand)s?\b)/i
+const PERFUME = /\b(?:perfumes?|parfum|cologne|aftershave|eau de|body (?:mist|spray)|makeup|make-up|lipstick|mascara)\b/i
+/** "Fig Candle Co." */
+const SHOP = /^\s*(?:&\s*\w+\s*)?(?:shop|store|co|company|maker|studio|brand)s?\b/i
+/** Products a candle shop also sells. In a candle's own description they may be its scent ("fig oil"). */
+const SOLD_BESIDE = /\b(?:wash|soap|oil|butter|mist|aftershave)\b/i
 
 /**
- * ENG-2342: a candle page says "fragrance", and that made it beauty. The product's own name decides, then the
- * page title, then the rest of the page. Anything that may be a perfume, skincare, clothes or shoes is left
- * to the rules below, so a perfume stays beauty.
+ * ENG-2342: a candle page says "fragrance", and that made it beauty. The product's own name decides. With no
+ * candle word in it, only the page's structured category or a description of a candle may: a shop's title or
+ * the word "candle" on the page says nothing about this product. Anything that may be a perfume, skincare,
+ * clothes or shoes is left to the rules below, so a perfume stays beauty.
  */
-function isHomeFragrance(text: string, { name, title }: { name?: string | null; title?: string | null }): boolean {
+function isHomeFragrance({ name, category, description }: ProductNaming): boolean {
   const other = (value: string) => [PERFUME, FOOTWEAR, APPAREL, SKINCARE].some((pattern) => pattern.test(value))
+  // A page with no product data is named by its title: "Body Oil | Fig Candle Co." Only its first part is the product.
+  const own = name?.split(/\s+[|·•–—-]\s+|\s*\|\s*/)[0] ?? ''
   // "Boot Room Candle" is a candle and "Candle Print Dress" is a dress: what comes last is the product.
-  if (name && HOME_FRAGRANCE.test(name)) return !PERFUME.test(name) && !other(name.slice(name.search(HOME_FRAGRANCE)))
-  if (name && other(name)) return false
-  if (title && CANDLE_PAGE.test(title)) return !other(title) && !PERFUME.test(text)
-  return CANDLE_PAGE.test(text) && !other(text)
+  const named = HOME_FRAGRANCE.exec(own)
+  const after = named ? own.slice(named.index + named[0].length) : ''
+  if (named && !SHOP.test(after)) return !PERFUME.test(own) && !other(after) && !SOLD_BESIDE.test(after)
+  if (name && (other(name) || SOLD_BESIDE.test(name))) return false
+  if (category && HOME_FRAGRANCE.test(category)) return !other(category) && !SOLD_BESIDE.test(category)
+  const described = description ? CANDLE_DESCRIBED.exec(description) : null
+  return Boolean(description && described && !other(description) && !SOLD_BESIDE.test(description.slice(0, described.index)))
 }
 
 /** Title, meta, JSON-LD, the page URL, and the domain, in one string for `inferProductAdCategory`. */
@@ -96,12 +106,18 @@ export function productCategoryCorpus(parts: {
   return [parts.title, parts.name, parts.meta, parts.jsonLd, parts.pageUrl, host].filter((part) => part && part.trim()).join(' ')
 }
 
-/** `named` is the product's own name, then the page title: they settle a home fragrance (ENG-2342). */
-export function inferProductAdCategory(
-  text: string,
-  named: { name?: string | null; title?: string | null } = {},
-): ProductAdCategory | null {
-  if (isHomeFragrance(text, named)) return 'home fragrance'
+export type ProductNaming = {
+  /** The product's own name. */
+  name?: string | null
+  /** The page's structured product category (JSON-LD). */
+  category?: string | null
+  /** The product's description, without the page's title or body text. */
+  description?: string | null
+}
+
+/** `naming` is what may call the product a home fragrance (ENG-2342). Without it, `text` is the product's name. */
+export function inferProductAdCategory(text: string, naming: ProductNaming = { name: text }): ProductAdCategory | null {
+  if (isHomeFragrance(naming)) return 'home fragrance'
   if (FOOTWEAR.test(text)) return 'footwear'
   if (APPAREL.test(text)) return 'apparel'
   if (SKINCARE.test(text) || (SKIN_ESSENCE.test(text) && !FOOD_ESSENCE.test(text))) return 'skincare'
