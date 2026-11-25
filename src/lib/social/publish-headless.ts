@@ -1012,7 +1012,7 @@ export async function preparePublish(
   if (!connection?.postforme_account_id) {
     // The message follows the SCOPE we actually looked in.
     const message = gatedWorkspaceId
-      ? `${platformName} is not connected for this client. Connect it in the client's Connectors tab.`
+      ? `${platformName} is not connected for this client. Connect it on the brand's Connectors page (Channels for the brand's owner).`
       : `${platformName} is not connected for your own account, and this piece is not filed under a brand. Nothing was posted.`
     return refuse('no_connection', 'connection', message, {
       status: 400,

@@ -7,11 +7,18 @@ import { createClient } from '@supabase/supabase-js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { downloadTokenData, LINKEDIN_CONNECTION_EXPIRED, LINKEDIN_CONNECTION_INCOMPLETE } from '../oauth-tokens-storage'
 import { POSTFORME_NOT_SET_UP_MESSAGE } from '../postforme-client'
-import { handlePostFailure, type SocialPlatform } from '../post-helpers'
+import { handlePostFailure, matchesAuthPattern, POST_VALIDATION_MESSAGE, sanitizeErrorForUser, type SocialPlatform } from '../post-helpers'
 
 const HOST = 'https://project.supabase.co'
 
 const MISSING = { statusCode: '404', error: 'not_found', message: 'Object not found' }
+
+/** A download that stops half way: the headers arrive, then the body fails as Node's fetch makes it fail. */
+const CUT_OFF = Symbol('cut off')
+function cutOff(url: URL): Response {
+  const stream = new ReadableStream({ start: (controller) => controller.error(new TypeError('terminated')) })
+  return Object.defineProperty(new Response(stream, { status: 200 }), 'url', { value: url.toString(), enumerable: true })
+}
 
 /** The real client. Storage answers the token read with `status` and `body`; every other request is recorded. */
 function client(status: number, body: unknown = MISSING) {
@@ -20,6 +27,7 @@ function client(status: number, body: unknown = MISSING) {
     const url = new URL(String(input instanceof Request ? input.url : input))
     if (url.pathname.startsWith('/storage/')) {
       if (body instanceof Error) throw body
+      if (body === CUT_OFF) return cutOff(url)
       const response = new Response(typeof body === 'string' ? body : JSON.stringify(body), { status })
       // Vercel's fetch puts the address on the response itself, so it lands in the storage error's message.
       return Object.defineProperty(response, 'url', { value: url.toString(), enumerable: true })
@@ -100,6 +108,7 @@ describe('storage sends most failures as 400, with the true code in the body', (
     ['a plain 503', 503, '<html>Service Unavailable</html>'],
     ['a plain 404 from something else', 404, 'Not Found'],
     ['no answer at all', 0, new TypeError('fetch failed')],
+    ['a download cut off half way', 200, CUT_OFF],
   ])('%s: try again, and nothing is signed out', async (_name, status, body) => {
     for (const [platform, label] of [['x', 'X'], ['linkedin', 'LinkedIn']] as const) {
       const { service, writes } = client(status, body)
@@ -117,18 +126,33 @@ describe('storage sends most failures as 400, with the true code in the body', (
 })
 
 describe('a broken token file', () => {
+  // `signedOut` is what staging did before this change, from JSON.parse's own message: [X, LinkedIn].
   it.each([
-    ['not JSON', 'eyJhbGciSECRET.token'],
-    ['cut short', '{"access_token":"SECRET'],
-    ['a string', '"SECRET"'],
-    ['null', 'null'],
-    ['a list', '["SECRET"]'],
-  ])('%s: no part of it reaches the person or the log', async (_name, file) => {
-    const { service, writes } = client(200, file)
-    const error = await tokenError(service, 'linkedin')
-    await fail(service, 'linkedin', error)
-    expect(seen(writes).row).toBe(notConnected('LinkedIn'))
-    expect(JSON.stringify([writes, logged.mock.calls, error.message, error.stack, String(error.cause)])).not.toMatch(/SECRET|eyJ/)
+    ['not JSON', 'eyJhbGciSECRET.token', [1, 0]],
+    ['cut short', '{"access_token":"SECRET', [0, 0]],
+    ['cut after a comma', '{"access_token":"SECRET",', [0, 0]],
+    ['empty', '', [0, 0]],
+    ['two files in one', '{"a":"SECRET"}{"b":1}', [0, 0]],
+  ] as const)('%s: no part of it reaches the person or the log, and sign-out is as before', async (_name, file, expected) => {
+    for (const [index, [platform, label]] of ([['x', 'X'], ['linkedin', 'LinkedIn']] as const).entries()) {
+      const { service, writes } = client(200, file)
+      const error = await tokenError(service, platform)
+      await fail(service, platform, error)
+      expect(seen(writes).row).toBe(notConnected(label))
+      expect(JSON.stringify([writes, logged.mock.calls, { ...error }, error.message, error.stack, String(error.cause)])).not.toMatch(/SECRET|eyJ/)
+      let parseMessage = ''
+      try { JSON.parse(file) } catch (e) { parseMessage = (e as Error).message }
+      expect(signedOut(writes), platform).toBe(expected[index])
+      expect(signedOut(writes), platform).toBe(matchesAuthPattern(platform, parseMessage) ? 1 : 0)
+    }
+  })
+
+  it('JSON that is not a token file is handed to the route, as before, and the route says the connection is incomplete', async () => {
+    for (const file of ['"SECRET"', '["SECRET"]', '7']) {
+      const { service } = client(200, file)
+      expect(await downloadTokenData(service as never, 'user-1', 'linkedin')).toEqual(JSON.parse(file))
+    }
+    expect(matchesAuthPattern('linkedin', LINKEDIN_CONNECTION_INCOMPLETE)).toBe(true)
   })
 
   it('a good file is returned', async () => {
@@ -146,11 +170,17 @@ describe('other failures', () => {
     'getaddrinfo EAI_AGAIN upstream',
     'connect ECONNREFUSED 10.0.0.12:443',
     'fetch failed',
+    'terminated',
     '<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>',
     '<!DOCTYPE html><html><body>Bad gateway</body></html>',
     'Upload to project.supabase.co/storage/v1/object/media failed',
     'Unexpected token \'e\', "eyJhbGciOi" is not valid JSON',
     'Cannot read properties of null (reading \'access_token\')',
+    'Get the file at https://files.example.com/a.mp4?token=abc',
+    // Bells people really got on production.
+    "Failed to post to LinkedIn: Cannot read properties of undefined (reading 'uploadMechanism')",
+    'Unexpected end of JSON input',
+    'Token download failed for x: {"url":"https://project.supabase.co/storage/v1/object/oauth_tokens/u/x/token.json"}',
   ])('raw output becomes the generic sentence: %s', async (raw) => {
     const { service, writes } = client(200)
     await fail(service, 'x', new Error(raw))
@@ -166,11 +196,45 @@ describe('other failures', () => {
     ['instagram', "Instagram couldn't load the slides. Nothing was posted."],
     ['instagram', 'This Instagram account is no longer connected. Reconnect it, then try again.'],
     ['linkedin', POSTFORME_NOT_SET_UP_MESSAGE],
+    ['instagram', 'You cannot access the app till you log in to www.facebook.com and follow the instructions given.'],
+    ['tiktok', 'Your TikTok app is unaudited. Visit developers.tiktok.com'],
+    ['instagram', 'Video duration must be < 90 seconds'],
+    ['instagram', 'Caption must be <= 2200 characters'],
+    ['instagram', 'Aspect ratio must be >= 4:5'],
+    ['instagram', 'Width must be <1080 and >320'],
+    ['x', 'Link to pizza.io in caption is blocked'],
+    ['x', 'Your account is limited. See https://help.x.com/en/managing-your-account'],
+    ['instagram', 'Media fetch failed: the video is not public'],
+    ['instagram', 'Upload failed.Internal error'],
+    // Every other post-failure message a person got on production up to 26 Nov 2026.
+    ['instagram', 'Rate limit exceeded. Please try again later.'],
+    ['instagram', 'Account needs to be reconnected: Error validating access token: The session has been invalidated because the user changed their password or Facebook has changed the session for security reasons.'],
+    ['tiktok', 'Failed to post to TikTok'],
+    ['instagram', 'Internal server error'],
+    ['x', 'No App credentials found for provider x'],
+    ['x', 'X API request failed (video_init) with status 403'],
+    ['x', 'X API request failed (video_append) with status 413'],
+    ['x', 'Value passed for the client id was invalid.'],
+    ['instagram', 'Post timed out'],
+    ['instagram', 'The provider has no record of this submission — it never reached the platform.'],
+    ['instagram', 'Never sent: the Post for Me key was missing on production (ENG-1807), so no request left our side.'],
+    ['youtube', POST_VALIDATION_MESSAGE],
   ] as const)('%s keeps its sentence: %s', async (platform, raw) => {
     const { service, writes } = client(200)
     await fail(service, platform, new Error(raw))
-    expect(seen(writes)).toEqual({ bell: `Failed to post. ${raw}`, row: raw })
+    // The sanitizer is what decided this before, and still does.
+    expect(seen(writes)).toEqual({ bell: `Failed to post. ${sanitizeErrorForUser(raw)}`, row: sanitizeErrorForUser(raw) })
+    if (raw.length <= 200) expect(seen(writes).row).toBe(raw)
   })
+
+  it.each([['Post for Me API error: Internal server error', 'Internal server error'], ['Post for Me API error: Invalid Request', POST_VALIDATION_MESSAGE]])(
+    '%s reads as before',
+    async (raw, shown) => {
+      const { service, writes } = client(200)
+      await fail(service, 'instagram', new Error(raw))
+      expect(seen(writes).row).toBe(shown)
+    },
+  )
 
   it('an expired or incomplete LinkedIn file says so, names no page that is not there, and signs the row out as before', async () => {
     for (const text of [LINKEDIN_CONNECTION_EXPIRED, LINKEDIN_CONNECTION_INCOMPLETE]) {

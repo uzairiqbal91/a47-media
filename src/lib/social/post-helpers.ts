@@ -12,13 +12,13 @@ export function getErrorMessage(err: unknown): string {
 }
 
 /**
- * A saved connection could not be used (ENG-2389). `message` is the raw error, for server logs and the sign-out
- * check; `userMessage` is the sentence a person sees. `temporary`: the read failed, so nothing is known about the
- * connection and it must not be marked signed out.
+ * A saved connection could not be used (ENG-2389). `message` is for server logs; `userMessage` is the sentence a
+ * person sees. `signsOut` says whether the connection row is marked signed out; left out, the message decides, as
+ * for any other error.
  */
 export class SocialConnectionError extends Error {
-  constructor(rawError: string, readonly userMessage: string, readonly temporary = false) {
-    super(rawError)
+  constructor(message: string, readonly userMessage: string, readonly signsOut?: boolean) {
+    super(message)
     this.name = "SocialConnectionError"
   }
 }
@@ -403,9 +403,8 @@ export async function disconnectOnAuthError(
   platform: SocialPlatform,
   errorMessage: string,
   workspaceId?: string,
+  isAuthError = matchesAuthPattern(platform, errorMessage),
 ): Promise<void> {
-  const isAuthError = matchesAuthPattern(platform, errorMessage)
-
   if (isAuthError) {
     let query = serviceClient
       .from("social_connections")
@@ -418,14 +417,23 @@ export async function disconnectOnAuthError(
   }
 }
 
-/** Text a program wrote, not a sentence: addresses, code or markup, network and parser errors. */
+/**
+ * Text a program wrote, never a sentence. Kept narrow on purpose: a platform's own message (help sites, "< 90
+ * seconds", link names) must reach the person unchanged. When unsure, leave it out of this list.
+ */
 const RAW_OUTPUT = [
-  /https?:\/\/|[{}<>]/i,
-  /\b\d{1,3}(?:\.\d{1,3}){3}\b/,
-  /\b(?:[a-z0-9-]+\.)+(?:com|co|net|org|io|ai|app|dev|cloud|internal|local)\b/i,
-  /\b(?:E[A-Z]+_AGAIN|ENOTFOUND|ECONN[A-Z]+|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|EPIPE|EPROTO|UND_ERR\w*)\b/,
-  /getaddrinfo|fetch failed|socket hang up|storage\/v1|oauth_tokens/i,
-  /is not valid JSON|^Unexpected (?:token|end|non-whitespace)|^Cannot read propert/i,
+  // JSON, XML and HTML
+  /\{\s*["}]/,
+  /<(?:!doctype|\?xml|html|head|body)\b|<\/[a-z][a-z0-9]*>/i,
+  // Our own storage and the servers we call, and any link that carries a secret
+  /\b[a-z0-9-]+\.supabase\.(?:co|in)\b|storage\/v1\/|oauth_tokens\//i,
+  /\bapi\.[a-z0-9-]+\.(?:com|co|dev|io)\b/i,
+  /[?&](?:token|signature|x-amz-[a-z-]+)=/i,
+  // Network and JavaScript errors
+  /\b(?:ENOTFOUND|EAI_AGAIN|ECONN[A-Z]+|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|EPIPE|EPROTO|UND_ERR_\w+)\b/,
+  /^(?:TypeError: )?(?:fetch failed|terminated|socket hang up)\.?$/i,
+  /Cannot read propert(?:y|ies) of (?:undefined|null)/,
+  /Unexpected end of JSON input|Unexpected token [\s\S]*JSON|^"[\s\S]*" is not valid JSON/,
 ]
 
 /** What a person is told when a post fails. Raw output becomes the generic sentence (ENG-2389). */
@@ -477,15 +485,14 @@ export async function handlePostFailure(
     message: `${opts.notificationMessage} ${forPerson}`,
   })
 
-  // A read that failed says nothing about the login, though its text ("token") can match the auth patterns.
-  const temporary = opts.error instanceof SocialConnectionError && opts.error.temporary
-  if (!opts.skipDisconnect && !temporary) {
+  if (!opts.skipDisconnect) {
     await disconnectOnAuthError(
       serviceClient,
       opts.userId,
       opts.platform,
       rawError,
       opts.workspaceId,
+      opts.error instanceof SocialConnectionError ? opts.error.signsOut : undefined,
     )
   }
 }

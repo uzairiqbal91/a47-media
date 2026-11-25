@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js"
-import { postingPlatformLabel, SocialConnectionError } from "./post-helpers"
+import { getErrorMessage, matchesAuthPattern, postingPlatformLabel, SocialConnectionError, type SocialPlatform } from "./post-helpers"
 
 /**
  * Storage bucket for OAuth tokens (YouTube, TikTok, X, Facebook, Instagram, LinkedIn).
@@ -19,9 +19,19 @@ const USE_PUBLISH = "If the piece has a Publish button, use that instead."
 export const LINKEDIN_CONNECTION_EXPIRED = `The LinkedIn connection for this way of posting has expired. ${USE_PUBLISH}`
 export const LINKEDIN_CONNECTION_INCOMPLETE = `The LinkedIn connection for this way of posting is incomplete or has expired. ${USE_PUBLISH}`
 
-function notConnected(platform: string, rawError: string): SocialConnectionError {
+function notConnected(platform: string, rawError: string, signsOut?: boolean): SocialConnectionError {
   const label = postingPlatformLabel(platform) ?? platform
-  return new SocialConnectionError(rawError, `${label} is not connected for this way of posting. ${USE_PUBLISH}`)
+  return new SocialConnectionError(rawError, `${label} is not connected for this way of posting. ${USE_PUBLISH}`, signsOut)
+}
+
+/** The read itself failed, so nothing is known about the login: nothing is signed out. */
+function notReadable(platform: string, reason: string): SocialConnectionError {
+  const label = postingPlatformLabel(platform) ?? platform
+  return new SocialConnectionError(
+    `Token download failed for ${platform}: ${reason}`,
+    `Your ${label} connection could not be read just now. Try again.`,
+    false,
+  )
 }
 
 /**
@@ -51,28 +61,28 @@ export async function downloadTokenData(
   userId: string,
   platform: string
 ): Promise<Record<string, unknown>> {
+  // A download cut off half way throws instead of returning an error.
   const { data, error } = await serviceClient.storage
     .from(OAUTH_TOKENS_BUCKET)
     .download(`${userId}/${platform}/token.json`)
+    .catch((thrown: unknown) => { throw notReadable(platform, getErrorMessage(thrown)) })
 
   if (error || !data) {
     const { missing, detail } = await readStorageFailure(error)
-    const raw = `Token download failed for ${platform}: ${error?.message ?? "no data"}${detail}`
-    if (missing) throw notConnected(platform, raw)
-    const label = postingPlatformLabel(platform) ?? platform
-    throw new SocialConnectionError(raw, `Your ${label} connection could not be read just now. Try again.`, true)
+    const reason = `${error?.message ?? "no data"}${detail}`
+    throw missing ? notConnected(platform, `Token download failed for ${platform}: ${reason}`) : notReadable(platform, reason)
   }
 
-  // A broken file: JSON.parse's own message quotes the start of the file, which is the token. Never let it out,
-  // not even to the log.
-  let token: unknown
+  const text = await data.text()
   try {
-    token = JSON.parse(await data.text())
-  } catch {
-    token = null
+    return JSON.parse(text)
+  } catch (parseError) {
+    // JSON.parse's message quotes the start of the file, which is the token: it must not reach a person or the log.
+    // It still decides whether the row is signed out, as it always has.
+    throw notConnected(
+      platform,
+      `Token file for ${platform} is not valid`,
+      matchesAuthPattern(platform as SocialPlatform, getErrorMessage(parseError)),
+    )
   }
-  if (!token || typeof token !== "object" || Array.isArray(token)) {
-    throw notConnected(platform, `Token file for ${platform} is not usable`)
-  }
-  return token as Record<string, unknown>
 }
