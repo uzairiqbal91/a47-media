@@ -198,6 +198,7 @@ export function seedance25HoldCents(
  * list. Keys are lower-case resolutions. Kling has a with-sound row.
  */
 export const VIDEO_COST_USD_PER_SECOND: Record<string, Record<string, number>> = {
+  // The price basis, kept on purpose (Andre, 25 Nov, ENG-2361): Omni 1.2 costs us about 0.075, and users pay what they paid before.
   'gemini-omni-flash': { '720p': 0.109 },
   happyhorse: { '720p': 0.151, '1080p': 0.194 },
   // Wan 3.0 Prime (ENG-1729): Alibaba's Singapore list $0.14 / $0.28 × 1.08 tax. Was the

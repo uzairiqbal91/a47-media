@@ -340,7 +340,7 @@ export const AI_VIDEO_MODELS = {
         default: '16:9',
       },
       duration: {
-        // Omni decides length (capped at 10s) — min===max renders a locked slider, no new UI code.
+        // Pinned to 10s in the request (ENG-2361) — min===max renders a locked slider, no new UI code.
         label: 'Duration',
         type: 'range' as const,
         min: 10,
