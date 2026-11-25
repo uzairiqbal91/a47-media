@@ -46,8 +46,18 @@ const NAMED_COVER = /\b(?:albums?|records?|lps?|books?|novels?|magazines?|comics
 /** A cover with nothing on it, said right before it, stands for no real one. */
 const PLAIN_COVER = /\b(?:blank|plain|unmarked|unprinted)\s+(?:(?:album|record|lp|book|novel|magazine)\s+)?(?:covers?|sleeves?|jackets?)\b/giu
 
-/** A thing that is a copy of a work. With none of them a title is the real thing's own name: "the Titanic wreck". */
-const COPY_OF_A_WORK = /\b(?:albums?|records?|vinyls?|lps?|cds?|cassettes?|discs?|dvds?|blu-?rays?|books?|novels?|paperbacks?|hardbacks?|hardcovers?|editions?|cop(?:y|ies)|issues?|magazines?|comics?|covers?|sleeves?|jackets?|cases?|box(?:es)?|cartridges?|posters?|paintings?|canvas(?:es)?|prints?|artworks?|murals?|graffiti|stencils?)\b/iu
+/** A thing that is a copy of a work, or part of one: with none of them a title is the real thing's own name ("the Titanic wreck"). */
+const COPY_NOUN = String.raw`(?:albums?|records?|vinyls?|lps?|cds?|cassettes?|discs?|dvds?|blu-?rays?|books?|novels?|paperbacks?|hardbacks?|hardcovers?|editions?|cop(?:y|ies)|issues?|magazines?|comics?|covers?|sleeves?|gatefolds?|jackets?|(?<!\b(?:display|glass|show|trophy)\s)cases?|(?<!\b(?:theatre|theater|royal|private)\s)box(?:es)?(?!\s+(?:seats?|office))|cartridges?|posters?|paintings?|canvas(?:es)?|prints?|artworks?|street art|murals?|fresco(?:e?s)?|mosaics?|graffiti|stencils?)`
+const COPY_OF_A_WORK = new RegExp(`\\b${COPY_NOUN}\\b`, 'iu')
+/** Said of the thing itself, nothing between but what it is made of: "plain black vinyl record", "blank blue plastic case". */
+const PLAIN_COPY = new RegExp(`\\b(?:plain|blank|unmarked|unprinted)\\s+(?:(?!(?:with|and|on|of|the|an?|in|by|beside|near|behind|under|over|next)\\b)[\\p{L}-]+\\s+){0,3}?(?:${COPY_NOUN}\\s*)+`, 'giu')
+/** "a vinyl record without a sleeve", "a record with no cover": bare, so a copy of nothing. */
+const BARE_COPY = new RegExp(`(?:\\b${COPY_NOUN}\\s+)+(?:(?:resting|lying|sitting|playing|spinning|on|a|the|\\p{L}+)\\s+){0,5}?(?:without|with no)\\s+(?:an?\\s+|any\\s+|its\\s+)?(?:sleeves?|covers?|jackets?|cases?|labels?|print)\\b`, 'giu')
+
+/** The subject shows a copy of some work: a book, a record, a case. A plain one, or one with no sleeve, is a copy of nothing. */
+export function showsCopyOfAWork(subject: string): boolean {
+  return COPY_OF_A_WORK.test(subject.replace(BARE_COPY, ' ').replace(PLAIN_COPY, ' '))
+}
 
 /**
  * ENG-2346 — a subject that names a work's cover outright ("The 1982 Disco Jazz album cover by Rupa Biswas Sen", the

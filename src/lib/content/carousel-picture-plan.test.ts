@@ -7,7 +7,7 @@ vi.mock('@/lib/ai/openrouter', async (original) => ({
 }))
 
 import { brandDeckCompanies, CAROUSEL_PICTURE_PLAN_TAG, planCarouselPictures, rivalNameWords, sameMainThing } from '@/lib/content/carousel-picture-plan'
-import { copiedWork, subjectIsMadeUpArtwork, subjectShowsPeople, worksNamedIn } from '@/lib/content/no-photo-picture-subject'
+import { copiedWork, showsCopyOfAWork, subjectIsMadeUpArtwork, subjectShowsPeople, worksNamedIn } from '@/lib/content/no-photo-picture-subject'
 import { plannedPictureClosingNote } from '@/lib/content/carousel-ai-reference-prompt'
 
 // The staging Nvidia test (22 Nov, Design 9): slides 2 and 3 both drew the Nvidia building, and slide 4's
@@ -204,6 +204,26 @@ describe('ENG-2241 — each AI picture of a carousel gets its own subject, plann
   ])('ENG-2346 — the real thing is no copy of the work named after it: %s', (subject, title) => {
     expect(subjectIsMadeUpArtwork(subject, [title])).toBe(false)
     expect(subjectIsMadeUpArtwork(`a ${title} DVD`, [title])).toBe(true)
+  })
+
+  it.each([
+    'solar panel array of an orbiting space station', 'wooden log raft', 'coral reef', 'plain black vinyl record without a sleeve', 'a modern video game console', 'A vinyl record with no sleeve on a turntable',
+    'A black vinyl record resting on a wooden table without a sleeve', 'A blank blue plastic case lying on a table', 'a closed plain hardcover book', 'a Titanic museum display case', 'Chicago theatre box seats', 'movie theatre box office counter', 'an old printing press',
+  ])('ENG-2346 — the planner names the story\'s work beside an honest thing: %s stays', async (subject) => {
+    expect(showsCopyOfAWork(subject)).toBe(false)
+    mocks.call.mockResolvedValueOnce(workReply(['Disco Jazz'], [{ position: 2, subject, main: 'thing', copy_of: 'Disco Jazz' }]))
+    expect([...(await planCarouselPictures({ articleTitle: 't', slides: disco, plan: [2], shown: [] })).bySlide]).toEqual([[2, subject]])
+  })
+
+  it.each([
+    'a bare wall with the Disco Jazz album cover', 'a plain table beside a record sleeve', 'a blank wall and a framed record', 'A vintage 12-inch vinyl record resting inside a sleeve', 'Yellowed paper pages of an old printed novel edition',
+    'Glossy September issue fashion magazine on a wooden table', 'A shiny Blu-ray disc case', 'street art on a shophouse wall', 'a church fresco', 'a tiled mosaic', 'an open gatefold', 'a plain sleeve beside the original record',
+  ])('ENG-2346 — a copy of something: %s', (subject) => expect(showsCopyOfAWork(subject)).toBe(true))
+
+  it('ENG-2346 — a title on a copy of it is dropped however plain it is called', () => {
+    expect(subjectIsMadeUpArtwork('a plain Disco Jazz record', ['Disco Jazz'])).toBe(true)
+    expect(subjectIsMadeUpArtwork('a Titanic museum display case', ['Titanic'])).toBe(false)
+    expect(subjectIsMadeUpArtwork('Chicago theatre box seats', ['Chicago'])).toBe(false)
   })
 
   it('ENG-2346 — a Chinese title is found with its marks or without', () => {

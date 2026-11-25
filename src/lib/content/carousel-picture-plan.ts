@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { callOpenRouterWithFinishReason, GEMINI_FLASH_MODEL, parseAIResponse } from '@/lib/ai/openrouter'
 import { PRODUCT_VIEW_PLAN_RULES, productViewFrom, type ProductViewSlide } from '@/lib/content/brand-product-views'
-import { copiedWork, subjectIsMadeUpArtwork, subjectIsWriting, subjectShowsPeople, worksNamedIn } from '@/lib/content/no-photo-picture-subject'
+import { copiedWork, showsCopyOfAWork, subjectIsMadeUpArtwork, subjectIsWriting, subjectShowsPeople, worksNamedIn } from '@/lib/content/no-photo-picture-subject'
 import type { CostAttribution } from '@/lib/ai/usage-meter'
 
 /**
@@ -234,7 +234,9 @@ export async function planCarouselPictures(params: {
         return view && { ...view, main: view.part ?? main }
       }
       const subject = row.subject?.replace(/\s+/g, ' ').trim()
-      return subject && subject.length <= MAX_SUBJECT_CHARS ? { subject, main, ...(copiedWork(row.copy_of) ? { copyOf: copiedWork(row.copy_of) } : {}) } : null
+      return subject && subject.length <= MAX_SUBJECT_CHARS ? { subject, main, // ENG-2346 — counted only on a copy of something: the planner also names the story's work beside its places and things.
+        ...(copiedWork(row.copy_of) && showsCopyOfAWork(subject) ? { copyOf: copiedWork(row.copy_of) } : {}),
+      } : null
     }
     /** One slide per close-up part: a second one shows the whole product. */
     const partsOf = (entries: Iterable<Entry>) => new Set([...entries].flatMap((entry) => (entry.part ? [entry.part] : [])))

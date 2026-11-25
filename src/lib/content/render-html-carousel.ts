@@ -990,7 +990,7 @@ export function buildAiImagePrompt(params: {
     'Never make it look like a real photograph of a real event: no photorealistic rendering, no lens',
     'effects, no documentary lighting. A reader must recognise it as artwork at a glance.',
     'Do not draw words, letters, numbers, invented logos, watermarks, captions, UI, typography or screenshots; only the drawn subject\'s own real logo or name, where it really is on it.',
-    personSketch && !params.objectsAndSettingOnly ? 'No made-up cover, sleeve or poster of an album, book, film, game or magazine.' : NO_MADE_UP_ARTWORK,
+    personSketch && !params.objectsAndSettingOnly ? 'No made-up cover, sleeve or poster of an album, book, film, game or magazine, nor a real, named mural.' : NO_MADE_UP_ARTWORK,
     params.objectsAndSettingOnly
       ? 'RETRY — OBJECTS AND SETTING ONLY: the previous picture drew a person. Draw no people at all: no person, figure, silhouette, icon or avatar of a person, crowd, hand or body part. Show only the setting, objects, documents, architecture or place.'
       : '',

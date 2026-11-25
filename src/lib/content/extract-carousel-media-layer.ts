@@ -1,5 +1,5 @@
 import { productRepeatRule, productTieBreakRule } from '@/lib/content/brand-product-views'
-import { copiedWork, NO_PHOTO_STORY_SUBJECT_SHORT } from '@/lib/content/no-photo-picture-subject'
+import { copiedWork, showsCopyOfAWork, NO_PHOTO_STORY_SUBJECT_SHORT } from '@/lib/content/no-photo-picture-subject'
 import sharp from 'sharp'
 import { z } from 'zod'
 
@@ -536,7 +536,7 @@ Return one compact JSON object only.`,
     const instead = (Array.isArray(parsed.data.instead) ? parsed.data.instead : [])
       .flatMap((entry) => {
         const read = insteadEntrySchema.safeParse(entry)
-        return read.success && !copiedWork(read.data.copy_of) ? [read.data] : []
+        return read.success && !(copiedWork(read.data.copy_of) && showsCopyOfAWork(read.data.subject)) ? [read.data] : []
       })
       .filter((entry, index, all) => shown.has(entry.slide) && entry.subject.trim() && all.findIndex((other) => other.slide === entry.slide) === index)
       .map((entry) => ({ position: entry.slide, subject: entry.subject.trim() }))
