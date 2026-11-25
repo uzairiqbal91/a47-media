@@ -53,7 +53,7 @@ let png: Buffer
 /** What one test changes of the deck, or redoes of a stored one. */
 let tweak: { change?: (slides: CarouselRenderSlide[]) => void; redo?: { positions: number[]; source: unknown; avoidRedonePhotos?: unknown } } = {}
 
-function deck(withProduct: boolean, guarded: number[] = [2]) {
+function deck(withProduct: boolean, guarded: number[] = [2], last: Record<string, unknown> = {}) {
   const product = (position: number): Partial<CarouselRenderSlide> => ({
     resolvedImageUrl: `data:image/png;base64,${png.toString('base64')}`,
     asset: { assetType: 'real_photo', reasonCode: 'brand_product_photo', reasonCodes: ['brand_product_photo'], candidateId: 'brand-product-photo', sourceUrl: 'brand-kit-assets/ws/can.png', rationale: `The brand's own product from its saved photo: ${PRODUCT.product}.`, brandProduct: PRODUCT },
@@ -67,6 +67,7 @@ function deck(withProduct: boolean, guarded: number[] = [2]) {
     body: `Body ${position}.`,
     styleArchetypeRole: position === 1 ? 'cover' : 'text_editorial',
     ...(withProduct && position !== 2 ? product(position) : plain),
+    ...(position === 3 ? last : {}),
   }))
   return {
     input: {
@@ -80,8 +81,8 @@ function deck(withProduct: boolean, guarded: number[] = [2]) {
   }
 }
 
-async function render(withProduct: boolean, guarded?: number[]) {
-  mocks.context.mockResolvedValue(deck(withProduct, guarded))
+async function render(withProduct: boolean, guarded?: number[], last?: Record<string, unknown>) {
+  mocks.context.mockResolvedValue(deck(withProduct, guarded, last))
   const storage = {
     upload: async () => ({ error: null }),
     getPublicUrl: (path: string) => ({ data: { publicUrl: `https://storage.example/${path}` } }),
@@ -195,6 +196,28 @@ describe('ENG-2326 — painting a slide that shows the brand\'s own product', ()
       expect(paint.prompt).toContain('The one thing drawn is the product in CONTENT')
       expect(paint.closing).toContain('never another product')
     }
+  })
+
+  it('ENG-2330 — the closing product slide is painted as the product with its name, and nothing to follow', async () => {
+    const { on } = await render(true, [2], { kind: 'close', endCard: true, productClose: true, headline: 'Kettle & Co Cold Brew', body: '' })
+    const [paint] = on(3)
+    expect(paint.labels).toContain('content')
+    expect(paint.prompt).toContain('KEEP WHAT IS PRINTED ON IT')
+    expect(paint.closing).toContain('THIS IS THE DECK\'S CLOSING SLIDE: the product in CONTENT (orange Kettle & Co cold brew can), whole, large and alone')
+    expect(paint.closing).not.toContain('END CARD')
+  })
+
+  it('ENG-2330 — a closing slide whose photo is gone has its words and no picture at all', async () => {
+    const { on } = await render(true, [2, 3], { kind: 'close', endCard: true, productClose: true, headline: 'Forest Trail Bottle', body: '', resolvedImageUrl: undefined, asset: { assetType: 'typographic_fallback', reasonCode: 'layout_has_no_picture' } })
+    const [paint] = on(3)
+    expect(paint.labels).not.toContain('content')
+    expect(paint.closing).toContain('IT HAS NO PICTURE')
+    expect(paint.closing).not.toContain('OWN CAROUSEL')
+  })
+
+  it('ENG-2330 — a follow card is told what it was told before', async () => {
+    const { on } = await render(true, [2], { kind: 'close', endCard: true, headline: 'Follow Kettle & Co for more', body: '', resolvedImageUrl: undefined, asset: { assetType: 'typographic_fallback', reasonCode: 'layout_has_no_picture' } })
+    expect(on(3)[0].closing).toContain('THIS IS THE DECK\'S END CARD')
   })
 
   it('a deck with no product photo is painted exactly as before: no note, no rules, no record', async () => {

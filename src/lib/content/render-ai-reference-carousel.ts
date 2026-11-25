@@ -27,6 +27,8 @@ import {
   fontSizeForCapHeightPx,
   NO_PICTURE_CLOSING_NOTE,
   END_CARD_COVER_LOOK_CLOSING_NOTE,
+  PRODUCT_NAME_CARD_CLOSING_NOTE,
+  productCloseClosingNote,
   END_CARD_SET_ENDING_CLOSING_NOTE,
   referenceTypeSizes,
   routedStylePosition,
@@ -167,7 +169,7 @@ import {
 } from '@/lib/content/carousel-render-contract'
 import { composeDeckTemplateSlide, type DeckTemplateFit, composeHtmlFallbackSlide, composeHtmlFallbackSlideAtHeadlineSize, loadHtmlCarouselContext, measureDeckTemplateSlide, storyPictureTextBand, underTintFallbackLayout, type CarouselContentStageRecord, type HtmlFallbackSlideResult } from '@/lib/content/render-html-carousel'
 import { rescueSlidePicture } from '@/lib/content/carousel-rescue-picture'
-import { brandProductDeckNote, brandProductIllustratedRules, brandProductOf, brandProductPromptRules, OTHER_PRODUCT_PHOTO_DROPPED_CODE } from '@/lib/content/brand-product-pictures'
+import { brandProductDeckNote, brandProductIllustratedRules, brandProductOf, brandProductPromptRules, CLOSING_WITHOUT_PRODUCT_CODE, OTHER_PRODUCT_PHOTO_DROPPED_CODE } from '@/lib/content/brand-product-pictures'
 import {
   DECK_BODY_OVERFLOW_CODE,
   DECK_HEADLINE_OVERFLOW_CODE,
@@ -1197,7 +1199,7 @@ export function paintedTextReasonCodes(geometry: PaintedTextGeometry): string[] 
 // ENG-891 — and `photo_desk_no_photo_artwork`: no photo passed the desk, the set's picture is artwork.
 // ENG-917 — and the two that say a "no illustrations" slide was painted as artwork anyway, and why.
 // ENG-1893 — and `source_video_frame_unconfirmed`: the slide's still is unconfirmed, held for a check.
-const CONTENT_ASSET_REVIEW_CODES = new Set([OTHER_PRODUCT_PHOTO_DROPPED_CODE, SOURCE_VIDEO_FRAME_UNCONFIRMED, 'photo_style_picture_refused', 'generated_figure_refused', 'generated_figure_redrawn', 'generated_figure_redraw_failed', 'generated_incidental_figure_kept', 'generated_figure_check_unavailable', 'content_picture_out_of_time', 'illustrations_by_request', NO_REAL_PHOTO_TEXT_ONLY_CODE, PHOTO_DESK_NO_PHOTO_ARTWORK, NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE, NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE, AI_PICTURE_NAMED_SUBJECT_CODE, REQUESTED_PERSON_SKETCH_CODE, AI_PERSON_LIKENESS_CODE, AI_PERSON_LIKENESS_REFUSED_CODE, PICTURE_NOTE_PERSON_UNCONFIRMED_CODE])
+const CONTENT_ASSET_REVIEW_CODES = new Set([OTHER_PRODUCT_PHOTO_DROPPED_CODE, CLOSING_WITHOUT_PRODUCT_CODE, SOURCE_VIDEO_FRAME_UNCONFIRMED, 'photo_style_picture_refused', 'generated_figure_refused', 'generated_figure_redrawn', 'generated_figure_redraw_failed', 'generated_incidental_figure_kept', 'generated_figure_check_unavailable', 'content_picture_out_of_time', 'illustrations_by_request', NO_REAL_PHOTO_TEXT_ONLY_CODE, PHOTO_DESK_NO_PHOTO_ARTWORK, NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE, NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE, AI_PICTURE_NAMED_SUBJECT_CODE, REQUESTED_PERSON_SKETCH_CODE, AI_PERSON_LIKENESS_CODE, AI_PERSON_LIKENESS_REFUSED_CODE, PICTURE_NOTE_PERSON_UNCONFIRMED_CODE])
 /** ENG-2239 — at most this many close-ups per composite: past it, the words left count as lost. */
 const REREAD_MAX_CLOSE_UPS = 8
 /** ENG-2239 review — the background around a word is read on a ring this many pixels outside its box (OCR boxes hug the glyphs). */
@@ -2600,7 +2602,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     type DeckPicture = { bytes?: Buffer; protect?: NormalizedBox[]; slide: CarouselRenderSlide; codes: string[]; rescued?: 'stock' | 'ai' }
     const pictureFor = async (index: number): Promise<DeckPicture> => {
       const slide = routed[index]
-      if (slide.endCard) return { slide, codes: [] }
+      // ENG-2330 — a closing product slide shows its product.
+      if (slide.endCard && !brandProductOf(slide.asset)) return { slide, codes: [] }
       const real = approvedPhotoBytes(slide)
       if (real) return { bytes: real, protect: await photoTextOf(real, slide.asset), slide, codes: [] }
       const own = slide.resolvedImageUrl ? await pictureBytes(slide.resolvedImageUrl) : undefined
@@ -3762,7 +3765,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       // picture of the real thing the slide names (ENG-2233), with no people or invented writing. Never a window or photo-spot slide (a
       // real photo), a text-only one, or an end card (left as it was). "Illustrations only" and a
       // "no illustrations" deck keep today's artwork (`noPhotoPictureRegister`).
-      const pictureRegister: NoPhotoPictureRegister = slide.endCard
+      // ENG-2330 — a closing product slide's product is painted as any product slide's.
+      const pictureRegister: NoPhotoPictureRegister = slide.endCard && !brandProductOf(slide.asset)
         ? 'illustration'
         // ENG-2233 PR B — a story picture made before the paint keeps the register it was made in.
         : noPhotoPictureRegister({ photoPolicy: context.photoPolicy, noIllustrations: context.noIllustrations, reasonCodes: slide.asset?.reasonCodes, styleSetDrawn: styleDrawnAt(index) && slide.asset?.assetType !== 'ai_fallback' })
@@ -4053,7 +4057,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         const noPicture = pictureSubject?.stylePicture === false && !window
         // ENG-985 — the illustrated repaint has the last word in structured mode too.
         const lookNote = manifest.endCard === 'cover' && !window && referenceMode === 'raw'
-          ? END_CARD_COVER_LOOK_CLOSING_NOTE
+          ? (slide.productClose ? PRODUCT_NAME_CARD_CLOSING_NOTE : END_CARD_COVER_LOOK_CLOSING_NOTE)
           : noPicture && referenceMode === 'raw'
           ? NO_PICTURE_CLOSING_NOTE
           : options.photographic && !slideProduct
@@ -4101,7 +4105,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         const productDeckNote = context.brandProduct?.guarded.has(slide.position) && !slideProduct && !window && !spotPlan && !noPicture && !slide.endCard
           ? brandProductDeckNote(context.brandProduct)
           : undefined
-        const closingNote = [endingNote, repeatNote, noteNote, planNote, sketchNote, likenessNote, productDeckNote, typeNote, legibleNote, typeSizeNote].filter(Boolean).join('\n\n') || undefined
+        // ENG-2330 — the closing product slide: the product, its name, and nothing else.
+        const productCloseNote = slide.productClose && slideProduct ? productCloseClosingNote(slideProduct.product) : undefined
+        const closingNote = [endingNote, repeatNote, noteNote, planNote, sketchNote, likenessNote, productDeckNote, productCloseNote, typeNote, legibleNote, typeSizeNote].filter(Boolean).join('\n\n') || undefined
         // ENG-2133 — a word repaint of that repaint is never told to set the type smaller.
         const copyCorrections = options.copyCorrections && typeSize
           ? { ...options.copyCorrections, keepHeadlineCapPx: capHeightFloorPx(typeSize.targetCapPx) }
@@ -4262,7 +4268,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         const brandTokensForCheck = slideProduct?.labelWords?.length
           ? new Set([...await brandWordTokens(), ...brandTextTokens({ brandName: undefined, logoWords: slideProduct.labelWords })])
           : await brandWordTokens()
-        return settlePaintedWordCheck(judged, {
+        // ENG-2330 — a line of the copy that is also printed on the product (its name) is not that line painted twice.
+        const printedRepeats = slideProduct?.labelWords?.length && judged.status === 'mismatch' && judged.repeated
+          ? { ...judged, repeated: judged.repeated.filter((line) => !isBrandText(line, brandTokensForCheck)) }
+          : judged
+        return settlePaintedWordCheck(printedRepeats, {
           // A placeholder word OCR read ("HEADLINE" on an empty pill), or ENG-996 a number the copy does
           // not have ("$1,250.00" on a painted phone), fails the paint whatever the judge said.
           ocrUnexpected: [

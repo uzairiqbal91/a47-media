@@ -1,4 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { carouselEndingOf, DEFAULT_PRODUCT_CAROUSEL_ENDING, type CarouselEnding } from '@/lib/brand/carousel-ending-setting'
+import { resolveVideoConfig } from '@/lib/brand/video-config'
+import { isProductBrandOrigin, readIsProductBrand } from '@/lib/clients/product-brand-rules'
 
 /**
  * ENG-997 — Brand Setup › "End every carousel with a follow slide" (`brand_kits.always_end_card`) and
@@ -13,6 +16,10 @@ export interface BrandEndCardSetting {
   always: boolean
   /** The account the follow slide names, without the @ ("a47news"). */
   handle: string | null
+  /** ENG-2330 — a product brand only: how its carousels end. Absent for every other brand, whose `always` decides. */
+  ending?: CarouselEnding
+  /** ENG-2330 — a product brand's own short line under the product's name on the closing slide. */
+  endingLine?: string
 }
 
 export const NO_BRAND_END_CARD_SETTING: BrandEndCardSetting = { always: false, handle: null }
@@ -56,18 +63,30 @@ export async function loadBrandEndCardSetting(
   try {
     const { data, error } = await client
       .from('client_workspaces')
-      .select('brand_kits!client_workspaces_brand_kit_id_fkey ( always_end_card, end_card_handle )')
+      .select('origin, brand_kits!client_workspaces_brand_kit_id_fkey ( always_end_card, end_card_handle, video_config )')
       .eq('id', workspaceId)
       .maybeSingle()
     if (error) throw error
     const joined = (data as { brand_kits?: unknown } | null)?.brand_kits
     const kit = (Array.isArray(joined) ? joined[0] : joined) as
-      | { always_end_card?: unknown; end_card_handle?: unknown }
+      | { always_end_card?: unknown; end_card_handle?: unknown; video_config?: unknown }
       | null
       | undefined
-    return { always: kit?.always_end_card === true, handle: safeEndCardHandle(kit?.end_card_handle) }
+    const always = kit?.always_end_card === true
+    const handle = safeEndCardHandle(kit?.end_card_handle)
+    if (!isProductBrandOrigin((data as { origin?: unknown } | null)?.origin)) return { always, handle }
+    const { carouselEnding, carouselEndingLine } = resolveVideoConfig(kit?.video_config)
+    return {
+      always,
+      handle,
+      ending: carouselEndingOf({ always, chosen: carouselEnding }),
+      ...(carouselEndingLine ? { endingLine: carouselEndingLine } : {}),
+    }
   } catch (error) {
     console.warn(`[brand] could not read the follow-slide setting for workspace ${workspaceId}; treating it as off:`, error)
-    return NO_BRAND_END_CARD_SETTING
+    // ENG-2330 — a product brand whose kit could not be read still never gets a follow card it did not choose.
+    return await readIsProductBrand(client, workspaceId) === true
+      ? { ...NO_BRAND_END_CARD_SETTING, ending: DEFAULT_PRODUCT_CAROUSEL_ENDING }
+      : NO_BRAND_END_CARD_SETTING
   }
 }

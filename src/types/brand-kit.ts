@@ -104,6 +104,10 @@ export interface BrandKitUpdateRequest {
   always_end_card?: boolean
   /** ENG-997 — the handle the follow slide names ("@a47news" or "a47news"); `null` or "" clears it. */
   end_card_handle?: string | null
+  /** ENG-2330 — a product brand: how its carousels end ("follow" is the follow switch); `null` = back to its default. */
+  carousel_ending?: 'product' | 'last_point' | 'follow' | null
+  /** ENG-2330 — the short line under the product's name on the closing slide; `null` or "" clears it. */
+  carousel_ending_line?: string | null
   /** ENG-2227 — the brand's ad music: instruments, feel, tempo. Null = from the brand voice, else the style's. */
   ad_music?: string | null
   /** ENG-1036 — the reel style: 'headline_top' | 'headline_strip' | 'brand_frame'; `null` = template 1. */
