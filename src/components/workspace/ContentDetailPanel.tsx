@@ -3888,7 +3888,7 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
   },
   other_product_photo_dropped: {
     label: 'A found photo was left off',
-    detail: 'The photo found for this slide showed another company\'s product, or could not be checked for one, so it was not used. The slide has an AI picture instead. Check it looks right, or upload a photo, before approving.',
+    detail: 'The photo found for this slide showed another company\'s product, so it was not used. The slide has an AI picture instead. Check it looks right, or upload a photo, before approving.',
   },
   ai_person_likeness: {
     label: 'AI image of a real person',

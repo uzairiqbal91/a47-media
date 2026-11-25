@@ -235,7 +235,7 @@ const MAX_REFUSALS = 3
 
 /** ENG-2326 — the slide shows the brand's own saved product photo, or a picture painted from it. */
 const BRAND_PRODUCT_REASON = 'brand_product_photo' satisfies MainReasonCode
-/** ENG-2326 — a found photo was left off: another company's product, or it could not be checked. */
+/** ENG-2326 — a found photo was left off: it shows another company's product. */
 const OTHER_PRODUCT_DROPPED = 'other_product_photo_dropped'
 
 /** ENG-2326 — the photo itself is on the slide, or a picture AI painted or drew from it. A painted slide whose record does not say is never called a photo. */
@@ -446,7 +446,7 @@ function noPhotoWhy(slide: SlideRecord, gateCodes: string[]): string {
   }
   const refusals = refusalPhrases(slide, gateCodes)
   const main = slide.codes.includes(OTHER_PRODUCT_DROPPED)
-    ? 'No photo used: the photo found showed another company’s product, or could not be checked for one.'
+    ? 'No photo used: the photo found showed another company’s product.'
     : refusals.length > 0
     ? `No photo passed: the photos found ${joinOr(refusals)}.`
     : isMainReason(slide.reasonCode)

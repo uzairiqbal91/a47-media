@@ -3646,7 +3646,7 @@ export async function loadHtmlCarouselContext(
   // operator's own photo and a slide showing a real person always win. The photo ITSELF (a photo window, a real-photo
   // deck, the layered page) is placed on one slide of the deck at most, and only where it is big enough; a painted
   // slide paints the product from it. A slide about the brand's own product that takes none is guarded: a found photo
-  // on it that shows another company's product (or could not be checked) is left off. Every other slide is as it was.
+  // on it that shows another company's product is left off. Every other slide is as it was.
   const brandProduct = await brandProductPromise
   const brandProductAssets = new Map<number, ReturnType<typeof brandProductAsset>>()
   const droppedFoundPhotos = new Map<number, string>()
@@ -4015,9 +4015,10 @@ export async function loadHtmlCarouselContext(
       // The candidate's OWN image URL, not the article page — an export has to re-fetch the picture.
       // An operator photo stores its own-storage ref instead: its signed link dies in an hour, and the
       // replay re-signs the ref.
-      // ENG-2326 — a brand's own product photo too.
+      // ENG-2326 — a brand's own product photo too, when the photo itself is on the slide; a picture painted from it is
+      // no placed photo (an export lays none, and a redo is free to place the photo).
       imageUrl: slide.asset.assetType === 'real_photo'
-        ? (brandProductOf(slide.asset) ? slide.asset.sourceUrl : candidate && isOperatorPhotoCandidate(candidate) ? candidate.sourceUrl : candidate?.imageUrl)
+        ? (brandProductOf(slide.asset) ? (brandProductOf(slide.asset)!.use === 'photo' ? slide.asset.sourceUrl : undefined) : candidate && isOperatorPhotoCandidate(candidate) ? candidate.sourceUrl : candidate?.imageUrl)
         : undefined,
       sourceUrl: slide.asset.sourceUrl,
       credit: slide.asset.credit,
