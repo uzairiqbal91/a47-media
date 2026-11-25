@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { accountUsedElsewhere } from '@/lib/social/connection-ownership'
 import { disconnectProviderAccount } from '@/lib/social/disconnect-provider-account'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
@@ -28,14 +29,18 @@ export async function DELETE(req: NextRequest) {
     const serviceClient = await createServiceClient()
     const { data: connection } = await serviceClient
       .from('social_connections')
-      .select('postforme_account_id')
+      .select('id, postforme_account_id')
       .eq('publisher_id', user.id)
       .eq('platform', platform)
       .is('client_workspace_id', null)
       .maybeSingle()
 
     // Disconnect from Post for Me if we have an account ID
-    if (connection?.postforme_account_id) {
+    // ENG-2382: never revoke an account another connection still posts through.
+    if (
+      connection?.postforme_account_id
+      && (await accountUsedElsewhere(serviceClient, connection.postforme_account_id, connection.id)) === false
+    ) {
       try {
         await disconnectProviderAccount(connection.postforme_account_id)
       } catch (error) {

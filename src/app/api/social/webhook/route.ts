@@ -232,12 +232,14 @@ async function handlePostUpdate(
     nestedAccount?.id
   ) as string | undefined
   if (!platform && socialAccountId) {
-    const { data: connection } = await serviceClient
+    // ENG-2382: two staff workspaces may hold one account, and `maybeSingle` fails on two rows.
+    const { data: connections } = await serviceClient
       .from('social_connections')
       .select('platform')
       .eq('postforme_account_id', socialAccountId)
-      .maybeSingle()
-    platform = connection?.platform ?? null
+      .limit(10)
+    const platforms = new Set((connections ?? []).map((row) => row.platform))
+    platform = platforms.size === 1 ? [...platforms][0] : null
   }
 
   // Try matching by external_id first (our contentOutputId), then by postforme_post_id in payload

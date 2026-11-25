@@ -17,6 +17,10 @@ import { NextRequest } from 'next/server'
  * assert the pairing, so dropping a predicate fails a test instead of leaking.
  */
 
+vi.mock('@/lib/social/connection-ownership', async (io) => ({
+  ...(await io<typeof import('@/lib/social/connection-ownership')>()),
+  accountUsedElsewhere: vi.fn(async () => false),
+}))
 vi.mock('@/lib/supabase/server', () => ({
   createClient: vi.fn(),
   createServiceClient: vi.fn(),

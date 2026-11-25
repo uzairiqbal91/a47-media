@@ -4,6 +4,7 @@ import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
+import { accountUsedElsewhere, isMoreThanOneRow } from '@/lib/social/connection-ownership'
 import { disconnectProviderAccount } from '@/lib/social/disconnect-provider-account'
 import { VALID_SOCIAL_PLATFORMS } from '@/lib/social/posting-registry'
 
@@ -65,9 +66,19 @@ export async function DELETE(
       .eq('client_workspace_id', workspaceId)
       .eq('platform', platform)
       .maybeSingle()
+    if (isMoreThanOneRow(readError)) {
+      return NextResponse.json(
+        { error: 'More than one account is saved for this client. Nothing was disconnected. Ask A47 to remove the extra one.' },
+        { status: 409 },
+      )
+    }
     if (readError) throw readError
 
-    if (connection?.postforme_account_id) {
+    // ENG-2382: never revoke an account another connection still posts through.
+    if (
+      connection?.postforme_account_id
+      && (await accountUsedElsewhere(result.actor.client, connection.postforme_account_id, connection.id)) === false
+    ) {
       try {
         await disconnectProviderAccount(connection.postforme_account_id)
       } catch (error) {
