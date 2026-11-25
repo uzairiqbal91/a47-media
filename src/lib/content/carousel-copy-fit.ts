@@ -629,8 +629,9 @@ const rewriteSchema = z.object({
 export const carouselWordCount = (value: string | undefined): number =>
   value?.trim().split(/\s+/).filter(Boolean).length ?? 0
 
-const COMPLETE_PROSE_END = /[.!?…](?:["'”’\])}]+)?$/u
-const DANGLING_PROSE_END = /\b(?:and|as|at|by|for|from|in|of|on|or|the|to|with)\s*[.!?…]?["'”’\])}]*$/iu
+// ۔ and ؟ are Urdu's and Arabic's (ENG-2366): a sentence ending in one was given a second full stop.
+const COMPLETE_PROSE_END = /[.!?…۔؟](?:["'”’\])}]+)?$/u
+const DANGLING_PROSE_END = /\b(?:and|as|at|by|for|from|in|of|on|or|the|to|with)\s*[.!?…۔؟]?["'”’\])}]*$/iu
 
 export function isCompleteCarouselProse(value: string | undefined): boolean {
   const normalized = value?.trim() ?? ''
@@ -981,7 +982,7 @@ export function carouselDeckLanguageName(meaning: Pick<CarouselCopyMeaningPolicy
 
 const normaliseSentenceText = (value: string) => value.toLocaleLowerCase().replace(/[“”"«»‘’']/g, '').replace(/\s+/g, ' ').trim()
 const sentencesOf = (text: string): string[] =>
-  text.match(/[^.!?…]+[.!?…]*/gu)?.map((sentence) => normaliseSentenceText(sentence.replace(/[.!?…]+$/u, ''))).filter(Boolean) ?? []
+  text.match(/[^.!?…۔؟]+[.!?…۔؟]*/gu)?.map((sentence) => normaliseSentenceText(sentence.replace(/[.!?…۔؟]+$/u, ''))).filter(Boolean) ?? []
 
 /**
  * Every sentence of `rewritten` appears, word for word, in one of the slide's ORIGINAL fields — the
@@ -1143,7 +1144,7 @@ function joinCopyLead(lead: string, body: string): string {
   const normalizedBody = body.trim()
   if (!normalizedLead) return normalizedBody
   if (!normalizedBody) return normalizedLead
-  const separator = /[.!?]$/.test(normalizedLead) ? ' ' : '. '
+  const separator = /[.!?۔؟]$/.test(normalizedLead) ? ' ' : '. '
   return `${normalizedLead}${separator}${normalizedBody}`
 }
 
@@ -2156,7 +2157,7 @@ function leadingSentencesWithin(text: string, maxWords: number, keepTakeaway = f
     const parts = carouselSentences(text)
     const takeaway = parts.at(-1)
     // Round 3, finding 1 — a trailing fragment (no full stop) is never kept as "the takeaway".
-    const complete = Boolean(takeaway && /[.!?…]["'”’)\]]*$/.test(takeaway))
+    const complete = Boolean(takeaway && /[.!?…۔؟]["'”’)\]]*$/.test(takeaway))
     if (parts.length >= 2 && takeaway && complete && !isBareFigureStatement(takeaway) && carouselWordCount(takeaway) <= maxWords) {
       let start = parts.length
       let used = 0
@@ -2173,7 +2174,7 @@ function leadingSentencesWithin(text: string, maxWords: number, keepTakeaway = f
     }
   }
   // Terminal punctuation must be followed by whitespace or the end: "RM1.69 billion" is one sentence.
-  const sentences = text.match(/[\s\S]+?[.!?…]+(?:["'”’\])}]+)?(?=\s|$)/gu)?.map((part) => part.trim()).filter(Boolean) ?? []
+  const sentences = text.match(/[\s\S]+?[.!?…۔؟]+(?:["'”’\])}]+)?(?=\s|$)/gu)?.map((part) => part.trim()).filter(Boolean) ?? []
   const kept: string[] = []
   let used = 0
   for (const sentence of sentences) {
@@ -2184,7 +2185,7 @@ function leadingSentencesWithin(text: string, maxWords: number, keepTakeaway = f
   }
   if (kept.length > 0) return kept.join(' ')
   const first = sentences[0] ?? text.trim()
-  const clause = firstClauseWithin(first.replace(/[.!?…]+(?:["'”’\])}]+)?$/u, ''), maxWords)
+  const clause = firstClauseWithin(first.replace(/[.!?…۔؟]+(?:["'”’\])}]+)?$/u, ''), maxWords)
   return clause ? `${clause}.` : ''
 }
 
