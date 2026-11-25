@@ -4068,7 +4068,7 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
   },
   copy_fit_fallback_used: {
     label: 'Fallback copy used to fit',
-    detail: 'The text did not fit this template position after two rewrites, so the slide was rendered with its own words set smaller, or with a shorter headline taken from its planned copy, instead of being dropped. Check it still says what the story needs.',
+    detail: 'The text did not fit this template position after two rewrites, so the slide was rendered with its own words set smaller, with a shorter headline or body of its own, or with the body left out when no whole sentence of it fits, instead of being dropped. Check it still says what the story needs.',
   },
   copy_fit_exhausted: {
     label: 'Copy could not fit safely',

@@ -5104,6 +5104,7 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
       body: { ...drawnSlots.body, ...composeParams.bodySlot },
     },
     planned: writerCopy(storedSlide?.source_content),
+    language: meaning?.language,
     deadlineAt: params.deadlineAt,
     ...(keptTypeFloor ? { floorPx: keptTypeFloor } : {}),
   })
@@ -5206,6 +5207,8 @@ async function fitFallbackSlideCopy(input: {
    * and set smaller, exactly as before.
    */
   floorPx?: { headline?: number; body?: number }
+  /** ENG-2353 — the deck's recorded language, when known: an English body is only cut at a whole clause. */
+  language?: string
   /** ENG-1733 — one rewrite of a writer's headline that does not fit, or null when refused or unfit. */
   rewriteHeadline?: (
     copy: CarouselFallbackCopy,
@@ -5284,7 +5287,9 @@ async function fitFallbackSlideCopy(input: {
         layout: (trial, laidFloor) => layout(trial, { ...fitFloorPx, ...laidFloor }),
         // At the kept size the headline as it stands already did not fit: its "smaller type" is no candidate.
         excludeFallbacks: floor ? ['highlight_phrase', 'smaller_type'] : ['highlight_phrase'],
-        ...(floor ? { floorPx: floor } : {}),
+        // ENG-2353 — only once even the smallest readable type holds no whole clause of the body.
+        ...(floor ? { floorPx: floor } : { leaveBodyOut: true }),
+        language: input.language,
       })
       // ENG-2133 — the words shortened at the kept size first; set smaller than it only when nothing fits
       // there (a single word wider than the box at that size).
@@ -6705,6 +6710,9 @@ async function renderHtmlCarouselForRunInScope(
           planned: plannedCopy,
           slots: copySlots,
           overflow: fallbackOverflow,
+          // ENG-2353 — a required body left out would block the slide anyway, without the writer's words.
+          leaveBodyOut: copySlots.body.presence !== 'required',
+          language: meaning?.language,
           layout: async (copy, floor) => {
             const base = composeParams()
             return (await layoutSatoriSlideText({ ...base, slide: { ...base.slide, ...copy }, fitFloorPx: { ...fitFloorPx, ...floor } })).metrics
