@@ -1,5 +1,6 @@
 import sharp from 'sharp'
 import { contrastRatio, relativeLuminance } from '@/lib/content/carousel-photo-full-bleed'
+import { outlineShape } from '@/lib/content/outline-shape'
 
 /**
  * ENG-2011 (Andre, 10 Nov: "remove the black box from around my logo", every brand) — a logo never
@@ -14,17 +15,22 @@ export const LOGO_HALO_COLOURS = [
   { hex: '#111111', rgb: [17, 17, 17] },
 ] as const
 
-const HALO_GAIN = 2.6
-const HALO_MAX_ALPHA = 225
+/** Ink under this against the outline's colour would melt into it: it is left without one. */
+const NEAR_OUTLINE_CONTRAST = 1.5
 
-/** The halo's reach: a fifth of the logo's height, at least 6 px. PURE. */
+/** ENG-2327 — 5% of the logo's height, 3 to 8 px: as even and thin as the ad end card's (ENG-2322). */
+function outlinePen(logoHeight: number, pad: number): number {
+  return Math.max(1, Math.min(pad - 1, Math.max(3, Math.min(8, Math.round(logoHeight * 0.05)))))
+}
+
+/** The room kept around a logo for its outline: a fifth of the logo's height, at least 6 px. PURE. */
 export function logoHaloPad(logoHeight: number): number {
   return Math.max(6, Math.round(logoHeight * 0.2))
 }
 
 /**
- * The logo over a blurred, strengthened copy of its own silhouette in `rgb`, padded by `pad` on every
- * side. The halo is strongest right at the logo's edge and fades out by `pad`; never a solid fill.
+ * ENG-2327 (Andre, 24 Nov: an outline "everywhere") — the logo over an even outline of its own shape in
+ * `rgb`, padded by `pad` on every side. It replaced the soft glow (ENG-2011); never a box.
  */
 export async function logoHalo(
   logo: Buffer,
@@ -32,38 +38,24 @@ export async function logoHalo(
   pad: number,
   rgb: readonly [number, number, number],
 ): Promise<Buffer> {
-  const width = fitted.width + pad * 2
-  const height = fitted.height + pad * 2
-  const sigma = Math.max(1.5, pad / 2.5)
-  // The logo on a transparent canvas of the padded size, then its alpha: padding is empty, never filled.
-  const padded = await sharp({ create: { width, height, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
-    .composite([{ input: logo, left: pad, top: pad }])
-    .png()
-    .toBuffer()
-  const alpha = await sharp(padded)
-    .extractChannel(3)
-    .blur(sigma)
-    .raw()
-    .toBuffer({ resolveWithObject: true })
-  const halo = Buffer.alloc(width * height * 4)
-  for (let pixel = 0; pixel < width * height; pixel += 1) {
-    halo[pixel * 4] = rgb[0]
-    halo[pixel * 4 + 1] = rgb[1]
-    halo[pixel * 4 + 2] = rgb[2]
-    // Strengthen the blurred edge so the halo reads, then cap it: soft, never a solid fill. Done here,
-    // after the blur: sharp runs `linear` BEFORE `blur` whatever the chain order (review r1).
-    halo[pixel * 4 + 3] = Math.min(HALO_MAX_ALPHA, Math.round(alpha.data[pixel * alpha.info.channels] * HALO_GAIN))
-  }
-  return sharp(halo, { raw: { width, height, channels: 4 } })
+  const ink = await sharp(logo).resize(fitted.width, fitted.height, { fit: 'fill' }).ensureAlpha().raw().toBuffer()
+  const ground = relativeLuminance(rgb[0], rgb[1], rgb[2])
+  const outline = outlineShape(ink, fitted.width, fitted.height, {
+    margin: pad,
+    pen: outlinePen(fitted.height, pad),
+    rgb,
+    bare: (i) => contrastRatio(relativeLuminance(ink[i]!, ink[i + 1]!, ink[i + 2]!), ground) < NEAR_OUTLINE_CONTRAST,
+  })
+  return sharp(Buffer.from(outline.rgba), { raw: { width: outline.width, height: outline.height, channels: 4 } })
     .composite([{ input: logo, left: pad, top: pad }])
     .png()
     .toBuffer()
 }
 
 /**
- * ENG-2035 — the halo colour a logo needs when what is under it is not known (a reel's footage changes
- * every frame): the one more of its ink reaches 3:1 against, so a white wordmark gets a dark halo and
- * a navy one a light halo. Null for opaque artwork that fills its own box (it carries its own ground).
+ * ENG-2035 — the outline colour a logo needs when what is under it is not known (a reel's footage changes
+ * every frame): the one more of its ink reaches 3:1 against, so a white wordmark gets a dark outline and
+ * a navy one a light outline. Null for opaque artwork that fills its own box (it carries its own ground).
  */
 export async function logoHaloColour(logo: Buffer): Promise<(typeof LOGO_HALO_COLOURS)[number] | null> {
   const ink = await sharp(logo).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
