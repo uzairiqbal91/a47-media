@@ -4696,9 +4696,14 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
   const originalBody = slide.body
   // ENG-1972 — a body quoting mid-sentence counts too ("Ronaldo said it was time to “pass it on…”").
   const quoteBody = holdsQuotation(slide.body)
-  const keptBody = (params.keepBody || quoteBody) && slide.body?.trim() ? keptBodySlots(resolvedSlots) : null
+  const slideTheme = resolveArchetypeRenderTheme(theme, resolvedSlots.archetype)
+  const keptBody = (params.keepBody || quoteBody) && slide.body?.trim()
+    // ENG-2335 — a painted deck's cover with no room under its headline (never the deck layout's: it sets its own sizes).
+    ? keptBodySlots(resolvedSlots) ?? (params.keepBody && !params.strictLegibility
+      ? coverBodyInHeadlineFoot(resolvedSlots, slide, slideTheme, { width: context.input.width, height: context.input.height }, resolveCarouselReferenceEntry(styleProfile, slide)?.layout)
+      : null)
+    : null
   const copySlots = keptBody ?? resolvedSlots
-  const slideTheme = resolveArchetypeRenderTheme(theme, copySlots.archetype)
   const normalized = keptBody ? { changed: false, headline: slide.headline, body: slide.body, highlightPhrase: slide.highlightPhrase } : normalizeCarouselCopyForSlots(slide, styleProfile, meaning)
   // ENG-1955 — no room for a body under the headline, so the quote joined the headline: that headline is
   // now the speaker's words too, and is only ever set smaller (never swapped for the planned headline).
@@ -5090,8 +5095,8 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
     : meaning?.operatorCopy
       ? readOperatorWordFields(storedSlide?.copy_policy?.operator_fields)
       : []
-  const fit = await fitFallbackSlideCopy({
-    rewriteHeadline,
+  const fitCopy = (rewrite: typeof rewriteHeadline) => fitFallbackSlideCopy({
+    rewriteHeadline: rewrite,
     params: composeParams,
     operatorFields,
     // ENG-1955 — the fields holding a quotation: only ever set smaller, kept whole when even that fails.
@@ -5110,6 +5115,16 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
     deadlineAt: params.deadlineAt,
     ...(keptTypeFloor ? { floorPx: keptTypeFloor } : {}),
   })
+  let fit = await fitCopy(rewriteHeadline)
+  // ENG-2335 — a cover whose body could only join its headline, and whose joined words were then cut ("A sunflower brings a
+  // little Sunday brightness. November 19"): its own headline alone (no second rewrite), the body left out and flagged.
+  if (params.keepBody && !params.strictLegibility && slide.position === 1 && normalized.changed && params.slide.headline.trim()
+    && fit?.fallback.headline === 'shortened' && !operatorFields.includes('body')) {
+    const own = { headline: params.slide.headline, body: '', highlightPhrase: params.slide.highlightPhrase }
+    composeParams = { ...composeParams, slide: { ...composeParams.slide, ...own } }
+    const alone = await fitCopy(undefined)
+    fit = { copy: own, fitFloorPx: {}, operatorKeptOverBox: false, verbatimKeptOverBox: false, ...alone, fallback: { ...alone?.fallback, body: 'shortened' } }
+  }
   // ENG-2219 — never a headline drawn past its box onto what is under it (a plain page has no such box).
   let headlineClear: HeadlineClear | undefined
   if (!textOnlyPage) {
@@ -5419,19 +5434,24 @@ export function bodyUnderHeadlineSlot<T extends CarouselTextSlotContract>(
   headline: CarouselTextSlotContract,
   body: T,
 ): T | null {
-  if (body.presence !== 'forbidden' || headline.presence === 'forbidden') return null
   const FOOT = 0.95
   const GAP = 0.012
   const y = headline.box.y + headline.box.height + GAP
   const height = Math.min(0.3, FOOT - y)
   if (height < 0.05) return null
+  return openedBodySlot(headline, body, { x: headline.box.x, y, width: headline.box.width, height })
+}
+
+/** ENG-1910 — a body slot whose own box is forbidden, opened in `box` beside its headline (its type half the headline's). Null when the body is allowed or the headline is not. PURE. */
+function openedBodySlot<T extends CarouselTextSlotContract>(headline: CarouselTextSlotContract, body: T, box: SlotBox): T | null {
+  if (body.presence !== 'forbidden' || headline.presence === 'forbidden') return null
   const bodyType = body.typography ?? (headline.typography
     ? { ...headline.typography, sizePx: Math.max(22, Math.round(headline.typography.sizePx * 0.5)), weight: 400 }
     : undefined)
   return {
     ...body,
     presence: 'optional',
-    box: { x: headline.box.x, y, width: headline.box.width, height },
+    box,
     align: headline.align,
     verticalAlign: 'top',
     minLines: 0,
@@ -5457,6 +5477,11 @@ function keptBodySlots<S extends { headline: CarouselTextSlotContract; body: Car
   const bottom = Math.min(opened.box.y + opened.box.height, safe.y + safe.height)
   const box = { x: Math.max(opened.box.x, safe.x), y: opened.box.y, width: Math.min(opened.box.width, safe.x + safe.width - Math.max(opened.box.x, safe.x)), height: bottom - opened.box.y }
   if (box.height < 0.04 || box.width <= 0) return null
+  return withOpenedBody(slots, opened, box)
+}
+
+/** ENG-1910 — the slots, and the safe-area contract's, with the opened body slot in `box`. PURE. */
+function withOpenedBody<S extends { body: CarouselTextSlotContract; safeArea: CarouselSafeAreaContract }>(slots: S, opened: S['body'], box: SlotBox): S {
   const contractBody = slots.safeArea.slots.body
   const sizePx = opened.typography?.sizePx ?? contractBody.typography.sizePx
   return {
@@ -5483,6 +5508,69 @@ function keptBodySlots<S extends { headline: CarouselTextSlotContract; body: Car
 
 /** ENG-2133 — the share of its slot's size a painted deck's template type keeps before its words are shortened. */
 const KEPT_TYPE_SHARE = 0.85
+
+/**
+ * ENG-2335 (staging 7d67e817, 8d4d5368: "Huang offered to return. Nvidia's board said no. Jensen Huang said he was ready…",
+ * 20 words all set as the headline) — a COVER whose style forbids a body and leaves no room for one under its headline's
+ * box (`keptBodySlots` null): the body takes the foot of that box. Headline and body whole and a gap apart, the headline's
+ * own vertical alignment kept: the largest headline that holds (never under `KEPT_TYPE_SHARE` of its slot's size; it may
+ * grow into the space `headlineGrownIntoFreeSpace` gives it, never off its panel), then the largest body, half the slot's
+ * headline size or less and never under its readable minimum. Null when they do not fit: the body joins the headline, as
+ * before. PURE but for registering the faces.
+ */
+function coverBodyInHeadlineFoot(
+  slots: CarouselResolvedCopySlots,
+  slide: CarouselRenderSlide,
+  theme: ComposeSatoriSlideParams['theme'],
+  canvas: { width: number; height: number },
+  layout: CarouselReferenceLayout | undefined,
+): CarouselResolvedCopySlots | null {
+  const contract = slots.safeArea
+  const area = contract.slots.headline
+  const opened = openedBodySlot(slots.headline, slots.body, area.box)
+  if (slide.position !== 1 || !slide.headline.trim() || !slide.body?.trim() || area.presence === 'forbidden' || !opened) return null
+  const slotPx = slots.headline.typography?.sizePx ?? slots.archetype.headingSizePx
+  const leastPx = Math.max(Math.min(area.budget.minFontSizePx, slotPx), Math.round(KEPT_TYPE_SHARE * slotPx))
+  const leastBodyPx = contract.slots.body.budget.minFontSizePx
+  const mostBodyPx = Math.max(leastBodyPx, Math.min(opened.typography?.sizePx ?? CAROUSEL_BODY_TEXT_DEFAULTS.sizePx, Math.round(slotPx / 2)))
+  const stepsDown = (fromPx: number, toPx: number, by: number) => {
+    const sizes: number[] = []
+    for (let px = fromPx; px > toPx; px = Math.min(px - 1, Math.round(px * by))) sizes.push(px)
+    return [...sizes, toPx]
+  }
+  const { verticalAlign } = slots.headline
+  const panelTop = panelsHolding(slots, layout).headline?.y ?? 0
+  for (const headlinePx of stepsDown(slotPx, leastPx, 0.97)) {
+    for (const bodyPx of stepsDown(mostBodyPx, leastBodyPx, 0.92)) {
+      const sized = withBodySizePx(withHeadlineSizePx(withOpenedBody(slots, opened, area.box), headlinePx), bodyPx)
+      const probeSlots = withLineBudget(withLineBudget(sized, 'headline', HEADLINE_MAX_LINES), 'body', BODY_MAX_LINES)
+      const probe = measureSatoriSlideText({
+        slide, archetype: probeSlots.archetype, headlineSlot: probeSlots.headline, bodySlot: probeSlots.body, theme, ...canvas,
+        safeArea: probeSlots.safeArea, fitFloorPx: { headline: headlinePx, body: bodyPx },
+      })
+      const linesOf = (slot: typeof probe.headline, px: number) => (slot && !slot.truncated && slot.fontSizePx === px ? slot.lines : 0)
+      const [headlineLines, bodyLines] = [linesOf(probe.headline, headlinePx), linesOf(probe.body, bodyPx)]
+      if (!headlineLines || !bodyLines) continue
+      const headlineHeight = drawnHeightPx(sized, 'headline', headlinePx, headlineLines, slide) / canvas.height
+      const bodyHeight = drawnHeightPx(sized, 'body', bodyPx, bodyLines) / canvas.height
+      const spare = area.box.height - headlineHeight - GROWN_HEADLINE_GAP - bodyHeight
+      // What is left over goes where the headline's alignment leaves it: below, above, or both.
+      const above = verticalAlign === 'top' ? 0 : Math.max(0, spare) / (verticalAlign === 'center' ? 2 : 1)
+      const bodyBox = { ...area.box, y: area.box.y + above + Math.min(headlineHeight + GROWN_HEADLINE_GAP, area.box.height - bodyHeight), height: bodyHeight }
+      const top = verticalAlign === 'bottom' ? area.box.y : area.box.y + above
+      const box = { ...area.box, y: top, height: bodyBox.y - GROWN_HEADLINE_GAP - top }
+      if (box.height <= 0) continue
+      const opens = withLineBudget(withOpenedBody(sized, sized.body, bodyBox), 'body', bodyLines)
+      const placed = { ...opens, headline: { ...opens.headline, box }, safeArea: { ...opens.safeArea, slots: { ...opens.safeArea.slots, headline: { ...area, box } } } }
+      if (spare >= 0) return withLineBudget(placed, 'headline', headlineLines)
+      const grown = headlineGrownIntoFreeSpace(placed, slide, canvas.height)
+      // Its lines stay on the colour panel that holds it, never half on it and half on the photo.
+      if (grown && grown.safeArea.slots.headline.budget.maxLines >= headlineLines && grown.safeArea.slots.headline.box.height >= headlineHeight
+        && box.y + box.height - headlineHeight >= panelTop) return grown
+    }
+  }
+  return null
+}
 
 /**
  * ENG-2133 — the floors that keep a painted deck's template slide near its painted siblings' type: 85% of
