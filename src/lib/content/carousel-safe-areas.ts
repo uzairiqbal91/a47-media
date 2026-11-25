@@ -366,27 +366,29 @@ export function resolveStampedLogoBox(params: {
     avoid.some((text) => carouselBoxesOverlap(box, text, CAROUSEL_PROTECTED_OVERLAP_TOLERANCE))
   if (!coversText(first.box)) return first
 
+  return stampedLogoPlaces(first, params.instagram).find((place) => !coversText(place.box)) ?? first
+}
+
+/** ENG-847 — the six edge positions a stamped logo may move to, at its own size, the nearest first. */
+export function stampedLogoPlaces(first: StampedLogoBox, instagram?: InstagramCarouselSafeZone | null): StampedLogoBox[] {
+  const zone = instagram?.enforcement === 'hard' ? instagram : null
   const { width, height } = first.box
   const centre = { x: first.box.x + width / 2, y: first.box.y + height / 2 }
-  const candidates = (['top', 'bottom'] as const).flatMap((vertical) =>
-    (['left', 'center', 'right'] as const).map((horizontal) => ({
-      box: inZone({
+  const distance = (box: CarouselNormalizedBox): number =>
+    Math.hypot(box.x + width / 2 - centre.x, box.y + height / 2 - centre.y)
+  return (['top', 'bottom'] as const).flatMap((vertical) =>
+    (['left', 'center', 'right'] as const).map((horizontal): StampedLogoBox => {
+      const box = {
         x: horizontal === 'left' ? LOGO_EDGE_INSET : horizontal === 'right' ? 1 - LOGO_EDGE_INSET - width : 0.5 - width / 2,
         y: vertical === 'top' ? LOGO_EDGE_INSET : 1 - LOGO_EDGE_INSET - height,
         width,
         height,
-      }),
-      alignX: horizontal,
-      alignY: vertical,
-    })),
+      }
+      return { box: zone ? fitBoxInsideInstagramZone(box, zone) : box, alignX: horizontal, alignY: vertical, source: first.source, movedOffText: true }
+    }),
   )
-  const distance = (box: CarouselNormalizedBox): number =>
-    Math.hypot(box.x + width / 2 - centre.x, box.y + height / 2 - centre.y)
-  const free = candidates
-    .filter((candidate) => candidate.box.x >= 0 && candidate.box.y >= 0 && !coversText(candidate.box))
-    .sort((left, rightCandidate) => distance(left.box) - distance(rightCandidate.box))[0]
-  if (!free) return first
-  return { box: free.box, alignX: free.alignX, alignY: free.alignY, source: first.source, movedOffText: true }
+    .filter((place) => place.box.x >= 0 && place.box.y >= 0)
+    .sort((left, rightPlace) => distance(left.box) - distance(rightPlace.box))
 }
 
 /**

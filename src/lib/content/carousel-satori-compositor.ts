@@ -1616,7 +1616,7 @@ export async function brandLogoOverlay(params: {
    * would not read against the pixels under it gets a soft backing plate (`logoBackingPlate`).
    */
   background?: Buffer
-}): Promise<(sharp.OverlayOptions & { stamped: StampedLogoBox; backingPlate?: LogoBackingPlate }) | null> {
+}): Promise<(sharp.OverlayOptions & { stamped: StampedLogoBox; mark: { left: number; top: number; width: number; height: number }; backingPlate?: LogoBackingPlate }) | null> {
   const meta = await sharp(params.logo).metadata()
   if (!meta.width || !meta.height) return null
   const { width, height } = params
@@ -1640,8 +1640,10 @@ export async function brandLogoOverlay(params: {
   const plate = params.background
     ? await logoBackingPlate(resized, params.background, fitted, { width, height }, params.avoid).catch(() => null)
     : null
-  if (plate) return { input: plate.input, left: plate.left, top: plate.top, stamped, backingPlate: plate.plate }
-  return { input: resized, left: fitted.left, top: fitted.top, stamped }
+  // ENG-2376 — the logo's own rectangle (px), without its plate's padding.
+  const mark = { left: fitted.left, top: fitted.top, width: fitted.width, height: fitted.height }
+  if (plate) return { input: plate.input, left: plate.left, top: plate.top, stamped, mark, backingPlate: plate.plate }
+  return { input: resized, left: fitted.left, top: fitted.top, stamped, mark }
 }
 
 /**
