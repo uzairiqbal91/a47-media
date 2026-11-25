@@ -47,7 +47,7 @@ function tables(over: { piece?: Row; posts?: Row[] } = {}): Record<string, Row[]
       ...over.piece,
     }],
     content_output_posts: over.posts ?? [],
-    runs: [{ id: 'run-1', client_workspace_id: BRAND, status: 'completed', automation_id: null }],
+    runs: [{ id: 'run-1', publisher_id: 'maker', client_workspace_id: BRAND, status: 'completed', automation_id: null }],
   }
 }
 
@@ -73,6 +73,13 @@ describe('post_it and a brand picture', () => {
     const [post] = (await createPostItStore(db.client).readyPosts(BRAND)).posts
     const prepared = await preparePostMedia(db.client, post!, Date.now())
     expect(prepared).toEqual({ ok: true, displayUrls: [`${PICTURE_URL}?token=signed`], canonicalUrls: [PICTURE_URL], notes: [] })
+  })
+
+  it('never signs a picture of somebody else (ENG-2367)', async () => {
+    const other = 'https://proj.supabase.co/storage/v1/object/public/ai-generated-images/somebody-else/secret.png'
+    const db = fakeDb(tables({ piece: { generated_image_urls: [other] } }))
+    const [post] = (await createPostItStore(db.client).readyPosts(BRAND)).posts
+    expect(await preparePostMedia(db.client, post!, Date.now())).toMatchObject({ ok: false })
   })
 
   it('saves a caption from the chat on the piece', async () => {

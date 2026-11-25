@@ -15,7 +15,7 @@ import {
   promoteShowcaseInline,
   type PromoteShowcaseInput,
 } from '@/lib/dashboard/showcase-promote-publish'
-import { namesForeignObject } from '@/lib/storage/owned-media-url'
+import { foreignObjectIn, namesForeignObject } from '@/lib/storage/owned-media-url'
 
 export {
   extractGenerationReferences,
@@ -202,8 +202,8 @@ export async function queueGenerationForShowcaseReview(
 
   if (genError || !gen) throw new Error('Video generation not found')
   if (gen.status !== 'completed' || !gen.video_url) throw new Error('Video generation is not completed')
-  // ENG-2367: `video_url` is its maker's to edit.
-  if (namesForeignObject(gen.video_url, gen.publisher_id)) throw new Error('This video\'s file is not in its maker\'s folder')
+  // ENG-2367: `video_url` and `options` are their maker's to edit.
+  if (namesForeignObject(gen.video_url, gen.publisher_id) || foreignObjectIn(gen.options, gen.publisher_id)) throw new Error('A file of this video is not in its maker\'s folder')
 
   const modelKey = gen.model || 'seedance-2-5'
   const prompt = (gen.prompt || '').trim()

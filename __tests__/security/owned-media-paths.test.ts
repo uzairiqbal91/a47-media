@@ -77,18 +77,19 @@ vi.mock('@/lib/ai/seedream-layer-jobs', async (original) => ({ ...(await origina
 vi.mock('@/lib/ai/seedream-layer-runtime', async (original) => ({ ...(await original<Record<string, unknown>>()), assertSeedreamLayerRuntimeSafe: () => undefined }))
 vi.mock('@/lib/ai/seedream-targeted-edit', async (original) => ({ ...(await original<Record<string, unknown>>()), requireSeedreamTargetedEditApiKey: () => 'key' }))
 
-import { foreignObjectIn, isPiecePicture, namesForeignObject, ownedMediaPath } from '@/lib/storage/owned-media-url'
+import { foreignObjectIn, isForeignPieceLink, namesForeignObject, ownedMediaPath, piecePicturePath } from '@/lib/storage/owned-media-url'
 import { isOwnAiImageReferenceUrl, isOwnStudioImageReferenceUrl, ownAiImageStoragePath, ownAiVideoStoragePath } from '@/lib/ai/upload-url-guard'
 import { ownedStudioPreview } from '@/lib/power-studio/prompt-chat-media'
 import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
 import { resolveWorkspaceReference } from '@/lib/workspace/workspace-references'
 import { withPortraitReferencePreviews } from '@/lib/ai/byteplus-library'
 import { bridgeImage } from '@/lib/story-studio/bucket-bridge'
+import { showcaseStorageObjectPath } from '@/lib/dashboard/showcase-intake'
 import { getGenerationLink } from '@/lib/mcp/b2c-media-links'
 import { POST as resignPreviews } from '@/app/api/power-studio/resign-previews/route'
 import { GET as pieceDetail } from '@/app/api/content-feed/[id]/detail/route'
 import { imageObjectPathForSign, studioObjectPathFromPublicUrl, withStudioImagePlayback, withStudioVideoPlayback } from '@/lib/storage/studio-signed-playback'
-import { pieceVideoIsOwn, signContentVideoUrls } from '@/lib/storage/sign-ai-video-urls'
+import { pieceVideoSource, signContentVideoUrls } from '@/lib/storage/sign-ai-video-urls'
 import { resolveOwnAiImageDeletePath } from '@/lib/ai/ai-image-delete-cleanup'
 import { replayImageSubmit } from '@/lib/ai/ai-image-replay'
 import { copyOwnVideoToUploads } from '@/lib/ai/copy-own-video-reference'
@@ -309,23 +310,49 @@ describe('content pieces', () => {
     expect((await signContentVideoUrls(service as never, [{ url, makerId: ME }])).size).toBe(0)
   })
   it('a picture posted to X is read only from a picture bucket, and the by-person one only for its owner', () => {
-    expect(isPiecePicture(ME, 'A47', `Graphic/${RUN}/1.png`)).toBe(true)
-    expect(isPiecePicture(ME, 'ai-generated-images', `${ME}/a.png`)).toBe(true)
-    for (const [name, path] of [['ai-generated-images', `${OTHER}/a.png`], ['oauth_tokens', `${OTHER}/x/token.json`], ['ai_videos', `${ME}/a.png`]]) {
-      expect(isPiecePicture(ME, name!, path!), name).toBe(false)
+    expect(piecePicturePath(ME, 'A47', `Graphic/${RUN}/1.png`)).toBe(`Graphic/${RUN}/1.png`)
+    expect(piecePicturePath(ME, 'ai-generated-images', `${ME}/a.png`)).toBe(`${ME}/a.png`)
+    for (const [name, object] of [['ai-generated-images', `${OTHER}/a.png`], ['oauth_tokens', `${OTHER}/x/token.json`], ['ai_videos', `${ME}/a.png`],
+      ['A47', `..\\oauth_tokens/${OTHER}/x/token.json`], ['A47', `../oauth_tokens/${OTHER}/x/token.json`], ['hero-images', `%252e%252e/oauth_tokens/t`], ['videos', `../ai_videos/${OTHER}/x.mp4`]]) {
+      expect(piecePicturePath(ME, name!, object!), `${name}/${object}`).toBeNull()
     }
     const route = readFileSync(path.resolve(__dirname, '../../src/app/api/x/post/route.ts'), 'utf8')
-    expect(route).toContain('isPiecePicture(userId, bucket, path)')
-    expect(route).toContain('pieceVideoIsOwn(serviceClient, { url: videoUrl, outputId: contentOutputId, makerId: userId })')
+    expect(route).toContain('const path = piecePicturePath(userId, bucket, named.path)')
+    expect(route).toContain('await pieceVideoSource(serviceClient, { url: videoUrl, outputId: contentOutputId, makerId: userId })')
+    expect(route).toContain('if (source?.kind !== "storage") throw')
+    expect(route).toContain('.from(source.bucket)')
   })
   it('a piece\'s video is read with the service key only from its own place', async () => {
-    const read = (link: string) => pieceVideoIsOwn(service as never, { url: link, outputId: ID, runId: RUN })
-    expect(await read(pub('ai_videos', `${ME}/v.mp4`))).toBe(true)
-    expect(await read(pub('video_gen_A47', 'runs/1.mp4'))).toBe(true)
-    expect(await read('https://cdn.example/v.mp4')).toBe(true)
-    for (const bad of [url, pub('oauth_tokens', `${OTHER}/x/token.json`), pub('brand-kit-assets', `${WS}/logo.png`), pub('ai_videos', `${ME}/..%2f${OTHER}/v.mp4`)]) {
-      expect(await read(bad), bad).toBe(false)
+    const read = (link: string) => pieceVideoSource(service as never, { url: link, outputId: ID, runId: RUN })
+    expect(await read(pub('ai_videos', `${ME}/v.mp4`))).toEqual({ kind: 'storage', bucket: 'ai_videos', path: `${ME}/v.mp4` })
+    expect(await read(pub('ai_videos', `agent-stitched/${ID}.mp4`))).toMatchObject({ kind: 'storage' })
+    expect(await read(pub('video_gen_A47', 'runs/1.mp4'))).toEqual({ kind: 'storage', bucket: 'video_gen_A47', path: 'runs/1.mp4' })
+    expect(await read('https://cdn.example/v.mp4')).toEqual({ kind: 'web', url: 'https://cdn.example/v.mp4' })
+    for (const bad of [url, pub('oauth_tokens', `${OTHER}/x/token.json`), pub('brand-kit-assets', `${WS}/logo.png`), pub('ai_videos', `${ME}/..%2f${OTHER}/v.mp4`),
+      `../ai_videos/${OTHER}/x.mp4`, `foo://h/storage/v1/object/public/video_gen_A47/..\\ai_videos/${OTHER}/x.mp4`, `foo://h/storage/v1/object/public/ai_videos/${ME}/..\\${OTHER}/x.mp4`,
+      `foo://h/storage/v1/object/public/A47/..\\oauth_tokens/${OTHER}/x/token.json`, 'http://cdn.example/v.mp4', 'file:///etc/passwd', `ai_videos/${OTHER}/x.mp4`, pub('video_gen_A47', '..%252foauth_tokens/t')]) {
+      expect(await read(bad), bad).toBeNull()
     }
+    // An https address that only mentions a storage path is a web address: never read with the key.
+    expect(await read(`https://h/?/storage/v1/object/../../ai_videos/${OTHER}/x.mp4`)).toMatchObject({ kind: 'web' })
+  })
+})
+
+describe('showcase and post_it', () => {
+  it('a showcase path is one of this project\'s own objects only', () => {
+    expect(showcaseStorageObjectPath(pub('ai_videos', `${ME}/v.mp4`), 'ai_videos')).toBe(`${ME}/v.mp4`)
+    expect(showcaseStorageObjectPath(`${STORAGE}/storage/v1/object/sign/ai_videos/${ME}/v.mp4?token=t`, 'ai_videos')).toBe(`${ME}/v.mp4`)
+    for (const bad of [`https://evil.example/ai_videos/${OTHER}/v.mp4`, `https://evil.example/storage/v1/object/public/ai_videos/${OTHER}/v.mp4`, `https://other.supabase.co/storage/v1/object/public/ai_videos/${OTHER}/v.mp4`,
+      `/ai_videos/${OTHER}/v.mp4`, `foo://h/storage/v1/object/public/ai_videos/..\\oauth_tokens/t`, pub('ai_videos', '%252e%252e/oauth_tokens/t'), pub('A47', 'ai_videos/x.png')]) {
+      expect(showcaseStorageObjectPath(bad, 'ai_videos'), bad).toBeNull()
+    }
+  })
+  it('a piece\'s link is refused when it names a Studio file that is not its maker\'s', () => {
+    expect(isForeignPieceLink(pub('ai-generated-images', `${ME}/a.png`), ME, ID)).toBe(false)
+    expect(isForeignPieceLink(pub('ai_videos', `agent-stitched/${ID}.mp4`), null, ID)).toBe(false)
+    expect(isForeignPieceLink(pub('A47', `Graphic/${RUN}/1.png`), ME, ID)).toBe(false)
+    for (const link of [pub('ai-generated-images', `${OTHER}/a.png`), pub('ai_videos', `agent-stitched/${WS}.mp4`)]) expect(isForeignPieceLink(link, ME, ID)).toBe(true)
+    expect(isForeignPieceLink(pub('ai_videos', `${ME}/v.mp4`), null, ID)).toBe(true)
   })
 })
 
@@ -376,13 +403,15 @@ describe('other readers of these rows', () => {
     ['app/api/content-feed/image-status/route.ts', 'await signContentVideoUrls('],
     ['app/api/content-feed/[id]/video-carousel/route.ts', 'await signContentVideoUrls('],
     ['lib/workspace/client-calendar.ts', 'await signContentVideoUrls('],
-    ['lib/clip-reel/video-carousel.ts', 'if (!own || !await readReelVideo('],
-    ['lib/ai/submit-google-fallback.ts', 'if (foreignObjectIn(opts, row.publisher_id)) throw'],
+    ['lib/clip-reel/video-carousel.ts', 'if (!from || !await readReelVideo(service, from, source))'],
+    ['lib/clip-reel/video-carousel.ts', 'await safeFetch(source.url'],
+    ['lib/mcp/post-it-media.ts', 'if (await namesAnotherPersonsFile(service, post, slides.urls)) return'],
+    ['lib/ai/submit-google-fallback.ts', 'if (await refuseForeignFileRow(serviceClient, row))'],
     ['lib/ai/power-studio-seedance-higgsfield.ts', 'const own = ownedStoragePath(publisherId, path)'],
     ['lib/mcp/gallery/page.ts', 'if (namesForeignObject(url, ownerId)) return url'],
     ['lib/mcp/post-it-db.ts', 'const mediaUrls = source && !foreign ? [source] : []'],
-    ['lib/dashboard/showcase-promote-publish.ts', 'if (namesForeignObject(gen.video_url, gen.publisher_id)) throw'],
-    ['lib/dashboard/showcase-manual-promote.ts', 'if (namesForeignObject(gen.video_url, gen.publisher_id)) throw'],
+    ['lib/dashboard/showcase-promote-publish.ts', 'if (namesForeignObject(gen.video_url, gen.publisher_id) || foreignObjectIn(gen.options, gen.publisher_id)) throw'],
+    ['lib/dashboard/showcase-manual-promote.ts', 'if (namesForeignObject(gen.video_url, gen.publisher_id) || foreignObjectIn(gen.options, gen.publisher_id)) throw'],
     ['lib/content/export-editable-carousel-pptx.ts', 'return ownedStoragePath(workspaceId, path) !== null'],
   ])('%s keeps its check', (file, check) => {
     expect(readFileSync(path.resolve(__dirname, '../../src', file), 'utf8')).toContain(check)

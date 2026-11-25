@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
+import { ownedStoragePath, plainStoragePath } from '@/lib/storage/owned-storage-path'
 import { parseSupabaseVideoUrl } from '@/lib/storage/parseSupabaseVideoUrl'
 import { AI_VIDEO_BUCKET, VIDEO_SIGNED_TTL_SECONDS, signStudioObjectUrls } from '@/lib/storage/studio-signed-playback'
 
@@ -84,16 +84,23 @@ export async function signContentVideoUrls(client: SupabaseClient, links: Readon
 /** The one other bucket a piece's video is stored in (an older pipeline's, public). */
 const OLD_VIDEO_BUCKET = 'video_gen_A47'
 
+/** Where a piece's video is read from: a checked object, or a plain web address. */
+export type PieceVideoSource = { kind: 'storage'; bucket: string; path: string } | { kind: 'web'; url: string }
+
 /**
- * ENG-2367 — whether the server may read this piece's stored video with the service key: the maker's own file
- * or the piece's stitched one, never another bucket its row happens to name. A link outside storage is not
- * read with the key, so it is left to its caller.
+ * ENG-2367 — where the server may read this piece's video, or null. From storage (read with the service key):
+ * the maker's own file, the piece's stitched one, or the older public bucket, with the whole path checked.
+ * Anything that is not one of our objects is read only over https, never with the key. Read exactly what this
+ * returns: the row's own text can climb out of any bucket it names.
  */
-export async function pieceVideoIsOwn(client: SupabaseClient, link: ContentVideoLink & { url: string }): Promise<boolean> {
-  const { bucket, path } = parseSupabaseVideoUrl(link.url)
-  if (path === link.url) return true
-  if (bucket !== AI_VIDEO_BUCKET) return bucket === OLD_VIDEO_BUCKET
-  return isPieceVideoPath(link, path, await makersOfRuns(client, [link]))
+export async function pieceVideoSource(client: SupabaseClient, link: ContentVideoLink & { url: string }): Promise<PieceVideoSource | null> {
+  const { bucket, path: named } = parseSupabaseVideoUrl(link.url)
+  if (named === link.url) return /^https:\/\//.test(link.url) ? { kind: 'web', url: link.url } : null
+  const path = plainStoragePath(named)
+  if (!path) return null
+  if (bucket === OLD_VIDEO_BUCKET) return { kind: 'storage', bucket, path }
+  if (bucket !== AI_VIDEO_BUCKET || !isPieceVideoPath(link, named, await makersOfRuns(client, [link]))) return null
+  return { kind: 'storage', bucket, path }
 }
 
 /** The signed link for `url` from {@link signAiVideoUrls}' map, else `url` unchanged. */

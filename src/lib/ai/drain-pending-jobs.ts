@@ -40,6 +40,7 @@ import { ownAiVideoStoragePath } from '@/lib/ai/upload-url-guard'
 import { HiggsfieldError, isAmbiguousSubmitFailure } from '@/lib/studio/higgsfield-client'
 import { hasGoogleNonterminalJobs, hasPendingUnsubmittedJobs } from '@/lib/ai/video-generation-idle'
 import { foreignObjectIn } from '@/lib/storage/owned-media-url'
+import { refuseForeignFileRow } from '@/lib/ai/refuse-foreign-file-row'
 
 export interface DrainResult {
   submitted: number
@@ -104,8 +105,6 @@ export async function recoverStuckGoogleJobs(serviceClient: SupabaseClient): Pro
   }
   return { recovered }
 }
-
-const FOREIGN_FILE_MESSAGE = 'This video uses a file that is not in your account. Its usage was given back.'
 
 // Max concurrent DashScope submissions per drain cycle to avoid rate limits
 const MAX_DASHSCOPE_PER_DRAIN = 3
@@ -299,22 +298,10 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
     }
 
     // ENG-2367: the row's options are its owner's to edit, and the submit signs every file they name. A file of
-    // somebody else is never sent: the video was not submitted, so it fails and its usage goes back.
+    // somebody else is never sent.
     if (foreignObjectIn(row.options, row.publisher_id)) {
-      const { data: failed } = await client
-        .from('ai_video_generations')
-        .update({ status: 'failed', error_message: FOREIGN_FILE_MESSAGE })
-        .eq('id', row.id)
-        .eq('status', 'pending')
-        .is('external_task_id', null)
-        .select('id')
-        .maybeSingle()
-      if (failed) {
-        await refundVideoCredits(client, row.id, row.publisher_id, row.credit_cost, 'a file is not in this account')
-        result.failed++
-      } else {
-        result.skipped++
-      }
+      if (await refuseForeignFileRow(client, row)) result.failed++
+      else result.skipped++
       continue
     }
 

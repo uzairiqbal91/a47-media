@@ -25,7 +25,7 @@ import { downloadStoredImageAsBase64 } from '@/lib/storage/stored-picture-fetch'
 import { readVariantCanvas } from '@/lib/content/variant-canvas'
 import { aiPictureCaptionLines, formatPhotoCreditBlock, webPhotoCreditLines } from '@/lib/content/photo-credits'
 import type { Source } from '@/lib/content/sources'
-import { parseSupabaseVideoUrl } from '@/lib/storage/parseSupabaseVideoUrl'
+import { safeFetch } from '@/lib/net/safe-fetch'
 import { ffmpegBinaryPath, probeMedia } from './compose-seventy-thirty'
 import { createClipReelContentOutput, type ReelFootageProvenance } from './create-reel-output'
 import { fetchKeptSource, recordComposeCost } from './prepare-reel'
@@ -52,7 +52,7 @@ import { burnedInWordRows, ownTextShowing, showsBurnedInWords, type ClutterItem,
 import { VIDEO_CANVAS, kitPageFor } from './video-kit'
 import { resolveVideoKit } from './video-kit-store'
 import { videoCoverKitForRun } from '@/lib/brand/style-set-video-cover'
-import { pieceVideoIsOwn } from '@/lib/storage/sign-ai-video-urls'
+import { pieceVideoSource, type PieceVideoSource } from '@/lib/storage/sign-ai-video-urls'
 
 const execFileAsync = promisify(execFile)
 
@@ -206,18 +206,17 @@ export async function listVideoCarouselReels(service: SupabaseClient, workspaceI
   }))
 }
 
-/** The reel's video, read to disk (our own storage; the bucket is private). */
-async function readReelVideo(service: SupabaseClient, videoUrl: string, dest: string): Promise<boolean> {
+/** The reel's video, read to disk (our own storage; the bucket is private). An outside address is fetched with the public-address checks. */
+async function readReelVideo(service: SupabaseClient, source: PieceVideoSource, dest: string): Promise<boolean> {
   try {
     let buffer: Buffer
-    if (videoUrl.includes('/storage/v1/object/')) {
-      const { bucket, path } = parseSupabaseVideoUrl(videoUrl)
-      const { data, error } = await service.storage.from(bucket).download(path)
+    if (source.kind === 'storage') {
+      const { data, error } = await service.storage.from(source.bucket).download(source.path)
       if (error || !data) return false
       buffer = Buffer.from(await data.arrayBuffer())
     } else {
-      const res = await fetch(videoUrl, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) })
-      if (!res.ok) return false
+      const res = await safeFetch(source.url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) }, { connectTimeIpCheck: true })
+      if (!res.ok || Number(res.headers.get('content-length') ?? 0) > MAX_REEL_BYTES) return false
       buffer = Buffer.from(await res.arrayBuffer())
     }
     if (buffer.length === 0 || buffer.length > MAX_REEL_BYTES) return false
@@ -385,8 +384,8 @@ export async function makeVideoCarousel(service: SupabaseClient, params: {
   const workDir = await mkdtemp(join(tmpdir(), `video-carousel-${params.carouselId.slice(0, 8)}-`))
   try {
     const source = join(workDir, 'reel.mp4')
-    const own = await pieceVideoIsOwn(service, { url: reel.video_url, outputId: params.reelPieceId, runId: reel.run_id })
-    if (!own || !await readReelVideo(service, reel.video_url, source)) return { ok: false, reason: 'The reel\'s video could not be read.' }
+    const from = await pieceVideoSource(service, { url: reel.video_url, outputId: params.reelPieceId, runId: reel.run_id })
+    if (!from || !await readReelVideo(service, from, source)) return { ok: false, reason: 'The reel\'s video could not be read.' }
     const footage = reel.content?.footage
     return await saveVideoCarousel(service, {
       workspaceId: params.workspaceId,

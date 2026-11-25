@@ -18,6 +18,7 @@ import { isIndeterminateSubmitError, markSubmitIndeterminate } from '@/lib/ai/su
 import { attemptModerationFallback, type FallbackRow } from '@/lib/ai/moderation-fallback'
 import { recordVideoGenerationCost } from '@/lib/costs/video-cost'
 import { foreignObjectIn } from '@/lib/storage/owned-media-url'
+import { refuseForeignFileRow } from '@/lib/ai/refuse-foreign-file-row'
 
 // Gemini renders synchronously in-request; one at a time so a cron can never stack multiple.
 const MAX_GOOGLE_FALLBACK_PER_RUN = 1
@@ -41,6 +42,11 @@ export async function submitGoogleFallbackJobs(
   if (!rows || rows.length === 0) return result
 
   for (const row of rows) {
+    // ENG-2367: never a file of somebody else (the options are the owner's to edit).
+    if (foreignObjectIn(row.options, row.publisher_id)) {
+      if (await refuseForeignFileRow(serviceClient, row)) result.failed++
+      continue
+    }
     // CAS claim pending → processing so a concurrent cron can't double-render (Gemini is a paid call).
     const { data: claimed } = await serviceClient
       .from('ai_video_generations')
@@ -54,8 +60,6 @@ export async function submitGoogleFallbackJobs(
     const opts = row.options && typeof row.options === 'object' ? (row.options as Record<string, unknown>) : {}
     const keyframeUrl = typeof opts.keyframeUrl === 'string' ? opts.keyframeUrl : undefined
     try {
-      // ENG-2367: never a file of somebody else (the options are the owner's to edit).
-      if (foreignObjectIn(opts, row.publisher_id)) throw new Error('This video uses a file that is not in your account.')
       const gen = await generateGeminiVideo(row.prompt ?? '', {
         ratio: typeof opts.ratio === 'string' ? opts.ratio : '9:16',
         publisherId: row.publisher_id,
