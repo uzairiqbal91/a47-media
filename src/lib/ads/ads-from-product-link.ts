@@ -42,6 +42,8 @@ export const AD_CATEGORY_LOOK = {
   apparel: { template: 'reveal', style: 'bold-motion' },
   skincare: { template: 'talking-head', style: 'phone-ugc' },
   beauty: { template: 'talking-head', style: 'phone-ugc' },
+  // ENG-2342: the look of a product with no category, so each template keeps its own style.
+  'home fragrance': { template: 'talking-head', style: undefined },
 } as const
 
 export type ProductAdCategory = keyof typeof AD_CATEGORY_LOOK
@@ -54,6 +56,26 @@ const SKIN_ESSENCE = /\bessence\b/i
 const FOOD_ESSENCE = /\b(?:vanilla|coffee|almond|peppermint|lemon|orange|rose|mint|rum)\s+essence\b|\bessence\s+of\b|\bessence\s+(?:coffee|beans)\b/i
 /** Product words only. A shop host such as sephora.com or glossier.com is not enough. */
 const BEAUTY = /\b(beauty|makeup|make-up|lipstick|mascara|foundation|cosmetic|cosmetics|fragrance|perfume|gloss)\b/i
+
+/** ENG-2342: scent for a room, never for a person. */
+const HOME_FRAGRANCE = /\b(?:candles?(?![\s-]?(?:lit|light|stick|holder)s?\b)|tealights?|wax melts?|home fragrances?|room (?:spray|mist|fragrance|scent)s?|(?:reed|aroma|scent|fragrance|oil) diffusers?|incense (?:sticks?|cones?))\b/i
+/** One candle, not the "candles" a perfume shop lists in its title and links. */
+const CANDLE_PAGE = /\b(?:candle(?![\s-]?(?:lit|light|stick|holder))|home fragrance|(?:soy|beeswax|coconut|rapeseed) wax|wax melts?|reed diffuser)\b/i
+const PERFUME = /\b(?:perfumes?|parfum|cologne|eau de|body (?:mist|spray)|makeup|make-up|lipstick|mascara)\b/i
+
+/**
+ * ENG-2342: a candle page says "fragrance", and that made it beauty. The product's own name decides, then the
+ * page title, then the rest of the page. Anything that may be a perfume, skincare, clothes or shoes is left
+ * to the rules below, so a perfume stays beauty.
+ */
+function isHomeFragrance(text: string, { name, title }: { name?: string | null; title?: string | null }): boolean {
+  const other = (value: string) => [PERFUME, FOOTWEAR, APPAREL, SKINCARE].some((pattern) => pattern.test(value))
+  // "Boot Room Candle" is a candle and "Candle Print Dress" is a dress: what comes last is the product.
+  if (name && HOME_FRAGRANCE.test(name)) return !PERFUME.test(name) && !other(name.slice(name.search(HOME_FRAGRANCE)))
+  if (name && other(name)) return false
+  if (title && CANDLE_PAGE.test(title)) return !other(title) && !PERFUME.test(text)
+  return CANDLE_PAGE.test(text) && !other(text)
+}
 
 /** Title, meta, JSON-LD, the page URL, and the domain, in one string for `inferProductAdCategory`. */
 export function productCategoryCorpus(parts: {
@@ -74,7 +96,12 @@ export function productCategoryCorpus(parts: {
   return [parts.title, parts.name, parts.meta, parts.jsonLd, parts.pageUrl, host].filter((part) => part && part.trim()).join(' ')
 }
 
-export function inferProductAdCategory(text: string): ProductAdCategory | null {
+/** `named` is the product's own name, then the page title: they settle a home fragrance (ENG-2342). */
+export function inferProductAdCategory(
+  text: string,
+  named: { name?: string | null; title?: string | null } = {},
+): ProductAdCategory | null {
+  if (isHomeFragrance(text, named)) return 'home fragrance'
   if (FOOTWEAR.test(text)) return 'footwear'
   if (APPAREL.test(text)) return 'apparel'
   if (SKINCARE.test(text) || (SKIN_ESSENCE.test(text) && !FOOD_ESSENCE.test(text))) return 'skincare'
@@ -232,6 +259,9 @@ function slotsFor(count: AdSetCount, look: AdLook, category: ProductAdCategory |
         { template: 'texture', hookPattern: 'H6' },
         { template: 'before-and-after', hookPattern: 'H3' },
       ]
+    // ENG-2342: a candle has no skin to show before and after, so its set is the one a product with no category gets.
+    case 'home fragrance':
+      return THREE_ADS
     default: {
       const _exhaustive: never = category
       return _exhaustive

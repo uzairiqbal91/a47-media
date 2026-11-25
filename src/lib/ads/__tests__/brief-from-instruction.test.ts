@@ -110,6 +110,49 @@ describe('ENG-2158 briefFromInstruction', () => {
   })
 })
 
+describe('ENG-2342 a place named in a shot is the setting', () => {
+  // Low Light, 24 Nov (Reel 3242147d): the model put the room only in the third shot, so the style's backdrop won.
+  const LOW_LIGHT = 'Instagram only. One 15 second Reel for Low Light Candle Co, the Last Light candle. Open on the light moving '
+    + 'across a mineral surface. Show the wick. Finish on the full ceramic vessel in the room. No faces. Hands only. '
+    + 'Write softly, as if the room is already quiet.'
+  const settingOf = async (reply: object, instruction = LOW_LIGHT, mode: 'reel' | 'ad' = 'reel') => {
+    const result = await briefFromInstruction(instruction, { mode, call: async () => JSON.stringify(reply) })
+    if (!result.ok) throw new Error(result.reason)
+    return result.brief.setting
+  }
+  const shots = ['Light moving across a mineral surface', 'Show the wick', 'Full ceramic vessel in the room']
+
+  it('takes the room from the shot when the reply leaves setting out, for a Reel and an ad', async () => {
+    expect(await settingOf({ shots })).toBe('in the room')
+    expect(await settingOf({ shots }, LOW_LIGHT, 'ad')).toBe('in the room')
+    expect(await settingOf({ shots: ['A bar by the bathroom sink', 'Hands lather it'] })).toBe('by the bathroom sink')
+    expect(await settingOf({ shots: ['Open on the flame', 'The candle on a porch table at dusk'] })).toBe('on a porch table at dusk')
+    expect(await settingOf({ shots: ['Sole touching pavement', 'Pair under straight denim'] })).toBe('on pavement')
+    expect(await settingOf({ shots: ['Across the park', 'It hangs in a café'] })).toBe('across the park, in a café')
+  })
+
+  it('keeps the reply\'s own setting, and puts the place before one that is only the light', async () => {
+    expect(await settingOf({ setting: 'A bedside table', shots })).toBe('A bedside table')
+    expect(await settingOf({ setting: 'Side light', shots })).toBe('in the room, Side light')
+    expect(await settingOf({ setting: 'Side light', shots: ['One hem moving on a rail'] })).toBe('Side light')
+  })
+
+  it('leaves the setting out when no shot names a place', async () => {
+    expect(await settingOf({ shots: ['Sift', 'Pour', 'Whisk', 'End on the finished bowl'] })).toBeUndefined()
+    expect(await settingOf({ shots: ['An outfit builds piece by piece on a flat lay', 'The seam'] })).toBeUndefined()
+    expect(await settingOf({ shots: ['The room spray beside the box', 'A tin in the room temperature water'] })).toBeUndefined()
+    expect(await settingOf({ shots: ['Cards in the Garden Rose box'] })).toBeUndefined()
+    expect(await settingOf({ shots: ['The mug in the kitchen'], avoid: ['a kitchen'] })).toBeUndefined()
+    expect(await settingOf({ person: 'Hands only' })).toBeUndefined()
+  })
+
+  it('never takes the brand for the place', async () => {
+    const stem = 'One 15 second Reel for Stem & Sunday, a weekly florist. A water drop on a petal, ending on the tag.'
+    expect(await settingOf({ setting: 'Stem & Sunday', shots: ['A water drop on a petal'] }, stem)).toBeUndefined()
+    expect(await settingOf({ setting: 'George Town', shots: ['A drop'] }, 'Reel for Nori Books. Filmed in George Town.')).toBe('George Town')
+  })
+})
+
 const STEM_AND_SUNDAY = 'One 15 second Reel for Stem & Sunday. Hands only. A stem-by-stem build of the Sunday bunch. '
   + 'No prices, no delivery promises. Write the Instagram caption and save it on the piece: who it is for, the stems, '
   + 'one care line. End with: Save it or send it to someone.'

@@ -16,6 +16,7 @@ import {
   requoteChargeInput,
   resolveMakeAdRequest,
   withBrandColours,
+  withProductAnchor,
   type AdProductFacts,
 } from '@/lib/ads/ads-from-product-link'
 import { AD_PRODUCT_LABEL_RULE, AD_VIDEO_MODEL, AD_VIDEO_RESOLUTION } from '@/lib/ads/plan-ad'
@@ -483,6 +484,55 @@ describe('ad category defaults', () => {
       template: 'motion',
       style: 'bold-motion',
     })
+  })
+})
+
+describe('ENG-2342 a candle is home fragrance, a perfume stays beauty', () => {
+  // The Low Light page (Reel 3242147d): its "fragrance" made the candle beauty.
+  const lowLight = {
+    title: 'Last Light · Low Light Candle Co.',
+    name: 'Last Light',
+    meta: 'Last Light is the end of a summer evening. It smells of cool stone, fig leaf and a trace of smoke.',
+    jsonLd: 'Home fragrance Last Light Scent: Cool stone, fig leaf, a trace of smoke',
+    pageUrl: 'https://lowlight-last-light-sample.vercel.app/',
+  }
+  const category = (parts: Parameters<typeof productCategoryCorpus>[0]) =>
+    inferProductAdCategory(productCategoryCorpus(parts), parts)
+
+  it('reads a candle as home fragrance', () => {
+    expect(category(lowLight)).toBe('home fragrance')
+    expect(category({ name: 'Last Light', jsonLd: 'Home fragrance' })).toBe('home fragrance')
+    expect(category({ name: 'Wild Fig Candle', meta: 'A fragrance of fig in a cream tin.' })).toBe('home fragrance')
+    expect(category({ name: 'Boot Room Candle' })).toBe('home fragrance')
+    expect(category({ name: 'Fig Reed Diffuser', meta: 'Our home fragrance range.' })).toBe('home fragrance')
+    expect(category({ name: 'Ember', meta: 'A soy wax candle with a fragrance of smoke.' })).toBe('home fragrance')
+  })
+
+  it('keeps a perfume, makeup, skincare, clothes and shoes as they were', () => {
+    expect(category({ name: 'Santal Eau de Parfum', meta: 'A woody fragrance.' })).toBe('beauty')
+    expect(category({ name: 'Santal', title: 'Santal | Candles & Fragrances', meta: 'A woody fragrance.' })).toBe('beauty')
+    expect(category({ name: 'No. 4', title: 'No. 4 | Fig Candle Co.', meta: 'A fig perfume.' })).toBe('beauty')
+    expect(category({ name: 'Perfume & Candle Gift Set' })).toBe('beauty')
+    expect(category({ name: 'Rose Hand Cream', title: 'Rose Hand Cream | Fig Candle Co.' })).toBe('skincare')
+    expect(category({ name: 'Candle Print Dress' })).toBe('apparel')
+    expect(category({ name: 'Candlelit fragrance mist' })).toBe('beauty')
+    expect(category({ name: 'Brass Candle Holder' })).toBeNull()
+    expect(category({ name: 'Canvas tote bag' })).toBeNull()
+  })
+
+  it('plans a candle the way a product with no category is planned, and names it in the prompt', () => {
+    const facts = { product: 'Last Light', imageUrl: 'https://example.com/last-light.jpg' }
+    for (const input of [{ count: 1 as const }, { count: 3 as const }, { count: 1 as const, template: 'texture', style: 'clean-studio' }]) {
+      expect(chooseAdBriefs({ ...input, durationSec: 15, facts: { ...facts, category: 'home fragrance' } }))
+        .toEqual(chooseAdBriefs({ ...input, durationSec: 15, facts }))
+    }
+    const briefs = chooseAdBriefs({ count: 1, durationSec: 15, mode: 'reel', template: 'texture', style: 'clean-studio', facts: { ...facts, category: 'home fragrance' } })
+    if (!Array.isArray(briefs)) throw new Error(briefs.error)
+    const planned = planAdSet(briefs)
+    if (!planned.ok) throw new Error(planned.error)
+    const prompt = withProductAnchor(planned.plans[0]!, { ...facts, category: 'home fragrance' }).prompt
+    expect(prompt).toContain('Category: home fragrance.')
+    expect(prompt).not.toMatch(/beauty|skin\b/i)
   })
 })
 

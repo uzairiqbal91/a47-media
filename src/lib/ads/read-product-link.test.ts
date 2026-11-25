@@ -196,6 +196,26 @@ describe('readProductFacts', () => {
   })
 })
 
+describe('ENG-2342 a candle page', () => {
+  it('is home fragrance when only its title and its structured category say so', async () => {
+    const html = `<html><head>
+      <title>Last Light · Low Light Candle Co.</title>
+      <meta property="og:title" content="Last Light · Low Light Candle Co.">
+      <meta property="og:image" content="https://www.glossier.com/last-light.jpg">
+      <script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","name":"Last Light","category":"Home fragrance","image":"https://www.glossier.com/last-light.jpg"}</script>
+    </head></html>`
+    const read = await readProductFacts('https://www.glossier.com/last-light', 'publisher-candle', {
+      fetchHtml: async () => ({ html, url: 'https://www.glossier.com/last-light' }),
+      scrape: vi.fn(),
+      readJina: vi.fn(),
+      writeBrief: async () => null,
+      supportsHttps: async () => true,
+    })
+    expect(read.ok && read.facts.product).toBe('Last Light')
+    expect(read.ok && read.facts.category).toBe('home fragrance')
+  })
+})
+
 describe('https product images', () => {
   it('rewrites http to https only when the host answers', async () => {
     expect(httpsImageCandidate('http://cdn.shopify.com/futuredew.jpg')).toBe('https://cdn.shopify.com/futuredew.jpg')
