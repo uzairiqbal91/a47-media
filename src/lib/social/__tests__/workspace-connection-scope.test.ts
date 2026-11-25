@@ -37,6 +37,7 @@ vi.mock('@/lib/social/postforme-client', () => ({
 
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+import { accountUsedElsewhere } from '@/lib/social/connection-ownership'
 import { disconnectAccount } from '@/lib/social/postforme-client'
 import { DELETE as workspaceDisconnect, GET as workspaceList } from '@/app/api/w/[workspaceId]/connectors/social/route'
 import { DELETE as personalDisconnect } from '@/app/api/social/disconnect/route'
@@ -212,5 +213,21 @@ describe('the personal disconnect route never touches a client workspace binding
     ).toBeGreaterThanOrEqual(2)
     // It must never scope to a concrete workspace id.
     expect(filters.some((c) => c.column === 'client_workspace_id' && c.op === 'eq')).toBe(false)
+  })
+
+  it('ENG-2382: the personal disconnect changes nothing when the account could not be checked', async () => {
+    const calls: FilterCall[] = []
+    const update = vi.fn()
+    vi.mocked(accountUsedElsewhere).mockResolvedValueOnce(null)
+    const client = recordingClient({ id: 'conn-1', postforme_account_id: 'pfm-1' }, calls)
+    vi.mocked(createServiceClient).mockResolvedValue({
+      from: (table: string) => ({ ...client.from(table), update }),
+    } as never)
+    const res = (await personalDisconnect(
+      new NextRequest('https://example.com/api/social/disconnect', { method: 'DELETE', body: JSON.stringify({ platform: 'linkedin' }) }),
+    ))!
+    expect(res.status).toBe(503)
+    expect(update).not.toHaveBeenCalled()
+    expect(disconnectAccount).not.toHaveBeenCalled()
   })
 })

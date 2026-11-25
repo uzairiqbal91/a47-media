@@ -157,18 +157,25 @@ describe('workspace social connectors — allowlisted external on their own clie
     params,
   )
 
-  it.each([
-    ['another connection still uses the account', true],
-    ['that could not be read', null],
-  ])('ENG-2382: DELETE never revokes the account when %s, and still disconnects this row', async (_name, elsewhere) => {
+  it('ENG-2382: DELETE never revokes an account another connection uses, and still disconnects this row', async () => {
     const service = externalServiceClient({ allowlisted: true })
     mocks.createServiceClient.mockResolvedValue(service)
-    mocks.accountUsedElsewhere.mockResolvedValueOnce(elsewhere)
+    mocks.accountUsedElsewhere.mockResolvedValueOnce(true)
 
     expect((await del())!.status).toBe(200)
     expect(mocks.accountUsedElsewhere).toHaveBeenCalledWith(expect.anything(), 'pfm-1', 'row-1')
     expect(mocks.disconnectProviderAccount).not.toHaveBeenCalled()
     expect(service.update).toHaveBeenCalled()
+  })
+
+  it('ENG-2382: DELETE changes nothing when that could not be read', async () => {
+    const service = externalServiceClient({ allowlisted: true })
+    mocks.createServiceClient.mockResolvedValue(service)
+    mocks.accountUsedElsewhere.mockResolvedValueOnce(null)
+
+    expect((await del())!.status).toBe(503)
+    expect(mocks.disconnectProviderAccount).not.toHaveBeenCalled()
+    expect(service.update).not.toHaveBeenCalled()
   })
 
   it('ENG-2382: DELETE with two rows says so and touches neither', async () => {

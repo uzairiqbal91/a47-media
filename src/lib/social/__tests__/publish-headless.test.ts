@@ -1100,7 +1100,7 @@ describe('every gate refuses with its own code', () => {
   it('ENG-2382: two rows are refused in words, and nothing is claimed', async () => {
     const { client, rpcCalls } = makeClient({ connection: 'two_rows' })
     const result = await publishContentOutputHeadless(client as never, input())
-    expect(result).toMatchObject({ ok: false, refusal: { code: 'connection_ambiguous', reason: expect.stringContaining('More than one Instagram account') }, http: { status: 409 } })
+    expect(result).toMatchObject({ ok: false, refusal: { code: 'connection_ambiguous', reason: expect.stringMatching(/More than one Instagram account.*Ask A47 to remove the extra one/) }, http: { status: 409 } })
     expect(rpcCalls).toEqual([])
     expect(createPost).not.toHaveBeenCalled()
   })

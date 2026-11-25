@@ -94,6 +94,9 @@ export function connectionRefusalMessage(verdict: ConnectionVerdict, platformNam
   }
 }
 
+/** Told when a disconnect could not check whether the account is shared. Nothing was changed. */
+export const DISCONNECT_UNREADABLE_MESSAGE = 'This account could not be checked just now, so nothing was disconnected. Try again.'
+
 /** PostgREST's answer when `maybeSingle` matches more than one row. */
 export function isMoreThanOneRow(error: { code?: string } | null | undefined): boolean {
   return error?.code === 'PGRST116'
@@ -101,7 +104,7 @@ export function isMoreThanOneRow(error: { code?: string } | null | undefined): b
 
 /**
  * Does another connection still use this account? Disconnecting one must not revoke it for the other.
- * Null when it could not be read: the caller leaves the vendor's side alone.
+ * Null when it could not be read: the caller changes nothing, on either side.
  */
 export async function accountUsedElsewhere(
   service: SupabaseClient,

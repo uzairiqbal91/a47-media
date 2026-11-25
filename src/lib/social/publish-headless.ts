@@ -998,7 +998,7 @@ export async function preparePublish(
       ...describeReason(input.reason),
     })
     if (isMoreThanOneRow(connectionError)) {
-      const message = `More than one ${platformName} account is saved for this client, so nothing was posted. Disconnect ${platformName} and connect the right one again.`
+      const message = `More than one ${platformName} account is saved for this client, so nothing was posted. Ask A47 to remove the extra one.`
       return refuse('connection_ambiguous', 'connection', message, { status: 409, body: { error: message, code: 'connection_ambiguous' } })
     }
     return refuse(
