@@ -91,7 +91,7 @@ export function registerPostItTools(
         + 'Without confirm, this shows the brand, handle, media, caption, AI score, and how many posts went out today. It does not post. '
         + 'The approval id is on structuredContent and _meta, not in the text, so it is not read aloud. '
         + 'A widget confirms with confirm true and that approval_id. A host that only has the text confirms with confirm true and the same post_id. The server uses the latest preview for that post, account, and version, with the same cap and gap. Do not read an id aloud. '
-        + 'The reply is the live link, Failed and a reason, or "Not confirmed yet, do not post again". Do not call it again with the same approval_id to retry a post that is still unconfirmed. '
+        + 'The reply is the live link, Failed and a reason, "Sent to Instagram, do not post again" (it is usually live in 1 to 5 minutes), or "Not confirmed yet, do not post again". Sent is not a failure. Never call it again to retry a post that is sent or unconfirmed: ask get_post_status. '
         + 'Caption: a post with no caption, or one the person wants to change, takes caption on the preview. '
         + 'The person may give the words, or ask you to write them: then read the brand\'s voice with my_brand, write one caption in that voice, show it, and pass it only after they say yes. '
         + 'The caption is saved on the post, so the Library and Mission Control open with it too, and the confirm posts exactly that caption. A caption over 2,200 characters or 30 hashtags is refused, and so is one with a blank still to fill in, such as "[stem names]". '
@@ -115,7 +115,7 @@ export function registerPostItTools(
     'get_post_status',
     {
       title: 'Post status',
-      description: 'What happened to a post_it confirm: the live link, why it failed, or that it is not confirmed yet. Pass the approval_id. Free. Staff only. It does not post again.',
+      description: 'What happened to a post_it confirm: the live link, why it failed, that it is sent and not live yet, or that it is not confirmed. Ask again a few minutes after the confirm. Pass the approval_id. Free. Staff only. It does not post again.',
       inputSchema: z.object({
         approval_id: z.uuid().optional(),
         post_id: postId.optional(),

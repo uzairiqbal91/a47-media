@@ -98,6 +98,6 @@ describe('post_it and a brand picture', () => {
     }))
     expect(db.tables.content_outputs![0]).toMatchObject({ review_status: 'approved', reviewed_by: STAFF })
     // Still uploading: the poll settles it, as for any piece.
-    expect(settled).toEqual({ kind: 'not_confirmed' })
+    expect(settled).toEqual({ kind: 'not_confirmed', sent: true })
   })
 })

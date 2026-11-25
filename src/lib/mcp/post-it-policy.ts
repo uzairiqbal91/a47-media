@@ -25,6 +25,8 @@ export const POST_IT_MEDIA_TIMEOUT_MS = 4_000
 export const POST_IT_READY_SHOW = 20
 
 export const POST_IT_NOT_CONFIRMED = 'Not confirmed yet, do not post again'
+/** ENG-2317: the posting service took it. Instagram shows it some minutes later, and the old words read as a failure. */
+export const POST_IT_SENT = 'Sent to Instagram, do not post again. It is usually live in 1 to 5 minutes: ask get_post_status then for the link.'
 export const POST_IT_MEDIA_GONE = "This draft's media is gone, so it can't be posted."
 export const POST_IT_MEDIA_MAKING = 'This draft is still being made. Check back in a moment. Nothing was posted.'
 export const POST_IT_PROVIDER_UNSAVED = "This video is still on the provider's link and is not in our storage, so it can't be posted."
@@ -42,7 +44,8 @@ export type PostItAttemptStatus = 'live' | 'failed' | 'not_confirmed' | 'voided'
 export type PostItSettle =
   | { kind: 'live'; url: string }
   | { kind: 'failed'; reason: string; releasesPreview?: boolean }
-  | { kind: 'not_confirmed' }
+  /** `sent`: the posting service took it and is still working. Without it, nobody knows whether it went out. */
+  | { kind: 'not_confirmed'; sent?: true }
 
 export function postItDailyCap(raw: string | undefined = process.env.POST_IT_DAY_CAP): number {
   const value = raw?.trim().toLowerCase()
@@ -103,7 +106,7 @@ export function postItOutcomeLine(settled: PostItSettle): string {
     case 'failed':
       return postItFailed(settled.reason)
     case 'not_confirmed':
-      return POST_IT_NOT_CONFIRMED
+      return settled.sent ? POST_IT_SENT : POST_IT_NOT_CONFIRMED
     default: {
       const _exhaustive: never = settled
       return _exhaustive
@@ -144,7 +147,7 @@ export function settleVendorPost(input: {
   if (input.status === 'failed') {
     return { kind: 'failed', reason: input.error?.trim() || 'The post did not go out.', ...release }
   }
-  return { kind: 'not_confirmed' }
+  return input.submitted === 'accepted' ? { kind: 'not_confirmed', sent: true } : { kind: 'not_confirmed' }
 }
 
 export function capRefusal(input: {

@@ -43,6 +43,7 @@ import {
   POST_IT_MEDIA_MAKING,
   postMediaBlock,
   POST_IT_NOT_CONFIRMED,
+  POST_IT_SENT,
   POST_IT_REPLACED,
   POST_IT_SCORE_UNCHECKED,
   POST_IT_TEXT_CONFIRM_MAX_AGE_MS,
@@ -587,6 +588,23 @@ describe('post_it rules', () => {
     expect(first.content[0]?.text).not.toMatch(/uploading/i)
   })
 
+  it('ENG-2317: says Sent, not "not confirmed", when the posting service took it, and shows the real count for today', async () => {
+    const box = harness()
+    box.setPublish(async () => ({ kind: 'not_confirmed', sent: true }))
+    const preview = await box.call('post_it', { post_id: POST })
+    const approvalId = approvalIdFrom(preview)
+    const first = await box.call('post_it', { post_id: POST, confirm: true, approval_id: approvalId })
+    expect(first.content[0]?.text).toBe(POST_IT_SENT)
+    expect(POST_IT_SENT).toContain('do not post again')
+    const status = await box.call('get_post_status', { approval_id: approvalId })
+    expect(status.content[0]?.text).toBe(POST_IT_SENT)
+    expect(JSON.stringify(status.structuredContent)).toContain('"postedToday":1')
+    expect(JSON.stringify(status.structuredContent)).not.toContain('"dailyCap":0')
+    const second = await box.call('post_it', { post_id: POST, confirm: true, approval_id: approvalId })
+    expect(second.content[0]?.text).toBe(POST_IT_SENT)
+    expect(box.publishCalls()).toBe(1)
+  })
+
   it('stores a thrown publish as not confirmed and does not retry it', async () => {
     const box = harness()
     box.setPublish(async () => { throw new Error('socket reset while uploading') })
@@ -1082,6 +1100,8 @@ describe('ENG-2213 — a caption from the chat', () => {
 describe('post_it wording and widget', () => {
   it('maps vendor rows to the three allowed lines', () => {
     expect(settleVendorPost({ submitted: 'unknown' })).toEqual({ kind: 'not_confirmed' })
+    expect(settleVendorPost({ submitted: 'accepted', status: 'queued' })).toEqual({ kind: 'not_confirmed', sent: true })
+    expect(postItOutcomeLine(settleVendorPost({ submitted: 'unknown' }))).toBe(POST_IT_NOT_CONFIRMED)
     expect(settleVendorPost({ submitted: 'accepted', status: 'uploading' }).kind).toBe('not_confirmed')
     expect(settleVendorPost({ submitted: 'accepted', status: 'queued' }).kind).toBe('not_confirmed')
     expect(settleVendorPost({ submitted: 'accepted', status: 'completed', url: 'http://instagram.com/p/x' }).kind).toBe('not_confirmed')
