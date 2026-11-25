@@ -1,5 +1,5 @@
 import { productRepeatRule, productTieBreakRule } from '@/lib/content/brand-product-views'
-import { NO_PHOTO_STORY_SUBJECT_SHORT } from '@/lib/content/no-photo-picture-subject'
+import { copiedWork, showsCopyOfAWork, NO_PHOTO_STORY_SUBJECT_SHORT } from '@/lib/content/no-photo-picture-subject'
 import sharp from 'sharp'
 import { z } from 'zod'
 
@@ -177,7 +177,9 @@ false when it clearly reads as made: illustration, painting, drawing, flat graph
  * (Aurum's photoreal founders, a traveller from behind), or real-world signage (an invented logo on
  * the Bursa Malaysia building, a "GB BOND" factory sign, a phone screen of headlines), or (ENG-985
  * follow-up, Andre 3 Oct) a building, skyline, landmark or real-looking place — the Bursa building
- * with no sign on it passed. Asked in the same call as the rest of the probe: no extra call.
+ * with no sign on it passed. Asked in the same call as the rest of the probe: no extra call. ENG-2346 —
+ * a title on a made-up sleeve, cover or poster is invented writing, never the thing's own mark (production
+ * 6292ec2a slide 2: "DISCO JAZZ" on a sleeve nobody ever printed passed as one).
  */
 const PROBE_SUBJECT_LINE = `
 Also say whether that picture shows PEOPLE: true when any person, face, figure, silhouette or human
@@ -191,8 +193,9 @@ false when the place is drawn, sketched, inked or painted, even in fine detail, 
 close-up of objects on a desk or table. Judge the next two INSIDE THE PICTURE ONLY: ignore the slide's own
 headline, body copy, labels and any other lettering set on the slide around or over the picture. WRITING:
 true when the picture itself shows readable words or numbers that are not a thing's own logo, badge or
-name: a sign or billboard with words, a flag with lettering, a caption, a label or document with text, or
-a phone, laptop or other screen showing words or numbers. OWN_MARK: true when the picture has lettering or
+name: a sign or billboard with words, a flag with lettering, a caption, a label or document with text, a
+title on a record sleeve, a book or magazine cover or a film or event poster (never that thing's own mark),
+or a phone, laptop or other screen showing words or numbers. OWN_MARK: true when the picture has lettering or
 a logo and ALL of it is a product's, vehicle's or building's own real logo, badge or name, where it really
 is on that thing; false when it has none, or any other lettering.`
 
@@ -430,7 +433,12 @@ const disputedPairsReplySchema = z.object({
   pairs: z.array(z.object({ slides: z.array(z.number().int()), same: z.boolean().optional() }).passthrough()),
 }).passthrough()
 
-const insteadEntrySchema = z.object({ slide: z.number().int(), subject: z.string().max(200) }).passthrough()
+const insteadEntrySchema = z.object({
+  slide: z.number().int(),
+  subject: z.string().max(200),
+  // ENG-2346 — the work it would be a fake of; unreadable or absent is none.
+  copy_of: z.unknown().optional(),
+}).passthrough()
 
 /**
  * ENG-1822 — the deck check's lettering rule. ENG-1877 (prod, 4 Nov: a Fix-slides repaint set slide
@@ -485,11 +493,14 @@ Last, for EVERY slide in a repeat group and every unrelated slide, name ONE new 
 could show instead: ${options.thingsOnly ? INSTEAD_KIND.things : INSTEAD_KIND.any}, concrete
 enough to paint, that fits that slide's own words. Each one must differ from what every other slide's
 picture shows AND from every other new subject you name: no two slides get the same thing, or the same
-kind of thing (two kinds of paperwork, two piles of money). An empty list when no slide needs one.${options.typeCheck ? `
+kind of thing (two kinds of paperwork, two piles of money). Never a work the words name (an album, song,
+book, film, show, game, magazine issue or painting, or a real, named mural or street artwork), a copy of it, or its cover, sleeve, case or poster: painted,
+it would be a fake. "copy_of": the title of the work a subject would be a copy or a cover of, in whatever
+language; "" for anything else, its story's own places and things included. An empty list when no slide needs one.${options.typeCheck ? `
 ${TYPE_CHECK_RULE}` : ''}
 Return one compact JSON object only.`,
       images,
-      `Return exactly: {"pictures":[{"slide":slide number,"shows":"who or what, and the scene"}],"repeats":[{"slides":[slide numbers],"subject":"the shared subject in a few words"}],"unrelated":[{"slide":slide number,"picture":"what its picture shows, in a few words"}],"instead":[{"slide":slide number,"subject":"its new subject in a few words"}]${options.typeCheck ? ',"type_mismatch":[{"slide":slide number,"note":"its lettering against slide 1\'s, in a few words"}]' : ''}}`,
+      `Return exactly: {"pictures":[{"slide":slide number,"shows":"who or what, and the scene"}],"repeats":[{"slides":[slide numbers],"subject":"the shared subject in a few words"}],"unrelated":[{"slide":slide number,"picture":"what its picture shows, in a few words"}],"instead":[{"slide":slide number,"subject":"its new subject in a few words","copy_of":""}]${options.typeCheck ? ',"type_mismatch":[{"slide":slide number,"note":"its lettering against slide 1\'s, in a few words"}]' : ''}}`,
       {
         model: PICTURE_REPEATS_MODEL,
         temperature: 0,
@@ -525,7 +536,7 @@ Return one compact JSON object only.`,
     const instead = (Array.isArray(parsed.data.instead) ? parsed.data.instead : [])
       .flatMap((entry) => {
         const read = insteadEntrySchema.safeParse(entry)
-        return read.success ? [read.data] : []
+        return read.success && !(copiedWork(read.data.copy_of) && showsCopyOfAWork(read.data.subject)) ? [read.data] : []
       })
       .filter((entry, index, all) => shown.has(entry.slide) && entry.subject.trim() && all.findIndex((other) => other.slide === entry.slide) === index)
       .map((entry) => ({ position: entry.slide, subject: entry.subject.trim() }))

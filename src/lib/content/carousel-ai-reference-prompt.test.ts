@@ -1740,6 +1740,27 @@ describe('ENG-1579 (production 6ef34692, 23 Oct: six repaints side by side all d
     expect([...assignRepaintTargets({ positions: [2, 3, 4, 5, 6], suggestions, pictures: [] })]).toEqual([[6, 'a brass key']])
   })
 
+  it('ENG-2346 (production 6292ec2a: "The 1982 Disco Jazz album cover" became a made-up sleeve) — a work or its cover is no target', async () => {
+    const { assignRepaintTargets } = await import('./carousel-ai-reference-prompt')
+    const suggestions = ['The 1982 Disco Jazz album cover by Rupa Biswas Sen', 'the Salina paperback', 'a vinyl record on a turntable'].map((subject, at) => ({ position: at + 2, subject }))
+    expect([...assignRepaintTargets({ positions: [2, 3, 4], works: ['Salina'], suggestions, pictures: [] })]).toEqual([[4, 'a vinyl record on a turntable']])
+  })
+
+  it('ENG-2346 — every rule for a picture with no real photo says no made-up cover, of works only; the subject\'s own logo or name stays allowed', async () => {
+    const { noContentPictureRule } = await import('./carousel-ai-reference-prompt')
+    const { PHOTO_DESK_PHOTOGRAPHIC_CLOSING_NOTE, PHOTO_DESK_PHOTOGRAPHIC_RULE, PHOTOGRAPHIC_REPAINT_CLOSING_NOTE, PHOTOGRAPHIC_REPAINT_RULE } = await import('./carousel-photo-window')
+    const { NO_MADE_UP_ARTWORK } = await import('./no-photo-picture-subject')
+    for (const rule of [noContentPictureRule({ register: 'photographic' }), noContentPictureRule(), noContentPictureRule({ figureBan: true }), PHOTO_DESK_PHOTOGRAPHIC_RULE, PHOTOGRAPHIC_REPAINT_RULE]) {
+      expect(rule).toContain(NO_MADE_UP_ARTWORK)
+      expect(rule).toMatch(/own real logo(?:, badge)? or name/)
+    }
+    expect(NO_MADE_UP_ARTWORK).toContain('when the words name a work (an album')
+    expect(NO_MADE_UP_ARTWORK).not.toMatch(/label|blank:|no title/)
+    for (const note of [PHOTO_DESK_PHOTOGRAPHIC_CLOSING_NOTE, PHOTOGRAPHIC_REPAINT_CLOSING_NOTE, noContentPictureRule({ register: 'photographic', likenessNames: ['Rupa Biswas Sen'] })]) {
+      expect(note).toContain('no made-up cover, sleeve or poster of an album, book, film, game or magazine')
+    }
+  })
+
   it('ENG-2241 review — a suggestion with people in it is no target for a slide that may show none', async () => {
     const { assignRepaintTargets } = await import('./carousel-ai-reference-prompt')
     const suggestions = [{ position: 2, subject: "Two people's hands holding drinks" }, { position: 3, subject: "a runner's shoe print in sand" }, { position: 4, subject: 'an executive at a window' }]
