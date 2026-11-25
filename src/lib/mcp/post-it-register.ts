@@ -21,6 +21,8 @@ function widgetMeta() {
 }
 
 async function productionDeps(): Promise<PostItDeps> {
+  const { postItLocalStubEnabled, createPostItLocalStubDeps } = await import('@/lib/mcp/post-it-local-stub')
+  if (postItLocalStubEnabled()) return createPostItLocalStubDeps()
   // Loaded on a real call only. The publisher module is server-only.
   const { createServiceClient } = await import('@/lib/supabase/server')
   const { createPostItStore } = await import('@/lib/mcp/post-it-db')
@@ -115,7 +117,7 @@ export function registerPostItTools(
     'get_post_status',
     {
       title: 'Post status',
-      description: 'What happened to a post_it confirm: the live link, why it failed, that it is sent and not live yet, or that it is not confirmed. Ask again a few minutes after the confirm. Pass the approval_id. Free. Staff only. It does not post again.',
+      description: 'What happened to a post_it confirm: the live link, why it failed, that it is sent and not live yet, or that it is not confirmed. The card keeps the brand, caption, and how many posts went out today. Ask again a few minutes after the confirm. Pass the approval_id. Free. Staff only. It does not post again.',
       inputSchema: z.object({
         approval_id: z.uuid().optional(),
         post_id: postId.optional(),

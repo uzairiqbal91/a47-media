@@ -141,6 +141,8 @@ export type PostItStore = {
   channels(workspaceId: string): Promise<ChannelAccount[]>
   readyPosts(workspaceId: string): Promise<ReadyQueue>
   loadPost(workspaceId: string, postId: string): Promise<ReadyPost | null>
+  /** The post for a status card, including one that already left the ready queue. */
+  recallPost(record: Pick<ApprovalRecord, 'workspaceId' | 'targetKind' | 'targetId'>): Promise<ReadyPost | null>
   dayStats(workspaceId: string, accountId: string, now: Date): Promise<DayStats>
   instagram(workspaceId: string): Promise<{ accountId: string; handle: string } | 'missing' | 'many'>
   createApproval(input: {
@@ -635,7 +637,7 @@ async function confirmPost(
     }
   }
   const saved = await store.saveOutcome(claimed.record.id, settled, text)
-  // The claim's count is from before this post.
+  // The claim's count is from before this post. A failed confirm did not go out, so it does not count.
   const card = previewCard(post, instagram.handle, claimed.postedToday + (settled.kind === 'failed' ? 0 : 1), cap, saved.id, workspace.workspaceId, text)
   return noteResult(cardResult(text, card), workspace.line)
 }
@@ -667,19 +669,21 @@ function previewCard(
   }
 }
 
-/** ENG-2317: with the brand's real count for today. A card that said "0 of 0" read as if nothing had gone out. */
+/** ENG-2317: the brand, caption, and today's real count. A card that said "0 of 0" read as if nothing had gone out. */
 async function outcomeResult(record: ApprovalRecord, line: string | null, deps: PostItDeps): Promise<PostItToolResult> {
-  const stats = await deps.store?.dayStats(record.workspaceId, record.accountId, (deps.now ?? (() => new Date()))()).catch(() => null)
   const text = record.resultText?.trim() || POST_IT_NOT_CONFIRMED
+  const store = deps.store!
+  const post = await store.recallPost(record)
+  const stats = await store.dayStats(record.workspaceId, record.accountId, (deps.now ?? (() => new Date()))()).catch(() => null)
   const card: PostItCard = {
     mode: 'result',
-    brandName: '',
+    brandName: post?.brandName ?? '',
     handle: postItHandle(record.handle),
-    caption: '',
-    mediaUrls: [],
-    mediaKind: 'image',
-    aiScore: null,
-    scoreNote: null,
+    caption: post?.caption ?? '',
+    mediaUrls: post?.mediaUrls ?? [],
+    mediaKind: post?.mediaKind ?? 'image',
+    aiScore: post?.aiScore ?? null,
+    scoreNote: post ? postItScoreNote(post.aiScore) : null,
     postedToday: stats?.count ?? 0,
     dailyCap: stats ? deps.dailyCap ?? postItDailyCap() : 0,
     approvalId: record.id,

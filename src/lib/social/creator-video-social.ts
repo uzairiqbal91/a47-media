@@ -32,7 +32,7 @@ import {
 } from './creator-video-contract'
 
 export const CREATOR_SOCIAL_EXTERNAL_PREFIX = 'creator-video:'
-const POST_COLUMNS = 'generation_id,platform,attempt_id,status,url,error_message,submitted_at,updated_at'
+const POST_COLUMNS = 'generation_id,platform,attempt_id,status,url,error_message,provider_post_id,submitted_at,updated_at'
 const SOURCE_COLUMNS = 'id,publisher_id,status,client_workspace_id,video_url,storage_path,storage_provider,options,seedance_draft_role'
 
 export class CreatorSocialError extends Error {

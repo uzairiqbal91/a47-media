@@ -6,6 +6,7 @@
 import { STORAGE_BUCKET, parseReferenceImageUrls } from '@/lib/ai/ai-image-models'
 import { ownAiImageStoragePath } from '@/lib/ai/upload-url-guard'
 import { studioDurablePointer, studioPublicObjectUrl } from '@/lib/storage/studio-signed-playback'
+import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
 
 /** Prefer stored path when it belongs to the caller; otherwise derive from image_url. */
 export function resolveOwnAiImageDeletePath(opts: {
@@ -14,7 +15,7 @@ export function resolveOwnAiImageDeletePath(opts: {
   imageUrl: string | null | undefined
 }): string | null {
   const stored = typeof opts.storagePath === 'string' ? opts.storagePath.trim() : ''
-  if (stored.split('/')[0] === opts.userId && stored.length > opts.userId.length + 1) {
+  if (ownedStoragePath(opts.userId, stored) && stored.length > opts.userId.length + 1) {
     return stored
   }
   if (opts.imageUrl) {

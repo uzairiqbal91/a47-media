@@ -3,6 +3,7 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { normalizeOwnedReferenceVideo } from '@/lib/ai/normalize-reference-video'
 import { extendClipError } from '@/lib/power-studio/extend-graph'
+import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
 
 export const maxDuration = 120
 
@@ -35,7 +36,7 @@ export async function POST(
     return NextResponse.json({ error: 'Only a finished video can be extended.' }, { status: 409 })
   }
   const sourcePath = typeof video.storage_path === 'string' ? video.storage_path : ''
-  if (video.storage_provider !== 'supabase' || !sourcePath.startsWith(`${user.id}/`) || sourcePath.includes('..')) {
+  if (video.storage_provider !== 'supabase' || !ownedStoragePath(user.id, sourcePath)) {
     return NextResponse.json({ error: 'This video was never saved to your library, so it cannot be extended.' }, { status: 409 })
   }
 

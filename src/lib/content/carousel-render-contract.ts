@@ -76,6 +76,8 @@ export interface CarouselSlideAssetDecision {
     // in the post caption (`credit`), never on the slide.
     | 'web_search_relevant_image'
     | 'operator_upload_selected'
+    // ENG-2326 — the brand's own saved product photo, on a slide that shows its product.
+    | 'brand_product_photo'
     | 'no_eligible_real_image'
     // ENG-762 — the slide's layout has no picture box (a text card on plain background), so no
     // photo was tried and no picture generated. Not a failure; nothing to review for it.
@@ -166,6 +168,12 @@ export interface CarouselSlideAssetDecision {
    * the main photo repeats in every panel. Their pixels are `CarouselRenderSlide.extraResolvedImageUrls`.
    */
   extraPhotos?: CarouselExtraPhoto[]
+  /**
+   * ENG-2326 — the slide's picture is the brand's own saved product photo (`brand-product-pictures.ts`): which saved
+   * photo, what it shows, why this slide, and the words printed on the product. `use`: `reference` — the painter
+   * paints the product from it; `photo` — the photo itself is placed (a window, a real-photo deck, the layered page).
+   */
+  brandProduct?: { assetId: string; product: string; why: string; labelWords?: string[]; use: 'reference' | 'photo' }
 }
 
 /** ENG-1893 — one further photo of a several-panel slide (`CarouselSlideAssetDecision.extraPhotos`). */

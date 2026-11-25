@@ -18,9 +18,11 @@ import {
   AD_RETRY_FAILED_MESSAGE,
   AD_VIDEO_SLOT_GIVE_UP_MS,
   AD_VIDEO_SLOT_RETRY_MS,
+  AD_VIDEO_SLOT_WAIT_UNSAVED_MESSAGE,
   adVideoSlotGaveUpMessage,
   executeAdAutomation,
   retryWaitingAdAutomations,
+  sameWaitInstant,
   waitForVideoSlot,
 } from '@/lib/automation/run-ad'
 
@@ -30,6 +32,8 @@ const WS = '22222222-2222-4222-8222-222222222222'
 const PAYER = '33333333-3333-4333-8333-333333333333'
 const GEN = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const FIRST_TRY = '2026-11-22T09:00:05.000Z'
+/** Same instant as FIRST_TRY, the form Postgres used to return before timestamptz(3). */
+const STORED_WAIT = '2026-11-22T09:00:05.000456+00:00'
 
 const fields = {
   productUrl: 'https://shop.example/shoe',
@@ -46,6 +50,8 @@ function store(options: {
   waiting?: Record<string, unknown>[]
   claimWins?: boolean
   updateError?: boolean
+  /** Current ad_wait_started_at on the row, for the fallback read. */
+  storedWait?: string | null
   /** Rows a filtered update matches; default every update matches one row. */
   matches?: (update: Update) => boolean
 } = {}) {
@@ -79,16 +85,34 @@ function store(options: {
         return { error: null }
       },
       select: () => {
+        const filters: [string, unknown][] = []
         const chain = {
           not: () => chain,
           lte: () => chain,
+          eq: (column: string, value: unknown) => {
+            filters.push([column, value])
+            return chain
+          },
           order: async () => ({ data: options.waiting ?? [], error: null }),
+          maybeSingle: async () => ({
+            data: options.storedWait ? { ad_wait_started_at: options.storedWait } : { ad_wait_started_at: null },
+            error: null,
+          }),
         }
         return chain
       },
     }),
   }
   return { client, updates, notes }
+}
+
+function matchOwnWait(stored: string) {
+  return (update: Update) => {
+    if (update.filters.some(([column]) => column === 'ad_wait_started_at is')) return false
+    const waitEq = update.filters.find(([column]) => column === 'ad_wait_started_at')
+    if (!waitEq) return true
+    return waitEq[1] === stored
+  }
 }
 
 const run = (client: unknown, deps: Parameters<typeof executeAdAutomation>[2]) =>
@@ -206,6 +230,17 @@ describe('waitForVideoSlot', () => {
     expect(updates[1]?.filters).toEqual([['id', AUTO], ['ad_wait_started_at', FIRST_TRY]])
   })
 
+  it('keeps its own wait when the stored time is the same instant in another form', async () => {
+    const { client, updates, notes } = store({ storedWait: STORED_WAIT, matches: matchOwnWait(STORED_WAIT) })
+    const wait = await waitForVideoSlot(client as never, {
+      automationId: AUTO, ownerUserId: USER, name: 'Sole Press', claimedAt: FIRST_TRY, now: new Date('2026-11-22T09:30:00.000Z'),
+    })
+    expect(wait.waiting).toBe(true)
+    expect(notes).toHaveLength(0)
+    expect(updates.map((update) => update.filters.find(([column]) => column === 'ad_wait_started_at')?.[1]))
+      .toContain(STORED_WAIT)
+  })
+
   it('never overwrites an earlier run that is still waiting: this run is skipped and says so', async () => {
     const { client, updates, notes } = store({ matches: () => false })
     const wait = await waitForVideoSlot(client as never, {
@@ -241,6 +276,24 @@ describe('waitForVideoSlot', () => {
     })])
   })
 
+  it('gives up and still clears the wait when the stored time has leftover microseconds', async () => {
+    const { client, updates, notes } = store({ storedWait: STORED_WAIT, matches: matchOwnWait(STORED_WAIT) })
+    const wait = await waitForVideoSlot(client as never, {
+      automationId: AUTO,
+      ownerUserId: USER,
+      name: 'Sole Press',
+      claimedAt: FIRST_TRY,
+      now: new Date(new Date(FIRST_TRY).getTime() + AD_VIDEO_SLOT_GIVE_UP_MS),
+    })
+    expect(wait.waiting).toBe(false)
+    expect(wait.message).toBe(adVideoSlotGaveUpMessage(2))
+    expect(updates[0]?.payload).toEqual({ last_run_note: adVideoSlotGaveUpMessage(2) })
+    expect(updates[1]?.filters).toContainEqual(['ad_wait_started_at', FIRST_TRY])
+    expect(updates[2]?.payload).toEqual({ ad_wait_started_at: null, ad_wait_next_at: null })
+    expect(updates[2]?.filters).toContainEqual(['ad_wait_started_at', STORED_WAIT])
+    expect(notes).toHaveLength(1)
+  })
+
   it('rings at once when the wait cannot be saved, so the run is never lost quietly', async () => {
     const { client, notes } = store({ updateError: true })
     const wait = await waitForVideoSlot(client as never, {
@@ -250,8 +303,19 @@ describe('waitForVideoSlot', () => {
       claimedAt: FIRST_TRY,
       now: new Date('2026-11-22T09:01:00.000Z'),
     })
-    expect(wait.waiting).toBe(false)
-    expect(notes).toHaveLength(1)
+    expect(wait).toEqual({ waiting: false, message: AD_VIDEO_SLOT_WAIT_UNSAVED_MESSAGE })
+    expect(notes).toEqual([expect.objectContaining({
+      type: 'automation_failed',
+      message: expect.stringContaining('could not be set to wait'),
+    })])
+  })
+})
+
+describe('sameWaitInstant', () => {
+  it('treats Z, +00:00 and leftover microseconds as the same instant', () => {
+    expect(sameWaitInstant(FIRST_TRY, '2026-11-22T09:00:05+00:00')).toBe(true)
+    expect(sameWaitInstant(FIRST_TRY, STORED_WAIT)).toBe(true)
+    expect(sameWaitInstant(FIRST_TRY, '2026-11-22T10:00:05.000Z')).toBe(false)
   })
 })
 

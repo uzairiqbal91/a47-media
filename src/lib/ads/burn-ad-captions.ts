@@ -53,6 +53,7 @@ import {
 import { AI_VIDEO_BUCKET } from '@/lib/storage/studio-signed-playback'
 import { buildTosPublicUrl } from '@/lib/storage/tos-client'
 import { deleteVideoFromStorage, uploadVideoToStorage } from '@/lib/storage/upload-video'
+import { ownedStoragePath, plainStoragePath } from '@/lib/storage/owned-storage-path'
 
 const execFileAsync = promisify(execFile)
 
@@ -530,8 +531,9 @@ export type CaptionStorageTarget =
 
 function ownedCaptionPath(path: string | null | undefined): string | null {
   const trimmed = path?.trim() ?? ''
-  if (!trimmed || trimmed.includes('..') || trimmed.startsWith('/') || trimmed.includes('\\')) return null
-  return trimmed
+  if (!trimmed || trimmed.startsWith('/')) return null
+  // ENG-2367: also an encoded `%2e%2e`, which a signed or downloaded path turns back into `..`.
+  return plainStoragePath(trimmed)
 }
 
 /**
@@ -967,7 +969,7 @@ async function writeBoundedBody(
 
 async function writeSourceFile(client: SupabaseClient, row: CaptionRow, dest: string): Promise<void> {
   const path = row.storage_path?.trim() ?? ''
-  if (!path.startsWith(`${row.publisher_id}/`) || path.includes('..')) {
+  if (!ownedStoragePath(row.publisher_id, path)) {
     throw new Error('stored file is not in this account')
   }
   if (row.storage_provider === 'tos') {

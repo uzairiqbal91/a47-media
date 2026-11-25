@@ -1,7 +1,7 @@
 /**
- * The storage path check used before any read of a caller's own object.
- * `check_ad` and `resize_ad` both use this. A `.` or `..` segment, a backslash,
- * or a `%` that will not decode is refused. The first segment must be the owner.
+ * The storage path check used before any read, sign, copy or removal of a person's own object (ENG-2367).
+ * After decoding until nothing changes: an empty, `.` or `..` segment, a backslash, a control character,
+ * a `?` or `#`, or a `%` that will not decode is refused. The first segment must be the owner.
  */
 
 /** Decode until the text stops changing. A broken escape or a leftover % is not a path. */
@@ -26,10 +26,9 @@ export function plainStoragePath(storagePath: string | null | undefined): string
   if (!storagePath) return null
   const decoded = fullyDecodePath(storagePath)
   if (decoded == null) return null
-  if (decoded.includes('%') || decoded.includes('\\') || decoded.includes('\0')) return null
-  const trimmed = decoded.replace(/^\/+/, '').replace(/\/+$/, '')
-  if (!trimmed) return null
-  const segments = trimmed.split('/')
+  // A query, a fragment or a control character would end or change the path once it is in a URL (ENG-2367).
+  if (/[%\\?#\u0000-\u001f\u007f]/.test(decoded)) return null
+  const segments = decoded.split('/')
   if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) return null
   return segments.join('/')
 }

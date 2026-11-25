@@ -21,6 +21,8 @@ import {
   mediaFromOutput,
   postItContentVersion,
   postItRenderKey,
+  postItAttemptStatus,
+  postItOutcomeChanged,
   postItOutcomeLine,
   providerLinkExpired,
   readyQueueSummary,
@@ -35,6 +37,7 @@ import {
 } from '@/lib/mcp/post-it-policy'
 import { handOffOwnedVideo } from '@/lib/storage/kick-owned-video'
 import { reuploadRetryOpen } from '@/lib/storage/reupload-claim'
+import { namesForeignObject } from '@/lib/storage/owned-media-url'
 
 const MISSING = new Set(['42P01', '42883', 'PGRST202', 'PGRST205', 'PGRST204'])
 const WAITING = ['draft', 'pending_review']
@@ -426,7 +429,7 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
     for (;;) {
       const { data, error } = await service
         .from('ai_video_generations')
-        .select('id, created_at, video_url, provider_video_url, options, reupload_status, completed_at')
+        .select('id, publisher_id, created_at, video_url, provider_video_url, options, reupload_status, completed_at')
         .eq('client_workspace_id', workspaceId)
         .eq('status', 'completed')
         .order('created_at', { ascending: false })
@@ -479,7 +482,9 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
       ) {
         void handOffOwnedVideo(id)
       }
-      const mediaUrls = source ? [source] : []
+      // ENG-2367: the row's address is its maker's to edit; a file of somebody else is never posted.
+      const foreign = typeof row.publisher_id === 'string' && namesForeignObject(source, row.publisher_id)
+      const mediaUrls = source && !foreign ? [source] : []
       const caption = captions.get(id) ?? ''
       posts.push({
         id,
@@ -497,7 +502,7 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
   }
 
   async function writeOutcome(id: string, settled: PostItSettle, text: string): Promise<ApprovalRecord> {
-    const status: ApprovalRecord['attemptStatus'] = settled.kind
+    const status = postItAttemptStatus(settled)
     const { data, error } = await service
       .from('post_it_approvals')
       .update({
@@ -605,6 +610,81 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
     return count ?? 0
   }
 
+  async function recallOutput(workspaceId: string, id: string): Promise<ReadyPost | null> {
+    const { data, error } = await service
+      .from('content_outputs')
+      .select('id, created_at, content, carousel_copy, generated_image_urls, video_url, hero_image, guideline_verdict')
+      .eq('id', id)
+      .eq('client_workspace_id', workspaceId)
+      .maybeSingle()
+    if (error) throw new Error(error.message)
+    if (!data) return null
+    const row = data as Record<string, unknown>
+    const name = await brandName(workspaceId)
+    const media = mediaFromOutput({
+      generatedImageUrls: row.generated_image_urls,
+      videoUrl: row.video_url,
+      heroImage: row.hero_image,
+    })
+    const source = mirroredAdGenerationId(row.content)
+    const caption = source
+      ? ((await adPostCaptions(service, [{ id: source, options: null }])).get(source) ?? '')
+      : extractCaption(await withSlideshowCarouselCaption(service, {
+        content: row.content,
+        carousel_copy: row.carousel_copy,
+        client_workspace_id: workspaceId,
+      } as ContentOutputDetails & { client_workspace_id: string }))
+    return {
+      id,
+      kind: 'content_output',
+      brandName: name,
+      caption,
+      mediaUrls: media.urls,
+      mediaKind: media.kind,
+      aiScore: scoreFromCheckPayload(row.guideline_verdict),
+      createdAt: typeof row.created_at === 'string' ? row.created_at : new Date(0).toISOString(),
+      ...(source ? { captionFromAd: true as const } : {}),
+      version: postItContentVersion({ kind: 'content_output', id, caption, mediaUrls: media.urls }),
+    }
+  }
+
+  async function recallAd(workspaceId: string, id: string): Promise<ReadyPost | null> {
+    const { data, error } = await service
+      .from('ai_video_generations')
+      .select('id, created_at, video_url, provider_video_url, options')
+      .eq('id', id)
+      .eq('client_workspace_id', workspaceId)
+      .maybeSingle()
+    if (error) throw new Error(error.message)
+    if (!data) return null
+    const row = data as Record<string, unknown>
+    const name = await brandName(workspaceId)
+    const providerUrl = typeof row.provider_video_url === 'string' ? row.provider_video_url.trim() : ''
+    const videoUrl = typeof row.video_url === 'string' ? row.video_url.trim() : ''
+    const source = videoUrl || providerUrl
+    const captions = await adPostCaptions(service, [{ id, options: row.options }])
+    const { data: check, error: checkError } = await service
+      .from('ad_auto_checks')
+      .select('result')
+      .eq('generation_id', id)
+      .limit(1)
+      .maybeSingle()
+    if (checkError && !missingTable(checkError)) throw new Error(checkError.message)
+    const caption = captions.get(id) ?? ''
+    const mediaUrls = source ? [source] : []
+    return {
+      id,
+      kind: 'ad_video',
+      brandName: name,
+      caption,
+      mediaUrls,
+      mediaKind: 'video',
+      aiScore: checkError || !check ? null : scoreFromCheckPayload((check as { result?: unknown }).result),
+      createdAt: typeof row.created_at === 'string' ? row.created_at : new Date(0).toISOString(),
+      version: postItContentVersion({ kind: 'ad_video', id, caption, mediaUrls }),
+    }
+  }
+
   return {
     async channels(workspaceId) {
       const { data, error } = await service
@@ -653,6 +733,12 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
     },
     async loadPost(workspaceId, postId) {
       return await loadKind(workspaceId, postId, 'content_output') ?? await loadKind(workspaceId, postId, 'ad_video')
+    },
+    async recallPost(record) {
+      if (record.targetKind === 'content_output') return recallOutput(record.workspaceId, record.targetId)
+      if (record.targetKind === 'ad_video') return recallAd(record.workspaceId, record.targetId)
+      const _exhaustive: never = record.targetKind
+      return _exhaustive
     },
     async dayStats(workspaceId, accountId, now) {
       const zone = await resolveAutomationTimezone(service, workspaceId, undefined)
@@ -776,9 +862,7 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
     },
     async refresh(record) {
       const settled = await readVendor(service, record)
-      if (!settled) return record
-      if (settled.kind === 'not_confirmed') return record
-      if (settled.kind === record.attemptStatus && (settled.kind !== 'live' || record.liveUrl)) return record
+      if (!settled || !postItOutcomeChanged(record, settled)) return record
       return writeOutcome(record.id, settled, postItOutcomeLine(settled))
     },
     async skip(input) {
@@ -794,11 +878,15 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
   }
 }
 
+function providerId(value: unknown): boolean {
+  return typeof value === 'string' && value.length > 0
+}
+
 async function readVendor(service: SupabaseClient, record: ApprovalRecord): Promise<PostItSettle | null> {
   if (record.targetKind === 'content_output') {
     const { data, error } = await service
       .from('content_output_posts')
-      .select('status, url, error_message')
+      .select('status, url, error_message, external_id')
       .eq('content_output_id', record.targetId)
       .eq('platform', 'instagram')
       .order('created_at', { ascending: false })
@@ -806,12 +894,18 @@ async function readVendor(service: SupabaseClient, record: ApprovalRecord): Prom
       .maybeSingle()
     if (error) throw new Error(error.message)
     if (!data) return null
-    const row = data as { status?: string; url?: string | null; error_message?: string | null }
-    return settleVendorPost({ submitted: 'accepted', status: row.status, url: row.url, error: row.error_message })
+    const row = data as { status?: string; url?: string | null; error_message?: string | null; external_id?: string | null }
+    return settleVendorPost({
+      submitted: 'accepted',
+      status: row.status,
+      url: row.url,
+      error: row.error_message,
+      handedOver: providerId(row.external_id),
+    })
   }
   const { data, error } = await service
     .from('creator_video_social_posts')
-    .select('status, url, error_message')
+    .select('status, url, error_message, provider_post_id')
     .eq('generation_id', record.targetId)
     .eq('platform', 'instagram')
     .order('submitted_at', { ascending: false })
@@ -819,6 +913,12 @@ async function readVendor(service: SupabaseClient, record: ApprovalRecord): Prom
     .maybeSingle()
   if (error) throw new Error(error.message)
   if (!data) return null
-  const row = data as { status?: string; url?: string | null; error_message?: string | null }
-  return settleVendorPost({ submitted: 'accepted', status: row.status, url: row.url, error: row.error_message })
+  const row = data as { status?: string; url?: string | null; error_message?: string | null; provider_post_id?: string | null }
+  return settleVendorPost({
+    submitted: 'accepted',
+    status: row.status,
+    url: row.url,
+    error: row.error_message,
+    handedOver: providerId(row.provider_post_id),
+  })
 }

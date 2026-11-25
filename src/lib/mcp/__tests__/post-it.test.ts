@@ -52,6 +52,8 @@ import {
   postItContentVersion,
   postItRenderKey,
   postItDailyCap,
+  postItAttemptStatus,
+  postItOutcomeChanged,
   postItOutcomeLine,
   postItPreviewText,
   textHostPreviewFailure,
@@ -60,6 +62,7 @@ import {
   readyQueueSummary,
   settleVendorPost,
   zonedDayStartIso,
+  type PostItSettle,
 } from '@/lib/mcp/post-it-policy'
 import { deriveFeedRenderState } from '@/lib/content/feed-image-status'
 import { preparePostMedia } from '@/lib/mcp/post-it-media'
@@ -113,6 +116,7 @@ function harness(options?: { role?: 'staff' | 'b2c'; cap?: number; pickWorkspace
   let captionRules: CaptionRules = NO_CAPTION_RULES
   let saveCaptionResult: CaptionSave = 'saved'
   const savedCaptions: Array<{ postId: string; caption: string }> = []
+  let vendorSettle: PostItSettle | null = null
   let prepareImpl: (post: ReadyPost) => Promise<PreparedMedia> = async (post) => ({
     ok: true,
     displayUrls: post.mediaUrls,
@@ -151,6 +155,10 @@ function harness(options?: { role?: 'staff' | 'b2c'; cap?: number; pickWorkspace
     },
     async loadPost(_workspaceId, postId) {
       const post = posts.find((row) => row.id === postId && !skipped.has(`${row.kind}:${row.id}`))
+      return post ? { ...post } : null
+    },
+    async recallPost(record) {
+      const post = posts.find((row) => row.id === record.targetId && row.kind === record.targetKind)
       return post ? { ...post } : null
     },
     async dayStats(workspaceId, accountId, now) {
@@ -259,7 +267,7 @@ function harness(options?: { role?: 'staff' | 'b2c'; cap?: number; pickWorkspace
     async saveOutcome(id, settled, text) {
       const row = approvals.get(id)
       if (!row) throw new Error('missing approval')
-      row.attemptStatus = settled.kind
+      row.attemptStatus = postItAttemptStatus(settled)
       row.resultText = text
       row.liveUrl = settled.kind === 'live' ? settled.url : null
       return { ...row }
@@ -271,8 +279,12 @@ function harness(options?: { role?: 'staff' | 'b2c'; cap?: number; pickWorkspace
       return last ? { ...last } : null
     },
     async refresh(record) {
-      const row = approvals.get(record.id)
-      return row ? { ...row } : { ...record }
+      const row = approvals.get(record.id) ?? record
+      if (!vendorSettle || !postItOutcomeChanged(row, vendorSettle)) return { ...row }
+      row.attemptStatus = postItAttemptStatus(vendorSettle)
+      row.resultText = postItOutcomeLine(vendorSettle)
+      row.liveUrl = vendorSettle.kind === 'live' ? vendorSettle.url : null
+      return { ...row }
     },
     async skip(input) {
       skipped.add(`${input.post.kind}:${input.post.id}`)
@@ -340,6 +352,7 @@ function harness(options?: { role?: 'staff' | 'b2c'; cap?: number; pickWorkspace
     },
     publishCalls: () => publishCalls,
     setPublish(fn: PostItPublisher['publish']) { publishImpl = fn },
+    setVendor(next: PostItSettle | null) { vendorSettle = next },
     setPrepare(fn: (post: ReadyPost) => Promise<PreparedMedia>) { prepareImpl = fn },
     setQueueLine(line: string) { queueLine = line },
     setNow(next: Date) { now = next },
@@ -923,6 +936,12 @@ describe('post_it rules', () => {
     await box.call('post_it', { post_id: POST, confirm: true, approval_id: approvalId })
     const status = await box.call('get_post_status', { approval_id: approvalId })
     expect(status.content[0]?.text).toBe('https://www.instagram.com/p/live1')
+    expect(status.structuredContent).toMatchObject({
+      brandName: 'North Tea',
+      caption: 'A quiet cup.',
+      postedToday: 1,
+      dailyCap: 3,
+    })
     expect(box.publishCalls()).toBe(1)
 
     const skipEmpty = await box.call('skip_post', { post_id: POST })
@@ -933,6 +952,157 @@ describe('post_it rules', () => {
     expect(skipped.content[0]?.text).toBe('Skipped. It is off the queue. Reason: Wrong product')
     const after = await box.call('list_ready_posts')
     expect(after.content[0]?.text).toBe('No drafts are waiting. Nothing was posted.')
+    const still = await box.call('get_post_status', { approval_id: approvalId })
+    expect(still.content[0]?.text).toBe('https://www.instagram.com/p/live1')
+    expect(still.structuredContent).toMatchObject({ brandName: 'North Tea', caption: 'A quiet cup.', dailyCap: 3 })
+  })
+
+  it('keeps a sent post from posting twice, then shows the link with the brand and the cap', async () => {
+    const box = harness()
+    box.setStats({ count: 1, lastAt: '2026-11-18T08:00:00.000Z' })
+    box.setPublish(async () => settleVendorPost({ submitted: 'accepted', status: 'uploading', handedOver: true }))
+    const preview = await box.call('post_it', { post_id: POST })
+    expect(preview.content[0]?.text).toContain('Today: 1 of 3')
+    const approvalId = approvalIdFrom(preview)
+    const confirmed = await box.call('post_it', { post_id: POST, confirm: true, approval_id: approvalId })
+    expect(confirmed.content[0]?.text).toBe(POST_IT_SENT)
+    expect(confirmed.structuredContent).toMatchObject({
+      brandName: 'North Tea',
+      caption: 'A quiet cup.',
+      postedToday: 2,
+      dailyCap: 3,
+    })
+    const again = await box.call('post_it', { post_id: POST, confirm: true, approval_id: approvalId })
+    expect(again.content[0]?.text).toBe(POST_IT_SENT)
+    expect(box.publishCalls()).toBe(1)
+    const waiting = await box.call('get_post_status', { approval_id: approvalId })
+    expect(waiting.structuredContent).toMatchObject({
+      brandName: 'North Tea',
+      caption: 'A quiet cup.',
+      postedToday: 2,
+      dailyCap: 3,
+      resultText: POST_IT_SENT,
+    })
+    box.setVendor(settleVendorPost({
+      submitted: 'accepted',
+      status: 'completed',
+      url: 'https://www.instagram.com/reel/live',
+      handedOver: true,
+    }))
+    const live = await box.call('get_post_status', { approval_id: approvalId })
+    expect(live.content[0]?.text).toBe('https://www.instagram.com/reel/live')
+    expect(live.structuredContent).toMatchObject({
+      brandName: 'North Tea',
+      caption: 'A quiet cup.',
+      postedToday: 2,
+      dailyCap: 3,
+    })
+    const second = await box.call('post_it', { post_id: POST, confirm: true, approval_id: approvalId })
+    expect(second.content[0]?.text).toBe('https://www.instagram.com/reel/live')
+    expect(box.publishCalls()).toBe(1)
+  })
+
+  it('posts a reel, a single image, and a 4:5 carousel once each, with the cap and the gap still in force', async () => {
+    const shapes: Array<{ label: string; post: ReadyPost; url: string }> = [
+      {
+        label: 'reel',
+        post: makePost({
+          id: POST,
+          kind: 'ad_video',
+          brandName: 'Slow Green',
+          caption: 'One reel.',
+          mediaKind: 'video',
+          mediaUrls: ['https://cdn.example.com/reel.mp4'],
+        }),
+        url: 'https://www.instagram.com/reel/one',
+      },
+      {
+        label: 'image',
+        post: makePost({
+          id: POST,
+          kind: 'content_output',
+          brandName: 'Low Light',
+          caption: 'One image.',
+          mediaKind: 'image',
+          mediaUrls: ['https://cdn.example.com/frame.jpg'],
+        }),
+        url: 'https://www.instagram.com/p/two',
+      },
+      {
+        label: 'carousel',
+        post: makePost({
+          id: POST,
+          kind: 'content_output',
+          brandName: 'Vale Loom',
+          caption: 'Four slides.',
+          mediaKind: 'image',
+          mediaUrls: [1, 2, 3, 4].map((n) => `https://cdn.example.com/slide-${n}.jpg`),
+          picturesAlreadyFeedFrame: true,
+        }),
+        url: 'https://www.instagram.com/p/four',
+      },
+    ]
+    for (const shape of shapes) {
+      const box = harness()
+      box.setPosts([shape.post])
+      box.setPublish(async () => ({ kind: 'live', url: shape.url }))
+      const preview = await box.call('post_it', { post_id: shape.post.id })
+      expect(preview.content[0]?.text).toContain(shape.post.brandName)
+      expect(preview.content[0]?.text).toContain('Today: 0 of 3')
+      if (shape.label === 'carousel') {
+        expect(preview.content[0]?.text).toContain('Carousel, 4 slides')
+        expect(preview.content[0]?.text).not.toContain('cropped to 4:5')
+      }
+      if (shape.label === 'reel') expect(preview.content[0]?.text).toContain('1 video')
+      if (shape.label === 'image') {
+        expect(preview.content[0]?.text).toContain('1 image')
+        expect(preview.content[0]?.text).toContain('cropped to 4:5')
+      }
+      const approvalId = approvalIdFrom(preview)
+      const confirmed = await box.call('post_it', { post_id: shape.post.id, confirm: true, approval_id: approvalId })
+      expect(confirmed.content[0]?.text).toBe(shape.url)
+      const status = await box.call('get_post_status', { approval_id: approvalId })
+      expect(status.content[0]?.text).toBe(shape.url)
+      expect(status.structuredContent).toMatchObject({
+        brandName: shape.post.brandName,
+        caption: shape.post.caption,
+        postedToday: 1,
+        dailyCap: 3,
+      })
+      const again = await box.call('post_it', { post_id: shape.post.id, confirm: true, approval_id: approvalId })
+      expect(again.content[0]?.text).toBe(shape.url)
+      expect(box.publishCalls()).toBe(1)
+
+      const next = harness()
+      next.setPosts([shape.post, makePost({ id: POST_B, caption: 'Too soon.' })])
+      next.setPublish(async () => ({ kind: 'live', url: 'https://www.instagram.com/p/second' }))
+      const first = await next.call('post_it', { post_id: shape.post.id })
+      await next.call('post_it', { post_id: shape.post.id, confirm: true, approval_id: approvalIdFrom(first) })
+      const secondPreview = await next.call('post_it', { post_id: POST_B })
+      const gap = await next.call('post_it', { post_id: POST_B, confirm: true, approval_id: approvalIdFrom(secondPreview) })
+      expect(gap.content[0]?.text).toContain('3 hours apart')
+      expect(next.publishCalls()).toBe(1)
+    }
+
+    const capped = harness()
+    capped.setStats({ count: 3, lastAt: '2026-11-18T08:00:00.000Z' })
+    capped.setPublish(async () => ({ kind: 'live', url: 'https://www.instagram.com/p/over' }))
+    const preview = await capped.call('post_it', { post_id: POST })
+    const blocked = await capped.call('post_it', { post_id: POST, confirm: true, approval_id: approvalIdFrom(preview) })
+    expect(blocked.content[0]?.text).toContain('The cap is 3.')
+    expect(capped.publishCalls()).toBe(0)
+
+    const missing = harness()
+    const unknown = await missing.call('post_it', { post_id: POST, confirm: true, approval_id: POST })
+    expect(unknown.content[0]?.text).toContain('That preview was not found.')
+    const expiredBox = harness()
+    const issued = await expiredBox.call('post_it', { post_id: POST })
+    const row = expiredBox.approvals.get(approvalIdFrom(issued))
+    if (!row) throw new Error('missing approval')
+    row.expiresAt = '2020-01-01T00:00:00.000Z'
+    const expired = await expiredBox.call('post_it', { post_id: POST, confirm: true, approval_id: row.id })
+    expect(expired.content[0]?.text).toContain('This preview expired.')
+    expect(expiredBox.publishCalls()).toBe(0)
   })
 
   it('lists channel health', async () => {
@@ -1107,6 +1277,8 @@ describe('post_it wording and widget', () => {
     expect(postItOutcomeLine(settleVendorPost({ submitted: 'unknown' }))).toBe(POST_IT_NOT_CONFIRMED)
     expect(settleVendorPost({ submitted: 'accepted', status: 'uploading' }).kind).toBe('not_confirmed')
     expect(settleVendorPost({ submitted: 'accepted', status: 'queued' }).kind).toBe('not_confirmed')
+    expect(postItOutcomeLine(settleVendorPost({ submitted: 'accepted', status: 'uploading', handedOver: true }))).toBe(POST_IT_SENT)
+    expect(postItAttemptStatus(settleVendorPost({ submitted: 'accepted', status: 'uploading', handedOver: true }))).toBe('not_confirmed')
     expect(settleVendorPost({ submitted: 'accepted', status: 'completed', url: 'http://instagram.com/p/x' }).kind).toBe('not_confirmed')
     expect(postItOutcomeLine(settleVendorPost({
       submitted: 'accepted',

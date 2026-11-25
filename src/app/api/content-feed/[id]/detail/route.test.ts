@@ -419,8 +419,13 @@ describe('the video link (ENG-691: ai_videos is private)', () => {
   const PUBLIC = 'https://proj.supabase.co/storage/v1/object/public/ai_videos/owner-1/reel.mp4'
 
   it('hands the viewer a signed link for an ai_videos video', async () => {
-    row = baseRow({ video_url: PUBLIC })
+    row = baseRow({ video_url: PUBLIC, runs: { ...(baseRow().runs as Record<string, unknown>), publisher_id: 'owner-1' } })
     expect((await payload()).videoUrl).toBe('https://signed/owner-1/reel.mp4?token=t')
+  })
+
+  it('ENG-2367 — leaves a link to anyone else\'s file as stored', async () => {
+    row = baseRow({ video_url: PUBLIC.replace('owner-1', 'owner-2'), runs: { ...(baseRow().runs as Record<string, unknown>), publisher_id: 'owner-1' } })
+    expect((await payload()).videoUrl).toBe(PUBLIC.replace('owner-1', 'owner-2'))
   })
 
   it('passes a link outside ai_videos, or one that could not be signed, through unchanged', async () => {

@@ -44,6 +44,7 @@ import { checkAd, checkAdInputSchema } from '@/lib/mcp/check-ad'
 import { registerListWorkspaces } from '@/lib/mcp/account-workspaces'
 import { registerAutomationTools } from '@/lib/mcp/automation-tools'
 import { registerPostItTools } from '@/lib/mcp/post-it-register'
+import { postItLocalStubAuth, postItLocalStubEnabled, postItLocalStubPublishCount } from '@/lib/mcp/post-it-local-stub'
 import { registerDeskTools } from '@/lib/mcp/desk-tools'
 import { resizeAd, resizeAdInputSchema } from '@/lib/mcp/resize-ad'
 import { registerMediaGallery } from '@/lib/mcp/gallery/register'
@@ -857,6 +858,8 @@ async function readMedia(read: Promise<MediaLinkResult>, ctx: ToolCtx) {
 }
 
 async function verifyToken(req: Request, bearerToken?: string): Promise<AuthInfo | undefined> {
+  const local = await postItLocalStubAuth(req, bearerToken)
+  if (local) return local
   if (!bearerToken) return undefined
   if (jwtLooksLike(bearerToken)) {
     const oauth = await verifyMcpOAuthAccessToken(bearerToken, requestOrigin(req))
@@ -948,7 +951,8 @@ async function refuseDisallowedToolCall(req: Request): Promise<Response | null> 
       const auth = await verifyToken(req, token)
       if (!auth) return null
       publisherId = publisherIdFromAuth(auth)
-      if (publisherId) actor = await mcpToolActorForPublisher(publisherId)
+      if (publisherId && await postItLocalStubAuth(req, token)) actor = { role: 'staff' }
+      else if (publisherId) actor = await mcpToolActorForPublisher(publisherId)
     }
     if (!publisherId || !actor) {
       return mcpToolRefusalResponse(call.id, call.name, req.headers.get('accept'))
@@ -998,7 +1002,11 @@ async function mcpRoute(req: Request): Promise<Response> {
   if (stepUp) return stepUp
   const refused = await refuseDisallowedToolCall(req)
   if (refused) return refused
-  return advertiseConnectorScopes(await filterListedTools(req, await authHandler(req)))
+  const response = advertiseConnectorScopes(await filterListedTools(req, await authHandler(req)))
+  if (!postItLocalStubEnabled()) return response
+  const headers = new Headers(response.headers)
+  headers.set('x-post-it-stub-publishes', String(postItLocalStubPublishCount()))
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
 }
 
 export { mcpRoute as GET, mcpRoute as POST }

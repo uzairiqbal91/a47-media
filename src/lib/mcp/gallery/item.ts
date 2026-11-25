@@ -12,10 +12,13 @@ import { storeReachableProviderVideos } from '@/lib/mcp/gallery/store-video'
 import { createServiceClient } from '@/lib/supabase/server'
 import { studioUrlForVendorFetch } from '@/lib/storage/studio-signed-playback'
 import type { MediaType } from '@/lib/media-library/types'
+import { namesForeignObject } from '@/lib/storage/owned-media-url'
 
 type ServiceClient = Awaited<ReturnType<typeof createServiceClient>>
 
-async function openable(url: string): Promise<string> {
+/** ENG-2367: `url` comes from a row its owner can edit; a file of somebody else is never signed. */
+async function openable(url: string, ownerId: string): Promise<string> {
+  if (namesForeignObject(url, ownerId)) return url
   try {
     return await studioUrlForVendorFetch(url)
   } catch {
@@ -49,7 +52,7 @@ async function loadImage(supabase: ServiceClient, publisherId: string, id: strin
     type: 'image',
     status: data.status,
     title: titleFrom(data.prompt, 'Image'),
-    ...(raw ? { src: await openable(raw) } : {}),
+    ...(raw ? { src: await openable(raw, publisherId) } : {}),
     ...(isGenerationStuck({ kind: 'image', status: data.status, createdAt: data.created_at }) ? { stuck: true } : {}),
   })
 }
@@ -84,8 +87,8 @@ async function loadVideo(supabase: ServiceClient, publisherId: string, id: strin
     type: 'video',
     status: row.status,
     title: titleFrom(row.prompt, 'Video'),
-    ...(clip ? { src: await openable(clip) } : {}),
-    ...(poster ? { poster: await openable(poster) } : {}),
+    ...(clip ? { src: await openable(clip, publisherId) } : {}),
+    ...(poster ? { poster: await openable(poster, publisherId) } : {}),
     ...(isGenerationStuck({
       kind: 'video',
       status: row.status,
@@ -112,7 +115,7 @@ async function loadVoice(supabase: ServiceClient, publisherId: string, id: strin
     type: 'voice',
     status: data.status,
     title: titleFrom(data.input_text, 'Voice'),
-    ...(raw ? { src: await openable(raw) } : {}),
+    ...(raw ? { src: await openable(raw, publisherId) } : {}),
     ...(isGenerationStuck({
       kind: 'voice',
       status: data.status,

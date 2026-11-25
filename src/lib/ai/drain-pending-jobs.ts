@@ -40,6 +40,8 @@ import { higgsfieldCustomerCallbackUrl, submitHiggsfieldSeedanceFace } from '@/l
 import { ownAiVideoStoragePath } from '@/lib/ai/upload-url-guard'
 import { HiggsfieldError, isAmbiguousSubmitFailure } from '@/lib/studio/higgsfield-client'
 import { hasGoogleNonterminalJobs, hasPendingUnsubmittedJobs } from '@/lib/ai/video-generation-idle'
+import { foreignObjectIn } from '@/lib/storage/owned-media-url'
+import { refuseForeignFileRow } from '@/lib/ai/refuse-foreign-file-row'
 
 export interface DrainResult {
   submitted: number
@@ -299,6 +301,14 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
     if (!rowProvider || !(DRAINED_PROVIDERS as readonly string[]).includes(rowProvider)) {
       console.error(`[drain] Invalid or missing provider '${rowProvider}' for job ${row.id}, skipping`)
       result.skipped++
+      continue
+    }
+
+    // ENG-2367: the row's options are its owner's to edit, and the submit signs every file they name. A file of
+    // somebody else is never sent.
+    if (foreignObjectIn(row.options, row.publisher_id)) {
+      if (await refuseForeignFileRow(client, row)) result.failed++
+      else result.skipped++
       continue
     }
 

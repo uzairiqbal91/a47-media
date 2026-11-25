@@ -48,7 +48,7 @@ const CAROUSEL = {
   content_class: 'factual', content: {}, language: 'en',
 }
 const REEL = {
-  id: 'reel-1', review_status: 'pending_review', video_url: 'https://p.supabase.co/storage/v1/object/public/ai_videos/o/r.mp4', video_status: 'completed',
+  id: 'reel-1', run_id: 'run-r', review_status: 'pending_review', video_url: 'https://p.supabase.co/storage/v1/object/public/ai_videos/o/r.mp4', video_status: 'completed',
   content: { kind: 'clip_reel', headline: 'Garden reopens', text: 'The garden is back.\n\n🎥 @dxbgarden on Instagram', footage: { source_post_url: 'https://instagram.com/p/x', owner_handle: 'dxbgarden', platform: 'instagram' } },
 }
 
@@ -60,6 +60,8 @@ function service() {
       chain.select = () => chain
       chain.eq = (col: string, value: string) => { if (col === 'id') id = value; return chain }
       chain.maybeSingle = async () => ({ data: table === 'content_render_variants' ? m.variant : m.rows[id] ?? null, error: null })
+      // ENG-2367: the reel's run, whose publisher's folder its video must be in.
+      chain.in = () => Promise.resolve({ data: table === 'runs' ? [{ id: 'run-r', publisher_id: 'o' }] : [], error: null })
       chain.neq = () => chain
       chain.order = () => chain
       chain.limit = () => chain
