@@ -1301,7 +1301,7 @@ describe('ENG-2385 — titles and long Gulf names stay one person', () => {
   })[0]
   const placed = (slide: ReturnType<typeof gulf>, reading: string, page: string) =>
     evaluateCarouselSubjectGate({ requirement: slide, candidateId: 'c', analysis: { entities: [reading], subjects: [], depictsIdentifiablePeople: true, prominentPeople: 1 }, score: { entityMatch: 0.95, sameEvent: false } }).passed
-    && pageAndReadingName(slide, slide.identityEntities[0], page, [reading]).confirmed
+    && pageAndReadingName(slide, slide.identityEntities![0], page, [reading]).confirmed
 
   it('an ordinary slide\'s whole name is matched by the names it was held to before, and by nothing more', () => {
     const hamdan = 'Hamdan bin Mohammed bin Rashid Al Maktoum'

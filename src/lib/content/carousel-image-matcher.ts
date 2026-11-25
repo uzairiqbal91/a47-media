@@ -344,7 +344,8 @@ function namedPortraitRule(positions: number[]): string {
   take it for, the occurrence itself: them playing, performing, racing, holding a prize or a medal, on a stage or a
   podium, greeting or meeting anyone, at an accident, a court or a protest. 0 for anyone else, a relative or another
   person of the same or a similar name included, and when you are not sure who it is. It is a separate field: score
-  every other field exactly as if it were not asked.`
+  every other field exactly as if it were not asked. Judge same_event first, on its own: a close-up of the
+  person at the occurrence keeps the same_event it would have had, however much it looks like a portrait.`
 }
 
 /**
