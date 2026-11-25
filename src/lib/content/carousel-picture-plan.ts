@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { callOpenRouterWithFinishReason, GEMINI_FLASH_MODEL, parseAIResponse } from '@/lib/ai/openrouter'
 import { PRODUCT_VIEW_PLAN_RULES, productViewFrom, type ProductViewSlide } from '@/lib/content/brand-product-views'
-import { subjectIsWriting, subjectShowsPeople } from '@/lib/content/no-photo-picture-subject'
+import { subjectIsMadeUpArtwork, subjectIsWriting, subjectShowsPeople } from '@/lib/content/no-photo-picture-subject'
 import type { CostAttribution } from '@/lib/ai/usage-meter'
 
 /**
@@ -40,6 +40,7 @@ ON THE STORY, always: the thing is one the slide's own words name or plainly imp
 - Never a metaphor or stand-in: no weighing scale for "lighter", no lock or fingerprint for "check your account", no hourglass for "soon".
 - Never an unrelated prop to fill the space: no pen, notebook, clock, watch, key, plant, lamp, mug, laptop, calculator, wallet or piggy bank the story does not name.
 - An app, an account or a message on a phone: the phone itself, its glass blank, unless another slide shows a phone; then the thing the app is for.
+- An album, song, book, film, show, game, magazine or artwork: never its cover, sleeve, poster, box or front, nor the artwork itself (painted, it would be a fake of the real one). Something plain of its kind or of its story, with nothing on it: a record with no sleeve, a games console, empty cinema seats, or a place or object the words name.
 - A date, a figure or a rule with nothing to picture: the thing, place or part of the story that it is about.
 - A CLOSING SLIDE (follow, save, share, a question to the reader): one more of the story's or the brand's own things that no slide shows yet (a part, a material, a place the slides name). Its own thing only, never what a reader carries or uses (a wallet, a phone, a bag); with none left, an empty subject.
 - A BRAND OR PRODUCT DECK (it presents, reviews or sells one company's product, rather than report news): never another company's product, brand or logo, named to compare or not. Picture the deck's own product, the part of it the words compare, or a plain unbranded material or place. Put that product under "own" and every other company's brand and product name in its words under "rivals"; "own": "" and [] for a news report.
@@ -245,12 +246,13 @@ export async function planCarouselPictures(params: {
       ...(reply.own?.trim() ? rivalNameWords(reply.rivals ?? [], own, params.slides) : []),
       ...rivalNameWords(brandDeckCompanies(params), [...own, ...front], params.slides),
     ])]
-    /** Never painted: writing, people, a rival's product, or a main thing another slide has. */
+    /** Never painted: writing, a made-up cover or artwork (never the deck's own product), people, a rival's product, or a main thing another slide has. */
     const showsPeople = (position: number, subject: string) => {
       const verdict = subjectShowsPeople(subject, params.people)
       return verdict === 'yes' || (verdict === 'maybe' && Boolean(params.figureBan?.includes(position)))
     }
     const unusable = (position: number, entry: Entry, others: ReadonlyMap<number, Entry>) => subjectIsWriting(entry.subject) || showsPeople(position, entry.subject)
+      || (!products.has(position) && subjectIsMadeUpArtwork(entry.subject))
       || namesRival(entry.subject, rivals)
       || (products.has(position)
         ? [...others].some(([other, view]) => products.has(other) && sameMainThing(view.surface, entry.surface))
@@ -267,7 +269,7 @@ export async function planCarouselPictures(params: {
       const keep = [...usable].map(([position, entry]) => ({ position, shows: entry.subject }))
       const tried = clashing.flatMap((position) => (planned.has(position) ? [`slide ${position}: ${planned.get(position)!.subject}`] : [])).join('; ')
       const productNote = products.size > 0 ? ' (a product slide: share another one\'s surface, or ask for a side or part of the product its photo does not show)' : ''
-      const again = await ask(`${promptFor(clashing, [...params.shown, ...keep])}\nThese share another slide's main thing, or show writing, people or another company's product${productNote}, so give each a different one: ${tried}`).catch(() => null)
+      const again = await ask(`${promptFor(clashing, [...params.shown, ...keep])}\nThese share another slide's main thing, or show writing, people, a made-up cover or artwork, or another company's product${productNote}, so give each a different one: ${tried}`).catch(() => null)
       for (const row of again?.slides ?? []) {
         const entry = clashing.includes(row.position) && !usable.has(row.position) ? entryOf(row, partsOf(usable.values())) : null
         if (!entry || unusable(row.position, entry, usable)) continue

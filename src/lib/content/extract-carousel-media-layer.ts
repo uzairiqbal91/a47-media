@@ -177,7 +177,9 @@ false when it clearly reads as made: illustration, painting, drawing, flat graph
  * (Aurum's photoreal founders, a traveller from behind), or real-world signage (an invented logo on
  * the Bursa Malaysia building, a "GB BOND" factory sign, a phone screen of headlines), or (ENG-985
  * follow-up, Andre 3 Oct) a building, skyline, landmark or real-looking place — the Bursa building
- * with no sign on it passed. Asked in the same call as the rest of the probe: no extra call.
+ * with no sign on it passed. Asked in the same call as the rest of the probe: no extra call. ENG-2346 —
+ * a title on a made-up sleeve, cover or poster is invented writing, never the thing's own mark (production
+ * 6292ec2a slide 2: "DISCO JAZZ" on a sleeve nobody ever printed passed as one).
  */
 const PROBE_SUBJECT_LINE = `
 Also say whether that picture shows PEOPLE: true when any person, face, figure, silhouette or human
@@ -191,8 +193,9 @@ false when the place is drawn, sketched, inked or painted, even in fine detail, 
 close-up of objects on a desk or table. Judge the next two INSIDE THE PICTURE ONLY: ignore the slide's own
 headline, body copy, labels and any other lettering set on the slide around or over the picture. WRITING:
 true when the picture itself shows readable words or numbers that are not a thing's own logo, badge or
-name: a sign or billboard with words, a flag with lettering, a caption, a label or document with text, or
-a phone, laptop or other screen showing words or numbers. OWN_MARK: true when the picture has lettering or
+name: a sign or billboard with words, a flag with lettering, a caption, a label or document with text, a
+title or name on a record sleeve, a book or magazine cover, a poster, a game box or an artwork (never that
+thing's own mark), or a phone, laptop or other screen showing words or numbers. OWN_MARK: true when the picture has lettering or
 a logo and ALL of it is a product's, vehicle's or building's own real logo, badge or name, where it really
 is on that thing; false when it has none, or any other lettering.`
 
@@ -450,7 +453,7 @@ only a different family a reader would notice. An empty list when every slide ma
 const INSTEAD_KIND = {
   // ENG-2233 — the photographic register: the real thing the slide names, not a symbolic prop.
   things: NO_PHOTO_STORY_SUBJECT_SHORT,
-  any: 'an object, scene, setting or activity (no real, named person)',
+  any: 'an object, scene, setting or activity (no real, named person; never the cover, sleeve, poster or artwork of an album, song, book, film, show, game or magazine)',
 } as const
 
 export async function findRepeatedCarouselPictures(

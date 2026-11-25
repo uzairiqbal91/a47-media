@@ -7,7 +7,7 @@ vi.mock('@/lib/ai/openrouter', async (original) => ({
 }))
 
 import { brandDeckCompanies, CAROUSEL_PICTURE_PLAN_TAG, planCarouselPictures, rivalNameWords, sameMainThing } from '@/lib/content/carousel-picture-plan'
-import { subjectShowsPeople } from '@/lib/content/no-photo-picture-subject'
+import { subjectIsMadeUpArtwork, subjectShowsPeople } from '@/lib/content/no-photo-picture-subject'
 import { plannedPictureClosingNote } from '@/lib/content/carousel-ai-reference-prompt'
 
 // The staging Nvidia test (22 Nov, Design 9): slides 2 and 3 both drew the Nvidia building, and slide 4's
@@ -145,6 +145,30 @@ describe('ENG-2241 — each AI picture of a carousel gets its own subject, plann
     mocks.call.mockResolvedValueOnce(reply([{ position: 2, subject: 'A pair of folded sunglasses', main: 'sunglasses' }]))
     expect([...(await planCarouselPictures({ articleTitle: 't', slides, plan: [2, 3], shown: [] })).bySlide]).toEqual([[2, 'A pair of folded sunglasses'], [3, 'A brass door handle']])
   })
+
+  it('ENG-2346 — a cover, a sleeve, a poster or an artwork is planned again: painted, it would be a fake of the real one', async () => {
+    mocks.call.mockResolvedValueOnce(reply([{ position: 2, subject: 'The 1982 Disco Jazz album cover by Rupa Biswas Sen', main: 'album cover' }, { position: 3, subject: 'A sarod on a stand', main: 'sarod' }]))
+    mocks.call.mockResolvedValueOnce(reply([{ position: 2, subject: 'A bare vinyl record on a turntable', main: 'record' }]))
+    expect([...(await planCarouselPictures({ articleTitle: 't', slides, plan: [2, 3], shown: [] })).bySlide]).toEqual([[2, 'A bare vinyl record on a turntable'], [3, 'A sarod on a stand']])
+    const [system, again] = [mocks.call.mock.calls[0][0] as string, mocks.call.mock.calls[1][1] as string]
+    expect(system).toContain('never its cover, sleeve, poster, box or front, nor the artwork itself')
+    expect(again).toContain('a made-up cover or artwork')
+    // Still one the second time: the slide paints with no subject of its own, never the cover.
+    mocks.call.mockResolvedValueOnce(reply([{ position: 2, subject: 'The film poster', main: 'poster' }, { position: 3, subject: 'A sarod on a stand', main: 'sarod' }]))
+    mocks.call.mockResolvedValueOnce(reply([{ position: 2, subject: 'The original record sleeve', main: 'sleeve' }]))
+    expect([...(await planCarouselPictures({ articleTitle: 't', slides, plan: [2, 3], shown: [] })).bySlide]).toEqual([[3, 'A sarod on a stand']])
+  })
+
+  it.each([
+    'The 1982 Disco Jazz album cover by Rupa Biswas Sen', 'A 1980s vinyl LP record album sleeve on a shelf', 'the record in its original sleeve', 'the cover of the memoir',
+    "the novel's cover", 'a book jacket', 'a magazine front cover', 'album artwork', 'game box art', 'the film poster', 'a newspaper front page', 'the Frida Kahlo painting', 'a street mural',
+  ])('ENG-2346 — is a made-up cover or artwork: %s', (subject) => expect(subjectIsMadeUpArtwork(subject)).toBe(true))
+
+  it.each([
+    'A bare vinyl record on a turntable', 'a plain record sleeve', 'a closed book with a blank cover', 'a stack of hardcover books', 'empty red velvet cinema seats', 'a games console', 'a video game controller on a table',
+    'a shirt sleeve with a button', 'a track jacket on a hanger', 'a laptop sleeve', 'a manhole cover on a street', 'duvet cover fabric', 'painting brushes in a jar', 'a painter\'s easel', 'a record-breaking sprint track',
+    'a movie theatre auditorium', 'a retro radio', 'a gold bar', 'the cover glass of a watch',
+  ])('ENG-2346 — is fine: %s', (subject) => expect(subjectIsMadeUpArtwork(subject)).toBe(false))
 
   it('review — a subject whose re-plan clashes again, or never comes, is dropped: its slide paints with none, never told to repeat another', async () => {
     const first = reply([{ position: 2, subject: 'Nvidia tower', main: 'building' }, { position: 3, subject: 'Nvidia lobby doors', main: 'building' }])
