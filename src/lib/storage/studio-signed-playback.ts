@@ -5,6 +5,7 @@ import { imageThumbnailPath } from './image-thumbnail-path'
 import { mcImageLinksDisabled, mcImageObjectOf } from './mc-image-object'
 import { durableDisplayLinks, projectOrigin, setOwn } from './durable-display-links'
 import { ownedStoragePath } from './owned-storage-path'
+import { ownedMediaPath } from './owned-media-url'
 
 export const AI_VIDEO_BUCKET = 'ai_videos'
 export const VIDEO_SIGNED_TTL_SECONDS = 3600
@@ -25,9 +26,8 @@ export function studioObjectPathFromPublicUrl(
   const { bucket, path } = parseSupabaseVideoUrl(url)
   if (bucket !== expectedBucket) return null
   if (!path || path === url) return null
-  const folder = path.split('/')[0]
-  if (folder !== ownerId) return null
-  return path
+  // ENG-2367: the whole path, not only its first folder.
+  return ownedStoragePath(ownerId, path) ? path : null
 }
 
 export function videoObjectPathForSign(row: {
@@ -49,11 +49,12 @@ export function imageObjectPathForSign(row: {
   image_url?: string | null
 }): string | null {
   const stored = row.storage_path?.trim()
-  if (stored && stored.split('/')[0] === row.publisher_id) return stored
+  if (stored && ownedStoragePath(row.publisher_id, stored)) return stored
   return studioObjectPathFromPublicUrl(row.image_url, AI_IMAGE_BUCKET, row.publisher_id)
 }
 
-function extractOptionStoragePaths(options: unknown): { bucket: string; path: string }[] {
+/** Only files of the row's owner: `options` is theirs to edit, and everything returned here is signed for them. */
+function extractOptionStoragePaths(options: unknown, ownerId: string): { bucket: string; path: string }[] {
   if (!options || typeof options !== 'object') return []
   const opts = options as Record<string, unknown>
   const urls: string[] = []
@@ -92,7 +93,7 @@ function extractOptionStoragePaths(options: unknown): { bucket: string; path: st
   for (const url of urls) {
     if (url.includes('/storage/v1/object/sign/')) continue
     const { bucket, path } = parseSupabaseVideoUrl(url)
-    if (path && path !== url && (bucket === AI_VIDEO_BUCKET || bucket === AI_IMAGE_BUCKET)) {
+    if (path && path !== url && (bucket === AI_VIDEO_BUCKET || bucket === AI_IMAGE_BUCKET) && ownedMediaPath(ownerId, bucket, path)) {
       items.push({ bucket, path })
     }
   }
@@ -150,7 +151,7 @@ export async function withStudioVideoPlayback<T extends {
 ): Promise<T[]> {
   if (!studioSignedPlaybackEnabled(user) || rows.length === 0) return rows
   const pathByIndex = rows.map((row) => videoObjectPathForSign(row))
-  const optionItems = rows.flatMap((row) => extractOptionStoragePaths(row.options))
+  const optionItems = rows.flatMap((row) => extractOptionStoragePaths(row.options, row.publisher_id))
 
   const videoPaths = [
     ...pathByIndex.filter((path): path is string => Boolean(path)),

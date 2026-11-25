@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { signAiVideoUrls, signedOr } from '@/lib/storage/sign-ai-video-urls'
+import { signContentVideoUrls, signedOr } from '@/lib/storage/sign-ai-video-urls'
 import { signDisplayLinks } from '@/lib/storage/sign-display-links'
 
 import { createClient } from '@/lib/supabase/server'
@@ -327,7 +327,11 @@ export async function GET(req: NextRequest) {
   // ENG-1149 — the same signing as the feed route, so a poll never swaps a signed poster for a
   // dead `/object/public/` one (`ai_videos` is private since ENG-691).
   const entries = Object.values(ready).filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
-  const signedThumbs = await signAiVideoUrls(actor.client, entries.map((entry) => entry.thumbnailUrl))
+  const signedThumbs = await signContentVideoUrls(actor.client, visibleRows.map((row) => ({
+    url: ready[row.id]?.thumbnailUrl,
+    outputId: row.id,
+    runId: typeof row.run_id === 'string' ? row.run_id : null,
+  })))
   for (const entry of entries) entry.thumbnailUrl = signedOr(signedThumbs, entry.thumbnailUrl)
   // ENG-588 — and a slide or hero thumbnail of these rows' runs (a video carousel's slides sit in its
   // carousel's run); the browser keeps one link per picture (keepSignedLinks), so the poll does not

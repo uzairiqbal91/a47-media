@@ -1,7 +1,9 @@
 import type { VideoInspirationItem } from '@/lib/dashboard/inspiration-catalog'
 import { isGenjutsuModel, genjutsuCreditCost, genjutsuBillableSeconds, genjutsuMaxSourceSeconds } from '@/lib/ai/genjutsu-rules'
 import { AI_VIDEO_MODELS, calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
-import { repairSupabaseObjectUrl } from '@/lib/storage/parseSupabaseVideoUrl'
+import { parseSupabaseVideoUrl, repairSupabaseObjectUrl } from '@/lib/storage/parseSupabaseVideoUrl'
+import { projectOrigin } from '@/lib/storage/durable-display-links'
+import { plainStoragePath } from '@/lib/storage/owned-storage-path'
 
 /**
  * ENG-811 — up to seven new public videos a day, for staff review.
@@ -511,18 +513,24 @@ export type PublishedShowcaseSource = {
   model_key?: string | null
 }
 
-/** Object path inside a Supabase storage URL. Null when the URL is not that bucket. */
+/**
+ * Object path inside one of this project's storage URLs. Null when the URL is not that bucket's object, is on
+ * another host, or its path does not stay in the bucket (ENG-2367).
+ */
 export function showcaseStorageObjectPath(url: string | null | undefined, bucket: string): string | null {
   if (!url) return null
-  const marker = `/${bucket}/`
-  const index = url.indexOf(marker)
-  if (index < 0) return null
+  let host: string
   try {
-    const path = decodeURIComponent(url.slice(index + marker.length).split('?')[0])
-    return path.length > 0 ? path : null
+    const parsedUrl = new URL(url)
+    if (parsedUrl.protocol !== 'https:') return null
+    host = parsedUrl.origin
   } catch {
     return null
   }
+  const own = projectOrigin()
+  if (own ? host !== own : !/\.supabase\.(co|in)$/.test(new URL(host).hostname)) return null
+  const object = parseSupabaseVideoUrl(url)
+  return object.bucket === bucket && object.path !== url ? plainStoragePath(object.path) : null
 }
 
 /** Home card for a finished recreation. Their source video is not a field on this object. */

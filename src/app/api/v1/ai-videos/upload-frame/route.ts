@@ -6,6 +6,7 @@ import { AUTO_VIDEO_IMAGE_MAX_BYTES } from '@/lib/ai/ai-video-auto-media'
 import { HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB } from '@/lib/ai/ai-video-models'
 import { studioPublicObjectUrl, studioSignedResponseUrl, VIDEO_SIGNED_TTL_SECONDS } from '@/lib/storage/studio-signed-playback'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
+import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
 
 const BUCKET = 'ai_videos'
 const MAX_FILE_SIZE = 4 * 1024 * 1024   // FormData arm — Vercel body limit
@@ -134,9 +135,9 @@ export async function POST(request: NextRequest) {
         .maybeSingle()
       if (error) return NextResponse.json({ error: 'Failed to load source image' }, { status: 500 })
       const stored = typeof image?.storage_path === 'string' ? image.storage_path.trim() : ''
-      const sourcePath = stored.split('/')[0] === user.id
-        ? stored
-        : (image?.image_url ? ownAiImageStoragePath(image.image_url, user.id) : null)
+      // ENG-2367: `storage_path` is the owner's to edit, so the whole path is checked, not only its first folder.
+      const sourcePath = ownedStoragePath(user.id, stored)
+        ?? (image?.image_url ? ownAiImageStoragePath(image.image_url, user.id) : null)
       if (!sourcePath) return NextResponse.json({ error: 'Source image not found' }, { status: 404 })
 
       const serviceClient = await createServiceClient()

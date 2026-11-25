@@ -17,6 +17,7 @@ import { clientOutOfUsageError, resolveWorkspaceMediaPayer } from '@/lib/usage/w
 import { dispatchSeedreamImageEditSafely } from './seedream-image-edit-dispatch'
 import { assertSeedreamLayerRuntimeSafe } from './seedream-layer-runtime'
 import { requireSeedreamTargetedEditApiKey } from './seedream-targeted-edit'
+import { namesForeignObject } from '@/lib/storage/owned-media-url'
 
 /**
  * ENG-2012 — a multi-area edit stores its notes, numbered, as the instruction; every other edit
@@ -189,7 +190,10 @@ export async function queueAiImageSeedreamEdit(input: {
     .is('deleted_at', null)
     .maybeSingle()
   if (error) throw new Error(`Could not verify the source image: ${error.message}`)
-  if (!source?.image_url) throw new Error('Only a completed image you own can be edited.')
+  // ENG-2367: `image_url` is the owner's to edit and the server signs what it names, so it must be their own file.
+  if (!source?.image_url || namesForeignObject(source.image_url, input.publisherId)) {
+    throw new Error('Only a completed image you own can be edited.')
+  }
   const prompt = buildSeedreamCarouselEditPrompt({ selection, instruction, protectedAreas })
   const { data, error: queueError } = await input.client.rpc('queue_seedream_image_edit', {
     p_publisher_id: input.publisherId,

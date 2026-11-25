@@ -8,7 +8,7 @@ import { z } from 'zod'
 
 import { dispatchVideoCarousel } from '@/lib/clip-reel/reel-dispatch'
 import { listVideoCarouselReels, videoCarouselRefusal } from '@/lib/clip-reel/video-carousel'
-import { signAiVideoUrls, signedOr } from '@/lib/storage/sign-ai-video-urls'
+import { signContentVideoUrls, signedOr } from '@/lib/storage/sign-ai-video-urls'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
@@ -48,8 +48,8 @@ export async function GET(_req: Request, { params }: RouteParams) {
   if (refusal) return NextResponse.json({ refusal, reels: [] })
   const reels = await listVideoCarouselReels(auth.service, auth.workspaceId)
   // The posters live in the private video bucket: signed for this (checked) viewer, never stored.
-  const signed = await signAiVideoUrls(auth.service, reels.map((reel) => reel.thumbnailUrl))
-  return NextResponse.json({ refusal: null, reels: reels.map((reel) => ({ ...reel, thumbnailUrl: signedOr(signed, reel.thumbnailUrl) })) })
+  const signed = await signContentVideoUrls(auth.service, reels.map((reel) => ({ url: reel.thumbnailUrl, outputId: reel.id, runId: reel.runId })))
+  return NextResponse.json({ refusal: null, reels: reels.map(({ runId: _runId, ...reel }) => ({ ...reel, thumbnailUrl: signedOr(signed, reel.thumbnailUrl) })) })
 }
 
 export async function POST(req: Request, { params }: RouteParams) {

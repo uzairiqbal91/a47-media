@@ -13,6 +13,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { CAPTIONS_PENDING_NOTE, captionStorageTarget } from '@/lib/ads/burn-ad-captions'
 import { STORAGE_BUCKET as AI_IMAGE_BUCKET } from '@/lib/ai/ai-image-models'
 import { videoObjectPathForSign } from '@/lib/storage/studio-signed-playback'
+import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
 
 export const BRAND_ADS_LIMIT = 30
 const LINK_SECONDS = 60 * 60
@@ -46,11 +47,11 @@ type AdRow = {
 /** The stored file this ad plays and downloads, or null when it is not saved to our storage yet. */
 export function brandAdFilePath(row: AdRow): string | null {
   const target = captionStorageTarget(row.options, row.storage_path)
-  if (target.kind === 'file') return target.path.startsWith(`${row.publisher_id}/`) ? target.path : null
+  if (target.kind === 'file') return ownedStoragePath(row.publisher_id, target.path)
   if (target.kind === 'retry') return null
   if (row.storage_provider && row.storage_provider !== 'supabase') return null
   const path = videoObjectPathForSign(row)
-  return path && path.startsWith(`${row.publisher_id}/`) ? path : null
+  return ownedStoragePath(row.publisher_id, path)
 }
 
 /** The latest check result text stored by check_ad or the automatic check, read defensively. */
@@ -150,8 +151,7 @@ type ImageRow = { id: string; created_at: string; publisher_id: string; prompt: 
 /** The stored picture's path, only inside its maker's own folder. */
 export function brandImageFilePath(row: Pick<ImageRow, 'publisher_id' | 'storage_path'>): string | null {
   const path = typeof row.storage_path === 'string' ? row.storage_path.trim() : ''
-  if (!path.startsWith(`${row.publisher_id}/`) || path.includes('..')) return null
-  return path
+  return ownedStoragePath(row.publisher_id, path)
 }
 
 /** ENG-2202 — the finished pictures filed under this brand, newest first, each with short-lived view and download links. */

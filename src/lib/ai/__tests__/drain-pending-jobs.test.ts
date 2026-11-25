@@ -132,6 +132,10 @@ interface Scenario {
   /** Overflow return finds the row already processing and refunds nothing. */
   overflowReturnLost?: boolean
   receipt?: { id: string; publisher_id: string; settings: unknown }
+  /** ENG-2367: the recorded charge of the row's request, or an unreadable record. */
+  charges?: Array<{ weekly_cents: number; extra_cents: number }> | 'error'
+  /** Other generations that name the same request. */
+  sharers?: Array<{ id: string }>
 }
 
 function makeClient(scenario: Scenario) {
@@ -159,6 +163,10 @@ function makeClient(scenario: Scenario) {
             ([column, value]) => scenario.receipt?.[column as 'id' | 'publisher_id'] === value,
           )
           return { data: matches ? { settings: scenario.receipt?.settings } : null, error: null }
+        }
+        if (table === 'ai_video_generations' && 'media_request_id' in state.eqs && state.verb === 'select') return { data: scenario.sharers ?? [], error: null }
+        if (table === 'usage_charges') {
+          return scenario.charges === 'error' ? { data: null, error: { message: 'down' } } : { data: scenario.charges ?? [], error: null }
         }
         if (table === 'publishers') return { data: scenario.publishers ?? [], error: null }
         if (state.selectArg === 'provider') return { data: scenario.active ?? [], error: null }
@@ -205,6 +213,7 @@ function makeClient(scenario: Scenario) {
     b.select = (arg?: string) => { state.selectArg = arg ?? ''; return b }
     b.update = (p: Record<string, unknown>) => { state.verb = 'update'; state.payload = p; return b }
     b.eq = (c: string, v: unknown) => { state.eqs[c] = v; return b }
+    b.neq = () => b
     b.is = (c: string, v: unknown) => { state.eqs[c] = v; return b }
     b.in = (c: string, v: unknown) => { state.ins[c] = v; return b }
     b.not = () => b
@@ -1122,5 +1131,53 @@ describe('drainPendingJobs — Kling failure handling', () => {
     expect(submitFalMinimaxH3Job).not.toHaveBeenCalled()
     expect(submitFalKlingJob).toHaveBeenCalledOnce()
     expect(result.submitted).toBe(1)
+  })
+})
+
+// ENG-2367 — a person can edit their own row's options, and the submit signs every file they name.
+describe('a queued video that names somebody else\'s file', () => {
+  const pub = (path: string) => `https://proj.supabase.co/storage/v1/object/public/ai_videos/${path}`
+  it.each([
+    ['a first frame', { firstFrameUrl: pub('user-2/uploads/secret.png') }],
+    ['a reference', { references: [{ type: 'image', role: 'reference_image', url: pub('user-2/uploads/secret.png') }] }],
+    ['a path that climbs out', { firstFrameUrl: pub('user-1/..%2fuser-2/secret.png') }],
+  ])('%s: is never sent, fails, and the recorded charge goes back', async (_name, extra) => {
+    const row = klingRow('forged')
+    const { client, updates } = makeClient({ pending: [{ ...row, media_request_id: 'req-1', options: { ...row.options, ...extra } }], charges: [{ weekly_cents: 3, extra_cents: 2 }] })
+    const result = await drainPendingJobs(client)
+    expect(submitKlingJob).not.toHaveBeenCalled()
+    expect(result.failed).toBe(1)
+    expect(updates[0]).toMatchObject({ payload: { status: 'failed' }, eqs: { id: 'forged', status: 'pending', external_task_id: null } })
+    expect(refundVideoCredits).toHaveBeenCalledWith(client, 'forged', 'user-1', 5, 'a file is not in this account')
+  })
+  const forged = (over: Record<string, unknown>) => ({ ...klingRow('forged', over), options: { firstFrameUrl: pub('user-2/uploads/secret.png') } })
+  it('gives nothing back when no charge is recorded, whatever its credit_cost says', async () => {
+    for (const media_request_id of [null, 'req-1']) {
+      const { client } = makeClient({ pending: [forged({ credit_cost: 99_999, media_request_id })], charges: [] })
+      expect((await drainPendingJobs(client)).failed).toBe(1)
+    }
+    expect(refundVideoCredits).not.toHaveBeenCalled()
+    expect(submitKlingJob).not.toHaveBeenCalled()
+  })
+  it('never gives back more than the recorded charge', async () => {
+    const { client } = makeClient({ pending: [forged({ credit_cost: 99_999, media_request_id: 'req-1' })], charges: [{ weekly_cents: 3, extra_cents: 2 }] })
+    await drainPendingJobs(client)
+    expect(refundVideoCredits).toHaveBeenCalledWith(client, 'forged', 'user-1', 5, 'a file is not in this account')
+  })
+  it('gives nothing back for a request that another generation also names', async () => {
+    const { client } = makeClient({ pending: [forged({ media_request_id: 'req-1' })], charges: [{ weekly_cents: 3, extra_cents: 2 }], sharers: [{ id: 'paid-video' }] })
+    expect((await drainPendingJobs(client)).failed).toBe(1)
+    expect(refundVideoCredits).not.toHaveBeenCalled()
+  })
+  it('an unreadable record gives nothing back', async () => {
+    const { client } = makeClient({ pending: [forged({ media_request_id: 'req-1' })], charges: 'error' })
+    expect((await drainPendingJobs(client)).failed).toBe(1)
+    expect(refundVideoCredits).not.toHaveBeenCalled()
+  })
+  it('an own file is sent as before', async () => {
+    const row = klingRow('mine')
+    const { client } = makeClient({ pending: [{ ...row, options: { ...row.options, firstFrameUrl: pub('user-1/uploads/mine.png') } }] })
+    await drainPendingJobs(client)
+    expect(submitKlingJob).toHaveBeenCalledTimes(1)
   })
 })

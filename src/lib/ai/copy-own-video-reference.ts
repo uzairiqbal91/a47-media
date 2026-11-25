@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
 
 /**
  * ENG-1245 — a clip made on the board (e.g. a Cyber casting clip) is saved at `{uid}/{job}.mp4`,
@@ -39,7 +40,7 @@ export async function copyOwnVideoToUploads(args: {
   const sourcePath = typeof row.storage_path === 'string' ? row.storage_path.trim() : ''
   // A finished clip is copied off the provider shortly after it completes.
   if (!sourcePath) return { ok: false, status: 404, error: 'This clip is still being saved. Try again in a minute.' }
-  if (sourcePath.split('/')[0] !== userId) return { ok: false, status: 404, error: 'Source video not found' }
+  if (!ownedStoragePath(userId, sourcePath)) return { ok: false, status: 404, error: 'Source video not found' }
 
   const duration = (row.options as Record<string, unknown> | null)?.duration
   const durationSec = typeof duration === 'number' && Number.isFinite(duration) && duration > 0 ? duration : null
