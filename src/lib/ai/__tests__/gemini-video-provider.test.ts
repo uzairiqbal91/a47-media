@@ -113,6 +113,35 @@ describe('generateGeminiVideo when Google gives no answer', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
+  it('ENG-2361: asks Omni 1.2 for the 10 seconds we charge, whatever length the words ask for', async () => {
+    process.env.GEMINI_API_KEY = 'test-gemini-key'
+    const fetchMock = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await generateGeminiVideo('a 15 second walk down a street at night', opts).catch(() => undefined)
+    expect(JSON.parse(fetchMock.mock.calls[0]![1].body)).toMatchObject({
+      model: 'gemini-omni-1.2-flash',
+      response_format: { type: 'video', aspect_ratio: '16:9', duration: '10s' },
+    })
+  })
+
+  it('ENG-2361: an edit keeps its own length: no duration or ratio is sent', async () => {
+    process.env.GEMINI_API_KEY = 'test-gemini-key'
+    const sent: Array<Record<string, unknown>> = []
+    vi.stubGlobal('fetch', vi.fn(async (input: string, init?: { body?: unknown }) => {
+      const url = String(input)
+      if (url.includes('/interactions')) { sent.push(JSON.parse(String(init?.body))); return new Response('{}', { status: 200 }) }
+      if (url.includes('/upload/v1beta/files')) return new Response('', { status: 200, headers: { 'x-goog-upload-url': 'https://upload.example/u' } })
+      if (url.includes('upload.example')) return Response.json({ file: { name: 'files/a', uri: 'https://generativelanguage.googleapis.com/v1beta/files/a', state: 'ACTIVE' } })
+      return new Response('clip', { status: 200, headers: { 'content-type': 'video/mp4' } })
+    }))
+
+    await generateGeminiVideo('warmer light', { ...opts, editVideoUrl: 'https://cdn.example/in.mp4' }).catch(() => undefined)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]!.response_format).not.toHaveProperty('duration')
+    expect(sent[0]!.response_format).not.toHaveProperty('aspect_ratio')
+  })
+
   it('still retries a 500 Google answered', async () => {
     process.env.GEMINI_API_KEY = 'test-gemini-key'
     const fetchMock = vi.fn()

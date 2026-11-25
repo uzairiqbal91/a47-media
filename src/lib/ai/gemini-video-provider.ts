@@ -21,7 +21,7 @@ import { isOutcomeUnknownFetchError, SubmitOutcomeUnknownError } from '@/lib/ai/
 
 const BASE = 'https://generativelanguage.googleapis.com/v1beta'
 const HOST = 'https://generativelanguage.googleapis.com' // Files API lives at the ROOT, not under /v1beta
-const GEMINI_MODEL = 'gemini-omni-flash-preview'
+const GEMINI_MODEL = 'gemini-omni-1.2-flash'
 const INTERACTIONS_TIMEOUT_MS = 110_000 // the sync generate call; bounded under route maxDuration=300
 const POLL_ATTEMPTS = 20 // × 3s = 60s cap on the file-processing poll (usually skipped — video returns inline)
 const POLL_INTERVAL_MS = 3000
@@ -204,6 +204,8 @@ export async function generateGeminiVideo(
       input = [...imageParts, { type: 'text', text }]
     }
     responseFormat.aspect_ratio = opts.ratio // only valid for generate, not edit
+    // ENG-2361 — Omni 1.2 makes up to 15 s when the words ask for it, and we charge a 10 s clip. A set length wins over the words.
+    responseFormat.duration = `${GEMINI_MAX_DURATION_SECONDS}s`
   }
 
   // 1. synchronous generate (retry only transient 429/5xx, matching submitSeedance2Job)
