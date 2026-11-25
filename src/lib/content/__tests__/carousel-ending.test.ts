@@ -100,14 +100,14 @@ describe('ENG-2330 — how a product brand\'s deck is to end', () => {
     expect(wantedEnding(setting, request)).toBe(expected)
   })
 
-  it.each([['Forest Trail Bottle', 'Forest Trail Bottle'], ['Country Sourdough.', 'Country Sourdough'], ['Cures anxiety', null], ['Cold For 24 Hours', null], ['XT-6', 'XT-6'], ['Trail Bottle 750ml', 'Trail Bottle 750ml'], ['Pain Relief Balm', null], ['best cold brew', null], ['better than Hydro Flask', null], ['a product name that is really a whole sentence of words', null], ['', null], [undefined, null]])('"%s" is the closing slide\'s name: %s', (product, name) => {
+  it.each([['Forest Trail Bottle', 'Forest Trail Bottle'], ['Country Sourdough.', 'Country Sourdough'], ['Cures anxiety', null], ['Cold For 24 Hours', null], ['XT-6', 'XT-6'], ['Last Light', 'Last Light'], ['Trail Bottle 750ml', 'Trail Bottle 750ml'], ['Pain Relief Balm', null], ['best cold brew', null], ['better than Hydro Flask', null], ['a product name that is really a whole sentence of words', null], ['', null], [undefined, null]])('"%s" is the closing slide\'s name: %s', (product, name) => {
     expect(closingProductName(product)).toBe(name)
   })
 
   it.each(['Baked fresh every morning', 'From the trail, for the trail', 'Made in small batches'])('the short line "%s" may stand', (line) => {
     expect(closingLineAllowed(line)).toBe(true)
   })
-  it.each(['Cures acne', 'Kills germs', 'Safe for babies', 'Pain relief', 'The softest loaf', 'Keeps cold 24 hours', 'Better than Costa', 'Roti segar setiap pagi', '每天早上新鲜烘焙', 'Sugar-free', 'Our best yet'])('the short line "%s" may not', (line) => {
+  it.each(['Cures acne', 'Kills germs', 'Safe for babies', 'Pain relief', 'The softest loaf', 'Keeps cold 24 hours', 'Better than Costa', 'Roti segar setiap pagi', '每天早上新鲜烘焙', 'Sugar-free', 'Our best yet', 'Made to last', 'Clears breakouts', 'Whitens skin'])('the short line "%s" may not', (line) => {
     expect(closingLineAllowed(line)).toBe(false)
   })
 })

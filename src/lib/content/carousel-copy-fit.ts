@@ -2669,6 +2669,8 @@ export async function prepareCarouselCopyForSlots(params: {
     ...(secondaryBody ? { secondaryBody } : {}),
     styleArchetypeId: contract.archetypeId,
     styleArchetypeRole: contract.archetypeRole,
+    // ENG-2330 — measured against the slots it is drawn in: a last story slide is never the style's closer.
+    ...(params.position > 1 && params.position === params.totalSlides && (meaning?.closing === 'story' || meaning?.closing === 'as_written') ? { endsOnStory: true as const } : {}),
     asset: { assetType: 'typographic_fallback', reasonCode: 'no_eligible_real_image' },
   }
   const normalized = normalizeCarouselCopyForSlots(slide, params.profile, meaning)

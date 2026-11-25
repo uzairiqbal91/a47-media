@@ -168,7 +168,7 @@ const PRODUCT_NAME_MAX_WORDS = 6
 const PRODUCT_NAME_MAX_CHARS = 48
 
 /** Claim words the sentence rules leave to a judge: no judge reads a closing slide. */
-const CLOSING_CLAIM = /\b(?:kills?|killing|germs?|bacteria\w*|virus(?:es)?|microb\w*|safe(?:r|ly|ty)?|non-?toxic|hypoallergenic|pain\w*|relie[fv]\w*|sooth\w*|calm(?:s|ing)\b|protect\w*|boost\w*|burns?|slim\w*|anxiety|stress|sleep\w*|acne|proven|tested|results?|natural(?:ly)?|organic|vegan|\w+-free|eco\w*|sustainab\w*|lasts?|lasting|forever|never|always|only|perfect\w*|ultimate|unbeatable|unbreakable|premium|top|leading|favou?rite|award\w*|most|more|less)\b|\d[\d.,]*\s*(?:%|x\b|hours?|hrs?|days?|weeks?|months?|years?|minutes?|times)/iu
+const CLOSING_CLAIM = /\b(?:kills?|killing|germs?|bacteria\w*|virus(?:es)?|microb\w*|safe(?:r|ly|ty)?|non-?toxic|hypoallergenic|pain\w*|relie[fv]\w*|sooth\w*|calm(?:s|ing)\b|protect\w*|boost\w*|burns?|slim\w*|anxiety|stress|sleep\w*|acne|breakouts?|whiten\w*|jerawat|proven|tested|results?|natural(?:ly)?|organic|vegan|\w+-free|eco\w*|sustainab\w*|lasts|(?:to|will|that)\s+last|lasting|forever|never|always|only|perfect\w*|ultimate|unbeatable|unbreakable|premium|top|leading|favou?rite|award\w*|most|more|less)\b|\d[\d.,]*\s*(?:%|x\b|hours?|hrs?|days?|weeks?|months?|years?|minutes?|times)/iu
 /** A superlative ("the softest loaf"), bar the everyday words that only look like one. */
 const SUPERLATIVE = /\b(?!(?:forest|harvest|honest|modest|earnest|interest|request|guest|quest|chest|nest|rest|test|vest|west|zest|crest|pest|best)\b)\p{L}{3,}est\b|\bbest\b/iu
 const makesNoClaim = (text: string): boolean =>
