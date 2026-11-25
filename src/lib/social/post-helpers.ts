@@ -21,7 +21,7 @@ const POSTING_PLATFORM_LABELS: Record<string, string> = {
   linkedin: "LinkedIn",
 }
 
-function postingPlatformLabel(platform?: string | null): string | null {
+export function postingPlatformLabel(platform?: string | null): string | null {
   if (!platform) return null
   return POSTING_PLATFORM_LABELS[platform.toLowerCase()] ?? null
 }
@@ -407,6 +407,18 @@ export async function disconnectOnAuthError(
 }
 
 /**
+ * What a person is told when a post fails. An error that carries its own plain sentence (`userMessage`) uses it.
+ * Text that still holds an address or code after `sanitizeErrorForUser` is storage or vendor output, so it
+ * becomes the generic sentence (ENG-2389).
+ */
+function postFailureForPerson(error: unknown, rawError: string, platform: SocialPlatform): string {
+  const own = (error as { userMessage?: unknown } | null | undefined)?.userMessage
+  if (typeof own === "string" && own) return own
+  const plain = sanitizeErrorForUser(rawError, platform)
+  return /https?:\/\/|[{}]/i.test(plain) ? GENERIC_POST_ERROR : plain
+}
+
+/**
  * Convenience: full error handling flow for a failed social post.
  * Marks the post as failed (with sanitized message in DB), sends a notification,
  * and disconnects if auth error. Raw error is logged server-side only.
@@ -438,13 +450,14 @@ export async function handlePostFailure(
   // Log raw error server-side for debugging
   console.error(`[${opts.logPrefix ?? opts.platform}] Post failed:`, rawError)
 
-  // Store sanitized message in DB and notifications
-  await markPostFailed(serviceClient, opts.contentOutputId, opts.platform, rawError)
+  // The row and the bell hold the plain sentence, never the raw error
+  const forPerson = postFailureForPerson(opts.error, rawError, opts.platform)
+  await markPostFailed(serviceClient, opts.contentOutputId, opts.platform, forPerson)
 
   await notifyPublisher(serviceClient, {
     publisherId: opts.userId,
     title: opts.notificationTitle,
-    message: `${opts.notificationMessage} ${sanitizeErrorForUser(rawError)}`,
+    message: `${opts.notificationMessage} ${forPerson}`,
   })
 
   if (!opts.skipDisconnect) {
