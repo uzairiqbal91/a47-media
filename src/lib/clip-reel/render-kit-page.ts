@@ -83,6 +83,8 @@ export interface RenderKitPageResult {
   contextDrawn: boolean
   /** ENG-2347 — the shades as drawn: none where a reel's words were left out, shorter behind short words. */
   scrims: KitPage['scrims']
+  /** The style's own shades, without those left out: what a clip is framed around. */
+  framingScrims: KitPage['scrims']
 }
 
 export interface PixelBox { x: number; y: number; width: number; height: number }
@@ -183,47 +185,54 @@ const EDGE = 0.01
 /**
  * ENG-2347 (Asad, 24 Nov) — a reel's shade belongs to its words. Three of four A47 News reels drew no
  * headline (the clip shows its own), yet kept the shade meant for it, over faces and graphics. A shade
- * whose words are all left out is not drawn, nor the fade that runs on from it (ENG-1906); a dark one
- * starts just above its words. A shade behind no text slot (for subtitles or a logo) is kept. PURE.
+ * whose words are all left out is not drawn (null), nor the fade that runs on from it (ENG-1906); a dark
+ * one starts just above its words. A shade behind no text slot (for subtitles or a logo) is kept. One per
+ * scrim of the page, in order. PURE.
  */
-export function scrimsForDrawnWords(page: KitPage, format: VideoFormat, drawn: readonly DrawnWords[]): KitPage['scrims'] {
-  if (format !== 'reel' || !page.scrims.length) return page.scrims
+export function fitScrimsToWords(page: KitPage, format: VideoFormat, drawn: readonly DrawnWords[]): Array<KitPage['scrims'][number] | null> {
+  type Scrim = KitPage['scrims'][number]
+  if (format !== 'reel' || !page.scrims.length) return [...page.scrims]
   const H = VIDEO_CANVAS[format].height
-  const holds = (scrim: KitPage['scrims'][number]) => page.texts.flatMap((slot, index) => {
+  const behindSlots = (scrim: Scrim) => page.texts.some((slot) => {
     const overlap = Math.min(scrim.box.y + scrim.box.height, slot.box.y + slot.box.height) - Math.max(scrim.box.y, slot.box.y)
     const across = Math.min(scrim.box.x + scrim.box.width, slot.box.x + slot.box.width) - Math.max(scrim.box.x, slot.box.x)
-    return overlap > slot.box.height / 2 && across > 0 ? [index] : []
+    return overlap > slot.box.height / 2 && across > 0
+  })
+  // The words really on it: by the rows they were drawn at, not by their slot's box.
+  const wordsOn = (scrim: Scrim) => drawn.filter((d) => {
+    const overlap = Math.min((scrim.box.y + scrim.box.height) * H, d.bottom) - Math.max(scrim.box.y * H, d.top)
+    return overlap > (d.bottom - d.top) / 2
   })
   const logo = page.logo?.box
-  const behindLogo = (scrim: KitPage['scrims'][number]) => Boolean(logo)
+  const behindLogo = (scrim: Scrim) => Boolean(logo)
     && logo!.y + logo!.height / 2 > scrim.box.y && logo!.y + logo!.height / 2 < scrim.box.y + scrim.box.height
-  const darkEdge = (scrim: KitPage['scrims'][number]) => scrim.toward === 'bottom' ? scrim.box.y + scrim.box.height : scrim.box.y
-  const wordShades = page.scrims.map((scrim) => holds(scrim))
-  return page.scrims.flatMap((scrim, i) => {
-    const slots = wordShades[i]
-    if (!slots.length) {
+  const darkEdge = (scrim: Scrim) => scrim.toward === 'bottom' ? scrim.box.y + scrim.box.height : scrim.box.y
+  const forWords = page.scrims.map((scrim) => behindSlots(scrim) && !behindLogo(scrim))
+  // A coloured word needs the whole shade to read.
+  const highlighted = (words: readonly DrawnWords[]) => words.some((d) => Boolean(page.texts[d.slot]?.highlight))
+  return page.scrims.map((scrim, i) => {
+    if (!forWords[i]) {
       // The fade that runs on from a words' shade, dark edge to dark edge.
-      const lead = page.scrims.findIndex((other, j) => j !== i && wordShades[j].length > 0 && other.toward !== scrim.toward && Math.abs(darkEdge(other) - darkEdge(scrim)) < EDGE)
-      if (lead < 0 || behindLogo(page.scrims[lead])) return [scrim]
-      if (!drawn.some((words) => wordShades[lead].includes(words.slot))) return []
-      if (scrim.opacity < FITTED_SHADE_MIN_OPACITY || scrim.box.height <= FITTED_SHADE_RUN_ON) return [scrim]
+      const lead = page.scrims.find((other, k) => k !== i && forWords[k] && other.toward !== scrim.toward && Math.abs(darkEdge(other) - darkEdge(scrim)) < EDGE)
+      if (!lead || behindLogo(scrim)) return scrim
+      if (!wordsOn(lead).length) return null
+      if (scrim.opacity < FITTED_SHADE_MIN_OPACITY || scrim.box.height <= FITTED_SHADE_RUN_ON) return scrim
       const y = scrim.toward === 'top' ? scrim.box.y : scrim.box.y + scrim.box.height - FITTED_SHADE_RUN_ON
-      return [{ ...scrim, box: { ...scrim.box, y, height: FITTED_SHADE_RUN_ON } }]
+      return { ...scrim, box: { ...scrim.box, y, height: FITTED_SHADE_RUN_ON } }
     }
-    const words = drawn.filter((d) => slots.includes(d.slot))
-    if (behindLogo(scrim)) return [scrim]
-    if (!words.length) return []
-    if (scrim.opacity < FITTED_SHADE_MIN_OPACITY) return [scrim]
+    const words = wordsOn(scrim)
+    if (!words.length) return null
+    if (scrim.opacity < FITTED_SHADE_MIN_OPACITY || highlighted(words)) return scrim
     const dark = darkEdge(scrim)
     // The line the words start at, seen from the clear edge.
     const near = scrim.toward === 'bottom' ? Math.min(...words.map((d) => d.top)) / H : Math.max(...words.map((d) => d.bottom)) / H
     const clear = (near - FITTED_SHADE_WORDS_AT * dark) / (1 - FITTED_SHADE_WORDS_AT)
     if (scrim.toward === 'bottom') {
       const y = Math.max(scrim.box.y, clear)
-      return dark - y > EDGE ? [{ ...scrim, box: { ...scrim.box, y, height: dark - y } }] : [scrim]
+      return dark - y > EDGE ? { ...scrim, box: { ...scrim.box, y, height: dark - y } } : scrim
     }
     const foot = Math.min(scrim.box.y + scrim.box.height, clear)
-    return foot - dark > EDGE ? [{ ...scrim, box: { ...scrim.box, height: foot - dark } }] : [scrim]
+    return foot - dark > EDGE ? { ...scrim, box: { ...scrim.box, height: foot - dark } } : scrim
   })
 }
 
@@ -778,7 +787,8 @@ export async function renderKitPage(params: RenderKitPageParams): Promise<Render
   if (blocks.length) layers.push({ input: Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}">${blocks.join('')}</svg>`), left: 0, top: 0 })
   const textPng = await renderAbsoluteTextLayer(W, H, items)
   if (textPng) layers.push({ input: textPng, left: 0, top: 0 })
-  const scrims = scrimsForDrawnWords(page, format, drawnWords)
+  const fitted = fitScrimsToWords(page, format, drawnWords)
+  const scrims = fitted.filter((scrim) => scrim !== null)
   layers.splice(overlayAt, 0, { input: Buffer.from(kitOverlaySvg({ ...page, scrims }, format, colours)), left: 0, top: 0 })
   // One composite pass over the ground.
   const png = await sharp(ground).composite(layers).png().toBuffer()
@@ -793,5 +803,6 @@ export async function renderKitPage(params: RenderKitPageParams): Promise<Render
     warnings: [...new Set(warnings)],
     contextDrawn,
     scrims,
+    framingScrims: page.scrims.filter((_, i) => fitted[i] !== null),
   }
 }

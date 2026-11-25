@@ -2,15 +2,18 @@
 /** ENG-2347 — a reel's shade belongs to its words: none drawn, no shade; short words, a short shade. */
 import { describe, expect, it } from 'vitest'
 
-import { scrimsForDrawnWords } from '../render-kit-page'
-import { fullFrameKitPage, kitPageFor } from '../video-kit'
+import { fitScrimsToWords, type DrawnWords } from '../render-kit-page'
+import { fullFrameKitPage, kitPageFor, type KitPage } from '../video-kit'
 import { videoPreset } from '../video-kit-presets'
+
+const scrimsForDrawnWords = (page: KitPage, format: 'reel' | 'carousel', drawn: readonly DrawnWords[]) =>
+  fitScrimsToWords(page, format, drawn).filter((scrim) => scrim !== null)
 
 const split = kitPageFor(videoPreset('a47_reel'), 'reel')
 const full = fullFrameKitPage(split, { keepWords: true })
 const twoLines = [{ slot: 0, top: 912, bottom: 1060 }]
 
-describe('scrimsForDrawnWords', () => {
+describe('fitScrimsToWords', () => {
   it('draws no shade, and no fade running on from it, when the headline is left out', () => {
     expect(full.scrims).toHaveLength(2)
     expect(scrimsForDrawnWords(full, 'reel', [])).toEqual([])
@@ -39,6 +42,13 @@ describe('scrimsForDrawnWords', () => {
     expect(scrimsForDrawnWords({ ...split, scrims: [light] }, 'reel', twoLines)).toEqual([light])
     const logoPage = { ...split, logo: { ...split.logo!, box: { x: 0.08, y: 0.4, width: 0.14, height: 0.08 } } }
     expect(scrimsForDrawnWords(logoPage, 'reel', [])).toEqual(split.scrims)
+  })
+
+  it('keeps the whole shade behind a coloured word, and drops it when only the brand name elsewhere is drawn', () => {
+    const marked = { ...split, texts: [{ ...split.texts[0], highlight: { colour: 'accent', style: 'text' } }] } as KitPage
+    expect(scrimsForDrawnWords(marked, 'reel', twoLines)).toEqual(split.scrims)
+    const withName = { ...full, texts: [...full.texts, { ...full.texts[0], content: 'brand_name', box: { x: 0.1, y: 0.05, width: 0.5, height: 0.04 } }] } as KitPage
+    expect(fitScrimsToWords(withName, 'reel', [{ slot: 1, top: 96, bottom: 170 }])).toEqual([null, null])
   })
 
   it('leaves carousels alone', () => {

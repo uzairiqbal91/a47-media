@@ -206,9 +206,9 @@ export async function renderKitVideoPage(params: KitVideoPageParams): Promise<{ 
   if (!drawn.mediaBox) throw new Error(`the style's ${params.label ?? 'page'} has no video box`)
   if (!params.clips.length) throw new Error(`${params.label ?? 'the page'} has no clip to show`)
   const mediaBox = drawn.mediaBox
-  // ENG-2347 — with the words left out, so is their shade: the clip is framed as if it were never there. With
-  // words, the style's own (larger) shade still decides, so the clip's words stay where they were kept clear of it.
-  const framed = drawn.textBoxes.length ? page : { ...page, scrims: drawn.scrims ?? page.scrims }
+  // ENG-2347 — a shade left out with its words doesn't frame the clip either. One that is drawn still does at the
+  // style's own size, so the clip's words stay where they were kept clear of it.
+  const framed = { ...page, scrims: drawn.framingScrims ?? page.scrims }
   const clear = params.clips.some((clip) => clip.ownSubtitles) ? clearPartOfMedia(framed, params.format, mediaBox) : mediaBox
   const segments: KitClipSegment[] = []
   const words: SpokenWord[] = []
