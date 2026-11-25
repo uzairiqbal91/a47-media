@@ -33,7 +33,6 @@ export async function POST(request: NextRequest) {
     const body = await request.json()
     return await createAutomation({
       userId: user.id,
-      userClient: supabase,
       body,
     })
   } catch (error) {
