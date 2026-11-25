@@ -11,6 +11,18 @@ export function getErrorMessage(err: unknown): string {
   return String(err)
 }
 
+/**
+ * A saved connection could not be used (ENG-2389). `message` is the raw error, for server logs and the sign-out
+ * check; `userMessage` is the sentence a person sees. `temporary`: the read failed, so nothing is known about the
+ * connection and it must not be marked signed out.
+ */
+export class SocialConnectionError extends Error {
+  constructor(rawError: string, readonly userMessage: string, readonly temporary = false) {
+    super(rawError)
+    this.name = "SocialConnectionError"
+  }
+}
+
 const GENERIC_POST_ERROR = "An unexpected error occurred. Please try again."
 const POSTING_PLATFORM_LABELS: Record<string, string> = {
   youtube: "YouTube",
@@ -406,16 +418,21 @@ export async function disconnectOnAuthError(
   }
 }
 
-/**
- * What a person is told when a post fails. An error that carries its own plain sentence (`userMessage`) uses it.
- * Text that still holds an address or code after `sanitizeErrorForUser` is storage or vendor output, so it
- * becomes the generic sentence (ENG-2389).
- */
-function postFailureForPerson(error: unknown, rawError: string, platform: SocialPlatform): string {
-  const own = (error as { userMessage?: unknown } | null | undefined)?.userMessage
-  if (typeof own === "string" && own) return own
-  const plain = sanitizeErrorForUser(rawError, platform)
-  return /https?:\/\/|[{}]/i.test(plain) ? GENERIC_POST_ERROR : plain
+/** Text a program wrote, not a sentence: addresses, code or markup, network and parser errors. */
+const RAW_OUTPUT = [
+  /https?:\/\/|[{}<>]/i,
+  /\b\d{1,3}(?:\.\d{1,3}){3}\b/,
+  /\b(?:[a-z0-9-]+\.)+(?:com|co|net|org|io|ai|app|dev|cloud|internal|local)\b/i,
+  /\b(?:E[A-Z]+_AGAIN|ENOTFOUND|ECONN[A-Z]+|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|EPIPE|EPROTO|UND_ERR\w*)\b/,
+  /getaddrinfo|fetch failed|socket hang up|storage\/v1|oauth_tokens/i,
+  /is not valid JSON|^Unexpected (?:token|end|non-whitespace)|^Cannot read propert/i,
+]
+
+/** What a person is told when a post fails. Raw output becomes the generic sentence (ENG-2389). */
+function postFailureForPerson(error: unknown, rawError: string): string {
+  if (error instanceof SocialConnectionError) return error.userMessage
+  const plain = sanitizeErrorForUser(rawError)
+  return RAW_OUTPUT.some((pattern) => pattern.test(plain)) ? GENERIC_POST_ERROR : plain
 }
 
 /**
@@ -451,7 +468,7 @@ export async function handlePostFailure(
   console.error(`[${opts.logPrefix ?? opts.platform}] Post failed:`, rawError)
 
   // The row and the bell hold the plain sentence, never the raw error
-  const forPerson = postFailureForPerson(opts.error, rawError, opts.platform)
+  const forPerson = postFailureForPerson(opts.error, rawError)
   await markPostFailed(serviceClient, opts.contentOutputId, opts.platform, forPerson)
 
   await notifyPublisher(serviceClient, {
@@ -460,7 +477,9 @@ export async function handlePostFailure(
     message: `${opts.notificationMessage} ${forPerson}`,
   })
 
-  if (!opts.skipDisconnect) {
+  // A read that failed says nothing about the login, though its text ("token") can match the auth patterns.
+  const temporary = opts.error instanceof SocialConnectionError && opts.error.temporary
+  if (!opts.skipDisconnect && !temporary) {
     await disconnectOnAuthError(
       serviceClient,
       opts.userId,

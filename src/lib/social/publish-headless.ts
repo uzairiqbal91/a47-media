@@ -1013,7 +1013,7 @@ export async function preparePublish(
     // The message follows the SCOPE we actually looked in.
     const message = gatedWorkspaceId
       ? `${platformName} is not connected for this client. Connect it in the client's Connectors tab.`
-      : `${platformName} is not connected. Connect it in Settings → Integrations.`
+      : `${platformName} is not connected for your own account, and this piece is not filed under a brand. Nothing was posted.`
     return refuse('no_connection', 'connection', message, {
       status: 400,
       body: { error: message, code: 'not_connected', workspaceId: gatedWorkspaceId ?? null },
