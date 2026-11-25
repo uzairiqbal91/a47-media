@@ -13,6 +13,9 @@
  * ENG-2341: and a Reel's on-screen lines, when the instruction gives them in quotes. Whether the Reel shows
  * no on-screen text is read by code (`asksForNoOnScreenText`), so a failed model call cannot miss it.
  *
+ * ENG-2342: a place the reply names only inside a shot is the setting too, so the style's backdrop never
+ * replaces the operator's room.
+ *
  * Never throws. Any failure is `{ ok: false, reason }` and the run goes on without overrides.
  */
 
@@ -43,6 +46,7 @@ export type InstructionCaption = {
 export type InstructionBrief = {
   /** Who is on camera, in the template's words ("Hands only", "No people at all"). */
   person?: string
+  /** Where it happens. A place only a shot names counts (ENG-2342); it wins over the style's own setting. */
   setting?: string
   /** Instruments, feel and tempo. Never an artist or a song (plan-ad drops those). */
   music?: string
@@ -242,6 +246,42 @@ export function instructionBriefUserPrompt(instruction: string, mode: AdMode): s
   ].join('\n')
 }
 
+/**
+ * A place as a shot names it ("in the room", "touching pavement"). Lower case, so a place word inside a
+ * brand or product name ("Garden Rose") is not read as one.
+ */
+const PLACE = '(?:(?:living |dining )?room|bedroom|bathroom|kitchen|hallway|office|balcony|porch|patio|terrace|garden|caf[eé]|restaurant|park|beach|forest|street|pavement|sidewalk)'
+const PLACE_IN_SHOT = new RegExp(
+  `(?<![\\p{L}-])(?:[Ii]n|[Ii]nside|[Ii]nto|[Oo]n|[Oo]nto|[Aa]t|[Bb]y|[Bb]eside|[Aa]cross|[Tt]hrough|[Aa]long|[Oo]utside|touching) `
+  + `(?:(?:a|an|the|their|your) )?(?:(?!(?:in|on|at|by|of|to|from|and|with|a|an|the)\\b)[\\p{Ll}-]+ ){0,2}${PLACE}`
+  + '(?: (?:table|counter|sink|floor|wall|window|bench|shelf|steps?))?(?: at (?:dawn|sunrise|midday|noon|sunset|dusk|night))?'
+  // Then the phrase ends. Any other word makes the place its adjective: "beach towel", "kitchen knife", "room spray".
+  + '(?=\\s*(?:$|[.,;:!?)\\]"”–—])| - | (?:in|on|at|by|with|and|or|as|while|under|over|near|beside|behind|before|after|during|then|where|when|through|across|from|of)(?![\\p{L}-]))',
+  'gu',
+)
+
+/**
+ * ENG-2342: the place the shots name, when the model's reply put it only there ("The vessel in the room")
+ * and left `setting` out. Without it the style's own backdrop won over the room the operator asked for.
+ */
+function placeFromShots(shots: readonly string[], avoid: readonly string[]): string | undefined {
+  const never = avoid.join(' ').toLowerCase()
+  const places = shots
+    .flatMap((shot) => [...shot.matchAll(PLACE_IN_SHOT)].map((match) => match[0]))
+    .filter((place) => !never.includes(place.match(new RegExp(PLACE, 'u'))?.[0] ?? place))
+    .map((place) => (place.charAt(0).toLowerCase() + place.slice(1)).replace(/^touching /, 'on '))
+  return places.length ? oneLine([...new Set(places)].join(', '), 120) : undefined
+}
+
+/** A setting that names only the light ("Side light"), so a place in the shots still belongs before it. */
+const LIGHT_ONLY = /^(?:[\p{L}-]+ ){0,3}light(?:ing)?$/iu
+
+/** ENG-2342: "One Reel for Stem & Sunday" read back as the setting. A brand is not a place. */
+function isBrandNamed(setting: string, instruction: string): boolean {
+  const words = setting.split(' ').filter((word) => /\p{L}/u.test(word))
+  return words.every((word) => /^\p{Lu}/u.test(word)) && instruction.replace(/\s+/g, ' ').includes(` for ${setting}`)
+}
+
 /** The model's reply, checked. Exported for tests. */
 export function parseInstructionBrief(raw: string, instruction: string, mode: AdMode): InstructionBriefResult {
   const json = extractFirstJsonObject(raw)
@@ -263,7 +303,11 @@ export function parseInstructionBrief(raw: string, instruction: string, mode: Ad
   const shots = reply.shots?.filter((shot) => !CAPTION_TEXT.test(shot)) ?? []
   const avoid = reply.avoid?.filter((item) => !HASHTAG.test(item)) ?? []
   const person = keep(reply.person)
-  const setting = keep(reply.setting)
+  const saidSetting = keep(reply.setting)
+  const place = placeFromShots(shots, avoid)
+  const setting = !saidSetting || isBrandNamed(saidSetting, instruction)
+    ? place
+    : place && LIGHT_ONLY.test(saidSetting) ? `${place}, ${saidSetting}` : saidSetting
   const music = keep(reply.music)
   const promise = mode === 'reel' ? keep(reply.promise) : undefined
   // ENG-2341: an on-screen line is one the operator quoted, exactly as quoted, or it is left out.
