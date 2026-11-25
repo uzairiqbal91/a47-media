@@ -11,6 +11,8 @@
 const URGENT_KINDS: ReadonlySet<string> = new Set([
   'provider_quota_exhausted',
   'refund_failure',
+  'video_charge_missing',
+  'video_queue_ledger_unreadable',
   'billing_dispute',
   'billing_extra_usage_refund_after_use',
   'billing_extra_usage_over_ceiling',
@@ -70,6 +72,8 @@ export function isUrgentAlert(alert: { kind: string; dedupeKey: string }): boole
  * check (about six hours) so one network blip does not email anyone; everything else is at once.
  */
 export function firingsBeforeFirstNotice(alert: { kind: string; dedupeKey: string }): number {
+  // ENG-2374: reported at most every 5 minutes while it lasts, so three is over 10 minutes.
+  if (alert.kind === 'video_queue_ledger_unreadable') return 3
   return alert.kind === WALLET_KIND && walletArm(alert.dedupeKey) === 'could_not_measure' ? 2 : 1
 }
 

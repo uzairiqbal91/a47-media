@@ -112,6 +112,9 @@ let strandedImageStates: Record<string, string> = {}
 let imageWrites: { id: unknown; update: Record<string, unknown>; matched: boolean }[] = []
 let imageWriteError: { message: string } | null = null
 let imageReadError: { message: string } | null = null
+/** ENG-2374: ids of stranded rows that are targeted edits. */
+let seedreamEditIds: string[] = []
+let seedreamEditReadError: { message: string } | null = null
 /** Provider-attempt rows left by a hard crash after DashScope accepted the request. */
 let strandedCloneAttempts: Record<string, unknown>[] = []
 /** Rows visible to the atomic stale-registration claim. */
@@ -670,6 +673,12 @@ function makeClient() {
             }
             return Promise.resolve(onOk({ data: applyLimit(rows), error: null }))
           }
+          if (sweep.table === 'seedream_image_edits') {
+            const ids = sweep.filters.find((f) => f.op === 'in' && f.column === 'id')?.value as string[] | undefined
+            return Promise.resolve(onOk(seedreamEditReadError
+              ? { data: null, error: seedreamEditReadError }
+              : { data: seedreamEditIds.filter((id) => ids?.includes(id)).map((id) => ({ id })), error: null }))
+          }
           if (sweep.table === 'ai_image_generations') {
             if (sweep.update) {
               // The mark-failed CAS: `.eq('id').in('status', [...])`, matched against the
@@ -911,6 +920,8 @@ beforeEach(() => {
   imageWrites = []
   imageWriteError = null
   imageReadError = null
+  seedreamEditIds = []
+  seedreamEditReadError = null
   strandedCloneAttempts = []
   strandedCloneReaps = []
   cloneFinishWrites = []
@@ -1806,6 +1817,30 @@ describe('AI Images stranded-generation sweep', () => {
     const body = await res.json()
     expect(body.reaped.imagesRefunded).toBe(0)
     expect(body.reaped.imagesRefundFailed).toBe(0)
+  })
+
+  it('closes a targeted edit without a refund: its own billing row owns the usage (ENG-2374)', async () => {
+    strandedImages = [imageRow(), imageRow({ id: 'edit-1' })]
+    strandedImageStates = { 'img-1': 'processing', 'edit-1': 'processing' }
+    seedreamEditIds = ['edit-1']
+    mockRefundImage.mockResolvedValue(true)
+
+    const body = await (await run()).json()
+
+    expect(mockRefundImage.mock.calls.map((call) => call[1])).toEqual(['img-1'])
+    expect(imageWrites.map((write) => [write.id, write.update.status])).toEqual([['img-1', 'failed'], ['edit-1', 'failed']])
+    expect(body.reaped).toMatchObject({ imagesRefunded: 1, imagesRefundFailed: 0 })
+  })
+
+  it('leaves the rows for the next tick when it cannot tell which are edits (ENG-2374)', async () => {
+    strandedImages = [imageRow()]
+    strandedImageStates = { 'img-1': 'processing' }
+    seedreamEditReadError = { message: 'down' }
+
+    await run()
+
+    expect(mockRefundImage).not.toHaveBeenCalled()
+    expect(imageWrites).toHaveLength(0)
   })
 
   it('counts a failed refund separately — that user is still out of pocket', async () => {
