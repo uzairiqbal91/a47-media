@@ -202,6 +202,24 @@ function expectOnlyMine() {
   for (const update of h.updates) expect(update.filters.publisher_id).toBe(ME)
 }
 
+describe('auto-reload with a body that says nothing', () => {
+  const bad = [{}, { enabled: 'yes' }, { enabled: 1 }, { enabled: null }, null, 'x']
+  const send = (body: unknown) => autoReload(new Request('http://localhost/x', { method: 'POST', body: JSON.stringify(body) }) as never)
+  it.each(bad)('switch off: a guest is refused before it is read (%j)', async (body) => {
+    actAs({}, [{ email: 'guest@client.co', workspace_id: WS }])
+    expect((await send(body)).status).toBe(403)
+    expect(h.updates).toEqual([])
+  })
+  it.each(bad)('a customer, and a guest with the switch on, is told to say which (%j)', async (body) => {
+    actAs({})
+    expect((await send(body)).status).toBe(400)
+    vi.stubEnv('GUEST_OWN_ACCOUNT_ENABLED', 'true')
+    actAs({}, [{ email: 'guest@client.co', workspace_id: WS }])
+    expect((await send(body)).status).toBe(400)
+    vi.unstubAllEnvs()
+  })
+})
+
 describe('GUEST_OWN_ACCOUNT_ENABLED off (the default)', () => {
   describe.each(GUEST)('%s', (_who, become) => {
     it.each(PURCHASES)('is refused %s before Stripe is reached, and told why', async (name, call) => {

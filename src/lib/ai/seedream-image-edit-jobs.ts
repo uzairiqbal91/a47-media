@@ -18,7 +18,7 @@ import { dispatchSeedreamImageEditSafely } from './seedream-image-edit-dispatch'
 import { assertSeedreamLayerRuntimeSafe } from './seedream-layer-runtime'
 import { requireSeedreamTargetedEditApiKey } from './seedream-targeted-edit'
 import { namesForeignObject } from '@/lib/storage/owned-media-url'
-import { checkGuestPictureSource } from '@/lib/workspace/guest-own-account'
+import { ACCESS_CHECK_UNAVAILABLE_MESSAGE, checkGuestPictureSource } from '@/lib/workspace/guest-own-account'
 
 /**
  * ENG-2012 — a multi-area edit stores its notes, numbered, as the instruction; every other edit
@@ -197,7 +197,7 @@ export async function queueAiImageSeedreamEdit(input: {
   }
   // ENG-2365: read and checked here, beside the queue call, so the address cannot change in between.
   const guest = await checkGuestPictureSource(input.client, input.publisherId, source.image_url)
-  if (guest === 'unknown') throw new Error('We could not check your access just now. Please try again in a moment.')
+  if (guest === 'unknown') throw new Error(ACCESS_CHECK_UNAVAILABLE_MESSAGE)
   if (guest === 'refused') throw new Error('Only a completed image you own can be edited.')
   const prompt = buildSeedreamCarouselEditPrompt({ selection, instruction, protectedAreas })
   const { data, error: queueError } = await input.client.rpc('queue_seedream_image_edit', {

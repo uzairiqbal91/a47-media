@@ -23,7 +23,8 @@ import { saveAdCaptionPlan } from '@/lib/ads/burn-ad-captions'
 import { captionsFromSavedPlan, loadAdPlan, PLAN_NOT_FOUND, saveCaptionsFromPlan, type SavedAdPlan } from '@/lib/ads/saved-ad-plan'
 import { withPlanProductPhoto } from '@/lib/mcp/brand-product-photo'
 import { startVideo } from '@/lib/mcp/start-media'
-import { guestOwnAccountEnabled } from '@/lib/workspace/guest-own-account'
+import { GUEST_WORKSPACE_RETRY } from '@/lib/mcp/guest-workspace-gate'
+import { checkGuestWorkspace, guestOwnAccountEnabled } from '@/lib/workspace/guest-own-account'
 import type { McpVideoStartInput } from '@/lib/mcp/video-catalog'
 
 /** The brand a video of this person's is filed under, or null (none, or not readable: filing then decides). */
@@ -44,6 +45,9 @@ function withLine(result: MediaLinkResult, line: string): MediaLinkResult {
 
 export const PLAN_FOR_ANOTHER_BRAND =
   'That plan was made for another brand, so nothing was started or charged. Pass the workspaceId the plan was made for, or run plan_ad again for this brand.'
+
+export const PLAN_FOR_REVIEWED_BRAND =
+  'That plan was made for a brand this account can only view, approve and reject on, so nothing was started or charged. Run plan_ad again in your own account.'
 
 export const PLAN_CAPTIONS_NOT_SAVED =
   'The plan\'s captions could not be saved on this video, so it has none burned in.'
@@ -123,6 +127,12 @@ export async function startVideoForBrand(
   // A planId that is not this person's video plan stops here, before any quote or charge.
   const saved = planId ? await (deps.loadPlan ?? loadAdPlan)(service, publisherId, planId).catch(() => null) : null
   if (planId && !saved) return { text: PLAN_NOT_FOUND, error: true }
+  // ENG-2365: a plan carries its brand's product, offer and lessons. A guest who now only reviews that brand may not make it.
+  if (saved?.workspaceId) {
+    const guest = await checkGuestWorkspace(service, publisherId, saved.workspaceId)
+    if (guest === 'unknown') return { text: GUEST_WORKSPACE_RETRY, error: true }
+    if (guest === 'refused') return { text: PLAN_FOR_REVIEWED_BRAND, error: true }
+  }
 
   const brand = await chooseVideoBrand(service, publisherId, { workspaceId: requested, library }, deps)
   if (!brand.ok) return brand.isError ? { text: brand.text, error: true } : { text: brand.text }

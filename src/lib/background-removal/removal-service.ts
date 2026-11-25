@@ -47,7 +47,7 @@ import {
   type BackgroundRemovalPriceInput,
   type BackgroundRemovalQuality,
 } from '@/lib/usage/prices'
-import { checkGuestGeneration } from '@/lib/workspace/guest-own-account'
+import { ACCESS_CHECK_UNAVAILABLE_MESSAGE, checkGuestGeneration } from '@/lib/workspace/guest-own-account'
 
 /** Off unless switched on: a new paid action, held off production until Andre's written OK. */
 export function backgroundRemovalEnabled(env: Record<string, string | undefined> = process.env): boolean {
@@ -144,6 +144,19 @@ export function quoteRemovalCents(kind: BackgroundRemovalKind, quality: Backgrou
 
 // ── Source ─────────────────────────────────────────────────────────────────────────────
 
+/** ENG-2365: a guest's own picture or video filed under a brand they only review is that brand's now. */
+async function refuseGuestsBrandFile(
+  service: SupabaseClient,
+  userId: string,
+  table: 'ai_image_generations' | 'ai_video_generations',
+  id: string,
+  notFound: RemovalError,
+): Promise<void> {
+  const guest = await checkGuestGeneration(service, userId, table, id)
+  if (guest === 'unknown') throw new RemovalError(ACCESS_CHECK_UNAVAILABLE_MESSAGE, 503, 'access_check_unavailable')
+  if (guest === 'refused') throw notFound
+}
+
 /** The caller's own finished photo or video, or their own upload. Anything else is not found. */
 export async function resolveRemovalSource(
   service: SupabaseClient,
@@ -164,8 +177,7 @@ export async function resolveRemovalSource(
       .eq('publisher_id', userId)
       .maybeSingle()
     if (!row || row.deleted_at) throw notFound
-    // ENG-2365: a guest's own picture filed under a brand they only review is that brand's now.
-    if ((await checkGuestGeneration(service, userId, 'ai_image_generations', row.id)) !== 'clear') throw notFound
+    await refuseGuestsBrandFile(service, userId, 'ai_image_generations', row.id, notFound)
     if (row.status !== 'completed') throw new RemovalError('Wait until the picture finishes', 409, 'not_ready')
     const path = imageObjectPathForSign(row)
     if (!path) throw new RemovalError('This picture is not in our storage yet. Try again in a minute.', 409, 'not_stored')
@@ -184,7 +196,7 @@ export async function resolveRemovalSource(
     .eq('publisher_id', userId)
     .maybeSingle()
   if (!row) throw notFound
-  if ((await checkGuestGeneration(service, userId, 'ai_video_generations', row.id)) !== 'clear') throw notFound
+  await refuseGuestsBrandFile(service, userId, 'ai_video_generations', row.id, notFound)
   if (row.status !== 'completed') throw new RemovalError('Wait until the video finishes', 409, 'not_ready')
   const path = videoObjectPathForSign(row)
   if (!path) throw new RemovalError('This video is not in our storage yet. Try again in a minute.', 409, 'not_stored')

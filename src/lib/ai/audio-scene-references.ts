@@ -3,7 +3,8 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { AI_VOICE_MODELS } from './ai-voice-models'
 import { AUDIO_SCENE_MAX_REFERENCE_BYTES, type AudioSceneReferenceKind, type AudioSceneReferenceSelection, type AudioSceneSourceMode } from './audio-scene-model'
 import { assertAudioSceneByteSize, inspectAudioSource, inspectImageSource, normalizeAudioReference } from './audio-scene-media'
-import { checkGuestGeneration } from '@/lib/workspace/guest-own-account'
+import { AudioSceneRequestError } from './audio-scene-request-error'
+import { ACCESS_CHECK_UNAVAILABLE_MESSAGE, checkGuestGeneration } from '@/lib/workspace/guest-own-account'
 
 export const AUDIO_SCENE_BUCKET = 'audio-scenes'
 export const AUDIO_SCENE_PREVIEW_SECONDS = 300
@@ -264,7 +265,11 @@ export async function resolveAndSnapshotAudioSceneInputs(input: {
         const source = data ? resolveRow(data as unknown as Row, userId, kind) : null
         if (error || !source) throw new AudioSceneReferenceError()
         // ENG-2365: never a voice filed under a brand this person only reviews.
-        if (kind === 'cloned-voice' && (await checkGuestGeneration(service, userId, 'cloned_voices', source.sourceId)) !== 'clear') throw new AudioSceneReferenceError()
+        if (kind === 'cloned-voice') {
+          const guest = await checkGuestGeneration(service, userId, 'cloned_voices', source.sourceId)
+          if (guest === 'unknown') throw new AudioSceneRequestError(ACCESS_CHECK_UNAVAILABLE_MESSAGE, 503)
+          if (guest === 'refused') throw new AudioSceneReferenceError()
+        }
         const bytes = await downloadSource(service, userId, source.sourceBucket, source.sourcePath)
         const inspected = await inspectAudioSource(bytes, 'source', null)
         if (selection.clipStartSeconds + selection.clipDurationSeconds > inspected.durationSeconds + 0.001) throw new AudioSceneReferenceError()
@@ -275,8 +280,8 @@ export async function resolveAndSnapshotAudioSceneInputs(input: {
       }
     }
     return { safeManifest, snapshotPaths }
-  } catch {
+  } catch (error) {
     await cleanupAudioSceneInputSnapshots(userId, generationId, snapshotPaths)
-    throw new AudioSceneReferenceError()
+    throw error instanceof AudioSceneRequestError ? error : new AudioSceneReferenceError()
   }
 }

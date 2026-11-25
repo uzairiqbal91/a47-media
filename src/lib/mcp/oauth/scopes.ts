@@ -69,7 +69,15 @@ export function grantedMediaScopes(requested: readonly string[], createMedia: bo
  */
 const SPEND_WHEN_CONFIRMED_TOOL_NAMES = new Set(['plan_ad', 'run_automation'])
 
+/** The first call in the body that spends. A JSON-RPC batch is checked call by call. */
 export function spendToolName(body: unknown): string | null {
+  if (Array.isArray(body)) {
+    for (const message of body) {
+      const name = spendToolName(message)
+      if (name) return name
+    }
+    return null
+  }
   if (!body || typeof body !== 'object') return null
   const message = body as { method?: unknown; params?: { name?: unknown; arguments?: unknown } }
   if (message.method !== 'tools/call') return null

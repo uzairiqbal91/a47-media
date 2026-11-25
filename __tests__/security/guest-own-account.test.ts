@@ -23,6 +23,10 @@ const A47_PAYS = '66666666-6666-4666-8666-666666666666'
 const OWN_AND_REVIEWED = '77777777-7777-4777-8777-777777777777'
 /** Somebody else's chat brand, which the guest has nothing to do with. */
 const STRANGER = '99999999-9999-4999-8999-999999999999'
+/** Created by the guest AND on their review list, with letters in the id. */
+const REVIEWED_MIXED = 'abcdabcd-1111-4111-8111-abcdabcdabcd'
+/** Their own chat brand, with letters in the id. */
+const OWN_MIXED = 'fedcfedc-1111-4111-8111-fedcfedcfedc'
 const PERSONAL = '88888888-8888-4888-8888-888888888888'
 const STORAGE = 'https://proj.supabase.co'
 const id = (n: number) => `aaaaaaaa-0000-4000-8000-${String(n).padStart(12, '0')}`
@@ -52,7 +56,8 @@ function query(table: string, asUser = false) {
   const sets: Row = {}
   let write: { kind: string; values: unknown } | null = null
   const matches = (row: Row) =>
-    Object.entries(filters).every(([k, v]) => (row[k] ?? null) === v)
+    // As Postgres: an id matches whatever its letter case.
+    Object.entries(filters).every(([k, v]) => (row[k] ?? null) === (k === 'id' && typeof v === 'string' ? v.toLowerCase() : v))
     && Object.entries(sets).every(([k, v]) => (v as unknown[]).includes(row[k]))
   const read = () => {
     if (table === 'external_workspace_allowlist_block') return []
@@ -107,10 +112,10 @@ const service = {
     const person = h.person as Person
     if (name === 'is_staff') return person.lookupFails ? { data: null, error: { message: 'connection reset' } } : { data: person.staff === true, error: null }
     if (name === 'get_allowlisted_workspaces') {
-      return { data: person.allowlisted ? [REVIEWED, OWN_AND_REVIEWED].map((workspace_id) => ({ workspace_id })) : [], error: null }
+      return { data: person.allowlisted ? [REVIEWED, OWN_AND_REVIEWED, REVIEWED_MIXED].map((workspace_id) => ({ workspace_id })) : [], error: null }
     }
     if (name === 'is_workspace_allowlisted') {
-      return { data: person.allowlisted === true && [REVIEWED, OWN_AND_REVIEWED].includes(String(args.p_workspace_id)), error: null }
+      return { data: person.allowlisted === true && [REVIEWED, OWN_AND_REVIEWED, REVIEWED_MIXED].includes(String(args.p_workspace_id).toLowerCase()), error: null }
     }
     return { data: null, error: null }
   },
@@ -145,6 +150,9 @@ import { resolveUpscaleSource } from '@/lib/video-upscale/upscale-service'
 import { resolveRemovalSource } from '@/lib/background-removal/removal-service'
 import { resolveMcpImageReferences } from '@/lib/mcp/image-references'
 import { resolveMcpVideoReferences } from '@/lib/mcp/video-references'
+import { resolveAndSnapshotAudioSceneInputs } from '@/lib/ai/audio-scene-references'
+import { cancelOwnedGeneration } from '@/lib/media/cancel-generation'
+import { startVideoForBrand, PLAN_FOR_REVIEWED_BRAND } from '@/lib/mcp/start-brand-video'
 import { copyOwnVideoToUploads } from '@/lib/ai/copy-own-video-reference'
 import { GUEST_WORKSPACE_REFUSAL, GUEST_WORKSPACE_RETRY, workspaceIdsIn } from '@/lib/mcp/guest-workspace-gate'
 import { POST as makeImage } from '@/app/api/v1/ai-images/route'
@@ -339,6 +347,8 @@ beforeEach(() => {
       ws(A47_PAYS, ME),
       ws(OWN_AND_REVIEWED, ME, { origin: 'chat' }),
       ws(PERSONAL, ME, { is_personal: true }),
+      ws(REVIEWED_MIXED, ME, { origin: 'chat' }),
+      ws(OWN_MIXED, ME, { origin: 'chat' }),
     ],
     publishers: [{ id: ME, is_staff: false }, { id: OTHER, is_staff: false }],
     ai_image_generations: [
@@ -520,6 +530,16 @@ describe('what counts as a guest\'s own workspace', () => {
     on()
     expect(await check(workspaceId)).toBe(expected)
   })
+  it.each([
+    ['upper case', REVIEWED_MIXED.toUpperCase(), 'refused'],
+    ['mixed case', REVIEWED_MIXED.replace('abcd', 'aBcD'), 'refused'],
+    ['as stored', REVIEWED_MIXED, 'refused'],
+    ['their own, upper case', OWN_MIXED.toUpperCase(), 'clear'],
+  ])('letter case does not hide a brand they also review: %s', async (_name, workspaceId, expected) => {
+    become({ allowlisted: true })
+    on()
+    expect(await check(workspaceId)).toBe(expected)
+  })
   it('an archived brand is not theirs to use', async () => {
     become({ allowlisted: true })
     on()
@@ -575,6 +595,8 @@ describe('a reviewed brand\'s files never reach a guest\'s own work', () => {
     ['extend a video', () => extendSource(send({}), ctx({ id: MINE_FILED_REVIEWED }))],
     ['promote a video', () => promote(send({}), ctx({ id: MINE_FILED_REVIEWED }))],
     ['open a video in Power Studio', () => extendCanvas(send({ generationId: MINE_FILED_REVIEWED, addedSeconds: 5 }))],
+    ['name a video', () => saveMetadata(send({ displayName: 'x' }, 'PATCH'), ctx({ type: 'video', id: MINE_FILED_REVIEWED }))],
+    ['favourite a picture', () => saveMetadata(send({ isFavorite: true }, 'PATCH'), ctx({ type: 'image', id: MINE_FILED_REVIEWED }))],
   ]
   it.each(FILED)('refuses to %s filed under the reviewed brand', async (_name, call) => {
     const res = await call()
@@ -595,6 +617,54 @@ describe('a reviewed brand\'s files never reach a guest\'s own work', () => {
   ])('cannot %s one, and can do it to their own', async (name, call) => {
     await expect(call()).rejects.toMatchObject({ status: 404 })
     if (name === 'reframe') expect(await resolveReframeSource(service as never, ME, { generationId: MINE })).toMatchObject({ generationId: MINE })
+  })
+
+  it('cannot cancel one, and can cancel their own', async () => {
+    for (const row of h.tables.ai_video_generations!) row.status = 'pending'
+    const refundVideo = vi.fn(async () => true)
+    const cancel = (videoId?: string) => cancelOwnedGeneration(service as never, ME, { id: videoId }, { refundVideo, drain: async () => undefined })
+    expect(await cancel(MINE_FILED_REVIEWED)).toMatchObject({ kind: 'missing' })
+    // The only unfinished job, with no id named.
+    h.tables.ai_video_generations = h.tables.ai_video_generations!.filter((row) => row.id === MINE_FILED_REVIEWED)
+    expect(await cancel()).toMatchObject({ kind: 'missing' })
+    h.tables.ai_video_generations = [video(MINE, ME, { status: 'pending', client_workspace_id: OWN_BRAND, options: {}, storage_path: null })]
+    h.failTable = 'client_workspaces'
+    expect(await cancel(MINE)).toMatchObject({ kind: 'unavailable' })
+    expect(h.writes).toEqual([])
+    expect(refundVideo).not.toHaveBeenCalled()
+    h.failTable = ''
+    expect(await cancel(MINE)).toMatchObject({ kind: 'refunded' })
+  })
+
+  // Known limit, not a promise: the tag is on the guest's own row and they can clear it (ENG-2374).
+  it('a guest who cleared the tag on their own row is not stopped by this check', async () => {
+    h.tables.ai_video_generations!.find((row) => row.id === MINE_FILED_REVIEWED)!.client_workspace_id = null
+    expect(await checkGuestGeneration(service as never, ME, 'ai_video_generations', MINE_FILED_REVIEWED)).toBe('clear')
+  })
+
+  it.each([
+    ['reframe', () => resolveReframeSource(service as never, ME, { generationId: MINE_FILED_OWN })],
+    ['upscale', () => resolveUpscaleSource(service as never, ME, { generationId: MINE_FILED_OWN })],
+    ['cut out a video', () => resolveRemovalSource(service as never, ME, { kind: 'video', generationId: MINE_FILED_OWN })],
+    ['cut out a picture', () => resolveRemovalSource(service as never, ME, { kind: 'image', generationId: MINE_FILED_OWN })],
+  ])('a failed lookup is a retryable 503, not "not found": %s', async (_name, call) => {
+    h.failTable = 'client_workspaces'
+    await expect(call()).rejects.toMatchObject({ status: 503, message: ACCESS_CHECK_UNAVAILABLE_MESSAGE })
+    // A customer has no such check, so the same broken table does not reach them.
+    become({})
+    if (_name === 'reframe') expect(await call()).toMatchObject({ generationId: MINE_FILED_OWN })
+  })
+  it('a failed lookup is a 503 for a board clip, a cloned voice and a library name too', async () => {
+    h.failTable = 'client_workspaces'
+    expect(await copyOwnVideoToUploads({ supabase: service as never, service: service as never, userId: ME, generationId: MINE_FILED_OWN })).toMatchObject({ ok: false, status: 503 })
+    expect((await saveMetadata(send({ displayName: 'x' }, 'PATCH'), ctx({ type: 'video', id: MINE_FILED_OWN }))).status).toBe(503)
+    h.tables.cloned_voices!.push(voice(id(8), ME, { client_workspace_id: OWN_BRAND }))
+    expect((await speak(sendExact({ text: 'Hello there', voice: { type: 'clone', cloneId: id(8) }, generationId: id(91) }))).status).toBe(503)
+    Object.assign(h.tables.cloned_voices!.find((row) => row.id === id(8))!, { ref_audio_path: `${ME}/a.wav`, ref_audio_bucket: 'voice-clone-samples' })
+    await expect(resolveAndSnapshotAudioSceneInputs({ userId: ME, generationId: id(92), sourceMode: 'text', references: [{ referenceKey: `cloned-voice:${id(8)}`, clipStartSeconds: 0, clipDurationSeconds: 5 }], imageAssetId: null } as never))
+      .rejects.toMatchObject({ status: 503 })
+    expect(h.writes).toEqual([])
+    expect(spent()).toEqual([])
   })
 
   it('cannot use one as a chat-tool reference or a board clip', async () => {
@@ -780,6 +850,121 @@ describe('chat tools with a guest\'s own key', () => {
   it('finds a workspace id wherever it is named', () => {
     expect(workspaceIdsIn({ workspaceId: 'a', brief: { workspace_id: 'b', list: [{ clientWorkspaceId: 'c' }] }, workspaceIds: ['d', 'e'], client_workspace_id: 'f', note: 'g' }))
       .toEqual(['a', 'b', 'c', 'd', 'e', 'f'])
+  })
+  const PLAN = { template: 'reveal', style: 'bold-motion', product: 'Cold bottle', goal: 'sales' }
+  const ENHANCE: Row = { ...PLAN, confirmedUsageCents: 27, quoteId: id(95) }
+  const onlyBrand = (workspaceId: string) => {
+    vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', 'true')
+    h.tables.client_workspaces = h.tables.client_workspaces!.filter((row) => row.id === workspaceId)
+  }
+  const keptPlan = () => h.writes.find(({ values }) => (values as Row | undefined)?.plan)?.values as Row | undefined
+
+  it.each([
+    ['one they also review', OWN_AND_REVIEWED, null],
+    ['one they do not pay for', OTHER_PAYS, null],
+    ['their own', OWN_BRAND, OWN_BRAND],
+  ])('plan_ad with no brand named: their only brand is %s', async (_name, only, filed) => {
+    become({ allowlisted: true })
+    on()
+    onlyBrand(only)
+    const text = await tool('plan_ad', { ...PLAN, enhance: false })
+    expect(text).toContain('prompt')
+    expect(keptPlan()).toMatchObject({ publisher_id: ME, client_workspace_id: filed })
+    expect(text.includes('For B.')).toBe(filed !== null)
+  })
+  it('plan_ad with no brand named and a failed lookup: try again, nothing kept', async () => {
+    become({ lookupFails: true })
+    on()
+    onlyBrand(OWN_BRAND)
+    const text = await tool('plan_ad', { ...PLAN, enhance: false })
+    expect(text).toMatch(/could not be (checked|read) just now/)
+    expect(keptPlan()).toBeUndefined()
+  })
+  it('a customer\'s only brand is picked as before, whoever pays', async () => {
+    become({})
+    on()
+    onlyBrand(OTHER_PAYS)
+    await tool('plan_ad', { ...PLAN, enhance: false })
+    expect(keptPlan()).toMatchObject({ client_workspace_id: OTHER_PAYS })
+  })
+
+  it.each([['', true], ['true', false]])('plan_ad Enhance is a charge: switch %j', async (value, refused) => {
+    become({ allowlisted: true })
+    vi.stubEnv('GUEST_OWN_ACCOUNT_ENABLED', value)
+    expect((await tool('plan_ad', ENHANCE)).includes('cannot spend usage')).toBe(refused)
+    expectOnlyMine()
+    // The plan and the quote stay free.
+    expect(await tool('plan_ad', { ...PLAN, enhance: false })).not.toContain('cannot spend usage')
+  })
+  it('a read-only key cannot say yes to Enhance, alone or inside a batch', async () => {
+    become({})
+    h.tables.api_keys!.find((row) => row.id === MINE)!.scopes = ['media:read']
+    const call = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'plan_ad', arguments: ENHANCE } }
+    for (const body of [call, [call], [{ jsonrpc: '2.0', id: 2, method: 'tools/list' }, call]]) {
+      const res = await mcp(new Request('http://localhost/api/mcp', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${API_KEY}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+        body: JSON.stringify(body),
+      }))
+      expect(res.status).toBe(403)
+      expect(await res.text()).toContain('insufficient_scope')
+    }
+    expect(spent()).toEqual([])
+  })
+
+  it.each([
+    ['a brand they now only review', REVIEWED, PLAN_FOR_REVIEWED_BRAND],
+    ['a brand they made and now review', OWN_AND_REVIEWED, PLAN_FOR_REVIEWED_BRAND],
+    ['their own brand', OWN_BRAND, null],
+  ])('start_video with a plan saved for %s', async (_name, workspaceId, refusal) => {
+    become({ allowlisted: true })
+    on()
+    const start = vi.fn(async () => ({ text: 'quote' }))
+    const run = (who: Person = { allowlisted: true }) => {
+      become(who)
+      return startVideoForBrand(service as never, ME, { prompt: 'x', library: true, planId: id(96) } as never, {
+        start: start as never,
+        loadPlan: (async () => ({ id: id(96), workspaceId, brief: {}, plan: { medium: 'video', beats: [] }, prompts: { plan: 'x', enhanced: null } })) as never,
+      })
+    }
+    const result = await run()
+    if (refusal) {
+      expect(result).toEqual({ text: refusal, error: true })
+      expect(start).not.toHaveBeenCalled()
+    } else {
+      expect(start).toHaveBeenCalledOnce()
+    }
+    h.failTable = 'client_workspaces'
+    start.mockClear()
+    expect(await run()).toEqual({ text: GUEST_WORKSPACE_RETRY, error: true })
+    expect(start).not.toHaveBeenCalled()
+    // Not a guest: no such check, so the broken table is not read.
+    await run({})
+    expect(start).toHaveBeenCalledOnce()
+  })
+  it('naming a brand they also review in capitals is refused, as in small letters', async () => {
+    become({ allowlisted: true })
+    on()
+    for (const workspaceId of [REVIEWED_MIXED, REVIEWED_MIXED.toUpperCase()]) {
+      expect(await tool('make_ad', { productUrl: 'https://a.co', workspaceId })).toContain(GUEST_WORKSPACE_REFUSAL)
+      expect(await chooseAdBrandWorkspace(service as never, ME, workspaceId)).toMatchObject({ ok: false, reason: 'refused' })
+    }
+  })
+  it('cancel_generation does not touch a job filed under a brand they review', async () => {
+    become({ allowlisted: true })
+    on()
+    h.tables.ai_video_generations!.find((row) => row.id === MINE_FILED_REVIEWED)!.status = 'pending'
+    expect(await tool('cancel_generation', { id: MINE_FILED_REVIEWED })).toContain('That job was not found.')
+    expect(h.writes.filter(({ table }) => table === 'ai_video_generations')).toEqual([])
+  })
+  it('a showcase card does not open as their own project', async () => {
+    become({ allowlisted: true })
+    on()
+    const { openShowcaseCanvas } = await import('@/app/dashboard/showcase-review/actions')
+    const data = new FormData()
+    data.set('id', id(97))
+    await expect(openShowcaseCanvas(data)).rejects.toThrow('Power Studio is not available for this account')
+    expect(h.writes).toEqual([])
   })
   it('make_ad and start_video refuse a brand that is not their own even when the tool picked it', async () => {
     become({ allowlisted: true })

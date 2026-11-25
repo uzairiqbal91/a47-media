@@ -1,13 +1,12 @@
 /** The responses the Mission Control capability gates and the guest checks give (ENG-925, ENG-2365). */
 import { NextResponse } from 'next/server'
-import { guestOwnAccountEnabled, type GuestCheck } from './guest-own-account'
+import { ACCESS_CHECK_UNAVAILABLE_MESSAGE, guestOwnAccountEnabled, type GuestCheck } from './guest-own-account'
+
+export { ACCESS_CHECK_UNAVAILABLE_MESSAGE }
 
 export function forbiddenResponse(message: string): NextResponse {
   return NextResponse.json({ error: 'Forbidden', message }, { status: 403 })
 }
-
-/** What a caller is told when access could not be checked (a database blip). Retryable. */
-export const ACCESS_CHECK_UNAVAILABLE_MESSAGE = 'We could not check your access just now. Please try again in a moment.'
 
 export function unavailableResponse(): NextResponse {
   return NextResponse.json(

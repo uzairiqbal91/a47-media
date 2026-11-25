@@ -76,8 +76,8 @@ import {
 } from '@/lib/mcp/tool-access'
 import { reelModeRefusal } from '@/lib/mcp/reel-mode'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
-import { guestOwnAccountEnabled } from '@/lib/workspace/guest-own-account'
-import { refusedGuestCall, toolCallsNamingAWorkspace } from '@/lib/mcp/guest-workspace-gate'
+import { checkGuestWorkspace, guestOwnAccountEnabled } from '@/lib/workspace/guest-own-account'
+import { GUEST_WORKSPACE_RETRY, refusedGuestCall, toolCallsNamingAWorkspace } from '@/lib/mcp/guest-workspace-gate'
 import {
   MCP_IMAGE_PRICE_LINE,
   MCP_SOUND_PRICE_LINE,
@@ -307,10 +307,16 @@ const handler = createMcpHandler(
         annotations: { readOnlyHint: false },
       },
       async ({ enhance = true, confirmedUsageCents, quoteId, workspaceId: namedWorkspaceId, ...input }, ctx) => {
-        const publisherId = publisherIdFromAuth(ctx.http?.authInfo)
-        if (!publisherId) return serverError()
+        const actor = actorFromAuth(ctx.http?.authInfo)
+        if (!actor) return serverError()
+        const { publisherId } = actor
         const reelRefused = await reelModeRefusal(publisherId, input.mode)
         if (reelRefused) return { isError: true as const, content: [{ type: 'text' as const, text: reelRefused }] }
+        // The yes to Enhance charges; the plan and the quote are free.
+        if (enhance && confirmedUsageCents !== undefined) {
+          if (!actor.canSpend) return textResult(RECONNECT_FOR_WRITE)
+          if (await guestSpendRefused(publisherId)) return textResult(CANNOT_SPEND)
+        }
         // ENG-2119: no brand named. Their only brand (named in notes), or a question before anything is quoted.
         let workspaceId = namedWorkspaceId
         let pickedBrand: string | null = null
@@ -319,8 +325,13 @@ const handler = createMcpHandler(
           if (pick.kind === 'ask') return textResult(pick.text)
           if (pick.kind === 'unread') return { isError: true as const, content: [{ type: 'text' as const, text: pick.text }] }
           if (pick.kind === 'brand') {
-            workspaceId = pick.workspaceId
-            pickedBrand = pick.name
+            // ENG-2365: a guest's only brand may be one they now only review, or do not pay for. The plan is then for their own account.
+            const guest = await checkGuestWorkspace(await createServiceClient(), publisherId, pick.workspaceId)
+            if (guest === 'unknown') return { isError: true as const, content: [{ type: 'text' as const, text: GUEST_WORKSPACE_RETRY }] }
+            if (guest === 'clear') {
+              workspaceId = pick.workspaceId
+              pickedBrand = pick.name
+            }
           }
         }
         let brief: AdBrief = input

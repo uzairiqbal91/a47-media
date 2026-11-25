@@ -9,7 +9,7 @@ import { listAiImageSeedreamEdits, queueAiImageSeedreamEdit } from '@/lib/ai/see
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { guestCheckResponse } from '@/lib/workspace/access-refusals'
-import { checkGuestGeneration } from '@/lib/workspace/guest-own-account'
+import { ACCESS_CHECK_UNAVAILABLE_MESSAGE, checkGuestGeneration } from '@/lib/workspace/guest-own-account'
 import { SEEDREAM_EDIT_CENTS } from '@/lib/usage/prices'
 
 const bodySchema = z.object({
@@ -89,6 +89,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       status = 402
     } else if (normalized.includes('already active')) {
       status = 409
+    } else if (message === ACCESS_CHECK_UNAVAILABLE_MESSAGE) {
+      status = 503
     }
     return NextResponse.json(
       { error: message },

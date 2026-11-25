@@ -32,6 +32,9 @@ export function guestOwnAccountEnabled(): boolean {
  */
 export type GuestCheck = 'clear' | 'refused' | 'unknown'
 
+/** What a caller is told when access could not be checked (a database blip). Retryable: answer it with a 503. */
+export const ACCESS_CHECK_UNAVAILABLE_MESSAGE = 'We could not check your access just now. Please try again in a moment.'
+
 type GuestLookup =
   | { kind: 'not_guest' }
   | { kind: 'unknown' }
@@ -54,6 +57,7 @@ async function lookUpGuest(client: SupabaseClient, userId: string): Promise<Gues
  */
 function isOwnWorkspace(
   row: {
+    id: string
     created_by?: string | null
     workspace_kind?: string | null
     archived_at?: string | null
@@ -61,13 +65,13 @@ function isOwnWorkspace(
     origin?: string | null
     billing_publisher_id?: string | null
   } | null,
-  workspaceId: string,
   userId: string,
   reviewedWorkspaceIds: readonly string[],
 ): boolean {
   if (!row || row.created_by !== userId) return false
   if (row.archived_at || (row.workspace_kind ?? 'standard') !== 'standard') return false
-  if (reviewedWorkspaceIds.includes(workspaceId)) return false
+  // The row's own id, never the caller's text: Postgres reads `ABCD…` and `abcd…` as the same id.
+  if (reviewedWorkspaceIds.some((reviewed) => reviewed.toLowerCase() === row.id.toLowerCase())) return false
   if (row.billing_publisher_id && row.billing_publisher_id !== userId) return false
   return row.is_personal === true || row.origin === 'chat'
 }
@@ -80,14 +84,14 @@ async function checkWorkspaceFor(
 ): Promise<GuestCheck> {
   const { data, error } = await client
     .from('client_workspaces')
-    .select('created_by, workspace_kind, archived_at, is_personal, origin, billing_publisher_id')
+    .select('id, created_by, workspace_kind, archived_at, is_personal, origin, billing_publisher_id')
     .eq('id', workspaceId)
     .maybeSingle()
   if (error) {
     console.error('[guest-own-account] workspace lookup failed', { workspaceId, error: error.message })
     return 'unknown'
   }
-  return isOwnWorkspace(data, workspaceId, userId, guest.reviewedWorkspaceIds) ? 'clear' : 'refused'
+  return isOwnWorkspace(data, userId, guest.reviewedWorkspaceIds) ? 'clear' : 'refused'
 }
 
 /** May this person act in `workspaceId`, as far as the guest rule goes? Every guest is refused a workspace they only review. */
@@ -108,6 +112,10 @@ export type GuestOwnedTable = 'ai_image_generations' | 'ai_video_generations' | 
  * A picture, video or voice of the guest's own that is filed under a brand they only review (they made it as that
  * brand's owner or staff, before) belongs to that brand now. A missing row is `clear`: the route's own
  * ownership lookup answers that with its 404.
+ *
+ * What this does and does not hold: it reads `client_workspace_id` from the guest's own row, which they can
+ * clear, or delete the row, straight through Supabase. So it keeps an honest guest's tools off a brand's files;
+ * it does not stop one who untags their own row first. ENG-2374 moves the tag to columns only the server writes.
  */
 export async function checkGuestGeneration(
   client: SupabaseClient,

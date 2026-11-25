@@ -14,7 +14,7 @@
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { MCP_AUTOMATION_TOOL_NAMES, MCP_B2C_TOOL_NAMES, MCP_POST_IT_TOOL_NAMES, mcpToolRequiresStaff } from '@/lib/mcp/tool-access'
 import { EXPECTED_AGENT_TOOLS } from '@/lib/agent/tool-registry-types'
 import { BRAND_TOOLS } from '@/lib/workspace/brand-launch'
@@ -63,7 +63,6 @@ const OPENS: Record<string, ['a' | 'b', string]> = {
   'app/api/power-studio/extend-canvas/route.ts': ['b', 'a project from an own video'],
   'app/api/power-studio/prompt-chat/route.ts': ['a', 'prompt chat (paid); reads own files only'],
   'app/api/media-library/[type]/[id]/metadata/route.ts': ['b', 'name or favourite an own item'],
-  'app/dashboard/showcase-review/actions.ts': ['a', 'open a published showcase card as an own project; publishing stays with staff and reviewers'],
   'app/api/api-keys/route.ts': ['a', 'make a key; every call it makes re-reads the guest\'s limits'],
   'app/api/api-keys/[id]/revoke/route.ts': ['b', 'revoke an own key'],
   'app/oauth/mcp/consent/route.ts': ['a', 'connect Claude or ChatGPT to the own account; same limits as a key'],
@@ -74,7 +73,7 @@ const OPENS: Record<string, ['a' | 'b', string]> = {
   'lib/billing/route-helpers.ts': ['a', 'buying on the own account (checkout, auto-reload on; ENG-2323)'],
 }
 
-type Blocked = 'AGENT' | 'WORKSPACE' | 'AUTOMATION' | 'PUBLISHING' | 'MACHINE' | 'OWN_BRAND' | 'RETIRED'
+type Blocked = 'AGENT' | 'WORKSPACE' | 'AUTOMATION' | 'PUBLISHING' | 'MACHINE' | 'OWN_BRAND' | 'SHOWCASE' | 'RETIRED'
 
 const STAYS_BLOCKED: Record<string, Blocked> = {
   // agent chat and its tools in a workspace
@@ -203,6 +202,8 @@ const STAYS_BLOCKED: Record<string, Blocked> = {
   'app/api/brand-kit/route.ts': 'OWN_BRAND',
   'app/api/voices/[id]/link/route.ts': 'OWN_BRAND',
   'lib/mcp/my-brand.ts': 'OWN_BRAND',
+  // opening a showcase card as an own project: Andre has not said yes. Publishing stays with staff and reviewers.
+  'app/dashboard/showcase-review/actions.ts': 'SHOWCASE',
   // not part of the create pages Andre opened (retired, unmetered, or shared storage names)
   'app/api/carousel/upload-image/route.ts': 'RETIRED',
   'app/api/podcasts/[id]/route.ts': 'RETIRED',
@@ -302,6 +303,10 @@ describe('ENG-2365 guest own-account inventory', () => {
       'lib/mcp/check-ad.ts': /checkGuestWorkspace\(/,
       'lib/mcp/resize-ad.ts': /checkGuestWorkspace\(/,
       'lib/mcp/guest-workspace-gate.ts': /checkGuestWorkspace\(/,
+      'lib/mcp/start-brand-video.ts': /checkGuestWorkspace\(service, publisherId, saved\.workspaceId\)/,
+      'app/api/mcp/route.ts': /checkGuestWorkspace\(await createServiceClient\(\), publisherId, pick\.workspaceId\)/,
+      'lib/media/cancel-generation.ts': /checkGuestGeneration\(/,
+      'app/api/media-library/[type]/[id]/metadata/route.ts': /checkGuestGeneration\(/,
     }
     for (const [key, check] of Object.entries(CHECKS)) expect(check.test(source(key)), key).toBe(true)
   })
@@ -310,9 +315,12 @@ describe('ENG-2365 guest own-account inventory', () => {
 /**
  * Chat (MCP) tools, and `POST /api/v1/tools/{name}`, which runs through the same route.
  * BEFORE and switch OFF: a guest cannot get a key or connect; with a key from before they were invited they may
- * read, and every spending tool answers "cannot spend". Switch ON:
+ * read, plan and quote for free, and every call that charges answers "cannot spend" (`make_ad`, `resize_ad` and
+ * `plan_ad` Enhance on the yes; BEFORE, `plan_ad` Enhance was missed and could charge them). They may still cancel
+ * their own unfinished job. Switch ON:
  */
-const TOOLS_ON: Record<string, 'own library' | 'spends own usage' | 'read only' | 'edits refused'> = {
+type ToolOn = 'own library' | 'spends own usage' | 'read only' | 'edits refused'
+const TOOLS_ON: Record<string, ToolOn> = {
   list_library_links: 'own library',
   show_media_gallery: 'own library',
   gallery_page: 'own library',
@@ -345,6 +353,13 @@ const TOOLS_ON: Record<string, 'own library' | 'spends own usage' | 'read only' 
   my_brand: 'edits refused',
 }
 
+/** Staff only until `BRANDS_OPEN_TO_CUSTOMERS`. With it and the switch on; both name a workspace, so `refusedGuestCall` runs first. */
+const BRAND_TOOLS_ON: Record<(typeof BRAND_TOOLS)[number], string> = {
+  add_brand: 'refused (Andre decides later)',
+  set_up_brand_voice: 'own brand only: one they made in chat, pay for and do not review',
+  archive_brand: 'own brand only: the same',
+}
+
 describe('ENG-2365 guest chat tools', () => {
   it('lists every customer tool', () => {
     expect(Object.keys(TOOLS_ON).sort()).toEqual([...MCP_B2C_TOOL_NAMES].sort())
@@ -354,6 +369,26 @@ describe('ENG-2365 guest chat tools', () => {
     for (const name of [...MCP_POST_IT_TOOL_NAMES, ...MCP_AUTOMATION_TOOL_NAMES, ...EXPECTED_AGENT_TOOLS, ...BRAND_TOOLS]) {
       if ((MCP_B2C_TOOL_NAMES as readonly string[]).includes(name)) continue
       expect(mcpToolRequiresStaff(name), name).toBe(true)
+    }
+  })
+
+  it('once brands open to customers, a guest may set up or archive only a brand of their own, and not add one', () => {
+    vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', 'true')
+    const opened = BRAND_TOOLS.filter((name) => !mcpToolRequiresStaff(name))
+    expect(Object.keys(BRAND_TOOLS_ON).sort()).toEqual([...opened].sort())
+    vi.unstubAllEnvs()
+    for (const name of BRAND_TOOLS) expect(mcpToolRequiresStaff(name), name).toBe(true)
+  })
+
+  it('every call that charges meets the guest gate and the write scope', () => {
+    const src = source('app/api/mcp/route.ts')
+    for (const name of Object.keys(TOOLS_ON).filter((tool) => TOOLS_ON[tool] === 'spends own usage')) {
+      const start = src.search(new RegExp(`\\(\\s*(server,\\s*)?'${name}'`))
+      expect(start, name).toBeGreaterThan(-1)
+      const next = src.slice(start + 10).search(/server\.registerTool\(|registerAppTool\(/)
+      const body = src.slice(start, start + 10 + next)
+      expect(body, name).toMatch(/guestSpendRefused\(/)
+      expect(body, name).toMatch(/!actor\.canSpend\) return textResult\(RECONNECT_FOR_WRITE\)/)
     }
   })
 

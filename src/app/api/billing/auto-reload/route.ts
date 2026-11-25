@@ -18,14 +18,15 @@ export async function POST(req: Request) {
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  const body = await req.json().catch(() => ({})) as { enabled?: unknown; monthlyCapUsd?: unknown }
-  if (typeof body.enabled !== 'boolean') {
-    return NextResponse.json({ error: 'Say whether auto-reload is on.' }, { status: 400 })
-  }
-  // ENG-2323: switching it ON spends, so it is a purchase. Anyone may always switch their own OFF.
-  if (body.enabled) {
+  const body = ((await req.json().catch(() => null)) ?? {}) as { enabled?: unknown; monthlyCapUsd?: unknown }
+  // ENG-2323: switching it ON spends, so it is a purchase. Anyone may always switch their own OFF, and only
+  // that: anything else in the body meets the gate first.
+  if (body.enabled !== false) {
     const guestDenial = await forbidGuestPurchase(user.id)
     if (guestDenial) return guestDenial
+  }
+  if (typeof body.enabled !== 'boolean') {
+    return NextResponse.json({ error: 'Say whether auto-reload is on.' }, { status: 400 })
   }
   const capUsd = body.monthlyCapUsd
   const capCents = typeof capUsd === 'number' && Number.isInteger(capUsd) ? capUsd * 100 : Number.NaN

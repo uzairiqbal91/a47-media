@@ -25,7 +25,6 @@ import { releaseVirtualPortraits, withPortraitReferencePreviews } from '@/lib/ai
 import { advanceHiggsfieldPublisherJob } from '@/lib/ai/power-studio-seedance-higgsfield'
 import { withStudioVideoPlayback } from '@/lib/storage/studio-signed-playback'
 import { persistProviderVideo, providerVideoStillSaveable } from '@/lib/storage/persist-provider-video'
-import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
 
 function isStorageProvider(v: unknown): v is StorageProvider {
   return v === 'supabase' || v === 'tos'
@@ -415,7 +414,7 @@ export async function DELETE(
     if (cancelled.kind === 'refunded' || cancelled.kind === 'stopped') {
       return NextResponse.json({ success: true, refunded: cancelled.refunded })
     }
-    return NextResponse.json({ error: cancelled.text }, { status: cancelled.kind === 'missing' ? 404 : 409 })
+    return NextResponse.json({ error: cancelled.text }, { status: cancelled.kind === 'missing' ? 404 : cancelled.kind === 'unavailable' ? 503 : 409 })
   }
 
   // Delete the row before its file. The creator-social DB guard refuses an uploading video and

@@ -45,6 +45,7 @@ import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 import { reportProviderQuotaExhausted } from '@/lib/ops/report-provider-quota'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
+import { unavailableResponse } from '@/lib/workspace/access-refusals'
 import { checkGuestVoice } from '@/lib/workspace/guest-own-account'
 
 // Must match the RAISE EXCEPTION text in deduct_credits()
@@ -168,9 +169,10 @@ async function mayUseClone(
   service: Awaited<ReturnType<typeof createServiceClient>>,
   clone: { publisher_id?: string | null; client_workspace_id?: string | null },
   actorUserId: string,
-): Promise<boolean> {
+): Promise<boolean | 'unknown'> {
   // ENG-2365: never the voice of a brand this person only reviews (consent was given to that brand).
-  if ((await checkGuestVoice(service, actorUserId, clone)) !== 'clear') return false
+  const guest = await checkGuestVoice(service, actorUserId, clone)
+  if (guest !== 'clear') return guest === 'unknown' ? 'unknown' : false
   if (clone.publisher_id === actorUserId) return true
   if (!clone.client_workspace_id) return false
   const access = await resolveWorkspaceActor(clone.client_workspace_id, actorUserId)
@@ -386,7 +388,9 @@ export async function runPublisherVoicePost(request: NextRequest, publisherId: s
         .not('dashscope_voice_id', 'is', null)
         .maybeSingle()
       const cloneVoice = voiceCloneConfigFromStoredRow(clone)
-      if (cloneError || !clone || !cloneVoice || !(await mayUseClone(serviceClient, clone, publisherId))) {
+      const mayUse = !cloneError && clone && cloneVoice ? await mayUseClone(serviceClient, clone, publisherId) : false
+      if (mayUse === 'unknown') return unavailableResponse()
+      if (!clone || !cloneVoice || !mayUse) {
         if (cloneError) console.error('[ai-voice] clone lookup failed')
         // Same 404 whether it is missing or not theirs: distinguishing them confirms an id exists.
         return NextResponse.json({ error: CLONE_UNAVAILABLE_ERROR }, { status: 404 })
