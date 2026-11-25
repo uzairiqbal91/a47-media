@@ -541,10 +541,32 @@ describe('ENG-2342 a candle is home fragrance, a perfume stays beauty', () => {
     expect(category({ name: 'Body Oil | Fig Candle Co.' })).toBeNull()
     expect(category({ name: 'Gift Card · Fig Candle Co.' })).toBeNull()
     expect(category({ name: 'Fig Candle Co. | Gift Card' })).toBeNull()
-    expect(category({ name: 'Wild Fig Candle | Fig Candle Co.' })).toBe('home fragrance')
+    expect(category({ name: 'Wild Fig Candle | Fig Candle Co.', category: 'Home fragrance' })).toBe('home fragrance')
     // The name still decides on its own, whatever else the shop sells.
     expect(category({ name: 'Shea Butter Candle' })).toBe('home fragrance')
     expect(category({ name: 'Linen Room Mist' })).toBe('home fragrance')
+  })
+
+  it('a brand called Candle, or a thing for a candle, is no candle (second review of #2744)', () => {
+    for (const name of [
+      'Yankee Candle | Car Air Freshener', 'Homesick Candles | Gift Card', 'Candles | Tote Bag', 'Gift Card | Fig Candles', 'Tote Bag, Homesick Candles',
+      'Yankee Candle Car Air Freshener', 'Candle Warmer Lamp', 'Candle Making Kit', 'Brass Candle Holder', 'Candle Snuffer', 'Lid for a Scented Candle',
+    ]) {
+      expect(category({ name }), name).toBeNull()
+      expect(category({ name, meta: 'Made for a scented candle.' }), name).toBeNull()
+    }
+    // An accessory stays one, whatever its shop files it under.
+    expect(category({ name: 'Candle Warmer Lamp', category: 'Candles' })).toBeNull()
+    for (const meta of [
+      'A holder for a soy candle.', 'Trim the wick of your scented candle.', 'Light your scented candle.', 'Cover your scented candle.',
+      'A scented candle holder in brass.', 'A soy candle and tote bag.', 'Use it to light a scented candle.',
+    ]) {
+      expect(category({ name: 'Halo', meta }), meta).toBeNull()
+    }
+    expect(category({ name: 'Halo', meta: 'Hand-poured scented candle in a ceramic vessel.' })).toBe('home fragrance')
+    expect(category({ name: 'Halo', meta: 'Halo is a soy wax candle, poured by hand.' })).toBe('home fragrance')
+    expect(category({ name: 'Wild Fig Candle 220 g' })).toBe('home fragrance')
+    expect(category({ name: 'Candle Gift Set' })).toBe('home fragrance')
   })
 
   it('plans a candle the way a product with no category is planned, and names it in the prompt', () => {

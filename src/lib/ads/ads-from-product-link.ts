@@ -59,32 +59,43 @@ const BEAUTY = /\b(beauty|makeup|make-up|lipstick|mascara|foundation|cosmetic|co
 
 /** ENG-2342: scent for a room, never for a person. */
 const HOME_FRAGRANCE = /\b(?:candles?(?![\s-]?(?:lit|light|stick|holder)s?\b)|tealights?|wax melts?|home fragrances?|room (?:spray|mist|fragrance|scent)s?|(?:reed|aroma|scent|fragrance|oil) diffusers?|incense (?:sticks?|cones?))\b/i
-/** A description of the product itself ("A soy wax candle"): never a shop ("candle shop") or a thing beside it ("with our candle"). */
-const CANDLE_DESCRIBED = /(?<!\b(?:with|and|or|beside|like|from)\s(?:(?:a|an|our|the|your|its)\s)?)\b(?:(?:soy|beeswax|coconut|rapeseed)(?:[\s-]wax)?|wax|scented) candle(?![\s-]?(?:lit|light|stick|holder|shop|store|co|company|maker|studio|brand)s?\b)/i
+/** Up to four words before the candle, none of which makes it something else's ("holder for a soy candle", "light your scented candle"). */
+const DESCRIBING = '(?:(?!(?:for|of|with|to|your|our|my|and|or|from|on|in|by|beside|like)\\b)[\\w-]+,? ){0,4}'
+/** The description opens on the candle, or says what the product "is a". */
+const CANDLE_DESCRIBED = new RegExp(
+  `(?:^\\s*(?:(?:a|an|the|this|our) )?|\\bis an? )(${DESCRIBING})(?:(?:soy|beeswax|coconut|rapeseed)(?:[ -]wax)?|wax|scented) candle`
+  + '(?=\\s*(?:$|[.,;:!?–—(])| (?:with|in|that|which|made|from|inspired|scented|poured|infused|featuring|by)\\b)',
+  'i',
+)
 const PERFUME = /\b(?:perfumes?|parfum|cologne|aftershave|eau de|body (?:mist|spray)|makeup|make-up|lipstick|mascara)\b/i
-/** "Fig Candle Co." */
-const SHOP = /^\s*(?:&\s*\w+\s*)?(?:shop|store|co|company|maker|studio|brand)s?\b/i
-/** Products a candle shop also sells. In a candle's own description they may be its scent ("fig oil"). */
+/** Products a candle shop also sells. */
 const SOLD_BESIDE = /\b(?:wash|soap|oil|butter|mist|aftershave)\b/i
+/** Things for a candle, never one. */
+const CANDLE_ACCESSORY = /\b(?:warmer|making|maker|holder|snuffer|trimmer|lighter|lantern|lamp|stand|tray|lid|cover|sleeve|mou?ld|wicks?|kit)s?\b/i
+/** What may follow the candle in its own name: a size, a number, a set. */
+const NAME_ENDS = /^[\s(,]*(?:(?:no\.? ?\d+|\d+(?:[.,]\d+)? ?(?:g|kg|ml|cl|l|oz|fl oz|hours?|wicks?)?|small|medium|large|mini|travel|refill|gift|set|trio|duo|size)[\s),]*)*$/i
 
 /**
  * ENG-2342: a candle page says "fragrance", and that made it beauty. The product's own name decides. With no
  * candle word in it, only the page's structured category or a description of a candle may: a shop's title or
  * the word "candle" on the page says nothing about this product. Anything that may be a perfume, skincare,
- * clothes or shoes is left to the rules below, so a perfume stays beauty.
+ * clothes or shoes is left to the rules below, so a perfume stays beauty. When in doubt, it is no candle.
  */
 function isHomeFragrance({ name, category, description }: ProductNaming): boolean {
+  const own = name?.trim() ?? ''
   const other = (value: string) => [PERFUME, FOOTWEAR, APPAREL, SKINCARE].some((pattern) => pattern.test(value))
-  // A page with no product data is named by its title: "Body Oil | Fig Candle Co." Only its first part is the product.
-  const own = name?.split(/\s+[|·•–—-]\s+|\s*\|\s*/)[0] ?? ''
-  // "Boot Room Candle" is a candle and "Candle Print Dress" is a dress: what comes last is the product.
+  if (CANDLE_ACCESSORY.test(own)) return false
+  // The name is the candle's only when it ends on it, in one part: not "Candle Print Dress", "Holder for a
+  // Candle", or a page title standing in for the name ("Gift Card | Fig Candles").
   const named = HOME_FRAGRANCE.exec(own)
-  const after = named ? own.slice(named.index + named[0].length) : ''
-  if (named && !SHOP.test(after)) return !PERFUME.test(own) && !other(after) && !SOLD_BESIDE.test(after)
-  if (name && (other(name) || SOLD_BESIDE.test(name))) return false
-  if (category && HOME_FRAGRANCE.test(category)) return !other(category) && !SOLD_BESIDE.test(category)
-  const described = description ? CANDLE_DESCRIBED.exec(description) : null
-  return Boolean(description && described && !other(description) && !SOLD_BESIDE.test(description.slice(0, described.index)))
+  if (named && NAME_ENDS.test(own.slice(named.index + named[0].length))
+    && !/[|·•:,]|\s[–—-]\s|\b(?:for|by|from|with|your)\b/i.test(own.slice(0, named.index))) return !PERFUME.test(own)
+  if (other(own) || SOLD_BESIDE.test(own)) return false
+  if (category && HOME_FRAGRANCE.test(category)) return !other(category) && !SOLD_BESIDE.test(category) && !CANDLE_ACCESSORY.test(category)
+  // A title's other part may be the product ("Yankee Candle | Car Air Freshener"), whatever the page describes.
+  if (named) return false
+  const described = description ? CANDLE_DESCRIBED.exec(description.trim()) : null
+  return Boolean(description && described && !other(description) && !SOLD_BESIDE.test(described[1] ?? '') && !CANDLE_ACCESSORY.test(described[1] ?? ''))
 }
 
 /** Title, meta, JSON-LD, the page URL, and the domain, in one string for `inferProductAdCategory`. */
