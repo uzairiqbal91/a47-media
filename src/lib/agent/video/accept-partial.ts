@@ -51,7 +51,7 @@ export type AcceptPartialResult =
       droppedIndexes: number[]
       completedCount: number
     }
-  | { ok: false; status: 404 | 409 | 502; reason: string }
+  | { ok: false; status: 404 | 409 | 422 | 502; reason: string }
 
 interface RunRow {
   id: string
@@ -220,7 +220,7 @@ export async function acceptPartialAndStitch(params: {
           .eq('id', co.id)
           .eq('client_workspace_id', workspaceId)
           .eq('video_status', 'stitching')
-        return { ok: false, status: 502, reason: posted.reason ?? 'stitch worker unavailable' }
+        return { ok: false, status: posted.permanent ? 422 : 502, reason: posted.reason ?? 'stitch worker unavailable' }
       }
 
       return { ok: true, droppedIndexes, completedCount }

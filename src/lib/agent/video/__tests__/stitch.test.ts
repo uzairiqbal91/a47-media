@@ -6,11 +6,22 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 // The watchdog takes the per-content-output advisory lock around each revert; run the work inline.
+// ENG-2383: whose videos these are has its own tests; here they are this workspace's unless a test says so.
+vi.mock('@/lib/storage/piece-file-owner', async (io) => ({
+  ...(await io<typeof import('@/lib/storage/piece-file-owner')>()),
+  scenesAreOwn: vi.fn(async () => 'own'),
+}))
+vi.mock('@/lib/agent/video/scene-ownership', async (io) => ({
+  ...(await io<typeof import('@/lib/agent/video/scene-ownership')>()),
+  unusableScenes: vi.fn(async () => []),
+}))
 vi.mock('@/lib/api/advisory-lock', () => ({
   hashLockKey: (k: string) => k,
   withAdvisoryLock: async (_c: unknown, _k: unknown, work: () => Promise<unknown>) => ({ acquired: true, result: await work() }),
 }))
 
+import { scenesAreOwn } from '@/lib/storage/piece-file-owner'
+import { unusableScenes } from '@/lib/agent/video/scene-ownership'
 import {
   triggerStitch,
   stampStitchJob,
@@ -80,13 +91,17 @@ describe('triggerStitch', () => {
     expect(metaWrites).toHaveLength(0) // no stamp when we don't even attempt
   })
 
-  it('ENG-2375: a scene that names somebody else\'s file sends nothing, and the item waits as rendered', async () => {
+  it.each([
+    ['names a file that is not this video\'s', 'foreign' as const, /not this video's own/, true],
+    ['could not be checked', 'unknown' as const, /could not be checked/, undefined],
+  ])('ENG-2375: a scene whose file %s sends nothing, and the item waits as rendered', async (_name, answer, reason, permanent) => {
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
+    vi.mocked(scenesAreOwn).mockResolvedValueOnce(answer)
     const { client, updates } = fakeClient()
-    const bad = sections().map((s, i) => (i === 2 ? { ...s, clip_url: 'https://proj.supabase.co/storage/v1/object/public/ai_videos/victim/private.mp4' } : s))
-    const res = await triggerStitch({ serviceClient: client, ...BASE, sections: bad })
-    expect(res).toEqual({ triggered: false, reason: expect.stringContaining('not this video\'s own') })
+    const res = await triggerStitch({ serviceClient: client, ...BASE, sections: sections() })
+    expect(res).toMatchObject({ triggered: false, reason: expect.stringMatching(reason) })
+    expect(res.permanent).toBe(permanent)
     expect(fetchMock).not.toHaveBeenCalled()
     expect(updates.at(-1)).toMatchObject({ video_status: 'rendered' })
   })
@@ -97,6 +112,7 @@ describe('triggerStitch', () => {
     const { client, updates, metaWrites } = fakeClient({ aspectRatio: '9:16', visualStyle: 'cinematic' })
     const res = await triggerStitch({ serviceClient: client, ...BASE, sections: sections() })
     expect(res.triggered).toBe(true)
+    expect((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].redirect).toBe('error')
     // marked stitching before the POST
     expect(updates[0]).toMatchObject({ video_status: 'stitching' })
     // F4: the dispatch mints a job identity in the same reset that clears any stale heartbeat
@@ -132,6 +148,22 @@ describe('triggerStitch', () => {
     expect(fetchMock).not.toHaveBeenCalled()
     expect(updates).toHaveLength(0)
     expect(metaWrites).toHaveLength(0)
+  })
+
+  it.each([
+    ['a scene is somebody else\'s', [{ index: 2, reason: 'foreign' as const }], /scene 3 uses a video from outside this workspace/],
+    ['a scene\'s library video was deleted', [{ index: 0, reason: 'missing' as const }], /scene 1 uses a video that no longer exists/],
+    ['that could not be read', null, /could not check/],
+  ])('ENG-2383: sends nothing and goes back to rendered when %s', async (_name, foreign, reason) => {
+    const fetchMock = vi.fn(async () => new Response('{}', { status: 202 }))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.mocked(unusableScenes).mockResolvedValueOnce(foreign)
+    const { client, updates } = fakeClient()
+    const res = await triggerStitch({ serviceClient: client, ...BASE, sections: sections() })
+    expect(res).toMatchObject({ triggered: false, reason: expect.stringMatching(reason) })
+    expect(unusableScenes).toHaveBeenCalledWith(client, { runId: BASE.runId, workspaceId: BASE.workspaceId, sections: sections() })
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(updates[updates.length - 1]).toMatchObject({ video_status: 'rendered' })
   })
 
   it('reverts the item to rendered (never throws) when the worker rejects', async () => {

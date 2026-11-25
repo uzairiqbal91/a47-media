@@ -118,11 +118,8 @@ export async function scenesAreOwn(
       if (!url) continue
       if (mcImageObjectOf(url)) return 'foreign'
       const { bucket, path: named } = parseSupabaseVideoUrl(url)
-      if (named === url) {
-        if (!/^https:\/\//.test(url)) return 'foreign'
-        continue
-      }
-      const path = bucket === AI_VIDEO_BUCKET ? plainStoragePath(named) : null
+      // Our own storage only: a scene is stitched from its permanent copy, and the worker fetches what it is sent.
+      const path = named !== url && bucket === AI_VIDEO_BUCKET ? plainStoragePath(named) : null
       if (!path) return 'foreign'
       if (makerId && ownedStoragePath(makerId, named)) continue
       if (kind === 'clip' && scene.generation_id && UUID.test(scene.generation_id)) byGeneration.push({ path, generationId: scene.generation_id })

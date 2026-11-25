@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { foreignPieceFiles, pieceFileRunOf, scenesAreOwn } from '@/lib/storage/piece-file-owner'
+import { articlePictureUrls } from '@/lib/social/wordpress/wordpress-client'
 import { piecePictureDenial } from '@/lib/social/piece-picture-denial'
 
 const ME = '55555555-5555-4555-8555-555555555555'
@@ -159,7 +160,9 @@ describe('the video stitch', () => {
     ['the maker\'s own narration', narration(`${ME}/agent-scene-narration/${PIECE}-0.wav`), 'own'],
     ['a retry by another person of the workspace', clip(`${STAFF}/${GEN}.mp4`, GEN), 'own'],
     ['that retry\'s narration', narration(`${STAFF}/agent-scene-narration/${PIECE}-2.wav`), 'own'],
-    ['a provider\'s link', { clip_url: 'https://cdn.example/v.mp4' }, 'own'],
+    ['a provider\'s link', { clip_url: 'https://cdn.example/v.mp4' }, 'foreign'],
+    ['a provider\'s narration', { narration_url: 'https://cdn.example/v.wav' }, 'foreign'],
+    ['our pictures bucket', { clip_url: pub('ai-generated-images', `${ME}/v.mp4`) }, 'foreign'],
     ['somebody else\'s clip', clip(`${OTHER}/v.mp4`), 'foreign'],
     ['somebody else\'s clip with a generation of the workspace', clip(`${OTHER}/v.mp4`, GEN), 'foreign'],
     ['another file of the person who retried', clip(`${STAFF}/private.mp4`, GEN), 'foreign'],
@@ -192,13 +195,29 @@ describe('the readers ask first', () => {
     ['app/api/linkedin/post-image/route.ts', 'await piecePictureDenial(serviceClient, owned, user.id, [picture])'],
     ['app/api/linkedin/post-multi-image/route.ts', 'await piecePictureDenial(serviceClient, owned, user.id, imagesToPost(owned))'],
     ['app/api/x/post/route.ts', 'await piecePictureDenial(serviceClient, owned, user.id, imagesToPost(owned))'],
+    ['app/api/social/wordpress/publish/route.ts', 'await piecePictureDenial('],
   ])('%s, before the compliance chokepoint and the claim', (file, call) => {
     const text = src(file)
     const at = text.indexOf(call)
     expect(at).toBeGreaterThan(-1)
     expect(at).toBeLessThan(text.indexOf('await assertPublishAllowed('))
     expect(at).toBeLessThan(text.indexOf('await beginPublishing('))
-    expect(at).toBeLessThan(text.indexOf('await tryClaimPostUpload('))
+    expect(at).toBeLessThan(Math.max(text.indexOf('await tryClaimPostUpload('), text.indexOf("rpc('try_claim_post_upload'")))
+  })
+  it('WordPress checks every picture it would read: the article\'s and the featured one', () => {
+    const text = src('app/api/social/wordpress/publish/route.ts')
+    expect(text).toContain('[...articlePictureUrls(contentMarkdown), ...(imageUrl ? [imageUrl] : [])]')
+    expect(text.indexOf('await piecePictureDenial(')).toBeLessThan(text.indexOf('await fetchFeaturedImage('))
+    expect(text.indexOf('await piecePictureDenial(')).toBeLessThan(text.indexOf('await publishToWordPress('))
+  })
+  it('finds an article\'s pictures the way the publish does, and its foreign ones are refused', async () => {
+    const mine = pub('hero-images', `${RUN}/hero.png`)
+    const theirs = pub('A47', `Graphic/${THEIR_RUN}/1.png`)
+    const urls = articlePictureUrls(`# Title\n\n![a](${mine})\n\ntext\n\n![b](${theirs})\n\n![c](https://cdn.example/x.png)`)
+    expect(urls).toEqual([mine, theirs])
+    const owned = { id: PIECE, run_id: RUN, client_workspace_id: WS }
+    expect(await piecePictureDenial(client, owned, ME, [mine])).toBeNull()
+    expect((await piecePictureDenial(client, owned, ME, urls))?.status).toBe(422)
   })
   it('the stitch checks before it signs, whichever caller posts the job', () => {
     const text = src('lib/agent/video/stitch.ts')

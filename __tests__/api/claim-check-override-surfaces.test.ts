@@ -35,7 +35,10 @@ vi.mock('@/lib/social/verify-ownership', () => ({
   APPROVAL_REQUIRED_MESSAGE: 'approval required',
 }))
 vi.mock('@/lib/social/wordpress/wordpress-connection-store', () => ({ getWordPressCredentials: vi.fn() }))
-vi.mock('@/lib/social/wordpress/wordpress-client', () => ({ publishToWordPress: vi.fn() }))
+vi.mock('@/lib/social/wordpress/wordpress-client', async (io) => ({
+  ...(await io<typeof import('@/lib/social/wordpress/wordpress-client')>()),
+  publishToWordPress: vi.fn(),
+}))
 vi.mock('sharp', () => ({ default: vi.fn() }))
 vi.mock('@/lib/content/claim-check', () => ({ checkClaims: vi.fn(async () => ({ ok: true })) }))
 // The agent-tool surface only. `publish_content` is OFF by default (`agent_config.enabledTools`), and

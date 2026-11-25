@@ -16,6 +16,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { StoryboardSection } from './build-storyboard'
 import { AGENT_VIDEO_STORYBOARD_KIND } from '@/lib/agent/media-bridge'
+import { unusableScenes, unusableScenesMessage } from './scene-ownership'
 import { withAdvisoryLock, hashLockKey } from '@/lib/api/advisory-lock'
 import { studioUrlForVendorFetch, studioUrlForVendorFetchOptional } from '@/lib/storage/studio-signed-playback'
 import { scenesAreOwn } from '@/lib/storage/piece-file-owner'
@@ -24,6 +25,8 @@ import { AGENT_VIDEO_SOURCE } from './agent-video-source'
 export interface TriggerStitchResult {
   triggered: boolean
   reason?: string
+  /** Trying again cannot help: a scene's video or file may not be used. */
+  permanent?: boolean
 }
 
 /**
@@ -172,12 +175,13 @@ function isMissingStitchColumn(error: { code?: string; message?: string }): bool
  * accept-partial chokepoint (which does its own CAS + provenance before dispatching). Never throws.
  */
 export async function postStitchJob(params: {
-  serviceClient: SupabaseClient
-  workspaceId: string
-  runId: string
   contentOutputId: string
   aspectRatio: string
   sections: StoryboardSection[]
+  /** ENG-2383, ENG-2375: whose videos and files these may be. */
+  serviceClient: SupabaseClient
+  workspaceId: string
+  runId: string
   /** The per-dispatch job identity (F4) — only sent when the stamp landed on the row. */
   stitchJobId?: string | null
 }): Promise<TriggerStitchResult> {
@@ -191,6 +195,17 @@ export async function postStitchJob(params: {
   const scenes = completed.map((s) => ({ clipUrl: s.clip_url as string, narrationUrl: s.narration_url ?? null }))
   if (scenes.length === 0) return { triggered: false, reason: 'no completed scenes to stitch' }
 
+  const unusable = await unusableScenes(params.serviceClient, {
+    runId: params.runId,
+    workspaceId: params.workspaceId,
+    sections: params.sections,
+  })
+  if (unusable === null) return { triggered: false, reason: 'could not check whose videos these are — try again' }
+  if (unusable.length > 0) {
+    console.error('[stitch] refused: a scene cannot be used', { contentOutputId: params.contentOutputId, runId: params.runId, unusable })
+    return { triggered: false, reason: unusableScenesMessage(unusable), permanent: true }
+  }
+
   try {
     // ENG-2375: the storyboard is its run's maker's to edit, and every file it names is signed below.
     const own = await scenesAreOwn(params.serviceClient, {
@@ -199,9 +214,8 @@ export async function postStitchJob(params: {
       workspaceId: params.workspaceId,
       generationSource: AGENT_VIDEO_SOURCE,
     }, completed)
-    if (own !== 'own') {
-      return { triggered: false, reason: own === 'unknown' ? 'the scenes could not be checked just now' : 'a scene names a file that is not this video\'s own' }
-    }
+    if (own === 'unknown') return { triggered: false, reason: 'the scenes could not be checked just now' }
+    if (own === 'foreign') return { triggered: false, reason: 'a scene names a file that is not this video\'s own', permanent: true }
     // Clips and narration sit in the private ai_videos bucket: the worker needs signed links.
     const fetchableScenes = await Promise.all(scenes.map(async (scene) => ({
       clipUrl: await studioUrlForVendorFetch(scene.clipUrl),
@@ -209,6 +223,8 @@ export async function postStitchJob(params: {
     })))
     const res = await fetch(`${rawUrl.replace(/\/+$/, '')}/stitch`, {
       method: 'POST',
+      // The request carries our secret and signed links: it goes to the configured worker or nowhere.
+      redirect: 'error',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secret}` },
       body: JSON.stringify({
         contentOutputId: params.contentOutputId,
