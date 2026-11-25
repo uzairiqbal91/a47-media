@@ -25,7 +25,7 @@ import { FeedbackTranscript } from './client-view/FeedbackTranscript'
 import { versionPageLinks, type ContentLogEntry } from '@/lib/content/content-log'
 import type { PieceChatLinks as PieceChatLinksData } from '@/lib/content/piece-chat-link'
 import type { ReviewSource, SlidePhotoReason } from '@/lib/content/piece-review-sources'
-import { AI_IMAGE_LABEL_FAILED_CODE, AI_PERSON_LIKENESS_CODE, AI_PERSON_LIKENESS_REFUSED_CODE, PICTURE_NOTE_PERSON_UNCONFIRMED_CODE, PICTURE_PERSON_UNDECIDED_CODE } from '@/lib/content/no-photo-picture-subject'
+import { AI_IMAGE_LABEL_FAILED_CODE, AI_PERSON_LIKENESS_REFUSED_CODE, PERSON_CHECK_CODES, PICTURE_NOTE_PERSON_UNCONFIRMED_CODE, PICTURE_PERSON_UNDECIDED_CODE } from '@/lib/content/no-photo-picture-subject'
 import { canShowRetract } from '@/lib/compliance/retract-eligibility'
 import { reviewAffordances } from './review-affordances'
 import { phoneExcerpt, PHONE_EXCERPT_PARAGRAPHS } from '@/lib/content/phone-excerpt'
@@ -3767,7 +3767,7 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
   },
   named_person_portrait: {
     label: 'Portrait, not a photo of the event',
-    detail: 'This slide names a person and mentions an event, and no photo of that event was found. The photo is a portrait of the person, not a photo of the event, so the piece will not post on its own until a person checks it and approves it.',
+    detail: 'This slide names a person and mentions an event, and no photo of that event was found. The photo is a portrait of the person, not a photo of the event, so the piece will not post on its own until a person approves it. Check it really is them, and that it suits the slide.',
   },
   operator_supplied_photo: {
     label: 'Operator\u2019s own photo placed',
@@ -4121,7 +4121,7 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
 const QA_INFORMATIONAL_REASONS: ReadonlySet<string> = new Set(['workspace_logo_omitted_by_style', 'workspace_logo_stamped'])
 
 /** ENG-2231 — holds about a real person that a whole-slide render must still show (it lists no slides). */
-const WHOLE_SLIDE_RENDER_ALERTS: ReadonlySet<string> = new Set([AI_PERSON_LIKENESS_CODE, AI_IMAGE_LABEL_FAILED_CODE, PICTURE_NOTE_PERSON_UNCONFIRMED_CODE, PICTURE_PERSON_UNDECIDED_CODE, AI_PERSON_LIKENESS_REFUSED_CODE])
+const WHOLE_SLIDE_RENDER_ALERTS: ReadonlySet<string> = new Set([...PERSON_CHECK_CODES, AI_IMAGE_LABEL_FAILED_CODE, PICTURE_NOTE_PERSON_UNCONFIRMED_CODE, PICTURE_PERSON_UNDECIDED_CODE, AI_PERSON_LIKENESS_REFUSED_CODE])
 
 function reasonGuidance(reason: string): { label: string; detail: string } {
   return QA_REASON_GUIDANCE[reason] ?? {

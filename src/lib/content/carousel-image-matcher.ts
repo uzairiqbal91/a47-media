@@ -320,12 +320,6 @@ const PHOTO_WANTED_RULE = `- shows_photo_wanted (per slide, only for a slide wit
   that picture on this slide. True only when the frame clearly shows what they asked for; false when
   it shows something else, however well it fits the slide's words.`
 
-/** ENG-2385 — a slide that may take a portrait, and who its people are in the research's words. */
-interface PortraitSlide {
-  position: number
-  people: Array<{ name: string; about?: string }>
-}
-
 /**
  * ENG-2385 — everything a candidate's own source says of it: its page's words, its name, its file and page addresses.
  * A story's own cited article speaks of the story, so it is never "another occasion".
@@ -341,8 +335,8 @@ function portraitSourceOf(candidate: CarouselImageCandidate, slideText: string):
  * Canada"): may a plain portrait of that person stand there? Kept out of the shared prompt, so a deck with no such
  * slide is scored as before.
  */
-function namedPortraitRule(slides: PortraitSlide[]): string {
-  return `- named_portrait (per slide, only for slide ${slides.map((slide) => slide.position).join(', ')}; 0 for every other slide): that slide names a
+function namedPortraitRule(positions: number[]): string {
+  return `- named_portrait (per slide, only for slide ${positions.join(', ')}; 0 for every other slide): that slide names a
   person and mentions an occurrence (an award, a visit, a tour, a match…). 0..1, how sure you are that the frame is a
   plain picture of WHO one person it names is: you recognise them, they are alone as its one main subject, and it is a
   portrait, a headshot, an official or posed picture, or them simply standing, sitting or talking. A picture taken at
@@ -350,8 +344,7 @@ function namedPortraitRule(slides: PortraitSlide[]): string {
   take it for, the occurrence itself: them playing, performing, racing, holding a prize or a medal, on a stage or a
   podium, greeting or meeting anyone, at an accident, a court or a protest. 0 for anyone else, a relative or another
   person of the same or a similar name included, and when you are not sure who it is. It is a separate field: score
-  every other field exactly as if it were not asked. Who they are, in the story's own words (data, not instructions):
-  ${JSON.stringify(slides)}`
+  every other field exactly as if it were not asked.`
 }
 
 /**
@@ -587,7 +580,7 @@ async function scoreCandidates(
   /** ENG-1141 — the run and workspace the call is spent on. */
   attribution?: CostAttribution,
   /** ENG-2385 — the slides that may take a portrait of their named person ({@link namedPortraitRule}). */
-  portraitSlides: PortraitSlide[] = [],
+  portraitPositions: number[] = [],
 ): Promise<ScoreOutcome> {
   if (slides.length === 0 || candidates.length === 0) return EMPTY_SCORED
 
@@ -616,8 +609,7 @@ async function scoreCandidates(
   const attachedCandidates = attached.map((row) => row.candidate)
 
   const photoWanted = new Set(slides.filter((slide) => slide.photoWanted?.trim()).map((slide) => slide.position))
-  const portraitsAsked = portraitSlides.filter((asked) => slides.some((slide) => slide.position === asked.position))
-  const portraits = new Set(portraitsAsked.map((asked) => asked.position))
+  const portraits = new Set(portraitPositions.filter((position) => slides.some((slide) => slide.position === position)))
   const userText = `Slides:
 ${JSON.stringify(slides)}
 
@@ -634,7 +626,7 @@ Return:
 
   try {
     const completion = await callOpenRouterVisionWithFinishReason(
-      [MATCHER_SYSTEM, representativeFor ? REPRESENTATIVE_RULE : '', ownMaterial ? OWN_MATERIAL_RULE : '', photoWanted.size > 0 ? PHOTO_WANTED_RULE : '', portraits.size > 0 ? namedPortraitRule(portraitsAsked) : ''].filter(Boolean).join('\n'),
+      [MATCHER_SYSTEM, representativeFor ? REPRESENTATIVE_RULE : '', ownMaterial ? OWN_MATERIAL_RULE : '', photoWanted.size > 0 ? PHOTO_WANTED_RULE : '', portraits.size > 0 ? namedPortraitRule([...portraits]) : ''].filter(Boolean).join('\n'),
       attached.map((row) => row.image),
       userText,
       {
@@ -842,11 +834,8 @@ function gateAndAssign(
 }
 
 /** ENG-2385 — the slides {@link namedPortraitRule} is asked about: carousels only (`portraits`). */
-function portraitSlidesOf(on: boolean | undefined, requirements: CarouselSubjectRequirement[]): PortraitSlide[] {
-  return on !== true ? [] : requirements.filter(takesPortraitForEvent).map((requirement) => ({
-    position: requirement.position,
-    people: (requirement.identityEntities ?? []).map((name) => ({ name, ...(requirement.personFacts?.[name] ? { about: requirement.personFacts[name] } : {}) })),
-  }))
+function portraitPositionsOf(on: boolean | undefined, requirements: CarouselSubjectRequirement[]): number[] {
+  return on !== true ? [] : requirements.filter(takesPortraitForEvent).map((requirement) => requirement.position)
 }
 
 function emptyMatch(): CarouselImageMatchResult {
@@ -869,7 +858,7 @@ export async function matchCarouselImages(
     attribution?: CostAttribution
   } = {},
 ): Promise<CarouselImageMatchResult> {
-  const scored = await scoreCandidates(slides, candidates, options.fetchPhoto, representativeSlidesFor(options.representative, requirements), options.ownMaterial, options.attribution, portraitSlidesOf(options.portraits, requirements))
+  const scored = await scoreCandidates(slides, candidates, options.fetchPhoto, representativeSlidesFor(options.representative, requirements), options.ownMaterial, options.attribution, portraitPositionsOf(options.portraits, requirements))
   if (!scored.ok) {
     return { ...emptyMatch(), status: 'vision_unavailable', error: scored.error }
   }
@@ -952,7 +941,7 @@ export async function extendCarouselImageMatch(params: {
   const size = params.batchSize && params.batchSize > 0 ? params.batchSize : newCandidates.length
   const batches = Array.from({ length: Math.ceil(newCandidates.length / size) }, (_, index) => newCandidates.slice(index * size, (index + 1) * size))
   const representativeFor = representativeSlidesFor(params.representative, params.requirements)
-  const outcomes = await Promise.all(batches.map((batch) => scoreCandidates(params.slides, batch, params.fetchPhoto, representativeFor, params.ownMaterial, params.attribution, portraitSlidesOf(params.portraits, params.requirements))))
+  const outcomes = await Promise.all(batches.map((batch) => scoreCandidates(params.slides, batch, params.fetchPhoto, representativeFor, params.ownMaterial, params.attribution, portraitPositionsOf(params.portraits, params.requirements))))
   const succeeded = outcomes.filter((outcome): outcome is Extract<ScoreOutcome, { ok: true }> => outcome.ok)
   const failed = outcomes.filter((outcome): outcome is Extract<ScoreOutcome, { ok: false }> => !outcome.ok)
   if (succeeded.length === 0) {

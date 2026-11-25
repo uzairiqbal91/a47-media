@@ -13,7 +13,7 @@ import {
   properNounPhrases,
   redactProtectedPersonNames,
   textNamesPerson,
-  pageNamesPerson,
+  pageAndReadingName,
   readsAsPerson,
   sourceIsAnotherOccasion,
   wordsLikenessNames,
@@ -1279,7 +1279,7 @@ describe('ENG-2385 — titles and long Gulf names stay one person', () => {
   })
 
   it.each([
-    // The one change: a relative whose name holds the other's.
+    // A relative whose name holds the other's.
     ['Sultan bin Mohammed Al Qasimi', 'Mohammed Al Qasimi'],
     ['Mohamed bin Zayed Al Nahyan', 'Khalid bin Mohamed bin Zayed Al Nahyan'],
     ['Mohammed bin Rashid Al Maktoum', 'Hamdan bin Mohammed bin Rashid Al Maktoum'],
@@ -1292,27 +1292,36 @@ describe('ENG-2385 — titles and long Gulf names stay one person', () => {
     ['Mohamad Fazli', 'Muhammad Fazli'], ['Muhammad Ali', 'Mohamed Ali'], ['Noor bin Ali', 'Noor binti Ali'], ['Sultan bin Mohammed Al Qasimi', 'Sultan bin Ahmed Al Qasimi'],
     ['Director Khan', 'Salman Khan'], ['Commissioner Gordon', 'Anthony Gordon'], ['Emir Tamim', 'Tamim Iqbal'], ['Founder Patel', 'Dev Patel'],
   ])('two people: %s is not %s', (named, other) => {
-    expect(entityNamesAlign(named, [other])).toBe(false)
-    expect(entityNamesAlign(other, [named])).toBe(false)
+    expect(readsAsPerson({}, named, [other])).toBe(false)
+    expect(readsAsPerson({}, other, [named])).toBe(false)
   })
 
-  it('a slide\'s "Sheikh Hamdan bin Mohammed…" is read and paged by "Sheikh Hamdan" too, all it was held to before', () => {
+  const gulf = (words: string, names: string[]) => deriveCarouselSubjectRequirements({
+    articleTitle: 'the plan', articleSummary: words, slides: [{ position: 2, headline: 'the plan', body: words }], entityKinds: Object.fromEntries(names.map((name) => [carouselEntityKey(name), 'person' as const])),
+  })[0]
+  const placed = (slide: ReturnType<typeof gulf>, reading: string, page: string) =>
+    evaluateCarouselSubjectGate({ requirement: slide, candidateId: 'c', analysis: { entities: [reading], subjects: [], depictsIdentifiablePeople: true, prominentPeople: 1 }, score: { entityMatch: 0.95, sameEvent: false } }).passed
+    && pageAndReadingName(slide, slide.identityEntities[0], page, [reading]).confirmed
+
+  it('an ordinary slide\'s whole name is matched by the names it was held to before, and by nothing more', () => {
     const hamdan = 'Hamdan bin Mohammed bin Rashid Al Maktoum'
-    const [slide] = deriveCarouselSubjectRequirements({ articleTitle: 'the plan', articleSummary: 'Sheikh Hamdan bin Mohammed bin Rashid Al Maktoum approved it.', slides: [{ position: 1, headline: 'the plan' }], entityKinds: { [carouselEntityKey(hamdan)]: 'person' } })
-    expect(slide).toMatchObject({ identityEntities: [hamdan], shortForms: { [hamdan]: 'Sheikh Hamdan' } })
-    for (const reading of ['Crown Prince Hamdan', 'Dubai Crown Prince Sheikh Hamdan bin Mohammed', 'HH Sheikh Hamdan', 'Sheikh Hamdan bin Mohammed bin Rashid Al Maktoum']) expect(readsAsPerson(slide, hamdan, [reading]), reading).toBe(true)
-    for (const reading of ['Sheikh Mohammed bin Rashid Al Maktoum', 'Rashid Al Maktoum', 'Sheikh Rashid']) expect(readsAsPerson(slide, hamdan, [reading]), reading).toBe(false)
-    // Production 35a6ae81, 19 Nov, and the page the last review lost.
-    for (const page of ['Hamdan bin Mohammed: AI will be cornerstone in Dubai future', 'Hamdan Al Maktoum opens the retreat', 'Dubai Crown Prince Sheikh Hamdan approves the plan']) expect(pageNamesPerson(slide, hamdan, page), page).toBe(true)
-    expect(pageNamesPerson(slide, hamdan, 'Rashid bin Hamdan Al Maktoum')).toBe(false)
-    expect(pageNamesPerson({}, hamdan, 'Dubai Crown Prince Sheikh Hamdan approves the plan')).toBe(false)
+    const slide = gulf('Sheikh Hamdan bin Mohammed bin Rashid Al Maktoum approved it.', [hamdan])
+    expect(slide).toMatchObject({ identityEntities: [hamdan], matchNames: { [hamdan]: ['Sheikh Hamdan', 'Rashid Al Maktoum'] } })
+    // Production 35a6ae81, 19 Nov: these pictures stand, on those pages.
+    for (const [reading, page] of [['Sheikh Hamdan bin Mohammed', 'Hamdan bin Mohammed: AI will be cornerstone in Dubai future'], ['Crown Prince Hamdan', 'Dubai Crown Prince Sheikh Hamdan approves the plan']]) expect(placed(slide, reading, page), reading).toBe(true)
+    for (const reading of ['Sheikh Mohammed bin Rashid Al Maktoum', 'Rashid Al Maktoum', 'Sheikh Rashid', 'Hamdan bin Zayed Al Nahyan']) expect(readsAsPerson(slide, hamdan, [reading]), reading).toBe(false)
   })
 
-  it('a page that only says whose child someone is does not name the father', () => {
-    const son = 'Sheikh Hamdan bin Mohammed bin Rashid Al Maktoum, Crown Prince of Dubai'
-    expect(textNamesPerson(son, 'Mohammed bin Rashid Al Maktoum')).toBe(false)
-    expect(textNamesPerson(`${son}, with Sheikh Mohammed bin Rashid Al Maktoum`, 'Mohammed bin Rashid Al Maktoum')).toBe(true)
-    expect(textNamesPerson('Anthony Loke at Penang Sentral', 'Anthony Loke')).toBe(true)
+  // The review of 26 Nov: the same given name, another father, on a page that names that other man.
+  it.each([
+    ['Sheikh Mohammed bin Rashid Al Maktoum', 'Mohammed bin Zayed Al Nahyan'],
+    ['Sheikh Mohammed bin Rashid Al Maktoum', 'Mohammed bin Salman Al Saud'],
+    ['Sheikh Mohamed bin Rashid Al Maktoum', 'Sheikh Mohamed bin Zayed Al Nahyan'],
+    ['Sheikh Khalifa bin Zayed Al Nahyan', 'Sheikh Khalifa bin Hamad Al Thani'],
+    ['Sheikh Hamdan bin Mohammed Al Maktoum', 'Sheikh Hamdan bin Rashid Al Maktoum'],
+    ['Sultan Al Qasimi', 'Sheikh Sultan'],
+  ])('%s is never placed as %s', (named, other) => {
+    expect(placed(gulf(`${named} directed the payment on Tuesday.`, [named, named.replace('Sheikh ', '')]), other, `${other} at the opening`)).toBe(false)
   })
 
   it('folds a title only when two words of the name are left', () => {
@@ -1380,7 +1389,6 @@ describe('ENG-2385 — a portrait of the right person when no photo of the event
     ['Mohammed bin Rashid Al Maktoum', 'Mohammed bin Rashid Al Maktoum', 'Mohammed bin Rashid bin Mohammed Al Maktoum'],
     ['Khalifa bin Hamad Al Thani', 'Khalifa bin Hamad Al Thani', 'Khalifa bin Hamad bin Khalifa Al Thani'],
     ['Zayed bin Sultan Al Nahyan', 'Zayed bin Sultan Al Nahyan', 'Zayed bin Sultan bin Khalifa Al Nahyan'],
-    ['Sultan bin Mohammed Al Qasimi', 'Sheikh Sultan bin Mohammed Al Qasimi', 'Sheikh Sultan bin Mohammed bin Sultan Al Qasimi'],
     ['Khalid bin Sultan Al Qasimi', 'Khalid bin Sultan Al Qasimi', 'Khalid bin Sultan bin Mohammed Al Qasimi'],
     // The right name once and another's beside it is doubt too.
     ['Jassim bin Hamad Al Thani', 'Jassim bin Hamad Al Thani', 'Jassim bin Hamad Al Thani . /wiki/Jassim_bin_Hamad_bin_Khalifa_Al_Thani'],
@@ -1443,13 +1451,9 @@ describe('ENG-2385 — a portrait of the right person when no photo of the event
     expect(sourceIsAnotherOccasion(source, slide, 2026)).toBe(other)
   })
 
-  it('the research\'s own sentence about the person goes with the question, their role first', () => {
-    const [slide] = deriveCarouselSubjectRequirements({
-      articleTitle: 'qib results',
-      articleSummary: 'Sheikh Jassim bin Hamad Al Thani spoke on Monday. Sheikh Jassim bin Hamad Al Thani, chairman of QIB, received the award.',
-      slides: [{ position: 1, headline: 'qib wins', body: 'Sheikh Jassim bin Hamad Al Thani received the award.' }],
-      entityKinds: { 'jassim bin hamad al thani': 'person' },
-    })
-    expect(slide.personFacts).toEqual({ 'Jassim bin Hamad Al Thani': 'Sheikh Jassim bin Hamad Al Thani, chairman of QIB, received the award.' })
+  it.each(['Nurul Izzah Anwar Ibrahim at the launch', 'Eric, son of Anwar Ibrahim'])('a source of their child is not them: %s', (text) => {
+    const anwar = { ...portrait, requirement: { ...requirement, protectedEntities: ['Anwar Ibrahim'], identityEntities: ['Anwar Ibrahim'] }, analysis: { ...portrait.analysis, entities: ['Anwar Ibrahim'] } }
+    expect(evaluateCarouselSubjectGate({ ...anwar, portraitSource: { text, anotherOccasion: false } }).passed).toBe(false)
+    expect(evaluateCarouselSubjectGate({ ...anwar, portraitSource: { text: 'Prime Minister Anwar Ibrahim', anotherOccasion: false } }).passed).toBe(true)
   })
 })

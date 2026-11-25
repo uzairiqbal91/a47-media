@@ -587,7 +587,7 @@ describe('ENG-2385 — a portrait of the named person on a slide that mentions a
   const slides = [{ position: 1, headline: 'Francis Halzen wins', body: 'The physicist received the award.' }]
   const candidates = [{ id: 'headshot', imageUrl: 'https://cdn/h.jpg', sourceUrl: 'https://news/h', pageText: 'Francis Halzen' }]
   const requirement = (over: Record<string, unknown> = {}) => ({
-    position: 1, kind: 'named_person' as const, protectedEntities: ['Francis Halzen'], identityEntities: ['Francis Halzen'], storyEntities: ['Francis Halzen'], requiresExactEvent: true, eventLabel: 'award', personFacts: { 'Francis Halzen': 'The physicist Francis Halzen received the award.' }, reasonCodes: [], ...over,
+    position: 1, kind: 'named_person' as const, protectedEntities: ['Francis Halzen'], identityEntities: ['Francis Halzen'], storyEntities: ['Francis Halzen'], requiresExactEvent: true, eventLabel: 'award', reasonCodes: [], ...over,
   })
 
   it('is asked about, scored and placed, and says it is a portrait', async () => {
@@ -599,7 +599,6 @@ describe('ENG-2385 — a portrait of the named person on a slide that mentions a
     expect(result.assignments[0].reasonCodes).toContain('named_person_portrait')
     expect(result.assignments[0].reasonCodes).not.toContain('same_event_match')
     const [system, , user] = visionMock.mock.calls[0]
-    expect(system).toContain('[{"position":1,"people":[{"name":"Francis Halzen","about":"The physicist Francis Halzen received the award."}]}]')
     expect(system).toContain('named_portrait (per slide, only for slide 1; 0 for every other slide)')
     expect(user).toContain('"named_portrait":0')
   })

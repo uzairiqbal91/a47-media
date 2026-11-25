@@ -16,8 +16,7 @@ import {
   identityNames,
   QUOTED_SPEAKER_AT_THIS_MOMENT,
   SOURCE_VIDEO_FRAME_UNCONFIRMED,
-  pageNamesPerson,
-  readsAsPerson,
+  pageAndReadingName,
   textNamesPerson,
   type CarouselSubjectRequirement,
 } from '@/lib/content/carousel-subject-requirement'
@@ -331,7 +330,7 @@ export type RightPersonVerdict =
  * gate found; it still needs its page text to name them, and it is not held.
  */
 export function rightPersonCheck(params: {
-  requirement: Pick<CarouselSubjectRequirement, 'kind' | 'identityEntities' | 'entityKinds' | 'protectedEntities' | 'shortForms'> | undefined
+  requirement: Pick<CarouselSubjectRequirement, 'kind' | 'identityEntities' | 'entityKinds' | 'protectedEntities' | 'matchNames'> | undefined
   analysis: Pick<CarouselImageAnalysis, 'entities' | 'depictsIdentifiablePeople'> | undefined
   entityMatch: number
   pageText?: string
@@ -353,9 +352,9 @@ export function rightPersonCheck(params: {
   const showsPeople = params.analysis ? (params.analysis.depictsIdentifiablePeople || detected.length > 0) : true
   if (!showsPeople) return { pass: true, code: 'faceless_related_image' }
   const requirement = params.requirement
-  const named = people.filter((person) => pageNamesPerson(requirement, person, params.pageText))
+  const named = people.map((person) => pageAndReadingName(requirement, person, params.pageText, detected)).filter((entry) => entry.named)
   if (named.length === 0) return { pass: false, code: 'page_text_does_not_name_person' }
-  const matcherAgrees = named.some((person) => readsAsPerson(requirement, person, detected))
+  const matcherAgrees = named.some((entry) => entry.confirmed)
     && (params.namedPersonPortrait === true || params.entityMatch >= MIN_PERSON_IDENTITY_ENTITY_MATCH)
   if (matcherAgrees) return { pass: true, code: 'page_text_and_matcher_agree' }
   if (params.quotedSpeakerAtThisMoment) return { pass: true, code: QUOTED_SPEAKER_AT_THIS_MOMENT }
@@ -549,7 +548,7 @@ export function checkPhotoForSlide(params: {
   measurement: CandidatePhotoMeasurement | undefined
   /** The slide's window in slide pixels; absent for a slide with no measured picture box. */
   window?: { width: number; height: number }
-  requirement: Pick<CarouselSubjectRequirement, 'kind' | 'identityEntities' | 'entityKinds' | 'protectedEntities' | 'shortForms'> | undefined
+  requirement: Pick<CarouselSubjectRequirement, 'kind' | 'identityEntities' | 'entityKinds' | 'protectedEntities' | 'matchNames'> | undefined
   minScore: number
   operatorSupplied?: boolean
 }): PhotoDeskPairVerdict {

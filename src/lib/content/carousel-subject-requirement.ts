@@ -58,10 +58,12 @@ export interface CarouselSubjectRequirement {
    * only a name. The likeness rule reads these; the photo gate and figure ban keep reading the corroborated lists.
    */
   wordsPersonNames?: string[]
-  /** ENG-2385 — a "bin" name → the short form the slide gives it ("Sheikh Hamdan"), which a photo's page may use alone. */
-  shortForms?: Record<string, string>
-  /** ENG-2385 — on an event slide, each named person → the research's own sentence about them, for the portrait question. */
-  personFacts?: Record<string, string>
+  /**
+   * ENG-2385 — a whole name ("Mohammed bin Rashid Al Maktoum") → the names an ordinary slide was held to when the cut
+   * split it ("Sheikh Mohammed", "Rashid Al Maktoum"): its photos are matched by those, as they always were
+   * ({@link readsAsPerson}). Only for names the cut now keeps whole.
+   */
+  matchNames?: Record<string, string[]>
   /** ENG-889 — the deck's entity classification, shared by every slide, for names read off a photo. */
   entityKinds?: CarouselEntityKinds
   /**
@@ -464,6 +466,17 @@ function isExactlyThisName(name: string, reading: string): boolean {
   return wanted.length === seen.length && wanted.every((word, index) => word === seen[index])
 }
 
+/** "son of Donald Trump", "Nurul Izzah Anwar Ibrahim": the name stands there as someone else's parent. */
+function isOfSomeoneElse(source: string, name: string): boolean {
+  const written = name.trim().split(/\s+/).map(escapeRegex).join('[\\s_-]+')
+  if (new RegExp(`\\b(?:son|daughter|child|wife|husband|widow|brother|sister|father|mother|family)\\s+of\\s+(?:\\p{L}+\\s+){0,2}${written}`, 'iu').test(source)) return true
+  return [...source.matchAll(new RegExp(`(\\p{Lu}[\\p{L}’'-]*)\\s+${written}`, 'gu'))]
+    .some((match) => !/['’]s$/.test(match[1]) && !BEFORE_NAME.has(normalizeText(match[1])) && !isMarkerWord(match[1]) && !STOP_CAPITALS.has(normalizeText(match[1])))
+}
+
+/** Words that may stand before a name and are no part of it. */
+const BEFORE_NAME = new Set([...HONORIFIC_TOKENS, ...RUN_TITLE_TOKENS, ...PERSON_ROLE_WORDS, 'crown', 'vice', 'prime', 'deputy', 'highness', 'excellency', 'exclusive', 'file', 'portrait', 'photo'])
+
 const NAME_SUFFIXES = new Set(['jr', 'junior', 'sr', 'senior', 'ii', 'iii', 'iv', 'vi', 'vii'])
 
 /**
@@ -473,7 +486,7 @@ const NAME_SUFFIXES = new Set(['jr', 'junior', 'sr', 'senior', 'ii', 'iii', 'iv'
  * him, 25 Nov).
  */
 function sourceNamesExactly(source: string | undefined, name: string): boolean {
-  if (!source) return false
+  if (!source || isOfSomeoneElse(source, name)) return false
   const wanted = writtenName(name)
   const words = normalizeText(source).split(/[^a-z0-9]+/).filter(Boolean)
   const spots = words.flatMap((_, at) => (wanted.every((word, index) => words[at + index] === word) ? [words[at + wanted.length]] : []))
@@ -483,19 +496,13 @@ function sourceNamesExactly(source: string | undefined, name: string): boolean {
   return fatherChainsIn(words, wanted[0]).every((chain) => chain === own)
 }
 
-/**
- * True when `text` (a photo page's caption / alt / description) names this person: every word of the name is there.
- * ENG-2385 — not by a page that only says whose child someone else is ("Hamdan bin Mohammed bin Rashid" for his father).
- */
+/** True when every token of `name` appears in `text` (a photo page's caption / alt / description). */
 export function textNamesPerson(text: string | undefined, name: string): boolean {
   if (!text) return false
   const wanted = nameTokens(name)
   if (wanted.length === 0) return false
-  const words = nameTokens(text)
-  const present = new Set(words)
-  if (!wanted.every((token) => present.has(token))) return false
-  const given = chainOf(name)?.given
-  return !given || words.some((word, index) => given.includes(word) && !PATRONYMIC_PARTICLES.has(words[index - 1]))
+  const words = new Set(nameTokens(text))
+  return wanted.every((token) => words.has(token))
 }
 
 /**
@@ -504,7 +511,7 @@ export function textNamesPerson(text: string | undefined, name: string): boolean
  * (ENG-512). One lowercase content word ("opens", "launched") is enough to treat the
  * string as prose. Short fragments are not title-case — a two-word name is still a name.
  */
-export function isTitleCaseCopy(value: string): boolean {
+export function isTitleCaseCopy(value: string, whole = true): boolean {
   const content: string[] = []
   const before: string[] = []
   for (const word of value.split(/\s+/).filter(Boolean)) {
@@ -515,7 +522,7 @@ export function isTitleCaseCopy(value: string): boolean {
     // case, and counting "23-Year" as lowercase cut the cover's names as "Cristiano Ronaldo Ends".
     if (/^\p{N}/u.test(bare)) continue
     // ENG-2385 — nor has a name's "bin" or "al-": "Sultan bin Mohammed Al Qasimi Orders Payment" is title case.
-    if (isInnerNameWord(bare, before)) {
+    if (whole && isInnerNameWord(bare, before)) {
       before.push(bare)
       continue
     }
@@ -530,8 +537,6 @@ export function isTitleCaseCopy(value: string): boolean {
 export interface CutPhrase {
   phrase: string
   titled: boolean
-  /** ENG-2385 — the royal title and given name a "bin" name was written with: "Sheikh Hamdan". */
-  shortForm?: string
 }
 
 function bareWord(word: string): string {
@@ -573,8 +578,9 @@ function isTitleWord(word: string): boolean {
  * opens ("Sultan Haitham bin Tariq" too: one person either way). After another word it is the title ("Oman Sultan
  * Haitham").
  */
-function isTitleAt(run: string[], index: number): boolean {
+function isTitleAt(run: string[], index: number, whole = true): boolean {
   if (!isTitleWord(run[index])) return false
+  if (!whole) return normalizeText(run[index]) !== 'ruler'
   if (normalizeText(run[index]) !== 'sultan') return true
   // A lone "Sheikh Sultan" is cut as it was: two titles, no name.
   return index > 0 && (index === run.length - 1 ? isTitleWord(run[index - 1]) : !isTitleWord(run[index - 1]) && !PATRONYMIC_PARTICLES.has(normalizeText(run[index - 1])))
@@ -597,15 +603,15 @@ export function carouselEntityKey(phrase: string): string {
  * the person; "Grant Thornton CEO Hisham Farouk" is the firm and the person. The name after the
  * title carries the title as its evidence; a lone surname keeps its title ("Minister Loke").
  */
-function splitRunAtTitle(run: string[]): CutPhrase[] {
+function splitRunAtTitle(run: string[], whole: boolean): CutPhrase[] {
   let titleAt = -1
   run.forEach((_, index) => {
-    if (isTitleAt(run, index)) titleAt = index
+    if (isTitleAt(run, index, whole)) titleAt = index
   })
-  if (titleAt < 0) return [{ phrase: run.join(' '), titled: normalizeText(run[0]) === 'sultan' }]
+  if (titleAt < 0) return [{ phrase: run.join(' '), titled: whole && normalizeText(run[0]) === 'sultan' }]
   const head = run.slice(0, titleAt)
   // ENG-2385 — the titles before it are the same person's: "Sharjah Ruler Sheikh Dr" leaves "Sharjah".
-  while (head.length > 0 && (isTitleWord(head[head.length - 1]) || TITLE_QUALIFIERS.has(normalizeText(head[head.length - 1])))) head.pop()
+  while (whole && head.length > 0 && (isTitleWord(head[head.length - 1]) || TITLE_QUALIFIERS.has(normalizeText(head[head.length - 1])))) head.pop()
   const tail = run.slice(titleAt + 1)
   // "Datuk Seri Anwar Ibrahim": the second half of a two-word honorific is not part of the name.
   while (tail.length > 1 && ['seri', 'sri'].includes(normalizeText(tail[0]))) tail.shift()
@@ -613,9 +619,7 @@ function splitRunAtTitle(run: string[]): CutPhrase[] {
   if (head.length >= 2 || (head.length === 1 && isMarkerWord(head[0]))) {
     cut.push({ phrase: head.join(' '), titled: false })
   }
-  const royal = ROYAL_TITLES.has(normalizeText(run[titleAt]))
-    && PATRONYMIC_PARTICLES.has(tail[1]) && normalizeText(tail[0]) !== 'sultan' ? { shortForm: `${run[titleAt]} ${tail[0]}` } : {}
-  if (tail.length >= 2) cut.push({ phrase: tail.join(' '), titled: true, ...royal })
+  if (tail.length >= 2) cut.push({ phrase: tail.join(' '), titled: true })
   else if (tail.length === 1) cut.push({ phrase: run.slice(titleAt).join(' '), titled: true })
   return cut
 }
@@ -629,8 +633,11 @@ function splitRunAtTitle(run: string[]): CutPhrase[] {
  * and a role, not the three-word name "Hisham Farouk CEO"), and a title inside a run splits it. A run
  * that follows "<title> of" is the office's place and then the holder: "Prime Minister of Malaysia
  * Anwar Ibrahim" is Malaysia, and Anwar Ibrahim with the title as evidence.
+ *
+ * ENG-2385 — `whole` keeps a "bin" name in one piece; without it the cut is the one before that, which ordinary slides'
+ * photos are still matched by (`matchNames`).
  */
-export function cutProperNounPhrases(value: string): CutPhrase[] {
+export function cutProperNounPhrases(value: string, whole = true): CutPhrase[] {
   const phrases: CutPhrase[] = []
   for (const sentence of value.split(/[.!?\n]+/)) {
     const words = sentence.split(/\s+/).filter(Boolean)
@@ -647,15 +654,15 @@ export function cutProperNounPhrases(value: string): CutPhrase[] {
           // The holder of "<title> of <place>" is titled; when a title of its own sits inside it
           // ("… of Malaysia Khazanah Nasional Chairman Amirul Feisal"), only the name after THAT
           // title is — the head before it keeps `titled: false`.
-          phrases.push(...(holder.some((_, index) => isTitleAt(holder, index))
-            ? splitRunAtTitle(holder)
+          phrases.push(...(holder.some((_, index) => isTitleAt(holder, index, whole))
+            ? splitRunAtTitle(holder, whole)
             : [{ phrase: holder.join(' '), titled: true }]))
         } else if (run.length >= 2) {
-          phrases.push(...splitRunAtTitle(run))
+          phrases.push(...splitRunAtTitle(run, whole))
         } else if (isMarkerWord(run[0])) {
           phrases.push({ phrase: run[0], titled: false })
         }
-        lastRunEndedWithTitle = isTitleAt(run, run.length - 1)
+        lastRunEndedWithTitle = isTitleAt(run, run.length - 1, whole)
       }
       run = []
       runFollowsTitleOf = false
@@ -668,7 +675,7 @@ export function cutProperNounPhrases(value: string): CutPhrase[] {
       const possessive = /['’]s$/iu.test(bareWord(word))
       const bare = bareWord(word).replace(/['’]s$/iu, '')
       // ENG-2385 — "bin", "al" and "al-Qasimi" inside a name never end it: one name, one person.
-      const insideName = run.length > 0 && isInnerNameWord(bare, run)
+      const insideName = whole && run.length > 0 && isInnerNameWord(bare, run)
         && (isHyphenatedFamilyName(bare) || capital(words[index + 1]) || isInnerNameWord(bareWord(words[index + 1] ?? ''), [...run, bare]))
       if (capital(word) || insideName) {
         if (run.length === 0) runFollowsTitleOf = titleOfPending
@@ -686,8 +693,8 @@ export function cutProperNounPhrases(value: string): CutPhrase[] {
   return phrases
 }
 
-export function properNounPhrases(value: string): string[] {
-  return cutProperNounPhrases(value).map((cut) => cut.phrase)
+export function properNounPhrases(value: string, whole = true): string[] {
+  return cutProperNounPhrases(value, whole).map((cut) => cut.phrase)
 }
 
 /**
@@ -714,9 +721,9 @@ export function namedSubjects(value: string): string[] {
 }
 
 /** Title-case copy contributes no entities; sentence-case copy uses the capital-run cutter. */
-function subjectPhrases(value: string): CutPhrase[] {
-  if (!value || isTitleCaseCopy(value)) return []
-  return cutProperNounPhrases(value)
+function subjectPhrases(value: string, whole = true): CutPhrase[] {
+  if (!value || isTitleCaseCopy(value, whole)) return []
+  return cutProperNounPhrases(value, whole)
 }
 
 /**
@@ -732,7 +739,7 @@ function endsInTitleWord(phrase: string): boolean {
 
 function headlineNameCandidates(headline: string): CutPhrase[] {
   const name = (headline ?? '').replace(/[.:!?]+$/u, '').replace(/\s+/g, ' ').trim()
-  if (!name || !isTitleCaseCopy(name) || !looksLikePerson(name)) return []
+  if (!name || !isTitleCaseCopy(name) || !looksLikePerson(name, false, true)) return []
   return [{ phrase: name, titled: false }]
 }
 
@@ -774,11 +781,11 @@ export function looksLikePersonName(phrase: string): boolean {
   return looksLikePerson(phrase)
 }
 
-function looksLikePerson(phrase: string, titled = false): boolean {
+function looksLikePerson(phrase: string, titled = false, whole = false): boolean {
   if (hasTitleEvidence(phrase, titled)) return true
   const words = phraseWords(phrase)
-  // ENG-2385 — "bin" and "Al" are not extra names: "Mohammed bin Rashid Al Maktoum" is as long as "Mary Jane Smith".
-  if (words.length < 2 || nameWordCount(words) > 4) return false
+  // ENG-2385 — in the slide's own names "bin" and "Al" are not extra words ("Mohammed bin Rashid Al Maktoum").
+  if (words.length < 2 || (whole ? nameWordCount(words) : words.length) > 4) return false
   if (words.some((word) => BOILERPLATE_TOKENS.has(word.replace(/[^a-z]/g, '')))) return false
   return !isPlaceShaped(words, titled)
 }
@@ -810,10 +817,10 @@ export function classifiedKind(phrase: string, kinds: CarouselEntityKinds | unde
  * classifier answered, its label wins: "Captain Marvel", "King Price" and "Queen Mary 2" carry a
  * title and name no one.
  */
-function isIdentityName(phrase: string, kinds: CarouselEntityKinds | undefined, titled = false): boolean {
+function isIdentityName(phrase: string, kinds: CarouselEntityKinds | undefined, titled = false, whole = false): boolean {
   const kind = classifiedKind(phrase, kinds)
   if (kind) return kind === 'person' || kind === 'unsure'
-  return looksLikePerson(phrase, titled)
+  return looksLikePerson(phrase, titled, whole)
 }
 
 /**
@@ -949,7 +956,8 @@ export function deriveCarouselSubjectRequirements(params: CarouselSubjectInput &
     .filter((value) => value && !isTitleCaseCopy(value))
     .map(stripPageBoilerplate)
 
-  const storyEntities = Array.from(new Set(proseTexts.flatMap((value) => properNounPhrases(value))))
+  // ENG-2385 — cut as before: what a photo on an ordinary slide may show does not change.
+  const storyEntities = Array.from(new Set(proseTexts.flatMap((value) => properNounPhrases(value, false))))
   const titlePhrases = subjectPhrases(params.articleTitle)
   // The cover carries the story's subject: the article title's names or, when a title-case title
   // contributes none, the summary's. ENG-889 — never the source excerpts: they are scraped page
@@ -976,7 +984,7 @@ export function deriveCarouselSubjectRequirements(params: CarouselSubjectInput &
       // The cover carries the story's subject even when its own copy is a teaser.
       ...(slide.position === 1 ? coverSubjectPhrases : []),
     ]) {
-      candidates.set(cut.phrase, { ...candidates.get(cut.phrase), ...cut, titled: cut.titled || candidates.get(cut.phrase)?.titled === true })
+      candidates.set(cut.phrase, { phrase: cut.phrase, titled: cut.titled || candidates.get(cut.phrase)?.titled === true })
     }
     const protectedEntities: string[] = []
     const personEntities: string[] = []
@@ -990,7 +998,7 @@ export function deriveCarouselSubjectRequirements(params: CarouselSubjectInput &
           ...headlineNameCandidates(slide.headline),
         ].map((cut) => cut.phrase)))
           // Shaped like a person's name too: the classifier also calls a role ("Dubai RTA Director-General") a person.
-          .filter((phrase) => looksLikePerson(phrase) && !endsInTitleWord(phrase) && classifiedKind(phrase, params.entityKinds) === 'person')
+          .filter((phrase) => looksLikePerson(phrase, false, true) && !endsInTitleWord(phrase) && classifiedKind(phrase, params.entityKinds) === 'person')
       : []
     for (const cut of candidates.values()) {
       // ENG-2385 — the research may name a "bin" name shorter or spelt another way: the person and their father do.
@@ -1003,7 +1011,7 @@ export function deriveCarouselSubjectRequirements(params: CarouselSubjectInput &
       // treats anything that might be one as one.
       const confirmed = isConfirmedPerson(cut, params.entityKinds, evidenceTexts)
       if (confirmed) personEntities.push(cut.phrase)
-      if (confirmed || isIdentityName(cut.phrase, params.entityKinds, cut.titled)) identityEntities.push(cut.phrase)
+      if (confirmed || isIdentityName(cut.phrase, params.entityKinds, cut.titled, true)) identityEntities.push(cut.phrase)
     }
     // ENG-2231 — real photo first: a person the slide's own words name (classifier-confirmed, not a role) is this
     // slide's named person even when the research never names them, so the photo desk searches for a real photo of
@@ -1015,7 +1023,24 @@ export function deriveCarouselSubjectRequirements(params: CarouselSubjectInput &
       if (!identityEntities.some((kept) => carouselEntityKey(kept) === key)) identityEntities.push(name)
     }
 
-    const shortForms = Object.fromEntries([...candidates.values()].flatMap((cut) => (cut.shortForm ? [[cut.phrase, cut.shortForm]] : [])))
+    // ENG-2385 — the names this slide was held to when the cut split a "bin" name, each filed under the whole name.
+    const piecesBefore = [slide.headline, slide.body ?? '', ...(slide.position === 1 ? (titlePhrases.length > 0 ? [params.articleTitle] : [summarySubjectText(params.articleSummary)]) : [])]
+      .flatMap((value) => subjectPhrases(value, false))
+      .filter((cut) => corroboration.includes(normalizeText(cut.phrase)) && looksLikePerson(cut.phrase, cut.titled) && nameTokens(cut.phrase).length > 0)
+      .map((cut) => cut.phrase)
+    const matchNames = Object.fromEntries(identityEntities.filter((name) => !piecesBefore.includes(name)).flatMap((name) => {
+      const own = nameTokens(name)
+      const isPiece = (piece: string) => {
+        const words = nameTokens(piece).filter((token) => !RUN_TITLE_TOKENS.has(token))
+        return words.length > 0 && words.every((token) => own.includes(token))
+      }
+      const pieces = Array.from(new Set(piecesBefore.filter((piece) => !identityEntities.includes(piece) && isPiece(piece))))
+      return chainOf(name) || pieces.length > 0 ? [[name, pieces]] : []
+    }))
+    const pieceKinds = Object.fromEntries(Object.entries(matchNames).flatMap(([name, pieces]) => {
+      const kind = classifiedKind(name, params.entityKinds)
+      return kind ? pieces.map((piece) => [carouselEntityKey(piece), kind] as const) : []
+    }))
 
     // Event nouns are taken from THIS slide's copy only. Falling back to the article title stamped
     // "keynote" / "ceremony" / "march" onto every generic later slide and refused venue photos.
@@ -1029,12 +1054,6 @@ export function deriveCarouselSubjectRequirements(params: CarouselSubjectInput &
           ? 'specific_event'
           : 'generic'
     const requiresExactEvent = Boolean(eventLabel)
-    const personFacts = kind === 'named_person' && requiresExactEvent
-      ? Object.fromEntries(identityEntities.flatMap((name) => {
-          const fact = researchSentenceAbout(name, [params.articleSummary ?? '', copy, ...(params.verifiedSources ?? []).map((source) => source.excerpt ?? '')])
-          return fact ? [[name, fact]] : []
-        }))
-      : {}
 
     if (kind === 'named_person') reasonCodes.push('requires_named_person_photo')
     if (kind === 'named_organization_or_place') reasonCodes.push('requires_named_entity_photo')
@@ -1048,27 +1067,14 @@ export function deriveCarouselSubjectRequirements(params: CarouselSubjectInput &
       personEntities,
       identityEntities,
       ...(wordsPersonNames.length > 0 ? { wordsPersonNames } : {}),
-      ...(Object.keys(shortForms).length > 0 ? { shortForms } : {}),
-      ...(Object.keys(personFacts).length > 0 ? { personFacts } : {}),
-      ...(params.entityKinds ? { entityKinds: params.entityKinds } : {}),
+      ...(Object.keys(matchNames).length > 0 ? { matchNames } : {}),
+      ...(params.entityKinds ? { entityKinds: { ...pieceKinds, ...params.entityKinds } } : {}),
       storyEntities,
       requiresExactEvent,
       eventLabel,
       reasonCodes,
     }
   })
-}
-
-const MAX_PERSON_FACT_CHARS = 200
-
-/** ENG-2385 — the first sentence that names this person, one that gives their role first ("…, the QIB chairman"). */
-function researchSentenceAbout(name: string, texts: string[]): string | undefined {
-  const key = normalizeText(name)
-  const naming = texts.flatMap((text) => stripPageBoilerplate(text).split(/(?<=[.!?])\s+|\n+/)).map((line) => line.replace(/\s+/g, ' ').trim()).filter((line) => normalizeText(line).includes(key))
-  const role = new RegExp(`(?:^|[^a-z])(?:${ROLE_PATTERN})(?:[^a-z]|$)`)
-  // A title before the name ("Sheikh") is no role.
-  const named = new RegExp(`(?:(?:${ROLE_PATTERN})\\s+)*${escapeRegex(key)}`, 'g')
-  return (naming.find((line) => role.test(normalizeText(line).replace(named, ' '))) ?? naming[0])?.slice(0, MAX_PERSON_FACT_CHARS)
 }
 
 /**
@@ -1108,29 +1114,53 @@ export function entityNamesAlign(protectedEntity: string, detectedEntities: stri
     const seen = nameTokens(detected)
     if (seen.length === 0) return false
     const [shorter, longer] = wanted.length <= seen.length ? [wanted, seen] : [seen, wanted]
-    // ENG-2385 — the one change: a relative whose name holds this one is another person.
-    return shorter.every((token) => longer.includes(token)) && !isRelativeNotSelf(protectedEntity, detected)
+    return shorter.every((token) => longer.includes(token))
   })
 }
 
+/** Two spellings of one father's name are no difference here ("bin Mohamed" / "bin Mohammed"). */
+const sameSpelling = (word: string) => word.replace(/^m[uo]ham+[ae]d$/, 'mohammed')
+
 /**
- * ENG-2385 — does one of these readings name this slide's person? Under their name, or under the short form the slide's
- * title gives a "bin" name ("Sheikh Hamdan"), which is all an ordinary slide was held to before the name stayed whole.
+ * ENG-2385 — a reading that cannot be this whole name's person: a relative whose name it stands in, or the same given
+ * name with another father ("Mohammed bin Zayed" for "Mohammed bin Rashid").
  */
-export function readsAsPerson(requirement: Pick<CarouselSubjectRequirement, 'shortForms'>, person: string, readings: string[]): boolean {
-  const short = requirement.shortForms?.[person]
-  return entityNamesAlign(person, readings)
-    || (short !== undefined && readings.some((reading) => entityNamesAlign(short, [reading]) && !isRelativeNotSelf(person, reading)))
+function cannotBePerson(name: string, reading: string): boolean {
+  if (isRelativeNotSelf(name, reading)) return true
+  const own = chainOf(name)
+  const other = chainOf(reading)
+  if (!own || !other || sameSpelling(own.given[own.given.length - 1]) !== sameSpelling(other.given[other.given.length - 1])) return false
+  const fathers = (chain: { rest: string[] }) => chain.rest.flatMap((word, index) => (PATRONYMIC_PARTICLES.has(chain.rest[index - 1]) ? [sameSpelling(word)] : []))
+  const [a, b] = [fathers(own), fathers(other)]
+  return a.slice(0, b.length).some((father, index) => father !== b[index])
 }
 
-/** ENG-2385 — and does the page name them, the same way? */
-export function pageNamesPerson(requirement: Pick<CarouselSubjectRequirement, 'shortForms'>, person: string, pageText: string | undefined): boolean {
-  if (textNamesPerson(pageText, person)) return true
-  const short = requirement.shortForms?.[person]
-  if (short === undefined || !pageText) return false
-  const given = nameTokens(short)
-  const words = nameTokens(pageText)
-  return words.some((word, index) => given.includes(word) && !PATRONYMIC_PARTICLES.has(words[index - 1]))
+/** The names a person's photo is matched by on an ordinary slide: their own, or the ones a split name was held to. */
+const namesMatched = (requirement: Pick<CarouselSubjectRequirement, 'matchNames'>, person: string) => requirement.matchNames?.[person] ?? [person]
+
+/**
+ * ENG-2385 — does one of these readings name this slide's person? By the names ordinary slides were always held to, so
+ * nothing new passes; less a reading that cannot be them. A name that was never cut before needs the exact name.
+ */
+export function readsAsPerson(requirement: Pick<CarouselSubjectRequirement, 'matchNames'>, person: string, readings: string[]): boolean {
+  return readings.some((reading) => !cannotBePerson(person, reading)
+    && (alignsWithAny(namesMatched(requirement, person), reading) || isExactlyThisName(person, reading)))
+}
+
+const alignsWithAny = (names: string[], reading: string) => names.some((name) => entityNamesAlign(name, [reading]))
+
+/**
+ * ENG-2385 — the photo's page names this slide's person, and the reading is them by the same name (the photo desk's
+ * right-person rule). `named`: the page names them at all.
+ */
+export function pageAndReadingName(requirement: Pick<CarouselSubjectRequirement, 'matchNames'>, person: string, pageText: string | undefined, readings: string[]): { named: boolean; confirmed: boolean } {
+  const onPage = namesMatched(requirement, person).filter((name) => textNamesPerson(pageText, name))
+  const exactly = chainOf(person) !== undefined && sourceNamesExactly(pageText, person)
+  return {
+    named: onPage.length > 0 || exactly,
+    confirmed: readings.some((reading) => !cannotBePerson(person, reading)
+      && (alignsWithAny(onPage, reading) || (exactly && isExactlyThisName(person, reading)))),
+  }
 }
 
 /**

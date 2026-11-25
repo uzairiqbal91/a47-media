@@ -369,7 +369,7 @@ describe('why each photo — the other slide kinds', () => {
     const [reason] = slidePhotoReasons(painted([slide]))
     expect(reason.why).toContain('is a portrait of the person the slide names (not a photo of the event it mentions)')
     expect(reason.why).not.toContain('from the same event')
-    expect(reason.why).toContain('it is a portrait, not a photo of the event this slide mentions, so it waits for a person to check it before it posts')
+    expect(reason.why).toContain('it is a portrait, not a photo of the event this slide mentions, so it waits for a person before it posts. Check it really is them, and that it suits the slide.')
   })
 
   it('a photo supplied for the piece names no outlet and no checks it was never held to', () => {
