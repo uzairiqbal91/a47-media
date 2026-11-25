@@ -114,6 +114,9 @@ export function actionForRefusal(code: PublishRefusalCode, submitted?: 'unknown'
       // The routine makes carousels and single cards today, which never carry pending article
       // pictures, so this is a guard for the day it makes articles rather than a live path.
       return { kind: 'held', reason: HELD_REASONS.picturesPending }
+    case 'caption_has_blank':
+      // ENG-2344 — a person finishes the caption and publishes it. Not broken — waiting.
+      return { kind: 'held', reason: HELD_REASONS.captionHasBlank }
     case 'already_in_flight':
       return { kind: 'observe' }
     case 'scheduled_in_plan':
@@ -133,6 +136,8 @@ export function actionForRefusal(code: PublishRefusalCode, submitted?: 'unknown'
     case 'claim_check':
     case 'caption_too_long':
     case 'caption_required':
+    // ENG-2325 — the publisher already started over once with the new caption (`preparePublish`).
+    case 'caption_changed':
     case 'not_postable':
       return { kind: 'failed', code: FAILURE_REASONS.publishRefused }
   }

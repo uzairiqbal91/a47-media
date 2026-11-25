@@ -149,6 +149,8 @@ Sources: [Claude MCP connector](https://platform.claude.com/docs/en/agents-and-t
 
 When it is switched on, every ad `make_ad` starts (not a Reel) is checked automatically. A47 pays; the person is not charged.
 
+ENG-2349: so is a `start_video` with a plan_ad `planId` once it is filed under a brand workspace (a video ad plan, not a Reel). No `planId`, or a video kept in the person's own library (`library: true`, or no brand), adds no row. Its reply ends with the same kind of note, and `get_generation_link` shows the result. The row's `start_input` is the exact input start_video started (the plan's product photo and never list included, the charge and retry key left out), and its `caption_beats` are the plan's. A staff brand's remake starts from that input with the fix written into the prompt, and its captions, end card and spoken lines are read again from the same saved plan (the original video's `options.adPlanId`; `saveRemakeCaptions` in `auto-check-live.ts`). Every other rule below is the same as for a `make_ad` ad. No new table or column.
+
 **Off by default (Ken, 13 Nov).** The env setting `AD_AUTO_CHECK_ENABLED` decides:
 
 | Value | What happens |
@@ -173,7 +175,7 @@ Known limits of that record (no usage moves either way):
 
 The spend cap is USD 20 of usage per ad (`AUTO_REMAKE_SPEND_CAP_CENTS = 2000`, Ken, 13 Nov; Andre to confirm). A 15-second remake is about $5 of usage at 720p, so both remakes fit; at 1080p (about $12.60) one fits, then the ad is flagged.
 
-- `make_ad` adds one `ad_auto_checks` row per ad. The job `/api/internal/ad-auto-check` (cron, every minute, `CRON_SECRET`) picks up to 2 due rows, claims each with a token (the ENG-1993 pattern), and checks the file once it is stored and its captions are done (burned, or failed and left off). The check is `reviewStoredAd` in `src/lib/mcp/check-ad.ts`: the same brand and checks as `check_ad`, with no quote and no charge. The model spend still goes on the brand workspace's ledger.
+- `make_ad` adds one `ad_auto_checks` row per ad (and `start_video` one per planned brand ad, ENG-2349). The job `/api/internal/ad-auto-check` (cron, every minute, `CRON_SECRET`) picks up to 2 due rows, claims each with a token (the ENG-1993 pattern), and checks the file once it is stored and its captions are done (burned, or failed and left off). The check is `reviewStoredAd` in `src/lib/mcp/check-ad.ts`: the same brand and checks as `check_ad`, with no quote and no charge. The model spend still goes on the brand workspace's ledger.
 - The result is saved on the row and shown by `get_generation_link` for the ad, its remakes, and any `resize_ad` copy (found through `parent_video_id`; carried over, never checked or charged again).
 - A customer's failed ad is delivered with the result and one fix for each miss. It is never remade.
 - A staff brand's failed ad (owner `is_staff`) is remade, at most 2 times. The fix is written into the video prompt first and the remake row (`ad_auto_check_remakes`) is saved before the video starts, keyed `ad-auto-remake.<ad id>.<attempt>`, so a resent start replays. Each remake goes through the whole check, and any fail counts toward the same 2. Only a fail starts a remake, never a warning. A fail only on offer is flagged for a person at once, with no remake (ENG-2095, `BRIEF_FIX_CHECKS`): a remake can't add an offer the brief and the product page never gave, so A47 spends only the check. Offer alongside a fixable fail is still remade for the fixable one, and flagged once only offer is left.

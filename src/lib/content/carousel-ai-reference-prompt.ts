@@ -1,4 +1,4 @@
-import { NO_PHOTO_NO_INVENTED_WRITING, NO_PHOTO_NO_PEOPLE, NO_PHOTO_STORY_SUBJECT, personLikenessNames, personLikenessRule } from '@/lib/content/no-photo-picture-subject'
+import { NO_PHOTO_NO_INVENTED_WRITING, NO_PHOTO_NO_PEOPLE, NO_PHOTO_STORY_SUBJECT, personLikenessNames, personLikenessRule, subjectIsWriting, subjectShowsPeople } from '@/lib/content/no-photo-picture-subject'
 import { aspectRatioLabel } from '@/lib/media/aspect-ratio-label'
 import type { BrandColorSource } from '@/lib/brand/brand-color-overrides'
 import type {
@@ -43,7 +43,7 @@ export const CAROUSEL_AI_REFERENCE_PROMPT_VERSION = 'carousel-ai-reference-v12'
 // masthead logo states its height, and a short photo window gets one repaint told where to reach.
 // v6 (ENG-1539): the Instagram carousel safe zone, beside the text safe area.
 // v7 (ENG-1905): the DECK ANCHOR's decorations stay on the cover; a slide whose own STYLE shows none is told so.
-export const CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION = 'carousel-ai-raw-reference-v7'
+export const CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION = 'carousel-ai-raw-reference-v8'
 // 6 (ENG-1539): the guidance contract now carries the Instagram zone. 5 was ENG-889.
 export const CAROUSEL_AI_GUIDANCE_CONTRACT_VERSION = 6
 
@@ -1407,6 +1407,10 @@ export interface CarouselPictureSubject {
    * cannot all settle on the same next-best thing.
    */
   target?: string
+  /** ENG-2241 review — this slide's picture may show no people (photographic, or the figure ban of a named person). */
+  noPeople?: true
+  /** ENG-2241 — on a first paint: the subject the deck's picture plan gave this slide (`planCarouselPictures`). */
+  planned?: string
   /** ENG-1579 — what the OTHER repaints of the same round were told to draw: this one draws none of them. */
   siblingTargets?: string[]
 }
@@ -1473,11 +1477,17 @@ export function pictureSubjectRule(subject: CarouselPictureSubject): string {
     ...(subject.siblingTargets?.length ? [`- OTHER SLIDES BEING REPAINTED NOW WILL SHOW: ${subject.siblingTargets.slice(0, 10).map((other) => subjectText(other, 80)).join('; ')}. This slide's picture is none of those either.`] : []),
     ...(subject.target ? [`- DRAW THIS INSTEAD: ${subjectText(subject.target, 120)}. It fits this slide's words and no other slide shows it.`] : []),
   ]
+  // ENG-2241 — with a subject assigned, the words no longer choose the picture: told both, the painter drew the thing
+  // the words name again (production 0d1b14c2: "POUR into the waiting bowl" kept the bowl over its target).
+  const assigned = subject.target ?? subject.planned
+  const shows = assigned
+    ? `shows ${subjectText(assigned, 140)}, chosen for its words (${subject.own}); paint that, and not the other things those words name.${subject.register === 'photographic' ? ' No people, no invented writing.' : subject.noPeople ? ' No people.' : ''}`
+    : `shows what THIS slide's copy is about: ${subject.own}. ${choose}`
   if (subject.stylePicture === undefined) {
     // Unknown is not "a picture": whether this slide has one is STYLE's to say.
     return [
       'PICTURE SUBJECT — THIS SLIDE\'S OWN:',
-      `- If this slide's STYLE reference shows a picture, this slide's picture shows what THIS slide's copy is about: ${subject.own}. ${choose} If STYLE shows no picture, this slide has none: type, flat colour and shapes, as STYLE is.`,
+      `- If this slide's STYLE reference shows a picture, this slide's picture ${shows} If STYLE shows no picture, this slide has none: type, flat colour and shapes, as STYLE is.`,
       `- ${coverPicture} Any picture on this slide is a DIFFERENT subject: never the cover's building, object, place or scene, and never its view or composition, redrawn, recoloured or reframed.`,
       ...avoidLines,
       '- The DECK ANCHOR gives type, palette and spacing only. Its picture and decorations are the cover\'s own and are not repeated on any other slide.',
@@ -1485,7 +1495,7 @@ export function pictureSubjectRule(subject: CarouselPictureSubject): string {
   }
   return [
     'PICTURE SUBJECT — THIS SLIDE\'S OWN:',
-    `- This slide's picture shows what THIS slide's copy is about: ${subject.own}. ${choose}`,
+    `- This slide's picture ${shows}`,
     `- ${coverPicture} This slide's picture is a DIFFERENT subject: never the cover's building, object, place or scene, and never its view or composition, redrawn, recoloured or reframed.`,
     ...avoidLines,
     '- The DECK ANCHOR gives type, palette and spacing only. Its picture and decorations are the cover\'s own and are not repeated on any other slide.',
@@ -1536,36 +1546,59 @@ export function pictureNoteClosingNote(note: string): string {
 }
 
 /**
+ * ENG-2241 (production 22–24 Nov: a matcha deck's bowl, a candle deck's terrace and a bottle deck's mountain lake
+ * came back behind every slide's own subject) — a slide's picture shows its subject and nothing of the others'.
+ */
+const PICTURE_SHOWS_ONLY_ITS_SUBJECT = 'Fill the picture with that: a part, material or tool is shown close up, without the whole thing it belongs to. Give it a setting of its own: never the DECK ANCHOR\'s background, table, room or view, or another slide\'s.'
+
+/**
  * ENG-2241 — the last word on a first paint whose picture was planned with the deck's others
  * (`planCarouselPictures`): its own subject, and what the other slides show, so slides painting side by
  * side never all draw the same building.
  */
-export function plannedPictureClosingNote(subject: string, others: readonly string[]): string {
+export function plannedPictureClosingNote(subject: string, others: readonly string[], options: { peopleAllowed?: boolean } = {}): string {
   const elsewhere = [...new Set(others.map((other) => subjectText(other, 80)).filter(Boolean))].slice(0, 10)
   return [
     `THIS SLIDE'S PICTURE: where STYLE shows a picture, it shows ${subjectText(subject, 140)}, so that no two slides of this carousel show the same thing.`,
     ...(elsewhere.length ? [`The other slides show ${elsewhere.join('; ')}: this picture is none of those, and not the same building, product or place seen another way.`] : []),
-    'No people and no invented writing in it. Keep this slide\'s words, typefaces and layout as STYLE sets them.',
+    PICTURE_SHOWS_ONLY_ITS_SUBJECT,
+    // A drawn picture may show anonymous people where its own rules allow them; a photographic one, or one under the figure ban, shows none.
+    `${options.peopleAllowed ? 'No recognisable person' : 'No people'} and no invented writing in it. Keep this slide's words, typefaces and layout as STYLE sets them.`,
   ].join(' ')
 }
 
-export function repeatRepaintClosingNote(subject: Pick<CarouselPictureSubject, 'avoid' | 'otherPictures' | 'target' | 'siblingTargets'>): string | undefined {
+/** ENG-2241 review — takes the place of the CONTENT line's "Preserve its real subject… CONTENT always wins". */
+const CONTENT_LOOK_ONLY_RULE = '- CONTENT is the picture this slide showed before, which repeats another slide\'s. It is a reference ONLY for how its thing looks (shape, colours, materials, marks), wherever any of it is in the new picture. Never its scene, view, framing or people: what the new picture shows is named at the end.'
+
+/** ENG-2241 review — on a redraw that keeps its story picture as CONTENT (no painted cover to hold the look). */
+const REDRAW_KEEPS_STORY_PICTURE = 'The CONTENT picture is the one that repeats: take only how the thing looks from it (its shape, colours and materials), never its scene, view or framing.'
+
+export function repeatRepaintClosingNote(
+  subject: Pick<CarouselPictureSubject, 'avoid' | 'offCopy' | 'otherPictures' | 'target' | 'siblingTargets' | 'noPeople'>,
+  options: { unanchored?: boolean; keepsStoryPicture?: boolean } = {},
+): string | undefined {
   // ENG-1579 (production 6ef34692, 23 Oct) — the other repaints' targets too: six repaints side by side,
   // each told only "not coins", all drew documents.
-  const shown = [...new Set([
+  const named = [...new Set([
     ...(subject.avoid ?? []).flatMap((repeat) => (repeat.subject ? [subjectText(repeat.subject, 80)] : [])),
     ...(subject.otherPictures ?? []).map((other) => subjectText(other.shows, 80)),
   ].filter(Boolean))].slice(0, 10)
+  // Unanchored, this note is all the redraw is told: a repeat the check gave no words for is named by its slides.
+  const shown = named.length || !options.unanchored ? named : (subject.avoid ?? []).map((repeat) => `the picture on slide${repeat.positions.length > 1 ? 's' : ''} ${repeat.positions.join(', ')}`)
   const coming = [...new Set((subject.siblingTargets ?? []).map((other) => subjectText(other, 80)).filter(Boolean))].slice(0, 10)
   const lines = [
     ...(shown.length ? [`other slides of this carousel already show ${shown.join('; ')}.`] : []),
     ...(coming.length ? [`Other slides being repainted now will show ${coming.join('; ')}.`] : []),
   ]
+  const offCopy = options.unanchored && subject.offCopy ? `This slide's first picture${subject.offCopy.picture ? ` (${subjectText(subject.offCopy.picture, 80)})` : ''} had nothing to do with its words: never that again. ` : ''
+  const people = subject.noPeople ? ' No people in it.' : ''
+  const content = options.keepsStoryPicture ? ` ${REDRAW_KEEPS_STORY_PICTURE}` : ''
   const draw = subject.target
-    ? `Draw this instead: ${subjectText(subject.target, 120)}.`
+    ? `Draw this instead: ${subjectText(subject.target, 120)}. ${PICTURE_SHOWS_ONLY_ITS_SUBJECT}`
     : 'Draw one clearly different subject that fits this slide\'s own words.'
-  if (lines.length === 0) return subject.target ? `LAST WORD ON THIS SLIDE'S PICTURE: ${draw}` : undefined
-  return `LAST WORD ON THIS SLIDE'S PICTURE: ${lines.join(' ')} Do not draw any of these, or anything close to them (the same object, material or scene in another form). ${draw}`
+  const head = `LAST WORD ON THIS SLIDE'S PICTURE${options.unanchored ? ' (where STYLE shows a picture)' : ''}: `
+  if (lines.length === 0) return subject.target || offCopy ? `${head}${offCopy}${draw}${people}${content}` : undefined
+  return `${head}${offCopy}${lines.join(' ')} Do not draw any of these, or anything close to them (the same object, material or scene in another form). ${draw}${people}${content}`
 }
 
 /** Words that say how a subject is shown, not what it is: two subjects sharing only these do not clash. */
@@ -1600,13 +1633,24 @@ export function pictureSubjectsClash(a: string, b: string): boolean {
  */
 export function assignRepaintTargets(params: {
   positions: number[]
+  /** ENG-2241 review — slides whose picture may show no people: a suggestion with any is no target. */
+  noPeople?: ReadonlySet<number>
+  /** Of those, the ones under a named person's figure ban: there a suggestion that only may show people is none. */
+  figureBan?: ReadonlySet<number>
+  /** The story's own people, and the words that name another company's product on a brand's deck. */
+  people?: { people?: readonly string[]; maybe?: readonly string[] }
+  rivals?: readonly string[]
   suggestions: Array<{ position: number; subject: string }>
   pictures: Array<{ position: number; shows: string }>
 }): Map<number, string> {
   const targets = new Map<number, string>()
   for (const position of [...params.positions].sort((a, b) => a - b)) {
     const subject = params.suggestions.find((entry) => entry.position === position)?.subject.trim()
-    if (!subject) continue
+    // ENG-2241 — a subject that is mostly writing ("calendar showing dates") paints words the slide does not have, and
+    // the redraw is put back for them (production 606d785f, 71a3c23b, 7ad3665b): planned afresh instead.
+    if (!subject || subjectIsWriting(subject) || params.rivals?.some((rival) => new RegExp(`(?<![\\p{L}\\p{N}])${rival}(?![\\p{L}\\p{N}])`, 'iu').test(subject))) continue
+    const people = params.noPeople?.has(position) ? subjectShowsPeople(subject, params.people) : 'no'
+    if (people === 'yes' || (people === 'maybe' && params.figureBan?.has(position))) continue
     const taken = [
       ...params.pictures.filter((picture) => picture.position !== position).map((picture) => picture.shows),
       ...targets.values(),
@@ -1781,9 +1825,12 @@ export function buildCarouselAiRawReferencePrompt(params: {
    * photograph: the anchor sets type, layout and colour only, never the picture's treatment.
    */
   deckAnchorPictureNotTheLook?: true
+  /** ENG-2241 review — a redraw that keeps its repeated story picture as CONTENT, for how its thing looks and nothing else. */
+  contentIsLookOnly?: true
 }): string {
   const { input, slide, manifest, providerCanvas } = params
   const hasContentReference = manifest.entries.some((entry) => entry.role === 'content')
+  const lookOnly = params.contentIsLookOnly === true && hasContentReference
   const hasDeckAnchor = manifest.entries.some((entry) => entry.deckAnchor)
   const hasBodyType = manifest.entries.some((entry) => entry.bodyType)
   const namedPerson = namedPersonSlide(slide)
@@ -1837,9 +1884,9 @@ REFERENCE AUTHORITY — HARD RULES:
 ${params.deckConstants?.brandPalette
   ? '- STYLE controls visual language only: composition, spacing, hierarchy, shapes, image treatment, and typography feel. Its colours do not carry over: every colour comes from the DECK CONSTANTS brand palette.'
   : '- STYLE controls visual language only: composition, spacing, hierarchy, palette, shapes, image treatment, and typography feel.'}
-${params.photoRules?.contentAuthority ?? '- CONTENT is the factual photographic source for this new slide. Preserve its real subject, scene, identity, clothing, objects, and event. CONTENT always wins over people or scenes visible in STYLE.'}
+${lookOnly ? CONTENT_LOOK_ONLY_RULE : params.photoRules?.contentAuthority ?? '- CONTENT is the factual photographic source for this new slide. Preserve its real subject, scene, identity, clothing, objects, and event. CONTENT always wins over people or scenes visible in STYLE.'}
 - LOGO is the only approved brand mark. Never copy, redraw, retype, or retain any logo, publisher name, watermark, handle, slogan, CTA, date, disclaimer, person, or factual claim from STYLE.
-- Treat every word and person visible in STYLE as disposable template material. Replace them with the supplied new copy and CONTENT subject. Do not reuse them even when they visually fit.
+- Treat every word and person visible in STYLE as disposable template material. Replace them with the supplied new copy and ${lookOnly ? 'this slide\'s own picture subject' : 'CONTENT subject'}. Do not reuse them even when they visually fit.
 - If no LOGO reference exists, leave the logo area empty. Never invent one.
 ${logoPlacementRule(manifest, canvas, trim)}${hasDeckAnchor ? `${DECK_ANCHOR_RULE}\n` : ''}${hasDeckAnchor && params.deckAnchorPictureNotTheLook ? `${DECK_ANCHOR_DRAWN_SLIDE_RULE}\n` : ''}${hasDeckAnchor && styleShowsNoDecoration(input.styleProfile, manifest) ? `${NO_DECORATION_RULE}\n` : ''}${hasBodyType ? `${BODY_TYPE_RULE}\n` : ''}${hasDeckAnchor && params.pictureSubject && !textOnly ? `${pictureSubjectRule(params.pictureSubject)}\n` : ''}${textOnly
   ? NO_ILLUSTRATIONS_TEXT_ONLY_RULE

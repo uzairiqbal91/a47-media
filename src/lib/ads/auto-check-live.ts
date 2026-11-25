@@ -10,7 +10,8 @@ import { requoteChargeInput } from '@/lib/ads/ads-from-product-link'
 import { fileAdUnderBrand } from '@/lib/ads/brand-ad-card'
 import { autoCheckMode, supabaseAutoCheckStore, type AutoCheckDeps, type ClipState } from '@/lib/ads/auto-check-ad'
 import { proposeRepeatFailLessons } from '@/lib/ads/ad-check-lessons'
-import { readCaptionRecord, requeueAdCaptions, saveAdCaptionPlan } from '@/lib/ads/burn-ad-captions'
+import { readCaptionRecord, requeueAdCaptions, saveAdCaptionPlan, type AdCaptionBeat } from '@/lib/ads/burn-ad-captions'
+import { adPlanIdOf, loadAdPlan, saveCaptionsFromPlan } from '@/lib/ads/saved-ad-plan'
 import { adCheckData, formatAdCheck, reviewStoredAd } from '@/lib/mcp/check-ad'
 import { startVideo } from '@/lib/mcp/start-media'
 import { mcpToolActorForPublisher } from '@/lib/mcp/tool-access'
@@ -102,6 +103,31 @@ async function keepPostCaption(
   }
 }
 
+/**
+ * ENG-2349: a remake's caption plan. An ad started from a plan_ad plan (start_video with a planId) gets
+ * that same plan's captions, end card and spoken lines again, read from the server's copy. Any other ad,
+ * or a plan that cannot be read, gets the beats stored on its row, as before. Throws when nothing is saved.
+ */
+export async function saveRemakeCaptions(
+  client: SupabaseClient,
+  publisherId: string,
+  remakeGenerationId: string,
+  beats: AdCaptionBeat[],
+  originalGenerationId: string,
+): Promise<void> {
+  const { data, error } = await client
+    .from('ai_video_generations')
+    .select('options')
+    .eq('id', originalGenerationId)
+    .eq('publisher_id', publisherId)
+    .maybeSingle()
+  const planId = error ? null : adPlanIdOf((data as { options?: unknown } | null)?.options)
+  const saved = planId ? await loadAdPlan(client, publisherId, planId).catch(() => null) : null
+  if (saved) return saveCaptionsFromPlan(client, publisherId, remakeGenerationId, saved)
+  if (planId) console.error('[ads/auto-check] remake plan was not readable, stored beats used', { originalGenerationId, planId })
+  return saveAdCaptionPlan(client, publisherId, remakeGenerationId, beats)
+}
+
 export function liveAutoCheckDeps(client: SupabaseClient): AutoCheckDeps {
   return {
     mode: autoCheckMode(),
@@ -142,7 +168,8 @@ export function liveAutoCheckDeps(client: SupabaseClient): AutoCheckDeps {
         return { ok: false, unknown: true, message: error instanceof Error ? error.message.slice(0, 200) : 'unknown' }
       }
     },
-    saveCaptions: (publisherId, generationId, beats) => saveAdCaptionPlan(client, publisherId, generationId, beats),
+    saveCaptions: (publisherId, generationId, beats, originalGenerationId) =>
+      saveRemakeCaptions(client, publisherId, generationId, beats, originalGenerationId),
     // ENG-2267: no ffmpeg here. The record is fixed and set pending; the caption job burns it. A throw
     // (no answer from the database) reaches the loop as unknown, which flags and never retries.
     reburnCaptions: async (publisherId, generationId) => {

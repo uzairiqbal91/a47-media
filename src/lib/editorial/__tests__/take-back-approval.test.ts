@@ -210,6 +210,7 @@ describe('which stories show "Take back approval"', () => {
     ['already taken back', story({ approval_taken_back_at: '2026-11-03T06:00:00.000Z' }), false],
     ['waiting for a refresh approval', story({ execution_status: 'held', held_reason: HELD_REASONS.refreshAwaitingApproval }), false],
     ['a video (its video card has its own)', story({ format: 'clip_reel' }), false],
+    ['ENG-2344: held for a blank in its caption (nothing would post it)', story({ execution_status: 'held', held_reason: HELD_REASONS.captionHasBlank }), false],
     ['held for a slide to look at (it waits on "Looks right — post it")', story({ execution_status: 'held', held_reason: HELD_REASONS.paintedWordsMismatch }), false],
   ])('%s → %s', (_why, item, expected) => {
     expect(canTakeBackStory(item as never)).toBe(expected)

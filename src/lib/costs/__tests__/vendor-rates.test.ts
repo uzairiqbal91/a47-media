@@ -117,7 +117,7 @@ describe('priceVideo', () => {
   })
 
   it('prices Gemini Omni at its one rate, even on a moderation fallback that kept the old model id', () => {
-    expect(priceVideo({ provider: 'google', model: 'seedance-2-0', resolution: '720p', outputSeconds: 8 })?.costUsd).toBeCloseTo(0.872, 6)
+    expect(priceVideo({ provider: 'google', model: 'seedance-2-0', resolution: '720p', outputSeconds: 8 })?.costUsd).toBeCloseTo(0.60048, 6)
   })
 
   it('prices Genjutsu on the source clip’s seconds', () => {

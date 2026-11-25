@@ -34,11 +34,20 @@ const BILLING: WorkspaceBilling = {
   actorHasUnlimitedUsage: false,
 }
 
+const writes: { table: string; row: Record<string, unknown> }[] = []
+
 function client() {
   return {
-    from: () => ({
-      update: () => ({ eq: async () => ({ error: null }) }),
-      insert: async () => ({ error: null }),
+    from: (table: string) => ({
+      update: (row: Record<string, unknown>) => {
+        writes.push({ table, row })
+        const done = { error: null, eq: () => done, then: (resolve: (value: unknown) => unknown) => Promise.resolve(resolve({ error: null })) }
+        return done
+      },
+      insert: async (row: Record<string, unknown>) => {
+        writes.push({ table, row })
+        return { error: null }
+      },
     }),
   }
 }
@@ -97,15 +106,15 @@ async function runOnce(read: InstructionBriefResult, writePostCaption: MakeAdDep
 describe('ENG-2303 ad automation run writes the post caption', () => {
   it('saves the caption for the started video in the automation\'s brand; a failing write changes nothing else', async () => {
     const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const writes = vi.fn(async () => true)
-    const withCaption = await runOnce({ ok: true, brief: { caption: CAPTION } }, writes)
+    const saves = vi.fn(async () => ({ saved: true }))
+    const withCaption = await runOnce({ ok: true, brief: { caption: CAPTION } }, saves)
     expect(withCaption.result).toEqual({ ok: true, generationId: 'gen-1' })
-    expect(writes).toHaveBeenCalledOnce()
-    expect(writes).toHaveBeenCalledWith(expect.objectContaining({ generationId: 'gen-1', workspaceId: WS, caption: CAPTION, brandName: 'Stem & Sunday' }))
+    expect(saves).toHaveBeenCalledOnce()
+    expect(saves).toHaveBeenCalledWith(expect.objectContaining({ generationId: 'gen-1', workspaceId: WS, caption: CAPTION, brandName: 'Stem & Sunday' }))
 
     const throws = vi.fn(async () => { throw new Error('OpenRouter 502') })
     const failing = await runOnce({ ok: true, brief: { caption: CAPTION } }, throws)
-    const none = vi.fn(async () => true)
+    const none = vi.fn(async () => ({ saved: true }))
     const without = await runOnce({ ok: true, brief: {} }, none)
     expect(throws).toHaveBeenCalledOnce()
     expect(none).not.toHaveBeenCalled()
@@ -114,5 +123,18 @@ describe('ENG-2303 ad automation run writes the post caption', () => {
     expect(failing.chargeUsage.mock.calls.map((call) => (call as unknown[])[1])).toEqual(without.chargeUsage.mock.calls.map((call) => (call as unknown[])[1]))
     expect(failing.chargeUsage).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ cents: failing.cents, relatedId: 'gen-1' }))
     quiet.mockRestore()
+  })
+  it('ENG-2344: a run whose caption was not saved says why on its card and in its notification', async () => {
+    writes.length = 0
+    const note = 'No post caption was saved: it kept breaking the brief. It says "easy to wear". Write one before posting.'
+    const run = await runOnce({ ok: true, brief: { caption: CAPTION } }, vi.fn(async () => ({ saved: false, note })))
+    expect(run.result).toEqual({ ok: true, generationId: 'gen-1' })
+    expect(writes.filter((write) => 'last_run_note' in write.row).map((write) => write.row.last_run_note)).toEqual([note])
+    const bell = writes.find((write) => write.table === 'notifications')?.row
+    expect(bell).toMatchObject({ type: 'automation_complete', message: expect.stringContaining(note) })
+
+    writes.length = 0
+    await runOnce({ ok: true, brief: { caption: CAPTION } }, vi.fn(async () => ({ saved: true })))
+    expect(writes.filter((write) => 'last_run_note' in write.row).map((write) => write.row.last_run_note)).toEqual([null])
   })
 })

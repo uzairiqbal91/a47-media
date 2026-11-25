@@ -495,6 +495,8 @@ export const HELD_REASONS = {
   coverWordsHardToRead: 'cover_words_hard_to_read',
   /** ENG-2036 — words on another painted slide, still so after its one repaint. */
   slideWordsHardToRead: 'slide_words_hard_to_read',
+  /** ENG-2337 — a slide's words are in a script the template cannot draw. */
+  slideScriptNotDrawn: 'slide_script_not_drawn',
   /**
    * ENG-1893 — a slide shows a still from the piece's own video of the person it names, but the face
    * could not be confirmed (another person in the frame, or no name read): a person checks it first.
@@ -528,6 +530,12 @@ export const HELD_REASONS = {
    * lesson check's record is `flagged` for a lesson still active). Never published unattended.
    */
   lessonReview: 'lesson_review',
+  /**
+   * ENG-2344. The caption still has a blank nobody filled in ("[stem names]"). Never published unattended.
+   * Looking at it does not fill it in, so it is not a {@link PUBLISH_REVIEW_HOLDS} hold and Today offers no
+   * "Looks right — post it": a person finishes the caption and publishes the piece.
+   */
+  captionHasBlank: 'caption_has_blank',
   /**
    * ENG-1007. The routine is set NOT to post without approval (`deadline_silence_action = 'hold'`)
    * and nobody approved the day by the deadline, so the pick is held instead of approved for them.
@@ -590,6 +598,7 @@ export const PUBLISH_REVIEW_HOLDS = [
   HELD_REASONS.paintedPictureRepeated,
   HELD_REASONS.coverWordsHardToRead,
   HELD_REASONS.slideWordsHardToRead,
+  HELD_REASONS.slideScriptNotDrawn,
   HELD_REASONS.sourceVideoFrameNeedsCheck,
   HELD_REASONS.inventedNumbers,
   HELD_REASONS.lessonReview,
@@ -628,6 +637,8 @@ export const HOLDS_AWAITING_APPROVAL: ReadonlySet<string> = new Set<string>([
  */
 export function isTakeBackable(item: { execution_status: string; held_reason?: string | null; approval_taken_back_at?: string | null }): boolean {
   if (item.approval_taken_back_at) return false
+  // ENG-2344 — nothing lifts this hold: a person publishes the finished piece, so there is nothing to take back.
+  if (item.held_reason === HELD_REASONS.captionHasBlank) return false
   if (item.execution_status === 'held') return !HOLDS_AWAITING_APPROVAL.has(item.held_reason ?? '')
   return item.execution_status === 'queued' || item.execution_status === 'making' || item.execution_status === 'made'
 }

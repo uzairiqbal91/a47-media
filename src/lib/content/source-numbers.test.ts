@@ -9,11 +9,13 @@ import {
   buildClaimWordPool,
   buildNumberPool,
   enforceSourceNumbers,
+  figuresAddedSinceApproval,
   inventedFigures,
   INVENTED_NUMBERS_HOLD,
   inventedNumbersSentence,
   numberCheckHold,
   numberCheckWithOperatorWords,
+  recheckCaptionNumbers,
   type NumberPoolInput,
 } from './source-numbers'
 
@@ -159,6 +161,63 @@ describe('inventedFigures', () => {
   it('reads a Graphic\'s painted words', () => {
     const copy = { caption: '', slides: [], picture_brief: { headline: '91% of firms', elements: [{ text: '91% of firms use AI' }] } }
     expect(inventedFigures(copy, saqibPool, YEARS)).toEqual([{ surface: '91%', where: 'picture', field: 'picture' }])
+  })
+})
+
+describe('ENG-2325 — the check re-run when a person saves the caption', () => {
+  const APPROVED = '2026-11-24T08:00:00+00:00'
+  const OK = 'Only 55% of AI users had their tool introduced by their employer.'
+  const NEW_FIGURE = 'A striking 91% of firms changed course.'
+  const copyWith = (caption: string, captionCheck?: unknown) => ({
+    ...deck([slide('Set the rules')], caption),
+    number_check: { version: 1, pool: saqibPool, allowedYears: YEARS, ...(captionCheck ? { caption_check: captionCheck } : {}) },
+  })
+  /** What the database does with the result: the caption, and the check with the approval it found. */
+  const saved = (copy: ReturnType<typeof copyWith>, caption: string, reviewedAt: string | null) =>
+    copyWith(caption, { ...recheckCaptionNumbers(copy, caption, reviewedAt), reviewed_at: reviewedAt })
+
+  it('a figure the edit added holds until a person approves it; a figure the sources hold never does', () => {
+    const edited = saved(copyWith(OK), NEW_FIGURE, APPROVED)
+    expect(edited.number_check).toMatchObject({ caption_check: { invented: ['91%'], unapproved: ['91%'] } })
+    expect(figuresAddedSinceApproval(edited, APPROVED)).toEqual([{ surface: '91%', where: 'caption', field: 'caption' }])
+    // Approved again: a new reviewed_at. The same moment written another way is not a new one.
+    expect(figuresAddedSinceApproval(edited, '2026-11-24T09:00:00+00:00')).toEqual([])
+    expect(figuresAddedSinceApproval(edited, '2026-11-24T08:00:00.000Z')).toHaveLength(1)
+    expect(figuresAddedSinceApproval(saved(copyWith(NEW_FIGURE), OK, APPROVED), APPROVED)).toEqual([])
+  })
+
+  it('taking the figure out lifts the hold', () => {
+    const edited = saved(copyWith(OK), NEW_FIGURE, APPROVED)
+    const removed = saved(edited, OK, APPROVED)
+    expect(removed.number_check).toMatchObject({ caption_check: { invented: [], unapproved: [] } })
+    expect(figuresAddedSinceApproval(removed, APPROVED)).toEqual([])
+    expect(numberCheckHold(removed)).toEqual([])
+  })
+
+  it('a second edit keeps holding a figure nobody approved, and never holds one the approver saw', () => {
+    const twice = saved(saved(copyWith(OK), NEW_FIGURE, APPROVED), `${NEW_FIGURE} More words.`, APPROVED)
+    expect(figuresAddedSinceApproval(twice, APPROVED)).toHaveLength(1)
+    // It was on the caption when the person approved: not new.
+    const seen = saved(copyWith(NEW_FIGURE), `${NEW_FIGURE} More words.`, APPROVED)
+    expect(seen.number_check).toMatchObject({ caption_check: { invented: ['91%'], unapproved: [] } })
+    expect(figuresAddedSinceApproval(seen, APPROVED)).toEqual([])
+    // Approved after the first edit, then edited again: that approval answered for it.
+    const later = '2026-11-24T10:00:00+00:00'
+    const afterApproval = saved(saved(copyWith(OK), NEW_FIGURE, APPROVED), `${NEW_FIGURE} More words.`, later)
+    expect(figuresAddedSinceApproval(afterApproval, later)).toEqual([])
+  })
+
+  it('is read on the current copy and pool: a figure the operator gave since is backed', () => {
+    const edited = saved(copyWith(OK), NEW_FIGURE, APPROVED)
+    const backed = { ...edited, number_check: { ...edited.number_check, pool: [...saqibPool, ...buildNumberPool({ sources: [], operatorTexts: ['91% of firms changed course.'] })] } }
+    expect(figuresAddedSinceApproval(backed, APPROVED)).toEqual([])
+  })
+
+  it('nothing to check against, or junk: no check, no hold', () => {
+    expect(recheckCaptionNumbers(deck([slide('x')]), NEW_FIGURE, APPROVED)).toBeNull()
+    expect(recheckCaptionNumbers(null, NEW_FIGURE, null)).toBeNull()
+    expect(figuresAddedSinceApproval(copyWith(NEW_FIGURE), APPROVED)).toEqual([])
+    expect(figuresAddedSinceApproval(copyWith(NEW_FIGURE, { unapproved: 'x' }), APPROVED)).toEqual([])
   })
 })
 

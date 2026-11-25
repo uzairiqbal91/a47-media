@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import sharp from 'sharp'
+import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
 
 // Bucket bridge (plan B8): story images live in ai-generated-images/{uid}/,
 // but the video pipeline's URL allowlists only accept
@@ -35,7 +36,7 @@ export async function bridgeImage(
   episodeId: string
 ): Promise<string> {
   // never trust stored paths in a service-role path: re-assert user scoping
-  if (!sourcePath.startsWith(`${userId}/`) || sourcePath.includes('..')) {
+  if (!ownedStoragePath(userId, sourcePath)) {
     throw new BridgeError('Invalid source path')
   }
   if (!/^[a-z0-9-]+\.(png|jpg|jpeg)$/i.test(destName) || !/^[0-9a-f-]{36}$/i.test(episodeId)) {

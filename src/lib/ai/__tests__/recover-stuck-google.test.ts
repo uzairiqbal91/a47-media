@@ -16,6 +16,7 @@ vi.mock('@/lib/ai/gemini-video-provider', () => ({
 vi.mock('@/lib/credits/refund-video-credits', () => ({
   refundVideoCredits: (...args: unknown[]) => refundSpy(...args),
 }))
+vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: vi.fn(async () => undefined) }))
 
 import { recoverStuckGoogleJobs } from '@/lib/ai/drain-pending-jobs'
 import { submitGoogleFallbackJobs } from '@/lib/ai/submit-google-fallback'
@@ -83,9 +84,7 @@ describe('recoverStuckGoogleJobs query contract', () => {
 })
 
 describe('submitGoogleFallbackJobs receipt contract', () => {
-  it('carries the request and owner into fallback policy lookup and refunds a terminal failure', async () => {
-    refundSpy.mockClear()
-    generateSpy.mockRejectedValueOnce(new Error('Gemini render failed'))
+  function fallbackClient(charged: boolean) {
     const row: Record<string, unknown> = {
       id: 'google-1', publisher_id: 'publisher-1', media_request_id: 'request-1',
       prompt: 'A street', model: 'gemini-omni-flash', provider: 'google',
@@ -99,6 +98,9 @@ describe('submitGoogleFallbackJobs receipt contract', () => {
         let update: Record<string, unknown> | undefined
         const eqs: Record<string, unknown> = {}
         const resolve = () => {
+          if (table === 'credit_transactions') {
+            return { data: charged ? [{ publisher_id: 'publisher-1', media_request_id: 'request-1' }] : [], error: null }
+          }
           if (table === 'media_generation_requests') {
             receiptReads.push({ columns, eqs })
             return { data: { settings: { routingMode: 'manual' } }, error: null }
@@ -112,6 +114,7 @@ describe('submitGoogleFallbackJobs receipt contract', () => {
         const b = {
           select: (selected: string) => { columns = selected.split(',').map(column => column.trim()); return b },
           eq: (column: string, value: unknown) => { eqs[column] = value; return b },
+          in: () => b,
           gte: () => b,
           is: () => b,
           order: () => b,
@@ -123,6 +126,24 @@ describe('submitGoogleFallbackJobs receipt contract', () => {
         return b
       },
     }
+    return { client, receiptReads, updates }
+  }
+
+  it('never renders a row with no recorded charge (ENG-2374)', async () => {
+    refundSpy.mockClear()
+    generateSpy.mockClear()
+    const { client, updates } = fallbackClient(false)
+
+    expect(await submitGoogleFallbackJobs(client as never)).toEqual({ rendered: 0, failed: 0 })
+    expect(generateSpy).not.toHaveBeenCalled()
+    expect(refundSpy).not.toHaveBeenCalled()
+    expect(updates).toEqual([expect.objectContaining({ options: expect.objectContaining({ chargeHeldAt: expect.any(String) }) })])
+  })
+
+  it('carries the request and owner into fallback policy lookup and refunds a terminal failure', async () => {
+    refundSpy.mockClear()
+    generateSpy.mockRejectedValueOnce(new Error('Gemini render failed'))
+    const { client, receiptReads, updates } = fallbackClient(true)
 
     const result = await submitGoogleFallbackJobs(client as never)
 

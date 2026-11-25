@@ -25,6 +25,7 @@ import { FalKlingApiError, falCallbackUrlForRow, falKlingEndpointFromStored, get
 import { minimaxH3OptionsFromStored, resolveMinimaxH3Endpoint, submitFalMinimaxH3Job } from '@/lib/ai/fal-minimax-h3-video'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { PREVIEW_MOCK_FILTER_COLUMN } from '@/lib/ai/preview-mock-video-flag'
+import { admitChargedRows, CHARGE_HELD_FILTER_COLUMN } from '@/lib/ai/queue-charge-check'
 import { callbackUrlForRow, isIndeterminateSubmitError, isSubmitIndeterminate, markSubmitIndeterminate } from '@/lib/ai/submit-indeterminate'
 import { reportBrokenVideoAccount } from '@/lib/ops/report-provider-quota'
 import { attemptModerationFallback, type FallbackRow } from '@/lib/ai/moderation-fallback'
@@ -39,6 +40,8 @@ import { higgsfieldCustomerCallbackUrl, submitHiggsfieldSeedanceFace } from '@/l
 import { ownAiVideoStoragePath } from '@/lib/ai/upload-url-guard'
 import { HiggsfieldError, isAmbiguousSubmitFailure } from '@/lib/studio/higgsfield-client'
 import { hasGoogleNonterminalJobs, hasPendingUnsubmittedJobs } from '@/lib/ai/video-generation-idle'
+import { foreignObjectIn } from '@/lib/storage/owned-media-url'
+import { refuseForeignFileRow } from '@/lib/ai/refuse-foreign-file-row'
 
 export interface DrainResult {
   submitted: number
@@ -203,6 +206,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
     .eq('status', 'pending')
     .is('external_task_id', null)
     .is(PREVIEW_MOCK_FILTER_COLUMN, null)
+    .is(CHARGE_HELD_FILTER_COLUMN, null)
     .or(`options->>portraitPoolRetryAt.is.null,options->>portraitPoolRetryAt.lt.${new Date().toISOString()}`)
     .order('created_at', { ascending: true })
     .limit(Math.min(totalSlots, 50))
@@ -211,8 +215,8 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
     return result
   }
 
-  const pendingRows = [...oldestPending]
-  const seenPending = new Set(pendingRows.map(row => row.id))
+  const queuedRows = [...oldestPending]
+  const seenPending = new Set(queuedRows.map(row => row.id))
   for (const provider of ['higgsfield'] as const) {
     const room = remaining.get(provider) ?? 0
     if (room <= 0) continue
@@ -223,13 +227,14 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
       .eq('provider', provider)
       .is('external_task_id', null)
       .is(PREVIEW_MOCK_FILTER_COLUMN, null)
+      .is(CHARGE_HELD_FILTER_COLUMN, null)
       .order('created_at', { ascending: true })
       .limit(room)
     if (overflowError || !overflowPending) continue
     for (const row of overflowPending) {
       if (seenPending.has(row.id)) continue
       seenPending.add(row.id)
-      pendingRows.push(row)
+      queuedRows.push(row)
     }
   }
   for (const lane of ['fal-kling', 'fal-h3'] as const) {
@@ -242,6 +247,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
       .eq('provider', 'fal')
       .is('external_task_id', null)
       .is(PREVIEW_MOCK_FILTER_COLUMN, null)
+      .is(CHARGE_HELD_FILTER_COLUMN, null)
       .order('created_at', { ascending: true })
       .limit(room)
     const { data: overflowPending, error: overflowError } = await (
@@ -253,10 +259,13 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
     for (const row of overflowPending) {
       if (seenPending.has(row.id)) continue
       seenPending.add(row.id)
-      pendingRows.push(row)
+      queuedRows.push(row)
     }
   }
 
+  // ENG-2374: only rows with a recorded charge, or a known free path, may reach a paid vendor.
+  const pendingRows = await admitChargedRows(client, queuedRows)
+  result.skipped += queuedRows.length - pendingRows.length
   if (pendingRows.length === 0) {
     return result
   }
@@ -292,6 +301,14 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
     if (!rowProvider || !(DRAINED_PROVIDERS as readonly string[]).includes(rowProvider)) {
       console.error(`[drain] Invalid or missing provider '${rowProvider}' for job ${row.id}, skipping`)
       result.skipped++
+      continue
+    }
+
+    // ENG-2367: the row's options are its owner's to edit, and the submit signs every file they name. A file of
+    // somebody else is never sent.
+    if (foreignObjectIn(row.options, row.publisher_id)) {
+      if (await refuseForeignFileRow(client, row)) result.failed++
+      else result.skipped++
       continue
     }
 

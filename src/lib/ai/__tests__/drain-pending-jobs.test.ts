@@ -8,7 +8,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-const { submitKlingJob, submitSeedanceJob, submitSeedance2Job, submitSeedance25DraftFinal, submitWanJob, submitHiggsfieldSeedanceFace, submitFalSeedanceFace, submitFalKlingJob, submitFalMinimaxH3Job, refundVideoCredits, attemptModerationFallback, withSeedanceRuntimeOptions, settlePendingLibraryOptions } = vi.hoisted(() => ({
+const { submitKlingJob, submitSeedanceJob, submitSeedance2Job, submitSeedance25DraftFinal, submitWanJob, submitHiggsfieldSeedanceFace, submitFalSeedanceFace, submitFalKlingJob, submitFalMinimaxH3Job, refundVideoCredits, attemptModerationFallback, withSeedanceRuntimeOptions, settlePendingLibraryOptions, reportOpsAlert } = vi.hoisted(() => ({
+  reportOpsAlert: vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => ({ outcome: 'inserted' })),
   submitKlingJob: vi.fn<(...args: unknown[]) => Promise<string>>(),
   submitSeedanceJob: vi.fn(),
   submitSeedance2Job: vi.fn(),
@@ -65,6 +66,7 @@ vi.mock('@/lib/ai/fal-minimax-h3-video', async (importOriginal) => {
   return { ...real, submitFalMinimaxH3Job }
 })
 vi.mock('@/lib/credits/refund-video-credits', () => ({ refundVideoCredits }))
+vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert }))
 vi.mock('@/lib/ai/moderation-fallback', () => ({ attemptModerationFallback }))
 vi.mock('@/lib/ai/byteplus-library', async () => ({
   carriedPortraitRelease: (await vi.importActual<typeof import('@/lib/ai/byteplus-library')>('@/lib/ai/byteplus-library')).carriedPortraitRelease,
@@ -120,6 +122,10 @@ interface Scenario {
   active?: Array<{ provider: string }>
   /** Active fal rows, split into H3 and Kling lanes by model. */
   falActive?: Array<{ model: string }>
+  /** ENG-2374: row ids with no deduction on the ledger. Every other pending row is charged. */
+  uncharged?: string[]
+  /** ENG-2374: the ledger cannot be read. */
+  ledgerError?: boolean
   /** Pending queue rows, oldest first. */
   pending?: Array<Record<string, unknown>>
   /** Running BytePlus Seedance rows for the face-slot count. */
@@ -132,6 +138,10 @@ interface Scenario {
   /** Overflow return finds the row already processing and refunds nothing. */
   overflowReturnLost?: boolean
   receipt?: { id: string; publisher_id: string; settings: unknown }
+  /** ENG-2367: the recorded charge of the row's request, or an unreadable record. */
+  charges?: Array<{ weekly_cents: number; extra_cents: number }> | 'error'
+  /** Other generations that name the same request. */
+  sharers?: Array<{ id: string }>
 }
 
 function makeClient(scenario: Scenario) {
@@ -154,11 +164,32 @@ function makeClient(scenario: Scenario) {
     const b: any = {}
     const resolve = () => {
       if (state.verb === 'select') {
+        if (table === 'credit_transactions') {
+          if (scenario.ledgerError) return { data: null, error: { message: 'ledger down' } }
+          const charged = (scenario.pending ?? []).filter(row => !(scenario.uncharged ?? []).includes(row.id as string))
+          const requests = state.ins.media_request_id as string[] | undefined
+          const ids = state.ins.dedupe_id as string[] | undefined
+          return {
+            data: requests
+              ? charged.filter(row => requests.includes(row.media_request_id as string))
+                .map(row => ({ publisher_id: row.publisher_id, media_request_id: row.media_request_id }))
+              : charged.filter(row => ids?.includes(row.id as string))
+                .map(row => ({ publisher_id: row.publisher_id, dedupe_id: row.id })),
+            error: null,
+          }
+        }
+        if (table === 'media_generation_requests' && Array.isArray(state.ins.id)) {
+          return { data: scenario.receipt && state.ins.id.includes(scenario.receipt.id) ? [scenario.receipt] : [], error: null }
+        }
         if (table === 'media_generation_requests') {
           const matches = scenario.receipt && Object.entries(state.eqs).every(
             ([column, value]) => scenario.receipt?.[column as 'id' | 'publisher_id'] === value,
           )
           return { data: matches ? { settings: scenario.receipt?.settings } : null, error: null }
+        }
+        if (table === 'ai_video_generations' && 'media_request_id' in state.eqs && state.verb === 'select') return { data: scenario.sharers ?? [], error: null }
+        if (table === 'usage_charges') {
+          return scenario.charges === 'error' ? { data: null, error: { message: 'down' } } : { data: scenario.charges ?? [], error: null }
         }
         if (table === 'publishers') return { data: scenario.publishers ?? [], error: null }
         if (state.selectArg === 'provider') return { data: scenario.active ?? [], error: null }
@@ -176,6 +207,9 @@ function makeClient(scenario: Scenario) {
           if ('options->>previewMock' in state.eqs) {
             rows = rows.filter(row => (row.options as { previewMock?: unknown } | null)?.previewMock == null)
           }
+          if ('options->>chargeHeldAt' in state.eqs) {
+            rows = rows.filter(row => (row.options as { chargeHeldAt?: unknown } | null)?.chargeHeldAt == null)
+          }
           if (state.retryCutoff) {
             const cutoff = state.retryCutoff
             rows = rows.filter(row => {
@@ -189,6 +223,10 @@ function makeClient(scenario: Scenario) {
             data: rows.map(row => Object.fromEntries(columns.map(column => [column, row[column]]))),
             error: null,
           }
+        }
+        if (state.selectArg === 'options' && typeof state.eqs.id === 'string') {
+          const row = (scenario.pending ?? []).find(entry => entry.id === state.eqs.id)
+          return { data: row ? { options: row.options } : null, error: null }
         }
         return { data: [], error: null, count: 0 }
       }
@@ -205,6 +243,7 @@ function makeClient(scenario: Scenario) {
     b.select = (arg?: string) => { state.selectArg = arg ?? ''; return b }
     b.update = (p: Record<string, unknown>) => { state.verb = 'update'; state.payload = p; return b }
     b.eq = (c: string, v: unknown) => { state.eqs[c] = v; return b }
+    b.neq = () => b
     b.is = (c: string, v: unknown) => { state.eqs[c] = v; return b }
     b.in = (c: string, v: unknown) => { state.ins[c] = v; return b }
     b.not = () => b
@@ -280,6 +319,7 @@ beforeEach(async () => {
   submitFalKlingJob.mockReset().mockResolvedValue('fal-kling-task-1')
   submitFalMinimaxH3Job.mockReset().mockResolvedValue('fal-h3-task-1')
   refundVideoCredits.mockClear()
+  reportOpsAlert.mockClear()
   settlePendingLibraryOptions.mockReset().mockImplementation(async (...args: unknown[]) => ({
     state: 'ready' as const,
     options: (args[2] as Record<string, unknown>) ?? {},
@@ -290,6 +330,83 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.unstubAllEnvs()
+})
+
+describe('drainPendingJobs — only charged rows reach a vendor (ENG-2374)', () => {
+  it('holds a row with no recorded charge: not sent, failed or refunded, and staff are told', async () => {
+    const forged = klingRow('forged', { media_request_id: 'request-old', credit_cost: 99999 })
+    const { client, updates } = makeClient({ pending: [forged, klingRow('k2', { media_request_id: 'request-2' })], uncharged: ['forged'] })
+
+    const result = await drainPendingJobs(client)
+
+    expect(submitKlingJob).toHaveBeenCalledTimes(1)
+    expect(result).toEqual({ submitted: 1, failed: 0, skipped: 1 })
+    const held = updates.filter(update => update.eqs.id === 'forged')
+    expect(held).toHaveLength(1)
+    expect(held[0].payload).toEqual({ options: { ...forged.options, chargeHeldAt: expect.any(String) } })
+    expect(held[0].eqs).toMatchObject({ status: 'pending', external_task_id: null })
+    expect(refundVideoCredits).not.toHaveBeenCalled()
+    expect(reportOpsAlert).toHaveBeenCalledExactlyOnceWith(client, expect.objectContaining({ kind: 'video_charge_missing', dedupeKey: 'forged' }))
+  })
+
+  it('holds a face row without keeping its face place', async () => {
+    const scans = [{ url: 'https://x.test/a.png', verdict: 'portrait' }]
+    const row = { ...seedanceRow('face'), options: { duration: 5, referenceFaceScans: scans } }
+    const { client, updates } = makeClient({ pending: [row], uncharged: ['face'] })
+    await drainPendingJobs(client)
+    expect(updates.map(update => update.payload)).toEqual([
+      { options: { duration: 5, heldFaceScans: scans, chargeHeldAt: expect.any(String) } },
+    ])
+  })
+
+  it('keeps a held row out of the window, so it cannot stop the line', async () => {
+    const held = klingRow('held', { options: { ...klingRow('x').options, chargeHeldAt: '2026-11-25T00:00:00.000Z' } })
+    const { client, updates } = makeClient({ pending: [held, klingRow('k2')], uncharged: ['held'] })
+
+    expect((await drainPendingJobs(client)).submitted).toBe(1)
+    expect(updates.some(update => update.eqs.id === 'held')).toBe(false)
+    expect(reportOpsAlert).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['its media request', { media_request_id: 'request-1' }],
+    ['its own id', { media_request_id: null }],
+  ])('sends a row charged under %s', async (_label, over) => {
+    const { client } = makeClient({ pending: [klingRow('k1', over)] })
+    expect((await drainPendingJobs(client)).submitted).toBe(1)
+    expect(reportOpsAlert).not.toHaveBeenCalled()
+  })
+
+  it('sends an A47-paid remake, and no other row that costs 0', async () => {
+    const row = klingRow('free', { media_request_id: 'request-1', credit_cost: 0 })
+    const paid = makeClient({ pending: [row], uncharged: ['free'], receipt: { id: 'request-1', publisher_id: 'user-1', settings: { a47PaidCents: 62 } } })
+    expect((await drainPendingJobs(paid.client)).submitted).toBe(1)
+
+    for (const receipt of [
+      { id: 'request-1', publisher_id: 'user-1', settings: { videoCount: 1 } },
+      { id: 'request-1', publisher_id: 'someone-else', settings: { a47PaidCents: 62 } },
+    ]) {
+      const other = makeClient({ pending: [row], uncharged: ['free'], receipt })
+      expect(await drainPendingJobs(other.client)).toEqual({ submitted: 0, failed: 0, skipped: 1 })
+    }
+  })
+
+  it('waits for the next run when the ledger cannot be read: nothing is held, failed or sent', async () => {
+    vi.useFakeTimers({ now: new Date('2026-11-25T10:00:00Z') })
+    try {
+      const { client, updates } = makeClient({ pending: [klingRow('k1', { media_request_id: 'request-1' })], ledgerError: true })
+      for (let minute = 0; minute < 6; minute++) {
+        expect(await drainPendingJobs(client)).toEqual({ submitted: 0, failed: 0, skipped: 1 })
+        vi.advanceTimersByTime(60_000)
+      }
+      expect(updates).toEqual([])
+      // Staff are told at most every 5 minutes.
+      expect(reportOpsAlert).toHaveBeenCalledTimes(2)
+      expect(reportOpsAlert).toHaveBeenCalledWith(client, expect.objectContaining({ kind: 'video_queue_ledger_unreadable', dedupeKey: 'video_queue' }))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('drainPendingJobs — provider-scoped admission (KTD1)', () => {
@@ -1122,5 +1239,53 @@ describe('drainPendingJobs — Kling failure handling', () => {
     expect(submitFalMinimaxH3Job).not.toHaveBeenCalled()
     expect(submitFalKlingJob).toHaveBeenCalledOnce()
     expect(result.submitted).toBe(1)
+  })
+})
+
+// ENG-2367 — a person can edit their own row's options, and the submit signs every file they name.
+describe('a queued video that names somebody else\'s file', () => {
+  const pub = (path: string) => `https://proj.supabase.co/storage/v1/object/public/ai_videos/${path}`
+  it.each([
+    ['a first frame', { firstFrameUrl: pub('user-2/uploads/secret.png') }],
+    ['a reference', { references: [{ type: 'image', role: 'reference_image', url: pub('user-2/uploads/secret.png') }] }],
+    ['a path that climbs out', { firstFrameUrl: pub('user-1/..%2fuser-2/secret.png') }],
+  ])('%s: is never sent, fails, and the recorded charge goes back', async (_name, extra) => {
+    const row = klingRow('forged')
+    const { client, updates } = makeClient({ pending: [{ ...row, media_request_id: 'req-1', options: { ...row.options, ...extra } }], charges: [{ weekly_cents: 3, extra_cents: 2 }] })
+    const result = await drainPendingJobs(client)
+    expect(submitKlingJob).not.toHaveBeenCalled()
+    expect(result.failed).toBe(1)
+    expect(updates[0]).toMatchObject({ payload: { status: 'failed' }, eqs: { id: 'forged', status: 'pending', external_task_id: null } })
+    expect(refundVideoCredits).toHaveBeenCalledWith(client, 'forged', 'user-1', 5, 'a file is not in this account')
+  })
+  const forged = (over: Record<string, unknown>) => ({ ...klingRow('forged', over), options: { firstFrameUrl: pub('user-2/uploads/secret.png') } })
+  it('gives nothing back when no charge is recorded, whatever its credit_cost says', async () => {
+    for (const media_request_id of [null, 'req-1']) {
+      const { client } = makeClient({ pending: [forged({ credit_cost: 99_999, media_request_id })], charges: [] })
+      expect((await drainPendingJobs(client)).failed).toBe(1)
+    }
+    expect(refundVideoCredits).not.toHaveBeenCalled()
+    expect(submitKlingJob).not.toHaveBeenCalled()
+  })
+  it('never gives back more than the recorded charge', async () => {
+    const { client } = makeClient({ pending: [forged({ credit_cost: 99_999, media_request_id: 'req-1' })], charges: [{ weekly_cents: 3, extra_cents: 2 }] })
+    await drainPendingJobs(client)
+    expect(refundVideoCredits).toHaveBeenCalledWith(client, 'forged', 'user-1', 5, 'a file is not in this account')
+  })
+  it('gives nothing back for a request that another generation also names', async () => {
+    const { client } = makeClient({ pending: [forged({ media_request_id: 'req-1' })], charges: [{ weekly_cents: 3, extra_cents: 2 }], sharers: [{ id: 'paid-video' }] })
+    expect((await drainPendingJobs(client)).failed).toBe(1)
+    expect(refundVideoCredits).not.toHaveBeenCalled()
+  })
+  it('an unreadable record gives nothing back', async () => {
+    const { client } = makeClient({ pending: [forged({ media_request_id: 'req-1' })], charges: 'error' })
+    expect((await drainPendingJobs(client)).failed).toBe(1)
+    expect(refundVideoCredits).not.toHaveBeenCalled()
+  })
+  it('an own file is sent as before', async () => {
+    const row = klingRow('mine')
+    const { client } = makeClient({ pending: [{ ...row, options: { ...row.options, firstFrameUrl: pub('user-1/uploads/mine.png') } }] })
+    await drainPendingJobs(client)
+    expect(submitKlingJob).toHaveBeenCalledTimes(1)
   })
 })

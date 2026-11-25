@@ -133,7 +133,9 @@ function routedReferenceLayout(profile: CarouselStyleProfile | undefined, positi
  */
 export function planStructuredPhotoSlides(params: { input: CarouselRenderInput; photoAsk?: boolean }): PhotoSlidePlan[] {
   return params.input.slides.map((slide) => {
-    const keepReal = hasApprovedPhoto(slide) && (params.photoAsk === true || isOperatorPhoto(slide))
+    // ENG-2326 — a product the painter paints from its photo is never a template page; one placed as a photo is.
+    const product = slide.asset.brandProduct?.use
+    const keepReal = hasApprovedPhoto(slide) && product !== 'reference' && (params.photoAsk === true || isOperatorPhoto(slide) || product === 'photo')
     return keepReal
       ? { mode: 'template' as const, reason: 'structured_mode_has_no_photo_window', keepReal: true }
       : { mode: 'standard' as const, reason: 'structured_mode' }
@@ -478,7 +480,10 @@ export function planPhotoSlides(params: {
         ? { mode: 'artwork' as const, reason: 'no_photo_passed_the_desk' }
         : { mode: 'standard' as const, reason: 'no_picture_on_this_slide' }
     }
-    const asked = params.photoAsk === true || isOperatorPhoto(slide)
+    // ENG-2326 — the brand's own product: painted from its photo (`reference`, never a window or a template page), or
+    // the photo itself placed as any real photo is (`photo`), its real pixels kept.
+    if (slide.asset.brandProduct?.use === 'reference') return { mode: 'standard' as const, reason: 'brand_product_photo' }
+    const asked = params.photoAsk === true || isOperatorPhoto(slide) || slide.asset.brandProduct?.use === 'photo'
     const deskApproved = slide.asset.photoDesk?.outcome === 'placed'
     const namedPerson = params.requirements.find((requirement) => requirement.position === slide.position)?.kind === 'named_person'
     const showsPeople = params.analyses.find((analysis) => analysis.candidateId === slide.asset.candidateId)?.depictsIdentifiablePeople !== false

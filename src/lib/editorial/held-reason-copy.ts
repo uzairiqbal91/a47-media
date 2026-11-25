@@ -136,6 +136,11 @@ export const HELD_REASON_COPY: Record<HeldReason, HeldReasonCopy> = {
     note: 'some words on one slide are hard to read against the picture behind them — have a look before it goes out',
     phrase: 'words on one slide were hard to read against the picture behind them',
   },
+  [HELD_REASONS.slideScriptNotDrawn]: {
+    card: 'Made, but held for you: one slide has words in a script we can\'t draw properly. Retry that slide or change its words before it goes out.',
+    note: 'one slide has words in a script we can\'t draw properly — retry that slide or change its words before it goes out',
+    phrase: 'one slide had words in a script we could not draw properly',
+  },
   [HELD_REASONS.sourceVideoFrameNeedsCheck]: {
     card: 'Made, but held for you: one slide shows a still from the video this piece was made from, and the person it names could not be confirmed in it. Check the photo before it goes out.',
     note: 'one slide\'s still from the video could not be confirmed to show the person it names — check the photo before it goes out',
@@ -187,6 +192,12 @@ export const HELD_REASON_COPY: Record<HeldReason, HeldReasonCopy> = {
     card: 'Made, but held for you: it breaks one of this client’s lessons and we could not fix it automatically. Have a look before it goes out.',
     note: 'it breaks one of this client’s lessons and we could not fix it automatically, so it waits for you — have a look before it goes out',
     phrase: 'they broke one of the client’s lessons and we could not fix them automatically, so they waited for a person',
+  },
+  // ENG-2344 — a blank nobody filled in is still in the caption.
+  [HELD_REASONS.captionHasBlank]: {
+    card: 'Made, but not posted: its caption still has a blank to fill in. Finish the caption, then publish it.',
+    note: 'its caption still has a blank to fill in — finish the caption, then publish it',
+    phrase: 'their captions still had a blank to fill in, so they waited for a person',
   },
   // ENG-991 — the scheduled run found nothing new in its window and made no piece.
   [HELD_REASONS.nothingNew]: {

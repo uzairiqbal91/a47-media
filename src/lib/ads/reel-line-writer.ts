@@ -65,7 +65,8 @@ function words(value: string): string {
   return ` ${comparable(value).split(' ').map((word) => (word.length > 3 ? word.replace(/s$/, '') : word)).join(' ')} `
 }
 
-function saysPhrase(line: string, phrase: string): boolean {
+/** The line says the phrase, as whole words, a plural or not. */
+export function saysPhrase(line: string, phrase: string): boolean {
   // A symbol, or a script that does not put spaces between words: matched as written.
   if (!/[a-z0-9]/i.test(phrase)) return Boolean(phrase.trim()) && line.toLowerCase().includes(phrase.trim().toLowerCase())
   return words(line).includes(words(phrase))

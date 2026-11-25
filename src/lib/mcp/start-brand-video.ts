@@ -2,14 +2,25 @@
  * ENG-2136 — `start_video` with a brand. The brand is chosen (`chooseVideoBrand`) before any quote or
  * charge, then the video is started with `startVideo` (without the brand fields) and filed under it.
  * Kept apart from brand-videos.ts so `my_brand` does not load the video start route.
+ *
+ * ENG-2349: a video from a plan_ad `planId`, filed under a brand, is an ad. It gets the same automatic
+ * check as a make_ad ad (`enqueueAutoCheck`, behind `AD_AUTO_CHECK_ENABLED`), with the inputs it was
+ * started with, so a staff brand's remake starts from the same plan and inputs. A47 pays the check.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { MediaLinkResult } from '@/lib/mcp/b2c-media-links'
 import { withAdNeverList } from '@/lib/ads/ad-never-list'
 import { fileAdUnderBrand } from '@/lib/ads/brand-ad-card'
 import { cardTitle, chooseVideoBrand, type BrandVideoDeps, type VideoBrandChoice } from '@/lib/mcp/brand-videos'
+import {
+  AUTO_CHECK_QUEUED_ONE_NOTE,
+  autoCheckMode,
+  autoCheckStartInput,
+  enqueueAutoCheck,
+  type AutoCheckMode,
+} from '@/lib/ads/auto-check-ad'
 import { saveAdCaptionPlan } from '@/lib/ads/burn-ad-captions'
-import { captionsFromSavedPlan, loadAdPlan, PLAN_NOT_FOUND, type SavedAdPlan } from '@/lib/ads/saved-ad-plan'
+import { captionsFromSavedPlan, loadAdPlan, PLAN_NOT_FOUND, saveCaptionsFromPlan, type SavedAdPlan } from '@/lib/ads/saved-ad-plan'
 import { withPlanProductPhoto } from '@/lib/mcp/brand-product-photo'
 import { startVideo } from '@/lib/mcp/start-media'
 import type { McpVideoStartInput } from '@/lib/mcp/video-catalog'
@@ -47,12 +58,44 @@ async function savePlanCaptions(
   saved: SavedAdPlan,
   save: typeof saveAdCaptionPlan,
 ): Promise<boolean> {
-  const { beats, meta, endCard, noEndCard } = captionsFromSavedPlan(saved)
   try {
-    await save(service, publisherId, generationId, beats, meta, { endCard, adPlanId: saved.id, ...(noEndCard ? { noEndCard } : {}) })
+    await saveCaptionsFromPlan(service, publisherId, generationId, saved, save)
     return true
   } catch (error) {
     console.error('[mcp/brand-videos] plan captions were not saved', {
+      generationId,
+      message: error instanceof Error ? error.message : 'unknown',
+    })
+    return false
+  }
+}
+
+type QueueCheck = typeof enqueueAutoCheck
+
+/**
+ * ENG-2349: queues the automatic check on a plan's video once it is filed under a brand. Only a video ad
+ * plan: a Reel has no offer or shop line, so the check would fail it (as in make_ad). Best effort: a
+ * miss is logged and the video stands.
+ */
+async function queuePlanCheck(
+  service: SupabaseClient,
+  publisherId: string,
+  generationId: string,
+  saved: SavedAdPlan,
+  started: McpVideoStartInput,
+  mode: AutoCheckMode,
+  queue: QueueCheck,
+): Promise<boolean> {
+  if (mode === 'off' || saved.plan.medium !== 'video' || saved.plan.mode === 'reel') return false
+  try {
+    return await queue(service, {
+      generationId,
+      publisherId,
+      startInput: autoCheckStartInput(started),
+      beats: captionsFromSavedPlan(saved).beats,
+    })
+  } catch (error) {
+    console.error('[mcp/brand-videos] automatic check was not queued', {
       generationId,
       message: error instanceof Error ? error.message : 'unknown',
     })
@@ -70,6 +113,9 @@ export async function startVideoForBrand(
     filedBrand?: typeof videoBrandOf
     loadPlan?: typeof loadAdPlan
     saveCaptions?: typeof saveAdCaptionPlan
+    /** The off switch; left out, `AD_AUTO_CHECK_ENABLED` decides. */
+    checkMode?: AutoCheckMode
+    queueCheck?: QueueCheck
   } = {},
 ): Promise<MediaLinkResult> {
   const { workspaceId: requested, library, planId, ...video } = input
@@ -121,5 +167,10 @@ export async function startVideoForBrand(
       `Brand: ${brand.name}. The video could not be filed under it just now, so it is in your library. Move it with my_brand, workspaceId and fileVideos.`,
     )
   }
-  return withLine(result, `Brand: ${brand.name}. It shows on ${brand.name}'s Ads page and in Mission Control, where it can be posted.`)
+  const filed = withLine(result, `Brand: ${brand.name}. It shows on ${brand.name}'s Ads page and in Mission Control, where it can be posted.`)
+  // Only once it is filed: the check judges the ad against the brand on its row.
+  const queued = saved
+    ? await queuePlanCheck(service, publisherId, id, saved, toStart, deps.checkMode ?? autoCheckMode(), deps.queueCheck ?? enqueueAutoCheck)
+    : false
+  return queued ? { ...filed, text: `${filed.text}\n${AUTO_CHECK_QUEUED_ONE_NOTE}` } : filed
 }

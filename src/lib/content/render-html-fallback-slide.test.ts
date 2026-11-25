@@ -4,9 +4,15 @@ import type { CarouselRenderInput, CarouselRenderSlide } from '@/lib/content/car
 // Keep every real helper except the satori compose itself, which needs fonts and is exercised
 // elsewhere — this test is about the fallback's ASSEMBLY, not the pixels.
 const composeMock = vi.fn()
+// ENG-2219 — how many layouts read a background (each composes it): the layout itself stays real.
+const layoutCalls = vi.fn()
 vi.mock('@/lib/content/carousel-satori-compositor', async (importActual) => {
   const actual = await importActual<typeof import('@/lib/content/carousel-satori-compositor')>()
-  return { ...actual, composeSatoriCarouselSlide: (...args: unknown[]) => composeMock(...args) }
+  return {
+    ...actual,
+    composeSatoriCarouselSlide: (...args: unknown[]) => composeMock(...args),
+    layoutSatoriSlideText: (params: Parameters<typeof actual.layoutSatoriSlideText>[0]) => { layoutCalls(params); return actual.layoutSatoriSlideText(params) },
+  }
 })
 
 // ENG-1733 — the rescue's one headline rewrite; every other copy-fit helper stays real.
@@ -835,6 +841,45 @@ describe('composeHtmlFallbackSlide — a painted deck\'s template keeps its type
     expect(metrics.headline!.fontSizePx).toBeLessThan(0.85 * 64)
   })
 
+  // Reviews of #2745 — the rescue slide emptied a body its layout requires, then drew it clipped with no flag.
+  describe('a body with no whole clause that fits its box (ENG-2353)', () => {
+    const body = 'Ronaldo remains an Al Nassr player.'
+    const tiny = (presence: string, width: number) => ({ ...bodySlot(0.84), presence, box: { x: 0.08, y: 0.84, width, height: 0.03 }, maxLines: 1 })
+    async function rescued(presence: string, width: number, headline = 'Ronaldo stays', keepBody = true) {
+      const { layoutSatoriSlideText } = await import('@/lib/content/carousel-satori-compositor')
+      composeMock.mockReset()
+      composeMock.mockImplementation(async (params) => ({ composite: png, background: bg, metrics: (await layoutSatoriSlideText(params)).metrics }))
+      const result = await composeHtmlFallbackSlide({
+        context: ctx(set(headlineSlot(0.56, 0.1), tiny(presence, width))),
+        slide: { ...(await photoSlide(headline)), body },
+        keepBody,
+      })
+      return { result, ...(await drawn()) }
+    }
+
+    it('an optional one is left out; a required one is cut as before, and both are flagged', async () => {
+      expect((await rescued('optional', 0.12)).call.slide.body).toBe('')
+      const required = await rescued('required', 0.12)
+      expect(required.call.slide.body).toBe('Ronaldo.')
+      expect(required.result.copyFitFallback).toEqual({ body: 'shortened' })
+    })
+
+    it('a required one that not even one word of fits is drawn clipped, and flagged', async () => {
+      const { result, call, metrics } = await rescued('required', 0.02)
+      expect(call.slide.body).toBe(body)
+      expect(metrics.body?.truncated).toBe(true)
+      expect(result.copyFitFallback).toEqual({ body: 'shortened' })
+    })
+
+    it('that clipped body never costs the headline its own fit, and is flagged beside it', async () => {
+      const long = `${HEADLINE} as organisers add night runs, cycling lanes and yoga sessions on the beach every weekend this year`
+      const { result, call, metrics } = await rescued('required', 0.02, long, false)
+      expect(call.slide.body).toBe(body)
+      expect(metrics.headline?.truncated).toBe(false)
+      expect(result.copyFitFallback).toMatchObject({ headline: expect.any(String), body: 'shortened' })
+    })
+  })
+
   it('a bottom-aligned headline grows up, never past the safe area\'s top', async () => {
     composeMock.mockReset()
     composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
@@ -1289,7 +1334,7 @@ describe('composeHtmlFallbackSlide — a painted deck\'s template keeps its type
         // The A47 set writes its headlines as they are.
         return { ...profile, slideArchetypes: DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes.map((entry) => ({ ...entry, headingUppercase: false })) }
       }
-      const coverAt97 = async (headline: string, options: { underTint: boolean; overTint: boolean; faces?: Array<{ x: number; y: number; width: number; height: number }> }) => {
+      const coverAt97 = async (headline: string, options: { underTint: boolean; overTint: 'cover' | false; faces?: Array<{ x: number; y: number; width: number; height: number }> }) => {
         composeMock.mockReset()
         composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
         const slide = { ...(await photoSlide(headline)), position: 1, kind: 'cover', body: COVER_BODY } as CarouselRenderSlide
@@ -1301,7 +1346,7 @@ describe('composeHtmlFallbackSlide — a painted deck\'s template keeps its type
         composeMock.mockClear()
         const result = await composeHtmlFallbackSlideAtHeadlineSize({
           context, slide, headlineSizePx: 97, pictureProtect,
-          sizeOnly: { fromPx: 48, bodyFontPx: first.body!.fontSizePx, copy: { headline, body: COVER_BODY }, carry: {}, firstMetrics: first, ...(options.overTint ? { overTint: true } : {}) },
+          sizeOnly: { fromPx: 48, bodyFontPx: first.body!.fontSizePx, copy: { headline, body: COVER_BODY }, carry: {}, firstMetrics: first, ...(options.overTint ? { overTint: options.overTint } : {}) },
         })
         return result ? { ...(await drawn()), first } : null
       }
@@ -1311,7 +1356,7 @@ describe('composeHtmlFallbackSlide — a painted deck\'s template keeps its type
         ['medium', 'Malaysia’s Passport Is Now the World’s 2nd Most Powerful'],
         ['Malay', 'Belanjawan Sarawak 2027 dalam agenda sidang Dewan Undangan Negeri'],
       ])('%s: at least 85% of the wanted size, on the tint only, clear of the body and the logo, the body as it was', async (_name, headline) => {
-        const at = (await coverAt97(headline, { underTint: true, overTint: true }))!
+        const at = (await coverAt97(headline, { underTint: true, overTint: 'cover' }))!
         expect(at.metrics.headline!.truncated).toBe(false)
         expect(at.metrics.headline!.fontSizePx).toBeGreaterThanOrEqual(0.85 * 97)
         expect(at.headlineWords).toEqual(headline.split(/\s+/))
@@ -1346,30 +1391,155 @@ describe('composeHtmlFallbackSlide — a painted deck\'s template keeps its type
         expect([foot.y, foot.y + foot.height]).toEqual([expect.closeTo(0.555, 3), expect.closeTo(1, 3)])
       })
 
-      it('review — a size that would cover a face in the photo is stepped down; without the cover\'s rule (an inside slide) nothing changes', async () => {
+      it('review — a size that would cover a face in the photo is stepped down; without the rule nothing changes', async () => {
         const headline = 'Malaysia’s Passport Is Now the World’s 2nd Most Powerful'
         const face = { x: 0.2, y: 0.4, width: 0.2, height: 0.15 }
-        const clear = (await coverAt97(headline, { underTint: true, overTint: true }))!
-        const faced = (await coverAt97(headline, { underTint: true, overTint: true, faces: [face] }))!
+        const clear = (await coverAt97(headline, { underTint: true, overTint: 'cover' }))!
+        const faced = (await coverAt97(headline, { underTint: true, overTint: 'cover', faces: [face] }))!
         const topOf = (metrics: typeof faced.metrics) => metrics.textBlocks!.find((block) => block.slot === 'headline')!.top
         // The face ends at 55% of the slide (742 px).
         expect(topOf(clear.metrics)).toBeLessThan(700)
         expect(topOf(faced.metrics)).toBeGreaterThanOrEqual(740 - 15)
         expect(faced.metrics.headline!.fontSizePx).toBeLessThan(clear.metrics.headline!.fontSizePx)
         expect(faced.metrics.headline!.fontSizePx).toBeGreaterThan(48)
-        const inside = async (faces: typeof face[]) => (await coverAt97(headline, { underTint: true, overTint: false, faces }))!.metrics.headline!.fontSizePx
-        expect(await inside([face])).toBe(await inside([]))
+        const unruled = async (faces: typeof face[]) => (await coverAt97(headline, { underTint: true, overTint: false, faces }))!.metrics.headline!.fontSizePx
+        expect(await unruled([face])).toBe(await unruled([]))
       })
 
       it('a photo in its own box beside a real panel keeps the headline in the panel, whatever the caller asks', async () => {
         const headline = 'Malaysia’s Passport Is Now the World’s 2nd Most Powerful'
-        for (const overTint of [true, false]) {
+        for (const overTint of ['cover', false] as const) {
           const at = (await coverAt97(headline, { underTint: false, overTint }))!
           expect(at.metrics.headline!.fontSizePx).toBe(82)
           expect(at.metrics.textBlocks!.find((block) => block.slot === 'headline')!.top).toBeGreaterThanOrEqual(0.637 * 1350)
         }
-        // Not asked for (an inside slide): as before, under the analysed photo box.
+        // Not asked for: as before, under the analysed photo box.
         expect((await coverAt97(headline, { underTint: true, overTint: false }))!.metrics.headline!.fontSizePx).toBe(82)
+      })
+    })
+
+    describe('ENG-2207 — an inner slide whose photo is drawn under a dark tint (A47 Default, prod 613dc514 slide 7 and ddedc251 slide 5)', () => {
+      const STAGE = { headline: 'The stage is designed for all sides', body: 'The plan centres on a globe-shaped stage with a 360-degree view. The production is designed to be seen from around the stadium.', analysed: 0.636, wanted: 106, wantedBody: 33, before: 64 }
+      const NAMES = { headline: 'Old favourites, new names', body: 'Cipriani, Public and Omar Odali are returning. The Espresso Lab, Shalwa and Hikiniku are among the announced additions.', analysed: 0.643, wanted: 99, wantedBody: 31, before: 77 }
+      /** The two references as compiled, with the tint the pixel reading gives them at render time. */
+      const innerSet = (slideOf: typeof STAGE, underTint = true, headlineBox?: Record<string, number>) => {
+        const [headline, body] = slideOf === STAGE
+          ? [{ ...headlineSlot(0.686, 0.093, 'bottom', 8), box: { x: 0.052, y: 0.686, width: 0.601, height: 0.093 }, typography: { family: 'serif', sizePx: 45, weight: 400, lineHeight: 1.15, letterSpacingEm: 0 } },
+            { ...bodySlot(0.822), presence: 'required', box: { x: 0.052, y: 0.822, width: 0.732, height: 0.099 }, maxLines: 4, maxWords: 35, typography: { family: 'sans', sizePx: 25, weight: 400, lineHeight: 1.45, letterSpacingEm: 0 } }]
+          : [{ ...headlineSlot(0.693, 0.081, 'bottom', 8), box: { x: 0.054, y: 0.693, width: 0.53, height: 0.081 }, typography: { family: 'serif', sizePx: 42, weight: 500, lineHeight: 1.2, letterSpacingEm: -0.01 } },
+            { ...bodySlot(0.824), presence: 'required', box: { x: 0.054, y: 0.824, width: 0.835, height: 0.098 }, maxLines: 4, maxWords: 35, typography: { family: 'sans', sizePx: 25, weight: 400, lineHeight: 1.45, letterSpacingEm: 0 } }]
+        const profile = set(headlineBox ? { ...headline, box: headlineBox } : headline, body) as { referenceSequence: Array<{ layout: Record<string, unknown> }> }
+        const analysed = { x: 0, y: 0, width: 1, height: slideOf.analysed }
+        const layout = {
+          ...profile.referenceSequence[1].layout, mediaBox: analysed,
+          logoSlot: { box: { x: 0.054, y: 0.043, width: 0.134, height: 0.076 }, confidence: 0.95 },
+          backgroundTreatment: { type: 'solid_panel', box: { x: 0, y: slideOf.analysed, width: 1, height: 1 - slideOf.analysed }, color: '#2c2b29', opacity: 1, confidence: 0.78, source: 'pixel_measurement' },
+          photoSpots: [underTint
+            ? { box: { x: 0, y: 0, width: 1, height: 1 }, overlayRoles: ['logo'], scrims: [{ side: 'bottom', extent: 0.57, opacity: 0.85 }], pixelReading: { analysedBox: analysed, runOn: 0, underTint: true } }
+            : { box: analysed, fade: 'bottom', overlayRoles: ['logo'] }],
+        }
+        for (const entry of profile.referenceSequence) entry.layout = layout
+        return { ...profile, slideArchetypes: DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes.map((entry) => ({ ...entry, headingUppercase: false })) }
+      }
+      const matchedAt = async (of: typeof STAGE, options: { overTint: 'inner' | false; underTint?: boolean; faces?: Array<{ x: number; y: number; width: number; height: number }>; bright?: boolean; headlineBox?: Record<string, number> }) => {
+        composeMock.mockReset()
+        composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+        const slide = { ...(await photoSlide(of.headline)), position: 3, body: of.body } as CarouselRenderSlide
+        if (options.bright) {
+          const sharp = (await import('sharp')).default
+          slide.resolvedImageUrl = `data:image/png;base64,${(await sharp({ create: { width: 1080, height: 1350, channels: 3, background: '#f7f3e8' } }).png().toBuffer()).toString('base64')}`
+        }
+        const context = ctx(innerSet(of, options.underTint, options.headlineBox))
+        const pictureProtect = options.faces ? personKeepBoxes(options.faces) : []
+        await composeHtmlFallbackSlide({ context, slide, keepBody: true, pictureProtect })
+        const first = (await drawn()).metrics
+        composeMock.mockClear()
+        layoutCalls.mockClear()
+        const result = await composeHtmlFallbackSlideAtHeadlineSize({
+          context, slide, headlineSizePx: of.wanted, pictureProtect,
+          sizeOnly: {
+            fromPx: first.headline!.fontSizePx, bodyFontPx: 25, bodySizePx: of.wantedBody, minBodyPx: 27, minHeadlinePx: 52,
+            copy: { headline: of.headline, body: of.body }, carry: {}, firstMetrics: first, ...(options.overTint ? { overTint: options.overTint } : {}),
+          },
+        })
+        const layouts = layoutCalls.mock.calls.length
+        // No size found: the first compose stands.
+        return result ? { ...(await drawn()), first, layouts } : { metrics: first, first, layouts, headlineWords: [] }
+      }
+      const block = (metrics: { textBlocks?: Array<{ slot: string; top: number; bottom: number; left: number; right: number }> }, slot: string) => metrics.textBlocks!.find((candidate) => candidate.slot === slot)!
+
+      type Laid = Awaited<ReturnType<typeof matchedAt>>['metrics']
+      /** How much of each face (its part over the photo, down to the analysed edge) the words cover. */
+      const clearFaceCover = (metrics: Laid, of: typeof STAGE) => (metrics.photoFaces ?? []).map((face) => metrics.textBlocks!.reduce((sum, words) => sum
+        + Math.max(0, Math.min(face.x1, words.right) - Math.max(face.x0, words.left)) * Math.max(0, Math.min(face.y1, words.bottom, of.analysed * 1350) - Math.max(face.y0, words.top)), 0))
+
+      it.each([['613dc514 slide 7', STAGE, 106], ['ddedc251 slide 5', NAMES, 91]])('%s: 85% or more of its painted siblings\' size, on the dark part of the photo only, clear of the body and the logo, readable on a bright photo', async (_name, of, toPx) => {
+        // As production drew it: held under the analysed photo box.
+        const before = await matchedAt(of, { overTint: false, bright: true })
+        expect(before.metrics.headline!.fontSizePx).toBe(of.before)
+        const at = await matchedAt(of, { overTint: 'inner', bright: true })
+        expect(at.metrics.headline).toMatchObject({ fontSizePx: toPx, truncated: false })
+        expect(toPx).toBeGreaterThanOrEqual(0.85 * of.wanted)
+        expect(at.headlineWords).toEqual(of.headline.split(/\s+/))
+        expect(at.metrics.body!.fontSizePx).toBeGreaterThanOrEqual(Math.max(before.metrics.body!.fontSizePx, 0.85 * of.wantedBody))
+        // The tint is 40% black or more from 44.5% of the slide (613) or 45% (ddedc251) down.
+        expect(block(at.metrics, 'headline').top).toBeGreaterThanOrEqual(0.445 * 1350)
+        expect(block(at.metrics, 'headline').bottom).toBeLessThanOrEqual(block(at.metrics, 'body').top)
+        expect(at.metrics.textOverlap).toBeFalsy()
+        expect(at.metrics.safeArea!.violations).toEqual([])
+        // Read against the very photo: the words reach contrast 7 over it.
+        const read = at.metrics.underCopyGradient
+        expect(read && 'scrims' in read && read.minContrast!).toBeGreaterThanOrEqual(7)
+        // A refused candidate composes no background: only the one that ships is read against its photo.
+        expect(at.layouts).toBe(1)
+      })
+
+      it('a face under the tint: the headline takes the room below it, larger than without the rule', async () => {
+        const face = { x: 0.28, y: 0.4, width: 0.2, height: 0.17 }
+        for (const of of [STAGE, NAMES]) {
+          const at = await matchedAt(of, { overTint: 'inner', faces: [face] })
+          expect(at.metrics.photoFaces).toHaveLength(1)
+          expect(clearFaceCover(at.metrics, of)).toEqual([0])
+          expect(at.metrics.headline!.fontSizePx).toBeGreaterThanOrEqual(0.84 * of.wanted)
+          expect(at.layouts).toBe(1)
+        }
+      })
+
+      const FACES: Array<[string, Array<{ x: number; y: number; width: number; height: number }>]> = [
+        ...[0.4, 0.48, 0.52, 0.56, 0.6, 0.64, 0.68, 0.72, 0.8, 0.86, 0.9].map((y): [string, Array<{ x: number; y: number; width: number; height: number }>] => [`a face at ${y}`, [{ x: 0.1, y, width: 0.15, height: 0.12 }]]),
+        ['a large face', [{ x: 0.1, y: 0.3, width: 0.4, height: 0.45 }]],
+        ['a crowd row', [0, 1, 2, 3, 4].map((n) => ({ x: 0.04 + n * 0.19, y: 0.62, width: 0.12, height: 0.1 }))],
+      ]
+      it.each(FACES)('review — never a smaller headline or body than without the rule, and no face over the photo newly covered: %s', async (_name, faces) => {
+        for (const of of [STAGE, NAMES]) {
+          const before = await matchedAt(of, { overTint: false, faces })
+          const at = await matchedAt(of, { overTint: 'inner', faces })
+          expect(at.metrics.headline!.fontSizePx).toBeGreaterThanOrEqual(before.metrics.headline!.fontSizePx)
+          expect(at.metrics.body!.fontSizePx).toBeGreaterThanOrEqual(before.metrics.body!.fontSizePx)
+          const [was, is] = [clearFaceCover(before.metrics, of), clearFaceCover(at.metrics, of)]
+          expect(is).toHaveLength(was.length)
+          is.forEach((px, index) => expect(px).toBeLessThanOrEqual(was[index]))
+          expect(at.metrics.safeArea!.violations).toEqual([])
+        }
+      })
+
+      it('review — a style that sets its headline over the photo already keeps the room it had', async () => {
+        const headlineBox = { x: 0.052, y: 0.45, width: 0.601, height: 0.15 }
+        const at = async (overTint: 'inner' | false) => {
+          const { metrics } = await matchedAt(STAGE, { overTint, headlineBox })
+          return [metrics.headline!.fontSizePx, metrics.body!.fontSizePx, block(metrics, 'headline').top]
+        }
+        const without = await at(false)
+        expect(without[0]).toBeGreaterThanOrEqual(0.85 * STAGE.wanted)
+        expect(await at('inner')).toEqual(without)
+      })
+
+      it('a photo in its own box above a panel (a `fade` the template does not draw) keeps the headline in the panel', async () => {
+        for (const overTint of [false, 'inner'] as const) {
+          const at = await matchedAt(STAGE, { overTint, underTint: false })
+          expect(at.metrics.headline!.fontSizePx).toBe(STAGE.before)
+          expect(block(at.metrics, 'headline').top).toBeGreaterThanOrEqual(STAGE.analysed * 1350)
+        }
       })
     })
 
@@ -1489,6 +1659,267 @@ describe('composeHtmlFallbackSlide — a painted deck\'s template keeps its type
         expect(await room(above(region), slide, 1350, { headlineLines: 9, bodyLines: 2 })).toBeNull()
       }
       expect((await room(above(null), slide, 1350, { headlineLines: 9, bodyLines: 2 }))!.safeArea.slots.headline.box.y).toBeLessThan(0.36)
+    })
+  })
+
+  describe('a headline drawn past its box never lands on what is under it (ENG-2219)', () => {
+    // The style allows three lines; the box holds three at 70% of the size, two at the size drawn (64 px).
+    const THREE_LINES = 'Dubai Fitness Challenge begins its tenth edition on Saturday with free events'
+    const slots = (bodyY: number, verticalAlign = 'top', headlineY = 0.56) => [
+      { ...headlineSlot(headlineY, 0.11, verticalAlign), maxLines: 3, targetLines: 3 },
+      bodySlot(bodyY),
+    ] as const
+    const compose = async (profile: unknown, options: { keepBody?: boolean; headline?: string; deadlineAt?: number } = {}) => {
+      composeMock.mockReset()
+      composeMock.mockImplementation(async (call) => ({ composite: png, background: bg, metrics: (await (await import('@/lib/content/carousel-satori-compositor')).layoutSatoriSlideText(call as never)).metrics }))
+      layoutCalls.mockClear()
+      const result = await composeHtmlFallbackSlide({
+        context: ctx(profile), slide: await photoSlide(options.headline ?? THREE_LINES), keepBody: options.keepBody ?? true,
+        ...(options.deadlineAt ? { deadlineAt: options.deadlineAt } : {}),
+      })
+      const layouts = layoutCalls.mock.calls.length
+      const { call, metrics, headlineWords } = await drawn()
+      const block = (slot: string) => metrics.textBlocks!.find((candidate) => candidate.slot === slot)!
+      return { call, metrics, headlineWords, headline: block('headline'), body: block('body'), box: call.safeArea.slots.headline.box, result, layouts }
+    }
+    /** The photo ends at the headline's top and the body stands at the safe area's foot: no room for a third line. */
+    const tightSet = (y = 0.77, height = 0.11, gap = 0.005) => {
+      const [headline] = slots(0, 'top', y)
+      const profile = set({ ...headline, box: { ...headline.box, height } }, bodySlot(y + height + gap)) as { referenceSequence: Array<{ layout: Record<string, unknown> }> }
+      for (const entry of profile.referenceSequence) entry.layout = { ...entry.layout, mediaBox: { x: 0, y: 0.3, width: 1, height: y - 0.305 } }
+      return profile
+    }
+    const inside = (slide: Awaited<ReturnType<typeof compose>>) => {
+      const bottomPx = (slide.box.y + slide.box.height) * 1350
+      expect(slide.metrics.headline!.lines * slide.metrics.headline!.fontSizePx * 1.05).toBeLessThanOrEqual(bottomPx - slide.box.y * 1350 + 1)
+      expect(slide.headline.bottom).toBeLessThanOrEqual(slide.body.top)
+      expect(slide.metrics.textOverlap).toBeFalsy()
+    }
+
+    it('keeps its size: its box grows and the body moves down for it, with or without the painted deck', async () => {
+      for (const keepBody of [true, false]) {
+        const slide = await compose(set(...slots(0.675)), { keepBody })
+        expect(slide.metrics.headline).toMatchObject({ fontSizePx: 64, lines: 3, truncated: false })
+        expect(slide.metrics.body).toMatchObject({ fontSizePx: 30, truncated: false })
+        expect(slide.box.height).toBeGreaterThan(0.11)
+        expect(slide.call.safeArea.slots.body.box.y).toBeGreaterThan(0.675)
+        expect(slide.headlineWords).toEqual(THREE_LINES.split(/\s+/))
+        inside(slide)
+      }
+    })
+
+    it('a bottom-aligned headline grows up into the free space, and the body stays', async () => {
+      // No painted deck: its own growth (ENG-2133) would take the lines first.
+      const slide = await compose(set(...slots(0.81, 'bottom', 0.68)), { keepBody: false })
+      expect(slide.metrics.headline).toMatchObject({ fontSizePx: 64, lines: 3 })
+      expect(slide.box.y).toBeLessThan(0.68)
+      expect(slide.call.safeArea.slots.body.box.y).toBeCloseTo(0.81, 5)
+      inside(slide)
+    })
+
+    it('no room anywhere: set smaller until it clears, never under 85% on a painted deck', async () => {
+      const slide = await compose(tightSet())
+      const size = slide.metrics.headline!.fontSizePx
+      expect(slide.metrics.headline!.lines).toBeGreaterThanOrEqual(2)
+      expect(slide.metrics.headline!.truncated).toBe(false)
+      expect(size).toBeLessThan(64)
+      expect(size).toBeGreaterThanOrEqual(Math.round(0.85 * 64))
+      expect(slide.metrics.body!.fontSizePx).toBe(30)
+      expect(slide.headlineWords).toEqual(THREE_LINES.split(/\s+/))
+      expect(slide.headline.bottom).toBeLessThanOrEqual(slide.body.top)
+      // On the record: what it was, what it is, and the scale against the style's own size (never 1).
+      expect(slide.result.headlineClear).toMatchObject({ outcome: 'smaller', fromPx: 64, toPx: size })
+      expect(slide.result.headlineClear!.scale).toBeCloseTo(size / 64, 5)
+      expect(slide.result.metrics!.headline!.fitScale).toBeCloseTo(size / 64, 5)
+    })
+
+    it('a painted deck\'s headline that would need more than 15% is left at its size and flagged; another deck\'s is set smaller', async () => {
+      // The box holds three lines only at 70%, the body fills what is left to the safe area's foot.
+      const painted = await compose(tightSet(0.81, 0.105, 0))
+      expect(painted.metrics.headline).toMatchObject({ fontSizePx: 64, lines: 3 })
+      expect(painted.result.headlineClear).toMatchObject({ outcome: 'left', fromPx: 64, toPx: 64 })
+      const other = await compose(tightSet(0.81, 0.105, 0), { keepBody: false })
+      expect(other.metrics.headline!.fontSizePx).toBeLessThan(0.85 * 64)
+      expect(other.metrics.headline!.fontSizePx).toBeGreaterThanOrEqual(Math.round(0.7 * 64))
+      expect(other.result.headlineClear).toMatchObject({ outcome: 'smaller' })
+    })
+
+    it('searches on geometry alone: no background is composed for a size it tries', async () => {
+      const held = await compose(set(...slots(0.8)), { keepBody: false })
+      const smaller = await compose(tightSet())
+      const room = await compose(set(...slots(0.675)))
+      // The copy-fit's own layout and the shipped compose's, whatever was tried.
+      for (const slide of [smaller, room]) expect(slide.layouts).toBe(held.layouts)
+    })
+
+    it('starts no search within 15 s of the render\'s deadline: the slide is drawn as before', async () => {
+      const close = await compose(set(...slots(0.675)), { deadlineAt: Date.now() + 14_000 })
+      expect(close.box.height).toBeCloseTo(0.11, 5)
+      expect(close.call.safeArea.slots.body.box.y).toBeCloseTo(0.675, 5)
+      const open = await compose(set(...slots(0.675)), { deadlineAt: Date.now() + 120_000 })
+      expect(open.box.height).toBeGreaterThan(0.11)
+    })
+
+    it('gives up after two seconds on one slide, drawn as before and flagged', async () => {
+      const start = Date.now()
+      const clock = vi.spyOn(Date, 'now')
+      // Every look at the clock is half a second later.
+      let looks = 0
+      clock.mockImplementation(() => start + 500 * looks++)
+      try {
+        const slide = await compose(tightSet())
+        expect(slide.metrics.headline!.fontSizePx).toBe(64)
+        expect(slide.result.headlineClear).toMatchObject({ outcome: 'left' })
+      } finally {
+        clock.mockRestore()
+      }
+    })
+
+    it('the two seconds are the search\'s own: a slow read of the photo\'s faces before it does not spend them', async () => {
+      const slow = Date.now
+      let offset = 0
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => slow() + offset)
+      // Each background read takes three seconds.
+      layoutCalls.mockImplementation(() => { offset += 3_000 })
+      try {
+        composeMock.mockReset()
+        composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+        const face = { x: 0.4, y: 0.05, width: 0.1, height: 0.1 }
+        const result = await composeHtmlFallbackSlide({
+          context: ctx(set(...slots(0.675))), slide: await photoSlide(THREE_LINES), keepBody: true, pictureProtect: [{ x: 0.3, y: 0.02, width: 0.3, height: 0.3, face }] as never,
+        })
+        expect(result.headlineClear).toMatchObject({ outcome: 'room' })
+      } finally {
+        clock.mockRestore()
+        layoutCalls.mockReset()
+      }
+    })
+
+    it('a centred headline takes the room around it, at its size', async () => {
+      for (const keepBody of [true, false]) {
+        const slide = await compose(set(...slots(0.675, 'center')), { keepBody })
+        expect(slide.metrics.headline).toMatchObject({ fontSizePx: 64, lines: 3 })
+        expect(slide.box.height).toBeGreaterThan(0.11)
+        inside(slide)
+      }
+    })
+
+    describe('a panel that holds the words bounds them', () => {
+      const panelSet = (panelBottom: number, bodyY = 0.675, bodyHeight = 0.07) => {
+        const profile = set(...slots(bodyY)) as { referenceSequence: Array<{ layout: Record<string, unknown> }> }
+        for (const entry of profile.referenceSequence) {
+          entry.layout = {
+            ...entry.layout, mediaBox: { x: 0, y: 0, width: 1, height: 1 },
+            bodySlot: { ...(entry.layout.bodySlot as Record<string, unknown>), box: { x: 0.08, y: bodyY, width: 0.84, height: bodyHeight }, maxLines: 2, targetLines: 2 },
+            backgroundTreatment: { type: 'solid_panel', box: { x: 0, y: 0.545, width: 1, height: panelBottom - 0.545 }, color: '#101418', opacity: 1, source: 'reconciled', confidence: 0.9 },
+          }
+        }
+        return profile
+      }
+
+      it('the body never leaves its panel to make room', async () => {
+        const slide = await compose(panelSet(0.755))
+        expect(slide.body.bottom).toBeLessThanOrEqual(Math.round(0.755 * 1350))
+        expect(slide.headline.top).toBeGreaterThanOrEqual(Math.round(0.545 * 1350))
+        expect(slide.metrics.body!.fontSizePx).toBe(30)
+      })
+
+      it('a body whose box overshoots the panel but whose words are inside it is held too', async () => {
+        for (const bodyHeight of [0.1, 0.119, 0.16]) {
+          const slide = await compose(panelSet(0.765, 0.675, bodyHeight))
+          expect(slide.body.bottom).toBeLessThanOrEqual(Math.round(0.765 * 1350))
+          expect(slide.metrics.body).toMatchObject({ fontSizePx: 30, lines: 2 })
+        }
+      })
+
+      it('only the panel\'s top and bottom edges are judged: words wider than it are the style\'s own', async () => {
+        const { drawnCrossings } = await import('@/lib/content/render-html-carousel')
+        const at = (y: number, height: number) => [...drawnCrossings({ placements: [{ slot: 'headline', box: { x: 0.05, y, width: 0.9, height } }] as never, textBlocks: [], safeArea: null },
+          { width: 1080, height: 1350 }, undefined, { headline: { x: 0.1, y: 0.4, width: 0.8, height: 0.3 } }).keys()]
+        expect(at(0.45, 0.2)).toEqual([])
+        expect(at(0.45, 0.3)).toEqual(['headline:leaves_panel'])
+        expect(at(0.35, 0.2)).toEqual(['headline:leaves_panel'])
+      })
+
+      it('with room in the panel the headline keeps its size and the body moves inside it', async () => {
+        const slide = await compose(panelSet(0.9))
+        expect(slide.metrics.headline).toMatchObject({ fontSizePx: 64, lines: 3 })
+        expect(slide.call.safeArea.slots.body.box.y).toBeGreaterThan(0.675)
+        expect(slide.body.bottom).toBeLessThanOrEqual(Math.round(0.9 * 1350))
+        inside(slide)
+      })
+    })
+
+    it('letters decide a smaller size, not the room kept for descenders: capitals keep theirs, Hindi (which reaches below the baseline) does not', async () => {
+      // The third line runs 8 px past the box: its capitals end above it, Hindi's vowel signs do not.
+      const profile = tightSet(0.77, (3 * 64 * 1.05 - 8) / 1350, 0)
+      const caps = await compose(profile, { headline: 'DUBAI FITNESS CHALLENGE OPENS ITS TENTH EDITION HERE' })
+      expect(caps.metrics.headline).toMatchObject({ fontSizePx: 64, lines: 3 })
+      expect(caps.result.headlineClear).toBeUndefined()
+      const hindi = await compose(profile, { headline: 'दुबई फिटनेस चैलेंज का दसवां संस्करण आज शुरू' })
+      expect(hindi.metrics.headline!.lines).toBe(3)
+      expect(hindi.result.headlineClear).toBeDefined()
+      // ENG-2337 — Arabic is fitted inside its box, with room between its lines, before any of this: nothing to clear.
+      const arabic = await compose(profile, { headline: 'دبي تعلن توسعة شارع الاتحاد لتقليل زمن الرحلات بين دبي والشارقة خلال العام المقبل' })
+      expect(arabic.metrics.headline).toMatchObject({ truncated: false })
+      expect(arabic.metrics.headline!.lines * arabic.metrics.headline!.fontSizePx * 1.2).toBeLessThanOrEqual(3 * 64 * 1.05)
+      expect(arabic.result.headlineClear).toBeUndefined()
+    })
+
+    it('the size match may use the same room: a touching body held inside the safe area, the headline grown up', async () => {
+      const profile = set(
+        // Its three lines fill the box, their descenders already on the body's first line (the style sets them touching).
+        { ...headlineSlot(0.71, 0.15), maxLines: 3, targetLines: 3 },
+        { ...bodySlot(0.86), box: { x: 0.08, y: 0.86, width: 0.84, height: 0.116 }, maxLines: 4, maxWords: 60 },
+      ) as { referenceSequence: Array<{ layout: Record<string, unknown> }> }
+      for (const entry of profile.referenceSequence) entry.layout = { ...entry.layout, mediaBox: { x: 0, y: 0, width: 1, height: 1 } }
+      const first = await compose(profile)
+      expect(first.metrics.headline!.fontSizePx).toBe(64)
+      const from = { headline: THREE_LINES, body: 'Organisers expect more than two million people to join the month of runs and rides, and the city will close roads for all of them, with free buses from every metro station and medical teams along the routes.' }
+      const layout = (await import('@/lib/content/carousel-satori-compositor')).layoutSatoriSlideText
+      const firstMetrics = (await layout({ ...first.call, slide: { ...first.call.slide, ...from } })).metrics
+      // The body already fills its box down to the safe area's foot: it has no room to move.
+      expect(firstMetrics.body).toMatchObject({ lines: 4, fontSizePx: 30, truncated: false })
+      composeMock.mockClear()
+      const matched = await composeHtmlFallbackSlideAtHeadlineSize({
+        context: ctx(profile), slide: { ...(await photoSlide(from.headline)), body: from.body } as CarouselRenderSlide, headlineSizePx: 74,
+        sizeOnly: { fromPx: 64, bodyFontPx: firstMetrics.body!.fontSizePx, copy: from, carry: {}, firstMetrics },
+      })
+      expect(matched).not.toBeNull()
+      const { metrics, call } = await drawn()
+      expect(metrics.headline!.fontSizePx).toBeGreaterThan(64)
+      expect(call.safeArea.slots.headline.box.y).toBeLessThan(0.7)
+      const body = metrics.placements!.find((placement) => placement.slot === 'body')!.box
+      expect(body.y + body.height).toBeLessThanOrEqual(0.975 + 0.002)
+    })
+
+    it('a headline into the safe area\'s margin alone, with no room, keeps its size', async () => {
+      const headline = { ...headlineSlot(0.885, 0.08), maxLines: 3, targetLines: 3, typography: { family: 'sans', sizePx: 48, weight: 700, lineHeight: 1.05, letterSpacingEm: 0 } }
+      const margin = set(headline, bodySlot(0.16)) as { referenceSequence: Array<{ layout: Record<string, unknown> }> }
+      for (const entry of margin.referenceSequence) entry.layout = { ...entry.layout, mediaBox: { x: 0, y: 0.35, width: 1, height: 0.53 } }
+      const slide = await compose(margin, { headline: HEADLINE })
+      expect(slide.metrics.headline).toMatchObject({ fontSizePx: 48, lines: 3, truncated: false })
+      expect(slide.metrics.safeArea!.violations.map((violation) => violation.code)).toEqual(['text_outside_safe_area'])
+    })
+
+    it('a body set touching the headline never moves past the safe area to make the gap (headlineRoomForLines)', async () => {
+      const { headlineRoomForLines } = await import('@/lib/content/render-html-carousel')
+      const { resolveCarouselCopySlots } = await import('@/lib/content/carousel-copy-fit')
+      const profile = set({ ...headlineSlot(0.76, 0.11), maxLines: 3 }, { ...bodySlot(0.87), box: { x: 0.08, y: 0.87, width: 0.84, height: 0.1 } })
+      const base = resolveCarouselCopySlots(profile as never, { position: 2, kind: 'news' }, { canvas: { width: 1080, height: 1350 } })
+      const at = (bodyLines: number) => headlineRoomForLines(base, { body: BODY, eyebrow: undefined, secondaryBody: undefined }, 1350, { headlineLines: 3, bodyLines }, { keepBodyInside: true })!
+      // Four body lines already reach the safe area's foot: the body stays, and the headline grows up.
+      const held = at(4)
+      expect(held.safeArea.slots.body.box.y).toBeCloseTo(base.safeArea.slots.body.box.y, 5)
+      expect(held.safeArea.slots.headline.box.y).toBeLessThan(0.76)
+    })
+
+    it('a headline past its box over nothing is drawn exactly as before', async () => {
+      const slide = await compose(set(...slots(0.8)), { keepBody: false })
+      expect(slide.metrics.headline).toMatchObject({ fontSizePx: 64, lines: 3 })
+      expect(slide.box.height).toBeCloseTo(0.11, 5)
+      expect(slide.call.safeArea.slots.body.box.y).toBeCloseTo(0.8, 5)
+      expect(slide.headline.bottom).toBeLessThanOrEqual(slide.body.top)
     })
   })
 

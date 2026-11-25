@@ -18,7 +18,7 @@ function authorized(request: Request): boolean {
   return left.length === right.length && timingSafeEqual(left, right)
 }
 
-/** ENG-2049: the automatic check (and staff-brand remake) for make_ad ads that are due. */
+/** ENG-2049: the automatic check (and staff-brand remake) for make_ad ads, and start_video ads from a plan (ENG-2349), that are due. */
 export async function GET(request: Request) {
   if (!authorized(request)) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   // Off unless AD_AUTO_CHECK_ENABLED is check or remake: nothing is read, checked or spent.

@@ -2,12 +2,13 @@
  * @vitest-environment node
  *
  * ENG-2213 review — where createPostItStore saves a caption from the chat, against a small fake
- * database: the field the publisher and Mission Control read, never a carousel's copy, only within
+ * database: the field the publisher and Mission Control read, only within
  * the brand, and never over words that changed after they were read.
  */
 import { describe, expect, it } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { createPostItStore } from '@/lib/mcp/post-it-db'
+import { POST_IT_CAPTION_OLD_VERSION, POST_IT_CAPTION_POSTED, POST_IT_CAPTION_REJECTED, POST_IT_CAPTION_UNAVAILABLE } from '@/lib/mcp/post-it-caption'
 import { VIDEO_CAROUSEL_KIND } from '@/lib/content/agent-media-kinds'
 import type { ReadyPost } from '@/lib/mcp/post-it'
 
@@ -30,6 +31,31 @@ function valueAt(row: Row, column: string): unknown {
 
 function fakeService(tables: Record<string, Row[]>, hooks: { beforeUpdate?: () => void } = {}) {
   const client = {
+    // ENG-2325 — `save_carousel_caption` (20261124_01), the same checks in the same order.
+    rpc(_name: string, args: Row) {
+      hooks.beforeUpdate?.()
+      const done = (data: Row) => Promise.resolve({ data, error: null })
+      const trimmed = (value: unknown) => String(value ?? '').replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '')
+      const row = (tables.content_outputs ?? []).find((item) => item.id === args.p_output_id && item.client_workspace_id === args.p_workspace_id)
+      if (!row) return done({ outcome: 'not_found' })
+      if (row.is_current === false) return done({ outcome: 'not_current' })
+      if (!row.carousel_copy || typeof row.carousel_copy !== 'object' || row.video_url) return done({ outcome: 'unsupported' })
+      const saved = (row.carousel_copy as Row).caption ?? ''
+      const posted = (tables.content_output_posts ?? []).some((item) => item.content_output_id === row.id && item.status !== 'failed')
+      const compliance = (tables.compliance_pieces ?? []).find((item) => item.content_output_id === row.id)?.status as string | undefined
+      if (compliance && ['publishing', 'publish_failed', 'partially_published', 'published', 'retracted'].includes(compliance)) {
+        return done({ outcome: 'locked', caption: saved, review_status: row.review_status ?? null, compliance_status: compliance })
+      }
+      if (row.review_status === 'published' || row.review_status === 'rejected' || posted) {
+        return done({ outcome: 'locked', caption: saved, review_status: row.review_status ?? null })
+      }
+      if (saved === args.p_caption) return done({ outcome: 'unchanged', caption: saved, review_status: row.review_status ?? null })
+      if (trimmed(saved) !== trimmed(args.p_expected)) return done({ outcome: 'stale', caption: saved })
+      if (compliance && !['draft', 'not_regulated', 'legacy_exempt'].includes(compliance)) return done({ outcome: 'approval_open', caption: saved })
+      if (args.p_back_to_review && (row.review_status === 'approved' || row.review_status === 'pending_review')) row.review_status = 'draft'
+      row.carousel_copy = { ...(row.carousel_copy as Row), caption: args.p_caption }
+      return done({ outcome: 'saved', caption: args.p_caption, review_status: row.review_status ?? null })
+    },
     from(name: string) {
       const rows = (tables[name] ??= [])
       const filters: Array<(row: Row) => boolean> = []
@@ -88,11 +114,57 @@ describe('createPostItStore.saveCaption', () => {
     expect(outputs[0]!.carousel_copy).toBe(carouselCopy)
   })
 
-  it("refuses a carousel, whose caption is changed in Mission Control", async () => {
-    const outputs: Row[] = [{ id: PIECE, client_workspace_id: BRAND, content: 'CAROUSEL_FORMAT', carousel_copy: { caption: 'Kept.' } }]
+  it("saves a carousel's caption, and only its caption (ENG-2325)", async () => {
+    const outputs: Row[] = [{ id: PIECE, client_workspace_id: BRAND, content: 'CAROUSEL_FORMAT', carousel_copy: { caption: 'Read.', slides: [{ headline: 'One' }] } }]
     const store = createPostItStore(fakeService({ content_outputs: outputs }))
-    expect(await store.saveCaption!(BRAND, post({ mediaKind: 'image' }), 'New.', STAFF)).toBe('unsupported')
-    expect(outputs[0]!.carousel_copy).toEqual({ caption: 'Kept.' })
+    expect(await store.saveCaption!(BRAND, post({ mediaKind: 'image', caption: 'Read.' }), 'From chat.', STAFF)).toBe('saved')
+    expect(outputs[0]).toMatchObject({ content: 'CAROUSEL_FORMAT', carousel_copy: { caption: 'From chat.', slides: [{ headline: 'One' }] } })
+    // Only within the brand.
+    expect(await store.saveCaption!(OTHER_BRAND, post({ caption: 'From chat.' }), 'Elsewhere.', STAFF)).toBe('unsupported')
+    expect((outputs[0]!.carousel_copy as Row).caption).toBe('From chat.')
+  })
+
+  it("does not write over a carousel caption that changed after it was read, nor on a posted one (ENG-2325)", async () => {
+    const outputs: Row[] = [{ id: PIECE, client_workspace_id: BRAND, content: 'CAROUSEL_FORMAT', carousel_copy: { caption: 'Edited in Mission Control.' } }]
+    const store = createPostItStore(fakeService({ content_outputs: outputs }))
+    expect(await store.saveCaption!(BRAND, post({ mediaKind: 'image', caption: 'Read.' }), 'From chat.', STAFF)).toBe('changed')
+    expect(outputs[0]!.carousel_copy).toEqual({ caption: 'Edited in Mission Control.' })
+  })
+
+  it('a retry of a save that landed is saved, and only spaces around the words are no change (ENG-2325)', async () => {
+    const outputs: Row[] = [{ id: PIECE, client_workspace_id: BRAND, content: 'CAROUSEL_FORMAT', carousel_copy: { caption: 'Read.\n ' } }]
+    const store = createPostItStore(fakeService({ content_outputs: outputs }))
+    const asRead = post({ mediaKind: 'image', caption: 'Read.' })
+    expect(await store.saveCaption!(BRAND, asRead, 'From chat.', STAFF)).toBe('saved')
+    // The first answer was lost: the same call, with the caption as it was read.
+    expect(await store.saveCaption!(BRAND, asRead, 'From chat.', STAFF)).toBe('saved')
+    expect(outputs[0]!.carousel_copy).toEqual({ caption: 'From chat.' })
+  })
+
+  it.each([
+    ['published', { review_status: 'published' }, [], POST_IT_CAPTION_POSTED],
+    ['being posted', { review_status: 'approved' }, [{ content_output_id: PIECE, status: 'uploading' }], POST_IT_CAPTION_POSTED],
+    ['rejected', { review_status: 'rejected' }, [], POST_IT_CAPTION_REJECTED],
+    ['an earlier version', { is_current: false }, [], POST_IT_CAPTION_OLD_VERSION],
+  ])('names the reason when it is %s (ENG-2325)', async (_what, over, posts, message) => {
+    const outputs: Row[] = [{ id: PIECE, client_workspace_id: BRAND, content: 'CAROUSEL_FORMAT', carousel_copy: { caption: 'Read.' }, ...over }]
+    const store = createPostItStore(fakeService({ content_outputs: outputs, content_output_posts: posts as Row[] }))
+    expect(await store.saveCaption!(BRAND, post({ mediaKind: 'image', caption: 'Read.' }), 'From chat.', STAFF)).toEqual({ notSaved: message })
+    expect(outputs[0]!.carousel_copy).toEqual({ caption: 'Read.' })
+  })
+
+  it('names what Instagram would refuse, and a server without the migration (ENG-2325)', async () => {
+    const outputs: Row[] = [{ id: PIECE, client_workspace_id: BRAND, content: 'CAROUSEL_FORMAT', carousel_copy: { caption: 'Read.' } }]
+    const service = fakeService({ content_outputs: outputs })
+    expect(await createPostItStore(service).saveCaption!(BRAND, post({ caption: 'Read.' }), 'x'.repeat(2201), STAFF))
+      .toEqual({ notSaved: expect.stringMatching(/1 characters over Instagram's 2,200.*Nothing was saved or posted\.$/) })
+    ;(service as unknown as { rpc: unknown }).rpc = async () => ({ data: null, error: { code: 'PGRST202', message: 'missing' } })
+    expect(await createPostItStore(service).saveCaption!(BRAND, post({ caption: 'Read.' }), 'New.', STAFF)).toEqual({ notSaved: POST_IT_CAPTION_UNAVAILABLE })
+  })
+
+  it('still refuses a shape with nowhere to keep a caption', async () => {
+    const outputs: Row[] = [{ id: PIECE, client_workspace_id: BRAND, content: { body: 'An article.' }, carousel_copy: null }]
+    expect(await createPostItStore(fakeService({ content_outputs: outputs })).saveCaption!(BRAND, post(), 'New.', STAFF)).toBe('unsupported')
   })
 
   it("does not write over words that changed after they were read", async () => {

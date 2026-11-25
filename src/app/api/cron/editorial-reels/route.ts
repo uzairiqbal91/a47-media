@@ -12,6 +12,7 @@ import { REEL_COLUMNS, type EditorialReelRow } from '@/lib/clip-reel/reel-store'
 import { vetCandidate } from '@/lib/clip-reel/vet-candidate'
 import { REEL_STALE_AFTER_MS, notifyUnannouncedVideoPlans, notifyWhenVideosSettle } from '@/lib/editorial/reel-card-notice'
 import { OUT_OF_TIME_REASON, advanceVideoHunt, deleteKeptSource, sweepSpareClipFiles } from '@/lib/editorial/video-hunt'
+import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { createServiceClient } from '@/lib/supabase/service'
 import { reelRouteBodySchema } from '@/lib/clip-reel/reel-route-body'
 import { noteMorningExtraFailed, postApprovedMorningSlideshows } from '@/lib/editorial/morning-slideshow'
@@ -37,6 +38,9 @@ export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 // ENG-1323 — a long video's own planning slot runs up to 420 s (LONG_VIDEO_SLOT_BUDGET_MS); under the 8-minute stale line.
 export const maxDuration = 450
+
+/** ENG-2343 — a video hunt still failing this long after its deadline is stuck. */
+const HUNT_STUCK_AFTER_MS = 60 * 60_000
 
 /** A watch slot moves its hunt on itself only if the watch ended before this; else the sweep does. */
 const ADVANCE_IN_SLOT_BEFORE_MS = 200_000
@@ -275,18 +279,33 @@ export async function GET(request: Request) {
   if (lost.length > 0) await dispatchCandidateVets(lost).catch(() => undefined)
   const { data: openHunts } = await service
     .from('editorial_video_hunts')
-    .select('plan_id')
+    .select('plan_id, deadline_at')
     .neq('stage', 'done')
     .order('created_at', { ascending: true })
     .limit(50)
   // Every open hunt is looked at: one whose last watch died before moving it on would otherwise wait
   // for its deadline. `advanceVideoHunt` answers "still waiting" with two reads.
-  for (const hunt of (openHunts ?? []) as Array<{ plan_id: string }>) huntPlans.add(hunt.plan_id)
+  const huntDeadline = new Map<string, string>()
+  for (const hunt of (openHunts ?? []) as Array<{ plan_id: string; deadline_at: string }>) {
+    huntPlans.add(hunt.plan_id)
+    huntDeadline.set(hunt.plan_id, hunt.deadline_at)
+  }
   let advanced = 0
   for (const planId of huntPlans) {
     if (Date.now() - started > SWEEP_START_BUDGET_MS) break
-    const outcome = await advanceVideoHunt(service, planId, new Date()).catch((error: unknown) => {
+    const outcome = await advanceVideoHunt(service, planId, new Date()).catch(async (error: unknown) => {
       console.error('[editorial-reels] hunt advance failed; next minute tries again', { planId, error: (error as Error).message })
+      // ENG-2343 — one plan failed every few minutes for days, seen only in the logs. An hour past its deadline it is an
+      // alert (one per plan), not a blip.
+      const deadline = Date.parse(huntDeadline.get(planId) ?? '')
+      if (Number.isFinite(deadline) && Date.now() - deadline > HUNT_STUCK_AFTER_MS) {
+        await reportOpsAlert(service, {
+          kind: 'video_hunt_stuck',
+          dedupeKey: planId,
+          message: "A morning's videos can't be made: the same step keeps failing, and the job keeps trying it.",
+          context: { planId, error: (error as Error).message.slice(0, 300) },
+        }).catch(() => undefined)
+      }
       return 'waiting' as const
     })
     if (outcome === 'done') advanced += 1

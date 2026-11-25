@@ -645,8 +645,25 @@ export async function GET(request: NextRequest) {
     console.error('[reap-stranded] ai_image read failed:', imageReadError.message)
   }
 
-  for (const row of strandedImages ?? []) {
-    const nothingToRefund = row.credits_refunded === true
+  // ENG-2374: a targeted edit's row carries the edit's id. Its usage is held, charged and released on
+  // `seedream_image_edit_billing` (ref `se:<billing id>`), so this sweep closes the row and refunds nothing.
+  let seedreamEditIds: Set<string> | null = new Set()
+  if (strandedImages?.length) {
+    const { data: edits, error: editReadError } = await client
+      .from('seedream_image_edits')
+      .select('id')
+      .in('id', strandedImages.map(row => row.id))
+    if (editReadError || !edits) {
+      console.error('[reap-stranded] seedream edit read failed:', editReadError?.message ?? 'no data')
+      seedreamEditIds = null
+    } else {
+      seedreamEditIds = new Set(edits.map(edit => edit.id))
+    }
+  }
+
+  // Unknown which rows are edits: leave them all for the next tick.
+  for (const row of seedreamEditIds ? strandedImages ?? [] : []) {
+    const nothingToRefund = row.credits_refunded === true || seedreamEditIds?.has(row.id) === true
     const refunded = nothingToRefund
       ? false
       : await refundImageCredits(

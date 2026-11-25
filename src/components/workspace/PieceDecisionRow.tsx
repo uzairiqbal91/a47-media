@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
 import { reviewAffordances } from './review-affordances'
 import { TakeBackApprovalButton } from './TakeBackApprovalButton'
+import type { SaveFirst } from './caption-editor'
 
 /**
  * Approve and Reject beside an open carousel on a desktop (ENG-1009).
@@ -41,6 +42,8 @@ export function PieceDecisionRow({
   onApproved,
   onRequestReject,
   onTakenBack,
+  saveFirst,
+  confirmLeave = () => true,
 }: {
   detail: { id: string; reviewStatus: string; regulated?: boolean }
   workspaceId: string
@@ -48,6 +51,10 @@ export function PieceDecisionRow({
   onRequestReject?: (id: string) => void
   /** ENG-1862 — present: "Take back approval" beside "Approved" (desktop and phone alike). */
   onTakenBack?: () => void
+  /** ENG-2325 — present while a caption edit is unsaved: saved first, and approved only if that worked. */
+  saveFirst?: SaveFirst
+  /** ENG-2325 — asks before unsaved edits are left behind by the compliance link. */
+  confirmLeave?: () => boolean
 }) {
   const isPhone = useIsPhoneViewport()
   const [approving, setApproving] = useState(false)
@@ -80,6 +87,7 @@ export function PieceDecisionRow({
         <p>Approval for this client happens through the compliance gate.</p>
         <Link
           href={`/dashboard/clients/${workspaceId}/approvals`}
+          onClick={(event) => { if (!confirmLeave()) event.preventDefault() }}
           className="font-semibold text-foreground underline underline-offset-2"
         >
           Open compliance approvals
@@ -91,6 +99,11 @@ export function PieceDecisionRow({
   async function approve() {
     setApproving(true)
     try {
+      const saved = saveFirst ? await saveFirst() : null
+      if (saved && !saved.ok) {
+        toast.error(saved.message)
+        return
+      }
       const res = await fetch(`/api/content-feed/${detail.id}/review`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -145,7 +158,7 @@ export function PieceDecisionRow({
       {canApprove && (
         <Button size="sm" className="h-9 px-5" disabled={approving} onClick={approve}>
           {approving && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
-          Approve
+          {saveFirst ? 'Save and approve' : 'Approve'}
         </Button>
       )}
       {canReject && onRequestReject && (

@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { PhoneDecisionBar } from './PhoneDecisionBar'
 import { PieceDecisionRow } from './PieceDecisionRow'
+import { CaptionBlock, LostCaptionDraft, useCaptionEditor, type CaptionEditor } from './caption-editor'
 import { PieceSources } from './PieceSources'
 import { SlideshowButton } from './SlideshowButton'
 import { VideoCarouselButton } from './VideoCarouselButton'
@@ -266,6 +267,20 @@ function canSwitchStyle(detail: ContentDetail): boolean {
   return !variants.some((variant) => renderInFlight(variant.status, variant.updatedAt))
 }
 
+/**
+ * ENG-2325 — the caption can be edited here: a carousel's or single graphic's own caption (a made video
+ * keeps its caption elsewhere), by someone who reviews this client, until the piece is posted. The server
+ * decides again on save.
+ */
+function canEditCaption(detail: ContentDetail, canReview: boolean, viewOnly: boolean): boolean {
+  if (!canReview || viewOnly) return false
+  if (!detail.carouselCopy || detail.videoUrl || detail.videoCarousel || isStyledVideoContent(detail.content)) return false
+  // A regulated piece that went to publishing keeps its approved words, whatever became of the post.
+  if (['publishing', 'publish_failed', 'partially_published', 'published', 'retracted'].includes(detail.compliancePieceStatus ?? '')) return false
+  return ['draft', 'pending_review', 'approved'].includes(detail.reviewStatus)
+    && !detail.socialPosts?.some((post) => post.status !== 'failed')
+}
+
 interface DetailSlide {
   content?: { image_url?: string; headline?: string; body?: string } & Record<string, unknown>
   source_content?: { headline?: string; body?: string } & Record<string, unknown>
@@ -279,7 +294,7 @@ interface ContentDetail {
   formatName: string
   formatCategory: string
   reviewStatus: string
-  /** Posts of this piece, a completed one can't have its caption edited any more. */
+  /** Posts of this piece: posted or being posted, its caption can't be edited any more. */
   socialPosts?: Array<{ status: string }>
   rejectionReason: string | null
   content: unknown
@@ -498,13 +513,38 @@ export function ContentDetailPanel({
    */
   const [approveBlockedReason, setApproveBlockedReason] = useState<string | undefined>(undefined)
 
+  const captionEditor = useCaptionEditor({
+    pieceId: contentOutputId,
+    savedCaption: detail?.carouselCopy?.caption ?? '',
+    onSaved: ({ caption, reviewStatus }) => {
+      setDetail((prev) => (prev && prev.id === contentOutputId
+        ? { ...prev, carouselCopy: { ...prev.carouselCopy, caption }, reviewStatus: reviewStatus ?? prev.reviewStatus }
+        : prev))
+      if (reviewStatus && detail && reviewStatus !== detail.reviewStatus) {
+        if (reviewStatus === 'draft') toast.message('This client’s posts go back to review after an edit.')
+        onReviewChanged?.(contentOutputId, reviewStatus)
+      }
+    },
+  })
+  const captionEditable = Boolean(detail) && canEditCaption(detail as ContentDetail, canReview, viewOnly)
+  const captionDirty = captionEditable && captionEditor.dirty
+  // The piece was posted, rejected or published while the caption was being typed: the words stay, to copy.
+  const lostCaptionDraft = !captionEditable && !viewOnly && captionEditor.dirty ? captionEditor.draft : null
+  const unsavedEdits = editDirty || captionEditor.dirty
+  const confirmLeave = () => !unsavedEdits || window.confirm('Discard your unsaved edits?')
+
   useEffect(() => setEditDirty(false), [contentOutputId])
   useEffect(() => setApproveBlockedReason(undefined), [contentOutputId])
 
   function handleClose() {
-    if (editDirty && !window.confirm('Discard your unsaved edits?')) return
+    if (!confirmLeave()) return
     onClose()
   }
+
+  // Rejecting closes the piece, so it asks first, as Back does.
+  const requestReject = onRequestReject
+    ? (id: string) => { if (confirmLeave()) onRequestReject(id) }
+    : undefined
 
   // Mirror the server's answer locally so the panel's own "waiting for a decision" line clears
   // immediately, and tell the feed so its card agrees.
@@ -530,6 +570,17 @@ export function ContentDetailPanel({
           if (prev && prev.reviewStatus !== data.reviewStatus) onReviewChanged?.(contentOutputId, data.reviewStatus)
           return data
         })
+      })
+      .catch(() => undefined)
+  }
+
+  // ENG-2325 — after a caption save, show who changed it. Only the log: the rest is already on screen,
+  // and a status read before a quick Approve must never put the piece back to waiting here.
+  function refreshContentLog() {
+    void fetch(`/api/content-feed/${contentOutputId}/detail`, { cache: 'no-store' })
+      .then(async (res) => (res.ok ? ((await res.json()) as ContentDetail) : null))
+      .then((data) => {
+        if (data?.contentLog) setDetail((prev) => (prev && prev.id === data.id ? { ...prev, contentLog: data.contentLog } : prev))
       })
       .catch(() => undefined)
   }
@@ -648,7 +699,7 @@ export function ContentDetailPanel({
           chatLinks={detail.chatLinks}
           workspaceId={workspaceId}
           pieceId={detail.id}
-          confirmLeave={() => !editDirty || window.confirm('Discard your unsaved edits?')}
+          confirmLeave={confirmLeave}
         />
       )}
 
@@ -685,11 +736,16 @@ export function ContentDetailPanel({
             onApproved={handleApproved}
             onTakenBack={viewOnly ? undefined : handleTakenBack}
             onRefresh={refreshDetail}
-            onRequestReject={onRequestReject}
+            onRequestReject={requestReject}
             onApproveBlockedReasonChange={setApproveBlockedReason}
             canReview={canReview}
             viewOnly={viewOnly}
             previewVariantId={searchParams?.get('variant') ?? null}
+            captionEditor={captionEditable ? captionEditor : undefined}
+            onCaptionSaved={refreshContentLog}
+            lostCaptionDraft={lostCaptionDraft}
+            onDismissLostCaption={captionEditor.cancel}
+            confirmLeave={confirmLeave}
           />
         )}
       </div>
@@ -704,7 +760,9 @@ export function ContentDetailPanel({
             approveBlockedReason ?? (detailPicturesPending ? ARTICLE_PICTURES_APPROVE_WAIT : undefined)
           }
           onApproved={handleApproved}
-          onRequestReject={onRequestReject}
+          onRequestReject={requestReject}
+          confirmLeave={confirmLeave}
+          saveFirst={captionDirty ? captionEditor.save : undefined}
         />
       )}
     </div>
@@ -724,6 +782,11 @@ function DetailBody({
   viewOnly = false,
   onRefresh,
   previewVariantId = null,
+  captionEditor,
+  onCaptionSaved,
+  lostCaptionDraft = null,
+  onDismissLostCaption,
+  confirmLeave,
 }: {
   detail: ContentDetail
   workspaceId: string
@@ -745,6 +808,13 @@ function DetailBody({
   viewOnly?: boolean
   /** When set, the slides shown are this saved render instead of the current one. */
   previewVariantId?: string | null
+  /** ENG-2325 — present when this viewer may edit the caption. */
+  captionEditor?: CaptionEditor
+  onCaptionSaved?: () => void
+  /** ENG-2325 — words typed into a caption that can no longer be edited. Shown to copy. */
+  lostCaptionDraft?: string | null
+  onDismissLostCaption?: () => void
+  confirmLeave?: () => boolean
 }) {
   const [editing, setEditing] = useState(false)
   // A different article in the same panel always exits edit mode (and clears the dirty guard).
@@ -803,6 +873,7 @@ function DetailBody({
     return (
       <>
       <ReviewChecksNotice lessonCheck={detail.lessonCheck} approvedAutomatically={detail.approvedAutomatically} />
+      {lostCaptionDraft !== null && <LostCaptionDraft text={lostCaptionDraft} onDismiss={onDismissLostCaption} />}
       <CarouselDetail
         contentId={detail.id}
         workspaceId={workspaceId}
@@ -825,11 +896,8 @@ function DetailBody({
         // ENG-708 — a Graphic is one painted picture with no slide copy to reconstruct; the
         // Canva/PPTX export would OCR words that are not carousel copy. The server refuses too.
         exportEnabled={detail.formatName !== 'Graphic'}
-        captionEditedAtPublish={
-          canReview && !viewOnly
-          && ['draft', 'pending_review', 'approved'].includes(detail.reviewStatus)
-          && !detail.socialPosts?.some((post) => post.status === 'completed')
-        }
+        captionEditor={captionEditor}
+        onCaptionSaved={onCaptionSaved}
         readOnly={viewOnly}
         style={viewOnly ? undefined : (
           <PieceStyleBlock
@@ -852,6 +920,8 @@ function DetailBody({
               onApproved={onApproved}
               onRequestReject={onRequestReject}
               onTakenBack={onTakenBack}
+              saveFirst={captionEditor?.dirty ? captionEditor.save : undefined}
+              confirmLeave={confirmLeave}
             />
           ) : undefined
         }
@@ -1428,7 +1498,8 @@ function CarouselDetail({
   exportEnabled = true,
   decision,
   style,
-  captionEditedAtPublish = false,
+  captionEditor,
+  onCaptionSaved,
   readOnly = false,
 }: {
   contentId: string
@@ -1463,8 +1534,9 @@ function CarouselDetail({
   decision?: ReactNode
   /** ENG-1561 — the "Style" block (set in use, why, switch), above the decision. */
   style?: ReactNode
-  /** ENG-2325 — this viewer can still publish the piece, where its caption is edited. */
-  captionEditedAtPublish?: boolean
+  /** ENG-2325 — the caption editor, for a viewer who may edit it. */
+  captionEditor?: CaptionEditor
+  onCaptionSaved?: () => void
   /** ENG-930 — hide render, edit, and export for an external viewer. */
   readOnly?: boolean
 }) {
@@ -1940,25 +2012,13 @@ function CarouselDetail({
         <div className="space-y-4">
           {style}
           {decision}
-          {(caption || photoCredits.length > 0) && (
-            <div className="space-y-1.5">
-              <p className="type-micro uppercase text-muted-foreground">Caption</p>
-              <div className="rounded-xl bg-muted/40 p-4 type-label-sm text-foreground whitespace-pre-wrap">
-                {caption}
-                {/* ENG-845 — a web-found photo is credited in the caption, not on the slide. Shown here
-                    so the approver sees the line before the post goes out. */}
-                {photoCredits.length > 0 && (
-                  <span className="block mt-3 text-muted-foreground" data-testid="caption-photo-credits">
-                    {photoCredits.join('\n')}
-                  </span>
-                )}
-              </div>
-              {/* ENG-2325 — the caption is edited in the post box behind Publish, not here. */}
-              {caption && captionEditedAtPublish && (
-                <p className="text-xs text-muted-foreground">You can edit this caption when you publish.</p>
-              )}
-            </div>
-          )}
+          <CaptionBlock
+            caption={caption ?? ''}
+            photoCredits={photoCredits}
+            editor={captionEditor}
+            hasSources={(sources?.length ?? 0) > 0}
+            onSave={onCaptionSaved}
+          />
           {ownCopyFigures.length > 0 && (
             <p className="rounded-xl border border-warning/30 bg-warning/[0.08] p-3 text-xs font-medium text-warning">
               These figures are the operator&apos;s own, from their copy, and no source backs them: {nameClaims(ownCopyFigures, 12)}.
@@ -3681,6 +3741,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Two lines of text overlap',
     detail: 'Two text blocks on this slide overlap, and there was no room on the slide to move one clear of the other. Shorten one of them, or re-render, before approving.',
   },
+  undrawable_script: {
+    label: 'Words in a script we cannot draw',
+    detail: 'This slide has words in a right-to-left script or letter the template cannot draw properly (Urdu and Arabic it can). Retry the slide so the image tool paints it, or change the words, before approving.',
+  },
   illustrations_by_request: {
     label: 'Illustration by request',
     detail: 'The operator asked for illustrations only, so no photo was tried for this slide and a generated illustration was used. Nothing to fix; check the picture suits the slide\u2019s claim.',
@@ -3825,6 +3889,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
   ai_picture_named_subject: {
     label: 'AI picture of a named product or place',
     detail: 'No real photo was found for this slide, so its picture was made by AI in a photographic style, showing the real product, vehicle, building or place the slide names. It is not a real photo of it, and AI often gets logos and names slightly wrong. Check it looks right, including any logo or name on it, or use Find a photo or upload a real photo, before approving.',
+  },
+  other_product_photo_dropped: {
+    label: 'A found photo was left off',
+    detail: 'The photo found for this slide showed another company\'s product, so it was not used. The slide has an AI picture instead. Check it looks right, or upload a photo, before approving.',
   },
   ai_person_likeness: {
     label: 'AI image of a real person',
@@ -4008,7 +4076,7 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
   },
   copy_fit_fallback_used: {
     label: 'Fallback copy used to fit',
-    detail: 'The text did not fit this template position after two rewrites, so the slide was rendered with its own words set smaller, or with a shorter headline taken from its planned copy, instead of being dropped. Check it still says what the story needs.',
+    detail: 'The text did not fit this template position after two rewrites, so the slide was rendered with its own words set smaller, with a shorter headline or body of its own, or with the body left out when no whole sentence of it fits, instead of being dropped. Check it still says what the story needs.',
   },
   copy_fit_exhausted: {
     label: 'Copy could not fit safely',
@@ -4021,6 +4089,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
   copy_fit_below_threshold: {
     label: 'Copy was scaled down',
     detail: 'The text had to be reduced beyond the preferred scale to fit the reference layout.',
+  },
+  headline_over_other_content: {
+    label: 'Headline runs over other content',
+    detail: 'The headline on this template slide is longer than its box and runs over other words or the picture. There was no room to move it, and setting it small enough would have made it too small. Shorten the headline, or re-render, before approving.',
   },
   assigned_image_not_rendered: {
     label: 'Selected image did not render',

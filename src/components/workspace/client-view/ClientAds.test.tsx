@@ -101,6 +101,83 @@ describe('ClientAds (ENG-2116)', () => {
   })
 })
 
+describe('ClientAds saved post (ENG-2328)', () => {
+  const saved = {
+    caption: 'Saved by the automation', platforms: ['instagram'], cover_seconds: 3, cover_path: 'pub/uploads/cover.png', vertical_path: 'pub/ad-1-social-vertical.mp4',
+    settings: {
+      youtube: { title: 'Saved title', privacy: 'unlisted' },
+      tiktok: { privacy: 'PUBLIC_TO_EVERYONE', is_ai_generated: true, allow_comment: true, allow_duet: false, allow_stitch: false },
+    },
+  }
+  const reply = (body: unknown) => ({ ok: true, json: async () => body })
+  const open = async (platforms: string[]) => {
+    const user = userEvent.setup()
+    render(<ClientAds workspaceId={WS} ads={[ad()]} canPost connectedPlatforms={platforms} />)
+    await user.click(screen.getByRole('button', { name: /Post this ad/ }))
+    return user
+  }
+  const posted = () => JSON.parse(fetchMock.mock.calls.find(([, init]) => init?.method === 'POST')![1].body)
+
+  it('opens with the saved caption and posts it, without the saved cover, crop or privacy', async () => {
+    fetchMock.mockResolvedValue(reply({ posts: [], draft: saved }))
+    const user = await open(['instagram', 'youtube', 'tiktok'])
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Caption' })).toHaveValue('Saved by the automation'))
+    for (const name of [/Instagram/, /YouTube/, /TikTok/]) await user.click(screen.getByRole('checkbox', { name }))
+    expect(screen.getByRole('textbox', { name: 'YouTube title' })).toHaveValue('Saved title')
+    await user.click(screen.getByRole('button', { name: /^Post$/ }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    // The server refuses a brand ad with a cover or crop, and this page has no control for the rest.
+    expect(posted().draft).toMatchObject({
+      caption: 'Saved by the automation', cover_seconds: 0, cover_path: null, vertical_path: null,
+      settings: { youtube: { title: 'Saved title', privacy: 'public' }, tiktok: { privacy: 'SELF_ONLY' } },
+    })
+  })
+
+  it('posts the words the person changed', async () => {
+    fetchMock.mockResolvedValue(reply({ posts: [], draft: saved }))
+    const user = await open(['instagram'])
+    const caption = screen.getByRole('textbox', { name: 'Caption' })
+    await waitFor(() => expect(caption).toHaveValue('Saved by the automation'))
+    await user.clear(caption)
+    await user.type(caption, 'My words')
+    await user.click(screen.getByRole('checkbox', { name: /Instagram/ }))
+    await user.click(screen.getByRole('button', { name: /^Post$/ }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    expect(posted().draft.caption).toBe('My words')
+  })
+
+  it('keeps words typed before the saved caption loads', async () => {
+    let load: (value: unknown) => void = () => {}
+    fetchMock.mockReturnValueOnce(new Promise((resolve) => { load = resolve }))
+    const user = await open(['instagram', 'youtube'])
+    const caption = screen.getByRole('textbox', { name: 'Caption' })
+    await user.type(caption, 'Typed first')
+    await user.click(screen.getByRole('checkbox', { name: /YouTube/ }))
+    load(reply({ posts: [], draft: saved }))
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'YouTube title' })).toHaveValue('Saved title'))
+    expect(caption).toHaveValue('Typed first')
+  })
+
+  it('a cleared box stays empty while a post is being checked', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      fetchMock.mockResolvedValue(reply({ posts: [{ platform: 'tiktok', attempt_id: 'a1', status: 'uploading', url: null, error_message: null }], draft: saved }))
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+      render(<ClientAds workspaceId={WS} ads={[ad()]} canPost connectedPlatforms={['instagram', 'tiktok']} />)
+      await user.click(screen.getByRole('button', { name: /Post this ad/ }))
+      const caption = screen.getByRole('textbox', { name: 'Caption' })
+      await waitFor(() => expect(caption).toHaveValue('Saved by the automation'))
+      await user.clear(caption)
+      const calls = fetchMock.mock.calls.length
+      await vi.advanceTimersByTimeAsync(5100)
+      expect(fetchMock.mock.calls.length).toBeGreaterThan(calls)
+      expect(caption).toHaveValue('')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
 describe('ClientAds pictures (ENG-2202)', () => {
   const picture: BrandImage = {
     id: 'img-1', createdAt: '2026-11-23T10:00:00Z', prompt: 'A bottle on a desk',

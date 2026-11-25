@@ -53,6 +53,7 @@ import {
 import { AI_VIDEO_BUCKET } from '@/lib/storage/studio-signed-playback'
 import { buildTosPublicUrl } from '@/lib/storage/tos-client'
 import { deleteVideoFromStorage, uploadVideoToStorage } from '@/lib/storage/upload-video'
+import { ownedStoragePath, plainStoragePath } from '@/lib/storage/owned-storage-path'
 
 const execFileAsync = promisify(execFile)
 
@@ -293,6 +294,10 @@ export type AdCaptionRecord = {
    */
   replacedCaptionedStoragePath?: string
   replacedCaptionedVideoUrl?: string
+  /** ENG-2354: how many times this burn was put back to wait after a network error. */
+  networkRetries?: number
+  /** ENG-2354: not burned again before this time, so people opening the video can't use the tries up in a second. */
+  retryAt?: string
   /** ENG-2267: why the last re-burn failed. The record went back to the file it replaced. */
   reburnFailure?: string
   endCard?: AdEndCard
@@ -446,6 +451,7 @@ export function readCaptionRecord(options: unknown): AdCaptionRecord | null {
   if (beats.length === 0) return null
   const spoken = readBeats(raw.spoken)
   const reburns = finite(raw.reburns)
+  const networkRetries = finite(raw.networkRetries)
   const textField = (key: string) => (typeof raw[key] === 'string' && raw[key] ? raw[key] as string : undefined)
   const endCard = readEndCard(raw.endCard)
   const styleField = (key: string): CaptionBurnStyle | undefined => {
@@ -460,8 +466,10 @@ export function readCaptionRecord(options: unknown): AdCaptionRecord | null {
     ...(raw.noEndCard === true ? { noEndCard: true as const } : {}),
     ...(spoken.length > 0 ? { spoken } : {}),
     ...(reburns != null && reburns > 0 ? { reburns: Math.floor(reburns) } : {}),
+    ...(networkRetries != null && networkRetries > 0 ? { networkRetries: Math.floor(networkRetries) } : {}),
     ...(textField('replacedCaptionedStoragePath') ? { replacedCaptionedStoragePath: textField('replacedCaptionedStoragePath') } : {}),
     ...(textField('replacedCaptionedVideoUrl') ? { replacedCaptionedVideoUrl: textField('replacedCaptionedVideoUrl') } : {}),
+    ...(textField('retryAt') ? { retryAt: textField('retryAt') } : {}),
     ...(textField('reburnFailure') ? { reburnFailure: textField('reburnFailure') } : {}),
     captionStyle: styleField('captionStyle'),
     hookCaptionStyle: styleField('hookCaptionStyle'),
@@ -486,6 +494,7 @@ export function captionDecision(record: AdCaptionRecord | null, nowMs: number, h
     case 'burning':
       return claimIsFresh(record.claimedAt, nowMs) ? { action: 'wait' } : { action: 'expire' }
     case 'pending':
+      if (record.retryAt && Date.parse(record.retryAt) > nowMs) return { action: 'wait' }
       return hasFile ? { action: 'burn' } : { action: 'wait' }
     default: {
       const unreachable: never = record.status
@@ -522,8 +531,9 @@ export type CaptionStorageTarget =
 
 function ownedCaptionPath(path: string | null | undefined): string | null {
   const trimmed = path?.trim() ?? ''
-  if (!trimmed || trimmed.includes('..') || trimmed.startsWith('/') || trimmed.includes('\\')) return null
-  return trimmed
+  if (!trimmed || trimmed.startsWith('/')) return null
+  // ENG-2367: also an encoded `%2e%2e`, which a signed or downloaded path turns back into `..`.
+  return plainStoragePath(trimmed)
 }
 
 /**
@@ -874,6 +884,8 @@ function unfinishedRecord(record: AdCaptionRecord, row: Pick<CaptionRow, 'storag
       claimedAt: undefined,
       token: undefined,
       failure: undefined,
+      networkRetries: undefined,
+      retryAt: undefined,
       reburnFailure: failure.slice(0, 180),
       captionedStoragePath: record.replacedCaptionedStoragePath,
       captionedVideoUrl: record.replacedCaptionedVideoUrl,
@@ -957,7 +969,7 @@ async function writeBoundedBody(
 
 async function writeSourceFile(client: SupabaseClient, row: CaptionRow, dest: string): Promise<void> {
   const path = row.storage_path?.trim() ?? ''
-  if (!path.startsWith(`${row.publisher_id}/`) || path.includes('..')) {
+  if (!ownedStoragePath(row.publisher_id, path)) {
     throw new Error('stored file is not in this account')
   }
   if (row.storage_provider === 'tos') {
@@ -1290,12 +1302,14 @@ async function publishCaption(
     claimedAt: undefined,
     token: undefined,
     failure: undefined,
+    networkRetries: undefined,
+    retryAt: undefined,
     originalStoragePath,
     originalVideoUrl,
     captionedStoragePath: uploaded.storagePath,
     captionedVideoUrl: uploaded.videoUrl,
   }
-  const { data } = await client
+  const { data, error } = await client
     .from('ai_video_generations')
     .update({
       video_url: uploaded.videoUrl,
@@ -1310,9 +1324,12 @@ async function publishCaption(
     .select('id, client_workspace_id')
     .maybeSingle()
   if (!data) {
-    await deleteVideoFromStorage(uploaded.storagePath, uploaded.storageProvider, client).catch((error) => {
-      console.error('[ad-captions] caption file not removed', row.id, error instanceof Error ? error.message : error)
-    })
+    // ENG-2354: an update with no answer may have landed, so its file is kept. Only a refused one is removed.
+    if (!error) {
+      await deleteVideoFromStorage(uploaded.storagePath, uploaded.storageProvider, client).catch((removal) => {
+        console.error('[ad-captions] caption file not removed', row.id, removal instanceof Error ? removal.message : removal)
+      })
+    }
     throw new Error('lost caption claim')
   }
   // The brand as it is now, not as it was before the encode.
@@ -1356,6 +1373,21 @@ async function pointCardAtCaptions(
   }
 }
 
+/** ENG-2354: a burn stopped by a network error waits for the next run this many times, then fails. */
+const MAX_NETWORK_RETRIES = 2
+const NETWORK_RETRY_GAP_MS = 90_000
+
+const NETWORK_ERROR = /fetch failed|network|socket hang ?up|connection (?:closed|reset|error)|other side closed|\bterminated\b|\b(?:ECONNRESET|ECONNREFUSED|ECONNABORTED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|EPIPE|UND_ERR_\w+)\b|aborted due to timeout|download failed \((?:408|429|5\d\d)\)/i
+
+/** A dropped connection or a slow server, never an encode or a bad file: ffmpeg only reads local files. */
+export function isCaptionNetworkError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false
+  // An ffmpeg or ffprobe run that failed carries its exit, and its own output in the message.
+  if ('killed' in error || 'stderr' in error || error.message.startsWith('Command failed')) return false
+  const cause = error.cause instanceof Error ? `${error.cause.message} ${(error.cause as { code?: string }).code ?? ''}` : ''
+  return NETWORK_ERROR.test(`${error.message} ${(error as { code?: string }).code ?? ''} ${cause}`)
+}
+
 async function markFailed(
   client: SupabaseClient,
   row: CaptionRow,
@@ -1373,6 +1405,7 @@ async function markFailed(
  * Encode captions onto the stored file when a plan is waiting.
  * Ready rows are left alone. A fresh claim is left alone.
  * A stale claim is failed and is not burned again. Encode errors keep the uncaptioned file.
+ * ENG-2354: a network error puts the plan back to wait for the next run, at most {@link MAX_NETWORK_RETRIES} times.
  */
 export async function burnStoredAdCaptions(
   client: SupabaseClient,
@@ -1431,6 +1464,20 @@ export async function burnStoredAdCaptions(
   const won = await writeRecord(client, row.id, row.options, burning, from, {}, REUPLOAD_COMPLETED)
   if (!won) return { state: 'busy' }
   const held = { ...row, options: withRecord(row.options, burning) }
+  const release = (networkRetries?: number) => writeRecord(
+    client,
+    generationId,
+    held.options,
+    {
+      ...burning,
+      status: 'pending',
+      claimedAt: undefined,
+      token: undefined,
+      ...(networkRetries ? { networkRetries, retryAt: new Date(Date.now() + NETWORK_RETRY_GAP_MS).toISOString() } : {}),
+    },
+    'burning',
+    { token: claim.token },
+  )
   try {
     // ENG-2267: a re-burn reads the uncaptioned original, never the file that already has captions on it.
     const source = ownedCaptionPath(record.originalStoragePath) ?? row.storage_path
@@ -1446,11 +1493,18 @@ export async function burnStoredAdCaptions(
         ? claimOwnedBy(readCaptionRecord(current.options)?.token, claim.token)
         : false
       if (stillOurs && current?.reupload_status !== REUPLOAD_COMPLETED) {
-        const released: AdCaptionRecord = { ...burning, status: 'pending', claimedAt: undefined, token: undefined }
-        await writeRecord(client, generationId, held.options, released, 'burning', { token: claim.token })
+        await release()
         return { state: 'pending' }
       }
       if (!stillOurs) return { state: 'busy' }
+    }
+    const retries = (record.networkRetries ?? 0) + 1
+    // Still ours after "lost caption claim": the save itself got no answer.
+    const blip = isCaptionNetworkError(error) || message === 'lost caption claim'
+    if (blip && retries <= MAX_NETWORK_RETRIES) {
+      console.warn('[ad-captions] network error; the next run tries again', generationId, retries, message)
+      // Not written: another run has it, or the database can't be reached and the claim goes stale.
+      return { state: await release(retries).catch(() => false) ? 'pending' : 'busy' }
     }
     console.error('[ad-captions] encode failed', generationId, message)
     await markFailed(client, held, burning, message)
@@ -1467,6 +1521,7 @@ export async function burnNextPendingAdCaption(client: SupabaseClient, binary?: 
       .eq('reupload_status', 'completed')
       .not('storage_path', 'is', null)
       .filter('options->adCaptions->>status', 'eq', status)
+      .or(`options->adCaptions->>retryAt.is.null,options->adCaptions->>retryAt.lte."${new Date().toISOString()}"`)
       .limit(1)
       .maybeSingle()
     const id = (data as { id?: string } | null)?.id

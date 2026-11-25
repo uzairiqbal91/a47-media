@@ -6,7 +6,7 @@ import { videoCarouselSourceRunIds } from '@/lib/clip-reel/video-carousel-source
 import { resolveFeedThumbnailUrl } from '@/lib/content/feed-image-status'
 import { effectivePicksFromItems } from '@/lib/editorial/plan-store'
 import { resolveRoutineTimezone } from '@/lib/editorial/time'
-import { signAiVideoUrls, signedOr } from '@/lib/storage/sign-ai-video-urls'
+import { signContentVideoUrls, signedOr } from '@/lib/storage/sign-ai-video-urls'
 import { signDisplayLinks } from '@/lib/storage/sign-display-links'
 import type { DailyPlanItemRow } from '@/types/database'
 
@@ -370,7 +370,11 @@ export async function loadClientCalendar(
   // ENG-588 — thumbnails go out signed for an hour (`A47` / `hero-images`, and ENG-1149's `ai_videos`
   // poster of a clip reel), after the route's workspace check. Nothing signed is stored.
   const entries = buildCalendarEntries({ items, posts, outputs, plannedElsewhere, defaultPlatform })
-  const signedPosters = await signAiVideoUrls(client, entries.map((entry) => entry.thumbnailUrl))
+  const signedPosters = await signContentVideoUrls(client, [...outputs.values()].map((output) => ({
+    url: outputThumbnail(output),
+    outputId: output.id,
+    runId: output.run_id,
+  })))
   for (const entry of entries) entry.thumbnailUrl = signedOr(signedPosters, entry.thumbnailUrl)
 
   return {

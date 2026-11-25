@@ -1032,3 +1032,42 @@ describe('ENG-2267: a captions fail re-burns the same video, then checks it agai
     expect(MAX_REBURNS).toBe(1)
   })
 })
+
+describe('ENG-2349: a start_video ad from a plan_ad plan runs the same loop', () => {
+  // What start_video stores: the exact input it started (plan prompt, product photo, never list), no charge or key.
+  const startVideoInput = {
+    prompt: 'Lumen Dew serum on a bathroom shelf. @Image 1 is the product.',
+    model: 'seedance-2-5',
+    duration: 15,
+    aspectRatio: '9:16',
+    references: [{ id: 'photo-1', role: 'reference_image' }],
+    negativePrompt: 'warped hands, a melting product',
+  }
+
+  it("a staff brand's remake starts from the stored start_video input with the fix written in, and its captions come from the original ad", async () => {
+    const h = harness({ reviews: (_id, call) => (call === 1 ? review(['hook']) : review()) })
+    const inputs: Record<string, unknown>[] = []
+    const realStart = h.deps.startRemake
+    h.deps.startRemake = async (publisher, input, cents, key, original) => {
+      inputs.push(input)
+      return realStart(publisher, input, cents, key, original)
+    }
+    const captions = vi.fn(async () => undefined)
+    h.deps.saveCaptions = captions
+    h.db.add({ start_input: startVideoInput })
+    expect(await runToEnd(h)).toEqual(['remade', 'passed'])
+    expect(inputs).toHaveLength(1)
+    expect(inputs[0]).toMatchObject({ ...startVideoInput, prompt: expect.stringMatching(/^Lumen Dew serum on a bathroom shelf\. @Image 1 is the product\.\n\nFix from the ad check \(remake 1\): hook: /) })
+    // The plan's captions are re-read for the remake, keyed by the original ad (saveRemakeCaptions).
+    expect(captions).toHaveBeenCalledWith(OWNER, 'remake-1', h.db.rows.get(AD)!.caption_beats, AD)
+  })
+
+  it("a customer's failed start_video ad is delivered with the result, never remade", async () => {
+    const h = harness({ staff: false, reviews: () => review(['captions', 'offer', 'brand']) })
+    h.db.add({ start_input: startVideoInput })
+    expect(await runToEnd(h)).toEqual(['failed'])
+    expect(h.starts).toEqual([])
+    expect(h.db.remakeRows).toEqual([])
+    expect(h.db.rows.get(AD)!.status).toBe('failed')
+  })
+})

@@ -1,11 +1,11 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { CheckCircle2, Download, Loader2, Send, TriangleAlert } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
-import { defaultCreatorVideoSocialDraft, type CreatorSocialPlatform, type CreatorVideoSocialPost } from '@/lib/social/creator-video-contract'
+import { defaultCreatorVideoSocialDraft, type CreatorSocialPlatform, type CreatorVideoSocialDraftInput, type CreatorVideoSocialPost } from '@/lib/social/creator-video-contract'
 import type { BrandAd, BrandImage } from '@/lib/workspace/brand-ads'
 import { ClientPageTitle } from './ClientPageTitle'
 
@@ -29,7 +29,8 @@ type PostTarget = { kind: 'ad' | 'picture'; id: string }
 /** One post on one platform, as both routes report it. */
 type PostRow = Pick<CreatorVideoSocialPost, 'attempt_id' | 'platform' | 'status' | 'url' | 'error_message'>
 
-type SocialState = { posts: PostRow[]; caption?: string; refused?: Array<{ platform: string; error: string }> }
+/** `draft` is an ad's saved post; `caption` is the one a picture was last posted with. */
+type SocialState = { posts: PostRow[]; draft?: CreatorVideoSocialDraftInput | null; caption?: string; refused?: Array<{ platform: string; error: string }> }
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init)
@@ -56,12 +57,19 @@ function PostPanel({ workspaceId, target, connectedPlatforms }: { workspaceId: s
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const uploading = posts.some((post) => post.status === 'uploading')
+  const filled = useRef(false)
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
     const data = await requestJson<SocialState>(endpoint, { signal, cache: 'no-store' })
     setPosts(data.posts ?? [])
-    // A picture keeps the caption it was last posted with.
-    if (typeof data.caption === 'string' && data.caption) setCaption((current) => current || data.caption!)
+    // Filled once, so a box the person has cleared stays empty. A picture keeps the caption it was last
+    // posted with; an ad opens with the caption its automation or the chat saved (ENG-2328).
+    if (filled.current) return
+    filled.current = true
+    const savedCaption = data.draft?.caption || data.caption
+    if (savedCaption) setCaption((current) => current || savedCaption)
+    const savedTitle = data.draft?.settings.youtube.title
+    if (savedTitle) setYoutubeTitle((current) => current || savedTitle)
   }, [endpoint])
 
   useEffect(() => {
@@ -97,6 +105,8 @@ function PostPanel({ workspaceId, target, connectedPlatforms }: { workspaceId: s
     if (picture) {
       body = { caption: caption.trim(), platforms, tiktokPublic }
     } else {
+      // No saved cover, crop or privacy: a brand ad posts as it is (the server refuses a cover or crop),
+      // and this page shows no control for them.
       const draft = defaultCreatorVideoSocialDraft(youtubeTitle.trim())
       draft.caption = caption.trim()
       draft.platforms = platforms

@@ -58,6 +58,7 @@ import {
   captionStorageTarget,
   ctaWithoutOffer,
   planEndCard,
+  isCaptionNetworkError,
   readCaptionRecord,
   requeueAdCaptions,
   saveAdCaptionPlan,
@@ -774,6 +775,90 @@ describe('caption claim', () => {
     expect(client.row().video_url).toBe('https://cdn.example/plain.mp4')
     expect((client.row().options?.adCaptions as AdCaptionRecord).status).toBe('failed')
     expect(uploadVideoToStorage).not.toHaveBeenCalled()
+  })
+
+  it('ENG-2354: a network error puts the plan back to wait, twice at most, then fails', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const client = memory({
+      id: 'vid-1',
+      publisher_id: 'user-1',
+      video_url: 'https://cdn.example/plain.mp4',
+      storage_path: 'user-1/vid-1.mp4',
+      storage_provider: 'supabase',
+      options: { adCaptions: record() },
+    })
+    uploadVideoToStorage.mockRejectedValue(new TypeError('fetch failed'))
+    const captions = () => client.row().options?.adCaptions as AdCaptionRecord
+    expect(await burnStoredAdCaptions(client as never, 'vid-1', now)).toEqual({ state: 'pending' })
+    expect(captions()).toMatchObject({ status: 'pending', networkRetries: 1 })
+    expect(captions().token).toBeUndefined()
+    // Someone opening the video straight away does not use up a try.
+    expect(await burnStoredAdCaptions(client as never, 'vid-1', Date.now())).toEqual({ state: 'pending' })
+    expect(captions().networkRetries).toBe(1)
+    expect(await burnStoredAdCaptions(client as never, 'vid-1', Date.now() + 120_000)).toEqual({ state: 'pending' })
+    expect(captions().networkRetries).toBe(2)
+    expect(await burnStoredAdCaptions(client as never, 'vid-1', Date.now() + 120_000)).toEqual({ state: 'failed' })
+    expect(captions()).toMatchObject({ status: 'failed', failure: 'fetch failed' })
+    expect(await burnStoredAdCaptions(client as never, 'vid-1', Date.now() + 120_000)).toEqual({ state: 'failed' })
+    expect(uploadVideoToStorage).toHaveBeenCalledTimes(3)
+    expect(client.row().storage_path).toBe('user-1/vid-1.mp4')
+    warn.mockRestore()
+  })
+
+  it('ENG-2354: the run after a network error burns the captions once', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const client = memory({
+      id: 'vid-1',
+      publisher_id: 'user-1',
+      video_url: 'https://cdn.example/plain.mp4',
+      storage_path: 'user-1/vid-1.mp4',
+      storage_provider: 'supabase',
+      options: { adCaptions: record() },
+    })
+    uploadVideoToStorage.mockRejectedValueOnce(new TypeError('fetch failed'))
+    expect(await burnStoredAdCaptions(client as never, 'vid-1', now)).toEqual({ state: 'pending' })
+    expect((await burnStoredAdCaptions(client as never, 'vid-1', Date.now() + 120_000)).state).toBe('ready')
+    const captions = client.row().options?.adCaptions as AdCaptionRecord
+    expect(captions.status).toBe('ready')
+    expect(captions.networkRetries).toBeUndefined()
+    expect(captions.retryAt).toBeUndefined()
+    // Each run has its own claim, so its own file.
+    expect(uploadVideoToStorage.mock.calls[0]?.[6]).not.toBe(uploadVideoToStorage.mock.calls[1]?.[6])
+    warn.mockRestore()
+  })
+
+  it('ENG-2354: a claim taken by another run while this one hit a network error is left alone', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const client = memory({
+      id: 'vid-1',
+      publisher_id: 'user-1',
+      video_url: 'https://cdn.example/plain.mp4',
+      storage_path: 'user-1/vid-1.mp4',
+      storage_provider: 'supabase',
+      options: { adCaptions: record() },
+    })
+    uploadVideoToStorage.mockImplementationOnce(async () => {
+      const captions = client.row().options?.adCaptions as AdCaptionRecord
+      client.row().options = { adCaptions: { ...captions, token: 'winner-token' } }
+      throw new TypeError('fetch failed')
+    })
+    expect(await burnStoredAdCaptions(client as never, 'vid-1', now)).toEqual({ state: 'busy' })
+    expect(client.row().options?.adCaptions).toMatchObject({ status: 'burning', token: 'winner-token' })
+    warn.mockRestore()
+  })
+
+  it('ENG-2354: tells a network error from an encode error or a bad file', () => {
+    const coded = Object.assign(new Error('connect'), { code: 'ECONNRESET' })
+    for (const error of [new TypeError('fetch failed'), new Error('stored file download failed (503)'), coded,
+      new Error('upload stopped', { cause: coded }), new DOMException('The operation was aborted due to timeout', 'TimeoutError')]) {
+      expect(isCaptionNetworkError(error), String(error)).toBe(true)
+    }
+    for (const error of [new Error('ffmpeg broke'), new Error('stored file is too large'), new Error('stored file download failed (404)'),
+      new Error('Command failed: ffmpeg network'), Object.assign(new Error('fetch failed'), { killed: true }), new Error(phoneShapeRefusal(1920, 1080) ?? '')]) {
+      expect(isCaptionNetworkError(error), String(error)).toBe(false)
+    }
   })
 
   it('burns with the subtitle script when the binary has no drawtext, and does not encode without ffmpeg', async () => {

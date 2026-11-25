@@ -78,7 +78,7 @@ describe('AI-reference carousel prompt', () => {
     expect(prompt).not.toContain('STRUCTURED GUIDANCE')
     expect(prompt).not.toContain('normalized from 0 to 1')
     expect(prompt).not.toContain('NO CONTENT REFERENCE IS AVAILABLE')
-    expect(CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-raw-reference-v7')
+    expect(CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-raw-reference-v8')
   })
 
   it('ENG-1581 — a highlighted phrase is words OF the headline, painted once, never a second line', () => {
@@ -1704,9 +1704,9 @@ describe('ENG-1579 (production 6ef34692, 23 Oct: six repaints side by side all d
       siblingTargets: ['a brass gavel', 'a sukuk certificate'],
       target: 'a calculator beside a ledger',
     })
-    expect(note).toBe('LAST WORD ON THIS SLIDE\'S PICTURE: other slides of this carousel already show stacks of gold coins. Other slides being repainted now will show a brass gavel; a sukuk certificate. Do not draw any of these, or anything close to them (the same object, material or scene in another form). Draw this instead: a calculator beside a ledger.')
+    expect(note).toBe('LAST WORD ON THIS SLIDE\'S PICTURE: other slides of this carousel already show stacks of gold coins. Other slides being repainted now will show a brass gavel; a sukuk certificate. Do not draw any of these, or anything close to them (the same object, material or scene in another form). Draw this instead: a calculator beside a ledger. Fill the picture with that: a part, material or tool is shown close up, without the whole thing it belongs to. Give it a setting of its own: never the DECK ANCHOR\'s background, table, room or view, or another slide\'s.')
     // A target alone is still said last.
-    expect(repeatRepaintClosingNote({ target: 'a brass gavel' })).toBe('LAST WORD ON THIS SLIDE\'S PICTURE: Draw this instead: a brass gavel.')
+    expect(repeatRepaintClosingNote({ target: 'a brass gavel' })).toBe('LAST WORD ON THIS SLIDE\'S PICTURE: Draw this instead: a brass gavel. Fill the picture with that: a part, material or tool is shown close up, without the whole thing it belongs to. Give it a setting of its own: never the DECK ANCHOR\'s background, table, room or view, or another slide\'s.')
   })
 
   it('the mid-prompt rule carries the target and the other repaints\' targets', () => {
@@ -1714,6 +1714,49 @@ describe('ENG-1579 (production 6ef34692, 23 Oct: six repaints side by side all d
     expect(rule).toContain('- OTHER SLIDES BEING REPAINTED NOW WILL SHOW: a brass gavel. This slide\'s picture is none of those either.')
     expect(rule).toContain('- DRAW THIS INSTEAD: a sukuk certificate. It fits this slide\'s words and no other slide shows it.')
     expect(pictureSubjectRule({ own: 'x', cover: { headline: 'y', subjects: [] }, stylePicture: true })).not.toContain('DRAW THIS INSTEAD')
+  })
+
+  it('ENG-2241 (production 0d1b14c2: "POUR into the waiting bowl" kept the bowl over its target) — an assigned subject leads the rule: the words no longer choose the picture', () => {
+    const subject = { own: 'POUR into the waiting bowl', cover: { headline: 'Your first bowl', subjects: [] }, register: 'photographic' as const }
+    for (const stylePicture of [true, undefined]) {
+      for (const assigned of [{ target: 'an iron kettle spout' }, { planned: 'an iron kettle spout' }]) {
+        const rule = pictureSubjectRule({ ...subject, stylePicture, ...assigned })
+        expect(rule).toContain('picture shows an iron kettle spout, chosen for its words (POUR into the waiting bowl); paint that, and not the other things those words name. No people, no invented writing.')
+        expect(rule).not.toContain('Picture the real product')
+      }
+    }
+    // A redraw's own target wins over the plan that repeated; with neither, the words choose, as before.
+    expect(pictureSubjectRule({ ...subject, stylePicture: true, planned: 'the bowl', target: 'a kettle' })).toContain('picture shows a kettle, chosen')
+    expect(pictureSubjectRule({ ...subject, stylePicture: true })).toContain('shows what THIS slide\'s copy is about: POUR into the waiting bowl. Picture the real product')
+    expect(pictureSubjectRule({ ...subject, stylePicture: false, planned: 'a kettle' })).not.toContain('a kettle')
+    // A drawn slide under the figure ban is told so with its subject.
+    expect(pictureSubjectRule({ ...subject, register: undefined, stylePicture: true, planned: 'a kettle', noPeople: true })).toContain('not the other things those words name. No people.')
+  })
+
+  it('ENG-2241 (production 606d785f, 71a3c23b: "calendar showing dates" painted dates the slide does not have, and was put back) — a subject that is mostly writing is no target', async () => {
+    const { assignRepaintTargets } = await import('./carousel-ai-reference-prompt')
+    const suggestions = ['calendar showing dates', 'shoe sizing chart', 'System testing interface', 'the phone screen showing the profile page', 'a brass key']
+      .map((subject, at) => ({ position: at + 2, subject }))
+    expect([...assignRepaintTargets({ positions: [2, 3, 4, 5, 6], suggestions, pictures: [] })]).toEqual([[6, 'a brass key']])
+  })
+
+  it('ENG-2241 review — a suggestion with people in it is no target for a slide that may show none', async () => {
+    const { assignRepaintTargets } = await import('./carousel-ai-reference-prompt')
+    const suggestions = [{ position: 2, subject: "Two people's hands holding drinks" }, { position: 3, subject: "a runner's shoe print in sand" }, { position: 4, subject: 'an executive at a window' }]
+    expect([...assignRepaintTargets({ positions: [2, 3, 4], noPeople: new Set([2, 3]), suggestions, pictures: [] })]).toEqual([[3, "a runner's shoe print in sand"], [4, 'an executive at a window']])
+    // Unsure: dropped only under the figure ban. One of the story's people, or a rival's product, never.
+    const unsure = [{ position: 2, subject: 'a lone figure' }, { position: 3, subject: 'a family tree' }, { position: 4, subject: 'Huang in a hall' }, { position: 5, subject: 'a Nike outsole' }, { position: 6, subject: 'a table and a model' }]
+    expect([...assignRepaintTargets({ positions: [2, 3, 4, 5, 6], noPeople: new Set([2, 3, 4, 6]), figureBan: new Set([2]), people: { people: ['Jensen Huang'] }, rivals: ['nike'], suggestions: unsure, pictures: [] })].map(([position]) => position)).toEqual([3, 6])
+  })
+
+  it('ENG-2241 review — an unanchored redraw\'s last word is all it is told: what repeats even when unread, its off-copy picture, the people rule, and what to take from a kept story picture', async () => {
+    const { repeatRepaintClosingNote } = await import('./carousel-ai-reference-prompt')
+    expect(repeatRepaintClosingNote({ avoid: [{ positions: [1, 4] }] }, { unanchored: true })).toBe('LAST WORD ON THIS SLIDE\'S PICTURE (where STYLE shows a picture): other slides of this carousel already show the picture on slides 1, 4. Do not draw any of these, or anything close to them (the same object, material or scene in another form). Draw one clearly different subject that fits this slide\'s own words.')
+    expect(repeatRepaintClosingNote({ offCopy: { picture: 'a wet street' } }, { unanchored: true })).toContain('This slide\'s first picture (a wet street) had nothing to do with its words: never that again. Draw one clearly different subject')
+    const kept = repeatRepaintClosingNote({ avoid: [{ positions: [1], subject: 'the bottle' }], target: 'the bottle cap\'s seal', noPeople: true }, { unanchored: true, keepsStoryPicture: true })
+    expect(kept).toContain('No people in it. The CONTENT picture is the one that repeats: take only how the thing looks from it')
+    // Under the anchor the subject rule says it; the note is as it was.
+    expect(repeatRepaintClosingNote({ offCopy: { picture: 'a wet street' } })).toBeUndefined()
   })
 
   it('two subjects clash on what the picture IS, not on how it is shown', async () => {

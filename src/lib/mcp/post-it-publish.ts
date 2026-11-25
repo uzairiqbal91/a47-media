@@ -56,7 +56,8 @@ async function publishOutput(input: {
     reason: { kind: 'operator' },
     // ENG-2213 — a piece that mirrors an ad has no caption of its own: post the ad's, as previewed.
     // Every other piece posts the caption the preview read with the publisher's own reader.
-    ...(input.post.captionFromAd ? { captionOverride: input.post.caption } : {}),
+    // ENG-2325 — refused when that is no longer the caption it would post.
+    ...(input.post.captionFromAd ? { captionOverride: input.post.caption } : { expectedCaption: input.post.caption }),
   })
   if (!result.ok && result.submitted !== 'unknown' && result.refusal.code !== 'already_in_flight') {
     if (stamped) await revertApproval(input.service, input.post.id, input.actorUserId)
@@ -76,6 +77,8 @@ async function publishOutput(input: {
       status: row?.status ?? 'queued',
       url: row?.url,
       error: row?.error_message,
+      // Another try holds the slot: the row's id may be an earlier attempt's, so nobody may say Sent.
+      handedOver: false,
     })
   }
   return settleVendorPost({
@@ -83,6 +86,7 @@ async function publishOutput(input: {
     status: row?.status ?? 'queued',
     url: row?.url,
     error: row?.error_message,
+    handedOver: Boolean(row?.external_id),
   })
 }
 
@@ -119,6 +123,7 @@ async function publishAd(input: {
         status: existing.status,
         url: existing.url,
         error: existing.error_message,
+        handedOver: await adPostHandedOver(input.service, existing.attempt_id),
       })
     }
     const draft = {
@@ -143,6 +148,7 @@ async function publishAd(input: {
       status: row?.status,
       url: row?.url,
       error: row?.error_message,
+      handedOver: row ? await adPostHandedOver(input.service, row.attempt_id) : false,
       releasesPreview: row?.status === 'failed' && sent.mediaRefusedAttemptIds.length > 0,
     })
   } catch (error) {
@@ -151,6 +157,16 @@ async function publishAd(input: {
     }
     throw error
   }
+}
+
+/** ENG-2317: whether the posting service gave its own id for this try. A lost answer leaves none. Never throws: unknown is no. */
+async function adPostHandedOver(service: SupabaseClient, attemptId: string): Promise<boolean> {
+  const { data, error } = await service
+    .from('creator_video_social_posts')
+    .select('provider_post_id')
+    .eq('attempt_id', attemptId)
+    .maybeSingle()
+  return !error && Boolean((data as { provider_post_id?: string | null } | null)?.provider_post_id)
 }
 
 async function picturesWait(service: SupabaseClient, postId: string): Promise<string | null> {
@@ -188,10 +204,10 @@ async function revertApproval(service: SupabaseClient, postId: string, actorUser
 async function latestOutputPost(
   service: SupabaseClient,
   postId: string,
-): Promise<{ status?: string; url?: string | null; error_message?: string | null } | null> {
+): Promise<{ status?: string; url?: string | null; error_message?: string | null; external_id?: string | null } | null> {
   const { data, error } = await service
     .from('content_output_posts')
-    .select('status, url, error_message')
+    .select('status, url, error_message, external_id')
     .eq('content_output_id', postId)
     .eq('platform', 'instagram')
     .order('created_at', { ascending: false })

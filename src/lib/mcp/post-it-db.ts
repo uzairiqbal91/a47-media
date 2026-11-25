@@ -8,18 +8,21 @@ import { readCarouselQaFromCarouselCopy } from '@/lib/content/carousel-qa-snapsh
 import { AI_PERSON_LIKENESS_CODE } from '@/lib/content/no-photo-picture-subject'
 import { brandImageGenerationId, isMadeVideoKind } from '@/lib/content/agent-media-kinds'
 import { adPostCaptions, mirroredAdGenerationId, saveAdPostCaption } from '@/lib/social/ad-post-caption'
-import { loadCaptionRules } from '@/lib/mcp/post-it-caption'
+import { loadCaptionRules, POST_IT_CAPTION_OLD_VERSION, POST_IT_CAPTION_POSTED, POST_IT_CAPTION_REJECTED, POST_IT_CAPTION_UNAVAILABLE } from '@/lib/mcp/post-it-caption'
+import { saveCarouselCaption } from '@/lib/content/save-carousel-caption'
 import { withSlideshowCarouselCaption } from '@/lib/clip-reel/slideshow-caption'
 import { onContentEdited } from '@/lib/compliance/gate'
 import { extractCaption } from '@/lib/social/publish-headless'
 import type { ContentOutputDetails } from '@/types/content-output'
 import { resolveAutomationTimezone } from '@/lib/automation/manage'
-import { PostItSetupError, type ApprovalRecord, type ChannelAccount, type ClaimResult, type DayStats, type PostItStore, type ReadyPost, type ReadyQueue } from '@/lib/mcp/post-it'
+import { PostItSetupError, type ApprovalRecord, type CaptionSave, type ChannelAccount, type ClaimResult, type DayStats, type PostItStore, type ReadyPost, type ReadyQueue } from '@/lib/mcp/post-it'
 import {
   isExpiringProviderHost,
   mediaFromOutput,
   postItContentVersion,
   postItRenderKey,
+  postItAttemptStatus,
+  postItOutcomeChanged,
   postItOutcomeLine,
   providerLinkExpired,
   readyQueueSummary,
@@ -34,6 +37,7 @@ import {
 } from '@/lib/mcp/post-it-policy'
 import { handOffOwnedVideo } from '@/lib/storage/kick-owned-video'
 import { reuploadRetryOpen } from '@/lib/storage/reupload-claim'
+import { namesForeignObject } from '@/lib/storage/owned-media-url'
 
 const MISSING = new Set(['42P01', '42883', 'PGRST202', 'PGRST205', 'PGRST204'])
 const WAITING = ['draft', 'pending_review']
@@ -425,7 +429,7 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
     for (;;) {
       const { data, error } = await service
         .from('ai_video_generations')
-        .select('id, created_at, video_url, provider_video_url, options, reupload_status, completed_at')
+        .select('id, publisher_id, created_at, video_url, provider_video_url, options, reupload_status, completed_at')
         .eq('client_workspace_id', workspaceId)
         .eq('status', 'completed')
         .order('created_at', { ascending: false })
@@ -478,7 +482,9 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
       ) {
         void handOffOwnedVideo(id)
       }
-      const mediaUrls = source ? [source] : []
+      // ENG-2367: the row's address is its maker's to edit; a file of somebody else is never posted.
+      const foreign = typeof row.publisher_id === 'string' && namesForeignObject(source, row.publisher_id)
+      const mediaUrls = source && !foreign ? [source] : []
       const caption = captions.get(id) ?? ''
       posts.push({
         id,
@@ -496,7 +502,7 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
   }
 
   async function writeOutcome(id: string, settled: PostItSettle, text: string): Promise<ApprovalRecord> {
-    const status: ApprovalRecord['attemptStatus'] = settled.kind
+    const status = postItAttemptStatus(settled)
     const { data, error } = await service
       .from('post_it_approvals')
       .update({
@@ -530,25 +536,45 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
   /**
    * ENG-2213 — where a caption from the chat is saved, so every post box opens with it. A piece that
    * mirrors an ad saves on that ad's post draft. A made video saves on `content.text`, the field
-   * Mission Control and the publisher read. A carousel's caption is edited in the post box behind
-   * Publish in Mission Control, not here: its `carousel_copy` is rewritten by slide edits and checks, and a
-   * second writer could undo them.
+   * Mission Control and the publisher read. A carousel or single graphic saves on `carousel_copy.caption`
+   * through `saveCarouselCaption` (ENG-2325), the same save as Mission Control's caption editor.
    */
-  async function saveOutputCaption(workspaceId: string, post: ReadyPost, caption: string, actorUserId: string): Promise<'saved' | 'unsupported'> {
+  async function saveOutputCaption(workspaceId: string, post: ReadyPost, caption: string, actorUserId: string): Promise<CaptionSave> {
     const { data, error } = await service
       .from('content_outputs')
-      .select('id, content')
+      .select('id, content, carousel_copy')
       .eq('id', post.id)
       .eq('client_workspace_id', workspaceId)
       .maybeSingle()
     if (error) throw new Error(error.message)
     if (!data) return 'unsupported'
-    const row = data as { content?: unknown }
+    const row = data as { content?: unknown; carousel_copy?: unknown }
     const source = mirroredAdGenerationId(row.content)
     if (source) return (await saveAdPostCaption(service, source, caption, workspaceId)) ? 'saved' : 'unsupported'
     const content = row.content && typeof row.content === 'object' ? row.content as Record<string, unknown> : null
     // ENG-2202: a brand picture's caption is its piece's content.text too.
-    if (!content || !(isMadeVideoKind(content.kind) || brandImageGenerationId(content))) return 'unsupported'
+    if (!content || !(isMadeVideoKind(content.kind) || brandImageGenerationId(content))) {
+      if (!row.carousel_copy || typeof row.carousel_copy !== 'object') return 'unsupported'
+      const saved = await saveCarouselCaption(service, { workspaceId, contentOutputId: post.id, caption, expected: post.caption, actorUserId })
+      switch (saved.status) {
+        case 'saved':
+        case 'unchanged':
+          return 'saved'
+        case 'stale':
+          return 'changed'
+        case 'refused':
+          return { notSaved: `${saved.message} Nothing was saved or posted.` }
+        case 'locked':
+          return { notSaved: saved.reason === 'rejected' ? POST_IT_CAPTION_REJECTED : POST_IT_CAPTION_POSTED }
+        case 'not_current':
+          return { notSaved: POST_IT_CAPTION_OLD_VERSION }
+        case 'unavailable':
+          return { notSaved: POST_IT_CAPTION_UNAVAILABLE }
+        case 'unsupported':
+        case 'not_found':
+          return 'unsupported'
+      }
+    }
     const readText = typeof content.text === 'string' ? content.text : null
     const next = { ...content, text: caption, ...(typeof content.caption === 'string' ? { caption } : {}) }
     let write = service.from('content_outputs').update({ content: next }).eq('id', post.id).eq('content->>kind', String(content.kind))
@@ -582,6 +608,81 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
       .eq('review_status', 'pending_review')
     if (error) throw new Error(error.message)
     return count ?? 0
+  }
+
+  async function recallOutput(workspaceId: string, id: string): Promise<ReadyPost | null> {
+    const { data, error } = await service
+      .from('content_outputs')
+      .select('id, created_at, content, carousel_copy, generated_image_urls, video_url, hero_image, guideline_verdict')
+      .eq('id', id)
+      .eq('client_workspace_id', workspaceId)
+      .maybeSingle()
+    if (error) throw new Error(error.message)
+    if (!data) return null
+    const row = data as Record<string, unknown>
+    const name = await brandName(workspaceId)
+    const media = mediaFromOutput({
+      generatedImageUrls: row.generated_image_urls,
+      videoUrl: row.video_url,
+      heroImage: row.hero_image,
+    })
+    const source = mirroredAdGenerationId(row.content)
+    const caption = source
+      ? ((await adPostCaptions(service, [{ id: source, options: null }])).get(source) ?? '')
+      : extractCaption(await withSlideshowCarouselCaption(service, {
+        content: row.content,
+        carousel_copy: row.carousel_copy,
+        client_workspace_id: workspaceId,
+      } as ContentOutputDetails & { client_workspace_id: string }))
+    return {
+      id,
+      kind: 'content_output',
+      brandName: name,
+      caption,
+      mediaUrls: media.urls,
+      mediaKind: media.kind,
+      aiScore: scoreFromCheckPayload(row.guideline_verdict),
+      createdAt: typeof row.created_at === 'string' ? row.created_at : new Date(0).toISOString(),
+      ...(source ? { captionFromAd: true as const } : {}),
+      version: postItContentVersion({ kind: 'content_output', id, caption, mediaUrls: media.urls }),
+    }
+  }
+
+  async function recallAd(workspaceId: string, id: string): Promise<ReadyPost | null> {
+    const { data, error } = await service
+      .from('ai_video_generations')
+      .select('id, created_at, video_url, provider_video_url, options')
+      .eq('id', id)
+      .eq('client_workspace_id', workspaceId)
+      .maybeSingle()
+    if (error) throw new Error(error.message)
+    if (!data) return null
+    const row = data as Record<string, unknown>
+    const name = await brandName(workspaceId)
+    const providerUrl = typeof row.provider_video_url === 'string' ? row.provider_video_url.trim() : ''
+    const videoUrl = typeof row.video_url === 'string' ? row.video_url.trim() : ''
+    const source = videoUrl || providerUrl
+    const captions = await adPostCaptions(service, [{ id, options: row.options }])
+    const { data: check, error: checkError } = await service
+      .from('ad_auto_checks')
+      .select('result')
+      .eq('generation_id', id)
+      .limit(1)
+      .maybeSingle()
+    if (checkError && !missingTable(checkError)) throw new Error(checkError.message)
+    const caption = captions.get(id) ?? ''
+    const mediaUrls = source ? [source] : []
+    return {
+      id,
+      kind: 'ad_video',
+      brandName: name,
+      caption,
+      mediaUrls,
+      mediaKind: 'video',
+      aiScore: checkError || !check ? null : scoreFromCheckPayload((check as { result?: unknown }).result),
+      createdAt: typeof row.created_at === 'string' ? row.created_at : new Date(0).toISOString(),
+      version: postItContentVersion({ kind: 'ad_video', id, caption, mediaUrls }),
+    }
   }
 
   return {
@@ -632,6 +733,12 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
     },
     async loadPost(workspaceId, postId) {
       return await loadKind(workspaceId, postId, 'content_output') ?? await loadKind(workspaceId, postId, 'ad_video')
+    },
+    async recallPost(record) {
+      if (record.targetKind === 'content_output') return recallOutput(record.workspaceId, record.targetId)
+      if (record.targetKind === 'ad_video') return recallAd(record.workspaceId, record.targetId)
+      const _exhaustive: never = record.targetKind
+      return _exhaustive
     },
     async dayStats(workspaceId, accountId, now) {
       const zone = await resolveAutomationTimezone(service, workspaceId, undefined)
@@ -755,9 +862,7 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
     },
     async refresh(record) {
       const settled = await readVendor(service, record)
-      if (!settled) return record
-      if (settled.kind === 'not_confirmed') return record
-      if (settled.kind === record.attemptStatus && (settled.kind !== 'live' || record.liveUrl)) return record
+      if (!settled || !postItOutcomeChanged(record, settled)) return record
       return writeOutcome(record.id, settled, postItOutcomeLine(settled))
     },
     async skip(input) {
@@ -773,11 +878,15 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
   }
 }
 
+function providerId(value: unknown): boolean {
+  return typeof value === 'string' && value.length > 0
+}
+
 async function readVendor(service: SupabaseClient, record: ApprovalRecord): Promise<PostItSettle | null> {
   if (record.targetKind === 'content_output') {
     const { data, error } = await service
       .from('content_output_posts')
-      .select('status, url, error_message')
+      .select('status, url, error_message, external_id')
       .eq('content_output_id', record.targetId)
       .eq('platform', 'instagram')
       .order('created_at', { ascending: false })
@@ -785,12 +894,18 @@ async function readVendor(service: SupabaseClient, record: ApprovalRecord): Prom
       .maybeSingle()
     if (error) throw new Error(error.message)
     if (!data) return null
-    const row = data as { status?: string; url?: string | null; error_message?: string | null }
-    return settleVendorPost({ submitted: 'accepted', status: row.status, url: row.url, error: row.error_message })
+    const row = data as { status?: string; url?: string | null; error_message?: string | null; external_id?: string | null }
+    return settleVendorPost({
+      submitted: 'accepted',
+      status: row.status,
+      url: row.url,
+      error: row.error_message,
+      handedOver: providerId(row.external_id),
+    })
   }
   const { data, error } = await service
     .from('creator_video_social_posts')
-    .select('status, url, error_message')
+    .select('status, url, error_message, provider_post_id')
     .eq('generation_id', record.targetId)
     .eq('platform', 'instagram')
     .order('submitted_at', { ascending: false })
@@ -798,6 +913,12 @@ async function readVendor(service: SupabaseClient, record: ApprovalRecord): Prom
     .maybeSingle()
   if (error) throw new Error(error.message)
   if (!data) return null
-  const row = data as { status?: string; url?: string | null; error_message?: string | null }
-  return settleVendorPost({ submitted: 'accepted', status: row.status, url: row.url, error: row.error_message })
+  const row = data as { status?: string; url?: string | null; error_message?: string | null; provider_post_id?: string | null }
+  return settleVendorPost({
+    submitted: 'accepted',
+    status: row.status,
+    url: row.url,
+    error: row.error_message,
+    handedOver: providerId(row.provider_post_id),
+  })
 }

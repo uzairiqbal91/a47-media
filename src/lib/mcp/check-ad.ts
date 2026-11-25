@@ -920,7 +920,7 @@ export class StoredAdUnavailable extends Error {
 }
 
 /**
- * ENG-2049: the automatic check on a `make_ad` ad. The same loaders, brand and checks as `checkAd`,
+ * ENG-2049: the automatic check on a `make_ad` ad (and, ENG-2349, a start_video ad from a plan). The same loaders, brand and checks as `checkAd`,
  * with no quote and no usage charge: A47 pays (Andre, Q32). The model spend is still recorded on the
  * brand's workspace ledger. Any failure throws, so the caller can treat it as unknown, never failed.
  */

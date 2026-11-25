@@ -12,6 +12,7 @@ import { promisify } from 'node:util'
 
 import { inkOn, WHITE_INK } from '@/lib/ads/ad-caption-look'
 import { colorContrastRatio, isBrandHex } from '@/lib/brand/brand-color-overrides'
+import { outlineShape, type Picture } from '@/lib/content/outline-shape'
 
 const execFileAsync = promisify(execFile)
 
@@ -25,8 +26,6 @@ const OPAQUE_COVER = 0.98
 const NEAR_WHITE_CONTRAST = 1.5
 /** Room for the outline around the logo. Even, so ffmpeg puts it and the logo on the same pixel. */
 export const OUTLINE_MARGIN = 16
-
-type Picture = { width: number; height: number; rgba: Uint8Array }
 
 /** 4% of the ink's height: 6 px on a wordmark, 8 px on a tall mark. */
 function outlineWidth(inkHeight: number): number {
@@ -78,62 +77,12 @@ export function logoOutline(rgba: Uint8Array, logoWidth: number, logoHeight: num
   if (dark <= ink * LOGO_DARK_INK_SHARE) return null
   const bareUnder = readsOnWhite > readsOnCard ? NEAR_WHITE_CONTRAST : LOGO_MIN_CONTRAST
 
-  const width = logoWidth + OUTLINE_MARGIN * 2
-  const height = logoHeight + OUTLINE_MARGIN * 2
-  const cover = new Float32Array(width * height)
-  const bare = new Uint8Array(width * height)
-  const edges: { at: number; alpha: number }[] = []
-  for (let y = 0; y < logoHeight; y += 1) {
-    for (let x = 0; x < logoWidth; x += 1) {
-      const i = (y * logoWidth + x) * 4
-      if (rgba[i + 3]! < 128) continue
-      const at = (y + OUTLINE_MARGIN) * width + x + OUTLINE_MARGIN
-      if (onWhite.get(colourAt(i))! < bareUnder) bare[at] = 1
-      else {
-        cover[at] = 1
-        edges.push({ at, alpha: rgba[i + 3]! / 255 })
-      }
-    }
-  }
-  // A round pen along the edge of the ink. The edge pixel's own alpha keeps it smooth.
-  const pen = outlineWidth(bottom - top + 1)
-  const dabs: { by: number; far: number }[] = []
-  for (let y = -pen - 1; y <= pen + 1; y += 1) {
-    for (let x = -pen - 1; x <= pen + 1; x += 1) {
-      const far = Math.hypot(x, y)
-      if (far < pen + 1) dabs.push({ by: y * width + x, far })
-    }
-  }
-  const neighbours = [-1, 1, -width, width]
-  const corners = [-width - 1, -width + 1, width - 1, width + 1]
-  const inside = Uint8Array.from(cover)
-  for (const { at, alpha } of edges) {
-    if (neighbours.every((by) => inside[at + by])) continue
-    for (const { by, far } of dabs) cover[at + by] = Math.max(cover[at + by]!, Math.min(1, pen + alpha - far))
-  }
-  // The outline is soft only where it meets the open card; everything else is solid, so a hole the pen
-  // nearly closed is filled and no dark speck is left in it. The outside (the first area found) is open,
-  // and so are a large hole and one with bare ink in it.
-  const soft = new Uint8Array(width * height)
-  const seen = new Uint8Array(width * height)
-  for (let start = 0; start < cover.length; start += 1) {
-    if (seen[start] || cover[start]! >= 0.5) continue
-    const hole = [start]
-    seen[start] = 1
-    for (let next = 0; next < hole.length; next += 1) {
-      for (const by of neighbours) {
-        const at = hole[next]! + by
-        if (at < 0 || at >= cover.length || seen[at] || cover[at]! >= 0.5) continue
-        seen[at] = 1
-        hole.push(at)
-      }
-    }
-    if (start > 0 && hole.length <= (pen * 4) ** 2 && !hole.some((at) => bare[at])) continue
-    for (const at of hole) for (const by of [0, ...neighbours, ...corners]) soft[at + by] = 1
-  }
-  const outline = new Uint8Array(width * height * 4).fill(255)
-  cover.forEach((share, at) => { outline[at * 4 + 3] = soft[at] ? Math.round(share * 255) : 255 })
-  return { width, height, rgba: outline }
+  return outlineShape(rgba, logoWidth, logoHeight, {
+    margin: OUTLINE_MARGIN,
+    pen: outlineWidth(bottom - top + 1),
+    rgb: [255, 255, 255],
+    bare: (i) => onWhite.get(colourAt(i))! < bareUnder,
+  })
 }
 
 /** ffmpeg's PAM picture: a text header, then RGBA. Null when it is anything else. */

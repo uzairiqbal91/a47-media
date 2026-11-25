@@ -273,6 +273,8 @@ describe('publish dispatch at the slot time (ENG-534)', () => {
       kind: 'held',
       reason: HELD_REASONS.picturesPending,
     })
+    // ENG-2344 — a blank in the caption waits for a person to finish it.
+    expect(actionForRefusal('caption_has_blank')).toEqual({ kind: 'held', reason: HELD_REASONS.captionHasBlank })
     // ENG-893 — the client's own copy with a flagged claim waits for a person; it is not dead.
     expect(actionForRefusal('claims_review')).toMatchObject({
       kind: 'held',

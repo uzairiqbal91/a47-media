@@ -55,11 +55,24 @@ function store() {
     from: (table: string) => ({
       update: (payload: unknown) => {
         updates.push(payload)
-        return { eq: async () => ({ error: null }) }
+        const result = { error: null, data: [{ id: AUTO }] }
+        const chain = {
+          eq: () => chain,
+          select: async () => result,
+          then: (resolve: (value: unknown) => void) => resolve(result),
+        }
+        return chain
       },
       insert: async (payload: unknown) => {
         if (table === 'notifications') notes.push(payload)
         return { error: null }
+      },
+      select: () => {
+        const chain = {
+          eq: () => chain,
+          maybeSingle: async () => ({ data: { ad_wait_started_at: null }, error: null }),
+        }
+        return chain
       },
     }),
   }

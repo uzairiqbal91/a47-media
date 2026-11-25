@@ -398,6 +398,8 @@ export type CarouselPictureRepeats =
        * call (no extra one); absent when the check suggested none.
        */
       instead?: Array<{ position: number; subject: string }>
+      /** ENG-2241 — pairs of unchanged slides an earlier look had cleared, and what the tie-break said of them. */
+      disputed?: { dismissed: Array<[number, number]>; upheld: Array<[number, number]> }
     }
   | { status: 'unavailable'; reason: string }
 
@@ -421,6 +423,10 @@ const pictureRepeatsReplySchema = z.object({
   // ENG-1579 (review) — read on its own, entry by entry (`insteadEntrySchema`): a bad suggestion is
   // dropped, never the verdict with it.
   instead: z.unknown().optional(),
+}).passthrough()
+
+const disputedPairsReplySchema = z.object({
+  pairs: z.array(z.object({ slides: z.array(z.number().int()), same: z.boolean().optional() }).passthrough()),
 }).passthrough()
 
 const insteadEntrySchema = z.object({ slide: z.number().int(), subject: z.string().max(200) }).passthrough()
@@ -534,6 +540,80 @@ Return one compact JSON object only.`,
   } catch (error) {
     return { status: 'unavailable', reason: error instanceof Error ? error.message.slice(0, 200) : String(error) }
   }
+}
+
+/**
+ * ENG-2241 — the third look at a pair of slides the repeat check has contradicted itself on. Production, 8–25 Nov:
+ * of 129 decks checked again after a redraw, 37 had 68 pairs flagged that the first look had cleared, on pictures
+ * nobody had redrawn (c231cce6: a cap close-up and a mug beside the cover's bottle), and 24 of 46 pairs the first
+ * look had flagged were cleared the same way. Two looks out of three decide. It never sees a pair only one look has
+ * judged, it says "same" when unsure, and a tie-break that cannot run leaves the flag.
+ *
+ * Measured 25 Nov on 13 staging decks (`PICTURE_REPEATS_MODEL`, same thumbnails), hand-labelled: all 13 pairs of
+ * repeated pictures kept (one company's headquarters painted three ways, one person in two photos), 26 of 27 pairs
+ * of unlike pictures told apart; 14–25 s and $0.01–0.02 a call. Two earlier wordings cleared 5 or 6 of the repeats
+ * ("different buildings"): re-measure before changing this one.
+ */
+export async function settleDisputedPictureRepeats(
+  slides: Array<{ position: number; png: Buffer }>,
+  pairs: ReadonlyArray<readonly [number, number]>,
+  options: { timeoutMs?: number; attribution?: CostAttribution } = {},
+): Promise<{ status: 'checked'; same: Array<[number, number]> } | { status: 'unavailable'; reason: string }> {
+  if (pairs.length === 0) return { status: 'checked', same: [] }
+  if (!process.env.OPENROUTER_API_KEY?.trim()) return { status: 'unavailable', reason: 'media detector not configured' }
+  try {
+    const wanted = new Set(pairs.flat())
+    const images = await Promise.all(slides.filter((slide) => wanted.has(slide.position)).map(async (slide) => ({
+      base64: (await sharp(slide.png).resize({ width: 512, height: 640, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 80 }).toBuffer()).toString('base64'),
+      mimeType: 'image/jpeg',
+      label: `Slide ${slide.position}:`,
+    })))
+    const completion = await callOpenRouterVisionWithFinishReason(
+      `You settle which slides of one social carousel show the SAME PICTURE. Two earlier looks at these slides disagreed about the pairs listed.
+Look only at each slide's main PICTURE, never its words, colours, layout or drawing style (every slide shares one style on purpose).
+First say what each slide's picture shows: its main thing, how much of it is in view (the whole thing, or one part, and which) and the scene.
+Then, for each pair, "same": true when someone swiping would feel they are shown the same picture again: the same person, building, object, product, vehicle, place or scene is the main thing on both, seen as a whole on both or with the same part on both, even from another angle, redrawn, recoloured, in another setting, as a model of it or with other things beside it. Painted pictures of one thing rarely match in detail: one company's building drawn twice with other windows, or one kind of object in another design, is still the same.
+A person is the same person in any pose, place or framing.
+"same": false only when the two are clearly different pictures: their main things are different kinds of thing, or one fills its picture with a close-up of one part, material, inside or step that the other does not show close up. A detail is not different because it is cropped tighter: a crop of the other picture is the same picture.
+When unsure, "same": true.
+Return one compact JSON object only.`,
+      images,
+      `Pairs: ${pairs.map(([a, b]) => `[${a},${b}]`).join(', ')}
+Return exactly: {"pictures":[{"slide":slide number,"shows":"main thing, how much of it, the scene"}],"pairs":[{"slides":[a,b],"same":true or false}]}`,
+      {
+        model: PICTURE_REPEATS_MODEL,
+        temperature: 0,
+        maxTokens: 2048,
+        reasoning: { effort: 'low', exclude: true },
+        timeout: options.timeoutMs ?? 30_000,
+        maxRetries: 0,
+        responseFormat: { type: 'json_object' },
+        tag: 'carousel.picture-repeats-tiebreak',
+        ...(options.attribution ? { attribution: options.attribution } : {}),
+      },
+    )
+    if (completion.finishReason !== 'stop') return { status: 'unavailable', reason: `tie-break unfinished (finish_reason=${completion.finishReason ?? 'missing'})` }
+    const parsed = disputedPairsReplySchema.safeParse(parseAIResponse(completion.content))
+    if (!parsed.success) return { status: 'unavailable', reason: 'tie-break reply could not be read' }
+    // Cleared only by an explicit "false" for that pair: one left out stays the same picture.
+    const cleared = (a: number, b: number) => parsed.data.pairs.some((entry) => entry.same === false && entry.slides.length === 2 && entry.slides.includes(a) && entry.slides.includes(b))
+    return { status: 'checked', same: pairs.filter(([a, b]) => !cleared(a, b)).map(([a, b]) => [a, b]) }
+  } catch (error) {
+    return { status: 'unavailable', reason: error instanceof Error ? error.message.slice(0, 200) : String(error) }
+  }
+}
+
+/** ENG-2241 — the repeat groups without the pairs a tie-break dismissed: a group that lost one is its remaining pairs. */
+export function repeatsWithoutPairs(
+  repeats: ReadonlyArray<{ positions: number[]; subject?: string }>,
+  dismissed: ReadonlyArray<readonly [number, number]>,
+): Array<{ positions: number[]; subject?: string }> {
+  const gone = new Set(dismissed.map(([a, b]) => `${Math.min(a, b)},${Math.max(a, b)}`))
+  return repeats.flatMap((group) => {
+    const pairs = group.positions.flatMap((a, at) => group.positions.slice(at + 1).map((b) => [Math.min(a, b), Math.max(a, b)] as const))
+    if (!pairs.some(([a, b]) => gone.has(`${a},${b}`))) return [group]
+    return pairs.filter(([a, b]) => !gone.has(`${a},${b}`)).map(([a, b]) => ({ ...group, positions: [a, b] }))
+  })
 }
 
 /** ENG-889 — {@link probeCarouselSlideMedia} on an image at a URL (a style-set reference). */

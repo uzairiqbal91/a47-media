@@ -18,7 +18,8 @@
 import sharp from 'sharp'
 
 import { renderAbsoluteTextLayer, type AbsoluteTextItem } from '@/lib/content/overlay-text-layer'
-import { measureLineWidth } from '@/lib/content/text-metrics'
+import { faceWidthScale, paragraphLines } from '@/lib/content/rtl-text'
+import { lastWordAt, measureLineWidth } from '@/lib/content/text-metrics'
 import { ensureCarouselDisplayFonts } from '@/lib/content/carousel-satori-fonts'
 import { haloedLogoLayer } from '@/lib/content/logo-halo'
 
@@ -81,6 +82,10 @@ export interface RenderKitPageResult {
   warnings: string[]
   /** ENG-1625 — the context line went on the page (false when there was none, or no room for it). */
   contextDrawn: boolean
+  /** ENG-2347 — the shades as drawn: none where a reel's words were left out, shorter behind short words. */
+  scrims: KitPage['scrims']
+  /** The style's own shades, without those left out: what a clip is framed around. */
+  framingScrims: KitPage['scrims']
 }
 
 export interface PixelBox { x: number; y: number; width: number; height: number }
@@ -165,6 +170,71 @@ export function scrimDarknessAt(page: KitPage, format: VideoFormat, y: number, s
     through *= 1 - scrimOpacityAt(scrim.opacity, t)
   }
   return 1 - through
+}
+
+/** The words a page drew, by its text slot: the rows they take. */
+export interface DrawnWords { slot: number; top: number; bottom: number }
+
+/** Only a shade at least this dark is fitted to its words: a light one is for the whole foot of the frame. */
+const FITTED_SHADE_MIN_OPACITY = 0.8
+/** How far into a fitted shade (from its clear edge) its words start: about 60% of its darkness. */
+const FITTED_SHADE_WORDS_AT = 0.4
+/** The longest a shade runs on past its words once fitted (a share of the page). */
+const FITTED_SHADE_RUN_ON = 0.07
+const EDGE = 0.01
+
+/**
+ * ENG-2347 (Asad, 24 Nov) — a reel's shade belongs to its words. Three of four A47 News reels drew no
+ * headline (the clip shows its own), yet kept the shade meant for it, over faces and graphics. A shade
+ * whose words are all left out is not drawn (null), nor the fade that runs on from it (ENG-1906); a dark
+ * one starts just above its words. A shade behind no text slot (for subtitles or a logo) is kept. One per
+ * scrim of the page, in order. PURE.
+ */
+export function fitScrimsToWords(page: KitPage, format: VideoFormat, drawn: readonly DrawnWords[]): Array<KitPage['scrims'][number] | null> {
+  type Scrim = KitPage['scrims'][number]
+  if (format !== 'reel' || !page.scrims.length) return [...page.scrims]
+  const H = VIDEO_CANVAS[format].height
+  const behindSlots = (scrim: Scrim) => page.texts.some((slot) => {
+    const overlap = Math.min(scrim.box.y + scrim.box.height, slot.box.y + slot.box.height) - Math.max(scrim.box.y, slot.box.y)
+    const across = Math.min(scrim.box.x + scrim.box.width, slot.box.x + slot.box.width) - Math.max(scrim.box.x, slot.box.x)
+    return overlap > slot.box.height / 2 && across > 0
+  })
+  // The words really on it: by the rows they were drawn at, not by their slot's box.
+  const wordsOn = (scrim: Scrim) => drawn.filter((d) => {
+    const overlap = Math.min((scrim.box.y + scrim.box.height) * H, d.bottom) - Math.max(scrim.box.y * H, d.top)
+    return overlap > (d.bottom - d.top) / 2
+  })
+  const logo = page.logo?.box
+  const behindLogo = (scrim: Scrim) => Boolean(logo)
+    && logo!.y + logo!.height / 2 > scrim.box.y && logo!.y + logo!.height / 2 < scrim.box.y + scrim.box.height
+  const darkEdge = (scrim: Scrim) => scrim.toward === 'bottom' ? scrim.box.y + scrim.box.height : scrim.box.y
+  const forWords = page.scrims.map((scrim) => behindSlots(scrim) && !behindLogo(scrim))
+  // A coloured word needs the whole shade to read.
+  const highlighted = (words: readonly DrawnWords[]) => words.some((d) => Boolean(page.texts[d.slot]?.highlight))
+  return page.scrims.map((scrim, i) => {
+    if (!forWords[i]) {
+      // The fade that runs on from a words' shade, dark edge to dark edge.
+      const lead = page.scrims.find((other, k) => k !== i && forWords[k] && other.toward !== scrim.toward && Math.abs(darkEdge(other) - darkEdge(scrim)) < EDGE)
+      if (!lead || behindLogo(scrim)) return scrim
+      if (!wordsOn(lead).length) return null
+      if (scrim.opacity < FITTED_SHADE_MIN_OPACITY || scrim.box.height <= FITTED_SHADE_RUN_ON) return scrim
+      const y = scrim.toward === 'top' ? scrim.box.y : scrim.box.y + scrim.box.height - FITTED_SHADE_RUN_ON
+      return { ...scrim, box: { ...scrim.box, y, height: FITTED_SHADE_RUN_ON } }
+    }
+    const words = wordsOn(scrim)
+    if (!words.length) return null
+    if (scrim.opacity < FITTED_SHADE_MIN_OPACITY || highlighted(words)) return scrim
+    const dark = darkEdge(scrim)
+    // The line the words start at, seen from the clear edge.
+    const near = scrim.toward === 'bottom' ? Math.min(...words.map((d) => d.top)) / H : Math.max(...words.map((d) => d.bottom)) / H
+    const clear = (near - FITTED_SHADE_WORDS_AT * dark) / (1 - FITTED_SHADE_WORDS_AT)
+    if (scrim.toward === 'bottom') {
+      const y = Math.max(scrim.box.y, clear)
+      return dark - y > EDGE ? { ...scrim, box: { ...scrim.box, y, height: dark - y } } : scrim
+    }
+    const foot = Math.min(scrim.box.y + scrim.box.height, clear)
+    return foot - dark > EDGE ? { ...scrim, box: { ...scrim.box, height: foot - dark } } : scrim
+  })
 }
 
 /**
@@ -276,7 +346,7 @@ export async function measuredFaceRatio(face: string | undefined, weight: 400 | 
  * `overflow` says so). Widths are the Montserrat estimate times the face's measured ratio. PURE.
  */
 export function wrapWords(words: string, maxWidth: number, size: number, weight: 400 | 700, spacing: number, ratio: number): { lines: string[]; overflow: boolean } {
-  const width = (s: string) => measureLineWidth(s, size, weight, spacing) * ratio
+  const width = (s: string) => measureLineWidth(s, size, weight, spacing) * faceWidthScale(ratio, s)
   const lines: string[] = []
   let overflow = false
   let current = ''
@@ -591,7 +661,8 @@ export async function renderKitPage(params: RenderKitPageParams): Promise<Render
   const holes = kitHolesSvg(page, format)
   const layers: sharp.OverlayOptions[] = []
   if (holes) layers.push({ input: Buffer.from(holes), left: 0, top: 0, blend: 'dest-out' })
-  layers.push({ input: Buffer.from(kitOverlaySvg(page, format, colours)), left: 0, top: 0 })
+  // The shades are drawn under the logo and the words, once it is known which words go on the page.
+  const overlayAt = layers.length
 
   if (page.logo && params.logo) {
     const b = pixelBox(page.logo.box, W, H)
@@ -607,10 +678,11 @@ export async function renderKitPage(params: RenderKitPageParams): Promise<Render
   const items: AbsoluteTextItem[] = []
   const blocks: string[] = []
   const textBoxes: PixelBox[] = []
+  const drawnWords: DrawnWords[] = []
   // A style that already shows the body (or a dek) under its headline takes no line: the same words twice (review).
   let contextDrawn = false
   const contextWanted = Boolean(text.context) && !page.texts.some((s) => (s.content === 'body' || s.content === 'dek') && slotWords(s, text))
-  for (const slot of page.texts) {
+  for (const [slotIndex, slot] of page.texts.entries()) {
     const words = slotWords(slot, text)
     if (!words) continue
     const label = slot.content.replace('_', ' ')
@@ -653,10 +725,12 @@ export async function renderKitPage(params: RenderKitPageParams): Promise<Render
     const context = wantsLine ? fitContextUnder(text.context!, { size: fit.size, blockHeight: blockH }, box, contextRatio, slot.letterSpacingEm) : null
     const groupH = blockH + (context ? context.gap + context.height : 0)
     const top = slot.verticalAlign === 'bottom' ? box.y + box.height - groupH : slot.verticalAlign === 'center' ? box.y + (box.height - groupH) / 2 : box.y
+    drawnWords.push({ slot: slotIndex, top, bottom: top + groupH })
     const color = hexOf(slot.colour, colours, '#ffffff')
     const accent = slot.highlight ? hexOf(slot.highlight.colour, colours, color) : color
     const spacing = slot.letterSpacingEm * fit.size
-    const width = (s: string) => measureLineWidth(s, fit.size, weight, spacing) * ratio
+    const width = (s: string) => measureLineWidth(s, fit.size, weight, spacing) * faceWidthScale(ratio, s)
+    const bidi = paragraphLines(fit.lines)
     const marked = slot.highlight?.style === 'text' && (slot.content === 'headline' || slot.content === 'cta_title')
       ? highlightWordIndices(fit.lines.join(' '), text.highlight)
       : new Set<number>()
@@ -670,16 +744,18 @@ export async function renderKitPage(params: RenderKitPageParams): Promise<Render
         // The last word sits on a filled block in the highlight colour ("TORCHLIGHT [10]").
         const parts = line.split(' ')
         const tail = parts.pop() ?? ''
-        const headW = parts.length ? width(`${parts.join(' ')} `) : 0
+        const head = parts.length ? `${parts.join(' ')} ` : ''
         const tailW = width(tail)
-        const lineW = headW + tailW
+        // ENG-2337 — in a right-to-left line the last word is drawn on the left.
+        const { tail: tailAt, line: lineW } = lastWordAt(head, tail, bidi[i].bidi, { size: fit.size, weight, spacing, ratio })
         const left = slot.align === 'left' ? box.x : slot.align === 'center' ? anchorX - lineW / 2 : anchorX - lineW
         const pad = fit.size * 0.25
-        blocks.push(`<rect x="${(left + headW - pad).toFixed(1)}" y="${(baseline - fit.size * BASELINE_RATIO - pad * 0.4).toFixed(1)}" width="${(tailW + pad * 2).toFixed(1)}" height="${(fit.size * 1.05 + pad * 0.6).toFixed(1)}" rx="${(fit.size * 0.15).toFixed(1)}" fill="${accent}"/>`)
+        blocks.push(`<rect x="${(left + tailAt - pad).toFixed(1)}" y="${(baseline - fit.size * BASELINE_RATIO - pad * 0.4).toFixed(1)}" width="${(tailW + pad * 2).toFixed(1)}" height="${(fit.size * 1.05 + pad * 0.6).toFixed(1)}" rx="${(fit.size * 0.15).toFixed(1)}" fill="${accent}"/>`)
       }
       const item: AbsoluteTextItem = {
         text: line,
         ...(runs ? { runs } : {}),
+        ...bidi[i],
         x: anchorX,
         baseline,
         fontSize: fit.size,
@@ -698,11 +774,12 @@ export async function renderKitPage(params: RenderKitPageParams): Promise<Render
       contextDrawn = true
       const contextLineH = context.size * CONTEXT_LINE_HEIGHT
       const anchorX = slot.align === 'left' ? box.x : slot.align === 'center' ? box.x + box.width / 2 : box.x + box.width
+      const contextBidi = paragraphLines(context.lines)
       context.lines.forEach((line, i) => {
         const baseline = top + blockH + context.gap + i * contextLineH + (contextLineH - context.size) / 2 + BASELINE_RATIO * context.size
         // The line keeps its own case (an UPPERCASE style shouts the headline only) and is never highlighted.
         const item: AbsoluteTextItem = {
-          text: line, x: anchorX, baseline, fontSize: context.size, fontWeight: 400, color,
+          text: line, ...contextBidi[i], x: anchorX, baseline, fontSize: context.size, fontWeight: 400, color,
           letterSpacing: slot.letterSpacingEm * context.size || undefined, align: slot.align,
           boxWidth: slot.align === 'left' ? undefined : box.width, ...(face ? { fontFamily: face } : {}),
         }
@@ -715,6 +792,9 @@ export async function renderKitPage(params: RenderKitPageParams): Promise<Render
   if (blocks.length) layers.push({ input: Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}">${blocks.join('')}</svg>`), left: 0, top: 0 })
   const textPng = await renderAbsoluteTextLayer(W, H, items)
   if (textPng) layers.push({ input: textPng, left: 0, top: 0 })
+  const fitted = fitScrimsToWords(page, format, drawnWords)
+  const scrims = fitted.filter((scrim) => scrim !== null)
+  layers.splice(overlayAt, 0, { input: Buffer.from(kitOverlaySvg({ ...page, scrims }, format, colours)), left: 0, top: 0 })
   // One composite pass over the ground.
   const png = await sharp(ground).composite(layers).png().toBuffer()
 
@@ -727,5 +807,7 @@ export async function renderKitPage(params: RenderKitPageParams): Promise<Render
     textBoxes,
     warnings: [...new Set(warnings)],
     contextDrawn,
+    scrims,
+    framingScrims: page.scrims.filter((_, i) => fitted[i] !== null),
   }
 }

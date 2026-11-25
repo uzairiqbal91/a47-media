@@ -46,10 +46,12 @@ import {
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import {
   captionArgument,
+  captionPlaceholderRefusal,
   captionRuleWarnings,
   instagramCaptionRefusal,
   NO_CAPTION_RULES,
   POST_IT_AI_LABEL_LINE,
+  POST_IT_CAPTION_CHANGED,
   POST_IT_CAPTION_SAVED,
   POST_IT_CAPTION_UNSUPPORTED,
   type CaptionRules,
@@ -132,10 +134,15 @@ export type PreparedMedia =
   | { ok: true; displayUrls: string[]; canonicalUrls: string[]; notes: string[] }
   | { ok: false; message: string }
 
+/** `notSaved` is the sentence to show when the caption was not saved for that named reason. */
+export type CaptionSave = 'saved' | 'unsupported' | 'changed' | { notSaved: string }
+
 export type PostItStore = {
   channels(workspaceId: string): Promise<ChannelAccount[]>
   readyPosts(workspaceId: string): Promise<ReadyQueue>
   loadPost(workspaceId: string, postId: string): Promise<ReadyPost | null>
+  /** The post for a status card, including one that already left the ready queue. */
+  recallPost(record: Pick<ApprovalRecord, 'workspaceId' | 'targetKind' | 'targetId'>): Promise<ReadyPost | null>
   dayStats(workspaceId: string, accountId: string, now: Date): Promise<DayStats>
   instagram(workspaceId: string): Promise<{ accountId: string; handle: string } | 'missing' | 'many'>
   createApproval(input: {
@@ -186,9 +193,10 @@ export type PostItStore = {
   }): Promise<void>
   /**
    * ENG-2213 — saves a caption from the chat on the post itself, so the Library and Mission
-   * Control open with it too. 'unsupported' when this kind of post has nowhere to keep one.
+   * Control open with it too. 'unsupported' when this kind of post has nowhere to keep one; 'changed'
+   * when the saved caption is no longer the one `post` was read with (nothing saved).
    */
-  saveCaption?(workspaceId: string, post: ReadyPost, caption: string, actorUserId: string): Promise<'saved' | 'unsupported'>
+  saveCaption?(workspaceId: string, post: ReadyPost, caption: string, actorUserId: string): Promise<CaptionSave>
   /** ENG-2213 — the brand's caption rules, for warnings. */
   captionRules?(workspaceId: string): Promise<CaptionRules>
 }
@@ -435,7 +443,7 @@ async function preview(
   if (!post.caption.trim()) {
     return noteResult(textResult(POST_IT_CAPTION_NEEDED), workspace.line)
   }
-  const tooLong = instagramCaptionRefusal(post.caption)
+  const tooLong = instagramCaptionRefusal(post.caption) ?? captionPlaceholderRefusal(post.caption)
   if (tooLong) return noteResult(textResult(tooLong), workspace.line)
   const warnings = captionRuleWarnings(post.caption, await captionRulesFor(store, workspace.workspaceId))
   const ready = withCanonical(post, opened.canonicalUrls)
@@ -501,15 +509,18 @@ async function withGivenCaption(
   caption: string,
   actorUserId: string,
 ): Promise<{ ok: true; post: ReadyPost; saved: boolean } | { ok: false; message: string }> {
-  const refused = instagramCaptionRefusal(caption)
+  const refused = instagramCaptionRefusal(caption) ?? captionPlaceholderRefusal(caption)
   if (refused) return { ok: false, message: refused }
   if (caption === post.caption.trim()) return { ok: true, post, saved: false }
   if (!store.saveCaption) return { ok: false, message: POST_IT_CAPTION_UNSUPPORTED }
   const saved = await store.saveCaption(workspaceId, post, caption, actorUserId)
   if (saved === 'unsupported') return { ok: false, message: POST_IT_CAPTION_UNSUPPORTED }
+  if (saved === 'changed') return { ok: false, message: POST_IT_CAPTION_CHANGED }
+  if (saved !== 'saved') return { ok: false, message: saved.notSaved }
   const fresh = await store.loadPost(workspaceId, post.id)
   if (!fresh) return { ok: false, message: 'That post is not waiting.' }
-  if (fresh.caption.trim() !== caption) return { ok: false, message: 'The caption could not be saved. Ask again. Nothing was posted.' }
+  // A regulated client's required disclaimer may follow the given words (ENG-2325).
+  if (!fresh.caption.trim().startsWith(caption)) return { ok: false, message: 'The caption could not be saved. Ask again. Nothing was posted.' }
   return { ok: true, post: fresh, saved: true }
 }
 
@@ -553,7 +564,7 @@ async function confirmPost(
   if (existing.attemptStatus === 'voided') return textResult(POST_IT_REPLACED)
   if (existing.consumedAt) {
     const fresh = await store.refresh(existing)
-    return outcomeResult(fresh, workspace.line)
+    return outcomeResult(fresh, workspace.line, deps)
   }
   const post = await store.loadPost(workspace.workspaceId, existing.targetId)
   if (!post) return textResult(postItFailed('That post is not waiting.'))
@@ -581,7 +592,7 @@ async function confirmPost(
   if (bind) return textResult(postItFailed(bind))
   if (post.version !== postItContentVersion(post)) return textResult(LINK_SERVER_ERROR, true)
   if (!post.caption.trim()) return textResult(postItFailed(POST_IT_CAPTION_NEEDED))
-  const tooLong = instagramCaptionRefusal(post.caption)
+  const tooLong = instagramCaptionRefusal(post.caption) ?? captionPlaceholderRefusal(post.caption)
   if (tooLong) return textResult(postItFailed(tooLong))
   const opened = await openMedia(post, deps, workspace.service, now.getTime())
   if (!opened.ok) return textResult(postItFailed(opened.message))
@@ -596,12 +607,12 @@ async function confirmPost(
     return textResult(postItFailed(reason ?? 'Wait before posting this brand again.'))
   }
   if (claimed.outcome === 'consumed') {
-    return outcomeResult(await store.refresh(claimed.record), workspace.line)
+    return outcomeResult(await store.refresh(claimed.record), workspace.line, deps)
   }
   if (claimed.outcome === 'voided') return textResult(POST_IT_REPLACED)
   if (claimed.outcome !== 'claimed') {
     const again = await store.readApproval(existing.id)
-    if (again?.consumedAt) return outcomeResult(await store.refresh(again), workspace.line)
+    if (again?.consumedAt) return outcomeResult(await store.refresh(again), workspace.line, deps)
     return textResult(postItFailed('Ask again before posting. Nothing was posted.'))
   }
   let settled: PostItSettle
@@ -626,7 +637,8 @@ async function confirmPost(
     }
   }
   const saved = await store.saveOutcome(claimed.record.id, settled, text)
-  const card = previewCard(post, instagram.handle, claimed.postedToday, cap, saved.id, workspace.workspaceId, text)
+  // The claim's count is from before this post. A failed confirm did not go out, so it does not count.
+  const card = previewCard(post, instagram.handle, claimed.postedToday + (settled.kind === 'failed' ? 0 : 1), cap, saved.id, workspace.workspaceId, text)
   return noteResult(cardResult(text, card), workspace.line)
 }
 
@@ -657,19 +669,23 @@ function previewCard(
   }
 }
 
-function outcomeResult(record: ApprovalRecord, line: string | null): PostItToolResult {
+/** ENG-2317: the brand, caption, and today's real count. A card that said "0 of 0" read as if nothing had gone out. */
+async function outcomeResult(record: ApprovalRecord, line: string | null, deps: PostItDeps): Promise<PostItToolResult> {
   const text = record.resultText?.trim() || POST_IT_NOT_CONFIRMED
+  const store = deps.store!
+  const post = await store.recallPost(record)
+  const stats = await store.dayStats(record.workspaceId, record.accountId, (deps.now ?? (() => new Date()))()).catch(() => null)
   const card: PostItCard = {
     mode: 'result',
-    brandName: '',
+    brandName: post?.brandName ?? '',
     handle: postItHandle(record.handle),
-    caption: '',
-    mediaUrls: [],
-    mediaKind: 'image',
-    aiScore: null,
-    scoreNote: null,
-    postedToday: 0,
-    dailyCap: 0,
+    caption: post?.caption ?? '',
+    mediaUrls: post?.mediaUrls ?? [],
+    mediaKind: post?.mediaKind ?? 'image',
+    aiScore: post?.aiScore ?? null,
+    scoreNote: post ? postItScoreNote(post.aiScore) : null,
+    postedToday: stats?.count ?? 0,
+    dailyCap: stats ? deps.dailyCap ?? postItDailyCap() : 0,
     approvalId: record.id,
     postId: record.targetId,
     workspaceId: record.workspaceId,
@@ -698,7 +714,7 @@ async function postStatus(
     }
     if (!record.consumedAt) return noteResult(textResult('Nothing has been posted yet.'), workspace.line)
     const fresh = await store.refresh(record)
-    return outcomeResult(fresh, workspace.line)
+    return outcomeResult(fresh, workspace.line, deps)
   }
   if (!postId.success) return textResult('Pass the approval_id from the preview.')
   const workspace = await workspaceOf(args, actor, deps)
@@ -706,7 +722,7 @@ async function postStatus(
   const record = await store.latestForPost(workspace.workspaceId, postId.data, actor.publisherId)
   if (!record) return noteResult(textResult('Nothing has been posted yet.'), workspace.line)
   if (!record.consumedAt) return noteResult(textResult('Nothing has been posted yet.'), workspace.line)
-  return outcomeResult(await store.refresh(record), workspace.line)
+  return outcomeResult(await store.refresh(record), workspace.line, deps)
 }
 
 async function skipPost(

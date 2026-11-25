@@ -9,6 +9,7 @@ import {
 } from '@/lib/ai/seedream-layer-jobs'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 import { formatUsageDollars } from '@/lib/usage/prices'
+import { namesForeignObject } from '@/lib/storage/owned-media-url'
 
 export async function GET(_request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
@@ -74,7 +75,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       .is('deleted_at', null)
       .maybeSingle()
     if (sourceError) return NextResponse.json({ error: 'Failed to read source image' }, { status: 500 })
-    if (!source || source.status !== 'completed' || !source.image_url) {
+    // ENG-2367: `image_url` is the owner's to edit and the server signs what it names, so it must be their own file.
+    if (!source || source.status !== 'completed' || !source.image_url || namesForeignObject(source.image_url, user.id)) {
       return NextResponse.json({ error: 'Completed source image not found' }, { status: 404 })
     }
 

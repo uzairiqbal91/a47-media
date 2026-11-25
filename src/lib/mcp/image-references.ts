@@ -9,6 +9,7 @@ import {
 import { isOwnStudioImageReferenceUrl } from '@/lib/ai/upload-url-guard'
 import { publicUploadUrl, referenceLibraryFrom, type ReferenceLibrary } from '@/lib/mcp/video-references'
 import { createServiceClient } from '@/lib/supabase/server'
+import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
 
 export const IMAGE_REFERENCE_NOT_IN_LIBRARY = 'That file is not in this library.'
 export const REFERENCE_NOT_READY = 'That file is not ready to use as a reference.'
@@ -63,11 +64,7 @@ function imageReferenceInputError(error: z.ZodError): string {
 }
 
 export function ownedImagePath(publisherId: string, storagePath: string | null): string | null {
-  if (!storagePath) return null
-  const path = storagePath.replace(/^\/+/, '')
-  if (!path.startsWith(`${publisherId}/`)) return null
-  if (path.includes('..') || path.includes('//') || path.includes('\\')) return null
-  return path
+  return ownedStoragePath(publisherId, storagePath)
 }
 
 function extensionOf(path: string): string | null {

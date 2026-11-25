@@ -45,6 +45,7 @@ import { renderAiReferenceCarouselForRun } from '@/lib/content/render-ai-referen
 import { postgrestErrorText } from '@/lib/supabase/pg-errors'
 import { resolveWorkspaceReferences } from '@/lib/workspace/workspace-references'
 import { numberCheckWithOperatorWords } from '@/lib/content/source-numbers'
+import { writeCarouselCopy } from '@/lib/content/write-carousel-copy'
 import {
   enforceLessonsOnCarouselCopy,
   mergedAddedSlidesLessonCheck,
@@ -1041,10 +1042,7 @@ async function paintAndApply(
       ...(changedCopy.copy_meaning ? { copy_meaning: changedCopy.copy_meaning } : {}),
       ...(changedCopy.number_check ? { number_check: changedCopy.number_check } : {}),
     }
-    const { error } = await client.from('content_outputs')
-      .update({ carousel_copy: next })
-      .eq('id', target.contentOutputId)
-      .eq('client_workspace_id', target.workspaceId)
+    const { error } = await writeCarouselCopy(client, { contentOutputId: target.contentOutputId, workspaceId: target.workspaceId, copy: next })
     if (error) {
       await retireUnapplied(client, variant, `The new slides could not be saved (${error.message}), so this render was not applied.`)
       return failed(`The new slides were painted but could not be saved (${error.message.slice(0, 200)}). Nothing was changed: the carousel the operator had is still selected.`)
@@ -1060,10 +1058,7 @@ async function paintAndApply(
   if (selectError) {
     // Put the words back as they were, so the render still selected matches them.
     if (saved) {
-      const { error: restoreError } = await client.from('content_outputs')
-        .update({ carousel_copy: current })
-        .eq('id', target.contentOutputId)
-        .eq('client_workspace_id', target.workspaceId)
+      const { error: restoreError } = await writeCarouselCopy(client, { contentOutputId: target.contentOutputId, workspaceId: target.workspaceId, copy: current })
       if (restoreError) console.error('[change-carousel-slides] could not put the words back after a failed selection:', { contentOutputId: target.contentOutputId, error: restoreError.message })
     }
     await retireUnapplied(client, variant, `This render could not be selected (${selectError.message}).`)
@@ -1412,10 +1407,7 @@ export async function removeCarouselSlides(client: SupabaseClient, input: {
       throw writeError
     }
     // The words first, then the selection (its count check reads them), as a slide change applies.
-    const { error: copyError } = await client.from('content_outputs')
-      .update({ carousel_copy: nextCopy })
-      .eq('id', input.contentOutputId)
-      .eq('client_workspace_id', input.workspaceId)
+    const { error: copyError } = await writeCarouselCopy(client, { contentOutputId: input.contentOutputId, workspaceId: input.workspaceId, copy: nextCopy })
     if (copyError) {
       await retireUnapplied(client, variant, `The shorter carousel could not be saved (${copyError.message}).`)
       return refused('The slide could not be removed. Nothing was changed. Try again in a minute.')
@@ -1424,10 +1416,7 @@ export async function removeCarouselSlides(client: SupabaseClient, input: {
     // rpc-trycatch-ok: the enclosing try only releases the hold (finally); the rpc's { error } is checked here.
     const { error: selectError } = await client.rpc('select_content_render_variant', { p_variant_id: variant.id })
     if (selectError) {
-      const { error: restoreError } = await client.from('content_outputs')
-        .update({ carousel_copy: copy })
-        .eq('id', input.contentOutputId)
-        .eq('client_workspace_id', input.workspaceId)
+      const { error: restoreError } = await writeCarouselCopy(client, { contentOutputId: input.contentOutputId, workspaceId: input.workspaceId, copy })
       if (restoreError) console.error('[remove-carousel-slides] could not put the words back:', restoreError.message)
       await retireUnapplied(client, variant, `This render could not be selected (${selectError.message}).`)
       return refused('The slide could not be removed. Nothing was changed. Try again in a minute.')

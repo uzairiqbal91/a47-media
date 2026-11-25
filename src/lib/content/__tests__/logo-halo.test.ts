@@ -20,7 +20,7 @@ async function pixel(png: Buffer, x: number, y: number): Promise<number[]> {
 }
 
 describe('logoHaloColour (ENG-2035)', () => {
-  it('a white wordmark gets a dark halo, a navy one a light halo', async () => {
+  it('a white wordmark gets a dark outline, a navy one a light outline', async () => {
     expect((await logoHaloColour(await wordmark('#ffffff')))?.hex).toBe('#111111')
     expect((await logoHaloColour(await wordmark('#14213d')))?.hex).toBe('#FFFFFF')
   })
@@ -33,16 +33,17 @@ describe('logoHaloColour (ENG-2035)', () => {
 })
 
 describe('haloedLogoLayer (ENG-2035)', () => {
-  it('a white logo is drawn with a soft dark edge around its shape, never a filled box', async () => {
+  it('ENG-2327: a white logo is drawn with an even dark outline around its shape, never a filled box or a glow', async () => {
     const logo = await wordmark('#ffffff')
     const layer = await haloedLogoLayer(logo, 100, 100, { width: 1080, height: 1920 })
     const offset = 100 - layer.left
     expect(offset).toBeGreaterThan(0)
-    // Just outside the ink: dark and partly see-through.
+    // Just outside the ink: solid dark.
     const [r, , , a] = await pixel(layer.input, offset + 18, offset + 40)
     expect(r).toBeLessThan(40)
-    expect(a).toBeGreaterThan(40)
-    expect(a).toBeLessThan(255)
+    expect(a).toBe(255)
+    // A little further out, where the glow used to be: nothing.
+    expect((await pixel(layer.input, offset + 12, offset + 40))[3]).toBe(0)
     // The logo canvas's own empty corner, far from the ink: still empty (no tile).
     expect((await pixel(layer.input, 0, 0))[3]).toBe(0)
     // The ink itself is still white.
