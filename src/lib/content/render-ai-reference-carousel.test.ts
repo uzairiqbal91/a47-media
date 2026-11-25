@@ -1433,6 +1433,40 @@ describe('ENG-712 — painted text is measured and the crop follows the words', 
     expect(lastVariant().model).toBe('mixed')
   })
 
+  it('ENG-2387 — keeps the paint when the only word at the edge is not the copy, and redraws it when that word is', async () => {
+    const copy = [
+      { text: 'Headline', y0: 300, y1: 380 },
+      { text: 'Body', y0: 500, y1: 540, x1: 180 }, { text: 'copy', y0: 500, y1: 540, x0: 200, x1: 280 },
+      { text: 'for', y0: 500, y1: 540, x0: 300, x1: 350 }, { text: 'slide', y0: 500, y1: 540, x0: 370, x1: 460 },
+    ]
+    const strayAt = async (text: string, more: Parameters<typeof recognition>[0] = []) => {
+      const { serviceClient } = harness()
+      // No one-digit word: OCR can't count one, and such copy keeps the old rule.
+      const context = await loadContextMock()
+      Object.assign(context.input.slides[0], { headline: 'Headline', body: 'Body copy for slide.' })
+      loadContextMock.mockResolvedValue(context)
+      generateImageMock.mockResolvedValue({ bytes: await threeByFourPng(), model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] })
+      ocrRecognizeMock.mockResolvedValue(recognition([...copy, ...more, { text, y0: 700, y1: 716, x0: 1000, x1: 1080, confidence: 56 }]) as never)
+      await render(serviceClient)
+      return slideMeta()[0]
+    }
+
+    const kept = await strayAt('xz')
+    expect(kept.model).toBe('gpt-image-2.5-flare')
+    expect(kept.reason_codes).not.toContain('text_outside_safe_area')
+    expect(kept.reason_codes).toContain('text_inside_margin')
+    expect(kept.text_geometry).toMatchObject({ offenders: [{ text: 'xz', edge: 'right', notCopy: true }] })
+    expect(composeFallbackMock).not.toHaveBeenCalled()
+
+    const redrawn = await strayAt('Headl')
+    expect(redrawn.model).toBe('html')
+    expect(redrawn.fallback_cause).toBe('text_outside_safe_area')
+
+    // The reason names the copy word past the edge, never the stray one beside it.
+    const both = await strayAt('xz', [{ text: 'Headline', y0: 900, y1: 940, x0: 900, x1: 1078 }])
+    expect((both.fell_back_from as Array<{ error: string }>)[0].error).toBe('painted text left the safe area: "Headline" 52px past the right')
+  })
+
   it('ships the painted slide flagged when the template rescue ALSO fails, rather than a hole', async () => {
     const { serviceClient, uploaded } = harness()
     generateImageMock.mockResolvedValue({ bytes: await threeByFourPng(), model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] })

@@ -4,6 +4,7 @@ import {
   briefFromInstruction,
   instructionBriefSystemPrompt,
   instructionBriefUserPrompt,
+  isWriterDirection,
   INSTRUCTION_AVOID_MAX,
   INSTRUCTION_SHOTS_MAX,
 } from '@/lib/ads/brief-from-instruction'
@@ -309,5 +310,55 @@ describe('ENG-2341 a Reel\'s on-screen lines', () => {
       'Never leave a shot with no on-screen text.', 'No on-screen text, hook line only.', 'No on-screen text. Only the hook.', 'On-screen text: white.', 'No prices in the on-screen text.', 'On-screen lines: open with "Pour it at camp."',
     ]) expect(asksForNoOnScreenText(said), said).toBe(false)
     expect(asksForNoOnScreenText(undefined)).toBe(false)
+  })
+})
+
+describe('ENG-2351 instruction directions are not viewer text', () => {
+  const LEAK = 'Tiny characters on a desk at night. No human faces. Invent a fresh desk-world episode. '
+    + 'End with a send line and a question.'
+  const DIRECTION = 'End with a send line and a question.'
+
+  it('drops a how-to sentence the model copies as send, caption ending, or on-screen text', async () => {
+    const result = await briefFromInstruction(LEAK, {
+      mode: 'reel',
+      call: async () => JSON.stringify({
+        person: 'No people at all',
+        send: DIRECTION,
+        onScreen: [DIRECTION, 'Reed finds the missing note'],
+        caption: { rules: 'Write the Instagram caption.', ending: DIRECTION },
+      }),
+    })
+    expect(result).toEqual({
+      ok: true,
+      brief: { person: 'No people at all', caption: { rules: 'Write the Instagram caption.' } },
+    })
+    expect(result.ok && result.brief.send).toBeUndefined()
+    expect(result.ok && result.brief.caption?.ending).toBeUndefined()
+    expect(result.ok && result.brief.onScreen).toBeUndefined()
+    expect(JSON.stringify(result)).not.toContain(DIRECTION)
+  })
+
+  it('still keeps a send line and caption ending the operator actually gave', async () => {
+    const result = await briefFromInstruction(STEM_AND_SUNDAY, {
+      mode: 'reel',
+      call: async () => JSON.stringify({
+        send: 'Save it or send it to someone.',
+        caption: { rules: 'Who it is for, the stems, one care line.', ending: 'Save it or send it to someone.' },
+      }),
+    })
+    expect(result).toEqual({
+      ok: true,
+      brief: {
+        send: 'Save it or send it to someone.',
+        caption: { rules: 'Who it is for, the stems, one care line.', ending: 'Save it or send it to someone.' },
+      },
+    })
+  })
+
+  it('names writer directions in the system prompt', () => {
+    expect(instructionBriefSystemPrompt()).toContain('End with a send line and a question.')
+    expect(isWriterDirection(DIRECTION)).toBe(true)
+    expect(isWriterDirection('Save it or send it to someone.')).toBe(false)
+    expect(isWriterDirection('End with: Save it or send it to someone.')).toBe(false)
   })
 })

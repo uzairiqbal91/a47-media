@@ -26,7 +26,12 @@ vi.mock('@/lib/automation/run-ad', () => ({
   assessAdUsage: vi.fn(async () => ads.usage),
   executeAdAutomation: vi.fn(async () => ads.started),
   refuseAdAutomation: vi.fn(async () => undefined),
+  noteAdRun: vi.fn(async () => undefined),
   OWNER_CANNOT_GENERATE_MESSAGE: 'review-only',
+  AD_NO_PRODUCT_LINK_MESSAGE: 'This ad did not run. It has no product page, so nothing was started.',
+  AD_NO_WORKSPACE_MESSAGE: 'This ad did not run. It has no workspace, so nothing was started.',
+  POST_NO_INSTRUCTION_MESSAGE: 'This post did not run. It has no instruction, so nothing was started.',
+  POST_NO_WORKSPACE_MESSAGE: 'This post did not run. It has no workspace, so nothing was started.',
   pauseRefusedAutomation: vi.fn(async () => undefined),
   retryWaitingAdAutomations: vi.fn(async () => []),
   waitForVideoSlot: vi.fn(async () => ({ waiting: true, nextAt: '2026-11-22T09:03:00.000Z', message: 'waiting' })),
@@ -39,10 +44,13 @@ vi.mock('@/lib/lens/approved-lens', () => ({
 
 import { createServiceClient } from '@/lib/supabase/server'
 import {
+  AD_NO_PRODUCT_LINK_MESSAGE,
   assessAdUsage,
   executeAdAutomation,
+  noteAdRun,
   refuseAdAutomation,
   pauseRefusedAutomation,
+  POST_NO_INSTRUCTION_MESSAGE,
   retryWaitingAdAutomations,
   waitForVideoSlot,
 } from '@/lib/automation/run-ad'
@@ -233,6 +241,18 @@ describe('automation cron cycle', () => {
       })
       expect(assessAdUsage).not.toHaveBeenCalled()
       expect(executeAdAutomation).not.toHaveBeenCalled()
+      expect(noteAdRun).toHaveBeenCalledWith(expect.anything(), AUTO, AD_NO_PRODUCT_LINK_MESSAGE)
+    })
+
+    it('ENG-2351: a claimed skip writes a visible reason', async () => {
+      const svc = client()
+      vi.mocked(createServiceClient).mockResolvedValue(svc.value)
+      due.rows = [{ ...adRow(), output_type: 'post', selection_criteria: {} }]
+      const res = await send()
+      await expect(res.json()).resolves.toMatchObject({
+        results: [{ automationId: AUTO, ok: false, reason: 'no_instruction' }],
+      })
+      expect(noteAdRun).toHaveBeenCalledWith(expect.anything(), AUTO, POST_NO_INSTRUCTION_MESSAGE)
     })
   })
 

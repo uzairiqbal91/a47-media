@@ -212,6 +212,23 @@ function comparable(value: string): string {
   return value.toLowerCase().replace(/[“”"‘’'.!?,:;]/g, '').replace(/\s+/g, ' ').trim()
 }
 
+/**
+ * ENG-2351: a sentence that tells the writer how to finish, not the words to show, say, or put in
+ * the caption. "End with: Save it or send it to someone." is the line. "End with a send line and a
+ * question." is a direction and must never be copied onto the video or the caption.
+ */
+const WRITER_DIRECTION = /\b(?:end with a\b|end with the\b|end on a\b|a send line\b|send line and\b|write the (?:instagram )?caption\b|on[- ]?screen (?:text|lines?)\b)/i
+
+export function isWriterDirection(text: string | null | undefined): boolean {
+  return Boolean(text && WRITER_DIRECTION.test(text))
+}
+
+/** A line the operator gave as viewer text, not a how-to sentence from the instruction. */
+function keepViewerLine(text: string | undefined, instructionKey: string): string | undefined {
+  if (!text || CAPTION_TEXT.test(text) || isWriterDirection(text)) return undefined
+  return instructionKey.includes(comparable(text)) ? text : undefined
+}
+
 export function instructionBriefSystemPrompt(): string {
   return [
     'You read an operator\'s saved instruction for one short vertical product video and copy out the parts a video planner uses.',
@@ -223,11 +240,11 @@ export function instructionBriefSystemPrompt(): string {
     '- music: the instruments, feel and tempo the instruction asks for. Never an artist or a song.',
     `- shots: the shots in order, up to ${INSTRUCTION_SHOTS_MAX}, each a few words, such as "Sift the matcha".`,
     `- avoid: up to ${INSTRUCTION_AVOID_MAX} short things the video must never show or say, such as "prices", "shop link", "health claims", "faces".`,
-    '- send: the line the video ends on, only when the instruction gives it word for word as the closing or send line for the video. Never a caption line, never the line it opens with.',
+    '- send: the line the video ends on, only when the instruction gives those words (quoted, or after "End with:" / "Send line:"). A direction such as "End with a send line and a question." is not a send line. Leave send out when the instruction does not give the words. Never a caption line, never the line it opens with.',
     '- promise: what the viewer gets if they keep watching, only when the instruction says it.',
-    `- onScreen: the text to show on screen during the video, in order, up to ${INSTRUCTION_ON_SCREEN_MAX}, copied word for word. Only lines the instruction gives as exact text (such as: On-screen lines: open with "Pour it at camp." Then "…"). Never the send line, a caption line, or a shot.`,
+    `- onScreen: the text to show on screen during the video, in order, up to ${INSTRUCTION_ON_SCREEN_MAX}, copied word for word. Only lines the instruction gives as exact text (such as: On-screen lines: open with "Pour it at camp." Then "…"). Never the send line, a caption line, a shot, or a direction to the writer.`,
     '- caption: only when the instruction asks for a post caption (such as "Write the Instagram caption"). An object:',
-    '  {"rules": what the caption must say and how, copied from the instruction (who it is for, what to mention, hashtags or none, length), "ending": the line the caption ends on, only when the instruction gives it word for word}.',
+    '  {"rules": what the caption must say and how, copied from the instruction (who it is for, what to mention, hashtags or none, length), "ending": the line the caption ends on, only when the instruction gives that line word for word. A direction such as "End with a send line and a question." is not an ending}.',
     '  Leave caption out when the instruction asks for no caption.',
     'No other keys. No commentary.',
   ].join('\n')
@@ -297,9 +314,8 @@ export function parseInstructionBrief(raw: string, instruction: string, mode: Ad
   const reply = parsed.data
   const keep = (text: string | undefined) => (text && !CAPTION_TEXT.test(text) ? text : undefined)
   const said = comparable(instruction)
-  // The send line must be the operator's own words, or it is left out.
-  const send = keep(reply.send)
-  const sendKept = send && said.includes(comparable(send)) ? send : undefined
+  // The send line must be the operator's own viewer words, or it is left out.
+  const sendKept = keepViewerLine(reply.send, said)
   const shots = reply.shots?.filter((shot) => !CAPTION_TEXT.test(shot)) ?? []
   const avoid = reply.avoid?.filter((item) => !HASHTAG.test(item)) ?? []
   const person = keep(reply.person)
@@ -314,14 +330,12 @@ export function parseInstructionBrief(raw: string, instruction: string, mode: Ad
   const notShown = [sendKept, reply.caption?.ending, ...avoid].map((text) => lineKey(text ?? ''))
   const quoted = mode === 'reel' ? quotedLines(instruction) : new Map<string, string>()
   const onScreen = [...new Set((reply.onScreen ?? []).map(lineKey))]
-    .filter((key) => quoted.has(key) && !notShown.includes(key))
+    .filter((key) => quoted.has(key) && !notShown.includes(key) && !isWriterDirection(quoted.get(key)))
     .map((key) => quoted.get(key) as string)
     .slice(0, INSTRUCTION_ON_SCREEN_MAX)
-  // ENG-2303: a caption request needs its rules. Its ending, like the send line, is the operator's own words.
+  // ENG-2303: a caption request needs its rules. Its ending, like the send line, is the operator's own viewer words.
   const captionRules = reply.caption?.rules
-  const captionEnding = reply.caption?.ending && said.includes(comparable(reply.caption.ending))
-    ? reply.caption.ending
-    : undefined
+  const captionEnding = keepViewerLine(reply.caption?.ending, said)
   const caption: InstructionCaption | undefined = captionRules
     ? { rules: captionRules, ...(captionEnding ? { ending: captionEnding } : {}) }
     : undefined

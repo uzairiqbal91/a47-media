@@ -362,6 +362,114 @@ describe('ENG-712 — the verdict on the delivered slide', () => {
   })
 })
 
+describe('ENG-2387 — an edge reading that is not the slide\'s copy never throws the paint away', () => {
+  const COPY = [
+    'Take the original Tree Runner in Jet Black on a city walk',
+    'Allbirds positions this lightweight shoe for everyday walking and commuting through the city.',
+  ]
+  /** What OCR reads on the staging cover (58907d16 slide 1), away from the edge. */
+  const READ: PaintedWordBox[] = [
+    word('Take', { x0: 122, y0: 130, x1: 301, y1: 204 }), word('the', { x0: 321, y0: 130, x1: 441, y1: 204 }), word('original', { x0: 462, y0: 131, x1: 755, y1: 224 }),
+    word('Tree', { x0: 122, y0: 228, x1: 308, y1: 298 }), word('Runner', { x0: 326, y0: 227, x1: 647, y1: 299 }), word('in', { x0: 662, y0: 225, x1: 743, y1: 297 }),
+    word('Jet', { x0: 118, y0: 323, x1: 234, y1: 394 }), word('Black', { x0: 247, y0: 318, x1: 481, y1: 394 }), word('on', { x0: 499, y0: 347, x1: 595, y1: 396 }),
+    word('city', { x0: 122, y0: 416, x1: 259, y1: 506 }), word('walk', { x0: 275, y0: 414, x1: 461, y1: 486 }),
+    word('Allbirds', { x0: 122, y0: 538, x1: 237, y1: 563 }), word('positions', { x0: 249, y0: 538, x1: 386, y1: 570 }), word('this', { x0: 397, y0: 538, x1: 450, y1: 563 }),
+    word('lightweight', { x0: 463, y0: 538, x1: 631, y1: 570 }), word('shoe', { x0: 642, y0: 538, x1: 714, y1: 563 }),
+    word('for', { x0: 122, y0: 580, x1: 163, y1: 606 }), word('everyday', { x0: 174, y0: 581, x1: 310, y1: 613 }), word('walking', { x0: 320, y0: 581, x1: 433, y1: 613 }),
+    word('and', { x0: 445, y0: 581, x1: 499, y1: 606 }), word('commuting', { x0: 512, y0: 581, x1: 676, y1: 613 }),
+    word('through', { x0: 122, y0: 622, x1: 239, y1: 654 }), word('the', { x0: 250, y0: 622, x1: 298, y1: 647 }), word('city.', { x0: 309, y0: 622, x1: 367, y1: 654 }),
+  ]
+  const atRight = (text: string, x1 = 1080) => word(text, { x0: 990, y0: 507, x1, y1: 523 }, 56)
+  const atLeft = (text: string) => word(text, { x0: 0, y0: 507, x1: 90, y1: 523 })
+  const audit = (words: PaintedWordBox[], copyLines: string[] | undefined = COPY) =>
+    auditPaintedText({ words, canvas: TARGET, contract: contract(), ...(copyLines ? { copyLines } : {}) })
+  const without = (...texts: string[]) => READ.filter((read) => !texts.includes(read.text))
+
+  it('keeps the staging cover: a "he" in the shop window, every word of the copy read inside', () => {
+    const verdict = audit([...READ, atRight('he')])
+    expect(verdict.status).toBe('inside_margin')
+    expect(verdict.offenders).toEqual([{ text: 'he', edge: 'right', overshootPx: 54, edgeGapPx: 0, notCopy: true }])
+  })
+
+  it('without the copy, every word at the edge counts, as before', () => {
+    expect(auditPaintedText({ words: [...READ, atRight('he')], canvas: TARGET, contract: contract() }).status).toBe('outside_safe_area')
+    expect(audit([...READ, atRight('he')], []).status).toBe('outside_safe_area')
+  })
+
+  it('the same "he" at the LEFT edge is what is left of "the" there: redrawn', () => {
+    expect(audit([...READ, atLeft('he')]).status).toBe('outside_safe_area')
+  })
+
+  it('"th" at the RIGHT edge is what is left of "the" there: redrawn; at the left edge it is not', () => {
+    expect(audit([...READ, atRight('th')]).status).toBe('outside_safe_area')
+    expect(audit([...READ, atLeft('ch')]).status).toBe('inside_margin')
+  })
+
+  it('"he" at the right edge is redrawn while one "the" of the copy was not read inside', () => {
+    const oneThe = READ.filter((read) => !(read.text === 'the' && read.y0 === 622))
+    expect(audit([...oneThe, atRight('he')]).status).toBe('outside_safe_area')
+  })
+
+  it('a copy word at the edge is redrawn, whole, cut, misread or with a letter lost', () => {
+    for (const text of ['Runner', 'Runn', 'RUNNERY,', 'Rumner', 'unner', 'lightw']) expect(audit([...READ, atRight(text)]).status, text).toBe('outside_safe_area')
+    for (const text of ['walking', 'king', 'ommuting']) expect(audit([...READ, atLeft(text)]).status, text).toBe('outside_safe_area')
+  })
+
+  it('a word that stops a few pixels short of the edge is not cut there: either end of a copy word counts', () => {
+    expect(audit([...READ, atRight('he', 1070)]).status).toBe('outside_safe_area')
+  })
+
+  it('a garbled reading at the edge is redrawn while any copy word, short ones too, is missing inside', () => {
+    expect(audit([...without('commuting'), atRight('xqz')]).status).toBe('outside_safe_area')
+    expect(audit([...without('on'), atRight('xqz')]).status).toBe('outside_safe_area')
+    expect(audit([...READ, atRight('xqz')]).status).toBe('inside_margin')
+  })
+
+  it('a slide whose copy OCR cannot read keeps the old rule', () => {
+    expect(audit([atRight('xqz')], ['افتتاح الخط الأزرق في دبي']).status).toBe('outside_safe_area')
+  })
+
+  it('copy with a word OCR never counts (one character, another script) keeps the old rule', () => {
+    const stray = atRight('he')
+    for (const line of ['Now $5', 'Up 5% today', 'You and I', '城 市 漫 步', 'د ب ي', 'Москва рядом', 'In ١٢ days']) {
+      // Every word the OCR can count is read inside; the one it cannot may be the one cut.
+      const read = line.split(' ').filter((text) => text.replace(/[^\p{L}\p{N}]/gu, '').length > 1).map((text, index) => word(text, { x0: 100, y0: 800 + index * 60, x1: 300, y1: 840 + index * 60 }))
+      expect(audit([...READ, ...read, stray], [...COPY, line]).status, line).toBe('outside_safe_area')
+    }
+    const counted = ['Costs', '50', 'today'].map((text, index) => word(text, { x0: 100, y0: 800 + index * 60, x1: 300, y1: 840 + index * 60 }))
+    expect(audit([...READ, ...counted, stray], [...COPY, 'Costs 50 today']).status).toBe('inside_margin')
+  })
+
+  it('the article "a" in the copy: a reading that holds its letter is redrawn', () => {
+    expect(audit([...READ, atRight('aL')]).status).toBe('outside_safe_area')
+    expect(audit([...READ, atRight('xq')]).status).toBe('inside_margin')
+  })
+
+  it('two copy words OCR ran together are read; a stray beside a copy word that is cut never hides it', () => {
+    const merged = [...without('Take').filter((read) => read.y0 !== 130 || read.text !== 'the'), word('Takethe', { x0: 122, y0: 130, x1: 441, y1: 204 })]
+    expect(audit([...merged, atRight('he')]).status).toBe('inside_margin')
+    const cut = audit([...without('city.'), atRight('he'), word('city.', { x0: 1010, y0: 622, x1: 1080, y1: 654 })])
+    expect(cut.status).toBe('outside_safe_area')
+    expect(cut.offenders.find((offender) => offender.text === 'city.')).not.toHaveProperty('notCopy')
+  })
+
+  it('a word below the bottom of the kept rows is redrawn, and a stray there is not', () => {
+    const below = (text: string) => word(text, { x0: 200, y0: 1320, x1: 320, y1: 1360 })
+    expect(audit([...READ, below('Runner')]).status).toBe('outside_safe_area')
+    expect(audit([...READ, below('28')]).status).toBe('inside_margin')
+  })
+
+  it('a generated set still fails a word in its zone that is clear of the edge, and any word in the slide counter', () => {
+    const generated = paintedTextSafeArea(resolveCarouselSafeAreaContract({
+      profile: { ...DEFAULT_CAROUSEL_STYLE_PROFILE, safeZoneEnforcement: 'hard' }, slide: { position: 2, kind: 'body' }, canvas: TARGET,
+    }))
+    const hard = (extra: PaintedWordBox) => auditPaintedText({ words: [...READ, extra], canvas: TARGET, contract: generated, copyLines: COPY }).status
+    expect(hard(atRight('he'))).toBe('inside_margin')
+    expect(hard(word('xqz', { x0: 40, y0: 700, x1: 120, y1: 730 }))).toBe('outside_safe_area')
+    expect(hard(word('1/5', { x0: 1000, y0: 10, x1: 1070, y1: 40 }))).toBe('outside_safe_area')
+  })
+})
+
 describe('ENG-712 — reading words out of a recognition', () => {
   it('keeps confident words of two or more letters and drops the rest', () => {
     const words = collectPaintedWords({

@@ -117,6 +117,16 @@ describe('checkReelLine', () => {
       expect(problem(line), String(line)).not.toBeNull()
     }
   })
+
+  it('ENG-2351: refuses a writer direction copied as a Reel line', () => {
+    expect(problem('End with a send line and a question.', {}, 'promise')).toMatch(/direction/)
+    expect(checkReelLine('End with a send line and a question.', 'send', request(), [])).toMatchObject({
+      problem: expect.stringMatching(/direction/),
+    })
+    expect(checkReelLine('Save it or send it to someone.', 'send', request(), [])).toEqual({
+      line: 'Save it or send it to someone.',
+    })
+  })
 })
 
 describe('recentReelHooks', () => {
@@ -154,4 +164,5 @@ it('every key has a job in the prompt', () => {
   const user = reelLineUserPrompt(request(), REEL_LINE_KEYS)
   for (const key of REEL_LINE_KEYS) expect(user).toContain(`- ${key}: `)
   expect(reelLineSystemPrompt()).toContain('10 words and 60 characters')
+  expect(reelLineSystemPrompt()).toContain('Never copy a direction onto the screen')
 })
