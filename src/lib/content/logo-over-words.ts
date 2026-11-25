@@ -48,7 +48,10 @@ interface LogoPlaceRead {
 
 /** The record kept on the slide (`logo_stamp.words_check`). */
 export interface LogoWordsCheck {
-  /** `no_words_read`: the logo stays where it was. `not_checked`: its place could not be read, so it stays too. */
+  /**
+   * `no_words_read`: the logo stays where it was. `held`: words under it, and every other place read without finding a clear one.
+   * `not_checked`: its own place, or one it might have moved to, could not be read; it stays where it was too.
+   */
   status: 'no_words_read' | 'moved' | 'held' | 'not_checked'
   /** How many of the copy's words the whole-slide read missed (none: nothing was read again). */
   unread: number
@@ -112,7 +115,7 @@ async function readUnderLogo(params: {
  * every other place it may take is tried, the ones clear of every word OCR read first: it moves only to one whose reads
  * succeeded and found no word of the copy. A place that could not be read is never moved to; nor is one in the copy's own
  * block while some of the copy has been read nowhere (staging 79394878: a gold "manages moisture" neither read saw). None:
- * it stays, `overWords`.
+ * it stays, `overWords`; but only when every one of them was read. Where any was not, it stays and nothing is held.
  */
 export async function placeLogoOffWords<T extends { mark: PxRect; stamped: StampedLogoBox }>(params: {
   /** The slide before its logo. */
@@ -163,9 +166,14 @@ export async function placeLogoOffWords<T extends { mark: PxRect; stamped: Stamp
     && mark.left + mark.width > Math.min(...located.map((word) => word.x0)) - BLOCK_MARGIN_PX
     && mark.top < Math.max(...located.map((word) => word.y1)) + BLOCK_MARGIN_PX
     && mark.top + mark.height > Math.min(...located.map((word) => word.y0)) - BLOCK_MARGIN_PX
+  // Held only when every other place was really read: a read that failed or ran out of time says nothing about its place.
+  let everyPlaceRead = true
   for (const place of [...free, ...others.filter((other) => !free.includes(other))]) {
     const overlay = await params.overlayAt(place)
-    if (!overlay) continue
+    if (!overlay) {
+      everyPlaceRead = false
+      continue
+    }
     // The logo's own rectangle, not the whole slot: a word beside a narrow logo is not under it. Every word OCR read counts
     // here, not only the copy's: one may be a copy word misread.
     const under = [...new Set([...words, ...located])].filter((word) => sharedWith(word, overlay.mark) >= MIN_SHARED_MOVED)
@@ -174,7 +182,8 @@ export async function placeLogoOffWords<T extends { mark: PxRect; stamped: Stamp
     const unsure = read.result === 'no_words_read' && unlocated.size > 0 && inCopyBlock(overlay.mark)
     note(overlay.mark, unsure ? { result: 'unsure', words: [] } : read)
     if (read.result === 'no_words_read' && !unsure) return settled('moved', overlay)
+    if (read.result !== 'words' && !unsure) everyPlaceRead = false
     if (read.result === 'timed_out' || read.result === 'no_time') break
   }
-  return settled('held')
+  return settled(everyPlaceRead ? 'held' : 'not_checked')
 }

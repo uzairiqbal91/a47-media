@@ -3,7 +3,7 @@ import sharp from 'sharp'
 import { describe, expect, it, vi } from 'vitest'
 import { copyTokensUnread, type PaintedWordBox } from '@/lib/content/carousel-painted-text'
 import { resolveStampedLogoBox, stampedLogoPlaces, type StampedLogoBox } from '@/lib/content/carousel-safe-areas'
-import { placeLogoOffWords } from '@/lib/content/logo-over-words'
+import { LOGO_WORDS_RESERVE_MS, placeLogoOffWords } from '@/lib/content/logo-over-words'
 import type { CarouselOcrWorker } from '@/lib/content/eval/carousel-reference-analysis'
 
 const COPY = ['Laces made from recycled polyester', 'Every detail matters on a city walk.']
@@ -95,10 +95,24 @@ describe('ENG-2376 — a place for the logo off the slide\'s words', () => {
     expect(failed.at).toBe('top-right')
     expect(places(failed)).toEqual(['top-left words', 'top-center failed', 'top-right no_words_read'])
     const allFailed = await place({ read: (where) => where === 'top-left' ? 'made' : 'fails' })
-    expect(allFailed).toMatchObject({ at: 'top-left', overWords: true, record: { status: 'held' } })
+    expect(allFailed).toMatchObject({ at: 'top-left', overWords: false, record: { status: 'not_checked' } })
+    expect(allFailed.record.places.map(({ result }) => result)).toEqual(['words', 'failed', 'failed', 'failed', 'failed', 'failed'])
     const slow = await place({ read: (where) => where === 'top-left' ? 'made' : 'hangs', budgetMs: 900 })
-    expect(slow).toMatchObject({ at: 'top-left', overWords: true, record: { status: 'held' } })
+    expect(slow).toMatchObject({ at: 'top-left', overWords: false, record: { status: 'not_checked' } })
     expect(places(slow)).toEqual(['top-left words', 'top-center timed_out'])
+  })
+
+  it('holds nothing unless every other place was really read', async () => {
+    // Words everywhere but one place, whose read failed: the logo might have gone there.
+    const one = await place({ read: (where) => where === 'bottom-right' ? 'fails' : 'made' })
+    expect(one).toMatchObject({ at: 'top-left', overWords: false, record: { status: 'not_checked' } })
+    // A copy word seen under it, one still unread, and no time to read any other place (under 5 s left of the slide's).
+    const under = word('Laces', CHOSEN.box.x * 1080, CHOSEN.box.y * 1350, (CHOSEN.box.x + CHOSEN.box.width) * 1080, CHOSEN.box.y * 1350 + 60)
+    const late = await place({ read: () => 'nothing', words: [...READ, under], budgetMs: 4_000 - LOGO_WORDS_RESERVE_MS })
+    expect(late).toMatchObject({ at: 'top-left', overWords: false, record: { status: 'not_checked' }, reads: [] })
+    expect(places(late)).toEqual(['top-left words', 'top-center no_time'])
+    // The same with time, and words in every other place: held.
+    expect(await place({ read: () => 'made', words: [...READ, under] })).toMatchObject({ at: 'top-left', overWords: true, record: { status: 'held' } })
   })
 
   it('a wider read that fails is no clear read, whatever the close one showed', async () => {
