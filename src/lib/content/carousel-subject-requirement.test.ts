@@ -13,7 +13,9 @@ import {
   properNounPhrases,
   redactProtectedPersonNames,
   textNamesPerson,
-  textNamesShortForm,
+  pageNamesPerson,
+  readsAsPerson,
+  sourceIsAnotherOccasion,
   wordsLikenessNames,
   PHOTO_CONTRADICTS_SLIDE,
   PHOTO_SHOWS_WRONG_PLACE,
@@ -1242,7 +1244,7 @@ describe('ENG-2385 — titles and long Gulf names stay one person', () => {
   it('the Sharjah Ruler (production 4a04bbfc, 25 Nov) is one named person on the slide, with no classifier or with it', () => {
     const input = {
       articleTitle: 'Sharjah Ruler Orders Dh20,000 Payments to Social Services Beneficiaries',
-      articleSummary: 'Sharjah’s Ruler, Sheikh Dr Sultan bin Muhammad Al Qasimi, has ordered a Dh20,000 payment.',
+      articleSummary: 'Sharjah’s Ruler, Sheikh Dr Sultan bin Mohammed Al Qasimi, has ordered a Dh20,000 payment.',
       slides: [{ position: 2, headline: 'Who gets the payment', body: 'Sheikh Dr Sultan bin Mohammed Al Qasimi directed the payment to registered beneficiaries.' }],
     }
     const [alone] = deriveCarouselSubjectRequirements(input)
@@ -1258,82 +1260,59 @@ describe('ENG-2385 — titles and long Gulf names stay one person', () => {
   })
 
   it.each([
-    // The same person, as staging accepted them: a shorter or longer chain, and any word before the name.
+    // The same person, as staging has them: the shorter name's words are in the longer one.
     ['Hamdan bin Mohammed Al Maktoum', 'Hamdan bin Mohammed bin Rashid Al Maktoum'],
     ['Mohamed bin Zayed Al Nahyan', 'Mohamed bin Zayed bin Sultan Al Nahyan'],
     ['Mohammed bin Salman', 'Mohammed bin Salman bin Abdulaziz Al Saud'],
     ['Theyab bin Mohamed', 'Theyab bin Mohamed bin Zayed'],
-    ['Rashid bin Humaid Al Nuaimi', 'Rashid bin Humaid bin Rashid Al Nuaimi'],
-    ['Hamdan bin Mohammed bin Rashid Al Maktoum', 'Crown Prince Hamdan'],
-    ['Hamdan bin Mohammed bin Rashid Al Maktoum', 'Crown Prince Hamdan bin Mohammed'],
-    ['Hamdan bin Mohammed bin Rashid Al Maktoum', 'Dubai Crown Prince Sheikh Hamdan bin Mohammed'],
-    ['Hamdan bin Mohammed bin Rashid Al Maktoum', 'Sheikh Hamdan'],
-    ['Mohamed bin Zayed Al Nahyan', 'UAE President Sheikh Mohamed bin Zayed'],
-    ['Tamim bin Hamad Al Thani', 'Emir Tamim bin Hamad'],
-    ['Mohammed bin Rashid Al Maktoum', 'HH Sheikh Mohammed bin Rashid'],
-    ['Mohammed bin Rashid Al Maktoum', 'His Highness Sheikh Mohammed bin Rashid Al Maktoum'],
     ['Anwar Ibrahim', 'YAB Dato Seri Anwar Ibrahim'],
     ['Anwar Ibrahim', 'Datuk Seri Anwar bin Ibrahim'],
     ['Najib Razak', 'Mohd Najib bin Abdul Razak'],
     ['Zahid Hamidi', 'Ahmad Zahid bin Hamidi'],
-    ['Sultan bin Mohammed Al Qasimi', 'Sultan Al Qasimi'],
+    ['Sultan bin Mohammed Al Qasimi', 'Sheikh Dr Sultan bin Mohammed Al Qasimi'],
     ['Sultan bin Mohammed Al Qasimi', 'Al Qasimi'],
     ['Anthony Loke', 'Loke'],
-    // Two spellings, with a father or a family in common.
-    ['Sultan bin Mohammed Al Qasimi', 'Sheikh Dr Sultan bin Muhammad Al Qasimi'],
-    ['Mohammed bin Zayed Al Nahyan', 'Sheikh Mohamed bin Zayed'],
-  ])('one person: %s is %s', (named, other) => {
+    ['Anwar bin Ibrahim', 'Ibrahim'],
+  ])('an ordinary slide, as before: %s is %s', (named, other) => {
     expect(entityNamesAlign(named, [other])).toBe(true)
     expect(entityNamesAlign(other, [named])).toBe(true)
   })
 
   it.each([
-    // Two spellings alone are two people: Dubai's Ruler and the UAE's President.
-    ['Sheikh Mohammed', 'Sheikh Mohamed'],
-    ['Sheikh Mohammed', 'Mohamed Salah'],
-    ['Prince Mohammed', 'Sheikh Mohamed bin Zayed'],
-    ['Khalid bin Mohammed', 'Khalid bin Mohamed'],
-    ['Mohamad Fazli', 'Muhammad Fazli'],
-    // A relative whose name holds the other's.
-    ['Sultan bin Mohammed Al Qasimi', 'Sultan bin Mohammed bin Sultan Al Qasimi'],
-    ['Sultan bin Mohammed Al Qasimi', 'Sultan bin Ahmed Al Qasimi'],
+    // The one change: a relative whose name holds the other's.
     ['Sultan bin Mohammed Al Qasimi', 'Mohammed Al Qasimi'],
     ['Mohamed bin Zayed Al Nahyan', 'Khalid bin Mohamed bin Zayed Al Nahyan'],
-    ['Mohammed bin Zayed Al Nahyan', 'Khalid bin Mohamed bin Zayed Al Nahyan'],
     ['Mohammed bin Rashid Al Maktoum', 'Hamdan bin Mohammed bin Rashid Al Maktoum'],
     ['Mohammed bin Rashid Al Maktoum', 'Crown Prince Hamdan bin Mohammed bin Rashid Al Maktoum'],
     ['Rashid Al Maktoum', 'Mohammed bin Rashid Al Maktoum'],
     ['Abdul Razak', 'Najib bin Abdul Razak'],
-    ['Ahmed bin Sulayem', 'Sultan Ahmed bin Sulayem'],
     ['Sheikh Mohammed', 'Hamdan bin Mohammed bin Rashid Al Maktoum'],
+    // And what staging never matched.
+    ['Sheikh Mohammed', 'Sheikh Mohamed'], ['Sheikh Mohammed', 'Mohamed Salah'], ['Prince Mohammed', 'Sheikh Mohamed bin Zayed'], ['Khalid bin Mohammed', 'Khalid bin Mohamed'],
+    ['Mohamad Fazli', 'Muhammad Fazli'], ['Muhammad Ali', 'Mohamed Ali'], ['Noor bin Ali', 'Noor binti Ali'], ['Sultan bin Mohammed Al Qasimi', 'Sultan bin Ahmed Al Qasimi'],
+    ['Director Khan', 'Salman Khan'], ['Commissioner Gordon', 'Anthony Gordon'], ['Emir Tamim', 'Tamim Iqbal'], ['Founder Patel', 'Dev Patel'],
   ])('two people: %s is not %s', (named, other) => {
     expect(entityNamesAlign(named, [other])).toBe(false)
     expect(entityNamesAlign(other, [named])).toBe(false)
   })
 
-  it('a page names a person in full, shorter with their father, by a royal title, or by another spelling with more of the name', () => {
+  it('a slide\'s "Sheikh Hamdan bin Mohammed…" is read and paged by "Sheikh Hamdan" too, all it was held to before', () => {
     const hamdan = 'Hamdan bin Mohammed bin Rashid Al Maktoum'
-    // Production 35a6ae81, 19 Nov: the page that placed the photo of Sheikh Hamdan.
-    expect(textNamesPerson('Hamdan bin Mohammed: AI will be cornerstone in Dubai future', hamdan)).toBe(true)
-    expect(textNamesPerson('Dubai Crown Prince Sheikh Hamdan approves the plan', hamdan)).toBe(false)
-    expect(textNamesShortForm('Dubai Crown Prince Sheikh Hamdan approves the plan', 'Sheikh Hamdan', hamdan)).toBe(true)
-    expect(textNamesShortForm('Sheikh Hamdan bin Zayed opens the hospital', 'Sheikh Hamdan', hamdan)).toBe(false)
-    expect(textNamesShortForm('Emir Tamim in Doha', 'Sheikh Tamim', 'Tamim bin Hamad Al Thani')).toBe(true)
-    expect(textNamesShortForm('Prince Mohammed at the summit', 'Sheikh Mohammed', 'Mohammed bin Rashid Al Maktoum')).toBe(false)
-    expect(textNamesShortForm('Dubai Crown Prince Sheikh Hamdan', undefined, hamdan)).toBe(false)
     const [slide] = deriveCarouselSubjectRequirements({ articleTitle: 'the plan', articleSummary: 'Sheikh Hamdan bin Mohammed bin Rashid Al Maktoum approved it.', slides: [{ position: 1, headline: 'the plan' }], entityKinds: { [carouselEntityKey(hamdan)]: 'person' } })
     expect(slide).toMatchObject({ identityEntities: [hamdan], shortForms: { [hamdan]: 'Sheikh Hamdan' } })
-    expect(textNamesPerson('Reception for Sheikh Sultan III bin Mohamed Al-Qasimi in Cologne', 'Sultan bin Mohammed Al Qasimi')).toBe(true)
-    expect(textNamesPerson('Sheikh Mohamed at the summit', 'Sheikh Mohammed')).toBe(false)
-    expect(textNamesPerson('Anthony Loke at Penang Sentral', 'Anthony Loke')).toBe(true)
+    for (const reading of ['Crown Prince Hamdan', 'Dubai Crown Prince Sheikh Hamdan bin Mohammed', 'HH Sheikh Hamdan', 'Sheikh Hamdan bin Mohammed bin Rashid Al Maktoum']) expect(readsAsPerson(slide, hamdan, [reading]), reading).toBe(true)
+    for (const reading of ['Sheikh Mohammed bin Rashid Al Maktoum', 'Rashid Al Maktoum', 'Sheikh Rashid']) expect(readsAsPerson(slide, hamdan, [reading]), reading).toBe(false)
+    // Production 35a6ae81, 19 Nov, and the page the last review lost.
+    for (const page of ['Hamdan bin Mohammed: AI will be cornerstone in Dubai future', 'Hamdan Al Maktoum opens the retreat', 'Dubai Crown Prince Sheikh Hamdan approves the plan']) expect(pageNamesPerson(slide, hamdan, page), page).toBe(true)
+    expect(pageNamesPerson(slide, hamdan, 'Rashid bin Hamdan Al Maktoum')).toBe(false)
+    expect(pageNamesPerson({}, hamdan, 'Dubai Crown Prince Sheikh Hamdan approves the plan')).toBe(false)
   })
 
-  it('a page that only says whose child someone is does not name the father, nor one namesake the other', () => {
+  it('a page that only says whose child someone is does not name the father', () => {
     const son = 'Sheikh Hamdan bin Mohammed bin Rashid Al Maktoum, Crown Prince of Dubai'
     expect(textNamesPerson(son, 'Mohammed bin Rashid Al Maktoum')).toBe(false)
     expect(textNamesPerson(`${son}, with Sheikh Mohammed bin Rashid Al Maktoum`, 'Mohammed bin Rashid Al Maktoum')).toBe(true)
-    expect(textNamesPerson('Sheikh Sultan bin Mohammed bin Sultan Al Qasimi', 'Sultan bin Mohammed Al Qasimi')).toBe(false)
-    expect(textNamesPerson('Sheikh Dr Sultan bin Mohammed Al Qasimi', 'Sultan bin Mohammed bin Sultan Al Qasimi')).toBe(false)
+    expect(textNamesPerson('Anthony Loke at Penang Sentral', 'Anthony Loke')).toBe(true)
   })
 
   it('folds a title only when two words of the name are left', () => {
@@ -1363,7 +1342,14 @@ describe('ENG-2385 — a portrait of the right person when no photo of the event
     candidateId: 'portrait',
     analysis: { entities: ['Francis Halzen'], subjects: ['headshot'], depictsIdentifiablePeople: true, prominentPeople: 1 },
     score: { entityMatch: 1, sameEvent: false, namedPortrait: true },
+    portraitSource: { text: 'Francis Halzen, physicist . /people/francis-halzen', anotherOccasion: false },
   }
+  const gateFor = (named: string, read: string[], source: string) => evaluateCarouselSubjectGate({
+    ...portrait,
+    requirement: { ...requirement, protectedEntities: [named], identityEntities: [named] },
+    analysis: { ...portrait.analysis, entities: read },
+    portraitSource: { text: source, anotherOccasion: false },
+  })
 
   it('passes, as a portrait and never as the event', () => {
     const gate = evaluateCarouselSubjectGate(portrait)
@@ -1377,39 +1363,93 @@ describe('ENG-2385 — a portrait of the right person when no photo of the event
     ['the person with someone else named', { analysis: { ...portrait.analysis, entities: ['Francis Halzen', 'Takaaki Kajita'] } }],
     ['a second main person', { analysis: { ...portrait.analysis, prominentPeople: 2 } }],
     ['an uncounted frame', { analysis: { ...portrait.analysis, prominentPeople: undefined } }],
-    ['an unsure reading', { score: { entityMatch: 1, sameEvent: false, namedPortrait: undefined } }],
+    ['a frame the matcher is not sure is a portrait', { score: { entityMatch: 1, sameEvent: false, namedPortrait: undefined } }],
     ['a second name in Arabic script', { analysis: { ...portrait.analysis, entities: ['Francis Halzen', 'محمد بن راشد'] } }],
-    ['a second name of one word', { analysis: { ...portrait.analysis, entities: ['Francis Halzen', 'Kajita'] } }],
     ['only a surname', { analysis: { ...portrait.analysis, entities: ['Halzen'] } }],
     ['a longer name', { analysis: { ...portrait.analysis, entities: ['Francis Halzen Jr'] } }],
-    ['a frame that could pass for the event (a prize in hand, on a stage)', { score: { ...portrait.score, namedPortrait: false } }],
-    ['a frame nobody was asked about', { score: { entityMatch: 1, sameEvent: false } }],
+    ['a source from another occasion', { portraitSource: { ...portrait.portraitSource, anotherOccasion: true } }],
+    ['a source that does not name them', { portraitSource: { text: 'A physicist', anotherOccasion: false } }],
+    ['a source nobody read', { portraitSource: undefined }],
   ])('refuses %s', (_, change) => {
     expect(evaluateCarouselSubjectGate({ ...portrait, ...change })).toMatchObject({ passed: false, reasonCodes: ['exact_event_not_confirmed'] })
   })
 
   it.each([
-    ['Donald Trump', 'Donald Trump Jr'], ['Mahathir Mohamad', 'Mukhriz Mahathir'], ['George Bush', 'George W Bush'], ['Sheikh Mohammed', 'Sheikh Mohamed'],
-    ['Sheikh Mohammed', 'Sheikh Mohammed'], ['Sultan Al Qasimi', 'Sultan bin Mohammed Al Qasimi'], ['Najib Razak', 'Mohd Najib bin Abdul Razak'], ['Mohammed bin Rashid', 'Mohammed bin Rashid Al Maktoum'],
-  ])('never for %s read as %s', (named, read) => {
-    expect(evaluateCarouselSubjectGate({ ...portrait, requirement: { ...requirement, protectedEntities: [named], identityEntities: [named] }, analysis: { ...portrait.analysis, entities: [read] } }).passed).toBe(false)
+    // The review, 25 Nov: the Emir's brother was placed for the banker, 2 of 2.
+    ['Jassim bin Hamad Al Thani', 'Sheikh Jassim bin Hamad Al Thani', 'File:Jassim bin Hamad bin Khalifa Al Thani.jpg'],
+    ['Mohammed bin Rashid Al Maktoum', 'Mohammed bin Rashid Al Maktoum', 'Mohammed bin Rashid bin Mohammed Al Maktoum'],
+    ['Khalifa bin Hamad Al Thani', 'Khalifa bin Hamad Al Thani', 'Khalifa bin Hamad bin Khalifa Al Thani'],
+    ['Zayed bin Sultan Al Nahyan', 'Zayed bin Sultan Al Nahyan', 'Zayed bin Sultan bin Khalifa Al Nahyan'],
+    ['Sultan bin Mohammed Al Qasimi', 'Sheikh Sultan bin Mohammed Al Qasimi', 'Sheikh Sultan bin Mohammed bin Sultan Al Qasimi'],
+    ['Khalid bin Sultan Al Qasimi', 'Khalid bin Sultan Al Qasimi', 'Khalid bin Sultan bin Mohammed Al Qasimi'],
+    // The right name once and another's beside it is doubt too.
+    ['Jassim bin Hamad Al Thani', 'Jassim bin Hamad Al Thani', 'Jassim bin Hamad Al Thani . /wiki/Jassim_bin_Hamad_bin_Khalifa_Al_Thani'],
+    ['Jassim Al Thani', 'Jassim Al Thani', 'Jassim Al Thani . Jassim bin Hamad Al Thani'],
+    ['Donald Trump', 'Donald Trump', 'Donald Trump Jr . Donald Trump'],
+  ])('refuses %s, read as %s, from "%s"', (named, read, source) => {
+    expect(gateFor(named, [read], source).passed).toBe(false)
   })
 
   it.each([
-    ['Francis Halzen', ['Francis Halzen', 'INFN']], ['Rory McIlroy', ['Rory McIlroy', 'EUROPE 2025']], ['Anwar Ibrahim', ['Datuk Seri Anwar Ibrahim']],
-    ['Sultan bin Mohammed Al Qasimi', ['Sheikh Dr Sultan bin Muhammad Al Qasimi', 'Sharjah']], ['Mohamed bin Zayed Al Nahyan', ['UAE President Sheikh Mohamed bin Zayed bin Sultan Al Nahyan']],
-  ])('for %s, read as %s', (named, entities) => {
-    expect(evaluateCarouselSubjectGate({ ...portrait, requirement: { ...requirement, protectedEntities: [named], identityEntities: [named] }, analysis: { ...portrait.analysis, entities } }).passed).toBe(true)
+    ['Jassim bin Hamad Al Thani', 'Jassim bin Hamad bin Khalifa Al Thani'], ['Mohamed bin Zayed Al Nahyan', 'Mohamed bin Zayed bin Sultan Al Nahyan'],
+    ['Hamad bin Khalifa', 'Hamad bin Khalifa'], ['Abdullah bin Abdulaziz', 'Abdullah bin Abdulaziz'], ['Mohammed bin Saud', 'Mohammed bin Saud'], ['Saqr bin Mohammed', 'Saqr bin Mohammed'], ['Mohammed bin Rashid', 'Mohammed bin Rashid'],
+    ['Mohamad Fazli', 'Muhammad Fazli'], ['Muhammad Ali', 'Mohamed Ali'], ['Noor bin Ali', 'Noor binti Ali'], ['Anwar Ibrahim', 'Anwar bin Ibrahim'],
+    ['Donald Trump', 'Donald Trump Jr'], ['Mahathir Mohamad', 'Mukhriz Mahathir'], ['George Bush', 'George W Bush'], ['Sheikh Mohammed', 'Sheikh Mohamed'], ['Sheikh Mohammed', 'Sheikh Mohammed'],
+    ['Sultan Al Qasimi', 'Sultan bin Mohammed Al Qasimi'], ['Najib Razak', 'Mohd Najib bin Abdul Razak'], ['Director Khan', 'Salman Khan'],
+  ])('never for %s read as %s', (named, read) => {
+    expect(gateFor(named, [read], `${named} . ${read}`).passed).toBe(false)
+    expect(gateFor(named, [read], named).passed).toBe(false)
+  })
+
+  it.each([
+    [['Cristiano Ronaldo', 'MESSI 10']], [['Cristiano Ronaldo', 'MESSI']], [['Cristiano Ronaldo', 'Messi']], [['Cristiano Ronaldo', 'INFN']], [['Cristiano Ronaldo', 'Dubai Ruler Sheikh Mohammed']]
+  ])('another reading that could be a name: %j', (read) => {
+    expect(gateFor('Cristiano Ronaldo', read, 'Cristiano Ronaldo').passed).toBe(false)
+  })
+
+  it.each([
+    ['Francis Halzen', ['Francis Halzen', 'Europe 2025'], 'Francis Halzen'],
+    ['Anwar Ibrahim', ['Datuk Seri Anwar Ibrahim'], 'Anwar Ibrahim, Prime Minister'],
+    ['Sultan bin Mohammed Al Qasimi', ['Sheikh Dr Sultan bin Mohammed Al Qasimi', 'Sharjah'], 'Sharjah Ruler Sheikh Dr. Sultan bin Mohammed Al Qasimi'],
+    ['Mohamed bin Zayed Al Nahyan', ['Sheikh Mohamed bin Zayed Al Nahyan'], 'HH Sheikh Mohamed bin Zayed Al Nahyan'],
+  ])('for %s, read as %j', (named, read, source) => {
+    expect(gateFor(named, read, source).passed).toBe(true)
   })
 
   it('one of three people the slide names may stand alone, whatever share of them the frame shows', () => {
     const three = { ...requirement, protectedEntities: ['Sourav Ganguly', 'MS Dhoni'], identityEntities: ['Sourav Ganguly', 'MS Dhoni'] }
-    expect(evaluateCarouselSubjectGate({ ...portrait, requirement: three, analysis: { ...portrait.analysis, entities: ['Sourav Ganguly'] }, score: { entityMatch: 0.33, sameEvent: false, namedPortrait: true } }).passed).toBe(true)
+    const alone = { ...portrait, requirement: three, analysis: { ...portrait.analysis, entities: ['Sourav Ganguly'] }, score: { entityMatch: 0.33, sameEvent: false, namedPortrait: true }, portraitSource: { text: 'Sourav Ganguly', anotherOccasion: false } }
+    expect(evaluateCarouselSubjectGate(alone).passed).toBe(true)
+    expect(evaluateCarouselSubjectGate({ ...alone, analysis: { ...alone.analysis, entities: ['Sourav Ganguly', 'MS Dhoni'] } }).passed).toBe(false)
   })
 
   it('refuses another place or a contradiction first, and an event slide that names no person', () => {
     expect(evaluateCarouselSubjectGate({ ...portrait, score: { ...portrait.score, placeMismatch: true } }).reasonCodes).toEqual([PHOTO_SHOWS_WRONG_PLACE])
     expect(evaluateCarouselSubjectGate({ ...portrait, score: { ...portrait.score, contradictsSlide: true } }).reasonCodes).toEqual([PHOTO_CONTRADICTS_SLIDE])
     expect(evaluateCarouselSubjectGate({ ...portrait, requirement: { ...requirement, kind: 'specific_event', identityEntities: [], protectedEntities: [] } }).passed).toBe(false)
+  })
+
+  it.each([
+    ['Secretary Pete Hegseth meets with Emir Tamim at the Pentagon', 'The award was announced', true],
+    ['Kanye West at the 2009 Tribeca Film Festival', 'the tour opens', true],
+    ['Keith Urban 2020', 'the awards', true],
+    ['Sourav Ganguly (late 2010s)', 'on the tour', true],
+    ['Francis Halzen (2025)', 'the award', false],
+    ['Francis Halzen wins the award', 'the award', false],
+    ['Francis Halzen at the summit', 'the award', true],
+    ['Anwar Ibrahim, Prime Minister of Malaysia', 'during a visit', false],
+    ['Official portrait taken in March 2026', 'during a visit', false],
+  ])('"%s" on "%s": another occasion %s', (source, slide, other) => {
+    expect(sourceIsAnotherOccasion(source, slide, 2026)).toBe(other)
+  })
+
+  it('the research\'s own sentence about the person goes with the question, their role first', () => {
+    const [slide] = deriveCarouselSubjectRequirements({
+      articleTitle: 'qib results',
+      articleSummary: 'Sheikh Jassim bin Hamad Al Thani spoke on Monday. Sheikh Jassim bin Hamad Al Thani, chairman of QIB, received the award.',
+      slides: [{ position: 1, headline: 'qib wins', body: 'Sheikh Jassim bin Hamad Al Thani received the award.' }],
+      entityKinds: { 'jassim bin hamad al thani': 'person' },
+    })
+    expect(slide.personFacts).toEqual({ 'Jassim bin Hamad Al Thani': 'Sheikh Jassim bin Hamad Al Thani, chairman of QIB, received the award.' })
   })
 })

@@ -599,6 +599,7 @@ describe('every gate refuses with its own code', () => {
     ['undrawable_script', 'slide_script_not_drawn', 'in a script we can\'t draw properly'],
     // ENG-1893 — a still from the piece's own video on a slide naming a person, its face unconfirmed.
     ['source_video_frame_unconfirmed', 'source_video_frame_needs_check', 'check the photo before it publishes'],
+    ['named_person_portrait', 'portrait_not_event_photo', 'The photo is a portrait, not a photo of the event'],
     // ENG-2231 — an AI likeness of a real person no real photo was found for.
     ['ai_person_likeness', 'painted_person_needs_review', 'an AI-made image of a real person'],
     // ENG-2231 (closing-slide gap) — a picture note named someone nobody could confirm: the picture has no person.
@@ -689,7 +690,11 @@ describe('every gate refuses with its own code', () => {
     expect(rpcCalls).toHaveLength(0)
   })
 
-  it('ENG-1712 — a carousel a PERSON approved (they looked at the slides) is not held for the slide check again', async () => {
+  it.each([
+    ['painted_text_mismatch', 'painted_words_mismatch'],
+    // ENG-2385 — a portrait on an event slide.
+    ['named_person_portrait', 'portrait_not_event_photo'],
+  ])('ENG-1712 — a carousel a PERSON approved (they looked at the slides) is not held for %s again', async (code, held) => {
     vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
       ...CAROUSEL_OUTPUT,
       carousel_copy: {
@@ -700,7 +705,7 @@ describe('every gate refuses with its own code', () => {
             status: 'needs_review',
             renderedCount: 2,
             expectedCount: 2,
-            reasonCodes: ['ai_generated_whole_slide', 'painted_text_mismatch'],
+            reasonCodes: ['ai_generated_whole_slide', code],
             safeSummary: 'a painted slide needs a look',
           },
         },
@@ -711,7 +716,7 @@ describe('every gate refuses with its own code', () => {
       connection: { postforme_account_id: 'acct-1' },
       contentOutput: { review_status: 'approved', reviewed_by: 'user-reviewer' },
     }).client as never, input())
-    if (!person.ok) expect(person.refusal.code).not.toBe('painted_words_mismatch')
+    if (!person.ok) expect(person.refusal.code).not.toBe(held)
 
     // The plan's own stamp (no person) is still held.
     const stamp = await publishContentOutputHeadless(makeClient({
@@ -720,7 +725,7 @@ describe('every gate refuses with its own code', () => {
       contentOutput: { review_status: 'approved', reviewed_by: null },
     }).client as never, input())
     expect(stamp.ok).toBe(false)
-    if (!stamp.ok) expect(stamp.refusal.code).toBe('painted_words_mismatch')
+    if (!stamp.ok) expect(stamp.refusal.code).toBe(held)
   })
 
   it('ENG-1005 — two slide problems: the template slide is named first, never the shared stand-in for the other', async () => {

@@ -172,6 +172,8 @@ const CAVEAT_TEXT: Record<string, string> = {
   unverified_web_photo_admitted: 'Check it: the exact event, or who is in it, could not be confirmed.',
   // ENG-1893 — a still from the piece's own video on a slide naming a person, the face unconfirmed.
   source_video_frame_unconfirmed: 'Check the photo: it is a still from the video this piece was made from, the person the slide names could not be confirmed in it (or someone else is in the frame too), so it waits for a person to check it before it posts.',
+  // ENG-2385 — a portrait on a slide that mentions an event: held from posting on its own.
+  named_person_portrait: 'Check the photo: it is a portrait, not a photo of the event this slide mentions, so it waits for a person to check it before it posts.',
   depicts_unverified_person: 'Check it: the person in it is not one the story mentions.',
   exact_event_not_confirmed: 'Check it: it could not be confirmed to show this exact event.',
 }

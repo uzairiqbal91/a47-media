@@ -3765,6 +3765,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Check the photo: still from the piece\u2019s own video',
     detail: 'This slide names a person and shows a still from the video this piece was made from. The person could not be confirmed in the frame (someone else is in it too, or no face could be read), so the piece will not post on its own until a person checks the photo and approves it.',
   },
+  named_person_portrait: {
+    label: 'Portrait, not a photo of the event',
+    detail: 'This slide names a person and mentions an event, and no photo of that event was found. The photo is a portrait of the person, not a photo of the event, so the piece will not post on its own until a person checks it and approves it.',
+  },
   operator_supplied_photo: {
     label: 'Operator\u2019s own photo placed',
     detail: 'The operator attached this photo for the carousel and it was placed on the slide the matcher judged it suits. Nobody verified who or what is in it \u2014 check it is the right picture for this slide\u2019s claim, and that the client may publish it.',

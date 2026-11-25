@@ -201,6 +201,7 @@ import { MAX_CITED_SET_SIZE } from '@/lib/content/source-budget'
 import {
   assignWithPhotoDesk,
   slidesWithTheirOwnPhoto,
+  withPortraitsNobodyElseCanUse,
   mergeSameScene,
   PHOTO_DESK_SCENE_CHECK_TIMEOUT_MS,
   separateRepeatedScenes,
@@ -1336,7 +1337,8 @@ export function relaxGateForPhotoPolicy(params: {
   sameAs?: Map<string, string>
 }): CarouselImageAssignment[] {
   const candidateById = new Map(params.candidates.map((candidate) => [candidate.id, candidate]))
-  return assignCarouselImages(params.slides, params.candidates, eligibleScoresForPhotoPolicy(params), PHOTO_POLICY_MIN_SCORE, params.sameAs)
+  const groupOf = (candidateId: string) => params.sameAs?.get(candidateId) ?? candidateId
+  return assignCarouselImages(params.slides, params.candidates, withPortraitsNobodyElseCanUse(eligibleScoresForPhotoPolicy(params), groupOf), PHOTO_POLICY_MIN_SCORE, params.sameAs)
     .map((assignment) => ({ ...assignment, candidate: candidateById.get(assignment.candidateId) ?? assignment.candidate }))
 }
 
@@ -3267,13 +3269,14 @@ export async function loadHtmlCarouselContext(
     // they nor a copy of them (same address, same page unmeasured, or dHash) is placed again.
     const taken = takenPhotoCandidates(params.candidates, params.measurements, params.operatorAssignments)
     const free = (candidateId: string) => !candidateId.startsWith(OPERATOR_PHOTO_ID_PREFIX) && !taken.has(candidateId)
-    const eligible = eligibleScoresForPhotoPolicy({
+    const groups = photoGroupsOf(params.candidates, params.measurements)
+    const eligible = withPortraitsNobodyElseCanUse(eligibleScoresForPhotoPolicy({
       match: params.match,
       slides: matchSlides,
       candidates: params.candidates,
       requirements: subjectRequirements,
       policy: photoPolicy,
-    })
+    }), (candidateId) => groups.get(candidateId) ?? candidateId)
     const deskAssignment = assignWithPhotoDesk({
       slides: matchSlides.filter((slide) => deskPositions.has(slide.position) && !operatorTaken.has(slide.position)),
       candidates: params.candidates.filter((candidate) => free(candidate.id)),
@@ -3581,13 +3584,13 @@ export async function loadHtmlCarouselContext(
       const panels = deskWindows.get(position)?.spotCount ?? 0
       if (panels > 1) extraPanelTrace.set(position, { want: 0, chosen: [], skipped: [], panels, main_asset: realAssetsByPosition.get(position)?.asset.assetType ?? 'none' })
     }
-    const extraEligible = eligibleScoresForPhotoPolicy({
+    const extraEligible = withPortraitsNobodyElseCanUse(eligibleScoresForPhotoPolicy({
       match: imageMatch,
       slides: matchSlides,
       candidates: realImageCandidates,
       requirements: subjectRequirements,
       policy: photoPolicy,
-    })
+    }), (candidateId) => photoGroups.get(candidateId) ?? candidateId)
     const extraPicks = pickExtraPanelPhotos({
       assignments: assignments.filter((assignment) => realAssetsByPosition.has(assignment.slidePosition)),
       extraCount: (position) => (deskPositions.has(position) && realAssetsByPosition.get(position)?.asset.assetType === 'real_photo'

@@ -146,6 +146,11 @@ export const HELD_REASON_COPY: Record<HeldReason, HeldReasonCopy> = {
     note: 'one slide\'s still from the video could not be confirmed to show the person it names — check the photo before it goes out',
     phrase: 'a still from the video could not be confirmed to show the person its slide names',
   },
+  [HELD_REASONS.portraitNotEventPhoto]: {
+    card: 'Made, but held for you: the photo on one slide is a portrait, not a photo of the event. Check it suits the slide before it goes out.',
+    note: 'the photo on one slide is a portrait, not a photo of the event — check it before it goes out',
+    phrase: 'a slide\'s photo was a portrait, not a photo of the event',
+  },
   [HELD_REASONS.paintedPictureRepeated]: {
     card: 'Made, but held for you: two slides show the same picture. Have a look before it goes out.',
     note: 'two slides show the same picture — have a look before it goes out',

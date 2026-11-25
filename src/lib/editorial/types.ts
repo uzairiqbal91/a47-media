@@ -502,6 +502,8 @@ export const HELD_REASONS = {
    * could not be confirmed (another person in the frame, or no name read): a person checks it first.
    */
   sourceVideoFrameNeedsCheck: 'source_video_frame_needs_check',
+  /** ENG-2385 — a slide that mentions an event shows a portrait of its person, not a photo of that event: a person checks it. */
+  portraitNotEventPhoto: 'portrait_not_event_photo',
   /**
    * ENG-893. The client's own copy (their storytelling / opinion draft) makes a claim no source
    * supports. It is kept, and flagged on the slide; the routine never approves or publishes it on its
@@ -600,6 +602,7 @@ export const PUBLISH_REVIEW_HOLDS = [
   HELD_REASONS.slideWordsHardToRead,
   HELD_REASONS.slideScriptNotDrawn,
   HELD_REASONS.sourceVideoFrameNeedsCheck,
+  HELD_REASONS.portraitNotEventPhoto,
   HELD_REASONS.inventedNumbers,
   HELD_REASONS.lessonReview,
 ] as const

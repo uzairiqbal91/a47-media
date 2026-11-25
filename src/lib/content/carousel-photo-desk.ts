@@ -16,8 +16,9 @@ import {
   identityNames,
   QUOTED_SPEAKER_AT_THIS_MOMENT,
   SOURCE_VIDEO_FRAME_UNCONFIRMED,
+  pageNamesPerson,
+  readsAsPerson,
   textNamesPerson,
-  textNamesShortForm,
   type CarouselSubjectRequirement,
 } from '@/lib/content/carousel-subject-requirement'
 import { fitPhotoToWindow, PHOTO_MAX_UPSCALE } from '@/lib/content/carousel-photo-window'
@@ -351,9 +352,10 @@ export function rightPersonCheck(params: {
   const detected = identityNames(params.analysis?.entities ?? [], params.requirement.entityKinds)
   const showsPeople = params.analysis ? (params.analysis.depictsIdentifiablePeople || detected.length > 0) : true
   if (!showsPeople) return { pass: true, code: 'faceless_related_image' }
-  const named = people.filter((person) => pageTextNames(params.pageText, person) || textNamesShortForm(params.pageText, params.requirement?.shortForms?.[person], person))
+  const requirement = params.requirement
+  const named = people.filter((person) => pageNamesPerson(requirement, person, params.pageText))
   if (named.length === 0) return { pass: false, code: 'page_text_does_not_name_person' }
-  const matcherAgrees = named.some((person) => entityNamesAlign(person, detected))
+  const matcherAgrees = named.some((person) => readsAsPerson(requirement, person, detected))
     && (params.namedPersonPortrait === true || params.entityMatch >= MIN_PERSON_IDENTITY_ENTITY_MATCH)
   if (matcherAgrees) return { pass: true, code: 'page_text_and_matcher_agree' }
   if (params.quotedSpeakerAtThisMoment) return { pass: true, code: QUOTED_SPEAKER_AT_THIS_MOMENT }
@@ -891,6 +893,16 @@ export function assignWithPhotoDesk(params: {
     })
   }
   return { assignments, verdicts, duplicates, samePhoto, penalised, records }
+}
+
+/**
+ * ENG-2385 — the pairs that may be dealt, portraits last of all: a portrait in place of an event's photo may use only a
+ * photo (or a copy of one) that no other slide could take, so no slide of either assignment ever loses a photo to it.
+ */
+export function withPortraitsNobodyElseCanUse<S extends { candidateId: string; reasonCodes: string[] }>(eligible: S[], groupOf: (candidateId: string) => string): S[] {
+  const isPortrait = (score: S) => score.reasonCodes.includes(NAMED_PERSON_PORTRAIT)
+  const wanted = new Set(eligible.filter((score) => !isPortrait(score)).map((score) => groupOf(score.candidateId)))
+  return eligible.filter((score) => !isPortrait(score) || !wanted.has(groupOf(score.candidateId)))
 }
 
 /**

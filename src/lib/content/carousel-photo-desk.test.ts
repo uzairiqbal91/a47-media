@@ -24,6 +24,7 @@ import {
   type FindPhotoRepeats,
   pickExtraPanelPhotos,
   slidesWithTheirOwnPhoto,
+  withPortraitsNobodyElseCanUse,
   placedPhotoOutlet,
   placedPhotoRecord,
 } from '@/lib/content/carousel-photo-desk'
@@ -206,6 +207,14 @@ describe('ENG-891 — right person', () => {
       .toEqual({ pass: false, code: 'page_text_does_not_name_person' })
     expect(rightPersonCheck({ requirement: named, analysis: { entities: ['Hamdan bin Mohammed'], depictsIdentifiablePeople: true }, entityMatch: 1, pageText: 'Sheikh Mohammed bin Rashid', namedPersonPortrait: true }))
       .toEqual({ pass: false, code: 'matcher_does_not_confirm_person' })
+  })
+
+  it('ENG-2385 — a portrait uses only a photo, or a copy of one, that no other slide could take', () => {
+    const pair = (slidePosition: number, candidateId: string, portrait = false) => ({ slidePosition, candidateId, reasonCodes: portrait ? ['named_person_portrait'] : [] })
+    // Slide 5 is no desk slide: its photo is dealt after the desk's, so the desk may never take it for a portrait.
+    const eligible = [pair(1, 'face', true), pair(5, 'face'), pair(2, 'face-2', true), pair(2, 'copy-of-place', true), pair(5, 'place')]
+    const groups = new Map([['copy-of-place', 'place']])
+    expect(withPortraitsNobodyElseCanUse(eligible, (id) => groups.get(id) ?? id)).toEqual([pair(5, 'face'), pair(2, 'face-2', true), pair(5, 'place')])
   })
 
   it('ENG-2385 — a slide that has only a portrait is still searched for its event\'s photo', () => {
