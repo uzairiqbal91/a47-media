@@ -1,6 +1,7 @@
 import type { createServiceClient } from '@/lib/supabase/server'
 import { STORAGE_BUCKET } from '@/lib/ai/ai-image-models'
 import { IMAGE_SIGNED_TTL_SECONDS, studioSignedResponseUrl } from '@/lib/storage/studio-signed-playback'
+import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
 
 type ServiceClient = Awaited<ReturnType<typeof createServiceClient>>
 
@@ -51,13 +52,14 @@ export async function replayImageSubmit(
   const byId = new Map(rows.map((row) => [row.id, row]))
   return Promise.all(ids.flatMap((id) => {
     const row = byId.get(id)
-    return row ? [replayedImage(client, row)] : []
+    return row ? [replayedImage(client, publisherId, row)] : []
   }))
 }
 
-async function replayedImage(client: ServiceClient, row: ImageRow): Promise<ReplayedImage> {
+async function replayedImage(client: ServiceClient, publisherId: string, row: ImageRow): Promise<ReplayedImage> {
   if (row.status === 'completed') {
-    if (!row.storage_path) return { id: row.id, status: 'completed', image_url: row.image_url }
+    // ENG-2367: only a file of the caller's own is signed.
+    if (!row.storage_path || !ownedStoragePath(publisherId, row.storage_path)) return { id: row.id, status: 'completed', image_url: row.image_url }
     try {
       return {
         id: row.id,

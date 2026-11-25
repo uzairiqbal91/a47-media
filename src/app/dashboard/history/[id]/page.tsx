@@ -3,6 +3,7 @@ import { redirect, notFound } from 'next/navigation'
 import Link from 'next/link'
 import { FinalContentVersionedDisplay } from '@/components/history/FinalContentVersionedDisplay'
 import { signDisplayLinks } from '@/lib/storage/sign-display-links'
+import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
 
 interface PageProps {
   params: Promise<{ id: string }>
@@ -74,7 +75,8 @@ export default async function HistoryDetailPage({ params }: PageProps) {
   const serviceClient = await createServiceClient()
   const signedContentVersions = await Promise.all((rawContentVersions || []).map(async (version) => {
     let audioFile = version.audio_file || null
-    if (audioFile?.storage_path && hasAudioFiles) {
+    // ENG-2367: the row is its owner's to edit, so only their own file is signed.
+    if (ownedStoragePath(user.id, audioFile?.storage_path) && hasAudioFiles) {
       const { data: signedUrlData } = await serviceClient.storage
         .from('audio-files')
         .createSignedUrl(audioFile.storage_path, 3600)

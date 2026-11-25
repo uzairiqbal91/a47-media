@@ -39,6 +39,7 @@ import {
   type Submission,
 } from '@/lib/studio/models'
 import { recordVideoGenerationCost } from '@/lib/costs/video-cost'
+import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
 
 const HIGGSFIELD_RATIOS = ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'] as const
 const MAX_VIDEO_BYTES = 100 * 1024 * 1024
@@ -136,16 +137,8 @@ function ownedStudioObject(url: string, publisherId: string): { bucket: string; 
   const { bucket, path } = parseSupabaseVideoUrl(url)
   if (bucket !== AI_VIDEO_BUCKET && bucket !== AI_IMAGE_BUCKET) return null
   if (!path || path === url) return null
-  let decoded: string
-  try {
-    decoded = path.split('/').map((segment) => decodeURIComponent(segment)).join('/')
-  } catch {
-    return null
-  }
-  const segments = decoded.split('/').filter(Boolean)
-  if (segments.length < 2 || segments[0] !== publisherId) return null
-  if (segments.some((segment) => segment === '.' || segment === '..')) return null
-  return { bucket, path: segments.join('/') }
+  const own = ownedStoragePath(publisherId, path)
+  return own && own.includes('/') ? { bucket, path: own } : null
 }
 
 function contentTypeForPath(path: string): string | null {

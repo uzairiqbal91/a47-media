@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import type { PodcastEpisode } from '@/types/podcast'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
+import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
 
 /**
  * GET /api/podcasts/:id
@@ -55,7 +56,8 @@ export async function GET(
     }
 
     let audioUrl: string | undefined
-    if (episode.status === 'completed' && episode.storage_path) {
+    // ENG-2367: the row is its owner's to edit, so only a file in their own folder is signed or removed.
+    if (episode.status === 'completed' && ownedStoragePath(user.id, episode.storage_path)) {
       const serviceClient = await createServiceClient()
       const { data: signedUrlData } = await serviceClient.storage
         .from('audio-files')
@@ -106,7 +108,7 @@ export async function DELETE(
       return NextResponse.json({ error: 'Episode not found' }, { status: 404 })
     }
 
-    if (episode.storage_path) {
+    if (ownedStoragePath(user.id, episode.storage_path)) {
       const serviceClient = await createServiceClient()
       await serviceClient.storage.from('audio-files').remove([episode.storage_path])
     }

@@ -10,6 +10,7 @@
  */
 
 import { STORAGE_BUCKET as AI_IMAGE_BUCKET } from '@/lib/ai/ai-image-models'
+import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
 
 const MAX_PATH_DECODE_PASSES = 10
 
@@ -84,7 +85,7 @@ export function isOwnAiImageReferenceUrl(url: string, userId: string): boolean {
   if (!storagePrefix) return false
 
   const objectPath = decodedPath.slice(storagePrefix.length)
-  return objectPath.startsWith(`${userId}/`) && objectPath.length > userId.length + 1
+  return ownedStoragePath(userId, objectPath) !== null
 }
 
 /** Where the user's own AI-video uploads live: public or signed `ai_videos/<uid>/uploads/`. */
@@ -140,7 +141,7 @@ export function ownAiVideoStoragePath(url: string, userId: string): string | nul
   if (!bucketPrefix) return null
   const ownerPrefix = `${bucketPrefix}${userId}/uploads/`
   return decodedPath.startsWith(ownerPrefix) && decodedPath.length > ownerPrefix.length && !decodedPath.endsWith('/')
-    ? decodedPath.slice(bucketPrefix.length)
+    ? ownedStoragePath(userId, decodedPath.slice(bucketPrefix.length))
     : null
 }
 
@@ -170,7 +171,6 @@ export function ownAiImageStoragePath(url: string, userId: string): string | nul
       : null
   if (!bucketPrefix) return null
   const objectPath = decodedPath.slice(bucketPrefix.length)
-  return objectPath.startsWith(`${userId}/`) && objectPath.length > userId.length + 1
-    ? objectPath
-    : null
+  // ENG-2367: decoded until nothing changes. One decode left `%2e%2e`, which a storage URL folds into `..`.
+  return ownedStoragePath(userId, objectPath)
 }

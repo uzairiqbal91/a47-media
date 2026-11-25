@@ -38,6 +38,7 @@ import {
   withStudioVideoPlayback,
 } from '@/lib/storage/studio-signed-playback'
 import sharp from 'sharp'
+import { namesForeignObject } from '@/lib/storage/owned-media-url'
 
 type ServiceClient = Awaited<ReturnType<typeof createServiceClient>>
 
@@ -95,7 +96,8 @@ function galleryFingerprint(type: MediaType | 'all'): string {
   return mediaLibraryFingerprint(type, true)
 }
 
-async function displayUrl(url: string): Promise<string> {
+async function displayUrl(url: string, ownerId: string): Promise<string> {
+  if (namesForeignObject(url, ownerId)) return url
   try {
     return await studioUrlForVendorFetch(url)
   } catch {
@@ -270,7 +272,7 @@ function copyHold(item: MediaLibraryItem): string {
   return item.errorMessage === SOURCE_EXPIRED ? LINK_SOURCE_EXPIRED : LINK_COPY_FAILED
 }
 
-async function readyText(items: MediaLibraryItem[]): Promise<string> {
+async function readyText(publisherId: string, items: MediaLibraryItem[]): Promise<string> {
   const files: { type: string; id: string; url: string }[] = []
   const holds: string[] = []
   for (const item of items) {
@@ -280,7 +282,7 @@ async function readyText(items: MediaLibraryItem[]): Promise<string> {
       if (!holds.includes(hold)) holds.push(hold)
       continue
     }
-    files.push({ type: item.type, id: item.id, url: await displayUrl(item.mediaUrl) })
+    files.push({ type: item.type, id: item.id, url: await displayUrl(item.mediaUrl, publisherId) })
   }
   const processing = processingCount(items)
   if (files.length === 0) {
@@ -354,7 +356,7 @@ export async function loadGalleryPage(
   )
   return fitGalleryResult({
     kind: 'ok',
-    text: await readyText(result.data.items),
+    text: await readyText(publisherId, result.data.items),
     structuredContent: {
       items: result.data.items.map(structuredItem),
       nextCursor: result.data.nextCursor,
@@ -475,7 +477,7 @@ export async function refreshGalleryUrls(
   }
   return {
     kind: 'ok',
-    text: await readyText(items),
+    text: await readyText(publisherId, items),
     structuredContent: { items: items.map(structuredItem), nextCursor: null },
     media: { items: media },
   }

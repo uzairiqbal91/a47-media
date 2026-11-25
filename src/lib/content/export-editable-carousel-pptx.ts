@@ -15,6 +15,7 @@ import {
   seedreamCanvaExportFontSize,
   SEEDREAM_LAYER_ASSET_SCHEME,
 } from './seedream-canva-manifest'
+import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
 
 const PAGE_WIDTH_IN = 8
 
@@ -162,8 +163,7 @@ export function createSafeCarouselAssetResolver(options: {
 }
 
 function validWorkspaceStoragePath(path: string, workspaceId: string): boolean {
-  if (!path.startsWith(`${workspaceId}/`) || path.includes('\\') || path.includes('\0')) return false
-  return path.split('/').every((segment) => segment.length > 0 && segment !== '.' && segment !== '..')
+  return ownedStoragePath(workspaceId, path) !== null && path.startsWith(`${workspaceId}/`)
 }
 
 /**

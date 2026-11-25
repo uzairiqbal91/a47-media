@@ -50,6 +50,7 @@ import {
   isDocumentAttachmentPath,
   isVideoAttachmentPath,
 } from './storage-buckets'
+import { plainStoragePath } from '@/lib/storage/owned-storage-path'
 
 /**
  * The bucket names live in a leaf module (see its header): this file imports `node:crypto`
@@ -172,7 +173,9 @@ export function normalizeOwnStorageReference(
   // A reference is always `{workspaceId}/{file…}` — at least two real segments, no traversal.
   if (segments.length < 2) return null
   if (segments.some((s) => s === '.' || s === '..')) return null
-  return { bucket, path: segments.join('/') }
+  // ENG-2367: one decode can leave `%2e%2e`, which a storage URL folds into `..`.
+  const plain = plainStoragePath(segments.join('/'))
+  return plain ? { bucket, path: plain } : null
 }
 
 /**

@@ -8,6 +8,7 @@ import { STORAGE_BUCKET as AI_IMAGE_BUCKET } from '@/lib/ai/ai-image-models'
 import type { OpenRouterTextPart } from '@/lib/ai/openrouter'
 import { parseSupabaseVideoUrl } from '@/lib/storage/parseSupabaseVideoUrl'
 import { AI_VIDEO_BUCKET } from '@/lib/storage/studio-signed-playback'
+import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
 
 const MAX_IMAGES = 4
 const MAX_VIDEOS = 2
@@ -57,7 +58,7 @@ export function ownedStudioPreview(
   const { bucket, path } = parseSupabaseVideoUrl(url)
   if (!path || path === url || path.includes('..') || path.includes('//') || path.includes('\\')) return null
   if (bucket !== AI_IMAGE_BUCKET && bucket !== AI_VIDEO_BUCKET) return null
-  if (path.split('/')[0] !== userId) return null
+  if (!ownedStoragePath(userId, path)) return null
   return { bucket, path }
 }
 

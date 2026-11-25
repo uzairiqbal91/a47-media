@@ -384,11 +384,13 @@ describe('loadClientCalendar', () => {
             data: [
               output({ id: 'out-1', run_id: 'r', generated_image_urls: [pub('A47', 'CarouselVariants/r/v/slide-1.png')] }),
               output({ id: 'out-2', run_id: 'r', generated_image_urls: [], hero_image: { status: 'completed', image_url: pub('hero-images', 'r/hero-v1.png') } }),
-              output({ id: 'out-3', generated_image_urls: [], content_kind: 'clip_reel', content_thumbnail_url: pub('ai_videos', 'u/poster.jpg') }),
+              output({ id: 'out-3', run_id: 'r', generated_image_urls: [], content_kind: 'clip_reel', content_thumbnail_url: pub('ai_videos', 'u/poster.jpg') }),
             ],
             error: null,
           }
         }
+        // ENG-2367: the poster is signed only from its maker's folder.
+        if (query.table === 'runs') return { data: [{ id: 'r', publisher_id: 'u' }], error: null }
         return { data: [], error: null }
       })
       Object.assign(client, {

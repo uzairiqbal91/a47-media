@@ -23,6 +23,7 @@ import {
   providerLinkExpired,
   type PostMediaRender,
 } from '@/lib/mcp/post-it-policy'
+import { isForeignPieceLink } from '@/lib/storage/owned-media-url'
 
 export type PreparedMedia =
   | { ok: true; displayUrls: string[]; canonicalUrls: string[]; notes: string[] }
@@ -121,6 +122,24 @@ async function contentFinish(
   }
 }
 
+/** Who made the piece: its run's publisher, whose folder its Studio files must be in. */
+async function pieceMaker(service: SupabaseClient, outputId: string): Promise<string | null> {
+  const piece = await service.from('content_outputs').select('run_id').eq('id', outputId).maybeSingle()
+  if (piece.error) throw new Error(piece.error.message)
+  const runId = (piece.data as { run_id?: string | null } | null)?.run_id
+  if (!runId) return null
+  const run = await service.from('runs').select('publisher_id').eq('id', runId).maybeSingle()
+  if (run.error) throw new Error(run.error.message)
+  return (run.data as { publisher_id?: string | null } | null)?.publisher_id ?? null
+}
+
+/** ENG-2367: a piece's row is its maker's to edit, and the links below are signed, so a Studio file must be the maker's. */
+async function namesAnotherPersonsFile(service: SupabaseClient, post: ReadyPost, urls: readonly string[]): Promise<boolean> {
+  if (post.kind !== 'content_output' || !urls.some((url) => isForeignPieceLink(url, null, post.id))) return false
+  const maker = await pieceMaker(service, post.id)
+  return urls.some((url) => isForeignPieceLink(url, maker, post.id))
+}
+
 export async function preparePostMedia(
   service: SupabaseClient,
   post: ReadyPost,
@@ -135,6 +154,7 @@ export async function preparePostMedia(
   })
   if (block === 'making') return { ok: false, message: POST_IT_MEDIA_MAKING }
   if (block === 'gone' || slides.urls.length === 0) return { ok: false, message: POST_IT_MEDIA_GONE }
+  if (await namesAnotherPersonsFile(service, post, slides.urls)) return { ok: false, message: POST_IT_MEDIA_GONE }
   const displayUrls: string[] = []
   const canonicalUrls: string[] = []
   for (const url of slides.urls) {

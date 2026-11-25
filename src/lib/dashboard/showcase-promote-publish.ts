@@ -13,6 +13,7 @@ import {
 import { suggestShowcaseTitle, showcaseStorageObjectPath } from '@/lib/dashboard/showcase-intake'
 import { callOpenRouter } from '@/lib/ai/openrouter'
 import { PROMPT_ENHANCER_MODEL } from '@/lib/ai/text-models'
+import { foreignObjectIn, namesForeignObject } from '@/lib/storage/owned-media-url'
 
 /**
  * The burn-and-publish half of "Put into Showcase" (ENG-1350).
@@ -219,6 +220,8 @@ export async function promoteShowcaseInline(
 
     if (genError || !gen) throw new Error('Video generation not found')
     if (gen.status !== 'completed' || !gen.video_url) throw new Error('Video generation is not completed')
+    // ENG-2367: `video_url` and `options` are their maker's to edit; publishing must never put out somebody else's private file.
+    if (namesForeignObject(gen.video_url, gen.publisher_id) || foreignObjectIn(gen.options, gen.publisher_id)) throw new Error('A file of this video is not in its maker\'s folder')
 
     modelKey = input.modelKey || gen.model || 'seedance-2-5'
     prompt = (input.prompt?.trim() || gen.prompt || '').trim()
