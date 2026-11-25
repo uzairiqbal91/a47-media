@@ -448,6 +448,8 @@ const ROUTINE_SLIDE_REVIEW_HOLDS: ReadonlyArray<{
   { qaCode: 'cover_words_hard_to_read', hold: HELD_REASONS.coverWordsHardToRead, carouselOnly: true, message: 'Some words on the cover are hard to read against the picture behind them — have a look before it publishes.' },
   // ENG-2036 — the same on another painted slide, still so after its one repaint.
   { qaCode: 'slide_words_hard_to_read', hold: HELD_REASONS.slideWordsHardToRead, carouselOnly: true, message: 'Some words on one slide are hard to read against the picture behind them — have a look before it publishes.' },
+  // ENG-2376 — the stamped logo covers words of the copy, every corner tried.
+  { qaCode: 'logo_over_words', hold: HELD_REASONS.logoOverWords, carouselOnly: true, message: 'The logo covers some words on one slide, and no corner was free to move it to — have a look before it publishes.' },
   { qaCode: 'painted_text_mismatch', hold: HELD_REASONS.paintedWordsMismatch, carouselOnly: true, message: 'The words painted on one slide do not match its copy — have a look before it publishes.' },
   { qaCode: 'style_text_only_slide', hold: HELD_REASONS.textOnlySlideNeedsReview, carouselOnly: true, message: 'One slide came out as text only where the style shows a picture — have a look before it publishes.' },
   // ENG-2229 — a deck-layout slide that should have had a picture got none (no photo, and none could be drawn).

@@ -663,7 +663,7 @@ function readAsDigitGroups(word: string, read: Set<string>): boolean {
 export const UNREAD_COPY_RUN_MIN_WORDS = 3
 
 /** Copy words split the way OCR splits them: hyphens and slashes split both sides. */
-const copyTokensOf = (text: string) => text.split(/[\s\-‐-―/]+/u).map(normalizeToken).filter(Boolean)
+export const copyTokensOf = (text: string) => text.split(/[\s\-‐-―/]+/u).map(normalizeToken).filter(Boolean)
 
 /** How many times each OCR token was read, two adjacent tokens also counting as one ("LIGHT-" "VEHICLE"). */
 function readCounts(paintedTokens: string[]): Map<string, number> {
@@ -724,6 +724,22 @@ export function copyWordsUnread(
     if (run.length >= minRun) return run
   }
   return []
+}
+
+/** ENG-2376 — a copy word shorter than this ("on", "a") never decides: the picture's texture can read as one. */
+export const COPY_WORD_MIN_LETTERS = 3
+
+/** ENG-2376 — the copy's words OCR read fewer times than the copy says them, as comparison tokens. PURE. */
+export function copyTokensUnread(paintedWords: readonly string[], copyLines: readonly string[]): Set<string> {
+  const left = readCounts(paintedWords.flatMap(copyTokensOf))
+  const unread = new Set<string>()
+  for (const token of copyLines.flatMap(copyTokensOf)) {
+    if (token.length < COPY_WORD_MIN_LETTERS) continue
+    const times = left.get(token) ?? 0
+    if (times > 0) left.set(token, times - 1)
+    else unread.add(token)
+  }
+  return unread
 }
 
 /**

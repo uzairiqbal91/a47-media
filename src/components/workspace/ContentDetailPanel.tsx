@@ -3962,6 +3962,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Cover words hard to read',
     detail: 'Some of the cover\'s words sit on a part of the picture almost the same colour as the letters (a dark headline over a dark part of the photo), and they measured too faint to read on a phone. Retry the cover, or approve knowingly.',
   },
+  logo_over_words: {
+    label: 'Logo covers words',
+    detail: 'The logo sits on some of this slide\'s words, and every corner it could move to has words too. Retry the slide, or approve knowingly.',
+  },
   slide_words_hard_to_read: {
     label: 'Words hard to read',
     detail: 'Some of this slide\'s words sit on a part of the picture almost the same colour as the letters (a dark line over a dark part of the photo), and they measured too faint to read on a phone. It is repainted once when there is time; this one still does not read. Retry the slide, or approve knowingly.',
