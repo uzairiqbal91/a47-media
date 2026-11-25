@@ -107,6 +107,7 @@ function makeClient(opts: {
         state.filters[`not:${col}`] = [op, val]
         return b
       }
+      b.or = () => b
       b.filter = (col: string, op: string, val: unknown) => {
         state.filters[`filter:${col}`] = [op, val]
         return b
