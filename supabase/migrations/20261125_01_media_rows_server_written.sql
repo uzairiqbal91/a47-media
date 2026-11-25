@@ -37,8 +37,9 @@ BEGIN;
 SET LOCAL lock_timeout = '3s';
 
 -- A table-level REVOKE also removes any column-level grant of the same kind.
-REVOKE INSERT, UPDATE ON TABLE public.ai_video_generations FROM PUBLIC, anon, authenticated;
-REVOKE INSERT, UPDATE ON TABLE public.ai_image_generations FROM PUBLIC, anon, authenticated;
+-- TRIGGER and REFERENCES go too: no user role needs either on these tables.
+REVOKE INSERT, UPDATE, TRIGGER, REFERENCES ON TABLE public.ai_video_generations FROM PUBLIC, anon, authenticated;
+REVOKE INSERT, UPDATE, TRIGGER, REFERENCES ON TABLE public.ai_image_generations FROM PUBLIC, anon, authenticated;
 
 GRANT UPDATE (deleted_at, reference_image_url) ON TABLE public.ai_image_generations TO authenticated;
 

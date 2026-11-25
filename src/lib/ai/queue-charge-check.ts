@@ -6,7 +6,8 @@
  * charge. The one free path is an A47-paid ad remake (ENG-2321): cost 0, with its price on the claim.
  * A row with neither is not failed or refunded, because what it is cannot be known here. It is marked,
  * left pending out of the queue, and staff are alerted. A read that fails decides nothing: the rows wait
- * for the next run. To send a held row anyway, remove `chargeHeldAt` from its options after a charge exists.
+ * for the next run, and staff are alerted if it lasts. Staff exits for a held row:
+ * docs/engineering/runbooks/held-video-missing-charge.md.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 
@@ -14,11 +15,22 @@ import { A47_PAID_CENTS } from '@/lib/ads/a47-pays-remake'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 
 const CHARGE_HELD_OPTION = 'chargeHeldAt'
+/**
+ * `claim_seedance_face_slot` counts every pending Seedance row with a portrait in `referenceFaceScans`, for
+ * everyone. A held row keeps its scans under this name, so it waits without taking one of those places.
+ */
+const FACE_SCANS_OPTION = 'referenceFaceScans'
+const HELD_FACE_SCANS_OPTION = 'heldFaceScans'
 
 /** PostgREST column for `.is(column, null)`: keeps held rows out of the queue window. */
 export const CHARGE_HELD_FILTER_COLUMN = `options->>${CHARGE_HELD_OPTION}`
 
 export const QUEUE_CHARGE_MISSING_KIND = 'video_charge_missing'
+export const QUEUE_LEDGER_UNREADABLE_KIND = 'video_queue_ledger_unreadable'
+
+/** The queue runs every minute; one alert per process in this time. The first email waits for three. */
+const LEDGER_ALERT_EVERY_MS = 5 * 60 * 1000
+let lastLedgerAlertAt = 0
 
 type QueuedRow = {
   id: string
@@ -99,9 +111,16 @@ async function holdRow(client: SupabaseClient, row: QueuedRow): Promise<void> {
     console.error(`[queue-charge] could not read ${row.id} to hold it:`, readError?.message ?? 'no row')
     return
   }
+  const { [FACE_SCANS_OPTION]: faceScans, ...options } = optionsOf(current.options)
   const { data: held, error } = await client
     .from('ai_video_generations')
-    .update({ options: { ...optionsOf(current.options), [CHARGE_HELD_OPTION]: new Date().toISOString() } })
+    .update({
+      options: {
+        ...options,
+        ...(faceScans !== undefined ? { [HELD_FACE_SCANS_OPTION]: faceScans } : {}),
+        [CHARGE_HELD_OPTION]: new Date().toISOString(),
+      },
+    })
     .eq('id', row.id)
     .eq('status', 'pending')
     .is('external_task_id', null)
@@ -118,11 +137,26 @@ async function holdRow(client: SupabaseClient, row: QueuedRow): Promise<void> {
     dedupeKey: row.id,
     message: 'A queued video has no recorded charge. It was held, not made, failed or refunded.',
     context: {
+      runbook: 'docs/engineering/runbooks/held-video-missing-charge.md',
       table: 'ai_video_generations',
       publisherId: row.publisher_id,
       mediaRequestId: row.media_request_id ?? null,
       creditCost: row.credit_cost,
     },
+  })
+}
+
+/** The queue sends nothing while this lasts, so staff must hear of it; a single blip only logs and bumps. */
+async function reportLedgerUnreadable(client: SupabaseClient, waiting: number): Promise<void> {
+  console.error(`[queue-charge] ledger could not be read; ${waiting} queued videos wait for the next run`)
+  const now = Date.now()
+  if (now - lastLedgerAlertAt < LEDGER_ALERT_EVERY_MS) return
+  lastLedgerAlertAt = now
+  await reportOpsAlert(client, {
+    kind: QUEUE_LEDGER_UNREADABLE_KIND,
+    dedupeKey: 'video_queue',
+    message: 'The video queue cannot read the charge ledger, so no queued video is being sent.',
+    context: { waiting },
   })
 }
 
@@ -136,7 +170,7 @@ export async function admitChargedRows<Row extends QueuedRow>(client: SupabaseCl
     console.error('[queue-charge] ledger read threw:', error instanceof Error ? error.message : error)
   }
   if (!charged) {
-    console.error(`[queue-charge] ledger could not be read; ${rows.length} queued videos wait for the next run`)
+    await reportLedgerUnreadable(client, rows.length)
     return []
   }
   const admitted: Row[] = []

@@ -75,6 +75,16 @@ describe.each(Object.keys(LOCKED) as Table[])('%s is written by the server only'
     expect(await write(owner, `UPDATE ${table} SET status = 'failed' WHERE id = $1`, [id], 'service_role')).toEqual({ rows: 1, code: null })
   })
 
+  it('leaves user roles no write privilege but DELETE', async () => {
+    const { rows } = await asAdmin((db) => db.query<{ role: string; privilege: string }>(
+      `SELECT r AS role, p AS privilege FROM unnest(ARRAY['anon', 'authenticated']) r,
+         unnest(ARRAY['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'TRIGGER', 'REFERENCES']) p
+       WHERE has_table_privilege(r, 'public.' || $1, p) ORDER BY 1, 2`,
+      [table],
+    ))
+    expect(rows.filter(row => !['DELETE', 'TRUNCATE'].includes(row.privilege))).toEqual([])
+  })
+
   it('keeps the owner reading and deleting only their own rows', async () => {
     const owner = await seedPaidUser()
     const other = await seedPaidUser()

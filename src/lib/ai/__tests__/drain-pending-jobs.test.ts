@@ -349,6 +349,16 @@ describe('drainPendingJobs — only charged rows reach a vendor (ENG-2374)', () 
     expect(reportOpsAlert).toHaveBeenCalledExactlyOnceWith(client, expect.objectContaining({ kind: 'video_charge_missing', dedupeKey: 'forged' }))
   })
 
+  it('holds a face row without keeping its face place', async () => {
+    const scans = [{ url: 'https://x.test/a.png', verdict: 'portrait' }]
+    const row = { ...seedanceRow('face'), options: { duration: 5, referenceFaceScans: scans } }
+    const { client, updates } = makeClient({ pending: [row], uncharged: ['face'] })
+    await drainPendingJobs(client)
+    expect(updates.map(update => update.payload)).toEqual([
+      { options: { duration: 5, heldFaceScans: scans, chargeHeldAt: expect.any(String) } },
+    ])
+  })
+
   it('keeps a held row out of the window, so it cannot stop the line', async () => {
     const held = klingRow('held', { options: { ...klingRow('x').options, chargeHeldAt: '2026-11-25T00:00:00.000Z' } })
     const { client, updates } = makeClient({ pending: [held, klingRow('k2')], uncharged: ['held'] })
@@ -382,10 +392,20 @@ describe('drainPendingJobs — only charged rows reach a vendor (ENG-2374)', () 
   })
 
   it('waits for the next run when the ledger cannot be read: nothing is held, failed or sent', async () => {
-    const { client, updates } = makeClient({ pending: [klingRow('k1', { media_request_id: 'request-1' })], ledgerError: true })
-    expect(await drainPendingJobs(client)).toEqual({ submitted: 0, failed: 0, skipped: 1 })
-    expect(updates).toEqual([])
-    expect(reportOpsAlert).not.toHaveBeenCalled()
+    vi.useFakeTimers({ now: new Date('2026-11-25T10:00:00Z') })
+    try {
+      const { client, updates } = makeClient({ pending: [klingRow('k1', { media_request_id: 'request-1' })], ledgerError: true })
+      for (let minute = 0; minute < 6; minute++) {
+        expect(await drainPendingJobs(client)).toEqual({ submitted: 0, failed: 0, skipped: 1 })
+        vi.advanceTimersByTime(60_000)
+      }
+      expect(updates).toEqual([])
+      // Staff are told at most every 5 minutes.
+      expect(reportOpsAlert).toHaveBeenCalledTimes(2)
+      expect(reportOpsAlert).toHaveBeenCalledWith(client, expect.objectContaining({ kind: 'video_queue_ledger_unreadable', dedupeKey: 'video_queue' }))
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

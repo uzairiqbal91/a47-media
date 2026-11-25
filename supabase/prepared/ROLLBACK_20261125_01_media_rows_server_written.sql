@@ -12,8 +12,8 @@ DROP TRIGGER IF EXISTS ai_video_generations_refund_needs_charge_trg ON public.ai
 DROP TRIGGER IF EXISTS ai_image_generations_refund_needs_charge_trg ON public.ai_image_generations;
 DROP FUNCTION IF EXISTS public.media_refund_needs_recorded_charge();
 
-GRANT INSERT, UPDATE ON TABLE public.ai_video_generations TO anon, authenticated;
-GRANT INSERT, UPDATE ON TABLE public.ai_image_generations TO anon, authenticated;
+GRANT INSERT, UPDATE, TRIGGER, REFERENCES ON TABLE public.ai_video_generations TO anon, authenticated;
+GRANT INSERT, UPDATE, TRIGGER, REFERENCES ON TABLE public.ai_image_generations TO anon, authenticated;
 -- The two column grants are redundant once the table grant is back; removing them restores the exact ACL.
 REVOKE UPDATE (deleted_at, reference_image_url) ON TABLE public.ai_image_generations FROM authenticated;
 
