@@ -1219,6 +1219,15 @@ describe('a guest\'s own brand (add_brand, set_up_brand_voice, archive_brand, my
     expect(await edit()).toMatchObject({ ok: false })
     expect(h.writes).toEqual([])
   })
+  it('a personal workspace that could not be read is never taken for "none"', async () => {
+    vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', '')
+    h.tables.brand_kits = [{ id: id(45), client_workspace_id: PERSONAL }]
+    become({ allowlisted: true })
+    on()
+    h.failTable = 'client_workspaces'
+    expect(await runMyBrand(service as never, ME, { voice: 'Plain.' })).toMatchObject({ ok: false, text: expect.stringContaining('could not be checked') })
+    expect(h.writes).toEqual([])
+  })
 })
 
 describe('a published showcase card', () => {

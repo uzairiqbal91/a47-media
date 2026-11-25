@@ -2,13 +2,14 @@
  * ENG-1073 — the client-view page gates. Client pages are for allowlisted external users only;
  * staff and owners go back to the workspace, and the staff entry pages send clients to Approvals.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   createClient: vi.fn(),
   createServiceClient: vi.fn(),
   getMcCapabilities: vi.fn(),
   resolveActor: vi.fn(),
+  checkGuestWorkspace: vi.fn(),
 }))
 
 vi.mock('next/navigation', () => ({
@@ -24,6 +25,10 @@ vi.mock('@/lib/supabase/server', () => ({
   createServiceClient: mocks.createServiceClient,
 }))
 vi.mock('./mc-capabilities', () => ({ getMcCapabilities: mocks.getMcCapabilities }))
+vi.mock('./guest-own-account', async (original) => ({
+  ...(await original<typeof import('./guest-own-account')>()),
+  checkGuestWorkspace: mocks.checkGuestWorkspace,
+}))
 vi.mock('./render-workspace-actor', () => ({ resolveWorkspaceActorForRender: mocks.resolveActor }))
 
 import { redirectClientViewer, requireClientViewer } from './client-view-gate'
@@ -63,6 +68,43 @@ describe('requireClientViewer', () => {
     signedIn('client-2')
     mocks.getMcCapabilities.mockResolvedValue({ kind: 'external', workspaceIds: ['someone-else'] })
     await expect(requireClientViewer(WS)).rejects.toThrow('NOT_FOUND')
+  })
+
+  describe('ENG-2365: an invited client on a brand of their own', () => {
+    const check = mocks.checkGuestWorkspace
+    beforeEach(() => {
+      signedIn('client-2')
+      mocks.getMcCapabilities.mockResolvedValue({ kind: 'external', workspaceIds: ['someone-else'] })
+      brand('client-2')
+      check.mockResolvedValue('clear')
+    })
+    afterEach(() => vi.unstubAllEnvs())
+    it('opens it with the switch on, and 404s with no extra read with it off', async () => {
+      await expect(requireClientViewer(WS)).rejects.toThrow('NOT_FOUND')
+      expect(mocks.resolveActor).not.toHaveBeenCalled()
+      vi.stubEnv('GUEST_OWN_ACCOUNT_ENABLED', 'true')
+      await expect(requireClientViewer(WS)).resolves.toMatchObject({ userId: 'client-2', guestOwnBrand: true })
+    })
+    it('404s one that is not theirs, not made in chat, refused, or not readable as theirs', async () => {
+      vi.stubEnv('GUEST_OWN_ACCOUNT_ENABLED', 'true')
+      check.mockResolvedValue('refused')
+      await expect(requireClientViewer(WS)).rejects.toThrow('NOT_FOUND')
+      check.mockResolvedValue('clear')
+      brand('someone')
+      await expect(requireClientViewer(WS)).rejects.toThrow('NOT_FOUND')
+      brand('client-2', true)
+      await expect(requireClientViewer(WS)).rejects.toThrow('NOT_FOUND')
+      mocks.resolveActor.mockResolvedValue({ ok: false, reason: 'not_authorized' })
+      await expect(requireClientViewer(WS)).rejects.toThrow('NOT_FOUND')
+      brand('client-2')
+      check.mockResolvedValue('unknown')
+      await expect(requireClientViewer(WS)).rejects.toThrow('Unable to verify workspace access')
+    })
+    it('a brand they review is the reviewer\'s view, never their own', async () => {
+      vi.stubEnv('GUEST_OWN_ACCOUNT_ENABLED', 'true')
+      mocks.getMcCapabilities.mockResolvedValue({ kind: 'external', workspaceIds: [WS] })
+      expect(await requireClientViewer(WS)).not.toHaveProperty('guestOwnBrand')
+    })
   })
 
   it.each(['staff', 'none'])('sends a %s viewer back to the workspace view', async (kind) => {

@@ -6,6 +6,7 @@ import { MISSION_CONTROL_HREF } from '@/lib/dashboard/nav-items'
 import { createServiceClient } from '@/lib/supabase/server'
 import { brandsOpenToCustomers } from '@/lib/workspace/brand-launch'
 import { ownBrandOpensFor } from '@/lib/workspace/client-view'
+import { checkGuestWorkspace, guestOwnAccountEnabled } from '@/lib/workspace/guest-own-account'
 import { getMcCapabilities, type McCapabilities } from '@/lib/workspace/mc-capabilities'
 import { listOwnBrands, type OwnBrand } from '@/lib/workspace/own-brands'
 
@@ -27,6 +28,9 @@ const MCP_HREF = '/mcp'
  * their empty state says so and points to Mission Control instead of promising a brand. Staff still go
  * to Mission Control.
  *
+ * ENG-2365: with the guest switch on, an invited client may also have their own brands: those link (the client view
+ * opens them), and one they also review, or another account pays for, stays plain text. Off, the page is unchanged.
+ *
  * A brand is a link only when the client view would open it for this viewer (`ownBrandOpensFor`, the
  * view's own rule): an invited client who also made brands in chat sees them as plain text, since the
  * view opens own brands only for a regular account.
@@ -43,6 +47,18 @@ export default async function BrandsPage() {
 
   // ENG-2131: only brands this person can open (made in chat), the client view's own rule.
   const { brands } = await listOwnBrands(service, user.id, { openableOnly: true })
+
+  if (reviewOnly && guestOwnAccountEnabled()) {
+    const own: OwnBrand[] = []
+    const notOwn: OwnBrand[] = []
+    for (const brand of brands) {
+      const check = await checkGuestWorkspace(service, user.id, brand.id)
+      if (check === 'unknown') throw new Error('Unable to verify access')
+      if (check === 'clear') own.push(brand)
+      else notOwn.push(brand)
+    }
+    return <GuestBrands own={own} notOwn={notOwn} />
+  }
 
   return (
     <div className="mx-auto w-full max-w-2xl space-y-6 px-4 py-8">
@@ -69,6 +85,37 @@ export default async function BrandsPage() {
   )
 }
 
+/** ENG-2365: an invited client who may also have brands of their own. */
+function GuestBrands({ own, notOwn }: { own: OwnBrand[]; notOwn: OwnBrand[] }) {
+  return (
+    <div className="mx-auto w-full max-w-2xl space-y-6 px-4 py-8">
+      <div className="space-y-1">
+        <h1 className="type-heading-sm text-foreground">Your brands</h1>
+        <p className="text-sm text-muted-foreground">
+          Make posts and ads for a brand of your own by asking A47 in ChatGPT or Claude. The brands you were invited to are review-only.
+        </p>
+      </div>
+      {own.length > 0 ? (
+        <ul className="divide-y divide-border overflow-hidden rounded-card border border-border bg-card">
+          {own.map((brand) => <li key={brand.id}><BrandLink brand={brand} /></li>)}
+        </ul>
+      ) : (
+        <FirstBrandPrompt open={brandsOpenToCustomers()} />
+      )}
+      <section aria-labelledby="reviewed-brands" className="space-y-2 rounded-card border border-border bg-card p-4">
+        <h2 id="reviewed-brands" className="font-semibold text-foreground">The brands you review are in Mission Control</h2>
+        <p className="text-sm text-muted-foreground">
+          There you can only view, approve and reject. Open{' '}
+          <Link href={MISSION_CONTROL_HREF} className={LINK_CLASS}>Mission Control</Link>.
+        </p>
+      </section>
+      {notOwn.length > 0 && (
+        <PlainBrandList brands={notOwn} note="You review these, or another account pays for them, so they cannot be changed here." />
+      )}
+    </div>
+  )
+}
+
 function brandStatus(brand: OwnBrand): string {
   return brand.live ? 'Live' : 'Set up its voice in chat to start'
 }
@@ -80,19 +127,25 @@ function BrandLinks({ brands, capabilities }: { brands: OwnBrand[]; capabilities
       {brands.map((brand) => (
         <li key={brand.id}>
           {ownBrandOpensFor(capabilities, { origin: brand.origin, is_personal: false }) ? (
-            <Link
-              href={brand.href}
-              className="flex items-center gap-3 px-4 py-3 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <BrandLine brand={brand} />
-              <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-            </Link>
+            <BrandLink brand={brand} />
           ) : (
             <div className="flex items-center gap-3 px-4 py-3"><BrandLine brand={brand} /></div>
           )}
         </li>
       ))}
     </ul>
+  )
+}
+
+function BrandLink({ brand }: { brand: OwnBrand }) {
+  return (
+    <Link
+      href={brand.href}
+      className="flex items-center gap-3 px-4 py-3 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <BrandLine brand={brand} />
+      <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+    </Link>
   )
 }
 
@@ -106,11 +159,11 @@ function BrandLine({ brand }: { brand: OwnBrand }) {
 }
 
 /** An invited client's own chat brands: named, never linked (the client view does not open them for this account). */
-function PlainBrandList({ brands }: { brands: OwnBrand[] }) {
+function PlainBrandList({ brands, note = 'Open these from a regular A47 account.' }: { brands: OwnBrand[]; note?: string }) {
   return (
     <section aria-labelledby="own-brands" className="space-y-2">
       <h2 id="own-brands" className="font-semibold text-foreground">Brands you made in chat</h2>
-      <p className="text-sm text-muted-foreground">Open these from a regular A47 account.</p>
+      <p className="text-sm text-muted-foreground">{note}</p>
       <ul className="divide-y divide-border overflow-hidden rounded-card border border-border bg-card">
         {brands.map((brand) => (
           <li key={brand.id} className="flex items-center gap-3 px-4 py-3"><BrandLine brand={brand} /></li>

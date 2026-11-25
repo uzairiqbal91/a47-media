@@ -111,6 +111,31 @@ export async function checkGuestWorkspace(
   return checkWorkspaceFor(client, guest, userId, workspaceId)
 }
 
+/**
+ * A guest's own personal workspace: `refused` when they were also invited to review it. None is `clear` (there is
+ * nothing to take). A read that failed is `unknown`, never "none".
+ */
+export async function checkGuestPersonalWorkspace(client: SupabaseClient, userId: string): Promise<GuestCheck> {
+  const guest = await lookUpGuest(client, userId)
+  if (guest.kind === 'not_guest') return 'clear'
+  if (guest.kind === 'unknown') return 'unknown'
+  const { data, error } = await client
+    .from('client_workspaces')
+    .select('id')
+    .eq('created_by', userId)
+    .eq('is_personal', true)
+    .is('archived_at', null)
+  if (error) {
+    console.error('[guest-own-account] personal workspace lookup failed', { error: error.message })
+    return 'unknown'
+  }
+  for (const row of (data ?? []) as Array<{ id: string }>) {
+    const check = await checkWorkspaceFor(client, guest, userId, row.id)
+    if (check !== 'clear') return check
+  }
+  return 'clear'
+}
+
 export type GuestOwnedTable = 'ai_image_generations' | 'ai_video_generations' | 'cloned_voices'
 
 /**

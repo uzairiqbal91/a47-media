@@ -12,12 +12,18 @@ const mocks = vi.hoisted(() => ({
   getRequestAuth: vi.fn(),
   getMcCapabilities: vi.fn(),
   listOwnBrands: vi.fn(),
+  checkGuestWorkspace: vi.fn(),
 }))
 vi.mock('next/navigation', () => ({ redirect: mocks.redirect }))
 vi.mock('@/lib/auth/request-auth', () => ({ getRequestAuth: mocks.getRequestAuth }))
 vi.mock('@/lib/supabase/server', () => ({ createServiceClient: async () => ({}) }))
 vi.mock('@/lib/workspace/mc-capabilities', () => ({ getMcCapabilities: mocks.getMcCapabilities }))
 vi.mock('@/lib/workspace/own-brands', () => ({ listOwnBrands: mocks.listOwnBrands }))
+
+vi.mock('@/lib/workspace/guest-own-account', async (original) => ({
+  ...(await original<typeof import('@/lib/workspace/guest-own-account')>()),
+  checkGuestWorkspace: mocks.checkGuestWorkspace,
+}))
 
 import BrandsPage from './page'
 
@@ -95,6 +101,44 @@ describe('the Brands page (ENG-2142)', () => {
       const linked = (await html()).includes('href="/w/ws-1/approvals"')
       expect(linked).toBe(isOwnBrandClientView({ kind }, { created_by: USER.id, is_personal: false, origin: 'chat' }, USER.id))
     }
+  })
+
+  describe('with the guest switch on (ENG-2365)', () => {
+    const REVIEWED = { id: 'ws-2', name: 'Client Co', live: true, href: '/w/ws-2/approvals', origin: 'chat' }
+    beforeEach(() => {
+      vi.stubEnv('GUEST_OWN_ACCOUNT_ENABLED', 'true')
+      mocks.getMcCapabilities.mockResolvedValue({ kind: 'external' })
+      mocks.checkGuestWorkspace.mockImplementation(async (_client: unknown, _user: string, id: string) => (id === 'ws-1' ? 'clear' : 'refused'))
+    })
+    it('links a guest\'s own brand, and names one they review or do not pay for without a link', async () => {
+      mocks.listOwnBrands.mockResolvedValue({ brands: [KETTLE, REVIEWED], total: 2 })
+      const page = await html()
+      expect(page).toContain('href="/w/ws-1/approvals"')
+      expect(page).toContain('Client Co')
+      expect(page).not.toContain('href="/w/ws-2/approvals"')
+      expect(page).toContain('The brands you were invited to are review-only')
+      expect(page).toContain('href="/mission-control"')
+      expect(page).not.toContain('cannot create brands')
+      expect(page).not.toContain('Open these from a regular A47 account.')
+    })
+    it('with no brand of their own, it says how to make one', async () => {
+      const page = await html()
+      expect(page).toContain('Create your first brand in ChatGPT or Claude')
+      expect(page).toContain('href="/mission-control"')
+    })
+    it('a failed check fails closed', async () => {
+      mocks.listOwnBrands.mockResolvedValue({ brands: [KETTLE], total: 1 })
+      mocks.checkGuestWorkspace.mockResolvedValue('unknown')
+      await expect(BrandsPage()).rejects.toThrow('Unable to verify access')
+    })
+    it('a customer\'s page is the same on and off', async () => {
+      mocks.getMcCapabilities.mockResolvedValue({ kind: 'none' })
+      mocks.listOwnBrands.mockResolvedValue({ brands: [KETTLE], total: 1 })
+      const on = await html()
+      vi.stubEnv('GUEST_OWN_ACCOUNT_ENABLED', '')
+      expect(await html()).toBe(on)
+      expect(mocks.checkGuestWorkspace).not.toHaveBeenCalled()
+    })
   })
 
   it('staff are still sent to Mission Control, and an unknown role fails closed', async () => {

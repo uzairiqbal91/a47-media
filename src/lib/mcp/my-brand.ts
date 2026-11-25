@@ -17,7 +17,7 @@ import { MAX_GUIDELINES_LENGTH, type BrandColors } from '@/types/brand-kit'
 import { hasEditValue, runWorkspaceBrand, type WorkspaceBrandDeps } from '@/lib/mcp/workspace-brand'
 import { MAX_FILED_VIDEOS } from '@/lib/mcp/brand-videos'
 import { MAX_FILED_IMAGES } from '@/lib/mcp/brand-images'
-import { checkGuestPictureLink, checkGuestWorkspace, GUEST_PICTURE_LINK_REFUSAL, guestOwnAccountEnabled } from '@/lib/workspace/guest-own-account'
+import { checkGuestPersonalWorkspace, checkGuestPictureLink, GUEST_PICTURE_LINK_REFUSAL } from '@/lib/workspace/guest-own-account'
 
 const HEX_COLOR = /^#[0-9A-Fa-f]{6}$/
 const COLOR_KEYS = ['primary', 'secondary', 'accent', 'background', 'text'] as const satisfies readonly (keyof BrandColors)[]
@@ -296,9 +296,7 @@ async function brandChangeDenied(
   const denial = await forbidIfLimited(service, userId, 'own_account')
   if (denial) return { ok: false, text: 'This account cannot change its brand.' }
   // ENG-2365: a guest's own brand is their personal workspace, when they do not also review it.
-  if (!guestOwnAccountEnabled()) return null
-  const personal = await findPersonalWorkspaceId(service, userId)
-  const guest = personal ? await checkGuestWorkspace(service, userId, personal) : 'clear'
+  const guest = await checkGuestPersonalWorkspace(service, userId)
   if (guest === 'clear') return null
   return { ok: false, text: guest === 'unknown' ? STAFF_CHECK_FAILED : 'This account cannot change its brand.' }
 }

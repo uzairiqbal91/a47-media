@@ -15,11 +15,12 @@ export const dynamic = 'force-dynamic'
  */
 export default async function AdsPage({ params }: { params: Promise<{ workspaceId: string }> }) {
   const { workspaceId } = await params
-  const { capabilities } = await requireClientViewer(workspaceId)
+  const { capabilities, guestOwnBrand } = await requireClientViewer(workspaceId)
   // requireClientViewer admits a 'none' viewer only on a brand they created themselves.
-  if (capabilities.kind !== 'none') redirect(`/w/${workspaceId}/approvals`)
+  if (capabilities.kind !== 'none' && !guestOwnBrand) redirect(`/w/${workspaceId}/approvals`)
   const service = await createServiceClient()
-  const canPost = isCreatorSocialPostingEnabled()
+  // ENG-2365: a guest may see their own brand's ads. Posting stays closed to them.
+  const canPost = isCreatorSocialPostingEnabled() && !guestOwnBrand
   const [ads, images, accounts] = await Promise.all([
     listBrandAds(service, workspaceId),
     listBrandImages(service, workspaceId),

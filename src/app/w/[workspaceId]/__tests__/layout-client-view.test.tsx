@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   createClient: vi.fn(),
   resolveWorkspaceActor: vi.fn(),
   getViewerCapabilities: vi.fn(),
+  isGuestOwnBrandView: vi.fn(async () => false),
   getCreditsWithAutoInit: vi.fn(),
   listStaffClientWorkspaces: vi.fn(),
   getClientUsageDisplay: vi.fn(),
@@ -47,6 +48,8 @@ vi.mock('@/components/shell/AppToaster', () => ({ AppToaster: () => null }))
 vi.mock('@/components/analytics/AnalyticsIdentity', () => ({ AnalyticsIdentity: () => null }))
 // ENG-1486: the layout imports the Fraunces font for the A47 wrapper; next/font has no test runtime.
 vi.mock('@/app/fonts', () => ({ fraunces: { variable: 'font-fraunces-var' } }))
+
+vi.mock('@/lib/workspace/guest-own-brand-view', () => ({ isGuestOwnBrandView: mocks.isGuestOwnBrandView }))
 
 import WorkspaceLayout from '../layout'
 import { ClientWorkspaceShell } from '@/components/workspace/client-view/ClientWorkspaceShell'
@@ -106,6 +109,12 @@ const props = { params: Promise.resolve({ workspaceId: WS }), children: 'page' }
 describe('workspace layout — invited client', () => {
   beforeEach(() => {
     mocks.getViewerCapabilities.mockResolvedValue({ kind: 'external', workspaceIds: [WS] })
+  })
+
+  it('ENG-2365: a brand of their own gets the own-brand view', async () => {
+    expect(findAll(await WorkspaceLayout(props), ClientWorkspaceShell)[0]!.props).toMatchObject({ ownBrand: false })
+    mocks.isGuestOwnBrandView.mockResolvedValueOnce(true)
+    expect(findAll(await WorkspaceLayout(props), ClientWorkspaceShell)[0]!.props).toMatchObject({ ownBrand: true, canReview: true })
   })
 
   it('renders the client shell with the narrow workspace read', async () => {
