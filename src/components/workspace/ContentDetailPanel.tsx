@@ -3964,7 +3964,7 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
   },
   logo_over_words: {
     label: 'Logo covers words',
-    detail: 'The logo sits on some of this slide\'s words, and every corner it could move to has words too. Retry the slide, or approve knowingly.',
+    detail: 'The logo sits on some of this slide\'s words, and no clear place to move it to was found. Retry the slide, or approve knowingly.',
   },
   slide_words_hard_to_read: {
     label: 'Words hard to read',

@@ -38,8 +38,19 @@ const mocks = vi.hoisted(() => ({
   figure: vi.fn(),
   download: vi.fn(),
   words: vi.fn(),
+  /** ENG-2376 — true: the logo of the paint being stamped is said to be on words, with no place to move it to. */
+  logoOverWords: vi.fn((): boolean => false),
 }))
 
+vi.mock('@/lib/content/logo-over-words', async (original) => {
+  const actual = await original<typeof import('@/lib/content/logo-over-words')>()
+  return {
+    ...actual,
+    placeLogoOffWords: async (params: Parameters<typeof actual.placeLogoOffWords>[0]) => mocks.logoOverWords()
+      ? { overlay: params.chosen, overWords: true, record: { status: 'held', unread: 1, places: [], ms: 1 } }
+      : actual.placeLogoOffWords(params),
+  }
+})
 vi.mock('@/lib/content/render-html-carousel', () => ({
   loadHtmlCarouselContext: (...args: unknown[]) => mocks.loadContext(...args),
   composeHtmlFallbackSlide: (...args: unknown[]) => mocks.composeFallback(...args),
@@ -351,6 +362,7 @@ const keyOf = (prompt: string): [number, number, number] => (prompt.includes('fl
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.logoOverWords.mockReset().mockReturnValue(false)
   // ENG-889 — the painted words are read (it needs a key) and pass their check, unless a test says
   // otherwise: an unread paint never beats the paint standing (review, 1 Oct).
   vi.stubEnv('OPENROUTER_API_KEY', 'test-key')
@@ -2703,6 +2715,32 @@ describe('staging 29 Sep (item 16) — no two slides show the cover\'s picture s
       expect(completed.renderMetadata.picture_repeats).toMatchObject({ first: { type_mismatch: [{ position: 3 }] }, repainted: [{ position: 3, status: 'kept' }] })
     })
 
+    it('ENG-2376 — a repaint for lettering alone that puts the logo on words is undone, with no second repaint', async () => {
+      setup({ second: 'artwork', noAsk: true, moreArtwork: 1, logo: true })
+      mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
+      mocks.logoOverWords.mockImplementation(() => callsFor('Story point 3').length > 1)
+      const still = { ...clean, typeMismatch: [{ position: 3 }] }
+      mocks.repeats.mockResolvedValueOnce(still as never).mockResolvedValueOnce(still as never)
+      const { completed, slides } = await render({ deckAnchor: true })
+      expect(callsFor('Story point 3')).toHaveLength(2)
+      expect(completed.renderMetadata.picture_repeats).toMatchObject({ repainted: [{ position: 3, status: 'not_kept', reason: 'logo_over_words' }] })
+      expect(slides[2].reason_codes).toContain(TYPEFACE_DIFFERS_FROM_COVER_CODE)
+      expect(completed.qaSnapshot.reasonCodes).not.toContain('logo_over_words')
+    })
+
+    it('ENG-2376 — a repeated picture holds the post already: its repaint is kept with the logo flagged, and takes no second one for it', async () => {
+      setup({ second: 'artwork', noAsk: true, moreArtwork: 2, logo: true })
+      mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
+      mocks.logoOverWords.mockImplementation(() => callsFor('Story point 3').length > 1)
+      mocks.repeats
+        .mockResolvedValueOnce({ status: 'checked', repeats: [{ positions: [2, 3], subject: 'coins' }], unrelated: [], pictures: [{ position: 2, shows: 'coins' }, { position: 3, shows: 'coins' }] })
+        .mockResolvedValueOnce(clean)
+      const { completed } = await render({ deckAnchor: true })
+      expect(callsFor('Story point 3')).toHaveLength(2)
+      expect(completed.renderMetadata.picture_repeats).toMatchObject({ repainted: [{ position: 3, status: 'kept' }] })
+      expect(completed.qaSnapshot.reasonCodes).toContain('logo_over_words')
+    })
+
     it('still in another typeface after its repaints: ships with a review note, never a third repaint', async () => {
       setup({ second: 'artwork', noAsk: true, moreArtwork: 1 })
       mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
@@ -3654,6 +3692,19 @@ describe('ENG-2133 — a painted slide set much smaller than its STYLE reference
     expect(completed.qaSnapshot.reasonCodes).not.toContain(PAINTED_TYPE_TOO_SMALL_CODE)
     // The cover is never repainted for its size.
     expect(mocks.generate.mock.calls.filter((call) => !promptOf(call).includes('Built for riders') && noteOf(call).includes('TYPE SIZE:'))).toHaveLength(0)
+  })
+
+  it('ENG-2376 — a repaint for its size that puts the logo on words is undone: the size is a note, the logo would hold the post', async () => {
+    setup({ noAsk: true, profile: sizedProfile(), logo: true })
+    mocks.probeAt.mockResolvedValue({ status: 'none' })
+    readAs(30, 66)
+    mocks.logoOverWords.mockImplementation(() => slideCalls().length > 1)
+    const { completed, slides } = await render({ deckAnchor: true })
+    expect(slideCalls()).toHaveLength(2)
+    expect((completed as unknown as { imageUrls: string[] }).imageUrls[1]).toBe('https://storage.example/CarouselVariants/run-w/variant-w/slide-2.png')
+    expect(slides[1].type_size).toMatchObject({ repaint: { status: 'not_kept', reason: 'new_problem' } })
+    expect(slides[1].reason_codes).not.toContain('logo_over_words')
+    expect(completed.qaSnapshot.reasonCodes).not.toContain('logo_over_words')
   })
 
   it('a repaint still too small is undone: the first paint ships, flagged for review', async () => {

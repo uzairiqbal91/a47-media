@@ -137,9 +137,9 @@ export const HELD_REASON_COPY: Record<HeldReason, HeldReasonCopy> = {
     phrase: 'words on one slide were hard to read against the picture behind them',
   },
   [HELD_REASONS.logoOverWords]: {
-    card: 'Made, but held for you: the logo covers some words on one slide, and no corner was free to move it to. Have a look before it goes out.',
-    note: 'the logo covers some words on one slide, and no corner was free to move it to — have a look before it goes out',
-    phrase: 'the logo covered words on one slide and no corner was free',
+    card: 'Made, but held for you: the logo covers some words on one slide, and we did not find a clear place to move it to. Have a look before it goes out.',
+    note: 'the logo covers some words on one slide, and we did not find a clear place to move it to — have a look before it goes out',
+    phrase: 'the logo covered words on one slide and no clear place was found for it',
   },
   [HELD_REASONS.slideScriptNotDrawn]: {
     card: 'Made, but held for you: one slide has words in a script we can\'t draw properly. Retry that slide or change its words before it goes out.',

@@ -1619,6 +1619,16 @@ describe('ENG-803 — the logo the brand placed is stamped on the painted slide'
       expect(result.reads).toBe(3)
     })
 
+    it('a headline along the whole foot, missed in all three places there: the logo goes to a free corner at the top, and the slide keeps what was read', async () => {
+      const result = await stampWith([BODY], ['Headline', 'Headline', 'Headline', null, null])
+      expect(result.isRed(60, 100)).toBe(true)
+      expect(result.slide.reason_codes).not.toContain('logo_over_words')
+      expect(result.slide.logo_stamp).toMatchObject({
+        moved_off_text: true,
+        words_check: { status: 'moved', unread: 1, places: [{ result: 'words', words: ['Headline'] }, { result: 'words' }, { result: 'words' }, { left: 43, top: 54, result: 'no_words_read' }] },
+      })
+    })
+
     it('the wider read finds a word the close one cut', async () => {
       const result = await stampWith([BODY], [null, 'Headline'])
       expect(inFirstCorner(result)).toBe(false)
@@ -1627,6 +1637,7 @@ describe('ENG-803 — the logo the brand placed is stamped on the painted slide'
     it('no corner clear: the logo stays where it was, and the slide is held for a person', async () => {
       const result = await stampWith([BODY], Array.from({ length: 12 }, () => 'Headline'))
       expect(inFirstCorner(result)).toBe(true)
+      expect(result.slide.logo_stamp).toMatchObject({ moved_off_text: false, words_check: { status: 'held' } })
       expect(result.slide.reason_codes).toContain('logo_over_words')
       expect(result.summary.qaSnapshot.reasonCodes).toContain('logo_over_words')
     })

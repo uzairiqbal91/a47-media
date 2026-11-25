@@ -87,6 +87,7 @@ import {
   projectSafeMarginsOntoProviderCanvas,
   resolveCarouselSafeAreaContract,
   resolveInstagramCarouselSafeZone,
+  stampedLogoPlaces,
   type StampedLogoBox,
 } from '@/lib/content/carousel-safe-areas'
 import {
@@ -168,7 +169,7 @@ import {
   type CarouselRenderSlide,
 } from '@/lib/content/carousel-render-contract'
 import { composeDeckTemplateSlide, type DeckTemplateFit, composeHtmlFallbackSlide, composeHtmlFallbackSlideAtHeadlineSize, loadHtmlCarouselContext, measureDeckTemplateSlide, storyPictureTextBand, underTintFallbackLayout, type CarouselContentStageRecord, type HtmlFallbackSlideResult } from '@/lib/content/render-html-carousel'
-import { copyWordsUnderLogo, LOGO_OVER_WORDS_CODE } from '@/lib/content/logo-over-words'
+import { LOGO_OVER_WORDS_CODE, LOGO_WORDS_BUDGET_MS, LOGO_WORDS_RESERVE_MS, type LogoWordsCheck, placeLogoOffWords } from '@/lib/content/logo-over-words'
 import { rescueSlidePicture } from '@/lib/content/carousel-rescue-picture'
 import { brandProductDeckNote, brandProductIllustratedRules, brandProductOf, brandProductPromptRules, CLOSING_WITHOUT_PRODUCT_CODE, OTHER_PRODUCT_PHOTO_DROPPED_CODE } from '@/lib/content/brand-product-pictures'
 import {
@@ -1166,12 +1167,15 @@ export async function remeasureShippedSlide(params: {
   }
 }
 
-/** ENG-2376 — how many corners the logo is moved to before its slide is held. */
-const LOGO_MAX_MOVES = 2
-
 /** ENG-2376 — what the logo's stamp is checked against; nothing when OCR did not read the paint. PURE. */
-function logoCopy(slide: Pick<NormalizedPaintedSlide, 'paintedWordBoxes'>, lines: readonly string[]): { lines: readonly string[]; words: readonly PaintedWordBox[] } | undefined {
-  return slide.paintedWordBoxes && lines.length > 0 ? { lines, words: slide.paintedWordBoxes } : undefined
+function logoCopy(slide: Pick<NormalizedPaintedSlide, 'paintedWordBoxes'>, lines: readonly string[], leftMs: number): { lines: readonly string[]; words: readonly PaintedWordBox[]; leftMs: number } | undefined {
+  return slide.paintedWordBoxes && lines.length > 0 ? { lines, words: slide.paintedWordBoxes, leftMs } : undefined
+}
+
+/** ENG-2376 — a repaint puts the logo on words where the paint before it did not: a hold it must not bring when it clears only a note. PURE. */
+function bringsLogoOverWords(before: Record<string, unknown> | undefined, after: Record<string, unknown> | undefined): boolean {
+  const flagged = (record: Record<string, unknown> | undefined) => Array.isArray(record?.reason_codes) && record.reason_codes.includes(LOGO_OVER_WORDS_CODE)
+  return flagged(after) && !flagged(before)
 }
 
 /** The reason codes a measured slide carries in place of `exact_copy_ocr_pending`. */
@@ -1453,7 +1457,7 @@ const PAINTED_SLIDE_REVIEW_CODES = [
   AI_PERSON_LIKENESS_REFUSED_CODE,
   // ENG-2292 — a hold: the drawn backup shipped in a carousel of photos.
   DRAWN_IN_PHOTO_CAROUSEL_CODE,
-  // ENG-2376 — a hold: the logo sits on words of the copy and no corner was free.
+  // ENG-2376 — a hold: the logo sits on words of the copy and no clear place was found for it.
   LOGO_OVER_WORDS_CODE,
 ]
 
@@ -1473,7 +1477,7 @@ const REPEAT_REPAINT_PROBLEM_CODES: ReadonlySet<string> = new Set([
     && code !== AI_PICTURE_NAMED_SUBJECT_CODE && code !== REQUESTED_PERSON_SKETCH_CODE
     // ENG-2231 — the likeness is the slide's subject, never a problem a repaint brings.
     && code !== AI_PERSON_LIKENESS_CODE && code !== AI_PERSON_LIKENESS_REFUSED_CODE
-    // ENG-2376 — the stamp's, not the paint's: it never costs a repeat repaint.
+    // ENG-2376 — a hold like the ones these repaints clear: only a repaint for a note is refused for it (`bringsLogoOverWords`).
     && code !== LOGO_OVER_WORDS_CODE),
   'text_outside_safe_area',
 ])
@@ -3094,9 +3098,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
        * (`offsetPx`), so the cleared rows land `cropPx - offsetPx` lower on the delivered slide.
        */
       crop?: { cropPx: number; offsetPx: number },
-      /** ENG-2376 — the slide's copy and every word OCR read on it: the logo never covers one when a corner is free. */
-      copy?: { lines: readonly string[]; words: readonly PaintedWordBox[] },
-    ): Promise<{ png: Buffer; reasonCodes: string[]; logoStamp?: { box: StampedLogoBox['box']; moved_off_text: boolean; backing_plate?: LogoBackingPlate } }> => {
+      /** ENG-2376 — the slide's copy, every word OCR read on it and the time it has left: what the logo is checked against. */
+      copy?: { lines: readonly string[]; words: readonly PaintedWordBox[]; leftMs: number },
+    ): Promise<{ png: Buffer; reasonCodes: string[]; logoStamp?: { box: StampedLogoBox['box']; moved_off_text: boolean; backing_plate?: LogoBackingPlate; words_check?: LogoWordsCheck } }> => {
       if (!manifest.logoStamped) return { png, reasonCodes: [] }
       try {
         const logo = await loadFallbackLogo()
@@ -3105,7 +3109,13 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         // covering them. ENG-979 follow-up (staging deck e58e233f) — EVERY word, the brand's name
         // included (`wordBoxes`): a stamped slide's painter paints no logo, so "TORCHLIGHT 10"
         // opening the headline is copy, and the stamp (now with its plate) sat on top of it.
-        const overlayClearOf = async (avoid: NormalizedPaintedSlide['textBoxes']) => logo
+        // ENG-1539 — a generated set's stamp stays inside the Instagram zone, clear of the counter.
+        const instagram = resolveInstagramCarouselSafeZone({
+          enforcement: context.input.styleProfile?.safeZoneEnforcement ?? 'advisory',
+          canvas: { width: WIDTH, height: HEIGHT },
+        })
+        /** At its own place, or (ENG-2376) at `place`. */
+        const overlayAt = async (place?: StampedLogoBox) => logo
           ? await brandLogoOverlay({
               logo,
               width: WIDTH,
@@ -3116,45 +3126,38 @@ async function renderAiReferenceCarouselForRunInScope(params: {
               ...(!context.input.theme.logoPlacement && manifest.logo && manifest.logo.placement !== 'none'
                 ? { detectedBox: croppedLogoBox(manifest.logo.box, crop, HEIGHT) }
                 : {}),
-              avoid,
-              // ENG-1539 — a generated set's stamp stays inside the Instagram zone, clear of the counter.
-              instagram: resolveInstagramCarouselSafeZone({
-                enforcement: context.input.styleProfile?.safeZoneEnforcement ?? 'advisory',
-                canvas: { width: WIDTH, height: HEIGHT },
-              }),
+              avoid: textBoxes,
+              ...(place ? { stamped: place } : {}),
+              instagram,
               // ENG-979 follow-up — a logo that would not read on the painted pixels under it gets a plate.
               background: png,
             })
           : null
-        const chosen = await overlayClearOf(textBoxes)
+        const chosen = await overlayAt()
         if (!chosen) return { png, reasonCodes: ['workspace_logo_stamp_failed'] }
-        let overlay = chosen
-        // ENG-2376 — words of the copy under it (one the whole-slide read missed, or every corner holds words): the logo
-        // moves to a corner read clear; none, it stays where it was and the slide is held for a person.
-        let overWords = false
-        if (copy) {
-          const wordsUnder = (mark: typeof chosen.mark) => copyWordsUnderLogo({ png, mark, copyLines: copy.lines, words: copy.words, ocr: ocr?.worker ?? null })
-          let spot = chosen
-          let avoid = textBoxes
-          let under = await wordsUnder(spot.mark)
-          for (let move = 0; under.length > 0 && move < LOGO_MAX_MOVES; move += 1) {
-            avoid = [...avoid, ...under]
-            const next = await overlayClearOf(avoid)
-            if (!next || (next.stamped.box.x === spot.stamped.box.x && next.stamped.box.y === spot.stamped.box.y)) break
-            spot = next
-            under = await wordsUnder(spot.mark)
-          }
-          overWords = under.length > 0
-          if (!overWords) overlay = spot
-        }
-        const { stamped, backingPlate, mark: _mark, ...layer } = overlay
+        // ENG-2376 — words of the copy under it: the logo moves to a place read and found without any, or stays and the
+        // slide is held for a person.
+        const placed = copy
+          ? await placeLogoOffWords({
+              png,
+              chosen,
+              places: stampedLogoPlaces(chosen.stamped, instagram),
+              overlayAt,
+              copyLines: copy.lines,
+              words: copy.words,
+              ocr: ocr?.worker ?? null,
+              budgetMs: Math.min(LOGO_WORDS_BUDGET_MS, copy.leftMs - LOGO_WORDS_RESERVE_MS),
+            })
+          : null
+        const { stamped, backingPlate, mark: _mark, ...layer } = placed?.overlay ?? chosen
         return {
           png: await sharp(png).composite([layer]).png().toBuffer(),
-          reasonCodes: overWords ? [LOGO_OVER_WORDS_CODE] : [],
+          reasonCodes: placed?.overWords ? [LOGO_OVER_WORDS_CODE] : [],
           logoStamp: {
             box: stamped.box,
             moved_off_text: stamped.movedOffText,
             ...(backingPlate ? { backing_plate: backingPlate } : {}),
+            ...(placed ? { words_check: placed.record } : {}),
           },
         }
       } catch (error) {
@@ -5395,7 +5398,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             // is a slide, cut word and all, and `text_outside_safe_area` holds a routine publish
             // for a human (publish-headless). Ship it flagged rather than fail the card.
             const path = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}.png`
-            const logoFlagged = await stampLogo(normalized.png, manifest, normalized.wordBoxes, { cropPx: cropPxFor(result.model), offsetPx: normalized.geometry.crop_offset_px }, logoCopy(normalized, expectedLines))
+            const logoFlagged = await stampLogo(normalized.png, manifest, normalized.wordBoxes, { cropPx: cropPxFor(result.model), offsetPx: normalized.geometry.crop_offset_px }, logoCopy(normalized, expectedLines, slideLeftMs()))
             // ENG-2231 — a likeness (photo-real or drawn) gets its label here too.
             const flaggedLabel = likenessCanShow
               ? await labelLikeness(logoFlagged.png, slide, wordBoxesPx(normalized.wordBoxes), logoFlagged.logoStamp?.box, shippedRegister === 'photographic')
@@ -5563,7 +5566,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         // Deliberately outside Graphic/{runId}: that namespace has a storage trigger which projects
         // uploads into the legacy selected output. A comparison render must remain isolated.
         const path = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}.png`
-        const logoStamped = await stampLogo(slidePng, manifest, normalized.wordBoxes, { cropPx: cropPxFor(result.model), offsetPx: normalized.geometry.crop_offset_px }, logoCopy(normalized, expectedLines))
+        const logoStamped = await stampLogo(slidePng, manifest, normalized.wordBoxes, { cropPx: cropPxFor(result.model), offsetPx: normalized.geometry.crop_offset_px }, logoCopy(normalized, expectedLines, slideLeftMs()))
         // ENG-2231 — every likeness gets its "AI-generated image" label, last.
         const likenessLabel = likenessCanShow
           ? await labelLikeness(logoStamped.png, slide, wordBoxesPx(normalized.wordBoxes), logoStamped.logoStamp?.box, shippedRegister === 'photographic')
@@ -5994,6 +5997,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         const wordsPassed = !repaintCodes.includes(PAINTED_TEXT_MISMATCH_CODE) && !repaintCodes.includes(WORD_CHECK_UNAVAILABLE_CODE)
         const repainted = Boolean(urls[index]) && urls[index] !== before.url && record?.status === 'needs_review' && record.model !== 'html'
           && wordsPassed && [...problems(record)].every((code) => firstProblems.has(code))
+          // ENG-2376 — the size is a note: never traded for the logo on words, which holds the post.
+          && !bringsLogoOverWords(before.record, record)
         const again = repainted ? verdictFor(index, capOf(index)) : null
         if (again && !again.small) {
           // The deck checks' and the readability check's findings on the first paint stand on the repaint
@@ -6676,8 +6681,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             // not have: a repeat is never traded for cut words or a failed word check.
             const problems = (value: Record<string, unknown> | undefined) => new Set((Array.isArray(value?.reason_codes) ? value.reason_codes as string[] : []).filter((code) => REPEAT_REPAINT_PROBLEM_CODES.has(code)))
             const firstProblems = problems(previous.record)
+            // ENG-2376 — another typeface, or a picture off its words, is a note: never traded for the logo on words, which holds
+            // the post (a repeat holds it already). Not `new_problem`: it takes no second repaint.
+            const logoHold = !roundRepeats.has(index) && bringsLogoOverWords(previous.record, record)
             const painted = Boolean(urls[index]) && urls[index] !== previous.url && record?.status === 'needs_review' && record.model !== 'html'
-              && [...problems(record)].every((code) => firstProblems.has(code))
+              && [...problems(record)].every((code) => firstProblems.has(code)) && !logoHold
             const ownBackground = (metric: { position: number; backgroundUrl: string }) => metric.position !== positionOf(index) || metric.backgroundUrl.includes(`/slide-${index + 1}${repeatSuffix(index)}-bg.png`) === painted
             fallbackLayoutMetrics.splice(0, fallbackLayoutMetrics.length, ...fallbackLayoutMetrics.filter(ownBackground))
             const target = repeatRepaints.get(index)?.target
@@ -6686,7 +6694,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
               repainted.push({ position: positionOf(index), status: 'kept', ...(target ? { target } : {}), ...roundTag })
               return
             }
-            const reason = record?.model === 'html' ? 'template' : urls[index] !== previous.url && record?.status === 'needs_review' ? 'new_problem' : 'not_painted'
+            const reason = record?.model === 'html' ? 'template' : urls[index] !== previous.url && record?.status === 'needs_review' ? (logoHold ? 'logo_over_words' : 'new_problem') : 'not_painted'
             urls[index] = previous.url
             slideMetadata[index] = previous.record
             if (previous.png) shippedSlidePngs.set(index, previous.png)

@@ -635,7 +635,7 @@ const MISREAD_MIN_LETTERS = 5
  * ENG-1949 follow-up — OCR read this copy word with one letter wrong ("reglstration", "0WNERS").
  * Same length only: an added or dropped letter is a different word ("year" is not "years").
  */
-function misreadOf(part: string, paintedTokens: string[]): boolean {
+export function misreadOf(part: string, paintedTokens: string[]): boolean {
   if (part.length < MISREAD_MIN_LETTERS) return false
   return paintedTokens.some((token) => {
     if (token.length !== part.length) return false
