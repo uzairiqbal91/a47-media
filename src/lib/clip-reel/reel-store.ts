@@ -213,7 +213,8 @@ export async function insertReels(service: SupabaseClient, reels: readonly NewRe
         source_caption: reel.sourceCaption,
         source_seconds: reel.sourceSeconds,
         candidate_id: reel.candidateId ?? null,
-        ...(reel.montageCandidateIds && reel.montageCandidateIds.length > 0 ? { montage_candidate_ids: reel.montageCandidateIds } : {}),
+        // ENG-2343 — always sent: in one upsert, a row without it is sent as null beside a row that has it (the column is NOT NULL).
+        montage_candidate_ids: reel.montageCandidateIds ?? [],
       })),
       { onConflict: 'plan_item_id', ignoreDuplicates: true },
     )
