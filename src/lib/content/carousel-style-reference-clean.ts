@@ -30,6 +30,8 @@ const LOGO_PAD = 0.15
 const MIN_CONFIDENCE = 0.5
 /** A word box mostly over a picture is not put back sharp: it would put the photo back with it. */
 const MAX_WORD_OVER_PICTURE = 0.5
+/** A picture is shrunk until its blur is this many pixels: still smooth, and quick at any size. */
+const SHRUNK_BLUR_SIGMA = 12
 /** Boxes sharing a fractional edge overlap by a rounding pixel (floor / ceil): this deep is not an overlap. */
 const EDGE_ROUNDING_PX = 2
 /** JPEG quality for a cleaned reference with no transparency (the painter's references are lossy anyway). */
@@ -110,6 +112,25 @@ function toPixels(box: CarouselNormalizedBox, width: number, height: number, pad
   return { left, top, width: right - left, height: bottom - top }
 }
 
+function contains(outer: PixelBox, inner: PixelBox): boolean {
+  return outer.left <= inner.left && outer.top <= inner.top
+    && outer.left + outer.width >= inner.left + inner.width && outer.top + outer.height >= inner.top + inner.height
+}
+
+/**
+ * ENG-2370 — one picture, blurred as `pictureBlurSigma` asks, but on a shrunk copy: a blur's cost grows with its
+ * radius, and on A47 News' 3277 px examples it took the paint's whole time and held up the network calls beside it.
+ * Nothing smaller than the blur survives it, so shrinking by less than the blur loses nothing.
+ */
+async function blurredPicture(picture: sharp.Sharp, area: PixelBox): Promise<Buffer> {
+  const sigma = pictureBlurSigma(area.width, area.height)
+  const shrink = Math.max(1, sigma / SHRUNK_BLUR_SIGMA)
+  const width = Math.max(1, Math.round(area.width / shrink))
+  const height = Math.max(1, Math.round(area.height / shrink))
+  const small = await picture.resize(width, height, { fit: 'fill' }).blur(sigma / shrink).png().toBuffer()
+  return sharp(small).resize(area.width, area.height, { fit: 'fill', kernel: 'cubic' }).png().toBuffer()
+}
+
 /** More than a shared edge's rounding: deeper than a couple of pixels both ways. */
 function reallyOverlaps(a: PixelBox, b: PixelBox): boolean {
   const w = Math.min(a.left + a.width, b.left + b.width) - Math.max(a.left, b.left)
@@ -160,12 +181,12 @@ export async function cleanStyleReferencePng(bytes: Buffer, cleaning: StyleRefer
   const decoded = () => sharp(data, { raw: { width: info.width, height: info.height, channels: info.channels } })
   const layers: sharp.OverlayOptions[] = []
   const blurredAreas: PixelBox[] = []
-  for (const picture of cleaning.pictures) {
-    const area = toPixels(picture, raw.width, raw.height)
-    if (!area) continue
-    const blurred = await decoded().extract(area).blur(pictureBlurSigma(area.width, area.height)).png().toBuffer()
-    layers.push({ input: blurred, left: area.left, top: area.top })
+  const pictureAreas = cleaning.pictures.map((picture) => toPixels(picture, raw.width, raw.height)).filter((area): area is PixelBox => Boolean(area))
+  for (const [index, area] of pictureAreas.entries()) {
     blurredAreas.push(area)
+    // The photo spot, media box and media component are often one picture: one a later box covers whole is never seen.
+    if (pictureAreas.slice(index + 1).some((later) => contains(later, area))) continue
+    layers.push({ input: await blurredPicture(decoded().extract(area), area), left: area.left, top: area.top })
   }
   const wordAreas = cleaning.words.map((word) => toPixels(word, raw.width, raw.height)).filter((area): area is PixelBox => Boolean(area))
   for (const area of wordAreas) {

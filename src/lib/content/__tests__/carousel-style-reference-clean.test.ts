@@ -162,6 +162,25 @@ describe('cleanStyleReferencePng', () => {
     expectNear(await pixel(bytes, 180, 220), [255, 255, 255])
   })
 
+  it('ENG-2370 — a 3277 px example is cleaned quickly, the picture gone, however many boxes name it', async () => {
+    const width = 3277, height = 4096
+    const bytes = await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="#fff"/><g>${Array.from({ length: 16 }, (_, i) => `<rect x="${i * 205}" y="0" width="102" height="2500" fill="#000"/>`).join('')}</g></svg>`)).jpeg({ quality: 92 }).toBuffer()
+    const photo = { x: 0, y: 0, width: 1, height: 0.6 }
+    const started = performance.now()
+    const out = await cleanStyleReferencePng(bytes, { pictures: [photo, photo, { x: 0.1, y: 0.1, width: 0.3, height: 0.3 }, photo], logos: [], words: [], window: false })
+    const took = performance.now() - started
+    // Two identical boxes and one inside a later one are drawn once, and still counted as cleaned.
+    expect(out.cleaned).toBe(4)
+    // The stripes are an even grey, with no seam where the inner box was.
+    for (const [x, y] of [[300, 300], [620, 900], [1310, 1500], [2000, 1200]]) {
+      const [r] = await pixel(out.bytes, x, y)
+      expect(r, `${x},${y}`).toBeGreaterThan(90)
+      expect(r, `${x},${y}`).toBeLessThan(165)
+    }
+    // The full-size blur took 8 s or more here; generous, so a busy machine never fails it.
+    expect(took).toBeLessThan(6_000)
+  })
+
   it('hands back the bytes it was given when nothing could be cleaned', async () => {
     const png = await examplePng()
     const { bytes, cleaned } = await cleanStyleReferencePng(png, { pictures: [], logos: [], words: [], window: false })
