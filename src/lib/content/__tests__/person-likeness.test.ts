@@ -28,7 +28,7 @@ vi.mock('@/lib/ai/seedream', async (importOriginal) => ({
   isSeedreamConfigured: mocks.isSeedreamConfigured,
 }))
 
-import { checkedPictureNoteAsset, resolveAiAsset } from '../render-html-carousel'
+import { buildAiImagePrompt, checkedPictureNoteAsset, resolveAiAsset } from '../render-html-carousel'
 import { carouselSubjectCandidatePhrases, deriveCarouselSubjectRequirements, foldPersonAliases, requestedLikenessNames, unconfirmedNoteNames, wordsLikenessNames } from '../carousel-subject-requirement'
 import { rescueSlidePicture, stockPhotoAllowed } from '../carousel-rescue-picture'
 import { isNamedPersonSlideAsset, personLikenessOf, pictureNoteCleared } from '../carousel-render-contract'
@@ -424,5 +424,20 @@ describe('ENG-2231 staging (piece 3c622e35 slide 2) — one person, however many
     // No line beside the count invites anyone else in.
     expect(personLikenessRule(['Mattar Al Tayer'], 'photo_real')).not.toContain('Anyone else')
     expect(personLikenessClosingNote(['Mattar Al Tayer'], 'drawn', false)).not.toContain('Anyone else')
+  })
+  it('ENG-2346 (production 6292ec2a: her likeness came out on a made-up "Disco Jazz" sleeve) — the person, never a picture of them on a cover', () => {
+    for (const depiction of ['photo_real', 'drawn'] as const) {
+      expect(personLikenessRule(['Rupa Biswas Sen'], depiction)).toContain('never a picture of them on a record sleeve, a book or magazine cover or a poster')
+      expect(personLikenessClosingNote(['Rupa Biswas Sen'], depiction, false)).toContain('no made-up cover, sleeve or poster')
+      // ENG-2231's portrait itself is as it was.
+      expect(personLikenessRule(['Rupa Biswas Sen'], depiction)).toContain('A neutral, respectful portrait or head-and-shoulders view')
+    }
+    expect(personLikenessRule(['Rupa Biswas Sen'], 'photo_real')).toContain('photo-real, as close to how Rupa Biswas Sen really looks as you can')
+    // A picture with no likeness is told what to show instead; a likeness is never given a record to hold.
+    const params = { position: 2, total: 7, articleTitle: 'Disco Jazz', headline: 'Meet Aaj Shanibar', body: '', brandContext: '' }
+    for (const register of ['photographic', undefined] as const) {
+      expect(buildAiImagePrompt({ ...params, ...(register ? { register } : {}) })).toContain('a record with no sleeve')
+      expect(buildAiImagePrompt({ ...params, ...(register ? { register } : {}), personLikeness: ['Rupa Biswas Sen'] })).not.toContain('a record with no sleeve')
+    }
   })
 })

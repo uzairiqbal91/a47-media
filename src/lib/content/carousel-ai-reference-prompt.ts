@@ -1,4 +1,4 @@
-import { NO_PHOTO_NO_INVENTED_WRITING, NO_PHOTO_NO_PEOPLE, NO_PHOTO_STORY_SUBJECT, personLikenessNames, personLikenessRule, subjectIsWriting, subjectShowsPeople } from '@/lib/content/no-photo-picture-subject'
+import { NO_MADE_UP_ARTWORK, NO_PHOTO_NO_INVENTED_WRITING, NO_PHOTO_NO_PEOPLE, NO_PHOTO_STORY_SUBJECT, personLikenessNames, personLikenessRule, subjectIsMadeUpArtwork, subjectIsWriting, subjectShowsPeople } from '@/lib/content/no-photo-picture-subject'
 import { aspectRatioLabel } from '@/lib/media/aspect-ratio-label'
 import type { BrandColorSource } from '@/lib/brand/brand-color-overrides'
 import type {
@@ -728,7 +728,7 @@ function textOnlyByRequest(slide: CarouselRenderSlide): boolean {
  * place, scene, its own mark included); people and invented writing are still never allowed
  * (`no-photo-picture-subject.ts`).
  */
-export const NO_PHOTO_PHOTOGRAPHIC_PICTURE_RULE = `- PHOTOGRAPHIC STYLE, AI-MADE — HARD CONSTRAINT: there is no real photograph behind this slide, so its picture is an AI-made image with a realistic photographic look, in STYLE's light and colour. Its subject is ${NO_PHOTO_STORY_SUBJECT}. ${NO_PHOTO_NO_PEOPLE} ${NO_PHOTO_NO_INVENTED_WRITING}`
+export const NO_PHOTO_PHOTOGRAPHIC_PICTURE_RULE = `- PHOTOGRAPHIC STYLE, AI-MADE — HARD CONSTRAINT: there is no real photograph behind this slide, so its picture is an AI-made image with a realistic photographic look, in STYLE's light and colour. Its subject is ${NO_PHOTO_STORY_SUBJECT}. ${NO_PHOTO_NO_PEOPLE} ${NO_PHOTO_NO_INVENTED_WRITING} ${NO_MADE_UP_ARTWORK}`
 
 /**
  * ENG-889 — a slide with no CONTENT picture keeps STYLE's picture, with a subject of its own.
@@ -776,6 +776,7 @@ export function noContentPictureRule(options: {
     '- NO CONTENT REFERENCE IS AVAILABLE: do not generate any identifiable person or face. Do not infer a spokesperson or executive from the story topic.',
     '- KEEP STYLE\'S PICTURE: where STYLE carries a photograph, illustration, collage or other artwork, this slide carries a picture in the same place, at the same scale and framing, in STYLE\'s colours and treatment, with a new subject drawn from the VISIBLE COPY: the real product, vehicle, building or place it names, drawn as it really looks, or the setting, objects or activity it describes. Never swap it for a flat colour field, type alone, icons, charts or an infographic card unless STYLE itself is built from them. Where STYLE has no picture, keep this slide as STYLE is.',
     '- NEVER A FAKE PHOTO: there is no real photograph behind this slide, so its picture is artwork. When STYLE\'s picture is a photograph, match its composition, colour, light and treatment as clearly illustrated or painted artwork — never an image that could pass for a real photograph or for news. No invented logos, signage or readable words in it; only the drawn subject\'s own real logo or name, where it really is on it.',
+    `- ${NO_MADE_UP_ARTWORK}`,
     options.figureBan
       ? '- NO PEOPLE AT ALL in that picture: setting and objects only.'
       : '- Any people in that picture are anonymous and incidental (seen from behind, at a distance or in a crowd), never a recognisable real person.',
@@ -1648,6 +1649,8 @@ export function assignRepaintTargets(params: {
   /** The story's own people, and the words that name another company's product on a brand's deck. */
   people?: { people?: readonly string[]; maybe?: readonly string[] }
   rivals?: readonly string[]
+  /** ENG-2346 — the titles of the works the story names ({@link subjectIsMadeUpArtwork}). */
+  works?: readonly string[]
   suggestions: Array<{ position: number; subject: string }>
   pictures: Array<{ position: number; shows: string }>
 }): Map<number, string> {
@@ -1656,7 +1659,8 @@ export function assignRepaintTargets(params: {
     const subject = params.suggestions.find((entry) => entry.position === position)?.subject.trim()
     // ENG-2241 — a subject that is mostly writing ("calendar showing dates") paints words the slide does not have, and
     // the redraw is put back for them (production 606d785f, 71a3c23b, 7ad3665b): planned afresh instead.
-    if (!subject || subjectIsWriting(subject) || params.rivals?.some((rival) => new RegExp(`(?<![\\p{L}\\p{N}])${rival}(?![\\p{L}\\p{N}])`, 'iu').test(subject))) continue
+    // ENG-2346 — nor a work's cover: the redraw would be a fake of the real one (production 6292ec2a).
+    if (!subject || subjectIsWriting(subject) || subjectIsMadeUpArtwork(subject, params.works) || params.rivals?.some((rival) => new RegExp(`(?<![\\p{L}\\p{N}])${rival}(?![\\p{L}\\p{N}])`, 'iu').test(subject))) continue
     const people = params.noPeople?.has(position) ? subjectShowsPeople(subject, params.people) : 'no'
     if (people === 'yes' || (people === 'maybe' && params.figureBan?.has(position))) continue
     const taken = [

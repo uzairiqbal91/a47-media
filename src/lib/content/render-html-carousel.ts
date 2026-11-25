@@ -1,4 +1,4 @@
-import { AI_IMAGE_LABEL_FAILED_CODE, AI_PERSON_LIKENESS_CODE, AI_PICTURE_NAMED_SUBJECT_CODE, PICTURE_NOTE_PERSON_UNCONFIRMED_CODE, NO_PHOTO_NO_INVENTED_WRITING, NO_PHOTO_STORY_SUBJECT, PERSON_SKETCH_RULE, personLikenessNames, personLikenessRule, REQUESTED_PERSON_SKETCH_CODE } from '@/lib/content/no-photo-picture-subject'
+import { AI_IMAGE_LABEL_FAILED_CODE, AI_PERSON_LIKENESS_CODE, AI_PICTURE_NAMED_SUBJECT_CODE, PICTURE_NOTE_PERSON_UNCONFIRMED_CODE, NO_MADE_UP_ARTWORK, NO_PHOTO_NO_INVENTED_WRITING, NO_PHOTO_STORY_SUBJECT, PERSON_SKETCH_RULE, personLikenessNames, personLikenessRule, REQUESTED_PERSON_SKETCH_CODE } from '@/lib/content/no-photo-picture-subject'
 import { MAX_VIDEO_STILLS, MAX_VIDEO_STILLS_FOR_PANELS, videoStillsForDeck, youtubeVideoSource, type VideoStill } from '@/lib/content/source-video-stills'
 import { composedSlideLabelAvoid, likenessLabelApplies, stampAiImageLabel } from '@/lib/content/ai-image-label'
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -993,6 +993,7 @@ export function buildAiImagePrompt(params: {
     'Never make it look like a real photograph of a real event: no photorealistic rendering, no lens',
     'effects, no documentary lighting. A reader must recognise it as artwork at a glance.',
     'Do not draw words, letters, numbers, invented logos, watermarks, captions, UI, typography or screenshots; only the drawn subject\'s own real logo or name, where it really is on it.',
+    personSketch && !params.objectsAndSettingOnly ? 'No made-up cover, sleeve or poster of an album, book, film, game or magazine, nor a real, named mural.' : NO_MADE_UP_ARTWORK,
     params.objectsAndSettingOnly
       ? 'RETRY — OBJECTS AND SETTING ONLY: the previous picture drew a person. Draw no people at all: no person, figure, silhouette, icon or avatar of a person, crowd, hand or body part. Show only the setting, objects, documents, architecture or place.'
       : '',
@@ -1048,7 +1049,7 @@ function buildPhotographicImagePrompt(params: Parameters<typeof buildAiImageProm
     likeness
       ? personLikenessRule(params.likenessNames, 'photo_real')
       : 'NO PEOPLE AT ALL: no person, face, hand, body part, silhouette, figure, crowd or reflection of one, not even anonymous, at a distance or seen from behind.',
-    `${NO_PHOTO_NO_INVENTED_WRITING} No watermarks, UI or screenshots.`,
+    `${NO_PHOTO_NO_INVENTED_WRITING} No watermarks, UI or screenshots.${likeness ? '' : ` ${NO_MADE_UP_ARTWORK}`}`,
     params.objectsAndSettingOnly
       ? 'RETRY — NOBODY IN IT: the previous picture drew a person. Picture the same subject again with no people at all; if it cannot be shown without people, a close-up of one part of it on a plain background.'
       : '',

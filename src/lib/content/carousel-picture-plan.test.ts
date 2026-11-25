@@ -7,7 +7,7 @@ vi.mock('@/lib/ai/openrouter', async (original) => ({
 }))
 
 import { brandDeckCompanies, CAROUSEL_PICTURE_PLAN_TAG, planCarouselPictures, rivalNameWords, sameMainThing } from '@/lib/content/carousel-picture-plan'
-import { subjectShowsPeople } from '@/lib/content/no-photo-picture-subject'
+import { copiedWork, showsCopyOfAWork, subjectIsMadeUpArtwork, subjectShowsPeople, worksNamedIn } from '@/lib/content/no-photo-picture-subject'
 import { plannedPictureClosingNote } from '@/lib/content/carousel-ai-reference-prompt'
 
 // The staging Nvidia test (22 Nov, Design 9): slides 2 and 3 both drew the Nvidia building, and slide 4's
@@ -145,6 +145,113 @@ describe('ENG-2241 — each AI picture of a carousel gets its own subject, plann
     mocks.call.mockResolvedValueOnce(reply([{ position: 2, subject: 'A pair of folded sunglasses', main: 'sunglasses' }]))
     expect([...(await planCarouselPictures({ articleTitle: 't', slides, plan: [2, 3], shown: [] })).bySlide]).toEqual([[2, 'A pair of folded sunglasses'], [3, 'A brass door handle']])
   })
+
+  const disco = [
+    { position: 1, headline: 'A Bengali disco song finds new listeners', body: '' },
+    { position: 2, headline: 'Meet Aaj Shanibar', body: 'Rupa Biswas Sen recorded the song for her 1982 album Disco Jazz.' },
+    { position: 3, headline: 'Novel Melayu Salina kembali', body: 'Karya A. Samad Said dicetak semula.' },
+  ]
+  const workReply = (works: string[], rows: Array<{ position: number; subject: string; main?: string; copy_of?: unknown }>) => ({
+    finishReason: 'stop', model: 'stub', content: JSON.stringify({ shown: [], own: '', rivals: [], works, slides: rows }),
+  })
+
+  it('ENG-2346 — a work, its cover or a copy of it is planned again, by what the planner says it is, in any language', async () => {
+    mocks.call.mockResolvedValueOnce(workReply(['Disco Jazz', 'Salina'], [
+      { position: 2, subject: 'The 1982 Disco Jazz album cover by Rupa Biswas Sen', main: 'album cover', copy_of: 'Disco Jazz' },
+      // Production 2c854ef2: named as a book, not as a cover.
+      { position: 3, subject: 'Vintage paper edition of the Malay novel Salina on a table', main: 'book', copy_of: 'Salina' },
+    ]))
+    mocks.call.mockResolvedValueOnce(workReply(['Disco Jazz', 'Salina'], [
+      { position: 2, subject: 'A vinyl record with no sleeve on a turntable', main: 'record', copy_of: '' },
+      { position: 3, subject: 'An old letterpress printing machine', main: 'printing press' },
+    ]))
+    const plan = await planCarouselPictures({ articleTitle: 't', slides: disco, plan: [2, 3], shown: [] })
+    expect([...plan.bySlide]).toEqual([[2, 'A vinyl record with no sleeve on a turntable'], [3, 'An old letterpress printing machine']])
+    expect(plan.works).toEqual(['Disco Jazz', 'Salina'])
+    const [system, again] = [mocks.call.mock.calls[0][0] as string, mocks.call.mock.calls[1][1] as string]
+    expect(system).toContain('in any language: never the work itself, a copy or edition of it, or its cover')
+    expect(again).toContain('a work or its cover')
+  })
+
+  it('ENG-2346 — still a work the second time, or unmarked but named by its title: the slide paints with no subject of its own', async () => {
+    mocks.call.mockResolvedValueOnce(workReply(['Disco Jazz', 'Salina'], [{ position: 2, subject: 'the Disco Jazz record on a shelf', main: 'record' }, { position: 3, subject: 'sampul novel lama', main: 'novel', copy_of: 'Salina' }]))
+    mocks.call.mockResolvedValueOnce(workReply(['Disco Jazz'], [{ position: 2, subject: 'A copy of disco jazz on vinyl', main: 'record' }, { position: 3, subject: 'An old edition', main: 'book', copy_of: 'Salina' }]))
+    expect([...(await planCarouselPictures({ articleTitle: 't', slides: disco, plan: [2, 3], shown: [] })).bySlide]).toEqual([])
+  })
+
+  it('ENG-2346 (Andre, 26 Nov) — a real, named mural is a work; the street, the wall or the tools stand in, and an unnamed mural is fine', async () => {
+    const mural = [{ position: 1, headline: 'Penang restores its most loved mural', body: '' }, { position: 2, headline: 'Kids on a Bicycle is back', body: 'Ernest Zacharevic painted Kids on a Bicycle on Armenian Street in 2012.' }]
+    mocks.call.mockResolvedValueOnce(workReply(['Kids on a Bicycle'], [{ position: 2, subject: 'The Kids on a Bicycle mural on a street wall', main: 'mural', copy_of: 'Kids on a Bicycle' }]))
+    mocks.call.mockResolvedValueOnce(workReply(['Kids on a Bicycle'], [{ position: 2, subject: 'Armenian Street shophouses with a weathered wall', main: 'street', copy_of: '' }]))
+    expect([...(await planCarouselPictures({ articleTitle: 't', slides: mural, plan: [2], shown: [] })).bySlide]).toEqual([[2, 'Armenian Street shophouses with a weathered wall']])
+    const system = mocks.call.mock.calls[0][0] as string
+    expect(system).toContain('or a real, named mural or street artwork')
+    expect(system).toContain('an unnamed mural')
+    expect(subjectIsMadeUpArtwork('the Kids on a Bicycle mural', ['Kids on a Bicycle'])).toBe(true)
+    expect(subjectIsMadeUpArtwork('a colourful mural behind a street stall', ['Kids on a Bicycle'])).toBe(false)
+  })
+
+  it.each(['', ' ', 'none', 'None.', 'n/a', 'N/A', '-', '—', 'null', 'false', '""', 'no', null, undefined, false, 0, []])('ENG-2346 — %j says the subject copies nothing', (answer) => {
+    expect(copiedWork(answer)).toBeUndefined()
+  })
+
+  it('ENG-2346 — a real title is read whatever marks stand round it', () => {
+    expect(['Salina', '"Disco Jazz"', '三体', '1984', 'It'].map(copiedWork)).toEqual(['Salina', 'Disco Jazz', '三体', '1984', 'It'])
+  })
+
+  it.each([
+    ['the Titanic wreck on the sea floor', 'Titanic'], ['a Casablanca street at dusk', 'Casablanca'], ['the Chernobyl reactor sarcophagus', 'Chernobyl'], ["Oppenheimer's laboratory at Los Alamos", 'Oppenheimer'],
+  ])('ENG-2346 — the real thing is no copy of the work named after it: %s', (subject, title) => {
+    expect(subjectIsMadeUpArtwork(subject, [title])).toBe(false)
+    expect(subjectIsMadeUpArtwork(`a ${title} DVD`, [title])).toBe(true)
+  })
+
+  it.each([
+    'solar panel array of an orbiting space station', 'wooden log raft', 'coral reef', 'plain black vinyl record without a sleeve', 'a modern video game console', 'A vinyl record with no sleeve on a turntable',
+    'A black vinyl record resting on a wooden table without a sleeve', 'A blank blue plastic case lying on a table', 'a closed plain hardcover book', 'a Titanic museum display case', 'Chicago theatre box seats', 'movie theatre box office counter', 'an old printing press',
+  ])('ENG-2346 — the planner names the story\'s work beside an honest thing: %s stays', async (subject) => {
+    expect(showsCopyOfAWork(subject)).toBe(false)
+    mocks.call.mockResolvedValueOnce(workReply(['Disco Jazz'], [{ position: 2, subject, main: 'thing', copy_of: 'Disco Jazz' }]))
+    expect([...(await planCarouselPictures({ articleTitle: 't', slides: disco, plan: [2], shown: [] })).bySlide]).toEqual([[2, subject]])
+  })
+
+  it.each([
+    'a bare wall with the Disco Jazz album cover', 'a plain table beside a record sleeve', 'a blank wall and a framed record', 'A vintage 12-inch vinyl record resting inside a sleeve', 'Yellowed paper pages of an old printed novel edition',
+    'Glossy September issue fashion magazine on a wooden table', 'A shiny Blu-ray disc case', 'street art on a shophouse wall', 'a church fresco', 'a tiled mosaic', 'an open gatefold', 'a plain sleeve beside the original record',
+  ])('ENG-2346 — a copy of something: %s', (subject) => expect(showsCopyOfAWork(subject)).toBe(true))
+
+  it('ENG-2346 — a title on a copy of it is dropped however plain it is called', () => {
+    expect(subjectIsMadeUpArtwork('a plain Disco Jazz record', ['Disco Jazz'])).toBe(true)
+    expect(subjectIsMadeUpArtwork('a Titanic museum display case', ['Titanic'])).toBe(false)
+    expect(subjectIsMadeUpArtwork('Chicago theatre box seats', ['Chicago'])).toBe(false)
+  })
+
+  it('ENG-2346 — a Chinese title is found with its marks or without', () => {
+    expect(worksNamedIn(['《三体》', '流浪地球'], ['小说三体重新出版'])).toEqual(['三体'])
+    expect(subjectIsMadeUpArtwork('an old edition of 三体 on a desk', ['三体'])).toBe(true)
+  })
+
+  it('ENG-2346 — a title the slides do not name, or a work that is no text, changes nothing', async () => {
+    mocks.call.mockResolvedValueOnce(workReply(['Turntable'], [{ position: 2, subject: 'A turntable platter', main: 'turntable', copy_of: null }, { position: 3, subject: 'A printing press', main: 'printing press', copy_of: 3 }]))
+    expect([...(await planCarouselPictures({ articleTitle: 't', slides: disco, plan: [2, 3], shown: [] })).bySlide]).toHaveLength(2)
+    expect(worksNamedIn(['Salina', 'Dune', ' '], ['Novel Melayu Salina kembali'])).toEqual(['Salina'])
+  })
+
+  it.each([
+    ['The 1982 Disco Jazz album cover by Rupa Biswas Sen', []], ['A 1980s vinyl LP record album sleeve on a shelf', []], ['the cover of the memoir novel', []], ["the novel's cover", []], ['a book jacket', []],
+    ['a magazine front cover', []], ['album artwork', []], ['a Blu-ray cover', []], ['the front of the book', []],
+    // A plain word elsewhere in the subject is no licence.
+    ['a bare wall with the Disco Jazz album cover', []], ['a plain table beside the record sleeve', []],
+    ['Vintage paper edition of the Malay novel Salina on a table', ['Salina']], ['the GTA VI case', ['GTA VI']], ['the Disco Jazz record', ['Disco Jazz']], ['the Vogue September issue', ['Vogue']], ['sampul novel Salina', ['Salina']],
+  ])('ENG-2346 — is a work or its cover: %s', (subject, works) => expect(subjectIsMadeUpArtwork(subject, works)).toBe(true))
+
+  it.each([
+    ['a record player with a dust cover'], ['long sleeves on a linen shirt'], ['Folded sleeve cuff of a green sage linen shirt'], ['car seat covers'], ['movie box office counter'], ['spray painting booth'],
+    ['watch caseback engraving'], ['the restored mural on the factory wall'], ['a board game box'], ['a plain record sleeve'], ['a closed book with a blank cover'], ['a stack of hardcover books'], ['a record-breaking sprint track'],
+    ['circular manhole cover'], ['a laptop sleeve'], ['a track jacket on a hanger'], ['Malay language textbook resting on an examination desk'], ['Leather-bound legal volumes on a dark walnut office shelf'],
+    ['Open Islamic holy book resting on a carved wooden rehal stand'], ['open law book'], ['leather-bound register book spine'], ['Vinyl record'], ['A movie clapperboard'], ['An open ledger book'],
+    ['A classic movie theater marquee advertising upcoming autumn film releases'], ['a sand dune at dusk'], ['a modern video game console controller resting on a wooden table'],
+  ])('ENG-2346 — is fine: %s', (subject) => expect(subjectIsMadeUpArtwork(subject, ['Dune', 'Salina', 'Disco Jazz'])).toBe(false))
 
   it('review — a subject whose re-plan clashes again, or never comes, is dropped: its slide paints with none, never told to repeat another', async () => {
     const first = reply([{ position: 2, subject: 'Nvidia tower', main: 'building' }, { position: 3, subject: 'Nvidia lobby doors', main: 'building' }])
