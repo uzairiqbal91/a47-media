@@ -28,16 +28,17 @@ function page(): string {
 <meta charset="utf-8">
 <title>post_it localhost proof</title>
 <style>
-  body { margin: 0; font: 16px/1.45 system-ui, sans-serif; background: #f6f4ef; color: #1c1915; }
+  :root { color-scheme: light dark; }
+  body { margin: 0; font: 16px/1.45 system-ui, sans-serif; background: canvas; color: canvastext; }
   main { max-width: 820px; margin: 0 auto; padding: 24px; display: grid; gap: 16px; }
   h1 { font-size: 22px; margin: 0; }
-  .note { color: #5c564c; margin: 0; }
-  article { background: #fff; border: 1px solid #ddd6c8; border-radius: 12px; padding: 16px; display: grid; gap: 8px; }
+  .note { color: graytext; margin: 0; }
+  article { background: field; border: 1px solid color-mix(in srgb, canvastext 18%, transparent); border-radius: 12px; padding: 16px; display: grid; gap: 8px; }
   h2 { font-size: 15px; margin: 0; }
   .reply { font-size: 18px; margin: 0; word-break: break-word; }
-  .meta { color: #5c564c; margin: 0; }
-  pre { margin: 0; white-space: pre-wrap; word-break: break-word; background: #f3f0e8; padding: 10px; border-radius: 8px; font-size: 13px; }
-  .fail { color: #8a2b16; }
+  .meta { color: graytext; margin: 0; }
+  pre { margin: 0; white-space: pre-wrap; word-break: break-word; background: color-mix(in srgb, canvastext 6%, canvas); padding: 10px; border-radius: 8px; font-size: 13px; }
+  .fail { color: maroon; }
 </style>
 </head>
 <body>
