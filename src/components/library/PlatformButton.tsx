@@ -73,7 +73,7 @@ export function PlatformButton({ platform, label, connected, posted, uploading, 
   } else if (posted) {
     title = `Already posted to ${platformName}`
   } else if (!connected) {
-    title = connectionHint ?? `Connect ${platformName} in Settings > Integrations`
+    title = connectionHint ?? `${platformName} is not connected`
   }
 
   // When posted with a URL, avoid `disabled` on the button so the View link
