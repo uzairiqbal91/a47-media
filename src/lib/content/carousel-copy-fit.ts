@@ -2186,7 +2186,10 @@ function leadingSentencesWithin(text: string, maxWords: number, keepTakeaway = f
   if (kept.length > 0) return kept.join(' ')
   const first = sentences[0] ?? text.trim()
   const clause = firstClauseWithin(first.replace(/[.!?…۔؟]+(?:["'”’“»\])}]+)?$/u, ''), maxWords)
-  return clause ? `${clause}${text.includes('۔') ? '۔' : '.'}` : ''
+  if (!clause) return ''
+  // ENG-2366 — it keeps an ending of its own ("…۔"، cut at the comma), and takes ۔ only when its last letter is Urdu's script.
+  if (/[.!?…۔؟]["'”’“»\])}]*$/u.test(clause)) return clause
+  return `${clause}${text.includes('۔') && /\p{Script=Arabic}[^\p{L}]*$/u.test(clause) ? '۔' : '.'}`
 }
 
 /** ENG-2353 — words a shortened English sentence may not end on: each needs more after it. */

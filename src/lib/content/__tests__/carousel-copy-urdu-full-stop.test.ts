@@ -27,6 +27,11 @@ describe('Urdu and Arabic sentence ends', () => {
     for (const text of shortened('وزیر نے کہا ”قیمت میں اضافہ ہوا۔“ اطلاق یکم نومبر سے ہوگا۔', 8, 'ur')) expect(text, text).not.toMatch(/۔[“”»"]*\./u)
   })
 
+  it('review 2 — English quoting Urdu ends in ".", and a clause that already ends keeps its ending', () => {
+    for (const text of shortened('The minister wrote about the price, and then said: قیمت میں اضافہ ہوا۔', 5, 'ur')) expect(text, text).not.toMatch(/[a-z]۔/iu)
+    for (const text of shortened('وزیر نے کہا "قیمت میں اضافہ ہوا۔"، پھر وہ اجلاس سے چلے گئے اور کسی سوال کا جواب نہیں دیا۔', 7, 'ur')) expect(text, text).not.toMatch(/۔["”“»]*[.۔]/u)
+  })
+
   it('keeps a whole Urdu sentence that fits, with its own ending', () => {
     const body = 'قیمت میں اضافہ ہوا۔ نیپرا نے بجلی کی فی یونٹ قیمت میں 3.25 روپے اضافے کی منظوری دے دی۔'
     expect(shortened(body, 6, 'ur')).toContain('قیمت میں اضافہ ہوا۔')
