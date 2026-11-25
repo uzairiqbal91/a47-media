@@ -47,6 +47,7 @@ import {
   coverHeadlineStandsAlone,
   coverHeadlineWithoutCaveat,
   carouselSentences,
+  clauseHasVerb,
   endsOnBareFigure,
   finalStoryPositionFromPolicy,
   headlineIsFragmented,
@@ -60,6 +61,7 @@ import {
   claimsCarriedBy,
   isCjkDeck,
   isEnglishDeck,
+  isEnglishText,
   isFunctionWord,
   isQuotedInArticle,
   isSingleCardDeck,
@@ -68,6 +70,7 @@ import {
   OPERATOR_WORDS_FIELDS,
   meaningCharacterCount,
   operatorClaimsUnsupported,
+  readsAsEnglish,
   type CarouselCopyMeaningPolicy,
   type OperatorWordsField,
 } from '@/lib/content/carousel-copy-meaning'
@@ -2185,6 +2188,92 @@ function leadingSentencesWithin(text: string, maxWords: number, keepTakeaway = f
   return clause ? `${clause}.` : ''
 }
 
+/** ENG-2353 — words a shortened English sentence may not end on: each needs more after it. */
+const NEEDS_MORE = new Set((
+  'a an the this that these those its their his her our your my whose some any each every many much several both either neither '
+  + 'other another such same one more most less fewer than as if when while because since although though until unless whether '
+  + 'of to in on at by for from with into onto over under about against between among across through during after before inside outside '
+  + 'within without amid despite per via near around toward towards and or but nor so is are was were be been being am has have had '
+  + 'do does did will would can could may might must should shall not no very too also who which what where how why '
+  + 'including such like due likely able unable according depends depend relies rely focuses focus hinges only just even means needs wants makes keeps gives takes stand stands'
+).split(' '))
+const endsNeedingMore = (text: string): boolean =>
+  NEEDS_MORE.has((text.trim().split(/\s+/).at(-1) ?? '').toLocaleLowerCase().replace(/[^\p{L}]+$/u, ''))
+/** A word that opens a new phrase, so the words before it can stand as a clause. Never one the clause hangs on ("of", "to", "that", "if"). */
+const CLAUSE_JOINT = new Set(
+  'in on at by for from with into onto over under against across along toward towards around through throughout during after before within amid despite because since while following'.split(' '),
+)
+/** What may follow a comma that ends a clause. Anything else may be the next item of a list ("captions, visuals and …"). */
+const AFTER_CLAUSE_COMMA = /^(?:which|who|whose|where|according|compared|including|up|down|just|ahead|both|followed|led|said|says|but|so|not|though|although|the|its|their|his|her|[a-z]+ing)$/
+const AUXILIARY = /^(?:is|are|was|were|be|been|being|am|has|have|had|do|does|did|will|would|can|could|may|might|must|should|shall|to|not)$/
+/** Nouns that end in "-ing"; any other "-ing" word needs more after it ("requests needing"). */
+const ING_NOUN = /^(?:financing|funding|meeting|building|trading|ranking|listing|opening|spending|pricing|training|hearing|filing|warning|ruling|offering|marketing|shipping|housing|parking|lighting|engineering|manufacturing|planning|rating|setting|morning|evening|spring|thing|nothing|anything|everything|something)$/
+/** Verbs whose "to …" says what the object does: "asks families | to pay" never ends on "asks families". */
+const TAKES_OBJECT_TO = /\b(?:allow|ask|tell|told|urge|help|want|expect|enable|require|force|invite|order|permit|encourage|advise|warn|lead|led|get|got|cause|need|let)\w*\b/i
+const SUBORDINATE_OPENER = /^(?:when|if|while|as|although|though|because|after|before|since|until|unless|once|whether|whenever|where|given|despite)\b/i
+/** "That's the figure": the verb is inside the word. */
+const VERB_IN_CONTRACTION = /^(?:it|that|this|here|there|what|he|she|they|we|you|i)['’](?:s|re|ve|ll|d|m)\b/i
+
+/** ENG-2353 — does this opening of a sentence say something whole: a subject, its verb and what the verb acts on? */
+function standsAsClause(words: readonly string[]): boolean {
+  const bare = (word: string | undefined) => (word ?? '').toLocaleLowerCase().replace(/’/g, "'").replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}%]+$/gu, '')
+  const last = bare(words.at(-1))
+  if (!last || NEEDS_MORE.has(last) || (/(?:ed|ing|'s|s')$/.test(last) && !ING_NOUN.test(last)) || (AUXILIARY.test(bare(words.at(-2))) && !/\d/.test(last))) return false
+  // One or two words after a comma are the start of what comes next ("in 2008, years | after losing control").
+  const comma = words.slice(0, -1).findLastIndex((word) => word.endsWith(','))
+  if (comma >= 0 && words.length - 1 - comma < 3 && !/\d/.test(last)) return false
+  const text = words.join(' ')
+  // A quotation mark or bracket still open.
+  if ((text.match(/"/g)?.length ?? 0) % 2 || text.split('“').length !== text.split('”').length || text.split('(').length !== text.split(')').length) return false
+  // "When rates fall" is half a thought; "When rates fall, banks lend more" is not.
+  const opens = SUBORDINATE_OPENER.test(text)
+  const from = opens ? words.findIndex((word) => word.endsWith(',')) + 1 : 0
+  if (opens && from === 0) return false
+  // The clause's own verb, before its last word: not one inside "who joined in 2019" or "to open five stores".
+  const main = words.slice(from).join(' ').replace(/[\s,]+(?:who|which|whose|where|that)\s[^,]*,?/gi, ' ').trim()
+  const own = main.split(/\s+/)
+  // The verb rules read a word after a capital as a name's verb; "The plan" has none.
+  if (isFunctionWord(own[0])) own[0] = own[0].toLocaleLowerCase()
+  const infinitive = own.findIndex((word, index) => word === 'to' && clauseHasVerb(own[index + 1] ?? ''))
+  if (infinitive > 0 && !clauseHasVerb(own.slice(0, infinitive).join(' '))) return false
+  if (own.length < 3) return false
+  // "Ricci says a proposed aircraft purchase": a few words after "says" need their own verb.
+  const said = /^.*?\b(?:says|said|argues|adds|warns|believes|thinks|explains|notes|expects)\s+(.+)$/i.exec(main)?.[1]
+  if (said && carouselWordCount(said) <= 4 && !clauseHasVerb(said)) return false
+  return VERB_IN_CONTRACTION.test(own[0]) || clauseHasVerb(own.slice(0, -1).join(' '))
+}
+
+/**
+ * ENG-2353 (staging 5dd61d9c, slide 3: "Nvidia’s chief financial officer is.") — an English sentence's leading
+ * whole clauses, longest first: cut only where a new phrase starts, and only when what is left stands on its
+ * own. Empty when no cut does; the words are then set smaller, or the body is left out.
+ */
+function wholeClauseCuts(sentence: string, maxWords: number): string[] {
+  if (/\?["'”’)\]]*$/.test(sentence)) return []
+  const words = sentence.trim().split(/\s+/)
+  const cuts: string[] = []
+  for (let count = Math.min(maxWords, words.length - 1); count >= 3; count--) {
+    const kept = words.slice(0, count)
+    const last = kept[count - 1]
+    const next = words[count].toLocaleLowerCase().replace(/[^\p{L}\p{N}'’-]/gu, '')
+    // "January 10, | 2027" is one date.
+    if (/\d,$/.test(last) && /^(?:19|20)\d\d\b/.test(next)) continue
+    const second = (words[count + 1] ?? '').toLocaleLowerCase()
+    const joined = last.endsWith(',')
+      // A list's second comma ("instruction, observation, and practice") ends nothing; its first may.
+      ? CLAUSE_JOINT.has(next) || AFTER_CLAUSE_COMMA.test(next) || !kept.slice(0, -1).some((word) => word.endsWith(','))
+        || !/,|\b(?:and|or)\b/i.test(words.slice(count).join(' '))
+      : /[;:—–]$/.test(last) || /^[—–-]/.test(words[count]) || CLAUSE_JOINT.has(next) || next === 'but'
+        || (next === 'to' && clauseHasVerb(second) && !TAKES_OBJECT_TO.test(kept.join(' ')))
+        || (next === 'and' && /^(?:it|they|he|she|we|you|who|which|is|are|was|were|has|have|will|can)$/.test(second))
+    // "…, if" and "…, unless" turn the clause before them; "a large, | growing market" is one thing.
+    if (!joined || /^(?:if|unless|except|until|or|nor)$/.test(next) || (last.endsWith(',') && /^(?:an?|the)$/i.test(kept[count - 2] ?? ''))) continue
+    const clean = kept.join(' ').replace(/[\s,;:—–-]+$/u, '')
+    if (standsAsClause(clean.split(/\s+/))) cuts.push(clean.endsWith('.') ? clean : `${clean}.`)
+  }
+  return cuts
+}
+
 /**
  * ENG-866 — how a layered slide's slot got copy that fits, when two rewrites and the ENG-760
  * shortener left it clipped (or withheld). Recorded on the slide (`copy_policy.copy_fit_fallback`,
@@ -2312,13 +2401,21 @@ export function carouselHeadlineFallbackCandidates(params: {
 /**
  * ENG-866 — the bodies to try, in order, when a layered slide's body does not fit its box: its own
  * text, the planned text, then its leading complete sentences (or first clause, closed) at shrinking
- * caps. Every one inside the word and character caps, and complete prose where the slot needs it.
+ * caps; in English only where a whole clause ends (ENG-2353). Every one inside the word and character
+ * caps, and complete prose where the slot needs it.
  */
 export function carouselBodyFallbackCandidates(params: {
   current: CarouselFallbackCopy
   planned: CarouselFallbackCopy[]
   slot: Pick<CarouselTextSlotContract, 'maxWords'> & { maxCharacters: number }
   completeProse: boolean
+  /** ENG-2353 — the deck's recorded language ("en", "ms", …), when the render knows it. */
+  language?: string
+  /**
+   * ENG-2353 — this body may not be left out, so when no whole clause of it fits it is cut as before: at a
+   * word, and at one that needs more after it only when nothing else fits. A clipped or withheld slide reads worse.
+   */
+  cutAnyway?: boolean
 }): CarouselCopyFitFallbackCandidate[] {
   const { maxWords, maxCharacters } = params.slot
   const within = (text: string) => {
@@ -2354,10 +2451,26 @@ export function carouselBodyFallbackCandidates(params: {
   }
   add(current, 'smaller_type')
   for (const copy of params.planned) add(copy.body?.trim() ?? '', 'planned_copy')
-  for (let cap = Math.min(maxWords, carouselWordCount(current)); cap >= 1 && candidates.length < MAX_FALLBACK_CANDIDATES; cap--) {
-    add(leadingSentencesWithin(current, cap), 'shortened')
+  // ENG-2353 — an English body keeps whole sentences, then whole clauses of its first one. The clause rules
+  // are English words, so a body in any other language is shortened as before.
+  const english = isEnglishText(current, { language: params.language })
+  if (english) {
+    const sentences = carouselSentences(current)
+    for (let count = sentences.length - 1; count >= 1; count--) add(sentences.slice(0, count).join(' '), 'shortened')
+    for (const cut of wholeClauseCuts(sentences[0] ?? '', maxWords)) add(cut, 'shortened')
+    candidates.splice(MAX_FALLBACK_CANDIDATES)
+    if (!params.cutAnyway) return candidates
   }
-  return candidates.slice(0, MAX_FALLBACK_CANDIDATES)
+  // Its leading words at shrinking caps. For an English body that may not be left out they come last, and the
+  // ones ending on a word that needs more after that: drawn only where the slide would be clipped or withheld.
+  const limit = MAX_FALLBACK_CANDIDATES - (english ? 0 : candidates.length)
+  const cuts: string[] = []
+  for (let cap = Math.min(maxWords, carouselWordCount(current)); cap >= 1 && cuts.length < limit; cap--) {
+    const cut = leadingSentencesWithin(current, cap).trim()
+    if (cut && within(cut) && !cuts.includes(cut) && (english || !seen.has(cut))) cuts.push(cut)
+  }
+  for (const cut of english ? [...cuts.filter((text) => !endsNeedingMore(text)), ...cuts.filter(endsNeedingMore)] : cuts) add(cut, 'shortened')
+  return candidates
 }
 
 export interface CarouselCopyFitFallbackResult {
@@ -2401,6 +2514,14 @@ export async function fitCarouselCopyWithFallback(params: {
    * words no smaller than it, so a shorter candidate is tried before the type shrinks past it.
    */
   floorPx?: { headline?: number; body?: number }
+  /**
+   * ENG-2353 — what is left when no whole clause of an English body fits, at the last size tried. `leave_out`
+   * draws the headline alone; a quotation and a body that does not read as English are never left out, and
+   * take `cut` (the body's own words, as before ENG-2353).
+   */
+  bodyLastResort?: 'leave_out' | 'cut'
+  /** ENG-2353 — the deck's recorded language, when known: the whole-clause rules are English. */
+  language?: string
 }): Promise<CarouselCopyFitFallbackResult | null> {
   const fitFloorPx: CarouselCopyFitFallbackResult['fitFloorPx'] = {}
   const fallback: CarouselCopyFitFallbackResult['fallback'] = {}
@@ -2412,6 +2533,9 @@ export async function fitCarouselCopyWithFallback(params: {
   for (const name of slotsToFit) {
     const readableMinimum = params.slots.safeArea.slots[name].budget.minFontSizePx
     fitFloorPx[name] = Math.max(readableMinimum, params.floorPx?.[name] ?? readableMinimum)
+    // Emptying a body takes both: the recorded language may be wrong, and a few English words are not proof.
+    const leaveOut = name === 'body' && params.bodyLastResort === 'leave_out' && Boolean(copy.headline.trim()) && !holdsQuotation(copy.body)
+      && isEnglishText(copy.body ?? '', { language: params.language }) && readsAsEnglish(copy.body ?? '')
     const candidates = name === 'headline'
       ? carouselHeadlineFallbackCandidates({ current: copy, planned: params.planned, slot: params.slots.headline, exclude: params.excludeFallbacks })
       : carouselBodyFallbackCandidates({
@@ -2419,6 +2543,8 @@ export async function fitCarouselCopyWithFallback(params: {
           planned: params.planned,
           slot: params.slots.body,
           completeProse: resolveCarouselTextMode('body', params.slots.archetype.role, params.slots.body) === 'complete_prose',
+          language: params.language,
+          cutAnyway: Boolean(params.bodyLastResort) && !leaveOut,
         })
     let fitted = false
     for (const candidate of params.onlySmallerType ? candidates.filter((entry) => entry.fallback === 'smaller_type') : candidates) {
@@ -2432,6 +2558,11 @@ export async function fitCarouselCopyWithFallback(params: {
         fitted = true
         break
       }
+    }
+    if (!fitted && leaveOut) {
+      copy = { ...copy, body: '' }
+      fallback.body = 'shortened'
+      fitted = true
     }
     if (!fitted) return null
   }

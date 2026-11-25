@@ -913,7 +913,7 @@ function withoutEdAdjectives(clause: string): string {
   }).join(' ')
 }
 
-function clauseHasVerb(clause: string): boolean {
+export function clauseHasVerb(clause: string): boolean {
   if (headlineHasFiniteVerb(withoutEdAdjectives(clause))) return true
   const tokens = meaningTokens(clause)
   const lower = tokens.map((token) => token.toLocaleLowerCase().replace(/’/g, "'"))
@@ -1001,6 +1001,22 @@ const OTHER_LANGUAGE_MARKERS = new Set([
 /** English words of scale and units, and the currency marks an English deck writes figures with. */
 const ENGLISH_FIGURE_WORDS = /\b(?:billion|million|trillion|thousand|percent)\b|\d\s?(?:bn|mn|m|k)\b|%|\b(?:RM|Dh)\s?\d|\$\s?\d/i
 
+/** Another script (CJK, Arabic, Thai…), or a word that marks another Latin-script language. */
+function marksAnotherLanguage(text: string): boolean {
+  if (/(?![\p{Script=Latin}])\p{L}/u.test(text)) return true
+  return (text.toLocaleLowerCase().match(/[a-z]+/g) ?? []).some((word) => OTHER_LANGUAGE_MARKERS.has(word))
+}
+
+/**
+ * ENG-2353 — may rules made of English words judge this text? Its deck's recorded language must be English
+ * (a terse line, "Ronaldo remains captain.", has too few English words to tell), and the text must not mark
+ * another one. A deck with no recorded language is read from its words.
+ */
+export function isEnglishText(text: string, meaning: Pick<CarouselCopyMeaningPolicy, 'language'> | undefined): boolean {
+  if (!meaning?.language?.trim()) return readsAsEnglish(text)
+  return isEnglishDeck(meaning) && !marksAnotherLanguage(text)
+}
+
 /**
  * PR #1254 review, round 2 finding 7 — a deck whose language was never recorded is read from its own
  * words: English when its English function words (and words of scale) are at least 15% of them.
@@ -1008,10 +1024,8 @@ const ENGLISH_FIGURE_WORDS = /\b(?:billion|million|trillion|thousand|percent)\b|
  * same line in Malay ("Anggaran industri 2026: kapasiti 418 bilion…") does not.
  */
 export function readsAsEnglish(text: string): boolean {
-  // Another script (CJK, Arabic, Thai…) is never read as English.
-  if (/(?![\p{Script=Latin}])\p{L}/u.test(text)) return false
+  if (marksAnotherLanguage(text)) return false
   const words = text.toLocaleLowerCase().match(/[a-z]+/g) ?? []
-  if (words.some((word) => OTHER_LANGUAGE_MARKERS.has(word))) return false
   if (words.length >= 3 && words.filter((word) => ENGLISH_MARKERS.has(word)).length / words.length >= 0.15) return true
   // PR #1254 review, round 3 finding 11 — the tersest endings have few function words
   // ("Capacity: 418bn gloves; demand: 330bn."): English figures and units read as English too.

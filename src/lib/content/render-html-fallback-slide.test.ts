@@ -841,6 +841,45 @@ describe('composeHtmlFallbackSlide — a painted deck\'s template keeps its type
     expect(metrics.headline!.fontSizePx).toBeLessThan(0.85 * 64)
   })
 
+  // Reviews of #2745 — the rescue slide emptied a body its layout requires, then drew it clipped with no flag.
+  describe('a body with no whole clause that fits its box (ENG-2353)', () => {
+    const body = 'Ronaldo remains an Al Nassr player.'
+    const tiny = (presence: string, width: number) => ({ ...bodySlot(0.84), presence, box: { x: 0.08, y: 0.84, width, height: 0.03 }, maxLines: 1 })
+    async function rescued(presence: string, width: number, headline = 'Ronaldo stays', keepBody = true) {
+      const { layoutSatoriSlideText } = await import('@/lib/content/carousel-satori-compositor')
+      composeMock.mockReset()
+      composeMock.mockImplementation(async (params) => ({ composite: png, background: bg, metrics: (await layoutSatoriSlideText(params)).metrics }))
+      const result = await composeHtmlFallbackSlide({
+        context: ctx(set(headlineSlot(0.56, 0.1), tiny(presence, width))),
+        slide: { ...(await photoSlide(headline)), body },
+        keepBody,
+      })
+      return { result, ...(await drawn()) }
+    }
+
+    it('an optional one is left out; a required one is cut as before, and both are flagged', async () => {
+      expect((await rescued('optional', 0.12)).call.slide.body).toBe('')
+      const required = await rescued('required', 0.12)
+      expect(required.call.slide.body).toBe('Ronaldo.')
+      expect(required.result.copyFitFallback).toEqual({ body: 'shortened' })
+    })
+
+    it('a required one that not even one word of fits is drawn clipped, and flagged', async () => {
+      const { result, call, metrics } = await rescued('required', 0.02)
+      expect(call.slide.body).toBe(body)
+      expect(metrics.body?.truncated).toBe(true)
+      expect(result.copyFitFallback).toEqual({ body: 'shortened' })
+    })
+
+    it('that clipped body never costs the headline its own fit, and is flagged beside it', async () => {
+      const long = `${HEADLINE} as organisers add night runs, cycling lanes and yoga sessions on the beach every weekend this year`
+      const { result, call, metrics } = await rescued('required', 0.02, long, false)
+      expect(call.slide.body).toBe(body)
+      expect(metrics.headline?.truncated).toBe(false)
+      expect(result.copyFitFallback).toMatchObject({ headline: expect.any(String), body: 'shortened' })
+    })
+  })
+
   it('a bottom-aligned headline grows up, never past the safe area\'s top', async () => {
     composeMock.mockReset()
     composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })

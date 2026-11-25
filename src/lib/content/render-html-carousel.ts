@@ -5082,16 +5082,16 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
       return standsAlone ? { headline: rewritten.headline, highlightPhrase: rewritten.highlightPhrase } : null
     }
     : undefined
+  // The loop's rule: an exact-copy deck's every field is the operator's, else the fields the deck pass marked.
+  const operatorFields: readonly OperatorWordsField[] = meaning?.exactCopy
+    ? OPERATOR_WORDS_FIELDS
+    : meaning?.operatorCopy
+      ? readOperatorWordFields(storedSlide?.copy_policy?.operator_fields)
+      : []
   const fit = await fitFallbackSlideCopy({
     rewriteHeadline,
     params: composeParams,
-    // The loop's rule: an exact-copy deck's every field is the operator's, else the fields the deck
-    // pass marked as theirs.
-    operatorFields: meaning?.exactCopy
-      ? OPERATOR_WORDS_FIELDS
-      : meaning?.operatorCopy
-        ? readOperatorWordFields(storedSlide?.copy_policy?.operator_fields)
-        : [],
+    operatorFields,
     // ENG-1955 — the fields holding a quotation: only ever set smaller, kept whole when even that fails.
     verbatimFields: [
       ...(quoteMergedIntoHeadline ? ['headline' as const] : []),
@@ -5104,6 +5104,7 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
       body: { ...drawnSlots.body, ...composeParams.bodySlot },
     },
     planned: writerCopy(storedSlide?.source_content),
+    language: meaning?.language,
     deadlineAt: params.deadlineAt,
     ...(keptTypeFloor ? { floorPx: keptTypeFloor } : {}),
   })
@@ -5143,6 +5144,9 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
   // ENG-1955 — whatever path the words took, a quotation the slide carried is drawn, or the slide says so.
   const quoteLost = (drawn: Pick<CarouselRenderSlide, 'headline' | 'body'>) =>
     quoteBody && !drawnCopyKeepsQuotation(originalBody, drawn)
+  // ENG-2353 — the writer's body drawn clipped is the copy fit's work too: the reviewer is told.
+  const clippedBody = (metrics: { body?: { truncated?: boolean } | null } | undefined): CarouselCopyFitFallbackResult['fallback'] =>
+    metrics?.body?.truncated && !quoteBody && !operatorFields.includes('body') ? { body: 'shortened' } : {}
   if (!fit) {
     const composedAsIs = withHeadlineScale(await composeSatoriCarouselSlide(composeParams), headlineClear)
     return {
@@ -5150,6 +5154,7 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
       ...layoutFlags,
       ...(headlineClear ? { headlineClear } : {}),
       composedCopy: { headline: composeParams.slide.headline, body: composeParams.slide.body, highlightPhrase: composeParams.slide.highlightPhrase },
+      ...(clippedBody(composedAsIs.metrics).body ? { copyFitFallback: clippedBody(composedAsIs.metrics) } : {}),
       ...(quoteLost({ headline: composeParams.slide.headline, body: composeParams.slide.body }) ? { copyShortening: ['copy_did_not_fit' as const] } : {}),
     }
   }
@@ -5158,6 +5163,7 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
     slide: { ...composeParams.slide, ...fit.copy },
     fitFloorPx: { ...fit.fitFloorPx, ...composeParams.fitFloorPx },
   }), headlineClear)
+  const fallback = { ...clippedBody(composed.metrics), ...fit.fallback }
   const shortening: CarouselCopyShortening[] = [
     ...(fit.operatorKeptOverBox ? ['operator_words_kept_over_box' as const] : []),
     ...(fit.verbatimKeptOverBox || quoteLost(fit.copy) ? ['copy_did_not_fit' as const] : []),
@@ -5167,7 +5173,7 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
     ...layoutFlags,
     ...(headlineClear ? { headlineClear } : {}),
     composedCopy: { ...composeParams.slide, ...fit.copy },
-    ...(Object.keys(fit.fallback).length > 0 ? { copyFitFallback: fit.fallback, drawnCopy: fit.copy } : {}),
+    ...(Object.keys(fallback).length > 0 ? { copyFitFallback: fallback, ...(Object.keys(fit.fallback).length > 0 ? { drawnCopy: fit.copy } : {}) } : {}),
     ...(shortening.length > 0 ? { copyShortening: shortening } : {}),
   }
 }
@@ -5206,6 +5212,8 @@ async function fitFallbackSlideCopy(input: {
    * and set smaller, exactly as before.
    */
   floorPx?: { headline?: number; body?: number }
+  /** ENG-2353 — the deck's recorded language, when known: an English body is only cut at a whole clause. */
+  language?: string
   /** ENG-1733 — one rewrite of a writer's headline that does not fit, or null when refused or unfit. */
   rewriteHeadline?: (
     copy: CarouselFallbackCopy,
@@ -5276,19 +5284,25 @@ async function fitFallbackSlideCopy(input: {
       if (fallback.headline) writerLeft = { ...writerOverflow, headline: false }
     }
     if (writerLeft.headline || writerLeft.body) {
-      const writerStep = (floor?: { headline?: number; body?: number }) => fitCarouselCopyWithFallback({
+      const writerStep = (floor?: { headline?: number; body?: number }, over = writerLeft) => fitCarouselCopyWithFallback({
         current: copy,
         planned: input.planned,
         slots: input.slots,
-        overflow: writerLeft,
+        overflow: over,
         layout: (trial, laidFloor) => layout(trial, { ...fitFloorPx, ...laidFloor }),
         // At the kept size the headline as it stands already did not fit: its "smaller type" is no candidate.
         excludeFallbacks: floor ? ['highlight_phrase', 'smaller_type'] : ['highlight_phrase'],
-        ...(floor ? { floorPx: floor } : {}),
+        // ENG-2353 — only once even the smallest readable type holds no whole clause of the body, and a body its
+        // layout requires is never left out (the main loop's rule).
+        ...(floor ? { floorPx: floor } : { bodyLastResort: input.slots.body.presence === 'required' ? 'cut' as const : 'leave_out' as const }),
+        language: input.language,
       })
       // ENG-2133 — the words shortened at the kept size first; set smaller than it only when nothing fits
       // there (a single word wider than the box at that size).
+      // ENG-2353 — a required body with no whole clause that fits never costs the headline its own fit.
+      const headlineOnly = writerLeft.headline && writerLeft.body ? { headline: true, body: false } : null
       const step = (floorPx ? await writerStep(floorPx) : null) ?? await writerStep()
+        ?? (headlineOnly ? (floorPx ? await writerStep(floorPx, headlineOnly) : null) ?? await writerStep(undefined, headlineOnly) : null)
       if (step) {
         copy = step.copy
         Object.assign(fitFloorPx, step.fitFloorPx)
@@ -6705,6 +6719,9 @@ async function renderHtmlCarouselForRunInScope(
           planned: plannedCopy,
           slots: copySlots,
           overflow: fallbackOverflow,
+          // ENG-2353 — a required body left out would block the slide anyway, without the writer's words.
+          bodyLastResort: copySlots.body.presence === 'required' ? 'cut' : 'leave_out',
+          language: meaning?.language,
           layout: async (copy, floor) => {
             const base = composeParams()
             return (await layoutSatoriSlideText({ ...base, slide: { ...base.slide, ...copy }, fitFloorPx: { ...fitFloorPx, ...floor } })).metrics
