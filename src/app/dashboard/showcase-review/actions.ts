@@ -5,10 +5,12 @@ import { redirect } from 'next/navigation'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { reviewShowcasePost } from '@/lib/dashboard/showcase-intake-store'
 import { canOpenShowcaseReview } from '@/lib/dashboard/showcase-reviewers'
-import { calculateShowcaseCreditCost, showcaseCanvasPictures, showcaseReferenceUrls, showcaseRerunPlan, showcaseVideoPrompt, type ShowcaseDraft } from '@/lib/dashboard/showcase-intake'
+import { calculateShowcaseCreditCost, showcaseCanvasPictures, showcaseReferenceUrls, showcaseRerunPlan, showcaseVideoPrompt, publishedShowcaseReference, type ShowcaseDraft } from '@/lib/dashboard/showcase-intake'
 import { buildShowcaseCanvasGraph } from '@/lib/dashboard/showcase-canvas'
 import { parseGraphStateInput } from '@/lib/power-studio/graph-state'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
+import { ACCESS_CHECK_UNAVAILABLE_MESSAGE, isOwnAccountGuest } from '@/lib/workspace/guest-own-account'
+import { repairSupabaseObjectUrl } from '@/lib/storage/parseSupabaseVideoUrl'
 
 const MAX_PROJECTS_PER_USER = parseInt(process.env.MAX_POWER_STUDIO_PROJECTS ?? '50', 10) || 50
 
@@ -407,6 +409,12 @@ async function promoteToShowcase(
   return { ok: true, id: published.id, title: published.title }
 }
 
+/** The card's reference picture, spelled as `showcaseCanvasPictures` spells it. */
+function showcaseCardReference(row: CanvasRow): string | null {
+  const reference = publishedShowcaseReference(row)
+  return reference ? repairSupabaseObjectUrl(reference) : null
+}
+
 type CanvasRow = {
   id: string
   status: string
@@ -417,13 +425,14 @@ type CanvasRow = {
   owned_poster_path: string
   owned_prompt: string | null
   owned_video_url: string | null
+  runnable: boolean | null
 }
 
 export async function openShowcaseCanvas(formData: FormData) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) throw new Error('Sign in required')
-  const denial = await forbidExternalUser(user.id)
+  const denial = await forbidExternalUser(user.id, 'own_account')
   if (denial) throw new Error('Power Studio is not available for this account')
   const id = formData.get('id')
   if (typeof id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
@@ -433,7 +442,7 @@ export async function openShowcaseCanvas(formData: FormData) {
   const service = await createServiceClient()
   const { data, error } = await service
     .from('showcase_intake')
-    .select('id, status, title, prompt, settings, reference_image_url, owned_poster_path, owned_prompt, owned_video_url')
+    .select('id, status, title, prompt, settings, reference_image_url, owned_poster_path, owned_prompt, owned_video_url, runnable')
     .eq('id', id)
     .maybeSingle()
   if (error || !data) throw new Error('Showcase post not found')
@@ -449,12 +458,21 @@ export async function openShowcaseCanvas(formData: FormData) {
     throw new Error('This showcase video is not on Home yet')
   }
 
-  const { sheetUrl, extraUrls } = sheetReady ? showcaseCanvasPictures(row) : { sheetUrl: null, extraUrls: [] }
+  // ENG-2365: a guest gets what the published card shows and nothing more: its poster, its one reference picture
+  // and its prompt. The maker's other reference files and the rewritten prompt are not on the card.
+  const guest = reviewer ? false : await isOwnAccountGuest(service, user.id)
+  if (guest === 'unknown') throw new Error(ACCESS_CHECK_UNAVAILABLE_MESSAGE)
+  if (guest && row.runnable !== true) throw new Error('This showcase video is not on Home yet')
+
+  const pictures = sheetReady ? showcaseCanvasPictures(row) : { sheetUrl: null, extraUrls: [] }
+  const sheetUrl = pictures.sheetUrl
+  const cardReference = guest ? showcaseCardReference(row) : null
+  const extraUrls = guest ? pictures.extraUrls.filter((url) => url === cardReference) : pictures.extraUrls
 
   const formPrompt = formData.get('prompt')
   const promptToUse = typeof formPrompt === 'string' && formPrompt.trim()
     ? formPrompt.trim()
-    : (row.prompt?.trim() || row.owned_prompt?.trim() || showcaseVideoPrompt(row.prompt))
+    : (row.prompt?.trim() || (guest ? '' : row.owned_prompt?.trim()) || showcaseVideoPrompt(row.prompt))
 
   const graph = buildShowcaseCanvasGraph({
     prompt: promptToUse,

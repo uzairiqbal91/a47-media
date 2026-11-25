@@ -10,6 +10,7 @@ import { deleteVoiceCloneSample, PRIVATE_VOICE_CLONE_BUCKET } from '@/lib/ai/voi
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 import { checkGuestVoice } from '@/lib/workspace/guest-own-account'
+import { unavailableResponse } from '@/lib/workspace/access-refusals'
 
 const MAX_NAME_LENGTH = 100
 // `provider_adapter` is load-bearing twice over, and omitting it fails SILENTLY both times: DELETE
@@ -50,10 +51,11 @@ async function mayManageClone(
   service: Awaited<ReturnType<typeof createServiceClient>>,
   voice: Pick<CloneRow, 'publisher_id' | 'client_workspace_id'>,
   actorUserId: string,
-): Promise<{ allowed: true } | { allowed: false; infraError: boolean }> {
+): Promise<{ allowed: true } | { allowed: false; infraError: boolean; unchecked?: true }> {
   // ENG-2365: a guest is admitted to the workspaces they review, so the rule below would hand them its voice.
   const guest = await checkGuestVoice(service, actorUserId, voice)
-  if (guest !== 'clear') return { allowed: false, infraError: guest === 'unknown' }
+  if (guest === 'unknown') return { allowed: false, infraError: true, unchecked: true }
+  if (guest === 'refused') return { allowed: false, infraError: false }
   if (voice.publisher_id === actorUserId) return { allowed: true }
   if (!voice.client_workspace_id) return { allowed: false, infraError: false }
   const access = await resolveWorkspaceActor(voice.client_workspace_id, actorUserId)
@@ -97,6 +99,7 @@ export async function PATCH(
   const ownedRow = owned as unknown as CloneRow
   const renameAccess = await mayManageClone(service, ownedRow, user.id)
   if (!renameAccess.allowed) {
+    if (renameAccess.unchecked) return unavailableResponse()
     if (renameAccess.infraError) {
       return NextResponse.json({ error: 'Could not check access to that voice' }, { status: 500 })
     }
@@ -140,6 +143,7 @@ export async function DELETE(
   if (!voice) return NextResponse.json({ error: 'Voice not found' }, { status: 404 })
   const deleteAccess = await mayManageClone(service, voice, user.id)
   if (!deleteAccess.allowed) {
+    if (deleteAccess.unchecked) return unavailableResponse()
     if (deleteAccess.infraError) {
       return NextResponse.json({ error: 'Could not check access to that voice' }, { status: 500 })
     }

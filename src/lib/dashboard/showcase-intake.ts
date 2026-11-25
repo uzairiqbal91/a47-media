@@ -533,6 +533,17 @@ export function showcaseStorageObjectPath(url: string | null | undefined, bucket
   return object.bucket === bucket && object.path !== url ? plainStoragePath(object.path) : null
 }
 
+/** The one reference picture a published card shows. */
+export function publishedShowcaseReference(row: {
+  reference_image_url?: string | null
+  settings?: { referenceImageUrls?: unknown } | null
+}): string | null {
+  if (row.reference_image_url?.startsWith('https://')) return row.reference_image_url
+  const listed = row.settings?.referenceImageUrls
+  const first: unknown = Array.isArray(listed) ? listed[0] : null
+  return typeof first === 'string' && first.startsWith('https://') ? first : null
+}
+
 /** Home card for a finished recreation. Their source video is not a field on this object. */
 export function publishedShowcaseCard(row: PublishedShowcaseSource, rank: number): VideoInspirationItem | null {
   if (!row.owned_video_url?.startsWith('https://')) return null
@@ -541,8 +552,7 @@ export function publishedShowcaseCard(row: PublishedShowcaseSource, rank: number
     : row.owned_poster_path.startsWith('https://') || row.owned_poster_path.startsWith('/')
       ? row.owned_poster_path
       : OWNED_SHOWCASE_POSTER
-  const refImage = (row.reference_image_url?.startsWith('https://') ? row.reference_image_url : null)
-    || (Array.isArray(row.settings.referenceImageUrls) && typeof row.settings.referenceImageUrls[0] === 'string' && row.settings.referenceImageUrls[0].startsWith('https://') ? row.settings.referenceImageUrls[0] : null)
+  const refImage = publishedShowcaseReference(row)
   const sourceVideo = (row.settings.sourceVideoUrl?.startsWith('https://') ? row.settings.sourceVideoUrl : null)
     || (row.settings.attachedVideoUrl?.startsWith('https://') ? row.settings.attachedVideoUrl : null)
 

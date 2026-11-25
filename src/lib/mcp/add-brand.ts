@@ -11,12 +11,15 @@
  *
  * Customers are refused until the launch switch is on (`brandsOpenToCustomers`, ENG-2119). The database
  * function caps a customer at {@link BRAND_LIMIT}.
- * Review-only (external) accounts cannot create one.
+ * A review-only (external) account cannot create one, unless `GUEST_OWN_ACCOUNT_ENABLED` is on (ENG-2365): it is
+ * then a customer here, with the same switch and limit, and the brand is its own. Access is by the new id and its
+ * owner, so a name or website like a reviewed client's gives nothing.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { getMcCapabilities } from '@/lib/workspace/mc-capabilities'
 import { generateSlug } from '@/lib/workspace/workspace-types'
 import { brandsOpenToCustomers } from '@/lib/workspace/brand-launch'
+import { checkGuestWorkspace, guestOwnAccountEnabled } from '@/lib/workspace/guest-own-account'
 
 export const BRAND_LIMIT = 5
 export const BRAND_NAME_MAX = 80
@@ -71,6 +74,21 @@ function isMissingFunction(error: { code?: string; message?: string }): boolean 
   return error.code === 'PGRST202' || error.code === '42883' || /could not find the function/i.test(error.message ?? '')
 }
 
+async function guestMayClaimPersonal(service: SupabaseClient, publisherId: string): Promise<boolean | 'unknown'> {
+  const { data, error } = await service
+    .from('client_workspaces')
+    .select('id')
+    .eq('created_by', publisherId)
+    .eq('is_personal', true)
+    .is('archived_at', null)
+  if (error) return 'unknown'
+  for (const row of (data ?? []) as Array<{ id: string }>) {
+    const check = await checkGuestWorkspace(service, publisherId, row.id)
+    if (check !== 'clear') return check === 'unknown' ? 'unknown' : false
+  }
+  return true
+}
+
 export async function addBrand(
   service: SupabaseClient,
   publisherId: string,
@@ -89,7 +107,8 @@ export async function addBrand(
 
   const capabilities = await getMcCapabilities(service, publisherId)
   if (capabilities.kind === 'unknown') return { ok: false, text: TRY_AGAIN, isError: true }
-  if (capabilities.kind === 'external') return { ok: false, text: REVIEW_ONLY_CANNOT_ADD, isError: false }
+  const guest = capabilities.kind === 'external'
+  if (guest && !guestOwnAccountEnabled()) return { ok: false, text: REVIEW_ONLY_CANNOT_ADD, isError: false }
   const staff = capabilities.kind === 'staff'
   if (!staff && !(options.customersCanAdd ?? brandsOpenToCustomers())) {
     return { ok: false, text: CUSTOMER_ADD_NOT_YET, isError: false }
@@ -108,7 +127,10 @@ export async function addBrand(
   // brand, with its saved colours, logo and voice. Never for staff: their personal workspaces were converted
   // (ENG-2111), and a staff client brand must never take a staffer's own look. If the claim function is not
   // deployed yet, a new brand is made as before.
-  const claimed = staff ? null : await service.rpc('claim_personal_workspace_as_brand', args)
+  // ENG-2365: a guest's personal workspace that they were also invited to review is not theirs to convert.
+  const mayClaim = guest ? await guestMayClaimPersonal(service, publisherId) : !staff
+  if (mayClaim === 'unknown') return { ok: false, text: TRY_AGAIN, isError: true }
+  const claimed = !mayClaim ? null : await service.rpc('claim_personal_workspace_as_brand', args)
   const claimMissing = Boolean(claimed?.error && isMissingFunction(claimed.error))
   if (claimMissing) console.error('[mcp/add-brand] claim_personal_workspace_as_brand is not deployed; making a new brand')
   const fromPersonal = Boolean(claimed && !claimed.error && typeof claimed.data === 'string')

@@ -143,7 +143,7 @@ vi.mock('@/lib/ai/seedream-targeted-edit', async (importOriginal) => ({ ...(awai
 vi.mock('@/lib/ai/seedream-image-edit-dispatch', () => ({ dispatchSeedreamImageEditSafely: vi.fn(async () => undefined) }))
 
 import { ACCESS_CHECK_UNAVAILABLE_MESSAGE, EXTERNAL_REVIEW_ONLY_MESSAGE, GUEST_OWN_ACCOUNT_MESSAGE, forbidExternalUser, forbidIfLimited } from '@/lib/workspace/mc-capability-gates'
-import { checkGuestGeneration, checkGuestPictureSource, checkGuestVoice, checkGuestWorkspace, guestOwnAccountEnabled } from '@/lib/workspace/guest-own-account'
+import { checkGuestGeneration, checkGuestPictureLink, checkGuestPictureSource, checkGuestVoice, checkGuestWorkspace, guestOwnAccountEnabled } from '@/lib/workspace/guest-own-account'
 import { chooseAdBrandWorkspace } from '@/lib/mcp/ad-brand-workspace'
 import { resolveReframeSource } from '@/lib/video-reframe/reframe-service'
 import { resolveUpscaleSource } from '@/lib/video-upscale/upscale-service'
@@ -153,6 +153,13 @@ import { resolveMcpVideoReferences } from '@/lib/mcp/video-references'
 import { resolveAndSnapshotAudioSceneInputs } from '@/lib/ai/audio-scene-references'
 import { cancelOwnedGeneration } from '@/lib/media/cancel-generation'
 import { startVideoForBrand, PLAN_FOR_REVIEWED_BRAND } from '@/lib/mcp/start-brand-video'
+import { addBrand, BRAND_LIMIT, BRAND_LIMIT_TEXT, CUSTOMER_ADD_NOT_YET, REVIEW_ONLY_CANNOT_ADD } from '@/lib/mcp/add-brand'
+import { archiveBrand } from '@/lib/mcp/archive-brand'
+import { runBrandVoice } from '@/lib/mcp/brand-voice'
+import { runMyBrand } from '@/lib/mcp/my-brand'
+import { runWorkspaceBrand } from '@/lib/mcp/workspace-brand'
+import { readReferencePicture } from '@/lib/mcp/workspace-reference-images'
+import { openShowcaseCanvas } from '@/app/dashboard/showcase-review/actions'
 import { copyOwnVideoToUploads } from '@/lib/ai/copy-own-video-reference'
 import { GUEST_WORKSPACE_REFUSAL, GUEST_WORKSPACE_RETRY, workspaceIdsIn } from '@/lib/mcp/guest-workspace-gate'
 import { POST as makeImage } from '@/app/api/v1/ai-images/route'
@@ -957,15 +964,6 @@ describe('chat tools with a guest\'s own key', () => {
     expect(await tool('cancel_generation', { id: MINE_FILED_REVIEWED })).toContain('That job was not found.')
     expect(h.writes.filter(({ table }) => table === 'ai_video_generations')).toEqual([])
   })
-  it('a showcase card does not open as their own project', async () => {
-    become({ allowlisted: true })
-    on()
-    const { openShowcaseCanvas } = await import('@/app/dashboard/showcase-review/actions')
-    const data = new FormData()
-    data.set('id', id(97))
-    await expect(openShowcaseCanvas(data)).rejects.toThrow('Power Studio is not available for this account')
-    expect(h.writes).toEqual([])
-  })
   it('make_ad and start_video refuse a brand that is not their own even when the tool picked it', async () => {
     become({ allowlisted: true })
     on()
@@ -974,5 +972,346 @@ describe('chat tools with a guest\'s own key', () => {
     expect(await chooseAdBrandWorkspace(service as never, ME, OWN_BRAND)).toMatchObject({ ok: true, workspaceId: OWN_BRAND })
     vi.stubEnv('GUEST_OWN_ACCOUNT_ENABLED', '')
     expect(await chooseAdBrandWorkspace(service as never, ME, OTHER_PAYS)).toMatchObject({ ok: true })
+  })
+})
+
+describe('a guest\'s own brand (add_brand, set_up_brand_voice, archive_brand, my_brand)', () => {
+  const NEW_BRAND = 'abababab-2222-4222-8222-abababababab'
+  const created: Row[] = []
+  let createError: string | null = null
+  const rpc = service.rpc
+  beforeEach(() => {
+    vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', 'true')
+    created.length = 0
+    createError = null
+    service.rpc = async (name: string, args: Row) => {
+      if (name === 'claim_personal_workspace_as_brand' || name === 'create_brand_workspace') {
+        h.rpcs.push({ name, args })
+        created.push({ name, ...args })
+        if (createError) return { data: null, error: { message: createError } }
+        return { data: name === 'create_brand_workspace' ? NEW_BRAND : null, error: null } as never
+      }
+      return rpc(name, args)
+    }
+  })
+  afterEach(() => { service.rpc = rpc })
+  const add = (over: Row = {}) => addBrand(service as never, ME, { name: 'Kettle', ...over } as never, 'https://x')
+  const made = () => created.filter(({ name }) => name === 'create_brand_workspace')
+  const setRow = (workspaceId: string, over: Row) => Object.assign(h.tables.client_workspaces!.find((row) => row.id === workspaceId)!, over)
+
+  describe('add_brand', () => {
+    it.each(GUESTS)('switch off: refused as before for %s', async (_who, person) => {
+      become(person)
+      expect(await add()).toMatchObject({ ok: false, text: REVIEW_ONLY_CANNOT_ADD })
+      expect(created).toEqual([])
+    })
+    it.each(GUESTS)('switch on: %s makes a customer\'s brand, theirs only', async (_who, person) => {
+      become(person)
+      on()
+      expect(await add({ kind: 'test', p_owner: OTHER, publisherId: OTHER })).toMatchObject({ ok: true, workspaceId: NEW_BRAND })
+      for (const call of created) expect(call).toMatchObject({ p_owner: ME, p_is_test: false, p_limit: BRAND_LIMIT })
+      expectOnlyMine()
+    })
+    it('waits for the customer launch like a customer', async () => {
+      become({ allowlisted: true })
+      on()
+      vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', '')
+      expect(await add()).toMatchObject({ ok: false, text: CUSTOMER_ADD_NOT_YET })
+      expect(created).toEqual([])
+    })
+    it('has a customer\'s limit', async () => {
+      become({ allowlisted: true })
+      on()
+      createError = 'brand_limit'
+      expect(await add()).toMatchObject({ ok: false, text: BRAND_LIMIT_TEXT })
+    })
+    it('a failed access check makes nothing', async () => {
+      become({ lookupFails: true })
+      on()
+      expect(await add()).toMatchObject({ ok: false, isError: true })
+      become({ allowlisted: true })
+      h.failTable = 'client_workspaces'
+      expect(await add()).toMatchObject({ ok: false, isError: true })
+      expect(created).toEqual([])
+    })
+    it('a personal workspace they were also invited to review is not turned into a brand', async () => {
+      become({ allowlisted: true })
+      on()
+      await add()
+      expect(created.map(({ name }) => name)).toEqual(['claim_personal_workspace_as_brand', 'create_brand_workspace'])
+      created.length = 0
+      setRow(OWN_AND_REVIEWED, { is_personal: true })
+      expect(await add()).toMatchObject({ ok: true })
+      expect(created.map(({ name }) => name)).toEqual(['create_brand_workspace'])
+    })
+    it('a name, website and handle like a reviewed client\'s give no access to that client', async () => {
+      become({ allowlisted: true })
+      on()
+      setRow(REVIEWED, { name: 'Client Co', slug: 'client-co', website_url: 'https://client.co' })
+      expect(await add({ name: 'Client Co', website: 'client.co' })).toMatchObject({ ok: true, workspaceId: NEW_BRAND })
+      expect(made()).toHaveLength(1)
+      h.tables.client_workspaces!.push({ ...h.tables.client_workspaces!.find((row) => row.id === OWN_BRAND)!, id: NEW_BRAND, name: 'Client Co', slug: 'client-co-1', website_url: 'https://client.co' })
+      expect(await checkGuestWorkspace(service as never, ME, NEW_BRAND)).toBe('clear')
+      expect(await checkGuestWorkspace(service as never, ME, REVIEWED)).toBe('refused')
+      expect(await archiveBrand(service as never, ME, { workspaceId: REVIEWED, confirm: true })).toMatchObject({ ok: false })
+      expect(await runWorkspaceBrand(service as never, ME, { workspaceId: REVIEWED, colors: { primary: '#000000' } })).toMatchObject({ ok: false })
+      expect(h.writes).toEqual([])
+    })
+    it('a customer and staff are unchanged', async () => {
+      on()
+      become({})
+      expect(await add()).toMatchObject({ ok: true })
+      expect(created[0]).toMatchObject({ name: 'claim_personal_workspace_as_brand', p_limit: BRAND_LIMIT })
+      created.length = 0
+      become({ staff: true, allowlisted: true })
+      expect(await add({ kind: 'client' })).toMatchObject({ ok: true })
+      expect(created).toEqual([expect.objectContaining({ name: 'create_brand_workspace', p_limit: null })])
+    })
+  })
+
+  /** Every own-brand change, run on a workspace: [name, run, the write it must (not) make]. */
+  const archive = vi.fn(async () => ({ status: 'ok', workspaceId: OWN_BRAND, archivedAt: 'now' }))
+  const approve = vi.fn(async () => ({ status: 'ok', unlock: 'already_unlocked' }))
+  const saveLens = vi.fn(async () => ({ versionId: id(40) }))
+  const saveColors = vi.fn(async () => undefined)
+  const fileVideos = vi.fn(async () => ({ ok: true, text: 'moved' }))
+  const VOICE = { audience: 'a', sound: 'b', avoid: 'c' }
+  const VOICE_DRAFT = JSON.stringify({ tone: 'Plain', audience: 'All', topics: ['Tea'], summary: 'S', guide_md: '# Guide' })
+  const voiceDeps = (over: Row = {}) => ({
+    missionControl: async () => false, claimDraft: async () => true, currentAnswers: async () => ({}), voiceVersions: async () => null,
+    readSite: async () => null, saveLens, approve, regen: async () => ({ started: false }), limitsAgain: async () => false, draft: async () => VOICE_DRAFT, ...over,
+  }) as never
+  const brandDeps = (over: Row = {}) => ({
+    ensureKit: async () => id(41), saveColors, fileVideos, readLook: async () => null, readLogo: async () => null, readReferences: async () => null, readAccent: async () => null, ...over,
+  }) as never
+  const CHANGES: Array<[string, (workspaceId: string) => Promise<{ ok: boolean }>, ReturnType<typeof vi.fn>]> = [
+    ['archive_brand', (w) => archiveBrand(service as never, ME, { workspaceId: w, confirm: true }, { archive: archive as never }), archive],
+    ['my_brand colours', (w) => runWorkspaceBrand(service as never, ME, { workspaceId: w, colors: { primary: '#112233' } }, brandDeps()), saveColors],
+    ['my_brand fileVideos', (w) => runWorkspaceBrand(service as never, ME, { workspaceId: w, fileVideos: [MINE] }, brandDeps()), fileVideos],
+  ]
+
+  it.each(CHANGES)('%s works on their own brand, in any letter case, and only there', async (_name, run, write) => {
+    become({ allowlisted: true })
+    on()
+    for (const own of [OWN_BRAND, OWN_MIXED, OWN_MIXED.toUpperCase()]) expect(await run(own), own).toMatchObject({ ok: true })
+    expect(write).toHaveBeenCalledTimes(3)
+    write.mockClear()
+    for (const bad of [REVIEWED, REVIEWED.toUpperCase(), STRANGER, OTHER_PAYS, A47_PAYS, OWN_AND_REVIEWED, REVIEWED_MIXED, REVIEWED_MIXED.toUpperCase(), id(82)]) {
+      expect(await run(bad), bad).toMatchObject({ ok: false })
+    }
+    expect(write).not.toHaveBeenCalled()
+    expect(h.writes).toEqual([])
+  })
+  it.each(CHANGES)('%s: a failed read changes nothing', async (_name, run, write) => {
+    become({ allowlisted: true })
+    on()
+    h.failTable = 'client_workspaces'
+    expect(await run(OWN_BRAND)).toMatchObject({ ok: false, isError: true })
+    expect(write).not.toHaveBeenCalled()
+  })
+  it.each(CHANGES)('%s: a guest invited to review their own former brand, or whose brand gets another payer, loses it at the next call', async (_name, run, write) => {
+    become({ allowlisted: true })
+    on()
+    expect(await run(OWN_BRAND)).toMatchObject({ ok: true })
+    write.mockClear()
+    setRow(OWN_BRAND, { billing_publisher_id: OTHER })
+    expect(await run(OWN_BRAND)).toMatchObject({ ok: false })
+    setRow(OWN_BRAND, { billing_publisher_id: null, created_by: OTHER })
+    expect(await run(OWN_BRAND)).toMatchObject({ ok: false })
+    // Still the creator and payer on the row, and now on the review list.
+    expect(await run(OWN_AND_REVIEWED)).toMatchObject({ ok: false })
+    expect(write).not.toHaveBeenCalled()
+  })
+  it('switch off: my_brand edits are refused, and archive_brand and the voice are as before', async () => {
+    become({ allowlisted: true })
+    expect(await runWorkspaceBrand(service as never, ME, { workspaceId: OWN_BRAND, colors: { primary: '#112233' } }, brandDeps())).toMatchObject({ ok: false })
+    expect(saveColors).not.toHaveBeenCalled()
+    expect(await archiveBrand(service as never, ME, { workspaceId: OTHER_PAYS, confirm: true }, { archive: archive as never })).toMatchObject({ ok: true })
+  })
+
+  it('my_brand: the brand changing hands while the logo is read writes nothing', async () => {
+    become({ allowlisted: true })
+    on()
+    const storePicture = vi.fn()
+    const result = await runWorkspaceBrand(service as never, ME, { workspaceId: OWN_BRAND, logoUrl: 'https://kettle.co/l.png', colors: { primary: '#112233' } }, brandDeps({
+      storePicture,
+      readPicture: async () => { setRow(OWN_BRAND, { billing_publisher_id: OTHER }); return { buffer: Buffer.from('x'), mime: 'image/png', ext: 'png' } },
+    }))
+    expect(result).toMatchObject({ ok: false })
+    expect(storePicture).not.toHaveBeenCalled()
+    expect(saveColors).not.toHaveBeenCalled()
+  })
+  it('set_up_brand_voice: own brand only, and not once it changes hands while the voice is drafted', async () => {
+    become({ allowlisted: true })
+    on()
+    const draft = vi.fn(async () => VOICE_DRAFT)
+    for (const bad of [REVIEWED, STRANGER, OTHER_PAYS, A47_PAYS, OWN_AND_REVIEWED, REVIEWED_MIXED.toUpperCase()]) {
+      expect(await runBrandVoice(service as never, ME, { workspaceId: bad, answers: VOICE }, voiceDeps({ draft })), bad).toMatchObject({ ok: false })
+      expect(await runBrandVoice(service as never, ME, { workspaceId: bad, approveVersionId: id(42) }, voiceDeps({ draft })), bad).toMatchObject({ ok: false })
+    }
+    expect(draft).not.toHaveBeenCalled()
+    expect(await runBrandVoice(service as never, ME, { workspaceId: OWN_BRAND, answers: VOICE }, voiceDeps({
+      draft: async () => { setRow(OWN_BRAND, { billing_publisher_id: OTHER }); return VOICE_DRAFT },
+    }))).toMatchObject({ ok: false, text: expect.stringContaining('not a brand you can set up') })
+    expect(saveLens).not.toHaveBeenCalled()
+    expect(approve).not.toHaveBeenCalled()
+    setRow(OWN_BRAND, { billing_publisher_id: null })
+    expect(await runBrandVoice(service as never, ME, { workspaceId: OWN_BRAND, answers: VOICE }, voiceDeps({ draft: async () => VOICE_DRAFT }))).toMatchObject({ ok: true })
+    expect(saveLens).toHaveBeenCalledOnce()
+  })
+  it('set_up_brand_voice: a reviewed client\'s draft version cannot be approved under their own brand', async () => {
+    become({ allowlisted: true })
+    on()
+    h.tables.lenses = [{ id: id(43), client_workspace_id: REVIEWED, lens_type: 'master' }]
+    h.tables.lens_versions = [{ id: id(42), lens_id: id(43) }]
+    expect(await runBrandVoice(service as never, ME, { workspaceId: OWN_BRAND, approveVersionId: id(42) }, voiceDeps())).toMatchObject({ ok: false })
+    expect(approve).not.toHaveBeenCalled()
+  })
+
+  const STORED = (name: string, object: string) => `${STORAGE}/storage/v1/object/public/${name}/${object}`
+  const LINKS: Array<[string, string, string]> = [
+    ['a web link', 'https://kettle.co/logo.png', 'clear'],
+    ['their own upload', STORED('ai-generated-images', `${ME}/a.png`), 'clear'],
+    ['their brand\'s own asset', STORED('brand-kit-assets', `${OWN_BRAND}/a.png`), 'clear'],
+    ['a reviewed client\'s piece', STORED('A47', `Graphic/${id(44)}/1.png`), 'refused'],
+    ['a reviewed client\'s logo', STORED('brand-kit-assets', `${REVIEWED}/logo.png`), 'refused'],
+    ['somebody else\'s upload', STORED('ai-generated-images', `${OTHER}/a.png`), 'refused'],
+    ['a path that climbs out', STORED('ai-generated-images', `${ME}/%2e%2e/${OTHER}/a.png`), 'refused'],
+    ['another private bucket', STORED('oauth_tokens', `${ME}/x.json`), 'refused'],
+  ]
+  it.each(LINKS)('a picture link to %s', async (_name, url, expected) => {
+    become({ allowlisted: true })
+    on()
+    expect(await checkGuestPictureLink(service as never, ME, OWN_BRAND, url)).toBe(expected)
+    const readPicture = vi.fn(async () => { throw new Error('stop') })
+    for (const input of [{ logoUrl: url }, { addReferenceImage: { url } }]) {
+      await runWorkspaceBrand(service as never, ME, { workspaceId: OWN_BRAND, ...input }, brandDeps({ readPicture, referencePicture: { readPicture } }))
+    }
+    expect(readPicture).toHaveBeenCalledTimes(expected === 'clear' ? 2 : 0)
+    become({})
+    expect(await checkGuestPictureLink(service as never, ME, OWN_BRAND, url)).toBe('clear')
+  })
+  it('a library picture filed under a reviewed brand is not a photo for their own', async () => {
+    become({ allowlisted: true })
+    on()
+    const readLibrary = vi.fn(async () => ({ ok: false, message: 'x' }))
+    const read = (picked: string) => readReferencePicture(service as never, ME, { kind: 'choice', choice: 1 }, { pickLibrary: (async () => ({ ok: true, id: picked })) as never, readLibrary: readLibrary as never })
+    expect(await read(MINE_FILED_REVIEWED)).toMatchObject({ ok: false, text: expect.stringContaining('not in this library') })
+    expect(readLibrary).not.toHaveBeenCalled()
+    await read(MINE)
+    expect(readLibrary).toHaveBeenCalledOnce()
+  })
+  it('before the customer launch, my_brand changes their personal brand, unless they review it', async () => {
+    vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', '')
+    h.tables.brand_kits = [{ id: id(45), client_workspace_id: PERSONAL }]
+    const edit = (logoUrl?: string) => runMyBrand(service as never, ME, logoUrl ? { logoUrl } : { voice: 'Plain.' })
+    become({ allowlisted: true })
+    expect(await edit()).toMatchObject({ ok: false })
+    on()
+    expect(await edit()).toMatchObject({ ok: true })
+    expect(await edit(STORED('A47', `Graphic/${id(44)}/1.png`))).toMatchObject({ ok: false })
+    const updates = h.writes.filter(({ table }) => table === 'brand_kits')
+    expect(updates).toHaveLength(1)
+    expect(updates[0]!.filters).toEqual({ id: id(45) })
+    h.tables.client_workspaces = h.tables.client_workspaces!.filter((row) => row.id === OWN_AND_REVIEWED)
+    setRow(OWN_AND_REVIEWED, { is_personal: true })
+    h.writes = []
+    expect(await edit()).toMatchObject({ ok: false })
+    expect(h.writes).toEqual([])
+  })
+})
+
+describe('a published showcase card', () => {
+  const CARD = id(97)
+  const poster = `${STORAGE}/storage/v1/object/public/ai-generated-images/${OTHER}/poster.png`
+  const shown = `${STORAGE}/storage/v1/object/public/ai_videos/${OTHER}/shown.png`
+  const hidden = `${STORAGE}/storage/v1/object/public/ai_videos/${OTHER}/hidden.png`
+  const card = (over: Row = {}): Row => ({
+    id: CARD, status: 'published', runnable: true, title: 'Bottle', prompt: 'A bottle', owned_prompt: 'secret rewrite', owned_poster_path: poster,
+    reference_image_url: shown, owned_video_url: `${STORAGE}/storage/v1/object/public/ai_videos/${OTHER}/v.mp4`,
+    review_video_url: 'https://source.example/v.mp4', settings: { referenceImageUrls: [shown, hidden], sourceVideoUrl: `${STORAGE}/x.mp4` }, ...over,
+  })
+  const open = async (over: Row = {}, cardId = CARD) => {
+    h.tables.showcase_intake = [card(over)]
+    const data = new FormData()
+    data.set('id', cardId)
+    for (const [key, value] of Object.entries(FORGED)) data.set(key, value)
+    await openShowcaseCanvas(data)
+  }
+  const project = () => h.writes.find(({ table }) => table === 'power_studio_projects')?.values as Row | undefined
+
+  it('switch off: refused as before', async () => {
+    become({ allowlisted: true })
+    await expect(open()).rejects.toThrow('Power Studio is not available for this account')
+    expect(h.writes).toEqual([])
+  })
+  it('switch on: opens as their own project, with only what the card shows', async () => {
+    become({ allowlisted: true })
+    on()
+    await open().catch(() => undefined) // redirect() throws
+    expect(project()).toMatchObject({ publisher_id: ME, name: 'Showcase Bottle' })
+    const graph = JSON.stringify(project()!.graph_state)
+    expect(graph).toContain(poster)
+    expect(graph).toContain(shown)
+    expect(graph).not.toContain(hidden)
+    expect(graph).not.toContain('source.example')
+    expect(graph).not.toContain('v.mp4')
+    expect(h.downloaded).toEqual([])
+    expect(h.copied).toEqual([])
+    expect(h.writes.map(({ table }) => table)).toEqual(['power_studio_projects'])
+  })
+  it('never uses the rewritten prompt, which is not on the card', async () => {
+    become({ allowlisted: true })
+    on()
+    await open({ prompt: '' }).catch(() => undefined)
+    expect(JSON.stringify(project()!.graph_state)).not.toContain('secret rewrite')
+  })
+  it.each([
+    ['a card in review', { status: 'preview' }],
+    ['a held card', { status: 'held' }],
+    ['a pending card', { status: 'pending' }],
+    ['a rejected card', { status: 'rejected' }],
+    ['a card with no video on Home', { owned_video_url: null }],
+    ['a published card that is not on Home', { runnable: false }],
+  ])('refuses %s', async (_name, over) => {
+    become({ allowlisted: true })
+    on()
+    await expect(open(over)).rejects.toThrow(/not on Home yet|was rejected/)
+    expect(h.writes).toEqual([])
+  })
+  it('a forged id, or a failed check, opens nothing', async () => {
+    become({ allowlisted: true })
+    on()
+    for (const bad of [id(98), 'x', `${CARD}' or 1=1`]) await expect(open({}, bad)).rejects.toThrow(/not found|Invalid/)
+    become({ lookupFails: true })
+    await expect(open()).rejects.toThrow()
+    expect(h.writes).toEqual([])
+  })
+  it('a named reviewer still opens an unpublished card; a customer is unchanged', async () => {
+    on()
+    become({ allowlisted: true, email: 'ken@a47.ae' })
+    await open({ status: 'preview' }).catch(() => undefined)
+    expect(JSON.stringify(project()!.graph_state)).toContain(hidden)
+    h.writes = []
+    become({})
+    await open({ runnable: false }).catch(() => undefined)
+    expect(JSON.stringify(project()!.graph_state)).toContain(hidden)
+  })
+})
+
+describe('a voice whose check could not be read is a retryable 503', () => {
+  it.each([
+    ['rename', () => renameVoice(send({ name: 'Hi' }, 'PATCH'), ctx({ id: MINE }))],
+    ['delete', () => deleteVoice(send({}, 'DELETE'), ctx({ id: MINE }))],
+    ['refresh', () => refreshVoice(send({}), ctx({ id: MINE }))],
+  ])('%s', async (_name, call) => {
+    become({ allowlisted: true })
+    on()
+    h.tables.cloned_voices!.find((row) => row.id === MINE)!.client_workspace_id = OWN_BRAND
+    h.failTable = 'client_workspaces'
+    const res = await call()
+    expect(res.status).toBe(503)
+    expect((await bodyOf(res)).message).toBe(ACCESS_CHECK_UNAVAILABLE_MESSAGE)
+    expect(h.writes).toEqual([])
   })
 })

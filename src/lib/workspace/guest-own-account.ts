@@ -16,7 +16,12 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { isOwnAiImageReferenceUrl } from '@/lib/ai/upload-url-guard'
+import { mcImageObjectOf } from '@/lib/storage/mc-image-object'
+import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
+import { parseSupabaseVideoUrl } from '@/lib/storage/parseSupabaseVideoUrl'
 import { getMcCapabilities } from './mc-capabilities'
+
+const STUDIO_BUCKETS = new Set(['ai-generated-images', 'ai_videos'])
 
 /** The scope a gate takes to let a switched-on guest through. Only for a route that acts on the caller's own account. */
 export type GuestScope = 'own_account'
@@ -113,9 +118,9 @@ export type GuestOwnedTable = 'ai_image_generations' | 'ai_video_generations' | 
  * brand's owner or staff, before) belongs to that brand now. A missing row is `clear`: the route's own
  * ownership lookup answers that with its 404.
  *
- * What this does and does not hold: it reads `client_workspace_id` from the guest's own row, which they can
- * clear, or delete the row, straight through Supabase. So it keeps an honest guest's tools off a brand's files;
- * it does not stop one who untags their own row first. ENG-2374 moves the tag to columns only the server writes.
+ * What this does and does not hold: the tag is on the guest's own row. Only the server writes it where
+ * `20261125_01` (ENG-2374) is applied; before that the guest could clear it through Supabase, and they may
+ * still delete their own row. A row untagged before then stays untagged.
  */
 export async function checkGuestGeneration(
   client: SupabaseClient,
@@ -178,4 +183,36 @@ export async function checkGuestPictureSource(
   if (guest.kind === 'not_guest') return 'clear'
   if (guest.kind === 'unknown') return 'unknown'
   return isOwnAiImageReferenceUrl(imageUrl, userId) ? 'clear' : 'refused'
+}
+
+export const GUEST_PICTURE_LINK_REFUSAL =
+  'That picture is not in your own library or brand. Save the picture to your library, or give a public web link. Nothing was changed.'
+
+/** Whether this person is a guest the switch lets work in their own account. `unknown`: refuse, try again. */
+export async function isOwnAccountGuest(client: SupabaseClient, userId: string): Promise<boolean | 'unknown'> {
+  const guest = await lookUpGuest(client, userId)
+  return guest.kind === 'unknown' ? 'unknown' : guest.kind === 'guest'
+}
+
+/**
+ * A picture link a guest gives for their own brand (a logo, a brand photo). The server may read or sign our own
+ * stored files with the service key, and a reviewer may see a reviewed client's pieces, so a link to one of our
+ * files must be the guest's own upload or their brand's own asset. Any other web link is read as the web sees it.
+ */
+export async function checkGuestPictureLink(
+  client: SupabaseClient,
+  userId: string,
+  workspaceId: string | null,
+  url: string,
+): Promise<GuestCheck> {
+  const guest = await lookUpGuest(client, userId)
+  if (guest.kind === 'not_guest') return 'clear'
+  if (guest.kind === 'unknown') return 'unknown'
+  if (mcImageObjectOf(url)) return 'refused'
+  const { bucket, path } = parseSupabaseVideoUrl(url)
+  if (path === url) return 'clear'
+  const own = STUDIO_BUCKETS.has(bucket)
+    ? ownedStoragePath(userId, path)
+    : bucket === 'brand-kit-assets' && workspaceId ? ownedStoragePath(workspaceId, path) : null
+  return own ? 'clear' : 'refused'
 }

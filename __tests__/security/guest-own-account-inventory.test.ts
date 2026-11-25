@@ -69,11 +69,13 @@ const OPENS: Record<string, ['a' | 'b', string]> = {
   'app/api/mcp/route.ts': ['b', 'the customer chat tools; a named workspace must be an own one (guest-workspace-gate.ts)'],
   'app/api/mcp/chat-photo/route.ts': ['a', 'save a chat photo to the own library'],
   'lib/mcp/chat-photo-tools.ts': ['a', 'chat photo tools'],
+  'lib/mcp/my-brand.ts': ['a', 'change their own brand: a brand they made (workspace-brand.ts), or their personal one'],
+  'app/dashboard/showcase-review/actions.ts': ['a', 'open a published showcase card as an own project (its poster, its one reference picture, its prompt); unpublished cards and publishing stay with staff and reviewers'],
   'lib/mcp/gallery/page.ts': ['a', 'the own library in chat'],
   'lib/billing/route-helpers.ts': ['a', 'buying on the own account (checkout, auto-reload on; ENG-2323)'],
 }
 
-type Blocked = 'AGENT' | 'WORKSPACE' | 'AUTOMATION' | 'PUBLISHING' | 'MACHINE' | 'OWN_BRAND' | 'SHOWCASE' | 'RETIRED'
+type Blocked = 'AGENT' | 'WORKSPACE' | 'AUTOMATION' | 'PUBLISHING' | 'MACHINE' | 'OWN_BRAND' | 'RETIRED'
 
 const STAYS_BLOCKED: Record<string, Blocked> = {
   // agent chat and its tools in a workspace
@@ -196,14 +198,11 @@ const STAYS_BLOCKED: Record<string, Blocked> = {
   'lib/api/v1/start-content-paint.ts': 'MACHINE',
   'lib/api/v1/start-publisher-media.ts': 'MACHINE',
   'lib/api/v1/v1-actor.ts': 'MACHINE',
-  // the person's brand kit, or my_brand edits (may create a personal workspace)
+  // the person's brand kit on the website (the chat tools are open, below)
   'app/api/brand-kit/auto-populate/route.ts': 'OWN_BRAND',
   'app/api/brand-kit/avatar/route.ts': 'OWN_BRAND',
   'app/api/brand-kit/route.ts': 'OWN_BRAND',
   'app/api/voices/[id]/link/route.ts': 'OWN_BRAND',
-  'lib/mcp/my-brand.ts': 'OWN_BRAND',
-  // opening a showcase card as an own project: Andre has not said yes. Publishing stays with staff and reviewers.
-  'app/dashboard/showcase-review/actions.ts': 'SHOWCASE',
   // not part of the create pages Andre opened (retired, unmetered, or shared storage names)
   'app/api/carousel/upload-image/route.ts': 'RETIRED',
   'app/api/podcasts/[id]/route.ts': 'RETIRED',
@@ -306,9 +305,18 @@ describe('ENG-2365 guest own-account inventory', () => {
       'lib/mcp/start-brand-video.ts': /checkGuestWorkspace\(service, publisherId, saved\.workspaceId\)/,
       'app/api/mcp/route.ts': /checkGuestWorkspace\(await createServiceClient\(\), publisherId, pick\.workspaceId\)/,
       'lib/media/cancel-generation.ts': /checkGuestGeneration\(/,
+      'lib/mcp/workspace-brand.ts': /\(service, userId, 'own_account'\)/,
+      'lib/mcp/my-brand.ts': /checkGuestWorkspace\(service, userId, personal\)/,
+      'lib/mcp/add-brand.ts': /checkGuestWorkspace\(service, publisherId, row\.id\)/,
+      'lib/mcp/archive-brand.ts': /checkGuestWorkspace\(service, publisherId, workspace\.id\)/,
+      'lib/mcp/workspace-reference-images.ts': /checkGuestGeneration\(/,
       'app/api/media-library/[type]/[id]/metadata/route.ts': /checkGuestGeneration\(/,
     }
     for (const [key, check] of Object.entries(CHECKS)) expect(check.test(source(key)), key).toBe(true)
+    // Read again beside each write that a slow read or draft comes before.
+    expect(source('lib/mcp/workspace-brand.ts').match(/await guestBrandRefusal\(/g)).toHaveLength(2)
+    expect(source('lib/mcp/brand-voice.ts').match(/await guestBrandRefusal\(/g)).toHaveLength(3)
+    expect(source('lib/mcp/workspace-brand.ts').match(/checkGuestPictureLink\(/g)).toHaveLength(2)
   })
 })
 
@@ -319,7 +327,7 @@ describe('ENG-2365 guest own-account inventory', () => {
  * `plan_ad` Enhance on the yes; BEFORE, `plan_ad` Enhance was missed and could charge them). They may still cancel
  * their own unfinished job. Switch ON:
  */
-type ToolOn = 'own library' | 'spends own usage' | 'read only' | 'edits refused'
+type ToolOn = 'own library' | 'spends own usage' | 'read only' | 'edits own brand'
 const TOOLS_ON: Record<string, ToolOn> = {
   list_library_links: 'own library',
   show_media_gallery: 'own library',
@@ -350,12 +358,12 @@ const TOOLS_ON: Record<string, ToolOn> = {
   estimate_video_cost: 'read only',
   usage_left: 'read only',
   list_workspaces: 'read only',
-  my_brand: 'edits refused',
+  my_brand: 'edits own brand',
 }
 
 /** Staff only until `BRANDS_OPEN_TO_CUSTOMERS`. With it and the switch on; both name a workspace, so `refusedGuestCall` runs first. */
 const BRAND_TOOLS_ON: Record<(typeof BRAND_TOOLS)[number], string> = {
-  add_brand: 'refused (Andre decides later)',
+  add_brand: 'adds an own brand, with a customer\'s limit (Andre, 25 Nov)',
   set_up_brand_voice: 'own brand only: one they made in chat, pay for and do not review',
   archive_brand: 'own brand only: the same',
 }
@@ -372,7 +380,7 @@ describe('ENG-2365 guest chat tools', () => {
     }
   })
 
-  it('once brands open to customers, a guest may set up or archive only a brand of their own, and not add one', () => {
+  it('once brands open to customers, a guest may add a brand, and set up or archive only their own', () => {
     vi.stubEnv('BRANDS_OPEN_TO_CUSTOMERS', 'true')
     const opened = BRAND_TOOLS.filter((name) => !mcpToolRequiresStaff(name))
     expect(Object.keys(BRAND_TOOLS_ON).sort()).toEqual([...opened].sort())
@@ -392,8 +400,10 @@ describe('ENG-2365 guest chat tools', () => {
     }
   })
 
-  it('add_brand still refuses a guest once brands open to customers', () => {
-    expect(source('lib/mcp/add-brand.ts')).toContain("if (capabilities.kind === 'external') return")
+  it('add_brand refuses a guest with the switch off, and is a customer\'s with it on', () => {
+    const src = source('lib/mcp/add-brand.ts')
+    expect(src).toContain('if (guest && !guestOwnAccountEnabled()) return')
+    expect(src).toContain('p_limit: staff ? null : BRAND_LIMIT')
   })
 
   it('every tool call that names a workspace passes the guest workspace gate before the handler', () => {
