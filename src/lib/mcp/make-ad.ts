@@ -43,7 +43,7 @@ import {
 import { planAd, planCaptions, type AdBrief, type AdPlan } from '@/lib/ads/plan-ad'
 import { recentReelHooks, REEL_LINE_TIMEOUT_MS, withinMs, writeReelLines, type ReelLineRequest, type ReelOnScreenLines } from '@/lib/ads/reel-line-writer'
 import { loadCaptionRules, NO_CAPTION_RULES } from '@/lib/mcp/post-it-caption'
-import { asksForNoOnScreenText, briefFromInstruction, type InstructionBrief, type InstructionBriefResult } from '@/lib/ads/brief-from-instruction'
+import { asksForNoOnScreenText, briefFromInstruction, isWriterDirection, type InstructionBrief, type InstructionBriefResult } from '@/lib/ads/brief-from-instruction'
 import { saveAutomationPostCaption, type AutomationCaptionJob, type AutomationCaptionOutcome } from '@/lib/ads/automation-post-caption'
 import {
   adVideoForceFailEnabled,
@@ -610,6 +610,13 @@ export async function makeAd(
   if (!read.ok) return failed(read.message)
   // ENG-2158: fail open. An instruction that could not be read starts the ad as before, without it.
   const fromInstruction: InstructionBrief = instructionRead?.ok ? instructionRead.brief : {}
+  const sendLine = fromInstruction.send && !isWriterDirection(fromInstruction.send) ? fromInstruction.send : undefined
+  const captionEnding = fromInstruction.caption?.ending && !isWriterDirection(fromInstruction.caption.ending)
+    ? fromInstruction.caption.ending
+    : undefined
+  const captionRequest = fromInstruction.caption
+    ? { rules: fromInstruction.caption.rules, ...(captionEnding ? { ending: captionEnding } : {}) }
+    : undefined
   const imageUrl = read.facts.imageUrl
   if (!imageUrl || !(await urlSafeToFetch(imageUrl))) return failed(NO_PRODUCT_IMAGE)
 
@@ -634,7 +641,7 @@ export async function makeAd(
       ...(fromInstruction.person ? { person: fromInstruction.person } : {}),
       ...(fromInstruction.setting ? { setting: fromInstruction.setting } : {}),
       ...(fromInstruction.music ? { music: fromInstruction.music } : {}),
-      ...(fromInstruction.send ? { send: fromInstruction.send } : {}),
+      ...(sendLine ? { send: sendLine } : {}),
       ...(fromInstruction.promise ? { promise: fromInstruction.promise } : {}),
       // ENG-2302: the instruction's shots become the timeline, in place of the template's own.
       ...(fromInstruction.shots?.length ? { operatorShots: fromInstruction.shots } : {}),
@@ -649,7 +656,7 @@ export async function makeAd(
   const quoted: ReelOnScreenLines = ownReelLines
     ? { ...(hook ? { hook } : {}), ...(promise ? { promise } : {}), ...(rehook ? { rehook } : {}) }
     : {}
-  const operatorLines: ReelOnScreenLines = { ...quoted, ...(ownReelLines && fromInstruction.send ? { send: fromInstruction.send } : {}) }
+  const operatorLines: ReelOnScreenLines = { ...quoted, ...(ownReelLines && sendLine ? { send: sendLine } : {}) }
   // Quoted on-screen lines win over "no on-screen text"; a send line alone does not.
   const noOnScreenText = ownReelLines && !hook && asksForNoOnScreenText(instruction)
   if (ownReelLines) {
@@ -867,9 +874,8 @@ export async function makeAd(
 
   // ENG-2303: the post caption the automation's instruction asks for, saved on each started video's post
   // draft. Text only, after every start: it never blocks, fails or changes the charge of a video.
-  const captionRequest = instruction ? fromInstruction.caption : undefined
   let captionNote: string | undefined
-  if (captionRequest && workspaceId) {
+  if (instruction && captionRequest && workspaceId) {
     const writeCaption = deps.writePostCaption ?? savePostCaption
     for (const job of started) {
       if (!job.brandSaved) continue
