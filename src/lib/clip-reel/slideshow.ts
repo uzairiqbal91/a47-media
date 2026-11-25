@@ -55,6 +55,7 @@ const FPS = 30
 import { MORNING_SLIDESHOW_MIN_PHOTOS, SLIDESHOW_MAX_SLIDES, slidesFromCarousel, tooFewPhotosReason, type SlideshowSlide } from './slideshow-slides'
 import { MORNING_SLIDESHOW_OPERATION } from './video-budget'
 import { morningVideoKitsEnabled } from './morning-kit'
+import { foreignPieceFiles } from '@/lib/storage/piece-file-owner'
 export { slidesFromCarousel, type SlideshowSlide }
 
 /** Each slide's time on screen, fitting 60 s; a short slideshow is held to the reel minimum. PURE. */
@@ -230,18 +231,30 @@ export async function makeSlideshowFromCarousel(service: SupabaseClient, params:
 }, deps: { render?: typeof renderSlideshow } = {}): Promise<SlideshowOutcome> {
   const { data: carousel, error } = await service
     .from('content_outputs')
-    .select('id, client_workspace_id, review_status, carousel_copy, sources, content_class, content, language')
+    .select('id, run_id, client_workspace_id, review_status, carousel_copy, sources, content_class, content, language, runs (publisher_id)')
     .eq('id', params.carouselId)
     .eq('client_workspace_id', params.workspaceId)
     .maybeSingle()
   if (error || !carousel) return { ok: false, reason: 'That carousel could not be read.' }
-  const row = carousel as { review_status: string; carousel_copy: unknown; sources: Source[] | null; content_class: string | null; content: unknown; language?: string | null }
+  const row = carousel as { review_status: string; carousel_copy: unknown; sources: Source[] | null; content_class: string | null; content: unknown; language?: string | null; run_id?: string | null; runs?: { publisher_id?: string | null } | Array<{ publisher_id?: string | null }> | null }
   // Its photos and copy already passed the carousel's rules: only an approved (or posted) one is used.
   const approved = row.review_status === 'approved' || row.review_status === 'published'
   const fromThisChat = params.allowPendingFromConversation && params.conversationId && row.review_status === 'pending_review'
     && await carouselFromConversation(service, params.carouselId, params.conversationId)
   if (!approved && !fromThisChat) return { ok: false, reason: 'Only an approved carousel can become a slideshow. Approve it first.' }
-  const slides = slidesFromCarousel(row.carousel_copy, await selectedVariantMetadata(service, params.carouselId))
+  const named = slidesFromCarousel(row.carousel_copy, await selectedVariantMetadata(service, params.carouselId))
+  // ENG-2375: our own stored pictures are read with the service key, and the copy that names them is its maker's
+  // to edit. A picture that is not this carousel's is left out, like one that cannot be read.
+  const run = Array.isArray(row.runs) ? row.runs[0] : row.runs
+  const foreign = await foreignPieceFiles(service, {
+    outputId: params.carouselId,
+    runId: row.run_id ?? null,
+    makerId: run?.publisher_id ?? null,
+    workspaceId: params.workspaceId,
+  }, named.map((slide) => slide.photoUrl))
+  if (foreign === 'unknown') return { ok: false, reason: 'The carousel\'s photos could not be checked just now. Try again.' }
+  if (foreign.length > 0) console.warn('[slideshow] photos that are not the carousel\'s own are left out', { carouselId: params.carouselId, count: foreign.length })
+  const slides = named.filter((slide) => !foreign.includes(slide.photoUrl))
   if (slides.length === 0) return { ok: false, reason: 'This carousel has no photos to make a slideshow from.' }
   // ENG-1233 — a morning slideshow of one or two photos is not made (nothing is spent on it).
   if (params.planItemId && slides.length < MORNING_SLIDESHOW_MIN_PHOTOS) return { ok: false, reason: tooFewPhotosReason(slides.length) }

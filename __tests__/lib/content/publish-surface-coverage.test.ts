@@ -23,6 +23,10 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 
 // ── Mocks. The gate itself (applyCaptionSources / sourcesGateReason) is intentionally REAL. ──
+vi.mock('@/lib/social/connection-ownership', async (io) => ({
+  ...(await io<typeof import('@/lib/social/connection-ownership')>()),
+  verifyPostingConnection: vi.fn(async () => 'ok'),
+}))
 vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn(), createServiceClient: vi.fn() }))
 // ENG-1666 — no piece is booked on Today here; that gate has its own tests (scheduled-slot, publish-headless).
 vi.mock('@/lib/editorial/scheduled-slot', async (io) => ({
@@ -63,7 +67,10 @@ vi.mock('@/lib/workspace/resolve-workspace-actor', async (io) => ({
   resolveWorkspaceActor: vi.fn(),
 }))
 vi.mock('@/lib/social/wordpress/wordpress-connection-store', () => ({ getWordPressCredentials: vi.fn() }))
-vi.mock('@/lib/social/wordpress/wordpress-client', () => ({ publishToWordPress: vi.fn() }))
+vi.mock('@/lib/social/wordpress/wordpress-client', async (io) => ({
+  ...(await io<typeof import('@/lib/social/wordpress/wordpress-client')>()),
+  publishToWordPress: vi.fn(),
+}))
 // sharp is a heavy native import at the top of the WordPress route; it is never invoked here
 // (no featured image), so a bare stub keeps the module importable.
 vi.mock('sharp', () => ({ default: vi.fn() }))

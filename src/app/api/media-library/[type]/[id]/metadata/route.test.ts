@@ -10,7 +10,7 @@ vi.mock('@/lib/workspace/mc-capability-gates', async (importOriginal) => ({
 import { NextRequest } from 'next/server'
 
 const { getUser, from } = vi.hoisted(() => ({ getUser: vi.fn(), from: vi.fn() }))
-vi.mock('@/lib/supabase/server', () => ({ createClient: async () => ({ auth: { getUser }, from }) }))
+vi.mock('@/lib/supabase/server', () => ({ createClient: async () => ({ auth: { getUser }, from }), createServiceClient: async () => ({}) }))
 import { PATCH } from './route'
 const id = '11111111-1111-4111-8111-111111111111'
 const req = (body: unknown) => new NextRequest(`http://localhost/api/media-library/image/${id}/metadata`, { method: 'PATCH', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } })

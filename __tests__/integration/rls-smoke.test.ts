@@ -12,7 +12,7 @@
  * suite has quietly become a lie that passes locally and fails in prod.
  */
 import { describe, it, expect, afterAll } from 'vitest'
-import { asAdmin, asRole, closePool, pgErrorCode, seedRun, seedUser, seedWorkspace } from './db'
+import { asAdmin, asRole, closePool, pgErrorCode, seedRun, seedUser, seedWorkspace, asOwnerWithOldGrants, isTriggerRefusal } from './db'
 
 afterAll(closePool)
 
@@ -1725,13 +1725,18 @@ describe('content_outputs SELECT staff/workspace arm (ENG-40, plan 2026-07-22-00
 
   it('still denies a staff co-viewer UPDATE — the staff arm is SELECT-only', async () => {
     const { coViewer, outputId } = await seedStaffWorkspaceContent()
+    // ENG-2383: `is_current` is the one column a person may write; RLS still hides another's row.
     const res = await asRole('authenticated', coViewer, (db) =>
-      db.query(`UPDATE content_outputs SET status = 'tampered' WHERE id = $1`, [outputId]),
+      db.query(`UPDATE content_outputs SET is_current = false WHERE id = $1`, [outputId]),
     )
     expect(res.rowCount).toBe(0) // RLS filtered, not an error — the write policies are untouched
+    await expect(
+      asRole('authenticated', coViewer, (db) =>
+        db.query(`UPDATE content_outputs SET status = 'tampered' WHERE id = $1`, [outputId])),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
   })
 
-  it('policy audit: same three policies, SELECT carries both new arms, writes untouched, no USING(true)', async () => {
+  it('policy audit: no insert policy (ENG-2383), SELECT carries both new arms, no USING(true)', async () => {
     const rows = await asAdmin(async (db) => {
       const { rows } = await db.query<{
         polname: string
@@ -1751,7 +1756,6 @@ describe('content_outputs SELECT staff/workspace arm (ENG-40, plan 2026-07-22-00
     })
 
     expect(rows.map((r) => r.polname)).toEqual([
-      'content_outputs_insert_own',
       'content_outputs_select_own',
       'content_outputs_update_own',
     ])
@@ -1767,7 +1771,6 @@ describe('content_outputs SELECT staff/workspace arm (ENG-40, plan 2026-07-22-00
     expect(select.qual!.toLowerCase()).not.toMatch(/^\(?true\)?$/) // never USING (true)
 
     // Writes kept their publisher-only shape — no staff arm leaked sideways.
-    expect(rows.find((r) => r.polname === 'content_outputs_insert_own')!.with_check).not.toContain('is_staff')
     expect(rows.find((r) => r.polname === 'content_outputs_update_own')!.qual).not.toContain('is_staff')
   })
 })
@@ -1926,9 +1929,9 @@ describe('content_outputs content_class — server-managed (U4)', () => {
   it('blocks a client UPDATE changing content_class (42501)', async () => {
     const { owner, outputId } = await seedOwnedOutput({ contentClass: 'factual' })
     await expect(
-      asRole('authenticated', owner, (db) =>
+      asOwnerWithOldGrants(owner, (db) =>
         db.query(`UPDATE content_outputs SET content_class = 'creative' WHERE id = $1`, [outputId])),
-    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+    ).rejects.toSatisfy(isTriggerRefusal)
   })
 
   it('blocks a client UPDATE clearing content_class to NULL (the re-grandfather bypass)', async () => {
@@ -1936,21 +1939,21 @@ describe('content_outputs content_class — server-managed (U4)', () => {
     // wave it through — this is the door a client would use to make a post-migration row look legacy.
     const { owner, outputId } = await seedOwnedOutput({ contentClass: 'factual_unverified' })
     await expect(
-      asRole('authenticated', owner, (db) =>
+      asOwnerWithOldGrants(owner, (db) =>
         db.query(`UPDATE content_outputs SET content_class = NULL WHERE id = $1`, [outputId])),
-    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+    ).rejects.toSatisfy(isTriggerRefusal)
   })
 
   it('blocks a client INSERT carrying a non-NULL content_class (42501)', async () => {
     const { owner, runId } = await seedOwnedOutput()
     await expect(
-      asRole('authenticated', owner, (db) =>
+      asOwnerWithOldGrants(owner, (db) =>
         db.query(
           `INSERT INTO content_outputs (run_id, content, version_number, is_current, status, content_class)
              VALUES ($1, '"forged"'::jsonb, 2, false, 'final', 'creative')`,
           [runId],
         )),
-    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+    ).rejects.toSatisfy(isTriggerRefusal)
   })
 
   it('ALLOWS a client INSERT with a NULL content_class at the DB layer — the gate time-bounds it (AE13)', async () => {
@@ -1958,7 +1961,7 @@ describe('content_outputs content_class — server-managed (U4)', () => {
     // U7 gate is what refuses a post-migration NULL — this migration must NOT block it here, or a
     // legitimate fresh client insert 500s.
     const { owner, runId } = await seedOwnedOutput()
-    const res = await asRole('authenticated', owner, (db) =>
+    const res = await asOwnerWithOldGrants(owner, (db) =>
       db.query(
         `INSERT INTO content_outputs (run_id, content, version_number, is_current, status)
            VALUES ($1, '"legit"'::jsonb, 2, false, 'final')`,
@@ -1972,27 +1975,27 @@ describe('content_outputs content_class — server-managed (U4)', () => {
     const { owner, runId, outputId } = await seedOwnedOutput()
     // UPDATE arm: flip research_derived / tamper sources.
     await expect(
-      asRole('authenticated', owner, (db) =>
+      asOwnerWithOldGrants(owner, (db) =>
         db.query(`UPDATE content_outputs SET research_derived = true WHERE id = $1`, [outputId])),
-    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+    ).rejects.toSatisfy(isTriggerRefusal)
     await expect(
-      asRole('authenticated', owner, (db) =>
+      asOwnerWithOldGrants(owner, (db) =>
         db.query(`UPDATE content_outputs SET sources = '[{"url":"x"}]'::jsonb WHERE id = $1`, [outputId])),
-    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+    ).rejects.toSatisfy(isTriggerRefusal)
     // INSERT arm: supply provenance on a fresh client row.
     await expect(
-      asRole('authenticated', owner, (db) =>
+      asOwnerWithOldGrants(owner, (db) =>
         db.query(
           `INSERT INTO content_outputs (run_id, content, version_number, is_current, status, research_derived)
              VALUES ($1, '"forged"'::jsonb, 3, false, 'final', true)`,
           [runId],
         )),
-    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+    ).rejects.toSatisfy(isTriggerRefusal)
   })
 
   it('still lets a client write a NON-guarded column — not a blanket block', async () => {
     const { owner, outputId } = await seedOwnedOutput()
-    const res = await asRole('authenticated', owner, (db) =>
+    const res = await asOwnerWithOldGrants(owner, (db) =>
       db.query(`UPDATE content_outputs SET status = 'reviewed' WHERE id = $1`, [outputId]))
     expect(res.rowCount).toBe(1)
   })
@@ -2008,7 +2011,7 @@ describe('content_outputs content_class — server-managed (U4)', () => {
         `SELECT publisher_id FROM runs WHERE id = $1`, [runId])
       return rows[0].publisher_id
     })
-    const res = await asRole('authenticated', owner, (db) =>
+    const res = await asOwnerWithOldGrants(owner, (db) =>
       db.query<{ created_at: string }>(
         `INSERT INTO content_outputs (run_id, content, version_number, is_current, status, created_at)
            VALUES ($1, '"forged"'::jsonb, 9, false, 'final', '2000-01-01T00:00:00Z') RETURNING created_at`,
@@ -2023,9 +2026,9 @@ describe('content_outputs content_class — server-managed (U4)', () => {
   it('blocks a client UPDATE that moves created_at — no re-grandfathering an existing row (42501)', async () => {
     const { owner, outputId } = await seedOwnedOutput()
     await expect(
-      asRole('authenticated', owner, (db) =>
+      asOwnerWithOldGrants(owner, (db) =>
         db.query(`UPDATE content_outputs SET created_at = '2000-01-01T00:00:00Z' WHERE id = $1`, [outputId])),
-    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+    ).rejects.toSatisfy(isTriggerRefusal)
   })
 })
 
@@ -2086,21 +2089,21 @@ describe('content_outputs guideline verdict — server-managed (§15 U5)', () =>
   ])('blocks a client INSERT carrying %s (42501)', async (column, literal) => {
     const { owner, runId } = await seedOwnedOutput()
     await expect(
-      asRole('authenticated', owner, (db) =>
+      asOwnerWithOldGrants(owner, (db) =>
         db.query(
           `INSERT INTO content_outputs (run_id, content, version_number, is_current, status, ${column})
              VALUES ($1, '"forged"'::jsonb, 2, false, 'final', ${literal})`,
           [runId],
         )),
-    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+    ).rejects.toSatisfy(isTriggerRefusal)
   })
 
   it('blocks a client UPDATE changing the verdict — violated → compliant is the whole attack (42501)', async () => {
     const { owner, outputId } = await seedOwnedOutput({ verdict: 'violated' })
     await expect(
-      asRole('authenticated', owner, (db) =>
+      asOwnerWithOldGrants(owner, (db) =>
         db.query(`UPDATE content_outputs SET guideline_verdict = 'compliant' WHERE id = $1`, [outputId])),
-    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+    ).rejects.toSatisfy(isTriggerRefusal)
   })
 
   it('blocks a client UPDATE CLEARING the verdict to NULL — the re-grandfather bypass (42501)', async () => {
@@ -2109,9 +2112,9 @@ describe('content_outputs guideline verdict — server-managed (§15 U5)', () =>
     // this is not itself an escape — but it erases the record of what the judge said.
     const { owner, outputId } = await seedOwnedOutput({ verdict: 'violated' })
     await expect(
-      asRole('authenticated', owner, (db) =>
+      asOwnerWithOldGrants(owner, (db) =>
         db.query(`UPDATE content_outputs SET guideline_verdict = NULL WHERE id = $1`, [outputId])),
-    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+    ).rejects.toSatisfy(isTriggerRefusal)
   })
 
   it('blocks a client UPDATE re-pointing the body hash at their edited text (42501)', async () => {
@@ -2119,25 +2122,25 @@ describe('content_outputs guideline verdict — server-managed (§15 U5)', () =>
     // re-stamps the hash, and a `compliant` verdict now vouches for text nothing judged.
     const { owner, outputId } = await seedOwnedOutput({ verdict: 'compliant' })
     await expect(
-      asRole('authenticated', owner, (db) =>
+      asOwnerWithOldGrants(owner, (db) =>
         db.query(`UPDATE content_outputs SET guideline_verdict_body_hash = $2 WHERE id = $1`, [
           outputId,
           'b'.repeat(64),
         ])),
-    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+    ).rejects.toSatisfy(isTriggerRefusal)
   })
 
   it('blocks a client UPDATE rewriting the diagnostic record (42501)', async () => {
     const { owner, outputId } = await seedOwnedOutput({ verdict: 'violated' })
     await expect(
-      asRole('authenticated', owner, (db) =>
+      asOwnerWithOldGrants(owner, (db) =>
         db.query(`UPDATE content_outputs SET guideline_check = '{}'::jsonb WHERE id = $1`, [outputId])),
-    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+    ).rejects.toSatisfy(isTriggerRefusal)
   })
 
   it('ALLOWS a client INSERT leaving all three NULL — the gate time-bounds that, not the DDL', async () => {
     const { owner, runId } = await seedOwnedOutput()
-    const res = await asRole('authenticated', owner, (db) =>
+    const res = await asOwnerWithOldGrants(owner, (db) =>
       db.query(
         `INSERT INTO content_outputs (run_id, content, version_number, is_current, status)
            VALUES ($1, '"legit"'::jsonb, 3, false, 'final')`,
@@ -2151,18 +2154,18 @@ describe('content_outputs guideline verdict — server-managed (§15 U5)', () =>
     // to a later migration fails exactly like a guard that never had it.
     const { owner, outputId } = await seedOwnedOutput()
     await expect(
-      asRole('authenticated', owner, (db) =>
+      asOwnerWithOldGrants(owner, (db) =>
         db.query(`UPDATE content_outputs SET content_class = 'creative' WHERE id = $1`, [outputId])),
-    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+    ).rejects.toSatisfy(isTriggerRefusal)
     await expect(
-      asRole('authenticated', owner, (db) =>
+      asOwnerWithOldGrants(owner, (db) =>
         db.query(`UPDATE content_outputs SET research_derived = true WHERE id = $1`, [outputId])),
-    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+    ).rejects.toSatisfy(isTriggerRefusal)
   })
 
   it('still lets a client write a NON-guarded column — the guard is not a blanket block', async () => {
     const { owner, outputId } = await seedOwnedOutput()
-    const res = await asRole('authenticated', owner, (db) =>
+    const res = await asOwnerWithOldGrants(owner, (db) =>
       db.query(`UPDATE content_outputs SET status = 'reviewed' WHERE id = $1`, [outputId]))
     expect(res.rowCount).toBe(1)
   })
@@ -2219,21 +2222,21 @@ describe('content_outputs guideline verdict — server-managed (§15 U5)', () =>
     ])('blocks a client INSERT carrying %s (42501)', async (column, literal) => {
       const { owner, runId } = await seedFlaggedOutput()
       await expect(
-        asRole('authenticated', owner, (db) =>
+        asOwnerWithOldGrants(owner, (db) =>
           db.query(
             `INSERT INTO content_outputs (run_id, content, version_number, is_current, status, ${column})
                VALUES ($1, '"forged"'::jsonb, 2, false, 'final', ${literal})`,
             [runId],
           )),
-      ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+      ).rejects.toSatisfy(isTriggerRefusal)
     })
 
     it('blocks a client UPDATE re-labelling a flagged piece as passed (42501)', async () => {
       const { owner, outputId } = await seedFlaggedOutput('repair_failed')
       await expect(
-        asRole('authenticated', owner, (db) =>
+        asOwnerWithOldGrants(owner, (db) =>
           db.query(`UPDATE content_outputs SET article_requirements_status = 'passed' WHERE id = $1`, [outputId])),
-      ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+      ).rejects.toSatisfy(isTriggerRefusal)
     })
 
     it('blocks a client UPDATE clearing the flag to NULL — the badge is not theirs to dismiss (42501)', async () => {
@@ -2241,22 +2244,22 @@ describe('content_outputs guideline verdict — server-managed (§15 U5)', () =>
       // service-role (above); an owner dismissing the badge over PostgREST is not.
       const { owner, outputId } = await seedFlaggedOutput('repair_failed')
       await expect(
-        asRole('authenticated', owner, (db) =>
+        asOwnerWithOldGrants(owner, (db) =>
           db.query(`UPDATE content_outputs SET article_requirements_status = NULL WHERE id = $1`, [outputId])),
-      ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+      ).rejects.toSatisfy(isTriggerRefusal)
     })
 
     it('blocks a client UPDATE rewriting the check record (42501)', async () => {
       const { owner, outputId } = await seedFlaggedOutput('repair_failed')
       await expect(
-        asRole('authenticated', owner, (db) =>
+        asOwnerWithOldGrants(owner, (db) =>
           db.query(`UPDATE content_outputs SET article_requirements_check = '{}'::jsonb WHERE id = $1`, [outputId])),
-      ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+      ).rejects.toSatisfy(isTriggerRefusal)
     })
 
     it('ALLOWS a client INSERT leaving both NULL — an unarmed client is the normal case', async () => {
       const { owner, runId } = await seedFlaggedOutput()
-      const res = await asRole('authenticated', owner, (db) =>
+      const res = await asOwnerWithOldGrants(owner, (db) =>
         db.query(
           `INSERT INTO content_outputs (run_id, content, version_number, is_current, status)
              VALUES ($1, '"legit"'::jsonb, 3, false, 'final')`,
@@ -2270,13 +2273,13 @@ describe('content_outputs guideline verdict — server-managed (§15 U5)', () =>
       // catch a hand-applied migration run against a database missing its prerequisite.
       const { owner, outputId } = await seedFlaggedOutput()
       await expect(
-        asRole('authenticated', owner, (db) =>
+        asOwnerWithOldGrants(owner, (db) =>
           db.query(`UPDATE content_outputs SET guideline_verdict = 'compliant' WHERE id = $1`, [outputId])),
-      ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+      ).rejects.toSatisfy(isTriggerRefusal)
       await expect(
-        asRole('authenticated', owner, (db) =>
+        asOwnerWithOldGrants(owner, (db) =>
           db.query(`UPDATE content_outputs SET content_class = 'creative' WHERE id = $1`, [outputId])),
-      ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+      ).rejects.toSatisfy(isTriggerRefusal)
     })
 
     it('accepts every documented status value at the DB layer — no CHECK constraint (KTD2)', async () => {
@@ -2356,37 +2359,37 @@ describe('content_outputs guideline verdict — server-managed (§15 U5)', () =>
     ])('blocks a client INSERT carrying %s (42501)', async (column, literal) => {
       const { owner, runId } = await seedCountedOutput()
       await expect(
-        asRole('authenticated', owner, (db) =>
+        asOwnerWithOldGrants(owner, (db) =>
           db.query(
             `INSERT INTO content_outputs (run_id, content, version_number, is_current, status, ${column})
                VALUES ($1, '"forged"'::jsonb, 2, false, 'final', ${literal})`,
             [runId],
           )),
-      ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+      ).rejects.toSatisfy(isTriggerRefusal)
     })
 
     it('blocks a client UPDATE re-labelling a flagged piece as passed (42501)', async () => {
       const { owner, outputId } = await seedCountedOutput('flagged')
       await expect(
-        asRole('authenticated', owner, (db) =>
+        asOwnerWithOldGrants(owner, (db) =>
           db.query(`UPDATE content_outputs SET writing_rule_status = 'passed' WHERE id = $1`, [outputId])),
-      ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+      ).rejects.toSatisfy(isTriggerRefusal)
     })
 
     it('blocks a client UPDATE clearing the flag to NULL (42501)', async () => {
       const { owner, outputId } = await seedCountedOutput('flagged')
       await expect(
-        asRole('authenticated', owner, (db) =>
+        asOwnerWithOldGrants(owner, (db) =>
           db.query(`UPDATE content_outputs SET writing_rule_status = NULL WHERE id = $1`, [outputId])),
-      ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+      ).rejects.toSatisfy(isTriggerRefusal)
     })
 
     it('blocks a client UPDATE rewriting the count record (42501)', async () => {
       const { owner, outputId } = await seedCountedOutput('flagged')
       await expect(
-        asRole('authenticated', owner, (db) =>
+        asOwnerWithOldGrants(owner, (db) =>
           db.query(`UPDATE content_outputs SET writing_rule_check = '{}'::jsonb WHERE id = $1`, [outputId])),
-      ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+      ).rejects.toSatisfy(isTriggerRefusal)
     })
 
     it('STILL rejects the ENG-326 and §15 arms after THIS CREATE OR REPLACE', async () => {
@@ -2399,8 +2402,8 @@ describe('content_outputs guideline verdict — server-managed (§15 U5)', () =>
         `UPDATE content_outputs SET content_class = 'creative' WHERE id = $1`,
       ]) {
         await expect(
-          asRole('authenticated', owner, (db) => db.query(statement, [outputId])),
-        ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+          asOwnerWithOldGrants(owner, (db) => db.query(statement, [outputId])),
+        ).rejects.toSatisfy(isTriggerRefusal)
       }
     })
 

@@ -101,6 +101,7 @@ import {
   redactVendorLog,
   type PlatformConfigurations,
 } from '@/lib/social/postforme-client'
+import { connectionRefusalMessage, isMoreThanOneRow, verifyPostingConnection, type PostingConnection } from '@/lib/social/connection-ownership'
 import { extractPostizError, isPostizTokenError } from '@/lib/social/postiz-client'
 import { createPost as createPostizPost } from '@/lib/social/postiz-client'
 import { preparePostizSubmission } from '@/lib/social/postiz-publish'
@@ -976,7 +977,7 @@ export async function preparePublish(
   // through the operator's personal connection.
   let connectionQuery = service
     .from('social_connections')
-    .select('postforme_account_id')
+    .select('id, publisher_id, postforme_account_id')
     .eq('platform', platform)
     .eq('connected', true)
   connectionQuery = gatedWorkspaceId
@@ -996,6 +997,10 @@ export async function preparePublish(
       error: connectionError.message,
       ...describeReason(input.reason),
     })
+    if (isMoreThanOneRow(connectionError)) {
+      const message = `More than one ${platformName} account is saved for this client, so nothing was posted. Ask A47 to remove the extra one.`
+      return refuse('connection_ambiguous', 'connection', message, { status: 409, body: { error: message, code: 'connection_ambiguous' } })
+    }
     return refuse(
       'connection_ambiguous',
       'connection',
@@ -1012,6 +1017,23 @@ export async function preparePublish(
     return refuse('no_connection', 'connection', message, {
       status: 400,
       body: { error: message, code: 'not_connected', workspaceId: gatedWorkspaceId ?? null },
+    })
+  }
+
+  // ENG-2382 — the row was found by workspace with full access. It must be the workspace owner's (or
+  // staff's), and its account must not be somebody else's connection too.
+  const connectionVerdict = await verifyPostingConnection(service, {
+    connection: connection as PostingConnection,
+    workspaceId: gatedWorkspaceId ?? null,
+    platform,
+  })
+  const connectionProblem = connectionRefusalMessage(connectionVerdict, platformName)
+  if (connectionProblem) {
+    // Held cards read the code: a row that is not this workspace's needs connecting, like none at all.
+    const code = connectionVerdict === 'not_workspace_owner' ? 'no_connection' : 'connection_ambiguous'
+    return refuse(code, 'connection', connectionProblem, {
+      status: connectionVerdict === 'unreadable' ? 500 : 409,
+      body: { error: connectionProblem, code: 'connection_refused' },
     })
   }
 

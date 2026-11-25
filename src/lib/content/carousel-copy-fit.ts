@@ -52,6 +52,7 @@ import {
   finalStoryPositionFromPolicy,
   headlineIsFragmented,
   headlineIsTopicKeywords,
+  isAsWrittenClosing,
   isCarouselEndCardSlide,
   isCarouselStorySlide,
   isBareFigureStatement,
@@ -689,11 +690,13 @@ export function carouselEyebrowForPosition(params: {
 export function carouselSlideKindForPosition(
   position: number,
   totalSlides: number,
+  /** ENG-2330 — a product brand's deck that closes on no card: its last slide is a story slide, never the style's closer. */
+  closing?: CarouselCopyMeaningPolicy['closing'],
 ): CarouselSlideKind {
   if (position === 1) return 'cover'
   if (position === 3) return 'receipt'
   if (position === 4) return 'decode'
-  if (position === totalSlides && totalSlides > 1) return 'close'
+  if (position === totalSlides && totalSlides > 1 && closing !== 'story' && closing !== 'as_written') return 'close'
   return 'news'
 }
 
@@ -708,6 +711,18 @@ export function carouselSlideKindForPosition(
  */
 export const END_CARD_NARRATIVE_JOB =
   'The brand end card. Headline: exactly "Follow <the publisher\'s name> for more". No body, no second text block, no eyebrow. NO facts, numbers, names or claims from the story — none.'
+
+/** ENG-2330 — the closing product slide's job (a product brand's deck): its words are set by the pipeline. */
+export const PRODUCT_CLOSE_NARRATIVE_JOB =
+  'The closing product slide. Headline: the product\'s name, exactly as it is. NO facts, numbers or claims from the story, no follow line and no call to action.'
+
+/** ENG-2330 — the last slide is the one the request describes: its job, for the writer and every later rewrite. */
+export function asWrittenClosingJob(asWritten: string): string {
+  return `The last slide, as the request describes it: "${asWritten}". Write only what that describes, in as few words as it needs: no story fact, takeaway or minimum length. No follow line or call to action unless those words ask for one.`
+}
+
+/** ENG-2330 — what a slide the request describes can still get wrong: words that do not fit its box. */
+const AS_WRITTEN_REASONS: ReadonlySet<CarouselCopyFitReason> = new Set(['headline_forbidden', 'body_forbidden', 'headline_overfilled', 'body_overfilled'])
 
 /**
  * ENG-890 review, finding 2 — the "tell the beat in full" rule, stated per story slide by what its
@@ -829,11 +844,11 @@ export function compileCarouselGenerationCopyContracts(
     : null
   const contracts = Array.from({ length: totalSlides }, (_, index) => {
     const position = index + 1
-    const kind = carouselSlideKindForPosition(position, totalSlides)
+    const kind = carouselSlideKindForPosition(position, totalSlides, options?.meaning?.closing)
     const isEndCard = Boolean(options?.endCard) && position === totalSlides && totalSlides >= 2
     const slide = isEndCard
       ? { position, kind, styleArchetypeRole: 'close_cta' as const }
-      : { position, kind }
+      : { position, kind, ...(position === totalSlides && (options?.meaning?.closing === 'story' || options?.meaning?.closing === 'as_written') ? { endsOnStory: true as const } : {}) }
     const slots = resolveCarouselCopySlots(profile, slide, options?.meaning ? { meaning: options.meaning } : undefined)
     const maxWordLetters = carouselHeadlineMaxWordLetters(slots)
     const semanticPattern = resolveCarouselReferenceEntry(profile, slide)
@@ -901,6 +916,19 @@ export function compileCarouselGenerationCopyContracts(
     const last = contracts[totalSlides - 1]
     if (finalStory === totalSlides && last && last.kind !== 'close') last.narrativeJob = `${last.narrativeJob} ${CLOSING_TAKEAWAY_JOB}`
     if (!options.endCard && last && deckClosesOnCallToAction(profile, ending)) last.narrativeJob = REFERENCE_CTA_NARRATIVE_JOB
+    // ENG-2330 — the product's name, or the slide the request describes: its own job and no story contract.
+    if (last && options.endCard && options.meaning.closing === 'product') {
+      last.narrativeJob = PRODUCT_CLOSE_NARRATIVE_JOB
+      const before = contracts[totalSlides - 2]
+      before.narrativeJob = before.narrativeJob.replace('The next slide is a call to action with none of the story.', 'The next slide is the product with none of the story.')
+    }
+    if (last && isAsWrittenClosing(totalSlides, options.meaning) && options.meaning.closingText) {
+      last.narrativeJob = asWrittenClosingJob(options.meaning.closingText)
+      const before = contracts[totalSlides - 2]
+      before.narrativeJob = before.narrativeJob.replace('The next slide is a call to action with none of the story.', 'The next slide is the closing one, with none of the story.')
+      last.headline = { ...last.headline, minWords: Math.min(1, last.headline.minWords) }
+      if (last.body.presence !== 'forbidden') last.body = { ...last.body, presence: 'optional', minWords: 0 }
+    }
   }
   return contracts
 }
@@ -1300,7 +1328,8 @@ export function evaluateCarouselCopyContract(
   }
   if (meaning) reasons.push(...carouselMeaningReasons(slide, slots, meaning, { endCard, finalStory, headlineWords, bodyWords }))
 
-  const uniqueReasons = dedupeReasons(reasons)
+  // ENG-2330 — the slide the request describes is as short as it says, and lands no story.
+  const uniqueReasons = dedupeReasons(reasons).filter((reason) => !isAsWrittenClosing(slide.position, meaning) || AS_WRITTEN_REASONS.has(reason))
   return { status: uniqueReasons.length ? 'rewrite' : 'pass', reasons: uniqueReasons }
 }
 
@@ -1333,7 +1362,7 @@ const CAROUSEL_MEANING_REASONS = new Set<CarouselCopyFitReason>([
  */
 export function deckClosesOnCallToAction(
   profile: CarouselStyleProfile,
-  meaning: Pick<CarouselCopyMeaningPolicy, 'totalSlides' | 'endCard' | 'closesOnCallToAction'>,
+  meaning: Pick<CarouselCopyMeaningPolicy, 'totalSlides' | 'endCard' | 'closesOnCallToAction' | 'closing'>,
 ): boolean {
   const last = meaning.totalSlides
   if (last < 2) return false
@@ -1354,7 +1383,7 @@ export function deckClosesOnCallToAction(
  */
 export function finalStorySlidePosition(
   profile: CarouselStyleProfile,
-  meaning: Pick<CarouselCopyMeaningPolicy, 'totalSlides' | 'endCard' | 'closesOnCallToAction'>,
+  meaning: Pick<CarouselCopyMeaningPolicy, 'totalSlides' | 'endCard' | 'closesOnCallToAction' | 'closing'>,
 ): number | null {
   // Round 3, finding 8 — the policy's own decision first (what `isCarouselEndCardSlide` reads too).
   const fromPolicy = finalStoryPositionFromPolicy(meaning)
@@ -1513,7 +1542,7 @@ export function evaluateCarouselCopyFit(
   // ENG-890 — the underfill the contract excused (a short end card) is not re-flagged by the metric.
   const endCard = meaning
     ? isCarouselEndCardSlide({ position: slide.position, styleArchetypeRole: slide.styleArchetypeRole ?? slots.archetype.role }, meaning)
-      && finalStorySlidePosition(profile, meaning) !== slide.position
+      && finalStorySlidePosition(profile, meaning) !== slide.position || isAsWrittenClosing(slide.position, meaning)
     : false
   if (
     headlineSlot.presence !== 'forbidden' &&
@@ -1707,7 +1736,7 @@ Current body: ${params.slide.body || ''}
 Current highlighted phrase: ${params.slide.highlightPhrase || '(none)'}
 
 ${params.narrativeJob
-  ? `This slide's job: ${params.narrativeJob}${endCard ? '\nThis is the END CARD: keep it a follow / call-to-action line. Never put a fact, name, number or claim from the story on it.' : ''}`
+  ? `This slide's job: ${params.narrativeJob}${endCard ? params.meaning?.closing === 'product' ? '\nThis is the closing product slide: keep the product\'s name and nothing else on it.' : '\nThis is the END CARD: keep it a follow / call-to-action line. Never put a fact, name, number or claim from the story on it.' : ''}`
   : `This slide must own a distinct narrative job:
 - news: state a new event or development
 - receipt: explain the numbers, transaction, evidence, or mechanism
@@ -2640,6 +2669,8 @@ export async function prepareCarouselCopyForSlots(params: {
     ...(secondaryBody ? { secondaryBody } : {}),
     styleArchetypeId: contract.archetypeId,
     styleArchetypeRole: contract.archetypeRole,
+    // ENG-2330 — measured against the slots it is drawn in: a last story slide is never the style's closer.
+    ...(params.position > 1 && params.position === params.totalSlides && (meaning?.closing === 'story' || meaning?.closing === 'as_written') ? { endsOnStory: true as const } : {}),
     asset: { assetType: 'typographic_fallback', reasonCode: 'no_eligible_real_image' },
   }
   const normalized = normalizeCarouselCopyForSlots(slide, params.profile, meaning)

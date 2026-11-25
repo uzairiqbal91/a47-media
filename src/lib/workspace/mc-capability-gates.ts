@@ -12,7 +12,16 @@
 import { NextResponse } from 'next/server'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { createServiceClient } from '@/lib/supabase/server'
+import { forbiddenResponse, reviewOnlyResponse, unavailableResponse } from './access-refusals'
 import { canReviewWorkspace, getMcCapabilities } from './mc-capabilities'
+import { guestOwnAccountEnabled, type GuestScope } from './guest-own-account'
+
+export { ACCESS_CHECK_UNAVAILABLE_MESSAGE, EXTERNAL_REVIEW_ONLY_MESSAGE, GUEST_OWN_ACCOUNT_MESSAGE } from './access-refusals'
+
+/** ENG-2365: a guest passes only a gate that opted in, and only with the switch on. */
+function guestScopeOpen(scope: GuestScope | undefined): boolean {
+  return scope === 'own_account' && guestOwnAccountEnabled()
+}
 
 /**
  * Approve/reject only — not generate, publish, brand, or setup.
@@ -48,20 +57,6 @@ export async function assertCanReview(
   return forbiddenResponse('You can only approve or reject work on your own workspace')
 }
 
-function forbiddenResponse(message: string): NextResponse {
-  return NextResponse.json({ error: 'Forbidden', message }, { status: 403 })
-}
-
-/** What a caller is told when access could not be checked (a database blip). Retryable. */
-export const ACCESS_CHECK_UNAVAILABLE_MESSAGE = 'We could not check your access just now. Please try again in a moment.'
-
-function unavailableResponse(): NextResponse {
-  return NextResponse.json(
-    { error: 'access_check_unavailable', message: ACCESS_CHECK_UNAVAILABLE_MESSAGE },
-    { status: 503, headers: { 'Retry-After': '5' } },
-  )
-}
-
 /**
  * Block allowlisted external users from generation. Regular creators and staff pass.
  * Returns a 403 for the route to return. Does not throw.
@@ -79,10 +74,6 @@ export async function assertCanGenerate(
   return forbiddenResponse('Content generation is not available for limited access users')
 }
 
-/** What an external user is told when a route refuses them (ENG-925). */
-export const EXTERNAL_REVIEW_ONLY_MESSAGE =
-  'Your access is review-only: you can view, approve and reject content, but not create, edit, render, connect accounts, spend credits or publish.'
-
 /**
  * Block allowlisted external users. Regular dashboard creators (kind `none`) and staff pass.
  * External means allowlisted and not staff — not every non-staff account.
@@ -94,22 +85,25 @@ export const EXTERNAL_REVIEW_ONLY_MESSAGE =
  *
  * @param client - Service-role Supabase client. Allowlist RPCs are not granted to anon or authenticated.
  * @param userId - User ID to check
+ * @param scope - ENG-2365: `'own_account'` on a route that acts only on the caller's own account, so a guest
+ *   may use it when `GUEST_OWN_ACCOUNT_ENABLED` is on. Left out, a guest is always refused.
  */
 export async function forbidIfExternal(
   client: SupabaseClient,
   userId: string,
+  scope?: GuestScope,
 ): Promise<NextResponse | null> {
   const capabilities = await getMcCapabilities(client, userId)
   if (capabilities.kind === 'unknown') return unavailableResponse()
-  if (capabilities.kind !== 'external') return null
-  return forbiddenResponse(EXTERNAL_REVIEW_ONLY_MESSAGE)
+  if (capabilities.kind !== 'external' || guestScopeOpen(scope)) return null
+  return reviewOnlyResponse()
 }
 
 /**
  * {@link forbidIfExternal} for a route that holds no service client of its own: it opens one only to
  * ask. The one-line guard for every side-effecting route that is not an approve/reject (ENG-925).
  */
-export async function forbidExternalUser(userId: string): Promise<NextResponse | null> {
+export async function forbidExternalUser(userId: string, scope?: GuestScope): Promise<NextResponse | null> {
   let client: SupabaseClient
   try {
     client = await createServiceClient()
@@ -117,7 +111,7 @@ export async function forbidExternalUser(userId: string): Promise<NextResponse |
     console.error('[forbidExternalUser] service client unavailable', { userId, error })
     return unavailableResponse()
   }
-  return forbidIfExternal(client, userId)
+  return forbidIfExternal(client, userId, scope)
 }
 
 /**
@@ -132,14 +126,16 @@ export async function forbidExternalUser(userId: string): Promise<NextResponse |
  *
  * @param client - Service-role Supabase client. Allowlist RPCs are not granted to anon or authenticated.
  * @param userId - User ID to check
+ * @param scope - ENG-2365, see {@link forbidIfExternal}.
  * @returns 403 when the user is external, 503 when that could not be checked, otherwise null. Does not throw.
  */
 export async function forbidIfLimited(
   client: SupabaseClient,
   userId: string,
+  scope?: GuestScope,
 ): Promise<NextResponse | null> {
   const capabilities = await getMcCapabilities(client, userId)
   if (capabilities.kind === 'unknown') return unavailableResponse()
-  if (capabilities.kind !== 'external') return null
+  if (capabilities.kind !== 'external' || guestScopeOpen(scope)) return null
   return forbiddenResponse('Content generation is not available for limited access users')
 }

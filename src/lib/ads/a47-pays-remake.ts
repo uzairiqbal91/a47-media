@@ -18,6 +18,12 @@ import { loadStaffIds } from '@/lib/usage/workspace-payer'
 export type VideoStartServerOptions = {
   /** A47 pays for this start. Refused unless the account is confirmed staff. */
   a47Pays?: boolean
+  /**
+   * ENG-2365: the person asked for this themselves, on their own account (the dashboard, or a chat tool with
+   * their own key), so a guest may start it when the switch is on. Left out (automations, the automatic
+   * remake, the machine Bearer API), a guest is refused: nothing acts for them later.
+   */
+  guestOwnAccount?: boolean
 }
 
 /** On the claim's `settings` (service role writes only): the usage cents A47 paid instead of the person. */

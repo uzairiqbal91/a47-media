@@ -1,6 +1,6 @@
 # Ads MCP: casual and power users
 
-*Last updated: 2026-11-18.*
+*Last updated: 2026-11-25.*
 
 Ticket: [ENG-1996](https://linear.app/a47-media/issue/ENG-1996).
 
@@ -21,7 +21,7 @@ They ask in plain language. Pick the usual defaults. Do not ask them to choose a
 
 | They say | Call | Defaults |
 |---|---|---|
-| "make an ad for my product" | `make_ad` | One Seedance 2.5 ad, 9:16, 15 seconds. Footwear and apparel use reveal. Skincare and beauty use talking head. |
+| "make an ad for my product" | `make_ad` | One Seedance 2.5 ad from a **product link**, 9:16, 15 seconds. Footwear and apparel use reveal. Skincare and beauty use talking head. The page must have a product image. |
 | "how much do I have left" | `usage_left` | This account, this week. Free. |
 | "resize this" | `resize_ad` | No options: a clip of 10 seconds or less that is not already 1:1 becomes 1:1. A longer clip is sharpened, up to 60.5 seconds. |
 
@@ -31,7 +31,7 @@ Show these only when they ask.
 
 | They ask for | Tool | What it does |
 |---|---|---|
-| A plan | `plan_ad` | Template, style, hook pattern and a short brief. Returns the prompt, the `start_video` arguments and the captions. Starts nothing. The `start_video` arguments carry `negativePrompt`, the shared never list (warped hands, a melting product, gibberish text and the like); `make_ad` sends it too, and `start_video` adds it whenever it gets the plan's `planId`. Seedance has no avoid field, so it goes into the prompt's `Avoid:` line. Staff change the list in `src/lib/ads/ad-never-list.ts`. Free until they confirm an enhance quote. `music` names the background music in a few words: instruments, feel and tempo only. Never name an artist, a band, a song or a well-known track, not even as "in the style of": a named song can get the video refused for copyright. Left out, the brand's saved music is used, then music that fits its brand voice, then the style's own. `plan.music` says which. With `workspaceId` and no `personImage` or `productImage`, the brand's product photo (the one on this person's newest `make_ad` ad for that brand) is planned as `@Image 1`, and `start_video` with the `planId` sends it when no image is attached (ENG-2259). The plan's notes and the start_video quote say so, or say the ad has no product photo. For a faceless brand, pass `cast: "hands only"` or `cast: "none"`: templates with a person, such as `pov` and `versus`, are then planned with only hands or only the product, and nobody speaks (ENG-2284). For a product sold with no pack (a loaf, a plant), pass `packaging: "none"`: the product photo line then asks for its exact shape, surface and colour, not a label or a front-of-pack shot (ENG-2283). |
+| A plan | `plan_ad` | Template, style, hook pattern and a short brief. `product` is a name, not a URL. No product link is required. Returns the prompt, the `start_video` arguments and the captions. Starts nothing. The `start_video` arguments carry `negativePrompt`, the shared never list (warped hands, a melting product, gibberish text and the like); `make_ad` sends it too, and `start_video` adds it whenever it gets the plan's `planId`. Seedance has no avoid field, so it goes into the prompt's `Avoid:` line. Staff change the list in `src/lib/ads/ad-never-list.ts`. Free until they confirm an enhance quote. `music` names the background music in a few words: instruments, feel and tempo only. Never name an artist, a band, a song or a well-known track, not even as "in the style of": a named song can get the video refused for copyright. Left out, the brand's saved music is used, then music that fits its brand voice, then the style's own. `plan.music` says which. With `workspaceId` and no `personImage` or `productImage`, the brand's product photo (the one on this person's newest `make_ad` ad for that brand) is planned as `@Image 1`, and `start_video` with the `planId` sends it when no image is attached (ENG-2259). The plan's notes and the start_video quote say so, or say the ad has no product photo. For a faceless brand, pass `cast: "hands only"` or `cast: "none"`: templates with a person, such as `pov` and `versus`, are then planned with only hands or only the product, and nobody speaks (ENG-2284). For a product sold with no pack (a loaf, a plant), pass `packaging: "none"`: the product photo line then asks for its exact shape, surface and colour, not a label or a front-of-pack shot (ENG-2283). |
 | A brand's ad music | `my_brand` | With `workspaceId`, `adMusic` saves the music its ads use (`make_ad` and `plan_ad`): instruments, feel and tempo, never an artist or a song, up to 200 characters; `"none"` clears it. |
 | The menu | `list_ad_templates` | Nine hook patterns, one template per format, and the styles. Free. |
 | The quote ref and hooks | `make_ad` | Pass `quoteRef`, `confirmedUsageCents`, and the same `hooks`. Their own line goes in `hooks`. |

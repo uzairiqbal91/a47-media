@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
+import { isProductBrandOrigin } from '@/lib/clients/product-brand-rules'
 import { getCurrentLensVersion, getMasterLensMarkdown } from './lens-persistence'
 import { getCurrentGuidelineVersion } from './editorial-guideline-persistence'
 import { loadComplianceConfig } from './compliance-config'
@@ -48,6 +49,8 @@ export interface BrandBookData {
   logoUrl: string | null
   contentLanguages: string[] | null
   contentLanguage: string | null
+  /** ENG-2330 — a product brand (made in chat): it chooses how its carousels end. */
+  productBrand?: boolean
   websiteUrl: string | null
   regulated: boolean
   jurisdiction: string | null
@@ -139,6 +142,7 @@ export async function loadBrandBook(
     logoUrl: uploadedLogo.signedUrl ?? visualIdentity?.website_signal?.logoUrl ?? null,
     contentLanguages: workspace?.content_languages ?? null,
     contentLanguage: workspace?.content_language ?? null,
+    productBrand: isProductBrandOrigin(workspace?.origin),
     websiteUrl: workspace?.website_url ?? null,
     regulated: Boolean(compliance?.jurisdiction),
     jurisdiction: compliance?.jurisdiction ?? null,
@@ -263,6 +267,7 @@ interface WorkspaceRow {
   content_language: string | null
   content_languages: string[] | null
   website_url: string | null
+  origin?: string | null
 }
 
 async function readWorkspace(
@@ -271,7 +276,7 @@ async function readWorkspace(
 ): Promise<WorkspaceRow | null> {
   const { data } = await client
     .from('client_workspaces')
-    .select('content_language, content_languages, website_url')
+    .select('content_language, content_languages, website_url, origin')
     .eq('id', workspaceId)
     .maybeSingle()
   return (data as WorkspaceRow | null) ?? null

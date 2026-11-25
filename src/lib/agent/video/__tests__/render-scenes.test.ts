@@ -5,6 +5,15 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 // ─── mock the paid generation + narration substrate ───
+// ENG-2383: whose videos these are has its own tests; here they are this workspace's unless a test says so.
+vi.mock('@/lib/storage/piece-file-owner', async (io) => ({
+  ...(await io<typeof import('@/lib/storage/piece-file-owner')>()),
+  scenesAreOwn: vi.fn(async () => 'own'),
+}))
+vi.mock('@/lib/agent/video/scene-ownership', async (io) => ({
+  ...(await io<typeof import('@/lib/agent/video/scene-ownership')>()),
+  unusableScenes: vi.fn(async () => []),
+}))
 vi.mock('@/lib/api/advisory-lock', () => ({
   hashLockKey: (k: string) => k,
   // Run the work immediately; report acquired so we exercise the body.
@@ -107,7 +116,8 @@ function makeClient(db: {
       if (op === 'select') {
         void cols; void mode
         if (db.genReadError) return { data: null, error: { message: 'gen read failed' } }
-        return { data: db.gens[filters.id as string] ?? null, error: null }
+        const gen = db.gens[filters.id as string]
+        return { data: gen ? { publisher_id: db.run.publisher_id, client_workspace_id: null, ...gen } : null, error: null }
       }
     }
     // Narration voice resolution: no brand kit → falls back to DashScope house voice.
@@ -646,6 +656,24 @@ describe('reconcileAgentVideoScenes — completion + CDN re-sync', () => {
       delete process.env.VIDEO_STITCH_WORKER_URL
       delete process.env.VIDEO_STITCH_WORKER_SECRET
     }
+  })
+
+  it('ENG-2383: never copies or keeps a video from outside the run and its workspace', async () => {
+    const db = freshDb({ video_status: 'rendering' })
+    db.run.storyboard.sections = db.run.storyboard.sections.map((s, i) => ({ ...s, render_status: 'submitted' as const, generation_id: `gen-${i}`, clip_url: i === 0 ? 'https://theirs/already.mp4' : null }))
+    const done = (n: number) => ({ status: 'completed', video_url: `https://perm/${n}.mp4`, storage_path: `p${n}` })
+    db.gens = {
+      'gen-0': { ...done(0), publisher_id: 'somebody-else', client_workspace_id: 'other-ws' },
+      'gen-1': { ...done(1) },
+      // A colleague's retry in the same workspace.
+      'gen-2': { ...done(2), publisher_id: 'colleague', client_workspace_id: WS },
+    }
+    const res = await reconcileAgentVideoScenes({ serviceClient: makeClient(db), workspaceId: WS, contentOutputId: CO, runId: RUN })
+    expect(db.run.storyboard.sections.map((s) => [s.render_status, s.clip_url])).toEqual([
+      ['failed', null], ['completed', 'https://perm/1.mp4'], ['completed', 'https://perm/2.mp4'],
+    ])
+    expect(db.run.storyboard.sections[0].error).toContain('outside this workspace')
+    expect(res.rendered).toBe(true)
   })
 
   it('re-syncs the denorm clip URL when the gen row swaps CDN → permanent (does not flip early)', async () => {

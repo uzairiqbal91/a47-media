@@ -10,6 +10,7 @@ import { isOwnStudioImageReferenceUrl } from '@/lib/ai/upload-url-guard'
 import { publicUploadUrl, referenceLibraryFrom, type ReferenceLibrary } from '@/lib/mcp/video-references'
 import { createServiceClient } from '@/lib/supabase/server'
 import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
+import { checkGuestGeneration } from '@/lib/workspace/guest-own-account'
 
 export const IMAGE_REFERENCE_NOT_IN_LIBRARY = 'That file is not in this library.'
 export const REFERENCE_NOT_READY = 'That file is not ready to use as a reference.'
@@ -151,5 +152,8 @@ export async function resolveMcpImageReferences(
   ids: readonly string[],
 ): Promise<{ ok: true; urls: string[] } | { ok: false; message: string }> {
   const client = await createServiceClient()
+  // ENG-2365: a guest's own picture filed under a brand they only review is that brand's now.
+  const guest = await checkGuestGeneration(client, publisherId, 'ai_image_generations', ids)
+  if (guest !== 'clear') return { ok: false, message: guest === 'unknown' ? REFERENCE_READ_FAILED : IMAGE_REFERENCE_NOT_IN_LIBRARY }
   return resolveMcpImageReferencesWith(publisherId, ids, imageReferenceLibraryFrom(client))
 }

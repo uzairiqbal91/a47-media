@@ -11,6 +11,8 @@ vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
 import { authorizeAutomationById } from '@/lib/automation/authorize-automation'
 import { createAutomation, prepareAutomationRun, setAutomationStatus, updateAutomation } from '@/lib/automation/manage'
 import { createServiceClient } from '@/lib/supabase/server'
+import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
+import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 
 const USER = '11111111-1111-4111-8111-111111111111'
 const AUTO = '99999999-9999-4999-8999-999999999999'
@@ -89,6 +91,12 @@ beforeEach(() => {
   vi.clearAllMocks()
 })
 
+/** ENG-2377: the insert runs with the service client the workspace check handed back, never the person's. */
+function create(client: unknown, input: { body: Record<string, unknown> }) {
+  vi.mocked(resolveWorkspaceActor).mockResolvedValueOnce({ ok: true, workspaceId: WS, client } as never)
+  return createAutomation({ userId: USER, ...input })
+}
+
 function authorize(client: unknown) {
   vi.mocked(authorizeAutomationById).mockResolvedValue({
     ok: true,
@@ -102,7 +110,7 @@ function authorize(client: unknown) {
 describe('ad quote gate', () => {
   it('saves a post with no quote and no confirmed cents', async () => {
     const { client, inserts } = memory(null)
-    const response = await createAutomation({ userId: USER, userClient: client as never, body: postBody })
+    const response = await create(client, { body: postBody })
     expect(response.status).toBe(200)
     expect(inserts).toHaveLength(1)
     expect(inserts[0]).toMatchObject({ output_type: 'post', confirmed_run_cents: null, ad_product_url: null })
@@ -110,16 +118,14 @@ describe('ad quote gate', () => {
 
   it('returns the price and saves nothing until the ad create is confirmed', async () => {
     const { client, inserts } = memory(null)
-    const held = await createAutomation({ userId: USER, userClient: client as never, body: adBody })
+    const held = await create(client, { body: adBody })
     expect(held.status).toBe(200)
     const heldBody = await held.json()
     expect(heldBody.needs_confirm).toBe(true)
     expect(heldBody.line).toMatch(/^This ad uses \$[\d.]+ each run\. Say yes to continue\.$/)
     expect(inserts).toHaveLength(0)
 
-    const saved = await createAutomation({
-      userId: USER,
-      userClient: client as never,
+    const saved = await create(client, {
       body: { ...adBody, confirm_spend: true },
     })
     expect(saved.status).toBe(200)
@@ -242,9 +248,7 @@ describe('ad quote gate', () => {
     const website = 'https://brand.example/page'
     vi.mocked(createServiceClient).mockResolvedValue(websiteReader(website) as never)
     const { client, inserts } = memory(null, website)
-    const held = await createAutomation({
-      userId: USER,
-      userClient: client as never,
+    const held = await create(client, {
       body: { ...adBody, product_url: '' },
     })
     expect(held.status).toBe(200)
@@ -259,9 +263,7 @@ describe('ad quote gate', () => {
   it('refuses an ad when the brand has neither a product link nor a website, before any save', async () => {
     vi.mocked(createServiceClient).mockResolvedValue(websiteReader(null) as never)
     const { client, inserts } = memory(null, null)
-    const refused = await createAutomation({
-      userId: USER,
-      userClient: client as never,
+    const refused = await create(client, {
       body: { ...postBody, output_type: 'ad' },
     })
     expect(refused.status).toBe(400)
@@ -333,5 +335,48 @@ describe('ad quote gate', () => {
     expect(body.product_url).toBe(website)
     expect(body.line).toContain(website)
     expect(updates).toHaveLength(0)
+  })
+})
+
+describe('ENG-2377 create keeps every check in front of the server-side insert', () => {
+  const refusedBy = (status: number) => new Response('{}', { status }) as never
+
+  it.each([
+    ['the workspace', async () => { vi.mocked(resolveWorkspaceActor).mockResolvedValueOnce({ ok: false, reason: 'not_authorized' } as never) }],
+    ['the generate check', async (client: unknown) => {
+      vi.mocked(resolveWorkspaceActor).mockResolvedValueOnce({ ok: true, workspaceId: WS, client } as never)
+      vi.mocked(assertCanGenerate).mockResolvedValueOnce(refusedBy(403))
+    }],
+    ['the generate check it could not read', async (client: unknown) => {
+      vi.mocked(resolveWorkspaceActor).mockResolvedValueOnce({ ok: true, workspaceId: WS, client } as never)
+      vi.mocked(assertCanGenerate).mockResolvedValueOnce(refusedBy(503))
+    }],
+  ])('inserts nothing when %s refuses', async (_name, arrange) => {
+    const { client, inserts } = memory(null)
+    vi.mocked(workspaceActorErrorResponse).mockReturnValueOnce(refusedBy(403))
+    await arrange(client)
+    const response = await createAutomation({ userId: USER, body: postBody })
+    expect(response.status).toBeGreaterThanOrEqual(400)
+    expect(inserts).toHaveLength(0)
+  })
+
+  it.each([
+    ['the workspace already has 10, whoever made them', { count: 10, error: null }, 400],
+    ['the count could not be read', { count: null, error: { message: 'down' } }, 503],
+  ])('inserts nothing when %s', async (_name, counted, status) => {
+    const inserts: unknown[] = []
+    const eq = vi.fn(async () => counted)
+    const client = { from: () => ({ select: () => ({ eq }), insert: (row: unknown) => { inserts.push(row); throw new Error('must not insert') } }) }
+    const response = await create(client, { body: { ...adBody, confirm_spend: true } })
+    expect(response.status).toBe(status)
+    expect(eq).toHaveBeenCalledWith('client_workspace_id', WS)
+    expect(inserts).toEqual([])
+  })
+
+  it('writes the caller as the owner, never an id from the body', async () => {
+    const { client, inserts } = memory(null)
+    await create(client, { body: { ...postBody, publisher_id: 'someone-else', run_count: 99, confirmed_run_cents: 1 } })
+    expect(inserts[0]).toMatchObject({ publisher_id: USER, client_workspace_id: WS, confirmed_run_cents: null })
+    expect(inserts[0]).not.toHaveProperty('run_count')
   })
 })

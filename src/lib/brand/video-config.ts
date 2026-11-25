@@ -21,6 +21,7 @@ import {
   type VisualStyle,
   type StoryAspectRatio,
 } from '@/types/story-studio'
+import { isCarouselEnding, safeCarouselEndingLine, type CarouselEnding } from '@/lib/brand/carousel-ending-setting'
 
 /** Quality / resolution tier for the render (feeds the model-aware credit cost). */
 export const VIDEO_QUALITY_TIERS = ['720p', '1080p'] as const
@@ -66,6 +67,14 @@ export interface VideoConfig {
   preferredModel: string | null
   /** Preferred resolution/quality tier. `null` → native default (720p). */
   qualityTier: VideoQualityTier | null
+  /**
+   * ENG-2330 — how a product brand's carousel ends, when the brand chose ("on the product" or "on the last point"; the
+   * follow card is `always_end_card`). Kept here because this is the kit's one settings object every writer reads back
+   * and keeps; it changes only through the brand-kit route's `carousel_ending`, as the voice does. `null`: never chosen.
+   */
+  carouselEnding: Exclude<CarouselEnding, 'follow'> | null
+  /** ENG-2330 — the brand's own short line under the product's name on the closing slide. */
+  carouselEndingLine: string | null
 }
 
 /** The native-default video config: vertical, with everything else native. */
@@ -77,6 +86,8 @@ export function defaultVideoConfig(): VideoConfig {
     aspectRatio: DEFAULT_ASPECT_RATIO,
     preferredModel: null,
     qualityTier: null,
+    carouselEnding: null,
+    carouselEndingLine: null,
   }
 }
 
@@ -138,6 +149,9 @@ export function resolveVideoConfig(raw: unknown): VideoConfig {
     else drop('qualityTier', r.error)
   }
 
+  if (isCarouselEnding(obj.carouselEnding) && obj.carouselEnding !== 'follow') resolved.carouselEnding = obj.carouselEnding
+  resolved.carouselEndingLine = safeCarouselEndingLine(obj.carouselEndingLine)
+
   return resolved
 }
 
@@ -157,5 +171,7 @@ export function serializeVideoConfig(config: Partial<VideoConfig>): Record<strin
   if (config.aspectRatio && config.aspectRatio !== DEFAULT_ASPECT_RATIO) out.aspectRatio = config.aspectRatio
   if (config.preferredModel) out.preferredModel = config.preferredModel
   if (config.qualityTier) out.qualityTier = config.qualityTier
+  if (config.carouselEnding) out.carouselEnding = config.carouselEnding
+  if (config.carouselEndingLine) out.carouselEndingLine = config.carouselEndingLine
   return out
 }

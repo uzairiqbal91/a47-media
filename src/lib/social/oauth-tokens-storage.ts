@@ -7,40 +7,23 @@ import type { SupabaseClient } from "@supabase/supabase-js"
  */
 export const OAUTH_TOKENS_BUCKET = "oauth_tokens"
 
-/** Legacy bucket where tokens were stored before the oauth_tokens migration. */
-const LEGACY_TOKENS_BUCKET = "videos"
-
 /**
- * Download an OAuth token file with dual-read fallback.
- *
- * Tries the new `oauth_tokens` bucket first. If not found, falls back to the
- * legacy `videos` bucket so existing connections keep working during migration.
- * New writes always go to `oauth_tokens`.
+ * Download a person's OAuth token file. Only the private `oauth_tokens` bucket is ever read: the public `videos`
+ * bucket, where tokens were once kept, is not a place a token may come from (ENG-2378). No file there means the
+ * account is not connected, and this throws.
  */
 export async function downloadTokenData(
   serviceClient: SupabaseClient,
   userId: string,
   platform: string
 ): Promise<Record<string, unknown>> {
-  const path = `${userId}/${platform}/token.json`
-
-  // Try new bucket first
   const { data, error } = await serviceClient.storage
     .from(OAUTH_TOKENS_BUCKET)
-    .download(path)
+    .download(`${userId}/${platform}/token.json`)
 
-  if (!error && data) {
-    return JSON.parse(await data.text())
+  if (error || !data) {
+    throw new Error(`Token download failed for ${platform}: ${error?.message ?? "not found"}`)
   }
 
-  // Fallback to legacy bucket for pre-migration tokens
-  const { data: legacyData, error: legacyError } = await serviceClient.storage
-    .from(LEGACY_TOKENS_BUCKET)
-    .download(path)
-
-  if (legacyError || !legacyData) {
-    throw new Error(`Token download failed for ${platform}: ${error?.message ?? legacyError?.message ?? "not found"}`)
-  }
-
-  return JSON.parse(await legacyData.text())
+  return JSON.parse(await data.text())
 }

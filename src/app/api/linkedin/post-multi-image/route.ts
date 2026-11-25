@@ -22,6 +22,7 @@ import { truncateCommentaryForLinkedIn } from "@/lib/social/linkedin-commentary-
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 import { isInstagramOnlyVideoContent } from "@/lib/content/agent-media-kinds"
+import { piecePictureDenial } from "@/lib/social/piece-picture-denial"
 
 export const maxDuration = 300
 
@@ -193,6 +194,12 @@ async function postMultiImageToLinkedIn(
   }
 }
 
+/** The images this posts, from owned data (no re-query needed in the background function). */
+function imagesToPost(owned: { generated_image_urls?: unknown }): string[] {
+  const urls = Array.isArray(owned.generated_image_urls) ? owned.generated_image_urls : []
+  return Array.from(new Set(urls.filter((url): url is string => typeof url === "string"))).slice(0, 20)
+}
+
 export async function POST(req: NextRequest) {
   try {
     const supabase = await createClient()
@@ -288,6 +295,9 @@ export async function POST(req: NextRequest) {
     if (approval.blocked) return NextResponse.json({ error: approval.blocked }, { status: 400 })
     const cancelled = await blockedByCancelledPlanItem(serviceClient, String(content_output_id))
     if (cancelled) return NextResponse.json({ error: cancelled }, { status: 400 })
+    // ENG-2375: the pictures are read with the service key, and the row is its maker's to edit.
+    const pictureDenial = await piecePictureDenial(serviceClient, owned, user.id, imagesToPost(owned))
+    if (pictureDenial) return pictureDenial
 
     let clearanceRegulated = false
     try {
@@ -312,18 +322,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: APPROVAL_REQUIRED_MESSAGE }, { status: 400 })
     }
 
-    // Extract image URLs from owned data (no re-query needed in background function)
-    const urls: string[] = []
-    if (Array.isArray(owned.generated_image_urls)) {
-      for (const url of owned.generated_image_urls) {
-        if (typeof url === "string") urls.push(url)
-      }
-    }
-    const uniqueUrls = Array.from(new Set(urls))
-    if (uniqueUrls.length < 2) {
+    const limitedUrls = imagesToPost(owned)
+    if (limitedUrls.length < 2) {
       return NextResponse.json({ error: "Multi-image posts require at least 2 images" }, { status: 400 })
     }
-    const limitedUrls = uniqueUrls.slice(0, 20)
 
     const claimed = await tryClaimPostUpload(serviceClient, {
       publisherId: user.id,

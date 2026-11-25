@@ -18,7 +18,7 @@ export async function DELETE(
     if (authError || !user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
-    const externalDenial = await forbidExternalUser(user.id)
+    const externalDenial = await forbidExternalUser(user.id, 'own_account')
     if (externalDenial) return externalDenial
 
     const { id } = await params

@@ -12,6 +12,8 @@ import {
   scrubReferenceImageUrlColumn,
 } from '@/lib/ai/ai-image-delete-cleanup'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
+import { guestCheckResponse } from '@/lib/workspace/access-refusals'
+import { checkGuestGeneration } from '@/lib/workspace/guest-own-account'
 import { imageThumbnailPath } from '@/lib/storage/image-thumbnail-path'
 
 export async function DELETE(
@@ -25,8 +27,10 @@ export async function DELETE(
     if (authError || !user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
-    const externalDenial = await forbidExternalUser(user.id)
+    const externalDenial = await forbidExternalUser(user.id, 'own_account')
     if (externalDenial) return externalDenial
+    const guestDenial = guestCheckResponse(await checkGuestGeneration(await createServiceClient(), user.id, 'ai_image_generations', id))
+    if (guestDenial) return guestDenial
 
     const { data: image, error: fetchError } = await supabase
       .from('ai_image_generations')

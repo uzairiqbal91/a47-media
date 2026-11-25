@@ -1,12 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 const { prepare, create } = vi.hoisted(() => ({ prepare: vi.fn(), create: vi.fn() }))
+// ENG-2382: the connection check has its own tests; here it is ok unless a test says otherwise.
+vi.mock('@/lib/social/connection-ownership', async (io) => ({
+  ...(await io<typeof import('@/lib/social/connection-ownership')>()),
+  verifyPostingConnection: vi.fn(async () => 'ok'),
+}))
 vi.mock('../prepare-media', () => ({ prepareMediaForPostForMe: prepare }))
 vi.mock('../postforme-client', async original => ({ ...await original<typeof import('../postforme-client')>(), createPost: create }))
 vi.mock('@/lib/net/safe-fetch', async (io) => ({
   ...(await io<typeof import('@/lib/net/safe-fetch')>()),
   safeFetch: vi.fn(async () => new Response(null, { status: 200 })),
 }))
+import { verifyPostingConnection } from '@/lib/social/connection-ownership'
 import {
   loadBrandAdSource, loadCreatorVideoSource, validatedCreatorVideoSocialDraft, parseCreatorVideoSocialDraft, getCreatorVideoSocialState,
   claimCreatorVideoSocialPosts, creatorVideoPlatformConfiguration, submitCreatorVideoSocialPosts,
@@ -224,6 +230,16 @@ describe('ENG-2116: a brand ad posts to the brand\'s own accounts', () => {
       }) })],
     }))
     expect(rpc).not.toHaveBeenCalledWith('claim_creator_video_social_posts', expect.anything())
+  })
+
+  it('ENG-2382: a connection that fails the check claims and posts nothing', async () => {
+    const { client, rpc } = mockService({ social_connections: [{ id: 'conn-1', publisher_id: 'forger', platform: 'instagram', postforme_account_id: 'brand-account' }] })
+    vi.mocked(verifyPostingConnection).mockResolvedValueOnce('not_workspace_owner')
+    await expect(claimCreatorVideoSocialPosts(client, brandSource(), { ...draft(), caption: 'C' })).rejects.toMatchObject({ status: 409 })
+    expect(verifyPostingConnection).toHaveBeenCalledWith(client, expect.objectContaining({ workspaceId: brand, platform: 'instagram', connection: expect.objectContaining({ id: 'conn-1' }) }))
+    vi.mocked(verifyPostingConnection).mockResolvedValueOnce('unreadable')
+    await expect(claimCreatorVideoSocialPosts(client, source(), { ...draft(), caption: 'C' })).rejects.toMatchObject({ status: 503 })
+    expect(rpc).not.toHaveBeenCalled()
   })
 
   it('waits for captions; a failed caption burn posts the clip; one still saving is refused', async () => {

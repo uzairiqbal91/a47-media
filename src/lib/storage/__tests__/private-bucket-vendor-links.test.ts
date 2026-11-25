@@ -9,7 +9,7 @@ const PUBLIC_IMAGE = `${SUPABASE}/storage/v1/object/public/ai-generated-images/u
 const SIGNED_IMAGE = `${SUPABASE}/storage/v1/object/sign/ai-generated-images/user-1/old.png?token=old`
 const PUBLIC_VIDEO_UPLOAD = `${SUPABASE}/storage/v1/object/public/ai_videos/user-1/uploads/frame.png`
 const PUBLIC_CLIP = `${SUPABASE}/storage/v1/object/public/ai_videos/user-1/clip.mp4`
-const PUBLIC_NARRATION = `${SUPABASE}/storage/v1/object/public/ai_videos/narration/scene-1.mp3`
+const PUBLIC_NARRATION = `${SUPABASE}/storage/v1/object/public/ai_videos/user-1/agent-scene-narration/output-1-0.wav`
 
 const signed = (url: string) => `${url.split('?')[0].replace('/object/public/', '/object/sign/')}?token=fresh`
 
@@ -19,6 +19,8 @@ const mocks = vi.hoisted(() => ({
   studioUrlForVendorFetch: vi.fn(),
 }))
 
+// ENG-2383: whose videos these are has its own tests (scene-ownership).
+vi.mock('@/lib/agent/video/scene-ownership', () => ({ unusableScenes: vi.fn(async () => []), generationBelongs: () => true, unusableScenesMessage: () => '' }))
 vi.mock('@/lib/storage/studio-signed-playback', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/storage/studio-signed-playback')>()),
   studioUrlForVendorFetch: mocks.studioUrlForVendorFetch,
@@ -65,6 +67,13 @@ afterEach(() => {
   vi.unstubAllEnvs()
   vi.unstubAllGlobals()
 })
+
+/** ENG-2375: the run whose maker owns the clips below. */
+const STITCH_OWNER = {
+  serviceClient: { from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { publisher_id: 'user-1' }, error: null }) }) }) }) } as never,
+  workspaceId: 'ws-1',
+  runId: 'run-1',
+}
 
 describe('private-bucket links sent to outside services are signed', () => {
   it('AI image Enhance: the vision model gets signed links, and a signed upload link is accepted', async () => {
@@ -115,6 +124,7 @@ describe('private-bucket links sent to outside services are signed', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     const result = await postStitchJob({
+      ...STITCH_OWNER,
       contentOutputId: 'output-1',
       aspectRatio: '9:16',
       sections: [
@@ -139,6 +149,7 @@ describe('private-bucket links sent to outside services are signed', () => {
     mocks.studioUrlForVendorFetch.mockRejectedValueOnce(new Error('Failed to sign ai_videos/user-1/clip.mp4'))
 
     const result = await postStitchJob({
+      ...STITCH_OWNER,
       contentOutputId: 'output-1',
       aspectRatio: '9:16',
       sections: [{ render_status: 'completed', clip_url: PUBLIC_CLIP, narration_url: null }] as unknown as StoryboardSection[],

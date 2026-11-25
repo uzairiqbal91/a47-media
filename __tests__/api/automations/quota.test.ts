@@ -65,7 +65,23 @@ function stubDb(rows: Array<{ publisher_id: string; client_workspace_id: string 
       Promise.resolve({ count: filtered.length, data: filtered, error: null }).then(resolve)
     return b
   }
-  return { from, auth: { getUser } }
+  return { from }
+}
+
+/**
+ * ENG-2377: rows are counted and written by the service client the workspace check hands back. The
+ * person's own client only says who they are; touching the table with it fails the test.
+ */
+function useDb(rows: Array<{ publisher_id: string; client_workspace_id: string | null }>) {
+  vi.mocked(createClient).mockResolvedValue({
+    auth: { getUser },
+    from: (table: string) => { throw new Error(`the person's client must not touch ${table}`) },
+  } as never)
+  const client = stubDb(rows)
+  vi.mocked(resolveWorkspaceActor).mockImplementation(
+    async (workspaceId: string) =>
+      ({ ok: true, workspaceId, client, workspace: { onboarding_status: 'onboarded' } }) as never,
+  )
 }
 
 function req(body: Record<string, unknown>) {
@@ -89,15 +105,11 @@ const forClient = (n: number, ws: string) =>
 beforeEach(() => {
   vi.clearAllMocks()
   getUser.mockResolvedValue({ data: { user: { id: USER } } })
-  vi.mocked(resolveWorkspaceActor).mockImplementation(
-    async (workspaceId: string) =>
-      ({ ok: true, workspaceId, workspace: { onboarding_status: 'onboarded' } }) as never,
-  )
 })
 
 describe('the agent-driven create contract', () => {
   it('creates an automation with an instruction + workspace, writing NULL lens/format', async () => {
-    vi.mocked(createClient).mockResolvedValue(stubDb([]) as never)
+    useDb([])
 
     const res = await POST(req({}))
 
@@ -114,7 +126,7 @@ describe('the agent-driven create contract', () => {
   })
 
   it('REFUSES an empty instruction', async () => {
-    vi.mocked(createClient).mockResolvedValue(stubDb([]) as never)
+    useDb([])
 
     const res = await POST(req({ instruction: '   ' }))
 
@@ -124,7 +136,7 @@ describe('the agent-driven create contract', () => {
   })
 
   it('REFUSES a create with no client workspace', async () => {
-    vi.mocked(createClient).mockResolvedValue(stubDb([]) as never)
+    useDb([])
 
     const res = await POST(req({ client_workspace_id: undefined }))
 
@@ -136,7 +148,7 @@ describe('the agent-driven create contract', () => {
 
 describe('the client budget is PER WORKSPACE, not per creator', () => {
   it('REFUSES an 11th automation on the SAME client (limit is 10)', async () => {
-    vi.mocked(createClient).mockResolvedValue(stubDb(forClient(10, CLIENT_A)) as never)
+    useDb(forClient(10, CLIENT_A))
 
     const res = await POST(req({ client_workspace_id: CLIENT_A }))
 
@@ -148,7 +160,7 @@ describe('the client budget is PER WORKSPACE, not per creator', () => {
   })
 
   it('a FULL client does not block a DIFFERENT client', async () => {
-    vi.mocked(createClient).mockResolvedValue(stubDb(forClient(10, CLIENT_A)) as never)
+    useDb(forClient(10, CLIENT_A))
 
     const res = await POST(req({ client_workspace_id: CLIENT_B }))
 
@@ -162,12 +174,10 @@ describe('the client budget is PER WORKSPACE, not per creator', () => {
     const OTHER_STAFF = '44444444-4444-4444-8444-444444444444'
     // 10 automations on CLIENT_A from a MIX of staff → the 11th is refused, proving the budget counts
     // the whole workspace regardless of which staff member created each one.
-    vi.mocked(createClient).mockResolvedValue(
-      stubDb([
-        ...Array.from({ length: 5 }, () => ({ publisher_id: OTHER_STAFF, client_workspace_id: CLIENT_A })),
-        ...Array.from({ length: 5 }, () => ({ publisher_id: USER, client_workspace_id: CLIENT_A })),
-      ]) as never,
-    )
+    useDb([
+      ...Array.from({ length: 5 }, () => ({ publisher_id: OTHER_STAFF, client_workspace_id: CLIENT_A })),
+      ...Array.from({ length: 5 }, () => ({ publisher_id: USER, client_workspace_id: CLIENT_A })),
+    ])
 
     const res = await POST(req({ client_workspace_id: CLIENT_A }))
 
@@ -177,7 +187,7 @@ describe('the client budget is PER WORKSPACE, not per creator', () => {
 
 describe('authorization still gates the create', () => {
   it('a caller who may not act in the workspace is refused BEFORE any quota is consulted', async () => {
-    vi.mocked(createClient).mockResolvedValue(stubDb([]) as never)
+    useDb([])
     vi.mocked(resolveWorkspaceActor).mockResolvedValue({
       ok: false,
       reason: 'not_authorized',

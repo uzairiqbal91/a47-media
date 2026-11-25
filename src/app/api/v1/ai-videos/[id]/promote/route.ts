@@ -1,6 +1,8 @@
 import { NextResponse, after } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
+import { guestCheckResponse } from '@/lib/workspace/access-refusals'
+import { checkGuestGeneration } from '@/lib/workspace/guest-own-account'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
 import {
   calculateSeedance25ReservationCredits,
@@ -29,7 +31,7 @@ export async function GET(
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const serviceClient = await createServiceClient()
-  const capabilityDenial = await forbidIfExternal(serviceClient, user.id)
+  const capabilityDenial = await forbidIfExternal(serviceClient, user.id, 'own_account')
   if (capabilityDenial) return capabilityDenial
 
   const { data: row } = await serviceClient
@@ -71,11 +73,13 @@ export async function POST(
 
   // External Mission Control users are blocked. Regular creators and staff can.
   {
-    const capabilityDenial = await forbidIfExternal(await createServiceClient(), user.id)
+    const capabilityDenial = await forbidIfExternal(await createServiceClient(), user.id, 'own_account')
     if (capabilityDenial) return capabilityDenial
   }
 
   const serviceClient = await createServiceClient()
+  const guestDenial = guestCheckResponse(await checkGuestGeneration(serviceClient, user.id, 'ai_video_generations', id))
+  if (guestDenial) return guestDenial
   const { data: parent } = await serviceClient
     .from('ai_video_generations')
     .select('id, publisher_id, prompt, negative_prompt, model, options, status, external_task_id, credit_cost, created_at, duration_sec, billing_input_tier, seedance_draft_role, account_index')

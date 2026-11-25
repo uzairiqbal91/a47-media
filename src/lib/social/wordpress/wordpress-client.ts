@@ -733,6 +733,15 @@ function rehostCandidates(html: string, domain: string): string[] {
   return Array.from(urls)
 }
 
+/**
+ * ENG-2375 — every picture of ours the publish will read out of this article, found the way the publish finds
+ * them, so the route can check whose they are before anything is downloaded.
+ */
+export function articlePictureUrls(contentMarkdown: string): string[] {
+  // As `publishToWordPress` renders it. No site to leave out: every picture of ours is checked.
+  return rehostCandidates(markdownToHtml(durableDisplayLinks(contentMarkdown)), '')
+}
+
 /** Rewrite the `src` ATTRIBUTE only, in both the raw and HTML-escaped (`&amp;`) spellings that can
  *  appear in the markup. A bare global string replace also rewrote the URL where it appeared as
  *  ordinary article text or in an `href`, silently editing prose the author wrote. */

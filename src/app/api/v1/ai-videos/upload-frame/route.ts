@@ -7,6 +7,8 @@ import { HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB } from '@/lib/ai/ai-video-models'
 import { studioPublicObjectUrl, studioSignedResponseUrl, VIDEO_SIGNED_TTL_SECONDS } from '@/lib/storage/studio-signed-playback'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
+import { guestCheckResponse } from '@/lib/workspace/access-refusals'
+import { checkGuestGeneration } from '@/lib/workspace/guest-own-account'
 
 const BUCKET = 'ai_videos'
 const MAX_FILE_SIZE = 4 * 1024 * 1024   // FormData arm — Vercel body limit
@@ -58,7 +60,7 @@ export async function POST(request: NextRequest) {
     const supabase = await createClient()
     const { data: { user }, error: authError } = await supabase.auth.getUser()
     if (authError || !user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    const externalDenial = await forbidExternalUser(user.id)
+    const externalDenial = await forbidExternalUser(user.id, 'own_account')
     if (externalDenial) return externalDenial
 
     if (request.headers.get('content-type')?.includes('application/json')) {
@@ -126,6 +128,8 @@ export async function POST(request: NextRequest) {
       if (!body || typeof body.sourceImageId !== 'string') {
         return NextResponse.json({ error: 'Invalid source image' }, { status: 400 })
       }
+      const guestDenial = guestCheckResponse(await checkGuestGeneration(await createServiceClient(), user.id, 'ai_image_generations', body.sourceImageId))
+      if (guestDenial) return guestDenial
       const { data: image, error } = await supabase
         .from('ai_image_generations')
         .select('image_url, storage_path')

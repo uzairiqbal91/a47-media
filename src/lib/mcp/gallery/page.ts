@@ -150,7 +150,7 @@ function structuredItem(item: MediaLibraryItem): GalleryStructuredItem {
 }
 
 async function access(publisherId: string): Promise<'ok' | 'refused'> {
-  const denial = await forbidExternalUser(publisherId)
+  const denial = await forbidExternalUser(publisherId, 'own_account')
   return denial ? 'refused' : 'ok'
 }
 

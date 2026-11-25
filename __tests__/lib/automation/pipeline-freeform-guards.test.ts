@@ -123,7 +123,7 @@ describe('generateContentForRun free-form guards (#369)', () => {
     // fallback must remain for non-free-form runs — and the whole expression
     // must pass through the 1-20 clamp (unit-tested in format-intent.test.ts).
     // ENG-974 — own copy that lays out its slides goes first; the contract bounds it to the band.
-    expect(body).toMatch(/const requestedSlideCount = ownCopySlides[\s\S]*?: clampSlideCount\(intent\?\.slides \?\? CAROUSEL_SLIDE_COUNTS\[format\.spec_name\] \?\? 7\)/)
+    expect(body).toMatch(/const requestedSlideCount = ownCopySlides[\s\S]*?: clampSlideCount\(endingRequest\?\.slides \?\? intent\?\.slides \?\? CAROUSEL_SLIDE_COUNTS\[format\.spec_name\] \?\? 7\)/)
     expect(body).toContain('let slideCount = styleContract.slideCount')
   })
 

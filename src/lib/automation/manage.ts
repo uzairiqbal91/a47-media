@@ -5,6 +5,7 @@ import { failedAdGenerationNote } from '@/lib/automation/ad-video-failed'
 import { authorizeAutomationById } from '@/lib/automation/authorize-automation'
 import { isEvergreenBeat } from '@/lib/automation/evergreen-beat'
 import { notifyAutomationOutcome } from '@/lib/automation/notify'
+import { ownerMayRun } from '@/lib/automation/owner-may-run'
 import { runWorkspaceAgentTurn, type AgentTurnOutcome } from '@/lib/automation/agent-runner'
 import { readDraftIdForAgentTask } from '@/lib/automation/finish-notify'
 import {
@@ -22,12 +23,13 @@ import {
   AD_UNPRICED_MESSAGE,
   assessAdUsage,
   executeAdAutomation,
+  OWNER_CANNOT_GENERATE_MESSAGE,
   refuseAdAutomation,
   waitForVideoSlot,
 } from '@/lib/automation/run-ad'
 import { reelModeRefusal } from '@/lib/mcp/reel-mode'
 import { mcpToolActorForPublisher } from '@/lib/mcp/tool-access'
-import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
+import { ACCESS_CHECK_UNAVAILABLE_MESSAGE, assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
 import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
@@ -380,12 +382,11 @@ export async function getAutomation(input: {
 
 export async function createAutomation(input: {
   userId: string
-  userClient: SupabaseClient
   body: Record<string, unknown>
   /** MCP may create a paused row. The website leaves this unset and the row is active. */
   status?: 'active' | 'paused'
 }): Promise<Response> {
-  const { userId, userClient, body } = input
+  const { userId, body } = input
 
   if (!body.name || !(body.name as string).trim()) {
     return NextResponse.json({ error: 'Name is required' }, { status: 400 })
@@ -446,10 +447,18 @@ export async function createAutomation(input: {
   if (reelDenial) return reelDenial
 
   const clientWorkspaceId = actor.workspaceId
-  const { count } = await userClient
+  // ENG-2377: only the server writes automations. The access, generate, count and spend checks in this
+  // function are the gate; the insert below is the service client's. The count is the whole workspace's,
+  // whoever made each one, and a count that cannot be read creates nothing.
+  const service = actor.client
+  const { count, error: countError } = await service
     .from('automations')
     .select('*', { count: 'exact', head: true })
     .eq('client_workspace_id', clientWorkspaceId)
+  if (countError) {
+    console.error('Error counting automations:', countError)
+    return NextResponse.json({ error: 'Your automations could not be read just now. Try again.' }, { status: 503 })
+  }
 
   if ((count || 0) >= MAX_AUTOMATIONS_PER_CLIENT) {
     return NextResponse.json({
@@ -470,7 +479,7 @@ export async function createAutomation(input: {
   }
 
   const savingAd = parsedOutput.output.type === 'ad' ? parsedOutput.output : null
-  const { data: automation, error } = await userClient
+  const { data: automation, error } = await service
     .from('automations')
     .insert({
       publisher_id: userId,
@@ -929,6 +938,22 @@ export async function prepareAutomationRun(input: {
         { error: 'This automation is not attached to a client workspace and cannot run in the new engine.' },
         { status: 400 },
       ),
+    }
+  }
+
+  // ENG-2377: the run is the owner's, whoever presses the button, as on the schedule.
+  if (ownerUserId !== input.userId) {
+    const allowed = await ownerMayRun(serviceClient, ownerUserId, workspaceId)
+    if (allowed !== 'yes') {
+      return {
+        ok: false,
+        response: allowed === 'review_only'
+          ? NextResponse.json({ error: OWNER_CANNOT_GENERATE_MESSAGE, reason: 'owner_review_only' }, { status: 403 })
+          : NextResponse.json(
+              { error: 'access_check_unavailable', message: ACCESS_CHECK_UNAVAILABLE_MESSAGE },
+              { status: 503, headers: { 'Retry-After': '5' } },
+            ),
+      }
     }
   }
 

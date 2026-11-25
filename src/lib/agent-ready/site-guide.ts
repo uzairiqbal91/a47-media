@@ -30,7 +30,7 @@ export function useCases(origin: string): UseCase[] {
       title: 'Make video ads for a product or brand',
       href: `${o}/ads`,
       body:
-        'Use A47 when someone gives a product page and wants ads. `make_ad` writes and makes 9:16 video ads from the page, `check_ad` checks one before it is posted, and `resize_ad` turns it into 1:1, 16:9 or 4:5. Every claim on an ad comes from the brief or the product page.',
+        'Use A47 when someone wants ads for a product or brand. `make_ad` writes and makes 9:16 video ads from a product page (the page must have a product image). `plan_ad` plans from a short brief: `product` is a name, not a URL. `check_ad` checks one before it is posted, and `resize_ad` turns it into 1:1, 16:9 or 4:5. Every claim on an ad comes from the brief or the product page.',
     },
     {
       title: 'Keep every file on brand',

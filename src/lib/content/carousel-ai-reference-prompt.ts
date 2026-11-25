@@ -1433,6 +1433,14 @@ export const END_CARD_ONCE_RULE = '- END CARD: this is the deck\'s closing slide
  */
 export const END_CARD_COVER_LOOK_CLOSING_NOTE = 'THIS IS THE DECK\'S END CARD, IN THE COVER\'S LOOK: its background, palette, typefaces and margins are the cover\'s (STYLE and the DECK ANCHOR), with only this slide\'s words, each painted exactly once and set as the cover sets its headline. No photograph, illustration, icon, decorative mark or painted scene, never the cover\'s picture, decorations or words, and no extra cards, panels or boxes.'
 
+/** ENG-2330 — the last word on a closing product slide that shows the product from the brand's saved photo. */
+export function productCloseClosingNote(product: string): string {
+  return `THIS IS THE DECK'S CLOSING SLIDE: the product in CONTENT (${product}), whole, large and alone, and this slide's words, each painted exactly once, set as the deck sets its headlines. Nothing else: no follow line, no button, no badge, no call to action, no second product.`
+}
+
+/** ENG-2330 — the last word on a closing product slide no saved photo shows: the name, and no product at all. */
+export const PRODUCT_NAME_CARD_CLOSING_NOTE = 'THIS IS THE DECK\'S CLOSING SLIDE, AND IT HAS NO PICTURE: its background, palette, typefaces and margins are the deck\'s (STYLE and the DECK ANCHOR), with only this slide\'s words, each painted exactly once and set as the cover sets its headline. No photograph, illustration, product, pack, bottle, can, box, icon or decorative mark, never the cover\'s picture or words, no follow line, no button, and no extra cards, panels or boxes.'
+
 /**
  * ENG-1366 — the last word on an end card painted from the set's own Ending (after the STYLE
  * descriptions, which have the last word otherwise). Production 17–19 Oct, A47 social posts: the
@@ -1673,7 +1681,15 @@ export interface CarouselPhotoPromptRules {
    * (`generateGraphicImage`'s `closingNote`), so it has the last word over their treatment line.
    */
   closingNote?: string
+  /** ENG-2330 — the picture is the brand's own product from its saved photo: what is printed on it stays ({@link PRODUCT_MARKS_RULE}). */
+  productMarks?: true
 }
+
+/**
+ * ENG-2330 — the brand's logo stays on its own product. Every rule against logos and unsupplied words is about the rest
+ * of the slide; without this line the painter took the print off the product too (Everflask's bottle came out blank).
+ */
+export const PRODUCT_MARKS_RULE = '- THE PRINT ON THE PRODUCT IS PART OF THE PRODUCT: the logo, name and label on the product in CONTENT are kept on it, exactly as CONTENT shows them. Every rule here against logos, brand names, marks and words outside the VISIBLE COPY is about the rest of the slide, never about that print. It stays on the product only: never on the background, on another object or on its own, and the product stays out of the LOGO AREA where this slide has one.'
 
 /**
  * ENG-891 (staging run 51373c39) — the type sizes of the STYLE reference a slide is routed to, as its
@@ -1888,7 +1904,7 @@ ${lookOnly ? CONTENT_LOOK_ONLY_RULE : params.photoRules?.contentAuthority ?? '- 
 - LOGO is the only approved brand mark. Never copy, redraw, retype, or retain any logo, publisher name, watermark, handle, slogan, CTA, date, disclaimer, person, or factual claim from STYLE.
 - Treat every word and person visible in STYLE as disposable template material. Replace them with the supplied new copy and ${lookOnly ? 'this slide\'s own picture subject' : 'CONTENT subject'}. Do not reuse them even when they visually fit.
 - If no LOGO reference exists, leave the logo area empty. Never invent one.
-${logoPlacementRule(manifest, canvas, trim)}${hasDeckAnchor ? `${DECK_ANCHOR_RULE}\n` : ''}${hasDeckAnchor && params.deckAnchorPictureNotTheLook ? `${DECK_ANCHOR_DRAWN_SLIDE_RULE}\n` : ''}${hasDeckAnchor && styleShowsNoDecoration(input.styleProfile, manifest) ? `${NO_DECORATION_RULE}\n` : ''}${hasBodyType ? `${BODY_TYPE_RULE}\n` : ''}${hasDeckAnchor && params.pictureSubject && !textOnly ? `${pictureSubjectRule(params.pictureSubject)}\n` : ''}${textOnly
+${logoPlacementRule(manifest, canvas, trim)}${params.photoRules?.productMarks && !lookOnly ? `${PRODUCT_MARKS_RULE}\n` : ''}${hasDeckAnchor ? `${DECK_ANCHOR_RULE}\n` : ''}${hasDeckAnchor && params.deckAnchorPictureNotTheLook ? `${DECK_ANCHOR_DRAWN_SLIDE_RULE}\n` : ''}${hasDeckAnchor && styleShowsNoDecoration(input.styleProfile, manifest) ? `${NO_DECORATION_RULE}\n` : ''}${hasBodyType ? `${BODY_TYPE_RULE}\n` : ''}${hasDeckAnchor && params.pictureSubject && !textOnly ? `${pictureSubjectRule(params.pictureSubject)}\n` : ''}${textOnly
   ? NO_ILLUSTRATIONS_TEXT_ONLY_RULE
   : params.photoRules ? params.photoRules.picture : hasContentReference ? '' : noContentPictureRule({ figureBan: namedPerson, register: params.pictureRegister, likenessNames: personLikenessOf(slide.asset)?.names })}
 ${namedPerson ? NAMED_PERSON_FIGURE_BAN : ''}

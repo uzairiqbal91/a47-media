@@ -151,7 +151,7 @@ export async function POST(request: NextRequest) {
   
   // ENG-885: Consumer media generation forbids external users only (staff + regular creators allowed)
   {
-    const capabilityDenial = await forbidIfLimited(await createServiceClient(), user.id)
+    const capabilityDenial = await forbidIfLimited(await createServiceClient(), user.id, 'own_account')
     if (capabilityDenial) return capabilityDenial
   }
   

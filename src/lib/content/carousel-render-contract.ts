@@ -173,7 +173,7 @@ export interface CarouselSlideAssetDecision {
    * photo, what it shows, why this slide, and the words printed on the product. `use`: `reference` — the painter
    * paints the product from it; `photo` — the photo itself is placed (a window, a real-photo deck, the layered page).
    */
-  brandProduct?: { assetId: string; product: string; why: string; labelWords?: string[]; use: 'reference' | 'photo' }
+  brandProduct?: { assetId: string; product: string; why: string; labelWords?: string[]; visibleParts?: string[]; use: 'reference' | 'photo' }
 }
 
 /** ENG-1893 — one further photo of a several-panel slide (`CarouselSlideAssetDecision.extraPhotos`). */
@@ -323,6 +323,14 @@ export interface CarouselRenderSlide {
    * `isCarouselEndCardSlide` on the stored copy meaning), never a story slide on a closer's layout.
    */
   endCard?: true
+  /**
+   * ENG-2330 — with `endCard`: the closing slide of a product brand's deck, the product's name as its words. Its picture
+   * is the brand's own saved product photo (`asset.brandProduct`), matched when the deck was written; that photo gone
+   * since, it has no picture at all and is held for a person.
+   */
+  productClose?: true
+  /** ENG-2330 — a product brand's last slide that closes on no card: a story slide's layout (`resolveCarouselReferenceEntry`). */
+  endsOnStory?: true
   asset: CarouselSlideAssetDecision
 }
 

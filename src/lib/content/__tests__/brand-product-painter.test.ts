@@ -5,13 +5,13 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
 
 /** ENG-2326 — the painter's side: the brand's product photo is CONTENT, painted into a picture that is still checked. */
-const mocks = vi.hoisted(() => ({ context: vi.fn(), paint: vi.fn(), complete: vi.fn(), probe: vi.fn(), words: vi.fn(), plan: vi.fn() }))
+const mocks = vi.hoisted(() => ({ context: vi.fn(), paint: vi.fn(), complete: vi.fn(), probe: vi.fn(), words: vi.fn(), plan: vi.fn(), repeats: vi.fn() }))
 vi.mock('@/lib/content/carousel-picture-plan', () => ({ planCarouselPictures: mocks.plan }))
 vi.mock('@/lib/content/extract-carousel-media-layer', async (original) => ({
   ...(await original<typeof import('@/lib/content/extract-carousel-media-layer')>()),
   probeCarouselSlideMedia: mocks.probe,
   probeCarouselSlideMediaAt: async () => ({ status: 'none' }),
-  findRepeatedCarouselPictures: async () => ({ status: 'checked', repeats: [], unrelated: [], pictures: [] }),
+  findRepeatedCarouselPictures: mocks.repeats,
 }))
 vi.mock('@/lib/content/generated-figure-check', async (original) => ({
   ...(await original<typeof import('@/lib/content/generated-figure-check')>()),
@@ -50,8 +50,10 @@ import { AI_PICTURE_NAMED_SUBJECT_CODE } from '@/lib/content/no-photo-picture-su
 const PRODUCT = { assetId: 'can', product: 'orange Kettle & Co cold brew can', why: 'names the can', labelWords: ['COLD BREW'], use: 'reference' as const }
 const CLEAR = { status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.5, photoreal: true, people: false, signage: true, buildings: false, writing: false, ownMark: true }
 let png: Buffer
+/** What one test changes of the deck, or redoes of a stored one. */
+let tweak: { change?: (slides: CarouselRenderSlide[]) => void; redo?: { positions: number[]; source: unknown; avoidRedonePhotos?: unknown } } = {}
 
-function deck(withProduct: boolean, guarded: number[] = [2]) {
+function deck(withProduct: boolean, guarded: number[] = [2], last: Record<string, unknown> = {}) {
   const product = (position: number): Partial<CarouselRenderSlide> => ({
     resolvedImageUrl: `data:image/png;base64,${png.toString('base64')}`,
     asset: { assetType: 'real_photo', reasonCode: 'brand_product_photo', reasonCodes: ['brand_product_photo'], candidateId: 'brand-product-photo', sourceUrl: 'brand-kit-assets/ws/can.png', rationale: `The brand's own product from its saved photo: ${PRODUCT.product}.`, brandProduct: PRODUCT },
@@ -65,6 +67,7 @@ function deck(withProduct: boolean, guarded: number[] = [2]) {
     body: `Body ${position}.`,
     styleArchetypeRole: position === 1 ? 'cover' : 'text_editorial',
     ...(withProduct && position !== 2 ? product(position) : plain),
+    ...(position === 3 ? last : {}),
   }))
   return {
     input: {
@@ -78,25 +81,34 @@ function deck(withProduct: boolean, guarded: number[] = [2]) {
   }
 }
 
-async function render(withProduct: boolean, guarded?: number[]) {
-  mocks.context.mockResolvedValue(deck(withProduct, guarded))
+async function render(withProduct: boolean, guarded?: number[], last?: Record<string, unknown>) {
+  mocks.context.mockResolvedValue(deck(withProduct, guarded, last))
   const storage = {
     upload: async () => ({ error: null }),
     getPublicUrl: (path: string) => ({ data: { publicUrl: `https://storage.example/${path}` } }),
     createSignedUrl: async (path: string) => ({ data: { signedUrl: `https://signed.example/${path}` }, error: null }),
   }
-  await renderAiReferenceCarouselForRun({ runId: 'run-1', serviceClient: { storage: { from: () => storage } } as unknown as SupabaseClient, expectedWorkspaceId: 'ws', referenceMode: 'raw', deckAnchor: false })
-  const metadata = mocks.complete.mock.calls.at(-1)![0].renderMetadata as { slides: Array<Record<string, unknown>>; brand_product_pictures?: unknown }
+  const { change, redo } = tweak
+  change?.((await mocks.context()).input.slides)
+  const query: Record<string, unknown> = { maybeSingle: async () => ({ data: redo?.source ?? null, error: null }) }
+  for (const step of ['select', 'eq', 'in']) query[step] = () => query
+  await renderAiReferenceCarouselForRun({
+    runId: 'run-1', serviceClient: { storage: { from: () => storage }, from: () => query } as unknown as SupabaseClient, expectedWorkspaceId: 'ws', referenceMode: 'raw', deckAnchor: false,
+    ...(redo ? { repaint: { sourceVariantId: 'variant-0', positions: redo.positions, ...(redo.avoidRedonePhotos ? { avoidRedonePhotos: redo.avoidRedonePhotos } : {}) } as never } : {}),
+  })
+  const metadata = mocks.complete.mock.calls.at(-1)![0].renderMetadata as { slides: Array<Record<string, unknown>>; brand_product_pictures?: unknown; picture_plan?: unknown; picture_repeats?: { repainted?: unknown[] } }
   const paints = mocks.paint.mock.calls.map((call) => ({ prompt: String(call[0].prompt('gpt-image-2.5-flare')), labels: call[0].referenceLabels as string[], closing: call[0].closingNote as string | undefined, tag: call[0].usageTag as string }))
   return { metadata, paints, on: (position: number) => paints.filter((paint) => paint.prompt.includes(`Slide position: ${position} of 3`)) }
 }
 
 beforeEach(async () => {
   vi.clearAllMocks()
+  tweak = {}
   vi.stubEnv('OPENROUTER_API_KEY', 'test-key')
   vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('no network in this test') }))
   png = await sharp({ create: { width: 60, height: 80, channels: 3, background: '#f26a21' } }).png().toBuffer()
   mocks.plan.mockResolvedValue({ status: 'skipped', bySlide: new Map() })
+  mocks.repeats.mockResolvedValue({ status: 'checked', repeats: [], unrelated: [], pictures: [] })
   mocks.probe.mockResolvedValue(CLEAR)
   mocks.words.mockResolvedValue({ status: 'match', cutAtEdge: [] })
   mocks.complete.mockImplementation(async (params: { status: string; imageUrls: string[] }) => ({ id: 'variant-1', status: params.status, imageUrls: params.imageUrls }))
@@ -134,12 +146,14 @@ describe('ENG-2326 — painting a slide that shows the brand\'s own product', ()
     expect(paint.closing).toContain('KETTLE & CO\'S OWN CAROUSEL')
   })
 
-  it('the picture plan knows which slides show the product, so no other slide plans it again', async () => {
-    mocks.context.mockClear()
-    await render(true)
-    const asked = mocks.plan.mock.calls[0][0] as { plan: number[]; shown: Array<{ position: number; shows: string }> }
-    expect(asked.plan).toEqual([2])
-    expect(asked.shown).toEqual([1, 3].map((position) => ({ position, shows: `The brand's own product from its saved photo: ${PRODUCT.product}.` })))
+  it('one slide showing the product: the picture plan knows it, so no other slide plans it again, and it gets no view of its own', async () => {
+    tweak.change = (slides) => { delete slides[0].resolvedImageUrl; slides[0].asset = slides[1].asset }
+    const { on, metadata } = await render(true)
+    expect(mocks.plan.mock.calls[0][0]).toMatchObject({ plan: [2], shown: [{ position: 3, shows: `The brand's own product from its saved photo: ${PRODUCT.product}.` }] })
+    expect(mocks.plan.mock.calls[0][0]).not.toHaveProperty('products')
+    expect(on(3)[0].closing).not.toContain('OWN VIEW OF THE PRODUCT')
+    expect(metadata.slides[2]).not.toHaveProperty('planned_picture')
+    expect(mocks.repeats.mock.calls[0][1]).not.toHaveProperty('sameProduct')
   })
 
   it('a paint showing people is repainted WITH the product still in front of the painter', async () => {
@@ -184,6 +198,28 @@ describe('ENG-2326 — painting a slide that shows the brand\'s own product', ()
     }
   })
 
+  it('ENG-2330 — the closing product slide is painted as the product with its name, and nothing to follow', async () => {
+    const { on } = await render(true, [2], { kind: 'close', endCard: true, productClose: true, headline: 'Kettle & Co Cold Brew', body: '' })
+    const [paint] = on(3)
+    expect(paint.labels).toContain('content')
+    expect(paint.prompt).toContain('KEEP WHAT IS PRINTED ON IT')
+    expect(paint.closing).toContain('THIS IS THE DECK\'S CLOSING SLIDE: the product in CONTENT (orange Kettle & Co cold brew can), whole, large and alone')
+    expect(paint.closing).not.toContain('END CARD')
+  })
+
+  it('ENG-2330 — a closing slide whose photo is gone has its words and no picture at all', async () => {
+    const { on } = await render(true, [2, 3], { kind: 'close', endCard: true, productClose: true, headline: 'Forest Trail Bottle', body: '', resolvedImageUrl: undefined, asset: { assetType: 'typographic_fallback', reasonCode: 'layout_has_no_picture' } })
+    const [paint] = on(3)
+    expect(paint.labels).not.toContain('content')
+    expect(paint.closing).toContain('IT HAS NO PICTURE')
+    expect(paint.closing).not.toContain('OWN CAROUSEL')
+  })
+
+  it('ENG-2330 — a follow card is told what it was told before', async () => {
+    const { on } = await render(true, [2], { kind: 'close', endCard: true, headline: 'Follow Kettle & Co for more', body: '', resolvedImageUrl: undefined, asset: { assetType: 'typographic_fallback', reasonCode: 'layout_has_no_picture' } })
+    expect(on(3)[0].closing).toContain('THIS IS THE DECK\'S END CARD')
+  })
+
   it('a deck with no product photo is painted exactly as before: no note, no rules, no record', async () => {
     const { paints, metadata } = await render(false)
     expect(paints).not.toHaveLength(0)
@@ -193,5 +229,116 @@ describe('ENG-2326 — painting a slide that shows the brand\'s own product', ()
     }
     expect(metadata).not.toHaveProperty('brand_product_pictures')
     expect(JSON.stringify(metadata)).not.toContain('brand_product')
+    for (const [, options] of mocks.repeats.mock.calls) expect(options).not.toHaveProperty('sameProduct')
+    for (const [asked] of mocks.plan.mock.calls) expect(asked).not.toHaveProperty('products')
+  })
+})
+
+// Staging 25 Nov, variant 6c4593d8: five slides of one shoe came out as one picture; nothing planned or redrew them.
+describe('ENG-2326 / ENG-2241 — every slide showing the product shows it in a view of its own', () => {
+  const views = new Map([[1, 'the whole can at a three-quarter angle on a cafe counter'], [2, 'roasted coffee beans'], [3, 'a close-up of the can\'s pull tab']])
+  const repeatOf = (positions: number[]) => ({ status: 'checked', repeats: [{ positions, subject: 'the same can on a counter' }], unrelated: [], pictures: positions.map((position) => ({ position, shows: `can on a counter ${position}` })) })
+  const clear = { status: 'checked', repeats: [], unrelated: [], pictures: [] }
+
+  it('the product slides are planned with the deck\'s other pictures, and each is held to its own view as its last word', async () => {
+    mocks.plan.mockResolvedValue({ status: 'planned', bySlide: views })
+    const { on, metadata } = await render(true)
+    expect(mocks.plan).toHaveBeenCalledTimes(1)
+    expect(mocks.plan.mock.calls[0][0]).toMatchObject({ plan: [1, 2, 3], shown: [], products: [{ position: 1, product: PRODUCT.product }, { position: 3, product: PRODUCT.product }] })
+    for (const [position, other] of [[1, 3], [3, 1]] as const) {
+      const [paint] = on(position)
+      expect(paint.closing).toContain(`THIS SLIDE'S OWN VIEW OF THE PRODUCT: ${views.get(position)!.replace(/"/g, '')}`)
+      expect(paint.closing).toContain(`The other slides show: `)
+      expect(paint.closing).toContain(views.get(other)!)
+      // Still the exact product, from its photo.
+      expect(paint.closing).toContain('COPIED FROM THE CONTENT PHOTO: orange Kettle & Co cold brew can')
+      expect(paint.labels).toContain('content')
+      expect(metadata.slides[position - 1].planned_picture).toBe(views.get(position))
+    }
+    expect(on(2)[0].closing).toContain('it shows roasted coffee beans')
+    expect(metadata.picture_plan).toMatchObject({ asked: [1, 2, 3], products: [1, 3] })
+  })
+
+  it('a plan that failed still gives each its own view', async () => {
+    mocks.plan.mockResolvedValue({ status: 'failed', bySlide: new Map(), error: 'timeout' })
+    tweak.change = (slides) => { slides[1] = { ...slides[2], position: 2, headline: 'Headline 2', body: 'Body 2.' } }
+    const { on } = await render(true)
+    const given = [1, 2, 3].map((position) => /OWN VIEW OF THE PRODUCT: ([^.]+)/.exec(on(position)[0].closing ?? '')?.[1])
+    expect(given.every(Boolean)).toBe(true)
+    expect(new Set(given).size).toBe(3)
+  })
+
+  it('a product slide found repeating is repainted in another view of the same product; the cover keeps its own', async () => {
+    mocks.repeats.mockResolvedValueOnce(repeatOf([1, 3])).mockResolvedValue(clear)
+    mocks.plan.mockResolvedValueOnce({ status: 'planned', bySlide: views }).mockResolvedValue({ status: 'planned', bySlide: new Map([[3, 'the can small on a park bench']]) })
+    const { on, metadata } = await render(true)
+    expect(mocks.repeats.mock.calls[0][1]).toMatchObject({ sameProduct: [1, 3] })
+    expect(mocks.plan.mock.calls[1][0]).toMatchObject({ plan: [3], products: [{ position: 3, product: PRODUCT.product }], tried: [{ position: 3, showed: 'can on a counter 3' }] })
+    expect(on(1)).toHaveLength(1)
+    const [, repaint] = on(3)
+    expect(repaint.labels).toContain('content')
+    expect(repaint.closing).toContain('COPIED FROM THE CONTENT PHOTO: orange Kettle & Co cold brew can')
+    expect(repaint.closing).toContain('OWN VIEW OF THE PRODUCT: the can small on a park bench')
+    expect(repaint.closing).toContain('Never again, or close to it: can on a counter 1')
+    expect(metadata.picture_repeats!.repainted).toEqual([{ position: 3, status: 'kept', target: 'the can small on a park bench' }])
+    expect(metadata.slides[2].reason_codes).not.toContain('artwork_repeats_cover_subject')
+    expect(metadata.slides[2].planned_picture).toBe('the can small on a park bench')
+  })
+
+  it('one that still repeats after its redraws is recorded and flagged, never hidden', async () => {
+    mocks.repeats.mockResolvedValue(repeatOf([1, 3]))
+    const { on, metadata } = await render(true)
+    expect(on(3)).toHaveLength(3)
+    const asked = on(3).map((paint) => /OWN VIEW OF THE PRODUCT: ([^.]+)/.exec(paint.closing ?? '')?.[1])
+    expect(new Set(asked).size).toBe(3)
+    expect(metadata.slides[2].reason_codes).toContain('artwork_repeats_cover_subject')
+    expect(metadata.picture_repeats!.repainted).toEqual([expect.objectContaining({ position: 3, status: 'still_repeats', repeats: [1] }), expect.objectContaining({ position: 3, round: 2, status: 'still_repeats' })])
+    // A slide showing nothing of the product is never blamed for it.
+    expect(on(2)).toHaveLength(1)
+  })
+
+  it('a slide redone alone keeps its view, clear of the kept slides\'; one flagged as a repeat takes another', async () => {
+    const kept = (position: number, codes: string[] = []) => ({ position, reason_codes: codes, planned_picture: views.get(position), content_asset: { brand_product: { asset_id: 'can', shown: 'painted' } } })
+    const source = (codes: string[] = []) => ({ id: 'variant-0', image_urls: [1, 2, 3].map((n) => `https://storage.example/${n}.png`), render_metadata: { width: 1080, height: 1350, slides: [kept(1), { position: 2 }, kept(3, codes)] } })
+    const redone = async (codes?: string[]) => {
+      mocks.paint.mockClear()
+      tweak.redo = { positions: [3], source: source(codes) }
+      const { on } = await render(true)
+      expect(mocks.plan).not.toHaveBeenCalled()
+      return on(3)[0].closing
+    }
+    const again = await redone()
+    expect(again).toContain(`OWN VIEW OF THE PRODUCT: ${views.get(3)}`)
+    expect(again).toContain(`The other slides show: ${views.get(1)}`)
+    const flagged = await redone(['artwork_repeats_cover_subject'])
+    expect(flagged).toContain('OWN VIEW OF THE PRODUCT: ')
+    expect(flagged).not.toContain(`OWN VIEW OF THE PRODUCT: ${views.get(3)}`)
+  })
+
+  it('review 3, 4 — "a different picture" never keeps the old view, however often it is asked; the check is told the kept slides show the product too', async () => {
+    let view = views.get(3)!
+    const had = [view]
+    for (const avoidRedonePhotos of [true, [3]]) {
+      tweak.redo = { positions: [3], avoidRedonePhotos, source: { id: 'variant-0', image_urls: [1, 2, 3].map((n) => `https://storage.example/${n}.png`), render_metadata: { width: 1080, height: 1350, slides: [
+        { position: 1, planned_picture: views.get(1), content_asset: { brand_product: { asset_id: 'can', shown: 'painted' } } }, { position: 2 },
+        { position: 3, planned_picture: view, content_asset: { brand_product: { asset_id: 'can', shown: 'painted' } } },
+      ] } } }
+      mocks.paint.mockClear()
+      mocks.repeats.mockClear()
+      const { on, metadata } = await render(true)
+      view = metadata.slides[2].planned_picture as string
+      expect(had).not.toContain(view)
+      had.push(view)
+      expect(on(3)[0].closing).toContain('Never again, or close to it: ')
+      for (const [, options] of mocks.repeats.mock.calls) expect(options).toMatchObject({ sameProduct: [1, 3] })
+    }
+  })
+
+  it('the photo itself, placed once, is never planned or redrawn', async () => {
+    mocks.repeats.mockResolvedValue(repeatOf([1, 3]))
+    tweak.change = (slides) => { for (const { asset } of slides) if (asset?.brandProduct) asset.brandProduct = { ...asset.brandProduct, use: 'photo' } }
+    const { on } = await render(true)
+    expect((mocks.plan.mock.calls[0]?.[0] as { products?: unknown } | undefined)?.products).toBeUndefined()
+    for (const position of [1, 3]) for (const paint of on(position)) expect(paint.closing ?? '').not.toContain('OWN VIEW OF THE PRODUCT')
   })
 })

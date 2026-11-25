@@ -19,6 +19,7 @@ import {
   readWorkspaceConnectContext,
   resolveConnectReturnUrl,
 } from '@/lib/social/workspace-connect-context'
+import { checkGuestConnector } from '@/lib/workspace/guest-own-account'
 
 function redirectAndClear(url: URL) {
   const response = NextResponse.redirect(url)
@@ -103,6 +104,12 @@ export async function GET(req: NextRequest) {
         })
         clearWorkspaceConnectContext(response)
         return response
+      }
+      // ENG-2365: checked again here, where the account is bound.
+      const guest = await checkGuestConnector(actor)
+      if (guest !== 'clear') {
+        settingsUrl.searchParams.set('error', guest === 'unknown' ? 'try_again' : 'limited_access')
+        return redirectAndClear(settingsUrl)
       }
       workspaceOwnerId = actor.workspace.created_by
       externalId = `workspace:${workspaceContext.workspaceId}`

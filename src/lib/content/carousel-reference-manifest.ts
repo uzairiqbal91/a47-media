@@ -206,7 +206,10 @@ export function buildRawCarouselReferenceManifests(params: {
       entries.push({ role: 'logo', url: logoUrl })
     }
 
-    const endCard = slide.endCard ? rawEndCardLook(byRole) : undefined
+    // ENG-2330 — a closing product slide carries the product (no end-card look: it has a picture), or the name alone
+    // with no picture, whatever the set's Ending shows.
+    const endCard = !slide.endCard || (slide.productClose && slide.asset?.brandProduct) ? undefined
+      : slide.productClose ? 'cover' : rawEndCardLook(byRole)
     return {
       version: 1,
       slidePosition: slide.position,

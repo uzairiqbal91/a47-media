@@ -26,7 +26,7 @@ const WS = '22222222-2222-4222-8222-222222222222'
 const PRODUCT = 'https://shop.example/matcha'
 const INSTRUCTION = 'Instagram only. One 15 second Reel for Slow Green matcha. Hands only, no faces.'
 
-/** A user client that counts no automations and records the insert. */
+/** A service client that counts no automations and records the insert. */
 function createClient() {
   const inserts: Record<string, unknown>[] = []
   const client = {
@@ -78,6 +78,12 @@ const savedAd = {
   status: 'active',
 }
 
+/** ENG-2377: the insert runs with the service client the workspace check handed back, never the person's. */
+function create(client: unknown, input: { body: Record<string, unknown> }) {
+  vi.mocked(resolveWorkspaceActor).mockResolvedValueOnce({ ok: true, workspaceId: WS, client } as never)
+  return createAutomation({ userId: USER, ...input })
+}
+
 function asStaff(staff: boolean) {
   vi.mocked(mcpToolActorForPublisher).mockResolvedValue({ role: staff ? 'staff' : 'b2c' })
 }
@@ -91,7 +97,7 @@ describe('ENG-2158 create saves the mode in selection_criteria', () => {
   it('saves ad_mode reel next to the instruction for a staff owner', async () => {
     asStaff(true)
     const { client, inserts } = createClient()
-    const response = await createAutomation({ userId: USER, userClient: client as never, body: { ...adBody, ad_mode: 'reel' } })
+    const response = await create(client, { body: { ...adBody, ad_mode: 'reel' } })
     expect(response.status).toBe(200)
     expect(inserts).toHaveLength(1)
     expect(inserts[0]?.selection_criteria).toEqual({ instruction: INSTRUCTION, ad_mode: 'reel' })
@@ -103,7 +109,7 @@ describe('ENG-2158 create saves the mode in selection_criteria', () => {
   it('refuses a Reel for a customer owner with make_ad\'s words, before any quote or save', async () => {
     asStaff(false)
     const { client, inserts } = createClient()
-    const response = await createAutomation({ userId: USER, userClient: client as never, body: { ...adBody, ad_mode: 'reel' } })
+    const response = await create(client, { body: { ...adBody, ad_mode: 'reel' } })
     expect(response.status).toBe(403)
     await expect(response.json()).resolves.toEqual({ error: REEL_MODE_STAFF_ONLY, reason: 'reel_staff_only' })
     expect(inserts).toHaveLength(0)
@@ -111,7 +117,7 @@ describe('ENG-2158 create saves the mode in selection_criteria', () => {
 
   it('leaves an ad as it was: no ad_mode key and no staff lookup', async () => {
     const { client, inserts } = createClient()
-    const response = await createAutomation({ userId: USER, userClient: client as never, body: adBody })
+    const response = await create(client, { body: adBody })
     expect(response.status).toBe(200)
     expect(inserts[0]?.selection_criteria).toEqual({ instruction: INSTRUCTION })
     expect(mcpToolActorForPublisher).not.toHaveBeenCalled()
@@ -120,9 +126,7 @@ describe('ENG-2158 create saves the mode in selection_criteria', () => {
   it('quotes a Reel as a Reel before saving it', async () => {
     asStaff(true)
     const { client, inserts } = createClient()
-    const response = await createAutomation({
-      userId: USER,
-      userClient: client as never,
+    const response = await create(client, {
       body: { ...adBody, ad_mode: 'reel', confirm_spend: false },
     })
     await expect(response.json()).resolves.toMatchObject({ needs_confirm: true, line: expect.stringMatching(/^This Reel uses \$/) })

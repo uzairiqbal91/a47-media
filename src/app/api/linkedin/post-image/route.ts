@@ -21,6 +21,7 @@ import { truncateCommentaryForLinkedIn } from "@/lib/social/linkedin-commentary-
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 import { isInstagramOnlyVideoContent } from "@/lib/content/agent-media-kinds"
+import { piecePictureDenial } from "@/lib/social/piece-picture-denial"
 
 export const maxDuration = 300
 
@@ -187,6 +188,19 @@ async function postSingleImageToLinkedIn(
   }
 }
 
+/** The one image this posts, from owned data (hero_image for text formats, or the first generated). */
+function imageToPost(owned: { hero_image?: unknown; generated_image_urls?: unknown }): string | undefined {
+  const urls: string[] = []
+  const hero = owned.hero_image as { status?: unknown; image_url?: unknown } | null | undefined
+  if (hero?.status === "completed" && typeof hero.image_url === "string") urls.push(hero.image_url)
+  if (Array.isArray(owned.generated_image_urls)) {
+    for (const url of owned.generated_image_urls) {
+      if (typeof url === "string") urls.push(url)
+    }
+  }
+  return urls[0]
+}
+
 export async function POST(req: NextRequest) {
   try {
     const supabase = await createClient()
@@ -282,6 +296,10 @@ export async function POST(req: NextRequest) {
     if (approval.blocked) return NextResponse.json({ error: approval.blocked }, { status: 400 })
     const cancelled = await blockedByCancelledPlanItem(serviceClient, String(content_output_id))
     if (cancelled) return NextResponse.json({ error: cancelled }, { status: 400 })
+    // ENG-2375: the picture is read with the service key, and the row is its maker's to edit.
+    const picture = imageToPost(owned)
+    const pictureDenial = picture ? await piecePictureDenial(serviceClient, owned, user.id, [picture]) : null
+    if (pictureDenial) return pictureDenial
 
     let clearanceRegulated = false
     try {
@@ -306,20 +324,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: APPROVAL_REQUIRED_MESSAGE }, { status: 400 })
     }
 
-    // Select image from owned data (hero_image for text formats, or first generated)
-    const urls: string[] = []
-    if (
-      owned.hero_image?.status === "completed" &&
-      typeof owned.hero_image?.image_url === "string"
-    ) {
-      urls.push(owned.hero_image.image_url)
-    }
-    if (Array.isArray(owned.generated_image_urls)) {
-      for (const url of owned.generated_image_urls) {
-        if (typeof url === "string") urls.push(url)
-      }
-    }
-    const chosenImage = Array.from(new Set(urls))[0]
+    const chosenImage = imageToPost(owned)
     if (!chosenImage) {
       return NextResponse.json({ error: "No images found on this content output" }, { status: 400 })
     }

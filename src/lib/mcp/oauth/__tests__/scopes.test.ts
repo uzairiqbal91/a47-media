@@ -74,6 +74,12 @@ describe('MCP OAuth scopes', () => {
     expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_library_links' } })).toBeNull()
     expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/list' })).toBeNull()
     expect(spendToolName(null)).toBeNull()
+    // A JSON-RPC batch is checked call by call.
+    const call = (name: string, args?: unknown) => ({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } })
+    expect(spendToolName([call('list_voices'), call('plan_ad', { confirmedUsageCents: 27 })])).toBe('plan_ad')
+    expect(spendToolName([call('list_voices'), null, call('start_image')])).toBe('start_image')
+    expect(spendToolName([call('list_voices'), call('plan_ad', {})])).toBeNull()
+    expect(spendToolName([])).toBeNull()
     const challenge = insufficientScopeChallenge('https://stg.a47media.com/.well-known/oauth-protected-resource/api/mcp')
     expect(challenge).toBe('Bearer error="insufficient_scope", scope="media:read media:write", resource_metadata="https://stg.a47media.com/.well-known/oauth-protected-resource/api/mcp"')
   })

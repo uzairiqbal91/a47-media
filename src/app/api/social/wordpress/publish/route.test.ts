@@ -25,7 +25,10 @@ vi.mock('@/lib/workspace/mc-capability-gates', () => ({ forbidIfExternal: vi.fn(
 vi.mock('@/lib/social/wordpress/wordpress-connection-store', () => ({
   getWordPressCredentials: vi.fn(async () => ({ siteId: 's', username: 'u', appPassword: 'p', config: { postStatus: 'draft' } })),
 }))
-vi.mock('@/lib/social/wordpress/wordpress-client', () => ({ publishToWordPress: mocks.publishToWordPress }))
+vi.mock('@/lib/social/wordpress/wordpress-client', async (io) => ({
+  ...(await io<typeof import('@/lib/social/wordpress/wordpress-client')>()),
+  publishToWordPress: mocks.publishToWordPress,
+}))
 vi.mock('@/lib/social/verify-ownership', () => ({
   blockedByApprovalGate: vi.fn(async () => ({ blocked: null, exemptedAsRegulated: false })),
   APPROVAL_REQUIRED_MESSAGE: 'approve first',
@@ -42,6 +45,7 @@ vi.mock('@/lib/content/brand-claim-gate', () => ({ loadBrandClaimsForOutput: vi.
 
 import sharp from 'sharp'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { assertPublishAllowed } from '@/lib/compliance/publish-guard'
 import { POST } from './route'
 
 const SUPABASE = 'https://proj.supabase.co'
@@ -68,6 +72,7 @@ function routeService(output: Record<string, unknown>) {
 
 const OUTPUT = {
   id: 'co',
+  run_id: 'run-1',
   client_workspace_id: 'ws',
   content_class: 'creative',
   research_derived: false,
@@ -115,6 +120,29 @@ describe('POST /api/social/wordpress/publish — featured picture', () => {
     const arg = mocks.publishToWordPress.mock.calls[0][0] as { featuredImage: { bytes: Uint8Array; contentType: string } | null }
     expect(arg.featuredImage?.contentType).toBe('image/jpeg')
     expect(arg.featuredImage?.bytes.byteLength).toBeGreaterThan(0)
+  })
+
+  it('ENG-2375: reads no picture of another run, in the text or featured, and claims nothing', async () => {
+    const THEIRS = 'bbbbbbbb-0000-4000-8000-000000000004'
+    const theirs = `${SUPABASE}/storage/v1/object/public/A47/Graphic/${THEIRS}/1.png`
+    for (const output of [
+      { ...OUTPUT, content: { text: `Body\n\n![x](${theirs})\n` } },
+      { ...OUTPUT, hero_image: { image_url: theirs, status: 'completed' } },
+    ]) {
+      const { client, updates } = routeService(output)
+      const withRuns = { ...client, from: (table: string) => {
+        const b = client.from(table)
+        return table === 'runs' ? { ...b, select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { publisher_id: 'maker' }, error: null }) }), in: async () => ({ data: [{ id: THEIRS, publisher_id: 'other', client_workspace_id: 'other' }], error: null }) }) } : b
+      } }
+      vi.mocked(createServiceClient).mockResolvedValue(withRuns as never)
+      const res = await POST(request())
+      expect(res.status).toBe(422)
+      expect(mocks.download).not.toHaveBeenCalled()
+      expect(mocks.publishToWordPress).not.toHaveBeenCalled()
+      expect(assertPublishAllowed).not.toHaveBeenCalled()
+      expect(client.rpc).not.toHaveBeenCalled()
+      expect(updates).toEqual([])
+    }
   })
 
   it('publishes without it but says so, in the response and on the post row, when the picture cannot be read', async () => {
