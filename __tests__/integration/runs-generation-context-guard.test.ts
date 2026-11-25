@@ -80,14 +80,14 @@ describe('runs generation context is server-managed', () => {
     },
   )
 
-  it('lets the same owner update an ordinary run field, proving RLS reaches the row', async () => {
+  it('refuses the owner any run field, ordinary ones too (ENG-2383)', async () => {
     const f = await asAdmin(seedGuardFixture)
 
-    const result = await asRole('authenticated', f.ownerId, (db) =>
-      db.query(`UPDATE runs SET selected_angle_index = 2 WHERE id = $1 RETURNING id`, [f.runId]),
-    )
-
-    expect(result.rowCount).toBe(1)
+    await expect(
+      asRole('authenticated', f.ownerId, (db) =>
+        db.query(`UPDATE runs SET selected_angle_index = 2 WHERE id = $1`, [f.runId]),
+      ),
+    ).rejects.toSatisfy((err) => pgErrorCode(err) === '42501')
   })
 
   it.each([
@@ -109,17 +109,14 @@ describe('runs generation context is server-managed', () => {
     ).rejects.toSatisfy((err) => pgErrorCode(err) === '42501')
   })
 
-  it('still permits an owner-created run shell with only server-managed defaults', async () => {
+  it('refuses an owner-created run shell (ENG-2383)', async () => {
     const f = await asAdmin(seedGuardFixture)
 
-    const result = await asRole('authenticated', f.ownerId, (db) =>
-      db.query(
-        `INSERT INTO runs (publisher_id, format_spec_id) VALUES ($1, $2) RETURNING id`,
-        [f.ownerId, f.formatSpecId],
+    await expect(
+      asRole('authenticated', f.ownerId, (db) =>
+        db.query(`INSERT INTO runs (publisher_id, format_spec_id) VALUES ($1, $2)`, [f.ownerId, f.formatSpecId]),
       ),
-    )
-
-    expect(result.rowCount).toBe(1)
+    ).rejects.toSatisfy((err) => pgErrorCode(err) === '42501')
   })
 
   it('preserves the service-role prepare/update path', async () => {

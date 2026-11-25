@@ -19,6 +19,8 @@ const mocks = vi.hoisted(() => ({
   studioUrlForVendorFetch: vi.fn(),
 }))
 
+// ENG-2383: whose videos these are has its own tests (scene-ownership).
+vi.mock('@/lib/agent/video/scene-ownership', () => ({ foreignScenes: vi.fn(async () => []), generationBelongs: () => true }))
 vi.mock('@/lib/storage/studio-signed-playback', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/storage/studio-signed-playback')>()),
   studioUrlForVendorFetch: mocks.studioUrlForVendorFetch,
@@ -116,6 +118,9 @@ describe('private-bucket links sent to outside services are signed', () => {
 
     const result = await postStitchJob({
       contentOutputId: 'output-1',
+      serviceClient: {} as never,
+      workspaceId: 'ws-1',
+      runId: 'run-1',
       aspectRatio: '9:16',
       sections: [
         { render_status: 'completed', clip_url: PUBLIC_CLIP, narration_url: PUBLIC_NARRATION },
@@ -140,6 +145,9 @@ describe('private-bucket links sent to outside services are signed', () => {
 
     const result = await postStitchJob({
       contentOutputId: 'output-1',
+      serviceClient: {} as never,
+      workspaceId: 'ws-1',
+      runId: 'run-1',
       aspectRatio: '9:16',
       sections: [{ render_status: 'completed', clip_url: PUBLIC_CLIP, narration_url: null }] as unknown as StoryboardSection[],
     })

@@ -29,6 +29,7 @@ ambiguity this file exists to prevent.
 | `PREPARED_20260720_migrate_brand_kits_to_workspaces.sql` | #344 Stage 2. One-way DATA movement, not schema. Run by hand, once, in the order its own header sets out |
 | `PREPARED_20260824_remap_freetext_jurisdictions.sql` | ENG-404 U4 step 5. Its one known case (Daman Markets → `AE-CMA`) was done on 2026-08-24; kept as a STANDING CENSUS tool — step 1 alone answers "does any regulated workspace point at a jurisdiction with no approved rulebook?" |
 | `PREPARED_20260824_rulebook_AE-FSRA.sql` | ENG-404 U5, UAE / ADGM. Carries two NEEDS-LEGAL gaps, so it is not approvable as drafted |
+| `ROLLBACK_20261125_05_pieces_and_runs_server_written.sql` | ENG-2383. Run only to undo `20261125_05_pieces_and_runs_server_written.sql`; it reopens the hole that migration closes |
 | `PREPARED_20260825_rulebook_SA-CMA.sql` | ENG-404 U5 / KD24, Saudi Arabia · Capital Market Authority. Drafted; pending prod application AND Andre's approval |
 | `PREPARED_20260825_rulebook_SA-SAMA.sql` | ENG-404 U5 / KD24, Saudi Arabia · Saudi Central Bank. Drafted; pending prod application AND Andre's approval |
 | `ROLLBACK_20261125_01_media_rows_server_written.sql` | ENG-2374. Run only to undo `20261125_01_media_rows_server_written.sql`; it reopens the hole that migration closes |
