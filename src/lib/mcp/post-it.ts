@@ -562,7 +562,7 @@ async function confirmPost(
   if (existing.attemptStatus === 'voided') return textResult(POST_IT_REPLACED)
   if (existing.consumedAt) {
     const fresh = await store.refresh(existing)
-    return outcomeResult(fresh, workspace.line)
+    return outcomeResult(fresh, workspace.line, deps)
   }
   const post = await store.loadPost(workspace.workspaceId, existing.targetId)
   if (!post) return textResult(postItFailed('That post is not waiting.'))
@@ -605,12 +605,12 @@ async function confirmPost(
     return textResult(postItFailed(reason ?? 'Wait before posting this brand again.'))
   }
   if (claimed.outcome === 'consumed') {
-    return outcomeResult(await store.refresh(claimed.record), workspace.line)
+    return outcomeResult(await store.refresh(claimed.record), workspace.line, deps)
   }
   if (claimed.outcome === 'voided') return textResult(POST_IT_REPLACED)
   if (claimed.outcome !== 'claimed') {
     const again = await store.readApproval(existing.id)
-    if (again?.consumedAt) return outcomeResult(await store.refresh(again), workspace.line)
+    if (again?.consumedAt) return outcomeResult(await store.refresh(again), workspace.line, deps)
     return textResult(postItFailed('Ask again before posting. Nothing was posted.'))
   }
   let settled: PostItSettle
@@ -635,7 +635,8 @@ async function confirmPost(
     }
   }
   const saved = await store.saveOutcome(claimed.record.id, settled, text)
-  const card = previewCard(post, instagram.handle, claimed.postedToday, cap, saved.id, workspace.workspaceId, text)
+  // The claim's count is from before this post.
+  const card = previewCard(post, instagram.handle, claimed.postedToday + (settled.kind === 'failed' ? 0 : 1), cap, saved.id, workspace.workspaceId, text)
   return noteResult(cardResult(text, card), workspace.line)
 }
 
@@ -666,7 +667,9 @@ function previewCard(
   }
 }
 
-function outcomeResult(record: ApprovalRecord, line: string | null): PostItToolResult {
+/** ENG-2317: with the brand's real count for today. A card that said "0 of 0" read as if nothing had gone out. */
+async function outcomeResult(record: ApprovalRecord, line: string | null, deps: PostItDeps): Promise<PostItToolResult> {
+  const stats = await deps.store?.dayStats(record.workspaceId, record.accountId, (deps.now ?? (() => new Date()))()).catch(() => null)
   const text = record.resultText?.trim() || POST_IT_NOT_CONFIRMED
   const card: PostItCard = {
     mode: 'result',
@@ -677,8 +680,8 @@ function outcomeResult(record: ApprovalRecord, line: string | null): PostItToolR
     mediaKind: 'image',
     aiScore: null,
     scoreNote: null,
-    postedToday: 0,
-    dailyCap: 0,
+    postedToday: stats?.count ?? 0,
+    dailyCap: stats ? deps.dailyCap ?? postItDailyCap() : 0,
     approvalId: record.id,
     postId: record.targetId,
     workspaceId: record.workspaceId,
@@ -707,7 +710,7 @@ async function postStatus(
     }
     if (!record.consumedAt) return noteResult(textResult('Nothing has been posted yet.'), workspace.line)
     const fresh = await store.refresh(record)
-    return outcomeResult(fresh, workspace.line)
+    return outcomeResult(fresh, workspace.line, deps)
   }
   if (!postId.success) return textResult('Pass the approval_id from the preview.')
   const workspace = await workspaceOf(args, actor, deps)
@@ -715,7 +718,7 @@ async function postStatus(
   const record = await store.latestForPost(workspace.workspaceId, postId.data, actor.publisherId)
   if (!record) return noteResult(textResult('Nothing has been posted yet.'), workspace.line)
   if (!record.consumedAt) return noteResult(textResult('Nothing has been posted yet.'), workspace.line)
-  return outcomeResult(await store.refresh(record), workspace.line)
+  return outcomeResult(await store.refresh(record), workspace.line, deps)
 }
 
 async function skipPost(
