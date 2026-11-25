@@ -138,27 +138,39 @@ describe('leaving the body out is the last step', () => {
   })
 
   it('keeps a whole clause that fits, and leaves the body out only when none does', async () => {
-    expect((await fit(KRESS, 60, { leaveBodyOut: true }))?.copy.body).toBe('Nvidia’s chief financial officer is serving as interim CEO.')
-    const out = await fit(KRESS, 40, { leaveBodyOut: true })
+    expect((await fit(KRESS, 60, { bodyLastResort: 'leave_out' }))?.copy.body).toBe('Nvidia’s chief financial officer is serving as interim CEO.')
+    const out = await fit(KRESS, 40, { bodyLastResort: 'leave_out' })
     expect(out?.copy).toMatchObject({ headline: 'Kress takes the wheel', body: '' })
     // Flagged for review like any shortened body.
     expect(out?.fallback).toEqual({ body: 'shortened' })
     expect(await fit(KRESS, 40)).toBeNull()
   })
 
-  it('never leaves out a body that only its recorded language calls English (review of #2745)', async () => {
-    for (const body of [
-      'Het bedrijf opent volgend jaar vijf nieuwe winkels.', // Dutch
-      'O governo anunciou novas medidas para os bancos.', // Portuguese
-      'Perusahaan membuka lima toko baru bulan depan.', // Indonesian
-    ]) {
-      expect(await fit(body, 3, { leaveBodyOut: true, language: 'en' }), body).toBeNull()
+  // Second review of #2745 — each has the cut it had before ENG-2353, rather than a clipped or withheld slide.
+  it.each([
+    ['Het bedrijf opent volgend jaar vijf nieuwe winkels.', 'Het bedrijf opent volgend.'], // Dutch
+    ['O governo anunciou novas medidas para os bancos.', 'O governo anunciou novas.'], // Portuguese
+    ['Perusahaan membuka lima toko baru bulan depan.', 'Perusahaan membuka lima toko.'], // Indonesian
+    ['Tesla shares fell sharply Monday.', 'Tesla shares fell sharply.'],
+  ])('a body only its recorded language calls English is never left out, and is cut as before: %s', async (body, cut) => {
+    const fourWords = { ...slots, body: { ...slots.body, maxWords: 4 } }
+    for (const bodyLastResort of ['leave_out', 'cut'] as const) {
+      expect((await fit(body, 400, { slots: fourWords, bodyLastResort, language: 'en' }))?.copy.body).toBe(cut)
     }
-    expect((await fit(KRESS, 3, { leaveBodyOut: true, language: 'en' }))?.copy.body).toBe('')
+    expect(await fit(body, 400, { slots: fourWords, language: 'en' })).toBeNull()
+  })
+
+  it('a required English body keeps its whole clauses first, then is cut as before, a word that needs more last', async () => {
+    const kept = async (room: number) => (await fit(KRESS, room, { bodyLastResort: 'cut', language: 'en' }))?.copy.body
+    expect(await kept(60)).toBe('Nvidia’s chief financial officer is serving as interim CEO.')
+    // "…officer is serving as interim." fits 56 and is no clause; "…officer is." (36) comes after every other cut.
+    expect(await kept(50)).toBe('Nvidia’s chief financial officer is serving.')
+    expect(await kept(38)).toBe('Nvidia’s chief financial officer.')
+    expect((await fit('That was the starting fleet in the account of building the company.', 10, { bodyLastResort: 'cut' }))?.copy.body).toBe('That was.')
   })
 
   it('never leaves out a quotation or another language\'s body', async () => {
-    expect(await fit('“It was time to pass it on to the future,” he said.', 10, { leaveBodyOut: true })).toBeNull()
-    expect(await fit('Kerajaan menetapkan tempoh.', 3, { leaveBodyOut: true, language: 'ms' })).toBeNull()
+    expect(await fit('“It was time to pass it on to the future,” he said.', 10, { bodyLastResort: 'leave_out' })).toBeNull()
+    expect(await fit('Kerajaan menetapkan tempoh.', 3, { bodyLastResort: 'leave_out', language: 'ms' })).toBeNull()
   })
 })

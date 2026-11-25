@@ -2197,6 +2197,8 @@ const NEEDS_MORE = new Set((
   + 'do does did will would can could may might must should shall not no very too also who which what where how why '
   + 'including such like due likely able unable according depends depend relies rely focuses focus hinges only just even means needs wants makes keeps gives takes stand stands'
 ).split(' '))
+const endsNeedingMore = (text: string): boolean =>
+  NEEDS_MORE.has((text.trim().split(/\s+/).at(-1) ?? '').toLocaleLowerCase().replace(/[^\p{L}]+$/u, ''))
 /** A word that opens a new phrase, so the words before it can stand as a clause. Never one the clause hangs on ("of", "to", "that", "if"). */
 const CLAUSE_JOINT = new Set(
   'in on at by for from with into onto over under against across along toward towards around through throughout during after before within amid despite because since while following'.split(' '),
@@ -2409,6 +2411,11 @@ export function carouselBodyFallbackCandidates(params: {
   completeProse: boolean
   /** ENG-2353 — the deck's recorded language ("en", "ms", …), when the render knows it. */
   language?: string
+  /**
+   * ENG-2353 — this body may not be left out, so when no whole clause of it fits it is cut as before: at a
+   * word, and at one that needs more after it only when nothing else fits. A clipped or withheld slide reads worse.
+   */
+  cutAnyway?: boolean
 }): CarouselCopyFitFallbackCandidate[] {
   const { maxWords, maxCharacters } = params.slot
   const within = (text: string) => {
@@ -2446,16 +2453,24 @@ export function carouselBodyFallbackCandidates(params: {
   for (const copy of params.planned) add(copy.body?.trim() ?? '', 'planned_copy')
   // ENG-2353 — an English body keeps whole sentences, then whole clauses of its first one. The clause rules
   // are English words, so a body in any other language is shortened as before.
-  if (isEnglishText(current, { language: params.language })) {
+  const english = isEnglishText(current, { language: params.language })
+  if (english) {
     const sentences = carouselSentences(current)
     for (let count = sentences.length - 1; count >= 1; count--) add(sentences.slice(0, count).join(' '), 'shortened')
     for (const cut of wholeClauseCuts(sentences[0] ?? '', maxWords)) add(cut, 'shortened')
-    return candidates.slice(0, MAX_FALLBACK_CANDIDATES)
+    candidates.splice(MAX_FALLBACK_CANDIDATES)
+    if (!params.cutAnyway) return candidates
   }
-  for (let cap = Math.min(maxWords, carouselWordCount(current)); cap >= 1 && candidates.length < MAX_FALLBACK_CANDIDATES; cap--) {
-    add(leadingSentencesWithin(current, cap), 'shortened')
+  // Its leading words at shrinking caps. For an English body that may not be left out they come last, and the
+  // ones ending on a word that needs more after that: drawn only where the slide would be clipped or withheld.
+  const limit = MAX_FALLBACK_CANDIDATES - (english ? 0 : candidates.length)
+  const cuts: string[] = []
+  for (let cap = Math.min(maxWords, carouselWordCount(current)); cap >= 1 && cuts.length < limit; cap--) {
+    const cut = leadingSentencesWithin(current, cap).trim()
+    if (cut && within(cut) && !cuts.includes(cut) && (english || !seen.has(cut))) cuts.push(cut)
   }
-  return candidates.slice(0, MAX_FALLBACK_CANDIDATES)
+  for (const cut of english ? [...cuts.filter((text) => !endsNeedingMore(text)), ...cuts.filter(endsNeedingMore)] : cuts) add(cut, 'shortened')
+  return candidates
 }
 
 export interface CarouselCopyFitFallbackResult {
@@ -2500,10 +2515,11 @@ export async function fitCarouselCopyWithFallback(params: {
    */
   floorPx?: { headline?: number; body?: number }
   /**
-   * ENG-2353 — when no whole clause of an English body fits, leave the body out and keep the headline, rather
-   * than end on half a sentence. A quotation, and a body that does not read as English, are never left out.
+   * ENG-2353 — what is left when no whole clause of an English body fits, at the last size tried. `leave_out`
+   * draws the headline alone; a quotation and a body that does not read as English are never left out, and
+   * take `cut` (the body's own words, as before ENG-2353).
    */
-  leaveBodyOut?: boolean
+  bodyLastResort?: 'leave_out' | 'cut'
   /** ENG-2353 — the deck's recorded language, when known: the whole-clause rules are English. */
   language?: string
 }): Promise<CarouselCopyFitFallbackResult | null> {
@@ -2517,6 +2533,9 @@ export async function fitCarouselCopyWithFallback(params: {
   for (const name of slotsToFit) {
     const readableMinimum = params.slots.safeArea.slots[name].budget.minFontSizePx
     fitFloorPx[name] = Math.max(readableMinimum, params.floorPx?.[name] ?? readableMinimum)
+    // Emptying a body takes both: the recorded language may be wrong, and a few English words are not proof.
+    const leaveOut = name === 'body' && params.bodyLastResort === 'leave_out' && Boolean(copy.headline.trim()) && !holdsQuotation(copy.body)
+      && isEnglishText(copy.body ?? '', { language: params.language }) && readsAsEnglish(copy.body ?? '')
     const candidates = name === 'headline'
       ? carouselHeadlineFallbackCandidates({ current: copy, planned: params.planned, slot: params.slots.headline, exclude: params.excludeFallbacks })
       : carouselBodyFallbackCandidates({
@@ -2525,6 +2544,7 @@ export async function fitCarouselCopyWithFallback(params: {
           slot: params.slots.body,
           completeProse: resolveCarouselTextMode('body', params.slots.archetype.role, params.slots.body) === 'complete_prose',
           language: params.language,
+          cutAnyway: Boolean(params.bodyLastResort) && !leaveOut,
         })
     let fitted = false
     for (const candidate of params.onlySmallerType ? candidates.filter((entry) => entry.fallback === 'smaller_type') : candidates) {
@@ -2539,9 +2559,7 @@ export async function fitCarouselCopyWithFallback(params: {
         break
       }
     }
-    // Emptying a body takes both: the recorded language may be wrong, and a few English words are not proof.
-    const english = isEnglishText(copy.body ?? '', { language: params.language }) && readsAsEnglish(copy.body ?? '')
-    if (!fitted && name === 'body' && params.leaveBodyOut && copy.headline.trim() && english && !holdsQuotation(copy.body)) {
+    if (!fitted && leaveOut) {
       copy = { ...copy, body: '' }
       fallback.body = 'shortened'
       fitted = true
