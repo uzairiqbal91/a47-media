@@ -101,6 +101,24 @@ describe('post_it and a brand picture', () => {
     expect(settled).toEqual({ kind: 'not_confirmed', sent: true })
   })
 
+  it('leaves an upload with no provider id not confirmed', async () => {
+    const db = fakeDb(tables())
+    mocks.publish.mockImplementation(async () => {
+      db.tables.content_output_posts!.push({
+        content_output_id: 'piece-1',
+        platform: 'instagram',
+        status: 'uploading',
+        url: null,
+        error_message: null,
+        created_at: '2026-11-23T10:01:00Z',
+      })
+      return { ok: true, status: 'uploading', postRowId: 'p1', externalId: null, sourcesOmitted: false }
+    })
+    const [post] = (await createPostItStore(db.client).readyPosts(BRAND)).posts
+    const settled = await publishReadyPost({ service: db.client, post: post!, workspaceId: BRAND, actorUserId: STAFF, accountId: 'acc-1' })
+    expect(settled).toEqual({ kind: 'not_confirmed' })
+  })
+
   it('ENG-2317: another try in flight is not confirmed, even when the row keeps an earlier attempt\'s id', async () => {
     const db = fakeDb(tables({ posts: [{ content_output_id: 'piece-1', platform: 'instagram', status: 'failed', url: null, error_message: null, external_id: 'old-1', created_at: '2026-11-23T10:00:00Z' }] }))
     mocks.publish.mockImplementation(async () => {
@@ -109,5 +127,37 @@ describe('post_it and a brand picture', () => {
     })
     const settled = await publishReadyPost({ service: db.client, post: { id: 'piece-1', kind: 'content_output', caption: 'x', mediaUrls: [PICTURE_URL] } as never, workspaceId: BRAND, actorUserId: STAFF, accountId: 'acc-1' })
     expect(settled).toEqual({ kind: 'not_confirmed' })
+  })
+
+  it('recalls a picture after it left the queue, and a reel that already posted', async () => {
+    const approved = fakeDb(tables({ piece: { review_status: 'approved' } }))
+    const pictures = createPostItStore(approved.client)
+    expect(await pictures.loadPost(BRAND, 'piece-1')).toBeNull()
+    expect(await pictures.recallPost({ workspaceId: BRAND, targetKind: 'content_output', targetId: 'piece-1' })).toMatchObject({
+      brandName: 'Everflask',
+      caption: 'Cold for 24 hours.',
+      mediaKind: 'image',
+    })
+
+    const reelId = '44444444-4444-4444-8444-444444444444'
+    const posted = fakeDb({
+      client_workspaces: [{ id: BRAND, name: 'Slow Green' }],
+      ai_video_generations: [{
+        id: reelId,
+        client_workspace_id: BRAND,
+        status: 'completed',
+        video_url: 'https://cdn.example.com/reel.mp4',
+        options: {},
+      }],
+      creator_video_social_posts: [{ generation_id: reelId, platform: 'instagram', status: 'completed' }],
+      creator_video_social_drafts: [{ generation_id: reelId, caption: 'One reel.' }],
+    })
+    const reels = createPostItStore(posted.client)
+    expect(await reels.loadPost(BRAND, reelId)).toBeNull()
+    expect(await reels.recallPost({ workspaceId: BRAND, targetKind: 'ad_video', targetId: reelId })).toMatchObject({
+      brandName: 'Slow Green',
+      caption: 'One reel.',
+      mediaKind: 'video',
+    })
   })
 })

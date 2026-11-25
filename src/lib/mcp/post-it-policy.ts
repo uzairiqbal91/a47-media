@@ -152,6 +152,36 @@ export function settleVendorPost(input: {
   return input.submitted === 'accepted' && input.handedOver ? { kind: 'not_confirmed', sent: true } : { kind: 'not_confirmed' }
 }
 
+/** The column the approval row is allowed to store. A sent post counts as not confirmed until the link is back. */
+export function postItAttemptStatus(settled: PostItSettle): PostItAttemptStatus {
+  switch (settled.kind) {
+    case 'live':
+    case 'failed':
+    case 'not_confirmed':
+      return settled.kind
+    default: {
+      const _exhaustive: never = settled
+      return _exhaustive
+    }
+  }
+}
+
+/**
+ * True when a later read of the vendor row should replace the stored line.
+ * Not confirmed never overwrites a line: that state means we still do not know.
+ */
+export function postItOutcomeChanged(
+  record: { attemptStatus: PostItAttemptStatus | null; resultText: string | null; liveUrl: string | null },
+  settled: PostItSettle,
+): boolean {
+  if (settled.kind === 'not_confirmed') return false
+  const status = postItAttemptStatus(settled)
+  const text = postItOutcomeLine(settled)
+  const sameLine = status === record.attemptStatus && text === (record.resultText ?? '').trim()
+  if (sameLine && (settled.kind !== 'live' || Boolean(record.liveUrl))) return false
+  return true
+}
+
 export function capRefusal(input: {
   count: number
   lastAt: string | null

@@ -36,6 +36,7 @@ export interface CreatorVideoSocialPost {
   platform: CreatorSocialPlatform
   attempt_id: string
   status: 'uploading' | 'completed' | 'failed'
+  provider_post_id?: string | null
   url: string | null
   error_message: string | null
   submitted_at: string
