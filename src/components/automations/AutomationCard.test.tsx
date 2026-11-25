@@ -48,6 +48,19 @@ describe('AutomationCard ENG-2243 wait note', () => {
     expect(screen.getByText(/Waiting for a free video slot/)).toBeTruthy()
   })
 
+  it('ENG-2351: shows why a scheduled run did not start', () => {
+    render(
+      <AutomationCard
+        automation={card({
+          last_run_note: 'This ad did not run. It has no product page, so nothing was started.',
+        })}
+        onToggle={noop}
+        onDelete={noop}
+      />,
+    )
+    expect(screen.getByText('This ad did not run. It has no product page, so nothing was started.')).toBeTruthy()
+  })
+
   it('shows the give-up reason even if the wait columns were not cleared', () => {
     render(
       <AutomationCard

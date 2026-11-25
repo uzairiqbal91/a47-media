@@ -26,10 +26,15 @@ import { notifyAutomationOutcome } from '@/lib/automation/notify'
 import { isEvergreenBeat } from '@/lib/automation/evergreen-beat'
 import { readAutomationOutput, resolveAdPage } from '@/lib/automation/output-type'
 import {
+  AD_NO_PRODUCT_LINK_MESSAGE,
+  AD_NO_WORKSPACE_MESSAGE,
   assessAdUsage,
   executeAdAutomation,
+  noteAdRun,
   OWNER_CANNOT_GENERATE_MESSAGE,
   pauseRefusedAutomation,
+  POST_NO_INSTRUCTION_MESSAGE,
+  POST_NO_WORKSPACE_MESSAGE,
   refuseAdAutomation,
   retryWaitingAdAutomations,
   waitForVideoSlot,
@@ -185,23 +190,27 @@ export async function GET(request: NextRequest) {
       // re-selected every minute): no instruction, or no workspace to run the agent against. Written as
       // the explicit disjunction (not `!runnable`) so TypeScript narrows `workspaceId` to non-null below.
       if (output.type === 'post' && (!instruction || !workspaceId)) {
+        const reason = !instruction ? 'no_instruction' : 'no_workspace'
         console.warn(
-          `[AutomationExecute] Skipping automation ${automation.id}: ${!instruction ? 'no instruction' : 'no workspace'}`,
+          `[AutomationExecute] Skipping automation ${automation.id}: ${reason === 'no_instruction' ? 'no instruction' : 'no workspace'}`,
         )
+        await noteAdRun(client, automation.id, reason === 'no_instruction' ? POST_NO_INSTRUCTION_MESSAGE : POST_NO_WORKSPACE_MESSAGE)
         results.push({
           automationId: automation.id,
           ok: false,
-          reason: !instruction ? 'no_instruction' : 'no_workspace',
+          reason,
         })
         continue
       }
       if (output.type === 'ad' && !workspaceId) {
+        await noteAdRun(client, automation.id, AD_NO_WORKSPACE_MESSAGE)
         results.push({ automationId: automation.id, ok: false, reason: 'no_workspace' })
         continue
       }
 
       if (output.type === 'ad' && workspaceId) {
         if (!resolvedProductUrl) {
+          await noteAdRun(client, automation.id, AD_NO_PRODUCT_LINK_MESSAGE)
           results.push({ automationId: automation.id, ok: false, reason: 'no_product_link' })
           continue
         }
@@ -264,10 +273,12 @@ export async function GET(request: NextRequest) {
       }
 
       if (!instruction || !workspaceId) {
+        const reason = !instruction ? 'no_instruction' : 'no_workspace'
+        await noteAdRun(client, automation.id, reason === 'no_instruction' ? POST_NO_INSTRUCTION_MESSAGE : POST_NO_WORKSPACE_MESSAGE)
         results.push({
           automationId: automation.id,
           ok: false,
-          reason: !instruction ? 'no_instruction' : 'no_workspace',
+          reason,
         })
         continue
       }

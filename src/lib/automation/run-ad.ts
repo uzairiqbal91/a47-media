@@ -45,6 +45,18 @@ export const AD_BRAND_UNREAD_MESSAGE =
 export const AD_NO_PAYER_MESSAGE =
   'This ad did not run. There is no usage account to charge, so the automation is paused. Nothing was charged.'
 
+export const AD_NO_PRODUCT_LINK_MESSAGE =
+  'This ad did not run. It has no product page, so nothing was started.'
+
+export const AD_NO_WORKSPACE_MESSAGE =
+  'This ad did not run. It has no workspace, so nothing was started.'
+
+export const POST_NO_INSTRUCTION_MESSAGE =
+  'This post did not run. It has no instruction, so nothing was started.'
+
+export const POST_NO_WORKSPACE_MESSAGE =
+  'This post did not run. It has no workspace, so nothing was started.'
+
 /** ENG-2243: how long a run refused by the "videos at once" limit waits before it tries again. */
 export const AD_VIDEO_SLOT_RETRY_MS = 3 * 60 * 1000
 /** ENG-2243: after this long without a free slot, the run gives up and says why. */
@@ -196,7 +208,7 @@ async function endOwnAdWait(
  * ENG-2243: the line the automation card shows about its last ad run (null clears it). When `claimedAt`
  * is this run's wait, the wait ends too: this run is over. Another run's wait is never touched.
  */
-async function noteAdRun(
+export async function noteAdRun(
   client: SupabaseClient,
   automationId: string,
   note: string | null,
@@ -278,6 +290,7 @@ export async function pauseRefusedAutomation(
   input: { automationId: string; ownerUserId: string; name: string; message: string },
 ): Promise<void> {
   await pauseAdAutomation(client, input.automationId)
+  await noteAdRun(client, input.automationId, input.message)
   const name = input.name.trim() || 'Automation'
   await bell(client, {
     automationId: input.automationId,
