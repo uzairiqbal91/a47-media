@@ -52,6 +52,7 @@ import { burnedInWordRows, ownTextShowing, showsBurnedInWords, type ClutterItem,
 import { VIDEO_CANVAS, kitPageFor } from './video-kit'
 import { resolveVideoKit } from './video-kit-store'
 import { videoCoverKitForRun } from '@/lib/brand/style-set-video-cover'
+import { pieceVideoIsOwn } from '@/lib/storage/sign-ai-video-urls'
 
 const execFileAsync = promisify(execFile)
 
@@ -179,6 +180,8 @@ export interface VideoCarouselReelOption {
   headline: string
   thumbnailUrl: string | null
   createdAt: string
+  /** The reel's run: whose folder its poster may be signed from. Never sent to the browser. */
+  runId?: string | null
 }
 
 /** The workspace's recent reels (finished, not rejected) a carousel can take as slide 1. */
@@ -186,7 +189,7 @@ export async function listVideoCarouselReels(service: SupabaseClient, workspaceI
   const since = new Date(now.getTime() - VIDEO_CAROUSEL_REEL_DAYS * 24 * 60 * 60 * 1000).toISOString()
   const { data } = await service
     .from('content_outputs')
-    .select('id, content, created_at')
+    .select('id, run_id, content, created_at')
     .eq('client_workspace_id', workspaceId)
     .eq('content->>kind', CLIP_REEL_KIND)
     .eq('video_status', 'completed')
@@ -194,8 +197,9 @@ export async function listVideoCarouselReels(service: SupabaseClient, workspaceI
     .gte('created_at', since)
     .order('created_at', { ascending: false })
     .limit(20)
-  return ((data ?? []) as Array<{ id: string; content: { headline?: unknown; thumbnail_url?: unknown } | null; created_at: string }>).map((row) => ({
+  return ((data ?? []) as Array<{ id: string; run_id?: string | null; content: { headline?: unknown; thumbnail_url?: unknown } | null; created_at: string }>).map((row) => ({
     id: row.id,
+    runId: row.run_id ?? null,
     headline: typeof row.content?.headline === 'string' ? row.content.headline : 'Reel',
     thumbnailUrl: typeof row.content?.thumbnail_url === 'string' ? row.content.thumbnail_url : null,
     createdAt: row.created_at,
@@ -365,12 +369,12 @@ export async function makeVideoCarousel(service: SupabaseClient, params: {
   const [carousel, { data: reelRow, error: reelError }] = await Promise.all([
     readCarousel(service, params.workspaceId, params.carouselId),
     service.from('content_outputs')
-      .select('id, review_status, video_url, video_status, content')
+      .select('id, run_id, review_status, video_url, video_status, content')
       .eq('id', params.reelPieceId).eq('client_workspace_id', params.workspaceId).maybeSingle(),
   ])
   if (!carousel) return { ok: false, reason: 'That carousel could not be read.' }
   if (reelError || !reelRow) return { ok: false, reason: 'That reel could not be read.' }
-  const reel = reelRow as { review_status: string; video_url: string | null; video_status: string | null; content: { kind?: unknown; headline?: unknown; text?: unknown; footage?: ReelFootageProvenance & { platform?: 'instagram' | 'tiktok' | 'x' | 'youtube' } } | null }
+  const reel = reelRow as { run_id?: string | null; review_status: string; video_url: string | null; video_status: string | null; content: { kind?: unknown; headline?: unknown; text?: unknown; footage?: ReelFootageProvenance & { platform?: 'instagram' | 'tiktok' | 'x' | 'youtube' } } | null }
   const refusal = videoCarouselRefusal(carousel)
   if (refusal) return { ok: false, reason: refusal }
   if (reel.content?.kind !== CLIP_REEL_KIND || reel.video_status !== 'completed' || !reel.video_url || reel.review_status === 'rejected') {
@@ -381,7 +385,8 @@ export async function makeVideoCarousel(service: SupabaseClient, params: {
   const workDir = await mkdtemp(join(tmpdir(), `video-carousel-${params.carouselId.slice(0, 8)}-`))
   try {
     const source = join(workDir, 'reel.mp4')
-    if (!await readReelVideo(service, reel.video_url, source)) return { ok: false, reason: 'The reel\'s video could not be read.' }
+    const own = await pieceVideoIsOwn(service, { url: reel.video_url, outputId: params.reelPieceId, runId: reel.run_id })
+    if (!own || !await readReelVideo(service, reel.video_url, source)) return { ok: false, reason: 'The reel\'s video could not be read.' }
     const footage = reel.content?.footage
     return await saveVideoCarousel(service, {
       workspaceId: params.workspaceId,

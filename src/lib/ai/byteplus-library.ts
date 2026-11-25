@@ -12,6 +12,7 @@ import {
   listAigcAssetGroups,
   type ArkCredentials,
 } from '@/lib/ai/byteplus-openapi'
+import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
 
 export type LibraryAssetStatus = 'processing' | 'active' | 'failed'
 
@@ -548,7 +549,7 @@ function ownedPreviewPath(publisherId: string, value: unknown): string | null {
   if (typeof value !== 'string') return null
   // ENG-1689: a parked row keeps the photo path after `parked:<asset id>:`.
   const path = value.replace(/^parked:[^:]*:/, '')
-  return path.startsWith(`${publisherId}/`) ? path : null
+  return ownedStoragePath(publisherId, path) ? path : null
 }
 
 /**

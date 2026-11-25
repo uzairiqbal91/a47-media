@@ -7,6 +7,7 @@ import {
   referenceCapsForModel,
   type McpVideoReferenceRole,
 } from '@/lib/mcp/video-catalog'
+import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
 
 const VIDEO_BUCKET = 'ai_videos'
 /** ENG-2124: the most the copy fallback holds in memory. Larger files are refused from their listed size. */
@@ -40,11 +41,7 @@ function mediaForRole(role: McpVideoReferenceRole): 'image' | 'video' | 'audio' 
 }
 
 function ownedPath(publisherId: string, storagePath: string | null): string | null {
-  if (!storagePath) return null
-  const path = storagePath.replace(/^\/+/, '')
-  if (!path.startsWith(`${publisherId}/`)) return null
-  if (path.includes('..') || path.includes('//') || path.includes('\\')) return null
-  return path
+  return ownedStoragePath(publisherId, storagePath)
 }
 
 function extensionOf(path: string): string | null {

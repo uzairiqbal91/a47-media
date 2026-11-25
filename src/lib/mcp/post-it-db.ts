@@ -35,6 +35,7 @@ import {
 } from '@/lib/mcp/post-it-policy'
 import { handOffOwnedVideo } from '@/lib/storage/kick-owned-video'
 import { reuploadRetryOpen } from '@/lib/storage/reupload-claim'
+import { namesForeignObject } from '@/lib/storage/owned-media-url'
 
 const MISSING = new Set(['42P01', '42883', 'PGRST202', 'PGRST205', 'PGRST204'])
 const WAITING = ['draft', 'pending_review']
@@ -426,7 +427,7 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
     for (;;) {
       const { data, error } = await service
         .from('ai_video_generations')
-        .select('id, created_at, video_url, provider_video_url, options, reupload_status, completed_at')
+        .select('id, publisher_id, created_at, video_url, provider_video_url, options, reupload_status, completed_at')
         .eq('client_workspace_id', workspaceId)
         .eq('status', 'completed')
         .order('created_at', { ascending: false })
@@ -479,7 +480,9 @@ export function createPostItStore(service: SupabaseClient): PostItStore {
       ) {
         void handOffOwnedVideo(id)
       }
-      const mediaUrls = source ? [source] : []
+      // ENG-2367: the row's address is its maker's to edit; a file of somebody else is never posted.
+      const foreign = typeof row.publisher_id === 'string' && namesForeignObject(source, row.publisher_id)
+      const mediaUrls = source && !foreign ? [source] : []
       const caption = captions.get(id) ?? ''
       posts.push({
         id,

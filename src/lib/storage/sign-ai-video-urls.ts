@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
+import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
 import { parseSupabaseVideoUrl } from '@/lib/storage/parseSupabaseVideoUrl'
 import { AI_VIDEO_BUCKET, VIDEO_SIGNED_TTL_SECONDS, signStudioObjectUrls } from '@/lib/storage/studio-signed-playback'
 
@@ -33,6 +34,66 @@ export async function signAiVideoUrls(
     if (signedUrl) out.set(url, signedUrl)
   }
   return out
+}
+
+/** A video link of one content piece, and who made the piece (its run's publisher), read or still to be read. */
+export interface ContentVideoLink {
+  url: string | null | undefined
+  outputId?: string | null
+  makerId?: string | null
+  /** When the maker is not at hand: the piece's run, looked up here. */
+  runId?: string | null
+}
+
+async function makersOfRuns(client: SupabaseClient, links: ReadonlyArray<ContentVideoLink>): Promise<Map<string, string>> {
+  const runIds = [...new Set(links.flatMap((link) => (!link.makerId && link.runId ? [link.runId] : [])))]
+  const makers = new Map<string, string>()
+  if (runIds.length === 0) return makers
+  const { data, error } = await client.from('runs').select('id, publisher_id').in('id', runIds)
+  if (error) console.warn('[sign-ai-video-urls] run owners not read', error.message)
+  for (const run of (data ?? []) as Array<{ id: string; publisher_id: string | null }>) {
+    if (run.publisher_id) makers.set(run.id, run.publisher_id)
+  }
+  return makers
+}
+
+/** The maker's own file in `ai_videos`, or the piece's own stitched video. */
+function isPieceVideoPath(link: ContentVideoLink, path: string, makers: Map<string, string>): boolean {
+  const makerId = link.makerId || (link.runId ? makers.get(link.runId) : undefined)
+  if (makerId && ownedStoragePath(makerId, path)) return true
+  return Boolean(link.outputId) && path === `agent-stitched/${link.outputId}.mp4`
+}
+
+/**
+ * ENG-2367 — {@link signAiVideoUrls} for links on content pieces. A piece's row can be edited by its maker, so
+ * a link is signed only for a file in the maker's own folder, or the piece's own stitched video. Anything
+ * else stays the stored (private, dead) link. A failed run lookup signs nothing.
+ */
+export async function signContentVideoUrls(client: SupabaseClient, links: ReadonlyArray<ContentVideoLink>): Promise<Map<string, string>> {
+  if (process.env.STUDIO_SIGNED_PLAYBACK === '0') return new Map()
+  const inBucket = links.flatMap((link) => {
+    if (!link.url) return []
+    const { bucket, path } = parseSupabaseVideoUrl(link.url)
+    return bucket === AI_VIDEO_BUCKET && path && path !== link.url ? [{ ...link, url: link.url, path }] : []
+  })
+  if (inBucket.length === 0) return new Map()
+  const makers = await makersOfRuns(client, inBucket)
+  return signAiVideoUrls(client, inBucket.filter((link) => isPieceVideoPath(link, link.path, makers)).map((link) => link.url))
+}
+
+/** The one other bucket a piece's video is stored in (an older pipeline's, public). */
+const OLD_VIDEO_BUCKET = 'video_gen_A47'
+
+/**
+ * ENG-2367 — whether the server may read this piece's stored video with the service key: the maker's own file
+ * or the piece's stitched one, never another bucket its row happens to name. A link outside storage is not
+ * read with the key, so it is left to its caller.
+ */
+export async function pieceVideoIsOwn(client: SupabaseClient, link: ContentVideoLink & { url: string }): Promise<boolean> {
+  const { bucket, path } = parseSupabaseVideoUrl(link.url)
+  if (path === link.url) return true
+  if (bucket !== AI_VIDEO_BUCKET) return bucket === OLD_VIDEO_BUCKET
+  return isPieceVideoPath(link, path, await makersOfRuns(client, [link]))
 }
 
 /** The signed link for `url` from {@link signAiVideoUrls}' map, else `url` unchanged. */

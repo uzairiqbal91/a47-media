@@ -8,6 +8,7 @@ import { MAX_REFERENCE_IMAGE_SIZE, ACCEPTED_IMAGE_TYPES, STORAGE_BUCKET } from '
 import { ownAiImageStoragePath } from '@/lib/ai/upload-url-guard'
 import { IMAGE_SIGNED_TTL_SECONDS, studioSignedResponseUrl } from '@/lib/storage/studio-signed-playback'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
+import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
 
 export async function POST(request: NextRequest) {
   try {
@@ -33,9 +34,9 @@ export async function POST(request: NextRequest) {
         .maybeSingle()
       if (error) return NextResponse.json({ error: 'Failed to load source image' }, { status: 500 })
       const stored = typeof image?.storage_path === 'string' ? image.storage_path.trim() : ''
-      const sourcePath = stored.split('/')[0] === user.id
-        ? stored
-        : (image?.image_url ? ownAiImageStoragePath(image.image_url, user.id) : null)
+      // ENG-2367: `storage_path` is the owner's to edit, so the whole path is checked, not only its first folder.
+      const sourcePath = ownedStoragePath(user.id, stored)
+        ?? (image?.image_url ? ownAiImageStoragePath(image.image_url, user.id) : null)
       if (!sourcePath) {
         return NextResponse.json({ error: 'Source image not found' }, { status: 404 })
       }

@@ -22,6 +22,7 @@ import { releaseVirtualPortraits, withPortraitReferencePreviews } from '@/lib/ai
 import { advanceHiggsfieldPublisherJob } from '@/lib/ai/power-studio-seedance-higgsfield'
 import { withStudioVideoPlayback } from '@/lib/storage/studio-signed-playback'
 import { persistProviderVideo, providerVideoStillSaveable } from '@/lib/storage/persist-provider-video'
+import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
 
 function isStorageProvider(v: unknown): v is StorageProvider {
   return v === 'supabase' || v === 'tos'
@@ -437,7 +438,8 @@ export async function DELETE(
   })
 
   // Delete video file from correct storage backend (non-fatal after the DB change succeeded)
-  if (row.storage_path) {
+  // ENG-2367: `storage_path` and `options` are the owner's to edit, so only files in their own folder are removed.
+  if (ownedStoragePath(user.id, row.storage_path)) {
     try {
       const provider: StorageProvider = isStorageProvider(row.storage_provider)
         ? row.storage_provider : 'supabase'
@@ -476,7 +478,7 @@ export async function DELETE(
     for (const url of candidateUrls) {
       if (typeof url === 'string' && url.includes('/ai_videos/')) {
         const storagePath = url.split('/ai_videos/')[1]
-        if (storagePath) framePaths.push(storagePath)
+        if (ownedStoragePath(user.id, storagePath)) framePaths.push(storagePath)
       }
     }
     if (framePaths.length > 0) {

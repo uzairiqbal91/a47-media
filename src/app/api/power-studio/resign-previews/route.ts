@@ -15,6 +15,7 @@ import {
   VIDEO_SIGNED_TTL_SECONDS,
   studioSignedResponseUrl,
 } from '@/lib/storage/studio-signed-playback'
+import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
 
 export const maxDuration = 30
 
@@ -28,7 +29,7 @@ function ownedStudioObject(
 ): { bucket: typeof AI_IMAGE_BUCKET | typeof AI_VIDEO_BUCKET; path: string } | null {
   const { bucket, path } = parseSupabaseVideoUrl(url)
   if (!path || path === url) return null
-  if (path.split('/')[0] !== userId) return null
+  if (!ownedStoragePath(userId, path)) return null
   if (bucket === AI_IMAGE_BUCKET || bucket === AI_VIDEO_BUCKET) {
     return { bucket, path }
   }

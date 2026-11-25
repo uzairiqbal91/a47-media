@@ -25,6 +25,8 @@ import {
 } from "@/lib/social/post-helpers"
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 import { isInstagramOnlyVideoContent } from "@/lib/content/agent-media-kinds"
+import { isPiecePicture } from "@/lib/storage/owned-media-url"
+import { pieceVideoIsOwn } from "@/lib/storage/sign-ai-video-urls"
 
 export const maxDuration = 300
 
@@ -341,6 +343,7 @@ async function postToX(
   // Helper to upload a single image to X (returns media_id_string). Used for text-only tweets.
   const uploadImageToX = async (access_token: string, imageUrl: string): Promise<string> => {
     const { bucket, path } = parseSupabaseVideoUrl(imageUrl)
+    if (!isPiecePicture(userId, bucket, path)) throw new Error("Image is not in this account's storage")
     const { data, error } = await serviceClient.storage.from(bucket).download(path)
     if (error) throw new Error(`Image download failed: ${error.message}`)
 
@@ -417,6 +420,9 @@ async function postToX(
 
     if (videoUrl) {
       // Existing behavior: upload video and post a single tweet with attached media.
+      if (!(await pieceVideoIsOwn(serviceClient, { url: videoUrl, outputId: contentOutputId, makerId: userId }))) {
+        throw new Error("Video is not in this account's storage")
+      }
       const { bucket, path: objectPath } = parseSupabaseVideoUrl(videoUrl)
       const { data: videoData, error: videoError } = await serviceClient.storage
         .from(bucket)

@@ -35,6 +35,8 @@ import {
   studioUrlForVendorFetch,
   videoObjectPathForSign,
 } from '@/lib/storage/studio-signed-playback'
+import { namesForeignObject } from '@/lib/storage/owned-media-url'
+import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
 
 export const LINK_NOT_FOUND = 'Not found. This account has no item with that id.'
 export const LINK_NOT_READY = 'Not ready. The file is not available yet.'
@@ -394,7 +396,9 @@ async function ownedVideoPlaybackUrl(
   return null
 }
 
-async function openable(url: string): Promise<string> {
+/** ENG-2367: `url` comes from a row its owner can edit; a file of somebody else is never signed. */
+async function openable(url: string, ownerId: string): Promise<string> {
+  if (namesForeignObject(url, ownerId)) return url
   try {
     return await studioUrlForVendorFetch(url)
   } catch {
@@ -414,7 +418,7 @@ async function imageStorageUrl(
     .maybeSingle()
   if (error || !data || data.publisher_id !== publisherId || data.status !== 'completed') return null
   const path = typeof data.storage_path === 'string' ? data.storage_path.trim() : ''
-  if (!path.startsWith(`${publisherId}/`) || path.includes('..')) return null
+  if (!ownedStoragePath(publisherId, path)) return null
   const { data: signed } = await supabase.storage.from(AI_IMAGE_BUCKET).createSignedUrls([path], 3600)
   const item = signed?.[0]
   if (!item?.signedUrl || item.error) return null
@@ -470,13 +474,14 @@ async function ownedVideoPosterSource(
 }
 
 async function withOwnedVideoPoster(
+  publisherId: string,
   text: string,
   options: unknown,
   posterUrl?: string | null,
 ): Promise<MediaLinkResult> {
   const raw = resolveVideoPosterUrl(options, posterUrl)
   if (!raw) return textOnly(text)
-  const openUrl = await openable(raw)
+  const openUrl = await openable(raw, publisherId)
   const preview = await fetchOwnedVideoPosterPreview(openUrl)
   const body = preview.note ? `${text}\n${preview.note}` : text
   if (!preview.image) return textOnly(body)
@@ -514,7 +519,7 @@ export async function listLibraryLinks(
       if (!holds.includes(hold)) holds.push(hold)
       continue
     }
-    files.push({ item, url: await openable(raw) })
+    files.push({ item, url: await openable(raw, publisherId) })
   }
   if (!files.length) return textOnly(holds[0] ?? LINK_NONE)
   const listed = formatReadyFilesText(files.map(({ item, url }) => ({
@@ -533,7 +538,7 @@ export async function listLibraryLinks(
   }
   if (limit === 1 && files.length === 1 && files[0].item.type === 'video' && input.type === 'video') {
     const item = files[0].item
-    return withOwnedVideoPoster(text, item.videoOptions ?? null, item.posterUrl)
+    return withOwnedVideoPoster(publisherId, text, item.videoOptions ?? null, item.posterUrl)
   }
   return textOnly(text)
 }
@@ -648,7 +653,7 @@ export async function getGenerationLink(
     }
   }
   // Video links are already signed for 7 days. openable signs again for 1 hour.
-  const openUrl = input.kind === 'video' ? url : await openable(url)
+  const openUrl = input.kind === 'video' ? url : await openable(url, publisherId)
   const linkText = await withCheckLink(formatFile(input.kind, input.id, openUrl, true, note), input.id)
   // ENG-2049: the automatic ad check result, also on a resize_ad copy (carried over, never re-checked).
   const adCheck = input.kind === 'video' ? await autoCheckLineFor(supabase, publisherId, input.id) : null
@@ -671,10 +676,10 @@ export async function getGenerationLink(
   const source = await ownedVideoPosterSource(supabase, publisherId, input.id)
   if (!source) return { text, item }
   const poster = resolveVideoPosterUrl(source.options, source.posterUrl)
-  const preview = await withOwnedVideoPoster(text, source.options, source.posterUrl)
+  const preview = await withOwnedVideoPoster(publisherId, text, source.options, source.posterUrl)
   return {
     ...preview,
-    item: poster ? generationViewItem({ ...item, poster: await openable(poster) }) : item,
+    item: poster ? generationViewItem({ ...item, poster: await openable(poster, publisherId) }) : item,
   }
 }
 
@@ -729,9 +734,9 @@ export async function getVideoJobLink(publisherId: string, id: string): Promise<
   const item = generationViewItem({
     ...pending,
     src: openUrl,
-    ...(poster ? { poster: await openable(poster) } : {}),
+    ...(poster ? { poster: await openable(poster, publisherId) } : {}),
   })
   if (!source) return { text, item }
-  const preview = await withOwnedVideoPoster(text, source.options, source.posterUrl)
+  const preview = await withOwnedVideoPoster(publisherId, text, source.options, source.posterUrl)
   return { ...preview, item }
 }

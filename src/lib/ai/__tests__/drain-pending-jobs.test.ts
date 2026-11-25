@@ -1124,3 +1124,27 @@ describe('drainPendingJobs — Kling failure handling', () => {
     expect(result.submitted).toBe(1)
   })
 })
+
+// ENG-2367 — a person can edit their own row's options, and the submit signs every file they name.
+describe('a queued video that names somebody else\'s file', () => {
+  const pub = (path: string) => `https://proj.supabase.co/storage/v1/object/public/ai_videos/${path}`
+  it.each([
+    ['a first frame', { firstFrameUrl: pub('user-2/uploads/secret.png') }],
+    ['a reference', { references: [{ type: 'image', role: 'reference_image', url: pub('user-2/uploads/secret.png') }] }],
+    ['a path that climbs out', { firstFrameUrl: pub('user-1/..%2fuser-2/secret.png') }],
+  ])('%s: is never sent, fails and gives the usage back', async (_name, extra) => {
+    const row = klingRow('forged')
+    const { client, updates } = makeClient({ pending: [{ ...row, options: { ...row.options, ...extra } }] })
+    const result = await drainPendingJobs(client)
+    expect(submitKlingJob).not.toHaveBeenCalled()
+    expect(result.failed).toBe(1)
+    expect(updates[0]).toMatchObject({ payload: { status: 'failed' }, eqs: { id: 'forged', status: 'pending', external_task_id: null } })
+    expect(refundVideoCredits).toHaveBeenCalledWith(client, 'forged', 'user-1', 5, 'a file is not in this account')
+  })
+  it('an own file is sent as before', async () => {
+    const row = klingRow('mine')
+    const { client } = makeClient({ pending: [{ ...row, options: { ...row.options, firstFrameUrl: pub('user-1/uploads/mine.png') } }] })
+    await drainPendingJobs(client)
+    expect(submitKlingJob).toHaveBeenCalledTimes(1)
+  })
+})

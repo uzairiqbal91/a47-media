@@ -17,6 +17,7 @@ import { PREVIEW_MOCK_FILTER_COLUMN } from '@/lib/ai/preview-mock-video-flag'
 import { isIndeterminateSubmitError, markSubmitIndeterminate } from '@/lib/ai/submit-indeterminate'
 import { attemptModerationFallback, type FallbackRow } from '@/lib/ai/moderation-fallback'
 import { recordVideoGenerationCost } from '@/lib/costs/video-cost'
+import { foreignObjectIn } from '@/lib/storage/owned-media-url'
 
 // Gemini renders synchronously in-request; one at a time so a cron can never stack multiple.
 const MAX_GOOGLE_FALLBACK_PER_RUN = 1
@@ -53,6 +54,8 @@ export async function submitGoogleFallbackJobs(
     const opts = row.options && typeof row.options === 'object' ? (row.options as Record<string, unknown>) : {}
     const keyframeUrl = typeof opts.keyframeUrl === 'string' ? opts.keyframeUrl : undefined
     try {
+      // ENG-2367: never a file of somebody else (the options are the owner's to edit).
+      if (foreignObjectIn(opts, row.publisher_id)) throw new Error('This video uses a file that is not in your account.')
       const gen = await generateGeminiVideo(row.prompt ?? '', {
         ratio: typeof opts.ratio === 'string' ? opts.ratio : '9:16',
         publisherId: row.publisher_id,

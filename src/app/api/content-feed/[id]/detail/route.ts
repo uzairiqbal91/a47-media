@@ -7,7 +7,7 @@ import {
 } from '@/lib/workspace/resolve-workspace-actor'
 import { loadPieceChatLinks, type PieceChatLinks } from '@/lib/content/piece-chat-link'
 import { getPostablePlatforms } from '@/lib/social/posting-registry'
-import { signAiVideoUrls, signedOr } from '@/lib/storage/sign-ai-video-urls'
+import { signContentVideoUrls, signedOr } from '@/lib/storage/sign-ai-video-urls'
 import { signDisplayLinks } from '@/lib/storage/sign-display-links'
 import { composerDefaultText } from '@/lib/social/post-capabilities'
 import { withSlideshowCarouselCaption } from '@/lib/clip-reel/slideshow-caption'
@@ -46,6 +46,7 @@ import { isMissingLessonColumnError, loadActiveLessonIds } from '@/lib/learning/
 import { isPlanStampedApproval } from '@/lib/editorial/sweep/approve-from-plan'
 import { loadPieceContentLog } from '@/lib/content/content-log'
 import { adPostCaption, mirroredAdGenerationId } from '@/lib/social/ad-post-caption'
+import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
 
 export const maxDuration = 30
 
@@ -215,7 +216,9 @@ export async function GET(
 
   // Re-sign the audio URL — the one stored on the row is short-lived and may have expired.
   let audioFile = row.audio_file as { file_url?: string; storage_path?: string; mime_type?: string } | null
-  if (audioFile?.storage_path) {
+  // ENG-2367: the piece's maker can edit these, so only a file in the maker's own folder is signed.
+  const makerId = run?.publisher_id ?? ''
+  if (audioFile?.storage_path && ownedStoragePath(makerId, audioFile.storage_path)) {
     const { data: signed } = await service.storage
       .from('audio-files')
       .createSignedUrl(audioFile.storage_path, 3600)
@@ -230,7 +233,8 @@ export async function GET(
   // ENG-1271 — a style-matched video's finished pages (and their posters) are in the same bucket.
   const storedPages = Array.isArray(storedContent?.pages) ? (storedContent.pages as Array<Record<string, unknown>>) : null
   const pageLinks = (storedPages ?? []).flatMap((p) => [p.url, p.posterUrl]).filter((u): u is string => typeof u === 'string')
-  const signedMedia = await signAiVideoUrls(service, [row.video_url as string | null, storedPoster, ...pageLinks])
+  const signedMedia = await signContentVideoUrls(service, [row.video_url as string | null, storedPoster, ...pageLinks]
+    .map((url) => ({ url, makerId, outputId: row.id as string })))
   const playbackVideoUrl = signedOr(signedMedia, (row.video_url as string | null) ?? null)
   const signedPages = storedPages?.map((p) => ({
     ...p,

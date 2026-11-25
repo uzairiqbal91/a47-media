@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
 
 /**
  * GET /api/podcasts?category=Technology
@@ -73,7 +74,7 @@ export async function GET(request: NextRequest) {
     const results = await Promise.all(
       (episodes || []).map(async (ep) => {
         let audioUrl: string | undefined
-        if (ep.status === 'completed' && ep.storage_path) {
+        if (ep.status === 'completed' && ownedStoragePath(user.id, ep.storage_path)) { // ENG-2367: the row is its owner's to edit
           const { data: signedUrlData } = await serviceClient.storage
             .from('audio-files')
             .createSignedUrl(ep.storage_path, 3600)
