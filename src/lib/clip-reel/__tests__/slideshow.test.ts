@@ -95,7 +95,7 @@ describe('makeSlideshowFromCarousel', () => {
 
   beforeEach(async () => {
     vi.clearAllMocks()
-    m.row = { id: 'car-1', client_workspace_id: 'ws-1', review_status: 'approved', carousel_copy: CAROUSEL, sources: [{ url: 'https://news.example/a', title: 'A' }], content_class: 'factual', content: { caption: 'The caption' } }
+    m.row = { id: 'car-1', run_id: 'run-1', runs: { publisher_id: 'owner-1' }, client_workspace_id: 'ws-1', review_status: 'approved', carousel_copy: CAROUSEL, sources: [{ url: 'https://news.example/a', title: 'A' }], content_class: 'factual', content: { caption: 'The caption' } }
     const photo = await sharp({ create: { width: 64, height: 64, channels: 3, background: '#808080' } }).composite([{ input: await sharp({ create: { width: 32, height: 32, channels: 3, background: '#000' } }).png().toBuffer(), left: 0, top: 0 }]).jpeg().toBuffer()
     vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array(photo))))
   })
@@ -248,6 +248,38 @@ describe('makeSlideshowFromCarousel', () => {
       expect(out.ok).toBe(true)
       expect(storage.from.mock.calls.map((call) => call[0]).sort()).toEqual(['A47', 'A47', 'hero-images'])
       expect(fetchSpy).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('ENG-2375 — a stored photo of another piece is left out and never read; the carousel\'s own ones play', async () => {
+    const supabase = 'https://proj.supabase.co'
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', supabase)
+    try {
+      const photo = await sharp({ create: { width: 64, height: 64, channels: 3, background: '#808080' } }).composite([{ input: await sharp({ create: { width: 32, height: 32, channels: 3, background: '#000' } }).png().toBuffer(), left: 0, top: 0 }]).jpeg().toBuffer()
+      storage.from.mockImplementation(() => ({ download: storage.download }))
+      storage.download.mockResolvedValue({ data: new Blob([new Uint8Array(photo)], { type: 'image/jpeg' }), error: null })
+      const theirs = 'bbbbbbbb-0000-4000-8000-000000000004'
+      const of = (run: string) => `${supabase}/storage/v1/object/public/A47/CarouselVariants/${run}/v-1/kept.jpg`
+      const slides = (runs: string[]) => ({ slides: runs.map((run, i) => ({ position: i + 1, content: { headline: `Slide ${i + 1}` }, kept_photo_url: of(run) })) })
+      const runsRead = vi.fn(async (): Promise<{ data: unknown; error: unknown }> => ({ data: [{ id: theirs, publisher_id: 'somebody', client_workspace_id: 'another' }], error: null }))
+      const withRuns = () => {
+        const base = service() as unknown as { from: (table: string) => Record<string, unknown> }
+        return { from: (table: string) => (table === 'runs' ? { select: () => ({ in: runsRead }) } : base.from(table)) } as never
+      }
+      const make = () => makeSlideshowFromCarousel(withRuns(), { workspaceId: 'ws-1', carouselId: 'car-1', ownerUserId: 'owner-1' }, { render: m.render as never })
+      m.row = { ...m.row!, carousel_copy: slides(['run-1', theirs]) }
+      expect((await make()).ok).toBe(true)
+      expect(storage.download).toHaveBeenCalledTimes(1)
+      expect(JSON.stringify(storage.download.mock.calls)).not.toContain(theirs)
+      // Nothing of its own left: no slideshow. A check that failed: no slideshow, and nothing is read.
+      storage.download.mockClear()
+      m.row = { ...m.row!, carousel_copy: slides([theirs]) }
+      expect(await make()).toEqual({ ok: false, reason: expect.stringContaining('no photos') })
+      runsRead.mockResolvedValueOnce({ data: null, error: { message: 'down' } })
+      expect(await make()).toEqual({ ok: false, reason: expect.stringContaining('could not be checked') })
+      expect(storage.download).not.toHaveBeenCalled()
     } finally {
       vi.unstubAllEnvs()
     }

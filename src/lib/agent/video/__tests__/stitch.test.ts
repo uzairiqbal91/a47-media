@@ -80,6 +80,17 @@ describe('triggerStitch', () => {
     expect(metaWrites).toHaveLength(0) // no stamp when we don't even attempt
   })
 
+  it('ENG-2375: a scene that names somebody else\'s file sends nothing, and the item waits as rendered', async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    const { client, updates } = fakeClient()
+    const bad = sections().map((s, i) => (i === 2 ? { ...s, clip_url: 'https://proj.supabase.co/storage/v1/object/public/ai_videos/victim/private.mp4' } : s))
+    const res = await triggerStitch({ serviceClient: client, ...BASE, sections: bad })
+    expect(res).toEqual({ triggered: false, reason: expect.stringContaining('not this video\'s own') })
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(updates.at(-1)).toMatchObject({ video_status: 'rendered' })
+  })
+
   it('POSTs only the COMPLETED scenes, stamps stitchStartedAt + a job id, and marks the item stitching', async () => {
     const fetchMock = vi.fn(async () => new Response(null, { status: 202 }))
     vi.stubGlobal('fetch', fetchMock)

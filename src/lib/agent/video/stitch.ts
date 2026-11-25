@@ -18,6 +18,8 @@ import type { StoryboardSection } from './build-storyboard'
 import { AGENT_VIDEO_STORYBOARD_KIND } from '@/lib/agent/media-bridge'
 import { withAdvisoryLock, hashLockKey } from '@/lib/api/advisory-lock'
 import { studioUrlForVendorFetch, studioUrlForVendorFetchOptional } from '@/lib/storage/studio-signed-playback'
+import { scenesAreOwn } from '@/lib/storage/piece-file-owner'
+import { AGENT_VIDEO_SOURCE } from './agent-video-source'
 
 export interface TriggerStitchResult {
   triggered: boolean
@@ -170,6 +172,9 @@ function isMissingStitchColumn(error: { code?: string; message?: string }): bool
  * accept-partial chokepoint (which does its own CAS + provenance before dispatching). Never throws.
  */
 export async function postStitchJob(params: {
+  serviceClient: SupabaseClient
+  workspaceId: string
+  runId: string
   contentOutputId: string
   aspectRatio: string
   sections: StoryboardSection[]
@@ -182,12 +187,21 @@ export async function postStitchJob(params: {
 
   // Only completed scenes, in order, with their (permanent) clip + narration URLs. A failed scene is
   // skipped — the combined video is the scenes that rendered.
-  const scenes = params.sections
-    .filter((s) => s.render_status === 'completed' && s.clip_url)
-    .map((s) => ({ clipUrl: s.clip_url as string, narrationUrl: s.narration_url ?? null }))
+  const completed = params.sections.filter((s) => s.render_status === 'completed' && s.clip_url)
+  const scenes = completed.map((s) => ({ clipUrl: s.clip_url as string, narrationUrl: s.narration_url ?? null }))
   if (scenes.length === 0) return { triggered: false, reason: 'no completed scenes to stitch' }
 
   try {
+    // ENG-2375: the storyboard is its run's maker's to edit, and every file it names is signed below.
+    const own = await scenesAreOwn(params.serviceClient, {
+      outputId: params.contentOutputId,
+      runId: params.runId,
+      workspaceId: params.workspaceId,
+      generationSource: AGENT_VIDEO_SOURCE,
+    }, completed)
+    if (own !== 'own') {
+      return { triggered: false, reason: own === 'unknown' ? 'the scenes could not be checked just now' : 'a scene names a file that is not this video\'s own' }
+    }
     // Clips and narration sit in the private ai_videos bucket: the worker needs signed links.
     const fetchableScenes = await Promise.all(scenes.map(async (scene) => ({
       clipUrl: await studioUrlForVendorFetch(scene.clipUrl),
@@ -256,7 +270,7 @@ export async function triggerStitch(params: {
     return { triggered: false, reason: 'stitch identity stamp failed — will retry' }
   }
 
-  const posted = await postStitchJob({ contentOutputId, aspectRatio, sections, stitchJobId: stamp === 'stamped' ? jobId : null })
+  const posted = await postStitchJob({ serviceClient, workspaceId, runId, contentOutputId, aspectRatio, sections, stitchJobId: stamp === 'stamped' ? jobId : null })
   if (!posted.triggered) {
     await markAwaitingStitch(serviceClient, workspaceId, contentOutputId)
   }

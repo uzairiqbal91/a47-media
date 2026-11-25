@@ -29,9 +29,10 @@ import { linkGenerationToWorkspace } from '@/lib/agent/media-bridge'
 import type { Source } from '@/lib/content/sources'
 import type { ContentClass } from '@/lib/content/content-class'
 import { SINGLE_CLIP_MAX_SECONDS } from './route-video'
+import { AGENT_VIDEO_SOURCE } from './agent-video-source'
 
 /** Origin marker on `ai_video_generations.source` (free-text; history queries filter on it). */
-export const AGENT_VIDEO_SOURCE = 'agent-video'
+export { AGENT_VIDEO_SOURCE }
 
 const MIN_SCENE_SECONDS = 3
 // Duration clamp shares the router's single-clip ceiling (one source of truth for "10s").

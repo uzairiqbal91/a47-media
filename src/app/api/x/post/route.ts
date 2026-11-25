@@ -27,6 +27,7 @@ import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 import { isInstagramOnlyVideoContent } from "@/lib/content/agent-media-kinds"
 import { piecePicturePath } from "@/lib/storage/owned-media-url"
 import { pieceVideoSource } from "@/lib/storage/sign-ai-video-urls"
+import { piecePictureDenial } from "@/lib/social/piece-picture-denial"
 
 export const maxDuration = 300
 
@@ -103,6 +104,12 @@ async function refreshTokenIfNeeded(token_data: Record<string, unknown>, user_id
     })
 
   return String(refreshData.access_token)
+}
+
+/** Up to 4 generated images of the content output. */
+function imagesToPost(owned: { generated_image_urls?: unknown }): string[] {
+  const urls = Array.isArray(owned.generated_image_urls) ? owned.generated_image_urls : []
+  return Array.from(new Set(urls.filter((url): url is string => typeof url === "string"))).slice(0, 4)
 }
 
 export async function POST(req: NextRequest) {
@@ -219,6 +226,9 @@ export async function POST(req: NextRequest) {
     if (approval.blocked) return NextResponse.json({ error: approval.blocked }, { status: 400 })
     const cancelled = await blockedByCancelledPlanItem(serviceClient, String(content_output_id))
     if (cancelled) return NextResponse.json({ error: cancelled }, { status: 400 })
+    // ENG-2375: a picture is read with the service key, and the row is its maker's to edit. A video post sends none.
+    const pictureDenial = owned.video_url ? null : await piecePictureDenial(serviceClient, owned, user.id, imagesToPost(owned))
+    if (pictureDenial) return pictureDenial
 
     // ENG-185: judge the segment that CARRIES THE IMAGE, not the concatenation.
     //
@@ -276,15 +286,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Video is not ready for posting" }, { status: 400 })
     }
 
-    // Collect up to 4 image URLs from the content output (generated images).
-    const imageUrls: string[] = []
-    if (Array.isArray(owned.generated_image_urls)) {
-      for (const url of owned.generated_image_urls) {
-        if (typeof url === "string") imageUrls.push(url)
-      }
-    }
-
-    const uniqueImageUrls = Array.from(new Set(imageUrls)).slice(0, 4)
+    const uniqueImageUrls = imagesToPost(owned)
 
     // Atomically claim the uploading slot.
     const claimed = await tryClaimPostUpload(serviceClient, {
