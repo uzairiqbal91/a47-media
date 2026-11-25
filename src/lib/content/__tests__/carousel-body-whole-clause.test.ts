@@ -63,6 +63,13 @@ describe('an English body is only shortened at a whole clause', () => {
     }
   })
 
+  it('never ends on "only", "just" or "even" (review of #2745)', () => {
+    for (const word of ['only', 'just', 'even']) {
+      const cuts = shortened(`The bank will cut 400 jobs ${word} after the merger closes in March.`)
+      expect(cuts).not.toContain(`The bank will cut 400 jobs ${word}.`)
+    }
+  })
+
   it('still keeps whole sentences first', () => {
     expect(shortened('Every director voted to accept his resignation. The board made clear: he won\'t come back as CEO. Nvidia is now hunting for a permanent leader.')).toEqual([
       'Every director voted to accept his resignation. The board made clear: he won\'t come back as CEO.',
@@ -137,6 +144,17 @@ describe('leaving the body out is the last step', () => {
     // Flagged for review like any shortened body.
     expect(out?.fallback).toEqual({ body: 'shortened' })
     expect(await fit(KRESS, 40)).toBeNull()
+  })
+
+  it('never leaves out a body that only its recorded language calls English (review of #2745)', async () => {
+    for (const body of [
+      'Het bedrijf opent volgend jaar vijf nieuwe winkels.', // Dutch
+      'O governo anunciou novas medidas para os bancos.', // Portuguese
+      'Perusahaan membuka lima toko baru bulan depan.', // Indonesian
+    ]) {
+      expect(await fit(body, 3, { leaveBodyOut: true, language: 'en' }), body).toBeNull()
+    }
+    expect((await fit(KRESS, 3, { leaveBodyOut: true, language: 'en' }))?.copy.body).toBe('')
   })
 
   it('never leaves out a quotation or another language\'s body', async () => {

@@ -5279,21 +5279,25 @@ async function fitFallbackSlideCopy(input: {
       if (fallback.headline) writerLeft = { ...writerOverflow, headline: false }
     }
     if (writerLeft.headline || writerLeft.body) {
-      const writerStep = (floor?: { headline?: number; body?: number }) => fitCarouselCopyWithFallback({
+      const writerStep = (floor?: { headline?: number; body?: number }, over = writerLeft) => fitCarouselCopyWithFallback({
         current: copy,
         planned: input.planned,
         slots: input.slots,
-        overflow: writerLeft,
+        overflow: over,
         layout: (trial, laidFloor) => layout(trial, { ...fitFloorPx, ...laidFloor }),
         // At the kept size the headline as it stands already did not fit: its "smaller type" is no candidate.
         excludeFallbacks: floor ? ['highlight_phrase', 'smaller_type'] : ['highlight_phrase'],
-        // ENG-2353 — only once even the smallest readable type holds no whole clause of the body.
-        ...(floor ? { floorPx: floor } : { leaveBodyOut: true }),
+        // ENG-2353 — only once even the smallest readable type holds no whole clause of the body, and never a
+        // body its layout requires (the main loop's rule).
+        ...(floor ? { floorPx: floor } : { leaveBodyOut: input.slots.body.presence !== 'required' }),
         language: input.language,
       })
       // ENG-2133 — the words shortened at the kept size first; set smaller than it only when nothing fits
       // there (a single word wider than the box at that size).
+      // ENG-2353 — a required body with no whole clause that fits never costs the headline its own fit.
+      const headlineOnly = writerLeft.headline && writerLeft.body ? { headline: true, body: false } : null
       const step = (floorPx ? await writerStep(floorPx) : null) ?? await writerStep()
+        ?? (headlineOnly ? (floorPx ? await writerStep(floorPx, headlineOnly) : null) ?? await writerStep(undefined, headlineOnly) : null)
       if (step) {
         copy = step.copy
         Object.assign(fitFloorPx, step.fitFloorPx)

@@ -841,6 +841,36 @@ describe('composeHtmlFallbackSlide — a painted deck\'s template keeps its type
     expect(metrics.headline!.fontSizePx).toBeLessThan(0.85 * 64)
   })
 
+  // Review of #2745 — the rescue slide emptied a body its layout requires; the main loop does not.
+  it.each(['required', 'optional'])('a %s body with no whole clause that fits its box', async (presence) => {
+    composeMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+    const body = 'Ronaldo remains an Al Nassr player.'
+    const tiny = { ...bodySlot(0.84), presence, box: { x: 0.08, y: 0.84, width: 0.12, height: 0.03 }, maxLines: 1 }
+    const result = await composeHtmlFallbackSlide({
+      context: ctx(set(headlineSlot(0.56, 0.1), tiny)),
+      slide: { ...(await photoSlide('Ronaldo stays')), body },
+      keepBody: true,
+    })
+    expect(composeMock.mock.calls[0][0].slide.body).toBe(presence === 'required' ? body : '')
+    expect(result.copyFitFallback).toEqual(presence === 'required' ? undefined : { body: 'shortened' })
+  })
+
+  it('a required body that fits nothing never costs the headline its own fit', async () => {
+    composeMock.mockReset()
+    composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+    const body = 'Ronaldo remains an Al Nassr player.'
+    const tiny = { ...bodySlot(0.84), presence: 'required', box: { x: 0.08, y: 0.84, width: 0.12, height: 0.03 }, maxLines: 1 }
+    const result = await composeHtmlFallbackSlide({
+      context: ctx(set(headlineSlot(0.56, 0.1), tiny)),
+      slide: { ...(await photoSlide(`${HEADLINE} as organisers add night runs, cycling lanes and yoga sessions on the beach every weekend this year`)), body },
+    })
+    const { call, metrics } = await drawn()
+    expect(call.slide.body).toBe(body)
+    expect(metrics.headline?.truncated).toBe(false)
+    expect(result.copyFitFallback).toHaveProperty('headline')
+  })
+
   it('a bottom-aligned headline grows up, never past the safe area\'s top', async () => {
     composeMock.mockReset()
     composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })

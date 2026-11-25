@@ -70,6 +70,7 @@ import {
   OPERATOR_WORDS_FIELDS,
   meaningCharacterCount,
   operatorClaimsUnsupported,
+  readsAsEnglish,
   type CarouselCopyMeaningPolicy,
   type OperatorWordsField,
 } from '@/lib/content/carousel-copy-meaning'
@@ -2194,7 +2195,7 @@ const NEEDS_MORE = new Set((
   + 'of to in on at by for from with into onto over under about against between among across through during after before inside outside '
   + 'within without amid despite per via near around toward towards and or but nor so is are was were be been being am has have had '
   + 'do does did will would can could may might must should shall not no very too also who which what where how why '
-  + 'including such like due likely able unable according depends depend relies rely focuses focus hinges means needs wants makes keeps gives takes stand stands'
+  + 'including such like due likely able unable according depends depend relies rely focuses focus hinges only just even means needs wants makes keeps gives takes stand stands'
 ).split(' '))
 /** A word that opens a new phrase, so the words before it can stand as a clause. Never one the clause hangs on ("of", "to", "that", "if"). */
 const CLAUSE_JOINT = new Set(
@@ -2500,7 +2501,7 @@ export async function fitCarouselCopyWithFallback(params: {
   floorPx?: { headline?: number; body?: number }
   /**
    * ENG-2353 — when no whole clause of an English body fits, leave the body out and keep the headline, rather
-   * than end on half a sentence. A quotation and a body in any other language are never left out.
+   * than end on half a sentence. A quotation, and a body that does not read as English, are never left out.
    */
   leaveBodyOut?: boolean
   /** ENG-2353 — the deck's recorded language, when known: the whole-clause rules are English. */
@@ -2538,7 +2539,9 @@ export async function fitCarouselCopyWithFallback(params: {
         break
       }
     }
-    if (!fitted && name === 'body' && params.leaveBodyOut && copy.headline.trim() && isEnglishText(copy.body ?? '', { language: params.language }) && !holdsQuotation(copy.body)) {
+    // Emptying a body takes both: the recorded language may be wrong, and a few English words are not proof.
+    const english = isEnglishText(copy.body ?? '', { language: params.language }) && readsAsEnglish(copy.body ?? '')
+    if (!fitted && name === 'body' && params.leaveBodyOut && copy.headline.trim() && english && !holdsQuotation(copy.body)) {
       copy = { ...copy, body: '' }
       fallback.body = 'shortened'
       fitted = true
