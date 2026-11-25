@@ -495,6 +495,8 @@ export const HELD_REASONS = {
   coverWordsHardToRead: 'cover_words_hard_to_read',
   /** ENG-2036 — words on another painted slide, still so after its one repaint. */
   slideWordsHardToRead: 'slide_words_hard_to_read',
+  /** ENG-2376 — the logo sits on words of a slide's copy, and no clear place was found for it. */
+  logoOverWords: 'logo_over_words',
   /** ENG-2337 — a slide's words are in a script the template cannot draw. */
   slideScriptNotDrawn: 'slide_script_not_drawn',
   /**
@@ -600,6 +602,7 @@ export const PUBLISH_REVIEW_HOLDS = [
   HELD_REASONS.paintedPictureRepeated,
   HELD_REASONS.coverWordsHardToRead,
   HELD_REASONS.slideWordsHardToRead,
+  HELD_REASONS.logoOverWords,
   HELD_REASONS.slideScriptNotDrawn,
   HELD_REASONS.sourceVideoFrameNeedsCheck,
   HELD_REASONS.portraitNotEventPhoto,
