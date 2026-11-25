@@ -20,7 +20,7 @@
  * allowlisted review-only account cannot. The AI step is A47's cost (metered, never charged).
  *
  * ENG-2115: on a brand a customer created themselves, their own yes approves the voice (no account
- * manager needed; staff get a bell notice), and they get 5 free drafts a day (brand-voice-self-serve.ts).
+ * manager needed; staff get a bell notice), and they get 5 free drafts a day per brand (brand-voice-self-serve.ts).
  *
  * ENG-2131: a LIVE brand made in Mission Control has a full voice guide (often with writing limits staff
  * confirmed), so it is never redrafted from three answers. Staff edit the guide itself, the Brand screen's
@@ -421,6 +421,16 @@ async function guestBrandRefusal(service: SupabaseClient, publisherId: string, w
   return guest === 'unknown' ? { ok: false, text: RETRY, isError: true } : { ok: false, text: NOT_YOURS }
 }
 
+/** Whether the brand has a draft to approve. A failed read says no: it only leaves a hint out. */
+async function hasWaitingDraft(service: SupabaseClient, workspaceId: string, deps: BrandVoiceDeps): Promise<boolean> {
+  try {
+    const versions = await (deps.voiceVersions ?? readVoiceVersions)(service, workspaceId)
+    return versions !== null && versions !== 'error' && draftIsWaiting(versions)
+  } catch {
+    return false
+  }
+}
+
 export async function runBrandVoice(
   service: SupabaseClient,
   publisherId: string,
@@ -567,7 +577,7 @@ export async function runBrandVoice(
   if (selfServe) {
     const claimed = await (deps.claimDraft ?? claimFreeDraft)(service, workspace.id, publisherId)
     if (claimed === 'error') return { ok: false, text: RETRY, isError: true }
-    if (!claimed) return { ok: false, text: draftLimitText(name) }
+    if (!claimed) return { ok: false, text: draftLimitText(name, await hasWaitingDraft(service, workspace.id, deps)) }
   }
   // ENG-2152: the brand book is read for its text, after the free draft is claimed (every attempt counts,
   // so it is never a free page fetcher). It is never saved as the website and never changes the look.
