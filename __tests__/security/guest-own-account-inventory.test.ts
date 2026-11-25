@@ -171,6 +171,7 @@ const STAYS_BLOCKED: Record<string, Blocked> = {
   'lib/mission-control/batch-actions.ts': 'WORKSPACE',
   // automations run later, in a workspace
   'lib/automation/manage.ts': 'AUTOMATION',
+  'lib/automation/owner-may-run.ts': 'AUTOMATION',
   // posting and social accounts (a reviewed brand's accounts are reachable through them)
   'app/api/ai-videos/[id]/social/crop/route.ts': 'PUBLISHING',
   'app/api/ai-videos/[id]/social/route.ts': 'PUBLISHING',
