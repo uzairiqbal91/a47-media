@@ -11,6 +11,7 @@ Code, database schemas, and tests remain authoritative. Do not add a rule here w
 
 - Never query `brand_kits` directly. Use `resolvePersonalBrandKit` for reads and `getOrCreatePersonalBrandKitId` for writes in `src/lib/brand/personal-brand-kit.ts`; direct legacy `publisher_id` filtering breaks after workspace migration.
 - `news` RLS (ENG-340) enforces `source_type = 'editorial' OR publisher_id = auth.uid()` for authenticated reads. Keep the matching app-code `.or('source_type.eq.editorial,publisher_id.eq.${user.id}')` on user-facing queries as explicit product scope; service-role pipelines bypass RLS by design.
+- Only the service role adds or changes `api_keys` rows (ENG-2368, `20261125_03`): user roles keep SELECT and DELETE of their own and have no INSERT or UPDATE grant or policy. Make and revoke keys only through `/api/api-keys`, which refuses review-only people and sets the scopes itself.
 - Validate cursor timestamps and UUIDs before interpolation.
 - Every `credits` column is shipped to browsers through Supabase Realtime; never add sensitive columns. (ENG-619 moved live feed bumps off `content_outputs` onto `content_output_feed_signals`; do not re-add `content_outputs` to `supabase_realtime`.)
 - The writer reads the current saved editorial guideline, not the last approved version. Approval is a recorded milestone, not a switch; never restore an `is_approved` read filter.

@@ -33,6 +33,7 @@ ambiguity this file exists to prevent.
 | `PREPARED_20260825_rulebook_SA-CMA.sql` | ENG-404 U5 / KD24, Saudi Arabia · Capital Market Authority. Drafted; pending prod application AND Andre's approval |
 | `PREPARED_20260825_rulebook_SA-SAMA.sql` | ENG-404 U5 / KD24, Saudi Arabia · Saudi Central Bank. Drafted; pending prod application AND Andre's approval |
 | `ROLLBACK_20261125_01_media_rows_server_written.sql` | ENG-2374. Run only to undo `20261125_01_media_rows_server_written.sql`; it reopens the hole that migration closes |
+| `ROLLBACK_20261125_03_api_keys_server_written.sql` | ENG-2368. Run only to undo `20261125_03_api_keys_server_written.sql`; it reopens the hole that migration closes |
 
 `SG-MAS` is **blocked, not staged**: mas.gov.sg served a maintenance page on
 every URL and Singapore Statutes Online 403s automated fetches, and drafting a
