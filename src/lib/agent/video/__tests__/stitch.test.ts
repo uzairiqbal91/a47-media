@@ -112,7 +112,6 @@ describe('triggerStitch', () => {
     const { client, updates, metaWrites } = fakeClient({ aspectRatio: '9:16', visualStyle: 'cinematic' })
     const res = await triggerStitch({ serviceClient: client, ...BASE, sections: sections() })
     expect(res.triggered).toBe(true)
-    expect((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].redirect).toBe('error')
     // marked stitching before the POST
     expect(updates[0]).toMatchObject({ video_status: 'stitching' })
     // F4: the dispatch mints a job identity in the same reset that clears any stale heartbeat

@@ -223,8 +223,6 @@ export async function postStitchJob(params: {
     })))
     const res = await fetch(`${rawUrl.replace(/\/+$/, '')}/stitch`, {
       method: 'POST',
-      // The request carries our secret and signed links: it goes to the configured worker or nowhere.
-      redirect: 'error',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secret}` },
       body: JSON.stringify({
         contentOutputId: params.contentOutputId,
