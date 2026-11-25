@@ -206,7 +206,7 @@ function isBrandWord(
   )
 }
 
-function normalizeToken(value: string): string {
+export function normalizeToken(value: string): string {
   return value.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
 }
 

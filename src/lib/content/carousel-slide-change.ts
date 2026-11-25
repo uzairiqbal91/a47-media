@@ -48,6 +48,8 @@ export function deckClosesOnCallToAction(copy: Copy): boolean {
   const slides = slidesOf(copy)
   if (slides.length < 2) return false
   const meaning = copy.copy_meaning && typeof copy.copy_meaning === 'object' ? copy.copy_meaning as Record<string, unknown> : {}
+  // ENG-2330 — a product brand's deck that ends on a story slide, whatever layout its style closes on.
+  if (meaning.closing === 'story') return false
   return meaning.endCard === true || (roleOf(slides.at(-1)) === 'close_cta' && slides.length >= 3)
 }
 

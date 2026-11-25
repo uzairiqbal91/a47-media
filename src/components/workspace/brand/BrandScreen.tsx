@@ -9,6 +9,7 @@ import { BrandSources } from '@/components/workspace/BrandSources'
 import type { StyleSetGeneratorAccess } from './style-sets/GeneratorTiles'
 import { StylesBoard } from './style-sets/StylesBoard'
 import { WatermarkSection } from '@/components/workspace/brand/WatermarkSection'
+import { CarouselEndingSection } from '@/components/workspace/brand/CarouselEndingSection'
 import { BrandVoiceSection } from '@/components/workspace/brand/BrandVoiceSection'
 import { BrandClaimsSection } from '@/components/workspace/brand/BrandClaimsSection'
 import { VoiceScreen } from '@/components/workspace/brand/VoiceScreen'
@@ -268,6 +269,8 @@ function IdentityScreen({ data, canEdit }: { data: BrandBookData; canEdit: boole
       <div className="grid gap-4 lg:grid-cols-2">
         <BrandVoiceSection workspaceId={data.workspaceId} canEdit={canEdit} />
         <WatermarkSection workspaceId={data.workspaceId} canEdit={canEdit} />
+        {/* ENG-2330 — a product brand only (the tile reads that itself); every other brand sees nothing here. */}
+        <CarouselEndingSection workspaceId={data.workspaceId} canEdit={canEdit} />
       </div>
     </div>
   )

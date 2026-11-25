@@ -38,6 +38,12 @@ export interface CarouselCopyMeaningPolicy {
   /** The last slide is the brand end card (ENG-609). */
   endCard?: boolean
   /**
+   * ENG-2330 — a product brand's deck: its last slide is the closing product slide (`endCard`, with the product's name
+   * as its words), the follow card (`endCard`), or a story slide whatever layout the style closes on. Absent on every
+   * other brand's deck.
+   */
+  closing?: 'product' | 'follow' | 'story'
+  /**
    * The painter draws its own type (`ai_reference`): a slot may carry more words than its measured
    * box, set smaller. The layered path (`html_css`) opens a slot only where its box has room.
    */
@@ -1444,6 +1450,7 @@ export function serializeCarouselCopyMeaning(meaning: CarouselCopyMeaningPolicy)
     // ENG-890 follow-up — stored even when empty: a deck with none is not a deck stored before them.
     ...(meaning.sourceNames ? { sourceNames: cleanSourceNames(meaning.sourceNames) } : {}),
     ...(meaning.exactCopy === true ? { exactCopy: true } : {}),
+    ...(meaning.closing ? { closing: meaning.closing } : {}),
   }
 }
 
@@ -1489,7 +1496,9 @@ export function readCarouselCopyMeaning(
   // them from the article's sources (`carouselSourceNames`), which is where the deck pass read them.
   const sourceNames = Array.isArray(record.sourceNames) ? cleanSourceNames(record.sourceNames) : undefined
   const endCard = record.endCard === true && totalSlides >= 2
-  const closesOnCallToAction = typeof lastSlideSavedRole === 'string'
+  // ENG-2330 — a product brand's deck that ends on a story slide closes on no call to action, whatever its layout.
+  const closing = record.closing === 'product' || record.closing === 'follow' || record.closing === 'story' ? record.closing : undefined
+  const closesOnCallToAction = closing === 'story' ? false : typeof lastSlideSavedRole === 'string'
     ? endCard || (lastSlideSavedRole === 'close_cta' && totalSlides >= 3)
     : typeof record.closesOnCallToAction === 'boolean' ? record.closesOnCallToAction : undefined
   return {
@@ -1503,5 +1512,6 @@ export function readCarouselCopyMeaning(
     ...(closesOnCallToAction === undefined ? {} : { closesOnCallToAction }),
     ...(sourceNames ? { sourceNames } : {}),
     ...(record.exactCopy === true ? { exactCopy: true } : {}),
+    ...(closing ? { closing } : {}),
   }
 }

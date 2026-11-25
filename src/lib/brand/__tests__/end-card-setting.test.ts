@@ -30,6 +30,14 @@ describe('ENG-997 — the follow slide setting', () => {
     await expect(loadBrandEndCardSetting(client, 'ws-1')).resolves.toEqual({ always: false, handle: null })
   })
 
+  it('ENG-2330 — a product brand also says how its carousels end; another brand never does', async () => {
+    const read = (origin: string, kit: Record<string, unknown>) => loadBrandEndCardSetting(clientReturning({ data: { origin, brand_kits: kit }, error: null }), 'ws-1')
+    await expect(read('chat', { always_end_card: false, video_config: {} })).resolves.toEqual({ always: false, handle: null, ending: 'product' })
+    await expect(read('chat', { always_end_card: true, video_config: { carouselEnding: 'last_point' } })).resolves.toMatchObject({ always: true, ending: 'follow' })
+    await expect(read('chat', { video_config: { carouselEnding: 'last_point', carouselEndingLine: 'Baked today' } })).resolves.toEqual({ always: false, handle: null, ending: 'last_point', endingLine: 'Baked today' })
+    await expect(read('mission_control', { always_end_card: false, video_config: { carouselEnding: 'product' } })).resolves.toEqual({ always: false, handle: null })
+  })
+
   it('parses a handle: @ dropped, empty is none, anything else refused', () => {
     expect(parseEndCardHandle(' @a47.news ')).toBe('a47.news')
     expect(parseEndCardHandle('')).toBeNull()

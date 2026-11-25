@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mockGetUser = vi.fn()
 const mockResolveActor = vi.fn()
@@ -12,6 +12,8 @@ let lastUpdate: Record<string, unknown> | null = null
 let storedVideoConfig: Record<string, unknown> = {}
 /** Injects a failure into the stored-kit read the preservation rule depends on. */
 let storedReadError: { message: string } | null = null
+/** ENG-2330 — `client_workspaces.origin`: 'chat' is a product brand. */
+let origin: string | undefined
 
 function makeQuery(table: string) {
   const q: Record<string, unknown> = {}
@@ -28,6 +30,7 @@ function makeQuery(table: string) {
     // A system stock voice: `created_by IS NULL`, so any actor may configure it.
     if (table === 'video_voices') { voiceLookups.push(table); return { data: { slug: 'liam' }, error: null } }
     if (table === 'voice_samples') { voiceLookups.push(table); return { data: { slug: 'liam' }, error: null } }
+    if (table === 'client_workspaces') return { data: { origin }, error: null }
     if (table === 'brand_kits') return { data: storedReadError ? null : { video_config: storedVideoConfig }, error: storedReadError }
     return { data: null, error: null }
   }
@@ -464,6 +467,59 @@ describe('the follow slide setting', () => {
     await POST(send({ logo_placement: null }), context)
     expect(lastUpdate).not.toHaveProperty('always_end_card')
     expect(lastUpdate).not.toHaveProperty('end_card_handle')
+  })
+})
+
+/** ENG-2330 — how a product brand's carousels end: the follow card is the follow switch, the rest is kept with the voice's settings. */
+describe('how a carousel ends', () => {
+  const send = (body: unknown) => ({ json: async () => body }) as never
+  beforeEach(() => { origin = 'chat'; storedVideoConfig = { voiceSlug: 'liam', voiceSource: 'voice_samples' } })
+  afterEach(() => { origin = undefined })
+
+  it('stores a choice and turns the follow switch off; the voice is kept', async () => {
+    const res = await POST(send({ carousel_ending: 'last_point' }), context)
+    expect(res.status).toBe(200)
+    expect(lastUpdate).toMatchObject({ always_end_card: false, video_config: { voiceSlug: 'liam', carouselEnding: 'last_point' } })
+  })
+
+  it('the follow card is the follow switch', async () => {
+    storedVideoConfig = { carouselEnding: 'product', carouselEndingLine: 'Baked today' }
+    await POST(send({ carousel_ending: 'follow' }), context)
+    expect(lastUpdate).toMatchObject({ always_end_card: true, video_config: { carouselEndingLine: 'Baked today' } })
+    expect((lastUpdate!.video_config as Record<string, unknown>).carouselEnding).toBeUndefined()
+  })
+
+  it('saves and clears the line, and refuses a link or one too long', async () => {
+    await POST(send({ carousel_ending_line: '  Baked  fresh every morning ' }), context)
+    expect(lastUpdate).toMatchObject({ video_config: { carouselEndingLine: 'Baked fresh every morning' } })
+    expect(lastUpdate).not.toHaveProperty('always_end_card')
+    lastUpdate = null
+    expect((await POST(send({ carousel_ending_line: 'See https://x.example' }), context)).status).toBe(400)
+    expect((await POST(send({ carousel_ending_line: 'x'.repeat(61) }), context)).status).toBe(400)
+    expect(lastUpdate).toBeNull()
+  })
+
+  it.each([['sideways'], [true], [{}]])('refuses %o without writing', async (value) => {
+    expect((await POST(send({ carousel_ending: value }), context)).status).toBe(400)
+    expect(lastUpdate).toBeNull()
+  })
+
+  it('refuses it beside the switch, for a brand that is no product brand, and from a review-only guest', async () => {
+    expect((await POST(send({ carousel_ending: 'product', always_end_card: true }), context)).status).toBe(400)
+    origin = 'mission_control'
+    expect((await POST(send({ carousel_ending: 'product' }), context)).status).toBe(400)
+    origin = 'chat'
+    actorStaff = false
+    actorAllowlisted = [{ workspace_id: 'workspace-1' }]
+    expect((await POST(send({ carousel_ending: 'product' }), context)).status).toBe(403)
+    expect(lastUpdate).toBeNull()
+  })
+
+  it('another control\'s save never moves it', async () => {
+    storedVideoConfig = { carouselEnding: 'last_point', carouselEndingLine: 'Baked today' }
+    await POST(send({ video_config: { carouselEnding: 'product', aspectRatio: '1:1' } }), context)
+    expect(lastUpdate!.video_config).toMatchObject({ carouselEnding: 'last_point', carouselEndingLine: 'Baked today' })
+    expect(lastUpdate).not.toHaveProperty('always_end_card')
   })
 })
 

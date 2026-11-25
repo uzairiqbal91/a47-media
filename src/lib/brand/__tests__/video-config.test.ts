@@ -16,6 +16,8 @@ describe('resolveVideoConfig', () => {
       aspectRatio: '16:9',
       preferredModel: 'seedance-2-0',
       qualityTier: '1080p',
+      carouselEnding: 'last_point',
+      carouselEndingLine: 'Baked fresh every morning',
     }
     expect(resolveVideoConfig(raw)).toEqual<VideoConfig>({
       voiceSource: 'voice_samples',
@@ -24,7 +26,15 @@ describe('resolveVideoConfig', () => {
       aspectRatio: '16:9',
       preferredModel: 'seedance-2-0',
       qualityTier: '1080p',
+      carouselEnding: 'last_point',
+      carouselEndingLine: 'Baked fresh every morning',
     })
+  })
+
+  it('ENG-2330 — the carousel ending survives every read-then-write of these settings; the follow card is never stored here', () => {
+    expect(serializeVideoConfig(resolveVideoConfig({ carouselEnding: 'product', carouselEndingLine: 'Baked today' }))).toEqual({ carouselEnding: 'product', carouselEndingLine: 'Baked today' })
+    expect(resolveVideoConfig({ carouselEnding: 'follow', carouselEndingLine: 'https://x.example' })).toEqual(defaultVideoConfig())
+    expect(serializeVideoConfig(defaultVideoConfig())).toEqual({})
   })
 
   it('edge: empty object → native defaults, aspect 9:16, no style', () => {

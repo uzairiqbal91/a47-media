@@ -20,9 +20,17 @@ import { parseBrandColorOverrides } from '@/lib/brand/brand-color-overrides'
 import { parseLogoPlacement } from '@/lib/brand/logo-placement'
 import { parseBrandKitClaims } from '@/lib/brand/brand-kit-claims'
 import { parseEndCardHandle } from '@/lib/brand/end-card-setting'
+import { carouselEndingOf, isCarouselEnding, parseCarouselEndingLine, type CarouselEnding } from '@/lib/brand/carousel-ending-setting'
+import { isProductBrandOrigin, readIsProductBrand } from '@/lib/clients/product-brand-rules'
 import { parseAdMusic } from '@/lib/ads/ad-music'
 
 export const maxDuration = 30
+
+/** ENG-2330 — how this product brand's carousels end, as the Brand Setup control shows it. */
+function carouselEndingView(kit: { always_end_card?: unknown; video_config?: unknown } | null): { ending: CarouselEnding; line: string | null } {
+  const { carouselEnding, carouselEndingLine } = resolveVideoConfig(kit?.video_config)
+  return { ending: carouselEndingOf({ always: kit?.always_end_card === true, chosen: carouselEnding }), line: carouselEndingLine }
+}
 
 export async function GET(
   _request: NextRequest,
@@ -43,12 +51,14 @@ export async function GET(
 
     const { data: workspace } = await client
       .from('client_workspaces')
-      .select('brand_kit_id')
+      .select('brand_kit_id, origin')
       .eq('id', workspaceId)
       .single()
+    // ENG-2330 — a product brand only; null for every other brand, whose screen shows no such choice.
+    const productBrand = isProductBrandOrigin((workspace as { origin?: unknown } | null)?.origin)
 
     if (!workspace?.brand_kit_id) {
-      return NextResponse.json({ success: true, brandKit: null })
+      return NextResponse.json({ success: true, brandKit: null, carouselEnding: productBrand ? carouselEndingView(null) : null })
     }
 
     const { data: brandKit, error } = await client
@@ -69,6 +79,7 @@ export async function GET(
         colors: brandKit.colors || DEFAULT_BRAND_COLORS,
         templates: brandKit.templates || [],
       },
+      carouselEnding: productBrand ? carouselEndingView(brandKit) : null,
     })
   } catch (error: unknown) {
     if (error instanceof Error && error.message.includes('Not workspace owner')) {
@@ -182,6 +193,33 @@ export async function POST(
         return NextResponse.json({ error: (error as Error).message }, { status: 400 })
       }
     }
+
+    // ENG-2330 — how a product brand's carousels end. Same permission as the follow switch above. The follow card IS
+    // that switch, so the two are never sent together; a value that is not one of the three is refused, never coerced.
+    const endingProvided = Object.prototype.hasOwnProperty.call(body, 'carousel_ending')
+    const endingLineProvided = Object.prototype.hasOwnProperty.call(body, 'carousel_ending_line')
+    const ending = endingProvided ? (body as { carousel_ending?: unknown }).carousel_ending ?? null : null
+    let endingLine: string | null = null
+    if (endingProvided && alwaysEndCardProvided) {
+      return NextResponse.json({ error: 'Send carousel_ending or always_end_card, not both' }, { status: 400 })
+    }
+    if (endingProvided && ending !== null && !isCarouselEnding(ending)) {
+      return NextResponse.json({ error: 'carousel_ending must be "product", "last_point", "follow" or null' }, { status: 400 })
+    }
+    if (endingLineProvided) {
+      try {
+        endingLine = parseCarouselEndingLine((body as { carousel_ending_line?: unknown }).carousel_ending_line)
+      } catch (error) {
+        return NextResponse.json({ error: (error as Error).message }, { status: 400 })
+      }
+    }
+    if (endingProvided || endingLineProvided) {
+      const productBrand = await readIsProductBrand(client, workspaceId)
+      if (productBrand === null) return NextResponse.json({ error: 'Could not read this brand. Try again.' }, { status: 500 })
+      if (!productBrand) return NextResponse.json({ error: 'Only a product brand chooses how its carousels end' }, { status: 400 })
+    }
+    const followSwitchProvided = alwaysEndCardProvided || endingProvided
+    const followSwitchStored = endingProvided ? ending === 'follow' : alwaysEndCardStored
 
     // ENG-2227 — the brand's ad music line. Text or null; an absent field leaves it unchanged.
     const adMusicProvided = Object.prototype.hasOwnProperty.call(body, 'ad_music')
@@ -372,7 +410,7 @@ export async function POST(
      * This runs even when the request carried no `video_config`, because linking a clone or
      * clearing the voice has to be persisted somewhere, and that somewhere is this column.
      */
-    const needsVoiceWrite = videoConfigProvided || linkingClone || narrationVoiceProvided
+    const needsVoiceWrite = videoConfigProvided || linkingClone || narrationVoiceProvided || endingProvided || endingLineProvided
     if (needsVoiceWrite) {
       const storedRead = brandKitId
         ? await client.from('brand_kits').select('video_config').eq('id', brandKitId).maybeSingle()
@@ -408,7 +446,13 @@ export async function POST(
             : { voiceSlug: null, voiceSource: LEGACY_VOICE_SOURCE }
           : { voiceSlug: stored.voiceSlug, voiceSource: stored.voiceSource }
 
-      const next = serializeVideoConfig({ ...base, ...voice })
+      // ENG-2330 — like the voice, the carousel ending moves only through its own fields; a stale echo never moves it.
+      const carousel: Pick<VideoConfig, 'carouselEnding' | 'carouselEndingLine'> = {
+        carouselEnding: endingProvided ? (ending === 'product' || ending === 'last_point' ? ending : null) : stored.carouselEnding,
+        carouselEndingLine: endingLineProvided ? endingLine : stored.carouselEndingLine,
+      }
+
+      const next = serializeVideoConfig({ ...base, ...voice, ...carousel })
       // Include the column only when the request sent one or the value actually differs. This does
       // not save an `updated_at` write — that is set on every UPDATE regardless — it just avoids
       // rewriting a column with a byte-identical value.
@@ -463,7 +507,7 @@ export async function POST(
           ...(clonedVoiceIdProvided && { cloned_voice_id: clonedVoiceIdStored }),
           ...(brandClaimsProvided && { brand_claims: brandClaimsStored }),
           ...(alwaysCheckedProvided && { brand_claims_always_checked: alwaysCheckedStored }),
-          ...(alwaysEndCardProvided && { always_end_card: alwaysEndCardStored }),
+          ...(followSwitchProvided && { always_end_card: followSwitchStored }),
           ...(endCardHandleProvided && { end_card_handle: endCardHandleStored }),
           ...(adMusicProvided && { ad_music: adMusicStored }),
           updated_at: new Date().toISOString(),
@@ -503,7 +547,7 @@ export async function POST(
           ...(clonedVoiceIdProvided && { cloned_voice_id: clonedVoiceIdStored }),
           ...(brandClaimsProvided && { brand_claims: brandClaimsStored }),
           ...(alwaysCheckedProvided && { brand_claims_always_checked: alwaysCheckedStored }),
-          ...(alwaysEndCardProvided && { always_end_card: alwaysEndCardStored }),
+          ...(followSwitchProvided && { always_end_card: followSwitchStored }),
           ...(endCardHandleProvided && { end_card_handle: endCardHandleStored }),
           ...(adMusicProvided && { ad_music: adMusicStored }),
         })
@@ -530,6 +574,7 @@ export async function POST(
         colors: result.colors || DEFAULT_BRAND_COLORS,
         templates: result.templates || [],
       },
+      ...(endingProvided || endingLineProvided ? { carouselEnding: carouselEndingView(result) } : {}),
     })
   } catch (error: unknown) {
     if (error instanceof Error && error.message.includes('Not workspace owner')) {

@@ -104,6 +104,8 @@ import {
   type CarouselCopyMeaningPolicy,
 } from '@/lib/content/carousel-copy-meaning'
 import { brandEndCardAsked, brandEndCardCopy, readsAsEndCard } from '@/lib/content/carousel-end-card'
+import { endsOnCard, ENDING_AS_ASKED_WRITER_RULE, planProductDeck, productCloseCopy, productCloseWriterRule, resolveDeckEnding, type ProductDeckPlan } from '@/lib/content/carousel-ending'
+import { brandHasSavedPhoto } from '@/lib/content/brand-product-pictures'
 import { loadBrandEndCardSetting, NO_BRAND_END_CARD_SETTING, type BrandEndCardSetting } from '@/lib/brand/end-card-setting'
 import { buildCarouselVoiceBlock } from '@/lib/lens/carousel-voice-block'
 import { derivePipelineContentClass, hasNonSocialSource } from '@/lib/content/content-class'
@@ -326,6 +328,12 @@ function carouselOperatorBlock(
   })
 }
 
+/** ENG-2330 — what a product brand's deck stores of its ending: the product, the follow card, or neither. */
+function closingOf(deck: ProductDeckPlan, endCard: boolean): 'product' | 'follow' | 'story' {
+  if (!endCard) return 'story'
+  return deck.ending.kind === 'follow' ? 'follow' : 'product'
+}
+
 /** ENG-974 — the writer's slides are the deck asked for (a missing brand end card is supplied, ENG-609). */
 function writerSlideCountFits(received: number, expected: number, endCard: boolean): boolean {
   return received === expected || (endCard && received === expected - 1)
@@ -373,13 +381,52 @@ function brandEndCardSettingForDeck(
   intent: ReturnType<typeof readFormatIntent>,
   ownCopySlides: number | null,
 ): BrandEndCardSetting {
-  if (!setting.always) return setting
+  // ENG-2330 — a product brand's ending is decided whole in `productDeckFor`.
+  if (!setting.always || setting.ending) return setting
+  return hasOneStorySlide(news, intent, ownCopySlides) ? { ...NO_BRAND_END_CARD_SETTING, handle: setting.handle } : setting
+}
+
+/** ENG-997 review round 1 — the deck is one slide of the operator's own copy. */
+function hasOneStorySlide(
+  news: { source_type?: string | null; article_detail_json?: unknown } | null | undefined,
+  intent: ReturnType<typeof readFormatIntent>,
+  ownCopySlides: number | null,
+): boolean {
   const own = readOwnCopyArticle(news)
   const draftCap = ownCopySlides === null && own?.draft && !own.exact && typeof intent?.slides !== 'number'
     ? ownCopyDraftSlideCap(own.draft)
     : null
   const storySlides = ownCopySlides ?? draftCap
-  return storySlides !== null && storySlides < 2 ? { ...NO_BRAND_END_CARD_SETTING, handle: setting.handle } : setting
+  return storySlides !== null && storySlides < 2
+}
+
+/**
+ * ENG-2330 — a product brand's deck: how it ends and how many slides it has, decided once for the storyboard and the
+ * writer. Null for every other brand (and an exact-copy deck, whose slides are the operator's): nothing changes there.
+ */
+async function productDeckFor(
+  client: SupabaseClient,
+  run: { client_workspace_id?: string | null; metadata?: unknown },
+  params: {
+    setting: BrandEndCardSetting
+    news: { source_type?: string | null; article_detail_json?: unknown } | null | undefined
+    intent: ReturnType<typeof readFormatIntent>
+    operatorCopy: string | undefined
+    ownCopySlides: number | null
+    exact: boolean
+  },
+): Promise<ProductDeckPlan | null> {
+  const { setting, news, intent, ownCopySlides } = params
+  if (!setting.ending || !run.client_workspace_id || params.exact) return null
+  const brief = readOperatorBrief(run.metadata).brief ?? null
+  const ending = resolveDeckEnding({
+    setting,
+    intent,
+    brief,
+    hasSavedPhoto: await brandHasSavedPhoto(client, run.client_workspace_id),
+    oneStorySlide: hasOneStorySlide(news, intent, ownCopySlides),
+  })
+  return ending ? planProductDeck({ ending, intent, brief, operatorCopy: params.operatorCopy ?? null, ownCopySlides }) : null
 }
 
 /**
@@ -1042,7 +1089,11 @@ async function generateStoryboardForRunInScope(
   const storyboardEndCardSetting = storyboardForCarousel
     ? brandEndCardSettingForDeck(await loadBrandEndCardSetting(client, run.client_workspace_id), article, storyboardIntent, storyboardOwnCopySlides)
     : null
-  const storyboardEndCard = brandEndCardAsked(storyboardIntent, storyboardEndCardSetting) && !storyboardExactDeck
+  // ENG-2330 — a product brand's own ending and count; null for every other brand.
+  const storyboardProductDeck = storyboardForCarousel && storyboardEndCardSetting
+    ? await productDeckFor(client, run, { setting: storyboardEndCardSetting, news: article, intent: storyboardIntent, operatorCopy: operatorCopyFor(article, storyboardIntent), ownCopySlides: storyboardOwnCopySlides, exact: Boolean(storyboardExactDeck) })
+    : null
+  const storyboardEndCard = (storyboardProductDeck ? endsOnCard(storyboardProductDeck.ending) : brandEndCardAsked(storyboardIntent, storyboardEndCardSetting)) && !storyboardExactDeck
   // ENG-918 — a draft that states no count is planned at most at the slides it can fill, as the
   // writer's deck is: stated only where it lowers the default (review round 1 — else the storyboard
   // could plan more slides than the writer is asked for), with the style's closer on top.
@@ -1051,13 +1102,13 @@ async function generateStoryboardForRunInScope(
     : null
   const storyboardDraftSlides = storyboardDraftLimit === null
     ? null
-    : storyboardDraftLimit + (!storyboardEndCard && await styleClosesOnCallToAction(run, client, storyboardDraftLimit + 1) ? 1 : 0)
+    : storyboardDraftLimit + (!storyboardEndCard && !storyboardProductDeck && await styleClosesOnCallToAction(run, client, storyboardDraftLimit + 1) ? 1 : 0)
   const storyboardSlides = storyboardOwnCopySlides
-    ? storyboardOwnCopySlides + (storyboardEndCard ? 1 : 0)
+    ? storyboardProductDeck?.ownCopySlides ?? storyboardOwnCopySlides + (storyboardEndCard ? 1 : 0)
     : storyboardDraftSlides !== null && storyboardDraftSlides < (CAROUSEL_SLIDE_COUNTS[format.spec_name] ?? 7)
       ? storyboardDraftSlides
-      : storyboardIntent?.slides
-  const storyboardStyleCloser = storyboardForCarousel && storyboardSlides && !storyboardEndCard && !storyboardExactDeck
+      : storyboardProductDeck?.slides ?? storyboardIntent?.slides
+  const storyboardStyleCloser = storyboardForCarousel && storyboardSlides && !storyboardEndCard && !storyboardExactDeck && !storyboardProductDeck
     ? await styleClosesOnCallToAction(run, client, storyboardSlides)
     : false
   const intentLength = storyboardIntent
@@ -1070,7 +1121,7 @@ async function generateStoryboardForRunInScope(
         // ENG-609 — the end card is not a story slide, so the storyboard plans one section fewer.
         storyboardSlides
           ? storyboardEndCard && storyboardSlides >= 2
-            ? `${storyboardSlides} slides: ${storyboardSlides - 1} story slide(s) + the brand end card (no facts on it)`
+            ? `${storyboardSlides} slides: ${storyboardSlides - 1} story slide(s) + ${storyboardProductDeck?.ending.kind === 'product' ? 'the closing product slide (the product\'s name only, no facts on it)' : 'the brand end card (no facts on it)'}`
             : storyboardStyleCloser
               ? `${storyboardSlides} slides: ${storyboardSlides - 1} story slide(s) + the style's call-to-action closer (a follow / save / share line, no facts on it)`
               : `${storyboardSlides} slides`
@@ -1872,9 +1923,12 @@ async function generateContentForRunInScope(
     // ENG-997 — the brand's "End every carousel with a follow slide" switch, read from its own kit:
     // every brandEndCardAsked below sees it, chat and scheduled runs alike.
     const endCardSetting = brandEndCardSettingForDeck(await loadBrandEndCardSetting(client, run.client_workspace_id), news, intent, ownCopySlides)
+    // ENG-2330 — a product brand's own ending and count; null for every other brand, whose rule is unchanged.
+    const productDeck = await productDeckFor(client, run, { setting: endCardSetting, news, intent, operatorCopy, ownCopySlides, exact: Boolean(exactDeck) })
+    const endCardAsked = productDeck ? endsOnCard(productDeck.ending) : brandEndCardAsked(intent, endCardSetting)
     const requestedSlideCount = ownCopySlides
-      ? ownCopySlides + (brandEndCardAsked(intent, endCardSetting) && !exactDeck ? 1 : 0)
-      : clampSlideCount(intent?.slides ?? CAROUSEL_SLIDE_COUNTS[format.spec_name] ?? 7)
+      ? productDeck?.ownCopySlides ?? ownCopySlides + (endCardAsked && !exactDeck ? 1 : 0)
+      : clampSlideCount(productDeck?.slides ?? intent?.slides ?? CAROUSEL_SLIDE_COUNTS[format.spec_name] ?? 7)
     const carouselBrand = await identityForPieceStyle(
       client,
       run.client_workspace_id,
@@ -1909,7 +1963,7 @@ async function generateContentForRunInScope(
      * is told the last slide carries no facts, and the persisted `copy_policy.archetype_role` is
      * what the renderer and the settlement gate read back.
      */
-    let endCard = brandEndCardAsked(intent, endCardSetting) && slideCount >= 2 && !exactDeck
+    let endCard = endCardAsked && slideCount >= 2 && !exactDeck
     const brandStyleProfile = await resolveCarouselStyleProfile(carouselBrand, client)
     /**
      * ENG-515 (2a) — an attachment sets the selected references aside for COPY too.
@@ -1935,13 +1989,13 @@ async function generateContentForRunInScope(
     // style that closes on its own call to action gets that slide on top (review round 1).
     const draftSlideLimit = ownCopyDraftSlideLimit(news, intent, endCard)
     if (draftSlideLimit !== null) {
-      const limit = draftSlideLimit + (!endCard && deckClosesOnCallToAction(styleProfile, { totalSlides: draftSlideLimit + 1, endCard: false }) ? 1 : 0)
+      const limit = draftSlideLimit + (!endCard && !productDeck && deckClosesOnCallToAction(styleProfile, { totalSlides: draftSlideLimit + 1, endCard: false }) ? 1 : 0)
       if (slideCount > limit) {
         const sized = resolveCarouselStyleContract({ ...styleContractInput, requestedSlideCount: limit, requestedSlideCountSource: 'operator_request' })
         const notice = `The copy has words for ${draftSlideLimit} slide(s), so the deck has ${sized.slideCount}, not the ${slideCount} the style or format would give.`
         styleContract = { ...sized, warning: (sized.warning ? `${notice} ${sized.warning}` : notice).slice(0, 1_000) }
         slideCount = styleContract.slideCount
-        endCard = brandEndCardAsked(intent, endCardSetting) && slideCount >= 2 && !exactDeck
+        endCard = endCardAsked && slideCount >= 2 && !exactDeck
       }
     }
     // ENG-890 — what the copy must MEAN, whatever the style set's boxes allow (RC1), and what it
@@ -1951,7 +2005,7 @@ async function generateContentForRunInScope(
     const carouselPainted = (intent?.carouselRenderMethod ?? DEFAULT_CAROUSEL_RENDER_METHOD) === 'ai_reference'
     // PR #1254 review, round 2 findings 11 and 15 — how the deck ends, decided ONCE here and stored with
     // the policy: the contracts, the beats, the writer's rules and every copy check read this.
-    let closesOnCallToAction = !exactDeck && deckClosesOnCallToAction(styleProfile, { totalSlides: slideCount, endCard })
+    let closesOnCallToAction = !exactDeck && (productDeck ? endCard : deckClosesOnCallToAction(styleProfile, { totalSlides: slideCount, endCard }))
     const carouselDeckTopicTexts = ownCopyArticle
       ? []
       : carouselTopicTexts(
@@ -1962,6 +2016,8 @@ async function generateContentForRunInScope(
       totalSlides: slideCount,
       endCard,
       closesOnCallToAction,
+      // ENG-2330 — a product brand's deck only.
+      ...(productDeck ? { closing: closingOf(productDeck, endCard) } : {}),
       painted: carouselPainted,
       ...(operatorBrief.plannedHeadline ? { plannedHeadline: operatorBrief.plannedHeadline } : {}),
       // ENG-890 review, finding 1 — the research query only, never the article title a good
@@ -2106,13 +2162,17 @@ ${carouselFormatGuidance}${carouselVoiceBlock ? `${carouselVoiceBlock}\n\n` : ''
 ${generationCopyContractPrompt}
 
 Rules:
-- EXACTLY ${slideCount} slide(s). Slide 1 is the hook. ${endCard
+- EXACTLY ${slideCount} slide(s). Slide 1 is the hook. ${endCard && copyMeaning.closing === 'product'
+  ? productCloseWriterRule(slideCount)
+  : endCard
   ? `Slide ${slideCount} is the BRAND END CARD: its headline is exactly "Follow <this client's name, as its readers know it> for more" (the client's own short name, never the article's outlet), written in the deck's language, and its highlight_phrase, eyebrow, body and secondary_body are empty strings. NO facts, numbers, names or claims from the story. Slide ${slideCount - 1} is therefore the LAST story slide and must complete the story on its own: its own new fact, then its takeaway — a short sentence that says in words what it means for the reader. Never a bare figure, never a recap of what earlier slides said.`
   : closesOnCallToAction
     // PR #1254 review, finding 9 — one story, one ending: the style's CTA closer carries none of it.
     ? `Slide ${slideCount} is the style's call-to-action closer: a short follow / save / share line, and NO facts, numbers, names or claims from the story. Slide ${slideCount - 1} is therefore the LAST story slide and must complete the story on its own: its own new fact, then its takeaway — a short sentence that says in words what it means for the reader. Never a bare figure, never a recap of what earlier slides said.`
     // PR #1254 review, round 3 finding 9 — the final story slide lands the story: a call to action never
     // replaces its takeaway (only a genuine closer slide, above, is one).
+    : productDeck?.ending.kind === 'as_asked' && slideCount >= 2
+    ? ENDING_AS_ASKED_WRITER_RULE
     : 'The final slide completes the story with its own new fact and ends on its takeaway — a short sentence that says in words what it means for the reader, never a bare figure, never a recap of earlier slides and never a call to action.'}
 ${selectedStyleRule}
 - Every slide is written in the publisher's voice (VOICE FOR SLIDE COPY above). Bodies are plain and factual. No markdown, no emojis in headlines.
@@ -2122,7 +2182,7 @@ ${selectedStyleRule}
 ${storySlideWordsRule ? `${storySlideWordsRule}\n` : ''}- Never spend a slide or a sentence on what the sources do not say ("the report does not establish…", "the account provides no figures…", "<outlet> gives no dates…", "it remains unclear…", "not a forecast"), or on your own hedge about the numbers ("X is not quantified", "capacity is not actual output", "cannot establish", "read X alongside Y, not as Z"). Leave unknowns out: every slide states something the article says. The cover says what happened — never "…, but X is not known".
 - If the article covers less than the request asks (one trading partner instead of the total, one month, one company), tell the story the article DOES cover and name its real scope on the cover ("Saudi–UAE trade", never "UAE trade"). Say once, plainly, in the caption what the figures cover; never spend a slide on it. Never call the sources "supplied" or "provided".
 - Quotation marks mean "these are their exact words". Use them ONLY around words that the article or the storyboard quotes from a source, copied exactly — you may end a quote early, but never change, add or drop a word inside it — and name who said them on the same slide (e.g. — Gary Ting). From a video, only its verbatim quotes are quotable, never its summary. Never put a summary, a paraphrase or your own wording in quotation marks; write that as plain reported speech.
-- eyebrow is OPTIONAL and usually empty. Write one only when a short signpost genuinely helps the reader place the slide in the story — an explainer's "Myth two", a long deck's "The evidence" — and never as a routine. A short news deck may have none. 1-${CAROUSEL_EYEBROW_MAX_WORDS} words, ${eyebrowLanguageRule}. NEVER a fact: no numbers or digits (write "Myth two", not "Myth 2"), no names, dates or claims. Always an empty string on slide 1${endCard ? ` and on the brand end card (slide ${slideCount})` : ''}. Never the same eyebrow on two slides.
+- eyebrow is OPTIONAL and usually empty. Write one only when a short signpost genuinely helps the reader place the slide in the story — an explainer's "Myth two", a long deck's "The evidence" — and never as a routine. A short news deck may have none. 1-${CAROUSEL_EYEBROW_MAX_WORDS} words, ${eyebrowLanguageRule}. NEVER a fact: no numbers or digits (write "Myth two", not "Myth 2"), no names, dates or claims. Always an empty string on slide 1${endCard ? ` and on the ${copyMeaning.closing === 'product' ? 'closing product slide' : 'brand end card'} (slide ${slideCount})` : ''}. Never the same eyebrow on two slides.
 - Every highlight_phrase must occur verbatim inside its headline and identify the new story's key entity, outcome, statistic, or action. Never choose filler and never reuse highlighted words from the style reference.
 - Follow every position's required, optional, and forbidden slots and word limits exactly.${layeredHardCapsRule}${coverHeadlineRule ? `\n${coverHeadlineRule}` : ''}
 - Every body whose text mode is complete_prose must end as complete prose. Never truncate a claim or end on a dangling word such as "of", "to", "and", "with", or "for".
@@ -2224,8 +2284,16 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
       english: isEnglishDeck({ language: recordedLanguage ?? undefined }),
       handle: endCardSetting.handle,
     }
+    // ENG-2330 — the closing card's words: the product's name, or the follow line.
+    const closingCardCopy = (written: Record<string, unknown>) => (copyMeaning.closing === 'product'
+      ? productCloseCopy(written, {
+          brandNames: brandClaimContext.names,
+          evidence: [operatorBrief.brief, intent?.description, intent?.instructions, operatorCopy, news?.title, news?.deep_research_article, news?.summary].filter(Boolean).join('\n'),
+          line: endCardSetting.endingLine ?? null,
+        })
+      : brandEndCardCopy(written, endCardCopyOptions))
     if (endCard && parsed.slides.length === slideCount - 1) {
-      parsed.slides.push(brandEndCardCopy({}, endCardCopyOptions))
+      parsed.slides.push(closingCardCopy({}))
     }
     if (parsed.slides.length !== slideCount) {
       if (!operatorCopy || parsed.slides.length < 1) {
@@ -2245,9 +2313,9 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
       slideCount = reshaped.slideCount
       // ENG-995 review, round 1 — kept only where the writer's last slide IS its end card: an extra story
       // slide of the operator's copy is never swapped for the follow line.
-      endCard = endCard && parsed.slides.length > expected && readsAsEndCard(parsed.slides[parsed.slides.length - 1] as Record<string, unknown>, endCardCopyOptions)
-      closesOnCallToAction = !exactDeck && deckClosesOnCallToAction(styleProfile, { totalSlides: slideCount, endCard })
-      copyMeaning = { ...copyMeaning, totalSlides: slideCount, endCard, closesOnCallToAction }
+      endCard = endCard && parsed.slides.length > expected && readsAsEndCard(parsed.slides[parsed.slides.length - 1] as Record<string, unknown>, copyMeaning.closing === 'product' ? { ...endCardCopyOptions, english: false } : endCardCopyOptions)
+      closesOnCallToAction = !exactDeck && (productDeck ? endCard : deckClosesOnCallToAction(styleProfile, { totalSlides: slideCount, endCard }))
+      copyMeaning = { ...copyMeaning, totalSlides: slideCount, endCard, closesOnCallToAction, ...(productDeck ? { closing: closingOf(productDeck, endCard) } : {}) }
       storyboardBeats = extractStoryBeats(storyboard, closesOnCallToAction ? slideCount - 1 : slideCount, { reservedLastSlide: closesOnCallToAction })
       const notice = `The copy was planned as ${expected} slide(s); the writer made ${parsed.slides.length} of it, and ${slideCount} were kept. Check that no slide of the copy was merged or dropped.`
       styleContract = {
@@ -2263,7 +2331,7 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
     // returned: a question plus a follow line was painted twice into a two-card Ending (prod dca6e9d0).
     if (endCard) {
       const last = parsed.slides[slideCount - 1] as Record<string, unknown>
-      parsed.slides[slideCount - 1] = { ...last, ...brandEndCardCopy(last, endCardCopyOptions) }
+      parsed.slides[slideCount - 1] = { ...last, ...closingCardCopy(last) }
     }
 
     // ENG-975 (review round 1) — asked for exactly, but the copy lays out no slides it can be split into

@@ -623,6 +623,11 @@ function hasClosingIntent(slide: Pick<CarouselRenderSlide, 'headline' | 'body'>)
   return /\b(follow|subscribe|save|share|swipe|comment|learn more|read more|visit|sign up|join us)\b/.test(copy)
 }
 
+/** ENG-2330 — a closing product slide that carries the product is laid out as a picture slide, never as a closer. */
+function asPictureSlide<T extends { styleArchetypeRole?: CarouselRenderSlide['styleArchetypeRole'] }>(slide: T): T {
+  return { ...slide, styleArchetypeRole: 'photo_explainer' }
+}
+
 export function selectCarouselSlideArchetype(
   profile: CarouselStyleProfile,
   slide: Pick<
@@ -2754,6 +2759,8 @@ export async function loadHtmlCarouselContext(
       kind,
       ...(isEndCard ? { styleArchetypeRole: 'close_cta' as const } : {}),
       ...(closingCallToAction ? { endCard: true as const } : {}),
+      // ENG-2330 — the closing slide of a product brand's deck: the product, or its name alone.
+      ...(closingCallToAction && storedMeaning?.closing === 'product' ? { productClose: true as const } : {}),
       // ENG-975 — an exact-copy deck carries the operator's words and nothing else: no date badge, no
       // source footer (above), and no article title standing in for a cover they left without a headline.
       dateLabel: carouselSlideDateLabel({ sourceDate, dateBadge, exactCopy, ownCopy: ownCopyDeck }),
@@ -2868,10 +2875,10 @@ export async function loadHtmlCarouselContext(
           articleTitle,
           ...(formatIntent?.instructions ? { brief: formatIntent.instructions } : {}),
           slides: slideDrafts
-            .filter((slide) => slide.styleArchetypeRole !== 'close_cta'
+            .filter((slide) => (slide.styleArchetypeRole !== 'close_cta' || slide.productClose)
               && (!repainted || repainted.has(slide.position))
               && !photoRequests.has(slide.position) && !chosenArtwork.has(slide.position) && !textOnlyFor(slide.position)
-              && ((paintsPicturesWithoutBox && !deckPhotoAsk) || referenceSlideHasPictureBox(styleProfile, slide)))
+              && ((paintsPicturesWithoutBox && !deckPhotoAsk) || referenceSlideHasPictureBox(styleProfile, slide.productClose ? asPictureSlide(slide) : slide)))
             .map((slide) => ({ position: slide.position, headline: slide.headline, ...(slide.body ? { body: slide.body } : {}) })),
           ...(options.deadlineAt === undefined ? {} : { deadlineAt: options.deadlineAt }),
           attribution: runCostAttribution(runId, run as { client_workspace_id?: string | null; metadata?: unknown } | null),
@@ -3013,7 +3020,8 @@ export async function loadHtmlCarouselContext(
       const lostProductPhoto = replayed?.candidateId === BRAND_PRODUCT_CANDIDATE_ID && !replayedOperatorRow
       const resolved = replayed && !lostProductPhoto
         ? {
-            ...slide,
+            // ENG-2330 — a closing product slide that shows the product is replayed as the picture slide it was.
+            ...(slide.productClose && replayed.candidateId === BRAND_PRODUCT_CANDIDATE_ID ? asPictureSlide(slide) : slide),
             resolvedImageUrl: replayedOperatorRow?.imageUrl ?? replayed.imageUrl,
             // ENG-1893 — the further panel photos the render stored, at their stored addresses.
             ...(replayed.extraPhotos?.length ? { extraResolvedImageUrls: replayed.extraPhotos.map((extra) => extra.imageUrl) } : {}),
@@ -3667,7 +3675,10 @@ export async function loadHtmlCarouselContext(
       || deskWindows?.get(position)?.photoSpot === true
     const placedPhotos = new Set(options.keptPhotoUrls ?? [])
     const notUsed: Array<{ position: number; why: string }> = []
-    for (const [position, entry] of [...brandProduct.plan.bySlide].sort(([a], [b]) => a - b)) {
+    // ENG-2330 — a deck that ends on the product shows it there: where the photo itself goes on one slide only, that is
+    // the closing slide's.
+    const closesAt = slideDrafts.find((slide) => slide.productClose)?.position
+    for (const [position, entry] of [...brandProduct.plan.bySlide].sort(([a], [b]) => (a === closesAt ? -1 : b === closesAt ? 1 : a - b))) {
       if (keptForOperatorOrPerson(position)) {
         notUsed.push({ position, why: 'the operator\'s photo or a real person' })
         continue
@@ -3971,7 +3982,10 @@ export async function loadHtmlCarouselContext(
         : picked),
     })
     // ENG-2326 — a product photo on a layout with no picture box is only the painter's reference: the layout stays.
-    const layoutSlide = brandProductOf(resolved.asset) && noPictureByPosition.has(slide.position)
+    const closesOnProduct = Boolean(slide.productClose && brandProductOf(resolved.asset))
+    const layoutSlide = closesOnProduct
+      ? asPictureSlide(resolved)
+      : brandProductOf(resolved.asset) && noPictureByPosition.has(slide.position)
       ? { ...resolved, resolvedImageUrl: undefined }
       : resolved
     const archetype = selectCarouselSlideArchetype(styleProfile, layoutSlide, slideDrafts.length, deckArchetypeIdAt(slide.position))

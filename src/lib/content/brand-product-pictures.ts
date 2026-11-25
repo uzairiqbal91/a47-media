@@ -135,6 +135,27 @@ export async function loadBrandProductPhotos(
   }
 }
 
+/**
+ * ENG-2330 — whether this brand has a saved photo its closing product slide could show (the rows
+ * {@link loadBrandProductPhotos} reads, none downloaded). An unread answer is yes: the render decides.
+ */
+export async function brandHasSavedPhoto(client: SupabaseClient, workspaceId: string): Promise<boolean> {
+  try {
+    const { data, error } = await client
+      .from('brand_kit_assets')
+      .select('id, is_usable, brand_kit_reference_set_items!left(asset_id)')
+      .eq('client_workspace_id', workspaceId)
+      .eq('kind', 'image')
+      .is('ingest_run_id', null)
+      .is('brand_kit_reference_set_items', null)
+      .limit(MAX_PRODUCT_PHOTOS * 3)
+    if (error) return true
+    return ((data ?? []) as Array<{ is_usable: boolean | null }>).some((row) => row.is_usable !== false)
+  } catch {
+    return true
+  }
+}
+
 const visionImage = async (bytes: Buffer, label: string) => ({
   base64: (await sharp(bytes).resize(VISION_EDGE_PX, VISION_EDGE_PX, { fit: 'inside', withoutEnlargement: true }).flatten({ background: '#ffffff' }).jpeg({ quality: 82 }).toBuffer()).toString('base64'),
   mimeType: 'image/jpeg',
@@ -538,26 +559,30 @@ export function brandProductOf(asset: Pick<CarouselSlideAssetDecision, 'brandPro
 
 /**
  * The painter's picture rules on a product slide: CONTENT is the saved product photo, and the slide's picture is that
- * product in a setting of its own. What may be printed ON the product stays with the prompt's own logo rules (ENG-2330).
+ * product in a setting of its own. ENG-2330 — the logo, name and label printed on it in the photo stay on it, copied
+ * as they are; a product with none gets none.
  */
-export function brandProductPromptRules(slide: Pick<BrandProductSlide, 'product'>, register: NoPhotoPictureRegister): CarouselPhotoPromptRules {
+export function brandProductPromptRules(slide: Pick<BrandProductSlide, 'product' | 'labelWords'>, register: NoPhotoPictureRegister): CarouselPhotoPromptRules {
   const look = register === 'photographic'
     ? 'a realistic photographic-style picture in STYLE\'s light and colour'
     : 'drawn in STYLE\'s own illustration treatment'
+  const printed = slide.labelWords?.length ? ` Its print reads ${slide.labelWords.map((line) => `"${line}"`).join(', ')}: spell it exactly so.` : ''
   return {
+    productMarks: true,
     contentAuthority: `- CONTENT is the brand's own photo of the product this slide shows: ${slide.product}. Copy THAT product: its exact shape, proportions, colours, materials, closure and surface design. Take only the product from it: never its backdrop, framing, people, hands or props. Whatever product STYLE shows is never this slide's.`,
     picture: [
       `- THE PICTURE SHOWS THE BRAND'S OWN PRODUCT — HARD CONSTRAINT: this slide carries one picture, ${look}, in the place and scale STYLE gives its picture, and its subject is the product in CONTENT (${slide.product}), set where the VISIBLE COPY puts it. Where the copy names one part or use of it, show that part or use on this same product. Give it a setting, distance or angle of its own: never the DECK ANCHOR's scene.`,
+      `- KEEP WHAT IS PRINTED ON IT: the logo, the brand's name and the label on the product in CONTENT, in the same spelling, colours, size and place.${printed} Print too small to read is left as plain texture, never made-up letters. Where CONTENT shows no logo, name or label on the product, it has none here either: never add one.`,
       '- Never another company\'s product, packaging, logo or name, and never a plain stand-in of another colour, shape or material: every product in the picture is this one.',
       `- ${NO_PHOTO_NO_PEOPLE} NO INVENTED WRITING: no signs, labels, screens or captions the product does not already carry.`,
     ].join('\n'),
-    output: '- The product in CONTENT is the only product on this slide. Never invent a person, a face or a logo.',
-    closingNote: `THE PICTURE ON THIS SLIDE SHOWS THE BRAND'S OWN PRODUCT, COPIED FROM THE CONTENT PHOTO: ${slide.product}. The same shape, colours, materials and surface design as CONTENT, in a setting of its own with nobody in it. Never another product, another company's product, or a plain version of it. Keep everything else from STYLE: palette, typography and composition.`,
+    output: '- The product in CONTENT is the only product on this slide. Never invent a person, a face or a logo: the only mark on the product is the one CONTENT shows on it.',
+    closingNote: `THE PICTURE ON THIS SLIDE SHOWS THE BRAND'S OWN PRODUCT, COPIED FROM THE CONTENT PHOTO: ${slide.product}. The same shape, colours, materials and surface design as CONTENT, in a setting of its own with nobody in it, with the logo, name and label printed on it exactly where and as CONTENT shows them (none where CONTENT shows none).${printed} Never another product, another company's product, or a plain version of it. Keep everything else from STYLE: palette, typography and composition.`,
   }
 }
 
 /** The same product on an illustrated repaint (ENG-985, ENG-1132): drawn, or as the one flat icon, and still this product. */
-export function brandProductIllustratedRules(slide: Pick<BrandProductSlide, 'product'>, repaint: CarouselPhotoPromptRules): CarouselPhotoPromptRules {
+export function brandProductIllustratedRules(slide: Pick<BrandProductSlide, 'product' | 'labelWords'>, repaint: CarouselPhotoPromptRules): CarouselPhotoPromptRules {
   const drawn = brandProductPromptRules(slide, 'illustration')
   return {
     ...drawn,

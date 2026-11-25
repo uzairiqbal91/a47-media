@@ -765,3 +765,69 @@ describe('ENG-997 — the brand\'s follow slide switch on an ordinary news carou
     expect(userPromptOnTheWire()).toContain('Target Length: 5 slides: 4 story slide(s) + the brand end card (no facts on it)')
   })
 })
+
+/** ENG-2330 — a product brand's deck ends as its Brand Setup says, or as the instruction names it. */
+describe('ENG-2330 — how a product brand\'s carousel ends', () => {
+  const brief = 'The operator\'s request:\nMake one Instagram carousel of 5 slides. The bottle is the Forest Trail Bottle. Exactly 5 slides with one end card. No "Follow for more" slide.'
+  const metadata = (intent: Record<string, unknown>, operatorBrief = brief) => ({
+    generation_context: { protectedTopic: PROTECTED_TOPIC, researchPosture: 'evergreen', operatorBrief },
+    format_intent: { modality: 'carousel', description: 'A carousel', ...intent },
+  })
+  const run = (meta: Record<string, unknown>) => ({ ...fakeRun(meta), client_workspace_id: 'ws-2330' }) as unknown as ReturnType<typeof fakeRun>
+  const write = (count: number, last = 'Forest Trail Bottle') => {
+    const slides = Array.from({ length: count }, (_, index) => ({ headline: index === count - 1 ? last : `Slide ${index + 1} headline here`, body: index === count - 1 ? 'Follow us for more.' : 'A body line.', highlight_phrase: '' }))
+    writerMock.mockResolvedValue({ content: JSON.stringify({ slides, caption: 'Caption.' }), finishReason: 'stop', model: 'm', usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 } })
+  }
+  const deck = () => insertedOutputs[0].carousel_copy as { copy_meaning: Record<string, unknown>; slides: Array<{ content: Record<string, unknown> }> }
+  beforeEach(() => {
+    lessonsLoadMock.mockResolvedValue({ ok: true, lessons: [] })
+    seamBudgetMock.mockImplementation(() => ({ remainingRewrites: 2, deadlineAt: Date.now() + 12_000 }))
+  })
+  afterEach(() => {
+    vi.mocked(loadBrandEndCardSetting).mockResolvedValue({ always: false, handle: null })
+  })
+
+  it('on the product: five slides on a five-slide ask, the last one the product\'s name, whatever else the writer put there', async () => {
+    vi.mocked(loadBrandEndCardSetting).mockResolvedValue({ always: false, handle: null, ending: 'product', endingLine: 'Keep the cap on' })
+    write(5)
+    await generateContentForRun(RUN_ID, fakeClient(run(metadata({ slides: 6, endCard: true }))))
+    const prompt = writerMock.mock.calls[0][1] as string
+    expect(prompt).toContain('- EXACTLY 5 slide(s). Slide 1 is the hook. Slide 5 is the CLOSING PRODUCT SLIDE')
+    expect(prompt).not.toContain('BRAND END CARD')
+    expect(deck().slides).toHaveLength(5)
+    expect(deck().slides[4].content).toMatchObject({ headline: 'Forest Trail Bottle', body: 'Keep the cap on', eyebrow: '' })
+    expect(deck().copy_meaning).toMatchObject({ endCard: true, closing: 'product', totalSlides: 5 })
+  })
+
+  it('on the last point: the last slide is a story slide, and nothing closes the deck', async () => {
+    vi.mocked(loadBrandEndCardSetting).mockResolvedValue({ always: false, handle: null, ending: 'last_point' })
+    write(5, 'Slide 5 headline here')
+    await generateContentForRun(RUN_ID, fakeClient(run(metadata({ slides: 5 }, 'The operator\'s request:\nMake a carousel.'))))
+    expect(writerMock.mock.calls[0][1]).toContain('The final slide completes the story with its own new fact')
+    expect(deck().copy_meaning).toMatchObject({ endCard: false, closesOnCallToAction: false, closing: 'story' })
+  })
+
+  it('on the follow card: today\'s card, word for word', async () => {
+    vi.mocked(loadBrandEndCardSetting).mockResolvedValue({ always: true, handle: null, ending: 'follow' })
+    write(5, 'Follow us for more')
+    await generateContentForRun(RUN_ID, fakeClient(run(metadata({ slides: 5 }, 'The operator\'s request:\nMake a carousel.'))))
+    expect(writerMock.mock.calls[0][1]).toContain('Slide 5 is the BRAND END CARD')
+    expect(deck().slides[4].content).toMatchObject({ headline: 'Follow us for more', body: '' })
+  })
+
+  it('an instruction that describes the last slide wins: no card of ours', async () => {
+    vi.mocked(loadBrandEndCardSetting).mockResolvedValue({ always: false, handle: null, ending: 'product' })
+    write(5, 'Keep the water clean')
+    await generateContentForRun(RUN_ID, fakeClient(run(metadata({ slides: 5, endCard: true }, 'The operator\'s request:\nOne stem per slide, then the care card as the last slide.'))))
+    expect(writerMock.mock.calls[0][1]).toContain('The final slide is the one the operator\'s request describes as the last slide')
+    expect(deck().slides[4].content).toMatchObject({ headline: 'Keep the water clean' })
+    expect(deck().copy_meaning).toMatchObject({ endCard: false, closing: 'story' })
+  })
+
+  it('the storyboard plans the same deck', async () => {
+    vi.mocked(loadBrandEndCardSetting).mockResolvedValue({ always: false, handle: null, ending: 'product' })
+    fetchMock.mockResolvedValue(reply(JSON.stringify(STORYBOARD)))
+    await generateStoryboardForRun(RUN_ID, fakeClient(run(metadata({ slides: 6, endCard: true }))))
+    expect(userPromptOnTheWire()).toContain('Target Length: 5 slides: 4 story slide(s) + the closing product slide (the product\'s name only, no facts on it)')
+  })
+})

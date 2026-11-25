@@ -84,6 +84,7 @@ import {
   OTHER_PRODUCT_PHOTO_DROPPED_CODE,
   brandProductCallMs,
   brandProductDeckNote,
+  brandProductIllustratedRules,
   brandProductPromptRules,
   checkFoundPhotosForOtherProducts,
   loadBrandProductPhotos,
@@ -93,7 +94,7 @@ import {
   sizesIn,
 } from '@/lib/content/brand-product-pictures'
 import { buildAiImagePrompt, loadHtmlCarouselContext } from '@/lib/content/render-html-carousel'
-import { buildCarouselAiRawReferencePrompt } from '@/lib/content/carousel-ai-reference-prompt'
+import { buildCarouselAiRawReferencePrompt, PRODUCT_MARKS_RULE } from '@/lib/content/carousel-ai-reference-prompt'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
 import { slidePhotoReasons } from '@/lib/content/piece-review-sources'
 import { aiPictureCaptionLines, webPhotoCreditLines } from '@/lib/content/photo-credits'
@@ -122,6 +123,7 @@ function fakeClient(params: {
   formatIntent?: Record<string, unknown>
   calls?: string[]
   slides?: (slides: Array<Record<string, unknown>>) => Array<Record<string, unknown>>
+  meaning?: Record<string, unknown>
 }): SupabaseClient {
   const slides = params.deck.map((slide, index) => ({
     content: { headline: slide.headline, body: slide.body ?? '' },
@@ -129,7 +131,7 @@ function fakeClient(params: {
     position: index + 1,
   }))
   const rows: Record<string, unknown> = {
-    content_outputs: { id: 'output-1', carousel_copy: { slides: params.slides ? params.slides(slides) : slides } },
+    content_outputs: { id: 'output-1', carousel_copy: { slides: params.slides ? params.slides(slides) : slides, ...(params.meaning ? { copy_meaning: params.meaning } : {}) } },
     runs: {
       client_workspace_id: WORKSPACE,
       metadata: { format_intent: { modality: 'carousel', description: 'A carousel', ...(params.formatIntent ?? {}) } },
@@ -376,6 +378,52 @@ describe('ENG-2326 — another company\'s product is never used as the brand\'s'
     expect(ai).toHaveBeenCalledWith(expect.objectContaining({ brandProductNote: 'NOTE' }))
     await rescueSlidePicture({ slide, total: 5, articleTitle: 'x', deps: { stock, ai } as never })
     expect(stock).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('ENG-2330 — the closing product slide', () => {
+  const closing: Deck = [...KETTLE.slice(0, 4), { headline: 'Kettle & Co Cold Brew', role: 'close_cta' }]
+  const meaning = (kind?: string) => ({ version: 1, totalSlides: 5, endCard: true, painted: true, topicTexts: [], closesOnCallToAction: true, ...(kind ? { closing: kind } : {}) })
+  const load = async (kind: string | undefined, options: Record<string, unknown> = PAINTED, formatIntent?: Record<string, unknown>) =>
+    (await loadHtmlCarouselContext('run-1', fakeClient({ deck: closing, origin: 'chat', photos: [{ id: 'can' }], meaning: meaning(kind), ...(formatIntent ? { formatIntent } : {}) }), WORKSPACE, options))!
+
+  it('shows the saved photo when it shows exactly that product', async () => {
+    const last = (await load('product')).input.slides[4]
+    expect(last).toMatchObject({ endCard: true, productClose: true, asset: { reasonCode: 'brand_product_photo', brandProduct: { assetId: 'can', use: 'reference' } } })
+    expect(last.styleArchetypeRole).toBe('photo_explainer')
+  })
+
+  it('a photo that does not show exactly it is never used: the name alone, with no picture, stays the closing card', async () => {
+    answerVision({ own: [1], other: [5] })
+    const context = await load('product')
+    expect(context.input.slides[4]).toMatchObject({ endCard: true, productClose: true, styleArchetypeRole: 'close_cta' })
+    expect(context.input.slides[4].asset.brandProduct).toBeUndefined()
+    expect(context.input.slides[4].resolvedImageUrl).toBeUndefined()
+  })
+
+  it('the plain template lays it out with the photo itself', async () => {
+    canPng = await sharp({ create: { width: 1200, height: 1500, channels: 3, background: '#f26a21' } }).png().toBuffer()
+    const last = (await load('product', { contentAssetModel: 'gpt-image-2.5-flare' })).input.slides[4]
+    expect(last).toMatchObject({ styleArchetypeRole: 'photo_explainer', asset: { brandProduct: { use: 'photo' } } })
+    expect(last.resolvedImageUrl).toMatch(/^data:image\/png/)
+  })
+
+  it.each(['plan', 'verify'] as const)('a failed %s call leaves the name alone', async (fail) => {
+    answerVision({ own: [1, 5], fail })
+    expect((await load('product')).input.slides[4].asset.brandProduct).toBeUndefined()
+  })
+
+  it('an illustrations-only deck never takes the photo', async () => {
+    const last = (await load('product', PAINTED, { photoPolicy: 'illustrations_only' })).input.slides[4]
+    expect(last.productClose).toBe(true)
+    expect(last.asset.brandProduct).toBeUndefined()
+  })
+
+  it.each([undefined, 'follow'])('a follow card (closing: %s) is never asked about and never takes a photo', async (kind) => {
+    const context = await load(kind)
+    expect(context.input.slides[4]).not.toHaveProperty('productClose')
+    expect(context.input.slides[4].asset.brandProduct).toBeUndefined()
+    expect(visionCalls('plan')[0][2]).not.toContain('"position":5')
   })
 })
 
@@ -658,10 +706,26 @@ describe('ENG-2326 — what the painter is told', () => {
     expect(prompt).not.toContain('NO CONTENT REFERENCE IS AVAILABLE')
   })
 
-  it('says nothing about removing what is printed on the product (ENG-2330 decides that)', () => {
-    const said = Object.values(rules).join(' ')
-    expect(said).not.toMatch(/(?:remove|without|no) (?:the |its )?(?:logo|label|wordmark)\b(?! or)/i)
-    expect(rules.closingNote).toContain('surface design')
+  it('ENG-2330 — what is printed on it stays on it, spelled as printed; a product with none gets none', () => {
+    const printed = brandProductPromptRules({ ...product, labelWords: ['KETTLE & CO', 'COLD BREW'] }, 'photographic')
+    for (const said of [printed.picture, printed.closingNote]) expect(said).toContain('"KETTLE & CO", "COLD BREW"')
+    expect(printed.picture).toContain('KEEP WHAT IS PRINTED ON IT')
+    expect(printed.picture).toContain('Where CONTENT shows no logo, name or label on the product, it has none here either')
+    // No words read on the photo: none are named.
+    expect(rules.picture).not.toContain('Its print reads')
+    expect(brandProductIllustratedRules({ ...product, labelWords: ['COLD BREW'] }, rules).picture).toContain('"COLD BREW"')
+  })
+
+  it('ENG-2330 — the rules against logos are about the rest of the slide, on a product slide only', () => {
+    const prompt = (photoRules?: typeof rules) => buildCarouselAiRawReferencePrompt({
+      input: { runId: 'r', contentOutputId: 'o', width: 1080, height: 1350, slides: [{ position: 1 }], styleProfile: DEFAULT_CAROUSEL_STYLE_PROFILE, theme: { brandName: 'Kettle & Co', background: '#f26a21', foreground: '#000', accent: '#a5401a', headingFont: 'sans', bodyFont: 'sans', brandMarkUrl: 'https://x/logo.png', logoPlacement: { position: 'top_right', size: 'small' } } } as never,
+      slide: { position: 1, kind: 'cover', headline: 'KETTLE & CO SIGNATURE', body: '', asset: { assetType: 'real_photo', reasonCode: 'brand_product_photo' } } as never,
+      manifest: { version: 1, slidePosition: 1, logoStamped: true, entries: [{ role: 'content', url: 'https://signed.example/can.png' }] },
+      ...(photoRules ? { photoRules } : {}),
+    })
+    expect(prompt(rules)).toContain('Do not paint any logo')
+    expect(prompt(rules)).toContain(PRODUCT_MARKS_RULE)
+    expect(prompt()).not.toContain('THE PRINT ON THE PRODUCT')
   })
 
   it('a drawn deck draws it', () => {

@@ -430,7 +430,11 @@ async function preparePhotoRequests(
   // intent must not refuse it; the redo paint places photos on the named slides.
   const endCards = context.slides.filter((position) => (slidesOf(context.copy)[position - 1] as { copy_policy?: { archetype_role?: unknown } } | undefined)?.copy_policy?.archetype_role === 'close_cta')
   if (endCards.length > 0) {
-    throw new CarouselSlideChangeRefusal(`${label(endCards)[0].toUpperCase()}${label(endCards).slice(1)} is the closing call-to-action card, which takes no photo. Nothing was painted.`)
+    // ENG-2330 — the closing product slide's picture is the brand's own saved product photo, never a found or sent one.
+    const productClose = (context.copy.copy_meaning as { closing?: unknown } | undefined)?.closing === 'product'
+    throw new CarouselSlideChangeRefusal(productClose
+      ? `${label(endCards)[0].toUpperCase()}${label(endCards).slice(1)} is the closing product slide: it shows the brand's own saved product photo and takes no other. Redo it without a photo to paint it again. Nothing was painted.`
+      : `${label(endCards)[0].toUpperCase()}${label(endCards).slice(1)} is the closing call-to-action card, which takes no photo. Nothing was painted.`)
   }
   // Review round 1 — a slide whose design has no picture area takes no photo: refused before the paint.
   const noPicture = context.slides.filter((position) => slideHasNoPictureArea(context.variant.render_metadata, position))

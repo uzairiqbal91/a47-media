@@ -709,6 +709,10 @@ export function carouselSlideKindForPosition(
 export const END_CARD_NARRATIVE_JOB =
   'The brand end card. Headline: exactly "Follow <the publisher\'s name> for more". No body, no second text block, no eyebrow. NO facts, numbers, names or claims from the story — none.'
 
+/** ENG-2330 — the closing product slide's job (a product brand's deck), as the writer and any later rewrite read it. */
+export const PRODUCT_CLOSE_NARRATIVE_JOB =
+  'The closing product slide. Headline: the name of the product this carousel is about, exactly as the brand writes it. No body, no second text block, no eyebrow. NO facts, numbers or claims from the story, no follow line and no call to action.'
+
 /**
  * ENG-890 review, finding 2 — the "tell the beat in full" rule, stated per story slide by what its
  * slots can actually carry: at least {@link STORY_SLIDE_MIN_WORDS} words where they hold that many
@@ -754,10 +758,15 @@ export const CLOSING_TAKEAWAY_JOB =
 export const REFERENCE_CTA_NARRATIVE_JOB =
   'The style\'s call-to-action closer: a short follow / save / share line in the reference\'s manner. NO facts, numbers, names or claims from the story — the story ended on the slide before.'
 
+/** ENG-2330 — the slide before the closing product slide: its "next slide" is the product, never a call to action. */
+const CONCLUDING_BEFORE_PRODUCT_JOB = CONCLUDING_STORY_SLIDE_JOB.replace('The next slide is a call to action with none of the story.', 'The next slide is the product with none of the story.')
+
 function narrativeJob(
   kind: CarouselSlideKind,
   options?: {
     endCard?: boolean
+    /** ENG-2330 — the closing card shows the product with its name (a product brand's deck). */
+    productClose?: boolean
     position?: number
     totalSlides?: number
     /** ENG-890 — the storyboard's beat for this position. */
@@ -766,7 +775,7 @@ function narrativeJob(
     newsDeck?: boolean
   },
 ): string {
-  if (options?.endCard && options.position === options.totalSlides) return END_CARD_NARRATIVE_JOB
+  if (options?.endCard && options.position === options.totalSlides) return options.productClose ? PRODUCT_CLOSE_NARRATIVE_JOB : END_CARD_NARRATIVE_JOB
   const beat = options?.beat?.trim()
   const beatJob = beat ? `Storyboard beat for this slide — ${beat}. Tell this beat in full, in the story's order.` : ''
   if (kind === 'cover') {
@@ -857,6 +866,7 @@ export function compileCarouselGenerationCopyContracts(
       source: slots.source,
       narrativeJob: narrativeJob(kind, {
         endCard: Boolean(options?.endCard) && totalSlides >= 2,
+        productClose: options?.meaning?.closing === 'product',
         position,
         totalSlides,
         beat: options?.beats?.[index],
@@ -894,7 +904,7 @@ export function compileCarouselGenerationCopyContracts(
     const finalStory = finalStorySlidePosition(profile, ending)
     if (finalStory !== null && finalStory < totalSlides) {
       const concluding = contracts[finalStory - 1]
-      concluding.narrativeJob = `${concluding.narrativeJob} ${CONCLUDING_STORY_SLIDE_JOB}`
+      concluding.narrativeJob = `${concluding.narrativeJob} ${options.meaning.closing === 'product' ? CONCLUDING_BEFORE_PRODUCT_JOB : CONCLUDING_STORY_SLIDE_JOB}`
     }
     // PR #1254 review, round 2 finding 4 — the last slide of a 3- or 4-slide deck is kind receipt or
     // decode, not close: it lands the story all the same, and is told so.
