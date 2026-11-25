@@ -84,6 +84,7 @@ const MAIN_REASON_TEXT: Record<MainReasonCode, string> = {
   verified_source_relevant_image: 'From one of the articles this piece cites.',
   web_search_relevant_image: 'Found by the web photo search, not in a cited article. The caption credits the site.',
   operator_upload_selected: 'A photo supplied for this piece.',
+  brand_product_photo: 'The brand’s own product, from its saved brand photo.',
   [REDRAWN_REASON]: 'Drawn in the brand’s style from a real photo. The caption credits the photo.',
   no_eligible_real_image: 'No photo passed: the research found no usable photo for this slide.',
   layout_has_no_picture: 'No photo needed: this slide’s design has no picture.',
@@ -103,6 +104,7 @@ const PHOTO_REASONS = new Set<MainReasonCode>([
   'verified_source_relevant_image',
   'web_search_relevant_image',
   'operator_upload_selected',
+  'brand_product_photo',
   'rights_review_required',
 ])
 
@@ -231,6 +233,19 @@ const AI_PHOTO_STYLE_INSTEAD = `${AI_PHOTO_STYLE_PICTURE_NOTE}: made by AI with 
 
 const MAX_REFUSALS = 3
 
+/** ENG-2326 — the slide shows the brand's own saved product photo, or a picture painted from it. */
+const BRAND_PRODUCT_REASON = 'brand_product_photo' satisfies MainReasonCode
+/** ENG-2326 — a found photo was left off: another company's product, or it could not be checked. */
+const OTHER_PRODUCT_DROPPED = 'other_product_photo_dropped'
+
+/** ENG-2326 — which product the picture shows, how it was made, and why this slide. */
+function brandProductWhy(slide: SlideRecord): string {
+  const product = slide.brandProduct?.product ? ` It shows: ${slide.brandProduct.product}.` : ''
+  const why = slide.brandProduct?.why ? ` Why this slide: ${slide.brandProduct.why.replace(/\.$/, '')}.` : ''
+  const made = slide.aiPhotoStyle ? ' AI painted the picture from that photo, and the caption says some images are AI-generated.' : ''
+  return `${MAIN_REASON_TEXT[BRAND_PRODUCT_REASON]}${product}${why}${made}`
+}
+
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
 }
@@ -293,6 +308,8 @@ interface SlideRecord {
   sourceUrl?: string
   credit: string
   rendered: boolean
+  /** ENG-2326 — the brand's own product this slide shows, and why (painted snapshots). */
+  brandProduct?: { product: string; why: string }
   redrawFrom?: { url?: string; credit: string }
   /** The photo desk's record — painted snapshots only; the layered snapshot does not keep it. */
   desk: Record<string, unknown>
@@ -335,7 +352,11 @@ function readSlide(value: unknown, index: number): SlideRecord | null {
     codes: [...strings(content.reason_codes), ...strings(slide.reason_codes)],
     sourceUrl: httpUrl(content.source_url),
     credit: text(content.credit),
-    rendered: true,
+    // `rendered: false` on a product photo: the template page had no picture box for it (ENG-2326).
+    rendered: content.reason_code !== BRAND_PRODUCT_REASON || content.rendered !== false,
+    ...(Object.keys(record(content.brand_product)).length > 0
+      ? { brandProduct: { product: text(record(content.brand_product).product), why: text(record(content.brand_product).why) } }
+      : {}),
     redrawFrom: Object.keys(redraw).length > 0
       ? { url: httpUrl(redraw.source_url), credit: text(redraw.credit) }
       : undefined,
@@ -412,7 +433,9 @@ function noPhotoWhy(slide: SlideRecord, gateCodes: string[]): string {
     return 'No photo looked for: the request asked for illustrations only, so a picture was drawn.'
   }
   const refusals = refusalPhrases(slide, gateCodes)
-  const main = refusals.length > 0
+  const main = slide.codes.includes(OTHER_PRODUCT_DROPPED)
+    ? 'No photo used: the photo found showed another company’s product, or could not be checked for one.'
+    : refusals.length > 0
     ? `No photo passed: the photos found ${joinOr(refusals)}.`
     : isMainReason(slide.reasonCode)
       ? MAIN_REASON_TEXT[slide.reasonCode]
@@ -458,6 +481,11 @@ export function slidePhotoReasons(
     if (slide.codes.includes(PHOTO_NOTE_NOT_FOLLOWED_CODE)) noteNotFollowed.add(slide.position)
     const gate = gates.get(slide.position)
 
+    // ENG-2326 — first: the picture is the brand's own product, painted from its photo or the photo itself.
+    if (slide.reasonCode === BRAND_PRODUCT_REASON && slide.assetType === 'real_photo' && slide.rendered) {
+      out.push({ position: slide.position, outcome: slide.aiPhotoStyle ? 'ai_photo_style' : 'photo', why: brandProductWhy(slide) })
+      return
+    }
     // ENG-1358 — the picture that ships is a photo-style AI picture: labelled so, whatever else the record says.
     if (slide.aiPhotoStyle) {
       out.push({ position: slide.position, outcome: 'ai_photo_style', why: noPhotoWhy(slide, gate && !gate.passed ? gate.codes : []) })

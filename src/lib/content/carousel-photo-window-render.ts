@@ -504,6 +504,8 @@ export function planPhotoSlides(params: {
       ...flags,
     })
     if (spots.length > 0 && style?.url) return window(spots, 'reference_has_photo_spot')
+    // ENG-2326 — the brand's own product with no photo spot to go in is painted from its photo, never a template page.
+    if (slide.asset.brandProduct) return { mode: 'standard' as const, reason: 'brand_product_photo' }
     // Review, round 1 — a photo that went in the strip as real pixels before is never handed to the
     // painter now: it takes the picture box or the template like a kept photo.
     if (keepReal || spotTooSmall) {
