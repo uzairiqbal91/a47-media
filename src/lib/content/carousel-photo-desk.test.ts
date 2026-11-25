@@ -23,6 +23,7 @@ import {
   type CandidatePhotoMeasurement,
   type FindPhotoRepeats,
   pickExtraPanelPhotos,
+  slidesWithTheirOwnPhoto,
   placedPhotoOutlet,
   placedPhotoRecord,
 } from '@/lib/content/carousel-photo-desk'
@@ -196,6 +197,19 @@ describe('ENG-891 — right person', () => {
       .toEqual({ pass: false, code: 'matcher_does_not_confirm_person' })
     expect(rightPersonCheck({ requirement: named, analysis: withPerson, entityMatch: 0.5, pageText: 'Sheikh Mohammed bin Rashid visits' }))
       .toEqual({ pass: false, code: 'matcher_does_not_confirm_person' })
+  })
+
+  it('ENG-2385 — a portrait the gate passed needs its page to name the person; its own sureness stands in for the share of people named', () => {
+    expect(rightPersonCheck({ requirement: named, analysis: withPerson, entityMatch: 0.33, pageText: 'Sheikh Mohammed bin Rashid', namedPersonPortrait: true }))
+      .toEqual({ pass: true, code: 'page_text_and_matcher_agree' })
+    expect(rightPersonCheck({ requirement: named, analysis: withPerson, entityMatch: 0.33, pageText: 'A portrait', namedPersonPortrait: true }))
+      .toEqual({ pass: false, code: 'page_text_does_not_name_person' })
+    expect(rightPersonCheck({ requirement: named, analysis: { entities: ['Hamdan bin Mohammed'], depictsIdentifiablePeople: true }, entityMatch: 1, pageText: 'Sheikh Mohammed bin Rashid', namedPersonPortrait: true }))
+      .toEqual({ pass: false, code: 'matcher_does_not_confirm_person' })
+  })
+
+  it('ENG-2385 — a slide that has only a portrait is still searched for its event\'s photo', () => {
+    expect(slidesWithTheirOwnPhoto([{ slidePosition: 1, reasonCodes: ['same_event_match'] }, { slidePosition: 2, reasonCodes: ['named_person_portrait'] }, { slidePosition: 3, reasonCodes: [] }])).toEqual([1, 3])
   })
 
   it('a faceless related image (the building, the place) stands in; a slide naming nobody and the operator\'s own photo pass', () => {
@@ -850,6 +864,17 @@ describe('ENG-1893 — a several-panel slide takes further photos the desk passe
     // video another slide's scene shows — rather than the main still twice (ENG-1893, 6 Nov). Never the
     // dHash copy, the refused or unadmitted ones, a web photo another slide shows, or the operator's.
     expect(picks.get(1)).toEqual(['video-still-7', 'video-still-3'])
+  })
+
+  it('ENG-2385 — a portrait never shares panels with an event photo, nor takes a panel from a second one', () => {
+    const portrait = (id: string, total: number) => ({ ...score(1, id, total), reasonCodes: ['named_person_portrait'] })
+    const verdicts = [verdict(1, 'video-still-1'), verdict(1, 'face'), verdict(1, 'event-2'), verdict(1, 'face-2')]
+    const trace = new Map()
+    // An event photo first: only event photos beside it, however well the portraits score.
+    expect(pickExtraPanelPhotos({ ...base, verdicts, eligible: [score(1, 'video-still-1', 0.7), portrait('face', 0.99), score(1, 'event-2', 0.6), portrait('face-2', 0.98)], trace }).get(1)).toEqual(['event-2'])
+    expect(trace.get(1).skipped).toEqual(expect.arrayContaining([{ id: 'face', why: 'portrait_beside_event_photo' }]))
+    // A portrait first: only portraits beside it.
+    expect(pickExtraPanelPhotos({ ...base, verdicts, eligible: [portrait('video-still-1', 0.7), portrait('face', 0.9), score(1, 'event-2', 0.95)] }).get(1)).toEqual(['face'])
   })
 
   it('ENG-1893 — the trace says what each slide wanted, took, and why every other photo checked for it was passed over', () => {

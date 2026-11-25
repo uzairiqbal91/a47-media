@@ -12,10 +12,12 @@ import {
   entityNamesAlign,
   isSourceVideoStillCandidate,
   MIN_PERSON_IDENTITY_ENTITY_MATCH,
+  NAMED_PERSON_PORTRAIT,
   identityNames,
   QUOTED_SPEAKER_AT_THIS_MOMENT,
   SOURCE_VIDEO_FRAME_UNCONFIRMED,
   textNamesPerson,
+  textNamesShortForm,
   type CarouselSubjectRequirement,
 } from '@/lib/content/carousel-subject-requirement'
 import { fitPhotoToWindow, PHOTO_MAX_UPSCALE } from '@/lib/content/carousel-photo-window'
@@ -328,13 +330,18 @@ export type RightPersonVerdict =
  * gate found; it still needs its page text to name them, and it is not held.
  */
 export function rightPersonCheck(params: {
-  requirement: Pick<CarouselSubjectRequirement, 'kind' | 'identityEntities' | 'entityKinds' | 'protectedEntities'> | undefined
+  requirement: Pick<CarouselSubjectRequirement, 'kind' | 'identityEntities' | 'entityKinds' | 'protectedEntities' | 'shortForms'> | undefined
   analysis: Pick<CarouselImageAnalysis, 'entities' | 'depictsIdentifiablePeople'> | undefined
   entityMatch: number
   pageText?: string
   operatorSupplied?: boolean
   sourceVideoFrameUnconfirmed?: boolean
   quotedSpeakerAtThisMoment?: boolean
+  /**
+   * ENG-2385 — the gate passed this frame as a portrait of the named person alone: the matcher was asked outright how
+   * sure it is of them, as `entityMatch` (a share of everyone the slide names) cannot say.
+   */
+  namedPersonPortrait?: boolean
 }): RightPersonVerdict {
   if (params.operatorSupplied) return { pass: true, code: 'operator_supplied' }
   // ENG-889 — the classifier's identity names (a person, or a name it could not rule out): the
@@ -344,10 +351,10 @@ export function rightPersonCheck(params: {
   const detected = identityNames(params.analysis?.entities ?? [], params.requirement.entityKinds)
   const showsPeople = params.analysis ? (params.analysis.depictsIdentifiablePeople || detected.length > 0) : true
   if (!showsPeople) return { pass: true, code: 'faceless_related_image' }
-  const named = people.filter((person) => pageTextNames(params.pageText, person))
+  const named = people.filter((person) => pageTextNames(params.pageText, person) || textNamesShortForm(params.pageText, params.requirement?.shortForms?.[person], person))
   if (named.length === 0) return { pass: false, code: 'page_text_does_not_name_person' }
   const matcherAgrees = named.some((person) => entityNamesAlign(person, detected))
-    && params.entityMatch >= MIN_PERSON_IDENTITY_ENTITY_MATCH
+    && (params.namedPersonPortrait === true || params.entityMatch >= MIN_PERSON_IDENTITY_ENTITY_MATCH)
   if (matcherAgrees) return { pass: true, code: 'page_text_and_matcher_agree' }
   if (params.quotedSpeakerAtThisMoment) return { pass: true, code: QUOTED_SPEAKER_AT_THIS_MOMENT }
   return params.sourceVideoFrameUnconfirmed
@@ -497,7 +504,7 @@ export type PhotoDeskRecord =
        * ENG-1893 — the further photos picked for the slide's other panels (`pickExtraPanelPhotos`),
        * each passed by the desk for this slide. A repaint keeps them off its other slides.
        */
-      extra_photos?: Array<{ candidate_id: string; image_url?: string; source_url: string; outlet?: string }>
+      extra_photos?: Array<{ candidate_id: string; image_url?: string; source_url: string; outlet?: string; named_person_portrait?: true }>
       /**
        * ENG-1893 — a still from the deck's own video that another slide's shot also shows: no other photo
        * was left. `other_moment`: a different frame of that shot (another gesture or expression; Andre,
@@ -540,7 +547,7 @@ export function checkPhotoForSlide(params: {
   measurement: CandidatePhotoMeasurement | undefined
   /** The slide's window in slide pixels; absent for a slide with no measured picture box. */
   window?: { width: number; height: number }
-  requirement: Pick<CarouselSubjectRequirement, 'kind' | 'identityEntities' | 'entityKinds' | 'protectedEntities'> | undefined
+  requirement: Pick<CarouselSubjectRequirement, 'kind' | 'identityEntities' | 'entityKinds' | 'protectedEntities' | 'shortForms'> | undefined
   minScore: number
   operatorSupplied?: boolean
 }): PhotoDeskPairVerdict {
@@ -590,6 +597,7 @@ export function checkPhotoForSlide(params: {
     // ENG-1893 — and one the gate passed as cut at the named person's own quote (ENG-1907).
     quotedSpeakerAtThisMoment: isSourceVideoStillCandidate(params.candidate)
       && params.score.reasonCodes?.includes(QUOTED_SPEAKER_AT_THIS_MOMENT) === true,
+    namedPersonPortrait: params.score.reasonCodes?.includes(NAMED_PERSON_PORTRAIT) === true,
   })
   checks.right_person = person.code
   if (!person.pass) failed.push('right_person')
@@ -802,7 +810,8 @@ export function assignWithPhotoDesk(params: {
   const duplicates = mergeSameScene(samePhoto, params.sameScene)
   const subjectOf = (candidateId: string) => photoSubjectKey(analysisById.get(candidateId))
   let assignments = assignCarouselImages(params.slides, params.candidates, passing, params.minScore, duplicates)
-  const penalised = subjectRepeatPenalties({ assignments, subjectOf })
+  // ENG-2385 — a portrait in place of an event's photo never marks down, or moves, another slide's photo.
+  const penalised = subjectRepeatPenalties({ assignments: assignments.filter((assignment) => !assignment.reasonCodes.includes(NAMED_PERSON_PORTRAIT)), subjectOf })
   if (penalised.size > 0) {
     // Soft: every pair here already passed the bar on its own merits, so the re-run takes them all
     // (threshold 0) and the penalty only reorders preference — it never drops a slide's sole
@@ -884,6 +893,14 @@ export function assignWithPhotoDesk(params: {
   return { assignments, verdicts, duplicates, samePhoto, penalised, records }
 }
 
+/**
+ * ENG-2385 — the slides these photos cover, as the search reads it: a portrait in place of an event's photo covers
+ * nothing, so every round (the web, the wider one, Pexels) still looks for the event's own.
+ */
+export function slidesWithTheirOwnPhoto(assignments: ReadonlyArray<Pick<CarouselImageAssignment, 'slidePosition' | 'reasonCodes'>>): number[] {
+  return assignments.filter((assignment) => !assignment.reasonCodes.includes(NAMED_PERSON_PORTRAIT)).map((assignment) => assignment.slidePosition)
+}
+
 // ───────────────────────────── one photo per panel (ENG-1893) ─────────────────────────────
 
 /**
@@ -906,7 +923,7 @@ export function pickExtraPanelPhotos(params: {
   extraCount: (position: number) => number
   verdicts: PhotoDeskPairVerdict[]
   /** The pairs the subject gate (and the photo policy) admitted, with the matcher's score. */
-  eligible: Array<Pick<CarouselSlideImageScore, 'slidePosition' | 'candidateId' | 'totalScore'>>
+  eligible: Array<Pick<CarouselSlideImageScore, 'slidePosition' | 'candidateId' | 'totalScore'> & { reasonCodes?: string[] }>
   samePhoto: Map<string, string>
   deckGroups: Map<string, string>
   isStill: (candidateId: string) => boolean
@@ -930,6 +947,8 @@ export function pickExtraPanelPhotos(params: {
 }): Map<number, string[]> {
   const photoOf = (id: string) => params.samePhoto.get(id) ?? id
   const groupOf = (id: string) => params.deckGroups.get(id) ?? id
+  // ENG-2385 — a portrait of the person and a photo of the event never share a slide's panels.
+  const portraits = new Set(params.eligible.filter((score) => score.reasonCodes?.includes(NAMED_PERSON_PORTRAIT)).map((score) => `${score.slidePosition}:${score.candidateId}`))
   const admitted = new Map(params.eligible.map((score) => [`${score.slidePosition}:${score.candidateId}`, score.totalScore]))
   const passed = params.verdicts.filter((verdict) => verdict.pass && admitted.has(`${verdict.slidePosition}:${verdict.candidateId}`))
   /** Each slide's photo groups (its main photo, then what it took here). */
@@ -952,10 +971,12 @@ export function pickExtraPanelPhotos(params: {
       if (verdict.slidePosition !== main.slidePosition || verdict.candidateId === main.candidateId) continue
       if (!verdict.pass) skipped.push({ id: verdict.candidateId, why: `failed:${verdict.failed.join('+')}` })
       else if (!admitted.has(`${verdict.slidePosition}:${verdict.candidateId}`)) skipped.push({ id: verdict.candidateId, why: 'not_admitted' })
+      else if (portraits.has(`${verdict.slidePosition}:${verdict.candidateId}`) !== portraits.has(`${main.slidePosition}:${main.candidateId}`)) skipped.push({ id: verdict.candidateId, why: 'portrait_beside_event_photo' })
     }
     const onSlide = new Set([photoOf(main.candidateId)])
     const pool = passed
       .filter((verdict) => verdict.slidePosition === main.slidePosition && verdict.candidateId !== main.candidateId)
+      .filter((verdict) => portraits.has(`${main.slidePosition}:${verdict.candidateId}`) === portraits.has(`${main.slidePosition}:${main.candidateId}`))
       .map((verdict) => ({ id: verdict.candidateId, score: admitted.get(`${verdict.slidePosition}:${verdict.candidateId}`) ?? 0 }))
       .sort((a, b) => Number(params.isStill(b.id)) - Number(params.isStill(a.id)) || b.score - a.score || a.id.localeCompare(b.id))
     const chosen: string[] = []

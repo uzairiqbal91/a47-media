@@ -58,6 +58,8 @@ export interface CarouselSubjectRequirement {
    * only a name. The likeness rule reads these; the photo gate and figure ban keep reading the corroborated lists.
    */
   wordsPersonNames?: string[]
+  /** ENG-2385 — a "bin" name → the short form the slide gives it ("Sheikh Hamdan"), which a photo's page may use alone. */
+  shortForms?: Record<string, string>
   /** ENG-889 — the deck's entity classification, shared by every slide, for names read off a photo. */
   entityKinds?: CarouselEntityKinds
   /**
@@ -241,9 +243,13 @@ const TITLE_QUALIFIERS = new Set(['crown', 'vice', 'prime', 'deputy'])
  */
 const PATRONYMIC_PARTICLES = new Set(['bin', 'bint', 'binte', 'binti', 'ibn'])
 
-/** ENG-2385 — a lower-case word a name may carry inside it: "bin", "al" ("Rashid al Maktoum"), "al-Qasimi", "el-Sisi". */
-function isInnerNameWord(bare: string): boolean {
-  return PATRONYMIC_PARTICLES.has(bare) || bare === 'al' || isHyphenatedFamilyName(bare)
+/**
+ * ENG-2385 — a lower-case word a name may carry inside it: "bin", "al-Qasimi", "el-Sisi", and "al" once the name is
+ * an Arabic one (a "bin" or a "Sheikh" before it: "Mohammed bin Rashid al Maktoum"). "Messi al Inter Miami" is Italian.
+ */
+function isInnerNameWord(bare: string, before: readonly string[]): boolean {
+  return PATRONYMIC_PARTICLES.has(bare) || isHyphenatedFamilyName(bare)
+    || (bare === 'al' && before.some((word) => PATRONYMIC_PARTICLES.has(normalizeText(word)) || /^sheikha?$/i.test(word)))
 }
 
 /** "al-Qasimi", "el-Sisi": a family name written with its article in lower case. */
@@ -375,10 +381,11 @@ export function foldPersonAliases(names: readonly string[]): string[] {
   const byKey = new Map<string, string>()
   for (const name of names) {
     const written = name.replace(/\s+/g, ' ').trim()
-    // ENG-2385 — a title is not another person: "Sheikh Dr Sultan bin Mohammed" is "Sultan bin Mohammed".
+    // ENG-2385 — a title is not another person: "Sheikh Dr Sultan bin Mohammed" is "Sultan bin Mohammed". Only with two
+    // words or more left: "President Clinton" and "Secretary Clinton" are two people, and so are two Mohammeds.
     const words = carouselEntityKey(written).split(' ')
     const untitled = words.findIndex((word) => !HONORIFIC_TOKENS.has(word.replace(/[^a-z]/g, '')))
-    const key = words.slice(Math.max(0, untitled)).join(' ')
+    const key = (untitled > 0 && words.length - untitled >= 2 ? words.slice(untitled) : words).join(' ')
     if (written && !byKey.has(key)) byKey.set(key, written)
   }
   const distinct = [...byKey.values()]
@@ -398,56 +405,204 @@ export function foldPersonAliases(names: readonly string[]): string[] {
   })
 }
 
-/** ENG-2385 — the one name newsrooms spell six ways: "Mohammed", "Mohamed", "Muhammad"… never two people. */
+/** ENG-2385 — one name newsrooms spell many ways. Two spellings are one person only with more of the name in common. */
 const MOHAMMED_SPELLINGS = new Set(['mohammed', 'mohamed', 'mohammad', 'mohamad', 'muhammad', 'muhammed', 'muhamad'])
+const foldSpelling = (token: string) => (MOHAMMED_SPELLINGS.has(token) ? 'mohammed' : token)
+const isLinkWord = (token: string) => PATRONYMIC_PARTICLES.has(token) || token === 'al' || token === 'el'
+/** Words that stand before a name and are no part of it, beside the honorifics ("sultan" is a given name too). */
+const BEFORE_NAME_WORDS = new Set([
+  ...HONORIFIC_TOKENS, ...[...RUN_TITLE_TOKENS].filter((token) => token !== 'sultan'),
+  ...TITLE_QUALIFIERS, 'highness', 'excellency', 'majesty', 'royal', 'hh', 'yab', 'yang', 'amat', 'berhormat', 'dymm',
+])
 
-/** {@link nameTokens} for comparing two names: every spelling of Mohammed reads the same, and "Sultan III bin" is "Sultan bin". */
-function comparisonTokens(value: string): string[] {
-  return nameTokens(value)
-    .filter((token) => !/^i{2,3}$|^iv$/.test(token))
-    .map((token) => (MOHAMMED_SPELLINGS.has(token) ? 'mohammed' : token))
+/** A name taken apart: "Crown Prince Hamdan bin Mohammed bin Rashid Al Maktoum". */
+interface PersonNameParts {
+  /** Its words, titles and places before it left out: hamdan bin mohammed bin rashid al maktoum. */
+  core: string[]
+  /** The words before its first "bin" (hamdan), or the first word of a name with none. */
+  given: string[]
+  /** Its fathers in order (mohammed, rashid). */
+  fathers: string[]
+  /** What is left of it (maktoum). */
+  family: string[]
+  /** A royal title stands before it: "Sheikh Mohammed" gives a given name, never a father's or a family's. */
+  royal: boolean
 }
 
-/** The fathers a name gives, in order: "Hamdan bin Mohammed bin Rashid Al Maktoum" → mohammed, rashid. */
-function patronymicsOf(tokens: string[]): string[] {
-  return tokens.flatMap((token, index) => (index > 0 && PATRONYMIC_PARTICLES.has(token) && tokens[index + 1] ? [tokens[index + 1]] : []))
+/** Royal titles that stand with a given name alone. */
+const ROYAL_TITLES = new Set(['sheikh', 'sheikha', 'prince', 'princess', 'king', 'queen', 'emir'])
+
+function personNameParts(value: string): PersonNameParts {
+  const words = normalizeText(value).split(/[^a-z0-9]+/).filter((word) => word.length >= 2 && !STOP_CAPITALS.has(word) && !/^i{2,3}$|^iv$/.test(word))
+  let link = words.findIndex((word, index) => index > 0 && PATRONYMIC_PARTICLES.has(word) && words[index + 1] !== undefined)
+  // Before a "bin", the name starts after the last title; with none, only the titles and places it opens with come off.
+  let start = 0
+  if (link > 0) words.slice(0, link - 1).forEach((word, index) => { if (BEFORE_NAME_WORDS.has(word)) start = index + 1 })
+  else while (start < words.length - 1 && (BEFORE_NAME_WORDS.has(words[start]) || (isMarkerWord(words[start]) && !NAME_LIKE_MARKERS.has(words[start])))) start += 1
+  const core = words.slice(start)
+  link = link > 0 ? link - start : -1
+  const royal = words.slice(0, start).some((word) => ROYAL_TITLES.has(word))
+  if (link < 0) return { core, given: core.slice(0, 1), fathers: [], family: core.slice(1).filter((word) => !isLinkWord(word)), royal }
+  const fathers: string[] = []
+  let at = link
+  while (PATRONYMIC_PARTICLES.has(core[at]) && core[at + 1]) {
+    fathers.push(core[at + 1])
+    at += 2
+  }
+  return { core, given: core.slice(0, link), fathers, family: core.slice(at).filter((word) => !isLinkWord(word)), royal }
+}
+
+/**
+ * ENG-2385 — people in the news whose shorter name is a relative's, word for word: one's full name is the other's with
+ * more in it, as one person's often is ("Mohamed bin Zayed [bin Sultan] Al Nahyan"), so no rule tells these apart.
+ */
+const NAMESAKES: ReadonlyArray<{ family: string; people: ReadonlyArray<{ given: string; fathers: string }> }> = [
+  // The Ruler of Sharjah and its Crown Prince.
+  { family: 'qasimi', people: [{ given: 'sultan', fathers: 'mohammed' }, { given: 'sultan', fathers: 'mohammed sultan' }] },
+  // DP World's chairman and his brother, DMCC's.
+  { family: '', people: [{ given: 'sultan ahmed', fathers: 'sulayem' }, { given: 'ahmed', fathers: 'sulayem' }] },
+]
+
+/** Which of two namesakes a name is; undefined for anyone else. */
+function namesakeOf(name: PersonNameParts): string | undefined {
+  const given = name.given.map(foldSpelling).join(' ')
+  const fathers = name.fathers.map(foldSpelling).join(' ')
+  const set = NAMESAKES.findIndex((entry) => entry.people.some((person) => person.given === given && person.fathers === fathers)
+    && (name.family.length === 0 || entry.family === '' || name.family.some((word) => word.replace('ss', 's') === entry.family)))
+  return set < 0 ? undefined : `${set}:${given}:${fathers}`
+}
+
+const isSubset = (shorter: readonly string[], longer: readonly string[]) => shorter.every((token) => longer.includes(token))
+
+/**
+ * ENG-2385 — is one of these a relative of the other, whose name it carries? "Hamdan bin Mohammed bin Rashid Al
+ * Maktoum" holds every word of "Mohammed bin Rashid Al Maktoum" and of "Rashid Al Maktoum", his father and his
+ * grandfather: a name of two words or more that stands wholly in another's father's part is another person.
+ */
+function isRelativeNotSelf(a: PersonNameParts, b: PersonNameParts): boolean {
+  const namesakeA = namesakeOf(a)
+  const namesakeB = namesakeOf(b)
+  if (namesakeA && namesakeB && namesakeA !== namesakeB && namesakeA.split(':')[0] === namesakeB.split(':')[0]) return true
+  return [[a, b], [b, a]].some(([shorter, longer]) => {
+    if (longer.fathers.length === 0) return false
+    const own = shorter.core.filter((token) => !isLinkWord(token)).map(foldSpelling)
+    const person = longer.given.map(foldSpelling)
+    // "Sheikh Mohammed" is not his son "Hamdan bin Mohammed"; a surname alone ("Razak") keeps the benefit of the doubt.
+    if (own.length < 2) return shorter.royal && own.length === 1 && shorter.fathers.length === 0 && !person.includes(own[0]) && longer.fathers.map(foldSpelling).includes(own[0])
+    const named = shorter.fathers.length > 0 ? shorter.given.map(foldSpelling) : own
+    return isSubset(named, longer.core.slice(longer.given.length).map(foldSpelling)) && !named.some((token) => person.includes(token))
+  })
+}
+
+/** The words of a name besides the person's own: its fathers and family, spellings of Mohammed left out. */
+const otherNameWords = (name: PersonNameParts) => [...name.fathers, ...name.family].filter((token) => !MOHAMMED_SPELLINGS.has(token))
+
+/**
+ * Are these the same person, as a photo's reading is compared with a slide's name? The shorter name's words must all be
+ * in the longer one, as before. ENG-2385 — titles and places before either do not count, and two spellings of Mohammed
+ * are one only when the names share a father or a family too ("Sheikh Mohammed" of Dubai is not "Sheikh Mohamed" of
+ * Abu Dhabi). A relative whose name holds the other's is another person.
+ */
+function samePersonName(a: string, b: string): boolean {
+  const left = nameTokens(a)
+  const right = nameTokens(b)
+  if (left.length === 0 || right.length === 0) return false
+  const one = personNameParts(a)
+  const two = personNameParts(b)
+  if (isRelativeNotSelf(one, two)) return false
+  const within = (x: string[], y: string[]) => (x.length <= y.length ? isSubset(x, y) : isSubset(y, x))
+  if (within(left, right)) return true
+  // "Crown Prince Hamdan", "UAE President Sheikh Mohamed bin Zayed": the name after its titles, its own first word kept.
+  const [short, long] = one.core.length <= two.core.length ? [one, two] : [two, one]
+  if (within(one.core, two.core) && (long.fathers.length === 0 || long.given.includes(short.core[0]) || short.given.some((token) => long.given.includes(token)))) return true
+  // An Arabic name only (a "bin" or an "Al"): "Mohamad Fazli" and "Muhammad Fazli" are two Malaysians.
+  return (one.core.some(isLinkWord) || two.core.some(isLinkWord))
+    && otherNameWords(one).some((token) => otherNameWords(two).includes(token))
+    && within(one.core.map(foldSpelling), two.core.map(foldSpelling))
+    && one.given.some((token) => two.given.map(foldSpelling).includes(foldSpelling(token)))
+}
+
+/**
+ * ENG-2385 — the same person beyond doubt, for a portrait: the names are equal, titles aside, or one is plainly the
+ * longer form of the other ("Mohamed bin Zayed Al Nahyan" / "… bin Zayed bin Sultan Al Nahyan"). One word is never
+ * enough, and every other difference is doubt: "Donald Trump Jr", "George W Bush", "Mukhriz Mahathir".
+ */
+export function isClearlySamePerson(a: string, b: string): boolean {
+  const exact = (value: string) => {
+    const words = normalizeText(value).split(/[^a-z0-9]+/).filter(Boolean)
+    const opening = words.findIndex((word) => !BEFORE_NAME_WORDS.has(word))
+    return words.slice(Math.max(0, opening)).filter((word) => !PATRONYMIC_PARTICLES.has(word)).map(foldSpelling)
+  }
+  const one = personNameParts(a)
+  const two = personNameParts(b)
+  const [left, right] = [exact(a), exact(b)]
+  if (left.length < 2 || right.length < 2 || isRelativeNotSelf(one, two)) return false
+  const spelling = !one.core.some((token) => MOHAMMED_SPELLINGS.has(token)) || one.core.filter((token) => !isLinkWord(token)).every((token) => two.core.includes(token))
+    || otherNameWords(one).some((token) => otherNameWords(two).includes(token))
+  if (!spelling) return false
+  if (left.length === right.length && left.every((token, index) => token === right[index])) return true
+  if (one.fathers.length === 0 || two.fathers.length === 0) return false
+  const fold = (words: string[]) => words.map(foldSpelling).join(' ')
+  const shared = Math.min(one.fathers.length, two.fathers.length)
+  return fold(one.given) === fold(two.given)
+    && fold(one.fathers.slice(0, shared)) === fold(two.fathers.slice(0, shared))
+    && (fold(one.family) === fold(two.family) ? one.family.length > 0 || shared >= 2 : (one.family.length === 0 || two.family.length === 0) && shared >= 2)
 }
 
 /**
  * True when `text` (a photo page's caption / alt / description) names this person: every word of the name is there.
- * ENG-2385 — for a name with a "bin" the person and their father must also stand together as their own name. A page
- * about "Hamdan bin Mohammed bin Rashid Al Maktoum" carries every word of his father's name and does not name him.
+ * ENG-2385 — a name with a "bin" is also named by the person and their father together ("Hamdan bin Mohammed"). It is
+ * not named by a page that only says whose child someone else is.
  */
 export function textNamesPerson(text: string | undefined, name: string): boolean {
   if (!text) return false
-  const wanted = comparisonTokens(name)
+  const wanted = nameTokens(name)
   if (wanted.length === 0) return false
-  const words = comparisonTokens(text)
-  const present = new Set(words)
-  if (!wanted.every((token) => present.has(token))) return false
-  const link = wanted.findIndex((token, index) => index > 0 && PATRONYMIC_PARTICLES.has(token) && wanted[index + 1])
-  if (link < 0) return true
-  const own = wanted.slice(0, link + 2)
-  return words.some((_, start) => own.every((token, index) => words[start + index] === token)
-    && !PATRONYMIC_PARTICLES.has(words[start - 1])
-    // "Sultan bin Mohammed bin Sultan" is not "Sultan bin Mohammed Al Qasimi": the fathers must be the same ones.
-    && samePatronymics(patronymicsOf(wanted), fathersFrom(words, start)))
+  const present = new Set(nameTokens(text))
+  const everyWord = wanted.every((token) => present.has(token))
+  const person = personNameParts(name)
+  if (person.fathers.length === 0) return everyWord || namedWithOtherSpelling(person, present)
+  const words = normalizeText(text).split(/[^a-z0-9]+/).filter((word) => word && !/^i{2,3}$|^iv$/.test(word))
+  const given = person.given[person.given.length - 1]
+  const spots = words.flatMap((word, index) => (word === given || (MOHAMMED_SPELLINGS.has(given) && MOHAMMED_SPELLINGS.has(word)) ? [index] : []))
+  const asSelf = spots.filter((index) => !PATRONYMIC_PARTICLES.has(words[index - 1]))
+  if (asSelf.length === 0) return false
+  // The fathers the page gives the person at this spot.
+  const fathersAt = (index: number) => personNameParts(words.slice(index, index + 12).join(' ')).fathers.map(foldSpelling)
+  const own = person.fathers.map(foldSpelling)
+  if (namesakeOf(person)) return asSelf.some((index) => fathersAt(index).join(' ') === own.join(' ') && words[index] === given)
+  if (everyWord || namedWithOtherSpelling(person, present)) return true
+  return asSelf.some((index) => {
+    const fathers = fathersAt(index)
+    if (fathers.length === 0 || fathers.slice(0, own.length).some((father, at) => father !== own[at])) return false
+    // Another spelling of the person or the father needs a word of the name besides them.
+    return (words[index] === given && words.slice(index, index + 4).includes(person.fathers[0]))
+      || otherNameWords(person).some((token) => present.has(token))
+  })
 }
 
-/** The fathers of the name that starts at `start` in a run of words: "sultan bin mohammed bin sultan al…". */
-function fathersFrom(words: string[], start: number): string[] {
-  const fathers: string[] = []
-  let at = start
-  while (at < words.length && !PATRONYMIC_PARTICLES.has(words[at]) && at - start < 3) at += 1
-  while (PATRONYMIC_PARTICLES.has(words[at]) && words[at + 1]) {
-    fathers.push(words[at + 1])
-    at += 2
-  }
-  return fathers
+/**
+ * ENG-2385 — does the page name the person by the short form the slide's own title gives ("Sheikh Hamdan" for a slide's
+ * "Sheikh Hamdan bin Mohammed bin Rashid Al Maktoum")? A royal title and the given name together, with no other father.
+ * The slide's own title for a Mohammed: "Prince Mohammed" is not "Sheikh Mohammed".
+ */
+export function textNamesShortForm(text: string | undefined, shortForm: string | undefined, name: string): boolean {
+  if (!text || !shortForm) return false
+  const form = normalizeText(shortForm).split(/[^a-z0-9]+/).filter(Boolean)
+  const words = normalizeText(text).split(/[^a-z0-9]+/).filter(Boolean)
+  const father = personNameParts(name).fathers[0]
+  const [title, given] = form
+  const titled = (word: string | undefined) => word === title || (word !== undefined && ROYAL_TITLES.has(word) && !MOHAMMED_SPELLINGS.has(given))
+  return !namesakeOf(personNameParts(name)) && words.some((word, at) => titled(word) && words[at + 1] === given
+    && !(PATRONYMIC_PARTICLES.has(words[at + form.length]) && foldSpelling(words[at + form.length + 1] ?? '') !== foldSpelling(father ?? '')))
 }
 
-function samePatronymics(a: string[], b: string[]): boolean {
-  return a.length === b.length && a.every((father, index) => father === b[index])
+/** Every word is there but for the spelling of Mohammed, with a father's or a family's word as written. */
+function namedWithOtherSpelling(person: PersonNameParts, present: ReadonlySet<string>): boolean {
+  if (!person.core.some(isLinkWord)) return false
+  if (!otherNameWords(person).some((token) => present.has(token))) return false
+  const folded = new Set([...present].map(foldSpelling))
+  return person.core.every((token) => folded.has(foldSpelling(token)))
 }
 
 /**
@@ -458,6 +613,7 @@ function samePatronymics(a: string[], b: string[]): boolean {
  */
 export function isTitleCaseCopy(value: string): boolean {
   const content: string[] = []
+  const before: string[] = []
   for (const word of value.split(/\s+/).filter(Boolean)) {
     const bare = word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')
     if (bare.length <= 1) continue
@@ -466,7 +622,11 @@ export function isTitleCaseCopy(value: string): boolean {
     // case, and counting "23-Year" as lowercase cut the cover's names as "Cristiano Ronaldo Ends".
     if (/^\p{N}/u.test(bare)) continue
     // ENG-2385 — nor has a name's "bin" or "al-": "Sultan bin Mohammed Al Qasimi Orders Payment" is title case.
-    if (isInnerNameWord(bare)) continue
+    if (isInnerNameWord(bare, before)) {
+      before.push(bare)
+      continue
+    }
+    before.push(bare)
     content.push(bare)
   }
   if (content.length < 3) return false
@@ -477,6 +637,8 @@ export function isTitleCaseCopy(value: string): boolean {
 export interface CutPhrase {
   phrase: string
   titled: boolean
+  /** ENG-2385 — the royal title and given name a "bin" name was written with: "Sheikh Hamdan". */
+  shortForm?: string
 }
 
 function bareWord(word: string): string {
@@ -557,7 +719,9 @@ function splitRunAtTitle(run: string[]): CutPhrase[] {
   if (head.length >= 2 || (head.length === 1 && isMarkerWord(head[0]))) {
     cut.push({ phrase: head.join(' '), titled: false })
   }
-  if (tail.length >= 2) cut.push({ phrase: tail.join(' '), titled: true })
+  const royal = ROYAL_TITLES.has(normalizeText(run[titleAt]))
+    && tail.some((word, index) => index === 1 && PATRONYMIC_PARTICLES.has(word)) ? { shortForm: `${run[titleAt]} ${tail[0]}` } : {}
+  if (tail.length >= 2) cut.push({ phrase: tail.join(' '), titled: true, ...royal })
   else if (tail.length === 1) cut.push({ phrase: run.slice(titleAt).join(' '), titled: true })
   return cut
 }
@@ -610,8 +774,8 @@ export function cutProperNounPhrases(value: string): CutPhrase[] {
       const possessive = /['’]s$/iu.test(bareWord(word))
       const bare = bareWord(word).replace(/['’]s$/iu, '')
       // ENG-2385 — "bin", "al" and "al-Qasimi" inside a name never end it: one name, one person.
-      const insideName = run.length > 0 && isInnerNameWord(bare)
-        && (isHyphenatedFamilyName(bare) || capital(words[index + 1]) || isInnerNameWord(bareWord(words[index + 1] ?? '')))
+      const insideName = run.length > 0 && isInnerNameWord(bare, run)
+        && (isHyphenatedFamilyName(bare) || capital(words[index + 1]) || isInnerNameWord(bareWord(words[index + 1] ?? ''), [...run, bare]))
       if (capital(word) || insideName) {
         if (run.length === 0) runFollowsTitleOf = titleOfPending
         titleOfPending = false
@@ -918,7 +1082,7 @@ export function deriveCarouselSubjectRequirements(params: CarouselSubjectInput &
       // The cover carries the story's subject even when its own copy is a teaser.
       ...(slide.position === 1 ? coverSubjectPhrases : []),
     ]) {
-      candidates.set(cut.phrase, { phrase: cut.phrase, titled: cut.titled || candidates.get(cut.phrase)?.titled === true })
+      candidates.set(cut.phrase, { ...candidates.get(cut.phrase), ...cut, titled: cut.titled || candidates.get(cut.phrase)?.titled === true })
     }
     const protectedEntities: string[] = []
     const personEntities: string[] = []
@@ -957,6 +1121,8 @@ export function deriveCarouselSubjectRequirements(params: CarouselSubjectInput &
       if (!identityEntities.some((kept) => carouselEntityKey(kept) === key)) identityEntities.push(name)
     }
 
+    const shortForms = Object.fromEntries([...candidates.values()].flatMap((cut) => (cut.shortForm ? [[cut.phrase, cut.shortForm]] : [])))
+
     // Event nouns are taken from THIS slide's copy only. Falling back to the article title stamped
     // "keynote" / "ceremony" / "march" onto every generic later slide and refused venue photos.
     const eventLabel = detectEventLabel(copy)
@@ -982,6 +1148,7 @@ export function deriveCarouselSubjectRequirements(params: CarouselSubjectInput &
       personEntities,
       identityEntities,
       ...(wordsPersonNames.length > 0 ? { wordsPersonNames } : {}),
+      ...(Object.keys(shortForms).length > 0 ? { shortForms } : {}),
       ...(params.entityKinds ? { entityKinds: params.entityKinds } : {}),
       storyEntities,
       requiresExactEvent,
@@ -1022,23 +1189,26 @@ export function redactProtectedPersonNames(text: string, names: string[]): strin
  * Honorific-only readings ("Tan Sri") have no remaining tokens and cannot confirm anyone.
  */
 export function entityNamesAlign(protectedEntity: string, detectedEntities: string[]): boolean {
-  const wanted = comparisonTokens(protectedEntity)
-  if (wanted.length === 0) return false
-  const wantedFathers = patronymicsOf(wanted)
-  return detectedEntities.some((detected) => {
-    const seen = comparisonTokens(detected)
-    if (seen.length === 0) return false
-    // ENG-2385 — a name with a "bin" carries other people's names in it, so it is the same person only with the same
-    // given name, and the same fathers where both give them: not "Khalid bin Mohamed bin Zayed" for his father
-    // "Mohamed bin Zayed", nor "Sultan bin Mohammed bin Sultan" for "Sultan bin Mohammed".
-    const seenFathers = patronymicsOf(seen)
-    if (wantedFathers.length > 0 || seenFathers.length > 0) {
-      if (wanted[0] !== seen[0]) return false
-      if (wantedFathers.length > 0 && seenFathers.length > 0 && !samePatronymics(wantedFathers, seenFathers)) return false
-    }
-    const [shorter, longer] = wanted.length <= seen.length ? [wanted, seen] : [seen, wanted]
-    return shorter.every((token) => longer.includes(token))
-  })
+  return detectedEntities.some((detected) => samePersonName(protectedEntity, detected))
+}
+
+/**
+ * ENG-2385 — nothing read off a portrait may name anyone else: no other name, no single word that could be one, no
+ * writing in another script. A mark that is plainly no person (a place or institution word, a number, a short
+ * all-capitals word such as "INFN", a name the deck's classifier placed) says nothing about who it is.
+ */
+function readsAsThatPersonOnly(entities: string[], people: string[], kinds: CarouselEntityKinds | undefined): boolean {
+  let named = false
+  for (const entity of entities.map((value) => value.trim()).filter(Boolean)) {
+    if (people.some((person) => isClearlySamePerson(person, entity))) { named = true; continue }
+    if (/\p{L}/u.test(entity.replace(/\p{Script=Latin}/gu, ''))) return false
+    const words = phraseWords(entity)
+    const kind = classifiedKind(entity, kinds)
+    const placed = kind === 'place' || kind === 'organization' || kind === 'other'
+    const mark = /\d/.test(entity) || /^\p{Lu}{2,5}$/u.test(entity) || words.some((word) => isMarkerWord(word) && !NAME_LIKE_MARKERS.has(word))
+    if (!placed && !mark) return false
+  }
+  return named
 }
 
 /**
@@ -1069,8 +1239,8 @@ export function entityNamesAlign(protectedEntity: string, detectedEntities: stri
 /**
  * ENG-2385 — the gate's pass for a plain portrait of the slide's named person on a slide that also names an
  * occurrence ("recorded during a visit to Canada", "received the award"): the right person, never a photo OF that
- * occurrence. Used only when no photo of the occurrence is placed (`assignCarouselImages` ranks it under every one),
- * and never worded as the event anywhere.
+ * occurrence. Used only on a slide no other photo was placed on (`assignCarouselImages` fills those last), and never
+ * worded as the event anywhere.
  */
 export const NAMED_PERSON_PORTRAIT = 'named_person_portrait'
 
@@ -1106,7 +1276,7 @@ export function evaluateCarouselSubjectGate(input: {
     placeMismatch?: boolean
     /** ENG-986 — the frame shows what the slide says is not so. */
     contradictsSlide?: boolean
-    /** ENG-2385 — a plain portrait of the named person, which no reader would take for the slide's event. */
+    /** ENG-2385 — the matcher is sure it is a plain portrait of a person the slide names, not of the slide's event. */
     namedPortrait?: boolean
   }
   /**
@@ -1156,9 +1326,7 @@ export function evaluateCarouselSubjectGate(input: {
       const portrait = takesPortraitForEvent(requirement)
         && input.score.namedPortrait === true
         && input.analysis.prominentPeople === 1
-        && detectedPeople.length > 0
-        && detectedPeople.every((name) => protectedPeople.some((person) => entityNamesAlign(person, [name])))
-        && input.score.entityMatch >= MIN_PERSON_IDENTITY_ENTITY_MATCH
+        && readsAsThatPersonOnly(input.analysis.entities, protectedPeople, requirement.entityKinds)
       return portrait ? settle(true, NAMED_PERSON_PORTRAIT) : settle(false, 'exact_event_not_confirmed')
     }
     reasonCodes.push('exact_event_confirmed')

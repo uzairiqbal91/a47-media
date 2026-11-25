@@ -200,6 +200,7 @@ import {
 import { MAX_CITED_SET_SIZE } from '@/lib/content/source-budget'
 import {
   assignWithPhotoDesk,
+  slidesWithTheirOwnPhoto,
   mergeSameScene,
   PHOTO_DESK_SCENE_CHECK_TIMEOUT_MS,
   separateRepeatedScenes,
@@ -3303,11 +3304,9 @@ export async function loadHtmlCarouselContext(
   /**
    * The picture slides a pool covers under the desk's own checks: the operator's photos, the desk's
    * assignments and the other picture slides' (one rule for before and after the search, ENG-1358).
-   * ENG-2385 — before the search a portrait standing in for an event's photo covers nothing (`countPortraits`): the
-   * event's own photo is looked for first, as it was.
+   * ENG-2385 — a portrait standing in for an event's photo covers nothing: every round still looks for the event's own.
    */
-  const slidesCoveredBy = (pool: { match: CarouselImageMatchResult; candidates: CarouselImageCandidate[]; measured: Map<string, { measurement: CandidatePhotoMeasurement }> }, countPortraits = true) => {
-    const covers = (assignment: CarouselImageAssignment) => countPortraits || !assignment.reasonCodes.includes(NAMED_PERSON_PORTRAIT)
+  const slidesCoveredBy = (pool: { match: CarouselImageMatchResult; candidates: CarouselImageCandidate[]; measured: Map<string, { measurement: CandidatePhotoMeasurement }> }) => {
     const operatorPlaced = operatorPhotoAssignments({ match: pool.match, slides: matchSlides, candidates: pool.candidates.filter(notKept), pinned: pinnedOperatorPhotos })
     const planned = assignForDesk({
       match: pool.match,
@@ -3317,8 +3316,7 @@ export async function loadHtmlCarouselContext(
     })
     return new Set([
       ...operatorPlaced.map((assignment) => assignment.slidePosition),
-      ...(planned.deskAssignment?.assignments ?? []).filter(covers).map((assignment) => assignment.slidePosition),
-      ...planned.otherAssignments.filter(covers).map((assignment) => assignment.slidePosition),
+      ...slidesWithTheirOwnPhoto([...(planned.deskAssignment?.assignments ?? []), ...planned.otherAssignments]),
     ])
   }
   // ENG-1141 — the photo matcher's calls are spent on this run.
@@ -3330,6 +3328,7 @@ export async function loadHtmlCarouselContext(
         slides: matchSlides,
         verifiedCandidates,
         requirements: subjectRequirements,
+        portraits: true,
         ...(text(news.date) ? { eventDate: text(news.date).slice(0, 10) } : {}),
         sourceOutlets: Array.from(new Set(
           verifiedSources.map((source) => source.source_name).filter((name): name is string => Boolean(name)),
@@ -3348,7 +3347,7 @@ export async function loadHtmlCarouselContext(
         // sources' photos leave uncovered — none at all when they cover every one (review, 1 Oct).
         // ENG-2061 (production 6982aaae) — a slide with a picture note is always searched for it: the
         // story's own Metro photo "covered" the slide asked for an airplane, so nothing was searched.
-        coveredSlides: ({ match, measured }) => new Set([...slidesCoveredBy({ match, candidates: verifiedCandidates, measured }, false)]
+        coveredSlides: ({ match, measured }) => new Set([...slidesCoveredBy({ match, candidates: verifiedCandidates, measured })]
           .filter((position) => !slideSubjects.has(position))),
         // ENG-1358 (Andre, 16 Oct) — "try harder for real photos": the slides the whole first pool
         // leaves without a photo get one wider, bounded round before any of them goes to artwork or
@@ -3368,9 +3367,9 @@ export async function loadHtmlCarouselContext(
         },
       })
     : undefined
-  const initialMatch = photoDesk?.initialMatch ?? await matchCarouselImages(matchSlides, verifiedCandidates, subjectRequirements, { attribution: matcherAttribution })
+  const initialMatch = photoDesk?.initialMatch ?? await matchCarouselImages(matchSlides, verifiedCandidates, subjectRequirements, { portraits: true, attribution: matcherAttribution })
   const initiallyCoveredSlides = initialMatch.status === 'matched'
-    ? initialMatch.assignments.filter((assignment) => !assignment.reasonCodes.includes(NAMED_PERSON_PORTRAIT)).length
+    ? slidesWithTheirOwnPhoto(initialMatch.assignments).length
     : 0
   const initialShortfall = Math.max(0, pictureSlideDrafts.length - initiallyCoveredSlides)
   const visualSearch = photoDesk?.visualSearch ?? await discoverPerplexityVisualSources({
@@ -3426,6 +3425,7 @@ export async function loadHtmlCarouselContext(
         previousCandidates: verifiedCandidates,
         newCandidates: realImageCandidates.filter((candidate) => !verifiedCandidateIds.has(candidate.id)),
         requirements: subjectRequirements,
+        portraits: true,
         attribution: matcherAttribution,
       })
     : initialMatch
@@ -3655,6 +3655,9 @@ export async function loadHtmlCarouselContext(
                     image_url: extra.photo.imageUrl,
                     source_url: extra.photo.sourceUrl,
                     ...(extra.outlet ? { outlet: extra.outlet } : {}),
+                    // ENG-2385 — a portrait in a further panel is recorded as one too.
+                    ...(extraEligible.some((score) => score.slidePosition === position && score.candidateId === extra.photo.candidateId
+                      && score.reasonCodes.includes(NAMED_PERSON_PORTRAIT)) ? { named_person_portrait: true as const } : {}),
                   })),
                 },
               }

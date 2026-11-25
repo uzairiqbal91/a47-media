@@ -215,6 +215,8 @@ export async function runPhotoDeskSearch(params: {
   largestWindow: { width: number; height: number }
   /** A product story may show the product's own logo, screenshots or images (styled video only). */
   ownMaterial?: boolean
+  /** ENG-2385 — a carousel: a slide naming a person and an event may take a portrait of them, after the search. */
+  portraits?: boolean
   /** ENG-1141 — the run and workspace the matcher's calls are spent on. */
   attribution?: CostAttribution
   /** Every window size of the deck: each candidate's sharpness is measured at each. */
@@ -299,7 +301,7 @@ export async function runPhotoDeskSearch(params: {
   const [initialMatch, verifiedMeasured] = await Promise.all([
     // ENG-982 — the desk scores a representative photo (the airline's plane, the metro's train) as fit
     // for a slide that names no person, the cited photos included.
-    matchCarouselImages(params.slides, params.verifiedCandidates, params.requirements, { fetchPhoto: fetchBytes, representative: true, ...(params.ownMaterial ? { ownMaterial: true } : {}), attribution: params.attribution }),
+    matchCarouselImages(params.slides, params.verifiedCandidates, params.requirements, { fetchPhoto: fetchBytes, representative: true, ...(params.portraits ? { portraits: true } : {}), ...(params.ownMaterial ? { ownMaterial: true } : {}), attribution: params.attribution }),
     measurePhotoDeskCandidates({ candidates: params.verifiedCandidates, fetchBytes, ...measureWindows }),
   ])
   const covered = params.coveredSlides?.({ match: initialMatch, measured: verifiedMeasured })
@@ -403,6 +405,7 @@ export async function runPhotoDeskSearch(params: {
           fetchPhoto: fetchBytes,
           batchSize: MATCHER_BATCH_SIZE,
           representative: true,
+          ...(params.portraits ? { portraits: true } : {}),
           ...(params.ownMaterial ? { ownMaterial: true } : {}),
           attribution: params.attribution,
         })
@@ -451,6 +454,7 @@ export async function runPhotoDeskSearch(params: {
           fetchPhoto: fetchBytes,
           batchSize: MATCHER_BATCH_SIZE,
           representative: true,
+          ...(params.portraits ? { portraits: true } : {}),
           ...(params.ownMaterial ? { ownMaterial: true } : {}),
           attribution: params.attribution,
         }),
@@ -541,6 +545,7 @@ export async function runPhotoDeskSearch(params: {
         fetchPhoto: fetchBytes,
         batchSize: MATCHER_BATCH_SIZE,
         representative: true,
+        ...(params.portraits ? { portraits: true } : {}),
         ...(params.ownMaterial ? { ownMaterial: true } : {}),
         attribution: params.attribution,
       }),

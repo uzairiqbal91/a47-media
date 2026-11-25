@@ -106,18 +106,28 @@ describe('ENG-2385 — a portrait standing in for an event photo', () => {
   const portrait = (slidePosition: number, candidateId: string, totalScore: number): CarouselSlideImageScore => ({
     ...score(slidePosition, candidateId, totalScore), reasonCodes: ['named_person_portrait'],
   })
+  const pool = ['event', 'event-2', 'face', 'face-2', 'place'].map((id) => ({ id, imageUrl: `https://cdn/${id}.jpg`, sourceUrl: `https://news/${id}` }))
+  const deck = [1, 2, 3, 4].map((position) => ({ position, headline: `Slide ${position}` }))
+  const placed = (scores: CarouselSlideImageScore[], sameAs?: Map<string, string>) => assignCarouselImages(deck, pool, scores, undefined, sameAs)
+    .map((entry) => `${entry.slidePosition}:${entry.candidateId}`)
+  const others = [score(2, 'event', 0.8), score(3, 'event', 0.85), score(1, 'event', 0.6), score(3, 'place', 0.6), score(4, 'place', 0.7), score(1, 'event-2', 0.59)]
 
-  it('goes after any photo of the event, however well the portrait scores', () => {
-    const picked = assignCarouselImages([{ position: 1, headline: 'Award' }], candidates, [portrait(1, 'court', 0.95), score(1, 'protest', 0.6)])
-    expect(picked.map((entry) => [entry.candidateId, entry.totalScore])).toEqual([['protest', 0.6]])
+  it('never moves another photo, however well it scores: every slide without a portrait keeps what it had', () => {
+    const before = placed(others)
+    const after = placed([...others, portrait(1, 'face', 0.99), portrait(2, 'face', 0.99), portrait(2, 'face-2', 0.98), portrait(3, 'face', 0.99)])
+    expect(after.filter((entry) => !entry.includes('face'))).toEqual(before)
+    // The review's case: the one event photo stays on slide 2 or 3 as it was, and a portrait only fills what was empty.
+    expect(placed([score(2, 'event', 0.8), score(3, 'event', 0.7), portrait(2, 'face', 0.99)])).toEqual(['2:event'])
+    expect(placed([score(2, 'event', 0.8), score(3, 'event', 0.7), portrait(2, 'face', 0.99), portrait(3, 'face', 0.6)])).toEqual(['2:event', '3:face'])
   })
 
-  it('fills the slide the one event photo was not enough for, with its own score on the record', () => {
-    const picked = assignCarouselImages(
-      [{ position: 1, headline: 'Award' }, { position: 2, headline: 'Award again' }],
-      candidates,
-      [portrait(1, 'court', 0.7), score(1, 'protest', 0.9), portrait(2, 'court', 0.7), score(2, 'protest', 0.8)],
-    )
-    expect(picked.map((entry) => [entry.slidePosition, entry.candidateId, entry.totalScore])).toEqual([[1, 'protest', 0.9], [2, 'court', 0.7]])
+  it('gives each empty slide its own portrait, best first, and never a photo or a copy already placed', () => {
+    expect(placed([portrait(1, 'face', 0.7), portrait(1, 'face-2', 0.9), portrait(2, 'face-2', 0.95)])).toEqual(['1:face', '2:face-2'])
+    expect(placed([score(4, 'face', 0.6), portrait(1, 'face', 0.99)])).toEqual(['4:face'])
+    expect(placed([score(4, 'event', 0.6), portrait(1, 'face', 0.99)], new Map([['event', 'event'], ['face', 'event']]))).toEqual(['4:event'])
+  })
+
+  it('keeps its own score on the record', () => {
+    expect(assignCarouselImages(deck, pool, [portrait(1, 'face', 0.7)])[0].totalScore).toBe(0.7)
   })
 })
