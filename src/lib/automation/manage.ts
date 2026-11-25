@@ -22,6 +22,7 @@ import {
   AD_UNPRICED_MESSAGE,
   assessAdUsage,
   executeAdAutomation,
+  OWNER_CANNOT_GENERATE_MESSAGE,
   refuseAdAutomation,
   waitForVideoSlot,
 } from '@/lib/automation/run-ad'
@@ -380,12 +381,11 @@ export async function getAutomation(input: {
 
 export async function createAutomation(input: {
   userId: string
-  userClient: SupabaseClient
   body: Record<string, unknown>
   /** MCP may create a paused row. The website leaves this unset and the row is active. */
   status?: 'active' | 'paused'
 }): Promise<Response> {
-  const { userId, userClient, body } = input
+  const { userId, body } = input
 
   if (!body.name || !(body.name as string).trim()) {
     return NextResponse.json({ error: 'Name is required' }, { status: 400 })
@@ -446,10 +446,18 @@ export async function createAutomation(input: {
   if (reelDenial) return reelDenial
 
   const clientWorkspaceId = actor.workspaceId
-  const { count } = await userClient
+  // ENG-2377: only the server writes automations. The access, generate, count and spend checks in this
+  // function are the gate; the insert below is the service client's. The count is the whole workspace's,
+  // whoever made each one, and a count that cannot be read creates nothing.
+  const service = actor.client
+  const { count, error: countError } = await service
     .from('automations')
     .select('*', { count: 'exact', head: true })
     .eq('client_workspace_id', clientWorkspaceId)
+  if (countError) {
+    console.error('Error counting automations:', countError)
+    return NextResponse.json({ error: 'Your automations could not be read just now. Try again.' }, { status: 503 })
+  }
 
   if ((count || 0) >= MAX_AUTOMATIONS_PER_CLIENT) {
     return NextResponse.json({
@@ -470,7 +478,7 @@ export async function createAutomation(input: {
   }
 
   const savingAd = parsedOutput.output.type === 'ad' ? parsedOutput.output : null
-  const { data: automation, error } = await userClient
+  const { data: automation, error } = await service
     .from('automations')
     .insert({
       publisher_id: userId,
@@ -922,6 +930,18 @@ export async function prepareAutomationRun(input: {
   if (capabilityDenial) return { ok: false, response: capabilityDenial }
 
   const { client: serviceClient, ownerUserId, workspaceId } = auth
+  // ENG-2377: the run is the owner's, whoever presses the button, as on the schedule.
+  if (ownerUserId !== input.userId) {
+    const ownerDenial = await requireGenerate(ownerUserId)
+    if (ownerDenial) {
+      return {
+        ok: false,
+        response: ownerDenial.status === 403
+          ? NextResponse.json({ error: OWNER_CANNOT_GENERATE_MESSAGE, reason: 'owner_review_only' }, { status: 403 })
+          : ownerDenial,
+      }
+    }
+  }
   if (!workspaceId) {
     return {
       ok: false,

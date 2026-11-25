@@ -28,12 +28,14 @@ import { readAutomationOutput, resolveAdPage } from '@/lib/automation/output-typ
 import {
   assessAdUsage,
   executeAdAutomation,
+  OWNER_CANNOT_GENERATE_MESSAGE,
+  pauseRefusedAutomation,
   refuseAdAutomation,
-  refusePostAutomationNoHouseLens,
   retryWaitingAdAutomations,
   waitForVideoSlot,
 } from '@/lib/automation/run-ad'
 import { findWorkspaceMasterLensId, NO_HOUSE_LENS_MESSAGE } from '@/lib/lens/approved-lens'
+import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
 
 // 300: the per-run wall-clock cap is sized well under this, so the cron's sequential loop over
 // multiple due automations makes progress within one function invocation.
@@ -113,10 +115,24 @@ export async function GET(request: NextRequest) {
         break
       }
 
+      // ENG-2377: the owner must still be allowed to generate, the same check as creating and Run now. A
+      // review-only person's row never runs. Read BEFORE the claim: a failed read runs nothing and leaves
+      // the row for the next minute.
+      let ownerRefused = false
+      if (takesATurn) {
+        const denial = await assertCanGenerate(client, automation.publisher_id)
+        if (denial && denial.status !== 403) {
+          console.warn(`[AutomationExecute] Owner access unreadable for automation ${automation.id}; retrying next tick`)
+          results.push({ automationId: automation.id, ok: false, reason: 'owner_access_unreadable' })
+          continue
+        }
+        ownerRefused = denial !== null
+      }
+
       // ENG-2094: a post needs the workspace's House Lens. Read it BEFORE the claim: a failed read
       // leaves the row unstamped so the next minute retries, rather than losing the day's run.
       let postHasNoLens = false
-      if (output.type === 'post' && instruction && workspaceId) {
+      if (output.type === 'post' && instruction && workspaceId && !ownerRefused) {
         const lens = await findWorkspaceMasterLensId(client, workspaceId)
         if (!lens.ok) {
           console.warn(`[AutomationExecute] House Lens unreadable for automation ${automation.id}; retrying next tick`)
@@ -151,6 +167,18 @@ export async function GET(request: NextRequest) {
       if (!claimedRows || claimedRows.length === 0) {
         // Another concurrent tick already claimed this row this window — never double-run it.
         results.push({ automationId: automation.id, ok: false, reason: 'already_claimed' })
+        continue
+      }
+
+      if (ownerRefused) {
+        console.warn(`[AutomationExecute] Pausing automation ${automation.id}: its owner is review-only`)
+        await pauseRefusedAutomation(client, {
+          automationId: automation.id,
+          ownerUserId: automation.publisher_id,
+          name: automation.name,
+          message: OWNER_CANNOT_GENERATE_MESSAGE,
+        })
+        results.push({ automationId: automation.id, ok: false, reason: 'owner_review_only' })
         continue
       }
 
@@ -249,7 +277,7 @@ export async function GET(request: NextRequest) {
       // draft. It is claimed, so it isn't re-selected every minute; pause it and tell the owner once.
       if (postHasNoLens) {
         console.warn(`[AutomationExecute] Pausing automation ${automation.id}: no House Lens`)
-        await refusePostAutomationNoHouseLens(client, {
+        await pauseRefusedAutomation(client, {
           automationId: automation.id,
           ownerUserId: automation.publisher_id,
           name: automation.name,

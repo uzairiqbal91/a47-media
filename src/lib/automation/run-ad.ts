@@ -263,12 +263,17 @@ export async function refuseAdAutomation(
   })
 }
 
+/** ENG-2377: shown to the owner, and to staff who press Run now on that automation. */
+export const OWNER_CANNOT_GENERATE_MESSAGE =
+  'The person who owns this automation has review-only access, so it cannot make content. Ask the workspace owner or staff to make it instead.'
+
 /**
- * ENG-2094: a scheduled POST automation whose workspace has no House Lens can never write a draft.
- * Pause it and tell the owner once, the same way an ad that can't be paid for is refused, so it
- * doesn't skip silently every day. Turning it back on is refused until Brand Setup is done.
+ * A scheduled run that can never succeed as it stands: pause it and tell the owner once, the same way an
+ * ad that can't be paid for is refused, so it doesn't skip silently every day.
+ * ENG-2094: a POST whose workspace has no House Lens (turning it back on is refused until Brand Setup is
+ * done). ENG-2377: an automation whose owner is review-only (turning it on is refused to them).
  */
-export async function refusePostAutomationNoHouseLens(
+export async function pauseRefusedAutomation(
   client: SupabaseClient,
   input: { automationId: string; ownerUserId: string; name: string; message: string },
 ): Promise<void> {

@@ -19,6 +19,7 @@ import {
   resolveAutomationTimezone,
   setAutomationStatus,
 } from '@/lib/automation/manage'
+import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
 import { prepareRun, PrepareRunReadError } from '@/lib/automation/orchestrator'
 import { HOUSE_LENS_UNREADABLE_MESSAGE, NO_HOUSE_LENS_MESSAGE } from '@/lib/lens/approved-lens'
 
@@ -368,5 +369,30 @@ describe('ENG-2094 a post automation needs a House Lens', () => {
     )
     expect(result.note).toBe('The last run finished, but no draft was saved. Why: I need a photo. Fix that, then run it again.')
     expect(result.task.error_code).toBe('no_draft')
+  })
+})
+
+describe('ENG-2377 who a run belongs to', () => {
+  const OWNER = '33333333-3333-4333-8333-333333333333'
+  const client = { from: vi.fn(() => { throw new Error('nothing may be read or claimed') }) }
+  const owned = (ownerUserId: string) => vi.mocked(authorizeAutomationById).mockResolvedValueOnce({
+    ok: true, client, ownerUserId, workspaceId: WS, via: 'staff',
+  } as never)
+
+  it.each([
+    [403, 403, 'owner_review_only'],
+    [503, 503, undefined],
+  ])('Run now on another person\'s automation refuses when that owner check answers %s', async (status, expected, reason) => {
+    owned(OWNER)
+    vi.mocked(assertCanGenerate)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(new Response('{}', { status }) as never)
+    const prepared = await prepareAutomationRun({ userId: USER, automationId: AUTO, workspaceId: WS })
+    expect(prepared.ok).toBe(false)
+    if (prepared.ok) return
+    expect(prepared.response.status).toBe(expected)
+    expect((await prepared.response.json()).reason).toBe(reason)
+    expect(vi.mocked(assertCanGenerate).mock.calls.map((call) => call[1])).toEqual([USER, OWNER])
+    expect(client.from).not.toHaveBeenCalled()
   })
 })

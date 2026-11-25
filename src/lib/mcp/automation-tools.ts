@@ -218,7 +218,6 @@ export async function runAutomationTool(
         const schedule = scheduleType.safeParse(args.schedule_type)
         const response = await createAutomation({
           userId,
-          userClient: service,
           status: args.status === 'paused' ? 'paused' : 'active',
           body: buildMcpCreateBody({
             workspaceId: workspaceIdValue,
