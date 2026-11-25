@@ -41,7 +41,7 @@ Show these only when they ask.
 
 ## After they say yes
 
-- `make_ad` saves each file to the library. Pass the same `idempotencyKey` on retry. When the automatic check is on, `get_generation_link` shows the result. That check is free.
+- `make_ad` saves each file to the library. Pass the same `idempotencyKey` on retry. When the automatic check is on, `get_generation_link` shows the result. That check is free. The same goes for a `start_video` with a `planId` that is filed under a brand.
 - `resize_ad` saves the new file to the library. Pass `quoteId` and `confirmedUsageCents`.
 - `usage_left` reads this account only. A publisher id in the question does not switch accounts.
 

@@ -1,5 +1,6 @@
 /**
  * ENG-2049 items 4 and 5: the automatic AI check on every `make_ad` ad, and the remake loop.
+ * ENG-2349: a `start_video` with a plan_ad `planId`, filed under a brand, is queued the same way.
  *
  * `make_ad` adds one `ad_auto_checks` row per ad it starts (`enqueueAutoCheck`). A background job
  * (`/api/internal/ad-auto-check`) picks a due row, claims it, and once the ad's file is stored and its
@@ -146,7 +147,7 @@ const MISSING_TABLE_CODES = new Set(['42P01', 'PGRST205', 'PGRST204', '42703'])
 /**
  * The off switch (Ken, 13 Nov). `AD_AUTO_CHECK_ENABLED`: unset or anything else is `off` (production does
  * nothing until someone turns it on); `check` checks every ad but never remakes; `remake` also remakes a
- * staff brand's failed ad. Off: make_ad adds no row, so nothing can spend, and the job returns at once.
+ * staff brand's failed ad. Off: make_ad and start_video add no row, so nothing can spend, and the job returns at once.
  */
 export type AutoCheckMode = 'off' | 'check' | 'remake'
 
@@ -280,7 +281,11 @@ export type AutoCheckDeps = {
     idempotencyKey: string,
     originalGenerationId: string,
   ) => Promise<RemakeStart>
-  saveCaptions: (publisherId: string, generationId: string, beats: AdCaptionBeat[]) => Promise<void>
+  /**
+   * Saves the remake's caption plan. `originalGenerationId` is the ad being remade: an ad from a plan_ad
+   * plan gets that same plan's captions and end card again (ENG-2349); otherwise `beats`.
+   */
+  saveCaptions: (publisherId: string, generationId: string, beats: AdCaptionBeat[], originalGenerationId: string) => Promise<void>
   /**
    * ENG-2267: fixes the caption step and queues the same video to be burned again. Left out: a captions
    * fail is flagged for a person. Throws when the outcome is unknown: the loop flags, never retries.
@@ -369,7 +374,7 @@ async function alertStaff(deps: AutoCheckDeps, row: AutoCheckRow, reason: string
     await deps.alert({
       kind: AUTO_CHECK_ALERT,
       dedupeKey: row.generation_id,
-      message: `make_ad ad ${row.generation_id} needs a person: ${reason}`,
+      message: `ad ${row.generation_id} needs a person: ${reason}`,
       context: {
         generationId: row.generation_id,
         publisherId: row.publisher_id,
@@ -437,7 +442,7 @@ async function startWrittenRemake(
   }, nowIso)
   if (!saved) return 'lost_claim'
   try {
-    await deps.saveCaptions(row.publisher_id, started.generationId, row.caption_beats)
+    await deps.saveCaptions(row.publisher_id, started.generationId, row.caption_beats, row.generation_id)
   } catch {
     console.error('[ads/auto-check] remake caption plan was not saved', started.generationId)
   }
@@ -777,7 +782,7 @@ export async function runDueAutoChecks(deps: AutoCheckDeps, limit = 2): Promise<
 }
 
 // ---------------------------------------------------------------------------------------------------
-// make_ad: add the row. Best effort: a missing table never stops the ad.
+// make_ad and start_video with a planId (ENG-2349): add the row. Best effort: a missing table never stops the ad.
 
 export function autoCheckStartInput(input: McpVideoStartInput): Record<string, unknown> {
   const { confirmedUsageCents: _cents, idempotencyKey: _key, ...rest } = input
@@ -808,6 +813,8 @@ export async function enqueueAutoCheck(
 }
 
 export const AUTO_CHECK_QUEUED_NOTE = 'Each ad is checked automatically once it is ready, at no charge. get_generation_link shows the result.'
+/** ENG-2349: the same note for the one ad start_video starts from a plan. */
+export const AUTO_CHECK_QUEUED_ONE_NOTE = 'This ad is checked automatically once it is ready, at no charge. get_generation_link shows the result.'
 
 // ---------------------------------------------------------------------------------------------------
 // Readers: get_generation_link (the ad, its remakes, and resize_ad copies). Missing table → no line.

@@ -14,6 +14,7 @@ import {
 } from '@/lib/mcp/brand-videos'
 import { startVideoForBrand } from '@/lib/mcp/start-brand-video'
 import { AD_NEVER_PROMPT } from '@/lib/ads/ad-never-list'
+import { AUTO_CHECK_QUEUED_ONE_NOTE } from '@/lib/ads/auto-check-ad'
 import { continueDroppedPhoto } from '@/lib/mcp/chat-photo-continue'
 import { generateArgs, readOpening } from '@/lib/mcp/gallery/upload/picker-plan'
 import type { AdBrandWorkspace } from '@/lib/mcp/ad-brand-workspace'
@@ -205,6 +206,89 @@ describe('startVideoForBrand', () => {
     expect(saveCaptions).not.toHaveBeenCalled()
     expect(result.error).toBe(true)
     expect(result.text).toContain('made for another brand')
+  })
+
+  describe('ENG-2349: the automatic check on a plan_ad → start_video ad', () => {
+    const planned = { prompt: 'A bottle', workspaceId: BRAND, planId: PLAN, confirmedUsageCents: 1200, idempotencyKey: 'retry-key-1' }
+    const run = (input: Parameters<typeof startVideoForBrand>[2], over: Record<string, unknown> = {}) => {
+      const queueCheck = vi.fn(async () => true)
+      const promise = startVideoForBrand(service, USER, input, {
+        ...deps(),
+        start: vi.fn(async () => started),
+        filedBrand: vi.fn(async () => null),
+        loadPlan: vi.fn(async () => savedPlan),
+        saveCaptions: vi.fn(async () => undefined),
+        checkMode: 'check',
+        queueCheck,
+        ...over,
+      })
+      return { promise, queueCheck }
+    }
+
+    it('a planId and a brand queue one check, with the exact start input and the plan\'s captions, and the reply says so', async () => {
+      const { promise, queueCheck } = run(planned)
+      const result = await promise
+      expect(queueCheck).toHaveBeenCalledTimes(1)
+      expect(queueCheck).toHaveBeenCalledWith(service, {
+        generationId: VIDEO,
+        publisherId: USER,
+        // The charge and the retry key never go into a remake's input.
+        startInput: { prompt: 'A bottle', negativePrompt: AD_NEVER_PROMPT },
+        beats: [
+          { role: 'hook', startSec: 0, endSec: 3, text: 'Cold for 24 hours' },
+          { role: 'cta', startSec: 12, endSec: 15, text: 'Shop now' },
+        ],
+      })
+      expect(result.text).toMatch(/^Brand: Everflask\./)
+      expect(result.text).toContain(AUTO_CHECK_QUEUED_ONE_NOTE)
+    })
+
+    it('no planId queues nothing and promises nothing', async () => {
+      const { promise, queueCheck } = run({ prompt: 'A bottle', workspaceId: BRAND })
+      const result = await promise
+      expect(queueCheck).not.toHaveBeenCalled()
+      expect(result.text).not.toContain('checked automatically')
+    })
+
+    it('a planned video kept in the person\'s own library (no brand) queues nothing', async () => {
+      const { promise, queueCheck } = run({ prompt: 'A bottle', library: true, planId: PLAN })
+      const result = await promise
+      expect(queueCheck).not.toHaveBeenCalled()
+      expect(result.text).not.toContain('checked automatically')
+    })
+
+    it('the off switch queues nothing', async () => {
+      const { promise, queueCheck } = run(planned, { checkMode: 'off' })
+      expect((await promise).text).not.toContain('checked automatically')
+      expect(queueCheck).not.toHaveBeenCalled()
+    })
+
+    it('a Reel plan, a quote, a failed filing and a video filed under another brand queue nothing', async () => {
+      const reelPlan = { ...(savedPlan as object), plan: { ...(savedPlan as { plan: object }).plan, mode: 'reel' } } as never
+      const reel = run(planned, { loadPlan: vi.fn(async () => reelPlan) })
+      await reel.promise
+      expect(reel.queueCheck).not.toHaveBeenCalled()
+
+      const quote = run(planned, { start: vi.fn(async () => ({ text: 'This would use $12.00. confirmedUsageCents: 1200' })) })
+      await quote.promise
+      expect(quote.queueCheck).not.toHaveBeenCalled()
+
+      const unfiled = run(planned, { file: vi.fn(async () => { throw new Error('down') }) })
+      expect((await unfiled.promise).text).toContain('could not be filed')
+      expect(unfiled.queueCheck).not.toHaveBeenCalled()
+
+      const elsewhere = run(planned, { filedBrand: vi.fn(async () => OTHER) })
+      await elsewhere.promise
+      expect(elsewhere.queueCheck).not.toHaveBeenCalled()
+    })
+
+    it('a row that could not be written promises nothing, and the video still stands', async () => {
+      const { promise } = run(planned, { queueCheck: vi.fn(async () => false) })
+      const result = await promise
+      expect(result.error).toBeUndefined()
+      expect(result.item?.id).toBe(VIDEO)
+      expect(result.text).not.toContain('checked automatically')
+    })
   })
 
   it('asks before any start when there are several brands', async () => {

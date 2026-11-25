@@ -8,6 +8,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   captionBurnFromPlan,
+  saveAdCaptionPlan,
+  spokenBeatsFromPlan,
   type AdCaptionBeat,
   type AdEndCard,
   type CaptionBurnMeta,
@@ -103,14 +105,18 @@ export function adPlanIdOf(options: unknown): string | null {
 /**
  * What the caption burn needs from a saved plan: its on-screen beats and styles, and the end card's
  * product and offer. A Reel ends on its send line, so it gets no end card at all (not even the logo).
+ * ENG-2349: the plan's spoken lines too, so a captions fail on the automatic check can be re-burned
+ * (ENG-2267), as on a make_ad ad.
  */
 export function captionsFromSavedPlan(saved: SavedAdPlan): {
   beats: AdCaptionBeat[]
   meta: CaptionBurnMeta
   endCard?: AdEndCard
   noEndCard?: boolean
+  spoken?: AdCaptionBeat[]
 } {
-  const burn = captionBurnFromPlan(saved.plan)
+  const spokenBeats = spokenBeatsFromPlan(saved.plan)
+  const burn = { ...captionBurnFromPlan(saved.plan), ...(spokenBeats.length > 0 ? { spoken: spokenBeats } : {}) }
   if (saved.plan.mode === 'reel') return { ...burn, noEndCard: true }
   const text = (key: string) => {
     const value = saved.brief[key]
@@ -120,4 +126,24 @@ export function captionsFromSavedPlan(saved: SavedAdPlan): {
   const offer = text('offer')
   if (!product && !offer) return burn
   return { ...burn, endCard: { ...(product ? { product } : {}), ...(offer ? { offer } : {}) } }
+}
+
+/**
+ * Saves a saved plan's captions, end card and plan pointer on a video. start_video with a planId uses it,
+ * and so does a remake of that video (ENG-2349), so both burn the same plan. Throws when not saved.
+ */
+export async function saveCaptionsFromPlan(
+  client: SupabaseClient,
+  publisherId: string,
+  generationId: string,
+  saved: SavedAdPlan,
+  save: typeof saveAdCaptionPlan = saveAdCaptionPlan,
+): Promise<void> {
+  const { beats, meta, endCard, noEndCard, spoken } = captionsFromSavedPlan(saved)
+  await save(client, publisherId, generationId, beats, meta, {
+    endCard,
+    adPlanId: saved.id,
+    ...(noEndCard ? { noEndCard } : {}),
+    ...(spoken ? { spoken } : {}),
+  })
 }
