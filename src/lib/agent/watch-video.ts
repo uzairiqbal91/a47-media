@@ -332,10 +332,11 @@ export function splitAnalysis(
 
   const onScreenIdx = head.indexOf(ON_SCREEN_TEXT_SENTINEL)
   const transcriptPart = onScreenIdx === -1 ? head : head.slice(0, onScreenIdx)
-  const transcript = transcriptPart
-    // Drop a leading "## TRANSCRIPT" heading if the model emitted one.
-    .replace(/^\s*#{1,6}\s*TRANSCRIPT\s*/i, '')
-    .trim()
+  // Start after the "## TRANSCRIPT" heading when the model wrote one. ENG-2409 — Gemini 3.8 Flash
+  // can open with a line of its own ("Here is the video breakdown…") before the heading; that
+  // line and the heading are not the video's words.
+  const heading = transcriptPart.match(/(?:^|\n)[ \t]*#{1,6}[ \t]*TRANSCRIPT\b[^\n]*/i)
+  const transcript = (heading ? transcriptPart.slice((heading.index ?? 0) + heading[0].length) : transcriptPart).trim()
 
   if (onScreenIdx === -1) return { transcript, breakdown, onScreenText: '' }
   const onScreenRaw = head

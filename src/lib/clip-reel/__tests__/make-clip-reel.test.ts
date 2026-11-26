@@ -6,7 +6,7 @@
  * them after Apify has billed and ffmpeg has run is a bill for a piece nobody can use.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ResolvedFootage } from '../fetch-instagram-clip'
+import { CLIP_MAX_BYTES, INSTAGRAM_MEDIA_HOST_SUFFIXES, type ResolvedFootage } from '../fetch-instagram-clip'
 import { makeClipReel } from '../make-clip-reel'
 
 const mocks = vi.hoisted(() => ({
@@ -16,10 +16,12 @@ const mocks = vi.hoisted(() => ({
   compose: vi.fn(),
   store: vi.fn(),
   create: vi.fn(),
+  joinAudio: vi.fn(),
 }))
 
 vi.mock('@/lib/compliance/regulated', () => ({ isRegulatedWorkspace: mocks.regulated }))
 vi.mock('@/lib/net/download-bounded-video', () => ({ downloadBoundedVideo: mocks.download }))
+vi.mock('@/lib/ingest/instagram-audio', () => ({ withSeparateAudio: mocks.joinAudio }))
 vi.mock('../render-reel-still', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../render-reel-still')>()),
   renderReelStill: mocks.render,
@@ -68,6 +70,7 @@ beforeEach(() => {
   for (const fn of Object.values(mocks)) fn.mockReset()
   mocks.regulated.mockResolvedValue(false)
   mocks.download.mockResolvedValue({ ok: true, path: '/tmp/clip.mp4', bytes: 1000, contentType: 'video/mp4' })
+  mocks.joinAudio.mockResolvedValue({ joined: false, bytes: null, soundLost: false })
 })
 
 describe('makeClipReel — the gate is the signature', () => {
@@ -115,6 +118,30 @@ describe('makeClipReel — refusals that come before the spend', () => {
     mocks.download.mockResolvedValue({ ok: false, reason: 'That clip is over the 80 MB limit.' })
     const result = await makeClipReel(service, PARAMS)
     expect(result).toMatchObject({ ok: false, stage: 'download', reason: 'That clip is over the 80 MB limit.' })
+    expect(mocks.joinAudio).not.toHaveBeenCalled()
+  })
+})
+
+describe('makeClipReel — ENG-2339: a clip whose sound is a separate file', () => {
+  it('joins the sound to the downloaded clip before composing, behind the Instagram hosts only', async () => {
+    const audioUrl = 'https://scontent.cdninstagram.com/o1/v/sound.mp4'
+    mocks.render.mockRejectedValue(new Error('stop after the download'))
+    await makeClipReel(service, {
+      ...PARAMS,
+      footage: { ...FETCHED, clip: { ...FETCHED.clip!, audioUrl } },
+    })
+    expect(mocks.joinAudio).toHaveBeenCalledTimes(1)
+    const [clipPath, url, opts] = mocks.joinAudio.mock.calls[0]
+    expect(clipPath).toBe(mocks.download.mock.calls[0][1].destPath)
+    expect(url).toBe(audioUrl)
+    expect(opts).toMatchObject({ allowHostSuffixes: INSTAGRAM_MEDIA_HOST_SUFFIXES, maxBytes: CLIP_MAX_BYTES })
+    expect(mocks.compose).not.toHaveBeenCalled()
+  })
+
+  it('a clip with no separate sound is passed through unchanged', async () => {
+    mocks.render.mockRejectedValue(new Error('stop after the download'))
+    await makeClipReel(service, PARAMS)
+    expect(mocks.joinAudio).toHaveBeenCalledWith(expect.stringMatching(/clip\.mp4$/), undefined, expect.anything())
   })
 })
 

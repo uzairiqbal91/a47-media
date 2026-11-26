@@ -292,6 +292,19 @@ describe('metering', () => {
 // Sentinel split — the transcript/breakdown boundary, and its no-data-loss fallback.
 // ─────────────────────────────────────────────────────────────────────────────
 describe('splitAnalysis', () => {
+  it('ENG-2409: a line the model writes before the transcript heading is not part of the transcript', () => {
+    // Recorded from gemini-3.8-flash through OpenRouter (Vertex), 26 Nov 2026, Instagram reel DgAzn7OMYYY.
+    const raw = 'Here is the video breakdown based on your requested format:\n\n## TRANSCRIPT\nMeet me at The London\nIf you find time we can run one\n\n## ON-SCREEN TEXT\nTHE LONDON\n\n## BREAKDOWN\n**Hook:** x'
+    const { transcript, onScreenText } = splitAnalysis(raw)
+    expect(transcript).toBe('Meet me at The London\nIf you find time we can run one')
+    expect(onScreenText).toBe('THE LONDON')
+  })
+
+  it('a transcript that only mentions the word "transcript" keeps all its words', () => {
+    expect(splitAnalysis('## TRANSCRIPT\nThe transcript of the hearing is public.\n\n## BREAKDOWN\n**Hook:** x').transcript)
+      .toBe('The transcript of the hearing is public.')
+  })
+
   it('splits on the ## BREAKDOWN sentinel and strips the transcript heading', () => {
     const { transcript, breakdown } = splitAnalysis('## TRANSCRIPT\nhi there\n\n## BREAKDOWN\n**Hook:** x')
     expect(transcript).toBe('hi there')
