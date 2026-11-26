@@ -95,6 +95,9 @@
  *       CHECKED gets identical injection isolation to the excerpts it is checked
  *       against (an injected "answer supported" in the body cannot escape its wrap
  *       into the judge's instructions).
+ *   - agent/watch-result-fence.ts (ENG-1724, the `watch_video` tool result):
+ *       untrusted_video_transcript, untrusted_video_on_screen_text, untrusted_video_caption,
+ *       untrusted_video_breakdown  — registered by the BASE name `untrusted_video`.
  *
  * Nonce-wrapping (sec-03 v2, the stronger tier) uses a per-call random
  * nonce SUFFIX on the wrap tag (e.g. `<source_body_a3f19c>...`), giving the
@@ -268,6 +271,11 @@ export const STRIPPED_TAG_NAMES = [
   'brand_name',
   'brand_page',
   'voice_answer',
+  // ENG-1724 (agent/watch-result-fence.ts) — a `watch_video` result's transcript, on-screen text,
+  // caption and breakdown, each in its own `<untrusted_video_<field>>` block. Someone else's video is
+  // attacker-chosen text, so its fence must not be closable from inside it. A base name: the trailing
+  // `[^>]*` strips every `untrusted_video_*` variant.
+  'untrusted_video',
 ]
 
 /**
