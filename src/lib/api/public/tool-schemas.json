@@ -624,6 +624,10 @@
                 "type": "string",
                 "maxLength": 120
               },
+              "line": {
+                "type": "string",
+                "maxLength": 200
+              },
               "image": {
                 "type": "string",
                 "enum": [
@@ -639,6 +643,10 @@
               "camera"
             ]
           }
+        },
+        "sourceText": {
+          "type": "string",
+          "maxLength": 4000
         },
         "category": {
           "type": "string",
