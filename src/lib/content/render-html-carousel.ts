@@ -3719,8 +3719,10 @@ export async function loadHtmlCarouselContext(
   const guardedSlides = new Set<number>()
   let brandProductDeck: BrandProductDeck | undefined
   /** The photo itself would be on the slide, not a picture painted from it. */
-  const placesPhotoItself = (position: number): boolean => options.prewarmPainterReferences === undefined || deckPhotoAsk
-    || deskWindows?.get(position)?.photoSpot === true
+  // ENG-2421 (Andre, 27 Nov) — on a painted deck the saved photo is the painter's guide on every product slide, each its
+  // own scene: never the photo itself pasted in a photo spot. Only a deck asked for real photos, or one with no painter,
+  // places the photo itself.
+  const placesPhotoItself = (_position: number): boolean => options.prewarmPainterReferences === undefined || deckPhotoAsk
   const placedPhotos = new Set(options.keptPhotoUrls ?? [])
   // ENG-2330 — the closing product slide takes the photo matched when the deck was written, never asked again; and first:
   // where the photo itself goes on one slide only, that is the slide the deck closes on.
@@ -3750,6 +3752,8 @@ export async function loadHtmlCarouselContext(
     const photoUrls = new Map<string, string>()
     const photoUrlOf = (photo: BrandProductPhoto) => photoUrls.get(photo.ref) ?? photoUrls.set(photo.ref, `data:image/png;base64,${photo.png.toString('base64')}`).get(photo.ref)!
     for (const [position, entry] of [...brandProduct.plan.bySlide].sort(([a], [b]) => a - b)) {
+      // ENG-2421 — a slide shown the product only because the brand sells one: never a picture on a text-only layout.
+      if (entry.slide.scene && !allPictureSlideDrafts.some((draft) => draft.position === position)) continue
       if (keptForOperatorOrPerson(position)) {
         notUsed.push({ position, why: 'the operator\'s photo or a real person' })
         continue

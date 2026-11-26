@@ -90,6 +90,7 @@ import {
   checkFoundPhotosForOtherProducts,
   loadBrandProductPhotos,
   productPhotoUse,
+  versionConflict,
   brandProductDrawNote,
   planBrandProductSlides,
   publicBrandName,
@@ -650,12 +651,15 @@ describe('ENG-2326 review 2 — only a clear photo of one product counts', () =>
 })
 
 describe('ENG-2326 review 3 — only a photo about to stand for the brand\'s product is judged', () => {
-  it.each(['check', undefined] as const)('a found photo on a slide that is not about the product stays, whatever the check would say (%s failing)', async (fail) => {
+  it('ENG-2421 — a picture slide not about the product shows the product anyway, in its own scene, never the found photo', async () => {
     foundPhotoOn(1)
-    answerVision({ own: [5], shows: { 1: 'other' }, ...(fail ? { fail } : {}) })
+    answerVision({ own: [5] })
     const context = (await loadHtmlCarouselContext('run-1', fakeClient({ deck: KETTLE, origin: 'chat', photos: [{ id: 'can' }] }), WORKSPACE, { ...PAINTED, photoDesk: false }))!
-    expect(context.input.slides[0].asset.reasonCode).toBe('verified_source_relevant_image')
-    expect(visionCalls('check')).toHaveLength(0)
+    expect(context.input.slides[0].asset).toMatchObject({ reasonCode: 'brand_product_photo', brandProduct: { assetId: 'can', use: 'reference', scene: true } })
+    // Text-only layouts (the default style's content slides) stay text-only.
+    expect(context.input.slides.slice(1, 4).some((slide) => slide.asset.brandProduct)).toBe(false)
+    expect(context.input.slides[4].asset.brandProduct).toMatchObject({ use: 'reference' })
+    expect(context.input.slides[4].asset.brandProduct).not.toHaveProperty('scene')
   })
   it('a real person\'s photo is never judged or replaced', async () => {
     foundPhotoOn(1)
@@ -892,5 +896,21 @@ describe('ENG-2326 — the plan call', () => {
       expect(plan.status).toBe('failed')
       expect(plan.bySlide.size).toBe(0)
     }
+  })
+})
+
+describe('ENG-2421 — a colour never keeps the product off a slide', () => {
+  const range = [
+    { name: 'dark green', kind: 'colour' as const, photos: [1] },
+    { name: 'sand', kind: 'colour' as const, photos: [] },
+  ]
+  const photo = { number: 1, version: 'dark green', flavour: '', always: false }
+  it('a slide that names no colour, or another one, still takes the saved photo', () => {
+    expect(versionConflict({ said: 'Hand wash your Trail Bottle.', names: [], range, photo })).toBeNull()
+    expect(versionConflict({ said: 'Now in sand.', names: ['sand'], range, photo })).toBeNull()
+  })
+  it('a flavour or size the photo does not show still does', () => {
+    expect(versionConflict({ said: 'Try the tuna one', names: ['tuna'], range: [{ name: 'tuna', kind: 'flavour', photos: [] }], photo })).toContain('tuna')
+    expect(versionConflict({ said: 'The 1 l bottle', names: [], range: [], photo })).toContain('1 l')
   })
 })
