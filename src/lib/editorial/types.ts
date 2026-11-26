@@ -499,6 +499,8 @@ export const HELD_REASONS = {
   logoOverWords: 'logo_over_words',
   /** ENG-2337 — a slide's words are in a script the template cannot draw. */
   slideScriptNotDrawn: 'slide_script_not_drawn',
+  /** ENG-2413 — a template slide's second line of text was too long for its box and ends on "…". */
+  secondaryLineShortened: 'secondary_line_shortened',
   /**
    * ENG-1893 — a slide shows a still from the piece's own video of the person it names, but the face
    * could not be confirmed (another person in the frame, or no name read): a person checks it first.
@@ -606,6 +608,7 @@ export const PUBLISH_REVIEW_HOLDS = [
   HELD_REASONS.slideWordsHardToRead,
   HELD_REASONS.logoOverWords,
   HELD_REASONS.slideScriptNotDrawn,
+  HELD_REASONS.secondaryLineShortened,
   HELD_REASONS.sourceVideoFrameNeedsCheck,
   HELD_REASONS.portraitNotEventPhoto,
   HELD_REASONS.shortNameNeedsCheck,

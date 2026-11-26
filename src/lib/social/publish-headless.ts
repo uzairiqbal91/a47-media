@@ -466,6 +466,9 @@ const ROUTINE_SLIDE_REVIEW_HOLDS: ReadonlyArray<{
   { qaCode: 'deck_text_over_template', hold: HELD_REASONS.slideWordsHardToRead, carouselOnly: true, message: 'The words on one slide run over its picture because they needed more room than the style gives them — have a look before it publishes.' },
   // ENG-2229 — the deck layout had to cut words to fit a slide.
   { qaCode: 'deck_words_cut', hold: HELD_REASONS.paintedWordsCut, carouselOnly: true, message: 'Some words on one slide did not fit and were cut — have a look before it publishes.' },
+  // ENG-2413 (Andre, 26 Nov) — a template's second line was too long for its box and ends on "…": a person shortens
+  // it before an unattended post goes out. Low in the list, with the other cut words, so a graver hold is the one named.
+  { qaCode: 'secondary_body_shortened', hold: HELD_REASONS.secondaryLineShortened, carouselOnly: false, message: 'A second line of text on one slide was too long for its space and ends with "…" — shorten its words before it publishes.' },
   { qaCode: 'word_check_unavailable', hold: HELD_REASONS.wordCheckUnavailable, carouselOnly: true, message: 'The words painted on one slide could not be checked against its copy — have a look before it publishes.' },
   { qaCode: 'painted_text_cut_at_edge', hold: HELD_REASONS.paintedWordsCut, carouselOnly: true, message: 'Words painted on one slide run off its edge — have a look before it publishes.' },
 ]
