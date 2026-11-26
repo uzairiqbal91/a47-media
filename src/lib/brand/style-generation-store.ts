@@ -74,6 +74,29 @@ export async function readStyleGeneration(
   return rowFrom(data as GenerationDb)
 }
 
+/**
+ * ENG-2419 — records activity on a round (any kind) before anything reads it to act or to show it: its
+ * unsaved letters are removed 30 days after the last one. The write needs the round's row lock, which the
+ * removal (`clean_up_style_round`) holds, so an action either goes first (the round is then fresh and
+ * skipped) or waits and reads the letters as removed. Throws on a failed write: going on unrecorded
+ * would lose that guarantee. Leaves `updated_at` alone (the round's own writes compare it).
+ *
+ * A database without the column yet (code deployed before `20261127_01`) has no removal to guard
+ * against, so that one error is let through rather than stopping every round.
+ */
+export async function touchStyleRound(client: SupabaseClient, workspaceId: string, generationId: string): Promise<void> {
+  if (!isUuid(workspaceId) || !isUuid(generationId)) return
+  const { error } = await client
+    .from('brand_style_generations')
+    .update({ last_touched_at: new Date().toISOString() })
+    .eq('id', generationId)
+    .eq('client_workspace_id', workspaceId)
+  if (!error) return
+  const code = (error as { code?: string }).code
+  if (code === '42703' || code === 'PGRST204') return
+  throw new Error(`style generations: could not record activity on the round: ${error.message}`)
+}
+
 export async function findRunningStyleGeneration(
   client: SupabaseClient,
   workspaceId: string,

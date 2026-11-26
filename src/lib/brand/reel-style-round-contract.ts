@@ -139,6 +139,8 @@ export const reelRenderStateSchema = z.object({
   costUsd: z.number().min(0).optional(),
   costComplete: z.boolean().optional(),
   error: z.string().nullable().optional(),
+  /** ENG-2419 — not saved within 30 days: marked failed and its samples removed. Never rendered again or saved. */
+  removed: z.literal(true).optional(),
 })
 export type ReelRenderState = z.infer<typeof reelRenderStateSchema>
 

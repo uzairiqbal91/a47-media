@@ -145,6 +145,8 @@ export interface StyleRoundVariation {
   adoptedReferenceSetId: string | null
   /** Why a failed set did not paint, when the engine knows. */
   error?: string | null
+  /** ENG-2419 — removed after 30 days unsaved: its note shows, with no "Try again" and no charge line. */
+  removed?: boolean
   /** ENG-1545 — the version Select Style saves. `version` equals it unless another version was opened. */
   currentVersion?: number
   /** ENG-1545 — the hold for one more version from notes; it settles at the real cost. */

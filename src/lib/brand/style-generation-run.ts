@@ -35,6 +35,7 @@ import {
   type StyleLetter,
   type StylePaintState,
   type StyleSlideCheck,
+  UNSAVED_LETTER_REMOVED,
 } from '@/lib/brand/style-generation-contract'
 import { blankExamplePng, checkLogoArea, fitPaintedToCarousel, greyReferencePng, layLogoOnPaintedSlide, measureExamplePage } from '@/lib/brand/style-generation-logo'
 import {
@@ -75,6 +76,7 @@ import {
   requeueUnchargedVariation,
   savePaintState,
   saveStyleGeneration,
+  touchStyleRound,
   type StyleGenerationRow,
 } from '@/lib/brand/style-generation-store'
 import {
@@ -157,6 +159,8 @@ export function asRoundRefusal(error: unknown): StyleRoundRefusal | null {
 }
 
 async function loadRound(service: SupabaseClient, job: StyleGenerationJob): Promise<StyleGenerationRow> {
+  // ENG-2419 — before the read: waits out a removal of this round's unsaved letters, or keeps it off.
+  await touchStyleRound(service, job.workspaceId, job.generationId)
   const round = await readStyleGeneration(service, job.workspaceId, job.generationId)
   if (!round) throw new StyleRoundRefusal('The round was not found', 404)
   return round
@@ -1465,6 +1469,8 @@ export async function presentSignedStyleGeneration(
   /** ENG-1545 — one letter's slides from another of its versions. */
   show?: { letter: StyleLetter; version: number } | null,
 ): Promise<StyleGenerationView | null> {
+  // ENG-2419 — opening a round is activity: its unsaved letters wait another 30 days.
+  await touchStyleRound(service, workspaceId, generationId)
   const round = await readStyleGeneration(service, workspaceId, generationId)
   if (!round) return null
   const variations = await listStyleVariations(service, round.id)
@@ -1472,7 +1478,8 @@ export async function presentSignedStyleGeneration(
     ...(round.inputs.reference?.slides.map((slide) => slide.path) ?? []),
     ...variations.flatMap((row) => {
       const paint = stylePaintStateSchema.safeParse(row.paint_state)
-      return paint.success ? paint.data.slides.filter((slide) => slide.ready).map((slide) => slide.path) : []
+      // ENG-2419 — a removed version's files are gone: nothing to sign.
+      return paint.success && !paint.data.removed ? paint.data.slides.filter((slide) => slide.ready).map((slide) => slide.path) : []
     }),
   ]
   const signed = new Map<string, string | null>()
@@ -1563,6 +1570,8 @@ export async function openRetry(
   if (!paint.success || paint.data.status !== 'failed') {
     throw new StyleRoundRefusal('Only a set that failed can be tried again.', 409)
   }
+  // ENG-2419 — removed after 30 days unsaved: its slides are gone, so it is a new round's to paint.
+  if (paint.data.removed) throw new StyleRoundRefusal(UNSAVED_LETTER_REMOVED, 409)
   if (round.status === 'failed') {
     // A round that failed outright gave its place in the week back. Painting it again is a new round.
     throw new StyleRoundRefusal('This round did not finish. Start a new round instead.', 409)

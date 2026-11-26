@@ -12,6 +12,7 @@ const clock = (s: number) => `0:${String(s).padStart(2, '0')}`
 import { readyLooks } from '@/lib/brand/reel-round-client'
 import { REEL_FRAME, REEL_SAFE_RECT } from '@/lib/clip-reel/reel-safe-zone'
 import { styleRoundEtaLabel } from '@/lib/brand/style-set-generator'
+import { UNSAVED_LETTER_NOTE } from '@/lib/brand/style-generation-contract'
 
 /**
  * ENG-1563 / ENG-1855 — a reel round after Start (Fish's ENG-1557 design, pick A, 28 Oct). While the
@@ -129,6 +130,8 @@ function ReelCompare({ round, onSelect, onRevise }: { round: ReelRoundView; onSe
         <span className="flex-1" />
         <span className="type-label-md text-foreground">{readyLooks(round)} of {round.looks.length} ready</span>
       </div>
+      {/* ENG-2419 — unsaved looks are removed 30 days after the round's last activity. */}
+      <p className="m-0 type-body-sm text-muted-foreground" data-testid="unsaved-letter-note">{UNSAVED_LETTER_NOTE}</p>
       {/* A round that ended with no look to pick says why (for example, a charge being checked). */}
       {readyLooks(round) === 0 && round.error && <p className="m-0 type-body-sm text-muted-foreground" data-testid="reel-round-error">{round.error}</p>}
       <Learned round={round} />
