@@ -482,7 +482,7 @@ export async function executeStoryAutomation(
       generationId,
       workspaceId: input.workspaceId,
       title: episode.title,
-      durationSec: input.fields.durationSec,
+      ...(typeof input.fields.durationSec === 'number' ? { durationSec: input.fields.durationSec } : {}),
     })
     brandSaved = true
   } catch (error) {
