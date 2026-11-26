@@ -695,6 +695,17 @@ describe('composeHtmlFallbackSlide — a photo under a tint is drawn full-bleed 
     expect(photoProtect).not.toHaveBeenCalled()
   })
 
+  it('ENG-2398 — only the cover is drawn as the plain cover; any other slide is not', async () => {
+    const plainCover = async (slide: CarouselRenderSlide) => {
+      composeMock.mockReset()
+      composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+      await composeHtmlFallbackSlide({ context: contextFor(true), slide })
+      return composeMock.mock.calls[0][0].plainCover
+    }
+    expect(await plainCover({ ...photoSlide, position: 1, kind: 'cover' } as CarouselRenderSlide)).toBe(true)
+    expect(await plainCover({ ...photoSlide, position: 2, kind: 'news' } as CarouselRenderSlide)).toBeUndefined()
+  })
+
   it('says the fade is painted into the background, so the Canva export lays no panel over it (ENG-2064)', async () => {
     composeMock.mockReset()
     composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })

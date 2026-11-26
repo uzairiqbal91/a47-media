@@ -14,6 +14,7 @@ import {
   resolveArchetypeRenderTheme,
   underCopyGradientRegions,
   withoutBareEllipsis,
+  TEXT_BLOCK_GAP_PX,
   type ComposeSatoriSlideParams,
 } from './carousel-satori-compositor'
 import { blendCopyGradient, blendReferenceScrims, FULL_BLEED_COPY_CONTRAST } from './carousel-photo-full-bleed'
@@ -648,6 +649,31 @@ describe('ENG-2208 — a painted deck\'s template slide: the paste\'s photo crop
     const result = await composeSatoriCarouselSlide(params)
     expect(result.metrics.underCopyGradient).toHaveProperty('scrims')
     expect(Math.min(...(result.metrics.underCopyGradient as { scrims: Array<{ solidFrom: number }> }).scrims.map((scrim) => scrim.solidFrom))).toBe(regions[1].region.y0)
+  })
+
+  it('ENG-2398 — on a tinted plain cover, the body moved clear of the headline keeps the drawn gradient under it', async () => {
+    const tight = (plainCover: boolean) => base({
+      slide: { headline: 'Island resort opens to visitors this week with eight hundred homes', body: 'Eight hundred residences are planned on the island.' },
+      headlineSlot: slot({ box: { x: 0.08, y: 0.6, width: 0.84, height: 0.08 }, verticalAlign: 'top', maxLines: 3, maxWords: 30 }),
+      bodySlot: slot({ box: { x: 0.08, y: 0.7, width: 0.84, height: 0.1 }, verticalAlign: 'top', maxLines: 3, maxWords: 30 }),
+      photoFit: { protect: [] }, underCopyGradient: { scrims },
+      ...(plainCover ? { plainCover: true as const } : {}),
+    })
+    const inks = (result: Awaited<ReturnType<typeof composeSatoriCarouselSlide>>) => {
+      const blocks = result.metrics.textBlocks ?? []
+      return { headline: blocks.find((block) => block.slot === 'headline')!, body: blocks.find((block) => block.slot === 'body')! }
+    }
+    const before = inks(await composeSatoriCarouselSlide(await tight(false)))
+    expect(before.body.top).toBeLessThan(before.headline.bottom)
+    const params = await tight(true)
+    const result = await composeSatoriCarouselSlide(params)
+    const after = inks(result)
+    expect(after.body.top - after.headline.bottom).toBe(TEXT_BLOCK_GAP_PX)
+    // The gradient was read against the moved body, so it is drawn, not refused as text_uncovered.
+    expect(result.metrics.underCopyGradient).toHaveProperty('scrims')
+    const bodyRegion = underCopyGradientRegions(params).at(-1)!.region
+    expect(bodyRegion.y0).toBeLessThanOrEqual(after.body.top)
+    expect(bodyRegion.y1).toBeGreaterThanOrEqual(after.body.bottom)
   })
 
   it('review — a second block moved off its box (clear of the headline) lies in no region read: the fade and the scrim, as before', async () => {
