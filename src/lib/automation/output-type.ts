@@ -26,7 +26,7 @@ import { workspaceLibraryPieceHref } from '@/components/workspace/open-piece-par
 /** An automation post is saved waiting for a person. It is not approved and it is not posted. */
 export const AUTOMATION_POST_REVIEW_STATUS = 'pending_review' as const
 
-export const AUTOMATION_OUTPUT_TYPES = ['post', 'ad'] as const
+export const AUTOMATION_OUTPUT_TYPES = ['post', 'ad', 'story'] as const
 export type AutomationOutputType = (typeof AUTOMATION_OUTPUT_TYPES)[number]
 
 export const AUTOMATION_QUERY_PARAM = 'automation'
@@ -43,11 +43,12 @@ export type AdAutomationFields = {
    * `selection_criteria.ad_mode`, so no column. Missing reads as `ad`, so every older row is unchanged.
    */
   mode?: AdMode
-  /**
-   * ENG-2397: story/character mode for Reel automations. Saved as `selection_criteria.story_mode`.
-   * No product page required, uses brand characters/voices/photos, characters act out the story.
-   */
-  storyMode?: boolean
+}
+
+export type StoryAutomationFields = {
+  template: string | null
+  style: string | null
+  durationSec: number | null
 }
 
 export type AutomationOutput =
@@ -59,6 +60,13 @@ export type AutomationOutput =
       /** ENG-2158: the saved instruction (`selection_criteria.instruction`). make_ad follows it on every run. */
       instruction?: string | null
     } & AdAutomationFields)
+  | ({
+      type: 'story'
+      confirmedRunCents: number | null
+      lastResultId: string | null
+      /** ENG-2397: the saved instruction. Each run generates a fresh story concept and creates the video. */
+      instruction?: string | null
+    } & StoryAutomationFields)
 
 export type AdAutomationQuote = {
   ok: true
@@ -144,6 +152,7 @@ export function sameAdFields(left: AdAutomationFields, right: AdAutomationFields
 }
 
 export function makesLabel(output: AutomationOutput): string {
+  if (output.type === 'story') return 'Makes a story video'
   if (output.type !== 'ad') return 'Makes a post'
   return output.mode === 'reel' ? 'Makes a Reel' : 'Makes an ad'
 }
@@ -236,14 +245,41 @@ export function outputFromBody(
   let type: AutomationOutputType
   if (requestedType === undefined || requestedType === null || requestedType === '') {
     type = current?.type ?? 'post'
-  } else if (requestedType === 'post' || requestedType === 'ad') {
+  } else if (requestedType === 'post' || requestedType === 'ad' || requestedType === 'story') {
     type = requestedType
   } else {
-    return { ok: false, error: 'Output must be post or ad.' }
+    return { ok: false, error: 'Output must be post, ad, or story.' }
   }
 
   if (type === 'post') {
-    return { ok: true, output: { type: 'post' }, changed: current?.type === 'ad' }
+    return { ok: true, output: { type: 'post' }, changed: current?.type !== 'post' }
+  }
+
+  if (type === 'story') {
+    const saved = current?.type === 'story' ? current : null
+    const templateField = provided(body, ['template', 'ad_template'])
+    const template = optionalId(templateField.present ? templateField.value : saved?.template, 'template')
+    const styleField = provided(body, ['style', 'ad_style'])
+    const style = optionalId(styleField.present ? styleField.value : saved?.style, 'style')
+    const durationField = provided(body, ['duration_sec', 'ad_duration_sec'])
+    const duration = typeof durationField.value === 'number' ? durationField.value : saved?.durationSec ?? null
+    if (!template.ok) return { ok: false, error: template.error }
+    if (!style.ok) return { ok: false, error: style.error }
+    if (duration !== null && (duration < AD_DURATION_MIN || duration > AD_DURATION_MAX)) {
+      return { ok: false, error: `Duration must be ${AD_DURATION_MIN}–${AD_DURATION_MAX} seconds.` }
+    }
+    const output: Extract<AutomationOutput, { type: 'story' }> = {
+      type: 'story',
+      template: template.id,
+      style: style.id,
+      durationSec: duration,
+      confirmedRunCents: null,
+      lastResultId: null,
+      instruction: null,
+    }
+    const changed = !saved || saved.template !== output.template || saved.style !== output.style
+      || saved.durationSec !== output.durationSec
+    return { ok: true, output, changed }
   }
 
   const saved = current?.type === 'ad' ? current : null

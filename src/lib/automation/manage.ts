@@ -234,9 +234,7 @@ export function buildMcpCreateBody(input: {
   evergreenBeat?: boolean | null
   /** ENG-2396: generate a fresh idea/episode on each run instead of repeating the same concept. */
   variety?: boolean | null
-  /** ENG-2397: story/character mode for Reel automations (no product required, uses brand characters/voices/photos). */
-  storyMode?: boolean | null
-  outputType?: 'post' | 'ad' | null
+  outputType?: 'post' | 'ad' | 'story' | null
   productUrl?: string | null
   template?: string | null
   style?: string | null
@@ -258,7 +256,6 @@ export function buildMcpCreateBody(input: {
     timezone: input.timezone,
     evergreen_beat: input.evergreenBeat === true,
     variety: input.variety === true,
-    story_mode: input.storyMode === true,
     client_workspace_id: input.workspaceId,
     ...(input.outputType ? { output_type: input.outputType } : {}),
     ...(input.outputType === 'ad'
@@ -501,7 +498,6 @@ export async function createAutomation(input: {
         ...(instruction ? { instruction } : {}),
         ...(body.evergreen_beat === true ? { evergreen_beat: true } : {}),
         ...(body.variety === true ? { variety: true } : {}),
-        ...(body.story_mode === true ? { story_mode: true } : {}),
         ...(savingAd?.mode === 'reel' ? { ad_mode: 'reel' } : {}),
       },
       format_spec_id: null,
@@ -615,10 +611,6 @@ export async function updateAutomation(input: {
     if (body.variety !== undefined) {
       if (body.variety === true) criteria.variety = true
       else delete criteria.variety
-    }
-    if (body.story_mode !== undefined) {
-      if (body.story_mode === true) criteria.story_mode = true
-      else delete criteria.story_mode
     }
     updates.selection_criteria = criteria
   }

@@ -75,7 +75,6 @@ const scheduleDays = z.array(z.number().int().min(0).max(6))
 const AD_MODE_FIELD = "Ad automations only. 'reel' makes an organic Reel with no offer or shop link, ending on a send line. A47 staff only."
 const adMode = z.enum(['ad', 'reel'])
 const VARIETY_FIELD = 'Generate a fresh idea or episode concept on each run instead of repeating the same concept. Recent runs\' concepts are taken into account to avoid repetition. Defaults to off.'
-const STORY_MODE_FIELD = "Reel automations only. Story/character mode: uses the brand's saved characters, voices, and brand photos. No product page required. Characters act out the story on screen following the automation instruction. Defaults to off."
 
 function textResult(text: string, isError = false): ToolResult {
   return isError
@@ -233,8 +232,7 @@ export async function runAutomationTool(
             timezone: zone.timezone,
             evergreenBeat: args.evergreen_beat === true,
             variety: args.variety === true,
-            storyMode: args.story_mode === true,
-            outputType: args.output_type === 'ad' ? 'ad' : args.output_type === 'post' ? 'post' : null,
+            outputType: args.output_type === 'ad' ? 'ad' : args.output_type === 'story' ? 'story' : args.output_type === 'post' ? 'post' : null,
             productUrl: typeof args.product_url === 'string' ? args.product_url : null,
             template: typeof args.template === 'string' ? args.template : null,
             style: typeof args.style === 'string' ? args.style : null,
@@ -257,7 +255,6 @@ export async function runAutomationTool(
         if (passed(args, 'timezone')) body.timezone = args.timezone
         if (passed(args, 'evergreen_beat')) body.evergreen_beat = args.evergreen_beat
         if (passed(args, 'variety')) body.variety = args.variety
-        if (passed(args, 'story_mode')) body.story_mode = args.story_mode
         if (passed(args, 'output_type')) body.output_type = args.output_type
         if (passed(args, 'product_url')) body.product_url = args.product_url
         if (passed(args, 'template')) body.template = args.template
@@ -420,38 +417,39 @@ export function registerAutomationTools(
     'create_automation',
     {
       title: 'Create automation',
-      description: 'Creates one automation. output_type is post (one unpublished feed draft) or ad (one video saved to the library, never posted). '
+      description: 'Creates one automation. output_type is post (one unpublished feed draft), ad (one video saved to the library), or story (character-driven story video). '
         + 'A post needs an instruction, 10,000 characters max. An ad uses a product link when you pass one. '
         + 'If you leave it out, the brand website is used. If the brand has neither, nothing is created and nothing is charged. '
+        + 'A story video uses the brand\'s saved characters, voices and brand photos to create a character-driven story. No product page needed. '
+        + 'Each run finds a fresh concept from the instruction and creates the video (variety is on by default for story videos). '
         + 'Template, style and length are optional '
         + '(Seedance 2.5, 9:16, 15 seconds, and the category picks the template and style when you leave them out). '
-        + 'Each ad run follows the instruction when one is saved: who is on camera, the setting, music, shot order and what never to show. '
+        + 'Each ad or story run follows the instruction when one is saved: who is on camera, the setting, music, shot order and what never to show. '
         + 'A Reel shows the on-screen lines the instruction gives in quotes, word for word (up to three and a send line), writes the ones it leaves out from the instruction and the brand voice, and shows none when it says "No on-screen text". '
-        + 'An ad returns its per-run price and saves nothing until confirm_spend is true. '
+        + 'An ad or story returns its per-run price and saves nothing until confirm_spend is true. '
         + 'Name defaults to "Untitled automation". Schedule defaults to daily at 09:00. '
         + 'Weekly defaults to weekdays. Evergreen beat defaults to off (dated sources from the past week only; the piece is news). '
-        + 'Variety defaults to off (the same concept each run). Story mode defaults to off (product-ad format). '
+        + 'Variety defaults to off for posts and ads, on for story videos. '
         + 'Timezone uses the one you pass, then the workspace timezone, then UTC. '
         + `Status defaults to active. Pass paused to leave it off. The reply includes automation_url.${SHARED}`,
       inputSchema: z.object({
         workspace_id: workspaceId,
-        instruction: z.string().max(10000).optional().describe('What each run should make. Required for a post. An ad run follows it too.'),
+        instruction: z.string().max(10000).optional().describe('What each run should make. Required for a post. An ad or story run follows it too. For story videos, sets the series theme; each run finds a fresh concept.'),
         name: z.string().optional(),
         schedule_type: scheduleType.optional(),
         schedule_time: z.string().optional().describe('HH:MM or HH:MM:SS. Daily and weekly default to 09:00.'),
         schedule_days: scheduleDays.optional().describe('0 is Sunday. Weekly defaults to Monday through Friday.'),
         timezone: z.string().optional(),
         evergreen_beat: z.boolean().optional().describe('Post automations only. On: each run may use dated sources from the past year, and the piece is written as background or an explainer, never as today\'s news. Off (default): only this week\'s news.'),
-        variety: z.boolean().optional().describe(VARIETY_FIELD),
-        story_mode: z.boolean().optional().describe(STORY_MODE_FIELD),
+        variety: z.boolean().optional().describe(VARIETY_FIELD + ' On by default for story videos.'),
         status: z.enum(['active', 'paused']).optional(),
-        output_type: z.enum(['post', 'ad']).optional().describe('post or ad. Defaults to post.'),
-        product_url: z.string().optional().describe('Product page for an ad. With story_mode, leave empty: the brand\'s characters, voices, and photos are used. Without it, leave empty to use the brand website.'),
-        template: z.string().optional().describe('Optional ad template. Leave empty for the category default.'),
-        style: z.string().optional().describe('Optional ad style. Leave empty for the category default.'),
-        duration_sec: z.number().int().min(6).max(30).optional().describe('Ad length in seconds. Defaults to 15.'),
+        output_type: z.enum(['post', 'ad', 'story']).optional().describe('post, ad, or story. Defaults to post. Story videos are character-driven stories using brand assets, no product page needed.'),
+        product_url: z.string().optional().describe('Product page for an ad. Leave empty to use the brand website. Not used for story videos.'),
+        template: z.string().optional().describe('Optional template for ads and story videos. Leave empty for the category default.'),
+        style: z.string().optional().describe('Optional style for ads and story videos. Leave empty for the category default.'),
+        duration_sec: z.number().int().min(6).max(30).optional().describe('Video length in seconds for ads and story videos. Defaults to 15.'),
         ad_mode: adMode.optional().describe(AD_MODE_FIELD),
-        confirm_spend: z.boolean().optional().describe('Required before an ad is saved.'),
+        confirm_spend: z.boolean().optional().describe('Required before an ad or story is saved.'),
       }),
       annotations: { readOnlyHint: false },
     },
@@ -462,7 +460,7 @@ export function registerAutomationTools(
     {
       title: 'Update automation',
       description: 'Edits one automation. Pass only the fields to change. '
-        + 'Changing an ad product link, template, style, length or ad_mode, or switching to an ad, returns the per-run price and saves nothing until confirm_spend is true. '
+        + 'Changing an ad or story template, style, length, ad_mode, or switching output types, returns the per-run price and saves nothing until confirm_spend is true. '
         + `The reply includes automation_url.${SHARED}`,
       inputSchema: z.object({
         workspace_id: workspaceId,
@@ -474,9 +472,8 @@ export function registerAutomationTools(
         schedule_days: scheduleDays.nullable().optional(),
         timezone: z.string().optional(),
         evergreen_beat: z.boolean().optional().describe('Post automations only. On: each run may use dated sources from the past year, and the piece is written as background or an explainer, never as today\'s news. Off: only this week\'s news.'),
-        variety: z.boolean().optional().describe(VARIETY_FIELD),
-        story_mode: z.boolean().optional().describe(STORY_MODE_FIELD),
-        output_type: z.enum(['post', 'ad']).optional(),
+        variety: z.boolean().optional().describe(VARIETY_FIELD + ' On by default for story videos.'),
+        output_type: z.enum(['post', 'ad', 'story']).optional().describe('post, ad, or story. Story videos are character-driven stories using brand assets.'),
         product_url: z.string().optional(),
         template: z.string().nullable().optional(),
         style: z.string().nullable().optional(),
