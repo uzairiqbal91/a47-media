@@ -49,8 +49,7 @@ interface LogoPlaceRead {
 /** The record kept on the slide (`logo_stamp.words_check`). */
 export interface LogoWordsCheck {
   /**
-   * `no_words_read`: the logo stays where it was. `held`: words under it (or, at a place it was already moved to, maybe under
-   * it: `unsure`), and every other place read without finding a clear one.
+   * `no_words_read`: the logo stays where it was. `held`: words under it, and every other place read without finding a clear one.
    * `not_checked`: its own place, or one it might have moved to, could not be read; it stays where it was too.
    */
   status: 'no_words_read' | 'moved' | 'held' | 'not_checked'
@@ -165,7 +164,8 @@ export async function placeLogoOffWords<T extends { mark: PxRect; stamped: Stamp
   const firstRead = known.length > 0 ? { result: 'words' as const, words: known } : await readAt(chosen.mark, MIN_SHARED)
   // ENG-2376 (prod 1a264bde, Vale & Loom slide 3) — a place the stamp was already moved to (ENG-847) was picked by the same
   // whole-slide read that missed words, so it is held to what a moved-to place is: in the copy's own block while some of the
-  // copy is read nowhere, it is not clear. The logo's own corner, the one the painter was told to keep free, is not.
+  // copy is read nowhere, it is not clear, and a clear place is looked for. The logo's own corner, the one the painter was told
+  // to keep free, is not. No word was read under it, so finding none never holds the slide: it stays (`not_checked`).
   const firstUnsure = firstRead.result === 'no_words_read' && chosen.stamped.movedOffText && unlocated.size > 0 && inCopyBlock(chosen.mark)
   const first = note(chosen.mark, firstUnsure ? { result: 'unsure', words: [] } : firstRead)
   if (first.result !== 'words' && !firstUnsure) return settled(first.result === 'no_words_read' ? 'no_words_read' : 'not_checked')
@@ -193,5 +193,5 @@ export async function placeLogoOffWords<T extends { mark: PxRect; stamped: Stamp
     if (read.result !== 'words' && !unsure) everyPlaceRead = false
     if (read.result === 'timed_out' || read.result === 'no_time') break
   }
-  return settled(everyPlaceRead ? 'held' : 'not_checked')
+  return settled(everyPlaceRead && !firstUnsure ? 'held' : 'not_checked')
 }

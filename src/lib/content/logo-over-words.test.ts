@@ -189,8 +189,19 @@ describe('ENG-2376 — a place for the logo off the slide\'s words', () => {
     // Every copy word read somewhere: the moved place is kept.
     expect(await place({ chosen: moved, read: () => 'nothing', words: [...block, word('made', 100, 900, 300, 940)] }))
       .toMatchObject({ at: 'top-center', overWords: false, record: { status: 'no_words_read' } })
-    // Nowhere clear: it stays and the slide is held for a person.
-    expect(await place({ chosen: moved, read: (where) => where.startsWith('bottom') ? 'made' : 'nothing', words: block }))
+    // Nowhere clear: it stays, and with no word read under it the slide is not held on a guess.
+    const nowhere = await place({ chosen: moved, read: (where) => where.startsWith('bottom') ? 'made' : 'nothing', words: block })
+    expect(nowhere).toMatchObject({ at: 'top-center', overWords: false, record: { status: 'not_checked' } })
+    expect(nowhere.record.places).toHaveLength(6)
+    // A place that could not be read is never moved to.
+    const failed = await place({ chosen: moved, read: (where) => where === 'bottom-center' ? 'fails' : where.startsWith('bottom') ? 'made' : 'nothing', words: block })
+    expect(failed).toMatchObject({ at: 'top-center', overWords: false, record: { status: 'not_checked' } })
+    // A moved place outside the copy's block is kept: the block here is only the middle of the slide.
+    expect(await place({ chosen: moved, read: () => 'nothing' }))
+      .toMatchObject({ at: 'top-center', overWords: false, record: { status: 'no_words_read' } })
+    // Words read under a moved place still hold the slide when nowhere else is clear.
+    const under = word('Laces', 470, 60, 610, 120)
+    expect(await place({ chosen: moved, read: () => 'made', words: [...READ, under] }))
       .toMatchObject({ at: 'top-center', overWords: true, record: { status: 'held' } })
   })
 
