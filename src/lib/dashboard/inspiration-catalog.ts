@@ -1,4 +1,5 @@
 import type { AudioScenePromptPart, AudioSceneReferenceSelection } from '@/lib/ai/audio-scene-model'
+import type { ShowcaseUseCase } from '@/lib/dashboard/showcase-use-cases'
 
 interface InspirationBase {
   id: string
@@ -19,6 +20,8 @@ interface InspirationBase {
     generateAudio: boolean | null
     options?: Record<string, unknown>
   }
+  /** ENG-1316: the Home section a published Showcase card sits in. Null or missing = "More from A47". */
+  useCase?: ShowcaseUseCase | null
   /** Reference image asset URL (e.g. for Seedance 2.5 recreation or variation). */
   referenceUrl?: string
   /** Visible asset list used to generate or inspire this item. */

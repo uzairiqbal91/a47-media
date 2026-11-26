@@ -14,6 +14,7 @@ import { suggestShowcaseTitle, showcaseStorageObjectPath } from '@/lib/dashboard
 import { callOpenRouter } from '@/lib/ai/openrouter'
 import { PROMPT_ENHANCER_MODEL } from '@/lib/ai/text-models'
 import { foreignObjectIn, namesForeignObject } from '@/lib/storage/owned-media-url'
+import { parseShowcaseUseCase, writeWithUseCase, type ShowcaseUseCase } from '@/lib/dashboard/showcase-use-cases'
 
 /**
  * The burn-and-publish half of "Put into Showcase" (ENG-1350).
@@ -157,6 +158,8 @@ export type PromoteShowcaseInput = {
   referenceImageUrls?: string[]
   referenceImageBuffer?: Buffer
   sourceVideoUrl?: string | null
+  /** ENG-1316: the Home section. Null = "More from A47". */
+  useCase?: ShowcaseUseCase | null
 }
 
 function optionalString(value: unknown): string | undefined {
@@ -187,6 +190,7 @@ export function promoteInputFromJob(raw: Record<string, unknown>): PromoteShowca
       ? raw.referenceImageUrls.filter((url): url is string => typeof url === 'string' && Boolean(url))
       : undefined,
     sourceVideoUrl: nullableString(raw.sourceVideoUrl),
+    useCase: parseShowcaseUseCase(raw.useCase),
   }
 }
 
@@ -372,9 +376,7 @@ export async function promoteShowcaseInline(
   const nowIso = new Date().toISOString()
   const sourceId = `promoted-${input.generationId ? `${input.generationId}-${Date.now()}` : showcaseId}`
 
-  const { error: insertError } = await service
-    .from('showcase_intake')
-    .insert({
+  const { error: insertError } = await writeWithUseCase({
       id: showcaseId,
       source_id: sourceId,
       status: 'published',
@@ -405,7 +407,8 @@ export async function promoteShowcaseInline(
       logo_corner: logoPlan.logo_corner,
       logo_width_ratio: logoPlan.logo_width_ratio,
       logo_margin_px: logoPlan.logo_margin_px,
-    })
+      use_case: input.useCase ?? null,
+    }, (row) => service.from('showcase_intake').insert(row))
 
   if (insertError) {
     throw new Error(`Failed to publish showcase item: ${insertError.message}`)
