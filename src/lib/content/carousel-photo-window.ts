@@ -1253,27 +1253,47 @@ export const OPERATOR_PHOTO_CENTRE: NormalizedBox = { x: 0.5, y: 0.5, width: 0, 
 /** ENG-2404 — the clear space kept between a whole photo over its blur and the words it moved off (window px). */
 export const CONTAINED_PHOTO_WORD_GAP_PX = 24
 
+/** ENG-2404 — word rows that overlap or touch, as one (a headline and its body over the same rows count once). PURE. */
+function mergedRows(rows: ReadonlyArray<{ y0: number; y1: number }>): Array<{ y0: number; y1: number }> {
+  const merged: Array<{ y0: number; y1: number }> = []
+  for (const row of [...rows].filter((r) => r.y1 > r.y0).sort((a, b) => a.y0 - b.y0)) {
+    const last = merged.at(-1)
+    if (last && row.y0 <= last.y1) last.y1 = Math.max(last.y1, row.y1)
+    else merged.push({ ...row })
+  }
+  return merged
+}
+
 /**
  * ENG-2404 (staging ec2c2fdf, slide 2: a four-line headline ran from the blur onto the photo set in the middle, white
  * over a light wall) — where a photo shown whole over a blur of itself stands in its window (its top, window px). In the
- * middle, as before, when no words lie on it there. Else where it lies under the fewest rows of words, each block kept
- * {@link CONTAINED_PHOTO_WORD_GAP_PX} clear, the nearest to the middle of those. PURE.
+ * middle, as before, when no words lie on it there. Else where it covers the fewest rows of letters; among those, where
+ * it comes least within {@link CONTAINED_PHOTO_WORD_GAP_PX} of them; then the nearest to the middle. PURE.
  */
 export function containedPhotoTop(photoHeight: number, windowHeight: number, wordRows: ReadonlyArray<{ y0: number; y1: number }>): number {
   const centred = Math.floor((windowHeight - photoHeight) / 2)
   const room = Math.max(0, windowHeight - photoHeight)
-  const rows = wordRows.filter((row) => row.y1 > row.y0)
-  const covered = (top: number, gap: number) => rows.reduce(
-    (sum, row) => sum + Math.max(0, Math.min(row.y1 + gap, top + photoHeight) - Math.max(row.y0 - gap, top)),
+  const rows = mergedRows(wordRows)
+  const gap = CONTAINED_PHOTO_WORD_GAP_PX
+  const padded = mergedRows(rows.map((row) => ({ y0: row.y0 - gap, y1: row.y1 + gap })))
+  const covered = (list: ReadonlyArray<{ y0: number; y1: number }>, top: number) => list.reduce(
+    (sum, row) => sum + Math.max(0, Math.min(row.y1, top + photoHeight) - Math.max(row.y0, top)),
     0,
   )
-  if (room === 0 || covered(centred, 0) === 0) return centred
-  const gap = CONTAINED_PHOTO_WORD_GAP_PX
-  const candidates = [0, room, ...rows.flatMap((row) => [row.y1 + gap, row.y0 - gap - photoHeight])]
-    .map((top) => Math.max(0, Math.min(room, Math.round(top))))
+  if (room === 0 || covered(rows, centred) === 0) return centred
+  // Each free band between the words (and the window's ends): its edges and its middle, and each block's gap-clear edges.
+  const edges = [0, ...rows.flatMap((row) => [row.y0, row.y1]), windowHeight]
+  const bands = Array.from({ length: edges.length / 2 }, (_, i) => ({ y0: edges[i * 2], y1: edges[i * 2 + 1] }))
+  const candidates = [
+    centred, 0, room,
+    ...bands.flatMap((band) => [band.y0, band.y1 - photoHeight, (band.y0 + band.y1 - photoHeight) / 2]),
+    ...rows.flatMap((row) => [row.y1 + gap, row.y0 - gap - photoHeight]),
+  ].map((top) => Math.max(0, Math.min(room, Math.round(top))))
+  const score = (top: number) => [covered(rows, top), covered(padded, top), Math.abs(top - centred)]
   return candidates.reduce((best, top) => {
-    const diff = covered(top, gap) - covered(best, gap)
-    return diff < 0 || (diff === 0 && Math.abs(top - centred) < Math.abs(best - centred)) ? top : best
+    const [a, b] = [score(top), score(best)]
+    const diff = a[0] - b[0] || a[1] - b[1] || a[2] - b[2]
+    return diff < 0 ? top : best
   }, centred)
 }
 

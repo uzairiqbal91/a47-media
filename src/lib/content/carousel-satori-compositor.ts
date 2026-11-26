@@ -1109,9 +1109,10 @@ async function composeCleanBackground(params: ComposeSatoriSlideParams): Promise
       const whole = params.photoFit?.whole ? await wholePhotoBesideWords(params, params.background, media) : null
       // ENG-2404 — the rows the words are drawn in (the picture area's own px): a photo shown whole over a blur of itself
       // (its lettering wider than the area) stands clear of them where it can, not under the headline.
+      // Only words over the picture area count: across as well as down (a photo on the right, its headline on the left).
       const wordRows = () => underCopyGradientRegions(params)
+        .filter(({ region }) => region.x1 > media.left && region.x0 < media.left + media.width && region.y1 > media.top && region.y0 < media.top + media.height)
         .map(({ region }) => ({ y0: region.y0 - media.top, y1: region.y1 - media.top }))
-        .filter((row) => row.y1 > 0 && row.y0 < media.height)
       const fitted = whole ?? await fittedPhotoFor(params.background, media.width, media.height, protect, wordRows)
       clean.photoFit = { edits: fitted.edits, scale: Math.round(fitted.scale * 100) / 100, protected: protect.length }
       if (whole) clean.wholePhoto = { fill: `#${whole.edits[0]!.slice('whole_photo_on_'.length)}` }

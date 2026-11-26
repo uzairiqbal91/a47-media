@@ -175,6 +175,21 @@ describe('ENG-2404 — a photo shown whole over its blur stands clear of the wor
     expect(covers(placed, 610, rows[0])).toBe(false)
   })
 
+  it('a free band that fits the photo but not its gaps still takes it with no letter covered (review, PR #2814)', () => {
+    for (const rows of [[{ y0: 0, y1: 380 }, { y0: 690, y1: 1000 }], [{ y0: 0, y1: 360 }, { y0: 680, y1: 1000 }]]) {
+      const top = containedPhotoTop(300, 1000, rows)
+      expect(rows.some((row) => covers(top, 300, row))).toBe(false)
+    }
+  })
+
+  it('a headline and a body over the same rows count once', () => {
+    // No clear place: anywhere from 300 to 400 the photo covers 100 rows of letters, the upper block's or the lower's.
+    // Counted twice, the shared upper rows would push it down onto the lower block; counted once it stays nearest the middle.
+    const top = containedPhotoTop(400, 1000, [{ y0: 100, y1: 400 }, { y0: 100, y1: 400 }, { y0: 700, y1: 1000 }])
+    expect(top).toBe(300)
+    expect(covers(top, 400, { y0: 700, y1: 1000 })).toBe(false)
+  })
+
   it('the fitted photo is drawn where it stands, its rect with it; with no words it stays in the middle', async () => {
     const photo = await sharp({ create: { width: 1600, height: 900, channels: 3, background: { r: 220, g: 40, b: 40 } } }).png().toBuffer()
     const wide = [{ x: 0, y: 0.05, width: 1, height: 0.1 }]
