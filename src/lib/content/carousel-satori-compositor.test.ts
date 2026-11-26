@@ -25,6 +25,7 @@ import { hasOverlayFont } from './overlay-text-layer'
 import type { CarouselRenderTheme } from './carousel-render-contract'
 import type { CarouselReferenceLayout, CarouselSlideArchetype, CarouselTextSlotContract } from './carousel-style-profile'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from './carousel-style-profile'
+import { buildCarouselQaSnapshot, SECONDARY_BODY_SHORTENED_CODE } from './carousel-qa-snapshot'
 import { resolveCarouselSafeAreaContract } from './carousel-safe-areas'
 
 const W = 540
@@ -517,6 +518,61 @@ describe('ENG-762 — the second text block', () => {
     expect(new Set(rows.map((row) => row.fontSize)).size).toBe(1)
     expect(rows.every((row) => row.x === Math.round(0.15 * W))).toBe(true)
     expect(laidOut.metrics.secondaryBody).toMatchObject({ lines: 3, truncated: false })
+  })
+
+  // ENG-2413 — the Disco Jazz deck's slide 2 showed "Beyond / traditional": the block was cut to its
+  // line count, with no mark, though its box had room for every word.
+  const narrow = (height: number, maxLines = 2) => slot({
+    presence: 'optional',
+    box: { x: 0.08, y: 0.55, width: 0.3, height },
+    maxLines, maxWords: 20, minWords: 1,
+    typography: { family: 'sans', sizePx: 28, weight: 400, lineHeight: 1.2, letterSpacingEm: 0, color: '#111111' },
+  })
+  const secondaryWords = (laidOut: Awaited<ReturnType<typeof layoutSatoriSlideText>>, first: string) => {
+    const start = laidOut.items.findIndex((item) => item.text.startsWith(first))
+    return laidOut.items.slice(start, start + (laidOut.metrics.secondaryBody?.lines ?? 0)).map((item) => item.text).join(' ')
+  }
+
+  it('ENG-2413 — a block its box has room for shows every word, past its line count', async () => {
+    const laidOut = await layoutSatoriSlideText({
+      slide: { headline: 'Disco Jazz', secondaryBody: 'Beyond traditional Bengali music' },
+      archetype, headlineSlot: slot(), bodySlot: slot({ presence: 'forbidden' }),
+      secondaryBodySlot: narrow(0.2),
+      theme, width: W, height: H,
+    })
+    expect(laidOut.metrics.secondaryBody).toMatchObject({ truncated: false })
+    expect(laidOut.metrics.secondaryBody!.lines).toBeGreaterThan(2)
+    expect(secondaryWords(laidOut, 'Beyond')).toBe('Beyond traditional Bengali music')
+  })
+
+  it('ENG-2413 — a block too long for its box even at its smallest ends on "…", and says it was cut', async () => {
+    const laidOut = await layoutSatoriSlideText({
+      slide: { headline: 'Disco Jazz', secondaryBody: 'Beyond traditional Bengali music' },
+      archetype, headlineSlot: slot(), bodySlot: slot({ presence: 'forbidden' }),
+      secondaryBodySlot: narrow(0.02),
+      theme, width: W, height: H,
+    })
+    expect(laidOut.metrics.secondaryBody).toMatchObject({ lines: 2, truncated: true })
+    expect(secondaryWords(laidOut, 'Beyond').endsWith('…')).toBe(true)
+    // The cut goes in front of a reviewer.
+    const snapshot = buildCarouselQaSnapshot({
+      runId: 'run-1', contentOutputId: 'output-1', phase: 'complete', expectedSlideCount: 1, imageUrls: ['u1'],
+      renderMetadata: { layout_metrics: [{ position: 1, secondaryBodyShortened: true }] },
+    })
+    expect(snapshot.slides[0].reasonCodes).toContain(SECONDARY_BODY_SHORTENED_CODE)
+  })
+
+  it('ENG-2413 — rows that do not fit end on "…" on the last row there is room for', async () => {
+    const laidOut = await layoutSatoriSlideText({
+      slide: { headline: 'Najib in Kuala Lumpur', secondaryBody: 'Fine: RM50 million\nTerm: to August 2028\nBreach: back to prison' },
+      archetype, headlineSlot: slot(), bodySlot: slot({ presence: 'forbidden' }),
+      secondaryBodySlot: slot({ presence: 'optional', box: { x: 0.15, y: 0.18, width: 0.7, height: 0.02 }, maxLines: 2, maxWords: 30, minWords: 2, typography: { family: 'sans', sizePx: 29, weight: 400, lineHeight: 1.45, letterSpacingEm: 0, color: '#111111' } }),
+      theme, width: W, height: H,
+    })
+    expect(laidOut.metrics.secondaryBody).toMatchObject({ lines: 2, truncated: true })
+    const drawn = laidOut.items.filter((item) => /^(Fine|Term|Breach):/.test(item.text) || item.text.includes('…'))
+    expect(drawn[0]!.text).toBe('Fine: RM50 million')
+    expect(drawn.at(-1)!.text.endsWith('…')).toBe(true)
   })
 
   it('without a slot nothing is drawn, whatever the copy says', async () => {
