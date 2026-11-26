@@ -1,188 +1,129 @@
-# Local Testing Instructions for ENG-2396 / ENG-2397
+# Local / staging testing for ENG-2396 + ENG-2397
 
-## Prerequisites
+Honest guide for what this PR actually ships. Point localhost at the staging DB (Vercel cron only runs on production).
 
-Your localhost must be pointing at the staging database (per Haris's note, Vercel cron only runs on production).
+## What works
 
-## Database Migration
+| Feature | Behaviour |
+|---------|-----------|
+| **Story video** (`output_type: 'story'`) | Third automation type in UI + MCP. No product URL. Create/activate/Run now require `confirm_spend`. Cron/Run now call `executeStoryAutomation` (Seedance + brand photos as references + series theme). Variety is on by default. |
+| **Variety** | Flag on posts/ads; always on for story. Agent/story runner receive recent concepts (hooks, prompts, titles, captions) and a note to avoid them. |
+| **Post / ad** | Unchanged when you leave story/variety alone. Ads still need a product page (or brand website). |
 
-The migration `20261126_01_automation_variety_story_mode.sql` is documentary only (no schema changes needed). The `selection_criteria` JSON column already accepts these keys.
+## What you need
 
-**Apply to staging:**
-```bash
-# If using Supabase CLI pointing at staging:
-supabase db push --include-all
+- Staging DB credentials in `.env.local` (same as `npm run dev:staging`)
+- `CRON_SECRET` in `.env.local` (for the cron driver)
+- A brand workspace with **usable brand photos** (Story video refuses without them)
+- Usage credit for video starts
 
-# Or apply manually in Supabase dashboard (staging project):
-# Just run: SELECT 1;
+No DB migration required. Flags and type live in existing `automations` columns / `selection_criteria` JSON.
+
+## MCP: create a Story video (price-first)
+
+Exact tool: `create_automation` on `a47-staging` (or local MCP).
+
+```json
+{
+  "workspace_id": "<uuid>",
+  "name": "Tiny Crew daily",
+  "instruction": "Daily adventures of Reed and Mara exploring magical places",
+  "output_type": "story",
+  "duration_sec": 15,
+  "schedule_type": "daily",
+  "schedule_time": "09:00",
+  "status": "paused"
+}
 ```
 
-## Feature 1: ENG-2396 — Variety (Fresh Idea Each Run)
+First reply is price-first (nothing saved):
 
-### Via UI
-
-1. Navigate to staging workspace automations: `http://localhost:3000/w/{workspaceId}/automations`
-2. Click "New automation"
-3. Select output type: **Post** or **Ad**
-4. Turn on the **"Variety (fresh idea each run)"** toggle
-5. Fill in instruction (e.g., "Create a daily news brief about AI developments")
-6. Set schedule and save
-
-### Via MCP (a47 namespace or a47-staging)
-
-```typescript
-// Create automation with variety
-await callDynamicTool('a47-staging', 'create_automation', {
-  workspace_id: '<workspace-id>',
-  name: 'Test Variety Automation',
-  instruction: 'Create a daily brief about tech trends',
-  variety: true,
-  output_type: 'post',
-  schedule_type: 'daily',
-  schedule_time: '09:00',
-  status: 'active'
-})
+```json
+{ "needs_confirm": true, "line": "This story video uses $X.XX each run. Say yes to continue.", "usage_cents": <n> }
 ```
 
-### Trigger a Run Manually
+Confirm and save:
 
-Since Vercel cron only runs on production, trigger runs manually from localhost:
-
-```bash
-# Option 1: Via drive-preview-crons script
-NODE_ENV=development tsx scripts/drive-preview-crons.ts
-
-# Option 2: Direct cron route call (needs CRON_SECRET env var)
-curl -X GET http://localhost:3000/api/cron/automation \
-  -H "Authorization: Bearer $CRON_SECRET"
+```json
+{
+  "workspace_id": "<uuid>",
+  "name": "Tiny Crew daily",
+  "instruction": "Daily adventures of Reed and Mara exploring magical places",
+  "output_type": "story",
+  "duration_sec": 15,
+  "schedule_type": "daily",
+  "schedule_time": "09:00",
+  "status": "active",
+  "confirm_spend": true
+}
 ```
 
-### Verify Variety Behavior
+Notes:
 
-1. Check the automation's last run result:
-   ```bash
-   # Via MCP
-   get_automation_result(workspace_id, automation_id)
-   ```
+- Do **not** pass `product_url` or `story_mode` (removed).
+- `variety` defaults on for story; you can pass `variety: true` explicitly.
+- Optional: `template`, `style`, `duration_sec` (same video length bounds as ads).
 
-2. Look at `last_run_note` or the generated draft to see if the concept is fresh
+## MCP: variety on a post (optional)
 
-3. Run it multiple times and verify concepts don't repeat (the agent gets the note: "Generate a fresh idea or episode concept for this run. Take recent runs into account and avoid repeating the same concepts.")
-
-## Feature 2: ENG-2397 — Story Mode (Character-Driven Reels)
-
-### Via UI
-
-1. Navigate to staging workspace automations: `http://localhost:3000/w/{workspaceId}/automations`
-2. Click "New automation"
-3. Select output type: **Ad**
-4. Turn on the **"Story mode (character-driven Reels)"** toggle
-5. Set `ad_mode: reel` if needed (staff only)
-6. Add instruction describing the story/characters (e.g., "Reed and Mara discover a hidden note in the old library")
-7. **Leave product_url empty** (story mode doesn't require it)
-8. Set schedule and save
-
-### Via MCP
-
-```typescript
-// Create Reel automation with story mode
-await callDynamicTool('a47-staging', 'create_automation', {
-  workspace_id: '<workspace-id>',
-  name: 'Story Mode Reel',
-  instruction: 'Characters: Reed and Mara explore the haunted castle. Act out the story on screen.',
-  story_mode: true,
-  output_type: 'ad',
-  ad_mode: 'reel',  // Staff only
-  product_url: '',  // Optional with story mode
-  template: 'motion',
-  duration_sec: 15,
-  confirm_spend: true,
-  schedule_type: 'daily',
-  status: 'active'
-})
+```json
+{
+  "workspace_id": "<uuid>",
+  "name": "Variety post",
+  "instruction": "Write a short daily note in our house voice",
+  "output_type": "post",
+  "variety": true,
+  "schedule_type": "daily",
+  "schedule_time": "09:00",
+  "status": "active"
+}
 ```
 
-### Trigger a Run
+## UI
 
-Same as above:
+1. Open `/w/<workspaceId>/automations`
+2. New automation → **Story video**
+3. Fill **Series theme**, confirm the shown price, save
+4. Brand must already have photos on the Brand screen
+
+## Drive the cron (staging or localhost)
+
+Vercel does **not** tick preview/staging crons. Use the preview cron driver. It reads `CRON_SECRET` from `.env.local` and sends `Authorization: Bearer …`. Do not print that value.
+
+**One automation tick on staging:**
 
 ```bash
-NODE_ENV=development tsx scripts/drive-preview-crons.ts
+npx tsx scripts/drive-preview-crons.ts https://stg.a47media.com --only /api/cron/automation
 ```
 
-### Verify Story Mode Behavior
-
-1. Check that the automation runs even without a product_url
-2. Verify the generated video uses brand characters, voices, and photos
-3. Confirm characters act out the story on screen (not just static shots)
-4. Check the automation result:
-   ```bash
-   get_automation_result(workspace_id, automation_id)
-   ```
-
-## Combined Testing
-
-You can enable **both** variety and story_mode on the same automation:
-
-```typescript
-await callDynamicTool('a47-staging', 'create_automation', {
-  workspace_id: '<workspace-id>',
-  name: 'Variety + Story Mode',
-  instruction: 'Daily character-driven story Reel',
-  variety: true,
-  story_mode: true,
-  output_type: 'ad',
-  ad_mode: 'reel',
-  confirm_spend: true,
-  schedule_type: 'daily'
-})
-```
-
-## Expected Results
-
-### ENG-2396 (Variety)
-- Each run generates a different concept/episode
-- Recent run concepts are taken into account
-- No exact repetition of ideas across runs
-
-### ENG-2397 (Story Mode)
-- Ad automations run successfully without product_url when story_mode is on
-- Generated videos use brand's saved characters, voices, and photos
-- Characters visibly act out the story on screen (not static)
-- Follows the automation instruction for story beats
-
-## Troubleshooting
-
-If runs don't start:
-1. Check staging database connection
-2. Verify workspace has usage credits
-3. Check automation status is "active"
-4. Look at `last_run_note` for error messages
-5. Check automation bell notifications in the workspace
-
-## Environment Variables Needed
+**Against a local next server (already running on :3000):**
 
 ```bash
-# For drive-preview-crons.ts
-DATABASE_URL=<staging-postgres-url>
-SUPABASE_URL=<staging-supabase-url>
-SUPABASE_SERVICE_ROLE_KEY=<staging-service-key>
-
-# For direct cron route
-CRON_SECRET=<your-cron-secret>
+npx tsx scripts/drive-preview-crons.ts http://localhost:3000 --only /api/cron/automation
 ```
 
-## CI/Tests
+**Watch every 60s:**
 
-After merging to staging, CI will run:
-- TypeScript compilation check
-- Lint checks
-- Unit tests for automation tools
-- Integration tests for the full flow
+```bash
+npx tsx scripts/drive-preview-crons.ts https://stg.a47media.com --only /api/cron/automation --watch
+```
 
-The PR includes updates to:
-- MCP tool schemas (clear documentation for variety and story_mode)
-- Automation create/update logic
-- UI toggles with helpful descriptions
-- Agent runner to pass variety flag
-- Ad automation runner to skip product page requirement for story mode
+The script refuses production hosts (`a47media.com`). A 401 is a failure (missing/wrong `CRON_SECRET`).
+
+Optional: Run now from the automation card (still asks for spend confirm on story/ad).
+
+## How to verify
+
+1. Story create without `confirm_spend` → `needs_confirm`, no row inserted
+2. Story create with `confirm_spend: true` → row with `output_type: 'story'`, `ad_product_url` null, `selection_criteria.variety: true`
+3. After a successful run: `last_result_id` set, video in the brand library, notification “Story video started”
+4. Second run’s prompt / agent instruction includes prior hooks/titles under “Recent concepts to avoid”
+5. Post and product-ad automations with no new flags still create and run as before
+
+## If a story run fails
+
+Check `automations.last_run_note`:
+
+- no series theme instruction
+- brand has no usable photos
+- out of usage / unpriced / video slot wait (same as ads)

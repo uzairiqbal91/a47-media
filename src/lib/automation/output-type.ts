@@ -125,21 +125,38 @@ function optionalId(value: unknown, kind: 'template' | 'style'): { ok: true; id:
 /** A missing or unknown type is a post, so a row from before this column still makes a draft. */
 export function readAutomationOutput(row: object | null | undefined): AutomationOutput {
   const record = row as Row | null | undefined
+  const cents = record?.confirmed_run_cents
+  const criteria = criteriaOf(record?.selection_criteria)
+  const durationSec = typeof record?.ad_duration_sec === 'number' && Number.isInteger(record.ad_duration_sec)
+    ? record.ad_duration_sec
+    : null
+  const confirmedRunCents = typeof cents === 'number' && Number.isInteger(cents) ? cents : null
+  const lastResultId = text(record?.last_result_id)
+  const instruction = text(criteria.instruction)
+
+  if (record?.output_type === 'story') {
+    return {
+      type: 'story',
+      template: text(record.ad_template),
+      style: text(record.ad_style),
+      durationSec,
+      confirmedRunCents,
+      lastResultId,
+      instruction,
+    }
+  }
+
   if (record?.output_type !== 'ad') return { type: 'post' }
-  const cents = record.confirmed_run_cents
-  const criteria = criteriaOf(record.selection_criteria)
   return {
     type: 'ad',
     productUrl: text(record.ad_product_url) ?? '',
     template: text(record.ad_template),
     style: text(record.ad_style),
-    durationSec: typeof record.ad_duration_sec === 'number' && Number.isInteger(record.ad_duration_sec)
-      ? record.ad_duration_sec
-      : null,
+    durationSec,
     mode: adModeOf(criteria.ad_mode),
-    confirmedRunCents: typeof cents === 'number' && Number.isInteger(cents) ? cents : null,
-    lastResultId: text(record.last_result_id),
-    instruction: text(criteria.instruction),
+    confirmedRunCents,
+    lastResultId,
+    instruction,
   }
 }
 
@@ -149,6 +166,12 @@ export function sameAdFields(left: AdAutomationFields, right: AdAutomationFields
     && left.style === right.style
     && left.durationSec === right.durationSec
     && adModeOf(left.mode) === adModeOf(right.mode)
+}
+
+export function sameStoryFields(left: StoryAutomationFields, right: StoryAutomationFields): boolean {
+  return left.template === right.template
+    && left.style === right.style
+    && left.durationSec === right.durationSec
 }
 
 export function makesLabel(output: AutomationOutput): string {
@@ -252,7 +275,8 @@ export function outputFromBody(
   }
 
   if (type === 'post') {
-    return { ok: true, output: { type: 'post' }, changed: current?.type !== 'post' }
+    // Missing current means the default is already post, so create bodies are unchanged.
+    return { ok: true, output: { type: 'post' }, changed: (current?.type ?? 'post') !== 'post' }
   }
 
   if (type === 'story') {
@@ -262,7 +286,9 @@ export function outputFromBody(
     const styleField = provided(body, ['style', 'ad_style'])
     const style = optionalId(styleField.present ? styleField.value : saved?.style, 'style')
     const durationField = provided(body, ['duration_sec', 'ad_duration_sec'])
-    const duration = typeof durationField.value === 'number' ? durationField.value : saved?.durationSec ?? null
+    const duration = durationField.present && typeof durationField.value === 'number'
+      ? durationField.value
+      : saved?.durationSec ?? null
     if (!template.ok) return { ok: false, error: template.error }
     if (!style.ok) return { ok: false, error: style.error }
     if (duration !== null && (duration < AD_DURATION_MIN || duration > AD_DURATION_MAX)) {
@@ -273,12 +299,12 @@ export function outputFromBody(
       template: template.id,
       style: style.id,
       durationSec: duration,
-      confirmedRunCents: null,
-      lastResultId: null,
-      instruction: null,
+      confirmedRunCents: current?.type === 'story' ? current.confirmedRunCents : null,
+      lastResultId: current?.type === 'story' ? current.lastResultId : null,
+      ...(current?.type === 'story' && current.instruction !== undefined ? { instruction: current.instruction } : {}),
     }
-    const changed = !saved || saved.template !== output.template || saved.style !== output.style
-      || saved.durationSec !== output.durationSec
+    const previous: StoryAutomationFields | null = current?.type === 'story' ? current : null
+    const changed = !previous || !sameStoryFields(previous, output)
     return { ok: true, output, changed }
   }
 
@@ -345,8 +371,11 @@ export function quoteAdAutomation(fields: {
   style?: string | null
   durationSec?: number | null
   mode?: AdMode | null
+  /** Story videos are priced like Reels (Seedance, vertical, character-driven). */
+  story?: boolean
 }): AdAutomationQuote | { ok: false; error: string } {
-  const reel = fields.mode === 'reel'
+  const story = fields.story === true
+  const reel = story || fields.mode === 'reel'
   const request = resolveMakeAdRequest({
     count: 1,
     ...(fields.durationSec != null ? { durationSec: fields.durationSec } : {}),
@@ -358,7 +387,7 @@ export function quoteAdAutomation(fields: {
     count: 1,
     durationSec: duration,
     ...(reel ? { mode: 'reel' as const } : {}),
-    facts: { product: 'Product' },
+    facts: { product: story ? 'Story' : 'Product' },
     ...(fields.template ? { template: fields.template } : {}),
     ...(fields.style ? { style: fields.style } : {}),
   })
@@ -367,13 +396,14 @@ export function quoteAdAutomation(fields: {
   if (!planned.ok) return { ok: false, error: planned.error }
   const quote = quoteAdPlans(planned.plans)
   if (!quote.ok) return { ok: false, error: quote.message }
+  const noun = story ? 'story video' : reel ? 'Reel' : 'ad'
   return {
     ok: true,
     usageCents: quote.usageCents,
     usageDollars: quote.usageDollars,
-    line: `This ${reel ? 'Reel' : 'ad'} uses ${quote.usageDollars} each run. Say yes to continue.`,
+    line: `This ${noun} uses ${quote.usageDollars} each run. Say yes to continue.`,
     durationSec: duration,
-    noun: reel ? 'Reel' : 'ad',
+    noun: story ? 'Reel' : reel ? 'Reel' : 'ad',
   }
 }
 
@@ -437,6 +467,7 @@ export function resultUrlFor(workspaceId: string, output: AutomationOutput, draf
     case 'post':
       return draftId ? postResultUrl(workspaceId, draftId) : null
     case 'ad':
+    case 'story':
       return output.lastResultId ? adResultUrl(output.lastResultId) : null
     default: {
       const _exhaustive: never = output

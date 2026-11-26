@@ -17,7 +17,7 @@ import { HEADLESS_FORBIDDEN_TOOLS } from '@/lib/agent/tool-registry'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { clientVisibleUserContent } from '@/lib/automation/client-visible-instruction'
 import { withEvergreenBeatNote } from '@/lib/automation/evergreen-beat'
-import { withVarietyNote } from '@/lib/automation/variety'
+import { loadRecentRunConcepts, withVarietyNote } from '@/lib/automation/variety'
 
 export { HEADLESS_FORBIDDEN_TOOLS }
 
@@ -261,7 +261,13 @@ export async function runWorkspaceAgentTurn(
   try {
     let enrichedInstruction = instruction
     if (params.evergreenBeat) enrichedInstruction = withEvergreenBeatNote(enrichedInstruction)
-    if (params.variety) enrichedInstruction = withVarietyNote(enrichedInstruction)
+    if (params.variety) {
+      const recent = await loadRecentRunConcepts(serviceClient, {
+        workspaceId: params.workspaceId,
+        automationId: params.automationId,
+      })
+      enrichedInstruction = withVarietyNote(enrichedInstruction, recent)
+    }
     const fullInstruction = buildHeadlessMessage(enrichedInstruction)
     const task = await createTaskStore(serviceClient as never).createAgentTurn({
       workspaceId: params.workspaceId,

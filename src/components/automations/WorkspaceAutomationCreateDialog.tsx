@@ -178,7 +178,7 @@ export function WorkspaceAutomationCreateDialog({
   }, [open, automation?.id])
 
   useEffect(() => {
-    if (!open || outputType !== 'ad') {
+    if (!open || (outputType !== 'ad' && outputType !== 'story')) {
       setPriceLine(null)
       setPriceError(null)
       return
@@ -188,6 +188,7 @@ export function WorkspaceAutomationCreateDialog({
     if (template) params.set('template', template)
     if (style) params.set('style', style)
     if (durationSec) params.set('duration_sec', durationSec)
+    if (outputType === 'story') params.set('story', '1')
     setPriceLine(null)
     fetch(`/api/automations/ad-quote?${params.toString()}`, { signal: controller.signal })
       .then(async (res) => {
@@ -268,7 +269,7 @@ export function WorkspaceAutomationCreateDialog({
               selection_criteria: {
                 ...(trimmedInstruction ? { instruction: trimmedInstruction } : {}),
                 ...(outputType === 'post' && evergreenBeat ? { evergreen_beat: true } : {}),
-                ...(variety ? { variety: true } : {}),
+                ...(outputType === 'story' || variety ? { variety: true } : {}),
               },
               ...schedule,
               ...outputFields,
@@ -281,7 +282,7 @@ export function WorkspaceAutomationCreateDialog({
               name: name.trim() || 'Untitled automation',
               ...(trimmedInstruction ? { instruction: trimmedInstruction } : {}),
               ...(outputType === 'post' && evergreenBeat ? { evergreen_beat: true } : {}),
-              ...(variety ? { variety: true } : {}),
+              ...(outputType === 'story' || variety ? { variety: true } : {}),
               ...schedule,
               client_workspace_id: workspaceId,
               ...outputFields,
@@ -610,7 +611,7 @@ export function WorkspaceAutomationCreateDialog({
             <Button variant="outline" onClick={() => onOpenChange(false)} disabled={submitting}>
               Cancel
             </Button>
-            <Button onClick={handleSubmit} disabled={submitting || (outputType === 'ad' && !priceLine)}>
+            <Button onClick={handleSubmit} disabled={submitting || ((outputType === 'ad' || outputType === 'story') && !priceLine)}>
               {submitting ? (
                 <><Loader2 className="w-4 h-4 mr-2 animate-spin" />{isEdit ? 'Saving…' : 'Creating…'}</>
               ) : (

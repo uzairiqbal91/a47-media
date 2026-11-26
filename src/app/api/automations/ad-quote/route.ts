@@ -11,10 +11,12 @@ export async function GET(request: NextRequest) {
 
     const params = request.nextUrl.searchParams
     const rawDuration = params.get('duration_sec')
+    const story = params.get('story') === '1' || params.get('output_type') === 'story'
     const quote = quoteAdAutomation({
       template: params.get('template'),
       style: params.get('style'),
       durationSec: rawDuration ? Number(rawDuration) : null,
+      ...(story ? { story: true } : {}),
     })
     if (!quote.ok) return NextResponse.json({ error: quote.error }, { status: 400 })
     return NextResponse.json({ line: quote.line, usage_cents: quote.usageCents })

@@ -28,6 +28,7 @@ import {
   refuseAdAutomation,
   waitForVideoSlot,
 } from '@/lib/automation/run-ad'
+import { executeStoryAutomation } from '@/lib/automation/run-story'
 import { reelModeRefusal } from '@/lib/mcp/reel-mode'
 import { mcpToolActorForPublisher } from '@/lib/mcp/tool-access'
 import { ACCESS_CHECK_UNAVAILABLE_MESSAGE, assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
@@ -109,7 +110,7 @@ export type AutomationSummary = {
   id: string
   name: string
   status: string
-  output_type: 'post' | 'ad'
+  output_type: 'post' | 'ad' | 'story'
   makes: string
   schedule: {
     type: string
@@ -150,7 +151,9 @@ export function automationSummary(row: Row): AutomationSummary {
     automation_url: automationPageUrl(workspaceId, id),
     ...(output.type === 'ad'
       ? { product_url: output.productUrl, confirmed_run_cents: output.confirmedRunCents }
-      : {}),
+      : output.type === 'story'
+        ? { confirmed_run_cents: output.confirmedRunCents }
+        : {}),
   }
 }
 
@@ -265,6 +268,14 @@ export function buildMcpCreateBody(input: {
           style: input.style ?? null,
           duration_sec: input.durationSec ?? null,
           ...(input.adMode ? { ad_mode: input.adMode } : {}),
+          confirm_spend: input.confirmSpend === true,
+        }
+      : {}),
+    ...(input.outputType === 'story'
+      ? {
+          template: input.template ?? null,
+          style: input.style ?? null,
+          duration_sec: input.durationSec ?? null,
           confirm_spend: input.confirmSpend === true,
         }
       : {}),
@@ -481,8 +492,25 @@ export async function createAutomation(input: {
     }
     confirmedRunCents = quote.usageCents
   }
+  if (parsedOutput.output.type === 'story') {
+    if (!instruction) {
+      return NextResponse.json(
+        { error: 'A series theme instruction is required for a story video.' },
+        { status: 400 },
+      )
+    }
+    const quote = quoteAdAutomation({ ...parsedOutput.output, story: true })
+    if (!quote.ok) return NextResponse.json({ error: quote.error }, { status: 400 })
+    if (body.confirm_spend !== true) {
+      return NextResponse.json({ needs_confirm: true, line: quote.line, usage_cents: quote.usageCents })
+    }
+    confirmedRunCents = quote.usageCents
+  }
 
   const savingAd = parsedOutput.output.type === 'ad' ? parsedOutput.output : null
+  const savingStory = parsedOutput.output.type === 'story' ? parsedOutput.output : null
+  // Story videos always get variety on by default.
+  const varietyOn = body.variety === true || parsedOutput.output.type === 'story'
   const { data: automation, error } = await service
     .from('automations')
     .insert({
@@ -497,16 +525,16 @@ export async function createAutomation(input: {
       selection_criteria: {
         ...(instruction ? { instruction } : {}),
         ...(body.evergreen_beat === true ? { evergreen_beat: true } : {}),
-        ...(body.variety === true ? { variety: true } : {}),
+        ...(varietyOn ? { variety: true } : {}),
         ...(savingAd?.mode === 'reel' ? { ad_mode: 'reel' } : {}),
       },
       format_spec_id: null,
       lens_id: null,
       output_type: parsedOutput.output.type,
       ad_product_url: savingAd?.productUrl || null,
-      ad_template: savingAd?.template ?? null,
-      ad_style: savingAd?.style ?? null,
-      ad_duration_sec: savingAd?.durationSec ?? null,
+      ad_template: savingAd?.template ?? savingStory?.template ?? null,
+      ad_style: savingAd?.style ?? savingStory?.style ?? null,
+      ad_duration_sec: savingAd?.durationSec ?? savingStory?.durationSec ?? null,
       confirmed_run_cents: confirmedRunCents,
     })
     .select(AUTOMATION_WITH_RELATIONS)
@@ -586,7 +614,7 @@ export async function updateAutomation(input: {
 
   if (body.timezone !== undefined) updates.timezone = body.timezone
 
-  if (body.instruction !== undefined || body.evergreen_beat !== undefined || body.variety !== undefined || body.story_mode !== undefined) {
+  if (body.instruction !== undefined || body.evergreen_beat !== undefined || body.variety !== undefined) {
     const existing = (currentRow as Row).selection_criteria
     const criteria = existing && typeof existing === 'object' && !Array.isArray(existing)
       ? { ...(existing as Record<string, unknown>) }
@@ -612,6 +640,8 @@ export async function updateAutomation(input: {
       if (body.variety === true) criteria.variety = true
       else delete criteria.variety
     }
+    // Drop legacy story_mode flag if present (story is now an output type).
+    delete criteria.story_mode
     updates.selection_criteria = criteria
   }
 
@@ -659,12 +689,7 @@ export async function updateAutomation(input: {
     const reelDenial = await reelAutomationRefusal(parsedOutput.output, auth.ownerUserId)
     if (reelDenial) return reelDenial
     if (parsedOutput.output.type === 'ad') {
-      // ENG-2397: story mode doesn't require a product page
-      const updateStoryMode = typeof updates.selection_criteria === 'object' && updates.selection_criteria !== null
-        ? (updates.selection_criteria as Record<string, unknown>).story_mode === true
-        : false
-      const page = updateStoryMode ? { ok: true as const, url: '', fromWebsite: false }
-        : await resolveAdPage(client, auth.workspaceId ?? '', parsedOutput.output.productUrl)
+      const page = await resolveAdPage(client, auth.workspaceId ?? '', parsedOutput.output.productUrl)
       if (!page.ok) return adPageRefusal(page.reason, 'A product link is required.')
       const quote = quoteAdAutomation(parsedOutput.output)
       if (!quote.ok) return NextResponse.json({ error: quote.error }, { status: 400 })
@@ -677,6 +702,29 @@ export async function updateAutomation(input: {
       updates.ad_style = parsedOutput.output.style
       updates.ad_duration_sec = parsedOutput.output.durationSec
       updates.confirmed_run_cents = quote.usageCents
+    } else if (parsedOutput.output.type === 'story') {
+      const quote = quoteAdAutomation({ ...parsedOutput.output, story: true })
+      if (!quote.ok) return NextResponse.json({ error: quote.error }, { status: 400 })
+      if (body.confirm_spend !== true) {
+        return NextResponse.json({ needs_confirm: true, line: quote.line, usage_cents: quote.usageCents })
+      }
+      updates.output_type = 'story'
+      updates.ad_product_url = null
+      updates.ad_template = parsedOutput.output.template
+      updates.ad_style = parsedOutput.output.style
+      updates.ad_duration_sec = parsedOutput.output.durationSec
+      updates.confirmed_run_cents = quote.usageCents
+      // Story videos always keep variety on.
+      const criteriaBase = updates.selection_criteria !== undefined
+        ? updates.selection_criteria
+        : (currentRow as Row).selection_criteria
+      const criteria = criteriaBase && typeof criteriaBase === 'object' && !Array.isArray(criteriaBase)
+        ? { ...(criteriaBase as Record<string, unknown>) }
+        : {}
+      criteria.variety = true
+      delete criteria.story_mode
+      delete criteria.ad_mode
+      updates.selection_criteria = criteria
     } else {
       updates.output_type = 'post'
       updates.ad_product_url = null
@@ -723,6 +771,16 @@ function activationRefusal(existing: Row): Response | null {
 
   const output = readAutomationOutput(existing)
   if (output.type === 'ad') return null
+  if (output.type === 'story') {
+    const instruction = instructionText(existing.selection_criteria)
+    if (!instruction) {
+      return NextResponse.json(
+        { error: 'Cannot activate: add a series theme instruction before enabling this story video.' },
+        { status: 400 },
+      )
+    }
+    return null
+  }
 
   const instruction = instructionText(existing.selection_criteria)
   const hasLegacyPipeline = Boolean(existing.format_spec_id && existing.lens_id)
@@ -797,15 +855,13 @@ export async function setAutomationStatus(input: {
       if (noLens) return noLens
     }
     // Both ads and story videos require spend confirmation
-    if ((output.type === 'ad' || output.type === 'story')) {
-      const quote = quoteAdAutomation(output)
+    if (output.type === 'ad' || output.type === 'story') {
+      const quote = quoteAdAutomation(output.type === 'story' ? { ...output, story: true } : output)
       if (!quote.ok) return NextResponse.json({ error: quote.error }, { status: 400 })
       if (input.confirmSpend !== true) {
         if (output.type === 'story') {
-          // Story: confirm without page details
           return NextResponse.json({ needs_confirm: true, line: quote.line, usage_cents: quote.usageCents })
         }
-        // Ad: confirm with page details
         if (page) {
           return NextResponse.json(adConfirmBody(quote, page))
         }
@@ -990,40 +1046,24 @@ export async function prepareAutomationRun(input: {
   const instruction = instructionText(automation?.selection_criteria)
   const automationName = (automation?.name as string | undefined) ?? 'Automation'
   const criteria = automation?.selection_criteria
-  // ENG-2397: story mode doesn't require a product page
-  const storyMode = typeof criteria === 'object' && criteria !== null
-    ? (criteria as Record<string, unknown>).story_mode === true
-    : false
 
   if (output.type === 'ad') {
-    let adOutput = output
-    let page: ResolvedAdPage | null = null
-    if (!storyMode) {
-      const resolved = await resolveAdPage(serviceClient, workspaceId, output.productUrl)
-      if (!resolved.ok) {
-        return {
-          ok: false,
-          response: adPageRefusal(resolved.reason, 'This automation has no product link. Edit it before running.'),
-        }
+    const resolved = await resolveAdPage(serviceClient, workspaceId, output.productUrl)
+    if (!resolved.ok) {
+      return {
+        ok: false,
+        response: adPageRefusal(resolved.reason, 'This automation has no product link. Edit it before running.'),
       }
-      page = resolved
-      adOutput = { ...output, productUrl: resolved.url }
     }
+    const adOutput = { ...output, productUrl: resolved.url }
     if (input.confirmSpend !== true) {
       const quote = quoteAdAutomation(adOutput)
       if (!quote.ok) {
         return { ok: false, response: NextResponse.json({ error: quote.error }, { status: 400 }) }
       }
-      // Story mode still requires spend confirmation - reels cost money
-      if (storyMode) {
-        return {
-          ok: false,
-          response: NextResponse.json({ needs_confirm: true, line: quote.line, usage_cents: quote.usageCents }),
-        }
-      }
       return {
         ok: false,
-        response: NextResponse.json(adConfirmBody(quote, page!)),
+        response: NextResponse.json(adConfirmBody(quote, resolved)),
       }
     }
     const usage = await assessAdUsage(serviceClient, {
@@ -1067,7 +1107,7 @@ export async function prepareAutomationRun(input: {
             name: automationName,
             publisherId,
             claimedAt: claimed.claimedAt,
-            fields: { ...adOutput, confirmedRunCents, storyMode },
+            fields: { ...adOutput, confirmedRunCents },
             billing: usage.billing,
           })
           if (!result.ok && result.videoLimit) {
@@ -1092,6 +1132,95 @@ export async function prepareAutomationRun(input: {
           return { taskId: null, generationId: result.generationId, error: null }
         } catch (err) {
           console.error('[RunNow] Ad run failed:', err)
+          return { taskId: null, generationId: null, error: 'Failed to start automation run' }
+        }
+      },
+    }
+  }
+
+  if (output.type === 'story') {
+    if (!instruction) {
+      return {
+        ok: false,
+        response: NextResponse.json(
+          { error: 'This story video has no series theme. Edit it to add one before running.' },
+          { status: 400 },
+        ),
+      }
+    }
+    if (input.confirmSpend !== true) {
+      const quote = quoteAdAutomation({ ...output, story: true })
+      if (!quote.ok) {
+        return { ok: false, response: NextResponse.json({ error: quote.error }, { status: 400 }) }
+      }
+      return {
+        ok: false,
+        response: NextResponse.json({ needs_confirm: true, line: quote.line, usage_cents: quote.usageCents }),
+      }
+    }
+    const usage = await assessAdUsage(serviceClient, {
+      workspaceId,
+      ownerUserId,
+      cents: output.confirmedRunCents,
+    })
+    if (!usage.ok) {
+      await refuseAdAutomation(serviceClient, {
+        automationId: input.automationId,
+        ownerUserId,
+        name: automationName,
+        decision: usage,
+      })
+      return {
+        ok: false,
+        response: NextResponse.json(
+          { error: usage.message, reason: usage.kind },
+          { status: usage.kind === 'out_of_usage' ? 402 : 400 },
+        ),
+      }
+    }
+    const confirmedRunCents = output.confirmedRunCents ?? null
+    if (confirmedRunCents == null) {
+      return {
+        ok: false,
+        response: NextResponse.json({ error: AD_UNPRICED_MESSAGE, reason: 'unpriced' }, { status: 400 }),
+      }
+    }
+    const claimed = await claimAutomation(serviceClient, input.automationId, { countRun: false })
+    if (!claimed.ok) return claimed
+    return {
+      ok: true,
+      execute: async () => {
+        try {
+          const result = await executeStoryAutomation(serviceClient, {
+            automationId: input.automationId,
+            ownerUserId,
+            workspaceId,
+            name: automationName,
+            publisherId: usage.publisherId,
+            claimedAt: claimed.claimedAt,
+            fields: { ...output, instruction, confirmedRunCents },
+            billing: usage.billing,
+          })
+          if (!result.ok && result.videoLimit) {
+            const wait = await waitForVideoSlot(serviceClient, {
+              automationId: input.automationId,
+              ownerUserId,
+              name: automationName,
+              claimedAt: result.claimedAt,
+            })
+            return wait.waiting
+              ? { taskId: null, generationId: null, error: null, waiting: wait.message }
+              : { taskId: null, generationId: null, error: wait.message }
+          }
+          if (!result.ok) return { taskId: null, generationId: null, error: result.message }
+          const { error: countError } = await serviceClient
+            .from('automations')
+            .update({ run_count: claimed.runCount + 1 })
+            .eq('id', input.automationId)
+          if (countError) console.error('[RunNow] run count was not saved', input.automationId, countError.message)
+          return { taskId: null, generationId: result.generationId, error: null }
+        } catch (err) {
+          console.error('[RunNow] Story run failed:', err)
           return { taskId: null, generationId: null, error: 'Failed to start automation run' }
         }
       },

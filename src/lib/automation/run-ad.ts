@@ -9,7 +9,6 @@ import { failParkedAdVideo } from '@/lib/ads/park-forced-ad-video'
 import { makeAd, type MakeAdDeps } from '@/lib/mcp/make-ad'
 import { chooseAdBrandWorkspace, type AdBrandWorkspace } from '@/lib/mcp/ad-brand-workspace'
 import { readAutomationOutput, type AdAutomationFields } from '@/lib/automation/output-type'
-import { isStoryMode } from '@/lib/automation/story-mode'
 import { countActiveVideos, maxConcurrentVideos } from '@/lib/ai/video-active-cap'
 import { mcpToolActorForPublisher } from '@/lib/mcp/tool-access'
 import {

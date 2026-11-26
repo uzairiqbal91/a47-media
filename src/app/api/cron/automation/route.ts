@@ -40,6 +40,7 @@ import {
   retryWaitingAdAutomations,
   waitForVideoSlot,
 } from '@/lib/automation/run-ad'
+import { executeStoryAutomation } from '@/lib/automation/run-story'
 import { findWorkspaceMasterLensId, NO_HOUSE_LENS_MESSAGE } from '@/lib/lens/approved-lens'
 import { ownerMayRun } from '@/lib/automation/owner-may-run'
 
@@ -97,8 +98,10 @@ export async function GET(request: NextRequest) {
           : ''
       const workspaceId = automation.client_workspace_id
       const output = readAutomationOutput(automation)
-      // An ad has no instruction. It still takes a full turn, so it uses the same budget as a post.
-      const takesATurn = output.type === 'ad' ? Boolean(workspaceId) : Boolean(instruction && workspaceId)
+      // Ads and story videos take a full turn budget even before the generation starts.
+      const takesATurn = (output.type === 'ad' || output.type === 'story')
+        ? Boolean(workspaceId)
+        : Boolean(instruction && workspaceId)
       let resolvedProductUrl = output.type === 'ad' ? output.productUrl : ''
       if (output.type === 'ad' && workspaceId && !output.productUrl) {
         const page = await resolveAdPage(client, workspaceId, '')
@@ -274,7 +277,7 @@ export async function GET(request: NextRequest) {
         continue
       }
 
-      // Story videos: similar execution to ads but no product link
+      // Story videos: character-driven path (no product page, brand photos as references).
       if (output.type === 'story' && workspaceId) {
         try {
           const usage = await assessAdUsage(client, {
@@ -293,14 +296,18 @@ export async function GET(request: NextRequest) {
           } else if (output.confirmedRunCents == null) {
             results.push({ automationId: automation.id, ok: false, reason: 'unpriced' })
           } else {
-            const started = await executeAdAutomation(client, {
+            const started = await executeStoryAutomation(client, {
               automationId: automation.id,
               ownerUserId: automation.publisher_id,
               workspaceId,
               name: automation.name,
               publisherId: usage.publisherId,
               claimedAt: new Date().toISOString(),
-              fields: { ...output, productUrl: '', confirmedRunCents: output.confirmedRunCents },
+              fields: {
+                ...output,
+                instruction: instruction ?? output.instruction,
+                confirmedRunCents: output.confirmedRunCents,
+              },
               billing: usage.billing,
             })
             if (started.ok) {

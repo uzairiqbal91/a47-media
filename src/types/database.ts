@@ -785,6 +785,8 @@ export interface SelectionCriteria {
   instruction?: string
   /** ENG-1359 — the automation is an evergreen beat (`src/lib/automation/evergreen-beat.ts`). */
   evergreen_beat?: boolean
+  /** ENG-2396 — invent a fresh idea/episode each run; on by default for story videos. */
+  variety?: boolean
   categories?: string[]
   keywords?: string[]              // legacy — kept for backward compat
   topic_description?: string       // natural language topic input (replaces keywords)
@@ -810,7 +812,7 @@ export interface Automation {
   format_spec_id: string | null
   lens_id: string | null
   /** Missing on rows loaded before ENG-2082. Read it through `readAutomationOutput`, which treats that as a post. */
-  output_type?: 'post' | 'ad'
+  output_type?: 'post' | 'ad' | 'story'
   ad_product_url?: string | null
   ad_template?: string | null
   ad_style?: string | null
