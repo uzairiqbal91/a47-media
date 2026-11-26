@@ -210,9 +210,10 @@ SLIDES. For EVERY slide:
 - names: which range items this slide's own words name, as written in "range". [] when none.
 - match: "exact": the slide is about the product in one photo (the product, how it is used, a part the photo shows), with nothing in its words that the photo does not show or contradicts. "other": about the brand's product, but another version, flavour, lid or item than the photo's, or about several versions at once ("three flavours", "pick your lid"). "unsure": about the brand's product but you cannot tell. "none": not about the brand's product: an ingredient, a place, a person, a process, another company.
 - A slide that says what the product is made of, or its taste, is about the product only when its words also name the product, or always_this is set and the slide's picture would be of it.
-- COLOUR never makes a slide "other" or "unsure" (Andre, 27 Nov): the product is drawn in its photo's colour. A slide that names a colour takes the photo in that colour when one shows it, else the photo of that product.
+- COLOUR never makes a slide "other" or "unsure" (Andre, 27 Nov), nor does naming several colours at once: the product is drawn in its photo's colour. A slide that names a colour takes the photo in that colour when one shows it, else the photo of that product.
+- scene_ok: for a "none" slide only, true when its topic is something the brand's own product can sensibly be shown with: a step of using, carrying, cleaning or storing it, a tool, a place, a routine, a mood. false when it is about another company or its product, a named person, a news event, or anything where showing this product would mislead. false for every other match.
 - photo: the photo's number for "exact". why: at most 12 words, naming the words you went by.
-Return ONLY one JSON object: {"photos":[{"photo":1,"packshot":true,"people":"none","product":"...","version":"...","flavour":"...","label_words":["..."]}],"range":[{"name":"...","kind":"flavour","photos":[1]}],"always_this":null,"whole_deck":[],"slides":[{"position":1,"names":["..."],"match":"exact","photo":1,"why":"..."}]}`
+Return ONLY one JSON object: {"photos":[{"photo":1,"packshot":true,"people":"none","product":"...","version":"...","flavour":"...","label_words":["..."]}],"range":[{"name":"...","kind":"flavour","photos":[1]}],"always_this":null,"whole_deck":[],"slides":[{"position":1,"names":["..."],"match":"exact","photo":1,"scene_ok":false,"why":"..."}]}`
 
 const text = z.string().nullish().catch(null)
 const planSchema = z.object({
@@ -237,6 +238,7 @@ const planSchema = z.object({
     position: z.number().int().positive(),
     names: z.array(z.string()).nullish().catch([]),
     match: z.enum(['exact', 'other', 'unsure', 'none']).catch('unsure'),
+    scene_ok: z.boolean().nullish().catch(false),
     photo: z.number().int().positive().nullish().catch(null),
     why: text,
   }).passthrough()),
@@ -265,7 +267,7 @@ export function saysPhrase(said: string, phrase: string): boolean {
 }
 /** Several versions of the product at once: a photo of one of them is not that slide's product. PURE. */
 export function saysSeveralVersions(said: string): boolean {
-  return /\b(?:two|three|four|five|six|seven|eight|nine|ten|\d+|both|all|every|each|several|more|which|pick(?: your)?|choose(?: your)?|your)\s+(?:(?:of|the|our|your|new|different|other)\s+)*(?:\p{L}+\s+)?(?:flavou?rs?|blends?|scents?|colou?rs?|shades?|sizes?|lids?|caps?|versions?|editions?|varieties|variety|styles?|types?|kinds?)\b/iu.test(said)
+  return /\b(?:two|three|four|five|six|seven|eight|nine|ten|\d+|both|all|every|each|several|more|which|pick(?: your)?|choose(?: your)?|your)\s+(?:(?:of|the|our|your|new|different|other)\s+)*(?:\p{L}+\s+)?(?:flavou?rs?|blends?|scents?|sizes?|lids?|caps?|versions?|editions?|varieties|variety|styles?|types?|kinds?)\b/iu.test(said)
 }
 
 /** The sizes `said` names: "330 ml", "12 oz", "a 4-pack", "the large bottle", in one form each. PURE. */
@@ -297,8 +299,9 @@ export function versionConflict(params: {
     && !(briefSizes.length > 0 && briefSizes.every((entry) => entry === size)))
   if (unshown) return `it names ${unshown}, a size the saved photo does not show`
   for (const item of params.range) {
-    // ENG-2421 (Andre, 27 Nov) — a colour never keeps the product off a slide: it is drawn in the photo's colour.
-    if (item.kind === 'colour') continue
+    // ENG-2421 (Andre, 27 Nov) — a colour never keeps the product off a slide: it is drawn in the photo's colour. A
+    // colour another saved photo shows is that photo's, though: the slide takes that one.
+    if (item.kind === 'colour' && (item.photos ?? []).length === 0) continue
     const named = params.names.some((name) => saysPhrase(name, item.name) && saysPhrase(item.name, name)) || saysPhrase(params.said, item.name)
     if (!named || (item.photos ?? []).includes(photo.number)) continue
     if (item.kind === 'flavour' && photo.always && !photo.flavour) continue
@@ -414,6 +417,11 @@ export async function planBrandProductSlides(params: {
   /** The operator's own ask for the look, when there is one. */
   brief?: string
   slides: Array<{ position: number; headline: string; body?: string }>
+  /**
+   * ENG-2421 — a painted deck of a product brand: a slide not about one product, whose topic the product can be shown
+   * with, shows the deck's product in that scene. Off for a deck that places real photos, and for the closing match.
+   */
+  fillScenes?: boolean
   deadlineAt?: number
   attribution?: CostAttribution
 }): Promise<BrandProductPlan> {
@@ -453,8 +461,8 @@ export async function planBrandProductSlides(params: {
     const sceneSlides: Array<{ position: number; said: string; names: string[] }> = []
     for (const slide of params.slides) {
       const row = reply.slides.find((entry) => entry.position === slide.position)
-      if (!row || row.match === 'none' || row.match === 'unsure') {
-        sceneSlides.push({ position: slide.position, said: `${slide.headline}\n${slide.body ?? ''}`, names: row?.names ?? [] })
+      if (!row || row.match === 'none') {
+        if (params.fillScenes && row?.scene_ok === true) sceneSlides.push({ position: slide.position, said: `${slide.headline}\n${slide.body ?? ''}`, names: row.names ?? [] })
         continue
       }
       const said = `${slide.headline}\n${slide.body ?? ''}`
@@ -485,10 +493,8 @@ export async function planBrandProductSlides(params: {
     const deckNumber = [...products.entries()].find(([, entry]) => entry === deckPhoto)?.[0]
     for (const scene of deckPhoto && deckNumber ? sceneSlides : []) {
       const conflict = versionConflict({ said: scene.said, names: scene.names, range: reply.range, wholeDeck: reply.whole_deck ?? [], ...(params.brief ? { brief: params.brief } : {}), photo: { number: deckNumber!, version: deckPhoto!.version, flavour: deckPhoto!.flavour, always: reply.always_this === deckNumber, printed: deckPhoto!.printed } })
-      if (conflict) {
-        ownOther.set(scene.position, conflict)
-        continue
-      }
+      // Not about the product to begin with: a slide it does not fit is left exactly as it was.
+      if (conflict) continue
       bySlide.set(scene.position, {
         photo: deckPhoto!.photo,
         slide: {

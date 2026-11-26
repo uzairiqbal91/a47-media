@@ -2915,6 +2915,8 @@ export async function loadHtmlCarouselContext(
               && !photoRequests.has(slide.position) && !chosenArtwork.has(slide.position) && !textOnlyFor(slide.position)
               && ((paintsPicturesWithoutBox && !deckPhotoAsk) || referenceSlideHasPictureBox(styleProfile, slide)))
             .map((slide) => ({ position: slide.position, headline: slide.headline, ...(slide.body ? { body: slide.body } : {}) })),
+          // ENG-2421 — the product on every picture slide, drawn by the painter: a painted deck not asked for real photos.
+          fillScenes: options.prewarmPainterReferences !== undefined && !deckPhotoAsk,
           ...(options.deadlineAt === undefined ? {} : { deadlineAt: options.deadlineAt }),
           attribution: runCostAttribution(runId, run as { client_workspace_id?: string | null; metadata?: unknown } | null),
         })
@@ -3752,8 +3754,6 @@ export async function loadHtmlCarouselContext(
     const photoUrls = new Map<string, string>()
     const photoUrlOf = (photo: BrandProductPhoto) => photoUrls.get(photo.ref) ?? photoUrls.set(photo.ref, `data:image/png;base64,${photo.png.toString('base64')}`).get(photo.ref)!
     for (const [position, entry] of [...brandProduct.plan.bySlide].sort(([a], [b]) => a - b)) {
-      // ENG-2421 — a slide shown the product only because the brand sells one: never a picture on a text-only layout.
-      if (entry.slide.scene && !allPictureSlideDrafts.some((draft) => draft.position === position)) continue
       if (keptForOperatorOrPerson(position)) {
         notUsed.push({ position, why: 'the operator\'s photo or a real person' })
         continue
