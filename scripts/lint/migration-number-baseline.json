@@ -1,0 +1,113 @@
+{
+  "note": "Numbers already shared by two or more applied migrations when ENG-2410 added this guard. Applied migrations are never renamed, so these stay. Never add to this list: give a new file the next free number.",
+  "numbers": {
+    "20260907_01": [
+      "20260907_01_ai_call_usage.sql",
+      "20260907_01_editorial_routine_events.sql"
+    ],
+    "20260914_01": [
+      "20260914_01_ai_video_generations_poll_indexes.sql",
+      "20260914_01_mission_control_preview_sessions.sql",
+      "20260914_01_news_unclassified_editorial_index.sql"
+    ],
+    "20260914_02": [
+      "20260914_02_ai_video_reupload_active_updated_at.sql",
+      "20260914_02_editorial_routines_audience.sql",
+      "20260914_02_mission_control_preview_agent.sql"
+    ],
+    "20260914_03": [
+      "20260914_03_feed_rows_pool_tag_follows_the_brand.sql",
+      "20260914_03_mission_control_preview_cleanup.sql"
+    ],
+    "20260928_01": [
+      "20260928_01_external_workspace_allowlist.sql",
+      "20260928_01_power_studio_higgsfield_video_provider.sql"
+    ],
+    "20260930_01": [
+      "20260930_01_add_higgsfield_video_provider.sql",
+      "20260930_01_external_workspace_allowlist_rpc_grants.sql"
+    ],
+    "20261006_01": [
+      "20261006_01_editorial_outlet_trust.sql",
+      "20261006_01_publishers_mission_control_interest.sql"
+    ],
+    "20261006_02": [
+      "20261006_02_refresh_todays_card.sql",
+      "20261006_02_workspace_preference_dreams.sql"
+    ],
+    "20261007_02": [
+      "20261007_02_add_minimax_h3_video_models.sql",
+      "20261007_02_usage_allowances.sql"
+    ],
+    "20261009_03": [
+      "20261009_03_creator_video_social.sql",
+      "20261009_03_never_repost_and_hunt_tiers.sql"
+    ],
+    "20261013_03": [
+      "20261013_03_editorial_reels_kit_ref.sql",
+      "20261013_03_owner_spend_dashboard.sql"
+    ],
+    "20261013_04": [
+      "20261013_04_content_output_content_log.sql",
+      "20261013_04_video_upscales.sql"
+    ],
+    "20261014_01": [
+      "20261014_01_unlimited_usage_flag.sql",
+      "20261014_01_video_upscale_topaz_models.sql"
+    ],
+    "20261019_01": [
+      "20261019_01_abuse_watch.sql",
+      "20261019_01_signup_events_free_tier_spend.sql"
+    ],
+    "20261020_01": [
+      "20261020_01_free_plan_gate_after_signup_policy.sql",
+      "20261020_01_preference_dream_chat_skip.sql"
+    ],
+    "20261021_07": [
+      "20261021_07_add_genjutsu_light_video_models.sql",
+      "20261021_07_search_knowledge_items.sql"
+    ],
+    "20261022_01": [
+      "20261022_01_background_removals.sql",
+      "20261022_01_brand_style_generations.sql"
+    ],
+    "20261023_01": [
+      "20261023_01_brand_style_variation_paint_state.sql",
+      "20261023_01_editorial_reels_credit_youtube.sql",
+      "20261023_01_generation_cancelled_status.sql",
+      "20261023_01_ops_alert_recipient_ids.sql"
+    ],
+    "20261024_01": [
+      "20261024_01_editorial_reels_context_line.sql",
+      "20261024_01_style_set_default.sql"
+    ],
+    "20261103_02": [
+      "20261103_02_plan_item_approval_taken_back.sql",
+      "20261103_02_reel_templates.sql"
+    ],
+    "20261104_01": [
+      "20261104_01_ad_library_items.sql",
+      "20261104_01_one_off_carousel_style_sets.sql"
+    ],
+    "20261111_05": [
+      "20261111_05_learning_rules_scope.sql",
+      "20261111_05_mcp_watch_results.sql"
+    ],
+    "20261117_01": [
+      "20261117_01_add_seedance_2_5_flash_video_model.sql",
+      "20261117_01_add_seedream_5_5_image_model.sql"
+    ],
+    "20261119_01": [
+      "20261119_01_ad_attributions.sql",
+      "20261119_01_ai_generated_images_images_only.sql"
+    ],
+    "20261123_05": [
+      "20261123_05_ad_check_audit.sql",
+      "20261123_05_farm_watch_event_spenders.sql"
+    ],
+    "20261125_01": [
+      "20261125_01_mcp_kept_results_tool.sql",
+      "20261125_01_media_rows_server_written.sql"
+    ]
+  }
+}
