@@ -109,6 +109,10 @@ export const UNNAMED_PERSON_IN_FRAME = 'unnamed_person_in_frame'
 
 /** ENG-1820 — the id the render gives a still from the deck's own source video (`videoStillsForDeck`). */
 export const SOURCE_VIDEO_STILL_ID_PREFIX = 'video-still-'
+/** The id the render gives a photo of the story's own cited sources. */
+export const VERIFIED_SOURCE_IMAGE_ID_PREFIX = 'verified-source-image-'
+/** The id prefix of a photo the operator handed the deck (`slide_photos`). */
+export const OPERATOR_PHOTO_ID_PREFIX = 'operator-photo-'
 /**
  * ENG-1893 (Andre, 5 Nov) — a still from the deck's OWN source video, on a slide that names a person
  * the video's own words name (its title, channel, quoted speakers), placed although the frame could
@@ -1282,6 +1286,67 @@ export function sourceIsAnotherOccasion(source: string | undefined, slideText: s
 }
 
 /**
+ * ENG-2403 — the words that make a slide one about one event, for the another-occasion check ONLY ({@link
+ * isOccasionSlide}): a concert, "his Abu Dhabi show", a gig, a tour, a premiere, a gala, an awards night, a World Cup, a
+ * visit or a summit. Never "ruling party", "final album", "clinical trial", "product launch" or "match the look":
+ * `detectEventLabel` keeps its own words for every other check.
+ */
+const OCCASION_SLIDE = /\b(?:concerts?|gigs?|(?:the|his|her|their|its|this|that|a|an)\s+(?:(?!to\b|will\b|can\b|could\b|may\b|must\b)[a-z0-9-]+\s+){0,3}?show|performances?|premieres?|galas?|tours?|festivals?|awards?|grammys?|oscars?|emmys?|baftas?|ceremon(?:y|ies)|world\s+cup|olympics?|olympic\s+games|summits?|state\s+visits?|official\s+visits?|(?:a|his|her|their|the)\s+visit|inaugurations?|weddings?|funerals?|grand\s+prix|tournaments?|keynotes?)\b/i
+
+/** ENG-2403 — is this slide (its words) about one event, for {@link sourceNamesAnotherOccasion}'s check? */
+export function isOccasionSlide(slideText: string): boolean {
+  return OCCASION_SLIDE.test(normalizeText(slideText))
+}
+
+/** The capitalised word that ends a named event: "Tribeca Film Festival", "BET Awards", "Met Gala", "Yeezus Tour". */
+const NAMED_EVENT_WORDS = new Set(['festival', 'fest', 'awards', 'award', 'grammys', 'grammy', 'oscars', 'emmys', 'baftas', 'gala', 'premiere', 'olympics', 'games', 'cup', 'tour', 'concert', 'ceremony', 'summit', 'week', 'expo', 'prix', 'biennale', 'carnival'])
+const MONTHS = 'january|february|march|april|may|june|july|august|september|october|november|december'
+
+/**
+ * ENG-2403 — what a found photo's own source (page words, file and page addresses) says of its occasion, against the
+ * deck's words. Two signals, never a lone word ("visit", "launch", "final", "meeting", "ticket", "conference"):
+ * - `oldYear`: a year two or more before this one that no slide gives ("2009"; last year's is let be). Camera file numbers
+ *   ("IMG_2019_0423", "DSC_1987") and copyright years ("© 2018 Getty Images") are no years.
+ * - a NAMED event no slide names: "at the <Named Event>" (also "on" or "during") or "<Named Event> <year>", the name
+ *   ending on an event word ("Tribeca Film Festival", "BET Awards", "Met Gala", "Yeezus Tour"). Let be when the page
+ *   also gives the deck's place ("Abu Dhabi") or date ("January 2"): that page is about this occasion.
+ * `anotherOccasion` is either; `strong` is an old year AND a named event, which outweighs the matcher's "same event".
+ */
+export function occasionInSource(source: string | undefined, deckText: string, thisYear: number, deckPlaces: readonly string[] = []): { anotherOccasion: boolean; strong: boolean } {
+  const none = { anotherOccasion: false, strong: false }
+  if (!source) return none
+  const text = source.normalize('NFKD').replace(/[̀-ͯ]/g, '')
+    .replace(/\b(?:IMG|DSC|DSCN|DSCF|DJI|PXL|GOPR|MVI|SAM|VID|IMAG|P)[_-]?\d[\d_-]*/gi, ' ')
+    .replace(/(?:©|\(c\)|copyright)\s*(?:(?:19|20)\d{2}\s*[-–]\s*)?(?:19|20)\d{2}/gi, ' ')
+    .replace(/_/g, ' ')
+  const deck = normalizeText(deckText)
+  const deckYears = new Set(deck.match(/\b(?:19|20)\d{2}\b/g) ?? [])
+  const oldYear = (text.match(/(?<![\d.,])\b(?:19|20)\d{2}\b(?![\d.,]\d)/g) ?? []).some((year) => !deckYears.has(year) && Number(year) <= thisYear - 2)
+  const named = [
+    ...[...text.matchAll(/\b(?:at|on|during)\s+(?:the\s+)?((?:(?:19|20)\d{2}\s+)?(?:\p{Lu}[\p{L}'’&.-]*\s+){0,5}\p{Lu}[\p{L}'’&.-]*)/gu)].map((match) => match[1]),
+    ...[...text.matchAll(/((?:\p{Lu}[\p{L}'’&.-]*\s+){0,5}\p{Lu}[\p{L}'’&.-]*)\s+(?:19|20)\d{2}\b/gu)].map((match) => match[1]),
+  ].map((phrase) => normalizeText(phrase).replace(/\b(?:19|20)\d{2}\b/g, ' ').replace(/[^a-z0-9& ]+/g, ' ').replace(/\s+/g, ' ').trim())
+    .filter((phrase) => NAMED_EVENT_WORDS.has(phrase.split(' ').pop() ?? ''))
+  const lower = ` ${normalizeText(text).replace(/[^a-z0-9]+/g, ' ')} `
+  const thisOccasion = deckPlaces.some((place) => { const key = normalizeText(place).replace(/[^a-z0-9]+/g, ' ').trim(); return key.length > 0 && lower.includes(` ${key} `) })
+    || (deck.match(new RegExp(`\\b(?:${MONTHS})\\s+\\d{1,2}\\b`, 'g')) ?? []).some((date) => lower.includes(` ${date} `))
+  const otherEvent = !thisOccasion && named.some((phrase) => phrase.split(' ').length >= 2 && !deck.includes(phrase))
+  return { anotherOccasion: oldYear || otherEvent, strong: oldYear && named.length > 0 }
+}
+
+/** ENG-2403 — {@link occasionInSource}'s yes or no. */
+export function sourceNamesAnotherOccasion(source: string | undefined, deckText: string, thisYear: number, deckPlaces: readonly string[] = []): boolean {
+  return occasionInSource(source, deckText, thisYear, deckPlaces).anotherOccasion
+}
+
+/**
+ * ENG-2403 — the gate's refusal for a photo of people at another occasion than the slide's event: by the matcher's eye
+ * (`otherOccasion`) or by the photo's own source ({@link occasionInSource}). Never overruled by a photo policy or the
+ * web default, as an unconfirmed event is.
+ */
+export const PHOTO_FROM_ANOTHER_OCCASION = 'photo_from_another_occasion'
+
+/**
  * Decide whether one candidate may illustrate one slide.
  *
  * The gate rejects claims that would be FALSE; it does not demand a face on every slide that names
@@ -1348,6 +1413,8 @@ export function evaluateCarouselSubjectGate(input: {
     contradictsSlide?: boolean
     /** ENG-2385 — the matcher is sure it is a plain portrait of a person the slide names, not of the slide's event. */
     namedPortrait?: boolean
+    /** ENG-2403 — the matcher sees a different, identifiable occasion than the slide's event (another show, another year). */
+    otherOccasion?: boolean
   }
   /**
    * ENG-1893 — the candidate is a still from THIS deck's own source video (`isSourceVideoStillCandidate`),
@@ -1356,6 +1423,16 @@ export function evaluateCarouselSubjectGate(input: {
   sourceVideoStill?: { pageText?: string }
   /** ENG-2385 — what the candidate's own source says (page words, addresses), and that it is of another occasion. Absent: no portrait. */
   portraitSource?: { text: string; anotherOccasion: boolean }
+  /**
+   * ENG-2403 — a carousel slide about one event ({@link isOccasionSlide}): a photo of people at another occasion is
+   * refused here. Absent: not checked.
+   */
+  occasionSlide?: boolean
+  /**
+   * ENG-2403 — what the candidate's own source says of its occasion ({@link occasionInSource}). Absent (the story's own
+   * cited photos, the operator's, the deck's own video stills, the brand's product photo): not asked.
+   */
+  occasionSource?: { anotherOccasion: boolean; strong: boolean }
 }): CarouselSubjectGateResult {
   const { requirement, candidateId } = input
   const reasonCodes: string[] = []
@@ -1389,6 +1466,19 @@ export function evaluateCarouselSubjectGate(input: {
   const detectedPeople = identityNames(input.analysis.entities, requirement.entityKinds)
   // The slide's might-be-people: a firm's name ("Grant Thornton") on a sign is not the named face.
   const protectedPeople = requirement.identityEntities ?? personLikeNames(requirement.protectedEntities)
+
+  // ENG-2403 — on any slide about one event, a photo of people at another, identifiable occasion is no photo of it,
+  // whatever the photo policy: Kanye West at the 2009 Tribeca Film Festival on the slide about his Abu Dhabi concert
+  // (staging 58501de1). By the matcher's eye or the photo's own source, when the matcher did not see this event; by an
+  // old year and a named event in its source, even when it did. A frame of no one, or one nothing ties to another
+  // occasion, is judged as before.
+  if (input.occasionSlide) {
+    const showsPeople = input.analysis.depictsIdentifiablePeople || (input.analysis.prominentPeople ?? 0) > 0 || detectedPeople.length > 0
+    const source = input.occasionSource
+    if (showsPeople && (source?.strong === true || (!input.score.sameEvent && (input.score.otherOccasion === true || source?.anotherOccasion === true)))) {
+      return settle(false, PHOTO_FROM_ANOTHER_OCCASION)
+    }
+  }
 
   if (requirement.requiresExactEvent) {
     if (!input.score.sameEvent) {
