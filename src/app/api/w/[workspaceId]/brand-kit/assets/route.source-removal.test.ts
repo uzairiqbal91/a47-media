@@ -155,6 +155,8 @@ function seedParts() {
       { id: 'a-upload-shared', client_workspace_id: WS, storage_path: 'p/upshared.jpg', ingest_run_id: null },
       // a plain upload: no run, no occurrence anywhere. The only thing "Remove all" may take.
       { id: 'a-upload-pure', client_workspace_id: WS, storage_path: 'p/pure.jpg', ingest_run_id: null },
+      // ENG-2416 — a style round's painted slide: its preview, never removed with the uploads.
+      { id: 'a-painted', client_workspace_id: WS, storage_path: 'ws/kit/style-sets/72ba9cba-8631-489c-8eb3-afd8846e4ff7/C/v1/0.png', ingest_run_id: null },
     ],
     occurrences: [
       { asset_id: 'a-only', ingest_run_id: RUN_IG_1 },
@@ -208,7 +210,7 @@ describe('DELETE { source } — a handle, across every run of it', () => {
 
     expect(res.status).toBe(200)
     await expect(res.json()).resolves.toMatchObject({ success: true, removed: 1, kept: 2 })
-    expect(db.tables.brand_kit_assets.map((r) => r.id).sort()).toEqual(['a-logo', 'a-shared', 'a-upload', 'a-upload-pure', 'a-upload-shared', 'a-web'])
+    expect(db.tables.brand_kit_assets.map((r) => r.id).sort()).toEqual(['a-logo', 'a-painted', 'a-shared', 'a-upload', 'a-upload-pure', 'a-upload-shared', 'a-web'])
     // ENG-710 — the response is built with the rows gone and the run rows gone, and NOTHING yet
     // removed from storage; the objects go after the response.
     expect(db.removedPaths).toEqual([])
@@ -275,7 +277,7 @@ describe('DELETE { source } — the website', () => {
     const res = await call({ source: { sourceType: 'website', sourceRef: 'https://takaful.example' } })
 
     await expect(res.json()).resolves.toMatchObject({ removed: 1, kept: 2 })
-    expect(db.tables.brand_kit_assets.map((r) => r.id).sort()).toEqual(['a-logo', 'a-only', 'a-shared', 'a-upload', 'a-upload-pure', 'a-upload-shared'])
+    expect(db.tables.brand_kit_assets.map((r) => r.id).sort()).toEqual(['a-logo', 'a-only', 'a-painted', 'a-shared', 'a-upload', 'a-upload-pure', 'a-upload-shared'])
     const identity = db.tables.brand_kits[0].visual_identity as Record<string, unknown>
     expect(identity).not.toHaveProperty('website_signal')
     // The selection did not name a-web, so it is left exactly as it was.
@@ -291,7 +293,7 @@ describe('DELETE { uploads: true }', () => {
     const res = await call({ uploads: true })
     await expect(res.json()).resolves.toMatchObject({ removed: 1, kept: 2 })
     // a-logo is a logo; a-upload and a-upload-shared are load-bearing for a live source. All stay.
-    expect(db.tables.brand_kit_assets.map((r) => r.id).sort()).toEqual(['a-logo', 'a-only', 'a-shared', 'a-upload', 'a-upload-shared', 'a-web'])
+    expect(db.tables.brand_kit_assets.map((r) => r.id).sort()).toEqual(['a-logo', 'a-only', 'a-painted', 'a-shared', 'a-upload', 'a-upload-shared', 'a-web'])
   })
 })
 
@@ -358,7 +360,7 @@ describe('dryRun — the number the operator confirms', () => {
     await expect(res.json()).resolves.toMatchObject({ removed: 1, kept: 2, dryRun: true })
     expect(db.writes).toEqual([])
     expect(db.removedPaths).toEqual([])
-    expect(db.tables.brand_kit_assets).toHaveLength(7)
+    expect(db.tables.brand_kit_assets).toHaveLength(8)
   })
 
   it('matches what the real removal then does', async () => {
@@ -519,7 +521,8 @@ describe('ENG-804 — "Clear old loose pictures"', () => {
     arrange(db)
     const res = await call({ loose: true })
     await expect(res.json()).resolves.toMatchObject({ removed: 3, inSets: 0, inStyle: 0 })
-    expect(db.tables.brand_kit_assets.map((r) => r.id).sort()).toEqual(['a-logo', 'a-only', 'a-shared', 'a-upload'])
+    // ENG-2416 — the style round's painted slide stays: it is a preview, not a loose picture.
+    expect(db.tables.brand_kit_assets.map((r) => r.id).sort()).toEqual(['a-logo', 'a-only', 'a-painted', 'a-shared', 'a-upload'])
     await runDeferred()
     expect(db.removedPaths.flat().sort()).toEqual(['p/pure.jpg', 'p/upshared.jpg', 'p/web.jpg'])
   })

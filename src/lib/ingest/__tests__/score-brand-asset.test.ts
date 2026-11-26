@@ -245,12 +245,13 @@ describe('the selectors — "unscored" means text_density IS NULL for every call
 
     const result = await scoreUnscoredBrandAssets(service, now)
 
-    expect(queries.slice(0, 8).map((q) => q.method)).toEqual(['select', 'eq', 'is', 'is', 'lt', 'or', 'order', 'limit'])
+    expect(queries.slice(0, 9).map((q) => q.method)).toEqual(['select', 'eq', 'is', 'is', 'not', 'lt', 'or', 'order', 'limit'])
     expect(queries.find((q) => q.method === 'is')?.args).toEqual(['text_density', null])
     // ENG-788 — set members are left alone by the backlog pass too.
     expect(queries.filter((q) => q.method === 'is').map((q) => q.args)).toContainEqual(['brand_kit_reference_set_items', null])
-    // Scraped and uploaded alike — an unscored upload can be chosen as Cover just the same.
-    expect(queries.find((q) => q.method === 'not')).toBeUndefined()
+    // Scraped and uploaded alike — an unscored upload can be chosen as Cover just the same. The only
+    // picture left out is a style round's painted slide: its preview, never a brand picture (ENG-2416).
+    expect(queries.filter((q) => q.method === 'not').map((q) => q.args)).toEqual([['storage_path', 'like', '%/style-sets/%']])
     expect(queries.find((q) => q.method === 'lt')?.args).toEqual(['created_at', new Date(now.getTime() - BACKLOG_MIN_AGE_MS).toISOString()])
     expect(queries.find((q) => q.method === 'or')?.args).toEqual([
       `text_density_checked_at.is.null,text_density_checked_at.lt.${new Date(now.getTime() - BACKLOG_RETRY_AFTER_MS).toISOString()}`,

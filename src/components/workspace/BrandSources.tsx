@@ -60,6 +60,8 @@ interface Asset {
   ingestRunId?: string | null
   /** True when a staff member uploaded this directly, false when it came from the scrape. */
   uploaded: boolean
+  /** ENG-2416 — a style round painted it: shown only on its set's card, never as a brand photo. */
+  stylePreview?: boolean
   /** False = excluded from generation (`is_usable = false`); the row + object stay. */
   usable: boolean
   width: number | null
@@ -1105,7 +1107,7 @@ export function BrandSources({
   const carouselAssetIds = new Set(carousels.flatMap((group) => group.slides.map((slide) => slide.id)))
   // Logos have their own explicit role and must never become a style/layout reference.
   const ungroupedAssets = assets.filter(
-    (asset) => asset.kind !== 'logo' && !carouselAssetIds.has(asset.id) && !setMemberIds.has(asset.id),
+    (asset) => asset.kind !== 'logo' && !asset.stylePreview && !carouselAssetIds.has(asset.id) && !setMemberIds.has(asset.id),
   )
   const setTilesById = useMemo(() => {
     const map = new Map<string, ReferenceSetTile>()
@@ -1321,7 +1323,7 @@ export function BrandSources({
     const uploadSet = new Set(uploadIds.length > 0 ? uploadIds : assets.filter((a) => a.uploaded).map((a) => a.id))
     const uploads = build('uploads', 'Uploaded by you', 'added by hand', 'uploads', null, uploadSet, new Set())
     if (uploads) groups.push(uploads)
-    const rest = new Set(assets.filter((a) => a.kind !== 'logo' && !placed.has(a.id)).map((a) => a.id))
+    const rest = new Set(assets.filter((a) => a.kind !== 'logo' && !a.stylePreview && !placed.has(a.id)).map((a) => a.id))
     const restRuns = new Set(carousels.map((c) => c.ingestRunId).filter((id) => !groups.some((g) => g.carousels.some((c) => c.ingestRunId === id))))
     const other = build('other', 'Other references', 'from earlier reads', 'other', null, rest, restRuns)
     if (other) groups.push(other)
@@ -1329,6 +1331,9 @@ export function BrandSources({
   })()
 
   const groupedAssetCount = referenceGroups.reduce((total, group) => total + group.count, 0)
+  // ENG-2416 — a style preview counts only where it shows: on a saved set's card.
+  const offReferences = assets.filter((a) => !a.usable && (!a.stylePreview || setMemberIds.has(a.id)))
+  const shownAssets = assets.filter((a) => !a.stylePreview || setMemberIds.has(a.id))
 
   /**
    * ENG-804 — one button for the pile under the sets: old uploads, website pictures and earlier
@@ -2132,7 +2137,7 @@ export function BrandSources({
           more you add, the more it becomes." Each source (a handle, a site, "Uploaded by you")
           is a row with a summary and a Remove; expand it to see what it brought in. Carousel
           membership is still visible inside a group without duplicating tiles. */}
-      {assets.length > 0 ? (
+      {shownAssets.length > 0 ? (
         <div className="space-y-3">
           <p className="font-sans text-xs text-muted-foreground">
             {/* Counted from the GROUPS, not from `assets`: the logo is an asset and is not a
@@ -2140,7 +2145,7 @@ export function BrandSources({
                 The number shown has to come from the thing it describes. */}
             {groupedAssetCount} image{groupedAssetCount === 1 ? '' : 's'} from {referenceGroups.length} source{referenceGroups.length === 1 ? '' : 's'}
             {referenceSets.length > 0 ? ` · ${referenceSets.length} set${referenceSets.length === 1 ? '' : 's'}` : ''}
-            {assets.some((a) => !a.usable) ? ` · ${assets.filter((a) => !a.usable).length} AI refs off` : ''}
+            {offReferences.length > 0 ? ` · ${offReferences.length} AI refs off` : ''}
             {ungroupedAssets.some((a) => a.kind === 'image') && canEdit && (
               <>
                 {' · '}
