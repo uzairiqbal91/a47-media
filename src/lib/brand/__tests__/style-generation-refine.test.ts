@@ -616,6 +616,13 @@ describe('a letter removed after 30 days unsaved (ENG-2419)', () => {
     ])
     await finishStyleRound(service() as never, job)
     expect(saveStyleGeneration.mock.calls.at(-1)![4]).toBe('ready')
+    // Review: v1 painted, then a refine v2 failed; both removed. The newest is the failed one.
+    listStyleVariations.mockResolvedValue([
+      row(1, { ...removed(1), removedFrom: 'ready' }),
+      row(2, { ...removed(2), removedFrom: 'failed' }),
+    ])
+    await finishStyleRound(service() as never, job)
+    expect(saveStyleGeneration.mock.calls.at(-1)![4]).toBe('ready')
     listStyleVariations.mockResolvedValue([
       row(1, { ...removed(1), removedFrom: 'failed' }),
       row(1, { ...painted(1), status: 'failed', error: 'Did not paint' }, { id: V2, letter: 'B' }),

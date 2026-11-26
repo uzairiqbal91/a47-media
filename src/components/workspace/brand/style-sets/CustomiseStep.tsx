@@ -69,7 +69,9 @@ export function CustomiseStep({
       </div>
 
       {/* ENG-2419 — unsaved letters are removed 30 days after the round's last activity. */}
-      {round.status !== 'running' && <p className="m-0 font-sans text-sm text-muted-foreground" data-testid="unsaved-letter-note">{UNSAVED_LETTER_NOTE}</p>}
+      {round.status !== 'running' && round.variations.some((variation) => !variation.adoptedReferenceSetId && !variation.removed) && (
+        <p className="m-0 font-sans text-sm text-muted-foreground" data-testid="unsaved-letter-note">{UNSAVED_LETTER_NOTE}</p>
+      )}
 
       {reading && <ReadingProgress paintsNext={round.approved === true} className="max-w-none p-6" />}
 

@@ -1427,9 +1427,10 @@ export async function finishStyleRound(service: SupabaseClient, job: StyleGenera
   if (stillPainting) return
   // ENG-1545 — a painted set stays painted when a later version from notes fails: the round that
   // was charged must not turn `failed` (and hand back its place in the week) over a refine.
-  const ready = STYLE_LETTERS.some((letter) => {
-    const paint = stylePaintStateSchema.safeParse(currentVariation(rows, letter)?.paint_state)
-    // ENG-2419 — a letter removed after 30 days unsaved was painted: the round stays ready.
+  // Any painted version counts (the current one is painted whenever one is). ENG-2419 — so does a version
+  // removed after 30 days unsaved that had painted: its letter's newest version may be a failed refine.
+  const ready = rows.some((row) => {
+    const paint = stylePaintStateSchema.safeParse(row.paint_state)
     return paint.success && (paint.data.status === 'ready' || paint.data.removedFrom === 'ready')
   })
   await writeRound(

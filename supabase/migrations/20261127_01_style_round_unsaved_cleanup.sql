@@ -19,6 +19,13 @@
 -- removes them from storage and then the queue row. A queued path is never named again (its version is
 -- removed and cannot be restored, refined, retried or saved), so a late delete cannot break anything.
 --
+-- Deleting a saved set or video style is activity on its round (trigger below), so the letter it frees
+-- gets 30 days of its own.
+--
+-- Known leftovers (small, follow-up): a picture two rounds share through the sha1 dedupe stays once both
+-- are cleaned (it sits in the first round's folder), and a round's example working files (masked/, grey/)
+-- are not removed.
+--
 -- Not a billing migration: no credit, usage, plan or charge column is written.
 
 BEGIN;
@@ -56,6 +63,38 @@ CREATE TRIGGER brand_style_generations_touch_on_progress
   EXECUTE FUNCTION public.brand_style_generations_touch_on_progress();
 
 REVOKE ALL ON FUNCTION public.brand_style_generations_touch_on_progress() FROM PUBLIC, anon, authenticated;
+
+-- Deleting a saved set or video style makes its letter unsaved again: that is activity too, so the
+-- letter gets its own 30 days instead of going the next morning.
+CREATE OR REPLACE FUNCTION public.style_sets_touch_round_on_delete()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+BEGIN
+  IF OLD.generated_variation_id IS NOT NULL THEN
+    UPDATE public.brand_style_generations g
+       SET last_touched_at = now()
+      FROM public.brand_style_variations v
+     WHERE v.id = OLD.generated_variation_id AND g.id = v.generation_id;
+  END IF;
+  RETURN OLD;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS brand_kit_reference_sets_touch_round_on_delete ON public.brand_kit_reference_sets;
+CREATE TRIGGER brand_kit_reference_sets_touch_round_on_delete
+  AFTER DELETE ON public.brand_kit_reference_sets
+  FOR EACH ROW
+  EXECUTE FUNCTION public.style_sets_touch_round_on_delete();
+
+DROP TRIGGER IF EXISTS brand_reel_styles_touch_round_on_delete ON public.brand_reel_styles;
+CREATE TRIGGER brand_reel_styles_touch_round_on_delete
+  AFTER DELETE ON public.brand_reel_styles
+  FOR EACH ROW
+  EXECUTE FUNCTION public.style_sets_touch_round_on_delete();
+
+REVOKE ALL ON FUNCTION public.style_sets_touch_round_on_delete() FROM PUBLIC, anon, authenticated;
 
 -- ─── Files waiting to be deleted from storage ─────────────────────────────────────────────
 

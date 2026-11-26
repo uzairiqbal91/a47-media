@@ -17,8 +17,9 @@ export const STYLE_LETTERS = ['A', 'B', 'C', 'D', 'E'] as const
 export const UNSAVED_LETTER_KEEP_DAYS = 30
 /** What a removed letter says on the Styles screen, in place of its slides or samples. */
 export const UNSAVED_LETTER_REMOVED = 'Not saved within 30 days, so it was removed. Start a new round to make another.'
-/** The line on a round's pick screen. */
+/** The line on a round's pick screen, while it has a set (or look) not saved yet. */
 export const UNSAVED_LETTER_NOTE = 'Sets you don’t save are removed after 30 days of no activity.'
+export const UNSAVED_LOOK_NOTE = 'Looks you don’t save are removed after 30 days of no activity.'
 export type StyleLetter = (typeof STYLE_LETTERS)[number]
 
 export const STYLE_STAGES = ['reading', 'awaiting_approval', 'painting', 'done'] as const

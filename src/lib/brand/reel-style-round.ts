@@ -943,6 +943,7 @@ export async function presentReelRound(service: Service, workspaceId: string, ro
       chargeStatus: row.charge_status,
       adoptedStyleId: row.adopted_reel_style_id,
       error: state.status === 'failed' ? state.error ?? null : null,
+      ...(state.removed ? { removed: true } : {}),
       version: row.version,
       note: row.spec?.note ?? null,
       notice: row.newerFailed ? `Version ${row.newerFailed.version} could not be made${stateOf(row.newerFailed)?.error ? ` (${stateOf(row.newerFailed)!.error})` : ''}. Version ${row.version} is kept.` : null,

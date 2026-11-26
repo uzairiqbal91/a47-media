@@ -192,6 +192,8 @@ export interface ReelLookView {
   /** The video style it was saved as, once saved. */
   adoptedStyleId: string | null
   error: string | null
+  /** ENG-2419 — removed after 30 days unsaved. */
+  removed?: boolean
   /** ENG-1855 — 1 for the first render; 2–3 after a note. The note that made this version. */
   version: number
   note: string | null
