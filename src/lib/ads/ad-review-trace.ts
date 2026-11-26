@@ -15,6 +15,40 @@ export interface AdReviewPlan {
   bans?: string[]
 }
 
+/**
+ * ENG-2379 — what each shot was meant to show, read back from the video prompt. A kept plan stores
+ * each beat's job ("hook", "demo") but not its action; the prompt's timeline has it, one line per
+ * shot: `0-3s: Close on her hands. She presses the cup onto her palm… They say: "…"`. The spoken
+ * line and the image reference are left out (the beat keeps the line). The last shot stops at the
+ * first of `stops` (what the prompt says after its timeline). Null for a shot not found.
+ */
+export function shotActionsFromPrompt(
+  prompt: unknown,
+  beats: ReadonlyArray<{ startSec: number; endSec: number }>,
+  stops: readonly string[] = [],
+): Array<string | null> {
+  if (typeof prompt !== 'string' || !prompt) return beats.map(() => null)
+  const marks = beats.map((b) => `${b.startSec}-${b.endSec}s: `)
+  const starts = marks.map((mark) => prompt.indexOf(mark))
+  return beats.map((_, i) => {
+    const at = starts[i]
+    if (at < 0) return null
+    const from = at + marks[i].length
+    const later = starts.filter((start) => start > at)
+    let end = later.length ? Math.min(...later) : prompt.length
+    for (const stop of stops) {
+      const found = prompt.indexOf(stop, from)
+      if (found >= 0 && found < end) end = found
+    }
+    const action = prompt
+      .slice(from, end)
+      .replace(/\s*They say: "[^"]*"/g, '')
+      .replace(/\s*Uses @Image \d+\./g, '')
+      .trim()
+    return action || null
+  })
+}
+
 /** What one run of the checker was given, as saved in `ad_check_runs.input`. */
 export interface AdCheckRunInput {
   platform: string

@@ -99,3 +99,76 @@ export async function makeMotionSheets(
     await rm(dir, { recursive: true, force: true })
   }
 }
+
+/**
+ * ENG-2379 — full-size frames of each proof shot: its first frame and its last. The motion sheets
+ * are 270×480 tiles; a cup on a palm is a close-up detail that needs the whole frame. Capped at 1080
+ * wide. Same model call, no extra request. Failing to make them never fails the check.
+ */
+export interface ProofFrame {
+  shot: number
+  which: 'first' | 'last'
+  atSec: number
+  base64: string
+  mimeType: 'image/jpeg'
+}
+
+const PROOF_FRAME_MAX_WIDTH = 1080
+/** The last frame is taken this far before the shot's end, so it is still the same shot. */
+const PROOF_FRAME_END_MARGIN_SEC = 0.15
+
+/** When each proof shot's first and last frames are taken, inside the video. Pure. */
+export function proofFrameTimes(
+  shots: ReadonlyArray<{ shot: number; startSec: number; endSec: number }>,
+  durationSeconds: number,
+): Array<{ shot: number; which: 'first' | 'last'; atSec: number }> {
+  const lastFrame = Math.max(0, durationSeconds - 0.05)
+  return shots.flatMap((s) => {
+    const first = Math.min(Math.max(0, s.startSec), lastFrame)
+    const last = Math.min(Math.max(first, s.endSec - PROOF_FRAME_END_MARGIN_SEC), lastFrame)
+    return [
+      { shot: s.shot, which: 'first' as const, atSec: Math.round(first * 100) / 100 },
+      { shot: s.shot, which: 'last' as const, atSec: Math.round(last * 100) / 100 },
+    ]
+  })
+}
+
+/** Pure argv: one full-size frame at `atSec`. */
+export function proofFrameArgs(input: string, out: string, atSec: number): string[] {
+  return [
+    '-hide_banner', '-loglevel', 'error', '-y', '-ss', atSec.toFixed(2), '-i', input, '-an', '-frames:v', '1',
+    '-vf', `scale='min(${PROOF_FRAME_MAX_WIDTH},iw)':-2`, '-q:v', '3', out,
+  ]
+}
+
+/** The line sent before each proof frame, so the model can name the shot and second. */
+export function proofFrameLabel(frame: Pick<ProofFrame, 'shot' | 'which' | 'atSec'>): string {
+  return `PROOF FRAME: shot ${frame.shot}, ${frame.which} frame, at ${secs(frame.atSec)}, full size.`
+}
+
+/** Makes the frames. Empty when there are no proof shots, or ffmpeg is missing or fails. */
+export async function makeProofFrames(
+  videoPath: string,
+  shots: ReadonlyArray<{ shot: number; startSec: number; endSec: number }>,
+  durationSeconds: number,
+  options: { ffmpegPath?: string | null } = {},
+): Promise<ProofFrame[]> {
+  if (shots.length === 0) return []
+  const binary = options.ffmpegPath !== undefined ? options.ffmpegPath : ffmpegBinaryPath()
+  if (!binary) return []
+  const dir = await mkdtemp(join(tmpdir(), 'ad-proof-'))
+  try {
+    const frames: ProofFrame[] = []
+    for (const [i, t] of proofFrameTimes(shots, durationSeconds).entries()) {
+      const out = join(dir, `proof_${i}.jpg`)
+      await execFfmpeg(binary, proofFrameArgs(videoPath, out, t.atSec), { timeout: MOTION_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 })
+      frames.push({ ...t, base64: (await readFile(out)).toString('base64'), mimeType: 'image/jpeg' })
+    }
+    return frames
+  } catch (error) {
+    console.warn('[ad-review] proof frames skipped:', error instanceof Error ? error.message.slice(0, 200) : error)
+    return []
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}

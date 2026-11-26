@@ -5,13 +5,26 @@
  */
 import { createHash } from 'node:crypto'
 
-import { AD_REVIEW_SYSTEM, NATIVE_RULE, ON_PLAN_RULE, PRODUCT_MATCH_RULE } from '../ad-review'
+import { AD_REVIEW_SYSTEM, NATIVE_RULE, ON_PLAN_RULE, PRODUCT_MATCH_RULE, PROOF_RULE, SHOT_ENDS_RULE } from '../ad-review'
 
 export const fingerprint = (question: string) => createHash('sha256').update(question).digest('hex').slice(0, 12)
 
-/** Version 10's ad question (ENG-2261): today's without feels native (ENG-2262). */
-export function adQuestionV10(question: string = AD_REVIEW_SYSTEM): string {
+/** Version 11's ad question (ENG-2262): today's without proof and on-plan's end states (ENG-2379). */
+export function adQuestionV11(question: string = AD_REVIEW_SYSTEM): string {
   return question
+    .replace(`${SHOT_ENDS_RULE}\n`, '')
+    .replace(`${PROOF_RULE}\n`, '')
+    .replace('Judge thirteen things.', 'Judge twelve things.')
+    .replace(',"ends":[{"shot":1,"planned":"...","seen":"...","at":"0:03","matches":"no"}]', '')
+    .replace(/"proof":\{"shots":\[\{[^\]]*\}\]\},/, '')
+}
+
+/** Version 11's fingerprint (ENG-2262): the ad question staging asked before ENG-2379. */
+export const AD_QUESTION_V11_HASH = 'ff9ce9fae4fd'
+
+/** Version 10's ad question (ENG-2261): version 11's without feels native (ENG-2262). */
+export function adQuestionV10(question: string = AD_REVIEW_SYSTEM): string {
+  return adQuestionV11(question)
     .replace(`${NATIVE_RULE}\n`, '')
     .replace('Judge twelve things.', 'Judge eleven things.')
     .replace(/"native":\{"verdict":"warn","reason":"\.\.\.","at":"0:02","signs":\[\{"kind":"skin","at":"0:02","what":"\.\.\."\}\]\},/, '')

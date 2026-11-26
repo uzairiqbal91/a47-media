@@ -13,8 +13,15 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { adPlanLessonsFor, loadWorkspaceLessons } from '@/lib/learning/lessons'
 import type { LessonBan, LessonBanPattern } from '@/lib/learning/types'
 
+import { findAdTemplate } from './ad-templates'
 import { generationOptions, sourceGenerationIdOf } from './ad-review-product'
-import { planForReview, type AdReviewPlan } from './ad-review-trace'
+import { planForReview, shotActionsFromPrompt, type AdReviewPlan } from './ad-review-trace'
+import {
+  AD_PROMPT_CONTINUOUS_SPEECH,
+  AD_PROMPT_NO_TEXT,
+  AD_SOUND_SPOKEN_OPENING,
+  AD_SOUND_WORDLESS_OPENING,
+} from './plan-ad'
 import { adPlanIdOf, loadAdPlan, type SavedAdPlan } from './saved-ad-plan'
 
 const PLAN_TIMEOUT_MS = 10_000
@@ -32,15 +39,26 @@ export function banSentences(bans: readonly LessonBan[]): string[] {
 
 const text = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null)
 
-/** A kept `plan_ad` plan as the checker reads it: the hook line, each beat with its time, and the captions. */
+/** What the video prompt says after its shot timeline. The last shot's action stops at the first of these. */
+const AFTER_SHOTS = [AD_PROMPT_CONTINUOUS_SPEECH, AD_SOUND_SPOKEN_OPENING, AD_SOUND_WORDLESS_OPENING, AD_PROMPT_NO_TEXT]
+
+/** A kept `plan_ad` plan as the checker reads it: the hook line, each beat with its time and action, and the captions. */
 export function reviewPlanFromSaved(saved: Pick<SavedAdPlan, 'brief' | 'plan'>): AdReviewPlan | null {
-  const beats = Array.isArray(saved.plan.beats) ? saved.plan.beats : []
+  const beats = (Array.isArray(saved.plan.beats) ? saved.plan.beats : []).filter(
+    (beat) => Number.isFinite(beat?.startSec) && Number.isFinite(beat?.endSec),
+  )
   const first = beats[0]
   const hookLine = text(saved.brief.hook) ?? text(first?.line) ?? text(first?.onScreen)
-  const shots = beats.flatMap((beat) =>
-    Number.isFinite(beat?.startSec) && Number.isFinite(beat?.endSec)
-      ? [{ startSec: beat.startSec, endSec: beat.endSec, action: text(beat.job), onScreen: text(beat.onScreen), line: text(beat.line) }]
-      : [])
+  const templateId = typeof saved.plan.template?.id === 'string' ? saved.plan.template.id : null
+  const rule = templateId ? findAdTemplate(templateId)?.rule : null
+  const actions = shotActionsFromPrompt(saved.plan.prompt, beats, [...(rule ? [rule] : []), ...AFTER_SHOTS])
+  const shots = beats.map((beat, i) => ({
+    startSec: beat.startSec,
+    endSec: beat.endSec,
+    action: actions[i] ?? text(beat.job),
+    onScreen: text(beat.onScreen),
+    line: text(beat.line),
+  }))
   const captions = (Array.isArray(saved.plan.captions) ? saved.plan.captions : []).flatMap((c) => {
     const t = text(c?.text)
     return t && Number.isFinite(c.startSec) && Number.isFinite(c.endSec) ? [{ startSec: c.startSec, endSec: c.endSec, text: t }] : []

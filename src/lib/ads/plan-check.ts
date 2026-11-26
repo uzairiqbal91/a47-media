@@ -15,6 +15,8 @@
 
 import { AD_DURATION_MIN, REEL_DURATION_MAX, REEL_DURATION_MIN, adTemplateMaxSec, findAdTemplate, type AdTemplate } from '@/lib/ads/ad-templates'
 import type { AdCheckId } from '@/lib/ads/ad-review-checks'
+import { CLAIM_WORDS_PLAIN, plannedProofShots } from '@/lib/ads/ad-review-proof'
+import { shotActionsFromPrompt } from '@/lib/ads/ad-review-trace'
 import type { AdPlan, AdPlanBeat } from '@/lib/ads/plan-ad'
 
 /**
@@ -377,6 +379,22 @@ export function checkAdPlan(plan: AdPlan, options: PlanCheckOptions = {}): { pla
     }
     if (!beats.some((beat) => beat.job === 'cta' && hasWords(beat))) {
       issues.push({ check: 'cta', severity: 'fail', at: '', problem: 'No beat tells the viewer what to do next.', fix: 'Give a call to action in the brief.' })
+    }
+  }
+
+  // 7. Ad: a shot meant to prove something (check_ad: proof, ENG-2379). Always a warning, never a fail:
+  // AI video often gets these wrong, and an AI-made demonstration is a made-up demo under ad rules.
+  if (!reel) {
+    const actions = shotActionsFromPrompt(plan.prompt, beats)
+    for (const proof of plannedProofShots(beats.map((beat, index) => ({ ...beat, action: actions[index] })))) {
+      issues.push({
+        check: 'proof',
+        severity: 'warn',
+        at: span(proof.startSec, proof.endSec),
+        beat: proof.shot - 1,
+        problem: `Shot ${proof.shot} is meant to prove ${CLAIM_WORDS_PLAIN[proof.claim]}. AI video often gets this wrong, and an AI-made demonstration is a made-up demo under ad rules.`,
+        fix: 'Film this shot for real, or look at its last frame yourself before the ad runs.',
+      })
     }
   }
 

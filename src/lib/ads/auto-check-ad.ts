@@ -123,6 +123,8 @@ export const FIX_ROUTES: Readonly<Record<AdCheckId, FixRoute>> = {
   on_plan: 'person',
   // ENG-2262: feels native only warns, so nothing is automatic. A person decides, like payoff and visual.
   native: 'person',
+  // ENG-2379: a remake would make another AI proof shot. A person replaces it with real footage.
+  proof: 'person',
 }
 
 /** What was done about a check run's fails. */
@@ -131,10 +133,11 @@ export type FailAction = 'reburn' | 'remake' | 'flagged' | 'delivered'
 /**
  * ENG-2260: checks a person looks at before a re-burn or a remake. A remake keeps the same product
  * photo and only adds words to the prompt. ENG-2261: on-plan too. A missing hook line or a broken ban
- * may need the plan changed, not the video. Any fail here flags the ad, so it never counts as a video
+ * may need the plan changed, not the video. ENG-2379: proof too: a remake is another AI demonstration,
+ * and only real footage fixes it. Any fail here flags the ad, so it never counts as a video
  * fail and never starts a re-burn or a paid remake.
  */
-export const PERSON_CHECKS: readonly AdCheckId[] = ['product_match', 'on_plan']
+export const PERSON_CHECKS: readonly AdCheckId[] = ['product_match', 'on_plan', 'proof']
 
 const WAIT_RETRY_MS = 60 * 1000
 const ERROR_RETRY_MS = 5 * 60 * 1000
