@@ -36,7 +36,8 @@ const USER = 'user-1'
 const IMAGE_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4, 5, 6, 7, 8])
 const SHA1 = createHash('sha1').update(IMAGE_BYTES).digest('hex')
 
-function makeClient(opts: { existingAsset?: boolean; downloadFails?: boolean }) {
+function makeClient(opts: { existingAsset?: boolean | Record<string, unknown>; inSet?: boolean; racedRow?: Record<string, unknown>; downloadFails?: boolean }) {
+  let assetReads = 0
   const uploads: Array<{ bucket: string; path: string }> = []
   const inserts: Array<Record<string, unknown>> = []
   const upserts: Array<{ table: string; row: Record<string, unknown> }> = []
@@ -48,12 +49,24 @@ function makeClient(opts: { existingAsset?: boolean; downloadFails?: boolean }) 
   b.is = () => b
   b.single = async () =>
     table === 'client_workspaces' ? { data: { brand_kit_id: KIT }, error: null } : { data: null, error: null }
-  b.maybeSingle = async () => ({ data: opts.existingAsset ? { id: 'asset-1' } : null, error: null })
+  b.limit = () => b
+  b.maybeSingle = async () => {
+    if (table === 'brand_kit_reference_set_items') return { data: opts.inSet ? { set_id: 'set-1' } : null, error: null }
+    if (table === 'brand_kit_asset_sources') return { data: null, error: null }
+    if (table === 'brand_kits') return { data: { visual_identity: {} }, error: null }
+    // A row of the same bytes lands after the first read (the insert then hits the dedupe).
+    if (opts.racedRow && table === 'brand_kit_assets') return { data: (assetReads += 1) === 1 ? null : opts.racedRow, error: null }
+    return { data: opts.existingAsset ? (typeof opts.existingAsset === 'object' ? opts.existingAsset : { id: 'asset-1' }) : null, error: null }
+  }
   // ENG-197 made `persistAsset` read the new row's id back (`.insert().select('id').maybeSingle()`)
   // so it can attach a `brand_kit_asset_sources` provenance row. The mock has to offer that chain,
   // or every caller of persistAsset 500s here while working fine against real PostgREST.
   b.insert = (row: Record<string, unknown>) => {
     inserts.push(row)
+    if (opts.racedRow) {
+      const dup = { code: '23505', message: 'duplicate' }
+      return { error: dup, select: () => ({ maybeSingle: async () => ({ data: null, error: dup }) }) }
+    }
     return {
       error: null,
       select: () => ({ maybeSingle: async () => ({ data: { id: 'asset-new' }, error: null }) }),
@@ -153,6 +166,28 @@ describe('POST brand-kit/assets/promote', () => {
     expect(uploads).toHaveLength(0)
     expect(inserts).toHaveLength(0)
     expect(scoreMock).not.toHaveBeenCalled()
+  })
+
+  it('ENG-2419: an unsaved style letter\'s painted slide is not added, and the reply says to save its set', async () => {
+    const painted = { id: 'asset-1', kind: 'image', ingest_run_id: null, storage_path: `${WS}/${KIT}/style-sets/r/B/v1/0.png` }
+    const c = makeClient({ existingAsset: painted })
+    actorWith(c.client)
+    const res = await POST(req({ path: `${TRANSIENT_ATTACHMENT_BUCKET}/${WS}/att-1.png` }), { params })
+    expect(await res.json()).toEqual({ success: true, alreadyInBrandKit: true, stylePreview: true, message: expect.stringContaining('may be removed after 30 days') })
+    expect(c.uploads).toHaveLength(0)
+    expect(c.inserts).toHaveLength(0)
+
+    // The same bytes landing between the read and the insert: answered as that row, nothing graded.
+    const raced = makeClient({ racedRow: painted })
+    actorWith(raced.client)
+    const racedRes = await POST(req({ path: `${TRANSIENT_ATTACHMENT_BUCKET}/${WS}/att-1.png` }), { params })
+    expect(await racedRes.json()).toEqual({ success: true, alreadyInBrandKit: true, stylePreview: true, message: expect.any(String) })
+    expect(scoreMock).not.toHaveBeenCalled()
+
+    const inSet = makeClient({ existingAsset: painted, inSet: true })
+    actorWith(inSet.client)
+    const saved = await POST(req({ path: `${TRANSIENT_ATTACHMENT_BUCKET}/${WS}/att-1.png` }), { params })
+    expect(await saved.json()).toEqual({ success: true, alreadyInBrandKit: true })
   })
 
   it('a SIBLING-workspace attachment is refused', async () => {

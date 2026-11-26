@@ -12,6 +12,7 @@ import {
 } from '@/lib/workspace/workspace-references'
 import { BRAND_KIT_BUCKET, persistAsset } from '@/lib/ingest/mirror-images'
 import { scoreUploadedBrandAsset } from '@/lib/ingest/score-brand-asset'
+import { isUnsavedStylePreview, removeUnusedPicture, STYLE_PREVIEW_REPLY } from '@/lib/brand/workspace-look'
 
 export const maxDuration = 30
 
@@ -127,11 +128,16 @@ export async function POST(
     // Content-hash dedupe: the same image is one asset per kit (the scrape mirror's rule).
     const { data: existing } = await client
       .from('brand_kit_assets')
-      .select('id')
+      .select('id, kind, ingest_run_id, storage_path')
       .eq('brand_kit_id', brandKitId)
       .eq('sha1', sha1)
       .maybeSingle()
     if (existing) {
+      // ENG-2419 — a style round's painted slide in no set: not a brand photo, and it may go after 30
+      // days unsaved. The person is told so instead of "already in the brand kit".
+      if (await isUnsavedStylePreview(client, existing as { id: string; kind: string; ingest_run_id: string | null; storage_path: string | null })) {
+        return NextResponse.json({ success: true, alreadyInBrandKit: true, stylePreview: true, message: STYLE_PREVIEW_REPLY })
+      }
       return NextResponse.json({ success: true, alreadyInBrandKit: true })
     }
 
@@ -144,8 +150,9 @@ export async function POST(
       return NextResponse.json({ error: 'Failed to save to the brand kit' }, { status: 500 })
     }
 
+    let persisted: Awaited<ReturnType<typeof persistAsset>>
     try {
-      await persistAsset(
+      persisted = await persistAsset(
         client,
         {
           brandKitId,
@@ -160,6 +167,19 @@ export async function POST(
     } catch (persistError) {
       console.error('[brand-kit/promote] persist failed:', (persistError as Error).message)
       return NextResponse.json({ error: 'Failed to save to the brand kit' }, { status: 500 })
+    }
+
+    // The same bytes were saved between the read above and this insert: answer as for that row
+    // (ENG-2419 review), and the file stored here goes unless a row uses it.
+    if (persisted.reused) {
+      const { data: row } = await client.from('brand_kit_assets').select('id, kind, ingest_run_id, storage_path').eq('id', persisted.id).maybeSingle()
+      const found = row as { id: string; kind: string; ingest_run_id: string | null; storage_path: string | null } | null
+      // removeUnusedPicture never removes a file a row uses, so an unread row is safe too.
+      if (!found || found.storage_path !== storagePath) await removeUnusedPicture(client, storagePath)
+      const preview = found ? await isUnsavedStylePreview(client, found) : false
+      return NextResponse.json(preview
+        ? { success: true, alreadyInBrandKit: true, stylePreview: true, message: STYLE_PREVIEW_REPLY }
+        : { success: true, alreadyInBrandKit: true })
     }
 
     // #345: score for text density (best-effort) so a text-heavy promote is kept out of Seedream
