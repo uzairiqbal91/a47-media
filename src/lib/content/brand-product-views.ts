@@ -143,7 +143,7 @@ export function fallbackProductView(place: number, taken: readonly (string | und
   // Its own setting, then the one ten on (no other slide's of a deck of ten), then any other: never a surface taken.
   const order = [at(0), at(1), ...PLAIN_SETTINGS.map(([surface, behind, light]) => composeView({ surface, behind, light, distance: 'medium' }))]
   const used = taken.filter((view): view is string => typeof view === 'string')
-  return order.find((view) => !used.some((other) => other === view || other.includes(` on ${view.match(/ on ([^,]+),/)?.[1]},`))) ?? order[0]
+  return order.find((view) => !used.some((other) => other === view || `${other},`.includes(` on ${view.match(/ on ([^,]+),/)?.[1]},`))) ?? order[0]
 }
 
 /** ENG-2424 — a view stored before any angle was allowed, in today's words: never held to the photo's own side again. PURE. */
