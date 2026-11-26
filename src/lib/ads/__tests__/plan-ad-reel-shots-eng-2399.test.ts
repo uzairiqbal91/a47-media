@@ -1,11 +1,13 @@
 /**
  * ENG-2399: in a Reel, each custom shot is one beat, in order, fitted to the time before the loop. The
- * Reel's hook, rehook and send line are laid over the shots they fall on, and every shot keeps its own
+ * hook opens the first shot, a given promise follows it, the rehook goes mid-Reel and the send line
+ * closes the last shot (left out, they are the neutral default lines), and every shot keeps its own
  * words (ENG-2381: its caption, said on a spoken Reel). The loop still returns to the opening framing.
  * A list that breaks a shot rule is refused with the reason and no plan (ENG-2380).
  */
 import { describe, expect, it } from 'vitest'
 
+import { REEL_DEFAULT_LINES } from '../ad-templates'
 import { planAd, type AdBrief, type AdPlan, type AdShot } from '../plan-ad'
 import { REEL_NO_ON_SCREEN_TEXT_NOTE, withBrandReelRules } from '../reel-brand-rules'
 
@@ -44,41 +46,74 @@ describe('a Reel follows a custom shot list (ENG-2399)', () => {
     const plan = reel({ shots: HOW_TO })
     expect(plan.beats).toEqual([
       { startSec: 0, endSec: 2.8, job: 'hook', line: 'The bra that stays put. 1. Tilt at 45°', onScreen: 'The bra that stays put. 1. Tilt at 45°' },
-      { startSec: 2.8, endSec: 5.6, job: 'rehook', line: 'The third one is the one. 2. Lift from the bottom', onScreen: 'The third one is the one. 2. Lift from the bottom' },
-      { startSec: 5.6, endSec: 8.4, job: 'demo', line: '3. Push to the centre', onScreen: '3. Push to the centre' },
+      { startSec: 2.8, endSec: 5.6, job: 'demo', line: '2. Lift from the bottom', onScreen: '2. Lift from the bottom' },
+      { startSec: 5.6, endSec: 8.4, job: 'rehook', line: 'But this is the part nobody does. 3. Push to the centre', onScreen: 'But this is the part nobody does. 3. Push to the centre' },
       { startSec: 8.4, endSec: 11.2, job: 'payoff', line: '4. Press and clip', onScreen: '4. Press and clip' },
-      { startSec: 11.2, endSec: 14, job: 'send', line: 'No straps needed. Send this to someone still deciding.', onScreen: 'No straps needed. Send this to someone still deciding.' },
+      { startSec: 11.2, endSec: 14, job: 'send', line: 'No straps needed. Send this to someone who needs to see it.', onScreen: 'No straps needed. Send this to someone who needs to see it.' },
       { startSec: 14, endSec: 15, job: 'loop' },
     ])
-    // The hook, rehook and send line are the Reel's own (the presenter template's Reel lines here).
+    // With no rehook or send line in the brief, the neutral default lines are laid over the shots, never
+    // the template's own (the presenter's "The third one is the one.").
     const before = reel()
-    for (const job of ['hook', 'rehook', 'send'] as const) {
+    expect(plan.beats.find((beat) => beat.job === 'rehook')?.line).toContain(REEL_DEFAULT_LINES.rehook)
+    expect(plan.beats.find((beat) => beat.job === 'send')?.line).toContain(REEL_DEFAULT_LINES.send)
+    for (const job of ['rehook', 'send'] as const) {
       const own = before.beats.find((beat) => beat.job === job)?.line ?? ''
       expect(own).not.toBe('')
-      expect(plan.beats.find((beat) => beat.job === job)?.line).toContain(own)
+      expect(plan.prompt).not.toContain(own)
     }
     const rows = timeline(plan.prompt)
     expect(rows).toEqual([
       '0-2.8s: Shot 1: Close-up. Hands tilt the SBEAUTI sticky bra on a dress form. Uses @Image 1. Start mid-action. No logo, no empty shot. They say: "The bra that stays put. 1. Tilt at 45°"',
-      '2.8-5.6s: Shot 2: Close-up. The cup is pressed upward. A quick zoom or a new angle. They say: "The third one is the one. 2. Lift from the bottom"',
-      '5.6-8.4s: Shot 3: Medium shot. Both cups are pushed to the centre. They say: "3. Push to the centre"',
+      '2.8-5.6s: Shot 2: Close-up. The cup is pressed upward. They say: "2. Lift from the bottom"',
+      '5.6-8.4s: Shot 3: Medium shot. Both cups are pushed to the centre. A quick zoom or a new angle. They say: "But this is the part nobody does. 3. Push to the centre"',
       '8.4-11.2s: Shot 4: Macro. The clasp snaps shut. The best moment of the video, the one the promise set up. A zoom or a sound lands on it. They say: "4. Press and clip"',
-      '11.2-14s: Shot 5: Wide shot. She spins in the dress, the SBEAUTI sticky bra hidden. Uses @Image 1. Hold on the finished result. They say: "No straps needed. Send this to someone still deciding."',
+      '11.2-14s: Shot 5: Wide shot. She spins in the dress, the SBEAUTI sticky bra hidden. Uses @Image 1. Hold on the finished result. They say: "No straps needed. Send this to someone who needs to see it."',
       '14-15s: Ends on the same framing as the opening shot, so the end runs straight back into the start.',
     ])
     // The template's own shots are gone.
     for (const row of timeline(before.prompt).slice(1, -1)) expect(plan.prompt).not.toContain(row.replace(/^\d+-\d+s: /, '').split('.')[1])
-    expect(plan.notes).toContain('The 5 shots are the Reel’s beats, fitted to the 14 s before its loop, so Presenter’s own shots were not used. The hook, rehook and send line are laid over the shots they fall on.')
+    expect(plan.notes).toContain('The 5 shots are the Reel’s beats, fitted to the 14 s before its loop, so Presenter’s own shots were not used. The hook opens the first shot, the rehook goes mid-Reel and the send line closes the last shot.')
     expect(plan.captions.map((caption) => caption.text)).toHaveLength(5)
     expect(plan.missing).not.toContain('promise')
     expect(plan.planCheck?.pass).toBe(true)
     expect(plan).not.toHaveProperty('timing')
   })
 
-  it('lays a promise the brief gives over the shot it falls on', () => {
-    const plan = reel({ shots: HOW_TO, promise: 'Four steps, no straps' })
-    expect(plan.beats[0]).toMatchObject({ job: 'hook', line: 'The bra that stays put. Four steps, no straps. 1. Tilt at 45°' })
+  it('lays a promise the brief gives on the shot after the hook when the hook\'s shot runs past it', () => {
+    const plan = reel({ shots: HOW_TO, promise: 'Four steps, no straps', rehook: 'Step three is the trick', send: 'Send this to a friend' })
+    expect(plan.beats.slice(0, 3)).toMatchObject([
+      { job: 'hook', line: 'The bra that stays put. 1. Tilt at 45°' },
+      { job: 'promise', startSec: 2.8, line: 'Four steps, no straps. 2. Lift from the bottom' },
+      { job: 'rehook', line: 'Step three is the trick. 3. Push to the centre' },
+    ])
+    expect(plan.beats[4]).toMatchObject({ job: 'send', line: 'No straps needed. Send this to a friend.' })
     expect(plan.missing).not.toContain('promise')
+    // The promise starts by 5 s, so the free plan check does not warn about it.
+    expect(plan.planCheck?.issues.some((issue) => issue.check === 'promise')).toBe(false)
+  })
+
+  it('puts the send line on the last shot and the rehook mid-Reel, with 8 or 10 shots', () => {
+    const many = (n: number): AdShot[] => Array.from({ length: n }, (_, i) => ({
+      startSec: i,
+      endSec: i + 1,
+      camera: 'Close-up',
+      action: i === 0 || i === n - 1 ? 'The {product} in hand' : `Step ${i + 1} of the routine`,
+      onScreen: `Step ${i + 1}`,
+      ...(i === 0 || i === n - 1 ? { image: 'product' as const } : {}),
+    }))
+    for (const [n, durationSec] of [[8, 15], [10, 20]] as const) {
+      const plan = reel({ shots: many(n), durationSec })
+      const shotBeats = plan.beats.slice(0, -1)
+      expect(shotBeats, `${n} shots`).toHaveLength(n)
+      expect(plan.beats.at(-1)?.job).toBe('loop')
+      expect(shotBeats.map((beat) => beat.onScreen?.includes(`Step ${shotBeats.indexOf(beat) + 1}`))).toEqual(Array(n).fill(true))
+      expect(shotBeats.at(-1)).toMatchObject({ job: 'send', onScreen: `Step ${n}. ${REEL_DEFAULT_LINES.send}` })
+      expect(shotBeats.filter((beat) => beat.job === 'send')).toHaveLength(1)
+      const rehookAt = shotBeats.findIndex((beat) => beat.job === 'rehook')
+      expect(rehookAt, `${n} shots`).toBeGreaterThan(1)
+      expect(rehookAt).toBeLessThan(n - 1)
+    }
   })
 
   it('with the brand\'s "Reels: no on-screen text" on, nothing is burned in and the spoken lines stay (ENG-2364)', () => {
@@ -103,10 +138,18 @@ describe('a Reel follows a custom shot list (ENG-2399)', () => {
     expect(rows.join(' ')).toMatch(/Shot 1: Macro\. Cold brew drips.*Shot 2: Close-up\. Ice cracks.*Shot 3: Overhead\. The Kettle & Co cold brew bottle/)
     expect(plan.beats.map((beat) => beat.onScreen)).toEqual([
       'Cold brew, the slow way. Slow drip',
-      'Look closer. Over ice',
-      'Ready in the fridge. Send this to someone who finds this satisfying.',
+      'Over ice',
+      `${REEL_DEFAULT_LINES.rehook} Ready in the fridge. ${REEL_DEFAULT_LINES.send}`,
       undefined,
     ])
+  })
+
+  it('asks for on-screen text on the shots when a custom-shot Reel is mostly uncaptioned', () => {
+    // Eight shots with no on-screen text: only the hook, rehook and send line are captioned.
+    const bare: AdShot[] = Array.from({ length: 8 }, (_, i) => ({ startSec: i, endSec: i + 1, camera: 'Close-up', action: 'The {product} on the counter', image: 'product' }))
+    const plan = reel({ template: 'texture', person: undefined, sourceText: undefined, shots: bare })
+    const captions = plan.planCheck?.issues.find((issue) => issue.check === 'captions')
+    expect(captions?.fix).toBe('Give the shots on-screen text: each shot’s onScreen is its caption. If the brand’s caption rules took lines out, check those rules.')
   })
 
   it('refuses a shot list that breaks a rule, naming the shot and the word, with no plan', () => {

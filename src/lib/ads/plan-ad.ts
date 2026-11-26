@@ -44,7 +44,7 @@ import { AD_NEVER_PROMPT } from '@/lib/ads/ad-never-list'
 import { AD_STYLES, findAdStyle, type AdStyle } from '@/lib/ads/ad-styles'
 import { REEL_FRAME, REEL_SAFE_RECT } from '@/lib/clip-reel/reel-safe-zone'
 import { AD_HOOK_PATTERNS, AD_HOOK_VAULT_SOURCE, adHookPatternForCategory, findAdHookPattern, type AdGoal, type AdHookPattern } from '@/lib/ads/ad-hooks'
-import { checkAdPlan, planCheckNotes, type PlanCheck } from '@/lib/ads/plan-check'
+import { checkAdPlan, planCheckNotes, PLAN_CHECK_REEL_PROMISE_BY_SEC, type PlanCheck } from '@/lib/ads/plan-check'
 
 export const AD_VIDEO_MODEL = 'seedance-2-5' as const
 export const AD_VIDEO_RESOLUTION = '720p' as const
@@ -384,7 +384,7 @@ export type AdBrief = {
    * The competitor ad's measured shots. They are the timeline; a shot list that breaks plan_ad's rules is
    * refused with the reason (ENG-2380), never swapped for the template's beats. ENG-2399: in a Reel each
    * shot is one beat, fitted to the time before the loop; the Reel's hook, rehook and send line are laid
-   * over the shots they fall on, and every shot keeps its own words.
+   * over the shots (the send line on the last), and every shot keeps its own words.
    */
   shots?: AdShot[]
   /**
@@ -1469,10 +1469,12 @@ function operatorShotWindows(shots: readonly string[], windows: readonly { start
 
 /**
  * ENG-2399: a Reel built on custom shots. Each shot is one beat, at its fitted time (ENG-2380's
- * `fitShots`, up to the loop). The Reel's hook, rehook and send line (and a promise the brief gives)
- * are laid over the shot they fall on: the hook and the rehook before that shot's own words, the send
- * line after them. A shot keeps its own words (ENG-2381: its caption, said on a spoken Reel). The shot
- * the payoff falls on, when no line is laid on it, is the payoff. The loop returns to the opening framing.
+ * `fitShots`, up to the loop). The Reel's lines are laid over the shots: the hook opens the first shot,
+ * a promise the brief gives follows it (on the next shot when the first runs past the promise's time),
+ * the rehook goes on the first later shot that starts at its time, and the send line closes the last
+ * shot. The hook, promise and rehook come before a shot's own words, the send line after them. A shot
+ * keeps its own words (ENG-2381: its caption, said on a spoken Reel). The shot the payoff falls on, when
+ * no line is laid on it, is the payoff. The loop returns to the opening framing.
  */
 function customReelBeats(
   custom: readonly FittedShot[],
@@ -1491,12 +1493,24 @@ function customReelBeats(
   const reelBeat = (job: AdBeatJob) => REEL_BEATS.find((beat) => beat.job === job) as ReelBeat
   const loop = reelBeat('loop')
   const overShot = (sec: number) => custom.find((shot) => sec >= shot.startSec && sec < shot.endSec) ?? custom[custom.length - 1]
-  const laidJobs: AdBeatJob[] = ['hook', ...(reel.promiseGiven ? (['promise'] as const) : []), 'rehook', 'send']
+  const first = custom[0]
+  const last = custom[custom.length - 1]
+  // The promise follows the hook: when the hook's shot runs past its time, the next shot takes it, if
+  // that shot starts in time for check_ad's promise (by 5 s).
+  const promiseOver = overShot(at(reelBeat('promise').startSec))
+  const promiseShot = promiseOver === first && custom[1] && custom[1].startSec < PLAN_CHECK_REEL_PROMISE_BY_SEC ? custom[1] : promiseOver
+  // The rehook reopens attention mid-Reel: the first shot that starts at or after its time, never the one
+  // right after the hook.
+  const rehookShot = custom.find((shot) => shot.n > 1 && shot.startSec >= at(reelBeat('rehook').startSec)) ?? overShot(at(reelBeat('rehook').startSec))
+  const placed: [AdBeatJob, FittedShot][] = [
+    ['hook', first],
+    ...(reel.promiseGiven ? ([['promise', promiseShot]] as [AdBeatJob, FittedShot][]) : []),
+    ['rehook', rehookShot],
+    // The send line closes the Reel, on the last shot however many there are.
+    ['send', last],
+  ]
   const laidOn = new Map<number, AdBeatJob[]>()
-  for (const job of laidJobs) {
-    const shot = overShot(at(reelBeat(job).startSec))
-    laidOn.set(shot.n, [...(laidOn.get(shot.n) ?? []), job])
-  }
+  for (const [job, shot] of placed) laidOn.set(shot.n, [...(laidOn.get(shot.n) ?? []), job])
   const payoffShot = overShot(at(reelBeat('payoff').startSec))
   const reelCaption = (job: AdBeatJob) => fill(briefCaption(reelBeat(job).onScreen, job, values, problemGiven), values)
   const reelLine = (job: AdBeatJob) => (spoken ? sentence(promptFill(reelBeat(job).line, values, problemGiven).replace(/^["']|["']$/g, '')) : '')
@@ -1507,7 +1521,7 @@ function customReelBeats(
   const timeline: string[] = []
   for (const shot of custom) {
     const jobs = laidOn.get(shot.n) ?? []
-    const job: AdBeatJob = (['hook', 'send', 'rehook', 'promise'] as const).find((laidJob) => jobs.includes(laidJob))
+    const job: AdBeatJob = (['hook', 'send', 'promise', 'rehook'] as const).find((laidJob) => jobs.includes(laidJob))
       ?? (shot === payoffShot ? 'payoff' : 'demo')
     const before = jobs.filter((laidJob) => laidJob !== 'send')
     const after = jobs.filter((laidJob) => laidJob === 'send')
@@ -1537,7 +1551,7 @@ function customReelBeats(
  * Reel (`REEL_BEATS`): hook by 2 s, a promise, something new every few seconds, a rehook, the best
  * moment late, a send line and a last frame that loops back to the first. No offer and no shop line.
  * ENG-2399: custom `shots` are its beats instead, one per shot, under the same rules as an ad; the hook,
- * rehook and send line are laid over the shots they fall on, and the loop still ends the Reel.
+ * rehook and send line are laid over the shots (`customReelBeats`), and the loop still ends the Reel.
  */
 function planReel(
   brief: AdBrief,
@@ -1637,6 +1651,8 @@ function planReel(
   // The shots run up to the loop, which still returns to the opening framing.
   const reelNumbers = briefSourceNumbers(brief, [values.promise, values.rehook, values.send])
   const shotPlan = brief.shots
+    // The Reel's hook caption (the claim when the brief gives one) is laid on the first shot, so the
+    // first shot needs no on-screen text of its own.
     ? checkShots(brief.shots.map(allowed), at(loopBeat.startSec), values, problemGiven, reelNumbers, values.claim || values.hook)
     : null
   if (shotPlan && !shotPlan.ok) return { ok: false, error: shotsRefused(brief.shots?.length ?? 0, shotPlan.why) }
@@ -1656,10 +1672,17 @@ function planReel(
   )
   if (ownShots.length) notes.push(`The instruction’s ${ownShots.length} shots set the timeline, so ${template.name}’s own shots were not used.`)
   if (custom.length) {
+    // ENG-2399: over a brand's own shots, a Reel line the brief did not give is the neutral default, never
+    // the template's own (a presenter's "The third one is the one." would not fit the shots).
     const laid = customReelBeats(custom, {
       at,
       durationSec,
-      values,
+      values: {
+        ...values,
+        promise: clean(brief.promise) || REEL_DEFAULT_LINES.promise,
+        rehook: clean(brief.rehook) || REEL_DEFAULT_LINES.rehook,
+        send: clean(brief.send) || REEL_DEFAULT_LINES.send,
+      },
       problemGiven,
       spoken,
       notes,
@@ -1668,7 +1691,7 @@ function planReel(
     })
     beats.push(...laid.beats)
     timeline.push(...laid.timeline)
-    notes.push(`The ${custom.length} shots are the Reel’s beats, fitted to the ${at(loopBeat.startSec)} s before its loop, so ${template.name}’s own shots were not used. The hook, rehook and send line are laid over the shots they fall on.`)
+    notes.push(`The ${custom.length} shots are the Reel’s beats, fitted to the ${at(loopBeat.startSec)} s before its loop, so ${template.name}’s own shots were not used. The hook opens the first shot, the rehook goes mid-Reel and the send line closes the last shot.`)
     if (pattern) notes.push(`The shots set the opening, so ${pattern.id} ${pattern.name} only sets the hook caption style.`)
     if (brief.operatorShots?.length) notes.push('The measured shots set the timeline, so the instruction’s shots were not used.')
     // A promise the brief did not give is not laid over a shot, so it is not a stand-in.
@@ -1755,7 +1778,7 @@ export function planAd(brief: AdBrief, options: { cleanCaption?: (text: string) 
   const draft = cleanCaption
     ? { ...result.plan, beats: result.plan.beats.map((beat) => (beat.onScreen ? { ...beat, onScreen: cleanCaption(beat.onScreen) } : beat)) }
     : result.plan
-  const { plan, planCheck } = checkAdPlan(draft, { offer: brief.offer, claim: brief.claim, cleanCaption })
+  const { plan, planCheck } = checkAdPlan(draft, { offer: brief.offer, claim: brief.claim, cleanCaption, customShots: Boolean(brief.shots?.length) })
   return {
     ok: true,
     plan: {
