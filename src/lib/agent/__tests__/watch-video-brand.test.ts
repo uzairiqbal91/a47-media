@@ -49,6 +49,7 @@ import {
   withBrandFitSection,
 } from '@/lib/agent/watch-video-brand'
 import { getAgentToolRegistration } from '@/lib/agent/tool-registry'
+import { fenceWatchText } from '@/lib/agent/watch-result-fence'
 import type { BrandFitBrief } from '@/lib/clip-reel/brand-fit'
 import { TRANSIENT_VIDEO_BUCKET } from '@/lib/workspace/workspace-references'
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -256,7 +257,7 @@ describe('watch_video with brand_check', () => {
     const res = await executeAgentTool('watch_video', { path: VIDEO_PATH, brand_check: true }, WS, USER, client)
     expect(res.success).toBe(true)
     expect(bytesMock.mock.calls[0][3]).toBeUndefined()
-    expect(String((res.data as Record<string, unknown>).breakdown)).toBe(`${PLAIN_BREAKDOWN}\n${BRAND_FIT_HEADING} ${BRAND_FIT_NONE_NOTE}`)
+    expect(String((res.data as Record<string, unknown>).breakdown)).toBe(fenceWatchText('breakdown', `${PLAIN_BREAKDOWN}\n${BRAND_FIT_HEADING} ${BRAND_FIT_NONE_NOTE}`))
   })
 
   it('without brand_check: no guide is read and the result is unchanged', async () => {
@@ -265,6 +266,6 @@ describe('watch_video with brand_check', () => {
     expect(res.success).toBe(true)
     expect(briefMock).not.toHaveBeenCalled()
     expect(bytesMock.mock.calls[0][3]).toBeUndefined()
-    expect((res.data as Record<string, unknown>).breakdown).toBe(PLAIN_BREAKDOWN)
+    expect((res.data as Record<string, unknown>).breakdown).toBe(fenceWatchText('breakdown', PLAIN_BREAKDOWN))
   })
 })
