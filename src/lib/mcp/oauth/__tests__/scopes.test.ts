@@ -63,6 +63,11 @@ describe('MCP OAuth scopes', () => {
     expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'cancel_generation' } })).toBe('cancel_generation')
     expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'plan_ad', arguments: { confirmedUsageCents: 27 } } })).toBe('plan_ad')
     expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'plan_ad', arguments: { template: 'x' } } })).toBeNull()
+    // ENG-2390: the stills yes spends too; a redo spends only once confirmed.
+    expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'plan_ad', arguments: { stills: true, confirmedStillsCents: 108 } } })).toBe('plan_ad')
+    expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'plan_ad', arguments: { stills: true } } })).toBeNull()
+    expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'review_stills', arguments: { action: 'redo', confirmedUsageCents: 27 } } })).toBe('review_stills')
+    expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'review_stills', arguments: { action: 'approve' } } })).toBeNull()
     expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'run_automation', arguments: { confirm_spend: true } } })).toBe('run_automation')
     expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'run_automation', arguments: {} } })).toBeNull()
     expect(spendToolName({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'make_ad' } })).toBe('make_ad')

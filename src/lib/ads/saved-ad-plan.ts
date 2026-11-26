@@ -24,22 +24,92 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export const PLAN_NOT_FOUND =
   'That plan was not found on this account, so nothing was started or charged. Run plan_ad again and pass its planId.'
 
+/**
+ * ENG-2390: a Reel planned with `stills: true` keeps one still per shot here, on the plan's own row.
+ * `waiting` until a person approves them (review_stills); start_video renders only an `approved` plan.
+ */
+export type PlanStillStatus = 'made' | 'processing' | 'failed' | 'not_made'
+export type PlanStill = {
+  /** 1-based shot number, in the plan's beat order (the loop beat has no still). */
+  shot: number
+  startSec: number
+  endSec: number
+  prompt: string
+  imageId: string | null
+  status: PlanStillStatus
+  /** What the person asked to change on the last redo of this still. */
+  note?: string
+}
+export type PlanStills = {
+  status: 'waiting' | 'approved' | 'stopped'
+  /** 1 for the first stills, +1 on every redo. Writes are checked against it. */
+  round: number
+  /** The product photo every still was made from (a library image id). */
+  photoId: string
+  items: PlanStill[]
+}
+
 export type SavedAdPlan = {
   id: string
   workspaceId: string | null
   brief: Record<string, unknown>
   plan: AdPlan
   prompts: { plan: string; enhanced: string | null }
+  /** Null: the plan has no stills. `unreadable`: it has stills this code cannot read, so it is never rendered. */
+  stills: PlanStills | 'unreadable' | null
 }
 
 function rec(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null
 }
 
+const STILLS_STATUSES = new Set(['waiting', 'approved', 'stopped'])
+const STILL_STATUSES = new Set(['made', 'processing', 'failed', 'not_made'])
+
+function parseStill(value: unknown): PlanStill | null {
+  const still = rec(value)
+  if (!still) return null
+  const { shot, startSec, endSec, prompt, imageId, status, note } = still
+  if (typeof shot !== 'number' || !Number.isInteger(shot) || shot < 1) return null
+  if (typeof startSec !== 'number' || typeof endSec !== 'number' || typeof prompt !== 'string') return null
+  if (imageId !== null && (typeof imageId !== 'string' || !UUID.test(imageId))) return null
+  if (typeof status !== 'string' || !STILL_STATUSES.has(status)) return null
+  return {
+    shot,
+    startSec,
+    endSec,
+    prompt,
+    imageId: imageId as string | null,
+    status: status as PlanStillStatus,
+    ...(typeof note === 'string' && note ? { note } : {}),
+  }
+}
+
+/** A plan row's stills. Anything malformed is `unreadable`, so a plan with stills is never rendered by mistake. */
+export function parsePlanStills(value: unknown): PlanStills | 'unreadable' | null {
+  if (value === undefined || value === null) return null
+  const stills = rec(value)
+  if (!stills || !Array.isArray(stills.items) || stills.items.length === 0) return 'unreadable'
+  const { status, round, photoId } = stills
+  if (typeof status !== 'string' || !STILLS_STATUSES.has(status)) return 'unreadable'
+  if (typeof round !== 'number' || !Number.isInteger(round) || round < 1) return 'unreadable'
+  if (typeof photoId !== 'string' || !UUID.test(photoId)) return 'unreadable'
+  const items = stills.items.map(parseStill)
+  if (items.some((item) => item === null)) return 'unreadable'
+  return { status: status as PlanStills['status'], round, photoId, items: items as PlanStill[] }
+}
+
 /** Keeps one video plan. A failed write returns null: the plan is still returned, without a planId. */
 export async function saveAdPlan(
   service: SupabaseClient,
-  input: { publisherId: string; workspaceId: string | null; brief: AdBrief; plan: AdPlan; enhancedPrompt: string | null },
+  input: {
+    publisherId: string
+    workspaceId: string | null
+    brief: AdBrief
+    plan: AdPlan
+    enhancedPrompt: string | null
+    stills?: PlanStills
+  },
 ): Promise<string | null> {
   const { data, error } = await service
     .from(TABLE)
@@ -50,6 +120,7 @@ export async function saveAdPlan(
         brief: input.brief,
         plan: input.plan,
         prompts: { plan: input.plan.prompt, enhanced: input.enhancedPrompt },
+        ...(input.stills ? { stills: input.stills } : {}),
       },
     })
     .select('id')
@@ -85,7 +156,43 @@ export async function loadAdPlan(service: SupabaseClient, publisherId: string, i
       plan: typeof prompts.plan === 'string' ? prompts.plan : String(plan.prompt ?? ''),
       enhanced: typeof prompts.enhanced === 'string' ? prompts.enhanced : null,
     },
+    stills: parsePlanStills(root.stills),
   }
+}
+
+/**
+ * ENG-2390: replaces a plan's stills, only while they are still `waiting` on round `expectRound`, so two
+ * reviews can never both win. Returns false when nothing was written (the stills moved on, or the write failed).
+ */
+export async function updatePlanStills(
+  service: SupabaseClient,
+  publisherId: string,
+  id: string,
+  expectRound: number,
+  stills: PlanStills,
+): Promise<boolean> {
+  if (!UUID.test(id)) return false
+  const { data: row, error: readError } = await service
+    .from(TABLE)
+    .select('plan')
+    .eq('id', id)
+    .eq('publisher_id', publisherId)
+    .maybeSingle()
+  const root = rec((row as { plan?: unknown } | null)?.plan)
+  if (readError || !root) return false
+  const { data, error } = await service
+    .from(TABLE)
+    .update({ plan: { ...root, stills } })
+    .eq('id', id)
+    .eq('publisher_id', publisherId)
+    .eq('plan->stills->>status', 'waiting')
+    .eq('plan->stills->>round', String(expectRound))
+    .select('id')
+  if (error) {
+    console.error('[ads/saved-ad-plan] stills were not saved', error.message)
+    return false
+  }
+  return Array.isArray(data) && data.length === 1
 }
 
 /** The plan's stored row, as Ad review reads it (`{ brief, plan, prompts }`), or null. */

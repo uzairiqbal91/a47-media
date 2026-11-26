@@ -64,10 +64,11 @@ export function grantedMediaScopes(requested: readonly string[], createMedia: bo
 
 /**
  * Free until the call confirms a spend.
- * `plan_ad` quotes Enhance with media:read and charges only with confirmedUsageCents.
+ * `plan_ad` quotes Enhance with media:read and charges only with confirmedUsageCents (and its Reel
+ * stills only with confirmedStillsCents, ENG-2390). `review_stills` charges only for a confirmed redo.
  * `run_automation` explains the cost until `confirm_spend` is true.
  */
-const SPEND_WHEN_CONFIRMED_TOOL_NAMES = new Set(['plan_ad', 'run_automation'])
+const SPEND_WHEN_CONFIRMED_TOOL_NAMES = new Set(['plan_ad', 'review_stills', 'run_automation'])
 
 /** The first call in the body that spends. A JSON-RPC batch is checked call by call. */
 export function spendToolName(body: unknown): string | null {
@@ -90,9 +91,11 @@ export function spendToolName(body: unknown): string | null {
 
 function confirmsSpend(name: string, args: unknown): boolean {
   if (!args || typeof args !== 'object') return false
-  const record = args as { confirmedUsageCents?: unknown; confirm_spend?: unknown }
+  const record = args as { confirmedUsageCents?: unknown; confirmedStillsCents?: unknown; confirm_spend?: unknown }
   switch (name) {
     case 'plan_ad':
+      return record.confirmedUsageCents !== undefined || record.confirmedStillsCents !== undefined
+    case 'review_stills':
       return record.confirmedUsageCents !== undefined
     case 'run_automation':
       return record.confirm_spend === true
