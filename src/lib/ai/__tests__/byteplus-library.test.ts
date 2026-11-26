@@ -10,6 +10,7 @@ import {
   pollCreatedAsset,
   portraitAssetDecisionOnAccount,
   prepareStaffSeedanceReferences,
+  faceLibraryFailureMessage,
   registerOwnedVirtualPortrait,
   ORPHAN_PORTRAIT_AGE_MS,
   registrationDecision,
@@ -164,16 +165,31 @@ describe('pollCreatedAsset (ENG-2426)', () => {
   })
 })
 
+describe('faceLibraryFailureMessage (ENG-2426)', () => {
+  it('includes error name, provider code, and a cleaned message', () => {
+    const err = new BytePlusArkError('InvalidParameter', 'group https://evil.example/x?token=secret missing')
+    expect(faceLibraryFailureMessage(err)).toBe(
+      'Could not check the face library: BytePlusArkError — InvalidParameter — group <url> missing. Try again.',
+    )
+  })
+
+  it('falls back when the error is empty', () => {
+    expect(faceLibraryFailureMessage(null)).toBe('Could not check the face library. Try again.')
+  })
+})
+
 describe('prepareStaffSeedanceReferences', () => {
   it('reads the library for a customer and leaves a photo with no portrait as a normal link', async () => {
     process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
     const from = vi.fn((table: string) => {
       if (table === 'byteplus_library_people') {
+        const end = { maybeSingle: async () => ({ data: null, error: null }) }
         return {
           select: () => ({
             eq: () => ({
               eq: () => ({
-                maybeSingle: async () => ({ data: null, error: null }),
+                ...end,
+                limit: () => end,
               }),
             }),
           }),
@@ -211,9 +227,10 @@ describe('settlePendingLibraryOptions', () => {
           return {
             select: () => ({
               eq: () => ({
-                eq: () => ({
-                  maybeSingle: async () => ({ data: { group_id: 'group-virtual' }, error: null }),
-                }),
+                eq: () => {
+                  const end = { maybeSingle: async () => ({ data: { group_id: 'group-virtual' }, error: null }) }
+                  return { ...end, limit: () => end }
+                },
               }),
             }),
           }
@@ -249,9 +266,10 @@ describe('releaseVirtualPortraits', () => {
           return {
             select: () => ({
               eq: () => ({
-                eq: () => ({
-                  maybeSingle: async () => ({ data: { group_id: 'group-virtual' }, error: null }),
-                }),
+                eq: () => {
+                  const end = { maybeSingle: async () => ({ data: { group_id: 'group-virtual' }, error: null }) }
+                  return { ...end, limit: () => end }
+                },
               }),
             }),
           }
@@ -326,7 +344,7 @@ describe('releaseVirtualPortraits', () => {
         const take = () => queue.shift() ?? { data: null, error: null }
         const builder: Record<string, unknown> = {}
         const passthrough = () => builder
-        for (const name of ['select', 'eq', 'in', 'delete']) builder[name] = passthrough
+        for (const name of ['select', 'eq', 'in', 'delete', 'limit']) builder[name] = passthrough
         for (const name of ['insert', 'update']) builder[name] = () => { writes.push(`${table}.${name}`); return builder }
         builder.maybeSingle = async () => take()
         builder.single = async () => take()
@@ -379,7 +397,7 @@ describe('releaseVirtualPortraits', () => {
         const take = () => queue.shift() ?? { data: null, error: null }
         const builder: Record<string, unknown> = {}
         const passthrough = () => builder
-        for (const name of ['select', 'eq', 'is', 'in', 'insert', 'update', 'delete']) builder[name] = passthrough
+        for (const name of ['select', 'eq', 'is', 'in', 'insert', 'update', 'delete', 'limit']) builder[name] = passthrough
         builder.maybeSingle = async () => take()
         builder.single = async () => take()
         builder.then = (onFulfilled: (value: unknown) => unknown, onRejected?: (reason: unknown) => unknown) =>
@@ -409,9 +427,10 @@ describe('releaseVirtualPortraits', () => {
           return {
             select: () => ({
               eq: () => ({
-                eq: () => ({
-                  maybeSingle: async () => ({ data: { group_id: 'group-1' }, error: null }),
-                }),
+                eq: () => {
+                  const end = { maybeSingle: async () => ({ data: { group_id: 'group-1' }, error: null }) }
+                  return { ...end, limit: () => end }
+                },
               }),
             }),
           }
@@ -818,7 +837,8 @@ describe('virtual portrait release bookkeeping (ENG-1688)', () => {
     const client = {
       from(table: string) {
         if (table === 'byteplus_library_people') {
-          return { select: () => ({ eq: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { group_id: 'group-1' }, error: null }) }) }) }) }
+          const end = { maybeSingle: async () => ({ data: { group_id: 'group-1' }, error: null }) }
+          return { select: () => ({ eq: () => ({ eq: () => ({ ...end, limit: () => end }) }) }) }
         }
         if (table === 'byteplus_library_assets') {
           return {

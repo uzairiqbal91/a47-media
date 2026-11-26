@@ -50,7 +50,7 @@ import { completePreviewMockRows, previewMockHttpResult, previewMockWriteShouldF
 import { AD_VIDEO_FORCE_FAIL_OPTION, AD_VIDEO_FORCE_FAIL_VALUE } from '@/lib/ads/force-ad-video-fail'
 import { forcedAdCopyrightApplies } from '@/lib/ads/park-forced-ad-video'
 import { A47_PAID_CENTS, staffForA47Pays, type VideoStartServerOptions } from '@/lib/ads/a47-pays-remake'
-import { existingPortraitAccount, prepareStaffSeedanceReferences } from '@/lib/ai/byteplus-library'
+import { existingPortraitAccount, faceLibraryFailureMessage, prepareStaffSeedanceReferences } from '@/lib/ai/byteplus-library'
 import { registerDetectedFacePortraits, retrySeedanceReferencesAsPortraits, uploadScannedPortraits, waitForAssetPool } from '@/lib/ai/seedance-face-portrait'
 import { claimSeedanceFaceSlot, falSeedanceOverflowCredits, overflowVendorWhenByteplusFull, releaseSeedanceFaceClaim } from '@/lib/ai/seedance-face-route'
 import {
@@ -996,10 +996,25 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
             // The queue never sends this row back to BytePlus: a free slot does not make asset room.
             ...(assetPoolFull ? { overflowReason: 'asset_pool_full' } : {}),
           }
+        } else {
+          if (prepared.rejected) {
+            return NextResponse.json({ error: prepared.rejected }, { status: 400 })
+          }
+          // ENG-2426: keep swap/pending assignment inside the face try so a bad reference shape
+          // surfaces as a face-library failure with a real reason, not a bare 500.
+          const holdsPortrait = prepared.references.some(ref => typeof ref.url === 'string' && ref.url.startsWith('asset://'))
+          submission.providerOptions = {
+            ...submission.providerOptions,
+            references: prepared.references,
+            facePortraitChecked: !deferPortraitUpload,
+            referenceFaceScans: registered.scans,
+            ...(prepared.pending && !deferPortraitUpload ? { byteplusLibraryPending: true } : {}),
+            ...(holdsPortrait ? { virtualPortraitRelease: 'pending' } : {}),
+          }
         }
       } catch (err) {
-        // ENG-2422 / ENG-2426: log the provider code/message so preview/staging logs show the real
-        // failure (stale group/asset, GetAsset errors, poll timeouts). Opaque 500 text stays for users.
+        // ENG-2422 / ENG-2426: log the real provider failure; return a short sanitized reason so
+        // automations can put it on last_run_note / the failed bell (preview logs are often 403).
         const detail = err instanceof Error
           ? {
             name: err.name,
@@ -1009,19 +1024,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
           }
           : err
         console.error('[ai-videos] face library lookup failed:', detail)
-        return NextResponse.json({ error: 'Could not check the face library. Try again.' }, { status: 500 })
-      }
-      if (prepared.rejected) {
-        return NextResponse.json({ error: prepared.rejected }, { status: 400 })
-      }
-      const holdsPortrait = prepared.references.some(ref => ref.url.startsWith('asset://'))
-      submission.providerOptions = {
-        ...submission.providerOptions,
-        references: prepared.references,
-        facePortraitChecked: !deferPortraitUpload,
-        referenceFaceScans: registered.scans,
-        ...(prepared.pending && !deferPortraitUpload ? { byteplusLibraryPending: true } : {}),
-        ...(holdsPortrait ? { virtualPortraitRelease: 'pending' } : {}),
+        return NextResponse.json({ error: faceLibraryFailureMessage(err) }, { status: 500 })
       }
     }
   }

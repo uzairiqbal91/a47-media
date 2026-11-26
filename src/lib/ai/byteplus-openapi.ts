@@ -147,14 +147,31 @@ export function decideScanSave(input: {
   return 'waiting'
 }
 
+const GROUP_LIST_PAGE_SIZE = 100
+const GROUP_LIST_MAX_PAGES = 20
+
+/**
+ * All AIGC asset groups for these credentials.
+ * ENG-2426: page through the list — a single PageSize:20 cut off live virtual-portrait
+ * groups on busy accounts, so ensureVirtualPortraitGroup thought they were missing and
+ * tried CreateAssetGroup (duplicate name) or rebound to the wrong id.
+ */
 export async function listAigcAssetGroups(credentials?: ArkCredentials): Promise<{ id: string; name: string }[]> {
-  const result = await callArk<{ Items?: { Id?: string; Name?: string }[] }>('ListAssetGroups', {
-    Filter: { GroupType: 'AIGC' },
-    PageNumber: 1,
-    PageSize: 20,
-    ProjectName: 'default',
-  }, credentials)
-  return (result?.Items ?? []).flatMap(item => (item.Id ? [{ id: item.Id, name: item.Name || '' }] : []))
+  const groups: { id: string; name: string }[] = []
+  for (let page = 1; page <= GROUP_LIST_MAX_PAGES; page += 1) {
+    const result = await callArk<{ Items?: { Id?: string; Name?: string }[] }>('ListAssetGroups', {
+      Filter: { GroupType: 'AIGC' },
+      PageNumber: page,
+      PageSize: GROUP_LIST_PAGE_SIZE,
+      ProjectName: 'default',
+    }, credentials)
+    const items = result?.Items ?? []
+    for (const item of items) {
+      if (item.Id) groups.push({ id: item.Id, name: item.Name || '' })
+    }
+    if (items.length < GROUP_LIST_PAGE_SIZE) break
+  }
+  return groups
 }
 
 export async function createAigcAssetGroup(name: string, credentials?: ArkCredentials): Promise<string> {

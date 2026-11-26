@@ -175,7 +175,16 @@ describe('executeStoryAutomation', () => {
       recentConcepts: [{ kind: 'hook', text: 'Old episode about a candle' }],
       avoid: undefined,
     }))
-    expect(saveImage).toHaveBeenCalled()
+    expect(saveImage).toHaveBeenCalledWith(
+      PUBLISHER,
+      'https://cdn.example/reed.png',
+      { stableKey: 'photo-1' },
+    )
+    expect(saveImage).toHaveBeenCalledWith(
+      PUBLISHER,
+      'https://cdn.example/mara.png',
+      { stableKey: 'photo-2' },
+    )
     expect(startVideo).toHaveBeenCalledTimes(1)
     const startArg = (startVideo.mock.calls[0] as unknown as [string, Record<string, unknown>])[1]
     expect(startArg.model).toBe('seedance-2-5')
