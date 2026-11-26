@@ -46,6 +46,8 @@ export type PlanStills = {
   round: number
   /** The product photo every still was made from (a library image id). */
   photoId: string
+  /** The plan_ad stills quote these were made for, so a repeated yes finds this plan instead of keeping another. */
+  quoteRef?: string
   items: PlanStill[]
 }
 
@@ -90,13 +92,14 @@ export function parsePlanStills(value: unknown): PlanStills | 'unreadable' | nul
   if (value === undefined || value === null) return null
   const stills = rec(value)
   if (!stills || !Array.isArray(stills.items) || stills.items.length === 0) return 'unreadable'
-  const { status, round, photoId } = stills
+  const { status, round, photoId, quoteRef } = stills
   if (typeof status !== 'string' || !STILLS_STATUSES.has(status)) return 'unreadable'
   if (typeof round !== 'number' || !Number.isInteger(round) || round < 1) return 'unreadable'
   if (typeof photoId !== 'string' || !UUID.test(photoId)) return 'unreadable'
   const items = stills.items.map(parseStill)
   if (items.some((item) => item === null)) return 'unreadable'
-  return { status: status as PlanStills['status'], round, photoId, items: items as PlanStill[] }
+  if (quoteRef !== undefined && (typeof quoteRef !== 'string' || !/^[0-9a-f]{16}$/.test(quoteRef))) return 'unreadable'
+  return { status: status as PlanStills['status'], round, photoId, ...(quoteRef ? { quoteRef } : {}), items: items as PlanStill[] }
 }
 
 /** Keeps one video plan. A failed write returns null: the plan is still returned, without a planId. */
@@ -193,6 +196,29 @@ export async function updatePlanStills(
     return false
   }
   return Array.isArray(data) && data.length === 1
+}
+
+/**
+ * ENG-2390: this person's plan kept for a plan_ad stills quote, or null (none yet, or not readable: plan_ad
+ * then makes the stills, whose retry keys replay without a second charge).
+ */
+export async function findPlanByStillsQuote(
+  service: SupabaseClient,
+  publisherId: string,
+  quoteRef: string,
+): Promise<{ id: string; stills: PlanStills } | null> {
+  if (!/^[0-9a-f]{16}$/.test(quoteRef)) return null
+  const { data, error } = await service
+    .from(TABLE)
+    .select('id, plan')
+    .eq('publisher_id', publisherId)
+    .eq('plan->stills->>quoteRef', quoteRef)
+    .order('created_at', { ascending: true })
+    .limit(1)
+  if (error || !Array.isArray(data) || data.length === 0) return null
+  const row = data[0] as { id: string; plan: unknown }
+  const stills = parsePlanStills(rec(row.plan)?.stills)
+  return stills && stills !== 'unreadable' ? { id: row.id, stills } : null
 }
 
 /** The plan's stored row, as Ad review reads it (`{ brief, plan, prompts }`), or null. */

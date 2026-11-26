@@ -7,7 +7,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { POST } from '@/app/api/mcp/route'
 import { REEL_MODE_STAFF_ONLY } from '@/lib/mcp/reel-mode'
-import { STILL_HOLD_CENTS, STILLS_REEL_ONLY } from '@/lib/mcp/plan-stills'
+import { STILL_HOLD_CENTS, STILLS_NEED_BRAND, STILLS_REEL_ONLY } from '@/lib/mcp/plan-stills'
 import { startImage } from '@/lib/mcp/start-media'
 import { MCP_TOOL_ROLE_REFUSAL_SUFFIX } from '@/lib/mcp/tool-access'
 import { createServiceClient } from '@/lib/supabase/server'
@@ -18,6 +18,20 @@ vi.mock('@/lib/mcp/plan-ad-music', () => ({ loadPlanAdBrandMusic: vi.fn(async ()
 vi.mock('@/lib/mcp/start-media', async (original) => ({
   ...(await original<typeof import('@/lib/mcp/start-media')>()),
   startImage: vi.fn(),
+}))
+// The brand's own reads: no lessons, no voice rules, captions on.
+vi.mock('@/lib/mcp/plan-ad-lessons', () => ({ planWithAdLessons: vi.fn(async (_s: unknown, _p: unknown, plan: unknown) => plan) }))
+vi.mock('@/lib/mcp/make-ad', async (original) => ({
+  ...(await original<typeof import('@/lib/mcp/make-ad')>()),
+  loadAdVoiceLook: vi.fn(async () => null),
+}))
+vi.mock('@/lib/ads/reel-brand-rules', async (original) => ({
+  ...(await original<typeof import('@/lib/ads/reel-brand-rules')>()),
+  loadReelNoOnScreenText: vi.fn(async () => false),
+}))
+vi.mock('@/lib/workspace/guest-own-account', async (original) => ({
+  ...(await original<typeof import('@/lib/workspace/guest-own-account')>()),
+  checkGuestWorkspace: vi.fn(async () => 'clear'),
 }))
 // The brand's product photo, as plan_ad finds it for a brand that made a make_ad ad.
 vi.mock('@/lib/mcp/brand-product-photo', async (original) => {
@@ -34,6 +48,9 @@ vi.mock('@/lib/mcp/brand-product-photo', async (original) => {
 const RAW_KEY = 'personal-key-personal-key-personal'
 const PLAN_ID = '77777777-7777-4777-8777-777777777777'
 const inserts: unknown[] = []
+const WORKSPACE = '88888888-8888-4888-8888-888888888888'
+/** A plan already kept for the stills quote (the lookup's answer), or none. */
+let keptRows: unknown[] = []
 
 function installClient(options: { staff?: boolean } = {}) {
   vi.mocked(createServiceClient).mockImplementation(async () => ({
@@ -42,7 +59,7 @@ function installClient(options: { staff?: boolean } = {}) {
       if (name === 'api_keys') return makeChain({ data: { publisher_id: PUBLISHER_ID, scopes: ['media:read', 'media:write'], revoked_at: null }, error: null })
       if (name === 'external_workspace_allowlist_block') return makeChain({ data: null, error: null })
       if (name === 'ad_plans') {
-        const chain = makeChain({ data: { id: PLAN_ID }, error: null })
+        const chain = makeChain({ data: keptRows, error: null })
         chain.insert = vi.fn((row: unknown) => {
           inserts.push(row)
           return chain
@@ -76,12 +93,13 @@ async function toolResult(res: Response) {
   return { isError: payload.result?.isError === true, text: payload.result?.content?.[0]?.text ?? '' }
 }
 
-const REEL = { mode: 'reel', template: 'texture', product: 'Glow Serum', goal: 'awareness', enhance: false, stills: true }
+const REEL = { mode: 'reel', template: 'texture', product: 'Glow Serum', goal: 'awareness', enhance: false, stills: true, workspaceId: WORKSPACE }
 
 describe('MCP plan_ad stills (ENG-2390)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     inserts.length = 0
+    keptRows = []
     let n = 0
     vi.mocked(startImage).mockImplementation(async () => {
       n += 1
@@ -119,6 +137,28 @@ describe('MCP plan_ad stills (ENG-2390)', () => {
     // The stills fields are the call's, not the brief's.
     expect(kept.brief).not.toHaveProperty('stills')
     expect(kept.brief).not.toHaveProperty('confirmedStillsCents')
+  })
+
+  it('a repeated yes returns the plan already kept, and makes and keeps nothing again', async () => {
+    installClient({ staff: true })
+    const quote = JSON.parse((await toolResult(await call('plan_ad', REEL))).text).stills
+    keptRows = [{
+      id: PLAN_ID,
+      plan: { stills: { status: 'approved', round: 2, photoId: '66666666-6666-4666-8666-666666666666', quoteRef: quote.stillsQuoteRef, items: [{ shot: 1, startSec: 0, endSec: 2, prompt: 'p', imageId: 'aaaaaaaa-aaaa-4aaa-8aaa-000000000001', status: 'made' }] } },
+    }]
+    const body = JSON.parse((await toolResult(await call('plan_ad', { ...REEL, stillsQuoteRef: quote.stillsQuoteRef, confirmedStillsCents: quote.usageCents }))).text)
+    expect(body.planId).toBe(PLAN_ID)
+    expect(body.stills).toMatchObject({ status: 'approved', round: 2 })
+    expect(body.stills.note).toContain('No new charge.')
+    expect(startImage).not.toHaveBeenCalled()
+    expect(inserts).toEqual([])
+  })
+
+  it('stills need a brand', async () => {
+    installClient({ staff: true })
+    const { workspaceId: _ws, ...noBrand } = REEL
+    const result = await toolResult(await call('plan_ad', noBrand))
+    expect(result).toEqual({ isError: true, text: STILLS_NEED_BRAND })
   })
 
   it('a yes for another quote makes nothing and quotes again', async () => {

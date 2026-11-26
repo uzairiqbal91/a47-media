@@ -22,7 +22,10 @@ import {
   stillsForStart,
   STILLS_AT_ONCE,
   STILLS_FRAMES_ONLY,
+  STILLS_FRAMES_STEER,
+  STILLS_NEED_BRAND,
   STILLS_NEED_PHOTO,
+  STILLS_OWN_IMAGES,
   STILLS_NEXT_WAVE_BEFORE_MS,
   STILLS_NOT_APPROVED,
   STILLS_REEL_ONLY,
@@ -36,6 +39,7 @@ vi.mock('@/lib/mcp/start-media', () => ({ startImage: vi.fn(), startVideo: vi.fn
 const USER = '11111111-1111-4111-8111-111111111111'
 const PHOTO = '22222222-2222-4222-8222-222222222222'
 const PLAN = '33333333-3333-4333-8333-333333333333'
+const BRAND = '44444444-4444-4444-8444-444444444444'
 const service = {} as SupabaseClient
 const imageId = (shot: number) => `aaaaaaaa-aaaa-4aaa-8aaa-00000000000${shot}`
 
@@ -106,14 +110,16 @@ describe('still prompts from a Reel plan', () => {
 describe('plan_ad stills quote', () => {
   it('needs a Reel and the brand\'s product photo, and quotes Flare\'s hold per still', () => {
     const plan = reelPlan()
-    expect(preparePlanStills(USER, plan, { mode: 'reel' })).toEqual({ ok: false, text: STILLS_NEED_PHOTO })
-    expect(preparePlanStills(USER, plan, { productPhotoId: PHOTO })).toEqual({ ok: false, text: STILLS_REEL_ONLY })
-    const ready = preparePlanStills(USER, plan, { mode: 'reel', productPhotoId: PHOTO })
+    expect(preparePlanStills(USER, plan, { mode: 'reel' })).toEqual({ ok: false, text: STILLS_NEED_BRAND })
+    expect(preparePlanStills(USER, plan, { mode: 'reel' }, BRAND)).toEqual({ ok: false, text: STILLS_NEED_PHOTO })
+    expect(preparePlanStills(USER, plan, { mode: 'reel', productPhotoId: PHOTO }, BRAND, { personImage: true })).toEqual({ ok: false, text: STILLS_OWN_IMAGES })
+    expect(preparePlanStills(USER, plan, { productPhotoId: PHOTO }, BRAND)).toEqual({ ok: false, text: STILLS_REEL_ONLY })
+    const ready = preparePlanStills(USER, plan, { mode: 'reel', productPhotoId: PHOTO }, BRAND)
     if (!ready.ok) throw new Error(ready.text)
     expect(ready.prepared.quote).toMatchObject({ count: 4, holdCents: 4 * STILL_HOLD_CENTS })
     expect(STILL_HOLD_CENTS).toBe(27)
     // The same plan always gives the same reference, so a repeated yes matches.
-    const again = preparePlanStills(USER, plan, { mode: 'reel', productPhotoId: PHOTO })
+    const again = preparePlanStills(USER, plan, { mode: 'reel', productPhotoId: PHOTO }, BRAND)
     expect(again.ok && again.prepared.quote.ref).toBe(ready.prepared.quote.ref)
     expect(planStillsConfirmed(ready.prepared, { stillsQuoteRef: ready.prepared.quote.ref, confirmedStillsCents: 108 })).toBe(true)
     expect(planStillsConfirmed(ready.prepared, { stillsQuoteRef: ready.prepared.quote.ref, confirmedStillsCents: 100 })).toBe(false)
@@ -128,7 +134,7 @@ describe('plan_ad stills quote', () => {
 describe('making stills', () => {
   it('makes each still through start_image: Flare, 9:16, medium, from the product photo, with its own retry key', async () => {
     const start = vi.fn(async (_publisher: string, input: unknown) => madeImage(imageId(Number(String((input as { idempotencyKey: string }).idempotencyKey).slice(-1)))))
-    const ready = preparePlanStills(USER, reelPlan(), { mode: 'reel', productPhotoId: PHOTO })
+    const ready = preparePlanStills(USER, reelPlan(), { mode: 'reel', productPhotoId: PHOTO }, BRAND)
     if (!ready.ok) throw new Error(ready.text)
     const made = await makePlanStills(USER, ready.prepared, { start })
     expect(start).toHaveBeenCalledTimes(4)
@@ -140,7 +146,8 @@ describe('making stills', () => {
       references: [{ id: PHOTO }],
       idempotencyKey: `reel-still-${ready.prepared.quote.ref}-1`,
     })
-    expect(made.stills).toMatchObject({ status: 'waiting', round: 1, photoId: PHOTO })
+    expect(made.stills).toMatchObject({ status: 'waiting', round: 1, photoId: PHOTO, quoteRef: ready.prepared.quote.ref })
+    expect(made.busy).toBe(false)
     expect(made.stills.items.map((still) => [still.shot, still.imageId, still.status])).toEqual([1, 2, 3, 4].map((shot) => [shot, imageId(shot), 'made']))
     expect(made.problems).toEqual([])
   })
@@ -156,6 +163,22 @@ describe('making stills', () => {
       'Shot 1: The still failed and its usage comes back.',
       'Shot 2: You already have 4 images being generated.',
     ])
+  })
+
+  it('a still an earlier call is still making is busy, not unmade: it was charged there, and nothing is charged here', async () => {
+    const start = vi.fn(async () => ({ text: 'This image is already starting.', error: true }))
+    const made = await makeStills(USER, PHOTO, [{ shot: 1, startSec: 0, endSec: 1, prompt: 'p' }], () => 'k-1', { start })
+    expect(made.busy).toBe(true)
+    expect(made.stills[0]).toMatchObject({ status: 'processing', imageId: null })
+    expect(made.problems).toEqual([])
+  })
+
+  it('counts the second-wave cut-off from the request\'s own start', async () => {
+    const shots = [1, 2, 3, 4, 5].map((shot) => ({ shot, startSec: 0, endSec: 1, prompt: `p${shot}` }))
+    const start = vi.fn(async () => madeImage(imageId(1)))
+    const made = await makeStills(USER, PHOTO, shots, (shot) => `k-${shot}`, { start, now: () => 60_000, startedAt: 60_000 - STILLS_NEXT_WAVE_BEFORE_MS - 1 })
+    expect(start).toHaveBeenCalledTimes(STILLS_AT_ONCE)
+    expect(made.stills[4].status).toBe('not_made')
   })
 
   it(`makes ${STILLS_AT_ONCE} at a time, and leaves the rest unmade and unpaid when the first wave ran long`, async () => {
@@ -205,7 +228,19 @@ describe('start_video and a stills plan', () => {
 
   it('steers the video with the notes from a redo', () => {
     const noted = stills({ status: 'approved', items: stills().items.map((still) => (still.shot === 3 ? { ...still, note: 'Bigger bottle' } : still)) })
-    expect(framesPrompt('p', noted)).toContain('As approved: Shot 3 (3-4s): Bigger bottle')
+    expect(framesPrompt('p', noted)).toContain('Change from the plan: Shot 3 (3-4s): Bigger bottle')
+    expect(framesPrompt('p', noted)).toContain('each shot follows the timeline above')
+  })
+
+  it('never takes the prompt past the model\'s limit: notes go first, then the steer', () => {
+    const noted = stills({ status: 'approved', items: stills().items.map((still) => ({ ...still, note: 'n'.repeat(200) })) })
+    const prompt = 'p'.repeat(4600)
+    const out = framesPrompt(prompt, noted, 5000)
+    expect(out.length).toBeLessThanOrEqual(5000)
+    expect(out).toContain(STILLS_FRAMES_STEER)
+    expect(framesPrompt('p'.repeat(4950), noted, 5000)).toBe('p'.repeat(4950))
+    const approved = stillsForStart(saved(noted), { prompt, model: 'seedance-2-5' })
+    expect(approved.kind === 'render' && approved.video.prompt.length).toBeLessThanOrEqual(5000)
   })
 
   it('start_video refuses an unapproved plan before any quote or charge, and starts an approved one from its stills', async () => {
@@ -267,10 +302,29 @@ describe('review_stills', () => {
     const unread = run(stills(), { planId: PLAN, action: 'approve' }, { sizeOf: vi.fn(async () => null) })
     expect((await unread.result).text).toContain('could not be read just now')
 
+    // Only still 1 goes into the video, so a failed later still is named and does not block.
     const failed = run(stills(), { planId: PLAN, action: 'approve' }, {
       readImages: vi.fn(async (ids: string[]) => ids.map((id, index) => ({ id, status: index === 1 ? 'failed' : 'completed', deleted_at: null, storage_path: 'x' }))),
     })
-    expect((await failed.result).text).toContain('Shot 2: the still failed. Redo it.')
+    const passed = await failed.result
+    expect(passed.error).toBeUndefined()
+    expect(passed.text).toContain('Shot 2: the still failed, so the video follows its words alone.')
+    const firstFailed = run(stills(), { planId: PLAN, action: 'approve' }, {
+      readImages: vi.fn(async (ids: string[]) => ids.map((id, index) => ({ id, status: index === 0 ? 'failed' : 'completed', deleted_at: null, storage_path: 'x' }))),
+    })
+    expect((await firstFailed.result).text).toContain("Shot 1: the still failed. It is the video's first and last frame, so redo it.")
+    const stillMaking = run(stills(), { planId: PLAN, action: 'approve' }, {
+      readImages: vi.fn(async (ids: string[]) => ids.map((id, index) => ({ id, status: index === 2 ? 'processing' : 'completed', deleted_at: null, storage_path: 'x' }))),
+    })
+    expect((await stillMaking.result).text).toContain('Shot 3: still being made.')
+  })
+
+  it('an approved record shows its checked stills as made', async () => {
+    const processing = stills({ items: stills().items.map((still) => ({ ...still, status: 'processing' as const })) })
+    const ok = run(processing, { planId: PLAN, action: 'approve' })
+    await ok.result
+    const written = (ok.update.mock.calls[0] as unknown[])[4] as PlanStills
+    expect(written.items.map((still) => still.status)).toEqual(['made', 'made', 'made', 'made'])
   })
 
   it('stops a plan for good: only the stills were charged', async () => {
@@ -294,12 +348,31 @@ describe('review_stills', () => {
     const done = await yes.result
     expect(done.error).toBeUndefined()
     expect(yes.deps.start).toHaveBeenCalledTimes(2)
-    const firstCall = yes.deps.start.mock.calls[0][1] as { prompt: string; idempotencyKey: string }
+    const firstCall = (yes.deps.start as ReturnType<typeof vi.fn>).mock.calls[0][1] as { prompt: string; idempotencyKey: string }
     expect(firstCall.prompt).toBe('still 1 Change from the last try: Bigger bottle')
     expect(firstCall.idempotencyKey).toBe(`reel-still-${ref}-1`)
     const next = (yes.update.mock.calls[0] as unknown[])[4] as PlanStills
     expect(next.round).toBe(2)
     expect(next.items.map((still) => still.note ?? null)).toEqual(['Bigger bottle', null, 'Bigger bottle', null])
+  })
+
+  it('a redo with no new note keeps each still\'s last note, and a busy redo saves nothing', async () => {
+    const noted = stills({ items: stills().items.map((still) => (still.shot === 2 ? { ...still, prompt: 'still 2 Change from the last try: brighter', note: 'brighter' } : still)) })
+    const quote = await run(noted, { planId: PLAN, action: 'redo', shots: [2] }).result
+    const ref = /stillsQuoteRef: ([0-9a-f]{16})/.exec(quote.text)?.[1]
+    const yes = run(noted, { planId: PLAN, action: 'redo', shots: [2], stillsQuoteRef: ref, confirmedUsageCents: STILL_HOLD_CENTS })
+    await yes.result
+    const next = (yes.update.mock.calls[0] as unknown[])[4] as PlanStills
+    expect(next.items[1]).toMatchObject({ note: 'brighter', prompt: 'still 2 Change from the last try: brighter' })
+
+    const quoteOne = await run(stills(), { planId: PLAN, action: 'redo', shots: [1] }).result
+    const refOne = /stillsQuoteRef: ([0-9a-f]{16})/.exec(quoteOne.text)?.[1]
+    const busyYes = run(stills(), { planId: PLAN, action: 'redo', shots: [1], stillsQuoteRef: refOne, confirmedUsageCents: STILL_HOLD_CENTS }, {
+      start: vi.fn(async () => ({ text: 'This image is already starting.', error: true })),
+    })
+    const busyResult = await busyYes.result
+    expect(busyResult.text).toContain('still being made by an earlier call')
+    expect(busyYes.update).not.toHaveBeenCalled()
   })
 
   it('a wrong yes on a redo gets a fresh quote and no charge; an unknown shot is refused', async () => {

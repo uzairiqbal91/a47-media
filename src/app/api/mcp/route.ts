@@ -98,12 +98,13 @@ import { brandsOpenToCustomers } from '@/lib/workspace/brand-launch'
 import { pickBrandWhenNoneNamed } from '@/lib/mcp/pick-brand'
 import { AD_SHOTS_MAX, cleanAdMusic, listAdLibrary, planAd, type AdBrief } from '@/lib/ads/plan-ad'
 import { loadReelNoOnScreenText, withBrandReelRules } from '@/lib/ads/reel-brand-rules'
-import { saveAdPlan } from '@/lib/ads/saved-ad-plan'
+import { findPlanByStillsQuote, saveAdPlan } from '@/lib/ads/saved-ad-plan'
 import {
   makePlanStills,
   planStillsConfirmed,
   planStillsMadeView,
   planStillsQuoteView,
+  planStillsReplayView,
   preparePlanStills,
   REVIEW_STILL_ACTIONS,
   reviewStills,
@@ -325,6 +326,7 @@ const handler = createMcpHandler(
         annotations: { readOnlyHint: false },
       },
       async ({ enhance = true, confirmedUsageCents, quoteId, workspaceId: namedWorkspaceId, stills: wantStills = false, stillsQuoteRef, confirmedStillsCents, ...input }, ctx) => {
+        const began = Date.now()
         const actor = actorFromAuth(ctx.http?.authInfo)
         if (!actor) return serverError()
         const { publisherId } = actor
@@ -407,7 +409,9 @@ const handler = createMcpHandler(
           })
           : plan
         // ENG-2390: stills first. Refused before any quote when the plan has no product photo or readable shots.
-        const stillsPlan = wantStills ? preparePlanStills(publisherId, video, brief) : null
+        const stillsPlan = wantStills
+          ? preparePlanStills(publisherId, video, brief, workspaceId, { personImage: input.personImage, productImage: input.productImage })
+          : null
         if (stillsPlan && !stillsPlan.ok) return { isError: true as const, content: [{ type: 'text' as const, text: stillsPlan.text }] }
         const stillsAsk = { stillsQuoteRef, confirmedStillsCents }
         const prepared = stillsPlan?.ok ? stillsPlan.prepared : null
@@ -415,7 +419,12 @@ const handler = createMcpHandler(
         // ENG-2390: a stills plan is kept only once its stills are made, waiting for approval.
         const keep = async (enhancedPrompt: string | null) => {
           if (prepared && !planStillsConfirmed(prepared, stillsAsk)) return { stills: planStillsQuoteView(prepared, stillsAsk) }
-          const made = prepared ? await makePlanStills(publisherId, prepared) : null
+          // A yes already kept returns that plan as it stands; nothing is made or kept again.
+          const kept = prepared ? await findPlanByStillsQuote(await createServiceClient(), publisherId, prepared.quote.ref).catch(() => null) : null
+          if (kept) return { planId: kept.id, stills: planStillsReplayView(kept.stills) }
+          const made = prepared ? await makePlanStills(publisherId, prepared, { startedAt: began }) : null
+          // Stills still being made by an earlier call under the same keys: no plan yet, so a retry keeps one.
+          if (made?.busy) return { stills: planStillsMadeView(made, false) }
           const planId = await saveAdPlan(await createServiceClient(), {
             publisherId,
             workspaceId: workspaceId ?? null,

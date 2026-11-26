@@ -12,7 +12,8 @@ import { createHash } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import sharp from 'sharp'
 import { imageCreditsPerImage, STORAGE_BUCKET } from '@/lib/ai/ai-image-models'
-import type { AdPlan } from '@/lib/ads/plan-ad'
+import { AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
+import { AD_VIDEO_MODEL, type AdPlan } from '@/lib/ads/plan-ad'
 import {
   loadAdPlan,
   PLAN_NOT_FOUND,
@@ -35,12 +36,16 @@ export const STILL_HOLD_CENTS = imageCreditsPerImage(STILL_MODEL, STILL_QUALITY)
 export const STILL_TYPICAL_CENTS = usageCents(FLARE_TYPICAL_COST_USD)
 /** The image route lets a person have 4 pictures in progress at once. */
 export const STILLS_AT_ONCE = 4
-/** A second wave starts only this soon after the first, so the call ends inside the route's 300 s. */
+/** A second wave starts only this soon after the request began, so the call ends inside the route's 300 s. */
 export const STILLS_NEXT_WAVE_BEFORE_MS = 90_000
 const NINE_BY_SIXTEEN = 9 / 16
 const SHAPE_TOLERANCE = 0.01
 
 export const STILLS_REEL_ONLY = 'stills are for a Reel only (mode reel). Leave stills out to plan an ad. Nothing was planned or charged.'
+export const STILLS_NEED_BRAND =
+  'Stills are made from a brand\'s saved product photo, so pass that brand\'s workspaceId. Nothing was quoted or charged.'
+export const STILLS_OWN_IMAGES =
+  'Stills are made from the brand\'s saved product photo, so leave personImage and productImage out when stills is on. Nothing was quoted or charged.'
 export const STILLS_NEED_PHOTO =
   'Stills need this brand\'s product photo, and it has none saved yet, so nothing was quoted or charged. Run make_ad with its product link once, or plan without stills.'
 export const STILLS_UNREADABLE_PLAN =
@@ -53,6 +58,8 @@ export const STILLS_UNREADABLE =
   'This plan\'s stills could not be read, so nothing was started or charged. Run plan_ad again with stills.'
 export const STILLS_FRAMES_ONLY =
   'This plan renders from its approved stills, so leave out references, photo, photoToken and referenceChoice (or pass the references review_stills gave). Nothing was started or charged.'
+export const STILLS_STILL_STARTING =
+  'Some of these stills are still being made by an earlier call, so this plan was not kept yet. Nothing new was charged. Call again with the same arguments in a minute: the stills come back with no new charge.'
 export const STILLS_RENDER_LINE =
   'Stills: the video opens on still 1 and ends on still 1 again, and the stills in between steer it through the words.'
 
@@ -145,18 +152,26 @@ export function stillsQuoteLine(quote: StillsQuote, again: string): string {
 
 type StartImage = typeof startImage
 
-/** How one start_image reply lands on a still. A start that was refused made nothing and charged nothing. */
-function stillFrom(shot: StillShot, reply: MediaLinkResult, note: string | undefined): { still: PlanStill; problem: string | null } {
+/** The image route's answer while the same retry key is still being made by an earlier call (409). */
+const ALREADY_STARTING = /already starting/i
+
+/**
+ * How one start_image reply lands on a still. A start that was refused made nothing and charged nothing.
+ * One still being made under the same key by an earlier call is `busy`: it was charged there, not here.
+ */
+function stillFrom(shot: StillShot, reply: MediaLinkResult, note: string | undefined): { still: PlanStill; problem: string | null; busy: boolean } {
   const id = reply.item?.id ?? null
   const base = { shot: shot.shot, startSec: shot.startSec, endSec: shot.endSec, prompt: shot.prompt, ...(note ? { note } : {}) }
-  if (!id) return { still: { ...base, imageId: null, status: 'not_made' }, problem: reply.text.split('\n')[0] ?? null }
+  if (!id && ALREADY_STARTING.test(reply.text)) return { still: { ...base, imageId: null, status: 'processing' }, problem: null, busy: true }
+  if (!id) return { still: { ...base, imageId: null, status: 'not_made' }, problem: reply.text.split('\n')[0] ?? null, busy: false }
   const status = reply.item?.status === 'completed' ? 'made' : reply.item?.status === 'failed' ? 'failed' : 'processing'
-  return { still: { ...base, imageId: id, status }, problem: status === 'failed' ? 'The still failed and its usage comes back.' : null }
+  return { still: { ...base, imageId: id, status }, problem: status === 'failed' ? 'The still failed and its usage comes back.' : null, busy: false }
 }
 
 /**
  * Makes the stills through start_image, up to {@link STILLS_AT_ONCE} at a time. A second wave starts only
- * when the first ended within {@link STILLS_NEXT_WAVE_BEFORE_MS}; the rest stay `not_made`, uncharged.
+ * within {@link STILLS_NEXT_WAVE_BEFORE_MS} of `startedAt` (the request's own start, so the planning and
+ * Enhance count too); the rest stay `not_made`, uncharged.
  * Each still has its own retry key, so a repeated yes replays it and never charges twice.
  */
 export async function makeStills(
@@ -164,13 +179,14 @@ export async function makeStills(
   photoId: string,
   shots: readonly StillShot[],
   keyFor: (shot: number) => string,
-  deps: { start?: StartImage; now?: () => number; notes?: ReadonlyMap<number, string> } = {},
-): Promise<{ stills: PlanStill[]; problems: string[] }> {
+  deps: { start?: StartImage; now?: () => number; startedAt?: number; notes?: ReadonlyMap<number, string> } = {},
+): Promise<{ stills: PlanStill[]; problems: string[]; busy: boolean }> {
   const start = deps.start ?? startImage
   const now = deps.now ?? Date.now
-  const began = now()
+  const began = deps.startedAt ?? now()
   const stills: PlanStill[] = []
   const problems: string[] = []
+  let busy = false
   for (let index = 0; index < shots.length; index += STILLS_AT_ONCE) {
     const wave = shots.slice(index, index + STILLS_AT_ONCE)
     if (index > 0 && now() - began > STILLS_NEXT_WAVE_BEFORE_MS) {
@@ -198,12 +214,13 @@ export async function makeStills(
       }
     }))
     wave.forEach((shot, at) => {
-      const { still, problem } = stillFrom(shot, replies[at], deps.notes?.get(shot.shot))
-      stills.push(still)
-      if (problem) problems.push(`Shot ${shot.shot}: ${problem}`)
+      const landed = stillFrom(shot, replies[at], deps.notes?.get(shot.shot))
+      stills.push(landed.still)
+      busy ||= landed.busy
+      if (landed.problem) problems.push(`Shot ${shot.shot}: ${landed.problem}`)
     })
   }
-  return { stills, problems }
+  return { stills, problems, busy }
 }
 
 /** The stills as the person sees them: shot, time, status and the library id to show it with. */
@@ -236,18 +253,28 @@ function sameFrames(given: McpVideoStartInput['references'], frames: McpVideoSta
   return key(given) === key(frames)
 }
 
-/** The video prompt with its @Image 1 product reference pointed at the opening still, and the stills' steer. */
-export function framesPrompt(prompt: string, stills: PlanStills): string {
+export const STILLS_FRAMES_STEER =
+  'The video opens on the first-frame picture and ends on that same picture, so the end runs straight back into the start. In between, each shot follows the timeline above.'
+
+/**
+ * The video prompt with its @Image 1 product reference pointed at the opening still, the frames' steer and
+ * the redo notes (only still 1 is sent; the others steer through these words). What is added never takes the
+ * prompt past `maxChars`: notes go first, then the steer.
+ */
+export function framesPrompt(prompt: string, stills: PlanStills, maxChars = Number.POSITIVE_INFINITY): string {
   const pointed = prompt
     .replace(/ ?Uses @Image 1\./g, '')
     .replace(/@Image 1 \(([^)]*)\) supplies the product\./g, 'The product ($1) is the one in the first frame.')
     .replace(/@Image 1/g, 'the first frame')
   const notes = stills.items.filter((still) => still.note).map((still) => `Shot ${still.shot} (${still.startSec}-${still.endSec}s): ${still.note}`)
-  return [
-    pointed,
-    'The video opens on the first-frame picture and ends on that same picture, so the end runs straight back into the start. In between, each shot looks like its approved still, as the timeline above describes.',
-    notes.length ? `As approved: ${notes.join(' ')}` : '',
-  ].filter(Boolean).join(' ')
+  const build = (kept: string[], steer: boolean) => [pointed, steer ? STILLS_FRAMES_STEER : '', kept.length ? `Change from the plan: ${kept.join(' ')}` : '']
+    .filter(Boolean).join(' ')
+  for (let count = notes.length; count >= 0; count -= 1) {
+    const text = build(notes.slice(0, count), true)
+    if (text.length <= maxChars) return text
+  }
+  const bare = build([], false)
+  return bare.length <= maxChars ? bare : pointed
 }
 
 export type StillsStart =
@@ -271,7 +298,9 @@ export function stillsForStart(saved: SavedAdPlan, video: McpVideoStartInput): S
   if (attached || ((video.references?.length ?? 0) > 0 && !sameFrames(video.references, frames))) {
     return { kind: 'refuse', text: STILLS_FRAMES_ONLY }
   }
-  return { kind: 'render', video: { ...video, prompt: framesPrompt(video.prompt, stills), references: frames } }
+  const model = (video.model?.trim() || AD_VIDEO_MODEL) as keyof typeof AI_VIDEO_MODELS
+  const maxChars = AI_VIDEO_MODELS[model]?.maxPromptChars ?? Number.POSITIVE_INFINITY
+  return { kind: 'render', video: { ...video, prompt: framesPrompt(video.prompt, stills, maxChars), references: frames } }
 }
 
 // ── plan_ad ──────────────────────────────────────────────────────────────
@@ -282,9 +311,13 @@ export type PreparedPlanStills = { shots: StillShot[]; photoId: string; quote: S
 export function preparePlanStills(
   publisherId: string,
   plan: AdPlan,
-  brief: { mode?: string; productPhotoId?: string },
+  brief: { mode?: string; productPhotoId?: string; personImage?: boolean; productImage?: boolean },
+  workspaceId?: string,
+  asked: { personImage?: boolean; productImage?: boolean } = {},
 ): { ok: true; prepared: PreparedPlanStills } | { ok: false; text: string } {
   if (brief.mode !== 'reel' || plan.mode !== 'reel') return { ok: false, text: STILLS_REEL_ONLY }
+  if (asked.personImage || asked.productImage) return { ok: false, text: STILLS_OWN_IMAGES }
+  if (!workspaceId) return { ok: false, text: STILLS_NEED_BRAND }
   if (!brief.productPhotoId) return { ok: false, text: STILLS_NEED_PHOTO }
   const shots = stillShotsFromPlan(plan)
   if (!shots) return { ok: false, text: STILLS_UNREADABLE_PLAN }
@@ -312,21 +345,30 @@ export function planStillsQuoteView(prepared: PreparedPlanStills, ask: { confirm
 export async function makePlanStills(
   publisherId: string,
   prepared: PreparedPlanStills,
-  deps: { start?: StartImage; now?: () => number } = {},
-): Promise<{ stills: PlanStills; problems: string[] }> {
+  deps: { start?: StartImage; now?: () => number; startedAt?: number } = {},
+): Promise<{ stills: PlanStills; problems: string[]; busy: boolean }> {
   const made = await makeStills(publisherId, prepared.photoId, prepared.shots, (shot) => `reel-still-${prepared.quote.ref}-${shot}`, deps)
-  return { stills: { status: 'waiting', round: 1, photoId: prepared.photoId, items: made.stills }, problems: made.problems }
+  return {
+    stills: { status: 'waiting', round: 1, photoId: prepared.photoId, quoteRef: prepared.quote.ref, items: made.stills },
+    problems: made.problems,
+    busy: made.busy,
+  }
 }
 
 export const PLAN_STILLS_NOT_KEPT =
   'The stills were made, but the plan could not be kept just now, so they cannot be approved yet. Call plan_ad again with the same arguments: the stills come back with no new charge.'
 
-export function planStillsMadeView(made: { stills: PlanStills; problems: string[] }, kept: boolean): Record<string, unknown> {
+export function planStillsMadeView(made: { stills: PlanStills; problems: string[]; busy?: boolean }, kept: boolean): Record<string, unknown> {
   return {
     ...stillsSummary(made.stills),
     ...(made.problems.length ? { problems: made.problems } : {}),
-    note: kept ? STILLS_SHOW_LINE : PLAN_STILLS_NOT_KEPT,
+    note: made.busy ? STILLS_STILL_STARTING : kept ? STILLS_SHOW_LINE : PLAN_STILLS_NOT_KEPT,
   }
+}
+
+/** A yes already kept: the same quote's plan comes back as it now stands, and nothing is made again. */
+export function planStillsReplayView(stills: PlanStills): Record<string, unknown> {
+  return { ...stillsSummary(stills), note: `${stills.status === 'waiting' ? STILLS_SHOW_LINE : stills.status === 'approved' ? 'These stills are already approved.' : STILLS_STOPPED} No new charge.` }
 }
 
 // ── review_stills ──────────────────────────────────────────────────────────
@@ -389,25 +431,39 @@ function isNineBySixteen(size: { width: number; height: number }): boolean {
   return Math.abs(size.width / size.height - NINE_BY_SIXTEEN) <= SHAPE_TOLERANCE
 }
 
-/** Why each still cannot be approved yet, or an empty list. Fails closed: a still that cannot be read is not ready. */
-async function notReady(stills: PlanStills, deps: Required<Pick<ReviewStillsDeps, 'readImages' | 'sizeOf'>>): Promise<string[] | null> {
+type StillCheck = { blocking: string[]; notes: string[]; made: Set<number> }
+
+/**
+ * What stands in the way of approving. Still 1 is the video's first and last frame, so it must be made,
+ * kept and 9:16 (fails closed: a still 1 that cannot be read is not ready). The other stills only steer
+ * through the words: one still being made blocks (the person has not seen it), a missing or failed one
+ * is named and does not block.
+ */
+async function checkStills(stills: PlanStills, deps: Required<Pick<ReviewStillsDeps, 'readImages' | 'sizeOf'>>): Promise<StillCheck | null> {
   const ids = stills.items.flatMap((still) => (still.imageId ? [still.imageId] : []))
   const rows = ids.length ? await deps.readImages(ids) : []
   if (!rows) return null
   const byId = new Map(rows.map((row) => [row.id.toLowerCase(), row]))
-  const problems: string[] = []
-  for (const still of stills.items) {
+  const check: StillCheck = { blocking: [], notes: [], made: new Set() }
+  for (const [index, still] of stills.items.entries()) {
+    const first = index === 0
     const row = still.imageId ? byId.get(still.imageId.toLowerCase()) : undefined
-    if (!row || row.deleted_at) problems.push(`Shot ${still.shot}: there is no still. Redo it.`)
-    else if (row.status === 'processing' || row.status === 'pending') problems.push(`Shot ${still.shot}: still being made. Try again in a minute.`)
-    else if (row.status !== 'completed') problems.push(`Shot ${still.shot}: the still failed. Redo it.`)
-    else {
+    const gone = !row || row.deleted_at ? 'there is no still' : row.status === 'completed' || row.status === 'processing' || row.status === 'pending' ? null : 'the still failed'
+    if (row && !row.deleted_at && (row.status === 'processing' || row.status === 'pending')) {
+      check.blocking.push(`Shot ${still.shot}: still being made. Try again in a minute.`)
+    } else if (gone) {
+      if (first) check.blocking.push(`Shot ${still.shot}: ${gone}. It is the video's first and last frame, so redo it.`)
+      else check.notes.push(`Shot ${still.shot}: ${gone}, so the video follows its words alone.`)
+    } else if (first && row) {
       const size = await deps.sizeOf(row)
-      if (!size) problems.push(`Shot ${still.shot}: the still could not be read just now. Try again in a minute.`)
-      else if (!isNineBySixteen(size)) problems.push(`Shot ${still.shot}: the still is ${size.width}×${size.height}, not 9:16, so it would change the Reel's shape. Redo it.`)
+      if (!size) check.blocking.push(`Shot ${still.shot}: the still could not be read just now. Try again in a minute.`)
+      else if (!isNineBySixteen(size)) check.blocking.push(`Shot ${still.shot}: the still is ${size.width}×${size.height}, not 9:16, so it would change the Reel's shape. Redo it.`)
+      else check.made.add(still.shot)
+    } else {
+      check.made.add(still.shot)
     }
   }
-  return problems
+  return check
 }
 
 function redoShots(stills: PlanStills, asked: number[] | undefined): number[] | string {
@@ -460,18 +516,22 @@ export async function reviewStills(
   }
 
   if (input.action === 'approve') {
-    const problems = await notReady(stills, {
+    const check = await checkStills(stills, {
       readImages: deps.readImages ?? ((ids) => readImageRows(service, publisherId, ids)),
       sizeOf: deps.sizeOf ?? ((row) => storedSize(service, publisherId, row)),
     })
-    if (problems === null) return reply('The stills could not be checked just now. Nothing was approved or charged. Try again.', undefined, true)
-    if (problems.length) return reply(`Not approved yet:\n${problems.join('\n')}`, stills, true)
-    const approved: PlanStills = { ...stills, status: 'approved' }
+    if (check === null) return reply('The stills could not be checked just now. Nothing was approved or charged. Try again.', undefined, true)
+    if (check.blocking.length) return reply(`Not approved yet:\n${check.blocking.join('\n')}`, stills, true)
+    const approved: PlanStills = {
+      ...stills,
+      status: 'approved',
+      items: stills.items.map((still) => (check.made.has(still.shot) ? { ...still, status: 'made' } : still)),
+    }
     if (!(await update(service, publisherId, saved.id, stills.round, approved))) {
       return reply('The approval could not be saved just now. Nothing was charged. Try again.', undefined, true)
     }
     return reply(
-      `Approved. Pass the plan's prompt and startVideo, the planId and these references to estimate_video_cost, then to start_video with confirmedUsageCents. The video opens and ends on still 1.\nreferences: ${JSON.stringify(stillFrames(approved))}`,
+      `Approved. Pass the plan's prompt and startVideo, the planId and these references to estimate_video_cost, then to start_video with confirmedUsageCents. The video opens and ends on still 1.${check.notes.length ? `\n${check.notes.join('\n')}` : ''}\nreferences: ${JSON.stringify(stillFrames(approved))}`,
       approved,
     )
   }
@@ -480,7 +540,12 @@ export async function reviewStills(
   const shots = redoShots(stills, input.shots)
   if (typeof shots === 'string') return reply(shots, undefined, true)
   const note = input.note?.trim() || undefined
-  const chosen = stills.items.filter((still) => shots.includes(still.shot)).map((still) => withNote(still, note))
+  // A redo with no new note keeps each still's last one, as its prompt does.
+  const chosen = stills.items.filter((still) => shots.includes(still.shot)).map((still) => withNote(still, note ?? still.note))
+  const notes = new Map(chosen.flatMap((still) => {
+    const kept = note ?? stills.items.find((item) => item.shot === still.shot)?.note
+    return kept ? [[still.shot, kept] as const] : []
+  }))
   const quote = quoteStills([publisherId, saved.id, String(stills.round), shots.join(','), note ?? ''], chosen.length)
   const again = `call review_stills again with action redo, the same shots and note, stillsQuoteRef ${quote.ref} and confirmedUsageCents ${quote.holdCents}.`
   if (input.stillsQuoteRef !== quote.ref || input.confirmedUsageCents !== quote.holdCents) {
@@ -490,8 +555,9 @@ export async function reviewStills(
   const made = await makeStills(publisherId, stills.photoId, chosen, (shot) => `reel-still-${quote.ref}-${shot}`, {
     start: deps.start,
     now: deps.now,
-    notes: note ? new Map(chosen.map((still) => [still.shot, note])) : undefined,
+    notes,
   })
+  if (made.busy) return reply(STILLS_STILL_STARTING.replace('this plan was not kept yet', 'they were not put on the plan yet'), undefined, true)
   const remade = new Map(made.stills.map((still) => [still.shot, still]))
   const next: PlanStills = { ...stills, round: stills.round + 1, items: stills.items.map((still) => remade.get(still.shot) ?? still) }
   const problems = made.problems.length ? `\n${made.problems.join('\n')}` : ''
