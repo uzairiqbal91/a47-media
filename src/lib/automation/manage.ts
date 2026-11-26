@@ -810,8 +810,15 @@ export async function setAutomationStatus(input: {
     if (output.type === 'ad' && (page || activateStoryMode)) {
       const quote = quoteAdAutomation(output)
       if (!quote.ok) return NextResponse.json({ error: quote.error }, { status: 400 })
-      if (input.confirmSpend !== true && page) {
-        return NextResponse.json(adConfirmBody(quote, page))
+      // Story mode still requires spend confirmation - reels cost money
+      if (input.confirmSpend !== true) {
+        if (activateStoryMode) {
+          // Story mode: confirm without page details
+          return NextResponse.json({ needs_confirm: true, line: quote.line, usage_cents: quote.usageCents })
+        }
+        if (page) {
+          return NextResponse.json(adConfirmBody(quote, page))
+        }
       }
       confirmedRunCents = quote.usageCents
     }
@@ -1000,24 +1007,33 @@ export async function prepareAutomationRun(input: {
 
   if (output.type === 'ad') {
     let adOutput = output
+    let page: ResolvedAdPage | null = null
     if (!storyMode) {
-      const page = await resolveAdPage(serviceClient, workspaceId, output.productUrl)
-      if (!page.ok) {
+      const resolved = await resolveAdPage(serviceClient, workspaceId, output.productUrl)
+      if (!resolved.ok) {
         return {
           ok: false,
-          response: adPageRefusal(page.reason, 'This automation has no product link. Edit it before running.'),
+          response: adPageRefusal(resolved.reason, 'This automation has no product link. Edit it before running.'),
         }
       }
-      adOutput = { ...output, productUrl: page.url }
+      page = resolved
+      adOutput = { ...output, productUrl: resolved.url }
     }
     if (input.confirmSpend !== true) {
       const quote = quoteAdAutomation(adOutput)
       if (!quote.ok) {
         return { ok: false, response: NextResponse.json({ error: quote.error }, { status: 400 }) }
       }
+      // Story mode still requires spend confirmation - reels cost money
+      if (storyMode) {
+        return {
+          ok: false,
+          response: NextResponse.json({ needs_confirm: true, line: quote.line, usage_cents: quote.usageCents }),
+        }
+      }
       return {
         ok: false,
-        response: NextResponse.json(adConfirmBody(quote, page)),
+        response: NextResponse.json(adConfirmBody(quote, page!)),
       }
     }
     const usage = await assessAdUsage(serviceClient, {
@@ -1040,30 +1056,30 @@ export async function prepareAutomationRun(input: {
         ),
       }
     }
-  const confirmedRunCents = output.confirmedRunCents ?? null
-  if (confirmedRunCents == null) {
-    return {
-      ok: false,
-      response: NextResponse.json({ error: AD_UNPRICED_MESSAGE, reason: 'unpriced' }, { status: 400 }),
+    const confirmedRunCents = output.confirmedRunCents ?? null
+    if (confirmedRunCents == null) {
+      return {
+        ok: false,
+        response: NextResponse.json({ error: AD_UNPRICED_MESSAGE, reason: 'unpriced' }, { status: 400 }),
+      }
     }
-  }
-  const claimed = await claimAutomation(serviceClient, input.automationId, { countRun: false })
-  if (!claimed.ok) return claimed
-  const publisherId = usage.publisherId
-  return {
-    ok: true,
-    execute: async () => {
-      try {
-        const result = await executeAdAutomation(serviceClient, {
-          automationId: input.automationId,
-          ownerUserId,
-          workspaceId,
-          name: automationName,
-          publisherId,
-          claimedAt: claimed.claimedAt,
-          fields: { ...adOutput, confirmedRunCents, storyMode },
-          billing: usage.billing,
-        })
+    const claimed = await claimAutomation(serviceClient, input.automationId, { countRun: false })
+    if (!claimed.ok) return claimed
+    const publisherId = usage.publisherId
+    return {
+      ok: true,
+      execute: async () => {
+        try {
+          const result = await executeAdAutomation(serviceClient, {
+            automationId: input.automationId,
+            ownerUserId,
+            workspaceId,
+            name: automationName,
+            publisherId,
+            claimedAt: claimed.claimedAt,
+            fields: { ...adOutput, confirmedRunCents, storyMode },
+            billing: usage.billing,
+          })
           if (!result.ok && result.videoLimit) {
             // ENG-2243: Run now waits for a free video slot too. The card shows it; the cron retries it.
             const wait = await waitForVideoSlot(serviceClient, {
