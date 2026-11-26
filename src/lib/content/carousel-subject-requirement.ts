@@ -541,13 +541,28 @@ function sourceNamesExactly(source: string | undefined, name: string): boolean {
 const AFTER_NAME = new Set([...BEFORE_NAME, 'and', 'with', 'at', 'in', 'on', 'of', 'for', 'from', 'by', 'to', 'is', 'was', 'the', 'a', 'an'])
 
 /**
- * ENG-2402 — a portrait's source names this person: by the whole name ({@link sourceNamesExactly}); or, when the whole
- * name is nowhere in it, by one of its {@link shortFormsOf}, written with capitals and followed by no further name: a
- * capitalised word after it may be the rest of someone else's name ("Rupa Biswas Roy", "Donald John Trump Jr."), so it
- * refuses, as does a "bin" or a "Jr". A form in a lowercase address names no one either way: "rupa-biswas-roy" cannot
- * be told from "rupa-biswas-bengali".
+ * Everyday words a web address may run on with after a name ("how-rupa-biswas-went-from-a-salt-lake-loft"): no one's
+ * family name. Any other word joined to the form by a hyphen or underscore may be the rest of someone else's name
+ * ("rupa-biswas-roy"), unless the story itself uses it (`knownWords`).
  */
-function sourceNamesThisPerson(source: string | undefined, name: string): boolean {
+const SLUG_EVERYDAY_WORDS = new Set([
+  'a', 'an', 'the', 'and', 'or', 'but', 'of', 'in', 'on', 'at', 'to', 'for', 'from', 'by', 'with', 'as', 'into', 'over', 'after', 'before', 'about', 'up', 'out', 'off', 'back', 'again', 'now', 'then', 'still', 'also', 'just', 'once', 'not', 'no',
+  'is', 'was', 'are', 'were', 'be', 'been', 'has', 'had', 'have', 'will', 'would', 'can', 'could', 'may', 'did', 'does', 'do',
+  's', 'her', 'his', 'their', 'its', 'she', 'he', 'they', 'who', 'what', 'how', 'why', 'when', 'where', 'this', 'that', 'these', 'those',
+  'went', 'goes', 'go', 'gets', 'got', 'says', 'said', 'sings', 'sang', 'sing', 'song', 'songs', 'speaks', 'spoke', 'talks', 'talked', 'tells', 'told', 'recalls', 'recalled', 'reacts', 'returns', 'returned', 'makes', 'made', 'finds', 'found', 'wins', 'won', 'meets', 'met', 'joins', 'joined', 'performs', 'performed', 'dies', 'died', 'turns', 'becomes', 'became', 'opens', 'opened', 'shares', 'shared', 'reveals', 'revealed',
+  'interview', 'profile', 'photo', 'photos', 'image', 'images', 'pic', 'pics', 'video', 'news', 'story', 'live', 'new', 'latest', 'exclusive', 'official', 'portrait', 'jpg', 'jpeg', 'png', 'webp', 'html', 'htm', 'php', 'amp', 'lite', 'cropped', 'crop',
+])
+
+/**
+ * ENG-2402 — a source names this person: by the whole name ({@link sourceNamesExactly}); or, when the whole name is
+ * nowhere in it, by one of its {@link shortFormsOf}, written with capitals and followed by no further name: a
+ * capitalised word after it may be the rest of someone else's name ("Rupa Biswas Roy", "Donald John Trump Jr."), so
+ * may a joining word in any case ("Rupa Biswas de Souza", "Maria Garcia de la Cruz"), and so may a word an address
+ * joins to it by a hyphen or an underscore ("rupa-biswas-roy"), unless it is an everyday word or one the story uses
+ * (`knownWords`), or any such word after a form written without capitals; each refuses, as does a "bin" or a "Jr". A
+ * form in a lowercase address names no one on its own.
+ */
+function sourceNamesThisPerson(source: string | undefined, name: string, knownWords: ReadonlySet<string> = new Set()): boolean {
   if (!source) return false
   const words = ` ${normalizeText(source).split(/[^a-z0-9]+/).filter(Boolean).join(' ')} `
   if (words.includes(` ${writtenName(name).join(' ')} `)) return sourceNamesExactly(source, name)
@@ -555,14 +570,26 @@ function sourceNamesThisPerson(source: string | undefined, name: string): boolea
   for (const form of shortFormsOf(name)) {
     if (!sourceNamesExactly(source, form)) continue
     const written = form.split(/\s+/).map(escapeRegex).join('[\\s_-]+')
-    for (const match of source.matchAll(new RegExp(`(?<![\\p{L}\\p{N}])${written}(?![\\p{L}\\p{N}])([\\s_-]+([\\p{L}][\\p{L}\\p{N}’'.-]*))?`, 'giu'))) {
+    for (const match of source.matchAll(new RegExp(`(?<![\\p{L}\\p{N}])${written}(?![\\p{L}\\p{N}])(([\\s_-]+)([\\p{L}][\\p{L}\\p{N}’']*))?`, 'giu'))) {
       const capitalised = /^\p{Lu}/u.test(match[0])
-      const next = match[2]
-      if (next && /^\p{Lu}/u.test(next) && !AFTER_NAME.has(normalizeText(next).replace(/[^a-z]/g, ''))) return false
-      if (capitalised && (!next || !/^\p{Lu}/u.test(next) || AFTER_NAME.has(normalizeText(next).replace(/[^a-z]/g, '')))) named = true
+      const joint = match[2] ?? ''
+      const next = match[3]
+      const key = next ? normalizeText(next).replace(/[^a-z]/g, '') : ''
+      const slug = /[_-]/.test(match[0].slice(0, match[0].length - (match[1]?.length ?? 0))) || /[_-]/.test(joint)
+      if (next && NAME_PARTICLE_WORDS.has(key)) return false
+      if (next && /^\p{Lu}/u.test(next) && !AFTER_NAME.has(key)) return false
+      // An address, or words with no capitals, cannot tell a surname from any other word: only everyday ones may follow.
+      if (next && (slug || !capitalised) && !SLUG_EVERYDAY_WORDS.has(key) && !knownWords.has(key)) return false
+      if (capitalised && !slug && (!next || !/^\p{Lu}/u.test(next) || AFTER_NAME.has(key))) named = true
     }
   }
   return named
+}
+
+/** ENG-2402 — the words of the story's own names (its people, places, works): an address may run on with them. */
+function storyWordsOf(requirement: Partial<Pick<CarouselSubjectRequirement, 'storyEntities' | 'protectedEntities' | 'identityEntities'>>): Set<string> {
+  return new Set([...(requirement.storyEntities ?? []), ...(requirement.protectedEntities ?? []), ...(requirement.identityEntities ?? [])]
+    .flatMap((entity) => normalizeText(entity).split(/[^a-z0-9]+/).filter(Boolean)))
 }
 
 /** True when every token of `name` appears in `text` (a photo page's caption / alt / description). */
@@ -1223,33 +1250,47 @@ const alignsWithAny = (names: string[], reading: string) => names.some((name) =>
  * right-person rule). `named`: the page names them at all.
  * ENG-2402 (staging render b569c66f: four real photos of "Rupa Biswas Sen" on an ordinary slide, two from pages naming
  * her "Rupa Biswas" only, all refused here) — on every named-person slide a page may also name them by one of their
- * strict short forms ({@link shortFormsOf}, under {@link sourceNamesThisPerson}'s rules), unless another of the story's
- * people shares it ("Rupa Biswas" when the story also names "Rupa Biswas Roy"); the reading then is them word for word
- * or by such a form. And a page that writes the whole name with a "Jr" after it ("Martin Luther King Jr") is of
- * someone else, whatever the reading.
+ * strict short forms ({@link shortFormsOf}, under {@link sourceNamesThisPerson}'s rules, the photo's own addresses
+ * read for a name they run on into), unless another of the story's people shares it ("Rupa Biswas" when the story also
+ * names "Rupa Biswas Roy"); the reading then is them word for word or by such a form. `shortNameOnly`: that is the
+ * only way the page and the reading agree, so the slide is held for a person's check ({@link PERSON_NAMED_BY_SHORT_NAME}).
+ * A page that never writes the whole name without a "Jr" (or a "II") after it is of someone else.
  */
-export function pageAndReadingName(requirement: Pick<CarouselSubjectRequirement, 'matchNames'> & Partial<Pick<CarouselSubjectRequirement, 'storyEntities' | 'entityKinds' | 'identityEntities'>>, person: string, pageText: string | undefined, readings: string[]): { named: boolean; confirmed: boolean } {
-  if (namesAJunior(pageText, person)) return { named: false, confirmed: false }
+export function pageAndReadingName(requirement: Pick<CarouselSubjectRequirement, 'matchNames'> & Partial<Pick<CarouselSubjectRequirement, 'storyEntities' | 'entityKinds' | 'identityEntities' | 'protectedEntities'>>, person: string, pageText: string | undefined, readings: string[], addresses?: string): { named: boolean; confirmed: boolean; shortNameOnly: boolean } {
+  if (onlyAJunior(pageText, person)) return { named: false, confirmed: false, shortNameOnly: false }
   const onPage = namesMatched(requirement, person).filter((name) => textNamesPerson(pageText, name))
   const exactly = chainOf(person) !== undefined && sourceNamesExactly(pageText, person)
   const others = [...(requirement.identityEntities ?? []), ...identityNames(requirement.storyEntities ?? [], requirement.entityKinds)]
-  const byShortForm = sourceNamesThisPerson(pageText, person)
+  const byShortForm = pageText !== undefined
+    && sourceNamesThisPerson([pageText, addresses].filter(Boolean).join(' . '), person, storyWordsOf(requirement))
     && !shortFormsOf(person).some((form) => others.some((other) => isAnotherPersonsName(other, [person], form)))
+  const asBefore = (reading: string) => alignsWithAny(onPage, reading) || (exactly && isExactlyThisName(person, reading))
+  const byForm = (reading: string) => byShortForm && isThisNameOrItsShortForm(person, reading) && !others.some((other) => isAnotherPersonsName(other, [person], reading))
+  const fair = readings.filter((reading) => !cannotBePerson(person, reading))
+  const confirmedAsBefore = fair.some(asBefore)
+  const confirmed = confirmedAsBefore || fair.some(byForm)
   return {
     named: onPage.length > 0 || exactly || byShortForm,
-    confirmed: readings.some((reading) => !cannotBePerson(person, reading)
-      && (alignsWithAny(onPage, reading) || (exactly && isExactlyThisName(person, reading))
-        || (byShortForm && isThisNameOrItsShortForm(person, reading) && !others.some((other) => isAnotherPersonsName(other, [person], reading))))),
+    confirmed,
+    shortNameOnly: confirmed && !confirmedAsBefore,
   }
 }
 
-/** ENG-2402 — the page writes this whole name with a "Jr" (or "Sr", "II") after it: that is another bearer of it. */
-function namesAJunior(pageText: string | undefined, name: string): boolean {
+/** Suffixes that make another, younger bearer of a name ("Jr", "II"); "Sr" is the elder, often the plain name's own. */
+const JUNIOR_SUFFIXES = new Set(['jr', 'junior', 'ii', 'iii', 'iv', 'vi', 'vii'])
+
+/**
+ * ENG-2402 — the page writes this whole name, and every time with a "Jr" (or a "II") after it: it never names the
+ * person on their own ("Donald John Trump Jr. speaks", "Pope John Paul II"). A page naming both ("Donald Trump with
+ * Donald Trump Jr.", "Ken Griffey Sr. and Ken Griffey Jr.") is judged as before.
+ */
+function onlyAJunior(pageText: string | undefined, name: string): boolean {
   if (!pageText) return false
   const wanted = writtenName(name)
   if (wanted.length < 2) return false
   const words = normalizeText(pageText).split(/[^a-z0-9]+/).filter(Boolean)
-  return words.some((_, at) => wanted.every((word, index) => words[at + index] === word) && NAME_SUFFIXES.has(words[at + wanted.length]))
+  const next = words.flatMap((_, at) => (wanted.every((word, index) => words[at + index] === word) ? [words[at + wanted.length]] : []))
+  return next.length > 0 && next.every((word) => JUNIOR_SUFFIXES.has(word))
 }
 
 /**
@@ -1397,6 +1438,13 @@ export const PHOTO_FROM_ANOTHER_OCCASION = 'photo_from_another_occasion'
  */
 export const NAMED_PERSON_PORTRAIT = 'named_person_portrait'
 
+/**
+ * ENG-2402 — the photo desk's pass for a photo of a named person whose page and reading agree ONLY by a short form of
+ * the slide's name ("Rupa Biswas" for "Rupa Biswas Sen", {@link pageAndReadingName}): it is placed, and the piece is held
+ * for a person to check it really is them, as a portrait is (`PERSON_CHECK_CODES`).
+ */
+export const PERSON_NAMED_BY_SHORT_NAME = 'person_named_by_short_name'
+
 /** ENG-2385 — may this slide take a portrait of its named person when no photo of its event is found? */
 export function takesPortraitForEvent(requirement: Pick<CarouselSubjectRequirement, 'kind' | 'requiresExactEvent'> | undefined): boolean {
   return requirement?.kind === 'named_person' && requirement.requiresExactEvent
@@ -1508,7 +1556,7 @@ export function evaluateCarouselSubjectGate(input: {
         && input.analysis.prominentPeople === 1
         && input.portraitSource?.anotherOccasion === false
         && protectedPeople.some((person) => readsAsThatPersonOnly(input.analysis!.entities, [person], requirement.entityKinds, [...protectedPeople, ...identityNames(requirement.storyEntities, requirement.entityKinds)])
-          && sourceNamesThisPerson(input.portraitSource?.text, person))
+          && sourceNamesThisPerson(input.portraitSource?.text, person, storyWordsOf(requirement)))
       return portrait ? settle(true, NAMED_PERSON_PORTRAIT) : settle(false, 'exact_event_not_confirmed')
     }
     reasonCodes.push('exact_event_confirmed')

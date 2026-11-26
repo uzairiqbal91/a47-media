@@ -1608,8 +1608,8 @@ describe('ENG-2402 — a real portrait of Rupa Biswas Sen, read by a shorter for
   // Its stored address; its title is written from the address (the render keeps no page words).
   const indulgexpress = 'Rupa Biswas’ Bengali disco classic Aaj Shanibar features in GTA 6 radio soundtrack . indulgexpress.com . /culture/music/2026/Nov/21/rupa-biswas-bengali-disco-classic-aaj-shanibar-features-in-gta-6-radio-soundtrack'
   const gulfNews = 'Rupa Biswas Sen\'s 44-year-old Bengali disco hit finds global fame in GTA 6 . gulfnews.com . /entertainment/rupa-biswas-sens-44-year-old-bengali-disco-hit-finds-global-fame-in-gta-6-1.500758707'
-  const gate = (read: string[], source: string, named = rupa) => evaluateCarouselSubjectGate({
-    requirement: { ...slide, protectedEntities: [named], identityEntities: [named] },
+  const gate = (read: string[], source: string, named = rupa, storyWords: string[] = []) => evaluateCarouselSubjectGate({
+    requirement: { ...slide, protectedEntities: [named], identityEntities: [named], storyEntities: [...slide.storyEntities, ...storyWords] },
     candidateId: 'visual-search-image-3',
     analysis: { entities: read, subjects: ['woman', 'portrait'], depictsIdentifiablePeople: true, prominentPeople: 1 },
     score: { entityMatch: 1, sameEvent: false, namedPortrait: true },
@@ -1621,7 +1621,8 @@ describe('ENG-2402 — a real portrait of Rupa Biswas Sen, read by a shorter for
   })
 
   it.each([
-    [['Rupa Biswas'], indulgexpress], [['Rupa Biswas'], gulfNews], [['Rupa Sen'], gulfNews], [['Rupa Biswas Sen'], indulgexpress], [['Rupa Biswas', 'Canada'], gulfNews],
+    [['Rupa Biswas'], gulfNews], [['Rupa Sen'], gulfNews], [['Rupa Biswas', 'Canada'], gulfNews],
+    [['Rupa Biswas'], 'Rupa Biswas’ Bengali disco classic Aaj Shanibar features in GTA 6 radio soundtrack . indulgexpress.com'],
   ])('takes her portrait, read as %j, as a portrait and never as the event', (read, source) => {
     expect(gate(read, source)).toMatchObject({ passed: true, reasonCodes: [NAMED_PERSON_PORTRAIT] })
   })
@@ -1708,11 +1709,28 @@ describe('ENG-2402 — a real portrait of Rupa Biswas Sen, read by a shorter for
     }).passed).toBe(true)
   })
 
+  it('the review of PR 2817: an address that runs the short form on into an unknown word refuses it, unless the story uses that word', () => {
+    // indulgexpress's stored address: "rupa-biswas-bengali-…": "bengali" could be a family name, for all an address says.
+    expect(gate(['Rupa Biswas'], indulgexpress).passed).toBe(false)
+    expect(gate(['Rupa Biswas'], indulgexpress, rupa, ['Bengali']).passed).toBe(true)
+    expect(gate(['Rupa Biswas'], 'Rupa Biswas speaks . /people/rupa-biswas-roy-profile').passed).toBe(false)
+    expect(gate(['Rupa Biswas'], 'Rupa Biswas speaks . /2026/11/23/how-rupa-biswas-went-from-a-salt-lake-loft').passed).toBe(true)
+    expect(gate(['Rupa Biswas'], 'Rupa Biswas at home; photo rupa biswas roy').passed).toBe(false)
+  })
+
+  it.each([
+    ['Rupa Biswas Sen', 'Rupa Biswas de Souza poses'], ['Maria Elena Garcia', 'Maria Garcia de la Cruz at the summit'], ['Rupa Biswas Sen', 'Rupa Biswas van Dijk'],
+  ])('a joining word after the short form is a longer name: %s on "%s"', (named, source) => {
+    const read = named === rupa ? 'Rupa Biswas' : 'Maria Garcia'
+    expect(gate([read], source, named).passed).toBe(false)
+  })
+
   it('an ordinary slide matches her as before, and the desk takes a page naming her by the strict short form', () => {
     const page = 'Rupa Biswas’ Bengali disco classic Aaj Shanibar features in GTA 6 radio soundtrack'
     expect(readsAsPerson(slide, rupa, ['Rupa Biswas'])).toBe(true)
     // The desk's right-person check: her page names her "Rupa Biswas" only.
-    expect(pageAndReadingName(slide, rupa, page, ['Rupa Biswas'])).toEqual({ named: true, confirmed: true })
+    expect(pageAndReadingName(slide, rupa, page, ['Rupa Biswas'])).toEqual({ named: true, confirmed: true, shortNameOnly: true })
+    expect(pageAndReadingName(slide, rupa, 'Rupa Biswas Sen at home', ['Rupa Biswas'])).toEqual({ named: true, confirmed: true, shortNameOnly: false })
     expect(pageAndReadingName(slide, rupa, page, ['Mita Biswas Sen']).confirmed).toBe(false)
     expect(pageAndReadingName(slide, rupa, 'Mita Biswas Sen sings', ['Rupa Biswas']).named).toBe(false)
   })

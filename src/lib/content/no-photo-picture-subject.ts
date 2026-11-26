@@ -10,7 +10,7 @@
  * or scene, its own real logo or name included (the 3 Oct "no buildings or real places" rule is retired for
  * these pictures). Still never people, never invented writing. A review note says the picture is AI-made.
  */
-import { NAMED_PERSON_PORTRAIT } from '@/lib/content/carousel-subject-requirement'
+import { NAMED_PERSON_PORTRAIT, PERSON_NAMED_BY_SHORT_NAME } from '@/lib/content/carousel-subject-requirement'
 
 /** The subject, as one phrase: what the VISIBLE COPY names, as it really looks. */
 export const NO_PHOTO_STORY_SUBJECT = 'the real thing the VISIBLE COPY names: the named product, vehicle, object, building, place, interior or scene it is about, shown as it really looks (its own real logo, badge or name may appear on it). Only when the copy names nothing that can be pictured (a figure, a percentage, a rule) is it an object or close-up that fits what the copy says'
@@ -190,11 +190,11 @@ export const PERSON_SKETCH_RULE = 'THE REAL PERSON, AS A SKETCH (the editor aske
  */
 export const AI_PERSON_LIKENESS_CODE = 'ai_person_likeness'
 /**
- * ENG-2385 — the codes that say WHO a slide's picture shows, where only a person can check it: an AI likeness, and a
- * portrait on an event slide. Every path that could post or approve a piece with no person looking, and every path that
+ * ENG-2385 — the codes that say WHO a slide's picture shows, where only a person can check it: an AI likeness, a
+ * portrait on an event slide, and (ENG-2402) a photo its page names only by a short form of the person's name. Every path that could post or approve a piece with no person looking, and every path that
  * rewrites a slide's codes, reads this list, so the two never drift.
  */
-export const PERSON_CHECK_CODES: readonly string[] = [AI_PERSON_LIKENESS_CODE, NAMED_PERSON_PORTRAIT]
+export const PERSON_CHECK_CODES: readonly string[] = [AI_PERSON_LIKENESS_CODE, NAMED_PERSON_PORTRAIT, PERSON_NAMED_BY_SHORT_NAME]
 /** ENG-2231 review — the slide's picture note names someone the classifier could not place: banned from the picture, held. */
 export const PICTURE_NOTE_PERSON_UNCONFIRMED_CODE = 'picture_note_person_unconfirmed'
 /** ENG-2231 — a likeness slide whose small "AI-generated image" label could not be stamped. */

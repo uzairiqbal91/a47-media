@@ -178,6 +178,7 @@ import {
   deriveCarouselSubjectRequirements,
   NAMED_PERSON_PORTRAIT,
   OPERATOR_PHOTO_ID_PREFIX,
+  PERSON_NAMED_BY_SHORT_NAME,
   PHOTO_FROM_ANOTHER_OCCASION,
   VERIFIED_SOURCE_IMAGE_ID_PREFIX,
   withPictureNotePeople,
@@ -2222,7 +2223,7 @@ async function resolveOperatorAsset(
       credit: assignment.candidate.sourceName,
       candidateId: assignment.candidate.id,
       matchScore: assignment.totalScore > 0 ? assignment.totalScore : undefined,
-      reasonCodes: kept ? Array.from(new Set([...(assignment.reasonCodes ?? []), 'web_photo_placed', 'kept_for_new_words', ...(assignment.candidate.keptPortrait ? [NAMED_PERSON_PORTRAIT] : [])])) : assignment.reasonCodes,
+      reasonCodes: kept ? Array.from(new Set([...(assignment.reasonCodes ?? []), 'web_photo_placed', 'kept_for_new_words', ...(assignment.candidate.keptPortrait ? [NAMED_PERSON_PORTRAIT] : []), ...(assignment.candidate.keptShortName ? [PERSON_NAMED_BY_SHORT_NAME] : [])])) : assignment.reasonCodes,
       rationale: assignment.rationale,
       matcherModel,
       ...(desk?.record ? { photoDesk: desk.record } : {}),
@@ -2586,7 +2587,7 @@ export async function loadHtmlCarouselContext(
     ? (await Promise.all([...photoRequests].map(async ([position, request]) => {
         // ENG-1500 — the slide's own earlier photo, for its new words: placed again as it was.
         if (request.kind === 'keep_photo') {
-          return [{ position, row: { imageUrl: request.imageUrl, sourceUrl: request.sourceUrl, sourceName: request.credit ?? 'Photo', kept: true as const, ...(request.portrait ? { keptPortrait: true as const } : {}) } }]
+          return [{ position, row: { imageUrl: request.imageUrl, sourceUrl: request.sourceUrl, sourceName: request.credit ?? 'Photo', kept: true as const, ...(request.portrait ? { keptPortrait: true as const } : {}), ...(request.shortName ? { keptShortName: true as const } : {}) } }]
         }
         if (request.kind !== 'operator_photo') return []
         const [row] = await signOperatorPhotos(sanitizeAdHocReferencePaths([request.ref], workspaceId), serviceClient)
@@ -3668,13 +3669,17 @@ export async function loadHtmlCarouselContext(
       // ENG-1893 — a panel still the gate passed on an unconfirmed face holds the slide for a check too.
       const unconfirmedStill = extras.some((extra) => extraEligible.some((score) => score.slidePosition === position
         && score.candidateId === extra.photo.candidateId && score.reasonCodes.includes(SOURCE_VIDEO_FRAME_UNCONFIRMED)))
+      // ENG-2402 — and so does a panel photo the desk passed only by a short form of the person's name.
+      const shortNamePanel = extras.some((extra) => deskAssignment.verdicts.some((verdict) => verdict.slidePosition === position
+        && verdict.candidateId === extra.photo.candidateId && verdict.checks.right_person === PERSON_NAMED_BY_SHORT_NAME))
+      const panelHolds = [...(unconfirmedStill ? [SOURCE_VIDEO_FRAME_UNCONFIRMED] : []), ...(shortNamePanel ? [PERSON_NAMED_BY_SHORT_NAME] : [])]
       realAssetsByPosition.set(position, {
         ...placed,
         extraResolvedImageUrls: extras.map((extra) => extra.url),
         asset: {
           ...placed.asset,
-          ...(unconfirmedStill
-            ? { reasonCodes: Array.from(new Set([...(placed.asset.reasonCodes ?? []), SOURCE_VIDEO_FRAME_UNCONFIRMED])) }
+          ...(panelHolds.length > 0
+            ? { reasonCodes: Array.from(new Set([...(placed.asset.reasonCodes ?? []), ...panelHolds])) }
             : {}),
           extraPhotos: extras.map((extra) => extra.photo),
           ...(desk?.outcome === 'placed'

@@ -74,7 +74,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { blockedByCancelledPlanItem, readAutoApprovalChecks } from '@/lib/editorial/sweep/approve-from-plan'
-import { NAMED_PERSON_PORTRAIT, SOURCE_VIDEO_FRAME_UNCONFIRMED } from '@/lib/content/carousel-subject-requirement'
+import { NAMED_PERSON_PORTRAIT, PERSON_NAMED_BY_SHORT_NAME, SOURCE_VIDEO_FRAME_UNCONFIRMED } from '@/lib/content/carousel-subject-requirement'
 import { AI_PERSON_LIKENESS_CODE, PERSON_CHECK_CODES, PICTURE_NOTE_PERSON_UNCONFIRMED_CODE, PICTURE_PERSON_UNDECIDED_CODE } from '@/lib/content/no-photo-picture-subject'
 import { activeLessonFindings, lessonCheckHold } from '@/lib/learning/lesson-check'
 import { loadActiveLessonIds } from '@/lib/learning/lessons'
@@ -422,6 +422,8 @@ const ROUTINE_SLIDE_REVIEW_HOLDS: ReadonlyArray<{
   { qaCode: SOURCE_VIDEO_FRAME_UNCONFIRMED, hold: HELD_REASONS.sourceVideoFrameNeedsCheck, carouselOnly: false, message: 'One slide shows a still from the video this piece was made from, and the person it names could not be confirmed in it — check the photo before it publishes.' },
   // ENG-2385 (Andre, 26 Nov) — a portrait of the person on a slide that mentions an event: a person looks before it posts unattended.
   { qaCode: NAMED_PERSON_PORTRAIT, hold: HELD_REASONS.portraitNotEventPhoto, carouselOnly: false, message: 'The photo is a portrait, not a photo of the event — check it really is them, and that it suits the slide, before it publishes.' },
+  // ENG-2402 — a photo whose page names the person only by a short form of their name ("Rupa Biswas" for "Rupa Biswas Sen").
+  { qaCode: PERSON_NAMED_BY_SHORT_NAME, hold: HELD_REASONS.shortNameNeedsCheck, carouselOnly: false, message: 'One slide\'s photo was found under a shorter form of the person\'s name — check it really is them before it publishes.' },
   // ENG-2337 — words in a script the template cannot draw (Urdu and Arabic it can). Before the template hold it always comes with.
   { qaCode: 'undrawable_script', hold: HELD_REASONS.slideScriptNotDrawn, carouselOnly: true, message: 'One slide has words in a script we can\'t draw properly — retry that slide or change its words before it publishes.' },
   // ENG-615 — a refused slide was drawn with the brand template. ENG-985 — or one whose painted picture
@@ -791,7 +793,9 @@ export async function preparePublish(
     if (personCheck !== undefined) {
       const [held, shows] = personCheck === NAMED_PERSON_PORTRAIT
         ? [HELD_REASONS.portraitNotEventPhoto, 'a portrait of a person, not a photo of the event']
-        : [HELD_REASONS.paintedPersonNeedsReview, 'an AI-made image of a real person']
+        : personCheck === PERSON_NAMED_BY_SHORT_NAME
+          ? [HELD_REASONS.shortNameNeedsCheck, 'a photo found under a shorter form of the person\'s name']
+          : [HELD_REASONS.paintedPersonNeedsReview, 'an AI-made image of a real person']
       const message = `This post shows ${shows}. A person must check it and post it from A47.`
       return refuse(held, 'carousel_qa', message, {
         status: 409,

@@ -156,6 +156,11 @@ export const HELD_REASON_COPY: Record<HeldReason, HeldReasonCopy> = {
     note: 'the photo on one slide is a portrait, not a photo of the event — check it really is them, and that it suits the slide',
     phrase: 'a slide\'s photo was a portrait, not a photo of the event',
   },
+  [HELD_REASONS.shortNameNeedsCheck]: {
+    card: 'Made, but held for you: the photo on one slide was found under a shorter form of the person\'s name. Check it really is them.',
+    note: 'the photo on one slide was found under a shorter form of the person\'s name — check it really is them',
+    phrase: 'a slide\'s photo was found under a shorter form of the person\'s name',
+  },
   [HELD_REASONS.paintedPictureRepeated]: {
     card: 'Made, but held for you: two slides show the same picture. Have a look before it goes out.',
     note: 'two slides show the same picture — have a look before it goes out',

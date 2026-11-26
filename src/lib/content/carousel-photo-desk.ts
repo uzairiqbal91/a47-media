@@ -13,6 +13,7 @@ import {
   isSourceVideoStillCandidate,
   MIN_PERSON_IDENTITY_ENTITY_MATCH,
   NAMED_PERSON_PORTRAIT,
+  PERSON_NAMED_BY_SHORT_NAME,
   identityNames,
   QUOTED_SPEAKER_AT_THIS_MOMENT,
   SOURCE_VIDEO_FRAME_UNCONFIRMED,
@@ -313,7 +314,7 @@ export function photoFitsWindow(photo: { width: number; height: number }, window
 export const pageTextNames = textNamesPerson
 
 export type RightPersonVerdict =
-  | { pass: true; code: 'no_person_named' | 'faceless_related_image' | 'page_text_and_matcher_agree' | 'operator_supplied' | typeof SOURCE_VIDEO_FRAME_UNCONFIRMED | typeof QUOTED_SPEAKER_AT_THIS_MOMENT }
+  | { pass: true; code: 'no_person_named' | 'faceless_related_image' | 'page_text_and_matcher_agree' | 'operator_supplied' | typeof SOURCE_VIDEO_FRAME_UNCONFIRMED | typeof QUOTED_SPEAKER_AT_THIS_MOMENT | typeof PERSON_NAMED_BY_SHORT_NAME }
   | { pass: false; code: 'page_text_does_not_name_person' | 'matcher_does_not_confirm_person' }
 
 /**
@@ -334,6 +335,8 @@ export function rightPersonCheck(params: {
   analysis: Pick<CarouselImageAnalysis, 'entities' | 'depictsIdentifiablePeople'> | undefined
   entityMatch: number
   pageText?: string
+  /** ENG-2402 — the photo's own page and file addresses: read only for a name a short form runs on into ("rupa-biswas-roy"). */
+  addresses?: string
   operatorSupplied?: boolean
   sourceVideoFrameUnconfirmed?: boolean
   quotedSpeakerAtThisMoment?: boolean
@@ -352,11 +355,12 @@ export function rightPersonCheck(params: {
   const showsPeople = params.analysis ? (params.analysis.depictsIdentifiablePeople || detected.length > 0) : true
   if (!showsPeople) return { pass: true, code: 'faceless_related_image' }
   const requirement = params.requirement
-  const named = people.map((person) => pageAndReadingName(requirement, person, params.pageText, detected)).filter((entry) => entry.named)
+  const named = people.map((person) => pageAndReadingName(requirement, person, params.pageText, detected, params.addresses)).filter((entry) => entry.named)
   if (named.length === 0) return { pass: false, code: 'page_text_does_not_name_person' }
-  const matcherAgrees = named.some((entry) => entry.confirmed)
-    && (params.namedPersonPortrait === true || params.entityMatch >= MIN_PERSON_IDENTITY_ENTITY_MATCH)
-  if (matcherAgrees) return { pass: true, code: 'page_text_and_matcher_agree' }
+  const sure = params.namedPersonPortrait === true || params.entityMatch >= MIN_PERSON_IDENTITY_ENTITY_MATCH
+  if (sure && named.some((entry) => entry.confirmed && !entry.shortNameOnly)) return { pass: true, code: 'page_text_and_matcher_agree' }
+  // ENG-2402 — page and reading agree only by a short form of the name: placed, and held for a person's check.
+  if (sure && named.some((entry) => entry.confirmed)) return { pass: true, code: PERSON_NAMED_BY_SHORT_NAME }
   if (params.quotedSpeakerAtThisMoment) return { pass: true, code: QUOTED_SPEAKER_AT_THIS_MOMENT }
   return params.sourceVideoFrameUnconfirmed
     ? { pass: true, code: SOURCE_VIDEO_FRAME_UNCONFIRMED }
@@ -536,6 +540,12 @@ export interface PhotoSceneRepeatNote {
 
 const ALL_CHECKS: PhotoDeskCheck[] = ['measured', 'size', 'sharpness', 'editorial_photo', 'watermark', 'unsafe', 'paid_stock', 'relevance', 'right_person']
 
+/** ENG-2402 — a candidate's page and file addresses, as their paths read ("/culture/rupa-biswas-roy-profile"). */
+function candidateAddresses(candidate: Pick<CarouselImageCandidate, 'imageUrl' | 'sourceUrl'>): string {
+  const path = (url: string) => { try { return decodeURIComponent(new URL(url).pathname) } catch { return '' } }
+  return [path(candidate.sourceUrl), path(candidate.imageUrl)].filter(Boolean).join(' . ')
+}
+
 /**
  * Check one (slide, candidate) pair. Pure: measurements and the matcher's reading come in; the
  * verdict and the numbers behind it come out, for the slide's record.
@@ -548,7 +558,7 @@ export function checkPhotoForSlide(params: {
   measurement: CandidatePhotoMeasurement | undefined
   /** The slide's window in slide pixels; absent for a slide with no measured picture box. */
   window?: { width: number; height: number }
-  requirement: Pick<CarouselSubjectRequirement, 'kind' | 'identityEntities' | 'entityKinds' | 'protectedEntities' | 'matchNames'> | undefined
+  requirement: (Pick<CarouselSubjectRequirement, 'kind' | 'identityEntities' | 'entityKinds' | 'protectedEntities' | 'matchNames'> & Partial<Pick<CarouselSubjectRequirement, 'storyEntities'>>) | undefined
   minScore: number
   operatorSupplied?: boolean
 }): PhotoDeskPairVerdict {
@@ -591,6 +601,7 @@ export function checkPhotoForSlide(params: {
     analysis: params.analysis,
     entityMatch: params.score.entityMatch,
     pageText: params.candidate.pageText,
+    addresses: candidateAddresses(params.candidate),
     operatorSupplied: params.operatorSupplied,
     // ENG-1893 — only a still of the deck's own video the subject gate passed unconfirmed.
     sourceVideoFrameUnconfirmed: isSourceVideoStillCandidate(params.candidate)
@@ -853,6 +864,11 @@ export function assignWithPhotoDesk(params: {
     assignments = [...assignments, { ...pick, candidate: candidateById.get(pick.candidateId)! }]
     reused.set(slide.position, shown.has(pick.candidateId) ? true : 'other_moment')
   }
+  // ENG-2402 — a photo the right-person check passed only by a short form of the name carries its hold.
+  assignments = assignments.map((assignment) => (verdictByPair.get(`${assignment.slidePosition}:${assignment.candidateId}`)?.checks.right_person === PERSON_NAMED_BY_SHORT_NAME
+    && !assignment.reasonCodes.includes(PERSON_NAMED_BY_SHORT_NAME)
+    ? { ...assignment, reasonCodes: [...assignment.reasonCodes, PERSON_NAMED_BY_SHORT_NAME] }
+    : assignment))
   const records = new Map<number, PhotoDeskRecord>()
   for (const assignment of assignments) {
     const candidate = candidateById.get(assignment.candidateId) ?? assignment.candidate

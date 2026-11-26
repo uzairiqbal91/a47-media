@@ -30,7 +30,7 @@ import {
   type CarouselSlideChangeAction,
   type RewrittenSlideCopy,
 } from '@/lib/content/carousel-slide-change'
-import { NAMED_PERSON_PORTRAIT } from '@/lib/content/carousel-subject-requirement'
+import { NAMED_PERSON_PORTRAIT, PERSON_NAMED_BY_SHORT_NAME } from '@/lib/content/carousel-subject-requirement'
 import { PHOTO_DESK_MIN_SHORT_SIDE_PX } from '@/lib/content/carousel-photo-desk'
 import { appendPieceVersion, readPieceLogSnapshot, resolveCreator } from '@/lib/content/content-log'
 import {
@@ -480,6 +480,7 @@ function slideRealPhoto(renderMetadata: unknown, position: number): Extract<Slid
     sourceUrl,
     ...(typeof asset.credit === 'string' && asset.credit ? { credit: asset.credit } : {}),
     ...(codes.includes(NAMED_PERSON_PORTRAIT) ? { portrait: true as const } : {}),
+    ...(codes.includes(PERSON_NAMED_BY_SHORT_NAME) ? { shortName: true as const } : {}),
   }
 }
 
