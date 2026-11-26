@@ -18,6 +18,13 @@ describe('ENG-2268 ad never list', () => {
     expect(withAdNeverList(AD_NEVER_PROMPT)).toBe(AD_NEVER_PROMPT)
   })
 
+  it('ENG-2360: bans a changing pack, never what comes out of it, and drops the old wording a saved plan carries', () => {
+    expect(AD_NEVER_PROMPT).not.toContain('shape-shifting product')
+    expect(AD_NEVER_PROMPT).toContain('a pack, bottle, tube or solid product that melts, warps or changes shape')
+    const saved = 'warped or deformed hands, a melting, warping or shape-shifting product, a red cap'
+    expect(withAdNeverList(saved)).toBe(`${AD_NEVER_PROMPT}, a red cap`)
+  })
+
   it('adds the caller\'s own items once, after the list', () => {
     expect(withAdNeverList('Flicker; a red cap.\nsmoke')).toBe(`${AD_NEVER_PROMPT}, a red cap, smoke`)
   })

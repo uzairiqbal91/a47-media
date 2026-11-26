@@ -14,13 +14,20 @@ export const AD_NEVER_LIST = [
   'warped or deformed hands',
   'extra or missing fingers',
   'distorted or melting faces',
-  'a melting, warping or shape-shifting product',
+  // ENG-2360: the pack, never what comes out of it. "A melting product" kept a lip jelly a solid ball.
+  'a pack, bottle, tube or solid product that melts, warps or changes shape',
   'a product label or packaging that changes between shots',
   'gibberish or garbled text',
   'plastic or waxy skin',
   'a glossy stock-footage look',
   'flicker',
 ] as const
+
+/**
+ * Items the list no longer has. A saved plan from before still carries them in its negative prompt:
+ * they are taken out like the list's own, so a retired ban never comes back as the caller's item.
+ */
+const AD_NEVER_RETIRED = ['a melting, warping or shape-shifting product'] as const
 
 /** The never list as one negative prompt. */
 export const AD_NEVER_PROMPT = AD_NEVER_LIST.join(', ')
@@ -32,7 +39,7 @@ const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 /** The caller's own items: the list's items taken out first (one of them has a comma), then split. */
 function itemsOf(text: string): string[] {
-  const rest = AD_NEVER_LIST.reduce((out, item) => out.replace(new RegExp(escape(item), 'gi'), ','), text)
+  const rest = [...AD_NEVER_LIST, ...AD_NEVER_RETIRED].reduce((out, item) => out.replace(new RegExp(escape(item), 'gi'), ','), text)
   return rest.split(/[,;\n]+/).map((item) => item.trim().replace(/\.+$/, '')).filter(Boolean)
 }
 

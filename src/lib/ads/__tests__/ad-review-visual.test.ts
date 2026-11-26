@@ -129,6 +129,13 @@ describe('visualCheck', () => {
     expect(hash(cut(REEL_REVIEW_SYSTEM))).toBe('773ba96f4ef4')
   })
 
+  it('ENG-2360: a soft product that stays a solid lump is serious, and a soft product spreading is not a mistake', () => {
+    for (const system of [AD_REVIEW_SYSTEM, REEL_REVIEW_SYSTEM]) {
+      expect(system).toContain('stays a firm ball or solid lump when it is pressed onto lips, skin or a')
+      expect(system).toContain('smearing or thinning as it is applied is not a mistake')
+    }
+  })
+
   it('asks the model to mark each mistake serious or not', () => {
     expect(AD_REVIEW_SYSTEM).toContain('"serious":true')
     expect(AD_REVIEW_SYSTEM).toContain('"serious" is false for everything else')

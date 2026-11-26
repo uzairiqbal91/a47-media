@@ -44,6 +44,7 @@ import { planAd, planCaptions, type AdBrief, type AdPlan } from '@/lib/ads/plan-
 import { recentReelHooks, REEL_LINE_TIMEOUT_MS, withinMs, writeReelLines, type ReelLineRequest, type ReelOnScreenLines } from '@/lib/ads/reel-line-writer'
 import { loadCaptionRules, NO_CAPTION_RULES } from '@/lib/mcp/post-it-caption'
 import { asksForNoOnScreenText, briefFromInstruction, isWriterDirection, type InstructionBrief, type InstructionBriefResult } from '@/lib/ads/brief-from-instruction'
+import { loadReelNoOnScreenText, reelNeverList } from '@/lib/ads/reel-brand-rules'
 import { saveAutomationPostCaption, type AutomationCaptionJob, type AutomationCaptionOutcome } from '@/lib/ads/automation-post-caption'
 import {
   adVideoForceFailEnabled,
@@ -160,6 +161,8 @@ export type MakeAdDeps = {
   writeHooks?: HookWrite
   /** ENG-2227: the brand workspace's saved ad music line, or null. */
   loadMusic?: (workspaceId: string | null) => Promise<string | null>
+  /** ENG-2364: whether the brand's Reels show no on-screen text. Never throws; a failed read is false. */
+  loadReelNoText?: (workspaceId: string | null) => Promise<boolean>
   /** ENG-2217: whether this brand workspace is a test workspace. Default reads client_workspaces.is_test. */
   workspaceIsTest?: (workspaceId: string) => Promise<boolean>
   /** ENG-2158: reads an automation's instruction into brief fields. Never throws. */
@@ -540,6 +543,15 @@ async function defaultLoadMusic(workspaceId: string | null): Promise<string | nu
   }
 }
 
+async function defaultLoadReelNoText(workspaceId: string | null): Promise<boolean> {
+  if (!workspaceId) return false
+  try {
+    return await loadReelNoOnScreenText(await createServiceClient(), workspaceId)
+  } catch {
+    return false
+  }
+}
+
 function failed(text: string): MediaLinkResult {
   return { text, error: true }
 }
@@ -598,7 +610,7 @@ export async function makeAd(
     briefFromInstruction(text, options))
   // Only automations set it; a chat call never carries one, even if one slipped into the input.
   const instruction = input.fromChat ? undefined : input.instruction?.trim()
-  const [read, brand, voiceLook, savedMusic, instructionRead] = await Promise.all([
+  const [read, brand, voiceLook, savedMusic, instructionRead, brandNoReelText] = await Promise.all([
     readFacts(input.productUrl, publisherId),
     loadBrand(publisherId, workspaceId),
     loadVoice(workspaceId),
@@ -606,6 +618,7 @@ export async function makeAd(
     instruction
       ? readInstruction(instruction, { mode: request.mode ?? 'ad', workspaceId }).catch(() => ({ ok: false as const, reason: 'threw' }))
       : null,
+    request.mode === 'reel' ? (deps.loadReelNoText ?? defaultLoadReelNoText)(workspaceId).catch(() => false) : false,
   ])
   if (!read.ok) return failed(read.message)
   // ENG-2158: fail open. An instruction that could not be read starts the ad as before, without it.
@@ -657,8 +670,9 @@ export async function makeAd(
     ? { ...(hook ? { hook } : {}), ...(promise ? { promise } : {}), ...(rehook ? { rehook } : {}) }
     : {}
   const operatorLines: ReelOnScreenLines = { ...quoted, ...(ownReelLines && sendLine ? { send: sendLine } : {}) }
-  // Quoted on-screen lines win over "no on-screen text"; a send line alone does not.
-  const noOnScreenText = ownReelLines && !hook && asksForNoOnScreenText(instruction)
+  // Quoted on-screen lines win over "no on-screen text"; a send line alone does not. ENG-2364: the brand's
+  // "Reels: no on-screen text" setting counts as the instruction saying it.
+  const noOnScreenText = ownReelLines && !hook && (brandNoReelText || asksForNoOnScreenText(instruction))
   if (ownReelLines) {
     // The operator's own promise is a line only when it is their words.
     const said = fromInstruction.promise
@@ -733,7 +747,8 @@ export async function makeAd(
   const coloured = planned.plans.map((plan, index) =>
     withInstructionLines(
       withProductAnchor(withBrandColours(withBenefitLines(withReelLines(calm ? calmAdPlan(plan) : plan, quoted), benefits[index] ?? []), colours), read.facts),
-      { avoid: fromInstruction.avoid },
+      // ENG-2364: a Reel's footage keeps to the brand's never-say list too, as its lines and caption do.
+      { avoid: reel ? reelNeverList(fromInstruction.avoid, voice?.avoid) : fromInstruction.avoid },
     ))
   const quote = quoteAdPlans(coloured)
   if (!quote.ok) return failed(quote.message)

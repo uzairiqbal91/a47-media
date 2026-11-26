@@ -392,7 +392,11 @@ const VISUAL_RULE = `- visual: AI-video mistakes that an ordinary viewer would n
   one of these:
     a hand or body breaking physics while handling the product (passing through it, the product
     floating or stuck to a hand that does not grip it, a hand or arm from nowhere);
-    the product appearing, vanishing, melting, or changing shape, size or number while in full view;
+    the product's pack, or a solid product, appearing, vanishing, melting, or changing shape, size or
+    number while in full view (a soft product such as a balm, jelly, gel, cream or sauce spreading,
+    smearing or thinning as it is applied is not a mistake);
+    a soft product that stays a firm ball or solid lump when it is pressed onto lips, skin or a
+    surface, instead of spreading or smearing (ENG-2360);
     the product in two places at once (in a hand and still on the shelf it was taken from);
     a face, hand or body that warps, or extra, missing or fused fingers you can clearly count;
     the main action not adding up (serum dropped on one hand then applied with both, an object put

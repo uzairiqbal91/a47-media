@@ -11,6 +11,7 @@
 import sharp from 'sharp'
 import { describe, expect, it } from 'vitest'
 import {
+  bodyShiftClearOfHeadline,
   clearPanelsOfNeighbours,
   composeSatoriCarouselSlide,
   layoutSatoriSlideText,
@@ -323,6 +324,21 @@ describe('ENG-2398 — a body\'s panel never lies over the headline whose last l
     expect(down.top).toBe(body.top)
   })
 
+  it('the body moves down clear of the headline\'s letters when the safe area has room, and stays when it has not', () => {
+    // 626 − 616 = 10 px of letters over each other, plus the usual air.
+    expect(bodyShiftClearOfHeadline(headline, body, 1300)).toBe(626 + TEXT_BLOCK_GAP_PX - 616)
+    const moved = { ...body, top: body.top + 18, bottom: body.bottom + 18 }
+    expect(moved.top - headline.bottom).toBe(TEXT_BLOCK_GAP_PX)
+    // With both panelled after the move, the two panels do not overlap.
+    const [up, down] = clearPanelsOfNeighbours([panelOf(headline), panelOf(moved)], [headline, moved])
+    expect(up.top + up.height).toBeLessThanOrEqual(down.top)
+    // No room below: nothing moves, and the headline is set smaller instead (headlineClearOfCrossings).
+    expect(bodyShiftClearOfHeadline(headline, body, 760)).toBe(0)
+    // Apart already, or side by side: nothing to move.
+    expect(bodyShiftClearOfHeadline({ ...headline, bottom: 600 }, body, 1300)).toBe(0)
+    expect(bodyShiftClearOfHeadline(headline, { ...body, left: 970, right: 1040 }, 1300)).toBe(0)
+  })
+
   it('blocks side by side and blocks apart are cleared as before', () => {
     const left: PaintedTextBlock = { slot: 'headline', left: 40, right: 500, top: 300, bottom: 420 }
     const right: PaintedTextBlock = { slot: 'body', left: 520, right: 1000, top: 320, bottom: 400 }
@@ -344,12 +360,13 @@ describe('ENG-2398 — over a photo, a headline gets the treatment the text unde
     `<rect x="0" y="${Math.round(H * 0.6)}" width="${W / 2}" height="${Math.round(H * 0.4)}" fill="#f7f4ec"/>` +
     `<rect x="${W / 2}" y="${Math.round(H * 0.6)}" width="${W / 2}" height="${Math.round(H * 0.4)}" fill="#1f2a3a"/></svg>`,
   )).png().toBuffer()
-  const compose = async (background?: Buffer) => composeSatoriCarouselSlide({
+  const compose = async (background?: Buffer, plainCover = true) => composeSatoriCarouselSlide({
     slide: { headline: 'Bengali disco song lands on radio', body: 'Her song features on an in-game radio station today.' },
     archetype, theme, width: W, height: H,
     headlineSlot: darkType({ x: 0.05, y: 0.4, width: 0.85, height: 0.18 }, 70),
     bodySlot: darkType({ x: 0.05, y: 0.62, width: 0.9, height: 0.12 }, 36),
     ...(background ? { background } : {}),
+    ...(plainCover ? { plainCover: true as const } : {}),
   })
 
   it('the body takes a panel on the photo, so the headline takes one too and reads on it', async () => {
@@ -357,6 +374,32 @@ describe('ENG-2398 — over a photo, a headline gets the treatment the text unde
     expect(result.metrics.colorsUsed).toMatchObject({ bodyPanel: true, headlinePanel: true })
     expect(result.metrics.colorsUsed.headlineBase).toBe('#ffffff')
     expect(result.metrics.colorsUsed.headlineContrast!).toBeGreaterThanOrEqual(4.5)
+  })
+
+  it('an inner slide over the same photo is drawn as before: only the plain cover gets it', async () => {
+    const inner = await compose(await photo(), false)
+    expect(inner.metrics.colorsUsed).toMatchObject({ bodyPanel: true, headlinePanel: false })
+    expect(inner.metrics.colorsUsed.headlineBase).toBe('#1a1a18')
+  })
+
+  it('on the plain cover, a body whose letters run into the headline\'s moves down clear of them before its panel', async () => {
+    const tight = (plainCover: boolean) => composeSatoriCarouselSlide({
+      slide: { headline: 'Bengali disco song lands on the radio today', body: 'Her song features on an in-game radio station today.' },
+      archetype, theme, width: W, height: H,
+      headlineSlot: slot({ x: 0.05, y: 0.4, width: 0.85, height: 0.08 }, { align: 'left', verticalAlign: 'top', maxLines: 3, maxWords: 30, typography: { ...typography, family: 'sans', sizePx: 70, color: '#1a1a18' } }),
+      bodySlot: slot({ x: 0.05, y: 0.5, width: 0.9, height: 0.12 }, { align: 'left', verticalAlign: 'top', maxLines: 3, maxWords: 30, typography: { ...typography, family: 'sans', sizePx: 36, color: '#1a1a18' } }),
+      background: undefined,
+      ...(plainCover ? { plainCover: true as const } : {}),
+    })
+    const blocksOf = async (plainCover: boolean) => {
+      const blocks = (await tight(plainCover)).metrics.textBlocks ?? []
+      return { headline: blocks.find((block) => block.slot === 'headline')!, body: blocks.find((block) => block.slot === 'body')! }
+    }
+    const before = await blocksOf(false)
+    expect(before.body.top).toBeLessThan(before.headline.bottom)
+    const after = await blocksOf(true)
+    expect(after.body.top - after.headline.bottom).toBe(TEXT_BLOCK_GAP_PX)
+    expect(after.headline).toEqual(before.headline)
   })
 
   it('a photo the body reads on, and a slide with no photo, are drawn as before', async () => {
