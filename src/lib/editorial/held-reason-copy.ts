@@ -151,6 +151,11 @@ export const HELD_REASON_COPY: Record<HeldReason, HeldReasonCopy> = {
     note: 'a second line of text on one slide was too long for its space and ends with "…" — shorten its words before it goes out',
     phrase: 'a second line of text on one slide was too long and was shortened',
   },
+  [HELD_REASONS.coverHeadlineCut]: {
+    card: 'Made, but held for you: the cover\'s headline was too long for its space even at the smallest readable size, so only part of it shows. Shorten the headline before it goes out.',
+    note: 'the cover\'s headline was too long for its space even at the smallest readable size, so only part of it shows — shorten the headline before it goes out',
+    phrase: 'the cover\'s headline was too long and only part of it shows',
+  },
   [HELD_REASONS.sourceVideoFrameNeedsCheck]: {
     card: 'Made, but held for you: one slide shows a still from the video this piece was made from, and the person it names could not be confirmed in it. Check the photo before it goes out.',
     note: 'one slide\'s still from the video could not be confirmed to show the person it names — check the photo before it goes out',

@@ -7107,7 +7107,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             ...PHOTO_WINDOW_SUMMARY_CODES.filter((code) => slideReasonCodes.has(code) && !CONTENT_ASSET_REVIEW_CODES.has(code)),
             // ENG-1731 review — a template slide whose words were fitted to its box, lifted as the
             // html loop's snapshot raises them.
-            ...[COPY_FIT_FALLBACK_USED_CODE, 'operator_words_kept_over_box', COPY_FIT_BELOW_THRESHOLD_CODE, HEADLINE_OVER_CONTENT_CODE, UNDRAWABLE_SCRIPT_CODE, SECONDARY_BODY_SHORTENED_CODE].filter((code) => slideReasonCodes.has(code)),
+            ...[COPY_FIT_FALLBACK_USED_CODE, 'operator_words_kept_over_box', COPY_FIT_BELOW_THRESHOLD_CODE, HEADLINE_OVER_CONTENT_CODE, UNDRAWABLE_SCRIPT_CODE, SECONDARY_BODY_SHORTENED_CODE, 'cover_headline_cut'].filter((code) => slideReasonCodes.has(code)),
           ]
         : ['missing_rendered_slide', 'ai_reference_render_failed'],
       // ENG-856 — the text-only slides by name, so the chat can say which had no suitable photo.

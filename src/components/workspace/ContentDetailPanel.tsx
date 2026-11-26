@@ -4106,6 +4106,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Second line of text was shortened',
     detail: 'A second block of text on this template slide was too long for its box, even at its smallest size, so it ends with "…". Shorten that text, or re-render, before approving.',
   },
+  cover_headline_cut: {
+    label: 'Cover headline was cut',
+    detail: 'The cover was drawn with your template, and its headline did not fit even at the smallest readable size, so only part of it shows. Shorten the headline, or re-render, before approving.',
+  },
   headline_over_other_content: {
     label: 'Headline runs over other content',
     detail: 'The headline on this template slide is longer than its box and runs over other words or the picture. There was no room to move it, and setting it small enough would have made it too small. Shorten the headline, or re-render, before approving.',
