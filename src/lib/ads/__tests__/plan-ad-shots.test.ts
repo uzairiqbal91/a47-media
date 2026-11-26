@@ -77,11 +77,14 @@ describe('planAd with shots (ENG-1944)', () => {
     expect(result.cutdown).toBe(false)
   })
 
-  it('keeps the template’s spoken lines, said in the shot where their beat starts', () => {
+  it('says each shot’s own caption, not the template’s lines (ENG-2381)', () => {
     const result = plan(COFFEE_1)
-    expect(result.beats[0].line).toBe('My morning coffee, done right.')
-    expect(result.beats.at(-1)?.line).toBe('Free shipping this week. Shop now.')
-    expect(result.prompt).toContain('They say: "My morning coffee, done right."')
+    expect(result.beats[0].line).toBe('My morning coffee, done right')
+    expect(result.beats.find((beat) => beat.onScreen === 'Step 2')?.line).toBe('Step 2')
+    expect(result.beats.at(-1)?.line).toBe('Free shipping this week. Shop now')
+    // A shot with no caption and no line of its own is not spoken over.
+    expect(result.beats[1].line).toBeUndefined()
+    expect(result.prompt).toContain('They say: "My morning coffee, done right"')
     expect(result.prompt).toContain('They say only the lines written here, word for word.')
   })
 

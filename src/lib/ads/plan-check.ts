@@ -45,6 +45,11 @@ export type PlanCheckOptions = {
   /** The brief's offer: how the offer is found in a cut-down or an offer-first hook. */
   offer?: string
   /**
+   * ENG-2381: the brief's claim. The claim (or with H2 the offer) captions the hook while the hook line is
+   * said, by design, so that one mismatch warns instead of failing.
+   */
+  claim?: string
+  /**
    * The brand's caption bans (emoji, hashtags, exclamation marks), already applied to the plan's own
    * captions. The fix applies them to a spoken line before it becomes a caption, so the check reports
    * the captions the brand will really get. A line with nothing left is reported, not "fixed".
@@ -172,6 +177,30 @@ function uncaptionedFix(template: AdTemplate | null, bare: readonly AdPlanBeat[]
   return `Give ${listed(named)} in the brief: ${each} a caption here.${story}`
 }
 
+/** Lower-case words, punctuation and quotes gone, so "Tilt it." and "tilt it" are the same words. */
+const plainWords = (text: string) =>
+  words(text.toLowerCase().replace(/[’‘]/g, "'").replace(/[^\p{L}\p{N}'&$%£€\s-]/gu, ' ').replace(/(^|\s)['-]+|['-]+(?=\s|$)/g, ' '))
+
+/**
+ * ENG-2381: the spoken line and the caption say the same words when one holds every word of the other
+ * (a caption may be the short form of the line). check_ad's caption accuracy fails anything else.
+ */
+export function captionMatchesLine(caption: string, line: string): boolean {
+  const shownWords = plainWords(caption)
+  const saidWords = plainWords(line)
+  if (shownWords.length === 0 || saidWords.length === 0) return true
+  const inLine = new Set(saidWords)
+  const inCaption = new Set(shownWords)
+  return shownWords.every((word) => inLine.has(word)) || saidWords.every((word) => inCaption.has(word))
+}
+
+/** ENG-2381: a placeholder that came back empty: "Three: ." or a "{offer}" left in the text. */
+export function emptyPlaceholderIn(text: string): string | null {
+  const numbered = text.match(/(?:^|[.!?]\s+)((?:One|Two|Three):)\s*(?:[.!?]+|$)/i)
+  if (numbered) return numbered[1]
+  return text.match(/\{\w+(?:\|[^}]*)?\}/)?.[0] ?? null
+}
+
 /** The text of the plan the viewer sees or hears, for "does the offer show up anywhere". */
 const planText = (beats: readonly AdPlanBeat[]) => beats.map((beat) => `${beat.line ?? ''} ${beat.onScreen ?? ''}`).join(' ').toLowerCase()
 
@@ -233,6 +262,43 @@ export function checkAdPlan(plan: AdPlan, options: PlanCheckOptions = {}): { pla
       fixed: true,
     })
     beats.push(...captionedFromLine(beat, caption))
+  })
+
+  const claimText = clean(options.claim ?? '').trim()
+  const offerCaption = plan.hookPattern?.id === 'H2' ? clean(options.offer ?? '').trim() : ''
+  // 1b. ENG-2381: what is said and what is shown must match (check_ad: caption_match), and no line or
+  // caption may say an empty placeholder ("Three: ." with no offer).
+  beats.forEach((beat) => {
+    const at = span(beat.startSec, beat.endSec)
+    const beatIndex = plan.beats.findIndex((own) => own.startSec <= beat.startSec && beat.startSec < own.endSec)
+    const where = beatIndex >= 0 ? { beat: beatIndex } : {}
+    for (const [check, text] of [['caption_match', beat.line], ['captions', beat.onScreen]] as const) {
+      const empty = text ? emptyPlaceholderIn(text) : null
+      if (!empty) continue
+      issues.push({
+        check,
+        severity: 'fail',
+        at,
+        ...where,
+        problem: `"${text?.trim()}" has an empty placeholder (${empty}), so it says nothing there.`,
+        fix: 'Give the missing field in the brief, or leave that line out.',
+      })
+      break
+    }
+    if (!said(beat) || !shown(beat)) return
+    if (captionMatchesLine(beat.onScreen as string, beat.line as string)) return
+    // The claim, or with H2 the offer, captions the hook while the hook line is said. That is by design.
+    const briefOnHook = beat.job === 'hook' && [claimText, offerCaption].some((text) => text !== '' && captionMatchesLine(beat.onScreen as string, text))
+    issues.push({
+      check: 'caption_match',
+      severity: briefOnHook ? 'warn' : 'fail',
+      at,
+      ...where,
+      problem: `The caption "${(beat.onScreen as string).trim()}" does not match the spoken line "${(beat.line as string).trim()}", so check_ad's caption accuracy ${briefOnHook ? 'may flag it' : 'fails'}.`,
+      fix: briefOnHook
+        ? 'The brief’s claim or offer captions the hook while the hook line is said. To match them, say that caption as the hook line.'
+        : 'Say the caption, or give the shot a spoken line that holds its caption’s words.',
+    })
   })
 
   // 2. Captions for most of the video (check_ad: captions). ENG-2285: in an ad, the fix names the brief
