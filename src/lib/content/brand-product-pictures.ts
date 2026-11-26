@@ -86,10 +86,11 @@ export interface BrandProductDeck {
   guarded: ReadonlySet<number>
   /**
    * ENG-2418 — slides about exactly the product in the saved photo where the photo itself could not go (it is on
-   * another slide, or too small there): a picture made for them is drawn from this photo (a data URL), never a
-   * generic product. Not a slide about another product of the brand: the photo would show the wrong one.
+   * another slide, or too small there): an AI picture made for them is drawn from this photo (`url`, a data URL),
+   * with `note` telling the model to copy only the product, in a setting of its own. Not a slide about another
+   * product of the brand: the photo would show the wrong one.
    */
-  drawFrom?: ReadonlyMap<number, string>
+  drawFrom?: ReadonlyMap<number, { url: string; note: string }>
   record: Record<string, unknown>
 }
 
@@ -675,6 +676,19 @@ export function brandProductPromptRules(slide: Pick<BrandProductSlide, 'product'
     output: '- The product in CONTENT is the only product on this slide. Never invent a person, a face or a logo: the only mark on the product is the one CONTENT shows on it.',
     closingNote: `THE PICTURE ON THIS SLIDE SHOWS THE BRAND'S OWN PRODUCT, COPIED FROM THE CONTENT PHOTO: ${slide.product}. The same shape, colours, materials and surface design as CONTENT, in a setting of its own with nobody in it, with the logo, name and label printed on it exactly where and as CONTENT shows them (none where CONTENT shows none).${printed} Never another product, another company's product, or a plain version of it. Keep everything else from STYLE: palette, typography and composition.`,
   }
+}
+
+/**
+ * ENG-2418 — what an AI picture drawn from the saved product photo is told (its CONTENT reference is that photo):
+ * the painter's product rules (`brandProductPromptRules`) in a few lines. PURE.
+ */
+export function brandProductDrawNote(slide: Pick<BrandProductSlide, 'product' | 'labelWords'>): string {
+  const printed = slide.labelWords?.length ? ` Its print reads ${slide.labelWords.map((line) => `"${line}"`).join(', ')}: spell it exactly so.` : ''
+  return [
+    `CONTENT is the brand's own photo of the product this slide shows: ${slide.product}. Draw THAT product, with its exact shape, colours, materials and the logo and label printed on it.${printed}`,
+    'Give it a setting, distance and angle of its own: never the photo\'s backdrop, framing or props, and never a copy of the photo.',
+    'Take only the product from CONTENT: no people, faces or hands. Never another company\'s product or a plain stand-in, and no writing the product does not carry.',
+  ].join(' ')
 }
 
 /** The same product on an illustrated repaint (ENG-985, ENG-1132): drawn, or as the one flat icon, and still this product. */

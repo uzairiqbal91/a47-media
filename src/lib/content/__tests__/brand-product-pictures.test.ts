@@ -90,6 +90,7 @@ import {
   checkFoundPhotosForOtherProducts,
   loadBrandProductPhotos,
   productPhotoUse,
+  brandProductDrawNote,
   planBrandProductSlides,
   publicBrandName,
   saysSeveralVersions,
@@ -398,11 +399,19 @@ describe('ENG-2326 — another company\'s product is never used as the brand\'s'
     expect(stock).toHaveBeenCalledTimes(1)
   })
 
+  it('ENG-2418 review — the drawing note copies only the product: its label as printed, a setting of its own, no people', () => {
+    const note = brandProductDrawNote({ product: 'orange Kettle & Co cold brew can', labelWords: ['KETTLE & CO'] })
+    expect(note).toContain('orange Kettle & Co cold brew can')
+    expect(note).toContain('"KETTLE & CO": spell it exactly so')
+    expect(note).toContain('never a copy of the photo')
+    expect(note).toContain('no people, faces or hands')
+  })
+
   it('ENG-2418 — the rescue picture of a slide about exactly the product is drawn from its saved photo', async () => {
     const ai = vi.fn().mockResolvedValue({ resolvedImageUrl: 'data:image/png;base64,AA==', asset: { assetType: 'ai_fallback', reasonCode: 'no_eligible_real_image' } })
     const slide = { position: 2, kind: 'body', headline: 'Drink it from the can', asset: { assetType: 'typographic_fallback', reasonCode: 'no_eligible_real_image' } } as never
-    await rescueSlidePicture({ slide, total: 5, articleTitle: 'x', brandProductNote: 'NOTE', productPhotoUrl: 'data:image/png;base64,CAN', deps: { stock: vi.fn(), ai } as never })
-    expect(ai).toHaveBeenCalledWith(expect.objectContaining({ contentReferenceUrls: ['data:image/png;base64,CAN'], brandProductNote: 'NOTE' }))
+    await rescueSlidePicture({ slide, total: 5, articleTitle: 'x', brandProductNote: 'NOTE', productPhoto: { url: 'data:image/png;base64,CAN', note: 'DRAW' }, deps: { stock: vi.fn(), ai } as never })
+    expect(ai).toHaveBeenCalledWith(expect.objectContaining({ contentReferenceUrls: ['data:image/png;base64,CAN'], brandProductNote: 'NOTE DRAW' }))
     ai.mockClear()
     await rescueSlidePicture({ slide, total: 5, articleTitle: 'x', brandProductNote: 'NOTE', deps: { stock: vi.fn(), ai } as never })
     expect(ai.mock.calls[0]![0]).not.toHaveProperty('contentReferenceUrls')
@@ -679,7 +688,10 @@ describe('ENG-2326 review 5 and 6 — the photo itself: real pixels, once, and o
     expect(context.brandProduct!.record).toMatchObject({ not_used: [2, 3, 4, 5].map((position) => ({ position, why: 'the photo is on another slide' })) })
     // ENG-2418 — a picture made for those slides is drawn from the saved photo, never a generic product.
     expect([...context.brandProduct!.drawFrom!.keys()]).toEqual([2, 3, 4, 5])
-    expect(context.brandProduct!.drawFrom!.get(2)).toMatch(/^data:image\/png;base64,/)
+    expect(context.brandProduct!.drawFrom!.get(2)).toMatchObject({ url: expect.stringMatching(/^data:image\/png;base64,/), note: expect.stringContaining('orange Kettle & Co cold brew can') })
+    // One encoding of the photo, shared by every slide that draws from it.
+    expect(context.brandProduct!.drawFrom!.get(2)!.url).toBe(context.brandProduct!.drawFrom!.get(5)!.url)
+    expect(context.brandProduct!.record).toMatchObject({ drawn_from_photo: [2, 3, 4, 5] })
     const redo = (await realDeck([{ id: 'can' }], [`brand-kit-assets/${WORKSPACE}/kit/can.png`]))!
     expect(redo.input.slides.some((slide) => slide.asset.brandProduct)).toBe(false)
   })
