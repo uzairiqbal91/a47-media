@@ -397,6 +397,16 @@ describe('ENG-2326 — another company\'s product is never used as the brand\'s'
     await rescueSlidePicture({ slide, total: 5, articleTitle: 'x', deps: { stock, ai } as never })
     expect(stock).toHaveBeenCalledTimes(1)
   })
+
+  it('ENG-2418 — the rescue picture of a slide about exactly the product is drawn from its saved photo', async () => {
+    const ai = vi.fn().mockResolvedValue({ resolvedImageUrl: 'data:image/png;base64,AA==', asset: { assetType: 'ai_fallback', reasonCode: 'no_eligible_real_image' } })
+    const slide = { position: 2, kind: 'body', headline: 'Drink it from the can', asset: { assetType: 'typographic_fallback', reasonCode: 'no_eligible_real_image' } } as never
+    await rescueSlidePicture({ slide, total: 5, articleTitle: 'x', brandProductNote: 'NOTE', productPhotoUrl: 'data:image/png;base64,CAN', deps: { stock: vi.fn(), ai } as never })
+    expect(ai).toHaveBeenCalledWith(expect.objectContaining({ contentReferenceUrls: ['data:image/png;base64,CAN'], brandProductNote: 'NOTE' }))
+    ai.mockClear()
+    await rescueSlidePicture({ slide, total: 5, articleTitle: 'x', brandProductNote: 'NOTE', deps: { stock: vi.fn(), ai } as never })
+    expect(ai.mock.calls[0]![0]).not.toHaveProperty('contentReferenceUrls')
+  })
 })
 
 describe('ENG-2330 — the closing product slide', () => {
@@ -667,6 +677,9 @@ describe('ENG-2326 review 5 and 6 — the photo itself: real pixels, once, and o
     const context = (await realDeck())!
     expect(context.input.slides.map((slide) => Boolean(slide.asset.brandProduct))).toEqual([true, false, false, false, false])
     expect(context.brandProduct!.record).toMatchObject({ not_used: [2, 3, 4, 5].map((position) => ({ position, why: 'the photo is on another slide' })) })
+    // ENG-2418 — a picture made for those slides is drawn from the saved photo, never a generic product.
+    expect([...context.brandProduct!.drawFrom!.keys()]).toEqual([2, 3, 4, 5])
+    expect(context.brandProduct!.drawFrom!.get(2)).toMatch(/^data:image\/png;base64,/)
     const redo = (await realDeck([{ id: 'can' }], [`brand-kit-assets/${WORKSPACE}/kit/can.png`]))!
     expect(redo.input.slides.some((slide) => slide.asset.brandProduct)).toBe(false)
   })

@@ -2658,6 +2658,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         attribution: paintAttribution,
         avoidStock: rescuedStockPages,
         ...(context.brandProduct?.guarded.has(slide.position) ? { brandProductNote: brandProductDeckNote(context.brandProduct) } : {}),
+        ...(context.brandProduct?.drawFrom?.get(slide.position) ? { productPhotoUrl: context.brandProduct.drawFrom.get(slide.position)! } : {}),
         // Where the template sets the words over the picture: the picture keeps that band calm.
         ...(band && band !== 'outside' ? { textBand: band } : {}),
         pictureRegister: noPhotoPictureRegister({ photoPolicy: context.photoPolicy, noIllustrations: context.noIllustrations, reasonCodes: slide.asset.reasonCodes }),
@@ -3230,6 +3231,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           attribution: paintAttribution,
           avoidStock: rescuedStockPages,
           ...(context.brandProduct?.guarded.has(slide.position) ? { brandProductNote: brandProductDeckNote(context.brandProduct) } : {}),
+          ...(context.brandProduct?.drawFrom?.get(slide.position) ? { productPhotoUrl: context.brandProduct.drawFrom.get(slide.position)! } : {}),
         }).catch((error) => {
           console.warn('[render-ai-reference-carousel] no rescue picture:', error instanceof Error ? error.message : error)
           return null

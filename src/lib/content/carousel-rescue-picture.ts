@@ -117,6 +117,8 @@ export async function rescueSlidePicture(params: {
   deckNamesPeople?: boolean
   /** ENG-2326 — a product brand's deck: no stock photo (nothing checked it for another company's product), and the AI picture is told so. */
   brandProductNote?: string
+  /** ENG-2418 — the brand's saved product photo (a data URL) for a slide about exactly that product: the AI picture is drawn from it. */
+  productPhotoUrl?: string
   /** Pexels pages already on another slide of this render: never placed twice. */
   avoidStock?: Set<string>
   attribution?: CostAttribution
@@ -150,6 +152,7 @@ export async function rescueSlidePicture(params: {
     ...(params.brandProductNote ? { brandProductNote: params.brandProductNote } : {}),
     brandContext: '',
     referenceImageUrls: [],
+    ...(params.productPhotoUrl ? { contentReferenceUrls: [params.productPhotoUrl] } : {}),
     ...(slide.asset.subjectKind ? { subjectKind: slide.asset.subjectKind } : {}),
     personConfirmed: slide.asset.figureBan === 'slide' || Boolean(likeness),
     ...(likeness ? { personLikeness: likeness.names } : {}),

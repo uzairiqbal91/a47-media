@@ -84,6 +84,12 @@ export interface BrandProductDeck {
   brandName: string
   /** Slides about the brand's own product that do not take the saved photo: no other company's product on them. */
   guarded: ReadonlySet<number>
+  /**
+   * ENG-2418 — slides about exactly the product in the saved photo where the photo itself could not go (it is on
+   * another slide, or too small there): a picture made for them is drawn from this photo (a data URL), never a
+   * generic product. Not a slide about another product of the brand: the photo would show the wrong one.
+   */
+  drawFrom?: ReadonlyMap<number, string>
   record: Record<string, unknown>
 }
 

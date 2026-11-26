@@ -3742,6 +3742,8 @@ export async function loadHtmlCarouselContext(
     const notUsed: Array<{ position: number; why: string }> = []
     /** ENG-2412 — slides that paint the product from the photo because the photo itself could not go there. */
     const paintedInstead: Array<{ position: number; why: string }> = []
+    /** ENG-2418 — slides left without the photo for its placement alone: a picture made for them is drawn from it. */
+    const drawFrom = new Map<number, string>()
     for (const [position, entry] of [...brandProduct.plan.bySlide].sort(([a], [b]) => a - b)) {
       if (keptForOperatorOrPerson(position)) {
         notUsed.push({ position, why: 'the operator\'s photo or a real person' })
@@ -3756,6 +3758,7 @@ export async function loadHtmlCarouselContext(
       if (use === 'none') {
         notUsed.push({ position, why: problem! })
         guardedSlides.add(position)
+        drawFrom.set(position, brandProductAsset(entry, 'reference').resolvedImageUrl)
         continue
       }
       if (use === 'photo') placedPhotos.add(entry.photo.ref)
@@ -3788,6 +3791,7 @@ export async function loadHtmlCarouselContext(
     brandProductDeck = {
       brandName,
       guarded: guardedSlides,
+      ...(drawFrom.size > 0 ? { drawFrom } : {}),
       record: {
         plan: brandProduct.plan.status,
         ...(brandProduct.plan.error ? { plan_error: brandProduct.plan.error } : {}),
