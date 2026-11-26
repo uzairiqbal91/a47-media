@@ -358,7 +358,9 @@ export type AdBrief = {
   packaging?: AdPackaging
   /**
    * The competitor ad's measured shots. They are the timeline; a shot list that breaks plan_ad's rules is
-   * refused with the reason (ENG-2380), never swapped for the template's beats. Not used for a Reel.
+   * refused with the reason (ENG-2380), never swapped for the template's beats. ENG-2399: in a Reel they
+   * replace the template's shots, in order, spread over the Reel's windows (as `operatorShots` do); the
+   * Reel's hook, rehook, send line and loop keep their own words, and the other windows say the shots' own.
    */
   shots?: AdShot[]
   /**
@@ -1319,6 +1321,57 @@ function fitShots(
   return { ok: true, shots: fitted }
 }
 
+/** ENG-2380: every number the brief's own fields state (and a Reel's own lines). A number in a shot's text must be one of them. */
+function briefSourceNumbers(brief: AdBrief, reelLines: readonly string[] = []): Set<string> {
+  return sourceNumbers([brief.product, brief.problem, brief.hook, brief.offer, brief.cta, brief.claim, brief.labelText, brief.sourceText, ...reelLines])
+}
+
+/** ENG-2380: a refused shot list is an error naming the reason, with no plan and no quote. */
+function shotsRefused(count: number, why: string): string {
+  return `The ${count} shots were not planned: ${why}. Fix that and call plan_ad again. Nothing was planned or quoted.`
+}
+
+/**
+ * plan_ad's rules for a custom shot list, for an ad and (ENG-2399) a Reel. A shot shows the product when
+ * it uses the product image or names it. The brief's own words (product, hook, offer, claim, cta,
+ * problem, and a Reel's promise, rehook and send) are taken out before the claim check. `hookCaption`
+ * is the hook's caption when it does not come from the first shot (a Reel keeps its own hook).
+ */
+function checkShots(
+  shots: readonly AdShot[],
+  durationSec: number,
+  values: Record<string, string>,
+  problemGiven: boolean,
+  numbers: ReadonlySet<string>,
+  hookCaption?: string,
+): ReturnType<typeof fitShots> {
+  const product = values.product
+  const briefWords = Object.values(values).filter(Boolean).map((word) => word.toLowerCase()).sort((a, b) => b.length - a.length)
+  const withoutBriefWords = (text: string) => briefWords.reduce((rest, word) => rest.split(word).join(' '), text.toLowerCase())
+  return fitShots(shots, durationSec, {
+    product: (shot) => shot.image === 'product' || /\{product\}/.test(shot.action) || fill(shot.action, values).toLowerCase().includes(product.toLowerCase()),
+    result: (shot) => /\bresult\b/i.test(shot.action),
+    // Only asked of the first shot: the hook caption, as the beats will show it.
+    caption: (shot) => hookCaption ?? fill(briefCaption(shot.onScreen, 'hook', values, problemGiven), values),
+    // Step numbering, and a number the brief or sourceText states, are allowed (ENG-2380).
+    // The offer and the claim may arrive only through {offer} and {claim}. Typing them out is a claim.
+    // Camera is part of the Seedance prompt, so it is checked too.
+    claim: (shot) => {
+      const fields = [shot.camera, shot.action, shot.onScreen ?? '']
+      for (const key of ['offer', 'claim'] as const) {
+        const value = values[key]
+        const typed = value && fields.some((field) => field.replaceAll(`{${key}}`, ' ').toLowerCase().includes(value.toLowerCase()))
+        if (typed) return value
+      }
+      for (const field of fields) {
+        const word = shotClaimWord(withoutBriefWords(fill(field, values)), numbers)
+        if (word) return word
+      }
+      return null
+    },
+  })
+}
+
 /**
  * A shot for a Reel beat. It takes a matching template beat the Reel has not used yet. When every match
  * is used it takes the template's next Reel-only shot (ENG-2072), then any template beat not used yet, so
@@ -1357,6 +1410,24 @@ function operatorShotSentences(shots: readonly string[] | undefined): string[] {
     .slice(0, OPERATOR_SHOTS_MAX)
 }
 
+/** Which shots (by index) each window shows, for `operatorShotWindows`. ENG-2399: a Reel's custom shots use it too. */
+function shotGroups(n: number, windows: readonly { startSec: number; endSec: number }[]): number[][] {
+  const m = windows.length
+  if (n === 0 || m === 0) return []
+  if (n >= m) {
+    return windows.map((_, i) => {
+      const from = Math.floor((i * n) / m)
+      const to = Math.floor(((i + 1) * n) / m)
+      return Array.from({ length: to - from }, (_unused, k) => from + k)
+    })
+  }
+  const start = windows[0].startSec
+  const span = Math.max(1, windows[m - 1].endSec - start)
+  const byTime = windows.map((w) => Math.min(n - 1, Math.floor(((((w.startSec + w.endSec) / 2) - start) / span) * n)))
+  const picked = new Set(byTime).size === n ? byTime : windows.map((_, i) => Math.floor((i * n) / m))
+  return picked.map((k) => [k])
+}
+
 /**
  * ENG-2302: the operator's shots over the plan's windows, in order, one description per window. With
  * fewer shots than windows, each shot takes the windows whose middle falls in its even share of the
@@ -1364,35 +1435,50 @@ function operatorShotSentences(shots: readonly string[] | undefined): string[] {
  * happening twice. With more shots than windows, a window holds more than one.
  */
 function operatorShotWindows(shots: readonly string[], windows: readonly { startSec: number; endSec: number }[]): string[] {
-  const n = shots.length
-  const m = windows.length
-  if (n === 0 || m === 0) return []
-  let groups: number[][]
-  if (n >= m) {
-    groups = windows.map((_, i) => {
-      const from = Math.floor((i * n) / m)
-      const to = Math.floor(((i + 1) * n) / m)
-      return Array.from({ length: to - from }, (_unused, k) => from + k)
-    })
-  } else {
-    const start = windows[0].startSec
-    const span = Math.max(1, windows[m - 1].endSec - start)
-    const byTime = windows.map((w) => Math.min(n - 1, Math.floor(((((w.startSec + w.endSec) / 2) - start) / span) * n)))
-    const picked = new Set(byTime).size === n ? byTime : windows.map((_, i) => Math.floor((i * n) / m))
-    groups = picked.map((k) => [k])
-  }
   const shown = new Set<number>()
-  return groups.map((group) => group.map((k) => {
+  return shotGroups(shots.length, windows).map((group) => group.map((k) => {
     const again = shown.has(k)
     shown.add(k)
     return again ? `Shot ${k + 1} continues.` : `Shot ${k + 1}: ${shots[k]}`
   }).join(' '))
 }
 
+/** ENG-2399: the Reel beats that keep the Reel's own words when custom shots fill the windows. */
+const REEL_OWN_WORDS: ReadonlySet<AdBeatJob> = new Set(['hook', 'rehook', 'send', 'loop'])
+
+/**
+ * ENG-2399: the words a Reel window takes from the custom shots it brings in for the first time: each
+ * shot's caption, and on a spoken Reel its spoken line (ENG-2381, `shotSpokenLine`). Null when the window
+ * brings in no shot with words, so the Reel's own line and caption stay. `said` collects the shots used.
+ */
+function customShotWords(
+  custom: readonly FittedShot[],
+  shown: readonly number[] | undefined,
+  said: Set<number>,
+  job: AdBeatJob,
+  values: Record<string, string>,
+  problemGiven: boolean,
+  spoken: boolean,
+  notes: string[],
+): { line: string; onScreen: string } | null {
+  const fresh = (shown ?? []).filter((k) => !said.has(k))
+  fresh.forEach((k) => said.add(k))
+  const captions: string[] = []
+  const lines: string[] = []
+  for (const k of fresh) {
+    const caption = fill(briefCaption(custom[k].onScreen, job, values, problemGiven), values)
+    const line = spoken ? shotSpokenLine(custom[k], caption, values, problemGiven, notes) : ''
+    if (caption) captions.push(caption)
+    if (line) lines.push(line)
+  }
+  return captions.length || lines.length ? { line: lines.join(' '), onScreen: captions.join(' ') } : null
+}
+
 /**
  * ENG-2037: a Reel. The template keeps its cast, camera and look; the timeline is the second-by-second
  * Reel (`REEL_BEATS`): hook by 2 s, a promise, something new every few seconds, a rehook, the best
  * moment late, a send line and a last frame that loops back to the first. No offer and no shop line.
+ * ENG-2399: custom `shots` replace the template's shots in those windows, under the same rules as an ad.
  */
 function planReel(
   brief: AdBrief,
@@ -1448,7 +1534,6 @@ function planReel(
     notes.push(`${style.name} is not a style ${template.name} lists (${template.styles.join(', ')}). It runs, but check the look fits.`)
   }
   if (clean(brief.offer) || clean(brief.cta)) notes.push('A Reel has no offer or shop line, so offer and cta were not used. It ends on the send line.')
-  if (brief.shots?.length) notes.push(`A Reel uses its own second-by-second timing, so the ${brief.shots.length} shots were not used.`)
   const asked = Math.round(brief.durationSec ?? REEL_DURATION_MIN)
   const durationSec = Number.isFinite(asked) ? Math.min(REEL_DURATION_MAX, Math.max(REEL_DURATION_MIN, asked)) : REEL_DURATION_MIN
   if (Number.isFinite(asked) && asked !== durationSec) {
@@ -1484,6 +1569,15 @@ function planReel(
   // A narrowed cast swaps every shot it may not show: any person for a product-only shot, or a face (or a
   // person not framed on the hands) for a hands-only shot.
   const allowed = castShotSwapper(narrowed, template.cast, animal)
+  // ENG-2399: a custom shot list replaces the template's shots, spread over the Reel's windows like an
+  // automation's shots. It keeps plan_ad's shot rules (ENG-2380): a list that breaks one is refused with
+  // the reason, never swapped for the template's shots. The Reel keeps its own hook caption.
+  const reelNumbers = briefSourceNumbers(brief, [values.promise, values.rehook, values.send])
+  const shotPlan = brief.shots
+    ? checkShots(brief.shots.map(allowed), durationSec, values, problemGiven, reelNumbers, values.claim || values.hook)
+    : null
+  if (shotPlan && !shotPlan.ok) return { ok: false, error: shotsRefused(brief.shots?.length ?? 0, shotPlan.why) }
+  const custom = shotPlan?.ok ? shotPlan.shots : []
   const shots = withHookPattern(template, pattern).beats.map(allowed)
   const middle = template.reelMiddle?.map(allowed)
   const total = REEL_BEATS[REEL_BEATS.length - 1].endSec
@@ -1493,19 +1587,36 @@ function planReel(
   const timeline: string[] = []
   const used = new Map<ReelShot, number>()
   const extras = (template.reelShots ?? []).map(allowed)
+  const images = imageNumbers(template, brief)
+  const pictures = custom.map((shot) => {
+    const imageNumber = shot.image ? images[shot.image] : undefined
+    if (shot.image && !imageNumber) notes.push(`Shot ${shot.n} uses the ${shot.image} image, but no ${shot.image} image is passed, so it has no @Image reference.`)
+    const uses = imageNumber ? ` Uses @Image ${imageNumber}.` : ''
+    return `${sentence(promptFill(shot.camera, values, problemGiven))} ${sentence(promptFill(shot.action, values, problemGiven))}${uses}`
+  })
   // ENG-2302: the operator's shots fill every window but the loop, which returns to the opening framing.
-  const ownShots = operatorShotSentences(brief.operatorShots)
-  const ownWindows = operatorShotWindows(
-    ownShots,
-    REEL_BEATS.filter((reelBeat) => reelBeat.job !== 'loop').map((reelBeat) => ({ startSec: at(reelBeat.startSec), endSec: at(reelBeat.endSec) })),
-  )
-  if (ownShots.length) notes.push(`The instruction’s ${ownShots.length} shots set the timeline, so ${template.name}’s own shots were not used.`)
+  // ENG-2399: a custom shot list takes the same path, and wins over the operator's shots.
+  const ownShots = custom.length ? pictures : operatorShotSentences(brief.operatorShots)
+  const windows = REEL_BEATS.filter((reelBeat) => reelBeat.job !== 'loop').map((reelBeat) => ({ startSec: at(reelBeat.startSec), endSec: at(reelBeat.endSec) }))
+  const ownWindows = operatorShotWindows(ownShots, windows)
+  const shownIn = shotGroups(custom.length, windows)
+  if (custom.length) {
+    notes.push(`The ${custom.length} shots set the timeline over the Reel’s windows, so ${template.name}’s own shots were not used. The hook, rehook, send line and loop keep the Reel’s own words.`)
+    if (pattern) notes.push(`The shots set the opening, so ${pattern.id} ${pattern.name} only sets the hook caption style.`)
+    if (brief.operatorShots?.length) notes.push('The measured shots set the timeline, so the instruction’s shots were not used.')
+  } else if (ownShots.length) {
+    notes.push(`The instruction’s ${ownShots.length} shots set the timeline, so ${template.name}’s own shots were not used.`)
+  }
+  const saidShots = new Set<number>()
   for (const [index, reelBeat] of REEL_BEATS.entries()) {
     // A template with its own Reel mapping names the six shots between the hook and the loop (ENG-2072).
     // The hook and the loop keep the opening shot (`shots[0]`, with the hook pattern applied).
     const shot = middle ? (middle[index - 1] ?? shots[0]) : borrowedShot(shots, extras, reelBeat.from, used, index)
-    const line = spoken ? sentence(promptFill(reelBeat.line, values, problemGiven).replace(/^["']|["']$/g, '')) : ''
-    const own = fill(briefCaption(reelBeat.onScreen, reelBeat.job, values, problemGiven), values)
+    // ENG-2399: outside the Reel's own hook, rehook, send line and loop, a window shows and says the
+    // custom shots it brings in (ENG-2381: a shot's caption, or its `line`, is what is said over it).
+    const words = REEL_OWN_WORDS.has(reelBeat.job) ? null : customShotWords(custom, shownIn[index], saidShots, reelBeat.job, values, problemGiven, spoken, notes)
+    const line = words ? words.line : spoken ? sentence(promptFill(reelBeat.line, values, problemGiven).replace(/^["']|["']$/g, '')) : ''
+    const own = words ? words.onScreen : fill(briefCaption(reelBeat.onScreen, reelBeat.job, values, problemGiven), values)
     // ENG-2137: a beat with no caption of its own keeps the one before on screen, so most of the Reel is captioned.
     const onScreen = own || (reelBeat.holds ? beats[beats.length - 1]?.onScreen ?? '' : '')
     const startSec = at(reelBeat.startSec)
@@ -1518,6 +1629,14 @@ function planReel(
       ? (reelBeat.job === 'loop' ? '' : ownWindows[index] ?? '')
       : `${sentence(promptFill(shot.camera, values, problemGiven))} ${action}`
     timeline.push(`${startSec}-${endSec}s: ${pictured} ${reelBeat.direction}${said}`.replace(/\s+/g, ' '))
+    // The promise window said a shot's words instead, so a missing promise line is not a gap.
+    if (words && reelBeat.job === 'promise' && missing.includes('promise')) missing.splice(missing.indexOf('promise'), 1)
+  }
+  // A shot seen only under the Reel's own lines is still shown; its words are not, and notes says so.
+  const unsaid = custom.filter((shot, k) => !saidShots.has(k) && (shot.onScreen?.trim() || shot.line?.trim())).map((shot) => shot.n)
+  if (unsaid.length) {
+    const which = unsaid.length === 1 ? `Shot ${unsaid[0]} plays` : `Shots ${unsaid.slice(0, -1).join(', ')} and ${unsaid.at(-1)} play`
+    notes.push(`${which} only under the Reel’s own hook, rehook or send line, so that line is ${spoken ? 'said and shown' : 'shown'} there instead of ${unsaid.length === 1 ? 'its' : 'their'} on-screen text.`)
   }
 
   const prompt = [
@@ -1708,41 +1827,11 @@ function draftAdPlan(brief: AdBrief): AdPlanResult {
   // H2 with no offer falls back to the hook line; `missing` already flags the offer.
   const offerFirst = pattern?.id === 'H2' && Boolean(values.offer)
   const problemGiven = Boolean(clean(brief.problem))
-  // A shot shows the product when it uses the product image or names it. The brief's own words
-  // (product, hook, offer, claim, cta, problem) are taken out before the claim check.
-  const briefWords = Object.values(values).filter(Boolean).map((word) => word.toLowerCase()).sort((a, b) => b.length - a.length)
-  const withoutBriefWords = (text: string) => briefWords.reduce((rest, word) => rest.split(word).join(' '), text.toLowerCase())
-  const briefNumbers = sourceNumbers([brief.product, brief.problem, brief.hook, brief.offer, brief.cta, brief.claim, brief.labelText, brief.sourceText])
-  const planShots = (shots: readonly AdShot[]) =>
-    fitShots(shots, durationSec, {
-      product: (shot) => shot.image === 'product' || /\{product\}/.test(shot.action) || fill(shot.action, values).toLowerCase().includes(product.toLowerCase()),
-      result: (shot) => /\bresult\b/i.test(shot.action),
-      // Only asked of the first shot: the hook caption, as the beats below will show it.
-      caption: (shot) => fill(briefCaption(shot.onScreen, 'hook', values, problemGiven), values),
-      // Step numbering, and a number the brief or sourceText states, are allowed (ENG-2380).
-      // The offer and the claim may arrive only through {offer} and {claim}. Typing them out is a claim.
-      // Camera is part of the Seedance prompt, so it is checked too.
-      claim: (shot) => {
-        const fields = [shot.camera, shot.action, shot.onScreen ?? '']
-        for (const key of ['offer', 'claim'] as const) {
-          const value = values[key]
-          const typed = value && fields.some((field) => field.replaceAll(`{${key}}`, ' ').toLowerCase().includes(value.toLowerCase()))
-          if (typed) return value
-        }
-        for (const field of fields) {
-          const word = shotClaimWord(withoutBriefWords(fill(field, values)), briefNumbers)
-          if (word) return word
-        }
-        return null
-      },
-    })
   // ENG-2284: a narrowed cast swaps the shots it may not show, the template's and a competitor ad's alike.
   const allowed = castShotSwapper(narrowed, template.cast)
-  const shotPlan = brief.shots ? planShots(brief.shots.map(allowed)) : null
+  const shotPlan = brief.shots ? checkShots(brief.shots.map(allowed), durationSec, values, problemGiven, briefSourceNumbers(brief)) : null
   // ENG-2380: a refused shot list is an error, never the template's beats in its place.
-  if (shotPlan && !shotPlan.ok) {
-    return { ok: false, error: `The ${brief.shots?.length ?? 0} shots were not planned: ${shotPlan.why}. Fix that and call plan_ad again. Nothing was planned or quoted.` }
-  }
+  if (shotPlan && !shotPlan.ok) return { ok: false, error: shotsRefused(brief.shots?.length ?? 0, shotPlan.why) }
   if (shotPlan?.ok && pattern) notes.push(`The shots set the opening, so ${pattern.id} ${pattern.name} only sets the hook caption style.`)
   const templateBeats = shotPlan?.ok ? [] : timeBeats(withHookPattern(template, pattern), durationSec).map(allowed)
   for (const beat of templateBeats) {
