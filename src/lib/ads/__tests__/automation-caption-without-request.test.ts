@@ -65,6 +65,30 @@ describe('ENG-2406 reading the instruction', () => {
     expect(asksForNoHashtags('End with two hashtags.')).toBe(false)
   })
 
+  it('quotes the instruction rules out are never claims to say', () => {
+    expect(captionClaims('Avoid claims in the caption like: "clinically proven", "100% organic".')).toEqual([])
+    expect(captionClaims('Never make claims in the caption such as: "cures hangovers".')).toEqual([])
+    expect(captionClaims('No claims in the caption: "best coffee in town" is banned.')).toEqual([])
+    expect(captionClaims('Claims for the post caption: "Roasted medium." "Best in town" is banned.')).toEqual(['Roasted medium.'])
+    expect(captionClaims('Claims for the caption: "Roasted medium." "Cures hangovers."\nNever say "Cures hangovers."')).toEqual(['Roasted medium.'])
+  })
+
+  it('"No hashtags" about the video, or a limit on them, is not "no hashtags"', () => {
+    expect(asksForNoHashtags('No hashtags on screen.')).toBe(false)
+    expect(asksForNoHashtags('No hashtags other than #KettleAndCo.')).toBe(false)
+    expect(asksForNoHashtags('Hashtags: no more than three.')).toBe(false)
+    expect(asksForNoHashtags('No hashtag spam.')).toBe(false)
+    expect(asksForNoHashtags('No hashtags in the video. Caption: two lines.')).toBe(false)
+    expect(asksForNoHashtags('Skip hashtags.')).toBe(true)
+    expect(asksForNoHashtags('Leave out hashtags.')).toBe(true)
+    expect(asksForNoHashtags('Leave the hashtags out.')).toBe(true)
+  })
+
+  it('a send line the instruction rules out is not the send line', () => {
+    expect(sendLineIn('Do not reuse last week\'s send line: "Shop now."')).toBeUndefined()
+    expect(sendLineIn('Do not reuse last week\'s send line: "Shop now." Send line: "Save it for later."')).toBe('Save it for later.')
+  })
+
   it('a brief without a claims line has no claims; a send line that is a direction is not one', () => {
     expect(captionClaims(VALE_AND_LOOM)).toEqual([])
     expect(captionClaims('No claims. "Shop now" is never said.')).toEqual([])
@@ -74,6 +98,7 @@ describe('ENG-2406 reading the instruction', () => {
   it('the brand\'s hashtags come from its saved voice only, never its never-say list', () => {
     expect(brandHashtags(VOICE)).toEqual(['#KettleAndCo', '#ColdBrewHour'])
     expect(brandHashtags({ sound: 'Plain.', avoid: 'Never #ad.' })).toEqual([])
+    expect(brandHashtags({ sound: 'Plain. We never use #ad or #sponsored. Close with #KettleAndCo.' })).toEqual(['#KettleAndCo'])
     expect(brandHashtags(null)).toEqual([])
   })
 })
@@ -110,10 +135,24 @@ describe('ENG-2406 automationCaptionPlan', () => {
 
   it('ENG-2303: a brief that asks for its caption keeps its own request, and adds no brand tags', () => {
     expect(automationCaptionPlan({ instruction: VALE_AND_LOOM, asked: VALE_CAPTION, send: SEND, voice: VOICE }))
-      .toEqual({ caption: VALE_CAPTION, noHashtags: true })
+      .toEqual({ caption: VALE_CAPTION, noHashtags: true, hashtags: [] })
     const asks = 'Write the Instagram caption: who it is for. End with: Save it or send it to someone.'
     expect(automationCaptionPlan({ instruction: asks, asked: { rules: 'Who it is for.', ending: SEND }, voice: VOICE }))
-      .toEqual({ caption: { rules: 'Who it is for.', ending: SEND } })
+      .toEqual({ caption: { rules: 'Who it is for.', ending: SEND }, hashtags: ['#KettleAndCo', '#ColdBrewHour'] })
+    // Rules that say something about hashtags decide them.
+    const tagged = { rules: 'Who it is for. End with #slowmornings.', ending: SEND }
+    expect(automationCaptionPlan({ instruction: asks, asked: tagged, voice: VOICE })).toEqual({ caption: tagged })
+  })
+
+  it('Kettle & Co, when the reader returns a caption request: its claims, the send line and the brand\'s tags all the same', () => {
+    const asked = { rules: 'Use the claims for the post caption only.' }
+    expect(automationCaptionPlan({ instruction: KETTLE_INSTRUCTION, asked, send: SEND, voice: VOICE })).toEqual({
+      caption: { rules: asked.rules, ending: SEND },
+      claims: CLAIMS,
+      hashtags: ['#KettleAndCo', '#ColdBrewHour'],
+    })
+    // The reader found no send line: it is read from the instruction.
+    expect(automationCaptionPlan({ instruction: KETTLE_INSTRUCTION, asked, voice: VOICE }).caption.ending).toBe(SEND)
   })
 })
 
@@ -170,6 +209,25 @@ describe('ENG-2406 writePostCaption without a caption request', () => {
       .mockResolvedValueOnce(reply(`${KETTLE_REPLY}\nFree shipping today.`))
     const kept = await writePostCaption(kettleRequest(), { call: worse, check: clean })
     expect(kept).toEqual({ ok: true, caption: `${partial}\n\n${SEND}\n\n#KettleAndCo #ColdBrewHour` })
+  })
+
+  it('claims the instruction bans are refused, never exempted as asked-for', () => {
+    const instruction = 'Organic Reel for Kettle & Co. Avoid claims in the caption like: "clinically proven", "100% organic". Send line: "Save it or send it to someone."'
+    const request = kettleRequest({ claims: undefined, ...automationCaptionPlan({ instruction, send: SEND, voice: VOICE }), instruction })
+    expect(request.claims).toBeUndefined()
+    const { problems } = checkPostCaption('Clinically proven. 100% natural energy.', request)
+    expect(problems.length).toBeGreaterThan(0)
+    expect(problems.join(' ')).toMatch(/clinically|100%/i)
+  })
+
+  it('a brand tag that says a word the brand avoids, or one the instruction rules out, is left off', async () => {
+    const voice = { sound: 'Close with #KettleAndCo #CheapCoffee #NoFizz.' }
+    const plan = automationCaptionPlan({ instruction: KETTLE_INSTRUCTION, send: SEND, voice })
+    expect(plan.hashtags).toEqual(['#KettleAndCo', '#CheapCoffee', '#NoFizz'])
+    // The instruction's never list, as the reader found it, says fizz.
+    const request = kettleRequest({ ...plan, voice, avoid: ['fizz', 'faces'], rules: { bans: [], wordsToAvoid: ['cheap'] } })
+    const result = await writePostCaption(request, { call: async () => reply(KETTLE_REPLY), check: clean })
+    expect(result.ok && result.caption.endsWith(`${SEND}\n\n#KettleAndCo`)).toBe(true)
   })
 
   it('"No hashtags" in the brief: none on the saved caption, the writer\'s or the brand\'s', async () => {

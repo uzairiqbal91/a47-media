@@ -35,7 +35,7 @@ import { callOpenRouter } from '@/lib/ai/openrouter'
 import { CAPTION_FIT_MODEL, NO_REASONING } from '@/lib/ai/text-models'
 import type { AdHookVoice } from '@/lib/ads/ad-hook-writer'
 import { AUTO_CHECK_REMAKE_TABLE } from '@/lib/ads/auto-check-ad'
-import { asksForNoHashtags, captionClaims, sendLineIn, type InstructionCaption } from '@/lib/ads/brief-from-instruction'
+import { asksForNoHashtags, captionClaims, forbiddenPhrases, sendLineIn, type InstructionCaption } from '@/lib/ads/brief-from-instruction'
 import {
   captionCheckSystemPrompt,
   captionCheckUserPrompt,
@@ -116,15 +116,22 @@ function wordsOf(text: string): string {
 }
 
 /** ENG-2406: at most this many of the brand's own hashtags close a caption. */
+const NEGATED = /\b(?:never|no|not|avoid(?:s|ing)?|don['’]?t|do\s+not|without|skip)\b/i
+/** Asked caption rules that say something about hashtags decide them; code then adds none. */
+const ABOUT_HASHTAGS = /\bhashtags?\b|#[\p{L}\p{N}_]/iu
 export const BRAND_HASHTAGS_MAX = 10
 
 /**
  * ENG-2406: the hashtags the brand's saved voice writes out ("#KettleAndCo"). A brand has no hashtag field;
- * its voice is the only place it gives them. Never its never-say list.
+ * its voice is the only place it gives them. Never its never-say list, nor a tag in a sentence that rules it out.
+ * The brand's words to avoid and the instruction's never list drop a tag later (`withBrandTags`).
  */
 export function brandHashtags(voice: AdHookVoice | null | undefined): string[] {
   const text = [voice?.sound, voice?.audience].filter(Boolean).join('\n')
-  const tags = [...text.matchAll(new RegExp(HASHTAG_SOURCE, 'gu'))].map((match) => `#${match[2]}`)
+  const tags = [...text.matchAll(new RegExp(HASHTAG_SOURCE, 'gu'))]
+    // "We never use #ad" gives no tag to use.
+    .filter((match) => !NEGATED.test(text.slice(0, match.index + match[1].length).split(/[.!?;\n]/).at(-1) ?? ''))
+    .map((match) => `#${match[2]}`)
   return [...new Map(tags.map((tag) => [tag.toLowerCase(), tag])).values()].slice(0, BRAND_HASHTAGS_MAX)
 }
 
@@ -160,12 +167,22 @@ export function automationCaptionPlan(input: {
     ...(claims.length ? { claims } : {}),
     ...(noHashtags ? { noHashtags } : {}),
   }
-  if (input.asked?.rules.trim()) return { caption: input.asked, ...extras }
-  const ending = input.send?.trim() || sendLineIn(input.instruction)
+  const send = input.send?.trim() || sendLineIn(input.instruction)
+  const hashtags = noHashtags ? [] : brandHashtags(input.voice)
+  const asked = input.asked?.rules.trim() ? input.asked : null
+  if (asked) {
+    const ending = asked.ending || send
+    return {
+      caption: { ...asked, ...(ending ? { ending } : {}) },
+      ...extras,
+      // Rules that say something about hashtags keep deciding them (ENG-2303).
+      ...(ABOUT_HASHTAGS.test(asked.rules) ? {} : { hashtags }),
+    }
+  }
   return {
-    caption: { rules: defaultCaptionRules(claims.length > 0), ...(ending ? { ending } : {}) },
+    caption: { rules: defaultCaptionRules(claims.length > 0), ...(send ? { ending: send } : {}) },
     ...extras,
-    hashtags: noHashtags ? [] : brandHashtags(input.voice),
+    hashtags,
   }
 }
 
@@ -185,7 +202,16 @@ function missingClaims(caption: string, request: PostCaptionRequest): string[] {
 
 /** ENG-2406: the brand's hashtags after the last line, unless the brief or the brand's lessons rule them out. */
 function withBrandTags(caption: string, request: PostCaptionRequest): string {
-  const tags = request.noHashtags || request.rules.bans.includes('hashtags') ? [] : request.hashtags ?? []
+  if (request.noHashtags || request.rules.bans.includes('hashtags')) return caption
+  // A tag that says a word the brand avoids, or one the instruction's never list rules out, is left off.
+  const never = [...request.rules.wordsToAvoid, ...(request.avoid ?? []), ...forbiddenPhrases(request.instruction)]
+    .map((phrase) => phrase.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ''))
+    .filter((phrase) => phrase.length >= 2)
+  const tags = (request.hashtags ?? []).filter((tag) => {
+    const body = tag.slice(1).toLowerCase()
+    // A short word only as the whole tag, so "ad" never drops #ReadyToDrink.
+    return !never.some((phrase) => (phrase.length < 4 ? body === phrase : body.includes(phrase)))
+  })
   if (tags.length === 0) return caption
   const tagged = `${caption}\n\n${tags.join(' ')}`
   return instagramCaptionRefusal(tagged) ? caption : tagged

@@ -184,44 +184,71 @@ function oneLine(value: string, max: number): string {
 }
 
 /** ENG-2406: "Claims for the post caption only, never on screen: …", to the end of its line. */
-const CAPTION_CLAIMS = /\bclaims?\s+(?:for|in)\s+(?:the\s+)?(?:post\s+|instagram\s+)?caption\b[^:\n]*:([^\n]*)/gi
+const CAPTION_CLAIMS = /\bclaims?\s+(?:for|in)\s+(?:the\s+)?(?:post\s+|instagram\s+)?caption\b([^:\n]*):([^\n]*)/gi
 const CLAIM_MAX = 200
+/** A sentence that rules something out before the words it is about: "Never make claims…", "Do not reuse…". */
+const NEGATED_BEFORE = /\b(?:never|no|not|avoid(?:s|ing)?|don['’]?t|do\s+not|without|skip)\b/i
+/** Examples of what not to say, not the claims to say: "claims in the caption like: …", "such as …". */
+const EXAMPLES = /\b(?:like|such\s+as|for\s+example|e\.g\.)\s*:?\s*$|^\s*(?:like|such\s+as|for\s+example|e\.g\.)\b/i
+/** "\"best coffee in town\" is banned." */
+const BANNED_AFTER = /^\s*(?:is|are)\s+(?:banned|forbidden|not\s+allowed|off[- ]limits|never\s+said)\b/i
+
+/** The part of its line's sentence that comes before `index`. */
+function sentenceBefore(text: string, index: number): string {
+  return text.slice(0, index).split(/[.!?;\n]/).at(-1) ?? ''
+}
 
 /**
  * ENG-2406: the claims the instruction gives for the post caption, word for word: each quoted line after
  * "Claims for the post caption…:". Read by code, so a failed model call cannot lose them. A claim that is
- * not quoted is left to the writer, who reads the whole instruction.
+ * not quoted is left to the writer, who reads the whole instruction. Never a quote the instruction rules
+ * out ("Avoid claims in the caption like: …", "Never make claims in the caption such as: …").
  */
 export function captionClaims(instruction: string | null | undefined): string[] {
+  const text = instruction ?? ''
+  const forbidden = new Set(forbiddenPhrases(text).map(lineKey))
   const found: string[] = []
-  for (const match of (instruction ?? '').matchAll(CAPTION_CLAIMS)) {
-    for (const quote of match[1].matchAll(DOUBLE_QUOTED)) {
+  for (const match of text.matchAll(CAPTION_CLAIMS)) {
+    if (NEGATED_BEFORE.test(sentenceBefore(text, match.index)) || EXAMPLES.test(match[1]) || EXAMPLES.test(match[2])) continue
+    for (const quote of match[2].matchAll(DOUBLE_QUOTED)) {
+      if (BANNED_AFTER.test(match[2].slice(quote.index + quote[0].length))) continue
       const claim = oneLine(quote[1], CLAIM_MAX)
-      if (claim && !found.includes(claim)) found.push(claim)
+      if (claim && !found.includes(claim) && !forbidden.has(lineKey(claim))) found.push(claim)
     }
   }
   return found
 }
 
-/** "No hashtags", "without hashtags", "never use hashtags", "Hashtags: none". */
-const NO_HASHTAGS = /\b(?:no|zero|without(?:\s+any)?|(?:never|do\s+not|don['’]?t)\s+(?:use|add|include|put)(?:\s+any)?)\s+hashtags?\b|\bhashtags?\s*[:=]\s*(?:none|no|off)\b/i
+/**
+ * "No hashtags", "without hashtags", "never use hashtags", "skip hashtags", "leave out hashtags",
+ * "Hashtags: none". Not a limit on them ("no hashtags other than #KettleAndCo", "Hashtags: no more than
+ * three", "no hashtag spam") or a rule about the video ("No hashtags on screen").
+ */
+const NO_HASHTAGS = /\b(?:no|zero|without(?:\s+any)?|skip|leave\s+out|(?:never|do\s+not|don['’]?t)\s+(?:use|add|include|put)(?:\s+any)?)\s+hashtags?\b|\bleave\s+(?:the\s+)?hashtags?\s+out\b|\bhashtags?\s*[:=]\s*(?:none|no|off)\b/gi
+const NOT_NONE = /^\s*(?:other\s+than|except|besides|beyond|apart\s+from|but\b|more\s+than|over\b|spam|stuffing|walls?\b|on[- ]?screen|(?:in|on|inside|over)\s+(?:the\s+|this\s+)?(?:video|reel|screen|frame|shot)s?\b|burned)/i
 
 /** ENG-2406: the instruction says its post has no hashtags. The brief wins over the brand's own tags. */
 export function asksForNoHashtags(instruction: string | null | undefined): boolean {
-  return NO_HASHTAGS.test(instruction ?? '')
+  const text = instruction ?? ''
+  return [...text.matchAll(NO_HASHTAGS)].some((match) => !NOT_NONE.test(text.slice(match.index + match[0].length)))
 }
 
 /** `Send line, word for word: "Save it or send it to someone."` */
-const SEND_LINE = /\bsend line\b[^:\n"“”]{0,40}:\s*["“]([^"“”\n]{2,150})["”]/i
+const SEND_LINE = /\bsend line\b[^:\n"“”]{0,40}:\s*["“]([^"“”\n]{2,150})["”]/gi
 
 /**
  * ENG-2406: the send line the instruction quotes, read by code. Only for the post caption's last line when
- * the model's reading has none (it failed, or left it out); the video keeps the model's reading.
+ * the model's reading has none (it failed, or left it out); the video keeps the model's reading. Never one
+ * the sentence rules out ("Do not reuse last week's send line: …").
  */
 export function sendLineIn(instruction: string | null | undefined): string | undefined {
-  const line = SEND_LINE.exec(instruction ?? '')?.[1]
-  const text = line ? oneLine(line, 150) : ''
-  return text && !isWriterDirection(text) ? text : undefined
+  const text = instruction ?? ''
+  for (const match of text.matchAll(SEND_LINE)) {
+    if (NEGATED_BEFORE.test(sentenceBefore(text, match.index)) || NEGATED_BEFORE.test(match[0].slice(0, match[0].indexOf(':')))) continue
+    const line = oneLine(match[1], 150)
+    if (line && !isWriterDirection(line)) return line
+  }
+  return undefined
 }
 
 /** A string field: trimmed, one line, capped. Anything else is dropped, not a failure. */

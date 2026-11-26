@@ -393,6 +393,8 @@ describe('ENG-2303 make_ad writes the post caption an automation instruction ask
       generationId: 'g-1',
       workspaceId: WS,
       caption: CAPTION,
+      // ENG-2406: the brand's tags, decided by code; this voice gives none.
+      hashtags: [],
       product: FACTS.product,
       brandName: 'Stem & Sunday',
       promise: null,
