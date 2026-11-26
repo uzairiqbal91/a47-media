@@ -1470,9 +1470,9 @@ function operatorShotWindows(shots: readonly string[], windows: readonly { start
 /**
  * ENG-2399: a Reel built on custom shots. Each shot is one beat, at its fitted time (ENG-2380's
  * `fitShots`, up to the loop). The Reel's lines are laid over the shots: the hook opens the first shot,
- * a promise the brief gives follows it (on the next shot when the first runs past the promise's time),
- * the rehook goes on the first later shot that starts at its time, and the send line closes the last
- * shot. The hook, promise and rehook come before a shot's own words, the send line after them. A shot
+ * a promise the brief gives follows it (on the next shot when the first runs past the promise's time,
+ * never the last shot), the rehook goes on a middle shot at its time (none with one or two shots), and
+ * the send line closes the last shot. The hook, promise and rehook come before a shot's own words, the send line after them. A shot
  * keeps its own words (ENG-2381: its caption, said on a spoken Reel). The shot the payoff falls on, when
  * no line is laid on it, is the payoff. The loop returns to the opening framing.
  */
@@ -1498,14 +1498,20 @@ function customReelBeats(
   // The promise follows the hook: when the hook's shot runs past its time, the next shot takes it, if
   // that shot starts in time for check_ad's promise (by 5 s).
   const promiseOver = overShot(at(reelBeat('promise').startSec))
-  const promiseShot = promiseOver === first && custom[1] && custom[1].startSec < PLAN_CHECK_REEL_PROMISE_BY_SEC ? custom[1] : promiseOver
-  // The rehook reopens attention mid-Reel: the first shot that starts at or after its time, never the one
-  // right after the hook.
-  const rehookShot = custom.find((shot) => shot.n > 1 && shot.startSec >= at(reelBeat('rehook').startSec)) ?? overShot(at(reelBeat('rehook').startSec))
+  // It never moves onto the last shot, which holds the send line; it stays on the hook's shot instead.
+  const next = custom[1]
+  const promiseShot = promiseOver === last
+    ? first
+    : promiseOver === first && next && next !== last && next.startSec < PLAN_CHECK_REEL_PROMISE_BY_SEC ? next : promiseOver
+  // The rehook reopens attention mid-Reel: the first middle shot that starts at or after its time, else
+  // the shot running at its time. On the hook's shot or the send line's shot it would only stack lines,
+  // so with one or two shots there is no rehook.
+  const rehookAt = at(reelBeat('rehook').startSec)
+  const rehookShot = custom.find((shot) => shot !== first && shot !== last && shot.startSec >= rehookAt) ?? overShot(rehookAt)
   const placed: [AdBeatJob, FittedShot][] = [
     ['hook', first],
     ...(reel.promiseGiven ? ([['promise', promiseShot]] as [AdBeatJob, FittedShot][]) : []),
-    ['rehook', rehookShot],
+    ...(rehookShot !== first && rehookShot !== last ? ([['rehook', rehookShot]] as [AdBeatJob, FittedShot][]) : []),
     // The send line closes the Reel, on the last shot however many there are.
     ['send', last],
   ]

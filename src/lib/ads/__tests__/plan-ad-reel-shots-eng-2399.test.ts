@@ -138,10 +138,30 @@ describe('a Reel follows a custom shot list (ENG-2399)', () => {
     expect(rows.join(' ')).toMatch(/Shot 1: Macro\. Cold brew drips.*Shot 2: Close-up\. Ice cracks.*Shot 3: Overhead\. The Kettle & Co cold brew bottle/)
     expect(plan.beats.map((beat) => beat.onScreen)).toEqual([
       'Cold brew, the slow way. Slow drip',
-      'Over ice',
-      `${REEL_DEFAULT_LINES.rehook} Ready in the fridge. ${REEL_DEFAULT_LINES.send}`,
+      `${REEL_DEFAULT_LINES.rehook} Over ice`,
+      `Ready in the fridge. ${REEL_DEFAULT_LINES.send}`,
       undefined,
     ])
+  })
+
+  it('with 1 or 2 shots there is no rehook, and a promise stays on the hook\'s shot, so no shot stacks three lines', () => {
+    const one: AdShot[] = [{ startSec: 0, endSec: 4, camera: 'Close-up', action: 'The {product} in hand', onScreen: 'Step 1', image: 'product' }]
+    const two: AdShot[] = [...one, { startSec: 4, endSec: 8, camera: 'Close-up', action: 'The {product} on the dress', onScreen: 'Step 2', image: 'product' }]
+    const single = reel({ shots: one, promise: 'One step' })
+    expect(single.beats).toEqual([
+      { startSec: 0, endSec: 14, job: 'hook', line: 'The bra that stays put. One step. Step 1. Send this to someone who needs to see it.', onScreen: 'The bra that stays put. One step. Step 1. Send this to someone who needs to see it.' },
+      { startSec: 14, endSec: 15, job: 'loop' },
+    ])
+    const pair = reel({ shots: two, promise: 'Two steps' })
+    expect(pair.beats).toEqual([
+      { startSec: 0, endSec: 7, job: 'hook', line: 'The bra that stays put. Two steps. Step 1', onScreen: 'The bra that stays put. Two steps. Step 1' },
+      { startSec: 7, endSec: 14, job: 'send', line: `Step 2. ${REEL_DEFAULT_LINES.send}`, onScreen: `Step 2. ${REEL_DEFAULT_LINES.send}` },
+      { startSec: 14, endSec: 15, job: 'loop' },
+    ])
+    for (const plan of [single, pair, reel({ shots: two })]) {
+      expect(plan.prompt).not.toContain(REEL_DEFAULT_LINES.rehook)
+      expect(plan.beats.some((beat) => beat.job === 'rehook')).toBe(false)
+    }
   })
 
   it('asks for on-screen text on the shots when a custom-shot Reel is mostly uncaptioned', () => {
