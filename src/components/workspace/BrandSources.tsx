@@ -1331,6 +1331,9 @@ export function BrandSources({
   })()
 
   const groupedAssetCount = referenceGroups.reduce((total, group) => total + group.count, 0)
+  // ENG-2416 — a style preview counts only where it shows: on a saved set's card.
+  const offReferences = assets.filter((a) => !a.usable && (!a.stylePreview || setMemberIds.has(a.id)))
+  const shownAssets = assets.filter((a) => !a.stylePreview || setMemberIds.has(a.id))
 
   /**
    * ENG-804 — one button for the pile under the sets: old uploads, website pictures and earlier
@@ -2134,7 +2137,7 @@ export function BrandSources({
           more you add, the more it becomes." Each source (a handle, a site, "Uploaded by you")
           is a row with a summary and a Remove; expand it to see what it brought in. Carousel
           membership is still visible inside a group without duplicating tiles. */}
-      {assets.length > 0 ? (
+      {shownAssets.length > 0 ? (
         <div className="space-y-3">
           <p className="font-sans text-xs text-muted-foreground">
             {/* Counted from the GROUPS, not from `assets`: the logo is an asset and is not a
@@ -2142,7 +2145,7 @@ export function BrandSources({
                 The number shown has to come from the thing it describes. */}
             {groupedAssetCount} image{groupedAssetCount === 1 ? '' : 's'} from {referenceGroups.length} source{referenceGroups.length === 1 ? '' : 's'}
             {referenceSets.length > 0 ? ` · ${referenceSets.length} set${referenceSets.length === 1 ? '' : 's'}` : ''}
-            {assets.some((a) => !a.usable && !a.stylePreview) ? ` · ${assets.filter((a) => !a.usable && !a.stylePreview).length} AI refs off` : ''}
+            {offReferences.length > 0 ? ` · ${offReferences.length} AI refs off` : ''}
             {ungroupedAssets.some((a) => a.kind === 'image') && canEdit && (
               <>
                 {' · '}

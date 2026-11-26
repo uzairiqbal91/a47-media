@@ -1146,7 +1146,7 @@ async function removeLoosePictures(
   if (!setMembers) return { error: 'Failed to read the references', status: 500 }
   const loose = candidates.filter((a) => !setMembers.has(a.id))
   const inSets = candidates.length - loose.length
-  const kept = assets.length - loose.length - inSets
+  const kept = assets.filter((a) => !isStyleSetStoragePath(a.storage_path)).length - loose.length - inSets
 
   const { data: kitRow } = await client
     .from('brand_kits')
