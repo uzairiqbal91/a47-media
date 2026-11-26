@@ -376,7 +376,20 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
           portraitAccount = chosen
           const registered = hasFace
             ? await uploadScannedPortraits(client, row.publisher_id, references, scanned.scans, chosen)
-            : { rejected: null as string | null, quotaFull: false }
+            : { rejected: null as string | null, quotaFull: false, rateLimited: false }
+          if (registered.rateLimited) {
+            // ENG-2426: write QPM — keep faces already Active; try again on the next cron.
+            if (portraitAccount !== null) {
+              await client
+                .from('ai_video_generations')
+                .update({ account_index: portraitAccount })
+                .eq('id', row.id)
+                .eq('status', 'pending')
+            }
+            console.log(`[drain] CreateAsset rate-limited, ${row.id} waits for portrait finish`)
+            result.skipped++
+            continue
+          }
           if (registered.quotaFull) {
             // ENG-1688: BytePlus has no asset room for the portrait. Like a full line, the row
             // waits with its charge held and is looked at again in 10 minutes. Never sent, so

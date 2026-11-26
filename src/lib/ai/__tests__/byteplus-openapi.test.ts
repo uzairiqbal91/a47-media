@@ -1,5 +1,14 @@
-import { describe, expect, it, vi } from 'vitest'
-import { arkAssetAlreadyGone, arkAssetQuotaFull, BytePlusArkError, decideScanSave, parseVisualValidateCallback, signArkRequest } from '@/lib/ai/byteplus-openapi'
+import { describe, expect, it, vi, afterEach } from 'vitest'
+import {
+  arkAssetAlreadyGone,
+  arkAssetQuotaFull,
+  arkAssetWriteRateLimited,
+  BytePlusArkError,
+  createArkAsset,
+  decideScanSave,
+  parseVisualValidateCallback,
+  signArkRequest,
+} from '@/lib/ai/byteplus-openapi'
 
 const NOW = new Date('2026-09-22T04:10:34.000Z')
 
@@ -67,5 +76,65 @@ describe('arkAssetQuotaFull (ENG-1688)', () => {
   it('leaves other BytePlus errors and plain errors alone', () => {
     expect(arkAssetQuotaFull(new BytePlusArkError('InvalidParameter', 'bad url'))).toBe(false)
     expect(arkAssetQuotaFull(new Error('QuotaSharedPoolExceeded'))).toBe(false)
+  })
+
+  it('does not treat write QPM as asset-room full (ENG-2426)', () => {
+    expect(arkAssetQuotaFull(new BytePlusArkError(
+      'QuotaWriteQPMExceeded',
+      'Create asset rate limit exceeded, please retry later.',
+    ))).toBe(false)
+  })
+})
+
+describe('arkAssetWriteRateLimited / createArkAsset (ENG-2426)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('recognises QuotaWriteQPMExceeded as retryable throttling', () => {
+    expect(arkAssetWriteRateLimited(new BytePlusArkError(
+      'QuotaWriteQPMExceeded',
+      'Create asset rate limit exceeded, please retry later.',
+    ))).toBe(true)
+    expect(arkAssetWriteRateLimited(new BytePlusArkError('QuotaSharedPoolExceeded', 'full'))).toBe(false)
+  })
+
+  it('backs off and retries CreateAsset until success within the budget', async () => {
+    process.env.BYTEPLUS_AK = 'ak'
+    process.env.BYTEPLUS_SK = 'sk'
+    let calls = 0
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      calls += 1
+      if (calls === 1) {
+        return new Response(JSON.stringify({
+          ResponseMetadata: { Error: { Code: 'QuotaWriteQPMExceeded', Message: 'Create asset rate limit exceeded, please retry later.' } },
+        }), { status: 429 })
+      }
+      return new Response(JSON.stringify({ Result: { Id: 'asset-ok' } }), { status: 200 })
+    }))
+    const sleeps: number[] = []
+    const id = await createArkAsset('group-1', 'https://example.test/a.jpg', 'Image', undefined, {
+      budgetMs: 30_000,
+      now: (() => { let t = 0; return () => { t += 1; return t === 1 ? 0 : 1 } })(),
+      sleep: async (ms) => { sleeps.push(ms) },
+    })
+    expect(id).toBe('asset-ok')
+    expect(calls).toBe(2)
+    expect(sleeps[0]).toBeGreaterThan(0)
+  })
+
+  it('rethrows QuotaWriteQPMExceeded when the retry budget is spent', async () => {
+    process.env.BYTEPLUS_AK = 'ak'
+    process.env.BYTEPLUS_SK = 'sk'
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      ResponseMetadata: { Error: { Code: 'QuotaWriteQPMExceeded', Message: 'Create asset rate limit exceeded, please retry later.' } },
+    }), { status: 429 })))
+    let now = 0
+    await expect(createArkAsset('group-1', 'https://example.test/a.jpg', 'Image', undefined, {
+      budgetMs: 10,
+      now: () => now,
+      sleep: async () => { now = 100 },
+    })).rejects.toMatchObject({ code: 'QuotaWriteQPMExceeded' })
   })
 })

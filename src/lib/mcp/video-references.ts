@@ -56,6 +56,23 @@ export function publicUploadUrl(objectPath: string): string | null {
   return `${base}/storage/v1/object/public/ai_videos/${objectPath}`
 }
 
+/**
+ * ENG-2426: path BytePlus face library keys on.
+ * Brand story photos (`product-references/brand-{uuid}.ext`) copy to a stable
+ * `uploads/brand-ref-{uuid}.ext` so Run now reuses the same face asset. Other
+ * library ids keep the existing mcp-ref-{id} copy.
+ */
+export function uploadObjectPathForReference(
+  publisherId: string,
+  referenceId: string,
+  storagePath: string,
+  ext: string,
+): string {
+  const brand = storagePath.match(/(?:^|\/)product-references\/brand-([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.[^.]+$/i)
+  if (brand?.[1]) return `${publisherId}/uploads/brand-ref-${brand[1]}.${ext}`
+  return `${publisherId}/uploads/mcp-ref-${referenceId}.${ext}`
+}
+
 /** Seedance and MiniMax H3 read one `references` list; the rest read named frame fields. */
 function takesReferenceList(modelId: string): boolean {
   return isValidModelId(modelId)
@@ -129,7 +146,7 @@ export async function resolveMcpVideoReferencesWith(
     const alreadyUpload = media === 'video' && path.startsWith(`${publisherId}/uploads/`)
     if (!alreadyUpload) {
       const bucket = media === 'image' ? AI_IMAGE_BUCKET : media === 'audio' ? AI_VOICE_BUCKET : VIDEO_BUCKET
-      objectPath = `${publisherId}/uploads/mcp-ref-${reference.id}.${ext}`
+      objectPath = uploadObjectPathForReference(publisherId, reference.id, path, ext)
       const copied = await library.copyToUploads(publisherId, { bucket, path }, objectPath)
       if (!copied) return { ok: false, message: 'That file could not be used as a reference.' }
     }

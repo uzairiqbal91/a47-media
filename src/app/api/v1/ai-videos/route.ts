@@ -961,6 +961,16 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
               const release = releaseFaceClaim
               releaseFaceClaim = null
               if (release) await release()
+            } else if (uploaded.rateLimited) {
+              // ENG-2426: CreateAsset write QPM — keep faces already Active, create the video
+              // row, and let the queue finish the rest (facePortraitChecked stays false).
+              pinnedPortraitAccount = accountIndex
+              deferPortraitUpload = true
+              prepared = { references, pending: false, rejected: null }
+              console.warn('[ai-videos] face CreateAsset rate-limited; queuing video for later portrait finish', {
+                publisherId,
+                accountIndex,
+              })
             } else {
               pinnedPortraitAccount = accountIndex
               prepared = await prepareStaffSeedanceReferences(client, publisherId, references, accountIndex)

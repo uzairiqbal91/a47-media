@@ -270,8 +270,8 @@ async function copyBrandPhotosAsReferences(
   const ids: string[] = []
   const titles: string[] = []
   for (const photo of usable.slice(0, MAX_STORY_REFERENCES)) {
-    // ENG-2426: stableKey = brand_kit asset id so retries reuse the same library row / mcp-ref
-    // path / BytePlus face asset instead of CreateAsset-ing duplicates every Run now.
+    // ENG-2426: stableKey = brand_kit asset id so retries reuse the same library row; resolve
+    // copies to uploads/brand-ref-{id} so BytePlus source_path stays stable across Run now.
     const saved = await saveImage(publisherId, photo.previewUrl!, { stableKey: photo.assetId })
     if (saved.ok) {
       ids.push(saved.id)
