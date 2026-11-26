@@ -30,6 +30,7 @@ import {
   type CarouselSlideChangeAction,
   type RewrittenSlideCopy,
 } from '@/lib/content/carousel-slide-change'
+import { NAMED_PERSON_PORTRAIT } from '@/lib/content/carousel-subject-requirement'
 import { PHOTO_DESK_MIN_SHORT_SIDE_PX } from '@/lib/content/carousel-photo-desk'
 import { appendPieceVersion, readPieceLogSnapshot, resolveCreator } from '@/lib/content/content-log'
 import {
@@ -467,12 +468,19 @@ function slideRealPhoto(renderMetadata: unknown, position: number): Extract<Slid
   const slide = (Array.isArray(slides) ? slides : []).find((entry) => (entry as { position?: unknown })?.position === position) as Record<string, unknown> | undefined
   if (!slide) return undefined
   const desk = (slide.photo_desk ?? {}) as { outcome?: unknown; image_url?: unknown; source_url?: unknown }
-  const asset = (slide.content_asset ?? {}) as { asset_type?: unknown; source_url?: unknown; credit?: unknown }
+  const asset = (slide.content_asset ?? {}) as { asset_type?: unknown; source_url?: unknown; credit?: unknown; reason_codes?: unknown }
   const imageUrl = typeof slide.kept_photo_url === 'string' ? slide.kept_photo_url
     : desk.outcome === 'placed' && typeof desk.image_url === 'string' ? desk.image_url : undefined
   if (!imageUrl || !/^https:\/\//.test(imageUrl) || asset.asset_type !== 'real_photo') return undefined
   const sourceUrl = typeof asset.source_url === 'string' ? asset.source_url : typeof desk.source_url === 'string' ? desk.source_url : imageUrl
-  return { kind: 'keep_photo', imageUrl, sourceUrl, ...(typeof asset.credit === 'string' && asset.credit ? { credit: asset.credit } : {}) }
+  const codes = [slide.reason_codes, asset.reason_codes].flatMap((list) => (Array.isArray(list) ? list : []))
+  return {
+    kind: 'keep_photo',
+    imageUrl,
+    sourceUrl,
+    ...(typeof asset.credit === 'string' && asset.credit ? { credit: asset.credit } : {}),
+    ...(codes.includes(NAMED_PERSON_PORTRAIT) ? { portrait: true as const } : {}),
+  }
 }
 
 /**

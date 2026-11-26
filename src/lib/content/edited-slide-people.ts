@@ -4,7 +4,7 @@ import { detectReferenceFaces, type ReferenceFaceBox } from '@/lib/ai/mask-refer
 import { checkGeneratedFigure, type GeneratedFigureCheck } from '@/lib/content/generated-figure-check'
 import { probeCarouselSlideMedia } from '@/lib/content/extract-carousel-media-layer'
 import { stampAiImageLabel, type AiImageLabelBox } from '@/lib/content/ai-image-label'
-import { AI_IMAGE_LABEL_FAILED_CODE, AI_PERSON_LIKENESS_CODE } from '@/lib/content/no-photo-picture-subject'
+import { AI_IMAGE_LABEL_FAILED_CODE, AI_PERSON_LIKENESS_CODE, PERSON_CHECK_CODES } from '@/lib/content/no-photo-picture-subject'
 
 /**
  * ENG-2231 — what a box edit (Fix slides' image edit, or the chat tool's) does about people.
@@ -79,11 +79,11 @@ export function editAsksForFaceChange(instruction: unknown): boolean {
 }
 
 /**
- * ENG-2273 — codes that say what the slide's picture IS (an AI likeness of a real person), not a check measured on its
+ * ENG-2273 — codes that say what the slide's picture IS (an AI likeness of a real person; ENG-2385, a portrait), not a check measured on its
  * old pixels: an edit never clears them, on the slide or the deck. Without it the edited slide lost the caption's AI
  * line and its own hold reason (production `28acad74`, 23 Nov).
  */
-export const EDIT_KEEPS_SLIDE_CODES: readonly string[] = [AI_PERSON_LIKENESS_CODE]
+export const EDIT_KEEPS_SLIDE_CODES: readonly string[] = PERSON_CHECK_CODES
 
 /** Where the check's record is kept on the edited slide's metadata. */
 export const EDIT_PEOPLE_CHECK_KEY = 'edit_people_check'

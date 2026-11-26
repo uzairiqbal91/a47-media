@@ -80,10 +80,15 @@ export type ReadyPost = {
   picturesAlreadyFeedFrame?: boolean
   /** ENG-2231 — a slide shows an AI-made image of a real person (no real photo of them was found). */
   personLikeness?: true
+  /** ENG-2385 — a slide shows a portrait where its words mention an event. */
+  personPortrait?: true
 }
 
 /** ENG-2231 — said on the preview of a post whose slide shows an AI likeness of a real person. */
 export const POST_IT_PERSON_LIKENESS_LINE = 'One slide shows an AI-made image of a real person, because no real photo of them was found. Check it really looks like them before you say yes.'
+
+/** ENG-2385 — said on the preview of a post whose slide shows a portrait where its words mention an event. */
+export const POST_IT_PERSON_PORTRAIT_LINE = 'The photo on one slide is a portrait, not a photo of the event. Check it really is them, and that it suits the slide, before you say yes.'
 
 export type ChannelAccount = {
   platform: string
@@ -474,6 +479,7 @@ async function preview(
   })
   const extra = [
     ...(post.personLikeness ? ['', POST_IT_PERSON_LIKENESS_LINE] : []),
+    ...(post.personPortrait ? ['', POST_IT_PERSON_PORTRAIT_LINE] : []),
     ...(captioned.saved ? ['', POST_IT_CAPTION_SAVED] : []),
     ...(warnings.length > 0 ? ['', 'Brand rules (a warning, not a block):', ...warnings.map((line) => `- ${line}`)] : []),
     '',

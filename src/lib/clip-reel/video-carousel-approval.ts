@@ -20,7 +20,7 @@ import { carouselQaHasHardBlocker, carouselRequiresQaEvidence, readCarouselQaFro
 import { isVideoCarouselContent } from '@/lib/content/agent-media-kinds'
 import { autoApprovalBlockers, readAutoApprovalChecks, type AutoApprovalBlocker } from '@/lib/editorial/sweep/approve-from-plan'
 import { loadActiveLessonIds } from '@/lib/learning/lessons'
-import { AI_PERSON_LIKENESS_CODE } from '@/lib/content/no-photo-picture-subject'
+import { AI_PERSON_LIKENESS_CODE, PERSON_CHECK_CODES } from '@/lib/content/no-photo-picture-subject'
 
 import { staleVideoCarouselReason } from './video-carousel-source'
 
@@ -87,7 +87,9 @@ export async function carouselApprovedWithVideo(
     if (!qa) return refused(422, 'video_carousel_source_checks', 'Nothing was approved: its carousel\'s slides have not all been rendered and checked yet.', 'carousel_qa')
     if (carouselQaHasHardBlocker(qa)) return refused(422, 'video_carousel_source_checks', 'Nothing was approved: a slide of its carousel failed its copy or render check. Fix the carousel first.', 'carousel_qa')
     // ENG-2231 — an AI likeness of a real person is approved by someone who looked at that slide, never in passing.
-    if (qa.reasonCodes.includes(AI_PERSON_LIKENESS_CODE)) return refused(422, 'video_carousel_source_checks', 'Nothing was approved: a slide of its carousel shows an AI-made image of a real person. Open the carousel, check that slide and approve it on its own first.', 'carousel_qa')
+    // ENG-2385 — nor a portrait on an event slide.
+    const personCheck = PERSON_CHECK_CODES.find((code) => qa.reasonCodes.includes(code))
+    if (personCheck !== undefined) return refused(422, 'video_carousel_source_checks', `Nothing was approved: a slide of its carousel shows ${personCheck === AI_PERSON_LIKENESS_CODE ? 'an AI-made image of a real person' : 'a portrait, not a photo of the event'}. Open the carousel, check that slide and approve it on its own first.`, 'carousel_qa')
   }
   let blockers: AutoApprovalBlocker[]
   try {

@@ -1,5 +1,6 @@
 import sharp from 'sharp'
 import { aiImageLabelBox } from './ai-image-label'
+import { PERSON_CHECK_CODES } from './no-photo-picture-subject'
 import { describe, expect, it, vi } from 'vitest'
 
 import {
@@ -340,16 +341,16 @@ describe('checkEditedSlidePeople', () => {
       .toEqual([EDITED_PERSON_DRAWN_CODE])
   })
 
-  it('ENG-2273: an edit never clears ai_person_likeness from its slide or the deck', () => {
+  it.each(PERSON_CHECK_CODES)('ENG-2273 / ENG-2385: an edit never clears %s from its slide or the deck', (code) => {
     // Production 28acad74: the deck carried the code too, so the edited slide lost it.
-    const before = { reason_codes: ['ai_generated_whole_slide', 'ai_person_likeness', 'artwork_off_copy'] }
-    expect(editedSlideCodes(before, [EDITED_PERSON_DRAWN_CODE], ['ai_person_likeness', 'artwork_off_copy']))
-      .toEqual(['ai_generated_whole_slide', 'ai_person_likeness', EDITED_PERSON_DRAWN_CODE])
-    const slidesAfter = [{ position: 1, reason_codes: [] }, { position: 3, reason_codes: ['ai_person_likeness', EDITED_PERSON_DRAWN_CODE] }]
-    expect(deckCodesAfterEdit({ before: ['ai_person_likeness', 'artwork_off_copy'], position: 3, slidesAfter, own: [EDITED_PERSON_DRAWN_CODE] }))
-      .toEqual(['ai_person_likeness', EDITED_PERSON_DRAWN_CODE])
+    const before = { reason_codes: ['ai_generated_whole_slide', code, 'artwork_off_copy'] }
+    expect(editedSlideCodes(before, [EDITED_PERSON_DRAWN_CODE], [code, 'artwork_off_copy']))
+      .toEqual(['ai_generated_whole_slide', code, EDITED_PERSON_DRAWN_CODE])
+    const slidesAfter = [{ position: 1, reason_codes: [] }, { position: 3, reason_codes: [code, EDITED_PERSON_DRAWN_CODE] }]
+    expect(deckCodesAfterEdit({ before: [code, 'artwork_off_copy'], position: 3, slidesAfter, own: [EDITED_PERSON_DRAWN_CODE] }))
+      .toEqual([code, EDITED_PERSON_DRAWN_CODE])
     // Only while the edited slide's record still carries it.
-    expect(deckCodesAfterEdit({ before: ['ai_person_likeness'], position: 3, slidesAfter: [{ position: 3, reason_codes: [] }], own: [] })).toEqual([])
+    expect(deckCodesAfterEdit({ before: [code], position: 3, slidesAfter: [{ position: 3, reason_codes: [] }], own: [] })).toEqual([])
   })
 })
 

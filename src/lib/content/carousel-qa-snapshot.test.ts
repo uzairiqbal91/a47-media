@@ -180,6 +180,22 @@ describe('carousel QA snapshot', () => {
     expect(snapshot.reasonCodes).toEqual(['source_video_frame_unconfirmed'])
   })
 
+  it('ENG-2385 — a portrait on a slide that mentions an event is on the piece\'s review codes, where the hold reads it', () => {
+    const snapshot = buildCarouselQaSnapshot({
+      runId: 'run-portrait',
+      contentOutputId: 'output-portrait',
+      phase: 'complete',
+      expectedSlideCount: 1,
+      imageUrls: ['https://example.com/slide-1.png'],
+      renderMetadata: {
+        ...baseMetadata,
+        asset_decisions: [{ ...baseMetadata.asset_decisions[0], reason_code: 'verified_source_relevant_image', reason_codes: ['strong_semantic_match', 'named_person_portrait'] }],
+      },
+    })
+    expect(snapshot.status).toBe('needs_review')
+    expect(snapshot.reasonCodes).toEqual(['named_person_portrait'])
+  })
+
   it('fails closed for missing output and flags font, copy, palette, and fallback evidence', () => {
     const snapshot = buildCarouselQaSnapshot({
       runId: 'run-2',

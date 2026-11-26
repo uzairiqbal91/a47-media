@@ -22,9 +22,10 @@ export type SlidePhotoRequest =
   | { kind: 'search_again'; subject?: string; excludePages: string[]; triedQueries: string[] }
   /**
    * ENG-1500 — the real photo the slide already showed, placed again untouched when the slide gets new
-   * words ("change only the headline, keep everything else"); its credit travels with it.
+   * words ("change only the headline, keep everything else"); its credit travels with it, and so does its hold when it
+   * is a portrait on an event slide (ENG-2385, `named_person_portrait`).
    */
-  | { kind: 'keep_photo'; imageUrl: string; sourceUrl: string; credit?: string }
+  | { kind: 'keep_photo'; imageUrl: string; sourceUrl: string; credit?: string; portrait?: true }
 
 /** The key a request rides under on a render copy's slide. */
 export const SLIDE_PHOTO_REQUEST_KEY = 'photo_request'
@@ -60,6 +61,7 @@ export function readSlidePhotoRequest(slide: unknown): SlidePhotoRequest | undef
       imageUrl: raw.imageUrl,
       sourceUrl: raw.sourceUrl,
       ...(typeof raw.credit === 'string' && raw.credit.trim() ? { credit: raw.credit.trim().slice(0, 300) } : {}),
+      ...(raw.portrait === true ? { portrait: true as const } : {}),
     }
   }
   if (raw.kind === 'search_again') {
