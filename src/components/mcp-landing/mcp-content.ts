@@ -4,7 +4,8 @@
 //   open to every account. make_ad still needs a product page with a product image. plan_ad takes a product name, not a URL.
 // - add_brand and set_up_brand_voice open to customers with BRANDS_OPEN_TO_CUSTOMERS (Andre, 17 Nov: the
 //   brands launch and this page go live together).
-// - Automations are staff-only, so the autopilot step carries "Coming soon" (Andre, 17 Nov).
+// - Automations (create_automation and the rest) are staff-only, so the page never shows them. The fourth
+//   step is check_ad, which every account has (Andre, 27 Nov, ENG-2386).
 // The demo brands (Lumastride and the rest) are invented for the launch film (ENG-2125). No quotes,
 // logos or numbers until real ones exist.
 
@@ -22,7 +23,7 @@ export const HERO = {
   sub: 'Connect A47 to the AI your team already uses. Then ask for videos, images, voiceovers and ads in every size, on brand for every client, in one chat.',
 }
 
-export type StepId = 'brand' | 'ads' | 'media' | 'autopilot'
+export type StepId = 'brand' | 'ads' | 'media' | 'check'
 
 export const STEPS: { id: StepId; num: string; label: string; title: string; body: string; soon?: boolean }[] = [
   {
@@ -47,12 +48,11 @@ export const STEPS: { id: StepId; num: string; label: string; title: string; bod
     body: 'Ask the way you would brief a designer. A47 makes each piece and drops it straight into the chat.',
   },
   {
-    id: 'autopilot',
+    id: 'check',
     num: '04',
-    label: 'Autopilot',
-    title: 'Tell it once. It keeps making.',
-    body: '“Every Monday, make three new ads.” A47 runs the brief on schedule and has fresh work waiting for you.',
-    soon: true,
+    label: 'Ad check',
+    title: 'Checked before you post it.',
+    body: 'Ask A47 to check an ad. It looks at the hook, the brand, the offer and the call to action, and gives you one short fix for anything that misses.',
   },
 ]
 
@@ -87,7 +87,7 @@ export const PROMPTS = [
   'Now resize it for Stories and YouTube.',
   'A voiceover for the launch, upbeat.',
   'Three product shots on black.',
-  'Every Monday, make 3 new ads.',
+  'Check this ad before I post it.',
 ]
 
 export const FAQ: { q: string; a: string }[] = [
@@ -110,9 +110,5 @@ export const FAQ: { q: string; a: string }[] = [
   {
     q: 'What does it cost?',
     a: 'Creating an account is free. Each video, image, voiceover or ad uses your A47 usage, and you can ask A47 how much you have left at any time.',
-  },
-  {
-    q: 'When is autopilot coming?',
-    a: 'Soon. Scheduled briefs, like three new ads every Monday, are in testing with our own team first.',
   },
 ]

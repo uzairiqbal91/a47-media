@@ -206,16 +206,13 @@
 .mcp-lp .chatwin[data-on] .wave i { animation: mcp-wave 1.1s ease-in-out calc(var(--i) * -.07s) infinite alternate; }
 .mcp-lp .vo { font: italic 400 14px/1.3 var(--serif); color: var(--ink); }
 
-/* Scene: autopilot */
-.mcp-lp .autocard { padding: 16px; }
-.mcp-lp .ahead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 14px; color: var(--mute); }
-.mcp-lp .ahead b { color: var(--ink); font-weight: 600; }
-.mcp-lp .run { height: 26px; padding: 0 12px; border-radius: 999px; background: rgb(70 198 109 / .16); color: var(--ok); font: 600 12px/26px var(--sans); }
-.mcp-lp .weeks { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }
-.mcp-lp .wk { border-radius: 12px; background: #1b1b1a; box-shadow: 0 0 0 1px rgb(255 255 255 / .07); padding: 10px; }
-.mcp-lp .wk .dt { display: block; font: 500 11.5px/1 var(--mono); color: var(--mute); margin-bottom: 10px; white-space: nowrap; }
-.mcp-lp .wk .pics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
-.mcp-lp .wk img { width: 100%; aspect-ratio: 9 / 16; object-fit: cover; border-radius: 6px; display: block; }
+/* Scene: ad check */
+.mcp-lp .checkgrid { display: grid; grid-template-columns: minmax(0, .42fr) minmax(0, 1fr); gap: 10px; align-items: start; }
+.mcp-lp .checkgrid .cthumb { width: min(100%, calc((100cqh - 300px) * 9 / 16)); }
+.mcp-lp .checkgrid .cthumb .m { aspect-ratio: 9 / 16; }
+.mcp-lp .brow .cv { font-size: 14px; line-height: 1.35; color: var(--ink); }
+.mcp-lp .brow .cv.fix { color: var(--cy); }
+.mcp-lp .brow .tk.fix { background: var(--cy); color: var(--page); }
 
 /* The ad overlay from the film, sized by its box (container query units) */
 .mcp-lp .adv { position: absolute; inset: 0; font-size: 4.4cqi; background: linear-gradient(180deg, rgb(0 0 0 / .42) 0%, transparent 28%, transparent 42%, rgb(0 0 0 / .86)); pointer-events: none; }
@@ -371,7 +368,6 @@
   .mcp-lp .adgrid { grid-template-columns: 1fr .56fr; }
   .mcp-lp .adgrid .a169, .mcp-lp .adgrid .a45 { grid-column: span 1; }
   .mcp-lp .adgrid .a45 { width: 100%; }
-  .mcp-lp .weeks { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .mcp-lp .brandcard .brow { grid-template-columns: 78px minmax(0, 1fr) 22px; }
   .mcp-lp .connect-steps li { padding-left: 46px; }
   .mcp-lp .url-row code { white-space: normal; overflow-wrap: anywhere; line-height: 1.35; }
