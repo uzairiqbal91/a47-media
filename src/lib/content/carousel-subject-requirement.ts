@@ -1198,6 +1198,30 @@ export function sourceIsAnotherOccasion(source: string | undefined, slideText: s
 }
 
 /**
+ * ENG-2403 — does a photo's own source (page words, file and page addresses) name another occasion than the deck's,
+ * plainly: an event no slide mentions ("Kanye West at the 2009 Tribeca Film Festival" on a concert slide), or a year two
+ * or more before this one that no slide gives. Softer than a portrait's {@link sourceIsAnotherOccasion}: a page that
+ * says someone "will perform" or "visits" names no other occasion, and an undated, generic one is let be.
+ */
+export function sourceNamesAnotherOccasion(source: string | undefined, deckText: string, thisYear: number): boolean {
+  if (!source) return false
+  const text = normalizeText(source).replace(/_/g, ' ')
+  const deck = normalizeText(deckText)
+  const has = (value: string, noun: string) => new RegExp(`(^|[^a-z])${noun}([^a-z]|$)`).test(value)
+  const event = EVENT_NOUNS.some((noun) => !(noun === 'march' && isCalendarMarch(text)) && has(text, noun) && !has(deck, noun) && !has(deck, `${noun}s`) && !(noun.endsWith('s') && has(deck, noun.slice(0, -1))))
+  const deckYears = new Set(deck.match(/\b(?:19|20)\d{2}\b/g) ?? [])
+  const years = (text.match(/\b(?:19|20)\d{2}(?=s?\b)/g) ?? []).filter((year) => !deckYears.has(year)).map(Number)
+  return event || years.some((year) => year <= thisYear - 2)
+}
+
+/**
+ * ENG-2403 — the gate's refusal for a photo of people at another occasion than the slide's event: by the matcher's eye
+ * (`otherOccasion`) or by the photo's own source ({@link sourceNamesAnotherOccasion}). Never overruled by a photo policy
+ * or the web default, as an unconfirmed event is.
+ */
+export const PHOTO_FROM_ANOTHER_OCCASION = 'photo_from_another_occasion'
+
+/**
  * Decide whether one candidate may illustrate one slide.
  *
  * The gate rejects claims that would be FALSE; it does not demand a face on every slide that names
@@ -1264,6 +1288,8 @@ export function evaluateCarouselSubjectGate(input: {
     contradictsSlide?: boolean
     /** ENG-2385 — the matcher is sure it is a plain portrait of a person the slide names, not of the slide's event. */
     namedPortrait?: boolean
+    /** ENG-2403 — the matcher sees a different, identifiable occasion than the slide's event (another show, another year). */
+    otherOccasion?: boolean
   }
   /**
    * ENG-1893 — the candidate is a still from THIS deck's own source video (`isSourceVideoStillCandidate`),
@@ -1272,6 +1298,11 @@ export function evaluateCarouselSubjectGate(input: {
   sourceVideoStill?: { pageText?: string }
   /** ENG-2385 — what the candidate's own source says (page words, addresses), and that it is of another occasion. Absent: no portrait. */
   portraitSource?: { text: string; anotherOccasion: boolean }
+  /**
+   * ENG-2403 — the candidate's own source names another occasion than the slide's ({@link sourceNamesAnotherOccasion}).
+   * Absent (the story's own cited photos, the operator's, the deck's own video): not asked.
+   */
+  occasionSource?: { anotherOccasion: boolean }
 }): CarouselSubjectGateResult {
   const { requirement, candidateId } = input
   const reasonCodes: string[] = []
@@ -1308,6 +1339,13 @@ export function evaluateCarouselSubjectGate(input: {
 
   if (requirement.requiresExactEvent) {
     if (!input.score.sameEvent) {
+      // ENG-2403 — on any slide about one event, a photo of people at another, identifiable occasion is no photo of it,
+      // whatever the photo policy: Kanye West at the 2009 Tribeca Film Festival on the slide about his Abu Dhabi concert
+      // (staging 58501de1). A frame of no one, or one nothing ties to another occasion, stays merely unconfirmed. A
+      // portrait, too, is never of another occasion.
+      const showsPeople = input.analysis.depictsIdentifiablePeople || (input.analysis.prominentPeople ?? 0) > 0 || detectedPeople.length > 0
+      if (showsPeople && (input.score.otherOccasion === true || input.occasionSource?.anotherOccasion === true)) return settle(false, PHOTO_FROM_ANOTHER_OCCASION)
+
       // ENG-2385 — the event's photo was not found, but this frame is the named person and only them: every name read
       // off it is one the slide gives, it holds one person, and the matcher saw no occurrence in it. Anything less
       // (an uncounted frame, a second person, an unread or unsure face) is still no photo.

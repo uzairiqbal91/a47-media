@@ -177,6 +177,7 @@ import {
   carouselSubjectCandidatePhrases,
   deriveCarouselSubjectRequirements,
   NAMED_PERSON_PORTRAIT,
+  PHOTO_FROM_ANOTHER_OCCASION,
   withPictureNotePeople,
   identityNames,
   pictureNotePhrases,
@@ -1449,7 +1450,8 @@ export function unresolvedCarouselPhotoReason(params: {
   const allGatedOut = params.gateResults.length > 0 && params.gateResults.every((gate) => !gate.passed)
   if (allGatedOut) {
     const codes = params.gateResults.flatMap((gate) => gate.reasonCodes)
-    if (codes.includes('exact_event_not_confirmed')) return 'exact_event_photo_unavailable'
+    // ENG-2403 — a photo of another occasion is no photo of this event either.
+    if (codes.includes('exact_event_not_confirmed') || codes.includes(PHOTO_FROM_ANOTHER_OCCASION)) return 'exact_event_photo_unavailable'
     if (params.requirementKind === 'named_person') return 'exact_person_photo_unavailable'
     return 'no_semantic_image_match'
   }

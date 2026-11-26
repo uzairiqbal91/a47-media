@@ -486,3 +486,25 @@ describe('ENG-2245 — screenedOutPairs: what the matcher scored and the desk ne
     ])
   })
 })
+
+describe('ENG-2403 — a photo of another occasion is never admitted past the gate', () => {
+  // Staging piece 5dd61d9c, renders 735f0b52 (layered) and 58501de1 (painted), slide 2 "The date is January 2, 2027":
+  // each placed a web photo of Kanye West admitted past `exact_event_not_confirmed` (`unverified_web_photo_admitted`).
+  const tribeca = { id: 'visual-search-image-more-6', imageUrl: 'https://upload.wikimedia.org/wikipedia/commons/1/10/Kanye_West_at_the_2009_Tribeca_Film_Festival_%28cropped%29.jpg', sourceUrl: 'https://commons.wikimedia.org/wiki/File:Kanye_West_at_the_2009_Tribeca_Film_Festival_(cropped).jpg', outlet: 'David Shankbone / Wikimedia Commons, Public domain' }
+  const yalla = { id: 'visual-search-image-4', imageUrl: 'https://yallaabudhabi.ae/photo.jpg', sourceUrl: 'https://yallaabudhabi.ae/things-to-do/kanye-west-abu-dhabi-concert/', outlet: 'yallaabudhabi.ae' }
+  const score = (candidateId: string, totalScore: number) => ({ slidePosition: 2, candidateId, semanticRelevance: 0.8, entityMatch: 1, sameEvent: false, totalScore, rationale: '', reasonCodes: [] })
+  const gate = (candidateId: string, code: string) => ({ slidePosition: 2, candidateId, kind: 'specific_event' as const, passed: false, reasonCodes: [code] })
+  const dateSlide = [{ position: 2, headline: 'The date is January 2, 2027', body: 'The National reports that the concert is set to be West\'s first show of the year, opening his 2027 live schedule.' }]
+  const reqs = [{ ...requirement(2, 'specific_event'), requiresExactEvent: true, eventLabel: 'concert' }]
+  const match = {
+    scores: [score(tribeca.id, 0.724), score(yalla.id, 0.596)],
+    gateResults: [gate(tribeca.id, 'photo_from_another_occasion'), gate(yalla.id, 'exact_event_not_confirmed')],
+  }
+
+  it.each([undefined, 'real_photos', 'real_photos_with_people'] as const)('under %s, the Tribeca photo stays off the slide; an unconfirmed one may still stand', (policy) => {
+    const out = relaxGateForPhotoPolicy({ match: match as never, slides: dateSlide, candidates: [tribeca, yalla], requirements: reqs, ...(policy ? { policy } : {}) })
+    expect(out.map((a) => a.candidateId)).toEqual([yalla.id])
+    expect(out[0].reasonCodes).toContain(UNVERIFIED_WEB_PHOTO_ADMITTED)
+    expect(screenedOutPairs({ match: match as never, eligible: out })).toEqual([{ slidePosition: 2, candidateId: tribeca.id, why: ['photo_from_another_occasion'] }])
+  })
+})

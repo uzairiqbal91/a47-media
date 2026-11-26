@@ -111,6 +111,7 @@ const PHOTO_REASONS = new Set<MainReasonCode>([
 /** Codes the subject gate and the matcher record when they refuse a photo (`carousel-subject-requirement.ts`). */
 type GateRefusalCode =
   | 'exact_event_not_confirmed'
+  | 'photo_from_another_occasion'
   | 'photo_shows_wrong_place'
   | 'photo_contradicts_slide'
   | 'unnamed_person_in_frame'
@@ -128,6 +129,7 @@ type GateRefusalCode =
  */
 const REFUSAL_TEXT: Record<GateRefusalCode | PhotoDeskCheck, string> = {
   exact_event_not_confirmed: 'could not be confirmed to show this event',
+  photo_from_another_occasion: 'were taken at another event or in another year',
   photo_shows_wrong_place: 'showed a different place',
   photo_contradicts_slide: 'showed something the slide says is not so',
   unnamed_person_in_frame: 'showed people the slide does not name',

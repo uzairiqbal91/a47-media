@@ -16,6 +16,8 @@ import {
   pageAndReadingName,
   readsAsPerson,
   sourceIsAnotherOccasion,
+  sourceNamesAnotherOccasion,
+  PHOTO_FROM_ANOTHER_OCCASION,
   wordsLikenessNames,
   PHOTO_CONTRADICTS_SLIDE,
   PHOTO_SHOWS_WRONG_PLACE,
@@ -1340,6 +1342,74 @@ describe('ENG-2385 — titles and long Gulf names stay one person', () => {
 
   it('takes the whole name out of a prompt, and never the English word "bin"', () => {
     expect(redactProtectedPersonNames('Sultan bin Mohammed Al Qasimi by a recycling bin', ['Sultan bin Mohammed Al Qasimi'])).toBe('the subject by a recycling bin')
+  })
+})
+
+describe('ENG-2403 — a photo of the person at another occasion, on any slide about one event', () => {
+  // Staging piece 5dd61d9c, painted render 58501de1 (26 Nov), as stored in its render_metadata: the deck's words, slide 2's
+  // subject requirement, and the photo placed on it (Kanye West at the 2009 Tribeca Film Festival, Wikimedia Commons).
+  const deck = [
+    'Kanye West Abu Dhabi concert confirmed',
+    'Kanye West, also known as Ye, is planning a stadium concert in January 2027. The National reports that the show is part of the Ye Live Tour.',
+    'The date is January 2, 2027',
+    'The National reports that the concert is set to be West\'s first show of the year, opening his 2027 live schedule.',
+  ].join(' . ')
+  const dateSlide: CarouselSubjectRequirement = {
+    position: 2, kind: 'specific_event', eventLabel: 'concert', requiresExactEvent: true, reasonCodes: ['requires_exact_event_photo'],
+    personEntities: [], identityEntities: [], protectedEntities: [], storyEntities: ['Kanye West', 'Abu Dhabi', 'Zayed Sports City Stadium'],
+  }
+  const tribeca = [
+    'David Shankbone / Wikimedia Commons, Public domain',
+    '/wiki/File:Kanye_West_at_the_2009_Tribeca_Film_Festival_(cropped).jpg',
+    '/wikipedia/commons/1/10/Kanye_West_at_the_2009_Tribeca_Film_Festival_(cropped).jpg',
+  ].join(' . ')
+  const kanye = { entities: ['Kanye West'], subjects: ['man'], depictsIdentifiablePeople: true, prominentPeople: 1 }
+  const gate = (over: { analysis?: typeof kanye; otherOccasion?: boolean; anotherOccasion?: boolean; requirement?: CarouselSubjectRequirement; sameEvent?: boolean }) => evaluateCarouselSubjectGate({
+    requirement: over.requirement ?? dateSlide,
+    candidateId: 'visual-search-image-more-6',
+    analysis: over.analysis ?? kanye,
+    score: { entityMatch: 1, sameEvent: over.sameEvent ?? false, ...(over.otherOccasion ? { otherOccasion: true } : {}) },
+    ...(over.anotherOccasion !== undefined ? { occasionSource: { anotherOccasion: over.anotherOccasion } } : {}),
+  })
+
+  it.each([
+    [tribeca, true],
+    // The other addresses the desk found for the concert (stored in the same render): none names another occasion.
+    ['Kanye West’s January 2 Abu Dhabi Concert . /arts-culture/music-stage/2026/11/23/exclusive-kanye-west-to-perform-in-abu-dhabi-on-january-2-with-spectacular-360-degree-show/', false],
+    ['yallaabudhabi.ae . /things-to-do/kanye-west-abu-dhabi-concert/', false],
+    ['/about/kanye-west/', false],
+    ['/photos/43671131358@N01/195028778', false],
+    ['Kanye West performs live', false],
+    ['Kanye West at the Grammy Awards', true],
+    ['Kanye West in 2015', true],
+    ['Kanye West on tour, 2025', false],
+  ])('"%s" names another occasion: %s', (source, other) => {
+    expect(sourceNamesAnotherOccasion(source, deck, 2026)).toBe(other)
+  })
+
+  it('refuses the Tribeca photo on the date slide, by its source or by the matcher\'s eye, as no photo policy can overrule', () => {
+    expect(gate({ anotherOccasion: true })).toMatchObject({ passed: false, reasonCodes: [PHOTO_FROM_ANOTHER_OCCASION] })
+    expect(gate({ anotherOccasion: false, otherOccasion: true })).toMatchObject({ passed: false, reasonCodes: [PHOTO_FROM_ANOTHER_OCCASION] })
+  })
+
+  it('leaves alone what it cannot tell is another occasion, a frame of no one, the event itself, and slides about no one event', () => {
+    expect(gate({ anotherOccasion: false }).reasonCodes).toEqual(['exact_event_not_confirmed'])
+    expect(gate({}).reasonCodes).toEqual(['exact_event_not_confirmed'])
+    const stadium = { entities: [], subjects: ['stadium'], depictsIdentifiablePeople: false, prominentPeople: 0 }
+    expect(gate({ analysis: stadium, anotherOccasion: true }).reasonCodes).toEqual(['exact_event_not_confirmed'])
+    expect(gate({ sameEvent: true, anotherOccasion: true, otherOccasion: true }).reasonCodes).not.toContain(PHOTO_FROM_ANOTHER_OCCASION)
+    const anySlide = { ...dateSlide, kind: 'generic' as const, eventLabel: undefined, requiresExactEvent: false }
+    expect(gate({ requirement: anySlide, anotherOccasion: true, otherOccasion: true }).reasonCodes).not.toContain(PHOTO_FROM_ANOTHER_OCCASION)
+  })
+
+  it('a named-person slide about the event refuses it too, and a plain portrait of them is judged as before', () => {
+    const cover: CarouselSubjectRequirement = { ...dateSlide, position: 1, kind: 'named_person', eventLabel: 'tour', personEntities: ['Kanye West'], identityEntities: ['Kanye West'], protectedEntities: ['Kanye West', 'Abu Dhabi', 'Zayed Sports City Stadium'] }
+    expect(gate({ requirement: cover, anotherOccasion: true }).reasonCodes).toEqual([PHOTO_FROM_ANOTHER_OCCASION])
+    expect(evaluateCarouselSubjectGate({
+      requirement: cover, candidateId: 'verified-source-image-1', analysis: kanye,
+      score: { entityMatch: 1, sameEvent: false, namedPortrait: true },
+      portraitSource: { text: 'Kanye West’s January 2 Abu Dhabi Concert: Plans for a 360-Degree Stadium Show', anotherOccasion: false },
+    }).reasonCodes).toEqual([NAMED_PERSON_PORTRAIT])
   })
 })
 
