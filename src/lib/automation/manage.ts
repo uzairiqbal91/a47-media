@@ -14,6 +14,7 @@ import {
   makesLabel,
   outputFromBody,
   quoteAdAutomation,
+  quoteStoryAutomation,
   readAutomationOutput,
   resolveAdPage,
   resultUrlFor,
@@ -499,7 +500,7 @@ export async function createAutomation(input: {
         { status: 400 },
       )
     }
-    const quote = quoteAdAutomation({ ...parsedOutput.output, story: true })
+    const quote = quoteStoryAutomation(parsedOutput.output)
     if (!quote.ok) return NextResponse.json({ error: quote.error }, { status: 400 })
     if (body.confirm_spend !== true) {
       return NextResponse.json({ needs_confirm: true, line: quote.line, usage_cents: quote.usageCents })
@@ -703,7 +704,7 @@ export async function updateAutomation(input: {
       updates.ad_duration_sec = parsedOutput.output.durationSec
       updates.confirmed_run_cents = quote.usageCents
     } else if (parsedOutput.output.type === 'story') {
-      const quote = quoteAdAutomation({ ...parsedOutput.output, story: true })
+      const quote = quoteStoryAutomation(parsedOutput.output)
       if (!quote.ok) return NextResponse.json({ error: quote.error }, { status: 400 })
       if (body.confirm_spend !== true) {
         return NextResponse.json({ needs_confirm: true, line: quote.line, usage_cents: quote.usageCents })
@@ -856,7 +857,7 @@ export async function setAutomationStatus(input: {
     }
     // Both ads and story videos require spend confirmation
     if (output.type === 'ad' || output.type === 'story') {
-      const quote = quoteAdAutomation(output.type === 'story' ? { ...output, story: true } : output)
+      const quote = output.type === 'story' ? quoteStoryAutomation(output) : quoteAdAutomation(output)
       if (!quote.ok) return NextResponse.json({ error: quote.error }, { status: 400 })
       if (input.confirmSpend !== true) {
         if (output.type === 'story') {
@@ -1149,7 +1150,7 @@ export async function prepareAutomationRun(input: {
       }
     }
     if (input.confirmSpend !== true) {
-      const quote = quoteAdAutomation({ ...output, story: true })
+      const quote = quoteStoryAutomation(output)
       if (!quote.ok) {
         return { ok: false, response: NextResponse.json({ error: quote.error }, { status: 400 }) }
       }

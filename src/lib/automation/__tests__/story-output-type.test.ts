@@ -19,10 +19,12 @@ import {
 import {
   makesLabel,
   outputFromBody,
-  quoteAdAutomation,
+  quoteStoryAutomation,
   readAutomationOutput,
   resultUrlFor,
+  storyVideoStartOptions,
 } from '@/lib/automation/output-type'
+import { prepareMcpVideoQuote } from '@/lib/mcp/video-quote'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 
 const USER = '11111111-1111-4111-8111-111111111111'
@@ -123,14 +125,37 @@ describe('story output type (ENG-2397)', () => {
     })
   })
 
-  it('parses story from a create body and quotes like a Reel', () => {
+  it('parses story from a create body and quotes via startVideo pricing', () => {
     const parsed = outputFromBody({ output_type: 'story', duration_sec: 15, instruction: 'Daily adventures' })
     expect(parsed.ok).toBe(true)
     if (!parsed.ok) return
     expect(parsed.output.type).toBe('story')
-    const quote = quoteAdAutomation({ ...parsed.output, story: true })
+    if (parsed.output.type !== 'story') throw new Error('expected story')
+    const quote = quoteStoryAutomation(parsed.output)
     expect(quote.ok).toBe(true)
     if (quote.ok) expect(quote.line).toMatch(/story video uses \$/)
+  })
+
+  it('ENG-2420: story quote equals prepareMcpVideoQuote for the same startVideo params', () => {
+    const durationSec = 15
+    const quote = quoteStoryAutomation({ durationSec })
+    expect(quote.ok).toBe(true)
+    if (!quote.ok) return
+    const options = storyVideoStartOptions(durationSec)
+    const direct = prepareMcpVideoQuote({ prompt: 'Story video', ...options }, {})
+    expect(direct.ok).toBe(true)
+    if (!direct.ok) return
+    expect(quote.usageCents).toBe(direct.usageCents)
+    // Seedance 2.5, 15s, 720p, audio on, no reference-video tier.
+    expect(quote.usageCents).toBe(858)
+    expect(quote.usageDollars).toBe('$8.58')
+    expect(options).toMatchObject({
+      model: 'seedance-2-5',
+      duration: 15,
+      ratio: '9:16',
+      resolution: '720p',
+      generateAudio: true,
+    })
   })
 
   it('saves nothing until confirm_spend is true for a story create', async () => {

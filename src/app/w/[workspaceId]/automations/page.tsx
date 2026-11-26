@@ -17,6 +17,7 @@ import {
 import type { AutomationWithRelations } from '@/types/database'
 import { AutomationCard } from '@/components/automations/AutomationCard'
 import { WorkspaceAutomationCreateDialog } from '@/components/automations/WorkspaceAutomationCreateDialog'
+import { activateDialogTitle, runNowDialogTitle } from '@/lib/automation/output-type-labels'
 import { useWorkspace } from '@/components/workspace/WorkspaceProvider'
 import { Loader2, AlertCircle, CheckCircle, X, RefreshCw, Info, Plus, Trash2 } from 'lucide-react'
 import { WorkspacePage, WorkspacePageTitle } from '@/components/workspace/WorkspacePage'
@@ -356,7 +357,7 @@ export default function WorkspaceAutomationsPage() {
         <DialogContent className="theme-creator theme-a47 sm:max-w-md bg-card border-border">
           <DialogHeader>
             <DialogTitle className="text-xl font-bold text-foreground">
-              {runTarget?.outputType === 'story' ? 'Run this story video?' : 'Run this ad?'}
+              {runNowDialogTitle(runTarget?.outputType)}
             </DialogTitle>
             <DialogDescription className="font-sans text-foreground">
               {runTarget?.line}
@@ -373,7 +374,7 @@ export default function WorkspaceAutomationsPage() {
         <DialogContent className="theme-creator theme-a47 sm:max-w-md bg-card border-border">
           <DialogHeader>
             <DialogTitle className="text-xl font-bold text-foreground">
-              {activateTarget?.outputType === 'story' ? 'Turn this story video on?' : 'Turn this ad on?'}
+              {activateDialogTitle(activateTarget?.outputType)}
             </DialogTitle>
             <DialogDescription className="font-sans text-foreground">
               {activateTarget?.line}

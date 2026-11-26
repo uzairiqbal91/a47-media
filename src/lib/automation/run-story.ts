@@ -22,14 +22,12 @@ import {
 } from '@/lib/ads/automation-post-caption'
 import { briefFromInstruction } from '@/lib/ads/brief-from-instruction'
 import { fileAdUnderBrand } from '@/lib/ads/brand-ad-card'
-import { AD_DURATION_DEFAULT } from '@/lib/ads/ad-templates'
 import { countActiveVideos, maxConcurrentVideos } from '@/lib/ai/video-active-cap'
 import {
   adBrandLockedMessage,
   AD_BRAND_REFUSED_MESSAGE,
   AD_BRAND_UNREAD_MESSAGE,
   AD_OUT_OF_USAGE_MESSAGE,
-  AD_PRICE_CHANGED_MESSAGE,
   AD_NO_PAYER_MESSAGE,
   AD_UNPRICED_MESSAGE,
   adVideoSlotWaitingMessage,
@@ -42,7 +40,10 @@ import {
   loadRecentRunConcepts,
   type RecentRunConcept,
 } from '@/lib/automation/variety'
-import type { StoryAutomationFields } from '@/lib/automation/output-type'
+import {
+  storyVideoStartOptions,
+  type StoryAutomationFields,
+} from '@/lib/automation/output-type'
 import { chooseAdBrandWorkspace, type AdBrandWorkspace } from '@/lib/mcp/ad-brand-workspace'
 import { loadAdVoiceLook, type AdVoiceLook } from '@/lib/mcp/make-ad'
 import { saveProductReference } from '@/lib/mcp/product-reference'
@@ -341,19 +342,15 @@ export async function executeStoryAutomation(
     recentConcepts,
   })
 
-  const duration = input.fields.durationSec ?? AD_DURATION_DEFAULT
+  const videoOptions = storyVideoStartOptions(input.fields.durationSec)
   let started: Awaited<ReturnType<typeof startVideo>>
   try {
     started = await (deps.startVideo ?? startVideo)(input.publisherId, {
       prompt,
-      model: 'seedance-2-5',
-      duration,
-      ratio: '9:16',
-      generateAudio: true,
+      ...videoOptions,
       confirmedUsageCents: input.fields.confirmedRunCents,
       idempotencyKey: key,
       references: photos.ids.map((id) => ({ id, role: 'reference_image' as const })),
-      negativePrompt: 'product packaging, shop link, buy now, talking-head UGC, static pose, frozen characters',
     })
   } catch (error) {
     console.error('[automation] story run failed', error instanceof Error ? error.message : 'unknown')
@@ -377,7 +374,8 @@ export async function executeStoryAutomation(
     const priceChanged = text.includes('would use') && text.includes('confirmedUsageCents')
     const outOfUsage = /insufficient credits/i.test(text)
     const message = priceChanged
-      ? AD_PRICE_CHANGED_MESSAGE.replace(/^This ad/, 'This story video')
+      // ENG-2420: include startVideo's real "would use" / confirmedUsageCents so the user sees the new price.
+      ? `This story video did not run. The price changed, so the automation is paused. ${text} Nothing was charged.`
       : outOfUsage
         ? AD_OUT_OF_USAGE_MESSAGE.replace(/^This ad/, 'This story video')
         : `This story video did not run. ${text}`

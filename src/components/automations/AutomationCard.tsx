@@ -2,7 +2,7 @@
 
 import type { AutomationWithRelations } from '@/types/database'
 import { isEvergreenBeat } from '@/lib/automation/evergreen-beat'
-import { makesLabel, readAutomationOutput } from '@/lib/automation/output-type'
+import { makesLabel, readAutomationOutput } from '@/lib/automation/output-type-labels'
 import { Trash2, Clock, Play, Loader2, Pencil } from 'lucide-react'
 
 interface AutomationCardProps {

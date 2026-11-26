@@ -21,6 +21,7 @@ import {
   automationPageUrl,
   quoteAdAutomation,
   quotePostAutomation,
+  quoteStoryAutomation,
   readAutomationOutput,
 } from '@/lib/automation/output-type'
 import {
@@ -137,7 +138,7 @@ async function adRunConfirmLine(
   const output = readAutomationOutput(row)
   if (output.type === 'post') return { kind: 'post' }
   const quote = output.type === 'story'
-    ? quoteAdAutomation({ ...output, story: true })
+    ? quoteStoryAutomation(output)
     : quoteAdAutomation(output)
   return quote.ok ? { kind: 'ad', line: quote.line } : { kind: 'ad-unpriced' }
 }
