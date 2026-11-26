@@ -327,6 +327,11 @@ describe('SelectionRewritePopover (U6)', () => {
     function release() {
       fireEvent.mouseUp(window)
     }
+    /** Focus is where it was before the press, or in the editor — never in the popover. */
+    function expectFocusStaysWithEditor(editor: Editor, before: Element | null) {
+      const active = document.activeElement
+      expect(active === before || editor.view.dom.contains(active)).toBe(true)
+    }
 
     it('does not open — or take focus — while the mouse button is still down', async () => {
       const { getEditor } = setup(THREE_PARAS)
@@ -338,9 +343,32 @@ describe('SelectionRewritePopover (U6)', () => {
       selectParagraph(editor, 2)
 
       expect(screen.queryByRole('dialog', { name: 'Rewrite selection' })).not.toBeInTheDocument()
-      // Focus has NOT moved — this is the assertion the bug would fail, and it is what keeps the
-      // browser extending the selection.
-      expect(document.activeElement).toBe(before)
+      // Focus has NOT left for the popover — this is the assertion the bug would fail, and it is
+      // what keeps the drag extending the selection. (prosemirror-view 1.43+ focuses the editor
+      // itself on press, as a real browser does, so focus may be IN the editor.)
+      expectFocusStaysWithEditor(editor, before)
+    })
+
+    it('a double-click selects its word without opening the popover until the button comes up (ENG-2429)', async () => {
+      // prosemirror-view 1.43+ selects the word INSIDE its own mousedown handler, which runs before
+      // the component's. The gesture must already be armed when that selection lands.
+      const { getEditor } = setup(THREE_PARAS)
+      const editor = await waitForEditor(getEditor)
+      const word = editor.view.dom.querySelectorAll('p')[1]
+      const at = { clientX: 5, clientY: 5, button: 0 }
+      // jsdom has no layout, so point the press inside "Second" by hand.
+      const inSecond = editor.view.posAtDOM(word, 0) + 3
+      vi.spyOn(editor.view, 'posAtCoords').mockReturnValue({ pos: inSecond, inside: -1 })
+
+      fireEvent.mouseDown(word, at)
+      fireEvent.mouseUp(word, at)
+      fireEvent.mouseDown(word, at)
+
+      expect(editor.state.selection.empty).toBe(false)
+      expect(screen.queryByRole('dialog', { name: 'Rewrite selection' })).not.toBeInTheDocument()
+
+      fireEvent.mouseUp(word, at)
+      await screen.findByLabelText('Rewrite instruction')
     })
 
     it('opens on release, carrying the WHOLE range the drag covered', async () => {
@@ -456,7 +484,7 @@ describe('SelectionRewritePopover (U6)', () => {
       // Shift comes up first — the natural order, since Shift only modifies the initial click.
       fireEvent.keyUp(window, { key: 'Shift' })
       expect(screen.queryByRole('dialog', { name: 'Rewrite selection' })).not.toBeInTheDocument()
-      expect(document.activeElement).toBe(before)
+      expectFocusStaysWithEditor(editor, before)
 
       release()
       await screen.findByLabelText('Rewrite instruction')
