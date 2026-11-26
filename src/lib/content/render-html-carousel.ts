@@ -204,7 +204,7 @@ import { MAX_CITED_SET_SIZE } from '@/lib/content/source-budget'
 import {
   assignWithPhotoDesk,
   slidesWithTheirOwnPhoto,
-  withPortraitsNobodyElseCanUse,
+  dealDeskThenOthers,
   mergeSameScene,
   PHOTO_DESK_SCENE_CHECK_TIMEOUT_MS,
   separateRepeatedScenes,
@@ -1353,8 +1353,8 @@ export function relaxGateForPhotoPolicy(params: {
   sameAs?: Map<string, string>
 }): CarouselImageAssignment[] {
   const candidateById = new Map(params.candidates.map((candidate) => [candidate.id, candidate]))
-  const groupOf = (candidateId: string) => params.sameAs?.get(candidateId) ?? candidateId
-  return assignCarouselImages(params.slides, params.candidates, withPortraitsNobodyElseCanUse(eligibleScoresForPhotoPolicy(params), groupOf), PHOTO_POLICY_MIN_SCORE, params.sameAs)
+  // ENG-2402 — one deal: `assignCarouselImages` gives portraits only the slides and photos every other pair left.
+  return assignCarouselImages(params.slides, params.candidates, eligibleScoresForPhotoPolicy(params), PHOTO_POLICY_MIN_SCORE, params.sameAs)
     .map((assignment) => ({ ...assignment, candidate: candidateById.get(assignment.candidateId) ?? assignment.candidate }))
 }
 
@@ -3288,18 +3288,19 @@ export async function loadHtmlCarouselContext(
     // they nor a copy of them (same address, same page unmeasured, or dHash) is placed again.
     const taken = takenPhotoCandidates(params.candidates, params.measurements, params.operatorAssignments)
     const free = (candidateId: string) => !candidateId.startsWith(OPERATOR_PHOTO_ID_PREFIX) && !taken.has(candidateId)
-    const groups = photoGroupsOf(params.candidates, params.measurements)
-    const eligible = withPortraitsNobodyElseCanUse(eligibleScoresForPhotoPolicy({
+    const eligible = eligibleScoresForPhotoPolicy({
       match: params.match,
       slides: matchSlides,
       candidates: params.candidates,
       requirements: subjectRequirements,
       policy: photoPolicy,
-    }), (candidateId) => groups.get(candidateId) ?? candidateId)
-    const deskAssignment = assignWithPhotoDesk({
-      slides: matchSlides.filter((slide) => deskPositions.has(slide.position) && !operatorTaken.has(slide.position)),
+    })
+    const deskSlides = matchSlides.filter((slide) => deskPositions.has(slide.position) && !operatorTaken.has(slide.position))
+    const otherSlides = matchSlides.filter((slide) => !deskPositions.has(slide.position))
+    const deal = (pairs: CarouselSlideImageScore[]) => assignWithPhotoDesk({
+      slides: deskSlides,
       candidates: params.candidates.filter((candidate) => free(candidate.id)),
-      eligible: eligible.filter((score) => free(score.candidateId)),
+      eligible: pairs.filter((score) => free(score.candidateId)),
       // ENG-2245 — what was found for each slide and dropped before the desk, so a slide's "no photo" says why.
       screened: screenedOutPairs({ match: params.match, eligible }).filter((pair) => free(pair.candidateId)),
       analyses: params.match.analyses,
@@ -3309,18 +3310,24 @@ export async function loadHtmlCarouselContext(
       minScore: PHOTO_POLICY_MIN_SCORE,
       ...(params.sameScene ? { sameScene: params.sameScene } : {}),
     })
-    const deskUsed = new Set(deskAssignment.assignments.map((assignment) => deskAssignment.duplicates.get(assignment.candidateId) ?? assignment.candidateId))
-    const otherAssignments = deskPositions.size < matchSlides.length
-      ? relaxGateForPhotoPolicy({
-          match: params.match,
-          slides: matchSlides.filter((slide) => !deskPositions.has(slide.position)),
-          candidates: params.candidates.filter((candidate) => !taken.has(candidate.id)
-            && !deskUsed.has(deskAssignment.duplicates.get(candidate.id) ?? candidate.id)),
-          requirements: subjectRequirements,
-          policy: photoPolicy,
-          sameAs: deskAssignment.duplicates,
-        })
-      : []
+    const dealOthers = (desk: ReturnType<typeof deal>) => {
+      const deskUsed = new Set(desk.assignments.map((assignment) => desk.duplicates.get(assignment.candidateId) ?? assignment.candidateId))
+      return relaxGateForPhotoPolicy({
+        match: params.match,
+        slides: otherSlides,
+        candidates: params.candidates.filter((candidate) => !taken.has(candidate.id)
+          && !deskUsed.has(desk.duplicates.get(candidate.id) ?? candidate.id)),
+        requirements: subjectRequirements,
+        policy: photoPolicy,
+        sameAs: desk.duplicates,
+      })
+    }
+    const { desk: deskAssignment, others: otherAssignments } = dealDeskThenOthers({
+      eligible,
+      deskPositions: new Set(deskSlides.map((slide) => slide.position)),
+      deal,
+      dealOthers: otherSlides.length > 0 ? dealOthers : undefined,
+    })
     return { deskAssignment, otherAssignments }
   }
   /**
@@ -3603,13 +3610,14 @@ export async function loadHtmlCarouselContext(
       const panels = deskWindows.get(position)?.spotCount ?? 0
       if (panels > 1) extraPanelTrace.set(position, { want: 0, chosen: [], skipped: [], panels, main_asset: realAssetsByPosition.get(position)?.asset.assetType ?? 'none' })
     }
-    const extraEligible = withPortraitsNobodyElseCanUse(eligibleScoresForPhotoPolicy({
+    // ENG-2402 — every admitted pair, portraits marked: a portrait's panels are filled after every other slide's.
+    const extraEligible = eligibleScoresForPhotoPolicy({
       match: imageMatch,
       slides: matchSlides,
       candidates: realImageCandidates,
       requirements: subjectRequirements,
       policy: photoPolicy,
-    }), (candidateId) => photoGroups.get(candidateId) ?? candidateId)
+    })
     const extraPicks = pickExtraPanelPhotos({
       assignments: assignments.filter((assignment) => realAssetsByPosition.has(assignment.slidePosition)),
       extraCount: (position) => (deskPositions.has(position) && realAssetsByPosition.get(position)?.asset.assetType === 'real_photo'

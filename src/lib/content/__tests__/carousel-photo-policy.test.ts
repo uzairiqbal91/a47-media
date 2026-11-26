@@ -508,3 +508,32 @@ describe('ENG-2245 — screenedOutPairs: what the matcher scored and the desk ne
     ])
   })
 })
+
+describe('ENG-2402 — the deal without a photo desk: a portrait is not held back because another slide could take it', () => {
+  // Staging render 8009b849 (26 Nov), Francis Halzen: two real portraits passed for slide 1; slide 2 took nobelprize.org's
+  // gallery photo (0.776). The second portrait's address is not on the record.
+  const pool = [
+    { id: 'visual-search-image-1', imageUrl: 'https://www.nobelprize.org/images/halzen.jpg', sourceUrl: 'https://www.nobelprize.org/prizes/physics/2026/halzen/photo-gallery/', outlet: 'nobelprize.org' },
+    { id: 'visual-search-image-2', imageUrl: 'https://news.wisc.edu/halzen.jpg', sourceUrl: 'https://news.wisc.edu/francis-halzen/', outlet: 'news.wisc.edu' },
+  ]
+  const deck = [{ position: 1, headline: 'Francis Halzen wins the 2026 Nobel Prize in Physics' }, { position: 2, headline: 'Halzen built IceCube' }, { position: 3, headline: 'What it means' }]
+  const reqs = [1, 2, 3].map((position) => requirement(position, 'named_person'))
+  const pair = (slidePosition: number, candidateId: string, totalScore: number, portrait = false) => ({
+    slidePosition, candidateId, semanticRelevance: totalScore, entityMatch: 1, sameEvent: false, totalScore, rationale: '',
+    reasonCodes: portrait ? ['named_person_portrait'] : ['exact_named_entity_match'],
+  })
+  const passed = (slidePosition: number, candidateId: string, code: string) => ({ slidePosition, candidateId, kind: 'named_person' as const, passed: true, reasonCodes: [code] })
+  const deal = (scores: ReturnType<typeof pair>[]) => relaxGateForPhotoPolicy({
+    match: { scores, gateResults: scores.map((score) => passed(score.slidePosition, score.candidateId, score.reasonCodes[0])) } as never,
+    slides: deck, candidates: pool, requirements: reqs,
+  }).map((entry) => `${entry.slidePosition}:${entry.candidateId}`)
+
+  it('slide 2 keeps the photo it took, slide 1 takes the other portrait', () => {
+    expect(deal([pair(1, 'visual-search-image-1', 0.8, true), pair(1, 'visual-search-image-2', 0.78, true), pair(2, 'visual-search-image-1', 0.776), pair(2, 'visual-search-image-2', 0.7)]))
+      .toEqual(['1:visual-search-image-2', '2:visual-search-image-1'])
+  })
+
+  it('one photo for both: it stays on slide 2, and slide 1 gets none', () => {
+    expect(deal([pair(1, 'visual-search-image-1', 0.9, true), pair(2, 'visual-search-image-1', 0.776)])).toEqual(['2:visual-search-image-1'])
+  })
+})
