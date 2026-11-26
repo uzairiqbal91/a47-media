@@ -305,4 +305,18 @@ describe('ENG-2412 — on a set we painted, a large flat block is the picture bo
     const pictured = overpass([slide(2, [component('media', { x: 0.1, y: 0.1, width: 0.8, height: 0.4 }, 0.98), solid('decoration', block)])])
     expect(withPaintedPictureBoxes(pictured, new Set([2]))).toBe(pictured)
   })
+
+  it('a card behind the copy (a quote or a call to action on a block) is never a picture box', () => {
+    const card = overpass([slide(5, [solid('decoration', block), component('headline', { x: 0.2, y: 0.4, width: 0.6, height: 0.15 }, 0.95)])])
+    expect(withPaintedPictureBoxes(card, new Set([5]))).toBe(card)
+  })
+
+  it('a slide whose picture box came from a figure keeps it, and its photo spots are read again for the block', () => {
+    const figure = { x: 0.1, y: 0.05, width: 0.3, height: 0.15 }
+    const profile = overpass([slide(2, [component('figure', figure, 0.95), solid('decoration', block)])])
+    profile.referenceSequence[0].layout!.mediaBox = figure
+    const entry = withPaintedPictureBoxes(profile, new Set([2])).referenceSequence[0]
+    expect(entry.layout!.mediaBox).toEqual(figure)
+    expect(entry.layout!.photoSpots!.map((spot) => spot.box)).toEqual([block])
+  })
 })

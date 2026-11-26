@@ -2214,7 +2214,7 @@ async function withPaintedPictureBoxesFor(profile: CarouselStyleProfile, service
     import('@/lib/content/carousel-style-reference-clean'),
     import('@/lib/content/carousel-photo-spots'),
   ])
-  const painted = await paintedSampleAssetIds(serviceClient, ids)
+  const painted = await paintedSampleAssetIds(serviceClient, ids).catch(() => new Set<string>())
   if (painted.size === 0) return profile
   const positions = new Set(ids.flatMap((id, index) => (painted.has(id) ? [index + 1] : [])))
   return withPaintedPictureBoxes(profile, positions)

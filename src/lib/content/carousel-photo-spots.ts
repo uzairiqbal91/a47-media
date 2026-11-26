@@ -203,9 +203,11 @@ export function attachPhotoSpots(profile: CarouselStyleProfile): CarouselStylePr
  * set positions (1-based) whose picture is one of our painted samples.
  */
 export const PAINTED_PICTURE_BOX_MIN_AREA = 0.2
+/** Words a picture box never holds: a block with these on it is a card behind the copy (a quote, a call to action). */
+const COPY_ROLES = new Set(['headline', 'body', 'pill', 'footer'])
 export function withPaintedPictureBoxes(profile: CarouselStyleProfile, paintedPositions: ReadonlySet<number>): CarouselStyleProfile {
   if (!profile.referenceAnalysis || paintedPositions.size === 0) return profile
-  let changed = false
+  const changed = new Set<number>()
   const slides = profile.referenceAnalysis.slides.map((slide) => {
     if (!paintedPositions.has(slide.position) || slide.status !== 'analysed') return slide
     if (slide.components.some((component) => component.role === 'media')) return slide
@@ -213,19 +215,22 @@ export function withPaintedPictureBoxes(profile: CarouselStyleProfile, paintedPo
       .filter((component) => component.role === 'decoration'
         && component.fillMode === 'solid'
         && component.evidence.confidence >= PHOTO_SPOT_MIN_CONFIDENCE
-        && component.box.width * component.box.height >= PAINTED_PICTURE_BOX_MIN_AREA)
+        && component.box.width * component.box.height >= PAINTED_PICTURE_BOX_MIN_AREA
+        && !slide.components.some((other) => COPY_ROLES.has(other.role) && intersection(other.box, component.box) >= OVERLAY_SHARE * other.box.width * other.box.height))
       .sort((a, b) => b.box.width * b.box.height - a.box.width * a.box.height)[0]
     if (!block) return slide
-    changed = true
+    changed.add(slide.position)
     return { ...slide, components: slide.components.map((component) => (component === block ? { ...component, role: 'media' as const } : component)) }
   })
-  if (!changed) return profile
+  if (changed.size === 0) return profile
   const referenceSequence = profile.referenceSequence.map((entry) => {
     const slide = slides.find((candidate) => candidate.position === entry.position)
-    if (!entry.layout || entry.layout.mediaBox || !slide || !paintedPositions.has(entry.position)) return entry
-    const media = slide.components.find((component) => component.role === 'media')
-    if (!media) return entry
-    return { ...entry, layout: { ...entry.layout, mediaBox: media.box, photoSpots: photoSpotsFromAnalysis(slide, entry.layout.backgroundTreatment) } }
+    if (!entry.layout || !slide || !changed.has(entry.position)) return entry
+    const media = slide.components.find((component) => component.role === 'media')!
+    return {
+      ...entry,
+      layout: { ...entry.layout, mediaBox: entry.layout.mediaBox ?? media.box, photoSpots: photoSpotsFromAnalysis(slide, entry.layout.backgroundTreatment) },
+    }
   })
   return { ...profile, referenceAnalysis: { ...profile.referenceAnalysis, slides }, referenceSequence }
 }

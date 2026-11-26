@@ -3738,6 +3738,8 @@ export async function loadHtmlCarouselContext(
         || likenessNamesFor(position).length > 0 || unconfirmedNoteNamesFor(position).length > 0
     }
     const notUsed: Array<{ position: number; why: string }> = []
+    /** ENG-2412 — slides that paint the product from the photo because the photo itself could not go there. */
+    const paintedInstead: Array<{ position: number; why: string }> = []
     for (const [position, entry] of [...brandProduct.plan.bySlide].sort(([a], [b]) => a - b)) {
       if (keptForOperatorOrPerson(position)) {
         notUsed.push({ position, why: 'the operator\'s photo or a real person' })
@@ -3755,6 +3757,7 @@ export async function loadHtmlCarouselContext(
         continue
       }
       if (use === 'photo') placedPhotos.add(entry.photo.ref)
+      if (problem) paintedInstead.push({ position, why: problem })
       brandProductAssets.set(position, brandProductAsset(entry, use))
       realAssetsByPosition.delete(position)
       assignmentByPosition.delete(position)
@@ -3790,6 +3793,7 @@ export async function loadHtmlCarouselContext(
         saved_photos: brandProduct.photos.map((photo) => photo.assetId),
         slides: [...brandProductAssets].map(([position, placed]) => ({ position, ...placed.asset.brandProduct })),
         ...(notUsed.length > 0 ? { not_used: notUsed } : {}),
+        ...(paintedInstead.length > 0 ? { painted_from_photo: paintedInstead } : {}),
         ...(brandProduct.plan.ownOther.size > 0 ? { other_product_of_brand: [...brandProduct.plan.ownOther].map(([position, why]) => ({ position, why })) } : {}),
         found_photos: check.status,
         ...(check.error ? { found_photos_error: check.error } : {}),
