@@ -2203,6 +2203,23 @@ export async function readCachedCarouselStyleProfile(identity: BrandIdentity): P
   return cachedCarouselStyleProfileIfReady(visual, selectedIds)
 }
 
+/**
+ * ENG-2412 — a style set we painted marks its picture areas as flat blocks; give those slides their picture box
+ * (`withPaintedPictureBoxes`). One read of the set's picture paths; an unreadable read changes nothing.
+ */
+async function withPaintedPictureBoxesFor(profile: CarouselStyleProfile, serviceClient: SupabaseClient): Promise<CarouselStyleProfile> {
+  const ids = profile.referencePositionAssetIds ?? profile.referenceAssetIds
+  if (!profile.referenceAnalysis || ids.length === 0) return profile
+  const [{ paintedSampleAssetIds }, { withPaintedPictureBoxes }] = await Promise.all([
+    import('@/lib/content/carousel-style-reference-clean'),
+    import('@/lib/content/carousel-photo-spots'),
+  ])
+  const painted = await paintedSampleAssetIds(serviceClient, ids).catch(() => new Set<string>())
+  if (painted.size === 0) return profile
+  const positions = new Set(ids.flatMap((id, index) => (painted.has(id) ? [index + 1] : [])))
+  return withPaintedPictureBoxes(profile, positions)
+}
+
 export async function resolveCarouselStyleProfile(
   identity: BrandIdentity,
   serviceClient: SupabaseClient,
@@ -2220,7 +2237,7 @@ export async function resolveCarouselStyleProfile(
   const referenceAssignments = resolveStyleReferenceAssignments(visual, selectedIds)
 
   const cachedReady = options.force ? null : await cachedCarouselStyleProfileIfReady(visual, selectedIds)
-  if (cachedReady) return cachedReady
+  if (cachedReady) return withPaintedPictureBoxesFor(cachedReady, serviceClient)
 
   let profile = DEFAULT_CAROUSEL_STYLE_PROFILE
   let styleVisionSucceeded = false
@@ -2426,7 +2443,7 @@ export async function resolveCarouselStyleProfile(
         : 'The selected style did not produce a complete, valid layout analysis',
     )
   }
-  return withWebsitePaletteEvidence(profile, visual)
+  return withPaintedPictureBoxesFor(withWebsitePaletteEvidence(profile, visual), serviceClient)
 }
 
 /**

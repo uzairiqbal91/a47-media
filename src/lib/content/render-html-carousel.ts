@@ -244,6 +244,7 @@ import {
   checkFoundPhotosForOtherProducts,
   loadBrandProductPhotos,
   planBrandProductSlides,
+  productPhotoUse,
   publicBrandName,
   type BrandProductDeck,
 } from '@/lib/content/brand-product-pictures'
@@ -3737,6 +3738,8 @@ export async function loadHtmlCarouselContext(
         || likenessNamesFor(position).length > 0 || unconfirmedNoteNamesFor(position).length > 0
     }
     const notUsed: Array<{ position: number; why: string }> = []
+    /** ENG-2412 — slides that paint the product from the photo because the photo itself could not go there. */
+    const paintedInstead: Array<{ position: number; why: string }> = []
     for (const [position, entry] of [...brandProduct.plan.bySlide].sort(([a], [b]) => a - b)) {
       if (keptForOperatorOrPerson(position)) {
         notUsed.push({ position, why: 'the operator\'s photo or a real person' })
@@ -3747,13 +3750,15 @@ export async function loadHtmlCarouselContext(
         : placedPhotos.has(entry.photo.ref) ? 'the photo is on another slide'
         : !photoFitsWindow(entry.photo, deskWindows?.get(position) ?? { width: CAROUSEL_RENDER_WIDTH, height: CAROUSEL_RENDER_HEIGHT }).pass ? 'the photo is too small for this slide'
         : null
-      if (problem) {
-        notUsed.push({ position, why: problem })
+      const use = productPhotoUse({ itself, problem, painted: options.prewarmPainterReferences !== undefined, realPhotosAsked: deckPhotoAsk })
+      if (use === 'none') {
+        notUsed.push({ position, why: problem! })
         guardedSlides.add(position)
         continue
       }
-      if (itself) placedPhotos.add(entry.photo.ref)
-      brandProductAssets.set(position, brandProductAsset(entry, itself ? 'photo' : 'reference'))
+      if (use === 'photo') placedPhotos.add(entry.photo.ref)
+      if (problem) paintedInstead.push({ position, why: problem })
+      brandProductAssets.set(position, brandProductAsset(entry, use))
       realAssetsByPosition.delete(position)
       assignmentByPosition.delete(position)
     }
@@ -3788,6 +3793,7 @@ export async function loadHtmlCarouselContext(
         saved_photos: brandProduct.photos.map((photo) => photo.assetId),
         slides: [...brandProductAssets].map(([position, placed]) => ({ position, ...placed.asset.brandProduct })),
         ...(notUsed.length > 0 ? { not_used: notUsed } : {}),
+        ...(paintedInstead.length > 0 ? { painted_from_photo: paintedInstead } : {}),
         ...(brandProduct.plan.ownOther.size > 0 ? { other_product_of_brand: [...brandProduct.plan.ownOther].map(([position, why]) => ({ position, why })) } : {}),
         found_photos: check.status,
         ...(check.error ? { found_photos_error: check.error } : {}),
