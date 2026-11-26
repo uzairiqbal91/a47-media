@@ -28,7 +28,7 @@ import {
   type FullBleedCopyScrim,
   type ReferenceScrim,
 } from '@/lib/content/carousel-photo-full-bleed'
-import { fitPhotoToWindow, hexToRgb, type FittedPhoto, type NormalizedBox, type PersonKeepBox, type PixelBox } from '@/lib/content/carousel-photo-window'
+import { fitPhotoToWindow, hexToRgb, PHOTO_PASTE_MAX_UPSCALE, type FittedPhoto, type NormalizedBox, type PersonKeepBox, type PixelBox } from '@/lib/content/carousel-photo-window'
 import { LOGO_HALO_COLOURS, LOGO_PLATE_MIN_CONTRAST, logoHalo, logoHaloPad } from '@/lib/content/logo-halo'
 import { faceWidthScale, hasRtl, hasUndrawableRtl, paragraphLines, textDirection } from '@/lib/content/rtl-text'
 import { measureLineWidth, wrapAndClampLines, wrapTextToWidth } from '@/lib/content/text-metrics'
@@ -832,20 +832,50 @@ export function legibilityTreatmentsFor(params: Pick<ComposeSatoriSlideParams, '
 
 /**
  * ENG-2392 — the colour a photo's own background is: the median of each channel along its outermost pixels (two deep).
- * A studio product photo's edges are its backdrop. PURE.
+ * A studio product photo's edges are its backdrop. Reads the edge pixels only, never the inside. PURE.
  */
-export function photoEdgeColor(raw: Buffer, width: number, height: number, channels = 3): [number, number, number] {
+export function photoEdgeColor(raw: ArrayLike<number>, width: number, height: number, channels = 3): [number, number, number] {
   const ring = Math.max(1, Math.min(2, Math.floor(Math.min(width, height) / 4)))
   const values: number[][] = [[], [], []]
+  const take = (x: number, y: number) => {
+    const at = (y * width + x) * channels
+    for (let c = 0; c < 3; c++) values[c].push(raw[at + c])
+  }
   for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      if (x >= ring && x < width - ring && y >= ring && y < height - ring) continue
-      const at = (y * width + x) * channels
-      for (let c = 0; c < 3; c++) values[c].push(raw[at + c])
+    if (y < ring || y >= height - ring) {
+      for (let x = 0; x < width; x++) take(x, y)
+    } else {
+      for (let x = 0; x < Math.min(ring, width); x++) take(x, y)
+      for (let x = Math.max(ring, width - ring); x < width; x++) take(x, y)
     }
   }
   const median = (list: number[]) => list.sort((a, b) => a - b)[Math.floor(list.length / 2)] ?? 0
   return [median(values[0]), median(values[1]), median(values[2])]
+}
+
+/** ENG-2392 — a photo flattened onto a background, and its edge colour: worked out once per photo, not per layout try. */
+interface WholePhotoSource {
+  data: Buffer
+  width: number
+  height: number
+  channels: number
+  edge: [number, number, number]
+}
+const wholePhotoSources = new WeakMap<Buffer, Map<string, Promise<WholePhotoSource>>>()
+export function wholePhotoSourceFor(photo: Buffer, background: string): Promise<WholePhotoSource> {
+  let byBackground = wholePhotoSources.get(photo)
+  if (!byBackground) {
+    byBackground = new Map()
+    wholePhotoSources.set(photo, byBackground)
+  }
+  let source = byBackground.get(background)
+  if (!source) {
+    source = sharp(photo).rotate().flatten({ background }).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+      .then(({ data, info }) => ({ data, width: info.width, height: info.height, channels: info.channels, edge: photoEdgeColor(data, info.width, info.height, info.channels) }))
+    byBackground.set(background, source)
+    source.catch(() => byBackground!.delete(background))
+  }
+  return source
 }
 
 /** ENG-2392 — the least share of the picture area a whole photo must have beside the words; less, it is cropped as before. */
@@ -867,19 +897,24 @@ async function wholePhotoBesideWords(
   const words = underCopyGradientRegions(params).map(({ region }) => region)
     .filter((region) => region.y1 > media.top && region.y0 < media.top + media.height)
   const gap = Math.round(WHOLE_PHOTO_GAP * params.height)
-  const top = words.length > 0 ? Math.min(...words.map((region) => region.y0)) : media.top + media.height
-  const bottom = words.length > 0 ? Math.max(...words.map((region) => region.y1)) : media.top + media.height
-  const above = { y0: media.top, y1: Math.max(media.top, top - gap) }
-  const below = { y0: Math.min(media.top + media.height, bottom + gap), y1: media.top + media.height }
-  const band = above.y1 - above.y0 >= below.y1 - below.y0 ? above : below
+  let band = { y0: media.top, y1: media.top + media.height }
+  // No words over the picture area: the whole area is the photo's, with no gap cut from it.
+  if (words.length > 0) {
+    const top = Math.min(...words.map((region) => region.y0))
+    const bottom = Math.max(...words.map((region) => region.y1))
+    const above = { y0: media.top, y1: Math.max(media.top, top - gap) }
+    const below = { y0: Math.min(media.top + media.height, bottom + gap), y1: media.top + media.height }
+    band = above.y1 - above.y0 >= below.y1 - below.y0 ? above : below
+  }
   if (band.y1 - band.y0 < WHOLE_PHOTO_MIN_BAND * media.height) return null
-  const flat = await sharp(photo).rotate().flatten({ background: params.theme.background }).removeAlpha().raw().toBuffer({ resolveWithObject: true })
-  const [r, g, b] = photoEdgeColor(flat.data, flat.info.width, flat.info.height, flat.info.channels)
+  const flat = await wholePhotoSourceFor(photo, params.theme.background)
+  const [r, g, b] = flat.edge
   const room = { width: media.width, height: band.y1 - band.y0 }
-  const scale = Math.min(room.width / flat.info.width, room.height / flat.info.height)
-  const width = Math.max(1, Math.min(room.width, Math.round(flat.info.width * scale)))
-  const height = Math.max(1, Math.min(room.height, Math.round(flat.info.height * scale)))
-  const placed = await sharp(flat.data, { raw: { width: flat.info.width, height: flat.info.height, channels: flat.info.channels as 3 } })
+  // A small photo is enlarged no more than a pasted one is, and stands centred on its colour.
+  const scale = Math.min(room.width / flat.width, room.height / flat.height, PHOTO_PASTE_MAX_UPSCALE.window)
+  const width = Math.max(1, Math.min(room.width, Math.round(flat.width * scale)))
+  const height = Math.max(1, Math.min(room.height, Math.round(flat.height * scale)))
+  const placed = await sharp(flat.data, { raw: { width: flat.width, height: flat.height, channels: flat.channels as 3 } })
     .resize(width, height, { fit: 'fill', kernel: 'lanczos3' })
     .png()
     .toBuffer()
@@ -893,7 +928,7 @@ async function wholePhotoBesideWords(
   return {
     raw, width: media.width, height: media.height, scale, neededScale: scale,
     photoRect: { left, top: photoTop, width, height },
-    edits: [`whole_photo_on_${[r, g, b].map((value) => value.toString(16).padStart(2, '0')).join('')}`],
+    edits: [`whole_photo_on_${rgbHex(r, g, b).slice(1)}`],
   }
 }
 
@@ -985,8 +1020,8 @@ interface CleanBackground {
   picture?: Buffer
   photoFit?: SatoriSlideMetrics['photoFit']
   photoFaces?: PixelBox[]
-  /** ENG-2392 — the photo was drawn whole on its own colour: no fade or scrim under the words. */
-  wholePhoto?: true
+  /** ENG-2392 — the photo was drawn whole on its own colour (`fill`): no fade or scrim under the words. */
+  wholePhoto?: { fill: string }
   underCopyGradient?: SatoriSlideMetrics['underCopyGradient']
   /** The copy regions the drawn gradient was read against: every drawn word must lie in one. */
   gradientRegions?: CopyGradientRegion[]
@@ -1037,7 +1072,7 @@ async function composeCleanBackground(params: ComposeSatoriSlideParams): Promise
       const whole = params.photoFit?.whole ? await wholePhotoBesideWords(params, params.background, media) : null
       const fitted = whole ?? await fittedPhotoFor(params.background, media.width, media.height, protect)
       clean.photoFit = { edits: fitted.edits, scale: Math.round(fitted.scale * 100) / 100, protected: protect.length }
-      if (whole) clean.wholePhoto = true
+      if (whole) clean.wholePhoto = { fill: `#${whole.edits[0]!.slice('whole_photo_on_'.length)}` }
       const rect = fitted.photoRect ?? { left: 0, top: 0, width: media.width, height: media.height }
       const faces = protect.flatMap(({ face }: PersonKeepBox) => face ? [{
         x0: media.left + rect.left + face.x * rect.width, y0: media.top + rect.top + face.y * rect.height,
@@ -1277,9 +1312,36 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
  * drawn (the eyebrow, a second block where it was moved to) lies in a region it was read against: otherwise
  * the slide is laid out again with the style's fade and the archetype scrim, as before.
  */
+/**
+ * ENG-2392 — on a whole photo's plain fill, every text block is one colour, chosen at the body's contrast: a mid-grey
+ * fill otherwise got a white headline (3:1 is enough for a headline) over black body text. Each slot asks for that
+ * colour, and it reads on the fill, so each block keeps it.
+ */
+function withFlatFillInk(params: ComposeSatoriSlideParams, clean: CleanBackground): ComposeSatoriSlideParams {
+  const fill = clean.wholePhoto?.fill
+  if (!fill) return params
+  const asked = (slot: CarouselTextSlotContract) => slot.colorSemantics?.baseColor ?? slot.typography?.color ?? params.theme.foreground
+  const { color } = resolveReadableTextColor({
+    preferred: asked(params.headlineSlot),
+    backgrounds: [fill],
+    fallbacks: [asked(params.bodySlot), params.theme.foreground, params.archetype.colors?.foreground ?? '', params.theme.accent],
+    minimumContrast: 4.5,
+  })
+  const inked = (slot: CarouselTextSlotContract): CarouselTextSlotContract => ({
+    ...slot,
+    colorSemantics: { ...slot.colorSemantics, baseColor: color } as CarouselTextSlotContract['colorSemantics'],
+  })
+  return {
+    ...params,
+    headlineSlot: inked(params.headlineSlot),
+    bodySlot: inked(params.bodySlot),
+    ...(params.secondaryBodySlot ? { secondaryBodySlot: inked(params.secondaryBodySlot) } : {}),
+  }
+}
+
 async function layoutOnCleanBackground(params: ComposeSatoriSlideParams): Promise<LayoutSatoriSlideTextResult & { clean: CleanBackground }> {
   const clean = await cachedCleanBackground(params)
-  const laid = await layoutOnBackground(params, clean)
+  const laid = await layoutOnBackground(withFlatFillInk(params, clean), clean)
   if (!gradientDrawn(clean) || !params.underCopyGradient) return { ...laid, clean }
   const pad = 4
   const covered = (ink: { x0: number; y0: number; x1: number; y1: number }) => (clean.gradientRegions ?? []).some(({ region }) =>

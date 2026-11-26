@@ -10,13 +10,14 @@ import {
   layoutSatoriSlideText,
   legibilityTreatmentsFor,
   photoEdgeColor,
+  wholePhotoSourceFor,
   resolveArchetypeRenderTheme,
   underCopyGradientRegions,
   withoutBareEllipsis,
   type ComposeSatoriSlideParams,
 } from './carousel-satori-compositor'
 import { blendCopyGradient, blendReferenceScrims, FULL_BLEED_COPY_CONTRAST } from './carousel-photo-full-bleed'
-import { fitPhotoToWindow } from './carousel-photo-window'
+import { fitPhotoToWindow, PHOTO_PASTE_MAX_UPSCALE } from './carousel-photo-window'
 import { registerUploadedHeadingFont } from './carousel-satori-fonts'
 import { FRAUNCES_SERIF_FACE } from '@/lib/content/carousel-font-registry'
 import { hasOverlayFont } from './overlay-text-layer'
@@ -752,6 +753,66 @@ describe('ENG-2392 — the brand\'s own product photo on the plain cover: whole,
     expect(at(clean, 10, H - 4)).toEqual([236, 234, 230])
     // The words read on it: dark type on the light grey.
     expect(result.metrics.colorsUsed.headlineContrast ?? 0).toBeGreaterThanOrEqual(4.5)
+  })
+
+  it('reads only the photo\'s edge pixels for its colour, and works it out once per photo', async () => {
+    const width = 100, height = 80
+    let reads = 0
+    const raw = new Proxy(new Uint8Array(width * height * 3).fill(200), {
+      get(target, key) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) reads += 1
+        return Reflect.get(target, key)
+      },
+    })
+    expect(photoEdgeColor(raw, width, height)).toEqual([200, 200, 200])
+    // Two pixels deep on every side, three channels each: never the inside.
+    const edgePixels = width * height - (width - 4) * (height - 4)
+    expect(reads).toBe(edgePixels * 3)
+
+    const photo = await shoe(400)
+    const first = wholePhotoSourceFor(photo, theme.background)
+    expect(wholePhotoSourceFor(photo, theme.background)).toBe(first)
+    // Laying the slide out again (each size the copy fit tries) reuses it.
+    await composeSatoriCarouselSlide(await params({ background: photo }))
+    await layoutSatoriSlideText(await params({ background: photo }))
+    expect(wholePhotoSourceFor(photo, theme.background)).toBe(first)
+    expect((await first).edge).toEqual([236, 234, 230])
+  })
+
+  it('a small photo is enlarged no more than a pasted photo is, and stands centred on its colour', async () => {
+    // 40 px: light backdrop, a dark 32 px square in the middle.
+    const raw = Buffer.alloc(40 * 40 * 3)
+    for (let y = 0; y < 40; y++) for (let x = 0; x < 40; x++) raw.set(x >= 4 && x < 36 && y >= 4 && y < 36 ? [20, 20, 24] : [236, 234, 230], (y * 40 + x) * 3)
+    const small = await sharp(raw, { raw: { width: 40, height: 40, channels: 3 } }).png().toBuffer()
+    const result = await composeSatoriCarouselSlide(await params({ background: small }))
+    expect(result.metrics.photoFit?.scale).toBe(PHOTO_PASTE_MAX_UPSCALE.window)
+    const clean = await pixels(result.background)
+    let row = -1
+    for (let y = 0; y < H && row < 0; y++) if (at(clean, W / 2, y)[0] < 80) row = y + 4
+    const dark = Array.from({ length: W }, (_, x) => x).filter((x) => at(clean, x, row)[0] < 80)
+    expect(dark.length).toBeGreaterThanOrEqual(32 * PHOTO_PASTE_MAX_UPSCALE.window - 2)
+    expect(dark.length).toBeLessThanOrEqual(32 * PHOTO_PASTE_MAX_UPSCALE.window + 2)
+    expect(Math.abs((dark[0] + dark.at(-1)!) / 2 - (W - 1) / 2)).toBeLessThanOrEqual(1)
+  })
+
+  it('on a mid-grey fill the headline and the body are one colour, and both read', async () => {
+    const side = 400
+    const raw = Buffer.alloc(side * side * 3)
+    for (let y = 0; y < side; y++) for (let x = 0; x < side; x++) raw.set(y >= 160 && y < 280 && x >= 40 && x < 360 ? [20, 20, 24] : [128, 128, 128], (y * side + x) * 3)
+    const grey = await sharp(raw, { raw: { width: side, height: side, channels: 3 } }).png().toBuffer()
+    const result = await composeSatoriCarouselSlide(await params({ background: grey }))
+    expect(result.metrics.photoFit?.edits).toEqual(['whole_photo_on_808080'])
+    expect(result.metrics.colorsUsed.headlineBase).toBe(result.metrics.colorsUsed.bodyBase)
+    expect(result.metrics.colorsUsed.headlineContrast ?? 0).toBeGreaterThanOrEqual(4.5)
+    expect(result.metrics.colorsUsed.bodyContrast ?? 0).toBeGreaterThanOrEqual(4.5)
+  })
+
+  it('with no words over the picture area, the photo has the whole area, no gap cut from it', async () => {
+    const media = { x: 0, y: 0, width: 1, height: 0.6 }
+    const input = await params({ referenceLayout: { mediaBox: media, overlayTreatments: [] } as unknown as CarouselReferenceLayout })
+    const result = await composeSatoriCarouselSlide(input)
+    expect(result.metrics.photoFit?.edits[0]).toMatch(/^whole_photo_on_/)
+    expect(result.metrics.photoFit?.scale).toBe(Math.round((Math.round(0.6 * H) / 800) * 100) / 100)
   })
 
   it('with too little free space beside the words it is cropped as before, with its fade', async () => {
