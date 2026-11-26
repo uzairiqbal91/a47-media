@@ -37,6 +37,15 @@ const WEB_SEARCH_REASON = 'web_search_relevant_image'
 const WEB_PHOTO_PLACED = 'web_photo_placed'
 /** An outlet longer than this is not a publisher name; it is cut rather than printed whole. */
 const MAX_OUTLET_CHARS = 80
+/**
+ * ENG-2401 — an unlabelled credit with more words than this is an article's headline, not a
+ * publisher name. A cited photo recorded before ENG-2401 carried its article's headline when the
+ * source had no publisher name (staging 5dd61d9c: "Kanye West's January 2 Abu Dhabi Concert: Plans
+ * for a 360-Degree Stadium Show" under a studio portrait); such a record is credited to the page's
+ * site instead. Every credit written since is labelled ("Photo: …") and printed as recorded, so a
+ * licence's author and terms ("Photo: A / Wikimedia Commons, CC BY-SA 4.0") are never touched.
+ */
+const MAX_UNLABELLED_OUTLET_WORDS = 6
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
@@ -58,10 +67,15 @@ function hostOf(url: string): string {
   }
 }
 
-/** The outlet a credit names: the recorded credit minus its "Photo:" label, else the page host. */
+/**
+ * The outlet a credit names: the recorded credit minus its "Photo:" label, else the page host — never
+ * an article's headline (`MAX_UNLABELLED_OUTLET_WORDS`).
+ */
 function outletOf(credit: string, sourceUrl: string): string {
-  const fromCredit = credit.replace(/\s+/g, ' ').trim().replace(/^photo\s*:\s*/i, '').trim()
-  const outlet = (fromCredit || hostOf(sourceUrl)).replace(/^www\./i, '')
+  const recorded = credit.replace(/\s+/g, ' ').trim()
+  const named = recorded.replace(/^photo\s*:\s*/i, '').trim()
+  const headline = named === recorded && named.split(' ').length > MAX_UNLABELLED_OUTLET_WORDS
+  const outlet = ((headline ? '' : named) || hostOf(sourceUrl)).replace(/^www\./i, '')
   return outlet.length > MAX_OUTLET_CHARS ? outlet.slice(0, MAX_OUTLET_CHARS).trim() : outlet
 }
 

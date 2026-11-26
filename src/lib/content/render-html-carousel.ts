@@ -224,7 +224,7 @@ import { carouselSetHasPhotoSpot, isUsablePhotoSpace, photoWindowSizes } from '@
 import { readRoutedPhotoSpots } from '@/lib/content/carousel-photo-window-render'
 import { spotScrimsPx, type ReferenceScrim } from '@/lib/content/carousel-photo-full-bleed'
 import type { NormalizedBox, PersonKeepBox } from '@/lib/content/carousel-photo-window'
-import { resolveSourceImageUrls, type ResolvedSourceImage } from '@/lib/content/source-image'
+import { citedSourceOutlet, resolveSourceImageUrls, type ResolvedSourceImage } from '@/lib/content/source-image'
 import { fetchUsableSourcePhoto } from '@/lib/content/source-photo-validation'
 import { normalizeSources } from '@/lib/content/sources'
 import { coverScopeAfterRender } from '@/lib/content/cover-scope'
@@ -1203,6 +1203,18 @@ export function webPhotoCreditLine(candidate: Pick<CarouselImageCandidate, 'outl
   return `Photo: ${host.replace(/^www\./, '') || 'web'}`
 }
 
+/**
+ * The credit a placed photo records. A web-found photo and a cited article's photo are credited by
+ * outlet (ENG-2401: a cited photo by its publisher or site, never `sourceName`, which falls back to
+ * the article's headline). The operator's own photo (or a kept one) and a still from the deck's own
+ * video keep their `sourceName` ("Still from …").
+ */
+function placedPhotoCreditLine(candidate: CarouselImageCandidate): string | undefined {
+  return isOperatorPhotoCandidate(candidate) || candidate.id.startsWith(SOURCE_VIDEO_STILL_ID_PREFIX)
+    ? candidate.sourceName
+    : webPhotoCreditLine(candidate)
+}
+
 /** The id prefix of a photo the operator handed the deck (`slide_photos`). */
 export const OPERATOR_PHOTO_ID_PREFIX = 'operator-photo-'
 /** The slide-level review note for a photo the operator supplied and vouched for. */
@@ -2156,7 +2168,7 @@ async function resolveRealAsset(
         ? 'vision_matcher_unavailable'
         : web ? 'web_search_relevant_image' : 'verified_source_relevant_image',
       sourceUrl: assignment.candidate.sourceUrl,
-      credit: web ? webPhotoCreditLine(assignment.candidate) : assignment.candidate.sourceName,
+      credit: placedPhotoCreditLine(assignment.candidate),
       candidateId: assignment.candidate.id,
       matchScore: matcherUnavailable ? undefined : assignment.totalScore,
       reasonCodes: [
@@ -2930,6 +2942,8 @@ export async function loadHtmlCarouselContext(
           imageUrl: primaryImageUrl,
           sourceUrl: verifiedSources[0]?.url || primaryImageUrl,
           sourceName: verifiedSources[0]?.source_name || verifiedSources[0]?.title,
+          // ENG-2401 — credited to its publisher or site, never the headline above.
+          outlet: citedSourceOutlet({ ...verifiedSources[0], url: verifiedSources[0]?.url || primaryImageUrl }),
         }]
       : []),
     ...resolvedSourceImages.filter(
@@ -3623,12 +3637,13 @@ export async function loadHtmlCarouselContext(
         const png = await sharp(bytes).rotate().png().toBuffer().catch(() => null)
         if (!png) return null
         const web = isWebPhotoCandidate(candidate)
+        const credit = placedPhotoCreditLine(candidate)
         return {
           url: `data:image/png;base64,${png.toString('base64')}`,
           photo: {
             imageUrl: candidate.imageUrl,
             sourceUrl: candidate.sourceUrl,
-            ...((web ? webPhotoCreditLine(candidate) : candidate.sourceName) ? { credit: web ? webPhotoCreditLine(candidate) : candidate.sourceName! } : {}),
+            ...(credit ? { credit } : {}),
             candidateId,
             ...(web ? { web: true as const } : {}),
           },
