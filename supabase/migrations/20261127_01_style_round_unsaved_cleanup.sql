@@ -110,8 +110,9 @@ $$;
 REVOKE ALL ON FUNCTION public.style_round_removable_letters(uuid) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.style_round_removable_letters(uuid) TO service_role;
 
--- Rounds with a letter to remove, least recently active first. Every round returned loses at least one
--- letter when cleaned (a letter that is marked is never returned again), so none is found day after day.
+-- Rounds with a letter to remove, in random order. Every round returned loses at least one letter when
+-- its step succeeds (a marked letter is never returned again). A round whose step keeps failing (a lock
+-- timeout, say) is returned again, and the random order keeps it from taking every place every day.
 CREATE OR REPLACE FUNCTION public.style_rounds_to_clean(p_cutoff timestamptz, p_limit integer)
 RETURNS TABLE (id uuid)
 LANGUAGE sql
@@ -123,7 +124,7 @@ AS $$
    WHERE g.status <> 'running'
      AND g.last_touched_at < p_cutoff
      AND EXISTS (SELECT 1 FROM public.style_round_removable_letters(g.id))
-   ORDER BY g.last_touched_at, g.id
+   ORDER BY random()
    LIMIT GREATEST(LEAST(p_limit, 200), 0)
 $$;
 
@@ -195,7 +196,10 @@ BEGIN
      WHERE v.generation_id = round.id AND v.letter = ANY(letters) AND v.paint_state->'removed' IS NULL;
 
     UPDATE public.brand_style_variations v
-       SET paint_state = v.paint_state || jsonb_build_object('status', 'failed', 'error', p_note, 'removed', true),
+       SET paint_state = v.paint_state || jsonb_build_object(
+             'status', 'failed', 'error', p_note, 'removed', true,
+             -- A painted letter still counts as painted when its round finishes again (a retry of another).
+             'removedFrom', v.paint_state->>'status'),
            updated_at = now()
      WHERE v.id = ANY(versions);
 

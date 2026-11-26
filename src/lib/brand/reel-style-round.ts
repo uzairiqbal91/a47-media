@@ -918,7 +918,7 @@ function etaOf(round: ReelRoundRow, states: Array<ReelRenderState | null>): { se
 /** The round for the comparison screen, every finished file signed for an hour. */
 export async function presentReelRound(service: Service, workspaceId: string, roundId: string): Promise<ReelRoundView | null> {
   // ENG-2419 — opening a round is activity: its unsaved looks wait another 30 days.
-  await touchStyleRound(service, workspaceId, roundId)
+  await touchStyleRound(service, workspaceId, roundId, { quiet: true })
   const round = await readReelRound(service, workspaceId, roundId)
   if (!round) return null
   const rows = await listLooks(service, round.id)

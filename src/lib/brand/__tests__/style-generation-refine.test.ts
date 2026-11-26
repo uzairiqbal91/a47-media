@@ -608,6 +608,22 @@ describe('a letter removed after 30 days unsaved (ENG-2419)', () => {
     expect(touchStyleRound.mock.invocationCallOrder[0]).toBeLessThan(readStyleGeneration.mock.invocationCallOrder.at(-1)!)
   })
 
+  it('a round whose painted letters were removed stays ready when another letter fails again', async () => {
+    readStyleGeneration.mockResolvedValue(round('running'))
+    listStyleVariations.mockResolvedValue([
+      row(1, { ...removed(1), removedFrom: 'ready' }),
+      row(1, { ...painted(1), status: 'failed', error: 'Did not paint' }, { id: V2, letter: 'B' }),
+    ])
+    await finishStyleRound(service() as never, job)
+    expect(saveStyleGeneration.mock.calls.at(-1)![4]).toBe('ready')
+    listStyleVariations.mockResolvedValue([
+      row(1, { ...removed(1), removedFrom: 'failed' }),
+      row(1, { ...painted(1), status: 'failed', error: 'Did not paint' }, { id: V2, letter: 'B' }),
+    ])
+    await finishStyleRound(service() as never, job)
+    expect(saveStyleGeneration.mock.calls.at(-1)![4]).toBe('failed')
+  })
+
   it('cannot be restored, refined or tried again, and its slides are not signed', async () => {
     readStyleGeneration.mockResolvedValue(round('ready', 'done'))
     listStyleVariations.mockResolvedValue([row(1, removed(1)), row(2, removed(2))])

@@ -41,8 +41,10 @@ export async function cleanUpUnsavedStyleLetters(
   const cutoff = new Date(now.getTime() - UNSAVED_LETTER_KEEP_DAYS * 86_400_000).toISOString()
   const total: StyleRoundCleanup = { dryRun, rounds: 0, letters: 0, versions: 0, pictures: 0, files: 0, filesRemoved: 0, skipped: 0, errors: [] }
 
-  // Files an earlier run queued and could not delete go first.
-  if (!dryRun) await removeQueuedFiles(service, total)
+  // Files an earlier run queued and could not delete go first. A row that fails is not tried again
+  // in the same run.
+  const failed = new Set<number>()
+  if (!dryRun) await removeQueuedFiles(service, total, failed)
 
   const { data, error } = await service.rpc('style_rounds_to_clean', { p_cutoff: cutoff, p_limit: options.maxRounds ?? 25 })
   if (error) {
@@ -73,22 +75,27 @@ export async function cleanUpUnsavedStyleLetters(
     total.files += outcome.files ?? 0
   }
 
-  if (!dryRun) await removeQueuedFiles(service, total)
+  if (!dryRun) await removeQueuedFiles(service, total, failed)
   return total
 }
 
-/** Deletes queued files from storage, then their queue rows. A failure keeps the row for the next run. */
-async function removeQueuedFiles(service: SupabaseClient, total: StyleRoundCleanup): Promise<void> {
+/**
+ * Deletes queued files from storage, then their queue rows. A failure keeps the row for the next run
+ * with one more attempt counted. Rows with the fewest attempts go first, so files that keep failing
+ * never hold back newer ones.
+ */
+async function removeQueuedFiles(service: SupabaseClient, total: StyleRoundCleanup, failed: Set<number>): Promise<void> {
   const { data, error } = await service
     .from('style_round_file_removals')
     .select('id, bucket, path, attempts')
+    .order('attempts', { ascending: true })
     .order('id', { ascending: true })
     .limit(FILES_PER_PASS)
   if (error) {
     total.errors.push(`could not read the files to remove: ${error.message}`)
     return
   }
-  const rows = (data ?? []) as Array<{ id: number; bucket: string; path: string; attempts: number }>
+  const rows = ((data ?? []) as Array<{ id: number; bucket: string; path: string; attempts: number }>).filter((row) => !failed.has(row.id))
   const byBucket = new Map<string, typeof rows>()
   for (const row of rows) byBucket.set(row.bucket, [...(byBucket.get(row.bucket) ?? []), row])
   for (const [bucket, queued] of byBucket) {
@@ -99,6 +106,7 @@ async function removeQueuedFiles(service: SupabaseClient, total: StyleRoundClean
       if (removed.error) {
         total.errors.push(`could not remove ${chunk.length} file(s) from ${bucket}: ${removed.error.message}`)
         for (const row of chunk) {
+          failed.add(row.id)
           await service
             .from('style_round_file_removals')
             .update({ attempts: row.attempts + 1, last_error: removed.error.message.slice(0, 500) })

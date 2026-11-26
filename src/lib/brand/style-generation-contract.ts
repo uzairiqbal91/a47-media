@@ -267,6 +267,8 @@ export const stylePaintStateSchema = z.object({
   error: z.string().nullable().optional(),
   /** ENG-2419 — not saved within 30 days: marked failed and its slides removed. Never painted again or saved. */
   removed: z.literal(true).optional(),
+  /** ENG-2419 — what it was before it was removed: a painted one still counts as painted for its round. */
+  removedFrom: z.enum(['ready', 'failed']).optional(),
 })
 export type StylePaintState = z.infer<typeof stylePaintStateSchema>
 

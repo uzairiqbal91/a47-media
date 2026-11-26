@@ -42,7 +42,7 @@ function fakeService(opts: {
     from: (table: string) => {
       expect(table).toBe('style_round_file_removals')
       return {
-        select: () => ({ order: () => ({ limit: async () => ({ data: [...queue], error: null }) }) }),
+        select: () => ({ order: () => ({ order: () => ({ limit: async () => ({ data: [...queue].sort((a, b) => a.attempts - b.attempts || a.id - b.id), error: null }) }) }) }),
         delete: () => ({ in: async (_column: string, ids: number[]) => { queue = queue.filter((row) => !ids.includes(row.id)); return { error: null } } }),
         update: (patch: { attempts: number }) => ({ eq: async (_column: string, id: number) => { attempts.push({ id, attempts: patch.attempts }); return { error: null } } }),
       }
@@ -101,6 +101,7 @@ describe('cleanUpUnsavedStyleLetters (ENG-2419)', () => {
     expect(result.errors.some((line) => line.startsWith('bad: canceling statement'))).toBe(true)
     expect(result.errors.some((line) => line.includes('storage down'))).toBe(true)
     expect(fake.queue()).toHaveLength(1)
-    expect(fake.attempts).toContainEqual({ id: 3, attempts: 3 })
+    // Tried once a run, not again in the run's second pass.
+    expect(fake.attempts).toEqual([{ id: 3, attempts: 3 }])
   })
 })
