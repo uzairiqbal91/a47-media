@@ -131,10 +131,10 @@ function MediaScene() {
 
 function CheckScene() {
   const rows: [string, string, boolean][] = [
-    ['Hook', 'The shoe is on screen in the first second', true],
+    ['Hook', 'Shoe on screen in 1 second', true],
     ['Brand', 'Logo and colours in every shot', true],
-    ['Offer', '“Out now” is said and shown', true],
-    ['CTA', 'Fix: put “Shop now” on the last two seconds', false],
+    ['Offer', '“Out now” on screen', true],
+    ['CTA', 'Fix: end on “Shop now”', false],
   ]
   return (
     <>

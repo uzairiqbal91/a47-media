@@ -135,7 +135,6 @@
 .mcp-lp .how-label { display: flex; align-items: center; gap: 12px; font: 500 13px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--mute); }
 .mcp-lp .how-label span { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; border: 1px solid rgb(255 255 255 / .2); color: #fff; letter-spacing: 0; }
 .mcp-lp .how-step[data-active] .how-label span { border-color: transparent; background: linear-gradient(135deg, var(--mag), var(--cy)); color: #050506; font-weight: 700; }
-.mcp-lp .soon { font-style: normal; height: 24px; padding: 0 10px; border-radius: 999px; background: rgb(25 211 255 / .14); color: var(--cy); font: 600 11px/24px var(--mono); letter-spacing: .1em; }
 .mcp-lp .how-body { color: var(--mute); font-size: clamp(16px, 1.3vw, 18px); line-height: 1.55; max-width: 44ch; }
 .mcp-lp .how-inline { display: none; }
 .mcp-lp .how-sticky { position: sticky; top: max(72px, calc(50vh - 345px)); }
@@ -207,8 +206,9 @@
 .mcp-lp .vo { font: italic 400 14px/1.3 var(--serif); color: var(--ink); }
 
 /* Scene: ad check */
-.mcp-lp .checkgrid { display: grid; grid-template-columns: minmax(0, .42fr) minmax(0, 1fr); gap: 10px; align-items: start; }
-.mcp-lp .checkgrid .cthumb { width: min(100%, calc((100cqh - 300px) * 9 / 16)); }
+/* The thumbnail shrinks with the chat's height (cqh), so the checklist and its fix row always fit. */
+.mcp-lp .checkgrid { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; align-items: start; }
+.mcp-lp .checkgrid .cthumb { width: clamp(96px, calc((100cqh - 300px) * 9 / 16), 180px); }
 .mcp-lp .checkgrid .cthumb .m { aspect-ratio: 9 / 16; }
 .mcp-lp .brow .cv { font-size: 14px; line-height: 1.35; color: var(--ink); }
 .mcp-lp .brow .cv.fix { color: var(--cy); }
@@ -369,6 +369,8 @@
   .mcp-lp .adgrid .a169, .mcp-lp .adgrid .a45 { grid-column: span 1; }
   .mcp-lp .adgrid .a45 { width: 100%; }
   .mcp-lp .brandcard .brow { grid-template-columns: 78px minmax(0, 1fr) 22px; }
+  .mcp-lp .checkgrid { grid-template-columns: minmax(0, 1fr); }
+  .mcp-lp .checkgrid .cthumb { display: none; }
   .mcp-lp .connect-steps li { padding-left: 46px; }
   .mcp-lp .url-row code { white-space: normal; overflow-wrap: anywhere; line-height: 1.35; }
 }

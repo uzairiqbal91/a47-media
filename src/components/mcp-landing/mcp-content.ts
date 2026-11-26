@@ -25,7 +25,7 @@ export const HERO = {
 
 export type StepId = 'brand' | 'ads' | 'media' | 'check'
 
-export const STEPS: { id: StepId; num: string; label: string; title: string; body: string; soon?: boolean }[] = [
+export const STEPS: { id: StepId; num: string; label: string; title: string; body: string }[] = [
   {
     id: 'brand',
     num: '01',
@@ -109,6 +109,6 @@ export const FAQ: { q: string; a: string }[] = [
   },
   {
     q: 'What does it cost?',
-    a: 'Creating an account is free. Each video, image, voiceover or ad uses your A47 usage, and you can ask A47 how much you have left at any time.',
+    a: 'Creating an account is free. Each video, image, voiceover, ad or ad check uses your A47 usage, and you can ask A47 how much you have left at any time.',
   },
 ]

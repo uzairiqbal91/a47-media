@@ -120,7 +120,7 @@ ${MCP_HERO.sub}
 
 ## What it does
 
-${MCP_STEPS.map((step) => `- **${step.label}${step.soon ? ' (coming soon)' : ''}**: ${step.title} ${step.body}`).join('\n')}
+${MCP_STEPS.map((step) => `- **${step.label}**: ${step.title} ${step.body}`).join('\n')}
 
 ## Connect
 
