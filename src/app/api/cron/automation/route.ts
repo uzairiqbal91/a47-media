@@ -203,12 +203,13 @@ export async function GET(request: NextRequest) {
         })
         continue
       }
-      if (output.type === 'ad' && !workspaceId) {
+      if ((output.type === 'ad' || output.type === 'story') && !workspaceId) {
         await noteAdRun(client, automation.id, AD_NO_WORKSPACE_MESSAGE)
         results.push({ automationId: automation.id, ok: false, reason: 'no_workspace' })
         continue
       }
 
+      // Story videos don't need a product link
       if (output.type === 'ad' && workspaceId) {
         if (!resolvedProductUrl) {
           await noteAdRun(client, automation.id, AD_NO_PRODUCT_LINK_MESSAGE)
@@ -241,7 +242,7 @@ export async function GET(request: NextRequest) {
               name: automation.name,
               publisherId: usage.publisherId,
               claimedAt: new Date().toISOString(),
-              fields: { ...output, productUrl: resolvedProductUrl, confirmedRunCents: output.confirmedRunCents, storyMode },
+              fields: { ...output, productUrl: resolvedProductUrl, confirmedRunCents: output.confirmedRunCents },
               billing: usage.billing,
             })
             if (started.ok) {
@@ -268,6 +269,61 @@ export async function GET(request: NextRequest) {
           // refuseAdAutomation and executeAdAutomation each write the one bell.
           // A throw here must not write a second row.
           console.error(`[AutomationExecute] Ad run threw for automation ${automation.id}:`, err)
+          results.push({ automationId: automation.id, ok: false, reason: 'infra_error' })
+        }
+        continue
+      }
+
+      // Story videos: similar execution to ads but no product link
+      if (output.type === 'story' && workspaceId) {
+        try {
+          const usage = await assessAdUsage(client, {
+            workspaceId,
+            ownerUserId: automation.publisher_id,
+            cents: output.confirmedRunCents,
+          })
+          if (!usage.ok) {
+            await refuseAdAutomation(client, {
+              automationId: automation.id,
+              ownerUserId: automation.publisher_id,
+              name: automation.name,
+              decision: usage,
+            })
+            results.push({ automationId: automation.id, ok: false, reason: usage.kind })
+          } else if (output.confirmedRunCents == null) {
+            results.push({ automationId: automation.id, ok: false, reason: 'unpriced' })
+          } else {
+            const started = await executeAdAutomation(client, {
+              automationId: automation.id,
+              ownerUserId: automation.publisher_id,
+              workspaceId,
+              name: automation.name,
+              publisherId: usage.publisherId,
+              claimedAt: new Date().toISOString(),
+              fields: { ...output, productUrl: '', confirmedRunCents: output.confirmedRunCents },
+              billing: usage.billing,
+            })
+            if (started.ok) {
+              await countActualRun(client, automation.id, automation.run_count)
+              results.push({ automationId: automation.id, ok: true, status: 'started' })
+            } else if (started.videoLimit) {
+              const wait = await waitForVideoSlot(client, {
+                automationId: automation.id,
+                ownerUserId: automation.publisher_id,
+                name: automation.name,
+                claimedAt: started.claimedAt,
+              })
+              results.push({
+                automationId: automation.id,
+                ok: false,
+                reason: wait.waiting ? 'waiting_for_video_slot' : 'video_slot_gave_up',
+              })
+            } else {
+              results.push({ automationId: automation.id, ok: false, reason: 'story_failed' })
+            }
+          }
+        } catch (err) {
+          console.error(`[AutomationExecute] Story run threw for automation ${automation.id}:`, err)
           results.push({ automationId: automation.id, ok: false, reason: 'infra_error' })
         }
         continue

@@ -781,12 +781,9 @@ export async function setAutomationStatus(input: {
   let confirmedRunCents: number | null = null
   if (next === 'active') {
     const output = readAutomationOutput(existing as Row)
-    // ENG-2397: story mode doesn't require a product page
-    const activateStoryMode = typeof (existing as Row).selection_criteria === 'object' && (existing as Row).selection_criteria !== null
-      ? ((existing as Row).selection_criteria as Record<string, unknown>).story_mode === true
-      : false
     let page: ResolvedAdPage | null = null
-    if (output.type === 'ad' && !activateStoryMode) {
+    // Story videos don't need a product page
+    if (output.type === 'ad') {
       const resolved = await resolveAdPage(client, auth.workspaceId ?? '', output.productUrl)
       if (!resolved.ok) {
         return adPageRefusal(resolved.reason, 'Cannot activate: add a product link before turning this ad on.')
@@ -799,15 +796,16 @@ export async function setAutomationStatus(input: {
       const noLens = await houseLensRefusal(client, auth.workspaceId)
       if (noLens) return noLens
     }
-    if (output.type === 'ad' && (page || activateStoryMode)) {
+    // Both ads and story videos require spend confirmation
+    if ((output.type === 'ad' || output.type === 'story')) {
       const quote = quoteAdAutomation(output)
       if (!quote.ok) return NextResponse.json({ error: quote.error }, { status: 400 })
-      // Story mode still requires spend confirmation - reels cost money
       if (input.confirmSpend !== true) {
-        if (activateStoryMode) {
-          // Story mode: confirm without page details
+        if (output.type === 'story') {
+          // Story: confirm without page details
           return NextResponse.json({ needs_confirm: true, line: quote.line, usage_cents: quote.usageCents })
         }
+        // Ad: confirm with page details
         if (page) {
           return NextResponse.json(adConfirmBody(quote, page))
         }
