@@ -23,6 +23,8 @@ import { GET } from '@/app/api/w/[workspaceId]/brand-kit/assets/route'
 const WS = 'ws-1'
 const getUser = vi.fn()
 const createSignedUrls = vi.fn()
+/** Every `.or(...)` filter a query used, by table. */
+const orFilters: Array<{ table: string; filter: string }> = []
 
 function serviceClient(
   assetRows: unknown[],
@@ -41,10 +43,23 @@ function serviceClient(
       b.neq = chain
       b.in = chain
       b.order = chain
+      // ENG-2417 — the gallery leaves out a style round's painted slides (`.or(storage_path.not.like…,kind.neq.image)`).
+      b.or = (filter: string) => {
+        orFilters.push({ table, filter })
+        return b
+      }
+      // ENG-2417 — painted slides a saved style set still uses (`.like('storage_path', …)`). These
+      // fixtures hold no painted slides, so that read finds none.
+      let paintedSlidesOnly = false
+      b.like = () => {
+        paintedSlidesOnly = true
+        return b
+      }
       const page = () =>
         Promise.resolve({
-          data:
-            table === 'brand_kit_assets'
+          data: paintedSlidesOnly
+            ? []
+            : table === 'brand_kit_assets'
               ? assetRows
               : table === 'brand_kit_asset_sources'
                 ? sourceRows
@@ -80,6 +95,7 @@ const params = Promise.resolve({ workspaceId: WS })
 
 beforeEach(() => {
   vi.clearAllMocks()
+  orFilters.length = 0
   getUser.mockResolvedValue({ data: { user: { id: 'u1' } } })
   vi.mocked(createClient).mockResolvedValue({ auth: { getUser } } as never)
 })
@@ -122,6 +138,11 @@ describe('GET brand-kit assets', () => {
     // The raw storage path must never reach the client.
     expect(JSON.stringify(body)).not.toContain('ws-1/kit-1/abc.jpg')
     expect(body.runs[0]).toMatchObject({ status: 'completed', item_count: 3 })
+    // ENG-2417 — painted slides from a style round never reach the gallery list.
+    expect(orFilters).toContainEqual({
+      table: 'brand_kit_assets',
+      filter: expect.stringMatching(/^storage_path\.not\.like\..+,kind\.neq\.image$/),
+    })
   })
 
   it('leaves out one unsignable object and still returns the rest (ENG-204)', async () => {
