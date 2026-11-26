@@ -19,6 +19,10 @@
  * ENG-2345: the shots come back in the order the instruction asks for ("Open on …" first, "End on …"
  * last), checked by code too, and a limit such as "Hands folding only" is never a shot.
  *
+ * ENG-2406: the caption's claims ("Claims for the post caption only: …"), a "No hashtags" rule and the
+ * quoted send line are also read by code (`captionClaims`, `asksForNoHashtags`, `sendLineIn`), so an
+ * automation's caption keeps them when the model call fails.
+ *
  * Never throws. Any failure is `{ ok: false, reason }` and the run goes on without overrides.
  */
 
@@ -179,6 +183,74 @@ function oneLine(value: string, max: number): string {
   return value.replace(/\s+/g, ' ').trim().slice(0, max).trim()
 }
 
+/** ENG-2406: "Claims for the post caption only, never on screen: …", to the end of its line. */
+const CAPTION_CLAIMS = /\bclaims?\s+(?:for|in)\s+(?:the\s+)?(?:post\s+|instagram\s+)?caption\b([^:\n]*):([^\n]*)/gi
+const CLAIM_MAX = 200
+/** A sentence that rules something out before the words it is about: "Never make claims…", "Do not reuse…". */
+const NEGATED_BEFORE = /\b(?:never|no|not|avoid(?:s|ing)?|don['’]?t|do\s+not|without|skip)\b/i
+/** Examples of what not to say, not the claims to say: "claims in the caption like: …", "such as …". */
+const EXAMPLES = /\b(?:like|such\s+as|for\s+example|e\.g\.)\s*:?\s*$|^\s*(?:like|such\s+as|for\s+example|e\.g\.)\b/i
+/** "\"best coffee in town\" is banned." */
+const BANNED_AFTER = /^\s*(?:is|are)\s+(?:banned|forbidden|not\s+allowed|off[- ]limits|never\s+said)\b/i
+
+/** The part of its line's sentence that comes before `index`. */
+function sentenceBefore(text: string, index: number): string {
+  return text.slice(0, index).split(/[.!?;\n]/).at(-1) ?? ''
+}
+
+/**
+ * ENG-2406: the claims the instruction gives for the post caption, word for word: each quoted line after
+ * "Claims for the post caption…:". Read by code, so a failed model call cannot lose them. A claim that is
+ * not quoted is left to the writer, who reads the whole instruction. Never a quote the instruction rules
+ * out ("Avoid claims in the caption like: …", "Never make claims in the caption such as: …").
+ */
+export function captionClaims(instruction: string | null | undefined): string[] {
+  const text = instruction ?? ''
+  const forbidden = new Set(forbiddenPhrases(text).map(lineKey))
+  const found: string[] = []
+  for (const match of text.matchAll(CAPTION_CLAIMS)) {
+    if (NEGATED_BEFORE.test(sentenceBefore(text, match.index)) || EXAMPLES.test(match[1]) || EXAMPLES.test(match[2])) continue
+    for (const quote of match[2].matchAll(DOUBLE_QUOTED)) {
+      if (BANNED_AFTER.test(match[2].slice(quote.index + quote[0].length))) continue
+      const claim = oneLine(quote[1], CLAIM_MAX)
+      if (claim && !found.includes(claim) && !forbidden.has(lineKey(claim))) found.push(claim)
+    }
+  }
+  return found
+}
+
+/**
+ * "No hashtags", "without hashtags", "never use hashtags", "skip hashtags", "leave out hashtags",
+ * "Hashtags: none". Not a limit on them ("no hashtags other than #KettleAndCo", "Hashtags: no more than
+ * three", "no hashtag spam") or a rule about the video ("No hashtags on screen").
+ */
+const NO_HASHTAGS = /\b(?:no|zero|without(?:\s+any)?|skip|leave\s+out|(?:never|do\s+not|don['’]?t)\s+(?:use|add|include|put)(?:\s+any)?)\s+hashtags?\b|\bleave\s+(?:the\s+)?hashtags?\s+out\b|\bhashtags?\s*[:=]\s*(?:none|no|off)\b/gi
+const NOT_NONE = /^\s*(?:other\s+than|except|besides|beyond|apart\s+from|but\b|more\s+than|over\b|spam|stuffing|walls?\b|on[- ]?screen|(?:in|on|inside|over)\s+(?:the\s+|this\s+)?(?:video|reel|screen|frame|shot)s?\b|burned)/i
+
+/** ENG-2406: the instruction says its post has no hashtags. The brief wins over the brand's own tags. */
+export function asksForNoHashtags(instruction: string | null | undefined): boolean {
+  const text = instruction ?? ''
+  return [...text.matchAll(NO_HASHTAGS)].some((match) => !NOT_NONE.test(text.slice(match.index + match[0].length)))
+}
+
+/** `Send line, word for word: "Save it or send it to someone."` */
+const SEND_LINE = /\bsend line\b[^:\n"“”]{0,40}:\s*["“]([^"“”\n]{2,150})["”]/gi
+
+/**
+ * ENG-2406: the send line the instruction quotes, read by code. Only for the post caption's last line when
+ * the model's reading has none (it failed, or left it out); the video keeps the model's reading. Never one
+ * the sentence rules out ("Do not reuse last week's send line: …").
+ */
+export function sendLineIn(instruction: string | null | undefined): string | undefined {
+  const text = instruction ?? ''
+  for (const match of text.matchAll(SEND_LINE)) {
+    if (NEGATED_BEFORE.test(sentenceBefore(text, match.index)) || NEGATED_BEFORE.test(match[0].slice(0, match[0].indexOf(':')))) continue
+    const line = oneLine(match[1], 150)
+    if (line && !isWriterDirection(line)) return line
+  }
+  return undefined
+}
+
 /** A string field: trimmed, one line, capped. Anything else is dropped, not a failure. */
 const line = (max: number) => z.string().transform((value) => oneLine(value, max)).optional().catch(undefined)
 const lines = (max: number, count: number) => z
@@ -249,7 +321,7 @@ export function instructionBriefSystemPrompt(): string {
     '- send: the line the video ends on, only when the instruction gives those words (quoted, or after "End with:" / "Send line:"). A direction such as "End with a send line and a question." is not a send line. Leave send out when the instruction does not give the words. Never a caption line, never the line it opens with.',
     '- promise: what the viewer gets if they keep watching, only when the instruction says it.',
     `- onScreen: the text to show on screen during the video, in order, up to ${INSTRUCTION_ON_SCREEN_MAX}, copied word for word. Only lines the instruction gives as exact text (such as: On-screen lines: open with "Pour it at camp." Then "…"). Never the send line, a caption line, a shot, or a direction to the writer.`,
-    '- caption: only when the instruction asks for a post caption (such as "Write the Instagram caption"). An object:',
+    '- caption: only when the instruction asks for a post caption (such as "Write the Instagram caption") or gives claims for it (such as "Claims for the post caption only: …"). An object:',
     '  {"rules": what the caption must say and how, copied from the instruction (who it is for, what to mention, hashtags or none, length), "ending": the line the caption ends on, only when the instruction gives that line word for word. A direction such as "End with a send line and a question." is not an ending}.',
     '  Leave caption out when the instruction asks for no caption.',
     'No other keys. No commentary.',

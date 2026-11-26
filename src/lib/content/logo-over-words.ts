@@ -146,13 +146,6 @@ export async function placeLogoOffWords<T extends { mark: PxRect; stamped: Stamp
     ({ overlay, overWords: status === 'held', record: { status, unread: unread.size, places: tried, ms: Date.now() - startedAt } })
   const readAt = (mark: PxRect, minShared: number) => readUnderLogo({ png, canvas, mark, minShared, unread, ocr, stopAt })
 
-  const known = words.filter((word) => copyTokensOf(word.text).some((token) => copyTokens.has(token)) && sharedWith(word, chosen.mark) >= MIN_SHARED)
-  const first = note(chosen.mark, known.length > 0 ? { result: 'words', words: known } : await readAt(chosen.mark, MIN_SHARED))
-  if (first.result !== 'words') return settled(first.result === 'no_words_read' ? 'no_words_read' : 'not_checked')
-
-  const boxes = words.map((word) => ({ x: word.x0 / width, y: word.y0 / height, width: (word.x1 - word.x0) / width, height: (word.y1 - word.y0) / height }))
-  const others = params.places.filter((place) => place.box.x !== chosen.stamped.box.x || place.box.y !== chosen.stamped.box.y)
-  const free = others.filter((place) => !boxes.some((box) => carouselBoxesOverlap(place.box, box, CAROUSEL_PROTECTED_OVERLAP_TOLERANCE)))
   // The copy's words found so far, and those not: a piece or a misread of one ("RECA" of "recap") is that one.
   const located = words.filter((word) => copyTokensOf(word.text).some((token) => copyTokens.has(token)))
   const unlocated = new Set([...unread].filter((token) => !words.some((word) => copyTokensOf(word.text).some((read) => !copyTokens.has(read)
@@ -161,11 +154,26 @@ export async function placeLogoOffWords<T extends { mark: PxRect; stamped: Stamp
     located.push(word)
     copyTokensOf(word.text).forEach((token) => unlocated.delete(token))
   })
-  locate(first.words)
-  const inCopyBlock = (mark: PxRect) => mark.left < Math.max(...located.map((word) => word.x1)) + BLOCK_MARGIN_PX
+  const inCopyBlock = (mark: PxRect) => located.length > 0
+    && mark.left < Math.max(...located.map((word) => word.x1)) + BLOCK_MARGIN_PX
     && mark.left + mark.width > Math.min(...located.map((word) => word.x0)) - BLOCK_MARGIN_PX
     && mark.top < Math.max(...located.map((word) => word.y1)) + BLOCK_MARGIN_PX
     && mark.top + mark.height > Math.min(...located.map((word) => word.y0)) - BLOCK_MARGIN_PX
+
+  const known = words.filter((word) => copyTokensOf(word.text).some((token) => copyTokens.has(token)) && sharedWith(word, chosen.mark) >= MIN_SHARED)
+  const firstRead = known.length > 0 ? { result: 'words' as const, words: known } : await readAt(chosen.mark, MIN_SHARED)
+  // ENG-2376 (prod 1a264bde, Vale & Loom slide 3) — a place the stamp was already moved to (ENG-847) was picked by the same
+  // whole-slide read that missed words, so it is held to what a moved-to place is: in the copy's own block while some of the
+  // copy is read nowhere, it is not clear, and a clear place is looked for. The logo's own corner, the one the painter was told
+  // to keep free, is not. No word was read under it, so finding none never holds the slide: it stays (`not_checked`).
+  const firstUnsure = firstRead.result === 'no_words_read' && chosen.stamped.movedOffText && unlocated.size > 0 && inCopyBlock(chosen.mark)
+  const first = note(chosen.mark, firstUnsure ? { result: 'unsure', words: [] } : firstRead)
+  if (first.result !== 'words' && !firstUnsure) return settled(first.result === 'no_words_read' ? 'no_words_read' : 'not_checked')
+  locate(first.words)
+
+  const boxes = words.map((word) => ({ x: word.x0 / width, y: word.y0 / height, width: (word.x1 - word.x0) / width, height: (word.y1 - word.y0) / height }))
+  const others = params.places.filter((place) => place.box.x !== chosen.stamped.box.x || place.box.y !== chosen.stamped.box.y)
+  const free = others.filter((place) => !boxes.some((box) => carouselBoxesOverlap(place.box, box, CAROUSEL_PROTECTED_OVERLAP_TOLERANCE)))
   // Held only when every other place was really read: a read that failed or ran out of time says nothing about its place.
   let everyPlaceRead = true
   for (const place of [...free, ...others.filter((other) => !free.includes(other))]) {
@@ -185,5 +193,5 @@ export async function placeLogoOffWords<T extends { mark: PxRect; stamped: Stamp
     if (read.result !== 'words' && !unsure) everyPlaceRead = false
     if (read.result === 'timed_out' || read.result === 'no_time') break
   }
-  return settled(everyPlaceRead ? 'held' : 'not_checked')
+  return settled(everyPlaceRead && !firstUnsure ? 'held' : 'not_checked')
 }

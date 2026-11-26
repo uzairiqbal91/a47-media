@@ -45,7 +45,8 @@ vi.mock('@/lib/content/brand-claim-gate', () => ({ loadBrandClaimsForOutput: vi.
 
 import sharp from 'sharp'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { assertPublishAllowed } from '@/lib/compliance/publish-guard'
+import { assertPublishAllowed, PublishBlockedError } from '@/lib/compliance/publish-guard'
+import { beginPublishing } from '@/lib/compliance/publish-state'
 import { POST } from './route'
 
 const SUPABASE = 'https://proj.supabase.co'
@@ -184,5 +185,23 @@ describe('POST /api/social/wordpress/publish — featured picture', () => {
     expect(res.status).toBe(502)
     await expect(res.json()).resolves.toEqual({ error: 'WordPress post not created: article picture 1 of 1 could not be read from our storage. Try again.' })
     expect(updates.some((u) => u.status === 'failed')).toBe(true)
+  })
+})
+
+describe('POST /api/social/wordpress/publish — ENG-2338 withdrawn approval', () => {
+  it('a regulated piece whose approval was withdrawn after the guard passed: 409, nothing claimed or sent', async () => {
+    const { client } = routeService(OUTPUT)
+    vi.mocked(createServiceClient).mockResolvedValue(client as never)
+    const piece = { id: 'p', current_approval_id: 'appr-1' }
+    vi.mocked(assertPublishAllowed).mockResolvedValueOnce({ regulated: true, piece } as never)
+    vi.mocked(beginPublishing).mockRejectedValueOnce(new PublishBlockedError('not_approved', 'piece is draft; its approval was withdrawn before publishing started, so nothing was posted'))
+
+    const res = await POST(request())
+
+    expect(res.status).toBe(409)
+    expect((await res.json()).code).toBe('not_approved')
+    expect(beginPublishing).toHaveBeenCalledWith(client, 'co', 'u1', piece)
+    expect(client.rpc).not.toHaveBeenCalled()
+    expect(mocks.publishToWordPress).not.toHaveBeenCalled()
   })
 })
