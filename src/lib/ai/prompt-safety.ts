@@ -97,7 +97,9 @@
  *       into the judge's instructions).
  *   - agent/watch-result-fence.ts (ENG-1724, the `watch_video` tool result):
  *       untrusted_video_transcript, untrusted_video_on_screen_text, untrusted_video_caption,
- *       untrusted_video_breakdown  — registered by the BASE name `untrusted_video`.
+ *       untrusted_video_breakdown  — registered by the BASE name `untrusted_video`. Built with
+ *       {@link stripPromptTags} and the same `<tag>\n…\n</tag>` shape, not `wrapUserContent`, so the
+ *       breakdown's lines and the one-line-per-row on-screen text keep their line breaks.
  *
  * Nonce-wrapping (sec-03 v2, the stronger tier) uses a per-call random
  * nonce SUFFIX on the wrap tag (e.g. `<source_body_a3f19c>...`), giving the

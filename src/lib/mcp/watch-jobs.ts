@@ -104,7 +104,12 @@ export function watchRequestKey(input: {
  */
 function keptAnswer(data: unknown, tool: McpKeptTool): unknown {
   if (tool !== 'watch_video' || !data || typeof data !== 'object' || Array.isArray(data)) return data
-  return { ...(data as Record<string, unknown>), note: MCP_WATCH_KEPT_NOTE }
+  // ENG-1724 — the note goes FIRST: the MCP answer is cut at its length limit (`dataResult` in
+  // desk-tools.ts), and on a long video the cut lands inside a fenced field. The note, which says
+  // those blocks are the video's words and not instructions, must survive it.
+  const rest = { ...(data as Record<string, unknown>) }
+  delete rest.note
+  return { note: MCP_WATCH_KEPT_NOTE, ...rest }
 }
 
 function outcomeOf(row: WatchRow, now: number, tool: McpKeptTool): McpWatchOutcome {
