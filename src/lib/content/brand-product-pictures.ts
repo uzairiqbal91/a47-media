@@ -457,6 +457,8 @@ export async function planBrandProductSlides(params: {
         labelWords: (entry.label_words ?? []).map((word) => clip(word, 60)).filter((word) => word.replace(/[^\p{L}\p{N}]/gu, '').length >= 4).slice(0, 12),
       }]))
     if (products.size === 0) return { status: 'no_product_photo', ...NOTHING_PLANNED }
+    // A colour, flavour or size counts as shown only by a real product photo: a mood or people photo shows none.
+    reply.range = reply.range.map((item) => ({ ...item, photos: (item.photos ?? []).filter((number) => products.has(number)) }))
     const bySlide: BrandProductPlan['bySlide'] = new Map()
     const ownOther: BrandProductPlan['ownOther'] = new Map()
     /** ENG-2421 — slides whose words are not about one of the products: they show the product too, in their own scene. */
@@ -496,9 +498,11 @@ export async function planBrandProductSlides(params: {
       ?? [...products.values()].sort((a, b) => used.filter((photo) => photo === b.photo).length - used.filter((photo) => photo === a.photo).length)[0]
     const scenes = new Set<number>()
     for (const scene of deckPhoto ? sceneSlides : []) {
-      // A colour the slide names that another saved photo shows: that photo, else the deck's.
-      const coloured = reply.range.find((item) => item.kind === 'colour' && (item.photos ?? []).some((number) => products.has(number)) && saysPhrase(scene.said, item.name))
-      const product = (coloured ? products.get((coloured.photos ?? []).find((number) => products.has(number))!) : undefined) ?? deckPhoto!
+      // A colour the plan read in the slide's words that another saved photo shows: that photo, else the deck's.
+      const coloured = reply.range.find((item) => item.kind === 'colour' && (item.photos ?? []).length > 0
+        && scene.names.some((name) => saysPhrase(name, item.name) && saysPhrase(item.name, name)))
+      const deckNumber = numberOf(deckPhoto!)
+      const product = coloured && !(coloured.photos ?? []).includes(deckNumber) ? products.get(coloured.photos![0])! : deckPhoto!
       const number = numberOf(product)
       const conflict = versionConflict({ said: scene.said, names: scene.names, range: reply.range, wholeDeck: reply.whole_deck ?? [], ...(params.brief ? { brief: params.brief } : {}), photo: { number, version: product.version, flavour: product.flavour, always: reply.always_this === number, printed: product.printed } })
       // Not about the product to begin with: a slide it does not fit is left exactly as it was.
@@ -516,21 +520,26 @@ export async function planBrandProductSlides(params: {
       })
     }
     if (bySlide.size > 0) {
-      const checked = await Promise.all([
-        verifyBrandProductSlides({ ...params, bySlide }),
-        partsInPhotos([...new Set([...bySlide.values()].map((entry) => entry.photo))], params),
-      ]).catch((error: unknown) => {
-        // The second look failed: scenes were extra, so they go and the rest of the plan stands as before this change.
-        if ([...bySlide.keys()].some((position) => !scenes.has(position))) throw error
-        for (const position of scenes) bySlide.delete(position)
-        return null
-      })
-      const [wrong, parts] = checked ?? [new Map<number, string>(), new Map<BrandProductPhoto, string[]>()]
+      // The slides the plan was sure of are checked exactly as before; the scenes in a call of their own, so a scene can
+      // never change what happens to them. A scene turned down, or a failed look at the scenes, is left as it was.
+      const exact = new Map([...bySlide].filter(([position]) => !scenes.has(position)))
+      const sceneEntries = new Map([...bySlide].filter(([position]) => scenes.has(position)))
+      const [wrong, parts, wrongScenes] = await Promise.all([
+        exact.size > 0 ? verifyBrandProductSlides({ ...params, bySlide: exact }) : Promise.resolve(new Map<number, string>()),
+        // Only a close-up needs the parts: a scene shows the whole product.
+        exact.size > 0 ? partsInPhotos([...new Set([...exact.values()].map((entry) => entry.photo))], params) : Promise.resolve(new Map<BrandProductPhoto, string[]>()),
+        sceneEntries.size > 0
+          ? verifyBrandProductSlides({ ...params, bySlide: sceneEntries }).catch((error: unknown) => {
+              console.warn('[brand-product-pictures] scenes unchecked; those slides stay as they were:', error instanceof Error ? error.message : error)
+              return new Map([...sceneEntries.keys()].map((position) => [position, 'unchecked'] as const))
+            })
+          : Promise.resolve(new Map<number, string>()),
+      ])
       for (const [position, why] of wrong) {
         bySlide.delete(position)
-        // A scene the second look turns down was never about the product: left exactly as it was.
-        if (!scenes.has(position)) ownOther.set(position, why)
+        ownOther.set(position, why)
       }
+      for (const position of wrongScenes.keys()) bySlide.delete(position)
       for (const { photo, slide } of bySlide.values()) if (parts.get(photo)?.length) slide.visibleParts = parts.get(photo)!
     }
     return { status: 'planned', bySlide, ownOther, products: [...products.values()].map((entry) => entry.product).join('; ') }
@@ -721,7 +730,7 @@ export function brandProductPromptRules(slide: Pick<BrandProductSlide, 'product'
     contentAuthority: `- CONTENT is the brand's own photo of the product this slide shows: ${slide.product}. Copy THAT product: its exact shape, proportions, colours, materials, closure and surface design. Take only the product from it: never its backdrop, framing, people, hands or props. Whatever product STYLE shows is never this slide's.`,
     picture: [
       `- THE PICTURE SHOWS THE BRAND'S OWN PRODUCT — HARD CONSTRAINT: this slide carries one picture, ${look}, in the place and scale STYLE gives its picture, and its subject is the product in CONTENT (${slide.product}), set where the VISIBLE COPY puts it. Where the copy names one part or use of it, show that part or use on this same product. Give it a setting, distance or angle of its own: never the DECK ANCHOR's scene.`,
-      ...(slide.scene ? ['- THE SLIDE\'S WORDS ARE ABOUT SOMETHING ELSE (a step, a tool, a place, a habit): show THAT as the scene, with this product clearly in frame and recognisable in it (being cleaned, beside the tool, on the rack, in the setting). Never the scene without the product.'] : []),
+      ...(slide.scene ? ['- THE SLIDE\'S WORDS ARE ABOUT SOMETHING ELSE (a step, a tool, a place, a habit): show THAT as the scene, with this product clearly in frame and recognisable in it, and nobody in it: the product beside the tool, at the sink, on the drying rack, in the setting. A step is shown by its objects, never by hands. Never the scene without the product.'] : []),
       `- KEEP WHAT IS PRINTED ON IT: the logo, the brand's name and the label on the product in CONTENT, in the same spelling, colours, size and place.${printed} Print too small to read is left as plain texture, never made-up letters. Where CONTENT shows no logo, name or label on the product, it has none here either: never add one.`,
       '- Never another company\'s product, packaging, logo or name, and never a plain stand-in of another colour, shape or material: every product in the picture is this one.',
       `- ${NO_PHOTO_NO_PEOPLE} NO INVENTED WRITING: no signs, labels, screens or captions the product does not already carry.`,
@@ -736,11 +745,13 @@ export function brandProductPromptRules(slide: Pick<BrandProductSlide, 'product'
  * ENG-2418 — what an AI picture drawn from the saved product photo is told (its CONTENT reference is that photo):
  * the painter's product rules (`brandProductPromptRules`) in a few lines. PURE.
  */
-export function brandProductDrawNote(slide: Pick<BrandProductSlide, 'product' | 'labelWords'>): string {
+export function brandProductDrawNote(slide: Pick<BrandProductSlide, 'product' | 'labelWords' | 'scene'>): string {
   const printed = slide.labelWords?.length ? ` Its print reads ${slide.labelWords.map((line) => `"${line}"`).join(', ')}: spell it exactly so.` : ''
   return [
     `CONTENT is the brand's own photo of the product this slide shows: ${slide.product}. Draw THAT product, with its exact shape, colours, materials and the logo and label printed on it.${printed}`,
-    'Give it a setting, distance and angle of its own: never the photo\'s backdrop, framing or props, and never a copy of the photo.',
+    slide.scene
+      ? 'The slide\'s words are about something else (a step, a tool, a place): show that as the scene with the product clearly in frame, never the photo\'s backdrop or a copy of the photo.'
+      : 'Give it a setting, distance and angle of its own: never the photo\'s backdrop, framing or props, and never a copy of the photo.',
     'Take only the product from CONTENT: no people, faces or hands. Never another company\'s product or a plain stand-in, and no writing the product does not carry.',
   ].join(' ')
 }

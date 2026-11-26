@@ -277,7 +277,8 @@ describe('ENG-2326 — a slide that shows the brand\'s own product uses its save
     expect(mocks.generateGraphicImage).not.toHaveBeenCalled()
     expect(visionCalls('plan')).toHaveLength(1)
     expect(visionCalls('check')).toHaveLength(0)
-    expect(visionCalls('verify')).toHaveLength(1)
+    // ENG-2421 — the slides the plan was sure of, and the scenes in a look of their own.
+    expect(visionCalls('verify')).toHaveLength(2)
     expect(context.brandProduct!.brandName).toBe('Kettle & Co')
     expect(context.brandProduct!.record).toMatchObject({ plan: 'planned', saved_photos: ['can'], slides: [{ position: 1, assetId: 'can', why: 'names the can' }, { position: 2, scene: true }, { position: 3, scene: true }, { position: 4, scene: true }, { position: 5 }], found_photos: 'skipped' })
   })
@@ -967,6 +968,7 @@ describe('ENG-2421 review — scenes are extra: they never change how the rest o
 
   it('a scene that names a colour another saved photo shows takes that photo', async () => {
     answer(reply(), () => ({ finishReason: 'stop', content: JSON.stringify({ slides: [{ position: 2, missing: [] }] }) }))
+    answer(reply({ names: ['sand'] }), () => ({ finishReason: 'stop', content: JSON.stringify({ slides: [{ position: 2, missing: [] }] }) }))
     const result = await run([slides[0], { position: 2, headline: 'Now in sand: rinse it after the hike' }])
     expect(result.bySlide.get(2)?.slide).toMatchObject({ assetId: 'sand', scene: true })
   })

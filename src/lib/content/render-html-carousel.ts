@@ -3716,6 +3716,7 @@ export async function loadHtmlCarouselContext(
   // operator's own photo and a slide showing a real person always win. The photo ITSELF (a photo window, a real-photo
   // deck, the layered page) is placed on one slide of the deck at most, and only where it is big enough; a painted
   // slide paints the product from it. A slide about the brand's own product that takes none is guarded: a found photo
+  // ENG-2421 — on a painted deck the photo is never placed itself: every product slide is painted from it (see placesPhotoItself).
   // on it that shows another company's product is left off. Every other slide is as it was.
   const brandProduct = await brandProductPromise
   const brandProductAssets = new Map<number, ReturnType<typeof brandProductAsset>>()
@@ -3774,6 +3775,8 @@ export async function loadHtmlCarouselContext(
       }
       if (use === 'photo') placedPhotos.add(entry.photo.ref)
       if (problem) paintedInstead.push({ position, why: problem })
+      // ENG-2421 — a scene slide that falls back to the template or a rescue picture is drawn from the photo, in its scene.
+      if (entry.slide.scene) drawFrom.set(position, { url: photoUrlOf(entry.photo), note: brandProductDrawNote(entry.slide) })
       brandProductAssets.set(position, brandProductAsset(entry, use))
       realAssetsByPosition.delete(position)
       assignmentByPosition.delete(position)
@@ -3811,7 +3814,7 @@ export async function loadHtmlCarouselContext(
         slides: [...brandProductAssets].map(([position, placed]) => ({ position, ...placed.asset.brandProduct })),
         ...(notUsed.length > 0 ? { not_used: notUsed } : {}),
         ...(paintedInstead.length > 0 ? { painted_from_photo: paintedInstead } : {}),
-        ...(drawFrom.size > 0 ? { drawn_from_photo: [...drawFrom.keys()] } : {}),
+        ...(drawFrom.size > 0 ? { drawn_from_photo: [...drawFrom.keys()].sort((a, b) => a - b) } : {}),
         ...(brandProduct.plan.ownOther.size > 0 ? { other_product_of_brand: [...brandProduct.plan.ownOther].map(([position, why]) => ({ position, why })) } : {}),
         found_photos: check.status,
         ...(check.error ? { found_photos_error: check.error } : {}),

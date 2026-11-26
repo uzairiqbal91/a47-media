@@ -2631,7 +2631,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       if (slide.endCard && !brandProductOf(slide.asset)) return { slide, codes: [] }
       const real = approvedPhotoBytes(slide)
       if (real) return { bytes: real, protect: await photoTextOf(real, slide.asset), slide, codes: [] }
-      const own = slide.resolvedImageUrl ? await pictureBytes(slide.resolvedImageUrl) : undefined
+      // ENG-2421 — a scene slide never pastes the saved photo: its picture is drawn from it, in its own scene, below.
+      const own = slide.resolvedImageUrl && !brandProductOf(slide.asset)?.scene ? await pictureBytes(slide.resolvedImageUrl) : undefined
       if (own) return { bytes: own, slide, codes: [] }
       // "No illustrations" with no real photo: text only, as asked (ENG-856); never a stand-in picture.
       if (paintsNoPictureByRequest(slide.asset.reasonCodes)) return { slide, codes: [] }
@@ -3212,7 +3213,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       let slide: CarouselRenderSlide = referencePosition === undefined ? rescue.slide : { ...rescue.slide, routedReferencePosition: referencePosition }
       // ENG-2326 — a product photo only the painter could use (its layout has no picture box): the template page stays text.
       const productLeftOff = Boolean(brandProductOf(slide.asset)) && !referenceSlideHasPictureBox(context.input.styleProfile, slide)
-      if (productLeftOff) slide = { ...slide, resolvedImageUrl: undefined }
+      // ENG-2421 — nor does a scene slide paste the saved photo itself: the rescue below draws it in the slide's scene.
+      if (productLeftOff || brandProductOf(slide.asset)?.scene) slide = { ...slide, resolvedImageUrl: undefined }
       // ENG-2038 (Andre, 11 Nov: "No slide should be empty or have no images") — a picture slide the
       // template would draw with no picture gets one first: a Pexels photo, else a photo-style AI picture.
       // Before this it shipped as words on a bare page (Maserati Island, A47 News, slides 2, 3 and 6).
@@ -6838,7 +6840,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     // a slide redone alone still has a view of its own.
     if (referenceMode === 'raw') {
       const paintsProduct = context.input.slides.flatMap((slide, index) => (
-        (brandProductOf(slide.asset)?.use === 'reference' && slideCarriesStoryPicture(manifests[index]) && !textOnlyByRequest(slide)
+        // ENG-2421 — a scene slide's own topic is its setting: never a plain product view.
+        (brandProductOf(slide.asset)?.use === 'reference' && !brandProductOf(slide.asset)?.scene && slideCarriesStoryPicture(manifests[index]) && !textOnlyByRequest(slide)
           && manifests[index].endCard !== 'cover' && !slideNotes.has(slide.position)
           && (!photoPlans?.[index] || photoPlans[index]?.mode === 'standard'))
         || (repaintIndexes && !repaintIndexes.includes(index) && keepsProduct(index))
