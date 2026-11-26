@@ -79,10 +79,11 @@ describe('planAd in reel mode (ENG-2037)', () => {
     expect(reel({ durationSec: 8 }).durationSec).toBe(15)
   })
 
-  it('uses custom shots in its own windows, and refuses ones that break a rule (ENG-2399)', () => {
+  it('makes each custom shot a beat, and refuses shots that break a rule (ENG-2399)', () => {
     const plan = reel({ shots: [{ startSec: 0, endSec: 15, action: 'A pour of {product}', camera: 'Close-up' }] })
-    expect(plan.notes).toContain('The 1 shots set the timeline over the Reel’s windows, so Texture’s own shots were not used. The hook, rehook, send line and loop keep the Reel’s own words.')
-    expect(plan.prompt).toContain('0-2s: Shot 1: Close-up. A pour of Kettle & Co cold brew.')
+    expect(plan.notes).toContain('The 1 shots are the Reel’s beats, fitted to the 14 s before its loop, so Texture’s own shots were not used. The hook, rehook and send line are laid over the shots they fall on.')
+    expect(plan.prompt).toContain('0-14s: Shot 1: Close-up. A pour of Kettle & Co cold brew.')
+    expect(plan.beats.map((beat) => beat.job)).toEqual(['hook', 'loop'])
     expect(plan).not.toHaveProperty('timing')
     expect(planAd({ mode: 'reel', template: 'texture', product: 'Kettle & Co cold brew', shots: [{ startSec: 0, endSec: 15, action: 'A pour', camera: 'Close-up' }] })).toEqual({
       ok: false,

@@ -38,6 +38,7 @@ import {
   type AdPackaging,
   type AdProductNeed,
   type AdTemplate,
+  type ReelBeat,
 } from '@/lib/ads/ad-templates'
 import { AD_NEVER_PROMPT } from '@/lib/ads/ad-never-list'
 import { AD_STYLES, findAdStyle, type AdStyle } from '@/lib/ads/ad-styles'
@@ -381,9 +382,9 @@ export type AdBrief = {
   packaging?: AdPackaging
   /**
    * The competitor ad's measured shots. They are the timeline; a shot list that breaks plan_ad's rules is
-   * refused with the reason (ENG-2380), never swapped for the template's beats. ENG-2399: in a Reel they
-   * replace the template's shots, in order, spread over the Reel's windows (as `operatorShots` do); the
-   * Reel's hook, rehook, send line and loop keep their own words, and the other windows say the shots' own.
+   * refused with the reason (ENG-2380), never swapped for the template's beats. ENG-2399: in a Reel each
+   * shot is one beat, fitted to the time before the loop; the Reel's hook, rehook and send line are laid
+   * over the shots they fall on, and every shot keeps its own words.
    */
   shots?: AdShot[]
   /**
@@ -1434,24 +1435,6 @@ function operatorShotSentences(shots: readonly string[] | undefined): string[] {
     .slice(0, OPERATOR_SHOTS_MAX)
 }
 
-/** Which shots (by index) each window shows, for `operatorShotWindows`. ENG-2399: a Reel's custom shots use it too. */
-function shotGroups(n: number, windows: readonly { startSec: number; endSec: number }[]): number[][] {
-  const m = windows.length
-  if (n === 0 || m === 0) return []
-  if (n >= m) {
-    return windows.map((_, i) => {
-      const from = Math.floor((i * n) / m)
-      const to = Math.floor(((i + 1) * n) / m)
-      return Array.from({ length: to - from }, (_unused, k) => from + k)
-    })
-  }
-  const start = windows[0].startSec
-  const span = Math.max(1, windows[m - 1].endSec - start)
-  const byTime = windows.map((w) => Math.min(n - 1, Math.floor(((((w.startSec + w.endSec) / 2) - start) / span) * n)))
-  const picked = new Set(byTime).size === n ? byTime : windows.map((_, i) => Math.floor((i * n) / m))
-  return picked.map((k) => [k])
-}
-
 /**
  * ENG-2302: the operator's shots over the plan's windows, in order, one description per window. With
  * fewer shots than windows, each shot takes the windows whose middle falls in its even share of the
@@ -1459,50 +1442,102 @@ function shotGroups(n: number, windows: readonly { startSec: number; endSec: num
  * happening twice. With more shots than windows, a window holds more than one.
  */
 function operatorShotWindows(shots: readonly string[], windows: readonly { startSec: number; endSec: number }[]): string[] {
+  const n = shots.length
+  const m = windows.length
+  if (n === 0 || m === 0) return []
+  let groups: number[][]
+  if (n >= m) {
+    groups = windows.map((_, i) => {
+      const from = Math.floor((i * n) / m)
+      const to = Math.floor(((i + 1) * n) / m)
+      return Array.from({ length: to - from }, (_unused, k) => from + k)
+    })
+  } else {
+    const start = windows[0].startSec
+    const span = Math.max(1, windows[m - 1].endSec - start)
+    const byTime = windows.map((w) => Math.min(n - 1, Math.floor(((((w.startSec + w.endSec) / 2) - start) / span) * n)))
+    const picked = new Set(byTime).size === n ? byTime : windows.map((_, i) => Math.floor((i * n) / m))
+    groups = picked.map((k) => [k])
+  }
   const shown = new Set<number>()
-  return shotGroups(shots.length, windows).map((group) => group.map((k) => {
+  return groups.map((group) => group.map((k) => {
     const again = shown.has(k)
     shown.add(k)
     return again ? `Shot ${k + 1} continues.` : `Shot ${k + 1}: ${shots[k]}`
   }).join(' '))
 }
 
-/** ENG-2399: the Reel beats that keep the Reel's own words when custom shots fill the windows. */
-const REEL_OWN_WORDS: ReadonlySet<AdBeatJob> = new Set(['hook', 'rehook', 'send', 'loop'])
-
 /**
- * ENG-2399: the words a Reel window takes from the custom shots it brings in for the first time: each
- * shot's caption, and on a spoken Reel its spoken line (ENG-2381, `shotSpokenLine`). Null when the window
- * brings in no shot with words, so the Reel's own line and caption stay. `said` collects the shots used.
+ * ENG-2399: a Reel built on custom shots. Each shot is one beat, at its fitted time (ENG-2380's
+ * `fitShots`, up to the loop). The Reel's hook, rehook and send line (and a promise the brief gives)
+ * are laid over the shot they fall on: the hook and the rehook before that shot's own words, the send
+ * line after them. A shot keeps its own words (ENG-2381: its caption, said on a spoken Reel). The shot
+ * the payoff falls on, when no line is laid on it, is the payoff. The loop returns to the opening framing.
  */
-function customShotWords(
+function customReelBeats(
   custom: readonly FittedShot[],
-  shown: readonly number[] | undefined,
-  said: Set<number>,
-  job: AdBeatJob,
-  values: Record<string, string>,
-  problemGiven: boolean,
-  spoken: boolean,
-  notes: string[],
-): { line: string; onScreen: string } | null {
-  const fresh = (shown ?? []).filter((k) => !said.has(k))
-  fresh.forEach((k) => said.add(k))
-  const captions: string[] = []
-  const lines: string[] = []
-  for (const k of fresh) {
-    const caption = fill(briefCaption(custom[k].onScreen, job, values, problemGiven), values)
-    const line = spoken ? shotSpokenLine(custom[k], caption, values, problemGiven, notes) : ''
-    if (caption) captions.push(caption)
-    if (line) lines.push(line)
+  reel: {
+    at: (sec: number) => number
+    durationSec: number
+    values: Record<string, string>
+    problemGiven: boolean
+    spoken: boolean
+    notes: string[]
+    images: { person?: number; product?: number }
+    promiseGiven: boolean
+  },
+): { beats: AdPlanBeat[]; timeline: string[] } {
+  const { at, values, problemGiven, spoken, notes, images } = reel
+  const reelBeat = (job: AdBeatJob) => REEL_BEATS.find((beat) => beat.job === job) as ReelBeat
+  const loop = reelBeat('loop')
+  const overShot = (sec: number) => custom.find((shot) => sec >= shot.startSec && sec < shot.endSec) ?? custom[custom.length - 1]
+  const laidJobs: AdBeatJob[] = ['hook', ...(reel.promiseGiven ? (['promise'] as const) : []), 'rehook', 'send']
+  const laidOn = new Map<number, AdBeatJob[]>()
+  for (const job of laidJobs) {
+    const shot = overShot(at(reelBeat(job).startSec))
+    laidOn.set(shot.n, [...(laidOn.get(shot.n) ?? []), job])
   }
-  return captions.length || lines.length ? { line: lines.join(' '), onScreen: captions.join(' ') } : null
+  const payoffShot = overShot(at(reelBeat('payoff').startSec))
+  const reelCaption = (job: AdBeatJob) => fill(briefCaption(reelBeat(job).onScreen, job, values, problemGiven), values)
+  const reelLine = (job: AdBeatJob) => (spoken ? sentence(promptFill(reelBeat(job).line, values, problemGiven).replace(/^["']|["']$/g, '')) : '')
+  // Parts of one caption or line read as separate sentences.
+  const joined = (parts: readonly string[]) => parts.filter(Boolean).map((part, i, all) => (i < all.length - 1 ? sentence(part) : part)).join(' ')
+
+  const beats: AdPlanBeat[] = []
+  const timeline: string[] = []
+  for (const shot of custom) {
+    const jobs = laidOn.get(shot.n) ?? []
+    const job: AdBeatJob = (['hook', 'send', 'rehook', 'promise'] as const).find((laidJob) => jobs.includes(laidJob))
+      ?? (shot === payoffShot ? 'payoff' : 'demo')
+    const before = jobs.filter((laidJob) => laidJob !== 'send')
+    const after = jobs.filter((laidJob) => laidJob === 'send')
+    const ownCaption = fill(briefCaption(shot.onScreen, 'demo', values, problemGiven), values)
+    const ownLine = spoken ? shotSpokenLine(shot, ownCaption, values, problemGiven, notes) : ''
+    const onScreen = joined([...before.map(reelCaption), ownCaption, ...after.map(reelCaption)])
+    const line = joined([...before.map(reelLine), ownLine, ...after.map(reelLine)])
+    beats.push({ startSec: shot.startSec, endSec: shot.endSec, job, ...(line ? { line } : {}), ...(onScreen ? { onScreen } : {}) })
+    const imageNumber = shot.image ? images[shot.image] : undefined
+    if (shot.image && !imageNumber) notes.push(`Shot ${shot.n} uses the ${shot.image} image, but no ${shot.image} image is passed, so it has no @Image reference.`)
+    const uses = imageNumber ? ` Uses @Image ${imageNumber}.` : ''
+    const directions = [...jobs, ...(job === 'payoff' ? (['payoff'] as const) : [])]
+      .filter((laidJob) => laidJob !== 'promise')
+      .map((laidJob) => reelBeat(laidJob).direction)
+    const said = line ? ` They say: "${line}"` : ''
+    const pictured = `Shot ${shot.n}: ${sentence(promptFill(shot.camera, values, problemGiven))} ${sentence(promptFill(shot.action, values, problemGiven))}${uses}`
+    timeline.push(`${shot.startSec}-${shot.endSec}s: ${pictured} ${directions.join(' ')}${said}`.replace(/\s+/g, ' ').trim())
+  }
+  const loopStart = at(loop.startSec)
+  beats.push({ startSec: loopStart, endSec: reel.durationSec, job: 'loop' })
+  timeline.push(`${loopStart}-${reel.durationSec}s: ${loop.direction}`)
+  return { beats, timeline }
 }
 
 /**
  * ENG-2037: a Reel. The template keeps its cast, camera and look; the timeline is the second-by-second
  * Reel (`REEL_BEATS`): hook by 2 s, a promise, something new every few seconds, a rehook, the best
  * moment late, a send line and a last frame that loops back to the first. No offer and no shop line.
- * ENG-2399: custom `shots` replace the template's shots in those windows, under the same rules as an ad.
+ * ENG-2399: custom `shots` are its beats instead, one per shot, under the same rules as an ad; the hook,
+ * rehook and send line are laid over the shots they fall on, and the loop still ends the Reel.
  */
 function planReel(
   brief: AdBrief,
@@ -1596,71 +1631,68 @@ function planReel(
   // ENG-2399: a custom shot list replaces the template's shots, spread over the Reel's windows like an
   // automation's shots. It keeps plan_ad's shot rules (ENG-2380): a list that breaks one is refused with
   // the reason, never swapped for the template's shots. The Reel keeps its own hook caption.
+  const total = REEL_BEATS[REEL_BEATS.length - 1].endSec
+  const at = (sec: number) => Math.round((sec / total) * durationSec)
+  const loopBeat = REEL_BEATS[REEL_BEATS.length - 1]
+  // The shots run up to the loop, which still returns to the opening framing.
   const reelNumbers = briefSourceNumbers(brief, [values.promise, values.rehook, values.send])
   const shotPlan = brief.shots
-    ? checkShots(brief.shots.map(allowed), durationSec, values, problemGiven, reelNumbers, values.claim || values.hook)
+    ? checkShots(brief.shots.map(allowed), at(loopBeat.startSec), values, problemGiven, reelNumbers, values.claim || values.hook)
     : null
   if (shotPlan && !shotPlan.ok) return { ok: false, error: shotsRefused(brief.shots?.length ?? 0, shotPlan.why) }
   const custom = shotPlan?.ok ? shotPlan.shots : []
   const shots = withHookPattern(template, pattern).beats.map(allowed)
   const middle = template.reelMiddle?.map(allowed)
-  const total = REEL_BEATS[REEL_BEATS.length - 1].endSec
-  const at = (sec: number) => Math.round((sec / total) * durationSec)
 
   const beats: AdPlanBeat[] = []
   const timeline: string[] = []
   const used = new Map<ReelShot, number>()
   const extras = (template.reelShots ?? []).map(allowed)
-  const images = imageNumbers(template, brief)
-  const pictures = custom.map((shot) => {
-    const imageNumber = shot.image ? images[shot.image] : undefined
-    if (shot.image && !imageNumber) notes.push(`Shot ${shot.n} uses the ${shot.image} image, but no ${shot.image} image is passed, so it has no @Image reference.`)
-    const uses = imageNumber ? ` Uses @Image ${imageNumber}.` : ''
-    return `${sentence(promptFill(shot.camera, values, problemGiven))} ${sentence(promptFill(shot.action, values, problemGiven))}${uses}`
-  })
   // ENG-2302: the operator's shots fill every window but the loop, which returns to the opening framing.
-  // ENG-2399: a custom shot list takes the same path, and wins over the operator's shots.
-  const ownShots = custom.length ? pictures : operatorShotSentences(brief.operatorShots)
-  const windows = REEL_BEATS.filter((reelBeat) => reelBeat.job !== 'loop').map((reelBeat) => ({ startSec: at(reelBeat.startSec), endSec: at(reelBeat.endSec) }))
-  const ownWindows = operatorShotWindows(ownShots, windows)
-  const shownIn = shotGroups(custom.length, windows)
+  const ownShots = custom.length ? [] : operatorShotSentences(brief.operatorShots)
+  const ownWindows = operatorShotWindows(
+    ownShots,
+    REEL_BEATS.filter((reelBeat) => reelBeat.job !== 'loop').map((reelBeat) => ({ startSec: at(reelBeat.startSec), endSec: at(reelBeat.endSec) })),
+  )
+  if (ownShots.length) notes.push(`The instruction’s ${ownShots.length} shots set the timeline, so ${template.name}’s own shots were not used.`)
   if (custom.length) {
-    notes.push(`The ${custom.length} shots set the timeline over the Reel’s windows, so ${template.name}’s own shots were not used. The hook, rehook, send line and loop keep the Reel’s own words.`)
+    const laid = customReelBeats(custom, {
+      at,
+      durationSec,
+      values,
+      problemGiven,
+      spoken,
+      notes,
+      images: imageNumbers(template, brief),
+      promiseGiven: Boolean(clean(brief.promise)),
+    })
+    beats.push(...laid.beats)
+    timeline.push(...laid.timeline)
+    notes.push(`The ${custom.length} shots are the Reel’s beats, fitted to the ${at(loopBeat.startSec)} s before its loop, so ${template.name}’s own shots were not used. The hook, rehook and send line are laid over the shots they fall on.`)
     if (pattern) notes.push(`The shots set the opening, so ${pattern.id} ${pattern.name} only sets the hook caption style.`)
     if (brief.operatorShots?.length) notes.push('The measured shots set the timeline, so the instruction’s shots were not used.')
-  } else if (ownShots.length) {
-    notes.push(`The instruction’s ${ownShots.length} shots set the timeline, so ${template.name}’s own shots were not used.`)
-  }
-  const saidShots = new Set<number>()
-  for (const [index, reelBeat] of REEL_BEATS.entries()) {
-    // A template with its own Reel mapping names the six shots between the hook and the loop (ENG-2072).
-    // The hook and the loop keep the opening shot (`shots[0]`, with the hook pattern applied).
-    const shot = middle ? (middle[index - 1] ?? shots[0]) : borrowedShot(shots, extras, reelBeat.from, used, index)
-    // ENG-2399: outside the Reel's own hook, rehook, send line and loop, a window shows and says the
-    // custom shots it brings in (ENG-2381: a shot's caption, or its `line`, is what is said over it).
-    const words = REEL_OWN_WORDS.has(reelBeat.job) ? null : customShotWords(custom, shownIn[index], saidShots, reelBeat.job, values, problemGiven, spoken, notes)
-    const line = words ? words.line : spoken ? sentence(promptFill(reelBeat.line, values, problemGiven).replace(/^["']|["']$/g, '')) : ''
-    const own = words ? words.onScreen : fill(briefCaption(reelBeat.onScreen, reelBeat.job, values, problemGiven), values)
-    // ENG-2137: a beat with no caption of its own keeps the one before on screen, so most of the Reel is captioned.
-    const onScreen = own || (reelBeat.holds ? beats[beats.length - 1]?.onScreen ?? '' : '')
-    const startSec = at(reelBeat.startSec)
-    const endSec = reelBeat === REEL_BEATS[REEL_BEATS.length - 1] ? durationSec : at(reelBeat.endSec)
-    beats.push({ startSec, endSec, job: reelBeat.job, ...(line ? { line } : {}), ...(onScreen ? { onScreen } : {}) })
-    const said = line ? ` They say: "${line}"` : ''
-    // The loop is the hook's shot again; its direction says so, so the hook's action is not repeated.
-    const action = reelBeat.job === 'loop' ? '' : sentence(promptFill(shot.action, values, problemGiven))
-    const pictured = ownWindows.length
-      ? (reelBeat.job === 'loop' ? '' : ownWindows[index] ?? '')
-      : `${sentence(promptFill(shot.camera, values, problemGiven))} ${action}`
-    timeline.push(`${startSec}-${endSec}s: ${pictured} ${reelBeat.direction}${said}`.replace(/\s+/g, ' '))
-    // The promise window said a shot's words instead, so a missing promise line is not a gap.
-    if (words && reelBeat.job === 'promise' && missing.includes('promise')) missing.splice(missing.indexOf('promise'), 1)
-  }
-  // A shot seen only under the Reel's own lines is still shown; its words are not, and notes says so.
-  const unsaid = custom.filter((shot, k) => !saidShots.has(k) && (shot.onScreen?.trim() || shot.line?.trim())).map((shot) => shot.n)
-  if (unsaid.length) {
-    const which = unsaid.length === 1 ? `Shot ${unsaid[0]} plays` : `Shots ${unsaid.slice(0, -1).join(', ')} and ${unsaid.at(-1)} play`
-    notes.push(`${which} only under the Reel’s own hook, rehook or send line, so that line is ${spoken ? 'said and shown' : 'shown'} there instead of ${unsaid.length === 1 ? 'its' : 'their'} on-screen text.`)
+    // A promise the brief did not give is not laid over a shot, so it is not a stand-in.
+    if (!clean(brief.promise) && missing.includes('promise')) missing.splice(missing.indexOf('promise'), 1)
+  } else {
+    for (const [index, reelBeat] of REEL_BEATS.entries()) {
+      // A template with its own Reel mapping names the six shots between the hook and the loop (ENG-2072).
+      // The hook and the loop keep the opening shot (`shots[0]`, with the hook pattern applied).
+      const shot = middle ? (middle[index - 1] ?? shots[0]) : borrowedShot(shots, extras, reelBeat.from, used, index)
+      const line = spoken ? sentence(promptFill(reelBeat.line, values, problemGiven).replace(/^["']|["']$/g, '')) : ''
+      const own = fill(briefCaption(reelBeat.onScreen, reelBeat.job, values, problemGiven), values)
+      // ENG-2137: a beat with no caption of its own keeps the one before on screen, so most of the Reel is captioned.
+      const onScreen = own || (reelBeat.holds ? beats[beats.length - 1]?.onScreen ?? '' : '')
+      const startSec = at(reelBeat.startSec)
+      const endSec = reelBeat === REEL_BEATS[REEL_BEATS.length - 1] ? durationSec : at(reelBeat.endSec)
+      beats.push({ startSec, endSec, job: reelBeat.job, ...(line ? { line } : {}), ...(onScreen ? { onScreen } : {}) })
+      const said = line ? ` They say: "${line}"` : ''
+      // The loop is the hook's shot again; its direction says so, so the hook's action is not repeated.
+      const action = reelBeat.job === 'loop' ? '' : sentence(promptFill(shot.action, values, problemGiven))
+      const pictured = ownWindows.length
+        ? (reelBeat.job === 'loop' ? '' : ownWindows[index] ?? '')
+        : `${sentence(promptFill(shot.camera, values, problemGiven))} ${action}`
+      timeline.push(`${startSec}-${endSec}s: ${pictured} ${reelBeat.direction}${said}`.replace(/\s+/g, ' '))
+    }
   }
 
   const prompt = [

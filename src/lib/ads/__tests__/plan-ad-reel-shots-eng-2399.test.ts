@@ -1,12 +1,13 @@
 /**
- * ENG-2399: in a Reel, a custom shot list replaces the template's shots, in order, spread over the Reel's
- * windows (the ENG-2302 operator-shot path). The Reel's hook, rehook, send line and loop keep their own
- * words; the other windows show and say the shots' own (ENG-2381). A list that breaks a shot rule is
- * refused with the reason and no plan (ENG-2380), never swapped for the template's shots.
+ * ENG-2399: in a Reel, each custom shot is one beat, in order, fitted to the time before the loop. The
+ * Reel's hook, rehook and send line are laid over the shots they fall on, and every shot keeps its own
+ * words (ENG-2381: its caption, said on a spoken Reel). The loop still returns to the opening framing.
+ * A list that breaks a shot rule is refused with the reason and no plan (ENG-2380).
  */
 import { describe, expect, it } from 'vitest'
 
 import { planAd, type AdBrief, type AdPlan, type AdShot } from '../plan-ad'
+import { REEL_NO_ON_SCREEN_TEXT_NOTE, withBrandReelRules } from '../reel-brand-rules'
 
 const HOW_TO: AdShot[] = [
   { startSec: 0, endSec: 2, camera: 'Close-up', action: 'Hands tilt the {product} on a dress form', onScreen: '1. Tilt at 45°', image: 'product' },
@@ -35,43 +36,59 @@ function reel(brief: Partial<AdBrief> = {}): AdPlan {
 
 /** The timed rows of the prompt. */
 function timeline(prompt: string): string[] {
-  return prompt.match(/\d+-\d+s: .*?(?= \d+-\d+s: | Their voice| No speech|$)/g) ?? []
+  return prompt.match(/\d+(?:\.\d+)?-\d+(?:\.\d+)?s: .*?(?= \d+(?:\.\d+)?-\d+(?:\.\d+)?s: | Their voice| No speech|$)/g) ?? []
 }
 
 describe('a Reel follows a custom shot list (ENG-2399)', () => {
-  it('a Reel planned with 5 custom shots shows those 5 shots in its timeline and beats, in order', () => {
-    const before = reel()
+  it('a Reel planned with 5 custom shots has 5 shot beats, each with its own words, then the loop', () => {
     const plan = reel({ shots: HOW_TO })
+    expect(plan.beats).toEqual([
+      { startSec: 0, endSec: 2.8, job: 'hook', line: 'The bra that stays put. 1. Tilt at 45°', onScreen: 'The bra that stays put. 1. Tilt at 45°' },
+      { startSec: 2.8, endSec: 5.6, job: 'rehook', line: 'The third one is the one. 2. Lift from the bottom', onScreen: 'The third one is the one. 2. Lift from the bottom' },
+      { startSec: 5.6, endSec: 8.4, job: 'demo', line: '3. Push to the centre', onScreen: '3. Push to the centre' },
+      { startSec: 8.4, endSec: 11.2, job: 'payoff', line: '4. Press and clip', onScreen: '4. Press and clip' },
+      { startSec: 11.2, endSec: 14, job: 'send', line: 'No straps needed. Send this to someone still deciding.', onScreen: 'No straps needed. Send this to someone still deciding.' },
+      { startSec: 14, endSec: 15, job: 'loop' },
+    ])
+    // The hook, rehook and send line are the Reel's own (the presenter template's Reel lines here).
+    const before = reel()
+    for (const job of ['hook', 'rehook', 'send'] as const) {
+      const own = before.beats.find((beat) => beat.job === job)?.line ?? ''
+      expect(own).not.toBe('')
+      expect(plan.beats.find((beat) => beat.job === job)?.line).toContain(own)
+    }
     const rows = timeline(plan.prompt)
-    expect(rows).toHaveLength(8)
-    expect(rows[0]).toMatch(/^0-2s: Shot 1: Close-up\. Hands tilt the SBEAUTI sticky bra on a dress form\. Uses @Image 1\. Start mid-action\./)
-    const pictures = ['Hands tilt the SBEAUTI sticky bra', 'The cup is pressed upward', 'Both cups are pushed to the centre', 'The clasp snaps shut', 'She spins in the dress']
-    const firstRow = pictures.map((picture) => rows.findIndex((row) => row.includes(picture)))
-    expect(firstRow.every((row) => row >= 0)).toBe(true)
-    expect(firstRow).toEqual([...firstRow].sort((a, b) => a - b))
+    expect(rows).toEqual([
+      '0-2.8s: Shot 1: Close-up. Hands tilt the SBEAUTI sticky bra on a dress form. Uses @Image 1. Start mid-action. No logo, no empty shot. They say: "The bra that stays put. 1. Tilt at 45°"',
+      '2.8-5.6s: Shot 2: Close-up. The cup is pressed upward. A quick zoom or a new angle. They say: "The third one is the one. 2. Lift from the bottom"',
+      '5.6-8.4s: Shot 3: Medium shot. Both cups are pushed to the centre. They say: "3. Push to the centre"',
+      '8.4-11.2s: Shot 4: Macro. The clasp snaps shut. The best moment of the video, the one the promise set up. A zoom or a sound lands on it. They say: "4. Press and clip"',
+      '11.2-14s: Shot 5: Wide shot. She spins in the dress, the SBEAUTI sticky bra hidden. Uses @Image 1. Hold on the finished result. They say: "No straps needed. Send this to someone still deciding."',
+      '14-15s: Ends on the same framing as the opening shot, so the end runs straight back into the start.',
+    ])
     // The template's own shots are gone.
     for (const row of timeline(before.prompt).slice(1, -1)) expect(plan.prompt).not.toContain(row.replace(/^\d+-\d+s: /, '').split('.')[1])
-    // The Reel keeps its windows, its directions and its hook, rehook, send line and loop.
-    expect(plan.beats.map((beat) => [beat.job, beat.startSec, beat.endSec])).toEqual(before.beats.map((beat) => [beat.job, beat.startSec, beat.endSec]))
-    for (const job of ['hook', 'rehook', 'send', 'loop'] as const) {
-      expect(plan.beats.find((beat) => beat.job === job)).toEqual(before.beats.find((beat) => beat.job === job))
-    }
-    for (const direction of ['Start mid-action.', 'A quick zoom or a new angle.', 'Hold on the finished result.', 'Ends on the same framing as the opening shot']) {
-      expect(plan.prompt).toContain(direction)
-    }
-    // Every other window shows and says the shot it brings in: the caption is the spoken line (ENG-2381).
-    const shotWords = plan.beats.filter((beat) => !['hook', 'rehook', 'send', 'loop'].includes(beat.job) && beat.onScreen)
-    expect(shotWords.map((beat) => beat.onScreen)).toEqual(['1. Tilt at 45°', '2. Lift from the bottom', '4. Press and clip'])
-    for (const beat of shotWords) {
-      expect(beat.line).toBe(beat.onScreen)
-      expect(plan.prompt).toContain(`They say: "${beat.onScreen}"`)
-    }
-    // A shot seen only under the Reel's own lines is still in the timeline, and notes names it.
-    expect(plan.notes).toContain('The 5 shots set the timeline over the Reel’s windows, so Presenter’s own shots were not used. The hook, rehook, send line and loop keep the Reel’s own words.')
-    expect(plan.notes).toContain('Shots 3 and 5 play only under the Reel’s own hook, rehook or send line, so that line is said and shown there instead of their on-screen text.')
-    expect(plan.captions.map((caption) => caption.text)).toEqual(expect.arrayContaining(['1. Tilt at 45°', '2. Lift from the bottom', '4. Press and clip']))
+    expect(plan.notes).toContain('The 5 shots are the Reel’s beats, fitted to the 14 s before its loop, so Presenter’s own shots were not used. The hook, rehook and send line are laid over the shots they fall on.')
+    expect(plan.captions.map((caption) => caption.text)).toHaveLength(5)
+    expect(plan.missing).not.toContain('promise')
     expect(plan.planCheck?.pass).toBe(true)
     expect(plan).not.toHaveProperty('timing')
+  })
+
+  it('lays a promise the brief gives over the shot it falls on', () => {
+    const plan = reel({ shots: HOW_TO, promise: 'Four steps, no straps' })
+    expect(plan.beats[0]).toMatchObject({ job: 'hook', line: 'The bra that stays put. Four steps, no straps. 1. Tilt at 45°' })
+    expect(plan.missing).not.toContain('promise')
+  })
+
+  it('with the brand\'s "Reels: no on-screen text" on, nothing is burned in and the spoken lines stay (ENG-2364)', () => {
+    const plan = reel({ shots: HOW_TO })
+    const brand = withBrandReelRules(plan, { noOnScreenText: true })
+    expect(brand.beats.some((beat) => beat.onScreen)).toBe(false)
+    expect(brand.captions).toEqual([])
+    expect(brand.beats.map((beat) => beat.line)).toEqual(plan.beats.map((beat) => beat.line))
+    expect(brand.beats).toHaveLength(6)
+    expect(brand.notes).toContain(REEL_NO_ON_SCREEN_TEXT_NOTE)
   })
 
   it('a silent Reel shows the shots\' captions and says nothing', () => {
@@ -84,7 +101,12 @@ describe('a Reel follows a custom shot list (ENG-2399)', () => {
     expect(plan.beats.some((beat) => beat.line)).toBe(false)
     const rows = timeline(plan.prompt)
     expect(rows.join(' ')).toMatch(/Shot 1: Macro\. Cold brew drips.*Shot 2: Close-up\. Ice cracks.*Shot 3: Overhead\. The Kettle & Co cold brew bottle/)
-    expect(plan.beats.map((beat) => beat.onScreen).filter(Boolean)).toEqual(expect.arrayContaining(['Slow drip', 'Over ice']))
+    expect(plan.beats.map((beat) => beat.onScreen)).toEqual([
+      'Cold brew, the slow way. Slow drip',
+      'Look closer. Over ice',
+      'Ready in the fridge. Send this to someone who finds this satisfying.',
+      undefined,
+    ])
   })
 
   it('refuses a shot list that breaks a rule, naming the shot and the word, with no plan', () => {
@@ -111,8 +133,9 @@ describe('a Reel follows a custom shot list (ENG-2399)', () => {
 
   it('a Reel with no shots is unchanged, and an automation\'s shots still set its timeline', () => {
     const plain = reel()
-    expect(plain.notes.join(' ')).not.toContain('shots set the timeline')
+    expect(plain.notes.join(' ')).not.toContain('shots are the Reel’s beats')
     expect(plain.prompt).not.toContain('Shot 1:')
+    expect(plain.beats).toHaveLength(8)
     const automated = reel({ operatorShots: ['She peels the backing', 'She presses the cups'] })
     expect(automated.prompt).toContain('0-2s: Shot 1: She peels the backing.')
     expect(automated.beats).toEqual(plain.beats)
