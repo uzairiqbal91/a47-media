@@ -23,10 +23,36 @@ describe('wrapAndClampLines', () => {
     expect(wrapAndClampLines('Beyond traditional Bengali music', width, 28, 400, 2)).toEqual(['Beyond…'])
   })
 
-  it('ENG-2434 — a box too narrow for one word and the "…" keeps that word whole, unmarked', () => {
-    const width = measureLineWidth('Beyond', 28, 400) + 1
-    expect(measureLineWidth('Beyond…', 28, 400)).toBeGreaterThan(width)
-    expect(wrapAndClampLines('Beyond traditional Bengali music', width, 28, 400, 2)).toEqual(['Beyond'])
+  it('ENG-2434 review — a box too narrow for any whole word and "…" still shows the cut, and keeps its other lines', () => {
+    const width = measureLineWidth('PARAMOUNT', 28, 700) + 1
+    expect(measureLineWidth('ANNOUNCES…', 28, 700)).toBeGreaterThan(width)
+    const lines = wrapAndClampLines('PARAMOUNT PICTURES ANNOUNCES NEW SLATE', width, 28, 700, 3)
+    expect(lines.length).toBeGreaterThanOrEqual(2)
+    expect(lines[0]).toBe('PARAMOUNT')
+    expect(lines.at(-1)!.endsWith('…')).toBe(true)
+  })
+
+  it('ENG-2434 review — copy with no spaces (Japanese) keeps its lines and is cut by character as before', () => {
+    const text = '東京で新しい展示会が開催されました詳細は公式サイトをご覧ください'
+    const width = measureLineWidth('東京で新しい展示会が', 28, 400)
+    const lines = wrapAndClampLines(text, width, 28, 400, 2)
+    expect(lines.length).toBeGreaterThanOrEqual(1)
+    expect(lines.at(-1)!.endsWith('…')).toBe(true)
+    expect(lines.at(-1)!.length).toBeGreaterThan(1)
+  })
+
+  it('ENG-2434 review — a rest that starts with a dash never leaves a line that is only "…"', () => {
+    const width = measureLineWidth('Disney buys Fox', 28, 700) + 2
+    const lines = wrapAndClampLines('Disney buys Fox — Supercalifragilisticexpialidocious deal today', width, 28, 700, 2)
+    expect(lines.every((line) => line.replace(/…/gu, '').trim().length > 0)).toBe(true)
+    expect(lines.at(-1)!.endsWith('…')).toBe(true)
+  })
+
+  it('ENG-2434 review — no second "…" after copy that has one, and no stop before the "…"', () => {
+    const wait = wrapAndClampLines('Wait… then more and more words follow here', measureLineWidth('Wait… then', 28, 400), 28, 400, 1)
+    expect(wait.at(-1)).not.toContain('……')
+    const ended = wrapAndClampLines('It ended. Then more and more words follow', measureLineWidth('It ended. Th', 28, 400), 28, 400, 1)
+    expect(ended.at(-1)).not.toContain('.…')
   })
 
   it('a cut never ends on a dangling comma or dash before the "…"', () => {
