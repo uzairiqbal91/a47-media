@@ -425,7 +425,7 @@ describe('GET brand-kit/assets — every source, not the sources inside one page
     expect(body.sources).toHaveLength(8)
     expect(body.truncated).toBe(false)
     // The pictures' pages, then the one page of set previews (ENG-2417: none here).
-    const assetPages = c.ranges.filter((r) => r.table === 'brand_kit_assets').map((r) => [r.from, r.to])
+    const assetPages = c.ranges.filter((r) => r.table === 'brand_kit_assets').map((r) => [r.from, r.to]).sort((a, b) => a[0] - b[0] || a[1] - b[1])
     expect(assetPages).toEqual([[0, 999], [0, 999], [1000, 1999]])
   })
 

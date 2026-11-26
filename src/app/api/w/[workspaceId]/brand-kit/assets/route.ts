@@ -170,7 +170,8 @@ async function readGalleryAssets(
   ].filter((row) => !ownIds.has(row.id))
   if (previews.length === 0) return own
   // Newest first, as the database orders them: by time, then id.
-  const rows = [...own.rows, ...previews].sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? '') || b.id.localeCompare(a.id))
+  const time = (row: AssetRow) => (row.created_at ? Date.parse(row.created_at) : 0)
+  const rows = [...own.rows, ...previews].sort((a, b) => time(b) - time(a) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
   return { rows: rows.slice(0, MAX_GALLERY_ASSETS), truncated: own.truncated || setPreviews.truncated || rows.length > MAX_GALLERY_ASSETS }
 }
 
