@@ -343,18 +343,20 @@ describe('switchBrandPhoto (ENG-2411)', () => {
   const ASSET = '44444444-4444-4444-8444-444444444444'
   const BRAND = { id: WS, name: 'Kettle & Co' }
   /** A workspace with one picture row (or none). Records every call; updates land unless told to fail. */
-  function photoClient(row: Record<string, unknown> | null, opts: { readError?: boolean; updateError?: boolean } = {}) {
+  function photoClient(row: Record<string, unknown> | null, opts: { readError?: boolean; updateError?: boolean; goneBeforeUpdate?: boolean; kit?: Record<string, unknown> } = {}) {
     const calls: unknown[][] = []
     const from = (table: string) => {
       const q: Record<string, unknown> = {}
-      for (const name of ['select', 'eq', 'is', 'update']) {
+      for (const name of ['select', 'eq', 'is', 'update', 'in']) {
         q[name] = (...args: unknown[]) => { calls.push([table, name, ...args]); return q }
       }
       q.maybeSingle = async () => {
-        if (table === 'brand_kits') return { data: null, error: null }
+        if (table === 'brand_kits') return { data: opts.kit ?? null, error: null }
         return opts.readError ? { data: null, error: { message: 'down' } } : { data: row, error: null }
       }
-      q.then = (resolve: (v: unknown) => void) => resolve(opts.updateError ? { data: null, error: { message: 'down' } } : { data: [{ id: ASSET }], error: null })
+      q.then = (resolve: (v: unknown) => void) => resolve(opts.updateError
+        ? { data: null, error: { message: 'down' } }
+        : { data: table === 'brand_kit_assets' && opts.goneBeforeUpdate ? [] : [{ id: ASSET }], error: null })
       return q
     }
     return { client: { from } as unknown as SupabaseClient, calls }
@@ -396,6 +398,14 @@ describe('switchBrandPhoto (ENG-2411)', () => {
     expect(already.calls.some(([, name]) => name === 'update')).toBe(false)
     expect(await switchBrandPhoto(photoClient(photo(), { readError: true }).client, BRAND, { assetId: ASSET, usable: false })).toMatchObject({ ok: false, isError: true })
     expect(await switchBrandPhoto(photoClient(photo(), { updateError: true }).client, BRAND, { assetId: ASSET, usable: false })).toMatchObject({ ok: false, isError: true })
+    // Gone between the read and the write: not a retry, and a role that named it stays dropped.
+    expect(await switchBrandPhoto(photoClient(photo(), { goneBeforeUpdate: true }).client, BRAND, { assetId: ASSET, usable: false })).toEqual({ ok: false, text: expect.stringContaining('not one of Kettle & Co\'s brand photos') })
+  })
+
+  it('names the style role a switched-off photo held, and says switching back on does not restore it', async () => {
+    const kit = { id: 'kit-1', updated_at: '2026-11-26T08:00:00Z', visual_identity: { style_reference_asset_ids: [ASSET], style_reference_assignments: [{ asset_id: ASSET, slide_class: 'cover' }] } }
+    const outcome = await switchBrandPhoto(photoClient(photo(), { kit }).client, BRAND, { assetId: ASSET, usable: false })
+    expect(outcome.text).toContain("It was the chosen style's Cover picture, so it no longer is")
   })
 
   it('runs on its own call, for the owner or staff only; without workspaceId it is refused', async () => {

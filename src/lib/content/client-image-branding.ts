@@ -6,7 +6,7 @@ import {
   type BrandColorOverrides,
   type BrandColorRole,
 } from '@/lib/brand/brand-color-overrides'
-import { loadOneOffOnlyAssetIds, loadStyleSetSourceRunIds } from '@/lib/brand/reference-sets'
+import { loadOneOffOnlyAssetIds } from '@/lib/brand/reference-sets'
 import { isStyleSetStoragePath } from '@/lib/content/carousel-style-reference-clean'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
 import type { VisualIdentity } from '@/lib/ingest/visual-identity'
@@ -46,6 +46,8 @@ export interface ClientImageBranding {
 
 /** Enough to steer style; more just slows Seedream (each ref adds fetch + conditioning time). */
 const MAX_REFERENCE_IMAGES = 4
+/** A brand kit read of one pasted post: a style set's example, never the brand's own pictures (ENG-2411). */
+const EXAMPLE_POST_SOURCE = 'instagram_post'
 const SIGNED_URL_TTL_SECONDS = 3600
 /**
  * ENG-772 — the newest pictures the scraped/uploaded fallback chooses from: PostgREST's own cap,
@@ -171,15 +173,7 @@ export async function loadClientImageBranding(
       // tie (its thumbnails run text, face and logo heavy), and the most recent read breaks the
       // rest. Within a source: cleanest first, then most recent. A source is a run's
       // (source_type, source_ref), as the gallery groups them.
-      //
-      // ENG-2411 — a read a style set was built from is an example, often another company's posts:
-      // never this brand's reference. When those reads cannot be found, nothing scraped is used.
-      const exampleRuns = await loadStyleSetSourceRunIds(serviceClient, clientWorkspaceId).catch((error: unknown) => {
-        console.warn('[client-image-branding] style set sources unread; scraped pictures are left out:', error instanceof Error ? error.message : error)
-        return null
-      })
-      const scraped = exampleRuns ? usable.filter((r) => !r.ingest_run_id || !exampleRuns.has(r.ingest_run_id)) : []
-      const runIds = Array.from(new Set(scraped.map((r) => r.ingest_run_id).filter((id): id is string => Boolean(id))))
+      const runIds = Array.from(new Set(usable.map((r) => r.ingest_run_id).filter((id): id is string => Boolean(id))))
       type Run = { id: string; source_type: string | null; source_ref: string | null; created_at: string | null }
       const runsById = new Map<string, Run>()
       if (runIds.length > 0) {
@@ -190,6 +184,9 @@ export async function loadClientImageBranding(
         for (const run of (runs ?? []) as Run[]) runsById.set(run.id, run)
       }
       const runOf = (r: Ref) => (r.ingest_run_id ? runsById.get(r.ingest_run_id) : undefined)
+      // ENG-2411 — a read of one pasted post exists to make a style set from it, often another
+      // company's (Proof & Crumb's came from three coffee shops): never this brand's reference.
+      const scraped = usable.filter((r) => runOf(r)?.source_type !== EXAMPLE_POST_SOURCE)
       const byRank = (a: { r: Ref; i: number }, b: { r: Ref; i: number }) => density(a.r) - density(b.r) || a.i - b.i
       const buckets = new Map<string, { latestRunAt: string; youtube: boolean; members: Array<{ r: Ref; i: number }> }>()
       scraped.forEach((r, i) => {

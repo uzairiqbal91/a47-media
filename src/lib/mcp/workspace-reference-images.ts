@@ -18,7 +18,7 @@ import { readPictureForActor, RehostError } from '@/lib/agent/read-image-url'
 import { httpLogoUrl } from '@/lib/brand/load-personal-brand'
 import { loadReferenceSets } from '@/lib/brand/reference-sets'
 import { isStyleSetStoragePath, STYLE_SET_STORAGE_LIKE } from '@/lib/content/carousel-style-reference-clean'
-import { dropStyleReferences, restoreVisualIdentity } from '@/lib/ingest/style-reference-roles'
+import { dropStyleReferences, restoreVisualIdentity, roleLabel } from '@/lib/ingest/style-reference-roles'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
 import { chatPhotoForRequest } from '@/lib/mcp/chat-photo'
 import { readOwnedLibraryPicture } from '@/lib/mcp/library-picture'
@@ -208,14 +208,21 @@ export async function switchBrandPhoto(
     .eq('id', row.id)
     .eq('client_workspace_id', workspace.id)
     .select('id')
-  if (updateError || !updated || (updated as unknown[]).length === 0) {
+  if (updateError) {
     await restoreVisualIdentity(service, dropped)
     return retry
   }
+  // Gone since the read: a style role that named it was dangling, so it stays dropped (as on the Brand screen).
+  if (!updated || (updated as unknown[]).length === 0) {
+    return { ok: false, text: `That is not one of ${workspace.name}'s brand photos. Use an assetId from referenceImages.brandPhotos. Nothing was changed.` }
+  }
+  if (input.usable) return { ok: true, text: `Switched on a brand photo of ${workspace.name}: image making can use it again.` }
+  const roles = Array.from(new Set((dropped?.droppedRoles ?? []).map((role) => roleLabel(role.slide_class))))
+  const roleLine = roles.length > 0
+    ? ` It was the chosen style's ${roles.join(' and ')} picture, so it no longer is; switching it back on does not put that back.`
+    : ''
   return {
     ok: true,
-    text: input.usable
-      ? `Switched on a brand photo of ${workspace.name}: image making can use it again.`
-      : `Switched off a brand photo of ${workspace.name}: image making no longer uses it. It is still saved; pass usable: true to switch it back on.`,
+    text: `Switched off a brand photo of ${workspace.name}: image making no longer uses it.${roleLine} It is still saved; pass usable: true to switch it back on.`,
   }
 }
