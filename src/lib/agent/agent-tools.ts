@@ -1236,6 +1236,12 @@ async function executeAgentToolInScope(
       })
       return finalizeToolFailure(registration, 'invalid_registered_output')
     }
+    // ENG-2358 — an MCP stills run keeps the registered result, `paths` included: the MCP route signs
+    // them into links and never shows a path (`stillsAnswer`). Chat's gallery also reads them before
+    // the contract (the inspection handler). The model only ever gets the safe result.
+    if (toolName === 'find_video_stills' && context?.stillsIdempotencyKey) {
+      return validatedResult.data as ToolExecutionResult
+    }
     return registration.renderSafeResult(validatedResult.data) as ToolExecutionResult
   } catch (error) {
     if (error instanceof ToolNotEnabledError) {

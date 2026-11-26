@@ -517,8 +517,8 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     })).max(5),
     note: z.string(),
   })),
-  // ENG-1936 — a count and the moments, never the stills' paths: the gallery shows them, the model
-  // has not seen them.
+  // ENG-1936 — the model gets a count and the moments, never the stills' paths: the gallery shows
+  // them, the model has not seen them.
   find_video_stills: outputSchema(z.object({
     stills: z.number().int().nonnegative(),
     requested: z.number().int().positive(),
@@ -527,6 +527,10 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     // ENG-1941 — the part a topic named, in seconds.
     part: z.object({ start: z.number().int().nonnegative(), end: z.number().int().nonnegative() }).optional(),
     note: z.string(),
+    // ENG-2358 — the stored stills, declared in THIS layer only: the safe twin below has no `paths`,
+    // so the model never reads them, while an MCP run keeps them to sign links (`agent-tools.ts`).
+    // Optional: a durable replay recorded before this line carries none.
+    paths: z.array(z.object({ path: z.string(), at: z.number().nonnegative() })).max(6).optional(),
   })),
   watch_video: outputSchema(z.object({
     transcript: z.string(),
