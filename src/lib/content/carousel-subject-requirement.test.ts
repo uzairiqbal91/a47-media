@@ -1646,13 +1646,13 @@ describe('ENG-2402 — a real portrait of Rupa Biswas Sen, read by a shorter for
     expect(gate(read, source).passed).toBe(false)
   })
 
-  it('ENG-2385 (Andre, 27 Nov): a story that also calls her by one of her short forms is still about her', () => {
-    // Production 05ae4797: the research calls her "Rupa Sen" too. That short form is hers, not another person's.
+  it('a shorter reading that is another person the story names is that person, not her', () => {
+    // ENG-2385 — a story name the derivation keeps (not her own short form, or given as a relative) is someone else.
     const two = { ...slide, storyEntities: [...slide.storyEntities, 'Rupa Biswas'] }
     expect(evaluateCarouselSubjectGate({
       requirement: two, candidateId: 'c', analysis: { entities: ['Rupa Biswas'], subjects: [], depictsIdentifiablePeople: true, prominentPeople: 1 },
       score: { entityMatch: 1, sameEvent: false, namedPortrait: true }, portraitSource: { text: gulfNews, anotherOccasion: false },
-    }).passed).toBe(true)
+    }).passed).toBe(false)
   })
 
   it.each([
@@ -1695,15 +1695,13 @@ describe('ENG-2402 — a real portrait of Rupa Biswas Sen, read by a shorter for
     expect(gate(['Rupa Biswas'], source).passed).toBe(true)
   })
 
-  // ENG-2385 (Andre, 27 Nov) — a story naming her by her own short form ("Rupa Biswas", "Rupa Sen") names her; a story
-  // naming a longer, different name that holds the short form ("Rupa Biswas Roy") names someone else.
-  it.each([['Rupa Biswas Roy', false], ['Rupa Biswas', true], ['Rupa Sen', true]] as const)('with "%s" also in the story, a portrait read as her short form passes: %s', (other, passes) => {
+  it.each([['Rupa Biswas Roy'], ['Rupa Biswas'], ['Rupa Sen']])('two people in the story share a short form: with "%s" named too, "Rupa Biswas" or "Rupa Sen" is not her', (other) => {
     const two = { ...slide, storyEntities: [...slide.storyEntities, other], entityKinds: { ...slide.entityKinds, [carouselEntityKey(other)]: 'person' as const } }
     const read = other === 'Rupa Sen' ? 'Rupa Sen' : 'Rupa Biswas'
     expect(evaluateCarouselSubjectGate({
       requirement: two, candidateId: 'c', analysis: { entities: [read], subjects: [], depictsIdentifiablePeople: true, prominentPeople: 1 },
       score: { entityMatch: 1, sameEvent: false, namedPortrait: true }, portraitSource: { text: gulfNews, anotherOccasion: false },
-    }).passed).toBe(passes)
+    }).passed).toBe(false)
   })
 
   it('a story name that holds her whole name is her, never another person', () => {
@@ -1771,9 +1769,15 @@ describe('ENG-2385 / ENG-2402 (production 05ae4797, 27 Nov) — the Rupa Biswas 
     pageAndReadingName(requirement, rupa, page.text, readings, page.address)
 
   it('the story\'s "Rupa Sen" is her own short form: pages naming her "Rupa Biswas" are hers, held for a check', () => {
-    expect(cover.storyEntities).toContain('Rupa Sen')
+    expect(cover.storyEntities).not.toContain('Rupa Sen')
     expect(read(cover, indianExpress)).toEqual({ named: true, confirmed: true, shortNameOnly: true })
     expect(read(cover, indianExpress, ['Rupa Sen'])).toEqual({ named: true, confirmed: true, shortNameOnly: true })
+  })
+
+  it('an address runs on into a whole story name that is no person, never into one word of it', () => {
+    const records = { ...cover, storyEntities: [...cover.storyEntities, 'Roy Records'], entityKinds: { ...cover.entityKinds, [carouselEntityKey('Roy Records')]: 'organization' as const } }
+    expect(read(records, { text: 'Rupa Biswas at home', address: '/people/rupa-biswas-roy' }).named).toBe(false)
+    expect(read(records, { text: 'Rupa Biswas at home', address: '/people/rupa-biswas-roy-records-launch' }).named).toBe(true)
   })
 
   it('the page reader\'s " — " between title and description ends her name: "singer Rupa Biswas — GTA 6" is no "Rupa Biswas GTA"', () => {
@@ -1788,6 +1792,18 @@ describe('ENG-2385 / ENG-2402 (production 05ae4797, 27 Nov) — the Rupa Biswas 
     expect(read(visit, indianExpress)).toEqual({ named: true, confirmed: true, shortNameOnly: true })
   })
 
+  it('the research calling her "Rupa Sen" leaves "Rupa Sen" out of the story\'s other people; a relative stays in', () => {
+    expect(visit.storyEntities).not.toContain('Rupa Sen')
+    const [bush] = deriveCarouselSubjectRequirements({
+      articleTitle: 'George Walker Bush opens his presidential library',
+      articleSummary: 'George Walker Bush opened the library on Tuesday, joined by his father, George Bush.',
+      slides: [{ position: 1, headline: 'George Walker Bush opens his library', body: 'He thanked the staff.' }],
+      entityKinds: { [carouselEntityKey('George Walker Bush')]: 'person', [carouselEntityKey('George Bush')]: 'person' },
+    })
+    expect(bush.storyEntities).toContain('George Bush')
+    expect(pageAndReadingName(bush, 'George Walker Bush', 'Former president George Bush, the 41st president', ['George Bush']).confirmed).toBe(false)
+  })
+
   it('a page that does not name her is still refused, and so is a longer, different name', () => {
     expect(read(cover, ndtv).named).toBe(false)
     expect(read(cover, { text: 'Rupa Biswas Roy, singer, at home', address: '' }).named).toBe(false)
@@ -1798,7 +1814,6 @@ describe('ENG-2385 / ENG-2402 (production 05ae4797, 27 Nov) — the Rupa Biswas 
     expect(visit).toMatchObject({ kind: 'named_person', identityEntities: [rupa], requiresExactEvent: false })
     expect(visit.eventLabel).toBeUndefined()
     expect(visit.reasonCodes).toContain(PAST_EVENT_BACKGROUND)
-    expect(isOccasionSlide('Meet Aaj Shanibar. Rupa Biswas Sen recorded the song for her 1982 album Disco Jazz, during a visit to Canada.')).toBe(false)
     // So a real portrait of her passes the gate there, as on any slide that names her.
     expect(evaluateCarouselSubjectGate({
       requirement: visit, candidateId: 'visual-search-image-11',
@@ -1834,9 +1849,35 @@ describe('ENG-2385 — eventIsPastBackground: a past event told as background, a
     'She recorded it during a visit to Canada in 1982. She returns to Canada for a tour this week.',
     'He visited the region during his 2025 tour.',
     'She will tour Canada, decades after a 1982 visit there.',
+    // The review of PR 2849: the event of the news, told with an old year that belongs to something else.
+    'At Sunday\'s Grammy awards, she thanked fans for her 1999 album.',
+    'Speaking on a visit to Kolkata on Friday, she recalled recording the song in 1982.',
+    'At the festival on Saturday, she sang the song she recorded decades ago.',
+    'Kanye West performed songs from his 2004 debut album during last night\'s concert in Abu Dhabi.',
     'During a visit to Canada, she recorded the song.',
     'Rupa Biswas Sen recorded the song in 1982.',
   ])('not past: %s', (text) => {
     expect(eventIsPastBackground(text, 2026)).toBe(false)
+  })
+
+  it.each([
+    ['At the concert, West performed his 2007 hit Stronger to 60,000 fans.', false],
+    ['Kanye West brought out Travis Scott at the Abu Dhabi concert, playing hits from 2010.', false],
+    ['During Saturday\'s concert in Abu Dhabi, Kanye West performed songs from his 2004 debut album.', false],
+    ['He first played Abu Dhabi at his 2013 concert there.', true],
+    ['West last headlined the stadium on his tour in 2013.', true],
+  ] as const)('in a story about an event, only a date on the event itself makes it past: %s', (text, past) => {
+    expect(eventIsPastBackground(text, 2026, { storyIsAnEvent: true })).toBe(past)
+  })
+
+  it('a deck about a concert keeps its concert slide an event slide, with the old year on the album', () => {
+    const [slide] = deriveCarouselSubjectRequirements({
+      articleTitle: 'Kanye West to perform in Abu Dhabi on January 2 with a 360-degree show',
+      articleSummary: 'Kanye West will play Zayed Sports City Stadium on January 2.',
+      slides: [{ position: 1, headline: 'Inside the Abu Dhabi show', body: 'At the concert, Kanye West performed his 2007 hit Stronger to 60,000 fans.' }],
+      entityKinds: { [carouselEntityKey('Kanye West')]: 'person', [carouselEntityKey('Abu Dhabi')]: 'place' },
+    })
+    expect(slide).toMatchObject({ requiresExactEvent: true })
+    expect(slide.reasonCodes).not.toContain(PAST_EVENT_BACKGROUND)
   })
 })

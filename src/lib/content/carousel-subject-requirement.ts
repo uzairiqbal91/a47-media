@@ -611,34 +611,43 @@ export function readableAddress(url: string | undefined): string {
   return decode(decode(parts))
 }
 
-/**
- * ENG-2402 — the words of the slide's own names (its people, places, works): an address may run on with them.
- * ENG-2385 (production 05ae4797) — and of the story's names the deck's classifier placed as no person (its song, its
- * venue, its firm): "/gta-6-rupa-biswas-aaj-shanibar-comeback" runs on into the song "Aaj Shanibar", which only the
- * cover slide names. An unplaced story word ("Bengali") may still be a family name.
- */
-function slideWordsOf(requirement: Partial<Pick<CarouselSubjectRequirement, 'protectedEntities' | 'identityEntities' | 'storyEntities' | 'entityKinds'>>): Set<string> {
-  const things = (requirement.storyEntities ?? []).filter((name) => {
-    const kind = classifiedKind(name, requirement.entityKinds)
-    return kind === 'place' || kind === 'organization' || kind === 'other'
-  })
-  return new Set([...(requirement.protectedEntities ?? []), ...(requirement.identityEntities ?? []), ...things]
+/** ENG-2402 — the words of the slide's own names (its people, places, works): an address may run on with them. */
+function slideWordsOf(requirement: Partial<Pick<CarouselSubjectRequirement, 'protectedEntities' | 'identityEntities'>>): Set<string> {
+  return new Set([...(requirement.protectedEntities ?? []), ...(requirement.identityEntities ?? [])]
     .flatMap((entity) => normalizeText(entity).split(/[^a-z0-9]+/).filter(Boolean)))
 }
 
 /**
- * ENG-2402 — does a photo's address (page or file, its query read too: "/_next/image?url=/uploads/rupa-biswas-roy.jpg")
- * run one of this name's short forms on into a word that is neither everyday nor one of the slide's own names? Every
- * mark between an address's words is a joint, so nothing after the form can be told from a family name.
+ * ENG-2385 (production 05ae4797) — the story's names the deck's classifier placed as no person (its song, its venue, its
+ * firm), word by word: an address may run on into one of them WHOLE ("/gta-6-rupa-biswas-aaj-shanibar-comeback", the
+ * song "Aaj Shanibar" only the cover slide names), never into one word of it ("rupa-biswas-roy" with "Roy Records").
  */
-function addressRunsOnPast(addresses: string | undefined, name: string, knownWords: ReadonlySet<string>): boolean {
+function storyThingNames(requirement: Partial<Pick<CarouselSubjectRequirement, 'storyEntities' | 'entityKinds'>>): string[][] {
+  return (requirement.storyEntities ?? [])
+    .filter((name) => {
+      const kind = classifiedKind(name, requirement.entityKinds)
+      return kind === 'place' || kind === 'organization' || kind === 'other'
+    })
+    .map((name) => normalizeText(name).split(/[^a-z0-9]+/).filter(Boolean))
+    .filter((words) => words.length > 0)
+}
+
+/**
+ * ENG-2402 — does a photo's address (page or file, its query read too: "/_next/image?url=/uploads/rupa-biswas-roy.jpg")
+ * run one of this name's short forms on into a word that is neither everyday nor one of the slide's own names, nor the
+ * start of a whole story name that is no person ({@link storyThingNames})? Every mark between an address's words is a
+ * joint, so nothing after the form can be told from a family name.
+ */
+function addressRunsOnPast(addresses: string | undefined, name: string, knownWords: ReadonlySet<string>, things: readonly string[][] = []): boolean {
   if (!addresses) return false
   const words = normalizeText(addresses).split(/[^a-z0-9]+/).filter(Boolean)
   return shortFormsOf(name).some((form) => {
     const wanted = writtenName(form)
     return words.some((_, at) => {
       if (!wanted.every((word, index) => words[at + index] === word)) return false
-      const next = words[at + wanted.length]
+      const from = at + wanted.length
+      const next = words[from]
+      if (things.some((thing) => thing.every((word, index) => words[from + index] === word))) return false
       return next !== undefined && /^[a-z]/.test(next) && !SLUG_EVERYDAY_WORDS.has(next) && !knownWords.has(next)
     })
   })
@@ -1056,8 +1065,8 @@ function detectEventLabel(text: string): string | undefined {
   })
 }
 
-/** Words that put an event now or later: it may be the news itself ("will perform", "is set for", "this week"). */
-const NOW_OR_LATER = /\b(?:will|today|tonight|tomorrow|upcoming|this\s+(?:week|weekend|month|year)|next\s+(?:week|weekend|month|year)|later\s+this|set\s+for|scheduled|is\s+set|are\s+set)\b/
+/** Words that put an event now, lately or later: it may be the news itself ("will perform", "is set for", "on Friday"). */
+const NOW_OR_LATER = /\b(?:will|today|tonight|tomorrow|yesterday|upcoming|this\s+(?:morning|afternoon|evening|week|weekend|month|year)|last\s+(?:night|week|weekend|month)|next\s+(?:week|weekend|month|year)|(?:later|earlier)\s+(?:this|today)|set\s+for|scheduled|is\s+set|are\s+set|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/
 /** A verb in the past: a regular "-ed" (five letters or more) or a common irregular one. */
 const PAST_TENSE = /\b(?:[a-z]{3,}ed|was|were|had|did|won|met|made|came|went|gave|took|saw|sang|wrote|began|became|left|held|led|told|said|got|found|brought|spent|grew|knew|flew|drove|fell)\b/
 /** Plainly long ago, without a year. */
@@ -1078,15 +1087,17 @@ const BACKGROUND_WORDS = new Set(['during', 'while', 'on', 'at', 'after', 'befor
  * for her 1982 album Disco Jazz, during a visit to Canada" (production 05ae4797: every photo of her refused for
  * `exact_event_not_confirmed`, as no photo of that visit can be found). Each sentence naming an event must:
  * - name it as the time of something else ("during a visit", "on a tour", "at the awards") or date it ("the award in
- *   1999", "her 1985 tour"), every time it names one;
+ *   1999", "her 1985 tour"), every time it names one. When the story itself is about an event (`storyIsAnEvent`: its
+ *   title or first summary sentence names one), only a date on the event counts: "At the concert, West performed his
+ *   2007 hit" is that concert;
  * - be told in the past, dated two years or more back ("1982", or "decades ago"), with no later year;
- * - and say nothing of now or later ("will", "is set for", "this week").
+ * - and say nothing of now, lately or later ("will", "is set for", "on Friday", "last night").
  * Such a slide is about the person, not the event: it asks for no photo of that event, and a photo of them from
  * another occasion is no wrong photo for it. ENG-2403 stays for a slide about an event happening now: "West's Abu Dhabi
  * concert is set for January 2, 2027", or "The game's launch brought her 1982 song to millions" (the launch is the news;
  * the year is the song's).
  */
-export function eventIsPastBackground(text: string, thisYear = new Date().getUTCFullYear()): boolean {
+export function eventIsPastBackground(text: string, thisYear = new Date().getUTCFullYear(), options: { storyIsAnEvent?: boolean } = {}): boolean {
   const sentences = text.split(/(?<=[.!?;])\s+|\n+/).map(normalizeText).map((sentence) => sentence.trim()).filter(Boolean)
   const eventful = sentences.filter((sentence) => detectEventLabel(sentence) !== undefined || OCCASION_SLIDE.test(sentence))
   const pastYear = (word: string | undefined) => word !== undefined && /^(?:19|20)\d{2}$/.test(word) && Number(word) <= thisYear - 2
@@ -1101,10 +1112,35 @@ export function eventIsPastBackground(text: string, thisYear = new Date().getUTC
     return mentions.length > 0 && mentions.every(({ at, length }) => {
       const before = words.slice(Math.max(0, at - 4), at)
       const after = words.slice(at + length, at + length + 4)
-      return before.some((word) => BACKGROUND_WORDS.has(word))
-        || before.slice(-2).some(pastYear)
-        || after.some((word, index) => (word === 'in' || word === 'of') && pastYear(after[index + 1]))
+      const dated = before.slice(-2).some(pastYear) || after.some((word, index) => (word === 'in' || word === 'of') && pastYear(after[index + 1]))
+      // A story about an event ("Kanye West to perform in Abu Dhabi") tells of it "at the concert" too: there only a date
+      // on the event itself makes it a past one ("his 2013 concert there").
+      return dated || (!options.storyIsAnEvent && before.some((word) => BACKGROUND_WORDS.has(word)))
     })
+  })
+}
+
+/** Words for a relative: a name next to one ("his father, George Bush", "son of …") is that relative's. */
+const RELATIVE_WORDS = 'father|mother|son|daughter|brother|sister|wife|husband|widow|widower|uncle|aunt|grandfather|grandmother|grandson|granddaughter|niece|nephew|cousin|dad|mom|mum|parent|child'
+
+/**
+ * ENG-2385 (production 05ae4797) — the story's names, less those that are one of this slide's people's own short forms
+ * ({@link shortFormsOf}): the research calling her "Rupa Sen" too made "Rupa Sen" another person sharing her short form,
+ * and every page naming her "Rupa Biswas" was refused. A short form the research gives as a relative ("his father,
+ * George Bush" for George Walker Bush) stays another person. A longer name ("Rupa Biswas
+ * Roy") is never a short form, so it always stays.
+ */
+function withoutOwnShortForms(storyEntities: string[], people: readonly string[], research: string): string[] {
+  const forms = people.flatMap((person) => shortFormsOf(person))
+  if (forms.length === 0) return storyEntities
+  return storyEntities.filter((name) => {
+    const form = forms.find((candidate) => writtenName(candidate).join(' ') === writtenName(name).join(' '))
+    if (!form) return true
+    const written = writtenName(form).map(escapeRegex).join('\\s+')
+    // The name AS the relative: "his father, George Bush", "George Bush, his father". Never "son of …" or "…'s son": there the
+    // name is the one whose relative it is, the person themself as often as not.
+    const relative = new RegExp(`\\b(?:${RELATIVE_WORDS})\\b[\\s,]*(?:(?!of\\b)[\\p{L}.'’-]+\\s+){0,3}?${written}\\b|\\b${written}\\s*,\\s*(?:(?:his|her|their|the)\\s+)?(?:late\\s+)?(?:${RELATIVE_WORDS})\\b`, 'iu')
+    return relative.test(research)
   })
 }
 
@@ -1174,6 +1210,10 @@ export function deriveCarouselSubjectRequirements(params: CarouselSubjectInput &
     ...proseTexts,
     ...params.slides.flatMap((slide) => [slide.headline, slide.body ?? '']),
   ].filter(Boolean).map(normalizeText)
+
+  // ENG-2385 — the story is about an event when its title or its summary's first sentence names one.
+  const lede = (params.articleSummary ?? '').split(/(?<=[.!?])\s+/)[0] ?? ''
+  const storyIsAnEvent = [params.articleTitle, lede].some((value) => detectEventLabel(value) !== undefined || OCCASION_SLIDE.test(normalizeText(value)))
 
   return params.slides.map((slide) => {
     const copy = [slide.headline, slide.body ?? ''].filter(Boolean).join('. ')
@@ -1248,7 +1288,7 @@ export function deriveCarouselSubjectRequirements(params: CarouselSubjectInput &
     // Event nouns are taken from THIS slide's copy only. Falling back to the article title stamped
     // "keynote" / "ceremony" / "march" onto every generic later slide and refused venue photos.
     // ENG-2385 — a visit, tour or award told only as past background asks for no photo of it.
-    const pastEvent = detectEventLabel(copy) !== undefined && eventIsPastBackground(copy)
+    const pastEvent = detectEventLabel(copy) !== undefined && eventIsPastBackground(copy, undefined, { storyIsAnEvent })
     if (pastEvent) reasonCodes.push(PAST_EVENT_BACKGROUND)
     const eventLabel = pastEvent ? undefined : detectEventLabel(copy)
     const hasPerson = identityEntities.length > 0
@@ -1275,7 +1315,8 @@ export function deriveCarouselSubjectRequirements(params: CarouselSubjectInput &
       ...(wordsPersonNames.length > 0 ? { wordsPersonNames } : {}),
       ...(Object.keys(matchNames).length > 0 ? { matchNames } : {}),
       ...(params.entityKinds ? { entityKinds: { ...pieceKinds, ...params.entityKinds } } : {}),
-      storyEntities,
+      // ENG-2385 — the story calling this slide's person by a short form of their name names them, not someone else.
+      storyEntities: withoutOwnShortForms(storyEntities, identityEntities, researchTexts.join('\n')),
       requiresExactEvent,
       eventLabel,
       reasonCodes,
@@ -1375,7 +1416,7 @@ export function pageAndReadingName(requirement: Pick<CarouselSubjectRequirement,
   // The page's words alone say whether the whole name is there; the addresses only ever refuse a short form.
   const byShortForm = pageText !== undefined
     && sourceNamesThisPerson(pageText, person, known)
-    && !addressRunsOnPast(addresses, person, known)
+    && !addressRunsOnPast(addresses, person, known, storyThingNames(requirement))
     && !shortFormsOf(person).some((form) => others.some((other) => isAnotherPersonsName(other, [person], form)))
   const asBefore = (reading: string) => alignsWithAny(onPage, reading) || (exactly && isExactlyThisName(person, reading))
   const byForm = (reading: string) => byShortForm && isThisNameOrItsShortForm(person, reading) && !others.some((other) => isAnotherPersonsName(other, [person], reading))
@@ -1410,14 +1451,12 @@ function onlyAJunior(pageText: string | undefined, name: string): boolean {
  * ENG-2402 — is this reading another of the story's people rather than one of `people`: that name itself, one of its
  * short forms, or words that stand in a row inside it ("Rupa Biswas" in "Rupa Biswas Roy", "Kim Jong" in "Kim Jong Il")?
  * A story name that holds the person's whole name ("Rupa Biswas Sen's Disco Jazz") is them, not someone else.
- * ENG-2385 (production 05ae4797) — so is a story name that is one of the person's own short forms: the research calling
- * her "Rupa Sen" too made "Rupa Sen" another person, and every page naming her "Rupa Biswas" was refused.
+ * ENG-2385 — a story name that is the person's own short form is left out of the story's names first ({@link ownShortFormsInStory}).
  */
 function isAnotherPersonsName(other: string, people: string[], reading: string): boolean {
   if (people.includes(other)) return false
   const theirs = writtenName(other).join(' ')
   if (people.some((person) => ` ${theirs} `.includes(` ${writtenName(person).join(' ')} `))) return false
-  if (people.some((person) => shortFormsOf(person).some((form) => writtenName(form).join(' ') === theirs))) return false
   const seen = writtenName(reading).join(' ')
   if (!seen.includes(' ')) return false
   return isThisNameOrItsShortForm(other, reading) || ` ${theirs} `.includes(` ${seen} `)
@@ -1469,11 +1508,11 @@ export function sourceIsAnotherOccasion(source: string | undefined, slideText: s
 const OCCASION_SLIDE = /\b(?:concerts?|gigs?|(?:the|his|her|their|its|this|that|a|an)\s+(?:(?!to\b|will\b|can\b|could\b|may\b|must\b)[a-z0-9-]+\s+){0,3}?show|performances?|premieres?|galas?|tours?|festivals?|awards?|grammys?|oscars?|emmys?|baftas?|ceremon(?:y|ies)|world\s+cup|olympics?|olympic\s+games|summits?|state\s+visits?|official\s+visits?|(?:a|his|her|their|the)\s+visit|inaugurations?|weddings?|funerals?|grand\s+prix|tournaments?|keynotes?)\b/i
 
 /**
- * ENG-2403 — is this slide (its words) about one event, for {@link sourceNamesAnotherOccasion}'s check? ENG-2385 — not
- * when that event is past background ({@link eventIsPastBackground}).
+ * ENG-2403 — is this slide (its words) about one event, for {@link sourceNamesAnotherOccasion}'s check? The matcher leaves
+ * out a slide whose events are past background (ENG-2385, {@link PAST_EVENT_BACKGROUND}).
  */
 export function isOccasionSlide(slideText: string): boolean {
-  return OCCASION_SLIDE.test(normalizeText(slideText)) && !eventIsPastBackground(slideText)
+  return OCCASION_SLIDE.test(normalizeText(slideText))
 }
 
 /** The capitalised word that ends a named event: "Tribeca Film Festival", "BET Awards", "Met Gala", "Yeezus Tour". */
