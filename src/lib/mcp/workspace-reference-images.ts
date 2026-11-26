@@ -9,13 +9,16 @@
  * Adding takes exactly one picture: a link, a number from the person's library list (`pick_reference`),
  * or a photo dropped in the chat (`save_chat_photo`'s token). Library pictures must be the caller's own
  * and are read server-side. Every picture must be a PNG, JPEG, WebP or GIF of at most 10 MB. No remove
- * here, and choosing a style set is separate (Andre, 18 Nov).
+ * here, and choosing a style set is separate (Andre, 18 Nov). A listed photo can be switched off and
+ * back on (ENG-2411).
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { sniffRasterImage } from '@/lib/agent/chat-attachments'
 import { readPictureForActor, RehostError } from '@/lib/agent/read-image-url'
 import { httpLogoUrl } from '@/lib/brand/load-personal-brand'
 import { loadReferenceSets } from '@/lib/brand/reference-sets'
+import { isStyleSetStoragePath, STYLE_SET_STORAGE_LIKE } from '@/lib/content/carousel-style-reference-clean'
+import { dropStyleReferences, restoreVisualIdentity } from '@/lib/ingest/style-reference-roles'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
 import { chatPhotoForRequest } from '@/lib/mcp/chat-photo'
 import { readOwnedLibraryPicture } from '@/lib/mcp/library-picture'
@@ -124,6 +127,8 @@ export async function readWorkspaceReferenceImages(
       .eq('kind', 'image')
       .is('ingest_run_id', null)
       .is('brand_kit_reference_set_items', null)
+      // ENG-2411 — a style round's painted slides are its previews, never brand photos.
+      .not('storage_path', 'like', STYLE_SET_STORAGE_LIKE)
       .order('created_at', { ascending: false })
       .limit(MAX_LISTED_BRAND_PHOTOS),
     service
@@ -156,5 +161,61 @@ export async function readWorkspaceReferenceImages(
     fromWebsiteOrSocial: scraped.count ?? 0,
     chosenStyleSet: null,
     styleSets: sets.map((set) => ({ id: set.id, name: set.name, slides: set.items.length, chosen: false })),
+  }
+}
+
+export type SwitchBrandPhotoInput = { assetId: string; usable: boolean }
+
+/**
+ * ENG-2411 — switch one brand photo off (image making stops using it) or back on, as the Brand
+ * screen's switch does. Only a photo `readWorkspaceReferenceImages` lists: never a style set's slide,
+ * a website or social picture, or a painted preview. Switching off also drops it from any style
+ * role first, on the same path the Brand screen uses. Nothing is deleted.
+ */
+export async function switchBrandPhoto(
+  service: SupabaseClient,
+  workspace: { id: string; name: string },
+  input: SwitchBrandPhotoInput,
+): Promise<{ ok: boolean; text: string; isError?: boolean }> {
+  const retry = { ok: false, isError: true, text: `${workspace.name}'s brand photo could not be changed just now. Try again. Nothing was changed.` }
+  const { data, error } = await service
+    .from('brand_kit_assets')
+    .select('id, storage_path, is_usable, brand_kit_reference_set_items!left(asset_id)')
+    .eq('client_workspace_id', workspace.id)
+    .eq('id', input.assetId)
+    .eq('kind', 'image')
+    .is('ingest_run_id', null)
+    .is('brand_kit_reference_set_items', null)
+    .maybeSingle()
+  if (error) return retry
+  const row = data as { id: string; storage_path: string | null; is_usable: boolean | null } | null
+  if (!row || isStyleSetStoragePath(row.storage_path)) {
+    return { ok: false, text: `That is not one of ${workspace.name}'s brand photos. Use an assetId from referenceImages.brandPhotos. Nothing was changed.` }
+  }
+  const state = input.usable ? 'on' : 'off'
+  if ((row.is_usable !== false) === input.usable) {
+    return { ok: true, text: `That brand photo of ${workspace.name} is already switched ${state}. Nothing was changed.` }
+  }
+  let dropped: Awaited<ReturnType<typeof dropStyleReferences>> = null
+  try {
+    if (!input.usable) dropped = await dropStyleReferences(service, workspace.id, [row.id])
+  } catch {
+    return retry
+  }
+  const { data: updated, error: updateError } = await service
+    .from('brand_kit_assets')
+    .update({ is_usable: input.usable })
+    .eq('id', row.id)
+    .eq('client_workspace_id', workspace.id)
+    .select('id')
+  if (updateError || !updated || (updated as unknown[]).length === 0) {
+    await restoreVisualIdentity(service, dropped)
+    return retry
+  }
+  return {
+    ok: true,
+    text: input.usable
+      ? `Switched on a brand photo of ${workspace.name}: image making can use it again.`
+      : `Switched off a brand photo of ${workspace.name}: image making no longer uses it. It is still saved; pass usable: true to switch it back on.`,
   }
 }

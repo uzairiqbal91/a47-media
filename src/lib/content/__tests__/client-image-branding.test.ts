@@ -12,10 +12,15 @@ import { describe, it, expect, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 // ENG-1893 — which pictures are only in a look copied in chat. Empty unless a test says otherwise.
-const { loadOneOffOnlyAssetIds } = vi.hoisted(() => ({ loadOneOffOnlyAssetIds: vi.fn(async () => new Set<string>()) }))
+// ENG-2411 — which reads a style set was built from. None unless a test says otherwise.
+const { loadOneOffOnlyAssetIds, loadStyleSetSourceRunIds } = vi.hoisted(() => ({
+  loadOneOffOnlyAssetIds: vi.fn(async () => new Set<string>()),
+  loadStyleSetSourceRunIds: vi.fn(async () => new Set<string>()),
+}))
 vi.mock('@/lib/brand/reference-sets', async (orig) => ({
   ...(await orig<typeof import('@/lib/brand/reference-sets')>()),
   loadOneOffOnlyAssetIds,
+  loadStyleSetSourceRunIds,
 }))
 import { loadClientImageBranding } from '../client-image-branding'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
@@ -530,5 +535,36 @@ describe('ENG-1893 — slides copied for a one-off look never become the brand\'
     const { client } = makeClient({ visualIdentity: VI, assets: [copied, own] })
     const branding = await loadClientImageBranding(WS, client)
     expect(branding.referenceImageUrls).toEqual([`signed:${BRAND_KIT_BUCKET}:${WS}/kit-1/own.jpg`])
+  })
+})
+
+describe('ENG-2411 — a style round\'s painted slides and a style set\'s example reads are never the brand\'s references', () => {
+  const painted = (letter: string, n: number) => uploadedAsset(`${WS}/kit-1/style-sets/72ba9cba-8631-489c-8eb3-afd8846e4ff7/${letter}/v1/${n}.png`, 0)
+  const scraped = (run: string, n: number): AssetRow => ({ storage_path: `${WS}/${run}/${n}.jpg`, ingest_run_id: run, is_usable: true, text_density: 0.1 })
+  const runs = [
+    { id: 'own-site', source_type: 'website', source_ref: 'kettle.example', created_at: '2026-11-19T08:00:00Z' },
+    { id: 'coffee-shop', source_type: 'instagram', source_ref: 'origincoffee.bar', created_at: '2026-11-26T08:00:00Z' },
+  ]
+
+  it('painted slides do not count as uploads: the real product photo is the reference', async () => {
+    const { client } = makeClient({ visualIdentity: VI, assets: [painted('A', 0), painted('B', 1), painted('C', 2), uploadedAsset(`${WS}/kit-1/can.jpg`, 0.2)] })
+    const branding = await loadClientImageBranding(WS, client)
+    expect(branding.referenceImageUrls).toEqual([`signed:${BRAND_KIT_BUCKET}:${WS}/kit-1/can.jpg`])
+    expect(branding.refTier).toBe('uploaded')
+  })
+
+  it('with only painted slides and website reads, the brand\'s own read is used and the example read is not', async () => {
+    loadStyleSetSourceRunIds.mockResolvedValueOnce(new Set(['coffee-shop']))
+    const { client } = makeClient({ visualIdentity: VI, runs, assets: [painted('A', 0), scraped('coffee-shop', 0), scraped('coffee-shop', 1), scraped('own-site', 0)] })
+    const branding = await loadClientImageBranding(WS, client)
+    expect(branding.referenceImageUrls).toEqual([`signed:${BRAND_KIT_BUCKET}:${WS}/own-site/0.jpg`])
+    expect(branding.refTier).toBe('scraped')
+  })
+
+  it('when the example reads cannot be found, nothing scraped is used', async () => {
+    loadStyleSetSourceRunIds.mockRejectedValueOnce(new Error('offline'))
+    const { client } = makeClient({ visualIdentity: VI, runs, assets: [scraped('coffee-shop', 0), scraped('own-site', 0)] })
+    const branding = await loadClientImageBranding(WS, client)
+    expect(branding.referenceImageUrls).toEqual([])
   })
 })

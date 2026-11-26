@@ -53,9 +53,11 @@ import {
   readReferencePicture,
   readWorkspaceReferenceImages,
   referenceSourceOf,
+  switchBrandPhoto,
   type AddReferenceImageInput,
   type ReferencePicture,
   type ReferencePictureDeps,
+  type SwitchBrandPhotoInput,
 } from '@/lib/mcp/workspace-reference-images'
 import { MAX_USABLE_TEXT_DENSITY } from '@/lib/ingest/score-brand-asset'
 import { readWorkspaceNarrator, setWorkspaceNarrator, type NarratorChoice } from '@/lib/brand/workspace-narrator'
@@ -92,6 +94,8 @@ export type WorkspaceBrandInput = {
   logoUrl?: string
   /** ENG-2173: one brand photo, from exactly one of these. */
   addReferenceImage?: AddReferenceImageInput
+  /** ENG-2411: switch one listed brand photo off or back on. Owner or staff, on its own call. */
+  switchBrandPhoto?: SwitchBrandPhotoInput
   /** ENG-2187: "house", a stock voice slug, or a cloned voice id, from the read's narrator choices. */
   narrator?: string
   /** ENG-2187: "house", a ready-made look id, or a saved look id, from the read's reelLook choices. */
@@ -133,6 +137,7 @@ export type WorkspaceBrandDeps = {
   readReferences?: typeof readWorkspaceReferenceImages
   referencePicture?: ReferencePictureDeps
   saveReference?: typeof saveWorkspaceReferenceImage
+  switchPhoto?: typeof switchBrandPhoto
   readNarrator?: typeof readWorkspaceNarrator
   saveNarrator?: typeof setWorkspaceNarrator
   readReel?: typeof readReelLook
@@ -167,6 +172,7 @@ async function saveBrandAdMusic(service: SupabaseClient, brandKitId: string, lin
 }
 const VIDEOS_APART = 'Move videos in their own call, apart from any other change. Nothing was changed.'
 const IMAGES_APART = 'Move pictures in their own call, apart from any other change and from moving videos. Nothing was changed.'
+const PHOTO_SWITCH_APART = 'Switch a brand photo on or off in its own call, apart from any other change. Nothing was changed.'
 export const NOTHING_TO_CHANGE = 'Nothing to change: every colour, font, logo, photo, narrator, reel look, carousel style and ad music given was empty. Nothing was changed.'
 const STYLE_UNKNOWN = 'That is not one of this brand\'s carousel style sets. Call my_brand with only workspaceId to see referenceImages.styleSets, then pass an id. A video or reel look is set with reelLook. New sets are made on the Brand screen. Nothing was changed.'
 const STYLE_TWO_NAMES = 'Two of this brand\'s style sets have that name. Pass the id from referenceImages.styleSets instead. Nothing was changed.'
@@ -377,7 +383,7 @@ async function readText(
     ...(reelLook ? { reelLook } : {}),
     adMusic: { current: adMusic, note: AD_MUSIC_NOTE },
     rules,
-    howToChange: 'Colours, fonts and logo: call my_brand again with workspaceId and colors, fonts (heading, body, accent) or logoUrl. A brand photo: addReferenceImage with one of url, referenceChoice (a number from pick_reference) or photoToken (from save_chat_photo). The narrator: narrator with a stock slug, a cloned voice id, or "house". The reel look: reelLook with an id from reelLook.choices, or "house". The carousel style: carouselStyle with an id from referenceImages.styleSets. Ad music: adMusic with a few words, or "none". The whole voice guide, and a waiting draft\'s: pass includeVoiceGuide. The rules\' text: pass includeRules. Voice: call set_up_brand_voice with workspaceId.',
+    howToChange: 'Colours, fonts and logo: call my_brand again with workspaceId and colors, fonts (heading, body, accent) or logoUrl. A brand photo: addReferenceImage with one of url, referenceChoice (a number from pick_reference) or photoToken (from save_chat_photo); switchBrandPhoto with its assetId and usable switches one off or back on. The narrator: narrator with a stock slug, a cloned voice id, or "house". The reel look: reelLook with an id from reelLook.choices, or "house". The carousel style: carouselStyle with an id from referenceImages.styleSets. Ad music: adMusic with a few words, or "none". The whole voice guide, and a waiting draft\'s: pass includeVoiceGuide. The rules\' text: pass includeRules. Voice: call set_up_brand_voice with workspaceId.',
   })
 }
 
@@ -553,7 +559,9 @@ export async function runWorkspaceBrand(
   if (videosAsked && (lookEdits || rulesAsked)) return { ok: false, text: VIDEOS_APART }
   const imagesAsked = input.fileImages !== undefined
   if (imagesAsked && (lookEdits || rulesAsked || videosAsked)) return { ok: false, text: IMAGES_APART }
-  if (!lookEdits && !rulesAsked && !videosAsked && !imagesAsked) {
+  const photoSwitchAsked = input.switchBrandPhoto !== undefined
+  if (photoSwitchAsked && (lookEdits || rulesAsked || videosAsked || imagesAsked)) return { ok: false, text: PHOTO_SWITCH_APART }
+  if (!lookEdits && !rulesAsked && !videosAsked && !imagesAsked && !photoSwitchAsked) {
     if (asked) return { ok: true, text: NOTHING_TO_CHANGE }
     const text = await readText(service, userId, workspace, input.includeVoiceGuide === true, deps, input.includeRules === true)
     return text ? { ok: true, text } : { ok: false, isError: true, text: 'The brand could not be read just now. Try again.' }
@@ -568,6 +576,7 @@ export async function runWorkspaceBrand(
   if (rulesAsked) return runRulesActions(service, userId, workspace, input, deps.rules)
   if (videosAsked) return (deps.fileVideos ?? fileVideosUnderBrand)(service, { userId, workspace, ids: input.fileVideos ?? [] })
   if (imagesAsked) return (deps.fileImages ?? fileImagesUnderBrand)(service, { userId, workspace, ids: input.fileImages ?? [] })
+  if (photoSwitchAsked) return (deps.switchPhoto ?? switchBrandPhoto)(service, workspace, input.switchBrandPhoto!)
 
   // Everything is checked, and the logo read, before anything is written.
   const colors: BrandColorOverrides = {}

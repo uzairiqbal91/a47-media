@@ -555,6 +555,22 @@ export async function loadOneOffOnlyAssetIds(client: SupabaseClient, workspaceId
   return new Set(((assets.data ?? []) as Array<{ id: string }>).map((row) => row.id).filter((id) => !kept.has(id)))
 }
 
+/**
+ * ENG-2411 — the website or social reads a style set was built from. Such a read is an example,
+ * often another company's posts (Proof & Crumb's sets came from three coffee shops), so its
+ * pictures never become the brand's fallback references. The chosen set reaches the painter by its
+ * own path, with its pictures blurred.
+ */
+export async function loadStyleSetSourceRunIds(client: SupabaseClient, workspaceId: string): Promise<Set<string>> {
+  const { data, error } = await client
+    .from('brand_kit_reference_sets')
+    .select('ingest_run_id')
+    .eq('client_workspace_id', workspaceId)
+    .not('ingest_run_id', 'is', null)
+  if (error) throw new Error(`reference sets: could not read where the sets came from: ${error.message}`)
+  return new Set(((data ?? []) as Array<{ ingest_run_id: string | null }>).map((row) => row.ingest_run_id).filter((id): id is string => Boolean(id)))
+}
+
 /** The slides of a set that were off by the grader's hand and came back on by joining it (ENG-788). */
 export function restoredAssetIdsOf(set: Pick<ReferenceSet, 'items'>): string[] {
   return set.items.filter((item) => item.restoredFromGrader).map((item) => item.assetId)

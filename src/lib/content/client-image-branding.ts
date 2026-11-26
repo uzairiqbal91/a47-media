@@ -6,7 +6,8 @@ import {
   type BrandColorOverrides,
   type BrandColorRole,
 } from '@/lib/brand/brand-color-overrides'
-import { loadOneOffOnlyAssetIds } from '@/lib/brand/reference-sets'
+import { loadOneOffOnlyAssetIds, loadStyleSetSourceRunIds } from '@/lib/brand/reference-sets'
+import { isStyleSetStoragePath } from '@/lib/content/carousel-style-reference-clean'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
 import type { VisualIdentity } from '@/lib/ingest/visual-identity'
 import type { OwnStorageReference } from '@/lib/workspace/workspace-references'
@@ -131,7 +132,9 @@ export async function loadClientImageBranding(
       copiedOnly = null
     }
     const notCopied = (r: Ref) => (copiedOnly ? !copiedOnly.has(r.id) : !(r.ingest_run_id == null && r.source_url))
-    const rawRows = ((rows ?? []) as Array<Ref & { storage_path: string | null }>).filter(notCopied)
+    // ENG-2411 — a style round's painted slides are its previews: with no run they would count as UPLOADS.
+    const rawRows = ((rows ?? []) as Array<Ref & { storage_path: string | null }>)
+      .filter((r) => notCopied(r) && !isStyleSetStoragePath(r.storage_path))
     const usable = rawRows.filter(isUsable)
     const excludedForText = rawRows.length - usable.length
 
@@ -168,7 +171,15 @@ export async function loadClientImageBranding(
       // tie (its thumbnails run text, face and logo heavy), and the most recent read breaks the
       // rest. Within a source: cleanest first, then most recent. A source is a run's
       // (source_type, source_ref), as the gallery groups them.
-      const runIds = Array.from(new Set(usable.map((r) => r.ingest_run_id).filter((id): id is string => Boolean(id))))
+      //
+      // ENG-2411 — a read a style set was built from is an example, often another company's posts:
+      // never this brand's reference. When those reads cannot be found, nothing scraped is used.
+      const exampleRuns = await loadStyleSetSourceRunIds(serviceClient, clientWorkspaceId).catch((error: unknown) => {
+        console.warn('[client-image-branding] style set sources unread; scraped pictures are left out:', error instanceof Error ? error.message : error)
+        return null
+      })
+      const scraped = exampleRuns ? usable.filter((r) => !r.ingest_run_id || !exampleRuns.has(r.ingest_run_id)) : []
+      const runIds = Array.from(new Set(scraped.map((r) => r.ingest_run_id).filter((id): id is string => Boolean(id))))
       type Run = { id: string; source_type: string | null; source_ref: string | null; created_at: string | null }
       const runsById = new Map<string, Run>()
       if (runIds.length > 0) {
@@ -181,7 +192,7 @@ export async function loadClientImageBranding(
       const runOf = (r: Ref) => (r.ingest_run_id ? runsById.get(r.ingest_run_id) : undefined)
       const byRank = (a: { r: Ref; i: number }, b: { r: Ref; i: number }) => density(a.r) - density(b.r) || a.i - b.i
       const buckets = new Map<string, { latestRunAt: string; youtube: boolean; members: Array<{ r: Ref; i: number }> }>()
-      usable.forEach((r, i) => {
+      scraped.forEach((r, i) => {
         const run = runOf(r)
         const key = run?.source_ref ? `${run.source_type}:${run.source_ref}` : `run:${r.ingest_run_id}`
         const bucket = buckets.get(key) ?? { latestRunAt: '', youtube: run?.source_type === 'youtube', members: [] }
