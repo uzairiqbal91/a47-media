@@ -479,6 +479,34 @@ const BEFORE_NAME = new Set([...HONORIFIC_TOKENS, ...RUN_TITLE_TOKENS, ...PERSON
 
 const NAME_SUFFIXES = new Set(['jr', 'junior', 'sr', 'senior', 'ii', 'iii', 'iv', 'vi', 'vii'])
 
+/** Words a name never ends on: a reading that stops there has lost its family ("Mattar Al"). */
+const DANGLING_NAME_WORDS = new Set(['al', 'el', 'de', 'da', 'di', 'del', 'della', 'van', 'von', 'der', 'den', 'le', 'la', 'du', 'dos', 'das'])
+
+/**
+ * ENG-2402 — the slide's name less one middle or family name: "Rupa Biswas" and "Rupa Sen" for "Rupa Biswas Sen"
+ * (staging render 9b0e5f32 refused all five portraits of her, read as "Rupa Biswas"). Never without the first name, two
+ * words gone, an initial ("George Bush" is not "George W Bush"), a "Jr", a form that ends on "Al", or any form of a
+ * "bin" name, whose every word is a father.
+ */
+function shortFormsOf(name: string): string[] {
+  const written = name.trim().split(/\s+/).filter(Boolean)
+  const words = written.slice(Math.max(0, written.findIndex((word) => !HONORIFIC_TOKENS.has(normalizeText(word).replace(/[^a-z]/g, '')))))
+  const wanted = words.map((word) => writtenName(word))
+  // One written word each ("Al-Tayer" is two): anything else keeps the whole name.
+  if (wanted.length < 3 || wanted.some((parts) => parts.length !== 1 || PATRONYMIC_PARTICLES.has(parts[0]))) return []
+  return words.flatMap((_, gone) => {
+    const word = wanted[gone][0]
+    const left = words.filter((__, index) => index !== gone)
+    return gone === 0 || word.length < 2 || NAME_SUFFIXES.has(word) || DANGLING_NAME_WORDS.has(writtenName(left[left.length - 1])[0]) ? [] : [left.join(' ')]
+  })
+}
+
+/** ENG-2402 — a portrait's reading: the slide's name word for word ({@link isExactlyThisName}), or one of its {@link shortFormsOf}. */
+function isThisNameOrItsShortForm(name: string, reading: string): boolean {
+  const seen = writtenName(reading).join(' ')
+  return isExactlyThisName(name, reading) || shortFormsOf(name).some((form) => writtenName(form).join(' ') === seen)
+}
+
 /**
  * ENG-2385 — does a portrait's own source (its page's words, its file and page addresses) name exactly this person? The
  * name must stand there as the slide writes it, and nowhere with other fathers or another number of them: the Emir's
@@ -494,6 +522,14 @@ function sourceNamesExactly(source: string | undefined, name: string): boolean {
   if (spots.length === 0 || spots.some((next) => PATRONYMIC_PARTICLES.has(next) || NAME_SUFFIXES.has(next))) return false
   const own = fatherChainsIn(wanted, wanted[0])[0] ?? ''
   return fatherChainsIn(words, wanted[0]).every((chain) => chain === own)
+}
+
+/**
+ * ENG-2402 — a portrait's source names this person: by the whole name ({@link sourceNamesExactly}), or by one of its
+ * {@link shortFormsOf} under the same rules (not "son of", not followed by a "Jr" or a "bin").
+ */
+function sourceNamesThisPerson(source: string | undefined, name: string): boolean {
+  return sourceNamesExactly(source, name) || shortFormsOf(name).some((form) => sourceNamesExactly(source, form))
 }
 
 /** True when every token of `name` appears in `text` (a photo page's caption / alt / description). */
@@ -1153,25 +1189,30 @@ const alignsWithAny = (names: string[], reading: string) => names.some((name) =>
  * ENG-2385 — the photo's page names this slide's person, and the reading is them by the same name (the photo desk's
  * right-person rule). `named`: the page names them at all.
  */
-export function pageAndReadingName(requirement: Pick<CarouselSubjectRequirement, 'matchNames'>, person: string, pageText: string | undefined, readings: string[]): { named: boolean; confirmed: boolean } {
+export function pageAndReadingName(requirement: Pick<CarouselSubjectRequirement, 'matchNames'>, person: string, pageText: string | undefined, readings: string[], portrait = false): { named: boolean; confirmed: boolean } {
   const onPage = namesMatched(requirement, person).filter((name) => textNamesPerson(pageText, name))
   const exactly = chainOf(person) !== undefined && sourceNamesExactly(pageText, person)
+  // ENG-2402 — a portrait the gate passed by a short form of the name (`portrait`) is held to the gate's own rule.
+  const asPortrait = portrait && sourceNamesThisPerson(pageText, person)
   return {
-    named: onPage.length > 0 || exactly,
+    named: onPage.length > 0 || exactly || asPortrait,
     confirmed: readings.some((reading) => !cannotBePerson(person, reading)
-      && (alignsWithAny(onPage, reading) || (exactly && isExactlyThisName(person, reading)))),
+      && (alignsWithAny(onPage, reading) || (exactly && isExactlyThisName(person, reading)) || (asPortrait && isThisNameOrItsShortForm(person, reading)))),
   }
 }
 
 /**
  * ENG-2385 — nothing read off a portrait may be anyone else's name: each reading is the slide's person, word for word,
  * or a place, an organisation or a thing the deck's classifier placed, or place and institution words alone. Every
- * other reading could name someone ("DRAKE", "MESSI 10", another script): no portrait.
+ * other reading could name someone ("DRAKE", "MESSI 10", another script): no portrait. ENG-2402 — the person's name
+ * less one middle or family name is them too ({@link isThisNameOrItsShortForm}), unless it is another name the story
+ * gives (`others`).
  */
-function readsAsThatPersonOnly(entities: string[], people: string[], kinds: CarouselEntityKinds | undefined): boolean {
+function readsAsThatPersonOnly(entities: string[], people: string[], kinds: CarouselEntityKinds | undefined, others: readonly string[] = []): boolean {
   let named = false
   for (const entity of entities.map((value) => value.trim()).filter(Boolean)) {
-    if (people.some((person) => isExactlyThisName(person, entity))) { named = true; continue }
+    const someoneElse = others.some((other) => !people.includes(other) && isExactlyThisName(other, entity))
+    if (!someoneElse && people.some((person) => isThisNameOrItsShortForm(person, entity))) { named = true; continue }
     const kind = kinds?.[carouselEntityKey(entity)]
     if (kind === 'place' || kind === 'organization' || kind === 'other') continue
     const words = phraseWords(entity)
@@ -1315,8 +1356,8 @@ export function evaluateCarouselSubjectGate(input: {
         && input.score.namedPortrait === true
         && input.analysis.prominentPeople === 1
         && input.portraitSource?.anotherOccasion === false
-        && protectedPeople.some((person) => readsAsThatPersonOnly(input.analysis!.entities, [person], requirement.entityKinds)
-          && sourceNamesExactly(input.portraitSource?.text, person))
+        && protectedPeople.some((person) => readsAsThatPersonOnly(input.analysis!.entities, [person], requirement.entityKinds, [...protectedPeople, ...(requirement.storyEntities ?? [])])
+          && sourceNamesThisPerson(input.portraitSource?.text, person))
       return portrait ? settle(true, NAMED_PERSON_PORTRAIT) : settle(false, 'exact_event_not_confirmed')
     }
     reasonCodes.push('exact_event_confirmed')
