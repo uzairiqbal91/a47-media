@@ -2918,7 +2918,7 @@ export async function loadHtmlCarouselContext(
           // ENG-2421 — the product on every picture slide, drawn by the painter: a painted deck not asked for real photos.
           fillScenes: options.prewarmPainterReferences !== undefined && !deckPhotoAsk,
           // A repaint sees only some slides: its scenes take the photo the deck closes on, when it has one.
-          ...(storedMeaning?.closingProduct?.assetId ? { deckPhotoAssetId: storedMeaning.closingProduct.assetId } : {}),
+          ...(options.repaintOnly && storedMeaning?.closingProduct?.assetId ? { deckPhotoAssetId: storedMeaning.closingProduct.assetId } : {}),
           ...(options.deadlineAt === undefined ? {} : { deadlineAt: options.deadlineAt }),
           attribution: runCostAttribution(runId, run as { client_workspace_id?: string | null; metadata?: unknown } | null),
         })
@@ -3716,8 +3716,8 @@ export async function loadHtmlCarouselContext(
   // operator's own photo and a slide showing a real person always win. The photo ITSELF (a photo window, a real-photo
   // deck, the layered page) is placed on one slide of the deck at most, and only where it is big enough; a painted
   // slide paints the product from it. A slide about the brand's own product that takes none is guarded: a found photo
-  // ENG-2421 — on a painted deck the photo is never placed itself: every product slide is painted from it (see placesPhotoItself).
   // on it that shows another company's product is left off. Every other slide is as it was.
+  // ENG-2421 — on a painted deck the photo is never placed itself: every product slide is painted from it (see placesPhotoItself).
   const brandProduct = await brandProductPromise
   const brandProductAssets = new Map<number, ReturnType<typeof brandProductAsset>>()
   const droppedFoundPhotos = new Map<number, string>()
@@ -3753,6 +3753,8 @@ export async function loadHtmlCarouselContext(
     const paintedInstead: Array<{ position: number; why: string }> = []
     /** ENG-2418 — slides left without the photo for its placement alone: a picture made for them is drawn from it. */
     const drawFrom = new Map<number, { url: string; note: string }>()
+    /** ENG-2421 — scene slides: a fallback picture for them is drawn from the photo too, recorded on their own. */
+    const sceneSlides: number[] = []
     // One encoding per saved photo, however many slides draw from it.
     const photoUrls = new Map<string, string>()
     const photoUrlOf = (photo: BrandProductPhoto) => photoUrls.get(photo.ref) ?? photoUrls.set(photo.ref, `data:image/png;base64,${photo.png.toString('base64')}`).get(photo.ref)!
@@ -3776,7 +3778,10 @@ export async function loadHtmlCarouselContext(
       if (use === 'photo') placedPhotos.add(entry.photo.ref)
       if (problem) paintedInstead.push({ position, why: problem })
       // ENG-2421 — a scene slide that falls back to the template or a rescue picture is drawn from the photo, in its scene.
-      if (entry.slide.scene) drawFrom.set(position, { url: photoUrlOf(entry.photo), note: brandProductDrawNote(entry.slide) })
+      if (entry.slide.scene) {
+        drawFrom.set(position, { url: photoUrlOf(entry.photo), note: brandProductDrawNote(entry.slide) })
+        sceneSlides.push(position)
+      }
       brandProductAssets.set(position, brandProductAsset(entry, use))
       realAssetsByPosition.delete(position)
       assignmentByPosition.delete(position)
@@ -3814,7 +3819,10 @@ export async function loadHtmlCarouselContext(
         slides: [...brandProductAssets].map(([position, placed]) => ({ position, ...placed.asset.brandProduct })),
         ...(notUsed.length > 0 ? { not_used: notUsed } : {}),
         ...(paintedInstead.length > 0 ? { painted_from_photo: paintedInstead } : {}),
-        ...(drawFrom.size > 0 ? { drawn_from_photo: [...drawFrom.keys()].sort((a, b) => a - b) } : {}),
+        ...([...drawFrom.keys()].some((position) => !sceneSlides.includes(position))
+        ? { drawn_from_photo: [...drawFrom.keys()].filter((position) => !sceneSlides.includes(position)).sort((a, b) => a - b) }
+        : {}),
+      ...(sceneSlides.length > 0 ? { product_scenes: sceneSlides } : {}),
         ...(brandProduct.plan.ownOther.size > 0 ? { other_product_of_brand: [...brandProduct.plan.ownOther].map(([position, why]) => ({ position, why })) } : {}),
         found_photos: check.status,
         ...(check.error ? { found_photos_error: check.error } : {}),

@@ -2629,10 +2629,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       const slide = routed[index]
       // ENG-2330 — a closing product slide shows its product.
       if (slide.endCard && !brandProductOf(slide.asset)) return { slide, codes: [] }
-      const real = approvedPhotoBytes(slide)
-      if (real) return { bytes: real, protect: await photoTextOf(real, slide.asset), slide, codes: [] }
       // ENG-2421 — a scene slide never pastes the saved photo: its picture is drawn from it, in its own scene, below.
-      const own = slide.resolvedImageUrl && !brandProductOf(slide.asset)?.scene ? await pictureBytes(slide.resolvedImageUrl) : undefined
+      const scene = brandProductOf(slide.asset)?.scene === true
+      const real = scene ? null : approvedPhotoBytes(slide)
+      if (real) return { bytes: real, protect: await photoTextOf(real, slide.asset), slide, codes: [] }
+      const own = slide.resolvedImageUrl && !scene ? await pictureBytes(slide.resolvedImageUrl) : undefined
       if (own) return { bytes: own, slide, codes: [] }
       // "No illustrations" with no real photo: text only, as asked (ENG-856); never a stand-in picture.
       if (paintsNoPictureByRequest(slide.asset.reasonCodes)) return { slide, codes: [] }

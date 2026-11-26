@@ -420,6 +420,10 @@ describe('ENG-2326 — another company\'s product is never used as the brand\'s'
     ai.mockClear()
     await rescueSlidePicture({ slide, total: 5, articleTitle: 'x', brandProductNote: 'NOTE', deps: { stock: vi.fn(), ai } as never })
     expect(ai.mock.calls[0]![0]).not.toHaveProperty('contentReferenceUrls')
+    // ENG-2421 review — a slide drawn from the product photo never takes a stock photo, even with no deck note.
+    const stock = vi.fn().mockResolvedValue({ resolvedImageUrl: 'data:image/png;base64,ST', asset: {} })
+    await rescueSlidePicture({ slide, total: 5, articleTitle: 'x', productPhoto: { url: 'data:image/png;base64,CAN', note: 'DRAW' }, deps: { stock, ai } as never })
+    expect(stock).not.toHaveBeenCalled()
   })
 })
 
@@ -601,9 +605,10 @@ describe('ENG-2326 review 1 — the product AND its version must match', () => {
   it('several versions at once never take a photo of one', async () => {
     const result = await plan({ answers: { own: [1], photo: { version: 'carry-loop cap' } }, slides: [{ position: 1, headline: 'PICK YOUR LID', body: 'Three lids fit the same mouth' }] })
     expect(result.bySlide.size).toBe(0)
-    for (const said of ['Three flavours', 'pick your lid', 'two new blends', 'All sizes']) expect(saysSeveralVersions(said), said).toBe(true)
-    // ENG-2421 — colours are not versions that keep the product off: it is drawn in its photo's colour.
-    for (const said of ['Steeped for 24 hours', 'One thumb opens it', 'Keep your bottle close', 'Which colours?']) expect(saysSeveralVersions(said), said).toBe(false)
+    for (const said of ['Three flavours', 'Which colours?', 'pick your lid', 'two new blends', 'All sizes']) expect(saysSeveralVersions(said), said).toBe(true)
+    for (const said of ['Steeped for 24 hours', 'One thumb opens it', 'Keep your bottle close']) expect(saysSeveralVersions(said), said).toBe(false)
+    // ENG-2421 — when the painter draws the product, colours are not versions that keep it off.
+    expect(saysSeveralVersions('Which colours?', { coloursDrawn: true })).toBe(false)
   })
 
   it('a can with no flavour printed, which the brief says always looks like this, may stand for its blends (Kettle & Co)', async () => {
@@ -710,11 +715,12 @@ describe('ENG-2326 review 5 and 6 — the photo itself: real pixels, once, and o
     expect(context.input.slides.map((slide) => Boolean(slide.asset.brandProduct))).toEqual([true, false, false, false, false])
     expect(context.brandProduct!.record).toMatchObject({ not_used: [2, 3, 4, 5].map((position) => ({ position, why: 'the photo is on another slide' })) })
     // ENG-2418 — a picture made for those slides is drawn from the saved photo, never a generic product.
-    expect([...context.brandProduct!.drawFrom!.keys()]).toEqual([2, 3, 4, 5])
+    expect([...context.brandProduct!.drawFrom!.keys()].sort()).toEqual([2, 3, 4, 5])
     expect(context.brandProduct!.drawFrom!.get(2)).toMatchObject({ url: expect.stringMatching(/^data:image\/png;base64,/), note: expect.stringContaining('orange Kettle & Co cold brew can') })
     // One encoding of the photo, shared by every slide that draws from it.
     expect(context.brandProduct!.drawFrom!.get(2)!.url).toBe(context.brandProduct!.drawFrom!.get(5)!.url)
     expect(context.brandProduct!.record).toMatchObject({ drawn_from_photo: [2, 3, 4, 5] })
+    expect(context.brandProduct!.record).not.toHaveProperty('product_scenes')
     const redo = (await realDeck([{ id: 'can' }], [`brand-kit-assets/${WORKSPACE}/kit/can.png`]))!
     expect(redo.input.slides.some((slide) => slide.asset.brandProduct)).toBe(false)
   })
@@ -925,13 +931,16 @@ describe('ENG-2421 — a colour never keeps the product off a slide', () => {
   ]
   const photo = { number: 1, version: 'dark green', flavour: '', always: false }
   it('a slide that names no colour, a colour no photo shows, or several colours, still takes the saved photo', () => {
-    expect(versionConflict({ said: 'Hand wash your Trail Bottle.', names: [], range, photo })).toBeNull()
-    expect(versionConflict({ said: 'Now in sand.', names: ['sand'], range, photo })).toBeNull()
-    expect(versionConflict({ said: 'Available in four colours.', names: [], range, photo })).toBeNull()
+    for (const said of ['Hand wash your Trail Bottle.', 'Now in sand.', 'Available in four colours.']) {
+      expect(versionConflict({ said, names: said.includes('sand') ? ['sand'] : [], range, photo, coloursDrawn: true }), said).toBeNull()
+    }
+    // A deck that places the photo itself keeps the colour checks: the photo's colour is the one shown.
+    expect(versionConflict({ said: 'Now in sand.', names: ['sand'], range, photo })).toContain('sand')
+    expect(versionConflict({ said: 'Hand wash your Trail Bottle.', names: [], range, photo })).toContain('colour')
   })
   it('review — a colour another saved photo shows is that photo\'s', () => {
     const withSand = [range[0], { name: 'sand', kind: 'colour' as const, photos: [2] }]
-    expect(versionConflict({ said: 'Now in sand.', names: ['sand'], range: withSand, photo })).toContain('sand')
+    expect(versionConflict({ said: 'Now in sand.', names: ['sand'], range: withSand, photo, coloursDrawn: true })).toContain('sand')
   })
   it('a flavour or size the photo does not show still does', () => {
     expect(versionConflict({ said: 'Try the tuna one', names: ['tuna'], range: [{ name: 'tuna', kind: 'flavour', photos: [] }], photo })).toContain('tuna')
@@ -967,7 +976,6 @@ describe('ENG-2421 review — scenes are extra: they never change how the rest o
   })
 
   it('a scene that names a colour another saved photo shows takes that photo', async () => {
-    answer(reply(), () => ({ finishReason: 'stop', content: JSON.stringify({ slides: [{ position: 2, missing: [] }] }) }))
     answer(reply({ names: ['sand'] }), () => ({ finishReason: 'stop', content: JSON.stringify({ slides: [{ position: 2, missing: [] }] }) }))
     const result = await run([slides[0], { position: 2, headline: 'Now in sand: rinse it after the hike' }])
     expect(result.bySlide.get(2)?.slide).toMatchObject({ assetId: 'sand', scene: true })
