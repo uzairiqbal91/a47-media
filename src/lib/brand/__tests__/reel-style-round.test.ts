@@ -126,6 +126,7 @@ function fakeDb(tables: Record<string, Row[]>) {
       is: (col: string, v: unknown) => { filters.push((r) => (get(r, col) ?? null) === v); return q },
       not: (col: string, _op: string, v: unknown) => { filters.push((r) => (get(r, col) ?? null) !== v); return q },
       gte: (col: string, v: string) => { filters.push((r) => String(get(r, col)) >= v); return q },
+      lt: (col: string, v: string) => { filters.push((r) => get(r, col) != null && String(get(r, col)) < v); return q },
       order: (col: string, opts?: { ascending?: boolean }) => { order = { col, asc: opts?.ascending !== false }; return q },
       limit: (n: number) => { limit = n; return q },
       maybeSingle: async () => { const r = run(); return { data: (r.data as Row[] | null)?.[0] ?? null, error: r.error } },

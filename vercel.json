@@ -108,6 +108,10 @@
       "schedule": "17 4 * * *"
     },
     {
+      "path": "/api/cron/style-round-cleanup",
+      "schedule": "43 5 * * *"
+    },
+    {
       "path": "/api/cron/content-exports-cleanup",
       "schedule": "37 4 * * *"
     },
