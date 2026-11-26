@@ -179,19 +179,31 @@ const HEADLINE_MIN_CONTRAST = 3
 const BODY_MIN_CONTRAST = 4.5
 
 /**
- * ENG-2398 — would no colour let the body read where it lies (so it takes a panel)? Read as the body's own branch reads
- * it, before the headline is laid.
+ * The body's colour on what lies under it, worked out once, before the headline is laid: ENG-2398's headline reads it
+ * (does the body take a panel?) and the body is drawn in it.
  */
-async function bodyWantsPanel(params: ComposeSatoriSlideParams, sampled: (box: CarouselNormalizedBox) => Promise<string[]>): Promise<boolean> {
+async function bodyColorFor(params: ComposeSatoriSlideParams, sampled: (box: CarouselNormalizedBox) => Promise<string[]>) {
   const slot = slotForText(params.bodySlot, readsRtl(params.slide.body ?? '', params.slide))
-  const requested = slot.colorSemantics?.baseColor ?? slot.typography?.color ?? params.theme.foreground
+  const requestedColor = slot.colorSemantics?.baseColor ?? slot.typography?.color ?? params.theme.foreground
   const resolved = resolveReadableTextColor({
-    preferred: requested,
+    preferred: requestedColor,
     backgrounds: await sampled(params.safeArea?.slots.body.box ?? slot.box),
     fallbacks: [params.theme.foreground, params.archetype.colors?.foreground ?? '', params.theme.accent],
     minimumContrast: BODY_MIN_CONTRAST,
   })
-  return resolved.contrast < BODY_MIN_CONTRAST
+  return { slot, requestedColor, resolved }
+}
+
+/**
+ * ENG-2398 (staging ec2c2fdf: the headline's letters end at 626, the body's start at 616) — how far the body must move
+ * down so its letters clear the headline's by {@link TEXT_BLOCK_GAP_PX}, when the two stand in one column and their
+ * letters overlap. 0 when they do not overlap, or when the moved body would leave the safe area (`roomBottom`): the
+ * headline is then set smaller, as before (`headlineClearOfCrossings`).
+ */
+export function bodyShiftClearOfHeadline(headline: PaintedTextBlock, body: PaintedTextBlock, roomBottom: number): number {
+  if (!textBlocksOverlap(headline, body) || body.top <= headline.top) return 0
+  const shift = headline.bottom + TEXT_BLOCK_GAP_PX - body.top
+  return body.bottom + shift <= roomBottom ? shift : 0
 }
 
 function legibilityPanelFor(params: {
@@ -1152,6 +1164,11 @@ export interface ComposeSatoriSlideParams {
    * is checked like body text. Absent: today's behaviour for every other renderer.
    */
   strictLegibility?: boolean
+  /**
+   * ENG-2398 — the plain cover: slide 1 drawn in the plain layout because its painted cover was refused. Only here does a
+   * headline over a photo take a panel when the body does.
+   */
+  plainCover?: true
 }
 
 export type SatoriTextItemSlot = 'headline' | 'eyebrow' | 'body' | 'secondary_body'
@@ -1351,7 +1368,10 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
   // ENG-2398 (staging ec2c2fdf, 26 Nov) — over a photo, a headline gets the treatment the text under it gets: when no
   // colour lets the body read on the photo (it takes a panel), the headline takes one too, so a dark headline is never
   // left on a busy photo beside light text on a panel.
-  const headlinePanelled = Boolean(params.background && bodyFit && (await bodyWantsPanel(params, sampledUnder)))
+  // Only on the plain cover (a painted cover replaced by the plain layout), as the ticket asks: every other slide over a
+  // photo is drawn as before.
+  const bodyColor = bodyFit ? await bodyColorFor(params, sampledUnder) : null
+  const headlinePanelled = Boolean(params.plainCover && params.background && bodyColor && bodyColor.resolved.contrast < BODY_MIN_CONTRAST)
   if (headlineFit) {
     const headlineRtl = readsRtl(params.slide.headline ?? '', params.slide)
     const slot = slotForText(params.headlineSlot, headlineRtl)
@@ -1519,21 +1539,26 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
     }
   }
 
-  if (bodyFit) {
+  if (bodyFit && bodyColor) {
     const bodyRtl = readsRtl(params.slide.body ?? '', params.slide)
-    const slot = slotForText(params.bodySlot, bodyRtl)
-    const resolved = params.safeArea?.slots.body
-    const { box, weight, lineHeight, bodyScale, layout } = bodyFit
-    const requestedColor = slot.colorSemantics?.baseColor ?? slot.typography?.color ?? theme.foreground
-    const sampledBackgrounds = await sampledUnder(resolved?.box ?? slot.box)
-    let resolvedColor = resolveReadableTextColor({
-      preferred: requestedColor,
-      backgrounds: sampledBackgrounds,
-      fallbacks: [theme.foreground, archetype.colors?.foreground ?? '', theme.accent],
-      minimumContrast: BODY_MIN_CONTRAST,
-    })
-    const bodyExtent = paintedExtent({ box, lines: layout.lines.length, sizePx: layout.sizePx, lineHeight, verticalAlign: slot.verticalAlign })
-    blocks.push(inkBlock('body', bodyExtent, box, layout.lines, layout.sizePx, weight, slot.align, bodyScale))
+    const { slot, requestedColor } = bodyColor
+    const { weight, lineHeight, bodyScale, layout } = bodyFit
+    let resolvedColor = bodyColor.resolved
+    let box = bodyFit.box
+    const extentOf = (at: typeof box) => paintedExtent({ box: at, lines: layout.lines.length, sizePx: layout.sizePx, lineHeight, verticalAlign: slot.verticalAlign })
+    let bodyExtent = extentOf(box)
+    let bodyInk = inkBlock('body', bodyExtent, box, layout.lines, layout.sizePx, weight, slot.align, bodyScale)
+    // ENG-2398 — on the plain cover, letters that run into the headline's move down clear of them, before any panel is
+    // drawn. Other slides are laid as before.
+    const headlineInk = params.plainCover ? blocks.find((block) => block.slot === 'headline') : undefined
+    const roomBottom = params.safeArea ? Math.round((params.safeArea.safeArea.y + params.safeArea.safeArea.height) * height) : height
+    const shift = headlineInk ? bodyShiftClearOfHeadline(headlineInk, bodyInk, roomBottom) : 0
+    if (shift > 0) {
+      box = { ...box, y: box.y + shift }
+      bodyExtent = extentOf(box)
+      bodyInk = inkBlock('body', bodyExtent, box, layout.lines, layout.sizePx, weight, slot.align, bodyScale)
+    }
+    blocks.push(bodyInk)
     const bodyPanel = legibilityPanelFor({
       slot: 'body', contrast: resolvedColor.contrast, minimum: BODY_MIN_CONTRAST,
       box: bodyExtent,

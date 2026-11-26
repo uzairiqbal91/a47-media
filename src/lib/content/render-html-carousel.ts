@@ -5034,6 +5034,8 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
       ...(background ? { photoFit: { protect: pictureProtect ?? [], ...(wholeProductPhoto ? { whole: true as const } : {}) } } : {}),
       ...(tintScrims ? { underCopyGradient: { scrims: tintScrims } } : {}),
       ...(params.strictLegibility ? { strictLegibility: true } : {}),
+      // ENG-2398 — this is the plain cover: its headline over a photo is treated like its body.
+      ...(slide.position === 1 ? { plainCover: true as const } : {}),
     }
     // The clean background is painted with exactly these treatments (`composeCleanBackground`).
     return { composeParams: built, drawnSlots: slots, keptTypeFloor: floor, textBackdropPainted: legibilityTreatmentsFor(built).length > 0 }
