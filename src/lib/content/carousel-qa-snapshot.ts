@@ -31,6 +31,8 @@ const ADVERSE_ASSET_REASON_CODES = new Set([
   'source_video_frame_unconfirmed',
   // ENG-2385 — a portrait of the person on a slide that mentions an event: held the same way.
   'named_person_portrait',
+  // ENG-2402 — a photo whose page names the person only by a short form of their name: held the same way.
+  'person_named_by_short_name',
   // ENG-720 — the generated picture drew a figure on a named-person slide and was refused; or the
   // check that would have caught one did not run, so the picture shipped unchecked.
   'generated_figure_refused',

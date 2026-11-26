@@ -321,6 +321,8 @@ export interface ResolvedSourceImage {
   kept?: true
   /** ENG-2385 — and it is a portrait on an event slide (`named_person_portrait`): still held for a person's check. */
   keptPortrait?: true
+  /** ENG-2402 — and its page named the person only by a short form of their name: still held for a person's check. */
+  keptShortName?: true
 }
 
 /**
