@@ -267,6 +267,32 @@ export const AD_SHOTS_MAX = 40
  */
 export const SHOT_CLAIM = /\d|%|\$|£|€|\bstars?\b|\breview|\brated\b|\bratings?\b|\bclinically\b|\bproven\b|\bguarantee|#1|\bbest\b|\bpercent|\bdoctor|\bdermatologist/i
 
+/** ENG-2380: step numbering ("1.", "2)", "Step 3", "1/4") counts steps; it says nothing about the product. */
+const SHOT_STEP_NUMBER = /^\s*\d{1,2}[.)](?=\s|$)|\bstep\s+\d{1,2}\b|\b\d{1,2}\s*\/\s*\d{1,2}\b/gi
+const NUMBER = /\d+(?:[.,]\d+)?/g
+
+/**
+ * ENG-2380: the word in one shot field that states a fact not from the brief, or null. Shots get their
+ * own allow-list on top of `SHOT_CLAIM` (the recipe's list is unchanged): step numbering, and a number
+ * that the brief or the pasted product page text also states ("45°" when the brand's steps say 45 degrees).
+ */
+export function shotClaimWord(text: string, sourceNumbers: ReadonlySet<string>): string | null {
+  const rest = text
+    .replace(SHOT_STEP_NUMBER, ' ')
+    .replace(NUMBER, (number) => (sourceNumbers.has(number) ? ' ' : number))
+  const match = SHOT_CLAIM.exec(rest)
+  if (!match) return null
+  // The whole word around the match, so the error names "72", not "7".
+  const start = rest.slice(0, match.index).search(/\S*$/)
+  const end = match.index + rest.slice(match.index).search(/\s|$/)
+  return rest.slice(start, end).replace(/^[("'“‘]+|[.,;:!?)"'”’]+$/g, '') || match[0]
+}
+
+/** ENG-2380: every number the brief's own text states, for `shotClaimWord`. */
+export function sourceNumbers(texts: readonly (string | undefined)[]): Set<string> {
+  return new Set(texts.flatMap((text) => text?.match(NUMBER) ?? []))
+}
+
 /**
  * One measured shot of the competitor ad (ENG-1944). Times are the source ad's own; plan_ad fits
  * them to the plan's length. `action`, `camera` and `onScreen` take the same placeholders as a beat.
@@ -325,8 +351,16 @@ export type AdBrief = {
    * shot, and `labelText` is not used. Unset or `pack` keeps the pack lines.
    */
   packaging?: AdPackaging
-  /** The competitor ad's measured shots. Used for the timeline when they keep plan_ad's rules. Not used for a Reel. */
+  /**
+   * The competitor ad's measured shots. They are the timeline; a shot list that breaks plan_ad's rules is
+   * refused with the reason (ENG-2380), never swapped for the template's beats. Not used for a Reel.
+   */
   shots?: AdShot[]
+  /**
+   * ENG-2380: the brief's or product page's own words, pasted as given (the brand's steps, sizes, times).
+   * A number in a shot's text is allowed when this or another brief field states it.
+   */
+  sourceText?: string
   /**
    * ENG-2302: an automation's own shots, in order, a few words each. They replace the template's shots in
    * the timeline (ad and Reel), spread over its windows; the windows, captions and Reel directions stay.
@@ -1190,12 +1224,12 @@ type FittedShot = AdShot & { n: number }
 
 /**
  * Fits the measured shots to the plan's length and checks plan_ad's rules on the result. Returns the
- * fitted shots, or why they cannot be used (then the template's beats are used instead).
+ * fitted shots, or why they cannot be used (then nothing is planned, ENG-2380).
  */
 function fitShots(
   shots: readonly AdShot[],
   durationSec: number,
-  shows: { product: (shot: AdShot) => boolean; result: (shot: AdShot) => boolean; caption: (shot: AdShot) => string; claim: (shot: AdShot) => boolean },
+  shows: { product: (shot: AdShot) => boolean; result: (shot: AdShot) => boolean; caption: (shot: AdShot) => string; claim: (shot: AdShot) => string | null },
 ): { ok: true; shots: FittedShot[] } | { ok: false; why: string } {
   if (shots.length === 0) return { ok: false, why: 'the shot list is empty' }
   if (shots.length > AD_SHOTS_MAX) return { ok: false, why: `${shots.length} shots is more than ${AD_SHOTS_MAX}` }
@@ -1221,9 +1255,11 @@ function fitShots(
   }
   if (!shows.caption(fitted[0])) return { ok: false, why: 'the first shot has no on-screen text, so the hook has no caption' }
   if (!shows.product(fitted[fitted.length - 1])) return { ok: false, why: 'the last shot does not show the product' }
-  const claim = fitted.find((shot) => shows.claim(shot))
-  if (claim) {
-    return { ok: false, why: `shot ${claim.n} states a number, price, rating or proof word that is not from the brief` }
+  for (const shot of fitted) {
+    const word = shows.claim(shot)
+    if (word) {
+      return { ok: false, why: `shot ${shot.n} says "${word}", a number, price, rating or proof word that is not from the brief or sourceText` }
+    }
   }
   return { ok: true, shots: fitted }
 }
@@ -1621,30 +1657,37 @@ function draftAdPlan(brief: AdBrief): AdPlanResult {
   // (product, hook, offer, claim, cta, problem) are taken out before the claim check.
   const briefWords = Object.values(values).filter(Boolean).map((word) => word.toLowerCase()).sort((a, b) => b.length - a.length)
   const withoutBriefWords = (text: string) => briefWords.reduce((rest, word) => rest.split(word).join(' '), text.toLowerCase())
+  const briefNumbers = sourceNumbers([brief.product, brief.problem, brief.hook, brief.offer, brief.cta, brief.claim, brief.labelText, brief.sourceText])
   const planShots = (shots: readonly AdShot[]) =>
     fitShots(shots, durationSec, {
       product: (shot) => shot.image === 'product' || /\{product\}/.test(shot.action) || fill(shot.action, values).toLowerCase().includes(product.toLowerCase()),
       result: (shot) => /\bresult\b/i.test(shot.action),
       // Only asked of the first shot: the hook caption, as the beats below will show it.
       caption: (shot) => fill(briefCaption(shot.onScreen, 'hook', values, problemGiven), values),
-      // "Step 2" in a how-to counts steps; it says nothing about the product.
+      // Step numbering, and a number the brief or sourceText states, are allowed (ENG-2380).
       // The offer and the claim may arrive only through {offer} and {claim}. Typing them out is a claim.
       // Camera is part of the Seedance prompt, so it is checked too.
       claim: (shot) => {
-        const raw = `${shot.camera} ${shot.action} ${shot.onScreen ?? ''}`
-        const typedOut = (key: 'offer' | 'claim') => {
+        const fields = [shot.camera, shot.action, shot.onScreen ?? '']
+        for (const key of ['offer', 'claim'] as const) {
           const value = values[key]
-          if (!value) return false
-          return raw.replaceAll(`{${key}}`, ' ').toLowerCase().includes(value.toLowerCase())
+          const typed = value && fields.some((field) => field.replaceAll(`{${key}}`, ' ').toLowerCase().includes(value.toLowerCase()))
+          if (typed) return value
         }
-        if (typedOut('offer') || typedOut('claim')) return true
-        return SHOT_CLAIM.test(withoutBriefWords(fill(raw, values)).replace(/\bstep \d+\b/g, ' '))
+        for (const field of fields) {
+          const word = shotClaimWord(withoutBriefWords(fill(field, values)), briefNumbers)
+          if (word) return word
+        }
+        return null
       },
     })
   // ENG-2284: a narrowed cast swaps the shots it may not show, the template's and a competitor ad's alike.
   const allowed = castShotSwapper(narrowed, template.cast)
   const shotPlan = brief.shots ? planShots(brief.shots.map(allowed)) : null
-  if (shotPlan && !shotPlan.ok) notes.push(`Used ${template.name}’s own beats, not the ${brief.shots?.length ?? 0} shots: ${shotPlan.why}.`)
+  // ENG-2380: a refused shot list is an error, never the template's beats in its place.
+  if (shotPlan && !shotPlan.ok) {
+    return { ok: false, error: `The ${brief.shots?.length ?? 0} shots were not planned: ${shotPlan.why}. Fix that and call plan_ad again. Nothing was planned or quoted.` }
+  }
   if (shotPlan?.ok && pattern) notes.push(`The shots set the opening, so ${pattern.id} ${pattern.name} only sets the hook caption style.`)
   const templateBeats = shotPlan?.ok ? [] : timeBeats(withHookPattern(template, pattern), durationSec).map(allowed)
   for (const beat of templateBeats) {
