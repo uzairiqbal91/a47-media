@@ -122,7 +122,7 @@ describe('workspace look writes (ENG-2131)', () => {
 })
 
 describe('saveWorkspaceReferenceImage (ENG-2173, one brand photo as on the Brand screen)', () => {
-  type Rows = { existing?: Record<string, unknown> | null; afterInsert?: Record<string, unknown> | null; set?: { set_id: string; name: string } | null; run?: string | null; graded?: Record<string, unknown>; fileUsers?: number }
+  type Rows = { existing?: Record<string, unknown> | null; afterInsert?: Record<string, unknown> | null; set?: { set_id: string; name: string } | null; run?: string | null; graded?: Record<string, unknown>; fileUsers?: number; source?: boolean }
   /** The kit's rows as the save reads them, and the storage calls it makes. */
   function kit(rows: Rows = {}, upload: { error: unknown } = { error: null }) {
     let sha1Reads = 0
@@ -137,6 +137,7 @@ describe('saveWorkspaceReferenceImage (ENG-2173, one brand photo as on the Brand
       if (table === 'brand_kit_reference_set_items') return { data: rows.set ? { set_id: rows.set.set_id } : null }
       if (table === 'brand_kit_reference_sets') return { data: rows.set ? { name: rows.set.name } : null }
       if (table === 'brand_kit_ingest_runs') return { data: rows.run ? { source_type: rows.run } : null }
+      if (table === 'brand_kit_asset_sources') return { data: rows.source ? { asset_id: 'old-1' } : null }
       return {}
     })
     const uploads: string[] = []
@@ -210,6 +211,9 @@ describe('saveWorkspaceReferenceImage (ENG-2173, one brand photo as on the Brand
     expect(scoreUploadedBrandAsset).not.toHaveBeenCalled()
     const inSet = kit({ existing: painted, set: { set_id: 'set-1', name: 'Red Signal' } })
     await expect(saveWorkspaceReferenceImage(inSet.client, PICTURE)).resolves.toMatchObject({ placement: { kind: 'set', setName: 'Red Signal' } })
+    // A read whose bytes matched the slide keeps it (the cleanup does too): it is a brand photo.
+    const matchedByRead = kit({ existing: painted, source: true })
+    await expect(saveWorkspaceReferenceImage(matchedByRead.client, PICTURE)).resolves.toMatchObject({ placement: { kind: 'brand_photo' } })
     // A picture read from a website at a style-sets-like path is a read, never a preview.
     const read = kit({ existing: { ...painted, ingest_run_id: 'run-1' }, run: 'website' })
     await expect(saveWorkspaceReferenceImage(read.client, PICTURE)).resolves.toMatchObject({ placement: { kind: 'read' } })

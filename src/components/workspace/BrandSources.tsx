@@ -591,7 +591,7 @@ export function BrandSources({
           if (res.ok) {
             const data = await res.json().catch(() => ({}))
             // ENG-2419 — one of a style round's painted slides that no set uses: not added.
-            if (data.stylePreview) toast(`${file.name}: ${data.message}`)
+            if (data.stylePreview) toast(`${file.name}: ${data.message || 'This picture is one of the slides painted for a style round. Save that set to keep it.'}`)
             else ok++
           } else {
             const data = await res.json().catch(() => ({}))
