@@ -63,7 +63,8 @@ const replySchema = z.object({
     main: z.string().nullable().optional().catch(undefined),
     // ENG-2346 — the work its picture would be a fake of; unreadable or absent is none.
     copy_of: z.unknown().optional(),
-    // ENG-2326 — what a product slide's view is put together from (`productViewFrom`).
+    // ENG-2326 — what a product slide's view is put together from (`productViewFrom`). ENG-2424: and its angle.
+    angle: viewField,
     part: viewField,
     surface: viewField,
     behind: viewField,
@@ -185,7 +186,7 @@ export async function planCarouselPictures(params: {
     ...(params.made?.length ? [`ALSO ALREADY MADE: slides ${params.made.join(', ')} each show the main thing their own words name.`] : []),
     ...(params.tried?.length ? [`TRIED AND REPEATED (never again, or a version of it): ${JSON.stringify(params.tried)}`] : []),
     ...listed('CLOSING SLIDES', params.closing),
-    ...(products.size > 0 ? [`PRODUCT SLIDES: ${JSON.stringify([...products.values()].map(({ position, product, parts, closing }) => ({ position, product, parts: parts ?? [], ...(closing ? { closing: true } : {}) })))}`] : []),
+    ...(products.size > 0 ? [`PRODUCT SLIDES: ${JSON.stringify([...products.values()].map(({ position, product, parts, closing, scene }) => ({ position, product, parts: parts ?? [], ...(closing ? { closing: true } : {}), ...(scene ? { scene: true } : {}) })))}`] : []),
     `TO PLAN: slides ${plan.join(', ')}`,
   ].join('\n')
   const ask = async (prompt: string): Promise<PlanReply> => {
@@ -270,13 +271,13 @@ export async function planCarouselPictures(params: {
     // The product's slides first: what another slide shows is kept clear of them.
     const inOrder = [...planned].sort(([a], [b]) => Number(products.has(b)) - Number(products.has(a)) || a - b)
     for (const [position, entry] of inOrder) if (!unusable(position, entry, usable)) usable.set(position, entry)
-    // A product slide always has a view to plan: one the reply left out, or asked of a side its photo does not show, too.
+    // A product slide always has a view to plan: one the reply left out, too.
     const clashing = [...new Set([...planned.keys(), ...products.keys()])].filter((position) => !usable.has(position)).sort((a, b) => a - b)
     let replanned = 0
     if (clashing.length > 0 && deadlineAt - Date.now() >= REPLAN_MIN_MS) {
       const keep = [...usable].map(([position, entry]) => ({ position, shows: entry.subject }))
       const tried = clashing.flatMap((position) => (planned.has(position) ? [`slide ${position}: ${planned.get(position)!.subject}`] : [])).join('; ')
-      const productNote = products.size > 0 ? ' (a product slide: share another one\'s surface, or ask for a side or part of the product its photo does not show)' : ''
+      const productNote = products.size > 0 ? ' (a product slide: share another one\'s surface)' : ''
       const again = await ask(`${promptFor(clashing, [...params.shown, ...keep])}\nThese share another slide's main thing, or show writing, people, a work or its cover, or another company's product${productNote}, so give each a different one: ${tried}`).catch(() => null)
       for (const row of again?.slides ?? []) {
         const entry = clashing.includes(row.position) && !usable.has(row.position) ? entryOf(row, partsOf(usable.values())) : null
