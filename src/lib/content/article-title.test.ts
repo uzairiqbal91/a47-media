@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  agentMediaTitle,
   carouselCoverHeadline,
   generatedContentTitles,
   madeVideoTitle,
@@ -80,6 +81,15 @@ describe('resolveNonTextPieceTitle', () => {
       protectedTopic: 'Abu Dhabi E311 speed limit reduction to 100km/h',
     })).toBe('Abu Dhabi E311 speed limit reduction to 100km/h')
     expect(resolveNonTextPieceTitle({ sourceTitle: null })).toBe('Untitled')
+  })
+
+  it('names agent_media story/ad cards from content.title (ENG-2423)', () => {
+    expect(resolveNonTextPieceTitle({
+      sourceTitle: null,
+      content: { kind: 'agent_media', modality: 'video', title: 'The Missing Note' },
+    })).toBe('The Missing Note')
+    expect(agentMediaTitle({ kind: 'agent_media', title: 'The Missing Note' })).toBe('The Missing Note')
+    expect(agentMediaTitle({ kind: 'clip_reel', title: 'The Missing Note' })).toBeNull()
   })
 })
 

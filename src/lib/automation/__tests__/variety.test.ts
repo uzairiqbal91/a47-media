@@ -60,12 +60,17 @@ describe('variety (ENG-2396)', () => {
                     data: [
                       {
                         prompt: 'Reed finds the missing note in the library',
-                        title: 'Episode 3',
-                        options: { adCaptions: { beats: [{ role: 'hook', text: 'Reed finds the missing note' }] } },
+                        options: {
+                          storyEpisode: {
+                            title: 'Episode 3',
+                            summary: 'Reed finds the missing note in the library',
+                            beats: ['Reed looks.', 'Mara points.', 'They cheer.'],
+                          },
+                          adCaptions: { beats: [{ role: 'hook', text: 'Reed finds the missing note' }] },
+                        },
                       },
                       {
                         prompt: 'Reed finds the missing note in the library',
-                        title: 'Episode 3 again',
                         options: null,
                       },
                     ],
@@ -93,17 +98,22 @@ describe('variety (ENG-2396)', () => {
     expect(texts.filter((t) => t.toLowerCase() === 'reed finds the missing note in the library')).toHaveLength(1)
   })
 
-  it('puts recent concepts into the story prompt so the model can avoid them', () => {
+  it('puts a concrete episode into the story prompt (variety avoids via invent, not Seedance)', () => {
     const prompt = buildStoryPrompt({
       instruction: 'Daily adventures of Reed and Mara',
       brandName: 'Wick & Key',
-      recentConcepts: [{ kind: 'hook', text: 'Reed finds the missing note' }],
+      episode: {
+        title: 'Reed finds the missing note',
+        summary: 'Reed finds a note Mara left.',
+        beats: ['Reed searches.', 'Finds the note.', 'Reads it aloud.'],
+        characters: ['Reed', 'Mara'],
+        lines: [],
+      },
     })
     expect(prompt).toContain('character story')
-    expect(prompt).toContain('act out')
+    expect(prompt).toContain('Act out this exact episode')
     expect(prompt).toContain('No product pitch')
-    expect(prompt).toContain('Daily adventures of Reed and Mara')
-    expect(prompt).toContain('Reed finds the missing note')
-    expect(prompt).toContain(VARIETY_NOTE)
+    expect(prompt).toContain('Episode title: Reed finds the missing note')
+    expect(prompt.toLowerCase()).not.toContain('invent one fresh episode')
   })
 })

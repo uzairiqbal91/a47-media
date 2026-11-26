@@ -445,6 +445,7 @@ export async function GET(
         sourceTitle: news?.title ?? null,
         carouselCopy: row.carousel_copy,
         protectedTopic: protectedTopicFromRunMetadata(run?.metadata),
+        content: row.content,
       })
 
   // ENG-980 PR 3 — the workspace's Brand Kit claims, for the review box. A failed read shows none.

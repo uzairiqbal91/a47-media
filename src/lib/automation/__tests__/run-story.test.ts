@@ -20,14 +20,25 @@ const PHOTO = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 function client() {
   const updates: unknown[] = []
   const inserts: unknown[] = []
+  /** Chain that is awaitable (for `.update().eq()`) and supports a second `.eq()` / `.maybeSingle()`. */
+  function awaitableChain(result: unknown = { error: null }) {
+    const chain: Record<string, unknown> = {
+      eq: () => chain,
+      maybeSingle: async () => result,
+      then: (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) =>
+        Promise.resolve(result).then(resolve, reject),
+    }
+    return chain
+  }
   return {
     updates,
     inserts,
     value: {
       from: (table: string) => ({
+        select: () => awaitableChain({ data: { options: { duration: 15 } }, error: null }),
         update: (payload: unknown) => {
           updates.push({ table, payload })
-          return { eq: async () => ({ error: null }) }
+          return awaitableChain({ error: null })
         },
         insert: async (payload: unknown) => {
           inserts.push({ table, payload })
@@ -44,6 +55,14 @@ const baseFields = {
   durationSec: 15,
   confirmedRunCents: 450,
   instruction: 'Reed and Mara explore magical places',
+}
+
+const sampleEpisode = {
+  title: 'The Missing Note',
+  summary: 'Reed and Mara find a lost letter in the desk world.',
+  beats: ['Reed opens a drawer.', 'Mara finds a note.', 'They read it together.', 'They smile.'],
+  characters: ['Reed', 'Mara'],
+  lines: ['Look at this!'],
 }
 
 beforeEach(() => vi.clearAllMocks())
@@ -93,7 +112,7 @@ describe('executeStoryAutomation', () => {
     expect(startVideo).not.toHaveBeenCalled()
   })
 
-  it('starts Seedance with brand photo references, voice, caption path, no product URL', async () => {
+  it('invents an episode, puts it in the Seedance prompt, files under the episode title, and captions it', async () => {
     const startVideo = vi.fn(async () => ({
       text: 'ok',
       item: { id: GEN, type: 'video' as const, status: 'processing' as const, title: 'story' },
@@ -101,6 +120,7 @@ describe('executeStoryAutomation', () => {
     const saveImage = vi.fn(async () => ({ ok: true as const, id: PHOTO }))
     const file = vi.fn(async () => undefined)
     const writePostCaption = vi.fn(async () => ({ saved: true as const }))
+    const inventEpisode = vi.fn(async () => sampleEpisode)
     const db = client()
 
     const result = await executeStoryAutomation(db.value, {
@@ -128,6 +148,7 @@ describe('executeStoryAutomation', () => {
       }),
       saveImage,
       loadConcepts: async () => [{ kind: 'hook', text: 'Old episode about a candle' }],
+      inventEpisode,
       loadVoice: async () => ({
         voice: { sound: 'Warm and playful', audience: 'Parents who love stories', avoid: 'Shop now' },
         palette: [],
@@ -149,29 +170,44 @@ describe('executeStoryAutomation', () => {
     })
 
     expect(result).toEqual({ ok: true, generationId: GEN })
+    expect(inventEpisode).toHaveBeenCalledWith(expect.objectContaining({
+      instruction: baseFields.instruction,
+      recentConcepts: [{ kind: 'hook', text: 'Old episode about a candle' }],
+      avoid: undefined,
+    }))
     expect(saveImage).toHaveBeenCalled()
     expect(startVideo).toHaveBeenCalledTimes(1)
-    expect(startVideo.mock.calls[0]).toBeDefined()
     const startArg = (startVideo.mock.calls[0] as unknown as [string, Record<string, unknown>])[1]
     expect(startArg.model).toBe('seedance-2-5')
     expect(startArg.ratio).toBe('9:16')
     expect(startArg.confirmedUsageCents).toBe(450)
-    expect(startArg.references).toEqual([
-      { id: PHOTO, role: 'reference_image' },
-      { id: PHOTO, role: 'reference_image' },
-    ])
-    expect(String(startArg.prompt)).toContain('Reed and Mara')
+    expect(String(startArg.prompt)).toContain('Episode title: The Missing Note')
+    expect(String(startArg.prompt)).toContain('Reed opens a drawer')
+    expect(String(startArg.prompt).toLowerCase()).not.toContain('invent one fresh episode')
     expect(String(startArg.prompt)).toContain('Warm and playful')
-    expect(String(startArg.prompt)).toContain('Old episode about a candle')
-    expect(String(startArg.prompt).toLowerCase()).not.toContain('product packaging')
+    expect(String(startArg.prompt)).toContain('Shop now')
     expect(startArg).not.toHaveProperty('productUrl')
-    expect(file).toHaveBeenCalledWith(db.value, expect.objectContaining({ generationId: GEN, workspaceId: WS }))
+
+    // Episode stamped onto options for variety.
+    expect(db.updates.some((row) => {
+      const update = row as { table: string; payload: { options?: { storyEpisode?: { title?: string } } } }
+      return update.table === 'ai_video_generations'
+        && update.payload.options?.storyEpisode?.title === 'The Missing Note'
+    })).toBe(true)
+
+    expect(file).toHaveBeenCalledWith(db.value, expect.objectContaining({
+      generationId: GEN,
+      workspaceId: WS,
+      title: 'The Missing Note',
+      durationSec: 15,
+    }))
     expect(writePostCaption).toHaveBeenCalledWith(expect.objectContaining({
       generationId: GEN,
       workspaceId: WS,
       brandName: 'Wick & Key',
-      instruction: baseFields.instruction,
-      voice: expect.objectContaining({ sound: 'Warm and playful' }),
+      product: 'The Missing Note',
+      promise: sampleEpisode.summary,
+      labelText: 'The Missing Note',
       caption: expect.objectContaining({
         rules: expect.stringContaining('Who it is for'),
         ending: 'Save it or send it to someone.',
@@ -179,32 +215,44 @@ describe('executeStoryAutomation', () => {
     }))
   })
 
-  it('builds a character-driven prompt from brand data without product-ad language', () => {
+  it('builds a character-driven prompt from a concrete episode without product-ad language', () => {
     const prompt = buildStoryPrompt({
       instruction: 'Tiny Crew World adventures',
+      episode: {
+        title: 'Letter Day',
+        summary: 'Reed and Mara open a letter together.',
+        beats: ['Reed opens a letter', 'Mara gasps', 'They hug'],
+        characters: ['Reed', 'Mara'],
+        lines: [],
+      },
       brandName: 'Wick & Key',
       person: 'Reed and Mara',
-      characters: ['Reed', 'Mara'],
       setting: 'a candle shop desk',
-      shots: ['Reed opens a letter', 'Mara gasps', 'They hug'],
       avoid: ['prices', 'faces of real people'],
       voice: { sound: 'Gentle storytime', avoid: 'Buy now' },
     })
     expect(prompt).toContain('No product pitch')
     expect(prompt).toContain('no shop offer')
-    expect(prompt).toContain('Reed and Mara')
+    expect(prompt).toContain('Episode title: Letter Day')
     expect(prompt).toContain('Reed opens a letter')
     expect(prompt).toContain('Gentle storytime')
     expect(prompt).toContain('Never show or say')
     expect(prompt).toContain('Buy now')
   })
 
-  it('uses named brand photo titles when the instruction has no person line', () => {
+  it('uses named brand photo titles when the episode has no characters', () => {
     const prompt = buildStoryPrompt({
       instruction: 'Daily desk adventures',
+      episode: {
+        title: 'Desk Day',
+        summary: 'A short desk adventure.',
+        beats: ['They wake up.', 'They explore.', 'They rest.'],
+        characters: [],
+        lines: [],
+      },
       characters: ['Reed', 'Mara'],
     })
-    expect(prompt).toContain('Characters from the brand\'s saved photos: Reed, Mara')
+    expect(prompt).toContain('Characters on screen: Reed, Mara')
   })
 })
 

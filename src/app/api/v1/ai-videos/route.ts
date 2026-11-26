@@ -998,7 +998,12 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
           }
         }
       } catch (err) {
-        console.error('[ai-videos] face library lookup failed:', err)
+        // ENG-2422: log the provider code/message so preview/staging logs show cross-account
+        // group/asset failures (stale byteplus_library_* rows from another env's keys).
+        console.error(
+          '[ai-videos] face library lookup failed:',
+          err instanceof Error ? { name: err.name, message: err.message, stack: err.stack } : err,
+        )
         return NextResponse.json({ error: 'Could not check the face library. Try again.' }, { status: 500 })
       }
       if (prepared.rejected) {

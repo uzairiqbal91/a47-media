@@ -75,20 +75,33 @@ export async function loadRecentRunConcepts(
       }
     }
 
-    // Story/ad videos: brand's recent video prompts, titles, and hook beats.
+    // Story/ad videos: brand's recent episode concepts, prompts, and hook beats.
+    // `ai_video_generations` has no title column — story episodes live on `options.storyEpisode`.
     const { data: videos } = await client
       .from('ai_video_generations')
-      .select('prompt, title, options')
+      .select('prompt, options')
       .eq('client_workspace_id', input.workspaceId)
       .order('created_at', { ascending: false })
       .limit(RECENT_CONCEPTS_LIMIT)
     for (const row of videos ?? []) {
-      const record = row as { prompt?: unknown; title?: unknown; options?: unknown }
-      push('title', typeof record.title === 'string' ? record.title : null)
-      push('prompt', typeof record.prompt === 'string' ? record.prompt : null)
+      const record = row as { prompt?: unknown; options?: unknown }
       const options = record.options && typeof record.options === 'object'
-        ? record.options as { adCaptions?: { beats?: unknown } }
+        ? record.options as {
+          adCaptions?: { beats?: unknown }
+          storyEpisode?: { title?: unknown; summary?: unknown; beats?: unknown }
+        }
         : null
+      const episode = options?.storyEpisode
+      if (episode && typeof episode === 'object') {
+        push('title', typeof episode.title === 'string' ? episode.title : null)
+        push('prompt', typeof episode.summary === 'string' ? episode.summary : null)
+        if (Array.isArray(episode.beats)) {
+          for (const beat of episode.beats) {
+            if (typeof beat === 'string') push('hook', beat)
+          }
+        }
+      }
+      push('prompt', typeof record.prompt === 'string' ? record.prompt : null)
       const beats = options?.adCaptions?.beats
       if (Array.isArray(beats)) {
         const hook = beats.find((beat) => (beat as { role?: unknown } | null)?.role === 'hook') as { text?: unknown } | undefined

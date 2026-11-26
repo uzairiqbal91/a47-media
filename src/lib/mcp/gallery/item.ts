@@ -30,6 +30,15 @@ function titleFrom(value: unknown, fallback: string): string {
   return typeof value === 'string' && value.trim() ? value : fallback
 }
 
+/** ENG-2423: concrete story episode title stored on the generation options. */
+function storyEpisodeTitleFromOptions(options: unknown): string | null {
+  if (!options || typeof options !== 'object' || Array.isArray(options)) return null
+  const episode = (options as { storyEpisode?: unknown }).storyEpisode
+  if (!episode || typeof episode !== 'object' || Array.isArray(episode)) return null
+  const title = (episode as { title?: unknown }).title
+  return typeof title === 'string' && title.trim() ? title.trim() : null
+}
+
 async function signedVoice(supabase: ServiceClient, path: string): Promise<string | null> {
   const { data } = await supabase.storage.from(AI_VOICE_BUCKET).createSignedUrls([path], 3600)
   const item = data?.[0]
@@ -82,11 +91,13 @@ async function loadVideo(supabase: ServiceClient, publisherId: string, id: strin
   const posterRaw = videoStillFromOptions(row.options)
   const clip = raw && !isProviderMediaHost(raw) ? raw : ''
   const poster = posterRaw && !isProviderMediaHost(posterRaw) ? posterRaw : ''
+  // ENG-2423: story automations store a concrete episode title on options.storyEpisode.
+  const episodeTitle = storyEpisodeTitleFromOptions(row.options)
   return generationViewItem({
     id,
     type: 'video',
     status: row.status,
-    title: titleFrom(row.prompt, 'Video'),
+    title: titleFrom(episodeTitle ?? row.prompt, 'Video'),
     ...(clip ? { src: await openable(clip, publisherId) } : {}),
     ...(poster ? { poster: await openable(poster, publisherId) } : {}),
     ...(isGenerationStuck({

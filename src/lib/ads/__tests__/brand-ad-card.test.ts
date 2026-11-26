@@ -83,6 +83,21 @@ describe('fileAdUnderBrand (ENG-2194)', () => {
     expect(linkMock.mock.calls[0]?.[0]).toMatchObject({ title: 'Ad' })
   })
 
+  it('passes durationSeconds so a 15s story is not labelled 1-3 minutes (ENG-2423)', async () => {
+    const { client } = db({ data: { id: VIDEO }, error: null })
+    await fileAdUnderBrand(client, {
+      publisherId: PUBLISHER,
+      generationId: VIDEO,
+      workspaceId: BRAND,
+      title: 'The Missing Note',
+      durationSec: 15,
+    })
+    expect(linkMock.mock.calls[0]?.[0]).toMatchObject({
+      title: 'The Missing Note',
+      durationSeconds: 15,
+    })
+  })
+
   it('keeps the saved brand when the card cannot be opened', async () => {
     const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
     const { client } = db({ data: { id: VIDEO }, error: null })

@@ -36,10 +36,14 @@ import {
   type AdRunResult,
 } from '@/lib/automation/run-ad'
 import {
-  formatRecentConceptsNote,
   loadRecentRunConcepts,
   type RecentRunConcept,
 } from '@/lib/automation/variety'
+import {
+  clipAtBoundary,
+  inventStoryEpisode,
+  type StoryEpisode,
+} from '@/lib/automation/story-episode'
 import {
   storyVideoStartOptions,
   type StoryAutomationFields,
@@ -138,57 +142,113 @@ async function bell(
   if (error) console.error('[automation] story bell was not written', input.automationId, error.message)
 }
 
-/** Build the Seedance prompt: characters act out a fresh episode from the series theme. */
+/**
+ * Build the Seedance prompt from a concrete episode (ENG-2423).
+ * Packs must-keep lines first (episode, characters, never-say), then optional context.
+ * Every long field is clipped at a sentence/word boundary — never mid-word.
+ */
 export function buildStoryPrompt(input: {
   instruction: string
+  episode: StoryEpisode
   brandName?: string | null
   person?: string | null
   /** Named characters from brand photo titles or the instruction — never hardcoded. */
   characters?: readonly string[] | null
   setting?: string | null
-  shots?: readonly string[] | null
   avoid?: readonly string[] | null
   voice?: AdHookVoice | null
-  recentConcepts?: readonly RecentRunConcept[]
 }): string {
-  const theme = input.instruction.replace(/\s+/g, ' ').trim()
-  const parts: string[] = [
-    'Vertical 9:16 character story video for social.',
-    'The brand\'s characters must act out a short story episode on screen — movement, reactions, and clear beats — not stand still posing.',
-    'No product pitch, no UGC talking head, no shop offer, no end-card buy line.',
-  ]
-  if (input.brandName?.trim()) parts.push(`Brand / series: ${input.brandName.trim()}.`)
-  parts.push(`Series theme: ${theme}`)
-  parts.push('Invent one fresh episode concept for this run that fits the theme.')
-  if (input.person?.trim()) {
-    parts.push(`Who is on screen: ${input.person.trim()}.`)
-  } else if (input.characters?.length) {
-    parts.push(`Characters from the brand's saved photos: ${input.characters.join(', ')}.`)
-  }
-  if (input.setting?.trim()) parts.push(`Setting: ${input.setting.trim()}.`)
-  if (input.shots?.length) {
-    parts.push(`Story beats in order: ${input.shots.map((shot, i) => `${i + 1}. ${shot}`).join(' ')}`)
-  } else {
-    parts.push('Tell a complete mini-story with a clear beginning, middle, and end in this short video.')
-  }
-  const voice = input.voice
-  if (voice?.sound?.trim()) parts.push(`Brand voice / tone: ${voice.sound.replace(/\s+/g, ' ').trim().slice(0, 280)}.`)
-  if (voice?.audience?.trim()) parts.push(`Who it is for: ${voice.audience.replace(/\s+/g, ' ').trim().slice(0, 200)}.`)
+  const episode = input.episode
+  const theme = clipAtBoundary(input.instruction.replace(/\s+/g, ' ').trim(), 220)
+  const who = episode.characters.length
+    ? episode.characters.join(', ')
+    : (input.person?.trim()
+      || (input.characters?.length ? input.characters.join(', ') : '')
+      || '')
   const never = [
     ...(input.avoid ?? []),
-    ...(voice?.avoid ? [voice.avoid] : []),
+    ...(input.voice?.avoid ? [input.voice.avoid] : []),
   ].map((item) => item.replace(/\s+/g, ' ').trim()).filter(Boolean)
-  if (never.length) parts.push(`Never show or say: ${[...new Set(never)].join('; ')}.`)
-  if (input.recentConcepts?.length) {
-    parts.push(formatRecentConceptsNote(input.recentConcepts))
-  } else {
-    parts.push('Generate a fresh idea; do not repeat prior episodes.')
+
+  const must: string[] = [
+    'Vertical 9:16 character story video for social.',
+    'Act out this exact episode on screen — movement, reactions, and clear beats — not stand still posing.',
+    'No product pitch, no UGC talking head, no shop offer, no end-card buy line.',
+    `Episode title: ${clipAtBoundary(episode.title, 80)}.`,
+    `Episode: ${clipAtBoundary(episode.summary, 220)}`,
+    `Beats in order: ${episode.beats.map((beat, i) => `${i + 1}. ${clipAtBoundary(beat, 120)}`).join(' ')}`,
+  ]
+  if (who) must.push(`Characters on screen: ${clipAtBoundary(who, 160)}.`)
+  if (episode.lines.length) {
+    must.push(`Spoken or on-screen lines: ${episode.lines.map((line) => clipAtBoundary(line, 100)).join(' / ')}.`)
   }
-  parts.push('Match the look of the attached brand reference photos for the characters and world.')
-  return parts.join(' ').slice(0, PROMPT_MAX)
+  if (never.length) must.push(`Never show or say: ${clipAtBoundary([...new Set(never)].join('; '), 360)}.`)
+
+  const optional: string[] = []
+  if (input.brandName?.trim()) optional.push(`Brand / series: ${clipAtBoundary(input.brandName.trim(), 80)}.`)
+  if (theme) optional.push(`Series theme: ${theme}.`)
+  if (input.setting?.trim()) optional.push(`Setting: ${clipAtBoundary(input.setting.trim(), 120)}.`)
+  const voice = input.voice
+  if (voice?.sound?.trim()) optional.push(`Brand voice / tone: ${clipAtBoundary(voice.sound, 200)}.`)
+  if (voice?.audience?.trim()) optional.push(`Who it is for: ${clipAtBoundary(voice.audience, 160)}.`)
+  optional.push('Match the look of the attached brand reference photos for the characters and world.')
+
+  let prompt = must.join(' ')
+  for (const part of optional) {
+    const next = `${prompt} ${part}`
+    if (next.length > PROMPT_MAX) break
+    prompt = next
+  }
+  return clipAtBoundary(prompt, PROMPT_MAX)
 }
 
+/** Key on `ai_video_generations.options` for the concrete episode this run invented (ENG-2423). */
+export const STORY_EPISODE_OPTIONS_KEY = 'storyEpisode'
+
 type BrandPhotoList = Awaited<ReturnType<typeof readWorkspaceReferenceImages>>
+
+/** Persist the episode on the generation options for variety + gallery title. Best effort. */
+export async function stampStoryEpisode(
+  client: SupabaseClient,
+  input: { generationId: string; publisherId: string; episode: StoryEpisode },
+): Promise<void> {
+  try {
+    const { data, error } = await client
+      .from('ai_video_generations')
+      .select('options')
+      .eq('id', input.generationId)
+      .eq('publisher_id', input.publisherId)
+      .maybeSingle()
+    if (error || !data) {
+      console.error('[automation] story episode was not stamped', input.generationId, error?.message ?? 'missing')
+      return
+    }
+    const prior = data.options && typeof data.options === 'object' && !Array.isArray(data.options)
+      ? data.options as Record<string, unknown>
+      : {}
+    const { error: updateError } = await client
+      .from('ai_video_generations')
+      .update({
+        options: {
+          ...prior,
+          [STORY_EPISODE_OPTIONS_KEY]: {
+            title: input.episode.title,
+            summary: input.episode.summary,
+            beats: input.episode.beats,
+            characters: input.episode.characters,
+            lines: input.episode.lines,
+          },
+        },
+      })
+      .eq('id', input.generationId)
+      .eq('publisher_id', input.publisherId)
+    if (updateError) {
+      console.error('[automation] story episode was not stamped', input.generationId, updateError.message)
+    }
+  } catch (error) {
+    console.error('[automation] story episode was not stamped', input.generationId, error instanceof Error ? error.message : 'unknown')
+  }
+}
 
 async function copyBrandPhotosAsReferences(
   publisherId: string,
@@ -241,6 +301,7 @@ export async function executeStoryAutomation(
     listPhotos?: typeof readWorkspaceReferenceImages
     loadConcepts?: typeof loadRecentRunConcepts
     readInstruction?: typeof briefFromInstruction
+    inventEpisode?: typeof inventStoryEpisode
     file?: typeof fileAdUnderBrand
     chargeUsage?: typeof chargeWorkspaceUsage
     loadVoice?: (workspaceId: string | null) => Promise<AdVoiceLook | null>
@@ -330,16 +391,31 @@ export async function executeStoryAutomation(
   const voice = voiceLook?.voice ?? null
   const characters = characterNamesFromPhotoTitles(photos.titles)
 
-  const prompt = buildStoryPrompt({
+  // ENG-2423: invent a concrete episode with the text LLM before Seedance — never ask the video
+  // model to invent one. Recent concepts + never-say are checked in the writer.
+  const invent = deps.inventEpisode ?? inventStoryEpisode
+  const episode = await invent({
     instruction,
     brandName: brand.name,
-    person: fromInstruction.person,
     characters,
+    person: fromInstruction.person,
     setting: fromInstruction.setting,
     shots: fromInstruction.shots,
     avoid: fromInstruction.avoid,
     voice,
     recentConcepts,
+    workspaceId: input.workspaceId,
+  })
+
+  const prompt = buildStoryPrompt({
+    instruction,
+    episode,
+    brandName: brand.name,
+    person: fromInstruction.person,
+    characters,
+    setting: fromInstruction.setting,
+    avoid: fromInstruction.avoid,
+    voice,
   })
 
   const videoOptions = storyVideoStartOptions(input.fields.durationSec)
@@ -391,13 +467,22 @@ export async function executeStoryAutomation(
     return { ok: false, message }
   }
 
+  // Store the episode on the generation so next runs avoid repeats (variety) and the gallery can
+  // show the episode title instead of a truncated prompt.
+  await stampStoryEpisode(service, {
+    generationId,
+    publisherId: input.publisherId,
+    episode,
+  })
+
   let brandSaved = false
   try {
     await (deps.file ?? fileAdUnderBrand)(service, {
       publisherId: input.publisherId,
       generationId,
       workspaceId: input.workspaceId,
-      title: prompt.slice(0, 80),
+      title: episode.title,
+      durationSec: input.fields.durationSec,
     })
     brandSaved = true
   } catch (error) {
@@ -406,6 +491,7 @@ export async function executeStoryAutomation(
 
   // Same Instagram caption path as make_ad / Reel automations (ENG-2303 / ENG-2406). Best effort:
   // never blocks, fails, or changes the charge. A completed story then appears in list_ready_posts.
+  // Episode title/summary seed the caption so the post matches the card name.
   let captionNote: string | undefined
   if (brandSaved) {
     const sendLine = fromInstruction.send?.trim() || undefined
@@ -421,15 +507,15 @@ export async function executeStoryAutomation(
         generationId,
         workspaceId: input.workspaceId,
         ...plan,
-        product: brand.name?.trim() || 'story video',
+        product: episode.title || brand.name?.trim() || 'story video',
         brandName: brand.name,
-        promise: fromInstruction.promise ?? null,
+        promise: episode.summary || fromInstruction.promise || null,
         send: sendLine ?? null,
         voice,
         avoid: fromInstruction.avoid ?? [],
         instruction,
         pageText: null,
-        labelText: null,
+        labelText: episode.title,
       })
       if (outcome.note) captionNote = outcome.note
     } catch (error) {

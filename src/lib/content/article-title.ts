@@ -1,4 +1,4 @@
-import { isMadeVideoKind } from './agent-media-kinds'
+import { AGENT_MEDIA_CONTENT_KIND, isMadeVideoKind } from './agent-media-kinds'
 
 function nonEmptyString(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null
@@ -86,20 +86,35 @@ export function madeVideoTitle(content: unknown): string | null {
 }
 
 /**
+ * ENG-2423 — brand ad / story videos filed through the media bridge store their card name on
+ * `content.title` with `kind: agent_media`. Unlike writer scaffolding nested under `content.content`,
+ * this root title is the piece name (episode title, ad title).
+ */
+export function agentMediaTitle(content: unknown): string | null {
+  if (!content || typeof content !== 'object' || Array.isArray(content)) return null
+  const root = content as { kind?: unknown; title?: unknown }
+  if (root.kind !== AGENT_MEDIA_CONTENT_KIND) return null
+  return nonEmptyString(root.title)
+}
+
+/**
  * What a Library / detail card should say for a non-text piece.
  *
- * Does not use a nested `content.title`: that is writer scaffolding, and
+ * Does not use a nested `content.content.title`: that is writer scaffolding, and
  * `resolveArticleTextTitle` plus the feed/detail Untitled tests keep it off
- * those surfaces. Slide copy and the run's protected topic are the piece.
+ * those surfaces. Slide copy, agent-media titles, and the run's protected topic are the piece.
  */
 export function resolveNonTextPieceTitle(input: {
   reelTitle?: string | null
   sourceTitle?: string | null
   carouselCopy?: unknown
   protectedTopic?: string | null
+  /** When set, used for agent_media cards (story/ad videos) that have no news row. */
+  content?: unknown
 }): string {
   return (
     nonEmptyString(input.reelTitle) ??
+    agentMediaTitle(input.content) ??
     nonEmptyString(input.sourceTitle) ??
     carouselCoverHeadline(input.carouselCopy) ??
     nonEmptyString(input.protectedTopic) ??
