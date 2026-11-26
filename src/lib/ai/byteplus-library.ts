@@ -5,6 +5,7 @@ import { AI_VIDEO_BUCKET, signStudioObjectUrls, VIDEO_SIGNED_TTL_SECONDS } from 
 import { portraitAccountsWithKeys, portraitCredentialsForAccount, type PortraitCredentials } from '@/lib/ai/byteplus-accounts'
 import {
   arkAssetAlreadyGone,
+  BytePlusArkError,
   createAigcAssetGroup,
   createArkAsset,
   deleteArkAsset,
@@ -192,6 +193,10 @@ export async function ensureVirtualPortraitGroup(
 /**
  * ENG-2422: an asset id registered under another BytePlus account answers NotFound here.
  * Incomplete rows (no id) and gone assets must be uploaded again on this account.
+ *
+ * ENG-2426: a row that is still `processing` with an asset id must be reused — never re-uploaded.
+ * BytePlus often needs tens of seconds to mark Active; re-uploading on every Run now duplicates
+ * assets and still leaves the job with nothing Active. Transient GetAsset errors also reuse.
  */
 export async function portraitAssetDecisionOnAccount(
   status: LibraryAssetStatus | null,
@@ -200,13 +205,22 @@ export async function portraitAssetDecisionOnAccount(
 ): Promise<'create' | 'reuse' | 'reject'> {
   const decided = registrationDecision(status, assetId)
   if (decided !== 'reuse' || !assetId) return decided
+  // Trust an in-flight upload: GetAsset is flaky while Processing, and a NotFound here would
+  // wrongly create a second asset for the same photo.
+  if (status === 'processing') return 'reuse'
   try {
     const live = await getArkAssetStatus(assetId, credentials)
     if (live === 'failed') return 'reject'
     return 'reuse'
   } catch (err) {
     if (arkAssetAlreadyGone(err)) return 'create'
-    throw err
+    console.error('[byteplus-library] GetAsset check failed; reusing stored asset', {
+      assetId,
+      status,
+      code: err instanceof BytePlusArkError ? err.code : undefined,
+      message: err instanceof Error ? err.message : String(err),
+    })
+    return 'reuse'
   }
 }
 
@@ -216,18 +230,62 @@ function arkAssetType(assetType: 'image' | 'video' | 'audio'): 'Image' | 'Video'
   return 'Image'
 }
 
-async function pollCreatedAsset(assetId: string, credentials?: ArkCredentials): Promise<LibraryAssetStatus> {
+/** ENG-2426: wait for Active within the request budget; leave `processing` for the queue after that. */
+export const ASSET_POLL_BUDGET_MS = 40_000
+export const ASSET_POLL_INITIAL_DELAY_MS = 800
+export const ASSET_POLL_MAX_DELAY_MS = 5_000
+
+/**
+ * Poll GetAsset with exponential backoff until Active/Failed or the budget runs out.
+ * Never throws: a still-processing asset is a normal outcome (the video row queues on
+ * `byteplusLibraryPending` and the drain settles it).
+ */
+export async function pollCreatedAsset(
+  assetId: string,
+  credentials?: ArkCredentials,
+  options: { budgetMs?: number; now?: () => number; sleep?: (ms: number) => Promise<void> } = {},
+): Promise<LibraryAssetStatus> {
+  const budgetMs = options.budgetMs ?? ASSET_POLL_BUDGET_MS
+  const now = options.now ?? Date.now
+  const sleep = options.sleep ?? ((ms: number) => new Promise(resolve => setTimeout(resolve, ms)))
+  const deadline = now() + budgetMs
+  let delay = ASSET_POLL_INITIAL_DELAY_MS
   let status: LibraryAssetStatus = 'processing'
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+  let attempt = 0
+  while (true) {
+    attempt += 1
     try {
       status = await getArkAssetStatus(assetId, credentials)
-    } catch {
-      return 'processing'
+    } catch (err) {
+      if (arkAssetAlreadyGone(err)) {
+        console.error('[byteplus-library] GetAsset during poll: asset gone', {
+          assetId,
+          attempt,
+          code: err instanceof BytePlusArkError ? err.code : undefined,
+          message: err instanceof Error ? err.message : String(err),
+        })
+        return 'failed'
+      }
+      console.warn('[byteplus-library] GetAsset during poll failed; still treating as processing', {
+        assetId,
+        attempt,
+        code: err instanceof BytePlusArkError ? err.code : undefined,
+        message: err instanceof Error ? err.message : String(err),
+      })
     }
     if (status !== 'processing') return status
-    await new Promise(resolve => setTimeout(resolve, 400))
+    const remaining = deadline - now()
+    if (remaining <= 0) {
+      console.info('[byteplus-library] asset still processing after poll budget; video will wait in queue', {
+        assetId,
+        attempt,
+        budgetMs,
+      })
+      return 'processing'
+    }
+    await sleep(Math.min(delay, remaining))
+    delay = Math.min(Math.round(delay * 1.6), ASSET_POLL_MAX_DELAY_MS)
   }
-  return status
 }
 
 export interface RegisteredPortrait {
@@ -259,12 +317,19 @@ async function accountForGroup(client: LibraryClient, publisherId: string, group
  * Put one owned upload into this person's virtual-portrait group.
  * A file BytePlus already refused is not sent again.
  */
+export type PortraitPollOptions = {
+  budgetMs?: number
+  now?: () => number
+  sleep?: (ms: number) => Promise<void>
+}
+
 export async function registerOwnedVirtualPortrait(
   client: LibraryClient,
   publisherId: string,
   url: string,
   assetType: 'image' | 'video' | 'audio',
   accountIndex = 0,
+  options: { poll?: PortraitPollOptions } = {},
 ): Promise<RegisteredPortrait> {
   const sourcePath = ownAiVideoStoragePath(url, publisherId)
   if (!sourcePath) throw new Error('Upload the file through AI Videos first.')
@@ -286,6 +351,30 @@ export async function registerOwnedVirtualPortrait(
     return { id: existingRow?.id ?? '', status: 'failed', reused: false, rejected: true, assetId: existingRow?.byteplus_asset_id ?? null }
   }
   if (decision === 'reuse' && existingRow) {
+    // ENG-2426: an earlier Run now may have left this photo Processing. Wait for Active within
+    // the poll budget (no second CreateAsset), then reuse. Still-processing is fine — the video
+    // queues on byteplusLibraryPending until the drain sees Active.
+    let reuseStatus = existingRow.status
+    if (reuseStatus === 'processing' && existingRow.byteplus_asset_id) {
+      reuseStatus = await pollCreatedAsset(existingRow.byteplus_asset_id, credentials, options.poll)
+      if (reuseStatus !== existingRow.status) {
+        const { error: statusError } = await client
+          .from('byteplus_library_assets' as never)
+          .update({ status: reuseStatus, updated_at: new Date().toISOString() } as never)
+          .eq('id', existingRow.id)
+          .eq('publisher_id', publisherId)
+        if (statusError) throw new Error(statusError.message)
+      }
+      if (reuseStatus === 'failed') {
+        return {
+          id: existingRow.id,
+          status: 'failed',
+          reused: false,
+          rejected: true,
+          assetId: existingRow.byteplus_asset_id,
+        }
+      }
+    }
     // ENG-1688: touch the row so a request that made it and is now discarding it sees the reuse
     // (its delete only matches the stamp it wrote). A row that is already gone is made again.
     const { data: touched, error: touchError } = await client
@@ -297,7 +386,13 @@ export async function registerOwnedVirtualPortrait(
       .maybeSingle()
     if (touchError) throw new Error(touchError.message)
     if (touched) {
-      return { id: existingRow.id, status: existingRow.status, reused: true, rejected: false, assetId: existingRow.byteplus_asset_id }
+      return {
+        id: existingRow.id,
+        status: reuseStatus,
+        reused: true,
+        rejected: false,
+        assetId: existingRow.byteplus_asset_id,
+      }
     }
     existingRow = null
   }
@@ -373,7 +468,7 @@ export async function registerOwnedVirtualPortrait(
     await client.from('byteplus_library_assets' as never).delete().eq('id', insertedRow.id).eq('publisher_id', publisherId)
     throw err
   }
-  const status = await pollCreatedAsset(assetId, credentials)
+  const status = await pollCreatedAsset(assetId, credentials, options.poll)
   const updatedAt = new Date().toISOString()
   const { data: stamped, error: updateError } = await client
     .from('byteplus_library_assets' as never)

@@ -998,12 +998,17 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
           }
         }
       } catch (err) {
-        // ENG-2422: log the provider code/message so preview/staging logs show cross-account
-        // group/asset failures (stale byteplus_library_* rows from another env's keys).
-        console.error(
-          '[ai-videos] face library lookup failed:',
-          err instanceof Error ? { name: err.name, message: err.message, stack: err.stack } : err,
-        )
+        // ENG-2422 / ENG-2426: log the provider code/message so preview/staging logs show the real
+        // failure (stale group/asset, GetAsset errors, poll timeouts). Opaque 500 text stays for users.
+        const detail = err instanceof Error
+          ? {
+            name: err.name,
+            message: err.message,
+            code: 'code' in err ? String((err as { code: unknown }).code) : undefined,
+            stack: err.stack,
+          }
+          : err
+        console.error('[ai-videos] face library lookup failed:', detail)
         return NextResponse.json({ error: 'Could not check the face library. Try again.' }, { status: 500 })
       }
       if (prepared.rejected) {

@@ -7,6 +7,7 @@ import {
   discardCreatedPortraits,
   PORTRAIT_RELEASE_GIVE_UP_MS,
   isBytePlusAssetUri,
+  pollCreatedAsset,
   portraitAssetDecisionOnAccount,
   prepareStaffSeedanceReferences,
   registerOwnedVirtualPortrait,
@@ -102,7 +103,7 @@ describe('registrationDecision', () => {
   })
 })
 
-describe('portraitAssetDecisionOnAccount (ENG-2422)', () => {
+describe('portraitAssetDecisionOnAccount (ENG-2422 / ENG-2426)', () => {
   it('re-uploads when GetAsset says the saved id is gone on this account', async () => {
     vi.mocked(getArkAssetStatus).mockRejectedValueOnce(new BytePlusArkError('NotFound', 'The asset does not exist'))
     await expect(portraitAssetDecisionOnAccount('active', 'Asset-foreign')).resolves.toBe('create')
@@ -111,6 +112,55 @@ describe('portraitAssetDecisionOnAccount (ENG-2422)', () => {
   it('reuses when GetAsset still sees the asset', async () => {
     vi.mocked(getArkAssetStatus).mockResolvedValueOnce('active')
     await expect(portraitAssetDecisionOnAccount('active', 'Asset-1')).resolves.toBe('reuse')
+  })
+
+  it('reuses a processing asset without calling GetAsset (no duplicate upload)', async () => {
+    vi.mocked(getArkAssetStatus).mockClear()
+    await expect(portraitAssetDecisionOnAccount('processing', 'Asset-processing')).resolves.toBe('reuse')
+    expect(getArkAssetStatus).not.toHaveBeenCalled()
+  })
+
+  it('reuses on a transient GetAsset error instead of throwing', async () => {
+    vi.mocked(getArkAssetStatus).mockRejectedValueOnce(new BytePlusArkError('InternalError', 'temporary'))
+    await expect(portraitAssetDecisionOnAccount('active', 'Asset-1')).resolves.toBe('reuse')
+  })
+})
+
+describe('pollCreatedAsset (ENG-2426)', () => {
+  afterEach(() => {
+    vi.mocked(getArkAssetStatus).mockReset()
+    vi.mocked(getArkAssetStatus).mockResolvedValue('active')
+  })
+
+  it('waits with backoff until Active within the budget', async () => {
+    vi.mocked(getArkAssetStatus).mockReset()
+    vi.mocked(getArkAssetStatus)
+      .mockResolvedValueOnce('processing')
+      .mockResolvedValueOnce('processing')
+      .mockResolvedValueOnce('active')
+    const sleeps: number[] = []
+    const status = await pollCreatedAsset('Asset-1', undefined, {
+      budgetMs: 10_000,
+      sleep: async (ms) => { sleeps.push(ms) },
+    })
+    expect(status).toBe('active')
+    expect(getArkAssetStatus).toHaveBeenCalledTimes(3)
+    expect(sleeps.length).toBe(2)
+    expect(sleeps[0]).toBeGreaterThanOrEqual(800)
+    expect(sleeps[1]).toBeGreaterThan(sleeps[0]!)
+  })
+
+  it('returns processing when the budget runs out so the video can queue', async () => {
+    vi.mocked(getArkAssetStatus).mockReset()
+    vi.mocked(getArkAssetStatus).mockResolvedValue('processing')
+    let t = 0
+    const status = await pollCreatedAsset('Asset-1', undefined, {
+      budgetMs: 1_500,
+      now: () => t,
+      sleep: async (ms) => { t += ms },
+    })
+    expect(status).toBe('processing')
+    expect(vi.mocked(getArkAssetStatus).mock.calls.length).toBeGreaterThanOrEqual(2)
   })
 })
 
@@ -338,7 +388,9 @@ describe('releaseVirtualPortraits', () => {
       },
     }
 
-    await registerOwnedVirtualPortrait(client as never, USER, OWN('face.png'), 'image', 1)
+    await registerOwnedVirtualPortrait(client as never, USER, OWN('face.png'), 'image', 1, {
+      poll: { budgetMs: 50, sleep: async () => undefined },
+    })
     expect(listAigcAssetGroups).toHaveBeenCalledWith(pair)
     expect(createAigcAssetGroup).toHaveBeenCalledWith('a47-virtual-portraits', pair)
     // BytePlus fetches the file itself; the private bucket needs a fresh signed link, never the plain one.
@@ -542,7 +594,12 @@ describe('registerOwnedVirtualPortrait reuse and regroup (ENG-1688)', () => {
   afterEach(() => {
     delete process.env.BYTEPLUS_ACCOUNT_AKS
     delete process.env.BYTEPLUS_ACCOUNT_SKS
+    vi.mocked(getArkAssetStatus).mockReset()
+    vi.mocked(getArkAssetStatus).mockResolvedValue('active')
   })
+
+  /** Create-path tests must not sleep the real 40s poll budget. */
+  const fastPoll = { poll: { budgetMs: 50, sleep: async () => undefined } }
 
   it('touches a reused row so a discard in flight keeps it', async () => {
     process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
@@ -563,6 +620,37 @@ describe('registerOwnedVirtualPortrait reuse and regroup (ENG-1688)', () => {
     expect(createArkAsset).not.toHaveBeenCalled()
   })
 
+  it('ENG-2426: reuses a processing asset and polls until Active without CreateAsset', async () => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
+    vi.mocked(createArkAsset).mockClear()
+    vi.mocked(listAigcAssetGroups).mockResolvedValueOnce([{ id: 'group-1', name: VIRTUAL_PORTRAIT_GROUP_NAME }])
+    vi.mocked(getArkAssetStatus)
+      .mockResolvedValueOnce('processing')
+      .mockResolvedValueOnce('active')
+    const writes: string[] = []
+    const client = queueClient({
+      byteplus_library_people: [{ data: { id: 'person-1', group_id: 'group-1' }, error: null }],
+      byteplus_library_assets: [
+        { data: { id: 'row-1', status: 'processing', byteplus_asset_id: 'Asset-processing', group_id: 'group-1' }, error: null },
+        { error: null },
+        { data: { id: 'row-1' }, error: null },
+      ],
+    }, writes)
+    const saved = await registerOwnedVirtualPortrait(client as never, USER, OWN('face.png'), 'image', 0, {
+      // Keep the unit test fast: one short sleep between the two GetAsset replies.
+      poll: { budgetMs: 5_000, sleep: async () => undefined },
+    })
+    expect(saved).toMatchObject({
+      id: 'row-1',
+      reused: true,
+      rejected: false,
+      assetId: 'Asset-processing',
+      status: 'active',
+    })
+    expect(createArkAsset).not.toHaveBeenCalled()
+    expect(writes.filter(entry => entry === 'byteplus_library_assets.update')).toHaveLength(2)
+  })
+
   it('makes the portrait again when the reused row was discarded first', async () => {
     process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
     vi.mocked(createArkAsset).mockClear()
@@ -577,7 +665,7 @@ describe('registerOwnedVirtualPortrait reuse and regroup (ENG-1688)', () => {
         { data: { id: 'row-2' }, error: null },
       ],
     })
-    const saved = await registerOwnedVirtualPortrait(client as never, USER, OWN('face.png'), 'image', 0)
+    const saved = await registerOwnedVirtualPortrait(client as never, USER, OWN('face.png'), 'image', 0, fastPoll)
     expect(saved).toMatchObject({ id: 'row-2', reused: false, assetId: 'Asset-new' })
     expect(typeof saved.updatedAt).toBe('string')
     expect(createArkAsset).toHaveBeenCalledOnce()
@@ -604,7 +692,7 @@ describe('registerOwnedVirtualPortrait reuse and regroup (ENG-1688)', () => {
       ],
       ai_video_generations: [{ data: [], error: null }],
     }, [], payloads)
-    const saved = await registerOwnedVirtualPortrait(client as never, USER, OWN('face.png'), 'image', 0)
+    const saved = await registerOwnedVirtualPortrait(client as never, USER, OWN('face.png'), 'image', 0, fastPoll)
     expect(createAigcAssetGroup).not.toHaveBeenCalled()
     expect(createArkAsset).toHaveBeenCalledWith(
       'group-live',
@@ -634,7 +722,7 @@ describe('registerOwnedVirtualPortrait reuse and regroup (ENG-1688)', () => {
         { data: { id: 'row-1' }, error: null },
       ],
     }, [], payloads)
-    const saved = await registerOwnedVirtualPortrait(client as never, USER, OWN('face.png'), 'image', 0)
+    const saved = await registerOwnedVirtualPortrait(client as never, USER, OWN('face.png'), 'image', 0, fastPoll)
     expect(createArkAsset).toHaveBeenCalledOnce()
     const assetWrites = payloads.filter(entry => entry.table === 'byteplus_library_assets')
     expect(assetWrites.map(entry => entry.verb)).toEqual(['update', 'update'])
@@ -661,7 +749,7 @@ describe('registerOwnedVirtualPortrait reuse and regroup (ENG-1688)', () => {
       // J1 is queued on account 1 with asset://Asset-old.
       ai_video_generations: [{ data: [{ id: 'job-1', options: { references: [{ url: 'asset://Asset-old' }] } }], error: null }],
     }, [], payloads)
-    const saved = await registerOwnedVirtualPortrait(client as never, USER, OWN('face.png'), 'image', 0)
+    const saved = await registerOwnedVirtualPortrait(client as never, USER, OWN('face.png'), 'image', 0, fastPoll)
     expect(deleteArkAsset).not.toHaveBeenCalled()
     const writes = payloads.filter(entry => entry.table === 'byteplus_library_assets')
     expect(writes.map(entry => entry.verb)).toEqual(['update', 'insert', 'update'])
@@ -685,7 +773,7 @@ describe('registerOwnedVirtualPortrait reuse and regroup (ENG-1688)', () => {
         { error: null },
       ],
     }, [], payloads)
-    const saved = await registerOwnedVirtualPortrait(client as never, USER, OWN('face.png'), 'image', 0)
+    const saved = await registerOwnedVirtualPortrait(client as never, USER, OWN('face.png'), 'image', 0, fastPoll)
     const writes = payloads.filter(entry => entry.table === 'byteplus_library_assets')
     const insertStamp = (writes[0].payload as { updated_at?: string }).updated_at
     expect(typeof insertStamp).toBe('string')
@@ -718,7 +806,7 @@ describe('registerOwnedVirtualPortrait reuse and regroup (ENG-1688)', () => {
         { error: null },
       ],
     })
-    await registerOwnedVirtualPortrait(client as never, USER, OWN('face.png'), 'image', 0)
+    await registerOwnedVirtualPortrait(client as never, USER, OWN('face.png'), 'image', 0, fastPoll)
     expect(deleteArkAsset).toHaveBeenCalledWith('Asset-old', { accessKey: 'ak-1', secretKey: 'sk-1' })
     expect(createArkAsset).toHaveBeenCalledWith('group-0', expect.any(String), 'Image', { accessKey: 'ak-0', secretKey: 'sk-0' })
   })
