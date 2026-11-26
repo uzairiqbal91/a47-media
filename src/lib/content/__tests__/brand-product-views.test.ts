@@ -10,7 +10,7 @@ vi.mock('@/lib/ai/openrouter', async (original) => ({
 
 import { planCarouselPictures } from '@/lib/content/carousel-picture-plan'
 import { findRepeatedCarouselPictures, settleDisputedPictureRepeats } from '@/lib/content/extract-carousel-media-layer'
-import { fallbackProductView, PRODUCT_VIEW_PLAN_RULES, productViewClosingNote, shownParts } from '@/lib/content/brand-product-views'
+import { currentProductView, fallbackProductView, PRODUCT_VIEW_PLAN_RULES, productViewClosingNote, productViewFrom, shownParts } from '@/lib/content/brand-product-views'
 
 // Staging deck A (variant 6c4593d8, 25 Nov): five slides about one shoe.
 const slides = [
@@ -143,6 +143,28 @@ describe('ENG-2326 / ENG-2241 — the painter\'s last word on a product slide', 
     expect(new Set([...first, ...second]).size).toBe(20)
     expect(third.every((view, place) => view !== first[place] && view !== second[place])).toBe(true)
     for (const view of [...first, ...second, ...third]) expect(view).toMatch(/^the whole product.*(?:angle: |from the angle that best fits the slide)/)
-    expect(new Set(first.slice(0, 5).map((view) => view.match(/angle: ([^,]*)/)?.[1])).size).toBe(5)
+    expect(new Set(first.slice(0, 3).map((view) => view.match(/angle: ([^,]*)/)?.[1]))).toEqual(new Set(['three-quarter front', 'side', 'front']))
+    // Review of #2834 — a redraw never comes back to a surface already taken, with or without an angle.
+    const surfaceOf = (view: string) => view.match(/ on ([^,]+),/)?.[1]
+    third.forEach((view, place) => expect([surfaceOf(first[place]), surfaceOf(second[place])]).not.toContain(surfaceOf(view)))
+  })
+})
+
+describe('ENG-2424 — review of #2834', () => {
+  const slide = { position: 3, product: 'black knit runner', parts: ['laces'] }
+  const choice = { surface: 'oak table', part: 'sole', angle: 'low, from the left' }
+
+  it('a scene slide is always the whole product; "none", the product itself and the like are no part', () => {
+    expect(productViewFrom(choice, { ...slide, scene: true })?.subject).toMatch(/^the whole product/)
+    for (const part of ['none', 'N/A', 'whole product', 'the product', 'Black knit runner']) expect(productViewFrom({ ...choice, part }, slide)?.part).toBeUndefined()
+    expect(productViewFrom(choice, slide)).toMatchObject({ part: 'sole', subject: 'a close-up of its sole, angle: low from the left, on oak table' })
+  })
+
+  it('a view stored before ENG-2424 is no longer held to the photo\'s side, and is stripped from the others\' list', () => {
+    const old = 'a close-up of its laces, as its photo shows it, from the same side as its photo, on slate top, slate wall behind it'
+    expect(currentProductView(old)).toBe('a close-up of its laces, from the angle that best fits the slide, on slate top, slate wall behind it')
+    const note = productViewClosingNote('x', [old])
+    expect(note).toContain('The other slides show: on slate top, slate wall behind it.')
+    expect(note).not.toContain('same side')
   })
 })

@@ -21,16 +21,18 @@
 export interface ProductViewSlide {
   position: number
   product: string
-  /** The parts its photo plainly shows; none known: only the whole product. */
+  /** The parts its photo plainly shows: a hint to the planner, never a limit (ENG-2424). */
   parts?: readonly string[]
   closing?: boolean
+  /** ENG-2421 — its words are about something else, set around the whole product: never a close-up. */
+  scene?: boolean
 }
 
 /** Added to the picture plan's rules on a deck with product slides; a deck without them is asked exactly as before. */
 export const PRODUCT_VIEW_PLAN_RULES = `PRODUCT SLIDES: the slides listed under PRODUCT SLIDES picture the brand's own product, named there, on purpose: the rules above against one main thing on two slides do not apply BETWEEN them, and they get no "subject". Every other slide still shows something else: never that product.
 Its photo says what the product looks like, never where the camera stands. For each, choose:
 - "angle": the view of the product that best fits its words, in 1 to 4 words: "front", "side", "three-quarter", "top", "back", "underside", "inside", or a detail's own angle. Its words decide it (a slide about grip shows the sole, one about cleaning the inside shows the inside); vary it across these slides.
-- "part": the part or feature its words are about ("sole", "lid", "lining", "heel tab"), 1 to 3 words, for a close-up of it, whether or not its photo shows it; "" for the whole product. "" on slide 1 and on a slide marked "closing".
+- "part": the part or feature its words are about ("sole", "lid", "lining", "heel tab"), 1 to 3 words, for a close-up of it, whether or not its photo shows it; "" for the whole product. "" on slide 1 and on a slide marked "closing" or "scene".
 - "surface": what it stands on, in 1 to 3 words. "behind": what is behind it, 1 to 6 words. "light": 2 to 4 words. No two of these slides share a surface or a background: another kind of place each time, plain and real, that fits the words and claims nothing they do not say. Never a person or a hand, never writing, never a second product.
 - "beside": the natural raw material or ingredient its own words name (leaves, cane, fruit, ice, wool), in 1 to 4 words; "" for anything else. Never a part, layer or accessory of the product, and never a made thing (a ring, a sheet of metal, a strap, a bottle).
 - "distance": "close", "medium" or "far". Vary it.
@@ -55,6 +57,9 @@ const partKey = (value: string) => (value.toLowerCase().match(/[\p{L}\p{N}]+/gu)
 /** A part no photo of a product's outside shows. */
 const UNSEEN_PART = /\b(?:insides?|interiors?|inner|linings?|insoles?|footbeds?|undersides?|underneath|bottoms?|outsoles?|treads?|backs?|rear|reverse|contents?|threads?|seals?|gaskets?)\b/i
 
+/** A planner's way of saying "no part": the whole product. */
+const NO_PART = /^(?:none|no part|n a|na|null|nil|all|whole|whole product|the whole product|entire product|full product|product|the product|item|it)$/
+
 /** The parts a photo was seen to show, without any it could not. PURE. */
 export function shownParts(parts: readonly string[] | null | undefined): string[] {
   return [...new Set((parts ?? []).map((part) => tidy(part, 40).toLowerCase()).filter((part) => part && !UNSEEN_PART.test(part)))].slice(0, 10)
@@ -72,16 +77,16 @@ export interface ProductView {
  * from the angle that fits them (ENG-2424: any side, the photo's own or not). A part already shown up close on another
  * slide, or on the cover or closing slide, is the whole product; no surface is no view. PURE.
  */
-export function productViewFrom(choice: ProductViewChoice, slide: Pick<ProductViewSlide, 'parts' | 'closing' | 'position'>, usedParts: ReadonlySet<string> = new Set()): ProductView | null {
+export function productViewFrom(choice: ProductViewChoice, slide: Pick<ProductViewSlide, 'parts' | 'closing' | 'scene' | 'position' | 'product'>, usedParts: ReadonlySet<string> = new Set()): ProductView | null {
   const surface = tidy(choice.surface, 40)
   const behind = tidy(choice.behind, 60)
   const light = tidy(choice.light, 40)
   const beside = tidy(choice.beside, 50)
-  const angle = tidy(choice.angle, 40)
+  const angle = tidy(choice.angle?.replace(/,/g, ' '), 40)
   if (!surface) return null
   const wanted = partKey(choice.part ?? '')
-  const part = wanted && slide.position !== 1 && !slide.closing && !usedParts.has(wanted)
-    ? (slide.parts ?? []).find((entry) => partKey(entry) === wanted) ?? tidy(choice.part, 40).toLowerCase()
+  const part = wanted && !NO_PART.test(wanted) && wanted !== partKey(slide.product) && slide.position !== 1 && !slide.closing && !slide.scene && !usedParts.has(wanted)
+    ? (slide.parts ?? []).find((entry) => partKey(entry) === wanted) ?? tidy(choice.part?.replace(/,/g, ' '), 40).toLowerCase()
     : undefined
   return {
     subject: composeView({ part, angle, surface, behind, light, beside, distance: choice.distance }),
@@ -126,8 +131,8 @@ const PLAIN_SETTINGS: ReadonlyArray<readonly [surface: string, behind: string, l
   ['a cork block', 'a plain blue wall', 'even daylight'],
 ]
 const DISTANCES = ['medium', 'far', 'close'] as const
-/** ENG-2424 — a plain setting's angle, by the slide's place in the deck: the slides of a deck vary. */
-const ANGLES = ['three-quarter front', 'side', 'top', 'front', 'back'] as const
+/** ENG-2424 — a plain setting's angle, by the slide's place in the deck: the slides vary, and none hides a front label. */
+const ANGLES = ['three-quarter front', 'side', 'front'] as const
 
 /** The whole product in a plain setting, by its place in the deck, never one of `taken`. PURE. */
 export function fallbackProductView(place: number, taken: readonly (string | undefined)[] = []): string {
@@ -135,9 +140,15 @@ export function fallbackProductView(place: number, taken: readonly (string | und
     const [surface, behind, light] = PLAIN_SETTINGS[(place + turn * 10) % PLAIN_SETTINGS.length]
     return composeView({ surface, behind, light, angle: ANGLES[(place + turn) % ANGLES.length], distance: DISTANCES[place % DISTANCES.length] })
   }
-  // Its own setting, then the one ten on (no other slide's of a deck of ten), then any other.
+  // Its own setting, then the one ten on (no other slide's of a deck of ten), then any other: never a surface taken.
   const order = [at(0), at(1), ...PLAIN_SETTINGS.map(([surface, behind, light]) => composeView({ surface, behind, light, distance: 'medium' }))]
-  return order.find((view) => !taken.includes(view)) ?? order[0]
+  const used = taken.filter((view): view is string => typeof view === 'string')
+  return order.find((view) => !used.some((other) => other === view || other.includes(` on ${view.match(/ on ([^,]+),/)?.[1]},`))) ?? order[0]
+}
+
+/** ENG-2424 — a view stored before any angle was allowed, in today's words: never held to the photo's own side again. PURE. */
+export function currentProductView(view: string): string {
+  return view.replace(/, as its photo shows it/g, '').replace(/from the same side as its photo/g, 'from the angle that best fits the slide')
 }
 
 /**
@@ -147,7 +158,7 @@ export function fallbackProductView(place: number, taken: readonly (string | und
  */
 export function productViewClosingNote(view: string, others: readonly string[], repeated: readonly string[] = []): string {
   // Another view's setting is what this picture must not share: how its product is seen is the same on all of them.
-  const list = (values: readonly string[]) => [...new Set(values.map((value) => tidy(value.replace(/^.*?, (?:angle: [^,]*|from the angle that best fits the slide), /, ''), 120)).filter(Boolean))].slice(0, 9).join('; ')
+  const list = (values: readonly string[]) => [...new Set(values.map((value) => tidy(value.replace(/^.*?, (?:angle: [^,]*|from the angle that best fits the slide|from the same side as its photo), /, ''), 120)).filter(Boolean))].slice(0, 9).join('; ')
   const elsewhere = list(others)
   const seen = list(repeated)
   return [

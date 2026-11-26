@@ -395,8 +395,8 @@ const partsSchema = z.object({
 }).passthrough()
 
 /**
- * Review of #2773 — the parts each chosen photo plainly shows: the only ones a close-up of the product may be of
- * (`productViewFrom`). Asked of the photos alone, beside the second look: the slides' words named parts no photo showed.
+ * Review of #2773 — the parts each chosen photo plainly shows, offered to the view planner as a hint (ENG-2424: a
+ * close-up may be of any part, `productViewFrom`). Asked of the photos alone, beside the second look: the slides' words named parts no photo showed.
  * Unread, nothing is listed, and every picture shows the whole product.
  */
 async function partsInPhotos(photos: BrandProductPhoto[], params: { deadlineAt?: number; attribution?: CostAttribution }): Promise<Map<BrandProductPhoto, string[]>> {
@@ -745,12 +745,12 @@ export function brandProductPromptRules(slide: Pick<BrandProductSlide, 'product'
     picture: [
       `- THE PICTURE SHOWS THE BRAND'S OWN PRODUCT — HARD CONSTRAINT: this slide carries one picture, ${look}, in the place and scale STYLE gives its picture, and its subject is the product in CONTENT (${slide.product}), set where the VISIBLE COPY puts it. Where the copy names one part or use of it, show that part or use on this same product. Give it a setting, distance or angle of its own: never the DECK ANCHOR's scene.`,
       ...(slide.scene ? ['- THE SLIDE\'S WORDS ARE ABOUT SOMETHING ELSE (a step, a tool, a place, a habit): show THAT as the scene, with this product clearly in frame and recognisable in it, and nobody in it: the product beside the tool, at the sink, on the drying rack, in the setting. A step is shown by its objects, never by hands. Never the scene without the product.'] : []),
-      `- KEEP WHAT IS PRINTED ON IT: the logo, the brand's name and the label on the product in CONTENT, in the same spelling, colours, size and place.${printed} Print too small to read is left as plain texture, never made-up letters. Where CONTENT shows no logo, name or label on the product, it has none here either: never add one.`,
+      `- KEEP WHAT IS PRINTED ON IT: the logo, the brand's name and the label on the product in CONTENT, in the same spelling, colours, size and place on it, wherever that side of it is in view.${printed} Print too small to read is left as plain texture, never made-up letters. Where CONTENT shows no logo, name or label on the product, it has none here either: never add one.`,
       '- Never another company\'s product, packaging, logo or name, and never a plain stand-in of another colour, shape or material: every product in the picture is this one.',
       `- ${NO_PHOTO_NO_PEOPLE} NO INVENTED WRITING: no signs, labels, screens or captions the product does not already carry.`,
       '- ANY VIEW THAT FITS (ENG-2424): show the product from the angle, distance or detail its copy needs (front, side, top, back, the sole or base, the inside, a close-up of a feature), not only the side CONTENT shows; a side or part CONTENT does not show is drawn consistently with it.',
     ].join('\n'),
-    output: '- The product in CONTENT is the only product on this slide. Never invent a person, a face or a logo: the only mark on the product is the one CONTENT shows on it.',
+    output: '- The product in CONTENT is the only product on this slide. Never invent a person, a face or a logo: the only mark on the product is the one CONTENT shows on it, where that side of it is in view.',
     closingNote: `THE PICTURE ON THIS SLIDE SHOWS THE BRAND'S OWN PRODUCT, ANCHORED ON THE CONTENT PHOTO: ${slide.product}. Recognisably the same shape, materials, colours and surface design as CONTENT, seen from whichever angle fits the slide, in a setting of its own with nobody in it, with the logo, name and label printed on it exactly where and as CONTENT shows them (none where CONTENT shows none).${printed} Never another product, another company's product, or a plain version of it. Keep everything else from STYLE: palette, typography and composition.`,
   }
 }

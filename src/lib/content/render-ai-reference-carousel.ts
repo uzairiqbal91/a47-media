@@ -79,7 +79,7 @@ import {
   type CarouselPictureRepeats,
   type CarouselSlideMediaProbe,
 } from '@/lib/content/extract-carousel-media-layer'
-import { fallbackProductView, productViewClosingNote } from '@/lib/content/brand-product-views'
+import { currentProductView, fallbackProductView, productViewClosingNote } from '@/lib/content/brand-product-views'
 import { describeStyleReference } from '@/lib/ai/describe-style-reference'
 import { isGptImageModelId } from '@/lib/ai/ai-image-models'
 import {
@@ -3423,6 +3423,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       product: brandProductOf(slide.asset)!.product,
       ...(brandProductOf(slide.asset)!.visibleParts ? { parts: brandProductOf(slide.asset)!.visibleParts } : {}),
       ...(closesOnProduct(slide) ? { closing: true } : {}),
+      ...(brandProductOf(slide.asset)!.scene ? { scene: true } : {}),
     })
     /** A redo: the source render's record of a slide, and the product view it was painted in. */
     const sourceRecord = (index: number) => {
@@ -3438,7 +3439,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     const keepsProduct = (index: number): boolean => ['painted', 'drawn'].includes(productShown(index) ?? '')
     const keptProductView = (index: number): string | undefined => {
       const view = keepsProduct(index) ? sourceRecord(index)?.planned_picture : undefined
-      return typeof view === 'string' ? view : undefined
+      return typeof view === 'string' ? currentProductView(view) : undefined
     }
     /** The views the kept slides of a redo were painted in. */
     const keptViews = () => (repaintIndexes ? context.input.slides.flatMap((_, index) => (repaintIndexes.includes(index) ? [] : keptProductView(index) ?? [])) : [])
