@@ -17,7 +17,6 @@ import { parseBrandColorOverrides, type BrandColorOverrides } from '@/lib/brand/
 import { normalizeFontFamily } from '@/lib/brand/font-file'
 import { BRAND_KIT_BUCKET, persistAsset, type MirroredAsset, type PersistedAsset } from '@/lib/ingest/mirror-images'
 import { scoreUploadedBrandAsset } from '@/lib/ingest/score-brand-asset'
-import { claimDedupedStylePicture } from '@/lib/brand/style-round-touch'
 import { isStyleSetStoragePath } from '@/lib/content/carousel-style-reference-clean'
 
 export type FontRole = 'heading' | 'body' | 'accent'
@@ -225,6 +224,8 @@ export type PicturePlacement =
   | { kind: 'logo' }
   | { kind: 'set'; setName: string | null }
   | { kind: 'read'; source: string | null }
+  /** ENG-2419 — one of a style round's painted slides that no set uses yet (removed 30 days unsaved). */
+  | { kind: 'style_preview' }
 
 export type SavedReferenceImage = {
   id: string
@@ -237,56 +238,28 @@ export type SavedReferenceImage = {
   textDensity: number | null
 }
 
-export type ExistingPicture = { id: string; kind: string; ingest_run_id: string | null; is_usable: boolean | null; text_density: number | null; storage_path: string | null }
+type ExistingPicture = { id: string; kind: string; ingest_run_id: string | null; is_usable: boolean | null; text_density: number | null; storage_path: string | null }
 
 const EXISTING_COLUMNS = 'id, kind, ingest_run_id, is_usable, text_density, storage_path'
+
+/**
+ * ENG-2419 (Andre, 27 Nov) — a style round's painted slide (a plain picture in a `style-sets/` folder)
+ * that is in no set: a preview of a letter not saved, which the round's 30-day cleanup may remove. A
+ * photo with its bytes is not added as a brand photo; the person is told to save that set instead.
+ * The caller has checked that the row is in no set.
+ */
+export function isUnsavedStylePreview(row: { kind: string; ingest_run_id: string | null; storage_path?: string | null }): boolean {
+  return row.kind === 'image' && !row.ingest_run_id && isStyleSetStoragePath(row.storage_path)
+}
+
+/** The words for a picture that is a style round's unsaved painted slide. */
+export const STYLE_PREVIEW_REPLY = 'This picture is one of the slides A47 painted for a style round, so it was not added as a brand photo. Save that set to keep it.'
 
 /** The kit's row for this picture's bytes (one per kit and sha1), or null. Throws on a failed read. */
 async function pictureInKit(client: SupabaseClient, brandKitId: string, sha1: string): Promise<ExistingPicture | null> {
   const { data, error } = await client.from('brand_kit_assets').select(EXISTING_COLUMNS).eq('brand_kit_id', brandKitId).eq('sha1', sha1).maybeSingle()
   if (error) throw new Error(`Brand pictures could not be read: ${error.message}`)
   return (data as ExistingPicture | null) ?? null
-}
-
-/**
- * ENG-2419 — a person saved a photo whose bytes are a style round's painted slide that no set uses (a
- * slide they downloaded, say). That row is a hidden preview the round's 30-day cleanup may remove, so
- * reusing it as is would lose their photo. Instead the photo is stored at its own file and the row moves
- * there: it is then the brand's own photo, outside the round's folder, which the cleanup never touches.
- * The round is not changed: it reads its slides by their own paths, and a set saved from it later names
- * the same row (the same bytes).
- *
- * The round whose folder holds the row is touched first (`claimDedupedStylePicture`), so a cleanup
- * running at that moment finishes first, and none starts for 30 days.
- *
- * Returns 'taken' (the row is now this photo), 'moved' (the row was removed or moved meanwhile: read it
- * again), or null (not such a slide: a set's slide, the logo, a read, an upload). Throws on a failed write.
- */
-export async function takeOverPaintedSlide(
-  client: SupabaseClient,
-  existing: ExistingPicture,
-  params: { workspaceId: string; brandKitId: string; bytes: Buffer; mime: string; ext: string },
-): Promise<'taken' | 'moved' | null> {
-  if (existing.kind !== 'image' || existing.ingest_run_id || !existing.storage_path || !isStyleSetStoragePath(existing.storage_path)) return null
-  const { data: item, error: itemError } = await client.from('brand_kit_reference_set_items').select('set_id').eq('asset_id', existing.id).limit(1).maybeSingle()
-  if (itemError) throw new Error(`Brand pictures could not be read: ${itemError.message}`)
-  // A saved set's slide is the set's, and the cleanup never removes it.
-  if (item) return null
-  if (!(await claimDedupedStylePicture(client, { id: existing.id, storagePath: existing.storage_path }))) return 'moved'
-  const asset = await storeBrandPicture(client, { ...params, sourceUrl: '' })
-  const { data: moved, error } = await client
-    .from('brand_kit_assets')
-    // Dated now, so the brand's newest-first lists show it as the new photo it is.
-    .update({ storage_path: asset.storagePath, created_at: new Date().toISOString() })
-    .eq('id', existing.id)
-    .eq('storage_path', existing.storage_path)
-    .select('id')
-  if (error || !moved || moved.length === 0) {
-    await removeUnusedPicture(client, asset.storagePath)
-    if (error) throw new Error(`The photo could not be saved over a painted slide of the same bytes: ${error.message}`)
-    return 'moved'
-  }
-  return 'taken'
 }
 
 /** Whether any row still points at this stored file. Unknown counts as yes: a file is never removed on a guess. */
@@ -317,6 +290,7 @@ async function placementOf(client: SupabaseClient, row: ExistingPicture): Promis
     const { data: set } = await client.from('brand_kit_reference_sets').select('name').eq('id', setId).maybeSingle()
     return { kind: 'set', setName: (set as { name?: string } | null)?.name ?? null }
   }
+  if (isUnsavedStylePreview(row)) return { kind: 'style_preview' }
   if (row.ingest_run_id) {
     const { data: run } = await client.from('brand_kit_ingest_runs').select('source_type').eq('id', row.ingest_run_id).maybeSingle()
     return { kind: 'read', source: (run as { source_type?: string } | null)?.source_type ?? null }
@@ -364,27 +338,6 @@ export async function saveWorkspaceReferenceImage(
     existing = await pictureInKit(client, brandKitId, sha1)
   } catch (error) {
     throw new ReferenceImageSaveError('read', (error as Error).message)
-  }
-
-  // ENG-2419 — the bytes of a style round's unused painted slide: the photo takes that row over.
-  if (existing) {
-    let taken: Awaited<ReturnType<typeof takeOverPaintedSlide>>
-    try {
-      taken = await takeOverPaintedSlide(client, existing, { workspaceId: params.workspaceId, brandKitId, bytes: params.bytes, mime: params.mime, ext: params.ext })
-    } catch (error) {
-      throw new ReferenceImageSaveError('persist', (error as Error).message)
-    }
-    if (taken === 'taken') {
-      if (existing.text_density === null) await score(client, { brandKitId, sha1 })
-      return { id: existing.id, reused: false, placement: { kind: 'brand_photo' }, brandKitId, ...(await gradedState(client, existing.id)) }
-    }
-    if (taken === 'moved') {
-      try {
-        existing = await pictureInKit(client, brandKitId, sha1)
-      } catch (error) {
-        throw new ReferenceImageSaveError('read', (error as Error).message)
-      }
-    }
   }
 
   if (!existing) {

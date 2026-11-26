@@ -589,7 +589,10 @@ export function BrandSources({
           if (setId) form.append('set_id', setId)
           const res = await fetch(`/api/w/${workspaceId}/brand-kit/assets`, { method: 'POST', body: form })
           if (res.ok) {
-            ok++
+            const data = await res.json().catch(() => ({}))
+            // ENG-2419 — one of a style round's painted slides that no set uses: not added.
+            if (data.stylePreview) toast(`${file.name}: ${data.message}`)
+            else ok++
           } else {
             const data = await res.json().catch(() => ({}))
             toast.error(data.error || `Could not upload ${file.name}`)

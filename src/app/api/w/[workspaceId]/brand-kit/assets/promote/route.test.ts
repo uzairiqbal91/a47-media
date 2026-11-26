@@ -23,12 +23,6 @@ vi.mock('@/lib/ingest/score-brand-asset', () => ({
   scoreUploadedBrandAsset: (...a: unknown[]) => scoreMock(...a),
 }))
 
-const takeOverMock = vi.fn(async (..._a: unknown[]): Promise<'taken' | 'moved' | null> => null)
-vi.mock('@/lib/brand/workspace-look', async (orig) => {
-  const actual = await orig<typeof import('@/lib/brand/workspace-look')>()
-  return { ...actual, takeOverPaintedSlide: (...a: unknown[]) => takeOverMock(...a) }
-})
-
 import { POST } from './route'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
@@ -42,7 +36,7 @@ const USER = 'user-1'
 const IMAGE_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4, 5, 6, 7, 8])
 const SHA1 = createHash('sha1').update(IMAGE_BYTES).digest('hex')
 
-function makeClient(opts: { existingAsset?: boolean | Record<string, unknown>; downloadFails?: boolean }) {
+function makeClient(opts: { existingAsset?: boolean | Record<string, unknown>; inSet?: boolean; downloadFails?: boolean }) {
   const uploads: Array<{ bucket: string; path: string }> = []
   const inserts: Array<Record<string, unknown>> = []
   const upserts: Array<{ table: string; row: Record<string, unknown> }> = []
@@ -54,7 +48,11 @@ function makeClient(opts: { existingAsset?: boolean | Record<string, unknown>; d
   b.is = () => b
   b.single = async () =>
     table === 'client_workspaces' ? { data: { brand_kit_id: KIT }, error: null } : { data: null, error: null }
-  b.maybeSingle = async () => ({ data: opts.existingAsset ? (typeof opts.existingAsset === 'object' ? opts.existingAsset : { id: 'asset-1' }) : null, error: null })
+  b.limit = () => b
+  b.maybeSingle = async () => {
+    if (table === 'brand_kit_reference_set_items') return { data: opts.inSet ? { set_id: 'set-1' } : null, error: null }
+    return { data: opts.existingAsset ? (typeof opts.existingAsset === 'object' ? opts.existingAsset : { id: 'asset-1' }) : null, error: null }
+  }
   // ENG-197 made `persistAsset` read the new row's id back (`.insert().select('id').maybeSingle()`)
   // so it can attach a `brand_kit_asset_sources` provenance row. The mock has to offer that chain,
   // or every caller of persistAsset 500s here while working fine against real PostgREST.
@@ -161,25 +159,19 @@ describe('POST brand-kit/assets/promote', () => {
     expect(scoreMock).not.toHaveBeenCalled()
   })
 
-  it('ENG-2419: the bytes of an unused painted slide — the photo takes the row over and is graded as new', async () => {
+  it('ENG-2419: an unsaved style letter\'s painted slide is not added, and the reply says to save its set', async () => {
     const painted = { id: 'asset-1', kind: 'image', ingest_run_id: null, storage_path: `${WS}/${KIT}/style-sets/r/B/v1/0.png` }
     const c = makeClient({ existingAsset: painted })
     actorWith(c.client)
-    takeOverMock.mockResolvedValueOnce('taken')
     const res = await POST(req({ path: `${TRANSIENT_ATTACHMENT_BUCKET}/${WS}/att-1.png` }), { params })
-    expect(await res.json()).toEqual({ success: true, alreadyInBrandKit: false })
-    expect(takeOverMock).toHaveBeenCalledWith(c.client, painted, expect.objectContaining({ workspaceId: WS, brandKitId: KIT, ext: 'png' }))
-    expect(scoreMock).toHaveBeenCalledTimes(1)
+    expect(await res.json()).toEqual({ success: true, alreadyInBrandKit: true, stylePreview: true, message: expect.stringContaining('Save that set to keep it') })
+    expect(c.uploads).toHaveLength(0)
     expect(c.inserts).toHaveLength(0)
-  })
 
-  it('ENG-2419: a painted slide removed meanwhile — the photo is stored as a new one', async () => {
-    const c = makeClient({ existingAsset: { id: 'asset-1', kind: 'image', ingest_run_id: null, storage_path: `${WS}/${KIT}/style-sets/r/B/v1/0.png` } })
-    actorWith(c.client)
-    takeOverMock.mockResolvedValueOnce('moved')
-    const res = await POST(req({ path: `${TRANSIENT_ATTACHMENT_BUCKET}/${WS}/att-1.png` }), { params })
-    expect(await res.json()).toEqual({ success: true, alreadyInBrandKit: false })
-    expect(c.uploads).toEqual([{ bucket: BRAND_KIT_BUCKET, path: `${WS}/${KIT}/${SHA1}.png` }])
+    const inSet = makeClient({ existingAsset: painted, inSet: true })
+    actorWith(inSet.client)
+    const saved = await POST(req({ path: `${TRANSIENT_ATTACHMENT_BUCKET}/${WS}/att-1.png` }), { params })
+    expect(await saved.json()).toEqual({ success: true, alreadyInBrandKit: true })
   })
 
   it('a SIBLING-workspace attachment is refused', async () => {

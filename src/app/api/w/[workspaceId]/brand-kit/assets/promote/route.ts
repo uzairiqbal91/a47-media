@@ -12,7 +12,7 @@ import {
 } from '@/lib/workspace/workspace-references'
 import { BRAND_KIT_BUCKET, persistAsset } from '@/lib/ingest/mirror-images'
 import { scoreUploadedBrandAsset } from '@/lib/ingest/score-brand-asset'
-import { takeOverPaintedSlide, type ExistingPicture } from '@/lib/brand/workspace-look'
+import { isUnsavedStylePreview, STYLE_PREVIEW_REPLY } from '@/lib/brand/workspace-look'
 
 export const maxDuration = 30
 
@@ -128,26 +128,19 @@ export async function POST(
     // Content-hash dedupe: the same image is one asset per kit (the scrape mirror's rule).
     const { data: existing } = await client
       .from('brand_kit_assets')
-      .select('id, kind, ingest_run_id, is_usable, text_density, storage_path')
+      .select('id, kind, ingest_run_id, storage_path')
       .eq('brand_kit_id', brandKitId)
       .eq('sha1', sha1)
       .maybeSingle()
     if (existing) {
-      // ENG-2419 — the bytes of a style round's unused painted slide (a hidden preview its 30-day
-      // cleanup may remove): the photo takes that row over and becomes the brand's own.
-      let taken: Awaited<ReturnType<typeof takeOverPaintedSlide>>
-      try {
-        taken = await takeOverPaintedSlide(client, existing as ExistingPicture, { workspaceId, brandKitId, bytes: buffer, mime: contentType, ext })
-      } catch (takeError) {
-        console.error('[brand-kit/promote] could not save over a painted slide:', (takeError as Error).message)
-        return NextResponse.json({ error: 'Failed to save to the brand kit' }, { status: 500 })
+      // ENG-2419 — a style round's painted slide that no set uses: not a brand photo, and removed after
+      // 30 days unless its set is saved. The person is told so instead of "already in the brand kit".
+      const row = existing as { id: string; kind: string; ingest_run_id: string | null; storage_path: string | null }
+      if (isUnsavedStylePreview(row)) {
+        const { data: item } = await client.from('brand_kit_reference_set_items').select('set_id').eq('asset_id', row.id).limit(1).maybeSingle()
+        if (!item) return NextResponse.json({ success: true, alreadyInBrandKit: true, stylePreview: true, message: STYLE_PREVIEW_REPLY })
       }
-      if (taken === 'taken') {
-        await scoreUploadedBrandAsset(client, { brandKitId, sha1 })
-        return NextResponse.json({ success: true, alreadyInBrandKit: false })
-      }
-      // 'moved': the row went meanwhile, so the photo is stored below as any new one.
-      if (taken === null) return NextResponse.json({ success: true, alreadyInBrandKit: true })
+      return NextResponse.json({ success: true, alreadyInBrandKit: true })
     }
 
     const storagePath = `${workspaceId}/${brandKitId}/${sha1}.${ext}`

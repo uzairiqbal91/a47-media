@@ -14,6 +14,7 @@ import {
   saveWorkspaceLogo,
   saveWorkspaceReferenceImage,
   storeBrandPicture,
+  STYLE_PREVIEW_REPLY,
 } from '@/lib/brand/workspace-look'
 import { sniffRasterImage } from '@/lib/agent/chat-attachments'
 import { isStyleSetStoragePath, STYLE_SET_STORAGE_LIKE } from '@/lib/content/carousel-style-reference-clean'
@@ -610,6 +611,10 @@ export async function POST(
           ext,
           sourceUrl: '',
         })
+        // ENG-2419 — the bytes of a style round's unsaved painted slide: nothing was added.
+        if (saved.placement.kind === 'style_preview') {
+          return NextResponse.json({ success: true, kind, asset_id: saved.id, stylePreview: true, message: STYLE_PREVIEW_REPLY })
+        }
         return NextResponse.json({ success: true, kind, asset_id: saved.id })
       } catch (saveError) {
         if (saveError instanceof ReferenceImageSaveError && saveError.stage === 'upload') {

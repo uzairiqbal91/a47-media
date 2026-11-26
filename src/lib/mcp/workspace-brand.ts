@@ -814,6 +814,8 @@ function placementText(brandName: string, placement: PicturePlacement): string {
         : placement.source ? `its ${placement.source.replace(/_/g, ' ')} page` : 'its website or social pages'
       return `in ${owner} brand as a picture read from ${from}`
     }
+    case 'style_preview':
+      return `a slide A47 painted for one of ${owner} style rounds`
   }
 }
 
@@ -825,6 +827,8 @@ export function referenceSavedText(
   if (saved.reused) {
     const where = placementText(brandName, saved.placement)
     if (saved.placement.kind === 'logo') return `That picture is already ${where}, so it was not added as a brand photo. Nothing was changed.`
+    // ENG-2419 — an unsaved letter's slide is removed after 30 days: saving the set is what keeps it.
+    if (saved.placement.kind === 'style_preview') return `That picture is ${where}, so it was not added as a brand photo. Save that set on the Styles screen to keep it. Nothing was changed.`
     const off = saved.usable ? '' : ' It is switched off, so image making does not use it; it can be switched on from the Brand screen.'
     return `That picture is already ${where}, so it was not added again. Nothing was changed.${off}`
   }

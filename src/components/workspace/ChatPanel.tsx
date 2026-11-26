@@ -2245,7 +2245,10 @@ export function ChatPanel() {
         body: JSON.stringify({ path }),
       })
       const result = await response.json().catch(() => ({}))
-      if (response.ok && result.alreadyInBrandKit) {
+      if (response.ok && result.stylePreview) {
+        // ENG-2419 — one of a style round's painted slides that no set uses yet.
+        toast(result.message || 'This picture is one of the slides painted for a style round. Save that set to keep it.')
+      } else if (response.ok && result.alreadyInBrandKit) {
         toast('Already in the brand kit')
       } else if (response.ok) {
         toast.success('Saved to the brand kit — it will steer future visuals')
