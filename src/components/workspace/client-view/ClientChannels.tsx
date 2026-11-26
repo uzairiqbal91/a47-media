@@ -8,10 +8,12 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
+import { ChooseConnectAccountDialog } from '@/components/workspace/ChooseConnectAccountDialog'
 import { ClientPageTitle } from './ClientPageTitle'
 import { useClientView } from './ClientViewProvider'
 import {
   CHANNEL_CONNECT_NOTES,
+  CHANNEL_PLATFORMS,
   NEEDS_RECONNECT_COPY,
   channelReturnMessage,
   orderChannels,
@@ -52,16 +54,20 @@ export function ClientChannels() {
   const [state, setState] = useState<LoadState>({ status: 'loading' })
   const [connecting, setConnecting] = useState<ChannelPlatform | null>(null)
   const handledReturn = useRef<string | null>(null)
+  // ENG-2436: the callback brought back several usable accounts; the client picks one.
+  const [choosing, setChoosing] = useState<ChannelPlatform | null>(null)
 
   // The OAuth callback lands back here with `?instagram=connected` or `?error=<code>`. Say what
   // happened once, then drop the params so a reload does not say it again.
   useEffect(() => {
     const query = searchParams.toString()
-    const result = channelReturnMessage(new URLSearchParams(query))
-    if (!result || handledReturn.current === query) return
+    const choosePlatform = CHANNEL_PLATFORMS.find((platform) => platform.id === searchParams.get('choose'))
+    const result = choosePlatform ? null : channelReturnMessage(new URLSearchParams(query))
+    if ((!result && !choosePlatform) || handledReturn.current === query) return
     handledReturn.current = query
-    if (result.tone === 'success') toast.success(result.message)
-    else toast.error(result.message)
+    if (choosePlatform) setChoosing(choosePlatform)
+    else if (result?.tone === 'success') toast.success(result.message)
+    else if (result) toast.error(result.message)
     router.replace(`/w/${workspaceId}/channels`, { scroll: false })
   }, [router, searchParams, workspaceId])
 
@@ -166,6 +172,18 @@ export function ClientChannels() {
     <div>
       <ClientPageTitle>Connected Channels</ClientPageTitle>
       {body}
+      <ChooseConnectAccountDialog
+        workspaceId={workspaceId}
+        platformId={choosing?.id ?? null}
+        platformName={choosing?.name ?? ''}
+        className="theme-creator theme-a47"
+        onClose={() => setChoosing(null)}
+        onConnected={() => {
+          if (choosing) toast.success(`${choosing.name} is connected.`)
+          setChoosing(null)
+          void load()
+        }}
+      />
       <ConnectChannelDialog
         workspaceId={workspaceId}
         platform={connecting}

@@ -78,16 +78,23 @@ function canonicalConnectCookie(body: {
   })
 }
 
-function signConnectCookie(body: Parameters<typeof canonicalConnectCookie>[0]): string {
+function signText(text: string): string {
   const secret = cookieSecret()
-  if (!secret) throw new Error('Cannot sign a Postiz connect cookie without SUPABASE_SERVICE_ROLE_KEY')
-  return createHmac('sha256', secret).update(canonicalConnectCookie(body)).digest('hex')
+  if (!secret) throw new Error('Cannot sign a connect cookie without SUPABASE_SERVICE_ROLE_KEY')
+  return createHmac('sha256', secret).update(text).digest('hex')
+}
+
+function textSignatureMatches(text: string, sig: string): boolean {
+  if (!/^[a-f0-9]{64}$/.test(sig) || !cookieSecret()) return false
+  return timingSafeEqual(Buffer.from(signText(text)), Buffer.from(sig))
+}
+
+function signConnectCookie(body: Parameters<typeof canonicalConnectCookie>[0]): string {
+  return signText(canonicalConnectCookie(body))
 }
 
 function signatureMatches(body: Parameters<typeof canonicalConnectCookie>[0], sig: string): boolean {
-  if (!/^[a-f0-9]{64}$/.test(sig) || !cookieSecret()) return false
-  const expected = signConnectCookie(body)
-  return timingSafeEqual(Buffer.from(expected), Buffer.from(sig))
+  return textSignatureMatches(canonicalConnectCookie(body), sig)
 }
 
 export function setWorkspaceConnectContext(
@@ -209,4 +216,88 @@ export function resolveConnectReturnUrl(
   )
   url.searchParams.set('tab', 'integrations')
   return url
+}
+
+// ─── ENG-2436: one account to pick, when a connect brought back several ───
+
+export const PFM_CONNECT_CHOICE_COOKIE = 'pfm_connect_choice'
+
+/** Long enough to read a short list and press one button. */
+const CHOICE_MAX_AGE_SECONDS = 15 * 60
+const MAX_CHOICE_ACCOUNTS = 20
+
+/**
+ * The accounts one OAuth callback offered for one brand, signed so the browser cannot add an id.
+ * Only ids: the names are re-read from Post for Me by the server each time they are shown.
+ */
+export interface ConnectChoice {
+  /** The person who finished the OAuth. Another session cannot pick from it. */
+  userId: string
+  workspaceId: string
+  platform: string
+  accountIds: string[]
+  createdAt: number
+}
+
+function canonicalChoice(choice: ConnectChoice): string {
+  return JSON.stringify({
+    userId: choice.userId,
+    workspaceId: choice.workspaceId,
+    platform: choice.platform,
+    accountIds: choice.accountIds,
+    createdAt: choice.createdAt,
+  })
+}
+
+export function setConnectChoice(
+  response: NextResponse,
+  choice: Omit<ConnectChoice, 'createdAt'>,
+): void {
+  const body: ConnectChoice = {
+    ...choice,
+    accountIds: choice.accountIds.slice(0, MAX_CHOICE_ACCOUNTS),
+    createdAt: Date.now(),
+  }
+  const payload = { ...body, sig: signText(canonicalChoice(body)) }
+  response.cookies.set(
+    PFM_CONNECT_CHOICE_COOKIE,
+    Buffer.from(JSON.stringify(payload)).toString('base64url'),
+    {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: process.env.NODE_ENV === 'production',
+      maxAge: CHOICE_MAX_AGE_SECONDS,
+      path: '/',
+    },
+  )
+}
+
+/** The signed choice, or null when it is missing, edited or older than fifteen minutes. */
+export function readConnectChoice(req: NextRequest): ConnectChoice | null {
+  const value = req.cookies.get(PFM_CONNECT_CHOICE_COOKIE)?.value
+  if (!value) return null
+  try {
+    const parsed = JSON.parse(Buffer.from(value, 'base64url').toString('utf8')) as Record<string, unknown>
+    const accountIds = Array.isArray(parsed.accountIds)
+      ? parsed.accountIds.filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 128)
+      : []
+    const choice: ConnectChoice = {
+      userId: typeof parsed.userId === 'string' ? parsed.userId : '',
+      workspaceId: typeof parsed.workspaceId === 'string' ? parsed.workspaceId : '',
+      platform: typeof parsed.platform === 'string' ? parsed.platform : '',
+      accountIds,
+      createdAt: typeof parsed.createdAt === 'number' ? parsed.createdAt : Number.NaN,
+    }
+    if (!choice.userId || !choice.workspaceId || !choice.platform || accountIds.length === 0) return null
+    if (!Number.isFinite(choice.createdAt) || Date.now() - choice.createdAt > CHOICE_MAX_AGE_SECONDS * 1000) return null
+    const sig = typeof parsed.sig === 'string' ? parsed.sig : ''
+    if (!textSignatureMatches(canonicalChoice(choice), sig)) return null
+    return choice
+  } catch {
+    return null
+  }
+}
+
+export function clearConnectChoice(response: NextResponse): void {
+  response.cookies.delete(PFM_CONNECT_CHOICE_COOKIE)
 }

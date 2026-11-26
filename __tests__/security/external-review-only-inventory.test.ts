@@ -40,6 +40,7 @@ const REVIEW: Record<string, string> = {
 const CONNECTORS: Record<string, string> = {
   'api/w/[workspaceId]/connectors/social/connect/route.ts': 'allowlist may connect a social account on their workspace',
   'api/w/[workspaceId]/connectors/social/route.ts': 'allowlist may disconnect a social account on their workspace',
+  'api/w/[workspaceId]/connectors/social/choose/route.ts': 'ENG-2436 — allowlist may pick which of the offered accounts their workspace connects (finishes the same connect)',
   'api/w/[workspaceId]/connectors/wordpress/route.ts': 'allowlist may save or disconnect WordPress on their workspace',
   'api/w/[workspaceId]/connectors/wordpress/test/route.ts': 'allowlist may test WordPress credentials on their workspace',
 }

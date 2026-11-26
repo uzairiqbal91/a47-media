@@ -16,14 +16,30 @@ import { SOCIAL_CONNECTION_CONFLICT, alreadyOnPostformeErrorFromProvider, social
  */
 
 const ROUTES = [
-  'src/app/api/social/callback/route.ts', // Post for Me
+  // Post for Me: the callback and the ENG-2436 picker both write through this one helper.
+  'src/lib/social/connect-accounts.ts',
 ]
 
 describe('socialConnectionErrorMessage', () => {
   it('names an account Post for Me already has, and keeps a plain failure generic', () => {
     expect(socialConnectionErrorMessage('already_on_postforme_linkedin')).toBe(
-      'LinkedIn is already connected in Post for Me. Disconnect it there, then connect it here once.',
+      'This LinkedIn account is already used by another brand, so it wasn’t connected here. Nothing changed on that brand. Connect a different account, or ask A47 for help.',
     )
+    // ENG-2436: name the Page in the way, and its brand only when the callback found the person may see it.
+    expect(socialConnectionErrorMessage(
+      'already_on_postforme_linkedin',
+      new URLSearchParams('taken=A47+Media&taken_brand=A47+News'),
+    )).toBe(
+      'The LinkedIn account “A47 Media” is already used by another brand (A47 News), so it wasn’t connected here. Nothing changed on that brand. Connect a different account, or ask A47 for help.',
+    )
+    expect(socialConnectionErrorMessage(
+      'already_on_postforme_linkedin',
+      new URLSearchParams('taken=A47+Media&taken=Other+Page'),
+    )).toBe(
+      'The LinkedIn accounts “A47 Media”, “Other Page” are already used by other brands, so they weren’t connected here. Nothing changed on those brands. Connect a different account, or ask A47 for help.',
+    )
+    // Never send the person to disconnect it in Post for Me: that stops the other brand posting.
+    expect(socialConnectionErrorMessage('already_on_postforme_facebook')).not.toMatch(/disconnect/i)
     expect(socialConnectionErrorMessage('callback_failed')).toBe('Connection failed. Please try again.')
     expect(socialConnectionErrorMessage('no_account_found')).toBe('Connection failed. Please try again.')
     expect(socialConnectionErrorMessage('External Id already exists for account spc_1|No valid accounts found')).toBe(
