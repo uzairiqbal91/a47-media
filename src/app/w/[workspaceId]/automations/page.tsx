@@ -36,8 +36,8 @@ export default function WorkspaceAutomationsPage() {
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editTarget, setEditTarget] = useState<AutomationWithRelations | null>(null)
   const [highlightId, setHighlightId] = useState<string | null>(null)
-  const [activateTarget, setActivateTarget] = useState<{ id: string; line: string } | null>(null)
-  const [runTarget, setRunTarget] = useState<{ id: string; line: string } | null>(null)
+  const [activateTarget, setActivateTarget] = useState<{ id: string; line: string; outputType: string } | null>(null)
+  const [runTarget, setRunTarget] = useState<{ id: string; line: string; outputType: string } | null>(null)
 
   const fetchAutomations = useCallback(async () => {
     try {
@@ -81,7 +81,8 @@ export default function WorkspaceAutomationsPage() {
       const data = await response.json()
 
       if (data?.needs_confirm === true && typeof data.line === 'string') {
-        setActivateTarget({ id, line: data.line })
+        const row = automations.find((item) => item.id === id)
+        setActivateTarget({ id, line: data.line, outputType: row?.output_type ?? 'ad' })
         return
       }
 
@@ -145,7 +146,8 @@ export default function WorkspaceAutomationsPage() {
       let response = await start(false)
       let result = await response.json().catch(() => ({}))
       if (result?.needs_confirm === true && typeof result.line === 'string') {
-        setRunTarget({ id, line: result.line })
+        const row = automations.find((item) => item.id === id)
+        setRunTarget({ id, line: result.line, outputType: row?.output_type ?? 'ad' })
         return
       }
       // ENG-1144 — the client is out of usage. Staff may choose to run it on A47; everyone else is told.
@@ -354,9 +356,7 @@ export default function WorkspaceAutomationsPage() {
         <DialogContent className="theme-creator theme-a47 sm:max-w-md bg-card border-border">
           <DialogHeader>
             <DialogTitle className="text-xl font-bold text-foreground">
-              {automations.find((item) => item.id === runTarget?.id)?.output_type === 'story'
-                ? 'Run this story video?'
-                : 'Run this ad?'}
+              {runTarget?.outputType === 'story' ? 'Run this story video?' : 'Run this ad?'}
             </DialogTitle>
             <DialogDescription className="font-sans text-foreground">
               {runTarget?.line}
@@ -373,9 +373,7 @@ export default function WorkspaceAutomationsPage() {
         <DialogContent className="theme-creator theme-a47 sm:max-w-md bg-card border-border">
           <DialogHeader>
             <DialogTitle className="text-xl font-bold text-foreground">
-              {automations.find((item) => item.id === activateTarget?.id)?.output_type === 'story'
-                ? 'Turn this story video on?'
-                : 'Turn this ad on?'}
+              {activateTarget?.outputType === 'story' ? 'Turn this story video on?' : 'Turn this ad on?'}
             </DialogTitle>
             <DialogDescription className="font-sans text-foreground">
               {activateTarget?.line}
