@@ -278,6 +278,59 @@ describe('ENG-1893 — every web photo a several-panel slide shows is credited',
   })
 })
 
+describe('ENG-2401 — a photo from a cited article is credited to its site, never the article\'s headline', () => {
+  /** Staging render 99fc9c93 slide 1 (piece 5dd61d9c), as saved: a studio portrait from a cited article whose source had no publisher name. */
+  const kanye = layeredSlide(1, {
+    type: 'real_photo',
+    credit: 'Kanye West’s January 2 Abu Dhabi Concert: Plans for a 360-Degree Stadium Show',
+    sourceUrl: 'https://www.thenationalnews.com/arts-culture/music-stage/2026/11/23/exclusive-kanye-west-to-perform-in-abu-dhabi-on-january-2-with-spectacular-360-degree-show/',
+    matchScore: 0.884,
+    reasonCode: 'verified_source_relevant_image',
+    candidateId: 'verified-source-image-1',
+  })
+
+  it('the staging record: the site, not the headline', () => {
+    const copy = carousel([kanye, webLayered(2, 'Photo: kazimagazine.com', 'https://kazimagazine.com/news/ye-abu-dhabi')])
+    expect(webPhotoCreditLines(copy)).toEqual(['Photo: thenationalnews.com', 'Photo: kazimagazine.com'])
+  })
+
+  it('the same on a painted record, a further panel and a kept photo', () => {
+    const headline = 'Rory McIlroy dedicates eighth Race to Dubai title to his father'
+    const url = 'https://www.skysports.com/golf/news/13612465/rory-mcilroy'
+    const copy = { render_metadata: { qa_snapshot: { slides: [
+      paintedSlide(1, { asset_type: 'real_photo', reason_code: 'verified_source_relevant_image', credit: headline, source_url: url }),
+      paintedSlide(2, {
+        asset_type: 'real_photo', reason_code: 'web_search_relevant_image', credit: 'Photo: gulfnews.com', source_url: 'https://gulfnews.com/a', reason_codes: ['web_photo_placed'],
+        extra_photos: [{ candidate_id: 'verified-source-image-2', source_url: 'https://www.cnbc.com/b', credit: 'Sachin Tendulkar’s Tribute to MS Dhoni After IPL Retirement' }],
+      }),
+      // ENG-1500 — a cited photo kept for new words comes back as a web photo with the credit it had.
+      layeredSlide(3, { type: 'real_photo', reasonCode: 'web_search_relevant_image', credit: 'How Rupa Biswas Sen’s “Aaj Shanibar” Reached GTA 6', sourceUrl: 'https://www.curlytales.com/c' }, ['web_photo_placed', 'kept_for_new_words']),
+    ] } } }
+    expect(webPhotoCreditLines(copy)).toEqual(['Photo: skysports.com', 'Photo: gulfnews.com', 'Photo: cnbc.com', 'Photo: curlytales.com'])
+  })
+
+  it('a still the reviewer kept keeps its line, however long its channel\'s name (as before ENG-2401)', () => {
+    // fix-slides: a chosen still is kept with its own credit and comes back as a kept web photo.
+    const kept = layeredSlide(1, { type: 'real_photo', reasonCode: 'web_search_relevant_image', credit: 'Still from The Late Show with Stephen Colbert (YouTube)', sourceUrl: 'https://youtu.be/abc?t=12' }, ['web_photo_placed', 'kept_for_new_words'])
+    expect(webPhotoCreditLines(carousel([kept]))).toEqual(['Photo: Still from The Late Show with Stephen Colbert (YouTube)'])
+  })
+
+  it('a publisher name, and a labelled credit however long (a licence\'s author and terms), are printed as recorded', () => {
+    expect(webPhotoCreditLines(carousel([
+      layeredSlide(1, { type: 'real_photo', reasonCode: 'verified_source_relevant_image', credit: 'The New Straits Times', sourceUrl: 'https://www.nst.com.my/a' }),
+      layeredSlide(2, { type: 'real_photo', reasonCode: 'verified_source_relevant_image', credit: 'Photo: The National News Abu Dhabi Arts And Culture Desk', sourceUrl: 'https://www.thenationalnews.com/a' }),
+      webLayered(3, 'Photo: Amir Shtanger (אמיר שטנגר) / Wikimedia Commons, CC BY-SA 4.0', 'https://commons.wikimedia.org/wiki/File:X.jpg'),
+      // An unlabelled licence attribution is never read as a headline either.
+      webLayered(4, 'Jason Mrachina / Flickr via Openverse, CC BY 2.0', 'https://www.flickr.com/photos/ex/1'),
+    ]))).toEqual([
+      'Photo: The New Straits Times',
+      'Photo: The National News Abu Dhabi Arts And Culture Desk',
+      'Photo: Amir Shtanger (אמיר שטנגר) / Wikimedia Commons, CC BY-SA 4.0',
+      'Photo: Jason Mrachina / Flickr via Openverse, CC BY 2.0',
+    ])
+  })
+})
+
 describe('ENG-1978 — a news photo from a cited article is never silently uncredited', () => {
   /** Prod variant 22c79ae2 slide 3, as saved: a Reuters photo from a cited cyprus-mail.com article, full-bleed. */
   const cyprusMailSlide = {

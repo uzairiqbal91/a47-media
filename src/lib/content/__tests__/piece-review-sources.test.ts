@@ -309,6 +309,18 @@ describe('why each photo — the other slide kinds', () => {
     })
   })
 
+  it('ENG-2401 — an older record that credited a cited photo with its article\'s headline names the site instead', () => {
+    const slide = {
+      position: 1,
+      content_asset: {
+        asset_type: 'ai_fallback',
+        reason_code: 'photo_redrawn_in_style',
+        redraw_source: { credit: 'Rory McIlroy dedicates eighth Race to Dubai title to his father', source_url: 'https://www.skysports.com/golf/news/1' },
+      },
+    }
+    expect(slidePhotoReasons(painted([slide]))[0].from).toEqual({ outlet: 'skysports.com', url: 'https://www.skysports.com/golf/news/1' })
+  })
+
   it('a photo the checks admitted unconfirmed tells the reviewer to look', () => {
     const slide = {
       position: 1,
