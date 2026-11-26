@@ -243,6 +243,24 @@ describe('GET brand-kit/assets — the usable flag reaches the UI (R15)', () => 
     ])
   })
 
+  it('ENG-2416 — a style round\'s painted slide is a style preview, never "Uploaded by you"; it stays for its set card', async () => {
+    const c = makeClient({
+      listRows: [
+        { id: 'painted', storage_path: 'ws/kit/style-sets/72ba9cba-8631-489c-8eb3-afd8846e4ff7/B/v1/2.png', kind: 'image', source_url: null, ingest_run_id: null, is_usable: true, width: null, height: null },
+        { id: 'own', storage_path: 'ws/kit/own.png', kind: 'image', source_url: null, ingest_run_id: null, is_usable: true, width: null, height: null },
+      ],
+    })
+    actorWith(c.client)
+    const res = await GET({} as never, { params })
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.assets).toEqual([
+      expect.objectContaining({ id: 'painted', uploaded: false, stylePreview: true }),
+      expect.objectContaining({ id: 'own', uploaded: true, stylePreview: false }),
+    ])
+    expect(body.uploads.assetIds).toEqual(['own'])
+  })
+
   it('ENG-1893 — slides copied for a one-off chat look are not shown among the brand\'s pictures', async () => {
     loadOneOffOnlyAssetIds.mockResolvedValueOnce(new Set(['copied']))
     const c = makeClient({
