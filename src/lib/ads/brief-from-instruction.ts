@@ -16,6 +16,9 @@
  * ENG-2342: a place the reply names only inside a shot is the setting too, so the style's backdrop never
  * replaces the operator's room.
  *
+ * ENG-2345: the shots come back in the order the instruction asks for ("Open on …" first, "End on …"
+ * last), checked by code too, and a limit such as "Hands folding only" is never a shot.
+ *
  * Never throws. Any failure is `{ ok: false, reason }` and the run goes on without overrides.
  */
 
@@ -238,7 +241,9 @@ export function instructionBriefSystemPrompt(): string {
     '- person: who is on camera, in a few words, such as "Hands only", "No people at all", "Feet and hands only", or the person the instruction describes. "No faces" means "Hands only".',
     '- setting: where it happens, in a few words.',
     '- music: the instruments, feel and tempo the instruction asks for. Never an artist or a song.',
-    `- shots: the shots in order, up to ${INSTRUCTION_SHOTS_MAX}, each a few words, such as "Sift the matcha".`,
+    `- shots: the shots in the order the instruction asks for, up to ${INSTRUCTION_SHOTS_MAX}, each a few words, such as "Sift the matcha".`,
+    '  The shot it says to open on, start with or begin with is the first shot, and the shot it says to end on or finish on is the last, wherever that sentence sits. Copy those shots without the lead-in: "Open on the fabric." is the shot "The fabric".',
+    '  A limit on what may be shown is not a shot, such as "Hands folding only, or garments on a rail", "No model" or "Hands only": it belongs in person or avoid, never in shots.',
     `- avoid: up to ${INSTRUCTION_AVOID_MAX} short things the video must never show or say, such as "prices", "shop link", "health claims", "faces".`,
     '- send: the line the video ends on, only when the instruction gives those words (quoted, or after "End with:" / "Send line:"). A direction such as "End with a send line and a question." is not a send line. Leave send out when the instruction does not give the words. Never a caption line, never the line it opens with.',
     '- promise: what the viewer gets if they keep watching, only when the instruction says it.',
@@ -290,6 +295,81 @@ function placeFromShots(shots: readonly string[], avoid: readonly string[]): str
   return places.length ? oneLine([...new Set(places)].join(', '), 120) : undefined
 }
 
+/**
+ * ENG-2345: "Open on the fabric" / "Start with" / "Begin with" puts a shot first; "End on" / "Finish on"
+ * puts one last. "Close on" is left out: operators also write it for a close-up.
+ */
+const OPENS_ON = '(?:open(?:s|ing)?|start(?:s|ing)?|begin(?:s|ning)?)(?: (?:the (?:reel|video)|it))? (?:on|with)'
+const ENDS_ON = '(?:end(?:s|ing)?|finish(?:es|ing)?)(?: (?:the (?:reel|video)|it))? (?:on|with)'
+const SHOT_OPENS = new RegExp(`^${OPENS_ON}\\s*:?\\s+(?=\\S)`, 'i')
+const SHOT_ENDS = new RegExp(`^${ENDS_ON}\\s*:?\\s+(?=\\S)`, 'i')
+/** Not after "never" or "do not"; not a quoted line or "End with: …" (the send line). Up to the clause's end. */
+const directive = (verb: string) => new RegExp(
+  `(?<!\\b(?:never|not|don['’]?t|no)\\s+)\\b${verb}\\s+(?![:"“'‘])([^.;!?\\n"“”,]+?)(?=\\s*(?:$|[.;!?\\n"“”,]|\\bthen\\b))`,
+  'gi',
+)
+const OPEN_DIRECTIVE = directive(OPENS_ON)
+const END_DIRECTIVE = directive(ENDS_ON)
+
+const MINOR_WORDS = new Set(['a', 'an', 'the', 'of', 'on', 'in', 'at', 'to', 'by', 'with', 'and', 'or', 'it', 'its', 'one', 'their', 'your', 'this', 'that', 'being', 'is', 'are', 'shot', 'just'])
+
+/** A text's words that say what is in it, roughly stemmed ("folding" and "fold" are one word). */
+function shotWords(text: string): Set<string> {
+  return new Set(text.toLowerCase().split(/[^\p{L}\p{N}]+/u)
+    .filter((word) => word && !MINOR_WORDS.has(word))
+    .map((word) => (word.length > 4 ? word.replace(/(?:ing|ed|s)$/, '') : word)))
+}
+
+/** The one shot that holds at least half of the target's words, or -1 when none or a tie. */
+function shotNamed(target: string, shots: readonly string[]): number {
+  const wanted = [...shotWords(target)]
+  if (!wanted.length) return -1
+  const scores = shots.map((shot) => {
+    const words = shotWords(shot)
+    return wanted.filter((word) => words.has(word)).length
+  })
+  const best = Math.max(...scores)
+  if (best < 1 || best * 2 < wanted.length || scores.filter((score) => score === best).length > 1) return -1
+  return scores.indexOf(best)
+}
+
+/** "Hands folding only, or garments on a rail": a sentence that limits what may be shown. */
+const LIMIT = /[\p{L}-]+ only\b(?=\s*(?:$|[,.;:!?)]|(?:or|and|no)\b))/iu
+/** A sentence that names shots or their order is never only a limit. */
+const NAMES_SHOTS = /\b(?:shots?|scenes?|then|first|last|next|cut|open(?:s|ing)?|start(?:s|ing)?|begin(?:s|ning)?|end(?:s|ing)?|finish(?:es|ing)?)\b/i
+
+/**
+ * ENG-2345: the shots in the order the instruction asks for. The model kept sentence order, so "Open on
+ * the fabric" became shot 2 of Vale & Loom's Reel, and the limit "Hands folding only" became a shot.
+ * A shot is dropped only when every sentence that holds its words is such a limit. The shot to open on
+ * moves first and the one to end on moves last, only when a shot matches; their lead-in words go.
+ */
+function shotsInAskedOrder(shots: readonly string[], instruction: string): string[] {
+  const sentences = instruction.split(/[.;!?\n]+/).map((sentence) => ({ words: shotWords(sentence), limit: LIMIT.test(sentence) && !NAMES_SHOTS.test(sentence) }))
+  const kept = shots.filter((shot) => {
+    if (SHOT_OPENS.test(shot) || SHOT_ENDS.test(shot)) return true
+    const words = [...shotWords(shot)]
+    const holding = words.length ? sentences.filter((sentence) => words.every((word) => sentence.words.has(word))) : []
+    return !holding.length || !holding.every((sentence) => sentence.limit)
+  })
+  const opens = [...instruction.matchAll(OPEN_DIRECTIVE)].at(0)?.[1]
+  const ends = [...instruction.matchAll(END_DIRECTIVE)].at(-1)?.[1]
+  const leadIn = kept.findIndex((shot) => SHOT_OPENS.test(shot))
+  const first = leadIn >= 0 ? leadIn : opens ? shotNamed(opens, kept) : -1
+  const leadOut = kept.findLastIndex((shot) => SHOT_ENDS.test(shot))
+  const lastFound = leadOut >= 0 ? leadOut : ends ? shotNamed(ends, kept) : -1
+  const last = lastFound === first ? -1 : lastFound
+  const plain = kept.map((shot) => {
+    const rest = shot.replace(SHOT_OPENS, '').replace(SHOT_ENDS, '')
+    return rest === shot ? shot : rest.charAt(0).toUpperCase() + rest.slice(1)
+  })
+  return [
+    ...(first >= 0 ? [plain[first]] : []),
+    ...plain.filter((_, index) => index !== first && index !== last),
+    ...(last >= 0 ? [plain[last]] : []),
+  ]
+}
+
 /** A setting that names only the light ("Side light"), so a place in the shots still belongs before it. */
 const LIGHT_ONLY = /^(?:[\p{L}-]+ ){0,3}light(?:ing)?$/iu
 
@@ -316,7 +396,7 @@ export function parseInstructionBrief(raw: string, instruction: string, mode: Ad
   const said = comparable(instruction)
   // The send line must be the operator's own viewer words, or it is left out.
   const sendKept = keepViewerLine(reply.send, said)
-  const shots = reply.shots?.filter((shot) => !CAPTION_TEXT.test(shot)) ?? []
+  const shots = shotsInAskedOrder(reply.shots?.filter((shot) => !CAPTION_TEXT.test(shot)) ?? [], instruction)
   const avoid = reply.avoid?.filter((item) => !HASHTAG.test(item)) ?? []
   const person = keep(reply.person)
   const saidSetting = keep(reply.setting)
