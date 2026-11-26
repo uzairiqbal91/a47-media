@@ -1178,7 +1178,7 @@ export async function fitPhotoToWindow(
      * ENG-2404 — the rows (window px) the slide's words are drawn in. A photo shown whole over a blur of itself
      * (`text_safe_contain_on_blur`) stands where it lies under the fewest of them, not always in the middle.
      */
-    wordRows?: ReadonlyArray<{ y0: number; y1: number }>
+    wordRows?: ReadonlyArray<ContainedPhotoWordRow>
   } = {},
 ): Promise<FittedPhoto> {
   const meta = await sharp(photo).rotate().metadata()
@@ -1264,16 +1264,27 @@ function mergedRows(rows: ReadonlyArray<{ y0: number; y1: number }>): Array<{ y0
   return merged
 }
 
+/** ENG-2404 — a row of the slide's words (window px). `title`: a headline, eyebrow or second block, kept off the photo first. */
+export interface ContainedPhotoWordRow {
+  y0: number
+  y1: number
+  title?: boolean
+}
+
 /**
  * ENG-2404 (staging ec2c2fdf, slide 2: a four-line headline ran from the blur onto the photo set in the middle, white
  * over a light wall) — where a photo shown whole over a blur of itself stands in its window (its top, window px). In the
- * middle, as before, when no words lie on it there. Else where it covers the fewest rows of letters; among those, where
- * it comes least within {@link CONTAINED_PHOTO_WORD_GAP_PX} of them; then the nearest to the middle. PURE.
+ * middle, as before, when no words lie on it there. Else, in order: where it covers the fewest rows of title letters
+ * (staging 372b389d, slide 4: dodging a five-line body, it had moved onto the headline and the second block, dark letters
+ * on a busy photo); then the fewest rows of any letters; then where it comes least within
+ * {@link CONTAINED_PHOTO_WORD_GAP_PX} of them; then the nearest to the middle. Body text it still covers is read on the
+ * photo by the slide's own legibility check (a colour that reads, else a panel). PURE.
  */
-export function containedPhotoTop(photoHeight: number, windowHeight: number, wordRows: ReadonlyArray<{ y0: number; y1: number }>): number {
+export function containedPhotoTop(photoHeight: number, windowHeight: number, wordRows: ReadonlyArray<ContainedPhotoWordRow>): number {
   const centred = Math.floor((windowHeight - photoHeight) / 2)
   const room = Math.max(0, windowHeight - photoHeight)
   const rows = mergedRows(wordRows)
+  const titles = mergedRows(wordRows.filter((row) => row.title))
   const gap = CONTAINED_PHOTO_WORD_GAP_PX
   const padded = mergedRows(rows.map((row) => ({ y0: row.y0 - gap, y1: row.y1 + gap })))
   const covered = (list: ReadonlyArray<{ y0: number; y1: number }>, top: number) => list.reduce(
@@ -1281,18 +1292,21 @@ export function containedPhotoTop(photoHeight: number, windowHeight: number, wor
     0,
   )
   if (room === 0 || covered(rows, centred) === 0) return centred
-  // Each free band between the words (and the window's ends): its edges and its middle, and each block's gap-clear edges.
-  const edges = [0, ...rows.flatMap((row) => [row.y0, row.y1]), windowHeight]
-  const bands = Array.from({ length: edges.length / 2 }, (_, i) => ({ y0: edges[i * 2], y1: edges[i * 2 + 1] }))
+  // Each free band between the words, and between the titles alone (and the window's ends): its edges and its middle;
+  // and each block's gap-clear edges.
+  const bandsBetween = (list: ReadonlyArray<{ y0: number; y1: number }>) => {
+    const edges = [0, ...list.flatMap((row) => [row.y0, row.y1]), windowHeight]
+    return Array.from({ length: edges.length / 2 }, (_, i) => ({ y0: edges[i * 2], y1: edges[i * 2 + 1] }))
+  }
   const candidates = [
     centred, 0, room,
-    ...bands.flatMap((band) => [band.y0, band.y1 - photoHeight, (band.y0 + band.y1 - photoHeight) / 2]),
-    ...rows.flatMap((row) => [row.y1 + gap, row.y0 - gap - photoHeight]),
+    ...[...bandsBetween(rows), ...bandsBetween(titles)].flatMap((band) => [band.y0, band.y1 - photoHeight, (band.y0 + band.y1 - photoHeight) / 2]),
+    ...[...rows, ...titles].flatMap((row) => [row.y1 + gap, row.y0 - gap - photoHeight]),
   ].map((top) => Math.max(0, Math.min(room, Math.round(top))))
-  const score = (top: number) => [covered(rows, top), covered(padded, top), Math.abs(top - centred)]
+  const score = (top: number) => [covered(titles, top), covered(rows, top), covered(padded, top), Math.abs(top - centred)]
   return candidates.reduce((best, top) => {
     const [a, b] = [score(top), score(best)]
-    const diff = a[0] - b[0] || a[1] - b[1] || a[2] - b[2]
+    const diff = a[0] - b[0] || a[1] - b[1] || a[2] - b[2] || a[3] - b[3]
     return diff < 0 ? top : best
   }, centred)
 }
@@ -1304,7 +1318,7 @@ export function containedPhotoTop(photoHeight: number, windowHeight: number, wor
  */
 async function textSafeFit(
   photo: Buffer,
-  p: { pw: number; ph: number; width: number; height: number; needed: number; protect: NormalizedBox[]; wordRows: ReadonlyArray<{ y0: number; y1: number }> },
+  p: { pw: number; ph: number; width: number; height: number; needed: number; protect: NormalizedBox[]; wordRows: ReadonlyArray<ContainedPhotoWordRow> },
 ): Promise<FittedPhoto | null> {
   const sw = Math.max(p.width, Math.round(p.pw * p.needed))
   const sh = Math.max(p.height, Math.round(p.ph * p.needed))

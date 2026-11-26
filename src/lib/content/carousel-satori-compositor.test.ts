@@ -786,6 +786,54 @@ describe('ENG-2404 — an inside slide\'s photo shown whole over its blur stands
     expect(top - lowestLetters(result)).toBeLessThanOrEqual(CONTAINED_PHOTO_WORD_GAP_PX + 1)
   })
 
+  it('no clear spot: the photo keeps off the headline and the second block and takes the long body (staging 372b389d, slide 4)', async () => {
+    const result = await composeSatoriCarouselSlide({
+      ...(await params('The record resurfaced')),
+      slide: {
+        headline: 'The record resurfaced',
+        secondaryBody: 'Now younger listeners can discover her work.',
+        body: 'Years later, her son rediscovered the record in the trunk. Its record company eventually pitched the song for a game soundtrack, and new listeners found it.',
+      },
+      headlineSlot: slot({ box: { x: 0.08, y: 0.1, width: 0.84, height: 0.08 }, maxLines: 1, typography: { sizePx: 30, lineHeight: 1 } as never }),
+      secondaryBodySlot: slot({ box: { x: 0.08, y: 0.33, width: 0.84, height: 0.1 }, maxLines: 2, typography: { sizePx: 28, lineHeight: 1.1 } as never }),
+      bodySlot: slot({ box: { x: 0.08, y: 0.54, width: 0.6, height: 0.3 }, maxLines: 6, typography: { sizePx: 20, lineHeight: 1.3 } as never }),
+    })
+    expect(result.metrics.photoFit?.edits).toEqual(['text_safe_contain_on_blur'])
+    const blocks = result.metrics.textBlocks ?? []
+    const titlesBottom = Math.max(...blocks.filter((block) => block.slot !== 'body').map((block) => block.bottom))
+    const body = blocks.find((block) => block.slot === 'body')!
+    const top = await photoTop(result.background)
+    // Nowhere is clear: 304 px of photo, 675 px of slide, the words spread down it.
+    expect(top).toBeLessThan(body.bottom)
+    expect(top).toBeGreaterThanOrEqual(titlesBottom + CONTAINED_PHOTO_WORD_GAP_PX - 1)
+  })
+
+  it('letters left on the photo are read where they lie on it: a slot that is mostly dark blur does not pass them', async () => {
+    // A photo nearly the slide's shape (1000x1200, whole at 540x648): dark, but white under where the body's letters
+    // land. The body's tall, wide slot is mostly dark, so read on its slot alone white passes; on the photo it does not.
+    const photoOf = async (patch: boolean) => {
+      const raw = Buffer.alloc(1000 * 1200 * 3)
+      for (let y = 0; y < 1200; y++) for (let x = 0; x < 1000; x++) {
+        raw.set(patch && x < 560 && y >= 280 && y < 560 ? [250, 250, 250] : [20, 20, 24], (y * 1000 + x) * 3)
+      }
+      return sharp(raw, { raw: { width: 1000, height: 1200, channels: 3 } }).png().toBuffer()
+    }
+    const input = async (patch: boolean): Promise<ComposeSatoriSlideParams> => ({
+      ...(await params('Disco')),
+      slide: { headline: '', body: 'Disco and jazz' },
+      headlineSlot: slot({ presence: 'forbidden' }),
+      bodySlot: slot({ box: { x: 0.05, y: 0.3, width: 0.9, height: 0.6 }, maxLines: 1, verticalAlign: 'top' }),
+      background: await photoOf(patch),
+      photoFit: { protect: [{ x: 0, y: 0.05, width: 1, height: 0.1 }] },
+    })
+    const light = await composeSatoriCarouselSlide(await input(true))
+    expect(light.metrics.photoFit?.edits).toEqual(['text_safe_contain_on_blur'])
+    expect(light.metrics.colorsUsed.bodyPanel).toBe(true)
+    // The same slide with no light patch: the letters read on the photo, no panel.
+    const dark = await composeSatoriCarouselSlide(await input(false))
+    expect(dark.metrics.colorsUsed.bodyPanel).toBe(false)
+  })
+
   it('a photo on the right half with the words on the left stays in the middle of its area', async () => {
     const input = await params(long)
     const result = await composeSatoriCarouselSlide({
