@@ -135,8 +135,10 @@ async function adRunConfirmLine(
   const row = data as Record<string, unknown> | null
   if (!row || row.client_workspace_id !== workspaceId) return { kind: 'post' }
   const output = readAutomationOutput(row)
-  if (output.type !== 'ad') return { kind: 'post' }
-  const quote = quoteAdAutomation(output)
+  if (output.type === 'post') return { kind: 'post' }
+  const quote = output.type === 'story'
+    ? quoteAdAutomation({ ...output, story: true })
+    : quoteAdAutomation(output)
   return quote.ok ? { kind: 'ad', line: quote.line } : { kind: 'ad-unpriced' }
 }
 

@@ -9,7 +9,13 @@ vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
 }))
 
 import { authorizeAutomationById } from '@/lib/automation/authorize-automation'
-import { createAutomation, prepareAutomationRun, setAutomationStatus, updateAutomation } from '@/lib/automation/manage'
+import {
+  automationSummary,
+  createAutomation,
+  prepareAutomationRun,
+  setAutomationStatus,
+  updateAutomation,
+} from '@/lib/automation/manage'
 import {
   makesLabel,
   outputFromBody,
@@ -99,6 +105,22 @@ describe('story output type (ENG-2397)', () => {
     })
     expect(makesLabel({ type: 'story', template: null, style: null, durationSec: 15, confirmedRunCents: null, lastResultId: null }))
       .toBe('Makes a story video')
+    expect(automationSummary({
+      id: AUTO,
+      name: 'Daily story series',
+      status: 'active',
+      output_type: 'story',
+      client_workspace_id: WS,
+      schedule_type: 'daily',
+      schedule_time: '09:00:00',
+      timezone: 'UTC',
+      confirmed_run_cents: 858,
+      selection_criteria: { instruction: 'Daily character adventures', variety: true },
+    })).toMatchObject({
+      output_type: 'story',
+      makes: 'Makes a story video',
+      confirmed_run_cents: 858,
+    })
   })
 
   it('parses story from a create body and quotes like a Reel', () => {

@@ -2,6 +2,7 @@
 
 import type { AutomationWithRelations } from '@/types/database'
 import { isEvergreenBeat } from '@/lib/automation/evergreen-beat'
+import { makesLabel, readAutomationOutput } from '@/lib/automation/output-type'
 import { Trash2, Clock, Play, Loader2, Pencil } from 'lucide-react'
 
 interface AutomationCardProps {
@@ -22,11 +23,14 @@ interface AutomationCardProps {
 export function AutomationCard({ automation, onToggle, onDelete, onEdit, onRunNow, isRunning, highlighted }: AutomationCardProps) {
   const isActive = automation.status === 'active'
   const instruction = automation.selection_criteria?.instruction?.trim()
-  const makesAd = automation.output_type === 'ad'
+  const output = readAutomationOutput(automation)
+  const makesAd = output.type === 'ad'
+  const makesVideo = output.type === 'ad' || output.type === 'story'
+  const outputBadge = makesLabel(output)
   const skipNote = automation.last_run_note?.trim() || null
-  const didNotStart = Boolean(skipNote && /^(This ad did not run|This post did not run)/.test(skipNote))
+  const didNotStart = Boolean(skipNote && /^(This ad did not run|This post did not run|This story video did not run)/.test(skipNote))
   const failedLine = skipNote && !didNotStart ? skipNote : null
-  const waitingUntil = isActive && automation.ad_wait_next_at && !didNotStart
+  const waitingUntil = isActive && makesVideo && automation.ad_wait_next_at && !didNotStart
     ? new Date(automation.ad_wait_next_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
     : null
 
@@ -121,7 +125,7 @@ export function AutomationCard({ automation, onToggle, onDelete, onEdit, onRunNo
         <div className="flex items-center gap-2 text-sm text-muted-foreground mb-3">
           <Clock className="w-4 h-4" />
           {getScheduleText()}
-          <span className="rounded-full bg-muted px-2 py-0.5 text-xs">{makesAd ? 'Makes an ad' : 'Makes a post'}</span>
+          <span className="rounded-full bg-muted px-2 py-0.5 text-xs">{outputBadge}</span>
           {isEvergreenBeat(automation.selection_criteria) && (
             <span className="rounded-full bg-muted px-2 py-0.5 text-xs">Evergreen beat</span>
           )}
@@ -130,12 +134,16 @@ export function AutomationCard({ automation, onToggle, onDelete, onEdit, onRunNo
           <p className="mb-3 truncate text-xs text-muted-foreground">{automation.ad_product_url}</p>
         )}
 
-        {/* Instruction */}
+        {/* Instruction / series theme */}
         <p className="text-sm text-foreground line-clamp-3">
-          {instruction || <span className="text-muted-foreground italic">No instruction set</span>}
+          {instruction || (
+            <span className="text-muted-foreground italic">
+              {output.type === 'story' ? 'No series theme set' : 'No instruction set'}
+            </span>
+          )}
         </p>
 
-        {/* ENG-2243: an ad run waiting for a free video slot, or why the last one did not start */}
+        {/* ENG-2243: a video run waiting for a free slot, or why the last one did not start */}
         {(waitingUntil || didNotStart) && (
           <p className="mt-3 rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">
             {waitingUntil

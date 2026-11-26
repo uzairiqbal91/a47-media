@@ -157,13 +157,16 @@ export default function WorkspaceAutomationsPage() {
       if (response.ok && result.started) {
         setRunTarget(null)
         const row = automations.find((item) => item.id === id)
-        setSuccessMessage(row?.output_type === 'ad'
-          ? 'Run started. The ad is saving to the library. If 2 videos are already being made, it waits for a free slot and starts by itself. Nothing is posted.'
-          : 'Run started — the agent is drafting in the background. Check the Content feed shortly.')
-        // Refresh so last_run_at reflects the claim stamp. An ad decides in the background whether it
+        const videoRun = row?.output_type === 'ad' || row?.output_type === 'story'
+        setSuccessMessage(row?.output_type === 'story'
+          ? 'Run started. The story video is saving to the library. If 2 videos are already being made, it waits for a free slot and starts by itself. Nothing is posted.'
+          : row?.output_type === 'ad'
+            ? 'Run started. The ad is saving to the library. If 2 videos are already being made, it waits for a free slot and starts by itself. Nothing is posted.'
+            : 'Run started — the agent is drafting in the background. Check the Content feed shortly.')
+        // Refresh so last_run_at reflects the claim stamp. A video run decides in the background whether it
         // waits for a video slot (ENG-2243), so look again shortly for the card's waiting line.
         fetchAutomations()
-        if (row?.output_type === 'ad') setTimeout(() => { fetchAutomations() }, 8000)
+        if (videoRun) setTimeout(() => { fetchAutomations() }, 8000)
       } else {
         setError(result.error || 'Automation run failed to start')
       }
@@ -329,8 +332,10 @@ export default function WorkspaceAutomationsPage() {
               <p className="text-sm text-muted-foreground mt-1">
                 A post automation drops one unpublished draft in the feed. An ad automation makes one
                 video from a product page, or from the brand website when no product page is set, and
-                saves it in the library. If that video fails, the card says why and the usage comes back.
-                Run now on an ad asks you to confirm the price before it starts. Nothing is posted on its own.
+                saves it in the library. A story video automation invents a fresh episode from the series
+                theme each run, using that brand&apos;s photos and voice, and saves it in the library.
+                If a video fails, the card says why and the usage comes back. Run now on an ad or story
+                video asks you to confirm the price before it starts. Nothing is posted on its own.
               </p>
             </div>
           </div>
@@ -348,7 +353,11 @@ export default function WorkspaceAutomationsPage() {
       <Dialog open={!!runTarget} onOpenChange={(open) => !open && setRunTarget(null)}>
         <DialogContent className="theme-creator theme-a47 sm:max-w-md bg-card border-border">
           <DialogHeader>
-            <DialogTitle className="text-xl font-bold text-foreground">Run this ad?</DialogTitle>
+            <DialogTitle className="text-xl font-bold text-foreground">
+              {automations.find((item) => item.id === runTarget?.id)?.output_type === 'story'
+                ? 'Run this story video?'
+                : 'Run this ad?'}
+            </DialogTitle>
             <DialogDescription className="font-sans text-foreground">
               {runTarget?.line}
             </DialogDescription>
@@ -363,7 +372,11 @@ export default function WorkspaceAutomationsPage() {
       <Dialog open={!!activateTarget} onOpenChange={(open) => !open && setActivateTarget(null)}>
         <DialogContent className="theme-creator theme-a47 sm:max-w-md bg-card border-border">
           <DialogHeader>
-            <DialogTitle className="text-xl font-bold text-foreground">Turn this ad on?</DialogTitle>
+            <DialogTitle className="text-xl font-bold text-foreground">
+              {automations.find((item) => item.id === activateTarget?.id)?.output_type === 'story'
+                ? 'Turn this story video on?'
+                : 'Turn this ad on?'}
+            </DialogTitle>
             <DialogDescription className="font-sans text-foreground">
               {activateTarget?.line}
             </DialogDescription>
