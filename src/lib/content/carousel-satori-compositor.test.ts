@@ -730,6 +730,49 @@ describe('ENG-2208 — a painted deck\'s template slide: the paste\'s photo crop
   })
 })
 
+describe('ENG-2404 — an inside slide\'s photo shown whole over its blur stands below a long headline', () => {
+  // A 16:9 red photo with lettering across its width: shown whole over a blur of itself (`text_safe_contain_on_blur`),
+  // 304 px tall in the 540x675 slide, in the middle from 185.
+  const photo = () => sharp({ create: { width: 1600, height: 900, channels: 3, background: { r: 220, g: 40, b: 40 } } }).png().toBuffer()
+  const lettering = [{ x: 0, y: 0.05, width: 1, height: 0.1 }]
+  const params = async (headline: string): Promise<ComposeSatoriSlideParams> => ({
+    slide: { headline, body: 'Disco and jazz shaped it.' },
+    archetype,
+    headlineSlot: slot({ box: { x: 0.08, y: 0.1, width: 0.84, height: 0.3 }, maxLines: 4, typography: { sizePx: 44, lineHeight: 0.95 } as never }),
+    bodySlot: slot({ box: { x: 0.08, y: 0.4, width: 0.84, height: 0.05 }, maxLines: 1 }),
+    theme, width: W, height: H,
+    referenceLayout: { mediaBox: { x: 0, y: 0, width: 1, height: 1 }, overlayTreatments: [] } as unknown as CarouselReferenceLayout,
+    background: await photo(),
+    photoFit: { protect: lettering },
+  })
+  /** The photo's top on the slide: the first row of its full red down the middle (its blur is darker). */
+  const photoTop = async (png: Buffer) => {
+    const raw = await sharp(png).removeAlpha().raw().toBuffer()
+    for (let y = 0; y < H; y++) if (raw[(y * W + W / 2) * 3] > 200) return y
+    return -1
+  }
+
+  it('the four-line headline and its body lie on the blur, the photo below their letters', async () => {
+    const result = await composeSatoriCarouselSlide(await params('Aaj Shanibar sounded different for its time'))
+    expect(result.metrics.photoFit?.edits).toEqual(['text_safe_contain_on_blur'])
+    expect(result.metrics.headline?.lines).toBeGreaterThanOrEqual(3)
+    const blocks = result.metrics.textBlocks ?? []
+    const lowest = Math.max(...blocks.filter((block) => block.slot === 'headline' || block.slot === 'body').map((block) => block.bottom))
+    const top = await photoTop(result.background)
+    expect(top).toBeGreaterThan(lowest)
+    expect(top).toBeGreaterThan(Math.floor((H - 304) / 2))
+  })
+
+  it('a short headline clear of the photo leaves it in the middle, the slide as before', async () => {
+    const input = await params('Disco Jazz')
+    const result = await composeSatoriCarouselSlide({ ...input, bodySlot: slot({ presence: 'forbidden' }), slide: { headline: 'Disco Jazz' } })
+    const headline = (result.metrics.textBlocks ?? []).find((block) => block.slot === 'headline')!
+    const centred = Math.floor((H - 304) / 2)
+    expect(headline.bottom).toBeLessThan(centred)
+    expect(Math.abs((await photoTop(result.background)) - centred)).toBeLessThanOrEqual(1)
+  })
+})
+
 describe('ENG-2392 — the brand\'s own product photo on the plain cover: whole, on its own colour', () => {
   const fade = { type: 'linear_fade', box: { x: 0, y: 0.45, width: 1, height: 0.55 }, color: '#000000', opacity: 0.86, direction: 'top_to_bottom', startPercent: 0, endPercent: 50, confidence: 1, source: 'pixel_measurement' }
   // A square studio photo: a light grey backdrop, a dark shoe reaching both side edges.
