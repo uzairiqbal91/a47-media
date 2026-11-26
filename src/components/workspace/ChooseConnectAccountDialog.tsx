@@ -91,7 +91,7 @@ export function ChooseConnectAccountDialog({
 
   return (
     <Dialog open={!!platformId} onOpenChange={(open) => { if (!open && !saving) onClose() }}>
-      <DialogContent className={cn('sm:max-w-md', className)}>
+      <DialogContent className={cn('theme-creator sm:max-w-md', className)}>
         <DialogHeader>
           <DialogTitle>Which {platformName} account should this brand post to?</DialogTitle>
           <DialogDescription>

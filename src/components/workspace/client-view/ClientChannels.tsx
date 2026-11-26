@@ -176,7 +176,7 @@ export function ClientChannels() {
         workspaceId={workspaceId}
         platformId={choosing?.id ?? null}
         platformName={choosing?.name ?? ''}
-        className="theme-creator theme-a47"
+        className="theme-a47"
         onClose={() => setChoosing(null)}
         onConnected={() => {
           if (choosing) toast.success(`${choosing.name} is connected.`)
