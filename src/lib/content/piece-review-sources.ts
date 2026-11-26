@@ -25,7 +25,7 @@ import type { CarouselSlideAssetDecision } from '@/lib/content/carousel-render-c
 import type { PhotoDeskCheck } from '@/lib/content/carousel-photo-desk'
 import { pieceCaptionSourcesFields } from '@/lib/agent/piece-caption-sources'
 import { normalizeSources } from '@/lib/content/sources'
-import { slideShipsAiPhotoStylePicture } from '@/lib/content/photo-credits'
+import { creditedOutlet, slideShipsAiPhotoStylePicture } from '@/lib/content/photo-credits'
 import { AI_PERSON_LIKENESS_CODE, AI_PERSON_LIKENESS_REFUSED_CODE } from '@/lib/content/no-photo-picture-subject'
 
 export interface ReviewSource {
@@ -288,9 +288,9 @@ function httpUrl(value: unknown): string | undefined {
   return url && hostOf(url) ? url : undefined
 }
 
+/** ENG-2401 — the caption's reading of a credit (`creditedOutlet`), so an older record's headline never names the outlet. */
 function outletOf(credit: string, url: string | undefined, deskOutlet: string): string {
-  const fromCredit = credit.replace(/\s+/g, ' ').replace(/^photo\s*:\s*/i, '').trim()
-  return (fromCredit || deskOutlet || (url ? hostOf(url) : '')).replace(/^www\./i, '').slice(0, 80)
+  return (creditedOutlet(credit) || creditedOutlet(deskOutlet) || (url ? hostOf(url) : '')).replace(/^www\./i, '').slice(0, 80)
 }
 
 function isMainReason(code: string): code is MainReasonCode {

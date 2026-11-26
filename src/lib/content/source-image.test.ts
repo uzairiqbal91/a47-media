@@ -306,6 +306,16 @@ describe('ENG-2401 — citedSourceOutlet', () => {
     expect(citedSourceOutlet({ url: 'https://www.skysports.com/golf/news/1', title: headline, source_name: ` ${headline} ` })).toBe('skysports.com')
     expect(citedSourceOutlet({ url: 'not a url', title: headline })).toBeUndefined()
   })
+  it('a near copy of the headline is no publisher name either: with the outlet tacked on, or cut short', () => {
+    const url = 'https://gulfnews.com/sport/golf/1'
+    expect(citedSourceOutlet({ url, title: headline, source_name: `${headline} - Gulf News` })).toBe('gulfnews.com')
+    expect(citedSourceOutlet({ url, title: headline, source_name: `Gulf News: ${headline.toUpperCase()}` })).toBe('gulfnews.com')
+    expect(citedSourceOutlet({ url, title: headline, source_name: 'Rory McIlroy dedicates eighth Race…' })).toBe('gulfnews.com')
+    expect(citedSourceOutlet({ url, title: headline, source_name: 'Rory McIlroy dedicates eighth Race...' })).toBe('gulfnews.com')
+    // A real name stays, and so does a headline that is cut short on the source itself.
+    expect(citedSourceOutlet({ url, title: headline, source_name: 'Gulf News' })).toBe('Gulf News')
+    expect(citedSourceOutlet({ url, title: `${headline.slice(0, 20)}…`, source_name: 'Gulf News' })).toBe('Gulf News')
+  })
 })
 
 describe('ENG-1486 — storyThumbnails, the morning card\'s story pictures', () => {

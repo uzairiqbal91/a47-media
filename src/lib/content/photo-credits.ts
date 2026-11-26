@@ -67,15 +67,27 @@ function hostOf(url: string): string {
   }
 }
 
+/** A free-licence photo's attribution ("Author / Flickr via Openverse, CC BY 2.0"): its terms require it whole. */
+const LICENCE_CREDIT = /\s\/\s|\bCC[\s-]?(?:BY|0)\b|creative commons|public domain/i
+
 /**
- * The outlet a credit names: the recorded credit minus its "Photo:" label, else the page host — never
- * an article's headline (`MAX_UNLABELLED_OUTLET_WORDS`).
+ * The name a recorded credit gives: the credit minus its "Photo:" label; '' when there is none, or
+ * when it is an article's headline (`MAX_UNLABELLED_OUTLET_WORDS`). A video still's own line ("Still
+ * from X (YouTube)") and a licence's attribution are never headlines, however long.
  */
-function outletOf(credit: string, sourceUrl: string): string {
+export function creditedOutlet(credit: string): string {
   const recorded = credit.replace(/\s+/g, ' ').trim()
   const named = recorded.replace(/^photo\s*:\s*/i, '').trim()
-  const headline = named === recorded && named.split(' ').length > MAX_UNLABELLED_OUTLET_WORDS
-  const outlet = ((headline ? '' : named) || hostOf(sourceUrl)).replace(/^www\./i, '')
+  const headline = named === recorded
+    && !STILL_CREDIT.test(named)
+    && !LICENCE_CREDIT.test(named)
+    && named.split(' ').length > MAX_UNLABELLED_OUTLET_WORDS
+  return headline ? '' : named
+}
+
+/** The outlet a credit names (`creditedOutlet`), else the page host — never an article's headline. */
+function outletOf(credit: string, sourceUrl: string): string {
+  const outlet = (creditedOutlet(credit) || hostOf(sourceUrl)).replace(/^www\./i, '')
   return outlet.length > MAX_OUTLET_CHARS ? outlet.slice(0, MAX_OUTLET_CHARS).trim() : outlet
 }
 

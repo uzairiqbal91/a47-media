@@ -330,12 +330,25 @@ export interface ResolvedSourceImage {
  */
 export function citedSourceOutlet(source: Pick<Source, 'url' | 'source_name' | 'title'>): string | undefined {
   const name = (source.source_name ?? '').replace(/\s+/g, ' ').trim()
-  if (name && name.toLocaleLowerCase() !== (source.title ?? '').replace(/\s+/g, ' ').trim().toLocaleLowerCase()) return name
+  if (name && !copiesHeadline(name, source.title ?? '')) return name
   try {
     return new URL(source.url).hostname.replace(/^www\./i, '') || undefined
   } catch {
     return undefined
   }
+}
+
+/**
+ * ENG-2401 — a publisher name that is the headline again: the same words, the headline with the
+ * outlet tacked on ("<headline> - Gulf News"), or the headline cut short ("Kanye West's January 2…").
+ * A source's name can be model-written (`src/workflows/agent-turn.ts`), so a near copy is no name.
+ */
+function copiesHeadline(name: string, title: string): boolean {
+  const key = (value: string) => value.replace(/\s+/g, ' ').trim().replace(/\s*(?:…|\.{3})$/, '').trim().toLocaleLowerCase()
+  const named = key(name)
+  const headline = key(title)
+  if (!named || !headline) return false
+  return named.startsWith(headline) || named.endsWith(headline) || headline.startsWith(named)
 }
 
 /**

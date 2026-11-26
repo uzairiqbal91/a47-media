@@ -309,15 +309,24 @@ describe('ENG-2401 — a photo from a cited article is credited to its site, nev
     expect(webPhotoCreditLines(copy)).toEqual(['Photo: skysports.com', 'Photo: gulfnews.com', 'Photo: cnbc.com', 'Photo: curlytales.com'])
   })
 
+  it('a still the reviewer kept keeps its line, however long its channel\'s name (as before ENG-2401)', () => {
+    // fix-slides: a chosen still is kept with its own credit and comes back as a kept web photo.
+    const kept = layeredSlide(1, { type: 'real_photo', reasonCode: 'web_search_relevant_image', credit: 'Still from The Late Show with Stephen Colbert (YouTube)', sourceUrl: 'https://youtu.be/abc?t=12' }, ['web_photo_placed', 'kept_for_new_words'])
+    expect(webPhotoCreditLines(carousel([kept]))).toEqual(['Photo: Still from The Late Show with Stephen Colbert (YouTube)'])
+  })
+
   it('a publisher name, and a labelled credit however long (a licence\'s author and terms), are printed as recorded', () => {
     expect(webPhotoCreditLines(carousel([
       layeredSlide(1, { type: 'real_photo', reasonCode: 'verified_source_relevant_image', credit: 'The New Straits Times', sourceUrl: 'https://www.nst.com.my/a' }),
       layeredSlide(2, { type: 'real_photo', reasonCode: 'verified_source_relevant_image', credit: 'Photo: The National News Abu Dhabi Arts And Culture Desk', sourceUrl: 'https://www.thenationalnews.com/a' }),
       webLayered(3, 'Photo: Amir Shtanger (אמיר שטנגר) / Wikimedia Commons, CC BY-SA 4.0', 'https://commons.wikimedia.org/wiki/File:X.jpg'),
+      // An unlabelled licence attribution is never read as a headline either.
+      webLayered(4, 'Jason Mrachina / Flickr via Openverse, CC BY 2.0', 'https://www.flickr.com/photos/ex/1'),
     ]))).toEqual([
       'Photo: The New Straits Times',
       'Photo: The National News Abu Dhabi Arts And Culture Desk',
       'Photo: Amir Shtanger (אמיר שטנגר) / Wikimedia Commons, CC BY-SA 4.0',
+      'Photo: Jason Mrachina / Flickr via Openverse, CC BY 2.0',
     ])
   })
 })
