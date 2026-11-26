@@ -175,11 +175,6 @@ const STAYS_BLOCKED: Record<string, Blocked> = {
   // posting and social accounts (a reviewed brand's accounts are reachable through them)
   'app/api/ai-videos/[id]/social/crop/route.ts': 'PUBLISHING',
   'app/api/ai-videos/[id]/social/route.ts': 'PUBLISHING',
-  'app/api/linkedin/access-token/route.ts': 'PUBLISHING',
-  'app/api/linkedin/disconnect/route.ts': 'PUBLISHING',
-  'app/api/linkedin/post-image/route.ts': 'PUBLISHING',
-  'app/api/linkedin/post-multi-image/route.ts': 'PUBLISHING',
-  'app/api/linkedin/post-text/route.ts': 'PUBLISHING',
   'app/api/social/callback/route.ts': 'PUBLISHING',
   'app/api/social/caption/rewrite/route.ts': 'PUBLISHING',
   'app/api/social/connect/route.ts': 'PUBLISHING',
@@ -187,9 +182,6 @@ const STAYS_BLOCKED: Record<string, Blocked> = {
   'app/api/social/post/route.ts': 'PUBLISHING',
   'app/api/social/postiz/complete/route.ts': 'PUBLISHING',
   'app/api/social/wordpress/publish/route.ts': 'PUBLISHING',
-  'app/api/x/access-token/route.ts': 'PUBLISHING',
-  'app/api/x/disconnect/route.ts': 'PUBLISHING',
-  'app/api/x/post/route.ts': 'PUBLISHING',
   // Bearer v1: the person is named in the request, not signed in
   'lib/api/v1/compliance-decision.ts': 'MACHINE',
   'lib/api/v1/publish-social.ts': 'MACHINE',

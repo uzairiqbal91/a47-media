@@ -158,7 +158,7 @@ async function deleteX(
   return { deleted: false, error: `X: ${survivors.length}/${ids.length} tweets not deleted (${survivors.join(', ')})` };
 }
 
-/** Mirrors the refresh in /api/x/post (X tokens expire ~2h). Falls back to the stored token if the
+/** The same refresh the old /api/x/post did, before ENG-2391 removed it (X tokens expire ~2h). Falls back to the stored token if the
  * client credentials/refresh are unavailable (the delete then 401s and is recorded as not-deleted). */
 async function refreshXTokenIfNeeded(client: DbClient, userId: string, token: Record<string, unknown>): Promise<string> {
   const now = Math.floor(Date.now() / 1000);

@@ -79,7 +79,6 @@ Say so out loud rather than assuming a green preview means green production.
 
 | Cannot test on preview | Why | Where it does get tested |
 |---|---|---|
-| Connecting a **new** LinkedIn or X account | `LINKEDIN_REDIRECT_URI` / `X_REDIRECT_URI` are registered with the providers as fixed production URLs and cannot be per-deployment | production, deliberately |
 | **Constraint enforcement** behaviour | `CONSTRAINT_ENFORCEMENT_ENABLED` / `_WORKSPACES` are Production-scoped, so preview runs on `HOUSE_DEFAULT_CONSTRAINTS` | production |
 | Anything depending on **real client content** | staging holds one synthetic operator and no client data, by design | production, read-only |
 | **Live vendor** image / video / voice | Branch previews mock Studio generate unless `PREVIEW_ALLOW_LIVE_VENDORS=true` | `stg.a47media.com` (staging branch, live), production, or an explicit live-override (do not use for strangers) |

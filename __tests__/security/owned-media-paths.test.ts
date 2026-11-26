@@ -77,7 +77,7 @@ vi.mock('@/lib/ai/seedream-layer-jobs', async (original) => ({ ...(await origina
 vi.mock('@/lib/ai/seedream-layer-runtime', async (original) => ({ ...(await original<Record<string, unknown>>()), assertSeedreamLayerRuntimeSafe: () => undefined }))
 vi.mock('@/lib/ai/seedream-targeted-edit', async (original) => ({ ...(await original<Record<string, unknown>>()), requireSeedreamTargetedEditApiKey: () => 'key' }))
 
-import { foreignObjectIn, isForeignPieceLink, namesForeignObject, ownedMediaPath, piecePicturePath } from '@/lib/storage/owned-media-url'
+import { foreignObjectIn, isForeignPieceLink, namesForeignObject, ownedMediaPath } from '@/lib/storage/owned-media-url'
 import { isOwnAiImageReferenceUrl, isOwnStudioImageReferenceUrl, ownAiImageStoragePath, ownAiVideoStoragePath } from '@/lib/ai/upload-url-guard'
 import { ownedStudioPreview } from '@/lib/power-studio/prompt-chat-media'
 import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
@@ -308,19 +308,6 @@ describe('content pieces', () => {
     const signed = await signContentVideoUrls(service as never, [mine, stitched, other, url].map((link) => ({ url: link, outputId: ID, runId: RUN })))
     expect([...signed.keys()].sort()).toEqual([mine, stitched].sort())
     expect((await signContentVideoUrls(service as never, [{ url, makerId: ME }])).size).toBe(0)
-  })
-  it('a picture posted to X is read only from a picture bucket, and the by-person one only for its owner', () => {
-    expect(piecePicturePath(ME, 'A47', `Graphic/${RUN}/1.png`)).toBe(`Graphic/${RUN}/1.png`)
-    expect(piecePicturePath(ME, 'ai-generated-images', `${ME}/a.png`)).toBe(`${ME}/a.png`)
-    for (const [name, object] of [['ai-generated-images', `${OTHER}/a.png`], ['oauth_tokens', `${OTHER}/x/token.json`], ['ai_videos', `${ME}/a.png`],
-      ['A47', `..\\oauth_tokens/${OTHER}/x/token.json`], ['A47', `../oauth_tokens/${OTHER}/x/token.json`], ['hero-images', `%252e%252e/oauth_tokens/t`], ['videos', `../ai_videos/${OTHER}/x.mp4`]]) {
-      expect(piecePicturePath(ME, name!, object!), `${name}/${object}`).toBeNull()
-    }
-    const route = readFileSync(path.resolve(__dirname, '../../src/app/api/x/post/route.ts'), 'utf8')
-    expect(route).toContain('const path = piecePicturePath(userId, bucket, named.path)')
-    expect(route).toContain('await pieceVideoSource(serviceClient, { url: videoUrl, outputId: contentOutputId, makerId: userId })')
-    expect(route).toContain('if (source?.kind !== "storage") throw')
-    expect(route).toContain('.from(source.bucket)')
   })
   it('a piece\'s video is read with the service key only from its own place', async () => {
     const read = (link: string) => pieceVideoSource(service as never, { url: link, outputId: ID, runId: RUN })

@@ -99,10 +99,6 @@ import { checkClaims } from '@/lib/content/claim-check'
 import { beginPublishing } from '@/lib/compliance/publish-state'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 
-import { POST as xPost } from '@/app/api/x/post/route'
-import { POST as liText } from '@/app/api/linkedin/post-text/route'
-import { POST as liImage } from '@/app/api/linkedin/post-image/route'
-import { POST as liMulti } from '@/app/api/linkedin/post-multi-image/route'
 import { POST as wpPublish } from '@/app/api/social/wordpress/publish/route'
 import { POST as socialPost } from '@/app/api/social/post/route'
 import { POST as contentFeedPublish } from '@/app/api/content-feed/[id]/publish/route'
@@ -129,161 +125,6 @@ beforeEach(() => {
   // Short-circuit AFTER the synchronous gate + append, BEFORE the background poster runs — the
   // claim payload we capture is the exact text that would have shipped.
   vi.mocked(tryClaimPostUpload).mockResolvedValue(false as never)
-})
-
-// ── The four client-text routes: X + three LinkedIn variants ──
-// `owned` carries the media fields that steer applyCaptionSources (image outputs → compact block).
-const CLIENT_TEXT_ROUTES = [
-  {
-    name: 'X (api/x/post)',
-    handler: xPost,
-    build: (b: { id: string; text: string }) =>
-      new NextRequest('http://localhost/api/x/post', {
-        method: 'POST',
-        body: JSON.stringify({ content_output_id: b.id, tweet_text: b.text }),
-      }),
-    field: 'tweet_text',
-    media: {} as Record<string, unknown>,
-  },
-  {
-    name: 'LinkedIn text (api/linkedin/post-text)',
-    handler: liText,
-    build: (b: { id: string; text: string }) =>
-      new NextRequest('http://localhost/api/linkedin/post-text', {
-        method: 'POST',
-        body: JSON.stringify({ content_output_id: b.id, text: b.text }),
-      }),
-    field: 'text',
-    media: {} as Record<string, unknown>,
-  },
-  {
-    name: 'LinkedIn image (api/linkedin/post-image)',
-    handler: liImage,
-    build: (b: { id: string; text: string }) =>
-      new NextRequest('http://localhost/api/linkedin/post-image', {
-        method: 'POST',
-        body: JSON.stringify({ content_output_id: b.id, text: b.text }),
-      }),
-    field: 'text',
-    media: { generated_image_urls: ['https://cdn.example/a.png'] } as Record<string, unknown>,
-  },
-  {
-    name: 'LinkedIn multi-image (api/linkedin/post-multi-image)',
-    handler: liMulti,
-    build: (b: { id: string; text: string }) =>
-      new NextRequest('http://localhost/api/linkedin/post-multi-image', {
-        method: 'POST',
-        body: JSON.stringify({ content_output_id: b.id, text: b.text }),
-      }),
-    field: 'text',
-    media: { generated_image_urls: ['https://cdn.example/a.png', 'https://cdn.example/b.png'] } as Record<string, unknown>,
-  },
-] as const
-
-describe('client-text publish routes — source gate (X + LinkedIn)', () => {
-  for (const r of CLIENT_TEXT_ROUTES) {
-    it(`${r.name} refuses a research-derived piece with no sources (422, before the claim)`, async () => {
-      vi.mocked(verifyContentOutputOwnership).mockResolvedValue({
-        id: 'co', content_class: 'factual', research_derived: true, sources: [], ...r.media,
-      } as never)
-
-      const res = await r.handler(r.build({ id: 'co', text: 'A perfectly innocent caption.' }))
-
-      expect(res.status).toBe(422)
-      await expect(res.json()).resolves.toMatchObject({ code: 'sources_required' })
-      // The refusal is BEFORE any platform call or claim.
-      expect(tryClaimPostUpload).not.toHaveBeenCalled()
-    })
-
-    it(`${r.name} still refuses when the client caption contains the literal "Sources:" (no hasSourcesBlock bypass)`, async () => {
-      vi.mocked(verifyContentOutputOwnership).mockResolvedValue({
-        id: 'co', content_class: 'factual', research_derived: true, sources: [], ...r.media,
-      } as never)
-
-      const res = await r.handler(r.build({ id: 'co', text: 'Read more. Sources: trust me bro' }))
-
-      expect(res.status).toBe(422)
-      await expect(res.json()).resolves.toMatchObject({ code: 'sources_required' })
-      expect(tryClaimPostUpload).not.toHaveBeenCalled()
-    })
-
-    it(`${r.name} appends the piece's sources to the shipping text`, async () => {
-      vi.mocked(verifyContentOutputOwnership).mockResolvedValue({
-        id: 'co', content_class: 'factual', research_derived: true, sources: SOURCES, ...r.media,
-      } as never)
-
-      await r.handler(r.build({ id: 'co', text: 'Body text.' }))
-
-      expect(tryClaimPostUpload).toHaveBeenCalledTimes(1)
-      const shipped = String(claimPayload()[r.field] ?? '')
-      expect(shipped.startsWith('Body text.')).toBe(true)
-      expect(shipped).toContain('Sources:')
-      expect(shipped).toContain('reuters.com')
-    })
-
-    it(`${r.name} STILL appends the real verified sources when the client caption fabricates a bare "Sources:" line (structural dedupe, not substring)`, async () => {
-      // The bypass this guards: a research-derived piece WITH real verified sources, whose
-      // client-authored caption merely contains the literal "Sources:", must NOT satisfy the
-      // idempotency check and silently drop the real citations. `applyCaptionSources` dedupes on
-      // the structural `---\nSources:` marker (text) / the exact emitted block (caption), not a bare
-      // substring — so the verified reuters/bloomberg URLs still ship. (A bare-substring dedupe here
-      // let the piece publish with the fabricated line and none of the real sources.)
-      vi.mocked(verifyContentOutputOwnership).mockResolvedValue({
-        id: 'co', content_class: 'factual', research_derived: true, sources: SOURCES, ...r.media,
-      } as never)
-
-      await r.handler(r.build({ id: 'co', text: 'Big news today. Sources: link in bio' }))
-
-      expect(tryClaimPostUpload).toHaveBeenCalledTimes(1)
-      const shipped = String(claimPayload()[r.field] ?? '')
-      // The client's own text is preserved…
-      expect(shipped.startsWith('Big news today. Sources: link in bio')).toBe(true)
-      // …AND the REAL verified sources are appended, not suppressed by the fabricated line.
-      expect(shipped).toContain('reuters.com')
-      expect(shipped).toContain('bloomberg.com')
-    })
-
-    it(`${r.name} leaves a non-research piece untouched (no append, no block)`, async () => {
-      vi.mocked(verifyContentOutputOwnership).mockResolvedValue({
-        id: 'co', content_class: 'creative', research_derived: false, sources: SOURCES, ...r.media,
-      } as never)
-
-      await r.handler(r.build({ id: 'co', text: 'Just a normal caption.' }))
-
-      expect(tryClaimPostUpload).toHaveBeenCalledTimes(1)
-      const shipped = String(claimPayload()[r.field] ?? '')
-      expect(shipped).toBe('Just a normal caption.')
-      expect(shipped).not.toContain('Sources:')
-    })
-
-    it(`${r.name} refuses a factual_unverified piece even WITH sources (422, before the claim)`, async () => {
-      // research ran and nothing verified → always blocked, regardless of any sources on the row.
-      vi.mocked(verifyContentOutputOwnership).mockResolvedValue({
-        id: 'co', content_class: 'factual_unverified', research_derived: true, sources: SOURCES, ...r.media,
-      } as never)
-
-      const res = await r.handler(r.build({ id: 'co', text: 'Looks legit.' }))
-
-      expect(res.status).toBe(422)
-      await expect(res.json()).resolves.toMatchObject({ code: 'sources_required' })
-      expect(tryClaimPostUpload).not.toHaveBeenCalled()
-    })
-
-    it(`${r.name} refuses a post-migration NULL-class row (AE13, 422, before the claim)`, async () => {
-      // A NULL class on a row created AT/AFTER the migration is client-mintable via PostgREST → must
-      // NOT be grandfathered; refuse (fail closed).
-      vi.mocked(verifyContentOutputOwnership).mockResolvedValue({
-        id: 'co', content_class: null, research_derived: false, sources: SOURCES,
-        created_at: '2026-08-01T00:00:00Z', ...r.media,
-      } as never)
-
-      const res = await r.handler(r.build({ id: 'co', text: 'Sneaky publish.' }))
-
-      expect(res.status).toBe(422)
-      await expect(res.json()).resolves.toMatchObject({ code: 'sources_required' })
-      expect(tryClaimPostUpload).not.toHaveBeenCalled()
-    })
-  }
 })
 
 // ── WordPress: its own auth + claim shape, so its own harness ──
@@ -840,12 +681,8 @@ describe('publish-surface coverage — no platform-reaching route bypasses the s
     const rel = platformRoutes.map(label).sort()
     expect(rel).toEqual(
       [
-        'linkedin/post-image/route.ts',
-        'linkedin/post-multi-image/route.ts',
-        'linkedin/post-text/route.ts',
         'src/lib/social/publish-headless.ts',
         'social/wordpress/publish/route.ts',
-        'x/post/route.ts',
       ].sort(),
     )
   })
@@ -894,7 +731,7 @@ describe('publish-surface coverage — no platform-reaching route bypasses the s
 // ── Structural discovery: every BODY-publish surface must run the publish-time claim check (U8) ──
 // Distinct from the source gate above (which every platform-submitting route needs): the claim check
 // (checkClaims — AE7 wrong-outlet / over-claim) applies to surfaces that ship the ARTICLE BODY. The
-// caption-only routes (social/post, x, linkedin) ship a short caption, not the body, and are correctly
+// caption-only route (social/post) ships a short caption, not the body, and are correctly
 // OUT of scope. This asserts the three body-publish surfaces each reference checkClaims, so a body
 // surface that skips it fails here instead of shipping an unchecked body.
 describe('body-publish coverage — every article-body surface runs the claim check (U8 / AE7)', () => {

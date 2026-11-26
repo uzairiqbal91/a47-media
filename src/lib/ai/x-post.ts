@@ -12,7 +12,7 @@
  * The endpoint is UNDOCUMENTED and can change without notice. Three things keep that survivable:
  * it is one module behind one function, a shape change is a clean typed refusal rather than a crash,
  * and no other host depends on it. The first fallback is NOT a new vendor — this platform already
- * owns an X OAuth app (`X_CLIENT_ID` / `X_CLIENT_SECRET`, used by `src/app/api/x/post/route.ts`), so
+ * owns an X OAuth app (`X_CLIENT_ID` / `X_CLIENT_SECRET`, now used only by `platform-delete`), so
  * a syndication break is answered by minting an app-only token against credentials we already hold,
  * subject to whether the app's API tier entitles tweet lookup. Confirm the tier before relying on it.
  *

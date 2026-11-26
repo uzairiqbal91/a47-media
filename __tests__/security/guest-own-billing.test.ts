@@ -96,7 +96,7 @@ import { POST as portal } from '@/app/api/billing/portal/route'
 import { POST as autoReload } from '@/app/api/billing/auto-reload/route'
 import { POST as catalog } from '@/app/api/billing/catalog/route'
 import { GET as billingStatus } from '@/app/api/billing/route'
-import { POST as postToX } from '@/app/api/x/post/route'
+import { POST as postToSocial } from '@/app/api/social/post/route'
 
 /** Everything a caller could try to smuggle in to reach another person's account. */
 const FORGED = {
@@ -316,9 +316,9 @@ describe('GUEST_OWN_ACCOUNT_ENABLED=true', () => {
   })
 
   // The same switch opens creating (guest-own-account.test.ts). Publishing and brand work stay blocked.
-  it('a guest on a paid plan still cannot post to X, and is told what they can do', async () => {
+  it('a guest on a paid plan still cannot post, and is told what they can do', async () => {
     GUEST[0]![1]()
-    const res = await postToX(post({ content_output_id: WS, tweet_text: 'x' }) as never)
+    const res = await postToSocial(post({ contentOutputId: WS, platform: 'x' }) as never)
     expect(res.status).toBe(403)
     expect(await res.json()).toEqual({ error: 'Forbidden', message: GUEST_OWN_ACCOUNT_MESSAGE })
   })

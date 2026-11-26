@@ -210,8 +210,6 @@ import { POST as extendCanvas } from '@/app/api/power-studio/extend-canvas/route
 import { PATCH as saveMetadata } from '@/app/api/media-library/[type]/[id]/metadata/route'
 import { POST as createApiKey } from '@/app/api/api-keys/route'
 import { POST as revokeApiKey } from '@/app/api/api-keys/[id]/revoke/route'
-import { POST as postToX } from '@/app/api/x/post/route'
-import { POST as postToLinkedIn } from '@/app/api/linkedin/post-text/route'
 import { POST as socialPost } from '@/app/api/social/post/route'
 import { POST as socialConnect } from '@/app/api/social/connect/route'
 import { DELETE as disconnectSocial } from '@/app/api/social/disconnect/route'
@@ -308,8 +306,6 @@ const CLASS_B: Array<[string, (objectId: string) => Promise<Response>]> = [
 const CLASS_C: Array<[string, () => Promise<Response>]> = [
   ['chat with a reviewed brand\'s agent', () => agentChat(send({ message: 'hi' }), ctx({ workspaceId: REVIEWED }))],
   ['chat with the agent in their own brand', () => agentChat(send({ message: 'hi' }), ctx({ workspaceId: OWN_BRAND }))],
-  ['post to X', () => postToX(send({ content_output_id: id(70), tweet_text: 'x' }))],
-  ['post to LinkedIn', () => postToLinkedIn(send({ content_output_id: id(70) }))],
   ['post to a social account', () => socialPost(send({}))],
   ['connect a social account', () => socialConnect(send({}))],
   ['disconnect a social account', () => disconnectSocial(send({}, 'DELETE'))],

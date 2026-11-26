@@ -9,19 +9,12 @@ import { getErrorMessage, matchesAuthPattern, postingPlatformLabel, SocialConnec
 export const OAUTH_TOKENS_BUCKET = "oauth_tokens"
 
 /**
- * Only the old LinkedIn and X post routes post with these files. Connecting an account on a brand goes through the
- * posting vendor and never writes one, so a person is pointed at the Publish button, which uses that connection
- * (the brand's Content Feed, and a run's history page). Not every reader has the button, so the sentence says "if".
+ * Since ENG-2391 only `platform-delete` reads these files, to take down a post the old LinkedIn and X routes
+ * made. Connecting an account on a brand goes through the posting vendor and never writes one.
  */
-const USE_PUBLISH = "If the piece has a Publish button, use that instead."
-
-/** Thrown by the old LinkedIn routes. "expired" in the text is what marks the connection row signed out. */
-export const LINKEDIN_CONNECTION_EXPIRED = `The LinkedIn connection for this way of posting has expired. ${USE_PUBLISH}`
-export const LINKEDIN_CONNECTION_INCOMPLETE = `The LinkedIn connection for this way of posting is incomplete or has expired. ${USE_PUBLISH}`
-
 function notConnected(platform: string, rawError: string, signsOut?: boolean): SocialConnectionError {
   const label = postingPlatformLabel(platform) ?? platform
-  return new SocialConnectionError(rawError, `${label} is not connected for this way of posting. ${USE_PUBLISH}`, signsOut)
+  return new SocialConnectionError(rawError, `${label} is not connected for this way of posting.`, signsOut)
 }
 
 /** The read itself failed, so nothing is known about the login: nothing is signed out. */

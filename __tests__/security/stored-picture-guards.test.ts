@@ -72,15 +72,11 @@ const SERVER_FETCH_INVENTORY: Record<string, string> = {
   'src/lib/content/render-ai-reference-carousel.ts': 'deck anchor and references through stored-picture-fetch; vendors get signed links',
   'src/lib/content/render-html-carousel.ts': 'stored backgrounds through stored-picture-fetch; candidate photos are web links',
   'src/lib/agent/read-image-url.ts': 'a pasted MC picture through downloadMcImage after viewerMayReadMcImage; safeFetch only for web images',
-  'src/lib/social/image-utils.ts': 'downloadImageBuffer reads our objects with the service client first',
   'src/lib/social/wordpress/featured-image.ts': 'featured picture through downloadMcImage; safeFetch only for other hosts',
   'src/lib/social/wordpress/wordpress-client.ts': 'in-body pictures through downloadMcImage before WordPress is contacted',
   'src/lib/storage/stored-picture-fetch.ts': 'the helper itself: service read, plain fetch only for other hosts',
   'src/lib/net/safe-fetch.ts': 'the fetch primitive itself (warns on a public MC link)',
   // Fetch something else: the stored pictures in these files are read another way.
-  'src/app/api/linkedin/post-image/route.ts': 'fetches only the LinkedIn API; picture bytes come from downloadImageBuffer',
-  'src/app/api/linkedin/post-multi-image/route.ts': 'fetches only the LinkedIn API; picture bytes come from downloadImageBuffer',
-  'src/app/api/x/post/route.ts': 'fetches only the X API; picture bytes come from a service-client storage download',
   'src/lib/agent/agent-tools.ts': 'fetches the video worker with ids only, never a picture link',
   'src/lib/content/edit-seedream-carousel-variant.ts': "fetches Seedream's result link (the vendor's host), not a stored picture",
   'src/lib/content/render-graphic.ts': 'fetches the brand mark (brand kit bucket), not a stored MC picture',
@@ -92,9 +88,6 @@ const RESPONSE_INVENTORY: Record<string, string> = {
   'src/app/api/content-feed/[id]/video-carousel/route.ts': 'returns reel thumbnails (ai_videos, signed by signAiVideoUrls), not the slides',
   'src/app/api/content-feed/[id]/publish/route.ts': 'publish gate: returns status only',
   'src/app/api/content-feed/[id]/review/route.ts': 'returns the review fields only',
-  'src/app/api/x/post/route.ts': 'publishes to X; returns the post result',
-  'src/app/api/linkedin/post-image/route.ts': 'publishes to LinkedIn; returns the post result',
-  'src/app/api/linkedin/post-multi-image/route.ts': 'publishes to LinkedIn; returns the post result',
 }
 
 /** Where stored pictures are handed to the browser: each must keep its signer. */
@@ -127,7 +120,6 @@ const SAVE_BOUNDARIES: Record<string, RegExp> = {
   'src/app/api/content-feed/[id]/review/route.ts': /durableDisplayLinks\(await req\.json\(\)\)/,
   'src/app/api/social/caption/rewrite/route.ts': /durableDisplayLinks\(body\.caption\)/,
   'src/app/api/social/post/route.ts': /durableDisplayLinks\(payload\)/,
-  'src/app/api/x/post/route.ts': /durableDisplayLinks\(await req\.json\(\)\)/,
   'src/app/api/agent/[workspaceId]/chat/route.ts': /durableDisplayLinks\(await request\.json\(\)/,
   'src/app/api/agent/[workspaceId]/tasks/[taskId]/input/route.ts': /durableDisplayLinks\(await request\.json\(\)/,
   'src/app/api/brand-kit/route.ts': /durableDisplayLinks\(await request\.json\(\)\)/,
