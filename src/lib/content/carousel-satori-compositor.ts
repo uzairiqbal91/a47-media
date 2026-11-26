@@ -1739,19 +1739,48 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
     const sizeBase = secondarySlot.typography?.sizePx ?? 28
     const lineHeight = secondarySlot.typography?.lineHeight ?? 1.35
     const maxLinesAllowed = Math.max(1, secondarySlot.maxLines || 1)
+    // ENG-2413 — the block's real box decides too: as many lines as its height holds at a size (their ink,
+    // as `paintedExtent` measures it), never fewer than the slot's own line count. "Beyond traditional
+    // Bengali music" in a narrow two-line box was cut to "Beyond / traditional" with room for more below.
+    const allowedAt = (size: number) => {
+      const pitch = Math.max(1, Math.round(size * lineHeight))
+      return Math.max(maxLinesAllowed, 1 + Math.floor((slotBox.h - Math.round(size * 1.16)) / pitch))
+    }
     const rows = secondaryText.split(/\n+/).map((row) => row.trim()).filter(Boolean)
+    // A cut is drawn words that differ from the copy: a clipped word, a row left out. Copy that has its own "…" is no cut.
+    const sourceWords = rows.join(' ').replace(/\s+/g, ' ')
+    const cut = (rowsLaid: SlotLayout[]) => rowsLaid.flatMap((row) => row.lines).join(' ').replace(/\s+/g, ' ') !== sourceWords
     let sizePx = sizeBase
     const secondaryScale = faceWidthScale(catalogWidthScale(catalogBody, weight), secondaryText)
     let laid = rows.map((row) => layoutSlot(row, 99, slotBox.w, sizePx, weight, undefined, secondaryScale))
     let total = laid.reduce((sum, row) => sum + row.lines.length, 0)
-    while (total > maxLinesAllowed && sizePx > sizeBase * 0.7) {
+    // Set smaller for too many lines, or for a word too wide for the box (ENG-866's rule for the headline).
+    while ((total > allowedAt(sizePx) || cut(laid)) && sizePx > sizeBase * 0.7) {
       sizePx = Math.round(sizePx * 0.92)
       laid = rows.map((row) => layoutSlot(row, 99, slotBox.w, sizePx, weight, undefined, secondaryScale))
       total = laid.reduce((sum, row) => sum + row.lines.length, 0)
     }
-    let lines = laid.flatMap((row) => row.lines)
-    const truncated = lines.length > maxLinesAllowed
-    if (truncated) lines = lines.slice(0, maxLinesAllowed)
+    // Still too long at its smallest: the rows that fit, then the next row clamped on the lines left (ending on
+    // "…" where its own words are cut); later rows are left out. Either way the cut is on the record
+    // (`truncated`), and the slide goes to a reviewer (`secondary_body_shortened`).
+    const allowed = allowedAt(sizePx)
+    if (total > allowed) {
+      const kept: typeof laid = []
+      let left = allowed
+      for (let index = 0; index < laid.length && left > 0; index++) {
+        const row = laid[index]!
+        if (row.lines.length <= left) {
+          kept.push(row)
+          left -= row.lines.length
+          continue
+        }
+        kept.push(layoutSlot(rows[index]!, left, slotBox.w, sizePx, weight, sizePx, secondaryScale))
+        break
+      }
+      laid = kept
+    }
+    const lines = laid.flatMap((row) => row.lines)
+    const truncated = cut(laid)
     // ENG-857 — the block never lands on the headline's (or the body's) ink. Torchlight 10's cover
     // sets it in a box touching the headline's; a headline or a block that runs past its box would
     // print one over the other. It moves away from what it hit, a gap clear, as far as the canvas allows.
