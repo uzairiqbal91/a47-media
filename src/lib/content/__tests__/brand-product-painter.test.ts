@@ -122,7 +122,10 @@ describe('ENG-2326 — painting a slide that shows the brand\'s own product', ()
       const [paint] = on(position)
       expect(paint.labels).toContain('content')
       expect(paint.prompt).toContain('THE PICTURE SHOWS THE BRAND\'S OWN PRODUCT')
-      expect(paint.closing).toContain('COPIED FROM THE CONTENT PHOTO: orange Kettle & Co cold brew can')
+      expect(paint.closing).toContain('ANCHORED ON THE CONTENT PHOTO: orange Kettle & Co cold brew can')
+      // ENG-2424 — any angle or part fits; never held to the photo's own side.
+      expect(paint.prompt).toContain('ANY VIEW THAT FITS')
+      expect(paint.prompt).not.toContain('SEEN FROM CONTENT\'S OWN SIDE')
     }
     // Which picture and why, on the slide's record and the deck's.
     expect(metadata.slides[2]).toMatchObject({
@@ -251,7 +254,7 @@ describe('ENG-2326 / ENG-2241 — every slide showing the product shows it in a 
       expect(paint.closing).toContain(`The other slides show: `)
       expect(paint.closing).toContain(views.get(other)!)
       // Still the exact product, from its photo.
-      expect(paint.closing).toContain('COPIED FROM THE CONTENT PHOTO: orange Kettle & Co cold brew can')
+      expect(paint.closing).toContain('ANCHORED ON THE CONTENT PHOTO: orange Kettle & Co cold brew can')
       expect(paint.labels).toContain('content')
       expect(metadata.slides[position - 1].planned_picture).toBe(views.get(position))
     }
@@ -277,7 +280,7 @@ describe('ENG-2326 / ENG-2241 — every slide showing the product shows it in a 
     expect(on(1)).toHaveLength(1)
     const [, repaint] = on(3)
     expect(repaint.labels).toContain('content')
-    expect(repaint.closing).toContain('COPIED FROM THE CONTENT PHOTO: orange Kettle & Co cold brew can')
+    expect(repaint.closing).toContain('ANCHORED ON THE CONTENT PHOTO: orange Kettle & Co cold brew can')
     expect(repaint.closing).toContain('OWN VIEW OF THE PRODUCT: the can small on a park bench')
     expect(repaint.closing).toContain('Never again, or close to it: can on a counter 1')
     expect(metadata.picture_repeats!.repainted).toEqual([{ position: 3, status: 'kept', target: 'the can small on a park bench' }])
