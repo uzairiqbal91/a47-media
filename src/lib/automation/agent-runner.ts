@@ -17,6 +17,7 @@ import { HEADLESS_FORBIDDEN_TOOLS } from '@/lib/agent/tool-registry'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { clientVisibleUserContent } from '@/lib/automation/client-visible-instruction'
 import { withEvergreenBeatNote } from '@/lib/automation/evergreen-beat'
+import { withVarietyNote } from '@/lib/automation/variety'
 
 export { HEADLESS_FORBIDDEN_TOOLS }
 
@@ -77,6 +78,8 @@ export interface RunWorkspaceAgentTurnParams {
   runOnA47ConfirmedBy?: string
   /** ENG-1359 — the automation's "Evergreen beat" switch (`evergreen-beat.ts`). */
   evergreenBeat?: boolean
+  /** ENG-2396 — the automation's "variety" switch: generate a fresh idea each run. */
+  variety?: boolean
   /** Stored on the task at the start of the run so the finish bell and the result tool can find it. */
   automationId?: string
 }
@@ -256,7 +259,10 @@ export async function runWorkspaceAgentTurn(
 
   let createdTaskId: string | undefined
   try {
-    const fullInstruction = buildHeadlessMessage(params.evergreenBeat ? withEvergreenBeatNote(instruction) : instruction)
+    let enrichedInstruction = instruction
+    if (params.evergreenBeat) enrichedInstruction = withEvergreenBeatNote(enrichedInstruction)
+    if (params.variety) enrichedInstruction = withVarietyNote(enrichedInstruction)
+    const fullInstruction = buildHeadlessMessage(enrichedInstruction)
     const task = await createTaskStore(serviceClient as never).createAgentTurn({
       workspaceId: params.workspaceId,
       actorUserId: params.ownerUserId,

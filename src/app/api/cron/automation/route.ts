@@ -24,6 +24,8 @@ import { getDueAutomations } from '@/lib/automation/scheduler'
 import { runWorkspaceAgentTurn, DEFAULT_AGENT_TURN_CAPS } from '@/lib/automation/agent-runner'
 import { notifyAutomationOutcome } from '@/lib/automation/notify'
 import { isEvergreenBeat } from '@/lib/automation/evergreen-beat'
+import { isVariety } from '@/lib/automation/variety'
+import { isStoryMode } from '@/lib/automation/story-mode'
 import { readAutomationOutput, resolveAdPage } from '@/lib/automation/output-type'
 import {
   AD_NO_PRODUCT_LINK_MESSAGE,
@@ -209,7 +211,9 @@ export async function GET(request: NextRequest) {
       }
 
       if (output.type === 'ad' && workspaceId) {
-        if (!resolvedProductUrl) {
+        // ENG-2397: story mode doesn't require a product page
+        const storyMode = isStoryMode(automation.selection_criteria)
+        if (!resolvedProductUrl && !storyMode) {
           await noteAdRun(client, automation.id, AD_NO_PRODUCT_LINK_MESSAGE)
           results.push({ automationId: automation.id, ok: false, reason: 'no_product_link' })
           continue
@@ -240,7 +244,7 @@ export async function GET(request: NextRequest) {
               name: automation.name,
               publisherId: usage.publisherId,
               claimedAt: new Date().toISOString(),
-              fields: { ...output, productUrl: resolvedProductUrl, confirmedRunCents: output.confirmedRunCents },
+              fields: { ...output, productUrl: resolvedProductUrl, confirmedRunCents: output.confirmedRunCents, storyMode },
               billing: usage.billing,
             })
             if (started.ok) {
@@ -307,6 +311,7 @@ export async function GET(request: NextRequest) {
           serviceClient: client,
           automationId: automation.id,
           evergreenBeat: isEvergreenBeat(automation.selection_criteria),
+          variety: isVariety(automation.selection_criteria),
         })
 
         // A parked start (needs_reconciliation) rings here. The finish bell sees that row and stays quiet.

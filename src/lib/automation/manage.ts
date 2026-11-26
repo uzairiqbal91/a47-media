@@ -4,6 +4,7 @@ import { isFixedNothingNewReason, NOTHING_NEW_REASON, taskFoundNothingNew } from
 import { failedAdGenerationNote } from '@/lib/automation/ad-video-failed'
 import { authorizeAutomationById } from '@/lib/automation/authorize-automation'
 import { isEvergreenBeat } from '@/lib/automation/evergreen-beat'
+import { isVariety } from '@/lib/automation/variety'
 import { notifyAutomationOutcome } from '@/lib/automation/notify'
 import { ownerMayRun } from '@/lib/automation/owner-may-run'
 import { runWorkspaceAgentTurn, type AgentTurnOutcome } from '@/lib/automation/agent-runner'
@@ -231,6 +232,10 @@ export function buildMcpCreateBody(input: {
   scheduleDays?: number[] | null
   timezone: string
   evergreenBeat?: boolean | null
+  /** ENG-2396: generate a fresh idea/episode on each run instead of repeating the same concept. */
+  variety?: boolean | null
+  /** ENG-2397: story/character mode for Reel automations (no product required, uses brand characters/voices/photos). */
+  storyMode?: boolean | null
   outputType?: 'post' | 'ad' | null
   productUrl?: string | null
   template?: string | null
@@ -252,6 +257,8 @@ export function buildMcpCreateBody(input: {
       : null,
     timezone: input.timezone,
     evergreen_beat: input.evergreenBeat === true,
+    variety: input.variety === true,
+    story_mode: input.storyMode === true,
     client_workspace_id: input.workspaceId,
     ...(input.outputType ? { output_type: input.outputType } : {}),
     ...(input.outputType === 'ad'
@@ -493,6 +500,8 @@ export async function createAutomation(input: {
       selection_criteria: {
         ...(instruction ? { instruction } : {}),
         ...(body.evergreen_beat === true ? { evergreen_beat: true } : {}),
+        ...(body.variety === true ? { variety: true } : {}),
+        ...(body.story_mode === true ? { story_mode: true } : {}),
         ...(savingAd?.mode === 'reel' ? { ad_mode: 'reel' } : {}),
       },
       format_spec_id: null,
@@ -581,7 +590,7 @@ export async function updateAutomation(input: {
 
   if (body.timezone !== undefined) updates.timezone = body.timezone
 
-  if (body.instruction !== undefined || body.evergreen_beat !== undefined) {
+  if (body.instruction !== undefined || body.evergreen_beat !== undefined || body.variety !== undefined || body.story_mode !== undefined) {
     const existing = (currentRow as Row).selection_criteria
     const criteria = existing && typeof existing === 'object' && !Array.isArray(existing)
       ? { ...(existing as Record<string, unknown>) }
@@ -602,6 +611,14 @@ export async function updateAutomation(input: {
     if (body.evergreen_beat !== undefined) {
       if (body.evergreen_beat === true) criteria.evergreen_beat = true
       else delete criteria.evergreen_beat
+    }
+    if (body.variety !== undefined) {
+      if (body.variety === true) criteria.variety = true
+      else delete criteria.variety
+    }
+    if (body.story_mode !== undefined) {
+      if (body.story_mode === true) criteria.story_mode = true
+      else delete criteria.story_mode
     }
     updates.selection_criteria = criteria
   }
@@ -650,7 +667,12 @@ export async function updateAutomation(input: {
     const reelDenial = await reelAutomationRefusal(parsedOutput.output, auth.ownerUserId)
     if (reelDenial) return reelDenial
     if (parsedOutput.output.type === 'ad') {
-      const page = await resolveAdPage(client, auth.workspaceId ?? '', parsedOutput.output.productUrl)
+      // ENG-2397: story mode doesn't require a product page
+      const updateStoryMode = typeof updates.selection_criteria === 'object' && updates.selection_criteria !== null
+        ? (updates.selection_criteria as Record<string, unknown>).story_mode === true
+        : false
+      const page = updateStoryMode ? { ok: true as const, url: '', fromWebsite: false }
+        : await resolveAdPage(client, auth.workspaceId ?? '', parsedOutput.output.productUrl)
       if (!page.ok) return adPageRefusal(page.reason, 'A product link is required.')
       const quote = quoteAdAutomation(parsedOutput.output)
       if (!quote.ok) return NextResponse.json({ error: quote.error }, { status: 400 })
@@ -767,8 +789,12 @@ export async function setAutomationStatus(input: {
   let confirmedRunCents: number | null = null
   if (next === 'active') {
     const output = readAutomationOutput(existing as Row)
+    // ENG-2397: story mode doesn't require a product page
+    const activateStoryMode = typeof (existing as Row).selection_criteria === 'object' && (existing as Row).selection_criteria !== null
+      ? ((existing as Row).selection_criteria as Record<string, unknown>).story_mode === true
+      : false
     let page: ResolvedAdPage | null = null
-    if (output.type === 'ad') {
+    if (output.type === 'ad' && !activateStoryMode) {
       const resolved = await resolveAdPage(client, auth.workspaceId ?? '', output.productUrl)
       if (!resolved.ok) {
         return adPageRefusal(resolved.reason, 'Cannot activate: add a product link before turning this ad on.')
@@ -781,10 +807,10 @@ export async function setAutomationStatus(input: {
       const noLens = await houseLensRefusal(client, auth.workspaceId)
       if (noLens) return noLens
     }
-    if (output.type === 'ad' && page) {
+    if (output.type === 'ad' && (page || activateStoryMode)) {
       const quote = quoteAdAutomation(output)
       if (!quote.ok) return NextResponse.json({ error: quote.error }, { status: 400 })
-      if (input.confirmSpend !== true) {
+      if (input.confirmSpend !== true && page) {
         return NextResponse.json(adConfirmBody(quote, page))
       }
       confirmedRunCents = quote.usageCents
@@ -967,16 +993,23 @@ export async function prepareAutomationRun(input: {
   const instruction = instructionText(automation?.selection_criteria)
   const automationName = (automation?.name as string | undefined) ?? 'Automation'
   const criteria = automation?.selection_criteria
+  // ENG-2397: story mode doesn't require a product page
+  const storyMode = typeof criteria === 'object' && criteria !== null
+    ? (criteria as Record<string, unknown>).story_mode === true
+    : false
 
   if (output.type === 'ad') {
-    const page = await resolveAdPage(serviceClient, workspaceId, output.productUrl)
-    if (!page.ok) {
-      return {
-        ok: false,
-        response: adPageRefusal(page.reason, 'This automation has no product link. Edit it before running.'),
+    let adOutput = output
+    if (!storyMode) {
+      const page = await resolveAdPage(serviceClient, workspaceId, output.productUrl)
+      if (!page.ok) {
+        return {
+          ok: false,
+          response: adPageRefusal(page.reason, 'This automation has no product link. Edit it before running.'),
+        }
       }
+      adOutput = { ...output, productUrl: page.url }
     }
-    const adOutput = { ...output, productUrl: page.url }
     if (input.confirmSpend !== true) {
       const quote = quoteAdAutomation(adOutput)
       if (!quote.ok) {
@@ -1007,30 +1040,30 @@ export async function prepareAutomationRun(input: {
         ),
       }
     }
-    const confirmedRunCents = output.confirmedRunCents ?? null
-    if (confirmedRunCents == null) {
-      return {
-        ok: false,
-        response: NextResponse.json({ error: AD_UNPRICED_MESSAGE, reason: 'unpriced' }, { status: 400 }),
-      }
-    }
-    const claimed = await claimAutomation(serviceClient, input.automationId, { countRun: false })
-    if (!claimed.ok) return claimed
-    const publisherId = usage.publisherId
+  const confirmedRunCents = output.confirmedRunCents ?? null
+  if (confirmedRunCents == null) {
     return {
-      ok: true,
-      execute: async () => {
-        try {
-          const result = await executeAdAutomation(serviceClient, {
-            automationId: input.automationId,
-            ownerUserId,
-            workspaceId,
-            name: automationName,
-            publisherId,
-            claimedAt: claimed.claimedAt,
-            fields: { ...adOutput, confirmedRunCents },
-            billing: usage.billing,
-          })
+      ok: false,
+      response: NextResponse.json({ error: AD_UNPRICED_MESSAGE, reason: 'unpriced' }, { status: 400 }),
+    }
+  }
+  const claimed = await claimAutomation(serviceClient, input.automationId, { countRun: false })
+  if (!claimed.ok) return claimed
+  const publisherId = usage.publisherId
+  return {
+    ok: true,
+    execute: async () => {
+      try {
+        const result = await executeAdAutomation(serviceClient, {
+          automationId: input.automationId,
+          ownerUserId,
+          workspaceId,
+          name: automationName,
+          publisherId,
+          claimedAt: claimed.claimedAt,
+          fields: { ...adOutput, confirmedRunCents, storyMode },
+          billing: usage.billing,
+        })
           if (!result.ok && result.videoLimit) {
             // ENG-2243: Run now waits for a free video slot too. The card shows it; the cron retries it.
             const wait = await waitForVideoSlot(serviceClient, {
@@ -1116,6 +1149,7 @@ export async function prepareAutomationRun(input: {
           automationId,
           ...(runOnA47ConfirmedBy ? { runOnA47ConfirmedBy } : {}),
           evergreenBeat: isEvergreenBeat(criteria),
+          variety: isVariety(criteria),
         })
         await notifyAutomationOutcome(serviceClient, {
           automationId,

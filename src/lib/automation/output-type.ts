@@ -43,6 +43,11 @@ export type AdAutomationFields = {
    * `selection_criteria.ad_mode`, so no column. Missing reads as `ad`, so every older row is unchanged.
    */
   mode?: AdMode
+  /**
+   * ENG-2397: story/character mode for Reel automations. Saved as `selection_criteria.story_mode`.
+   * No product page required, uses brand characters/voices/photos, characters act out the story.
+   */
+  storyMode?: boolean
 }
 
 export type AutomationOutput =

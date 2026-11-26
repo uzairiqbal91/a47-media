@@ -26,6 +26,8 @@ import { GuidedQuestionFlow } from '@/components/workspace/GuidedQuestionFlow'
 import { Segmented } from '@/components/creation/segmented'
 import type { AutomationWithRelations } from '@/types/database'
 import { isEvergreenBeat } from '@/lib/automation/evergreen-beat'
+import { isVariety } from '@/lib/automation/variety'
+import { isStoryMode } from '@/lib/automation/story-mode'
 import { AD_DURATION_DEFAULT, AD_TEMPLATES } from '@/lib/ads/ad-templates'
 import { AD_STYLES } from '@/lib/ads/ad-styles'
 
@@ -110,6 +112,10 @@ export function WorkspaceAutomationCreateDialog({
   const [timezone, setTimezone] = useState(detectTimezone())
   /** ENG-1359 — "Evergreen beat": older dated sources allowed, and the piece is background, never news. */
   const [evergreenBeat, setEvergreenBeat] = useState(false)
+  /** ENG-2396 — "Variety": generate a fresh idea/episode each run instead of repeating the same concept. */
+  const [variety, setVariety] = useState(false)
+  /** ENG-2397 — "Story mode": story/character mode for Reel automations (no product required). */
+  const [storyMode, setStoryMode] = useState(false)
   const [outputType, setOutputType] = useState<OutputType>('post')
   const [productUrl, setProductUrl] = useState('')
   const [template, setTemplate] = useState('')
@@ -144,6 +150,8 @@ export function WorkspaceAutomationCreateDialog({
       setScheduleDays(automation.schedule_days?.length ? automation.schedule_days : [1, 2, 3, 4, 5])
       setTimezone(automation.timezone ?? detectTimezone())
       setEvergreenBeat(isEvergreenBeat(automation.selection_criteria))
+      setVariety(isVariety(automation.selection_criteria))
+      setStoryMode(isStoryMode(automation.selection_criteria))
       setOutputType(automation.output_type === 'ad' ? 'ad' : 'post')
       setProductUrl(automation.ad_product_url ?? '')
       setTemplate(automation.ad_template ?? '')
@@ -157,6 +165,8 @@ export function WorkspaceAutomationCreateDialog({
       setScheduleDays([1, 2, 3, 4, 5])
       setTimezone(detectTimezone())
       setEvergreenBeat(false)
+      setVariety(false)
+      setStoryMode(false)
       setOutputType('post')
       setProductUrl('')
       setTemplate('')
@@ -255,6 +265,8 @@ export function WorkspaceAutomationCreateDialog({
               selection_criteria: {
                 ...(trimmedInstruction ? { instruction: trimmedInstruction } : {}),
                 ...(outputType === 'post' && evergreenBeat ? { evergreen_beat: true } : {}),
+                ...(variety ? { variety: true } : {}),
+                ...(outputType === 'ad' && storyMode ? { story_mode: true } : {}),
               },
               ...schedule,
               ...outputFields,
@@ -267,6 +279,8 @@ export function WorkspaceAutomationCreateDialog({
               name: name.trim() || 'Untitled automation',
               ...(trimmedInstruction ? { instruction: trimmedInstruction } : {}),
               ...(outputType === 'post' && evergreenBeat ? { evergreen_beat: true } : {}),
+              ...(variety ? { variety: true } : {}),
+              ...(outputType === 'ad' && storyMode ? { story_mode: true } : {}),
               ...schedule,
               client_workspace_id: workspaceId,
               ...outputFields,
@@ -448,18 +462,44 @@ export function WorkspaceAutomationCreateDialog({
             </div>
           )}
 
-          {outputType === 'post' && (
-          <div className="flex items-start justify-between gap-4 rounded-md border border-border p-3">
-            <div className="space-y-1">
-              <Label htmlFor="auto-evergreen">Evergreen beat (not daily news)</Label>
-              <p className="text-xs text-muted-foreground">
-                On: each run may use sources from the past year, and the piece is written as background or an
-                explainer, never as today&apos;s news. Off: only this week&apos;s news.
-              </p>
+          <div className="space-y-3">
+            {outputType === 'post' && (
+              <div className="flex items-start justify-between gap-4 rounded-md border border-border p-3">
+                <div className="space-y-1">
+                  <Label htmlFor="auto-evergreen">Evergreen beat (not daily news)</Label>
+                  <p className="text-xs text-muted-foreground">
+                    On: each run may use sources from the past year, and the piece is written as background or an
+                    explainer, never as today&apos;s news. Off: only this week&apos;s news.
+                  </p>
+                </div>
+                <Switch id="auto-evergreen" checked={evergreenBeat} onCheckedChange={setEvergreenBeat} />
+              </div>
+            )}
+
+            <div className="flex items-start justify-between gap-4 rounded-md border border-border p-3">
+              <div className="space-y-1">
+                <Label htmlFor="auto-variety">Variety (fresh idea each run)</Label>
+                <p className="text-xs text-muted-foreground">
+                  On: generate a fresh idea or episode concept on each run, taking recent runs into account to avoid
+                  repetition. Off: repeat the same concept each run.
+                </p>
+              </div>
+              <Switch id="auto-variety" checked={variety} onCheckedChange={setVariety} />
             </div>
-            <Switch id="auto-evergreen" checked={evergreenBeat} onCheckedChange={setEvergreenBeat} />
+
+            {outputType === 'ad' && (
+              <div className="flex items-start justify-between gap-4 rounded-md border border-border p-3">
+                <div className="space-y-1">
+                  <Label htmlFor="auto-story-mode">Story mode (character-driven Reels)</Label>
+                  <p className="text-xs text-muted-foreground">
+                    On: uses the brand&apos;s saved characters, voices, and brand photos. No product page required.
+                    Characters act out the story on screen. Off: product-ad format.
+                  </p>
+                </div>
+                <Switch id="auto-story-mode" checked={storyMode} onCheckedChange={setStoryMode} />
+              </div>
+            )}
           </div>
-          )}
 
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-1.5">
