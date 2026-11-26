@@ -417,6 +417,15 @@ function captionFromUnknown(value: unknown): string {
   for (const key of ['text', 'desc', 'title', 'description'] as const) {
     if (typeof r[key] === 'string' && (r[key] as string).trim()) return (r[key] as string).trim()
   }
+  // ENG-2357 — TikHub's Instagram post: `edge_media_to_caption.edges[0].node.text` (recorded fixture).
+  const edges = r.edge_media_to_caption && typeof r.edge_media_to_caption === 'object'
+    ? (r.edge_media_to_caption as Record<string, unknown>).edges
+    : undefined
+  const node = Array.isArray(edges) && edges[0] && typeof edges[0] === 'object' ? (edges[0] as Record<string, unknown>).node : undefined
+  if (node && typeof node === 'object') {
+    const text = (node as Record<string, unknown>).text
+    if (typeof text === 'string' && text.trim()) return text.trim()
+  }
   return ''
 }
 
@@ -426,10 +435,12 @@ function authorFromUnknown(value: unknown): string {
   const user = r.user && typeof r.user === 'object' ? (r.user as Record<string, unknown>) : null
   const author = r.author && typeof r.author === 'object' ? (r.author as Record<string, unknown>) : null
   const authorMeta = r.authorMeta && typeof r.authorMeta === 'object' ? (r.authorMeta as Record<string, unknown>) : null
+  // ENG-2357 — TikHub's Instagram post names its author as `owner.username` (recorded fixture).
+  const owner = r.owner && typeof r.owner === 'object' ? (r.owner as Record<string, unknown>) : null
   for (const candidate of [
     r.ownerUsername, r.username, r.unique_id, r.uniqueId,
     user?.username, user?.unique_id, author?.unique_id, author?.username, author?.name,
-    authorMeta?.name,
+    authorMeta?.name, owner?.username,
   ]) {
     if (typeof candidate === 'string' && candidate.trim()) return candidate.trim().replace(/^@+/, '')
   }
@@ -497,22 +508,55 @@ export async function fetchInstagramPostViaMonid(url: string): Promise<SocialPos
 
 export interface InstagramMonidVideo {
   videoUrl: string
+  /** ENG-2357 — the separate sound file, joined only when `videoUrl` downloads silent. */
+  audioUrl?: string
   postUrl: string
   ownerHandle?: string
   caption?: string
 }
 
+const XML_ENTITIES: Record<string, string> = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&apos;': "'" }
+
+/**
+ * ENG-2357 — the sound file in TikHub's `video_dash_manifest`: the first `<BaseURL>` of the
+ * `contentType="audio"` AdaptationSet (fixtures/instagram-monid-reel-separate-audio.json). The
+ * manifest's video sets are picture-only, so this is the only place TikHub names the sound. PURE.
+ */
+export function dashAudioUrl(manifest: unknown): string | undefined {
+  if (typeof manifest !== 'string') return undefined
+  for (const set of manifest.match(/<AdaptationSet\b[\s\S]*?<\/AdaptationSet>/g) ?? []) {
+    if (!/^<AdaptationSet\b[^>]*\bcontentType="audio"/.test(set)) continue
+    const base = /<BaseURL>([^<]+)<\/BaseURL>/.exec(set)?.[1]
+    const url = base?.trim().replace(/&(amp|lt|gt|quot|apos);/g, (entity) => XML_ENTITIES[entity] ?? entity)
+    if (url && instagramHttpsOnCdn(url)) return url
+  }
+  return undefined
+}
+
+/**
+ * TikHub `fetch_post_by_url` (via Monid) for a reel. ENG-2357 — the picture is the recorded
+ * `video_url` (else a `video_versions[].url`), a progressive file that usually carries its sound;
+ * `audioUrl` is the DASH manifest's separate sound file, for a reel whose `video_url` is silent.
+ */
 export function parseInstagramMonidVideo(output: unknown, requestedUrl: string): InstagramMonidVideo | null {
   const payload = unwrapMonidPayload(output)
+  const record = payload && typeof payload === 'object' && !Array.isArray(payload) ? (payload as Record<string, unknown>) : {}
+  const dash = record.dash_info && typeof record.dash_info === 'object' ? (record.dash_info as Record<string, unknown>) : {}
+  const audioUrl = dashAudioUrl(record.video_dash_manifest) ?? dashAudioUrl(dash.video_dash_manifest)
+  const versions = Array.isArray(record.video_versions) ? record.video_versions : []
+  const named = [record.video_url, ...versions.map((v) => (v && typeof v === 'object' ? (v as Record<string, unknown>).url : undefined))]
+    .find((u): u is string => typeof u === 'string' && u !== audioUrl && instagramHttpsOnCdn(u))
   const urls: string[] = []
-  collectHttpsUrls(payload, urls)
-  const videoUrl = urls.find((u) => instagramHttpsOnCdn(u) && (/\.mp4(\?|$)/i.test(u) || /video/i.test(u)))
-    ?? urls.find((u) => instagramHttpsOnCdn(u) && !/\.(jpg|jpeg|png|webp)(\?|$)/i.test(u) && /fbcdn|cdninstagram/i.test(u) && /\/v\//i.test(u))
+  if (!named) collectHttpsUrls(payload, urls)
+  const videoUrl = named
+    ?? urls.find((u) => u !== audioUrl && instagramHttpsOnCdn(u) && (/\.mp4(\?|$)/i.test(u) || /video/i.test(u)))
+    ?? urls.find((u) => u !== audioUrl && instagramHttpsOnCdn(u) && !/\.(jpg|jpeg|png|webp)(\?|$)/i.test(u) && /fbcdn|cdninstagram/i.test(u) && /\/v\//i.test(u))
   if (!videoUrl) return null
   const caption = captionFromUnknown(payload) || captionFromUnknown(output)
   const ownerHandle = authorFromUnknown(payload) || authorFromUnknown(output)
   return {
     videoUrl,
+    ...(audioUrl ? { audioUrl } : {}),
     postUrl: requestedUrl,
     ...(ownerHandle ? { ownerHandle } : {}),
     ...(caption ? { caption: caption.slice(0, 2_000) } : {}),
@@ -1699,14 +1743,22 @@ export async function acquireSocialVideo(target: WatchTarget & { ok: true }, opt
   if (viaMonid) {
     const download = await downloadClip(viaMonid.videoUrl, INSTAGRAM_MEDIA_HOST_SUFFIXES)
     if (!download.ok) return { ok: false, code: /limit/i.test(download.reason) ? 'too_large' : 'vendor_error', reason: download.reason, ...runOf(fetched) }
+    // ENG-2357 — the same join as the Apify branch, with the DASH manifest's sound file.
+    const withSound = await withSeparateAudio(download.path, viaMonid.audioUrl, {
+      maxBytes: options.maxBytes,
+      allowHostSuffixes: INSTAGRAM_MEDIA_HOST_SUFFIXES,
+      signal: options.signal,
+      deadlineAt: options.deadlineAt,
+    })
     return {
       ok: true,
       platform: 'instagram',
       path: download.path,
-      bytes: download.bytes,
+      bytes: withSound.bytes ?? download.bytes,
       sourceUrl: canonicalPostUrl(viaMonid.postUrl, target.url, 'instagram'),
       ...(viaMonid.ownerHandle ? { authorHandle: `@${viaMonid.ownerHandle}` } : {}),
       ...(viaMonid.caption ? { caption: viaMonid.caption } : {}),
+      ...(withSound.soundLost ? { soundMissing: true } : {}),
       runId: 'monid',
       costUsd: null,
     }
