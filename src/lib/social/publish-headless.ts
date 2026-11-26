@@ -426,6 +426,9 @@ const ROUTINE_SLIDE_REVIEW_HOLDS: ReadonlyArray<{
   { qaCode: PERSON_NAMED_BY_SHORT_NAME, hold: HELD_REASONS.shortNameNeedsCheck, carouselOnly: false, message: 'One slide\'s photo was found under a shorter form of the person\'s name — check it really is them before it publishes.' },
   // ENG-2337 — words in a script the template cannot draw (Urdu and Arabic it can). Before the template hold it always comes with.
   { qaCode: 'undrawable_script', hold: HELD_REASONS.slideScriptNotDrawn, carouselOnly: true, message: 'One slide has words in a script we can\'t draw properly — retry that slide or change its words before it publishes.' },
+  // ENG-2413 (Andre, 26 Nov) — a template slide's second line was too long for its box and ends on "…": a person
+  // shortens it before an unattended post goes out.
+  { qaCode: 'secondary_body_shortened', hold: HELD_REASONS.secondaryLineShortened, carouselOnly: true, message: 'A second line of text on one slide was too long for its space and ends with "…" — shorten it or retry that slide before it publishes.' },
   // ENG-615 — a refused slide was drawn with the brand template. ENG-985 — or one whose painted picture
   // looked like a real photo of people or signs, drawn text-only.
   { qaCode: 'html_fallback', hold: HELD_REASONS.templateFallbackNeedsReview, carouselOnly: false, message: 'One slide was drawn with your template because the image tool would not draw it, drew its words off the edge, or painted a picture that looked like a real photo — have a look before it publishes.' },

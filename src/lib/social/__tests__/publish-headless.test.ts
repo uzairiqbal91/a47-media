@@ -599,6 +599,8 @@ describe('every gate refuses with its own code', () => {
     ['logo_over_words', 'logo_over_words', 'The logo covers some words on one slide'],
     // ENG-2337 — its own reason and words, never "hard to read against the picture".
     ['undrawable_script', 'slide_script_not_drawn', 'in a script we can\'t draw properly'],
+    // ENG-2413 (Andre, 26 Nov) — a template slide's second line ends on "…": a person shortens it first.
+    ['secondary_body_shortened', 'secondary_line_shortened', 'was too long for its space and ends with "…"'],
     // ENG-1893 — a still from the piece's own video on a slide naming a person, its face unconfirmed.
     ['source_video_frame_unconfirmed', 'source_video_frame_needs_check', 'check the photo before it publishes'],
     ['named_person_portrait', 'portrait_not_event_photo', 'The photo is a portrait, not a photo of the event — check it really is them, and that it suits the slide'],
