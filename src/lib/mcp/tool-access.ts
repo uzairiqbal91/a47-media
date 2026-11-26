@@ -74,6 +74,8 @@ export const MCP_TOOL_ACCESS = {
   resize_ad: MCP_DEFAULT_TOOL_ROLES,
   // ENG-2034 — reads a kept `watch_video` answer, which is a staff-only tool.
   get_watch_result: STAFF_ONLY,
+  // ENG-2358 — reads a kept `find_video_stills` answer, which is a staff-only tool.
+  get_stills_result: STAFF_ONLY,
   ...staffToolAccess(MCP_AUTOMATION_TOOL_NAMES),
   ...staffToolAccess(MCP_POST_IT_TOOL_NAMES),
   ...staffToolAccess(EXPECTED_AGENT_TOOLS),

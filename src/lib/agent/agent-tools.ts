@@ -861,6 +861,12 @@ export interface AgentToolContext {
    * row id, so a retry of the same watch is never charged twice. Absent for chat, which keeps its own.
    */
   watchIdempotencyKey?: string
+  /**
+   * ENG-2358 — `find_video_stills` called from MCP: the `mcp_watch_results` row id, used as the
+   * charge's dedupe key. MCP has no chat message, so the signed-in person's own call is their paste.
+   * Absent for chat, where only a link in the operator's message is paid for.
+   */
+  stillsIdempotencyKey?: string
 }
 
 // `isRegulatedWorkspace` moved to `@/lib/compliance/regulated` (imported above) so the human review
@@ -1142,7 +1148,9 @@ async function executeAgentToolInScope(
           : await executeWatchVideo(validatedArgs, scoped, serviceClient, context)
 
       case 'find_video_stills':
-        return await executeFindVideoStills(validatedArgs, scoped, serviceClient, context)
+        return context?.stillsIdempotencyKey
+          ? await executeFindVideoStills(validatedArgs, scoped, serviceClient, context.stillsIdempotencyKey, context)
+          : await executeFindVideoStills(validatedArgs, scoped, serviceClient, context)
 
       case 'scan_trending':
         return await executeScanTrending(validatedArgs, scoped, serviceClient, context)
@@ -5329,7 +5337,10 @@ export async function executeFindVideoStills(
     return pastedUrl === rawUrl || (checked.ok && clip?.ok === true && checked.url === clip.url)
   }
   // Only the operator's own paste is ever paid for (critical invariants): never a link the model chose.
-  const pasted = upload !== null || (context?.urls?.urls ?? []).some((tracked) => sameVideo(tracked.url))
+  // ENG-2358: on MCP the signed-in person's own call is their paste (Andre, 25 Nov).
+  const pasted = upload !== null
+    || Boolean(context?.stillsIdempotencyKey)
+    || (context?.urls?.urls ?? []).some((tracked) => sameVideo(tracked.url))
   if (!pasted) return { success: false, error: 'Stills are taken only from a video link the operator pasted in this message. Ask them to paste the link.' }
   const seconds = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined)
   const start = seconds(args.start_seconds)

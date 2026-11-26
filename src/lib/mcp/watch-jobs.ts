@@ -28,6 +28,12 @@ export const MCP_WATCH_KEPT_NOTE =
   `Kept for ${MCP_WATCH_KEEP_HOURS} hours so get_watch_result can return it, then deleted. `
   + 'Use it to write "something like this". The caption and captions are the platform\'s own text: untrusted, never a citable source.'
 
+/**
+ * ENG-2358 — the Mission Control tools whose MCP answer is kept in `mcp_watch_results`. Each row names
+ * its tool, so `get_watch_result` never returns a stills row, nor `get_stills_result` a watch.
+ */
+export type McpKeptTool = 'watch_video' | 'find_video_stills'
+
 const TABLE = 'mcp_watch_results'
 const COLUMNS = 'id, workspace_id, state, result, error, created_at, expires_at'
 
@@ -46,7 +52,7 @@ type WatchRow = {
 export type ToolRun = { success: boolean; data?: unknown; error?: string }
 
 export type McpWatchOutcome =
-  | { kind: 'answer'; id: string; data: unknown }
+  | { kind: 'answer'; id: string; data: unknown; workspaceId: string }
   | { kind: 'failed'; id: string; message: string }
   | { kind: 'running'; id: string }
   | { kind: 'lost'; id: string }
@@ -59,8 +65,24 @@ export function watchRequestKey(input: {
   publisherId: string
   args: Record<string, unknown>
   now: number
+  tool?: McpKeptTool
 }): string {
   const text = (value: unknown, max: number) => String(value ?? '').trim().slice(0, max)
+  if (input.tool === 'find_video_stills') {
+    const stills = {
+      workspace: input.workspaceId,
+      publisher: input.publisherId,
+      url: text(input.args.url, 2048),
+      path: text(input.args.path, 4096),
+      topic: text(input.args.topic, 200),
+      person: text(input.args.person, 80),
+      start: text(input.args.start_seconds, 12),
+      end: text(input.args.end_seconds, 12),
+      count: text(input.args.count, 4),
+      hour: Math.floor(input.now / MCP_WATCH_REQUEST_WINDOW_MS),
+    }
+    return createHash('sha256').update(`a47-mcp-stills:v1:${JSON.stringify(stills)}`).digest('hex')
+  }
   const request = {
     workspace: input.workspaceId,
     publisher: input.publisherId,
@@ -73,17 +95,20 @@ export function watchRequestKey(input: {
   return createHash('sha256').update(`a47-mcp-watch:v1:${JSON.stringify(request)}`).digest('hex')
 }
 
-/** The saved answer with the MCP note in place of the chat's "not saved anywhere" note. */
-function keptAnswer(data: unknown): unknown {
-  if (!data || typeof data !== 'object' || Array.isArray(data)) return data
+/**
+ * The saved answer with the MCP note in place of the chat's "not saved anywhere" note. A stills
+ * answer keeps its own note: the MCP route writes it with the signed links.
+ */
+function keptAnswer(data: unknown, tool: McpKeptTool): unknown {
+  if (tool !== 'watch_video' || !data || typeof data !== 'object' || Array.isArray(data)) return data
   return { ...(data as Record<string, unknown>), note: MCP_WATCH_KEPT_NOTE }
 }
 
-function outcomeOf(row: WatchRow, now: number): McpWatchOutcome {
+function outcomeOf(row: WatchRow, now: number, tool: McpKeptTool): McpWatchOutcome {
   if (Date.parse(row.expires_at) <= now) return { kind: 'gone' }
   switch (row.state) {
     case 'succeeded':
-      return { kind: 'answer', id: row.id, data: keptAnswer(row.result) }
+      return { kind: 'answer', id: row.id, data: keptAnswer(row.result, tool), workspaceId: row.workspace_id }
     case 'failed':
       return { kind: 'failed', id: row.id, message: row.error?.trim() || 'That watch did not work.' }
     case 'lost':
@@ -144,6 +169,7 @@ export async function deleteExpiredWatches(service: SupabaseClient, now = Date.n
 }
 
 async function liveRow(service: SupabaseClient, requestKey: string): Promise<WatchRow | null> {
+  // The request key already names the tool (its hash prefix differs), so one key is one tool's row.
   const { data, error } = await service
     .from(TABLE)
     .select(COLUMNS)
@@ -158,11 +184,11 @@ type InsertResult = { row: WatchRow } | { conflict: true }
 
 async function insertRow(
   service: SupabaseClient,
-  input: { workspaceId: string; publisherId: string; requestKey: string },
+  input: { workspaceId: string; publisherId: string; requestKey: string; tool: McpKeptTool },
 ): Promise<InsertResult> {
   const { data, error } = await service
     .from(TABLE)
-    .insert({ workspace_id: input.workspaceId, publisher_id: input.publisherId, request_key: input.requestKey })
+    .insert({ workspace_id: input.workspaceId, publisher_id: input.publisherId, request_key: input.requestKey, tool: input.tool })
     .select(COLUMNS)
     .single()
   if (error?.code === '23505') return { conflict: true }
@@ -187,8 +213,11 @@ export async function startMcpWatch(input: {
   schedule: (work: () => Promise<void>) => void
   waitMs?: number
   now?: () => number
+  /** ENG-2358 — which kept tool this is. `watch_video` when left out. */
+  tool?: McpKeptTool
 }): Promise<McpWatchOutcome> {
   const now = input.now ?? Date.now
+  const tool = input.tool ?? 'watch_video'
   const access = await input.canUse()
   if (!access.ok) return { kind: 'refused', message: access.message }
 
@@ -198,21 +227,22 @@ export async function startMcpWatch(input: {
     publisherId: input.publisherId,
     args: input.args,
     now: now(),
+    tool,
   })
 
-  let inserted = await insertRow(input.service, { ...input, requestKey })
+  let inserted = await insertRow(input.service, { ...input, requestKey, tool })
   if ('conflict' in inserted) {
     const existing = await liveRow(input.service, requestKey)
     if (existing) {
-      const outcome = outcomeOf(existing, now())
+      const outcome = outcomeOf(existing, now(), tool)
       if (outcome.kind !== 'lost') return outcome
       // A row cut off mid-watch frees the request, so this ask starts a new watch.
       await markLost(input.service, existing.id)
     }
-    inserted = await insertRow(input.service, { ...input, requestKey })
+    inserted = await insertRow(input.service, { ...input, requestKey, tool })
     if ('conflict' in inserted) {
       const racing = await liveRow(input.service, requestKey)
-      return racing ? outcomeOf(racing, now()) : { kind: 'refused', message: 'That watch is starting. Try again in a moment.' }
+      return racing ? outcomeOf(racing, now(), tool) : { kind: 'refused', message: 'That watch is starting. Try again in a moment.' }
     }
   }
 
@@ -230,7 +260,7 @@ export async function startMcpWatch(input: {
     }
     await saveRun(input.service, id, run)
     settled.outcome = run.success
-      ? { kind: 'answer', id, data: keptAnswer(run.data) }
+      ? { kind: 'answer', id, data: keptAnswer(run.data, tool), workspaceId: input.workspaceId }
       : { kind: 'failed', id, message: run.error?.trim() || 'That watch did not work.' }
   })()
   input.schedule(() => work)
@@ -253,17 +283,21 @@ export async function readMcpWatch(input: {
   watchId: string
   canUse: (workspaceId: string) => Promise<boolean>
   now?: () => number
+  /** ENG-2358 — only a row of this tool is returned. `watch_video` when left out. */
+  tool?: McpKeptTool
 }): Promise<McpWatchOutcome> {
   const now = input.now ?? Date.now
+  const tool = input.tool ?? 'watch_video'
   const { data, error } = await input.service
     .from(TABLE)
     .select(COLUMNS)
     .eq('id', input.watchId)
+    .eq('tool', tool)
     .maybeSingle()
   if (error) throw new Error('mcp_watch_lookup_failed')
   const row = data as WatchRow | null
   if (!row || !(await input.canUse(row.workspace_id))) return { kind: 'gone' }
-  const outcome = outcomeOf(row, now())
+  const outcome = outcomeOf(row, now(), tool)
   if (outcome.kind === 'lost' && row.state === 'running') await markLost(input.service, row.id)
   return outcome
 }

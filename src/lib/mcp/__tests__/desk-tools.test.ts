@@ -6,7 +6,10 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getAgentToolRegistration, type AgentToolName } from '@/lib/agent/tool-registry'
 import {
+  GET_STILLS_RESULT_TOOL,
   GET_WATCH_RESULT_TOOL,
+  STILLS_OFF_TEXT,
+  STILLS_RUNNING_TEXT,
   WATCH_GONE_TEXT,
   WATCH_RUNNING_TEXT,
   registerDeskTools,
@@ -70,8 +73,24 @@ describe('MCP desk tools', () => {
     registerDeskTools({ registerTool }, {
       actorFromAuth: () => null,
       externalSpendRefused: async () => false,
+      stillsEnabled: () => false,
     })
-    expect(names).toEqual([...MCP_DESK_TOOLS.map((tool) => tool.name), GET_WATCH_RESULT_TOOL])
+    expect(names).toEqual([
+      ...MCP_DESK_TOOLS.map((tool) => tool.name).filter((name) => name !== 'find_video_stills'),
+      GET_WATCH_RESULT_TOOL,
+    ])
+  })
+
+  it('ENG-2358: registers find_video_stills and get_stills_result only when stills are switched on', () => {
+    const described = new Map<string, string>()
+    const registerTool = ((name: string, config: { description?: string }) => {
+      described.set(name, config.description ?? '')
+    }) as unknown as McpServer['registerTool']
+    registerDeskTools({ registerTool }, { actorFromAuth: () => null, externalSpendRefused: async () => false, stillsEnabled: () => true })
+    expect([...described.keys()]).toEqual([...MCP_DESK_TOOLS.map((tool) => tool.name), GET_WATCH_RESULT_TOOL, GET_STILLS_RESULT_TOOL])
+    expect(described.get('find_video_stills')).toContain('get_stills_result')
+    expect(described.get('find_video_stills')).toContain("person's own request")
+    expect(described.get(GET_STILLS_RESULT_TOOL)).toContain('24 hours')
   })
 
   it('calls the Mission Control executor for this person and this workspace', async () => {
@@ -354,12 +373,79 @@ describe('MCP desk tools', () => {
   })
 
   it('ENG-2034: get_watch_result returns a finished answer', async () => {
-    vi.mocked(readMcpWatch).mockResolvedValue({ kind: 'answer', id: WATCH_ID, data: { transcript: 'hello' } })
+    vi.mocked(readMcpWatch).mockResolvedValue({ kind: 'answer', id: WATCH_ID, data: { transcript: 'hello' }, workspaceId: WORKSPACE })
     const done = await runWatchResult(
       { watch_id: WATCH_ID },
       { publisherId: ACTOR, canSpend: false },
       { toolActor: staff, serviceClient: {} as SupabaseClient, canUseWorkspace: async () => ({ ok: true }) },
     )
     expect(done.content[0]?.text).toBe('{"transcript":"hello"}')
+  })
+
+  it('ENG-2358: find_video_stills is refused, before anything runs, while it is switched off', async () => {
+    const execute = vi.fn()
+    const result = await runDeskTool(
+      'find_video_stills',
+      { workspace_id: WORKSPACE, url: 'https://www.instagram.com/p/DZuzOD7MyNT/' },
+      { publisherId: ACTOR, canSpend: true },
+      { externalSpendRefused: async () => false, execute, toolActor: staff, stillsEnabled: () => false },
+    )
+    expect(result.content[0]?.text).toBe(STILLS_OFF_TEXT)
+    expect(startMcpWatch).not.toHaveBeenCalled()
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('ENG-2358: runs find_video_stills as a kept run, charged under its stills id', async () => {
+    const execute = vi.fn(async () => ({ success: true, data: { stills: 6 } }))
+    vi.mocked(startMcpWatch).mockImplementation(async (input) => {
+      await input.run(WATCH_ID)
+      return { kind: 'running', id: WATCH_ID }
+    })
+    const url = 'https://www.instagram.com/p/DZuzOD7MyNT/'
+    const result = await runDeskTool(
+      'find_video_stills',
+      { workspace_id: WORKSPACE, url },
+      { publisherId: ACTOR, canSpend: true },
+      { externalSpendRefused: async () => false, execute, serviceClient: {} as SupabaseClient, toolActor: staff, schedule: () => {}, stillsEnabled: () => true },
+    )
+    expect(result.content[0]?.text).toBe(STILLS_RUNNING_TEXT(WATCH_ID))
+    expect(vi.mocked(startMcpWatch).mock.calls[0]?.[0]?.tool).toBe('find_video_stills')
+    expect(execute).toHaveBeenCalledWith('find_video_stills', { url }, WORKSPACE, ACTOR, expect.anything(), null, { stillsIdempotencyKey: WATCH_ID })
+  })
+
+  it('ENG-2358: answers with fresh one-hour links, and only for stills under the row\'s own workspace', async () => {
+    const own = `chat-stills/${WORKSPACE}/abcdef0123456789/still-3.jpg`
+    const other = 'chat-stills/99999999-9999-4999-8999-999999999999/abcdef0123456789/still-5.jpg'
+    const createSignedUrls = vi.fn(async (paths: string[], seconds: number) => ({
+      data: paths.map((path) => ({ path, signedUrl: `https://signed.example/${path}?ttl=${seconds}` })),
+      error: null,
+    }))
+    const service = { storage: { from: vi.fn(() => ({ createSignedUrls })) } } as unknown as SupabaseClient
+    vi.mocked(readMcpWatch).mockResolvedValue({
+      kind: 'answer',
+      id: WATCH_ID,
+      workspaceId: WORKSPACE,
+      data: { stills: 2, requested: 6, refunded: true, paths: [{ path: own, at: 3.6 }, { path: other, at: 5 }] },
+    })
+    const result = await runWatchResult(
+      { stills_id: WATCH_ID },
+      { publisherId: ACTOR, canSpend: false },
+      { toolActor: staff, serviceClient: service, canUseWorkspace: async () => ({ ok: true }) },
+      'find_video_stills',
+    )
+    expect(vi.mocked(readMcpWatch).mock.calls[0]?.[0]?.tool).toBe('find_video_stills')
+    expect(createSignedUrls).toHaveBeenCalledWith([own], 3600)
+    const body = JSON.parse(result.content[0]?.text ?? '{}')
+    expect(body).toMatchObject({ stills_id: WATCH_ID, stills: 1, requested: 6, refunded: true })
+    expect(body.links).toEqual([{ atSeconds: 3, url: `https://signed.example/${own}?ttl=3600` }])
+    expect(result.content[0]?.text).not.toContain(other)
+  })
+
+  it('ENG-2358: get_stills_result is staff only and needs a stills id', async () => {
+    const b2c = await runWatchResult({ stills_id: WATCH_ID }, { publisherId: ACTOR, canSpend: true }, { toolActor: { role: 'b2c' } }, 'find_video_stills')
+    expect(b2c.content[0]?.text).toBe(mcpToolRoleRefusal(GET_STILLS_RESULT_TOOL))
+    const noId = await runWatchResult({ watch_id: WATCH_ID }, { publisherId: ACTOR, canSpend: true }, { toolActor: staff }, 'find_video_stills')
+    expect(noId.content[0]?.text).toContain('stills_id')
+    expect(readMcpWatch).not.toHaveBeenCalled()
   })
 })
