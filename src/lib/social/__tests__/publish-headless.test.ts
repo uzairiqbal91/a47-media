@@ -1155,7 +1155,8 @@ describe('every gate refuses with its own code', () => {
   it('ENG-2338 — an approval withdrawn after the guard passed and before publishing starts: refused, nothing posts', async () => {
     // The guard saw `approved`; by the time `beginPublishing` reads the piece it is a `draft` again,
     // and it refuses instead of returning quietly. Nothing has been claimed or sent.
-    vi.mocked(assertPublishAllowed).mockResolvedValue({ regulated: true } as never)
+    const piece = { id: 'piece-1', current_approval_id: 'appr-1' }
+    vi.mocked(assertPublishAllowed).mockResolvedValue({ regulated: true, piece } as never)
     vi.mocked(beginPublishing).mockRejectedValueOnce(
       new PublishBlockedError('not_approved', 'piece is draft; its approval was withdrawn before publishing started, so nothing was posted'),
     )
@@ -1163,7 +1164,7 @@ describe('every gate refuses with its own code', () => {
 
     const result = await publishContentOutputHeadless(client as never, input())
 
-    expect(beginPublishing).toHaveBeenCalledWith(client, OUTPUT_ID, expect.anything())
+    expect(beginPublishing).toHaveBeenCalledWith(client, OUTPUT_ID, expect.anything(), piece)
     expect(result.ok).toBe(false)
     if (result.ok) return
     expect(result.refusal.code).toBe('compliance_blocked')

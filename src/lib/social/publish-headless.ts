@@ -1070,7 +1070,7 @@ export async function preparePublish(
       input.actorUserId,
       captionToPublish,
     )
-    if (clearance.regulated) await beginPublishing(service, contentOutputId, input.actorUserId)
+    if (clearance.regulated) await beginPublishing(service, contentOutputId, input.actorUserId, clearance.piece)
   } catch (e) {
     const mapped = publishBlockedToHttp(e)
     if (mapped) {

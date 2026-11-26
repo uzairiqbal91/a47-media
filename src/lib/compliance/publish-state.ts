@@ -43,28 +43,49 @@ const PUBLISHABLE = new Set(['approved', 'partially_published', 'publish_failed'
  * withdrawn in between. Returning quietly let the post go out with the approved words and left the
  * piece a draft with a live post that could not be retracted. Nothing has been sent at this point, so
  * the refusal strands nothing; both routes map `PublishBlockedError` to the 409 `not_approved` gives.
+ *
+ * `cleared` is the piece the guard checked. A different approval now (withdrawn and approved again in
+ * between) refuses too, since the guard checked the old one's hash and caption; and a withdrawal that
+ * lands between this read and the transition (the RPC's stale-version error) refuses the same way.
  */
-export async function beginPublishing(client: DbClient, contentOutputId: string, actorId: string | null): Promise<CompliancePiece | null> {
+export async function beginPublishing(
+  client: DbClient,
+  contentOutputId: string,
+  actorId: string | null,
+  cleared?: Pick<CompliancePiece, 'current_approval_id'> | null,
+): Promise<CompliancePiece | null> {
   const piece = await pieceForOutput(client, contentOutputId);
   if (!piece) return null;
   if (piece.status === 'publishing') return piece;
-  if (!PUBLISHABLE.has(piece.status)) {
-    throw new PublishBlockedError(
-      'not_approved',
-      `piece is ${piece.status}; its approval was withdrawn before publishing started, so nothing was posted`,
-    );
+  if (!PUBLISHABLE.has(piece.status)) throw withdrawn(`piece is ${piece.status}`);
+  if (cleared && cleared.current_approval_id !== piece.current_approval_id) {
+    throw withdrawn('the approval changed after it was checked');
   }
 
-  await appendAuditAndTransition(client, {
-    clientWorkspaceId: piece.client_workspace_id,
-    compliancePieceId: piece.id,
-    expectedVersion: piece.version,
-    newStatus: 'publishing',
-    action: 'publish_start',
-    actorId,
-    detail: { from: piece.status },
-  });
+  try {
+    await appendAuditAndTransition(client, {
+      clientWorkspaceId: piece.client_workspace_id,
+      compliancePieceId: piece.id,
+      expectedVersion: piece.version,
+      newStatus: 'publishing',
+      action: 'publish_start',
+      actorId,
+      detail: { from: piece.status },
+    });
+  } catch (error) {
+    if (/stale compliance piece/i.test(error instanceof Error ? error.message : String(error))) {
+      throw withdrawn('the piece changed while publishing was starting');
+    }
+    throw error;
+  }
   return { ...piece, status: 'publishing', version: piece.version + 1 };
+}
+
+function withdrawn(why: string): PublishBlockedError {
+  return new PublishBlockedError(
+    'not_approved',
+    `${why}; its approval was withdrawn before publishing started, so nothing was posted`,
+  );
 }
 
 /** Latest content_output_posts row per platform. */

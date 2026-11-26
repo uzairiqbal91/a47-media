@@ -72,4 +72,30 @@ describe('beginPublishing', () => {
     expect(publishBlockedToHttp(error)).toMatchObject({ status: 409, body: { code: 'not_approved' } })
     expect(String(error.message)).toMatch(/withdrawn before publishing started/)
   })
+
+  it('the approval the guard checked was replaced (withdrawn and approved again): refused, nothing written', async () => {
+    const run = beginPublishing(clientWith({ ...PIECE, status: 'approved' }) as never, 'co-1', 'actor', { current_approval_id: 'appr-0' })
+    await expect(run).rejects.toMatchObject({ code: 'not_approved' })
+    expect(appendAuditAndTransition).not.toHaveBeenCalled()
+  })
+
+  it('the same approval the guard checked: moves to publishing', async () => {
+    const result = await beginPublishing(clientWith({ ...PIECE, status: 'approved' }) as never, 'co-1', 'actor', { current_approval_id: 'appr-1' })
+    expect(result).toMatchObject({ status: 'publishing' })
+  })
+
+  it('withdrawn between the read and the transition (stale version): the same not_approved refusal', async () => {
+    vi.mocked(appendAuditAndTransition).mockRejectedValueOnce(
+      new Error('append_compliance_audit_and_transition failed: stale compliance piece (expected version 7, got 8)'),
+    )
+    const error = await beginPublishing(clientWith({ ...PIECE, status: 'approved' }) as never, 'co-1', 'actor').catch((e) => e)
+    expect(error).toBeInstanceOf(PublishBlockedError)
+    expect(publishBlockedToHttp(error)).toMatchObject({ status: 409, body: { code: 'not_approved' } })
+  })
+
+  it('any other failure of the transition is not dressed up as a refusal', async () => {
+    vi.mocked(appendAuditAndTransition).mockRejectedValueOnce(new Error('append_compliance_audit_and_transition failed: connection reset'))
+    const error = await beginPublishing(clientWith({ ...PIECE, status: 'approved' }) as never, 'co-1', 'actor').catch((e) => e)
+    expect(error).not.toBeInstanceOf(PublishBlockedError)
+  })
 })
