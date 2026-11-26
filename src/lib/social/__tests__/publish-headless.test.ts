@@ -1152,6 +1152,27 @@ describe('every gate refuses with its own code', () => {
     expect(rpcCalls).toHaveLength(0)
   })
 
+  it('ENG-2338 — an approval withdrawn after the guard passed and before publishing starts: refused, nothing posts', async () => {
+    // The guard saw `approved`; by the time `beginPublishing` reads the piece it is a `draft` again,
+    // and it refuses instead of returning quietly. Nothing has been claimed or sent.
+    vi.mocked(assertPublishAllowed).mockResolvedValue({ regulated: true } as never)
+    vi.mocked(beginPublishing).mockRejectedValueOnce(
+      new PublishBlockedError('not_approved', 'piece is draft; its approval was withdrawn before publishing started, so nothing was posted'),
+    )
+    const { client, rpcCalls } = makeClient({ connection: { postforme_account_id: 'acct-1' }, regulated: true })
+
+    const result = await publishContentOutputHeadless(client as never, input())
+
+    expect(beginPublishing).toHaveBeenCalledWith(client, OUTPUT_ID, expect.anything())
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.refusal.code).toBe('compliance_blocked')
+    expect(result.refusal.reason).toMatch(/approval was withdrawn/)
+    expect(result.http).toMatchObject({ status: 409, body: { code: 'not_approved' } })
+    expect(rpcCalls).toHaveLength(0)
+    expect(createPost).not.toHaveBeenCalled()
+  })
+
   it('already_in_flight — the atomic claim was lost to a concurrent caller', async () => {
     const { client } = makeClient({ connection: { postforme_account_id: 'acct-1' }, claim: false })
 

@@ -9,6 +9,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { appendAuditAndTransition } from './audit-store';
 import { type CompliancePiece, GateError, loadPiece } from './gate';
+import { PublishBlockedError } from './publish-guard';
 import { deletePlatformPost } from '@/lib/social/platform-delete';
 
 type DbClient = SupabaseClient<any, any, any>;
@@ -26,17 +27,33 @@ async function pieceForOutput(client: DbClient, contentOutputId: string): Promis
 }
 
 /**
+ * The states a publish may start from. 'published' is included so a later additional channel can
+ * re-enter publishing (R9) under the same hash-guarded approval; already-completed channels are not
+ * re-posted by the per-platform routes.
+ */
+const PUBLISHABLE = new Set(['approved', 'partially_published', 'publish_failed', 'published']);
+
+/**
  * Move a regulated piece into `publishing` at the start of a publish (or a retry of failed
- * channels). Idempotent: no-op if already publishing or in a terminal state. Returns the piece
- * (or null if the content is not a regulated piece).
+ * channels). A no-op when it is already publishing. Returns the piece (or null if the content is
+ * not a regulated piece).
+ *
+ * ENG-2338 — any other state REFUSES. Both callers run this straight after `assertPublishAllowed`
+ * passed, so a piece found in `draft` (or any state a publish cannot start from) had its approval
+ * withdrawn in between. Returning quietly let the post go out with the approved words and left the
+ * piece a draft with a live post that could not be retracted. Nothing has been sent at this point, so
+ * the refusal strands nothing; both routes map `PublishBlockedError` to the 409 `not_approved` gives.
  */
 export async function beginPublishing(client: DbClient, contentOutputId: string, actorId: string | null): Promise<CompliancePiece | null> {
   const piece = await pieceForOutput(client, contentOutputId);
   if (!piece) return null;
   if (piece.status === 'publishing') return piece;
-  // 'published' is included so a later additional channel can re-enter publishing (R9) under the
-  // same hash-guarded approval; already-completed channels are not re-posted by the per-platform routes.
-  if (!['approved', 'partially_published', 'publish_failed', 'published'].includes(piece.status)) return piece;
+  if (!PUBLISHABLE.has(piece.status)) {
+    throw new PublishBlockedError(
+      'not_approved',
+      `piece is ${piece.status}; its approval was withdrawn before publishing started, so nothing was posted`,
+    );
+  }
 
   await appendAuditAndTransition(client, {
     clientWorkspaceId: piece.client_workspace_id,
