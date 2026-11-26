@@ -74,6 +74,7 @@ const STAFF_ONLY: Record<string, string> = {
   'api/clients/[workspaceId]/archive/route.ts': 'publishers.is_staff',
   'api/clients/[workspaceId]/unarchive/route.ts': 'publishers.is_staff',
   'api/mission-control/ops-alerts/[id]/route.ts': 'is_staff RPC',
+  'api/mission-control/connected-apps/[publisherId]/[clientId]/route.ts': 'ENG-2103 — is_staff RPC (requireStaffActor)',
   'api/workspaces/route.ts': 'is_staff RPC',
   'api/workspaces/migrate/route.ts': 'is_staff RPC',
   'api/ae-templates/route.ts': 'ADMIN_USER_IDS',

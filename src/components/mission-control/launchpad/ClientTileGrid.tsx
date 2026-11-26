@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
-import { Archive, Gauge, Plus, Receipt, ShieldAlert } from 'lucide-react'
+import { Archive, Gauge, Plug, Plus, Receipt, ShieldAlert } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { AddClientDialog } from '@/components/clients/AddClientDialog'
 import { ClientTile } from '@/components/mission-control/launchpad/ClientTile'
@@ -112,6 +112,13 @@ export function ClientTileGrid({
             <Link href="/mission-control/capacity">
               <Gauge aria-hidden="true" />
               Capacity
+            </Link>
+          </Button>
+          {/* ENG-2103 — staff only: disconnect a person's MCP apps. The page and its API gate on `is_staff`. */}
+          <Button asChild variant="outline" size="sm" className={OPS_LINK}>
+            <Link href="/mission-control/connected-apps">
+              <Plug aria-hidden="true" />
+              Connected apps
             </Link>
           </Button>
           {/* ENG-1412 — named reviewers only, not all staff: other staff would be bounced to /dashboard. */}
