@@ -63,6 +63,9 @@ function harness(read: InstructionBriefResult | null) {
     autoCheckMode: () => 'off' as const,
     lookupActor: staff,
     readInstruction,
+    // ENG-2359: an automation Reel's line writer calls a model when OPENROUTER_API_KEY is set, so its lines
+    // would differ run to run. These tests write none, with or without a key; ENG-2341's tests stub their own.
+    writeReelLines: vi.fn(async () => ({})),
   }
   return { deps, starts, saveCaptions, readInstruction, writeHooks }
 }
