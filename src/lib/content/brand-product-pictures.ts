@@ -422,6 +422,8 @@ export async function planBrandProductSlides(params: {
    * with, shows the deck's product in that scene. Off for a deck that places real photos, and for the closing match.
    */
   fillScenes?: boolean
+  /** ENG-2421 review — the saved photo the rest of the deck shows (a repaint sees only some slides): scenes take it. */
+  deckPhotoAssetId?: string
   deadlineAt?: number
   attribution?: CostAttribution
 }): Promise<BrandProductPlan> {
@@ -488,32 +490,46 @@ export async function planBrandProductSlides(params: {
     // ENG-2421 (Andre, 27 Nov) — a product brand's carousel shows its product on every picture slide. A slide not about
     // one product takes the deck's: the photo the brief names, else the one its slides use most, else the first.
     const used = [...bySlide.values()].map((entry) => entry.photo)
+    const numberOf = (entry: NonNullable<ReturnType<typeof products.get>>) => [...products.entries()].find(([, candidate]) => candidate === entry)![0]
     const deckPhoto = (reply.always_this ? products.get(reply.always_this) : undefined)
+      ?? (params.deckPhotoAssetId ? [...products.values()].find((entry) => entry.photo.assetId === params.deckPhotoAssetId) : undefined)
       ?? [...products.values()].sort((a, b) => used.filter((photo) => photo === b.photo).length - used.filter((photo) => photo === a.photo).length)[0]
-    const deckNumber = [...products.entries()].find(([, entry]) => entry === deckPhoto)?.[0]
-    for (const scene of deckPhoto && deckNumber ? sceneSlides : []) {
-      const conflict = versionConflict({ said: scene.said, names: scene.names, range: reply.range, wholeDeck: reply.whole_deck ?? [], ...(params.brief ? { brief: params.brief } : {}), photo: { number: deckNumber!, version: deckPhoto!.version, flavour: deckPhoto!.flavour, always: reply.always_this === deckNumber, printed: deckPhoto!.printed } })
+    const scenes = new Set<number>()
+    for (const scene of deckPhoto ? sceneSlides : []) {
+      // A colour the slide names that another saved photo shows: that photo, else the deck's.
+      const coloured = reply.range.find((item) => item.kind === 'colour' && (item.photos ?? []).some((number) => products.has(number)) && saysPhrase(scene.said, item.name))
+      const product = (coloured ? products.get((coloured.photos ?? []).find((number) => products.has(number))!) : undefined) ?? deckPhoto!
+      const number = numberOf(product)
+      const conflict = versionConflict({ said: scene.said, names: scene.names, range: reply.range, wholeDeck: reply.whole_deck ?? [], ...(params.brief ? { brief: params.brief } : {}), photo: { number, version: product.version, flavour: product.flavour, always: reply.always_this === number, printed: product.printed } })
       // Not about the product to begin with: a slide it does not fit is left exactly as it was.
       if (conflict) continue
+      scenes.add(scene.position)
       bySlide.set(scene.position, {
-        photo: deckPhoto!.photo,
+        photo: product.photo,
         slide: {
-          assetId: deckPhoto!.photo.assetId,
-          product: deckPhoto!.product,
+          assetId: product.photo.assetId,
+          product: product.product,
           why: 'a product brand shows its product on every picture slide',
-          ...(deckPhoto!.labelWords.length > 0 ? { labelWords: deckPhoto!.labelWords } : {}),
+          ...(product.labelWords.length > 0 ? { labelWords: product.labelWords } : {}),
           scene: true,
         },
       })
     }
     if (bySlide.size > 0) {
-      const [wrong, parts] = await Promise.all([
+      const checked = await Promise.all([
         verifyBrandProductSlides({ ...params, bySlide }),
         partsInPhotos([...new Set([...bySlide.values()].map((entry) => entry.photo))], params),
-      ])
+      ]).catch((error: unknown) => {
+        // The second look failed: scenes were extra, so they go and the rest of the plan stands as before this change.
+        if ([...bySlide.keys()].some((position) => !scenes.has(position))) throw error
+        for (const position of scenes) bySlide.delete(position)
+        return null
+      })
+      const [wrong, parts] = checked ?? [new Map<number, string>(), new Map<BrandProductPhoto, string[]>()]
       for (const [position, why] of wrong) {
         bySlide.delete(position)
-        ownOther.set(position, why)
+        // A scene the second look turns down was never about the product: left exactly as it was.
+        if (!scenes.has(position)) ownOther.set(position, why)
       }
       for (const { photo, slide } of bySlide.values()) if (parts.get(photo)?.length) slide.visibleParts = parts.get(photo)!
     }
@@ -730,11 +746,14 @@ export function brandProductDrawNote(slide: Pick<BrandProductSlide, 'product' | 
 }
 
 /** The same product on an illustrated repaint (ENG-985, ENG-1132): drawn, or as the one flat icon, and still this product. */
-export function brandProductIllustratedRules(slide: Pick<BrandProductSlide, 'product' | 'labelWords'>, repaint: CarouselPhotoPromptRules): CarouselPhotoPromptRules {
+export function brandProductIllustratedRules(slide: Pick<BrandProductSlide, 'product' | 'labelWords' | 'scene'>, repaint: CarouselPhotoPromptRules): CarouselPhotoPromptRules {
   const drawn = brandProductPromptRules(slide, 'illustration')
+  const subject = slide.scene
+    ? `- The product in CONTENT (${slide.product}), in its own shape and colours, is drawn clearly in frame within the slide's scene.`
+    : `- The one thing drawn is the product in CONTENT (${slide.product}), in its own shape and colours.`
   return {
     ...drawn,
-    picture: `${drawn.picture}\n${repaint.picture}\n- The one thing drawn is the product in CONTENT (${slide.product}), in its own shape and colours.`,
+    picture: `${drawn.picture}\n${repaint.picture}\n${subject}`,
     closingNote: [repaint.closingNote, `The thing drawn is the brand's own product from CONTENT: ${slide.product}, in its own shape and colours, never another product.`].filter(Boolean).join(' '),
   }
 }

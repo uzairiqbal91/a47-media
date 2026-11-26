@@ -2917,6 +2917,8 @@ export async function loadHtmlCarouselContext(
             .map((slide) => ({ position: slide.position, headline: slide.headline, ...(slide.body ? { body: slide.body } : {}) })),
           // ENG-2421 — the product on every picture slide, drawn by the painter: a painted deck not asked for real photos.
           fillScenes: options.prewarmPainterReferences !== undefined && !deckPhotoAsk,
+          // A repaint sees only some slides: its scenes take the photo the deck closes on, when it has one.
+          ...(storedMeaning?.closingProduct?.assetId ? { deckPhotoAssetId: storedMeaning.closingProduct.assetId } : {}),
           ...(options.deadlineAt === undefined ? {} : { deadlineAt: options.deadlineAt }),
           attribution: runCostAttribution(runId, run as { client_workspace_id?: string | null; metadata?: unknown } | null),
         })

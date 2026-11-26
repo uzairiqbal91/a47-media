@@ -671,6 +671,10 @@ describe('ENG-2326 review 3 — only a photo about to stand for the brand\'s pro
     answerVision({ own: [5], noScene: [1] })
     const other = (await loadHtmlCarouselContext('run-1', fakeClient({ deck: KETTLE, origin: 'chat', photos: [{ id: 'can' }] }), WORKSPACE, { ...PAINTED, photoDesk: false }))!
     expect(other.input.slides[0].asset.reasonCode).toBe('verified_source_relevant_image')
+    // Even with the found-photo check failing, a slide that is not about the product keeps its found photo.
+    answerVision({ own: [5], noScene: [1], fail: 'check' })
+    const failing = (await loadHtmlCarouselContext('run-1', fakeClient({ deck: KETTLE, origin: 'chat', photos: [{ id: 'can' }] }), WORKSPACE, { ...PAINTED, photoDesk: false }))!
+    expect(failing.input.slides[0].asset.reasonCode).toBe('verified_source_relevant_image')
     answerVision({ own: [5] })
     const real = (await loadHtmlCarouselContext('run-1', fakeClient({ deck: KETTLE, origin: 'chat', photos: [{ id: 'can' }], formatIntent: { photoPolicy: 'real_photos' } }), WORKSPACE, { ...PAINTED, photoDesk: false }))!
     expect(real.input.slides.some((slide) => slide.asset.brandProduct?.scene)).toBe(false)
@@ -931,5 +935,39 @@ describe('ENG-2421 — a colour never keeps the product off a slide', () => {
   it('a flavour or size the photo does not show still does', () => {
     expect(versionConflict({ said: 'Try the tuna one', names: ['tuna'], range: [{ name: 'tuna', kind: 'flavour', photos: [] }], photo })).toContain('tuna')
     expect(versionConflict({ said: 'The 1 l bottle', names: [], range: [], photo })).toContain('1 l')
+  })
+})
+
+describe('ENG-2421 review — scenes are extra: they never change how the rest of the plan stands', () => {
+  const photo = (assetId: string) => ({ assetId, ref: `r/${assetId}`, png: canPng, width: 900, height: 1600 })
+  const slides = [{ position: 1, headline: 'Pick your lid' }, { position: 2, headline: 'Rinse it after the hike' }]
+  const reply = (scene2: Record<string, unknown> = {}) => ({
+    photos: [{ photo: 1, packshot: true, people: 'none', product: 'dark green Everflask bottle', version: '', flavour: '', label_words: [] }, { photo: 2, packshot: true, people: 'none', product: 'sand Everflask bottle', version: '', flavour: '', label_words: [] }],
+    range: [{ name: 'dark green', kind: 'colour', photos: [1] }, { name: 'sand', kind: 'colour', photos: [2] }],
+    always_this: null, whole_deck: [],
+    slides: [{ position: 1, names: [], match: 'other', photo: 1, why: 'several lids' }, { position: 2, names: [], match: 'none', scene_ok: true, photo: 1, why: 'care', ...scene2 }],
+  })
+  const answer = (plan: unknown, verify: () => unknown) => mocks.vision.mockImplementation(async (system: string) => {
+    if (kindOf(system) === 'verify') return verify()
+    return { finishReason: 'stop', content: JSON.stringify(kindOf(system) === 'parts' ? { photos: [] } : plan) }
+  })
+  const run = (said = slides) => planBrandProductSlides({ brandName: 'Everflask', photos: [photo('green'), photo('sand')], articleTitle: 't', slides: said, fillScenes: true })
+
+  it('a scene the second look turns down, or a second look that fails, leaves the slide as it was and the guards in place', async () => {
+    answer(reply(), () => ({ finishReason: 'stop', content: JSON.stringify({ slides: [{ position: 2, missing: ['gasket'] }] }) }))
+    const turnedDown = await run()
+    expect(turnedDown.bySlide.size).toBe(0)
+    expect([...turnedDown.ownOther.keys()]).toEqual([1])
+    answer(reply(), () => { throw new Error('vendor down') })
+    const failed = await run()
+    expect(failed.status).toBe('planned')
+    expect(failed.bySlide.size).toBe(0)
+    expect([...failed.ownOther.keys()]).toEqual([1])
+  })
+
+  it('a scene that names a colour another saved photo shows takes that photo', async () => {
+    answer(reply(), () => ({ finishReason: 'stop', content: JSON.stringify({ slides: [{ position: 2, missing: [] }] }) }))
+    const result = await run([slides[0], { position: 2, headline: 'Now in sand: rinse it after the hike' }])
+    expect(result.bySlide.get(2)?.slide).toMatchObject({ assetId: 'sand', scene: true })
   })
 })
