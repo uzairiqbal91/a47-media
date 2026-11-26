@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { callOpenRouterWithFinishReason, GEMINI_FLASH_MODEL, parseAIResponse } from '@/lib/ai/openrouter'
 import { PRODUCT_VIEW_PLAN_RULES, productViewFrom, type ProductViewSlide } from '@/lib/content/brand-product-views'
-import { subjectIsWriting, subjectShowsPeople } from '@/lib/content/no-photo-picture-subject'
+import { copiedWork, showsCopyOfAWork, subjectIsMadeUpArtwork, subjectIsWriting, subjectShowsPeople, worksNamedIn } from '@/lib/content/no-photo-picture-subject'
 import type { CostAttribution } from '@/lib/ai/usage-meter'
 
 /**
@@ -40,6 +40,7 @@ ON THE STORY, always: the thing is one the slide's own words name or plainly imp
 - Never a metaphor or stand-in: no weighing scale for "lighter", no lock or fingerprint for "check your account", no hourglass for "soon".
 - Never an unrelated prop to fill the space: no pen, notebook, clock, watch, key, plant, lamp, mug, laptop, calculator, wallet or piggy bank the story does not name.
 - An app, an account or a message on a phone: the phone itself, its glass blank, unless another slide shows a phone; then the thing the app is for.
+- A WORK the slides name (an album, song, book, film, show, game, magazine issue or painting, or a real, named mural or street artwork), in any language: never the work itself, a copy or edition of it, or its cover, sleeve, case, poster or a page of it, with or without its title (painted, it would be a fake of the real one). Something plain of its kind or of its story, with nothing on it: a record with no sleeve, a games console, empty cinema seats, for a mural the street, the wall or the painter's tools, or a place or object the words name. Put every such title under "works", as the slides write it ([] for none); "copy_of" is the title of the work a slide's picture would be a copy, an edition or a cover of; "" for everything that only belongs to its story (a place, a wreck, a printing press, a cinema seat, a bare record). A holy book, a textbook, an untitled book, an unnamed mural, a venue, a brand, an app, a newspaper and an event are no works.
 - A date, a figure or a rule with nothing to picture: the thing, place or part of the story that it is about.
 - A CLOSING SLIDE (follow, save, share, a question to the reader): one more of the story's or the brand's own things that no slide shows yet (a part, a material, a place the slides name). Its own thing only, never what a reader carries or uses (a wallet, a phone, a bag); with none left, an empty subject.
 - A BRAND OR PRODUCT DECK (it presents, reviews or sells one company's product, rather than report news): never another company's product, brand or logo, named to compare or not. Picture the deck's own product, the part of it the words compare, or a plain unbranded material or place. Put that product under "own" and every other company's brand and product name in its words under "rivals"; "own": "" and [] for a news report.
@@ -52,7 +53,7 @@ If a slide has nothing left that is on the story and different, give it an empty
 - Never a person, face, hand, crowd or body; never a person's name; never words, signs, screens, maps, calendars, charts or documents.
 Each subject is 4 to 12 words, concrete enough to paint. "main" is the plainest everyday name of what fills its picture in one or two words (a part by the part's name: "strap" for a close-up of a watch's strap), the same name for two kinds of one thing ("phone" for a smartphone, "gold bar" for an ingot, "court" for a tennis court and its net). Give "main" for every ALREADY SHOWN slide too.
 Before you answer, compare every "main" with every other one, ALREADY SHOWN included, and replace each planned subject that shares one.
-Return ONLY one JSON object: {"shown":[{"position":1,"main":"..."}],"own":"...","rivals":["..."],"slides":[{"position":2,"subject":"...","main":"..."}]}`
+Return ONLY one JSON object: {"shown":[{"position":1,"main":"..."}],"own":"...","rivals":["..."],"works":["..."],"slides":[{"position":2,"subject":"...","main":"...","copy_of":""}]}`
 
 const viewField = z.string().nullable().optional().catch(undefined)
 const replySchema = z.object({
@@ -60,6 +61,8 @@ const replySchema = z.object({
     position: z.number().int().positive(),
     subject: z.string().nullable().optional(),
     main: z.string().nullable().optional().catch(undefined),
+    // ENG-2346 — the work its picture would be a fake of; unreadable or absent is none.
+    copy_of: z.unknown().optional(),
     // ENG-2326 — what a product slide's view is put together from (`productViewFrom`).
     part: viewField,
     surface: viewField,
@@ -72,6 +75,7 @@ const replySchema = z.object({
   shown: z.array(z.object({ position: z.number().int(), main: z.string() }).passthrough()).optional().catch(undefined),
   own: z.string().optional().catch(undefined),
   rivals: z.array(z.string()).optional().catch(undefined),
+  works: z.array(z.string()).optional().catch(undefined),
 }).passthrough()
 
 type PlanReply = z.infer<typeof replySchema>
@@ -119,6 +123,8 @@ export interface CarouselPicturePlan {
   replanned?: number
   /** The words that name another company's product on a brand's deck: never in a subject, first paint or redraw. */
   rivals?: string[]
+  /** ENG-2346 — the titles of the works the story names: never painted, first paint or redraw. */
+  works?: string[]
   error?: string
 }
 
@@ -219,7 +225,7 @@ export async function planCarouselPictures(params: {
   })
   try {
     const reply = await askTwice(promptFor([...wanted].sort((a, b) => a - b), params.shown))
-    type Entry = { subject: string; main: string; part?: string; surface?: string }
+    type Entry = { subject: string; main: string; part?: string; surface?: string; copyOf?: string }
     const entryOf = (row: PlanReply['slides'][number], usedParts: ReadonlySet<string>): Entry | null => {
       const main = row.main?.trim() ?? ''
       const product = products.get(row.position)
@@ -228,7 +234,9 @@ export async function planCarouselPictures(params: {
         return view && { ...view, main: view.part ?? main }
       }
       const subject = row.subject?.replace(/\s+/g, ' ').trim()
-      return subject && subject.length <= MAX_SUBJECT_CHARS ? { subject, main } : null
+      return subject && subject.length <= MAX_SUBJECT_CHARS ? { subject, main, // ENG-2346 — counted only on a copy of something: the planner also names the story's work beside its places and things.
+        ...(copiedWork(row.copy_of) && showsCopyOfAWork(subject) ? { copyOf: copiedWork(row.copy_of) } : {}),
+      } : null
     }
     /** One slide per close-up part: a second one shows the whole product. */
     const partsOf = (entries: Iterable<Entry>) => new Set([...entries].flatMap((entry) => (entry.part ? [entry.part] : [])))
@@ -245,12 +253,14 @@ export async function planCarouselPictures(params: {
       ...(reply.own?.trim() ? rivalNameWords(reply.rivals ?? [], own, params.slides) : []),
       ...rivalNameWords(brandDeckCompanies(params), [...own, ...front], params.slides),
     ])]
-    /** Never painted: writing, people, a rival's product, or a main thing another slide has. */
+    const works = worksNamedIn(reply.works ?? [], [params.articleTitle, ...params.slides.flatMap((slide) => [slide.headline, slide.body ?? ''])])
+    /** Never painted: writing, a work or its cover (never the deck's own product), people, a rival's product, or a main thing another slide has. */
     const showsPeople = (position: number, subject: string) => {
       const verdict = subjectShowsPeople(subject, params.people)
       return verdict === 'yes' || (verdict === 'maybe' && Boolean(params.figureBan?.includes(position)))
     }
     const unusable = (position: number, entry: Entry, others: ReadonlyMap<number, Entry>) => subjectIsWriting(entry.subject) || showsPeople(position, entry.subject)
+      || (!products.has(position) && (entry.copyOf !== undefined || subjectIsMadeUpArtwork(entry.subject, works)))
       || namesRival(entry.subject, rivals)
       || (products.has(position)
         ? [...others].some(([other, view]) => products.has(other) && sameMainThing(view.surface, entry.surface))
@@ -267,7 +277,7 @@ export async function planCarouselPictures(params: {
       const keep = [...usable].map(([position, entry]) => ({ position, shows: entry.subject }))
       const tried = clashing.flatMap((position) => (planned.has(position) ? [`slide ${position}: ${planned.get(position)!.subject}`] : [])).join('; ')
       const productNote = products.size > 0 ? ' (a product slide: share another one\'s surface, or ask for a side or part of the product its photo does not show)' : ''
-      const again = await ask(`${promptFor(clashing, [...params.shown, ...keep])}\nThese share another slide's main thing, or show writing, people or another company's product${productNote}, so give each a different one: ${tried}`).catch(() => null)
+      const again = await ask(`${promptFor(clashing, [...params.shown, ...keep])}\nThese share another slide's main thing, or show writing, people, a work or its cover, or another company's product${productNote}, so give each a different one: ${tried}`).catch(() => null)
       for (const row of again?.slides ?? []) {
         const entry = clashing.includes(row.position) && !usable.has(row.position) ? entryOf(row, partsOf(usable.values())) : null
         if (!entry || unusable(row.position, entry, usable)) continue
@@ -277,7 +287,7 @@ export async function planCarouselPictures(params: {
     }
     // A subject still unusable is dropped: its slide paints (or is redrawn) with none, never told to repeat another.
     const bySlide = new Map([...usable].sort(([a], [b]) => a - b).map(([position, { subject }]) => [position, subject] as const))
-    return { status: 'planned', bySlide, ms: Date.now() - startedAt, ...(clashing.length ? { clashed: clashing.length, replanned } : {}), ...(rivals.length ? { rivals } : {}) }
+    return { status: 'planned', bySlide, ms: Date.now() - startedAt, ...(clashing.length ? { clashed: clashing.length, replanned } : {}), ...(rivals.length ? { rivals } : {}), ...(works.length ? { works } : {}) }
   } catch (error) {
     return { status: 'failed', bySlide: new Map(), ms: Date.now() - startedAt, error: (error instanceof Error ? error.message : String(error)).slice(0, 200) }
   }

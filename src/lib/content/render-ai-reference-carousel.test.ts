@@ -1619,6 +1619,88 @@ describe('ENG-803 — the logo the brand placed is stamped on the painted slide'
     expect(slide.reason_codes).not.toContain('workspace_logo_stamp_failed')
   })
 
+  describe('ENG-2376 — words of the copy under the logo that the whole-slide read missed', () => {
+    const readOf = (words: Array<{ text: string; x0: number; y0: number; x1: number; y1: number }>) => ({
+      data: { blocks: [{ confidence: 90, paragraphs: [{ confidence: 90, text: '', bbox: { x0: 0, y0: 0, x1: 1, y1: 1 }, lines: [{ text: '', words: words.map(({ text, ...bbox }) => ({ text, confidence: 92, bbox })) }] }] }] },
+    })
+    const BODY = { text: 'Body', x0: 300, y0: 700, x1: 500, y1: 740 }
+    const HEADLINE = { text: 'Headline', x0: 300, y0: 500, x1: 800, y1: 600 }
+    /** `whole`: what the whole slide reads; `closeUps`: what each close read round a logo reads, in order: a word over the logo, or nothing. */
+    const stampWith = async (whole: Array<typeof BODY>, closeUps: Array<string | null>) => {
+      const left = [...closeUps]
+      let reads = 0
+      ocrRecognizeMock.mockReset()
+      ocrRecognizeMock.mockImplementation((async (image: Buffer) => {
+        const { width = 0, height = 0 } = await sharp(image).metadata()
+        if (width === 1080) return readOf(whole)
+        // The logo file's own wordmark.
+        if (width === 1024) return readOf([])
+        reads += 1
+        const text = left.shift() ?? null
+        return readOf(text ? [{ text, x0: width * 0.1, y0: height / 3, x1: width * 0.6, y1: height }] : [])
+      }) as never)
+      const result = await run({ position: 'bottom-left', size: 'small' })
+      return { ...result, reads, summary: completeVariantMock.mock.calls.at(-1)![0] as { qaSnapshot: { reasonCodes: string[] } } }
+    }
+    const inFirstCorner = (result: { isRed: (x: number, y: number) => boolean }) => result.isRed(60, 1240)
+
+    it('moves the logo to a corner read clear, and holds nothing', async () => {
+      // The close read round the bottom-left corner finds the headline; the next corner's two reads find nothing.
+      const result = await stampWith([BODY], ['Headline', null, null])
+      expect(inFirstCorner(result)).toBe(false)
+      expect(result.slide.logo_stamp).toMatchObject({ moved_off_text: true })
+      expect(result.slide.reason_codes).not.toContain('logo_over_words')
+      expect(result.reads).toBe(3)
+    })
+
+    it('a headline along the whole foot, missed in all three places there: the logo goes to a free corner at the top, and the slide keeps what was read', async () => {
+      const result = await stampWith([BODY], ['Headline', 'Headline', 'Headline', null, null])
+      expect(result.isRed(60, 100)).toBe(true)
+      expect(result.slide.reason_codes).not.toContain('logo_over_words')
+      expect(result.slide.logo_stamp).toMatchObject({
+        moved_off_text: true,
+        words_check: { status: 'moved', unread: 1, places: [{ result: 'words', words: ['Headline'] }, { result: 'words' }, { result: 'words' }, { left: 43, top: 54, result: 'no_words_read' }] },
+      })
+    })
+
+    it('the wider read finds a word the close one cut', async () => {
+      const result = await stampWith([BODY], [null, 'Headline'])
+      expect(inFirstCorner(result)).toBe(false)
+    })
+
+    it('no corner clear: the logo stays where it was, and the slide is held for a person', async () => {
+      const result = await stampWith([BODY], Array.from({ length: 12 }, () => 'Headline'))
+      expect(inFirstCorner(result)).toBe(true)
+      expect(result.slide.logo_stamp).toMatchObject({ moved_off_text: false, words_check: { status: 'held' } })
+      expect(result.slide.reason_codes).toContain('logo_over_words')
+      expect(result.summary.qaSnapshot.reasonCodes).toContain('logo_over_words')
+    })
+
+    it('every copy word read already: nothing is read again, and the logo stays', async () => {
+      const result = await stampWith([HEADLINE, BODY], ['Headline'])
+      expect(result.reads).toBe(0)
+      expect(inFirstCorner(result)).toBe(true)
+      expect(result.slide.logo_stamp).toMatchObject({ moved_off_text: false })
+    })
+
+    it('only a missing word of the copy moves it: a sign, a texture or a word read elsewhere never does', async () => {
+      for (const text of ['Bakery', 'Body', 'Head', 'he']) {
+        const result = await stampWith([BODY], [text, text])
+        expect(inFirstCorner(result), text).toBe(true)
+        expect(result.slide.reason_codes, text).not.toContain('logo_over_words')
+      }
+    })
+
+    it('a word OCR had read under the logo, with no corner free, holds the slide too', async () => {
+      // The headline's word lies on the logo's corner; a word across the slide's top and one across its foot leave no other.
+      const result = await stampWith([
+        { ...HEADLINE, x0: 60, y0: 1290, x1: 170, y1: 1370 }, { ...BODY, x0: 60, y0: 100, x1: 1020, y1: 260 }, { ...BODY, text: 'extra', x0: 400, y0: 1200, x1: 1020, y1: 1370 },
+      ], [])
+      expect(inFirstCorner(result)).toBe(true)
+      expect(result.slide.reason_codes).toContain('logo_over_words')
+    })
+  })
+
   it('a logo that cannot be fetched ships the slide unstamped and says so', async () => {
     const { isRed, slide } = await run({ position: 'bottom-left', size: 'small' }, false)
     expect(isRed(60, 1320)).toBe(false)

@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { BRAND_LIMIT } from '../add-brand'
 import { claimFreeDraft, draftLimitText, FREE_DRAFTS_PER_DAY, notifyStaffOfSelfApprovedVoice } from '../brand-voice-self-serve'
 
 const WS = '22222222-2222-4222-8222-222222222222'
@@ -16,7 +18,7 @@ describe('claimFreeDraft (ENG-2115)', () => {
     expect(rpc).toHaveBeenCalledWith('claim_brand_voice_draft', { p_workspace_id: WS, p_publisher_id: 'user-1', p_limit: FREE_DRAFTS_PER_DAY })
   })
 
-  it('false when the brand used its drafts; an error or odd answer is "error", never a pass', async () => {
+  it('false when the brand or the person used their drafts; an error or odd answer is "error", never a pass', async () => {
     await expect(claimFreeDraft(rpcClient({ data: false, error: null }).client, WS, 'u')).resolves.toBe(false)
     await expect(claimFreeDraft(rpcClient({ data: null, error: { message: 'down' } }).client, WS, 'u')).resolves.toBe('error')
     await expect(claimFreeDraft(rpcClient({ data: null, error: null }).client, WS, 'u')).resolves.toBe('error')
@@ -50,6 +52,11 @@ describe('notifyStaffOfSelfApprovedVoice (ENG-2115)', () => {
 })
 
 it('the limit text names the number and says nothing was charged', () => {
-  expect(draftLimitText('Kettle & Co')).toContain(`${FREE_DRAFTS_PER_DAY} free voice drafts`)
-  expect(draftLimitText('Kettle & Co')).toContain('Nothing was charged')
+  expect(draftLimitText('Kettle & Co', false)).toContain(`gets ${FREE_DRAFTS_PER_DAY} in 24 hours`)
+  expect(draftLimitText('Kettle & Co', false)).toContain('Nothing was charged')
+})
+
+it('ENG-2384: the most brands the database counts is the most a customer can have', () => {
+  const sql = readFileSync('supabase/migrations/20261125_06_brand_voice_drafts_per_person.sql', 'utf8')
+  expect(sql).toContain(`p_limit * LEAST(v_live_brands, ${BRAND_LIMIT})`)
 })

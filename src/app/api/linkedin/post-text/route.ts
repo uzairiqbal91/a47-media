@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { after } from "next/server"
 import { createClient, createServiceClient } from "@/lib/supabase/server"
-import { downloadTokenData } from "@/lib/social/oauth-tokens-storage"
+import { downloadTokenData, LINKEDIN_CONNECTION_EXPIRED, LINKEDIN_CONNECTION_INCOMPLETE } from "@/lib/social/oauth-tokens-storage"
 import { blockedByCancelledPlanItem } from "@/lib/editorial/sweep/approve-from-plan"
 import { APPROVAL_REQUIRED_MESSAGE, blockedByApprovalGate, verifyContentOutputOwnership } from "@/lib/social/verify-ownership"
 import { isRegulatedWorkspace } from "@/lib/compliance/regulated"
@@ -39,10 +39,10 @@ async function postToLinkedInPostsApi(
     const member_urn = token_data.member_urn as string | undefined
     const expires_at = token_data.expires_at as number | undefined
 
-    if (!access_token || !member_urn) throw new Error("LinkedIn connection is missing or invalid. Please reconnect.")
+    if (!access_token || !member_urn) throw new Error(LINKEDIN_CONNECTION_INCOMPLETE)
     const now = Math.floor(Date.now() / 1000)
     if (expires_at && expires_at <= now + 60) {
-      throw new Error("LinkedIn connection expired. Please reconnect in Settings.")
+      throw new Error(LINKEDIN_CONNECTION_EXPIRED)
     }
 
     const body = {

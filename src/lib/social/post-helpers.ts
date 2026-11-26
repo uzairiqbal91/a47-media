@@ -11,6 +11,18 @@ export function getErrorMessage(err: unknown): string {
   return String(err)
 }
 
+/**
+ * A saved connection could not be used (ENG-2389). `message` is for server logs; `userMessage` is the sentence a
+ * person sees. `signsOut` says whether the connection row is marked signed out; left out, the message decides, as
+ * for any other error.
+ */
+export class SocialConnectionError extends Error {
+  constructor(message: string, readonly userMessage: string, readonly signsOut?: boolean) {
+    super(message)
+    this.name = "SocialConnectionError"
+  }
+}
+
 const GENERIC_POST_ERROR = "An unexpected error occurred. Please try again."
 const POSTING_PLATFORM_LABELS: Record<string, string> = {
   youtube: "YouTube",
@@ -21,7 +33,7 @@ const POSTING_PLATFORM_LABELS: Record<string, string> = {
   linkedin: "LinkedIn",
 }
 
-function postingPlatformLabel(platform?: string | null): string | null {
+export function postingPlatformLabel(platform?: string | null): string | null {
   if (!platform) return null
   return POSTING_PLATFORM_LABELS[platform.toLowerCase()] ?? null
 }
@@ -391,9 +403,8 @@ export async function disconnectOnAuthError(
   platform: SocialPlatform,
   errorMessage: string,
   workspaceId?: string,
+  isAuthError = matchesAuthPattern(platform, errorMessage),
 ): Promise<void> {
-  const isAuthError = matchesAuthPattern(platform, errorMessage)
-
   if (isAuthError) {
     let query = serviceClient
       .from("social_connections")
@@ -404,6 +415,32 @@ export async function disconnectOnAuthError(
       : query.eq("publisher_id", userId).is("client_workspace_id", null)
     await query
   }
+}
+
+/**
+ * Text a program wrote, never a sentence. Kept narrow on purpose: a platform's own message (help sites, "< 90
+ * seconds", link names) must reach the person unchanged. When unsure, leave it out of this list.
+ */
+const RAW_OUTPUT = [
+  // JSON, XML and HTML
+  /\{\s*["}]/,
+  /<(?:!doctype|\?xml|html|head|body)\b|<\/[a-z][a-z0-9]*>/i,
+  // Our own storage and the servers we call, and any link that carries a secret
+  /\b[a-z0-9-]+\.supabase\.(?:co|in)\b|storage\/v1\/|oauth_tokens\//i,
+  /\bapi\.[a-z0-9-]+\.(?:com|co|dev|io)\b/i,
+  /[?&](?:token|signature|x-amz-[a-z-]+)=/i,
+  // Network and JavaScript errors
+  /\b(?:ENOTFOUND|EAI_AGAIN|ECONN[A-Z]+|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|EPIPE|EPROTO|UND_ERR_\w+)\b/,
+  /^(?:TypeError: )?(?:fetch failed|terminated|socket hang up)\.?$/i,
+  /Cannot read propert(?:y|ies) of (?:undefined|null)/,
+  /Unexpected end of JSON input|Unexpected token [\s\S]*JSON|^"[\s\S]*" is not valid JSON/,
+]
+
+/** What a person is told when a post fails. Raw output becomes the generic sentence (ENG-2389). */
+function postFailureForPerson(error: unknown, rawError: string): string {
+  if (error instanceof SocialConnectionError) return error.userMessage
+  const plain = sanitizeErrorForUser(rawError)
+  return RAW_OUTPUT.some((pattern) => pattern.test(plain)) ? GENERIC_POST_ERROR : plain
 }
 
 /**
@@ -438,13 +475,14 @@ export async function handlePostFailure(
   // Log raw error server-side for debugging
   console.error(`[${opts.logPrefix ?? opts.platform}] Post failed:`, rawError)
 
-  // Store sanitized message in DB and notifications
-  await markPostFailed(serviceClient, opts.contentOutputId, opts.platform, rawError)
+  // The row and the bell hold the plain sentence, never the raw error
+  const forPerson = postFailureForPerson(opts.error, rawError)
+  await markPostFailed(serviceClient, opts.contentOutputId, opts.platform, forPerson)
 
   await notifyPublisher(serviceClient, {
     publisherId: opts.userId,
     title: opts.notificationTitle,
-    message: `${opts.notificationMessage} ${sanitizeErrorForUser(rawError)}`,
+    message: `${opts.notificationMessage} ${forPerson}`,
   })
 
   if (!opts.skipDisconnect) {
@@ -454,6 +492,7 @@ export async function handlePostFailure(
       opts.platform,
       rawError,
       opts.workspaceId,
+      opts.error instanceof SocialConnectionError ? opts.error.signsOut : undefined,
     )
   }
 }
