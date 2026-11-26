@@ -163,7 +163,7 @@ describe('the question', () => {
 
   it('leaves the Reel question word for word', () => {
     expect(REEL_REVIEW_SYSTEM).not.toContain('"proof"')
-    expect(REEL_REVIEW_PROMPT_HASH).toBe('af776d25c5e0')
+    expect(REEL_REVIEW_PROMPT_HASH).toBe('4aa1917a550c')
   })
 })
 

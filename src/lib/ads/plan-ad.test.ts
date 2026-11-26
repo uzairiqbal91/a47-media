@@ -3,7 +3,7 @@ import { AD_AUDIENCES, AD_CATEGORIES, AD_DURATION_MAX, AD_FORMAT_ALIASES, AD_FOR
 import { AD_STYLES, findAdStyle } from '@/lib/ads/ad-styles'
 import { AD_NEVER_PROMPT } from '@/lib/ads/ad-never-list'
 import { AD_GOALS, AD_HOOK_PATTERN_IDS, AD_HOOK_PATTERNS, findAdHookPattern } from '@/lib/ads/ad-hooks'
-import { AD_CAPTION_LOOK_RULE, AD_IMAGE_CAPTIONS_NOT_ADDED, AD_CAPTION_PLACEMENT_LOWER, AD_CAPTION_PLACEMENT_UPPER, AD_CAPTION_SAFE_AREA, AD_CLAIM_RULE, AD_MUSIC_ORIGINAL, AD_PROMPT_CONTINUOUS_SPEECH, AD_SOUND_SPOKEN_OPENING, AD_SOUND_WORDLESS_OPENING, adSoundLine, listAdLibrary, planAd, productReferenceName, speechWordFloor, spokenWordCount } from '@/lib/ads/plan-ad'
+import { AD_SOFT_PRODUCT_RULE, AD_CAPTION_LOOK_RULE, AD_IMAGE_CAPTIONS_NOT_ADDED, AD_CAPTION_PLACEMENT_LOWER, AD_CAPTION_PLACEMENT_UPPER, AD_CAPTION_SAFE_AREA, AD_CLAIM_RULE, AD_MUSIC_ORIGINAL, AD_PROMPT_CONTINUOUS_SPEECH, AD_SOUND_SPOKEN_OPENING, AD_SOUND_WORDLESS_OPENING, adSoundLine, listAdLibrary, planAd, productReferenceName, speechWordFloor, spokenWordCount } from '@/lib/ads/plan-ad'
 
 /** The plan's own notes, without the plan check's (ENG-2015 part 4; `plan-check.test.ts` covers those). */
 // The plan check's report, and the image plan's fixed "captions are not added" note (ENG-2070), are on every plan.
@@ -817,5 +817,24 @@ describe('planAd', () => {
         }
       }
     }
+  })
+})
+
+describe('ENG-2360 soft products spread', () => {
+  const promptFor = (brief: Parameters<typeof planAd>[0]) => {
+    const result = planAd(brief)
+    if (!result.ok) throw new Error(result.error)
+    return result.plan.prompt
+  }
+
+  it('tells the video a lip jelly, a balm or any skincare product spreads on contact', () => {
+    expect(promptFor({ template: 'texture', product: 'Lucky Lip Jelly in Bonbon', goal: 'sales' })).toContain(AD_SOFT_PRODUCT_RULE)
+    expect(promptFor({ template: 'reaction', product: 'Night repair balm', goal: 'sales', productImage: true })).toContain(AD_SOFT_PRODUCT_RULE)
+    expect(promptFor({ template: 'texture', product: 'Dew drops', category: 'skincare-beauty', goal: 'sales' })).toContain(AD_SOFT_PRODUCT_RULE)
+  })
+
+  it('says nothing of the kind for shoes, or for a product sold with no pack', () => {
+    expect(promptFor({ template: 'reveal', product: 'Trail runner shoe', goal: 'sales' })).not.toContain(AD_SOFT_PRODUCT_RULE)
+    expect(promptFor({ template: 'texture', product: 'Sourdough loaf with butter crust', goal: 'sales', packaging: 'none' })).not.toContain(AD_SOFT_PRODUCT_RULE)
   })
 })

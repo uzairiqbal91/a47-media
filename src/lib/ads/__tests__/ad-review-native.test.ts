@@ -124,6 +124,7 @@ describe('feels native question', () => {
   it('pins the new fingerprint, and leaves versions 10, 9 and 8 word for word', () => {
     // Re-pinned after ENG-2263 rewrote the visual rule on staging; the feels-native wording is unchanged.
     // ENG-2379 added proof after it: version 11's question is today's without the proof wording.
+    // ENG-2360 rewrote the visual rule again (soft products), so version 11 and the current hash both move.
     expect(fingerprint(adQuestionV11())).toBe(AD_QUESTION_V11_HASH)
     expect(AD_REVIEW_PROMPT_HASH).not.toBe(AD_QUESTION_V11_HASH)
     expect(fingerprint(adQuestionV10())).toBe(AD_QUESTION_V10_HASH)
@@ -133,7 +134,7 @@ describe('feels native question', () => {
 
   it('leaves the Reel question word for word', () => {
     expect(REEL_REVIEW_SYSTEM).not.toContain('"native"')
-    expect(REEL_REVIEW_PROMPT_HASH).toBe('af776d25c5e0')
+    expect(REEL_REVIEW_PROMPT_HASH).toBe('4aa1917a550c')
   })
 })
 

@@ -220,8 +220,8 @@ describe('reviewReelVideo (ENG-2037)', () => {
 describe('ad mode is unchanged (ENG-2037)', () => {
   it('keeps the ad question word for word', () => {
     // Staging's ad question, once product match is taken out (ENG-2260). ENG-2263 changed only its visual rule.
-    expect(fingerprint(adQuestionV8())).toBe('6b2a68901f8a')
-    expect(AD_REVIEW_PROMPT_HASH).not.toBe('6b2a68901f8a')
+    expect(fingerprint(adQuestionV8())).toBe('55208651f003')
+    expect(AD_REVIEW_PROMPT_HASH).not.toBe('55208651f003')
     expect(AD_REVIEW_SYSTEM).not.toContain('promise:')
     expect(AD_REVIEW_SYSTEM.startsWith('You review short vertical video ads before a person sees them.')).toBe(true)
   })

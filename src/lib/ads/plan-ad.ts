@@ -243,6 +243,19 @@ export function adSoundLineIn(prompt: string): string | null {
 export const AD_PRODUCT_LABEL_RULE =
   'Keep the product label and packaging text exactly as in the reference image.'
 
+/**
+ * ENG-2360: what comes out of a soft product's pack spreads. Without it the video model kept a lip
+ * jelly a firm ball pressed on the lips. Said for a skincare or beauty brief, or a product named as soft.
+ */
+export const AD_SOFT_PRODUCT_RULE =
+  'What is squeezed, pumped or scooped out of the pack is soft: it spreads, smears and thins on contact with skin, lips or a surface, and never stays a firm ball or solid lump.'
+const SOFT_PRODUCT = /\b(balm|jelly|gel|gloss|cream|creme|serum|lotion|butter|ointment|moisturi[sz]er|salve|paste)\b/i
+
+export function isSoftProduct(brief: Pick<AdBrief, 'product' | 'category' | 'packaging'>): boolean {
+  if (brief.packaging === 'none') return false
+  return brief.category === 'skincare-beauty' || SOFT_PRODUCT.test(brief.product)
+}
+
 /** ENG-2283: the product rule for a product with no pack. Used instead of `AD_PRODUCT_LABEL_RULE`. */
 export const AD_PRODUCT_NO_PACK_RULE = 'Keep its exact shape, surface and colour as in the reference image.'
 
@@ -1165,6 +1178,7 @@ function castLines(template: AdTemplate, person: string, brief: AdBrief, animal?
       : 'Show the front of the pack, large in frame, with no extra writing.'
     lines.push(`@Image ${images.product} (${name}) supplies the product. ${AD_PRODUCT_LABEL_RULE} ${framing} Keep its exact packaging, colours and proportions.`)
   }
+  if (isSoftProduct(brief)) lines.push(AD_SOFT_PRODUCT_RULE)
   return lines
 }
 

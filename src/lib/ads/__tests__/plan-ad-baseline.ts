@@ -30,6 +30,9 @@
  * ENG-2381: "you use it once" and the stage directions ("Hold it up beside your face") left the talking
  * filler, an empty "Three: {offer}." is no longer said, and numbered lines count again from "One:". Only the
  * five talking templates (talking head, reaction, presenter, versus, problem) moved; every other hash is unchanged.
+ * ENG-2360: a soft product (here Glow Serum) gets `AD_SOFT_PRODUCT_RULE`, and the never list bans a changing pack
+ * instead of "a melting, warping or shape-shifting product". Every video hash moves. Regenerated with
+ * `planAdBaselineDigests()` on staging 53065948b plus this change.
  */
 import { createHash } from 'node:crypto'
 import { AD_TEMPLATES } from '@/lib/ads/ad-templates'
