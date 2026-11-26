@@ -309,7 +309,11 @@ export interface ResolvedSourceImage {
   imageUrl: string
   sourceUrl: string
   sourceName?: string
-  /** Publisher host. Set by visual-search discovery so provenance survives into the audit record. */
+  /**
+   * Publisher host. Set by visual-search discovery so provenance survives into the audit record.
+   * ENG-2401 — a cited article's photo carries its publisher or site here (`citedSourceOutlet`): the
+   * caption credits it, never `sourceName`, which falls back to the article's headline.
+   */
   outlet?: string
   /** ENG-891 — the page's own words about the photo (alt text, title, description); see `parsePageText`. */
   pageText?: string
@@ -317,6 +321,36 @@ export interface ResolvedSourceImage {
   kept?: true
   /** ENG-2385 — and it is a portrait on an event slide (`named_person_portrait`): still held for a person's check. */
   keptPortrait?: true
+  /** ENG-2402 — and its page named the person only by a short form of their name: still held for a person's check. */
+  keptShortName?: true
+}
+
+/**
+ * ENG-2401 — who a photo from a cited article is credited to: the source's publisher name, else its
+ * site ("gulfnews.com"), never the article's headline (staging 5dd61d9c: a studio portrait of Kanye
+ * West was credited "Photo: Kanye West's January 2 Abu Dhabi Concert: …").
+ */
+export function citedSourceOutlet(source: Pick<Source, 'url' | 'source_name' | 'title'>): string | undefined {
+  const name = (source.source_name ?? '').replace(/\s+/g, ' ').trim()
+  if (name && !copiesHeadline(name, source.title ?? '')) return name
+  try {
+    return new URL(source.url).hostname.replace(/^www\./i, '') || undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * ENG-2401 — a publisher name that is the headline again: the same words, the headline with the
+ * outlet tacked on ("<headline> - Gulf News"), or the headline cut short ("Kanye West's January 2…").
+ * A source's name can be model-written (`src/workflows/agent-turn.ts`), so a near copy is no name.
+ */
+function copiesHeadline(name: string, title: string): boolean {
+  const key = (value: string) => value.replace(/\s+/g, ' ').trim().replace(/\s*(?:…|\.{3})$/, '').trim().toLocaleLowerCase()
+  const named = key(name)
+  const headline = key(title)
+  if (!named || !headline) return false
+  return named.startsWith(headline) || named.endsWith(headline) || headline.startsWith(named)
 }
 
 /**
@@ -351,6 +385,7 @@ export async function resolveSourceImageUrls(
         imageUrl: photo.imageUrl,
         sourceUrl: source.url,
         sourceName: source.source_name || source.title,
+        outlet: citedSourceOutlet(source),
         ...(photo.pageText ? { pageText: photo.pageText } : {}),
       }
     }),
@@ -366,7 +401,7 @@ export async function resolveSourceImageUrls(
       return true
     })
     .slice(0, limit)
-    .map(({ imageUrl, sourceUrl, sourceName, pageText }) => ({ imageUrl, sourceUrl, sourceName, ...(pageText ? { pageText } : {}) }))
+    .map(({ imageUrl, sourceUrl, sourceName, outlet, pageText }) => ({ imageUrl, sourceUrl, sourceName, ...(outlet ? { outlet } : {}), ...(pageText ? { pageText } : {}) }))
 }
 
 /** One source page's usable photo (and its page text), or null — the exact check `resolveSourceImageUrls` makes. */

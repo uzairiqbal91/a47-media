@@ -105,6 +105,10 @@ const nextConfig = {
     // Staged by scripts/stage-showcase-ffmpeg.mjs before `next build`. Listed so a future import
     // stays external. The logo route does not import it; the include below copies only the binary.
     'showcase-ffmpeg',
+    // ENG-1117 — HEIC photos are decoded by libheif compiled to WebAssembly (an 8 MB bundle).
+    // Kept external so the bundler does not inline or rewrite it.
+    'heic-decode',
+    'libheif-js',
   ],
   /**
    * ENG-535 — the ffmpeg binary, for every API route that might shell out to it.

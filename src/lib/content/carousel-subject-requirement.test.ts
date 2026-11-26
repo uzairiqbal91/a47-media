@@ -16,6 +16,10 @@ import {
   pageAndReadingName,
   readsAsPerson,
   sourceIsAnotherOccasion,
+  sourceNamesAnotherOccasion,
+  occasionInSource,
+  isOccasionSlide,
+  PHOTO_FROM_ANOTHER_OCCASION,
   wordsLikenessNames,
   PHOTO_CONTRADICTS_SLIDE,
   PHOTO_SHOWS_WRONG_PLACE,
@@ -1343,6 +1347,136 @@ describe('ENG-2385 — titles and long Gulf names stay one person', () => {
   })
 })
 
+describe('ENG-2403 — a photo of the person at another occasion, on any slide about one event', () => {
+  // Staging piece 5dd61d9c, painted render 58501de1 (26 Nov), as stored in its render_metadata: the deck's words, slide 2's
+  // subject requirement, and the photo placed on it (Kanye West at the 2009 Tribeca Film Festival, Wikimedia Commons).
+  const deck = [
+    'Kanye West Abu Dhabi concert confirmed',
+    'Kanye West, also known as Ye, is planning a stadium concert in January 2027. The National reports that the show is part of the Ye Live Tour.',
+    'The date is January 2, 2027',
+    'The National reports that the concert is set to be West\'s first show of the year, opening his 2027 live schedule.',
+  ].join(' . ')
+  const places = ['Abu Dhabi', 'Zayed Sports City Stadium']
+  const dateSlide: CarouselSubjectRequirement = {
+    position: 2, kind: 'specific_event', eventLabel: 'concert', requiresExactEvent: true, reasonCodes: ['requires_exact_event_photo'],
+    personEntities: [], identityEntities: [], protectedEntities: [], storyEntities: ['Kanye West', 'Abu Dhabi', 'Zayed Sports City Stadium'],
+  }
+  const tribeca = [
+    'David Shankbone / Wikimedia Commons, Public domain',
+    '/wiki/File:Kanye_West_at_the_2009_Tribeca_Film_Festival_(cropped).jpg',
+    '/wikipedia/commons/1/10/Kanye_West_at_the_2009_Tribeca_Film_Festival_(cropped).jpg',
+  ].join(' . ')
+  const kanye = { entities: ['Kanye West'], subjects: ['man'], depictsIdentifiablePeople: true, prominentPeople: 1 }
+  const gate = (over: { analysis?: typeof kanye; otherOccasion?: boolean; source?: { anotherOccasion: boolean; strong: boolean }; requirement?: CarouselSubjectRequirement; sameEvent?: boolean; occasionSlide?: boolean }) => evaluateCarouselSubjectGate({
+    requirement: over.requirement ?? dateSlide,
+    candidateId: 'visual-search-image-more-6',
+    analysis: over.analysis ?? kanye,
+    score: { entityMatch: 1, sameEvent: over.sameEvent ?? false, ...(over.otherOccasion ? { otherOccasion: true } : {}) },
+    ...(over.occasionSlide === false ? {} : { occasionSlide: true }),
+    ...(over.source ? { occasionSource: over.source } : {}),
+  })
+  const other = { anotherOccasion: true, strong: false }
+  const strong = { anotherOccasion: true, strong: true }
+  const clear = { anotherOccasion: false, strong: false }
+
+  it.each([
+    [tribeca, true],
+    // The other addresses the desk found for the concert (stored in the same render): none names another occasion.
+    ['Kanye West’s January 2 Abu Dhabi Concert . /arts-culture/music-stage/2026/11/23/exclusive-kanye-west-to-perform-in-abu-dhabi-on-january-2-with-spectacular-360-degree-show/', false],
+    ['yallaabudhabi.ae . /things-to-do/kanye-west-abu-dhabi-concert/', false],
+    ['/about/kanye-west/', false],
+    ['/photos/43671131358@N01/195028778', false],
+    // The review of PR 2815: a page of this very event, in other event words.
+    ['Kanye West Abu Dhabi concert: ticket sales launch Friday', false],
+    ['Final tickets for Kanye West Abu Dhabi show', false],
+    ['Kanye West in Abu Dhabi — Visit Abu Dhabi', false],
+    ['Kanye West concert in Abu Dhabi: fans race to buy tickets', false],
+    ['Kanye West performs live', false],
+    // Camera file numbers, sizes and copyright years are no dates.
+    ['IMG_2019_0423.jpg', false], ['DSC_1987.JPG', false], ['IMG_2012.jpg', false], ['Photo © 2018 Getty Images', false], ['/images/1920x1080/kanye-2000px.jpg', false],
+    ['كانيه ويست في أبوظبي 1446', false],
+    // Another, named or dated occasion.
+    ['Kanye West at the Met Gala', true], ['Kanye West at the 2015 Grammys', true], ['Kanye West performing on the Yeezus Tour', true],
+    ['Kanye West en concert au festival de Cannes 2009', true], ['Kanye West (2023).jpg', true], ['/photos/12345/2008-11-01-kanye.jpg', true],
+    ['Kanye West, Coachella Festival 2025', true],
+    // One year back is let be; so is a named event the deck names, or one on a page that gives the deck's place.
+    ['Kanye West on tour, 2025', false], ['Kanye West at the Ye Live Tour', false], ['Kanye West at the Zayed Sports City Stadium Concert . Abu Dhabi', false],
+  ])('"%s" names another occasion: %s', (source, expected) => {
+    expect(sourceNamesAnotherOccasion(source, deck, 2026, places)).toBe(expected)
+  })
+
+  it.each([
+    // The review's visit deck: the event's own pages in other event words.
+    ['Anwar, Xi witness signing of 14 MoUs at Great Hall ceremony — Malay Mail', false],
+    ['Anwar meets Xi: leaders hold bilateral meeting in Beijing', false],
+    ['Anwar and Xi at a press conference in Beijing', false],
+    ['Anwar Ibrahim at the 2019 Boao Forum', true],
+  ])('on a visit deck, "%s" names another occasion: %s', (source, expected) => {
+    const visit = 'Anwar in Beijing . Prime Minister Anwar Ibrahim began a three-day visit to China on Tuesday. . Xi welcomes Anwar . The two leaders held talks at the Great Hall of the People.'
+    expect(sourceNamesAnotherOccasion(source, visit, 2026, ['Beijing', 'China', 'Great Hall of the People'])).toBe(expected)
+  })
+
+  it('a festival deck: last year\'s edition is let be, one two or more years back is another occasion, and a stock tag is no named event', () => {
+    const fest = 'Sziget Festival returns . The annual festival opens in Budapest this August with 1,000 acts.'
+    expect(occasionInSource('Sziget Festival 2025 main stage', fest, 2026)).toEqual(clear)
+    expect(occasionInSource('Sziget Festival 2019 crowd . /news/2019/08/sziget-crowd.jpg', fest, 2026)).toEqual(strong)
+    expect(sourceNamesAnotherOccasion('crowd at a music festival', fest, 2026)).toBe(false)
+    expect(sourceNamesAnotherOccasion('crowd at a music festival . Pexels', deck, 2026, places)).toBe(false)
+  })
+
+  it('an old year with a named event is the strong signal; either alone is not', () => {
+    expect(occasionInSource(tribeca, deck, 2026, places)).toEqual(strong)
+    expect(occasionInSource('Kanye West (2019)', deck, 2026, places)).toEqual(other)
+    expect(occasionInSource('Kanye West at the Met Gala', deck, 2026, places)).toEqual(other)
+  })
+
+  it.each([
+    ['The date is January 2, 2027. The National reports that the concert is set to be West\'s first show of the year.', true],
+    ['Kanye West plays his Abu Dhabi show in January', true],
+    ['The gig sold out in an hour', true], ['She walked the red carpet at the premiere', true], ['The Grammys are on Sunday', true],
+    ['Argentina won the World Cup', true], ['He made a state visit to China', true], ['The tour opens in May', true],
+    ['The ruling party won a majority', false], ['It is her final album', false], ['The clinical trial ended early', false],
+    ['The product launch is in May', false], ['Match the look with a scarf', false], ['The data shows growth', false],
+    ['The figures will show a rise', false], ['A way to show support', false], ['The first show of the year', true],
+  ])('"%s" is a slide about one event: %s', (text, expected) => {
+    expect(isOccasionSlide(text)).toBe(expected)
+  })
+
+  it('refuses the Tribeca photo on the date slide, by its source or by the matcher\'s eye, as no photo policy can overrule', () => {
+    expect(gate({ source: other })).toMatchObject({ passed: false, reasonCodes: [PHOTO_FROM_ANOTHER_OCCASION] })
+    expect(gate({ source: clear, otherOccasion: true })).toMatchObject({ passed: false, reasonCodes: [PHOTO_FROM_ANOTHER_OCCASION] })
+  })
+
+  it('an old year and a named event in its source outweigh the matcher\'s "same event"; a weaker signal does not', () => {
+    expect(gate({ sameEvent: true, source: strong }).reasonCodes).toEqual([PHOTO_FROM_ANOTHER_OCCASION])
+    expect(gate({ sameEvent: true, source: other, otherOccasion: true }).reasonCodes).not.toContain(PHOTO_FROM_ANOTHER_OCCASION)
+  })
+
+  it('leaves alone what it cannot tell is another occasion, a frame of no one, and a slide that is not about one event', () => {
+    expect(gate({ source: clear }).reasonCodes).toEqual(['exact_event_not_confirmed'])
+    expect(gate({}).reasonCodes).toEqual(['exact_event_not_confirmed'])
+    const stadium = { entities: [], subjects: ['stadium'], depictsIdentifiablePeople: false, prominentPeople: 0 }
+    expect(gate({ analysis: stadium, source: strong, otherOccasion: true }).reasonCodes).toEqual(['exact_event_not_confirmed'])
+    expect(gate({ occasionSlide: false, source: strong, otherOccasion: true }).reasonCodes).toEqual(['exact_event_not_confirmed'])
+  })
+
+  it('a slide about "his Abu Dhabi show" is checked though it holds no exact-event word', () => {
+    const show: CarouselSubjectRequirement = { ...dateSlide, kind: 'named_person', eventLabel: undefined, requiresExactEvent: false, identityEntities: ['Kanye West'], protectedEntities: ['Kanye West'] }
+    expect(gate({ requirement: show, source: other }).reasonCodes).toEqual([PHOTO_FROM_ANOTHER_OCCASION])
+    expect(gate({ requirement: show, source: clear }).passed).toBe(true)
+  })
+
+  it('a named-person slide about the event refuses it too, and a plain portrait of them is judged as before', () => {
+    const cover: CarouselSubjectRequirement = { ...dateSlide, position: 1, kind: 'named_person', eventLabel: 'tour', personEntities: ['Kanye West'], identityEntities: ['Kanye West'], protectedEntities: ['Kanye West', 'Abu Dhabi', 'Zayed Sports City Stadium'] }
+    expect(gate({ requirement: cover, source: other }).reasonCodes).toEqual([PHOTO_FROM_ANOTHER_OCCASION])
+    expect(evaluateCarouselSubjectGate({
+      requirement: cover, candidateId: 'verified-source-image-1', analysis: kanye, occasionSlide: true,
+      score: { entityMatch: 1, sameEvent: false, namedPortrait: true },
+      portraitSource: { text: 'Kanye West’s January 2 Abu Dhabi Concert: Plans for a 360-Degree Stadium Show', anotherOccasion: false },
+    }).reasonCodes).toEqual([NAMED_PERSON_PORTRAIT])
+  })
+})
+
 describe('ENG-2385 — a portrait of the right person when no photo of the event is found', () => {
   // Production 552d6049, 20 Nov: "award" in the words refused every picture of Francis Halzen.
   const requirement = requirementFor({ protectedEntities: ['Francis Halzen'], identityEntities: ['Francis Halzen'], storyEntities: ['Francis Halzen', 'Takaaki Kajita'], requiresExactEvent: true, eventLabel: 'award' })
@@ -1455,5 +1589,151 @@ describe('ENG-2385 — a portrait of the right person when no photo of the event
     const anwar = { ...portrait, requirement: { ...requirement, protectedEntities: ['Anwar Ibrahim'], identityEntities: ['Anwar Ibrahim'] }, analysis: { ...portrait.analysis, entities: ['Anwar Ibrahim'] } }
     expect(evaluateCarouselSubjectGate({ ...anwar, portraitSource: { text, anotherOccasion: false } }).passed).toBe(false)
     expect(evaluateCarouselSubjectGate({ ...anwar, portraitSource: { text: 'Prime Minister Anwar Ibrahim', anotherOccasion: false } }).passed).toBe(true)
+  })
+})
+
+describe('ENG-2402 — a real portrait of Rupa Biswas Sen, read by a shorter form of her name', () => {
+  // Staging piece 5dd61d9c, render 9b0e5f32 (26 Nov), its news row 1795633570: the story calls her "Rupa Biswas Sen"; the
+  // matcher read every portrait of her as "Rupa Biswas", the name her web pages use (indulgexpress's address below was
+  // placed on slide 3), so the word-for-word rule refused all five and slide 2 got a held AI likeness. The render keeps
+  // no slide words: slide 2's are written from the stored story, with the occasion ("launch") that held it to an event.
+  const rupa = 'Rupa Biswas Sen'
+  const slide = deriveCarouselSubjectRequirements({
+    articleTitle: 'How Rupa Biswas Sen’s *Disco Jazz* Reached GTA 6',
+    articleSummary: 'Rupa Biswas Sen’s “Aaj Shanibar,” from her 1982 album Disco Jazz, features on Worldwide FM, an in-game radio station in Grand Theft Auto VI (GTA 6).',
+    verifiedSources: [{ title: 'A 44-year-old Bengali disco song is taking the internet by storm after landing in GTA VI - The Hindu', excerpt: 'The year was 1981. Kolkata-based singer Rupa Biswas Sen was on a family vacation in Canada when she recorded the album.' }],
+    slides: [{ position: 2, headline: 'Rupa Biswas Sen’s “Aaj Shanibar” plays on Worldwide FM in GTA 6', body: 'The game’s launch brought her 1982 song to millions of players.' }],
+    entityKinds: { [carouselEntityKey(rupa)]: 'person', [carouselEntityKey('Canada')]: 'place', [carouselEntityKey('Worldwide FM')]: 'organization', [carouselEntityKey('GTA 6')]: 'other', [carouselEntityKey('Aaj Shanibar')]: 'other' },
+  })[0]
+  // Its stored address; its title is written from the address (the render keeps no page words).
+  const indulgexpress = 'Rupa Biswas’ Bengali disco classic Aaj Shanibar features in GTA 6 radio soundtrack . indulgexpress.com . /culture/music/2026/Nov/21/rupa-biswas-bengali-disco-classic-aaj-shanibar-features-in-gta-6-radio-soundtrack'
+  const gulfNews = 'Rupa Biswas Sen\'s 44-year-old Bengali disco hit finds global fame in GTA 6 . gulfnews.com . /entertainment/rupa-biswas-sens-44-year-old-bengali-disco-hit-finds-global-fame-in-gta-6-1.500758707'
+  const gate = (read: string[], source: string, named = rupa, storyWords: string[] = [], slideNames: string[] = []) => evaluateCarouselSubjectGate({
+    requirement: { ...slide, protectedEntities: [named, ...slideNames], identityEntities: [named], storyEntities: [...slide.storyEntities, ...storyWords] },
+    candidateId: 'visual-search-image-3',
+    analysis: { entities: read, subjects: ['woman', 'portrait'], depictsIdentifiablePeople: true, prominentPeople: 1 },
+    score: { entityMatch: 1, sameEvent: false, namedPortrait: true },
+    portraitSource: { text: source, anotherOccasion: false },
+  })
+
+  it('the slide names her and an occasion, so a portrait of her may stand there', () => {
+    expect(slide).toMatchObject({ kind: 'named_person', requiresExactEvent: true, identityEntities: [rupa] })
+  })
+
+  it.each([
+    [['Rupa Biswas'], gulfNews], [['Rupa Sen'], gulfNews], [['Rupa Biswas', 'Canada'], gulfNews],
+    [['Rupa Biswas'], 'Rupa Biswas’ Bengali disco classic Aaj Shanibar features in GTA 6 radio soundtrack . indulgexpress.com'],
+  ])('takes her portrait, read as %j, as a portrait and never as the event', (read, source) => {
+    expect(gate(read, source)).toMatchObject({ passed: true, reasonCodes: [NAMED_PERSON_PORTRAIT] })
+  })
+
+  it.each([
+    ['another first name', ['Mita Biswas Sen'], 'Mita Biswas Sen, singer'],
+    ['another first name, on her page', ['Mita Biswas Sen'], gulfNews],
+    ['a surname alone', ['Biswas'], gulfNews],
+    ['her two surnames alone', ['Biswas Sen'], gulfNews],
+    ['her first name alone', ['Rupa'], gulfNews],
+    ['another family name', ['Rupa Das'], 'Rupa Das, Kolkata'],
+    ['another middle name', ['Rupa Ghosh Sen'], 'Rupa Ghosh Sen'],
+    ['a longer name', ['Rupa Biswas Sen Gupta'], gulfNews],
+    ['her short name beside another name', ['Rupa Biswas', 'Asha Bhosle'], gulfNews],
+    ['a source of someone else by that name', ['Rupa Biswas'], 'Mita Biswas Sen at home'],
+    ['a source of her daughter', ['Rupa Biswas'], 'Ria, daughter of Rupa Biswas Sen'],
+    ['a source naming nobody', ['Rupa Biswas'], 'A Bengali disco singer'],
+  ])('still refuses %s', (_, read, source) => {
+    expect(gate(read, source).passed).toBe(false)
+  })
+
+  it('a shorter reading that is another person the story names is that person, not her', () => {
+    const two = { ...slide, storyEntities: [...slide.storyEntities, 'Rupa Biswas'] }
+    expect(evaluateCarouselSubjectGate({
+      requirement: two, candidateId: 'c', analysis: { entities: ['Rupa Biswas'], subjects: [], depictsIdentifiablePeople: true, prominentPeople: 1 },
+      score: { entityMatch: 1, sameEvent: false, namedPortrait: true }, portraitSource: { text: gulfNews, anotherOccasion: false },
+    }).passed).toBe(false)
+  })
+
+  it.each([
+    // An initial, a "Jr" and a "bin" name keep the whole name: those short forms are other people.
+    ['George W Bush', 'George Bush'], ['Donald Trump Jr', 'Donald Trump'], ['Mohammed bin Rashid Al Maktoum', 'Mohammed Al Maktoum'],
+    ['Sultan bin Mohammed Al Qasimi', 'Sultan Al Qasimi'], ['Mohd Najib bin Abdul Razak', 'Najib Razak'], ['Mattar Al Tayer', 'Mattar Al'],
+    // A two-word name has no shorter form.
+    ['Francis Halzen', 'Halzen'], ['Anwar Ibrahim', 'Anwar'],
+  ])('never for %s read as %s', (named, read) => {
+    expect(gate([read], `${named} . ${read}`, named).passed).toBe(false)
+  })
+
+  // The review of PR 2813: a longer, different person in the source; family-first, four-word and initialled names.
+  it.each([
+    ['Rupa Biswas Sen', ['Rupa Biswas'], 'Rupa Biswas Roy, singer'],
+    ['Rupa Biswas Sen', ['Rupa Biswas Sen'], 'Rupa Biswas Roy, singer'],
+    ['Rupa Biswas Sen', ['Rupa Sen'], 'Rupa Sen Gupta portrait'],
+    ['Rupa Biswas Sen', ['Rupa Biswas'], 'Rupa Biswas Bengali Disco Classic'],
+    ['Rupa Biswas Sen', ['Rupa Biswas'], 'rupa-biswas-roy . /culture/rupa-biswas-roy'],
+    ['Donald John Trump', ['Donald Trump'], 'Donald John Trump Jr. portrait'],
+    ['Donald John Trump', ['Donald John Trump'], 'Donald John Trump Jr. portrait'],
+    ['Kim Jong Un', ['Kim Jong Un'], 'Kim Jong Il official portrait'],
+    ['Kim Jong Un', ['Kim Jong'], 'Kim Jong Un official portrait'],
+    ['Lee Hsien Loong', ['Lee Hsien Loong'], 'Lee Hsien Yang portrait'],
+    ['Lee Hsien Loong', ['Lee Hsien'], 'Lee Hsien Loong portrait'],
+    ['Nguyen Phu Trong', ['Nguyen Phu'], 'Nguyen Phu Trong'],
+    ['George Herbert Walker Bush', ['George Walker Bush'], 'George Walker Bush portrait'],
+    ['George W Bush', ['George W'], 'George W. Romney portrait'],
+    ['George H W Bush', ['George H W'], 'George H W Bush'],
+    ['Ludwig van Beethoven', ['Ludwig Beethoven'], 'Ludwig Beethoven portrait'],
+    ['Juan de la Cruz', ['Juan Cruz'], 'Juan Cruz'],
+    ['Jose Luis Rodriguez Zapatero', ['Jose Luis Rodriguez'], 'Jose Luis Rodriguez singer'],
+  ])('refuses %s read as %j from "%s"', (named, read, source) => {
+    expect(gate(read, source, named).passed).toBe(false)
+  })
+
+  it.each([
+    ['Rupa Biswas, singer, at home'], ['Singer Rupa Biswas performs in Kolkata'], ['Rupa Biswas Singer'], ['Rupa Biswas'],
+  ])('takes "%s" for her: the short form, and no further name after it', (source) => {
+    expect(gate(['Rupa Biswas'], source).passed).toBe(true)
+  })
+
+  it.each([['Rupa Biswas Roy'], ['Rupa Biswas'], ['Rupa Sen']])('two people in the story share a short form: with "%s" named too, "Rupa Biswas" or "Rupa Sen" is not her', (other) => {
+    const two = { ...slide, storyEntities: [...slide.storyEntities, other], entityKinds: { ...slide.entityKinds, [carouselEntityKey(other)]: 'person' as const } }
+    const read = other === 'Rupa Sen' ? 'Rupa Sen' : 'Rupa Biswas'
+    expect(evaluateCarouselSubjectGate({
+      requirement: two, candidateId: 'c', analysis: { entities: [read], subjects: [], depictsIdentifiablePeople: true, prominentPeople: 1 },
+      score: { entityMatch: 1, sameEvent: false, namedPortrait: true }, portraitSource: { text: gulfNews, anotherOccasion: false },
+    }).passed).toBe(false)
+  })
+
+  it('a story name that holds her whole name is her, never another person', () => {
+    const own = { ...slide, storyEntities: [...slide.storyEntities, 'Rupa Biswas Sen’s Disco Jazz'] }
+    expect(evaluateCarouselSubjectGate({
+      requirement: own, candidateId: 'c', analysis: { entities: ['Rupa Biswas'], subjects: [], depictsIdentifiablePeople: true, prominentPeople: 1 },
+      score: { entityMatch: 1, sameEvent: false, namedPortrait: true }, portraitSource: { text: gulfNews, anotherOccasion: false },
+    }).passed).toBe(true)
+  })
+
+  it('the review of PR 2817: an address that runs the short form on into an unknown word refuses it, unless the slide\'s own names use that word', () => {
+    // indulgexpress's stored address: "rupa-biswas-bengali-…": "bengali" could be a family name, for all an address says.
+    expect(gate(['Rupa Biswas'], indulgexpress).passed).toBe(false)
+    // A word of the slide's own names may follow; one the story uses elsewhere may not.
+    expect(gate(['Rupa Biswas'], indulgexpress, rupa, ['Bengali']).passed).toBe(false)
+    expect(gate(['Rupa Biswas'], indulgexpress, rupa, [], ['Bengali Disco']).passed).toBe(true)
+    expect(gate(['Rupa Biswas'], 'Rupa Biswas speaks . /people/rupa-biswas-roy-profile').passed).toBe(false)
+    expect(gate(['Rupa Biswas'], 'Rupa Biswas speaks . /2026/11/23/how-rupa-biswas-went-from-a-salt-lake-loft').passed).toBe(true)
+    expect(gate(['Rupa Biswas'], 'Rupa Biswas at home; photo rupa biswas roy').passed).toBe(false)
+  })
+
+  it.each([
+    ['Rupa Biswas Sen', 'Rupa Biswas de Souza poses'], ['Maria Elena Garcia', 'Maria Garcia de la Cruz at the summit'], ['Rupa Biswas Sen', 'Rupa Biswas van Dijk'],
+  ])('a joining word after the short form is a longer name: %s on "%s"', (named, source) => {
+    const read = named === rupa ? 'Rupa Biswas' : 'Maria Garcia'
+    expect(gate([read], source, named).passed).toBe(false)
+  })
+
+  it('an ordinary slide matches her as before, and the desk takes a page naming her by the strict short form', () => {
+    const page = 'Rupa Biswas’ Bengali disco classic Aaj Shanibar features in GTA 6 radio soundtrack'
+    expect(readsAsPerson(slide, rupa, ['Rupa Biswas'])).toBe(true)
+    // The desk's right-person check: her page names her "Rupa Biswas" only.
+    expect(pageAndReadingName(slide, rupa, page, ['Rupa Biswas'])).toEqual({ named: true, confirmed: true, shortNameOnly: true })
+    expect(pageAndReadingName(slide, rupa, 'Rupa Biswas Sen at home', ['Rupa Biswas'])).toEqual({ named: true, confirmed: true, shortNameOnly: false })
+    expect(pageAndReadingName(slide, rupa, page, ['Mita Biswas Sen']).confirmed).toBe(false)
+    expect(pageAndReadingName(slide, rupa, 'Mita Biswas Sen sings', ['Rupa Biswas']).named).toBe(false)
   })
 })

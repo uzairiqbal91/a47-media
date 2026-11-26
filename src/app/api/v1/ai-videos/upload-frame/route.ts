@@ -9,6 +9,8 @@ import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
 import { guestCheckResponse } from '@/lib/workspace/access-refusals'
 import { checkGuestGeneration } from '@/lib/workspace/guest-own-account'
+import { HEIC_TOO_BIG_MESSAGE, HEIC_UPLOAD_MAX_BYTES, HEIC_UNREADABLE_MESSAGE, HeicUnreadable, heicToJpeg, isHeicBytes } from '@/lib/media/heic'
+import { looksLikeHeicFile } from '@/lib/media/heic-shared'
 
 const BUCKET = 'ai_videos'
 const MAX_FILE_SIZE = 4 * 1024 * 1024   // FormData arm — Vercel body limit
@@ -100,6 +102,10 @@ export async function POST(request: NextRequest) {
         if (!canCreateSignedImageUpload(user.id)) {
           return NextResponse.json({ error: 'Upload rate limit exceeded (60/hour). Please wait and try again.' }, { status: 429 })
         }
+        if (typeof body.contentType === 'string' && looksLikeHeicFile({ type: body.contentType })) {
+          // Storage never takes HEIC: the client sends a HEIC photo as a form upload, converted here.
+          return NextResponse.json({ error: 'Send a HEIC photo as a file upload so it can be converted to JPEG.' }, { status: 400 })
+        }
         if (typeof body.contentType !== 'string' || !ALLOWED_TYPES.includes(body.contentType)) {
           return NextResponse.json({ error: 'File must be JPEG, PNG, or WebP.' }, { status: 400 })
         }
@@ -164,25 +170,30 @@ export async function POST(request: NextRequest) {
     const file = formData.get('file') as File | null
     if (!file) return NextResponse.json({ error: 'No file provided' }, { status: 400 })
 
-    if (!ALLOWED_TYPES.includes(file.type)) {
-      const isHeic = file.name?.toLowerCase().endsWith('.heic') || file.name?.toLowerCase().endsWith('.heif')
-      const message = isHeic
-        ? 'HEIC files are not supported. On iPhone, go to Settings > Camera > Formats > Most Compatible, or share as JPEG.'
-        : 'File must be JPEG, PNG, or WebP.'
-      return NextResponse.json({ error: message }, { status: 400 })
+    // ENG-1117: a HEIC photo (iPhone's default) is converted to JPEG here and only the JPEG is kept.
+    const heic = looksLikeHeicFile(file)
+    if (!heic && !ALLOWED_TYPES.includes(file.type)) {
+      return NextResponse.json({ error: 'File must be JPEG, PNG, WebP, or HEIC.' }, { status: 400 })
     }
 
-    if (file.size > MAX_FILE_SIZE) {
-      return NextResponse.json({ error: 'File must be under 4 MB' }, { status: 400 })
+    if (file.size > (heic ? HEIC_UPLOAD_MAX_BYTES : MAX_FILE_SIZE)) {
+      return NextResponse.json({ error: heic ? HEIC_TOO_BIG_MESSAGE : 'File must be under 4 MB' }, { status: 400 })
     }
 
-    const arrayBuffer = await file.arrayBuffer()
-    const uint8Array = new Uint8Array(arrayBuffer)
+    let uint8Array = new Uint8Array(await file.arrayBuffer())
+    if (isHeicBytes(uint8Array)) {
+      try {
+        uint8Array = new Uint8Array((await heicToJpeg(uint8Array)).bytes)
+      } catch (error) {
+        if (error instanceof HeicUnreadable) return NextResponse.json({ error: error.message }, { status: 400 })
+        throw error
+      }
+    }
 
     // Validate actual file content matches claimed type (prevents stored XSS via MIME spoofing)
     const detectedType = detectImageType(uint8Array)
     if (!detectedType) {
-      return NextResponse.json({ error: 'File content does not match a supported image format' }, { status: 400 })
+      return NextResponse.json({ error: heic ? HEIC_UNREADABLE_MESSAGE : 'File content does not match a supported image format' }, { status: 400 })
     }
 
     const serviceClient = await createServiceClient()

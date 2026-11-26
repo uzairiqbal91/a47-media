@@ -35,8 +35,11 @@ async function place(options: {
   budgetMs?: number
   share?: number
   ocr?: null
+  /** Where the stamp starts (default `CHOSEN`, its own corner). */
+  chosen?: StampedLogoBox
 }) {
-  let mark = at(CHOSEN, options.share).mark
+  const start = options.chosen ?? CHOSEN
+  let mark = at(start, options.share).mark
   const reads: Place[] = []
   const recognize = vi.fn(async (image: Buffer) => {
     const { width = 0, height = 0 } = await sharp(image).metadata()
@@ -48,7 +51,7 @@ async function place(options: {
     return answer === 'made' ? recognition([{ text: 'made', bbox: { x0: 0, y0: 0, x1: width, y1: height } }]) : answer
   })
   const result = await placeLogoOffWords({
-    png: await png(), chosen: at(CHOSEN, options.share), places: stampedLogoPlaces(CHOSEN),
+    png: await png(), chosen: at(start, options.share), places: stampedLogoPlaces(start),
     overlayAt: async (stamped) => { const placed = at(stamped, options.share); mark = placed.mark; return placed },
     copyLines: options.copyLines ?? COPY, words: options.words ?? READ,
     ocr: options.ocr === null ? null : { recognize } as unknown as CarouselOcrWorker, budgetMs: options.budgetMs ?? 10_000,
@@ -170,6 +173,36 @@ describe('ENG-2376 — a place for the logo off the slide\'s words', () => {
       const sure = await place({ read: (where) => where === 'top-left' ? 'made' : 'nothing', words: [...block, word(text, 100, 1000, 300, 1040)] })
       expect(sure.at, text).toBe('top-right')
     }
+  })
+
+  it('a place the stamp was already moved to is not kept in the copy\'s block while some of the copy is read nowhere', async () => {
+    // prod 1a264bde (Vale & Loom, 26 Nov) slide 3: ENG-847 moved the stamp to the top middle, onto "Reshape the" that no read found.
+    const moved = stampedLogoPlaces(CHOSEN)[1]
+    expect(moved).toMatchObject({ alignX: 'center', alignY: 'top', movedOffText: true })
+    const block = [...READ, word('Laces', 800, 60, 1000, 100)]
+    const result = await place({ chosen: moved, read: () => 'nothing', words: block })
+    expect(places(result)).toEqual(['top-center unsure', 'top-left unsure', 'bottom-center no_words_read'])
+    expect(result).toMatchObject({ at: 'bottom-center', overWords: false, record: { status: 'moved' } })
+    // Its own corner, the one the painter kept clear, is trusted as before.
+    expect(await place({ chosen: { ...moved, movedOffText: false }, read: () => 'nothing', words: block }))
+      .toMatchObject({ at: 'top-center', overWords: false, record: { status: 'no_words_read' } })
+    // Every copy word read somewhere: the moved place is kept.
+    expect(await place({ chosen: moved, read: () => 'nothing', words: [...block, word('made', 100, 900, 300, 940)] }))
+      .toMatchObject({ at: 'top-center', overWords: false, record: { status: 'no_words_read' } })
+    // Nowhere clear: it stays, and with no word read under it the slide is not held on a guess.
+    const nowhere = await place({ chosen: moved, read: (where) => where.startsWith('bottom') ? 'made' : 'nothing', words: block })
+    expect(nowhere).toMatchObject({ at: 'top-center', overWords: false, record: { status: 'not_checked' } })
+    expect(nowhere.record.places).toHaveLength(6)
+    // A place that could not be read is never moved to.
+    const failed = await place({ chosen: moved, read: (where) => where === 'bottom-center' ? 'fails' : where.startsWith('bottom') ? 'made' : 'nothing', words: block })
+    expect(failed).toMatchObject({ at: 'top-center', overWords: false, record: { status: 'not_checked' } })
+    // A moved place outside the copy's block is kept: the block here is only the middle of the slide.
+    expect(await place({ chosen: moved, read: () => 'nothing' }))
+      .toMatchObject({ at: 'top-center', overWords: false, record: { status: 'no_words_read' } })
+    // Words read under a moved place still hold the slide when nowhere else is clear.
+    const under = word('Laces', 470, 60, 610, 120)
+    expect(await place({ chosen: moved, read: () => 'made', words: [...READ, under] }))
+      .toMatchObject({ at: 'top-center', overWords: true, record: { status: 'held' } })
   })
 
   it('copyTokensUnread counts each time the copy says a word, and leaves short words out', () => {

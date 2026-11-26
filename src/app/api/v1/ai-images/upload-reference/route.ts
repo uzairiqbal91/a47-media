@@ -11,6 +11,8 @@ import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 import { ownedStoragePath } from '@/lib/storage/owned-storage-path'
 import { guestCheckResponse } from '@/lib/workspace/access-refusals'
 import { checkGuestGeneration } from '@/lib/workspace/guest-own-account'
+import { HEIC_TOO_BIG_MESSAGE, HEIC_UPLOAD_MAX_BYTES, HeicUnreadable, heicToJpeg } from '@/lib/media/heic'
+import { looksLikeHeicFile } from '@/lib/media/heic-shared'
 
 export async function POST(request: NextRequest) {
   try {
@@ -56,23 +58,35 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'No file provided' }, { status: 400 })
     }
 
-    if (!ACCEPTED_IMAGE_TYPES.includes(file.type)) {
-      return NextResponse.json({ error: 'Only JPEG, PNG, and WebP images are accepted' }, { status: 400 })
+    // ENG-1117: a HEIC photo (iPhone's default) is converted to JPEG and only the JPEG is kept.
+    const heic = looksLikeHeicFile(file)
+    if (!heic && !ACCEPTED_IMAGE_TYPES.includes(file.type)) {
+      return NextResponse.json({ error: 'Only JPEG, PNG, WebP, and HEIC images are accepted' }, { status: 400 })
     }
 
-    if (file.size > MAX_REFERENCE_IMAGE_SIZE) {
-      return NextResponse.json({ error: 'Reference image must be 10MB or smaller' }, { status: 400 })
+    if (file.size > (heic ? HEIC_UPLOAD_MAX_BYTES : MAX_REFERENCE_IMAGE_SIZE)) {
+      return NextResponse.json({ error: heic ? HEIC_TOO_BIG_MESSAGE : 'Reference image must be 10MB or smaller' }, { status: 400 })
     }
 
-    const buffer = await file.arrayBuffer()
-    const ext = file.type.includes('jpeg') ? 'jpg' : file.type.includes('webp') ? 'webp' : 'png'
+    let bytes = new Uint8Array(await file.arrayBuffer())
+    let contentType = file.type
+    if (heic) {
+      try {
+        bytes = new Uint8Array((await heicToJpeg(bytes)).bytes)
+      } catch (error) {
+        if (error instanceof HeicUnreadable) return NextResponse.json({ error: error.message }, { status: 400 })
+        throw error
+      }
+      contentType = 'image/jpeg'
+    }
+    const ext = contentType.includes('jpeg') ? 'jpg' : contentType.includes('webp') ? 'webp' : 'png'
     const storagePath = `${user.id}/ref_${Date.now()}.${ext}`
 
     const serviceClient = await createServiceClient()
     const { error: uploadError } = await serviceClient.storage
       .from(STORAGE_BUCKET)
-      .upload(storagePath, new Uint8Array(buffer), {
-        contentType: file.type,
+      .upload(storagePath, bytes, {
+        contentType,
         upsert: false,
       })
 

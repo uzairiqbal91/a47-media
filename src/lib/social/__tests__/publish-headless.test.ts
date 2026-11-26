@@ -602,6 +602,8 @@ describe('every gate refuses with its own code', () => {
     // ENG-1893 — a still from the piece's own video on a slide naming a person, its face unconfirmed.
     ['source_video_frame_unconfirmed', 'source_video_frame_needs_check', 'check the photo before it publishes'],
     ['named_person_portrait', 'portrait_not_event_photo', 'The photo is a portrait, not a photo of the event — check it really is them, and that it suits the slide'],
+    // ENG-2402 — a photo whose page names the person only by a short form of their name.
+    ['person_named_by_short_name', 'short_name_needs_check', 'was found under a shorter form of the person\'s name — check it really is them'],
     // ENG-2231 — an AI likeness of a real person no real photo was found for.
     ['ai_person_likeness', 'painted_person_needs_review', 'an AI-made image of a real person'],
     // ENG-2231 (closing-slide gap) — a picture note named someone nobody could confirm: the picture has no person.
@@ -665,6 +667,7 @@ describe('every gate refuses with its own code', () => {
   it.each([
     ['ai_person_likeness', 'painted_person_needs_review', 'an AI-made image of a real person'],
     ['named_person_portrait', 'portrait_not_event_photo', 'a portrait of a person, not a photo of the event'],
+    ['person_named_by_short_name', 'short_name_needs_check', 'a photo found under a shorter form of the person\'s name'],
   ])('ENG-2231 / ENG-2385 — an API key (no person in front of the piece) never posts %s, approved or not', async (code, held, shows) => {
     vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
       ...CAROUSEL_OUTPUT,
@@ -699,6 +702,8 @@ describe('every gate refuses with its own code', () => {
     ['painted_text_mismatch', 'painted_words_mismatch'],
     // ENG-2385 — a portrait on an event slide.
     ['named_person_portrait', 'portrait_not_event_photo'],
+    // ENG-2402 — a photo found under a short form of the name.
+    ['person_named_by_short_name', 'short_name_needs_check'],
   ])('ENG-1712 — a carousel a PERSON approved (they looked at the slides) is not held for %s again', async (code, held) => {
     vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
       ...CAROUSEL_OUTPUT,
@@ -1150,6 +1155,28 @@ describe('every gate refuses with its own code', () => {
     expect(result.http).toMatchObject({ status: 409, body: { code: 'not_approved' } })
     // Refused BEFORE the claim, so no row is stranded at `uploading`.
     expect(rpcCalls).toHaveLength(0)
+  })
+
+  it('ENG-2338 — an approval withdrawn after the guard passed and before publishing starts: refused, nothing posts', async () => {
+    // The guard saw `approved`; by the time `beginPublishing` reads the piece it is a `draft` again,
+    // and it refuses instead of returning quietly. Nothing has been claimed or sent.
+    const piece = { id: 'piece-1', current_approval_id: 'appr-1' }
+    vi.mocked(assertPublishAllowed).mockResolvedValue({ regulated: true, piece } as never)
+    vi.mocked(beginPublishing).mockRejectedValueOnce(
+      new PublishBlockedError('not_approved', 'piece is draft; its approval was withdrawn before publishing started, so nothing was posted'),
+    )
+    const { client, rpcCalls } = makeClient({ connection: { postforme_account_id: 'acct-1' }, regulated: true })
+
+    const result = await publishContentOutputHeadless(client as never, input())
+
+    expect(beginPublishing).toHaveBeenCalledWith(client, OUTPUT_ID, expect.anything(), piece)
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.refusal.code).toBe('compliance_blocked')
+    expect(result.refusal.reason).toMatch(/approval was withdrawn/)
+    expect(result.http).toMatchObject({ status: 409, body: { code: 'not_approved' } })
+    expect(rpcCalls).toHaveLength(0)
+    expect(createPost).not.toHaveBeenCalled()
   })
 
   it('already_in_flight — the atomic claim was lost to a concurrent caller', async () => {

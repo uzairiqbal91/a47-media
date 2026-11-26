@@ -25,7 +25,7 @@ import type { CarouselSlideAssetDecision } from '@/lib/content/carousel-render-c
 import type { PhotoDeskCheck } from '@/lib/content/carousel-photo-desk'
 import { pieceCaptionSourcesFields } from '@/lib/agent/piece-caption-sources'
 import { normalizeSources } from '@/lib/content/sources'
-import { slideShipsAiPhotoStylePicture } from '@/lib/content/photo-credits'
+import { creditedOutlet, slideShipsAiPhotoStylePicture } from '@/lib/content/photo-credits'
 import { AI_PERSON_LIKENESS_CODE, AI_PERSON_LIKENESS_REFUSED_CODE } from '@/lib/content/no-photo-picture-subject'
 
 export interface ReviewSource {
@@ -111,6 +111,7 @@ const PHOTO_REASONS = new Set<MainReasonCode>([
 /** Codes the subject gate and the matcher record when they refuse a photo (`carousel-subject-requirement.ts`). */
 type GateRefusalCode =
   | 'exact_event_not_confirmed'
+  | 'photo_from_another_occasion'
   | 'photo_shows_wrong_place'
   | 'photo_contradicts_slide'
   | 'unnamed_person_in_frame'
@@ -128,6 +129,7 @@ type GateRefusalCode =
  */
 const REFUSAL_TEXT: Record<GateRefusalCode | PhotoDeskCheck, string> = {
   exact_event_not_confirmed: 'could not be confirmed to show this event',
+  photo_from_another_occasion: 'were taken at another event or in another year',
   photo_shows_wrong_place: 'showed a different place',
   photo_contradicts_slide: 'showed something the slide says is not so',
   unnamed_person_in_frame: 'showed people the slide does not name',
@@ -174,6 +176,8 @@ const CAVEAT_TEXT: Record<string, string> = {
   source_video_frame_unconfirmed: 'Check the photo: it is a still from the video this piece was made from, the person the slide names could not be confirmed in it (or someone else is in the frame too), so it waits for a person to check it before it posts.',
   // ENG-2385 — a portrait on a slide that mentions an event: held from posting on its own.
   named_person_portrait: 'Check the photo: it is a portrait, not a photo of the event this slide mentions, so it waits for a person before it posts. Check it really is them, and that it suits the slide.',
+  // ENG-2402 — its page names the person only by a short form of their name.
+  person_named_by_short_name: 'Check the photo: its page names the person only by a shorter form of their name, so it waits for a person before it posts. Check it really is them.',
   depicts_unverified_person: 'Check it: the person in it is not one the story mentions.',
   exact_event_not_confirmed: 'Check it: it could not be confirmed to show this exact event.',
 }
@@ -288,9 +292,9 @@ function httpUrl(value: unknown): string | undefined {
   return url && hostOf(url) ? url : undefined
 }
 
+/** ENG-2401 — the caption's reading of a credit (`creditedOutlet`), so an older record's headline never names the outlet. */
 function outletOf(credit: string, url: string | undefined, deskOutlet: string): string {
-  const fromCredit = credit.replace(/\s+/g, ' ').replace(/^photo\s*:\s*/i, '').trim()
-  return (fromCredit || deskOutlet || (url ? hostOf(url) : '')).replace(/^www\./i, '').slice(0, 80)
+  return (creditedOutlet(credit) || creditedOutlet(deskOutlet) || (url ? hostOf(url) : '')).replace(/^www\./i, '').slice(0, 80)
 }
 
 function isMainReason(code: string): code is MainReasonCode {

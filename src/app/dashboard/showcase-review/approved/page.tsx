@@ -7,6 +7,7 @@ import { showcaseCreateDuration } from '@/lib/dashboard/showcase-intake'
 import { openShowcaseCanvas, takeDownShowcasePost, unpublishToQueueAction } from '../actions'
 import { ShowcaseRunAgainDialog } from '@/components/dashboard/ShowcaseRunAgainDialog'
 import { ShowcaseTitleEditor } from '@/components/dashboard/ShowcaseTitleEditor'
+import { ShowcaseUseCaseEditor } from '@/components/dashboard/ShowcaseUseCaseSelect'
 
 import { cn } from '@/lib/utils'
 
@@ -52,6 +53,7 @@ export default async function ApprovedShowcasePage() {
                         &quot;{post.prompt}&quot;
                       </p>
                     ) : null}
+                    <ShowcaseUseCaseEditor className="mt-3" postId={post.id} useCase={post.useCase} />
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <ShowcaseRunAgainDialog

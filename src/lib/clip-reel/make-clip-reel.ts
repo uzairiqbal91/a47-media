@@ -39,6 +39,7 @@ import type { Source } from '@/lib/content/sources'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { downloadBoundedVideo } from '@/lib/net/download-bounded-video'
+import { withSeparateAudio } from '@/lib/ingest/instagram-audio'
 import { parseStoredVisualIdentity } from '@/lib/ingest/visual-identity'
 import {
   CLIP_MAX_BYTES,
@@ -238,6 +239,13 @@ export async function makeClipReel(
       connectTimeIpCheck: true,
     })
     if (!downloaded.ok) return { ok: false, stage: 'download', reason: downloaded.reason }
+    // ENG-2339 — the scraper's `videoUrl` can be picture-only, with the sound in `audioUrl`. Join it,
+    // or the reel is composed (and published) without the clip's sound. The sound file is scraper
+    // output, so only the Instagram media hosts are allowed for it, never a supplied-clip host.
+    await withSeparateAudio(clipPath, clip.audioUrl, {
+      maxBytes: CLIP_MAX_BYTES,
+      allowHostSuffixes: INSTAGRAM_MEDIA_HOST_SUFFIXES,
+    })
 
     /* 2 ─ the top-band still. */
     const brand = params.brand ?? await resolveReelBrand(service, params.workspaceId)

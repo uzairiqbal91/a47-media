@@ -33,6 +33,7 @@ import { newSubmitKey, postGenerationSubmit } from '@/lib/media/submit-generatio
 import { encodePendingStart, pendingStartIdFor } from '@/lib/power-studio/pending-start'
 import { isCharacterLockData, isScaleChartData } from './power-studio-catalog'
 import { SCALE_CHART_PERSON_HANDLE, SCALE_CHART_PRODUCT_HANDLE } from './power-studio-scale-chart'
+import { HEIC_TOO_BIG_MESSAGE, HEIC_UPLOAD_MAX_BYTES, looksLikeHeicFile } from '@/lib/media/heic-shared'
 import {
   isReferenceHandle,
   NODE_OUTPUT_KIND,
@@ -429,11 +430,13 @@ async function postImageGeneration(
   }
 }
 
-/** Upload a local file so it can be used as an AI Images reference. */
+/** Upload a local file so it can be used as an AI Images reference. A HEIC photo is stored as JPEG. */
 export async function uploadImageReference(
   file: File,
   fetchImpl: typeof fetch = fetch,
 ): Promise<{ ok: true; url: string } | { ok: false; message: string }> {
+  // The server converts a HEIC photo to JPEG; over 4 MB it would not fit one request (ENG-1117).
+  if (looksLikeHeicFile(file) && file.size > HEIC_UPLOAD_MAX_BYTES) return { ok: false, message: HEIC_TOO_BIG_MESSAGE }
   try {
     const form = new FormData()
     form.append('file', file)

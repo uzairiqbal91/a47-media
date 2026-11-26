@@ -115,6 +115,7 @@ describe('showcase promote in the logo worker (ENG-1350)', () => {
       durationSec: 'six',
       generateAudio: false,
       referenceImageUrls: ['https://media.example/ref.png', 3],
+      useCase: 'not-a-label',
     })).toEqual({
       actorId: 'staff-1',
       actorEmail: 'ken@a47.ae',
@@ -131,6 +132,11 @@ describe('showcase promote in the logo worker (ENG-1350)', () => {
       referenceImageUrl: null,
       referenceImageUrls: ['https://media.example/ref.png'],
       sourceVideoUrl: null,
+      useCase: null,
     })
+  })
+
+  it('carries a known use-case label through the job (ENG-1316)', () => {
+    expect(promoteInputFromJob({ actorId: 'staff-1', useCase: 'product' }).useCase).toBe('product')
   })
 })

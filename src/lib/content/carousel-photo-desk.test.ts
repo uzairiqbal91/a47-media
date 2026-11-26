@@ -24,12 +24,13 @@ import {
   type FindPhotoRepeats,
   pickExtraPanelPhotos,
   slidesWithTheirOwnPhoto,
-  withPortraitsNobodyElseCanUse,
+  withPortraitsOffPhotos,
+  dealDeskThenOthers,
   placedPhotoOutlet,
   placedPhotoRecord,
 } from '@/lib/content/carousel-photo-desk'
-import type { CarouselImageAnalysis, CarouselImageCandidate, CarouselSlideImageScore } from '@/lib/content/carousel-image-matcher'
-import type { CarouselSubjectRequirement } from '@/lib/content/carousel-subject-requirement'
+import { assignCarouselImages, type CarouselImageAnalysis, type CarouselImageAssignment, type CarouselImageCandidate, type CarouselSlideImageScore } from '@/lib/content/carousel-image-matcher'
+import { carouselEntityKey, PERSON_NAMED_BY_SHORT_NAME, readableAddress, type CarouselSubjectRequirement } from '@/lib/content/carousel-subject-requirement'
 
 /** A deterministic photo-like frame: fine texture over broad shapes, so it has real detail. */
 async function texturedPhoto(width: number, height: number, seed = 3): Promise<Buffer> {
@@ -209,12 +210,14 @@ describe('ENG-891 — right person', () => {
       .toEqual({ pass: false, code: 'matcher_does_not_confirm_person' })
   })
 
-  it('ENG-2385 — a portrait uses only a photo, or a copy of one, that no other slide could take', () => {
+  it('ENG-2402 — a portrait is held back only from a photo, or a copy of one, that a slide dealt elsewhere takes', () => {
     const pair = (slidePosition: number, candidateId: string, portrait = false) => ({ slidePosition, candidateId, reasonCodes: portrait ? ['named_person_portrait'] : [] })
-    // Slide 5 is no desk slide: its photo is dealt after the desk's, so the desk may never take it for a portrait.
     const eligible = [pair(1, 'face', true), pair(5, 'face'), pair(2, 'face-2', true), pair(2, 'copy-of-place', true), pair(5, 'place')]
     const groups = new Map([['copy-of-place', 'place']])
-    expect(withPortraitsNobodyElseCanUse(eligible, (id) => groups.get(id) ?? id)).toEqual([pair(5, 'face'), pair(2, 'face-2', true), pair(5, 'place')])
+    // Slide 5 is dealt after the desk and takes "place": its copy is held back; "face" slide 5 could take but does not.
+    expect(withPortraitsOffPhotos(eligible, (id) => groups.get(id) ?? id, new Set(['place'])))
+      .toEqual([pair(1, 'face', true), pair(5, 'face'), pair(2, 'face-2', true), pair(5, 'place')])
+    expect(withPortraitsOffPhotos(eligible, (id) => groups.get(id) ?? id, new Set())).toEqual(eligible)
   })
 
   it('ENG-2385 — a slide that has only a portrait is still searched for its event\'s photo', () => {
@@ -1048,5 +1051,230 @@ describe('ENG-1978 — a placed photo always records the outlet it is credited t
 
   it('no name and an unreadable page address → no outlet rather than a made-up one', () => {
     expect(placedPhotoOutlet({ sourceUrl: 'not a url', sourceName: '  ' })).toBeUndefined()
+  })
+})
+
+describe('ENG-2402 — a real portrait is not held back because another slide could take it', () => {
+  // Staging piece 5dd61d9c, render 8009b849 (26 Nov): slide 1 names Francis Halzen and his Nobel prize, slide 2 names him
+  // too. Two real portraits of him passed for slide 1; slide 2 took one (nobelprize.org's photo gallery, 0.776), and both
+  // were held back from slide 1, which got a held AI likeness. The render keeps one of the two addresses; the second
+  // portrait's is not on the record.
+  const halzen = 'Francis Halzen'
+  const requirement = (position: number, requiresExactEvent: boolean): CarouselSubjectRequirement => ({
+    position, kind: 'named_person', protectedEntities: [halzen], identityEntities: [halzen], storyEntities: [halzen],
+    requiresExactEvent, ...(requiresExactEvent ? { eventLabel: 'award' } : {}), reasonCodes: [],
+  })
+  const requirements = [requirement(1, true), requirement(2, false), requirement(3, false)]
+  const slides = [
+    { position: 1, headline: 'Francis Halzen wins the 2026 Nobel Prize in Physics' },
+    { position: 2, headline: 'Halzen built IceCube, a neutrino detector under the South Pole ice' },
+    { position: 3, headline: 'What the prize means for neutrino astronomy' },
+  ]
+  const gallery: CarouselImageCandidate & { pageText: string } = {
+    id: 'visual-search-image-1', imageUrl: 'https://www.nobelprize.org/images/halzen-portrait.jpg',
+    sourceUrl: 'https://www.nobelprize.org/prizes/physics/2026/halzen/photo-gallery/', sourceName: 'nobelprize.org', pageText: 'Francis Halzen – Photo gallery – NobelPrize.org',
+  }
+  const second: CarouselImageCandidate & { pageText: string } = {
+    id: 'visual-search-image-2', imageUrl: 'https://news.wisc.edu/halzen.jpg', sourceUrl: 'https://news.wisc.edu/francis-halzen/', pageText: 'Francis Halzen, IceCube principal investigator',
+  }
+  const analysis = (candidateId: string): CarouselImageAnalysis => ({
+    candidateId, visualSummary: 'a man smiling at the camera', subjects: ['man'], entities: [halzen], depictsIdentifiablePeople: true,
+    prominentPeople: 1, textDensity: 0, editorialPhoto: true, cropSuitability: 0.8, watermarked: false,
+  })
+  const pair = (slidePosition: number, candidateId: string, totalScore: number, portrait = false): CarouselSlideImageScore => ({
+    slidePosition, candidateId, semanticRelevance: totalScore, entityMatch: portrait ? 0.4 : 1, sameEvent: false, totalScore, rationale: '',
+    reasonCodes: portrait ? ['named_person_portrait'] : ['exact_named_entity_match'],
+  })
+  const measured = (ids: string[]) => new Map(ids.map((id, index) => [id, {
+    width: 1600, height: 1067, dhash: index === 0 ? '0f0f0f0f0f0f0f0f' : 'f0f0f0f0f0f0f0f0', sharpness: 800, window: WINDOW, coverScale: 0.89,
+  } satisfies CandidatePhotoMeasurement]))
+  const desk = (candidates: Array<CarouselImageCandidate & { pageText: string }>, deskSlides = slides) => (pairs: CarouselSlideImageScore[]) => assignWithPhotoDesk({
+    slides: deskSlides, candidates, eligible: pairs, analyses: candidates.map((candidate) => analysis(candidate.id)),
+    measurements: measured(candidates.map((candidate) => candidate.id)), windowFor: () => WINDOW, requirements, minScore: 0.5,
+  })
+  const placed = (assignments: Array<{ slidePosition: number; candidateId: string; reasonCodes: string[] }>) => assignments
+    .map((entry) => `${entry.slidePosition}:${entry.candidateId}${entry.reasonCodes.includes('named_person_portrait') ? ' (portrait)' : ''}`)
+
+  it('Halzen: slide 2 keeps the photo it took, and slide 1 takes the other real portrait', () => {
+    const eligible = [pair(1, gallery.id, 0.8, true), pair(1, second.id, 0.78, true), pair(2, gallery.id, 0.776), pair(2, second.id, 0.7)]
+    const { desk: dealt, others } = dealDeskThenOthers({ eligible, deskPositions: new Set([1, 2, 3]), deal: desk([gallery, second]) })
+    expect(placed(dealt.assignments)).toEqual(['1:visual-search-image-2 (portrait)', '2:visual-search-image-1'])
+    expect(dealt.records.get(1)).toMatchObject({ outcome: 'placed', candidate_id: second.id })
+    expect(others).toEqual([])
+  })
+
+  it('a portrait still never takes the one photo another slide takes, nor a copy of it', () => {
+    const eligible = [pair(1, gallery.id, 0.8, true), pair(2, gallery.id, 0.776)]
+    expect(placed(dealDeskThenOthers({ eligible, deskPositions: new Set([1, 2, 3]), deal: desk([gallery]) }).desk.assignments)).toEqual(['2:visual-search-image-1'])
+    // The second portrait is a copy of the gallery's photo (one dHash): one use between them.
+    const copy = { ...second, id: 'copy-of-gallery' }
+    const same = (pairs: CarouselSlideImageScore[]) => assignWithPhotoDesk({
+      slides, candidates: [gallery, copy], eligible: pairs, analyses: [analysis(gallery.id), analysis(copy.id)],
+      measurements: new Map([[gallery.id, measured([gallery.id]).get(gallery.id)!], [copy.id, measured([copy.id]).get(copy.id)!]]), windowFor: () => WINDOW, requirements, minScore: 0.5,
+    })
+    expect(placed(same([pair(1, copy.id, 0.9, true), pair(2, gallery.id, 0.776)]).assignments)).toEqual(['2:visual-search-image-1'])
+  })
+
+  it('a slide off the desk, dealt after it, keeps the photo it would get; a portrait takes only what it would not', () => {
+    const offDesk = (desk: { assignments: CarouselImageAssignment[]; duplicates: Map<string, string> }) => {
+      const used = new Set(desk.assignments.map((entry) => desk.duplicates.get(entry.candidateId) ?? entry.candidateId))
+      return assignCarouselImages([slides[1]], [gallery, second].filter((candidate) => !used.has(candidate.id)), [pair(2, gallery.id, 0.776), pair(2, second.id, 0.7)])
+    }
+    const deskOnly = desk([gallery, second], [slides[0]])
+    const both = dealDeskThenOthers({ eligible: [pair(1, gallery.id, 0.8, true), pair(1, second.id, 0.78, true), pair(2, gallery.id, 0.776), pair(2, second.id, 0.7)], deskPositions: new Set([1]), deal: deskOnly, dealOthers: offDesk })
+    expect([...placed(both.desk.assignments), ...placed(both.others)]).toEqual(['1:visual-search-image-2 (portrait)', '2:visual-search-image-1'])
+    const one = dealDeskThenOthers({ eligible: [pair(1, gallery.id, 0.8, true), pair(2, gallery.id, 0.776)], deskPositions: new Set([1]), deal: deskOnly, dealOthers: offDesk })
+    expect([...placed(one.desk.assignments), ...placed(one.others)]).toEqual(['2:visual-search-image-1'])
+  })
+
+  it('a portrait\'s further panels are filled after every other slide\'s', () => {
+    const verdict = (slidePosition: number, candidateId: string) => ({ slidePosition, candidateId, pass: true, failed: [], checks: {} })
+    const picks = pickExtraPanelPhotos({
+      assignments: [{ slidePosition: 1, candidateId: 'face' }, { slidePosition: 2, candidateId: 'event' }],
+      extraCount: () => 1,
+      verdicts: [verdict(1, 'face-2'), verdict(2, 'face-2')],
+      eligible: [{ ...pair(1, 'face', 0.9, true) }, { ...pair(1, 'face-2', 0.9, true) }, pair(2, 'event', 0.8), pair(2, 'face-2', 0.7)],
+      samePhoto: new Map(), deckGroups: new Map(), isStill: () => false,
+    })
+    expect(picks.get(2)).toEqual(['face-2'])
+    expect(picks.get(1) ?? []).not.toContain('face-2')
+  })
+})
+
+describe('ENG-2402 — the desk takes the same strict short name on an ordinary named-person slide', () => {
+  // Staging painted render b569c66f (26 Nov), piece 5dd61d9c slide 2 ("Rupa Biswas Sen sang Aaj Shanibar at the 1982
+  // recording session for Disco Jazz"), its stored requirement: four real photos of her passed the gate and the desk
+  // refused all four as `right_person`, two of them from pages naming her "Rupa Biswas" only. The render keeps their
+  // addresses, not their words: the titles below are written from those addresses.
+  const rupa = 'Rupa Biswas Sen'
+  const slide2: Pick<CarouselSubjectRequirement, 'kind' | 'identityEntities' | 'entityKinds' | 'protectedEntities' | 'storyEntities'> = {
+    kind: 'named_person', identityEntities: [rupa], protectedEntities: [rupa, 'Aaj Shanibar', 'Disco Jazz'], storyEntities: [rupa, 'Aaj Shanibar', 'Disco Jazz'],
+    entityKinds: { [carouselEntityKey(rupa)]: 'person', [carouselEntityKey('Aaj Shanibar')]: 'other', [carouselEntityKey('Disco Jazz')]: 'other' },
+  }
+  const check = (pageText: string, read: string[], requirement = slide2, named = rupa) => rightPersonCheck({
+    requirement: { ...requirement, identityEntities: [named], protectedEntities: [named, ...requirement.protectedEntities.slice(1)] },
+    analysis: { entities: read, depictsIdentifiablePeople: true }, entityMatch: 1, pageText,
+  })
+  const theWeek = 'A song’s 44-year wait: how Rupa Biswas went from a Salt Lake loft to GTA 6'
+  const indianExpress = 'GTA 6: Rupa Biswas’ Aaj Shanibar comeback'
+
+  it.each([[theWeek], [indianExpress]])('takes the page "%s" for her, read by either name, and holds it for a person\'s check', (page) => {
+    expect(check(page, ['Rupa Biswas'])).toEqual({ pass: true, code: PERSON_NAMED_BY_SHORT_NAME })
+    expect(check(page, ['Rupa Biswas Sen'])).toEqual({ pass: true, code: PERSON_NAMED_BY_SHORT_NAME })
+  })
+
+  it('a page with her whole name passes as before, with no hold', () => {
+    expect(check('Rupa Biswas Sen sang Aaj Shanibar', ['Rupa Biswas'])).toEqual({ pass: true, code: 'page_text_and_matcher_agree' })
+    expect(check('Rupa Biswas Sen sang Aaj Shanibar', ['Rupa Biswas Sen'])).toEqual({ pass: true, code: 'page_text_and_matcher_agree' })
+  })
+
+  // The review of PR 2817: namesakes a short form lets through are placed, but held, never passed silently.
+  it.each([
+    ['John Quincy Adams', 'John Adams, second president', ['John Adams']],
+    ['John Paul Jones', 'John Paul visits Poland', ['John Paul']],
+    ['Mohammed Ali Khan', 'Mohammed Ali in the ring, 1974', ['Mohammed Ali']],
+    ['John Paul Smith', 'John Smith, plumber', ['John Smith']],
+    ['Rupa Biswas Sen', 'Rupa Biswas, 34, a nurse from Howrah', ['Rupa Biswas']],
+  ])('%s on "%s" is held for a person\'s check', (named, page, read) => {
+    expect(check(page, read, slide2, named)).toEqual({ pass: true, code: PERSON_NAMED_BY_SHORT_NAME })
+  })
+
+  it.each([
+    ['Rupa Biswas Sen', 'Rupa Biswas Roy, singer', ['Rupa Biswas']],
+    ['Rupa Biswas Sen', 'Rupa Biswas Roy, singer', ['Rupa Biswas Sen']],
+    ['Rupa Biswas Sen', 'Rupa Sen Gupta portrait', ['Rupa Sen']],
+    ['Rupa Biswas Sen', 'Rupa Biswas Bengali Disco Classic', ['Rupa Biswas']],
+    ['Rupa Biswas Sen', 'Mita Biswas Sen sings', ['Rupa Biswas']],
+    ['Rupa Biswas Sen', theWeek, ['Mita Biswas Sen']],
+    ['Rupa Biswas Sen', 'Biswas Sen portrait', ['Biswas Sen']],
+    ['Donald John Trump', 'Donald John Trump Jr. speaks at a rally', ['Donald Trump']],
+    ['Donald John Trump', 'Donald John Trump Jr. speaks at a rally', ['Donald John Trump']],
+    ['Martin Luther King', 'Martin Luther King Jr portrait', ['Martin Luther King']],
+    ['John F Kennedy', 'John F. Kennedy Jr. portrait', ['John F Kennedy']],
+    ['Kim Jong Un', 'Kim Jong Il official portrait', ['Kim Jong Un']],
+    ['Kim Jong Un', 'Kim Jong portrait', ['Kim Jong']],
+    ['Lee Hsien Loong', 'Lee Hsien Yang portrait', ['Lee Hsien Loong']],
+    ['George Herbert Walker Bush', 'George Walker Bush portrait', ['George Walker Bush']],
+    ['George W Bush', 'George W. Romney portrait', ['George W Bush']],
+    ['Ludwig van Beethoven', 'Ludwig Beethoven portrait', ['Ludwig Beethoven']],
+    ['Rupa Biswas Sen', 'Rupa Biswas de Souza poses', ['Rupa Biswas']],
+    ['Maria Elena Garcia', 'Maria Garcia de la Cruz at the summit', ['Maria Garcia']],
+    ['Pope John Paul', 'Pope John Paul II in Krakow', ['John Paul']],
+  ])('still refuses %s on the page "%s", read as %j', (named, page, read) => {
+    expect(check(page, read, slide2, named).pass).toBe(false)
+  })
+
+  it('the page\'s own address may refuse a short form it runs on into another word', () => {
+    const at = (sourceUrl: string) => rightPersonCheck({ requirement: slide2, analysis: { entities: ['Rupa Biswas'], depictsIdentifiablePeople: true }, entityMatch: 1, pageText: 'Rupa Biswas speaks', addresses: sourceUrl })
+    expect(at('/people/rupa-biswas-roy-profile').pass).toBe(false)
+    expect(at('/leisure/society/2026/11/23/a-songs-44-year-wait-how-rupa-biswas-went-from-a-salt-lake-loft-to-gta-6.html')).toEqual({ pass: true, code: PERSON_NAMED_BY_SHORT_NAME })
+    // "aaj" is a word of the slide's own "Aaj Shanibar".
+    expect(at('/article/cities/kolkata/gta-6-rupa-biswas-aaj-shanibar-comeback-10976298/lite/')).toEqual({ pass: true, code: PERSON_NAMED_BY_SHORT_NAME })
+  })
+
+  // The re-review of PR 2817.
+  it('the page\'s words alone say whether the whole name is there: an address with it never lets a longer name past', () => {
+    const on = (pageText: string, sourceUrl: string) => rightPersonCheck({ requirement: slide2, analysis: { entities: ['Rupa Biswas'], depictsIdentifiablePeople: true }, entityMatch: 1, pageText, addresses: readableAddress(sourceUrl) })
+    expect(on('Rupa Biswas Roy, singer', 'https://img.example/img/rupa-biswas-sen.jpg').pass).toBe(false)
+    expect(on('Rupa Biswas, singer', 'https://img.example/img/rupa-biswas-sen.jpg')).toEqual({ pass: true, code: PERSON_NAMED_BY_SHORT_NAME })
+  })
+
+  it.each([
+    ['a dot', 'https://img.example/img/rupa.biswas.roy.jpg'],
+    ['a plus', 'https://img.example/search/rupa+biswas+roy'],
+    ['an en dash', 'https://img.example/people/rupa\u2013biswas\u2013roy'],
+    ['an em dash', 'https://img.example/people/rupa\u2014biswas\u2014roy'],
+    ['a hyphen (U+2010)', 'https://img.example/people/rupa\u2010biswas\u2010roy'],
+    ['a query string', 'https://site.example/_next/image?url=%2Fuploads%2Frupa-biswas-roy.jpg&w=1080'],
+    ['a broken escape beside it', 'https://site.example/people/%E0%A4/rupa-biswas-roy'],
+    ['an escape done twice', 'https://site.example/img?u=%252Fuploads%252Frupa-biswas-roy.jpg'],
+  ])('an address that runs the short form on with %s refuses it', (_, url) => {
+    expect(rightPersonCheck({ requirement: slide2, analysis: { entities: ['Rupa Biswas'], depictsIdentifiablePeople: true }, entityMatch: 1, pageText: 'Rupa Biswas speaks', addresses: readableAddress(url) }).pass).toBe(false)
+  })
+
+  it('a full stop that ends the sentence is no joint; one between letters is', () => {
+    expect(check('Rupa Biswas. She sang Aaj Shanibar in 1982.', ['Rupa Biswas'])).toEqual({ pass: true, code: PERSON_NAMED_BY_SHORT_NAME })
+    expect(check('Rupa Biswas.Roy performs', ['Rupa Biswas']).pass).toBe(false)
+    expect(check('Rupa Biswas\u2013Roy performs', ['Rupa Biswas']).pass).toBe(false)
+  })
+
+  it('only the slide\'s own names may follow the form in an address, not every name of the story', () => {
+    const story = { ...slide2, storyEntities: [...slide2.storyEntities, 'Arundhati Roy'], entityKinds: { ...slide2.entityKinds, [carouselEntityKey('Arundhati Roy')]: 'person' as const } }
+    const at = (requirement: typeof slide2) => rightPersonCheck({ requirement, analysis: { entities: ['Rupa Biswas'], depictsIdentifiablePeople: true }, entityMatch: 1, pageText: 'Rupa Biswas speaks', addresses: '/people/rupa-biswas-roy-profile' })
+    expect(at(story).pass).toBe(false)
+    expect(at({ ...slide2, protectedEntities: [...slide2.protectedEntities, 'Roy Studios'] }).pass).toBe(true)
+  })
+
+  it('a "Jr" refuses only a page that never names the person on their own', () => {
+    const trump = { ...slide2, identityEntities: ['Donald Trump'], protectedEntities: ['Donald Trump'], storyEntities: ['Donald Trump'] }
+    const griffey = { ...slide2, identityEntities: ['Ken Griffey'], protectedEntities: ['Ken Griffey'], storyEntities: ['Ken Griffey'] }
+    expect(check('Donald Trump celebrates in Des Moines with Donald Trump Jr.', ['Donald Trump'], trump, 'Donald Trump').pass).toBe(true)
+    expect(check('Ken Griffey Sr. and Ken Griffey Jr.', ['Ken Griffey'], griffey, 'Ken Griffey').pass).toBe(true)
+    expect(check('Donald John Trump Jr. speaks at rally', ['Donald John Trump'], trump, 'Donald John Trump').pass).toBe(false)
+  })
+
+  it('the desk tags a placed photo it passed by a short name with the hold, and only that one', () => {
+    const candidates = [
+      { id: 'visual-search-image-1', imageUrl: 'https://img.example/a.jpg', sourceUrl: 'https://www.theweek.in/leisure/society/2026/11/23/a-songs-44-year-wait-how-rupa-biswas-went-from-a-salt-lake-loft-to-gta-6.html', pageText: theWeek },
+      { id: 'visual-search-image-2', imageUrl: 'https://img.example/b.jpg', sourceUrl: 'https://www.newsgram.com/interview/2026/11/24/conversation-with-bengali-singer-rupa-biswas-sen-disco-jazz-aaj-shanibar', pageText: 'Conversation with Bengali singer Rupa Biswas Sen' },
+    ]
+    const requirement = { ...slide2, position: 1, protectedEntities: slide2.protectedEntities, reasonCodes: [], requiresExactEvent: false } as CarouselSubjectRequirement
+    const placed = (id: string) => assignWithPhotoDesk({
+      slides: [{ position: 1, headline: 'Rupa Biswas Sen sang Aaj Shanibar' }],
+      candidates: candidates.filter((candidate) => candidate.id === id),
+      eligible: [{ slidePosition: 1, candidateId: id, semanticRelevance: 0.9, entityMatch: 1, sameEvent: false, totalScore: 0.9, rationale: '', reasonCodes: ['exact_named_entity_match'] }],
+      analyses: [{ candidateId: id, visualSummary: '', subjects: ['woman'], entities: ['Rupa Biswas'], depictsIdentifiablePeople: true, textDensity: 0, editorialPhoto: true, cropSuitability: 0.8, watermarked: false }],
+      measurements: new Map([[id, { width: 1600, height: 1067, dhash: '0f0f0f0f0f0f0f0f', sharpness: 800, window: WINDOW, coverScale: 0.89 }]]),
+      windowFor: () => WINDOW, requirements: [requirement], minScore: 0.5,
+    }).assignments[0]?.reasonCodes
+    expect(placed('visual-search-image-1')).toContain(PERSON_NAMED_BY_SHORT_NAME)
+    expect(placed('visual-search-image-2')).not.toContain(PERSON_NAMED_BY_SHORT_NAME)
+  })
+
+  it('a short form another person of the story shares names no one', () => {
+    const two = { ...slide2, storyEntities: [...slide2.storyEntities, 'Rupa Biswas Roy'], entityKinds: { ...slide2.entityKinds, [carouselEntityKey('Rupa Biswas Roy')]: 'person' as const } }
+    expect(check(theWeek, ['Rupa Biswas'], two)).toEqual({ pass: false, code: 'page_text_does_not_name_person' })
+    // Her whole name on the page still stands, as before.
+    expect(check('Rupa Biswas Sen at home', ['Rupa Biswas Sen'], two).pass).toBe(true)
   })
 })

@@ -8,11 +8,12 @@ import { Segmented } from '@/components/creation/segmented'
 import type { Seedance2ReferenceRole } from '@/lib/ai/ai-video-providers'
 import { seedanceReferenceLimits, type SeedanceReferenceLimits } from '@/lib/ai/ai-video-models'
 import {
-  VideoReferenceUploader, ReferenceImagePreview, uploadVideoReferenceFile, REFERENCE_IMAGE_TYPES, MAX_REFERENCE_IMAGE_BYTES,
+  VideoReferenceUploader, ReferenceImagePreview, uploadVideoReferenceFile, REFERENCE_IMAGE_TYPES, REFERENCE_IMAGE_ACCEPT, MAX_REFERENCE_IMAGE_BYTES,
   type ClientVideoReference, type VideoReferenceMetadata,
 } from './VideoReferenceUploader'
 import { PlainButton } from '@/components/ui/plain-button'
 import { validateImageDimensions } from './video-form/image-constants'
+import { looksLikeHeicFile } from '@/lib/media/heic-shared'
 
 export type Seedance2Mode = 'none' | 'first_last_frame' | 'reference'
 
@@ -65,7 +66,7 @@ function shapesDiffer(first: FrameSize | undefined, last: FrameSize | undefined)
   return Math.abs(firstRatio - last.width / last.height) > firstRatio * 0.02
 }
 
-const IMAGES_ONLY = REFERENCE_IMAGE_TYPES.join(',')
+const IMAGES_ONLY = REFERENCE_IMAGE_ACCEPT
 const SEEDANCE_20_LIMITS = seedanceReferenceLimits('seedance-2-0')
 
 function validateVideoLength(dur: number, { minVideoSec, maxVideoSec }: SeedanceReferenceLimits): string | undefined {
@@ -145,8 +146,8 @@ export function ReferenceUploadZone({ references, onChange, mode: requestedMode,
 
   async function handleFrameUpload(slot: 'first_frame' | 'last_frame', file: File) {
     if (disabled || frameUploadBusy.current) return
-    if (!REFERENCE_IMAGE_TYPES.includes(file.type)) {
-      toast.error('Only JPEG, PNG, or WebP images are allowed for first/last frame')
+    if (!REFERENCE_IMAGE_TYPES.includes(file.type) && !looksLikeHeicFile(file)) {
+      toast.error('Only JPEG, PNG, WebP, or HEIC images are allowed for first/last frame')
       return
     }
     if (file.size > MAX_REFERENCE_IMAGE_BYTES) {
@@ -404,7 +405,7 @@ export function ReferenceUploadZone({ references, onChange, mode: requestedMode,
             requireVisualCompanionForAudio
             validateVideoMetadata={validateVideo}
             limits={referenceLimits}
-            formatHint={`IMG: jpg/png/webp (≤10MB) · VID: mp4/mov (resized to 720p, ≤50MB, ${referenceLimits.minVideoSec}–${referenceLimits.maxVideoSec}s) · AUD: wav/mp3 (≤15MB)`}
+            formatHint={`IMG: jpg/png/webp (≤10MB), heic (≤4MB) · VID: mp4/mov (resized to 720p, ≤50MB, ${referenceLimits.minVideoSec}–${referenceLimits.maxVideoSec}s) · AUD: wav/mp3 (≤15MB)`}
             disabled={disabled}
           />
           {references.length > 0 && (

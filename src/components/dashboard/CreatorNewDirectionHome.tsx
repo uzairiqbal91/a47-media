@@ -29,6 +29,7 @@ import {
   type InspirationItem,
   type VideoInspirationItem,
 } from '@/lib/dashboard/inspiration-catalog'
+import { groupByUseCase, type UseCaseGroup } from '@/lib/dashboard/showcase-use-cases'
 
 const STUDIO_ROUTES = {
   image: '/dashboard/ai-images',
@@ -111,34 +112,6 @@ export function modelDisplayTitle(model?: string | null): string {
   return model.split(/[-_]/).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')
 }
 
-export type ModelGroup = {
-  key: string
-  title: string
-  items: readonly InspirationItem[]
-}
-
-export function groupCardsByModel(cards: readonly InspirationItem[]): ModelGroup[] {
-  const map = new Map<string, InspirationItem[]>()
-  for (const card of cards) {
-    const model = card.videoPrefill?.model || 'seedance-2-5'
-    const title = modelDisplayTitle(model)
-    if (!map.has(title)) map.set(title, [])
-    map.get(title)!.push(card)
-  }
-  const titles = Array.from(map.keys()).sort((a, b) => {
-    if (a === 'Seedance 2.5') return -1
-    if (b === 'Seedance 2.5') return 1
-    if (a === 'Genjutsu') return -1
-    if (b === 'Genjutsu') return 1
-    return a.localeCompare(b)
-  })
-  return titles.map((title) => ({
-    key: title === 'Seedance 2.5' ? 'seedance' : title.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
-    title,
-    items: map.get(title)!,
-  }))
-}
-
 const STARTER_IDS = ['video-studio-ugc-ad', 'video-studio-product-hero', 'video-studio-fashion', 'video-studio-cinematic']
 const STARTER_CLIPS = STARTER_IDS.flatMap((id) => {
   const item = VIDEO_STUDIO_TEMPLATES.find((template) => template.id === id)
@@ -196,19 +169,29 @@ function HomeBento({ items, onSelectItem, onRecreateItem, paused }: {
   )
 }
 
-function HomeSections({ starters, ugc, publishedCards, onSelectItem, onRecreateItem, paused }: {
-  starters: readonly InspirationItem[]
-  ugc: readonly InspirationItem[]
-  publishedCards: readonly InspirationItem[]
+type HomeGroup = UseCaseGroup<InspirationItem>
+
+const START_GROUP: HomeGroup = {
+  key: 'start',
+  title: 'A good place to start',
+  detail: 'Explore UGC ads, product showcases, fashion and cinematic scenes.',
+  items: STARTER_CLIPS,
+}
+
+/**
+ * ENG-1316: one section per use-case label, in Fish's order (15 Oct), then "More from A47" for
+ * published videos with no label (Andre, 26 Nov). The hand-picked UGC clips lead the UGC section.
+ */
+export function homeUseCaseGroups(publishedCards: readonly InspirationItem[]): HomeGroup[] {
+  return groupByUseCase(publishedCards, { ugc: UGC_CLIPS })
+}
+
+function HomeSections({ groups, onSelectItem, onRecreateItem, paused }: {
+  groups: readonly HomeGroup[]
   onSelectItem: (item: InspirationItem) => void
   onRecreateItem: (item: InspirationItem) => void
   paused: boolean
 }) {
-  const groups = [
-    ...(starters.length ? [{ key: 'start', title: 'A good place to start', detail: 'Explore UGC ads, product showcases, fashion and cinematic scenes.', items: starters }] : []),
-    ...(ugc.length ? [{ key: 'ugc', title: 'UGC', detail: 'Find a starting point for your next video.', items: ugc }] : []),
-    ...groupCardsByModel(publishedCards).map((group) => ({ ...group, detail: 'Explore videos made with A47.' })),
-  ]
   return groups.map((group) => (
     <section key={group.key} aria-labelledby={`home-${group.key}-heading`} className="rounded-card border border-stage-border bg-stage-card p-3 sm:p-5">
       <SectionHeader id={`home-${group.key}-heading`} title={group.title} />
@@ -252,8 +235,6 @@ export function CreatorNewDirectionHome({
     ? STARTER_IDEAS[ideasMode]
     : []
   const submittingRef = useRef(false)
-  const starters = STARTER_CLIPS
-  const ugc = UGC_CLIPS
 
   const createFromHero = ({ type, prompt }: { type: HeroType; prompt: string }) => {
     if (submittingRef.current) return
@@ -305,6 +286,12 @@ export function CreatorNewDirectionHome({
       ...(variation.mode === 'video' && variation.model ? { model: variation.model, options: variation.options } : {}),
     })
     router.push(STUDIO_ROUTES[variation.mode])
+  }
+
+  const sectionProps = {
+    onSelectItem: setSelectedItem,
+    onRecreateItem: (item: InspirationItem) => createVariation(variationFor(item)),
+    paused: selectedItem !== null,
   }
 
   return (
@@ -366,28 +353,22 @@ export function CreatorNewDirectionHome({
       )}
 
       <div className="mx-auto flex w-full max-w-[1200px] flex-col gap-10 px-4 py-8 sm:px-6">
-        <HomeSections
-          starters={starters}
-          ugc={ugc}
-          publishedCards={publishedCardsPromise ? [] : publishedCards}
-          onSelectItem={setSelectedItem}
-          onRecreateItem={(item) => createVariation(variationFor(item))}
-          paused={selectedItem !== null}
-        />
+        <HomeSections groups={[START_GROUP]} {...sectionProps} />
         {publishedCardsPromise ? (
-          <StreamedGallery promise={publishedCardsPromise} fallback={<GallerySkeleton label="Loading Seedance 2.5" />}>
-            {(cards) => (
-              <HomeSections
-                starters={[]}
-                ugc={[]}
-                publishedCards={Array.isArray(cards) ? cards : []}
-                onSelectItem={setSelectedItem}
-                onRecreateItem={(item) => createVariation(variationFor(item))}
-                paused={selectedItem !== null}
-              />
+          <StreamedGallery
+            promise={publishedCardsPromise}
+            fallback={(
+              <>
+                <HomeSections groups={homeUseCaseGroups([])} {...sectionProps} />
+                <GallerySkeleton label="Loading more videos" />
+              </>
             )}
+          >
+            {(cards) => <HomeSections groups={homeUseCaseGroups(Array.isArray(cards) ? cards : [])} {...sectionProps} />}
           </StreamedGallery>
-        ) : null}
+        ) : (
+          <HomeSections groups={homeUseCaseGroups(publishedCards)} {...sectionProps} />
+        )}
       </div>
 
       <HomeRecipeDialog

@@ -13,6 +13,8 @@ import {
   isSourceVideoStillCandidate,
   MIN_PERSON_IDENTITY_ENTITY_MATCH,
   NAMED_PERSON_PORTRAIT,
+  PERSON_NAMED_BY_SHORT_NAME,
+  readableAddress,
   identityNames,
   QUOTED_SPEAKER_AT_THIS_MOMENT,
   SOURCE_VIDEO_FRAME_UNCONFIRMED,
@@ -313,7 +315,7 @@ export function photoFitsWindow(photo: { width: number; height: number }, window
 export const pageTextNames = textNamesPerson
 
 export type RightPersonVerdict =
-  | { pass: true; code: 'no_person_named' | 'faceless_related_image' | 'page_text_and_matcher_agree' | 'operator_supplied' | typeof SOURCE_VIDEO_FRAME_UNCONFIRMED | typeof QUOTED_SPEAKER_AT_THIS_MOMENT }
+  | { pass: true; code: 'no_person_named' | 'faceless_related_image' | 'page_text_and_matcher_agree' | 'operator_supplied' | typeof SOURCE_VIDEO_FRAME_UNCONFIRMED | typeof QUOTED_SPEAKER_AT_THIS_MOMENT | typeof PERSON_NAMED_BY_SHORT_NAME }
   | { pass: false; code: 'page_text_does_not_name_person' | 'matcher_does_not_confirm_person' }
 
 /**
@@ -330,10 +332,12 @@ export type RightPersonVerdict =
  * gate found; it still needs its page text to name them, and it is not held.
  */
 export function rightPersonCheck(params: {
-  requirement: Pick<CarouselSubjectRequirement, 'kind' | 'identityEntities' | 'entityKinds' | 'protectedEntities' | 'matchNames'> | undefined
+  requirement: (Pick<CarouselSubjectRequirement, 'kind' | 'identityEntities' | 'entityKinds' | 'protectedEntities' | 'matchNames'> & Partial<Pick<CarouselSubjectRequirement, 'storyEntities'>>) | undefined
   analysis: Pick<CarouselImageAnalysis, 'entities' | 'depictsIdentifiablePeople'> | undefined
   entityMatch: number
   pageText?: string
+  /** ENG-2402 — the photo's own page and file addresses: read only for a name a short form runs on into ("rupa-biswas-roy"). */
+  addresses?: string
   operatorSupplied?: boolean
   sourceVideoFrameUnconfirmed?: boolean
   quotedSpeakerAtThisMoment?: boolean
@@ -352,11 +356,12 @@ export function rightPersonCheck(params: {
   const showsPeople = params.analysis ? (params.analysis.depictsIdentifiablePeople || detected.length > 0) : true
   if (!showsPeople) return { pass: true, code: 'faceless_related_image' }
   const requirement = params.requirement
-  const named = people.map((person) => pageAndReadingName(requirement, person, params.pageText, detected)).filter((entry) => entry.named)
+  const named = people.map((person) => pageAndReadingName(requirement, person, params.pageText, detected, params.addresses)).filter((entry) => entry.named)
   if (named.length === 0) return { pass: false, code: 'page_text_does_not_name_person' }
-  const matcherAgrees = named.some((entry) => entry.confirmed)
-    && (params.namedPersonPortrait === true || params.entityMatch >= MIN_PERSON_IDENTITY_ENTITY_MATCH)
-  if (matcherAgrees) return { pass: true, code: 'page_text_and_matcher_agree' }
+  const sure = params.namedPersonPortrait === true || params.entityMatch >= MIN_PERSON_IDENTITY_ENTITY_MATCH
+  if (sure && named.some((entry) => entry.confirmed && !entry.shortNameOnly)) return { pass: true, code: 'page_text_and_matcher_agree' }
+  // ENG-2402 — page and reading agree only by a short form of the name: placed, and held for a person's check.
+  if (sure && named.some((entry) => entry.confirmed)) return { pass: true, code: PERSON_NAMED_BY_SHORT_NAME }
   if (params.quotedSpeakerAtThisMoment) return { pass: true, code: QUOTED_SPEAKER_AT_THIS_MOMENT }
   return params.sourceVideoFrameUnconfirmed
     ? { pass: true, code: SOURCE_VIDEO_FRAME_UNCONFIRMED }
@@ -536,6 +541,11 @@ export interface PhotoSceneRepeatNote {
 
 const ALL_CHECKS: PhotoDeskCheck[] = ['measured', 'size', 'sharpness', 'editorial_photo', 'watermark', 'unsafe', 'paid_stock', 'relevance', 'right_person']
 
+/** ENG-2402 — a candidate's page and file addresses, as their paths read ("/culture/rupa-biswas-roy-profile"). */
+function candidateAddresses(candidate: Pick<CarouselImageCandidate, 'imageUrl' | 'sourceUrl'>): string {
+  return [readableAddress(candidate.sourceUrl), readableAddress(candidate.imageUrl)].filter(Boolean).join(' . ')
+}
+
 /**
  * Check one (slide, candidate) pair. Pure: measurements and the matcher's reading come in; the
  * verdict and the numbers behind it come out, for the slide's record.
@@ -548,7 +558,7 @@ export function checkPhotoForSlide(params: {
   measurement: CandidatePhotoMeasurement | undefined
   /** The slide's window in slide pixels; absent for a slide with no measured picture box. */
   window?: { width: number; height: number }
-  requirement: Pick<CarouselSubjectRequirement, 'kind' | 'identityEntities' | 'entityKinds' | 'protectedEntities' | 'matchNames'> | undefined
+  requirement: (Pick<CarouselSubjectRequirement, 'kind' | 'identityEntities' | 'entityKinds' | 'protectedEntities' | 'matchNames'> & Partial<Pick<CarouselSubjectRequirement, 'storyEntities'>>) | undefined
   minScore: number
   operatorSupplied?: boolean
 }): PhotoDeskPairVerdict {
@@ -591,6 +601,7 @@ export function checkPhotoForSlide(params: {
     analysis: params.analysis,
     entityMatch: params.score.entityMatch,
     pageText: params.candidate.pageText,
+    addresses: candidateAddresses(params.candidate),
     operatorSupplied: params.operatorSupplied,
     // ENG-1893 — only a still of the deck's own video the subject gate passed unconfirmed.
     sourceVideoFrameUnconfirmed: isSourceVideoStillCandidate(params.candidate)
@@ -853,6 +864,11 @@ export function assignWithPhotoDesk(params: {
     assignments = [...assignments, { ...pick, candidate: candidateById.get(pick.candidateId)! }]
     reused.set(slide.position, shown.has(pick.candidateId) ? true : 'other_moment')
   }
+  // ENG-2402 — a photo the right-person check passed only by a short form of the name carries its hold.
+  assignments = assignments.map((assignment) => (verdictByPair.get(`${assignment.slidePosition}:${assignment.candidateId}`)?.checks.right_person === PERSON_NAMED_BY_SHORT_NAME
+    && !assignment.reasonCodes.includes(PERSON_NAMED_BY_SHORT_NAME)
+    ? { ...assignment, reasonCodes: [...assignment.reasonCodes, PERSON_NAMED_BY_SHORT_NAME] }
+    : assignment))
   const records = new Map<number, PhotoDeskRecord>()
   for (const assignment of assignments) {
     const candidate = candidateById.get(assignment.candidateId) ?? assignment.candidate
@@ -895,13 +911,38 @@ export function assignWithPhotoDesk(params: {
 }
 
 /**
- * ENG-2385 — the pairs that may be dealt, portraits last of all: a portrait in place of an event's photo may use only a
- * photo (or a copy of one) that no other slide could take, so no slide of either assignment ever loses a photo to it.
+ * ENG-2385 — a portrait in place of an event's photo never takes a photo from another slide. Within one deal
+ * {@link assignCarouselImages} sees to it (portraits go last, on the slides and photos left). ENG-2402 (staging render
+ * 8009b849: two portraits of Francis Halzen passed for slide 1, slide 2 took one, and both were held back because slide 2
+ * COULD take either) — across deals, only the photos (`groupOf`) a slide dealt elsewhere does take are held back.
  */
-export function withPortraitsNobodyElseCanUse<S extends { candidateId: string; reasonCodes: string[] }>(eligible: S[], groupOf: (candidateId: string) => string): S[] {
-  const isPortrait = (score: S) => score.reasonCodes.includes(NAMED_PERSON_PORTRAIT)
-  const wanted = new Set(eligible.filter((score) => !isPortrait(score)).map((score) => groupOf(score.candidateId)))
-  return eligible.filter((score) => !isPortrait(score) || !wanted.has(groupOf(score.candidateId)))
+export function withPortraitsOffPhotos<S extends { candidateId: string; reasonCodes: string[] }>(eligible: S[], groupOf: (candidateId: string) => string, takenElsewhere: ReadonlySet<string>): S[] {
+  return eligible.filter((score) => !score.reasonCodes.includes(NAMED_PERSON_PORTRAIT) || !takenElsewhere.has(groupOf(score.candidateId)))
+}
+
+/**
+ * ENG-2402 — the desk's deal, then the deal of the picture slides off the desk from the photos it left. The desk deals
+ * its portraits last, on the photos its other slides left; and since the slides off the desk are dealt after it, a
+ * desk portrait also leaves alone every photo they would get were there no portraits (a dry run of both deals).
+ */
+export function dealDeskThenOthers<S extends { slidePosition: number; candidateId: string; reasonCodes: string[] }, D extends { assignments: CarouselImageAssignment[]; duplicates: Map<string, string> }>(params: {
+  eligible: S[]
+  deskPositions: ReadonlySet<number>
+  deal: (pairs: S[]) => D
+  /** Absent: every picture slide is on the desk. */
+  dealOthers?: (desk: D) => CarouselImageAssignment[]
+}): { desk: D; others: CarouselImageAssignment[] } {
+  const isPortrait = (score: { reasonCodes: string[] }) => score.reasonCodes.includes(NAMED_PERSON_PORTRAIT)
+  const { dealOthers } = params
+  const dry = dealOthers && params.eligible.some((score) => isPortrait(score) && params.deskPositions.has(score.slidePosition))
+    ? params.deal(params.eligible.filter((score) => !isPortrait(score)))
+    : undefined
+  const groupOf = (candidateId: string) => dry?.duplicates.get(candidateId) ?? candidateId
+  const takenOffDesk = dry && dealOthers
+    ? new Set(dealOthers(dry).filter((assignment) => !isPortrait(assignment)).map((assignment) => groupOf(assignment.candidateId)))
+    : new Set<string>()
+  const desk = params.deal(withPortraitsOffPhotos(params.eligible, groupOf, takenOffDesk))
+  return { desk, others: dealOthers ? dealOthers(desk) : [] }
 }
 
 /**
@@ -974,7 +1015,9 @@ export function pickExtraPanelPhotos(params: {
   const uses = new Map<string, number>()
   for (const assignment of params.assignments) uses.set(assignment.candidateId, (uses.get(assignment.candidateId) ?? 0) + 1)
   const picks = new Map<number, string[]>()
-  for (const main of [...params.assignments].sort((a, b) => a.slidePosition - b.slidePosition)) {
+  // ENG-2402 — a portrait's further panels are filled last, from what every other slide left.
+  const portraitMain = (main: Pick<CarouselImageAssignment, 'slidePosition' | 'candidateId'>) => Number(portraits.has(`${main.slidePosition}:${main.candidateId}`))
+  for (const main of [...params.assignments].sort((a, b) => portraitMain(a) - portraitMain(b) || a.slidePosition - b.slidePosition)) {
     const want = Math.max(0, params.extraCount(main.slidePosition))
     if (want === 0) continue
     const skipped: ExtraPanelTrace['skipped'] = []

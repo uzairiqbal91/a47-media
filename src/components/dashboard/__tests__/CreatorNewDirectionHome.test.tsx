@@ -85,11 +85,11 @@ describe('CreatorNewDirectionHome UGC rail', () => {
     expect(within(ugc).queryByText('Three olives')).not.toBeInTheDocument()
   })
 
-  it('keeps starter cards in place and plays approved clips under UGC', () => {
+  it('keeps starter cards in place and puts an unlabelled approved clip in More from A47', () => {
     render(<CreatorNewDirectionHome publishedCards={[showcaseClip]} />)
     const starters = screen.getByRole('region', { name: 'A good place to start' })
     const ugc = screen.getByRole('region', { name: 'UGC' })
-    const seedance = screen.getByRole('region', { name: 'Seedance 2.5' })
+    const seedance = screen.getByRole('region', { name: 'More from A47' })
 
     expect(within(starters).getByText('UGC ad')).toBeInTheDocument()
     expect(within(starters).queryByText('jennifer_lopez')).not.toBeInTheDocument()
@@ -99,17 +99,17 @@ describe('CreatorNewDirectionHome UGC rail', () => {
     expect(ugc.compareDocumentPosition(seedance) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
   })
 
-  it('does not throw while the Seedance rail is still loading', () => {
+  it('does not throw while the published rails are still loading', () => {
     const publishedCardsPromise = flightThenable<[]>((resolve) => { void resolve })
     expect(() => render(<CreatorNewDirectionHome publishedCardsPromise={publishedCardsPromise} />)).not.toThrow()
     expect(screen.getByRole('heading', { name: 'What are we making today?' })).toBeInTheDocument()
     expect(screen.getByRole('region', { name: 'A good place to start' })).toBeInTheDocument()
     expect(screen.getByRole('region', { name: 'UGC' })).toBeInTheDocument()
-    expect(screen.getByRole('status', { name: 'Loading Seedance 2.5' })).toBeInTheDocument()
-    expect(screen.queryByRole('region', { name: 'Seedance 2.5' })).not.toBeInTheDocument()
+    expect(screen.getByRole('status', { name: 'Loading more videos' })).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'More from A47' })).not.toBeInTheDocument()
   })
 
-  it('shows the hero and prompt while Seedance clips are still on the way', () => {
+  it('shows the hero and prompt while published clips are still on the way', () => {
     const publishedCardsPromise = {
       then(onFulfilled?: (cards: []) => unknown) {
         onFulfilled?.([])
@@ -122,10 +122,10 @@ describe('CreatorNewDirectionHome UGC rail', () => {
     expect(screen.getByRole('heading', { name: 'What are we making today?' })).toBeInTheDocument()
     expect(screen.getByPlaceholderText('Describe your idea, or add a reference…')).toBeInTheDocument()
     expect(screen.getByRole('region', { name: 'UGC' })).toBeInTheDocument()
-    expect(screen.queryByRole('region', { name: 'Seedance 2.5' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'More from A47' })).not.toBeInTheDocument()
   })
 
-  it('renders video genre starters in "A good place to start" and showcase cards under "Seedance 2.5" below UGC', async () => {
+  it('renders video genre starters in "A good place to start" and unlabelled showcase cards in "More from A47" below UGC', async () => {
     const showcaseCards = [
       {
         id: 'showcase-1',
@@ -179,7 +179,7 @@ describe('CreatorNewDirectionHome UGC rail', () => {
 
     const starterRegion = screen.getByRole('region', { name: 'A good place to start' })
     const ugcRegion = screen.getByRole('region', { name: 'UGC' })
-    const seedanceRegion = screen.getByRole('region', { name: 'Seedance 2.5' })
+    const seedanceRegion = screen.getByRole('region', { name: 'More from A47' })
 
     for (const title of ['UGC ad', 'Product hero', 'Fashion', 'Cinematic']) {
       expect(within(starterRegion).getByText(title)).toBeInTheDocument()
@@ -191,7 +191,7 @@ describe('CreatorNewDirectionHome UGC rail', () => {
     // UGC has the UGC clips
     expect(within(ugcRegion).getByText('Froggy Prince')).toBeInTheDocument()
 
-    // "Seedance 2.5" rail has the showcase cards
+    // Unlabelled showcase cards go in "More from A47" (ENG-1316)
     expect(within(seedanceRegion).getByText('jighit')).toBeInTheDocument()
     expect(within(seedanceRegion).getByText('yernaz')).toBeInTheDocument()
 
@@ -200,60 +200,51 @@ describe('CreatorNewDirectionHome UGC rail', () => {
     const regionNames = regions.map((r) => r.getAttribute('aria-labelledby'))
     const starterIndex = regionNames.indexOf('home-start-heading')
     const ugcIndex = regionNames.indexOf('home-ugc-heading')
-    const seedanceIndex = regionNames.indexOf('home-seedance-heading')
+    const seedanceIndex = regionNames.indexOf('home-more-heading')
 
     expect(starterIndex).toBeLessThan(ugcIndex)
     expect(ugcIndex).toBeLessThan(seedanceIndex)
   })
 
-  it('groups showcase cards by model into separate rails (e.g. Seedance 2.5 and Genjutsu)', () => {
-    const publishedCards: VideoInspirationItem[] = [
-      {
-        id: 'showcase-s1',
-        title: 'Sushi Bistro',
-        alt: 'Sushi Bistro',
-        prompt: 'Chef preparing sushi',
-        type: 'video',
-        previewSrc: 'https://example.com/s1.mp4',
-        posterSrc: 'https://example.com/s1.jpg',
-        width: 1280,
-        height: 720,
-        publishedAt: '2026-10-06T00:00:00.000Z',
-        rank: 0,
-        videoPrefill: { model: 'seedance-2-5', duration: 5, ratio: '16:9', generateAudio: true },
-      },
-      {
-        id: 'showcase-g1',
-        title: 'Dance Motion',
-        alt: 'Dance Motion',
-        prompt: 'Hip hop dancer moving fluidly',
-        type: 'video',
-        previewSrc: 'https://example.com/g1.mp4',
-        posterSrc: 'https://example.com/g1.jpg',
-        width: 720,
-        height: 1280,
-        publishedAt: '2026-10-06T01:00:00.000Z',
-        rank: 1,
-        videoPrefill: { model: 'genjutsu-motion-transfer', duration: 10, ratio: '9:16', generateAudio: false },
-      },
-    ]
+  it('groups labelled showcase cards into the use-case sections in order, unlabelled ones last (ENG-1316)', () => {
+    const card = (id: string, title: string, useCase: VideoInspirationItem['useCase']): VideoInspirationItem => ({
+      ...showcaseClip, id, title, alt: title, useCase,
+    })
+    render(<CreatorNewDirectionHome publishedCards={[
+      card('showcase-c1', 'Desert dusk', 'cinematic'),
+      card('showcase-u1', 'Sneaker review', 'ugc'),
+      card('showcase-p1', 'Serum pour', 'product'),
+      card('showcase-n1', 'Untagged walk', null),
+      card('showcase-f1', 'Café outfit', 'fashion'),
+    ]} />)
 
-    render(<CreatorNewDirectionHome publishedCards={publishedCards} />)
+    const ugc = screen.getByRole('region', { name: 'UGC' })
+    expect(within(ugc).getByText('Froggy Prince')).toBeInTheDocument()
+    expect(within(ugc).getByText('Sneaker review')).toBeInTheDocument()
+    // Fish's hand-picked UGC clips lead the section.
+    expect(within(ugc).getByText('Froggy Prince').compareDocumentPosition(within(ugc).getByText('Sneaker review')) & Node.DOCUMENT_POSITION_FOLLOWING)
+      .toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    expect(within(screen.getByRole('region', { name: 'Product showcases' })).getByText('Serum pour')).toBeInTheDocument()
+    expect(within(screen.getByRole('region', { name: 'Fashion & lifestyle' })).getByText('Café outfit')).toBeInTheDocument()
+    expect(within(screen.getByRole('region', { name: 'Cinematic storytelling' })).getByText('Desert dusk')).toBeInTheDocument()
+    const more = screen.getByRole('region', { name: 'More from A47' })
+    expect(within(more).getByText('Untagged walk')).toBeInTheDocument()
+    expect(within(more).queryByText('Serum pour')).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Seedance 2.5' })).not.toBeInTheDocument()
 
-    const seedanceRegion = screen.getByRole('region', { name: 'Seedance 2.5' })
-    const genjutsuRegion = screen.getByRole('region', { name: 'Genjutsu' })
+    const order = screen.getAllByRole('region').map((r) => r.getAttribute('aria-labelledby')).filter((id) => id?.startsWith('home-'))
+    expect(order).toEqual([
+      'home-start-heading', 'home-ugc-heading', 'home-product-heading',
+      'home-fashion-heading', 'home-cinematic-heading', 'home-more-heading',
+    ])
+  })
 
-    expect(within(seedanceRegion).getByText('Sushi Bistro')).toBeInTheDocument()
-    expect(within(genjutsuRegion).getByText('Dance Motion')).toBeInTheDocument()
-
-    const regions = screen.getAllByRole('region')
-    const regionNames = regions.map((r) => r.getAttribute('aria-labelledby'))
-    const seedanceIdx = regionNames.indexOf('home-seedance-heading')
-    const genjutsuIdx = regionNames.indexOf('home-genjutsu-heading')
-
-    expect(seedanceIdx).toBeGreaterThan(-1)
-    expect(genjutsuIdx).toBeGreaterThan(-1)
-    expect(seedanceIdx).toBeLessThan(genjutsuIdx)
+  it('leaves out use-case sections with no videos', () => {
+    render(<CreatorNewDirectionHome publishedCards={[showcaseClip]} />)
+    expect(screen.getByRole('region', { name: 'UGC' })).toBeInTheDocument()
+    for (const name of ['Product showcases', 'Fashion & lifestyle', 'Cinematic storytelling']) {
+      expect(screen.queryByRole('region', { name })).not.toBeInTheDocument()
+    }
   })
 
   it('recreates an opening video example in Video Studio without generating', () => {
@@ -292,7 +283,7 @@ describe('CreatorNewDirectionHome UGC rail', () => {
   it('packs complete bento groups and fills a single-card remainder', () => {
     const cards = Array.from({ length: 9 }, (_, index) => ({ ...showcaseClip, id: `showcase-${index}`, title: `Example ${index}` }))
     render(<CreatorNewDirectionHome publishedCards={cards} />)
-    const region = screen.getByRole('region', { name: 'Seedance 2.5' })
+    const region = screen.getByRole('region', { name: 'More from A47' })
     const grids = region.querySelectorAll('.grid')
     expect(grids).toHaveLength(2)
     expect(grids[0]).toHaveClass('lg:grid-cols-8')

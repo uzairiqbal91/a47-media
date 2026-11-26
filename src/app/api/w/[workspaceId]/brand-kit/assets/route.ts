@@ -16,6 +16,7 @@ import {
   storeBrandPicture,
 } from '@/lib/brand/workspace-look'
 import { sniffRasterImage } from '@/lib/agent/chat-attachments'
+import { isStyleSetStoragePath } from '@/lib/content/carousel-style-reference-clean'
 import { dropStyleReferences, restoreVisualIdentity, roleLabel, StyleReferenceConflictError } from '@/lib/ingest/style-reference-roles'
 import {
   appendReferenceSetItem,
@@ -250,6 +251,7 @@ export async function GET(
     kind: string
     sourceUrl: string | null
     uploaded: boolean
+    stylePreview: boolean
     usable: boolean
     width: number | null
     height: number | null
@@ -306,8 +308,10 @@ export async function GET(
         // ENG-481 round 2 — the run that first mirrored these bytes, so a legacy row with no
         // `brand_kit_asset_sources` occurrence can still be grouped under its source.
         ingestRunId: a.ingest_run_id ?? null,
-        // No ingest run ⇒ a staff member uploaded this directly (vs. the Instagram/YouTube scrape).
-        uploaded: a.ingest_run_id === null,
+        // No ingest run ⇒ a staff member uploaded this directly (vs. the Instagram/YouTube scrape),
+        // unless a style round painted it (ENG-2416): that is the round's preview, shown only on its set.
+        uploaded: a.ingest_run_id === null && !isStyleSetStoragePath(a.storage_path),
+        stylePreview: isStyleSetStoragePath(a.storage_path),
         // NULL fails OPEN (unscored/legacy = usable), exactly as loadClientImageBranding reads it.
         usable: a.is_usable !== false,
         width: a.width,
@@ -1036,7 +1040,8 @@ async function removeUploads(
     .neq('kind', BULK_REMOVABLE_KINDS_FILTER)
     .is('ingest_run_id', null)
   if (error) return { error: 'Failed to read the uploads', status: 500 }
-  const candidates = (rows ?? []) as Array<{ id: string; storage_path: string }>
+  // ENG-2416 — a style round's painted slides are its previews, not uploads: kept for when a letter is saved as a set.
+  const candidates = ((rows ?? []) as Array<{ id: string; storage_path: string }>).filter((row) => !isStyleSetStoragePath(row.storage_path))
   if (candidates.length === 0) {
     return options.dryRun ? { removed: 0, kept: 0, inSets: 0, dryRun: true } : { removed: 0, kept: 0, inSets: 0, storagePaths: [] }
   }
@@ -1135,12 +1140,13 @@ async function removeLoosePictures(
       if (instagramRunIds.has(row.ingest_run_id)) fromInstagram.add(row.asset_id)
     }
   }
-  const candidates = rest.filter((a) => !fromInstagram.has(a.id))
+  // ENG-2416 — a style round's painted slides are its previews, kept for when one of its letters is saved as a set.
+  const candidates = rest.filter((a) => !fromInstagram.has(a.id) && !isStyleSetStoragePath(a.storage_path))
   const setMembers = await loadSetMemberIds(client, candidates.map((a) => a.id))
   if (!setMembers) return { error: 'Failed to read the references', status: 500 }
   const loose = candidates.filter((a) => !setMembers.has(a.id))
   const inSets = candidates.length - loose.length
-  const kept = assets.length - loose.length - inSets
+  const kept = assets.filter((a) => !isStyleSetStoragePath(a.storage_path)).length - loose.length - inSets
 
   const { data: kitRow } = await client
     .from('brand_kits')

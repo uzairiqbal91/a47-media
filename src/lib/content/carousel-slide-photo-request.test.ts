@@ -73,6 +73,8 @@ describe('ENG-1500 — a kept photo request', () => {
   it('refuses a photo that is not an https address', () => {
     // ENG-2385 — a kept portrait on an event slide keeps its hold.
     expect(readSlidePhotoRequest({ photo_request: { kind: 'keep_photo', imageUrl: 'https://img.example/a.jpg', sourceUrl: 'https://page.example/a', portrait: true } })).toMatchObject({ portrait: true })
+    // ENG-2402 — and so does one found under a short form of the person's name.
+    expect(readSlidePhotoRequest({ photo_request: { kind: 'keep_photo', imageUrl: 'https://img.example/a.jpg', sourceUrl: 'https://page.example/a', shortName: true } })).toMatchObject({ shortName: true })
     expect(readSlidePhotoRequest({ photo_request: { kind: 'keep_photo', imageUrl: 'data:image/png;base64,AAAA', sourceUrl: 'x' } })).toBeUndefined()
   })
 })

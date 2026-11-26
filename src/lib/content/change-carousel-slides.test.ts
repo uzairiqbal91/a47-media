@@ -732,6 +732,31 @@ describe('ENG-1500 — new words for one slide: only that slide changes', () => 
     expect((tables.content_outputs[0].carousel_copy as { slides: Array<Row> }).slides[2].photo_request).toBeUndefined()
   })
 
+  it.each([
+    ['its own code', { reason_codes: ['person_named_by_short_name'] }, {}],
+    ['its picture\'s code', {}, { reason_codes: ['person_named_by_short_name'] }],
+  ])('ENG-2402 — a kept photo found under a short name keeps its hold: %s', async (_, slide, asset) => {
+    const { client, tables } = world({
+      copy: storedCopy({ number_check: undefined }),
+      variant: {
+        render_metadata: {
+          copy_fingerprint: carouselCopyFingerprint(storedCopy({ number_check: undefined })),
+          slides: [{
+            position: 3,
+            ...slide,
+            photo_desk: { outcome: 'placed', image_url: 'https://upload.example/halzen.jpg', source_url: 'https://commons.example/File:Halzen.jpg' },
+            content_asset: { asset_type: 'real_photo', source_url: 'https://commons.example/File:Halzen.jpg', ...asset },
+          }],
+        },
+      },
+    })
+    const target = await prepareCarouselSlideChange(client, rewrite())
+    await applyCarouselSlideChange(client, target, { actorUserId: 'user-1' })
+    const painted = (mocks.render.mock.calls[0][0] as { repaint: { added: { carouselCopy: { slides: Array<Row> } } } }).repaint.added.carouselCopy.slides[2]
+    expect(painted.photo_request).toMatchObject({ kind: 'keep_photo', shortName: true })
+    expect((tables.content_outputs[0].carousel_copy as { slides: Array<Row> }).slides[2].photo_request).toBeUndefined()
+  })
+
   it('staging 21 Oct — the slide\'s own real photo is placed again for its new words, and never saved with them', async () => {
     const { client, tables } = world({
       copy: storedCopy({ number_check: undefined }),

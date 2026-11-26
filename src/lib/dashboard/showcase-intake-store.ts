@@ -27,6 +27,7 @@ import {
   type ShowcaseVideoCodec,
 } from '@/lib/dashboard/showcase-playback'
 import type { VideoInspirationItem } from '@/lib/dashboard/inspiration-catalog'
+import { missingUseCaseColumn, parseShowcaseUseCase, type ShowcaseUseCase } from '@/lib/dashboard/showcase-use-cases'
 import { downloadAndUploadVideo } from '@/lib/storage/upload-video'
 import {
   IMAGE_SIGNED_TTL_SECONDS,
@@ -59,16 +60,38 @@ type IntakeRow = {
   final_video_url: string | null
   draft_task_id: string | null
   generation_error: string | null
+  /** ENG-1316: missing until the `use_case` migration is applied. */
+  use_case?: string | null
 }
 
-const STAFF_COLUMNS = 'id, source_id, status, runnable, job_type, model_key, title, prompt, settings, review_video_url, reference_image_url, likes, source_published_at, owned_poster_path, owned_video_url, owned_prompt, preview_video_url, final_video_url, draft_task_id, generation_error'
-const CUSTOMER_COLUMNS = 'id, title, prompt, model_key, settings, owned_poster_path, owned_video_url, final_video_url, source_published_at, reference_image_url'
+const STAFF_COLUMNS = 'id, source_id, status, runnable, job_type, model_key, title, prompt, settings, review_video_url, reference_image_url, likes, source_published_at, owned_poster_path, owned_video_url, owned_prompt, preview_video_url, final_video_url, draft_task_id, generation_error, use_case'
+const CUSTOMER_COLUMNS = 'id, title, prompt, model_key, settings, owned_poster_path, owned_video_url, final_video_url, source_published_at, reference_image_url, use_case'
+const APPROVED_COLUMNS = 'id, title, prompt, model_key, reference_image_url, likes, settings, owned_video_url, review_video_url, use_case'
+
+/** The column list without `use_case`, for a database the ENG-1316 migration hasn't reached yet. */
+function withoutUseCase(columns: string): string {
+  return columns.replace(/,\s*use_case\b/, '')
+}
+
+/**
+ * ENG-1316: read with `use_case`, and once more without it while the migration isn't applied.
+ * Without the retry, Home and the review page would read the missing column as a missing table
+ * and show nothing.
+ */
+async function selectWithUseCase<R extends { error: { code?: string; message?: string } | null }>(
+  columns: string,
+  run: (columns: string) => PromiseLike<R>,
+): Promise<R> {
+  const first = await run(columns)
+  if (!missingUseCaseColumn(first.error)) return first
+  return run(withoutUseCase(columns))
+}
 
 function missingTable(error: { code?: string; message?: string } | null): boolean {
   return error?.code === '42P01' || error?.code === 'PGRST205' || error?.code === '42703' || /showcase_intake/.test(error?.message ?? '')
 }
 
-type CustomerRow = Pick<IntakeRow, 'id' | 'title' | 'prompt' | 'model_key' | 'settings' | 'owned_poster_path' | 'owned_video_url' | 'final_video_url' | 'source_published_at' | 'reference_image_url'>
+type CustomerRow = Pick<IntakeRow, 'id' | 'title' | 'prompt' | 'model_key' | 'settings' | 'owned_poster_path' | 'owned_video_url' | 'final_video_url' | 'source_published_at' | 'reference_image_url' | 'use_case'>
 
 const APPROVED_PLAYBACK_SECONDS = 60 * 60
 
@@ -185,17 +208,17 @@ export async function copyApprovedShowcaseMedia(
 
 export async function loadPublishedShowcaseCards(): Promise<PublishedShowcaseCard[]> {
   const service = await createServiceClient()
-  const { data, error } = await service
+  const { data, error } = await selectWithUseCase(CUSTOMER_COLUMNS, (columns) => service
     .from('showcase_intake')
-    .select(CUSTOMER_COLUMNS)
+    .select(columns)
     .eq('status', 'published')
     .eq('runnable', true)
-    .order('reviewed_at', { ascending: false })
+    .order('reviewed_at', { ascending: false }))
   if (error) {
     if (missingTable(error)) return []
     throw new Error('Unable to load published showcase cards')
   }
-  const rows = ((data ?? []) as CustomerRow[])
+  const rows = ((data ?? []) as unknown as CustomerRow[])
     .filter((row) => ownedShowcaseVideoCandidates(row).length > 0 || Boolean(row.owned_video_url?.startsWith('https://')))
 
   const cards: PublishedShowcaseCard[] = []
@@ -251,21 +274,22 @@ export type ApprovedShowcasePost = {
   playbackUrl: string
   reviewVideoUrl: string | null
   sourceVideoUrl: string | null
+  useCase: ShowcaseUseCase | null
 }
 
 /** Published rows, with a playback link reviewers can open. */
 export async function loadApprovedShowcasePosts(): Promise<ApprovedShowcasePost[]> {
   const service = await createServiceClient()
-  const { data, error } = await service
+  const { data, error } = await selectWithUseCase(APPROVED_COLUMNS, (columns) => service
     .from('showcase_intake')
-    .select('id, title, prompt, model_key, reference_image_url, likes, settings, owned_video_url, review_video_url')
+    .select(columns)
     .eq('status', 'published')
-    .order('reviewed_at', { ascending: false })
+    .order('reviewed_at', { ascending: false }))
   if (error) {
     if (missingTable(error)) return []
     throw new Error('Unable to load approved showcase videos')
   }
-  const rows = ((data ?? []) as Pick<IntakeRow, 'id' | 'title' | 'prompt' | 'model_key' | 'reference_image_url' | 'likes' | 'settings' | 'owned_video_url' | 'review_video_url'>[])
+  const rows = ((data ?? []) as unknown as Pick<IntakeRow, 'id' | 'title' | 'prompt' | 'model_key' | 'reference_image_url' | 'likes' | 'settings' | 'owned_video_url' | 'review_video_url' | 'use_case'>[])
     .filter((row) => row.owned_video_url?.startsWith('https://'))
   const paths = [...new Set(rows
     .map((row) => showcaseStorageObjectPath(row.owned_video_url, 'ai_videos'))
@@ -297,6 +321,7 @@ export async function loadApprovedShowcasePosts(): Promise<ApprovedShowcasePost[
       playbackUrl: (path && signedByPath.get(path)) || row.owned_video_url || '',
       reviewVideoUrl: originalDrivingVideo,
       sourceVideoUrl: originalDrivingVideo,
+      useCase: parseShowcaseUseCase(row.use_case),
     }
   })
 }
@@ -349,18 +374,18 @@ export async function loadStaffShowcaseQueue(backlogPages = 1): Promise<StaffSho
     .select('id', { count: 'exact', head: true })
     .in('status', statuses)
   const [decision, backlog, decisionCount, backlogCount] = await Promise.all([
-    service
+    selectWithUseCase(STAFF_COLUMNS, (columns) => service
       .from('showcase_intake')
-      .select(STAFF_COLUMNS)
+      .select(columns)
       .in('status', SHOWCASE_DECISION_STATUSES)
       .order('created_at', { ascending: false })
-      .limit(SHOWCASE_DECISION_CAP),
-    service
+      .limit(SHOWCASE_DECISION_CAP)),
+    selectWithUseCase(STAFF_COLUMNS, (columns) => service
       .from('showcase_intake')
-      .select(STAFF_COLUMNS)
+      .select(columns)
       .in('status', SHOWCASE_BACKLOG_STATUSES)
       .order('created_at', { ascending: false })
-      .range(range.from, range.to),
+      .range(range.from, range.to)),
     countStatuses(SHOWCASE_DECISION_STATUSES),
     countStatuses(SHOWCASE_BACKLOG_STATUSES),
   ])
@@ -369,8 +394,8 @@ export async function loadStaffShowcaseQueue(backlogPages = 1): Promise<StaffSho
     if (missingTable(error)) return EMPTY_STAFF_QUEUE
     throw new Error('Unable to load the showcase review queue')
   }
-  const decisionRows = (decision.data ?? []) as IntakeRow[]
-  const backlogRows = (backlog.data ?? []) as IntakeRow[]
+  const decisionRows = (decision.data ?? []) as unknown as IntakeRow[]
+  const backlogRows = (backlog.data ?? []) as unknown as IntakeRow[]
   // A post whose status changed between the two reads can land in both. Show it once.
   const decisionIds = new Set(decisionRows.map((row) => row.id))
   const rows = [...decisionRows, ...backlogRows.filter((row) => !decisionIds.has(row.id))]

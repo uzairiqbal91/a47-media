@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { z } from 'zod'
 import { callOpenRouterVision, GEMINI_FLASH_MODEL, parseAIResponse } from '@/lib/ai/openrouter'
 import { BRAND_KIT_BUCKET } from './mirror-images'
+import { STYLE_SET_STORAGE_LIKE } from '@/lib/content/carousel-style-reference-clean'
 import { parseStyleReferenceAssignments, type StyleReferenceAssignment } from './style-reference-roles'
 
 /**
@@ -324,6 +325,8 @@ export async function scoreUnscoredBrandAssets(
       // attempt stamp keep this pass off a fresh upload its own scorer is still on.
       .is('text_density', null)
       .is(...NOT_IN_A_SET)
+      // ENG-2416 — a style round's painted slides are its previews, never graded as brand pictures.
+      .not('storage_path', 'like', STYLE_SET_STORAGE_LIKE)
       .lt('created_at', new Date(now.getTime() - BACKLOG_MIN_AGE_MS).toISOString())
       .or(`text_density_checked_at.is.null,text_density_checked_at.lt.${new Date(now.getTime() - BACKLOG_RETRY_AFTER_MS).toISOString()}`)
       .order('created_at', { ascending: true })

@@ -11,6 +11,8 @@ import { parseGraphStateInput } from '@/lib/power-studio/graph-state'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 import { ACCESS_CHECK_UNAVAILABLE_MESSAGE, isOwnAccountGuest } from '@/lib/workspace/guest-own-account'
 import { repairSupabaseObjectUrl } from '@/lib/storage/parseSupabaseVideoUrl'
+import { missingUseCaseColumn, parseShowcaseUseCase } from '@/lib/dashboard/showcase-use-cases'
+import { parseShowcaseIncomingPath, SHOWCASE_UPLOAD_BUCKET, SHOWCASE_UPLOAD_MAX_BYTES } from '@/lib/dashboard/showcase-upload'
 
 const MAX_PROJECTS_PER_USER = parseInt(process.env.MAX_POWER_STUDIO_PROJECTS ?? '50', 10) || 50
 
@@ -305,6 +307,7 @@ export async function queueForShowcaseReviewAction(formData: FormData) {
 
   const generationId = formData.get('generationId')
   const title = formData.get('title')
+  const useCase = parseShowcaseUseCase(formData.get('useCase'))
   if (typeof generationId !== 'string' || !generationId) {
     throw new Error('Invalid generation')
   }
@@ -316,10 +319,29 @@ export async function queueForShowcaseReviewAction(formData: FormData) {
     actorIsStaff: actor.isStaff,
     generationId,
     title: typeof title === 'string' ? title : undefined,
+    useCase,
   })
 
   revalidatePath('/dashboard/showcase-review')
   return result
+}
+
+/** ENG-1316: set or clear a post's use-case label. It decides the post's Home section. */
+export async function saveShowcaseUseCase(formData: FormData): Promise<ShowcaseActionResult> {
+  await reviewerId()
+  const id = formData.get('id')
+  if (typeof id !== 'string' || !id) return { ok: false, error: 'Invalid showcase post' }
+  const useCase = parseShowcaseUseCase(formData.get('useCase'))
+  const service = await createServiceClient()
+  const { error } = await service.from('showcase_intake').update({ use_case: useCase }).eq('id', id)
+  if (missingUseCaseColumn(error)) {
+    return { ok: false, error: 'Labels need the ENG-1316 database update first.' }
+  }
+  if (error) return { ok: false, error: 'Could not save the label. Try again.' }
+  revalidatePath('/dashboard/showcase-review')
+  revalidatePath('/dashboard/showcase-review/approved')
+  revalidatePath('/dashboard')
+  return { ok: true }
 }
 
 export async function saveShowcaseTitle(formData: FormData) {
@@ -367,17 +389,21 @@ async function promoteToShowcase(
   const modelKey = formData.get('modelKey')
   const title = formData.get('title')
   const prompt = formData.get('prompt')
-  const videoUrl = formData.get('videoUrl')
-  const videoFile = formData.get('videoFile')
+  const pastedVideoUrl = formData.get('videoUrl')
+  const uploadedVideoPath = formData.get('uploadedVideoPath')
   const referenceImageUrl = formData.get('referenceImageUrl')
   const referenceImageFile = formData.get('referenceImageFile')
   const aspectRatio = formData.get('aspectRatio')
   const duration = formData.get('duration')
   const generateAudio = formData.get('generateAudio')
+  const useCase = parseShowcaseUseCase(formData.get('useCase'))
 
-  let videoBuffer: Buffer | undefined
-  if (videoFile instanceof File && videoFile.size > 0) {
-    videoBuffer = Buffer.from(await videoFile.arrayBuffer())
+  // ENG-1316: an uploaded file is already in storage. The browser sent it there, not through this action.
+  let videoUrl = typeof pastedVideoUrl === 'string' && pastedVideoUrl ? pastedVideoUrl : undefined
+  if (uploadedVideoPath !== null) {
+    const uploaded = await uploadedShowcaseVideo(actor.id, uploadedVideoPath)
+    if (!uploaded.ok) return uploaded
+    videoUrl = uploaded.url
   }
 
   let refImageBuffer: Buffer | undefined
@@ -391,8 +417,7 @@ async function promoteToShowcase(
     actorEmail: actor.email ?? '',
     actorIsStaff: actor.isStaff,
     generationId: typeof generationId === 'string' && generationId ? generationId : null,
-    videoBuffer,
-    videoUrl: typeof videoUrl === 'string' && videoUrl ? videoUrl : undefined,
+    videoUrl,
     modelKey: typeof modelKey === 'string' && modelKey ? modelKey : undefined,
     title: typeof title === 'string' && title.trim() ? title.trim() : undefined,
     prompt: typeof prompt === 'string' && prompt.trim() ? prompt.trim() : undefined,
@@ -401,12 +426,43 @@ async function promoteToShowcase(
     generateAudio: generateAudio === 'false' ? false : true,
     referenceImageUrl: typeof referenceImageUrl === 'string' && referenceImageUrl ? referenceImageUrl : null,
     referenceImageBuffer: refImageBuffer,
+    useCase,
   })
 
   revalidatePath('/dashboard/showcase-review')
   revalidatePath('/dashboard/showcase-review/approved')
   revalidatePath('/dashboard')
   return { ok: true, id: published.id, title: published.title }
+}
+
+/**
+ * ENG-1316: the upload this reviewer was given a slot for, checked again here: it has to exist,
+ * be a video and be no bigger than 50 MB. Returns the URL the publish step downloads it from.
+ */
+async function uploadedShowcaseVideo(
+  actorId: string,
+  rawPath: FormDataEntryValue,
+): Promise<{ ok: true; url: string } | { ok: false; error: string }> {
+  const incoming = parseShowcaseIncomingPath(rawPath, actorId)
+  if (!incoming) return { ok: false, error: 'That upload could not be matched to you. Add the file again.' }
+  const service = await createServiceClient()
+  const bucket = service.storage.from(SHOWCASE_UPLOAD_BUCKET)
+  const { data, error } = await bucket.list(incoming.folder, { search: incoming.name, limit: 10 })
+  if (error) return { ok: false, error: 'Could not check the upload just now. Try again.' }
+  const file = (data ?? []).find((item) => item.name === incoming.name)
+  if (!file) return { ok: false, error: 'The upload didn’t finish. Add the file again.' }
+  const size = Number(file.metadata?.size)
+  const mimetype = typeof file.metadata?.mimetype === 'string' ? file.metadata.mimetype : ''
+  if (!Number.isFinite(size) || size > SHOWCASE_UPLOAD_MAX_BYTES || (mimetype && !mimetype.startsWith('video/'))) {
+    await bucket.remove([incoming.path])
+    return {
+      ok: false,
+      error: Number.isFinite(size) && size > SHOWCASE_UPLOAD_MAX_BYTES
+        ? `That video is ${Math.ceil(size / 1048576)} MB. Videos can be up to 50 MB.`
+        : 'Add an MP4 or MOV video.',
+    }
+  }
+  return { ok: true, url: `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/${SHOWCASE_UPLOAD_BUCKET}/${incoming.path}` }
 }
 
 /** The card's reference picture, spelled as `showcaseCanvasPictures` spells it. */

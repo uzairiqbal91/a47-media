@@ -267,7 +267,7 @@ export async function executeWordPressPublish(
     let clearance
     try {
       clearance = await assertPublishAllowed(service, contentOutputId, actorUserId, contentMarkdown)
-      if (clearance.regulated) await beginPublishing(service, contentOutputId, actorUserId)
+      if (clearance.regulated) await beginPublishing(service, contentOutputId, actorUserId, clearance.piece)
     } catch (e) {
       const mapped = publishBlockedToHttp(e)
       if (mapped) return NextResponse.json(mapped.body, { status: mapped.status })

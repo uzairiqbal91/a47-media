@@ -44,7 +44,7 @@ export const CATALOG_CARD_COPY: Record<string, CatalogCardCopy> = {
   'tool-upload-image': {
     hint: 'Your product, face or frame',
     sentence: 'Add your own product, face, scene or frame. Any block can use it.',
-    limits: 'JPEG, PNG or WebP.',
+    limits: 'JPEG, PNG, WebP or iPhone HEIC (up to 4 MB).',
   },
   'tool-upload-video': {
     hint: 'A clip to animate or restyle',

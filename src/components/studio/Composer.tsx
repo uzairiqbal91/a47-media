@@ -30,6 +30,7 @@ import { formatUsd, pressIdFor, StudioAnswerLost, studioApi, type CatalogueEntry
 import { MediaPreview } from './MediaPreview'
 import { PlainButton } from './PlainButton'
 import { ui } from './theme'
+import { HEIC_ACCEPT } from '@/lib/media/heic-shared'
 
 /** An Enhance or Generate in progress, and the link it is reading, if any. */
 export interface StudioActivity {
@@ -222,7 +223,7 @@ function draftModel(draft: ComposerDraft, featured: readonly StudioModel[]): Stu
   return featured.find((m) => m.id === draft.modelId) ?? null
 }
 
-const PICTURE_TYPES = 'image/jpeg,image/png,image/webp'
+const PICTURE_TYPES = `image/jpeg,image/png,image/webp,${HEIC_ACCEPT}`
 const VIDEO_TYPES = clipAcceptTypes('video')
 const KIND_TYPES: Record<StudioAssetKind, string> = { image: PICTURE_TYPES, video: VIDEO_TYPES, audio: clipAcceptTypes('audio') }
 
@@ -238,7 +239,7 @@ export function referenceWords(kinds: readonly StudioAssetKind[]): { label: stri
   if (has('video') && has('audio')) return { label: 'Clip or sound', upload: 'a video clip or a sound clip' }
   if (has('video')) return { label: 'Video clip', upload: 'a video clip' }
   if (has('audio')) return { label: 'Sound clip', upload: 'a sound clip' }
-  return { label: 'Reference picture', upload: 'a picture (JPEG, PNG, WebP)' }
+  return { label: 'Reference picture', upload: 'a picture (JPEG, PNG, WebP, HEIC)' }
 }
 
 export function emptyDraft(featured: StudioModel[]): ComposerDraft {
@@ -925,7 +926,7 @@ export function Composer({
                     ? 'Upload a video (MP4, MOV or WebM, up to 30 s)'
                     : picker === 'reference' && clipRoom && !sourceTab
                       ? `Upload ${motion ? 'the motion video' : words.upload}${roomFor('video') && clipRange(model) ? ` (${clipRange(model)?.min}–${motionSecondsLimit(model, draft.options) ?? clipRange(model)?.max} s)` : ''}`
-                      : 'Upload a picture (JPEG, PNG, WebP)'}
+                      : 'Upload a picture (JPEG, PNG, WebP, HEIC)'}
               </Button>
               {pickerAssets.length > 0 ? (
                 <>

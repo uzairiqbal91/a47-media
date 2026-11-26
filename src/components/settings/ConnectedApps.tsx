@@ -10,6 +10,9 @@
  * The name shown is where the app sends people back, never the name it gave itself; that one is shown
  * small, as unverified. Disconnect ends the app's sign-in; an access pass it already has runs out
  * within the hour, which the copy says.
+ *
+ * ENG-2103: Mission Control › Connected apps reuses this list for staff, with `staff` set: the apps
+ * come in `staff.initialApps` from the staff lookup and Disconnect calls the staff route.
  */
 
 import { useCallback, useEffect, useState } from 'react'
@@ -30,9 +33,16 @@ const formatDate = (value: string) => new Date(value).toLocaleDateString('en-US'
   year: 'numeric',
 })
 
-export function ConnectedApps() {
-  const [apps, setApps] = useState<ConnectedAppView[]>([])
-  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading')
+/** Staff acting on another person's account (ENG-2103). */
+export type StaffConnectedAppsTarget = {
+  publisherId: string
+  email: string
+  initialApps: ConnectedAppView[]
+}
+
+export function ConnectedApps({ staff }: { staff?: StaffConnectedAppsTarget } = {}) {
+  const [apps, setApps] = useState<ConnectedAppView[]>(staff?.initialApps ?? [])
+  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>(staff ? 'ready' : 'loading')
   const [confirmingId, setConfirmingId] = useState<string | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [error, setError] = useState<{ id: string; message: string } | null>(null)
@@ -41,7 +51,7 @@ export function ConnectedApps() {
   const load = useCallback(async () => {
     setLoadState('loading')
     try {
-      const response = await fetch('/api/connected-apps')
+      const response = await fetch(staff ? `/api/mission-control/connected-apps?email=${encodeURIComponent(staff.email)}` : '/api/connected-apps')
       if (!response.ok) throw new Error('load failed')
       const body = await response.json() as { apps?: ConnectedAppView[] }
       setApps(Array.isArray(body.apps) ? body.apps : [])
@@ -49,16 +59,19 @@ export function ConnectedApps() {
     } catch {
       setLoadState('error')
     }
-  }, [])
+  }, [staff])
 
-  useEffect(() => { void load() }, [load])
+  useEffect(() => { if (!staff) void load() }, [load, staff])
 
   const disconnect = async (app: ConnectedAppView) => {
     if (busyId) return
     setBusyId(app.clientId)
     setError(null)
     try {
-      const response = await fetch(`/api/connected-apps/${app.clientId}`, { method: 'DELETE' })
+      const response = await fetch(
+        staff ? `/api/mission-control/connected-apps/${staff.publisherId}/${app.clientId}` : `/api/connected-apps/${app.clientId}`,
+        { method: 'DELETE' },
+      )
       if (!response.ok && response.status !== 404) {
         setError({ id: app.clientId, message: 'We couldn’t disconnect this app. Please try again.' })
         return
@@ -76,9 +89,13 @@ export function ConnectedApps() {
   return (
     <section aria-labelledby="connected-apps-heading" className="flex flex-col gap-4">
       <div>
-        <h3 id="connected-apps-heading" className="type-title-lg text-foreground">Connected apps</h3>
+        <h3 id="connected-apps-heading" className="type-title-lg break-words text-foreground">
+          {staff ? `Connected apps for ${staff.email}` : 'Connected apps'}
+        </h3>
         <p className="type-body-sm mt-1 text-muted-foreground">
-          Apps you signed in to with your A47 account, like Claude or ChatGPT. Disconnect one to stop it using your account.
+          {staff
+            ? 'Apps this person signed in to with their A47 account. Disconnect one to stop it using their account.'
+            : 'Apps you signed in to with your A47 account, like Claude or ChatGPT. Disconnect one to stop it using your account.'}
         </p>
       </div>
       <p role="status" aria-live="polite" className="sr-only">{announcement}</p>
@@ -88,7 +105,7 @@ export function ConnectedApps() {
       )}
       {loadState === 'error' && (
         <div className="flex flex-wrap items-center gap-3 rounded-card border border-border bg-card px-5 py-4">
-          <p role="alert" className="type-body-sm min-w-0 flex-1 text-destructive">We couldn’t load your connected apps.</p>
+          <p role="alert" className="type-body-sm min-w-0 flex-1 text-destructive">{staff ? 'We couldn’t load this person’s connected apps.' : 'We couldn’t load your connected apps.'}</p>
           <Button type="button" variant="outline" className="a47-press min-h-10 rounded-control" onClick={() => void load()}>
             Try again
           </Button>
@@ -96,7 +113,9 @@ export function ConnectedApps() {
       )}
       {loadState === 'ready' && apps.length === 0 && (
         <p className="type-body-sm rounded-card border border-border bg-card px-5 py-6 text-muted-foreground">
-          No apps are connected. When you sign in to A47 from Claude, ChatGPT or Cursor, it shows here.
+          {staff
+            ? 'This person has no connected apps.'
+            : 'No apps are connected. When you sign in to A47 from Claude, ChatGPT or Cursor, it shows here.'}
         </p>
       )}
       {loadState === 'ready' && apps.length > 0 && (
@@ -131,7 +150,9 @@ export function ConnectedApps() {
                 {confirming && (
                   <div className="mt-3 flex flex-col gap-3 border-t border-border pt-3 sm:flex-row sm:items-center">
                     <p id={warningId} className="type-body-sm min-w-0 flex-1 text-foreground">
-                      {app.label} stops working with your account within an hour. To use it again, connect it again.
+                      {staff
+                        ? `${app.label} stops working with this person’s account within an hour. They can connect it again by signing in.`
+                        : `${app.label} stops working with your account within an hour. To use it again, connect it again.`}
                     </p>
                     <div className="flex gap-2">
                       <Button

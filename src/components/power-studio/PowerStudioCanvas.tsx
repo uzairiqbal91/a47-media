@@ -109,6 +109,7 @@ import {
   withImageSubmitKeys,
   withoutImageSubmitKeys,
 } from './power-studio-run-image'
+import { HEIC_ACCEPT, looksLikeHeicFile } from '@/lib/media/heic-shared'
 import {
   resolveVideoRunRequest,
   runVideoGeneration,
@@ -787,8 +788,8 @@ function UploadImageWell({
   function takeImageFile(list: FileList | null | undefined): File | null {
     const file = list?.[0]
     if (!file) return null
-    if (!file.type.startsWith('image/')) {
-      toast.error('Drop an image file (JPEG, PNG, or WebP)')
+    if (!file.type.startsWith('image/') && !looksLikeHeicFile(file)) {
+      toast.error('Drop an image file (JPEG, PNG, WebP, or HEIC)')
       return null
     }
     return file
@@ -869,7 +870,7 @@ function UploadImageWell({
         ref={inputRef}
         aria-label="Upload image file"
         type="file"
-        accept="image/jpeg,image/png,image/webp,image/*"
+        accept={`image/jpeg,image/png,image/webp,image/*,${HEIC_ACCEPT}`}
         className="sr-only"
         onChange={event => {
           const file = takeImageFile(event.target.files)
@@ -2096,7 +2097,7 @@ function UgcFillPanel({
         inputLabel={slot1Role === 'person' ? 'Upload image of the person' : 'Upload image of the product'}
         hint={slot1Role === 'person' ? 'A clear, front-facing photo works best.' : 'A plain background works best.'}
         goesTo="Goes into the UGC clip."
-        accept="image/jpeg,image/png,image/webp,image/*"
+        accept={`image/jpeg,image/png,image/webp,image/*,${HEIC_ACCEPT}`}
         emptyLabel={slot1Role === 'person' ? 'Add a photo of the person' : 'Add a product photo'}
         previewUrl={slot1?.data.previewUrl ?? null}
         uploadError={slot1?.data.uploadError ?? null}
@@ -2124,7 +2125,7 @@ function UgcFillPanel({
           inputLabel="Upload image of the product"
           hint="A plain background works best."
           goesTo="Goes into the UGC clip."
-          accept="image/jpeg,image/png,image/webp,image/*"
+          accept={`image/jpeg,image/png,image/webp,image/*,${HEIC_ACCEPT}`}
           emptyLabel="Add a product photo"
           previewUrl={productNode?.data.previewUrl ?? null}
           uploadError={productNode?.data.uploadError ?? null}

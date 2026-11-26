@@ -224,6 +224,21 @@ describe('ENG-891 — the photo desk in the context load', () => {
     expect([...search.coveredSlides({ match: initial.initialMatch, measured: initial.measured })]).toEqual([1])
   })
 
+  it('ENG-2401 — a cited article\'s photo is credited to its publisher or site, never the article\'s headline', async () => {
+    const headline = 'Kanye West’s January 2 Abu Dhabi Concert: Plans for a 360-Degree Stadium Show'
+    const load = async (row: Record<string, unknown>) => {
+      mocks.resolveSourceImageUrls.mockResolvedValue([{ imageUrl: 'https://news.example/photo.jpg', sourceUrl: 'https://www.news.example/story', sourceName: headline, ...row }])
+      const context = await loadHtmlCarouselContext('run-1', fakeClient({ photoPolicy: 'real_photos' }), undefined, { contentAssetModel: 'gpt-image-2.5-flare', photoDesk: true })
+      return context!.input.slides[0].asset
+    }
+    // As `resolveSourceImageUrls` writes a source with no publisher name: its site.
+    expect(await load({ outlet: 'news.example' })).toMatchObject({ reasonCode: 'verified_source_relevant_image', credit: 'Photo: news.example', photoDesk: { outlet: 'news.example' } })
+    // With a publisher name, that name.
+    expect((await load({ outlet: 'The National' })).credit).toBe('Photo: The National')
+    // A row with no outlet at all still names the page's site, never its headline.
+    expect((await load({})).credit).toBe('Photo: news.example')
+  })
+
   it('ENG-977 fix-up — "only my figures, no web search": the desk searches nothing outside and no cited photo is used; the slides are the style\'s artwork', async () => {
     const brief = { generation_context: { operatorBrief: "The operator's request:\nMake a 4-slide carousel. Only my figures, no web search." } }
     const empty = { model: 'test', status: 'matched', analyses: [], scores: [], gateResults: [], assignments: [] }

@@ -7,6 +7,7 @@ import {
   uploadImageReference,
 } from './power-studio-run-image'
 import type { PowerNodeData } from './power-studio-graph'
+import { HEIC_TOO_BIG_MESSAGE, HEIC_UPLOAD_MAX_BYTES } from '@/lib/media/heic-shared'
 
 function node(id: string, partial: Partial<PowerNodeData> & Pick<PowerNodeData, 'kind'>): {
   id: string
@@ -384,5 +385,12 @@ describe('uploadImageReference', () => {
       '/api/v1/ai-images/upload-reference',
       expect.objectContaining({ method: 'POST' }),
     )
+  })
+
+  it('stops a HEIC photo over 4 MB before uploading, saying what to do (ENG-1117)', async () => {
+    const fetchImpl = vi.fn()
+    const file = new File([new Uint8Array(HEIC_UPLOAD_MAX_BYTES + 1)], 'IMG_0001.HEIC', { type: 'image/heic' })
+    expect(await uploadImageReference(file, fetchImpl as unknown as typeof fetch)).toEqual({ ok: false, message: HEIC_TOO_BIG_MESSAGE })
+    expect(fetchImpl).not.toHaveBeenCalled()
   })
 })

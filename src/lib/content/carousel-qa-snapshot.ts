@@ -31,6 +31,8 @@ const ADVERSE_ASSET_REASON_CODES = new Set([
   'source_video_frame_unconfirmed',
   // ENG-2385 — a portrait of the person on a slide that mentions an event: held the same way.
   'named_person_portrait',
+  // ENG-2402 — a photo whose page names the person only by a short form of their name: held the same way.
+  'person_named_by_short_name',
   // ENG-720 — the generated picture drew a figure on a named-person slide and was refused; or the
   // check that would have caught one did not run, so the picture shipped unchecked.
   'generated_figure_refused',
@@ -530,6 +532,8 @@ export const COPY_FIT_SCALE_THRESHOLD = 0.94
 export const COPY_FIT_BELOW_THRESHOLD_CODE = 'copy_fit_below_threshold'
 /** ENG-2219 — a template headline's letters run past its box over other content, and no room or size cleared them. */
 export const HEADLINE_OVER_CONTENT_CODE = 'headline_over_other_content'
+/** ENG-2413 — a template slide's second text block was too long for its box even at its smallest: it ends on "…". */
+export const SECONDARY_BODY_SHORTENED_CODE = 'secondary_body_shortened'
 /** ENG-2337 — words in a right-to-left script or letter the template cannot draw: held for a person. */
 export const UNDRAWABLE_SCRIPT_CODE = 'undrawable_script'
 
@@ -628,6 +632,7 @@ export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): Ca
     // ENG-857 — two text blocks still overlap (the renderer moved what the canvas allowed).
     if (metric.textOverlap === true) reasons.push('text_blocks_overlap')
     if (metric.undrawableScript === true) reasons.push(UNDRAWABLE_SCRIPT_CODE)
+    if (metric.secondaryBodyShortened === true) reasons.push(SECONDARY_BODY_SHORTENED_CODE)
     if (metric.headlineOverflow === true) reasons.push('headline_overflow')
     if (metric.bodyOverflow === true) reasons.push('body_overflow')
     // ENG-890 — type set smaller BY DESIGN (the cover's meaning floor, the operator's own words) is

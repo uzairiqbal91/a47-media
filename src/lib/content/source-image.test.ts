@@ -15,6 +15,7 @@ import {
   extractSourceImageUrl,
   resolveSourceImageUrl,
   resolveSourceImageUrls,
+  citedSourceOutlet,
   looksLikeLogoUrl,
   storyThumbnails,
   parseNamedPersonImage,
@@ -259,10 +260,18 @@ describe('resolveSourceImageUrls carousel set', () => {
     ], 3)
 
     expect(result).toEqual([
-      { imageUrl: 'https://cdn/one.jpg', sourceUrl: 'https://one.com', sourceName: 'One' },
-      { imageUrl: 'https://cdn/two.jpg', sourceUrl: 'https://two.com', sourceName: 'Two' },
-      { imageUrl: 'https://cdn/three.jpg', sourceUrl: 'https://three.com', sourceName: 'Three' },
+      { imageUrl: 'https://cdn/one.jpg', sourceUrl: 'https://one.com', sourceName: 'One', outlet: 'One' },
+      { imageUrl: 'https://cdn/two.jpg', sourceUrl: 'https://two.com', sourceName: 'Two', outlet: 'Two' },
+      { imageUrl: 'https://cdn/three.jpg', sourceUrl: 'https://three.com', sourceName: 'Three', outlet: 'Three' },
     ])
+  })
+
+  it('ENG-2401 — a source with no publisher name is credited to its site, never its headline', async () => {
+    mockedFetch.mockResolvedValueOnce(htmlResponse('<meta property="og:image" content="https://cdn/kanye.jpg">'))
+    const headline = 'Kanye West’s January 2 Abu Dhabi Concert: Plans for a 360-Degree Stadium Show'
+    const [row] = await resolveSourceImageUrls([{ url: 'https://www.thenationalnews.com/arts-culture/kanye', title: headline }], 1)
+    // The headline still reaches the matcher as the page's name; the credit's outlet is the site.
+    expect(row).toEqual({ imageUrl: 'https://cdn/kanye.jpg', sourceUrl: 'https://www.thenationalnews.com/arts-culture/kanye', sourceName: headline, outlet: 'thenationalnews.com' })
   })
 
   it('drops failed and duplicate photos without changing source order', async () => {
@@ -283,6 +292,29 @@ describe('resolveSourceImageUrls carousel set', () => {
       'https://cdn/shared.jpg',
       'https://cdn/last.jpg',
     ])
+  })
+})
+
+describe('ENG-2401 — citedSourceOutlet', () => {
+  const headline = 'Rory McIlroy dedicates eighth Race to Dubai title to his father'
+  it('names the publisher when the source has one', () => {
+    expect(citedSourceOutlet({ url: 'https://www.skysports.com/golf/news/1', title: headline, source_name: 'Sky Sports' })).toBe('Sky Sports')
+  })
+  it('falls back to the site, never the headline', () => {
+    expect(citedSourceOutlet({ url: 'https://www.skysports.com/golf/news/1', title: headline })).toBe('skysports.com')
+    // A publisher name that is only the headline again is no publisher name.
+    expect(citedSourceOutlet({ url: 'https://www.skysports.com/golf/news/1', title: headline, source_name: ` ${headline} ` })).toBe('skysports.com')
+    expect(citedSourceOutlet({ url: 'not a url', title: headline })).toBeUndefined()
+  })
+  it('a near copy of the headline is no publisher name either: with the outlet tacked on, or cut short', () => {
+    const url = 'https://gulfnews.com/sport/golf/1'
+    expect(citedSourceOutlet({ url, title: headline, source_name: `${headline} - Gulf News` })).toBe('gulfnews.com')
+    expect(citedSourceOutlet({ url, title: headline, source_name: `Gulf News: ${headline.toUpperCase()}` })).toBe('gulfnews.com')
+    expect(citedSourceOutlet({ url, title: headline, source_name: 'Rory McIlroy dedicates eighth Race…' })).toBe('gulfnews.com')
+    expect(citedSourceOutlet({ url, title: headline, source_name: 'Rory McIlroy dedicates eighth Race...' })).toBe('gulfnews.com')
+    // A real name stays, and so does a headline that is cut short on the source itself.
+    expect(citedSourceOutlet({ url, title: headline, source_name: 'Gulf News' })).toBe('Gulf News')
+    expect(citedSourceOutlet({ url, title: `${headline.slice(0, 20)}…`, source_name: 'Gulf News' })).toBe('Gulf News')
   })
 })
 

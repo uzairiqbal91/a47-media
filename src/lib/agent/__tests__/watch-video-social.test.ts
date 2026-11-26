@@ -78,6 +78,7 @@ import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { MAX_WATCH_VIDEO_PER_TURN, SHRINK_ABOVE_BYTES, WatchVideoError, WATCH_VIDEO_CREDIT_COST } from '@/lib/agent/watch-video'
 import { WATCH_VIDEO_NOT_WATCHED_CREDIT_COST } from '@/lib/agent/tool-costs'
 import { CAPTION_HINT_OPERATION } from '@/lib/agent/watch-video-run'
+import { fenceWatchText } from '@/lib/agent/watch-result-fence'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 const WS = '11111111-1111-1111-1111-111111111111'
@@ -150,7 +151,7 @@ describe('TikTok: acquire, then watch as bytes', () => {
     const data = res.data as Record<string, unknown>
     expect(data.platform).toBe('tiktok')
     expect(data.author).toBe('@tiktok')
-    expect(data.caption).toBe('Something amazing')
+    expect(data.caption).toBe(fenceWatchText('caption', 'Something amazing'))
     expect(data.duration_seconds).toBe(56)
     expect(data.source_url).toBe(TIKTOK)
     expect(data.model).toBe('google/gemini-3.8-flash')
@@ -344,7 +345,7 @@ describe('Facebook reel caption fallback', () => {
     const res = await executeAgentTool('watch_video', { url: FB_REEL }, WS, USER, client)
     expect(res.success).toBe(true)
     const data = res.data as Record<string, unknown>
-    expect(data.caption).toBe("It's not just a phase")
+    expect(data.caption).toBe(fenceWatchText('caption', "It's not just a phase"))
     expect(data.partial).toBe(true)
     expect(data.partial_reason).toBe('not_watched')
     expect(callLog).toEqual(['rpc:deduct_credits', 'rpc:refund_credits'])
@@ -489,7 +490,7 @@ describe('YouTube is unchanged: watched by URL, nothing acquired', () => {
     expect(res.success).toBe(true)
     const data = res.data as Record<string, unknown>
     expect(data.platform).toBe('youtube')
-    expect(data.transcript).toBe('Spoken words from captions.')
+    expect(data.transcript).toBe(fenceWatchText('transcript', 'Spoken words from captions.'))
     expect(data.partial).toBe(true)
     // ENG-1925 — captions only: the new label, its own sentence, and the caption-only price.
     expect(data.partial_reason).toBe('not_watched')

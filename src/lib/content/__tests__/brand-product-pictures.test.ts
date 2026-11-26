@@ -89,6 +89,7 @@ import {
   brandProductPromptRules,
   checkFoundPhotosForOtherProducts,
   loadBrandProductPhotos,
+  productPhotoUse,
   planBrandProductSlides,
   publicBrandName,
   saysSeveralVersions,
@@ -120,7 +121,7 @@ const KETTLE: Deck = [
 function fakeClient(params: {
   deck: Deck
   origin: 'chat' | 'mission_control'
-  photos?: Array<{ id: string; is_usable?: boolean | null }>
+  photos?: Array<{ id: string; is_usable?: boolean | null; storage_path?: string }>
   formatIntent?: Record<string, unknown>
   calls?: string[]
   slides?: (slides: Array<Record<string, unknown>>) => Array<Record<string, unknown>>
@@ -509,6 +510,12 @@ describe('ENG-2326 review 4 — what the operator chose always wins', () => {
     expect((await kept({}))!.input.slides[0].asset.reasonCodes).not.toContain('named_person_portrait')
   })
 
+  it('ENG-2402 — a kept photo found under a short form of the name is placed with its hold', async () => {
+    const kept = (over: Record<string, unknown>) => withRequest({ kind: 'keep_photo', imageUrl: 'https://img.example/still.jpg', sourceUrl: 'https://page.example/a', ...over } as never)
+    expect((await kept({ shortName: true }))!.input.slides[0].asset.reasonCodes).toEqual(expect.arrayContaining(['kept_for_new_words', 'person_named_by_short_name']))
+    expect((await kept({}))!.input.slides[0].asset.reasonCodes).not.toContain('person_named_by_short_name')
+  })
+
   it('a picture note or "find a photo": the search answers it, and the note is never reported as followed by the saved photo', async () => {
     const context = (await withRequest({ kind: 'search_again', subject: 'a glass on a terrace', excludePages: [], triedQueries: [] }))!
     expect(context.input.slides[0].asset.reasonCode).not.toBe('brand_product_photo')
@@ -671,6 +678,19 @@ describe('ENG-2326 review 5 and 6 — the photo itself: real pixels, once, and o
   })
 })
 
+describe('ENG-2412 — where the photo itself cannot go, a painted slide paints the product from it', () => {
+  it('one slide takes the photo; a painted slide it cannot go on paints from it; a real-photo or template deck gets nothing', () => {
+    const base = { painted: true, realPhotosAsked: false }
+    expect(productPhotoUse({ ...base, itself: true, problem: null })).toBe('photo')
+    expect(productPhotoUse({ ...base, itself: false, problem: null })).toBe('reference')
+    for (const problem of ['the photo is on another slide', 'the photo is too small for this slide']) {
+      expect(productPhotoUse({ ...base, itself: true, problem })).toBe('reference')
+      expect(productPhotoUse({ ...base, itself: true, problem, realPhotosAsked: true })).toBe('none')
+      expect(productPhotoUse({ ...base, itself: true, problem, painted: false })).toBe('none')
+    }
+  })
+})
+
 describe('ENG-2326 review 8 — time, and photos', () => {
   it('no call is started without its time, and the deck is as before', async () => {
     expect(brandProductCallMs(undefined)).toBe(15_000)
@@ -685,6 +705,12 @@ describe('ENG-2326 review 8 — time, and photos', () => {
   it('looks at up to eight saved photos, not three', async () => {
     const photos = Array.from({ length: 11 }, (_, index) => ({ id: `p${index}` }))
     expect(await loadBrandProductPhotos(fakeClient({ deck: KETTLE, origin: 'chat', photos }), WORKSPACE)).toHaveLength(8)
+  })
+  it('ENG-2411: a style round\'s painted slides are never the product photo, however new', async () => {
+    const painted = Array.from({ length: 17 }, (_, index) => ({ id: `painted-${index}`, storage_path: `${WORKSPACE}/kit/style-sets/f7ecf9e1-c628-4686-91af-76ff868231c7/${'ABCDE'[index % 5]}/v1/${index}.png` }))
+    const photos = await loadBrandProductPhotos(fakeClient({ deck: KETTLE, origin: 'chat', photos: [...painted, { id: 'bottle' }] }), WORKSPACE)
+    expect(photos?.map((photo) => photo.assetId)).toEqual(['bottle'])
+    expect(await loadBrandProductPhotos(fakeClient({ deck: KETTLE, origin: 'chat', photos: painted }), WORKSPACE)).toBeNull()
   })
 })
 
