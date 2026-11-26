@@ -9,6 +9,7 @@ import type { NoPhotoPictureRegister } from '@/lib/content/carousel-qa-snapshot'
 import type { CarouselSlideAssetDecision } from '@/lib/content/carousel-render-contract'
 import type { CarouselPhotoPromptRules } from '@/lib/content/carousel-ai-reference-prompt'
 import { photoFitsWindow } from '@/lib/content/carousel-photo-desk'
+import { isStyleSetStoragePath, STYLE_SET_STORAGE_LIKE } from '@/lib/content/carousel-style-reference-clean'
 import { CAROUSEL_RENDER_HEIGHT, CAROUSEL_RENDER_WIDTH } from '@/lib/content/carousel-render-contract'
 import { NO_PHOTO_NO_PEOPLE } from '@/lib/content/no-photo-picture-subject'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
@@ -116,11 +117,13 @@ export async function loadBrandProductPhotos(
       .eq('kind', 'image')
       .is('ingest_run_id', null)
       .is('brand_kit_reference_set_items', null)
+      // ENG-2411 — a style round's painted slides show a painted mock product, never the real one.
+      .not('storage_path', 'like', STYLE_SET_STORAGE_LIKE)
       .order('created_at', { ascending: false })
       .limit(MAX_PRODUCT_PHOTOS * 3)
     if (error) throw new Error(error.message)
     const rows = ((data ?? []) as Array<{ id: string; storage_path: string | null; is_usable: boolean | null }>)
-      .filter((row) => row.storage_path && row.is_usable !== false && !styleReferenceAssetIds.includes(row.id))
+      .filter((row) => row.storage_path && !isStyleSetStoragePath(row.storage_path) && row.is_usable !== false && !styleReferenceAssetIds.includes(row.id))
       .slice(0, MAX_PRODUCT_PHOTOS)
     const photos = await Promise.all(rows.map(async (row): Promise<BrandProductPhoto | null> => {
       try {

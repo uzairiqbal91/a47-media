@@ -7,6 +7,7 @@ import {
   type BrandColorRole,
 } from '@/lib/brand/brand-color-overrides'
 import { loadOneOffOnlyAssetIds } from '@/lib/brand/reference-sets'
+import { isStyleSetStoragePath } from '@/lib/content/carousel-style-reference-clean'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
 import type { VisualIdentity } from '@/lib/ingest/visual-identity'
 import type { OwnStorageReference } from '@/lib/workspace/workspace-references'
@@ -45,6 +46,8 @@ export interface ClientImageBranding {
 
 /** Enough to steer style; more just slows Seedream (each ref adds fetch + conditioning time). */
 const MAX_REFERENCE_IMAGES = 4
+/** A brand kit read of one pasted post: a style set's example, never the brand's own pictures (ENG-2411). */
+const EXAMPLE_POST_SOURCE = 'instagram_post'
 const SIGNED_URL_TTL_SECONDS = 3600
 /**
  * ENG-772 — the newest pictures the scraped/uploaded fallback chooses from: PostgREST's own cap,
@@ -131,7 +134,9 @@ export async function loadClientImageBranding(
       copiedOnly = null
     }
     const notCopied = (r: Ref) => (copiedOnly ? !copiedOnly.has(r.id) : !(r.ingest_run_id == null && r.source_url))
-    const rawRows = ((rows ?? []) as Array<Ref & { storage_path: string | null }>).filter(notCopied)
+    // ENG-2411 — a style round's painted slides are its previews: with no run they would count as UPLOADS.
+    const rawRows = ((rows ?? []) as Array<Ref & { storage_path: string | null }>)
+      .filter((r) => notCopied(r) && !isStyleSetStoragePath(r.storage_path))
     const usable = rawRows.filter(isUsable)
     const excludedForText = rawRows.length - usable.length
 
@@ -179,9 +184,12 @@ export async function loadClientImageBranding(
         for (const run of (runs ?? []) as Run[]) runsById.set(run.id, run)
       }
       const runOf = (r: Ref) => (r.ingest_run_id ? runsById.get(r.ingest_run_id) : undefined)
+      // ENG-2411 — a read of one pasted post exists to make a style set from it, often another
+      // company's (Proof & Crumb's came from three coffee shops): never this brand's reference.
+      const scraped = usable.filter((r) => runOf(r)?.source_type !== EXAMPLE_POST_SOURCE)
       const byRank = (a: { r: Ref; i: number }, b: { r: Ref; i: number }) => density(a.r) - density(b.r) || a.i - b.i
       const buckets = new Map<string, { latestRunAt: string; youtube: boolean; members: Array<{ r: Ref; i: number }> }>()
-      usable.forEach((r, i) => {
+      scraped.forEach((r, i) => {
         const run = runOf(r)
         const key = run?.source_ref ? `${run.source_type}:${run.source_ref}` : `run:${r.ingest_run_id}`
         const bucket = buckets.get(key) ?? { latestRunAt: '', youtube: run?.source_type === 'youtube', members: [] }

@@ -120,7 +120,7 @@ const KETTLE: Deck = [
 function fakeClient(params: {
   deck: Deck
   origin: 'chat' | 'mission_control'
-  photos?: Array<{ id: string; is_usable?: boolean | null }>
+  photos?: Array<{ id: string; is_usable?: boolean | null; storage_path?: string }>
   formatIntent?: Record<string, unknown>
   calls?: string[]
   slides?: (slides: Array<Record<string, unknown>>) => Array<Record<string, unknown>>
@@ -691,6 +691,12 @@ describe('ENG-2326 review 8 — time, and photos', () => {
   it('looks at up to eight saved photos, not three', async () => {
     const photos = Array.from({ length: 11 }, (_, index) => ({ id: `p${index}` }))
     expect(await loadBrandProductPhotos(fakeClient({ deck: KETTLE, origin: 'chat', photos }), WORKSPACE)).toHaveLength(8)
+  })
+  it('ENG-2411: a style round\'s painted slides are never the product photo, however new', async () => {
+    const painted = Array.from({ length: 17 }, (_, index) => ({ id: `painted-${index}`, storage_path: `${WORKSPACE}/kit/style-sets/f7ecf9e1-c628-4686-91af-76ff868231c7/${'ABCDE'[index % 5]}/v1/${index}.png` }))
+    const photos = await loadBrandProductPhotos(fakeClient({ deck: KETTLE, origin: 'chat', photos: [...painted, { id: 'bottle' }] }), WORKSPACE)
+    expect(photos?.map((photo) => photo.assetId)).toEqual(['bottle'])
+    expect(await loadBrandProductPhotos(fakeClient({ deck: KETTLE, origin: 'chat', photos: painted }), WORKSPACE)).toBeNull()
   })
 })
 
