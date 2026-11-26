@@ -240,6 +240,7 @@ import {
   OTHER_PRODUCT_PHOTO_DROPPED_CODE,
   brandProductAsset,
   brandProductDeckNote,
+  brandProductDrawNote,
   brandProductOf,
   checkFoundPhotosForOtherProducts,
   loadBrandProductPhotos,
@@ -247,6 +248,7 @@ import {
   productPhotoUse,
   publicBrandName,
   type BrandProductDeck,
+  type BrandProductPhoto,
 } from '@/lib/content/brand-product-pictures'
 import { writeCarouselCopy } from '@/lib/content/write-carousel-copy'
 import { addCostAttribution, withCostAttribution } from '@/lib/ai/cost-attribution-context'
@@ -3742,6 +3744,11 @@ export async function loadHtmlCarouselContext(
     const notUsed: Array<{ position: number; why: string }> = []
     /** ENG-2412 — slides that paint the product from the photo because the photo itself could not go there. */
     const paintedInstead: Array<{ position: number; why: string }> = []
+    /** ENG-2418 — slides left without the photo for its placement alone: a picture made for them is drawn from it. */
+    const drawFrom = new Map<number, { url: string; note: string }>()
+    // One encoding per saved photo, however many slides draw from it.
+    const photoUrls = new Map<string, string>()
+    const photoUrlOf = (photo: BrandProductPhoto) => photoUrls.get(photo.ref) ?? photoUrls.set(photo.ref, `data:image/png;base64,${photo.png.toString('base64')}`).get(photo.ref)!
     for (const [position, entry] of [...brandProduct.plan.bySlide].sort(([a], [b]) => a - b)) {
       if (keptForOperatorOrPerson(position)) {
         notUsed.push({ position, why: 'the operator\'s photo or a real person' })
@@ -3756,6 +3763,7 @@ export async function loadHtmlCarouselContext(
       if (use === 'none') {
         notUsed.push({ position, why: problem! })
         guardedSlides.add(position)
+        drawFrom.set(position, { url: photoUrlOf(entry.photo), note: brandProductDrawNote(entry.slide) })
         continue
       }
       if (use === 'photo') placedPhotos.add(entry.photo.ref)
@@ -3788,6 +3796,7 @@ export async function loadHtmlCarouselContext(
     brandProductDeck = {
       brandName,
       guarded: guardedSlides,
+      ...(drawFrom.size > 0 ? { drawFrom } : {}),
       record: {
         plan: brandProduct.plan.status,
         ...(brandProduct.plan.error ? { plan_error: brandProduct.plan.error } : {}),
@@ -3796,6 +3805,7 @@ export async function loadHtmlCarouselContext(
         slides: [...brandProductAssets].map(([position, placed]) => ({ position, ...placed.asset.brandProduct })),
         ...(notUsed.length > 0 ? { not_used: notUsed } : {}),
         ...(paintedInstead.length > 0 ? { painted_from_photo: paintedInstead } : {}),
+        ...(drawFrom.size > 0 ? { drawn_from_photo: [...drawFrom.keys()] } : {}),
         ...(brandProduct.plan.ownOther.size > 0 ? { other_product_of_brand: [...brandProduct.plan.ownOther].map(([position, why]) => ({ position, why })) } : {}),
         found_photos: check.status,
         ...(check.error ? { found_photos_error: check.error } : {}),
@@ -3803,7 +3813,11 @@ export async function loadHtmlCarouselContext(
       },
     }
   }
-  const brandProductNoteFor = (position: number): string | undefined => (brandProductDeck && guardedSlides.has(position) ? brandProductDeckNote(brandProductDeck) : undefined)
+  const brandProductNoteFor = (position: number): string | undefined => {
+    if (!brandProductDeck || !guardedSlides.has(position)) return undefined
+    const drawn = brandProductDeck.drawFrom?.get(position)
+    return drawn ? `${brandProductDeckNote(brandProductDeck)} ${drawn.note}` : brandProductDeckNote(brandProductDeck)
+  }
 
   const photoSearch: CarouselPhotoSearchWindow = { startedAt: photoSearchStartedAt, endedAt: Date.now() }
   const uncoveredSlides = pictureSlideDrafts.filter((slide) => !realAssetsByPosition.has(slide.position) && !brandProductAssets.has(slide.position))
@@ -3947,9 +3961,12 @@ export async function loadHtmlCarouselContext(
       // of the person, and that is a likeness the model must not be asked to reproduce.
       // ENG-2231 — nor on a likeness slide: its picture is the person, never another photo's scene.
       // ENG-2326 — nor is a found photo on a guarded slide: nothing checked it for another company's product.
-      contentReferenceUrls: requirement?.kind === 'named_person' || likenessNamesFor(slide.position).length > 0 || guardedSlides.has(slide.position)
-        ? undefined
-        : contentReferencesByPosition.get(slide.position),
+      // ENG-2418 — except the saved product photo itself, on a slide about exactly that product it could not go on.
+      contentReferenceUrls: brandProductDeck?.drawFrom?.get(slide.position)
+        ? [brandProductDeck.drawFrom.get(slide.position)!.url]
+        : requirement?.kind === 'named_person' || likenessNamesFor(slide.position).length > 0 || guardedSlides.has(slide.position)
+          ? undefined
+          : contentReferencesByPosition.get(slide.position),
       fallbackReason,
       candidateCount: realImageCandidates.length,
       model: options.contentAssetModel,
