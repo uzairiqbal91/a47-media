@@ -208,6 +208,8 @@ describe('ENG-2404 — a photo shown whole over its blur stands clear of the wor
     const top = containedPhotoTop(500, 1000, rows)
     expect(covers(top, 500, rows[0])).toBe(false)
     expect(covers(top, 500, rows[1])).toBe(true)
+    // From 300 to 500 it covers the lower title whole; at 500 it covers the fewest body rows (80).
+    expect(top).toBe(500)
   })
 
   it('the fitted photo is drawn where it stands, its rect with it; with no words it stays in the middle', async () => {

@@ -810,11 +810,12 @@ describe('ENG-2404 — an inside slide\'s photo shown whole over its blur stands
 
   it('letters left on the photo are read where they lie on it: a slot that is mostly dark blur does not pass them', async () => {
     // A photo nearly the slide's shape (1000x1200, whole at 540x648): dark, but white under where the body's letters
-    // land. The body's tall, wide slot is mostly dark, so read on its slot alone white passes; on the photo it does not.
+    // land (a band about 65 px tall). The body's tall, wide slot is mostly dark, so read on its slot alone white passes
+    // (the band is under a tenth of it); on the photo it does not.
     const photoOf = async (patch: boolean) => {
       const raw = Buffer.alloc(1000 * 1200 * 3)
       for (let y = 0; y < 1200; y++) for (let x = 0; x < 1000; x++) {
-        raw.set(patch && x < 560 && y >= 280 && y < 560 ? [250, 250, 250] : [20, 20, 24], (y * 1000 + x) * 3)
+        raw.set(patch && x < 560 && y >= 330 && y < 450 ? [250, 250, 250] : [20, 20, 24], (y * 1000 + x) * 3)
       }
       return sharp(raw, { raw: { width: 1000, height: 1200, channels: 3 } }).png().toBuffer()
     }
@@ -832,6 +833,21 @@ describe('ENG-2404 — an inside slide\'s photo shown whole over its blur stands
     // The same slide with no light patch: the letters read on the photo, no panel.
     const dark = await composeSatoriCarouselSlide(await input(false))
     expect(dark.metrics.colorsUsed.bodyPanel).toBe(false)
+
+    // ENG-2398 on the plain cover: a body panelled for its reading on the photo gives its headline a panel too, though
+    // the headline itself reads on the dark top of the photo.
+    const cover = async (patch: boolean) => composeSatoriCarouselSlide({
+      ...(await input(patch)),
+      slide: { headline: 'Disco Jazz', body: 'Disco and jazz' },
+      headlineSlot: slot({ box: { x: 0.05, y: 0.03, width: 0.9, height: 0.1 }, maxLines: 1 }),
+      plainCover: true,
+    })
+    const lightCover = await cover(true)
+    expect(lightCover.metrics.colorsUsed.bodyPanel).toBe(true)
+    expect(lightCover.metrics.colorsUsed.headlinePanel).toBe(true)
+    const darkCover = await cover(false)
+    expect(darkCover.metrics.colorsUsed.bodyPanel).toBe(false)
+    expect(darkCover.metrics.colorsUsed.headlinePanel).toBe(false)
   })
 
   it('a photo on the right half with the words on the left stays in the middle of its area', async () => {

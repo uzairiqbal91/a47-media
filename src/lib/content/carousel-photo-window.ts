@@ -1277,8 +1277,8 @@ export interface ContainedPhotoWordRow {
  * middle, as before, when no words lie on it there. Else, in order: where it covers the fewest rows of title letters
  * (staging 372b389d, slide 4: dodging a five-line body, it had moved onto the headline and the second block, dark letters
  * on a busy photo); then the fewest rows of any letters; then where it comes least within
- * {@link CONTAINED_PHOTO_WORD_GAP_PX} of them; then the nearest to the middle. Body text it still covers is read on the
- * photo by the slide's own legibility check (a colour that reads, else a panel). PURE.
+ * {@link CONTAINED_PHOTO_WORD_GAP_PX} of them; then the nearest to the middle. Words it still covers are read on the part
+ * of the photo they lie on, and get the slide's legibility panel where they do not read there. PURE.
  */
 export function containedPhotoTop(photoHeight: number, windowHeight: number, wordRows: ReadonlyArray<ContainedPhotoWordRow>): number {
   const centred = Math.floor((windowHeight - photoHeight) / 2)

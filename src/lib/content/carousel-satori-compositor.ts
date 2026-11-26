@@ -1497,7 +1497,18 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
   // photo is drawn as before.
   const bodyShift = plainCoverBodyShiftPx(params, faces)
   const bodyColor = bodyFit ? await bodyColorFor(params, sampledUnder, bodyShift) : null
-  const headlinePanelled = Boolean(params.plainCover && params.background && bodyColor && bodyColor.resolved.contrast < BODY_MIN_CONTRAST)
+  // The body's letters where they are drawn (moved clear of the headline on the plain cover, `plainCoverBodyShiftPx`), and
+  // its weaker reading: on its slot, and on a photo shown whole over its blur where its letters lie on it (ENG-2404).
+  const bodyLaid = bodyFit && bodyColor
+    ? await (async () => {
+        const box = { ...bodyFit.box, y: bodyFit.box.y + bodyShift }
+        const extent = paintedExtent({ box, lines: bodyFit.layout.lines.length, sizePx: bodyFit.layout.sizePx, lineHeight: bodyFit.lineHeight, verticalAlign: bodyColor.slot.verticalAlign })
+        const ink = inkBlock('body', extent, box, bodyFit.layout.lines, bodyFit.layout.sizePx, bodyFit.weight, bodyColor.slot.align, bodyFit.bodyScale)
+        const contrast = Math.min(bodyColor.resolved.contrast, await contrastOnContainedPhoto(bodyColor.resolved.color, ink))
+        return { box, extent, ink, contrast }
+      })()
+    : null
+  const headlinePanelled = Boolean(params.plainCover && params.background && bodyLaid && bodyLaid.contrast < BODY_MIN_CONTRAST)
   if (headlineFit) {
     const headlineRtl = readsRtl(params.slide.headline ?? '', params.slide)
     const slot = slotForText(params.headlineSlot, headlineRtl)
@@ -1668,19 +1679,17 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
     }
   }
 
-  if (bodyFit && bodyColor) {
+  if (bodyFit && bodyColor && bodyLaid) {
     const bodyRtl = readsRtl(params.slide.body ?? '', params.slide)
     const { slot, requestedColor } = bodyColor
     const { weight, lineHeight, bodyScale, layout } = bodyFit
     let resolvedColor = bodyColor.resolved
     // ENG-2398 — on the plain cover, letters that run into the headline's move down clear of them, before any panel is
     // drawn (`plainCoverBodyShiftPx`). Other slides are laid as before.
-    const box = { ...bodyFit.box, y: bodyFit.box.y + bodyShift }
-    const bodyExtent = paintedExtent({ box, lines: layout.lines.length, sizePx: layout.sizePx, lineHeight, verticalAlign: slot.verticalAlign })
-    const bodyInk = inkBlock('body', bodyExtent, box, layout.lines, layout.sizePx, weight, slot.align, bodyScale)
+    const { box, extent: bodyExtent, ink: bodyInk } = bodyLaid
     blocks.push(bodyInk)
     const bodyPanel = legibilityPanelFor({
-      slot: 'body', contrast: Math.min(resolvedColor.contrast, await contrastOnContainedPhoto(resolvedColor.color, bodyInk)), minimum: BODY_MIN_CONTRAST,
+      slot: 'body', contrast: bodyLaid.contrast, minimum: BODY_MIN_CONTRAST,
       box: bodyExtent,
       canvas: { width, height }, color: theme.background,
     })
