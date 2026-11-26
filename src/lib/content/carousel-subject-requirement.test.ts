@@ -1471,7 +1471,8 @@ describe('ENG-2402 — a real portrait of Rupa Biswas Sen, read by a shorter for
     slides: [{ position: 2, headline: 'Rupa Biswas Sen’s “Aaj Shanibar” plays on Worldwide FM in GTA 6', body: 'The game’s launch brought her 1982 song to millions of players.' }],
     entityKinds: { [carouselEntityKey(rupa)]: 'person', [carouselEntityKey('Canada')]: 'place', [carouselEntityKey('Worldwide FM')]: 'organization', [carouselEntityKey('GTA 6')]: 'other', [carouselEntityKey('Aaj Shanibar')]: 'other' },
   })[0]
-  const indulgexpress = 'Rupa Biswas Bengali disco classic Aaj Shanibar features in GTA 6 radio soundtrack . indulgexpress.com . /culture/music/2026/Nov/21/rupa-biswas-bengali-disco-classic-aaj-shanibar-features-in-gta-6-radio-soundtrack'
+  // Its stored address; its title is written from the address (the render keeps no page words).
+  const indulgexpress = 'Rupa Biswas’ Bengali disco classic Aaj Shanibar features in GTA 6 radio soundtrack . indulgexpress.com . /culture/music/2026/Nov/21/rupa-biswas-bengali-disco-classic-aaj-shanibar-features-in-gta-6-radio-soundtrack'
   const gulfNews = 'Rupa Biswas Sen\'s 44-year-old Bengali disco hit finds global fame in GTA 6 . gulfnews.com . /entertainment/rupa-biswas-sens-44-year-old-bengali-disco-hit-finds-global-fame-in-gta-6-1.500758707'
   const gate = (read: string[], source: string, named = rupa) => evaluateCarouselSubjectGate({
     requirement: { ...slide, protectedEntities: [named], identityEntities: [named] },
@@ -1526,8 +1527,55 @@ describe('ENG-2402 — a real portrait of Rupa Biswas Sen, read by a shorter for
     expect(gate([read], `${named} . ${read}`, named).passed).toBe(false)
   })
 
+  // The review of PR 2813: a longer, different person in the source; family-first, four-word and initialled names.
+  it.each([
+    ['Rupa Biswas Sen', ['Rupa Biswas'], 'Rupa Biswas Roy, singer'],
+    ['Rupa Biswas Sen', ['Rupa Biswas Sen'], 'Rupa Biswas Roy, singer'],
+    ['Rupa Biswas Sen', ['Rupa Sen'], 'Rupa Sen Gupta portrait'],
+    ['Rupa Biswas Sen', ['Rupa Biswas'], 'Rupa Biswas Bengali Disco Classic'],
+    ['Rupa Biswas Sen', ['Rupa Biswas'], 'rupa-biswas-roy . /culture/rupa-biswas-roy'],
+    ['Donald John Trump', ['Donald Trump'], 'Donald John Trump Jr. portrait'],
+    ['Donald John Trump', ['Donald John Trump'], 'Donald John Trump Jr. portrait'],
+    ['Kim Jong Un', ['Kim Jong Un'], 'Kim Jong Il official portrait'],
+    ['Kim Jong Un', ['Kim Jong'], 'Kim Jong Un official portrait'],
+    ['Lee Hsien Loong', ['Lee Hsien Loong'], 'Lee Hsien Yang portrait'],
+    ['Lee Hsien Loong', ['Lee Hsien'], 'Lee Hsien Loong portrait'],
+    ['Nguyen Phu Trong', ['Nguyen Phu'], 'Nguyen Phu Trong'],
+    ['George Herbert Walker Bush', ['George Walker Bush'], 'George Walker Bush portrait'],
+    ['George W Bush', ['George W'], 'George W. Romney portrait'],
+    ['George H W Bush', ['George H W'], 'George H W Bush'],
+    ['Ludwig van Beethoven', ['Ludwig Beethoven'], 'Ludwig Beethoven portrait'],
+    ['Juan de la Cruz', ['Juan Cruz'], 'Juan Cruz'],
+    ['Jose Luis Rodriguez Zapatero', ['Jose Luis Rodriguez'], 'Jose Luis Rodriguez singer'],
+  ])('refuses %s read as %j from "%s"', (named, read, source) => {
+    expect(gate(read, source, named).passed).toBe(false)
+  })
+
+  it.each([
+    ['Rupa Biswas, singer, at home'], ['Singer Rupa Biswas performs in Kolkata'], ['Rupa Biswas Singer'], ['Rupa Biswas'],
+  ])('takes "%s" for her: the short form, and no further name after it', (source) => {
+    expect(gate(['Rupa Biswas'], source).passed).toBe(true)
+  })
+
+  it.each([['Rupa Biswas Roy'], ['Rupa Biswas'], ['Rupa Sen']])('two people in the story share a short form: with "%s" named too, "Rupa Biswas" or "Rupa Sen" is not her', (other) => {
+    const two = { ...slide, storyEntities: [...slide.storyEntities, other], entityKinds: { ...slide.entityKinds, [carouselEntityKey(other)]: 'person' as const } }
+    const read = other === 'Rupa Sen' ? 'Rupa Sen' : 'Rupa Biswas'
+    expect(evaluateCarouselSubjectGate({
+      requirement: two, candidateId: 'c', analysis: { entities: [read], subjects: [], depictsIdentifiablePeople: true, prominentPeople: 1 },
+      score: { entityMatch: 1, sameEvent: false, namedPortrait: true }, portraitSource: { text: gulfNews, anotherOccasion: false },
+    }).passed).toBe(false)
+  })
+
+  it('a story name that holds her whole name is her, never another person', () => {
+    const own = { ...slide, storyEntities: [...slide.storyEntities, 'Rupa Biswas Sen’s Disco Jazz'] }
+    expect(evaluateCarouselSubjectGate({
+      requirement: own, candidateId: 'c', analysis: { entities: ['Rupa Biswas'], subjects: [], depictsIdentifiablePeople: true, prominentPeople: 1 },
+      score: { entityMatch: 1, sameEvent: false, namedPortrait: true }, portraitSource: { text: gulfNews, anotherOccasion: false },
+    }).passed).toBe(true)
+  })
+
   it('an ordinary slide matches her as before, and the desk holds a portrait to the gate\'s rule', () => {
-    const page = 'Rupa Biswas Bengali disco classic Aaj Shanibar features in GTA 6 radio soundtrack'
+    const page = 'Rupa Biswas’ Bengali disco classic Aaj Shanibar features in GTA 6 radio soundtrack'
     expect(readsAsPerson(slide, rupa, ['Rupa Biswas'])).toBe(true)
     // The desk's right-person check: her page names her "Rupa Biswas" only.
     expect(pageAndReadingName(slide, rupa, page, ['Rupa Biswas'])).toEqual({ named: false, confirmed: false })
