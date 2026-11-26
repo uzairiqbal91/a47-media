@@ -129,9 +129,24 @@ export async function GET(req: NextRequest) {
       || !failedAccountIds
       || accountIds.length === 0
       || failedAccountIds.length > 0
+    // ENG-2436: a refused connect left no trace, so the cause of a wrong "already connected"
+    // could not be told apart. One line per callback: no tokens, no other person's ids.
+    const trace = {
+      host: req.nextUrl.host,
+      hadConnectContext: !!connectContext,
+      workspaceScoped: !!workspaceContext,
+      provider: providerPlatform,
+      expectedPlatform,
+      isSuccess: callbackSucceeded,
+      providerError: callbackError ? callbackError.slice(0, 200) : null,
+      accountCount: accountIds?.length ?? null,
+      failedCount: failedAccountIds?.length ?? null,
+    }
+    console.info('[social-callback] received', trace)
     if (genericFailure && expectedPlatform) {
       const namedIds = [...new Set([...(accountIds ?? []), ...(failedAccountIds ?? [])])]
       if (await findAlreadyOnPostforme(namedIds, expectedPlatform, externalId)) {
+        console.warn('[social-callback] refused: an account came back under another owner', trace)
         settingsUrl.searchParams.set('error', alreadyOnPostformeErrorCode(expectedPlatform))
         return redirectAndClear(settingsUrl)
       }
@@ -141,6 +156,7 @@ export async function GET(req: NextRequest) {
       const alreadyConnected = callbackError
         ? alreadyOnPostformeErrorFromProvider(callbackError, expectedPlatform)
         : null
+      console.warn('[social-callback] refused: Post for Me reported a failure', { ...trace, alreadyConnected: !!alreadyConnected })
       settingsUrl.searchParams.set('error', alreadyConnected || callbackError || 'connection_cancelled')
       return redirectAndClear(settingsUrl)
     }
