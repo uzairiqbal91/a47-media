@@ -21,6 +21,7 @@ function saved(over: Partial<SavedAdPlan> = {}): SavedAdPlan {
       captionAnchor: 'lower',
     } as never,
     prompts: { plan: 'p', enhanced: null },
+    stills: null,
     ...over,
   }
 }
