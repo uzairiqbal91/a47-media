@@ -190,6 +190,28 @@ describe('ENG-2404 — a photo shown whole over its blur stands clear of the wor
     expect(covers(top, 400, { y0: 700, y1: 1000 })).toBe(false)
   })
 
+  it('no clear spot: the headline and second block stay off the photo, the body takes it (staging 372b389d, slide 4)', () => {
+    // A 608 px photo in 1350: the headline 169-230 and second block 466-590 above a five-line body 740-999. Counting
+    // rows alone put the photo at the top, over both titles (191 rows) to spare the body (248).
+    const title = [{ y0: 169, y1: 230, title: true }, { y0: 466, y1: 590, title: true }]
+    const body = { y0: 740, y1: 999 }
+    const top = containedPhotoTop(608, 1350, [...title, body])
+    expect(title.some((row) => covers(top, 608, row))).toBe(false)
+    expect(top).toBeGreaterThanOrEqual(590 + CONTAINED_PHOTO_WORD_GAP_PX)
+    // Untagged, the same rows are all one kind: the fewest rows, as before.
+    expect(containedPhotoTop(608, 1350, [{ y0: 169, y1: 230 }, { y0: 466, y1: 590 }, body])).toBe(0)
+  })
+
+  it('titles it cannot clear are covered as little as it can, before any body row counts', () => {
+    // Titles at both ends leave no clear place between them: it covers the shorter one, and only then spares the body.
+    const rows = [{ y0: 0, y1: 300, title: true }, { y0: 600, y1: 700, title: true }, { y0: 320, y1: 580 }]
+    const top = containedPhotoTop(500, 1000, rows)
+    expect(covers(top, 500, rows[0])).toBe(false)
+    expect(covers(top, 500, rows[1])).toBe(true)
+    // From 300 to 500 it covers the lower title whole; at 500 it covers the fewest body rows (80).
+    expect(top).toBe(500)
+  })
+
   it('the fitted photo is drawn where it stands, its rect with it; with no words it stays in the middle', async () => {
     const photo = await sharp({ create: { width: 1600, height: 900, channels: 3, background: { r: 220, g: 40, b: 40 } } }).png().toBuffer()
     const wide = [{ x: 0, y: 0.05, width: 1, height: 0.1 }]
