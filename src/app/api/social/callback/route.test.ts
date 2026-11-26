@@ -408,8 +408,23 @@ describe('social callback — Pages another brand already uses (ENG-2436)', () =
     expect(choice).toMatchObject({ userId: USER_ID, workspaceId: XYZ, platform: 'linkedin', accountIds: ['spc_one', 'spc_two'] })
   })
 
-  it('names the Page and its brand when nothing usable is left, and never says disconnect', async () => {
+  /** A service client whose `social_connections` read answers `rows`; any write is recorded. */
+  function serviceWithRows(rows: unknown[]) {
+    const upsert = vi.fn(async () => ({ error: null }))
+    const eqs: unknown[][] = []
+    const query = {
+      select: vi.fn(() => query),
+      eq: vi.fn((...args: unknown[]) => { eqs.push(args); return query }),
+      limit: vi.fn(async () => ({ data: rows, error: null })),
+      upsert,
+    }
+    mocks.createServiceClient.mockResolvedValue({ from: vi.fn(() => query) })
+    return { upsert, eqs }
+  }
+
+  it('names the Page and the brand that posts with it when nothing usable is left, and never says disconnect', async () => {
     brandConnect()
+    const service = serviceWithRows([{ id: 'row-news' }])
     pages({ spc_a47: linkedin('spc_a47', `workspace:${NEWS}`, 'A47 Media') })
 
     const response = await GET(request(
@@ -420,6 +435,46 @@ describe('social callback — Pages another brand already uses (ENG-2436)', () =
     expect(location.searchParams.get('error')).toBe('already_on_postforme_linkedin')
     expect(location.searchParams.getAll('taken')).toEqual(['A47 Media'])
     expect(location.searchParams.get('taken_brand')).toBe('A47 News')
+    expect(service.eqs).toEqual(expect.arrayContaining([
+      ['postforme_account_id', 'spc_a47'],
+      ['client_workspace_id', NEWS],
+      ['connected', true],
+    ]))
+    expect(service.upsert).not.toHaveBeenCalled()
+  })
+
+  it('does not name a brand that no longer posts with the Page', async () => {
+    brandConnect()
+    const service = serviceWithRows([])
+    pages({ spc_a47: linkedin('spc_a47', `workspace:${NEWS}`, 'A47 Media') })
+
+    const response = await GET(request('isSuccess=true&provider=linkedin&failedAccountIds=spc_a47'))
+    const location = new URL(response.headers.get('location') ?? '')
+
+    expect(location.searchParams.get('error')).toBe('already_on_postforme_linkedin')
+    expect(location.searchParams.get('taken_brand')).toBeNull()
+    expect(service.upsert).not.toHaveBeenCalled()
+  })
+
+  it('still refuses when Post for Me reports another error beside the accounts', async () => {
+    brandConnect()
+    pages({ spc_mine: linkedin('spc_mine', `workspace:${XYZ}`, 'xyz Page') })
+
+    const response = await GET(request(
+      'isSuccess=true&provider=linkedin&accountIds=spc_mine&error=insufficient_permissions',
+    ))
+
+    expect(new URL(response.headers.get('location') ?? '').searchParams.get('error')).toBe('insufficient_permissions')
+    expect(mocks.createServiceClient).not.toHaveBeenCalled()
+  })
+
+  it('does not blame another brand when a failed account is unexplained', async () => {
+    brandConnect()
+    pages({ spc_a47: linkedin('spc_a47', `workspace:${NEWS}`, 'A47 Media') }) // spc_broken cannot be read
+
+    const response = await GET(request('isSuccess=true&provider=linkedin&failedAccountIds=spc_a47,spc_broken'))
+
+    expect(new URL(response.headers.get('location') ?? '').searchParams.get('error')).toBe('no_account_found')
     expect(mocks.createServiceClient).not.toHaveBeenCalled()
   })
 
@@ -430,6 +485,7 @@ describe('social callback — Pages another brand already uses (ENG-2436)', () =
         ? { ok: true, workspace: { id: XYZ, name: 'xyz-2', created_by: 'owner-1' }, actorUserId: USER_ID, via: 'owner' }
         : { ok: false, reason: 'not_authorized' }
     ))
+    serviceWithRows([{ id: 'row-news' }])
     pages({ spc_a47: linkedin('spc_a47', `workspace:${NEWS}`, 'A47 Media') })
 
     const response = await GET(request('isSuccess=true&provider=linkedin&accountIds=spc_a47'))

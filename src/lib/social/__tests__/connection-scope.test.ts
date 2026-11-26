@@ -23,7 +23,7 @@ const ROUTES = [
 describe('socialConnectionErrorMessage', () => {
   it('names an account Post for Me already has, and keeps a plain failure generic', () => {
     expect(socialConnectionErrorMessage('already_on_postforme_linkedin')).toBe(
-      'This LinkedIn account is already used by another brand, so it wasn’t connected here. Nothing changed on that brand. Connect a different account, or ask A47 for help.',
+      'This LinkedIn account is already linked to another brand, so it wasn’t connected here. Nothing changed on that brand. Connect a different account, or ask A47 for help.',
     )
     // ENG-2436: name the Page in the way, and its brand only when the callback found the person may see it.
     expect(socialConnectionErrorMessage(
@@ -36,7 +36,7 @@ describe('socialConnectionErrorMessage', () => {
       'already_on_postforme_linkedin',
       new URLSearchParams('taken=A47+Media&taken=Other+Page'),
     )).toBe(
-      'The LinkedIn accounts “A47 Media”, “Other Page” are already used by other brands, so they weren’t connected here. Nothing changed on those brands. Connect a different account, or ask A47 for help.',
+      'The LinkedIn accounts “A47 Media”, “Other Page” are already linked to other brands, so they weren’t connected here. Nothing changed on those brands. Connect a different account, or ask A47 for help.',
     )
     // Never send the person to disconnect it in Post for Me: that stops the other brand posting.
     expect(socialConnectionErrorMessage('already_on_postforme_facebook')).not.toMatch(/disconnect/i)

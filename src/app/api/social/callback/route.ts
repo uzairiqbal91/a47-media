@@ -167,25 +167,32 @@ export async function GET(req: NextRequest) {
       return finish('taken', { takenCount: takenIds.length, brandNamed: !!brand })
     }
 
-    if (callbackSucceeded === 'false' || (callbackError && !accountIds?.length)) {
-      if (takenIds.length > 0) return await refuseTaken()
-      const alreadyConnected = callbackError
-        ? alreadyOnPostformeErrorFromProvider(callbackError, expectedPlatform)
-        : null
-      console.warn('[social-callback] refused: Post for Me reported a failure', { ...trace, alreadyConnected: !!alreadyConnected })
-      settingsUrl.searchParams.set('error', alreadyConnected || callbackError || 'connection_cancelled')
-      return redirectAndClear(settingsUrl)
+    // A failed account that is not another brand's is unexplained: it keeps the connect refused.
+    const unexplainedFailure = (failedAccountIds ?? []).some((id) => verdictOf(id) !== 'taken')
+    const onlyTakenInTheWay = takenIds.length > 0 && !unexplainedFailure
+    // Post for Me's error text is explained only when it is its "External Id already exists"
+    // refusal and the accounts it refused are taken. Any other error still refuses the connect.
+    const providerAlreadyExists = callbackError
+      ? alreadyOnPostformeErrorFromProvider(callbackError, expectedPlatform)
+      : null
+    const errorExplained = !callbackError || (!!providerAlreadyExists && onlyTakenInTheWay)
+
+    if (callbackSucceeded === 'false' || !errorExplained) {
+      if (onlyTakenInTheWay) return await refuseTaken()
+      console.warn('[social-callback] refused: Post for Me reported a failure', { ...trace, alreadyConnected: !!providerAlreadyExists })
+      settingsUrl.searchParams.set('error', providerAlreadyExists || callbackError || 'connection_cancelled')
+      return finish('provider_failure', { alreadyConnected: !!providerAlreadyExists })
     }
 
     if (!expectedPlatform || !accountIds || !failedAccountIds || accountIds.length === 0) {
-      if (takenIds.length > 0) return await refuseTaken()
+      if (onlyTakenInTheWay) return await refuseTaken()
       settingsUrl.searchParams.set('error', 'no_account_found')
       return finish('no_account_found')
     }
 
     // An account that failed for any reason but "another brand has it" is not explained, so the
     // connect stays refused as before rather than guessing which account the person wanted.
-    if (failedAccountIds.some((id) => verdictOf(id) !== 'taken')) {
+    if (unexplainedFailure) {
       settingsUrl.searchParams.set('error', singleDestinationRefusal(expectedPlatform) ?? 'connection_incomplete')
       return finish('failed_account')
     }
@@ -272,13 +279,22 @@ async function lookUpAccounts(ids: string[]): Promise<Map<string, SocialAccount 
 const WORKSPACE_EXTERNAL_ID = /^workspace:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i
 
 /**
- * The name of the brand that already uses this account, only when this person may open that brand.
- * A person's own (non-brand) connection is never named.
+ * The name of the brand that already posts with this account: only when Post for Me holds it for
+ * that brand AND a live connection row of that brand uses it, and only when this person may open
+ * that brand. A person's own (non-brand) connection is never named.
  */
 async function visibleBrandName(account: SocialAccount | null, userId: string): Promise<string | null> {
   const workspaceId = account?.external_id?.match(WORKSPACE_EXTERNAL_ID)?.[1]
-  if (!workspaceId) return null
+  if (!account || !workspaceId) return null
   try {
+    const { data, error } = await (await createServiceClient())
+      .from('social_connections')
+      .select('id')
+      .eq('postforme_account_id', account.id)
+      .eq('client_workspace_id', workspaceId)
+      .eq('connected', true)
+      .limit(1)
+    if (error || !data?.length) return null
     const actor = await resolveWorkspaceActor(workspaceId, userId)
     return actor.ok && actor.workspace.name ? actor.workspace.name : null
   } catch {
