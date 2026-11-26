@@ -24,6 +24,7 @@ vi.mock('@/lib/studio/storage', () => ({
 }))
 
 import { ClipRefused } from '@/lib/studio/clips'
+import { HEIC_TOO_BIG_MESSAGE } from '@/lib/media/heic-shared'
 
 const USER = '11111111-2222-3333-4444-555555555555'
 const ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
@@ -96,9 +97,13 @@ describe('POST /api/studio/clips (upload slot)', () => {
     const big = await POST(post('/api/studio/clips', { contentType: 'image/png', bytes: 25.3 * 1048576 }))
     expect(big.status).toBe(413)
     expect((await big.json()).error).toBe('That file is 26 MB. Pictures can be up to 25 MB.')
+    const avif = await POST(post('/api/studio/clips', { contentType: 'image/avif', bytes: 9 * 1048576 }))
+    expect(avif.status).toBe(400)
+    expect((await avif.json()).error).toBe('Please upload a JPEG, PNG or WebP picture.')
+    // ENG-1117: storage never takes HEIC; a HEIC photo up to 4 MB goes as a form and is kept as JPEG.
     const heic = await POST(post('/api/studio/clips', { contentType: 'image/heic', bytes: 9 * 1048576 }))
-    expect(heic.status).toBe(400)
-    expect((await heic.json()).error).toBe('Please upload a JPEG, PNG or WebP picture.')
+    expect(heic.status).toBe(413)
+    expect((await heic.json()).error).toBe(HEIC_TOO_BIG_MESSAGE)
     expect(mocks.createSignedUploadUrl).not.toHaveBeenCalled()
   })
 

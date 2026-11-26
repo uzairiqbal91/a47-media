@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Blob as NodeBlob } from 'node:buffer'
 import { NextRequest, NextResponse } from 'next/server'
+import sharp from 'sharp'
+import { HEIC_TOO_BIG_MESSAGE, HEIC_UNREADABLE_MESSAGE, HEIC_UPLOAD_MAX_BYTES } from '@/lib/media/heic'
+import { CORRUPT_HEIC, HEIC_FIXTURE } from '@/lib/media/__tests__/fixtures/heic-fixture'
 
 const mocks = vi.hoisted(() => {
   const query: Record<string, ReturnType<typeof vi.fn>> = {}
@@ -298,5 +301,72 @@ describe('POST /api/ai-videos/upload-frame with a source creation', () => {
         clock.mockRestore()
       }
     })
+  })
+})
+
+describe('POST /api/ai-videos/upload-frame with an iPhone HEIC photo (ENG-1117)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://project.supabase.co'
+    process.env.STUDIO_SIGNED_PLAYBACK = '1'
+    mocks.forbidExternalUser.mockResolvedValue(null)
+    mocks.getUser.mockResolvedValue({ data: { user: { id: 'publisher-1' } }, error: null })
+    mocks.upload.mockResolvedValue({ error: null })
+    mocks.createSignedUrls.mockImplementation(async (paths: string[]) => ({
+      data: paths.map(path => ({ path, signedUrl: `https://signed.test/${path}`, error: null })),
+      error: null,
+    }))
+  })
+
+  function formUpload(bytes: Uint8Array, name: string, type: string) {
+    const form = new FormData()
+    form.append('file', new File([new Uint8Array(bytes)], name, { type }))
+    return new NextRequest('http://localhost/api/ai-videos/upload-frame', { method: 'POST', body: form })
+  }
+
+  it.each([
+    ['as the browser labels it', 'IMG_0001.HEIC', 'image/heic'],
+    ['with no browser type, as Windows sends it', 'IMG_0001.heic', ''],
+  ])('converts a HEIC photo %s to JPEG and stores only the JPEG', async (_label, name, type) => {
+    const response = await POST(formUpload(HEIC_FIXTURE, name, type))
+
+    expect(response.status).toBe(200)
+    expect(mocks.upload).toHaveBeenCalledTimes(1)
+    const [path, stored, opts] = mocks.upload.mock.calls[0] as [string, Uint8Array, { contentType: string }]
+    expect(path).toMatch(/^publisher-1\/uploads\/\d+\.jpg$/)
+    expect(opts).toEqual({ contentType: 'image/jpeg', upsert: false })
+    expect(await sharp(Buffer.from(stored)).metadata()).toMatchObject({ format: 'jpeg', width: 320, height: 240 })
+    expect(await response.json()).toEqual({ url: expect.stringMatching(/^https:\/\/signed\.test\/publisher-1\/uploads\/\d+\.jpg$/) })
+  })
+
+  it('refuses a damaged HEIC in plain words and stores nothing', async () => {
+    const response = await POST(formUpload(CORRUPT_HEIC, 'IMG_0002.HEIC', 'image/heic'))
+
+    expect(response.status).toBe(400)
+    expect((await response.json()).error).toBe(HEIC_UNREADABLE_MESSAGE)
+    expect(mocks.upload).not.toHaveBeenCalled()
+  })
+
+  it('refuses a HEIC over 4 MB with what to do instead', async () => {
+    const big = new Uint8Array(HEIC_UPLOAD_MAX_BYTES + 1)
+    big.set(HEIC_FIXTURE)
+    const response = await POST(formUpload(big, 'IMG_0003.HEIC', 'image/heic'))
+
+    expect(response.status).toBe(400)
+    expect((await response.json()).error).toBe(HEIC_TOO_BIG_MESSAGE)
+    expect(mocks.upload).not.toHaveBeenCalled()
+  })
+
+  it('never hands out a direct storage slot for HEIC, which storage does not take', async () => {
+    // A person the rate-limit tests above have not used up.
+    mocks.getUser.mockResolvedValue({ data: { user: { id: 'publisher-heic' } }, error: null })
+    const response = await POST(new NextRequest('http://localhost/api/ai-videos/upload-frame', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'seedance', fileSize: 2_000_000, contentType: 'image/heic' }),
+    }))
+
+    expect(response.status).toBe(400)
+    expect(mocks.createSignedUploadUrl).not.toHaveBeenCalled()
   })
 })

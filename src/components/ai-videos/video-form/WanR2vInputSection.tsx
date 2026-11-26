@@ -68,7 +68,7 @@ export function WanR2vInputSection({ media, onChange, uploads }: {
     <div>
       <p className="mb-2 text-xs text-muted-foreground">Opening frame <span className="text-muted-foreground/60">(optional)</span></p>
       <FrameUploadSlot label="Opening frame" url={openingFrame?.url ?? null} isUploading={false}
-        accept={ACCEPTED_IMAGE_TYPES} helpText="JPEG, PNG, or WebP up to 4 MB. Does not use a reference slot."
+        accept={ACCEPTED_IMAGE_TYPES} helpText="JPEG, PNG, WebP, or iPhone HEIC up to 4 MB. Does not use a reference slot."
         onUpload={async file => replaceOpeningFrame({ type: 'first_frame', ...(await uploads.image(file)) })}
         onClear={() => replaceOpeningFrame()} />
     </div>
@@ -120,7 +120,7 @@ export function WanR2vInputSection({ media, onChange, uploads }: {
         {visualReferences.length === 0 && <FileButton label="Add voice reference" accept={ACCEPTED_AUDIO_TYPES} disabled
           onSelect={async () => undefined} />}
       </div>
-      <p className="type-micro text-muted-foreground/60">JPEG, PNG, or WebP up to 4 MB. MP4 or MOV up to 50 MB. WAV or MP3 up to 15 MB. Add an image or video reference before attaching its voice reference; it guides vocal identity, not dialogue.</p>
+      <p className="type-micro text-muted-foreground/60">JPEG, PNG, WebP, or iPhone HEIC up to 4 MB. MP4 or MOV up to 50 MB. WAV or MP3 up to 15 MB. Add an image or video reference before attaching its voice reference; it guides vocal identity, not dialogue.</p>
     </div>
   </section>
 }

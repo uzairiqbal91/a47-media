@@ -10,6 +10,7 @@ import { checkRateLimit } from '@/lib/api/rate-limit'
 import { requireStudioStaff } from '@/lib/studio/auth'
 import { CLIP_MAX_BYTES, clipUploadType, incomingClipPath, PICTURE_MAX_BYTES, pictureUploadType } from '@/lib/studio/clips'
 import { STUDIO_BUCKET } from '@/lib/studio/storage'
+import { HEIC_TOO_BIG_MESSAGE, looksLikeHeicFile } from '@/lib/media/heic-shared'
 
 const MAX_CLIPS_PER_HOUR = 60
 const HOUR_MS = 60 * 60 * 1000
@@ -35,6 +36,10 @@ export async function POST(req: NextRequest) {
       ? { ext: clip.ext, max: CLIP_MAX_BYTES[clip.kind], noun: 'clip', limit: clip.kind === 'video' ? 'Clips' : 'Sound clips' }
       : null
   if (!upload) {
+    // ENG-1117: storage never takes HEIC, so only a form upload (4 MB or less) converts one to JPEG.
+    if (typeof body?.contentType === 'string' && looksLikeHeicFile({ type: body.contentType })) {
+      return NextResponse.json({ error: HEIC_TOO_BIG_MESSAGE }, { status: 413 })
+    }
     const isPicture = typeof body?.contentType === 'string' && body.contentType.startsWith('image/')
     return NextResponse.json(
       { error: isPicture ? 'Please upload a JPEG, PNG or WebP picture.' : 'Add an MP4, MOV or WebM video, or an MP3, WAV or M4A sound file.' },

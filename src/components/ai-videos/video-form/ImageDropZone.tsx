@@ -114,7 +114,7 @@ export function ImageDropZone({ urls, maxFiles, isUploading, onUpload, onClear, 
       {/* Limits + help */}
       <p className="type-micro text-muted-foreground/60 mt-1.5">
         {helpText}
-        {' '}Max {maxSizeMB} MB per image, {MIN_IMAGE_PX}–{MAX_IMAGE_PX}px. JPEG, PNG, or WebP.
+        {' '}Max {maxSizeMB} MB per image, {MIN_IMAGE_PX}–{MAX_IMAGE_PX}px. JPEG, PNG, WebP, or iPhone HEIC (up to 4 MB).
         {maxFiles > 1 && ` (${urls.length}/${maxFiles})`}
       </p>
     </div>

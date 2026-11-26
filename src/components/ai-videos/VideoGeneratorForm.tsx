@@ -10,7 +10,8 @@ import { cn } from '@/lib/utils'
 import { AI_VIDEO_MODELS, DEFAULT_VIDEO_MODEL_ID, getDefaultOptions, calculateVideoCreditCost, getModelDurationBounds, getVideoModelSelection, isHiddenVideoModel, isSeedance2, klingMotionCapSeconds, seedanceReferenceLimits, seedanceReferenceVideoHoldSeconds, seedance25MeasuredClipHold, WAN3_REFERENCE_LIMITS, WAN3_REFERENCE_VIDEO_HOLD_SECONDS, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB, HIDDEN_VIDEO_MODEL_UNAVAILABLE, type ModelId, lockedRatioForReferences, lastFrameWithoutFirst, SEEDANCE_LAST_FRAME_NEEDS_FIRST_MESSAGE } from '@/lib/ai/ai-video-models'
 import { ModelTabSelector } from './ModelTabSelector'
 import { ReferenceUploadZone, type UploadedReference, type Seedance2Mode } from './ReferenceUploadZone'
-import { completeReferenceImageUpload, uploadVideoReferenceFile } from './VideoReferenceUploader'
+import { completeReferenceImageUpload, uploadHeicReferenceImage, uploadVideoReferenceFile } from './VideoReferenceUploader'
+import { looksLikeHeicFile } from '@/lib/media/heic-shared'
 import type { SubmitFormData } from './AiVideoStudio'
 import type { SubmitResult } from '@/lib/dashboard/submit-result'
 import {
@@ -109,8 +110,10 @@ export async function uploadHappyHorseReferenceImage(file: File): Promise<string
   if (file.size > HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB * 1024 * 1024) {
     throw new Error(`Image must be ${HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB} MB or smaller`)
   }
+  // A HEIC photo is converted to JPEG by the form upload; storage never takes HEIC (ENG-1117).
+  if (looksLikeHeicFile(file)) return uploadHeicReferenceImage(file)
   if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-    throw new Error('Image must be JPEG, PNG, or WebP')
+    throw new Error('Image must be JPEG, PNG, WebP, or HEIC')
   }
   const signRes = await fetch('/api/v1/ai-videos/upload-frame', {
     method: 'POST',
