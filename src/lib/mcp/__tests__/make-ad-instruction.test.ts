@@ -10,6 +10,8 @@ import { describe, expect, it, vi } from 'vitest'
 import type { AdHookRequest } from '@/lib/ads/ad-hook-writer'
 import { withInstructionLines, chooseAdBriefs, planAdSet, type AdProductFacts } from '@/lib/ads/ads-from-product-link'
 import type { InstructionBriefResult } from '@/lib/ads/brief-from-instruction'
+import { defaultCaptionRules } from '@/lib/ads/automation-post-caption'
+import { KETTLE_INSTRUCTION } from '@/lib/ads/__tests__/fixtures/kettle-instruction'
 import { makeAd, type MakeAdDeps } from '@/lib/mcp/make-ad'
 import type { McpVideoStartInput } from '@/lib/mcp/video-catalog'
 
@@ -406,8 +408,40 @@ describe('ENG-2303 make_ad writes the post caption an automation instruction ask
     expect(started.item?.id).toBe('g-1')
   })
 
-  it('without a caption request, a chat call, or a video not filed under the brand: no caption written', async () => {
-    expect((await branded(READ, { mode: 'reel', instruction: INSTRUCTION })).writePostCaption).not.toHaveBeenCalled()
+  it('ENG-2406: without a caption request, one is still written, from the brand voice and the send line', async () => {
+    const { writePostCaption } = await branded(READ, { mode: 'reel', instruction: INSTRUCTION })
+    expect(writePostCaption).toHaveBeenCalledOnce()
+    expect(writePostCaption).toHaveBeenCalledWith(expect.objectContaining({
+      generationId: 'g-1',
+      caption: { rules: defaultCaptionRules(false), ending: 'Save it or send it to someone.' },
+      hashtags: [],
+      voice: { sound: 'Quiet and plain.', avoid: 'No hype.' },
+      instruction: INSTRUCTION,
+    }))
+  })
+
+  it('ENG-2406: Kettle & Co\'s brief, with caption claims and no caption request, writes one with its three claims', async () => {
+    const kettle: InstructionBriefResult = { ok: true, brief: { send: 'Save it or send it to someone.', avoid: ['faces'] } }
+    const { writePostCaption } = await branded(kettle, { mode: 'reel', instruction: KETTLE_INSTRUCTION })
+    expect(writePostCaption).toHaveBeenCalledOnce()
+    expect(writePostCaption).toHaveBeenCalledWith(expect.objectContaining({
+      caption: { rules: defaultCaptionRules(true), ending: 'Save it or send it to someone.' },
+      claims: [
+        'Dark chocolate, toasted almond, a little dried cherry.',
+        'Specialty-grade beans, roasted medium.',
+        'Steeped in cold water for 24 hours.',
+      ],
+      // Its Reel shows no on-screen text, so the video ends on no line; the caption still does.
+      send: null,
+    }))
+    // The instruction could not be read: the claims and the send line are read by code all the same.
+    const unread = await branded({ ok: false, reason: 'timeout' }, { mode: 'reel', instruction: KETTLE_INSTRUCTION })
+    expect(unread.writePostCaption).toHaveBeenCalledWith(expect.objectContaining({
+      caption: { rules: defaultCaptionRules(true), ending: 'Save it or send it to someone.' },
+    }))
+  })
+
+  it('a chat call, no instruction, or a video not filed under the brand: no caption written', async () => {
     expect((await branded(null, { mode: 'reel' })).writePostCaption).not.toHaveBeenCalled()
     expect((await branded(WITH_CAPTION, { instruction: INSTRUCTION, fromChat: true })).writePostCaption).not.toHaveBeenCalled()
     const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})

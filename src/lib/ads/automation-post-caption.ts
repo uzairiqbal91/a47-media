@@ -20,6 +20,12 @@
  * open it with its on-screen lines (`adPostCaptions`) for a person to see and confirm. A job that posts
  * with nobody looking must read `savedAdCaptions` and wait when there is none.
  *
+ * ENG-2406: an instruction with no caption request still gets one (`automationCaptionPlan`): Autopilot holds
+ * a Reel with no saved caption, and briefs written as "Claims for the post caption only: …" plus a send
+ * line asked for none. It is written in the brand's voice from the instruction's quoted claims, word for
+ * word, and ends on the instruction's send line, then the hashtags the brand's voice gives. Code adds those
+ * tags; the writer's own are dropped. "No hashtags" in the instruction means none, on any caption.
+ *
  * Never throws and never touches the video or its charge. Any miss is logged and nothing is saved.
  */
 
@@ -29,7 +35,7 @@ import { callOpenRouter } from '@/lib/ai/openrouter'
 import { CAPTION_FIT_MODEL, NO_REASONING } from '@/lib/ai/text-models'
 import type { AdHookVoice } from '@/lib/ads/ad-hook-writer'
 import { AUTO_CHECK_REMAKE_TABLE } from '@/lib/ads/auto-check-ad'
-import type { InstructionCaption } from '@/lib/ads/brief-from-instruction'
+import { asksForNoHashtags, captionClaims, sendLineIn, type InstructionCaption } from '@/lib/ads/brief-from-instruction'
 import {
   captionCheckSystemPrompt,
   captionCheckUserPrompt,
@@ -43,6 +49,7 @@ import {
   type CaptionBrief,
 } from '@/lib/ads/caption-rule-check'
 import { withinMs } from '@/lib/ads/reel-line-writer'
+import { HASHTAG_SOURCE } from '@/lib/learning/copy-bans'
 import { stripEmoji, stripExclamations, stripHashtags } from '@/lib/learning/lesson-check'
 import { instagramCaptionRefusal, loadCaptionRules, type CaptionRules } from '@/lib/mcp/post-it-caption'
 import { CAPTION_NOTE_PREFIX, copyAdPostCaption, saveAdPostCaption, savedAdCaptions } from '@/lib/social/ad-post-caption'
@@ -73,6 +80,15 @@ export type PostCaptionRequest = {
   /** ENG-2344: the product page's own text, and the pack's wording: what the brand gives about the product. */
   pageText?: string | null
   labelText?: string | null
+  /** ENG-2406: the instruction's claims for the caption, said word for word. */
+  claims?: readonly string[]
+  /**
+   * ENG-2406: the brand's own hashtags, added by code after the last line. Set (even empty) only on a
+   * caption the instruction did not ask for, and then the writer's own tags are dropped.
+   */
+  hashtags?: readonly string[]
+  /** ENG-2406: the instruction says no hashtags. Every one goes, the brand's too. */
+  noHashtags?: boolean
 }
 
 export type PostCaptionCall = (system: string, user: string) => Promise<string>
@@ -92,6 +108,87 @@ function oneLine(value: string | null | undefined, max: number): string {
 
 function escaped(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/** A text's words alone, so a claim still matches with other punctuation or capitals. */
+function wordsOf(text: string): string {
+  return ` ${text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `
+}
+
+/** ENG-2406: at most this many of the brand's own hashtags close a caption. */
+export const BRAND_HASHTAGS_MAX = 10
+
+/**
+ * ENG-2406: the hashtags the brand's saved voice writes out ("#KettleAndCo"). A brand has no hashtag field;
+ * its voice is the only place it gives them. Never its never-say list.
+ */
+export function brandHashtags(voice: AdHookVoice | null | undefined): string[] {
+  const text = [voice?.sound, voice?.audience].filter(Boolean).join('\n')
+  const tags = [...text.matchAll(new RegExp(HASHTAG_SOURCE, 'gu'))].map((match) => `#${match[2]}`)
+  return [...new Map(tags.map((tag) => [tag.toLowerCase(), tag])).values()].slice(0, BRAND_HASHTAGS_MAX)
+}
+
+/** ENG-2406: what the caption is asked to say when the instruction asks for no caption. */
+export function defaultCaptionRules(hasClaims: boolean): string {
+  return [
+    'The instruction asks for no particular caption. Write a short post caption for this video in the brand\'s voice: a line or two about what the video shows and who it is for.',
+    hasClaims
+      ? 'Say the claims given for the caption, word for word, and make no other claim about the product.'
+      : 'Make no claim about the product that the instruction or the brand does not give.',
+    'No hashtags.',
+  ].join(' ')
+}
+
+export type AutomationCaptionPlan = Pick<PostCaptionRequest, 'caption' | 'claims' | 'hashtags' | 'noHashtags'>
+
+/**
+ * ENG-2406: the caption an automation's run writes. The instruction's own caption request (ENG-2303) when it
+ * has one; otherwise a short one in the brand's voice that ends on the instruction's send line. Either way
+ * its quoted claims for the caption are said word for word, and "No hashtags" means none. Pure.
+ */
+export function automationCaptionPlan(input: {
+  instruction: string
+  /** The caption request the instruction reader found. */
+  asked?: InstructionCaption | null
+  /** The instruction's send line, as the reader found it. */
+  send?: string | null
+  voice?: AdHookVoice | null
+}): AutomationCaptionPlan {
+  const claims = captionClaims(input.instruction)
+  const noHashtags = asksForNoHashtags(input.instruction)
+  const extras = {
+    ...(claims.length ? { claims } : {}),
+    ...(noHashtags ? { noHashtags } : {}),
+  }
+  if (input.asked?.rules.trim()) return { caption: input.asked, ...extras }
+  const ending = input.send?.trim() || sendLineIn(input.instruction)
+  return {
+    caption: { rules: defaultCaptionRules(claims.length > 0), ...(ending ? { ending } : {}) },
+    ...extras,
+    hashtags: noHashtags ? [] : brandHashtags(input.voice),
+  }
+}
+
+/** The caption rules with the claims it must say, for the checks. */
+function rulesWithClaims(request: PostCaptionRequest): string {
+  const claims = request.claims ?? []
+  return claims.length
+    ? `${request.caption.rules} Claims to say word for word: ${claims.map((claim) => `"${claim}"`).join(' ')}`
+    : request.caption.rules
+}
+
+/** The claims a caption left out. */
+function missingClaims(caption: string, request: PostCaptionRequest): string[] {
+  const said = wordsOf(caption)
+  return (request.claims ?? []).filter((claim) => wordsOf(claim).trim() && !said.includes(wordsOf(claim)))
+}
+
+/** ENG-2406: the brand's hashtags after the last line, unless the brief or the brand's lessons rule them out. */
+function withBrandTags(caption: string, request: PostCaptionRequest): string {
+  const tags = request.noHashtags || request.rules.bans.includes('hashtags') ? [] : request.hashtags ?? []
+  if (tags.length === 0) return caption
+  const tagged = `${caption}\n\n${tags.join(' ')}`
+  return instagramCaptionRefusal(tagged) ? caption : tagged
 }
 
 export function postCaptionSystemPrompt(): string {
@@ -139,6 +236,9 @@ export function postCaptionUserPrompt(request: PostCaptionRequest, refused: read
       : []),
     'Caption rules from the operator:',
     oneLine(request.caption.rules, 600),
+    ...((request.claims ?? []).length > 0
+      ? ['Claims to say in the caption, word for word:', ...(request.claims ?? []).map((claim) => `- ${oneLine(claim, 200)}`)]
+      : []),
     request.caption.ending ? `End the caption with exactly: ${oneLine(request.caption.ending, 160)}` : null,
     '',
     'Brand voice:',
@@ -208,7 +308,7 @@ function withoutBans(caption: string, rules: CaptionRules): string {
 
 function briefOf(request: PostCaptionRequest): CaptionBrief {
   return {
-    rules: request.caption.rules,
+    rules: rulesWithClaims(request),
     ending: request.caption.ending,
     instruction: request.instruction,
     product: request.product,
@@ -226,7 +326,9 @@ function briefOf(request: PostCaptionRequest): CaptionBrief {
  * Exported for tests.
  */
 export function checkPostCaption(raw: string, request: PostCaptionRequest): { caption: string; problems: string[]; breaks: CaptionBreak[] } {
-  const caption = withoutBans(withEnding(tidy(raw), request.caption.ending), request.rules)
+  const cleaned = withoutBans(withEnding(tidy(raw), request.caption.ending), request.rules)
+  // ENG-2406: the writer's own tags go when the brief says none, or when code adds the brand's after the checks.
+  const caption = request.noHashtags || request.hashtags !== undefined ? tidy(stripHashtags(cleaned, 'caption').text) : cleaned
   const breaks: CaptionBreak[] = []
   if (!caption || caption === request.caption.ending?.trim()) breaks.push({ problem: 'It was empty.' })
   const limit = instagramCaptionRefusal(caption)
@@ -238,7 +340,7 @@ export function checkPostCaption(raw: string, request: PostCaptionRequest): { ca
     const word = phrase.trim()
     if (word && lower.includes(word.toLowerCase())) breaks.push({ problem: `It used "${word}", which this brand avoids.`, words: word })
   }
-  const allowed = `${request.caption.rules} ${request.product}`.toLowerCase()
+  const allowed = `${rulesWithClaims(request)} ${request.product}`.toLowerCase()
   const invented = [...own.matchAll(INVENTED)].map((match) => match[0]).filter((found) => !allowed.includes(found.toLowerCase()))
   if (invented.length > 0) breaks.push({ problem: `It stated "${invented[0]}", which the instruction did not give.`, words: invented[0] })
   const link = /\S*(?:https?:|www\.)\S*/i.exec(own)
@@ -304,7 +406,11 @@ export async function writePostCaption(
   let refused: string[] = []
   /** The last caption that was written and broke a rule. */
   let broken: { caption: string; breaks: CaptionBreak[]; judged: boolean } | null = null
+  /** ENG-2406: a checked caption that left out a claim. Written again once, and kept if the rewrite is worse. */
+  let spare: string | null = null
   let failed: { reason: string; note: string } | null = null
+  const done = (caption: string, note?: string): PostCaptionResult =>
+    ({ ok: true, caption: withBrandTags(caption, request), ...(note ? { note } : {}) })
   for (let attempt = 0; attempt < POST_CAPTION_ATTEMPTS; attempt += 1) {
     if (attempt > 0 && left() < CALL_MIN_MS) break
     let written: string | null
@@ -328,7 +434,15 @@ export async function writePostCaption(
     // Judged even when code already found a break: the one rewrite then fixes everything at once.
     const judged = checked.caption ? await judge(checked.caption) : null
     const breaks = [...checked.breaks, ...(judged ?? [])]
-    if (breaks.length === 0 && judged) return { ok: true, caption: checked.caption }
+    if (breaks.length === 0 && judged) {
+      const missing = missingClaims(checked.caption, request)
+      const again = missing.length > 0 && attempt + 1 < POST_CAPTION_ATTEMPTS && left() >= CALL_MIN_MS
+      if (!again) return done(checked.caption)
+      spare = checked.caption
+      refused = missing.map((claim) => `It left out the claim "${claim}". Say it word for word.`)
+      failed = null
+      continue
+    }
     if (breaks.length === 0) {
       // Nothing found, and not checked. Writing it again would not help.
       failed = { reason: 'not_checked', note: NOT_CHECKED }
@@ -338,11 +452,13 @@ export async function writePostCaption(
     refused = breaks.map((item) => item.problem)
     failed = null
   }
+  // ENG-2406: the rewrite broke a rule or failed; the first caption broke none and only left out a claim.
+  if (spare) return done(spare)
   // A sentence that breaks a rule is cut out, when what is left was checked and is still a caption.
   if (broken) {
     const trimmed = broken.judged ? withoutBreaks(broken.caption, broken.breaks, request.caption.ending) : null
     const checked = trimmed === null ? null : checkPostCaption(trimmed, request)
-    if (checked && checked.breaks.length === 0) return { ok: true, caption: checked.caption, note: trimmedNote(broken.breaks) }
+    if (checked && checked.breaks.length === 0) return done(checked.caption, trimmedNote(broken.breaks))
     return { ok: false, reason: `refused: ${refused.join(' ')}`, note: failed?.note ?? brokenNote(broken.breaks) }
   }
   return { ok: false, ...(failed ?? { reason: 'not_written', note: NOT_WRITTEN }) }
