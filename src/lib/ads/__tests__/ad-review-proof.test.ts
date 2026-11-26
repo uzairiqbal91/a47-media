@@ -24,7 +24,7 @@ import {
   type AdReviewBrand,
   type AdReviewPlan,
 } from '../ad-review'
-import { AD_CHECK_IDS, AD_CHECK_LABELS, AD_CHECK_VERSION, PROOF_FAILS, adCheckIdsFor } from '../ad-review-checks'
+import { AD_CHECK_IDS_V12, AD_CHECK_LABELS, AD_CHECK_VERSION, PROOF_FAILS, adCheckIdsFor } from '../ad-review-checks'
 import { proofFrameArgs, proofFrameLabel, proofFrameTimes, type ProofFrame } from '../ad-review-frames'
 import { reviewPlanFromSaved } from '../ad-review-plan'
 import { PROOF_NONE, plannedProofShots, proofCheck, proofClaimOf, proofReplySchema, type ProofFacts } from '../ad-review-proof'
@@ -135,9 +135,9 @@ async function review(reply: Record<string, unknown>, plan: AdReviewPlan | null)
 
 describe('proof check list (ENG-2379)', () => {
   it('is new in version 12, so older stored results keep their checks and meaning', () => {
-    expect(AD_CHECK_VERSION).toBe(12)
-    expect(adCheckIdsFor(12)).toEqual(AD_CHECK_IDS)
-    expect(AD_CHECK_IDS).toContain('proof')
+    expect(AD_CHECK_VERSION).toBeGreaterThanOrEqual(12)
+    expect(adCheckIdsFor(12)).toEqual(AD_CHECK_IDS_V12)
+    expect(AD_CHECK_IDS_V12).toContain('proof')
     expect(adCheckIdsFor(11)).not.toContain('proof')
     expect(adCheckIdsFor(11)).toContain('native')
     expect(adCheckIdsFor(12, 'reel')).not.toContain('proof')
@@ -155,7 +155,7 @@ describe('the question', () => {
   it('asks plain facts about the last frame, never whether the shot proves the claim', () => {
     expect(AD_REVIEW_SYSTEM).toContain(PROOF_RULE)
     expect(AD_REVIEW_SYSTEM).toContain(SHOT_ENDS_RULE)
-    expect(AD_REVIEW_SYSTEM).toContain('Judge thirteen things.')
+    expect(AD_REVIEW_SYSTEM).toContain('Judge fourteen things.')
     expect(PROOF_RULE).toContain('Do NOT say whether the shot proves the claim.')
     expect(AD_REVIEW_SYSTEM).toContain('"proof":{"shots":[{"shot":1')
     expect(AD_REVIEW_SYSTEM).toContain('"ends":[{"shot":1,"planned":"...","seen":"..."')

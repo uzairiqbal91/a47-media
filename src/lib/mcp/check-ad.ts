@@ -80,6 +80,7 @@ const CHECK_NAMES: Record<AnyCheckId, string> = {
   on_plan: 'on plan',
   native: 'feels native',
   proof: 'proof shot',
+  claims: 'claims agree',
   promise: 'promise',
   pacing: 'pacing',
   send: 'send line',
