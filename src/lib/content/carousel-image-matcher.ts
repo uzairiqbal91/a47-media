@@ -899,7 +899,7 @@ const withOccasionSource = (source: { anotherOccasion: boolean; strong: boolean 
 
 /** ENG-2403 — the slides {@link otherOccasionRule} is asked about: a carousel's slides about one event by their words (`portraits`). */
 function occasionPositionsOf(on: boolean | undefined, slides: CarouselImageMatchSlide[]): number[] {
-  return on !== true ? [] : slides.filter((slide) => isOccasionSlide(`${slide.headline} ${slide.body ?? ''}`)).map((slide) => slide.position)
+  return on !== true ? [] : slides.filter((slide) => isOccasionSlide([slide.headline, slide.body ?? ''].filter(Boolean).join('. '))).map((slide) => slide.position)
 }
 
 /** ENG-2385 — the slides {@link namedPortraitRule} is asked about: carousels only (`portraits`). */

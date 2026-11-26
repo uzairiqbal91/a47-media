@@ -581,8 +581,11 @@ function sourceNamesThisPerson(source: string | undefined, name: string, knownWo
     const written = form.split(/\s+/).map(escapeRegex).join(`(?:${JOINER})+`)
     for (const match of source.matchAll(new RegExp(`(?<![\\p{L}\\p{N}])${written}(?![\\p{L}\\p{N}])(((?:${JOINER})+)([\\p{L}][\\p{L}\\p{N}’']*))?`, 'giu'))) {
       const capitalised = /^\p{Lu}/u.test(match[0])
-      const joint = match[2] ?? ''
-      const next = match[3]
+      // ENG-2385 (production 05ae4797) — a dash with a space beside it ends the name: "singer Rupa Biswas — GTA 6: A
+      // song…", the " — " the page reader puts between a page's title and its description, is no "Rupa Biswas GTA".
+      const broken = /\s/u.test(match[2] ?? '') && /[-‐–—]/u.test(match[2] ?? '')
+      const joint = broken ? '' : match[2] ?? ''
+      const next = broken ? undefined : match[3]
       const key = next ? normalizeText(next).replace(/[^a-z]/g, '') : ''
       const slug = SLUG_JOINT.test(match[0].slice(0, match[0].length - (match[1]?.length ?? 0))) || SLUG_JOINT.test(joint)
       if (next && NAME_PARTICLE_WORDS.has(key)) return false
@@ -608,9 +611,18 @@ export function readableAddress(url: string | undefined): string {
   return decode(decode(parts))
 }
 
-/** ENG-2402 — the words of the slide's own names (its people, places, works): an address may run on with them. */
-function slideWordsOf(requirement: Partial<Pick<CarouselSubjectRequirement, 'protectedEntities' | 'identityEntities'>>): Set<string> {
-  return new Set([...(requirement.protectedEntities ?? []), ...(requirement.identityEntities ?? [])]
+/**
+ * ENG-2402 — the words of the slide's own names (its people, places, works): an address may run on with them.
+ * ENG-2385 (production 05ae4797) — and of the story's names the deck's classifier placed as no person (its song, its
+ * venue, its firm): "/gta-6-rupa-biswas-aaj-shanibar-comeback" runs on into the song "Aaj Shanibar", which only the
+ * cover slide names. An unplaced story word ("Bengali") may still be a family name.
+ */
+function slideWordsOf(requirement: Partial<Pick<CarouselSubjectRequirement, 'protectedEntities' | 'identityEntities' | 'storyEntities' | 'entityKinds'>>): Set<string> {
+  const things = (requirement.storyEntities ?? []).filter((name) => {
+    const kind = classifiedKind(name, requirement.entityKinds)
+    return kind === 'place' || kind === 'organization' || kind === 'other'
+  })
+  return new Set([...(requirement.protectedEntities ?? []), ...(requirement.identityEntities ?? []), ...things]
     .flatMap((entity) => normalizeText(entity).split(/[^a-z0-9]+/).filter(Boolean)))
 }
 
@@ -1044,6 +1056,61 @@ function detectEventLabel(text: string): string | undefined {
   })
 }
 
+/** Words that put an event now or later: it may be the news itself ("will perform", "is set for", "this week"). */
+const NOW_OR_LATER = /\b(?:will|today|tonight|tomorrow|upcoming|this\s+(?:week|weekend|month|year)|next\s+(?:week|weekend|month|year)|later\s+this|set\s+for|scheduled|is\s+set|are\s+set)\b/
+/** A verb in the past: a regular "-ed" (five letters or more) or a common irregular one. */
+const PAST_TENSE = /\b(?:[a-z]{3,}ed|was|were|had|did|won|met|made|came|went|gave|took|saw|sang|wrote|began|became|left|held|led|told|said|got|found|brought|spent|grew|knew|flew|drove|fell)\b/
+/** Plainly long ago, without a year. */
+const LONG_AGO = /\b(?:years|decades)\s+(?:ago|earlier)\b/
+
+/** The words an event is named by, one word or a few: {@link EVENT_NOUNS} and the occasions {@link OCCASION_SLIDE} reads. */
+const EVENT_WORDS: string[][] = Array.from(new Set([
+  ...EVENT_NOUNS,
+  'concert', 'concerts', 'gig', 'gigs', 'show', 'shows', 'performance', 'performances', 'premiere', 'premieres', 'gala', 'galas',
+  'tours', 'festivals', 'grammy', 'grammys', 'oscar', 'oscars', 'emmy', 'emmys', 'bafta', 'baftas', 'ceremonies', 'world cup',
+  'olympics', 'olympic games', 'summits', 'visits', 'inaugurations', 'weddings', 'funerals', 'tournaments', 'keynotes',
+])).map((noun) => noun.split(/[^a-z0-9]+/).filter(Boolean))
+/** Words that set an event aside as the time something else happened: "during a visit", "at the 1999 awards". */
+const BACKGROUND_WORDS = new Set(['during', 'while', 'on', 'at', 'after', 'before', 'from'])
+
+/**
+ * ENG-2385 (Andre, 27 Nov) — every event the slide's words mention is a past one, told as background: "recorded the song
+ * for her 1982 album Disco Jazz, during a visit to Canada" (production 05ae4797: every photo of her refused for
+ * `exact_event_not_confirmed`, as no photo of that visit can be found). Each sentence naming an event must:
+ * - name it as the time of something else ("during a visit", "on a tour", "at the awards") or date it ("the award in
+ *   1999", "her 1985 tour"), every time it names one;
+ * - be told in the past, dated two years or more back ("1982", or "decades ago"), with no later year;
+ * - and say nothing of now or later ("will", "is set for", "this week").
+ * Such a slide is about the person, not the event: it asks for no photo of that event, and a photo of them from
+ * another occasion is no wrong photo for it. ENG-2403 stays for a slide about an event happening now: "West's Abu Dhabi
+ * concert is set for January 2, 2027", or "The game's launch brought her 1982 song to millions" (the launch is the news;
+ * the year is the song's).
+ */
+export function eventIsPastBackground(text: string, thisYear = new Date().getUTCFullYear()): boolean {
+  const sentences = text.split(/(?<=[.!?;])\s+|\n+/).map(normalizeText).map((sentence) => sentence.trim()).filter(Boolean)
+  const eventful = sentences.filter((sentence) => detectEventLabel(sentence) !== undefined || OCCASION_SLIDE.test(sentence))
+  const pastYear = (word: string | undefined) => word !== undefined && /^(?:19|20)\d{2}$/.test(word) && Number(word) <= thisYear - 2
+  return eventful.length > 0 && eventful.every((sentence) => {
+    const years = (sentence.match(/(?<![\d.,])\b(?:19|20)\d{2}\b(?![\d.,]\d)/g) ?? []).map(Number)
+    const longAgo = (years.length > 0 && years.every((year) => year <= thisYear - 2)) || (years.length === 0 && LONG_AGO.test(sentence))
+    if (!longAgo || !PAST_TENSE.test(sentence) || NOW_OR_LATER.test(sentence)) return false
+    const words = sentence.split(/[^a-z0-9]+/).filter(Boolean)
+    const mentions = words.flatMap((_, at) => EVENT_WORDS
+      .filter((noun) => noun.every((word, index) => words[at + index] === word) && !(noun[0] === 'march' && isCalendarMarch(sentence)))
+      .map((noun) => ({ at, length: noun.length })))
+    return mentions.length > 0 && mentions.every(({ at, length }) => {
+      const before = words.slice(Math.max(0, at - 4), at)
+      const after = words.slice(at + length, at + length + 4)
+      return before.some((word) => BACKGROUND_WORDS.has(word))
+        || before.slice(-2).some(pastYear)
+        || after.some((word, index) => (word === 'in' || word === 'of') && pastYear(after[index + 1]))
+    })
+  })
+}
+
+/** ENG-2385 — the slide's words mention an event only as past background ({@link eventIsPastBackground}): no photo of it is asked for. */
+export const PAST_EVENT_BACKGROUND = 'past_event_background'
+
 /**
  * Derive one requirement per slide.
  *
@@ -1180,7 +1247,10 @@ export function deriveCarouselSubjectRequirements(params: CarouselSubjectInput &
 
     // Event nouns are taken from THIS slide's copy only. Falling back to the article title stamped
     // "keynote" / "ceremony" / "march" onto every generic later slide and refused venue photos.
-    const eventLabel = detectEventLabel(copy)
+    // ENG-2385 — a visit, tour or award told only as past background asks for no photo of it.
+    const pastEvent = detectEventLabel(copy) !== undefined && eventIsPastBackground(copy)
+    if (pastEvent) reasonCodes.push(PAST_EVENT_BACKGROUND)
+    const eventLabel = pastEvent ? undefined : detectEventLabel(copy)
     const hasPerson = identityEntities.length > 0
     const kind: CarouselSubjectKind = hasPerson
       ? 'named_person'
@@ -1340,11 +1410,14 @@ function onlyAJunior(pageText: string | undefined, name: string): boolean {
  * ENG-2402 — is this reading another of the story's people rather than one of `people`: that name itself, one of its
  * short forms, or words that stand in a row inside it ("Rupa Biswas" in "Rupa Biswas Roy", "Kim Jong" in "Kim Jong Il")?
  * A story name that holds the person's whole name ("Rupa Biswas Sen's Disco Jazz") is them, not someone else.
+ * ENG-2385 (production 05ae4797) — so is a story name that is one of the person's own short forms: the research calling
+ * her "Rupa Sen" too made "Rupa Sen" another person, and every page naming her "Rupa Biswas" was refused.
  */
 function isAnotherPersonsName(other: string, people: string[], reading: string): boolean {
   if (people.includes(other)) return false
   const theirs = writtenName(other).join(' ')
   if (people.some((person) => ` ${theirs} `.includes(` ${writtenName(person).join(' ')} `))) return false
+  if (people.some((person) => shortFormsOf(person).some((form) => writtenName(form).join(' ') === theirs))) return false
   const seen = writtenName(reading).join(' ')
   if (!seen.includes(' ')) return false
   return isThisNameOrItsShortForm(other, reading) || ` ${theirs} `.includes(` ${seen} `)
@@ -1395,9 +1468,12 @@ export function sourceIsAnotherOccasion(source: string | undefined, slideText: s
  */
 const OCCASION_SLIDE = /\b(?:concerts?|gigs?|(?:the|his|her|their|its|this|that|a|an)\s+(?:(?!to\b|will\b|can\b|could\b|may\b|must\b)[a-z0-9-]+\s+){0,3}?show|performances?|premieres?|galas?|tours?|festivals?|awards?|grammys?|oscars?|emmys?|baftas?|ceremon(?:y|ies)|world\s+cup|olympics?|olympic\s+games|summits?|state\s+visits?|official\s+visits?|(?:a|his|her|their|the)\s+visit|inaugurations?|weddings?|funerals?|grand\s+prix|tournaments?|keynotes?)\b/i
 
-/** ENG-2403 — is this slide (its words) about one event, for {@link sourceNamesAnotherOccasion}'s check? */
+/**
+ * ENG-2403 — is this slide (its words) about one event, for {@link sourceNamesAnotherOccasion}'s check? ENG-2385 — not
+ * when that event is past background ({@link eventIsPastBackground}).
+ */
 export function isOccasionSlide(slideText: string): boolean {
-  return OCCASION_SLIDE.test(normalizeText(slideText))
+  return OCCASION_SLIDE.test(normalizeText(slideText)) && !eventIsPastBackground(slideText)
 }
 
 /** The capitalised word that ends a named event: "Tribeca Film Festival", "BET Awards", "Met Gala", "Yeezus Tour". */

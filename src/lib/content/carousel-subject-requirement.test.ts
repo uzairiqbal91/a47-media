@@ -5,6 +5,8 @@ import {
   deriveCarouselSubjectRequirements,
   entityNamesAlign,
   evaluateCarouselSubjectGate,
+  eventIsPastBackground,
+  PAST_EVENT_BACKGROUND,
   foldPersonAliases,
   identityNames,
   isSourceVideoStillCandidate,
@@ -1644,12 +1646,13 @@ describe('ENG-2402 — a real portrait of Rupa Biswas Sen, read by a shorter for
     expect(gate(read, source).passed).toBe(false)
   })
 
-  it('a shorter reading that is another person the story names is that person, not her', () => {
+  it('ENG-2385 (Andre, 27 Nov): a story that also calls her by one of her short forms is still about her', () => {
+    // Production 05ae4797: the research calls her "Rupa Sen" too. That short form is hers, not another person's.
     const two = { ...slide, storyEntities: [...slide.storyEntities, 'Rupa Biswas'] }
     expect(evaluateCarouselSubjectGate({
       requirement: two, candidateId: 'c', analysis: { entities: ['Rupa Biswas'], subjects: [], depictsIdentifiablePeople: true, prominentPeople: 1 },
       score: { entityMatch: 1, sameEvent: false, namedPortrait: true }, portraitSource: { text: gulfNews, anotherOccasion: false },
-    }).passed).toBe(false)
+    }).passed).toBe(true)
   })
 
   it.each([
@@ -1692,13 +1695,15 @@ describe('ENG-2402 — a real portrait of Rupa Biswas Sen, read by a shorter for
     expect(gate(['Rupa Biswas'], source).passed).toBe(true)
   })
 
-  it.each([['Rupa Biswas Roy'], ['Rupa Biswas'], ['Rupa Sen']])('two people in the story share a short form: with "%s" named too, "Rupa Biswas" or "Rupa Sen" is not her', (other) => {
+  // ENG-2385 (Andre, 27 Nov) — a story naming her by her own short form ("Rupa Biswas", "Rupa Sen") names her; a story
+  // naming a longer, different name that holds the short form ("Rupa Biswas Roy") names someone else.
+  it.each([['Rupa Biswas Roy', false], ['Rupa Biswas', true], ['Rupa Sen', true]] as const)('with "%s" also in the story, a portrait read as her short form passes: %s', (other, passes) => {
     const two = { ...slide, storyEntities: [...slide.storyEntities, other], entityKinds: { ...slide.entityKinds, [carouselEntityKey(other)]: 'person' as const } }
     const read = other === 'Rupa Sen' ? 'Rupa Sen' : 'Rupa Biswas'
     expect(evaluateCarouselSubjectGate({
       requirement: two, candidateId: 'c', analysis: { entities: [read], subjects: [], depictsIdentifiablePeople: true, prominentPeople: 1 },
       score: { entityMatch: 1, sameEvent: false, namedPortrait: true }, portraitSource: { text: gulfNews, anotherOccasion: false },
-    }).passed).toBe(false)
+    }).passed).toBe(passes)
   })
 
   it('a story name that holds her whole name is her, never another person', () => {
@@ -1735,5 +1740,103 @@ describe('ENG-2402 — a real portrait of Rupa Biswas Sen, read by a shorter for
     expect(pageAndReadingName(slide, rupa, 'Rupa Biswas Sen at home', ['Rupa Biswas'])).toEqual({ named: true, confirmed: true, shortNameOnly: false })
     expect(pageAndReadingName(slide, rupa, page, ['Mita Biswas Sen']).confirmed).toBe(false)
     expect(pageAndReadingName(slide, rupa, 'Mita Biswas Sen sings', ['Rupa Biswas']).named).toBe(false)
+  })
+})
+
+describe('ENG-2385 / ENG-2402 (production 05ae4797, 27 Nov) — the Rupa Biswas Sen deck: real photos of her, not AI likenesses', () => {
+  const rupa = 'Rupa Biswas Sen'
+  const kinds = {
+    [carouselEntityKey(rupa)]: 'person', [carouselEntityKey('Aaj Shanibar')]: 'other', [carouselEntityKey('Disco Jazz')]: 'other',
+    [carouselEntityKey('Worldwide FM')]: 'organization', [carouselEntityKey('Grand Theft Auto VI GTA')]: 'organization',
+  } as Record<string, CarouselEntityKind>
+  // The production deck's words, and its two cited sources (shortened): NDTV calls her "Rupa Sen" too.
+  const [cover, visit] = deriveCarouselSubjectRequirements({
+    articleTitle: 'Rupa Biswas Sen\'s 44-year-old Bengali disco hit finds global fame in GTA 6',
+    articleSummary: 'Singer Rupa Biswas Sen\'s 1982 track Aaj Shanibar features on Worldwide FM, an in-game radio station in Grand Theft Auto VI.',
+    verifiedSources: [
+      { title: 'Rupa Biswas Sen\'s 44-year-old Bengali disco hit finds global fame in GTA 6', excerpt: 'Singer Rupa Biswas Sen never imagined that a Bengali disco song she recorded more than four decades ago would reach a global audience. The song\'s journey began during Sen\'s visit to Canada, where she met Ashish Khan.' },
+      { title: 'Singer Rupa Biswas Sen Reacts As Bengali Disco Track Aaj Shanibar Features In GTA 6', excerpt: 'Will Rupa Sen return to making music now? Released in 1982, Aaj Shanibar was part of Rupa Biswas Sen\'s album Disco Jazz. What other songs were included in Rupa Sen\'s Disco Jazz album?' },
+    ],
+    slides: [
+      { position: 1, headline: 'A 44-year-old Bengali disco song finds new listeners in GTA 6', body: 'Rupa Biswas Sen\'s Aaj Shanibar is playing inside the game. Decades after it was recorded, players are discovering the Bengali track.' },
+      { position: 2, headline: 'Meet Aaj Shanibar', body: 'Rupa Biswas Sen recorded the song for her 1982 album Disco Jazz, during a visit to Canada.' },
+    ],
+    entityKinds: kinds,
+  })
+  // The four pages production refused her photos from, as the page reader reads them (title — description).
+  const indianExpress = { text: 'Bombed debut, dusty record in loft, GTA 6 comeback: The ‘Aaj Shanibar’ journey — Aaj Shanibar, Rupa Biswas recalled, was recorded during her 1982 trip to Canada at a modest studio in Calgary.', address: '/article/cities/kolkata/gta-6-rupa-biswas-aaj-shanibar-comeback-10976298/' }
+  const indiaToday = { text: 'GTA 6 features Bengali song Aaj Shanibar. But it was a heartbreak for singer Rupa Biswas — GTA 6: A song that barely sold in 1982 has found a new audience. Rupa Biswas\'s \'Aaj Shanibar\' is now reaching listeners across the world.', address: '/lifestyle/music/story/gta-6-music-radio-stations-rupa-biswas-aaj-shanibar-disco-jazz-album-itspc-3043303-2026-11-21' }
+  const ndtv = { text: 'How Bengali Disco Classic Aaj Shanibar Found Its Way Into GTA VI Decades After Its Release', address: '/entertainment/bengali-track-aaj-shanibar-once-struggled-to-find-listeners-now-it-is-part-of-gta-vi-12357817' }
+  const read = (requirement: CarouselSubjectRequirement, page: { text: string; address: string }, readings = ['Rupa Biswas']) =>
+    pageAndReadingName(requirement, rupa, page.text, readings, page.address)
+
+  it('the story\'s "Rupa Sen" is her own short form: pages naming her "Rupa Biswas" are hers, held for a check', () => {
+    expect(cover.storyEntities).toContain('Rupa Sen')
+    expect(read(cover, indianExpress)).toEqual({ named: true, confirmed: true, shortNameOnly: true })
+    expect(read(cover, indianExpress, ['Rupa Sen'])).toEqual({ named: true, confirmed: true, shortNameOnly: true })
+  })
+
+  it('the page reader\'s " — " between title and description ends her name: "singer Rupa Biswas — GTA 6" is no "Rupa Biswas GTA"', () => {
+    expect(read(cover, indiaToday)).toEqual({ named: true, confirmed: true, shortNameOnly: true })
+    // A dash with no space, as an address joins words, still runs on into a name.
+    expect(read(cover, { text: 'Rupa Biswas—Roy at home', address: '' }).named).toBe(false)
+    expect(read(cover, { text: 'Rupa Biswas at home', address: '/people/rupa-biswas-roy' }).named).toBe(false)
+  })
+
+  it('an address may run on into a story name the classifier placed as no person ("aaj-shanibar"), on any slide', () => {
+    expect(visit.protectedEntities).not.toContain('Aaj Shanibar')
+    expect(read(visit, indianExpress)).toEqual({ named: true, confirmed: true, shortNameOnly: true })
+  })
+
+  it('a page that does not name her is still refused, and so is a longer, different name', () => {
+    expect(read(cover, ndtv).named).toBe(false)
+    expect(read(cover, { text: 'Rupa Biswas Roy, singer, at home', address: '' }).named).toBe(false)
+    expect(read({ ...cover, storyEntities: [...cover.storyEntities, 'Rupa Biswas Roy'] }, indianExpress).confirmed).toBe(false)
+  })
+
+  it('her 1982 visit to Canada is past background: the slide asks for a photo of her, not of that visit', () => {
+    expect(visit).toMatchObject({ kind: 'named_person', identityEntities: [rupa], requiresExactEvent: false })
+    expect(visit.eventLabel).toBeUndefined()
+    expect(visit.reasonCodes).toContain(PAST_EVENT_BACKGROUND)
+    expect(isOccasionSlide('Meet Aaj Shanibar. Rupa Biswas Sen recorded the song for her 1982 album Disco Jazz, during a visit to Canada.')).toBe(false)
+    // So a real portrait of her passes the gate there, as on any slide that names her.
+    expect(evaluateCarouselSubjectGate({
+      requirement: visit, candidateId: 'visual-search-image-11',
+      analysis: { entities: [rupa], subjects: ['woman'], depictsIdentifiablePeople: true, prominentPeople: 1 },
+      score: { entityMatch: 1, sameEvent: false },
+    })).toMatchObject({ passed: true, reasonCodes: ['named_entity_confirmed'] })
+    // A face that is someone else is still refused.
+    expect(evaluateCarouselSubjectGate({
+      requirement: visit, candidateId: 'c',
+      analysis: { entities: ['Asha Bhosle'], subjects: ['woman'], depictsIdentifiablePeople: true, prominentPeople: 1 },
+      score: { entityMatch: 0, sameEvent: false },
+    }).passed).toBe(false)
+  })
+})
+
+describe('ENG-2385 — eventIsPastBackground: a past event told as background, against an event happening now', () => {
+  it.each([
+    'Rupa Biswas Sen recorded the song for her 1982 album Disco Jazz, during a visit to Canada.',
+    'She won the Filmfare award in 1999.',
+    'He met his wife during his 1985 tour of Japan.',
+    'Decades ago, she sang at a festival in Kolkata, and recorded the album there years ago.',
+    'Headline with no event. Sen first sang the song on a tour in 1984.',
+  ])('past: %s', (text) => {
+    expect(eventIsPastBackground(text, 2026)).toBe(true)
+  })
+
+  it.each([
+    // ENG-2403: a slide about the event happening now keeps its event.
+    'West\'s Abu Dhabi concert is set for January 2, 2027. The concert will take place at Zayed Sports City Stadium.',
+    // The year is the song's; the launch is the news.
+    'The game\'s launch brought her 1982 song to millions of players.',
+    'The 1982 album gets its first live tour.',
+    'She recorded it during a visit to Canada in 1982. She returns to Canada for a tour this week.',
+    'He visited the region during his 2025 tour.',
+    'She will tour Canada, decades after a 1982 visit there.',
+    'During a visit to Canada, she recorded the song.',
+    'Rupa Biswas Sen recorded the song in 1982.',
+  ])('not past: %s', (text) => {
+    expect(eventIsPastBackground(text, 2026)).toBe(false)
   })
 })

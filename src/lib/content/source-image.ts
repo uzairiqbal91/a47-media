@@ -341,6 +341,32 @@ export function citedSourceOutlet(source: Pick<Source, 'url' | 'source_name' | '
 }
 
 /**
+ * The story's own photo (its scraped picture, `image_scrape_url`) as a candidate row: the first cited source's page and
+ * publisher. ENG-2385 (production 05ae4797, a1d7c5a5, bbfcf213) — with that page's own words, as every other cited
+ * photo has: the words read off the same page when its photo was resolved, else the article's title. Without them the
+ * right-person check found "no page naming the person" and refused the article's own photo of Rupa Biswas Sen, of the
+ * Ruler of Sharjah and of Kanye West on every slide that names them.
+ */
+export function primarySourcePhotoRow(
+  imageUrl: string,
+  source: Partial<Pick<Source, 'url' | 'source_name' | 'title'>> | undefined,
+  resolved: readonly Pick<ResolvedSourceImage, 'sourceUrl' | 'pageText'>[] = [],
+): ResolvedSourceImage {
+  const sourceUrl = source?.url || imageUrl
+  const pageText = resolved.find((row) => row.sourceUrl === sourceUrl && row.pageText)?.pageText
+    ?? (source?.title?.replace(/\s+/g, ' ').trim() || undefined)
+  const outlet = citedSourceOutlet({ source_name: source?.source_name, title: source?.title, url: sourceUrl })
+  return {
+    imageUrl,
+    sourceUrl,
+    sourceName: source?.source_name || source?.title,
+    // ENG-2401 — credited to its publisher or site, never the headline above.
+    outlet,
+    ...(pageText ? { pageText } : {}),
+  }
+}
+
+/**
  * ENG-2401 — a publisher name that is the headline again: the same words, the headline with the
  * outlet tacked on ("<headline> - Gulf News"), or the headline cut short ("Kanye West's January 2…").
  * A source's name can be model-written (`src/workflows/agent-turn.ts`), so a near copy is no name.
