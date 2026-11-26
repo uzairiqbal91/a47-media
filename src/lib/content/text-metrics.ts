@@ -162,11 +162,35 @@ export function ellipsizeToWidth(
   return chars.slice(0, lo).join('') + ELLIPSIS
 }
 
+/** ENG-2434 — the most whole words of `text` that fit `maxWidth` with "…" after them; '' when not even the first does. */
+function ellipsizeAtWord(
+  text: string,
+  maxWidth: number,
+  fontSize: number,
+  weight: OverlayTextWeight,
+  letterSpacing: number,
+): string {
+  const words = text.split(' ')
+  let fitted = ''
+  for (let count = 1; count <= words.length; count++) {
+    const candidate = words.slice(0, count).join(' ').replace(/[\s,;:–—-]+$/u, '') + ELLIPSIS
+    if (measureLineWidth(candidate, fontSize, weight, letterSpacing) > maxWidth) break
+    fitted = candidate
+  }
+  return fitted
+}
+
 /**
  * Wrap + clamp to `maxLines`: content that would overflow the line budget is folded into a
  * trailing ellipsis on the last line (visible truncation beats silent loss — the old `.slice()`
  * dropped it invisibly). The remainder re-wraps into the last slot, so the ellipsis carries as
  * much of the tail as fits.
+ *
+ * ENG-2434 — the cut falls between words, never inside one: staging Disco Jazz `ec2c2fdf` showed
+ * "Beyond / traditiona…". When no whole word of the tail fits beside the "…", the line before
+ * closes on it instead ("Beyond…"). A box too narrow for even one word and the "…" keeps the
+ * first line whole and unmarked; the caller records the cut. Only a lone word too wide for the
+ * box is cut inside (by `wrapTextToWidth`).
  */
 export function wrapAndClampLines(
   text: string,
@@ -179,10 +203,12 @@ export function wrapAndClampLines(
   if (maxLines <= 0) return []
   const lines = wrapTextToWidth(text, maxWidth, fontSize, weight, letterSpacing)
   if (lines.length <= maxLines) return lines
-  const kept = lines.slice(0, maxLines)
-  // The last visible line becomes the longest fitting prefix of EVERYTHING that remained
-  // (its own text + the overflow tail), closed with an ellipsis so truncation is visible.
-  const remaining = lines.slice(maxLines - 1).join(' ')
-  kept[maxLines - 1] = ellipsizeToWidth(remaining, maxWidth, fontSize, weight, letterSpacing)
-  return kept
+  const kept = lines.slice(0, maxLines - 1)
+  let tail = lines.slice(maxLines - 1).join(' ')
+  for (;;) {
+    const last = ellipsizeAtWord(tail, maxWidth, fontSize, weight, letterSpacing)
+    if (last) return [...kept, last]
+    if (kept.length === 0) return [lines[0]!]
+    tail = `${kept.pop()} ${tail}`
+  }
 }
