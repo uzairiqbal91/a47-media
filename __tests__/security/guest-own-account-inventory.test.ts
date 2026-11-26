@@ -272,6 +272,7 @@ describe('ENG-2365 guest own-account inventory', () => {
     const CONNECTORS: Record<string, number> = {
       'app/api/w/[workspaceId]/connectors/social/connect/route.ts': 1,
       'app/api/w/[workspaceId]/connectors/social/route.ts': 1, // DELETE; GET reads
+      'app/api/w/[workspaceId]/connectors/social/choose/route.ts': 1, // GET and POST share one check
       'app/api/w/[workspaceId]/connectors/wordpress/route.ts': 2, // POST, DELETE; GET reads
       'app/api/w/[workspaceId]/connectors/wordpress/test/route.ts': 1,
       'app/api/social/callback/route.ts': 1,

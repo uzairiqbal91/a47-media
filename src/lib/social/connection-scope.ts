@@ -72,14 +72,43 @@ export function alreadyOnPostformeErrorCode(platformId: string): string {
   return `${ALREADY_ON_POSTFORME_PREFIX}${platformId.toLowerCase()}`
 }
 
-export function alreadyOnPostformeMessage(platformId: string): string {
-  const name = PLATFORM_LABELS[platformId.toLowerCase()] ?? 'This channel'
-  return `${name} is already connected in Post for Me. Disconnect it there, then connect it here once.`
+/** Return-URL params naming the account(s) in the way, and their brand when the person may see it. */
+export const TAKEN_ACCOUNT_PARAM = 'taken'
+export const TAKEN_BRAND_PARAM = 'taken_brand'
+
+export interface TakenAccountDetail {
+  /** Public names of the accounts another brand already uses. */
+  accounts?: string[]
+  /** That brand's name, only when there is one account and the person may open that brand. */
+  brand?: string | null
 }
 
-export function alreadyOnPostformeMessageFromError(errorCode: string): string | null {
+const quoted = (text: string) => `“${text}”`
+
+/**
+ * ENG-2436: the account is already another brand's. Never tell the person to disconnect it in Post
+ * for Me: that would stop the other brand posting.
+ */
+export function alreadyOnPostformeMessage(platformId: string, detail: TakenAccountDetail = {}): string {
+  const label = PLATFORM_LABELS[platformId.toLowerCase()]
+  const kind = label ? `${label} account` : 'account'
+  const accounts = (detail.accounts ?? []).map((name) => name.trim().slice(0, 80)).filter(Boolean).slice(0, 3)
+  const brand = detail.brand?.trim().slice(0, 80)
+  if (accounts.length > 1) {
+    return `The ${kind}s ${accounts.map(quoted).join(', ')} are already linked to other brands, so they weren’t connected here. Nothing changed on those brands. Connect a different account, or ask A47 for help.`
+  }
+  const who = accounts.length === 1 ? `The ${kind} ${quoted(accounts[0]!)}` : `This ${kind}`
+  // The brand is named only when the callback found it posting with the account and the person may see it.
+  const owner = brand ? `already used by another brand (${brand})` : 'already linked to another brand'
+  return `${who} is ${owner}, so it wasn’t connected here. Nothing changed on that brand. Connect a different account, or ask A47 for help.`
+}
+
+export function alreadyOnPostformeMessageFromError(errorCode: string, params?: URLSearchParams): string | null {
   if (!errorCode.startsWith(ALREADY_ON_POSTFORME_PREFIX)) return null
-  return alreadyOnPostformeMessage(errorCode.slice(ALREADY_ON_POSTFORME_PREFIX.length))
+  return alreadyOnPostformeMessage(errorCode.slice(ALREADY_ON_POSTFORME_PREFIX.length), {
+    accounts: params?.getAll(TAKEN_ACCOUNT_PARAM) ?? [],
+    brand: params?.get(TAKEN_BRAND_PARAM) ?? null,
+  })
 }
 
 const EXTERNAL_ID_ALREADY_EXISTS = /external id already exists/i
@@ -91,15 +120,19 @@ export function alreadyOnPostformeErrorFromProvider(errorText: string, platformI
   return alreadyOnPostformeErrorCode(platform)
 }
 
-export function socialConnectionErrorMessage(errorCode: string): string {
+/** `params`: the whole return URL's query, for the names an `already_on_postforme_` code carries. */
+export function socialConnectionErrorMessage(errorCode: string, params?: URLSearchParams): string {
   if (errorCode === FACEBOOK_CHOOSE_ONE_PAGE_ERROR) {
     return FACEBOOK_CHOOSE_ONE_PAGE_MESSAGE
   }
   if (errorCode.startsWith(SINGLE_DESTINATION_ERROR_PREFIX)) {
-    const note = singleDestinationNote(errorCode.slice(SINGLE_DESTINATION_ERROR_PREFIX.length))
+    const platform = errorCode.slice(SINGLE_DESTINATION_ERROR_PREFIX.length)
+    // The pre-connect note promises a picker; this refusal is where none could be offered.
+    if (platform === 'linkedin') return LINKEDIN_SINGLE_DESTINATION_REFUSAL
+    const note = singleDestinationNote(platform)
     if (note) return note
   }
-  const alreadyConnected = alreadyOnPostformeMessageFromError(errorCode)
+  const alreadyConnected = alreadyOnPostformeMessageFromError(errorCode, params)
   if (alreadyConnected) return alreadyConnected
   return 'Connection failed. Please try again.'
 }
@@ -121,10 +154,13 @@ export function socialConnectionErrorMessage(errorCode: string): string {
  * the other half: they say it BEFORE the redirect, while the operator can still act on it, because
  * a warning that arrives after the consent screen has already been submitted is too late to help.
  */
+const LINKEDIN_SINGLE_DESTINATION_REFUSAL =
+  'LinkedIn didn’t connect. If LinkedIn lets you choose, select exactly one Company Page (or your personal profile), then try again.'
+
 export const SINGLE_DESTINATION_NOTES: Record<string, string> = {
   facebook: FACEBOOK_CHOOSE_ONE_PAGE_MESSAGE,
   linkedin:
-    'A47 connects one LinkedIn destination at a time. On the next screen select exactly one Company Page (or your personal profile) — not Select All. To publish to a second page, connect it under its own client.',
+    'A47 connects one LinkedIn destination at a time. If LinkedIn brings back several Pages, we ask which one this client posts to; Pages another client already uses are skipped. To publish to a second page, connect it under its own client.',
   instagram:
     'A47 connects one Instagram account at a time. Select exactly one Instagram Business account and the single Facebook Page linked to it — not Select All.',
 }
