@@ -173,7 +173,7 @@ describe('POST brand-kit/assets/promote', () => {
     const c = makeClient({ existingAsset: painted })
     actorWith(c.client)
     const res = await POST(req({ path: `${TRANSIENT_ATTACHMENT_BUCKET}/${WS}/att-1.png` }), { params })
-    expect(await res.json()).toEqual({ success: true, alreadyInBrandKit: true, stylePreview: true, message: expect.stringContaining('Save that set to keep it') })
+    expect(await res.json()).toEqual({ success: true, alreadyInBrandKit: true, stylePreview: true, message: expect.stringContaining('may be removed after 30 days') })
     expect(c.uploads).toHaveLength(0)
     expect(c.inserts).toHaveLength(0)
 

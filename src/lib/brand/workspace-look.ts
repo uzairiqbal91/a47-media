@@ -224,7 +224,7 @@ export type PicturePlacement =
   | { kind: 'logo' }
   | { kind: 'set'; setName: string | null }
   | { kind: 'read'; source: string | null }
-  /** ENG-2419 — one of a style round's painted slides that no set uses yet (removed 30 days unsaved). */
+  /** ENG-2419 — one of a style round's painted slides that no set uses (removed 30 days unsaved). */
   | { kind: 'style_preview' }
 
 export type SavedReferenceImage = {
@@ -243,31 +243,22 @@ type ExistingPicture = { id: string; kind: string; ingest_run_id: string | null;
 const EXISTING_COLUMNS = 'id, kind, ingest_run_id, is_usable, text_density, storage_path'
 
 /**
- * ENG-2419 (Andre, 27 Nov) — a style round's painted slide that nothing else keeps: a preview of a
- * letter not saved, which the round's 30-day cleanup may remove. A photo with its bytes is not added as
- * a brand photo; the person is told to save that set instead.
- *
- * The same keeps as the cleanup (`clean_up_style_round`): a plain picture in a `style-sets/` folder, in
- * no set, brought in by no read (a read whose bytes matched keeps it), and not in the style selection.
- * A failed read answers false, so the person is never told to save a set on a guess.
+ * ENG-2419 (Andre, 27 Nov) — a style round's painted slide in no set: a plain picture in a `style-sets/`
+ * folder. It is not a brand photo (no brand photo reader uses `style-sets/` pictures), and if its set is
+ * never saved the round's 30-day cleanup may remove it, so a photo with its bytes is not added and the
+ * person is told so. A failed read answers false (the reply is then the plain "already there").
  */
 export async function isUnsavedStylePreview(
   client: SupabaseClient,
   row: { id: string; kind: string; ingest_run_id: string | null; storage_path?: string | null },
-  brandKitId: string,
 ): Promise<boolean> {
   if (row.kind !== 'image' || row.ingest_run_id || !isStyleSetStoragePath(row.storage_path)) return false
-  const [item, source, kit] = await Promise.all([
-    client.from('brand_kit_reference_set_items').select('set_id').eq('asset_id', row.id).limit(1).maybeSingle(),
-    client.from('brand_kit_asset_sources').select('asset_id').eq('asset_id', row.id).limit(1).maybeSingle(),
-    client.from('brand_kits').select('visual_identity').eq('id', brandKitId).maybeSingle(),
-  ])
-  if (item.error || source.error || kit.error || item.data || source.data) return false
-  return !JSON.stringify((kit.data as { visual_identity?: unknown } | null)?.visual_identity ?? null).includes(row.id)
+  const { data, error } = await client.from('brand_kit_reference_set_items').select('set_id').eq('asset_id', row.id).limit(1).maybeSingle()
+  return !error && !data
 }
 
-/** The words for a picture that is a style round's unsaved painted slide. */
-export const STYLE_PREVIEW_REPLY = 'This picture is one of the slides A47 painted for a style round, so it was not added as a brand photo. Save that set to keep it.'
+/** The words for a picture that is a style round's painted slide in no set. */
+export const STYLE_PREVIEW_REPLY = 'This picture is one of the slides A47 painted for a style round, so it was not added as a brand photo. A slide whose set is never saved may be removed after 30 days.'
 
 /** The kit's row for this picture's bytes (one per kit and sha1), or null. Throws on a failed read. */
 async function pictureInKit(client: SupabaseClient, brandKitId: string, sha1: string): Promise<ExistingPicture | null> {
@@ -296,7 +287,7 @@ export async function removeUnusedPicture(client: SupabaseClient, storagePath: s
   }
 }
 
-async function placementOf(client: SupabaseClient, row: ExistingPicture, brandKitId: string): Promise<PicturePlacement> {
+async function placementOf(client: SupabaseClient, row: ExistingPicture): Promise<PicturePlacement> {
   if (row.kind === 'logo') return { kind: 'logo' }
   const { data: item } = await client.from('brand_kit_reference_set_items').select('set_id').eq('asset_id', row.id).limit(1).maybeSingle()
   const setId = (item as { set_id?: string } | null)?.set_id
@@ -304,7 +295,7 @@ async function placementOf(client: SupabaseClient, row: ExistingPicture, brandKi
     const { data: set } = await client.from('brand_kit_reference_sets').select('name').eq('id', setId).maybeSingle()
     return { kind: 'set', setName: (set as { name?: string } | null)?.name ?? null }
   }
-  if (await isUnsavedStylePreview(client, row, brandKitId)) return { kind: 'style_preview' }
+  if (await isUnsavedStylePreview(client, row)) return { kind: 'style_preview' }
   if (row.ingest_run_id) {
     const { data: run } = await client.from('brand_kit_ingest_runs').select('source_type').eq('id', row.ingest_run_id).maybeSingle()
     return { kind: 'read', source: (run as { source_type?: string } | null)?.source_type ?? null }
@@ -380,11 +371,12 @@ export async function saveWorkspaceReferenceImage(
     // Someone saved the same bytes between the read and the insert: report their row. The file stored
     // here goes when that row is at another path (ENG-2419 review: never left with no row).
     existing = await pictureInKit(client, brandKitId, sha1).catch(() => null)
-    if (existing && existing.storage_path !== asset.storagePath) await removeUnusedPicture(client, asset.storagePath)
+    // removeUnusedPicture never removes a file a row uses, so an unread row is safe too.
+    if (!existing || existing.storage_path !== asset.storagePath) await removeUnusedPicture(client, asset.storagePath)
     if (!existing) return { id: persisted.id, reused: true, placement: { kind: 'brand_photo' }, brandKitId, ...(await gradedState(client, persisted.id)) }
   }
 
-  const placement = await placementOf(client, existing, brandKitId)
+  const placement = await placementOf(client, existing)
   if (placement.kind === 'brand_photo' && existing.text_density === null) {
     await score(client, { brandKitId, sha1 })
     return { id: existing.id, reused: true, placement, brandKitId, ...(await gradedState(client, existing.id)) }

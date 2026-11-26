@@ -133,9 +133,9 @@ export async function POST(
       .eq('sha1', sha1)
       .maybeSingle()
     if (existing) {
-      // ENG-2419 — a style round's painted slide that no set uses: not a brand photo, and removed after
-      // 30 days unless its set is saved. The person is told so instead of "already in the brand kit".
-      if (await isUnsavedStylePreview(client, existing as { id: string; kind: string; ingest_run_id: string | null; storage_path: string | null }, brandKitId)) {
+      // ENG-2419 — a style round's painted slide in no set: not a brand photo, and it may go after 30
+      // days unsaved. The person is told so instead of "already in the brand kit".
+      if (await isUnsavedStylePreview(client, existing as { id: string; kind: string; ingest_run_id: string | null; storage_path: string | null })) {
         return NextResponse.json({ success: true, alreadyInBrandKit: true, stylePreview: true, message: STYLE_PREVIEW_REPLY })
       }
       return NextResponse.json({ success: true, alreadyInBrandKit: true })
@@ -174,8 +174,9 @@ export async function POST(
     if (persisted.reused) {
       const { data: row } = await client.from('brand_kit_assets').select('id, kind, ingest_run_id, storage_path').eq('id', persisted.id).maybeSingle()
       const found = row as { id: string; kind: string; ingest_run_id: string | null; storage_path: string | null } | null
-      if (found && found.storage_path !== storagePath) await removeUnusedPicture(client, storagePath)
-      const preview = found ? await isUnsavedStylePreview(client, found, brandKitId) : false
+      // removeUnusedPicture never removes a file a row uses, so an unread row is safe too.
+      if (!found || found.storage_path !== storagePath) await removeUnusedPicture(client, storagePath)
+      const preview = found ? await isUnsavedStylePreview(client, found) : false
       return NextResponse.json(preview
         ? { success: true, alreadyInBrandKit: true, stylePreview: true, message: STYLE_PREVIEW_REPLY }
         : { success: true, alreadyInBrandKit: true })

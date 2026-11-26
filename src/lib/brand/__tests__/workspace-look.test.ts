@@ -211,9 +211,9 @@ describe('saveWorkspaceReferenceImage (ENG-2173, one brand photo as on the Brand
     expect(scoreUploadedBrandAsset).not.toHaveBeenCalled()
     const inSet = kit({ existing: painted, set: { set_id: 'set-1', name: 'Red Signal' } })
     await expect(saveWorkspaceReferenceImage(inSet.client, PICTURE)).resolves.toMatchObject({ placement: { kind: 'set', setName: 'Red Signal' } })
-    // A read whose bytes matched the slide keeps it (the cleanup does too): it is a brand photo.
+    // Review: a painted slide a read also matched is still never a brand photo (no reader uses style-sets/).
     const matchedByRead = kit({ existing: painted, source: true })
-    await expect(saveWorkspaceReferenceImage(matchedByRead.client, PICTURE)).resolves.toMatchObject({ placement: { kind: 'brand_photo' } })
+    await expect(saveWorkspaceReferenceImage(matchedByRead.client, PICTURE)).resolves.toMatchObject({ placement: { kind: 'style_preview' } })
     // A picture read from a website at a style-sets-like path is a read, never a preview.
     const read = kit({ existing: { ...painted, ingest_run_id: 'run-1' }, run: 'website' })
     await expect(saveWorkspaceReferenceImage(read.client, PICTURE)).resolves.toMatchObject({ placement: { kind: 'read' } })

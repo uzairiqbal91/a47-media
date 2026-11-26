@@ -2247,7 +2247,7 @@ export function ChatPanel() {
       const result = await response.json().catch(() => ({}))
       if (response.ok && result.stylePreview) {
         // ENG-2419 — one of a style round's painted slides that no set uses yet.
-        toast(result.message || 'This picture is one of the slides painted for a style round. Save that set to keep it.')
+        toast(result.message || 'This picture is one of the slides A47 painted for a style round, so it was not added as a brand photo.')
       } else if (response.ok && result.alreadyInBrandKit) {
         toast('Already in the brand kit')
       } else if (response.ok) {

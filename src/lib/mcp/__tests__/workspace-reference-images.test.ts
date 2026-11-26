@@ -163,8 +163,8 @@ describe('my_brand reference photos (ENG-2173)', () => {
       [{ kind: 'read', source: 'instagram' }, 'read from its instagram page'],
       [{ kind: 'set', setName: 'Red Signal' }, 'already a slide in Kettle & Co\'s style set "Red Signal"'],
       [{ kind: 'logo' }, 'already Kettle & Co\'s logo, so it was not added as a brand photo'],
-      // ENG-2419 — an unsaved style letter's slide: save the set to keep it.
-      [{ kind: 'style_preview' }, 'a slide A47 painted for one of Kettle & Co\'s style rounds, so it was not added as a brand photo. Save that set on the Styles screen to keep it.'],
+      // ENG-2419 — a painted slide in no set: not a brand photo.
+      [{ kind: 'style_preview' }, 'a slide A47 painted for one of Kettle & Co\'s style rounds, so it was not added as a brand photo. A slide whose set is never saved may be removed after 30 days.'],
     ]
     for (const [placement, text] of cases) {
       const d = deps({ saveReference: vi.fn(async () => ({ ...NEW_PHOTO, reused: true, placement: placement as never })) })
