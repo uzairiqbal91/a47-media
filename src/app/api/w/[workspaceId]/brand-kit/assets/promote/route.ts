@@ -12,6 +12,7 @@ import {
 } from '@/lib/workspace/workspace-references'
 import { BRAND_KIT_BUCKET, persistAsset } from '@/lib/ingest/mirror-images'
 import { scoreUploadedBrandAsset } from '@/lib/ingest/score-brand-asset'
+import { takeOverPaintedSlide, type ExistingPicture } from '@/lib/brand/workspace-look'
 
 export const maxDuration = 30
 
@@ -127,12 +128,26 @@ export async function POST(
     // Content-hash dedupe: the same image is one asset per kit (the scrape mirror's rule).
     const { data: existing } = await client
       .from('brand_kit_assets')
-      .select('id')
+      .select('id, kind, ingest_run_id, is_usable, text_density, storage_path')
       .eq('brand_kit_id', brandKitId)
       .eq('sha1', sha1)
       .maybeSingle()
     if (existing) {
-      return NextResponse.json({ success: true, alreadyInBrandKit: true })
+      // ENG-2419 — the bytes of a style round's unused painted slide (a hidden preview its 30-day
+      // cleanup may remove): the photo takes that row over and becomes the brand's own.
+      let taken: Awaited<ReturnType<typeof takeOverPaintedSlide>>
+      try {
+        taken = await takeOverPaintedSlide(client, existing as ExistingPicture, { workspaceId, brandKitId, bytes: buffer, mime: contentType, ext })
+      } catch (takeError) {
+        console.error('[brand-kit/promote] could not save over a painted slide:', (takeError as Error).message)
+        return NextResponse.json({ error: 'Failed to save to the brand kit' }, { status: 500 })
+      }
+      if (taken === 'taken') {
+        await scoreUploadedBrandAsset(client, { brandKitId, sha1 })
+        return NextResponse.json({ success: true, alreadyInBrandKit: false })
+      }
+      // 'moved': the row went meanwhile, so the photo is stored below as any new one.
+      if (taken === null) return NextResponse.json({ success: true, alreadyInBrandKit: true })
     }
 
     const storagePath = `${workspaceId}/${brandKitId}/${sha1}.${ext}`

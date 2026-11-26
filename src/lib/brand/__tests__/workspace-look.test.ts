@@ -6,6 +6,7 @@ vi.mock('@/lib/ingest/mirror-images', () => ({
   persistAsset: vi.fn(async () => ({ id: 'asset-1', reused: false })),
 }))
 vi.mock('@/lib/ingest/score-brand-asset', () => ({ scoreUploadedBrandAsset: vi.fn(async () => {}) }))
+vi.mock('@/lib/brand/style-round-touch', () => ({ claimDedupedStylePicture: vi.fn(async () => true) }))
 
 import { persistAsset } from '@/lib/ingest/mirror-images'
 import {
@@ -17,6 +18,7 @@ import {
   saveWorkspaceReferenceImage,
 } from '../workspace-look'
 import { scoreUploadedBrandAsset } from '@/lib/ingest/score-brand-asset'
+import { claimDedupedStylePicture } from '@/lib/brand/style-round-touch'
 
 type Answer = { data?: unknown; error?: { message: string; code?: string } | null }
 
@@ -122,15 +124,16 @@ describe('workspace look writes (ENG-2131)', () => {
 })
 
 describe('saveWorkspaceReferenceImage (ENG-2173, one brand photo as on the Brand screen)', () => {
-  type Rows = { existing?: Record<string, unknown> | null; afterInsert?: Record<string, unknown> | null; set?: { set_id: string; name: string } | null; run?: string | null; graded?: Record<string, unknown>; fileUsers?: number }
+  type Rows = { existing?: Record<string, unknown> | null; afterInsert?: Record<string, unknown> | null; set?: { set_id: string; name: string } | null; run?: string | null; graded?: Record<string, unknown>; fileUsers?: number; moved?: boolean }
   /** The kit's rows as the save reads them, and the storage calls it makes. */
   function kit(rows: Rows = {}, upload: { error: unknown } = { error: null }) {
     let sha1Reads = 0
     const base = client((table, ops) => {
       const has = (name: string, column?: string) => ops.some(([n, c]) => n === name && (column === undefined || c === column))
+      if (table === 'brand_kit_assets' && has('update')) return { data: rows.moved === false ? [] : [{ id: 'old-1' }] }
       if (table === 'brand_kit_assets' && has('eq', 'sha1')) {
         sha1Reads += 1
-        return { data: sha1Reads === 1 ? rows.existing ?? null : rows.afterInsert ?? rows.existing ?? null }
+        return { data: sha1Reads === 1 ? rows.existing ?? null : ('afterInsert' in rows ? rows.afterInsert : rows.existing) ?? null }
       }
       if (table === 'brand_kit_assets' && has('eq', 'storage_path')) return { count: rows.fileUsers ?? 0 } as Answer
       if (table === 'brand_kit_assets') return { data: rows.graded ?? { is_usable: null, text_density: 0.01 } }
@@ -200,6 +203,57 @@ describe('saveWorkspaceReferenceImage (ENG-2173, one brand photo as on the Brand
     const used = kit({ fileUsers: 1 })
     await expect(saveWorkspaceReferenceImage(used.client, PICTURE)).rejects.toMatchObject({ stage: 'persist' })
     expect(used.removed).toEqual([])
+  })
+
+  describe('the bytes of a style round\'s unused painted slide (ENG-2419)', () => {
+    const PAINTED = { ...UPLOADED, text_density: null, storage_path: 'ws-1/kit-1/style-sets/round-1/B/v1/0.png' }
+
+    it('the photo gets its own file and takes the row over, so the 30-day cleanup can never remove it', async () => {
+      vi.mocked(claimDedupedStylePicture).mockClear()
+      const { client: c, uploads } = kit({ existing: PAINTED })
+      const saved = await saveWorkspaceReferenceImage(c, PICTURE)
+      expect(claimDedupedStylePicture).toHaveBeenCalledWith(c, { id: 'old-1', storagePath: PAINTED.storage_path })
+      expect(uploads).toEqual([expect.stringMatching(/^ws-1\/kit-1\/[0-9a-f]{40}\.png$/)])
+      expect(persistAsset).not.toHaveBeenCalled()
+      expect(scoreUploadedBrandAsset).toHaveBeenCalledTimes(1)
+      expect(saved).toMatchObject({ id: 'old-1', reused: false, placement: { kind: 'brand_photo' } })
+    })
+
+    it('moves the row only from where it was, and dates it now', async () => {
+      const base = kit({ existing: PAINTED })
+      const updates: unknown[] = []
+      const from = (base.client as unknown as { from: (t: string) => Record<string, (...a: unknown[]) => unknown> }).from
+      ;(base.client as unknown as { from: unknown }).from = (table: string) => {
+        const q = from(table)
+        const update = q.update
+        q.update = (payload: unknown) => { updates.push(payload); return update(payload) }
+        return q
+      }
+      await saveWorkspaceReferenceImage(base.client, PICTURE)
+      expect(updates).toEqual([{ storage_path: base.uploads[0], created_at: expect.any(String) }])
+    })
+
+    it('a saved set\'s slide stays the set\'s: no upload, no move', async () => {
+      const { client: c, uploads } = kit({ existing: PAINTED, set: { set_id: 'set-1', name: 'Red Signal' } })
+      await expect(saveWorkspaceReferenceImage(c, PICTURE)).resolves.toMatchObject({ reused: true, placement: { kind: 'set', setName: 'Red Signal' } })
+      expect(uploads).toEqual([])
+    })
+
+    it('a slide removed meanwhile: the photo is saved as a new one', async () => {
+      vi.mocked(claimDedupedStylePicture).mockResolvedValueOnce(false)
+      const { client: c } = kit({ existing: PAINTED, afterInsert: null })
+      // Read again after the claim: gone.
+      const saved = await saveWorkspaceReferenceImage(c, PICTURE)
+      expect(persistAsset).toHaveBeenCalledTimes(1)
+      expect(saved).toMatchObject({ id: 'asset-1', reused: false })
+    })
+
+    it('a row moved by someone else first: the file stored here goes unless a row uses it', async () => {
+      const { client: c, uploads, removed } = kit({ existing: PAINTED, moved: false, afterInsert: { ...UPLOADED, storage_path: 'ws-1/kit-1/abc.png' } })
+      const saved = await saveWorkspaceReferenceImage(c, PICTURE)
+      expect(removed).toEqual([[uploads[0]]])
+      expect(saved).toMatchObject({ id: 'old-1', reused: true, placement: { kind: 'brand_photo' } })
+    })
   })
 
   it('an existing row of these bytes means no upload at all, so a later failure can never delete its file', async () => {
