@@ -132,7 +132,8 @@ export async function rescueSlidePicture(params: {
   const { slide } = params
   const left = () => (params.deadlineAt === undefined ? RESCUE_AI_MAX_MS + RESCUE_RESERVE_MS : params.deadlineAt - Date.now())
   const register = params.pictureRegister ?? 'photographic'
-  if (register === 'photographic' && !params.brandProductNote && stockPhotoAllowed(slide) && left() >= RESCUE_STOCK_MIN_LEFT_MS) {
+  // A slide to be drawn from the brand's product photo never takes a stock photo nothing checked (ENG-2421).
+  if (register === 'photographic' && !params.brandProductNote && !params.productPhoto && stockPhotoAllowed(slide) && left() >= RESCUE_STOCK_MIN_LEFT_MS) {
     const maxMs = Math.max(1_000, Math.min(RESCUE_STOCK_MAX_MS, left() - RESCUE_STOCK_MIN_LEFT_MS / 2))
     const stock = await (params.deps?.stock ?? stockPicture)(slide, rescueQueriesFor(slide, params.queries), { maxMs, ...(params.avoidStock ? { avoid: params.avoidStock } : {}) }).catch(() => null)
     if (stock) return stock

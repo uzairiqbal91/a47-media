@@ -173,7 +173,16 @@ export interface CarouselSlideAssetDecision {
    * photo, what it shows, why this slide, and the words printed on the product. `use`: `reference` — the painter
    * paints the product from it; `photo` — the photo itself is placed (a window, a real-photo deck, the layered page).
    */
-  brandProduct?: { assetId: string; product: string; why: string; labelWords?: string[]; visibleParts?: string[]; use: 'reference' | 'photo' }
+  brandProduct?: {
+    assetId: string
+    product: string
+    why: string
+    labelWords?: string[]
+    visibleParts?: string[]
+    use: 'reference' | 'photo'
+    /** ENG-2421 — the slide's words are about something else (a step, a tool, a place): that is the scene, with the product in frame. */
+    scene?: true
+  }
 }
 
 /** ENG-1893 — one further photo of a several-panel slide (`CarouselSlideAssetDecision.extraPhotos`). */
