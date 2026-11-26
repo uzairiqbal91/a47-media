@@ -1,9 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   buildStoryPrompt,
+  characterNamesFromPhotoTitles,
   executeStoryAutomation,
+  STORY_DEFAULT_CAPTION_RULES,
   STORY_NO_BRAND_PHOTOS_MESSAGE,
   STORY_NO_INSTRUCTION_MESSAGE,
+  storyCaptionPlan,
 } from '@/lib/automation/run-story'
 
 const AUTO = '99999999-9999-4999-8999-999999999999'
@@ -90,13 +93,14 @@ describe('executeStoryAutomation', () => {
     expect(startVideo).not.toHaveBeenCalled()
   })
 
-  it('starts Seedance with brand photo references, no product URL, and variety context', async () => {
+  it('starts Seedance with brand photo references, voice, caption path, no product URL', async () => {
     const startVideo = vi.fn(async () => ({
       text: 'ok',
       item: { id: GEN, type: 'video' as const, status: 'processing' as const, title: 'story' },
     }))
     const saveImage = vi.fn(async () => ({ ok: true as const, id: PHOTO }))
     const file = vi.fn(async () => undefined)
+    const writePostCaption = vi.fn(async () => ({ saved: true as const }))
     const db = client()
 
     const result = await executeStoryAutomation(db.value, {
@@ -124,15 +128,24 @@ describe('executeStoryAutomation', () => {
       }),
       saveImage,
       loadConcepts: async () => [{ kind: 'hook', text: 'Old episode about a candle' }],
+      loadVoice: async () => ({
+        voice: { sound: 'Warm and playful', audience: 'Parents who love stories', avoid: 'Shop now' },
+        palette: [],
+      }),
       readInstruction: async () => ({
         ok: true,
         brief: {
           person: 'Reed and Mara',
           setting: 'a desk world',
           shots: ['Open on Reed', 'Mara finds a map', 'They run'],
+          caption: {
+            rules: 'Who it is for, one care line. End with: Save it or send it to someone.',
+            ending: 'Save it or send it to someone.',
+          },
         },
       }),
       file,
+      writePostCaption,
     })
 
     expect(result).toEqual({ ok: true, generationId: GEN })
@@ -148,24 +161,81 @@ describe('executeStoryAutomation', () => {
       { id: PHOTO, role: 'reference_image' },
     ])
     expect(String(startArg.prompt)).toContain('Reed and Mara')
+    expect(String(startArg.prompt)).toContain('Warm and playful')
     expect(String(startArg.prompt)).toContain('Old episode about a candle')
     expect(String(startArg.prompt).toLowerCase()).not.toContain('product packaging')
     expect(startArg).not.toHaveProperty('productUrl')
     expect(file).toHaveBeenCalledWith(db.value, expect.objectContaining({ generationId: GEN, workspaceId: WS }))
+    expect(writePostCaption).toHaveBeenCalledWith(expect.objectContaining({
+      generationId: GEN,
+      workspaceId: WS,
+      brandName: 'Wick & Key',
+      instruction: baseFields.instruction,
+      voice: expect.objectContaining({ sound: 'Warm and playful' }),
+      caption: expect.objectContaining({
+        rules: expect.stringContaining('Who it is for'),
+        ending: 'Save it or send it to someone.',
+      }),
+    }))
   })
 
-  it('builds a character-driven prompt without product-ad language', () => {
+  it('builds a character-driven prompt from brand data without product-ad language', () => {
     const prompt = buildStoryPrompt({
       instruction: 'Tiny Crew World adventures',
       brandName: 'Wick & Key',
       person: 'Reed and Mara',
+      characters: ['Reed', 'Mara'],
       setting: 'a candle shop desk',
       shots: ['Reed opens a letter', 'Mara gasps', 'They hug'],
       avoid: ['prices', 'faces of real people'],
+      voice: { sound: 'Gentle storytime', avoid: 'Buy now' },
     })
-    expect(prompt.toLowerCase()).not.toContain('buy now')
+    expect(prompt).toContain('No product pitch')
+    expect(prompt).toContain('no shop offer')
     expect(prompt).toContain('Reed and Mara')
     expect(prompt).toContain('Reed opens a letter')
+    expect(prompt).toContain('Gentle storytime')
     expect(prompt).toContain('Never show or say')
+    expect(prompt).toContain('Buy now')
+  })
+
+  it('uses named brand photo titles when the instruction has no person line', () => {
+    const prompt = buildStoryPrompt({
+      instruction: 'Daily desk adventures',
+      characters: ['Reed', 'Mara'],
+    })
+    expect(prompt).toContain('Characters from the brand\'s saved photos: Reed, Mara')
+  })
+})
+
+describe('story caption + character helpers', () => {
+  it('drops generic brand photo titles', () => {
+    expect(characterNamesFromPhotoTitles([
+      'Brand photo, added 2026-01-01',
+      'Reed',
+      'reed',
+      'Mara',
+      '  ',
+    ])).toEqual(['Reed', 'Mara'])
+  })
+
+  it('uses story-safe default caption rules when the instruction asks for none', () => {
+    const plan = storyCaptionPlan({
+      instruction: 'Daily adventures. Send line, word for word: "Save it for someone."',
+      voice: { sound: 'Warm', audience: 'Families' },
+    })
+    expect(plan.caption.rules).toBe(STORY_DEFAULT_CAPTION_RULES)
+    expect(plan.caption.rules.toLowerCase()).toContain('shop now')
+    expect(plan.caption.rules.toLowerCase()).toContain('brackets')
+    expect(plan.caption.ending).toBe('Save it for someone.')
+  })
+
+  it('keeps the instruction\'s own caption request when present', () => {
+    const plan = storyCaptionPlan({
+      instruction: 'Daily adventures',
+      asked: { rules: 'Who it is for. End with: Save it.', ending: 'Save it.' },
+    })
+    expect(plan.caption.rules).toContain('Who it is for')
+    expect(plan.caption.ending).toBe('Save it.')
   })
 })

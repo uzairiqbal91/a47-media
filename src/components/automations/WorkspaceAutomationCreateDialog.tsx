@@ -392,7 +392,7 @@ export function WorkspaceAutomationCreateDialog({
               onChange={(e) => { setInstruction(e.target.value); if (instructionError) setInstructionError(null) }}
               placeholder={
                 outputType === 'story'
-                  ? 'e.g. Daily adventures of Reed and Mara exploring magical places and solving mysteries'
+                  ? 'e.g. Daily character adventures from this brand\u2019s world — fresh episode each run, soft share line at the end'
                   : 'e.g. Write a short daily news roundup of the top 3 stories in our beat, in our house voice, as a text post ready to review.'
               }
               minRows={5}

@@ -6,9 +6,11 @@ Honest guide for what this PR actually ships. Point localhost at the staging DB 
 
 | Feature | Behaviour |
 |---------|-----------|
-| **Story video** (`output_type: 'story'`) | Third automation type in UI + MCP. No product URL. Create/activate/Run now require `confirm_spend`. Cron/Run now call `executeStoryAutomation` (Seedance + brand photos as references + series theme). Variety is on by default. |
+| **Story video** (`output_type: 'story'`) | Third automation type in UI + MCP. No product URL. Create/activate/Run now require `confirm_spend`. Cron/Run now call `executeStoryAutomation` (Seedance + that brand's photos as references + series theme + brand voice when saved). Variety is on by default. After start, the same Instagram caption path as ads/Reels runs so a finished story appears in `list_ready_posts` / `post_it` / Autopilot. |
 | **Variety** | Flag on posts/ads; always on for story. Agent/story runner receive recent concepts (hooks, prompts, titles, captions) and a note to avoid them. |
 | **Post / ad** | Unchanged when you leave story/variety alone. Ads still need a product page (or brand website). |
+
+Story video is fully generic: characters, style, theme and rules come from each brand's saved data and the automation instruction. Nothing is hardcoded for one channel.
 
 ## What you need
 
@@ -26,8 +28,8 @@ Exact tool: `create_automation` on `a47-staging` (or local MCP).
 ```json
 {
   "workspace_id": "<uuid>",
-  "name": "Tiny Crew daily",
-  "instruction": "Daily adventures of Reed and Mara exploring magical places",
+  "name": "Daily story series",
+  "instruction": "Daily character adventures from this brand's world. Soft share line at the end. No shop pitch.",
   "output_type": "story",
   "duration_sec": 15,
   "schedule_type": "daily",
@@ -47,8 +49,8 @@ Confirm and save:
 ```json
 {
   "workspace_id": "<uuid>",
-  "name": "Tiny Crew daily",
-  "instruction": "Daily adventures of Reed and Mara exploring magical places",
+  "name": "Daily story series",
+  "instruction": "Daily character adventures from this brand's world. Soft share line at the end. No shop pitch.",
   "output_type": "story",
   "duration_sec": 15,
   "schedule_type": "daily",
@@ -116,9 +118,10 @@ Optional: Run now from the automation card (still asks for spend confirm on stor
 
 1. Story create without `confirm_spend` → `needs_confirm`, no row inserted
 2. Story create with `confirm_spend: true` → row with `output_type: 'story'`, `ad_product_url` null, `selection_criteria.variety: true`
-3. After a successful run: `last_result_id` set, video in the brand library, notification “Story video started”
-4. Second run’s prompt / agent instruction includes prior hooks/titles under “Recent concepts to avoid”
-5. Post and product-ad automations with no new flags still create and run as before
+3. After a successful run: `last_result_id` set, video in the brand library, Instagram caption saved on the video's post draft (brand voice; no Shop now / product CTA / brackets), notification “Story video started”
+4. When the video finishes rendering (`status: completed`), it appears in `list_ready_posts` like an ad/Reel and can be posted with `post_it` / Autopilot
+5. Second run’s prompt / agent instruction includes prior hooks/titles under “Recent concepts to avoid”
+6. Post and product-ad automations with no new flags still create and run as before
 
 ## If a story run fails
 
@@ -127,3 +130,4 @@ Check `automations.last_run_note`:
 - no series theme instruction
 - brand has no usable photos
 - out of usage / unpriced / video slot wait (same as ads)
+- `Post caption: …` when the caption path refused or cut a sentence (same note as ads)
