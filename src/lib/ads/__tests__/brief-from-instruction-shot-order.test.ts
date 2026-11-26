@@ -8,11 +8,12 @@ import { briefFromInstruction, instructionBriefSystemPrompt } from '@/lib/ads/br
 const VALE_AND_LOOM = 'Instagram only. One 15 second Reel for Vale & Loom. One hem moving on a rail, no model. Side light. '
   + 'Open on the fabric. Hands folding only, or garments on a rail. No prices.'
 
-const shotsOf = async (shots: string[], instruction = VALE_AND_LOOM) => {
-  const result = await briefFromInstruction(instruction, { mode: 'reel', call: async () => JSON.stringify({ shots }) })
+const briefOf = async (reply: object, instruction: string) => {
+  const result = await briefFromInstruction(instruction, { mode: 'reel', call: async () => JSON.stringify(reply) })
   if (!result.ok) throw new Error(result.reason)
-  return result.brief.shots
+  return result.brief
 }
+const shotsOf = async (shots: string[], instruction = VALE_AND_LOOM) => (await briefOf({ shots }, instruction)).shots
 
 describe('ENG-2345 shots in the order the instruction asks for', () => {
   it('Vale & Loom: the fabric is shot 1 and the hands rule is no shot', async () => {
@@ -52,6 +53,43 @@ describe('ENG-2345 shots in the order the instruction asks for', () => {
     expect(await shotsOf(['Hands pour the tea', 'Hands'], 'Hands only. Hands pour the tea. Show the hands close.')).toEqual(['Hands pour the tea', 'Hands'])
     expect(await shotsOf(['The product'], 'Shots: the product only, on marble.')).toEqual(['The product'])
     expect(await shotsOf(['Only the product rotating'], 'Only the product, rotating slowly.')).toEqual(['Only the product rotating'])
+  })
+
+  it('review of #2800: an action or object followed by "only" is a shot, not a limit', async () => {
+    expect(await shotsOf(['Sift', 'Pour', 'Whisk'], 'Sift, pour and whisk only.')).toEqual(['Sift', 'Pour', 'Whisk'])
+    expect(await shotsOf(['Candle on a shelf', 'Wick lit'], 'Candle on a shelf only, no people. Wick lit.')).toEqual(['Candle on a shelf', 'Wick lit'])
+    expect(await shotsOf(['Close-up of the label', 'Pour'], 'Close-up of the label only, no price tag. Pour.')).toEqual(['Close-up of the label', 'Pour'])
+    expect(await shotsOf(['Pour the oat milk only', 'Bowl'], 'Pour the oat milk only, no cream. Bowl.')).toEqual(['Pour the oat milk only', 'Bowl'])
+    // A cast limit is still no shot; one that would leave no shot at all keeps the reply's shots.
+    expect(await shotsOf(['Feet and hands', 'Lace the shoe'], 'Feet and hands only. Lace the shoe.')).toEqual(['Lace the shoe'])
+    expect(await shotsOf(['Hands'], 'Hands only.')).toEqual(['Hands'])
+  })
+
+  it('review of #2800: no false openers', async () => {
+    const lid = ['The box on the table', 'Hands lift the lid']
+    expect(await shotsOf(lid, 'The box on the table. Open it with both hands, then hands lift the lid.')).toEqual(lid)
+    expect(await shotsOf(['Pour the milk', 'The bowl'], 'Pour the milk. Caption: start with the bowl emoji.')).toEqual(['Pour the milk', 'The bowl'])
+    const face = ['Pour the water', 'The face']
+    for (const instruction of ['Avoid opening on the face. Pour the water.', 'Don\'t ever open on the face. Pour the water.']) {
+      expect(await shotsOf(face, instruction), instruction).toEqual(face)
+    }
+    const logo = ['The bowl', 'The logo']
+    for (const instruction of ['Rather than start with the logo, show the bowl.', 'No need to start with the logo. The bowl.']) {
+      expect(await shotsOf(logo, instruction), instruction).toEqual(logo)
+    }
+  })
+
+  it('review of #2800: the place in a shot with a lead-in or a limit is still the setting', async () => {
+    expect((await briefOf({ shots: ['Open on the kitchen table', 'Pour'] }, 'Open on the kitchen table. Pour.')).setting).toBe('on the kitchen table')
+    const limited = await briefOf({ shots: ['Hands in the kitchen', 'The fabric'] }, 'Hands only, in the kitchen. Open on the fabric.')
+    expect(limited.shots).toEqual(['The fabric'])
+    expect(limited.setting).toBe('in the kitchen')
+  })
+
+  it('review of #2800: a shot to end on survives the six-shot cut, and stemming is even', async () => {
+    const seven = ['One', 'Two', 'Three', 'Four', 'Five', 'Six', 'End on the folded scarf']
+    expect(await shotsOf(seven, 'Seven steps.')).toEqual(['One', 'Two', 'Three', 'Four', 'Five', 'The folded scarf'])
+    expect(await shotsOf(['Coffee at night', 'Mornings on the porch'], 'Open on the morning light.')).toEqual(['Mornings on the porch', 'Coffee at night'])
   })
 
   it('tells the model the open-on and end-on rule, and that a limit is not a shot', () => {

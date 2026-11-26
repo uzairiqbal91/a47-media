@@ -195,7 +195,8 @@ const ReplySchema = z.object({
   person: line(120),
   setting: line(120),
   music: line(120),
-  shots: lines(80, INSTRUCTION_SHOTS_MAX),
+  // ENG-2345: room to reorder before the cut, so a shot to end on is never lost.
+  shots: lines(80, INSTRUCTION_SHOTS_MAX * 2),
   avoid: lines(60, INSTRUCTION_AVOID_MAX),
   send: line(120),
   promise: line(120),
@@ -297,27 +298,42 @@ function placeFromShots(shots: readonly string[], avoid: readonly string[]): str
 
 /**
  * ENG-2345: "Open on the fabric" / "Start with" / "Begin with" puts a shot first; "End on" / "Finish on"
- * puts one last. "Close on" is left out: operators also write it for a close-up.
+ * puts one last. "Close on" is left out: operators also write it for a close-up. "Open it with both hands"
+ * is a hand opening the product, so "it" is not part of the phrase.
  */
-const OPENS_ON = '(?:open(?:s|ing)?|start(?:s|ing)?|begin(?:s|ning)?)(?: (?:the (?:reel|video)|it))? (?:on|with)'
-const ENDS_ON = '(?:end(?:s|ing)?|finish(?:es|ing)?)(?: (?:the (?:reel|video)|it))? (?:on|with)'
+const OPENS_ON = '(?:open(?:s|ing)?|start(?:s|ing)?|begin(?:s|ning)?)(?: the (?:reel|video))? (?:on|with)'
+const ENDS_ON = '(?:end(?:s|ing)?|finish(?:es|ing)?)(?: the (?:reel|video))? (?:on|with)'
 const SHOT_OPENS = new RegExp(`^${OPENS_ON}\\s*:?\\s+(?=\\S)`, 'i')
 const SHOT_ENDS = new RegExp(`^${ENDS_ON}\\s*:?\\s+(?=\\S)`, 'i')
-/** Not after "never" or "do not"; not a quoted line or "End with: …" (the send line). Up to the clause's end. */
-const directive = (verb: string) => new RegExp(
-  `(?<!\\b(?:never|not|don['’]?t|no)\\s+)\\b${verb}\\s+(?![:"“'‘])([^.;!?\\n"“”,]+?)(?=\\s*(?:$|[.;!?\\n"“”,]|\\bthen\\b))`,
-  'gi',
-)
-const OPEN_DIRECTIVE = directive(OPENS_ON)
-const END_DIRECTIVE = directive(ENDS_ON)
+/** Not a quoted line or "End with: …" (the send line). Up to the clause's end. */
+const TARGET = '\\s+(?![:"“\'‘])([^.;!?\\n"“”,]+?)(?=\\s*(?:$|[.;!?\\n"“”,]|\\bthen\\b))'
+const OPEN_DIRECTIVE = new RegExp(`\\b${OPENS_ON}${TARGET}`, 'gi')
+const END_DIRECTIVE = new RegExp(`\\b${ENDS_ON}${TARGET}`, 'gi')
+/** "Avoid opening on the face", "No need to start with the logo": anywhere in the clause before the verb. */
+const NEGATED = /\b(?:never|not|don['’]?t|no|avoid(?:s|ing)?|rather than|instead of|without)\b/i
+/** "Caption: start with the bowl emoji" is about the words, not the shots. */
+const ABOUT_TEXT = /\b(?:captions?|on[- ]?screen|text|titles?|send line)\b/i
+
+/** What each "open on" (or "end on") in the instruction names, in order, leaving out negated ones and ones about text. */
+function directiveTargets(instruction: string, pattern: RegExp): string[] {
+  return [...instruction.matchAll(pattern)].filter((match) => {
+    const before = instruction.slice(0, match.index)
+    const sentence = (before.split(/[.;!?\n]/).at(-1) ?? '') + (instruction.slice(match.index).split(/[.;!?\n]/)[0] ?? '')
+    return !NEGATED.test(before.split(/[.;:!?\n,]/).at(-1) ?? '') && !ABOUT_TEXT.test(sentence)
+  }).map((match) => match[1])
+}
 
 const MINOR_WORDS = new Set(['a', 'an', 'the', 'of', 'on', 'in', 'at', 'to', 'by', 'with', 'and', 'or', 'it', 'its', 'one', 'their', 'your', 'this', 'that', 'being', 'is', 'are', 'shot', 'just'])
 
-/** A text's words that say what is in it, roughly stemmed ("folding" and "fold" are one word). */
+/** A word roughly stemmed, the same way every time: a plural "s", then "ing" or "ed", keeping 3 letters. */
+function stem(word: string): string {
+  const single = word.length >= 4 && word.endsWith('s') ? word.slice(0, -1) : word
+  return single.match(/^(.{3,}?)(?:ing|ed)$/)?.[1] ?? single
+}
+
+/** A text's words that say what is in it ("folding" and "fold" are one word). */
 function shotWords(text: string): Set<string> {
-  return new Set(text.toLowerCase().split(/[^\p{L}\p{N}]+/u)
-    .filter((word) => word && !MINOR_WORDS.has(word))
-    .map((word) => (word.length > 4 ? word.replace(/(?:ing|ed|s)$/, '') : word)))
+  return new Set(text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) => word && !MINOR_WORDS.has(word)).map(stem))
 }
 
 /** The one shot that holds at least half of the target's words, or -1 when none or a tie. */
@@ -333,27 +349,32 @@ function shotNamed(target: string, shots: readonly string[]): number {
   return scores.indexOf(best)
 }
 
-/** "Hands folding only, or garments on a rail": a sentence that limits what may be shown. */
-const LIMIT = /[\p{L}-]+ only\b(?=\s*(?:$|[,.;:!?)]|(?:or|and|no)\b))/iu
+/**
+ * A sentence that limits what may be shown: a choice ("Hands folding only, or garments on a rail") or who
+ * may be on camera ("Hands only", "Feet and hands only"). "Sift, pour and whisk only" is three shots.
+ */
+const LIMIT = /\bonly\s*,?\s+or\b|\b(?:hands?|feet|foot|faces?|people|models?|persons?)\s+only\b/i
 /** A sentence that names shots or their order is never only a limit. */
 const NAMES_SHOTS = /\b(?:shots?|scenes?|then|first|last|next|cut|open(?:s|ing)?|start(?:s|ing)?|begin(?:s|ning)?|end(?:s|ing)?|finish(?:es|ing)?)\b/i
 
 /**
- * ENG-2345: the shots in the order the instruction asks for. The model kept sentence order, so "Open on
- * the fabric" became shot 2 of Vale & Loom's Reel, and the limit "Hands folding only" became a shot.
- * A shot is dropped only when every sentence that holds its words is such a limit. The shot to open on
- * moves first and the one to end on moves last, only when a shot matches; their lead-in words go.
+ * ENG-2345: the shots in the order the instruction asks for, at most `INSTRUCTION_SHOTS_MAX`. The model
+ * kept sentence order, so "Open on the fabric" became shot 2 of Vale & Loom's Reel, and the limit "Hands
+ * folding only" became a shot. A shot is dropped only when every sentence that holds its words is such a
+ * limit, and never all of them. The shot to open on moves first and the one to end on moves last (kept
+ * through the cut), only when one shot matches; their lead-in words go.
  */
 function shotsInAskedOrder(shots: readonly string[], instruction: string): string[] {
   const sentences = instruction.split(/[.;!?\n]+/).map((sentence) => ({ words: shotWords(sentence), limit: LIMIT.test(sentence) && !NAMES_SHOTS.test(sentence) }))
-  const kept = shots.filter((shot) => {
+  const notLimits = shots.filter((shot) => {
     if (SHOT_OPENS.test(shot) || SHOT_ENDS.test(shot)) return true
     const words = [...shotWords(shot)]
     const holding = words.length ? sentences.filter((sentence) => words.every((word) => sentence.words.has(word))) : []
     return !holding.length || !holding.every((sentence) => sentence.limit)
   })
-  const opens = [...instruction.matchAll(OPEN_DIRECTIVE)].at(0)?.[1]
-  const ends = [...instruction.matchAll(END_DIRECTIVE)].at(-1)?.[1]
+  const kept = notLimits.length ? notLimits : [...shots]
+  const opens = directiveTargets(instruction, OPEN_DIRECTIVE).at(0)
+  const ends = directiveTargets(instruction, END_DIRECTIVE).at(-1)
   const leadIn = kept.findIndex((shot) => SHOT_OPENS.test(shot))
   const first = leadIn >= 0 ? leadIn : opens ? shotNamed(opens, kept) : -1
   const leadOut = kept.findLastIndex((shot) => SHOT_ENDS.test(shot))
@@ -363,11 +384,13 @@ function shotsInAskedOrder(shots: readonly string[], instruction: string): strin
     const rest = shot.replace(SHOT_OPENS, '').replace(SHOT_ENDS, '')
     return rest === shot ? shot : rest.charAt(0).toUpperCase() + rest.slice(1)
   })
-  return [
+  const ordered = [
     ...(first >= 0 ? [plain[first]] : []),
     ...plain.filter((_, index) => index !== first && index !== last),
     ...(last >= 0 ? [plain[last]] : []),
   ]
+  if (ordered.length <= INSTRUCTION_SHOTS_MAX) return ordered
+  return last >= 0 ? [...ordered.slice(0, INSTRUCTION_SHOTS_MAX - 1), plain[last]] : ordered.slice(0, INSTRUCTION_SHOTS_MAX)
 }
 
 /** A setting that names only the light ("Side light"), so a place in the shots still belongs before it. */
@@ -396,11 +419,13 @@ export function parseInstructionBrief(raw: string, instruction: string, mode: Ad
   const said = comparable(instruction)
   // The send line must be the operator's own viewer words, or it is left out.
   const sendKept = keepViewerLine(reply.send, said)
-  const shots = shotsInAskedOrder(reply.shots?.filter((shot) => !CAPTION_TEXT.test(shot)) ?? [], instruction)
+  const replyShots = reply.shots?.filter((shot) => !CAPTION_TEXT.test(shot)) ?? []
+  const shots = shotsInAskedOrder(replyShots, instruction)
   const avoid = reply.avoid?.filter((item) => !HASHTAG.test(item)) ?? []
   const person = keep(reply.person)
   const saidSetting = keep(reply.setting)
-  const place = placeFromShots(shots, avoid)
+  // The place is read from the shots as the model wrote them: "Open on the kitchen table" names one.
+  const place = placeFromShots(replyShots, avoid)
   const setting = !saidSetting || isBrandNamed(saidSetting, instruction)
     ? place
     : place && LIGHT_ONLY.test(saidSetting) ? `${place}, ${saidSetting}` : saidSetting
