@@ -244,6 +244,7 @@ import {
   checkFoundPhotosForOtherProducts,
   loadBrandProductPhotos,
   planBrandProductSlides,
+  productPhotoUse,
   publicBrandName,
   type BrandProductDeck,
 } from '@/lib/content/brand-product-pictures'
@@ -3747,13 +3748,14 @@ export async function loadHtmlCarouselContext(
         : placedPhotos.has(entry.photo.ref) ? 'the photo is on another slide'
         : !photoFitsWindow(entry.photo, deskWindows?.get(position) ?? { width: CAROUSEL_RENDER_WIDTH, height: CAROUSEL_RENDER_HEIGHT }).pass ? 'the photo is too small for this slide'
         : null
-      if (problem) {
-        notUsed.push({ position, why: problem })
+      const use = productPhotoUse({ itself, problem, painted: options.prewarmPainterReferences !== undefined, realPhotosAsked: deckPhotoAsk })
+      if (use === 'none') {
+        notUsed.push({ position, why: problem! })
         guardedSlides.add(position)
         continue
       }
-      if (itself) placedPhotos.add(entry.photo.ref)
-      brandProductAssets.set(position, brandProductAsset(entry, itself ? 'photo' : 'reference'))
+      if (use === 'photo') placedPhotos.add(entry.photo.ref)
+      brandProductAssets.set(position, brandProductAsset(entry, use))
       realAssetsByPosition.delete(position)
       assignmentByPosition.delete(position)
     }

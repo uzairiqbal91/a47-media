@@ -630,6 +630,17 @@ export function brandProductAsset(entry: { photo: BrandProductPhoto; slide: Omit
   }
 }
 
+/**
+ * How a product slide uses the saved photo. The photo itself goes on one slide at most, and only where it is big enough.
+ * ENG-2412 — where it cannot go there (`problem`), a painted slide still paints the product from it: a new picture of the
+ * brand's own product, never the style's empty picture box. A deck asked for real photos, or one with no painter, gets
+ * nothing instead. PURE.
+ */
+export function productPhotoUse(params: { itself: boolean; problem: string | null; painted: boolean; realPhotosAsked: boolean }): 'photo' | 'reference' | 'none' {
+  if (!params.problem) return params.itself ? 'photo' : 'reference'
+  return params.painted && !params.realPhotosAsked ? 'reference' : 'none'
+}
+
 /** The brand's own product is this slide's picture. PURE. */
 export function brandProductOf(asset: Pick<CarouselSlideAssetDecision, 'brandProduct'> | undefined): BrandProductSlide | undefined {
   return asset?.brandProduct

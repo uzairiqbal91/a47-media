@@ -9,6 +9,7 @@ import {
   photoSpotsFromAnalysis,
   photoWindowSizes,
   referencePhotoSpots,
+  withPaintedPictureBoxes,
 } from '@/lib/content/carousel-photo-spots'
 import type { CarouselRenderInput } from '@/lib/content/carousel-render-contract'
 import { photoSpotFades } from '@/lib/content/carousel-photo-window-render'
@@ -260,5 +261,48 @@ describe('ENG-891 — where a reference shows a photograph', () => {
     const sizes = photoWindowSizes({ input, styleCount: 1 })
     expect(sizes.get(1)).toEqual({ width: 1080, height: 1008, photoSpot: true, spotCount: 1 })
     expect(sizes.get(2)).toEqual({ width: 1080, height: 1008, photoSpot: true, spotCount: 1 })
+  })
+})
+
+describe('ENG-2412 — on a set we painted, a large flat block is the picture box', () => {
+  // Everflask's "Overpass" (production, 26 Nov): its content slide's picture area read as decoration.
+  const block = { x: 0.102, y: 0.225, width: 0.795, height: 0.693 }
+  const solid = (role: Component['role'], box: Component['box'], confidence = 0.99): Component => ({ ...component(role, box, confidence), fillMode: 'solid' })
+  const overpass = (slides: ReferenceSlideAnalysis[]): CarouselStyleProfile => ({
+    ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+    referenceAnalysis: { version: 1, slides } as unknown as ReferenceCarouselAnalysis,
+    referenceSequence: slides.map((analysed) => ({
+      position: analysed.position,
+      archetypeId: DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[0].id,
+      slideClass: 'content',
+      layout: { photoSpots: [], source: 'reconciled_component_analysis', confidence: 0.9, warnings: [] },
+    })),
+  }) as unknown as CarouselStyleProfile
+  const content = (position: number) => slide(position, [
+    solid('background_panel', { x: 0.033, y: 0, width: 0.934, height: 1 }),
+    component('headline', { x: 0.1, y: 0.08, width: 0.72, height: 0.11 }, 0.95),
+    solid('decoration', block),
+  ])
+
+  it('gives the painted slide its picture box and photo spot, so it is a picture slide', () => {
+    const profile = withPaintedPictureBoxes(overpass([content(2)]), new Set([2]))
+    const entry = profile.referenceSequence[0]
+    expect(entry.layout!.mediaBox).toEqual(block)
+    expect(referencePhotoSpots(profile, 2).map((spot) => spot.box)).toEqual([block])
+    expect(profile.referenceAnalysis!.slides[0].components.find((c) => c.box === block || c.box.width === block.width)!.role).toBe('media')
+    // A later re-read of the spots keeps them: they now come from the analysis itself.
+    expect(referencePhotoSpots(attachPhotoSpots(profile), 2).map((spot) => spot.box)).toEqual([block])
+  })
+
+  it('leaves alone a set we did not paint, a small or outlined block, and a slide that already has a picture', () => {
+    const plain = overpass([content(2)])
+    expect(withPaintedPictureBoxes(plain, new Set())).toBe(plain)
+    expect(withPaintedPictureBoxes(plain, new Set([3]))).toBe(plain)
+    const small = overpass([slide(2, [solid('decoration', { x: 0.1, y: 0.8, width: 0.3, height: 0.1 })])])
+    expect(withPaintedPictureBoxes(small, new Set([2]))).toBe(small)
+    const outlined = overpass([slide(2, [{ ...component('decoration', block, 0.99), fillMode: 'outline' }])])
+    expect(withPaintedPictureBoxes(outlined, new Set([2]))).toBe(outlined)
+    const pictured = overpass([slide(2, [component('media', { x: 0.1, y: 0.1, width: 0.8, height: 0.4 }, 0.98), solid('decoration', block)])])
+    expect(withPaintedPictureBoxes(pictured, new Set([2]))).toBe(pictured)
   })
 })

@@ -194,6 +194,42 @@ export function attachPhotoSpots(profile: CarouselStyleProfile): CarouselStylePr
   return changed ? { ...profile, referenceSequence } : profile
 }
 
+/**
+ * ENG-2412 — a style round with no story photo paints every picture area as a flat block of one
+ * brand colour, on purpose (`NO_PHOTO_NOTE`). The analysis can then read that block as decoration
+ * (Everflask's "Overpass", 26 Nov: its two content slides), and a slide drawn from it gets no
+ * picture: the painter copies the flat block. On a slide we painted, a large solid decoration
+ * block with no picture box of its own IS the picture box. Pure; `paintedPositions` are the
+ * set positions (1-based) whose picture is one of our painted samples.
+ */
+export const PAINTED_PICTURE_BOX_MIN_AREA = 0.2
+export function withPaintedPictureBoxes(profile: CarouselStyleProfile, paintedPositions: ReadonlySet<number>): CarouselStyleProfile {
+  if (!profile.referenceAnalysis || paintedPositions.size === 0) return profile
+  let changed = false
+  const slides = profile.referenceAnalysis.slides.map((slide) => {
+    if (!paintedPositions.has(slide.position) || slide.status !== 'analysed') return slide
+    if (slide.components.some((component) => component.role === 'media')) return slide
+    const block = slide.components
+      .filter((component) => component.role === 'decoration'
+        && component.fillMode === 'solid'
+        && component.evidence.confidence >= PHOTO_SPOT_MIN_CONFIDENCE
+        && component.box.width * component.box.height >= PAINTED_PICTURE_BOX_MIN_AREA)
+      .sort((a, b) => b.box.width * b.box.height - a.box.width * a.box.height)[0]
+    if (!block) return slide
+    changed = true
+    return { ...slide, components: slide.components.map((component) => (component === block ? { ...component, role: 'media' as const } : component)) }
+  })
+  if (!changed) return profile
+  const referenceSequence = profile.referenceSequence.map((entry) => {
+    const slide = slides.find((candidate) => candidate.position === entry.position)
+    if (!entry.layout || entry.layout.mediaBox || !slide || !paintedPositions.has(entry.position)) return entry
+    const media = slide.components.find((component) => component.role === 'media')
+    if (!media) return entry
+    return { ...entry, layout: { ...entry.layout, mediaBox: media.box, photoSpots: photoSpotsFromAnalysis(slide, entry.layout.backgroundTreatment) } }
+  })
+  return { ...profile, referenceAnalysis: { ...profile.referenceAnalysis, slides }, referenceSequence }
+}
+
 /** The photo spots of the reference at set position `position` (1-based, as manifests record it). */
 export function referencePhotoSpots(profile: CarouselStyleProfile | undefined, position: number | undefined): CarouselPhotoSpot[] {
   if (!profile || position === undefined) return []

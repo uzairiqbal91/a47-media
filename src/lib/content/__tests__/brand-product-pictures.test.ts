@@ -89,6 +89,7 @@ import {
   brandProductPromptRules,
   checkFoundPhotosForOtherProducts,
   loadBrandProductPhotos,
+  productPhotoUse,
   planBrandProductSlides,
   publicBrandName,
   saysSeveralVersions,
@@ -674,6 +675,19 @@ describe('ENG-2326 review 5 and 6 — the photo itself: real pixels, once, and o
     const context = (await realDeck())!
     expect(context.input.slides.some((slide) => slide.asset.brandProduct)).toBe(false)
     expect(context.brandProduct!.record).toMatchObject({ not_used: [{ position: 1, why: 'the photo is too small for this slide' }] })
+  })
+})
+
+describe('ENG-2412 — where the photo itself cannot go, a painted slide paints the product from it', () => {
+  it('one slide takes the photo; a painted slide it cannot go on paints from it; a real-photo or template deck gets nothing', () => {
+    const base = { painted: true, realPhotosAsked: false }
+    expect(productPhotoUse({ ...base, itself: true, problem: null })).toBe('photo')
+    expect(productPhotoUse({ ...base, itself: false, problem: null })).toBe('reference')
+    for (const problem of ['the photo is on another slide', 'the photo is too small for this slide']) {
+      expect(productPhotoUse({ ...base, itself: true, problem })).toBe('reference')
+      expect(productPhotoUse({ ...base, itself: true, problem, realPhotosAsked: true })).toBe('none')
+      expect(productPhotoUse({ ...base, itself: true, problem, painted: false })).toBe('none')
+    }
   })
 })
 
