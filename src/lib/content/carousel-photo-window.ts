@@ -1174,6 +1174,11 @@ export async function fitPhotoToWindow(
     protect?: NormalizedBox[]
     /** ENG-2208 — the enlargement cap, {@link PHOTO_MAX_UPSCALE} unless the paste has its own ({@link PHOTO_PASTE_MAX_UPSCALE}). */
     maxUpscale?: number
+    /**
+     * ENG-2404 — the rows (window px) the slide's words are drawn in. A photo shown whole over a blur of itself
+     * (`text_safe_contain_on_blur`) stands where it lies under the fewest of them, not always in the middle.
+     */
+    wordRows?: ReadonlyArray<{ y0: number; y1: number }>
   } = {},
 ): Promise<FittedPhoto> {
   const meta = await sharp(photo).rotate().metadata()
@@ -1183,7 +1188,7 @@ export async function fitPhotoToWindow(
   const maxUpscale = options.maxUpscale ?? PHOTO_PASTE_MAX_UPSCALE.window
   const edits: string[] = []
   if (needed <= maxUpscale && options.protect?.length) {
-    const safe = await textSafeFit(photo, { pw, ph, width, height, needed, protect: options.protect })
+    const safe = await textSafeFit(photo, { pw, ph, width, height, needed, protect: options.protect, wordRows: options.wordRows ?? [] })
     if (safe) return safe
   }
   if (needed <= maxUpscale) {
@@ -1245,6 +1250,53 @@ export function personKeepBoxes(faces: readonly NormalizedBox[]): PersonKeepBox[
  */
 export const OPERATOR_PHOTO_CENTRE: NormalizedBox = { x: 0.5, y: 0.5, width: 0, height: 0 }
 
+/** ENG-2404 — the clear space kept between a whole photo over its blur and the words it moved off (window px). */
+export const CONTAINED_PHOTO_WORD_GAP_PX = 24
+
+/** ENG-2404 — word rows that overlap or touch, as one (a headline and its body over the same rows count once). PURE. */
+function mergedRows(rows: ReadonlyArray<{ y0: number; y1: number }>): Array<{ y0: number; y1: number }> {
+  const merged: Array<{ y0: number; y1: number }> = []
+  for (const row of [...rows].filter((r) => r.y1 > r.y0).sort((a, b) => a.y0 - b.y0)) {
+    const last = merged.at(-1)
+    if (last && row.y0 <= last.y1) last.y1 = Math.max(last.y1, row.y1)
+    else merged.push({ ...row })
+  }
+  return merged
+}
+
+/**
+ * ENG-2404 (staging ec2c2fdf, slide 2: a four-line headline ran from the blur onto the photo set in the middle, white
+ * over a light wall) — where a photo shown whole over a blur of itself stands in its window (its top, window px). In the
+ * middle, as before, when no words lie on it there. Else where it covers the fewest rows of letters; among those, where
+ * it comes least within {@link CONTAINED_PHOTO_WORD_GAP_PX} of them; then the nearest to the middle. PURE.
+ */
+export function containedPhotoTop(photoHeight: number, windowHeight: number, wordRows: ReadonlyArray<{ y0: number; y1: number }>): number {
+  const centred = Math.floor((windowHeight - photoHeight) / 2)
+  const room = Math.max(0, windowHeight - photoHeight)
+  const rows = mergedRows(wordRows)
+  const gap = CONTAINED_PHOTO_WORD_GAP_PX
+  const padded = mergedRows(rows.map((row) => ({ y0: row.y0 - gap, y1: row.y1 + gap })))
+  const covered = (list: ReadonlyArray<{ y0: number; y1: number }>, top: number) => list.reduce(
+    (sum, row) => sum + Math.max(0, Math.min(row.y1, top + photoHeight) - Math.max(row.y0, top)),
+    0,
+  )
+  if (room === 0 || covered(rows, centred) === 0) return centred
+  // Each free band between the words (and the window's ends): its edges and its middle, and each block's gap-clear edges.
+  const edges = [0, ...rows.flatMap((row) => [row.y0, row.y1]), windowHeight]
+  const bands = Array.from({ length: edges.length / 2 }, (_, i) => ({ y0: edges[i * 2], y1: edges[i * 2 + 1] }))
+  const candidates = [
+    centred, 0, room,
+    ...bands.flatMap((band) => [band.y0, band.y1 - photoHeight, (band.y0 + band.y1 - photoHeight) / 2]),
+    ...rows.flatMap((row) => [row.y1 + gap, row.y0 - gap - photoHeight]),
+  ].map((top) => Math.max(0, Math.min(room, Math.round(top))))
+  const score = (top: number) => [covered(rows, top), covered(padded, top), Math.abs(top - centred)]
+  return candidates.reduce((best, top) => {
+    const [a, b] = [score(top), score(best)]
+    const diff = a[0] - b[0] || a[1] - b[1] || a[2] - b[2]
+    return diff < 0 ? top : best
+  }, centred)
+}
+
 /**
  * ENG-1822 — the cover crop that keeps the photo's prominent text whole, or (text wider than the
  * window) the whole photo contained over a blurred, darkened cover of itself. Null when the text sits
@@ -1252,7 +1304,7 @@ export const OPERATOR_PHOTO_CENTRE: NormalizedBox = { x: 0.5, y: 0.5, width: 0, 
  */
 async function textSafeFit(
   photo: Buffer,
-  p: { pw: number; ph: number; width: number; height: number; needed: number; protect: NormalizedBox[] },
+  p: { pw: number; ph: number; width: number; height: number; needed: number; protect: NormalizedBox[]; wordRows: ReadonlyArray<{ y0: number; y1: number }> },
 ): Promise<FittedPhoto | null> {
   const sw = Math.max(p.width, Math.round(p.pw * p.needed))
   const sh = Math.max(p.height, Math.round(p.ph * p.needed))
@@ -1274,7 +1326,7 @@ async function textSafeFit(
   const scale = Math.min(p.width / p.pw, p.height / p.ph)
   const inner = { width: Math.min(p.width, Math.round(p.pw * scale)), height: Math.min(p.height, Math.round(p.ph * scale)) }
   const left = Math.floor((p.width - inner.width) / 2)
-  const top = Math.floor((p.height - inner.height) / 2)
+  const top = containedPhotoTop(inner.height, p.height, p.wordRows)
   const backdrop = await sharp(photo).rotate().resize(p.width, p.height, { fit: 'cover' }).blur(28).modulate({ brightness: 0.7 }).removeAlpha().png().toBuffer()
   const front = await sharp(photo).rotate().resize(inner.width, inner.height, { fit: 'fill', kernel: 'lanczos3' }).removeAlpha().png().toBuffer()
   const raw = await sharp(backdrop).composite([{ input: front, left, top }]).removeAlpha().raw().toBuffer()

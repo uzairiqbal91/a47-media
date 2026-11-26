@@ -18,7 +18,7 @@ import {
   type ComposeSatoriSlideParams,
 } from './carousel-satori-compositor'
 import { blendCopyGradient, blendReferenceScrims, FULL_BLEED_COPY_CONTRAST } from './carousel-photo-full-bleed'
-import { fitPhotoToWindow, PHOTO_PASTE_MAX_UPSCALE } from './carousel-photo-window'
+import { CONTAINED_PHOTO_WORD_GAP_PX, fitPhotoToWindow, PHOTO_PASTE_MAX_UPSCALE } from './carousel-photo-window'
 import { registerUploadedHeadingFont } from './carousel-satori-fonts'
 import { FRAUNCES_SERIF_FACE } from '@/lib/content/carousel-font-registry'
 import { hasOverlayFont } from './overlay-text-layer'
@@ -727,6 +727,89 @@ describe('ENG-2208 — a painted deck\'s template slide: the paste\'s photo crop
     expect(await redAt(kept.background, 395)).toBe(true)
     expect(kept.metrics.photoFit).toMatchObject({ protected: 1, edits: ['text_safe_crop'] })
     expect(centred.metrics.photoFit).toBeUndefined()
+  })
+})
+
+describe('ENG-2404 — an inside slide\'s photo shown whole over its blur stands below a long headline', () => {
+  // A 16:9 red photo with lettering across its width: shown whole over a blur of itself (`text_safe_contain_on_blur`),
+  // 304 px tall in the 540x675 slide, in the middle from 185.
+  const photo = () => sharp({ create: { width: 1600, height: 900, channels: 3, background: { r: 220, g: 40, b: 40 } } }).png().toBuffer()
+  const lettering = [{ x: 0, y: 0.05, width: 1, height: 0.1 }]
+  const params = async (headline: string): Promise<ComposeSatoriSlideParams> => ({
+    slide: { headline, body: 'Disco and jazz shaped it.' },
+    archetype,
+    headlineSlot: slot({ box: { x: 0.08, y: 0.1, width: 0.84, height: 0.3 }, maxLines: 4, typography: { sizePx: 44, lineHeight: 0.95 } as never }),
+    bodySlot: slot({ box: { x: 0.08, y: 0.4, width: 0.84, height: 0.05 }, maxLines: 1 }),
+    theme, width: W, height: H,
+    referenceLayout: { mediaBox: { x: 0, y: 0, width: 1, height: 1 }, overlayTreatments: [] } as unknown as CarouselReferenceLayout,
+    background: await photo(),
+    photoFit: { protect: lettering },
+  })
+  /** The photo's top on the slide: the first row of its full red down column `x` (its blur is darker). */
+  const photoTop = async (png: Buffer, x = W / 2) => {
+    const raw = await sharp(png).removeAlpha().raw().toBuffer()
+    for (let y = 0; y < H; y++) if (raw[(y * W + x) * 3] > 200) return y
+    return -1
+  }
+  const lowestLetters = (result: Awaited<ReturnType<typeof composeSatoriCarouselSlide>>) => Math.max(
+    ...(result.metrics.textBlocks ?? []).filter((block) => block.slot === 'headline' || block.slot === 'body').map((block) => block.bottom),
+  )
+  const long = 'Aaj Shanibar sounded different for its time'
+
+  it('the four-line headline and its body lie on the blur, the photo the gap below their letters', async () => {
+    const result = await composeSatoriCarouselSlide(await params(long))
+    expect(result.metrics.photoFit?.edits).toEqual(['text_safe_contain_on_blur'])
+    expect(result.metrics.headline?.lines).toBeGreaterThanOrEqual(3)
+    const top = await photoTop(result.background)
+    expect(top).toBeGreaterThan(Math.floor((H - 304) / 2))
+    // Room below: the whole gap is kept (the words' rows are whole pixels, so within a pixel of it).
+    expect(top - lowestLetters(result)).toBeGreaterThanOrEqual(CONTAINED_PHOTO_WORD_GAP_PX - 1)
+    expect(top - lowestLetters(result)).toBeLessThanOrEqual(CONTAINED_PHOTO_WORD_GAP_PX + 1)
+  })
+
+  it('a picture area lower on the slide: the words are read in its own rows, the photo still the gap below them', async () => {
+    // The picture area starts 135 px down: the photo in its middle would start at 135 + 118 = 253.
+    const input = await params(long)
+    const result = await composeSatoriCarouselSlide({
+      ...input,
+      referenceLayout: { mediaBox: { x: 0, y: 0.2, width: 1, height: 0.8 }, overlayTreatments: [] } as unknown as CarouselReferenceLayout,
+      headlineSlot: slot({ box: { x: 0.08, y: 0.21, width: 0.84, height: 0.3 }, maxLines: 4, typography: { sizePx: 44, lineHeight: 0.95 } as never }),
+      bodySlot: slot({ presence: 'forbidden' }),
+      slide: { headline: long },
+    })
+    expect(result.metrics.photoFit?.edits).toEqual(['text_safe_contain_on_blur'])
+    const top = await photoTop(result.background)
+    // The letters reach past where the photo stood (253) and leave room for it and the gap below (675 - 304 - 24).
+    expect(lowestLetters(result)).toBeGreaterThan(253)
+    expect(lowestLetters(result)).toBeLessThanOrEqual(675 - 304 - CONTAINED_PHOTO_WORD_GAP_PX)
+    expect(top - lowestLetters(result)).toBeGreaterThanOrEqual(CONTAINED_PHOTO_WORD_GAP_PX - 1)
+    expect(top - lowestLetters(result)).toBeLessThanOrEqual(CONTAINED_PHOTO_WORD_GAP_PX + 1)
+  })
+
+  it('a photo on the right half with the words on the left stays in the middle of its area', async () => {
+    const input = await params(long)
+    const result = await composeSatoriCarouselSlide({
+      ...input,
+      referenceLayout: { mediaBox: { x: 0.5, y: 0, width: 0.5, height: 1 }, overlayTreatments: [] } as unknown as CarouselReferenceLayout,
+      headlineSlot: slot({ box: { x: 0.04, y: 0.3, width: 0.42, height: 0.4 }, maxLines: 6, typography: { sizePx: 32, lineHeight: 0.95 } as never }),
+      bodySlot: slot({ presence: 'forbidden' }),
+      slide: { headline: long },
+    })
+    expect(result.metrics.photoFit?.edits).toEqual(['text_safe_contain_on_blur'])
+    // 16:9 in 270x675: 152 px tall, from 261. The words' rows cross that, but beside it.
+    const headline = (result.metrics.textBlocks ?? []).find((block) => block.slot === 'headline')!
+    expect(headline.right).toBeLessThanOrEqual(W / 2)
+    expect(headline.bottom).toBeGreaterThan(261)
+    expect(Math.abs((await photoTop(result.background, Math.round(W * 0.75))) - 261)).toBeLessThanOrEqual(1)
+  })
+
+  it('a short headline clear of the photo leaves it in the middle, the slide as before', async () => {
+    const input = await params('Disco Jazz')
+    const result = await composeSatoriCarouselSlide({ ...input, bodySlot: slot({ presence: 'forbidden' }), slide: { headline: 'Disco Jazz' } })
+    const headline = (result.metrics.textBlocks ?? []).find((block) => block.slot === 'headline')!
+    const centred = Math.floor((H - 304) / 2)
+    expect(headline.bottom).toBeLessThan(centred)
+    expect(Math.abs((await photoTop(result.background)) - centred)).toBeLessThanOrEqual(1)
   })
 })
 

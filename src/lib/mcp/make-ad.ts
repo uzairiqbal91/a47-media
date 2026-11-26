@@ -45,7 +45,7 @@ import { recentReelHooks, REEL_LINE_TIMEOUT_MS, withinMs, writeReelLines, type R
 import { loadCaptionRules, NO_CAPTION_RULES } from '@/lib/mcp/post-it-caption'
 import { asksForNoOnScreenText, briefFromInstruction, isWriterDirection, type InstructionBrief, type InstructionBriefResult } from '@/lib/ads/brief-from-instruction'
 import { loadReelNoOnScreenText, reelNeverList } from '@/lib/ads/reel-brand-rules'
-import { saveAutomationPostCaption, type AutomationCaptionJob, type AutomationCaptionOutcome } from '@/lib/ads/automation-post-caption'
+import { automationCaptionPlan, saveAutomationPostCaption, type AutomationCaptionJob, type AutomationCaptionOutcome } from '@/lib/ads/automation-post-caption'
 import {
   adVideoForceFailEnabled,
   productLinkRequestsAdVideoFail,
@@ -627,7 +627,8 @@ export async function makeAd(
   const captionEnding = fromInstruction.caption?.ending && !isWriterDirection(fromInstruction.caption.ending)
     ? fromInstruction.caption.ending
     : undefined
-  const captionRequest = fromInstruction.caption
+  // ENG-2406: an instruction with no caption request still gets a caption (`automationCaptionPlan`).
+  const askedCaption = fromInstruction.caption
     ? { rules: fromInstruction.caption.rules, ...(captionEnding ? { ending: captionEnding } : {}) }
     : undefined
   const imageUrl = read.facts.imageUrl
@@ -889,16 +890,18 @@ export async function makeAd(
 
   // ENG-2303: the post caption the automation's instruction asks for, saved on each started video's post
   // draft. Text only, after every start: it never blocks, fails or changes the charge of a video.
+  // ENG-2406: an instruction that asks for none gets one too, so Autopilot does not hold the video for it.
   let captionNote: string | undefined
-  if (instruction && captionRequest && workspaceId) {
+  if (instruction && workspaceId) {
     const writeCaption = deps.writePostCaption ?? savePostCaption
+    const plan = automationCaptionPlan({ instruction, asked: askedCaption, send: sendLine, voice })
     for (const job of started) {
       if (!job.brandSaved) continue
       try {
         const outcome = await writeCaption({
           generationId: job.id,
           workspaceId,
-          caption: captionRequest,
+          ...plan,
           product: read.facts.product,
           brandName: chosen.name,
           // A Reel: only the operator's own lines, and only when the video shows them. A written line is no fact.
