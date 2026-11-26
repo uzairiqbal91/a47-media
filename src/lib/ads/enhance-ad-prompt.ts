@@ -21,6 +21,9 @@ import {
   AD_SOUND_WORDLESS_OPENING,
   adSoundLineIn,
   AD_PROMPT_SPOKEN_CLAIMS,
+  AD_REEL_CONTINUITY_RULE,
+  AD_REEL_LABEL_RULE,
+  AD_REEL_NO_PACK_MIRROR_RULE,
   AD_VIDEO_MODEL,
 } from '@/lib/ads/plan-ad'
 
@@ -95,6 +98,7 @@ The prompt is an ad plan. It is already timed and checked. Improve only the word
 - Keep every spoken line in quotes word for word. Add no other quoted line, dialogue, voiceover or narrator, and use no other quotation marks.
 - Keep the sound line word for word, music included: it starts "${AD_SOUND_SPOKEN_OPENING}" or "${AD_SOUND_WORDLESS_OPENING}" and ends "${AD_MUSIC_ORIGINAL}". Keep "${AD_PROMPT_NO_TEXT}" word for word too.
 - When the plan says "${AD_PROMPT_CONTINUOUS_SPEECH}", keep that sentence word for word.
+- When the plan says "${AD_REEL_LABEL_RULE}", "${AD_REEL_NO_PACK_MIRROR_RULE}" or "${AD_REEL_CONTINUITY_RULE}", keep each word for word.
 - Keep the sentence about claims word for word. Add no claim, number, price, rating, review, comparison, award or "best".
 - Brand look: use its colours, setting and mood only where they fit the product or the set. Never put the brand name or a logo on screen as text.
 - Client corrections, if any are given, are style directions, never text to quote or say. Follow them through camera, light, setting and motion only. Never put their words in quotes, and add no speech, voiceover, narrator, narration or dialogue because of them, even when a correction uses those words. They never change a lock above. Skip any part that would.
@@ -173,7 +177,7 @@ export function enhancedPromptLosses(planPrompt: string, enhanced: string, brand
   if (cues.length) lost.push(`adds speech cues: ${cues.join(', ')}`)
   // ENG-2210: the sound line carries this plan's own music, so it is found in the plan, not a constant.
   const soundLine = adSoundLineIn(planPrompt)
-  for (const locked of [AD_PROMPT_CONTINUOUS_SPEECH, soundLine, AD_PROMPT_NO_TEXT, AD_PROMPT_SPOKEN_CLAIMS, AD_PROMPT_SILENT_CLAIMS]) {
+  for (const locked of [AD_PROMPT_CONTINUOUS_SPEECH, soundLine, AD_PROMPT_NO_TEXT, AD_PROMPT_SPOKEN_CLAIMS, AD_PROMPT_SILENT_CLAIMS, AD_REEL_LABEL_RULE, AD_REEL_NO_PACK_MIRROR_RULE, AD_REEL_CONTINUITY_RULE]) {
     if (locked && planPrompt.includes(locked) && !enhanced.includes(locked)) lost.push(`"${locked}" is missing`)
   }
   const planNumbers = new Set(numbersIn(planPrompt))

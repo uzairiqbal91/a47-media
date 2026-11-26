@@ -259,6 +259,16 @@ export function isSoftProduct(brief: Pick<AdBrief, 'product' | 'category' | 'pac
 /** ENG-2283: the product rule for a product with no pack. Used instead of `AD_PRODUCT_LABEL_RULE`. */
 export const AD_PRODUCT_NO_PACK_RULE = 'Keep its exact shape, surface and colour as in the reference image.'
 
+/**
+ * ENG-2364: rules 5 and 6 of the video rules card Fish signed on 25 Nov, in every Reel prompt, so a brief
+ * no longer has to carry them. A product with no pack has no label to mirror, so it gets the shorter rule.
+ * The enhancer keeps them word for word.
+ */
+export const AD_REEL_LABEL_RULE = 'The product’s label and logo read the right way round, never mirrored.'
+export const AD_REEL_NO_PACK_MIRROR_RULE = 'The product is never mirrored.'
+export const AD_REEL_CONTINUITY_RULE =
+  'Nothing appears, vanishes or changes shape between shots: the same cap, the same count, the same hands.'
+
 /** The call to action when the brief has none. */
 export const AD_GOAL_CTA: Record<AdGoal, string> = {
   awareness: 'Learn more.',
@@ -1544,6 +1554,8 @@ function planReel(
     template.rule ?? '',
     adSoundLine(spoken, music.line),
     `${AD_PROMPT_NO_TEXT} No logos other than the product’s own. No floating product.`,
+    brief.packaging === 'none' ? AD_REEL_NO_PACK_MIRROR_RULE : AD_REEL_LABEL_RULE,
+    AD_REEL_CONTINUITY_RULE,
     spoken ? AD_PROMPT_SPOKEN_CLAIMS : AD_PROMPT_SILENT_CLAIMS,
   ].filter(Boolean).join(' ')
 

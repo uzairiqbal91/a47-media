@@ -112,7 +112,8 @@ describe('ENG-2158 make_ad follows an automation instruction', () => {
     expect(prompt).toMatch(/Shot 1: Sift the matcha\..*Shot 2: Pour the water\..*Shot 3: Whisk\..*Shot 4: The finished bowl\./)
     expect(prompt).not.toContain('Shot order:')
     expect(prompt).toContain('Ends on the same framing as the opening shot')
-    expect(prompt).toContain('Never show or say: faces, prices, shop link.')
+    // ENG-2364: the brand's never-say list ("No hype.") joins the instruction's in a Reel's footage.
+    expect(prompt).toContain('Never show or say: faces, prices, shop link, hype.')
     const beats = saveCaptions.mock.calls[0]?.[2] ?? []
     expect(beats.at(-1)).toMatchObject({ role: 'send', text: 'Save it or send it to someone.' })
   })
@@ -286,6 +287,37 @@ describe('ENG-2341 an automation\'s Reel shows its own lines', () => {
     )
     expect(beats.join('\n')).not.toContain(direction)
     expect(beats.at(-1)).toBe(WRITTEN.send)
+  })
+})
+
+describe('ENG-2364 the brand\'s "Reels: no on-screen text" setting', () => {
+  it('an automation Reel for a brand with it on burns no on-screen text, though its instruction does not ask', async () => {
+    const loadReelNoText = vi.fn(async () => true)
+    const { saveCaptions, starts } = await run(READ, { mode: 'reel', instruction: INSTRUCTION }, { loadReelNoText })
+    expect(INSTRUCTION).not.toMatch(/on-screen/i)
+    expect(loadReelNoText).toHaveBeenCalled()
+    expect(saveCaptions.mock.calls[0]?.[2]).toEqual([])
+    expect(starts).toHaveLength(1)
+  })
+
+  it('with it off the same Reel keeps its captions', async () => {
+    const { saveCaptions } = await run(READ, { mode: 'reel', instruction: INSTRUCTION }, { loadReelNoText: async () => false })
+    expect(saveCaptions.mock.calls[0]?.[2]?.length).toBeGreaterThan(0)
+  })
+
+  it('a quoted on-screen line in the instruction still wins over the setting', async () => {
+    const quotedHook: InstructionBriefResult = { ok: true, brief: { ...READ.brief, onScreen: ['Pour it slowly.'] } }
+    const { saveCaptions } = await run(quotedHook, { mode: 'reel', instruction: `${INSTRUCTION} Open with "Pour it slowly."` }, { loadReelNoText: async () => true })
+    expect(saveCaptions.mock.calls[0]?.[2]?.length).toBeGreaterThan(0)
+  })
+
+  it('an ad never reads it and keeps its captions and its never line as before', async () => {
+    const loadReelNoText = vi.fn(async () => true)
+    const { prompt, saveCaptions } = await run(READ, { instruction: INSTRUCTION }, { loadReelNoText })
+    expect(loadReelNoText).not.toHaveBeenCalled()
+    expect(saveCaptions.mock.calls[0]?.[2]?.length).toBeGreaterThan(0)
+    expect(prompt).toContain('Never show or say: faces, prices, shop link.')
+    expect(prompt).not.toContain('hype')
   })
 })
 

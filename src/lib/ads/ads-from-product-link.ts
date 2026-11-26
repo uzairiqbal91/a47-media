@@ -385,7 +385,9 @@ export type AdBriefOverrides = Pick<AdBrief, 'person' | 'setting' | 'music' | 's
  * plan's own. ENG-2302: the shots are not listed here; they are the plan's timeline (`operatorShots`).
  */
 export function withInstructionLines(plan: AdPlan, given: { avoid?: readonly string[] }): AdPlan {
-  let avoid = (given.avoid ?? []).map((item) => clip(item, 80).replace(/[.;,]+$/, '')).filter(Boolean)
+  // ENG-2364: the instruction's list and the brand's can share an item; it is listed once.
+  const items = (given.avoid ?? []).map((item) => clip(item, 80).replace(/[.;,]+$/, '')).filter(Boolean)
+  let avoid = items.filter((item, index) => items.findIndex((other) => other.toLowerCase() === item.toLowerCase()) === index)
   const lineFor = () => (avoid.length ? `Never show or say: ${avoid.join(', ')}.` : '')
   while (avoid.length && plan.prompt.length + 1 + lineFor().length > PROMPT_MAX) avoid = avoid.slice(0, -1)
   const line = lineFor()
