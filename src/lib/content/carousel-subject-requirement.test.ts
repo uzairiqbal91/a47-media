@@ -1457,3 +1457,130 @@ describe('ENG-2385 — a portrait of the right person when no photo of the event
     expect(evaluateCarouselSubjectGate({ ...anwar, portraitSource: { text: 'Prime Minister Anwar Ibrahim', anotherOccasion: false } }).passed).toBe(true)
   })
 })
+
+describe('ENG-2402 — a real portrait of Rupa Biswas Sen, read by a shorter form of her name', () => {
+  // Staging piece 5dd61d9c, render 9b0e5f32 (26 Nov), its news row 1795633570: the story calls her "Rupa Biswas Sen"; the
+  // matcher read every portrait of her as "Rupa Biswas", the name her web pages use (indulgexpress's address below was
+  // placed on slide 3), so the word-for-word rule refused all five and slide 2 got a held AI likeness. The render keeps
+  // no slide words: slide 2's are written from the stored story, with the occasion ("launch") that held it to an event.
+  const rupa = 'Rupa Biswas Sen'
+  const slide = deriveCarouselSubjectRequirements({
+    articleTitle: 'How Rupa Biswas Sen’s *Disco Jazz* Reached GTA 6',
+    articleSummary: 'Rupa Biswas Sen’s “Aaj Shanibar,” from her 1982 album Disco Jazz, features on Worldwide FM, an in-game radio station in Grand Theft Auto VI (GTA 6).',
+    verifiedSources: [{ title: 'A 44-year-old Bengali disco song is taking the internet by storm after landing in GTA VI - The Hindu', excerpt: 'The year was 1981. Kolkata-based singer Rupa Biswas Sen was on a family vacation in Canada when she recorded the album.' }],
+    slides: [{ position: 2, headline: 'Rupa Biswas Sen’s “Aaj Shanibar” plays on Worldwide FM in GTA 6', body: 'The game’s launch brought her 1982 song to millions of players.' }],
+    entityKinds: { [carouselEntityKey(rupa)]: 'person', [carouselEntityKey('Canada')]: 'place', [carouselEntityKey('Worldwide FM')]: 'organization', [carouselEntityKey('GTA 6')]: 'other', [carouselEntityKey('Aaj Shanibar')]: 'other' },
+  })[0]
+  // Its stored address; its title is written from the address (the render keeps no page words).
+  const indulgexpress = 'Rupa Biswas’ Bengali disco classic Aaj Shanibar features in GTA 6 radio soundtrack . indulgexpress.com . /culture/music/2026/Nov/21/rupa-biswas-bengali-disco-classic-aaj-shanibar-features-in-gta-6-radio-soundtrack'
+  const gulfNews = 'Rupa Biswas Sen\'s 44-year-old Bengali disco hit finds global fame in GTA 6 . gulfnews.com . /entertainment/rupa-biswas-sens-44-year-old-bengali-disco-hit-finds-global-fame-in-gta-6-1.500758707'
+  const gate = (read: string[], source: string, named = rupa) => evaluateCarouselSubjectGate({
+    requirement: { ...slide, protectedEntities: [named], identityEntities: [named] },
+    candidateId: 'visual-search-image-3',
+    analysis: { entities: read, subjects: ['woman', 'portrait'], depictsIdentifiablePeople: true, prominentPeople: 1 },
+    score: { entityMatch: 1, sameEvent: false, namedPortrait: true },
+    portraitSource: { text: source, anotherOccasion: false },
+  })
+
+  it('the slide names her and an occasion, so a portrait of her may stand there', () => {
+    expect(slide).toMatchObject({ kind: 'named_person', requiresExactEvent: true, identityEntities: [rupa] })
+  })
+
+  it.each([
+    [['Rupa Biswas'], indulgexpress], [['Rupa Biswas'], gulfNews], [['Rupa Sen'], gulfNews], [['Rupa Biswas Sen'], indulgexpress], [['Rupa Biswas', 'Canada'], gulfNews],
+  ])('takes her portrait, read as %j, as a portrait and never as the event', (read, source) => {
+    expect(gate(read, source)).toMatchObject({ passed: true, reasonCodes: [NAMED_PERSON_PORTRAIT] })
+  })
+
+  it.each([
+    ['another first name', ['Mita Biswas Sen'], 'Mita Biswas Sen, singer'],
+    ['another first name, on her page', ['Mita Biswas Sen'], gulfNews],
+    ['a surname alone', ['Biswas'], gulfNews],
+    ['her two surnames alone', ['Biswas Sen'], gulfNews],
+    ['her first name alone', ['Rupa'], gulfNews],
+    ['another family name', ['Rupa Das'], 'Rupa Das, Kolkata'],
+    ['another middle name', ['Rupa Ghosh Sen'], 'Rupa Ghosh Sen'],
+    ['a longer name', ['Rupa Biswas Sen Gupta'], gulfNews],
+    ['her short name beside another name', ['Rupa Biswas', 'Asha Bhosle'], gulfNews],
+    ['a source of someone else by that name', ['Rupa Biswas'], 'Mita Biswas Sen at home'],
+    ['a source of her daughter', ['Rupa Biswas'], 'Ria, daughter of Rupa Biswas Sen'],
+    ['a source naming nobody', ['Rupa Biswas'], 'A Bengali disco singer'],
+  ])('still refuses %s', (_, read, source) => {
+    expect(gate(read, source).passed).toBe(false)
+  })
+
+  it('a shorter reading that is another person the story names is that person, not her', () => {
+    const two = { ...slide, storyEntities: [...slide.storyEntities, 'Rupa Biswas'] }
+    expect(evaluateCarouselSubjectGate({
+      requirement: two, candidateId: 'c', analysis: { entities: ['Rupa Biswas'], subjects: [], depictsIdentifiablePeople: true, prominentPeople: 1 },
+      score: { entityMatch: 1, sameEvent: false, namedPortrait: true }, portraitSource: { text: gulfNews, anotherOccasion: false },
+    }).passed).toBe(false)
+  })
+
+  it.each([
+    // An initial, a "Jr" and a "bin" name keep the whole name: those short forms are other people.
+    ['George W Bush', 'George Bush'], ['Donald Trump Jr', 'Donald Trump'], ['Mohammed bin Rashid Al Maktoum', 'Mohammed Al Maktoum'],
+    ['Sultan bin Mohammed Al Qasimi', 'Sultan Al Qasimi'], ['Mohd Najib bin Abdul Razak', 'Najib Razak'], ['Mattar Al Tayer', 'Mattar Al'],
+    // A two-word name has no shorter form.
+    ['Francis Halzen', 'Halzen'], ['Anwar Ibrahim', 'Anwar'],
+  ])('never for %s read as %s', (named, read) => {
+    expect(gate([read], `${named} . ${read}`, named).passed).toBe(false)
+  })
+
+  // The review of PR 2813: a longer, different person in the source; family-first, four-word and initialled names.
+  it.each([
+    ['Rupa Biswas Sen', ['Rupa Biswas'], 'Rupa Biswas Roy, singer'],
+    ['Rupa Biswas Sen', ['Rupa Biswas Sen'], 'Rupa Biswas Roy, singer'],
+    ['Rupa Biswas Sen', ['Rupa Sen'], 'Rupa Sen Gupta portrait'],
+    ['Rupa Biswas Sen', ['Rupa Biswas'], 'Rupa Biswas Bengali Disco Classic'],
+    ['Rupa Biswas Sen', ['Rupa Biswas'], 'rupa-biswas-roy . /culture/rupa-biswas-roy'],
+    ['Donald John Trump', ['Donald Trump'], 'Donald John Trump Jr. portrait'],
+    ['Donald John Trump', ['Donald John Trump'], 'Donald John Trump Jr. portrait'],
+    ['Kim Jong Un', ['Kim Jong Un'], 'Kim Jong Il official portrait'],
+    ['Kim Jong Un', ['Kim Jong'], 'Kim Jong Un official portrait'],
+    ['Lee Hsien Loong', ['Lee Hsien Loong'], 'Lee Hsien Yang portrait'],
+    ['Lee Hsien Loong', ['Lee Hsien'], 'Lee Hsien Loong portrait'],
+    ['Nguyen Phu Trong', ['Nguyen Phu'], 'Nguyen Phu Trong'],
+    ['George Herbert Walker Bush', ['George Walker Bush'], 'George Walker Bush portrait'],
+    ['George W Bush', ['George W'], 'George W. Romney portrait'],
+    ['George H W Bush', ['George H W'], 'George H W Bush'],
+    ['Ludwig van Beethoven', ['Ludwig Beethoven'], 'Ludwig Beethoven portrait'],
+    ['Juan de la Cruz', ['Juan Cruz'], 'Juan Cruz'],
+    ['Jose Luis Rodriguez Zapatero', ['Jose Luis Rodriguez'], 'Jose Luis Rodriguez singer'],
+  ])('refuses %s read as %j from "%s"', (named, read, source) => {
+    expect(gate(read, source, named).passed).toBe(false)
+  })
+
+  it.each([
+    ['Rupa Biswas, singer, at home'], ['Singer Rupa Biswas performs in Kolkata'], ['Rupa Biswas Singer'], ['Rupa Biswas'],
+  ])('takes "%s" for her: the short form, and no further name after it', (source) => {
+    expect(gate(['Rupa Biswas'], source).passed).toBe(true)
+  })
+
+  it.each([['Rupa Biswas Roy'], ['Rupa Biswas'], ['Rupa Sen']])('two people in the story share a short form: with "%s" named too, "Rupa Biswas" or "Rupa Sen" is not her', (other) => {
+    const two = { ...slide, storyEntities: [...slide.storyEntities, other], entityKinds: { ...slide.entityKinds, [carouselEntityKey(other)]: 'person' as const } }
+    const read = other === 'Rupa Sen' ? 'Rupa Sen' : 'Rupa Biswas'
+    expect(evaluateCarouselSubjectGate({
+      requirement: two, candidateId: 'c', analysis: { entities: [read], subjects: [], depictsIdentifiablePeople: true, prominentPeople: 1 },
+      score: { entityMatch: 1, sameEvent: false, namedPortrait: true }, portraitSource: { text: gulfNews, anotherOccasion: false },
+    }).passed).toBe(false)
+  })
+
+  it('a story name that holds her whole name is her, never another person', () => {
+    const own = { ...slide, storyEntities: [...slide.storyEntities, 'Rupa Biswas Sen’s Disco Jazz'] }
+    expect(evaluateCarouselSubjectGate({
+      requirement: own, candidateId: 'c', analysis: { entities: ['Rupa Biswas'], subjects: [], depictsIdentifiablePeople: true, prominentPeople: 1 },
+      score: { entityMatch: 1, sameEvent: false, namedPortrait: true }, portraitSource: { text: gulfNews, anotherOccasion: false },
+    }).passed).toBe(true)
+  })
+
+  it('an ordinary slide matches her as before, and the desk holds a portrait to the gate\'s rule', () => {
+    const page = 'Rupa Biswas’ Bengali disco classic Aaj Shanibar features in GTA 6 radio soundtrack'
+    expect(readsAsPerson(slide, rupa, ['Rupa Biswas'])).toBe(true)
+    // The desk's right-person check: her page names her "Rupa Biswas" only.
+    expect(pageAndReadingName(slide, rupa, page, ['Rupa Biswas'])).toEqual({ named: false, confirmed: false })
+    expect(pageAndReadingName(slide, rupa, page, ['Rupa Biswas'], true)).toEqual({ named: true, confirmed: true })
+    expect(pageAndReadingName(slide, rupa, page, ['Mita Biswas Sen'], true).confirmed).toBe(false)
+    expect(pageAndReadingName(slide, rupa, 'Mita Biswas Sen sings', ['Rupa Biswas'], true).named).toBe(false)
+  })
+})

@@ -24,11 +24,12 @@ import {
   type FindPhotoRepeats,
   pickExtraPanelPhotos,
   slidesWithTheirOwnPhoto,
-  withPortraitsNobodyElseCanUse,
+  withPortraitsOffPhotos,
+  dealDeskThenOthers,
   placedPhotoOutlet,
   placedPhotoRecord,
 } from '@/lib/content/carousel-photo-desk'
-import type { CarouselImageAnalysis, CarouselImageCandidate, CarouselSlideImageScore } from '@/lib/content/carousel-image-matcher'
+import { assignCarouselImages, type CarouselImageAnalysis, type CarouselImageAssignment, type CarouselImageCandidate, type CarouselSlideImageScore } from '@/lib/content/carousel-image-matcher'
 import type { CarouselSubjectRequirement } from '@/lib/content/carousel-subject-requirement'
 
 /** A deterministic photo-like frame: fine texture over broad shapes, so it has real detail. */
@@ -209,12 +210,14 @@ describe('ENG-891 — right person', () => {
       .toEqual({ pass: false, code: 'matcher_does_not_confirm_person' })
   })
 
-  it('ENG-2385 — a portrait uses only a photo, or a copy of one, that no other slide could take', () => {
+  it('ENG-2402 — a portrait is held back only from a photo, or a copy of one, that a slide dealt elsewhere takes', () => {
     const pair = (slidePosition: number, candidateId: string, portrait = false) => ({ slidePosition, candidateId, reasonCodes: portrait ? ['named_person_portrait'] : [] })
-    // Slide 5 is no desk slide: its photo is dealt after the desk's, so the desk may never take it for a portrait.
     const eligible = [pair(1, 'face', true), pair(5, 'face'), pair(2, 'face-2', true), pair(2, 'copy-of-place', true), pair(5, 'place')]
     const groups = new Map([['copy-of-place', 'place']])
-    expect(withPortraitsNobodyElseCanUse(eligible, (id) => groups.get(id) ?? id)).toEqual([pair(5, 'face'), pair(2, 'face-2', true), pair(5, 'place')])
+    // Slide 5 is dealt after the desk and takes "place": its copy is held back; "face" slide 5 could take but does not.
+    expect(withPortraitsOffPhotos(eligible, (id) => groups.get(id) ?? id, new Set(['place'])))
+      .toEqual([pair(1, 'face', true), pair(5, 'face'), pair(2, 'face-2', true), pair(5, 'place')])
+    expect(withPortraitsOffPhotos(eligible, (id) => groups.get(id) ?? id, new Set())).toEqual(eligible)
   })
 
   it('ENG-2385 — a slide that has only a portrait is still searched for its event\'s photo', () => {
@@ -1048,5 +1051,92 @@ describe('ENG-1978 — a placed photo always records the outlet it is credited t
 
   it('no name and an unreadable page address → no outlet rather than a made-up one', () => {
     expect(placedPhotoOutlet({ sourceUrl: 'not a url', sourceName: '  ' })).toBeUndefined()
+  })
+})
+
+describe('ENG-2402 — a real portrait is not held back because another slide could take it', () => {
+  // Staging piece 5dd61d9c, render 8009b849 (26 Nov): slide 1 names Francis Halzen and his Nobel prize, slide 2 names him
+  // too. Two real portraits of him passed for slide 1; slide 2 took one (nobelprize.org's photo gallery, 0.776), and both
+  // were held back from slide 1, which got a held AI likeness. The render keeps one of the two addresses; the second
+  // portrait's is not on the record.
+  const halzen = 'Francis Halzen'
+  const requirement = (position: number, requiresExactEvent: boolean): CarouselSubjectRequirement => ({
+    position, kind: 'named_person', protectedEntities: [halzen], identityEntities: [halzen], storyEntities: [halzen],
+    requiresExactEvent, ...(requiresExactEvent ? { eventLabel: 'award' } : {}), reasonCodes: [],
+  })
+  const requirements = [requirement(1, true), requirement(2, false), requirement(3, false)]
+  const slides = [
+    { position: 1, headline: 'Francis Halzen wins the 2026 Nobel Prize in Physics' },
+    { position: 2, headline: 'Halzen built IceCube, a neutrino detector under the South Pole ice' },
+    { position: 3, headline: 'What the prize means for neutrino astronomy' },
+  ]
+  const gallery: CarouselImageCandidate & { pageText: string } = {
+    id: 'visual-search-image-1', imageUrl: 'https://www.nobelprize.org/images/halzen-portrait.jpg',
+    sourceUrl: 'https://www.nobelprize.org/prizes/physics/2026/halzen/photo-gallery/', sourceName: 'nobelprize.org', pageText: 'Francis Halzen – Photo gallery – NobelPrize.org',
+  }
+  const second: CarouselImageCandidate & { pageText: string } = {
+    id: 'visual-search-image-2', imageUrl: 'https://news.wisc.edu/halzen.jpg', sourceUrl: 'https://news.wisc.edu/francis-halzen/', pageText: 'Francis Halzen, IceCube principal investigator',
+  }
+  const analysis = (candidateId: string): CarouselImageAnalysis => ({
+    candidateId, visualSummary: 'a man smiling at the camera', subjects: ['man'], entities: [halzen], depictsIdentifiablePeople: true,
+    prominentPeople: 1, textDensity: 0, editorialPhoto: true, cropSuitability: 0.8, watermarked: false,
+  })
+  const pair = (slidePosition: number, candidateId: string, totalScore: number, portrait = false): CarouselSlideImageScore => ({
+    slidePosition, candidateId, semanticRelevance: totalScore, entityMatch: portrait ? 0.4 : 1, sameEvent: false, totalScore, rationale: '',
+    reasonCodes: portrait ? ['named_person_portrait'] : ['exact_named_entity_match'],
+  })
+  const measured = (ids: string[]) => new Map(ids.map((id, index) => [id, {
+    width: 1600, height: 1067, dhash: index === 0 ? '0f0f0f0f0f0f0f0f' : 'f0f0f0f0f0f0f0f0', sharpness: 800, window: WINDOW, coverScale: 0.89,
+  } satisfies CandidatePhotoMeasurement]))
+  const desk = (candidates: Array<CarouselImageCandidate & { pageText: string }>, deskSlides = slides) => (pairs: CarouselSlideImageScore[]) => assignWithPhotoDesk({
+    slides: deskSlides, candidates, eligible: pairs, analyses: candidates.map((candidate) => analysis(candidate.id)),
+    measurements: measured(candidates.map((candidate) => candidate.id)), windowFor: () => WINDOW, requirements, minScore: 0.5,
+  })
+  const placed = (assignments: Array<{ slidePosition: number; candidateId: string; reasonCodes: string[] }>) => assignments
+    .map((entry) => `${entry.slidePosition}:${entry.candidateId}${entry.reasonCodes.includes('named_person_portrait') ? ' (portrait)' : ''}`)
+
+  it('Halzen: slide 2 keeps the photo it took, and slide 1 takes the other real portrait', () => {
+    const eligible = [pair(1, gallery.id, 0.8, true), pair(1, second.id, 0.78, true), pair(2, gallery.id, 0.776), pair(2, second.id, 0.7)]
+    const { desk: dealt, others } = dealDeskThenOthers({ eligible, deskPositions: new Set([1, 2, 3]), deal: desk([gallery, second]) })
+    expect(placed(dealt.assignments)).toEqual(['1:visual-search-image-2 (portrait)', '2:visual-search-image-1'])
+    expect(dealt.records.get(1)).toMatchObject({ outcome: 'placed', candidate_id: second.id })
+    expect(others).toEqual([])
+  })
+
+  it('a portrait still never takes the one photo another slide takes, nor a copy of it', () => {
+    const eligible = [pair(1, gallery.id, 0.8, true), pair(2, gallery.id, 0.776)]
+    expect(placed(dealDeskThenOthers({ eligible, deskPositions: new Set([1, 2, 3]), deal: desk([gallery]) }).desk.assignments)).toEqual(['2:visual-search-image-1'])
+    // The second portrait is a copy of the gallery's photo (one dHash): one use between them.
+    const copy = { ...second, id: 'copy-of-gallery' }
+    const same = (pairs: CarouselSlideImageScore[]) => assignWithPhotoDesk({
+      slides, candidates: [gallery, copy], eligible: pairs, analyses: [analysis(gallery.id), analysis(copy.id)],
+      measurements: new Map([[gallery.id, measured([gallery.id]).get(gallery.id)!], [copy.id, measured([copy.id]).get(copy.id)!]]), windowFor: () => WINDOW, requirements, minScore: 0.5,
+    })
+    expect(placed(same([pair(1, copy.id, 0.9, true), pair(2, gallery.id, 0.776)]).assignments)).toEqual(['2:visual-search-image-1'])
+  })
+
+  it('a slide off the desk, dealt after it, keeps the photo it would get; a portrait takes only what it would not', () => {
+    const offDesk = (desk: { assignments: CarouselImageAssignment[]; duplicates: Map<string, string> }) => {
+      const used = new Set(desk.assignments.map((entry) => desk.duplicates.get(entry.candidateId) ?? entry.candidateId))
+      return assignCarouselImages([slides[1]], [gallery, second].filter((candidate) => !used.has(candidate.id)), [pair(2, gallery.id, 0.776), pair(2, second.id, 0.7)])
+    }
+    const deskOnly = desk([gallery, second], [slides[0]])
+    const both = dealDeskThenOthers({ eligible: [pair(1, gallery.id, 0.8, true), pair(1, second.id, 0.78, true), pair(2, gallery.id, 0.776), pair(2, second.id, 0.7)], deskPositions: new Set([1]), deal: deskOnly, dealOthers: offDesk })
+    expect([...placed(both.desk.assignments), ...placed(both.others)]).toEqual(['1:visual-search-image-2 (portrait)', '2:visual-search-image-1'])
+    const one = dealDeskThenOthers({ eligible: [pair(1, gallery.id, 0.8, true), pair(2, gallery.id, 0.776)], deskPositions: new Set([1]), deal: deskOnly, dealOthers: offDesk })
+    expect([...placed(one.desk.assignments), ...placed(one.others)]).toEqual(['2:visual-search-image-1'])
+  })
+
+  it('a portrait\'s further panels are filled after every other slide\'s', () => {
+    const verdict = (slidePosition: number, candidateId: string) => ({ slidePosition, candidateId, pass: true, failed: [], checks: {} })
+    const picks = pickExtraPanelPhotos({
+      assignments: [{ slidePosition: 1, candidateId: 'face' }, { slidePosition: 2, candidateId: 'event' }],
+      extraCount: () => 1,
+      verdicts: [verdict(1, 'face-2'), verdict(2, 'face-2')],
+      eligible: [{ ...pair(1, 'face', 0.9, true) }, { ...pair(1, 'face-2', 0.9, true) }, pair(2, 'event', 0.8), pair(2, 'face-2', 0.7)],
+      samePhoto: new Map(), deckGroups: new Map(), isStill: () => false,
+    })
+    expect(picks.get(2)).toEqual(['face-2'])
+    expect(picks.get(1) ?? []).not.toContain('face-2')
   })
 })
