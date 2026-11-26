@@ -40,7 +40,7 @@ const {
 
 vi.mock('@/lib/brand/style-generation-store', async (orig) => {
   const actual = await orig<typeof import('@/lib/brand/style-generation-store')>()
-  return { ...actual, readStyleGeneration, listStyleVariations, savePaintState, saveStyleGeneration, findRunningStyleGeneration, insertPlannedVariation }
+  return { ...actual, readStyleGeneration, listStyleVariations, savePaintState, saveStyleGeneration, findRunningStyleGeneration, insertPlannedVariation, touchStyleRound: vi.fn(async () => undefined) }
 })
 vi.mock('@/lib/brand/style-generation-access', async (orig) => {
   const actual = await orig<typeof import('@/lib/brand/style-generation-access')>()

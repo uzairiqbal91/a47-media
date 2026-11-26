@@ -117,6 +117,8 @@ export async function rescueSlidePicture(params: {
   deckNamesPeople?: boolean
   /** ENG-2326 — a product brand's deck: no stock photo (nothing checked it for another company's product), and the AI picture is told so. */
   brandProductNote?: string
+  /** ENG-2418 — the brand's saved product photo (a data URL) for a slide about exactly that product, and how to draw from it. */
+  productPhoto?: { url: string; note: string }
   /** Pexels pages already on another slide of this render: never placed twice. */
   avoidStock?: Set<string>
   attribution?: CostAttribution
@@ -130,7 +132,8 @@ export async function rescueSlidePicture(params: {
   const { slide } = params
   const left = () => (params.deadlineAt === undefined ? RESCUE_AI_MAX_MS + RESCUE_RESERVE_MS : params.deadlineAt - Date.now())
   const register = params.pictureRegister ?? 'photographic'
-  if (register === 'photographic' && !params.brandProductNote && stockPhotoAllowed(slide) && left() >= RESCUE_STOCK_MIN_LEFT_MS) {
+  // A slide to be drawn from the brand's product photo never takes a stock photo nothing checked (ENG-2421).
+  if (register === 'photographic' && !params.brandProductNote && !params.productPhoto && stockPhotoAllowed(slide) && left() >= RESCUE_STOCK_MIN_LEFT_MS) {
     const maxMs = Math.max(1_000, Math.min(RESCUE_STOCK_MAX_MS, left() - RESCUE_STOCK_MIN_LEFT_MS / 2))
     const stock = await (params.deps?.stock ?? stockPicture)(slide, rescueQueriesFor(slide, params.queries), { maxMs, ...(params.avoidStock ? { avoid: params.avoidStock } : {}) }).catch(() => null)
     if (stock) return stock
@@ -147,9 +150,12 @@ export async function rescueSlidePicture(params: {
     headline: slide.headline,
     body: slide.body ?? '',
     ...(params.pictureWanted ? { pictureWanted: params.pictureWanted } : {}),
-    ...(params.brandProductNote ? { brandProductNote: params.brandProductNote } : {}),
+    ...(params.brandProductNote || params.productPhoto
+      ? { brandProductNote: [params.brandProductNote, params.productPhoto?.note].filter(Boolean).join(' ') }
+      : {}),
     brandContext: '',
     referenceImageUrls: [],
+    ...(params.productPhoto ? { contentReferenceUrls: [params.productPhoto.url] } : {}),
     ...(slide.asset.subjectKind ? { subjectKind: slide.asset.subjectKind } : {}),
     personConfirmed: slide.asset.figureBan === 'slide' || Boolean(likeness),
     ...(likeness ? { personLikeness: likeness.names } : {}),

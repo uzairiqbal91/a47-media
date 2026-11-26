@@ -139,6 +139,10 @@ export const reelRenderStateSchema = z.object({
   costUsd: z.number().min(0).optional(),
   costComplete: z.boolean().optional(),
   error: z.string().nullable().optional(),
+  /** ENG-2419 — not saved within 30 days: marked failed and its samples removed. Never rendered again or saved. */
+  removed: z.literal(true).optional(),
+  /** ENG-2419 — what it was before it was removed: a painted one still counts as painted for its round. */
+  removedFrom: z.enum(['ready', 'failed']).optional(),
 })
 export type ReelRenderState = z.infer<typeof reelRenderStateSchema>
 
@@ -188,6 +192,8 @@ export interface ReelLookView {
   /** The video style it was saved as, once saved. */
   adoptedStyleId: string | null
   error: string | null
+  /** ENG-2419 — removed after 30 days unsaved. */
+  removed?: boolean
   /** ENG-1855 — 1 for the first render; 2–3 after a note. The note that made this version. */
   version: number
   note: string | null

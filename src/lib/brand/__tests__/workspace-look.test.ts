@@ -122,7 +122,7 @@ describe('workspace look writes (ENG-2131)', () => {
 })
 
 describe('saveWorkspaceReferenceImage (ENG-2173, one brand photo as on the Brand screen)', () => {
-  type Rows = { existing?: Record<string, unknown> | null; afterInsert?: Record<string, unknown> | null; set?: { set_id: string; name: string } | null; run?: string | null; graded?: Record<string, unknown>; fileUsers?: number }
+  type Rows = { existing?: Record<string, unknown> | null; afterInsert?: Record<string, unknown> | null; set?: { set_id: string; name: string } | null; run?: string | null; graded?: Record<string, unknown>; fileUsers?: number; source?: boolean }
   /** The kit's rows as the save reads them, and the storage calls it makes. */
   function kit(rows: Rows = {}, upload: { error: unknown } = { error: null }) {
     let sha1Reads = 0
@@ -137,6 +137,7 @@ describe('saveWorkspaceReferenceImage (ENG-2173, one brand photo as on the Brand
       if (table === 'brand_kit_reference_set_items') return { data: rows.set ? { set_id: rows.set.set_id } : null }
       if (table === 'brand_kit_reference_sets') return { data: rows.set ? { name: rows.set.name } : null }
       if (table === 'brand_kit_ingest_runs') return { data: rows.run ? { source_type: rows.run } : null }
+      if (table === 'brand_kit_asset_sources') return { data: rows.source ? { asset_id: 'old-1' } : null }
       return {}
     })
     const uploads: string[] = []
@@ -200,6 +201,22 @@ describe('saveWorkspaceReferenceImage (ENG-2173, one brand photo as on the Brand
     const used = kit({ fileUsers: 1 })
     await expect(saveWorkspaceReferenceImage(used.client, PICTURE)).rejects.toMatchObject({ stage: 'persist' })
     expect(used.removed).toEqual([])
+  })
+
+  it('ENG-2419: an unsaved style letter\'s painted slide is not added: it says so, and a set\'s slide stays the set\'s', async () => {
+    const painted = { ...UPLOADED, text_density: null, storage_path: 'ws-1/kit-1/style-sets/round-1/B/v1/0.png' }
+    const preview = kit({ existing: painted })
+    await expect(saveWorkspaceReferenceImage(preview.client, PICTURE)).resolves.toMatchObject({ id: 'old-1', reused: true, placement: { kind: 'style_preview' } })
+    expect(preview.uploads).toEqual([])
+    expect(scoreUploadedBrandAsset).not.toHaveBeenCalled()
+    const inSet = kit({ existing: painted, set: { set_id: 'set-1', name: 'Red Signal' } })
+    await expect(saveWorkspaceReferenceImage(inSet.client, PICTURE)).resolves.toMatchObject({ placement: { kind: 'set', setName: 'Red Signal' } })
+    // Review: a painted slide a read also matched is still never a brand photo (no reader uses style-sets/).
+    const matchedByRead = kit({ existing: painted, source: true })
+    await expect(saveWorkspaceReferenceImage(matchedByRead.client, PICTURE)).resolves.toMatchObject({ placement: { kind: 'style_preview' } })
+    // A picture read from a website at a style-sets-like path is a read, never a preview.
+    const read = kit({ existing: { ...painted, ingest_run_id: 'run-1' }, run: 'website' })
+    await expect(saveWorkspaceReferenceImage(read.client, PICTURE)).resolves.toMatchObject({ placement: { kind: 'read' } })
   })
 
   it('an existing row of these bytes means no upload at all, so a later failure can never delete its file', async () => {

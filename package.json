@@ -34,6 +34,7 @@
     "fonts:catalog:apply:main": "tsx scripts/seed-system-font-catalog.ts --apply --target=main",
     "fonts:bundle:inventory": "node --import tsx scripts/inventory-bundled-carousel-fonts.ts",
     "lint:rpc-guard": "node scripts/lint/check-rpc-trycatch.mjs",
+    "lint:migration-numbers": "node scripts/lint/check-migration-numbers.mjs",
     "docs:check": "node scripts/lint/check-docs-hygiene.mjs",
     "build:mcp-gallery": "node scripts/build-mcp-gallery.mjs",
     "studio:camera-previews": "node scripts/studio/camera-previews.mjs",

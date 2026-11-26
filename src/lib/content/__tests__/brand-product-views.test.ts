@@ -10,7 +10,7 @@ vi.mock('@/lib/ai/openrouter', async (original) => ({
 
 import { planCarouselPictures } from '@/lib/content/carousel-picture-plan'
 import { findRepeatedCarouselPictures, settleDisputedPictureRepeats } from '@/lib/content/extract-carousel-media-layer'
-import { fallbackProductView, PRODUCT_VIEW_PLAN_RULES, productViewClosingNote, shownParts } from '@/lib/content/brand-product-views'
+import { currentProductView, fallbackProductView, PRODUCT_VIEW_PLAN_RULES, productViewClosingNote, productViewFrom, shownParts } from '@/lib/content/brand-product-views'
 
 // Staging deck A (variant 6c4593d8, 25 Nov): five slides about one shoe.
 const slides = [
@@ -39,34 +39,36 @@ beforeEach(() => {
 describe('ENG-2326 / ENG-2241 — views of one exact product, in the deck\'s picture plan', () => {
   const FIVE = [row(1, '', 'stone step'), row(2, 'knit upper', 'oak table'), row(3, 'midsole', 'slate top', { beside: 'cut sugarcane' }), row(4, 'laces', 'linen cloth'), row(5, '', 'dry sand')]
 
-  it('keeps five views of one shoe, each put together from a listed part, its own setting, and the photo\'s own side', async () => {
-    const result = await ask(FIVE)
+  it('keeps five views of one shoe, each put together from its part, its angle and its own setting', async () => {
+    const result = await ask([FIVE[0], { ...FIVE[1], angle: 'top' }, { ...FIVE[2], angle: 'side' }, FIVE[3], FIVE[4]])
     expect([...result.bySlide.keys()]).toEqual([1, 2, 3, 4, 5])
-    expect(result.bySlide.get(1)).toBe('the whole product, all of it in the picture, from the same side as its photo, on stone step, stone step wall behind it, light: soft light')
-    expect(result.bySlide.get(3)).toBe('a close-up of its midsole, as its photo shows it, from the same side as its photo, on slate top, slate top wall behind it, cut sugarcane beside it, light: soft light')
+    expect(result.bySlide.get(1)).toBe('the whole product, all of it in the picture, from the angle that best fits the slide, on stone step, stone step wall behind it, light: soft light')
+    expect(result.bySlide.get(3)).toBe('a close-up of its midsole, angle: side, on slate top, slate top wall behind it, cut sugarcane beside it, light: soft light')
     expect(mocks.call).toHaveBeenCalledTimes(1)
     const [system, prompt] = mocks.call.mock.calls[0]
     expect(system).toContain(PRODUCT_VIEW_PLAN_RULES)
     expect(prompt).toContain(`PRODUCT SLIDES: ${JSON.stringify(products)}`)
   })
 
-  it('review 1 — a part the photo does not show, or none can be known of, is the whole product; the cover and the closing slide always are', async () => {
-    const result = await ask([row(1, 'laces', 'stone step'), row(2, 'insole', 'oak table'), row(3, 'tread pattern', 'slate top'), row(4, 'laces', 'linen cloth'), row(5, 'midsole', 'dry sand')])
-    for (const position of [1, 2, 3, 5]) expect(result.bySlide.get(position)).toContain('the whole product')
+  it('ENG-2424 — any part its words are about is a close-up, shown in its photo or not; the cover and the closing slide are the whole product', async () => {
+    const result = await ask([row(1, 'laces', 'stone step'), row(2, 'insole', 'oak table', { angle: 'inside' }), row(3, 'tread pattern', 'slate top', { angle: 'underside' }), row(4, 'laces', 'linen cloth'), row(5, 'midsole', 'dry sand')])
+    for (const position of [1, 5]) expect(result.bySlide.get(position)).toContain('the whole product')
+    expect(result.bySlide.get(2)).toBe('a close-up of its insole, angle: inside, on oak table, oak table wall behind it, light: soft light')
+    expect(result.bySlide.get(3)).toContain('a close-up of its tread pattern, angle: underside')
     expect(result.bySlide.get(4)).toContain('a close-up of its laces')
     const unknown = await ask(FIVE, undefined, products.map((entry) => ({ ...entry, parts: [] })))
-    expect([...unknown.bySlide.values()].every((view) => view.startsWith('the whole product'))).toBe(true)
+    expect(unknown.bySlide.get(2)).toContain('a close-up of its knit upper')
   })
 
-  it('review 1 — the reviewed views (an unscrewed cap\'s underside, a lining looking down, a side it lies on) never reach the painter', async () => {
-    for (const setting of [{ surface: 'table beside its unscrewed cap' }, { behind: 'its copper interior' }, { light: 'light from overhead, looking down into it' }, { beside: 'the underside of the cap' }, { surface: 'grass, lying down' }, { behind: 'its reflection' }]) {
+  it('ENG-2424 — a view from above, below or inside the product reaches the painter; one with no surface does not', async () => {
+    for (const setting of [{ surface: 'table beside its unscrewed cap' }, { behind: 'its copper interior' }, { light: 'light from overhead, looking down into it' }, { surface: 'grass, lying down' }]) {
       mocks.call.mockReset()
-      const bad = { ...row(2, '', 'oak table'), ...setting }
-      const result = await ask([bad], [bad])
-      expect(result.bySlide.size).toBe(0)
-      // Asked once more, then left to a plain view.
-      expect(mocks.call).toHaveBeenCalledTimes(2)
+      const result = await ask([{ ...row(2, '', 'oak table'), ...setting }])
+      expect(result.bySlide.size).toBe(1)
     }
+    mocks.call.mockReset()
+    const bare = { ...row(2, '', ''), surface: '' }
+    expect((await ask([bare], [bare])).bySlide.size).toBe(0)
     expect(shownParts(['Lid', 'lid', 'rubber seal', 'inner lining', 'bottom', 'front label', 'midsole'])).toEqual(['lid', 'front label', 'midsole'])
   })
 
@@ -120,24 +122,49 @@ describe('ENG-2326 / ENG-2241 — the repeat check on slides that show one produ
 })
 
 describe('ENG-2326 / ENG-2241 — the painter\'s last word on a product slide', () => {
-  it('says its view, the others\' settings, and that only what CONTENT shows of the product may be seen', () => {
+  it('says its view, the others\' settings, and that CONTENT anchors the product\'s look, never the camera (ENG-2424)', () => {
     const other = fallbackProductView(0)
     const note = productViewClosingNote('a close-up of its laces.', [other, other], ['shoe on stone'])
     expect(note).toContain('THIS SLIDE\'S OWN VIEW OF THE PRODUCT: a close-up of its laces.')
     expect(note).toContain('The other slides show: on a pale stone slab, a plain light wall behind it, light: soft daylight. This picture has none of those settings.')
     expect(note).toContain('Never again, or close to it: shoe on stone.')
-    expect(note).toContain('never turn it, tip it, open it or look at it from above, below or behind')
-    expect(note).toContain('A close-up is CONTENT cropped to that part')
+    expect(note).toContain('never for where the camera stands')
+    expect(note).toContain('draw any side or part CONTENT does not show (the back, the sole, the inside) consistently with it')
+    expect(note).not.toContain('never turn it')
+    expect(note).toContain('A close-up fills the frame with that part')
     expect(note).toContain('Nobody in it')
     expect(productViewClosingNote('x', [])).not.toContain('The other slides show')
   })
 
-  it('review 5 — the views used without a plan: the whole product from its own side, all different on ten slides, and after each redraw', () => {
+  it('review 5 — the views used without a plan: the whole product at varied angles (ENG-2424), all different on ten slides, and after each redraw', () => {
     const first = Array.from({ length: 10 }, (_, place) => fallbackProductView(place))
     const second = first.map((view, place) => fallbackProductView(place, [view]))
     const third = first.map((view, place) => fallbackProductView(place, [view, second[place]]))
     expect(new Set([...first, ...second]).size).toBe(20)
     expect(third.every((view, place) => view !== first[place] && view !== second[place])).toBe(true)
-    for (const view of [...first, ...second, ...third]) expect(view).toMatch(/^the whole product.*from the same side as its photo/)
+    for (const view of [...first, ...second, ...third]) expect(view).toMatch(/^the whole product.*(?:angle: |from the angle that best fits the slide)/)
+    expect(new Set(first.slice(0, 3).map((view) => view.match(/angle: ([^,]*)/)?.[1]))).toEqual(new Set(['three-quarter front', 'side', 'front']))
+    // Review of #2834 — a redraw never comes back to a surface already taken, with or without an angle.
+    const surfaceOf = (view: string) => view.match(/ on ([^,]+),/)?.[1]
+    third.forEach((view, place) => expect([surfaceOf(first[place]), surfaceOf(second[place])]).not.toContain(surfaceOf(view)))
+  })
+})
+
+describe('ENG-2424 — review of #2834', () => {
+  const slide = { position: 3, product: 'black knit runner', parts: ['laces'] }
+  const choice = { surface: 'oak table', part: 'sole', angle: 'low, from the left' }
+
+  it('a scene slide is always the whole product; "none", the product itself and the like are no part', () => {
+    expect(productViewFrom(choice, { ...slide, scene: true })?.subject).toMatch(/^the whole product/)
+    for (const part of ['none', 'N/A', 'whole product', 'the product', 'Black knit runner']) expect(productViewFrom({ ...choice, part }, slide)?.part).toBeUndefined()
+    expect(productViewFrom(choice, slide)).toMatchObject({ part: 'sole', subject: 'a close-up of its sole, angle: low from the left, on oak table' })
+  })
+
+  it('a view stored before ENG-2424 is no longer held to the photo\'s side, and is stripped from the others\' list', () => {
+    const old = 'a close-up of its laces, as its photo shows it, from the same side as its photo, on slate top, slate wall behind it'
+    expect(currentProductView(old)).toBe('a close-up of its laces, from the angle that best fits the slide, on slate top, slate wall behind it')
+    const note = productViewClosingNote('x', [old])
+    expect(note).toContain('The other slides show: on slate top, slate wall behind it.')
+    expect(note).not.toContain('same side')
   })
 })

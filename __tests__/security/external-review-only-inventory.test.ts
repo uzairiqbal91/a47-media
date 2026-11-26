@@ -84,6 +84,9 @@ const STAFF_ONLY: Record<string, string> = {
   'api/billing/catalog/route.ts': 'is_staff RPC',
   // ENG-2040 — Fix slides' "Note for the whole post" starts a paid fix turn; isStaffActor runs before it.
   'api/content-feed/[id]/whole-note/route.ts': 'isStaffActor',
+  // ENG-1316 — the Manual Video Upload slot. canOpenShowcaseReview lets in staff and the five named A47
+  // reviewers (SHOWCASE_REVIEWER_EMAILS) only; an external user is neither. Same gate as dashboard/showcase-review/actions.ts.
+  'api/showcase/uploads/route.ts': 'canOpenShowcaseReview (is_staff RPC or a named A47 showcase reviewer)',
 }
 
 /** Refused inside a shared handler module; the module must carry the gate. */

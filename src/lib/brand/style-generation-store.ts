@@ -74,6 +74,9 @@ export async function readStyleGeneration(
   return rowFrom(data as GenerationDb)
 }
 
+// ENG-2419 — every action on or view of a round records activity first (see style-round-touch.ts).
+export { touchStyleRound } from '@/lib/brand/style-round-touch'
+
 export async function findRunningStyleGeneration(
   client: SupabaseClient,
   workspaceId: string,

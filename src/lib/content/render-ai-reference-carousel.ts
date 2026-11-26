@@ -79,7 +79,7 @@ import {
   type CarouselPictureRepeats,
   type CarouselSlideMediaProbe,
 } from '@/lib/content/extract-carousel-media-layer'
-import { fallbackProductView, productViewClosingNote } from '@/lib/content/brand-product-views'
+import { currentProductView, fallbackProductView, productViewClosingNote } from '@/lib/content/brand-product-views'
 import { describeStyleReference } from '@/lib/ai/describe-style-reference'
 import { isGptImageModelId } from '@/lib/ai/ai-image-models'
 import {
@@ -2629,9 +2629,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       const slide = routed[index]
       // ENG-2330 — a closing product slide shows its product.
       if (slide.endCard && !brandProductOf(slide.asset)) return { slide, codes: [] }
-      const real = approvedPhotoBytes(slide)
+      // ENG-2421 — a scene slide never pastes the saved photo: its picture is drawn from it, in its own scene, below.
+      const scene = brandProductOf(slide.asset)?.scene === true
+      const real = scene ? null : approvedPhotoBytes(slide)
       if (real) return { bytes: real, protect: await photoTextOf(real, slide.asset), slide, codes: [] }
-      const own = slide.resolvedImageUrl ? await pictureBytes(slide.resolvedImageUrl) : undefined
+      const own = slide.resolvedImageUrl && !scene ? await pictureBytes(slide.resolvedImageUrl) : undefined
       if (own) return { bytes: own, slide, codes: [] }
       // "No illustrations" with no real photo: text only, as asked (ENG-856); never a stand-in picture.
       if (paintsNoPictureByRequest(slide.asset.reasonCodes)) return { slide, codes: [] }
@@ -2658,6 +2660,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         attribution: paintAttribution,
         avoidStock: rescuedStockPages,
         ...(context.brandProduct?.guarded.has(slide.position) ? { brandProductNote: brandProductDeckNote(context.brandProduct) } : {}),
+        ...(context.brandProduct?.drawFrom?.get(slide.position) ? { productPhoto: context.brandProduct.drawFrom.get(slide.position)! } : {}),
         // Where the template sets the words over the picture: the picture keeps that band calm.
         ...(band && band !== 'outside' ? { textBand: band } : {}),
         pictureRegister: noPhotoPictureRegister({ photoPolicy: context.photoPolicy, noIllustrations: context.noIllustrations, reasonCodes: slide.asset.reasonCodes }),
@@ -3211,7 +3214,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       let slide: CarouselRenderSlide = referencePosition === undefined ? rescue.slide : { ...rescue.slide, routedReferencePosition: referencePosition }
       // ENG-2326 — a product photo only the painter could use (its layout has no picture box): the template page stays text.
       const productLeftOff = Boolean(brandProductOf(slide.asset)) && !referenceSlideHasPictureBox(context.input.styleProfile, slide)
-      if (productLeftOff) slide = { ...slide, resolvedImageUrl: undefined }
+      // ENG-2421 — nor does a scene slide paste the saved photo itself: the rescue below draws it in the slide's scene.
+      if (productLeftOff || brandProductOf(slide.asset)?.scene) slide = { ...slide, resolvedImageUrl: undefined }
       // ENG-2038 (Andre, 11 Nov: "No slide should be empty or have no images") — a picture slide the
       // template would draw with no picture gets one first: a Pexels photo, else a photo-style AI picture.
       // Before this it shipped as words on a bare page (Maserati Island, A47 News, slides 2, 3 and 6).
@@ -3230,6 +3234,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           attribution: paintAttribution,
           avoidStock: rescuedStockPages,
           ...(context.brandProduct?.guarded.has(slide.position) ? { brandProductNote: brandProductDeckNote(context.brandProduct) } : {}),
+          ...(context.brandProduct?.drawFrom?.get(slide.position) ? { productPhoto: context.brandProduct.drawFrom.get(slide.position)! } : {}),
         }).catch((error) => {
           console.warn('[render-ai-reference-carousel] no rescue picture:', error instanceof Error ? error.message : error)
           return null
@@ -3418,6 +3423,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       product: brandProductOf(slide.asset)!.product,
       ...(brandProductOf(slide.asset)!.visibleParts ? { parts: brandProductOf(slide.asset)!.visibleParts } : {}),
       ...(closesOnProduct(slide) ? { closing: true } : {}),
+      ...(brandProductOf(slide.asset)!.scene ? { scene: true } : {}),
     })
     /** A redo: the source render's record of a slide, and the product view it was painted in. */
     const sourceRecord = (index: number) => {
@@ -3433,7 +3439,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     const keepsProduct = (index: number): boolean => ['painted', 'drawn'].includes(productShown(index) ?? '')
     const keptProductView = (index: number): string | undefined => {
       const view = keepsProduct(index) ? sourceRecord(index)?.planned_picture : undefined
-      return typeof view === 'string' ? view : undefined
+      return typeof view === 'string' ? currentProductView(view) : undefined
     }
     /** The views the kept slides of a redo were painted in. */
     const keptViews = () => (repaintIndexes ? context.input.slides.flatMap((_, index) => (repaintIndexes.includes(index) ? [] : keptProductView(index) ?? [])) : [])
@@ -6836,7 +6842,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     // a slide redone alone still has a view of its own.
     if (referenceMode === 'raw') {
       const paintsProduct = context.input.slides.flatMap((slide, index) => (
-        (brandProductOf(slide.asset)?.use === 'reference' && slideCarriesStoryPicture(manifests[index]) && !textOnlyByRequest(slide)
+        // ENG-2421 — a scene slide's own topic is its setting: never a plain product view.
+        (brandProductOf(slide.asset)?.use === 'reference' && !brandProductOf(slide.asset)?.scene && slideCarriesStoryPicture(manifests[index]) && !textOnlyByRequest(slide)
           && manifests[index].endCard !== 'cover' && !slideNotes.has(slide.position)
           && (!photoPlans?.[index] || photoPlans[index]?.mode === 'standard'))
         || (repaintIndexes && !repaintIndexes.includes(index) && keepsProduct(index))

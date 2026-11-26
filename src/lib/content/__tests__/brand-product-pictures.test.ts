@@ -90,6 +90,8 @@ import {
   checkFoundPhotosForOtherProducts,
   loadBrandProductPhotos,
   productPhotoUse,
+  versionConflict,
+  brandProductDrawNote,
   planBrandProductSlides,
   publicBrandName,
   saysSeveralVersions,
@@ -174,6 +176,8 @@ type Answers = {
   other?: number[]
   names?: Record<number, string[]>
   range?: Array<{ name: string; kind: string; photos: number[] }>
+  /** ENG-2421 — "none" slides whose topic the product must not be shown with (another company, a person). */
+  noScene?: number[]
   always?: boolean
   wholeDeck?: string[]
   photo?: Record<string, unknown>
@@ -202,6 +206,7 @@ function answerVision(params: Answers) {
           slides: positions.map((position) => ({
             position, names: params.names?.[position] ?? [],
             match: params.own?.includes(position) ? 'exact' : params.other?.includes(position) ? 'other' : 'none', photo: 1, why: 'names the can',
+            scene_ok: !(params.own?.includes(position) || params.other?.includes(position)) && !params.noScene?.includes(position),
           })),
         }
       : kind === 'verify'
@@ -250,7 +255,7 @@ function foundPhotoOn(position: number) {
 }
 
 describe('ENG-2326 — a slide that shows the brand\'s own product uses its saved photo', () => {
-  it('Kettle & Co: the cover and the "drink from the can" slide carry the saved can as their content; the rest are unchanged', async () => {
+  it('Kettle & Co: the cover and the "drink from the can" slide carry the saved can as their content; ENG-2421: the rest show it in their own scene', async () => {
     const context = (await loadHtmlCarouselContext('run-1', fakeClient({ deck: KETTLE, origin: 'chat', photos: [{ id: 'can' }] }), WORKSPACE, PAINTED))!
     for (const position of [1, 5]) {
       const slide = context.input.slides[position - 1]
@@ -264,17 +269,18 @@ describe('ENG-2326 — a slide that shows the brand\'s own product uses its save
       })
       expect(slide.resolvedImageUrl).toMatch(/^data:image\/png;base64,/)
     }
+    // ENG-2421 — the painter paints a picture on every slide of this deck: each shows the can, in that slide's own scene.
     for (const position of [2, 3, 4]) {
-      expect(context.input.slides[position - 1].asset).toEqual({ assetType: 'typographic_fallback', reasonCode: 'layout_has_no_picture' })
-      expect(context.input.slides[position - 1].resolvedImageUrl).toBeUndefined()
+      expect(context.input.slides[position - 1].asset).toMatchObject({ reasonCode: 'brand_product_photo', brandProduct: { assetId: 'can', use: 'reference', scene: true } })
     }
     // No story picture is generated for the cover any more, and the plan is one call.
     expect(mocks.generateGraphicImage).not.toHaveBeenCalled()
     expect(visionCalls('plan')).toHaveLength(1)
     expect(visionCalls('check')).toHaveLength(0)
-    expect(visionCalls('verify')).toHaveLength(1)
+    // ENG-2421 — the slides the plan was sure of, and the scenes in a look of their own.
+    expect(visionCalls('verify')).toHaveLength(2)
     expect(context.brandProduct!.brandName).toBe('Kettle & Co')
-    expect(context.brandProduct!.record).toMatchObject({ plan: 'planned', saved_photos: ['can'], slides: [{ position: 1, assetId: 'can', why: 'names the can' }, { position: 5 }], found_photos: 'skipped' })
+    expect(context.brandProduct!.record).toMatchObject({ plan: 'planned', saved_photos: ['can'], slides: [{ position: 1, assetId: 'can', why: 'names the can' }, { position: 2, scene: true }, { position: 3, scene: true }, { position: 4, scene: true }, { position: 5 }], found_photos: 'skipped' })
   })
 
   it('review of #2773 — the parts the photo plainly shows are read off the photo alone, and never an inside or underside; unread, there are none', async () => {
@@ -396,6 +402,28 @@ describe('ENG-2326 — another company\'s product is never used as the brand\'s'
     expect(ai).toHaveBeenCalledWith(expect.objectContaining({ brandProductNote: 'NOTE' }))
     await rescueSlidePicture({ slide, total: 5, articleTitle: 'x', deps: { stock, ai } as never })
     expect(stock).toHaveBeenCalledTimes(1)
+  })
+
+  it('ENG-2418 review — the drawing note copies only the product: its label as printed, a setting of its own, no people', () => {
+    const note = brandProductDrawNote({ product: 'orange Kettle & Co cold brew can', labelWords: ['KETTLE & CO'] })
+    expect(note).toContain('orange Kettle & Co cold brew can')
+    expect(note).toContain('"KETTLE & CO": spell it exactly so')
+    expect(note).toContain('never a copy of the photo')
+    expect(note).toContain('no people, faces or hands')
+  })
+
+  it('ENG-2418 — the rescue picture of a slide about exactly the product is drawn from its saved photo', async () => {
+    const ai = vi.fn().mockResolvedValue({ resolvedImageUrl: 'data:image/png;base64,AA==', asset: { assetType: 'ai_fallback', reasonCode: 'no_eligible_real_image' } })
+    const slide = { position: 2, kind: 'body', headline: 'Drink it from the can', asset: { assetType: 'typographic_fallback', reasonCode: 'no_eligible_real_image' } } as never
+    await rescueSlidePicture({ slide, total: 5, articleTitle: 'x', brandProductNote: 'NOTE', productPhoto: { url: 'data:image/png;base64,CAN', note: 'DRAW' }, deps: { stock: vi.fn(), ai } as never })
+    expect(ai).toHaveBeenCalledWith(expect.objectContaining({ contentReferenceUrls: ['data:image/png;base64,CAN'], brandProductNote: 'NOTE DRAW' }))
+    ai.mockClear()
+    await rescueSlidePicture({ slide, total: 5, articleTitle: 'x', brandProductNote: 'NOTE', deps: { stock: vi.fn(), ai } as never })
+    expect(ai.mock.calls[0]![0]).not.toHaveProperty('contentReferenceUrls')
+    // ENG-2421 review — a slide drawn from the product photo never takes a stock photo, even with no deck note.
+    const stock = vi.fn().mockResolvedValue({ resolvedImageUrl: 'data:image/png;base64,ST', asset: {} })
+    await rescueSlidePicture({ slide, total: 5, articleTitle: 'x', productPhoto: { url: 'data:image/png;base64,CAN', note: 'DRAW' }, deps: { stock, ai } as never })
+    expect(stock).not.toHaveBeenCalled()
   })
 })
 
@@ -579,6 +607,8 @@ describe('ENG-2326 review 1 — the product AND its version must match', () => {
     expect(result.bySlide.size).toBe(0)
     for (const said of ['Three flavours', 'Which colours?', 'pick your lid', 'two new blends', 'All sizes']) expect(saysSeveralVersions(said), said).toBe(true)
     for (const said of ['Steeped for 24 hours', 'One thumb opens it', 'Keep your bottle close']) expect(saysSeveralVersions(said), said).toBe(false)
+    // ENG-2421 — when the painter draws the product, colours are not versions that keep it off.
+    expect(saysSeveralVersions('Which colours?', { coloursDrawn: true })).toBe(false)
   })
 
   it('a can with no flavour printed, which the brief says always looks like this, may stand for its blends (Kettle & Co)', async () => {
@@ -631,12 +661,29 @@ describe('ENG-2326 review 2 — only a clear photo of one product counts', () =>
 })
 
 describe('ENG-2326 review 3 — only a photo about to stand for the brand\'s product is judged', () => {
-  it.each(['check', undefined] as const)('a found photo on a slide that is not about the product stays, whatever the check would say (%s failing)', async (fail) => {
+  it('ENG-2421 — a picture slide not about the product shows the product anyway, in its own scene, never the found photo', async () => {
     foundPhotoOn(1)
-    answerVision({ own: [5], shows: { 1: 'other' }, ...(fail ? { fail } : {}) })
+    answerVision({ own: [5] })
     const context = (await loadHtmlCarouselContext('run-1', fakeClient({ deck: KETTLE, origin: 'chat', photos: [{ id: 'can' }] }), WORKSPACE, { ...PAINTED, photoDesk: false }))!
-    expect(context.input.slides[0].asset.reasonCode).toBe('verified_source_relevant_image')
-    expect(visionCalls('check')).toHaveLength(0)
+    expect(context.input.slides[0].asset).toMatchObject({ reasonCode: 'brand_product_photo', brandProduct: { assetId: 'can', use: 'reference', scene: true } })
+    // The painter paints every slide of this deck a picture, so each shows the product in its own scene.
+    expect(context.input.slides.slice(1, 4).every((slide) => slide.asset.brandProduct?.scene === true)).toBe(true)
+    expect(context.input.slides[4].asset.brandProduct).toMatchObject({ use: 'reference' })
+    expect(context.input.slides[4].asset.brandProduct).not.toHaveProperty('scene')
+  })
+
+  it('ENG-2421 review — a slide about another company or a person, or on a deck asked for real photos, is left as it was', async () => {
+    foundPhotoOn(1)
+    answerVision({ own: [5], noScene: [1] })
+    const other = (await loadHtmlCarouselContext('run-1', fakeClient({ deck: KETTLE, origin: 'chat', photos: [{ id: 'can' }] }), WORKSPACE, { ...PAINTED, photoDesk: false }))!
+    expect(other.input.slides[0].asset.reasonCode).toBe('verified_source_relevant_image')
+    // Even with the found-photo check failing, a slide that is not about the product keeps its found photo.
+    answerVision({ own: [5], noScene: [1], fail: 'check' })
+    const failing = (await loadHtmlCarouselContext('run-1', fakeClient({ deck: KETTLE, origin: 'chat', photos: [{ id: 'can' }] }), WORKSPACE, { ...PAINTED, photoDesk: false }))!
+    expect(failing.input.slides[0].asset.reasonCode).toBe('verified_source_relevant_image')
+    answerVision({ own: [5] })
+    const real = (await loadHtmlCarouselContext('run-1', fakeClient({ deck: KETTLE, origin: 'chat', photos: [{ id: 'can' }], formatIntent: { photoPolicy: 'real_photos' } }), WORKSPACE, { ...PAINTED, photoDesk: false }))!
+    expect(real.input.slides.some((slide) => slide.asset.brandProduct?.scene)).toBe(false)
   })
   it('a real person\'s photo is never judged or replaced', async () => {
     foundPhotoOn(1)
@@ -667,6 +714,13 @@ describe('ENG-2326 review 5 and 6 — the photo itself: real pixels, once, and o
     const context = (await realDeck())!
     expect(context.input.slides.map((slide) => Boolean(slide.asset.brandProduct))).toEqual([true, false, false, false, false])
     expect(context.brandProduct!.record).toMatchObject({ not_used: [2, 3, 4, 5].map((position) => ({ position, why: 'the photo is on another slide' })) })
+    // ENG-2418 — a picture made for those slides is drawn from the saved photo, never a generic product.
+    expect([...context.brandProduct!.drawFrom!.keys()].sort()).toEqual([2, 3, 4, 5])
+    expect(context.brandProduct!.drawFrom!.get(2)).toMatchObject({ url: expect.stringMatching(/^data:image\/png;base64,/), note: expect.stringContaining('orange Kettle & Co cold brew can') })
+    // One encoding of the photo, shared by every slide that draws from it.
+    expect(context.brandProduct!.drawFrom!.get(2)!.url).toBe(context.brandProduct!.drawFrom!.get(5)!.url)
+    expect(context.brandProduct!.record).toMatchObject({ drawn_from_photo: [2, 3, 4, 5] })
+    expect(context.brandProduct!.record).not.toHaveProperty('product_scenes')
     const redo = (await realDeck([{ id: 'can' }], [`brand-kit-assets/${WORKSPACE}/kit/can.png`]))!
     expect(redo.input.slides.some((slide) => slide.asset.brandProduct)).toBe(false)
   })
@@ -803,6 +857,11 @@ describe('ENG-2326 — what the painter is told', () => {
     expect(prompt()).not.toContain('THE PRINT ON THE PRODUCT')
   })
 
+  it('ENG-2424 — a scene slide turns the product to show what its words are about', () => {
+    expect(brandProductPromptRules({ ...product, scene: true }, 'photographic').picture).toContain('its sole facing the camera when they are about the sole')
+    expect(brandProductPromptRules(product, 'photographic').picture).not.toContain('its sole facing the camera')
+  })
+
   it('a drawn deck draws it', () => {
     expect(brandProductPromptRules(product, 'illustration').picture).toContain('drawn in STYLE\'s own illustration treatment')
   })
@@ -867,5 +926,63 @@ describe('ENG-2326 — the plan call', () => {
       expect(plan.status).toBe('failed')
       expect(plan.bySlide.size).toBe(0)
     }
+  })
+})
+
+describe('ENG-2421 — a colour never keeps the product off a slide', () => {
+  const range = [
+    { name: 'dark green', kind: 'colour' as const, photos: [1] },
+    { name: 'sand', kind: 'colour' as const, photos: [] },
+  ]
+  const photo = { number: 1, version: 'dark green', flavour: '', always: false }
+  it('a slide that names no colour, a colour no photo shows, or several colours, still takes the saved photo', () => {
+    for (const said of ['Hand wash your Trail Bottle.', 'Now in sand.', 'Available in four colours.']) {
+      expect(versionConflict({ said, names: said.includes('sand') ? ['sand'] : [], range, photo, coloursDrawn: true }), said).toBeNull()
+    }
+    // A deck that places the photo itself keeps the colour checks: the photo's colour is the one shown.
+    expect(versionConflict({ said: 'Now in sand.', names: ['sand'], range, photo })).toContain('sand')
+    expect(versionConflict({ said: 'Hand wash your Trail Bottle.', names: [], range, photo })).toContain('colour')
+  })
+  it('review — a colour another saved photo shows is that photo\'s', () => {
+    const withSand = [range[0], { name: 'sand', kind: 'colour' as const, photos: [2] }]
+    expect(versionConflict({ said: 'Now in sand.', names: ['sand'], range: withSand, photo, coloursDrawn: true })).toContain('sand')
+  })
+  it('a flavour or size the photo does not show still does', () => {
+    expect(versionConflict({ said: 'Try the tuna one', names: ['tuna'], range: [{ name: 'tuna', kind: 'flavour', photos: [] }], photo })).toContain('tuna')
+    expect(versionConflict({ said: 'The 1 l bottle', names: [], range: [], photo })).toContain('1 l')
+  })
+})
+
+describe('ENG-2421 review — scenes are extra: they never change how the rest of the plan stands', () => {
+  const photo = (assetId: string) => ({ assetId, ref: `r/${assetId}`, png: canPng, width: 900, height: 1600 })
+  const slides = [{ position: 1, headline: 'Pick your lid' }, { position: 2, headline: 'Rinse it after the hike' }]
+  const reply = (scene2: Record<string, unknown> = {}) => ({
+    photos: [{ photo: 1, packshot: true, people: 'none', product: 'dark green Everflask bottle', version: '', flavour: '', label_words: [] }, { photo: 2, packshot: true, people: 'none', product: 'sand Everflask bottle', version: '', flavour: '', label_words: [] }],
+    range: [{ name: 'dark green', kind: 'colour', photos: [1] }, { name: 'sand', kind: 'colour', photos: [2] }],
+    always_this: null, whole_deck: [],
+    slides: [{ position: 1, names: [], match: 'other', photo: 1, why: 'several lids' }, { position: 2, names: [], match: 'none', scene_ok: true, photo: 1, why: 'care', ...scene2 }],
+  })
+  const answer = (plan: unknown, verify: () => unknown) => mocks.vision.mockImplementation(async (system: string) => {
+    if (kindOf(system) === 'verify') return verify()
+    return { finishReason: 'stop', content: JSON.stringify(kindOf(system) === 'parts' ? { photos: [] } : plan) }
+  })
+  const run = (said = slides) => planBrandProductSlides({ brandName: 'Everflask', photos: [photo('green'), photo('sand')], articleTitle: 't', slides: said, fillScenes: true })
+
+  it('a scene the second look turns down, or a second look that fails, leaves the slide as it was and the guards in place', async () => {
+    answer(reply(), () => ({ finishReason: 'stop', content: JSON.stringify({ slides: [{ position: 2, missing: ['gasket'] }] }) }))
+    const turnedDown = await run()
+    expect(turnedDown.bySlide.size).toBe(0)
+    expect([...turnedDown.ownOther.keys()]).toEqual([1])
+    answer(reply(), () => { throw new Error('vendor down') })
+    const failed = await run()
+    expect(failed.status).toBe('planned')
+    expect(failed.bySlide.size).toBe(0)
+    expect([...failed.ownOther.keys()]).toEqual([1])
+  })
+
+  it('a scene that names a colour another saved photo shows takes that photo', async () => {
+    answer(reply({ names: ['sand'] }), () => ({ finishReason: 'stop', content: JSON.stringify({ slides: [{ position: 2, missing: [] }] }) }))
+    const result = await run([slides[0], { position: 2, headline: 'Now in sand: rinse it after the hike' }])
+    expect(result.bySlide.get(2)?.slide).toMatchObject({ assetId: 'sand', scene: true })
   })
 })

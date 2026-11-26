@@ -14,9 +14,10 @@ import {
   saveWorkspaceLogo,
   saveWorkspaceReferenceImage,
   storeBrandPicture,
+  STYLE_PREVIEW_REPLY,
 } from '@/lib/brand/workspace-look'
 import { sniffRasterImage } from '@/lib/agent/chat-attachments'
-import { isStyleSetStoragePath } from '@/lib/content/carousel-style-reference-clean'
+import { isStyleSetStoragePath, STYLE_SET_STORAGE_LIKE } from '@/lib/content/carousel-style-reference-clean'
 import { dropStyleReferences, restoreVisualIdentity, roleLabel, StyleReferenceConflictError } from '@/lib/ingest/style-reference-roles'
 import {
   appendReferenceSetItem,
@@ -75,6 +76,7 @@ type AssetRow = {
   is_usable: boolean | null
   width: number | null
   height: number | null
+  created_at?: string | null
 }
 type OccurrenceRow = {
   asset_id: string
@@ -108,6 +110,70 @@ async function readAllRows<T>(
     if (batch.length < to - from + 1) return { rows, truncated: false }
   }
   return { rows, truncated: true }
+}
+
+const ASSET_COLUMNS = 'id, storage_path, kind, source_url, ingest_run_id, width, height, is_usable, created_at'
+
+/**
+ * The gallery's pictures, newest first: every picture that is not a style round's painted slide (a painted slide
+ * made the logo included), the painted slides a saved set shows, and those the style selection names. ENG-2417 — a round's unused previews (the letters nobody saved) are never read, so
+ * they never take the gallery's room (`MAX_GALLERY_ASSETS`) from the brand's real pictures.
+ */
+async function readGalleryAssets(
+  client: SupabaseClient,
+  workspaceId: string,
+): Promise<{ rows: AssetRow[]; truncated: boolean } | { error: string }> {
+  const [own, setPreviews, kit] = await Promise.all([
+    readAllRows<AssetRow>(
+      (from, to) =>
+        client
+          .from('brand_kit_assets')
+          .select(ASSET_COLUMNS)
+          .eq('client_workspace_id', workspaceId)
+          // A painted slide made the logo (or anything but an image) keeps its place in the gallery.
+          .or(`storage_path.not.like.${STYLE_SET_STORAGE_LIKE.replace(/%/g, '*')},kind.neq.image`)
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(from, to),
+      MAX_GALLERY_ASSETS,
+    ),
+    readAllRows<AssetRow & { brand_kit_reference_set_items?: unknown }>(
+      (from, to) =>
+        client
+          .from('brand_kit_assets')
+          .select(`${ASSET_COLUMNS}, brand_kit_reference_set_items!inner(asset_id)`)
+          .eq('client_workspace_id', workspaceId)
+          .like('storage_path', STYLE_SET_STORAGE_LIKE)
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(from, to),
+      MAX_GALLERY_ASSETS,
+    ),
+    client.from('brand_kits').select('visual_identity').eq('client_workspace_id', workspaceId).maybeSingle(),
+  ])
+  if ('error' in own) return own
+  if ('error' in setPreviews) return setPreviews
+  if (kit.error) return { error: kit.error.message }
+  // A painted slide the brand's style selection names is shown too, in a set or not: it is in use.
+  const seen = new Set([...own.rows, ...setPreviews.rows].map((row) => row.id))
+  const styleIds = (kit.data as { visual_identity?: { style_reference_asset_ids?: unknown } } | null)?.visual_identity?.style_reference_asset_ids
+  const selectedIds = (Array.isArray(styleIds) ? styleIds : []).filter((id): id is string => typeof id === 'string' && !seen.has(id))
+  let selected: AssetRow[] = []
+  if (selectedIds.length > 0) {
+    const read = await client.from('brand_kit_assets').select(ASSET_COLUMNS).eq('client_workspace_id', workspaceId).in('id', selectedIds)
+    if (read.error) return { error: read.error.message }
+    selected = (read.data ?? []) as AssetRow[]
+  }
+  const ownIds = new Set(own.rows.map((row) => row.id))
+  const previews = [
+    ...setPreviews.rows.map(({ brand_kit_reference_set_items: _items, ...row }) => row as AssetRow),
+    ...selected,
+  ].filter((row) => !ownIds.has(row.id))
+  if (previews.length === 0) return own
+  // Newest first, as the database orders them: by time, then id.
+  const time = (row: AssetRow) => (row.created_at ? Date.parse(row.created_at) : 0)
+  const rows = [...own.rows, ...previews].sort((a, b) => time(b) - time(a) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+  return { rows: rows.slice(0, MAX_GALLERY_ASSETS), truncated: own.truncated || setPreviews.truncated || rows.length > MAX_GALLERY_ASSETS }
 }
 
 /**
@@ -159,17 +225,7 @@ export async function GET(
           .range(from, to),
       MAX_GALLERY_ASSETS,
     ),
-    readAllRows<AssetRow>(
-      (from, to) =>
-        client
-          .from('brand_kit_assets')
-          .select('id, storage_path, kind, source_url, ingest_run_id, width, height, is_usable, created_at')
-          .eq('client_workspace_id', workspaceId)
-          .order('created_at', { ascending: false })
-          .order('id', { ascending: false })
-          .range(from, to),
-      MAX_GALLERY_ASSETS,
-    ),
+    readGalleryAssets(client, workspaceId),
     // The visual identity read from the scrape (Stage 2b) — what the agent learns of the client's
     // look. Null until a scrape has been read.
     client
@@ -555,6 +611,10 @@ export async function POST(
           ext,
           sourceUrl: '',
         })
+        // ENG-2419 — the bytes of a style round's unsaved painted slide: nothing was added.
+        if (saved.placement.kind === 'style_preview') {
+          return NextResponse.json({ success: true, kind, asset_id: saved.id, stylePreview: true, message: STYLE_PREVIEW_REPLY })
+        }
         return NextResponse.json({ success: true, kind, asset_id: saved.id })
       } catch (saveError) {
         if (saveError instanceof ReferenceImageSaveError && saveError.stage === 'upload') {

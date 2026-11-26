@@ -162,7 +162,8 @@ function fakeClient() {
       }),
       update: () => ({
         eq: () => ({
-          eq: async () => ({ error: null }),
+          // ENG-2419 — touchStyleRound adds `.lt(...)` after its two `eq`s.
+          eq: () => Object.assign(Promise.resolve({ error: null }), { lt: async () => ({ error: null }) }),
         }),
       }),
     }),

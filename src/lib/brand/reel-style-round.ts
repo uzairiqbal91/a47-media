@@ -23,7 +23,7 @@ import { staffStillAuthorised } from '@/lib/brand/style-generation-access'
 import { runChargedPaint } from '@/lib/brand/style-generation-charge'
 import { STYLE_LETTERS, type StyleLetter } from '@/lib/brand/style-generation-contract'
 import { alreadyRunning, ALREADY_RUNNING, releaseStaleRound, StyleRoundRefusal, type StyleGenerationJob } from '@/lib/brand/style-generation-run'
-import { findRunningStyleGeneration } from '@/lib/brand/style-generation-store'
+import { findRunningStyleGeneration, touchStyleRound } from '@/lib/brand/style-generation-store'
 import {
   REEL_LOOK_AXIS,
   REEL_LOOK_LETTERS,
@@ -190,6 +190,8 @@ async function saveState(service: Service, roundId: string, lookId: string, stat
 }
 
 async function loadRound(service: Service, job: StyleGenerationJob): Promise<ReelRoundRow> {
+  // ENG-2419 — before the read: waits out a removal of this round's unsaved looks, or keeps it off.
+  await touchStyleRound(service, job.workspaceId, job.generationId)
   const round = await readReelRound(service, job.workspaceId, job.generationId)
   if (!round) throw new StyleRoundRefusal('That round was not found', 404)
   return round
@@ -915,11 +917,14 @@ function etaOf(round: ReelRoundRow, states: Array<ReelRenderState | null>): { se
 
 /** The round for the comparison screen, every finished file signed for an hour. */
 export async function presentReelRound(service: Service, workspaceId: string, roundId: string): Promise<ReelRoundView | null> {
+  // ENG-2419 — opening a round is activity: its unsaved looks wait another 30 days.
+  await touchStyleRound(service, workspaceId, roundId, { quiet: true })
   const round = await readReelRound(service, workspaceId, roundId)
   if (!round) return null
   const rows = await listLooks(service, round.id)
   const states = rows.map(stateOf)
-  const paths = states.flatMap((state) => (state ? [state.tall, state.wide, ...state.stills].filter((file) => file.ready).map((file) => file.path) : []))
+  // A removed look's files are gone: nothing to sign.
+  const paths = states.flatMap((state) => (state && !state.removed ? [state.tall, state.wide, ...state.stills].filter((file) => file.ready).map((file) => file.path) : []))
   const signed = await signAll(service, paths)
   const url = (file: { path: string; ready: boolean }) => (file.ready ? signed.get(file.path) ?? null : null)
   const looks: ReelLookView[] = rows.flatMap((row, i) => {
@@ -938,6 +943,7 @@ export async function presentReelRound(service: Service, workspaceId: string, ro
       chargeStatus: row.charge_status,
       adoptedStyleId: row.adopted_reel_style_id,
       error: state.status === 'failed' ? state.error ?? null : null,
+      ...(state.removed ? { removed: true } : {}),
       version: row.version,
       note: row.spec?.note ?? null,
       notice: row.newerFailed ? `Version ${row.newerFailed.version} could not be made${stateOf(row.newerFailed)?.error ? ` (${stateOf(row.newerFailed)!.error})` : ''}. Version ${row.version} is kept.` : null,
