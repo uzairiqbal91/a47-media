@@ -562,7 +562,7 @@ describe('ENG-762 — the second text block', () => {
     expect(snapshot.slides[0].reasonCodes).toContain(SECONDARY_BODY_SHORTENED_CODE)
   })
 
-  it('ENG-2413 — rows that do not fit end on "…" on the last row there is room for', async () => {
+  it('ENG-2413 — label rows that do not fit: the rows that do are kept whole, the rest left out, and the cut is flagged', async () => {
     const laidOut = await layoutSatoriSlideText({
       slide: { headline: 'Najib in Kuala Lumpur', secondaryBody: 'Fine: RM50 million\nTerm: to August 2028\nBreach: back to prison' },
       archetype, headlineSlot: slot(), bodySlot: slot({ presence: 'forbidden' }),
@@ -570,9 +570,21 @@ describe('ENG-762 — the second text block', () => {
       theme, width: W, height: H,
     })
     expect(laidOut.metrics.secondaryBody).toMatchObject({ lines: 2, truncated: true })
-    const drawn = laidOut.items.filter((item) => /^(Fine|Term|Breach):/.test(item.text) || item.text.includes('…'))
-    expect(drawn[0]!.text).toBe('Fine: RM50 million')
-    expect(drawn.at(-1)!.text.endsWith('…')).toBe(true)
+    const texts = laidOut.items.map((item) => item.text)
+    expect(texts).toContain('Fine: RM50 million')
+    expect(texts).toContain('Term: to August 2028')
+    // Never two labels run together on one line.
+    expect(texts.some((text) => text.includes('2028 Breach'))).toBe(false)
+  })
+
+  it('ENG-2413 review — copy with its own "…" that fits is no cut', async () => {
+    const laidOut = await layoutSatoriSlideText({
+      slide: { headline: 'Disco Jazz', secondaryBody: 'New season soon…' },
+      archetype, headlineSlot: slot(), bodySlot: slot({ presence: 'forbidden' }),
+      secondaryBodySlot: narrow(0.2),
+      theme, width: W, height: H,
+    })
+    expect(laidOut.metrics.secondaryBody).toMatchObject({ truncated: false })
   })
 
   it('without a slot nothing is drawn, whatever the copy says', async () => {
