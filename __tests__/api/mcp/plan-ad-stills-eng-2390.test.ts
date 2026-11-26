@@ -114,6 +114,8 @@ describe('MCP plan_ad stills (ENG-2390)', () => {
     expect(result.isError).toBe(false)
     const body = JSON.parse(result.text)
     expect(body.planId).toBeUndefined()
+    // No startVideo until there is a planId, so nothing can be started before the stills are approved.
+    expect(body).not.toHaveProperty('startVideo')
     expect(body.stills).toMatchObject({ status: 'quote', count: body.beats.length - 1, usageCents: (body.beats.length - 1) * STILL_HOLD_CENTS })
     expect(body.stills.stillsQuoteRef).toMatch(/^[0-9a-f]{16}$/)
     expect(startImage).not.toHaveBeenCalled()
@@ -127,6 +129,7 @@ describe('MCP plan_ad stills (ENG-2390)', () => {
     expect(result.isError).toBe(false)
     const body = JSON.parse(result.text)
     expect(body.planId).toBe(PLAN_ID)
+    expect(body.startVideo).toMatchObject({ model: 'seedance-2-5' })
     expect(startImage).toHaveBeenCalledTimes(quote.count)
     expect(body.stills).toMatchObject({ status: 'waiting', round: 1 })
     expect(body.stills.items).toHaveLength(quote.count)
@@ -152,6 +155,22 @@ describe('MCP plan_ad stills (ENG-2390)', () => {
     expect(body.stills.note).toContain('No new charge.')
     expect(startImage).not.toHaveBeenCalled()
     expect(inserts).toEqual([])
+  })
+
+  it('after a stop, the same arguments start over with new stills', async () => {
+    installClient({ staff: true })
+    const first = JSON.parse((await toolResult(await call('plan_ad', REEL))).text).stills
+    keptRows = [{
+      id: PLAN_ID,
+      plan: { stills: { status: 'stopped', round: 1, photoId: '66666666-6666-4666-8666-666666666666', quoteRef: first.stillsQuoteRef, baseRef: first.stillsQuoteRef, items: [{ shot: 1, startSec: 0, endSec: 2, prompt: 'p', imageId: null, status: 'not_made' }] } },
+    }]
+    const again = JSON.parse((await toolResult(await call('plan_ad', REEL))).text).stills
+    expect(again.stillsQuoteRef).not.toBe(first.stillsQuoteRef)
+    const body = JSON.parse((await toolResult(await call('plan_ad', { ...REEL, stillsQuoteRef: again.stillsQuoteRef, confirmedStillsCents: again.usageCents }))).text)
+    expect(startImage).toHaveBeenCalledTimes(again.count)
+    expect((vi.mocked(startImage).mock.calls[0][1] as { idempotencyKey: string }).idempotencyKey).toBe(`reel-still-${again.stillsQuoteRef}-1`)
+    expect(inserts).toHaveLength(1)
+    expect(body.stills).toMatchObject({ status: 'waiting', round: 1 })
   })
 
   it('stills need a brand', async () => {

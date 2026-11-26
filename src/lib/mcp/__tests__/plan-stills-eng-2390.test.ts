@@ -22,6 +22,7 @@ import {
   stillsForStart,
   STILLS_AT_ONCE,
   STILLS_FRAMES_ONLY,
+  stillsQuoteFor,
   STILLS_FRAMES_STEER,
   STILLS_NEED_BRAND,
   STILLS_NEED_PHOTO,
@@ -131,6 +132,26 @@ describe('plan_ad stills quote', () => {
   })
 })
 
+describe('the quote for a yes, given the plans already kept for the brief', () => {
+  const ready = preparePlanStills(USER, reelPlan(), { mode: 'reel', productPhotoId: PHOTO }, BRAND)
+  if (!ready.ok) throw new Error(ready.text)
+  const base = ready.prepared
+
+  it('keeps the brief\'s reference when nothing is kept, or a waiting or approved plan is', () => {
+    expect(stillsQuoteFor(base, null).quote.ref).toBe(base.baseRef)
+    expect(stillsQuoteFor(base, { id: PLAN, stills: stills({ quoteRef: base.baseRef }) }).quote.ref).toBe(base.baseRef)
+    expect(stillsQuoteFor(base, { id: PLAN, stills: stills({ status: 'approved', quoteRef: 'abcdefabcdefabcd' }) }).quote.ref).toBe('abcdefabcdefabcd')
+  })
+
+  it('starts over after a stop: a new reference, so new retry keys and new stills', () => {
+    const after = stillsQuoteFor(base, { id: PLAN, stills: stills({ status: 'stopped', quoteRef: base.baseRef }) })
+    expect(after.quote.ref).not.toBe(base.baseRef)
+    expect(after.quote.ref).toMatch(/^[0-9a-f]{16}$/)
+    expect(after.baseRef).toBe(base.baseRef)
+    expect(after.quote.holdCents).toBe(base.quote.holdCents)
+  })
+})
+
 describe('making stills', () => {
   it('makes each still through start_image: Flare, 9:16, medium, from the product photo, with its own retry key', async () => {
     const start = vi.fn(async (_publisher: string, input: unknown) => madeImage(imageId(Number(String((input as { idempotencyKey: string }).idempotencyKey).slice(-1)))))
@@ -146,7 +167,7 @@ describe('making stills', () => {
       references: [{ id: PHOTO }],
       idempotencyKey: `reel-still-${ready.prepared.quote.ref}-1`,
     })
-    expect(made.stills).toMatchObject({ status: 'waiting', round: 1, photoId: PHOTO, quoteRef: ready.prepared.quote.ref })
+    expect(made.stills).toMatchObject({ status: 'waiting', round: 1, photoId: PHOTO, quoteRef: ready.prepared.quote.ref, baseRef: ready.prepared.baseRef })
     expect(made.busy).toBe(false)
     expect(made.stills.items.map((still) => [still.shot, still.imageId, still.status])).toEqual([1, 2, 3, 4].map((shot) => [shot, imageId(shot), 'made']))
     expect(made.problems).toEqual([])
@@ -373,6 +394,27 @@ describe('review_stills', () => {
     const busyResult = await busyYes.result
     expect(busyResult.text).toContain('still being made by an earlier call')
     expect(busyYes.update).not.toHaveBeenCalled()
+  })
+
+  it('a redo that makes nothing new keeps the plan\'s stills, and a failed redo keeps the still before', async () => {
+    const quote = await run(stills(), { planId: PLAN, action: 'redo', shots: [1, 2] }).result
+    const ref = /stillsQuoteRef: ([0-9a-f]{16})/.exec(quote.text)?.[1]
+    const refused = run(stills(), { planId: PLAN, action: 'redo', shots: [1, 2], stillsQuoteRef: ref, confirmedUsageCents: 2 * STILL_HOLD_CENTS }, {
+      start: vi.fn(async () => ({ text: 'Not enough usage.', error: true })),
+    })
+    const none = await refused.result
+    expect(none.error).toBe(true)
+    expect(none.text).toContain('No new stills were made, so the plan keeps the ones it had.')
+    expect(refused.update).not.toHaveBeenCalled()
+
+    const mixed = run(stills(), { planId: PLAN, action: 'redo', shots: [1, 2], stillsQuoteRef: ref, confirmedUsageCents: 2 * STILL_HOLD_CENTS }, {
+      start: vi.fn()
+        .mockResolvedValueOnce({ text: 'The image failed.', item: { id: imageId(8), type: 'image', status: 'failed', title: 't' } })
+        .mockResolvedValueOnce(madeImage(imageId(9))),
+    })
+    await mixed.result
+    const next = (mixed.update.mock.calls[0] as unknown[])[4] as PlanStills
+    expect(next.items.map((still) => still.imageId)).toEqual([imageId(1), imageId(9), imageId(3), imageId(4)])
   })
 
   it('a wrong yes on a redo gets a fresh quote and no charge; an unknown shot is refused', async () => {

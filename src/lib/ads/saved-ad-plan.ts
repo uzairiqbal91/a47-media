@@ -48,6 +48,8 @@ export type PlanStills = {
   photoId: string
   /** The plan_ad stills quote these were made for, so a repeated yes finds this plan instead of keeping another. */
   quoteRef?: string
+  /** The quote's reference before any start-over: plans of the same brief share it (see `stillsQuoteFor`). */
+  baseRef?: string
   items: PlanStill[]
 }
 
@@ -65,6 +67,7 @@ function rec(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null
 }
 
+const REF = /^[0-9a-f]{16}$/
 const STILLS_STATUSES = new Set(['waiting', 'approved', 'stopped'])
 const STILL_STATUSES = new Set(['made', 'processing', 'failed', 'not_made'])
 
@@ -92,14 +95,23 @@ export function parsePlanStills(value: unknown): PlanStills | 'unreadable' | nul
   if (value === undefined || value === null) return null
   const stills = rec(value)
   if (!stills || !Array.isArray(stills.items) || stills.items.length === 0) return 'unreadable'
-  const { status, round, photoId, quoteRef } = stills
+  const { status, round, photoId, quoteRef, baseRef } = stills
   if (typeof status !== 'string' || !STILLS_STATUSES.has(status)) return 'unreadable'
   if (typeof round !== 'number' || !Number.isInteger(round) || round < 1) return 'unreadable'
   if (typeof photoId !== 'string' || !UUID.test(photoId)) return 'unreadable'
   const items = stills.items.map(parseStill)
   if (items.some((item) => item === null)) return 'unreadable'
-  if (quoteRef !== undefined && (typeof quoteRef !== 'string' || !/^[0-9a-f]{16}$/.test(quoteRef))) return 'unreadable'
-  return { status: status as PlanStills['status'], round, photoId, ...(quoteRef ? { quoteRef } : {}), items: items as PlanStill[] }
+  for (const ref of [quoteRef, baseRef]) {
+    if (ref !== undefined && (typeof ref !== 'string' || !REF.test(ref))) return 'unreadable'
+  }
+  return {
+    status: status as PlanStills['status'],
+    round,
+    photoId,
+    ...(typeof quoteRef === 'string' ? { quoteRef } : {}),
+    ...(typeof baseRef === 'string' ? { baseRef } : {}),
+    items: items as PlanStill[],
+  }
 }
 
 /** Keeps one video plan. A failed write returns null: the plan is still returned, without a planId. */
@@ -198,27 +210,59 @@ export async function updatePlanStills(
   return Array.isArray(data) && data.length === 1
 }
 
-/**
- * ENG-2390: this person's plan kept for a plan_ad stills quote, or null (none yet, or not readable: plan_ad
- * then makes the stills, whose retry keys replay without a second charge).
- */
-export async function findPlanByStillsQuote(
+export type KeptStillsPlan = { id: string; stills: PlanStills; enhanced: string | null }
+
+async function keptStillsPlans(
   service: SupabaseClient,
   publisherId: string,
-  quoteRef: string,
-): Promise<{ id: string; stills: PlanStills } | null> {
-  if (!/^[0-9a-f]{16}$/.test(quoteRef)) return null
+  key: 'quoteRef' | 'baseRef',
+  ref: string,
+  newestFirst: boolean,
+): Promise<KeptStillsPlan | null | 'error'> {
+  if (!REF.test(ref)) return null
   const { data, error } = await service
     .from(TABLE)
     .select('id, plan')
     .eq('publisher_id', publisherId)
-    .eq('plan->stills->>quoteRef', quoteRef)
-    .order('created_at', { ascending: true })
+    .eq(`plan->stills->>${key}`, ref)
+    .order('created_at', { ascending: !newestFirst })
     .limit(1)
-  if (error || !Array.isArray(data) || data.length === 0) return null
+  if (error || !Array.isArray(data)) return 'error'
+  if (data.length === 0) return null
   const row = data[0] as { id: string; plan: unknown }
-  const stills = parsePlanStills(rec(row.plan)?.stills)
-  return stills && stills !== 'unreadable' ? { id: row.id, stills } : null
+  const root = rec(row.plan)
+  const stills = parsePlanStills(root?.stills)
+  if (!stills || stills === 'unreadable') return 'error'
+  const enhanced = rec(root?.prompts)?.enhanced
+  return { id: row.id, stills, enhanced: typeof enhanced === 'string' ? enhanced : null }
+}
+
+/**
+ * ENG-2390: the newest of this person's plans kept for the same brief's stills (one `baseRef`), or null.
+ * `error` when it cannot be read: plan_ad then refuses rather than keep a second plan on the same stills.
+ */
+export function newestStillsPlanForBrief(service: SupabaseClient, publisherId: string, baseRef: string) {
+  return keptStillsPlans(service, publisherId, 'baseRef', baseRef, true)
+}
+
+/** The first plan kept for one stills quote: when two yeses raced, that one wins and is what both return. */
+export function firstPlanForStillsQuote(service: SupabaseClient, publisherId: string, quoteRef: string) {
+  return keptStillsPlans(service, publisherId, 'quoteRef', quoteRef, false)
+}
+
+/** Puts an Enhance rewrite on a stills plan kept before Enhance was confirmed. Best effort. */
+export async function setPlanEnhancedPrompt(service: SupabaseClient, publisherId: string, id: string, enhanced: string): Promise<void> {
+  const { data, error } = await service.from(TABLE).select('plan').eq('id', id).eq('publisher_id', publisherId).maybeSingle()
+  const root = rec((data as { plan?: unknown } | null)?.plan)
+  if (error || !root) return
+  const prompts = rec(root.prompts) ?? {}
+  if (typeof prompts.enhanced === 'string') return
+  const { error: writeError } = await service
+    .from(TABLE)
+    .update({ plan: { ...root, prompts: { ...prompts, enhanced } } })
+    .eq('id', id)
+    .eq('publisher_id', publisherId)
+  if (writeError) console.error('[ads/saved-ad-plan] enhanced prompt was not kept', writeError.message)
 }
 
 /** The plan's stored row, as Ad review reads it (`{ brief, plan, prompts }`), or null. */

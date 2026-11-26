@@ -36,8 +36,12 @@ export const STILL_HOLD_CENTS = imageCreditsPerImage(STILL_MODEL, STILL_QUALITY)
 export const STILL_TYPICAL_CENTS = usageCents(FLARE_TYPICAL_COST_USD)
 /** The image route lets a person have 4 pictures in progress at once. */
 export const STILLS_AT_ONCE = 4
-/** A second wave starts only this soon after the request began, so the call ends inside the route's 300 s. */
-export const STILLS_NEXT_WAVE_BEFORE_MS = 90_000
+/**
+ * A second wave starts only this soon after the request began, so the call ends well inside the route's
+ * 300 s (a Flare still takes about 17 s on staging, 23 s at most). A row cut off anyway is refunded by
+ * the stranded-task reaper.
+ */
+export const STILLS_NEXT_WAVE_BEFORE_MS = 60_000
 const NINE_BY_SIXTEEN = 9 / 16
 const SHAPE_TOLERANCE = 0.01
 
@@ -48,6 +52,8 @@ export const STILLS_OWN_IMAGES =
   'Stills are made from the brand\'s saved product photo, so leave personImage and productImage out when stills is on. Nothing was quoted or charged.'
 export const STILLS_NEED_PHOTO =
   'Stills need this brand\'s product photo, and it has none saved yet, so nothing was quoted or charged. Run make_ad with its product link once, or plan without stills.'
+export const STILLS_PLANS_UNREAD =
+  'This Reel\'s earlier stills could not be read just now, so nothing was quoted or charged. Try again in a moment.'
 export const STILLS_UNREADABLE_PLAN =
   'This plan\'s shots could not be read for stills, so nothing was quoted or charged. Plan it again, or plan without stills.'
 export const STILLS_NOT_APPROVED =
@@ -305,7 +311,8 @@ export function stillsForStart(saved: SavedAdPlan, video: McpVideoStartInput): S
 
 // ── plan_ad ──────────────────────────────────────────────────────────────
 
-export type PreparedPlanStills = { shots: StillShot[]; photoId: string; quote: StillsQuote }
+/** `quote.ref` is this yes's reference; `baseRef` is the brief's, shared by every plan of the same brief. */
+export type PreparedPlanStills = { shots: StillShot[]; photoId: string; quote: StillsQuote; baseRef: string }
 
 /** plan_ad with stills: the shots and the quote, or why there can be none. Nothing is charged here. */
 export function preparePlanStills(
@@ -321,7 +328,21 @@ export function preparePlanStills(
   if (!brief.productPhotoId) return { ok: false, text: STILLS_NEED_PHOTO }
   const shots = stillShotsFromPlan(plan)
   if (!shots) return { ok: false, text: STILLS_UNREADABLE_PLAN }
-  return { ok: true, prepared: { shots, photoId: brief.productPhotoId, quote: quotePlanStills(publisherId, plan, brief.productPhotoId, shots) } }
+  const quote = quotePlanStills(publisherId, plan, brief.productPhotoId, shots)
+  return { ok: true, prepared: { shots, photoId: brief.productPhotoId, quote, baseRef: quote.ref } }
+}
+
+/**
+ * The quote for this yes, given the newest plan already kept for the same brief. A waiting or approved one
+ * keeps its reference, so the yes returns it. After a stop, the reference is new (salted with the stopped
+ * plan's id), so starting over makes new stills under new retry keys instead of replaying the old ones.
+ */
+export function stillsQuoteFor(prepared: PreparedPlanStills, newest: { id: string; stills: PlanStills } | null): PreparedPlanStills {
+  if (!newest) return prepared
+  const ref = newest.stills.status === 'stopped'
+    ? stillsQuoteRef([prepared.baseRef, newest.id])
+    : newest.stills.quoteRef ?? prepared.baseRef
+  return { ...prepared, quote: { ...prepared.quote, ref } }
 }
 
 export function planStillsConfirmed(prepared: PreparedPlanStills, ask: { stillsQuoteRef?: string; confirmedStillsCents?: number }): boolean {
@@ -349,7 +370,7 @@ export async function makePlanStills(
 ): Promise<{ stills: PlanStills; problems: string[]; busy: boolean }> {
   const made = await makeStills(publisherId, prepared.photoId, prepared.shots, (shot) => `reel-still-${prepared.quote.ref}-${shot}`, deps)
   return {
-    stills: { status: 'waiting', round: 1, photoId: prepared.photoId, quoteRef: prepared.quote.ref, items: made.stills },
+    stills: { status: 'waiting', round: 1, photoId: prepared.photoId, quoteRef: prepared.quote.ref, baseRef: prepared.baseRef, items: made.stills },
     problems: made.problems,
     busy: made.busy,
   }
@@ -558,9 +579,11 @@ export async function reviewStills(
     notes,
   })
   if (made.busy) return reply(STILLS_STILL_STARTING.replace('this plan was not kept yet', 'they were not put on the plan yet'), undefined, true)
-  const remade = new Map(made.stills.map((still) => [still.shot, still]))
-  const next: PlanStills = { ...stills, round: stills.round + 1, items: stills.items.map((still) => remade.get(still.shot) ?? still) }
+  // Only a new picture replaces a still: one refused (never charged) or failed (refunded) keeps the one before.
+  const remade = new Map(made.stills.filter((still) => still.imageId && still.status !== 'failed').map((still) => [still.shot, still]))
   const problems = made.problems.length ? `\n${made.problems.join('\n')}` : ''
+  if (remade.size === 0) return reply(`No new stills were made, so the plan keeps the ones it had.${problems}`, stills, true)
+  const next: PlanStills = { ...stills, round: stills.round + 1, items: stills.items.map((still) => remade.get(still.shot) ?? still) }
   if (!(await update(service, publisherId, saved.id, stills.round, next))) {
     return reply(
       `The new stills were made, but this plan's stills changed meanwhile, so they were not put on the plan. Call review_stills with action show to see the plan's stills.${problems}`,
@@ -568,5 +591,5 @@ export async function reviewStills(
       true,
     )
   }
-  return reply(`New stills for shot ${shots.join(', ')}.${problems}\n${STILLS_SHOW_LINE}`, next)
+  return reply(`New stills for shot ${[...remade.keys()].join(', ')}.${problems}\n${STILLS_SHOW_LINE}`, next)
 }
