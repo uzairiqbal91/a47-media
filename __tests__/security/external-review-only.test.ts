@@ -60,8 +60,6 @@ import { POST as ingest } from '@/app/api/brand-kits/[id]/ingest/route'
 import { POST as renderCarousel } from '@/app/api/content-feed/[id]/render-carousel/route'
 import { POST as review } from '@/app/api/content-feed/[id]/review/route'
 import { POST as cloneVoice } from '@/app/api/voices/route'
-import { POST as postToX } from '@/app/api/x/post/route'
-import { POST as postToLinkedIn } from '@/app/api/linkedin/post-text/route'
 import { POST as approveRender } from '@/app/api/w/[workspaceId]/video/[id]/approve-render/route'
 import { POST as v1SocialPublish } from '@/app/api/v1/content/[id]/publish/social/route'
 import { POST as v1Review } from '@/app/api/v1/content/[id]/review/route'
@@ -198,8 +196,6 @@ const refused: Array<[string, () => Promise<Response>]> = [
     }),
   ],
   ['voice clone', () => cloneVoice(new Request('http://t/api/voices', { method: 'POST', body: 'x' }))],
-  ['X post', () => postToX(jsonRequest('http://t/api/x/post', { content_output_id: CONTENT, tweet_text: 'hi' }))],
-  ['LinkedIn post', () => postToLinkedIn(jsonRequest('http://t/api/linkedin/post-text', { content_output_id: CONTENT }))],
   [
     'approve-render (approves AND spends on the render)',
     () => approveRender(jsonRequest(`http://t/api/w/${WS}/video/${CONTENT}/approve-render`, {}), {

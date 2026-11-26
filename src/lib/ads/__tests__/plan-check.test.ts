@@ -46,7 +46,7 @@ describe('the free plan check (ENG-2015 part 4)', () => {
     expect(plan.captions.map((caption) => caption.text)).toEqual([
       'Nothing but cedar and oil.',
       'The problem is dry hands after washing.',
-      'This is Cedar soap, and you use it once.',
+      'This is Cedar soap, and here’s how you use it.',
       'A free tin this week.',
       'Shop now.',
     ])
@@ -55,6 +55,8 @@ describe('the free plan check (ENG-2015 part 4)', () => {
       issues: [
         expect.objectContaining({ check: 'captions', severity: 'fail', at: '0:03–0:06', beat: 1, fixed: true }),
         expect.objectContaining({ check: 'captions', severity: 'fail', at: '0:06–0:10', beat: 2, fixed: true }),
+        // ENG-2381: the claim captions the hook while the hook line is said. A warn, by design.
+        expect.objectContaining({ check: 'caption_match', severity: 'warn', at: '0:00–0:03', beat: 0 }),
       ],
     })
     expect(plan.notes).toContain(
@@ -75,11 +77,11 @@ describe('the free plan check (ENG-2015 part 4)', () => {
 
   it('changes only the beats, captions and notes: the prompt and the video arguments stay the same', () => {
     const { plan: before } = { plan: { ...video(TALKING_HEAD) } }
-    const again = checkAdPlan(before, { offer: TALKING_HEAD.offer })
+    const again = checkAdPlan(before, { offer: TALKING_HEAD.offer, claim: TALKING_HEAD.claim })
     expect(again.plan.prompt).toBe(before.prompt)
     expect(again.plan.startVideo).toEqual(before.startVideo)
     // Running it twice finds nothing left to fix.
-    expect(again.planCheck).toEqual({ pass: true, issues: [] })
+    expect(again.planCheck).toEqual({ pass: true, issues: [expect.objectContaining({ check: 'caption_match', severity: 'warn', at: '0:00–0:03', beat: 0 })] })
   })
 
   it('splits a long spoken line into caption pieces of at most two lines, each up while it is said', () => {
@@ -119,8 +121,10 @@ describe('the free plan check (ENG-2015 part 4)', () => {
     expect(checks).toContainEqual(['hook', 'warn'])
     expect(bare.planCheck?.pass).toBe(false)
 
+    // ENG-2381: with no offer the presenter no longer says "Three: .", so no beat says an offer at all.
     const presenter = video({ template: 'presenter', product: 'Cedar soap', hook: 'Look.' })
-    expect(presenter.planCheck?.issues).toContainEqual(expect.objectContaining({ check: 'offer', severity: 'warn' }))
+    expect(presenter.planCheck?.issues).toContainEqual(expect.objectContaining({ check: 'offer', severity: 'fail' }))
+    expect(presenter.beats.map((beat) => beat.line).join(' ')).not.toMatch(/\b(?:One|Two|Three):\s*[.!?]*(?:\s|$)/)
 
     const cutdown = video({ ...TALKING_HEAD, durationSec: 6 })
     expect(cutdown.planCheck?.issues.find((issue) => issue.check === 'length')).toBeUndefined()
@@ -180,13 +184,14 @@ describe('the free plan check (ENG-2015 part 4)', () => {
       ],
     }
     const clean = (text: string) => stripExclamations(stripEmoji(text).text).text.trim()
-    const { plan: checked, planCheck } = checkAdPlan(draft, { offer: TALKING_HEAD.offer, cleanCaption: clean })
+    const { plan: checked, planCheck } = checkAdPlan(draft, { offer: TALKING_HEAD.offer, claim: TALKING_HEAD.claim, cleanCaption: clean })
     expect(checked.captions.map((caption) => caption.text)).toEqual(['Nothing but cedar and oil.', 'A free tin this week.', 'Shop now.'])
     expect(checked.captions.every((caption) => caption.text.trim() !== '')).toBe(true)
     expect(planCheck.pass).toBe(false)
     expect(planCheck.issues).toEqual([
       expect.objectContaining({ check: 'captions', severity: 'fail', at: '0:03–0:10', beat: 1, fix: 'Give this beat a spoken line with words, or on-screen text in the brief.' }),
       expect.objectContaining({ check: 'captions', severity: 'fail', at: '0:13–0:15', beat: 3, fixed: true }),
+      expect.objectContaining({ check: 'caption_match', severity: 'warn', at: '0:00–0:03', beat: 0 }),
     ])
     expect(planCheck.issues[0].fixed).toBeUndefined()
     // Without the bans the same line is captioned as it is (no lessons, no change).

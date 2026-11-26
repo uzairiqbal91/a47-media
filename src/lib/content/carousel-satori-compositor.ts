@@ -28,7 +28,7 @@ import {
   type FullBleedCopyScrim,
   type ReferenceScrim,
 } from '@/lib/content/carousel-photo-full-bleed'
-import { fitPhotoToWindow, hexToRgb, type FittedPhoto, type NormalizedBox, type PersonKeepBox, type PixelBox } from '@/lib/content/carousel-photo-window'
+import { fitPhotoToWindow, hexToRgb, PHOTO_PASTE_MAX_UPSCALE, type FittedPhoto, type NormalizedBox, type PersonKeepBox, type PixelBox } from '@/lib/content/carousel-photo-window'
 import { LOGO_HALO_COLOURS, LOGO_PLATE_MIN_CONTRAST, logoHalo, logoHaloPad } from '@/lib/content/logo-halo'
 import { faceWidthScale, hasRtl, hasUndrawableRtl, paragraphLines, textDirection } from '@/lib/content/rtl-text'
 import { measureLineWidth, wrapAndClampLines, wrapTextToWidth } from '@/lib/content/text-metrics'
@@ -173,6 +173,62 @@ function paintedExtent(params: {
   return { x: params.box.x, y: top, w: params.box.w, h: stack + (params.above ?? 0) }
 }
 
+/** The contrast a headline's colour must reach on what is under it, else it gets a panel (ENG-759). */
+const HEADLINE_MIN_CONTRAST = 3
+/** The same for body text (ENG-2398: when it takes a panel over a photo, so does the headline). */
+const BODY_MIN_CONTRAST = 4.5
+
+/**
+ * The body's colour on what lies under it, worked out once, before the headline is laid: ENG-2398's headline reads it
+ * (does the body take a panel?) and the body is drawn in it.
+ */
+async function bodyColorFor(params: ComposeSatoriSlideParams, sampled: (box: CarouselNormalizedBox) => Promise<string[]>, shiftPx = 0) {
+  const slot = slotForText(params.bodySlot, readsRtl(params.slide.body ?? '', params.slide))
+  const requestedColor = slot.colorSemantics?.baseColor ?? slot.typography?.color ?? params.theme.foreground
+  const under = params.safeArea?.slots.body.box ?? slot.box
+  const resolved = resolveReadableTextColor({
+    preferred: requestedColor,
+    // Read where the body is drawn: after the ENG-2398 move, when it moves.
+    backgrounds: await sampled({ ...under, y: under.y + shiftPx / params.height }),
+    fallbacks: [params.theme.foreground, params.archetype.colors?.foreground ?? '', params.theme.accent],
+    minimumContrast: BODY_MIN_CONTRAST,
+  })
+  return { slot, requestedColor, resolved }
+}
+
+/**
+ * ENG-2398 (staging ec2c2fdf: the headline's letters end at 626, the body's start at 616) — how far the body must move
+ * down so its letters clear the headline's by {@link TEXT_BLOCK_GAP_PX}, when the two stand in one column and their
+ * letters overlap. 0 when they do not overlap, or when the moved body would leave the safe area (`roomBottom`): the
+ * headline is then set smaller, as before (`headlineClearOfCrossings`).
+ */
+export function bodyShiftClearOfHeadline(headline: PaintedTextBlock, body: PaintedTextBlock, roomBottom: number): number {
+  if (!textBlocksOverlap(headline, body) || body.top <= headline.top) return 0
+  const shift = headline.bottom + TEXT_BLOCK_GAP_PX - body.top
+  return body.bottom + shift <= roomBottom ? shift : 0
+}
+
+/**
+ * ENG-2398 — how far the plain cover's body moves down clear of the headline (`bodyShiftClearOfHeadline`), from the
+ * slide's geometry alone. Worked out the same way everywhere the body's place matters: where it is drawn, its panel,
+ * the colour read under it, the drawn gradient's text regions and a whole photo's free space.
+ */
+function plainCoverBodyShiftPx(params: ComposeSatoriSlideParams, faces: ReturnType<typeof slideTextFaces>): number {
+  if (!params.plainCover) return 0
+  const headline = fitHeadlineText(params, faces)
+  const body = fitBodyText(params, faces)
+  if (!headline || !body) return 0
+  const headlineSlot = slotForText(params.headlineSlot, readsRtl(params.slide.headline ?? '', params.slide))
+  const above = (params.slide.eyebrow ?? '').trim() ? Math.round((params.safeArea?.slots.eyebrow?.typography.sizePx ?? 23) * 1.6) : 0
+  const headlineExtent = paintedExtent({ box: headline.box, lines: headline.layout.lines.length, sizePx: headline.layout.sizePx, lineHeight: headline.lineHeight, verticalAlign: headlineSlot.verticalAlign, above })
+  const headlineInk = inkBlock('headline', headlineExtent, headline.box, headline.layout.lines, headline.layout.sizePx, headline.weight, headlineSlot.align, headline.headingScale)
+  const bodySlot = slotForText(params.bodySlot, readsRtl(params.slide.body ?? '', params.slide))
+  const bodyExtent = paintedExtent({ box: body.box, lines: body.layout.lines.length, sizePx: body.layout.sizePx, lineHeight: body.lineHeight, verticalAlign: bodySlot.verticalAlign })
+  const bodyInk = inkBlock('body', bodyExtent, body.box, body.layout.lines, body.layout.sizePx, body.weight, bodySlot.align, body.bodyScale)
+  const roomBottom = params.safeArea ? Math.round((params.safeArea.safeArea.y + params.safeArea.safeArea.height) * params.height) : params.height
+  return bodyShiftClearOfHeadline(headlineInk, bodyInk, roomBottom)
+}
+
 function legibilityPanelFor(params: {
   slot: LegibilityPanel['slot']
   contrast: number
@@ -255,13 +311,17 @@ export function clearPanelsOfNeighbours(
     if (!mine) continue
     for (const other of blocks) {
       if (other.slot === rect.panel.slot) continue
-      const stacked = !spansOverlap(mine.top, mine.bottom, other.top, other.bottom)
+      // ENG-2398 (staging ec2c2fdf) — a block whose ink runs into another's (a headline's last line on the body under it)
+      // is still above or below it: the panel stops at its own ink there, never padded over the other's words.
+      const columns = spansOverlap(mine.left, mine.right, other.left, other.right)
+      const apart = !spansOverlap(mine.top, mine.bottom, other.top, other.bottom)
+      const stacked = apart || (columns && mine.top !== other.top)
       if (stacked) {
         if (!spansOverlap(rect.left, rect.right, other.left, other.right)) continue
         // A panel facing another panel stops halfway between the two texts; facing bare text it
         // stops a gap short of the ink.
         const facingPanel = rects.some((candidate) => candidate.panel.slot === other.slot)
-        if (other.top >= mine.bottom) {
+        if (apart ? other.top >= mine.bottom : other.top > mine.top) {
           const limit = facingPanel
             ? Math.floor((mine.bottom + other.top) / 2 - TEXT_BLOCK_GAP_PX / 2)
             : other.top - TEXT_BLOCK_GAP_PX
@@ -793,6 +853,108 @@ export function legibilityTreatmentsFor(params: Pick<ComposeSatoriSlideParams, '
   })
 }
 
+/**
+ * ENG-2392 — the colour a photo's own background is: the median of each channel along its outermost pixels (two deep).
+ * A studio product photo's edges are its backdrop. Reads the edge pixels only, never the inside. PURE.
+ */
+export function photoEdgeColor(raw: ArrayLike<number>, width: number, height: number, channels = 3): [number, number, number] {
+  const ring = Math.max(1, Math.min(2, Math.floor(Math.min(width, height) / 4)))
+  const values: number[][] = [[], [], []]
+  const take = (x: number, y: number) => {
+    const at = (y * width + x) * channels
+    for (let c = 0; c < 3; c++) values[c].push(raw[at + c])
+  }
+  for (let y = 0; y < height; y++) {
+    if (y < ring || y >= height - ring) {
+      for (let x = 0; x < width; x++) take(x, y)
+    } else {
+      for (let x = 0; x < Math.min(ring, width); x++) take(x, y)
+      for (let x = Math.max(ring, width - ring); x < width; x++) take(x, y)
+    }
+  }
+  const median = (list: number[]) => list.sort((a, b) => a - b)[Math.floor(list.length / 2)] ?? 0
+  return [median(values[0]), median(values[1]), median(values[2])]
+}
+
+/** ENG-2392 — a photo flattened onto a background, and its edge colour: worked out once per photo, not per layout try. */
+interface WholePhotoSource {
+  data: Buffer
+  width: number
+  height: number
+  channels: number
+  edge: [number, number, number]
+}
+const wholePhotoSources = new WeakMap<Buffer, Map<string, Promise<WholePhotoSource>>>()
+export function wholePhotoSourceFor(photo: Buffer, background: string): Promise<WholePhotoSource> {
+  let byBackground = wholePhotoSources.get(photo)
+  if (!byBackground) {
+    byBackground = new Map()
+    wholePhotoSources.set(photo, byBackground)
+  }
+  let source = byBackground.get(background)
+  if (!source) {
+    source = sharp(photo).rotate().flatten({ background }).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+      .then(({ data, info }) => ({ data, width: info.width, height: info.height, channels: info.channels, edge: photoEdgeColor(data, info.width, info.height, info.channels) }))
+    byBackground.set(background, source)
+    source.catch(() => byBackground!.delete(background))
+  }
+  return source
+}
+
+/** ENG-2392 — the least share of the picture area a whole photo must have beside the words; less, it is cropped as before. */
+const WHOLE_PHOTO_MIN_BAND = 0.35
+/** ENG-2392 — the clear space kept between a whole photo and the words (share of the slide's height). */
+const WHOLE_PHOTO_GAP = 0.03
+
+/**
+ * ENG-2392 — a photo shown whole (never cut) in the picture area's free band above or below the slide's words (the larger;
+ * the drawn lines, `underCopyGradientRegions`), centred there, with its own edge colour (`photoEdgeColor`) filling the
+ * rest of the area. A transparent photo stands on the slide's background. Null when that band is under
+ * {@link WHOLE_PHOTO_MIN_BAND} of the area: the photo is cropped as before.
+ */
+async function wholePhotoBesideWords(
+  params: ComposeSatoriSlideParams,
+  photo: Buffer,
+  media: { left: number; top: number; width: number; height: number },
+): Promise<FittedPhoto | null> {
+  const words = underCopyGradientRegions(params).map(({ region }) => region)
+    .filter((region) => region.y1 > media.top && region.y0 < media.top + media.height)
+  const gap = Math.round(WHOLE_PHOTO_GAP * params.height)
+  let band = { y0: media.top, y1: media.top + media.height }
+  // No words over the picture area: the whole area is the photo's, with no gap cut from it.
+  if (words.length > 0) {
+    const top = Math.min(...words.map((region) => region.y0))
+    const bottom = Math.max(...words.map((region) => region.y1))
+    const above = { y0: media.top, y1: Math.max(media.top, top - gap) }
+    const below = { y0: Math.min(media.top + media.height, bottom + gap), y1: media.top + media.height }
+    band = above.y1 - above.y0 >= below.y1 - below.y0 ? above : below
+  }
+  if (band.y1 - band.y0 < WHOLE_PHOTO_MIN_BAND * media.height) return null
+  const flat = await wholePhotoSourceFor(photo, params.theme.background)
+  const [r, g, b] = flat.edge
+  const room = { width: media.width, height: band.y1 - band.y0 }
+  // A small photo is enlarged no more than a pasted one is, and stands centred on its colour.
+  const scale = Math.min(room.width / flat.width, room.height / flat.height, PHOTO_PASTE_MAX_UPSCALE.window)
+  const width = Math.max(1, Math.min(room.width, Math.round(flat.width * scale)))
+  const height = Math.max(1, Math.min(room.height, Math.round(flat.height * scale)))
+  const placed = await sharp(flat.data, { raw: { width: flat.width, height: flat.height, channels: flat.channels as 3 } })
+    .resize(width, height, { fit: 'fill', kernel: 'lanczos3' })
+    .png()
+    .toBuffer()
+  const left = Math.round((media.width - width) / 2)
+  const photoTop = band.y0 - media.top + Math.round((room.height - height) / 2)
+  const raw = await sharp({ create: { width: media.width, height: media.height, channels: 3, background: { r, g, b } } })
+    .composite([{ input: placed, left, top: photoTop }])
+    .removeAlpha()
+    .raw()
+    .toBuffer()
+  return {
+    raw, width: media.width, height: media.height, scale, neededScale: scale,
+    photoRect: { left, top: photoTop, width, height },
+    edits: [`whole_photo_on_${rgbHex(r, g, b).slice(1)}`],
+  }
+}
+
 /** ENG-2208 — each photo's crops by size and keep boxes: a size-only compose lays the same photo out many times. */
 const fittedPhotos = new WeakMap<Buffer, Map<string, Promise<FittedPhoto>>>()
 function fittedPhotoFor(photo: Buffer, width: number, height: number, protect: readonly NormalizedBox[]): Promise<FittedPhoto> {
@@ -863,7 +1025,9 @@ export function underCopyGradientRegions(params: ComposeSatoriSlideParams): Copy
   const body = fitBodyText(params, faces)
   if (body) {
     const slot = params.bodySlot
-    const extent = paintedExtent({ box: body.box, lines: body.layout.lines.length, sizePx: body.layout.sizePx, lineHeight: body.lineHeight, verticalAlign: slot.verticalAlign })
+    // ENG-2398 — where the body is drawn, moved clear of the headline on the plain cover.
+    const box = { ...body.box, y: body.box.y + plainCoverBodyShiftPx(params, faces) }
+    const extent = paintedExtent({ box, lines: body.layout.lines.length, sizePx: body.layout.sizePx, lineHeight: body.lineHeight, verticalAlign: slot.verticalAlign })
     regions.push(regionOf(extent, slot.colorSemantics?.baseColor ?? slot.typography?.color ?? params.theme.foreground))
   }
   // The second block may move clear of the others as it is laid: its whole box stands in.
@@ -881,6 +1045,8 @@ interface CleanBackground {
   picture?: Buffer
   photoFit?: SatoriSlideMetrics['photoFit']
   photoFaces?: PixelBox[]
+  /** ENG-2392 — the photo was drawn whole on its own colour (`fill`): no fade or scrim under the words. */
+  wholePhoto?: { fill: string }
   underCopyGradient?: SatoriSlideMetrics['underCopyGradient']
   /** The copy regions the drawn gradient was read against: every drawn word must lie in one. */
   gradientRegions?: CopyGradientRegion[]
@@ -928,8 +1094,10 @@ async function composeCleanBackground(params: ComposeSatoriSlideParams): Promise
       // ENG-2208 — a painted deck's template slide crops its photo as the photo pastes do (its lettering
       // and people kept whole, else its salient part), where a centre crop cut heads and signs.
       const protect = params.photoFit?.protect ?? []
-      const fitted = await fittedPhotoFor(params.background, media.width, media.height, protect)
+      const whole = params.photoFit?.whole ? await wholePhotoBesideWords(params, params.background, media) : null
+      const fitted = whole ?? await fittedPhotoFor(params.background, media.width, media.height, protect)
       clean.photoFit = { edits: fitted.edits, scale: Math.round(fitted.scale * 100) / 100, protected: protect.length }
+      if (whole) clean.wholePhoto = { fill: `#${whole.edits[0]!.slice('whole_photo_on_'.length)}` }
       const rect = fitted.photoRect ?? { left: 0, top: 0, width: media.width, height: media.height }
       const faces = protect.flatMap(({ face }: PersonKeepBox) => face ? [{
         x0: media.left + rect.left + face.x * rect.width, y0: media.top + rect.top + face.y * rect.height,
@@ -978,8 +1146,9 @@ async function composeCleanBackground(params: ComposeSatoriSlideParams): Promise
       })
     }
   }
-  // ENG-2208 — the drawn gradient replaces the style's fade; refused, the fade draws as before.
-  const treatments = gradientDrawn(clean) ? [] : legibilityTreatmentsFor(params)
+  // ENG-2208 — the drawn gradient replaces the style's fade; refused, the fade draws as before. ENG-2392 — a whole photo
+  // beside the words leaves them on its plain colour: no fade.
+  const treatments = gradientDrawn(clean) || clean.wholePhoto ? [] : legibilityTreatmentsFor(params)
   for (const treatment of treatments) {
     const input = treatmentSvg(params.width, params.height, treatment, params.theme.background)
     if (input) layers.push({ input })
@@ -989,7 +1158,7 @@ async function composeCleanBackground(params: ComposeSatoriSlideParams): Promise
 
 /** The archetype's own bottom scrim, unless the under-copy gradient already made the words read (the paste draws none). */
 function archetypeScrimOpacity(params: ComposeSatoriSlideParams, clean: CleanBackground): number {
-  if (gradientDrawn(clean)) return 0
+  if (gradientDrawn(clean) || clean.wholePhoto) return 0
   return typeof params.archetype.gradientOpacity === 'number' ? params.archetype.gradientOpacity : 0.5
 }
 
@@ -1032,7 +1201,15 @@ export interface ComposeSatoriSlideParams {
    * (`fitPhotoToWindow`, `protect` — the photo's lettering and people — kept whole), at any scale. Absent:
    * the centre crop, as every other template draws.
    */
-  photoFit?: { protect?: NormalizedBox[] }
+  photoFit?: {
+    protect?: NormalizedBox[]
+    /**
+     * ENG-2392 (Andre, 26 Nov: "whole photo, plain colour") — a brand's own saved product photo on the plain cover: shown
+     * whole ({@link wholePhotoBesideWords}) in the free space beside the words, the photo's own background colour filling
+     * the rest, with no fade. With too little free space it is cropped as before.
+     */
+    whole?: true
+  }
   /**
    * ENG-2208 — an under-tint style's template slide (`underTintFallbackLayout`): the reference's scrims
    * (`bandPx` in slide px, `insetPx` to the analysed spot's edge) and the full-bleed paste's copy gradient, drawn under these words, in place of the
@@ -1047,6 +1224,11 @@ export interface ComposeSatoriSlideParams {
    * is checked like body text. Absent: today's behaviour for every other renderer.
    */
   strictLegibility?: boolean
+  /**
+   * ENG-2398 — the plain cover: slide 1 drawn in the plain layout because its painted cover was refused. Only here does a
+   * headline over a photo take a panel when the body does.
+   */
+  plainCover?: true
 }
 
 export type SatoriTextItemSlot = 'headline' | 'eyebrow' | 'body' | 'secondary_body'
@@ -1155,9 +1337,36 @@ export async function layoutSatoriSlideText(params: ComposeSatoriSlideParams): P
  * drawn (the eyebrow, a second block where it was moved to) lies in a region it was read against: otherwise
  * the slide is laid out again with the style's fade and the archetype scrim, as before.
  */
+/**
+ * ENG-2392 — on a whole photo's plain fill, every text block is one colour, chosen at the body's contrast: a mid-grey
+ * fill otherwise got a white headline (3:1 is enough for a headline) over black body text. Each slot asks for that
+ * colour, and it reads on the fill, so each block keeps it.
+ */
+function withFlatFillInk(params: ComposeSatoriSlideParams, clean: CleanBackground): ComposeSatoriSlideParams {
+  const fill = clean.wholePhoto?.fill
+  if (!fill) return params
+  const asked = (slot: CarouselTextSlotContract) => slot.colorSemantics?.baseColor ?? slot.typography?.color ?? params.theme.foreground
+  const { color } = resolveReadableTextColor({
+    preferred: asked(params.headlineSlot),
+    backgrounds: [fill],
+    fallbacks: [asked(params.bodySlot), params.theme.foreground, params.archetype.colors?.foreground ?? '', params.theme.accent],
+    minimumContrast: 4.5,
+  })
+  const inked = (slot: CarouselTextSlotContract): CarouselTextSlotContract => ({
+    ...slot,
+    colorSemantics: { ...slot.colorSemantics, baseColor: color } as CarouselTextSlotContract['colorSemantics'],
+  })
+  return {
+    ...params,
+    headlineSlot: inked(params.headlineSlot),
+    bodySlot: inked(params.bodySlot),
+    ...(params.secondaryBodySlot ? { secondaryBodySlot: inked(params.secondaryBodySlot) } : {}),
+  }
+}
+
 async function layoutOnCleanBackground(params: ComposeSatoriSlideParams): Promise<LayoutSatoriSlideTextResult & { clean: CleanBackground }> {
   const clean = await cachedCleanBackground(params)
-  const laid = await layoutOnBackground(params, clean)
+  const laid = await layoutOnBackground(withFlatFillInk(params, clean), clean)
   if (!gradientDrawn(clean) || !params.underCopyGradient) return { ...laid, clean }
   const pad = 4
   const covered = (ink: { x0: number; y0: number; x1: number; y1: number }) => (clean.gradientRegions ?? []).some(({ region }) =>
@@ -1242,6 +1451,15 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
   const blocks: PaintedTextBlock[] = []
 
   const headlineFit = fitHeadlineText(params, faces)
+  const bodyFit = fitBodyText(params, faces)
+  // ENG-2398 (staging ec2c2fdf, 26 Nov) — over a photo, a headline gets the treatment the text under it gets: when no
+  // colour lets the body read on the photo (it takes a panel), the headline takes one too, so a dark headline is never
+  // left on a busy photo beside light text on a panel.
+  // Only on the plain cover (a painted cover replaced by the plain layout), as the ticket asks: every other slide over a
+  // photo is drawn as before.
+  const bodyShift = plainCoverBodyShiftPx(params, faces)
+  const bodyColor = bodyFit ? await bodyColorFor(params, sampledUnder, bodyShift) : null
+  const headlinePanelled = Boolean(params.plainCover && params.background && bodyColor && bodyColor.resolved.contrast < BODY_MIN_CONTRAST)
   if (headlineFit) {
     const headlineRtl = readsRtl(params.slide.headline ?? '', params.slide)
     const slot = slotForText(params.headlineSlot, headlineRtl)
@@ -1254,14 +1472,14 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
       preferred: requestedColor,
       backgrounds: sampledBackgrounds,
       fallbacks: [theme.foreground, archetype.colors?.foreground ?? '', theme.accent],
-      minimumContrast: 3,
+      minimumContrast: HEADLINE_MIN_CONTRAST,
     })
     const fontFamily = headingFace ?? carouselFamilyFor(family)
     const eyebrowAbove = (params.slide.eyebrow ?? '').trim() ? Math.round((params.safeArea?.slots.eyebrow?.typography.sizePx ?? 23) * 1.6) : 0
     const headlineExtent = paintedExtent({ box, lines: layout.lines.length, sizePx: layout.sizePx, lineHeight, verticalAlign: slot.verticalAlign, above: eyebrowAbove })
     blocks.push(inkBlock('headline', headlineExtent, box, layout.lines, layout.sizePx, weight, slot.align, headingScale))
     const headlinePanel = legibilityPanelFor({
-      slot: 'headline', contrast: resolvedColor.contrast, minimum: 3,
+      slot: 'headline', contrast: headlinePanelled ? 0 : resolvedColor.contrast, minimum: HEADLINE_MIN_CONTRAST,
       box: headlineExtent,
       canvas: { width, height }, color: theme.background,
     })
@@ -1409,24 +1627,18 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
     }
   }
 
-  const bodyFit = fitBodyText(params, faces)
-  if (bodyFit) {
+  if (bodyFit && bodyColor) {
     const bodyRtl = readsRtl(params.slide.body ?? '', params.slide)
-    const slot = slotForText(params.bodySlot, bodyRtl)
-    const resolved = params.safeArea?.slots.body
-    const { box, weight, lineHeight, bodyScale, layout } = bodyFit
-    const requestedColor = slot.colorSemantics?.baseColor ?? slot.typography?.color ?? theme.foreground
-    const sampledBackgrounds = await sampledUnder(resolved?.box ?? slot.box)
-    let resolvedColor = resolveReadableTextColor({
-      preferred: requestedColor,
-      backgrounds: sampledBackgrounds,
-      fallbacks: [theme.foreground, archetype.colors?.foreground ?? '', theme.accent],
-      minimumContrast: 4.5,
-    })
+    const { slot, requestedColor } = bodyColor
+    const { weight, lineHeight, bodyScale, layout } = bodyFit
+    let resolvedColor = bodyColor.resolved
+    // ENG-2398 — on the plain cover, letters that run into the headline's move down clear of them, before any panel is
+    // drawn (`plainCoverBodyShiftPx`). Other slides are laid as before.
+    const box = { ...bodyFit.box, y: bodyFit.box.y + bodyShift }
     const bodyExtent = paintedExtent({ box, lines: layout.lines.length, sizePx: layout.sizePx, lineHeight, verticalAlign: slot.verticalAlign })
     blocks.push(inkBlock('body', bodyExtent, box, layout.lines, layout.sizePx, weight, slot.align, bodyScale))
     const bodyPanel = legibilityPanelFor({
-      slot: 'body', contrast: resolvedColor.contrast, minimum: 4.5,
+      slot: 'body', contrast: resolvedColor.contrast, minimum: BODY_MIN_CONTRAST,
       box: bodyExtent,
       canvas: { width, height }, color: theme.background,
     })

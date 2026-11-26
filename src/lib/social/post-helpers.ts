@@ -496,30 +496,3 @@ export async function handlePostFailure(
     )
   }
 }
-
-/**
- * Run an async function over an array with bounded concurrency, preserving
- * input order in the result array. Useful for parallel image uploads.
- */
-export async function boundedParallel<T, R>(
-  items: T[],
-  fn: (item: T, index: number) => Promise<R>,
-  concurrency: number
-): Promise<R[]> {
-  const results: R[] = new Array(items.length)
-  let nextIndex = 0
-
-  const worker = async () => {
-    while (nextIndex < items.length) {
-      const i = nextIndex++
-      results[i] = await fn(items[i], i)
-    }
-  }
-
-  const workers = Array.from(
-    { length: Math.min(concurrency, items.length) },
-    () => worker()
-  )
-  await Promise.all(workers)
-  return results
-}

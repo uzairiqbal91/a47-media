@@ -243,8 +243,31 @@ export function adSoundLineIn(prompt: string): string | null {
 export const AD_PRODUCT_LABEL_RULE =
   'Keep the product label and packaging text exactly as in the reference image.'
 
+/**
+ * ENG-2360: what comes out of a soft product's pack spreads. Without it the video model kept a lip
+ * jelly a firm ball pressed on the lips. Said for a skincare or beauty brief, or a product named as soft.
+ */
+export const AD_SOFT_PRODUCT_RULE =
+  'What is squeezed, pumped or scooped out of the pack is soft: it spreads, smears and thins on contact with skin, lips or a surface, and never stays a firm ball or solid lump.'
+const SOFT_PRODUCT = /\b(balm|jelly|gel|gloss|cream|creme|serum|lotion|butter|ointment|moisturi[sz]er|salve|paste)\b/i
+
+export function isSoftProduct(brief: Pick<AdBrief, 'product' | 'category' | 'packaging'>): boolean {
+  if (brief.packaging === 'none') return false
+  return brief.category === 'skincare-beauty' || SOFT_PRODUCT.test(brief.product)
+}
+
 /** ENG-2283: the product rule for a product with no pack. Used instead of `AD_PRODUCT_LABEL_RULE`. */
 export const AD_PRODUCT_NO_PACK_RULE = 'Keep its exact shape, surface and colour as in the reference image.'
+
+/**
+ * ENG-2364: rules 5 and 6 of the video rules card Fish signed on 25 Nov, in every Reel prompt, so a brief
+ * no longer has to carry them. A product with no pack has no label to mirror, so it gets the shorter rule.
+ * The enhancer keeps them word for word.
+ */
+export const AD_REEL_LABEL_RULE = 'The product’s label and logo read the right way round, never mirrored.'
+export const AD_REEL_NO_PACK_MIRROR_RULE = 'The product is never mirrored.'
+export const AD_REEL_CONTINUITY_RULE =
+  'Nothing appears, vanishes or changes shape between shots: the same cap, the same count, the same hands.'
 
 /** The call to action when the brief has none. */
 export const AD_GOAL_CTA: Record<AdGoal, string> = {
@@ -267,6 +290,32 @@ export const AD_SHOTS_MAX = 40
  */
 export const SHOT_CLAIM = /\d|%|\$|£|€|\bstars?\b|\breview|\brated\b|\bratings?\b|\bclinically\b|\bproven\b|\bguarantee|#1|\bbest\b|\bpercent|\bdoctor|\bdermatologist/i
 
+/** ENG-2380: step numbering ("1.", "2)", "Step 3", "1/4") counts steps; it says nothing about the product. */
+const SHOT_STEP_NUMBER = /^\s*\d{1,2}[.)](?=\s|$)|\bstep\s+\d{1,2}\b|\b\d{1,2}\s*\/\s*\d{1,2}\b/gi
+const NUMBER = /\d+(?:[.,]\d+)?/g
+
+/**
+ * ENG-2380: the word in one shot field that states a fact not from the brief, or null. Shots get their
+ * own allow-list on top of `SHOT_CLAIM` (the recipe's list is unchanged): step numbering, and a number
+ * that the brief or the pasted product page text also states ("45°" when the brand's steps say 45 degrees).
+ */
+export function shotClaimWord(text: string, sourceNumbers: ReadonlySet<string>): string | null {
+  const rest = text
+    .replace(SHOT_STEP_NUMBER, ' ')
+    .replace(NUMBER, (number) => (sourceNumbers.has(number) ? ' ' : number))
+  const match = SHOT_CLAIM.exec(rest)
+  if (!match) return null
+  // The whole word around the match, so the error names "72", not "7".
+  const start = rest.slice(0, match.index).search(/\S*$/)
+  const end = match.index + rest.slice(match.index).search(/\s|$/)
+  return rest.slice(start, end).replace(/^[("'“‘]+|[.,;:!?)"'”’]+$/g, '') || match[0]
+}
+
+/** ENG-2380: every number the brief's own text states, for `shotClaimWord`. */
+export function sourceNumbers(texts: readonly (string | undefined)[]): Set<string> {
+  return new Set(texts.flatMap((text) => text?.match(NUMBER) ?? []))
+}
+
 /**
  * One measured shot of the competitor ad (ENG-1944). Times are the source ad's own; plan_ad fits
  * them to the plan's length. `action`, `camera` and `onScreen` take the same placeholders as a beat.
@@ -277,8 +326,13 @@ export type AdShot = {
   endSec: number
   action: string
   camera: string
-  /** The on-screen text cue. It becomes this shot's caption, burned in after the render. */
+  /**
+   * The on-screen text cue. It becomes this shot's caption, burned in after the render. ENG-2381: on a
+   * talking template it is also the shot's spoken line, unless `line` gives another one.
+   */
   onScreen?: string
+  /** ENG-2381: what is said over this shot, when it should differ from `onScreen`. Same placeholders. */
+  line?: string
   image?: 'person' | 'product'
 }
 
@@ -325,8 +379,16 @@ export type AdBrief = {
    * shot, and `labelText` is not used. Unset or `pack` keeps the pack lines.
    */
   packaging?: AdPackaging
-  /** The competitor ad's measured shots. Used for the timeline when they keep plan_ad's rules. Not used for a Reel. */
+  /**
+   * The competitor ad's measured shots. They are the timeline; a shot list that breaks plan_ad's rules is
+   * refused with the reason (ENG-2380), never swapped for the template's beats. Not used for a Reel.
+   */
   shots?: AdShot[]
+  /**
+   * ENG-2380: the brief's or product page's own words, pasted as given (the brand's steps, sizes, times).
+   * A number in a shot's text is allowed when this or another brief field states it.
+   */
+  sourceText?: string
   /**
    * ENG-2302: an automation's own shots, in order, a few words each. They replace the template's shots in
    * the timeline (ad and Reel), spread over its windows; the windows, captions and Reel directions stay.
@@ -523,9 +585,24 @@ function groundSentence(text: string, facts: SpeechFacts): string {
   return productLine
 }
 
+/**
+ * ENG-2381: a numbered line whose placeholder came back empty ("Three: {offer}." with no offer is
+ * "Three: ."). It is never said.
+ */
+const EMPTY_NUMBERED = /^(One|Two|Three):\s*[.!?]*$/i
+
+/** True when a spoken line is only a number with nothing after it. */
+function isEmptyNumberedLine(text: string): boolean {
+  return EMPTY_NUMBERED.test(text.trim())
+}
+
 function groundSpokenLine(line: string, facts: SpeechFacts): string {
   // A "?" inside "This one?" is not the end of the line when more words follow.
-  const parts = line.split(/(?<=[.!])\s+/).map((part) => groundSentence(part, facts)).filter(Boolean)
+  const parts = line
+    .split(/(?<=[.!])\s+/)
+    .filter((part) => !isEmptyNumberedLine(part))
+    .map((part) => groundSentence(part, facts))
+    .filter(Boolean)
   const unique: string[] = []
   for (const part of parts) {
     if (unique[unique.length - 1] !== part) unique.push(part)
@@ -567,15 +644,7 @@ function productMentions(text: string, product: string): number {
 }
 
 /** Clauses a longer line already used, so a later beat cannot say them again as their own sentence. */
-const SPENT_CLAUSES = [
-  'you use it once',
-  'hold it up beside your face',
-  'take a closer look',
-  'take a look',
-  'keep it in your hand',
-  'turn it toward the light',
-  'open it and show it',
-] as const
+const SPENT_CLAUSES = ['how you use it', 'take a closer look', 'take a look', 'up close'] as const
 
 function keysFor(line: string): string[] {
   const keys = spokenSentenceKeys(line)
@@ -609,8 +678,12 @@ function problemSentence(problem: string): string {
   return `The problem is ${body.charAt(0).toLowerCase()}${body.slice(1)}.`
 }
 
+/**
+ * ENG-2381: "you use it once" is gone. Viewers heard it as "single use", a claim no brand made.
+ * This wording says nothing about the product.
+ */
 function productUseSentence(product: string): string {
-  return `This is ${product}, and you use it once.`
+  return `This is ${product}, and here’s how you use it.`
 }
 
 function ctaLookSentence(cta: string): string {
@@ -618,15 +691,13 @@ function ctaLookSentence(cta: string): string {
   return `Take a closer look, then ${body.charAt(0).toLowerCase()}${body.slice(1)}.`
 }
 
-/** Show-and-use lines. They name no result, and they do not read the pack. */
-const SHOW_LINES = [
-  'Hold it up beside your face.',
-  'You use it once.',
-  'Take a closer look.',
-  'Keep it in your hand.',
-  'Turn it toward the light.',
-  'Open it and show it.',
-] as const
+/**
+ * Show-and-use lines. They name no result, and they do not read the pack. ENG-2381: they speak to the
+ * viewer. A stage direction ("Hold it up beside your face", "Turn it toward the light") describes an
+ * action, so it can be a shot's action, never a spoken line. "You use it once" is retired: it sounds
+ * like a single-use claim.
+ */
+const SHOW_LINES = ['Here’s how you use it.', 'Take a closer look.', 'See it up close.'] as const
 
 function briefBodies(facts: SpeechFacts): string[] {
   return [facts.hook, facts.problem, facts.offer, facts.claim, facts.cta]
@@ -690,18 +761,35 @@ function longerOptions(line: string, facts: SpeechFacts): string[] {
     const body = sentence(facts.problem).replace(/[.!?]+$/g, '')
     options.push(`One: the problem is ${body.charAt(0).toLowerCase()}${body.slice(1)}.`)
   }
-  if (spokenSentenceKey(line) === spokenSentenceKey(`This is ${facts.product}.`)) options.push(productUseSentence(facts.product))
-  if (line === 'Hold it up beside your face.') options.push('Hold it up beside your face and take a look.')
-  if (line === 'Hold it up beside your face and take a look.') options.push('Hold it up beside your face and take a look at it.')
-  if (line === 'You use it once.') {
-    options.push('You use it once, then take a closer look.')
-    options.push('You use it once, then turn it toward the light.')
+  if (spokenSentenceKey(line) === spokenSentenceKey(`This is ${facts.product}.`)) {
+    options.push(productUseSentence(facts.product))
+    options.push(`This is ${facts.product}, and you can see it up close.`)
   }
-  if (line === 'Take a closer look.') options.push('Take a closer look at it in your hand.')
-  if (line === 'Keep it in your hand.') options.push('Keep it in your hand and turn it toward the light.')
-  if (line === 'Turn it toward the light.') options.push('Turn it toward the light and open it.')
+  if (line === 'Here’s how you use it.') options.push('Here’s how you use it, start to finish.')
+  if (line === 'Take a closer look.') options.push('Take a closer look at it.')
+  if (line === 'See it up close.') options.push('See it up close, from every side.')
   if (facts.cta && spokenSentenceKey(line) === spokenSentenceKey(leadCapital(sentence(facts.cta)))) options.push(ctaLookSentence(facts.cta))
   return options
+}
+
+const NUMBER_WORDS = ['One', 'Two', 'Three'] as const
+const NUMBERED = /^(One|Two|Three):\s*/i
+
+/**
+ * ENG-2381: the numbered lines a plan keeps, counted again from "One:". A dropped or rewritten line
+ * ("Three: {offer}." with no offer, "One: it fixes…" with no problem) left "Two:" with no "One:".
+ * A single numbered line loses its number: "Two:" alone counts nothing.
+ */
+export function renumberSpokenLines<T extends { line?: string }>(beats: readonly T[]): T[] {
+  const numbered = beats.flatMap((beat, index) => (beat.line && NUMBERED.test(beat.line) ? [index] : []))
+  if (numbered.length === 0) return [...beats]
+  return beats.map((beat, index) => {
+    const at = numbered.indexOf(index)
+    if (at === -1 || !beat.line) return beat
+    const body = beat.line.replace(NUMBERED, '')
+    const line = numbered.length === 1 || at >= NUMBER_WORDS.length ? leadCapital(body) : `${NUMBER_WORDS[at]}: ${body}`
+    return { ...beat, line }
+  })
 }
 
 /**
@@ -764,6 +852,7 @@ export function paceSpeakingTimeline(
     }
     nextBeats[target] = { ...nextBeats[target], line: next }
   }
+  nextBeats = renumberSpokenLines(nextBeats)
 
   return {
     beats: nextBeats,
@@ -1099,6 +1188,7 @@ function castLines(template: AdTemplate, person: string, brief: AdBrief, animal?
       : 'Show the front of the pack, large in frame, with no extra writing.'
     lines.push(`@Image ${images.product} (${name}) supplies the product. ${AD_PRODUCT_LABEL_RULE} ${framing} Keep its exact packaging, colours and proportions.`)
   }
+  if (isSoftProduct(brief)) lines.push(AD_SOFT_PRODUCT_RULE)
   return lines
 }
 
@@ -1186,16 +1276,39 @@ function planImageAd(brief: AdBrief, template: AdTemplate, style: AdStyle, alias
 
 const tenths = (value: number) => Math.round(value * 10) / 10
 
+/**
+ * ENG-2381: what a custom shot says: its own `line` when it has one, else its caption. A `line` with a
+ * number, price, rating or proof word the brief did not give is not said; the caption is, with a note.
+ */
+function shotSpokenLine(
+  shot: AdShot & { n: number },
+  caption: string,
+  values: Record<string, string>,
+  problemGiven: boolean,
+  notes: string[],
+): string {
+  const own = shot.line?.trim() ? promptFill(shot.line, values, problemGiven) : ''
+  if (own) {
+    const typed = shot.line ?? ''
+    const typedOut = (['offer', 'claim'] as const).some((key) => values[key] && typed.replaceAll(`{${key}}`, ' ').toLowerCase().includes(values[key].toLowerCase()))
+    const briefWords = Object.values(values).filter(Boolean).map((word) => word.toLowerCase()).sort((a, b) => b.length - a.length)
+    const rest = briefWords.reduce((text, word) => text.split(word).join(' '), own.toLowerCase())
+    if (!typedOut && !SHOT_CLAIM.test(rest.replace(/\bstep \d+\b/g, ' '))) return own.replace(/^["']|["']$/g, '').trim()
+    notes.push(`Shot ${shot.n}’s line states a number, price, rating or proof word that is not from the brief, so its caption is said instead.`)
+  }
+  return caption
+}
+
 type FittedShot = AdShot & { n: number }
 
 /**
  * Fits the measured shots to the plan's length and checks plan_ad's rules on the result. Returns the
- * fitted shots, or why they cannot be used (then the template's beats are used instead).
+ * fitted shots, or why they cannot be used (then nothing is planned, ENG-2380).
  */
 function fitShots(
   shots: readonly AdShot[],
   durationSec: number,
-  shows: { product: (shot: AdShot) => boolean; result: (shot: AdShot) => boolean; caption: (shot: AdShot) => string; claim: (shot: AdShot) => boolean },
+  shows: { product: (shot: AdShot) => boolean; result: (shot: AdShot) => boolean; caption: (shot: AdShot) => string; claim: (shot: AdShot) => string | null },
 ): { ok: true; shots: FittedShot[] } | { ok: false; why: string } {
   if (shots.length === 0) return { ok: false, why: 'the shot list is empty' }
   if (shots.length > AD_SHOTS_MAX) return { ok: false, why: `${shots.length} shots is more than ${AD_SHOTS_MAX}` }
@@ -1221,9 +1334,11 @@ function fitShots(
   }
   if (!shows.caption(fitted[0])) return { ok: false, why: 'the first shot has no on-screen text, so the hook has no caption' }
   if (!shows.product(fitted[fitted.length - 1])) return { ok: false, why: 'the last shot does not show the product' }
-  const claim = fitted.find((shot) => shows.claim(shot))
-  if (claim) {
-    return { ok: false, why: `shot ${claim.n} states a number, price, rating or proof word that is not from the brief` }
+  for (const shot of fitted) {
+    const word = shows.claim(shot)
+    if (word) {
+      return { ok: false, why: `shot ${shot.n} says "${word}", a number, price, rating or proof word that is not from the brief or sourceText` }
+    }
   }
   return { ok: true, shots: fitted }
 }
@@ -1439,6 +1554,8 @@ function planReel(
     template.rule ?? '',
     adSoundLine(spoken, music.line),
     `${AD_PROMPT_NO_TEXT} No logos other than the product’s own. No floating product.`,
+    brief.packaging === 'none' ? AD_REEL_NO_PACK_MIRROR_RULE : AD_REEL_LABEL_RULE,
+    AD_REEL_CONTINUITY_RULE,
     spoken ? AD_PROMPT_SPOKEN_CLAIMS : AD_PROMPT_SILENT_CLAIMS,
   ].filter(Boolean).join(' ')
 
@@ -1487,7 +1604,7 @@ export function planAd(brief: AdBrief, options: { cleanCaption?: (text: string) 
   const draft = cleanCaption
     ? { ...result.plan, beats: result.plan.beats.map((beat) => (beat.onScreen ? { ...beat, onScreen: cleanCaption(beat.onScreen) } : beat)) }
     : result.plan
-  const { plan, planCheck } = checkAdPlan(draft, { offer: brief.offer, cleanCaption })
+  const { plan, planCheck } = checkAdPlan(draft, { offer: brief.offer, claim: brief.claim, cleanCaption })
   return {
     ok: true,
     plan: {
@@ -1621,30 +1738,37 @@ function draftAdPlan(brief: AdBrief): AdPlanResult {
   // (product, hook, offer, claim, cta, problem) are taken out before the claim check.
   const briefWords = Object.values(values).filter(Boolean).map((word) => word.toLowerCase()).sort((a, b) => b.length - a.length)
   const withoutBriefWords = (text: string) => briefWords.reduce((rest, word) => rest.split(word).join(' '), text.toLowerCase())
+  const briefNumbers = sourceNumbers([brief.product, brief.problem, brief.hook, brief.offer, brief.cta, brief.claim, brief.labelText, brief.sourceText])
   const planShots = (shots: readonly AdShot[]) =>
     fitShots(shots, durationSec, {
       product: (shot) => shot.image === 'product' || /\{product\}/.test(shot.action) || fill(shot.action, values).toLowerCase().includes(product.toLowerCase()),
       result: (shot) => /\bresult\b/i.test(shot.action),
       // Only asked of the first shot: the hook caption, as the beats below will show it.
       caption: (shot) => fill(briefCaption(shot.onScreen, 'hook', values, problemGiven), values),
-      // "Step 2" in a how-to counts steps; it says nothing about the product.
+      // Step numbering, and a number the brief or sourceText states, are allowed (ENG-2380).
       // The offer and the claim may arrive only through {offer} and {claim}. Typing them out is a claim.
       // Camera is part of the Seedance prompt, so it is checked too.
       claim: (shot) => {
-        const raw = `${shot.camera} ${shot.action} ${shot.onScreen ?? ''}`
-        const typedOut = (key: 'offer' | 'claim') => {
+        const fields = [shot.camera, shot.action, shot.onScreen ?? '']
+        for (const key of ['offer', 'claim'] as const) {
           const value = values[key]
-          if (!value) return false
-          return raw.replaceAll(`{${key}}`, ' ').toLowerCase().includes(value.toLowerCase())
+          const typed = value && fields.some((field) => field.replaceAll(`{${key}}`, ' ').toLowerCase().includes(value.toLowerCase()))
+          if (typed) return value
         }
-        if (typedOut('offer') || typedOut('claim')) return true
-        return SHOT_CLAIM.test(withoutBriefWords(fill(raw, values)).replace(/\bstep \d+\b/g, ' '))
+        for (const field of fields) {
+          const word = shotClaimWord(withoutBriefWords(fill(field, values)), briefNumbers)
+          if (word) return word
+        }
+        return null
       },
     })
   // ENG-2284: a narrowed cast swaps the shots it may not show, the template's and a competitor ad's alike.
   const allowed = castShotSwapper(narrowed, template.cast)
   const shotPlan = brief.shots ? planShots(brief.shots.map(allowed)) : null
-  if (shotPlan && !shotPlan.ok) notes.push(`Used ${template.name}’s own beats, not the ${brief.shots?.length ?? 0} shots: ${shotPlan.why}.`)
+  // ENG-2380: a refused shot list is an error, never the template's beats in its place.
+  if (shotPlan && !shotPlan.ok) {
+    return { ok: false, error: `The ${brief.shots?.length ?? 0} shots were not planned: ${shotPlan.why}. Fix that and call plan_ad again. Nothing was planned or quoted.` }
+  }
   if (shotPlan?.ok && pattern) notes.push(`The shots set the opening, so ${pattern.id} ${pattern.name} only sets the hook caption style.`)
   const templateBeats = shotPlan?.ok ? [] : timeBeats(withHookPattern(template, pattern), durationSec).map(allowed)
   for (const beat of templateBeats) {
@@ -1668,31 +1792,15 @@ function draftAdPlan(brief: AdBrief): AdPlanResult {
   }
   if (shotPlan?.ok) {
     const images = imageNumbers(template, brief)
-    // The template's spoken lines still carry the hook, the offer and the call to action. The hook
-    // is said over the first shot and the closing line over the last; the rest where their beat starts.
-    const said = new Map<number, string[]>()
-    if (spoken) {
-      const lineBeats = timeBeats(withHookPattern(template, pattern), durationSec)
-      const lastShot = shotPlan.shots[shotPlan.shots.length - 1]
-      lineBeats.forEach((beat, index) => {
-        const line = sentence(promptFill(beat.line, values, problemGiven).replace(/^["']|["']$/g, ''))
-        if (!line) return
-        const shot =
-          index === 0
-            ? shotPlan.shots[0]
-            : index === lineBeats.length - 1
-              ? lastShot
-              : (shotPlan.shots.find((candidate) => beat.startSec >= candidate.startSec && beat.startSec < candidate.endSec) ?? lastShot)
-        said.set(shot.n, [...(said.get(shot.n) ?? []), line])
-      })
-    }
     for (const shot of shotPlan.shots) {
       const last = shot.n === shotPlan.shots.length
-      const line = (said.get(shot.n) ?? []).join(' ')
       const job: AdBeat['job'] = shot.n === 1 ? 'hook' : last ? 'cta' : 'demo'
       // The same brief captions and prompt text as the template's beats: the claim captions the hook,
       // and a problem the brief did not give is left out.
       const onScreen = fill(briefCaption(shot.onScreen, job, values, problemGiven), values)
+      // ENG-2381: a shot says its own caption, or its own `line`, never the template's filler, so the
+      // speech matches the captions. A shot with neither is not spoken over.
+      const line = spoken ? shotSpokenLine(shot, onScreen, values, problemGiven, notes) : ''
       beats.push({
         startSec: shot.startSec,
         endSec: shot.endSec,
@@ -1719,7 +1827,8 @@ function draftAdPlan(brief: AdBrief): AdPlanResult {
 
   const speaks = templateSpeaksToCamera(template.id) && spoken
   const label = packLabelText(brief.labelText)
-  const paced = speaks
+  // ENG-2381: custom shots already say their own words. Pacing would swap them for template filler.
+  const paced = speaks && !shotPlan?.ok
     ? paceSpeakingTimeline(beats, timeline, durationSec, {
       product,
       hook: values.hook,
@@ -1728,7 +1837,7 @@ function draftAdPlan(brief: AdBrief): AdPlanResult {
       ...(values.claim ? { claim: values.claim } : {}),
       cta: values.cta,
       ...(label ? { label } : {}),
-    }, !shotPlan?.ok)
+    })
     : { beats, timeline }
   const plannedBeats = paced.beats
   // ENG-2302: the operator's shots replace the template's in each window; the times and lines stay.

@@ -9,13 +9,16 @@ import {
   highlightSlicesByLine,
   layoutSatoriSlideText,
   legibilityTreatmentsFor,
+  photoEdgeColor,
+  wholePhotoSourceFor,
   resolveArchetypeRenderTheme,
   underCopyGradientRegions,
   withoutBareEllipsis,
+  TEXT_BLOCK_GAP_PX,
   type ComposeSatoriSlideParams,
 } from './carousel-satori-compositor'
 import { blendCopyGradient, blendReferenceScrims, FULL_BLEED_COPY_CONTRAST } from './carousel-photo-full-bleed'
-import { fitPhotoToWindow } from './carousel-photo-window'
+import { fitPhotoToWindow, PHOTO_PASTE_MAX_UPSCALE } from './carousel-photo-window'
 import { registerUploadedHeadingFont } from './carousel-satori-fonts'
 import { FRAUNCES_SERIF_FACE } from '@/lib/content/carousel-font-registry'
 import { hasOverlayFont } from './overlay-text-layer'
@@ -648,6 +651,31 @@ describe('ENG-2208 — a painted deck\'s template slide: the paste\'s photo crop
     expect(Math.min(...(result.metrics.underCopyGradient as { scrims: Array<{ solidFrom: number }> }).scrims.map((scrim) => scrim.solidFrom))).toBe(regions[1].region.y0)
   })
 
+  it('ENG-2398 — on a tinted plain cover, the body moved clear of the headline keeps the drawn gradient under it', async () => {
+    const tight = (plainCover: boolean) => base({
+      slide: { headline: 'Island resort opens to visitors this week with eight hundred homes', body: 'Eight hundred residences are planned on the island.' },
+      headlineSlot: slot({ box: { x: 0.08, y: 0.6, width: 0.84, height: 0.08 }, verticalAlign: 'top', maxLines: 3, maxWords: 30 }),
+      bodySlot: slot({ box: { x: 0.08, y: 0.7, width: 0.84, height: 0.1 }, verticalAlign: 'top', maxLines: 3, maxWords: 30 }),
+      photoFit: { protect: [] }, underCopyGradient: { scrims },
+      ...(plainCover ? { plainCover: true as const } : {}),
+    })
+    const inks = (result: Awaited<ReturnType<typeof composeSatoriCarouselSlide>>) => {
+      const blocks = result.metrics.textBlocks ?? []
+      return { headline: blocks.find((block) => block.slot === 'headline')!, body: blocks.find((block) => block.slot === 'body')! }
+    }
+    const before = inks(await composeSatoriCarouselSlide(await tight(false)))
+    expect(before.body.top).toBeLessThan(before.headline.bottom)
+    const params = await tight(true)
+    const result = await composeSatoriCarouselSlide(params)
+    const after = inks(result)
+    expect(after.body.top - after.headline.bottom).toBe(TEXT_BLOCK_GAP_PX)
+    // The gradient was read against the moved body, so it is drawn, not refused as text_uncovered.
+    expect(result.metrics.underCopyGradient).toHaveProperty('scrims')
+    const bodyRegion = underCopyGradientRegions(params).at(-1)!.region
+    expect(bodyRegion.y0).toBeLessThanOrEqual(after.body.top)
+    expect(bodyRegion.y1).toBeGreaterThanOrEqual(after.body.bottom)
+  })
+
   it('review — a second block moved off its box (clear of the headline) lies in no region read: the fade and the scrim, as before', async () => {
     const secondarySlot = slot({ presence: 'optional', box: { x: 0.08, y: 0.7, width: 0.84, height: 0.05 }, maxLines: 2, maxWords: 20, minWords: 1 })
     const params = await base({ slide: { headline: 'Island resort opens to visitors this week', secondaryBody: 'Opens: 1 December' }, bodySlot: slot({ presence: 'forbidden' }), secondaryBodySlot: secondarySlot, photoFit: { protect: [] }, underCopyGradient: { scrims } })
@@ -699,6 +727,137 @@ describe('ENG-2208 — a painted deck\'s template slide: the paste\'s photo crop
     expect(await redAt(kept.background, 395)).toBe(true)
     expect(kept.metrics.photoFit).toMatchObject({ protected: 1, edits: ['text_safe_crop'] })
     expect(centred.metrics.photoFit).toBeUndefined()
+  })
+})
+
+describe('ENG-2392 — the brand\'s own product photo on the plain cover: whole, on its own colour', () => {
+  const fade = { type: 'linear_fade', box: { x: 0, y: 0.45, width: 1, height: 0.55 }, color: '#000000', opacity: 0.86, direction: 'top_to_bottom', startPercent: 0, endPercent: 50, confidence: 1, source: 'pixel_measurement' }
+  // A square studio photo: a light grey backdrop, a dark shoe reaching both side edges.
+  const shoe = async (side = 800) => {
+    const raw = Buffer.alloc(side * side * 3)
+    for (let y = 0; y < side; y++) for (let x = 0; x < side; x++) {
+      const inShoe = y >= side * 0.4 && y < side * 0.7 && x >= side * 0.02 && x < side * 0.98
+      raw.set(inShoe ? [20, 20, 24] : [236, 234, 230], (y * side + x) * 3)
+    }
+    return sharp(raw, { raw: { width: side, height: side, channels: 3 } }).png().toBuffer()
+  }
+  const params = async (extra: Partial<ComposeSatoriSlideParams> = {}): Promise<ComposeSatoriSlideParams> => ({
+    slide: { headline: 'Take the original Tree Runner on a city walk', body: 'A light shoe for every day.' },
+    archetype, headlineSlot: slot({ box: { x: 0.08, y: 0.7, width: 0.84, height: 0.14 } }), bodySlot: slot({ box: { x: 0.08, y: 0.86, width: 0.84, height: 0.08 } }),
+    theme, width: W, height: H,
+    referenceLayout: { mediaBox: { x: 0, y: 0, width: 1, height: 1 }, overlayTreatments: [fade] } as unknown as CarouselReferenceLayout,
+    background: await shoe(),
+    photoFit: { protect: [], whole: true },
+    ...extra,
+  })
+  const pixels = async (png: Buffer) => sharp(png).removeAlpha().raw().toBuffer()
+  const at = (raw: Buffer, x: number, y: number) => Array.from(raw.subarray((y * W + x) * 3, (y * W + x) * 3 + 3))
+
+  it('the fill is the photo\'s own background colour, read off its edges', () => {
+    const raw = Buffer.alloc(10 * 10 * 3)
+    for (let i = 0; i < 100; i++) raw.set(i % 10 === 0 || i % 10 === 9 || i < 10 || i >= 90 ? [240, 238, 232] : [10, 10, 10], i * 3)
+    expect(photoEdgeColor(raw, 10, 10)).toEqual([240, 238, 232])
+  })
+
+  it('a square product photo comes out whole above the words, the rest its own grey, with no fade under the words', async () => {
+    const input = await params()
+    const result = await composeSatoriCarouselSlide(input)
+    expect(result.metrics.photoFit?.edits).toEqual(['whole_photo_on_eceae6'])
+    const clean = await pixels(result.background)
+    const words = Math.min(...underCopyGradientRegions(input).map(({ region }) => region.y0))
+    // Both ends of the shoe are on the slide, in the free space above the words.
+    let top = H, bottom = 0
+    for (let y = 0; y < H; y++) if (at(clean, W / 2, y)[0] < 80) { top = Math.min(top, y); bottom = Math.max(bottom, y) }
+    expect(bottom).toBeLessThan(words)
+    const row = Math.round((top + bottom) / 2)
+    const dark = Array.from({ length: W }, (_, x) => x).filter((x) => at(clean, x, row)[0] < 80)
+    // The grey on both sides of it, and the shoe as long against its height as in the photo (0.96 to 0.3): nothing cut.
+    expect(at(clean, 0, row)[0]).toBeGreaterThan(200)
+    expect(at(clean, W - 1, row)[0]).toBeGreaterThan(200)
+    expect((dark.at(-1)! - dark[0] + 1) / (bottom - top + 1)).toBeCloseTo(0.96 / 0.3, 1)
+    // Under the words: the photo's grey, no fade.
+    expect(at(clean, 10, H - 4)).toEqual([236, 234, 230])
+    // The words read on it: dark type on the light grey.
+    expect(result.metrics.colorsUsed.headlineContrast ?? 0).toBeGreaterThanOrEqual(4.5)
+  })
+
+  it('reads only the photo\'s edge pixels for its colour, and works it out once per photo', async () => {
+    const width = 100, height = 80
+    let reads = 0
+    const raw = new Proxy(new Uint8Array(width * height * 3).fill(200), {
+      get(target, key) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) reads += 1
+        return Reflect.get(target, key)
+      },
+    })
+    expect(photoEdgeColor(raw, width, height)).toEqual([200, 200, 200])
+    // Two pixels deep on every side, three channels each: never the inside.
+    const edgePixels = width * height - (width - 4) * (height - 4)
+    expect(reads).toBe(edgePixels * 3)
+
+    const photo = await shoe(400)
+    const first = wholePhotoSourceFor(photo, theme.background)
+    expect(wholePhotoSourceFor(photo, theme.background)).toBe(first)
+    // Laying the slide out again (each size the copy fit tries) reuses it.
+    await composeSatoriCarouselSlide(await params({ background: photo }))
+    await layoutSatoriSlideText(await params({ background: photo }))
+    expect(wholePhotoSourceFor(photo, theme.background)).toBe(first)
+    expect((await first).edge).toEqual([236, 234, 230])
+  })
+
+  it('a small photo is enlarged no more than a pasted photo is, and stands centred on its colour', async () => {
+    // 40 px: light backdrop, a dark 32 px square in the middle.
+    const raw = Buffer.alloc(40 * 40 * 3)
+    for (let y = 0; y < 40; y++) for (let x = 0; x < 40; x++) raw.set(x >= 4 && x < 36 && y >= 4 && y < 36 ? [20, 20, 24] : [236, 234, 230], (y * 40 + x) * 3)
+    const small = await sharp(raw, { raw: { width: 40, height: 40, channels: 3 } }).png().toBuffer()
+    const result = await composeSatoriCarouselSlide(await params({ background: small }))
+    expect(result.metrics.photoFit?.scale).toBe(PHOTO_PASTE_MAX_UPSCALE.window)
+    const clean = await pixels(result.background)
+    let row = -1
+    for (let y = 0; y < H && row < 0; y++) if (at(clean, W / 2, y)[0] < 80) row = y + 4
+    const dark = Array.from({ length: W }, (_, x) => x).filter((x) => at(clean, x, row)[0] < 80)
+    expect(dark.length).toBeGreaterThanOrEqual(32 * PHOTO_PASTE_MAX_UPSCALE.window - 2)
+    expect(dark.length).toBeLessThanOrEqual(32 * PHOTO_PASTE_MAX_UPSCALE.window + 2)
+    expect(Math.abs((dark[0] + dark.at(-1)!) / 2 - (W - 1) / 2)).toBeLessThanOrEqual(1)
+  })
+
+  it('on a mid-grey fill the headline and the body are one colour, and both read', async () => {
+    const side = 400
+    const raw = Buffer.alloc(side * side * 3)
+    for (let y = 0; y < side; y++) for (let x = 0; x < side; x++) raw.set(y >= 160 && y < 280 && x >= 40 && x < 360 ? [20, 20, 24] : [128, 128, 128], (y * side + x) * 3)
+    const grey = await sharp(raw, { raw: { width: side, height: side, channels: 3 } }).png().toBuffer()
+    const result = await composeSatoriCarouselSlide(await params({ background: grey }))
+    expect(result.metrics.photoFit?.edits).toEqual(['whole_photo_on_808080'])
+    expect(result.metrics.colorsUsed.headlineBase).toBe(result.metrics.colorsUsed.bodyBase)
+    expect(result.metrics.colorsUsed.headlineContrast ?? 0).toBeGreaterThanOrEqual(4.5)
+    expect(result.metrics.colorsUsed.bodyContrast ?? 0).toBeGreaterThanOrEqual(4.5)
+  })
+
+  it('with no words over the picture area, the photo has the whole area, no gap cut from it', async () => {
+    const media = { x: 0, y: 0, width: 1, height: 0.6 }
+    const input = await params({ referenceLayout: { mediaBox: media, overlayTreatments: [] } as unknown as CarouselReferenceLayout })
+    const result = await composeSatoriCarouselSlide(input)
+    expect(result.metrics.photoFit?.edits[0]).toMatch(/^whole_photo_on_/)
+    expect(result.metrics.photoFit?.scale).toBe(Math.round((Math.round(0.6 * H) / 800) * 100) / 100)
+  })
+
+  it('with too little free space beside the words it is cropped as before, with its fade', async () => {
+    const input = await params({ headlineSlot: slot({ box: { x: 0.08, y: 0.3, width: 0.84, height: 0.14 } }), bodySlot: slot({ box: { x: 0.08, y: 0.86, width: 0.84, height: 0.08 } }) })
+    const result = await composeSatoriCarouselSlide(input)
+    const cropped = await composeSatoriCarouselSlide({ ...input, photoFit: { protect: [] } })
+    expect(Buffer.compare(result.background, cropped.background)).toBe(0)
+    expect(result.metrics.photoFit?.edits.some((edit) => edit.startsWith('whole_photo'))).toBe(false)
+  })
+
+  it('any other photo is cropped exactly as before', async () => {
+    const input = await params({ photoFit: { protect: [] } })
+    const result = await composeSatoriCarouselSlide(input)
+    const clean = await pixels(result.background)
+    // The square photo fills the 4:5 slide: its sides are cut, so the shoe runs off both edges.
+    let row = -1
+    for (let y = 0; y < H && row < 0; y++) if (at(clean, W / 2, y)[0] < 80) row = y + 10
+    expect(at(clean, 1, row)[0]).toBeLessThan(80)
+    expect(result.metrics.photoFit?.edits.some((edit) => edit.startsWith('whole_photo'))).toBe(false)
   })
 })
 

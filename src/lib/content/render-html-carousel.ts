@@ -176,6 +176,7 @@ import {
 import {
   carouselSubjectCandidatePhrases,
   deriveCarouselSubjectRequirements,
+  NAMED_PERSON_PORTRAIT,
   withPictureNotePeople,
   identityNames,
   pictureNotePhrases,
@@ -199,6 +200,8 @@ import {
 import { MAX_CITED_SET_SIZE } from '@/lib/content/source-budget'
 import {
   assignWithPhotoDesk,
+  slidesWithTheirOwnPhoto,
+  withPortraitsNobodyElseCanUse,
   mergeSameScene,
   PHOTO_DESK_SCENE_CHECK_TIMEOUT_MS,
   separateRepeatedScenes,
@@ -1335,7 +1338,8 @@ export function relaxGateForPhotoPolicy(params: {
   sameAs?: Map<string, string>
 }): CarouselImageAssignment[] {
   const candidateById = new Map(params.candidates.map((candidate) => [candidate.id, candidate]))
-  return assignCarouselImages(params.slides, params.candidates, eligibleScoresForPhotoPolicy(params), PHOTO_POLICY_MIN_SCORE, params.sameAs)
+  const groupOf = (candidateId: string) => params.sameAs?.get(candidateId) ?? candidateId
+  return assignCarouselImages(params.slides, params.candidates, withPortraitsNobodyElseCanUse(eligibleScoresForPhotoPolicy(params), groupOf), PHOTO_POLICY_MIN_SCORE, params.sameAs)
     .map((assignment) => ({ ...assignment, candidate: candidateById.get(assignment.candidateId) ?? assignment.candidate }))
 }
 
@@ -2202,7 +2206,7 @@ async function resolveOperatorAsset(
       credit: assignment.candidate.sourceName,
       candidateId: assignment.candidate.id,
       matchScore: assignment.totalScore > 0 ? assignment.totalScore : undefined,
-      reasonCodes: kept ? Array.from(new Set([...(assignment.reasonCodes ?? []), 'web_photo_placed', 'kept_for_new_words'])) : assignment.reasonCodes,
+      reasonCodes: kept ? Array.from(new Set([...(assignment.reasonCodes ?? []), 'web_photo_placed', 'kept_for_new_words', ...(assignment.candidate.keptPortrait ? [NAMED_PERSON_PORTRAIT] : [])])) : assignment.reasonCodes,
       rationale: assignment.rationale,
       matcherModel,
       ...(desk?.record ? { photoDesk: desk.record } : {}),
@@ -2566,7 +2570,7 @@ export async function loadHtmlCarouselContext(
     ? (await Promise.all([...photoRequests].map(async ([position, request]) => {
         // ENG-1500 — the slide's own earlier photo, for its new words: placed again as it was.
         if (request.kind === 'keep_photo') {
-          return [{ position, row: { imageUrl: request.imageUrl, sourceUrl: request.sourceUrl, sourceName: request.credit ?? 'Photo', kept: true as const } }]
+          return [{ position, row: { imageUrl: request.imageUrl, sourceUrl: request.sourceUrl, sourceName: request.credit ?? 'Photo', kept: true as const, ...(request.portrait ? { keptPortrait: true as const } : {}) } }]
         }
         if (request.kind !== 'operator_photo') return []
         const [row] = await signOperatorPhotos(sanitizeAdHocReferencePaths([request.ref], workspaceId), serviceClient)
@@ -3266,13 +3270,14 @@ export async function loadHtmlCarouselContext(
     // they nor a copy of them (same address, same page unmeasured, or dHash) is placed again.
     const taken = takenPhotoCandidates(params.candidates, params.measurements, params.operatorAssignments)
     const free = (candidateId: string) => !candidateId.startsWith(OPERATOR_PHOTO_ID_PREFIX) && !taken.has(candidateId)
-    const eligible = eligibleScoresForPhotoPolicy({
+    const groups = photoGroupsOf(params.candidates, params.measurements)
+    const eligible = withPortraitsNobodyElseCanUse(eligibleScoresForPhotoPolicy({
       match: params.match,
       slides: matchSlides,
       candidates: params.candidates,
       requirements: subjectRequirements,
       policy: photoPolicy,
-    })
+    }), (candidateId) => groups.get(candidateId) ?? candidateId)
     const deskAssignment = assignWithPhotoDesk({
       slides: matchSlides.filter((slide) => deskPositions.has(slide.position) && !operatorTaken.has(slide.position)),
       candidates: params.candidates.filter((candidate) => free(candidate.id)),
@@ -3303,6 +3308,7 @@ export async function loadHtmlCarouselContext(
   /**
    * The picture slides a pool covers under the desk's own checks: the operator's photos, the desk's
    * assignments and the other picture slides' (one rule for before and after the search, ENG-1358).
+   * ENG-2385 — a portrait standing in for an event's photo covers nothing: every round still looks for the event's own.
    */
   const slidesCoveredBy = (pool: { match: CarouselImageMatchResult; candidates: CarouselImageCandidate[]; measured: Map<string, { measurement: CandidatePhotoMeasurement }> }) => {
     const operatorPlaced = operatorPhotoAssignments({ match: pool.match, slides: matchSlides, candidates: pool.candidates.filter(notKept), pinned: pinnedOperatorPhotos })
@@ -3314,8 +3320,7 @@ export async function loadHtmlCarouselContext(
     })
     return new Set([
       ...operatorPlaced.map((assignment) => assignment.slidePosition),
-      ...(planned.deskAssignment?.assignments ?? []).map((assignment) => assignment.slidePosition),
-      ...planned.otherAssignments.map((assignment) => assignment.slidePosition),
+      ...slidesWithTheirOwnPhoto([...(planned.deskAssignment?.assignments ?? []), ...planned.otherAssignments]),
     ])
   }
   // ENG-1141 — the photo matcher's calls are spent on this run.
@@ -3327,6 +3332,7 @@ export async function loadHtmlCarouselContext(
         slides: matchSlides,
         verifiedCandidates,
         requirements: subjectRequirements,
+        portraits: true,
         ...(text(news.date) ? { eventDate: text(news.date).slice(0, 10) } : {}),
         sourceOutlets: Array.from(new Set(
           verifiedSources.map((source) => source.source_name).filter((name): name is string => Boolean(name)),
@@ -3365,9 +3371,9 @@ export async function loadHtmlCarouselContext(
         },
       })
     : undefined
-  const initialMatch = photoDesk?.initialMatch ?? await matchCarouselImages(matchSlides, verifiedCandidates, subjectRequirements, { attribution: matcherAttribution })
+  const initialMatch = photoDesk?.initialMatch ?? await matchCarouselImages(matchSlides, verifiedCandidates, subjectRequirements, { portraits: true, attribution: matcherAttribution })
   const initiallyCoveredSlides = initialMatch.status === 'matched'
-    ? initialMatch.assignments.length
+    ? slidesWithTheirOwnPhoto(initialMatch.assignments).length
     : 0
   const initialShortfall = Math.max(0, pictureSlideDrafts.length - initiallyCoveredSlides)
   const visualSearch = photoDesk?.visualSearch ?? await discoverPerplexityVisualSources({
@@ -3423,6 +3429,7 @@ export async function loadHtmlCarouselContext(
         previousCandidates: verifiedCandidates,
         newCandidates: realImageCandidates.filter((candidate) => !verifiedCandidateIds.has(candidate.id)),
         requirements: subjectRequirements,
+        portraits: true,
         attribution: matcherAttribution,
       })
     : initialMatch
@@ -3578,13 +3585,13 @@ export async function loadHtmlCarouselContext(
       const panels = deskWindows.get(position)?.spotCount ?? 0
       if (panels > 1) extraPanelTrace.set(position, { want: 0, chosen: [], skipped: [], panels, main_asset: realAssetsByPosition.get(position)?.asset.assetType ?? 'none' })
     }
-    const extraEligible = eligibleScoresForPhotoPolicy({
+    const extraEligible = withPortraitsNobodyElseCanUse(eligibleScoresForPhotoPolicy({
       match: imageMatch,
       slides: matchSlides,
       candidates: realImageCandidates,
       requirements: subjectRequirements,
       policy: photoPolicy,
-    })
+    }), (candidateId) => photoGroups.get(candidateId) ?? candidateId)
     const extraPicks = pickExtraPanelPhotos({
       assignments: assignments.filter((assignment) => realAssetsByPosition.has(assignment.slidePosition)),
       extraCount: (position) => (deskPositions.has(position) && realAssetsByPosition.get(position)?.asset.assetType === 'real_photo'
@@ -3652,6 +3659,9 @@ export async function loadHtmlCarouselContext(
                     image_url: extra.photo.imageUrl,
                     source_url: extra.photo.sourceUrl,
                     ...(extra.outlet ? { outlet: extra.outlet } : {}),
+                    // ENG-2385 — a portrait in a further panel is recorded as one too.
+                    ...(extraEligible.some((score) => score.slidePosition === position && score.candidateId === extra.photo.candidateId
+                      && score.reasonCodes.includes(NAMED_PERSON_PORTRAIT)) ? { named_person_portrait: true as const } : {}),
                   })),
                 },
               }
@@ -4884,9 +4894,10 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
   })
   let background: Buffer | undefined = params.picture
   const bgUrl = slide.resolvedImageUrl
+  const inlineUrl = bgUrl?.startsWith('data:') ? Buffer.from(bgUrl.slice(bgUrl.indexOf(',') + 1), 'base64') : undefined
   if (bgUrl && !background) {
-    if (bgUrl.startsWith('data:')) {
-      background = Buffer.from(bgUrl.slice(bgUrl.indexOf(',') + 1), 'base64')
+    if (inlineUrl) {
+      background = inlineUrl
     } else {
       // ENG-588 — a kept or replayed picture can be one of our own `A47` / `hero-images` objects.
       const downloaded = await downloadStoredImageAsBase64(bgUrl).catch(() => null)
@@ -4894,6 +4905,10 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
     }
   }
 
+  // ENG-2392 (Andre, 26 Nov: "whole photo, plain colour") — the cover drawn with the brand's own saved product photo: shown
+  // whole, never its sides cut. Any other photo (news, people, places, a rescue) is cropped as before.
+  const wholeProductPhoto = slide.position === 1 && slide.asset?.reasonCode === 'brand_product_photo' && Boolean(slide.asset.brandProduct)
+    && Boolean(background) && (!params.picture || Boolean(inlineUrl?.equals(params.picture)))
   const referenceLayout = resolveCarouselReferenceEntry(styleProfile, slide)?.layout
   // ENG-1132 — a slide drawn with NO picture on a style whose layout keeps room for one (a refused or
   // fake-photo paint) used that layout's small text boxes around an empty picture area: 7 Oct, a taxi
@@ -5014,10 +5029,13 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
       logo,
       referenceLayout: tinted ?? referenceLayout,
       safeArea: slots.safeArea,
-      // ENG-2208 — the photo cropped as the painted slides' pastes crop it.
-      ...(background ? { photoFit: { protect: pictureProtect ?? [] } } : {}),
+      // ENG-2208 — the photo cropped as the painted slides' pastes crop it. ENG-2392 — the brand's own product photo on the
+      // cover is shown whole instead.
+      ...(background ? { photoFit: { protect: pictureProtect ?? [], ...(wholeProductPhoto ? { whole: true as const } : {}) } } : {}),
       ...(tintScrims ? { underCopyGradient: { scrims: tintScrims } } : {}),
       ...(params.strictLegibility ? { strictLegibility: true } : {}),
+      // ENG-2398 — this is the plain cover: its headline over a photo is treated like its body.
+      ...(slide.position === 1 ? { plainCover: true as const } : {}),
     }
     // The clean background is painted with exactly these treatments (`composeCleanBackground`).
     return { composeParams: built, drawnSlots: slots, keptTypeFloor: floor, textBackdropPainted: legibilityTreatmentsFor(built).length > 0 }

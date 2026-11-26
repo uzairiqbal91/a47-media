@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs'
 import { createClient } from '@supabase/supabase-js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { downloadTokenData, LINKEDIN_CONNECTION_EXPIRED, LINKEDIN_CONNECTION_INCOMPLETE } from '../oauth-tokens-storage'
+import { downloadTokenData } from '../oauth-tokens-storage'
 import { POSTFORME_NOT_SET_UP_MESSAGE } from '../postforme-client'
 import { handlePostFailure, matchesAuthPattern, POST_VALIDATION_MESSAGE, sanitizeErrorForUser, type SocialPlatform } from '../post-helpers'
 
@@ -64,7 +64,7 @@ function seen(writes: Writes) {
 }
 const signedOut = (writes: Writes) => writes.filter((w) => w.path.endsWith('/social_connections')).length
 
-const notConnected = (label: string) => `${label} is not connected for this way of posting. If the piece has a Publish button, use that instead.`
+const notConnected = (label: string) => `${label} is not connected for this way of posting.`
 const tryAgain = (label: string) => `Your ${label} connection could not be read just now. Try again.`
 const GENERIC = 'An unexpected error occurred. Please try again.'
 
@@ -147,12 +147,11 @@ describe('a broken token file', () => {
     }
   })
 
-  it('JSON that is not a token file is handed to the route, as before, and the route says the connection is incomplete', async () => {
+  it('JSON that is not a token file is handed back to the caller, as before', async () => {
     for (const file of ['"SECRET"', '["SECRET"]', '7']) {
       const { service } = client(200, file)
       expect(await downloadTokenData(service as never, 'user-1', 'linkedin')).toEqual(JSON.parse(file))
     }
-    expect(matchesAuthPattern('linkedin', LINKEDIN_CONNECTION_INCOMPLETE)).toBe(true)
   })
 
   it('a good file is returned', async () => {
@@ -235,23 +234,10 @@ describe('other failures', () => {
       expect(seen(writes).row).toBe(shown)
     },
   )
-
-  it('an expired or incomplete LinkedIn file says so, names no page that is not there, and signs the row out as before', async () => {
-    for (const text of [LINKEDIN_CONNECTION_EXPIRED, LINKEDIN_CONNECTION_INCOMPLETE]) {
-      const { service, writes } = client(200)
-      await fail(service, 'linkedin', new Error(text))
-      expect(seen(writes).row).toBe(text)
-      expect(text).not.toMatch(/Settings|reconnect/i)
-      expect(signedOut(writes)).toBe(1)
-    }
-  })
 })
 
 it('no posting sentence sends a person to Settings', () => {
   for (const file of [
-    'src/app/api/linkedin/post-text/route.ts',
-    'src/app/api/linkedin/post-image/route.ts',
-    'src/app/api/linkedin/post-multi-image/route.ts',
     'src/lib/social/publish-headless.ts',
     'src/lib/social/oauth-tokens-storage.ts',
     'src/components/library/PlatformButton.tsx',

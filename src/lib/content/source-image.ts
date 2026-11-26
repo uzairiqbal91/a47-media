@@ -315,6 +315,8 @@ export interface ResolvedSourceImage {
   pageText?: string
   /** ENG-1500 — a web photo the slide already showed, kept for its new words: credited as the web photo it is. */
   kept?: true
+  /** ENG-2385 — and it is a portrait on an event slide (`named_person_portrait`): still held for a person's check. */
+  keptPortrait?: true
 }
 
 /**

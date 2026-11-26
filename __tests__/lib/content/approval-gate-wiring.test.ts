@@ -89,17 +89,13 @@ import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { assertPublishAllowed } from '@/lib/compliance/publish-guard'
 
 import { POST as socialPost } from '@/app/api/social/post/route'
-import { POST as liText } from '@/app/api/linkedin/post-text/route'
-import { POST as liImage } from '@/app/api/linkedin/post-image/route'
-import { POST as liMulti } from '@/app/api/linkedin/post-multi-image/route'
-import { POST as xPost } from '@/app/api/x/post/route'
 import { POST as wpPublish } from '@/app/api/social/wordpress/publish/route'
 
 /**
  * An explicitly REJECTED client-workspace piece. Deliberately `creative` /
  * non-research so the ENG-90 source gate passes and the approval gate is the
  * thing under test. A single image makes it format-eligible for the
- * Post for Me route and satisfies the LinkedIn image routes.
+ * Post for Me route.
  */
 /** Every route the behavioral cases below actually drive. */
 // ENG-536 — `/api/social/post` is still driven behaviourally below, but the file that submits to
@@ -110,10 +106,6 @@ import { POST as wpPublish } from '@/app/api/social/wordpress/publish/route'
 // carries the approval gate rather than dropping it.
 const COVERED_ROUTES = [
   'src/lib/social/publish-headless.ts',
-  'linkedin/post-text/route.ts',
-  'linkedin/post-image/route.ts',
-  'linkedin/post-multi-image/route.ts',
-  'x/post/route.ts',
   'social/wordpress/publish/route.ts',
 ]
 
@@ -180,27 +172,6 @@ describe('every live publishing surface refuses an unapproved client piece', () 
     expect(tryClaimPostUpload).not.toHaveBeenCalled()
     expect(createPost).not.toHaveBeenCalled()
   })
-
-  const LEGACY = [
-    { name: 'POST /api/linkedin/post-text', handler: liText, url: 'http://localhost/api/linkedin/post-text' },
-    { name: 'POST /api/linkedin/post-image', handler: liImage, url: 'http://localhost/api/linkedin/post-image' },
-    { name: 'POST /api/linkedin/post-multi-image', handler: liMulti, url: 'http://localhost/api/linkedin/post-multi-image' },
-    { name: 'POST /api/x/post', handler: xPost, url: 'http://localhost/api/x/post' },
-  ]
-
-  for (const route of LEGACY) {
-    it(route.name, async () => {
-      const res = await route.handler(
-        jsonReq(route.url, { content_output_id: 'co', text: 'Body.', tweet_text: 'Body.' }),
-      )
-
-      expect(res.status).toBe(400)
-      await expect(res.json()).resolves.toMatchObject({
-        error: expect.stringMatching(/must be approved/),
-      })
-      expect(tryClaimPostUpload).not.toHaveBeenCalled()
-    })
-  }
 
   it('POST /api/social/wordpress/publish (publishes to the CLIENT own live site)', async () => {
     const svc = service(REJECTED_CLIENT_PIECE)

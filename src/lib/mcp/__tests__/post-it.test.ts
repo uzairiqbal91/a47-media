@@ -13,6 +13,7 @@ import { HEADLESS_FORBIDDEN_TOOLS } from '@/lib/agent/tool-registry'
 import { registerPostItTools, type PostItToolServer } from '@/lib/mcp/post-it-register'
 import {
   POST_IT_PERSON_LIKENESS_LINE,
+  POST_IT_PERSON_PORTRAIT_LINE,
   runPostItTool,
   type ApprovalRecord,
   type CaptionSave,
@@ -493,6 +494,14 @@ describe('post_it rules', () => {
     const plain = harness()
     const plainPreview = await plain.call('post_it', { post_id: POST })
     expect(plainPreview.content[0]?.text).not.toContain(POST_IT_PERSON_LIKENESS_LINE)
+    expect(plainPreview.content[0]?.text).not.toContain(POST_IT_PERSON_PORTRAIT_LINE)
+  })
+
+  it('ENG-2385 — names a portrait on an event slide on the preview, before anyone says yes', async () => {
+    const box = harness()
+    box.setPosts([makePost({ personPortrait: true })])
+    const preview = await box.call('post_it', { post_id: POST })
+    expect(preview.content[0]?.text).toContain(POST_IT_PERSON_PORTRAIT_LINE)
   })
 
   it('does not post without an approval id', async () => {

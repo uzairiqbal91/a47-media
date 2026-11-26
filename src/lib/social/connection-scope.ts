@@ -5,11 +5,11 @@
  *
  * The table's UNIQUE constraint was changed by a hand-applied migration — from
  * `(publisher_id, platform)` to `(publisher_id, client_workspace_id, platform)`. The old
- * constraint was DROPPED. But three separate routes still upsert against it by name:
+ * constraint was DROPPED. But three separate routes still upserted against it by name:
  *
  *   - `POST /api/social/callback`      (Post for Me)
- *   - `POST /api/linkedin/access-token`
- *   - `POST /api/x/access-token`
+ *   - `POST /api/linkedin/access-token` (removed in ENG-2391)
+ *   - `POST /api/x/access-token`        (removed in ENG-2391)
  *
  * Postgres answers an `ON CONFLICT` naming a constraint that does not exist with:
  *

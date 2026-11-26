@@ -120,7 +120,7 @@ describe('caption accuracy question', () => {
 
   it('pins the new prompt fingerprint', () => {
     // Staging's question (ENG-2263 visual rule included), once product match is taken out (ENG-2260).
-    expect(fingerprint(adQuestionV8())).toBe('6b2a68901f8a')
+    expect(fingerprint(adQuestionV8())).toBe('55208651f003')
   })
 
   it('leaves the other ad questions word for word as they were in version 6', () => {

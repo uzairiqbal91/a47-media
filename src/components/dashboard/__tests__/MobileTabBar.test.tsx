@@ -260,7 +260,7 @@ describe('MobileTabBar', () => {
   })
 
   it('does not render on an OAuth callback route (KTD9)', () => {
-    mockPathname = '/dashboard/settings/linkedin-callback'
+    mockPathname = '/dashboard/settings/youtube-callback'
     render(<MobileTabBar />)
     expect(screen.queryByRole('navigation', { name: 'Primary' })).not.toBeInTheDocument()
   })

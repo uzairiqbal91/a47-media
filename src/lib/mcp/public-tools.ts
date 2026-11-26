@@ -37,6 +37,8 @@ export const MCP_SOUND_PRICE_LINE = `Uses ${formatUsageDollars(MCP_SOUND_CENTS)}
  */
 export const MCP_DESK_TOOLS = [
   { name: 'watch_video', spends: true },
+  // ENG-2358 — registered only when FIND_VIDEO_STILLS_ENABLED is on.
+  { name: 'find_video_stills', spends: true },
   { name: 'read_social_account', spends: true },
   { name: 'read_social_post', spends: false },
   { name: 'scan_trending', spends: true },

@@ -95,7 +95,7 @@ describe('enhancedPromptLosses', () => {
     expect(enhancedPromptLosses(plan.prompt, plan.prompt.replace('exactly 15 seconds', 'about 15 seconds')).join()).toContain('"exactly 15 seconds" is missing')
     expect(enhancedPromptLosses(plan.prompt, plan.prompt.replace(AD_PROMPT_NO_TEXT, 'No captions.')).join()).toContain(AD_PROMPT_NO_TEXT)
     expect(enhancedPromptLosses(plan.prompt, plan.prompt.replace(AD_PROMPT_SPOKEN_CLAIMS, '')).join()).toContain('is missing')
-    expect(enhancedPromptLosses(plan.prompt, plan.prompt.replace('My morning coffee, done right.', 'My coffee.')).join()).toContain('spoken line')
+    expect(enhancedPromptLosses(plan.prompt, plan.prompt.replace('My morning coffee, done right', 'My coffee')).join()).toContain('spoken line')
   })
 
   it('rejects added speech: a voiceover, a narrator or a new quoted line', () => {

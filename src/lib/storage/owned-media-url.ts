@@ -47,19 +47,6 @@ export function foreignObjectIn(value: unknown, ownerId: string, depth = 0): str
   return null
 }
 
-/** The buckets a content piece's pictures are stored in, other than the by-person one. */
-const PIECE_PICTURE_BUCKETS = new Set(['A47', 'hero-images', 'figma_templates'])
-
-/**
- * The checked path of a content piece's picture, when it may be read with the service key for its maker: in a
- * picture bucket, and in the by-person one only the maker's own folder. Else null. The piece's row is its
- * maker's to edit, so never, for example, the private bucket that holds connected accounts' tokens.
- */
-export function piecePicturePath(makerId: string, bucket: string, path: string): string | null {
-  if (PIECE_PICTURE_BUCKETS.has(bucket)) return plainStoragePath(path)
-  return bucket === IMAGE_BUCKET ? ownedMediaPath(makerId, bucket, path) : null
-}
-
 /** Whether a content piece's link names a Studio file that is not its maker's (or the piece's own stitched video). */
 export function isForeignPieceLink(url: string, makerId: string | null, outputId: string): boolean {
   const { bucket, path } = parseSupabaseVideoUrl(url)

@@ -77,11 +77,14 @@ describe('planAd with shots (ENG-1944)', () => {
     expect(result.cutdown).toBe(false)
   })
 
-  it('keeps the template’s spoken lines, said in the shot where their beat starts', () => {
+  it('says each shot’s own caption, not the template’s lines (ENG-2381)', () => {
     const result = plan(COFFEE_1)
-    expect(result.beats[0].line).toBe('My morning coffee, done right.')
-    expect(result.beats.at(-1)?.line).toBe('Free shipping this week. Shop now.')
-    expect(result.prompt).toContain('They say: "My morning coffee, done right."')
+    expect(result.beats[0].line).toBe('My morning coffee, done right')
+    expect(result.beats.find((beat) => beat.onScreen === 'Step 2')?.line).toBe('Step 2')
+    expect(result.beats.at(-1)?.line).toBe('Free shipping this week. Shop now')
+    // A shot with no caption and no line of its own is not spoken over.
+    expect(result.beats[1].line).toBeUndefined()
+    expect(result.prompt).toContain('They say: "My morning coffee, done right"')
     expect(result.prompt).toContain('They say only the lines written here, word for word.')
   })
 
@@ -155,45 +158,41 @@ describe('planAd with shots (ENG-1944)', () => {
     const given = plan({ ...COFFEE_1, shots, problem: 'bitter coffee' })
     expect(given.beats[1].onScreen).toBe('Bitter coffee')
     expect(given.prompt).toContain('A hand opens the bag of Morning Ritual Coffee for bitter coffee.')
-    // A hook caption that is only the missing problem is no caption, so the template is used.
-    expect(fallback(swap(0, { onScreen: '{problem}' }))).toContain('the hook has no caption')
+    // A hook caption that is only the missing problem is no caption, so the shots are refused.
+    expect(refused(swap(0, { onScreen: '{problem}' }))).toContain('the hook has no caption')
   })
 
-  const fallback = (shots: AdShot[], extra: Partial<AdBrief> = {}) => {
-    const result = plan({ ...COFFEE_1, ...extra, shots })
-    const { shots: _shots, ...without } = { ...COFFEE_1, ...extra }
-    const template = plan(without)
-    expect(result.timing?.source).toBe('template')
-    expect(result.timing?.jumpCuts).toBe(false)
-    // Same prompt, beats and captions as the plan without shots.
-    expect(result.prompt).toBe(template.prompt)
-    expect(result.beats).toEqual(template.beats)
-    expect(result.captions).toEqual(template.captions)
-    return result.notes.join(' ')
+  // ENG-2380: a shot list that breaks a rule is an error with no plan, never the template's beats.
+  const refused = (shots: AdShot[], extra: Partial<AdBrief> = {}) => {
+    const result = planAd({ ...COFFEE_1, ...extra, shots })
+    if (result.ok) throw new Error('planned, expected the shots to be refused')
+    expect(result).not.toHaveProperty('plan')
+    expect(result.error).toContain('Nothing was planned or quoted.')
+    return result.error
   }
   const swap = (index: number, patch: Partial<AdShot>) => COFFEE_1_SHOTS.map((shot, i) => (i === index ? { ...shot, ...patch } : shot))
 
-  it('falls back to the template’s beats when the product or result is not on screen in 0–3 s', () => {
+  it('refuses the shots when the product or result is not on screen in 0–3 s', () => {
     const shots = swap(0, { action: 'A kitchen at dawn', image: undefined }).map((shot, i) => (i === 1 ? { ...shot, action: 'A hand opens a bag' } : shot))
-    expect(fallback(shots)).toContain('no shot in the first 3 seconds shows the product or the result')
+    expect(refused(shots)).toContain('no shot in the first 3 seconds shows the product or the result')
   })
 
-  it('falls back when the hook has no caption', () => {
-    expect(fallback(swap(0, { onScreen: undefined }))).toContain('the hook has no caption')
+  it('refuses the shots when the hook has no caption', () => {
+    expect(refused(swap(0, { onScreen: undefined }))).toContain('the hook has no caption')
   })
 
-  it('falls back when the ad does not close on the product', () => {
-    expect(fallback(swap(11, { action: 'An empty glass on the counter', image: undefined }))).toContain('the last shot does not show the product')
+  it('refuses the shots when the ad does not close on the product', () => {
+    expect(refused(swap(11, { action: 'An empty glass on the counter', image: undefined }))).toContain('the last shot does not show the product')
   })
 
-  it('falls back when a shot invents a claim, but allows the brief’s own offer', () => {
-    expect(fallback(swap(6, { onScreen: 'Rated 5 stars' }))).toContain('shot 7 states a number, price, rating or proof word')
-    expect(fallback(swap(6, { action: 'Clinically proven beans' }))).toContain('shot 7 states')
+  it('refuses a shot that invents a claim, naming the shot and the word, but allows the brief’s own offer', () => {
+    expect(refused(swap(6, { onScreen: 'Rated 5 stars' }))).toContain('shot 7 says "rated", a number, price, rating or proof word')
+    expect(refused(swap(6, { action: 'Clinically proven beans' }))).toContain('shot 7 says "clinically"')
     // A number from the brief, through {offer}, is fine.
     expect(plan({ ...COFFEE_1, offer: '20% off this week' }).timing?.source).toBe('shots')
     // The same words typed out, or hidden in the camera line, are not.
-    expect(fallback(swap(6, { onScreen: '20% off this week' }), { offer: '20% off this week' })).toContain('shot 7 states')
-    expect(fallback(swap(6, { camera: 'Close-up, badge reads Rated #1, 50% off' }))).toContain('shot 7 states')
+    expect(refused(swap(6, { onScreen: '20% off this week' }), { offer: '20% off this week' })).toContain('shot 7 says')
+    expect(refused(swap(6, { camera: 'Close-up, badge reads Rated #1, 50% off' }))).toContain('shot 7 says')
   })
 
   it('matches claim words as whole words, so "hydrated" is not "rated"', () => {
@@ -201,13 +200,13 @@ describe('planAd with shots (ENG-1944)', () => {
       expect(plan({ ...COFFEE_1, shots: swap(6, { onScreen: word }) }).timing?.source).toBe('shots')
     }
     for (const claim of ['Rated 5 stars', 'The top-rated latte', 'Rated by baristas', 'Five-star ratings', 'Doctors love it', 'Guaranteed smooth']) {
-      expect(fallback(swap(6, { onScreen: claim }))).toContain('shot 7 states')
+      expect(refused(swap(6, { onScreen: claim }))).toContain('shot 7 says')
     }
   })
 
-  it('falls back when the shots do not start at 0 s, leave a gap or would be too quick to read', () => {
-    expect(fallback(COFFEE_1_SHOTS.slice(1))).toContain('the hook starts at 0s')
-    expect(fallback(swap(3, { startSec: 6 }))).toContain('shots 3 and 4 leave a gap or overlap')
+  it('refuses shots that do not start at 0 s, leave a gap or would be too quick to read', () => {
+    expect(refused(COFFEE_1_SHOTS.slice(1))).toContain('the hook starts at 0s')
+    expect(refused(swap(3, { startSec: 6 }))).toContain('shots 3 and 4 leave a gap or overlap')
     const many = Array.from({ length: 40 }, (_, i): AdShot => ({
       startSec: i * 0.5,
       endSec: (i + 1) * 0.5,
@@ -215,6 +214,70 @@ describe('planAd with shots (ENG-1944)', () => {
       camera: 'Close-up',
       ...(i === 0 ? { onScreen: '{hook}' } : {}),
     }))
-    expect(fallback(many, { durationSec: 6 })).toContain('would last under 0.4s')
+    expect(refused(many, { durationSec: 6 })).toContain('would last under 0.4s')
+  })
+})
+
+describe('planAd shot numbers (ENG-2380)', () => {
+  // The 25 Nov repro: a how-to whose captions number the brand's own steps.
+  const STEPS = 'Tilt the adhesive bra at a 45-degree angle. Lift from the bottom. Smooth from the centre out. Press and clip the front.'
+  const HOW_TO: AdShot[] = [
+    { startSec: 0, endSec: 2, action: 'They hold up {product}', camera: 'Close-up', onScreen: '{hook}', image: 'product' },
+    { startSec: 2, endSec: 5, action: 'They tilt the cup against the skin', camera: 'Medium shot', onScreen: '1. Tilt at 45°' },
+    { startSec: 5, endSec: 8, action: 'They lift the cup from the bottom', camera: 'Medium shot', onScreen: '2. Lift from the bottom' },
+    { startSec: 8, endSec: 11, action: 'They smooth it from the centre', camera: 'Close-up', onScreen: 'Step 3: Smooth it out' },
+    { startSec: 11, endSec: 15, action: 'They press and clip {product} at the front', camera: 'Close-up', onScreen: '4/4 Press & clip', image: 'product' },
+  ]
+  const BRA: AdBrief = {
+    template: 'presenter',
+    style: 'clean-studio',
+    product: 'Sbeauti Sticky Bra',
+    goal: 'sales',
+    hook: 'How to wear a sticky bra',
+    productImage: true,
+    sourceText: STEPS,
+    shots: HOW_TO,
+  }
+  const swap = (index: number, patch: Partial<AdShot>) => HOW_TO.map((shot, i) => (i === index ? { ...shot, ...patch } : shot))
+
+  it('plans step-numbered captions as given when the brief states the brand’s steps', () => {
+    const result = plan(BRA)
+    expect(result.timing?.source).toBe('shots')
+    expect(result.beats.map((beat) => beat.onScreen)).toEqual([
+      'How to wear a sticky bra',
+      '1. Tilt at 45°',
+      '2. Lift from the bottom',
+      'Step 3: Smooth it out',
+      '4/4 Press & clip',
+    ])
+  })
+
+  it('allows step numbering with no source text, but not a measurement the brief does not state', () => {
+    const { sourceText: _source, ...noSource } = BRA
+    expect(plan({ ...noSource, shots: swap(1, { onScreen: '1. Tilt it' }) }).timing?.source).toBe('shots')
+    const result = planAd(noSource)
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.error).toContain('shot 2 says "45°"')
+  })
+
+  it('allows a number from any brief field, such as the claim', () => {
+    const { sourceText: _source, ...noSource } = BRA
+    expect(plan({ ...noSource, claim: 'Holds at a 45-degree tilt' }).timing?.source).toBe('shots')
+  })
+
+  it('still refuses a made-up number, with an error naming the shot and the word, and no plan', () => {
+    const result = planAd({ ...BRA, shots: swap(3, { onScreen: 'Lasts 72 hours' }) })
+    expect(result).toEqual({
+      ok: false,
+      error: 'The 5 shots were not planned: shot 4 says "72", a number, price, rating or proof word that is not from the brief or sourceText. Fix that and call plan_ad again. Nothing was planned or quoted.',
+    })
+  })
+
+  it('still refuses a price or a percentage even when its number is in the brief', () => {
+    for (const onScreen of ['Only $45', '45% off']) {
+      const result = planAd({ ...BRA, shots: swap(3, { onScreen }) })
+      expect(result.ok).toBe(false)
+      if (!result.ok) expect(result.error).toContain('shot 4 says')
+    }
   })
 })

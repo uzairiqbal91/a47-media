@@ -84,7 +84,7 @@ describe('recordPublishRefusal — the single writer', () => {
   it('skips the lookup when the caller already knows the article', async () => {
     const { client, inserts } = makeClient()
     await recordPublishRefusal(client, {
-      surface: 'x_post',
+      surface: 'wordpress',
       gate: 'claim_check',
       contentOutputId: OUTPUT_ID,
       newsId: 'news-supplied',
@@ -130,10 +130,6 @@ describe('AE9 — every refusing surface records its refusal', () => {
       surfaces: ['social_post', 'agent_publish_content', 'daily_routine'],
       gates: ['sources', 'claim_check'],
     },
-    { file: 'src/app/api/x/post/route.ts', surfaces: ['x_post'], gates: ['sources'] },
-    { file: 'src/app/api/linkedin/post-text/route.ts', surfaces: ['linkedin_post_text'], gates: ['sources'] },
-    { file: 'src/app/api/linkedin/post-image/route.ts', surfaces: ['linkedin_post_image'], gates: ['sources'] },
-    { file: 'src/app/api/linkedin/post-multi-image/route.ts', surfaces: ['linkedin_post_multi_image'], gates: ['sources'] },
   ]
 
   for (const site of SITES) {
@@ -175,10 +171,11 @@ describe('AE9 — every refusing surface records its refusal', () => {
         expect(enclosingIf, `${site.file}:${index + 1}`).toMatch(GATE_CONDITION)
       })
     }
-    // Non-vacuity: eleven refusal sites across eight files (three of them refuse on two gates).
+    // Non-vacuity: seven refusal sites across four files (three of them refuse on two gates).
     // MEASURED by running this, not by arithmetic: `/api/social/post` lost its one site to
-    // `publish-headless.ts`, which refuses on both gates.
-    expect(checked).toBe(11)
+    // `publish-headless.ts`, which refuses on both gates, and ENG-2391 removed the four old LinkedIn
+    // and X routes with one site each.
+    expect(checked).toBe(7)
   })
 })
 

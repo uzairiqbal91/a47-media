@@ -24,6 +24,7 @@ type Row = {
   workspace_id: string
   publisher_id: string
   request_key: string
+  tool: string
   state: string
   result: unknown
   error: string | null
@@ -57,6 +58,7 @@ function fakeTable(clock: () => number) {
           workspace_id: String(values.workspace_id),
           publisher_id: String(values.publisher_id),
           request_key: String(values.request_key),
+          tool: String(values.tool ?? 'watch_video'),
           state: 'running',
           result: null,
           error: null,
@@ -282,5 +284,40 @@ describe('ENG-2034: MCP watch_video keeps its answer for 24 hours', () => {
     expect(watchRequestKey({ ...base, args: { url: URL, brand_check: true } })).not.toBe(key)
     expect(watchRequestKey({ ...base, args: { url: URL, focus: 'names' } })).not.toBe(key)
     expect(watchRequestKey({ ...base, publisherId: WORKSPACE })).not.toBe(key)
+  })
+})
+
+describe('ENG-2358: find_video_stills keeps its answer in the same table', () => {
+  const stills: ToolRun = { success: true, data: { stills: 2, paths: [{ path: 'chat-stills/x/a/still-1.jpg', at: 1 }], note: 'shown as a gallery in this chat' } }
+
+  it('writes the tool on the row and keeps the stills answer as it is', async () => {
+    const now = Date.parse('2026-11-25T10:00:00Z')
+    const { rows, service } = fakeTable(() => now)
+    const outcome = await start(service, async () => stills, { tool: 'find_video_stills', now: () => now }).promise
+    expect(rows[0]?.tool).toBe('find_video_stills')
+    expect(outcome).toEqual({ kind: 'answer', id: rows[0]!.id, data: stills.data, workspaceId: WORKSPACE })
+  })
+
+  it('never returns a stills row as a watch, nor a watch as stills', async () => {
+    const now = Date.parse('2026-11-25T10:00:00Z')
+    const { rows, service } = fakeTable(() => now)
+    await start(service, async () => stills, { tool: 'find_video_stills', now: () => now }).promise
+    await start(service, async () => answer, { now: () => now }).promise
+    const [stillsRow, watchRow] = rows
+    expect(await readMcpWatch({ service, watchId: stillsRow!.id, canUse: async () => true, now: () => now })).toEqual({ kind: 'gone' })
+    expect(await readMcpWatch({ service, watchId: watchRow!.id, canUse: async () => true, now: () => now, tool: 'find_video_stills' })).toEqual({ kind: 'gone' })
+    expect(await readMcpWatch({ service, watchId: stillsRow!.id, canUse: async () => true, now: () => now, tool: 'find_video_stills' }))
+      .toMatchObject({ kind: 'answer', id: stillsRow!.id, workspaceId: WORKSPACE })
+  })
+
+  it('keys stills apart from a watch of the same video, and on their range, count, topic and person', () => {
+    const base = { workspaceId: WORKSPACE, publisherId: ACTOR, args: { url: URL }, now: Date.parse('2026-11-25T10:05:00Z'), tool: 'find_video_stills' as const }
+    const key = watchRequestKey(base)
+    expect(key).toMatch(/^[0-9a-f]{64}$/)
+    expect(key).not.toBe(watchRequestKey({ ...base, tool: 'watch_video' }))
+    expect(watchRequestKey({ ...base, args: { url: URL, count: 3 } })).not.toBe(key)
+    expect(watchRequestKey({ ...base, args: { url: URL, start_seconds: 10 } })).not.toBe(key)
+    expect(watchRequestKey({ ...base, args: { url: URL, topic: 'the swatch' } })).not.toBe(key)
+    expect(watchRequestKey({ ...base, args: { url: URL, person: 'Dana' } })).not.toBe(key)
   })
 })

@@ -20,14 +20,16 @@ import {
   reviewAdVideo,
   type AdReviewBrand,
 } from '../ad-review'
-import { AD_CHECK_IDS, AD_CHECK_LABELS, AD_CHECK_VERSION, REEL_CHECK_IDS, adCheckIdsFor } from '../ad-review-checks'
+import { AD_CHECK_IDS_V11, AD_CHECK_LABELS, AD_CHECK_VERSION, REEL_CHECK_IDS, adCheckIdsFor } from '../ad-review-checks'
 import { parseAiCheck } from '../ad-review-view'
 import { failingChecks } from '../auto-check-ad'
 import {
   AD_QUESTION_V10_HASH,
+  AD_QUESTION_V11_HASH,
   AD_QUESTION_V8_HASH,
   AD_QUESTION_V9_HASH,
   adQuestionV10,
+  adQuestionV11,
   adQuestionV8,
   adQuestionV9,
   fingerprint,
@@ -90,9 +92,9 @@ async function review(native: unknown) {
 
 describe('feels native check list (ENG-2262)', () => {
   it('is new in version 11, so older stored results keep their checks and meaning', () => {
-    expect(AD_CHECK_VERSION).toBe(11)
-    expect(adCheckIdsFor(11)).toEqual(AD_CHECK_IDS)
-    expect(AD_CHECK_IDS).toContain('native')
+    expect(AD_CHECK_VERSION).toBeGreaterThanOrEqual(11)
+    expect(adCheckIdsFor(11)).toEqual(AD_CHECK_IDS_V11)
+    expect(AD_CHECK_IDS_V11).toContain('native')
     expect(adCheckIdsFor(10)).not.toContain('native')
     expect(adCheckIdsFor(10)).toContain('on_plan')
     const twelve = Object.fromEntries(adCheckIdsFor(10).map((id) => [id, { pass: true, reason: 'ok' }]))
@@ -111,7 +113,7 @@ describe('feels native check list (ENG-2262)', () => {
 describe('feels native question', () => {
   it('is asked in the ad question, as a twelfth thing, and passes creator-style footage', () => {
     expect(AD_REVIEW_SYSTEM).toContain(NATIVE_RULE)
-    expect(AD_REVIEW_SYSTEM).toContain('Judge twelve things.')
+    expect(adQuestionV11()).toContain('Judge twelve things.')
     expect(AD_REVIEW_SYSTEM).toContain('"native":{"verdict":"warn"')
     expect(NATIVE_RULE).toContain('this check never fails')
     expect(NATIVE_RULE).toContain('a person talking to a selfie camera')
@@ -121,7 +123,10 @@ describe('feels native question', () => {
 
   it('pins the new fingerprint, and leaves versions 10, 9 and 8 word for word', () => {
     // Re-pinned after ENG-2263 rewrote the visual rule on staging; the feels-native wording is unchanged.
-    expect(AD_REVIEW_PROMPT_HASH).toBe('ff9ce9fae4fd')
+    // ENG-2379 added proof after it: version 11's question is today's without the proof wording.
+    // ENG-2360 rewrote the visual rule again (soft products), so version 11 and the current hash both move.
+    expect(fingerprint(adQuestionV11())).toBe(AD_QUESTION_V11_HASH)
+    expect(AD_REVIEW_PROMPT_HASH).not.toBe(AD_QUESTION_V11_HASH)
     expect(fingerprint(adQuestionV10())).toBe(AD_QUESTION_V10_HASH)
     expect(fingerprint(adQuestionV9())).toBe(AD_QUESTION_V9_HASH)
     expect(fingerprint(adQuestionV8())).toBe(AD_QUESTION_V8_HASH)
@@ -129,7 +134,7 @@ describe('feels native question', () => {
 
   it('leaves the Reel question word for word', () => {
     expect(REEL_REVIEW_SYSTEM).not.toContain('"native"')
-    expect(REEL_REVIEW_PROMPT_HASH).toBe('af776d25c5e0')
+    expect(REEL_REVIEW_PROMPT_HASH).toBe('4aa1917a550c')
   })
 })
 

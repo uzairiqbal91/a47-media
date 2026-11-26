@@ -610,6 +610,26 @@ describe('composeHtmlFallbackSlide — a photo under a tint is drawn full-bleed 
     expect(fade.box.y + (fade.endPercent / 100) * fade.box.height).toBeCloseTo(copyTop, 2)
   })
 
+  it('ENG-2392 — the cover with the brand\'s own product photo asks for it whole; a news cover, another slide or a rescue photo do not', async () => {
+    const product = {
+      ...photoSlide, position: 1, kind: 'cover',
+      asset: { assetType: 'real_photo', reasonCode: 'brand_product_photo', brandProduct: { assetId: 'shoe', product: 'black mesh sneaker', why: 'named', use: 'reference' } },
+    } as unknown as CarouselRenderSlide
+    const photoFit = async (slide: CarouselRenderSlide, picture?: Buffer) => {
+      composeMock.mockReset()
+      composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+      await composeHtmlFallbackSlide({ context: contextFor(true), slide, ...(picture ? { picture } : {}) })
+      return composeMock.mock.calls[0][0].photoFit
+    }
+    expect(await photoFit(product)).toEqual({ protect: [], whole: true })
+    // The deck layout hands the same saved photo as its picture.
+    expect(await photoFit(product, Buffer.from('photo'))).toEqual({ protect: [], whole: true })
+    expect(await photoFit({ ...photoSlide, position: 1, kind: 'cover' } as CarouselRenderSlide)).toEqual({ protect: [] })
+    expect(await photoFit({ ...product, position: 2, kind: 'news' } as CarouselRenderSlide)).toEqual({ protect: [] })
+    expect(await photoFit(product, Buffer.from('another picture'))).toEqual({ protect: [] })
+    expect(await photoFit({ ...product, asset: { ...product.asset, reasonCode: 'web_search_relevant_image' } } as CarouselRenderSlide)).toEqual({ protect: [] })
+  })
+
   it('ENG-2208 — asks for the full-bleed paste\'s gradient over the reference\'s own scrims, and the paste\'s photo crop', async () => {
     composeMock.mockReset()
     composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
@@ -673,6 +693,17 @@ describe('composeHtmlFallbackSlide — a photo under a tint is drawn full-bleed 
     const dropped = await composeHtmlFallbackSlide({ context: { input: { ...context().input, styleProfile: profile } } as never, slide: photoSlide, photoProtect })
     expect(dropped.photoDropped).toBe(true)
     expect(photoProtect).not.toHaveBeenCalled()
+  })
+
+  it('ENG-2398 — only the cover is drawn as the plain cover; any other slide is not', async () => {
+    const plainCover = async (slide: CarouselRenderSlide) => {
+      composeMock.mockReset()
+      composeMock.mockResolvedValue({ composite: png, background: bg, metrics: {} })
+      await composeHtmlFallbackSlide({ context: contextFor(true), slide })
+      return composeMock.mock.calls[0][0].plainCover
+    }
+    expect(await plainCover({ ...photoSlide, position: 1, kind: 'cover' } as CarouselRenderSlide)).toBe(true)
+    expect(await plainCover({ ...photoSlide, position: 2, kind: 'news' } as CarouselRenderSlide)).toBeUndefined()
   })
 
   it('says the fade is painted into the background, so the Canva export lays no panel over it (ENG-2064)', async () => {

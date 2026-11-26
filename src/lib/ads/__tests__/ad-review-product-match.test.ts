@@ -147,7 +147,7 @@ describe('product match question', () => {
   it('leaves the Reel question word for word', () => {
     expect(REEL_REVIEW_SYSTEM).not.toContain('product_match')
     // Staging's Reel question, including the ENG-2263 visual rule. Product match does not change it.
-    expect(REEL_REVIEW_PROMPT_HASH).toBe('af776d25c5e0')
+    expect(REEL_REVIEW_PROMPT_HASH).toBe('4aa1917a550c')
   })
 })
 

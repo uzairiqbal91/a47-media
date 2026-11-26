@@ -192,9 +192,6 @@ describe('the video stitch', () => {
 describe('the readers ask first', () => {
   const src = (file: string) => readFileSync(path.resolve(__dirname, '../../src', file), 'utf8')
   it.each([
-    ['app/api/linkedin/post-image/route.ts', 'await piecePictureDenial(serviceClient, owned, user.id, [picture])'],
-    ['app/api/linkedin/post-multi-image/route.ts', 'await piecePictureDenial(serviceClient, owned, user.id, imagesToPost(owned))'],
-    ['app/api/x/post/route.ts', 'await piecePictureDenial(serviceClient, owned, user.id, imagesToPost(owned))'],
     ['app/api/social/wordpress/publish/route.ts', 'await piecePictureDenial('],
   ])('%s, before the compliance chokepoint and the claim', (file, call) => {
     const text = src(file)

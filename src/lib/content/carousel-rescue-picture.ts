@@ -1,7 +1,7 @@
 import type { CostAttribution } from '@/lib/ai/usage-meter'
 import { CAROUSEL_STORY_PICTURE_SETTINGS } from '@/lib/content/carousel-ai-models'
 import { personLikenessOf, type CarouselRenderSlide, type CarouselSlideAssetDecision } from '@/lib/content/carousel-render-contract'
-import { AI_PERSON_LIKENESS_CODE, AI_PERSON_LIKENESS_REFUSED_CODE } from '@/lib/content/no-photo-picture-subject'
+import { AI_PERSON_LIKENESS_REFUSED_CODE, PERSON_CHECK_CODES } from '@/lib/content/no-photo-picture-subject'
 import { searchPexelsPhotos } from '@/lib/content/pexels-photos'
 import { resolveAiAsset } from '@/lib/content/render-html-carousel'
 import { fetchSourcePhotoDetailed } from '@/lib/content/source-photo-validation'
@@ -86,7 +86,7 @@ async function stockPicture(slide: CarouselRenderSlide, queries: string[], optio
   if (!picked) return null
   const { photo, bytes } = picked
   options.avoid?.add(photo.sourceUrl)
-  // ENG-2231 — a stock photo is never a likeness: it carries neither the likeness nor its hold.
+  // ENG-2231 — a stock photo is never a likeness (nor, ENG-2385, the portrait it replaced): it carries neither hold.
   const asset = { ...slide.asset }
   delete asset.personLikeness
   return {
@@ -99,7 +99,7 @@ async function stockPicture(slide: CarouselRenderSlide, queries: string[], optio
       sourceUrl: photo.sourceUrl,
       credit: `Photo: ${photo.outlet ?? 'Pexels'}`,
       // Its own review code: a stock photo nothing matched to the slide, never a verified news photo.
-      reasonCodes: Array.from(new Set([...(slide.asset.reasonCodes ?? []).filter((code) => code !== AI_PERSON_LIKENESS_CODE), RESCUE_STOCK_PHOTO_CODE])),
+      reasonCodes: Array.from(new Set([...(slide.asset.reasonCodes ?? []).filter((code) => !PERSON_CHECK_CODES.includes(code)), RESCUE_STOCK_PHOTO_CODE])),
     },
   }
 }

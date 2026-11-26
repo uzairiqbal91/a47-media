@@ -567,3 +567,108 @@ describe('matchCarouselImages — a slide with a picture note (ENG-2061)', () =>
     expect(String(visionMock.mock.calls[0][0])).not.toContain('shows_photo_wanted')
   })
 })
+
+describe('ENG-2385 — a portrait of the named person on a slide that mentions an event', () => {
+  const headshot = (over: Record<string, unknown> = {}, scoreOver: Record<string, unknown> = {}) => JSON.stringify({
+    candidates: [{
+      candidate_index: 0,
+      visual_summary: 'A headshot of Francis Halzen',
+      subjects: ['man'],
+      entities: ['Francis Halzen'],
+      depicts_identifiable_people: true,
+      prominent_people: 1,
+      text_density: 0,
+      editorial_photo: true,
+      crop_suitability: 0.9,
+      ...over,
+      slide_scores: [{ slide_position: 1, semantic_relevance: 0.35, entity_match: 1, same_event: false, named_portrait: 0.95, rationale: 'Him.', ...scoreOver }],
+    }],
+  })
+  const slides = [{ position: 1, headline: 'Francis Halzen wins', body: 'The physicist received the award.' }]
+  const candidates = [{ id: 'headshot', imageUrl: 'https://cdn/h.jpg', sourceUrl: 'https://news/h', pageText: 'Francis Halzen' }]
+  const requirement = (over: Record<string, unknown> = {}) => ({
+    position: 1, kind: 'named_person' as const, protectedEntities: ['Francis Halzen'], identityEntities: ['Francis Halzen'], storyEntities: ['Francis Halzen'], requiresExactEvent: true, eventLabel: 'award', reasonCodes: [], ...over,
+  })
+
+  it('is asked about, scored and placed, and says it is a portrait', async () => {
+    visionMock.mockResolvedValue(headshot())
+    const result = await matchCarouselImages(slides, candidates, [requirement()], { portraits: true })
+    // 0.35×0.52 + 1×0.2 + 0.9×0.12 = 0.49, + 0.16 portrait.
+    expect(result.scores[0]).toMatchObject({ namedPortrait: true, totalScore: 0.65 })
+    expect(result.assignments).toHaveLength(1)
+    expect(result.assignments[0].reasonCodes).toContain('named_person_portrait')
+    expect(result.assignments[0].reasonCodes).not.toContain('same_event_match')
+    const [system, , user] = visionMock.mock.calls[0]
+    expect(system).toContain('named_portrait (per slide, only for slide 1; 0 for every other slide)')
+    expect(user).toContain('"named_portrait":0')
+  })
+
+  it('a deck with no such slide is asked exactly what it was, and a portrait reply counts for nothing', async () => {
+    visionMock.mockResolvedValue(headshot())
+    const result = await matchCarouselImages(slides, candidates, [requirement({ requiresExactEvent: false, eventLabel: undefined })], { portraits: true })
+    expect(result.scores[0]).toMatchObject({ totalScore: 0.49 })
+    expect(result.scores[0]).not.toHaveProperty('namedPortrait')
+    const [system, , user] = visionMock.mock.calls[0]
+    expect(`${system}${user}`).not.toContain('named_portrait')
+  })
+
+  it.each([
+    ['a wrong person', { entities: ['Takaaki Kajita'] }, {}],
+    ['two people', { prominent_people: 2 }, {}],
+    ['an unsure reading', {}, { named_portrait: 0.6 }],
+    ['a frame that could pass for the event', {}, { named_portrait: 0 }],
+    ['an omitted answer', {}, { named_portrait: undefined }],
+    ['an answer that is no number', {}, { named_portrait: true }],
+  ])('never places %s', async (_, over, scoreOver) => {
+    visionMock.mockResolvedValue(headshot(over, { semantic_relevance: 0.95, ...scoreOver }))
+    const result = await matchCarouselImages(slides, candidates, [requirement()], { portraits: true })
+    expect(result.assignments).toEqual([])
+    expect(result.scores[0].reasonCodes).toContain('exact_event_not_confirmed')
+  })
+
+  it('a null for the printed mark is "none", never a failed reply', async () => {
+    visionMock.mockResolvedValue(headshot({ embedded_text: null }))
+    const result = await matchCarouselImages(slides, candidates, [requirement()], { portraits: true })
+    expect(result.status).toBe('matched')
+    expect(result.analyses[0]).not.toHaveProperty('embeddedText')
+  })
+
+  it.each([
+    ['its file names a brother', { imageUrl: 'https://upload.wikimedia.org/Francis_Halzen_bin_Khalifa.jpg', sourceUrl: 'https://commons.wikimedia.org/wiki/File:Other.jpg', pageText: 'A man' }],
+    ['its page is of another occasion', { pageText: 'Francis Halzen meets the minister at the Pentagon' }],
+    ['its page names no one', { pageText: undefined }],
+  ])('never places a portrait when %s', async (_, over) => {
+    visionMock.mockResolvedValue(headshot())
+    expect((await matchCarouselImages(slides, [{ ...candidates[0], ...over }], [requirement()], { portraits: true })).assignments).toEqual([])
+  })
+
+  it('the story\'s own cited article speaks of the story, never of another occasion', async () => {
+    visionMock.mockResolvedValue(headshot())
+    const cited = { ...candidates[0], id: 'verified-source-image-1', pageText: 'Francis Halzen attends the summit' }
+    expect((await matchCarouselImages(slides, [cited], [requirement()], { portraits: true })).assignments).toHaveLength(1)
+  })
+
+  it('a style-matched video is asked exactly what it was', async () => {
+    visionMock.mockResolvedValue(headshot())
+    const result = await matchCarouselImages(slides, candidates, [requirement()], { ownMaterial: true })
+    expect(result.scores[0].totalScore).toBe(0.49)
+    expect(result.assignments).toEqual([])
+    const [system, , user] = visionMock.mock.calls[0]
+    expect(`${system}${user}`).not.toContain('named_portrait')
+  })
+
+  it('leaves every other field to the wording it had: entity_match is not rewritten', async () => {
+    visionMock.mockResolvedValue(headshot())
+    await matchCarouselImages(slides, candidates, [requirement()], { portraits: true })
+    const [system] = visionMock.mock.calls[0]
+    expect(system).toContain('- entity_match: visible person/place/organization match, 0..1. Do not infer an identity you cannot see.')
+    expect(system.slice(system.indexOf('- named_portrait'))).not.toContain('entity_match')
+  })
+
+  it('a photo of the event is never also a portrait', async () => {
+    visionMock.mockResolvedValue(headshot({}, { same_event: true }))
+    const result = await matchCarouselImages(slides, candidates, [requirement()], { portraits: true })
+    expect(result.scores[0]).not.toHaveProperty('namedPortrait')
+    expect(result.assignments[0].reasonCodes).not.toContain('named_person_portrait')
+  })
+})

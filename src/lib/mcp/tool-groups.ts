@@ -35,12 +35,13 @@ function adTools(allowed: readonly string[]): string[] {
 
 /**
  * A follow-up the group would hide, kept when the caller may already use it.
- * `get_watch_result` answers a watch that is still running (ENG-2034).
+ * `get_watch_result` answers a watch that is still running (ENG-2034), `get_stills_result` stills (ENG-2358).
  * `list_workspaces` is how a caller learns a workspace id, `add_brand` how it makes one (ENG-2105), and
  * `set_up_brand_voice` how a new brand gets its voice (ENG-2106), and `archive_brand` how one is removed (ENG-2110).
  */
 const ALWAYS_LISTED = [
   'get_watch_result',
+  'get_stills_result',
   'list_workspaces',
   'add_brand',
   'set_up_brand_voice',

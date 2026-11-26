@@ -71,6 +71,8 @@ describe('ENG-1500 — a kept photo request', () => {
       .toEqual({ kind: 'keep_photo', imageUrl: 'https://img.example/a.jpg', sourceUrl: 'https://page.example/a', credit: 'Photo: Example' })
   })
   it('refuses a photo that is not an https address', () => {
+    // ENG-2385 — a kept portrait on an event slide keeps its hold.
+    expect(readSlidePhotoRequest({ photo_request: { kind: 'keep_photo', imageUrl: 'https://img.example/a.jpg', sourceUrl: 'https://page.example/a', portrait: true } })).toMatchObject({ portrait: true })
     expect(readSlidePhotoRequest({ photo_request: { kind: 'keep_photo', imageUrl: 'data:image/png;base64,AAAA', sourceUrl: 'x' } })).toBeUndefined()
   })
 })

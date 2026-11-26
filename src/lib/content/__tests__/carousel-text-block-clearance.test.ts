@@ -11,6 +11,7 @@
 import sharp from 'sharp'
 import { describe, expect, it } from 'vitest'
 import {
+  bodyShiftClearOfHeadline,
   clearPanelsOfNeighbours,
   composeSatoriCarouselSlide,
   layoutSatoriSlideText,
@@ -299,5 +300,112 @@ describe('ENG-857 — the story picture is told where the text sits', () => {
       bodySlot: slot({ x: 0.056, y: 0.589, width: 0.58, height: 0.266 }),
     }), { headline: 'The Fires That Won\'t Stop', body: 'Indonesia\'s crisis.' })
     expect(band).toEqual({ top: 64, bottom: 100 })
+  })
+})
+
+describe('ENG-2398 — a body\'s panel never lies over the headline whose last line runs into it', () => {
+  // Staging ec2c2fdf (26 Nov): the headline's descenders reach 10 px into the body's first line, so the two inks
+  // overlap and the panel's 28 px padding was left over the headline's last line.
+  const headline: PaintedTextBlock = { slot: 'headline', left: 53, right: 960, top: 331, bottom: 626 }
+  const body: PaintedTextBlock = { slot: 'body', left: 55, right: 638, top: 616, bottom: 747 }
+  const panelOf = (block: PaintedTextBlock): LegibilityPanel => ({
+    slot: block.slot, left: block.left - 28, top: block.top - 28, width: block.right - block.left + 56, height: block.bottom - block.top + 56, color: '#141414', opacity: 0.72, radius: 24,
+  })
+
+  it('the body\'s panel starts at its own ink, below the headline', () => {
+    const [cleared] = clearPanelsOfNeighbours([panelOf(body)], [headline, body])
+    expect(cleared.top).toBe(body.top)
+    expect(cleared.top + cleared.height).toBe(body.bottom + 28)
+  })
+
+  it('with both panelled, each stops at its own ink where they meet', () => {
+    const [up, down] = clearPanelsOfNeighbours([panelOf(headline), panelOf(body)], [headline, body])
+    expect(up.top + up.height).toBe(headline.bottom)
+    expect(down.top).toBe(body.top)
+  })
+
+  it('the body moves down clear of the headline\'s letters when the safe area has room, and stays when it has not', () => {
+    // 626 − 616 = 10 px of letters over each other, plus the usual air.
+    expect(bodyShiftClearOfHeadline(headline, body, 1300)).toBe(626 + TEXT_BLOCK_GAP_PX - 616)
+    const moved = { ...body, top: body.top + 18, bottom: body.bottom + 18 }
+    expect(moved.top - headline.bottom).toBe(TEXT_BLOCK_GAP_PX)
+    // With both panelled after the move, the two panels do not overlap.
+    const [up, down] = clearPanelsOfNeighbours([panelOf(headline), panelOf(moved)], [headline, moved])
+    expect(up.top + up.height).toBeLessThanOrEqual(down.top)
+    // No room below: nothing moves, and the headline is set smaller instead (headlineClearOfCrossings).
+    expect(bodyShiftClearOfHeadline(headline, body, 760)).toBe(0)
+    // Apart already, or side by side: nothing to move.
+    expect(bodyShiftClearOfHeadline({ ...headline, bottom: 600 }, body, 1300)).toBe(0)
+    expect(bodyShiftClearOfHeadline(headline, { ...body, left: 970, right: 1040 }, 1300)).toBe(0)
+  })
+
+  it('blocks side by side and blocks apart are cleared as before', () => {
+    const left: PaintedTextBlock = { slot: 'headline', left: 40, right: 500, top: 300, bottom: 420 }
+    const right: PaintedTextBlock = { slot: 'body', left: 520, right: 1000, top: 320, bottom: 400 }
+    const [panel] = clearPanelsOfNeighbours([panelOf(right)], [left, right])
+    expect(panel.left).toBe(500 + TEXT_BLOCK_GAP_PX)
+    const above: PaintedTextBlock = { ...headline, bottom: 580 }
+    const [apart] = clearPanelsOfNeighbours([panelOf(body)], [above, body])
+    expect(apart.top).toBe(body.top - 28)
+  })
+})
+
+describe('ENG-2398 — over a photo, a headline gets the treatment the text under it gets', () => {
+  const darkType = (box: CarouselTextSlotContract['box'], size: number) => slot(box, {
+    align: 'left', verticalAlign: 'top', maxLines: 3, maxWords: 30, typography: { ...typography, family: 'sans', sizePx: size, color: '#1a1a18' },
+  })
+  // Light where the headline is; pale and dark side by side where the body is (no colour reads on it).
+  const photo = () => sharp(Buffer.from(
+    `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg"><rect width="${W}" height="${H}" fill="#d9d2c4"/>` +
+    `<rect x="0" y="${Math.round(H * 0.6)}" width="${W / 2}" height="${Math.round(H * 0.4)}" fill="#f7f4ec"/>` +
+    `<rect x="${W / 2}" y="${Math.round(H * 0.6)}" width="${W / 2}" height="${Math.round(H * 0.4)}" fill="#1f2a3a"/></svg>`,
+  )).png().toBuffer()
+  const compose = async (background?: Buffer, plainCover = true) => composeSatoriCarouselSlide({
+    slide: { headline: 'Bengali disco song lands on radio', body: 'Her song features on an in-game radio station today.' },
+    archetype, theme, width: W, height: H,
+    headlineSlot: darkType({ x: 0.05, y: 0.4, width: 0.85, height: 0.18 }, 70),
+    bodySlot: darkType({ x: 0.05, y: 0.62, width: 0.9, height: 0.12 }, 36),
+    ...(background ? { background } : {}),
+    ...(plainCover ? { plainCover: true as const } : {}),
+  })
+
+  it('the body takes a panel on the photo, so the headline takes one too and reads on it', async () => {
+    const result = await compose(await photo())
+    expect(result.metrics.colorsUsed).toMatchObject({ bodyPanel: true, headlinePanel: true })
+    expect(result.metrics.colorsUsed.headlineBase).toBe('#ffffff')
+    expect(result.metrics.colorsUsed.headlineContrast!).toBeGreaterThanOrEqual(4.5)
+  })
+
+  it('an inner slide over the same photo is drawn as before: only the plain cover gets it', async () => {
+    const inner = await compose(await photo(), false)
+    expect(inner.metrics.colorsUsed).toMatchObject({ bodyPanel: true, headlinePanel: false })
+    expect(inner.metrics.colorsUsed.headlineBase).toBe('#1a1a18')
+  })
+
+  it('on the plain cover, a body whose letters run into the headline\'s moves down clear of them before its panel', async () => {
+    const tight = (plainCover: boolean) => composeSatoriCarouselSlide({
+      slide: { headline: 'Bengali disco song lands on the radio today', body: 'Her song features on an in-game radio station today.' },
+      archetype, theme, width: W, height: H,
+      headlineSlot: slot({ x: 0.05, y: 0.4, width: 0.85, height: 0.08 }, { align: 'left', verticalAlign: 'top', maxLines: 3, maxWords: 30, typography: { ...typography, family: 'sans', sizePx: 70, color: '#1a1a18' } }),
+      bodySlot: slot({ x: 0.05, y: 0.5, width: 0.9, height: 0.12 }, { align: 'left', verticalAlign: 'top', maxLines: 3, maxWords: 30, typography: { ...typography, family: 'sans', sizePx: 36, color: '#1a1a18' } }),
+      background: undefined,
+      ...(plainCover ? { plainCover: true as const } : {}),
+    })
+    const blocksOf = async (plainCover: boolean) => {
+      const blocks = (await tight(plainCover)).metrics.textBlocks ?? []
+      return { headline: blocks.find((block) => block.slot === 'headline')!, body: blocks.find((block) => block.slot === 'body')! }
+    }
+    const before = await blocksOf(false)
+    expect(before.body.top).toBeLessThan(before.headline.bottom)
+    const after = await blocksOf(true)
+    expect(after.body.top - after.headline.bottom).toBe(TEXT_BLOCK_GAP_PX)
+    expect(after.headline).toEqual(before.headline)
+  })
+
+  it('a photo the body reads on, and a slide with no photo, are drawn as before', async () => {
+    const calm = await sharp({ create: { width: W, height: H, channels: 3, background: '#e6e1d6' } }).png().toBuffer()
+    expect((await compose(calm)).metrics.colorsUsed).toMatchObject({ bodyPanel: false, headlinePanel: false, headlineBase: '#1a1a18' })
+    // On the dark page the dark type is set light, as it always was: no panel.
+    expect((await compose()).metrics.colorsUsed).toMatchObject({ bodyPanel: false, headlinePanel: false, headlineBase: '#ffffff' })
   })
 })

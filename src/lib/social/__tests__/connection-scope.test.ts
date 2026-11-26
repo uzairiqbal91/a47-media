@@ -7,7 +7,7 @@ import { SOCIAL_CONNECTION_CONFLICT, alreadyOnPostformeErrorFromProvider, social
  * The dead constraint name must not come back.
  *
  * The bug was not that someone wrote the wrong string once. It is that the string existed in
- * THREE places, a migration silently invalidated all three at once, and nothing in the codebase
+ * THREE places (two of them the old LinkedIn and X sign-in routes, removed in ENG-2391), a migration silently invalidated all three at once, and nothing in the codebase
  * connected any of them to the schema. Asserting the constant's value alone would not have caught
  * that — the constant did not exist.
  *
@@ -17,8 +17,6 @@ import { SOCIAL_CONNECTION_CONFLICT, alreadyOnPostformeErrorFromProvider, social
 
 const ROUTES = [
   'src/app/api/social/callback/route.ts', // Post for Me
-  'src/app/api/linkedin/access-token/route.ts',
-  'src/app/api/x/access-token/route.ts',
 ]
 
 describe('socialConnectionErrorMessage', () => {

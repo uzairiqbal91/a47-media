@@ -79,6 +79,9 @@ function deps(startOne: MakeAdDeps['startOne'], saveCaptions: MakeAdDeps['saveCa
     // ENG-2070: no voice and no written line, so these tests keep the brand claim as the opening.
     loadVoice: vi.fn(async () => null),
     writeHooks: vi.fn(async (request) => ({ hooks: request.slots.map(() => null), benefits: request.slots.map(() => []) })),
+    // ENG-2359: an automation Reel's line writer calls a model when OPENROUTER_API_KEY is set. Written lines
+    // would replace the template's, so these tests write none, with or without a key.
+    writeReelLines: vi.fn(async () => ({})),
   }
 }
 

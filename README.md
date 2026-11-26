@@ -235,8 +235,6 @@ POSTFORME_WEBHOOK_SECRET=
 # Self-hosted Postiz (optional). When both are set, Newsroom uses Postiz.
 POSTIZ_BASE_URL=
 POSTIZ_API_KEY=
-LINKEDIN_CLIENT_ID=
-LINKEDIN_CLIENT_SECRET=
 X_CLIENT_ID=
 X_CLIENT_SECRET=
 

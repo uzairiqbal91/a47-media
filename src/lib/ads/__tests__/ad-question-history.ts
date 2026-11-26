@@ -5,20 +5,33 @@
  */
 import { createHash } from 'node:crypto'
 
-import { AD_REVIEW_SYSTEM, NATIVE_RULE, ON_PLAN_RULE, PRODUCT_MATCH_RULE } from '../ad-review'
+import { AD_REVIEW_SYSTEM, NATIVE_RULE, ON_PLAN_RULE, PRODUCT_MATCH_RULE, PROOF_RULE, SHOT_ENDS_RULE } from '../ad-review'
 
 export const fingerprint = (question: string) => createHash('sha256').update(question).digest('hex').slice(0, 12)
 
-/** Version 10's ad question (ENG-2261): today's without feels native (ENG-2262). */
-export function adQuestionV10(question: string = AD_REVIEW_SYSTEM): string {
+/** Version 11's ad question (ENG-2262): today's without proof and on-plan's end states (ENG-2379). */
+export function adQuestionV11(question: string = AD_REVIEW_SYSTEM): string {
   return question
+    .replace(`${SHOT_ENDS_RULE}\n`, '')
+    .replace(`${PROOF_RULE}\n`, '')
+    .replace('Judge thirteen things.', 'Judge twelve things.')
+    .replace(',"ends":[{"shot":1,"planned":"...","seen":"...","at":"0:03","matches":"no"}]', '')
+    .replace(/"proof":\{"shots":\[\{[^\]]*\}\]\},/, '')
+}
+
+/** Version 11's fingerprint (ENG-2262): the ad question before ENG-2379, re-pinned for ENG-2360. */
+export const AD_QUESTION_V11_HASH = '2aa249e303da'
+
+/** Version 10's ad question (ENG-2261): version 11's without feels native (ENG-2262). */
+export function adQuestionV10(question: string = AD_REVIEW_SYSTEM): string {
+  return adQuestionV11(question)
     .replace(`${NATIVE_RULE}\n`, '')
     .replace('Judge twelve things.', 'Judge eleven things.')
     .replace(/"native":\{"verdict":"warn","reason":"\.\.\.","at":"0:02","signs":\[\{"kind":"skin","at":"0:02","what":"\.\.\."\}\]\},/, '')
 }
 
-/** Version 10's fingerprint (ENG-2261), re-pinned after ENG-2263 rewrote the visual rule. */
-export const AD_QUESTION_V10_HASH = '6af35d113fcd'
+/** Version 10's fingerprint (ENG-2261), re-pinned after ENG-2263 rewrote the visual rule, and again for ENG-2360 (soft products). */
+export const AD_QUESTION_V10_HASH = '291cb12b7c0b'
 
 /** Version 9's ad question (ENG-2260): version 10's without on-plan (ENG-2261). */
 export function adQuestionV9(question: string = AD_REVIEW_SYSTEM): string {
@@ -28,12 +41,12 @@ export function adQuestionV9(question: string = AD_REVIEW_SYSTEM): string {
     .replace(/"on_plan":\{"verdict":"warn","reason":"\.\.\.","at":"0:06","issues":\[\{"kind":"shot","at":"0:06","what":"\.\.\."\}\]\},/, '')
 }
 
-/** Version 9's fingerprint: staging's question with product match, after ENG-2263 rewrote the visual rule. */
-export const AD_QUESTION_V9_HASH = '79d926aae4cf'
+/** Version 9's fingerprint: staging's question with product match, after ENG-2263 rewrote the visual rule; re-pinned for ENG-2360. */
+export const AD_QUESTION_V9_HASH = '237bab4f59ab'
 
 /**
  * The ad question before product match (ENG-2260): version 9's with that check removed.
- * ENG-2263 rewrote the visual rule on staging, so this is staging's question (`6b2a68901f8a`),
+ * ENG-2263 rewrote the visual rule on staging, so this is staging's question (`6b2a68901f8a`; `55208651f003` after ENG-2360),
  * not the older ENG-2135 pin `acc247017ba3`.
  */
 export function adQuestionV8(question: string = AD_REVIEW_SYSTEM): string {
@@ -44,4 +57,4 @@ export function adQuestionV8(question: string = AD_REVIEW_SYSTEM): string {
 }
 
 /** Staging's ad question before product match was added. */
-export const AD_QUESTION_V8_HASH = '6b2a68901f8a'
+export const AD_QUESTION_V8_HASH = '55208651f003'

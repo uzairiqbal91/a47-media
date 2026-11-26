@@ -1,7 +1,7 @@
 /**
  * @vitest-environment node
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { POST } from '@/app/api/mcp/route'
 import { signAccessToken } from '@/lib/mcp/oauth/crypto'
 import { MCP_DESK_TOOLS, MCP_PUBLIC_TOOLS } from '@/lib/mcp/public-tools'
@@ -79,7 +79,19 @@ function installClient(
 beforeEach(() => {
   vi.clearAllMocks()
   delete process.env.MASTER_LENS_EXPORT_TOKEN
+  // ENG-2358: find_video_stills and get_stills_result are listed only when this switch is on. Off by
+  // default, whatever the local .env says; a test that wants them turns it on.
+  vi.stubEnv('FIND_VIDEO_STILLS_ENABLED', 'false')
 })
+
+afterEach(() => {
+  vi.unstubAllEnvs()
+})
+
+/** ENG-2358: the two stills tools, listed only while FIND_VIDEO_STILLS_ENABLED is on. */
+const STILLS_TOOL_NAMES = ['find_video_stills', 'get_stills_result']
+/** Every Mission Control tool the MCP lists with the stills switch off. */
+const DESK_TOOL_NAMES_STILLS_OFF = MCP_DESK_TOOLS.map((tool) => tool.name).filter((name) => !STILLS_TOOL_NAMES.includes(name))
 
 function post(body: unknown, authorization = `Bearer ${RAW_KEY}`) {
   return POST(new Request('http://localhost:3000/api/mcp', {
@@ -189,8 +201,9 @@ describe('POST /api/mcp tool access', () => {
       'start_image',
       'check_ad',
       'search_ad_library',
-      ...MCP_DESK_TOOLS.map((tool) => tool.name),
+      ...DESK_TOOL_NAMES_STILLS_OFF,
     ]))
+    for (const name of STILLS_TOOL_NAMES) expect(names).not.toContain(name)
     // ENG-2145: retired. It wrote onto the caller's own brand kit; my_brand with a workspaceId replaces it.
     expect(names).not.toContain('setup_brand_from_store')
     expect(names).not.toContain('publish_content')
@@ -242,6 +255,33 @@ describe('POST /api/mcp tool access', () => {
     expect(unknownText).toBe(CHECK_AD_ID_NOT_FOUND)
     expect(unknownText).not.toContain(MCP_TOOL_ROLE_REFUSAL_SUFFIX)
     expect(unknown.result?.isError).not.toBe(true)
+  })
+
+  it('lists the stills tools to staff only while FIND_VIDEO_STILLS_ENABLED is on (ENG-2358)', async () => {
+    vi.stubEnv('FIND_VIDEO_STILLS_ENABLED', 'true')
+    const listNames = async () => {
+      const listed = await rpcPayload(await post({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }))
+      return (listed.result?.tools ?? []).map((tool) => tool.name)
+    }
+
+    installClient(true)
+    const staffNames = await listNames()
+    expect(staffNames).toEqual(expect.arrayContaining([...MCP_DESK_TOOLS.map((tool) => tool.name), ...STILLS_TOOL_NAMES]))
+    expect(staffNames).toHaveLength(61)
+
+    // Still staff only: a non-staff account neither sees nor can call them.
+    installClient(false)
+    const b2cNames = await listNames()
+    expect(b2cNames).toHaveLength(30)
+    for (const name of STILLS_TOOL_NAMES) expect(b2cNames).not.toContain(name)
+    const refused = await rpcPayload(await post({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'get_stills_result', arguments: { stills_id: '99999999-9999-4999-8999-999999999999' } },
+    }))
+    expect(refused.result?.isError).toBe(true)
+    expect(refused.result?.content?.[0]?.text).toBe(`get_stills_result ${MCP_TOOL_ROLE_REFUSAL_SUFFIX}`)
   })
 
   it('refuses a staff tool when the verified key has no uuid publisher id', async () => {
@@ -304,13 +344,15 @@ describe('POST /api/mcp tool access', () => {
     installClient(true)
     const staffBearer = await bearerFor(PUBLISHER_ID)
     const staffNames = await listNames(staffBearer)
-    expect(staffNames).toHaveLength(59) // ENG-2145: setup_brand_from_store retired
+    // ENG-2145: setup_brand_from_store retired. ENG-2358: the two stills tools are off here.
+    expect(staffNames).toHaveLength(59)
+    for (const name of STILLS_TOOL_NAMES) expect(staffNames).not.toContain(name)
     expect(staffNames).toEqual(expect.arrayContaining([
       ...MCP_B2C_TOOL_NAMES,
       'search_ad_library',
       'usage_left',
       'resize_ad',
-      ...MCP_DESK_TOOLS.map((tool) => tool.name),
+      ...DESK_TOOL_NAMES_STILLS_OFF,
       // ENG-2034 — reads a kept watch_video answer; staff only, like watch_video.
       'get_watch_result',
       ...MCP_AUTOMATION_TOOL_NAMES,

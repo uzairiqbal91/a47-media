@@ -12,6 +12,10 @@
  * the shots, and the brand's lessons and bans. It is skipped, never guessed, when there is no plan.
  * Since ENG-2262, feels native warns when the video looks like every other AI ad (plastic skin, a
  * glossy stock look). It never fails the ad.
+ * Since ENG-2379, proof describes each proof shot's last frame as plain facts and code decides
+ * (`ad-review-proof.ts`): a "sticky test" that ends with the product resting on an upturned palm fails.
+ * Proof shots get full-size first and last frames in the same call, and every proof shot is flagged
+ * for a person. On-plan also asks whether each planned shot ends the way the plan says.
  * Visual quality (AI-video mistakes) also gets close-together frames ("motion sheets",
  * `ad-review-frames.ts`) in the same call, because the model looks at about one frame a second.
  * Sound is measured too (ENG-1960): a file with no audio track is told so, and any reason that still
@@ -65,7 +69,15 @@ import {
   type AnyCheckId,
   type ReelCheckId,
 } from './ad-review-checks'
-import { makeMotionSheets, motionSheetLabel, type MotionSheets } from './ad-review-frames'
+import {
+  makeMotionSheets,
+  makeProofFrames,
+  motionSheetLabel,
+  proofFrameLabel,
+  type MotionSheets,
+  type ProofFrame,
+} from './ad-review-frames'
+import { plannedProofShots, proofCheck, proofReplySchema, PROOF_RULE, type PlannedProofShot } from './ad-review-proof'
 import type { ProductPhoto } from './ad-review-product'
 import { REEL_DURATION_MAX, REEL_DURATION_MIN, type AdMode } from './ad-templates'
 
@@ -78,6 +90,7 @@ export {
   ON_PLAN_FAILS,
   PAYOFF_FAILS,
   PRODUCT_MATCH_FAILS,
+  PROOF_FAILS,
   REEL_CHECK_IDS,
   VISUAL_FAILS,
   type AdCheckId,
@@ -85,6 +98,7 @@ export {
   type ReelCheckId,
 } from './ad-review-checks'
 export type { AdReviewPlan } from './ad-review-trace'
+export { PROOF_PERSON_NOTE, PROOF_RULE } from './ad-review-proof'
 
 export const AD_REVIEW_TAG = 'ads.review'
 export const AD_REVIEW_LEDGER_OPERATION = 'ad_review'
@@ -159,6 +173,8 @@ export interface AdReview {
   motion?: { fps: number; sheets: number } | null
   /** ENG-2260 — how many product photos the video was compared against. Left out: none were given. */
   productPhotos?: number
+  /** ENG-2379 — how many full-size proof-shot frames were sent. Left out: none. */
+  proofFrames?: number
 }
 
 /** ENG-2037 — a Reel's result: the same shape as an ad's, with the Reel checks. */
@@ -244,6 +260,18 @@ const onPlanReply = z
       .max(8)
       .optional()
       .catch(undefined),
+    // ENG-2379 — how each planned shot ends. A missing or odd list reads as none, as before.
+    ends: z
+      .array(z.object({
+        shot: z.number().int().min(1).max(50),
+        planned: z.string().max(300).catch(''),
+        seen: z.string().max(300).catch(''),
+        at: z.string().max(40).catch(''),
+        matches: z.enum(['yes', 'no', 'unclear']).catch('unclear'),
+      }))
+      .max(12)
+      .optional()
+      .catch(undefined),
   })
   .optional()
   .catch(undefined)
@@ -281,6 +309,7 @@ export const adReviewReplySchema = z.object({
   product_match: productMatchReply,
   on_plan: onPlanReply,
   native: nativeReply,
+  proof: proofReplySchema,
 })
 export type AdReviewReply = z.infer<typeof adReviewReplySchema>
 
@@ -363,7 +392,11 @@ const VISUAL_RULE = `- visual: AI-video mistakes that an ordinary viewer would n
   one of these:
     a hand or body breaking physics while handling the product (passing through it, the product
     floating or stuck to a hand that does not grip it, a hand or arm from nowhere);
-    the product appearing, vanishing, melting, or changing shape, size or number while in full view;
+    the product's pack, or a solid product, appearing, vanishing, melting, or changing shape, size or
+    number while in full view (a soft product such as a balm, jelly, gel, cream or sauce spreading,
+    smearing or thinning as it is applied is not a mistake);
+    a soft product that stays a firm ball or solid lump when it is pressed onto lips, skin or a
+    surface, instead of spreading or smearing (ENG-2360);
     the product in two places at once (in a hand and still on the shelf it was taken from);
     a face, hand or body that warps, or extra, missing or fused fingers you can clearly count;
     the main action not adding up (serum dropped on one hand then applied with both, an object put
@@ -439,6 +472,19 @@ export const ON_PLAN_RULE = `- on_plan: did the video follow its PLAN block? Thi
   pass when there are none.`
 
 /**
+ * ENG-2379 — on-plan's end states. A shot can be present and on time and still end the wrong way (the
+ * plan said the palm turns to face the floor; the video ended palm-up). Kept apart from the on-plan
+ * rule so version 11's wording is unchanged.
+ */
+export const SHOT_ENDS_RULE = `- on_plan "ends": for each Shot in the PLAN whose description says how it must end (where something
+  is, which way it faces, what stays or changes), give {"shot":1,"planned":"...","seen":"...","at":"0:03","matches":"no"}:
+  "planned" is what the plan says must be true when the shot ends, in a few words ("the palm faces
+  the floor and the cup is still stuck to it"). "seen" is what the last frame of that shot really
+  shows, as a plain fact, without trusting the plan. "at" is that last frame's second. "matches" is
+  yes, no or unclear. Leave out shots whose description says nothing about how they end. ends is
+  empty when there is no PLAN block.`
+
+/**
  * ENG-2262 — feels native, ad question only. It asks for signs a viewer would point at, not a taste
  * score, so the answer holds run to run. Creator-style footage passes on purpose: that is native.
  */
@@ -467,7 +513,7 @@ const SHARED_JSON_TAIL = `"captions":{"pass":true,"reason":"...","at":""},"payof
 
 export const AD_REVIEW_SYSTEM = `You review short vertical video ads before a person sees them.
 ${SOUND_RULE}
-${reasonRule('twelve')}
+${reasonRule('thirteen')}
 
 ${BRAND_RULE}
 - hook: something in the first 3 seconds grabs attention: a bold claim or question, on-screen text,
@@ -483,10 +529,12 @@ ${VISUAL_RULE}
 ${CAPTION_MATCH_RULE}
 ${PRODUCT_MATCH_RULE}
 ${ON_PLAN_RULE}
+${SHOT_ENDS_RULE}
 ${NATIVE_RULE}
+${PROOF_RULE}
 
 ${PLAN_AND_FORMAT}
-{"brand":{"pass":true,"reason":"...","at":""},"hook":{"pass":true,"reason":"...","at":"0:00-0:03"},"offer":{"pass":true,"reason":"...","at":""},"cta":{"pass":true,"reason":"...","at":""},"product_match":{"verdict":"fail","reason":"...","at":"0:05","issues":[{"at":"0:05","what":"..."}]},"on_plan":{"verdict":"warn","reason":"...","at":"0:06","issues":[{"kind":"shot","at":"0:06","what":"..."}]},"native":{"verdict":"warn","reason":"...","at":"0:02","signs":[{"kind":"skin","at":"0:02","what":"..."}]},${SHARED_JSON_TAIL}`
+{"brand":{"pass":true,"reason":"...","at":""},"hook":{"pass":true,"reason":"...","at":"0:00-0:03"},"offer":{"pass":true,"reason":"...","at":""},"cta":{"pass":true,"reason":"...","at":""},"product_match":{"verdict":"fail","reason":"...","at":"0:05","issues":[{"at":"0:05","what":"..."}]},"on_plan":{"verdict":"warn","reason":"...","at":"0:06","issues":[{"kind":"shot","at":"0:06","what":"..."}],"ends":[{"shot":1,"planned":"...","seen":"...","at":"0:03","matches":"no"}]},"native":{"verdict":"warn","reason":"...","at":"0:02","signs":[{"kind":"skin","at":"0:02","what":"..."}]},"proof":{"shots":[{"shot":1,"at":"0:00-0:03","claim":"sticks","lastFrameAt":"0:03","facing":"up","product":"above","samePlace":true,"otherSupport":false,"resultShown":true,"seen":"..."}]},${SHARED_JSON_TAIL}`
 
 /** A short fingerprint of the question wording, stored with every result and trace. */
 export const AD_REVIEW_PROMPT_HASH = createHash('sha256').update(AD_REVIEW_SYSTEM).digest('hex').slice(0, 12)
@@ -691,6 +739,8 @@ export interface ReviewAdVideoParams {
   motionSheets?: (path: string, durationSeconds: number) => Promise<MotionSheets | null>
   /** ENG-2260 — the product photos for product match (`loadProductPhotos`). None: product match is skipped. */
   productPhotos?: ProductPhoto[] | null
+  /** ENG-2379 — tests inject the full-size proof-shot frames. Production makes them with ffmpeg. */
+  proofFrames?: (path: string, shots: readonly PlannedProofShot[], durationSeconds: number) => Promise<ProofFrame[]>
 }
 
 const PLAN_LINES_MAX = 12
@@ -702,13 +752,17 @@ export function adReviewPlanBlock(plan: AdReviewPlan | null | undefined): string
   if (!plan) return ''
   const lines: string[] = []
   if (plan.hookLine) lines.push(`Hook line: ${clip(plan.hookLine)}`)
+  const proof = new Map(plannedProofShots(plan.shots).map((p) => [p.shot, p.claim]))
   for (const [i, s] of plan.shots.slice(0, PLAN_LINES_MAX).entries()) {
+    // ENG-2379 — a proof shot is named, so the proof check describes it.
+    const claim = proof.get(i + 1)
+    const mark = claim ? ` (PROOF SHOT: ${claim.replace('_', ' and ')})` : ''
     const parts = [
       s.action ? clip(s.action) : null,
       s.line ? `said: ${clip(s.line)}` : null,
       s.onScreen ? `on screen: ${clip(s.onScreen)}` : null,
     ].filter(Boolean)
-    lines.push(`Shot ${i + 1}, ${sec(s.startSec)}–${sec(s.endSec)}: ${parts.join('; ') || 'no description'}`)
+    lines.push(`Shot ${i + 1}, ${sec(s.startSec)}–${sec(s.endSec)}${mark}: ${parts.join('; ') || 'no description'}`)
   }
   for (const c of plan.captions.slice(0, PLAN_LINES_MAX)) lines.push(`Caption ${sec(c.startSec)}–${sec(c.endSec)}: ${clip(c.text)}`)
   // ENG-2261 — what on-plan also judges. Only listed when there are any.
@@ -730,6 +784,8 @@ export function adReviewUserText(params: {
   mode?: AdMode
   /** ENG-2260 — how many product photos follow the motion sheets. Ad mode only. */
   productPhotos?: number
+  /** ENG-2379 — how many full-size proof-shot frames come last. Ad mode only. Left out: none. */
+  proofFrames?: number
 }): string {
   return [
     adReviewBrandBlock(params.brand),
@@ -738,6 +794,7 @@ export function adReviewUserText(params: {
     soundFact(params.hasAudio, params.mode),
     motionFact(params.motion),
     params.mode === 'reel' ? '' : productFact(params.productPhotos ?? 0),
+    params.mode === 'reel' || !params.proofFrames ? '' : proofFact(params.proofFrames),
     adReviewPlanBlock(params.plan),
   ].filter(Boolean).join('\n')
 }
@@ -747,6 +804,10 @@ function motionFact(motion: { fps: number; sheets: number } | null | undefined):
     return 'MOTION SHEETS: none were made. Judge visual quality from the video alone.'
   }
   return `MOTION SHEETS: ${motion.sheets} picture(s) above, after the video, each with 8 frames taken ${motion.fps} times a second. Use them for the visual check.`
+}
+
+function proofFact(count: number): string {
+  return `PROOF FRAMES: ${count} full-size picture(s) at the very end, each labelled PROOF FRAME with its shot and second. Use them for proof and for on_plan "ends".`
 }
 
 function productFact(count: number): string {
@@ -850,24 +911,56 @@ const ON_PLAN_KIND_LABELS: Record<(typeof ON_PLAN_KINDS)[number], string> = {
   lesson: 'Lesson',
 }
 
+const plain = (s: string) => s.trim().replace(/[.\s]+$/, '')
+
+/**
+ * ENG-2379 — the planned shots that did not end the way the plan says, as on-plan shot misses. A miss
+ * on a proof shot is hard: it fails like a hook line or a ban. "unclear" is never a miss.
+ */
+export function shotEndMisses(
+  ends: NonNullable<AdReviewReply['on_plan']>['ends'],
+  proofShots: readonly number[] = [],
+): Array<{ kind: (typeof ON_PLAN_KINDS)[number]; at: string; what: string; hard: boolean }> {
+  return (ends ?? [])
+    .filter((end) => end.matches === 'no' && plain(end.planned))
+    .map((end) => {
+      const seen = plain(end.seen)
+      return {
+        kind: 'shot' as const,
+        at: end.at.trim(),
+        what: `Shot: shot ${end.shot} should end with ${plain(end.planned)}${seen ? `, but the last frame shows ${seen}` : ', but it does not'}`,
+        hard: proofShots.includes(end.shot),
+      }
+    })
+}
+
 /**
  * ENG-2261 on-plan. Skipped when there is no plan, whatever the model said, and when the model skipped
  * or gave no answer. The kind of each miss decides, not the model's own verdict: a hook line not said
  * (or shown) or a broken ban fails the ad while `ON_PLAN_FAILS` is on; shots and lessons only warn.
  * A verdict with no issue to point to warns, never fails.
+ * ENG-2379: a planned shot that ends the wrong way is a shot miss too (`ends`). On a proof shot
+ * (`proofShots`, numbered from 1) it fails like a hook line: the shot was the proof.
  */
 export function onPlanCheck(
   reply: AdReviewReply['on_plan'],
   hasPlan: boolean,
   fails: boolean = ON_PLAN_FAILS,
+  proofShots: readonly number[] = [],
 ): AdCheckResult {
   if (!hasPlan) return ON_PLAN_NO_PLAN
   if (!reply) return { pass: true, status: 'skipped', reason: 'On-plan was not checked: the check gave no answer for it.' }
   if (reply.verdict === 'skip') return { pass: true, status: 'skipped', reason: reply.reason }
-  const hard = (kind: string) => kind === 'hook' || kind === 'ban'
-  const found = (reply.issues ?? [])
-    .map((i) => ({ kind: i.kind, at: i.at.trim(), what: `${ON_PLAN_KIND_LABELS[i.kind]}: ${i.what.trim().replace(/[.\s]+$/, '')}` }))
-    .sort((a, b) => Number(hard(b.kind)) - Number(hard(a.kind)))
+  const found = [
+    ...(reply.issues ?? []).map((i) => ({
+      kind: i.kind,
+      at: i.at.trim(),
+      what: `${ON_PLAN_KIND_LABELS[i.kind]}: ${plain(i.what)}`,
+      hard: i.kind === 'hook' || i.kind === 'ban',
+    })),
+    ...shotEndMisses(reply.ends, proofShots),
+  ]
+    .sort((a, b) => Number(b.hard) - Number(a.hard))
     .slice(0, 6)
   if (found.length === 0) {
     if (reply.verdict === 'pass') return judged({ pass: true, reason: reply.reason, at: reply.at })
@@ -879,7 +972,7 @@ export function onPlanCheck(
     : `${issues.map((i) => (i.at ? `${i.what} at ${i.at}` : i.what)).join('; ')}.`).slice(0, 600)
   const at = issues.find((i) => i.at)?.at ?? reply.at?.trim()
   const check: AdCheckResult = { pass: false, reason, ...(at ? { at } : {}), issues }
-  const failing = found.some((i) => hard(i.kind))
+  const failing = found.some((i) => i.hard)
   if (failing && fails) return check
   return {
     ...check,
@@ -1083,6 +1176,8 @@ interface Judgement<Reply, Id> {
   costUsd: number | null
   model: string | null
   motion: { fps: number; sheets: number } | null
+  /** ENG-2379 — how many full-size proof-shot frames were sent. */
+  proofFrames: number
 }
 
 /** The one model call (asked again once on an unusable answer, or on speech in a silent file). */
@@ -1094,6 +1189,8 @@ async function judgeVideo<Reply, Id>(
     schema: z.ZodType<Reply>
     speechIn: (reply: Reply) => Id[]
     mode: AdMode
+    /** ENG-2379 — the plan's proof shots, ad only. Each gets its first and last frame at full size. */
+    proofShots?: readonly PlannedProofShot[]
   },
 ): Promise<Judgement<Reply, Id>> {
   const { durationSeconds, hasAudio } = facts
@@ -1103,6 +1200,11 @@ async function judgeVideo<Reply, Id>(
   const motion = sheets ? { fps: sheets.fps, sheets: sheets.sheets.length } : null
   // ENG-2260 — product photos go after the motion sheets, ad mode only.
   const photos = question.mode === 'reel' ? [] : (params.productPhotos ?? [])
+  // ENG-2379 — full-size proof-shot frames go last, ad mode only.
+  const proofShots = question.mode === 'reel' ? [] : (question.proofShots ?? [])
+  const proofFrames = proofShots.length
+    ? await (params.proofFrames ?? makeProofFrames)(params.videoPath, proofShots, durationSeconds).catch(() => [])
+    : []
   const extraParts = [
     ...(sheets?.sheets ?? []).flatMap((sheet) => [
       { type: 'text' as const, text: motionSheetLabel(sheet, sheets!.fps) },
@@ -1112,6 +1214,10 @@ async function judgeVideo<Reply, Id>(
       { type: 'text' as const, text: `PRODUCT PHOTO ${i + 1} of ${photos.length}: the real product.` },
       { type: 'image' as const, base64: photo.base64, mimeType: photo.mimeType },
     ]),
+    ...proofFrames.flatMap((frame) => [
+      { type: 'text' as const, text: proofFrameLabel(frame) },
+      { type: 'image' as const, base64: frame.base64, mimeType: frame.mimeType },
+    ]),
   ]
   const userText = adReviewUserText({
     brand: params.brand,
@@ -1120,7 +1226,9 @@ async function judgeVideo<Reply, Id>(
     hasAudio,
     plan: params.plan,
     motion,
-    ...(question.mode === 'reel' ? { mode: question.mode } : { productPhotos: photos.length }),
+    ...(question.mode === 'reel'
+      ? { mode: question.mode }
+      : { productPhotos: photos.length, ...(proofFrames.length ? { proofFrames: proofFrames.length } : {}) }),
   })
 
   let attempts = 0
@@ -1173,11 +1281,13 @@ async function judgeVideo<Reply, Id>(
     costUsd: costUsd != null ? Math.round(costUsd * 1_000_000) / 1_000_000 : null,
     model,
     motion,
+    proofFrames: proofFrames.length,
   }
 }
 
 export async function reviewAdVideo(params: ReviewAdVideoParams): Promise<AdReview> {
   const photoCount = params.productPhotos?.length ?? 0
+  const proofShots = params.plan ? plannedProofShots(params.plan.shots) : []
   const ranges = params.lengthRanges ?? DEFAULT_AD_LENGTH_RANGES
   const { durationSeconds, hasAudio } = await measuredFacts(params)
   const length = checkAdLength(durationSeconds, params.platform, ranges)
@@ -1201,6 +1311,7 @@ export async function reviewAdVideo(params: ReviewAdVideoParams): Promise<AdRevi
       product_match: photoCount === 0 ? PRODUCT_MATCH_NO_PHOTO : skipped,
       on_plan: params.plan ? skipped : ON_PLAN_NO_PLAN,
       native: { pass: true, status: 'skipped', reason: skipped.reason },
+      proof: proofShots.length ? skipped : proofCheck(undefined, []),
     }
     if (!params.brand.hasSavedLook) checks.brand = uncheckedBrand(params.brand.name)
     return {
@@ -1223,6 +1334,7 @@ export async function reviewAdVideo(params: ReviewAdVideoParams): Promise<AdRevi
     schema: adReviewReplySchema,
     speechIn: checksDescribingSpeech,
     mode: 'ad',
+    proofShots,
   })
   const { reply } = judgement
   const unjudged: AdCheckResult = { pass: false, reason: `Not checked: ${judgement.lastError}.` }
@@ -1239,9 +1351,13 @@ export async function reviewAdVideo(params: ReviewAdVideoParams): Promise<AdRevi
     visual: reply ? visualCheck(reply.visual) : unjudged,
     caption_match: reply ? captionMatchCheck(reply.caption_match, hasAudio) : hasAudio === false ? AD_CAPTION_MATCH_SILENT : unjudged,
     product_match: reply || photoCount === 0 ? productMatchCheck(reply?.product_match, photoCount) : unjudged,
-    on_plan: reply || !params.plan ? onPlanCheck(reply?.on_plan, Boolean(params.plan)) : unjudged,
+    on_plan: reply || !params.plan
+      ? onPlanCheck(reply?.on_plan, Boolean(params.plan), ON_PLAN_FAILS, proofShots.map((p) => p.shot))
+      : unjudged,
     // It only warns, so with no answer it is left out, never failed.
     native: reply ? nativeCheck(reply.native) : { pass: true, status: 'skipped', reason: unjudged.reason },
+    // ENG-2379 — facts from the model, the verdict from code. No proof shot: skipped, as before.
+    proof: reply || proofShots.length === 0 ? proofCheck(reply?.proof, proofShots) : unjudged,
   }
   for (const id of judgement.heardOnSilent) {
     // Visual quality never fails the ad on its own setting; an untrusted answer is left out instead.
@@ -1264,6 +1380,7 @@ export async function reviewAdVideo(params: ReviewAdVideoParams): Promise<AdRevi
     attempts: judgement.attempts,
     motion: judgement.motion,
     ...(photoCount ? { productPhotos: photoCount } : {}),
+    ...(judgement.proofFrames ? { proofFrames: judgement.proofFrames } : {}),
   }
 }
 

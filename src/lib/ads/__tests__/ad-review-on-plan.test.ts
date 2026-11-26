@@ -153,7 +153,7 @@ describe('on-plan question', () => {
   it('leaves the Reel question word for word', () => {
     expect(REEL_REVIEW_SYSTEM).not.toContain('on_plan')
     // Staging's Reel question, including the ENG-2263 visual rule. On plan does not change it.
-    expect(REEL_REVIEW_PROMPT_HASH).toBe('af776d25c5e0')
+    expect(REEL_REVIEW_PROMPT_HASH).toBe('4aa1917a550c')
   })
 
   it('gives the plan\'s spoken lines, lessons and bans in the PLAN block', () => {
