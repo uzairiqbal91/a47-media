@@ -19,7 +19,32 @@ Story video is fully generic: characters, style, theme and rules come from each 
 - A brand workspace with **usable brand photos** (Story video refuses without them)
 - Usage credit for video starts
 
-No DB migration required. Flags and type live in existing `automations` columns / `selection_criteria` JSON.
+### Apply the staging migration first (required)
+
+Without this, create Story video returns **500** with:
+
+`new row for relation "automations" violates check constraint "automations_output_type_check"`
+
+The prior check only allowed `post` and `ad`. Apply
+`supabase/migrations/20261126_01_automation_variety_story_mode.sql` on the **staging** DB
+(Supabase SQL Editor or your usual staging push) before UI/MCP create tests:
+
+```sql
+BEGIN;
+
+ALTER TABLE public.automations DROP CONSTRAINT IF EXISTS automations_output_type_check;
+ALTER TABLE public.automations
+  ADD CONSTRAINT automations_output_type_check
+  CHECK (output_type = ANY (ARRAY['post'::text, 'ad'::text, 'story'::text]));
+
+COMMENT ON COLUMN public.automations.output_type IS
+  'What each run makes. post: one unpublished feed draft. ad: one make_ad video saved to the library. story: one character story video from brand photos and the series theme instruction. Nothing is posted.';
+
+COMMIT;
+```
+
+Idempotent (safe to re-run). Variety still uses `selection_criteria.variety` only — no new column.
+No other output-type CHECK/enum needed (none found on runs/logs tables).
 
 ## MCP: create a Story video (price-first)
 
