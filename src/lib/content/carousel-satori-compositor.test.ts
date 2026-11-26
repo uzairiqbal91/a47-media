@@ -9,6 +9,7 @@ import {
   highlightSlicesByLine,
   layoutSatoriSlideText,
   legibilityTreatmentsFor,
+  photoEdgeColor,
   resolveArchetypeRenderTheme,
   underCopyGradientRegions,
   withoutBareEllipsis,
@@ -699,6 +700,77 @@ describe('ENG-2208 — a painted deck\'s template slide: the paste\'s photo crop
     expect(await redAt(kept.background, 395)).toBe(true)
     expect(kept.metrics.photoFit).toMatchObject({ protected: 1, edits: ['text_safe_crop'] })
     expect(centred.metrics.photoFit).toBeUndefined()
+  })
+})
+
+describe('ENG-2392 — the brand\'s own product photo on the plain cover: whole, on its own colour', () => {
+  const fade = { type: 'linear_fade', box: { x: 0, y: 0.45, width: 1, height: 0.55 }, color: '#000000', opacity: 0.86, direction: 'top_to_bottom', startPercent: 0, endPercent: 50, confidence: 1, source: 'pixel_measurement' }
+  // A square studio photo: a light grey backdrop, a dark shoe reaching both side edges.
+  const shoe = async (side = 800) => {
+    const raw = Buffer.alloc(side * side * 3)
+    for (let y = 0; y < side; y++) for (let x = 0; x < side; x++) {
+      const inShoe = y >= side * 0.4 && y < side * 0.7 && x >= side * 0.02 && x < side * 0.98
+      raw.set(inShoe ? [20, 20, 24] : [236, 234, 230], (y * side + x) * 3)
+    }
+    return sharp(raw, { raw: { width: side, height: side, channels: 3 } }).png().toBuffer()
+  }
+  const params = async (extra: Partial<ComposeSatoriSlideParams> = {}): Promise<ComposeSatoriSlideParams> => ({
+    slide: { headline: 'Take the original Tree Runner on a city walk', body: 'A light shoe for every day.' },
+    archetype, headlineSlot: slot({ box: { x: 0.08, y: 0.7, width: 0.84, height: 0.14 } }), bodySlot: slot({ box: { x: 0.08, y: 0.86, width: 0.84, height: 0.08 } }),
+    theme, width: W, height: H,
+    referenceLayout: { mediaBox: { x: 0, y: 0, width: 1, height: 1 }, overlayTreatments: [fade] } as unknown as CarouselReferenceLayout,
+    background: await shoe(),
+    photoFit: { protect: [], whole: true },
+    ...extra,
+  })
+  const pixels = async (png: Buffer) => sharp(png).removeAlpha().raw().toBuffer()
+  const at = (raw: Buffer, x: number, y: number) => Array.from(raw.subarray((y * W + x) * 3, (y * W + x) * 3 + 3))
+
+  it('the fill is the photo\'s own background colour, read off its edges', () => {
+    const raw = Buffer.alloc(10 * 10 * 3)
+    for (let i = 0; i < 100; i++) raw.set(i % 10 === 0 || i % 10 === 9 || i < 10 || i >= 90 ? [240, 238, 232] : [10, 10, 10], i * 3)
+    expect(photoEdgeColor(raw, 10, 10)).toEqual([240, 238, 232])
+  })
+
+  it('a square product photo comes out whole above the words, the rest its own grey, with no fade under the words', async () => {
+    const input = await params()
+    const result = await composeSatoriCarouselSlide(input)
+    expect(result.metrics.photoFit?.edits).toEqual(['whole_photo_on_eceae6'])
+    const clean = await pixels(result.background)
+    const words = Math.min(...underCopyGradientRegions(input).map(({ region }) => region.y0))
+    // Both ends of the shoe are on the slide, in the free space above the words.
+    let top = H, bottom = 0
+    for (let y = 0; y < H; y++) if (at(clean, W / 2, y)[0] < 80) { top = Math.min(top, y); bottom = Math.max(bottom, y) }
+    expect(bottom).toBeLessThan(words)
+    const row = Math.round((top + bottom) / 2)
+    const dark = Array.from({ length: W }, (_, x) => x).filter((x) => at(clean, x, row)[0] < 80)
+    // The grey on both sides of it, and the shoe as long against its height as in the photo (0.96 to 0.3): nothing cut.
+    expect(at(clean, 0, row)[0]).toBeGreaterThan(200)
+    expect(at(clean, W - 1, row)[0]).toBeGreaterThan(200)
+    expect((dark.at(-1)! - dark[0] + 1) / (bottom - top + 1)).toBeCloseTo(0.96 / 0.3, 1)
+    // Under the words: the photo's grey, no fade.
+    expect(at(clean, 10, H - 4)).toEqual([236, 234, 230])
+    // The words read on it: dark type on the light grey.
+    expect(result.metrics.colorsUsed.headlineContrast ?? 0).toBeGreaterThanOrEqual(4.5)
+  })
+
+  it('with too little free space beside the words it is cropped as before, with its fade', async () => {
+    const input = await params({ headlineSlot: slot({ box: { x: 0.08, y: 0.3, width: 0.84, height: 0.14 } }), bodySlot: slot({ box: { x: 0.08, y: 0.86, width: 0.84, height: 0.08 } }) })
+    const result = await composeSatoriCarouselSlide(input)
+    const cropped = await composeSatoriCarouselSlide({ ...input, photoFit: { protect: [] } })
+    expect(Buffer.compare(result.background, cropped.background)).toBe(0)
+    expect(result.metrics.photoFit?.edits.some((edit) => edit.startsWith('whole_photo'))).toBe(false)
+  })
+
+  it('any other photo is cropped exactly as before', async () => {
+    const input = await params({ photoFit: { protect: [] } })
+    const result = await composeSatoriCarouselSlide(input)
+    const clean = await pixels(result.background)
+    // The square photo fills the 4:5 slide: its sides are cut, so the shoe runs off both edges.
+    let row = -1
+    for (let y = 0; y < H && row < 0; y++) if (at(clean, W / 2, y)[0] < 80) row = y + 10
+    expect(at(clean, 1, row)[0]).toBeLessThan(80)
+    expect(result.metrics.photoFit?.edits.some((edit) => edit.startsWith('whole_photo'))).toBe(false)
   })
 })
 

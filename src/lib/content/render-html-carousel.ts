@@ -4894,9 +4894,10 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
   })
   let background: Buffer | undefined = params.picture
   const bgUrl = slide.resolvedImageUrl
+  const inlineUrl = bgUrl?.startsWith('data:') ? Buffer.from(bgUrl.slice(bgUrl.indexOf(',') + 1), 'base64') : undefined
   if (bgUrl && !background) {
-    if (bgUrl.startsWith('data:')) {
-      background = Buffer.from(bgUrl.slice(bgUrl.indexOf(',') + 1), 'base64')
+    if (inlineUrl) {
+      background = inlineUrl
     } else {
       // ENG-588 — a kept or replayed picture can be one of our own `A47` / `hero-images` objects.
       const downloaded = await downloadStoredImageAsBase64(bgUrl).catch(() => null)
@@ -4904,6 +4905,10 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
     }
   }
 
+  // ENG-2392 (Andre, 26 Nov: "whole photo, plain colour") — the cover drawn with the brand's own saved product photo: shown
+  // whole, never its sides cut. Any other photo (news, people, places, a rescue) is cropped as before.
+  const wholeProductPhoto = slide.position === 1 && slide.asset?.reasonCode === 'brand_product_photo' && Boolean(slide.asset.brandProduct)
+    && Boolean(background) && (!params.picture || Boolean(inlineUrl?.equals(params.picture)))
   const referenceLayout = resolveCarouselReferenceEntry(styleProfile, slide)?.layout
   // ENG-1132 — a slide drawn with NO picture on a style whose layout keeps room for one (a refused or
   // fake-photo paint) used that layout's small text boxes around an empty picture area: 7 Oct, a taxi
@@ -5024,8 +5029,9 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
       logo,
       referenceLayout: tinted ?? referenceLayout,
       safeArea: slots.safeArea,
-      // ENG-2208 — the photo cropped as the painted slides' pastes crop it.
-      ...(background ? { photoFit: { protect: pictureProtect ?? [] } } : {}),
+      // ENG-2208 — the photo cropped as the painted slides' pastes crop it. ENG-2392 — the brand's own product photo on the
+      // cover is shown whole instead.
+      ...(background ? { photoFit: { protect: pictureProtect ?? [], ...(wholeProductPhoto ? { whole: true as const } : {}) } } : {}),
       ...(tintScrims ? { underCopyGradient: { scrims: tintScrims } } : {}),
       ...(params.strictLegibility ? { strictLegibility: true } : {}),
     }

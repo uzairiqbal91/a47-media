@@ -818,6 +818,73 @@ export function legibilityTreatmentsFor(params: Pick<ComposeSatoriSlideParams, '
   })
 }
 
+/**
+ * ENG-2392 — the colour a photo's own background is: the median of each channel along its outermost pixels (two deep).
+ * A studio product photo's edges are its backdrop. PURE.
+ */
+export function photoEdgeColor(raw: Buffer, width: number, height: number, channels = 3): [number, number, number] {
+  const ring = Math.max(1, Math.min(2, Math.floor(Math.min(width, height) / 4)))
+  const values: number[][] = [[], [], []]
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (x >= ring && x < width - ring && y >= ring && y < height - ring) continue
+      const at = (y * width + x) * channels
+      for (let c = 0; c < 3; c++) values[c].push(raw[at + c])
+    }
+  }
+  const median = (list: number[]) => list.sort((a, b) => a - b)[Math.floor(list.length / 2)] ?? 0
+  return [median(values[0]), median(values[1]), median(values[2])]
+}
+
+/** ENG-2392 — the least share of the picture area a whole photo must have beside the words; less, it is cropped as before. */
+const WHOLE_PHOTO_MIN_BAND = 0.35
+/** ENG-2392 — the clear space kept between a whole photo and the words (share of the slide's height). */
+const WHOLE_PHOTO_GAP = 0.03
+
+/**
+ * ENG-2392 — a photo shown whole (never cut) in the picture area's free band above or below the slide's words (the larger;
+ * the drawn lines, `underCopyGradientRegions`), centred there, with its own edge colour (`photoEdgeColor`) filling the
+ * rest of the area. A transparent photo stands on the slide's background. Null when that band is under
+ * {@link WHOLE_PHOTO_MIN_BAND} of the area: the photo is cropped as before.
+ */
+async function wholePhotoBesideWords(
+  params: ComposeSatoriSlideParams,
+  photo: Buffer,
+  media: { left: number; top: number; width: number; height: number },
+): Promise<FittedPhoto | null> {
+  const words = underCopyGradientRegions(params).map(({ region }) => region)
+    .filter((region) => region.y1 > media.top && region.y0 < media.top + media.height)
+  const gap = Math.round(WHOLE_PHOTO_GAP * params.height)
+  const top = words.length > 0 ? Math.min(...words.map((region) => region.y0)) : media.top + media.height
+  const bottom = words.length > 0 ? Math.max(...words.map((region) => region.y1)) : media.top + media.height
+  const above = { y0: media.top, y1: Math.max(media.top, top - gap) }
+  const below = { y0: Math.min(media.top + media.height, bottom + gap), y1: media.top + media.height }
+  const band = above.y1 - above.y0 >= below.y1 - below.y0 ? above : below
+  if (band.y1 - band.y0 < WHOLE_PHOTO_MIN_BAND * media.height) return null
+  const flat = await sharp(photo).rotate().flatten({ background: params.theme.background }).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+  const [r, g, b] = photoEdgeColor(flat.data, flat.info.width, flat.info.height, flat.info.channels)
+  const room = { width: media.width, height: band.y1 - band.y0 }
+  const scale = Math.min(room.width / flat.info.width, room.height / flat.info.height)
+  const width = Math.max(1, Math.min(room.width, Math.round(flat.info.width * scale)))
+  const height = Math.max(1, Math.min(room.height, Math.round(flat.info.height * scale)))
+  const placed = await sharp(flat.data, { raw: { width: flat.info.width, height: flat.info.height, channels: flat.info.channels as 3 } })
+    .resize(width, height, { fit: 'fill', kernel: 'lanczos3' })
+    .png()
+    .toBuffer()
+  const left = Math.round((media.width - width) / 2)
+  const photoTop = band.y0 - media.top + Math.round((room.height - height) / 2)
+  const raw = await sharp({ create: { width: media.width, height: media.height, channels: 3, background: { r, g, b } } })
+    .composite([{ input: placed, left, top: photoTop }])
+    .removeAlpha()
+    .raw()
+    .toBuffer()
+  return {
+    raw, width: media.width, height: media.height, scale, neededScale: scale,
+    photoRect: { left, top: photoTop, width, height },
+    edits: [`whole_photo_on_${[r, g, b].map((value) => value.toString(16).padStart(2, '0')).join('')}`],
+  }
+}
+
 /** ENG-2208 — each photo's crops by size and keep boxes: a size-only compose lays the same photo out many times. */
 const fittedPhotos = new WeakMap<Buffer, Map<string, Promise<FittedPhoto>>>()
 function fittedPhotoFor(photo: Buffer, width: number, height: number, protect: readonly NormalizedBox[]): Promise<FittedPhoto> {
@@ -906,6 +973,8 @@ interface CleanBackground {
   picture?: Buffer
   photoFit?: SatoriSlideMetrics['photoFit']
   photoFaces?: PixelBox[]
+  /** ENG-2392 — the photo was drawn whole on its own colour: no fade or scrim under the words. */
+  wholePhoto?: true
   underCopyGradient?: SatoriSlideMetrics['underCopyGradient']
   /** The copy regions the drawn gradient was read against: every drawn word must lie in one. */
   gradientRegions?: CopyGradientRegion[]
@@ -953,8 +1022,10 @@ async function composeCleanBackground(params: ComposeSatoriSlideParams): Promise
       // ENG-2208 — a painted deck's template slide crops its photo as the photo pastes do (its lettering
       // and people kept whole, else its salient part), where a centre crop cut heads and signs.
       const protect = params.photoFit?.protect ?? []
-      const fitted = await fittedPhotoFor(params.background, media.width, media.height, protect)
+      const whole = params.photoFit?.whole ? await wholePhotoBesideWords(params, params.background, media) : null
+      const fitted = whole ?? await fittedPhotoFor(params.background, media.width, media.height, protect)
       clean.photoFit = { edits: fitted.edits, scale: Math.round(fitted.scale * 100) / 100, protected: protect.length }
+      if (whole) clean.wholePhoto = true
       const rect = fitted.photoRect ?? { left: 0, top: 0, width: media.width, height: media.height }
       const faces = protect.flatMap(({ face }: PersonKeepBox) => face ? [{
         x0: media.left + rect.left + face.x * rect.width, y0: media.top + rect.top + face.y * rect.height,
@@ -1003,8 +1074,9 @@ async function composeCleanBackground(params: ComposeSatoriSlideParams): Promise
       })
     }
   }
-  // ENG-2208 — the drawn gradient replaces the style's fade; refused, the fade draws as before.
-  const treatments = gradientDrawn(clean) ? [] : legibilityTreatmentsFor(params)
+  // ENG-2208 — the drawn gradient replaces the style's fade; refused, the fade draws as before. ENG-2392 — a whole photo
+  // beside the words leaves them on its plain colour: no fade.
+  const treatments = gradientDrawn(clean) || clean.wholePhoto ? [] : legibilityTreatmentsFor(params)
   for (const treatment of treatments) {
     const input = treatmentSvg(params.width, params.height, treatment, params.theme.background)
     if (input) layers.push({ input })
@@ -1014,7 +1086,7 @@ async function composeCleanBackground(params: ComposeSatoriSlideParams): Promise
 
 /** The archetype's own bottom scrim, unless the under-copy gradient already made the words read (the paste draws none). */
 function archetypeScrimOpacity(params: ComposeSatoriSlideParams, clean: CleanBackground): number {
-  if (gradientDrawn(clean)) return 0
+  if (gradientDrawn(clean) || clean.wholePhoto) return 0
   return typeof params.archetype.gradientOpacity === 'number' ? params.archetype.gradientOpacity : 0.5
 }
 
@@ -1057,7 +1129,15 @@ export interface ComposeSatoriSlideParams {
    * (`fitPhotoToWindow`, `protect` — the photo's lettering and people — kept whole), at any scale. Absent:
    * the centre crop, as every other template draws.
    */
-  photoFit?: { protect?: NormalizedBox[] }
+  photoFit?: {
+    protect?: NormalizedBox[]
+    /**
+     * ENG-2392 (Andre, 26 Nov: "whole photo, plain colour") — a brand's own saved product photo on the plain cover: shown
+     * whole ({@link wholePhotoBesideWords}) in the free space beside the words, the photo's own background colour filling
+     * the rest, with no fade. With too little free space it is cropped as before.
+     */
+    whole?: true
+  }
   /**
    * ENG-2208 — an under-tint style's template slide (`underTintFallbackLayout`): the reference's scrims
    * (`bandPx` in slide px, `insetPx` to the analysed spot's edge) and the full-bleed paste's copy gradient, drawn under these words, in place of the
