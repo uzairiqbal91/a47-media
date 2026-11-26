@@ -330,7 +330,7 @@ export type RightPersonVerdict =
  * gate found; it still needs its page text to name them, and it is not held.
  */
 export function rightPersonCheck(params: {
-  requirement: Pick<CarouselSubjectRequirement, 'kind' | 'identityEntities' | 'entityKinds' | 'protectedEntities' | 'matchNames'> | undefined
+  requirement: (Pick<CarouselSubjectRequirement, 'kind' | 'identityEntities' | 'entityKinds' | 'protectedEntities' | 'matchNames'> & Partial<Pick<CarouselSubjectRequirement, 'storyEntities'>>) | undefined
   analysis: Pick<CarouselImageAnalysis, 'entities' | 'depictsIdentifiablePeople'> | undefined
   entityMatch: number
   pageText?: string
@@ -352,7 +352,7 @@ export function rightPersonCheck(params: {
   const showsPeople = params.analysis ? (params.analysis.depictsIdentifiablePeople || detected.length > 0) : true
   if (!showsPeople) return { pass: true, code: 'faceless_related_image' }
   const requirement = params.requirement
-  const named = people.map((person) => pageAndReadingName(requirement, person, params.pageText, detected, params.namedPersonPortrait === true)).filter((entry) => entry.named)
+  const named = people.map((person) => pageAndReadingName(requirement, person, params.pageText, detected)).filter((entry) => entry.named)
   if (named.length === 0) return { pass: false, code: 'page_text_does_not_name_person' }
   const matcherAgrees = named.some((entry) => entry.confirmed)
     && (params.namedPersonPortrait === true || params.entityMatch >= MIN_PERSON_IDENTITY_ENTITY_MATCH)

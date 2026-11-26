@@ -1221,17 +1221,35 @@ const alignsWithAny = (names: string[], reading: string) => names.some((name) =>
 /**
  * ENG-2385 — the photo's page names this slide's person, and the reading is them by the same name (the photo desk's
  * right-person rule). `named`: the page names them at all.
+ * ENG-2402 (staging render b569c66f: four real photos of "Rupa Biswas Sen" on an ordinary slide, two from pages naming
+ * her "Rupa Biswas" only, all refused here) — on every named-person slide a page may also name them by one of their
+ * strict short forms ({@link shortFormsOf}, under {@link sourceNamesThisPerson}'s rules), unless another of the story's
+ * people shares it ("Rupa Biswas" when the story also names "Rupa Biswas Roy"); the reading then is them word for word
+ * or by such a form. And a page that writes the whole name with a "Jr" after it ("Martin Luther King Jr") is of
+ * someone else, whatever the reading.
  */
-export function pageAndReadingName(requirement: Pick<CarouselSubjectRequirement, 'matchNames'>, person: string, pageText: string | undefined, readings: string[], portrait = false): { named: boolean; confirmed: boolean } {
+export function pageAndReadingName(requirement: Pick<CarouselSubjectRequirement, 'matchNames'> & Partial<Pick<CarouselSubjectRequirement, 'storyEntities' | 'entityKinds' | 'identityEntities'>>, person: string, pageText: string | undefined, readings: string[]): { named: boolean; confirmed: boolean } {
+  if (namesAJunior(pageText, person)) return { named: false, confirmed: false }
   const onPage = namesMatched(requirement, person).filter((name) => textNamesPerson(pageText, name))
   const exactly = chainOf(person) !== undefined && sourceNamesExactly(pageText, person)
-  // ENG-2402 — a portrait the gate passed by a short form of the name (`portrait`) is held to the gate's own rule.
-  const asPortrait = portrait && sourceNamesThisPerson(pageText, person)
+  const others = [...(requirement.identityEntities ?? []), ...identityNames(requirement.storyEntities ?? [], requirement.entityKinds)]
+  const byShortForm = sourceNamesThisPerson(pageText, person)
+    && !shortFormsOf(person).some((form) => others.some((other) => isAnotherPersonsName(other, [person], form)))
   return {
-    named: onPage.length > 0 || exactly || asPortrait,
+    named: onPage.length > 0 || exactly || byShortForm,
     confirmed: readings.some((reading) => !cannotBePerson(person, reading)
-      && (alignsWithAny(onPage, reading) || (exactly && isExactlyThisName(person, reading)) || (asPortrait && isThisNameOrItsShortForm(person, reading)))),
+      && (alignsWithAny(onPage, reading) || (exactly && isExactlyThisName(person, reading))
+        || (byShortForm && isThisNameOrItsShortForm(person, reading) && !others.some((other) => isAnotherPersonsName(other, [person], reading))))),
   }
+}
+
+/** ENG-2402 — the page writes this whole name with a "Jr" (or "Sr", "II") after it: that is another bearer of it. */
+function namesAJunior(pageText: string | undefined, name: string): boolean {
+  if (!pageText) return false
+  const wanted = writtenName(name)
+  if (wanted.length < 2) return false
+  const words = normalizeText(pageText).split(/[^a-z0-9]+/).filter(Boolean)
+  return words.some((_, at) => wanted.every((word, index) => words[at + index] === word) && NAME_SUFFIXES.has(words[at + wanted.length]))
 }
 
 /**

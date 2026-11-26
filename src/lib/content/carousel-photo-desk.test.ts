@@ -30,7 +30,7 @@ import {
   placedPhotoRecord,
 } from '@/lib/content/carousel-photo-desk'
 import { assignCarouselImages, type CarouselImageAnalysis, type CarouselImageAssignment, type CarouselImageCandidate, type CarouselSlideImageScore } from '@/lib/content/carousel-image-matcher'
-import type { CarouselSubjectRequirement } from '@/lib/content/carousel-subject-requirement'
+import { carouselEntityKey, type CarouselSubjectRequirement } from '@/lib/content/carousel-subject-requirement'
 
 /** A deterministic photo-like frame: fine texture over broad shapes, so it has real detail. */
 async function texturedPhoto(width: number, height: number, seed = 3): Promise<Buffer> {
@@ -1138,5 +1138,57 @@ describe('ENG-2402 — a real portrait is not held back because another slide co
     })
     expect(picks.get(2)).toEqual(['face-2'])
     expect(picks.get(1) ?? []).not.toContain('face-2')
+  })
+})
+
+describe('ENG-2402 — the desk takes the same strict short name on an ordinary named-person slide', () => {
+  // Staging painted render b569c66f (26 Nov), piece 5dd61d9c slide 2 ("Rupa Biswas Sen sang Aaj Shanibar at the 1982
+  // recording session for Disco Jazz"), its stored requirement: four real photos of her passed the gate and the desk
+  // refused all four as `right_person`, two of them from pages naming her "Rupa Biswas" only. The render keeps their
+  // addresses, not their words: the titles below are written from those addresses.
+  const rupa = 'Rupa Biswas Sen'
+  const slide2: Pick<CarouselSubjectRequirement, 'kind' | 'identityEntities' | 'entityKinds' | 'protectedEntities' | 'storyEntities'> = {
+    kind: 'named_person', identityEntities: [rupa], protectedEntities: [rupa, 'Aaj Shanibar', 'Disco Jazz'], storyEntities: [rupa, 'Aaj Shanibar', 'Disco Jazz'],
+    entityKinds: { [carouselEntityKey(rupa)]: 'person', [carouselEntityKey('Aaj Shanibar')]: 'other', [carouselEntityKey('Disco Jazz')]: 'other' },
+  }
+  const check = (pageText: string, read: string[], requirement = slide2, named = rupa) => rightPersonCheck({
+    requirement: { ...requirement, identityEntities: [named], protectedEntities: [named, ...requirement.protectedEntities.slice(1)] },
+    analysis: { entities: read, depictsIdentifiablePeople: true }, entityMatch: 1, pageText,
+  })
+  const theWeek = 'A song’s 44-year wait: how Rupa Biswas went from a Salt Lake loft to GTA 6'
+  const indianExpress = 'GTA 6: Rupa Biswas’ Aaj Shanibar comeback'
+
+  it.each([[theWeek], [indianExpress]])('takes the page "%s" for her, read by either name', (page) => {
+    expect(check(page, ['Rupa Biswas'])).toEqual({ pass: true, code: 'page_text_and_matcher_agree' })
+    expect(check(page, ['Rupa Biswas Sen'])).toEqual({ pass: true, code: 'page_text_and_matcher_agree' })
+  })
+
+  it.each([
+    ['Rupa Biswas Sen', 'Rupa Biswas Roy, singer', ['Rupa Biswas']],
+    ['Rupa Biswas Sen', 'Rupa Biswas Roy, singer', ['Rupa Biswas Sen']],
+    ['Rupa Biswas Sen', 'Rupa Sen Gupta portrait', ['Rupa Sen']],
+    ['Rupa Biswas Sen', 'Rupa Biswas Bengali Disco Classic', ['Rupa Biswas']],
+    ['Rupa Biswas Sen', 'Mita Biswas Sen sings', ['Rupa Biswas']],
+    ['Rupa Biswas Sen', theWeek, ['Mita Biswas Sen']],
+    ['Rupa Biswas Sen', 'Biswas Sen portrait', ['Biswas Sen']],
+    ['Donald John Trump', 'Donald John Trump Jr. speaks at a rally', ['Donald Trump']],
+    ['Donald John Trump', 'Donald John Trump Jr. speaks at a rally', ['Donald John Trump']],
+    ['Martin Luther King', 'Martin Luther King Jr portrait', ['Martin Luther King']],
+    ['John F Kennedy', 'John F. Kennedy Jr. portrait', ['John F Kennedy']],
+    ['Kim Jong Un', 'Kim Jong Il official portrait', ['Kim Jong Un']],
+    ['Kim Jong Un', 'Kim Jong portrait', ['Kim Jong']],
+    ['Lee Hsien Loong', 'Lee Hsien Yang portrait', ['Lee Hsien Loong']],
+    ['George Herbert Walker Bush', 'George Walker Bush portrait', ['George Walker Bush']],
+    ['George W Bush', 'George W. Romney portrait', ['George W Bush']],
+    ['Ludwig van Beethoven', 'Ludwig Beethoven portrait', ['Ludwig Beethoven']],
+  ])('still refuses %s on the page "%s", read as %j', (named, page, read) => {
+    expect(check(page, read, slide2, named).pass).toBe(false)
+  })
+
+  it('a short form another person of the story shares names no one', () => {
+    const two = { ...slide2, storyEntities: [...slide2.storyEntities, 'Rupa Biswas Roy'], entityKinds: { ...slide2.entityKinds, [carouselEntityKey('Rupa Biswas Roy')]: 'person' as const } }
+    expect(check(theWeek, ['Rupa Biswas'], two)).toEqual({ pass: false, code: 'page_text_does_not_name_person' })
+    // Her whole name on the page still stands, as before.
+    expect(check('Rupa Biswas Sen at home', ['Rupa Biswas Sen'], two).pass).toBe(true)
   })
 })

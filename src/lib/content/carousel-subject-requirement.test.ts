@@ -1708,13 +1708,12 @@ describe('ENG-2402 — a real portrait of Rupa Biswas Sen, read by a shorter for
     }).passed).toBe(true)
   })
 
-  it('an ordinary slide matches her as before, and the desk holds a portrait to the gate\'s rule', () => {
+  it('an ordinary slide matches her as before, and the desk takes a page naming her by the strict short form', () => {
     const page = 'Rupa Biswas’ Bengali disco classic Aaj Shanibar features in GTA 6 radio soundtrack'
     expect(readsAsPerson(slide, rupa, ['Rupa Biswas'])).toBe(true)
     // The desk's right-person check: her page names her "Rupa Biswas" only.
-    expect(pageAndReadingName(slide, rupa, page, ['Rupa Biswas'])).toEqual({ named: false, confirmed: false })
-    expect(pageAndReadingName(slide, rupa, page, ['Rupa Biswas'], true)).toEqual({ named: true, confirmed: true })
-    expect(pageAndReadingName(slide, rupa, page, ['Mita Biswas Sen'], true).confirmed).toBe(false)
-    expect(pageAndReadingName(slide, rupa, 'Mita Biswas Sen sings', ['Rupa Biswas'], true).named).toBe(false)
+    expect(pageAndReadingName(slide, rupa, page, ['Rupa Biswas'])).toEqual({ named: true, confirmed: true })
+    expect(pageAndReadingName(slide, rupa, page, ['Mita Biswas Sen']).confirmed).toBe(false)
+    expect(pageAndReadingName(slide, rupa, 'Mita Biswas Sen sings', ['Rupa Biswas']).named).toBe(false)
   })
 })
