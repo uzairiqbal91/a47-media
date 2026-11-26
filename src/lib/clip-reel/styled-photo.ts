@@ -16,7 +16,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { MIN_IMAGE_MATCH_SCORE, matchCarouselImages, type CarouselImageCandidate, type CarouselImageMatchResult, type CarouselImageMatchSlide } from '@/lib/content/carousel-image-matcher'
 import { assignWithPhotoDesk, type CandidatePhotoMeasurement, type MeasuredCandidate } from '@/lib/content/carousel-photo-desk'
 import { runPhotoDeskSearch } from '@/lib/content/carousel-photo-desk-search'
-import { deriveCarouselSubjectRequirements } from '@/lib/content/carousel-subject-requirement'
+import { deriveCarouselSubjectRequirements, PERSON_NAMED_BY_SHORT_NAME } from '@/lib/content/carousel-subject-requirement'
 import { resolveSourceImageUrls } from '@/lib/content/source-image'
 import type { Source } from '@/lib/content/sources'
 
@@ -71,10 +71,16 @@ export function deskPick(params: {
     return ids.has(s.candidateId) && (!g || g.passed) && s.totalScore >= MIN_IMAGE_MATCH_SCORE
   })
   const measurements = new Map<string, CandidatePhotoMeasurement>([...params.measured].map(([id, entry]) => [id, entry.measurement]))
-  return assignWithPhotoDesk({
-    slides: [params.slide], candidates: shown, eligible, analyses: params.match.analyses, measurements,
+  const deal = (pairs: typeof eligible) => assignWithPhotoDesk({
+    slides: [params.slide], candidates: shown, eligible: pairs, analyses: params.match.analyses, measurements,
     windowFor: () => PHOTO_WINDOW, requirements: params.requirements, minScore: MIN_IMAGE_MATCH_SCORE,
-  }).assignments[0]
+  })
+  const first = deal(eligible)
+  // ENG-2402 — a photo whose page names the person only by a short form of their name waits for a person on a carousel;
+  // a reel has no such check, so it never takes one: the next photo, or the reel's usual fallback.
+  const shortNamed = new Set(first.verdicts.filter((verdict) => verdict.checks.right_person === PERSON_NAMED_BY_SHORT_NAME).map((verdict) => verdict.candidateId))
+  if (shortNamed.size === 0) return first.assignments[0]
+  return deal(eligible.filter((score) => !shortNamed.has(score.candidateId))).assignments[0]
 }
 
 const hostOf = (url: string) => { try { return new URL(url).hostname.replace(/^www\./, '') } catch { return '' } }

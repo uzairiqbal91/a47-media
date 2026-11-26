@@ -537,15 +537,24 @@ function sourceNamesExactly(source: string | undefined, name: string): boolean {
   return fatherChainsIn(words, wanted[0]).every((chain) => chain === own)
 }
 
+/**
+ * What may join a name's words, and a name to the word after it: a space, or what an address or a file name joins words
+ * with: "_", "-", "+", an en or em dash, a hyphen (U+2010), or a "." between letters ("rupa.biswas.roy"; a full stop
+ * before a space ends the sentence instead).
+ */
+const JOINER = '[\\s_+\\-\u2010\u2013\u2014]|\\.(?=\\p{L})'
+/** A joint no caption writes between two words of a name: an address's or a file name's. */
+const SLUG_JOINT = /[_+\-\u2010\u2013\u2014.]/
+
 /** Words that may follow a name in a caption without being more of it ("Rupa Biswas, Singer", "Rupa Biswas Performs"). */
 const AFTER_NAME = new Set([...BEFORE_NAME, 'and', 'with', 'at', 'in', 'on', 'of', 'for', 'from', 'by', 'to', 'is', 'was', 'the', 'a', 'an'])
 
 /**
  * Everyday words a web address may run on with after a name ("how-rupa-biswas-went-from-a-salt-lake-loft"): no one's
  * family name. Any other word joined to the form by a hyphen or underscore may be the rest of someone else's name
- * ("rupa-biswas-roy"), unless the story itself uses it (`knownWords`).
+ * ("rupa-biswas-roy"), unless it is a word of the slide's own names (`knownWords`).
  */
-const SLUG_EVERYDAY_WORDS = new Set([
+const SLUG_EVERYDAY_WORDS: ReadonlySet<string> = new Set([
   'a', 'an', 'the', 'and', 'or', 'but', 'of', 'in', 'on', 'at', 'to', 'for', 'from', 'by', 'with', 'as', 'into', 'over', 'after', 'before', 'about', 'up', 'out', 'off', 'back', 'again', 'now', 'then', 'still', 'also', 'just', 'once', 'not', 'no',
   'is', 'was', 'are', 'were', 'be', 'been', 'has', 'had', 'have', 'will', 'would', 'can', 'could', 'may', 'did', 'does', 'do',
   's', 'her', 'his', 'their', 'its', 'she', 'he', 'they', 'who', 'what', 'how', 'why', 'when', 'where', 'this', 'that', 'these', 'those',
@@ -558,8 +567,8 @@ const SLUG_EVERYDAY_WORDS = new Set([
  * nowhere in it, by one of its {@link shortFormsOf}, written with capitals and followed by no further name: a
  * capitalised word after it may be the rest of someone else's name ("Rupa Biswas Roy", "Donald John Trump Jr."), so
  * may a joining word in any case ("Rupa Biswas de Souza", "Maria Garcia de la Cruz"), and so may a word an address
- * joins to it by a hyphen or an underscore ("rupa-biswas-roy"), unless it is an everyday word or one the story uses
- * (`knownWords`), or any such word after a form written without capitals; each refuses, as does a "bin" or a "Jr". A
+ * joins to it by a {@link JOINER} other than a space ("rupa-biswas-roy"), unless it is an everyday word or a word of the
+ * slide's own names (`knownWords`), or any such word after a form written without capitals; each refuses, as does a "bin" or a "Jr". A
  * form in a lowercase address names no one on its own.
  */
 function sourceNamesThisPerson(source: string | undefined, name: string, knownWords: ReadonlySet<string> = new Set()): boolean {
@@ -569,13 +578,13 @@ function sourceNamesThisPerson(source: string | undefined, name: string, knownWo
   let named = false
   for (const form of shortFormsOf(name)) {
     if (!sourceNamesExactly(source, form)) continue
-    const written = form.split(/\s+/).map(escapeRegex).join('[\\s_-]+')
-    for (const match of source.matchAll(new RegExp(`(?<![\\p{L}\\p{N}])${written}(?![\\p{L}\\p{N}])(([\\s_-]+)([\\p{L}][\\p{L}\\p{N}’']*))?`, 'giu'))) {
+    const written = form.split(/\s+/).map(escapeRegex).join(`(?:${JOINER})+`)
+    for (const match of source.matchAll(new RegExp(`(?<![\\p{L}\\p{N}])${written}(?![\\p{L}\\p{N}])(((?:${JOINER})+)([\\p{L}][\\p{L}\\p{N}’']*))?`, 'giu'))) {
       const capitalised = /^\p{Lu}/u.test(match[0])
       const joint = match[2] ?? ''
       const next = match[3]
       const key = next ? normalizeText(next).replace(/[^a-z]/g, '') : ''
-      const slug = /[_-]/.test(match[0].slice(0, match[0].length - (match[1]?.length ?? 0))) || /[_-]/.test(joint)
+      const slug = SLUG_JOINT.test(match[0].slice(0, match[0].length - (match[1]?.length ?? 0))) || SLUG_JOINT.test(joint)
       if (next && NAME_PARTICLE_WORDS.has(key)) return false
       if (next && /^\p{Lu}/u.test(next) && !AFTER_NAME.has(key)) return false
       // An address, or words with no capitals, cannot tell a surname from any other word: only everyday ones may follow.
@@ -586,10 +595,41 @@ function sourceNamesThisPerson(source: string | undefined, name: string, knownWo
   return named
 }
 
-/** ENG-2402 — the words of the story's own names (its people, places, works): an address may run on with them. */
-function storyWordsOf(requirement: Partial<Pick<CarouselSubjectRequirement, 'storyEntities' | 'protectedEntities' | 'identityEntities'>>): Set<string> {
-  return new Set([...(requirement.storyEntities ?? []), ...(requirement.protectedEntities ?? []), ...(requirement.identityEntities ?? [])]
+/**
+ * ENG-2402 — an address as a person reads it: its path and its query, each %-escape decoded where it can be (one bad
+ * escape never loses the rest), so "/_next/image?url=%2Fuploads%2Frupa-biswas-roy.jpg" reads "…/uploads/rupa-biswas-roy.jpg".
+ */
+export function readableAddress(url: string | undefined): string {
+  if (!url) return ''
+  const decode = (value: string) => value.replace(/(?:%[0-9a-f]{2})+/gi, (run) => { try { return decodeURIComponent(run) } catch { return run } })
+  let parts: string
+  try { const parsed = new URL(url); parts = `${parsed.pathname} ${parsed.search}` } catch { parts = url }
+  // An address escaped twice ("%252F") reads after a second pass.
+  return decode(decode(parts))
+}
+
+/** ENG-2402 — the words of the slide's own names (its people, places, works): an address may run on with them. */
+function slideWordsOf(requirement: Partial<Pick<CarouselSubjectRequirement, 'protectedEntities' | 'identityEntities'>>): Set<string> {
+  return new Set([...(requirement.protectedEntities ?? []), ...(requirement.identityEntities ?? [])]
     .flatMap((entity) => normalizeText(entity).split(/[^a-z0-9]+/).filter(Boolean)))
+}
+
+/**
+ * ENG-2402 — does a photo's address (page or file, its query read too: "/_next/image?url=/uploads/rupa-biswas-roy.jpg")
+ * run one of this name's short forms on into a word that is neither everyday nor one of the slide's own names? Every
+ * mark between an address's words is a joint, so nothing after the form can be told from a family name.
+ */
+function addressRunsOnPast(addresses: string | undefined, name: string, knownWords: ReadonlySet<string>): boolean {
+  if (!addresses) return false
+  const words = normalizeText(addresses).split(/[^a-z0-9]+/).filter(Boolean)
+  return shortFormsOf(name).some((form) => {
+    const wanted = writtenName(form)
+    return words.some((_, at) => {
+      if (!wanted.every((word, index) => words[at + index] === word)) return false
+      const next = words[at + wanted.length]
+      return next !== undefined && /^[a-z]/.test(next) && !SLUG_EVERYDAY_WORDS.has(next) && !knownWords.has(next)
+    })
+  })
 }
 
 /** True when every token of `name` appears in `text` (a photo page's caption / alt / description). */
@@ -1261,8 +1301,11 @@ export function pageAndReadingName(requirement: Pick<CarouselSubjectRequirement,
   const onPage = namesMatched(requirement, person).filter((name) => textNamesPerson(pageText, name))
   const exactly = chainOf(person) !== undefined && sourceNamesExactly(pageText, person)
   const others = [...(requirement.identityEntities ?? []), ...identityNames(requirement.storyEntities ?? [], requirement.entityKinds)]
+  const known = slideWordsOf(requirement)
+  // The page's words alone say whether the whole name is there; the addresses only ever refuse a short form.
   const byShortForm = pageText !== undefined
-    && sourceNamesThisPerson([pageText, addresses].filter(Boolean).join(' . '), person, storyWordsOf(requirement))
+    && sourceNamesThisPerson(pageText, person, known)
+    && !addressRunsOnPast(addresses, person, known)
     && !shortFormsOf(person).some((form) => others.some((other) => isAnotherPersonsName(other, [person], form)))
   const asBefore = (reading: string) => alignsWithAny(onPage, reading) || (exactly && isExactlyThisName(person, reading))
   const byForm = (reading: string) => byShortForm && isThisNameOrItsShortForm(person, reading) && !others.some((other) => isAnotherPersonsName(other, [person], reading))
@@ -1556,7 +1599,7 @@ export function evaluateCarouselSubjectGate(input: {
         && input.analysis.prominentPeople === 1
         && input.portraitSource?.anotherOccasion === false
         && protectedPeople.some((person) => readsAsThatPersonOnly(input.analysis!.entities, [person], requirement.entityKinds, [...protectedPeople, ...identityNames(requirement.storyEntities, requirement.entityKinds)])
-          && sourceNamesThisPerson(input.portraitSource?.text, person, storyWordsOf(requirement)))
+          && sourceNamesThisPerson(input.portraitSource?.text, person, slideWordsOf(requirement)))
       return portrait ? settle(true, NAMED_PERSON_PORTRAIT) : settle(false, 'exact_event_not_confirmed')
     }
     reasonCodes.push('exact_event_confirmed')

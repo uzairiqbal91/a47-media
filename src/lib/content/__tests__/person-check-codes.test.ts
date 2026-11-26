@@ -41,6 +41,6 @@ describe.each(PERSON_CHECK_CODES)('%s', (code) => {
       client_workspace_id: 'workspace-1', content: { kind: 'video_carousel', video_carousel_of: 'carousel-1' }, carousel_copy: copyWith(code),
     })
     expect(outcome).toMatchObject({ kind: 'refused' })
-    expect(JSON.stringify(outcome)).toMatch(/AI-made image of a real person|a portrait, not a photo of the event|a photo found under a shorter form of the person/)
+    expect(JSON.stringify(outcome)).toMatch(/AI-made image of a real person|a portrait of a person, not a photo of the event|a photo found under a shorter form of the person/)
   })
 })

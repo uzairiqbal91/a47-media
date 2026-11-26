@@ -1608,8 +1608,8 @@ describe('ENG-2402 — a real portrait of Rupa Biswas Sen, read by a shorter for
   // Its stored address; its title is written from the address (the render keeps no page words).
   const indulgexpress = 'Rupa Biswas’ Bengali disco classic Aaj Shanibar features in GTA 6 radio soundtrack . indulgexpress.com . /culture/music/2026/Nov/21/rupa-biswas-bengali-disco-classic-aaj-shanibar-features-in-gta-6-radio-soundtrack'
   const gulfNews = 'Rupa Biswas Sen\'s 44-year-old Bengali disco hit finds global fame in GTA 6 . gulfnews.com . /entertainment/rupa-biswas-sens-44-year-old-bengali-disco-hit-finds-global-fame-in-gta-6-1.500758707'
-  const gate = (read: string[], source: string, named = rupa, storyWords: string[] = []) => evaluateCarouselSubjectGate({
-    requirement: { ...slide, protectedEntities: [named], identityEntities: [named], storyEntities: [...slide.storyEntities, ...storyWords] },
+  const gate = (read: string[], source: string, named = rupa, storyWords: string[] = [], slideNames: string[] = []) => evaluateCarouselSubjectGate({
+    requirement: { ...slide, protectedEntities: [named, ...slideNames], identityEntities: [named], storyEntities: [...slide.storyEntities, ...storyWords] },
     candidateId: 'visual-search-image-3',
     analysis: { entities: read, subjects: ['woman', 'portrait'], depictsIdentifiablePeople: true, prominentPeople: 1 },
     score: { entityMatch: 1, sameEvent: false, namedPortrait: true },
@@ -1709,10 +1709,12 @@ describe('ENG-2402 — a real portrait of Rupa Biswas Sen, read by a shorter for
     }).passed).toBe(true)
   })
 
-  it('the review of PR 2817: an address that runs the short form on into an unknown word refuses it, unless the story uses that word', () => {
+  it('the review of PR 2817: an address that runs the short form on into an unknown word refuses it, unless the slide\'s own names use that word', () => {
     // indulgexpress's stored address: "rupa-biswas-bengali-…": "bengali" could be a family name, for all an address says.
     expect(gate(['Rupa Biswas'], indulgexpress).passed).toBe(false)
-    expect(gate(['Rupa Biswas'], indulgexpress, rupa, ['Bengali']).passed).toBe(true)
+    // A word of the slide's own names may follow; one the story uses elsewhere may not.
+    expect(gate(['Rupa Biswas'], indulgexpress, rupa, ['Bengali']).passed).toBe(false)
+    expect(gate(['Rupa Biswas'], indulgexpress, rupa, [], ['Bengali Disco']).passed).toBe(true)
     expect(gate(['Rupa Biswas'], 'Rupa Biswas speaks . /people/rupa-biswas-roy-profile').passed).toBe(false)
     expect(gate(['Rupa Biswas'], 'Rupa Biswas speaks . /2026/11/23/how-rupa-biswas-went-from-a-salt-lake-loft').passed).toBe(true)
     expect(gate(['Rupa Biswas'], 'Rupa Biswas at home; photo rupa biswas roy').passed).toBe(false)

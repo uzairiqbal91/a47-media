@@ -195,6 +195,12 @@ export const AI_PERSON_LIKENESS_CODE = 'ai_person_likeness'
  * rewrites a slide's codes, reads this list, so the two never drift.
  */
 export const PERSON_CHECK_CODES: readonly string[] = [AI_PERSON_LIKENESS_CODE, NAMED_PERSON_PORTRAIT, PERSON_NAMED_BY_SHORT_NAME]
+/** What a slide holding each {@link PERSON_CHECK_CODES} code shows, completing "This post shows …" (one wording everywhere). */
+export const PERSON_CHECK_SHOWS: Readonly<Record<string, string>> = {
+  [AI_PERSON_LIKENESS_CODE]: 'an AI-made image of a real person',
+  [NAMED_PERSON_PORTRAIT]: 'a portrait of a person, not a photo of the event',
+  [PERSON_NAMED_BY_SHORT_NAME]: 'a photo found under a shorter form of the person\'s name',
+}
 /** ENG-2231 review — the slide's picture note names someone the classifier could not place: banned from the picture, held. */
 export const PICTURE_NOTE_PERSON_UNCONFIRMED_CODE = 'picture_note_person_unconfirmed'
 /** ENG-2231 — a likeness slide whose small "AI-generated image" label could not be stamped. */

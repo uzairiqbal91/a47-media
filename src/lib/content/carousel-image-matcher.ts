@@ -17,6 +17,7 @@ import {
   MIN_PERSON_IDENTITY_ENTITY_MATCH,
   NAMED_PERSON_PORTRAIT,
   QUOTED_SPEAKER_AT_THIS_MOMENT,
+  readableAddress,
   SOURCE_VIDEO_FRAME_UNCONFIRMED,
   isOccasionSlide,
   OPERATOR_PHOTO_ID_PREFIX,
@@ -345,8 +346,8 @@ function portraitSourceOf(candidate: CarouselImageCandidate, slideText: string):
 
 /** A candidate's own words: its page's, its name, its file and page addresses. */
 function ownSourceText(candidate: CarouselImageCandidate): string {
-  const decoded = (url: string) => { try { return decodeURIComponent(new URL(url).pathname) } catch { return url } }
-  return [candidate.pageText, candidate.sourceName, decoded(candidate.sourceUrl), decoded(candidate.imageUrl)].filter(Boolean).join(' . ')
+  // ENG-2402 — the addresses' paths and queries, decoded where they can be (`readableAddress`).
+  return [candidate.pageText, candidate.sourceName, readableAddress(candidate.sourceUrl), readableAddress(candidate.imageUrl)].filter(Boolean).join(' . ')
 }
 
 /**

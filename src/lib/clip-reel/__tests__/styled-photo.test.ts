@@ -5,7 +5,7 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 
-import { pickPastedPostPhoto, pickStoryPhoto } from '../styled-photo'
+import { deskPick, pickPastedPostPhoto, pickStoryPhoto } from '../styled-photo'
 
 const service = (image: string | null) => ({
   from: () => {
@@ -119,5 +119,26 @@ describe('ENG-1294 — the pasted post\'s own image is the story\'s photo (Andre
     expect(await pickPastedPostPhoto({ ...args, deps: { postImages: async () => [thumb], match: vi.fn(async () => ({ status: 'vision_unavailable', analyses: [] })) as never } })).toBeNull()
     expect(await pickPastedPostPhoto({ ...args, deps: { postImages: async () => ['http://insecure/x.jpg'], match: matched() as never } })).toBeNull()
     expect(await pickPastedPostPhoto({ ...args, deps: { postImages: async () => { throw new Error('down') }, match: matched() as never } })).toBeNull()
+  })
+})
+
+describe('ENG-2402 — a reel never takes a photo found only under a short form of the name', () => {
+  // A carousel places such a photo and holds the piece for a person; a reel has no such check.
+  const rupa = 'Rupa Biswas Sen'
+  const requirement = { position: 1, kind: 'named_person' as const, identityEntities: [rupa], protectedEntities: [rupa], storyEntities: [rupa], requiresExactEvent: false, reasonCodes: [], entityKinds: { 'rupa biswas sen': 'person' as const } }
+  const short = { id: 'short', imageUrl: 'https://img.example/short.jpg', sourceUrl: 'https://www.theweek.in/leisure/how-rupa-biswas-went-from-a-salt-lake-loft.html', pageText: 'A song’s 44-year wait: how Rupa Biswas went from a Salt Lake loft to GTA 6' }
+  const whole = { id: 'whole', imageUrl: 'https://img.example/whole.jpg', sourceUrl: 'https://www.newsgram.com/interview/rupa-biswas-sen', pageText: 'Conversation with Bengali singer Rupa Biswas Sen' }
+  const person = (candidateId: string) => ({ ...analysis(candidateId, { entities: ['Rupa Biswas'], depictsIdentifiablePeople: true }), textDensity: 0, editorialPhoto: true, cropSuitability: 0.8, watermarked: false })
+  const named = (candidateId: string, totalScore: number) => ({ ...score(candidateId, totalScore), entityMatch: 1, sameEvent: false, rationale: '' })
+  const pick = (candidates: Array<typeof short>, scores: Array<ReturnType<typeof named>>) => deskPick({
+    slide: { position: 1, headline: 'Rupa Biswas Sen sang Aaj Shanibar' },
+    match: { model: 'm', status: 'matched', analyses: candidates.map((candidate) => person(candidate.id)), scores, gateResults: [], assignments: [] } as never,
+    candidates, measured: new Map(candidates.map((candidate) => [candidate.id, { bytes: Buffer.alloc(0), measurement: big }])) as never, requirements: [requirement],
+  })
+
+  it('passes over it for the next photo, and takes none when it is the only one', () => {
+    expect(pick([short, whole], [named('short', 0.9), named('whole', 0.7)])?.candidateId).toBe('whole')
+    expect(pick([short], [named('short', 0.9)])).toBeUndefined()
+    expect(pick([whole], [named('whole', 0.7)])?.reasonCodes).not.toContain('person_named_by_short_name')
   })
 })

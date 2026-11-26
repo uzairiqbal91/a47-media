@@ -14,6 +14,7 @@ import {
   MIN_PERSON_IDENTITY_ENTITY_MATCH,
   NAMED_PERSON_PORTRAIT,
   PERSON_NAMED_BY_SHORT_NAME,
+  readableAddress,
   identityNames,
   QUOTED_SPEAKER_AT_THIS_MOMENT,
   SOURCE_VIDEO_FRAME_UNCONFIRMED,
@@ -542,8 +543,7 @@ const ALL_CHECKS: PhotoDeskCheck[] = ['measured', 'size', 'sharpness', 'editoria
 
 /** ENG-2402 — a candidate's page and file addresses, as their paths read ("/culture/rupa-biswas-roy-profile"). */
 function candidateAddresses(candidate: Pick<CarouselImageCandidate, 'imageUrl' | 'sourceUrl'>): string {
-  const path = (url: string) => { try { return decodeURIComponent(new URL(url).pathname) } catch { return '' } }
-  return [path(candidate.sourceUrl), path(candidate.imageUrl)].filter(Boolean).join(' . ')
+  return [readableAddress(candidate.sourceUrl), readableAddress(candidate.imageUrl)].filter(Boolean).join(' . ')
 }
 
 /**

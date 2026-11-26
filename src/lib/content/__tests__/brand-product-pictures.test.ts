@@ -509,6 +509,12 @@ describe('ENG-2326 review 4 — what the operator chose always wins', () => {
     expect((await kept({}))!.input.slides[0].asset.reasonCodes).not.toContain('named_person_portrait')
   })
 
+  it('ENG-2402 — a kept photo found under a short form of the name is placed with its hold', async () => {
+    const kept = (over: Record<string, unknown>) => withRequest({ kind: 'keep_photo', imageUrl: 'https://img.example/still.jpg', sourceUrl: 'https://page.example/a', ...over } as never)
+    expect((await kept({ shortName: true }))!.input.slides[0].asset.reasonCodes).toEqual(expect.arrayContaining(['kept_for_new_words', 'person_named_by_short_name']))
+    expect((await kept({}))!.input.slides[0].asset.reasonCodes).not.toContain('person_named_by_short_name')
+  })
+
   it('a picture note or "find a photo": the search answers it, and the note is never reported as followed by the saved photo', async () => {
     const context = (await withRequest({ kind: 'search_again', subject: 'a glass on a terrace', excludePages: [], triedQueries: [] }))!
     expect(context.input.slides[0].asset.reasonCode).not.toBe('brand_product_photo')

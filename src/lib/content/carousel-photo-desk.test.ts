@@ -30,7 +30,7 @@ import {
   placedPhotoRecord,
 } from '@/lib/content/carousel-photo-desk'
 import { assignCarouselImages, type CarouselImageAnalysis, type CarouselImageAssignment, type CarouselImageCandidate, type CarouselSlideImageScore } from '@/lib/content/carousel-image-matcher'
-import { carouselEntityKey, PERSON_NAMED_BY_SHORT_NAME, type CarouselSubjectRequirement } from '@/lib/content/carousel-subject-requirement'
+import { carouselEntityKey, PERSON_NAMED_BY_SHORT_NAME, readableAddress, type CarouselSubjectRequirement } from '@/lib/content/carousel-subject-requirement'
 
 /** A deterministic photo-like frame: fine texture over broad shapes, so it has real detail. */
 async function texturedPhoto(width: number, height: number, seed = 3): Promise<Buffer> {
@@ -1210,6 +1210,39 @@ describe('ENG-2402 — the desk takes the same strict short name on an ordinary 
     expect(at('/leisure/society/2026/11/23/a-songs-44-year-wait-how-rupa-biswas-went-from-a-salt-lake-loft-to-gta-6.html')).toEqual({ pass: true, code: PERSON_NAMED_BY_SHORT_NAME })
     // "aaj" is a word of the slide's own "Aaj Shanibar".
     expect(at('/article/cities/kolkata/gta-6-rupa-biswas-aaj-shanibar-comeback-10976298/lite/')).toEqual({ pass: true, code: PERSON_NAMED_BY_SHORT_NAME })
+  })
+
+  // The re-review of PR 2817.
+  it('the page\'s words alone say whether the whole name is there: an address with it never lets a longer name past', () => {
+    const on = (pageText: string, sourceUrl: string) => rightPersonCheck({ requirement: slide2, analysis: { entities: ['Rupa Biswas'], depictsIdentifiablePeople: true }, entityMatch: 1, pageText, addresses: readableAddress(sourceUrl) })
+    expect(on('Rupa Biswas Roy, singer', 'https://img.example/img/rupa-biswas-sen.jpg').pass).toBe(false)
+    expect(on('Rupa Biswas, singer', 'https://img.example/img/rupa-biswas-sen.jpg')).toEqual({ pass: true, code: PERSON_NAMED_BY_SHORT_NAME })
+  })
+
+  it.each([
+    ['a dot', 'https://img.example/img/rupa.biswas.roy.jpg'],
+    ['a plus', 'https://img.example/search/rupa+biswas+roy'],
+    ['an en dash', 'https://img.example/people/rupa\u2013biswas\u2013roy'],
+    ['an em dash', 'https://img.example/people/rupa\u2014biswas\u2014roy'],
+    ['a hyphen (U+2010)', 'https://img.example/people/rupa\u2010biswas\u2010roy'],
+    ['a query string', 'https://site.example/_next/image?url=%2Fuploads%2Frupa-biswas-roy.jpg&w=1080'],
+    ['a broken escape beside it', 'https://site.example/people/%E0%A4/rupa-biswas-roy'],
+    ['an escape done twice', 'https://site.example/img?u=%252Fuploads%252Frupa-biswas-roy.jpg'],
+  ])('an address that runs the short form on with %s refuses it', (_, url) => {
+    expect(rightPersonCheck({ requirement: slide2, analysis: { entities: ['Rupa Biswas'], depictsIdentifiablePeople: true }, entityMatch: 1, pageText: 'Rupa Biswas speaks', addresses: readableAddress(url) }).pass).toBe(false)
+  })
+
+  it('a full stop that ends the sentence is no joint; one between letters is', () => {
+    expect(check('Rupa Biswas. She sang Aaj Shanibar in 1982.', ['Rupa Biswas'])).toEqual({ pass: true, code: PERSON_NAMED_BY_SHORT_NAME })
+    expect(check('Rupa Biswas.Roy performs', ['Rupa Biswas']).pass).toBe(false)
+    expect(check('Rupa Biswas\u2013Roy performs', ['Rupa Biswas']).pass).toBe(false)
+  })
+
+  it('only the slide\'s own names may follow the form in an address, not every name of the story', () => {
+    const story = { ...slide2, storyEntities: [...slide2.storyEntities, 'Arundhati Roy'], entityKinds: { ...slide2.entityKinds, [carouselEntityKey('Arundhati Roy')]: 'person' as const } }
+    const at = (requirement: typeof slide2) => rightPersonCheck({ requirement, analysis: { entities: ['Rupa Biswas'], depictsIdentifiablePeople: true }, entityMatch: 1, pageText: 'Rupa Biswas speaks', addresses: '/people/rupa-biswas-roy-profile' })
+    expect(at(story).pass).toBe(false)
+    expect(at({ ...slide2, protectedEntities: [...slide2.protectedEntities, 'Roy Studios'] }).pass).toBe(true)
   })
 
   it('a "Jr" refuses only a page that never names the person on their own', () => {
