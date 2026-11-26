@@ -539,6 +539,12 @@ export function templateTextGeometry(metrics: NonNullable<HtmlFallbackSlideResul
   }
 }
 
+/** ENG-2433 — where a deck's story is set, in its own words: the cover's headline and body. PURE. */
+function storyOf(slides: ReadonlyArray<Pick<CarouselRenderSlide, 'headline' | 'body'>>): string {
+  const cover = slides[0]
+  return [cover?.headline, cover?.body].map((text) => text?.trim()).filter(Boolean).join('. ').slice(0, 400)
+}
+
 /**
  * ENG-2133 — what a template compose writes: its review codes, the slide record's fields, and its layout
  * metric's (the editable export reads those). `headlineMatched`: the headline was set at the painted
@@ -2664,6 +2670,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         // Where the template sets the words over the picture: the picture keeps that band calm.
         ...(band && band !== 'outside' ? { textBand: band } : {}),
         pictureRegister: noPhotoPictureRegister({ photoPolicy: context.photoPolicy, noIllustrations: context.noIllustrations, reasonCodes: slide.asset.reasonCodes }),
+        // ENG-2433 — a stock photo only when it fits where the story is set.
+        stockFit: { story: storyOf(deckSlides), requirements: context.subjectRequirements ?? [], attribution: paintAttribution },
       }).catch((error) => {
         console.warn('[ai-reference-carousel] deck layout: no picture for slide', { position: slide.position, error: error instanceof Error ? error.message : String(error) })
         return null
@@ -3235,6 +3243,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           avoidStock: rescuedStockPages,
           ...(context.brandProduct?.guarded.has(slide.position) ? { brandProductNote: brandProductDeckNote(context.brandProduct) } : {}),
           ...(context.brandProduct?.drawFrom?.get(slide.position) ? { productPhoto: context.brandProduct.drawFrom.get(slide.position)! } : {}),
+          // ENG-2433 — a stock photo only when it fits where the story is set.
+          stockFit: { story: storyOf(context.input.slides), requirements: context.subjectRequirements ?? [], attribution: paintAttribution },
         }).catch((error) => {
           console.warn('[render-ai-reference-carousel] no rescue picture:', error instanceof Error ? error.message : error)
           return null

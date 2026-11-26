@@ -157,6 +157,16 @@ const HONORIFICS = [
   'general', 'colonel', 'captain',
 ]
 
+/**
+ * ENG-2433 — the jobs a story puts in front of a name ("Promoter Sia Farr", "Producer …"): a title, never part of the
+ * name used to search for a photo or to draw a likeness. Words that are rarely a heading on their own.
+ */
+const JOB_TITLE_WORDS = [
+  'promoter', 'producer', 'organiser', 'organizer', 'presenter', 'chef', 'designer', 'rapper', 'entrepreneur',
+  'investor', 'activist', 'lawyer', 'attorney', 'journalist', 'photographer', 'filmmaker', 'novelist', 'businessman',
+  'businesswoman', 'tycoon', 'billionaire', 'influencer',
+]
+
 /** Honorifics split into comparison tokens so "Tan Sri" cannot align as identity after the split. */
 const HONORIFIC_TOKENS = new Set([
   ...HONORIFICS.flatMap((honorific) => honorific.split(/\s+/)),
@@ -223,6 +233,7 @@ const PLACE_PATTERN_WORDS = new Set([
  */
 const PERSON_ROLE_WORDS = Array.from(new Set([
   ...HONORIFICS,
+  ...JOB_TITLE_WORDS,
   'founder', 'co-founder', 'cofounder', 'chair', 'chairperson', 'director', 'managing director',
   'chief executive', 'officer', 'partner', 'managing partner', 'spokesperson', 'spokesman',
   'spokeswoman', 'adviser', 'advisor', 'commissioner', 'envoy', 'emir', 'crown prince', 'sultan',
@@ -240,6 +251,8 @@ const RUN_TITLE_TOKENS = new Set([
   ...HONORIFICS.filter((honorific) => !honorific.includes(' ')),
   'founder', 'cofounder', 'co-founder', 'skipper', 'coach', 'spokesperson', 'spokesman',
   'spokeswoman', 'emir', 'sultan', 'envoy', 'commissioner', 'director', 'ruler',
+  // ENG-2433 (production, 27 Nov) — "Promoter Sia Farr" was read as one person's name, and a likeness drawn of "him".
+  ...JOB_TITLE_WORDS,
 ])
 
 /** ENG-2385 — words that belong to the title after them ("Crown Prince Sheikh …", "Prime Minister Sheikh …"). */
@@ -876,7 +889,11 @@ function endsInTitleWord(phrase: string): boolean {
 function headlineNameCandidates(headline: string): CutPhrase[] {
   const name = (headline ?? '').replace(/[.:!?]+$/u, '').replace(/\s+/g, ' ').trim()
   if (!name || !isTitleCaseCopy(name) || !looksLikePerson(name, false, true)) return []
-  return [{ phrase: name, titled: false }]
+  // ENG-2433 — a headline that is a titled name ("Promoter Sia Farr") offers the name, not the job with it.
+  const words = name.split(' ')
+  let untitled = 0
+  while (words.length - untitled > 2 && (isTitleWord(words[untitled]!) || TITLE_QUALIFIERS.has(normalizeText(words[untitled]!)))) untitled++
+  return [{ phrase: words.slice(untitled).join(' '), titled: untitled > 0 }]
 }
 
 /**
