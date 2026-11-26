@@ -42,6 +42,8 @@ export type PlanCheckIssue = {
 export type PlanCheck = { pass: boolean; issues: PlanCheckIssue[] }
 
 export type PlanCheckOptions = {
+  /** ENG-2399: the plan is built on custom shots, so a Reel's captions come from the shots' on-screen text. */
+  customShots?: boolean
   /** The brief's offer: how the offer is found in a cut-down or an offer-first hook. */
   offer?: string
   /**
@@ -315,7 +317,9 @@ export function checkAdPlan(plan: AdPlan, options: PlanCheckOptions = {}): { pla
       severity: 'fail',
       at: span(gap.startSec, gap.endSec),
       problem: `Captions show for ${tenths(captioned)} of ${plan.durationSec} s. check_ad wants them for most of the video.${reel ? '' : ` No caption on: ${bareList}.`}`,
-      fix: reel
+      fix: reel && options.customShots
+        ? 'Give the shots on-screen text: each shot’s onScreen is its caption. If the brand’s caption rules took lines out, check those rules.'
+        : reel
         ? 'Give a problem in the brief: a Reel shows it on screen after the promise. If the brand’s caption rules took lines out, check those rules.'
         : uncaptionedFix(template, bare, silent),
     })
