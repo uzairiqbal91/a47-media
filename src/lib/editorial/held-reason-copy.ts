@@ -147,8 +147,8 @@ export const HELD_REASON_COPY: Record<HeldReason, HeldReasonCopy> = {
     phrase: 'one slide had words in a script we could not draw properly',
   },
   [HELD_REASONS.secondaryLineShortened]: {
-    card: 'Made, but held for you: a second line of text on one slide was too long for its space, so it ends with "…". Shorten it or retry that slide before it goes out.',
-    note: 'a second line of text on one slide was too long for its space and ends with "…" — shorten it or retry that slide before it goes out',
+    card: 'Made, but held for you: a second line of text on one slide was too long for its space, so it ends with "…". Shorten its words before it goes out.',
+    note: 'a second line of text on one slide was too long for its space and ends with "…" — shorten its words before it goes out',
     phrase: 'a second line of text on one slide was too long and was shortened',
   },
   [HELD_REASONS.sourceVideoFrameNeedsCheck]: {
