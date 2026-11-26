@@ -1060,6 +1060,8 @@ interface CleanBackground {
   photoFaces?: PixelBox[]
   /** ENG-2430 — the middle of the drawn photo, where its subject (a product, a person) sits (slide px): the logo keeps off it. */
   photoSubject?: PixelBox
+  /** ENG-2430 — the drawn photo covers most of the page (a full-bleed photo): its middle is not avoided. */
+  photoFillsPage?: boolean
   /** ENG-2392 — the photo was drawn whole on its own colour (`fill`): no fade or scrim under the words. */
   wholePhoto?: { fill: string }
   underCopyGradient?: SatoriSlideMetrics['underCopyGradient']
@@ -1103,6 +1105,11 @@ export function photoSubjectBox(photo: PixelBox): PixelBox {
   return { x0: photo.x0 + width * 0.2, y0: photo.y0 + height * 0.15, x1: photo.x1 - width * 0.2, y1: photo.y1 - height * 0.15 }
 }
 
+/** ENG-2430 — a photo drawn over at least 70% of the page is the page, not a window the logo should keep off. PURE. */
+function fillsPage(photo: PixelBox, page: { width: number; height: number }): boolean {
+  return (photo.x1 - photo.x0) * (photo.y1 - photo.y0) >= 0.7 * page.width * page.height
+}
+
 /** The under-copy gradient was drawn: it replaced the style's fade and the archetype scrim. */
 const gradientDrawn = (clean: Pick<CleanBackground, 'underCopyGradient'>) => Boolean(clean.underCopyGradient && 'scrims' in clean.underCopyGradient)
 
@@ -1143,10 +1150,12 @@ async function composeCleanBackground(params: ComposeSatoriSlideParams): Promise
         x1: media.left + rect.left + (face.x + face.width) * rect.width, y1: media.top + rect.top + (face.y + face.height) * rect.height,
       }] : [])
       if (faces.length > 0) clean.photoFaces = faces
-      clean.photoSubject = photoSubjectBox({
+      const drawnPhoto = {
         x0: media.left + Math.max(0, rect.left), y0: media.top + Math.max(0, rect.top),
         x1: media.left + Math.min(media.width, rect.left + rect.width), y1: media.top + Math.min(media.height, rect.top + rect.height),
-      })
+      }
+      clean.photoSubject = photoSubjectBox(drawnPhoto)
+      clean.photoFillsPage = fillsPage(drawnPhoto, params)
       if (params.keepPicture) clean.picture = await sharp(fitted.raw, { raw: { width: media.width, height: media.height, channels: 3 } }).png().toBuffer()
       let raw: Buffer = fitted.raw
       if (params.underCopyGradient) {
@@ -1179,7 +1188,9 @@ async function composeCleanBackground(params: ComposeSatoriSlideParams): Promise
         top: media.top,
       })
     } else {
-      clean.photoSubject = photoSubjectBox({ x0: media.left, y0: media.top, x1: media.left + media.width, y1: media.top + media.height })
+      const drawnPhoto = { x0: media.left, y0: media.top, x1: media.left + media.width, y1: media.top + media.height }
+      clean.photoSubject = photoSubjectBox(drawnPhoto)
+      clean.photoFillsPage = fillsPage(drawnPhoto, params)
       layers.push({
         input: await sharp(params.background)
           .resize(media.width, media.height, { fit: 'cover', position: 'centre' })
@@ -1882,8 +1893,10 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
         avoid: [
           ...placements.map((placement) => placement.box),
           ...(secondaryTextBox ? [secondaryTextBox] : []),
-          // ENG-2430 — and the photo's subject: the badge is never stamped onto the product.
-          ...(clean?.photoSubject ? [{
+          // ENG-2430 — and the subject of a photo set in a window (a product photo): the badge is never stamped onto the
+          // product. Not over a photo that fills the page, where a brand's own spot or the style's masthead is kept, nor
+          // the end card's large centred mark.
+          ...(clean?.photoSubject && !clean.photoFillsPage && params.slide.styleArchetypeRole !== 'close_cta' ? [{
             x: clean.photoSubject.x0 / width, y: clean.photoSubject.y0 / height,
             width: (clean.photoSubject.x1 - clean.photoSubject.x0) / width, height: (clean.photoSubject.y1 - clean.photoSubject.y0) / height,
           }] : []),

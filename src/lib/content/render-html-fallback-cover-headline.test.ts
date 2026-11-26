@@ -71,6 +71,11 @@ describe('a fallback cover keeps a real headline (ENG-2430)', () => {
     expect(result.copyShortening).toContain('cover_headline_cut')
   })
 
+  it('review — a cover where nothing fits, not even one word, is still held', async () => {
+    const { result } = await compose({ ...WIDE, headlineBox: { x: 0.08, y: 0.05, width: 0.04, height: 0.02 } })
+    expect(result.copyShortening).toContain('cover_headline_cut')
+  })
+
   it('an inner slide is unchanged: its words are cut at the kept size, and nothing holds it for that', async () => {
     const { result } = await compose({ ...WIDE, headlineBox: { x: 0.08, y: 0.05, width: 0.2, height: 0.04 } }, { position: 2 })
     expect(result.copyShortening ?? []).not.toContain('cover_headline_cut')
@@ -80,6 +85,13 @@ describe('a fallback cover keeps a real headline (ENG-2430)', () => {
 describe('the logo badge keeps off the photo\'s subject (ENG-2430)', () => {
   it('the subject is the middle of the drawn photo, clear of a full page\'s top corners and bottom edge', () => {
     expect(photoSubjectBox({ x0: 0, y0: 0, x1: 1000, y1: 1000 })).toEqual({ x0: 200, y0: 150, x1: 800, y1: 850 })
+  })
+
+  it('review — over a photo that fills the page, the style\'s bottom-centre logo spot is kept', async () => {
+    const masthead = { x: 0.43, y: 0.84, width: 0.14, height: 0.1 }
+    const { metrics } = await compose({ ...WIDE, mediaBox: { x: 0, y: 0, width: 1, height: 1 }, logoBox: masthead }, { logo: true })
+    expect(metrics.logo!.movedOffText).toBe(false)
+    expect(metrics.logo!.box).toMatchObject(masthead)
   })
 
   it('a badge whose spot lands on the product moves to a clear place', async () => {
