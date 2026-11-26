@@ -857,6 +857,11 @@ describe('ENG-2326 — what the painter is told', () => {
     expect(prompt()).not.toContain('THE PRINT ON THE PRODUCT')
   })
 
+  it('ENG-2424 — a scene slide turns the product to show what its words are about', () => {
+    expect(brandProductPromptRules({ ...product, scene: true }, 'photographic').picture).toContain('its sole facing the camera when they are about the sole')
+    expect(brandProductPromptRules(product, 'photographic').picture).not.toContain('its sole facing the camera')
+  })
+
   it('a drawn deck draws it', () => {
     expect(brandProductPromptRules(product, 'illustration').picture).toContain('drawn in STYLE\'s own illustration treatment')
   })
