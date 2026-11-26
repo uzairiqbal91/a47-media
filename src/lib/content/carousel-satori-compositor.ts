@@ -173,6 +173,27 @@ function paintedExtent(params: {
   return { x: params.box.x, y: top, w: params.box.w, h: stack + (params.above ?? 0) }
 }
 
+/** The contrast a headline's colour must reach on what is under it, else it gets a panel (ENG-759). */
+const HEADLINE_MIN_CONTRAST = 3
+/** The same for body text (ENG-2398: when it takes a panel over a photo, so does the headline). */
+const BODY_MIN_CONTRAST = 4.5
+
+/**
+ * ENG-2398 — would no colour let the body read where it lies (so it takes a panel)? Read as the body's own branch reads
+ * it, before the headline is laid.
+ */
+async function bodyWantsPanel(params: ComposeSatoriSlideParams, sampled: (box: CarouselNormalizedBox) => Promise<string[]>): Promise<boolean> {
+  const slot = slotForText(params.bodySlot, readsRtl(params.slide.body ?? '', params.slide))
+  const requested = slot.colorSemantics?.baseColor ?? slot.typography?.color ?? params.theme.foreground
+  const resolved = resolveReadableTextColor({
+    preferred: requested,
+    backgrounds: await sampled(params.safeArea?.slots.body.box ?? slot.box),
+    fallbacks: [params.theme.foreground, params.archetype.colors?.foreground ?? '', params.theme.accent],
+    minimumContrast: BODY_MIN_CONTRAST,
+  })
+  return resolved.contrast < BODY_MIN_CONTRAST
+}
+
 function legibilityPanelFor(params: {
   slot: LegibilityPanel['slot']
   contrast: number
@@ -255,13 +276,17 @@ export function clearPanelsOfNeighbours(
     if (!mine) continue
     for (const other of blocks) {
       if (other.slot === rect.panel.slot) continue
-      const stacked = !spansOverlap(mine.top, mine.bottom, other.top, other.bottom)
+      // ENG-2398 (staging ec2c2fdf) — a block whose ink runs into another's (a headline's last line on the body under it)
+      // is still above or below it: the panel stops at its own ink there, never padded over the other's words.
+      const columns = spansOverlap(mine.left, mine.right, other.left, other.right)
+      const apart = !spansOverlap(mine.top, mine.bottom, other.top, other.bottom)
+      const stacked = apart || (columns && mine.top !== other.top)
       if (stacked) {
         if (!spansOverlap(rect.left, rect.right, other.left, other.right)) continue
         // A panel facing another panel stops halfway between the two texts; facing bare text it
         // stops a gap short of the ink.
         const facingPanel = rects.some((candidate) => candidate.panel.slot === other.slot)
-        if (other.top >= mine.bottom) {
+        if (apart ? other.top >= mine.bottom : other.top > mine.top) {
           const limit = facingPanel
             ? Math.floor((mine.bottom + other.top) / 2 - TEXT_BLOCK_GAP_PX / 2)
             : other.top - TEXT_BLOCK_GAP_PX
@@ -1242,6 +1267,11 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
   const blocks: PaintedTextBlock[] = []
 
   const headlineFit = fitHeadlineText(params, faces)
+  const bodyFit = fitBodyText(params, faces)
+  // ENG-2398 (staging ec2c2fdf, 26 Nov) — over a photo, a headline gets the treatment the text under it gets: when no
+  // colour lets the body read on the photo (it takes a panel), the headline takes one too, so a dark headline is never
+  // left on a busy photo beside light text on a panel.
+  const headlinePanelled = Boolean(params.background && bodyFit && (await bodyWantsPanel(params, sampledUnder)))
   if (headlineFit) {
     const headlineRtl = readsRtl(params.slide.headline ?? '', params.slide)
     const slot = slotForText(params.headlineSlot, headlineRtl)
@@ -1254,14 +1284,14 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
       preferred: requestedColor,
       backgrounds: sampledBackgrounds,
       fallbacks: [theme.foreground, archetype.colors?.foreground ?? '', theme.accent],
-      minimumContrast: 3,
+      minimumContrast: HEADLINE_MIN_CONTRAST,
     })
     const fontFamily = headingFace ?? carouselFamilyFor(family)
     const eyebrowAbove = (params.slide.eyebrow ?? '').trim() ? Math.round((params.safeArea?.slots.eyebrow?.typography.sizePx ?? 23) * 1.6) : 0
     const headlineExtent = paintedExtent({ box, lines: layout.lines.length, sizePx: layout.sizePx, lineHeight, verticalAlign: slot.verticalAlign, above: eyebrowAbove })
     blocks.push(inkBlock('headline', headlineExtent, box, layout.lines, layout.sizePx, weight, slot.align, headingScale))
     const headlinePanel = legibilityPanelFor({
-      slot: 'headline', contrast: resolvedColor.contrast, minimum: 3,
+      slot: 'headline', contrast: headlinePanelled ? 0 : resolvedColor.contrast, minimum: HEADLINE_MIN_CONTRAST,
       box: headlineExtent,
       canvas: { width, height }, color: theme.background,
     })
@@ -1409,7 +1439,6 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
     }
   }
 
-  const bodyFit = fitBodyText(params, faces)
   if (bodyFit) {
     const bodyRtl = readsRtl(params.slide.body ?? '', params.slide)
     const slot = slotForText(params.bodySlot, bodyRtl)
@@ -1421,12 +1450,12 @@ async function layoutOnBackground(params: ComposeSatoriSlideParams, clean: Clean
       preferred: requestedColor,
       backgrounds: sampledBackgrounds,
       fallbacks: [theme.foreground, archetype.colors?.foreground ?? '', theme.accent],
-      minimumContrast: 4.5,
+      minimumContrast: BODY_MIN_CONTRAST,
     })
     const bodyExtent = paintedExtent({ box, lines: layout.lines.length, sizePx: layout.sizePx, lineHeight, verticalAlign: slot.verticalAlign })
     blocks.push(inkBlock('body', bodyExtent, box, layout.lines, layout.sizePx, weight, slot.align, bodyScale))
     const bodyPanel = legibilityPanelFor({
-      slot: 'body', contrast: resolvedColor.contrast, minimum: 4.5,
+      slot: 'body', contrast: resolvedColor.contrast, minimum: BODY_MIN_CONTRAST,
       box: bodyExtent,
       canvas: { width, height }, color: theme.background,
     })
