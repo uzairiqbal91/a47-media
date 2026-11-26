@@ -9,6 +9,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { appendAuditAndTransition } from './audit-store';
 import { type CompliancePiece, GateError, loadPiece } from './gate';
+import { PublishBlockedError } from './publish-guard';
 import { deletePlatformPost } from '@/lib/social/platform-delete';
 
 type DbClient = SupabaseClient<any, any, any>;
@@ -26,28 +27,65 @@ async function pieceForOutput(client: DbClient, contentOutputId: string): Promis
 }
 
 /**
- * Move a regulated piece into `publishing` at the start of a publish (or a retry of failed
- * channels). Idempotent: no-op if already publishing or in a terminal state. Returns the piece
- * (or null if the content is not a regulated piece).
+ * The states a publish may start from. 'published' is included so a later additional channel can
+ * re-enter publishing (R9) under the same hash-guarded approval; already-completed channels are not
+ * re-posted by the per-platform routes.
  */
-export async function beginPublishing(client: DbClient, contentOutputId: string, actorId: string | null): Promise<CompliancePiece | null> {
+const PUBLISHABLE = new Set(['approved', 'partially_published', 'publish_failed', 'published']);
+
+/**
+ * Move a regulated piece into `publishing` at the start of a publish (or a retry of failed
+ * channels). A no-op when it is already publishing. Returns the piece (or null if the content is
+ * not a regulated piece).
+ *
+ * ENG-2338 — any other state REFUSES. Both callers run this straight after `assertPublishAllowed`
+ * passed, so a piece found in `draft` (or any state a publish cannot start from) had its approval
+ * withdrawn in between. Returning quietly let the post go out with the approved words and left the
+ * piece a draft with a live post that could not be retracted. Nothing has been sent at this point, so
+ * the refusal strands nothing; both routes map `PublishBlockedError` to the 409 `not_approved` gives.
+ *
+ * `cleared` is the piece the guard checked. A different approval now (withdrawn and approved again in
+ * between) refuses too, since the guard checked the old one's hash and caption; and a withdrawal that
+ * lands between this read and the transition (the RPC's stale-version error) refuses the same way.
+ */
+export async function beginPublishing(
+  client: DbClient,
+  contentOutputId: string,
+  actorId: string | null,
+  cleared?: Pick<CompliancePiece, 'current_approval_id'> | null,
+): Promise<CompliancePiece | null> {
   const piece = await pieceForOutput(client, contentOutputId);
   if (!piece) return null;
   if (piece.status === 'publishing') return piece;
-  // 'published' is included so a later additional channel can re-enter publishing (R9) under the
-  // same hash-guarded approval; already-completed channels are not re-posted by the per-platform routes.
-  if (!['approved', 'partially_published', 'publish_failed', 'published'].includes(piece.status)) return piece;
+  if (!PUBLISHABLE.has(piece.status)) throw withdrawn(`piece is ${piece.status}`);
+  if (cleared && cleared.current_approval_id !== piece.current_approval_id) {
+    throw withdrawn('the approval changed after it was checked');
+  }
 
-  await appendAuditAndTransition(client, {
-    clientWorkspaceId: piece.client_workspace_id,
-    compliancePieceId: piece.id,
-    expectedVersion: piece.version,
-    newStatus: 'publishing',
-    action: 'publish_start',
-    actorId,
-    detail: { from: piece.status },
-  });
+  try {
+    await appendAuditAndTransition(client, {
+      clientWorkspaceId: piece.client_workspace_id,
+      compliancePieceId: piece.id,
+      expectedVersion: piece.version,
+      newStatus: 'publishing',
+      action: 'publish_start',
+      actorId,
+      detail: { from: piece.status },
+    });
+  } catch (error) {
+    if (/stale compliance piece/i.test(error instanceof Error ? error.message : String(error))) {
+      throw withdrawn('the piece changed while publishing was starting');
+    }
+    throw error;
+  }
   return { ...piece, status: 'publishing', version: piece.version + 1 };
+}
+
+function withdrawn(why: string): PublishBlockedError {
+  return new PublishBlockedError(
+    'not_approved',
+    `${why}; its approval was withdrawn before publishing started, so nothing was posted`,
+  );
 }
 
 /** Latest content_output_posts row per platform. */
