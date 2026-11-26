@@ -163,10 +163,41 @@ export function ellipsizeToWidth(
 }
 
 /**
+ * ENG-2434 — the most whole (space-separated) words of `text` that fit `maxWidth` with "…" after them;
+ * '' when not even the first does. A trailing comma, dash or stop goes before the "…", and a word that
+ * already ends on "…" (one `wrapTextToWidth` clipped) gets no second one.
+ */
+function ellipsizeAtWord(
+  text: string,
+  maxWidth: number,
+  fontSize: number,
+  weight: OverlayTextWeight,
+  letterSpacing: number,
+): string {
+  const words = text.split(' ')
+  let fitted = ''
+  for (let count = 1; count <= words.length; count++) {
+    const kept = words.slice(0, count).join(' ').replace(/[\s,;:.–—-]+$/u, '')
+    if (!kept.replace(/…+$/u, '').trim()) continue
+    const candidate = kept.endsWith(ELLIPSIS) ? kept : kept + ELLIPSIS
+    if (measureLineWidth(candidate, fontSize, weight, letterSpacing) > maxWidth) break
+    fitted = candidate
+  }
+  return fitted
+}
+
+/**
  * Wrap + clamp to `maxLines`: content that would overflow the line budget is folded into a
  * trailing ellipsis on the last line (visible truncation beats silent loss — the old `.slice()`
  * dropped it invisibly). The remainder re-wraps into the last slot, so the ellipsis carries as
  * much of the tail as fits.
+ *
+ * ENG-2434 — the cut falls between words: staging Disco Jazz `ec2c2fdf` showed "Beyond / traditiona…".
+ * 1. The last line ends on the most whole words of the rest that fit beside the "…".
+ * 2. When not one does, the line before ends on the "…" instead ("Beyond…"): one line is given up
+ *    to keep the words whole, never more.
+ * 3. Failing both (a run with no spaces, as in Chinese or Japanese, or a word near the box's whole
+ *    width), the last line is cut by character as before, so the cut always shows.
  */
 export function wrapAndClampLines(
   text: string,
@@ -179,10 +210,16 @@ export function wrapAndClampLines(
   if (maxLines <= 0) return []
   const lines = wrapTextToWidth(text, maxWidth, fontSize, weight, letterSpacing)
   if (lines.length <= maxLines) return lines
-  const kept = lines.slice(0, maxLines)
-  // The last visible line becomes the longest fitting prefix of EVERYTHING that remained
-  // (its own text + the overflow tail), closed with an ellipsis so truncation is visible.
-  const remaining = lines.slice(maxLines - 1).join(' ')
-  kept[maxLines - 1] = ellipsizeToWidth(remaining, maxWidth, fontSize, weight, letterSpacing)
-  return kept
+  const kept = lines.slice(0, maxLines - 1)
+  // The rest as the copy's own words: a wrapped line may hold a word `wrapTextToWidth` clipped to fit
+  // ("traditio…"), and that clip is not a cut between words.
+  const words = text.trim().replace(/\s+/g, ' ').split(' ')
+  const tail = words.slice(kept.length ? kept.join(' ').split(' ').length : 0).join(' ')
+  const last = ellipsizeAtWord(tail, maxWidth, fontSize, weight, letterSpacing)
+  if (last) return [...kept, last]
+  if (kept.length > 0) {
+    const closing = ellipsizeAtWord(`${kept.at(-1)} ${tail}`, maxWidth, fontSize, weight, letterSpacing)
+    if (closing) return [...kept.slice(0, -1), closing]
+  }
+  return [...kept, ellipsizeToWidth(tail, maxWidth, fontSize, weight, letterSpacing)]
 }

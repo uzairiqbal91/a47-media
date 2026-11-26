@@ -552,8 +552,12 @@ describe('ENG-762 — the second text block', () => {
       secondaryBodySlot: narrow(0.02),
       theme, width: W, height: H,
     })
-    expect(laidOut.metrics.secondaryBody).toMatchObject({ lines: 2, truncated: true })
-    expect(secondaryWords(laidOut, 'Beyond').endsWith('…')).toBe(true)
+    expect(laidOut.metrics.secondaryBody).toMatchObject({ truncated: true })
+    const drawn = secondaryWords(laidOut, 'Beyond')
+    expect(drawn.endsWith('…')).toBe(true)
+    // ENG-2434 — the cut is between words ("Beyond / traditiona…" on staging `ec2c2fdf`).
+    const drawnWords = drawn.slice(0, -1).split(' ')
+    expect(drawnWords).toEqual('Beyond traditional Bengali music'.split(' ').slice(0, drawnWords.length))
     // The cut goes in front of a reviewer.
     const snapshot = buildCarouselQaSnapshot({
       runId: 'run-1', contentOutputId: 'output-1', phase: 'complete', expectedSlideCount: 1, imageUrls: ['u1'],
