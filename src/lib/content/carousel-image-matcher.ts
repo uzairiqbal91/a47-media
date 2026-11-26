@@ -8,7 +8,9 @@ import {
 import type { CostAttribution } from '@/lib/ai/usage-meter'
 import type { ResolvedSourceImage } from '@/lib/content/source-image'
 import { fetchUsableSourcePhoto } from '@/lib/content/source-photo-validation'
+import { BRAND_PRODUCT_CANDIDATE_ID } from '@/lib/content/brand-product-pictures'
 import {
+  carouselEntityKey,
   evaluateCarouselSubjectGate,
   isSourceVideoStillCandidate,
   MIN_ORG_PLACE_ENTITY_MATCH,
@@ -16,9 +18,12 @@ import {
   NAMED_PERSON_PORTRAIT,
   QUOTED_SPEAKER_AT_THIS_MOMENT,
   SOURCE_VIDEO_FRAME_UNCONFIRMED,
+  isOccasionSlide,
+  OPERATOR_PHOTO_ID_PREFIX,
+  occasionInSource,
   SOURCE_VIDEO_STILL_ID_PREFIX,
   sourceIsAnotherOccasion,
-  sourceNamesAnotherOccasion,
+  VERIFIED_SOURCE_IMAGE_ID_PREFIX,
   takesPortraitForEvent,
   type CarouselSubjectGateResult,
   type CarouselSubjectRequirement,
@@ -335,7 +340,7 @@ const PHOTO_WANTED_RULE = `- shows_photo_wanted (per slide, only for a slide wit
  */
 function portraitSourceOf(candidate: CarouselImageCandidate, slideText: string): { text: string; anotherOccasion: boolean } {
   const text = ownSourceText(candidate)
-  return { text, anotherOccasion: !candidate.id.startsWith('verified-source-image-') && sourceIsAnotherOccasion(text, slideText, new Date().getUTCFullYear()) }
+  return { text, anotherOccasion: !candidate.id.startsWith(VERIFIED_SOURCE_IMAGE_ID_PREFIX) && sourceIsAnotherOccasion(text, slideText, new Date().getUTCFullYear()) }
 }
 
 /** A candidate's own words: its page's, its name, its file and page addresses. */
@@ -344,16 +349,18 @@ function ownSourceText(candidate: CarouselImageCandidate): string {
   return [candidate.pageText, candidate.sourceName, decoded(candidate.sourceUrl), decoded(candidate.imageUrl)].filter(Boolean).join(' . ')
 }
 
-/** Photos the story itself, the operator or the deck's own video supplied: never asked whether they are of another occasion. */
-const OWN_PHOTO_PREFIXES = ['verified-source-image-', 'operator-photo-', SOURCE_VIDEO_STILL_ID_PREFIX]
-
 /**
- * ENG-2403 — does a found photo's own source name another occasion than the deck's ({@link sourceNamesAnotherOccasion})?
- * Undefined for the story's own photos, the operator's and the deck's own video stills.
+ * ENG-2403 — a photo the story itself, the operator, the deck's own video or the brand supplied: never judged to be of
+ * another occasion, by its source or by the matcher's eye.
  */
-function occasionSourceOf(candidate: CarouselImageCandidate, deckText: string): { anotherOccasion: boolean } | undefined {
-  if (OWN_PHOTO_PREFIXES.some((prefix) => candidate.id.startsWith(prefix))) return undefined
-  return { anotherOccasion: sourceNamesAnotherOccasion(ownSourceText(candidate), deckText, new Date().getUTCFullYear()) }
+function isDecksOwnPhoto(candidate: Pick<CarouselImageCandidate, 'id'>): boolean {
+  return candidate.id === BRAND_PRODUCT_CANDIDATE_ID
+    || [VERIFIED_SOURCE_IMAGE_ID_PREFIX, OPERATOR_PHOTO_ID_PREFIX, SOURCE_VIDEO_STILL_ID_PREFIX].some((prefix) => candidate.id.startsWith(prefix))
+}
+
+/** ENG-2403 — what a found photo's own source says of its occasion ({@link occasionInSource}); undefined for the deck's own. */
+function occasionSourceOf(candidate: CarouselImageCandidate, deckText: string, deckPlaces: readonly string[]): { anotherOccasion: boolean; strong: boolean } | undefined {
+  return isDecksOwnPhoto(candidate) ? undefined : occasionInSource(ownSourceText(candidate), deckText, new Date().getUTCFullYear(), deckPlaces)
 }
 
 /**
@@ -361,12 +368,12 @@ function occasionSourceOf(candidate: CarouselImageCandidate, deckText: string): 
  * frame plainly of ANOTHER occasion? Kept out of the shared prompt, so a deck with no such slide is scored as before.
  */
 function otherOccasionRule(positions: number[]): string {
-  return `- other_occasion (per slide, only for slide ${positions.join(', ')}; false for every other slide): that slide is
-  about one occurrence. True only when the frame plainly shows a DIFFERENT occasion a reader could tell apart: another
-  show, stage, tour, festival, premiere, ceremony, match or visit, or another year (a dated banner, a festival
-  backdrop, another event's branding), or the occurrence happening when the slide says it has not happened yet. False
-  when it could be this occurrence, and for a frame nothing ties to any occasion (a plain portrait, a venue, a product,
-  a skyline). Judge same_event first, on its own.`
+  return `- other_occasion (only in the slide_scores rows of slide ${positions.join(', ')}; leave it out of every other row): that
+  slide is about one occurrence. true only when the frame plainly shows a clearly DIFFERENT event, named or dated: another
+  event's own name or banner (another festival, awards night, premiere or tour), or a dated banner or caption two or more
+  years older than the slide's occurrence. A stage, a crowd, a festival-like setting or this occurrence's own branding is
+  NOT another occasion; nor is a frame nothing ties to any occasion (a plain portrait, a venue, a product, a skyline).
+  false when unsure. Judge same_event first, on its own.`
 }
 
 /**
@@ -665,7 +672,7 @@ ${JSON.stringify(attachedCandidates.map((candidate, candidate_index) => ({
 })))}
 
 Return:
-{"candidates":[{"candidate_index":0,"visual_summary":"...","subjects":[],"entities":[],"depicts_identifiable_people":false,"prominent_people":0,"text_density":0,"editorial_photo":true,"crop_suitability":0,"scene_text_box":null,"slide_scores":[{"slide_position":1,"semantic_relevance":0,"entity_match":0,"same_event":false,"place_mismatch":false,"contradicts_slide":false,${representativeFor ? '"representative":false,' : ''}${ownMaterial ? '"own_material":false,' : ''}${photoWanted.size > 0 ? '"shows_photo_wanted":false,' : ''}${portraits.size > 0 ? '"named_portrait":0,' : ''}${occasions.size > 0 ? '"other_occasion":false,' : ''}"rationale":"..."}]}]}`
+{"candidates":[{"candidate_index":0,"visual_summary":"...","subjects":[],"entities":[],"depicts_identifiable_people":false,"prominent_people":0,"text_density":0,"editorial_photo":true,"crop_suitability":0,"scene_text_box":null,"slide_scores":[{"slide_position":1,"semantic_relevance":0,"entity_match":0,"same_event":false,"place_mismatch":false,"contradicts_slide":false,${representativeFor ? '"representative":false,' : ''}${ownMaterial ? '"own_material":false,' : ''}${photoWanted.size > 0 ? '"shows_photo_wanted":false,' : ''}${portraits.size > 0 ? '"named_portrait":0,' : ''}"rationale":"..."}]}]}`
 
   try {
     const completion = await callOpenRouterVisionWithFinishReason(
@@ -749,7 +756,7 @@ Return:
           namedPortrait,
         })
         const notPhotoWanted = photoWanted.has(score.slide_position) && score.shows_photo_wanted !== true
-        const otherOccasion = occasions.has(score.slide_position) && !score.same_event && score.other_occasion === true
+        const otherOccasion = occasions.has(score.slide_position) && !score.same_event && score.other_occasion === true && !isDecksOwnPhoto(candidate)
         const scored = {
           slidePosition: score.slide_position,
           candidateId: candidate.id,
@@ -802,6 +809,10 @@ function gateAndAssign(
   const gateResults: CarouselSubjectGateResult[] = []
   const slideText = new Map(slides.map((slide) => [slide.position, `${slide.headline} ${slide.body ?? ''}`]))
   const deckText = [...slideText.values()].join(' . ')
+  // ENG-2403 — a carousel's slides about one event, and the deck's places and organisations (a page naming one is of this occasion).
+  const occasionSlides = new Set(carousel ? occasionPositionsOf(true, slides) : [])
+  const deckPlaces = requirements.flatMap((entry) => entry.protectedEntities.filter((name) => !(entry.identityEntities ?? []).includes(name)
+    && entry.entityKinds?.[carouselEntityKey(name)] !== 'person'))
   // A gate-failed pair never reaches the assignment search. Filtering here rather than penalizing
   // the score keeps the refusal absolute: no amount of semantic relevance can outbid identity.
   const eligibleScores: CarouselSlideImageScore[] = []
@@ -867,7 +878,7 @@ function gateAndAssign(
       // ENG-1893 — a still from the deck's own video, with its video page's words.
       ...(still ? { sourceVideoStill: { pageText: still.pageText } } : {}),
       ...(score.namedPortrait && candidate ? { portraitSource: portraitSourceOf(candidate, slideText.get(score.slidePosition) ?? '') } : {}),
-      ...(carousel && requirement?.requiresExactEvent && candidate ? withOccasionSource(occasionSourceOf(candidate, deckText)) : {}),
+      ...(occasionSlides.has(score.slidePosition) ? { occasionSlide: true, ...withOccasionSource(candidate ? occasionSourceOf(candidate, deckText, deckPlaces) : undefined) } : {}),
     })
     gateResults.push(gate)
     if (gate.passed) {
@@ -883,11 +894,11 @@ function gateAndAssign(
   return { scores, gateResults, assignments: assignCarouselImages(slides, candidates, eligibleScores) }
 }
 
-const withOccasionSource = (source: { anotherOccasion: boolean } | undefined) => (source ? { occasionSource: source } : {})
+const withOccasionSource = (source: { anotherOccasion: boolean; strong: boolean } | undefined) => (source ? { occasionSource: source } : {})
 
-/** ENG-2403 — the slides {@link otherOccasionRule} is asked about: a carousel's slides about one event (`portraits`). */
-function occasionPositionsOf(on: boolean | undefined, requirements: CarouselSubjectRequirement[]): number[] {
-  return on !== true ? [] : requirements.filter((requirement) => requirement.requiresExactEvent).map((requirement) => requirement.position)
+/** ENG-2403 — the slides {@link otherOccasionRule} is asked about: a carousel's slides about one event by their words (`portraits`). */
+function occasionPositionsOf(on: boolean | undefined, slides: CarouselImageMatchSlide[]): number[] {
+  return on !== true ? [] : slides.filter((slide) => isOccasionSlide(`${slide.headline} ${slide.body ?? ''}`)).map((slide) => slide.position)
 }
 
 /** ENG-2385 — the slides {@link namedPortraitRule} is asked about: carousels only (`portraits`). */
@@ -918,7 +929,7 @@ export async function matchCarouselImages(
     attribution?: CostAttribution
   } = {},
 ): Promise<CarouselImageMatchResult> {
-  const scored = await scoreCandidates(slides, candidates, options.fetchPhoto, representativeSlidesFor(options.representative, requirements), options.ownMaterial, options.attribution, portraitPositionsOf(options.portraits, requirements), occasionPositionsOf(options.portraits, requirements))
+  const scored = await scoreCandidates(slides, candidates, options.fetchPhoto, representativeSlidesFor(options.representative, requirements), options.ownMaterial, options.attribution, portraitPositionsOf(options.portraits, requirements), occasionPositionsOf(options.portraits, slides))
   if (!scored.ok) {
     return { ...emptyMatch(), status: 'vision_unavailable', error: scored.error }
   }
@@ -1001,7 +1012,7 @@ export async function extendCarouselImageMatch(params: {
   const size = params.batchSize && params.batchSize > 0 ? params.batchSize : newCandidates.length
   const batches = Array.from({ length: Math.ceil(newCandidates.length / size) }, (_, index) => newCandidates.slice(index * size, (index + 1) * size))
   const representativeFor = representativeSlidesFor(params.representative, params.requirements)
-  const outcomes = await Promise.all(batches.map((batch) => scoreCandidates(params.slides, batch, params.fetchPhoto, representativeFor, params.ownMaterial, params.attribution, portraitPositionsOf(params.portraits, params.requirements), occasionPositionsOf(params.portraits, params.requirements))))
+  const outcomes = await Promise.all(batches.map((batch) => scoreCandidates(params.slides, batch, params.fetchPhoto, representativeFor, params.ownMaterial, params.attribution, portraitPositionsOf(params.portraits, params.requirements), occasionPositionsOf(params.portraits, params.slides))))
   const succeeded = outcomes.filter((outcome): outcome is Extract<ScoreOutcome, { ok: true }> => outcome.ok)
   const failed = outcomes.filter((outcome): outcome is Extract<ScoreOutcome, { ok: false }> => !outcome.ok)
   if (succeeded.length === 0) {

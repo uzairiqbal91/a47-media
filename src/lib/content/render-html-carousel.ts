@@ -177,7 +177,9 @@ import {
   carouselSubjectCandidatePhrases,
   deriveCarouselSubjectRequirements,
   NAMED_PERSON_PORTRAIT,
+  OPERATOR_PHOTO_ID_PREFIX,
   PHOTO_FROM_ANOTHER_OCCASION,
+  VERIFIED_SOURCE_IMAGE_ID_PREFIX,
   withPictureNotePeople,
   identityNames,
   pictureNotePhrases,
@@ -1216,8 +1218,8 @@ function placedPhotoCreditLine(candidate: CarouselImageCandidate): string | unde
     : webPhotoCreditLine(candidate)
 }
 
-/** The id prefix of a photo the operator handed the deck (`slide_photos`). */
-export const OPERATOR_PHOTO_ID_PREFIX = 'operator-photo-'
+/** The id prefix of a photo the operator handed the deck (`slide_photos`): one constant, in the subject gate's module. */
+export { OPERATOR_PHOTO_ID_PREFIX }
 /** The slide-level review note for a photo the operator supplied and vouched for. */
 export const OPERATOR_SUPPLIED_PHOTO = 'operator_supplied_photo'
 
@@ -3225,7 +3227,7 @@ export async function loadHtmlCarouselContext(
       // ENG-921 — searching again, a still the last search turned down for the slide is left out too.
       .filter((candidate) => !excludedPages.has(candidate.sourceUrl)),
     ...(outsidePhotosOff ? [] : verifiedRealImageRows)
-      .map((candidate, index) => ({ ...candidate, id: `verified-source-image-${index + 1}` }))
+      .map((candidate, index) => ({ ...candidate, id: `${VERIFIED_SOURCE_IMAGE_ID_PREFIX}${index + 1}` }))
       // ENG-921 — searching again, a cited photo the last search turned down for the slide is left out.
       .filter((candidate) => !excludedPages.has(candidate.sourceUrl)),
   ]

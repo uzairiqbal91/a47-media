@@ -20,7 +20,7 @@ vi.mock('@/lib/content/source-photo-validation', () => ({
   fetchUsableSourcePhoto: (...args: unknown[]) => photoMock(...args),
 }))
 
-import { matchCarouselImages } from './carousel-image-matcher'
+import { extendCarouselImageMatch, matchCarouselImages } from './carousel-image-matcher'
 
 beforeEach(() => {
   visionMock.mockReset()
@@ -692,54 +692,79 @@ describe('ENG-2403 — on a carousel slide about one event, a photo of another o
   }
   // Layered render 735f0b52's slide 2 photo, from this page (its image address is not on the record).
   const yalla = { id: 'visual-search-image-4', imageUrl: 'https://cdn.example/kanye-on-stage.jpg', sourceUrl: 'https://yallaabudhabi.ae/things-to-do/kanye-west-abu-dhabi-concert/', sourceName: 'yallaabudhabi.ae' }
-  const reply = (slide2: Record<string, unknown> = {}) => JSON.stringify({
-    candidates: [{
-      candidate_index: 0, visual_summary: 'Kanye West', subjects: ['man'], entities: ['Kanye West'], depicts_identifiable_people: true, prominent_people: 1,
+  const reply = (slide2: Record<string, unknown> = {}, count = 1) => JSON.stringify({
+    candidates: Array.from({ length: count }, (_, candidate_index) => ({
+      candidate_index, visual_summary: 'Kanye West', subjects: ['man'], entities: ['Kanye West'], depicts_identifiable_people: true, prominent_people: 1,
       text_density: 0, editorial_photo: true, crop_suitability: 0.9,
       slide_scores: [
         { slide_position: 1, semantic_relevance: 0.8, entity_match: 1, same_event: false, rationale: 'Him.' },
         { slide_position: 2, semantic_relevance: 0.8, entity_match: 1, same_event: false, rationale: 'Him.', ...slide2 },
       ],
-    }],
+    })),
   })
-  const slide2Gate = (result: Awaited<ReturnType<typeof matchCarouselImages>>) => result.gateResults.find((gate) => gate.slidePosition === 2)
+  const slide2Gate = (result: { gateResults: Array<{ slidePosition: number; candidateId: string; reasonCodes: string[] }> }, id?: string) =>
+    result.gateResults.find((gate) => gate.slidePosition === 2 && (!id || gate.candidateId === id))
 
-  it('asks a carousel about its event slides, and only a carousel', async () => {
+  it('asks a carousel about its event slides only, on those rows only, and never a deck that is not a carousel', async () => {
     visionMock.mockResolvedValue(reply())
     await matchCarouselImages(slides, [yalla], requirements, { portraits: true })
     const [system, , user] = visionMock.mock.calls[0]
-    expect(system).toContain('other_occasion (per slide, only for slide 1, 2; false for every other slide)')
-    expect(user).toContain('"other_occasion":false')
+    expect(system).toContain('other_occasion (only in the slide_scores rows of slide 1, 2; leave it out of every other row)')
+    // The reply template carries no other_occasion: the other rows stay as short as before.
+    expect(user).not.toContain('other_occasion')
+    // A festival-like setting or the event's own branding is no other occasion.
+    expect(system).toContain('this occurrence\'s own branding is\n  NOT another occasion')
     visionMock.mockClear()
     await matchCarouselImages(slides, [yalla], requirements, {})
     const [plain, , plainUser] = visionMock.mock.calls[0]
     expect(`${plain}${plainUser}`).not.toContain('other_occasion')
   })
 
-  it('the Tribeca photo is refused on the date slide by its own file name, though the matcher did not flag it', async () => {
+  it('a slide about "his Abu Dhabi show" is asked; a slide about no event is not', async () => {
+    visionMock.mockResolvedValue(reply())
+    const show = [{ position: 1, headline: 'Kanye West plays his Abu Dhabi show', body: '' }, { position: 2, headline: 'Tickets cost AED 295', body: 'Prices are set by the venue.' }]
+    await matchCarouselImages(show, [yalla], requirements, { portraits: true })
+    expect(visionMock.mock.calls[0][0]).toContain('other_occasion (only in the slide_scores rows of slide 1;')
+  })
+
+  it('the Tribeca photo is refused on the date slide by its own file name, though the matcher did not flag it, and even when it says "same event"', async () => {
     visionMock.mockResolvedValue(reply())
     const result = await matchCarouselImages(slides, [tribeca], requirements, { portraits: true })
     expect(slide2Gate(result)).toMatchObject({ passed: false, reasonCodes: ['photo_from_another_occasion'] })
     expect(result.scores.find((score) => score.slidePosition === 2)!.reasonCodes).toContain('photo_from_another_occasion')
+    visionMock.mockResolvedValue(reply({ same_event: true }))
+    expect(slide2Gate(await matchCarouselImages(slides, [tribeca], requirements, { portraits: true }))?.reasonCodes).toEqual(['photo_from_another_occasion'])
   })
 
-  it('a photo the matcher sees is of another show is refused; one it cannot place stays merely unconfirmed', async () => {
+  it('a photo the matcher sees is of another show is refused; one it cannot place stays merely unconfirmed; a photo of the event keeps its pass', async () => {
     visionMock.mockResolvedValue(reply({ other_occasion: true }))
     expect(slide2Gate(await matchCarouselImages(slides, [yalla], requirements, { portraits: true }))?.reasonCodes).toEqual(['photo_from_another_occasion'])
     visionMock.mockResolvedValue(reply({ other_occasion: false }))
     expect(slide2Gate(await matchCarouselImages(slides, [yalla], requirements, { portraits: true }))?.reasonCodes).toEqual(['exact_event_not_confirmed'])
-    // An odd answer is no answer.
     visionMock.mockResolvedValue(reply({ other_occasion: 'yes' }))
     expect(slide2Gate(await matchCarouselImages(slides, [yalla], requirements, { portraits: true }))?.reasonCodes).toEqual(['exact_event_not_confirmed'])
-  })
-
-  it('never asks the story\'s own photos, and a photo of the event itself keeps its pass', async () => {
-    visionMock.mockResolvedValue(reply())
-    const own = { ...tribeca, id: 'verified-source-image-1' }
-    expect(slide2Gate(await matchCarouselImages(slides, [own], requirements, { portraits: true }))?.reasonCodes).toEqual(['exact_event_not_confirmed'])
     visionMock.mockResolvedValue(reply({ same_event: true, other_occasion: true }))
     const result = await matchCarouselImages(slides, [yalla], requirements, { portraits: true })
     expect(result.scores.find((score) => score.slidePosition === 2)).not.toHaveProperty('otherOccasion')
     expect(slide2Gate(result)?.reasonCodes).not.toContain('photo_from_another_occasion')
+  })
+
+  it.each(['verified-source-image-1', 'operator-photo-1', 'video-still-1', 'brand-product-photo'])('never refuses the deck\'s own photo %s, by its source or by the matcher\'s eye', async (id) => {
+    visionMock.mockResolvedValue(reply({ other_occasion: true }))
+    const result = await matchCarouselImages(slides, [{ ...tribeca, id }], requirements, { portraits: true })
+    expect(result.scores.find((score) => score.slidePosition === 2)).not.toHaveProperty('otherOccasion')
+    expect(slide2Gate(result)?.reasonCodes).not.toContain('photo_from_another_occasion')
+  })
+
+  it('the extend path refuses it too, with portraits on; a deck that is not a carousel never runs the page check', async () => {
+    visionMock.mockResolvedValue(reply({}, 0))
+    const previous = await matchCarouselImages(slides, [], requirements, { portraits: true })
+    visionMock.mockResolvedValue(reply())
+    const extended = await extendCarouselImageMatch({ slides, previous, previousCandidates: [], newCandidates: [tribeca], requirements, portraits: true })
+    expect(slide2Gate(extended, tribeca.id)?.reasonCodes).toEqual(['photo_from_another_occasion'])
+    visionMock.mockResolvedValue(reply({ other_occasion: true }))
+    const plain = await extendCarouselImageMatch({ slides, previous, previousCandidates: [], newCandidates: [tribeca], requirements })
+    expect(slide2Gate(plain, tribeca.id)?.reasonCodes).toEqual(['exact_event_not_confirmed'])
+    expect((await matchCarouselImages(slides, [tribeca], requirements, {})).gateResults.flatMap((gate) => gate.reasonCodes)).not.toContain('photo_from_another_occasion')
   })
 })

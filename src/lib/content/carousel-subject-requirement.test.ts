@@ -17,6 +17,8 @@ import {
   readsAsPerson,
   sourceIsAnotherOccasion,
   sourceNamesAnotherOccasion,
+  occasionInSource,
+  isOccasionSlide,
   PHOTO_FROM_ANOTHER_OCCASION,
   wordsLikenessNames,
   PHOTO_CONTRADICTS_SLIDE,
@@ -1354,6 +1356,7 @@ describe('ENG-2403 — a photo of the person at another occasion, on any slide a
     'The date is January 2, 2027',
     'The National reports that the concert is set to be West\'s first show of the year, opening his 2027 live schedule.',
   ].join(' . ')
+  const places = ['Abu Dhabi', 'Zayed Sports City Stadium']
   const dateSlide: CarouselSubjectRequirement = {
     position: 2, kind: 'specific_event', eventLabel: 'concert', requiresExactEvent: true, reasonCodes: ['requires_exact_event_photo'],
     personEntities: [], identityEntities: [], protectedEntities: [], storyEntities: ['Kanye West', 'Abu Dhabi', 'Zayed Sports City Stadium'],
@@ -1364,13 +1367,17 @@ describe('ENG-2403 — a photo of the person at another occasion, on any slide a
     '/wikipedia/commons/1/10/Kanye_West_at_the_2009_Tribeca_Film_Festival_(cropped).jpg',
   ].join(' . ')
   const kanye = { entities: ['Kanye West'], subjects: ['man'], depictsIdentifiablePeople: true, prominentPeople: 1 }
-  const gate = (over: { analysis?: typeof kanye; otherOccasion?: boolean; anotherOccasion?: boolean; requirement?: CarouselSubjectRequirement; sameEvent?: boolean }) => evaluateCarouselSubjectGate({
+  const gate = (over: { analysis?: typeof kanye; otherOccasion?: boolean; source?: { anotherOccasion: boolean; strong: boolean }; requirement?: CarouselSubjectRequirement; sameEvent?: boolean; occasionSlide?: boolean }) => evaluateCarouselSubjectGate({
     requirement: over.requirement ?? dateSlide,
     candidateId: 'visual-search-image-more-6',
     analysis: over.analysis ?? kanye,
     score: { entityMatch: 1, sameEvent: over.sameEvent ?? false, ...(over.otherOccasion ? { otherOccasion: true } : {}) },
-    ...(over.anotherOccasion !== undefined ? { occasionSource: { anotherOccasion: over.anotherOccasion } } : {}),
+    ...(over.occasionSlide === false ? {} : { occasionSlide: true }),
+    ...(over.source ? { occasionSource: over.source } : {}),
   })
+  const other = { anotherOccasion: true, strong: false }
+  const strong = { anotherOccasion: true, strong: true }
+  const clear = { anotherOccasion: false, strong: false }
 
   it.each([
     [tribeca, true],
@@ -1379,34 +1386,91 @@ describe('ENG-2403 — a photo of the person at another occasion, on any slide a
     ['yallaabudhabi.ae . /things-to-do/kanye-west-abu-dhabi-concert/', false],
     ['/about/kanye-west/', false],
     ['/photos/43671131358@N01/195028778', false],
+    // The review of PR 2815: a page of this very event, in other event words.
+    ['Kanye West Abu Dhabi concert: ticket sales launch Friday', false],
+    ['Final tickets for Kanye West Abu Dhabi show', false],
+    ['Kanye West in Abu Dhabi — Visit Abu Dhabi', false],
+    ['Kanye West concert in Abu Dhabi: fans race to buy tickets', false],
     ['Kanye West performs live', false],
-    ['Kanye West at the Grammy Awards', true],
-    ['Kanye West in 2015', true],
-    ['Kanye West on tour, 2025', false],
-  ])('"%s" names another occasion: %s', (source, other) => {
-    expect(sourceNamesAnotherOccasion(source, deck, 2026)).toBe(other)
+    // Camera file numbers, sizes and copyright years are no dates.
+    ['IMG_2019_0423.jpg', false], ['DSC_1987.JPG', false], ['IMG_2012.jpg', false], ['Photo © 2018 Getty Images', false], ['/images/1920x1080/kanye-2000px.jpg', false],
+    ['كانيه ويست في أبوظبي 1446', false],
+    // Another, named or dated occasion.
+    ['Kanye West at the Met Gala', true], ['Kanye West at the 2015 Grammys', true], ['Kanye West performing on the Yeezus Tour', true],
+    ['Kanye West en concert au festival de Cannes 2009', true], ['Kanye West (2023).jpg', true], ['/photos/12345/2008-11-01-kanye.jpg', true],
+    ['Kanye West, Coachella Festival 2025', true],
+    // One year back is let be; so is a named event the deck names, or one on a page that gives the deck's place.
+    ['Kanye West on tour, 2025', false], ['Kanye West at the Ye Live Tour', false], ['Kanye West at the Zayed Sports City Stadium Concert . Abu Dhabi', false],
+  ])('"%s" names another occasion: %s', (source, expected) => {
+    expect(sourceNamesAnotherOccasion(source, deck, 2026, places)).toBe(expected)
+  })
+
+  it.each([
+    // The review's visit deck: the event's own pages in other event words.
+    ['Anwar, Xi witness signing of 14 MoUs at Great Hall ceremony — Malay Mail', false],
+    ['Anwar meets Xi: leaders hold bilateral meeting in Beijing', false],
+    ['Anwar and Xi at a press conference in Beijing', false],
+    ['Anwar Ibrahim at the 2019 Boao Forum', true],
+  ])('on a visit deck, "%s" names another occasion: %s', (source, expected) => {
+    const visit = 'Anwar in Beijing . Prime Minister Anwar Ibrahim began a three-day visit to China on Tuesday. . Xi welcomes Anwar . The two leaders held talks at the Great Hall of the People.'
+    expect(sourceNamesAnotherOccasion(source, visit, 2026, ['Beijing', 'China', 'Great Hall of the People'])).toBe(expected)
+  })
+
+  it('a festival deck: last year\'s edition is let be, one two or more years back is another occasion, and a stock tag is no named event', () => {
+    const fest = 'Sziget Festival returns . The annual festival opens in Budapest this August with 1,000 acts.'
+    expect(occasionInSource('Sziget Festival 2025 main stage', fest, 2026)).toEqual(clear)
+    expect(occasionInSource('Sziget Festival 2019 crowd . /news/2019/08/sziget-crowd.jpg', fest, 2026)).toEqual(strong)
+    expect(sourceNamesAnotherOccasion('crowd at a music festival', fest, 2026)).toBe(false)
+    expect(sourceNamesAnotherOccasion('crowd at a music festival . Pexels', deck, 2026, places)).toBe(false)
+  })
+
+  it('an old year with a named event is the strong signal; either alone is not', () => {
+    expect(occasionInSource(tribeca, deck, 2026, places)).toEqual(strong)
+    expect(occasionInSource('Kanye West (2019)', deck, 2026, places)).toEqual(other)
+    expect(occasionInSource('Kanye West at the Met Gala', deck, 2026, places)).toEqual(other)
+  })
+
+  it.each([
+    ['The date is January 2, 2027. The National reports that the concert is set to be West\'s first show of the year.', true],
+    ['Kanye West plays his Abu Dhabi show in January', true],
+    ['The gig sold out in an hour', true], ['She walked the red carpet at the premiere', true], ['The Grammys are on Sunday', true],
+    ['Argentina won the World Cup', true], ['He made a state visit to China', true], ['The tour opens in May', true],
+    ['The ruling party won a majority', false], ['It is her final album', false], ['The clinical trial ended early', false],
+    ['The product launch is in May', false], ['Match the look with a scarf', false], ['The data shows growth', false],
+    ['The figures will show a rise', false], ['A way to show support', false], ['The first show of the year', true],
+  ])('"%s" is a slide about one event: %s', (text, expected) => {
+    expect(isOccasionSlide(text)).toBe(expected)
   })
 
   it('refuses the Tribeca photo on the date slide, by its source or by the matcher\'s eye, as no photo policy can overrule', () => {
-    expect(gate({ anotherOccasion: true })).toMatchObject({ passed: false, reasonCodes: [PHOTO_FROM_ANOTHER_OCCASION] })
-    expect(gate({ anotherOccasion: false, otherOccasion: true })).toMatchObject({ passed: false, reasonCodes: [PHOTO_FROM_ANOTHER_OCCASION] })
+    expect(gate({ source: other })).toMatchObject({ passed: false, reasonCodes: [PHOTO_FROM_ANOTHER_OCCASION] })
+    expect(gate({ source: clear, otherOccasion: true })).toMatchObject({ passed: false, reasonCodes: [PHOTO_FROM_ANOTHER_OCCASION] })
   })
 
-  it('leaves alone what it cannot tell is another occasion, a frame of no one, the event itself, and slides about no one event', () => {
-    expect(gate({ anotherOccasion: false }).reasonCodes).toEqual(['exact_event_not_confirmed'])
+  it('an old year and a named event in its source outweigh the matcher\'s "same event"; a weaker signal does not', () => {
+    expect(gate({ sameEvent: true, source: strong }).reasonCodes).toEqual([PHOTO_FROM_ANOTHER_OCCASION])
+    expect(gate({ sameEvent: true, source: other, otherOccasion: true }).reasonCodes).not.toContain(PHOTO_FROM_ANOTHER_OCCASION)
+  })
+
+  it('leaves alone what it cannot tell is another occasion, a frame of no one, and a slide that is not about one event', () => {
+    expect(gate({ source: clear }).reasonCodes).toEqual(['exact_event_not_confirmed'])
     expect(gate({}).reasonCodes).toEqual(['exact_event_not_confirmed'])
     const stadium = { entities: [], subjects: ['stadium'], depictsIdentifiablePeople: false, prominentPeople: 0 }
-    expect(gate({ analysis: stadium, anotherOccasion: true }).reasonCodes).toEqual(['exact_event_not_confirmed'])
-    expect(gate({ sameEvent: true, anotherOccasion: true, otherOccasion: true }).reasonCodes).not.toContain(PHOTO_FROM_ANOTHER_OCCASION)
-    const anySlide = { ...dateSlide, kind: 'generic' as const, eventLabel: undefined, requiresExactEvent: false }
-    expect(gate({ requirement: anySlide, anotherOccasion: true, otherOccasion: true }).reasonCodes).not.toContain(PHOTO_FROM_ANOTHER_OCCASION)
+    expect(gate({ analysis: stadium, source: strong, otherOccasion: true }).reasonCodes).toEqual(['exact_event_not_confirmed'])
+    expect(gate({ occasionSlide: false, source: strong, otherOccasion: true }).reasonCodes).toEqual(['exact_event_not_confirmed'])
+  })
+
+  it('a slide about "his Abu Dhabi show" is checked though it holds no exact-event word', () => {
+    const show: CarouselSubjectRequirement = { ...dateSlide, kind: 'named_person', eventLabel: undefined, requiresExactEvent: false, identityEntities: ['Kanye West'], protectedEntities: ['Kanye West'] }
+    expect(gate({ requirement: show, source: other }).reasonCodes).toEqual([PHOTO_FROM_ANOTHER_OCCASION])
+    expect(gate({ requirement: show, source: clear }).passed).toBe(true)
   })
 
   it('a named-person slide about the event refuses it too, and a plain portrait of them is judged as before', () => {
     const cover: CarouselSubjectRequirement = { ...dateSlide, position: 1, kind: 'named_person', eventLabel: 'tour', personEntities: ['Kanye West'], identityEntities: ['Kanye West'], protectedEntities: ['Kanye West', 'Abu Dhabi', 'Zayed Sports City Stadium'] }
-    expect(gate({ requirement: cover, anotherOccasion: true }).reasonCodes).toEqual([PHOTO_FROM_ANOTHER_OCCASION])
+    expect(gate({ requirement: cover, source: other }).reasonCodes).toEqual([PHOTO_FROM_ANOTHER_OCCASION])
     expect(evaluateCarouselSubjectGate({
-      requirement: cover, candidateId: 'verified-source-image-1', analysis: kanye,
+      requirement: cover, candidateId: 'verified-source-image-1', analysis: kanye, occasionSlide: true,
       score: { entityMatch: 1, sameEvent: false, namedPortrait: true },
       portraitSource: { text: 'Kanye West’s January 2 Abu Dhabi Concert: Plans for a 360-Degree Stadium Show', anotherOccasion: false },
     }).reasonCodes).toEqual([NAMED_PERSON_PORTRAIT])
