@@ -363,7 +363,7 @@ export const PRODUCT_SCENE_TURN_CLOSING_NOTE = 'THE PRODUCT IN THIS SCENE IS TUR
 export function productNoteOf(deck: BrandProductDeck | undefined, position: number, options: { rescue?: boolean } = {}): string | undefined {
   // A rescue picture with a note takes no stock photo: only a slide about the brand's product gets one there, as before.
   if (options.rescue && !deck?.guarded.has(position)) return undefined
-  if (deck?.withoutProduct?.has(position)) return brandProductNoProductNote(deck)
+  if (deck?.withoutProduct?.has(position)) return brandProductNoProductNote(deck, deck.notShownNames?.get(position))
   return deck?.guarded.has(position) ? brandProductDeckNote(deck) : undefined
 }
 /**

@@ -43,21 +43,22 @@ describe('ENG-2326 / ENG-2241 — views of one exact product, in the deck\'s pic
     const result = await ask([FIVE[0], { ...FIVE[1], angle: 'top' }, { ...FIVE[2], angle: 'side' }, FIVE[3], FIVE[4]])
     expect([...result.bySlide.keys()]).toEqual([1, 2, 3, 4, 5])
     expect(result.bySlide.get(1)).toBe('the whole product, all of it in the picture, from the angle that best fits the slide, on stone step, stone step wall behind it, light: soft light')
-    expect(result.bySlide.get(3)).toBe('a close-up of its midsole, angle: side, on slate top, slate top wall behind it, cut sugarcane beside it, light: soft light')
+    expect(result.bySlide.get(3)).toBe('the whole product, all of it in the picture, turned to show its midsole, its logo in view, angle: side, on slate top, slate top wall behind it, cut sugarcane beside it, light: soft light')
     expect(mocks.call).toHaveBeenCalledTimes(1)
     const [system, prompt] = mocks.call.mock.calls[0]
     expect(system).toContain(PRODUCT_VIEW_PLAN_RULES)
     expect(prompt).toContain(`PRODUCT SLIDES: ${JSON.stringify(products)}`)
   })
 
-  it('ENG-2424 — any part its words are about is a close-up, shown in its photo or not; the cover and the closing slide are the whole product', async () => {
+  it('ENG-2421 (27 Nov) — any part its words are about is the whole product turned to show it, never a close-up; the cover and the closing slide are plain', async () => {
     const result = await ask([row(1, 'laces', 'stone step'), row(2, 'insole', 'oak table', { angle: 'inside' }), row(3, 'tread pattern', 'slate top', { angle: 'underside' }), row(4, 'laces', 'linen cloth'), row(5, 'midsole', 'dry sand')])
     for (const position of [1, 5]) expect(result.bySlide.get(position)).toContain('the whole product')
-    expect(result.bySlide.get(2)).toBe('a close-up of its insole, angle: inside, on oak table, oak table wall behind it, light: soft light')
-    expect(result.bySlide.get(3)).toContain('a close-up of its tread pattern, angle: underside')
-    expect(result.bySlide.get(4)).toContain('a close-up of its laces')
+    expect(result.bySlide.get(2)).toBe('the whole product, all of it in the picture, turned to show its insole, its logo in view, angle: inside, on oak table, oak table wall behind it, light: soft light')
+    expect(result.bySlide.get(3)).toContain('the whole product, all of it in the picture, turned to show its tread pattern, its logo in view, angle: underside')
+    expect(result.bySlide.get(4)).toContain('the whole product, all of it in the picture, turned to show its laces')
+    for (const view of result.bySlide.values()) expect(view).not.toContain('close-up')
     const unknown = await ask(FIVE, undefined, products.map((entry) => ({ ...entry, parts: [] })))
-    expect(unknown.bySlide.get(2)).toContain('a close-up of its knit upper')
+    expect(unknown.bySlide.get(2)).toContain('the whole product, all of it in the picture, turned to show its knit upper')
   })
 
   it('ENG-2424 — a view from above, below or inside the product reaches the painter; one with no surface does not', async () => {
@@ -131,7 +132,7 @@ describe('ENG-2326 / ENG-2241 — the painter\'s last word on a product slide', 
     expect(note).toContain('never for where the camera stands')
     expect(note).toContain('draw any side or part CONTENT does not show (the back, the sole, the inside) consistently with it')
     expect(note).not.toContain('never turn it')
-    expect(note).toContain('A close-up fills the frame with that part')
+    expect(note).toContain('never a close-up of one part with the rest out of frame')
     expect(note).toContain('Nobody in it')
     expect(productViewClosingNote('x', [])).not.toContain('The other slides show')
   })
@@ -157,12 +158,13 @@ describe('ENG-2424 — review of #2834', () => {
   it('a scene slide is always the whole product; "none", the product itself and the like are no part', () => {
     expect(productViewFrom(choice, { ...slide, scene: true })?.subject).toMatch(/^the whole product/)
     for (const part of ['none', 'N/A', 'whole product', 'the product', 'Black knit runner']) expect(productViewFrom({ ...choice, part }, slide)?.part).toBeUndefined()
-    expect(productViewFrom(choice, slide)).toMatchObject({ part: 'sole', subject: 'a close-up of its sole, angle: low from the left, on oak table' })
+    expect(productViewFrom(choice, slide)).toMatchObject({ part: 'sole', subject: 'the whole product, all of it in the picture, turned to show its sole, its logo in view, angle: low from the left, on oak table' })
   })
 
   it('a view stored before ENG-2424 is no longer held to the photo\'s side, and is stripped from the others\' list', () => {
     const old = 'a close-up of its laces, as its photo shows it, from the same side as its photo, on slate top, slate wall behind it'
-    expect(currentProductView(old)).toBe('a close-up of its laces, from the angle that best fits the slide, on slate top, slate wall behind it')
+    // ENG-2421 — and a stored close-up is the whole product, turned to show that part.
+    expect(currentProductView(old)).toBe('the whole product, all of it in the picture, turned to show its laces, its logo in view, from the angle that best fits the slide, on slate top, slate wall behind it')
     const note = productViewClosingNote('x', [old])
     expect(note).toContain('The other slides show: on slate top, slate wall behind it.')
     expect(note).not.toContain('same side')
@@ -173,15 +175,11 @@ describe('ENG-2421 (Andre, 27 Nov) — a slide about a lid the photo does not sh
   const bottle = { position: 3, product: 'green Everflask bottle with a loop cap', parts: ['cap', 'handle', 'body', 'logo'] }
   const choice = { part: 'chug lid', angle: 'top', surface: 'granite ledge' }
   it('never a close-up of the lid alone, whether the planner asked for one or the plan marked the slide', () => {
-    expect(productViewFrom(choice, bottle)?.subject).toBe('the whole product, all of it in the picture, framed toward its chug lid, angle: top, on granite ledge')
-    expect(productViewFrom(choice, bottle)?.part).toBeUndefined()
-    expect(productViewFrom({ ...choice, part: '' }, { ...bottle, focus: 'straw lid' })?.subject).toContain('the whole product, all of it in the picture, framed toward its straw lid')
+    expect(productViewFrom(choice, bottle)?.subject).toBe('the whole product, all of it in the picture, turned to show its chug lid, its logo in view, angle: top, on granite ledge')
+    expect(productViewFrom({ ...choice, part: '' }, { ...bottle, focus: 'straw lid' })?.subject).toContain('the whole product, all of it in the picture, turned to show its straw lid')
   })
-  it('a part its photo shows, or any other part (ENG-2424), is still a close-up', () => {
-    expect(productViewFrom({ ...choice, part: 'cap' }, bottle)?.subject).toMatch(/^a close-up of its cap/)
-    expect(productViewFrom({ ...choice, part: 'base' }, bottle)?.subject).toMatch(/^a close-up of its base/)
-  })
-  it('review — when the photo\'s parts are unknown, a lid close-up is kept as before', () => {
-    expect(productViewFrom(choice, { ...bottle, parts: undefined })?.subject).toMatch(/^a close-up of its chug lid/)
+  it('production e07510cd — a part its photo shows (the lid, the ring), or one with the parts unknown, is never a close-up either', () => {
+    for (const part of ['cap', 'base', 'ember ring']) expect(productViewFrom({ ...choice, part }, bottle)?.subject).toContain(`the whole product, all of it in the picture, turned to show its ${part}, its logo in view`)
+    expect(productViewFrom(choice, { ...bottle, parts: undefined })?.subject).toMatch(/^the whole product/)
   })
 })
