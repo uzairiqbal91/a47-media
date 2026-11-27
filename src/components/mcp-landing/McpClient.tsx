@@ -82,7 +82,7 @@ export function McpHowItWorks() {
             data-active={i === active || undefined}
             ref={(el) => { stepRefs.current[i] = el }}
           >
-            <p className="how-label"><span>{s.num}</span>{s.label}{s.soon && <em className="soon">Coming soon</em>}</p>
+            <p className="how-label"><span>{s.num}</span>{s.label}</p>
             <h3>{s.title}</h3>
             <p className="how-body">{s.body}</p>
             <div className="how-inline"><ChatScene id={s.id} on={seen.has(i)} /></div>
