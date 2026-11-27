@@ -1258,4 +1258,33 @@ describe('ENG-2449 — the rewrite never gives a slide another slide\'s headline
     const kept = applyLessonRewrite(copy, { slides: [{ n: 2, headline: 'Ruler orders it' }] }, { allowSlides: true })
     expect((kept.copy.slides as Array<{ content: Record<string, string> }>)[1].content.headline).toBe('Ruler orders it')
   })
+
+  it('review of #2890 — judged on the final headlines, whatever the order of the reply', () => {
+    const copy = () => ({
+      caption: 'x',
+      slides: [
+        { position: 1, content: { headline: 'Sharjah orders payments', body: 'a' } },
+        { position: 2, content: { headline: 'Who ordered the payment', body: 'b' } },
+        { position: 3, content: { headline: 'Who gets the payment', body: 'c' } },
+      ],
+    })
+    for (const order of [[2, 3], [3, 2]]) {
+      const proposals: Record<number, string> = { 2: 'Who gets the payment', 3: 'Each one is paid' }
+      const out = applyLessonRewrite(copy(), { slides: order.map((n) => ({ n, headline: proposals[n] })) }, { allowSlides: true })
+      const headlines = (out.copy.slides as Array<{ content: Record<string, string> }>).map((slide) => slide.content.headline)
+      expect(headlines).toEqual(['Sharjah orders payments', 'Who gets the payment', 'Each one is paid'])
+    }
+  })
+
+  it('review of #2890 — a headline already close to another may still be fixed', () => {
+    const copy = {
+      caption: 'x',
+      slides: [
+        { position: 1, content: { headline: 'Who gets the payment now', body: 'a' } },
+        { position: 2, content: { headline: 'Who gets the payment', body: 'b' } },
+      ],
+    }
+    const out = applyLessonRewrite(copy, { slides: [{ n: 1, headline: 'Who gets the payment' }] }, { allowSlides: true })
+    expect((out.copy.slides as Array<{ content: Record<string, string> }>)[0].content.headline).toBe('Who gets the payment')
+  })
 })

@@ -569,6 +569,10 @@ export function applyLessonRewrite(
   const changedSlides = new Set<number>()
   if (options.allowSlides && Array.isArray(record.slides)) {
     const slides = slidesOf(next)
+    const headlinesBefore = slides.map((slide) => ({
+      content: { ...(slide.content as SlideContent) },
+      source: sourceContentOf(slide) ? { ...(sourceContentOf(slide) as SlideContent) } : null,
+    }))
     for (const item of record.slides) {
       if (!item || typeof item !== 'object') continue
       const index = Number((item as { n?: unknown }).n) - 1
@@ -585,9 +589,6 @@ export function applyLessonRewrite(
           if (!grows) continue
         }
         if (editForbidden(slide, field) || !rewriteKeepsContract(slide, field, proposed)) continue
-        // ENG-2449 (production 4a04bbfc, 25 Nov) — the rewrite runs after the copy fit's duplicate check: it turned
-        // slide 2's "Who ordered it" into slide 3's "Who gets the payment". A headline another slide has is refused.
-        if (field === 'headline' && duplicatesAnEarlierHeadline(proposed, slides.flatMap((other, at) => (at === index ? [] : [str((other.content as SlideContent | undefined)?.headline)])).filter(Boolean))) continue
         content[field] = proposed
         const source = sourceContentOf(slide)
         if (source && typeof source[field] === 'string') source[field] = proposed
@@ -595,6 +596,24 @@ export function applyLessonRewrite(
       }
       const highlight = str(content.highlight_phrase)
       if (highlight && !str(content.headline).includes(highlight)) content.highlight_phrase = ''
+    }
+    // ENG-2449 (production 4a04bbfc, 25 Nov) — this rewrite runs after the copy fit's duplicate check, and turned slide
+    // 2's "Who ordered it" into slide 3's "Who gets the payment". Once every edit is in, a rewritten headline that now
+    // repeats another slide's, where the old one did not, goes back to the old one (with its phrase and the writer's copy).
+    const headlineAt = (at: number) => str((slides[at].content as SlideContent | undefined)?.headline)
+    const others = (index: number, read: (at: number) => string) => slides.flatMap((_, at) => (at === index ? [] : [read(at)])).filter(Boolean)
+    for (const position of [...changedSlides].sort((a, b) => a - b)) {
+      const index = position - 1
+      const before = headlinesBefore[index]
+      if (headlineAt(index) === str(before.content.headline)) continue
+      const wasDuplicate = duplicatesAnEarlierHeadline(str(before.content.headline), others(index, (at) => str(headlinesBefore[at].content.headline)))
+      if (wasDuplicate || !duplicatesAnEarlierHeadline(headlineAt(index), others(index, headlineAt))) continue
+      const content = slides[index].content as SlideContent
+      content.headline = before.content.headline
+      content.highlight_phrase = before.content.highlight_phrase
+      const source = sourceContentOf(slides[index])
+      if (source && before.source) source.headline = before.source.headline
+      if (str(content.body) === str(before.content.body)) changedSlides.delete(position)
     }
   }
   return { copy: next, caption, slides: [...changedSlides].sort((a, b) => a - b) }
