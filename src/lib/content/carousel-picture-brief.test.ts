@@ -7,13 +7,17 @@ vi.mock('@/lib/ai/openrouter', async (original) => ({
 }))
 
 import {
+  applyPictureBriefs,
   CAROUSEL_PICTURE_BRIEF_TAG,
   cleanBriefQuery,
+  PICTURE_BRIEF_NAMES_PERSON_CODE,
   nameInStory,
   planCarouselPictureBriefs,
   readPictureBriefs,
   samePerson,
+  type PictureBrief,
 } from '@/lib/content/carousel-picture-brief'
+import { evaluateCarouselSubjectGate, takesPortraitForEvent, type CarouselSubjectRequirement } from '@/lib/content/carousel-subject-requirement'
 import { checkPictureBrief } from '@/lib/content/carousel-picture-eval'
 
 const slides = [
@@ -132,5 +136,107 @@ describe('ENG-2443 — a picture brief for every slide', () => {
       expect(await planCarouselPictureBriefs({ articleTitle: 't', slides })).toMatchObject({ status: 'failed', error: 'timeout' })
       expect(await planCarouselPictureBriefs({ articleTitle: 't', slides: [] })).toMatchObject({ status: 'skipped' })
     })
+
+    it('ENG-2444 — is not asked near the render\'s deadline', async () => {
+      mocks.call.mockClear()
+      expect(await planCarouselPictureBriefs({ articleTitle: 't', slides, deadlineAt: Date.now() + 60_000 })).toMatchObject({ status: 'skipped', briefs: [] })
+      expect(mocks.call).not.toHaveBeenCalled()
+    })
+  })
+})
+
+describe('ENG-2444 — a person brief decides who a slide\'s photo shows', () => {
+  const storyEntities = ['MS Dhoni', 'Sachin Tendulkar', 'Sourav Ganguly', 'Bangladesh']
+  // Production Dhoni carousel, slide 2: the words read as Ganguly, with the tour's own photo required.
+  const slide2: CarouselSubjectRequirement = {
+    position: 2,
+    kind: 'named_person',
+    protectedEntities: ['Sourav Ganguly', 'Bangladesh'],
+    personEntities: ['Sourav Ganguly'],
+    identityEntities: ['Sourav Ganguly'],
+    wordsPersonNames: ['Sourav Ganguly'],
+    storyEntities,
+    requiresExactEvent: true,
+    eventLabel: 'tour',
+    reasonCodes: ['requires_named_person_photo', 'requires_exact_event_photo'],
+  }
+  // Slide 3: read as generic (a notebook came of it).
+  const slide3: CarouselSubjectRequirement = {
+    position: 3,
+    kind: 'generic',
+    protectedEntities: [],
+    personEntities: [],
+    identityEntities: [],
+    storyEntities,
+    requiresExactEvent: false,
+    reasonCodes: ['entity_not_corroborated_by_research', 'generic_imagery_permitted'],
+  }
+  const brief = (position: number, extra: Partial<PictureBrief> = {}): PictureBrief => ({
+    position,
+    kind: 'person',
+    subject: 'young MS Dhoni batting for India',
+    people: ['MS Dhoni'],
+    because: 'the power-hitting Sachin spotted',
+    occasion: "India's 2004 tour of Bangladesh",
+    occasionRequired: false,
+    queries: ['MS Dhoni batting India 2004'],
+    ...extra,
+  })
+  const none = { notedPositions: new Set<number>() }
+  const photoOf = (name: string) => ({
+    candidateId: 'web-1',
+    analysis: { entities: [name], subjects: ['a batsman playing a shot'], depictsIdentifiablePeople: true, prominentPeople: 1 },
+    score: { entityMatch: 0.9, sameEvent: false },
+  })
+
+  it('Dhoni slide 2: Ganguly and the exact tour give way to Dhoni from any occasion', () => {
+    const [requirement] = applyPictureBriefs([slide2], new Map([[2, brief(2)]]), none)
+    expect(requirement).toMatchObject({
+      kind: 'named_person',
+      personEntities: ['MS Dhoni'],
+      identityEntities: ['MS Dhoni'],
+      protectedEntities: ['Bangladesh', 'MS Dhoni'],
+      requiresExactEvent: false,
+      eventLabel: undefined,
+    })
+    expect(requirement.wordsPersonNames).toBeUndefined()
+    expect(requirement.storyEntities).toEqual(storyEntities)
+    expect(requirement.reasonCodes).toEqual(['requires_named_person_photo', PICTURE_BRIEF_NAMES_PERSON_CODE])
+    expect(takesPortraitForEvent(requirement)).toBe(false)
+    // A photo of Dhoni from another day passes; one of Ganguly is now someone else.
+    expect(evaluateCarouselSubjectGate({ requirement, ...photoOf('MS Dhoni') })).toMatchObject({ passed: true })
+    expect(evaluateCarouselSubjectGate({ requirement, ...photoOf('Sourav Ganguly') })).toMatchObject({ passed: false })
+    expect(evaluateCarouselSubjectGate({ requirement: slide2, ...photoOf('MS Dhoni') })).toMatchObject({ passed: false })
+  })
+
+  it('a brief that needs the occasion keeps the exact-event photo', () => {
+    const [requirement] = applyPictureBriefs([slide2], new Map([[2, brief(2, { occasionRequired: true })]]), none)
+    expect(requirement).toMatchObject({ personEntities: ['MS Dhoni'], requiresExactEvent: true, eventLabel: 'tour' })
+    expect(requirement.reasonCodes).toEqual(['requires_named_person_photo', 'requires_exact_event_photo', PICTURE_BRIEF_NAMES_PERSON_CODE])
+  })
+
+  it('a generic slide becomes a named-person slide for the brief\'s person', () => {
+    const [requirement] = applyPictureBriefs([slide3], new Map([[3, brief(3, { people: ['MS Dhoni', 'Sachin Tendulkar'] })]]), none)
+    expect(requirement).toMatchObject({
+      kind: 'named_person',
+      personEntities: ['MS Dhoni', 'Sachin Tendulkar'],
+      identityEntities: ['MS Dhoni', 'Sachin Tendulkar'],
+      protectedEntities: ['MS Dhoni', 'Sachin Tendulkar'],
+      requiresExactEvent: false,
+    })
+    expect(requirement.reasonCodes).toEqual(['entity_not_corroborated_by_research', 'requires_named_person_photo', PICTURE_BRIEF_NAMES_PERSON_CODE])
+  })
+
+  it('never a slide the operator asked about, never another kind of brief, never with no briefs', () => {
+    const requirements = [slide2, slide3]
+    expect(applyPictureBriefs(requirements, new Map([[2, brief(2)]]), { notedPositions: new Set([2]) })).toEqual(requirements)
+    for (const kind of ['work', 'object', 'place', 'event', 'scene', 'abstract', 'none'] as const) {
+      expect(applyPictureBriefs(requirements, new Map([[2, brief(2, { kind })], [3, brief(3, { kind })]]), none)).toEqual(requirements)
+    }
+    expect(applyPictureBriefs(requirements, new Map([[3, brief(3, { people: [] })]]), none)).toEqual(requirements)
+    // A failed or skipped brief gives no briefs: every requirement as derived.
+    const same = applyPictureBriefs(requirements, new Map(), none)
+    expect(same[0]).toBe(slide2)
+    expect(same[1]).toBe(slide3)
   })
 })

@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   focused: vi.fn(),
   commons: vi.fn(),
   openverse: vi.fn(),
+  google: vi.fn(),
   queries: vi.fn(),
   fetchPhoto: vi.fn(),
 }))
@@ -22,6 +23,7 @@ vi.mock('@/lib/content/perplexity-visual-search', async (original) => ({
 }))
 vi.mock('@/lib/content/wikimedia-commons-photos', () => ({ searchWikimediaCommonsPhotos: (...args: unknown[]) => mocks.commons(...args) }))
 vi.mock('@/lib/content/openverse-photos', () => ({ searchOpenversePhotos: (...args: unknown[]) => mocks.openverse(...args) }))
+vi.mock('@/lib/content/serper-images', () => ({ searchGoogleImages: (...args: unknown[]) => mocks.google(...args) }))
 vi.mock('@/lib/content/photo-library-queries', async (original) => ({
   ...(await original<typeof import('@/lib/content/photo-library-queries')>()),
   photoLibraryQueries: (...args: unknown[]) => mocks.queries(...args),
@@ -35,7 +37,8 @@ vi.mock('@/lib/content/source-photo-validation', () => ({
   },
 }))
 
-import { commonsQueriesFor, runPhotoDeskSearch } from '@/lib/content/carousel-photo-desk-search'
+import { briefQueriesFor, commonsQueriesFor, runPhotoDeskSearch } from '@/lib/content/carousel-photo-desk-search'
+import type { PictureBrief } from '@/lib/content/carousel-picture-brief'
 import type { CarouselImageCandidate } from '@/lib/content/carousel-image-matcher'
 
 const EMPTY_MATCH = { model: 'test', status: 'matched', analyses: [], scores: [], gateResults: [], assignments: [] }
@@ -66,6 +69,7 @@ beforeEach(async () => {
   })
   mocks.commons.mockResolvedValue({ status: 'completed', queries: ['Blue Line'], photos: [{ imageUrl: 'https://upload.wikimedia.org/x.jpg', sourceUrl: 'https://commons.wikimedia.org/wiki/File:X.jpg', outlet: 'A / Wikimedia Commons, CC BY 2.0', pageText: 'X' }] })
   mocks.openverse.mockResolvedValue({ status: 'completed', queries: ['Dubai Metro train'], photos: [{ imageUrl: 'https://live.staticflickr.com/1_b.jpg', sourceUrl: 'https://www.flickr.com/photos/b/1', outlet: 'B / Flickr via Openverse, CC BY 2.0', pageText: 'Y' }] })
+  mocks.google.mockResolvedValue({ status: 'completed', queries: [], photos: [] })
   mocks.queries.mockResolvedValue({ status: 'completed', bySlide: new Map([[2, ['Dubai Metro train', 'metro station platform']], [3, ['railway construction site']]]) })
 })
 
@@ -121,6 +125,50 @@ describe('ENG-891 — the photo desk\'s search', () => {
     expect(none).toMatchObject({ searchedFor: [], visualSearch: { status: 'skipped' }, commons: { status: 'skipped' }, openverse: { status: 'skipped' } })
     expect(none.candidates.map((candidate) => candidate.id)).toEqual(['verified-source-image-1'])
     expect(none.measured.has('verified-source-image-1')).toBe(true)
+  })
+
+  it('ENG-2444 — the briefs\' Google Images photos lead the pool, credited as web photos; no briefs, no search', async () => {
+    const brief = (position: number, kind: PictureBrief['kind'], queries: string[]): PictureBrief => ({ position, kind, subject: `subject ${position}`, people: [], because: '', occasion: null, occasionRequired: false, queries })
+    mocks.google.mockResolvedValue({
+      status: 'completed',
+      queries: ['GTA VI gameplay', 'Worldwide FM radio'],
+      photos: [
+        { imageUrl: 'https://img.ign.example/gta.jpg', sourceUrl: 'https://www.ign.example/gta', sourceName: 'GTA VI', outlet: 'IGN' },
+        { imageUrl: 'https://www.gettyimages.com/x.jpg', sourceUrl: 'https://www.gettyimages.com/detail/9' },
+        { imageUrl: 'https://img.radio.example/wwfm.jpg', sourceUrl: 'https://radio.example/wwfm', outlet: 'Radio' },
+      ],
+    })
+    const briefs = new Map([[1, brief(1, 'none', ['ignored query'])], [2, brief(2, 'work', ['GTA VI gameplay', 'GTA VI Vice City'])], [3, brief(3, 'object', ['Worldwide FM radio'])]])
+    const result = await runPhotoDeskSearch({ ...runParams(), briefs })
+    expect(mocks.google.mock.calls[0][0]).toEqual({ queries: ['GTA VI gameplay', 'Worldwide FM radio', 'GTA VI Vice City'], limit: 9 })
+    expect(result.google.status).toBe('completed')
+    expect(result.candidates.map((candidate) => candidate.id)).toEqual([
+      'verified-source-image-1',
+      'visual-search-image-google-1',
+      'visual-search-image-1',
+      'visual-search-image-google-2',
+      'visual-search-image-commons-1',
+      'visual-search-image-2',
+      'visual-search-image-openverse-1',
+      'visual-search-image-broad-1',
+    ])
+    expect(result.candidates[1]).toMatchObject({ sourceUrl: 'https://www.ign.example/gta', outlet: 'IGN' })
+
+    vi.clearAllMocks()
+    const without = await run()
+    expect(mocks.google).not.toHaveBeenCalled()
+    expect(without.google).toEqual({ status: 'skipped', queries: [], photos: [] })
+    const covered = await runPhotoDeskSearch({ ...runParams(), briefs, coveredSlides: () => new Set([1, 2, 3]) })
+    expect(mocks.google).not.toHaveBeenCalled()
+    expect(covered.google).toEqual({ status: 'skipped', queries: [], photos: [] })
+  })
+
+  it('ENG-2444 — brief queries: slide by slide, at most eight, no repeats', () => {
+    const brief = (position: number, queries: string[]): PictureBrief => ({ position, kind: 'person', subject: 's', people: ['A B'], because: '', occasion: null, occasionRequired: false, queries })
+    const briefs = new Map([1, 2, 3, 4].map((position) => [position, brief(position, [`q${position} one`, `q${position} two`, `q${position} three`])]))
+    expect(briefQueriesFor([2, 3], briefs)).toEqual(['q2 one', 'q3 one', 'q2 two', 'q3 two', 'q2 three', 'q3 three'])
+    expect(briefQueriesFor([1, 2, 3, 4, 5], briefs)).toHaveLength(8)
+    expect(briefQueriesFor([1, 2], new Map([[1, brief(1, ['same one'])], [2, brief(2, ['Same One', 'other'])]]))).toEqual(['same one', 'other'])
   })
 
   it('ENG-977 fix-up — the operator ruled out outside material: no web or library search, the verified photos still matched and measured', async () => {

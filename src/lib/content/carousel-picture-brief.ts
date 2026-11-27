@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { callOpenRouterWithFinishReason, GEMINI_FLASH_MODEL, parseAIResponse } from '@/lib/ai/openrouter'
+import { asNamedPersonRequirement, type CarouselSubjectRequirement } from '@/lib/content/carousel-subject-requirement'
 
 /**
  * ENG-2443 (ENG-2441 phase 1, Andre 27 Nov) — a picture brief for every slide, written BEFORE any photo search.
@@ -19,6 +20,8 @@ import { callOpenRouterWithFinishReason, GEMINI_FLASH_MODEL, parseAIResponse } f
 
 export const CAROUSEL_PICTURE_BRIEF_TAG = 'carousel.picture-brief'
 const TIMEOUT_MS = 25_000
+/** ENG-2444 — with less than this left before the render's deadline the brief is not asked (as the entity classifier). */
+export const PICTURE_BRIEF_MIN_LEFT_MS = 90_000
 const MAX_QUERIES = 3
 const MAX_QUERY_WORDS = 8
 
@@ -218,8 +221,13 @@ export async function planCarouselPictureBriefs(params: {
   articleTitle: string
   slides: readonly PictureBriefSlide[]
   sources?: readonly PictureBriefSource[]
+  /** The caller's deadline (epoch ms): too close to it and the call is skipped. */
+  deadlineAt?: number
 }): Promise<PictureBriefResult> {
   if (params.slides.length === 0) return { status: 'skipped', briefs: [] }
+  if (params.deadlineAt !== undefined && params.deadlineAt - Date.now() < PICTURE_BRIEF_MIN_LEFT_MS) {
+    return { status: 'skipped', briefs: [], error: 'too close to the render deadline to ask' }
+  }
   if (!process.env.OPENROUTER_API_KEY) return { status: 'skipped', briefs: [], error: 'OPENROUTER_API_KEY is unset' }
   const storyText = [
     params.articleTitle,
@@ -242,4 +250,29 @@ export async function planCarouselPictureBriefs(params: {
   } catch (error) {
     return { status: 'failed', briefs: [], error: (error instanceof Error ? error.message : String(error)).slice(0, 200) }
   }
+}
+
+/** ENG-2444 — the slide's named person came from its picture brief, not its words. */
+export const PICTURE_BRIEF_NAMES_PERSON_CODE = 'picture_brief_names_person'
+
+/**
+ * ENG-2444 (ENG-2441 phase 2a) — a person brief decides who a slide's photo shows. The subject reader takes every name
+ * in a slide's words: Dhoni slide 2 ("Sachin spotted the power-hitting early … Tendulkar told Sourav Ganguly…") read
+ * as "Sourav Ganguly" with the tour's own photo required, and nothing passed. Its brief says Dhoni, from any occasion.
+ *
+ * A slide briefed `person` becomes a named-person slide for exactly the brief's people (`asNamedPersonRequirement`,
+ * as an editor's picture note does): the people its words gave and the brief left out are dropped, and the brief's
+ * `occasionRequired` sets whether only that occasion's photo will do. Never a slide the operator asked about (a note,
+ * their own photo, a kept photo: `notedPositions`), and every other brief kind leaves the requirement as derived. PURE.
+ */
+export function applyPictureBriefs(
+  requirements: readonly CarouselSubjectRequirement[],
+  briefs: ReadonlyMap<number, PictureBrief>,
+  options: { notedPositions: ReadonlySet<number> },
+): CarouselSubjectRequirement[] {
+  return requirements.map((requirement) => {
+    const brief = briefs.get(requirement.position)
+    if (!brief || brief.kind !== 'person' || brief.people.length === 0 || options.notedPositions.has(requirement.position)) return requirement
+    return asNamedPersonRequirement(requirement, brief.people, PICTURE_BRIEF_NAMES_PERSON_CODE, { requiresExactEvent: brief.occasionRequired })
+  })
 }
