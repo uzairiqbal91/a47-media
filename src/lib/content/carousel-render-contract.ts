@@ -187,6 +187,11 @@ export interface CarouselSlideAssetDecision {
      * lid): the WHOLE product from the photo, framed or angled toward it, never a separate made-up part.
      */
     focus?: string
+    /**
+     * ENG-2330 (Andre, 27 Nov) — other items of the brand its words name that no saved photo shows ("Camp Mug"): left out
+     * of the picture, which shows only the photo's product. Never invented.
+     */
+    without?: string[]
   }
 }
 

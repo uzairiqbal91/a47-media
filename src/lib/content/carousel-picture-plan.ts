@@ -232,14 +232,15 @@ export async function planCarouselPictures(params: {
       const product = products.get(row.position)
       if (product) {
         const view = productViewFrom(row, product, usedParts)
-        return view && { ...view, main: view.part ?? main }
+        // ENG-2421 — the whole product is what fills it, even turned toward a part: its main thing is the product.
+        return view && { ...view, main: !main || (view.part && main.toLowerCase() === view.part) ? product.product : main }
       }
       const subject = row.subject?.replace(/\s+/g, ' ').trim()
       return subject && subject.length <= MAX_SUBJECT_CHARS ? { subject, main, // ENG-2346 — counted only on a copy of something: the planner also names the story's work beside its places and things.
         ...(copiedWork(row.copy_of) && showsCopyOfAWork(subject) ? { copyOf: copiedWork(row.copy_of) } : {}),
       } : null
     }
-    /** One slide per close-up part: a second one shows the whole product. */
+    /** One slide turned toward each part: a second one shows the product plainly. */
     const partsOf = (entries: Iterable<Entry>) => new Set([...entries].flatMap((entry) => (entry.part ? [entry.part] : [])))
     const planned = new Map<number, Entry>()
     for (const row of reply.slides) {
