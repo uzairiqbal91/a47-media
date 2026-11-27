@@ -3733,6 +3733,10 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Source photo carried a watermark',
     detail: 'A candidate photo for this slide had a publisher\u2019s masthead, logo or watermark printed on it, so it was not placed as found. An outlet\u2019s mark may be removed and the cleaned photo checked and used instead (a stock agency\u2019s never is); otherwise the slide took the next candidate or a generated picture. The record names the mark.',
   },
+  person_drawn_from_photo: {
+    label: 'Drawn from a real photo of the person',
+    detail: 'This slide\u2019s style set is drawn, so the person it names was drawn in that style from a real photo of them (credited in the caption as an illustration based on that photo). It shipped as a clear drawing, so it is not held. It still carries the AI-image label. Check it looks like them if in doubt.',
+  },
   photo_cleaned_by_ai: {
     label: 'Outlet\u2019s text removed from the photo',
     detail: 'This real photo carried an outlet\u2019s headline, logo or watermark. AI removed only that printed text, then a check compared it with the original: same photograph, same faces, nothing in the scene changed. The credit still names the outlet. Look at it against the original (source link) if in doubt.',

@@ -708,6 +708,8 @@ export async function runPhotoDeskSearch(params: {
    * run's ledger) within `deadlineAt`; null when it could not be read. Absent: no social round.
    */
   socialPosts?: { read: (postUrl: string, deadlineAt: number) => Promise<SocialPostRead | null> }
+  /** ENG-2446 — the briefs' Google Images searches only: no web pages read, no free libraries (a likeness's reference). */
+  googleOnly?: true
   /**
    * ENG-2445 phase 3 — the fix round (see {@link FixRoundRecord}). `coveredAfter` says which slides the pool covers under
    * the desk's checks; `fixable` picks the photos to mend for the bare slides (best first); `store` saves a mended photo
@@ -863,7 +865,9 @@ export async function runPhotoDeskSearch(params: {
     return { google, picked, trace }
   }
   const [visualSearch, { libraryQueries, commons, openverse }, { google, picked: googlePicked, trace: googleTrace }] = await Promise.all([
-    discoverFocusedVisualSources({
+    params.googleOnly
+      ? Promise.resolve<PerplexityVisualSearchResult>({ provider: 'openrouter', model: '', status: 'skipped', requestedImages: 0, candidatePages: [] })
+      : discoverFocusedVisualSources({
       articleTitle: params.articleTitle,
       // ENG-921 — the operator's subject is already on the slide the caller hands in ("Photo wanted: …").
       slides: uncovered,
@@ -877,7 +881,9 @@ export async function runPhotoDeskSearch(params: {
       ...(params.eventDate ? { eventDate: params.eventDate } : {}),
       sourceOutlets: params.sourceOutlets,
     }),
-    searchLibraries(),
+    params.googleOnly
+      ? Promise.resolve({ libraryQueries: { status: 'skipped', bySlide: new Map() } as PhotoLibraryQueriesResult, commons: { status: 'skipped', queries: [], photos: [] } as CommonsPhotoSearchResult, openverse: { status: 'skipped', queries: [], photos: [] } as CommonsPhotoSearchResult })
+      : searchLibraries(),
     searchGoogle(),
   ])
 
