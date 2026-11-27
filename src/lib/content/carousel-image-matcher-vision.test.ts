@@ -20,7 +20,7 @@ vi.mock('@/lib/content/source-photo-validation', () => ({
   fetchUsableSourcePhoto: (...args: unknown[]) => photoMock(...args),
 }))
 
-import { assignCarouselImages, assignmentsShown, extendCarouselImageMatch, matchCarouselImages, settlePagePortraits } from './carousel-image-matcher'
+import { assignCarouselImages, assignmentsShown, extendCarouselImageMatch, matchCarouselImages, provenanceForMatcher, settlePagePortraits } from './carousel-image-matcher'
 
 beforeEach(() => {
   visionMock.mockReset()
@@ -1203,5 +1203,34 @@ describe('ENG-2444 (staging 90a9918c) — one unreadable row drops only its own 
     const none = await matchCarouselImages([{ position: 1, headline: 'Bridges planned' }], candidates.slice(0, 1), [])
     expect(none.status).toBe('vision_unavailable')
     expect(none.error).toMatch(/invalid JSON — candidates\.0\.editorial_photo: .*reply began/)
+  })
+})
+
+describe('ENG-2444 — a web-search photo tells the matcher only its site (staging 65c1c837)', () => {
+  it('drops the page title and path that name the person searched for; a cited source is unchanged', () => {
+    expect(provenanceForMatcher({ id: 'visual-search-image-google-2-5', sourceName: 'Mattar Al Tayer – The Business Year', sourceUrl: 'https://www.thebusinessyear.com/interview/mattar-al-tayer/?srsltid=x' }))
+      .toEqual({ source_name: 'thebusinessyear.com', source_url: 'https://thebusinessyear.com/' })
+    expect(provenanceForMatcher({ id: 'visual-search-image-social-2-1', sourceUrl: 'https://www.instagram.com/p/ABC/' })).toEqual({ source_name: 'instagram.com', source_url: 'https://instagram.com/' })
+    expect(provenanceForMatcher({ id: 'visual-search-image-3', sourceUrl: 'not a url' })).toEqual({ source_name: undefined, source_url: '' })
+    // Review — a reel's found photos (`web-…`, its library and stock photos) too; its cited sources and the deck's own keep theirs.
+    expect(provenanceForMatcher({ id: 'web-1', sourceName: 'Mattar Al Tayer – The Business Year', sourceUrl: 'https://thebusinessyear.com/interview/mattar-al-tayer/' })).toEqual({ source_name: 'thebusinessyear.com', source_url: 'https://thebusinessyear.com/' })
+    expect(provenanceForMatcher({ id: 'web-commons-2', sourceUrl: 'https://commons.wikimedia.org/wiki/File:Mattar_Al_Tayer.jpg' })).toEqual({ source_name: 'commons.wikimedia.org', source_url: 'https://commons.wikimedia.org/' })
+    for (const id of ['verified-source-image-1', 'source-1', 'operator-photo-1', 'video-still-3']) {
+      expect(provenanceForMatcher({ id, sourceName: 'Gulf News', sourceUrl: 'https://gulfnews.com/uae/mattar-al-tayer-rta' }))
+        .toEqual({ source_name: 'Gulf News', source_url: 'https://gulfnews.com/uae/mattar-al-tayer-rta' })
+    }
+  })
+
+  it('the prompt never carries the name from a web photo\'s page', async () => {
+    visionMock.mockResolvedValue(JSON.stringify({ candidates: [] }))
+    await matchCarouselImages(
+      [{ position: 1, headline: 'RTA chief on the road plan', body: 'Mattar Al Tayer spoke.' }],
+      [{ id: 'visual-search-image-google-1-1', imageUrl: 'https://cdn.example/x.png', sourceUrl: 'https://thebusinessyear.com/interview/mattar-al-tayer/', sourceName: 'Mattar Al Tayer – The Business Year' }],
+      [],
+    )
+    const user = String(visionMock.mock.calls[0][2])
+    expect(user).toContain('"source_url":"https://thebusinessyear.com/"')
+    expect(user).not.toContain('interview/mattar-al-tayer')
+    expect(user).not.toContain('Mattar Al Tayer – The Business Year')
   })
 })

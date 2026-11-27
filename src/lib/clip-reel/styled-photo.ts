@@ -17,7 +17,7 @@ import { MIN_IMAGE_MATCH_SCORE, matchCarouselImages, type CarouselImageCandidate
 import { assignWithPhotoDesk, type CandidatePhotoMeasurement, type MeasuredCandidate } from '@/lib/content/carousel-photo-desk'
 import { loadCarouselPhotoViolence } from '@/lib/workspace/carousel-photo-violence'
 import { runPhotoDeskSearch } from '@/lib/content/carousel-photo-desk-search'
-import { deriveCarouselSubjectRequirements, PERSON_NAMED_BY_SHORT_NAME } from '@/lib/content/carousel-subject-requirement'
+import { deriveCarouselSubjectRequirements, PERSON_NAMED_BY_SHORT_NAME, REEL_SOURCE_PHOTO_ID_PREFIX } from '@/lib/content/carousel-subject-requirement'
 import { resolveSourceImageUrls } from '@/lib/content/source-image'
 import type { Source } from '@/lib/content/sources'
 
@@ -114,7 +114,7 @@ export async function pickStoryPhoto(params: {
   const seen = new Set<string>()
   const candidates: CarouselImageCandidate[] = [
     ...(own ? [{ id: 'story', imageUrl: own, sourceUrl: params.sources[0]?.url ?? own }] : []),
-    ...fromSources.map((s, i) => ({ ...s, id: `source-${i + 1}` })),
+    ...fromSources.map((s, i) => ({ ...s, id: `${REEL_SOURCE_PHOTO_ID_PREFIX}${i + 1}` })),
   ].filter((c) => /^https:\/\//i.test(c.imageUrl) && !seen.has(c.imageUrl) && Boolean(seen.add(c.imageUrl))).slice(0, MAX_CANDIDATES)
   const slide = { position: 1, headline: params.headline, body: params.body }
   const requirements = deriveCarouselSubjectRequirements({ articleTitle: params.headline, articleSummary: params.body, slides: [slide], verifiedSources: params.sources.map((s) => ({ title: s.title })) })

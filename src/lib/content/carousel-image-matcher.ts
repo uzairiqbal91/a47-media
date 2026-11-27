@@ -22,6 +22,7 @@ import {
   pagePortraitPersonFor,
   QUOTED_SPEAKER_AT_THIS_MOMENT,
   readableAddress,
+  REEL_SOURCE_PHOTO_ID_PREFIX,
   SOURCE_VIDEO_FRAME_UNCONFIRMED,
   isOccasionSlide,
   PAST_EVENT_BACKGROUND,
@@ -377,6 +378,21 @@ export function readMatcherReply(value: unknown): { rows: MatcherReplyRow[]; row
     read.push({ ...parsed.data, slide_scores: scores })
   })
   return { rows: read, rowProblems, scoreProblems }
+}
+
+/**
+ * ENG-2444 (staging 65c1c837, 27 Nov) — what the matcher is told about where a photo came from. A found photo's page title
+ * and address name whoever the search asked for ("thebusinessyear.com/interview/mattar-al-tayer/"), so the matcher
+ * "recognised" Mattar Al Tayer in a portrait of another man and the right-person check placed it as confirmed. Every photo
+ * but the deck's own (a cited source's, a reel's cited source's, the operator's, the deck's video still, the brand's) gives
+ * only its site, so who, which event and which place it shows are read from the frame; its page still has to name the
+ * person (`rightPersonCheck`), and a face nobody recognised goes to the two-site comparison (`settlePagePortraits`). PURE.
+ */
+export function provenanceForMatcher(candidate: Pick<CarouselImageCandidate, 'id' | 'sourceName' | 'sourceUrl'>): { source_name?: string; source_url: string } {
+  if (isDecksOwnPhoto(candidate) || candidate.id.startsWith(REEL_SOURCE_PHOTO_ID_PREFIX)) return { source_name: candidate.sourceName, source_url: candidate.sourceUrl }
+  let host = ''
+  try { host = new URL(candidate.sourceUrl).hostname.replace(/^www\./, '') } catch { /* an unreadable address gives no site */ }
+  return { source_name: host || undefined, source_url: host ? `https://${host}/` : '' }
 }
 
 const MATCHER_SYSTEM = `You are the photo editor for a factual Instagram news carousel.
@@ -824,12 +840,9 @@ async function scoreCandidates(
 ${JSON.stringify(slides)}
 
 Candidate images are attached in candidate_index order, starting at 0.
+A found photo (not the story's own) gives only its site: who, which event and which place it shows must come from the frame itself.
 Candidate provenance:
-${JSON.stringify(attachedCandidates.map((candidate, candidate_index) => ({
-  candidate_index,
-  source_name: candidate.sourceName,
-  source_url: candidate.sourceUrl,
-})))}
+${JSON.stringify(attachedCandidates.map((candidate, candidate_index) => ({ candidate_index, ...provenanceForMatcher(candidate) })))}
 
 Return:
 {"candidates":[{"candidate_index":0,"visual_summary":"...","subjects":[],"entities":[],"depicts_identifiable_people":false,"prominent_people":0,"text_density":0,"editorial_photo":true,"collage":false,"violence":false,"crop_suitability":0,"scene_text_box":null,"slide_scores":[{"slide_position":1,"semantic_relevance":0,"entity_match":0,"same_event":false,"place_mismatch":false,"contradicts_slide":false,${representativeFor ? '"representative":false,' : ''}${ownMaterial ? '"own_material":false,' : ''}${photoWanted.size > 0 ? '"shows_photo_wanted":false,' : ''}${portraits.size > 0 ? '"named_portrait":0,' : ''}"rationale":"..."}]}]}`

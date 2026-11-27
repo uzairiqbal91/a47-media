@@ -113,6 +113,8 @@ export const SOURCE_VIDEO_STILL_ID_PREFIX = 'video-still-'
 export const VERIFIED_SOURCE_IMAGE_ID_PREFIX = 'verified-source-image-'
 /** The id prefix of a photo the operator handed the deck (`slide_photos`). */
 export const OPERATOR_PHOTO_ID_PREFIX = 'operator-photo-'
+/** ENG-2444 review — a reel's photo from one of its story's cited sources (`pickStoryPhoto`): the reel's own, as a carousel's `verified-source-image-`. */
+export const REEL_SOURCE_PHOTO_ID_PREFIX = 'source-'
 /**
  * ENG-1893 (Andre, 5 Nov) — a still from the deck's OWN source video, on a slide that names a person
  * the video's own words name (its title, channel, quoted speakers), placed although the frame could
