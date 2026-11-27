@@ -26,6 +26,15 @@ const CONCURRENCY = 3
 const RATE_LIMIT_RETRY_MS = 1_000
 /** The whole search's time budget: the photo desk's first round waits on it. */
 const DEFAULT_BUDGET_MS = 20_000
+/** The any-size retry needs at least this much of the budget left to start. */
+const MIN_RETRY_MS = 2_000
+/**
+ * ENG-2444 phase 2b: Google's "large" size filter. Staging 27 Nov (variant 343a0c53, Mattar Al Tayer): every portrait
+ * Google gave was ~400–530 px and the slide's 1048×570 photo window is past the desk's 2× upscale, so the slide got no
+ * photo. Each query asks for large photos first and, with fewer than `MIN_LARGE_RESULTS` usable, once more at any size.
+ */
+const LARGE_ONLY_TBS = 'isz:l'
+const MIN_LARGE_RESULTS = 3
 /** The caption cuts an outlet at 80 characters (`photo-credits.ts`). */
 const MAX_CREDIT_CHARS = 80
 
@@ -80,12 +89,12 @@ export interface GoogleImagesSearchResult extends CommonsPhotoSearchResult {
   sizes?: Record<string, { width: number; height: number }>
 }
 
-async function searchOnce(apiKey: string, query: string, sizes: Map<string, { width: number; height: number }>): Promise<ResolvedSourceImage[]> {
+async function searchOnce(apiKey: string, query: string, sizes: Map<string, { width: number; height: number }>, tbs?: string, timeoutMs = TIMEOUT_MS): Promise<ResolvedSourceImage[]> {
   const ask = () => safeFetch(API, {
     method: 'POST',
     headers: { 'X-API-KEY': apiKey, 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({ q: query, num: RESULTS_PER_QUERY }),
-    signal: AbortSignal.timeout(TIMEOUT_MS),
+    body: JSON.stringify({ q: query, num: RESULTS_PER_QUERY, ...(tbs ? { tbs } : {}) }),
+    signal: AbortSignal.timeout(timeoutMs),
   })
   let res = await ask()
   if (res.status === 429) {
@@ -97,13 +106,35 @@ async function searchOnce(apiKey: string, query: string, sizes: Map<string, { wi
   return (body.images ?? []).flatMap((image) => {
     const photo = serperImageCandidate(image)
     if (!photo) return []
-    if (image.imageWidth && image.imageHeight) sizes.set(photo.imageUrl, { width: image.imageWidth, height: image.imageHeight })
+    if (image.imageWidth && image.imageHeight && !sizes.has(photo.imageUrl)) sizes.set(photo.imageUrl, { width: image.imageWidth, height: image.imageHeight })
     return [photo]
   })
 }
 
 /**
- * Search Google Images with each query (three at a time) and return up to `limit` distinct photos, each query's first
+ * One query: large photos first; with fewer than `MIN_LARGE_RESULTS` usable, the same query once more at any size
+ * (only while the budget lasts), its photos after the large ones, one per image and page. The large search failing
+ * fails the query; the any-size one failing keeps the large photos.
+ */
+async function searchQuery(apiKey: string, query: string, sizes: Map<string, { width: number; height: number }>, stopAt: number): Promise<ResolvedSourceImage[]> {
+  const large = await searchOnce(apiKey, query, sizes, LARGE_ONLY_TBS)
+  // Review: the any-size retry never runs past the budget, so a slow one cannot crowd out the later queries.
+  const left = stopAt - Date.now()
+  if (large.length >= MIN_LARGE_RESULTS || left < MIN_RETRY_MS) return large
+  const any = await searchOnce(apiKey, query, sizes, undefined, Math.min(TIMEOUT_MS, left)).catch((): ResolvedSourceImage[] => [])
+  const seen = new Set(large.flatMap((photo) => [photo.imageUrl, photo.sourceUrl]))
+  const more = any.filter((photo) => {
+    if (seen.has(photo.imageUrl) || seen.has(photo.sourceUrl)) return false
+    seen.add(photo.imageUrl)
+    seen.add(photo.sourceUrl)
+    return true
+  })
+  return [...large, ...more]
+}
+
+/**
+ * Search Google Images with each query (three at a time; a query's any-size retry runs in its own place in the queue
+ * and under the same budget) and return up to `limit` distinct photos, each query's first
  * result, then each one's second, so every query is represented. Fails open: no key or an outage leaves the desk its
  * other sources, and one failing query never loses the others' photos.
  */
@@ -120,7 +151,7 @@ export async function searchGoogleImages(params: { queries: string[]; limit: num
   await Promise.all(Array.from({ length: Math.min(CONCURRENCY, queries.length) }, async () => {
     while (next < queries.length && Date.now() < stopAt) {
       const index = next++
-      settled[index] = await searchOnce(apiKey, queries[index], known).then(
+      settled[index] = await searchQuery(apiKey, queries[index], known, stopAt).then(
         (value) => ({ status: 'fulfilled' as const, value }),
         (reason: unknown) => ({ status: 'rejected' as const, reason }),
       )

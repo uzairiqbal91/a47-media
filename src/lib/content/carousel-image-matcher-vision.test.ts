@@ -305,6 +305,19 @@ describe('ENG-763 — a watermarked source photo is refused for every slide', ()
     expect(result.assignments).toEqual([])
     expect(result.gateResults[0]).toMatchObject({ passed: false, reasonCodes: ['source_photo_unsafe'] })
   })
+
+  it('ENG-2444 phase 2b — the collage flag: read when true, absent when false, null, odd or left out (old replies)', async () => {
+    const collageOf = async (extra: Record<string, unknown>) => {
+      visionMock.mockResolvedValue(reply(extra))
+      const result = await matchCarouselImages(slides, [{ id: 'grid', imageUrl: 'https://cdn/grid.jpg', sourceUrl: 'https://news/grid' }], [requirement as never])
+      expect(result.status).toBe('matched')
+      return result.analyses[0].collage
+    }
+    expect(await collageOf({ collage: true })).toBe(true)
+    for (const extra of [{}, { collage: false }, { collage: null }, { collage: 'yes' }]) expect(await collageOf(extra)).toBeUndefined()
+    // The prompt asks for it.
+    expect(JSON.stringify(visionMock.mock.calls.at(-1))).toContain('collage')
+  })
 })
 
 describe('ENG-986 — the matcher reads the place, the contradiction and the people count, and the gate acts on them', () => {

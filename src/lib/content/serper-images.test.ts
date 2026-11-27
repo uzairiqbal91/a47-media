@@ -63,7 +63,9 @@ describe('ENG-2444 — Google Images (Serper) for the photo desk', () => {
     expect(url).toBe('https://google.serper.dev/images')
     expect(init?.method).toBe('POST')
     expect((init?.headers as Record<string, string>)['X-API-KEY']).toBe('k')
-    expect(JSON.parse(String(init?.body))).toEqual({ q: 'MS Dhoni batting', num: 10 })
+    expect(JSON.parse(String(init?.body))).toEqual({ q: 'MS Dhoni batting', num: 10, tbs: 'isz:l' })
+    // Three usable large photos each: no any-size search.
+    expect(safeFetch).toHaveBeenCalledTimes(2)
     expect(result.status).toBe('completed')
     expect(result.photos.map((photo) => photo.imageUrl)).toEqual([1, 2, 4].map((n) => `https://img.example${n}.com/dhoni-${n}.jpg`))
     expect(result.sizes?.['https://img.example4.com/dhoni-4.jpg']).toEqual({ width: 1200, height: 800 })
@@ -84,14 +86,16 @@ describe('ENG-2444 — Google Images (Serper) for the photo desk', () => {
   it('one failing query keeps the others\' photos', async () => {
     vi.mocked(safeFetch)
       .mockResolvedValueOnce({ ok: false, status: 500, json: async () => ({}) } as unknown as Response)
-      .mockResolvedValueOnce(apiResponse([image(7)]))
+      .mockResolvedValueOnce(apiResponse([image(7), image(8), image(9)]))
     const some = await searchGoogleImages({ queries: ['GTA VI gameplay', 'Worldwide FM radio'], limit: 3, apiKey: 'k' })
     expect(some.status).toBe('completed')
-    expect(some.photos.map((photo) => photo.sourceUrl)).toEqual(['https://www.example7.com/story-7'])
+    expect(some.photos.map((photo) => photo.sourceUrl)).toEqual([7, 8, 9].map((n) => `https://www.example${n}.com/story-${n}`))
     expect(some.searches).toEqual([
       { query: 'GTA VI gameplay', photos: 0, error: 'serper images 500' },
-      { query: 'Worldwide FM radio', photos: 1 },
+      { query: 'Worldwide FM radio', photos: 3 },
     ])
+    // A failed large search fails the query: no any-size retry for it.
+    expect(safeFetch).toHaveBeenCalledTimes(2)
   })
 
   it('every query failing is a failed search, with the reason', async () => {
@@ -106,12 +110,12 @@ describe('ENG-2444 — Google Images (Serper) for the photo desk', () => {
     try {
       vi.mocked(safeFetch)
         .mockResolvedValueOnce({ ok: false, status: 429, json: async () => ({}) } as unknown as Response)
-        .mockResolvedValueOnce(apiResponse([image(1)]))
+        .mockResolvedValueOnce(apiResponse([image(1), image(2), image(3)]))
       const pending = searchGoogleImages({ queries: ['MS Dhoni batting'], limit: 3, apiKey: 'k' })
       await vi.advanceTimersByTimeAsync(1_000)
       const result = await pending
       expect(result.status).toBe('completed')
-      expect(result.photos).toHaveLength(1)
+      expect(result.photos).toHaveLength(3)
       expect(safeFetch).toHaveBeenCalledTimes(2)
     } finally {
       vi.useRealTimers()
@@ -129,7 +133,7 @@ describe('ENG-2444 — Google Images (Serper) for the photo desk', () => {
       peak = Math.max(peak, inFlight)
       await new Promise((resolve) => setTimeout(resolve, 5))
       inFlight -= 1
-      return apiResponse([image(n)])
+      return apiResponse([image(n), image(n + 100), image(n + 200)])
     })
     const result = await searchGoogleImages({ queries: ['q 1', 'q 2', 'q 3', 'q 4', 'q 5', 'q 6'], limit: 6, apiKey: 'k' })
     expect(peak).toBe(3)
@@ -144,5 +148,54 @@ describe('ENG-2444 — Google Images (Serper) for the photo desk', () => {
     expect(safeFetch).toHaveBeenCalledTimes(3)
     expect(result.status).toBe('completed')
     expect(result.photos).toHaveLength(3)
+  })
+  it('phase 2b: asks for large photos first and, with fewer than three usable, once more at any size, deduped', async () => {
+    vi.mocked(safeFetch)
+      // Large: two usable (one tiny one dropped).
+      .mockResolvedValueOnce(apiResponse([image(1, { imageWidth: 2000, imageHeight: 1400 }), image(2, { imageWidth: 1600, imageHeight: 1100 }), image(3, { imageWidth: 300, imageHeight: 200 })]))
+      // Any size: the same photo again, a second photo on the first one's page, and two new ones.
+      .mockResolvedValueOnce(apiResponse([image(1), image(4, { link: 'https://www.example1.com/story-1' }), image(5, { imageWidth: 530, imageHeight: 420 }), image(6)]))
+    const result = await searchGoogleImages({ queries: ['Mattar Al Tayer'], limit: 5, apiKey: 'k' })
+    expect(safeFetch).toHaveBeenCalledTimes(2)
+    const bodies = vi.mocked(safeFetch).mock.calls.map(([, init]) => JSON.parse(String(init?.body)))
+    expect(bodies).toEqual([{ q: 'Mattar Al Tayer', num: 10, tbs: 'isz:l' }, { q: 'Mattar Al Tayer', num: 10 }])
+    expect(result.photos.map((photo) => photo.imageUrl)).toEqual([1, 2, 5, 6].map((n) => `https://img.example${n}.com/dhoni-${n}.jpg`))
+    expect(result.searches).toEqual([{ query: 'Mattar Al Tayer', photos: 4 }])
+    expect(result.sizes?.['https://img.example1.com/dhoni-1.jpg']).toEqual({ width: 2000, height: 1400 })
+  })
+
+  it('phase 2b: a failing any-size search keeps the large photos', async () => {
+    vi.mocked(safeFetch)
+      .mockResolvedValueOnce(apiResponse([image(1)]))
+      .mockRejectedValueOnce(new Error('fetch failed'))
+    const result = await searchGoogleImages({ queries: ['Mattar Al Tayer'], limit: 5, apiKey: 'k' })
+    expect(result.status).toBe('completed')
+    expect(result.photos.map((photo) => photo.imageUrl)).toEqual(['https://img.example1.com/dhoni-1.jpg'])
+  })
+
+  it('phase 2b: the any-size search takes the query\'s place in the queue (three at once) and stops at the budget', async () => {
+    let inFlight = 0
+    let peak = 0
+    vi.mocked(safeFetch).mockImplementation(async () => {
+      inFlight += 1
+      peak = Math.max(peak, inFlight)
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      inFlight -= 1
+      return apiResponse([image(Math.floor(Math.random() * 1e6))])
+    })
+    await searchGoogleImages({ queries: ['q 1', 'q 2', 'q 3', 'q 4'], limit: 8, apiKey: 'k' })
+    expect(peak).toBe(3)
+    // One large and one any-size search per query.
+    expect(safeFetch).toHaveBeenCalledTimes(8)
+
+    vi.mocked(safeFetch).mockReset()
+    vi.mocked(safeFetch).mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      return apiResponse([image(Math.floor(Math.random() * 1e6))])
+    })
+    const late = await searchGoogleImages({ queries: ['q 1', 'q 2'], limit: 8, apiKey: 'k', maxMs: 10 })
+    // The budget ran out during the large searches: no any-size search starts.
+    expect(safeFetch).toHaveBeenCalledTimes(2)
+    expect(late.photos).toHaveLength(2)
   })
 })

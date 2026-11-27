@@ -122,6 +122,12 @@ export interface CarouselImageAnalysis {
    */
   unsafe?: boolean
   /**
+   * ENG-2444 phase 2b — the image is a collage: two or more separate photos or panels, a split screen, a grid, or a
+   * graphic with photo insets (staging 27 Nov: a Gulf News collage of Rupa Biswas Sen). The photo desk refuses it for
+   * every slide. Optional on the TYPE (stored analyses predate it); written only when true.
+   */
+  collage?: boolean
+  /**
    * ENG-1822 (staging 136dde9a, 3 Nov: a "BURSA MALAYSIA" sign lost its "M" to the crop; OCR cannot read
    * 3D display lettering) — the box round the photo's main readable lettering in the scene (a sign, a
    * banner, a screen's title), fractions of the image, so the crop keeps it whole. Absent: none, or unread.
@@ -233,6 +239,8 @@ const responseSchema = z.object({
     embedded_text: z.string().max(200).nullish().transform((value) => value ?? ''),
     // ENG-891 — defaulted like `watermarked`: an older reply shape keeps today's behaviour.
     unsafe: z.boolean().default(false),
+    // ENG-2444 phase 2b — omitted, null or unreadable is false: an older reply shape keeps today's behaviour.
+    collage: z.boolean().nullish().catch(false),
     // ENG-1822 — named edges in thousandths of the image, or null; never fatal (named, so no model's own
     // coordinate order can swap the axes: review).
     scene_text_box: z.object({ left: z.number(), top: z.number(), right: z.number(), bottom: z.number() }).nullish().catch(undefined),
@@ -293,6 +301,9 @@ Return ONLY JSON matching the requested schema.
   scene do not count. embedded_text: that printed mark verbatim (e.g. "South China Morning Post"),
   empty when none.
 - unsafe: true when the frame shows graphic injury or violence, gore, a dead body, or nudity.
+- collage: true when the image is a composite of two or more separate photos or panels — a split screen,
+  a grid, a before/after pair, or a graphic with photo insets or cut-outs. False for one photograph, even
+  one with a sign, a screen or a framed picture inside the scene.
 - scene_text_box: {"left", "top", "right", "bottom"} in thousandths of the image (0–1000, left/right
   across, top/bottom down), the box round ALL the words of the photo's ONE main piece of large lettering in
   the scene — a building's sign, a banner, a screen's title — so a crop keeps it whole; null when the photo
@@ -674,7 +685,7 @@ ${JSON.stringify(attachedCandidates.map((candidate, candidate_index) => ({
 })))}
 
 Return:
-{"candidates":[{"candidate_index":0,"visual_summary":"...","subjects":[],"entities":[],"depicts_identifiable_people":false,"prominent_people":0,"text_density":0,"editorial_photo":true,"crop_suitability":0,"scene_text_box":null,"slide_scores":[{"slide_position":1,"semantic_relevance":0,"entity_match":0,"same_event":false,"place_mismatch":false,"contradicts_slide":false,${representativeFor ? '"representative":false,' : ''}${ownMaterial ? '"own_material":false,' : ''}${photoWanted.size > 0 ? '"shows_photo_wanted":false,' : ''}${portraits.size > 0 ? '"named_portrait":0,' : ''}"rationale":"..."}]}]}`
+{"candidates":[{"candidate_index":0,"visual_summary":"...","subjects":[],"entities":[],"depicts_identifiable_people":false,"prominent_people":0,"text_density":0,"editorial_photo":true,"collage":false,"crop_suitability":0,"scene_text_box":null,"slide_scores":[{"slide_position":1,"semantic_relevance":0,"entity_match":0,"same_event":false,"place_mismatch":false,"contradicts_slide":false,${representativeFor ? '"representative":false,' : ''}${ownMaterial ? '"own_material":false,' : ''}${photoWanted.size > 0 ? '"shows_photo_wanted":false,' : ''}${portraits.size > 0 ? '"named_portrait":0,' : ''}"rationale":"..."}]}]}`
 
   try {
     const completion = await callOpenRouterVisionWithFinishReason(
@@ -729,6 +740,7 @@ Return:
         watermarked: isWatermarked(row, candidate, ownAny),
         ...(row.embedded_text.trim() ? { embeddedText: row.embedded_text.trim() } : {}),
         ...(row.unsafe ? { unsafe: true } : {}),
+        ...(row.collage ? { collage: true } : {}),
         // Review — a box across a frame of people (a press backdrop) would shrink their faces onto a blur.
         ...(sceneTextBox(row.scene_text_box) && !((row.prominent_people ?? 0) > 0 && sceneTextBox(row.scene_text_box)!.width > 0.75)
           ? { textBox: sceneTextBox(row.scene_text_box)! }

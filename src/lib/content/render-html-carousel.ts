@@ -193,6 +193,7 @@ import {
   wordsLikenessNames,
   SOURCE_VIDEO_FRAME_UNCONFIRMED,
   SOURCE_VIDEO_STILL_ID_PREFIX,
+  isSourceVideoStillCandidate,
   type CarouselEntityKinds,
   type CarouselSubjectKind,
   type CarouselSubjectRequirement,
@@ -209,6 +210,7 @@ import {
 import { MAX_CITED_SET_SIZE } from '@/lib/content/source-budget'
 import {
   assignWithPhotoDesk,
+  offDeskPairsWithoutPersonRefusals,
   slidesWithTheirOwnPhoto,
   dealDeskThenOthers,
   mergeSameScene,
@@ -3356,11 +3358,31 @@ export async function loadHtmlCarouselContext(
       requirements: subjectRequirements,
       minScore: PHOTO_POLICY_MIN_SCORE,
       ...(params.sameScene ? { sameScene: params.sameScene } : {}),
+      // ENG-2444 phase 2b — a photo of people never goes on a slide whose brief is of something else.
+      briefKindFor: (position) => deskBriefs.get(position)?.kind,
     })
+    const analysisById = new Map(params.match.analyses.map((analysis) => [analysis.candidateId, analysis]))
+    const candidateById = new Map(params.candidates.map((candidate) => [candidate.id, candidate]))
     const dealOthers = (desk: ReturnType<typeof deal>) => {
       const deskUsed = new Set(desk.assignments.map((assignment) => desk.duplicates.get(assignment.candidateId) ?? assignment.candidateId))
       return relaxGateForPhotoPolicy({
-        match: params.match,
+        // ENG-2444 phase 2b — the desk's one person check holds off the desk too.
+        match: {
+          ...params.match,
+          scores: offDeskPairsWithoutPersonRefusals({
+            scores: params.match.scores,
+            gateResults: params.match.gateResults,
+            refusals: desk.personRefused,
+            requirementFor: (position) => requirementByPosition.get(position),
+            briefKindFor: (position) => deskBriefs.get(position)?.kind,
+            analysisFor: (candidateId) => analysisById.get(candidateId),
+            // Review: the operator's own photos are exempt off the desk too, as on it.
+            exempt: (candidateId) => {
+              const candidate = candidateById.get(candidateId)
+              return !candidate || isSourceVideoStillCandidate(candidate) || isOperatorPhotoCandidate(candidate)
+            },
+          }),
+        },
         slides: otherSlides,
         candidates: params.candidates.filter((candidate) => !taken.has(candidate.id)
           && !deskUsed.has(desk.duplicates.get(candidate.id) ?? candidate.id)),
