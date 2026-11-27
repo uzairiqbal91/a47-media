@@ -233,12 +233,12 @@ import {
   photoFitsWindow,
 } from '@/lib/content/carousel-photo-desk'
 import { FIX_MAX_PHOTOS, googlePhotoFates, runPhotoDeskSearch, type GooglePhotoTrace, type PhotoDeskSearchAgain, type PhotoDeskSearchResult } from '@/lib/content/carousel-photo-desk-search'
-import { PHOTO_FIX_REASON_CODES, pickFixablePhotos, withPhotosCleaned } from '@/lib/content/carousel-photo-fix'
+import { createPhotoExtender, PHOTO_FIX_REASON_CODES, pickFixablePhotos, withPhotosCleaned } from '@/lib/content/carousel-photo-fix'
 import { slidePhotoRequestsFor } from '@/lib/content/carousel-slide-photo-request'
 import { carouselSetHasPhotoSpot, isUsablePhotoSpace, photoWindowSizes } from '@/lib/content/carousel-photo-spots'
 import { readRoutedPhotoSpots } from '@/lib/content/carousel-photo-window-render'
 import { spotScrimsPx, type ReferenceScrim } from '@/lib/content/carousel-photo-full-bleed'
-import type { NormalizedBox, PersonKeepBox } from '@/lib/content/carousel-photo-window'
+import { allowPhotoExtension, withPhotoExtender, type NormalizedBox, type PersonKeepBox } from '@/lib/content/carousel-photo-window'
 import { primarySourcePhotoRow, resolveSourceImageUrls, type ResolvedSourceImage } from '@/lib/content/source-image'
 import { fetchUsableSourcePhoto } from '@/lib/content/source-photo-validation'
 import { normalizeSources } from '@/lib/content/sources'
@@ -2232,6 +2232,9 @@ async function resolveRealAsset(
   const png = await sharp(raw).rotate().png().toBuffer()
   // ENG-757 C — a web-found photo is named as such on the record, credited by host, and flagged.
   const web = isWebPhotoCandidate(assignment.candidate)
+  // ENG-2445 — a found or cited source photo may have its surroundings painted on where it is shown whole; never a
+  // still of the deck's own video or the brand's product photo (the operator's own never reach here).
+  if (!isSourceVideoStillCandidate(assignment.candidate) && assignment.candidate.id !== BRAND_PRODUCT_CANDIDATE_ID) allowPhotoExtension(png)
   return {
     resolvedImageUrl: `data:image/png;base64,${png.toString('base64')}`,
     asset: {
@@ -6951,7 +6954,10 @@ const RENDER_REWRITE_MIN_REMAINING_MS = 45_000
 // ENG-1609 — every vendor call rendering this carousel is recorded against its run (its workspace
 // and agent task are added once the row is read).
 export async function renderHtmlCarouselForRun(...args: Parameters<typeof renderHtmlCarouselForRunInScope>): ReturnType<typeof renderHtmlCarouselForRunInScope> {
-  return withCostAttribution({ runId: args[0], workspaceId: args[2] ?? null }, () => renderHtmlCarouselForRunInScope(...args))
+  // ENG-2445 — a photo shown whole in a window it does not fill has its surroundings painted on, not a blur of itself.
+  const extender = createPhotoExtender({ deadlineAt: args[3]?.deadlineAt })
+  return withCostAttribution({ runId: args[0], workspaceId: args[2] ?? null }, () => withPhotoExtender(extender, () => renderHtmlCarouselForRunInScope(...args)))
+    .finally(() => { if (extender.attempts.length > 0) console.info('[html-carousel] photo extensions', { runId: args[0], attempts: extender.attempts }) })
 }
 
 async function renderHtmlCarouselForRunInScope(
