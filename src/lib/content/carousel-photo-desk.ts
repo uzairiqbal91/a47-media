@@ -758,7 +758,7 @@ function candidateAddresses(candidate: Pick<CarouselImageCandidate, 'imageUrl' |
  */
 export function checkPhotoForSlide(params: {
   slidePosition: number
-  candidate: Pick<CarouselImageCandidate, 'id' | 'imageUrl' | 'sourceUrl'> & { pageText?: string }
+  candidate: Pick<CarouselImageCandidate, 'id' | 'imageUrl' | 'sourceUrl'> & Partial<Pick<CarouselImageCandidate, 'photoFix'>> & { pageText?: string }
   score: Pick<CarouselSlideImageScore, 'totalScore' | 'entityMatch' | 'ownMaterial'> & { reasonCodes?: string[] }
   analysis: Pick<CarouselImageAnalysis, 'editorialPhoto' | 'watermarked' | 'entities' | 'depictsIdentifiablePeople'> & Partial<Pick<CarouselImageAnalysis, 'prominentPeople' | 'collage' | 'violence'>> & { unsafe?: boolean } | undefined
   measurement: CandidatePhotoMeasurement | undefined
@@ -786,8 +786,11 @@ export function checkPhotoForSlide(params: {
     // Measured at THIS slide's window size when the desk measured it there (else the largest window).
     const sharpness = m.sharpnessByWindow?.[photoWindowKey(window)] ?? m.sharpness
     const threshold = isSourceVideoStillCandidate(params.candidate) ? PHOTO_DESK_MIN_SHARPNESS_VIDEO_STILL : PHOTO_DESK_MIN_SHARPNESS
-    const sharp = sharpness >= threshold
-    checks.sharpness = { score: sharpness, threshold, pass: sharp, window: photoWindowKey(window) }
+    // ENG-2445 — a photo the fix round mended is made at 2K and checked against its original: with no enlargement left
+    // for the slide, its softness is the scene's own (staging dc390868: a crisp portrait before a soft stage read 33).
+    const mendedUnenlarged = params.candidate.photoFix !== undefined && size.coverScale <= 1
+    const sharp = sharpness >= threshold || mendedUnenlarged
+    checks.sharpness = { score: sharpness, threshold, pass: sharp, window: photoWindowKey(window), ...(mendedUnenlarged ? { mended: true } : {}) }
     if (!sharp) failed.push('sharpness')
   }
   // A product's own logo or screenshot, on a match that allowed it, counts as the story's photo.
