@@ -20,18 +20,19 @@ import WorkspaceConfigPage from '../config/page'
 afterEach(() => vi.unstubAllGlobals())
 
 describe('carousel photo violence setting', () => {
-  it('is off for a workspace saved before it, with its help text beside it', () => {
+  it('is ON for a workspace saved before it (Andre, 27 Nov: allowed unless a workspace says otherwise), with its help text beside it', () => {
     workspace.agent_config = { customInstructions: '' }
     render(<WorkspaceConfigPage />)
     const box = screen.getByTestId('carousel-photo-violence') as HTMLInputElement
-    expect(box.checked).toBe(false)
+    expect(box.checked).toBe(true)
     expect(screen.getByText('Allow game and film violence in carousel photos')).toBeInTheDocument()
     expect(screen.getByText(CAROUSEL_PHOTO_VIOLENCE_HELP)).toBeInTheDocument()
+    expect(CAROUSEL_PHOTO_VIOLENCE_HELP).toMatch(/On by default/)
     expect(CAROUSEL_PHOTO_VIOLENCE_HELP).toMatch(/video games and films/)
     expect(CAROUSEL_PHOTO_VIOLENCE_HELP).toMatch(/Photos you add yourself are never left out/)
   })
 
-  it('switched on, it is saved with the rest of the agent config', async () => {
+  it('switched off, it is saved with the rest of the agent config', async () => {
     workspace.agent_config = {}
     const fetchMock = vi.fn(async () => ({ ok: true, json: async () => ({}) }))
     vi.stubGlobal('fetch', fetchMock)
@@ -40,15 +41,15 @@ describe('carousel photo violence setting', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled())
     const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
-    expect(JSON.parse(String(init.body)).agent_config).toMatchObject({ carouselPhotoViolence: true })
+    expect(JSON.parse(String(init.body)).agent_config).toMatchObject({ carouselPhotoViolence: false })
   })
 
-  it('the schema keeps it, and the render reads only `true` as on', () => {
+  it('the schema keeps it, and the render reads only an explicit `false` as off', () => {
     expect(agentConfigSchema.parse({ carouselPhotoViolence: true }).carouselPhotoViolence).toBe(true)
     expect(agentConfigSchema.safeParse({ carouselPhotoViolence: 'yes' }).success).toBe(false)
-    expect(allowsCarouselPhotoViolence({ carouselPhotoViolence: true })).toBe(true)
-    for (const config of [undefined, null, {}, { carouselPhotoViolence: 'true' }, { carouselPhotoViolence: false }, 'x']) {
-      expect(allowsCarouselPhotoViolence(config)).toBe(false)
+    expect(allowsCarouselPhotoViolence({ carouselPhotoViolence: false })).toBe(false)
+    for (const config of [undefined, null, {}, { carouselPhotoViolence: true }, { carouselPhotoViolence: 'false' }, 'x']) {
+      expect(allowsCarouselPhotoViolence(config)).toBe(true)
     }
   })
 })

@@ -160,9 +160,9 @@ describe('ENG-2444 2c review — a reel refuses a violent photo unless its works
     service: workspaceService(agentConfig), headline: 'GTA 6 trailer', body: '', sources: [], workspaceId,
     deps: { desk: deskOf(violentMatch, [web]) as never, resolveSources: vi.fn(async () => []) },
   })
-  it('off by default (no workspace, missing value), on when the setting is', async () => {
-    expect((await pick({})).photo).toBeNull()
-    expect((await pick({ carouselPhotoViolence: true }, null)).photo).toBeNull()
-    expect((await pick({ carouselPhotoViolence: true })).photo).toMatchObject({ url: 'https://ign.example/gta.jpg' })
+  it('on by default (no workspace, missing value: Andre, 27 Nov), off only when the workspace turns it off', async () => {
+    expect((await pick({})).photo).toMatchObject({ url: 'https://ign.example/gta.jpg' })
+    expect((await pick({ carouselPhotoViolence: false }, null)).photo).toMatchObject({ url: 'https://ign.example/gta.jpg' })
+    expect((await pick({ carouselPhotoViolence: false })).photo).toBeNull()
   })
 })
