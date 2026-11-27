@@ -20,7 +20,7 @@ vi.mock('@/lib/content/source-photo-validation', () => ({
   fetchUsableSourcePhoto: (...args: unknown[]) => photoMock(...args),
 }))
 
-import { assignCarouselImages, extendCarouselImageMatch, matchCarouselImages, settlePagePortraits } from './carousel-image-matcher'
+import { assignCarouselImages, assignmentsShown, extendCarouselImageMatch, matchCarouselImages, settlePagePortraits } from './carousel-image-matcher'
 
 beforeEach(() => {
   visionMock.mockReset()
@@ -922,6 +922,66 @@ describe('ENG-2444 — a portrait its own page names, on a slide naming a person
       const result = await settle([businessYear, gulfNews], { timeoutMs: 1_000 })
       expect(result.placed).toEqual([])
       expect(visionMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('compares only where the portrait will be shown: never the operator\'s pinned slide nor their chosen artwork (review)', async () => {
+      const deck = [2, 3, 4].map((position) => ({ position, headline: `Mattar Al Tayer, slide ${position}`, body: 'The RTA head.' }))
+      const pair = (position: number) => (['a', 'b'] as const).map((side) => ({
+        id: `p${position}${side}`, imageUrl: `https://img.site${position}${side}.com/mattar-al-tayer.jpg`, sourceUrl: `https://site${position}${side}.com/mattar-al-tayer`,
+        outlet: `Site ${position} ${side}`, pageText: 'Mattar Al Tayer',
+      }))
+      const candidates = [2, 3, 4].flatMap(pair)
+      visionMock.mockResolvedValueOnce(JSON.stringify({
+        candidates: candidates.map((candidate, candidate_index) => ({
+          candidate_index, visual_summary: 'A posed portrait', subjects: ['man'], entities: [], depicts_identifiable_people: true, prominent_people: 1, text_density: 0, editorial_photo: true, crop_suitability: 0.9,
+          slide_scores: [{ slide_position: Number(candidate.id[1]), semantic_relevance: candidate.id.endsWith('a') ? 0.7 : 0.6, entity_match: 0, same_event: false, named_portrait: 0.9, rationale: 'A plain portrait.' }],
+        })),
+      })).mockResolvedValue(compare('yes'))
+      const requirements = [2, 3, 4].map((position) => requirement({ position }))
+      const match = await matchCarouselImages(deck, candidates, requirements, { portraits: true })
+      const deal = (found: typeof match) => {
+        const open = new Set(found.gateResults.filter((gate) => gate.passed).map((gate) => `${gate.slidePosition}:${gate.candidateId}`))
+        return assignCarouselImages(deck, candidates, found.scores.filter((score) => open.has(`${score.slidePosition}:${score.candidateId}`)))
+      }
+      // Slide 2: the operator's own photo; slide 3: the operator chose artwork.
+      const settled = await settlePagePortraits({ match, candidates, requirements, place: (found) => assignmentsShown(deal(found), new Set([2, 3])) })
+      expect(visionMock).toHaveBeenCalledTimes(2)
+      expect(settled.checks.map((check) => check.slidePosition)).toEqual([4])
+      expect(assignmentsShown(deal(settled.match), new Set([2, 3])).map((entry) => entry.candidateId)).toEqual(['p4a'])
+    })
+
+    it('reads the clock before each comparison: a slow first one leaves too little, so the next is not started (review)', async () => {
+      let clock = 0
+      visionMock.mockResolvedValueOnce(portraits(3)).mockImplementationOnce(async () => { clock += 12_000; return compare('no') }).mockResolvedValue(compare('yes'))
+      const result = await settle([businessYear, gulfNews, khaleej], { deadlineAt: 165_000, reserveMs: 150_000, now: () => clock })
+      expect(visionMock).toHaveBeenCalledTimes(2)
+      expect(result.checks.map((check) => check.verdict)).toEqual(['different'])
+      expect(result.placed).toEqual([])
+      // The first call was given what was left past the paint reserve (15 s), not a fixed 20 s.
+      expect(visionMock.mock.calls[1][3]).toMatchObject({ timeout: 15_000 })
+    })
+
+    it('keeps the gate\'s other codes on a refusal (review)', async () => {
+      visionMock.mockResolvedValueOnce(reply())
+      const match = await matchCarouselImages(slides, [businessYear], [requirement()], { portraits: true })
+      match.gateResults[0].reasonCodes.unshift('earlier_code')
+      const settled = await settlePagePortraits({ match, candidates: [businessYear], requirements: [requirement()], place: dealer([businessYear]) })
+      expect(settled.match.gateResults[0].reasonCodes).toEqual(['earlier_code', 'page_portrait_not_corroborated'])
+    })
+
+    it('downloads each photo once, and at most three for one slide (review)', async () => {
+      visionMock.mockResolvedValueOnce(portraits(3)).mockResolvedValueOnce(compare('no')).mockResolvedValueOnce(compare('yes'))
+      const fetchPhoto = vi.fn(async (candidate: { id: string; imageUrl: string }) => photoMock(candidate.imageUrl) as Promise<Buffer | null>)
+      await settle([businessYear, gulfNews, khaleej], { fetchPhoto })
+      expect(fetchPhoto.mock.calls.map(([candidate]) => candidate.id)).toEqual([businessYear.id, gulfNews.id, khaleej.id])
+      // Two dead hosts: the third download is the slide's last, and no comparison is made.
+      visionMock.mockReset()
+      visionMock.mockResolvedValueOnce(portraits(4))
+      const dead = vi.fn(async (candidate: { id: string; imageUrl: string }) => ([gulfNews.id, khaleej.id].includes(candidate.id) ? null : photoMock(candidate.imageUrl) as Promise<Buffer | null>))
+      const result = await settle([businessYear, gulfNews, khaleej, national], { fetchPhoto: dead })
+      expect(dead).toHaveBeenCalledTimes(3)
+      expect(visionMock).toHaveBeenCalledTimes(1)
+      expect(result.placed).toEqual([])
     })
 
     it('a face the matcher recognises needs one site, as before: placed unheld, nothing compared', async () => {

@@ -1120,18 +1120,12 @@ export function photosFromDifferentSites(a: Pick<CarouselImageCandidate, 'source
 }
 
 /** ENG-2444 — one small vision call: are the two photos the same person, and are they two different photographs? */
-async function comparePortraits(params: { a: CarouselImageCandidate; b: CarouselImageCandidate; fetchPhoto: CarouselCandidatePhotoFetcher; timeoutMs: number; attribution?: CostAttribution }): Promise<{ verdict: PagePortraitCheck['verdict']; called: boolean }> {
-  const images = await Promise.all([params.a, params.b].map(async (candidate) => {
-    const raw = await params.fetchPhoto(candidate).catch(() => null)
-    if (!raw) return null
-    const jpeg = await sharp(raw).rotate().resize(768, 768, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 82 }).toBuffer().catch(() => null)
-    return jpeg ? jpeg.toString('base64') : null
-  }))
-  if (images.some((image) => image === null)) return { verdict: 'unavailable', called: false }
+async function comparePortraits(params: { images: [string, string]; timeoutMs: number; attribution?: CostAttribution }): Promise<{ verdict: PagePortraitCheck['verdict']; called: boolean }> {
+  const { images } = params
   try {
     const completion = await callOpenRouterVisionWithFinishReason(
       PORTRAIT_COMPARE_SYSTEM,
-      images.map((base64, index) => ({ base64: base64!, mimeType: 'image/jpeg', label: index === 0 ? 'Photo A:' : 'Photo B:' })),
+      images.map((base64, index) => ({ base64, mimeType: 'image/jpeg', label: index === 0 ? 'Photo A:' : 'Photo B:' })),
       'Are Photo A and Photo B the same person? Are they the same photograph?',
       { model: CAROUSEL_IMAGE_MATCHER_MODEL, temperature: 0, maxTokens: 1024, timeout: params.timeoutMs, responseFormat: { type: 'json_object' }, tag: `${CAROUSEL_IMAGE_MATCHER_TAG}.portrait-compare`, attribution: params.attribution },
     )
@@ -1147,8 +1141,26 @@ async function comparePortraits(params: { a: CarouselImageCandidate; b: Carousel
 
 /** ENG-2444 — a placed portrait its page names and a second site confirmed: noted on the slide beside its hold code. */
 export const PAGE_PORTRAIT_SECOND_SITE = 'page_portrait_second_site'
-/** ENG-2444 — a comparison is not started with less than this left (`timeoutMs`): it fails closed instead. */
+/** ENG-2444 — a comparison (its downloads and its call) is not started with less than this to spend: it fails closed. */
 const MIN_PORTRAIT_COMPARE_MS = 5_000
+/** ENG-2444 review — at most this many photos are downloaded for one slide's comparisons: dead hosts never stall a render. */
+const MAX_PORTRAIT_DOWNLOADS_PER_SLIDE = 3
+
+/**
+ * ENG-2444 review — what an assignment the deal makes really shows: never a slide the operator's own photo takes, nor one
+ * whose picture is the operator's chosen artwork (`hidden`), nor the operator's photo itself. A page portrait is compared
+ * only where it will be seen, so the carousel's few comparisons are never spent on a slide that does not show it. PURE.
+ */
+export function assignmentsShown<A extends { slidePosition: number; candidateId: string }>(assignments: readonly A[], hidden: ReadonlySet<number>, isOperatorPhoto: (candidateId: string) => boolean = () => false): A[] {
+  return assignments.filter((assignment) => !hidden.has(assignment.slidePosition) && !isOperatorPhoto(assignment.candidateId))
+}
+
+/** A promise that settles as `fallback` after `ms`, whatever `work` does. */
+function within<T>(work: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  return Promise.race([work.catch(() => fallback), new Promise<T>((resolve) => { timer = setTimeout(() => resolve(fallback), Math.max(0, ms)) })])
+    .finally(() => clearTimeout(timer))
+}
 
 /**
  * ENG-2444 (Andre, 27 Nov; review of PR #2874) — at final placement: a page portrait (`named_person_page_portrait`, nobody
@@ -1172,8 +1184,16 @@ export async function settlePagePortraits(params: {
   samePhoto?: ReadonlyMap<string, string>
   fetchPhoto?: CarouselCandidatePhotoFetcher
   attribution?: CostAttribution
-  /** Each comparison's time; under {@link MIN_PORTRAIT_COMPARE_MS} no comparison starts. */
+  /** One comparison's longest call (default 20 s), cut to the time left. */
   timeoutMs?: number
+  /**
+   * Review — the render's deadline: before each comparison (its downloads and its call) the time left, less `reserveMs`
+   * for the paint stage, is read again; under {@link MIN_PORTRAIT_COMPARE_MS} none starts and the portrait is refused.
+   */
+  deadlineAt?: number
+  reserveMs?: number
+  /** The clock (tests). */
+  now?: () => number
   previousChecks?: PagePortraitCheck[]
   maxChecks?: number
 }): Promise<{ match: CarouselImageMatchResult; checks: PagePortraitCheck[] }> {
@@ -1190,8 +1210,30 @@ export async function settlePagePortraits(params: {
   if (params.match.status !== 'matched' || !scores.some((score) => isOpen(score.slidePosition, score.candidateId))) return { match: params.match, checks }
   const candidateById = new Map(params.candidates.map((candidate) => [candidate.id, candidate]))
   const requirementByPosition = new Map(params.requirements.map((requirement) => [requirement.position, requirement]))
-  const timeoutMs = params.timeoutMs ?? 20_000
+  const callMs = params.timeoutMs ?? 20_000
+  const now = params.now ?? Date.now
+  /** Review — what one comparison may spend now: the call's time, cut to what the deadline leaves past the paint reserve. */
+  const budget = () => (params.deadlineAt === undefined ? callMs : Math.min(callMs, params.deadlineAt - now() - (params.reserveMs ?? 0)))
   const maxChecks = params.maxChecks ?? MAX_PAGE_PORTRAIT_CHECKS
+  const fetchPhoto = params.fetchPhoto ?? fetchCandidatePhoto
+  /** Review — each photo downloaded and resized once, and at most a few downloads per slide. */
+  const jpegs = new Map<string, Promise<string | null>>()
+  const downloadsBySlide = new Map<number, number>()
+  const jpegOf = (position: number, candidate: CarouselImageCandidate, ms: number): Promise<string | null> | undefined => {
+    const cached = jpegs.get(candidate.id)
+    if (cached) return cached
+    const started = downloadsBySlide.get(position) ?? 0
+    if (started >= MAX_PORTRAIT_DOWNLOADS_PER_SLIDE) return undefined
+    downloadsBySlide.set(position, started + 1)
+    const pending = within((async () => {
+      const raw = await fetchPhoto(candidate)
+      if (!raw) return null
+      const jpeg = await sharp(raw).rotate().resize(768, 768, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 82 }).toBuffer()
+      return jpeg.toString('base64')
+    })(), ms, null)
+    jpegs.set(candidate.id, pending)
+    return pending
+  }
   let calls = 0
   const current = (): CarouselImageMatchResult => ({
     ...params.match,
@@ -1213,7 +1255,8 @@ export async function settlePagePortraits(params: {
       delete score.pagePortraitBonus
     }
     const gate = gateByPair.get(key(position, id))
-    if (gate) { gate.passed = false; gate.reasonCodes = [PAGE_PORTRAIT_NOT_CORROBORATED] }
+    // Review — the gate's other codes stay on the record.
+    if (gate) { gate.passed = false; gate.reasonCodes = [...gate.reasonCodes.filter((code) => code !== NAMED_PERSON_PAGE_PORTRAIT), PAGE_PORTRAIT_NOT_CORROBORATED] }
   }
   /** The other photo that confirms `firstId` on this slide, asking at most as the cap allows; undefined: none did. */
   const secondFor = async (position: number, firstId: string): Promise<string | undefined> => {
@@ -1242,8 +1285,18 @@ export async function settlePagePortraits(params: {
         checks.push({ ...check, verdict: 'same_photo' })
         continue
       }
-      if (calls >= maxChecks || timeoutMs < MIN_PORTRAIT_COMPARE_MS) return undefined
-      const outcome = await comparePortraits({ a: first, b: second, fetchPhoto: params.fetchPhoto ?? fetchCandidatePhoto, timeoutMs, attribution: params.attribution })
+      if (calls >= maxChecks || budget() < MIN_PORTRAIT_COMPARE_MS) return undefined
+      const downloads = [jpegOf(position, first, budget()), jpegOf(position, second, budget())]
+      if (downloads.some((download) => download === undefined)) return undefined
+      const images = await Promise.all(downloads as Array<Promise<string | null>>)
+      if (images.some((image) => image === null)) {
+        checks.push(check)
+        continue
+      }
+      // Review — the downloads took time too: read the clock again before the call.
+      const ms = budget()
+      if (ms < MIN_PORTRAIT_COMPARE_MS) return undefined
+      const outcome = await comparePortraits({ images: images as [string, string], timeoutMs: ms, attribution: params.attribution })
       if (outcome.called) calls += 1
       checks.push({ ...check, verdict: outcome.verdict })
       if (outcome.verdict === 'same') return second.id

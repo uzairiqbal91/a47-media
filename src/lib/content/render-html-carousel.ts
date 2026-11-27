@@ -142,6 +142,7 @@ import {
 import {
   assignCarouselImages,
   extendCarouselImageMatch,
+  assignmentsShown,
   settlePagePortraits,
   matchCarouselImages,
   MIN_IMAGE_MATCH_SCORE,
@@ -3596,7 +3597,8 @@ export async function loadHtmlCarouselContext(
     match: foundMatch,
     candidates: realImageCandidates,
     requirements: subjectRequirements,
-    place: (match) => (match.status !== 'matched' ? [] : photoDesk
+    // Review — only what a slide will really show: never a slide the operator's photo takes or their chosen artwork fills.
+    place: (match) => assignmentsShown(match.status !== 'matched' ? [] : photoDesk
       ? (({ deskAssignment: desk, otherAssignments: others }) => [...(desk?.assignments ?? []), ...others])(assignForDesk({ match, candidates: realImageCandidates, measurements: deskMeasurements, operatorAssignments }))
       : relaxGateForPhotoPolicy({
           match,
@@ -3605,12 +3607,14 @@ export async function loadHtmlCarouselContext(
           requirements: subjectRequirements,
           policy: photoPolicy,
           sameAs: photoGroups,
-        })),
+        }), new Set([...operatorTakenSlides, ...chosenArtwork]), (candidateId) => isOperatorPhotoCandidate({ id: candidateId })),
     samePhoto: photoGroups,
     // The desk's own downloads; off the desk, the matcher's fetcher.
     ...(photoDesk ? { fetchPhoto: async (candidate: CarouselImageCandidate) => photoDesk.measured.get(candidate.id)?.bytes ?? null } : {}),
     attribution: matcherAttribution,
-    timeoutMs: options.deadlineAt === undefined ? PAGE_PORTRAIT_COMPARE_MS : Math.min(PAGE_PORTRAIT_COMPARE_MS, options.deadlineAt - Date.now() - PAGE_PORTRAIT_COMPARE_RESERVE_MS),
+    // Review — the time left is read again before each comparison and each download.
+    timeoutMs: PAGE_PORTRAIT_COMPARE_MS,
+    ...(options.deadlineAt === undefined ? {} : { deadlineAt: options.deadlineAt, reserveMs: PAGE_PORTRAIT_COMPARE_RESERVE_MS }),
   })
   if (pagePortraits.checks.length > 0) console.info('[html-carousel] page portrait checks', { runId, checks: pagePortraits.checks })
   const imageMatch = pagePortraits.match
