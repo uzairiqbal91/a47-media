@@ -264,6 +264,8 @@ import {
 } from '@/lib/content/brand-product-pictures'
 import { writeCarouselCopy } from '@/lib/content/write-carousel-copy'
 import { addCostAttribution, withCostAttribution } from '@/lib/ai/cost-attribution-context'
+import { loadCarouselPhotoViolence } from '@/lib/workspace/carousel-photo-violence'
+import { resolveSocialPostMedia } from '@/lib/ingest/social-post-media'
 import { runCostAttribution } from '@/lib/costs/attribution'
 import type { CostAttribution } from '@/lib/ai/usage-meter'
 
@@ -471,6 +473,13 @@ export interface PhotoDeskSummary {
     per_slide?: Record<string, number>
     fates?: ReturnType<typeof googlePhotoFates>
   }
+  /**
+   * ENG-2444 phase 2c — the social-post round for the bare person slides (absent when it did not run): each post read,
+   * and what became of it (`fates`, as Google's).
+   */
+  social?: NonNullable<PhotoDeskSearchResult['social']> & { fates?: ReturnType<typeof googlePhotoFates> }
+  /** ENG-2444 phase 2c — the brand allows game and film violence in carousel photos (absent: refused). */
+  violence_allowed?: true
   /** ENG-2444 — each round's matcher trouble (a failed batch, unreadable rows), never hidden by a later round. */
   matcher_errors?: NonNullable<PhotoDeskSearchResult['matcherErrors']>
   /** ENG-2444 — each slide's picture brief, as the desk used it (absent on decks rendered before it). */
@@ -2424,6 +2433,11 @@ export async function loadHtmlCarouselContext(
   // ENG-1609 — inside this piece's own render scope, its vendor calls now also name its workspace
   // and agent task. Outside it (an export, a replay) this changes nothing.
   addCostAttribution(runId, runCostAttribution(runId, run as { client_workspace_id?: string | null; metadata?: unknown } | null))
+  // ENG-2444 phase 2c — the brand's "Allow game and film violence in carousel photos" (Agent Config). Missing, or a
+  // read that fails: off, so the photo desk refuses a violent frame.
+  const photoViolencePromise: Promise<boolean> = options.assetResolution !== 'stored_only'
+    ? loadCarouselPhotoViolence(serviceClient, workspaceId)
+    : Promise.resolve(false)
   // ENG-892 — the workspace's CURRENT lessons, read beside everything else below: a lesson learned by
   // rejecting this very piece reaches its re-render and regenerated slides. Read only by a caller that
   // picks new pictures (ENG-981: the photo-only lessons decide that) or paints with a prompt (the
@@ -3356,6 +3370,7 @@ export async function loadHtmlCarouselContext(
     taken: placed.map((assignment) => assignment.candidateId),
     takenUrls: options.keptPhotoUrls ?? [],
   })
+  const allowPhotoViolence = await photoViolencePromise
   const assignForDesk = (params: {
     match: CarouselImageMatchResult
     candidates: CarouselImageCandidate[]
@@ -3395,6 +3410,7 @@ export async function loadHtmlCarouselContext(
       ...(params.sameScene ? { sameScene: params.sameScene } : {}),
       // ENG-2444 phase 2b — a photo of people never goes on a slide whose brief is of something else.
       briefKindFor: (position) => deskBriefs.get(position)?.kind,
+      ...(allowPhotoViolence ? { allowViolence: true } : {}),
     })
     const analysisById = new Map(params.match.analyses.map((analysis) => [analysis.candidateId, analysis]))
     const candidateById = new Map(params.candidates.map((candidate) => [candidate.id, candidate]))
@@ -3416,6 +3432,12 @@ export async function loadHtmlCarouselContext(
               const candidate = candidateById.get(candidateId)
               return !candidate || isSourceVideoStillCandidate(candidate) || isOperatorPhotoCandidate(candidate)
             },
+            // ENG-2444 2c review — violence is checked before `exempt`: only the operator's own photos are spared it.
+            operatorPhoto: (candidateId) => {
+              const candidate = candidateById.get(candidateId)
+              return candidate !== undefined && isOperatorPhotoCandidate(candidate)
+            },
+            ...(allowPhotoViolence ? { allowViolence: true } : {}),
           }),
         },
         slides: otherSlides,
@@ -3478,6 +3500,16 @@ export async function loadHtmlCarouselContext(
         ...(outsidePhotosOff ? { outsideSearch: false as const } : {}),
         // ENG-2444 — the uncovered slides' brief searches run on Google Images in the first round.
         ...(deskBriefs.size > 0 ? { briefs: deskBriefs } : {}),
+        // ENG-2444 phase 2c — a bare person slide may read up to two Instagram or Facebook photo posts Google found
+        // (Apify's single-post reader, no backup reads; its spend on this run's ledger, as the reader records it).
+        socialPosts: {
+          read: (postUrl, deadlineAt) => resolveSocialPostMedia(postUrl, {
+            service: serviceClient,
+            workspaceId,
+            runId,
+            ...(matcherAttribution.taskId ? { taskId: matcherAttribution.taskId } : {}),
+          }, { deadlineAt, backup: false }),
+        },
         // The web and Commons are searched only for the picture slides the operator's and the cited
         // sources' photos leave uncovered — none at all when they cover every one (review, 1 Oct).
         // ENG-2061 (production 6982aaae) — a slide with a picture note is always searched for it: the
@@ -3660,6 +3692,7 @@ export async function loadHtmlCarouselContext(
     window: deskWindows?.get(slide.position),
     requirement: requirementByPosition.get(slide.position),
     minScore: 0,
+    ...(allowPhotoViolence ? { allowViolence: true } : {}),
   }).pass
   const automaticAssignments = deskAssignment
     ? [...deskAssignment.assignments, ...otherAssignments]
@@ -3715,6 +3748,7 @@ export async function loadHtmlCarouselContext(
         requirement: requirementByPosition.get(assignment.slidePosition),
         minScore: operator || unscored ? 0 : PHOTO_POLICY_MIN_SCORE,
         operatorSupplied: operator,
+        ...(allowPhotoViolence ? { allowViolence: true } : {}),
       }),
       operatorSupplied: operator,
     })
@@ -4406,6 +4440,8 @@ export async function loadHtmlCarouselContext(
               ...(photoDesk.googlePlan ? { per_slide: Object.fromEntries(photoDesk.googlePlan.map((slide) => [String(slide.position), slide.limit])) } : {}),
               ...(photoDesk.googleTrace ? { fates: googleFates(photoDesk.googleTrace) } : {}),
             },
+            ...(photoDesk.social ? { social: { ...photoDesk.social, ...(photoDesk.socialTrace ? { fates: googleFates(photoDesk.socialTrace) } : {}) } } : {}),
+            ...(allowPhotoViolence ? { violence_allowed: true as const } : {}),
             ...(photoDesk.matcherErrors?.length ? { matcher_errors: photoDesk.matcherErrors } : {}),
             picture_briefs: {
               status: pictureBriefs.status,

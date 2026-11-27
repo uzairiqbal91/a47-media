@@ -318,6 +318,18 @@ describe('ENG-763 — a watermarked source photo is refused for every slide', ()
     // The prompt asks for it.
     expect(JSON.stringify(visionMock.mock.calls.at(-1))).toContain('collage')
   })
+
+  it('ENG-2444 phase 2c — the violence flag: read when true, absent when false, null, odd or left out (old replies)', async () => {
+    const violenceOf = async (extra: Record<string, unknown>) => {
+      visionMock.mockResolvedValue(reply(extra))
+      const result = await matchCarouselImages(slides, [{ id: 'gta', imageUrl: 'https://cdn/gta.jpg', sourceUrl: 'https://news/gta' }], [requirement as never])
+      expect(result.status).toBe('matched')
+      return result.analyses[0].violence
+    }
+    expect(await violenceOf({ violence: true })).toBe(true)
+    for (const extra of [{}, { violence: false }, { violence: null }, { violence: 'yes' }]) expect(await violenceOf(extra)).toBeUndefined()
+    expect(JSON.stringify(visionMock.mock.calls.at(-1))).toContain('video game or a film')
+  })
 })
 
 describe('ENG-986 — the matcher reads the place, the contradiction and the people count, and the gate acts on them', () => {
