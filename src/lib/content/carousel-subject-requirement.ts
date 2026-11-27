@@ -1903,29 +1903,63 @@ export function withPictureNotePeople(
 ): CarouselSubjectRequirement[] {
   return requirements.map((requirement) => {
     const names = requestedLikenessNames(notes.get(requirement.position), kinds)
-    if (names.length === 0) return requirement
-    const withNames = (list: readonly string[] | undefined): string[] => {
-      const out = [...(list ?? [])]
-      for (const name of names) {
-        if (!out.some((kept) => carouselEntityKey(kept) === carouselEntityKey(name))) out.push(name)
-      }
-      return out
-    }
-    return {
-      ...requirement,
-      kind: 'named_person',
-      protectedEntities: withNames(requirement.protectedEntities),
-      personEntities: withNames(requirement.personEntities),
-      identityEntities: withNames(requirement.identityEntities),
-      // The editor named them for this story: a photo of them is never "unrelated to the story".
-      storyEntities: withNames(requirement.storyEntities),
-      reasonCodes: Array.from(new Set([
-        ...requirement.reasonCodes.filter((code) => code !== 'generic_imagery_permitted'),
-        'requires_named_person_photo',
-        PICTURE_NOTE_NAMES_PERSON_CODE,
-      ])),
-    }
+    return names.length === 0 ? requirement : asNamedPersonRequirement(requirement, names, PICTURE_NOTE_NAMES_PERSON_CODE)
   })
+}
+
+/**
+ * ENG-2245 / ENG-2444 — the one way a slide becomes a named-person slide for people its words were not read as:
+ * the photo desk searches for them, the face check confirms them, and a photo of them is never "unrelated to the
+ * story". `only` (a picture brief, ENG-2444): these are the slide's ONLY people. The others its words gave leave
+ * every list (a photo of them is now a different person), and its exact-event need is the brief's. PURE.
+ */
+export function asNamedPersonRequirement(
+  requirement: CarouselSubjectRequirement,
+  names: readonly string[],
+  code: string,
+  only?: { requiresExactEvent: boolean },
+): CarouselSubjectRequirement {
+  const sameName = (a: string, b: string) => carouselEntityKey(a) === carouselEntityKey(b)
+  const ownPeople = [...(requirement.personEntities ?? []), ...(requirement.identityEntities ?? []), ...(requirement.wordsPersonNames ?? [])]
+  const dropped = only ? ownPeople.filter((name) => !names.some((kept) => sameName(kept, name))) : []
+  const kept = (list: readonly string[] | undefined): string[] => (list ?? []).filter((name) => !dropped.some((gone) => sameName(gone, name)))
+  const withNames = (list: readonly string[] | undefined, keepDropped = false): string[] => {
+    const out = keepDropped ? [...(list ?? [])] : kept(list)
+    for (const name of names) {
+      if (!out.some((existing) => sameName(existing, name))) out.push(name)
+    }
+    return out
+  }
+  const { wordsPersonNames: ownWords, matchNames: ownMatchNames, ...withoutNameLists } = requirement
+  const wordsPersonNames = kept(ownWords)
+  const matchNames = Object.fromEntries(Object.entries(ownMatchNames ?? {}).filter(([name]) => !dropped.some((gone) => sameName(gone, name))))
+  const replaced = only
+    ? {
+        ...(wordsPersonNames.length > 0 ? { wordsPersonNames } : {}),
+        ...(Object.keys(matchNames).length > 0 ? { matchNames } : {}),
+        requiresExactEvent: only.requiresExactEvent,
+        // A brief that lets the photo come from any occasion asks for no photo of this one (as past background does).
+        eventLabel: only.requiresExactEvent ? requirement.eventLabel : undefined,
+      }
+    : {}
+  const eventCodes = new Set(['generic_imagery_permitted', ...(only ? ['requires_named_entity_photo', 'requires_exact_event_photo'] : [])])
+  return {
+    ...(only ? withoutNameLists : requirement),
+    ...replaced,
+    kind: 'named_person',
+    protectedEntities: withNames(requirement.protectedEntities),
+    personEntities: withNames(requirement.personEntities),
+    identityEntities: withNames(requirement.identityEntities),
+    // Named for this story (by its editor, or by a brief from the story's own names): never "unrelated to the story".
+    // A dropped person stays one of the story's people: a photo of them here is a different-person substitution.
+    storyEntities: withNames(requirement.storyEntities, true),
+    reasonCodes: Array.from(new Set([
+      ...requirement.reasonCodes.filter((reason) => !eventCodes.has(reason)),
+      'requires_named_person_photo',
+      ...(only?.requiresExactEvent ? ['requires_exact_event_photo'] : []),
+      code,
+    ])),
+  }
 }
 
 /** ENG-2245 — the slide's named person came from the editor's picture note, not its words. */

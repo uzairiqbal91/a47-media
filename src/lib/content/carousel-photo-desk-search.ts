@@ -27,6 +27,8 @@ import type { CarouselSubjectRequirement } from '@/lib/content/carousel-subject-
 import { searchWikimediaCommonsPhotos, type CommonsPhotoSearchResult } from '@/lib/content/wikimedia-commons-photos'
 import { searchOpenversePhotos } from '@/lib/content/openverse-photos'
 import { searchPexelsPhotos } from '@/lib/content/pexels-photos'
+import { searchGoogleImages } from '@/lib/content/serper-images'
+import type { PictureBrief } from '@/lib/content/carousel-picture-brief'
 import { interleaveLibraryQueries, photoLibraryQueries, type PhotoLibraryQueriesResult } from '@/lib/content/photo-library-queries'
 
 /**
@@ -59,6 +61,8 @@ export interface PhotoDeskSearchResult {
   commons: CommonsPhotoSearchResult
   /** ENG-982 — the Openverse search (Flickr Creative Commons and free stock libraries). */
   openverse: CommonsPhotoSearchResult
+  /** ENG-2444 — the Google Images search with the uncovered slides' picture-brief queries (skipped without briefs). */
+  google: CommonsPhotoSearchResult
   /** ENG-982 — each uncovered slide's library queries, as the model read its copy. */
   libraryQueries: PhotoLibraryQueriesResult
   candidates: CarouselImageCandidate[]
@@ -135,6 +139,33 @@ export function stockQueriesFor(positions: readonly number[], bySlide: Map<numbe
   }
   notes.forEach(push)
   for (let round = 0; lists.some((list) => list.length > round); round++) for (const list of lists) if (list[round]) push(list[round])
+  return out
+}
+
+/** ENG-2444 — the most Google Images searches one round runs. */
+export const GOOGLE_MAX_QUERIES = 8
+
+/**
+ * ENG-2444 — the Google Images searches for these slides: each slide's first brief query, then each one's second, so
+ * every slide is searched for before any gets a third. A slide briefed `none` is not searched. PURE.
+ */
+/** ENG-2444 review — Google Images' share of the first round, and the deadline it needs left to start. */
+export const GOOGLE_MAX_MS = 20_000
+export const GOOGLE_MIN_LEFT_MS = 180_000
+
+export function briefQueriesFor(positions: readonly number[], briefs: ReadonlyMap<number, PictureBrief>, max = GOOGLE_MAX_QUERIES): string[] {
+  const lists = positions.map((position) => briefs.get(position)).filter((brief): brief is PictureBrief => brief !== undefined && brief.kind !== 'none').map((brief) => brief.queries)
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (let round = 0; out.length < max && lists.some((list) => list.length > round); round++) {
+    for (const list of lists) {
+      const query = list[round]
+      if (!query || seen.has(query.toLowerCase())) continue
+      seen.add(query.toLowerCase())
+      out.push(query)
+      if (out.length >= max) break
+    }
+  }
   return out
 }
 
@@ -257,6 +288,8 @@ export async function runPhotoDeskSearch(params: {
     /** Epoch ms the render must end by. */
     deadlineAt?: number
   }
+  /** ENG-2444 — each slide's picture brief: its Google Images searches run in the first round, beside the others. */
+  briefs?: ReadonlyMap<number, PictureBrief>
 }): Promise<PhotoDeskSearchResult> {
   const fetchOnce = async (candidate: Pick<CarouselImageCandidate, 'id' | 'imageUrl'>): Promise<Buffer | null> => {
     if (params.isOperatorCandidate(candidate as CarouselImageCandidate)) {
@@ -318,6 +351,7 @@ export async function runPhotoDeskSearch(params: {
       visualSearch: { provider: 'openrouter', model: '', status: 'skipped', requestedImages: 0, candidatePages: [] },
       commons: { status: 'skipped', queries: [], photos: [] },
       openverse: { status: 'skipped', queries: [], photos: [] },
+      google: { status: 'skipped', queries: [], photos: [] },
       libraryQueries: { status: 'skipped', bySlide: new Map() },
       candidates: params.verifiedCandidates,
       measured: verifiedMeasured,
@@ -346,7 +380,15 @@ export async function runPhotoDeskSearch(params: {
     ])
     return { libraryQueries, commons, openverse }
   }
-  const [visualSearch, { libraryQueries, commons, openverse }] = await Promise.all([
+  // ENG-2444 — Google Images, searched as a picture editor would: each uncovered slide's own subject, about three photos a slide.
+  // Review: never with too little of the render's deadline left (the painter needs most of it), and within 20 s.
+  const deskDeadline = params.stock?.deadlineAt ?? params.tryHarder?.deadlineAt
+  const googleTime = deskDeadline === undefined || deskDeadline - Date.now() >= GOOGLE_MIN_LEFT_MS
+  const googleQueries = params.briefs && googleTime ? briefQueriesFor(uncovered.map((slide) => slide.position), params.briefs) : []
+  const searchGoogle = (): Promise<CommonsPhotoSearchResult> => (googleQueries.length > 0
+    ? searchGoogleImages({ queries: googleQueries, limit: Math.max(3, Math.min(12, uncovered.length * 3)), maxMs: GOOGLE_MAX_MS }).catch(failedLibrary)
+    : Promise.resolve({ status: 'skipped', queries: [], photos: [] }))
+  const [visualSearch, { libraryQueries, commons, openverse }, google] = await Promise.all([
     discoverFocusedVisualSources({
       articleTitle: params.articleTitle,
       // ENG-921 — the operator's subject is already on the slide the caller hands in ("Photo wanted: …").
@@ -362,6 +404,7 @@ export async function runPhotoDeskSearch(params: {
       sourceOutlets: params.sourceOutlets,
     }),
     searchLibraries(),
+    searchGoogle(),
   ])
 
   const seenImages = new Set(params.verifiedCandidates.map((candidate) => candidate.imageUrl))
@@ -375,6 +418,8 @@ export async function runPhotoDeskSearch(params: {
     return true
   }
   const usable = visualSearch.candidatePages.filter((page) => page.status === 'usable' && page.imageUrl)
+  // ENG-2444 — first: a photo of the slide's own subject is the one a picture editor would have picked.
+  const googleCandidates = google.photos.filter(keep).map((row, index) => ({ ...row, id: `${params.webIdPrefix}google-${index + 1}` }))
   const specific = usable.filter((page) => page.focus !== 'broad').map(webRow).filter(keep)
   const commonsRows = commons.photos.filter(keep)
   const openverseRows = openverse.photos.filter(keep)
@@ -387,8 +432,9 @@ export async function runPhotoDeskSearch(params: {
   )
   // ENG-982 — the news photos and the library photos in turn: on the 2 Oct baseline the web search
   // alone filled the budget, so the library photos (the ones an everyday subject needs) were cut.
+  // ENG-2444 — the Google Images photos lead, every other place: the others keep their order behind them.
   const webCandidates: CarouselImageCandidate[] = [
-    ...alternate(specificCandidates, libraryCandidates),
+    ...alternate(googleCandidates, alternate(specificCandidates, libraryCandidates)),
     ...broad.map((row, index) => ({ ...row, id: `${params.webIdPrefix}broad-${index + 1}` })),
   ]
   const candidates = [...params.verifiedCandidates, ...webCandidates.slice(0, room)]
@@ -419,6 +465,7 @@ export async function runPhotoDeskSearch(params: {
     visualSearch,
     commons,
     openverse,
+    google,
     libraryQueries,
     candidates,
     measured,

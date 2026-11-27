@@ -198,6 +198,7 @@ import {
   type CarouselSubjectRequirement,
 } from '@/lib/content/carousel-subject-requirement'
 import { classifyCarouselEntities, type CarouselEntityClassification } from '@/lib/content/carousel-entity-classifier'
+import { applyPictureBriefs, planCarouselPictureBriefs, type PictureBrief, type PictureBriefResult } from '@/lib/content/carousel-picture-brief'
 import { landmarksNamedIn } from '@/lib/content/carousel-landmarks'
 import {
   inspectCarouselSemanticAssignments,
@@ -450,6 +451,16 @@ export interface PhotoDeskSummary {
   openverse?: { status: string; queries: string[]; photos: number; error?: string }
   /** ENG-982 — each searched slide's library queries (`photoLibraryQueries`). */
   library_queries?: { status: string; by_slide: Record<string, string[]>; error?: string }
+  /** ENG-2444 — the Google Images search with the briefs' queries (absent on decks rendered before it). */
+  google?: { status: string; queries: string[]; photos: number; error?: string }
+  /** ENG-2444 — each slide's picture brief, as the desk used it (absent on decks rendered before it). */
+  picture_briefs?: {
+    status: string
+    error?: string
+    /** Slides the operator asked about: their brief was not used. */
+    set_aside?: number[]
+    slides: Array<Pick<PictureBrief, 'position' | 'kind' | 'subject' | 'people' | 'occasion' | 'occasionRequired' | 'queries'>>
+  }
   pairs_checked: number
   pairs_passed: number
   duplicate_groups: number
@@ -2949,6 +2960,19 @@ export async function loadHtmlCarouselContext(
         articleSummary: subjectInput.articleSummary,
         deadlineAt: options.deadlineAt,
       })
+  // ENG-2444 — each slide's picture brief (who or what its photo shows, and its Google Images searches), asked beside
+  // the classifier and awaited with it. Only for a render with the photo desk; never on an export replay, an illustrations-only deck or one the operator kept
+  // off outside material; skipped near the deadline, as the classifier is. Skipped or failed, the desk runs as before.
+  const pictureBriefsPromise: Promise<PictureBriefResult> = options.photoDesk !== true || options.assetResolution === 'stored_only' || illustrationsOnly || outsidePhotosOff
+    ? Promise.resolve({ status: 'skipped', briefs: [] })
+    : planCarouselPictureBriefs({
+        articleTitle,
+        slides: slideDrafts
+          .filter((slide) => slide.styleArchetypeRole !== 'close_cta')
+          .map((slide) => ({ position: slide.position, headline: slide.headline, ...(slide.body ? { body: slide.body } : {}) })),
+        sources: verifiedSources.map((source) => ({ title: source.title ?? null, url: source.url })),
+        deadlineAt: options.deadlineAt,
+      })
   // ENG-808 — the photo search starts here: source photos, the matcher, the web search, the fetches.
   const photoSearchStartedAt = Date.now()
   const resolvedSourceImages = await earlySourceImages
@@ -2965,16 +2989,22 @@ export async function loadHtmlCarouselContext(
     ),
   ].slice(0, storedSlides.length)
 
-  const subjectEntityClassification = await entityClassification
+  const [subjectEntityClassification, pictureBriefs] = await Promise.all([entityClassification, pictureBriefsPromise])
   const derivedRequirements = deriveCarouselSubjectRequirements({
     ...subjectInput,
     ...(subjectEntityClassification.status === 'classified' ? { entityKinds: subjectEntityClassification.kinds } : {}),
   })
   // ENG-2245 — a picture note asking to show a real person makes them the slide's named person: the photo desk
   // looks for a real photo of them first (never on an export replay, which re-derives nothing).
-  const subjectRequirements = options.assetResolution === 'stored_only' || subjectEntityClassification.status !== 'classified'
+  const noteRequirements = options.assetResolution === 'stored_only' || subjectEntityClassification.status !== 'classified'
     ? derivedRequirements
     : withPictureNotePeople(derivedRequirements, slideSubjects, subjectEntityClassification.kinds)
+  // ENG-2444 — the briefs of the slides the operator did not ask about (a note, their own photo, a kept photo own those):
+  // a person brief names who the slide's photo shows, and every brief leads the desk's Google Images search.
+  const deskBriefs = new Map<number, PictureBrief>(pictureBriefs.briefs
+    .filter((brief) => !photoRequests.has(brief.position))
+    .map((brief) => [brief.position, brief]))
+  const subjectRequirements = applyPictureBriefs(noteRequirements, deskBriefs, { notedPositions: new Set(photoRequests.keys()) })
   const requirementByPosition = new Map(
     subjectRequirements.map((requirement) => [requirement.position, requirement]),
   )
@@ -3206,10 +3236,19 @@ export async function loadHtmlCarouselContext(
     const request = photoRequests.get(position)
     return request?.kind === 'search_again' ? request.subject : undefined
   }
+  // ENG-2444 — the slide's picture brief, as soft context only: never the strict `photoWanted`, which is the operator's.
+  const briefSubjectFor = (position: number) => {
+    const brief = deskBriefs.get(position)
+    return brief && brief.kind !== 'none' && brief.subject ? brief.subject : undefined
+  }
   const matchSlides: CarouselImageMatchSlide[] = pictureSlideDrafts.map((slide) => ({
     position: slide.position,
     headline: slide.headline,
-    body: subjectFor(slide.position) ? `${slide.body ?? ''}\nPhoto wanted: ${subjectFor(slide.position)}`.trim() : slide.body,
+    body: subjectFor(slide.position)
+      ? `${slide.body ?? ''}\nPhoto wanted: ${subjectFor(slide.position)}`.trim()
+      : briefSubjectFor(slide.position)
+        ? `${slide.body ?? ''}\nPicture brief: ${briefSubjectFor(slide.position)}`.trim()
+        : slide.body,
     // ENG-2061 — and a frame that does not show it never covers the slide, however well it fits the words.
     ...(subjectFor(slide.position) ? { photoWanted: subjectFor(slide.position) } : {}),
   }))
@@ -3380,6 +3419,8 @@ export async function loadHtmlCarouselContext(
         isOperatorCandidate: isOperatorPhotoCandidate,
         ...(searchAgain ? { again: searchAgain } : {}),
         ...(outsidePhotosOff ? { outsideSearch: false as const } : {}),
+        // ENG-2444 — the uncovered slides' brief searches run on Google Images in the first round.
+        ...(deskBriefs.size > 0 ? { briefs: deskBriefs } : {}),
         // The web and Commons are searched only for the picture slides the operator's and the cited
         // sources' photos leave uncovered — none at all when they cover every one (review, 1 Oct).
         // ENG-2061 (production 6982aaae) — a slide with a picture note is always searched for it: the
@@ -4252,6 +4293,29 @@ export async function loadHtmlCarouselContext(
               queries: photoDesk.openverse.queries,
               photos: photoDesk.openverse.photos.length,
               ...(photoDesk.openverse.error ? { error: photoDesk.openverse.error } : {}),
+            },
+            google: {
+              status: photoDesk.google.status,
+              queries: photoDesk.google.queries,
+              photos: photoDesk.google.photos.length,
+              ...(photoDesk.google.error ? { error: photoDesk.google.error } : {}),
+            },
+            picture_briefs: {
+              status: pictureBriefs.status,
+              ...(pictureBriefs.error ? { error: pictureBriefs.error } : {}),
+              // Review: the briefs the desk used; a slide the operator asked about keeps its own ask.
+              ...(pictureBriefs.briefs.some((brief) => !deskBriefs.has(brief.position))
+                ? { set_aside: pictureBriefs.briefs.filter((brief) => !deskBriefs.has(brief.position)).map((brief) => brief.position) }
+                : {}),
+              slides: [...deskBriefs.values()].map((brief) => ({
+                position: brief.position,
+                kind: brief.kind,
+                subject: brief.subject,
+                people: brief.people,
+                occasion: brief.occasion,
+                occasionRequired: brief.occasionRequired,
+                queries: brief.queries,
+              })),
             },
             library_queries: {
               status: photoDesk.libraryQueries.status,
