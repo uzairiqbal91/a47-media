@@ -37,7 +37,7 @@ import { callOpenRouterWithFinishReason, HAIKU_MODEL } from '@/lib/ai/openrouter
 import { splitSourcesTail } from '@/lib/social/fit-caption'
 import { hasUntrustedSourcesMarker } from '@/lib/content/sources'
 import { CAROUSEL_BODY_CAP, CAROUSEL_CAPTION_CAP, CAROUSEL_HEADLINE_CAP } from '@/lib/content/slop/seam-fields'
-import { carouselWordCount, isCompleteCarouselProse } from '@/lib/content/carousel-copy-fit'
+import { carouselWordCount, duplicatesAnEarlierHeadline, isCompleteCarouselProse } from '@/lib/content/carousel-copy-fit'
 import { isExactCopyDeck } from '@/lib/content/carousel-copy-meaning'
 import { isMissingLessonColumnError, learningCompletion, lessonRemainder, loadWorkspaceLessons, readModelJsonObject, readRunLessonRefs } from './lessons'
 import type { LessonBan, LessonBanPattern, WorkspaceLesson } from './types'
@@ -391,6 +391,7 @@ const REWRITE_SYSTEM = `You make the smallest edit to a social media post so tha
 - Change only what the broken lessons require. Keep every fact, number and name.
 - Add no hashtags, no emojis and no Sources list.
 - A slide field may get shorter, never longer.
+- Each slide keeps its own point: never give a slide the same headline as another slide.
 
 Return ONLY JSON: {"caption": "<the full new caption, only if you changed it>", "slides": [{"n": 1, "headline": "<full new headline>", "body": "<full new body>"}]}. Include only what you changed; {} when you changed nothing.`
 
@@ -407,6 +408,7 @@ const TARGETED_REWRITE_SYSTEM = `A social media post still breaks the client's p
 - A slide field may grow, but never past the word limit shown beside it. A field shown without a limit may only get shorter.
 - If a lesson cannot be followed with the post's own content, leave that text unchanged; a person will fix it. When nothing can be fixed that way, return {}.
 - Keep every fact, number and name. Add no hashtags, no emojis and no Sources list.
+- Each slide keeps its own point: never give a slide the same headline as another slide.
 
 Return ONLY JSON: {"caption": "<the full new caption, only if you changed it>", "slides": [{"n": 1, "headline": "<full new headline>", "body": "<full new body>"}]}. Include only what you changed; {} when you changed nothing.`
 
@@ -583,6 +585,9 @@ export function applyLessonRewrite(
           if (!grows) continue
         }
         if (editForbidden(slide, field) || !rewriteKeepsContract(slide, field, proposed)) continue
+        // ENG-2449 (production 4a04bbfc, 25 Nov) — the rewrite runs after the copy fit's duplicate check: it turned
+        // slide 2's "Who ordered it" into slide 3's "Who gets the payment". A headline another slide has is refused.
+        if (field === 'headline' && duplicatesAnEarlierHeadline(proposed, slides.flatMap((other, at) => (at === index ? [] : [str((other.content as SlideContent | undefined)?.headline)])).filter(Boolean))) continue
         content[field] = proposed
         const source = sourceContentOf(slide)
         if (source && typeof source[field] === 'string') source[field] = proposed

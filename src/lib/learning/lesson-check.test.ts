@@ -1239,3 +1239,23 @@ describe('ENG-1821 — the lessons a feed card names', () => {
     expect(brokenLessonsForCard(record({ violations: [repeat, visual] }), null)).toEqual([repeat.lesson])
   })
 })
+
+// ENG-2449 (production 4a04bbfc, 25 Nov) — the lesson rewrite turned slide 2's "Who ordered it" into slide 3's
+// "Who gets the payment": two slides in a row with one headline.
+describe('ENG-2449 — the rewrite never gives a slide another slide\'s headline', () => {
+  it('refuses a headline another slide has; keeps a different one', () => {
+    const copy = {
+      caption: 'Sharjah orders Dh20,000 payments.',
+      slides: [
+        { position: 1, content: { headline: 'Dh20,000 payment ordered for Sharjah beneficiaries', body: 'Here is who ordered it.' } },
+        { position: 2, content: { headline: 'Who ordered the payment', body: 'The Ruler directed the payment.' } },
+        { position: 3, content: { headline: 'Who gets the payment', body: 'Each registered beneficiary.' } },
+      ],
+    }
+    const out = applyLessonRewrite(copy, { slides: [{ n: 2, headline: 'Who gets the payment' }] }, { allowSlides: true })
+    expect((out.copy.slides as Array<{ content: Record<string, string> }>)[1].content.headline).toBe('Who ordered the payment')
+    expect(out.slides).toEqual([])
+    const kept = applyLessonRewrite(copy, { slides: [{ n: 2, headline: 'Ruler orders it' }] }, { allowSlides: true })
+    expect((kept.copy.slides as Array<{ content: Record<string, string> }>)[1].content.headline).toBe('Ruler orders it')
+  })
+})
