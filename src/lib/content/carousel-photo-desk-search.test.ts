@@ -654,3 +654,81 @@ describe('ENG-2444 phase 2c — social posts for a bare person slide', () => {
     }
   })
 })
+
+describe('ENG-2445 phase 3 — the fix round', () => {
+  const brief = (position: number, kind: PictureBrief['kind'], queries: string[]): PictureBrief => ({ position, kind, subject: `subject ${position}`, people: kind === 'person' ? ['Mattar Al Tayer'] : [], because: '', occasion: null, occasionRequired: false, queries })
+  const briefs = new Map([[2, brief(2, 'person', ['Mattar Al Tayer portrait'])]])
+  const row = (name: string) => ({ imageUrl: `https://img.example/${name}.jpg`, sourceUrl: `https://news.example/${name}`, outlet: 'News Example', pageText: 'Mattar Al Tayer' })
+  let small: Buffer
+  let mended: Buffer
+  beforeEach(async () => {
+    small = await sharp({ create: { width: 500, height: 500, channels: 3, background: '#335577' } }).jpeg().toBuffer()
+    mended = await sharp({ create: { width: 2048, height: 2048, channels: 3, background: '#335577' } }).jpeg().toBuffer()
+    mocks.google.mockResolvedValue({ status: 'completed', queries: ['Mattar Al Tayer portrait'], photos: [], byQuery: [[row('big'), row('small')]] })
+    mocks.fetchPhoto.mockImplementation(async (url: string) => (url.includes('small') ? { failure: 'too_small', retryable: false, small } : photo))
+  })
+  const fixed = { status: 'fixed' as const, ms: 9, check: { same_photo: true, faces: 'unchanged' as const, scene_changed: false } }
+  const fixParams = (overrides: Partial<NonNullable<Parameters<typeof runPhotoDeskSearch>[0]['fix']>> = {}) => ({
+    coveredAfter: () => new Set([1, 3]),
+    fixable: vi.fn((_pool: unknown, bare: number[]) => bare.map((slide) => ({ slide, candidateId: 'visual-search-image-google-2-2', recipe: 'upscale' as const, score: 0.9 }))),
+    store: vi.fn(async (_bytes: Buffer, id: string) => `https://storage.example/${id}.jpg`),
+    mend: vi.fn(async () => ({ ...fixed, bytes: mended, width: 2048, height: 2048 })),
+    deadlineAt: Date.now() + 600_000,
+    ...overrides,
+  })
+
+  it('reads the bare slide\'s too-small Google photo, mends the pick, stores it and pools the mended copy for the matcher', async () => {
+    const fix = fixParams()
+    const got = await runPhotoDeskSearch({ ...runParams(), briefs, fix })
+    // The small photo never reached the first pool; the fix round had it read and measured.
+    const smallRead = mocks.extend.mock.calls.find((call) => call[0].newCandidates.some((candidate: CarouselImageCandidate) => candidate.id === 'visual-search-image-google-2-2'))
+    expect(smallRead).toBeDefined()
+    expect(got.measured.get('visual-search-image-google-2-2')?.measurement).toMatchObject({ width: 500, height: 500 })
+    expect(fix.fixable).toHaveBeenCalledWith(expect.objectContaining({ candidates: expect.any(Array) }), [2])
+    expect(fix.mend).toHaveBeenCalledWith(small, 'upscale', expect.any(Number), undefined)
+    expect(fix.store).toHaveBeenCalledWith(mended, 'visual-search-image-google-2-2-fixed')
+    const copy = got.candidates.find((candidate) => candidate.id === 'visual-search-image-google-2-2-fixed')
+    expect(copy).toMatchObject({
+      imageUrl: 'https://storage.example/visual-search-image-google-2-2-fixed.jpg',
+      sourceUrl: 'https://news.example/small',
+      outlet: 'News Example',
+      photoFix: { recipe: 'upscale', from: 'visual-search-image-google-2-2', originalImageUrl: 'https://img.example/small.jpg' },
+    })
+    expect(mocks.extend).toHaveBeenLastCalledWith(expect.objectContaining({ newCandidates: [copy] }))
+    expect(got.measured.get('visual-search-image-google-2-2-fixed')?.measurement).toMatchObject({ width: 2048, height: 2048 })
+    expect(got.fix).toMatchObject({
+      status: 'searched',
+      slides: [2],
+      small: ['visual-search-image-google-2-2'],
+      added: 1,
+      fixes: [{ from: 'visual-search-image-google-2-2', slide: 2, recipe: 'upscale', outcome: 'mended', id: 'visual-search-image-google-2-2-fixed', faces: 'unchanged' }],
+    })
+  })
+
+  it('a changed face or a failed store adds nothing; nothing fixable is recorded as such', async () => {
+    const refused = fixParams({ mend: vi.fn(async () => ({ status: 'refused' as const, reason: 'edit_changed_photo' as const, ms: 5, check: { same_photo: true, faces: 'changed' as const, scene_changed: false } })) })
+    const changed = await runPhotoDeskSearch({ ...runParams(), briefs, fix: refused })
+    expect(refused.store).not.toHaveBeenCalled()
+    expect(changed.candidates.some((candidate) => candidate.photoFix)).toBe(false)
+    expect(changed.fix).toMatchObject({ status: 'searched', added: 0, fixes: [{ outcome: 'refused:edit_changed_photo', faces: 'changed' }] })
+
+    const unstored = await runPhotoDeskSearch({ ...runParams(), briefs, fix: fixParams({ store: vi.fn(async () => null) }) })
+    expect(unstored.fix).toMatchObject({ added: 0, fixes: [{ outcome: 'store_failed' }] })
+
+    const none = await runPhotoDeskSearch({ ...runParams(), briefs, fix: fixParams({ fixable: vi.fn(() => []) }) })
+    expect(none.fix).toMatchObject({ status: 'searched', reason: 'nothing_fixable', added: 0 })
+  })
+
+  it('bounded: not when every slide has a photo, not near the deadline, not on an operator\'s search-again, not without the caller', async () => {
+    const covered = fixParams({ coveredAfter: () => new Set([1, 2, 3]) })
+    expect((await runPhotoDeskSearch({ ...runParams(), briefs, fix: covered })).fix).toBeUndefined()
+    expect(covered.mend).not.toHaveBeenCalled()
+    // Enough for Google (180 s), not for the fix round (140 s + the painter's 180 s).
+    const late = fixParams({ deadlineAt: Date.now() + 300_000 })
+    expect((await runPhotoDeskSearch({ ...runParams(), briefs, fix: late })).fix).toMatchObject({ status: 'skipped', reason: 'no_time_left', slides: [2] })
+    expect(late.mend).not.toHaveBeenCalled()
+    const again = fixParams()
+    expect((await runPhotoDeskSearch({ ...runParams(), briefs, fix: again, again: { excludePages: [], triedQueries: [] } })).fix).toBeUndefined()
+    expect((await runPhotoDeskSearch({ ...runParams(), briefs })).fix).toBeUndefined()
+  })
+})

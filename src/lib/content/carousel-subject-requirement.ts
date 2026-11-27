@@ -88,6 +88,11 @@ export interface CarouselSubjectGateResult {
   kind: CarouselSubjectKind
   passed: boolean
   reasonCodes: string[]
+  /**
+   * ENG-2445 — a photo refused only for a mark that may be removed (an outlet's, never a stock agency's): the subject
+   * gate's verdict on it as if the mark were gone. Read by the fix round, which cleans it and has it read again.
+   */
+  ifCleaned?: { passed: boolean; reasonCodes: string[] }
 }
 
 /**

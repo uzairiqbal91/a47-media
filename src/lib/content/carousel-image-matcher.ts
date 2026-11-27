@@ -94,6 +94,11 @@ export interface CarouselImageCandidate extends ResolvedSourceImage {
   id: string
   /** ENG-1907 — a still from the operator's video: the speaker of the exact quote it was cut at. */
   quotedSpeaker?: string
+  /**
+   * ENG-2445 — a photo mended by the fix round (its outlet's mark removed, or enlarged to 2K), stored at `imageUrl`:
+   * the recipe, the original's id and its own address. Its page, outlet and credit stay the original's.
+   */
+  photoFix?: { recipe: 'clean' | 'upscale'; from: string; originalImageUrl: string }
 }
 
 export interface CarouselImageAnalysis {
@@ -466,6 +471,14 @@ function isWatermarked(
   if (hostStem.length >= 4 && compact(printed).includes(hostStem)) return true
   if (outlet.length >= 4 && compact(printed).includes(compact(outlet))) return true
   return /\b(?:getty|reuters|afp|ap photo|epa|shutterstock|alamy|bernama|scmp)\b/i.test(printed)
+}
+
+/** ENG-2445 — a stock agency's or wire service's mark: never removed (the photo is licensed, not ours to clean). */
+const AGENCY_MARK = /\b(?:getty|reuters|afp|ap photo|associated press|epa|shutterstock|alamy|istock|adobe ?stock|dreamstime|123rf|depositphotos|bernama|scmp)\b/i
+
+/** ENG-2445 — true when a photo's printed mark may be removed: anything but a stock agency's or wire service's. PURE. */
+export function watermarkCleanable(embeddedText: string | undefined): boolean {
+  return !AGENCY_MARK.test(embeddedText ?? '')
 }
 
 function clamp01(value: number): number {
@@ -1031,49 +1044,55 @@ function gateAndAssign(
       continue
     }
     const analysis = analysisByCandidate.get(score.candidateId)
+    const candidate = candidateById.get(score.candidateId)
+    const subjectGate = () => {
+      const quotedSpeaker = candidate?.quotedSpeaker
+      const still = candidate && isSourceVideoStillCandidate(candidate) ? candidate : undefined
+      return evaluateCarouselSubjectGate({
+        requirement,
+        candidateId: score.candidateId,
+        ...(quotedSpeaker ? { quotedSpeaker } : {}),
+        analysis: analysis
+          ? {
+              entities: analysis.entities,
+              subjects: analysis.subjects,
+              depictsIdentifiablePeople: analysis.depictsIdentifiablePeople,
+              prominentPeople: analysis.prominentPeople,
+            }
+          : undefined,
+        score: {
+          entityMatch: score.entityMatch,
+          sameEvent: score.sameEvent,
+          placeMismatch: score.placeMismatch,
+          contradictsSlide: score.contradictsSlide,
+          namedPortrait: score.namedPortrait,
+          otherOccasion: score.otherOccasion,
+        },
+        // ENG-1893 — a still from the deck's own video, with its video page's words.
+        ...(still ? { sourceVideoStill: { pageText: still.pageText } } : {}),
+        ...(score.namedPortrait && candidate ? { portraitSource: portraitSourceOf(candidate, slideText.get(score.slidePosition) ?? '', takesPagePortrait(requirement)) } : {}),
+        ...(occasionSlides.has(score.slidePosition) ? { occasionSlide: true, ...withOccasionSource(candidate ? occasionSourceOf(candidate, deckText, deckPlaces) : undefined) } : {}),
+      })
+    }
     // ENG-763 — a watermarked photo fails for every slide, before the subject gate and outside
     // every relaxation: no policy admits a publisher's mark onto a client's slide. ENG-891 — nor
-    // an unsafe frame.
+    // an unsafe frame. ENG-2445 — an outlet's mark (never an agency's) is noted with the subject gate's verdict without
+    // it, for the fix round: the photo is placed only once cleaned and read again.
     if (analysis?.watermarked || analysis?.unsafe) {
+      const cleaned = analysis.watermarked && !analysis.unsafe && watermarkCleanable(analysis.embeddedText) ? subjectGate() : undefined
       const gate = {
         slidePosition: score.slidePosition,
         candidateId: score.candidateId,
         kind: requirement.kind,
         passed: false,
         reasonCodes: [analysis.watermarked ? SOURCE_PHOTO_WATERMARKED : SOURCE_PHOTO_UNSAFE],
+        ...(cleaned ? { ifCleaned: { passed: cleaned.passed, reasonCodes: cleaned.reasonCodes } } : {}),
       }
       gateResults.push(gate)
       score.reasonCodes.push(...gate.reasonCodes)
       continue
     }
-    const candidate = candidateById.get(score.candidateId)
-    const quotedSpeaker = candidate?.quotedSpeaker
-    const still = candidate && isSourceVideoStillCandidate(candidate) ? candidate : undefined
-    const gate = evaluateCarouselSubjectGate({
-      requirement,
-      candidateId: score.candidateId,
-      ...(quotedSpeaker ? { quotedSpeaker } : {}),
-      analysis: analysis
-        ? {
-            entities: analysis.entities,
-            subjects: analysis.subjects,
-            depictsIdentifiablePeople: analysis.depictsIdentifiablePeople,
-            prominentPeople: analysis.prominentPeople,
-          }
-        : undefined,
-      score: {
-        entityMatch: score.entityMatch,
-        sameEvent: score.sameEvent,
-        placeMismatch: score.placeMismatch,
-        contradictsSlide: score.contradictsSlide,
-        namedPortrait: score.namedPortrait,
-        otherOccasion: score.otherOccasion,
-      },
-      // ENG-1893 — a still from the deck's own video, with its video page's words.
-      ...(still ? { sourceVideoStill: { pageText: still.pageText } } : {}),
-      ...(score.namedPortrait && candidate ? { portraitSource: portraitSourceOf(candidate, slideText.get(score.slidePosition) ?? '', takesPagePortrait(requirement)) } : {}),
-      ...(occasionSlides.has(score.slidePosition) ? { occasionSlide: true, ...withOccasionSource(candidate ? occasionSourceOf(candidate, deckText, deckPlaces) : undefined) } : {}),
-    })
+    const gate = subjectGate()
     gateResults.push(gate)
     if (gate.passed) {
       // ENG-1893 — the gate's codes the slide and the desk read on: a still placed on an unconfirmed face
