@@ -11,7 +11,8 @@
 import { createHash } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import sharp from 'sharp'
-import { imageCreditsPerImage, STORAGE_BUCKET } from '@/lib/ai/ai-image-models'
+import { imageCreditsPerImage, MAX_PROMPT_LENGTH, STORAGE_BUCKET } from '@/lib/ai/ai-image-models'
+import { shortenPrompt } from '@/lib/ai/condense-prompt'
 import { AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
 import { AD_VIDEO_MODEL, type AdPlan } from '@/lib/ads/plan-ad'
 import {
@@ -120,16 +121,36 @@ export function stillShotsFromPlan(plan: AdPlan): StillShot[] | null {
   }))
 }
 
+const STILL_PRODUCT_RULE = 'The product is exactly the one in the reference photo: the same shape and colours, and any label or logo the right way round, never mirrored.'
+const STILL_NO_TEXT_RULE = 'No captions, subtitles or added text in the picture.'
+
 function stillPrompt(header: string, row: string, shot: number, total: number, note?: string): string {
   return [
     `One photographic still, vertical 9:16: the frame of shot ${shot} of ${total} of a short video.`,
     header,
     `This frame: ${row}`,
-    'The product is exactly the one in the reference photo: the same shape and colours, and any label or logo the right way round, never mirrored.',
-    'No captions, subtitles or added text in the picture.',
+    STILL_PRODUCT_RULE,
+    STILL_NO_TEXT_RULE,
     note ? `Change from the last try: ${note}` : '',
   ].filter(Boolean).join(' ').slice(0, 4000)
 }
+
+/**
+ * ENG-2435 (production, 27 Nov: shot 6 got no still, "Prompt must be 1000 characters or fewer") — a still's prompt as
+ * sent: within the image route's limit. One over it is rewritten shorter by the small-job model (Andre: never a plain
+ * cut); the product and no-text rules go on whole after it. Null when it could not be shortened. The plan keeps the
+ * prompt as written, so a redo's note is added to the whole one.
+ */
+export async function fitStillPrompt(prompt: string, shorten: typeof shortenPrompt = shortenPrompt): Promise<string | null> {
+  if (prompt.length <= MAX_PROMPT_LENGTH) return prompt
+  const rules = `${STILL_PRODUCT_RULE} ${STILL_NO_TEXT_RULE}`
+  const rest = prompt.replace(STILL_PRODUCT_RULE, '').replace(STILL_NO_TEXT_RULE, '').replace(/\s+/g, ' ').trim()
+  const short = await shorten(rest, MAX_PROMPT_LENGTH - rules.length - 1)
+  return short ? `${short} ${rules}` : null
+}
+
+/** ENG-2435 — what a still whose prompt could not be shortened says: nothing was started, so nothing was charged. */
+export const STILL_PROMPT_TOO_LONG = 'Its description was too long for the still maker and could not be shortened, so nothing was made or charged. Redo it with review_stills.'
 
 function withNote(still: StillShot, note: string | undefined): StillShot {
   if (!note) return still
@@ -185,7 +206,7 @@ export async function makeStills(
   photoId: string,
   shots: readonly StillShot[],
   keyFor: (shot: number) => string,
-  deps: { start?: StartImage; now?: () => number; startedAt?: number; notes?: ReadonlyMap<number, string> } = {},
+  deps: { start?: StartImage; now?: () => number; startedAt?: number; notes?: ReadonlyMap<number, string>; fit?: typeof fitStillPrompt } = {},
 ): Promise<{ stills: PlanStill[]; problems: string[]; busy: boolean }> {
   const start = deps.start ?? startImage
   const now = deps.now ?? Date.now
@@ -205,8 +226,10 @@ export async function makeStills(
     }
     const replies = await Promise.all(wave.map(async (shot) => {
       try {
+        const prompt = await (deps.fit ?? fitStillPrompt)(shot.prompt)
+        if (!prompt) return { text: STILL_PROMPT_TOO_LONG } satisfies MediaLinkResult
         return await start(publisherId, {
-          prompt: shot.prompt,
+          prompt,
           model: STILL_MODEL,
           shape: STILL_SHAPE,
           quality: STILL_QUALITY,
@@ -408,7 +431,7 @@ export type ReviewStillsInput = {
   confirmedUsageCents?: number
 }
 
-type ImageRow = { id: string; status: string | null; deleted_at: string | null; storage_path: string | null }
+export type ImageRow = { id: string; status: string | null; deleted_at: string | null; storage_path: string | null }
 
 export type ReviewStillsDeps = {
   load?: typeof loadAdPlan
@@ -445,6 +468,26 @@ async function storedSize(service: SupabaseClient, publisherId: string, row: Ima
     return meta.width && meta.height ? { width: meta.width, height: meta.height } : null
   } catch {
     return null
+  }
+}
+
+/**
+ * ENG-2435 — the stills with each one's status read from its image row: made, still being made, or failed (deleted or
+ * gone too). A still with no image keeps its own status. PURE.
+ */
+export function withLiveStatus(stills: PlanStills, rows: readonly ImageRow[]): PlanStills {
+  const byId = new Map(rows.map((row) => [row.id.toLowerCase(), row]))
+  return {
+    ...stills,
+    items: stills.items.map((still) => {
+      if (!still.imageId) return still
+      const row = byId.get(still.imageId.toLowerCase())
+      const status: PlanStill['status'] = !row || row.deleted_at ? 'failed'
+        : row.status === 'completed' ? 'made'
+          : row.status === 'processing' || row.status === 'pending' ? 'processing'
+            : 'failed'
+      return { ...still, status }
+    }),
   }
 }
 
@@ -518,7 +561,11 @@ export async function reviewStills(
     const lead = stills.status === 'approved'
       ? 'Approved. Pass the plan\'s prompt and startVideo, the planId and these references to estimate_video_cost, then to start_video.'
       : stills.status === 'stopped' ? STILLS_STOPPED : STILLS_SHOW_LINE
-    return reply(stills.status === 'approved' ? `${lead}\nreferences: ${JSON.stringify(stillFrames(stills))}` : lead, stills)
+    // ENG-2435 — each still as it is now, as approve reads it: the plan keeps the status it had when it was started.
+    const ids = stills.items.flatMap((still) => (still.imageId ? [still.imageId] : []))
+    const rows = ids.length ? await (deps.readImages ?? ((wanted: string[]) => readImageRows(service, publisherId, wanted)))(ids).catch(() => null) : []
+    const shown = rows ? withLiveStatus(stills, rows) : stills
+    return reply(stills.status === 'approved' ? `${lead}\nreferences: ${JSON.stringify(stillFrames(stills))}` : lead, shown)
   }
   if (stills.status === 'stopped') return reply(STILLS_STOPPED, stills, input.action !== 'stop')
   if (stills.status === 'approved') {

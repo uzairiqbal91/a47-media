@@ -13,3 +13,31 @@ export async function condensePromptIfNeeded(text: string, maxChars = 1500): Pro
   )
   return condensed.trim()
 }
+
+/**
+ * ENG-2435 (Andre, 27 Nov: "AI rewrites it shorter") — an image or video prompt over a model's limit, rewritten by the
+ * small-job model to fit under `maxChars` with its key details kept, never cut. Two tries, the second asked tighter;
+ * null when neither fits or the call fails, so the caller can say so instead of sending a cut prompt.
+ */
+export async function shortenPrompt(
+  text: string,
+  maxChars: number,
+  deps: { call?: typeof callOpenRouter } = {},
+): Promise<string | null> {
+  const trimmed = text.trim()
+  if (trimmed.length <= maxChars) return trimmed
+  const call = deps.call ?? callOpenRouter
+  for (const target of [Math.floor(maxChars * 0.85), Math.floor(maxChars * 0.65)]) {
+    try {
+      const shortened = (await call(
+        `You are a prompt editor. Rewrite the following image or video generation prompt in under ${target} characters. Keep every concrete detail that changes the picture: the subject, the product, the setting, the action, the camera, the light, and any "change from the last try". Drop repetition and filler. Return ONLY the rewritten prompt, nothing else.`,
+        trimmed,
+        { temperature: 0.2, maxTokens: 600, timeout: 15_000, tag: 'utility.shorten-prompt', model: PROMPT_ENHANCER_MODEL },
+      )).trim()
+      if (shortened && shortened.length <= maxChars) return shortened
+    } catch (error) {
+      console.warn('[condense-prompt] prompt not shortened', error instanceof Error ? error.message : String(error))
+    }
+  }
+  return null
+}
