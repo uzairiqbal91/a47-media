@@ -500,18 +500,16 @@ export const PERSON_REFUSED_ON_ANOTHER_SLIDE = 'person_refused_on_another_slide'
 export const PERSON_ON_NON_PERSON_SLIDE = 'person_on_non_person_slide'
 
 /**
- * The refusals that are about WHO a photo shows: the desk's right-person check, and the subject gate's identity
- * refusals (a different person, an unverified one, a face it could not read or was unsure of). Not the gate's
- * `unnamed_person_in_frame` (the named person is there, with a stranger), `photo_from_another_occasion` (when, not
+ * The refusals that say a photo shows the WRONG person: the desk's right-person check, and the subject gate's finding
+ * of a different person. Not an unverified face, a low-confidence or unreadable one (review: a stadium crowd refused on
+ * a Dhoni slide stays fine for a "fans celebrate" scene; a portrait on a slide about no one is caught by
+ * {@link PERSON_ON_NON_PERSON_SLIDE} instead), nor `unnamed_person_in_frame`, `photo_from_another_occasion` (when, not
  * who) or `exact_event_not_confirmed`.
  */
 export const WHO_REFUSAL_CODES: ReadonlySet<string> = new Set([
   'page_text_does_not_name_person',
   'matcher_does_not_confirm_person',
   'depicts_different_person_than_named',
-  'depicts_unverified_person',
-  'identity_confidence_below_threshold',
-  'identity_evidence_unavailable',
 ])
 /** The right-person verdicts that confirm the photo is the slide's named person. */
 const CONFIRMS_NAMED_PERSON: ReadonlySet<string> = new Set([

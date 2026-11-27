@@ -574,7 +574,7 @@ describe('ENG-891 — the desk\'s checks and assignment', () => {
       requirements: [generic(3)],
       minScore: 0.5,
       screened: [
-        { slidePosition: 3, candidateId: 'person', why: ['depicts_unverified_person'] },
+        { slidePosition: 3, candidateId: 'person', why: ['depicts_different_person_than_named'] },
         { slidePosition: 3, candidateId: 'weak', why: ['match_score_below_bar:0.31'] },
         { slidePosition: 4, candidateId: 'weak', why: ['match_score_below_bar:0.2'] },
       ],
@@ -585,7 +585,7 @@ describe('ENG-891 — the desk\'s checks and assignment', () => {
       rejected: [],
       screened_out: 2,
       screened: [
-        { candidate_id: 'person', source_url: 'https://news.example/person', why: ['depicts_unverified_person'] },
+        { candidate_id: 'person', source_url: 'https://news.example/person', why: ['depicts_different_person_than_named'] },
         { candidate_id: 'weak', source_url: 'https://news.example/weak', why: ['match_score_below_bar:0.31'] },
       ],
     })
@@ -1367,7 +1367,7 @@ describe('ENG-2444 phase 2b — one person check for the whole carousel, people 
   })
 
   it('a frame with no one in it, the operator\'s photo and the deck\'s own video stills are never barred', () => {
-    const screened = ['empty', 'mine', 'video-still-1'].map((candidateId) => ({ slidePosition: 1, candidateId, why: ['identity_evidence_unavailable'] }))
+    const screened = ['empty', 'mine', 'video-still-1'].map((candidateId) => ({ slidePosition: 1, candidateId, why: ['depicts_different_person_than_named'] }))
     const refusals = personRefusals({
       verdicts: [],
       screened,
@@ -1449,5 +1449,17 @@ describe('ENG-2444 phase 2b — one person check for the whole carousel, people 
       exempt: (id) => id.startsWith('video-still-'),
     })
     expect(kept.map((entry) => `${entry.slidePosition}:${entry.candidateId}`)).toEqual(['5:gulf', '4:other', '6:video-still-2'])
+  })
+})
+
+describe('ENG-2444 2b review — only a wrong-person finding bars a photo from the whole carousel', () => {
+  it('an unverified, unsure or unreadable face is not barred elsewhere', () => {
+    const refusals = personRefusals({
+      verdicts: [],
+      screened: ['depicts_unverified_person', 'identity_confidence_below_threshold', 'identity_evidence_unavailable']
+        .map((why, index) => ({ slidePosition: 2, candidateId: `crowd-${index}`, why: [why] })),
+      showsPerson: () => true,
+    })
+    expect(refusals.size).toBe(0)
   })
 })
