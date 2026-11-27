@@ -18,8 +18,10 @@ import { assertWorkspaceExecutionTask } from './execution-profile'
 import { randomUUID } from 'node:crypto'
 import {
   resolveWorkspaceActor,
+  type WorkspaceActorResult,
   type WorkspaceActorSession,
 } from '@/lib/workspace/resolve-workspace-actor'
+import { mcpWorkspaceLockedRefusal, WORKSPACE_LOCKED_REFUSAL } from '@/lib/clients/onboarding-copy'
 import { canUserGenerate } from '@/lib/workspace/mc-capabilities'
 import { assertToolEnabled, ToolNotEnabledError } from './tool-policy'
 import { getAgentToolRegistration } from './tool-registry'
@@ -868,6 +870,24 @@ export interface AgentToolContext {
    * Absent for chat, where only a link in the operator's message is paid for.
    */
   stillsIdempotencyKey?: string
+  /** ENG-2450 — `'mcp'` when an MCP tool runs this, so a refusal names the next step a chat caller can take. */
+  surface?: 'mcp'
+}
+
+/**
+ * ENG-2450 — what a refused workspace check says. `not_found` and `not_authorized` stay one sentence so a
+ * stranger cannot tell a missing workspace from someone else's. `not_onboarded` is reached only by an actor
+ * who may use the workspace, so it says what is left to do instead of reading as a permissions bug.
+ */
+function workspaceRefusal(
+  actor: Exclude<WorkspaceActorResult, { ok: true }>,
+  context?: AgentToolContext,
+): string {
+  if (actor.reason === 'infra_error') return 'Workspace access check failed. Try again.'
+  if (actor.reason === 'not_onboarded') {
+    return context?.surface === 'mcp' ? mcpWorkspaceLockedRefusal(actor.workspace.name) : WORKSPACE_LOCKED_REFUSAL
+  }
+  return 'Workspace not found or access denied.'
 }
 
 // `isRegulatedWorkspace` moved to `@/lib/compliance/regulated` (imported above) so the human review
@@ -1067,9 +1087,7 @@ async function executeAgentToolInScope(
       return finalizeToolFailure(
         registration,
         `workspace_${actor.reason}`,
-        actor.reason === 'infra_error'
-          ? 'Workspace access check failed. Try again.'
-          : 'Workspace not found or access denied.',
+        workspaceRefusal(actor, context),
       )
     }
     const scoped: WorkspaceActorSession = actor
@@ -1321,9 +1339,7 @@ export async function executeAgentEffectTool(
       return finalizeToolFailure(
         registration,
         `workspace_${actor.reason}`,
-        actor.reason === 'infra_error'
-          ? 'Workspace access check failed. Try again.'
-          : 'Workspace not found or access denied.',
+        workspaceRefusal(actor, context),
       )
     }
     await assertToolEnabled(toolName, workspaceId, serviceClient)

@@ -41,3 +41,13 @@ export const CONSTRAINTS_FOLLOW_UP =
 /** Follow-up for migrated confirmations whose original four decisions remain in force. */
 export const LEGACY_CONSTRAINTS_FOLLOW_UP =
   'Next: review the new article requirements and research style — the earlier writing limits remain confirmed.'
+
+/**
+ * ENG-2450 — the same refusal for an MCP caller, who works from chat, not Mission Control. Only an actor
+ * who may use the workspace ever sees it (`resolveWorkspaceActor` checks onboarding after authorization),
+ * so naming the brand and its state leaks nothing to a stranger, who still gets the generic refusal.
+ */
+export const mcpWorkspaceLockedRefusal = (name: string) =>
+  `${name} is still being set up, so this tool cannot use it yet. Its voice has to be set up and approved first: ` +
+  'call set_up_brand_voice with its workspaceId to finish it (a brand made in Mission Control is finished there). ' +
+  'list_workspaces shows what is still missing. Nothing was charged.'

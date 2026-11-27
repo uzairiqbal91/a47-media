@@ -25,6 +25,7 @@ import { videoStillsEnabled } from '@/lib/agent/video-stills-flag'
 import { readMcpWatch, startMcpWatch, type McpKeptTool, type McpWatchOutcome } from '@/lib/mcp/watch-jobs'
 import { createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+import { mcpWorkspaceLockedRefusal } from '@/lib/clients/onboarding-copy'
 
 const WORKSPACE_FIELD = WORKSPACE_ID_FIELD
 const RESULT_LIMIT = 12_000
@@ -58,10 +59,10 @@ const NO_WORKSPACE_ACCESS = 'Workspace not found or access denied.'
 const canUseWorkspace: CanUseWorkspace = async (workspaceId, publisherId, service) => {
   const actor = await resolveWorkspaceActor(workspaceId, publisherId, service, { requireOnboarded: true })
   if (actor.ok) return { ok: true }
-  return {
-    ok: false,
-    message: actor.reason === 'infra_error' ? 'Workspace access check failed. Try again.' : NO_WORKSPACE_ACCESS,
-  }
+  if (actor.reason === 'infra_error') return { ok: false, message: 'Workspace access check failed. Try again.' }
+  // ENG-2450: only an actor who may use the workspace reaches `not_onboarded`; missing and not-yours stay alike.
+  if (actor.reason === 'not_onboarded') return { ok: false, message: mcpWorkspaceLockedRefusal(actor.workspace.name) }
+  return { ok: false, message: NO_WORKSPACE_ACCESS }
 }
 
 export const WATCH_RUNNING_TEXT = (id: string) =>
@@ -120,9 +121,7 @@ async function executeDeskTool(
   context?: AgentToolContext,
 ): Promise<{ success: boolean; data?: unknown; error?: string }> {
   const run = execute ?? (await import('@/lib/agent/agent-tools')).executeAgentTool
-  return context
-    ? run(name, toolArgs, workspaceId, publisherId, service, null, context)
-    : run(name, toolArgs, workspaceId, publisherId, service)
+  return run(name, toolArgs, workspaceId, publisherId, service, null, { ...context, surface: 'mcp' })
 }
 
 function dataResult(data: unknown): DeskResult {

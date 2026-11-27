@@ -22,6 +22,8 @@ import { MCP_DESK_TOOLS } from '@/lib/mcp/public-tools'
 import { NAME_THE_WORKSPACE } from '@/lib/mcp/account-workspaces'
 import { LINK_SERVER_ERROR } from '@/lib/mcp/b2c-media-links'
 import { MCP_B2C_TOOL_NAMES, MCP_TOOL_ACCESS, mcpToolRoleRefusal } from '@/lib/mcp/tool-access'
+import { mcpWorkspaceLockedRefusal } from '@/lib/clients/onboarding-copy'
+import { resolveWorkspaceActor, type WorkspaceActorRow } from '@/lib/workspace/resolve-workspace-actor'
 
 const WORKSPACE = '11111111-1111-4111-8111-111111111111'
 const ACTOR = '22222222-2222-4222-8222-222222222222'
@@ -32,6 +34,10 @@ vi.mock('@/lib/mcp/watch-jobs', () => ({
   startMcpWatch: vi.fn(),
   readMcpWatch: vi.fn(),
 }))
+vi.mock('@/lib/workspace/resolve-workspace-actor', async (orig) => {
+  const actual = await orig<typeof import('@/lib/workspace/resolve-workspace-actor')>()
+  return { ...actual, resolveWorkspaceActor: vi.fn(actual.resolveWorkspaceActor) }
+})
 
 beforeEach(() => {
   vi.mocked(startMcpWatch).mockReset()
@@ -332,8 +338,35 @@ describe('MCP desk tools', () => {
       ACTOR,
       expect.anything(),
       null,
-      { watchIdempotencyKey: WATCH_ID },
+      { watchIdempotencyKey: WATCH_ID, surface: 'mcp' },
     )
+  })
+
+  it('ENG-2450: an owner on their own onboarding brand is told to finish it, not "access denied"', async () => {
+    vi.mocked(startMcpWatch).mockImplementation(async (input) => {
+      const allowed = await input.canUse()
+      return allowed.ok ? { kind: 'running', id: WATCH_ID } : { kind: 'refused', message: allowed.message }
+    })
+    const watch = () => runDeskTool(
+      'watch_video',
+      { workspace_id: WORKSPACE, url: 'https://www.youtube.com/watch?v=abc' },
+      { publisherId: ACTOR, canSpend: true },
+      { externalSpendRefused: async () => false, serviceClient: {} as SupabaseClient, toolActor: staff, schedule: () => {} },
+    )
+    const locked = { id: WORKSPACE, name: 'Wick & Key', onboarding_status: 'onboarding' } as WorkspaceActorRow
+    vi.mocked(resolveWorkspaceActor).mockResolvedValueOnce({ ok: false, reason: 'not_onboarded', workspace: locked })
+    const own = await watch()
+    expect(resolveWorkspaceActor).toHaveBeenLastCalledWith(WORKSPACE, ACTOR, expect.anything(), { requireOnboarded: true })
+    expect(own.content[0]?.text).toBe(mcpWorkspaceLockedRefusal('Wick & Key'))
+    expect(own.content[0]?.text).toContain('set_up_brand_voice')
+
+    // A stranger learns nothing: a missing workspace and someone else's read the same.
+    vi.mocked(resolveWorkspaceActor).mockResolvedValueOnce({ ok: false, reason: 'workspace_not_found' })
+    const missing = await watch()
+    vi.mocked(resolveWorkspaceActor).mockResolvedValueOnce({ ok: false, reason: 'not_authorized' })
+    const notYours = await watch()
+    expect(missing.content[0]?.text).toBe('Workspace not found or access denied.')
+    expect(notYours.content[0]?.text).toBe(missing.content[0]?.text)
   })
 
   it('ENG-2034: a read-only key still cannot start a watch', async () => {
@@ -410,7 +443,7 @@ describe('MCP desk tools', () => {
     )
     expect(result.content[0]?.text).toBe(STILLS_RUNNING_TEXT(WATCH_ID))
     expect(vi.mocked(startMcpWatch).mock.calls[0]?.[0]?.tool).toBe('find_video_stills')
-    expect(execute).toHaveBeenCalledWith('find_video_stills', { url }, WORKSPACE, ACTOR, expect.anything(), null, { stillsIdempotencyKey: WATCH_ID })
+    expect(execute).toHaveBeenCalledWith('find_video_stills', { url }, WORKSPACE, ACTOR, expect.anything(), null, { stillsIdempotencyKey: WATCH_ID, surface: 'mcp' })
   })
 
   it('ENG-2358: answers with fresh one-hour links, and only for stills under the row\'s own workspace', async () => {
