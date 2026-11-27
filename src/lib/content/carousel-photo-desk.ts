@@ -47,7 +47,9 @@ import type { PictureBriefKind } from '@/lib/content/carousel-picture-brief'
  *  - nothing unsafe (the matcher's `unsafe` flag), no paid stock library;
  *  - ENG-2444 phase 2b: no collage (the matcher's `collage` flag); a photo refused on one slide for WHO it
  *    shows is refused on every slide but a named-person slide whose own check passes it; and a photo of people
- *    never goes on a slide that names no one and whose picture brief is not of a person, a scene or an event.
+ *    never goes on a slide that names no one and whose picture brief is not of a person, a scene or an event;
+ *  - ENG-2444 phase 2c: no violence (the matcher's `violence` flag: a weapon aimed or fired, blood, a fight, an
+ *    explosion with people, game and film scenes included) unless the brand allows game and film violence.
  */
 
 /**
@@ -486,13 +488,20 @@ export function candidatesOfTakenPhotos(params: {
 // ───────────────────────────── the desk ─────────────────────────────
 
 export type PhotoDeskCheck = 'size' | 'sharpness' | 'editorial_photo' | 'watermark' | 'relevance' | 'right_person' | 'unsafe' | 'paid_stock' | 'measured'
-  | typeof PHOTO_IS_COLLAGE | typeof PERSON_REFUSED_ON_ANOTHER_SLIDE | typeof PERSON_ON_NON_PERSON_SLIDE
+  | typeof PHOTO_IS_COLLAGE | typeof PERSON_REFUSED_ON_ANOTHER_SLIDE | typeof PERSON_ON_NON_PERSON_SLIDE | typeof PHOTO_SHOWS_VIOLENCE
 
 /**
  * ENG-2444 phase 2b — the matcher read the photo as a collage (two or more photos or panels, a split screen, a grid,
  * a graphic with photo insets): refused for every slide (phase 3 will crop the right panel out instead).
  */
 export const PHOTO_IS_COLLAGE = 'collage'
+/**
+ * ENG-2444 phase 2c (Andre, 27 Nov) — the matcher read violence in the frame (a weapon aimed or fired, blood, a fight,
+ * an explosion with people; a game's or a film's scene too): refused for every slide unless the brand's Agent Config
+ * allows game and film violence in carousel photos (`agent_config.carouselPhotoViolence`, default off). The operator's
+ * own photos are exempt.
+ */
+export const PHOTO_SHOWS_VIOLENCE = 'violence'
 /**
  * ENG-2444 phase 2b — one person check for the whole carousel. Production: run e89361e5 (GTA 6) placed a Gulf News
  * collage of Rupa Biswas Sen on slide 6, whose words only say "Sen" (`no_person_named`), after the right-person check
@@ -620,14 +629,17 @@ export function offDeskPairsWithoutPersonRefusals<S extends { slidePosition: num
   refusals: ReadonlyMap<string, PersonRefusal>
   requirementFor: (position: number) => Pick<CarouselSubjectRequirement, 'kind' | 'identityEntities'> | undefined
   briefKindFor?: (position: number) => PictureBriefKind | undefined
-  analysisFor: (candidateId: string) => Pick<CarouselImageAnalysis, 'depictsIdentifiablePeople' | 'prominentPeople' | 'collage'> | undefined
+  analysisFor: (candidateId: string) => Pick<CarouselImageAnalysis, 'depictsIdentifiablePeople' | 'prominentPeople' | 'collage' | 'violence'> | undefined
   exempt?: (candidateId: string) => boolean
+  /** ENG-2444 phase 2c — the brand allows game and film violence: a violent frame is not refused. */
+  allowViolence?: boolean
 }): S[] {
   const gatePassed = new Set(params.gateResults.filter((gate) => gate.passed).map((gate) => `${gate.slidePosition}:${gate.candidateId}`))
   return params.scores.filter((score) => {
     if (params.exempt?.(score.candidateId)) return true
-    // Review: a collage is refused off the desk too, as on it.
+    // Review: a collage is refused off the desk too, as on it; and violence, unless the brand allows it.
     if (params.analysisFor(score.candidateId)?.collage) return false
+    if (!params.allowViolence && params.analysisFor(score.candidateId)?.violence) return false
     const requirement = params.requirementFor(score.slidePosition)
     const refusal = params.refusals.get(score.candidateId)
     if (refusal && refusal.slide !== score.slidePosition
@@ -730,7 +742,7 @@ export interface PhotoSceneRepeatNote {
   subject?: string
 }
 
-const ALL_CHECKS: PhotoDeskCheck[] = ['measured', 'size', 'sharpness', 'editorial_photo', 'watermark', 'unsafe', 'paid_stock', 'relevance', 'right_person', PHOTO_IS_COLLAGE, PERSON_ON_NON_PERSON_SLIDE, PERSON_REFUSED_ON_ANOTHER_SLIDE]
+const ALL_CHECKS: PhotoDeskCheck[] = ['measured', 'size', 'sharpness', 'editorial_photo', 'watermark', 'unsafe', 'paid_stock', 'relevance', 'right_person', PHOTO_IS_COLLAGE, PHOTO_SHOWS_VIOLENCE, PERSON_ON_NON_PERSON_SLIDE, PERSON_REFUSED_ON_ANOTHER_SLIDE]
 
 /** ENG-2402 — a candidate's page and file addresses, as their paths read ("/culture/rupa-biswas-roy-profile"). */
 function candidateAddresses(candidate: Pick<CarouselImageCandidate, 'imageUrl' | 'sourceUrl'>): string {
@@ -745,7 +757,7 @@ export function checkPhotoForSlide(params: {
   slidePosition: number
   candidate: Pick<CarouselImageCandidate, 'id' | 'imageUrl' | 'sourceUrl'> & { pageText?: string }
   score: Pick<CarouselSlideImageScore, 'totalScore' | 'entityMatch' | 'ownMaterial'> & { reasonCodes?: string[] }
-  analysis: Pick<CarouselImageAnalysis, 'editorialPhoto' | 'watermarked' | 'entities' | 'depictsIdentifiablePeople'> & Partial<Pick<CarouselImageAnalysis, 'prominentPeople' | 'collage'>> & { unsafe?: boolean } | undefined
+  analysis: Pick<CarouselImageAnalysis, 'editorialPhoto' | 'watermarked' | 'entities' | 'depictsIdentifiablePeople'> & Partial<Pick<CarouselImageAnalysis, 'prominentPeople' | 'collage' | 'violence'>> & { unsafe?: boolean } | undefined
   measurement: CandidatePhotoMeasurement | undefined
   /** The slide's window in slide pixels; absent for a slide with no measured picture box. */
   window?: { width: number; height: number }
@@ -754,6 +766,8 @@ export function checkPhotoForSlide(params: {
   operatorSupplied?: boolean
   /** ENG-2444 phase 2b — the slide's picture brief kind, when it has a brief. */
   briefKind?: PictureBriefKind
+  /** ENG-2444 phase 2c — the brand allows game and film violence in carousel photos (default: refused). */
+  allowViolence?: boolean
 }): PhotoDeskPairVerdict {
   const failed: PhotoDeskCheck[] = []
   const checks: Record<string, unknown> = {}
@@ -787,6 +801,10 @@ export function checkPhotoForSlide(params: {
   const collage = params.analysis?.collage === true
   checks.collage = collage
   if (collage) failed.push(PHOTO_IS_COLLAGE)
+  // ENG-2444 phase 2c — violence, unless the brand allows it (recorded either way).
+  const violence = params.analysis?.violence === true
+  checks.violence = violence
+  if (violence && !params.allowViolence) failed.push(PHOTO_SHOWS_VIOLENCE)
   const stock = isPaidStockUrl(params.candidate.imageUrl) || isPaidStockUrl(params.candidate.sourceUrl)
   checks.paid_stock = stock
   if (stock) failed.push('paid_stock')
@@ -994,6 +1012,8 @@ export function assignWithPhotoDesk(params: {
   briefKindFor?: (position: number) => PictureBriefKind | undefined
   /** ENG-2444 — every scored pair, gate-refused included: a named-person slide's refused person photos record their reading. */
   scores?: ReadonlyArray<CarouselSlideImageScore>
+  /** ENG-2444 phase 2c — the brand allows game and film violence in carousel photos. */
+  allowViolence?: boolean
 }): {
   assignments: CarouselImageAssignment[]
   verdicts: PhotoDeskPairVerdict[]
@@ -1021,6 +1041,7 @@ export function assignWithPhotoDesk(params: {
       minScore: params.minScore,
       operatorSupplied: candidate ? params.isOperatorCandidate?.(candidate) === true : false,
       briefKind: params.briefKindFor?.(score.slidePosition),
+      ...(params.allowViolence ? { allowViolence: true } : {}),
     })
   })
   // ENG-2444 phase 2b — one person check for the whole carousel: a photo refused on one slide for who it shows is

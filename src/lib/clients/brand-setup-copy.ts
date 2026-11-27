@@ -153,6 +153,16 @@ export const CUSTOM_INSTRUCTIONS_SCOPE_NOTE =
   'written from the Editorial Guideline on the Brand tab instead.'
 
 /**
+ * ENG-2444 phase 2c — the in-app help beside Agent Config's "Allow game and film violence in carousel photos" switch
+ * (`agent_config.carouselPhotoViolence`, off by default). The photo desk's `violence` check is what it switches.
+ */
+export const CAROUSEL_PHOTO_VIOLENCE_HELP =
+  'Off: a carousel never uses a photo it found that shows a weapon being aimed or fired, blood, a fight or an ' +
+  'explosion with people in it, including scenes from video games and films. That slide gets another photo or an ' +
+  'AI picture instead. Turn it on for a news brand that covers games or films and needs their scenes. Photos you ' +
+  'add yourself are never left out for this.'
+
+/**
  * ENG-421 U4 (R15, R16 · KTD9) — the review notice, scoped to the Rules chapter and the board.
  *
  * These replace the workspace-wide `GuidelineNeverApprovedBanner`, which said "this client's rules

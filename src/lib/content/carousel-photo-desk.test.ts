@@ -35,6 +35,7 @@ import {
   PERSON_ON_NON_PERSON_SLIDE,
   PERSON_REFUSED_ON_ANOTHER_SLIDE,
   PHOTO_IS_COLLAGE,
+  PHOTO_SHOWS_VIOLENCE,
   type PhotoDeskRecord,
 } from '@/lib/content/carousel-photo-desk'
 import { assignCarouselImages, type CarouselImageAnalysis, type CarouselImageAssignment, type CarouselImageCandidate, type CarouselSlideImageScore } from '@/lib/content/carousel-image-matcher'
@@ -1570,5 +1571,62 @@ describe('ENG-2444 2b review — off the desk: collages refused, the operator\'s
       exempt: (id) => id === 'mine',
     })
     expect(kept.map((score) => score.candidateId)).toEqual(['mine', 'plain'])
+  })
+})
+
+describe('ENG-2444 phase 2c — violence is refused unless the brand allows game and film violence', () => {
+  const WIN = { width: 1080, height: 950 }
+  const measurement: CandidatePhotoMeasurement = { width: 1600, height: 1067, dhash: '0000000000000000', sharpness: 800, window: WIN, coverScale: 0.89 }
+  const analysis = (candidateId: string, over: Partial<CarouselImageAnalysis> = {}): CarouselImageAnalysis => ({
+    candidateId, visualSummary: 'a gunfight in a game', subjects: ['car'], entities: [], depictsIdentifiablePeople: false, prominentPeople: 0,
+    textDensity: 0, editorialPhoto: true, cropSuitability: 0.8, watermarked: false, ...over,
+  })
+  const generic = { position: 1, kind: 'generic' as const, protectedEntities: [], storyEntities: [], requiresExactEvent: false, reasonCodes: [] }
+  const check = (params: { violence?: boolean; allowViolence?: boolean; operatorSupplied?: boolean }) => checkPhotoForSlide({
+    slidePosition: 1,
+    candidate: { id: 'gta', imageUrl: 'https://cdn.example/gta.jpg', sourceUrl: 'https://news.example/gta' },
+    score: { totalScore: 0.9, entityMatch: 0 },
+    analysis: analysis('gta', params.violence ? { violence: true } : {}),
+    measurement,
+    window: WIN,
+    requirement: generic,
+    minScore: 0.5,
+    ...(params.operatorSupplied ? { operatorSupplied: true } : {}),
+    ...(params.allowViolence ? { allowViolence: true } : {}),
+  })
+
+  it('refused with the `violence` check by default, passed with the brand\'s setting on, the operator\'s photo exempt', () => {
+    expect(check({ violence: true })).toMatchObject({ pass: false, failed: [PHOTO_SHOWS_VIOLENCE], checks: { violence: true } })
+    expect(check({ violence: true, allowViolence: true })).toMatchObject({ pass: true, failed: [], checks: { violence: true } })
+    expect(check({ violence: true, operatorSupplied: true })).toMatchObject({ pass: true })
+    // Unread (an older reply) is not violence.
+    expect(check({})).toMatchObject({ pass: true, checks: { violence: false } })
+  })
+
+  it('the desk deals with the setting, and off the desk a violent pair is dropped unless allowed or exempt', () => {
+    const deal = (allowViolence: boolean) => assignWithPhotoDesk({
+      slides: [{ position: 1, headline: 's1' }],
+      candidates: [{ id: 'gta', imageUrl: 'https://cdn.example/gta.jpg', sourceUrl: 'https://news.example/gta' }],
+      eligible: [{ slidePosition: 1, candidateId: 'gta', semanticRelevance: 0.9, entityMatch: 0, sameEvent: false, totalScore: 0.9, rationale: '', reasonCodes: [] }],
+      analyses: [analysis('gta', { violence: true })],
+      measurements: new Map([['gta', measurement]]),
+      windowFor: () => WIN,
+      requirements: [generic],
+      minScore: 0.5,
+      ...(allowViolence ? { allowViolence: true } : {}),
+    })
+    expect(deal(false).records.get(1)).toMatchObject({ outcome: 'no_photo_passed', rejected: [{ candidate_id: 'gta', failed: [PHOTO_SHOWS_VIOLENCE] }] })
+    expect(deal(true).records.get(1)).toMatchObject({ outcome: 'placed', candidate_id: 'gta' })
+    const off = (allowViolence?: boolean) => offDeskPairsWithoutPersonRefusals({
+      scores: [{ slidePosition: 2, candidateId: 'gta' }, { slidePosition: 2, candidateId: 'mine' }, { slidePosition: 2, candidateId: 'plain' }],
+      gateResults: [],
+      refusals: new Map(),
+      requirementFor: () => undefined,
+      analysisFor: (id) => ({ depictsIdentifiablePeople: false, prominentPeople: 0, ...(id === 'plain' ? {} : { violence: true }) }),
+      exempt: (id) => id === 'mine',
+      ...(allowViolence ? { allowViolence } : {}),
+    }).map((score) => score.candidateId)
+    expect(off()).toEqual(['mine', 'plain'])
+    expect(off(true)).toEqual(['gta', 'mine', 'plain'])
   })
 })

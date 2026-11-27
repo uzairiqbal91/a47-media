@@ -28,9 +28,19 @@ export const agentConfigSchema = z.object({
   maxDailyTokenBudget: z.number().default(100000),
   enabledTools: z.array(z.string()).default([]),
   customInstructions: z.string().max(2000).optional(),
+  // ENG-2444 phase 2c — "Allow game and film violence in carousel photos". Missing (every workspace saved before it)
+  // is OFF: the photo desk refuses a found photo showing a weapon aimed or fired, blood, a fight or an explosion with
+  // people. A news brand covering games or films may switch it on. The operator's own photos are never refused for it.
+  carouselPhotoViolence: z.boolean().optional(),
 })
 
 export type AgentConfig = z.infer<typeof agentConfigSchema>
+
+/** ENG-2444 phase 2c — the brand allows game and film violence in carousel photos. Missing, unreadable or malformed: no. */
+export function allowsCarouselPhotoViolence(agentConfig: unknown): boolean {
+  if (!agentConfig || typeof agentConfig !== 'object') return false
+  return (agentConfig as { carouselPhotoViolence?: unknown }).carouselPhotoViolence === true
+}
 
 // ─── Onboarding lifecycle (O1) ───
 

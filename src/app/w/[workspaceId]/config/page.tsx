@@ -13,7 +13,7 @@ import { ChatPreferencesPanel } from '@/components/workspace/ChatPreferencesPane
 import { LearningRulesSection } from '@/components/workspace/LearningRulesPanel'
 import { WriterInputsPanel } from '@/components/clients/WriterInputsPanel'
 import { LensVersionHistoryList } from '@/components/clients/LensVersionHistoryList'
-import { CUSTOM_INSTRUCTIONS_SCOPE_NOTE } from '@/lib/clients/brand-setup-copy'
+import { CAROUSEL_PHOTO_VIOLENCE_HELP, CUSTOM_INSTRUCTIONS_SCOPE_NOTE } from '@/lib/clients/brand-setup-copy'
 import { BillingAccountPanel } from '@/components/workspace/BillingAccountPanel'
 import { AllowlistPanel } from '@/components/workspace/AllowlistPanel'
 import { WorkspacePage, WorkspacePageTitle } from '@/components/workspace/WorkspacePage'
@@ -164,6 +164,28 @@ export default function WorkspaceConfigPage() {
             )
           })}
         </div>
+      </section>
+
+      {/* ENG-2444 phase 2c — off by default (a missing value is off). Saved with the rest of the agent config. */}
+      <section className="bg-card border rounded-lg p-5 mb-6">
+        <h2 className="text-base font-semibold text-foreground mb-1">
+          Carousel Photos
+        </h2>
+        <label className="flex items-start gap-2.5 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={config.carouselPhotoViolence === true}
+            onChange={(e) => updateField('carouselPhotoViolence', e.target.checked)}
+            className="accent-primary h-4 w-4 mt-0.5"
+            data-testid="carousel-photo-violence"
+          />
+          <span className="font-sans text-sm text-foreground">
+            Allow game and film violence in carousel photos
+          </span>
+        </label>
+        <p className="font-sans text-xs text-muted-foreground mt-2">
+          {CAROUSEL_PHOTO_VIOLENCE_HELP}
+        </p>
       </section>
 
       <section className="bg-card border rounded-lg p-5 mb-6">
