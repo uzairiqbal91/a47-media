@@ -283,6 +283,23 @@ describe('ENG-763 — a watermarked source photo is refused for every slide', ()
     expect(result.scores[0].reasonCodes).toContain('source_photo_watermarked')
   })
 
+  it('ENG-2445 — an outlet\'s mark notes the subject gate\'s verdict without it, for the fix round; an agency\'s mark or an unsafe frame never', async () => {
+    visionMock.mockResolvedValue(reply({ watermarked: true, embedded_text: 'South China Morning Post' }))
+    const outlet = await matchCarouselImages(slides, [{ id: 'scmp', imageUrl: 'https://cdn/scmp.jpg', sourceUrl: 'https://www.scmp.com/news/asia/article' }], [requirement as never])
+    expect(outlet.gateResults[0]).toMatchObject({ passed: false, reasonCodes: ['source_photo_watermarked'], ifCleaned: { passed: true } })
+    expect(outlet.assignments).toEqual([])
+    visionMock.mockResolvedValue(reply({ watermarked: true, embedded_text: 'Getty Images / John Smith' }))
+    const agency = await matchCarouselImages(slides, [{ id: 'getty', imageUrl: 'https://cdn/getty.jpg', sourceUrl: 'https://news/getty' }], [requirement as never])
+    expect(agency.gateResults[0].ifCleaned).toBeUndefined()
+    // Review — a mark flagged but not read could be any agency's: never cleaned.
+    visionMock.mockResolvedValue(reply({ watermarked: true, embedded_text: '' }))
+    const unread = await matchCarouselImages(slides, [{ id: 'mark', imageUrl: 'https://cdn/mark.jpg', sourceUrl: 'https://news/mark' }], [requirement as never])
+    expect(unread.gateResults[0].ifCleaned).toBeUndefined()
+    visionMock.mockResolvedValue(reply({ watermarked: true, unsafe: true, embedded_text: 'Daily News' }))
+    const unsafe = await matchCarouselImages(slides, [{ id: 'crash', imageUrl: 'https://cdn/crash.jpg', sourceUrl: 'https://news/crash' }], [requirement as never])
+    expect(unsafe.gateResults[0].ifCleaned).toBeUndefined()
+  })
+
   it('printed text naming the photo\'s own outlet is a watermark even when the flag is false', async () => {
     visionMock.mockResolvedValue(reply({ watermarked: false, embedded_text: 'straitstimes.com' }))
     const result = await matchCarouselImages(slides, [{ id: 'st', imageUrl: 'https://cdn/st.jpg', sourceUrl: 'https://www.straitstimes.com/asia/story' }], [requirement as never])

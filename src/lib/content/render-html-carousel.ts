@@ -232,7 +232,8 @@ import {
   type PhotoDeskRecord,
   photoFitsWindow,
 } from '@/lib/content/carousel-photo-desk'
-import { googlePhotoFates, runPhotoDeskSearch, type GooglePhotoTrace, type PhotoDeskSearchAgain, type PhotoDeskSearchResult } from '@/lib/content/carousel-photo-desk-search'
+import { FIX_MAX_PHOTOS, googlePhotoFates, runPhotoDeskSearch, type GooglePhotoTrace, type PhotoDeskSearchAgain, type PhotoDeskSearchResult } from '@/lib/content/carousel-photo-desk-search'
+import { PHOTO_FIX_REASON_CODES, pickFixablePhotos, withPhotosCleaned } from '@/lib/content/carousel-photo-fix'
 import { slidePhotoRequestsFor } from '@/lib/content/carousel-slide-photo-request'
 import { carouselSetHasPhotoSpot, isUsablePhotoSpace, photoWindowSizes } from '@/lib/content/carousel-photo-spots'
 import { readRoutedPhotoSpots } from '@/lib/content/carousel-photo-window-render'
@@ -2244,6 +2245,8 @@ async function resolveRealAsset(
       matchScore: matcherUnavailable ? undefined : assignment.totalScore,
       reasonCodes: [
         ...(web ? [WEB_PHOTO_PLACED] : []),
+        // ENG-2445 — mended by the fix round (cleaned or enlarged): on the record, never as a label (Andre, 27 Nov).
+        ...(assignment.candidate.photoFix ? [PHOTO_FIX_REASON_CODES[assignment.candidate.photoFix.recipe]] : []),
         ...(matcherUnavailable ? ['source_order_fallback'] : assignment.reasonCodes),
       ],
       rationale: matcherUnavailable
@@ -3474,6 +3477,39 @@ export async function loadHtmlCarouselContext(
       ...slidesWithTheirOwnPhoto([...(planned.deskAssignment?.assignments ?? []), ...planned.otherAssignments]),
     ])
   }
+  /**
+   * ENG-2445 phase 3 — the photos to mend for the slides still without one: the deal taken again as if every outlet's
+   * mark were gone (`withPhotosCleaned`), and per bare slide the best photo failing only on size or softness, or
+   * passing outright once cleaned. The operator's photos and the deck's own video stills are never mended.
+   */
+  const fixablePhotos = (pool: { match: CarouselImageMatchResult; candidates: CarouselImageCandidate[]; measured: Map<string, { measurement: CandidatePhotoMeasurement }> }, bare: number[]) => {
+    if (pool.match.status !== 'matched') return []
+    const { match, cleanable } = withPhotosCleaned(pool.match)
+    const operatorPlaced = operatorPhotoAssignments({ match, slides: matchSlides, candidates: pool.candidates.filter(notKept), pinned: pinnedOperatorPhotos })
+    const planned = assignForDesk({
+      match,
+      candidates: pool.candidates,
+      measurements: new Map([...pool.measured].map(([id, entry]) => [id, entry.measurement])),
+      operatorAssignments: operatorPlaced,
+    })
+    const byId = new Map(pool.candidates.map((candidate) => [candidate.id, candidate]))
+    const scoreByPair = new Map(match.scores.map((score) => [`${score.slidePosition}:${score.candidateId}`, score.totalScore]))
+    const printed = new Map(pool.match.analyses.map((analysis) => [analysis.candidateId, analysis.embeddedText]))
+    return pickFixablePhotos({
+      overlayTextOf: (candidateId) => printed.get(candidateId),
+      verdicts: planned.deskAssignment?.verdicts ?? [],
+      bare,
+      cleanable,
+      scoreOf: (slide, candidateId) => scoreByPair.get(`${slide}:${candidateId}`) ?? 0,
+      mendable: (candidateId) => {
+        const candidate = byId.get(candidateId)
+        // Review — nor the brand's own product photo: its product is never redrawn by AI.
+        return candidate !== undefined && !candidate.photoFix && !isOperatorPhotoCandidate(candidate) && !isSourceVideoStillCandidate(candidate)
+          && candidate.id !== BRAND_PRODUCT_CANDIDATE_ID
+      },
+      max: FIX_MAX_PHOTOS,
+    })
+  }
   // ENG-1141 — the photo matcher's calls are spent on this run.
   const matcherAttribution = runCostAttribution(runId, run as { client_workspace_id?: string | null; metadata?: unknown } | null)
   const photoDesk = photoDeskOn && deskWindows
@@ -3525,6 +3561,18 @@ export async function loadHtmlCarouselContext(
             coveredAfter: slidesCoveredBy,
           },
         }),
+        // ENG-2445 phase 3 — before Pexels, a bare slide may take a real photo mended with Gemini (an outlet's mark
+        // removed, or enlarged to 2K), checked against its original and stored under this run.
+        fix: {
+          deadlineAt: options.deadlineAt,
+          coveredAfter: slidesCoveredBy,
+          fixable: fixablePhotos,
+          store: async (bytes, candidateId) => {
+            const path = `Graphic/${runId}/photo-fix-${candidateId.replace(/[^a-z0-9-]/gi, '')}.jpg`
+            const { error } = await serviceClient.storage.from('A47').upload(path, bytes, { contentType: 'image/jpeg', upsert: true })
+            return error ? null : serviceClient.storage.from('A47').getPublicUrl(path).data.publicUrl
+          },
+        },
         // ENG-2038 (Andre, 11 Nov) — web first, then Pexels, then an AI picture: the slides the web
         // rounds leave without a photo get one Pexels round, under the same desk checks.
         stock: {
@@ -4479,6 +4527,7 @@ export async function loadHtmlCarouselContext(
               : {}),
             // ENG-2038 — the Pexels round.
             ...(photoDesk?.stock ? { stock: photoDesk.stock } : {}),
+            ...(photoDesk?.fix ? { fix: photoDesk.fix } : {}),
             // ENG-1358 — the wider round for the slides the first search left without a photo.
             ...(photoDesk?.tryHarder ? { try_harder: photoDesk.tryHarder } : {}),
           },

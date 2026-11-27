@@ -3731,7 +3731,15 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
   },
   source_photo_watermarked: {
     label: 'Source photo carried a watermark',
-    detail: 'A candidate photo for this slide had a publisher\u2019s masthead, logo or watermark printed on it, so it was refused and the slide took the next candidate or a generated picture. Nothing to fix on the slide; the record names the mark.',
+    detail: 'A candidate photo for this slide had a publisher\u2019s masthead, logo or watermark printed on it, so it was not placed as found. An outlet\u2019s mark may be removed and the cleaned photo checked and used instead (a stock agency\u2019s never is); otherwise the slide took the next candidate or a generated picture. The record names the mark.',
+  },
+  photo_cleaned_by_ai: {
+    label: 'Outlet\u2019s text removed from the photo',
+    detail: 'This real photo carried an outlet\u2019s headline, logo or watermark. AI removed only that printed text, then a check compared it with the original: same photograph, same faces, nothing in the scene changed. The credit still names the outlet. Look at it against the original (source link) if in doubt.',
+  },
+  photo_upscaled_by_ai: {
+    label: 'Small photo enlarged with AI',
+    detail: 'This real photo was too small for the slide, so AI enlarged it to 2K, then a check compared it with the original: same photograph, same faces, nothing in the scene changed. Look at the face closely before approving.',
   },
   layout_has_no_picture: {
     label: 'No picture by design',
