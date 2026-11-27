@@ -26,6 +26,8 @@ const CONCURRENCY = 3
 const RATE_LIMIT_RETRY_MS = 1_000
 /** The whole search's time budget: the photo desk's first round waits on it. */
 const DEFAULT_BUDGET_MS = 20_000
+/** The any-size retry needs at least this much of the budget left to start. */
+const MIN_RETRY_MS = 2_000
 /**
  * ENG-2444 phase 2b: Google's "large" size filter. Staging 27 Nov (variant 343a0c53, Mattar Al Tayer): every portrait
  * Google gave was ~400–530 px and the slide's 1048×570 photo window is past the desk's 2× upscale, so the slide got no
@@ -87,12 +89,12 @@ export interface GoogleImagesSearchResult extends CommonsPhotoSearchResult {
   sizes?: Record<string, { width: number; height: number }>
 }
 
-async function searchOnce(apiKey: string, query: string, sizes: Map<string, { width: number; height: number }>, tbs?: string): Promise<ResolvedSourceImage[]> {
+async function searchOnce(apiKey: string, query: string, sizes: Map<string, { width: number; height: number }>, tbs?: string, timeoutMs = TIMEOUT_MS): Promise<ResolvedSourceImage[]> {
   const ask = () => safeFetch(API, {
     method: 'POST',
     headers: { 'X-API-KEY': apiKey, 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify({ q: query, num: RESULTS_PER_QUERY, ...(tbs ? { tbs } : {}) }),
-    signal: AbortSignal.timeout(TIMEOUT_MS),
+    signal: AbortSignal.timeout(timeoutMs),
   })
   let res = await ask()
   if (res.status === 429) {
@@ -116,8 +118,10 @@ async function searchOnce(apiKey: string, query: string, sizes: Map<string, { wi
  */
 async function searchQuery(apiKey: string, query: string, sizes: Map<string, { width: number; height: number }>, stopAt: number): Promise<ResolvedSourceImage[]> {
   const large = await searchOnce(apiKey, query, sizes, LARGE_ONLY_TBS)
-  if (large.length >= MIN_LARGE_RESULTS || Date.now() >= stopAt) return large
-  const any = await searchOnce(apiKey, query, sizes).catch((): ResolvedSourceImage[] => [])
+  // Review: the any-size retry never runs past the budget, so a slow one cannot crowd out the later queries.
+  const left = stopAt - Date.now()
+  if (large.length >= MIN_LARGE_RESULTS || left < MIN_RETRY_MS) return large
+  const any = await searchOnce(apiKey, query, sizes, undefined, Math.min(TIMEOUT_MS, left)).catch((): ResolvedSourceImage[] => [])
   const seen = new Set(large.flatMap((photo) => [photo.imageUrl, photo.sourceUrl]))
   const more = any.filter((photo) => {
     if (seen.has(photo.imageUrl) || seen.has(photo.sourceUrl)) return false

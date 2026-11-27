@@ -3361,6 +3361,8 @@ export async function loadHtmlCarouselContext(
       // ENG-2444 phase 2b — a photo of people never goes on a slide whose brief is of something else.
       briefKindFor: (position) => deskBriefs.get(position)?.kind,
     })
+    const analysisById = new Map(params.match.analyses.map((analysis) => [analysis.candidateId, analysis]))
+    const candidateById = new Map(params.candidates.map((candidate) => [candidate.id, candidate]))
     const dealOthers = (desk: ReturnType<typeof deal>) => {
       const deskUsed = new Set(desk.assignments.map((assignment) => desk.duplicates.get(assignment.candidateId) ?? assignment.candidateId))
       return relaxGateForPhotoPolicy({
@@ -3373,10 +3375,11 @@ export async function loadHtmlCarouselContext(
             refusals: desk.personRefused,
             requirementFor: (position) => requirementByPosition.get(position),
             briefKindFor: (position) => deskBriefs.get(position)?.kind,
-            analysisFor: (candidateId) => params.match.analyses.find((analysis) => analysis.candidateId === candidateId),
+            analysisFor: (candidateId) => analysisById.get(candidateId),
+            // Review: the operator's own photos are exempt off the desk too, as on it.
             exempt: (candidateId) => {
-              const candidate = params.candidates.find((entry) => entry.id === candidateId)
-              return !candidate || isSourceVideoStillCandidate(candidate)
+              const candidate = candidateById.get(candidateId)
+              return !candidate || isSourceVideoStillCandidate(candidate) || isOperatorPhotoCandidate(candidate)
             },
           }),
         },

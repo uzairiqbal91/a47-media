@@ -500,15 +500,13 @@ export const PERSON_REFUSED_ON_ANOTHER_SLIDE = 'person_refused_on_another_slide'
 export const PERSON_ON_NON_PERSON_SLIDE = 'person_on_non_person_slide'
 
 /**
- * The refusals that say a photo shows the WRONG person: the desk's right-person check, and the subject gate's finding
- * of a different person. Not an unverified face, a low-confidence or unreadable one (review: a stadium crowd refused on
- * a Dhoni slide stays fine for a "fans celebrate" scene; a portrait on a slide about no one is caught by
- * {@link PERSON_ON_NON_PERSON_SLIDE} instead), nor `unnamed_person_in_frame`, `photo_from_another_occasion` (when, not
- * who) or `exact_event_not_confirmed`.
+ * The one refusal that says a photo shows SOMEONE ELSE: the subject gate's finding of a different person. Not the desk's
+ * `page_text_does_not_name_person` or `matcher_does_not_confirm_person` (review: the person was not confirmed, which a
+ * stadium crowd on a Dhoni slide never is), nor an unverified, unsure or unreadable face, `unnamed_person_in_frame`,
+ * `photo_from_another_occasion` (when, not who) or `exact_event_not_confirmed`. A portrait on a slide about no one is
+ * caught by {@link PERSON_ON_NON_PERSON_SLIDE} instead, and a person-briefed slide runs its own right-person check.
  */
 export const WHO_REFUSAL_CODES: ReadonlySet<string> = new Set([
-  'page_text_does_not_name_person',
-  'matcher_does_not_confirm_person',
   'depicts_different_person_than_named',
 ])
 /** The right-person verdicts that confirm the photo is the slide's named person. */
@@ -516,7 +514,6 @@ const CONFIRMS_NAMED_PERSON: ReadonlySet<string> = new Set([
   'page_text_and_matcher_agree',
   PERSON_NAMED_BY_SHORT_NAME,
   QUOTED_SPEAKER_AT_THIS_MOMENT,
-  SOURCE_VIDEO_FRAME_UNCONFIRMED,
 ])
 /** The picture brief kinds whose photo may show people though the slide names no one. */
 const PEOPLE_BRIEF_KINDS: ReadonlySet<PictureBriefKind> = new Set(['person', 'scene', 'event'])
@@ -606,7 +603,7 @@ export function barPersonRefusedElsewhere(params: {
 /**
  * ENG-2444 phase 2b — the pairs a picture slide off the desk may take (`relaxGateForPhotoPolicy`), less a photo refused
  * elsewhere for who it shows (unless the slide names a person and the subject gate passed the photo there) and a photo
- * of people on a slide that names no one whose brief is about something else. PURE.
+ * of people on a slide that names no one whose brief is about something else, and a collage. PURE.
  */
 export function offDeskPairsWithoutPersonRefusals<S extends { slidePosition: number; candidateId: string }>(params: {
   scores: S[]
@@ -614,12 +611,14 @@ export function offDeskPairsWithoutPersonRefusals<S extends { slidePosition: num
   refusals: ReadonlyMap<string, PersonRefusal>
   requirementFor: (position: number) => Pick<CarouselSubjectRequirement, 'kind' | 'identityEntities'> | undefined
   briefKindFor?: (position: number) => PictureBriefKind | undefined
-  analysisFor: (candidateId: string) => Pick<CarouselImageAnalysis, 'depictsIdentifiablePeople' | 'prominentPeople'> | undefined
+  analysisFor: (candidateId: string) => Pick<CarouselImageAnalysis, 'depictsIdentifiablePeople' | 'prominentPeople' | 'collage'> | undefined
   exempt?: (candidateId: string) => boolean
 }): S[] {
   const gatePassed = new Set(params.gateResults.filter((gate) => gate.passed).map((gate) => `${gate.slidePosition}:${gate.candidateId}`))
   return params.scores.filter((score) => {
     if (params.exempt?.(score.candidateId)) return true
+    // Review: a collage is refused off the desk too, as on it.
+    if (params.analysisFor(score.candidateId)?.collage) return false
     const requirement = params.requirementFor(score.slidePosition)
     const refusal = params.refusals.get(score.candidateId)
     if (refusal && refusal.slide !== score.slidePosition

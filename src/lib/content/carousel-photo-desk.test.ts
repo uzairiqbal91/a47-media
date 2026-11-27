@@ -1328,25 +1328,23 @@ describe('ENG-2444 phase 2b — one person check for the whole carousel, people 
     ...(params.isOperatorCandidate ? { isOperatorCandidate: params.isOperatorCandidate } : {}),
   })
 
-  it('GTA 6 (prod e89361e5): a photo the right-person check refused on slide 1 is not placed on slide 6, which only says "Sen"', () => {
-    const result = desk({ ids: ['gulf'], requirements: [named(1), generic(6)], eligible: [score(1, 'gulf', 0.9), score(6, 'gulf', 0.8)] })
+  it('review: a photo only NOT CONFIRMED as slide 1\'s person is not barred elsewhere (GTA 6 slide 6 is a person brief now: its own check runs)', () => {
+    const result = desk({ ids: ['crowd'], requirements: [named(1), generic(6)], eligible: [score(1, 'crowd', 0.9), score(6, 'crowd', 0.8)] })
     expect(result.verdicts.find((verdict) => verdict.slidePosition === 1)).toMatchObject({ pass: false, checks: { right_person: 'matcher_does_not_confirm_person' } })
-    expect(result.assignments).toEqual([])
-    expect(result.personRefused.get('gulf')).toEqual({ slide: 1, code: 'matcher_does_not_confirm_person' })
-    expect(result.records.get(6)).toMatchObject({
-      outcome: 'no_photo_passed',
-      rejected: [{ candidate_id: 'gulf', failed: [PERSON_REFUSED_ON_ANOTHER_SLIDE], person_refused_on: { slide: 1, code: 'matcher_does_not_confirm_person' } }],
-    })
+    expect(result.personRefused.size).toBe(0)
+    expect(result.assignments.map((assignment) => [assignment.slidePosition, assignment.candidateId])).toEqual([[6, 'crowd']])
   })
 
-  it('the bar lifts only on a named-person slide whose own right-person check passes the photo as them', () => {
+  it('a different-person finding bars the photo on every slide, but a named-person slide whose own check passes it as them', () => {
+    const screened = [{ slidePosition: 1, candidateId: 'gulf', why: ['requires_named_person_photo', 'depicts_different_person_than_named'] }]
     const result = desk({
       ids: ['gulf'],
       analyses: [analysis('gulf', { entities: [rupa] })],
       requirements: [named(1), named(3), generic(6)],
-      // Slide 1 names more people: the matcher is unsure of her there; slide 3 is about her alone.
-      eligible: [score(1, 'gulf', 0.9, 0.4), score(3, 'gulf', 0.85, 0.9), score(6, 'gulf', 0.8)],
+      eligible: [score(3, 'gulf', 0.85, 0.9), score(6, 'gulf', 0.8)],
+      screened,
     })
+    expect(result.personRefused.get('gulf')).toEqual({ slide: 1, code: 'depicts_different_person_than_named' })
     expect(result.assignments.map((assignment) => [assignment.slidePosition, assignment.candidateId])).toEqual([[3, 'gulf']])
     expect(result.verdicts.find((verdict) => verdict.slidePosition === 6)?.failed).toEqual([PERSON_REFUSED_ON_ANOTHER_SLIDE])
   })
@@ -1461,5 +1459,21 @@ describe('ENG-2444 2b review — only a wrong-person finding bars a photo from t
       showsPerson: () => true,
     })
     expect(refusals.size).toBe(0)
+  })
+})
+
+describe('ENG-2444 2b review — off the desk: collages refused, the operator\'s photos exempt', () => {
+  it('drops a collage pair and keeps an exempt one', () => {
+    const scores = [{ slidePosition: 2, candidateId: 'grid' }, { slidePosition: 2, candidateId: 'mine' }, { slidePosition: 2, candidateId: 'plain' }]
+    const kept = offDeskPairsWithoutPersonRefusals({
+      scores,
+      gateResults: [],
+      refusals: new Map(),
+      requirementFor: () => undefined,
+      briefKindFor: () => 'object',
+      analysisFor: (id) => (id === 'grid' || id === 'mine' ? { depictsIdentifiablePeople: true, prominentPeople: 1, collage: true } : { depictsIdentifiablePeople: false, prominentPeople: 0 }),
+      exempt: (id) => id === 'mine',
+    })
+    expect(kept.map((score) => score.candidateId)).toEqual(['mine', 'plain'])
   })
 })
