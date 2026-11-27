@@ -242,16 +242,29 @@ export function slidesShowingPhoto(renderMetadata: unknown, photo: { imageUrl: s
 
 /**
  * ENG-2447 (phase 5; Dhoni: 7 painted edits in 2 h 10 min, Sharjah: a fake HQ building) — the words ask for a REAL photo:
- * "real", "authentic", "archival", "genuine" or "actual" with photo/picture/image/shot (up to three words between: "a real
- * Sharjah HQ photo"), an archive photo, or
- * a photo that is "not AI". Such an ask is searched for and never painted: if no real photo passes, nothing is applied
- * and the person is told. PURE.
+ * "real", "real-life", "authentic", "archival", "genuine" or "actual" with photo/picture/image/shot (up to three words
+ * between: "a real Sharjah HQ photo"), a "photo of the real X", a photo that is "not AI", or the same ask in Spanish,
+ * French, Arabic or Urdu. Such an ask is searched for and never painted: if no real photo passes, nothing is applied and
+ * the person is told. PURE.
+ *
+ * Review of #2888 — never words about the picture already there: a negated ask ("not a real photo, just paint it"), a
+ * look ("make it look like a real photo"), an edit with nothing to fetch ("make the actual image brighter"), or "real"
+ * that is not about a photo ("the real problem is still the logo", "real estate").
  */
 export function asksForRealPhoto(text: string | undefined): boolean {
   const words = (text ?? '').toLowerCase()
   if (!words.trim()) return false
-  const photo = '(?:photo|photograph|picture|pic|image|shot|still)s?'
-  return new RegExp(`\\b(?:real|authentic|archival|archive|genuine|actual)\\s+(?:[\\w'-]+\\s+){0,3}${photo}\\b`).test(words)
-    || new RegExp(`\\b${photo}\\b[^.]{0,40}\\bnot\\s+(?:an?\\s+)?(?:ai|generated|painted|drawn|illustration)\\b`).test(words)
-    || new RegExp(`\\bnot\\s+(?:an?\\s+)?(?:ai|generated|painted|drawn)\\b[^.]{0,40}\\b${photo}\\b`).test(words)
+  const photo = '(?:photo|photograph|picture|pic|image|shot)s?'
+  const real = '(?:real-life|real-world|real|authentic|archival|archive|genuine|actual)'
+  if (new RegExp(`\\b(?:not|no|don'?t|never|without)\\s+(?:need\\s+|want\\s+|use\\s+)?(?:an?\\s+|the\\s+)?${real}\\b`).test(words)) return false
+  if (new RegExp(`\\blooks?\\s+(?:more\\s+)?(?:like\\s+)?(?:an?\\s+)?${real}\\b`).test(words)) return false
+  const edits = /\b(?:bright|brighter|brighten|dark|darker|darken|warm|warmer|cool|cooler|sharpen|sharper|blurry|blur|crop|zoom|enlarge|recolou?r|saturat\w*|contrast)\b/.test(words)
+  const fetches = /\b(?:use|find|get|put|replace|swap|search|source|pull|need|want|show|instead|only|please|add)\b/.test(words)
+  if (edits && !fetches) return false
+  const gap = `(?:(?!(?:is|are|was|were|still|looks?|seems?|estate|problem|issue|face)\\b)[\\w'-]+\\s+){0,3}`
+  return new RegExp(`\\b${real}\\s+${gap}${photo}\\b`).test(words)
+    || new RegExp(`\\b${photo}\\s+of\\s+(?:the\\s+)?real\\b`).test(words)
+    || new RegExp(`\\b${photo}\\b[^.]{0,40}\\bnot\\s+(?:an?\\s+)?(?:ai|ai-generated|generated|painting|drawing|illustration)\\b`).test(words)
+    || new RegExp(`\\bnot\\s+(?:an?\\s+)?(?:ai|ai-generated|generated)\\b[^.]{0,40}\\b${photo}\\b`).test(words)
+    || /(?:fotograf[ií]a|foto)\s+(?:real|aut[eé]ntica|verdadera)|(?:photo|photographie)\s+(?:r[ée]elle|authentique)|vraie\s+photo|صورة\s+(?:حقيقية|أصلية)|(?:اصلی|حقیقی)\s+تصویر|تصویر\s+(?:اصلی|حقیقی)/.test(words)
 }

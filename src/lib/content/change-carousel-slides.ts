@@ -114,6 +114,11 @@ export interface CarouselSlideChangeRequest {
    * uses real photos only, after the operator agreed to it (Andre, 11 Oct: ask before painting).
    */
   paintArtwork?: boolean
+  /**
+   * ENG-2447 review — the operator asked for a REAL photo (the chat agent's own flag, so a search it rewords is still
+   * real-only): searched, never painted in its place. Implies `searchAgain`.
+   */
+  realPhotoOnly?: boolean
   deadlineAt?: number
 }
 
@@ -156,8 +161,8 @@ export interface CarouselSlideChangeTarget {
     kind: SlidePhotoRequest['kind']
     requests: Array<{ position: number; request: SlidePhotoRequest }>
     renderCopy: Copy
-    /** ENG-2447 — the search was asked for a REAL photo (its subject or the operator's words): never painted in its place. */
-    realOnly?: true
+    /** ENG-2447 — the slides whose search was asked for a REAL photo (the flag, its subject or the operator's words): never painted in its place. */
+    realOnly?: number[]
   }
   added?: {
     insertAfter: number
@@ -458,12 +463,28 @@ async function preparePhotoRequests(
         request: { kind: 'search_again' as const, ...(subject ? { subject } : {}), ...lastSearchForSlide(context.variant.render_metadata, position) },
       }))
   const byPosition = new Map(requests.map((entry) => [entry.position, entry.request as SlidePhotoRequest]))
+  const realOnly = operatorPhoto ? [] : realPhotoPositions(context.slides, { flag: request.realPhotoOnly, subject, operatorWords: request.operatorWords })
   return {
     kind: operatorPhoto ? 'operator_photo' : 'search_again',
     requests,
     renderCopy: copyWithSlidePhotoRequests(context.copy, byPosition),
-    ...(!operatorPhoto && (asksForRealPhoto(subject) || asksForRealPhoto(request.operatorWords)) ? { realOnly: true as const } : {}),
+    ...(realOnly.length > 0 ? { realOnly } : {}),
   }
+}
+
+/**
+ * ENG-2447 review — the searched slides that must get a REAL photo or nothing: all of them for the agent's flag or a
+ * subject asking for one; for the operator's words, only the slides the asking sentence names ("a real photo of the HQ
+ * for slide 2, and slide 4 can be anything new" is slide 2), or all when it names none. PURE.
+ */
+export function realPhotoPositions(slides: number[], ask: { flag?: boolean; subject?: string; operatorWords?: string }): number[] {
+  if (ask.flag || asksForRealPhoto(ask.subject)) return slides
+  if (!asksForRealPhoto(ask.operatorWords)) return []
+  const asking = (ask.operatorWords ?? '').split(/[.;!?\n]+|,\s*(?:and|but)\b/i).filter((clause) => asksForRealPhoto(clause))
+  const named = asking.flatMap((clause) => [...clause.matchAll(/\bslides?\s+(\d+(?:\s*(?:,|&|and)\s*\d+)*)/gi)]
+    .flatMap((match) => match[1].split(/\s*(?:,|&|and)\s*/i).map(Number)))
+  const inCall = slides.filter((position) => named.includes(position))
+  return inCall.length > 0 ? inCall : slides
 }
 
 /**
@@ -638,6 +659,9 @@ async function prepareSlideFixes(
       return note ? [{ position: fix.position, note }] : []
     })
     const notedAt = new Set(noted.map((entry) => entry.position))
+    const realNoted = noted
+      .filter(({ note, position }) => asksForRealPhoto(note) && !slideHasNoPictureArea(variant.render_metadata, position))
+      .map(({ position }) => position)
     const newPicture = fixes.filter((fix) => (fix.newPicture === true || notedAt.has(fix.position)) && !fix.photo).map((fix) => fix.position)
     // A slide with new words and no new picture shows its own real photo again (ENG-1500, staging 21 Oct);
     // ENG-1936 step 6 — a slide whose still the reviewer chose shows that one instead.
@@ -667,7 +691,8 @@ async function prepareSlideFixes(
         ...(stills.length > 0 ? { chosenPhoto: stills.map((fix) => fix.position), chosenSources: stills.map((fix) => ({ position: fix.position, sourceUrl: fix.photo.sourceUrl })) } : {}),
         ...(uploads.length > 0 ? { uploaded: uploads.map((fix) => ({ position: fix.position, ref: fix.photo.ref })) } : {}),
         ...(noted.length > 0 ? { notes: noted } : {}),
-        ...(noted.some(({ note }) => asksForRealPhoto(note)) ? { realOnly: noted.filter(({ note }) => asksForRealPhoto(note)).map(({ position }) => position) } : {}),
+        // Review of #2888 — never on a text card: its design holds no photo, so "none found" would be the wrong reason.
+        ...(realNoted.length > 0 ? { realOnly: realNoted } : {}),
       },
     }
   } catch (error) {
@@ -1020,13 +1045,21 @@ async function paintAndApply(
   // told what the search found.
   const realOnly = Array.from(new Set([
     ...(target.fixes?.realOnly ?? []),
-    ...(target.photo?.kind === 'search_again' && target.photo.realOnly ? target.photo.requests.map((entry) => entry.position) : []),
+    ...(target.photo?.kind === 'search_again' ? target.photo.realOnly ?? [] : []),
   ])).filter((position) => target.positions.includes(position))
   if (realOnly.length > 0) {
     const results = slidePhotoResults(variant.renderMetadata, realOnly)
     const missed = results.filter((result) => !result.placed).map((result) => result.position)
     if (missed.length > 0) {
-      const why = `${searchAgainNote(results)} No real photo was found for ${label(missed)}, so nothing was painted in its place and this render was not applied.`
+      // Review of #2888 — the render is one version of the deck: a slide that missed cannot be left out of it, so it is
+      // not applied, and the note says how to keep what WAS found.
+      const found = results.filter((result) => result.placed).map((result) => result.position)
+      const others = target.positions.filter((position) => !realOnly.includes(position))
+      const keep = [
+        ...(found.length > 0 ? [`A real photo was found for ${label(found)}: ask for ${found.length === 1 ? 'that slide' : 'those slides'} alone to keep it.`] : []),
+        ...(others.length > 0 ? [`The other changes asked for ${label(others)} were not applied either: ask for them again without ${label(missed)}.`] : []),
+      ]
+      const why = `${searchAgainNote(results)} No real photo was found for ${label(missed)}, so nothing was painted in its place and this render was not applied.${keep.length > 0 ? ` ${keep.join(' ')}` : ''}`
       await retireUnapplied(client, variant, why)
       return {
         status: 'no_photo_found',
@@ -1224,8 +1257,9 @@ export function carouselSlideChangeRequest(args: Record<string, unknown>, worksp
     ...(str(args.operator_words) ? { operatorWords: str(args.operator_words) } : {}),
     ...(typeof args.different_picture === 'boolean' ? { differentPicture: args.different_picture } : {}),
     ...newCopyArg(args.new_copy),
-    ...ownPhotoArgs(str(args.own_photo_path), args.search_again === true, str(args.photo_subject)),
+    ...ownPhotoArgs(str(args.own_photo_path), args.search_again === true || args.real_photo_only === true, str(args.photo_subject)),
     ...(args.paint_artwork === true ? { paintArtwork: true } : {}),
+    ...(args.real_photo_only === true ? { realPhotoOnly: true } : {}),
   }
 }
 

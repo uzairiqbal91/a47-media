@@ -133,9 +133,15 @@ describe('ENG-2447 — an ask for a real photo', () => {
     for (const ask of [
       'use a real photo of the Sharjah Social Services HQ', 'An authentic photo of Dhoni please', 'archival photograph of the 2011 final',
       'find an actual photo of him', 'a real Sharjah HQ photo', 'put a photo there, not AI', 'not an AI image, a photo of the building', 'Genuine pictures only',
-    ]) expect(asksForRealPhoto(ask)).toBe(true)
-    for (const ask of ['make the photo brighter', 'remove the logo from the image', 'make the original image warmer', 'Dhoni lifting the trophy', 'really nice picture', '', undefined]) {
-      expect(asksForRealPhoto(ask)).toBe(false)
+      // Review of #2888 — the forms it missed.
+      'use a real-life photo of MS Dhoni on slide 2', 'Replace with a photo of the real Dhoni', 'fotografía real de Dhoni', 'une photo réelle du siège', 'صورة حقيقية للمبنى',
+    ]) expect(asksForRealPhoto(ask), ask).toBe(true)
+    for (const ask of ['make the photo brighter', 'remove the logo from the image', 'make the original image warmer', 'Dhoni lifting the trophy', 'really nice picture', '', undefined,
+      // Review of #2888 — words about the picture already there.
+      'the real problem is still the logo', 'his actual face is still blurry', 'make the actual image brighter', 'brighten the real estate image',
+      'not a real photo, just paint it', 'make it look like a real photo', 'the picture is not drawn well, fix the hands', 'the actual building still looks fake, redraw it',
+    ]) {
+      expect(asksForRealPhoto(ask), ask).toBe(false)
     }
   })
 })
