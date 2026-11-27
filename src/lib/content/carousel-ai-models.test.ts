@@ -373,3 +373,29 @@ describe('ENG-889 — what a slide starting now may spend', () => {
     expect(carouselAiSlideBudgetMs({ planBudgetMs: 120_000, deadlineAt: NOW + 30_000, now: NOW })).toBe(0)
   })
 })
+
+// ENG-2244 (27 Nov) — a slide may wait up to a minute for its style examples, only out of what the
+// deadline spares after its own budget and the waves still queued behind it.
+describe('ENG-2244 — carouselReferencesAllowanceMs', () => {
+  const now = 1_000_000
+  const headroom = 60_000
+  it('gives a minute when the deadline spares it after this slide and the waves behind it', async () => {
+    const { carouselReferencesAllowanceMs, CAROUSEL_REFERENCES_ALLOWANCE_MS } = await import('@/lib/content/carousel-ai-models')
+    expect(CAROUSEL_REFERENCES_ALLOWANCE_MS).toBe(60_000)
+    // 99e4cbb8 shape: 327 s left above the headroom when slides 2..9 start, a 120 s budget, one slide queued behind.
+    expect(carouselReferencesAllowanceMs({ slideBudgetMs: 120_000, slidesQueuedAfter: 1, concurrency: 8, deadlineAt: now + headroom + 327_000, now })).toBe(60_000)
+  })
+  it('gives only what is spare, and none when nothing is', async () => {
+    const { carouselReferencesAllowanceMs } = await import('@/lib/content/carousel-ai-models')
+    // 260 s left: 120 s for this slide, 120 s for the wave behind it, 20 s spare.
+    expect(carouselReferencesAllowanceMs({ slideBudgetMs: 120_000, slidesQueuedAfter: 3, concurrency: 8, deadlineAt: now + headroom + 260_000, now })).toBe(20_000)
+    // The last wave: only this slide's own budget is owed.
+    expect(carouselReferencesAllowanceMs({ slideBudgetMs: 120_000, slidesQueuedAfter: 0, concurrency: 8, deadlineAt: now + headroom + 150_000, now })).toBe(30_000)
+    // Two waves still queued behind it: nothing spare, no wait.
+    expect(carouselReferencesAllowanceMs({ slideBudgetMs: 120_000, slidesQueuedAfter: 9, concurrency: 8, deadlineAt: now + headroom + 300_000, now })).toBe(0)
+  })
+  it('gives none without a deadline: there is nothing to size it on', async () => {
+    const { carouselReferencesAllowanceMs } = await import('@/lib/content/carousel-ai-models')
+    expect(carouselReferencesAllowanceMs({ slideBudgetMs: 120_000, slidesQueuedAfter: 0 })).toBe(0)
+  })
+})

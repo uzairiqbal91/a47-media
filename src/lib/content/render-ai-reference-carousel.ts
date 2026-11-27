@@ -13,6 +13,7 @@ import {
   type GraphicImageResult,
 } from '@/lib/ai/generate-graphic-image'
 import { createReferenceLoadCache } from '@/lib/ai/reference-load-cache'
+import { awaitPreparedReferences } from '@/lib/ai/await-prepared-references'
 import { graphicLadderReportOf, type GraphicLadderReport } from '@/lib/ai/graphic-ladder-report'
 import {
   buildCarouselAiGuidanceContract,
@@ -246,6 +247,7 @@ import {
   carouselAiSlideBudgetMs,
   carouselAiSlidePlan,
   carouselDeckAnchorPlan,
+  carouselReferencesAllowanceMs,
   type CarouselAiSlidePlan,
   type CarouselAiReferenceMode,
   type CarouselAiImageModel,
@@ -1849,6 +1851,12 @@ interface SlideTiming {
    * scan); on a slide whose paint failed, how long they had been preparing when the ladder gave up.
    */
   references: number | null
+  /**
+   * ENG-2244 (27 Nov) — how long the slide waited for its STYLE examples before its paint clock
+   * started (`awaitPreparedReferences`, up to `carouselReferencesAllowanceMs`). Null when it had no
+   * allowance (a repaint pass, no deadline, or no time to spare) or never painted.
+   */
+  references_wait: number | null
   paint: number | null
   normalize: number | null
   /** ENG-2244 — from the kept paint to the upload: the word check, its repaints and the picture checks. */
@@ -3764,6 +3772,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     const paintSlots = createPaintSlots(CAROUSEL_AI_PAINT_CONCURRENCY)
     // ENG-1911 — and never more than that many provider calls at once, whatever holds the slots.
     const providerCalls = createProviderCallGate(CAROUSEL_AI_PAINT_CONCURRENCY)
+    /**
+     * ENG-2244 (27 Nov) — the first pass's allowance for a slide's style examples
+     * (`carouselReferencesAllowanceMs`), set while the queue runs; null on the repaint passes after it.
+     */
+    let referencesAllowanceFor: (() => number) | null = null
     const renderSlide = async (index: number): Promise<void> => {
       const slideStartedAt = Date.now()
       // ENG-1501 — a repeat repaint ships under its own file name, so the first paint survives until
@@ -3772,6 +3785,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       const timing: SlideTiming = {
         wait: slideStartedAt - (paintingStartedAt ?? slideStartedAt),
         references: null,
+        references_wait: null,
         paint: null,
         normalize: null,
         checks: null,
@@ -4042,11 +4056,21 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           ...(photoWindowRecord ? { photo_window: photoWindowRecord } : {}),
         }
       }
-      const paintStartedAt = Date.now()
+      // ENG-2244 (27 Nov) — moved on to after the slide's wait for its style examples (below), so the
+      // paint and its checks keep their whole budget.
+      let paintStartedAt = Date.now()
       // ENG-860 — a slide painted WITH a story picture (a `content` reference in the manifest the
       // painter is handed) is the slow kind, so its second paint starts at once; any other slide
       // keeps the 40 s insurance copy.
       const storyPicture = slideCarriesStoryPicture(manifest)
+      /** The references a paint is handed (ENG-2244: the first paint's are also what its examples' wait reads). */
+      const paintManifestOf = (options: { window?: PreparedPhotoWindow; references?: CarouselReferenceManifest; illustrated?: true; photographic?: true }) => {
+        const window = options.window ?? windowPlan?.window ?? null
+        return options.references ?? withBodyType(window
+          ? withAnchor(window.manifest)
+          // ENG-2326 — a product slide is never repainted without the product it must show.
+          : (options.illustrated || options.photographic) && !slideProduct ? withoutContentReference(manifest) : manifest)
+      }
       /**
        * One paint of this slide on the production graphic tool. Raw whole-slide defaults to GPT
        * Image 2; operators can still choose another explicit provider or the shared fallback ladder.
@@ -4095,10 +4119,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           return Promise.reject(new GraphicModerationError((options.model ?? requestedModel) as GraphicModel, 'Forced refusal (ENG-2231 staging test switch)'))
         }
         const window = options.window ?? windowPlan?.window ?? null
-        const paintManifest = options.references ?? withBodyType(window
-          ? withAnchor(window.manifest)
-          // ENG-2326 — a product slide is never repainted without the product it must show.
-          : (options.illustrated || options.photographic) && !slideProduct ? withoutContentReference(manifest) : manifest)
+        const paintManifest = paintManifestOf(options)
         // ENG-1910 — once the slide's first paint was refused, every later paint of it blurs the words too.
         const textMaskIndexes = (options.maskStyleText || refusalRepainted) && !window
           ? paintManifest.entries.flatMap((entry, position) => (entry.role === 'layout' || (entry.role === 'style' && !isDeckReference(entry)) ? [position] : []))
@@ -4458,6 +4479,22 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       try {
         // ENG-891 — a real photo with no window to go in: the template places it untouched, no paint.
         if (photoWindowRecord?.mode === 'template') throw new PhotoPlacedInTemplate(String(photoWindowRecord.reason))
+        // ENG-2244 (27 Nov) — Andre's rule: wait longer for the style examples rather than paint without
+        // them. Up to the slide's allowance (the deadline's spare, at most a minute; none on a repaint
+        // pass), the slide waits for the render's shared preparation of its STYLE / LAYOUT examples
+        // BEFORE its paint clock starts, so a slow description or face scan no longer eats the paint's
+        // budget. Ready ones return at once: a normal slide waits nothing more than its ladder would.
+        const referencesAllowanceMs = referencesAllowanceFor?.() ?? 0
+        if (referencesAllowanceMs > 0) {
+          const firstManifest = paintManifestOf({})
+          const examples = await awaitPreparedReferences(
+            painterPrewarm,
+            firstManifest.entries.map((entry) => ({ url: entry.url, label: entry.role })),
+            { describeStyle: referenceMode === 'raw', allowanceMs: referencesAllowanceMs },
+          )
+          timing.references_wait = examples.waitedMs
+          paintStartedAt = Date.now()
+        }
         // ENG-860 — the slide is painted by its plan's ladder; if it is still painting after its
         // threshold (above), a second paint of the SAME slide (same prompt builder, references,
         // model and quality — the same rung only, never a fallback model) starts in a free painter
@@ -6986,6 +7023,13 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     // first, then joins the queue, so the fan-out stays CAROUSEL_AI_PAINT_CONCURRENCY throughout.
     const queue = anchorPlan.use ? allIndexes.slice(1) : allIndexes
     let cursor = 0
+    // ENG-2244 — each slide's allowance comes out of what the deadline spares after it and the waves still queued.
+    referencesAllowanceFor = () => carouselReferencesAllowanceMs({
+      slideBudgetMs: plan.budgetMs,
+      slidesQueuedAfter: queue.length - cursor,
+      concurrency: CAROUSEL_AI_PAINT_CONCURRENCY,
+      ...(params.deadlineAt === undefined ? {} : { deadlineAt: params.deadlineAt }),
+    })
     const paintWorker = async (cover?: number): Promise<void> => {
       // ENG-860 — each worker holds a painter slot while it has slides to paint; a second paint
       // of a slow slide may take only a slot no worker holds. ENG-889 — and a worker WAITS for its
@@ -7040,6 +7084,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         deckAnchor = { enabled: true, used: anchoredSet.size > 0, anchored_slides: anchoredSet.size, kept_cover: { variant_id: repaintSource!.anchorVariantId! }, ...(bodyType ? { body_type: { position: bodyType.position, sent_to: [...bodyTypeSent].sort((a, b) => a - b) } } : {}) }
       }
     }
+    // ENG-2244 — the repaint passes below have no allowance: their examples are prepared by now.
+    referencesAllowanceFor = null
     // ENG-2133 — a template slide's headline set at its painted siblings' measured size, when it reads smaller.
     // ENG-2207 — first: it makes no model call, and run last it was starved of time. A later repaint of the
     // slide that is not kept puts the matched slide back; one that is kept replaces it, as it would the first.

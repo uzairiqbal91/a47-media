@@ -49,6 +49,7 @@ import { generateSingleImage } from './seedream'
 import { SEEDREAM_PRO_MAX_REFERENCE_IMAGES, SEEDREAM_PRO_MODEL } from './ai-image-models'
 import { maskReferenceFaces } from './mask-reference-faces'
 import { withDeadline } from './with-deadline'
+import { isStyleLike, preparedCleanly } from './await-prepared-references'
 import type { CostAttribution } from './usage-meter'
 // The refusal matcher lives with the failure classes (ENG-825) so the Seedream client's meter and
 // this ladder call a failure the same thing; the matcher itself is unchanged.
@@ -515,22 +516,12 @@ async function prepareReference(
 /** ENG-891 — exported so a caller can hand the ladder a reference it prepared itself (the photo window's pre-keyed STYLE). */
 export type PreparedReference = Awaited<ReturnType<typeof prepareReference>>
 
-/** The only thing a label changes about preparation: a style/layout reference is face-masked, and
- *  described when asked. Every other label (content, logo, none) is prepared the same way. */
-const isStyleLike = (label: string | undefined) => label === 'style' || label === 'layout'
 /** ENG-2060 — how often the last rung looks again at whether the ready references are enough. */
 const REFERENCE_CUT_POLL_MS = 1_000
 
 function prewarmKey(url: string, label: string | undefined, describeStyle: boolean): string {
   const role = isStyleLike(label) ? (describeStyle ? 'style+described' : 'style') : 'plain'
   return `${role} ${url}`
-}
-
-/** A preparation that fully worked. Anything less is not handed to a consumer that arrives later. */
-function preparedCleanly(prepared: PreparedReference): boolean {
-  return prepared.trace.status === 'loaded'
-    && !prepared.trace.faceScanFailed
-    && !prepared.trace.styleDescriptionFailed
 }
 
 /** ENG-2244 — a preparation that loaded with its face scan answered (a description may have failed). */
