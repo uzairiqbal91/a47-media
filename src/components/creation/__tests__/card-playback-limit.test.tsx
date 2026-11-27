@@ -1,5 +1,6 @@
-import { cleanup, render } from '@testing-library/react'
+import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { MediaCard } from '@/components/patterns/MediaCard'
 import { CardPlaybackLimit, CardPlaybackSlots, VisibleCardVideo } from '../visible-card-video'
 
 // ENG-1316 Part B: Home loads and plays at most four card videos at once.
@@ -72,5 +73,23 @@ describe('VisibleCardVideo under a CardPlaybackLimit', () => {
   it('keeps the old behaviour without a limit', () => {
     const { container } = render(<>{Array.from({ length: 6 }, (_, index) => <VisibleCardVideo key={index} src={`/clip-${index}.mp4`} poster="/still.webp" />)}</>)
     expect([...container.querySelectorAll('video')].filter((video) => video.getAttribute('src'))).toHaveLength(6)
+  })
+})
+
+describe('MediaCard coverLoading="visible"', () => {
+  afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+
+  it('requests the still only once the card comes near the screen', () => {
+    let notify: ((entries: IntersectionObserverEntry[]) => void) | null = null
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(callback: IntersectionObserverCallback) { notify = (entries) => callback(entries, this as unknown as IntersectionObserver) }
+      observe() {}
+      disconnect() {}
+      unobserve() {}
+    })
+    const { container } = render(<MediaCard title="Card" posterSrc="/still.webp" coverLoading="visible" />)
+    expect(container.querySelector('img')).toBeNull()
+    act(() => notify?.([{ isIntersecting: true } as IntersectionObserverEntry]))
+    expect(container.querySelector('img')).toHaveAttribute('src', '/still.webp')
   })
 })

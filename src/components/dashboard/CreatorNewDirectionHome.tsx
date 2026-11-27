@@ -198,7 +198,7 @@ function HomeBento({ items, onSelectItem, onRecreateItem, paused, eagerFirstRow 
                   videoSrc={item.type === 'video' ? item.cardVideoSrc ?? item.previewSrc : undefined}
                   kind={item.type}
                   aspectRatio={ratio}
-                  coverLoading={eagerFirstRow && rowIndex === 0 ? 'eager' : 'lazy'}
+                  coverLoading={eagerFirstRow && rowIndex === 0 ? 'eager' : 'visible'}
                   paused={paused}
                   onOpen={() => onSelectItem(item)}
                   onRecreate={() => onRecreateItem(item)}
