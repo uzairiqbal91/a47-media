@@ -181,4 +181,7 @@ describe('ENG-2421 (Andre, 27 Nov) — a slide about a lid the photo does not sh
     expect(productViewFrom({ ...choice, part: 'cap' }, bottle)?.subject).toMatch(/^a close-up of its cap/)
     expect(productViewFrom({ ...choice, part: 'base' }, bottle)?.subject).toMatch(/^a close-up of its base/)
   })
+  it('review — when the photo\'s parts are unknown, a lid close-up is kept as before', () => {
+    expect(productViewFrom(choice, { ...bottle, parts: undefined })?.subject).toMatch(/^a close-up of its chug lid/)
+  })
 })

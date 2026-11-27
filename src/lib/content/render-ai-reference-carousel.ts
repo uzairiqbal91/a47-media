@@ -355,7 +355,9 @@ export const PRODUCT_SCENE_TURN_CLOSING_NOTE = 'THE PRODUCT IN THIS SCENE IS TUR
  * ENG-2326 / ENG-2330 — the last word on a slide of a product brand's deck that is not painted from the saved photo:
  * on a painted deck no product at all (never a blank look-alike); else no other company's product. PURE.
  */
-export function productNoteOf(deck: BrandProductDeck | undefined, position: number): string | undefined {
+export function productNoteOf(deck: BrandProductDeck | undefined, position: number, options: { rescue?: boolean } = {}): string | undefined {
+  // A rescue picture with a note takes no stock photo: only a slide about the brand's product gets one there, as before.
+  if (options.rescue && !deck?.guarded.has(position)) return undefined
   if (deck?.withoutProduct?.has(position)) return brandProductNoProductNote(deck)
   return deck?.guarded.has(position) ? brandProductDeckNote(deck) : undefined
 }
@@ -2674,7 +2676,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         ...(params.deadlineAt === undefined ? {} : { deadlineAt: params.deadlineAt }),
         attribution: paintAttribution,
         avoidStock: rescuedStockPages,
-        ...(productNoteOf(context.brandProduct, slide.position) ? { brandProductNote: productNoteOf(context.brandProduct, slide.position) } : {}),
+        ...(productNoteOf(context.brandProduct, slide.position, { rescue: true }) ? { brandProductNote: productNoteOf(context.brandProduct, slide.position, { rescue: true }) } : {}),
         ...(context.brandProduct?.drawFrom?.get(slide.position) ? { productPhoto: context.brandProduct.drawFrom.get(slide.position)! } : {}),
         // Where the template sets the words over the picture: the picture keeps that band calm.
         ...(band && band !== 'outside' ? { textBand: band } : {}),
@@ -3248,7 +3250,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
           ...(params.deadlineAt === undefined ? {} : { deadlineAt: params.deadlineAt }),
           attribution: paintAttribution,
           avoidStock: rescuedStockPages,
-          ...(productNoteOf(context.brandProduct, slide.position) ? { brandProductNote: productNoteOf(context.brandProduct, slide.position) } : {}),
+          ...(productNoteOf(context.brandProduct, slide.position, { rescue: true }) ? { brandProductNote: productNoteOf(context.brandProduct, slide.position, { rescue: true }) } : {}),
           ...(context.brandProduct?.drawFrom?.get(slide.position) ? { productPhoto: context.brandProduct.drawFrom.get(slide.position)! } : {}),
         }).catch((error) => {
           console.warn('[render-ai-reference-carousel] no rescue picture:', error instanceof Error ? error.message : error)

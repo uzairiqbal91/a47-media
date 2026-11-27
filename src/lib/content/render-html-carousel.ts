@@ -3783,13 +3783,6 @@ export async function loadHtmlCarouselContext(
       assignmentByPosition.delete(position)
     }
     for (const position of brandProduct.plan.ownOther.keys()) if (!keptForOperatorOrPerson(position)) guardedSlides.add(position)
-    // ENG-2330 (Andre, 27 Nov) — on a painted deck the product is only ever painted from its saved photo: a slide about
-    // one the photos do not show is painted with no product (never a blank look-alike) and held for a person to fix.
-    const paintsProductOnly = options.prewarmPainterReferences !== undefined && !deckPhotoAsk
-    if (paintsProductOnly) for (const position of guardedSlides) if (brandProduct.plan.ownOther.has(position)) productNotShown.add(position)
-    const withoutProduct = new Set(paintsProductOnly
-      ? [...brandProduct.plan.withoutProduct, ...productNotShown].filter((position) => !brandProductAssets.has(position) && !keptForOperatorOrPerson(position))
-      : [])
     const found = [...realAssetsByPosition].filter(([position]) => guardedSlides.has(position)).flatMap(([position, placed]) => {
       const slide = slideDrafts.find((draft) => draft.position === position)
       return [placed.resolvedImageUrl, ...(placed.extraResolvedImageUrls ?? [])].flatMap((url) => {
@@ -3810,6 +3803,16 @@ export async function loadHtmlCarouselContext(
       realAssetsByPosition.delete(position)
       assignmentByPosition.delete(position)
     }
+    // ENG-2330 (Andre, 27 Nov) — on a painted deck the product is only ever painted from its saved photo. A picture slide
+    // not painted from it shows no product at all, never a blank look-alike; one naming an item of the brand that no
+    // saved photo shows is also held for a person to add that photo or change the slide. A slide keeping a found photo,
+    // the operator's or a real person's, is left as it was.
+    const paintsProductOnly = options.prewarmPainterReferences !== undefined && !deckPhotoAsk
+    const paintedWithout = (position: number) => !brandProductAssets.has(position) && !keptForOperatorOrPerson(position) && !realAssetsByPosition.has(position)
+    if (paintsProductOnly) for (const position of brandProduct.plan.notShown) if (guardedSlides.has(position) && paintedWithout(position)) productNotShown.add(position)
+    const withoutProduct = new Set(paintsProductOnly
+      ? [...brandProduct.plan.withoutProduct, ...brandProduct.plan.ownOther.keys()].filter(paintedWithout)
+      : [])
     brandProductDeck = {
       brandName,
       products: brandProduct.plan.products,
@@ -4099,17 +4102,14 @@ export async function loadHtmlCarouselContext(
       ? { ...resolved, resolvedImageUrl: undefined }
       : resolved
     const archetype = selectCarouselSlideArchetype(styleProfile, layoutSlide, slideDrafts.length, deckArchetypeIdAt(slide.position))
+    const addedCodes = [
+      ...(slide.productClose && !closesOnProduct && !keptByRepaint.has(slide.position) ? [CLOSING_WITHOUT_PRODUCT_CODE] : []),
+      ...(droppedFoundPhotos.has(slide.position) && !brandProductOf(resolved.asset) ? [OTHER_PRODUCT_PHOTO_DROPPED_CODE] : []),
+      ...(productNotShown.has(slide.position) && !brandProductOf(resolved.asset) ? [BRAND_PRODUCT_NOT_SHOWN_CODE] : []),
+    ]
     return {
       ...resolved,
-      ...(slide.productClose && !closesOnProduct && !keptByRepaint.has(slide.position)
-        ? { asset: { ...resolved.asset, reasonCodes: Array.from(new Set([...(resolved.asset.reasonCodes ?? []), CLOSING_WITHOUT_PRODUCT_CODE])) } }
-        : {}),
-      ...(droppedFoundPhotos.has(slide.position) && !brandProductOf(resolved.asset)
-        ? { asset: { ...resolved.asset, reasonCodes: Array.from(new Set([...(resolved.asset.reasonCodes ?? []), OTHER_PRODUCT_PHOTO_DROPPED_CODE])) } }
-        : {}),
-      ...(productNotShown.has(slide.position) && !brandProductOf(resolved.asset)
-        ? { asset: { ...resolved.asset, reasonCodes: Array.from(new Set([...(resolved.asset.reasonCodes ?? []), ...(droppedFoundPhotos.has(slide.position) ? [OTHER_PRODUCT_PHOTO_DROPPED_CODE] : []), BRAND_PRODUCT_NOT_SHOWN_CODE])) } }
-        : {}),
+      ...(addedCodes.length > 0 ? { asset: { ...resolved.asset, reasonCodes: Array.from(new Set([...(resolved.asset.reasonCodes ?? []), ...addedCodes])) } } : {}),
       styleArchetypeId: archetype.id,
       styleArchetypeRole: archetype.role,
       styleArchetypeReason: archetype.reason,

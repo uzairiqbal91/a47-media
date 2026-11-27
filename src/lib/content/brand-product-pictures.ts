@@ -273,6 +273,11 @@ export interface BrandProductPlan {
    * that did not fit): the painter is told to paint none there, never a blank look-alike.
    */
   withoutProduct: Set<number>
+  /**
+   * ENG-2330 — of `ownOther`, the slides that name an item, flavour or size of the brand that no saved photo shows:
+   * on a painted deck they are held for a person to add that photo or change the slide.
+   */
+  notShown: Set<number>
   /** What the photos show, in words (for the found-photo check); '' when none is a product photo. */
   products: string
   error?: string
@@ -295,10 +300,15 @@ export function saysSeveralVersions(said: string, options: { coloursDrawn?: bool
 /** ENG-2421 — words naming a part of a product, not a product of its own. */
 const PART_WORD = /\b(?:lids?|caps?|tops?|closures?|straws?|spouts?|loops?|handles?|straps?|sleeves?|stoppers?|seals?|gaskets?|soles?|insoles?|laces?)\b/iu
 type RangeItem = PlanReply['range'][number]
-/** A range item that is a part of a product (a lid, a cap): never another product (ENG-2421). PURE. */
+/**
+ * A range item that is a part of a product (a lid, a cap): never another product (ENG-2421). Only what the plan calls
+ * a part: a "Trail Cap" it lists as a product may be a hat. PURE.
+ */
 export function isProductPart(item: Pick<RangeItem, 'name' | 'kind'>): boolean {
-  return item.kind === 'part' || (item.kind === 'product' && PART_WORD.test(item.name))
+  return item.kind === 'part'
 }
+/** A slide about several of a part at once ("pick your lid", "three lids", "interchangeable caps"). */
+const SEVERAL_PARTS = /\b(?:two|three|four|five|six|\d+|both|all|several|interchangeable|swappable|pick(?: your)?|choose(?: your)?|swap(?: your)?)\s+(?:(?:of|the|our|your|new|different|other)\s+)*(?:\p{L}+\s+)?(lids?|caps?|tops?|straws?|spouts?|closures?)\b/iu
 /** `item` is one of the slide's own names, or in its words. */
 const namesItem = (item: Pick<RangeItem, 'name'>, said: string, names: readonly string[]) =>
   names.some((name) => saysPhrase(name, item.name) && saysPhrase(item.name, name)) || saysPhrase(said, item.name)
@@ -312,9 +322,11 @@ export function unshownParts(params: { said: string; names: readonly string[]; r
   const inRange = params.range.filter((item) => isProductPart(item) && !(item.photos ?? []).includes(params.photo) && namesItem(item, params.said, params.names)).map((item) => item.name)
   const unlisted = params.names.filter((name) => PART_WORD.test(name) && !params.range.some((item) => saysPhrase(name, item.name) || saysPhrase(item.name, name)))
   const found = [...new Set([...inRange, ...unlisted].map((name) => clip(name, 40)).filter(Boolean))]
-  if (found.length > 0 || !saysSeveralVersions(params.said, { coloursDrawn: true })) return found.slice(0, 3)
-  const word = params.said.match(PART_WORD)?.[0]
-  return word ? [word.toLowerCase()] : []
+  if (found.length > 0) return found.slice(0, 3)
+  // Several of a part at once, none of them listed: the part word itself. A part the photo shows ("twist your cap") is
+  // never a focus: its close-up stays (ENG-2424).
+  const word = params.said.match(SEVERAL_PARTS)?.[1]?.toLowerCase()
+  return word && !params.range.some((item) => (item.photos ?? []).includes(params.photo) && saysPhrase(item.name, word)) ? [word] : []
 }
 
 /** The sizes `said` names: "330 ml", "12 oz", "a 4-pack", "the large bottle", in one form each. PURE. */
@@ -466,7 +478,7 @@ async function partsInPhotos(photos: BrandProductPhoto[], params: { deadlineAt?:
   }
 }
 
-const NOTHING_PLANNED = { bySlide: new Map(), ownOther: new Map(), withoutProduct: new Set<number>(), products: '' } as const
+const NOTHING_PLANNED = { bySlide: new Map(), ownOther: new Map(), withoutProduct: new Set<number>(), notShown: new Set<number>(), products: '' } as const
 
 /**
  * Which of `slides` are about exactly the product in a saved photo. A failed, slow or unreadable call plans nothing:
@@ -525,6 +537,7 @@ export async function planBrandProductSlides(params: {
     const ownOther: BrandProductPlan['ownOther'] = new Map()
     /** ENG-2421 — slides whose words are not about one of the products: they show the product too, in their own scene. */
     const sceneSlides: Array<{ position: number; said: string; names: string[] }> = []
+    const notShown = new Set<number>()
     const drawn = params.fillScenes === true
     /**
      * ENG-2421 / ENG-2330 (Andre, 27 Nov) — on a painted deck, a slide the plan called "other" or "unsure" whose own names
@@ -538,7 +551,8 @@ export async function planBrandProductSlides(params: {
       // Each name a part, a colour, or something a product photo shows ("Trail Bottle").
       const onlyParts = names.every((name) => PART_WORD.test(name) || reply.range.some((item) => (isProductPart(item) || item.kind === 'colour' || (item.photos ?? []).length > 0) && (saysPhrase(name, item.name) || saysPhrase(item.name, name))))
       const otherNamed = reply.range.some((item) => !isProductPart(item) && item.kind !== 'colour' && namesItem(item, said, names) && !(item.photos ?? []).length)
-      if (!onlyParts || otherNamed || (names.length === 0 && row.match === 'other' && !PART_WORD.test(said))) return undefined
+      // "other" naming nothing is rescued only when its words are about several of a part ("pick your lid").
+      if (!onlyParts || otherNamed || (names.length === 0 && row.match === 'other' && !SEVERAL_PARTS.test(said))) return undefined
       if (row.photo && products.has(row.photo)) return row.photo
       if (products.size === 1) return [...products.keys()][0]
       return reply.always_this && products.has(reply.always_this) ? reply.always_this : undefined
@@ -559,6 +573,10 @@ export async function planBrandProductSlides(params: {
         : versionConflict({ said, names: row.names ?? [], range: reply.range, wholeDeck: reply.whole_deck ?? [], ...(params.brief ? { brief: params.brief } : {}), photo: { number: number!, version: chosen.version, flavour: chosen.flavour, always: reply.always_this === number, printed: chosen.printed }, coloursDrawn: drawn, partsDrawn: drawn })
       if (!chosen || conflict) {
         ownOther.set(slide.position, conflict ?? why)
+        // Named, and in no saved photo: a person adds its photo or changes the slide.
+        const names = row.names ?? []
+        if (reply.range.some((item) => !(drawn && isProductPart(item)) && item.kind !== 'colour' && (item.photos ?? []).length === 0 && namesItem(item, said, names))
+          || sizesIn(said).some((size) => ![...products.values()].some((entry) => sizesIn(entry.printed).includes(size)))) notShown.add(slide.position)
         continue
       }
       const focus = drawn ? unshownParts({ said, names: row.names ?? [], range: reply.range, photo: number! }) : []
@@ -623,11 +641,12 @@ export async function planBrandProductSlides(params: {
         bySlide.delete(position)
         ownOther.set(position, why)
       }
+      // A slide the second look turned down is unsure, never "a product no photo shows": no hold of its own.
       for (const position of wrongScenes.keys()) bySlide.delete(position)
       for (const { photo, slide } of bySlide.values()) if (!slide.scene && parts.get(photo)?.length) slide.visibleParts = parts.get(photo)!
     }
     const withoutProduct = new Set(drawn ? params.slides.map((slide) => slide.position).filter((position) => !bySlide.has(position) && !ownOther.has(position)) : [])
-    return { status: 'planned', bySlide, ownOther, withoutProduct, products: [...products.values()].map((entry) => entry.product).join('; ') }
+    return { status: 'planned', bySlide, ownOther, withoutProduct, notShown, products: [...products.values()].map((entry) => entry.product).join('; ') }
   } catch (error) {
     const message = (error instanceof Error ? error.message : String(error)).slice(0, 200)
     console.warn('[brand-product-pictures] plan failed; the deck renders without the saved photo:', message)

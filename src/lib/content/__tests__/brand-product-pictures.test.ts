@@ -362,9 +362,9 @@ describe('ENG-2326 — another company\'s product is never used as the brand\'s'
     const call = mocks.generateGraphicImage.mock.calls[0][0]
     expect(call.referenceLabels).toEqual(['style'])
     expect(String(call.prompt)).toContain('no other company\'s product, packaging, logo or name')
-    // ENG-2330 — on a painted deck it shows no product at all, and a person fixes it before it posts.
+    // ENG-2330 — on a painted deck it shows no product at all. It names no item no photo shows: not held for that.
     expect(String(call.prompt)).toContain('NO PRODUCT ON THIS SLIDE')
-    expect(cover.asset.reasonCodes).toContain(BRAND_PRODUCT_NOT_SHOWN_CODE)
+    expect(cover.asset.reasonCodes).not.toContain(BRAND_PRODUCT_NOT_SHOWN_CODE)
   })
 
   it.each([['none', true], ['unsure', true], ['own', true], ['other_named', true], ['other', false]])('a found photo that shows "%s" stays: %s', async (shows, stays) => {
@@ -1002,14 +1002,17 @@ describe('ENG-2421 / ENG-2330 (Andre, 27 Nov) — a lid slide shows the WHOLE sa
     { position: 4, headline: 'Straw lid', body: 'Sip without stopping.' },
     { position: 5, headline: 'Carry it on every trail', body: 'Clip it on and go.' },
     { position: 6, headline: 'Meet the Camp Mug', body: 'Our new mug for the fire.' },
+    { position: 7, headline: 'Meet the Trail Cap', body: 'A hat for sunny climbs.' },
+    { position: 8, headline: 'Top picks for the weekend', body: 'Our favourite gear.' },
   ]
   const plan = {
     photos: [{ photo: 1, packshot: true, people: 'none', product: 'green bottle with handle cap Everflask', version: '', flavour: '', label_words: ['EVERFLASK'] }],
     range: [
       { name: 'carry-loop cap', kind: 'part', photos: [1] },
       { name: 'chug lid', kind: 'part', photos: [] },
-      { name: 'straw lid', kind: 'product', photos: [] },
+      { name: 'straw lid', kind: 'part', photos: [] },
       { name: 'Camp Mug', kind: 'product', photos: [] },
+      { name: 'Trail Cap', kind: 'product', photos: [] },
     ],
     always_this: null, whole_deck: [],
     slides: [
@@ -1019,6 +1022,8 @@ describe('ENG-2421 / ENG-2330 (Andre, 27 Nov) — a lid slide shows the WHOLE sa
       { position: 4, names: ['straw lid'], match: 'other', photo: 1, why: 'Names straw lid not in photo 1' },
       { position: 5, names: [], match: 'unsure', photo: null, why: 'refers to carrying it but product is not explicitly named' },
       { position: 6, names: ['Camp Mug'], match: 'other', photo: 1, why: 'another item of the brand' },
+      { position: 7, names: ['Trail Cap'], match: 'other', photo: 1, why: 'a hat, another item' },
+      { position: 8, names: [], match: 'other', photo: 1, why: 'several items' },
     ],
   }
   beforeEach(() => { mocks.vision.mockImplementation(async (system: string, _images: unknown, prompt: string) => {
@@ -1040,7 +1045,10 @@ describe('ENG-2421 / ENG-2330 (Andre, 27 Nov) — a lid slide shows the WHOLE sa
     expect(result.bySlide.get(4)!.slide.focus).toBe('straw lid')
     expect(result.bySlide.get(5)!.slide).toMatchObject({ assetId: 'bottle' })
     expect(result.bySlide.get(5)!.slide.focus).toBeUndefined()
-    expect([...result.ownOther.keys()]).toEqual([6])
+    // Another item (the mug; a "Trail Cap" the plan lists as a product, not a part), or "other" naming nothing that is
+    // not about several of a part ("Top picks"), keeps the photo off. Only the named items no photo shows are held.
+    expect([...result.ownOther.keys()]).toEqual([6, 7, 8])
+    expect([...result.notShown]).toEqual([6, 7])
     // The plan is told a lid is never another product; the second look that a lid is never missing.
     expect(String(visionCalls('plan')[0][0])).toContain('PARTS, for this carousel only (ENG-2421)')
     expect(String(visionCalls('verify')[0][0])).toContain('Not missing: a lid, cap, straw')
@@ -1049,7 +1057,7 @@ describe('ENG-2421 / ENG-2330 (Andre, 27 Nov) — a lid slide shows the WHOLE sa
   it('a deck that places the photo itself is checked exactly as before: a lid it does not show keeps the photo off', async () => {
     const result = await run(false)
     expect([...result.bySlide.keys()]).toEqual([2])
-    expect([...result.ownOther.keys()].sort()).toEqual([1, 3, 4, 5, 6])
+    expect([...result.ownOther.keys()].sort()).toEqual([1, 3, 4, 5, 6, 7, 8])
     expect(result.withoutProduct.size).toBe(0)
   })
 
@@ -1062,6 +1070,9 @@ describe('ENG-2421 / ENG-2330 (Andre, 27 Nov) — a lid slide shows the WHOLE sa
     expect(versionConflict({ said: 'Meet the Camp Mug', names: ['Camp Mug'], range, photo: bottle, coloursDrawn: true, partsDrawn: true })).toContain('Camp Mug')
     expect(unshownParts({ said: 'Chug lid', names: ['chug lid'], range, photo: 1 })).toEqual(['chug lid'])
     expect(unshownParts({ said: 'Carry-loop cap', names: ['carry-loop cap'], range, photo: 1 })).toEqual([])
+    // Review — "twist your cap" is one cap, the photo's: never a focus, so its close-up stays.
+    expect(unshownParts({ said: 'Twist your cap tight', names: [], range, photo: 1 })).toEqual([])
+    expect(unshownParts({ said: 'Pick your lid', names: [], range, photo: 1 })).toEqual(['lid'])
   })
 
   it('the painter shows the whole product toward the part, and keeps the words off the product', () => {
@@ -1090,6 +1101,22 @@ describe('ENG-2330 (Andre, 27 Nov) — a painted product deck never paints a bla
     expect(context.brandProduct!.record).toMatchObject({ no_product_painted: [2, 3] })
     expect(context.input.slides[2].asset.reasonCodes).toContain(BRAND_PRODUCT_NOT_SHOWN_CODE)
     expect(context.input.slides[1].asset.reasonCodes ?? []).not.toContain(BRAND_PRODUCT_NOT_SHOWN_CODE)
+  })
+
+  it('review — a slide the plan was only unsure of shows no product, but is not held', async () => {
+    mocks.vision.mockImplementation(async (system: string, _images: unknown, prompt: string) => {
+      const kind = kindOf(system)
+      const positions = [...prompt.matchAll(/"position":(\d+)/g)].map((match) => Number(match[1]))
+      const photos = [1, 2].map((photo) => ({ photo, packshot: true, people: 'none', product: `can ${photo}`, version: `flavour ${photo}`, flavour: `flavour ${photo}`, label_words: [] }))
+      const content = kind === 'plan'
+        ? { photos, range: [{ name: 'flavour 1', kind: 'flavour', photos: [1] }, { name: 'flavour 2', kind: 'flavour', photos: [2] }], always_this: null, whole_deck: [], slides: positions.map((position) => ({ position, names: [], match: position === 3 ? 'unsure' : 'none', photo: null, scene_ok: false, why: 'perfect for mornings' })) }
+        : kind === 'verify' ? { slides: positions.map((position) => ({ position, missing: [] })) }
+        : { photos: [] }
+      return { finishReason: 'stop', content: JSON.stringify(content) }
+    })
+    const context = (await loadHtmlCarouselContext('run-1', fakeClient({ deck: KETTLE, origin: 'chat', photos: [{ id: 'can' }, { id: 'can-2' }] }), WORKSPACE, { ...PAINTED, photoDesk: false }))!
+    expect(context.brandProduct!.withoutProduct!.has(3)).toBe(true)
+    expect(context.input.slides[2].asset.reasonCodes ?? []).not.toContain(BRAND_PRODUCT_NOT_SHOWN_CODE)
   })
 
   it('a deck that places real photos is left as it was', async () => {

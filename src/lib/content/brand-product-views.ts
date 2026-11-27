@@ -92,9 +92,10 @@ export function productViewFrom(choice: ProductViewChoice, slide: Pick<ProductVi
   const wanted = partKey(choice.part ?? '')
   const asked = wanted && !NO_PART.test(wanted) && wanted !== partKey(slide.product) && slide.position !== 1 && !slide.closing && !slide.scene && !usedParts.has(wanted)
   const shown = asked ? (slide.parts ?? []).find((entry) => partKey(entry) === wanted) : undefined
-  // ENG-2421 (Andre, 27 Nov) — a lid, cap or strap its photo does not show is never drawn on its own (it would be a
-  // made-up part): the whole product, turned toward it. Any other part, shown or not, may be a close-up (ENG-2424).
-  const part = slide.focus ? undefined : shown ?? (asked && !SWAPPED_PART.test(wanted) ? tidy(choice.part?.replace(/,/g, ' '), 40).toLowerCase() : undefined)
+  // ENG-2421 (Andre, 27 Nov) — a lid, cap or strap its photo is known not to show is never drawn on its own (it would be
+  // a made-up part): the whole product, turned toward it. Any other part, shown or not, may be a close-up (ENG-2424).
+  // Unknown parts (the parts look failed): a close-up as before.
+  const part = slide.focus ? undefined : shown ?? (asked && (!slide.parts?.length || !SWAPPED_PART.test(wanted)) ? tidy(choice.part?.replace(/,/g, ' '), 40).toLowerCase() : undefined)
   const toward = slide.focus ? tidy(slide.focus, 40) : asked && !part ? tidy(choice.part?.replace(/,/g, ' '), 40).toLowerCase() : undefined
   return {
     subject: composeView({ part, toward, angle, surface, behind, light, beside, distance: choice.distance }),
