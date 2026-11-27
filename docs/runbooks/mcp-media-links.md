@@ -252,6 +252,8 @@ These tools are staff only. They call the Mission Control executor. They do not 
 |---|---|---|
 | `watch_video` | `url` (YouTube, TikTok, Instagram reel/video, Facebook reel/video, or an X / twitter.com post that has a video) or `path` (a video attached in chat). Optional `focus`, `brand_check`, `confirm_cents`. | Transcript plus breakdown (hook, pacing, on-screen text, composition, sound, tone), with the platform caption and author when known. Base price is 34¢ (`WATCH_VIDEO_CENTS`) for uploads, social clips, and YouTube up to 10 minutes. YouTube over 10 minutes is quoted first: 3¢ per extra started minute, up to about $4.54 at 2½ hours; pass `confirm_cents` after they say yes. TikTok, Instagram, Facebook, X and attached videos over 15 minutes are refused before any charge. YouTube over about 2½ hours is refused. On MCP, a long watch answers "Still watching" with a `watch_id`: call `get_watch_result` with it, and do not start the same watch again. Answers are kept 24 hours. |
 | `get_watch_result` | `watch_id` from a "Still watching" reply. | The saved `watch_video` answer, "Still watching" while it runs, or why it failed. Free. Kept 24 hours. |
+| `find_video_stills` | `url` (a YouTube, TikTok, Instagram, Facebook or X video) or `path` (a video attached in this workspace's Mission Control chat). Optional `start_seconds`, `end_seconds`, `topic` (the part, by what is said; never with times), `count` (1 to 6, default 6), `person`. | Up to 6 stills (`MAX_CHAT_VIDEO_STILLS`), each of a different shot, as one-hour signed links with the second each came from. About 90¢ for 6 (`FIND_VIDEO_STILLS_CREDIT_COST`), about $1.50 when the part is found by `topic` (`FIND_VIDEO_STILLS_TOPIC_CREDIT_COST`); fewer stills cost their share, and a still that could not be taken is refunded. MCP has no chat message, so the signed-in person's own call counts as their paste (ENG-2358). A run takes up to about four minutes: a long one answers "Still taking the stills" with a `stills_id`; call `get_stills_result` with it, and do not ask again. Kept 24 hours in `mcp_watch_results` (its `tool` column is `find_video_stills`). Listed only when `FIND_VIDEO_STILLS_ENABLED=true`. |
+| `get_stills_result` | `stills_id` from a "Still taking the stills" reply. | Fresh one-hour links to the saved stills, "Still taking the stills" while it runs, or why it failed. Free. Kept 24 hours. Only stills under the row's own workspace are signed. Listed only when `FIND_VIDEO_STILLS_ENABLED=true`. |
 | `read_social_account` | Account URL or handle, plus `workspace_id`. | Recent posts from that account. About 23¢ (`READ_SOCIAL_ACCOUNT_CENTS`). |
 | `read_social_post` | One X or Threads post URL. | The post's words. Free on MCP (`MCP_DESK_TOOLS` `spends: false`). |
 | `scan_trending` | Topic / scan args. | A trend scan. 10¢ (`TREND_SCAN_CENTS`). |
@@ -263,7 +265,7 @@ These tools are staff only. They call the Mission Control executor. They do not 
 | `list_content_feed` | `workspace_id`. | Content feed. Free. |
 | `search_articles` | Query. | Article search. Free. |
 
-`find_video_stills` is a Mission Control chat tool only. It is not registered on this MCP server. There is no `get_stills_result` tool anywhere in `src/`.
+`find_video_stills` and `get_stills_result` are on this MCP server for staff since ENG-2358 (26 Nov), behind the same `FIND_VIDEO_STILLS_ENABLED` switch as Mission Control chat. With the switch off, neither is listed and a call to `find_video_stills` answers that it is switched off.
 
 ## What it does not do
 
@@ -273,7 +275,6 @@ Still not on this MCP server:
 
 - Music generation (Audio Studio music stays on `/api/v1` and the app).
 - Customer publishing. Files from customer tools save to the library. Staff publish Instagram drafts with `post_it`.
-- Video stills from a pasted social clip (`find_video_stills` is Mission Control chat only).
 - A full credits ledger. Weekly usage left is `usage_left`.
 
 Voice readings are `list_voices` and `start_speech` (stock voices only). Workspace ids are `list_workspaces`. Ad review is `check_ad`.

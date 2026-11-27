@@ -228,7 +228,7 @@ import { carouselSetHasPhotoSpot, isUsablePhotoSpace, photoWindowSizes } from '@
 import { readRoutedPhotoSpots } from '@/lib/content/carousel-photo-window-render'
 import { spotScrimsPx, type ReferenceScrim } from '@/lib/content/carousel-photo-full-bleed'
 import type { NormalizedBox, PersonKeepBox } from '@/lib/content/carousel-photo-window'
-import { citedSourceOutlet, resolveSourceImageUrls, type ResolvedSourceImage } from '@/lib/content/source-image'
+import { primarySourcePhotoRow, resolveSourceImageUrls, type ResolvedSourceImage } from '@/lib/content/source-image'
 import { fetchUsableSourcePhoto } from '@/lib/content/source-photo-validation'
 import { normalizeSources } from '@/lib/content/sources'
 import { coverScopeAfterRender } from '@/lib/content/cover-scope'
@@ -2951,15 +2951,7 @@ export async function loadHtmlCarouselContext(
     endedAt: sourcePhotosEndedAt ?? Date.now(),
   }
   const verifiedRealImageRows: ResolvedSourceImage[] = [
-    ...(primaryImageUrl
-      ? [{
-          imageUrl: primaryImageUrl,
-          sourceUrl: verifiedSources[0]?.url || primaryImageUrl,
-          sourceName: verifiedSources[0]?.source_name || verifiedSources[0]?.title,
-          // ENG-2401 — credited to its publisher or site, never the headline above.
-          outlet: citedSourceOutlet({ ...verifiedSources[0], url: verifiedSources[0]?.url || primaryImageUrl }),
-        }]
-      : []),
+    ...(primaryImageUrl ? [primarySourcePhotoRow(primaryImageUrl, verifiedSources[0], resolvedSourceImages)] : []),
     ...resolvedSourceImages.filter(
       (candidate) =>
         candidate.imageUrl !== primaryImageUrl &&

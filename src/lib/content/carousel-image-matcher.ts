@@ -20,6 +20,7 @@ import {
   readableAddress,
   SOURCE_VIDEO_FRAME_UNCONFIRMED,
   isOccasionSlide,
+  PAST_EVENT_BACKGROUND,
   OPERATOR_PHOTO_ID_PREFIX,
   occasionInSource,
   SOURCE_VIDEO_STILL_ID_PREFIX,
@@ -811,7 +812,7 @@ function gateAndAssign(
   const slideText = new Map(slides.map((slide) => [slide.position, `${slide.headline} ${slide.body ?? ''}`]))
   const deckText = [...slideText.values()].join(' . ')
   // ENG-2403 — a carousel's slides about one event, and the deck's places and organisations (a page naming one is of this occasion).
-  const occasionSlides = new Set(carousel ? occasionPositionsOf(true, slides) : [])
+  const occasionSlides = new Set(carousel ? occasionPositionsOf(true, slides, requirements) : [])
   const deckPlaces = requirements.flatMap((entry) => entry.protectedEntities.filter((name) => !(entry.identityEntities ?? []).includes(name)
     && entry.entityKinds?.[carouselEntityKey(name)] !== 'person'))
   // A gate-failed pair never reaches the assignment search. Filtering here rather than penalizing
@@ -898,8 +899,10 @@ function gateAndAssign(
 const withOccasionSource = (source: { anotherOccasion: boolean; strong: boolean } | undefined) => (source ? { occasionSource: source } : {})
 
 /** ENG-2403 — the slides {@link otherOccasionRule} is asked about: a carousel's slides about one event by their words (`portraits`). */
-function occasionPositionsOf(on: boolean | undefined, slides: CarouselImageMatchSlide[]): number[] {
-  return on !== true ? [] : slides.filter((slide) => isOccasionSlide(`${slide.headline} ${slide.body ?? ''}`)).map((slide) => slide.position)
+function occasionPositionsOf(on: boolean | undefined, slides: CarouselImageMatchSlide[], requirements: readonly CarouselSubjectRequirement[]): number[] {
+  // ENG-2385 — never a slide whose events are past background: it is about the person, not an event happening now.
+  const past = new Set(requirements.filter((requirement) => requirement.reasonCodes.includes(PAST_EVENT_BACKGROUND)).map((requirement) => requirement.position))
+  return on !== true ? [] : slides.filter((slide) => !past.has(slide.position) && isOccasionSlide(`${slide.headline} ${slide.body ?? ''}`)).map((slide) => slide.position)
 }
 
 /** ENG-2385 — the slides {@link namedPortraitRule} is asked about: carousels only (`portraits`). */
@@ -930,7 +933,7 @@ export async function matchCarouselImages(
     attribution?: CostAttribution
   } = {},
 ): Promise<CarouselImageMatchResult> {
-  const scored = await scoreCandidates(slides, candidates, options.fetchPhoto, representativeSlidesFor(options.representative, requirements), options.ownMaterial, options.attribution, portraitPositionsOf(options.portraits, requirements), occasionPositionsOf(options.portraits, slides))
+  const scored = await scoreCandidates(slides, candidates, options.fetchPhoto, representativeSlidesFor(options.representative, requirements), options.ownMaterial, options.attribution, portraitPositionsOf(options.portraits, requirements), occasionPositionsOf(options.portraits, slides, requirements))
   if (!scored.ok) {
     return { ...emptyMatch(), status: 'vision_unavailable', error: scored.error }
   }
@@ -1013,7 +1016,7 @@ export async function extendCarouselImageMatch(params: {
   const size = params.batchSize && params.batchSize > 0 ? params.batchSize : newCandidates.length
   const batches = Array.from({ length: Math.ceil(newCandidates.length / size) }, (_, index) => newCandidates.slice(index * size, (index + 1) * size))
   const representativeFor = representativeSlidesFor(params.representative, params.requirements)
-  const outcomes = await Promise.all(batches.map((batch) => scoreCandidates(params.slides, batch, params.fetchPhoto, representativeFor, params.ownMaterial, params.attribution, portraitPositionsOf(params.portraits, params.requirements), occasionPositionsOf(params.portraits, params.slides))))
+  const outcomes = await Promise.all(batches.map((batch) => scoreCandidates(params.slides, batch, params.fetchPhoto, representativeFor, params.ownMaterial, params.attribution, portraitPositionsOf(params.portraits, params.requirements), occasionPositionsOf(params.portraits, params.slides, params.requirements))))
   const succeeded = outcomes.filter((outcome): outcome is Extract<ScoreOutcome, { ok: true }> => outcome.ok)
   const failed = outcomes.filter((outcome): outcome is Extract<ScoreOutcome, { ok: false }> => !outcome.ok)
   if (succeeded.length === 0) {

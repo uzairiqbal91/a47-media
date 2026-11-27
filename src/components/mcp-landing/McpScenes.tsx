@@ -129,29 +129,25 @@ function MediaScene() {
   )
 }
 
-const WEEKS = ['Mon 23 Nov', 'Mon 30 Nov', 'Mon 7 Dec', 'Mon 14 Dec']
-const WEEK_PICS = ['c1', 'i1-lumastride-poster', 'c3', 'h2', 'i6-lumastride', 'c6', 'c4', 'i11-lumastride-b', 'c5']
-
-function AutopilotScene() {
+function CheckScene() {
+  const rows: [string, string, boolean][] = [
+    ['Hook', 'Shoe on screen in 1 second', true],
+    ['Brand', 'Logo and colours in every shot', true],
+    ['Offer', '“Out now” on screen', true],
+    ['CTA', 'Fix: end on “Shop now”', false],
+  ]
   return (
     <>
-      <Ask text="Every Monday, make 3 new ads." />
-      <div className="chips"><Chip tool="create_automation" at={1.5} /></div>
-      <div className="rcard autocard pop" style={d(2.1)}>
-        <div className="ahead">
-          <span><b>Every Monday · 9:00 am</b> · 3 new ads · Lumastride</span>
-          <span className="run">● Running</span>
-        </div>
-        <div className="weeks">
-          {WEEKS.map((w, i) => (
-            <div className="wk pop" style={d(2.5 + i * 0.35)} key={w}>
-              <span className="dt">{w}</span>
-              <div className="pics">
-                {[0, 1, 2].map((j) => (
-                  // eslint-disable-next-line @next/next/no-img-element -- thumbnails inside a chat mock
-                  <img key={j} className="pop" style={d(2.7 + i * 0.35 + j * 0.1)} src={`/mcp/${WEEK_PICS[(i * 3 + j) % WEEK_PICS.length]}.jpg`} alt="" loading="lazy" />
-                ))}
-              </div>
+      <Ask text="Check the Volt ad before I post it." />
+      <div className="chips"><Chip tool="check_ad" at={1.5} /></div>
+      <div className="checkgrid">
+        <Card label="Volt ad" meta="9:16" at={2.1} className="cthumb"><Clip name="h2" /><AdOverlay /></Card>
+        <div className="rcard brandcard pop" style={d(2.4)}>
+          {rows.map(([k, v, ok], i) => (
+            <div className="brow" key={k}>
+              <span className="k">{k}</span>
+              <span className={`v cv pop${ok ? '' : ' fix'}`} style={d(2.7 + i * 0.4)}>{v}</span>
+              <span className={`tk pop${ok ? '' : ' fix'}`} style={d(2.9 + i * 0.4)}>{ok ? '✓' : '!'}</span>
             </div>
           ))}
         </div>
@@ -164,7 +160,7 @@ const SCENES: Record<StepId, { title: string; body: () => ReactNode }> = {
   brand: { title: 'Lumastride brand', body: BrandScene },
   ads: { title: 'Lumastride launch ads', body: AdsScene },
   media: { title: 'Lumastride launch', body: MediaScene },
-  autopilot: { title: 'Weekly ads', body: AutopilotScene },
+  check: { title: 'Volt ad check', body: CheckScene },
 }
 
 /** One chat window: Claude's header with "A47 connected", the scene, and the reply box. Decorative. */
