@@ -1374,6 +1374,15 @@ export function operatorPhotoAssignments(params: {
 export const PHOTO_POLICY_MIN_SCORE = 0.5
 /** ENG-2446 — the likeness reference round is not started with less than this of the render left. */
 export const LIKENESS_REFERENCE_MIN_LEFT_MS = 300_000
+/** ENG-2446 review — the likeness reference round's own limit: past it, the slides keep today's likeness. */
+export const LIKENESS_REFERENCE_MAX_MS = 75_000
+
+/** `work`, or `fallback` once `ms` have passed (or `work` fails). */
+function withinMs<T>(ms: number, fallback: T, work: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  return Promise.race([work.catch(() => fallback), new Promise<T>((resolve) => { timer = setTimeout(() => resolve(fallback), ms) })])
+    .finally(() => clearTimeout(timer))
+}
 const EVENT_RELAXABLE: ReadonlySet<string> = new Set(['exact_event_not_confirmed'])
 const WITH_PEOPLE_RELAXABLE: ReadonlySet<string> = new Set(['exact_event_not_confirmed', 'depicts_unverified_person'])
 const NONE_RELAXABLE: ReadonlySet<string> = new Set()
@@ -4206,6 +4215,8 @@ export async function loadHtmlCarouselContext(
     return error ? null : { url: serviceClient.storage.from('A47').getPublicUrl(path).data.publicUrl, path }
   }
   const likenessCommon = {
+    ...(allowPhotoViolence ? { allowViolence: true } : {}),
+    briefKindFor: (position: number) => deskBriefs.get(position)?.kind,
     positions: likenessPositions,
     requirements: subjectRequirements,
     window: likenessWindow,
@@ -4216,7 +4227,7 @@ export async function loadHtmlCarouselContext(
   }
   const likenessPhotos: Promise<Map<number, LikenessPhoto>> = likenessPositions.length === 0
     ? Promise.resolve(new Map())
-    : photoDesk
+    : withinMs(LIKENESS_REFERENCE_MAX_MS, new Map<number, LikenessPhoto>(), photoDesk
       ? referencesFromPool({ ...likenessCommon, pool: { match: imageMatch, candidates: realImageCandidates, measured: photoDesk.measured } })
         .then((photos) => {
           console.info('[html-carousel] likeness references', { runId, from: 'photo_desk', slides: likenessPositions, found: Object.fromEntries([...photos].map(([position, photo]) => [String(position), photo.candidateId])) })
@@ -4235,10 +4246,10 @@ export async function loadHtmlCarouselContext(
         }).then(({ photos, record }) => {
           console.info('[html-carousel] likeness references', { runId, from: 'own_round', ...record })
           return photos
-        })
+        }))
   const pictureMs = new Array<number>(unresolvedSlides.length).fill(0)
   const pictureReferencesMs = new Array<number | null>(unresolvedSlides.length).fill(null)
-  const aiAssets = await mapWithConcurrency(unresolvedSlides, assetConcurrency, async (slide, pictureIndex) => {
+  const madeAssets = await mapWithConcurrency(unresolvedSlides, assetConcurrency, async (slide, pictureIndex) => {
     const pictureStartedAt = Date.now()
     const requirement = requirementByPosition.get(slide.position)
     const fallbackReason = fallbackReasonFor(slide)
@@ -4304,12 +4315,7 @@ export async function loadHtmlCarouselContext(
       landmarkCodes(resolved).length > 0
         ? { ...resolved, asset: { ...resolved.asset, reasonCodes: Array.from(new Set([...(resolved.asset.reasonCodes ?? []), ...landmarkCodes(resolved)])) } }
         : resolved
-    )).then(async (resolved) => {
-      // ENG-2446 — the real photo found for the person this likeness shows, for a drawn set to draw them from.
-      const likeness = resolved.asset.personLikeness
-      const photo = likeness ? (await likenessPhotos).get(slide.position) : undefined
-      return likeness && photo ? { ...resolved, asset: { ...resolved.asset, personLikeness: { ...likeness, photo } } } : resolved
-    }).then((resolved) => (
+    )).then((resolved) => (
       // ENG-2231 review — a note naming someone the classifier could not place: the slide goes to review.
       unconfirmedNoteNamesFor(slide.position).length > 0 && allowRealPeople !== true
         ? { ...resolved, asset: { ...resolved.asset, reasonCodes: Array.from(new Set([...(resolved.asset.reasonCodes ?? []), PICTURE_NOTE_PERSON_UNCONFIRMED_CODE])) } }
@@ -4323,6 +4329,14 @@ export async function loadHtmlCarouselContext(
     )).finally(() => {
       pictureMs[pictureIndex] = Date.now() - pictureStartedAt
     })
+  })
+  // ENG-2446 — the real photo found for each person a likeness shows, for a drawn set to draw them from: attached once
+  // every picture is made (never holding a picture's turn), and only as long as its round's own time allows.
+  const foundLikenessPhotos = await likenessPhotos
+  const aiAssets = foundLikenessPhotos.size === 0 ? madeAssets : madeAssets.map((resolved, index) => {
+    const likeness = resolved.asset.personLikeness
+    const photo = likeness ? foundLikenessPhotos.get(unresolvedSlides[index].position) : undefined
+    return likeness && photo ? { ...resolved, asset: { ...resolved.asset, personLikeness: { ...likeness, photo } } } : resolved
   })
   const contentStage: CarouselContentStageRecord | undefined = unresolvedSlides.length
     ? {

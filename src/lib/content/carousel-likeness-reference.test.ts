@@ -41,6 +41,12 @@ describe('ENG-2446 — the real photo a drawn likeness is drawn from', () => {
   it("never a pair the gate refused, a page portrait nobody recognised, a watermarked photo, the operator's own or none of a person", () => {
     expect(pick({ scores: [score('a', 0.9)], gateResults: [gate('a', false)], analyses: [analysis('a')] } as never, ['a'])).toBeNull()
     expect(pick({ scores: [score('a', 0.9, ['named_person_page_portrait'])], gateResults: [gate('a', true)], analyses: [analysis('a')] } as never, ['a'])).toBeNull()
+    // Review of #2885 — found under a short form of the name (a namesake), an unconfirmed still, no head count.
+    expect(pick({ scores: [score('a', 0.9, ['person_named_by_short_name'])], gateResults: [gate('a', true)], analyses: [analysis('a')] } as never, ['a'])).toBeNull()
+    expect(pick({ scores: [score('a', 0.9, ['source_video_frame_unconfirmed'])], gateResults: [gate('a', true)], analyses: [analysis('a')] } as never, ['a'])).toBeNull()
+    expect(pick({ scores: [score('a', 0.9)], gateResults: [gate('a', true)], analyses: [analysis('a', { prominentPeople: undefined })] } as never, ['a'])).toBeNull()
+    // A recognised portrait standing in for an event's photo is them: a fine reference.
+    expect(pick({ scores: [score('a', 0.9, ['named_person_portrait'])], gateResults: [gate('a', true)], analyses: [analysis('a')] } as never, ['a'])?.id).toBe('a')
     expect(pick({ scores: [score('a', 0.9)], gateResults: [gate('a', true)], analyses: [analysis('a', { watermarked: true })] } as never, ['a'])).toBeNull()
     expect(pick({ scores: [score('operator-photo-1', 0.9)], gateResults: [gate('operator-photo-1', true)], analyses: [analysis('operator-photo-1')] } as never, ['operator-photo-1'])).toBeNull()
     expect(pick({ scores: [score('a', 0.9)], gateResults: [gate('a', true)], analyses: [analysis('a', { depictsIdentifiablePeople: false, prominentPeople: 0 })] } as never, ['a'])).toBeNull()

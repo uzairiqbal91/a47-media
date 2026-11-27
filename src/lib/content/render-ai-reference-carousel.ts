@@ -1467,8 +1467,9 @@ function templateLabelAvoid(composed: HtmlFallbackSlideResult) {
  * person (`drawnFromPhoto`) trades its `ai_person_likeness` hold for `person_drawn_from_photo`, and its record names the
  * photo it was drawn from (the caption's "Illustration based on a photo from …"), only when it shipped as that drawing:
  * painted (never the template or the deck layout, which lay its story picture), with the photo as its CONTENT, never
- * repainted without it, never read as a photo or as photo-real people, never in the photographic register. Anything
- * else keeps the hold. Mutates `slideMetadata`.
+ * repainted without it, read as a drawing (a check that never answered is no read), never as photo-real people, never in
+ * the photographic register, and with its "AI-generated image" label stamped. Anything else keeps the hold. Mutates
+ * `slideMetadata`.
  */
 export function liftDrawnFromPhotoHolds(
   slideMetadata: Array<Record<string, unknown>>,
@@ -1483,15 +1484,22 @@ export function liftDrawnFromPhotoHolds(
     if (!codes.includes(AI_PERSON_LIKENESS_CODE)) continue
     const entries = (meta.reference_manifest as { entries?: Array<{ role?: string; source_url?: string }> } | undefined)?.entries ?? []
     const paintedFromPhoto = entries.some((entry) => entry.role === 'content' && entry.source_url === photo.sourceUrl)
-    const shippedAsDrawing = meta.model !== 'html' && meta.model !== 'deck' && !meta.picture_repaint && meta.picture_register !== 'photographic'
-      && !codes.some((code) => code === PAINTED_ARTWORK_READS_AS_PHOTO_CODE || code === PAINTED_PHOTOREAL_PEOPLE_OR_SIGNS_CODE || code === 'html_fallback')
+    // Review of #2885 — a positive read that it is a drawing: a check that never answered lifts nothing.
+    const made = (meta.style_media as { made_picture?: { reads_as_photo?: boolean | null; unread?: string } } | undefined)?.made_picture
+    const readAsDrawing = made?.reads_as_photo === false && !made.unread
+    const shippedAsDrawing = readAsDrawing && meta.model !== 'html' && meta.model !== 'deck' && !meta.picture_repaint && meta.picture_register !== 'photographic'
+      // Review of #2885 — and with its "AI-generated image" label on it: unlabelled, it stays held.
+      && !codes.some((code) => code === PAINTED_ARTWORK_READS_AS_PHOTO_CODE || code === PAINTED_PHOTOREAL_PEOPLE_OR_SIGNS_CODE || code === 'html_fallback' || code === AI_IMAGE_LABEL_FAILED_CODE)
     if (!paintedFromPhoto || !shippedAsDrawing) continue
     const content = (meta.content_asset ?? {}) as Record<string, unknown>
+    const swap = (list: unknown) => [...(Array.isArray(list) ? list as string[] : []).filter((code) => code !== AI_PERSON_LIKENESS_CODE), PERSON_DRAWN_FROM_PHOTO_CODE]
     slideMetadata[index] = {
       ...meta,
-      reason_codes: [...codes.filter((code) => code !== AI_PERSON_LIKENESS_CODE), PERSON_DRAWN_FROM_PHOTO_CODE],
+      reason_codes: swap(codes),
       content_asset: {
         ...content,
+        // Review of #2885 — the review panel reads these too: no "waits for someone to approve it" left behind.
+        ...(Array.isArray(content.reason_codes) ? { reason_codes: Array.from(new Set(swap(content.reason_codes))) } : {}),
         reason_code: 'photo_redrawn_in_style',
         redraw_source: { web_photo: photo.candidateId.startsWith('visual-search-image-'), credit: photo.credit, source_url: photo.sourceUrl },
       },
