@@ -27,7 +27,7 @@ import type { CarouselSubjectRequirement } from '@/lib/content/carousel-subject-
 import { searchWikimediaCommonsPhotos, type CommonsPhotoSearchResult } from '@/lib/content/wikimedia-commons-photos'
 import { searchOpenversePhotos } from '@/lib/content/openverse-photos'
 import { searchPexelsPhotos } from '@/lib/content/pexels-photos'
-import { searchGoogleImages } from '@/lib/content/serper-images'
+import { searchGoogleImages, type GoogleImagesSearchResult } from '@/lib/content/serper-images'
 import type { PictureBrief } from '@/lib/content/carousel-picture-brief'
 import { interleaveLibraryQueries, photoLibraryQueries, type PhotoLibraryQueriesResult } from '@/lib/content/photo-library-queries'
 
@@ -73,6 +73,14 @@ export interface PhotoDeskSearchResult {
   tryHarder?: TryHarderRecord
   /** ENG-2038 — the Pexels round for the slides the web left without a photo. */
   stock?: StockRoundRecord
+  /** ENG-2444 — each slide's Google Images plan: its own queries and how many of their photos it takes. */
+  googlePlan?: GoogleSlidePlan[]
+  /** ENG-2444 — every Google photo the desk tried, in the order tried: what became of it is read by {@link googlePhotoFates}. */
+  googleTrace?: GooglePhotoTrace[]
+  /** ENG-2444 — why each candidate that would not download failed (`http_403`, `network`, …), by candidate id. */
+  downloadFailures?: ReadonlyMap<string, string>
+  /** ENG-2444 — each round's matcher trouble (a failed batch, unreadable rows): a later round never hides an earlier one's. */
+  matcherErrors?: Array<{ round: 'first' | 'try_harder' | 'stock'; error: string }>
 }
 
 /**
@@ -144,28 +152,221 @@ export function stockQueriesFor(positions: readonly number[], bySlide: Map<numbe
 
 /** ENG-2444 — the most Google Images searches one round runs. */
 export const GOOGLE_MAX_QUERIES = 8
-
-/**
- * ENG-2444 — the Google Images searches for these slides: each slide's first brief query, then each one's second, so
- * every slide is searched for before any gets a third. A slide briefed `none` is not searched. PURE.
- */
 /** ENG-2444 review — Google Images' share of the first round, and the deadline it needs left to start. */
 export const GOOGLE_MAX_MS = 20_000
 export const GOOGLE_MIN_LEFT_MS = 180_000
+/**
+ * ENG-2444 (staging 90a9918c, 27 Nov: slide 2, about Mattar Al Tayer, got one Google portrait of him and an AI
+ * likeness) — a slide briefed `person` takes up to this many Google photos from its own searches: a portrait is the
+ * hardest photo to pass (the right face, alone, sharp at its window), so it gets the most tries.
+ */
+export const GOOGLE_PERSON_SLIDE_PHOTOS = 4
+/** Any other briefed slide: this many, or {@link GOOGLE_SLIDE_PHOTOS_MANY} when three or more such slides are searched. */
+export const GOOGLE_SLIDE_PHOTOS = 3
+export const GOOGLE_SLIDE_PHOTOS_MANY = 2
+/** The most Google photos one round adds to the pool. */
+export const GOOGLE_MAX_PHOTOS = 12
+/** A slide whose photos will not download (a 403, not a photo) tries up to this many further results of its own. */
+export const GOOGLE_SPARE_TRIES = 3
 
-export function briefQueriesFor(positions: readonly number[], briefs: ReadonlyMap<number, PictureBrief>, max = GOOGLE_MAX_QUERIES): string[] {
-  const lists = positions.map((position) => briefs.get(position)).filter((brief): brief is PictureBrief => brief !== undefined && brief.kind !== 'none').map((brief) => brief.queries)
+/** ENG-2444 — one slide's Google Images searches and how many of their photos it takes. */
+export interface GoogleSlidePlan {
+  position: number
+  person: boolean
+  queries: string[]
+  limit: number
+}
+
+/**
+ * ENG-2444 — each briefed slide's Google Images searches, at most `max` in all: every slide's first query, then a
+ * person slide's others (its portraits need the tries), then the other slides' in turn. A person slide takes up to
+ * {@link GOOGLE_PERSON_SLIDE_PHOTOS} photos, any other {@link GOOGLE_SLIDE_PHOTOS} (two when three or more are
+ * searched), {@link GOOGLE_MAX_PHOTOS} in all. A slide briefed `none` is not searched; a query two slides share is
+ * searched once, for the first. Returns the plan and the searches in the order they run. PURE.
+ */
+export function googleSearchPlan(positions: readonly number[], briefs: ReadonlyMap<number, PictureBrief>, max = GOOGLE_MAX_QUERIES): { slides: GoogleSlidePlan[]; queries: string[] } {
+  const briefed = positions.map((position) => briefs.get(position)).filter((brief): brief is PictureBrief => brief !== undefined && brief.kind !== 'none')
   const seen = new Set<string>()
-  const out: string[] = []
-  for (let round = 0; out.length < max && lists.some((list) => list.length > round); round++) {
-    for (const list of lists) {
-      const query = list[round]
-      if (!query || seen.has(query.toLowerCase())) continue
-      seen.add(query.toLowerCase())
-      out.push(query)
-      if (out.length >= max) break
+  const lists = briefed.map((brief) => brief.queries.map((query) => query.replace(/\s+/g, ' ').trim()).filter((query) => {
+    const key = query.toLowerCase()
+    if (query.length < 3 || seen.has(key)) return false
+    seen.add(key)
+    return true
+  }))
+  const taken = briefed.map(() => 0)
+  const order: string[] = []
+  const take = (index: number) => {
+    if (order.length >= max || taken[index] >= lists[index].length) return
+    order.push(lists[index][taken[index]++])
+  }
+  briefed.forEach((_, index) => take(index))
+  briefed.forEach((brief, index) => { if (brief.kind === 'person') while (order.length < max && taken[index] < lists[index].length) take(index) })
+  for (let round = 1; order.length < max && briefed.some((brief, index) => brief.kind !== 'person' && taken[index] < lists[index].length); round++) {
+    briefed.forEach((brief, index) => { if (brief.kind !== 'person' && taken[index] <= round) take(index) })
+  }
+  const others = briefed.filter((brief) => brief.kind !== 'person').length
+  const slides = briefed.map((brief, index) => ({
+    position: brief.position,
+    person: brief.kind === 'person',
+    queries: lists[index].slice(0, taken[index]),
+    limit: brief.kind === 'person' ? GOOGLE_PERSON_SLIDE_PHOTOS : others >= 3 ? GOOGLE_SLIDE_PHOTOS_MANY : GOOGLE_SLIDE_PHOTOS,
+  })).filter((slide) => slide.queries.length > 0)
+  // Over the round's limit: the other slides give up photos first, the last slide first, never below one each.
+  const total = () => slides.reduce((sum, slide) => sum + slide.limit, 0)
+  for (const person of [false, true]) {
+    while (total() > GOOGLE_MAX_PHOTOS && slides.some((slide) => slide.person === person && slide.limit > 1)) {
+      for (let index = slides.length - 1; index >= 0 && total() > GOOGLE_MAX_PHOTOS; index--) {
+        if (slides[index].person === person && slides[index].limit > 1) slides[index].limit--
+      }
     }
   }
+  return { slides, queries: order }
+}
+
+/** ENG-2444 — one Google photo the desk tried for a slide, and where it stopped when that was before the pool. */
+export interface GooglePhotoTrace {
+  id: string
+  /** The slide whose searches found it (absent: the search gave no per-query results). */
+  slide?: number
+  imageUrl: string
+  sourceUrl: string
+  /** Set when it never reached the pool: `download_failed:<reason>`, `already_a_candidate` (a cited photo or its page), `paid_stock`. */
+  stopped?: string
+}
+
+/**
+ * ENG-2444 — each planned slide's Google photos, from its own searches, Google's order taken from each search in turn:
+ * the person slides choose first, then the others, a photo (or its page) going to the first slide that finds it. Each
+ * photo is downloaded now (once, shared with the matcher and the measurements); one that will not download is replaced
+ * by the slide's next result, up to {@link GOOGLE_SPARE_TRIES} more. Ids are `<prefix>google-<slide>-<n>`.
+ */
+export async function pickGooglePhotos(params: {
+  plan: GoogleSlidePlan[]
+  result: GoogleImagesSearchResult
+  idPrefix: string
+  /** Why a photo is never tried (`already_a_candidate`: a cited photo, or a page searched before), or null. */
+  excluded: (row: ResolvedSourceImage) => string | null
+  /** Downloads the photo; returns why it failed, or null when it downloaded. */
+  download: (candidate: CarouselImageCandidate & { slide?: number }) => Promise<string | null>
+}): Promise<{ picked: Array<CarouselImageCandidate & { slide?: number }>; trace: GooglePhotoTrace[] }> {
+  const byQuery = params.result.byQuery
+  if (!byQuery) {
+    // No per-search results: Google's own mix, in order, for no slide in particular.
+    const picked = params.result.photos.filter((row) => !params.excluded(row)).slice(0, GOOGLE_MAX_PHOTOS)
+      .map((row, index) => ({ ...row, id: `${params.idPrefix}google-${index + 1}` }))
+    return { picked, trace: picked.map((row) => ({ id: row.id, imageUrl: row.imageUrl, sourceUrl: row.sourceUrl })) }
+  }
+  const listFor = new Map(params.result.queries.map((query, index) => [query.toLowerCase(), byQuery[index] ?? []]))
+  const claimed = new Set<string>()
+  const chooseOrder = [...params.plan].sort((a, b) => Number(b.person) - Number(a.person))
+  const rowsBySlide = new Map<number, ResolvedSourceImage[]>()
+  for (const slide of chooseOrder) {
+    const lists = slide.queries.map((query) => listFor.get(query.toLowerCase()) ?? [])
+    const rows: ResolvedSourceImage[] = []
+    for (let round = 0; lists.some((list) => list.length > round); round++) {
+      for (const list of lists) {
+        const row = list[round]
+        if (!row || claimed.has(row.imageUrl) || claimed.has(row.sourceUrl)) continue
+        claimed.add(row.imageUrl)
+        claimed.add(row.sourceUrl)
+        rows.push(row)
+      }
+    }
+    rowsBySlide.set(slide.position, rows)
+  }
+  const perSlide = await Promise.all(params.plan.map(async (slide) => {
+    const rows = rowsBySlide.get(slide.position) ?? []
+    const trace: GooglePhotoTrace[] = []
+    const picked: Array<CarouselImageCandidate & { slide: number }> = []
+    let next = 0
+    let tries = 0
+    while (picked.length < slide.limit && next < rows.length && tries < slide.limit + GOOGLE_SPARE_TRIES) {
+      // In Google's order, the ones never tried among them: the trace reads as the slide's results did.
+      const wave: Array<{ candidate: CarouselImageCandidate & { slide: number }; excluded: string | null }> = []
+      let tried = 0
+      while (tried < slide.limit - picked.length && next < rows.length && tries < slide.limit + GOOGLE_SPARE_TRIES) {
+        const row = rows[next++]
+        const excluded = params.excluded(row)
+        wave.push({ candidate: { ...row, id: `${params.idPrefix}google-${slide.position}-${next}`, slide: slide.position }, excluded })
+        if (!excluded) {
+          tried++
+          tries++
+        }
+      }
+      const failures = await Promise.all(wave.map(({ candidate, excluded }) => (excluded ? Promise.resolve(excluded) : params.download(candidate).then(
+        (failure) => (failure ? `download_failed:${failure}` : null),
+        () => 'download_failed:error',
+      ))))
+      wave.forEach(({ candidate }, index) => {
+        const stopped = failures[index]
+        trace.push({ id: candidate.id, slide: slide.position, imageUrl: candidate.imageUrl, sourceUrl: candidate.sourceUrl, ...(stopped ? { stopped } : {}) })
+        if (!stopped) picked.push(candidate)
+      })
+    }
+    return { picked, trace }
+  }))
+  return { picked: perSlide.flatMap((slide) => slide.picked), trace: perSlide.flatMap((slide) => slide.trace) }
+}
+
+/**
+ * ENG-2444 — what became of each Google photo, compact enough for the render record: `cut_by_pool_cap`,
+ * `download_failed:<reason>`, `not_scored` (the matcher never read it), `placed:<slide>`, `desk_refused:<checks>`,
+ * `passed_not_placed` (another photo won its slide), `gate_refused:<codes>`, `below_bar:<score>`, `already_a_candidate`,
+ * `paid_stock` or `not_considered`. Its own slide's verdict is the one read; a photo found for no slide takes the first. PURE.
+ */
+export function googlePhotoFates(params: {
+  trace: readonly GooglePhotoTrace[]
+  /** The candidates of the whole pool, every round. */
+  pooled: ReadonlySet<string>
+  downloadFailures?: ReadonlyMap<string, string>
+  /** The candidates the matcher read. */
+  scored: ReadonlySet<string>
+  /** The photo placed on each slide (candidate id → slide). */
+  placed: ReadonlyMap<string, number>
+  verdicts: ReadonlyArray<{ slidePosition: number; candidateId: string; pass: boolean; failed: readonly string[] }>
+  screened: ReadonlyArray<{ slidePosition: number; candidateId: string; why: readonly string[] }>
+}): Array<{ id: string; slide?: number; image: string; page: string; fate: string }> {
+  const hostOf = (url: string) => {
+    try {
+      return new URL(url).hostname.replace(/^www\./, '')
+    } catch {
+      return ''
+    }
+  }
+  const mine = <T extends { slidePosition: number; candidateId: string }>(rows: ReadonlyArray<T>, entry: GooglePhotoTrace): T | undefined => {
+    const own = rows.filter((row) => row.candidateId === entry.id)
+    return own.find((row) => row.slidePosition === entry.slide) ?? (entry.slide === undefined ? own[0] : undefined)
+  }
+  const fateOf = (entry: GooglePhotoTrace): string => {
+    if (entry.stopped) return entry.stopped
+    if (!params.pooled.has(entry.id)) return 'cut_by_pool_cap'
+    const failure = params.downloadFailures?.get(entry.id)
+    if (failure) return `download_failed:${failure}`
+    if (!params.scored.has(entry.id)) return 'not_scored'
+    const placedOn = params.placed.get(entry.id)
+    if (placedOn !== undefined) return `placed:${placedOn}`
+    const verdict = mine(params.verdicts, entry)
+    if (verdict) return verdict.pass ? 'passed_not_placed' : `desk_refused:${verdict.failed.join('+')}`
+    const screened = mine(params.screened, entry)
+    if (screened) {
+      const below = screened.why.find((why) => why.startsWith('match_score_below_bar:'))
+      return below ? `below_bar:${below.slice('match_score_below_bar:'.length)}` : `gate_refused:${screened.why.join('+')}`
+    }
+    return 'not_considered'
+  }
+  return params.trace.map((entry) => ({
+    id: entry.id,
+    ...(entry.slide !== undefined ? { slide: entry.slide } : {}),
+    image: hostOf(entry.imageUrl),
+    page: hostOf(entry.sourceUrl),
+    fate: fateOf(entry),
+  }))
+}
+
+/** Lists taken one from each in turn: every list's first, then every list's second. */
+function inTurn<T>(lists: T[][]): T[] {
+  const out: T[] = []
+  for (let round = 0; lists.some((list) => list.length > round); round++) for (const list of lists) if (round < list.length) out.push(list[round])
   return out
 }
 
@@ -291,13 +492,21 @@ export async function runPhotoDeskSearch(params: {
   /** ENG-2444 — each slide's picture brief: its Google Images searches run in the first round, beside the others. */
   briefs?: ReadonlyMap<number, PictureBrief>
 }): Promise<PhotoDeskSearchResult> {
+  /** ENG-2444 — why each download failed (the last try's reason), for the record. */
+  const downloadFailures = new Map<string, string>()
   const fetchOnce = async (candidate: Pick<CarouselImageCandidate, 'id' | 'imageUrl'>): Promise<Buffer | null> => {
     if (params.isOperatorCandidate(candidate as CarouselImageCandidate)) {
       const downloaded = await downloadImageAsBase64(candidate.imageUrl).catch(() => null)
-      return downloaded && !downloaded.mime.includes('svg') ? Buffer.from(downloaded.base64, 'base64') : null
+      const bytes = downloaded && !downloaded.mime.includes('svg') ? Buffer.from(downloaded.base64, 'base64') : null
+      if (!bytes) downloadFailures.set(candidate.id, 'operator_photo_unreadable')
+      return bytes
     }
     const fetched = await fetchSourcePhotoDetailed(candidate.imageUrl)
-    if ('bytes' in fetched) return fetched.bytes
+    if ('bytes' in fetched) {
+      downloadFailures.delete(candidate.id)
+      return fetched.bytes
+    }
+    downloadFailures.set(candidate.id, fetched.failure)
     // A deterministic refusal (a 4xx, a page that is not an image, too small) is not tried again.
     if (!fetched.retryable) throw new DeterministicFetchFailure(fetched.failure)
     return null
@@ -384,11 +593,30 @@ export async function runPhotoDeskSearch(params: {
   // Review: never with too little of the render's deadline left (the painter needs most of it), and within 20 s.
   const deskDeadline = params.stock?.deadlineAt ?? params.tryHarder?.deadlineAt
   const googleTime = deskDeadline === undefined || deskDeadline - Date.now() >= GOOGLE_MIN_LEFT_MS
-  const googleQueries = params.briefs && googleTime ? briefQueriesFor(uncovered.map((slide) => slide.position), params.briefs) : []
-  const searchGoogle = (): Promise<CommonsPhotoSearchResult> => (googleQueries.length > 0
-    ? searchGoogleImages({ queries: googleQueries, limit: Math.max(3, Math.min(12, uncovered.length * 3)), maxMs: GOOGLE_MAX_MS }).catch(failedLibrary)
-    : Promise.resolve({ status: 'skipped', queries: [], photos: [] }))
-  const [visualSearch, { libraryQueries, commons, openverse }, google] = await Promise.all([
+  // ENG-2444 — each slide's own searches and share: a person slide up to four photos of its person.
+  const googlePlan = params.briefs && googleTime ? googleSearchPlan(uncovered.map((slide) => slide.position), params.briefs) : { slides: [], queries: [] }
+  const seenImages = new Set(params.verifiedCandidates.map((candidate) => candidate.imageUrl))
+  // ENG-921 — a page the last search turned down is not a candidate again.
+  const seenPages = new Set([...params.verifiedCandidates.map((candidate) => candidate.sourceUrl), ...(again?.excludePages ?? [])])
+  const searchGoogle = async (): Promise<{ google: CommonsPhotoSearchResult; picked: Array<CarouselImageCandidate & { slide?: number }>; trace: GooglePhotoTrace[] }> => {
+    if (googlePlan.queries.length === 0) return { google: { status: 'skipped', queries: [], photos: [] }, picked: [], trace: [] }
+    const limit = Math.min(GOOGLE_MAX_PHOTOS, googlePlan.slides.reduce((sum, slide) => sum + slide.limit, 0))
+    const google = await searchGoogleImages({ queries: googlePlan.queries, limit, maxMs: GOOGLE_MAX_MS }).catch(failedLibrary)
+    if (google.status !== 'completed') return { google, picked: [], trace: [] }
+    // Each photo is downloaded as it is picked, beside the other searches: one that will not download gives its
+    // place to the slide's next result (staging 90a9918c: Arabian Business answered 403 for Mattar Al Tayer).
+    const { picked, trace } = await pickGooglePhotos({
+      plan: googlePlan.slides,
+      result: google,
+      idPrefix: params.webIdPrefix,
+      excluded: (row) => (seenImages.has(row.imageUrl) || seenPages.has(row.sourceUrl)
+        ? 'already_a_candidate'
+        : isPaidStockUrl(row.imageUrl) || isPaidStockUrl(row.sourceUrl) ? 'paid_stock' : null),
+      download: async (candidate) => ((await fetchBytes(candidate)) ? null : downloadFailures.get(candidate.id) ?? 'unreadable'),
+    })
+    return { google, picked, trace }
+  }
+  const [visualSearch, { libraryQueries, commons, openverse }, { google, picked: googlePicked, trace: googleTrace }] = await Promise.all([
     discoverFocusedVisualSources({
       articleTitle: params.articleTitle,
       // ENG-921 — the operator's subject is already on the slide the caller hands in ("Photo wanted: …").
@@ -407,9 +635,6 @@ export async function runPhotoDeskSearch(params: {
     searchGoogle(),
   ])
 
-  const seenImages = new Set(params.verifiedCandidates.map((candidate) => candidate.imageUrl))
-  // ENG-921 — a page the last search turned down is not a candidate again.
-  const seenPages = new Set([...params.verifiedCandidates.map((candidate) => candidate.sourceUrl), ...(again?.excludePages ?? [])])
   const keep = (row: ResolvedSourceImage) => {
     if (seenImages.has(row.imageUrl) || seenPages.has(row.sourceUrl)) return false
     if (isPaidStockUrl(row.imageUrl) || isPaidStockUrl(row.sourceUrl)) return false
@@ -419,7 +644,16 @@ export async function runPhotoDeskSearch(params: {
   }
   const usable = visualSearch.candidatePages.filter((page) => page.status === 'usable' && page.imageUrl)
   // ENG-2444 — first: a photo of the slide's own subject is the one a picture editor would have picked.
-  const googleCandidates = google.photos.filter(keep).map((row, index) => ({ ...row, id: `${params.webIdPrefix}google-${index + 1}` }))
+  const googleCandidates: CarouselImageCandidate[] = googlePicked.filter(keep).map(({ slide: _slide, ...candidate }) => candidate)
+  const slideOfGoogle = new Map(googlePicked.map((row) => [row.id, row.slide]))
+  const personSlides = new Set(googlePlan.slides.filter((slide) => slide.person).map((slide) => slide.position))
+  // A person slide's Google photos lead the whole pool (the most specific photos there are: never cut first); the
+  // other slides' Google photos are taken one slide at a time, in turn.
+  const personGoogle = googleCandidates.filter((candidate) => personSlides.has(slideOfGoogle.get(candidate.id) ?? -1))
+  const otherGoogleBySlide = googlePlan.slides.filter((slide) => !slide.person)
+    .map((slide) => googleCandidates.filter((candidate) => slideOfGoogle.get(candidate.id) === slide.position))
+  const unplannedGoogle = googleCandidates.filter((candidate) => slideOfGoogle.get(candidate.id) === undefined)
+  const otherGoogle = [...inTurn(otherGoogleBySlide), ...unplannedGoogle]
   const specific = usable.filter((page) => page.focus !== 'broad').map(webRow).filter(keep)
   const commonsRows = commons.photos.filter(keep)
   const openverseRows = openverse.photos.filter(keep)
@@ -434,7 +668,8 @@ export async function runPhotoDeskSearch(params: {
   // alone filled the budget, so the library photos (the ones an everyday subject needs) were cut.
   // ENG-2444 — the Google Images photos lead, every other place: the others keep their order behind them.
   const webCandidates: CarouselImageCandidate[] = [
-    ...alternate(googleCandidates, alternate(specificCandidates, libraryCandidates)),
+    ...personGoogle,
+    ...alternate(otherGoogle, alternate(specificCandidates, libraryCandidates)),
     ...broad.map((row, index) => ({ ...row, id: `${params.webIdPrefix}broad-${index + 1}` })),
   ]
   const candidates = [...params.verifiedCandidates, ...webCandidates.slice(0, room)]
@@ -459,6 +694,13 @@ export async function runPhotoDeskSearch(params: {
     measurePhotoDeskCandidates({ candidates: newCandidates, fetchBytes, ...measureWindows }),
   ])
   const measured = new Map([...verifiedMeasured, ...webMeasured])
+  /** ENG-2444 — a round's matcher trouble, kept: the next round's `webPhotoMatch` replaces this one's. */
+  const matcherErrors: NonNullable<PhotoDeskSearchResult['matcherErrors']> = []
+  const noteMatcher = (round: 'first' | 'try_harder' | 'stock', match: CarouselImageMatchResult) => {
+    const error = match.webPhotoMatch?.error ?? (match.webPhotoMatch?.status === 'vision_unavailable' ? 'vision_unavailable' : undefined)
+    if (error) matcherErrors.push({ round, error: error.slice(0, 300) })
+  }
+  if (newCandidates.length > 0) noteMatcher('first', imageMatch)
   const first: PhotoDeskSearchResult = {
     initialMatch,
     imageMatch,
@@ -470,6 +712,10 @@ export async function runPhotoDeskSearch(params: {
     candidates,
     measured,
     searchedFor: uncovered.map((slide) => slide.position),
+    ...(googlePlan.slides.length > 0 ? { googlePlan: googlePlan.slides } : {}),
+    ...(googleTrace.length > 0 ? { googleTrace } : {}),
+    downloadFailures,
+    matcherErrors,
   }
   // ENG-2038 — Pexels, for what the web rounds left without a photo.
   const stockRound = async (result: PhotoDeskSearchResult): Promise<PhotoDeskSearchResult> => {
@@ -507,6 +753,7 @@ export async function runPhotoDeskSearch(params: {
         }),
         measurePhotoDeskCandidates({ candidates: added, fetchBytes, ...measureWindows }),
       ])
+      if (!late) noteMatcher('stock', match)
       return { added, match, measuredMore }
     }
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -598,6 +845,7 @@ export async function runPhotoDeskSearch(params: {
       }),
       measurePhotoDeskCandidates({ candidates: more, fetchBytes, ...measureWindows }),
     ])
+    if (!late) noteMatcher('try_harder', match)
     return { added: more, match, measuredMore, queries }
   }
   let timer: ReturnType<typeof setTimeout> | undefined

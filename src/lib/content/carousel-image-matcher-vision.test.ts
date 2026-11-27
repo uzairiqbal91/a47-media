@@ -781,3 +781,50 @@ describe('ENG-2403 — on a carousel slide about one event, a photo of another o
     expect((await matchCarouselImages(slides, [tribeca], requirements, {})).gateResults.flatMap((gate) => gate.reasonCodes)).not.toContain('photo_from_another_occasion')
   })
 })
+
+describe('ENG-2444 (staging 90a9918c) — one unreadable row drops only its own photo, never the batch', () => {
+  const row = (index: number, extra: Record<string, unknown> = {}) => ({
+    candidate_index: index,
+    visual_summary: `Photo ${index}`,
+    subjects: ['road'],
+    entities: [],
+    depicts_identifiable_people: false,
+    text_density: 0.02,
+    editorial_photo: true,
+    crop_suitability: 0.9,
+    slide_scores: [{ slide_position: 1, semantic_relevance: 0.8, entity_match: 0.5, same_event: false, rationale: 'On topic.' }],
+    ...extra,
+  })
+  const candidates = [0, 1, 2].map((index) => ({ id: `web-${index}`, imageUrl: `https://cdn/${index}.jpg`, sourceUrl: `https://news/${index}` }))
+  const previous = { model: 'test', status: 'matched' as const, analyses: [], scores: [], gateResults: [], assignments: [] }
+
+  it('clamps out-of-range scores and cuts over-long text; a row missing a field is dropped and named', async () => {
+    visionMock.mockResolvedValueOnce(JSON.stringify({
+      candidates: [
+        row(0, { crop_suitability: 1.2, visual_summary: 'x'.repeat(700), entities: Array.from({ length: 14 }, (_, n) => `Name ${n}`), embedded_text: 'y'.repeat(260) }),
+        row(1, { text_density: undefined }),
+        row(2, { slide_scores: [{ slide_position: 1, semantic_relevance: 1.4, entity_match: 0.5, same_event: false, rationale: 'r'.repeat(400) }, { slide_position: 1, semantic_relevance: 0.5 }] }),
+      ],
+    }))
+    const result = await extendCarouselImageMatch({ slides: [{ position: 1, headline: 'Bridges planned' }], previous, previousCandidates: [], newCandidates: candidates, requirements: [] })
+    expect(result.analyses.map((analysis) => analysis.candidateId)).toEqual(['web-0', 'web-2'])
+    expect(result.analyses[0]).toMatchObject({ cropSuitability: 1, visualSummary: 'x'.repeat(600), embeddedText: 'y'.repeat(200) })
+    expect(result.analyses[0].entities).toHaveLength(12)
+    const score = result.scores.find((entry) => entry.candidateId === 'web-2')!
+    expect(score).toMatchObject({ semanticRelevance: 1, rationale: 'r'.repeat(300) })
+    expect(result.scores.filter((entry) => entry.candidateId === 'web-2')).toHaveLength(1)
+    expect(result.webPhotoMatch?.error).toMatch(/^2 unreadable: candidates\.1\.text_density: /)
+  })
+
+  it('reads the candidates object inside an array (staging, 2 and 21 Nov), and still fails a batch with no readable row', async () => {
+    visionMock.mockResolvedValueOnce(JSON.stringify([{ candidates: [row(0), row(1)] }]))
+    const wrapped = await extendCarouselImageMatch({ slides: [{ position: 1, headline: 'Bridges planned' }], previous, previousCandidates: [], newCandidates: candidates.slice(0, 2), requirements: [] })
+    expect(wrapped.analyses).toHaveLength(2)
+    expect(wrapped.webPhotoMatch?.error).toBeUndefined()
+
+    visionMock.mockResolvedValueOnce(JSON.stringify({ candidates: [row(0, { editorial_photo: 'yes' })] }))
+    const none = await matchCarouselImages([{ position: 1, headline: 'Bridges planned' }], candidates.slice(0, 1), [])
+    expect(none.status).toBe('vision_unavailable')
+    expect(none.error).toMatch(/invalid JSON — candidates\.0\.editorial_photo: .*reply began/)
+  })
+})

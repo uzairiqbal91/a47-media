@@ -87,6 +87,11 @@ export function serperImageCandidate(image: SerperImage): ResolvedSourceImage | 
 /** The search's result, with the size Google gives for each photo it returns (by `imageUrl`), when it gives one. */
 export interface GoogleImagesSearchResult extends CommonsPhotoSearchResult {
   sizes?: Record<string, { width: number; height: number }>
+  /**
+   * ENG-2444 — every usable photo each query found, in Google's order, aligned with `queries` (a failed query: none):
+   * the photo desk takes each slide's photos from its own queries, and a spare when one will not download.
+   */
+  byQuery?: ResolvedSourceImage[][]
 }
 
 async function searchOnce(apiKey: string, query: string, sizes: Map<string, { width: number; height: number }>, tbs?: string, timeoutMs = TIMEOUT_MS): Promise<ResolvedSourceImage[]> {
@@ -190,5 +195,5 @@ export async function searchGoogleImages(params: { queries: string[]; limit: num
     const size = known.get(photo.imageUrl)
     return size ? [[photo.imageUrl, size] as const] : []
   }))
-  return { status: 'completed', queries, photos, searches, ...(Object.keys(sizes).length > 0 ? { sizes } : {}) }
+  return { status: 'completed', queries, photos, searches, byQuery: lists, ...(Object.keys(sizes).length > 0 ? { sizes } : {}) }
 }

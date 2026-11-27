@@ -229,7 +229,7 @@ import {
   type PhotoDeskRecord,
   photoFitsWindow,
 } from '@/lib/content/carousel-photo-desk'
-import { runPhotoDeskSearch, type PhotoDeskSearchAgain } from '@/lib/content/carousel-photo-desk-search'
+import { googlePhotoFates, runPhotoDeskSearch, type GooglePhotoTrace, type PhotoDeskSearchAgain, type PhotoDeskSearchResult } from '@/lib/content/carousel-photo-desk-search'
 import { slidePhotoRequestsFor } from '@/lib/content/carousel-slide-photo-request'
 import { carouselSetHasPhotoSpot, isUsablePhotoSpace, photoWindowSizes } from '@/lib/content/carousel-photo-spots'
 import { readRoutedPhotoSpots } from '@/lib/content/carousel-photo-window-render'
@@ -453,8 +453,20 @@ export interface PhotoDeskSummary {
   openverse?: { status: string; queries: string[]; photos: number; error?: string }
   /** ENG-982 — each searched slide's library queries (`photoLibraryQueries`). */
   library_queries?: { status: string; by_slide: Record<string, string[]>; error?: string }
-  /** ENG-2444 — the Google Images search with the briefs' queries (absent on decks rendered before it). */
-  google?: { status: string; queries: string[]; photos: number; error?: string }
+  /**
+   * ENG-2444 — the Google Images search with the briefs' queries (absent on decks rendered before it): each slide's
+   * share (`per_slide`, slide → photos it may take) and what became of every Google photo tried (`fates`).
+   */
+  google?: {
+    status: string
+    queries: string[]
+    photos: number
+    error?: string
+    per_slide?: Record<string, number>
+    fates?: ReturnType<typeof googlePhotoFates>
+  }
+  /** ENG-2444 — each round's matcher trouble (a failed batch, unreadable rows), never hidden by a later round. */
+  matcher_errors?: NonNullable<PhotoDeskSearchResult['matcherErrors']>
   /** ENG-2444 — each slide's picture brief, as the desk used it (absent on decks rendered before it). */
   picture_briefs?: {
     status: string
@@ -3657,6 +3669,21 @@ export async function loadHtmlCarouselContext(
       operatorSupplied: operator,
     })
   }
+  /** ENG-2444 — what became of each Google photo the desk tried, read off this deck's own pool, match and deal. */
+  const googleFates = (trace: GooglePhotoTrace[]) => googlePhotoFates({
+    trace,
+    pooled: new Set(realImageCandidates.map((candidate) => candidate.id)),
+    downloadFailures: photoDesk?.downloadFailures,
+    scored: new Set(imageMatch.analyses.map((analysis) => analysis.candidateId)),
+    placed: new Map(assignments.map((assignment) => [assignment.candidateId, assignment.slidePosition])),
+    verdicts: deskAssignment?.verdicts ?? [],
+    screened: imageMatch.status === 'matched'
+      ? screenedOutPairs({
+          match: imageMatch,
+          eligible: eligibleScoresForPhotoPolicy({ match: imageMatch, slides: matchSlides, candidates: realImageCandidates, requirements: subjectRequirements, policy: photoPolicy }),
+        })
+      : [],
+  })
   const realAssetsByPosition = new Map<number, Pick<CarouselRenderSlide, 'resolvedImageUrl' | 'asset' | 'extraResolvedImageUrls'>>()
   await Promise.all(assignments.map(async (assignment) => {
     const asset = await resolveRealAsset(
@@ -4321,7 +4348,10 @@ export async function loadHtmlCarouselContext(
               queries: photoDesk.google.queries,
               photos: photoDesk.google.photos.length,
               ...(photoDesk.google.error ? { error: photoDesk.google.error } : {}),
+              ...(photoDesk.googlePlan ? { per_slide: Object.fromEntries(photoDesk.googlePlan.map((slide) => [String(slide.position), slide.limit])) } : {}),
+              ...(photoDesk.googleTrace ? { fates: googleFates(photoDesk.googleTrace) } : {}),
             },
+            ...(photoDesk.matcherErrors?.length ? { matcher_errors: photoDesk.matcherErrors } : {}),
             picture_briefs: {
               status: pictureBriefs.status,
               ...(pictureBriefs.error ? { error: pictureBriefs.error } : {}),

@@ -69,6 +69,11 @@ describe('ENG-2444 — Google Images (Serper) for the photo desk', () => {
     expect(result.status).toBe('completed')
     expect(result.photos.map((photo) => photo.imageUrl)).toEqual([1, 2, 4].map((n) => `https://img.example${n}.com/dhoni-${n}.jpg`))
     expect(result.sizes?.['https://img.example4.com/dhoni-4.jpg']).toEqual({ width: 1200, height: 800 })
+    // ENG-2444 — and every usable photo each query found, in Google's order, for the desk's per-slide picks.
+    expect(result.byQuery?.map((list) => list.map((photo) => photo.imageUrl))).toEqual([
+      [1, 2, 3].map((n) => `https://img.example${n}.com/dhoni-${n}.jpg`),
+      [1, 4, 5].map((n) => `https://img.example${n}.com/dhoni-${n}.jpg`),
+    ])
   })
 
   it('no key: skipped, never fetched', async () => {
