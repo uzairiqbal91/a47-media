@@ -1149,7 +1149,7 @@ export async function runPhotoDeskSearch(params: {
         entry.outcome = 'mended'
         entry.id = id
         downloads.set(id, Promise.resolve(outcome.bytes))
-        const candidate: CarouselImageCandidate = { ...original, id, imageUrl: stored, photoFix: { recipe: pick.recipe, from: original.id, originalImageUrl: original.imageUrl } }
+        const candidate: CarouselImageCandidate = { ...original, id, imageUrl: stored, photoFix: { recipe: pick.recipe, from: original.id, originalImageUrl: original.imageUrl, ...(pick.soft ? { soft: true } : {}) } }
         return candidate
       }))
       const added = mended.filter((candidate): candidate is CarouselImageCandidate => candidate !== null)

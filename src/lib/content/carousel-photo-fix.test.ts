@@ -38,8 +38,8 @@ describe('ENG-2445 — which photos the fix round mends', () => {
       bare: [2, 3, 4],
     })
     expect(picks).toEqual([
-      { slide: 2, candidateId: 'b', recipe: 'upscale', score: 0.9 },
-      { slide: 3, candidateId: 'd', recipe: 'upscale', score: 0.7 },
+      { slide: 2, candidateId: 'b', recipe: 'upscale', score: 0.9, soft: true },
+      { slide: 3, candidateId: 'd', recipe: 'upscale', score: 0.7, soft: true },
     ])
   })
 

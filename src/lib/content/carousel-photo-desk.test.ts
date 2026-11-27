@@ -99,6 +99,29 @@ describe('ENG-891 — the photo desk\'s measurements', () => {
     expect(verdict(WINDOW).checks.sharpness).toMatchObject({ score: 10, pass: false })
   })
 
+  it('ENG-2445 — a mended photo needing no enlargement is not held to the sharpness bar; enlarged again, or not mended, it is', () => {
+    const soft = { width: 2048, height: 2048, dhash: '0', sharpness: 30, window: WINDOW, coverScale: 0.53 }
+    const check = (photoFix: boolean, measurement = soft, fix: { recipe: 'clean' | 'upscale'; soft?: boolean } = { recipe: 'clean' }) => checkPhotoForSlide({
+      slidePosition: 1,
+      candidate: { id: 'p-fixed', imageUrl: 'https://store.example/p.jpg', sourceUrl: 'https://news.example/p', ...(photoFix ? { photoFix: { ...fix, from: 'p', originalImageUrl: 'https://cdn.example/p.jpg' } } : {}) },
+      score: { totalScore: 0.8, entityMatch: 0.3 },
+      analysis: undefined,
+      measurement,
+      requirement: undefined,
+      minScore: 0.5,
+    })
+    expect(check(true).checks.sharpness).toMatchObject({ score: 30, pass: true, mended: true })
+    expect(check(true).failed).not.toContain('sharpness')
+    expect(check(false).failed).toContain('sharpness')
+    expect(check(true, { ...soft, width: 900, height: 900 }).failed).toContain('sharpness')
+    // Review of #2881 — an enlargement of a small photo that was sharp enough is exempt too; a mend of a SOFT original
+    // (either recipe) still has to clear the bar; and a mend the slide enlarges even slightly (1076 px in 1080) is held.
+    expect(check(true, soft, { recipe: 'upscale' }).failed).not.toContain('sharpness')
+    expect(check(true, soft, { recipe: 'upscale', soft: true }).failed).toContain('sharpness')
+    expect(check(true, soft, { recipe: 'clean', soft: true }).failed).toContain('sharpness')
+    expect(check(true, { ...soft, width: 1076, height: 1076 }).failed).toContain('sharpness')
+  })
+
   it('a 64-bit dHash sees the same photo re-encoded or resized as a duplicate, and another photo as not', async () => {
     // A photo's broad light and shade: a few soft blobs over a gradient, with grain.
     const scene = async (seed: number) => {
