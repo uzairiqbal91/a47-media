@@ -403,6 +403,9 @@ export type CarouselCopyShortening =
   // ENG-1955 — a quotation did not fit its box even at the readable minimum: it was kept whole (a quote is
   // never cut or dropped) and drawn at that size, and the slide goes to a reviewer.
   | 'copy_did_not_fit'
+  // ENG-2430 (Andre, 27 Nov) — a template cover's own headline did not fit even whole at the readable minimum and was
+  // drawn cut ("KETTLE"): the slide is held for a person (`publish-headless.ts`).
+  | 'cover_headline_cut'
 
 /** The compositor shrinks a headline to 0.7× before it gives up, so a slot holds ~1.4× its cap. */
 const COMPOSITOR_SHRINK_FLOOR = 0.7

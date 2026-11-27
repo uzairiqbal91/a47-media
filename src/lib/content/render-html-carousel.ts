@@ -1,6 +1,6 @@
 import { AI_IMAGE_LABEL_FAILED_CODE, AI_PERSON_LIKENESS_CODE, AI_PICTURE_NAMED_SUBJECT_CODE, PICTURE_NOTE_PERSON_UNCONFIRMED_CODE, NO_MADE_UP_ARTWORK, NO_PHOTO_NO_INVENTED_WRITING, NO_PHOTO_STORY_SUBJECT, PERSON_SKETCH_RULE, personLikenessNames, personLikenessRule, REQUESTED_PERSON_SKETCH_CODE } from '@/lib/content/no-photo-picture-subject'
 import { MAX_VIDEO_STILLS, MAX_VIDEO_STILLS_FOR_PANELS, videoStillsForDeck, youtubeVideoSource, type VideoStill } from '@/lib/content/source-video-stills'
-import { composedSlideLabelAvoid, likenessLabelApplies, stampAiImageLabel } from '@/lib/content/ai-image-label'
+import { composedSlideLabelAvoid, likenessLabelApplies, photoStyleLabelApplies, stampAiImageLabel } from '@/lib/content/ai-image-label'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   composeSatoriCarouselSlide,
@@ -130,6 +130,9 @@ import {
   ILLUSTRATIONS_BY_REQUEST_CODE,
   PHOTO_STYLE_PICTURE_ILLUSTRATED_CODE,
   noPhotoPictureRegister,
+  landmarkDrawnAmongPhotos,
+  LANDMARK_DRAWN_AMONG_PHOTOS_CODE,
+  LANDMARK_DRAWN_CODE,
   type NoPhotoArtworkBy,
   type NoPhotoPictureRegister,
   summarizeCarouselQa,
@@ -195,6 +198,7 @@ import {
   type CarouselSubjectRequirement,
 } from '@/lib/content/carousel-subject-requirement'
 import { classifyCarouselEntities, type CarouselEntityClassification } from '@/lib/content/carousel-entity-classifier'
+import { landmarksNamedIn } from '@/lib/content/carousel-landmarks'
 import {
   inspectCarouselSemanticAssignments,
   replayAssignedPhoto,
@@ -228,19 +232,21 @@ import { carouselSetHasPhotoSpot, isUsablePhotoSpace, photoWindowSizes } from '@
 import { readRoutedPhotoSpots } from '@/lib/content/carousel-photo-window-render'
 import { spotScrimsPx, type ReferenceScrim } from '@/lib/content/carousel-photo-full-bleed'
 import type { NormalizedBox, PersonKeepBox } from '@/lib/content/carousel-photo-window'
-import { citedSourceOutlet, resolveSourceImageUrls, type ResolvedSourceImage } from '@/lib/content/source-image'
+import { primarySourcePhotoRow, resolveSourceImageUrls, type ResolvedSourceImage } from '@/lib/content/source-image'
 import { fetchUsableSourcePhoto } from '@/lib/content/source-photo-validation'
 import { normalizeSources } from '@/lib/content/sources'
 import { coverScopeAfterRender } from '@/lib/content/cover-scope'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
 import {
   BRAND_PRODUCT_CANDIDATE_ID,
+  BRAND_PRODUCT_NOT_SHOWN_CODE,
   BRAND_PRODUCT_PHOTO_CODE,
   CLOSING_WITHOUT_PRODUCT_CODE,
   OTHER_PRODUCT_PHOTO_DROPPED_CODE,
   brandProductAsset,
   brandProductDeckNote,
   brandProductDrawNote,
+  brandProductNoProductNote,
   brandProductOf,
   checkFoundPhotosForOtherProducts,
   loadBrandProductPhotos,
@@ -2951,15 +2957,7 @@ export async function loadHtmlCarouselContext(
     endedAt: sourcePhotosEndedAt ?? Date.now(),
   }
   const verifiedRealImageRows: ResolvedSourceImage[] = [
-    ...(primaryImageUrl
-      ? [{
-          imageUrl: primaryImageUrl,
-          sourceUrl: verifiedSources[0]?.url || primaryImageUrl,
-          sourceName: verifiedSources[0]?.source_name || verifiedSources[0]?.title,
-          // ENG-2401 — credited to its publisher or site, never the headline above.
-          outlet: citedSourceOutlet({ ...verifiedSources[0], url: verifiedSources[0]?.url || primaryImageUrl }),
-        }]
-      : []),
+    ...(primaryImageUrl ? [primarySourcePhotoRow(primaryImageUrl, verifiedSources[0], resolvedSourceImages)] : []),
     ...resolvedSourceImages.filter(
       (candidate) =>
         candidate.imageUrl !== primaryImageUrl &&
@@ -3722,6 +3720,8 @@ export async function loadHtmlCarouselContext(
   const brandProductAssets = new Map<number, ReturnType<typeof brandProductAsset>>()
   const droppedFoundPhotos = new Map<number, string>()
   const guardedSlides = new Set<number>()
+  /** ENG-2330 — painted slides about one of the brand's products that no saved photo shows: held for a person. */
+  const productNotShown = new Set<number>()
   let brandProductDeck: BrandProductDeck | undefined
   /** The photo itself would be on the slide, not a picture painted from it. */
   // ENG-2421 (Andre, 27 Nov) — on a painted deck the saved photo is the painter's guide on every product slide, each its
@@ -3807,9 +3807,21 @@ export async function loadHtmlCarouselContext(
       realAssetsByPosition.delete(position)
       assignmentByPosition.delete(position)
     }
+    // ENG-2330 (Andre, 27 Nov) — on a painted deck the product is only ever painted from its saved photo. A picture slide
+    // not painted from it shows no product at all, never a blank look-alike; one naming an item of the brand that no
+    // saved photo shows is also held for a person to add that photo or change the slide. A slide keeping a found photo,
+    // the operator's or a real person's, is left as it was.
+    const paintsProductOnly = options.prewarmPainterReferences !== undefined && !deckPhotoAsk
+    const paintedWithout = (position: number) => !brandProductAssets.has(position) && !keptForOperatorOrPerson(position) && !realAssetsByPosition.has(position)
+    if (paintsProductOnly) for (const position of brandProduct.plan.notShown) if (guardedSlides.has(position) && paintedWithout(position)) productNotShown.add(position)
+    const withoutProduct = new Set(paintsProductOnly
+      ? [...brandProduct.plan.withoutProduct, ...brandProduct.plan.ownOther.keys()].filter(paintedWithout)
+      : [])
     brandProductDeck = {
       brandName,
+      products: brandProduct.plan.products,
       guarded: guardedSlides,
+      ...(withoutProduct.size > 0 ? { withoutProduct } : {}),
       ...(drawFrom.size > 0 ? { drawFrom } : {}),
       record: {
         plan: brandProduct.plan.status,
@@ -3824,6 +3836,7 @@ export async function loadHtmlCarouselContext(
         : {}),
       ...(sceneSlides.length > 0 ? { product_scenes: sceneSlides } : {}),
         ...(brandProduct.plan.ownOther.size > 0 ? { other_product_of_brand: [...brandProduct.plan.ownOther].map(([position, why]) => ({ position, why })) } : {}),
+        ...(withoutProduct.size > 0 ? { no_product_painted: [...withoutProduct].sort((a, b) => a - b) } : {}),
         found_photos: check.status,
         ...(check.error ? { found_photos_error: check.error } : {}),
         ...(droppedFoundPhotos.size > 0 ? { dropped: [...droppedFoundPhotos].map(([position, why]) => ({ position, why })) } : {}),
@@ -3831,6 +3844,7 @@ export async function loadHtmlCarouselContext(
     }
   }
   const brandProductNoteFor = (position: number): string | undefined => {
+    if (brandProductDeck?.withoutProduct?.has(position)) return brandProductNoProductNote(brandProductDeck)
     if (!brandProductDeck || !guardedSlides.has(position)) return undefined
     const drawn = brandProductDeck.drawFrom?.get(position)
     return drawn ? `${brandProductDeckNote(brandProductDeck)} ${drawn.note}` : brandProductDeckNote(brandProductDeck)
@@ -3947,6 +3961,14 @@ export async function loadHtmlCarouselContext(
     const pictureStartedAt = Date.now()
     const requirement = requirementByPosition.get(slide.position)
     const fallbackReason = fallbackReasonFor(slide)
+    // ENG-2431 (Andre, 27 Nov) — a slide naming a real venue or landmark gets a drawing, never a photo-style picture of it.
+    const namesLandmark = landmarksNamedIn([slide.headline, slide.body, slideSubjects.get(slide.position)].filter(Boolean).join('. '), subjectEntityClassification).length > 0
+    const landmarkCodes = (resolved: { resolvedImageUrl?: string; asset: { assetType: string; imageRegister?: string } }) => (
+      namesLandmark && resolved.resolvedImageUrl && resolved.asset.assetType === 'ai_fallback' && resolved.asset.imageRegister === 'illustration'
+        && noPhotoPictureRegister({ photoPolicy, noIllustrations }) === 'photographic'
+        ? [LANDMARK_DRAWN_CODE, ...(landmarkDrawnAmongPhotos({ photoPolicy, noIllustrations, namesLandmark }) ? [LANDMARK_DRAWN_AMONG_PHOTOS_CODE] : [])]
+        : []
+    )
     return resolveAiAsset({
       position: slide.position,
       total: slideDrafts.length,
@@ -3996,8 +4018,12 @@ export async function loadHtmlCarouselContext(
       attribution: runCostAttribution(runId, run as { client_workspace_id?: string | null; metadata?: unknown } | null),
       // ENG-1358 — photographic for every deck but "illustrations only" (after ENG-1162's later photo
       // ask) and a "no illustrations" deck, whose allowed artwork (ENG-917) stays illustrated.
-      pictureRegister: noPhotoPictureRegister({ photoPolicy, noIllustrations }),
+      pictureRegister: noPhotoPictureRegister({ photoPolicy, noIllustrations, namesLandmark }),
     }).then((resolved) => (
+      landmarkCodes(resolved).length > 0
+        ? { ...resolved, asset: { ...resolved.asset, reasonCodes: Array.from(new Set([...(resolved.asset.reasonCodes ?? []), ...landmarkCodes(resolved)])) } }
+        : resolved
+    )).then((resolved) => (
       // ENG-2231 review — a note naming someone the classifier could not place: the slide goes to review.
       unconfirmedNoteNamesFor(slide.position).length > 0 && allowRealPeople !== true
         ? { ...resolved, asset: { ...resolved.asset, reasonCodes: Array.from(new Set([...(resolved.asset.reasonCodes ?? []), PICTURE_NOTE_PERSON_UNCONFIRMED_CODE])) } }
@@ -4092,14 +4118,14 @@ export async function loadHtmlCarouselContext(
       ? { ...resolved, resolvedImageUrl: undefined }
       : resolved
     const archetype = selectCarouselSlideArchetype(styleProfile, layoutSlide, slideDrafts.length, deckArchetypeIdAt(slide.position))
+    const addedCodes = [
+      ...(slide.productClose && !closesOnProduct && !keptByRepaint.has(slide.position) ? [CLOSING_WITHOUT_PRODUCT_CODE] : []),
+      ...(droppedFoundPhotos.has(slide.position) && !brandProductOf(resolved.asset) ? [OTHER_PRODUCT_PHOTO_DROPPED_CODE] : []),
+      ...(productNotShown.has(slide.position) && !brandProductOf(resolved.asset) ? [BRAND_PRODUCT_NOT_SHOWN_CODE] : []),
+    ]
     return {
       ...resolved,
-      ...(slide.productClose && !closesOnProduct && !keptByRepaint.has(slide.position)
-        ? { asset: { ...resolved.asset, reasonCodes: Array.from(new Set([...(resolved.asset.reasonCodes ?? []), CLOSING_WITHOUT_PRODUCT_CODE])) } }
-        : {}),
-      ...(droppedFoundPhotos.has(slide.position) && !brandProductOf(resolved.asset)
-        ? { asset: { ...resolved.asset, reasonCodes: Array.from(new Set([...(resolved.asset.reasonCodes ?? []), OTHER_PRODUCT_PHOTO_DROPPED_CODE])) } }
-        : {}),
+      ...(addedCodes.length > 0 ? { asset: { ...resolved.asset, reasonCodes: Array.from(new Set([...(resolved.asset.reasonCodes ?? []), ...addedCodes])) } } : {}),
       styleArchetypeId: archetype.id,
       styleArchetypeRole: archetype.role,
       styleArchetypeReason: archetype.reason,
@@ -5394,7 +5420,9 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
     : meaning?.operatorCopy
       ? readOperatorWordFields(storedSlide?.copy_policy?.operator_fields)
       : []
-  const fitCopy = (rewrite: typeof rewriteHeadline) => fitFallbackSlideCopy({
+  // ENG-2430 — the cover's own headline is set smaller whole before any cut; one its body was joined onto is ENG-2335's to
+  // split (shrinking the joined words would set the body in headline type).
+  const fitCopy = (rewrite: typeof rewriteHeadline, cover = slide.position === 1 && !normalized.changed) => fitFallbackSlideCopy({
     rewriteHeadline: rewrite,
     params: composeParams,
     operatorFields,
@@ -5413,6 +5441,7 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
     language: meaning?.language,
     deadlineAt: params.deadlineAt,
     ...(keptTypeFloor ? { floorPx: keptTypeFloor } : {}),
+    ...(cover ? { cover: true } : {}),
   })
   let fit = await fitCopy(rewriteHeadline)
   // ENG-2335 — a cover whose body could only join its headline, and whose joined words were then cut ("A sunflower brings a
@@ -5426,7 +5455,7 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
     const own = { headline: params.slide.headline, body: '', highlightPhrase: params.slide.highlightPhrase }
     const joined = composeParams
     composeParams = { ...joined, slide: { ...joined.slide, ...own } }
-    const alone: NonNullable<typeof fit> = await fitCopy(undefined) ?? { copy: own, fitFloorPx: {}, fallback: {}, operatorKeptOverBox: false, verbatimKeptOverBox: false }
+    const alone: NonNullable<typeof fit> = await fitCopy(undefined, true) ?? { copy: own, fitFloorPx: {}, fallback: {}, operatorKeptOverBox: false, verbatimKeptOverBox: false }
     const drawnPx = (on: NonNullable<typeof fit>) => measureSatoriSlideText({ ...joined, slide: { ...joined.slide, ...on.copy }, fitFloorPx: on.fitFloorPx }).headline?.fontSizePx ?? 0
     // Never set smaller for it, nor cut itself.
     if (drawnPx(alone) >= drawnPx(fit) && alone.fallback.headline !== 'shortened') fit = { ...alone, fallback: { ...alone.fallback, body: 'shortened' } }
@@ -5471,6 +5500,17 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
   // ENG-2353 — the writer's body drawn clipped is the copy fit's work too: the reviewer is told.
   const clippedBody = (metrics: { body?: { truncated?: boolean } | null } | undefined): CarouselCopyFitFallbackResult['fallback'] =>
     metrics?.body?.truncated && !quoteBody && !operatorFields.includes('body') ? { body: 'shortened' } : {}
+  // ENG-2430 (Andre, 27 Nov: shrink, then hold) — read from what was drawn, on every path (a joined body, nothing that
+  // fitted, a render out of time): a cover whose headline is cut, or clipped by the compose, waits for a person.
+  // Review: only the writer's OWN headline counts — a body joined onto it and cut leaves it whole ("A sunflower brings a
+  // little Sunday brightness" kept, "November 19" cut), and a headline that ends on its own "…" is not a cut.
+  const plainWords = (text: string | undefined) => (text ?? '').toLocaleLowerCase().replace(/[.!?…]+$/u, '').replace(/\s+/g, ' ').trim()
+  const ownHeadline = params.slide.headline ?? ''
+  const coverHeadlineCut = (headlineFit: CarouselCopyFitFallbackResult['fallback']['headline'], drawnHeadline: string | undefined, metrics: { headline?: { truncated?: boolean } | null } | undefined) =>
+    slide.position === 1 && (
+      ((headlineFit === 'shortened' || headlineFit === 'highlight_phrase') && !plainWords(drawnHeadline).includes(plainWords(ownHeadline)))
+      || (Boolean(metrics?.headline?.truncated) && !ownHeadline.trim().endsWith('…'))
+    )
   if (!fit) {
     const composedAsIs = withHeadlineScale(await composeSatoriCarouselSlide(composeParams), headlineClear)
     return {
@@ -5479,7 +5519,12 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
       ...(headlineClear ? { headlineClear } : {}),
       composedCopy: { headline: composeParams.slide.headline, body: composeParams.slide.body, highlightPhrase: composeParams.slide.highlightPhrase },
       ...(clippedBody(composedAsIs.metrics).body ? { copyFitFallback: clippedBody(composedAsIs.metrics) } : {}),
-      ...(quoteLost({ headline: composeParams.slide.headline, body: composeParams.slide.body }) ? { copyShortening: ['copy_did_not_fit' as const] } : {}),
+      ...(quoteLost({ headline: composeParams.slide.headline, body: composeParams.slide.body }) || coverHeadlineCut(undefined, composeParams.slide.headline, composedAsIs.metrics)
+        ? { copyShortening: [
+          ...(quoteLost({ headline: composeParams.slide.headline, body: composeParams.slide.body }) ? ['copy_did_not_fit' as const] : []),
+          ...(coverHeadlineCut(undefined, composeParams.slide.headline, composedAsIs.metrics) ? ['cover_headline_cut' as const] : []),
+        ] }
+        : {}),
     }
   }
   const composed = withHeadlineScale(await composeSatoriCarouselSlide({
@@ -5491,6 +5536,7 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
   const shortening: CarouselCopyShortening[] = [
     ...(fit.operatorKeptOverBox ? ['operator_words_kept_over_box' as const] : []),
     ...(fit.verbatimKeptOverBox || quoteLost(fit.copy) ? ['copy_did_not_fit' as const] : []),
+    ...(coverHeadlineCut(fit.fallback.headline, fit.copy.headline, composed.metrics) ? ['cover_headline_cut' as const] : []),
   ]
   return {
     ...composed,
@@ -5538,6 +5584,11 @@ async function fitFallbackSlideCopy(input: {
   floorPx?: { headline?: number; body?: number }
   /** ENG-2353 — the deck's recorded language, when known: an English body is only cut at a whole clause. */
   language?: string
+  /**
+   * ENG-2430 (Andre, 27 Nov) — the slide is its deck's cover: its own headline is set smaller, whole, down to the
+   * readable minimum before anything rewrites or cuts it (a cut one is held by `composeFallbackSlide`).
+   */
+  cover?: boolean
   /** ENG-1733 — one rewrite of a writer's headline that does not fit, or null when refused or unfit. */
   rewriteHeadline?: (
     copy: CarouselFallbackCopy,
@@ -5575,10 +5626,21 @@ async function fitFallbackSlideCopy(input: {
 
     const writerOverflow = { headline: overflow.headline && !own('headline'), body: overflow.body && !own('body') }
     let writerLeft = writerOverflow
+    // ENG-2430 (Andre, 27 Nov: shrink, then hold) — a cover's headline whole and smaller first, down to the readable
+    // minimum: production Kettle & Co `7cda50fe` cut a ten-word cover headline to "KETTLE" at the kept size.
+    if (input.cover && writerOverflow.headline) {
+      const readablePx = input.slots.safeArea.slots.headline.budget.minFontSizePx
+      const laid = await layout(copy, { ...fitFloorPx, headline: readablePx })
+      if (laid.headline && !laid.headline.truncated) {
+        fitFloorPx.headline = readablePx
+        fallback.headline = 'smaller_type'
+        writerLeft = { ...writerOverflow, headline: false }
+      }
+    }
     // ENG-1733 — a cut headline reads unfinished ("…forecasts paired morning fog"): before any cut, the
     // writer's own headline set smaller, then ONE rewrite to a complete shorter headline when the
     // render has time for it (`rewriteHeadline` is absent when it has not).
-    if (writerOverflow.headline && input.rewriteHeadline) {
+    if (writerLeft.headline && input.rewriteHeadline) {
       // ENG-2133 — at the kept size the words already did not fit: straight to the rewrite (Andre: keep the
       // text big, shorten the copy).
       const smaller = floorPx?.headline !== undefined ? null : await fitCarouselCopyWithFallback({
@@ -7395,7 +7457,9 @@ async function renderHtmlCarouselForRunInScope(
       // photo-real) gets its "AI-generated image" label, clear of its words and logo; a label that could not be
       // drawn is on the slide's record for the reviewer.
       // The Satori composer always places a resolved picture (only the deck-template composer can drop one).
+      // ENG-2431 — a likeness, or a photo-style AI picture: either reads as a real photo, so it is labelled.
       const likenessLabel = likenessLabelApplies({ resolvedImageUrl: slide.resolvedImageUrl, personLikeness: slide.asset.personLikeness })
+        || photoStyleLabelApplies({ resolvedImageUrl: slide.resolvedImageUrl, asset: slide.asset })
         ? await stampAiImageLabel(compose.composite, {
             avoid: composedSlideLabelAvoid({
               width: context.input.width,

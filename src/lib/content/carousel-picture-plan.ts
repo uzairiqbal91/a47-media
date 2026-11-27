@@ -186,7 +186,7 @@ export async function planCarouselPictures(params: {
     ...(params.made?.length ? [`ALSO ALREADY MADE: slides ${params.made.join(', ')} each show the main thing their own words name.`] : []),
     ...(params.tried?.length ? [`TRIED AND REPEATED (never again, or a version of it): ${JSON.stringify(params.tried)}`] : []),
     ...listed('CLOSING SLIDES', params.closing),
-    ...(products.size > 0 ? [`PRODUCT SLIDES: ${JSON.stringify([...products.values()].map(({ position, product, parts, closing, scene }) => ({ position, product, parts: parts ?? [], ...(closing ? { closing: true } : {}), ...(scene ? { scene: true } : {}) })))}`] : []),
+    ...(products.size > 0 ? [`PRODUCT SLIDES: ${JSON.stringify([...products.values()].map(({ position, product, parts, closing, scene, focus }) => ({ position, product, parts: parts ?? [], ...(closing ? { closing: true } : {}), ...(scene ? { scene: true } : {}), ...(focus ? { toward: focus } : {}) })))}`] : []),
     `TO PLAN: slides ${plan.join(', ')}`,
   ].join('\n')
   const ask = async (prompt: string): Promise<PlanReply> => {

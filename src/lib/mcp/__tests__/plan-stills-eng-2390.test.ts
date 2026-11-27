@@ -36,6 +36,9 @@ import {
 import { startVideoForBrand } from '@/lib/mcp/start-brand-video'
 
 vi.mock('@/lib/mcp/start-media', () => ({ startImage: vi.fn(), startVideo: vi.fn() }))
+// ENG-2435 — a still prompt over the image route's limit is rewritten by the small-job model; here a stand-in, no network.
+vi.mock('@/lib/ai/condense-prompt', () => ({ shortenPrompt: vi.fn(async (text: string, max: number) => text.slice(0, max)) }))
+vi.mock('@/lib/ai/media-request-claim', () => ({ lookupMediaIdempotency: vi.fn(async () => null) }))
 
 const USER = '11111111-1111-4111-8111-111111111111'
 const PHOTO = '22222222-2222-4222-8222-222222222222'

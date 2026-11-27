@@ -32,7 +32,11 @@ const MAX_TOKENS = 4096
 const MAX_PHRASES = 40
 
 export type CarouselEntityClassification =
-  | { status: 'classified'; kinds: CarouselEntityKinds }
+  /**
+   * ENG-2431 — `landmarks`: the places that are a venue, stadium, arena, named building or landmark (never a country,
+   * city, district, street or region), by entity key. Absent on answers stored before it.
+   */
+  | { status: 'classified'; kinds: CarouselEntityKinds; landmarks?: string[] }
   | { status: 'unavailable'; reason: string }
 
 const KINDS = ['person', 'place', 'organization', 'other', 'unsure'] as const
@@ -40,6 +44,7 @@ const replySchema = z.object({
   entities: z.array(z.object({
     phrase: z.string(),
     kind: z.string().transform((kind) => kind.trim().toLowerCase().replace('organisation', 'organization')),
+    landmark: z.boolean().nullish().catch(null),
   })),
 })
 
@@ -50,7 +55,8 @@ For each phrase say what it names IN THIS STORY:
 - "organization": a company, government body, team, party, institution, brand or product.
 - "other": anything else — an event, a programme, a headline fragment, a website button or label ("WhatsApp Share", "Prayer Times"), a figure of speech.
 - "unsure": you cannot tell whether it is a person.
-Answer ONLY valid JSON: {"entities": [{"phrase": "<the phrase exactly as given>", "kind": "person|place|organization|other|unsure"}]}`
+For a "place" also say "landmark": true when it is a venue, stadium, arena, museum, tower, named building or landmark ("Anfield", "Burj Khalifa"); false when it is a country, city, district, street or region.
+Answer ONLY valid JSON: {"entities": [{"phrase": "<the phrase exactly as given>", "kind": "person|place|organization|other|unsure", "landmark": true|false}]}`
 
 export async function classifyCarouselEntities(params: {
   phrases: string[]
@@ -92,14 +98,16 @@ export async function classifyCarouselEntities(params: {
     if (!parsed.success) return { status: 'unavailable', reason: 'entity classifier returned invalid JSON' }
     const asked = new Set(phrases.map(carouselEntityKey))
     const kinds: CarouselEntityKinds = {}
+    const landmarks: string[] = []
     for (const entity of parsed.data.entities) {
       const key = carouselEntityKey(entity.phrase)
       // Only phrases we asked about, and only kinds we know; anything else stays unclassified and
       // falls to the word lists, never to a guess.
       if (!asked.has(key) || !(KINDS as readonly string[]).includes(entity.kind)) continue
       kinds[key] = entity.kind as CarouselEntityKind
+      if (entity.kind === 'place' && entity.landmark === true) landmarks.push(key)
     }
-    return { status: 'classified', kinds }
+    return { status: 'classified', kinds, ...(landmarks.length > 0 ? { landmarks } : {}) }
   } catch (error) {
     return { status: 'unavailable', reason: error instanceof Error ? error.message.slice(0, 200) : String(error) }
   }

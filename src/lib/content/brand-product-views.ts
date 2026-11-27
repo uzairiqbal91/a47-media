@@ -26,13 +26,15 @@ export interface ProductViewSlide {
   closing?: boolean
   /** ENG-2421 — its words are about something else, set around the whole product: never a close-up. */
   scene?: boolean
+  /** ENG-2421 — the part its words are about that its photo does not show: the whole product, framed toward it. */
+  focus?: string
 }
 
 /** Added to the picture plan's rules on a deck with product slides; a deck without them is asked exactly as before. */
 export const PRODUCT_VIEW_PLAN_RULES = `PRODUCT SLIDES: the slides listed under PRODUCT SLIDES picture the brand's own product, named there, on purpose: the rules above against one main thing on two slides do not apply BETWEEN them, and they get no "subject". Every other slide still shows something else: never that product.
 Its photo says what the product looks like, never where the camera stands. For each, choose:
 - "angle": the view of the product that best fits its words, in 1 to 4 words: "front", "side", "three-quarter", "top", "back", "underside", "inside", or a detail's own angle. Its words decide it (a slide about grip shows the sole, one about cleaning the inside shows the inside); vary it across these slides.
-- "part": the part or feature its words are about ("sole", "lid", "lining", "heel tab"), 1 to 3 words, for a close-up of it, whether or not its photo shows it; "" for the whole product. "" on slide 1 and on a slide marked "closing" or "scene".
+- "part": the part or feature its words are about ("sole", "lid", "lining", "heel tab"), 1 to 3 words, for a close-up of it, whether or not its photo shows it; "" for the whole product. "" on slide 1 and on a slide marked "closing", "scene" or "toward" (that one shows the whole product, turned toward the part named there).
 - "surface": what it stands on, in 1 to 3 words. "behind": what is behind it, 1 to 6 words. "light": 2 to 4 words. No two of these slides share a surface or a background: another kind of place each time, plain and real, that fits the words and claims nothing they do not say. Never a person or a hand, never writing, never a second product.
 - "beside": the natural raw material or ingredient its own words name (leaves, cane, fruit, ice, wool), in 1 to 4 words; "" for anything else. Never a part, layer or accessory of the product, and never a made thing (a ring, a sheet of metal, a strap, a bottle).
 - "distance": "close", "medium" or "far". Vary it.
@@ -57,6 +59,9 @@ const partKey = (value: string) => (value.toLowerCase().match(/[\p{L}\p{N}]+/gu)
 /** A part no photo of a product's outside shows. */
 const UNSEEN_PART = /\b(?:insides?|interiors?|inner|linings?|insoles?|footbeds?|undersides?|underneath|bottoms?|outsoles?|treads?|backs?|rear|reverse|contents?|threads?|seals?|gaskets?)\b/i
 
+/** ENG-2421 — a part that comes in several kinds or is swapped (a lid, a cap, a strap): its photo's one is the product's. */
+const SWAPPED_PART = /\b(?:lids?|caps?|tops?|closures?|straws?|spouts?|stoppers?|straps?|sleeves?|loops?|handles?)\b/i
+
 /** A planner's way of saying "no part": the whole product. */
 const NO_PART = /^(?:none|no part|n a|na|null|nil|all|whole|whole product|the whole product|entire product|full product|product|the product|item|it)$/
 
@@ -77,7 +82,7 @@ export interface ProductView {
  * from the angle that fits them (ENG-2424: any side, the photo's own or not). A part already shown up close on another
  * slide, or on the cover or closing slide, is the whole product; no surface is no view. PURE.
  */
-export function productViewFrom(choice: ProductViewChoice, slide: Pick<ProductViewSlide, 'parts' | 'closing' | 'scene' | 'position' | 'product'>, usedParts: ReadonlySet<string> = new Set()): ProductView | null {
+export function productViewFrom(choice: ProductViewChoice, slide: Pick<ProductViewSlide, 'parts' | 'closing' | 'scene' | 'position' | 'product' | 'focus'>, usedParts: ReadonlySet<string> = new Set()): ProductView | null {
   const surface = tidy(choice.surface, 40)
   const behind = tidy(choice.behind, 60)
   const light = tidy(choice.light, 40)
@@ -85,19 +90,24 @@ export function productViewFrom(choice: ProductViewChoice, slide: Pick<ProductVi
   const angle = tidy(choice.angle?.replace(/,/g, ' '), 40)
   if (!surface) return null
   const wanted = partKey(choice.part ?? '')
-  const part = wanted && !NO_PART.test(wanted) && wanted !== partKey(slide.product) && slide.position !== 1 && !slide.closing && !slide.scene && !usedParts.has(wanted)
-    ? (slide.parts ?? []).find((entry) => partKey(entry) === wanted) ?? tidy(choice.part?.replace(/,/g, ' '), 40).toLowerCase()
-    : undefined
+  const asked = wanted && !NO_PART.test(wanted) && wanted !== partKey(slide.product) && slide.position !== 1 && !slide.closing && !slide.scene && !usedParts.has(wanted)
+  const shown = asked ? (slide.parts ?? []).find((entry) => partKey(entry) === wanted) : undefined
+  // ENG-2421 (Andre, 27 Nov) — a lid, cap or strap its photo is known not to show is never drawn on its own (it would be
+  // a made-up part): the whole product, turned toward it. Any other part, shown or not, may be a close-up (ENG-2424).
+  // Unknown parts (the parts look failed): a close-up as before.
+  const part = slide.focus ? undefined : shown ?? (asked && (!slide.parts?.length || !SWAPPED_PART.test(wanted)) ? tidy(choice.part?.replace(/,/g, ' '), 40).toLowerCase() : undefined)
+  const toward = slide.focus ? tidy(slide.focus, 40) : asked && !part ? tidy(choice.part?.replace(/,/g, ' '), 40).toLowerCase() : undefined
   return {
-    subject: composeView({ part, angle, surface, behind, light, beside, distance: choice.distance }),
+    subject: composeView({ part, toward, angle, surface, behind, light, beside, distance: choice.distance }),
     ...(part ? { part: partKey(part) } : {}),
     surface,
   }
 }
 
-function composeView(view: { part?: string; angle?: string; surface: string; behind?: string; light?: string; beside?: string; distance?: string | null }): string {
+function composeView(view: { part?: string; toward?: string; angle?: string; surface: string; behind?: string; light?: string; beside?: string; distance?: string | null }): string {
   const product = view.part
     ? `a close-up of its ${view.part}`
+    : view.toward ? `the whole product, all of it in the picture, framed toward its ${view.toward}`
     : view.distance === 'far' ? 'the whole product, small, with clear space around it' : view.distance === 'close' ? 'the whole product, large, nearly filling the picture' : 'the whole product, all of it in the picture'
   return [
     `${product}, ${view.angle ? `angle: ${view.angle}` : 'from the angle that best fits the slide'}, on ${view.surface}`,

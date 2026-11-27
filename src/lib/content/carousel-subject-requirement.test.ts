@@ -5,6 +5,8 @@ import {
   deriveCarouselSubjectRequirements,
   entityNamesAlign,
   evaluateCarouselSubjectGate,
+  eventIsPastBackground,
+  PAST_EVENT_BACKGROUND,
   foldPersonAliases,
   identityNames,
   isSourceVideoStillCandidate,
@@ -1645,6 +1647,7 @@ describe('ENG-2402 — a real portrait of Rupa Biswas Sen, read by a shorter for
   })
 
   it('a shorter reading that is another person the story names is that person, not her', () => {
+    // ENG-2385 — a story name the derivation keeps (not her own short form, or given as a relative) is someone else.
     const two = { ...slide, storyEntities: [...slide.storyEntities, 'Rupa Biswas'] }
     expect(evaluateCarouselSubjectGate({
       requirement: two, candidateId: 'c', analysis: { entities: ['Rupa Biswas'], subjects: [], depictsIdentifiablePeople: true, prominentPeople: 1 },
@@ -1735,5 +1738,190 @@ describe('ENG-2402 — a real portrait of Rupa Biswas Sen, read by a shorter for
     expect(pageAndReadingName(slide, rupa, 'Rupa Biswas Sen at home', ['Rupa Biswas'])).toEqual({ named: true, confirmed: true, shortNameOnly: false })
     expect(pageAndReadingName(slide, rupa, page, ['Mita Biswas Sen']).confirmed).toBe(false)
     expect(pageAndReadingName(slide, rupa, 'Mita Biswas Sen sings', ['Rupa Biswas']).named).toBe(false)
+  })
+})
+
+// ENG-2433 (production, 27 Nov) — "Promoter Sia Farr" was read as one person's name with the job glued on, and the app
+// drew an AI likeness of that "person". A job title before a name is a title, never part of it.
+describe('a job title before a name is not part of it (ENG-2433)', () => {
+  const SIA = {
+    articleTitle: 'Kanye West to play Abu Dhabi on January 2',
+    articleSummary: 'Promoter Sia Farr confirmed the date at Zayed Sports City Stadium.',
+    verifiedSources: [{ title: 'Kanye West confirms Abu Dhabi show', excerpt: 'Promoter Sia Farr said tickets go on sale next week.' }],
+  }
+  const names = (requirement: { protectedEntities: string[]; identityEntities?: string[]; storyEntities?: string[] }) =>
+    [...requirement.protectedEntities, ...(requirement.identityEntities ?? []), ...(requirement.storyEntities ?? [])]
+
+  it.each([
+    ['in a sentence', { headline: 'Tickets go on sale next week', body: 'Promoter Sia Farr confirmed the date.' }],
+    ['as the whole headline', { headline: 'Promoter Sia Farr' }],
+  ])('%s: "Promoter Sia Farr" resolves to "Sia Farr"', (_where, copy) => {
+    const [requirement] = deriveCarouselSubjectRequirements({ ...SIA, slides: [{ position: 2, ...copy }] })
+    expect(names(requirement)).toContain('Sia Farr')
+    expect(names(requirement).some((name) => /promoter/i.test(name))).toBe(false)
+  })
+
+  it('the cutter splits the run at the job', () => {
+    expect(properNounPhrases('Promoter Sia Farr confirmed the date')).toContain('Sia Farr')
+    expect(properNounPhrases('Promoter Sia Farr confirmed the date')).not.toContain('Promoter Sia Farr')
+  })
+})
+
+describe('ENG-2433 review — a job word splits nothing else', () => {
+  it('a job word inside a show\'s or an event\'s name is part of it', () => {
+    expect(properNounPhrases('Top Chef Middle East returns to Dubai')).not.toContain('Middle East')
+    expect(properNounPhrases('Top Chef Middle East returns to Dubai')).toContain('Top Chef Middle East')
+  })
+
+  it('a leading "Sultan" stays in the name a headline opens', () => {
+    const [requirement] = deriveCarouselSubjectRequirements({
+      articleTitle: 'Sultan Al Jaber opens the climate summit',
+      articleSummary: 'Sultan Al Jaber opened the summit in Dubai.',
+      verifiedSources: [{ title: 'Sultan Al Jaber opens summit', excerpt: 'Sultan Al Jaber opened the summit.' }],
+      slides: [{ position: 1, headline: 'Sultan Al Jaber' }],
+    })
+    expect(requirement.protectedEntities).toContain('Sultan Al Jaber')
+    expect(requirement.protectedEntities).not.toContain('Al Jaber')
+  })
+})
+
+describe('ENG-2385 / ENG-2402 (production 05ae4797, 27 Nov) — the Rupa Biswas Sen deck: real photos of her, not AI likenesses', () => {
+  const rupa = 'Rupa Biswas Sen'
+  const kinds = {
+    [carouselEntityKey(rupa)]: 'person', [carouselEntityKey('Aaj Shanibar')]: 'other', [carouselEntityKey('Disco Jazz')]: 'other',
+    [carouselEntityKey('Worldwide FM')]: 'organization', [carouselEntityKey('Grand Theft Auto VI GTA')]: 'organization',
+  } as Record<string, CarouselEntityKind>
+  // The production deck's words, and its two cited sources (shortened): NDTV calls her "Rupa Sen" too.
+  const [cover, visit] = deriveCarouselSubjectRequirements({
+    articleTitle: 'Rupa Biswas Sen\'s 44-year-old Bengali disco hit finds global fame in GTA 6',
+    articleSummary: 'Singer Rupa Biswas Sen\'s 1982 track Aaj Shanibar features on Worldwide FM, an in-game radio station in Grand Theft Auto VI.',
+    verifiedSources: [
+      { title: 'Rupa Biswas Sen\'s 44-year-old Bengali disco hit finds global fame in GTA 6', excerpt: 'Singer Rupa Biswas Sen never imagined that a Bengali disco song she recorded more than four decades ago would reach a global audience. The song\'s journey began during Sen\'s visit to Canada, where she met Ashish Khan.' },
+      { title: 'Singer Rupa Biswas Sen Reacts As Bengali Disco Track Aaj Shanibar Features In GTA 6', excerpt: 'Will Rupa Sen return to making music now? Released in 1982, Aaj Shanibar was part of Rupa Biswas Sen\'s album Disco Jazz. What other songs were included in Rupa Sen\'s Disco Jazz album?' },
+    ],
+    slides: [
+      { position: 1, headline: 'A 44-year-old Bengali disco song finds new listeners in GTA 6', body: 'Rupa Biswas Sen\'s Aaj Shanibar is playing inside the game. Decades after it was recorded, players are discovering the Bengali track.' },
+      { position: 2, headline: 'Meet Aaj Shanibar', body: 'Rupa Biswas Sen recorded the song for her 1982 album Disco Jazz, during a visit to Canada.' },
+    ],
+    entityKinds: kinds,
+  })
+  // The four pages production refused her photos from, as the page reader reads them (title — description).
+  const indianExpress = { text: 'Bombed debut, dusty record in loft, GTA 6 comeback: The ‘Aaj Shanibar’ journey — Aaj Shanibar, Rupa Biswas recalled, was recorded during her 1982 trip to Canada at a modest studio in Calgary.', address: '/article/cities/kolkata/gta-6-rupa-biswas-aaj-shanibar-comeback-10976298/' }
+  const indiaToday = { text: 'GTA 6 features Bengali song Aaj Shanibar. But it was a heartbreak for singer Rupa Biswas — GTA 6: A song that barely sold in 1982 has found a new audience. Rupa Biswas\'s \'Aaj Shanibar\' is now reaching listeners across the world.', address: '/lifestyle/music/story/gta-6-music-radio-stations-rupa-biswas-aaj-shanibar-disco-jazz-album-itspc-3043303-2026-11-21' }
+  const ndtv = { text: 'How Bengali Disco Classic Aaj Shanibar Found Its Way Into GTA VI Decades After Its Release', address: '/entertainment/bengali-track-aaj-shanibar-once-struggled-to-find-listeners-now-it-is-part-of-gta-vi-12357817' }
+  const read = (requirement: CarouselSubjectRequirement, page: { text: string; address: string }, readings = ['Rupa Biswas']) =>
+    pageAndReadingName(requirement, rupa, page.text, readings, page.address)
+
+  it('the story\'s "Rupa Sen" is her own short form: pages naming her "Rupa Biswas" are hers, held for a check', () => {
+    expect(cover.storyEntities).not.toContain('Rupa Sen')
+    expect(read(cover, indianExpress)).toEqual({ named: true, confirmed: true, shortNameOnly: true })
+    expect(read(cover, indianExpress, ['Rupa Sen'])).toEqual({ named: true, confirmed: true, shortNameOnly: true })
+  })
+
+  it('an address runs on into a whole story name that is no person, never into one word of it', () => {
+    const records = { ...cover, storyEntities: [...cover.storyEntities, 'Roy Records'], entityKinds: { ...cover.entityKinds, [carouselEntityKey('Roy Records')]: 'organization' as const } }
+    expect(read(records, { text: 'Rupa Biswas at home', address: '/people/rupa-biswas-roy' }).named).toBe(false)
+    expect(read(records, { text: 'Rupa Biswas at home', address: '/people/rupa-biswas-roy-records-launch' }).named).toBe(true)
+  })
+
+  it('the page reader\'s " — " between title and description ends her name: "singer Rupa Biswas — GTA 6" is no "Rupa Biswas GTA"', () => {
+    expect(read(cover, indiaToday)).toEqual({ named: true, confirmed: true, shortNameOnly: true })
+    // A dash with no space, as an address joins words, still runs on into a name.
+    expect(read(cover, { text: 'Rupa Biswas—Roy at home', address: '' }).named).toBe(false)
+    expect(read(cover, { text: 'Rupa Biswas at home', address: '/people/rupa-biswas-roy' }).named).toBe(false)
+  })
+
+  it('an address may run on into a story name the classifier placed as no person ("aaj-shanibar"), on any slide', () => {
+    expect(visit.protectedEntities).not.toContain('Aaj Shanibar')
+    expect(read(visit, indianExpress)).toEqual({ named: true, confirmed: true, shortNameOnly: true })
+  })
+
+  it('the research calling her "Rupa Sen" leaves "Rupa Sen" out of the story\'s other people; a relative stays in', () => {
+    expect(visit.storyEntities).not.toContain('Rupa Sen')
+    const [bush] = deriveCarouselSubjectRequirements({
+      articleTitle: 'George Walker Bush opens his presidential library',
+      articleSummary: 'George Walker Bush opened the library on Tuesday, joined by his father, George Bush.',
+      slides: [{ position: 1, headline: 'George Walker Bush opens his library', body: 'He thanked the staff.' }],
+      entityKinds: { [carouselEntityKey('George Walker Bush')]: 'person', [carouselEntityKey('George Bush')]: 'person' },
+    })
+    expect(bush.storyEntities).toContain('George Bush')
+    expect(pageAndReadingName(bush, 'George Walker Bush', 'Former president George Bush, the 41st president', ['George Bush']).confirmed).toBe(false)
+  })
+
+  it('a page that does not name her is still refused, and so is a longer, different name', () => {
+    expect(read(cover, ndtv).named).toBe(false)
+    expect(read(cover, { text: 'Rupa Biswas Roy, singer, at home', address: '' }).named).toBe(false)
+    expect(read({ ...cover, storyEntities: [...cover.storyEntities, 'Rupa Biswas Roy'] }, indianExpress).confirmed).toBe(false)
+  })
+
+  it('her 1982 visit to Canada is past background: the slide asks for a photo of her, not of that visit', () => {
+    expect(visit).toMatchObject({ kind: 'named_person', identityEntities: [rupa], requiresExactEvent: false })
+    expect(visit.eventLabel).toBeUndefined()
+    expect(visit.reasonCodes).toContain(PAST_EVENT_BACKGROUND)
+    // So a real portrait of her passes the gate there, as on any slide that names her.
+    expect(evaluateCarouselSubjectGate({
+      requirement: visit, candidateId: 'visual-search-image-11',
+      analysis: { entities: [rupa], subjects: ['woman'], depictsIdentifiablePeople: true, prominentPeople: 1 },
+      score: { entityMatch: 1, sameEvent: false },
+    })).toMatchObject({ passed: true, reasonCodes: ['named_entity_confirmed'] })
+    // A face that is someone else is still refused.
+    expect(evaluateCarouselSubjectGate({
+      requirement: visit, candidateId: 'c',
+      analysis: { entities: ['Asha Bhosle'], subjects: ['woman'], depictsIdentifiablePeople: true, prominentPeople: 1 },
+      score: { entityMatch: 0, sameEvent: false },
+    }).passed).toBe(false)
+  })
+})
+
+describe('ENG-2385 — eventIsPastBackground: a past event told as background, against an event happening now', () => {
+  it.each([
+    'Rupa Biswas Sen recorded the song for her 1982 album Disco Jazz, during a visit to Canada.',
+    'She won the Filmfare award in 1999.',
+    'He met his wife during his 1985 tour of Japan.',
+    'Decades ago, she sang at a festival in Kolkata, and recorded the album there years ago.',
+    'Headline with no event. Sen first sang the song on a tour in 1984.',
+  ])('past: %s', (text) => {
+    expect(eventIsPastBackground(text, 2026)).toBe(true)
+  })
+
+  it.each([
+    // ENG-2403: a slide about the event happening now keeps its event.
+    'West\'s Abu Dhabi concert is set for January 2, 2027. The concert will take place at Zayed Sports City Stadium.',
+    // The year is the song's; the launch is the news.
+    'The game\'s launch brought her 1982 song to millions of players.',
+    'The 1982 album gets its first live tour.',
+    'She recorded it during a visit to Canada in 1982. She returns to Canada for a tour this week.',
+    'He visited the region during his 2025 tour.',
+    'She will tour Canada, decades after a 1982 visit there.',
+    // The review of PR 2849: the event of the news, told with an old year that belongs to something else.
+    'At Sunday\'s Grammy awards, she thanked fans for her 1999 album.',
+    'Speaking on a visit to Kolkata on Friday, she recalled recording the song in 1982.',
+    'At the festival on Saturday, she sang the song she recorded decades ago.',
+    'Kanye West performed songs from his 2004 debut album during last night\'s concert in Abu Dhabi.',
+    'During a visit to Canada, she recorded the song.',
+    'Rupa Biswas Sen recorded the song in 1982.',
+  ])('not past: %s', (text) => {
+    expect(eventIsPastBackground(text, 2026)).toBe(false)
+  })
+
+  it.each([
+    ['At the concert, West performed his 2007 hit Stronger to 60,000 fans.', false],
+    ['Kanye West brought out Travis Scott at the Abu Dhabi concert, playing hits from 2010.', false],
+    ['During Saturday\'s concert in Abu Dhabi, Kanye West performed songs from his 2004 debut album.', false],
+    ['He first played Abu Dhabi at his 2013 concert there.', true],
+    ['West last headlined the stadium on his tour in 2013.', true],
+  ] as const)('in a story about an event, only a date on the event itself makes it past: %s', (text, past) => {
+    expect(eventIsPastBackground(text, 2026, { storyIsAnEvent: true })).toBe(past)
+  })
+
+  it('a deck about a concert keeps its concert slide an event slide, with the old year on the album', () => {
+    const [slide] = deriveCarouselSubjectRequirements({
+      articleTitle: 'Kanye West to perform in Abu Dhabi on January 2 with a 360-degree show',
+      articleSummary: 'Kanye West will play Zayed Sports City Stadium on January 2.',
+      slides: [{ position: 1, headline: 'Inside the Abu Dhabi show', body: 'At the concert, Kanye West performed his 2007 hit Stronger to 60,000 fans.' }],
+      entityKinds: { [carouselEntityKey('Kanye West')]: 'person', [carouselEntityKey('Abu Dhabi')]: 'place' },
+    })
+    expect(slide).toMatchObject({ requiresExactEvent: true })
+    expect(slide.reasonCodes).not.toContain(PAST_EVENT_BACKGROUND)
   })
 })
