@@ -666,6 +666,11 @@ export type PhotoDeskRecord =
       /** Another candidate was the same photo (dHash) and was kept off the other slides. */
       duplicates?: string[]
       subject_repeat_penalty?: true
+      /**
+       * ENG-2444 (Andre, 27 Nov) — a portrait its page names, nobody recognising the face: confirmed by a second site's
+       * photo the matcher judged the same person (`named_person_page_portrait`). The other photo and its site.
+       */
+      corroborated_by?: { candidate_id: string; site: string }
       /** ENG-1841 — this slide's first photo showed what another slide's shows; this one replaced it. */
       scene_repeat?: PhotoSceneRepeatNote
       /**
@@ -879,7 +884,7 @@ export function placedPhotoOutlet(
 
 /** The desk's record for a photo it placed (or the operator placed): source, why, and the checks. */
 export function placedPhotoRecord(params: {
-  assignment: Pick<CarouselImageAssignment, 'candidateId' | 'totalScore' | 'semanticRelevance' | 'entityMatch' | 'sameEvent'>
+  assignment: Pick<CarouselImageAssignment, 'candidateId' | 'totalScore' | 'semanticRelevance' | 'entityMatch' | 'sameEvent'> & Partial<Pick<CarouselImageAssignment, 'corroboratedBy'>>
   candidate: Pick<CarouselImageCandidate, 'sourceUrl' | 'imageUrl' | 'outlet'> & Partial<Pick<CarouselImageCandidate, 'sourceName' | 'kept'>>
   verdict: PhotoDeskPairVerdict | undefined
   operatorSupplied?: boolean
@@ -908,6 +913,7 @@ export function placedPhotoRecord(params: {
     ...(params.duplicates?.length ? { duplicates: params.duplicates } : {}),
     ...(params.subjectRepeatPenalty ? { subject_repeat_penalty: true as const } : {}),
     ...(params.reusedStill ? { reused_still: params.reusedStill } : {}),
+    ...(assignment.corroboratedBy ? { corroborated_by: { candidate_id: assignment.corroboratedBy.candidateId, site: assignment.corroboratedBy.site } } : {}),
   }
 }
 

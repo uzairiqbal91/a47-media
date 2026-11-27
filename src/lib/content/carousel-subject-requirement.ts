@@ -1563,6 +1563,17 @@ function pagePortraitPerson(source: string | undefined, slidePeople: readonly st
   return sharedForm && !sourceNamesExactly(source, person) ? undefined : person
 }
 
+/**
+ * ENG-2444 (Andre, 27 Nov) — the one person a page portrait's own source (`source`: page words, page and file addresses)
+ * names for this slide, by the gate's own reading ({@link pagePortraitPerson}): two page portraits corroborate each other
+ * only when both name the same person.
+ */
+export function pagePortraitPersonFor(requirement: CarouselSubjectRequirement, source: string): string | undefined {
+  const protectedPeople = requirement.identityEntities ?? personLikeNames(requirement.protectedEntities)
+  const storyPeople = identityNames(requirement.storyEntities, requirement.entityKinds)
+  return pagePortraitPerson(source, protectedPeople, storyPeople, slideWordsOf(requirement))
+}
+
 /** Words that say a picture was taken at some occasion, beside {@link EVENT_NOUNS}. */
 const OCCASION = /\b(?:meets?|met|meeting|visit(?:s|ed|ing)?|attend(?:s|ed|ing)?|arriv(?:es|ed|ing)|host(?:s|ed|ing)?|receiv(?:es|ed|ing)|greet(?:s|ed|ing)?|address(?:es|ed|ing)|speak(?:s|ing)?|spoke|perform(?:s|ed|ing)?|during|premiere|gala|forum|session|panel|reception|talks)\b/
 

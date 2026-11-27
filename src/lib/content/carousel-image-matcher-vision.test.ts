@@ -721,6 +721,7 @@ describe('ENG-2444 — a portrait its own page names, on a slide naming a person
     imageUrl: 'https://tbywordpress.s3.eu-west-2.amazonaws.com/wp-content/uploads/2022/08/06211822/2ac9fd85-10cd-4e6f-88c6-c8319bdb1c1f.jpg',
     sourceUrl: 'https://thebusinessyear.com/interview/mattar-al-tayer/?srsltid=AY6E960CzVAZwA5gecaRDRmFhrP0sknBO6xleYmLNG_yFp2Cjra-0LJB',
     sourceName: 'The Business Year',
+    outlet: 'The Business Year',
     pageText: 'Mattar Al Tayer - The Business Year',
   }
   const requirement = (over: Record<string, unknown> = {}) => ({
@@ -729,14 +730,16 @@ describe('ENG-2444 — a portrait its own page names, on a slide naming a person
     storyEntities: ['Mattar Al Tayer'], requiresExactEvent: false, ...over,
   })
 
-  it('is asked about, scored as a portrait and placed as one its page names', async () => {
+  it('is asked about and read as a portrait its page names, but one site is not enough (Andre, 27 Nov): refused, no comparison asked', async () => {
     visionMock.mockResolvedValue(reply())
     const result = await matchCarouselImages(slides, [businessYear], [requirement()], { portraits: true })
-    // 0.7×0.52 + 0×0.2 + 0.9×0.12 = 0.472, + 0.16 portrait.
-    expect(result.scores[0]).toMatchObject({ namedPortrait: true, totalScore: 0.632 })
-    expect(result.assignments).toHaveLength(1)
-    expect(result.assignments[0].reasonCodes).toContain('named_person_page_portrait')
-    expect(result.assignments[0].reasonCodes).not.toContain('named_person_portrait')
+    // 0.7×0.52 + 0×0.2 + 0.9×0.12 = 0.472; the portrait's 0.16 is taken back with the refusal.
+    expect(result.scores[0]).toMatchObject({ namedPortrait: true, totalScore: 0.472 })
+    expect(result.scores[0].reasonCodes).toContain('page_portrait_not_corroborated')
+    expect(result.scores[0].reasonCodes).not.toContain('named_person_page_portrait')
+    expect(result.gateResults[0]).toMatchObject({ passed: false, reasonCodes: ['page_portrait_not_corroborated'] })
+    expect(result.assignments).toEqual([])
+    expect(visionMock).toHaveBeenCalledTimes(1)
     const [system] = visionMock.mock.calls[0]
     expect(system).toContain('you need not recognise them')
   })
@@ -778,14 +781,98 @@ describe('ENG-2444 — a portrait its own page names, on a slide naming a person
     expect(result.assignments.map((entry) => entry.candidateId)).toEqual(['office'])
   })
 
-  it('a later gate over the same scores gives the bonus once', async () => {
-    visionMock.mockResolvedValueOnce(reply())
-    const first = await matchCarouselImages(slides, [businessYear], [requirement()], { portraits: true })
-    visionMock.mockResolvedValueOnce(reply({ visual_summary: 'A road', subjects: ['road'], depicts_identifiable_people: false, prominent_people: 0 }, { semantic_relevance: 0.2, named_portrait: 0 }))
-    const road = { id: 'road', imageUrl: 'https://cdn/road.jpg', sourceUrl: 'https://news/road' }
-    const again = await extendCarouselImageMatch({ slides, requirements: [requirement()], previous: first, previousCandidates: [businessYear], newCandidates: [road], portraits: true })
-    expect(again.scores.find((entry) => entry.candidateId === businessYear.id)).toMatchObject({ totalScore: 0.632, pagePortraitBonus: 0.16 })
-    expect(again.assignments.map((entry) => entry.candidateId)).toEqual([businessYear.id])
+  describe('ENG-2444 (Andre, 27 Nov) — a face nobody recognised needs a second site\'s photo of the same person', () => {
+    const gulfNews = {
+      id: 'visual-search-image-google-2-5',
+      imageUrl: 'https://media.gulfnews.com/images/mattar-al-tayer.jpg',
+      sourceUrl: 'https://gulfnews.com/uae/transport/mattar-al-tayer-profile',
+      outlet: 'Gulf News',
+      pageText: 'Mattar Al Tayer, Director-General of the RTA',
+    }
+    const both = (second: Record<string, unknown> = {}) => JSON.stringify({
+      candidates: [0, 1].map((candidate_index) => ({
+        candidate_index, visual_summary: 'A man in a white kandura, a posed portrait', subjects: ['man', 'portrait'], entities: [],
+        depicts_identifiable_people: true, prominent_people: 1, text_density: 0, editorial_photo: true, crop_suitability: 0.9,
+        slide_scores: [{ slide_position: 2, semantic_relevance: candidate_index === 0 ? 0.7 : 0.6, entity_match: 0, same_event: false, named_portrait: 0.9, rationale: 'A plain portrait.' }],
+        ...(candidate_index === 1 ? second : {}),
+      })),
+    })
+    const compare = (samePerson: 'yes' | 'no' | 'unsure', samePhoto = false) => JSON.stringify({ same_person: samePerson, same_photo: samePhoto, rationale: 'Compared.' })
+
+    it('two sites, the same face in two photos: placed as a page portrait, held, with the other site on record', async () => {
+      visionMock.mockResolvedValueOnce(both()).mockResolvedValueOnce(compare('yes'))
+      const result = await matchCarouselImages(slides, [businessYear, gulfNews], [requirement()], { portraits: true })
+      expect(result.assignments).toHaveLength(1)
+      expect(result.assignments[0]).toMatchObject({ candidateId: businessYear.id, corroboratedBy: { candidateId: gulfNews.id, site: 'gulfnews.com' } })
+      expect(result.assignments[0].reasonCodes).toContain('named_person_page_portrait')
+      expect(result.pagePortraitChecks).toEqual([{ slidePosition: 2, candidateIds: [businessYear.id, gulfNews.id], sites: ['thebusinessyear.com', 'gulfnews.com'], verdict: 'same' }])
+      expect(visionMock).toHaveBeenCalledTimes(2)
+      const [system, images] = visionMock.mock.calls[1]
+      expect(system).toContain('same_person')
+      expect(images).toHaveLength(2)
+    })
+
+    it.each([
+      ['judged different people', compare('no'), 'different'],
+      ['unsure', compare('unsure'), 'unsure'],
+      ['the very same photograph', compare('yes', true), 'same_photo'],
+      ['an unreadable answer', 'not json', 'unavailable'],
+    ])('refuses both when the second is %s', async (_, answer, verdict) => {
+      visionMock.mockResolvedValueOnce(both()).mockResolvedValueOnce(answer)
+      const result = await matchCarouselImages(slides, [businessYear, gulfNews], [requirement()], { portraits: true })
+      expect(result.assignments).toEqual([])
+      expect(result.scores.every((score) => score.reasonCodes.includes('page_portrait_not_corroborated'))).toBe(true)
+      expect(result.pagePortraitChecks?.[0].verdict).toBe(verdict)
+    })
+
+    it.each([
+      ['the same site', { sourceUrl: 'https://www.thebusinessyear.com/interview/mattar-al-tayer-2/', imageUrl: 'https://media.gulfnews.com/x.jpg' }],
+      ['the same outlet on another domain', { outlet: 'The Business Year', sourceUrl: 'https://tby.ae/mattar-al-tayer/' }],
+      ['a file on the first site\'s image host', { imageUrl: 'https://tbywordpress.s3.eu-west-2.amazonaws.com/wp-content/uploads/2023/01/mattar.jpg' }],
+    ])('a second photo from %s is not enough: refused, nothing compared', async (_, over) => {
+      visionMock.mockResolvedValueOnce(both())
+      const result = await matchCarouselImages(slides, [businessYear, { ...gulfNews, ...over }], [requirement()], { portraits: true })
+      expect(result.assignments).toEqual([])
+      expect(visionMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('a second site whose page names someone else does not count', async () => {
+      visionMock.mockResolvedValueOnce(both())
+      const result = await matchCarouselImages(slides, [businessYear, { ...gulfNews, pageText: 'Suhail Al Mazrouei, minister', sourceUrl: 'https://gulfnews.com/uae/suhail-al-mazrouei-profile', imageUrl: 'https://media.gulfnews.com/images/minister.jpg' }], [requirement()], { portraits: true })
+      expect(result.assignments).toEqual([])
+      expect(visionMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('a face the matcher recognises needs one site, as before: placed unheld, nothing compared', async () => {
+      visionMock.mockResolvedValueOnce(reply({ entities: ['Mattar Al Tayer'] }, { entity_match: 1 }))
+      const result = await matchCarouselImages(slides, [businessYear], [requirement()], { portraits: true })
+      expect(result.assignments).toHaveLength(1)
+      expect(result.assignments[0].reasonCodes).not.toContain('named_person_page_portrait')
+      expect(result.gateResults[0].reasonCodes).toEqual(['named_entity_confirmed'])
+      expect(visionMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('a later round reuses the comparison and gives the bonus once', async () => {
+      visionMock.mockResolvedValueOnce(both()).mockResolvedValueOnce(compare('yes'))
+      const first = await matchCarouselImages(slides, [businessYear, gulfNews], [requirement()], { portraits: true })
+      visionMock.mockResolvedValueOnce(reply({ visual_summary: 'A road', subjects: ['road'], depicts_identifiable_people: false, prominent_people: 0 }, { semantic_relevance: 0.2, named_portrait: 0 }))
+      const road = { id: 'road', imageUrl: 'https://cdn/road.jpg', sourceUrl: 'https://news/road' }
+      const again = await extendCarouselImageMatch({ slides, requirements: [requirement()], previous: first, previousCandidates: [businessYear, gulfNews], newCandidates: [road], portraits: true })
+      expect(visionMock).toHaveBeenCalledTimes(3)
+      expect(again.scores.find((entry) => entry.candidateId === businessYear.id)).toMatchObject({ totalScore: 0.632, pagePortraitBonus: 0.16, corroboratedBy: { candidateId: gulfNews.id } })
+      expect(again.assignments.map((entry) => entry.candidateId)).toEqual([businessYear.id])
+      expect(again.pagePortraitChecks).toHaveLength(1)
+    })
+
+    it('asks at most twice per carousel: past that, a page portrait is refused unasked', async () => {
+      const spent = [5, 6].map((slidePosition) => ({ slidePosition, candidateIds: ['a', 'b'] as [string, string], sites: ['a.com', 'b.com'] as [string, string], verdict: 'different' as const }))
+      visionMock.mockResolvedValueOnce(both())
+      const previous = { model: 'm', status: 'matched' as const, analyses: [], scores: [], gateResults: [], assignments: [], pagePortraitChecks: spent }
+      const result = await extendCarouselImageMatch({ slides, requirements: [requirement()], previous, previousCandidates: [], newCandidates: [businessYear, gulfNews], portraits: true })
+      expect(visionMock).toHaveBeenCalledTimes(1)
+      expect(result.assignments).toEqual([])
+      expect(result.pagePortraitChecks).toHaveLength(2)
+    })
   })
 
   it('staging cdd9b9aa — the page\'s other interviewees, read as not him, are refused whatever the page says, their reading kept', async () => {

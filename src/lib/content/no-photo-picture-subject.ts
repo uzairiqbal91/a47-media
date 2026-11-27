@@ -205,7 +205,7 @@ export const PERSON_CHECK_SHOWS: Readonly<Record<string, string>> = {
   [AI_PERSON_LIKENESS_CODE]: 'an AI-made image of a real person',
   [NAMED_PERSON_PORTRAIT]: 'a portrait of a person, not a photo of the event',
   [PERSON_NAMED_BY_SHORT_NAME]: 'a photo found under a shorter form of the person\'s name',
-  [NAMED_PERSON_PAGE_PORTRAIT]: 'a portrait found by its page\'s caption, not confirmed from the photo itself',
+  [NAMED_PERSON_PAGE_PORTRAIT]: 'a portrait found by its page\'s caption and confirmed by a second site\'s photo, not recognised from the photo itself',
 }
 /** ENG-2231 review — the slide's picture note names someone the classifier could not place: banned from the picture, held. */
 export const PICTURE_NOTE_PERSON_UNCONFIRMED_CODE = 'picture_note_person_unconfirmed'
