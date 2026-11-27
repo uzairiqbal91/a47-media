@@ -498,7 +498,7 @@ export const PHOTO_IS_COLLAGE = 'collage'
 /**
  * ENG-2444 phase 2c (Andre, 27 Nov) — the matcher read violence in the frame (a weapon aimed or fired, blood, a fight,
  * an explosion with people; a game's or a film's scene too): refused for every slide unless the brand's Agent Config
- * allows game and film violence in carousel photos (`agent_config.carouselPhotoViolence`, default off). The operator's
+ * allows game and film violence in carousel photos (`agent_config.carouselPhotoViolence`, default ON since Andre's 27 Nov call; only an explicit off refuses). The operator's
  * own photos are exempt.
  */
 export const PHOTO_SHOWS_VIOLENCE = 'violence'

@@ -36,10 +36,13 @@ export const agentConfigSchema = z.object({
 
 export type AgentConfig = z.infer<typeof agentConfigSchema>
 
-/** ENG-2444 phase 2c — the brand allows game and film violence in carousel photos. Missing, unreadable or malformed: no. */
+/**
+ * ENG-2444 phase 2c — the brand allows game and film violence in carousel photos. Andre (27 Nov): allowed for every
+ * workspace unless it says otherwise, so only an explicit `false` turns it off; missing, unreadable or malformed: yes.
+ */
 export function allowsCarouselPhotoViolence(agentConfig: unknown): boolean {
-  if (!agentConfig || typeof agentConfig !== 'object') return false
-  return (agentConfig as { carouselPhotoViolence?: unknown }).carouselPhotoViolence === true
+  if (!agentConfig || typeof agentConfig !== 'object') return true
+  return (agentConfig as { carouselPhotoViolence?: unknown }).carouselPhotoViolence !== false
 }
 
 // ─── Onboarding lifecycle (O1) ───

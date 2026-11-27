@@ -342,11 +342,12 @@ describe('ENG-891 — the photo desk in the context load', () => {
       return { ...result, initialMatch: match, imageMatch: match, measured: new Map([...result.measured, ['visual-search-image-1', { bytes: sourcePhoto, measurement: sharpMeasurement }]]) }
     })
     const load = (agentConfig: unknown) => loadHtmlCarouselContext('run-1', workspaceClient(agentConfig), WS, { contentAssetModel: 'gpt-image-2.5-flare', photoDesk: true })
-    const off = await load({ customInstructions: '' })
+    const off = await load({ carouselPhotoViolence: false })
     expect(off!.input.slides[1].asset.photoDesk).toMatchObject({ outcome: 'no_photo_passed', rejected: [{ candidate_id: 'visual-search-image-1', failed: ['violence'] }] })
     expect(off!.photoDesk?.violence_allowed).toBeUndefined()
     expect(typeof (mocks.runPhotoDeskSearch.mock.calls[0][0] as { socialPosts?: { read?: unknown } }).socialPosts?.read).toBe('function')
-    const on = await load({ carouselPhotoViolence: true })
+    // Andre, 27 Nov: allowed unless the workspace turns it off, so a config without the setting allows it.
+    const on = await load({ customInstructions: '' })
     expect(on!.input.slides[1].asset).toMatchObject({ assetType: 'real_photo', photoDesk: { outcome: 'placed', candidate_id: 'visual-search-image-1', checks: { violence: true } } })
     expect(on!.photoDesk?.violence_allowed).toBe(true)
   })

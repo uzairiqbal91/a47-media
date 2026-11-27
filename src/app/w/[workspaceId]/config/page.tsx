@@ -174,7 +174,7 @@ export default function WorkspaceConfigPage() {
         <label className="flex items-start gap-2.5 cursor-pointer">
           <input
             type="checkbox"
-            checked={config.carouselPhotoViolence === true}
+            checked={config.carouselPhotoViolence !== false}
             onChange={(e) => updateField('carouselPhotoViolence', e.target.checked)}
             className="accent-primary h-4 w-4 mt-0.5"
             data-testid="carousel-photo-violence"
