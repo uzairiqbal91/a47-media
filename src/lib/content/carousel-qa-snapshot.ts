@@ -696,8 +696,13 @@ export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): Ca
       reasons.push(...decision.reason_codes.filter(
         (reason): reason is string => typeof reason === 'string' && ADVERSE_ASSET_REASON_CODES.has(reason),
       ))
-      // ENG-2431 — a layered deck's AI pictures are photo-style: a landmark drawn among them is held for a person.
-      if (decision.reason_codes.includes(LANDMARK_DRAWN_AMONG_PHOTOS_CODE)) reasons.push(LANDMARK_DRAWN_AMONG_PHOTOS_CODE)
+      // ENG-2431 — a landmark drawn among photos is held for a person: only when it shipped, and another slide of the deck
+      // does show a photo (a real one, or a photo-style AI picture). A deck drawn throughout has no photos to stand out from.
+      const amongPhotos = decisions.some((other) => number(other.position) !== position && other.image_rendered !== false
+        && (other.asset_type === 'real_photo' || (other.asset_type === 'ai_fallback' && other.image_register === 'photographic')))
+      if (decision.reason_codes.includes(LANDMARK_DRAWN_AMONG_PHOTOS_CODE) && decision.image_rendered !== false && amongPhotos) {
+        reasons.push(LANDMARK_DRAWN_AMONG_PHOTOS_CODE)
+      }
     }
     if (typeof decision.reason_code === 'string' && ADVERSE_ASSET_REASON_CODES.has(decision.reason_code)) {
       reasons.push(decision.reason_code)

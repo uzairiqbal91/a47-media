@@ -1479,6 +1479,8 @@ const PAINTED_SLIDE_REVIEW_CODES = [
   AI_PERSON_LIKENESS_REFUSED_CODE,
   // ENG-2292 — a hold: the drawn backup shipped in a carousel of photos.
   DRAWN_IN_PHOTO_CAROUSEL_CODE,
+  // ENG-2431 — a hold: a slide naming a real landmark was drawn, in a carousel of photos.
+  LANDMARK_DRAWN_AMONG_PHOTOS_CODE,
   // ENG-2376 — a hold: the logo sits on words of the copy and no clear place was found for it.
   LOGO_OVER_WORDS_CODE,
 ]
@@ -2691,7 +2693,9 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       })
       const rescuedBytes = rescued ? await pictureBytes(rescued.resolvedImageUrl) : undefined
       if (rescued && rescuedBytes) {
-        return { bytes: rescuedBytes, slide: { ...slide, resolvedImageUrl: rescued.resolvedImageUrl, asset: rescued.asset }, codes: [], rescued: rescued.kind }
+        // ENG-2431 — drawn only because it names a landmark, among the deck's photo-style pictures: held for a person.
+        const landmarkHeld = rescued.kind === 'ai' && landmarkDrawnAmongPhotos({ photoPolicy: context.photoPolicy, noIllustrations: context.noIllustrations, reasonCodes: slide.asset.reasonCodes, namesLandmark: namesLandmarkAt(slide), styleSetDrawn: styleDrawnAt(index) })
+        return { bytes: rescuedBytes, slide: { ...slide, resolvedImageUrl: rescued.resolvedImageUrl, asset: rescued.asset }, codes: landmarkHeld ? [LANDMARK_DRAWN_AMONG_PHOTOS_CODE] : [], rescued: rescued.kind }
       }
       return { slide, codes: [DECK_NO_PICTURE_CODE] }
     }
@@ -4630,7 +4634,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
          */
         let shippedRegister: NoPhotoPictureRegister | undefined = photographic ? 'photographic' : undefined
         // ENG-2431 — the slide ships a photo-style AI picture (as `photoStylePicture` below, before its probe is read): labelled.
-        const shipsPhotoStylePicture = () => shippedRegister === 'photographic' && !windowFinish && pictureSubject?.stylePicture !== false
+        const shipsPhotoStylePicture = (probe?: PaintedPictureCheck) => shippedRegister === 'photographic' && !windowFinish && !photorealTextOnly
+          && pictureSubject?.stylePicture !== false && !(probe && probeReadNoPicture(probe.record))
         let pictureRepaintRecord: Record<string, unknown> | null = null
         if (normalized.verdict?.status !== 'outside_safe_area') {
           // ENG-985 — the picture check reads the first paint beside its word check (not after the
@@ -5606,9 +5611,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         // uploads into the legacy selected output. A comparison render must remain isolated.
         const path = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}.png`
         const logoStamped = await stampLogo(slidePng, manifest, normalized.wordBoxes, { cropPx: cropPxFor(result.model), offsetPx: normalized.geometry.crop_offset_px }, logoCopy(normalized, expectedLines, slideLeftMs()))
+        // ENG-2431 review — the paint check is read first, so the label goes only on a slide that shows a picture.
+        const pictureProbe = await styleMediaCheck
         // ENG-2231 — every likeness gets its "AI-generated image" label, last.
         const likenessLabel = likenessCanShow
-          ? await labelLikeness(logoStamped.png, slide, wordBoxesPx(normalized.wordBoxes), logoStamped.logoStamp?.box, shippedRegister === 'photographic', shipsPhotoStylePicture())
+          ? await labelLikeness(logoStamped.png, slide, wordBoxesPx(normalized.wordBoxes), logoStamped.logoStamp?.box, shippedRegister === 'photographic', shipsPhotoStylePicture(pictureProbe))
           : { png: logoStamped.png, reasonCodes: [] as string[] }
         const stamped = { ...logoStamped, png: likenessLabel.png, reasonCodes: [...logoStamped.reasonCodes, ...likenessLabel.reasonCodes] }
         const uploadStartedAt = Date.now()
@@ -7162,7 +7169,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             photorealTextOnly: slidePositionsWith(slideMetadata, PAINTED_PHOTOREAL_TEXT_ONLY_CODE),
             photorealPeopleOrSigns: slidePositionsWith(slideMetadata, PAINTED_PHOTOREAL_PEOPLE_OR_SIGNS_CODE),
             pictureUnchecked: slidePositionsWith(slideMetadata, PAINTED_PICTURE_UNCHECKED_CODE),
-            drawnInPhotoCarousel: slidePositionsWith(slideMetadata, DRAWN_IN_PHOTO_CAROUSEL_CODE),
+            drawnInPhotoCarousel: [...new Set([...slidePositionsWith(slideMetadata, DRAWN_IN_PHOTO_CAROUSEL_CODE), ...slidePositionsWith(slideMetadata, LANDMARK_DRAWN_AMONG_PHOTOS_CODE)])].sort((a, b) => a - b),
           }),
         ].filter(Boolean).join(' ') || undefined,
       ),

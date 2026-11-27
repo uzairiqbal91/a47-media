@@ -1,8 +1,11 @@
 import type { CarouselEntityClassification } from '@/lib/content/carousel-entity-classifier'
 import { carouselEntityKey, classifiedKind, properNounPhrases } from '@/lib/content/carousel-subject-requirement'
 
-/** ENG-2431 — words that make a named place a venue or a landmark, read when the classifier did not answer for it. */
-const LANDMARK_WORD = /\b(stadium|arena|tower|museum|palace|mosque|cathedral|temple|hall|theatre|theater|opera|bridge|airport|circuit|dome|castle|fort|gallery|burj)\b/i
+/**
+ * ENG-2431 — words that make a named place a venue or a landmark, read when the classifier did not answer for it. Review: never
+ * words that are as often a surname, a club or a city ("Stuart Hall", "Crystal Palace", "Fort Worth").
+ */
+const LANDMARK_WORD = /\b(stadium|arena|tower|museum|mosque|cathedral|theatre|theater|airport|circuit|burj)\b/i
 
 /**
  * ENG-2431 (Andre, 27 Nov) — the real venues and landmarks a slide's words name ("Anfield", "Zayed Sports City Stadium"):

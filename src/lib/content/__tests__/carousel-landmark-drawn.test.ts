@@ -46,6 +46,9 @@ describe('landmarksNamedIn', () => {
   it('with no answer for it, a named place with a venue word is one; a person with one is not', () => {
     expect(landmarksNamedIn('Kanye plays Zayed Sports City Stadium on January 2', undefined)).toEqual(['Zayed Sports City Stadium'])
     expect(landmarksNamedIn('Stuart Hall spoke on Monday', classified)).toEqual([])
+    // Review — words that are as often a club, a surname or a city are never read as a venue on their own.
+    expect(landmarksNamedIn('Crystal Palace beat Arsenal', undefined)).toEqual([])
+    expect(landmarksNamedIn('Fort Worth hosts the final', undefined)).toEqual([])
   })
 })
 
@@ -64,12 +67,20 @@ describe('the picture register', () => {
     expect(landmarkDrawnAmongPhotos({ namesLandmark: false })).toBe(false)
   })
 
+  const drawn = { position: 1, asset_type: 'ai_fallback', image_register: 'illustration', reason_codes: [LANDMARK_DRAWN_CODE, LANDMARK_DRAWN_AMONG_PHOTOS_CODE] }
+  const snapshotOf = (decisions: object[]) => buildCarouselQaSnapshot({
+    runId: 'r', contentOutputId: 'o', phase: 'complete', expectedSlideCount: decisions.length, imageUrls: decisions.map(() => 'u'),
+    renderMetadata: { asset_decisions: decisions },
+  } as never)
+
   it('a layered deck\'s landmark drawing among photos is a review code on its slide', () => {
-    const snapshot = buildCarouselQaSnapshot({
-      runId: 'r', contentOutputId: 'o', phase: 'complete', expectedSlideCount: 1, imageUrls: ['u'],
-      renderMetadata: { asset_decisions: [{ position: 1, asset_type: 'ai_fallback', reason_codes: [LANDMARK_DRAWN_CODE, LANDMARK_DRAWN_AMONG_PHOTOS_CODE] }] },
-    } as never)
-    expect(snapshot.slides[0].reasonCodes).toContain(LANDMARK_DRAWN_AMONG_PHOTOS_CODE)
+    expect(snapshotOf([drawn, { position: 2, asset_type: 'real_photo' }]).slides[0].reasonCodes).toContain(LANDMARK_DRAWN_AMONG_PHOTOS_CODE)
+    expect(snapshotOf([drawn, { position: 2, asset_type: 'ai_fallback', image_register: 'photographic' }]).slides[0].reasonCodes).toContain(LANDMARK_DRAWN_AMONG_PHOTOS_CODE)
+  })
+
+  it('review — not in a deck with no photos, nor when the drawing did not ship', () => {
+    expect(snapshotOf([drawn, { ...drawn, position: 2 }]).slides[0].reasonCodes).not.toContain(LANDMARK_DRAWN_AMONG_PHOTOS_CODE)
+    expect(snapshotOf([{ ...drawn, image_rendered: false }, { position: 2, asset_type: 'real_photo' }]).slides[0].reasonCodes).not.toContain(LANDMARK_DRAWN_AMONG_PHOTOS_CODE)
   })
 })
 
