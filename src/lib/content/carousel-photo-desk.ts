@@ -695,18 +695,26 @@ export type PhotoDeskRecord =
     }
 
 /**
- * ENG-2444 (staging cdd9b9aa, 27 Nov: two Business Year photos refused on Mattar Al Tayer's slide, with nothing on the
- * record to say what the matcher saw) — what the matcher read off a photo of people refused on a named-person slide:
- * the names it read, how many main people, whether it saw anyone identifiable, its share of the slide's names, its
- * `named_portrait` answer and whether that made it a portrait, and its reason.
+ * ENG-2444 — what the matcher read off a photo of people refused on a named-person slide, kept on the slide's photo desk
+ * record (`reading`), these photos listed before the other refusals. Staging cdd9b9aa (27 Nov): two Business Year photos
+ * were refused on Mattar Al Tayer's slide with nothing on the record to say why; read again offline, Google's large images
+ * for that page were the sidebar portraits of other interviewees, each read as "not him" (`named_portrait` 0), which
+ * alone kept a stranger's face off the slide: a page's caption is no proof of whose face a found image is.
  */
 export interface PersonPhotoReading {
+  /** The names the matcher read off the frame (at most 6). */
   entities: string[]
+  /** How many main people it counted. */
   prominent_people?: number
+  /** Whether it saw anyone identifiable. */
   identifiable_people: boolean
+  /** Its share of the slide's names it saw. */
   entity_match?: number
+  /** Its own `named_portrait` answer (0..1), when the slide was asked. */
   named_portrait?: number
-  portrait?: true
+  /** That answer made it a portrait candidate BEFORE the gate (the gate then refused it): never a portrait placement. */
+  portrait_candidate?: true
+  /** Its reason, at most 200 characters. */
   rationale?: string
 }
 
@@ -1110,8 +1118,9 @@ export function assignWithPhotoDesk(params: {
       identifiable_people: analysis!.depictsIdentifiablePeople,
       ...(score ? { entity_match: score.entityMatch } : {}),
       ...(score?.namedPortraitReading !== undefined ? { named_portrait: score.namedPortraitReading } : {}),
-      ...(score?.namedPortrait ? { portrait: true as const } : {}),
-      ...(score?.rationale ? { rationale: score.rationale.slice(0, 200) } : {}),
+      ...(score?.namedPortrait ? { portrait_candidate: true as const } : {}),
+      // Cut by code points, never inside a character (Arabic, emoji).
+      ...(score?.rationale ? { rationale: Array.from(score.rationale).slice(0, 200).join('') } : {}),
     }
   }
   const withReading = <T extends object>(entry: T, position: number, candidateId: string): T & { reading?: PersonPhotoReading } => {
@@ -1120,8 +1129,12 @@ export function assignWithPhotoDesk(params: {
   }
   for (const slide of params.slides) {
     if (records.has(slide.position)) continue
+    // ENG-2444 — the photos of people first (in their order), as in `screened`: the four examples are where a refused face is looked for.
     const rejected = verdicts
       .filter((verdict) => verdict.slidePosition === slide.position && !verdict.pass)
+      .map((verdict, index) => ({ verdict, index, person: readingOf(slide.position, verdict.candidateId) !== undefined }))
+      .sort((a, b) => Number(b.person) - Number(a.person) || a.index - b.index)
+      .map((entry) => entry.verdict)
       .slice(0, 4)
       .map((verdict) => {
         const refusedOn = verdict.failed.includes(PERSON_REFUSED_ON_ANOTHER_SLIDE) ? personRefused.get(verdict.candidateId) : undefined

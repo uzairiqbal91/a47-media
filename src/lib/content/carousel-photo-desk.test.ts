@@ -644,6 +644,37 @@ describe('ENG-891 — the desk\'s checks and assignment', () => {
       { candidate_id: 'road', source_url: 'https://news.example/road', why: ['match_score_below_bar:0.15'] },
     ])
   })
+
+  it('ENG-2444 review — refused photos the desk checked list people first too; a long reason is cut by characters; a pre-gate portrait is only a candidate', () => {
+    const mattar: CarouselSubjectRequirement = {
+      position: 2, kind: 'named_person', protectedEntities: ['Mattar Al Tayer'], identityEntities: ['Mattar Al Tayer'],
+      storyEntities: ['Mattar Al Tayer'], requiresExactEvent: false, reasonCodes: [],
+    }
+    // Emoji take two UTF-16 units: a cut by units would keep fewer characters, or split one.
+    const reason = '😀 ليس هو '.repeat(40)
+    const pair = (candidateId: string, over: Partial<CarouselSlideImageScore> = {}): CarouselSlideImageScore => ({
+      slidePosition: 2, candidateId, semanticRelevance: 0.2, entityMatch: 0, sameEvent: false, totalScore: 0.2, rationale: '', reasonCodes: [], ...over,
+    })
+    const scores = [pair('road-1'), pair('road-2'), pair('road-3'), pair('road-4'), pair('face', { namedPortrait: true, namedPortraitReading: 0.9, rationale: reason })]
+    const result = assignWithPhotoDesk({
+      slides: [{ position: 2, headline: 'Mattar Al Tayer' }],
+      candidates: ['road-1', 'road-2', 'road-3', 'road-4', 'face'].map((id) => candidate(id)),
+      eligible: scores,
+      analyses: [...['road-1', 'road-2', 'road-3', 'road-4'].map((id) => analysis(id, { depictsIdentifiablePeople: false, prominentPeople: 0 })), analysis('face', { entities: [], depictsIdentifiablePeople: true, prominentPeople: 1 })],
+      measurements: new Map(),
+      windowFor: () => WINDOW,
+      requirements: [mattar],
+      minScore: 0.5,
+      scores,
+    })
+    const record = result.records.get(2) as Extract<PhotoDeskRecord, { outcome: 'no_photo_passed' }>
+    expect(record.rejected.map((entry) => entry.candidate_id)).toEqual(['face', 'road-1', 'road-2', 'road-3'])
+    const reading = record.rejected[0].reading!
+    expect(reading).toMatchObject({ named_portrait: 0.9, portrait_candidate: true })
+    expect(reading).not.toHaveProperty('portrait')
+    expect(Array.from(reading.rationale!)).toHaveLength(200)
+    expect(reading.rationale).toBe(Array.from(reason).slice(0, 200).join(''))
+  })
 })
 
 describe('ENG-983 — the same photo is used once in a deck', () => {
