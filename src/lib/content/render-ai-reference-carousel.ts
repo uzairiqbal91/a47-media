@@ -3924,8 +3924,13 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       // ENG-2241 review — with no painted cover it is the slide's one reference for how its thing looks: it stays,
       // and the redraw's last word says to take only that from it.
       const dropStoryPicture = repeatRepaints.has(index) && slide.asset?.assetType === 'ai_fallback' && index > 0 && Boolean(anchorUrl)
+      // ENG-2446 — a likeness drawn from the person's real photo keeps that photo as its CONTENT, the desk's artwork
+      // slide included (staging c5f4f01f: the likeness was a photo spot no photo passed).
+      // Review of #2886 — a repeat repaint still drops its CONTENT (it then keeps its hold: nothing was drawn from the photo).
+      const drawsFromPhoto = drawnFromPhotoSlides.has(index) && !windowPlan && !spotPlan && !repeatRepaints.has(index)
       const baseManifest = windowPlan
         ? windowPlan.window.manifest
+        : drawsFromPhoto ? manifests[index]
         : photoPlan?.mode === 'artwork' || spotPlan || dropStoryPicture
           ? { ...manifests[index], entries: manifests[index].entries.filter((entry) => entry.role !== 'content') }
           : manifests[index]
@@ -3952,7 +3957,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       // ENG-995 — an end card in its cover's look has no picture at all (`END_CARD_COVER_LOOK_CLOSING_NOTE`).
       // ENG-1501 — a slide painted with a picture of its own (no real photo, no story picture), anchored
       // or not: the deck's repeat check reads it.
-      const paintedOwnPicture = !windowPlan && !spotPlan && !textOnlyByRequest(slide) && manifest.endCard !== 'cover'
+      // Review of #2886 — a slide drawn from the person's photo carries its picture: it paints no planned subject of its own.
+      const paintedOwnPicture = !windowPlan && !spotPlan && !drawsFromPhoto && !textOnlyByRequest(slide) && manifest.endCard !== 'cover'
         && (photoPlan?.mode === 'artwork' || ((!photoPlan || photoPlan.mode === 'standard') && !slideCarriesStoryPicture(manifest)))
       const ownPicture = manifest !== baseManifest && paintedOwnPicture
       // ENG-2231 (closing-slide gap review) — a slide that paints no picture at all (an end card in its cover's
@@ -4026,7 +4032,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       if (productView) productViewsPainted.set(index, [...productViewsPainted.get(index) ?? [], productView])
       const slidePhotoRules = slideProduct
         ? brandProductPromptRules(slideProduct, pictureRegister)
-        : photoPlan?.mode === 'artwork'
+        // Review of #2886 — never the artwork rules ("no real photo of them was found") on a slide drawn from their photo.
+        : photoPlan?.mode === 'artwork' && !drawsFromPhoto
         ? photoArtworkPromptRules({
             figureBan: isNamedPersonSlideAsset(slide.asset),
             ...(photographic ? { register: 'photographic' as const } : {}),
@@ -4279,9 +4286,11 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         // closing slide, a layout with no picture box) is told the likeness as its last word too, so its picture
         // comes out photo-real or drawn as the deck's register decided, never in whatever look the note implied.
         const ownPictureLikeness = paintedOwnPicture && photoPlan?.mode !== 'artwork'
-        const likenessNote = !window && slideLikeness && !sketchNote && (aiStoryPicture || ownPictureLikeness)
-          ? personLikenessClosingNote(slideLikeness.names, slideLikeness.depiction, aiStoryPicture)
-          : undefined
+        const likenessNote = !window && slideLikeness && !sketchNote && drawsFromPhoto
+          ? personLikenessClosingNote(slideLikeness.names, 'drawn', true)
+          : !window && slideLikeness && !sketchNote && (aiStoryPicture || ownPictureLikeness)
+            ? personLikenessClosingNote(slideLikeness.names, slideLikeness.depiction, aiStoryPicture)
+            : undefined
         // ENG-2326 — a slide about the brand's own product that does not take its photo: no other company's product.
         // ENG-2330 — on a painted product deck, a slide not painted from the photo shows no product at all.
         const productDeckNote = !slideProduct && !window && !spotPlan && !noPicture && !slide.endCard
