@@ -20,7 +20,7 @@ vi.mock('@/lib/content/source-photo-validation', () => ({
   fetchUsableSourcePhoto: (...args: unknown[]) => photoMock(...args),
 }))
 
-import { extendCarouselImageMatch, matchCarouselImages } from './carousel-image-matcher'
+import { assignCarouselImages, extendCarouselImageMatch, matchCarouselImages, settlePagePortraits } from './carousel-image-matcher'
 
 beforeEach(() => {
   visionMock.mockReset()
@@ -730,15 +730,12 @@ describe('ENG-2444 — a portrait its own page names, on a slide naming a person
     storyEntities: ['Mattar Al Tayer'], requiresExactEvent: false, ...over,
   })
 
-  it('is asked about and read as a portrait its page names, but one site is not enough (Andre, 27 Nov): refused, no comparison asked', async () => {
+  it('is asked about, scored as a portrait and passed as one its page names: placement asks for a second site', async () => {
     visionMock.mockResolvedValue(reply())
     const result = await matchCarouselImages(slides, [businessYear], [requirement()], { portraits: true })
-    // 0.7×0.52 + 0×0.2 + 0.9×0.12 = 0.472; the portrait's 0.16 is taken back with the refusal.
-    expect(result.scores[0]).toMatchObject({ namedPortrait: true, totalScore: 0.472 })
-    expect(result.scores[0].reasonCodes).toContain('page_portrait_not_corroborated')
-    expect(result.scores[0].reasonCodes).not.toContain('named_person_page_portrait')
-    expect(result.gateResults[0]).toMatchObject({ passed: false, reasonCodes: ['page_portrait_not_corroborated'] })
-    expect(result.assignments).toEqual([])
+    // 0.7×0.52 + 0×0.2 + 0.9×0.12 = 0.472, + 0.16 portrait.
+    expect(result.scores[0]).toMatchObject({ namedPortrait: true, totalScore: 0.632 })
+    expect(result.gateResults[0]).toMatchObject({ passed: true, reasonCodes: ['named_person_page_portrait'] })
     expect(visionMock).toHaveBeenCalledTimes(1)
     const [system] = visionMock.mock.calls[0]
     expect(system).toContain('you need not recognise them')
@@ -789,24 +786,56 @@ describe('ENG-2444 — a portrait its own page names, on a slide naming a person
       outlet: 'Gulf News',
       pageText: 'Mattar Al Tayer, Director-General of the RTA',
     }
-    const both = (second: Record<string, unknown> = {}) => JSON.stringify({
-      candidates: [0, 1].map((candidate_index) => ({
+    const khaleej = { id: 'visual-search-image-google-2-6', imageUrl: 'https://images.khaleejtimes.com/mattar-al-tayer.jpg', sourceUrl: 'https://www.khaleejtimes.com/uae/mattar-al-tayer', outlet: 'Khaleej Times', pageText: 'Mattar Al Tayer' }
+    const national = { id: 'visual-search-image-google-2-7', imageUrl: 'https://images.thenationalnews.com/mattar-al-tayer.jpg', sourceUrl: 'https://www.thenationalnews.com/uae/mattar-al-tayer', outlet: 'The National', pageText: 'Mattar Al Tayer' }
+    const portraits = (count: number) => JSON.stringify({
+      candidates: Array.from({ length: count }, (_, candidate_index) => ({
         candidate_index, visual_summary: 'A man in a white kandura, a posed portrait', subjects: ['man', 'portrait'], entities: [],
         depicts_identifiable_people: true, prominent_people: 1, text_density: 0, editorial_photo: true, crop_suitability: 0.9,
-        slide_scores: [{ slide_position: 2, semantic_relevance: candidate_index === 0 ? 0.7 : 0.6, entity_match: 0, same_event: false, named_portrait: 0.9, rationale: 'A plain portrait.' }],
-        ...(candidate_index === 1 ? second : {}),
+        slide_scores: [{ slide_position: 2, semantic_relevance: 0.7 - candidate_index * 0.05, entity_match: 0, same_event: false, named_portrait: 0.9, rationale: 'A plain portrait.' }],
       })),
     })
     const compare = (samePerson: 'yes' | 'no' | 'unsure', samePhoto = false) => JSON.stringify({ same_person: samePerson, same_photo: samePhoto, rationale: 'Compared.' })
+    const passed = (match: Awaited<ReturnType<typeof matchCarouselImages>>) => {
+      const open = new Set(match.gateResults.filter((gate) => gate.passed).map((gate) => `${gate.slidePosition}:${gate.candidateId}`))
+      return match.scores.filter((score) => open.has(`${score.slidePosition}:${score.candidateId}`))
+    }
+    // The caller's whole deal over a match (the render's is the desk's): here, the matcher's own one-to-one deal.
+    const dealer = (candidates: Array<{ id: string; imageUrl: string; sourceUrl: string }>, without: string[] = []) => (match: Awaited<ReturnType<typeof matchCarouselImages>>) =>
+      assignCarouselImages(slides, candidates, passed(match).filter((score) => !without.includes(score.candidateId)))
+    const settle = async (candidates: Array<{ id: string; imageUrl: string; sourceUrl: string }>, over: Partial<Parameters<typeof settlePagePortraits>[0]> = {}) => {
+      const match = await matchCarouselImages(slides, candidates, [requirement()], { portraits: true })
+      const settled = await settlePagePortraits({ match, candidates, requirements: [requirement()], place: dealer(candidates), ...over })
+      return { found: match, match: settled.match, checks: settled.checks, placed: dealer(candidates)(settled.match) }
+    }
 
-    it('two sites, the same face in two photos: placed as a page portrait, held, with the other site on record', async () => {
-      visionMock.mockResolvedValueOnce(both()).mockResolvedValueOnce(compare('yes'))
-      const result = await matchCarouselImages(slides, [businessYear, gulfNews], [requirement()], { portraits: true })
-      expect(result.assignments).toHaveLength(1)
-      expect(result.assignments[0]).toMatchObject({ candidateId: businessYear.id, corroboratedBy: { candidateId: gulfNews.id, site: 'gulfnews.com' } })
-      expect(result.assignments[0].reasonCodes).toContain('named_person_page_portrait')
-      expect(result.pagePortraitChecks).toEqual([{ slidePosition: 2, candidateIds: [businessYear.id, gulfNews.id], sites: ['thebusinessyear.com', 'gulfnews.com'], verdict: 'same' }])
+    it('the matcher never compares, in any round: two sites\' page portraits stay eligible, unconfirmed (review: no paid call in a time-boxed round)', async () => {
+      visionMock.mockResolvedValueOnce(portraits(2))
+      const first = await matchCarouselImages(slides, [businessYear, gulfNews], [requirement()], { portraits: true })
+      expect(passed(first).map((score) => score.candidateId)).toEqual([businessYear.id, gulfNews.id])
+      visionMock.mockResolvedValueOnce(reply({ visual_summary: 'A road', subjects: ['road'], depicts_identifiable_people: false, prominent_people: 0 }, { semantic_relevance: 0.2, named_portrait: 0 }))
+      const again = await extendCarouselImageMatch({ slides, requirements: [requirement()], previous: first, previousCandidates: [businessYear, gulfNews], newCandidates: [{ id: 'road', imageUrl: 'https://cdn/road.jpg', sourceUrl: 'https://news/road' }], portraits: true })
       expect(visionMock).toHaveBeenCalledTimes(2)
+      expect(passed(again).filter((score) => score.reasonCodes.includes('named_person_page_portrait'))).toHaveLength(2)
+      expect(again.scores.find((score) => score.candidateId === businessYear.id)).toMatchObject({ totalScore: 0.632, pagePortraitBonus: 0.16 })
+    })
+
+    it('one site alone: refused at placement, nothing compared', async () => {
+      visionMock.mockResolvedValueOnce(reply())
+      const result = await settle([businessYear])
+      expect(result.placed).toEqual([])
+      expect(result.match.gateResults[0]).toMatchObject({ passed: false, reasonCodes: ['page_portrait_not_corroborated'] })
+      expect(result.match.scores[0].totalScore).toBe(0.472)
+      expect(visionMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('two sites, the same face in two photos: placed, held, with the other site on record and noted', async () => {
+      visionMock.mockResolvedValueOnce(portraits(2)).mockResolvedValueOnce(compare('yes'))
+      const result = await settle([businessYear, gulfNews])
+      expect(result.placed).toHaveLength(1)
+      expect(result.placed[0]).toMatchObject({ candidateId: businessYear.id, corroboratedBy: { candidateId: gulfNews.id, site: 'gulfnews.com' } })
+      expect(result.placed[0].reasonCodes).toEqual(expect.arrayContaining(['named_person_page_portrait', 'page_portrait_second_site']))
+      expect(result.checks).toEqual([{ slidePosition: 2, candidateIds: [businessYear.id, gulfNews.id], sites: ['thebusinessyear.com', 'gulfnews.com'], verdict: 'same' }])
       const [system, images] = visionMock.mock.calls[1]
       expect(system).toContain('same_person')
       expect(images).toHaveLength(2)
@@ -817,12 +846,64 @@ describe('ENG-2444 — a portrait its own page names, on a slide naming a person
       ['unsure', compare('unsure'), 'unsure'],
       ['the very same photograph', compare('yes', true), 'same_photo'],
       ['an unreadable answer', 'not json', 'unavailable'],
-    ])('refuses both when the second is %s', async (_, answer, verdict) => {
-      visionMock.mockResolvedValueOnce(both()).mockResolvedValueOnce(answer)
-      const result = await matchCarouselImages(slides, [businessYear, gulfNews], [requirement()], { portraits: true })
-      expect(result.assignments).toEqual([])
-      expect(result.scores.every((score) => score.reasonCodes.includes('page_portrait_not_corroborated'))).toBe(true)
-      expect(result.pagePortraitChecks?.[0].verdict).toBe(verdict)
+    ])('refuses both when the only second is %s', async (_, answer, verdict) => {
+      visionMock.mockResolvedValueOnce(portraits(2)).mockResolvedValueOnce(answer)
+      const result = await settle([businessYear, gulfNews])
+      expect(result.placed).toEqual([])
+      expect(result.match.scores.every((score) => score.reasonCodes.includes('page_portrait_not_corroborated'))).toBe(true)
+      expect(result.checks[0].verdict).toBe(verdict)
+    })
+
+    it('after a "no", asks the next other-site photo while calls are left (review)', async () => {
+      visionMock.mockResolvedValueOnce(portraits(3)).mockResolvedValueOnce(compare('no')).mockResolvedValueOnce(compare('yes'))
+      const result = await settle([businessYear, gulfNews, khaleej])
+      expect(result.placed[0]).toMatchObject({ candidateId: businessYear.id, corroboratedBy: { candidateId: khaleej.id } })
+      expect(result.checks.map((check) => check.verdict)).toEqual(['different', 'same'])
+    })
+
+    it('every call made counts toward the two per carousel, a failed one too (review)', async () => {
+      visionMock.mockResolvedValueOnce(portraits(4)).mockRejectedValueOnce(new Error('timeout')).mockResolvedValueOnce(compare('unsure')).mockResolvedValueOnce(compare('yes'))
+      const result = await settle([businessYear, gulfNews, khaleej, national])
+      expect(visionMock).toHaveBeenCalledTimes(3)
+      expect(result.placed).toEqual([])
+      expect(result.checks.map((check) => check.verdict)).toEqual(['unavailable', 'unsure'])
+    })
+
+    it('one photo on two outlets (one dHash group) is the same photograph, without asking (review)', async () => {
+      visionMock.mockResolvedValueOnce(portraits(3)).mockResolvedValueOnce(compare('yes'))
+      const result = await settle([businessYear, gulfNews, khaleej], { samePhoto: new Map([[gulfNews.id, businessYear.id], [businessYear.id, businessYear.id]]) })
+      expect(result.checks.map((check) => [check.candidateIds[1], check.verdict])).toEqual([[gulfNews.id, 'same_photo'], [khaleej.id, 'same']])
+      expect(visionMock).toHaveBeenCalledTimes(2)
+    })
+
+    it('an earlier "same" for the placed photo stands, whatever better second photo turns up (review)', async () => {
+      visionMock.mockResolvedValueOnce(portraits(3))
+      const earlier = [{ slidePosition: 2, candidateIds: [businessYear.id, khaleej.id] as [string, string], sites: ['thebusinessyear.com', 'khaleejtimes.com'] as [string, string], verdict: 'same' as const }]
+      const result = await settle([businessYear, gulfNews, khaleej], { previousChecks: earlier })
+      expect(visionMock).toHaveBeenCalledTimes(1)
+      expect(result.placed[0]).toMatchObject({ candidateId: businessYear.id, corroboratedBy: { candidateId: khaleej.id } })
+    })
+
+    it('runs on the deal really placed: a slide whose ordinary photo the desk drops falls through to a confirmed portrait (review)', async () => {
+      visionMock.mockResolvedValueOnce(JSON.stringify({
+        candidates: [
+          { candidate_index: 0, visual_summary: 'The RTA office', subjects: ['office'], entities: [], depicts_identifiable_people: false, prominent_people: 0, text_density: 0, editorial_photo: true, crop_suitability: 0.9,
+            slide_scores: [{ slide_position: 2, semantic_relevance: 1, entity_match: 0.4, same_event: false, named_portrait: 0, rationale: 'The office.' }] },
+          ...JSON.parse(portraits(2)).candidates.map((row: { candidate_index: number }) => ({ ...row, candidate_index: row.candidate_index + 1 })),
+        ],
+      })).mockResolvedValueOnce(compare('yes'))
+      const office = { id: 'office', imageUrl: 'https://cdn/office.jpg', sourceUrl: 'https://news/office', pageText: 'The RTA head office' }
+      const candidates = [office, businessYear, gulfNews]
+      const match = await matchCarouselImages(slides, candidates, [requirement()], { portraits: true })
+      expect(match.assignments.map((entry) => entry.candidateId)).toEqual(['office'])
+      // The desk refuses the office photo (say, too blurred): the portrait is what is placed, so it is compared.
+      const settled = await settlePagePortraits({ match, candidates, requirements: [requirement()], place: dealer(candidates, ['office']) })
+      expect(dealer(candidates, ['office'])(settled.match)[0]).toMatchObject({ candidateId: businessYear.id, corroboratedBy: { candidateId: gulfNews.id } })
+      // Where the desk keeps the office photo, nothing is compared and no portrait is left to place later.
+      visionMock.mockClear()
+      const kept = await settlePagePortraits({ match, candidates, requirements: [requirement()], place: dealer(candidates) })
+      expect(visionMock).not.toHaveBeenCalled()
+      expect(kept.match.scores.filter((score) => score.reasonCodes.includes('named_person_page_portrait'))).toEqual([])
     })
 
     it.each([
@@ -830,48 +911,25 @@ describe('ENG-2444 — a portrait its own page names, on a slide naming a person
       ['the same outlet on another domain', { outlet: 'The Business Year', sourceUrl: 'https://tby.ae/mattar-al-tayer/' }],
       ['a file on the first site\'s image host', { imageUrl: 'https://tbywordpress.s3.eu-west-2.amazonaws.com/wp-content/uploads/2023/01/mattar.jpg' }],
     ])('a second photo from %s is not enough: refused, nothing compared', async (_, over) => {
-      visionMock.mockResolvedValueOnce(both())
-      const result = await matchCarouselImages(slides, [businessYear, { ...gulfNews, ...over }], [requirement()], { portraits: true })
-      expect(result.assignments).toEqual([])
+      visionMock.mockResolvedValueOnce(portraits(2))
+      const result = await settle([businessYear, { ...gulfNews, ...over }])
+      expect(result.placed).toEqual([])
       expect(visionMock).toHaveBeenCalledTimes(1)
     })
 
-    it('a second site whose page names someone else does not count', async () => {
-      visionMock.mockResolvedValueOnce(both())
-      const result = await matchCarouselImages(slides, [businessYear, { ...gulfNews, pageText: 'Suhail Al Mazrouei, minister', sourceUrl: 'https://gulfnews.com/uae/suhail-al-mazrouei-profile', imageUrl: 'https://media.gulfnews.com/images/minister.jpg' }], [requirement()], { portraits: true })
-      expect(result.assignments).toEqual([])
+    it('no comparison starts without the time for one: refused', async () => {
+      visionMock.mockResolvedValueOnce(portraits(2))
+      const result = await settle([businessYear, gulfNews], { timeoutMs: 1_000 })
+      expect(result.placed).toEqual([])
       expect(visionMock).toHaveBeenCalledTimes(1)
     })
 
     it('a face the matcher recognises needs one site, as before: placed unheld, nothing compared', async () => {
       visionMock.mockResolvedValueOnce(reply({ entities: ['Mattar Al Tayer'] }, { entity_match: 1 }))
-      const result = await matchCarouselImages(slides, [businessYear], [requirement()], { portraits: true })
-      expect(result.assignments).toHaveLength(1)
-      expect(result.assignments[0].reasonCodes).not.toContain('named_person_page_portrait')
-      expect(result.gateResults[0].reasonCodes).toEqual(['named_entity_confirmed'])
+      const result = await settle([businessYear])
+      expect(result.placed).toHaveLength(1)
+      expect(result.placed[0].reasonCodes).not.toContain('named_person_page_portrait')
       expect(visionMock).toHaveBeenCalledTimes(1)
-    })
-
-    it('a later round reuses the comparison and gives the bonus once', async () => {
-      visionMock.mockResolvedValueOnce(both()).mockResolvedValueOnce(compare('yes'))
-      const first = await matchCarouselImages(slides, [businessYear, gulfNews], [requirement()], { portraits: true })
-      visionMock.mockResolvedValueOnce(reply({ visual_summary: 'A road', subjects: ['road'], depicts_identifiable_people: false, prominent_people: 0 }, { semantic_relevance: 0.2, named_portrait: 0 }))
-      const road = { id: 'road', imageUrl: 'https://cdn/road.jpg', sourceUrl: 'https://news/road' }
-      const again = await extendCarouselImageMatch({ slides, requirements: [requirement()], previous: first, previousCandidates: [businessYear, gulfNews], newCandidates: [road], portraits: true })
-      expect(visionMock).toHaveBeenCalledTimes(3)
-      expect(again.scores.find((entry) => entry.candidateId === businessYear.id)).toMatchObject({ totalScore: 0.632, pagePortraitBonus: 0.16, corroboratedBy: { candidateId: gulfNews.id } })
-      expect(again.assignments.map((entry) => entry.candidateId)).toEqual([businessYear.id])
-      expect(again.pagePortraitChecks).toHaveLength(1)
-    })
-
-    it('asks at most twice per carousel: past that, a page portrait is refused unasked', async () => {
-      const spent = [5, 6].map((slidePosition) => ({ slidePosition, candidateIds: ['a', 'b'] as [string, string], sites: ['a.com', 'b.com'] as [string, string], verdict: 'different' as const }))
-      visionMock.mockResolvedValueOnce(both())
-      const previous = { model: 'm', status: 'matched' as const, analyses: [], scores: [], gateResults: [], assignments: [], pagePortraitChecks: spent }
-      const result = await extendCarouselImageMatch({ slides, requirements: [requirement()], previous, previousCandidates: [], newCandidates: [businessYear, gulfNews], portraits: true })
-      expect(visionMock).toHaveBeenCalledTimes(1)
-      expect(result.assignments).toEqual([])
-      expect(result.pagePortraitChecks).toHaveLength(2)
     })
   })
 

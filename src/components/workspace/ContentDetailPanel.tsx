@@ -3771,7 +3771,11 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
   },
   named_person_page_portrait: {
     label: 'Check the photo: portrait found by its page',
-    detail: 'This slide names a person, and the page this portrait came from names them. A photo from a second site, whose page names them too, was judged the same face, but nobody recognised who it is from the photo itself. The piece will not post on its own until a person checks it really is them, and that it suits the slide.',
+    detail: 'This slide names a person, and the page this portrait came from names them, but nothing in the photo itself confirms who it is. The piece will not post on its own until a person checks it really is them, and that it suits the slide.',
+  },
+  page_portrait_second_site: {
+    label: 'Confirmed by a second site\u2019s photo',
+    detail: 'The portrait on this slide was found by its page\u2019s caption, and a photo from a second site, whose page names the same person, was judged the same face. Nobody recognised who it is from the photo itself, so it still waits for a person to check it really is them.',
   },
   person_named_by_short_name: {
     label: 'Check the photo: found under a shorter name',

@@ -204,7 +204,7 @@ export interface CarouselSlideImageScore {
   namedPortraitReading?: number
   /**
    * ENG-2444 (Andre, 27 Nov) — a page portrait is placed only when a second site's photo, also named by its own page as
-   * this person, was judged the same face ({@link corroboratePagePortraits}): that photo and its site.
+   * this person, was judged the same face ({@link settlePagePortraits}): that photo and its site.
    */
   corroboratedBy?: { candidateId: string; site: string }
   totalScore: number
@@ -231,11 +231,6 @@ export interface CarouselImageMatchResult {
    * (`extendCarouselImageMatch`). Absent when there were no web photos, or everything was scored at once.
    */
   webPhotoMatch?: { status: 'matched' | 'vision_unavailable'; candidateCount: number; error?: string }
-  /**
-   * ENG-2444 — the two-site face comparisons made for page portraits, carried from one round to the next
-   * (`extendCarouselImageMatch`), so a pair is compared once and the carousel's cap ({@link MAX_PAGE_PORTRAIT_CHECKS}) holds.
-   */
-  pagePortraitChecks?: PagePortraitCheck[]
 }
 
 /** ENG-2444 — one comparison of two page portraits from different sites: are they the same person? */
@@ -1125,110 +1120,155 @@ export function photosFromDifferentSites(a: Pick<CarouselImageCandidate, 'source
 }
 
 /** ENG-2444 — one small vision call: are the two photos the same person, and are they two different photographs? */
-async function comparePortraits(a: CarouselImageCandidate, b: CarouselImageCandidate, fetchPhoto: CarouselCandidatePhotoFetcher, attribution?: CostAttribution): Promise<PagePortraitCheck['verdict']> {
-  const images = await Promise.all([a, b].map(async (candidate) => {
-    const raw = await fetchPhoto(candidate).catch(() => null)
+async function comparePortraits(params: { a: CarouselImageCandidate; b: CarouselImageCandidate; fetchPhoto: CarouselCandidatePhotoFetcher; timeoutMs: number; attribution?: CostAttribution }): Promise<{ verdict: PagePortraitCheck['verdict']; called: boolean }> {
+  const images = await Promise.all([params.a, params.b].map(async (candidate) => {
+    const raw = await params.fetchPhoto(candidate).catch(() => null)
     if (!raw) return null
     const jpeg = await sharp(raw).rotate().resize(768, 768, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 82 }).toBuffer().catch(() => null)
     return jpeg ? jpeg.toString('base64') : null
   }))
-  if (images.some((image) => image === null)) return 'unavailable'
+  if (images.some((image) => image === null)) return { verdict: 'unavailable', called: false }
   try {
     const completion = await callOpenRouterVisionWithFinishReason(
       PORTRAIT_COMPARE_SYSTEM,
       images.map((base64, index) => ({ base64: base64!, mimeType: 'image/jpeg', label: index === 0 ? 'Photo A:' : 'Photo B:' })),
       'Are Photo A and Photo B the same person? Are they the same photograph?',
-      { model: CAROUSEL_IMAGE_MATCHER_MODEL, temperature: 0, maxTokens: 1024, timeout: 30_000, responseFormat: { type: 'json_object' }, tag: `${CAROUSEL_IMAGE_MATCHER_TAG}.portrait-compare`, attribution },
+      { model: CAROUSEL_IMAGE_MATCHER_MODEL, temperature: 0, maxTokens: 1024, timeout: params.timeoutMs, responseFormat: { type: 'json_object' }, tag: `${CAROUSEL_IMAGE_MATCHER_TAG}.portrait-compare`, attribution: params.attribution },
     )
     const reply = portraitCompareSchema.safeParse(parseAIResponse(completion.content))
-    if (!reply.success) return 'unavailable'
-    if (reply.data.same_photo) return 'same_photo'
-    return reply.data.same_person === 'yes' ? 'same' : reply.data.same_person === 'no' ? 'different' : 'unsure'
+    if (!reply.success) return { verdict: 'unavailable', called: true }
+    if (reply.data.same_photo) return { verdict: 'same_photo', called: true }
+    return { verdict: reply.data.same_person === 'yes' ? 'same' : reply.data.same_person === 'no' ? 'different' : 'unsure', called: true }
   } catch {
-    return 'unavailable'
+    // Review — the call was made (and may be billed) whatever became of it: it counts toward the cap.
+    return { verdict: 'unavailable', called: true }
   }
 }
 
+/** ENG-2444 — a placed portrait its page names and a second site confirmed: noted on the slide beside its hold code. */
+export const PAGE_PORTRAIT_SECOND_SITE = 'page_portrait_second_site'
+/** ENG-2444 — a comparison is not started with less than this left (`timeoutMs`): it fails closed instead. */
+const MIN_PORTRAIT_COMPARE_MS = 5_000
+
 /**
- * ENG-2444 (Andre, 27 Nov) — a page portrait (`named_person_page_portrait`: nobody recognised the face, its own page names
- * the person) is placed only when a second photo from a DIFFERENT site ({@link photosFromDifferentSites}), also a page
- * portrait of this slide whose page names the same person, was judged the same person in a different photograph by one
- * small vision call ({@link comparePortraits}). Asked only for a slide the deal gave a page portrait, at most
- * {@link MAX_PAGE_PORTRAIT_CHECKS} calls per carousel (a pair compared in an earlier round is not asked again). Every other
- * page portrait, and both of a pair judged different, the same photo or unsure, is refused
- * ({@link PAGE_PORTRAIT_NOT_CORROBORATED}); then the photos are dealt again. Still held either way (`PERSON_CHECK_CODES`).
+ * ENG-2444 (Andre, 27 Nov; review of PR #2874) — at final placement: a page portrait (`named_person_page_portrait`, nobody
+ * recognised the face, its own page names the person) is placed only when a second photo from a DIFFERENT site
+ * ({@link photosFromDifferentSites}), also a page portrait of that slide whose page names the same person, was judged the
+ * same person in a different photograph ({@link comparePortraits}). `place` is the caller's whole deal (the desk's checks,
+ * its person refusals, its duplicates, the photo policy) over a match: the portraits it actually places are compared,
+ * best other photo first and the next one after a "no" while calls are left ({@link MAX_PAGE_PORTRAIT_CHECKS} per
+ * carousel, each made call counted); a photo in the same dHash group (`samePhoto`: one wire photo on two outlets) is the
+ * same photograph without asking, and an earlier "same" for the placed photo on that slide stands (`previousChecks`). A
+ * placed portrait no second photo confirmed is refused ({@link PAGE_PORTRAIT_NOT_CORROBORATED}) and the deal runs again,
+ * so its slide falls through to its next photo. At the end every page portrait left unconfirmed is refused too, so
+ * nothing after (a scene re-deal, a further panel) places one. A confirmed one keeps its hold and gains
+ * {@link PAGE_PORTRAIT_SECOND_SITE} and `corroboratedBy`. PURE but for the comparisons.
  */
-async function corroboratePagePortraits(params: {
-  slides: CarouselImageMatchSlide[]
+export async function settlePagePortraits(params: {
+  match: CarouselImageMatchResult
   candidates: CarouselImageCandidate[]
   requirements: CarouselSubjectRequirement[]
-  gated: Pick<CarouselImageMatchResult, 'scores' | 'gateResults' | 'assignments'>
+  place: (match: CarouselImageMatchResult) => ReadonlyArray<Pick<CarouselImageAssignment, 'slidePosition' | 'candidateId' | 'reasonCodes'>>
+  samePhoto?: ReadonlyMap<string, string>
   fetchPhoto?: CarouselCandidatePhotoFetcher
   attribution?: CostAttribution
+  /** Each comparison's time; under {@link MIN_PORTRAIT_COMPARE_MS} no comparison starts. */
+  timeoutMs?: number
   previousChecks?: PagePortraitCheck[]
-}): Promise<Pick<CarouselImageMatchResult, 'scores' | 'gateResults' | 'assignments' | 'pagePortraitChecks'>> {
+  maxChecks?: number
+}): Promise<{ match: CarouselImageMatchResult; checks: PagePortraitCheck[] }> {
   const checks = [...(params.previousChecks ?? [])]
-  const { scores, gateResults } = params.gated
   const key = (position: number, candidateId: string) => `${position}:${candidateId}`
+  const gateResults = params.match.gateResults.map((gate) => ({ ...gate, reasonCodes: [...gate.reasonCodes] }))
   const gateByPair = new Map(gateResults.map((gate) => [key(gate.slidePosition, gate.candidateId), gate]))
-  const isPagePortrait = (score: CarouselSlideImageScore) => score.reasonCodes.includes(NAMED_PERSON_PAGE_PORTRAIT) && gateByPair.get(key(score.slidePosition, score.candidateId))?.passed === true
-  const pagePortraits = scores.filter(isPagePortrait)
-  const withChecks = checks.length > 0 ? { pagePortraitChecks: checks } : {}
-  if (pagePortraits.length === 0) return { ...params.gated, ...withChecks }
+  const scores = params.match.scores.map((score) => ({ ...score, reasonCodes: [...score.reasonCodes] }))
+  const scoreByPair = new Map(scores.map((score) => [key(score.slidePosition, score.candidateId), score]))
+  const isOpen = (position: number, candidateId: string) => {
+    const score = scoreByPair.get(key(position, candidateId))
+    return score !== undefined && score.reasonCodes.includes(NAMED_PERSON_PAGE_PORTRAIT) && gateByPair.get(key(position, candidateId))?.passed === true
+  }
+  if (params.match.status !== 'matched' || !scores.some((score) => isOpen(score.slidePosition, score.candidateId))) return { match: params.match, checks }
   const candidateById = new Map(params.candidates.map((candidate) => [candidate.id, candidate]))
   const requirementByPosition = new Map(params.requirements.map((requirement) => [requirement.position, requirement]))
-  const corroborated = new Map<string, { candidateId: string; site: string }>()
-  let calls = checks.filter((check) => check.verdict !== 'unavailable').length
-  for (const position of [...new Set(pagePortraits.map((score) => score.slidePosition))].sort((x, y) => x - y)) {
-    const placed = params.gated.assignments.find((assignment) => assignment.slidePosition === position)
+  const timeoutMs = params.timeoutMs ?? 20_000
+  const maxChecks = params.maxChecks ?? MAX_PAGE_PORTRAIT_CHECKS
+  let calls = 0
+  const current = (): CarouselImageMatchResult => ({
+    ...params.match,
+    scores,
+    gateResults,
+    // The match's own deal, less what is refused here (callers deal again with `place`).
+    assignments: params.match.assignments.filter((assignment) => gateByPair.get(key(assignment.slidePosition, assignment.candidateId))?.passed !== false),
+  })
+  const confirm = (position: number, id: string, other: string) => {
+    const score = scoreByPair.get(key(position, id))!
+    score.corroboratedBy = { candidateId: other, site: photoSite(candidateById.get(other)!) }
+    if (!score.reasonCodes.includes(PAGE_PORTRAIT_SECOND_SITE)) score.reasonCodes.push(PAGE_PORTRAIT_SECOND_SITE)
+  }
+  const refuse = (position: number, id: string) => {
+    const score = scoreByPair.get(key(position, id))!
+    score.reasonCodes = [...score.reasonCodes.filter((code) => code !== NAMED_PERSON_PAGE_PORTRAIT), PAGE_PORTRAIT_NOT_CORROBORATED]
+    if (score.pagePortraitBonus) {
+      score.totalScore = Number((score.totalScore - score.pagePortraitBonus).toFixed(4))
+      delete score.pagePortraitBonus
+    }
+    const gate = gateByPair.get(key(position, id))
+    if (gate) { gate.passed = false; gate.reasonCodes = [PAGE_PORTRAIT_NOT_CORROBORATED] }
+  }
+  /** The other photo that confirms `firstId` on this slide, asking at most as the cap allows; undefined: none did. */
+  const secondFor = async (position: number, firstId: string): Promise<string | undefined> => {
+    const pairOf = (check: PagePortraitCheck) => check.slidePosition === position && check.candidateIds.includes(firstId)
+    const otherOf = (check: PagePortraitCheck) => check.candidateIds.find((id) => id !== firstId)!
+    // Review — an earlier "same" for this photo stands, whatever better second photo a later round found.
+    const earlier = checks.find((check) => pairOf(check) && check.verdict === 'same' && isOpen(position, otherOf(check)))
+    if (earlier) return otherOf(earlier)
+    const first = candidateById.get(firstId)
     const requirement = requirementByPosition.get(position)
-    const first = placed && isPagePortrait(placed) ? candidateById.get(placed.candidateId) : undefined
-    if (!first || !requirement) continue
-    const personOf = (candidate: CarouselImageCandidate) => pagePortraitPersonFor(requirement, ownSourceText(candidate))
-    const person = personOf(first)
-    const second = person === undefined ? undefined : pagePortraits
-      .filter((score) => score.slidePosition === position && score.candidateId !== first.id)
+    if (!first || !requirement) return undefined
+    const person = pagePortraitPersonFor(requirement, ownSourceText(first))
+    if (person === undefined) return undefined
+    const asked = new Set(checks.filter(pairOf).map(otherOf))
+    const seconds = scores
+      .filter((score) => score.slidePosition === position && score.candidateId !== firstId && isOpen(position, score.candidateId) && !asked.has(score.candidateId))
       .sort((x, y) => y.totalScore - x.totalScore)
       .map((score) => candidateById.get(score.candidateId))
-      .find((candidate): candidate is CarouselImageCandidate => candidate !== undefined && personOf(candidate) === person && photosFromDifferentSites(first, candidate))
-    if (!second) continue
-    const ids: [string, string] = [first.id, second.id]
-    let check = checks.find((entry) => entry.slidePosition === position && entry.candidateIds.every((id) => ids.includes(id)))
-    if (!check) {
-      if (calls >= MAX_PAGE_PORTRAIT_CHECKS) continue
-      const verdict = await comparePortraits(first, second, params.fetchPhoto ?? fetchCandidatePhoto, params.attribution)
-      if (verdict !== 'unavailable') calls += 1
-      check = { slidePosition: position, candidateIds: ids, sites: [photoSite(first), photoSite(second)], verdict }
-      checks.push(check)
-    }
-    if (check.verdict !== 'same') continue
-    corroborated.set(key(position, first.id), { candidateId: second.id, site: photoSite(second) })
-    corroborated.set(key(position, second.id), { candidateId: first.id, site: photoSite(first) })
-  }
-  const eligible: CarouselSlideImageScore[] = []
-  for (const score of scores) {
-    const gate = gateByPair.get(key(score.slidePosition, score.candidateId))
-    if (isPagePortrait(score)) {
-      const by = corroborated.get(key(score.slidePosition, score.candidateId))
-      if (by) {
-        score.corroboratedBy = by
-      } else {
-        score.reasonCodes = [...score.reasonCodes.filter((code) => code !== NAMED_PERSON_PAGE_PORTRAIT), PAGE_PORTRAIT_NOT_CORROBORATED]
-        if (score.pagePortraitBonus) {
-          score.totalScore = Number((score.totalScore - score.pagePortraitBonus).toFixed(4))
-          delete score.pagePortraitBonus
-        }
-        if (gate) {
-          gate.passed = false
-          gate.reasonCodes = [PAGE_PORTRAIT_NOT_CORROBORATED]
-        }
+      .filter((candidate): candidate is CarouselImageCandidate => candidate !== undefined
+        && pagePortraitPersonFor(requirement, ownSourceText(candidate)) === person && photosFromDifferentSites(first, candidate))
+    for (const second of seconds) {
+      const check: PagePortraitCheck = { slidePosition: position, candidateIds: [first.id, second.id], sites: [photoSite(first), photoSite(second)], verdict: 'unavailable' }
+      const group = (id: string) => params.samePhoto?.get(id) ?? id
+      if (group(first.id) === group(second.id)) {
+        // Review — one photo on two outlets (a wire picture) never confirms itself.
+        checks.push({ ...check, verdict: 'same_photo' })
         continue
       }
+      if (calls >= maxChecks || timeoutMs < MIN_PORTRAIT_COMPARE_MS) return undefined
+      const outcome = await comparePortraits({ a: first, b: second, fetchPhoto: params.fetchPhoto ?? fetchCandidatePhoto, timeoutMs, attribution: params.attribution })
+      if (outcome.called) calls += 1
+      checks.push({ ...check, verdict: outcome.verdict })
+      if (outcome.verdict === 'same') return second.id
     }
-    if (gate?.passed || (!gate && params.requirements.length === 0)) eligible.push(score)
+    return undefined
   }
-  const checked = { pagePortraitChecks: checks }
-  return { scores, gateResults, assignments: assignCarouselImages(params.slides, params.candidates, eligible), ...checked }
+  const settled = new Set<string>()
+  for (let round = 0; round < 12; round++) {
+    const open = params.place(current()).filter((assignment) => isOpen(assignment.slidePosition, assignment.candidateId) && !settled.has(key(assignment.slidePosition, assignment.candidateId)))
+    if (open.length === 0) break
+    for (const assignment of open) {
+      const second = await secondFor(assignment.slidePosition, assignment.candidateId)
+      if (second) {
+        confirm(assignment.slidePosition, assignment.candidateId, second)
+        confirm(assignment.slidePosition, second, assignment.candidateId)
+        settled.add(key(assignment.slidePosition, assignment.candidateId))
+        settled.add(key(assignment.slidePosition, second))
+      } else refuse(assignment.slidePosition, assignment.candidateId)
+    }
+  }
+  // Every page portrait still unconfirmed: refused, so no later deal places one.
+  for (const score of scores) {
+    if (isOpen(score.slidePosition, score.candidateId) && !settled.has(key(score.slidePosition, score.candidateId))) refuse(score.slidePosition, score.candidateId)
+  }
+  return { match: current(), checks }
 }
 
 const withOccasionSource = (source: { anotherOccasion: boolean; strong: boolean } | undefined) => (source ? { occasionSource: source } : {})
@@ -1280,12 +1320,13 @@ export async function matchCarouselImages(
   if (scored.attachedCandidates.length === 0) return emptyMatch()
   // ENG-2444 review — the photos (and scores) the reply left unread are on the record, though the call was read.
   const unread = unreadText(scored.problems)
-  const gated = gateAndAssign(slides, scored.attachedCandidates, scored.analyses, scored.scores, requirements, options.portraits === true)
   return {
     model: CAROUSEL_IMAGE_MATCHER_MODEL,
     status: 'matched',
     analyses: scored.analyses,
-    ...await corroboratePagePortraits({ slides, candidates: scored.attachedCandidates, requirements, gated, fetchPhoto: options.fetchPhoto, attribution: options.attribution }),
+    // ENG-2444 review — a page portrait stays eligible here, uncorroborated: it is compared with a second site's photo
+    // only where it is finally placed (`settlePagePortraits`), never inside a time-boxed search round.
+    ...gateAndAssign(slides, scored.attachedCandidates, scored.analyses, scored.scores, requirements, options.portraits === true),
     ...(unread ? { error: unread } : {}),
   }
 }
@@ -1393,16 +1434,18 @@ export async function extendCarouselImageMatch(params: {
     const analysis = analysisByCandidate.get(score.candidateId)
     return analysis ? [{ ...score, reasonCodes: scoreReasonCodes(score, analysis) }] : []
   })
-  const pooled = [...params.previousCandidates, ...scored.attachedCandidates]
-  const gated = gateAndAssign(params.slides, pooled, analyses, [...previousScores, ...scored.scores], params.requirements, params.portraits === true)
   return {
     model: CAROUSEL_IMAGE_MATCHER_MODEL,
     status: 'matched',
     analyses,
-    ...await corroboratePagePortraits({
-      slides: params.slides, candidates: pooled, requirements: params.requirements, gated, fetchPhoto: params.fetchPhoto, attribution: params.attribution,
-      previousChecks: params.previous.pagePortraitChecks,
-    }),
+    ...gateAndAssign(
+      params.slides,
+      [...params.previousCandidates, ...scored.attachedCandidates],
+      analyses,
+      [...previousScores, ...scored.scores],
+      params.requirements,
+      params.portraits === true,
+    ),
     webPhotoMatch: {
       status: 'matched',
       candidateCount: scored.attachedCandidates.length,

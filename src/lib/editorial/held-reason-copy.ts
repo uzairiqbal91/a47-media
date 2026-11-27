@@ -177,9 +177,9 @@ export const HELD_REASON_COPY: Record<HeldReason, HeldReasonCopy> = {
     phrase: 'a slide\'s photo was found under a shorter form of the person\'s name',
   },
   [HELD_REASONS.pagePortraitNeedsCheck]: {
-    card: 'Made, but held for you: the photo on one slide is a portrait found by its page\'s caption and confirmed by a second site\'s photo, not recognised from the photo itself. Check it really is them, and that it suits the slide.',
-    note: 'the photo on one slide is a portrait found by its page\'s caption and confirmed by a second site\'s photo, not recognised from the photo itself — check it really is them, and that it suits the slide',
-    phrase: 'a slide\'s photo was a portrait found by its page\'s caption and confirmed by a second site\'s photo, not recognised from the photo itself',
+    card: 'Made, but held for you: the photo on one slide is a portrait found by its page\'s caption, not confirmed from the photo itself. Check it really is them, and that it suits the slide.',
+    note: 'the photo on one slide is a portrait found by its page\'s caption, not confirmed from the photo itself — check it really is them, and that it suits the slide',
+    phrase: 'a slide\'s photo was a portrait found by its page\'s caption, not confirmed from the photo itself',
   },
   [HELD_REASONS.paintedPictureRepeated]: {
     card: 'Made, but held for you: two slides show the same picture. Have a look before it goes out.',
