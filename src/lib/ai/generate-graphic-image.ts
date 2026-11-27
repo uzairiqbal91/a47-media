@@ -49,6 +49,7 @@ import { generateSingleImage } from './seedream'
 import { SEEDREAM_PRO_MAX_REFERENCE_IMAGES, SEEDREAM_PRO_MODEL } from './ai-image-models'
 import { maskReferenceFaces } from './mask-reference-faces'
 import { withDeadline } from './with-deadline'
+import { isStyleLike, preparedCleanly } from './await-prepared-references'
 import type { CostAttribution } from './usage-meter'
 // The refusal matcher lives with the failure classes (ENG-825) so the Seedream client's meter and
 // this ladder call a failure the same thing; the matcher itself is unchanged.
@@ -515,22 +516,12 @@ async function prepareReference(
 /** ENG-891 — exported so a caller can hand the ladder a reference it prepared itself (the photo window's pre-keyed STYLE). */
 export type PreparedReference = Awaited<ReturnType<typeof prepareReference>>
 
-/** The only thing a label changes about preparation: a style/layout reference is face-masked, and
- *  described when asked. Every other label (content, logo, none) is prepared the same way. */
-const isStyleLike = (label: string | undefined) => label === 'style' || label === 'layout'
 /** ENG-2060 — how often the last rung looks again at whether the ready references are enough. */
 const REFERENCE_CUT_POLL_MS = 1_000
 
 function prewarmKey(url: string, label: string | undefined, describeStyle: boolean): string {
   const role = isStyleLike(label) ? (describeStyle ? 'style+described' : 'style') : 'plain'
   return `${role} ${url}`
-}
-
-/** A preparation that fully worked. Anything less is not handed to a consumer that arrives later. */
-function preparedCleanly(prepared: PreparedReference): boolean {
-  return prepared.trace.status === 'loaded'
-    && !prepared.trace.faceScanFailed
-    && !prepared.trace.styleDescriptionFailed
 }
 
 /** ENG-2244 — a preparation that loaded with its face scan answered (a description may have failed). */
@@ -597,7 +588,11 @@ async function quickPrepared(
  */
 export interface ReferencePrewarm {
   /** Start preparing these references now (deduplicated; returns immediately, never rejects). */
-  warm(urls: string[], label: 'style' | 'layout', options: { describeStyle: boolean }): void
+  warm(urls: string[], label: 'style' | 'layout', options: {
+    describeStyle: boolean
+    /** ENG-2244 — the run the reads are spent on, when a slide's own wait starts the preparation. */
+    attribution?: CostAttribution
+  }): void
   /** The preparation to reuse for this reference, or undefined when the consumer must prepare it. */
   take(url: string, label: string | undefined, describeStyle: boolean): Promise<PreparedReference> | undefined
   /** Timing only: how many were warmed, when the first started and when the last one settled. */
@@ -626,7 +621,7 @@ export function createReferencePrewarm(options: { cache?: ReferenceLoadCache } =
     try { return new URL(url).hostname } catch { return undefined }
   }
   return {
-    warm(urls, label, { describeStyle }) {
+    warm(urls, label, { describeStyle, attribution }) {
       for (const url of urls) {
         if (!url) continue
         const key = prewarmKey(url, label, describeStyle)
@@ -636,7 +631,7 @@ export function createReferencePrewarm(options: { cache?: ReferenceLoadCache } =
         warmed += 1
         outstanding += 1
         const entry: { pending: Promise<PreparedReference>; settled?: PreparedReference } = {
-          pending: prepareReference(url, 0, label, host(url), describeStyle, undefined, undefined, cache),
+          pending: prepareReference(url, 0, label, host(url), describeStyle, undefined, attribution, cache),
         }
         entries.set(key, entry)
         // `prepareReference` never rejects; `finally` keeps the count honest if that ever changed.

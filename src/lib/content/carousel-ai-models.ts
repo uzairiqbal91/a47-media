@@ -403,6 +403,33 @@ export function carouselAiSlideBudgetMs(opts: { planBudgetMs: number; deadlineAt
   return Math.min(opts.planBudgetMs, carouselAiRemainingMs(opts.deadlineAt, opts.now ?? Date.now()))
 }
 
+/** ENG-2244 (27 Nov) — the most a slide waits for its style examples before its paint clock starts. */
+export const CAROUSEL_REFERENCES_ALLOWANCE_MS = 60_000
+
+/**
+ * ENG-2244 (27 Nov) — how long a slide starting NOW may wait for its STYLE examples on top of its plan
+ * budget (`awaitPreparedReferences`): up to {@link CAROUSEL_REFERENCES_ALLOWANCE_MS}, and only out of
+ * what the deadline spares after this slide's own budget and the waves still queued behind it, so
+ * neither the route headroom nor a later wave's budget is touched. With no deadline there is nothing
+ * to size it on: none, as before.
+ */
+export function carouselReferencesAllowanceMs(opts: {
+  /** This slide's budget (`carouselAiSlidePlan(...).budgetMs`), which the slides queued behind it also need. */
+  slideBudgetMs: number
+  /** Slides not yet started behind this one. */
+  slidesQueuedAfter: number
+  /** How many paint at once. */
+  concurrency?: number
+  deadlineAt?: number
+  now?: number
+}): number {
+  if (opts.deadlineAt === undefined) return 0
+  const leftMs = carouselAiRemainingMs(opts.deadlineAt, opts.now ?? Date.now())
+  const wavesAfter = opts.slidesQueuedAfter > 0 ? carouselAiWaves(opts.slidesQueuedAfter, opts.concurrency) : 0
+  const spareMs = leftMs - opts.slideBudgetMs * (1 + wavesAfter)
+  return Math.max(0, Math.min(CAROUSEL_REFERENCES_ALLOWANCE_MS, spareMs))
+}
+
 export function isCarouselAiImageModel(value: unknown): value is CarouselAiImageModel {
   return CAROUSEL_AI_IMAGE_MODEL_OPTIONS.some((option) => option.value === value)
 }
