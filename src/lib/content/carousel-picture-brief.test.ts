@@ -190,6 +190,24 @@ describe('ENG-2444 — a person brief decides who a slide\'s photo shows', () =>
     score: { entityMatch: 0.9, sameEvent: false },
   })
 
+  it('review: a brief only lifts the need for the occasion\'s own photo, never adds one the desk was not told about', () => {
+    const [lifted] = applyPictureBriefs([slide2], new Map([[2, brief(2, { occasionRequired: false })]]), none)
+    expect(lifted.requiresExactEvent).toBe(false)
+    const [notAdded] = applyPictureBriefs([slide3], new Map([[3, brief(3, { occasionRequired: true })]]), none)
+    expect(notAdded.requiresExactEvent).toBe(false)
+    expect(notAdded.reasonCodes).not.toContain('requires_exact_event_photo')
+  })
+
+  it('review: one name per person, the slide\'s own fullest spelling of them', () => {
+    const words: CarouselSubjectRequirement = { ...slide3, kind: 'named_person', personEntities: ['Dhoni'], identityEntities: ['Dhoni'], wordsPersonNames: ['Dhoni'] }
+    const [requirement] = applyPictureBriefs([words], new Map([[3, brief(3, { people: ['MS Dhoni'] })]]), none)
+    expect(requirement.personEntities).toEqual(['Dhoni'])
+    expect(requirement.identityEntities).toEqual(['Dhoni'])
+    const ruler: CarouselSubjectRequirement = { ...slide3, kind: 'named_person', personEntities: ['Sheikh Dr Sultan bin Mohammed Al Qasimi'], identityEntities: ['Sheikh Dr Sultan bin Mohammed Al Qasimi'] }
+    const [sharjah] = applyPictureBriefs([ruler], new Map([[3, brief(3, { people: ['Sultan Al Qasimi'] })]]), none)
+    expect(sharjah.personEntities).toEqual(['Sheikh Dr Sultan bin Mohammed Al Qasimi'])
+  })
+
   it('Dhoni slide 2: Ganguly and the exact tour give way to Dhoni from any occasion', () => {
     const [requirement] = applyPictureBriefs([slide2], new Map([[2, brief(2)]]), none)
     expect(requirement).toMatchObject({

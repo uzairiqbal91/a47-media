@@ -457,6 +457,8 @@ export interface PhotoDeskSummary {
   picture_briefs?: {
     status: string
     error?: string
+    /** Slides the operator asked about: their brief was not used. */
+    set_aside?: number[]
     slides: Array<Pick<PictureBrief, 'position' | 'kind' | 'subject' | 'people' | 'occasion' | 'occasionRequired' | 'queries'>>
   }
   pairs_checked: number
@@ -2959,9 +2961,9 @@ export async function loadHtmlCarouselContext(
         deadlineAt: options.deadlineAt,
       })
   // ENG-2444 — each slide's picture brief (who or what its photo shows, and its Google Images searches), asked beside
-  // the classifier and awaited with it. Never on an export replay, an illustrations-only deck or one the operator kept
+  // the classifier and awaited with it. Only for a render with the photo desk; never on an export replay, an illustrations-only deck or one the operator kept
   // off outside material; skipped near the deadline, as the classifier is. Skipped or failed, the desk runs as before.
-  const pictureBriefsPromise: Promise<PictureBriefResult> = options.assetResolution === 'stored_only' || illustrationsOnly || outsidePhotosOff
+  const pictureBriefsPromise: Promise<PictureBriefResult> = options.photoDesk !== true || options.assetResolution === 'stored_only' || illustrationsOnly || outsidePhotosOff
     ? Promise.resolve({ status: 'skipped', briefs: [] })
     : planCarouselPictureBriefs({
         articleTitle,
@@ -4301,7 +4303,11 @@ export async function loadHtmlCarouselContext(
             picture_briefs: {
               status: pictureBriefs.status,
               ...(pictureBriefs.error ? { error: pictureBriefs.error } : {}),
-              slides: pictureBriefs.briefs.map((brief) => ({
+              // Review: the briefs the desk used; a slide the operator asked about keeps its own ask.
+              ...(pictureBriefs.briefs.some((brief) => !deskBriefs.has(brief.position))
+                ? { set_aside: pictureBriefs.briefs.filter((brief) => !deskBriefs.has(brief.position)).map((brief) => brief.position) }
+                : {}),
+              slides: [...deskBriefs.values()].map((brief) => ({
                 position: brief.position,
                 kind: brief.kind,
                 subject: brief.subject,

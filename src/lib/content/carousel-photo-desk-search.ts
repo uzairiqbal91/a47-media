@@ -149,6 +149,10 @@ export const GOOGLE_MAX_QUERIES = 8
  * ENG-2444 — the Google Images searches for these slides: each slide's first brief query, then each one's second, so
  * every slide is searched for before any gets a third. A slide briefed `none` is not searched. PURE.
  */
+/** ENG-2444 review — Google Images' share of the first round, and the deadline it needs left to start. */
+export const GOOGLE_MAX_MS = 20_000
+export const GOOGLE_MIN_LEFT_MS = 180_000
+
 export function briefQueriesFor(positions: readonly number[], briefs: ReadonlyMap<number, PictureBrief>, max = GOOGLE_MAX_QUERIES): string[] {
   const lists = positions.map((position) => briefs.get(position)).filter((brief): brief is PictureBrief => brief !== undefined && brief.kind !== 'none').map((brief) => brief.queries)
   const seen = new Set<string>()
@@ -377,9 +381,12 @@ export async function runPhotoDeskSearch(params: {
     return { libraryQueries, commons, openverse }
   }
   // ENG-2444 — Google Images, searched as a picture editor would: each uncovered slide's own subject, about three photos a slide.
-  const googleQueries = params.briefs ? briefQueriesFor(uncovered.map((slide) => slide.position), params.briefs) : []
+  // Review: never with too little of the render's deadline left (the painter needs most of it), and within 20 s.
+  const deskDeadline = params.stock?.deadlineAt ?? params.tryHarder?.deadlineAt
+  const googleTime = deskDeadline === undefined || deskDeadline - Date.now() >= GOOGLE_MIN_LEFT_MS
+  const googleQueries = params.briefs && googleTime ? briefQueriesFor(uncovered.map((slide) => slide.position), params.briefs) : []
   const searchGoogle = (): Promise<CommonsPhotoSearchResult> => (googleQueries.length > 0
-    ? searchGoogleImages({ queries: googleQueries, limit: Math.max(3, Math.min(12, uncovered.length * 3)) }).catch(failedLibrary)
+    ? searchGoogleImages({ queries: googleQueries, limit: Math.max(3, Math.min(12, uncovered.length * 3)), maxMs: GOOGLE_MAX_MS }).catch(failedLibrary)
     : Promise.resolve({ status: 'skipped', queries: [], photos: [] }))
   const [visualSearch, { libraryQueries, commons, openverse }, google] = await Promise.all([
     discoverFocusedVisualSources({

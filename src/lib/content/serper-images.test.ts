@@ -135,4 +135,14 @@ describe('ENG-2444 — Google Images (Serper) for the photo desk', () => {
     expect(peak).toBe(3)
     expect(result.photos.map((photo) => photo.sourceUrl)).toEqual([1, 2, 3, 4, 5, 6].map((n) => `https://www.example${n}.com/story-${n}`))
   })
+  it('review: starts no new search once its time budget is spent, and keeps what it found', async () => {
+    vi.mocked(safeFetch).mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      return apiResponse([image(Math.floor(Math.random() * 1e6))])
+    })
+    const result = await searchGoogleImages({ queries: ['q 1', 'q 2', 'q 3', 'q 4', 'q 5', 'q 6'], limit: 6, apiKey: 'k', maxMs: 10 })
+    expect(safeFetch).toHaveBeenCalledTimes(3)
+    expect(result.status).toBe('completed')
+    expect(result.photos).toHaveLength(3)
+  })
 })

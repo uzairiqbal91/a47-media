@@ -42,7 +42,7 @@ async function main() {
   if (args.includes('--story') && (!only || only.startsWith('--'))) throw new Error('usage: --story <id> (see the ids in carousel-picture-test-set.json)')
   const stories = (testSet as TestStory[]).filter((story) => !only || story.id === only)
   if (stories.length === 0) throw new Error(`no story "${only}" in the test set`)
-  const results = await Promise.all(stories.map(async (story) => {
+  const runStory = async (story: TestStory) => {
     const result = await planCarouselPictureBriefs({ articleTitle: story.articleTitle, slides: story.slides, sources: story.sources })
     const byPosition = new Map<number, PictureBrief>(result.briefs.map((brief) => [brief.position, brief]))
     // One slide's searches at a time: a free Serper plan refuses a burst.
@@ -53,7 +53,11 @@ async function main() {
       slides.push({ position: slide.position, headline: slide.headline, brief, misses: checkPictureBrief(brief, slide.expect), asad: slide.expect.asad, search })
     }
     return { story: story.id, label: story.label, status: result.status, error: result.error, slides }
-  }))
+  }
+  // With --search the stories run one after another too: a free Serper plan refuses a burst.
+  const results = []
+  if (withSearch) for (const story of stories) results.push(await runStory(story))
+  else results.push(...await Promise.all(stories.map(runStory)))
 
   if (asJson) console.log(JSON.stringify(results, null, 2))
   else {

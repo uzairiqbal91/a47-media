@@ -140,7 +140,7 @@ describe('ENG-891 — the photo desk\'s search', () => {
     })
     const briefs = new Map([[1, brief(1, 'none', ['ignored query'])], [2, brief(2, 'work', ['GTA VI gameplay', 'GTA VI Vice City'])], [3, brief(3, 'object', ['Worldwide FM radio'])]])
     const result = await runPhotoDeskSearch({ ...runParams(), briefs })
-    expect(mocks.google.mock.calls[0][0]).toEqual({ queries: ['GTA VI gameplay', 'Worldwide FM radio', 'GTA VI Vice City'], limit: 9 })
+    expect(mocks.google.mock.calls[0][0]).toEqual({ queries: ['GTA VI gameplay', 'Worldwide FM radio', 'GTA VI Vice City'], limit: 9, maxMs: 20_000 })
     expect(result.google.status).toBe('completed')
     expect(result.candidates.map((candidate) => candidate.id)).toEqual([
       'verified-source-image-1',

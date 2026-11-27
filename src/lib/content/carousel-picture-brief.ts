@@ -266,7 +266,7 @@ export const PICTURE_BRIEF_NAMES_PERSON_CODE = 'picture_brief_names_person'
  *
  * A slide briefed `person` becomes a named-person slide for exactly the brief's people (`asNamedPersonRequirement`,
  * as an editor's picture note does): the people its words gave and the brief left out are dropped, and the brief's
- * `occasionRequired` sets whether only that occasion's photo will do. Never a slide the operator asked about (a note,
+ * `occasionRequired` can lift the need for that occasion's own photo (never add one). Never a slide the operator asked about (a note,
  * their own photo, a kept photo: `notedPositions`), and every other brief kind leaves the requirement as derived. PURE.
  */
 export function applyPictureBriefs(
@@ -282,8 +282,17 @@ export function applyPictureBriefs(
   return requirements.map((requirement) => {
     const brief = briefs.get(requirement.position)
     if (!brief || brief.kind !== 'person' || brief.people.length === 0 || options.notedPositions.has(requirement.position)) return requirement
-    const people = [...new Set(brief.people.map((name) => storySpelling(name, storyNames)))]
-    return asNamedPersonRequirement(requirement, people, PICTURE_BRIEF_NAMES_PERSON_CODE, { requiresExactEvent: brief.occasionRequired })
+    // Review: one name per person, in the story's own fullest spelling when the slide names them ("Dhoni" for the brief's
+    // "MS Dhoni", "Sheikh Dr Sultan bin Mohammed Al Qasimi" for "Sultan Al Qasimi"): the right-person check reads the
+    // story's names on the photo's page, and two spellings would be drawn as two people by a likeness (ENG-2231).
+    const own = [...(requirement.identityEntities ?? []), ...(requirement.personEntities ?? []), ...(requirement.wordsPersonNames ?? [])]
+    const people = [...new Set(brief.people.map((name) => own
+      .filter((known) => samePerson(name, known))
+      .sort((a, b) => b.length - a.length)[0] ?? storySpelling(name, storyNames)))]
+    // Review: a brief only ever relaxes the need for this occasion's own photo, never adds one the desk was not told about.
+    return asNamedPersonRequirement(requirement, people, PICTURE_BRIEF_NAMES_PERSON_CODE, {
+      requiresExactEvent: requirement.requiresExactEvent && brief.occasionRequired,
+    })
   })
 }
 

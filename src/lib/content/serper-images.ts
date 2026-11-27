@@ -24,6 +24,8 @@ const MAX_QUERIES = 8
 const CONCURRENCY = 3
 /** One more try after a 429, this long after it. */
 const RATE_LIMIT_RETRY_MS = 1_000
+/** The whole search's time budget: the photo desk's first round waits on it. */
+const DEFAULT_BUDGET_MS = 20_000
 /** The caption cuts an outlet at 80 characters (`photo-credits.ts`). */
 const MAX_CREDIT_CHARS = 80
 
@@ -105,7 +107,7 @@ async function searchOnce(apiKey: string, query: string, sizes: Map<string, { wi
  * result, then each one's second, so every query is represented. Fails open: no key or an outage leaves the desk its
  * other sources, and one failing query never loses the others' photos.
  */
-export async function searchGoogleImages(params: { queries: string[]; limit: number; apiKey?: string }): Promise<GoogleImagesSearchResult> {
+export async function searchGoogleImages(params: { queries: string[]; limit: number; apiKey?: string; maxMs?: number }): Promise<GoogleImagesSearchResult> {
   const apiKey = (params.apiKey ?? process.env.SERPER_API_KEY ?? '').trim()
   const queries = Array.from(new Set(params.queries.map((query) => query.replace(/\s+/g, ' ').trim()).filter((query) => query.length >= 3))).slice(0, MAX_QUERIES)
   if (!apiKey || queries.length === 0 || params.limit <= 0) return { status: 'skipped', queries, photos: [] }
@@ -113,8 +115,10 @@ export async function searchGoogleImages(params: { queries: string[]; limit: num
   // At most CONCURRENCY at a time, results kept in query order.
   const settled: PromiseSettledResult<ResolvedSourceImage[]>[] = new Array(queries.length)
   let next = 0
+  // Review: no new search starts once the budget is spent (each in flight is still capped by its own timeout).
+  const stopAt = Date.now() + (params.maxMs ?? DEFAULT_BUDGET_MS)
   await Promise.all(Array.from({ length: Math.min(CONCURRENCY, queries.length) }, async () => {
-    while (next < queries.length) {
+    while (next < queries.length && Date.now() < stopAt) {
       const index = next++
       settled[index] = await searchOnce(apiKey, queries[index], known).then(
         (value) => ({ status: 'fulfilled' as const, value }),
@@ -122,6 +126,10 @@ export async function searchGoogleImages(params: { queries: string[]; limit: num
       )
     }
   }))
+  // A search the budget never started counts as failed, not as a hole `map` would skip.
+  for (let index = 0; index < queries.length; index++) {
+    settled[index] ??= { status: 'rejected', reason: new Error('not searched: out of time') }
+  }
   const lists = settled.map((result) => (result.status === 'fulfilled' ? result.value : []))
   const seen = new Set<string>()
   const photos: ResolvedSourceImage[] = []
