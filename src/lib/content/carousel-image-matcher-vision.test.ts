@@ -788,6 +788,23 @@ describe('ENG-2444 — a portrait its own page names, on a slide naming a person
     expect(again.assignments.map((entry) => entry.candidateId)).toEqual([businessYear.id])
   })
 
+  it('staging cdd9b9aa — the page\'s other interviewees, read as not him, are refused whatever the page says, their reading kept', async () => {
+    // Google's large results for The Business Year's Mattar Al Tayer page on 27 Nov were other people's portraits
+    // (a sidebar's screenshots); the matcher, asked, said each is not him (named_portrait 0). Read again offline the
+    // same day through this path, with Serper's own title and addresses.
+    visionMock.mockResolvedValue(reply({ visual_summary: 'Portrait of a man wearing clear-framed glasses, dark beard, suit, and EU-Libya flag lapel pin.' }, { semantic_relevance: 0.1, named_portrait: 0, rationale: 'This person is not Mattar Al Tayer.' }))
+    const sidebar = {
+      ...businessYear,
+      imageUrl: 'https://tbywordpress.s3.eu-west-2.amazonaws.com/wp-content/uploads/2026/11/26140536/LY27_EC_EUROPE_Picture.png',
+      sourceUrl: 'https://thebusinessyear.com/interview/mattar-al-tayer/?srsltid=AY6E962KRhAEndmAy_B40ClV1pqo_PdUK9V3uzxjbuVPUwZLgyRtuES8',
+    }
+    const result = await matchCarouselImages(slides, [sidebar], [requirement()], { portraits: true })
+    expect(result.assignments).toEqual([])
+    expect(result.scores[0]).toMatchObject({ namedPortraitReading: 0, rationale: 'This person is not Mattar Al Tayer.' })
+    expect(result.scores[0]).not.toHaveProperty('namedPortrait')
+    expect(result.gateResults[0].reasonCodes).toEqual(['identity_evidence_unavailable'])
+  })
+
   it('a reel (no `portraits`) is never asked, and never takes it', async () => {
     visionMock.mockResolvedValue(reply())
     const result = await matchCarouselImages(slides, [businessYear], [requirement()], {})

@@ -3379,6 +3379,8 @@ export async function loadHtmlCarouselContext(
       eligible: pairs.filter((score) => free(score.candidateId)),
       // ENG-2245 — what was found for each slide and dropped before the desk, so a slide's "no photo" says why.
       screened: screenedOutPairs({ match: params.match, eligible }).filter((pair) => free(pair.candidateId)),
+      // ENG-2444 — and the matcher's reading of each refused photo of people on a named-person slide.
+      scores: params.match.scores,
       analyses: params.match.analyses,
       measurements: params.measurements,
       windowFor: (position) => deskWindows?.get(position),

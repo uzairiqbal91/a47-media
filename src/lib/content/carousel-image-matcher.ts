@@ -195,6 +195,11 @@ export interface CarouselSlideImageScore {
   otherOccasion?: boolean
   /** ENG-2444 review — what the gate added to `totalScore` for a page portrait ({@link withPagePortraitBonus}). Absent: nothing. */
   pagePortraitBonus?: number
+  /**
+   * ENG-2444 — the matcher's own `named_portrait` answer (0..1) on a slide it was asked about, kept for the record (a slide's
+   * refused person photos say how sure it was): `namedPortrait` is what decides. Absent: not asked, or not answered.
+   */
+  namedPortraitReading?: number
   totalScore: number
   rationale: string
   reasonCodes: string[]
@@ -906,6 +911,7 @@ Return:
           ...(own ? { ownMaterial: true } : {}),
           ...(notPhotoWanted ? { notPhotoWanted: true } : {}),
           ...(namedPortrait ? { namedPortrait: true } : {}),
+          ...(portraits.has(score.slide_position) && typeof score.named_portrait === 'number' ? { namedPortraitReading: score.named_portrait } : {}),
           ...(otherOccasion ? { otherOccasion: true } : {}),
           totalScore: notPhotoWanted ? Math.min(totalScore, PHOTO_WANTED_MISS_MAX_SCORE) : totalScore,
           rationale: score.rationale,
