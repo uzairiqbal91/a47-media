@@ -57,6 +57,16 @@ describe('ENG-2244 — awaitPreparedReferences', () => {
     expect(prewarm.warm).toHaveBeenCalledWith(['https://x.test/anchor.png'], 'style', { describeStyle: true })
   })
 
+  it('starts that preparation once per render, whichever slide asks first, with the run\'s attribution', async () => {
+    const prewarm = fakePrewarm([Promise.resolve(undescribed), Promise.resolve(undescribed), Promise.resolve(undescribed)])
+    const attribution = { runId: 'run-1', workspaceId: 'ws-1' }
+    const slide = () => awaitPreparedReferences(prewarm, [{ url: 'https://x.test/anchor.png', label: 'style' }], { describeStyle: true, allowanceMs: 1_000, attribution })
+    expect((await Promise.all([slide(), slide(), slide()])).every((result) => !result.ready)).toBe(true)
+    expect(await slide()).toMatchObject({ ready: false })
+    expect(prewarm.warm).toHaveBeenCalledTimes(1)
+    expect(prewarm.warm).toHaveBeenCalledWith(['https://x.test/anchor.png'], 'style', { describeStyle: true, attribution })
+  })
+
   it('stops after one more try: a second unclean preparation is the ladder\'s to handle', async () => {
     const prewarm = fakePrewarm([Promise.resolve(undescribed), Promise.resolve(undescribed), Promise.resolve(clean)])
     const result = await awaitPreparedReferences(prewarm, [{ url: 'https://x.test/anchor.png', label: 'layout' }], { describeStyle: false, allowanceMs: 1_000 })

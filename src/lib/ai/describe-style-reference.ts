@@ -68,10 +68,11 @@ export interface StyleReferenceDescription {
 const DESCRIPTION_TIMEOUT_MS = 30_000
 /**
  * ENG-2244 — a careful read that did not answer (cut off, cut short, or a provider error) is asked ONCE
- * more, thinking less, as the face scan's retry is (ENG-2297): two tries, about 50 s at worst, instead
+ * more, thinking less, as the face scan's retry is (ENG-2297): two tries, about 51 s at worst, instead
  * of three 20 s tries (63 s).
  */
 const DESCRIPTION_RETRY_TIMEOUT_MS = 20_000
+const DESCRIPTION_RETRY_DELAY_MS = 1_000
 const BRIEF_REASONING = { effort: 'low', exclude: true } as const
 /**
  * Vision's default. 1024 truncated the ENG-527 describer mid-JSON: jsonrepair then turned a
@@ -256,8 +257,13 @@ export async function describeStyleReference(
       return completion
     }
     // An answer that came back but is not usable is not asked again: thinking less will not fix it.
-    const completion = await ask({ timeout: DESCRIPTION_TIMEOUT_MS })
-      .catch(() => ask({ timeout: DESCRIPTION_RETRY_TIMEOUT_MS, reasoning: BRIEF_REASONING }))
+    // Nor is a request the provider refused as such (a 4xx other than 408 / 429): it can never succeed.
+    const completion = await ask({ timeout: DESCRIPTION_TIMEOUT_MS }).catch(async (error: unknown) => {
+      if (/error: 4(?!08|29)\d\d/.test(error instanceof Error ? error.message : '')) throw error
+      // A moment first, as the client's own retries wait: a rate limit is not asked again at once.
+      await new Promise((resolve) => setTimeout(resolve, DESCRIPTION_RETRY_DELAY_MS))
+      return ask({ timeout: DESCRIPTION_RETRY_TIMEOUT_MS, reasoning: BRIEF_REASONING })
+    })
     const parsed = parseAIResponse(completion.content) as Record<string, unknown> | null
     const accepted = acceptDescription(parsed ?? {})
     // ENG-848 (A4) — only an ACCEPTED answer is stored, in the reply's own field names, so the

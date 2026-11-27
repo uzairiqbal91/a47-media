@@ -3776,7 +3776,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
      * ENG-2244 (27 Nov) — the first pass's allowance for a slide's style examples
      * (`carouselReferencesAllowanceMs`), set while the queue runs; null on the repaint passes after it.
      */
-    let referencesAllowanceFor: (() => number) | null = null
+    let referencesAllowanceFor: ((index: number) => number) | null = null
     const renderSlide = async (index: number): Promise<void> => {
       const slideStartedAt = Date.now()
       // ENG-1501 — a repeat repaint ships under its own file name, so the first paint survives until
@@ -4484,13 +4484,13 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         // pass), the slide waits for the render's shared preparation of its STYLE / LAYOUT examples
         // BEFORE its paint clock starts, so a slow description or face scan no longer eats the paint's
         // budget. Ready ones return at once: a normal slide waits nothing more than its ladder would.
-        const referencesAllowanceMs = referencesAllowanceFor?.() ?? 0
+        const referencesAllowanceMs = referencesAllowanceFor?.(index) ?? 0
         if (referencesAllowanceMs > 0) {
           const firstManifest = paintManifestOf({})
           const examples = await awaitPreparedReferences(
             painterPrewarm,
             firstManifest.entries.map((entry) => ({ url: entry.url, label: entry.role })),
-            { describeStyle: referenceMode === 'raw', allowanceMs: referencesAllowanceMs },
+            { describeStyle: referenceMode === 'raw', allowanceMs: referencesAllowanceMs, attribution: paintAttribution },
           )
           timing.references_wait = examples.waitedMs
           paintStartedAt = Date.now()
@@ -7024,12 +7024,13 @@ async function renderAiReferenceCarouselForRunInScope(params: {
     const queue = anchorPlan.use ? allIndexes.slice(1) : allIndexes
     let cursor = 0
     // ENG-2244 — each slide's allowance comes out of what the deadline spares after it and the waves still queued.
-    referencesAllowanceFor = () => carouselReferencesAllowanceMs({
+    // Review — never the anchoring cover's: slides 2..n wait for it on a clock sized for a cover that paints at once.
+    referencesAllowanceFor = (index) => (anchorPlan.use && index === 0 ? 0 : carouselReferencesAllowanceMs({
       slideBudgetMs: plan.budgetMs,
       slidesQueuedAfter: queue.length - cursor,
       concurrency: CAROUSEL_AI_PAINT_CONCURRENCY,
       ...(params.deadlineAt === undefined ? {} : { deadlineAt: params.deadlineAt }),
-    })
+    }))
     const paintWorker = async (cover?: number): Promise<void> => {
       // ENG-860 — each worker holds a painter slot while it has slides to paint; a second paint
       // of a slow slide may take only a slot no worker holds. ENG-889 — and a worker WAITS for its

@@ -588,7 +588,11 @@ async function quickPrepared(
  */
 export interface ReferencePrewarm {
   /** Start preparing these references now (deduplicated; returns immediately, never rejects). */
-  warm(urls: string[], label: 'style' | 'layout', options: { describeStyle: boolean }): void
+  warm(urls: string[], label: 'style' | 'layout', options: {
+    describeStyle: boolean
+    /** ENG-2244 — the run the reads are spent on, when a slide's own wait starts the preparation. */
+    attribution?: CostAttribution
+  }): void
   /** The preparation to reuse for this reference, or undefined when the consumer must prepare it. */
   take(url: string, label: string | undefined, describeStyle: boolean): Promise<PreparedReference> | undefined
   /** Timing only: how many were warmed, when the first started and when the last one settled. */
@@ -617,7 +621,7 @@ export function createReferencePrewarm(options: { cache?: ReferenceLoadCache } =
     try { return new URL(url).hostname } catch { return undefined }
   }
   return {
-    warm(urls, label, { describeStyle }) {
+    warm(urls, label, { describeStyle, attribution }) {
       for (const url of urls) {
         if (!url) continue
         const key = prewarmKey(url, label, describeStyle)
@@ -627,7 +631,7 @@ export function createReferencePrewarm(options: { cache?: ReferenceLoadCache } =
         warmed += 1
         outstanding += 1
         const entry: { pending: Promise<PreparedReference>; settled?: PreparedReference } = {
-          pending: prepareReference(url, 0, label, host(url), describeStyle, undefined, undefined, cache),
+          pending: prepareReference(url, 0, label, host(url), describeStyle, undefined, attribution, cache),
         }
         entries.set(key, entry)
         // `prepareReference` never rejects; `finally` keeps the count honest if that ever changed.

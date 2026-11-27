@@ -109,6 +109,18 @@ describe('describeStyleReference', () => {
     expect(visionMock).toHaveBeenCalledTimes(2)
   })
 
+  it('ENG-2244: a refused request (4xx) is not asked again; a rate limit is, after a moment', async () => {
+    visionMock.mockRejectedValue(new Error('Failed Vision API after 1 attempts. OpenRouter Vision API error: 400'))
+    expect((await describeStyleReference(bytes('bad-request'), 'image/png')).descriptionFailed).toBe(true)
+    expect(visionMock).toHaveBeenCalledTimes(1)
+    visionMock.mockReset()
+    visionMock.mockRejectedValueOnce(new Error('Failed Vision API after 1 attempts. OpenRouter Vision API error: 429 (rate limited — try again in a moment)')).mockResolvedValue(visionOk(MERDEKA))
+    const startedAt = Date.now()
+    expect((await describeStyleReference(bytes('rate-limited'), 'image/png')).descriptionFailed).toBeUndefined()
+    expect(visionMock).toHaveBeenCalledTimes(2)
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(900)
+  })
+
   it('ENG-2244: a cut-short answer is asked once more; an answer that came back unusable is not', async () => {
     visionMock.mockResolvedValueOnce(visionOk(MERDEKA, 'length')).mockResolvedValue(visionOk(MERDEKA))
     expect((await describeStyleReference(bytes('cut-then-ok'), 'image/png')).descriptionFailed).toBeUndefined()

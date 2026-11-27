@@ -1807,7 +1807,7 @@ describe('ENG-2244 — a slide waits for its style examples before its paint clo
     const prepared = new Promise((resolve) => setTimeout(() => {
       preparedAt = Date.now()
       resolve({ image: { base64: 'eA==', mimeType: 'image/png' }, trace: { index: 0, label: 'style', status: 'loaded' } })
-    }, 60))
+    }, 400))
     const referencePrewarm = {
       warm: vi.fn(), take: vi.fn(() => prepared),
       snapshot: () => ({ references: 1, startedAt: 1_000, finishedAt: null }),
@@ -1854,14 +1854,19 @@ describe('ENG-2244 — a slide waits for its style examples before its paint clo
     })
 
     expect(result.ok).toBe(true)
-    expect(generateImageMock).toHaveBeenCalled()
-    // Every paint started after the example was ready, never while it was still preparing.
-    for (const at of calledAt) expect(at).toBeGreaterThanOrEqual(preparedAt)
+    // Slides 2..n (painted after the cover) paint only once their examples are ready, never while
+    // those are still preparing.
+    expect(calledAt).toHaveLength(3)
+    for (const at of calledAt.slice(1)) expect(at).toBeGreaterThanOrEqual(preparedAt)
     expect(referencePrewarm.take).toHaveBeenCalledWith(signed[0], 'style', true)
-    const metadata = completeVariantMock.mock.calls.at(-1)![0].renderMetadata as { per_slide_budget_ms: number; slides: Array<{ timing_ms: { references_wait: number | null } }> }
+    const metadata = completeVariantMock.mock.calls.at(-1)![0].renderMetadata as { per_slide_budget_ms: number; deck_anchor: { enabled: boolean }; slides: Array<{ timing_ms: { references_wait: number | null } }> }
     // The paint keeps its whole plan budget: the wait came out of the deadline's spare, not out of it.
     for (const call of generateImageMock.mock.calls) expect(call[0].budgetMs).toBe(metadata.per_slide_budget_ms)
-    expect(metadata.slides[0].timing_ms.references_wait).toBeGreaterThanOrEqual(40)
+    // Review — the anchoring cover has no allowance: slides 2..n wait for it on a clock sized for a cover
+    // that paints at once. They waited for their own examples instead.
+    expect(metadata.deck_anchor.enabled).toBe(true)
+    expect(metadata.slides[0].timing_ms.references_wait).toBeNull()
+    expect(metadata.slides[1].timing_ms.references_wait).toBeGreaterThan(100)
   })
 })
 
