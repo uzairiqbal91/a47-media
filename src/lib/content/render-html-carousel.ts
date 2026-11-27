@@ -225,6 +225,7 @@ import {
   PHOTO_DESK_NO_PHOTO_ARTWORK,
   photoUrlKey,
   pickExtraPanelPhotos,
+  pickRunnerUps,
   type ExtraPanelTrace,
   placedPhotoOutlet,
   placedPhotoRecord,
@@ -3948,6 +3949,50 @@ export async function loadHtmlCarouselContext(
         },
       })
     }))
+  }
+
+  // ENG-2447 (phase 5) — each desk slide with a placed photo keeps up to three other photos the desk passed for it, for
+  // the reviewer to swap in with one tap (no new search). Never a photo already on a slide, a copy, or the operator's own.
+  if (photoDesk && deskAssignment) {
+    const onSlides = new Set([...realAssetsByPosition.values()].flatMap(({ asset }) => [
+      ...(asset.candidateId ? [asset.candidateId] : []),
+      ...(asset.extraPhotos ?? []).map((extra) => extra.candidateId).filter((id): id is string => Boolean(id)),
+    ]))
+    const scoreByPair = new Map(imageMatch.scores.map((score) => [`${score.slidePosition}:${score.candidateId}`, score]))
+    for (const [position, placed] of realAssetsByPosition) {
+      const desk = placed.asset.photoDesk
+      if (desk?.outcome !== 'placed' || !deskPositions.has(position)) continue
+      const runnerUps = pickRunnerUps({
+        position,
+        placedId: desk.candidate_id,
+        verdicts: deskAssignment.verdicts,
+        scoreOf: (candidateId) => {
+          const score = scoreByPair.get(`${position}:${candidateId}`)
+          return score ? { total: score.totalScore, codes: score.reasonCodes } : undefined
+        },
+        groupOf: (candidateId) => photoAndSceneGroups.get(candidateId) ?? candidateId,
+        taken: new Set([...onSlides, ...takenPhotos]),
+        // Review of #2887 — never a still of the deck's video (its signed address expires within the hour) nor a copy the
+        // fix round mended (swapped in as is, it would lose its "cleaned" note).
+        excluded: (candidateId) => isOperatorPhotoCandidate({ id: candidateId }) || candidateId.startsWith(SOURCE_VIDEO_STILL_ID_PREFIX)
+          || Boolean(realImageCandidates.find((entry) => entry.id === candidateId)?.photoFix),
+      }).flatMap((candidateId) => {
+        const candidate = realImageCandidates.find((entry) => entry.id === candidateId)
+        const score = scoreByPair.get(`${position}:${candidateId}`)
+        if (!candidate || !score) return []
+        const credit = placedPhotoCreditLine(candidate)
+        const outlet = placedPhotoOutlet(candidate, false)
+        return [{
+          candidate_id: candidateId,
+          image_url: candidate.imageUrl,
+          source_url: candidate.sourceUrl,
+          ...(outlet ? { outlet } : {}),
+          ...(credit ? { credit } : {}),
+          score: Math.round(score.totalScore * 100) / 100,
+        }]
+      })
+      if (runnerUps.length > 0) realAssetsByPosition.set(position, { ...placed, asset: { ...placed.asset, photoDesk: { ...desk, runner_ups: runnerUps } } })
+    }
   }
 
   // ENG-2326 — a slide about exactly the product in a saved photo takes that photo, over any the search found. The

@@ -9,6 +9,8 @@ import {
   searchAgainNote,
   slidePhotoRequestsFor,
   slidePhotoResults,
+  slideRunnerUp,
+  slidesShowingPhoto,
 } from './carousel-slide-photo-request'
 
 describe('ENG-921 — a slide\'s photo request on a repaint\'s copy', () => {
@@ -97,5 +99,30 @@ describe('photoNoteFollowed (ENG-2061)', () => {
   it('a slide painted before the deck had an anchor, told the note as its last word, follows it', () => {
     expect(photoNoteFollowed({ content_asset: { asset_type: 'typographic_fallback' }, picture_note: note }, note)).toBe(true)
     expect(photoNoteFollowed({ content_asset: { asset_type: 'typographic_fallback' }, picture_note: 'a train' }, note)).toBe(false)
+  })
+})
+
+describe('ENG-2447 — a swap reads the runner-up from the selected render only', () => {
+  const metadata = { slides: [{ position: 2, photo_desk: { outcome: 'placed', runner_ups: [{ candidate_id: 'c1', image_url: 'https://img.example/1.jpg', source_url: 'https://news.example/1', credit: 'Photo: news.example', score: 0.8 }] } }] }
+  it('a runner-up the render kept for that slide becomes a keep_photo; anything else is refused', () => {
+    expect(slideRunnerUp(metadata, 2, 'c1')).toEqual({ kind: 'keep_photo', imageUrl: 'https://img.example/1.jpg', sourceUrl: 'https://news.example/1', credit: 'Photo: news.example' })
+    expect(slideRunnerUp(metadata, 3, 'c1')).toBeNull()
+    expect(slideRunnerUp(metadata, 2, 'c2')).toBeNull()
+    expect(slideRunnerUp({ slides: [{ position: 2, photo_desk: { runner_ups: [{ candidate_id: 'c1', image_url: 'http://plain.example/x.jpg', source_url: 'https://x' }] } }] }, 2, 'c1')).toBeNull()
+    expect(slideRunnerUp(null, 2, 'c1')).toBeNull()
+  })
+})
+
+describe('ENG-2447 review — the slides already showing a photo', () => {
+  it('its main photo, its page, or a further panel', () => {
+    const metadata = { slides: [
+      { position: 1, content_asset: { asset_type: 'real_photo', source_url: 'https://a.example/p' }, photo_desk: { image_url: 'https://img.example/a.jpg', source_url: 'https://a.example/p' } },
+      { position: 3, content_asset: { asset_type: 'real_photo', source_url: 'https://c.example/p' }, photo_desk: { extra_photos: [{ image_url: 'https://img.example/x.jpg', source_url: 'https://x.example/p' }] } },
+      { position: 4, content_asset: { asset_type: 'ai_fallback' }, photo_desk: { outcome: 'no_photo_passed' } },
+    ] }
+    expect(slidesShowingPhoto(metadata, { imageUrl: 'https://img.example/a.jpg', sourceUrl: 'https://other.example/p' })).toEqual([1])
+    expect(slidesShowingPhoto(metadata, { imageUrl: 'https://img.example/z.jpg', sourceUrl: 'https://a.example/p' })).toEqual([1])
+    expect(slidesShowingPhoto(metadata, { imageUrl: 'https://img.example/x.jpg', sourceUrl: 'https://none.example' })).toEqual([3])
+    expect(slidesShowingPhoto(metadata, { imageUrl: 'https://img.example/new.jpg', sourceUrl: 'https://new.example/p' })).toEqual([])
   })
 })
