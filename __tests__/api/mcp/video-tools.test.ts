@@ -89,7 +89,10 @@ describe('list_video_models', () => {
         default: registry.options.duration.default,
       })
       expect(model.resolutions).toEqual([...getModelResolutionChoices(model.id)])
-      expect(model.ratios.length).toBeGreaterThan(0)
+      // ENG-2453: an image-to-video model has no shape choice; the video takes its first frame's shape.
+      const imageToVideo = model.id === 'wan3.0-i2v' || model.id === 'happyhorse-1.1-i2v'
+      if (imageToVideo) expect(model.ratios).toEqual([])
+      else expect(model.ratios.length).toBeGreaterThan(0)
       if (audio === undefined) expect(model.audio).toEqual({ mode: 'fixed', on: true })
       else expect(model.audio).toEqual({ mode: 'toggle', default: audio })
       const textOnly = model.id === 'gemini-omni-flash' || model.id === 'wan3.0-t2v' || model.id === 'happyhorse-1.1-t2v'
@@ -100,16 +103,16 @@ describe('list_video_models', () => {
       'gemini-omni-flash',
       'wan3.0-t2v',
       'happyhorse-1.1-t2v',
+      'wan3.0-i2v',
+      'happyhorse-1.1-i2v',
       'minimax-h3-max',
     ]))
     for (const hidden of [
       'seedance-2-0',
-      'wan3.0-i2v',
       'wan3.0-r2v',
       'happyhorse-1.0-t2v',
       'happyhorse-1.0-i2v',
       'happyhorse-1.0-r2v',
-      'happyhorse-1.1-i2v',
       'happyhorse-1.1-r2v',
       'minimax-h3-max-reference',
       'genjutsu-motion-transfer',

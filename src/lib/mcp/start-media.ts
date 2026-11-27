@@ -4,6 +4,7 @@ import { runPublisherAudioScenePost } from '@/app/api/audio-scenes/route'
 import { runPublisherImagePost } from '@/app/api/v1/ai-images/route'
 import { runPublisherVideoPost } from '@/app/api/v1/ai-videos/route'
 import { deterministicAutoImagePlan } from '@/lib/ai/ai-image-auto-plan'
+import { AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
 import {
   GPT_IMAGE_2_QUALITIES,
   GPT_IMAGE_2_SIZES,
@@ -42,7 +43,7 @@ import {
 import { PHOTO_BOTH_FRAMES, PHOTO_BOTH_SOURCES, chatPhotoForRequest, saveChatPhotoFromHost } from '@/lib/mcp/chat-photo'
 import { REFERENCE_ONE_PICTURE, referenceImageAt } from '@/lib/mcp/reference-images'
 import type { McpOpenAiFile } from '@/lib/mcp/chat-photo-file'
-import { resolveMcpVideoReferences } from '@/lib/mcp/video-references'
+import { firstFrameOption, resolveMcpVideoReferences } from '@/lib/mcp/video-references'
 import { estimateQuoteText, freshQuoteText, prepareMcpVideoQuote } from '@/lib/mcp/video-quote'
 import { pictureRequestKey } from '@/lib/mcp/picture-request-key'
 import { isInsufficientUsage, notEnoughUsageText, readUsageSnapshot } from '@/lib/mcp/usage-left'
@@ -393,7 +394,12 @@ async function quotedVideo(publisherId: string, input: McpVideoStartInput) {
       references: [...references, { id: CHAT_PHOTO_PLAN_ID, role: 'first_frame' }],
     }
     : withoutPhoto
-  const quote = prepareMcpVideoQuote(quoteInput, resolved.options)
+  // ENG-2453: an image-to-video model refuses a quote with no picture, so the photo not yet saved
+  // stands in as its first frame. The start quotes again with the saved photo's own URL.
+  const options = input.photo && AI_VIDEO_MODELS[modelId].requiresImage === true
+    ? { ...resolved.options, ...firstFrameOption(modelId, planReferenceUrls(publisherId, 1)[0]) }
+    : resolved.options
+  const quote = prepareMcpVideoQuote(quoteInput, options)
   return quote.ok ? withPictureKey(quote, input) : quote
 }
 
