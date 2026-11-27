@@ -445,7 +445,7 @@ export function CarouselFixSlides({
                           className="min-h-[44px] w-full rounded-md border border-border bg-card px-2 type-label-sm"
                           data-testid={`fix-slide-${slide.position}-picture-note`}
                         />
-                        <p className="type-micro text-muted-foreground">We look for a real photo on the web first, then Pexels, then make one with AI.</p>
+                        <p className="type-micro text-muted-foreground">We look for a real photo on the web first, then Pexels, then make one with AI. Ask for a &ldquo;real photo&rdquo; and we never make one with AI: if none passes, nothing changes and we tell you.</p>
                       </>
                     )}
                     <div className="flex flex-wrap items-center gap-2">
