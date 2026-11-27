@@ -4205,7 +4205,8 @@ export async function loadHtmlCarouselContext(
     && (options.deadlineAt === undefined || options.deadlineAt - Date.now() >= LIKENESS_REFERENCE_MIN_LEFT_MS)
     // Staging c5f4f01f (28 Nov): the likeness was the desk's own artwork slide (a photo spot no photo passed), not a
     // story-picture slide — both kinds keep a photo.
-    ? [...uncoveredDeskSlides, ...unresolvedSlides].filter((slide) => likenessNamesFor(slide.position).length > 0).map((slide) => slide.position)
+    // Story-picture slides first (one photo is one slide's reference), as before.
+    ? [...unresolvedSlides, ...uncoveredDeskSlides].filter((slide) => likenessNamesFor(slide.position).length > 0).map((slide) => slide.position)
     : []
   const likenessWindow = deskWindows
     ? [...deskWindows.values()].reduce<{ width: number; height: number }>((largest, size) => (size.width * size.height > largest.width * largest.height ? { width: size.width, height: size.height } : largest), { width: CAROUSEL_RENDER_WIDTH, height: Math.round(CAROUSEL_RENDER_HEIGHT * 0.5) })

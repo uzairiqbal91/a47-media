@@ -3926,7 +3926,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       const dropStoryPicture = repeatRepaints.has(index) && slide.asset?.assetType === 'ai_fallback' && index > 0 && Boolean(anchorUrl)
       // ENG-2446 — a likeness drawn from the person's real photo keeps that photo as its CONTENT, the desk's artwork
       // slide included (staging c5f4f01f: the likeness was a photo spot no photo passed).
-      const drawsFromPhoto = drawnFromPhotoSlides.has(index) && !windowPlan && !spotPlan
+      // Review of #2886 — a repeat repaint still drops its CONTENT (it then keeps its hold: nothing was drawn from the photo).
+      const drawsFromPhoto = drawnFromPhotoSlides.has(index) && !windowPlan && !spotPlan && !repeatRepaints.has(index)
       const baseManifest = windowPlan
         ? windowPlan.window.manifest
         : drawsFromPhoto ? manifests[index]
@@ -3956,7 +3957,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       // ENG-995 — an end card in its cover's look has no picture at all (`END_CARD_COVER_LOOK_CLOSING_NOTE`).
       // ENG-1501 — a slide painted with a picture of its own (no real photo, no story picture), anchored
       // or not: the deck's repeat check reads it.
-      const paintedOwnPicture = !windowPlan && !spotPlan && !textOnlyByRequest(slide) && manifest.endCard !== 'cover'
+      // Review of #2886 — a slide drawn from the person's photo carries its picture: it paints no planned subject of its own.
+      const paintedOwnPicture = !windowPlan && !spotPlan && !drawsFromPhoto && !textOnlyByRequest(slide) && manifest.endCard !== 'cover'
         && (photoPlan?.mode === 'artwork' || ((!photoPlan || photoPlan.mode === 'standard') && !slideCarriesStoryPicture(manifest)))
       const ownPicture = manifest !== baseManifest && paintedOwnPicture
       // ENG-2231 (closing-slide gap review) — a slide that paints no picture at all (an end card in its cover's
@@ -4030,7 +4032,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       if (productView) productViewsPainted.set(index, [...productViewsPainted.get(index) ?? [], productView])
       const slidePhotoRules = slideProduct
         ? brandProductPromptRules(slideProduct, pictureRegister)
-        : photoPlan?.mode === 'artwork'
+        // Review of #2886 — never the artwork rules ("no real photo of them was found") on a slide drawn from their photo.
+        : photoPlan?.mode === 'artwork' && !drawsFromPhoto
         ? photoArtworkPromptRules({
             figureBan: isNamedPersonSlideAsset(slide.asset),
             ...(photographic ? { register: 'photographic' as const } : {}),
