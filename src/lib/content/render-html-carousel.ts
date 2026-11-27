@@ -5404,7 +5404,9 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
     : meaning?.operatorCopy
       ? readOperatorWordFields(storedSlide?.copy_policy?.operator_fields)
       : []
-  const fitCopy = (rewrite: typeof rewriteHeadline) => fitFallbackSlideCopy({
+  // ENG-2430 — the cover's own headline is set smaller whole before any cut; one its body was joined onto is ENG-2335's to
+  // split (shrinking the joined words would set the body in headline type).
+  const fitCopy = (rewrite: typeof rewriteHeadline, cover = slide.position === 1 && !normalized.changed) => fitFallbackSlideCopy({
     rewriteHeadline: rewrite,
     params: composeParams,
     operatorFields,
@@ -5423,6 +5425,7 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
     language: meaning?.language,
     deadlineAt: params.deadlineAt,
     ...(keptTypeFloor ? { floorPx: keptTypeFloor } : {}),
+    ...(cover ? { cover: true } : {}),
   })
   let fit = await fitCopy(rewriteHeadline)
   // ENG-2335 — a cover whose body could only join its headline, and whose joined words were then cut ("A sunflower brings a
@@ -5436,7 +5439,7 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
     const own = { headline: params.slide.headline, body: '', highlightPhrase: params.slide.highlightPhrase }
     const joined = composeParams
     composeParams = { ...joined, slide: { ...joined.slide, ...own } }
-    const alone: NonNullable<typeof fit> = await fitCopy(undefined) ?? { copy: own, fitFloorPx: {}, fallback: {}, operatorKeptOverBox: false, verbatimKeptOverBox: false }
+    const alone: NonNullable<typeof fit> = await fitCopy(undefined, true) ?? { copy: own, fitFloorPx: {}, fallback: {}, operatorKeptOverBox: false, verbatimKeptOverBox: false }
     const drawnPx = (on: NonNullable<typeof fit>) => measureSatoriSlideText({ ...joined, slide: { ...joined.slide, ...on.copy }, fitFloorPx: on.fitFloorPx }).headline?.fontSizePx ?? 0
     // Never set smaller for it, nor cut itself.
     if (drawnPx(alone) >= drawnPx(fit) && alone.fallback.headline !== 'shortened') fit = { ...alone, fallback: { ...alone.fallback, body: 'shortened' } }
@@ -5481,6 +5484,17 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
   // ENG-2353 — the writer's body drawn clipped is the copy fit's work too: the reviewer is told.
   const clippedBody = (metrics: { body?: { truncated?: boolean } | null } | undefined): CarouselCopyFitFallbackResult['fallback'] =>
     metrics?.body?.truncated && !quoteBody && !operatorFields.includes('body') ? { body: 'shortened' } : {}
+  // ENG-2430 (Andre, 27 Nov: shrink, then hold) — read from what was drawn, on every path (a joined body, nothing that
+  // fitted, a render out of time): a cover whose headline is cut, or clipped by the compose, waits for a person.
+  // Review: only the writer's OWN headline counts — a body joined onto it and cut leaves it whole ("A sunflower brings a
+  // little Sunday brightness" kept, "November 19" cut), and a headline that ends on its own "…" is not a cut.
+  const plainWords = (text: string | undefined) => (text ?? '').toLocaleLowerCase().replace(/[.!?…]+$/u, '').replace(/\s+/g, ' ').trim()
+  const ownHeadline = params.slide.headline ?? ''
+  const coverHeadlineCut = (headlineFit: CarouselCopyFitFallbackResult['fallback']['headline'], drawnHeadline: string | undefined, metrics: { headline?: { truncated?: boolean } | null } | undefined) =>
+    slide.position === 1 && (
+      ((headlineFit === 'shortened' || headlineFit === 'highlight_phrase') && !plainWords(drawnHeadline).includes(plainWords(ownHeadline)))
+      || (Boolean(metrics?.headline?.truncated) && !ownHeadline.trim().endsWith('…'))
+    )
   if (!fit) {
     const composedAsIs = withHeadlineScale(await composeSatoriCarouselSlide(composeParams), headlineClear)
     return {
@@ -5489,7 +5503,12 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
       ...(headlineClear ? { headlineClear } : {}),
       composedCopy: { headline: composeParams.slide.headline, body: composeParams.slide.body, highlightPhrase: composeParams.slide.highlightPhrase },
       ...(clippedBody(composedAsIs.metrics).body ? { copyFitFallback: clippedBody(composedAsIs.metrics) } : {}),
-      ...(quoteLost({ headline: composeParams.slide.headline, body: composeParams.slide.body }) ? { copyShortening: ['copy_did_not_fit' as const] } : {}),
+      ...(quoteLost({ headline: composeParams.slide.headline, body: composeParams.slide.body }) || coverHeadlineCut(undefined, composeParams.slide.headline, composedAsIs.metrics)
+        ? { copyShortening: [
+          ...(quoteLost({ headline: composeParams.slide.headline, body: composeParams.slide.body }) ? ['copy_did_not_fit' as const] : []),
+          ...(coverHeadlineCut(undefined, composeParams.slide.headline, composedAsIs.metrics) ? ['cover_headline_cut' as const] : []),
+        ] }
+        : {}),
     }
   }
   const composed = withHeadlineScale(await composeSatoriCarouselSlide({
@@ -5501,6 +5520,7 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
   const shortening: CarouselCopyShortening[] = [
     ...(fit.operatorKeptOverBox ? ['operator_words_kept_over_box' as const] : []),
     ...(fit.verbatimKeptOverBox || quoteLost(fit.copy) ? ['copy_did_not_fit' as const] : []),
+    ...(coverHeadlineCut(fit.fallback.headline, fit.copy.headline, composed.metrics) ? ['cover_headline_cut' as const] : []),
   ]
   return {
     ...composed,
@@ -5548,6 +5568,11 @@ async function fitFallbackSlideCopy(input: {
   floorPx?: { headline?: number; body?: number }
   /** ENG-2353 — the deck's recorded language, when known: an English body is only cut at a whole clause. */
   language?: string
+  /**
+   * ENG-2430 (Andre, 27 Nov) — the slide is its deck's cover: its own headline is set smaller, whole, down to the
+   * readable minimum before anything rewrites or cuts it (a cut one is held by `composeFallbackSlide`).
+   */
+  cover?: boolean
   /** ENG-1733 — one rewrite of a writer's headline that does not fit, or null when refused or unfit. */
   rewriteHeadline?: (
     copy: CarouselFallbackCopy,
@@ -5585,10 +5610,21 @@ async function fitFallbackSlideCopy(input: {
 
     const writerOverflow = { headline: overflow.headline && !own('headline'), body: overflow.body && !own('body') }
     let writerLeft = writerOverflow
+    // ENG-2430 (Andre, 27 Nov: shrink, then hold) — a cover's headline whole and smaller first, down to the readable
+    // minimum: production Kettle & Co `7cda50fe` cut a ten-word cover headline to "KETTLE" at the kept size.
+    if (input.cover && writerOverflow.headline) {
+      const readablePx = input.slots.safeArea.slots.headline.budget.minFontSizePx
+      const laid = await layout(copy, { ...fitFloorPx, headline: readablePx })
+      if (laid.headline && !laid.headline.truncated) {
+        fitFloorPx.headline = readablePx
+        fallback.headline = 'smaller_type'
+        writerLeft = { ...writerOverflow, headline: false }
+      }
+    }
     // ENG-1733 — a cut headline reads unfinished ("…forecasts paired morning fog"): before any cut, the
     // writer's own headline set smaller, then ONE rewrite to a complete shorter headline when the
     // render has time for it (`rewriteHeadline` is absent when it has not).
-    if (writerOverflow.headline && input.rewriteHeadline) {
+    if (writerLeft.headline && input.rewriteHeadline) {
       // ENG-2133 — at the kept size the words already did not fit: straight to the rewrite (Andre: keep the
       // text big, shorten the copy).
       const smaller = floorPx?.headline !== undefined ? null : await fitCarouselCopyWithFallback({

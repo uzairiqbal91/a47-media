@@ -503,6 +503,8 @@ export const HELD_REASONS = {
   slideScriptNotDrawn: 'slide_script_not_drawn',
   /** ENG-2413 — a template slide's second line of text was too long for its box and ends on "…". */
   secondaryLineShortened: 'secondary_line_shortened',
+  /** ENG-2430 — a template cover's headline did not fit even whole at the readable minimum and was drawn cut. */
+  coverHeadlineCut: 'cover_headline_cut',
   /**
    * ENG-1893 — a slide shows a still from the piece's own video of the person it names, but the face
    * could not be confirmed (another person in the frame, or no name read): a person checks it first.
@@ -612,6 +614,7 @@ export const PUBLISH_REVIEW_HOLDS = [
   HELD_REASONS.brandProductNotShown,
   HELD_REASONS.slideScriptNotDrawn,
   HELD_REASONS.secondaryLineShortened,
+  HELD_REASONS.coverHeadlineCut,
   HELD_REASONS.sourceVideoFrameNeedsCheck,
   HELD_REASONS.portraitNotEventPhoto,
   HELD_REASONS.shortNameNeedsCheck,
