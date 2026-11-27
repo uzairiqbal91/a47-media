@@ -204,3 +204,11 @@ describe('ENG-2444 — Google Images (Serper) for the photo desk', () => {
     expect(late.photos).toHaveLength(2)
   })
 })
+
+describe('ENG-2444 2b follow-up — no video thumbnails', () => {
+  it('leaves out YouTube thumbnails and pages', () => {
+    expect(serperImageCandidate(image(1, { imageUrl: 'https://i.ytimg.com/vi/abc/maxresdefault.jpg' }))).toBeNull()
+    expect(serperImageCandidate(image(1, { link: 'https://www.youtube.com/watch?v=abc' }))).toBeNull()
+    expect(serperImageCandidate(image(1))).not.toBeNull()
+  })
+})
