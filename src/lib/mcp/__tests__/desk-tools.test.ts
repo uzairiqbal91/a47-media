@@ -369,6 +369,33 @@ describe('MCP desk tools', () => {
     expect(notYours.content[0]?.text).toBe(missing.content[0]?.text)
   })
 
+  it('ENG-2450: with the real workspace check, only the owner of an onboarding brand hears it is onboarding', async () => {
+    const OWNER = '44444444-4444-4444-8444-444444444444'
+    const row = {
+      id: WORKSPACE, workspace_kind: 'standard', name: 'Wick & Key', slug: 'wick-key', created_by: OWNER,
+      lens_id: null, brand_kit_id: null, agent_config: {}, archived_at: null, onboarding_status: 'onboarding',
+      content_language: null, content_languages: null, is_personal: false, origin: 'chat',
+    }
+    const query = { select: () => query, eq: () => query, is: () => query, single: async () => ({ data: row, error: null }) }
+    const db = {
+      from: () => query,
+      rpc: async () => ({ data: false, error: null }),
+      auth: { admin: { getUserById: async () => ({ data: { user: null }, error: { message: 'no user' } }) } },
+    } as unknown as SupabaseClient
+    vi.mocked(startMcpWatch).mockImplementation(async (input) => {
+      const allowed = await input.canUse()
+      return allowed.ok ? { kind: 'running', id: WATCH_ID } : { kind: 'refused', message: allowed.message }
+    })
+    const watchAs = (publisherId: string) => runDeskTool(
+      'watch_video',
+      { workspace_id: WORKSPACE, url: 'https://www.youtube.com/watch?v=abc' },
+      { publisherId, canSpend: true },
+      { externalSpendRefused: async () => false, serviceClient: db, toolActor: staff, schedule: () => {} },
+    )
+    expect((await watchAs(OWNER)).content[0]?.text).toBe(mcpWorkspaceLockedRefusal('Wick & Key'))
+    expect((await watchAs(ACTOR)).content[0]?.text).toBe('Workspace not found or access denied.')
+  })
+
   it('ENG-2034: a read-only key still cannot start a watch', async () => {
     const result = await runDeskTool(
       'watch_video',
