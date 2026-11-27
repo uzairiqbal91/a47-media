@@ -28,6 +28,13 @@ import {
   dealDeskThenOthers,
   placedPhotoOutlet,
   placedPhotoRecord,
+  barPersonRefusedElsewhere,
+  offDeskPairsWithoutPersonRefusals,
+  personOnNonPersonSlide,
+  personRefusals,
+  PERSON_ON_NON_PERSON_SLIDE,
+  PERSON_REFUSED_ON_ANOTHER_SLIDE,
+  PHOTO_IS_COLLAGE,
 } from '@/lib/content/carousel-photo-desk'
 import { assignCarouselImages, type CarouselImageAnalysis, type CarouselImageAssignment, type CarouselImageCandidate, type CarouselSlideImageScore } from '@/lib/content/carousel-image-matcher'
 import { carouselEntityKey, PERSON_NAMED_BY_SHORT_NAME, readableAddress, type CarouselSubjectRequirement } from '@/lib/content/carousel-subject-requirement'
@@ -1276,5 +1283,171 @@ describe('ENG-2402 — the desk takes the same strict short name on an ordinary 
     expect(check(theWeek, ['Rupa Biswas'], two)).toEqual({ pass: false, code: 'page_text_does_not_name_person' })
     // Her whole name on the page still stands, as before.
     expect(check('Rupa Biswas Sen at home', ['Rupa Biswas Sen'], two).pass).toBe(true)
+  })
+})
+
+describe('ENG-2444 phase 2b — one person check for the whole carousel, people only where a slide is about people, no collages', () => {
+  const WIN = { width: 1080, height: 950 }
+  const rupa = 'Rupa Biswas Sen'
+  const measurement = (dhash: string): CandidatePhotoMeasurement => ({ width: 1600, height: 1067, dhash, sharpness: 800, window: WIN, coverScale: 0.89 })
+  const analysis = (candidateId: string, over: Partial<CarouselImageAnalysis> = {}): CarouselImageAnalysis => ({
+    candidateId, visualSummary: '', subjects: ['woman'], entities: [], depictsIdentifiablePeople: true, prominentPeople: 1,
+    textDensity: 0, editorialPhoto: true, cropSuitability: 0.8, watermarked: false, ...over,
+  })
+  const candidate = (id: string, over: Partial<CarouselImageCandidate & { pageText: string }> = {}) => ({
+    id, imageUrl: `https://cdn.example/${id}.jpg`, sourceUrl: `https://news.example/${id}`, pageText: `${rupa} at the launch`, ...over,
+  })
+  const score = (slidePosition: number, candidateId: string, totalScore: number, entityMatch = 0.3): CarouselSlideImageScore => ({
+    slidePosition, candidateId, semanticRelevance: totalScore, entityMatch, sameEvent: false, totalScore, rationale: '', reasonCodes: [],
+  })
+  const generic = (position: number): CarouselSubjectRequirement => ({ position, kind: 'generic', protectedEntities: [], storyEntities: [rupa], requiresExactEvent: false, reasonCodes: [] })
+  const named = (position: number): CarouselSubjectRequirement => ({
+    position, kind: 'named_person', protectedEntities: [rupa], identityEntities: [rupa], storyEntities: [rupa], requiresExactEvent: false, reasonCodes: [],
+  })
+  const dhashes = ['0000000000000000', 'ffffffffffffffff', '0f0f0f0f0f0f0f0f', 'f0f0f0f0f0f0f0f0', '00ff00ff00ff00ff']
+  const desk = (params: {
+    ids: string[]
+    eligible: CarouselSlideImageScore[]
+    requirements: CarouselSubjectRequirement[]
+    analyses?: CarouselImageAnalysis[]
+    candidates?: Array<ReturnType<typeof candidate>>
+    screened?: Array<{ slidePosition: number; candidateId: string; why: string[] }>
+    briefKindFor?: (position: number) => 'person' | 'scene' | 'event' | 'object' | 'abstract' | undefined
+    isOperatorCandidate?: (candidate: CarouselImageCandidate) => boolean
+  }) => assignWithPhotoDesk({
+    slides: params.requirements.map((requirement) => ({ position: requirement.position, headline: `s${requirement.position}` })),
+    candidates: params.candidates ?? params.ids.map((id) => candidate(id)),
+    eligible: params.eligible,
+    analyses: params.analyses ?? params.ids.map((id) => analysis(id)),
+    measurements: new Map(params.ids.map((id, index) => [id, measurement(dhashes[index])])),
+    windowFor: () => WIN,
+    requirements: params.requirements,
+    minScore: 0.5,
+    ...(params.screened ? { screened: params.screened } : {}),
+    ...(params.briefKindFor ? { briefKindFor: params.briefKindFor } : {}),
+    ...(params.isOperatorCandidate ? { isOperatorCandidate: params.isOperatorCandidate } : {}),
+  })
+
+  it('GTA 6 (prod e89361e5): a photo the right-person check refused on slide 1 is not placed on slide 6, which only says "Sen"', () => {
+    const result = desk({ ids: ['gulf'], requirements: [named(1), generic(6)], eligible: [score(1, 'gulf', 0.9), score(6, 'gulf', 0.8)] })
+    expect(result.verdicts.find((verdict) => verdict.slidePosition === 1)).toMatchObject({ pass: false, checks: { right_person: 'matcher_does_not_confirm_person' } })
+    expect(result.assignments).toEqual([])
+    expect(result.personRefused.get('gulf')).toEqual({ slide: 1, code: 'matcher_does_not_confirm_person' })
+    expect(result.records.get(6)).toMatchObject({
+      outcome: 'no_photo_passed',
+      rejected: [{ candidate_id: 'gulf', failed: [PERSON_REFUSED_ON_ANOTHER_SLIDE], person_refused_on: { slide: 1, code: 'matcher_does_not_confirm_person' } }],
+    })
+  })
+
+  it('the bar lifts only on a named-person slide whose own right-person check passes the photo as them', () => {
+    const result = desk({
+      ids: ['gulf'],
+      analyses: [analysis('gulf', { entities: [rupa] })],
+      requirements: [named(1), named(3), generic(6)],
+      // Slide 1 names more people: the matcher is unsure of her there; slide 3 is about her alone.
+      eligible: [score(1, 'gulf', 0.9, 0.4), score(3, 'gulf', 0.85, 0.9), score(6, 'gulf', 0.8)],
+    })
+    expect(result.assignments.map((assignment) => [assignment.slidePosition, assignment.candidateId])).toEqual([[3, 'gulf']])
+    expect(result.verdicts.find((verdict) => verdict.slidePosition === 6)?.failed).toEqual([PERSON_REFUSED_ON_ANOTHER_SLIDE])
+  })
+
+  it('Sharjah (prod 56058ac4): a gate refusal about who (a different person) bars the photo from the beneficiaries slide', () => {
+    const screened = [{ slidePosition: 2, candidateId: 'ruler', why: ['requires_named_person_photo', 'depicts_different_person_than_named'] }]
+    const result = desk({ ids: ['ruler'], requirements: [named(2), generic(3)], eligible: [score(3, 'ruler', 0.8)], screened })
+    expect(result.assignments).toEqual([])
+    expect(result.records.get(3)).toMatchObject({ outcome: 'no_photo_passed', rejected: [{ candidate_id: 'ruler', person_refused_on: { slide: 2, code: 'depicts_different_person_than_named' } }] })
+  })
+
+  it('a refusal that is not about who (size, another occasion, an unconfirmed event, a stranger beside them) bars nothing', () => {
+    const screened = ['photo_from_another_occasion', 'exact_event_not_confirmed', 'unnamed_person_in_frame', 'match_score_below_bar:0.4']
+      .map((why, index) => ({ slidePosition: 1, candidateId: `p${index}`, why: [why] }))
+    expect(personRefusals({ verdicts: [], screened, showsPerson: () => true }).size).toBe(0)
+    const sizeOnly = { slidePosition: 1, candidateId: 'small', failed: ['size' as const], checks: { right_person: 'page_text_and_matcher_agree' } }
+    expect(personRefusals({ verdicts: [sizeOnly], showsPerson: () => true }).size).toBe(0)
+  })
+
+  it('a frame with no one in it, the operator\'s photo and the deck\'s own video stills are never barred', () => {
+    const screened = ['empty', 'mine', 'video-still-1'].map((candidateId) => ({ slidePosition: 1, candidateId, why: ['identity_evidence_unavailable'] }))
+    const refusals = personRefusals({
+      verdicts: [],
+      screened,
+      showsPerson: (id) => id !== 'empty',
+      exempt: (id) => id === 'mine' || id.startsWith('video-still-'),
+    })
+    expect(refusals.size).toBe(0)
+    // In the desk: an operator photo refused on slide 1 is still theirs on slide 2.
+    const result = desk({
+      ids: ['mine'],
+      requirements: [named(1), generic(2)],
+      eligible: [score(1, 'mine', 0.9), score(2, 'mine', 0.8)],
+      isOperatorCandidate: (entry) => entry.id === 'mine',
+    })
+    expect(result.personRefused.size).toBe(0)
+  })
+
+  it('barPersonRefusedElsewhere leaves the refusing slide and a slide already failing right_person as they are', () => {
+    const verdicts = [
+      { slidePosition: 1, candidateId: 'a', pass: false, failed: ['right_person' as const], checks: { right_person: 'matcher_does_not_confirm_person' } },
+      { slidePosition: 2, candidateId: 'a', pass: false, failed: ['right_person' as const], checks: { right_person: 'page_text_does_not_name_person' } },
+      { slidePosition: 3, candidateId: 'a', pass: true, failed: [], checks: { right_person: 'no_person_named' } },
+    ]
+    const out = barPersonRefusedElsewhere({ verdicts, refusals: new Map([['a', { slide: 1, code: 'matcher_does_not_confirm_person' }]]), requirementFor: () => ({ kind: 'generic' }) })
+    expect(out.slice(0, 2)).toEqual(verdicts.slice(0, 2))
+    expect(out[2]).toMatchObject({ pass: false, failed: [PERSON_REFUSED_ON_ANOTHER_SLIDE], checks: { [PERSON_REFUSED_ON_ANOTHER_SLIDE]: { slide: 1 } } })
+  })
+
+  it('a photo of a person is refused on a slide that names no one and whose brief is of something else', () => {
+    const person = analysis('p')
+    const empty = analysis('e', { depictsIdentifiablePeople: false, prominentPeople: 0 })
+    expect(personOnNonPersonSlide({ requirement: generic(2), briefKind: 'object', analysis: person })).toBe(true)
+    expect(personOnNonPersonSlide({ requirement: generic(2), briefKind: 'abstract', analysis: analysis('q', { depictsIdentifiablePeople: false, prominentPeople: 2 }) })).toBe(true)
+    for (const briefKind of ['person', 'scene', 'event', undefined] as const) {
+      expect(personOnNonPersonSlide({ requirement: generic(2), briefKind, analysis: person })).toBe(false)
+    }
+    expect(personOnNonPersonSlide({ requirement: named(2), briefKind: 'object', analysis: person })).toBe(false)
+    expect(personOnNonPersonSlide({ requirement: generic(2), briefKind: 'object', analysis: empty })).toBe(false)
+    const result = desk({
+      ids: ['p', 'video-still-1'],
+      candidates: [candidate('p'), candidate('video-still-1', { sourceUrl: 'https://youtu.be/D76BdIPTfGw?t=40' })],
+      requirements: [generic(2), generic(3)],
+      eligible: [score(2, 'p', 0.9), score(3, 'video-still-1', 0.9)],
+      briefKindFor: (position) => (position === 2 ? 'object' : 'abstract'),
+    })
+    expect(result.records.get(2)).toMatchObject({ outcome: 'no_photo_passed', rejected: [{ candidate_id: 'p', failed: [PERSON_ON_NON_PERSON_SLIDE] }] })
+    // The deck's own video still is its story: placed.
+    expect(result.records.get(3)).toMatchObject({ outcome: 'placed', candidate_id: 'video-still-1' })
+  })
+
+  it('a collage is refused for every slide; the operator\'s own is kept, its check recorded', () => {
+    const check = (operatorSupplied: boolean) => checkPhotoForSlide({
+      slidePosition: 1,
+      candidate: candidate('grid'),
+      score: { totalScore: 0.9, entityMatch: 0.9 },
+      analysis: analysis('grid', { depictsIdentifiablePeople: false, prominentPeople: 0, collage: true }),
+      measurement: measurement(dhashes[0]),
+      window: WIN,
+      requirement: generic(1),
+      minScore: 0.5,
+      operatorSupplied,
+    })
+    expect(check(false)).toMatchObject({ pass: false, failed: [PHOTO_IS_COLLAGE], checks: { collage: true } })
+    expect(check(true)).toMatchObject({ pass: true, failed: [PHOTO_IS_COLLAGE] })
+    const placed = desk({ ids: ['one'], analyses: [analysis('one', { depictsIdentifiablePeople: false, prominentPeople: 0 })], requirements: [generic(1)], eligible: [score(1, 'one', 0.9)] })
+    expect(placed.records.get(1)).toMatchObject({ outcome: 'placed', checks: { collage: false } })
+    expect((placed.records.get(1) as { checks_passed: string[] }).checks_passed).toEqual(expect.arrayContaining([PHOTO_IS_COLLAGE, PERSON_ON_NON_PERSON_SLIDE, PERSON_REFUSED_ON_ANOTHER_SLIDE]))
+  })
+
+  it('off the desk: a photo refused elsewhere for who it shows is dropped, unless the gate passed it on a named slide; people stay off a slide about something else', () => {
+    const scores = [score(4, 'gulf', 0.8), score(5, 'gulf', 0.8), score(4, 'other', 0.8), score(6, 'p', 0.8), score(6, 'video-still-2', 0.8)]
+    const kept = offDeskPairsWithoutPersonRefusals({
+      scores,
+      gateResults: [{ slidePosition: 5, candidateId: 'gulf', passed: true }],
+      refusals: new Map([['gulf', { slide: 1, code: 'matcher_does_not_confirm_person' }]]),
+      requirementFor: (position) => (position === 5 ? named(5) : generic(position)),
+      briefKindFor: (position) => (position === 6 ? 'object' : undefined),
+      analysisFor: (id) => analysis(id),
+      exempt: (id) => id.startsWith('video-still-'),
+    })
+    expect(kept.map((entry) => `${entry.slidePosition}:${entry.candidateId}`)).toEqual(['5:gulf', '4:other', '6:video-still-2'])
   })
 })
