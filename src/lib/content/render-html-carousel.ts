@@ -3503,7 +3503,9 @@ export async function loadHtmlCarouselContext(
       scoreOf: (slide, candidateId) => scoreByPair.get(`${slide}:${candidateId}`) ?? 0,
       mendable: (candidateId) => {
         const candidate = byId.get(candidateId)
+        // Review — nor the brand's own product photo: its product is never redrawn by AI.
         return candidate !== undefined && !candidate.photoFix && !isOperatorPhotoCandidate(candidate) && !isSourceVideoStillCandidate(candidate)
+          && candidate.id !== BRAND_PRODUCT_CANDIDATE_ID
       },
       max: FIX_MAX_PHOTOS,
     })

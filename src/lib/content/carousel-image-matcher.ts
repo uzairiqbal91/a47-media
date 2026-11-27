@@ -473,13 +473,26 @@ function isWatermarked(
   return /\b(?:getty|reuters|afp|ap photo|epa|shutterstock|alamy|bernama|scmp)\b/i.test(printed)
 }
 
-/** ENG-2445 — a stock agency's or wire service's mark: never removed (the photo is licensed, not ours to clean). */
-const AGENCY_MARK = /\b(?:getty|reuters|afp|ap photo|associated press|epa|shutterstock|alamy|istock|adobe ?stock|dreamstime|123rf|depositphotos|bernama|scmp)\b/i
+/**
+ * ENG-2445 — a stock agency's, photo agency's or wire service's mark: never removed (the photo is licensed, not ours to
+ * clean). A newspaper or broadcaster (Gulf News, NDTV, the SCMP) is an outlet, and its mark may be.
+ */
+const AGENCY_MARK = /\b(?:getty|reuters|afp|ap|ap photo|associated press|epa|shutterstock|alamy|istock|adobe ?stock|dreamstime|123rf|depositphotos|corbis|bernama|xinhua|ani|pti|ians|wam|anadolu|aa photo|dpa|efe|ansa|kyodo|yonhap|tass|ria novosti|sputnik|zuma|imago|sipa|nurphoto|bloomberg|pa images|pa wire|press association|rex features|shutterstock editorial|eyevine|polaris|abaca|sopa images|xinhua news agency|wire)\b/i
 
-/** ENG-2445 — true when a photo's printed mark may be removed: anything but a stock agency's or wire service's. PURE. */
+/**
+ * ENG-2445 — true when a photo's printed mark may be removed: an outlet's, read off the photo. Never an agency's or wire
+ * service's, and never a mark the matcher flagged without reading what it says (it could be any agency's). PURE.
+ */
 export function watermarkCleanable(embeddedText: string | undefined): boolean {
-  return !AGENCY_MARK.test(embeddedText ?? '')
+  const printed = embeddedText?.trim() ?? ''
+  return printed.length >= 2 && !AGENCY_MARK.test(printed)
 }
+
+/**
+ * ENG-1893 / ENG-1907 / ENG-2385 / ENG-2444 — the codes a passed gate copies onto the pair's score, which the slide and
+ * the desk read (an unconfirmed video still, a still cut at the speaker's quote, a portrait standing in, a page portrait).
+ */
+export const GATE_CODES_ON_SCORE = [SOURCE_VIDEO_FRAME_UNCONFIRMED, QUOTED_SPEAKER_AT_THIS_MOMENT, NAMED_PERSON_PORTRAIT, NAMED_PERSON_PAGE_PORTRAIT] as const
 
 function clamp01(value: number): number {
   return Math.max(0, Math.min(1, value))
@@ -1098,7 +1111,7 @@ function gateAndAssign(
       // ENG-1893 — the gate's codes the slide and the desk read on: a still placed on an unconfirmed face
       // (its review code), and a still cut at the named person's own quote (ENG-1907; not re-judged).
       // ENG-2385 — and a portrait standing in for the event's photo; ENG-2444 — or one its page names, on a slide with no event.
-      for (const code of [SOURCE_VIDEO_FRAME_UNCONFIRMED, QUOTED_SPEAKER_AT_THIS_MOMENT, NAMED_PERSON_PORTRAIT, NAMED_PERSON_PAGE_PORTRAIT]) {
+      for (const code of GATE_CODES_ON_SCORE) {
         if (gate.reasonCodes.includes(code) && !score.reasonCodes.includes(code)) score.reasonCodes.push(code)
       }
       if (gate.reasonCodes.includes(NAMED_PERSON_PAGE_PORTRAIT)) withPagePortraitBonus(score, analysis?.editorialPhoto === true || score.ownMaterial === true)

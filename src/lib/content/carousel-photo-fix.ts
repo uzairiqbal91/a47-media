@@ -17,7 +17,7 @@ import { GEMINI_EDIT_RATIOS, nearestAspectRatio } from '@/lib/ai/image-edit-fall
 import { callOpenRouterVisionWithFinishReason, GEMINI_FLASH_MODEL, parseAIResponse } from '@/lib/ai/openrouter'
 import type { CostAttribution } from '@/lib/ai/usage-meter'
 import type { PhotoDeskCheck } from '@/lib/content/carousel-photo-desk'
-import { SOURCE_PHOTO_WATERMARKED, type CarouselImageMatchResult } from '@/lib/content/carousel-image-matcher'
+import { GATE_CODES_ON_SCORE, SOURCE_PHOTO_WATERMARKED, type CarouselImageMatchResult } from '@/lib/content/carousel-image-matcher'
 export { watermarkCleanable } from '@/lib/content/carousel-image-matcher'
 
 export type PhotoFixRecipe = 'clean' | 'upscale'
@@ -49,21 +49,27 @@ export const PHOTO_FIX_REASON_CODES: Record<PhotoFixRecipe, string> = { clean: '
 
 /**
  * ENG-2445 — the match as if every cleanable mark were gone: each pair refused only for one (`ifCleaned` on its gate)
- * takes the subject gate's verdict without it, its photo reads unmarked, and the watermark code leaves its score.
+ * takes the subject gate's verdict without it, its photo reads unmarked, the watermark code leaves its score, and a passed
+ * verdict's codes the desk reads (a portrait standing in, a page portrait) join it, as `gateAndAssign` copies them.
  * What the fix round deals on to see what a clean would win; never placed from. PURE.
  */
 export function withPhotosCleaned(match: CarouselImageMatchResult): { match: CarouselImageMatchResult; cleanable: Set<string> } {
   const cleanable = new Set(match.gateResults.filter((gate) => gate.ifCleaned).map((gate) => gate.candidateId))
   if (cleanable.size === 0) return { match, cleanable }
+  const cleanedGate = new Map(match.gateResults.filter((gate) => gate.ifCleaned).map((gate) => [`${gate.slidePosition}:${gate.candidateId}`, gate.ifCleaned!]))
   return {
     cleanable,
     match: {
       ...match,
       gateResults: match.gateResults.map((gate) => (gate.ifCleaned ? { ...gate, passed: gate.ifCleaned.passed, reasonCodes: [...gate.ifCleaned.reasonCodes] } : gate)),
       analyses: match.analyses.map((analysis) => (cleanable.has(analysis.candidateId) ? { ...analysis, watermarked: false } : analysis)),
-      scores: match.scores.map((score) => (cleanable.has(score.candidateId)
-        ? { ...score, reasonCodes: score.reasonCodes.filter((code) => code !== SOURCE_PHOTO_WATERMARKED) }
-        : score)),
+      scores: match.scores.map((score) => {
+        if (!cleanable.has(score.candidateId)) return score
+        const cleaned = cleanedGate.get(`${score.slidePosition}:${score.candidateId}`)
+        const carried = cleaned?.passed ? GATE_CODES_ON_SCORE.filter((code) => cleaned.reasonCodes.includes(code)) : []
+        const kept = score.reasonCodes.filter((code) => code !== SOURCE_PHOTO_WATERMARKED)
+        return { ...score, reasonCodes: [...kept, ...carried.filter((code) => !kept.includes(code))] }
+      }),
     },
   }
 }
@@ -193,20 +199,32 @@ export function plainBarDepths(raw: Buffer, width: number, height: number): { le
     for (let x = 0; x < width; x++) if (near(at(x, y), colour)) hits++
     return hits >= width * BAR_SHARE
   }
-  const depth = (count: number, isBar: (index: number) => boolean) => {
+  const columnShare = (x: number, colour: number[]) => {
+    let hits = 0
+    for (let y = 0; y < height; y++) if (near(at(x, y), colour)) hits++
+    return hits / height
+  }
+  const rowShare = (y: number, colour: number[]) => {
+    let hits = 0
+    for (let x = 0; x < width; x++) if (near(at(x, y), colour)) hits++
+    return hits / width
+  }
+  // Review — a bar ends at a sharp edge: the first line past it is mostly the photo, not the bar's colour (a plain
+  // studio wall fades into the sitter and is never cut).
+  const depth = (count: number, isBar: (index: number) => boolean, shareAt: (index: number) => number) => {
     let n = 0
     while (n < count && isBar(n)) n++
-    return n
+    return n < count && shareAt(n) < 0.5 ? n : 0
   }
   const leftColour = colourAt(0, Math.floor(height / 2))
   const rightColour = colourAt(width - 1, Math.floor(height / 2))
   const topColour = colourAt(Math.floor(width / 2), 0)
   const bottomColour = colourAt(Math.floor(width / 2), height - 1)
   return {
-    left: depth(width, (x) => columnIsBar(x, leftColour)),
-    right: depth(width, (x) => columnIsBar(width - 1 - x, rightColour)),
-    top: depth(height, (y) => rowIsBar(y, topColour)),
-    bottom: depth(height, (y) => rowIsBar(height - 1 - y, bottomColour)),
+    left: depth(width, (x) => columnIsBar(x, leftColour), (x) => columnShare(x, leftColour)),
+    right: depth(width, (x) => columnIsBar(width - 1 - x, rightColour), (x) => columnShare(width - 1 - x, rightColour)),
+    top: depth(height, (y) => rowIsBar(y, topColour), (y) => rowShare(y, topColour)),
+    bottom: depth(height, (y) => rowIsBar(height - 1 - y, bottomColour), (y) => rowShare(height - 1 - y, bottomColour)),
   }
 }
 
@@ -262,7 +280,7 @@ const realDeps: PhotoFixDeps = { edit: callGeminiImageGen, check: checkPhotoEdit
 const EDIT_CHECK_MS = 25_000
 
 /**
- * ENG-2445 — mend one photo: Gemini Nano Banana Pro at 2K with the recipe's prompt, the result cut back to the photo's
+ * ENG-2445 — mend one photo: Gemini Nano Banana Flash at 2K with the recipe's prompt (a clean first loses its plain bars), the result cut back to the photo's
  * own shape, then {@link checkPhotoEdit}. Never throws: a failed or unchecked edit is `failed`, a changed one `refused`.
  */
 export async function fixPhoto(params: {
@@ -280,7 +298,9 @@ export async function fixPhoto(params: {
   const startedAt = Date.now()
   const elapsed = () => Date.now() - startedAt
   try {
-    const original = await withoutPlainBorders(await sharp(params.bytes).rotate().jpeg({ quality: 95 }).toBuffer())
+    const upright = await sharp(params.bytes).rotate().jpeg({ quality: 95 }).toBuffer()
+    // Review — only a clean loses bars: an enlargement keeps the photo's framing whole.
+    const original = params.recipe === 'clean' ? await withoutPlainBorders(upright) : await sharp(upright).toBuffer({ resolveWithObject: true })
     const { width, height } = original.info
     const editMs = params.deadlineAt - Date.now() - EDIT_CHECK_MS
     if (editMs < 20_000) return { status: 'failed', reason: 'no_time_left', ms: elapsed() }

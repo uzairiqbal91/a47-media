@@ -53,8 +53,12 @@ describe('ENG-2445 — which photos the fix round mends', () => {
   })
 
   it('a stock agency\'s or wire service\'s mark is never cleaned; an outlet\'s may be', () => {
-    for (const mark of ['Getty Images', 'REUTERS/John Doe', 'AP Photo', 'shutterstock', 'Alamy Stock Photo', 'iStock']) expect(watermarkCleanable(mark)).toBe(false)
-    for (const mark of ['Gulf News', 'NDTV', 'thebusinessyear.com', '', undefined]) expect(watermarkCleanable(mark)).toBe(true)
+    for (const mark of ['Getty Images', 'REUTERS/John Doe', 'AP Photo', 'shutterstock', 'Alamy Stock Photo', 'iStock', 'XINHUA', 'PTI Photo', 'WAM', 'Photo: ANI', 'Anadolu Agency', 'Bloomberg']) {
+      expect(watermarkCleanable(mark)).toBe(false)
+    }
+    // Review — a mark flagged but not read could be any agency's.
+    for (const mark of ['', '  ', undefined]) expect(watermarkCleanable(mark)).toBe(false)
+    for (const mark of ['Gulf News', 'NDTV', 'thebusinessyear.com', 'South China Morning Post', 'Khaleej Times']) expect(watermarkCleanable(mark)).toBe(true)
   })
 
   it('the match as if cleaned: only the pairs with an `ifCleaned` verdict change; the original match is untouched', () => {
@@ -75,13 +79,22 @@ describe('ENG-2445 — which photos the fix round mends', () => {
     expect(match.gateResults[0].passed).toBe(false)
     expect(match.scores[0].reasonCodes).toEqual(['source_photo_watermarked'])
   })
+
+  it('review — a cleaned portrait keeps the codes its passed gate gives (the desk\'s right-person check reads them)', () => {
+    const match = {
+      model: 'm', status: 'matched', assignments: [], analyses: [{ candidateId: 'p', watermarked: true }],
+      scores: [{ slidePosition: 2, candidateId: 'p', totalScore: 0.7, reasonCodes: ['source_photo_watermarked'] }],
+      gateResults: [{ slidePosition: 2, candidateId: 'p', kind: 'named_person', passed: false, reasonCodes: ['source_photo_watermarked'], ifCleaned: { passed: true, reasonCodes: ['named_person_page_portrait'] } }],
+    } as unknown as CarouselImageMatchResult
+    expect(withPhotosCleaned(match).match.scores[0].reasonCodes).toEqual(['named_person_page_portrait'])
+  })
 })
 
 describe('ENG-2445 — mending one photo', () => {
   const photo = (width: number, height: number) => sharp({ create: { width, height, channels: 3, background: '#a05030' } }).jpeg().toBuffer()
   const geminiAnswer = async (width: number, height: number) => ({ base64Data: (await photo(width, height)).toString('base64'), mimeType: 'image/jpeg' })
 
-  it('asks Gemini Pro for 2K in the nearest ratio with the recipe\'s prompt, cuts the answer back to the photo\'s shape, and keeps a checked edit', async () => {
+  it('asks Gemini Flash for 2K in the nearest ratio with the recipe\'s prompt, cuts the answer back to the photo\'s shape, and keeps a checked edit', async () => {
     const edit = vi.fn(async () => geminiAnswer(2048, 2560))
     const check = vi.fn(async () => ok)
     const original = await photo(500, 600)
@@ -126,10 +139,15 @@ describe('ENG-2445 — mending one photo', () => {
     const got = await fixPhoto({ bytes: boxed, recipe: 'clean', overlayText: 'Daily News', deadlineAt: Date.now() + 120_000, deps: { edit, check: async () => ok } })
     expect(edit.mock.calls[0][1]).toMatchObject({ aspectRatio: '4:5' })
     expect(got).toMatchObject({ status: 'fixed' })
-    const wall = await sharp({ create: { width: 900, height: 500, channels: 3, background: '#eeeeee' } }).composite([{ input: inner, left: 500, top: 0 }]).jpeg({ quality: 95 }).toBuffer()
+    // Review — an enlargement keeps the photo's framing whole, bars and all.
     const flat = vi.fn(async (_prompt: string, _options?: { aspectRatio?: string }) => geminiAnswer(2400, 1344))
-    await fixPhoto({ bytes: wall, recipe: 'upscale', deadlineAt: Date.now() + 120_000, deps: { edit: flat, check: async () => ok } })
+    await fixPhoto({ bytes: boxed, recipe: 'upscale', deadlineAt: Date.now() + 120_000, deps: { edit: flat, check: async () => ok } })
     expect(flat.mock.calls[0][1]).toMatchObject({ aspectRatio: '16:9' })
+    // A plain wall fading into the sitter has no sharp edge: never cut, even for a clean.
+    const fade = await sharp(Buffer.from(Array.from({ length: 900 * 500 * 3 }, (_, i) => { const x = Math.floor(i / 3) % 900; return Math.max(0, 238 - Math.max(0, x - 200)) })), { raw: { width: 900, height: 500, channels: 3 } }).jpeg({ quality: 95 }).toBuffer()
+    const wall = vi.fn(async (_prompt: string, _options?: { aspectRatio?: string }) => geminiAnswer(2400, 1344))
+    await fixPhoto({ bytes: fade, recipe: 'clean', overlayText: 'Daily News', deadlineAt: Date.now() + 120_000, deps: { edit: wall, check: async () => ok } })
+    expect(wall.mock.calls[0][1]).toMatchObject({ aspectRatio: '16:9' })
   })
 
   it('the check passes only the same photograph with no face changed and nothing real added or removed', () => {

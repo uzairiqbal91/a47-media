@@ -95,7 +95,8 @@ export interface PhotoDeskSearchResult {
  * ENG-2445 (carousel pictures, phase 3) — after the web rounds and before Pexels, the picture slides still without a
  * photo may take a real photo the desk turned down only for what can be mended: an outlet's text, logo or watermark
  * printed on it (cleaned), or too small for the slide (enlarged to 2K). First, the Google photos found for those slides
- * that were too small to download for the pool (400 px wide and up) are read by the matcher. Then the caller's `fixable`
+ * that were too small to download for the pool (400 px wide and up) are read by the matcher, for picking only (never
+ * pooled: off the desk nothing checks a photo's size). Then the caller's `fixable`
  * picks at most {@link FIX_MAX_PHOTOS}, one a slide; each is mended and checked against its original
  * (`carousel-photo-fix.ts`), stored, and the mended copy (`<id>-fixed`) is read again by the matcher and measured: it
  * is placed only under every normal check. Bounded by {@link FIX_MAX_MS}; never started with less than
@@ -119,6 +120,8 @@ export const FIX_MAX_SMALL = 4
 export const FIX_MAX_SMALL_PER_SLIDE = 2
 /** ENG-2445 — the round's own limit: reading the small photos, the edits side by side, and the matcher on the mended ones. */
 export const FIX_MAX_MS = 140_000
+/** ENG-2445 review — what each mend leaves the round: storing, the matcher's re-read and the measuring of the mended copies. */
+export const FIX_REREAD_RESERVE_MS = 40_000
 /** ENG-2445 — the render's deadline must be this far off for the round to start: its own time and the painter's reserve. */
 export const FIX_MIN_LEFT_MS = FIX_MAX_MS + 180_000
 
@@ -1073,9 +1076,13 @@ export async function runPhotoDeskSearch(params: {
     let smallRead: string[] = []
     const mend = fix.mend ?? ((bytes: Buffer, recipe: PhotoFixRecipe, deadlineAt: number, overlayText?: string) => fixPhoto({ bytes, recipe, deadlineAt, ...(overlayText ? { overlayText } : {}), ...(params.attribution ? { attribution: params.attribution } : {}) }))
     const run = async () => {
-      let current = result
+      /**
+       * Review — the pool the picks are made from: the round's pool with the small photos read in. They never stay in
+       * the pool itself: off the desk nothing checks a photo's size, so an unmended 420 px photo could be placed.
+       */
+      let picking = result
       // 1. The bare slides' too-small Google photos, read and measured like any other (the desk refuses them for size).
-      const pooledIds = new Set(current.candidates.map((candidate) => candidate.id))
+      const pooledIds = new Set(picking.candidates.map((candidate) => candidate.id))
       const perSlide = new Map<number, number>()
       const small = smallGoogle.filter((candidate) => {
         if (!bareSlides.includes(candidate.slide) || pooledIds.has(candidate.id)) return false
@@ -1093,8 +1100,8 @@ export async function runPhotoDeskSearch(params: {
         const [match, measuredMore] = await Promise.all([
           extendCarouselImageMatch({
             slides: params.slides,
-            previous: current.imageMatch,
-            previousCandidates: current.candidates,
+            previous: picking.imageMatch,
+            previousCandidates: picking.candidates,
             newCandidates: small,
             requirements: params.requirements,
             fetchPhoto: fetchBytes,
@@ -1106,25 +1113,26 @@ export async function runPhotoDeskSearch(params: {
           }),
           measurePhotoDeskCandidates({ candidates: small, fetchBytes, ...measureWindows }),
         ])
-        if (late) return current
+        if (late) return result
         noteMatcher('fix', match)
-        current = {
-          ...current,
-          imageMatch: match.status === 'matched' || current.imageMatch.status !== 'matched' ? match : current.imageMatch,
-          candidates: [...current.candidates, ...small],
-          measured: new Map([...current.measured, ...measuredMore]),
+        picking = {
+          ...picking,
+          imageMatch: match.status === 'matched' || picking.imageMatch.status !== 'matched' ? match : picking.imageMatch,
+          candidates: [...picking.candidates, ...small],
+          measured: new Map([...picking.measured, ...measuredMore]),
         }
       }
       // 2. What to mend, one photo a slide; 3. mended side by side, each checked against its original and stored.
-      const picks = fix.fixable(pool(current), bareSlides).slice(0, FIX_MAX_PHOTOS)
-      const byId = new Map(current.candidates.map((candidate) => [candidate.id, candidate]))
+      const picks = fix.fixable(pool(picking), bareSlides).slice(0, FIX_MAX_PHOTOS)
+      const byId = new Map(picking.candidates.map((candidate) => [candidate.id, candidate]))
       const mended = await Promise.all(picks.map(async (pick) => {
         const original = byId.get(pick.candidateId)
-        const bytes = current.measured.get(pick.candidateId)?.bytes
+        const bytes = picking.measured.get(pick.candidateId)?.bytes
         const entry: FixRoundRecord['fixes'][number] = { from: pick.candidateId, slide: pick.slide, recipe: pick.recipe, outcome: 'no_photo' }
         fixes.push(entry)
         if (!original || !bytes) return null
-        const outcome = await mend(bytes, pick.recipe, roundDeadline - 20_000, pick.overlayText)
+        // Review — each mend leaves the round time to store, re-read and measure what it made.
+        const outcome = await mend(bytes, pick.recipe, roundDeadline - FIX_REREAD_RESERVE_MS, pick.overlayText)
         entry.ms = outcome.ms
         if ('check' in outcome) entry.faces = outcome.check.faces
         if (outcome.status !== 'fixed') {
@@ -1145,13 +1153,13 @@ export async function runPhotoDeskSearch(params: {
         return candidate
       }))
       const added = mended.filter((candidate): candidate is CarouselImageCandidate => candidate !== null)
-      if (added.length === 0 || late) return current
+      if (added.length === 0 || late) return result
       // 4. The mended copies, read again and measured: placed only under every normal check.
       const [match, measuredMore] = await Promise.all([
         extendCarouselImageMatch({
           slides: params.slides,
-          previous: current.imageMatch,
-          previousCandidates: current.candidates,
+          previous: result.imageMatch,
+          previousCandidates: result.candidates,
           newCandidates: added,
           requirements: params.requirements,
           fetchPhoto: fetchBytes,
@@ -1163,13 +1171,13 @@ export async function runPhotoDeskSearch(params: {
         }),
         measurePhotoDeskCandidates({ candidates: added, fetchBytes, ...measureWindows }),
       ])
-      if (late) return current
+      if (late) return result
       noteMatcher('fix', match)
       return {
-        ...current,
-        imageMatch: match.status === 'matched' || current.imageMatch.status !== 'matched' ? match : current.imageMatch,
-        candidates: [...current.candidates, ...added],
-        measured: new Map([...current.measured, ...measuredMore]),
+        ...result,
+        imageMatch: match.status === 'matched' || result.imageMatch.status !== 'matched' ? match : result.imageMatch,
+        candidates: [...result.candidates, ...added],
+        measured: new Map([...result.measured, ...measuredMore]),
       }
     }
     let timer: ReturnType<typeof setTimeout> | undefined

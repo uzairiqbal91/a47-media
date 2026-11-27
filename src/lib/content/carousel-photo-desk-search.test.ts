@@ -680,11 +680,16 @@ describe('ENG-2445 phase 3 — the fix round', () => {
   it('reads the bare slide\'s too-small Google photo, mends the pick, stores it and pools the mended copy for the matcher', async () => {
     const fix = fixParams()
     const got = await runPhotoDeskSearch({ ...runParams(), briefs, fix })
-    // The small photo never reached the first pool; the fix round had it read and measured.
+    // The small photo never reached the first pool; the fix round had it read and measured, for picking only.
     const smallRead = mocks.extend.mock.calls.find((call) => call[0].newCandidates.some((candidate: CarouselImageCandidate) => candidate.id === 'visual-search-image-google-2-2'))
     expect(smallRead).toBeDefined()
-    expect(got.measured.get('visual-search-image-google-2-2')?.measurement).toMatchObject({ width: 500, height: 500 })
-    expect(fix.fixable).toHaveBeenCalledWith(expect.objectContaining({ candidates: expect.any(Array) }), [2])
+    const picked = vi.mocked(fix.fixable).mock.calls[0][0] as { candidates: CarouselImageCandidate[]; measured: Map<string, { measurement: { width: number } }> }
+    expect(picked.candidates.map((candidate) => candidate.id)).toContain('visual-search-image-google-2-2')
+    expect(picked.measured.get('visual-search-image-google-2-2')?.measurement).toMatchObject({ width: 500, height: 500 })
+    expect(vi.mocked(fix.fixable).mock.calls[0][1]).toEqual([2])
+    // Review — never pooled: off the desk nothing would check its size.
+    expect(got.candidates.some((candidate) => candidate.id === 'visual-search-image-google-2-2')).toBe(false)
+    expect(got.measured.has('visual-search-image-google-2-2')).toBe(false)
     expect(fix.mend).toHaveBeenCalledWith(small, 'upscale', expect.any(Number), undefined)
     expect(fix.store).toHaveBeenCalledWith(mended, 'visual-search-image-google-2-2-fixed')
     const copy = got.candidates.find((candidate) => candidate.id === 'visual-search-image-google-2-2-fixed')
@@ -695,6 +700,7 @@ describe('ENG-2445 phase 3 — the fix round', () => {
       photoFix: { recipe: 'upscale', from: 'visual-search-image-google-2-2', originalImageUrl: 'https://img.example/small.jpg' },
     })
     expect(mocks.extend).toHaveBeenLastCalledWith(expect.objectContaining({ newCandidates: [copy] }))
+    expect((mocks.extend.mock.calls.at(-1)![0].previousCandidates as CarouselImageCandidate[]).some((candidate) => candidate.id === 'visual-search-image-google-2-2')).toBe(false)
     expect(got.measured.get('visual-search-image-google-2-2-fixed')?.measurement).toMatchObject({ width: 2048, height: 2048 })
     expect(got.fix).toMatchObject({
       status: 'searched',

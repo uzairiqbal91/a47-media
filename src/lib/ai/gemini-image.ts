@@ -220,7 +220,8 @@ export async function callGeminiImageGen(
       recordVendorCost({
         provider: 'google',
         operation: 'image_generation',
-        ...priceImages('google', model === 'nano-banana-flash' ? 'nanoBananaFlash' : 'nanoBananaPro'),
+        // ENG-2445 review — a 2K Flash image is dearer than a 1K one (Pro is one price up to 2K).
+        ...priceImages('google', model === 'nano-banana-flash' ? (options.imageSize === '2K' ? 'nanoBananaFlash2K' : 'nanoBananaFlash') : 'nanoBananaPro'),
         units: {
           model: apiModel,
           images: 1,
