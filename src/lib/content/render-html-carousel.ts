@@ -142,6 +142,8 @@ import {
 import {
   assignCarouselImages,
   extendCarouselImageMatch,
+  assignmentsShown,
+  settlePagePortraits,
   matchCarouselImages,
   MIN_IMAGE_MATCH_SCORE,
   type CarouselSlideImageScore,
@@ -1627,6 +1629,10 @@ export function selectContentReferenceUrls(params: {
 const CONTENT_ASSET_LADDER_BUDGET_MS = 150_000
 /** ENG-1820 (4/4) — what the video stills leave of a 300 s render for the pictures and the painter. */
 const VIDEO_STILLS_RESERVE_MS = 160_000
+/** ENG-2444 — one page-portrait comparison's time (a small two-photo vision call). */
+const PAGE_PORTRAIT_COMPARE_MS = 20_000
+/** ENG-2444 — what a comparison leaves the paint stage: with less, none starts and the portrait is refused. */
+const PAGE_PORTRAIT_COMPARE_RESERVE_MS = 150_000
 /**
  * ENG-722 — the least a content picture is worth starting with: one real attempt, the same 45 s the
  * ladder reserves for a named fallback rung. Seedream Lite with a masked reference measured 25.7 s;
@@ -3547,7 +3553,7 @@ export async function loadHtmlCarouselContext(
   // gave them, and the gates and the assignment run over the merged set (`extendCarouselImageMatch`).
   // A failed second call leaves call 1's matches as they were.
   const verifiedCandidateIds = new Set(verifiedCandidates.map((candidate) => candidate.id))
-  const imageMatch = photoDesk ? photoDesk.imageMatch : discoveryRows.length > 0
+  const foundMatch = photoDesk ? photoDesk.imageMatch : discoveryRows.length > 0
     ? await extendCarouselImageMatch({
         slides: matchSlides,
         previous: initialMatch,
@@ -3566,9 +3572,9 @@ export async function loadHtmlCarouselContext(
   // schematic came from the wider pool), skipping any slide about a named person, whose photo the
   // gate never confirmed. `resolveRealAsset(…, true)` stamps `vision_matcher_unavailable` +
   // `source_order_fallback` on each such slide, so the review note is on the record.
-  const matcherUnavailable = imageMatch.status !== 'matched'
+  const matcherUnavailable = foundMatch.status !== 'matched'
   const operatorAssignments = operatorPhotoAssignments({
-    match: imageMatch,
+    match: foundMatch,
     slides: matchSlides,
     candidates: realImageCandidates.filter(notKept),
     pinned: pinnedOperatorPhotos,
@@ -3585,6 +3591,33 @@ export async function loadHtmlCarouselContext(
   // on a slide (the operator's, or one a repaint keeps) is not placed again.
   const photoGroups = photoGroupsOf(realImageCandidates, deskMeasurements)
   const takenPhotos = takenPhotoCandidates(realImageCandidates, deskMeasurements, operatorAssignments)
+  // ENG-2444 (Andre, 27 Nov; review of PR #2874) — a page portrait nobody recognised is placed only where a second site's
+  // photo of the same face confirms it, compared here, on the deal that is really placed (never in a search round's race).
+  const pagePortraits = await settlePagePortraits({
+    match: foundMatch,
+    candidates: realImageCandidates,
+    requirements: subjectRequirements,
+    // Review — only what a slide will really show: never a slide the operator's photo takes or their chosen artwork fills.
+    place: (match) => assignmentsShown(match.status !== 'matched' ? [] : photoDesk
+      ? (({ deskAssignment: desk, otherAssignments: others }) => [...(desk?.assignments ?? []), ...others])(assignForDesk({ match, candidates: realImageCandidates, measurements: deskMeasurements, operatorAssignments }))
+      : relaxGateForPhotoPolicy({
+          match,
+          slides: matchSlides,
+          candidates: realImageCandidates.filter((candidate) => !takenPhotos.has(candidate.id)),
+          requirements: subjectRequirements,
+          policy: photoPolicy,
+          sameAs: photoGroups,
+        }), new Set([...operatorTakenSlides, ...chosenArtwork]), (candidateId) => isOperatorPhotoCandidate({ id: candidateId })),
+    samePhoto: photoGroups,
+    // The desk's own downloads; off the desk, the matcher's fetcher.
+    ...(photoDesk ? { fetchPhoto: async (candidate: CarouselImageCandidate) => photoDesk.measured.get(candidate.id)?.bytes ?? null } : {}),
+    attribution: matcherAttribution,
+    // Review — the time left is read again before each comparison and each download.
+    timeoutMs: PAGE_PORTRAIT_COMPARE_MS,
+    ...(options.deadlineAt === undefined ? {} : { deadlineAt: options.deadlineAt, reserveMs: PAGE_PORTRAIT_COMPARE_RESERVE_MS }),
+  })
+  if (pagePortraits.checks.length > 0) console.info('[html-carousel] page portrait checks', { runId, checks: pagePortraits.checks })
+  const imageMatch = pagePortraits.match
   const firstDeskAssignment = photoDesk
     ? assignForDesk({ match: imageMatch, candidates: realImageCandidates, measurements: deskMeasurements, operatorAssignments })
     : { deskAssignment: undefined, otherAssignments: [] as CarouselImageAssignment[] }

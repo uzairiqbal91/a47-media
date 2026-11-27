@@ -1120,6 +1120,16 @@ describe('ENG-1893 — a several-panel slide takes further photos the desk passe
   })
 })
 
+describe('ENG-2444 — a page portrait records the second site that confirmed it', () => {
+  it('records the other photo and its site; any other placement records none', () => {
+    const assignment = { candidateId: 'visual-search-image-google-2-2', totalScore: 0.63, semanticRelevance: 0.7, entityMatch: 0, sameEvent: false }
+    const candidate = { sourceUrl: 'https://thebusinessyear.com/interview/mattar-al-tayer/', imageUrl: 'https://tbywordpress.s3.eu-west-2.amazonaws.com/m.jpg', outlet: 'The Business Year' }
+    const record = placedPhotoRecord({ assignment: { ...assignment, corroboratedBy: { candidateId: 'visual-search-image-google-2-5', site: 'gulfnews.com' } }, candidate, verdict: undefined })
+    expect(record).toMatchObject({ corroborated_by: { candidate_id: 'visual-search-image-google-2-5', site: 'gulfnews.com' } })
+    expect(placedPhotoRecord({ assignment, candidate, verdict: undefined })).not.toHaveProperty('corroborated_by')
+  })
+})
+
 describe('ENG-1978 — a placed photo always records the outlet it is credited to', () => {
   const assignment = { candidateId: 'verified-source-image-2', totalScore: 0.71, semanticRelevance: 0.8, entityMatch: 1, sameEvent: false }
   const cited = {

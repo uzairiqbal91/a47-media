@@ -9,6 +9,7 @@ import type { CostAttribution } from '@/lib/ai/usage-meter'
 import type { ResolvedSourceImage } from '@/lib/content/source-image'
 import { fetchUsableSourcePhoto } from '@/lib/content/source-photo-validation'
 import { BRAND_PRODUCT_CANDIDATE_ID } from '@/lib/content/brand-product-pictures'
+import { registrableDomainOf } from '@/lib/content/writing-rule-count'
 import {
   carouselEntityKey,
   evaluateCarouselSubjectGate,
@@ -18,6 +19,7 @@ import {
   isPortraitPlacement,
   NAMED_PERSON_PAGE_PORTRAIT,
   NAMED_PERSON_PORTRAIT,
+  pagePortraitPersonFor,
   QUOTED_SPEAKER_AT_THIS_MOMENT,
   readableAddress,
   SOURCE_VIDEO_FRAME_UNCONFIRMED,
@@ -200,6 +202,11 @@ export interface CarouselSlideImageScore {
    * refused person photos say how sure it was): `namedPortrait` is what decides. Absent: not asked, or not answered.
    */
   namedPortraitReading?: number
+  /**
+   * ENG-2444 (Andre, 27 Nov) — a page portrait is placed only when a second site's photo, also named by its own page as
+   * this person, was judged the same face ({@link settlePagePortraits}): that photo and its site.
+   */
+  corroboratedBy?: { candidateId: string; site: string }
   totalScore: number
   rationale: string
   reasonCodes: string[]
@@ -224,6 +231,15 @@ export interface CarouselImageMatchResult {
    * (`extendCarouselImageMatch`). Absent when there were no web photos, or everything was scored at once.
    */
   webPhotoMatch?: { status: 'matched' | 'vision_unavailable'; candidateCount: number; error?: string }
+}
+
+/** ENG-2444 — one comparison of two page portraits from different sites: are they the same person? */
+export interface PagePortraitCheck {
+  slidePosition: number
+  candidateIds: [string, string]
+  sites: [string, string]
+  /** `same`: one person, two different photos. Every other answer fails closed. */
+  verdict: 'same' | 'different' | 'same_photo' | 'unsure' | 'unavailable'
 }
 
 /**
@@ -949,7 +965,7 @@ function gateAndAssign(
 ): Pick<CarouselImageMatchResult, 'scores' | 'gateResults' | 'assignments'> {
   // Copies: the gate appends its codes to the RECORDED score, never to the caller's.
   // ENG-2444 review — a page portrait's bonus comes from this gate alone: one a previous gate gave is taken off first.
-  const scores = preGateScores.map(({ pagePortraitBonus, ...score }) => ({
+  const scores = preGateScores.map(({ pagePortraitBonus, corroboratedBy: _corroborated, ...score }) => ({
     ...score,
     totalScore: pagePortraitBonus ? Number((score.totalScore - pagePortraitBonus).toFixed(4)) : score.totalScore,
     reasonCodes: [...score.reasonCodes],
@@ -1063,6 +1079,251 @@ function withPagePortraitBonus(score: CarouselSlideImageScore, editorialPhoto: b
   score.totalScore = capped
 }
 
+/** ENG-2444 (Andre, 27 Nov) — the page-portrait refusal when no second site's photo was judged the same person. */
+export const PAGE_PORTRAIT_NOT_CORROBORATED = 'page_portrait_not_corroborated'
+/** ENG-2444 — at most this many two-photo comparisons per carousel (each one small vision call). */
+export const MAX_PAGE_PORTRAIT_CHECKS = 2
+
+const PORTRAIT_COMPARE_SYSTEM = `You compare two photos for a news carousel. Answer with JSON only:
+{"same_person":"yes"|"no"|"unsure","same_photo":true|false,"rationale":"one short sentence"}
+- same_person: about the one main person in each photo. "yes" only when you are sure both show the SAME individual (the
+  same face); "no" when they are different people; "unsure" when you cannot tell (a face too small, turned away, covered,
+  or simply not clear enough). Never guess "yes".
+- same_photo: true when the two are the very same photograph (the same shot, even cropped, resized, recoloured or
+  with text added), false when they are two different photographs.`
+
+const portraitCompareSchema = z.object({
+  same_person: z.enum(['yes', 'no', 'unsure']),
+  same_photo: z.boolean(),
+  rationale: z.string().optional(),
+})
+
+/** ENG-2444 — the site a found photo is from: its page's registrable domain ('' when its page has no web address). */
+function photoSite(candidate: Pick<CarouselImageCandidate, 'sourceUrl'>): string {
+  return registrableDomainOf(candidate.sourceUrl)
+}
+
+const hostOfUrl = (url: string): string => { try { return new URL(url).hostname.toLowerCase().replace(/^www\./, '') } catch { return '' } }
+const outletKey = (candidate: Pick<CarouselImageCandidate, 'outlet'>): string => (candidate.outlet ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '')
+
+/**
+ * ENG-2444 — two photos from two DIFFERENT sites: different registrable domains for their pages, different outlets, and
+ * neither's file on the other's site or on the same image host (one outlet's bucket or mirror is still that outlet). PURE.
+ */
+export function photosFromDifferentSites(a: Pick<CarouselImageCandidate, 'sourceUrl' | 'imageUrl' | 'outlet'>, b: Pick<CarouselImageCandidate, 'sourceUrl' | 'imageUrl' | 'outlet'>): boolean {
+  const [siteA, siteB] = [photoSite(a), photoSite(b)]
+  if (!siteA || !siteB || siteA === siteB) return false
+  if (outletKey(a) && outletKey(a) === outletKey(b)) return false
+  const [hostA, hostB] = [hostOfUrl(a.imageUrl), hostOfUrl(b.imageUrl)]
+  if (!hostA || hostA === hostB || a.imageUrl === b.imageUrl) return false
+  return registrableDomainOf(a.imageUrl) !== siteB && registrableDomainOf(b.imageUrl) !== siteA
+}
+
+/** ENG-2444 — one small vision call: are the two photos the same person, and are they two different photographs? */
+async function comparePortraits(params: { images: [string, string]; timeoutMs: number; attribution?: CostAttribution }): Promise<{ verdict: PagePortraitCheck['verdict']; called: boolean }> {
+  const { images } = params
+  try {
+    const completion = await callOpenRouterVisionWithFinishReason(
+      PORTRAIT_COMPARE_SYSTEM,
+      images.map((base64, index) => ({ base64, mimeType: 'image/jpeg', label: index === 0 ? 'Photo A:' : 'Photo B:' })),
+      'Are Photo A and Photo B the same person? Are they the same photograph?',
+      { model: CAROUSEL_IMAGE_MATCHER_MODEL, temperature: 0, maxTokens: 1024, timeout: params.timeoutMs, responseFormat: { type: 'json_object' }, tag: `${CAROUSEL_IMAGE_MATCHER_TAG}.portrait-compare`, attribution: params.attribution },
+    )
+    const reply = portraitCompareSchema.safeParse(parseAIResponse(completion.content))
+    if (!reply.success) return { verdict: 'unavailable', called: true }
+    if (reply.data.same_photo) return { verdict: 'same_photo', called: true }
+    return { verdict: reply.data.same_person === 'yes' ? 'same' : reply.data.same_person === 'no' ? 'different' : 'unsure', called: true }
+  } catch {
+    // Review — the call was made (and may be billed) whatever became of it: it counts toward the cap.
+    return { verdict: 'unavailable', called: true }
+  }
+}
+
+/** ENG-2444 — a placed portrait its page names and a second site confirmed: noted on the slide beside its hold code. */
+export const PAGE_PORTRAIT_SECOND_SITE = 'page_portrait_second_site'
+/** ENG-2444 — a comparison (its downloads and its call) is not started with less than this to spend: it fails closed. */
+const MIN_PORTRAIT_COMPARE_MS = 5_000
+/** ENG-2444 review — at most this many photos are downloaded for one slide's comparisons: dead hosts never stall a render. */
+const MAX_PORTRAIT_DOWNLOADS_PER_SLIDE = 3
+
+/**
+ * ENG-2444 review — what an assignment the deal makes really shows: never a slide the operator's own photo takes, nor one
+ * whose picture is the operator's chosen artwork (`hidden`), nor the operator's photo itself. A page portrait is compared
+ * only where it will be seen, so the carousel's few comparisons are never spent on a slide that does not show it. PURE.
+ */
+export function assignmentsShown<A extends { slidePosition: number; candidateId: string }>(assignments: readonly A[], hidden: ReadonlySet<number>, isOperatorPhoto: (candidateId: string) => boolean = () => false): A[] {
+  return assignments.filter((assignment) => !hidden.has(assignment.slidePosition) && !isOperatorPhoto(assignment.candidateId))
+}
+
+/** A promise that settles as `fallback` after `ms`, whatever `work` does. */
+function within<T>(work: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  return Promise.race([work.catch(() => fallback), new Promise<T>((resolve) => { timer = setTimeout(() => resolve(fallback), Math.max(0, ms)) })])
+    .finally(() => clearTimeout(timer))
+}
+
+/**
+ * ENG-2444 (Andre, 27 Nov; review of PR #2874) — at final placement: a page portrait (`named_person_page_portrait`, nobody
+ * recognised the face, its own page names the person) is placed only when a second photo from a DIFFERENT site
+ * ({@link photosFromDifferentSites}), also a page portrait of that slide whose page names the same person, was judged the
+ * same person in a different photograph ({@link comparePortraits}). `place` is the caller's whole deal (the desk's checks,
+ * its person refusals, its duplicates, the photo policy) over a match: the portraits it actually places are compared,
+ * best other photo first and the next one after a "no" while calls are left ({@link MAX_PAGE_PORTRAIT_CHECKS} per
+ * carousel, each made call counted); a photo in the same dHash group (`samePhoto`: one wire photo on two outlets) is the
+ * same photograph without asking, and an earlier "same" for the placed photo on that slide stands (`previousChecks`). A
+ * placed portrait no second photo confirmed is refused ({@link PAGE_PORTRAIT_NOT_CORROBORATED}) and the deal runs again,
+ * so its slide falls through to its next photo. At the end every page portrait left unconfirmed is refused too, so
+ * nothing after (a scene re-deal, a further panel) places one. A confirmed one keeps its hold and gains
+ * {@link PAGE_PORTRAIT_SECOND_SITE} and `corroboratedBy`. PURE but for the comparisons.
+ */
+export async function settlePagePortraits(params: {
+  match: CarouselImageMatchResult
+  candidates: CarouselImageCandidate[]
+  requirements: CarouselSubjectRequirement[]
+  place: (match: CarouselImageMatchResult) => ReadonlyArray<Pick<CarouselImageAssignment, 'slidePosition' | 'candidateId' | 'reasonCodes'>>
+  samePhoto?: ReadonlyMap<string, string>
+  fetchPhoto?: CarouselCandidatePhotoFetcher
+  attribution?: CostAttribution
+  /** One comparison's longest call (default 20 s), cut to the time left. */
+  timeoutMs?: number
+  /**
+   * Review — the render's deadline: before each comparison (its downloads and its call) the time left, less `reserveMs`
+   * for the paint stage, is read again; under {@link MIN_PORTRAIT_COMPARE_MS} none starts and the portrait is refused.
+   */
+  deadlineAt?: number
+  reserveMs?: number
+  /** The clock (tests). */
+  now?: () => number
+  previousChecks?: PagePortraitCheck[]
+  maxChecks?: number
+}): Promise<{ match: CarouselImageMatchResult; checks: PagePortraitCheck[] }> {
+  const checks = [...(params.previousChecks ?? [])]
+  const key = (position: number, candidateId: string) => `${position}:${candidateId}`
+  const gateResults = params.match.gateResults.map((gate) => ({ ...gate, reasonCodes: [...gate.reasonCodes] }))
+  const gateByPair = new Map(gateResults.map((gate) => [key(gate.slidePosition, gate.candidateId), gate]))
+  const scores = params.match.scores.map((score) => ({ ...score, reasonCodes: [...score.reasonCodes] }))
+  const scoreByPair = new Map(scores.map((score) => [key(score.slidePosition, score.candidateId), score]))
+  const isOpen = (position: number, candidateId: string) => {
+    const score = scoreByPair.get(key(position, candidateId))
+    return score !== undefined && score.reasonCodes.includes(NAMED_PERSON_PAGE_PORTRAIT) && gateByPair.get(key(position, candidateId))?.passed === true
+  }
+  if (params.match.status !== 'matched' || !scores.some((score) => isOpen(score.slidePosition, score.candidateId))) return { match: params.match, checks }
+  const candidateById = new Map(params.candidates.map((candidate) => [candidate.id, candidate]))
+  const requirementByPosition = new Map(params.requirements.map((requirement) => [requirement.position, requirement]))
+  const callMs = params.timeoutMs ?? 20_000
+  const now = params.now ?? Date.now
+  /** Review — what one comparison may spend now: the call's time, cut to what the deadline leaves past the paint reserve. */
+  const budget = () => (params.deadlineAt === undefined ? callMs : Math.min(callMs, params.deadlineAt - now() - (params.reserveMs ?? 0)))
+  const maxChecks = params.maxChecks ?? MAX_PAGE_PORTRAIT_CHECKS
+  const fetchPhoto = params.fetchPhoto ?? fetchCandidatePhoto
+  /** Review — each photo downloaded and resized once, and at most a few downloads per slide. */
+  const jpegs = new Map<string, Promise<string | null>>()
+  const downloadsBySlide = new Map<number, number>()
+  const jpegOf = (position: number, candidate: CarouselImageCandidate, ms: number): Promise<string | null> | undefined => {
+    const cached = jpegs.get(candidate.id)
+    if (cached) return cached
+    const started = downloadsBySlide.get(position) ?? 0
+    if (started >= MAX_PORTRAIT_DOWNLOADS_PER_SLIDE) return undefined
+    downloadsBySlide.set(position, started + 1)
+    const pending = within((async () => {
+      const raw = await fetchPhoto(candidate)
+      if (!raw) return null
+      const jpeg = await sharp(raw).rotate().resize(768, 768, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 82 }).toBuffer()
+      return jpeg.toString('base64')
+    })(), ms, null)
+    jpegs.set(candidate.id, pending)
+    return pending
+  }
+  let calls = 0
+  const current = (): CarouselImageMatchResult => ({
+    ...params.match,
+    scores,
+    gateResults,
+    // The match's own deal, less what is refused here (callers deal again with `place`).
+    assignments: params.match.assignments.filter((assignment) => gateByPair.get(key(assignment.slidePosition, assignment.candidateId))?.passed !== false),
+  })
+  const confirm = (position: number, id: string, other: string) => {
+    const score = scoreByPair.get(key(position, id))!
+    score.corroboratedBy = { candidateId: other, site: photoSite(candidateById.get(other)!) }
+    if (!score.reasonCodes.includes(PAGE_PORTRAIT_SECOND_SITE)) score.reasonCodes.push(PAGE_PORTRAIT_SECOND_SITE)
+  }
+  const refuse = (position: number, id: string) => {
+    const score = scoreByPair.get(key(position, id))!
+    score.reasonCodes = [...score.reasonCodes.filter((code) => code !== NAMED_PERSON_PAGE_PORTRAIT), PAGE_PORTRAIT_NOT_CORROBORATED]
+    if (score.pagePortraitBonus) {
+      score.totalScore = Number((score.totalScore - score.pagePortraitBonus).toFixed(4))
+      delete score.pagePortraitBonus
+    }
+    const gate = gateByPair.get(key(position, id))
+    // Review — the gate's other codes stay on the record.
+    if (gate) { gate.passed = false; gate.reasonCodes = [...gate.reasonCodes.filter((code) => code !== NAMED_PERSON_PAGE_PORTRAIT), PAGE_PORTRAIT_NOT_CORROBORATED] }
+  }
+  /** The other photo that confirms `firstId` on this slide, asking at most as the cap allows; undefined: none did. */
+  const secondFor = async (position: number, firstId: string): Promise<string | undefined> => {
+    const pairOf = (check: PagePortraitCheck) => check.slidePosition === position && check.candidateIds.includes(firstId)
+    const otherOf = (check: PagePortraitCheck) => check.candidateIds.find((id) => id !== firstId)!
+    // Review — an earlier "same" for this photo stands, whatever better second photo a later round found.
+    const earlier = checks.find((check) => pairOf(check) && check.verdict === 'same' && isOpen(position, otherOf(check)))
+    if (earlier) return otherOf(earlier)
+    const first = candidateById.get(firstId)
+    const requirement = requirementByPosition.get(position)
+    if (!first || !requirement) return undefined
+    const person = pagePortraitPersonFor(requirement, ownSourceText(first))
+    if (person === undefined) return undefined
+    const asked = new Set(checks.filter(pairOf).map(otherOf))
+    const seconds = scores
+      .filter((score) => score.slidePosition === position && score.candidateId !== firstId && isOpen(position, score.candidateId) && !asked.has(score.candidateId))
+      .sort((x, y) => y.totalScore - x.totalScore)
+      .map((score) => candidateById.get(score.candidateId))
+      .filter((candidate): candidate is CarouselImageCandidate => candidate !== undefined
+        && pagePortraitPersonFor(requirement, ownSourceText(candidate)) === person && photosFromDifferentSites(first, candidate))
+    for (const second of seconds) {
+      const check: PagePortraitCheck = { slidePosition: position, candidateIds: [first.id, second.id], sites: [photoSite(first), photoSite(second)], verdict: 'unavailable' }
+      const group = (id: string) => params.samePhoto?.get(id) ?? id
+      if (group(first.id) === group(second.id)) {
+        // Review — one photo on two outlets (a wire picture) never confirms itself.
+        checks.push({ ...check, verdict: 'same_photo' })
+        continue
+      }
+      if (calls >= maxChecks || budget() < MIN_PORTRAIT_COMPARE_MS) return undefined
+      const downloads = [jpegOf(position, first, budget()), jpegOf(position, second, budget())]
+      if (downloads.some((download) => download === undefined)) return undefined
+      const images = await Promise.all(downloads as Array<Promise<string | null>>)
+      if (images.some((image) => image === null)) {
+        checks.push(check)
+        continue
+      }
+      // Review — the downloads took time too: read the clock again before the call.
+      const ms = budget()
+      if (ms < MIN_PORTRAIT_COMPARE_MS) return undefined
+      const outcome = await comparePortraits({ images: images as [string, string], timeoutMs: ms, attribution: params.attribution })
+      if (outcome.called) calls += 1
+      checks.push({ ...check, verdict: outcome.verdict })
+      if (outcome.verdict === 'same') return second.id
+    }
+    return undefined
+  }
+  const settled = new Set<string>()
+  for (let round = 0; round < 12; round++) {
+    const open = params.place(current()).filter((assignment) => isOpen(assignment.slidePosition, assignment.candidateId) && !settled.has(key(assignment.slidePosition, assignment.candidateId)))
+    if (open.length === 0) break
+    for (const assignment of open) {
+      const second = await secondFor(assignment.slidePosition, assignment.candidateId)
+      if (second) {
+        confirm(assignment.slidePosition, assignment.candidateId, second)
+        confirm(assignment.slidePosition, second, assignment.candidateId)
+        settled.add(key(assignment.slidePosition, assignment.candidateId))
+        settled.add(key(assignment.slidePosition, second))
+      } else refuse(assignment.slidePosition, assignment.candidateId)
+    }
+  }
+  // Every page portrait still unconfirmed: refused, so no later deal places one.
+  for (const score of scores) {
+    if (isOpen(score.slidePosition, score.candidateId) && !settled.has(key(score.slidePosition, score.candidateId))) refuse(score.slidePosition, score.candidateId)
+  }
+  return { match: current(), checks }
+}
+
 const withOccasionSource = (source: { anotherOccasion: boolean; strong: boolean } | undefined) => (source ? { occasionSource: source } : {})
 
 /** ENG-2403 — the slides {@link otherOccasionRule} is asked about: a carousel's slides about one event by their words (`portraits`). */
@@ -1116,6 +1377,8 @@ export async function matchCarouselImages(
     model: CAROUSEL_IMAGE_MATCHER_MODEL,
     status: 'matched',
     analyses: scored.analyses,
+    // ENG-2444 review — a page portrait stays eligible here, uncorroborated: it is compared with a second site's photo
+    // only where it is finally placed (`settlePagePortraits`), never inside a time-boxed search round.
     ...gateAndAssign(slides, scored.attachedCandidates, scored.analyses, scored.scores, requirements, options.portraits === true),
     ...(unread ? { error: unread } : {}),
   }

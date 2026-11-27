@@ -166,6 +166,8 @@ const PICK_TEXT: Record<string, string> = {
   named_person_portrait: 'is a portrait of the person the slide names (not a photo of the event it mentions)',
   // ENG-2444 — a portrait on a slide naming no event, named only by its own page (`NAMED_PERSON_PAGE_PORTRAIT`).
   named_person_page_portrait: 'is a portrait its own page names as the person the slide names',
+  // ENG-2444 — only beside it: a second site's photo was judged the same face.
+  page_portrait_second_site: 'was confirmed by a second site\'s photo of the same face',
   // ENG-982 — the photo desk's representative reading (`REPRESENTATIVE_PHOTO`).
   representative_photo: 'shows the kind of thing the slide is about (not this exact event)',
   exact_named_entity_match: 'shows who or what the slide names',

@@ -384,6 +384,20 @@ describe('why each photo — the other slide kinds', () => {
     expect(reason.why).toContain('it is a portrait, not a photo of the event this slide mentions, so it waits for a person before it posts. Check it really is them, and that it suits the slide.')
   })
 
+  it('ENG-2444: a page portrait says a second site confirmed it only when its slide records that', () => {
+    const slide = (codes: string[]) => ({
+      position: 1,
+      content_asset: { asset_type: 'real_photo', reason_code: 'web_search_relevant_image', credit: 'Photo: The Business Year', source_url: 'https://thebusinessyear.com/interview/mattar-al-tayer/', reason_codes: ['web_photo_placed', ...codes] },
+    })
+    const confirmed = slidePhotoReasons(painted([slide(['named_person_page_portrait', 'page_portrait_second_site'])]))[0].why
+    expect(confirmed).toContain('was confirmed by a second site\'s photo of the same face')
+    expect(confirmed).toContain('found by its page\'s caption, not confirmed from the photo itself')
+    // Held earlier, or kept through new words: the plain wording only.
+    const plain = slidePhotoReasons(painted([slide(['named_person_page_portrait'])]))[0].why
+    expect(plain).not.toContain('second site')
+    expect(plain).toContain('found by its page\'s caption, not confirmed from the photo itself')
+  })
+
   it('a photo supplied for the piece names no outlet and no checks it was never held to', () => {
     const slide = {
       position: 1,
