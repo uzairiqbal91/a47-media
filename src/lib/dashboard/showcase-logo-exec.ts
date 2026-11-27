@@ -193,7 +193,7 @@ export function showcaseCardVideoArgs(input: string, output: string): string[] {
     '-vf', `${SHOWCASE_CARD_SCALE},fps=24`,
     '-c:v', 'libx264',
     '-preset', 'veryfast',
-    '-crf', '30',
+    '-crf', '32',
     '-maxrate', '1200k',
     '-bufsize', '2400k',
     '-profile:v', 'main',

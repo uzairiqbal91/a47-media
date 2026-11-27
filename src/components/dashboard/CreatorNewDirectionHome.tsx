@@ -93,7 +93,7 @@ const FROGGY_PRINCE: VideoInspirationItem = {
 }
 
 /**
- * ENG-1316 Part B: the light card copy of each hand-picked clip (480p, 4 s, silent, 97 to 274 KB;
+ * ENG-1316 Part B: the light card copy of each hand-picked clip (480p, 4 s, silent, 81 to 239 KB;
  * the originals are 0.4 to 2 MB). The preview dialog still plays the original.
  */
 const HOME_CARD_CLIPS: Record<string, string> = {
@@ -187,28 +187,41 @@ function HomeBento({ items, onSelectItem, onRecreateItem, paused, eagerFirstRow 
             className="grid grid-cols-1 gap-3 sm:[grid-template-columns:var(--home-row)]"
             style={{ '--home-row': homeRowColumns(ratios, 4) } as CSSProperties}
           >
-            {pairs.map((pair, pairIndex) => (
-              <div key={pair[0].id} className="grid gap-3 sm:contents" style={{ gridTemplateColumns: homeRowColumns(ratios.slice(pairIndex * 2, pairIndex * 2 + pair.length), 2) }}>
-                {pair.map((item, index) => {
-                  const ratio = ratios[pairIndex * 2 + index]
-                  return (
-                    <UseCaseCard
-                      key={item.id}
-                      title={item.title}
-                      line={item.prompt}
-                      coverSrc={item.type === 'video' ? item.cardPosterSrc ?? coverFor(item) : coverFor(item)}
-                      videoSrc={item.type === 'video' ? item.cardVideoSrc ?? item.previewSrc : undefined}
-                      kind={item.type}
-                      aspectRatio={ratio}
-                      coverLoading={eagerFirstRow && rowIndex === 0 ? 'eager' : 'lazy'}
-                      paused={paused}
-                      onOpen={() => onSelectItem(item)}
-                      onRecreate={() => onRecreateItem(item)}
-                    />
-                  )
-                })}
-              </div>
-            ))}
+            {pairs.map((pair, pairIndex) => {
+              const pairRatios = ratios.slice(pairIndex * 2, pairIndex * 2 + pair.length)
+              const card = (item: InspirationItem, ratio: number) => (
+                <UseCaseCard
+                  key={item.id}
+                  title={item.title}
+                  line={item.prompt}
+                  coverSrc={item.type === 'video' ? item.cardPosterSrc ?? coverFor(item) : coverFor(item)}
+                  videoSrc={item.type === 'video' ? item.cardVideoSrc ?? item.previewSrc : undefined}
+                  kind={item.type}
+                  aspectRatio={ratio}
+                  coverLoading={eagerFirstRow && rowIndex === 0 ? 'eager' : 'lazy'}
+                  paused={paused}
+                  onOpen={() => onSelectItem(item)}
+                  onRecreate={() => onRecreateItem(item)}
+                />
+              )
+              // On a phone a tall card beside a wide one would shrink to a sliver, so each takes its own row.
+              if (pairRatios.length === 2 && (pairRatios[0] >= 1) !== (pairRatios[1] >= 1)) {
+                return (
+                  <div key={pair[0].id} className="flex flex-col gap-3 sm:contents">
+                    {pair.map((item, index) => (
+                      <div key={item.id} className="grid gap-3 sm:contents" style={{ gridTemplateColumns: homeRowColumns([pairRatios[index]], pairRatios[index] >= 1 ? 1 : 2) }}>
+                        {card(item, pairRatios[index])}
+                      </div>
+                    ))}
+                  </div>
+                )
+              }
+              return (
+                <div key={pair[0].id} className="grid gap-3 sm:contents" style={{ gridTemplateColumns: homeRowColumns(pairRatios, 2) }}>
+                  {pair.map((item, index) => card(item, pairRatios[index]))}
+                </div>
+              )
+            })}
           </div>
         )
       })}

@@ -146,7 +146,9 @@ export function VisibleCardVideo({ src, poster, paused = false, className }: {
   const showFrame = !poster
   const paintFrame = (video: HTMLVideoElement) => setReady(cardVideoHasFrame(video))
 
-  return <video ref={ref} src={loaded ? cardVideoFrameSrc(src, Boolean(poster)) : undefined} poster={poster || undefined} muted loop playsInline
+  // ENG-1316 Part B: a video's poster is fetched at once, never lazily. The card's <img> already
+  // shows the still underneath, so the poster attribute waits until this card loads its video.
+  return <video ref={ref} src={loaded ? cardVideoFrameSrc(src, Boolean(poster)) : undefined} poster={loaded ? poster || undefined : undefined} muted loop playsInline
     preload={loaded && showFrame ? 'metadata' : 'none'} aria-hidden="true" tabIndex={-1}
     onPlaying={event => paintFrame(event.currentTarget)}
     onLoadedData={event => paintFrame(event.currentTarget)}
