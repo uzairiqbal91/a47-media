@@ -5,6 +5,7 @@ import { createServiceClient } from '@/lib/supabase/server'
 import type { ShowcaseLogoJob } from '@/lib/dashboard/showcase-logo-dispatch'
 import { nextShowcaseLogoPost, publishHeldShowcaseInline, publishStoredShowcaseLogo } from '@/lib/dashboard/showcase-logo-publish'
 import { promoteInputFromJob, promoteShowcaseInline } from '@/lib/dashboard/showcase-promote-publish'
+import { backfillOneShowcaseCard } from '@/lib/dashboard/showcase-card-media'
 
 function stagedBinaryPath(): string {
   // Hidden from the file tracer. A direct cwd join, or importing this package, copies the repo
@@ -71,7 +72,8 @@ function parseJob(value: unknown): ShowcaseLogoJob | null {
 /**
  * The scheduled logo run (Vercel cron, every minute; ENG-1520). Burns and publishes the next held
  * post that is ready for its logo, one per run, on its own function so a slow or failing burn
- * never holds up the video cron. Nothing waiting: one read, then `{ idle: true }`.
+ * never holds up the video cron. No logo waiting: one published post without card files gets them
+ * (ENG-1316), else `{ idle: true }` after two reads.
  */
 export async function GET(request: Request) {
   if (!authorized(request)) {
@@ -80,7 +82,12 @@ export async function GET(request: Request) {
   try {
     const service = await createServiceClient()
     const row = await nextShowcaseLogoPost(service)
-    if (!row) return NextResponse.json({ idle: true })
+    if (!row) {
+      // ENG-1316 Part B: with no logo waiting, give one older published post its light Home files.
+      const ffmpegPath = showcaseWorkerFfmpegPath()
+      const card = ffmpegPath ? await backfillOneShowcaseCard(service, ffmpegPath) : null
+      return NextResponse.json(card ? { idle: false, card } : { idle: true })
+    }
     const ffmpegPath = showcaseWorkerFfmpegPath()
     if (!ffmpegPath) {
       return NextResponse.json({ error: 'ffmpeg is not available for the showcase logo' }, { status: 500 })

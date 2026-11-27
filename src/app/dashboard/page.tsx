@@ -2,7 +2,7 @@ import { CreatorNewDirectionHome } from '@/components/dashboard/CreatorNewDirect
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import { getAudioSceneFeature } from '@/lib/ai/audio-scene-feature'
-import { loadPublishedShowcaseCards, type PublishedShowcaseCard } from '@/lib/dashboard/showcase-intake-store'
+import { loadPublishedShowcasePage, type PublishedShowcasePage } from '@/lib/dashboard/showcase-intake-store'
 import { HowItWorksDialog } from '@/components/dashboard/HowItWorksDialog'
 
 export const metadata = { title: 'Home | A47 Media Workbench' }
@@ -24,13 +24,13 @@ export default async function DashboardPage() {
   }
   const showGuide = !guide.error && guide.data?.dashboard_how_it_works_dismissed_at === null
   const audioFeature = getAudioSceneFeature()
-  const publishedCardsPromise = loadPublishedShowcaseCards().catch(() => [] as PublishedShowcaseCard[])
+  const publishedPagePromise = loadPublishedShowcasePage(0).catch((): PublishedShowcasePage => ({ cards: [], hasMore: false }))
   return (
     <div id="dashboard-home" tabIndex={-1} className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
       <CreatorNewDirectionHome
         soundSceneEnabled={audioFeature.soundScene}
         soundSceneTimingEnabled={audioFeature.timing}
-        publishedCardsPromise={publishedCardsPromise}
+        publishedPagePromise={publishedPagePromise}
       />
       {showGuide && <HowItWorksDialog key={user.id} />}
     </div>

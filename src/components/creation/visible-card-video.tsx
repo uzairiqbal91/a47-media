@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useReducedMotion } from '@/hooks/useReducedMotion'
 import { cn } from '@/lib/utils'
 
@@ -26,6 +26,57 @@ function subscribeModal(listener: () => void) {
   }
 }
 
+/**
+ * ENG-1316 Part B: at most `max` card videos load and play at once inside a `CardPlaybackLimit`.
+ * The first cards to ask (the ones on screen first) get a turn; a card leaving the screen passes
+ * its turn to the next one waiting. Pages without the provider keep the old unlimited behaviour.
+ */
+export class CardPlaybackSlots {
+  private readonly granted = new Set<string>()
+  private readonly waiting: string[] = []
+  private readonly listeners = new Set<() => void>()
+  constructor(readonly max: number) {}
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener)
+    return () => { this.listeners.delete(listener) }
+  }
+  has = (id: string) => this.granted.has(id)
+  want(id: string) {
+    if (this.granted.has(id) || this.waiting.includes(id)) return
+    if (this.granted.size < this.max) this.granted.add(id)
+    else this.waiting.push(id)
+    this.notify()
+  }
+  release(id: string) {
+    const index = this.waiting.indexOf(id)
+    if (index >= 0) this.waiting.splice(index, 1)
+    if (!this.granted.delete(id)) return
+    const next = this.waiting.shift()
+    if (next) this.granted.add(next)
+    this.notify()
+  }
+  private notify() { this.listeners.forEach((listener) => listener()) }
+}
+
+type PlaybackLimit = { slots: CardPlaybackSlots; postersOnly: boolean }
+const PlaybackLimitContext = createContext<PlaybackLimit | null>(null)
+
+/** Data Saver on (`navigator.connection.saveData`): cards show their stills and never load video. */
+function prefersSaveData(): boolean {
+  if (typeof navigator === 'undefined') return false
+  return (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData === true
+}
+
+export function CardPlaybackLimit({ max = 4, children }: { max?: number; children: ReactNode }) {
+  const [slots] = useState(() => new CardPlaybackSlots(max))
+  const [postersOnly, setPostersOnly] = useState(false)
+  useEffect(() => { setPostersOnly(prefersSaveData()) }, [])
+  const value = useMemo<PlaybackLimit>(() => ({ slots, postersOnly }), [slots, postersOnly])
+  return <PlaybackLimitContext.Provider value={value}>{children}</PlaybackLimitContext.Provider>
+}
+
+const noSlots = () => () => {}
+
 /** Seek a tenth of a second in so a posterless card paints a frame instead of staying empty. */
 export function cardVideoFrameSrc(src: string, hasPoster: boolean): string {
   if (hasPoster || src.includes('#')) return src
@@ -44,13 +95,17 @@ export function VisibleCardVideo({ src, poster, paused = false, className }: {
   src: string; poster?: string | null; paused?: boolean; className?: string
 }) {
   const ref = useRef<HTMLVideoElement>(null)
-  const reduced = useReducedMotion()
+  const id = useId()
+  const limit = useContext(PlaybackLimitContext)
+  const turn = useSyncExternalStore(limit?.slots.subscribe ?? noSlots, () => limit ? limit.slots.has(id) : true, () => !limit)
+  const reduced = useReducedMotion() || Boolean(limit?.postersOnly && poster)
   const covered = useSyncExternalStore(subscribeModal, () => modalOpen, () => false)
   const [visible, setVisible] = useState(false)
   const [loaded, setLoaded] = useState(false)
   const [ready, setReady] = useState(false)
   const [pageVisible, setPageVisible] = useState(true)
-  const allowed = visible && pageVisible && !reduced && !paused && !covered
+  const wanted = visible && pageVisible && !reduced && !paused && !covered
+  const allowed = wanted && turn
   const allowedRef = useRef(allowed)
   allowedRef.current = allowed
 
@@ -66,8 +121,15 @@ export function VisibleCardVideo({ src, poster, paused = false, className }: {
     change(); document.addEventListener('visibilitychange', change)
     return () => document.removeEventListener('visibilitychange', change)
   }, [])
+  useEffect(() => {
+    if (!limit) return
+    if (wanted) limit.slots.want(id)
+    else limit.slots.release(id)
+  }, [limit, wanted, id])
+  useEffect(() => () => limit?.slots.release(id), [limit, id])
   useEffect(() => { setLoaded(false); setReady(false) }, [src])
-  useEffect(() => { if (visible && (!reduced || !poster)) setLoaded(true) }, [visible, reduced, poster, src])
+  // Under a playback limit a card only starts its download once it has a turn.
+  useEffect(() => { if (visible && turn && (!reduced || !poster)) setLoaded(true) }, [visible, turn, reduced, poster, src])
   useEffect(() => {
     const video = ref.current
     if (!video) return

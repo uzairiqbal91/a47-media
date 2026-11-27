@@ -1,3 +1,4 @@
+import type React from 'react'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CreatorNewDirectionHome } from '../CreatorNewDirectionHome'
@@ -44,6 +45,11 @@ function flightThenable<T>(settle: (resolve: (value: T) => void) => void): Promi
 
 const { push, generateHomeMedia } = vi.hoisted(() => ({ push: vi.fn(), generateHomeMedia: vi.fn() }))
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }))
+// Every card on screen loads here; the four-at-once limit has its own tests (visible-card-video).
+vi.mock('@/components/creation/visible-card-video', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/components/creation/visible-card-video')>(),
+  CardPlaybackLimit: ({ children }: { children: React.ReactNode }) => children,
+}))
 vi.mock('@/lib/dashboard/home-generate', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/lib/dashboard/home-generate')>(),
   generateHomeMedia,
@@ -75,7 +81,9 @@ describe('CreatorNewDirectionHome UGC rail', () => {
     expect(within(ugc).getByText('Froggy Prince')).toBeInTheDocument()
     expect(within(ugc).getByText('Serum review')).toBeInTheDocument()
     expect(ugc.querySelectorAll('video')).toHaveLength(3)
-    expect(ugc.querySelector('video[src="/home/ugc/froggy-prince.mp4"]')).toBeInTheDocument()
+    // ENG-1316 Part B: the card plays the light 480p copy; the preview keeps the original.
+    expect(ugc.querySelector('video[src="/home/cards/froggy-prince.mp4"]')).toBeInTheDocument()
+    expect(ugc.querySelector('video[src="/home/ugc/froggy-prince.mp4"]')).not.toBeInTheDocument()
     for (const title of ['Plated dish', 'Terrace door', 'Gallery walk', 'Café rush']) {
       expect(within(ugc).queryByText(title)).not.toBeInTheDocument()
     }
@@ -100,8 +108,8 @@ describe('CreatorNewDirectionHome UGC rail', () => {
   })
 
   it('does not throw while the published rails are still loading', () => {
-    const publishedCardsPromise = flightThenable<[]>((resolve) => { void resolve })
-    expect(() => render(<CreatorNewDirectionHome publishedCardsPromise={publishedCardsPromise} />)).not.toThrow()
+    const publishedPagePromise = flightThenable<{ cards: []; hasMore: false }>((resolve) => { void resolve })
+    expect(() => render(<CreatorNewDirectionHome publishedPagePromise={publishedPagePromise} />)).not.toThrow()
     expect(screen.getByRole('heading', { name: 'What are we making today?' })).toBeInTheDocument()
     expect(screen.getByRole('region', { name: 'A good place to start' })).toBeInTheDocument()
     expect(screen.getByRole('region', { name: 'UGC' })).toBeInTheDocument()
@@ -110,14 +118,14 @@ describe('CreatorNewDirectionHome UGC rail', () => {
   })
 
   it('shows the hero and prompt while published clips are still on the way', () => {
-    const publishedCardsPromise = {
-      then(onFulfilled?: (cards: []) => unknown) {
-        onFulfilled?.([])
+    const publishedPagePromise = {
+      then(onFulfilled?: (page: { cards: []; hasMore: false }) => unknown) {
+        onFulfilled?.({ cards: [], hasMore: false })
         return undefined
       },
-    } as unknown as Promise<[]>
+    } as unknown as Promise<{ cards: []; hasMore: false }>
 
-    render(<CreatorNewDirectionHome publishedCardsPromise={publishedCardsPromise} />)
+    render(<CreatorNewDirectionHome publishedPagePromise={publishedPagePromise} />)
 
     expect(screen.getByRole('heading', { name: 'What are we making today?' })).toBeInTheDocument()
     expect(screen.getByPlaceholderText('Describe your idea, or add a reference…')).toBeInTheDocument()
@@ -164,14 +172,14 @@ describe('CreatorNewDirectionHome UGC rail', () => {
       }
     }
     vi.stubGlobal('Image', DeferredImage)
-    const publishedCardsPromise = {
-      then(onFulfilled?: (cards: typeof showcaseCards) => unknown) {
-        onFulfilled?.(showcaseCards)
+    const publishedPagePromise = {
+      then(onFulfilled?: (page: { cards: typeof showcaseCards; hasMore: boolean }) => unknown) {
+        onFulfilled?.({ cards: showcaseCards, hasMore: false })
         return undefined
       },
-    } as unknown as Promise<typeof showcaseCards>
+    } as unknown as Promise<{ cards: typeof showcaseCards; hasMore: boolean }>
 
-    render(<CreatorNewDirectionHome publishedCardsPromise={publishedCardsPromise} />)
+    render(<CreatorNewDirectionHome publishedPagePromise={publishedPagePromise} />)
 
     await act(async () => {
       pending.splice(0).forEach((load) => load())
@@ -280,16 +288,17 @@ describe('CreatorNewDirectionHome UGC rail', () => {
     expect(generateHomeMedia).not.toHaveBeenCalled()
   })
 
-  it('packs complete bento groups and fills a single-card remainder', () => {
-    const cards = Array.from({ length: 9 }, (_, index) => ({ ...showcaseClip, id: `showcase-${index}`, title: `Example ${index}` }))
-    render(<CreatorNewDirectionHome publishedCards={cards} />)
+  it('lays cards out in rows of four at their real shape (ENG-1316 Part B)', () => {
+    const wide = Array.from({ length: 5 }, (_, index) => ({ ...showcaseClip, id: `showcase-${index}`, title: `Example ${index}` }))
+    const tall = { ...showcaseClip, id: 'showcase-tall', title: 'Tall one', width: 1080, height: 1920 }
+    render(<CreatorNewDirectionHome publishedCards={[...wide.slice(0, 3), tall, ...wide.slice(3)]} />)
     const region = screen.getByRole('region', { name: 'More from A47' })
-    const grids = region.querySelectorAll('.grid')
-    expect(grids).toHaveLength(2)
-    expect(grids[0]).toHaveClass('lg:grid-cols-8')
-    expect(grids[0].children).toHaveLength(8)
-    expect(grids[1]).toHaveClass('grid-cols-1')
-    expect(grids[1].children).toHaveLength(1)
+    const rows = region.querySelectorAll<HTMLElement>('[data-home-row]')
+    expect(rows).toHaveLength(2)
+    expect(rows[0].style.getPropertyValue('--home-row')).toBe('1.7778fr 1.7778fr 1.7778fr 0.5625fr')
+    // A short row keeps its cards at full-row size: empty columns take the row's own shape.
+    expect(rows[1].style.getPropertyValue('--home-row')).toBe('1.7778fr 1.7778fr 1.7778fr 1.7778fr')
+    expect(within(region).getByRole('button', { name: 'Preview Tall one' }).closest('article')).toHaveStyle({ aspectRatio: String(9 / 16) })
   })
 
 })

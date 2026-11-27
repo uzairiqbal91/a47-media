@@ -11,6 +11,8 @@ import {
   showcaseVideoSize,
 } from '@/lib/dashboard/showcase-logo-exec'
 import { uploadVideoToStorage } from '@/lib/storage/upload-video'
+import { revalidateShowcaseHome } from '@/lib/dashboard/showcase-card-cache'
+import { storeShowcaseCardMedia } from '@/lib/dashboard/showcase-card-media'
 
 /**
  * Same hosts as `isAllowedVideoUrl`. Copied here so the logo route does not import the provider client.
@@ -270,12 +272,15 @@ export async function publishStoredShowcaseLogo(
     } catch {
       // frame fallback preserves existing poster path
     }
+    // ENG-1316 Part B: the light preview and still Home plays.
+    const card = await storeShowcaseCardMedia(service, row.id, burned, ffmpegPath)
     const { data, error } = await service
       .from('showcase_intake')
       .update({
         status: 'published',
         owned_video_url: stored.videoUrl,
         ...(posterUrl ? { owned_poster_path: posterUrl } : {}),
+        ...(card ? { settings: { ...settingsRecord(claimedSettings), card } } : {}),
         generation_error: null,
         generation_claimed_at: null,
       })
@@ -284,6 +289,7 @@ export async function publishStoredShowcaseLogo(
       .select('id')
       .maybeSingle()
     if (error || !data) return 'waiting'
+    revalidateShowcaseHome()
     return 'published'
   } catch (error) {
     console.error('[showcase-logo] burn failed', { id: row.id, error: clip(error) })
@@ -383,12 +389,14 @@ async function publishHeldShowcaseOnce(
   if (uploadPoster.error) throw new Error(`Failed to upload poster frame: ${uploadPoster.error.message}`)
   const ownedVideoUrl = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/ai_videos/${videoStoragePath}`
   const ownedPosterPath = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/ai_videos/${posterStoragePath}`
+  const card = await storeShowcaseCardMedia(service, data.id, burnedVideo, ffmpegPath)
   const nowIso = new Date().toISOString()
   const { error: updateError } = await service
     .from('showcase_intake')
     .update({
       status: 'published',
       title: title?.trim() || data.title,
+      ...(card ? { settings: { ...withoutLogoBurnFailures(settings), card } } : {}),
       owned_video_url: ownedVideoUrl,
       owned_poster_path: ownedPosterPath,
       logo_corner: logoPlan.logo_corner,
@@ -402,7 +410,7 @@ async function publishHeldShowcaseOnce(
     })
     .eq('id', data.id)
   if (updateError) throw new Error(`Failed to publish showcase post: ${updateError.message}`)
-  revalidatePath('/dashboard')
+  revalidateShowcaseHome()
   revalidatePath('/dashboard/showcase-review')
   revalidatePath('/dashboard/showcase-review/approved')
   return { success: true, id: data.id, ownedVideoUrl }

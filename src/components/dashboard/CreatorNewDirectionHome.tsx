@@ -1,6 +1,7 @@
 'use client'
 
-import { useRef, useState } from 'react'
+import { useRef, useState, type CSSProperties } from 'react'
+import { CardPlaybackLimit } from '@/components/creation/visible-card-video'
 import { useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/button'
 import { HeroPrompt, HomeHero, type HeroType } from '@/components/home/hero-prompt'
@@ -30,6 +31,7 @@ import {
   type VideoInspirationItem,
 } from '@/lib/dashboard/inspiration-catalog'
 import { groupByUseCase, type UseCaseGroup } from '@/lib/dashboard/showcase-use-cases'
+import type { PublishedShowcasePage } from '@/lib/dashboard/showcase-intake-store'
 
 const STUDIO_ROUTES = {
   image: '/dashboard/ai-images',
@@ -90,11 +92,29 @@ const FROGGY_PRINCE: VideoInspirationItem = {
   rank: 2,
 }
 
+/**
+ * ENG-1316 Part B: the light card copy of each hand-picked clip (480p, 4 s, silent, 97 to 274 KB;
+ * the originals are 0.4 to 2 MB). The preview dialog still plays the original.
+ */
+const HOME_CARD_CLIPS: Record<string, string> = {
+  '/power-studio/ugc/dry-hair-girl.mp4': '/home/cards/dry-hair-girl.mp4',
+  '/power-studio/showreel/product-hero-tommy.mp4': '/home/cards/product-hero-tommy.mp4',
+  '/video-studio/templates/fashion.mp4': '/home/cards/fashion.mp4',
+  '/video-studio/templates/cinematic.mp4': '/home/cards/cinematic.mp4',
+  '/home/ugc/froggy-prince.mp4': '/home/cards/froggy-prince.mp4',
+  '/landing/serumreview.mp4': '/home/cards/serumreview.mp4',
+}
+
+function withHomeCard(item: VideoInspirationItem): VideoInspirationItem {
+  const card = HOME_CARD_CLIPS[item.previewSrc]
+  return card && !item.cardVideoSrc ? { ...item, cardVideoSrc: card } : item
+}
+
 const UGC_CLIPS: readonly VideoInspirationItem[] = [
   ...VIDEO_STUDIO_TEMPLATES.filter((template) => template.id === 'video-studio-ugc-ad'),
   FROGGY_PRINCE,
   landingClip('serumreview', 3),
-]
+].map(withHomeCard)
 
 export function modelDisplayTitle(model?: string | null): string {
   if (!model) return 'Seedance 2.5'
@@ -115,56 +135,83 @@ export function modelDisplayTitle(model?: string | null): string {
 const STARTER_IDS = ['video-studio-ugc-ad', 'video-studio-product-hero', 'video-studio-fashion', 'video-studio-cinematic']
 const STARTER_CLIPS = STARTER_IDS.flatMap((id) => {
   const item = VIDEO_STUDIO_TEMPLATES.find((template) => template.id === id)
-  return item ? [item] : []
+  return item ? [withHomeCard(item)] : []
 })
 
-function HomeBento({ items, onSelectItem, onRecreateItem, paused }: {
+/** Card shapes Home uses. A card takes the nearest one, so odd sizes still line up. */
+const CARD_RATIOS = [9 / 16, 4 / 5, 1, 16 / 9] as const
+
+/** ENG-1316 Part B: the card's real shape (9:16, 4:5, 1:1 or 16:9), from the item's size. */
+export function homeCardRatio(item: Pick<InspirationItem, 'width' | 'height'>): number {
+  const own = item.width > 0 && item.height > 0 ? item.width / item.height : 16 / 9
+  return CARD_RATIOS.reduce((best, ratio) => (Math.abs(Math.log(ratio / own)) < Math.abs(Math.log(best / own)) ? ratio : best))
+}
+
+/** Rows of up to four cards on a wide screen, two on a phone. */
+export function homeCardRows<T>(items: readonly T[]): T[][] {
+  const rows: T[][] = []
+  for (let index = 0; index < items.length; index += 4) rows.push(items.slice(index, index + 4))
+  return rows
+}
+
+/**
+ * Column sizes for a row. A short row keeps empty columns at its own average shape, so a lone
+ * card stays the size it would be in a full row instead of filling the width.
+ */
+export function homeRowColumns(ratios: readonly number[], slots: number): string {
+  const average = ratios.reduce((sum, ratio) => sum + ratio, 0) / Math.max(ratios.length, 1)
+  const columns = [...ratios, ...Array.from({ length: Math.max(slots - ratios.length, 0) }, () => average)]
+  return columns.map((ratio) => `${ratio.toFixed(4)}fr`).join(' ')
+}
+
+/**
+ * Fixed-ratio rows: each column is as wide as its card's ratio, so every card in a row has the
+ * same height and keeps its real shape. A phone shows each pair as its own row (`sm:contents`).
+ */
+function HomeBento({ items, onSelectItem, onRecreateItem, paused, eagerFirstRow = false }: {
   items: readonly InspirationItem[]
   onSelectItem: (item: InspirationItem) => void
   onRecreateItem: (item: InspirationItem) => void
   paused: boolean
+  eagerFirstRow?: boolean
 }) {
-  const rows: InspirationItem[][] = []
-  for (let index = 0; index < items.length; index += 8) {
-    const group = items.slice(index, index + 8)
-    if (group.length === 8) rows.push([...group])
-    else {
-      rows.push([...group.slice(0, 4)])
-      if (group.length > 4) rows.push([...group.slice(4)])
-    }
-  }
   return (
     <div className="mt-4 flex flex-col gap-3">
-      {rows.map((row) => (
-        <div
-          key={row[0].id}
-          className={row.length === 8
-            ? 'grid grid-flow-row-dense grid-cols-2 gap-3 lg:grid-cols-8'
-            : `grid grid-flow-row-dense gap-3 ${row.length === 1 ? 'grid-cols-1' : row.length === 2 ? 'grid-cols-2' : row.length === 3 ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-2 lg:grid-cols-4'}`}
-        >
-          {row.map((item, index) => {
-            const narrow = row.length === 8 && index >= 6
-            return (
-              <UseCaseCard
-                key={item.id}
-                title={item.title}
-                line={item.prompt}
-                coverSrc={coverFor(item)}
-                videoSrc={item.type === 'video' ? item.previewSrc : undefined}
-                kind={item.type}
-                aspectRatio={narrow ? 3 / 4 : 16 / 9}
-                coverLoading="eager"
-                paused={paused}
-                onOpen={() => onSelectItem(item)}
-                onRecreate={() => onRecreateItem(item)}
-                className={row.length === 8
-                  ? index < 4 ? 'h-full lg:col-span-2' : index < 6 ? 'h-full lg:col-span-3' : 'h-full lg:col-span-1 lg:!aspect-auto'
-                  : undefined}
-              />
-            )
-          })}
-        </div>
-      ))}
+      {homeCardRows(items).map((row, rowIndex) => {
+        const ratios = row.map(homeCardRatio)
+        const pairs = [row.slice(0, 2), row.slice(2)].filter((pair) => pair.length > 0)
+        return (
+          <div
+            key={row[0].id}
+            data-home-row
+            className="grid grid-cols-1 gap-3 sm:[grid-template-columns:var(--home-row)]"
+            style={{ '--home-row': homeRowColumns(ratios, 4) } as CSSProperties}
+          >
+            {pairs.map((pair, pairIndex) => (
+              <div key={pair[0].id} className="grid gap-3 sm:contents" style={{ gridTemplateColumns: homeRowColumns(ratios.slice(pairIndex * 2, pairIndex * 2 + pair.length), 2) }}>
+                {pair.map((item, index) => {
+                  const ratio = ratios[pairIndex * 2 + index]
+                  return (
+                    <UseCaseCard
+                      key={item.id}
+                      title={item.title}
+                      line={item.prompt}
+                      coverSrc={item.type === 'video' ? item.cardPosterSrc ?? coverFor(item) : coverFor(item)}
+                      videoSrc={item.type === 'video' ? item.cardVideoSrc ?? item.previewSrc : undefined}
+                      kind={item.type}
+                      aspectRatio={ratio}
+                      coverLoading={eagerFirstRow && rowIndex === 0 ? 'eager' : 'lazy'}
+                      paused={paused}
+                      onOpen={() => onSelectItem(item)}
+                      onRecreate={() => onRecreateItem(item)}
+                    />
+                  )
+                })}
+              </div>
+            ))}
+          </div>
+        )
+      })}
     </div>
   )
 }
@@ -186,30 +233,87 @@ export function homeUseCaseGroups(publishedCards: readonly InspirationItem[]): H
   return groupByUseCase(publishedCards, { ugc: UGC_CLIPS })
 }
 
-function HomeSections({ groups, onSelectItem, onRecreateItem, paused }: {
+function HomeSections({ groups, onSelectItem, onRecreateItem, paused, eagerFirstRow = false }: {
   groups: readonly HomeGroup[]
   onSelectItem: (item: InspirationItem) => void
   onRecreateItem: (item: InspirationItem) => void
   paused: boolean
+  /** Only the top of Home loads its stills straight away (ENG-1316 Part B). */
+  eagerFirstRow?: boolean
 }) {
-  return groups.map((group) => (
+  return groups.map((group, groupIndex) => (
     <section key={group.key} aria-labelledby={`home-${group.key}-heading`} className="rounded-card border border-stage-border bg-stage-card p-3 sm:p-5">
       <SectionHeader id={`home-${group.key}-heading`} title={group.title} />
       <p className="type-body-sm mt-1 text-stage-muted">{group.detail}</p>
-      <HomeBento items={group.items} onSelectItem={onSelectItem} onRecreateItem={onRecreateItem} paused={paused} />
+      <HomeBento items={group.items} onSelectItem={onSelectItem} onRecreateItem={onRecreateItem} paused={paused} eagerFirstRow={eagerFirstRow && groupIndex === 0} />
     </section>
   ))
 }
 
+type SectionProps = {
+  onSelectItem: (item: InspirationItem) => void
+  onRecreateItem: (item: InspirationItem) => void
+  paused: boolean
+}
+
+/**
+ * ENG-1316 Part B: the published sections from the first page of 16 cards. "Show more videos"
+ * fetches the next 16 and regroups, so a card always sits in its own section.
+ */
+function PublishedSections({ first, ...sectionProps }: { first: PublishedShowcasePage } & SectionProps) {
+  const [cards, setCards] = useState<InspirationItem[]>(first.cards)
+  const [hasMore, setHasMore] = useState(first.hasMore)
+  const [page, setPage] = useState(1)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+
+  const showMore = async () => {
+    setLoading(true)
+    setError('')
+    try {
+      const response = await fetch(`/api/showcase/cards?page=${page}`)
+      const next = await response.json().catch(() => null) as (PublishedShowcasePage & { error?: string }) | null
+      if (!response.ok || !next || !Array.isArray(next.cards)) throw new Error(next?.error ?? 'Could not load more videos. Try again.')
+      setCards((current) => {
+        const seen = new Set(current.map((card) => card.id))
+        return [...current, ...next.cards.filter((card) => !seen.has(card.id))]
+      })
+      setHasMore(next.hasMore)
+      setPage((current) => current + 1)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not load more videos. Try again.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  return (
+    <>
+      <HomeSections groups={homeUseCaseGroups(cards)} {...sectionProps} />
+      {(hasMore || error) && (
+        <div className="flex flex-col items-center gap-2">
+          {hasMore && (
+            <Button type="button" kind="outline" onClick={() => void showMore()} disabled={loading} aria-busy={loading || undefined}>
+              {loading ? 'Loading videos…' : 'Show more videos'}
+            </Button>
+          )}
+          {error && <p role="alert" className="type-body-sm text-destructive">{error}</p>}
+        </div>
+      )}
+    </>
+  )
+}
+
 export function CreatorNewDirectionHome({
   publishedCards = [],
-  publishedCardsPromise,
+  publishedPagePromise,
   soundSceneEnabled = false,
 }: {
   soundSceneEnabled?: boolean
   soundSceneTimingEnabled?: boolean
   publishedCards?: InspirationItem[]
-  publishedCardsPromise?: Promise<InspirationItem[]>
+  /** First page of published cards, streamed in after the top of Home (ENG-1316 Part B). */
+  publishedPagePromise?: Promise<PublishedShowcasePage>
 }) {
   const router = useRouter()
   const [selectedItem, setSelectedItem] = useState<InspirationItem | null>(null)
@@ -288,7 +392,7 @@ export function CreatorNewDirectionHome({
     router.push(STUDIO_ROUTES[variation.mode])
   }
 
-  const sectionProps = {
+  const sectionProps: SectionProps = {
     onSelectItem: setSelectedItem,
     onRecreateItem: (item: InspirationItem) => createVariation(variationFor(item)),
     paused: selectedItem !== null,
@@ -352,24 +456,32 @@ export function CreatorNewDirectionHome({
         </div>
       )}
 
-      <div className="mx-auto flex w-full max-w-[1200px] flex-col gap-10 px-4 py-8 sm:px-6">
-        <HomeSections groups={[START_GROUP]} {...sectionProps} />
-        {publishedCardsPromise ? (
-          <StreamedGallery
-            promise={publishedCardsPromise}
-            fallback={(
-              <>
-                <HomeSections groups={homeUseCaseGroups([])} {...sectionProps} />
-                <GallerySkeleton label="Loading more videos" />
-              </>
-            )}
-          >
-            {(cards) => <HomeSections groups={homeUseCaseGroups(Array.isArray(cards) ? cards : [])} {...sectionProps} />}
-          </StreamedGallery>
-        ) : (
-          <HomeSections groups={homeUseCaseGroups(publishedCards)} {...sectionProps} />
-        )}
-      </div>
+      {/* ENG-1316 Part B: at most four cards load and play at once; Data Saver shows stills. */}
+      <CardPlaybackLimit max={4}>
+        <div className="mx-auto flex w-full max-w-[1200px] flex-col gap-10 px-4 py-8 sm:px-6">
+          <HomeSections groups={[START_GROUP]} {...sectionProps} eagerFirstRow />
+          {publishedPagePromise ? (
+            <StreamedGallery
+              promise={publishedPagePromise}
+              fallback={(
+                <>
+                  <HomeSections groups={homeUseCaseGroups([])} {...sectionProps} />
+                  <GallerySkeleton label="Loading more videos" />
+                </>
+              )}
+            >
+              {(first) => (
+                <PublishedSections
+                  first={first && Array.isArray(first.cards) ? first : { cards: [], hasMore: false }}
+                  {...sectionProps}
+                />
+              )}
+            </StreamedGallery>
+          ) : (
+            <HomeSections groups={homeUseCaseGroups(publishedCards)} {...sectionProps} />
+          )}
+        </div>
+      </CardPlaybackLimit>
 
       <HomeRecipeDialog
         item={selectedItem}
