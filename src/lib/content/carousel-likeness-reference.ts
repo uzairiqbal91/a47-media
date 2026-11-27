@@ -82,6 +82,43 @@ export function pickLikenessReference(params: {
   return options[0]?.candidate ?? null
 }
 
+/**
+ * ENG-2446 — for each of `positions`, the reference photo picked from a pool already searched and read (the photo
+ * desk's, or this module's own round), stored under the run. One photo is the reference of one slide.
+ */
+export async function referencesFromPool(params: {
+  positions: number[]
+  pool: { match: Pick<CarouselImageMatchResult, 'scores' | 'gateResults' | 'analyses'>; candidates: CarouselImageCandidate[]; measured: ReadonlyMap<string, MeasuredCandidate> }
+  requirements: CarouselSubjectRequirement[]
+  window: { width: number; height: number }
+  isOperatorCandidate: (candidate: CarouselImageCandidate) => boolean
+  minScore: number
+  credit: (candidate: CarouselImageCandidate) => string
+  store: (bytes: Buffer, position: number) => Promise<{ url: string; path: string } | null>
+}): Promise<Map<number, LikenessPhoto>> {
+  const photos = new Map<number, LikenessPhoto>()
+  const used = new Set<string>()
+  for (const position of params.positions) {
+    const pick = pickLikenessReference({
+      position,
+      match: params.pool.match,
+      candidates: params.pool.candidates.filter((candidate) => !used.has(candidate.id)),
+      measured: params.pool.measured,
+      requirement: params.requirements.find((requirement) => requirement.position === position),
+      window: params.window,
+      minScore: params.minScore,
+      isOperatorCandidate: params.isOperatorCandidate,
+    })
+    const bytes = pick ? params.pool.measured.get(pick.id)?.bytes : undefined
+    if (!pick || !bytes) continue
+    const stored = await params.store(bytes, position).catch(() => null)
+    if (!stored) continue
+    used.add(pick.id)
+    photos.set(position, { ...stored, sourceUrl: pick.sourceUrl, credit: params.credit(pick), candidateId: pick.id })
+  }
+  return photos
+}
+
 export interface LikenessReferenceRecord {
   status: 'searched' | 'failed'
   slides: number[]
@@ -130,24 +167,8 @@ export async function findLikenessReferences(params: {
       briefs: new Map([...params.briefs].filter(([position]) => wanted.has(position))),
       ...(params.attribution ? { attribution: params.attribution } : {}),
     })
-    const used = new Set<string>()
-    for (const position of params.positions) {
-      const pick = pickLikenessReference({
-        position,
-        match: result.imageMatch,
-        candidates: result.candidates.filter((candidate) => !used.has(candidate.id)),
-        measured: result.measured,
-        requirement: params.requirements.find((requirement) => requirement.position === position),
-        window: params.window,
-        minScore: params.minScore,
-        isOperatorCandidate: params.isOperatorCandidate,
-      })
-      const bytes = pick ? result.measured.get(pick.id)?.bytes : undefined
-      if (!pick || !bytes) continue
-      const stored = await params.store(bytes, position).catch(() => null)
-      if (!stored) continue
-      used.add(pick.id)
-      photos.set(position, { ...stored, sourceUrl: pick.sourceUrl, credit: params.credit(pick), candidateId: pick.id })
+    for (const [position, photo] of await referencesFromPool({ ...params, pool: { match: result.imageMatch, candidates: result.candidates, measured: result.measured } })) {
+      photos.set(position, photo)
     }
     return {
       photos,
