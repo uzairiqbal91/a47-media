@@ -417,7 +417,9 @@ function layoutSlot(
       lines = wrapTextToWidth(text, fitWidthPx, sizePx, overlayWt)
     }
   }
-  let truncated = lines.some((line) => line.endsWith('…'))
+  // ENG-2430 review — copy that ends on its own "…" ("Something big is brewing…") drawn whole is no cut: a cover headline
+  // read as overflow was cut to "Something big is".
+  let truncated = lines.some((line) => line.endsWith('…')) && lines.join(' ') !== text.trim().replace(/\s+/g, ' ')
   if (lines.length > maxLines) {
     lines = withoutBareEllipsis(wrapAndClampLines(text, fitWidthPx, sizePx, overlayWt, maxLines))
     truncated = true

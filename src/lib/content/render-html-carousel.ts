@@ -5476,8 +5476,15 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
     metrics?.body?.truncated && !quoteBody && !operatorFields.includes('body') ? { body: 'shortened' } : {}
   // ENG-2430 (Andre, 27 Nov: shrink, then hold) — read from what was drawn, on every path (a joined body, nothing that
   // fitted, a render out of time): a cover whose headline is cut, or clipped by the compose, waits for a person.
-  const coverHeadlineCut = (headlineFit: CarouselCopyFitFallbackResult['fallback']['headline'], metrics: { headline?: { truncated?: boolean } | null } | undefined) =>
-    slide.position === 1 && (headlineFit === 'shortened' || headlineFit === 'highlight_phrase' || Boolean(metrics?.headline?.truncated))
+  // Review: only the writer's OWN headline counts — a body joined onto it and cut leaves it whole ("A sunflower brings a
+  // little Sunday brightness" kept, "November 19" cut), and a headline that ends on its own "…" is not a cut.
+  const plainWords = (text: string | undefined) => (text ?? '').toLocaleLowerCase().replace(/[.!?…]+$/u, '').replace(/\s+/g, ' ').trim()
+  const ownHeadline = params.slide.headline ?? ''
+  const coverHeadlineCut = (headlineFit: CarouselCopyFitFallbackResult['fallback']['headline'], drawnHeadline: string | undefined, metrics: { headline?: { truncated?: boolean } | null } | undefined) =>
+    slide.position === 1 && (
+      ((headlineFit === 'shortened' || headlineFit === 'highlight_phrase') && !plainWords(drawnHeadline).includes(plainWords(ownHeadline)))
+      || (Boolean(metrics?.headline?.truncated) && !ownHeadline.trim().endsWith('…'))
+    )
   if (!fit) {
     const composedAsIs = withHeadlineScale(await composeSatoriCarouselSlide(composeParams), headlineClear)
     return {
@@ -5486,10 +5493,10 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
       ...(headlineClear ? { headlineClear } : {}),
       composedCopy: { headline: composeParams.slide.headline, body: composeParams.slide.body, highlightPhrase: composeParams.slide.highlightPhrase },
       ...(clippedBody(composedAsIs.metrics).body ? { copyFitFallback: clippedBody(composedAsIs.metrics) } : {}),
-      ...(quoteLost({ headline: composeParams.slide.headline, body: composeParams.slide.body }) || coverHeadlineCut(undefined, composedAsIs.metrics)
+      ...(quoteLost({ headline: composeParams.slide.headline, body: composeParams.slide.body }) || coverHeadlineCut(undefined, composeParams.slide.headline, composedAsIs.metrics)
         ? { copyShortening: [
           ...(quoteLost({ headline: composeParams.slide.headline, body: composeParams.slide.body }) ? ['copy_did_not_fit' as const] : []),
-          ...(coverHeadlineCut(undefined, composedAsIs.metrics) ? ['cover_headline_cut' as const] : []),
+          ...(coverHeadlineCut(undefined, composeParams.slide.headline, composedAsIs.metrics) ? ['cover_headline_cut' as const] : []),
         ] }
         : {}),
     }
@@ -5503,7 +5510,7 @@ async function composeFallbackSlide(params: FallbackComposeParams): Promise<Html
   const shortening: CarouselCopyShortening[] = [
     ...(fit.operatorKeptOverBox ? ['operator_words_kept_over_box' as const] : []),
     ...(fit.verbatimKeptOverBox || quoteLost(fit.copy) ? ['copy_did_not_fit' as const] : []),
-    ...(coverHeadlineCut(fit.fallback.headline, composed.metrics) ? ['cover_headline_cut' as const] : []),
+    ...(coverHeadlineCut(fit.fallback.headline, fit.copy.headline, composed.metrics) ? ['cover_headline_cut' as const] : []),
   ]
   return {
     ...composed,

@@ -76,6 +76,17 @@ describe('a fallback cover keeps a real headline (ENG-2430)', () => {
     expect(result.copyShortening).toContain('cover_headline_cut')
   })
 
+  it('review — a headline that ends on its own "…" and is drawn whole is not held', async () => {
+    const photo = await sharp({ create: { width: 800, height: 800, channels: 3, background: '#e07020' } }).png().toBuffer()
+    const slide = {
+      position: 1, kind: 'cover', headline: 'Something big is brewing…', body: BODY,
+      resolvedImageUrl: `data:image/png;base64,${photo.toString('base64')}`, asset: { assetType: 'real_photo', reasonCode: 'brand_product_photo' },
+    } as unknown as CarouselRenderSlide
+    const result = await composeHtmlFallbackSlide({ context: contextFor(WIDE), slide, keepBody: true } as never)
+    expect(result.composedCopy?.headline).toBe('Something big is brewing…')
+    expect(result.copyShortening ?? []).not.toContain('cover_headline_cut')
+  })
+
   it('an inner slide is unchanged: its words are cut at the kept size, and nothing holds it for that', async () => {
     const { result } = await compose({ ...WIDE, headlineBox: { x: 0.08, y: 0.05, width: 0.2, height: 0.04 } }, { position: 2 })
     expect(result.copyShortening ?? []).not.toContain('cover_headline_cut')
