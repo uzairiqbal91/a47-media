@@ -15,7 +15,7 @@ import { MAX_CHANGED_SLIDES, positionAfterRemoval } from '@/lib/content/carousel
 import { SLIDE_FIX_RESULT_KEY, slideFixMessageForPerson as forPerson, type SlideFixResult } from '@/lib/content/slide-fix-state'
 import { updateCarouselRenderVariantMetadataIf } from '@/lib/content/carousel-render-variants'
 import { DECK_STILL_NAME, deckStillChoices, slidesShowingStill } from '@/lib/content/source-video-stills'
-import { slideRunnerUp } from '@/lib/content/carousel-slide-photo-request'
+import { slideRunnerUp, slidesShowingPhoto } from '@/lib/content/carousel-slide-photo-request'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
@@ -142,6 +142,12 @@ export async function POST(request: NextRequest, { params }: Params) {
   for (const fix of swapAsks) {
     const runnerUp = slideRunnerUp(selected?.render_metadata, fix.slide, fix.swapTo!)
     if (!runnerUp) return reply({ error: `Slide ${fix.slide}: that photo is no longer offered for this slide. Close the panel, open it again and choose another.`, code: 'refused' }, { status: 422 })
+    // Review of #2887 — a photo goes on one slide only: never one another slide shows, nor one swap twice in a round.
+    const elsewhere = slidesShowingPhoto(selected?.render_metadata, runnerUp).filter((position) => !fixedSlides.has(position))
+    if (elsewhere.length > 0) return reply({ error: `That photo is already on slide ${elsewhere[0]}. A photo goes on one slide only: choose another.`, code: 'refused' }, { status: 422 })
+    if ([...swaps.values()].some((other) => other.imageUrl === runnerUp.imageUrl || other.sourceUrl === runnerUp.sourceUrl)) {
+      return reply({ error: 'The same photo was chosen for two slides. A photo goes on one slide only: choose a different one.', code: 'refused' }, { status: 422 })
+    }
     swaps.set(fix.slide, runnerUp)
   }
   // A field left empty is not sent (as chat's `new_copy`): an empty headline painted the old one into

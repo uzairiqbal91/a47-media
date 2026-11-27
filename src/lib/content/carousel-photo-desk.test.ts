@@ -1689,5 +1689,11 @@ describe('ENG-2447 — the photos a slide offers as one-tap swaps', () => {
       excluded: (id) => id === 'operator',
     })
     expect(picks).toEqual(['b', 'c', 'd'])
+    // Review of #2887 — a copy of a photo another slide shows is never offered either.
+    const second = pickRunnerUps({
+      position: 2, placedId: 'placed', verdicts: [verdict('placed'), verdict('copyOfB'), verdict('c')],
+      scoreOf: (id) => scores[id], groupOf: (id) => (id === 'copyOfB' ? 'b' : id), taken: new Set(['b']), excluded: () => false,
+    })
+    expect(second).toEqual(['c'])
   })
 })

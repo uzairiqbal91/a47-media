@@ -435,6 +435,10 @@ const TEXT_ONLY_CODES = new Set(['no_real_photo_text_only', 'painted_photoreal_t
 /** ENG-2447 — the tag a slide's picture carries in review, from its outcome and its record. PURE. */
 function pictureTag(slide: SlideRecord, outcome: SlidePhotoOutcome): SlidePictureTag | undefined {
   if (outcome === 'no_picture_by_design') return undefined
+  // Review of #2887 — the brand's product painted from its own photo is painted from a photo; an AI picture stays "AI"
+  // though it was edited since.
+  if (slide.reasonCode === BRAND_PRODUCT_REASON && outcome !== 'photo') return 'painted_from_photo'
+  if (outcome === 'ai_photo_style') return 'ai'
   if (slide.edited) return 'edited'
   if (outcome === 'photo') return slide.codes.some((code) => CLEANED_CODES.has(code)) ? 'cleaned' : 'real'
   if (outcome === 'photo_redrawn') return 'painted_from_photo'
@@ -448,7 +452,8 @@ function runnerUpsOf(desk: Record<string, unknown>): SlideRunnerUp[] {
   if (desk.outcome !== 'placed' || !Array.isArray(desk.runner_ups)) return []
   return desk.runner_ups.flatMap((entry) => {
     const runnerUp = record(entry)
-    const imageUrl = httpUrl(runnerUp.image_url)
+    // Review of #2887 — https only, as the swap route takes it (and an http preview is blocked on the page).
+    const imageUrl = httpUrl(runnerUp.image_url)?.startsWith('https://') ? httpUrl(runnerUp.image_url) : undefined
     const url = httpUrl(runnerUp.source_url)
     const candidateId = text(runnerUp.candidate_id)
     if (!imageUrl || !candidateId) return []

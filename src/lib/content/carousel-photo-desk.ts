@@ -750,7 +750,8 @@ export function pickRunnerUps(params: {
   excluded: (candidateId: string) => boolean
   max?: number
 }): string[] {
-  const groups = new Set([params.groupOf(params.placedId)])
+  // Review of #2887 — never a copy (or the same scene) of the placed photo or of any photo on another slide.
+  const groups = new Set([params.groupOf(params.placedId), ...[...params.taken].map((id) => params.groupOf(id))])
   const picks: string[] = []
   const options = params.verdicts
     .filter((verdict) => verdict.slidePosition === params.position && verdict.pass && verdict.candidateId !== params.placedId)

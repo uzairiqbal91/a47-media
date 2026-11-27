@@ -218,3 +218,24 @@ export function slideRunnerUp(renderMetadata: unknown, position: number, candida
   if (!found || typeof found.image_url !== 'string' || typeof found.source_url !== 'string' || !/^https:\/\//.test(found.image_url)) return null
   return { kind: 'keep_photo', imageUrl: found.image_url, sourceUrl: found.source_url, ...(typeof found.credit === 'string' && found.credit ? { credit: found.credit } : {}) }
 }
+
+/**
+ * ENG-2447 review — the slides of a render whose placed photo (main or a further panel) is this photo: the same image
+ * address or the same page. PURE.
+ */
+export function slidesShowingPhoto(renderMetadata: unknown, photo: { imageUrl: string; sourceUrl: string }): number[] {
+  const slides = (renderMetadata as { slides?: unknown } | null | undefined)?.slides
+  if (!Array.isArray(slides)) return []
+  return slides.flatMap((entry) => {
+    const slide = (entry ?? {}) as { position?: unknown; content_asset?: { asset_type?: unknown; source_url?: unknown }; photo_desk?: { image_url?: unknown; source_url?: unknown; extra_photos?: unknown } }
+    if (typeof slide.position !== 'number') return []
+    const desk = slide.photo_desk ?? {}
+    const shown = [
+      ...(slide.content_asset?.asset_type === 'real_photo' ? [slide.content_asset.source_url] : []),
+      desk.image_url,
+      desk.source_url,
+      ...(Array.isArray(desk.extra_photos) ? desk.extra_photos.flatMap((extra) => [(extra as { image_url?: unknown }).image_url, (extra as { source_url?: unknown }).source_url]) : []),
+    ].filter((value): value is string => typeof value === 'string' && value.length > 0)
+    return shown.includes(photo.imageUrl) || shown.includes(photo.sourceUrl) ? [slide.position] : []
+  })
+}

@@ -3970,9 +3970,12 @@ export async function loadHtmlCarouselContext(
           const score = scoreByPair.get(`${position}:${candidateId}`)
           return score ? { total: score.totalScore, codes: score.reasonCodes } : undefined
         },
-        groupOf: (candidateId) => photoGroups.get(candidateId) ?? candidateId,
+        groupOf: (candidateId) => photoAndSceneGroups.get(candidateId) ?? candidateId,
         taken: new Set([...onSlides, ...takenPhotos]),
-        excluded: (candidateId) => isOperatorPhotoCandidate({ id: candidateId }),
+        // Review of #2887 — never a still of the deck's video (its signed address expires within the hour) nor a copy the
+        // fix round mended (swapped in as is, it would lose its "cleaned" note).
+        excluded: (candidateId) => isOperatorPhotoCandidate({ id: candidateId }) || candidateId.startsWith(SOURCE_VIDEO_STILL_ID_PREFIX)
+          || Boolean(realImageCandidates.find((entry) => entry.id === candidateId)?.photoFix),
       }).flatMap((candidateId) => {
         const candidate = realImageCandidates.find((entry) => entry.id === candidateId)
         const score = scoreByPair.get(`${position}:${candidateId}`)

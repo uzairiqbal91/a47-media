@@ -41,9 +41,13 @@ type Draft = {
   upload?: Upload
   /** ENG-2040 — remove the slide. */
   remove?: boolean
+  /** ENG-2447 — another photo the render found for this slide ("Use this photo" under "Why each photo"). */
+  swapTo?: string
 }
 type Drafts = Record<number, Draft>
-type Fix = { slide: number; headline?: string; body?: string; newPicture?: boolean; still?: string; pictureNote?: string; upload?: string; remove?: true }
+type Fix = { slide: number; headline?: string; body?: string; newPicture?: boolean; still?: string; pictureNote?: string; upload?: string; remove?: true; swapTo?: string }
+/** ENG-2447 — a one-tap swap asked for under "Why each photo": sent through this panel, so its round is followed here. */
+export type SlideSwapAsk = { position: number; candidateId: string; at: number }
 export const PICTURE_NOTE_MAX = 300
 /** ENG-1936 step 6 — a still the deck's video already gave (GET …/video-stills). */
 export type DeckStill = { name: string; at: number; imageUrl: string; /** Slides of the selected version that already show it. */ usedOn?: number[] }
@@ -74,10 +78,12 @@ export function slideFixes(slides: readonly FixableSlide[], drafts: Drafts): Fix
     const headline = draft.headline !== undefined && draft.headline.trim() !== slide.headline.trim() ? draft.headline : undefined
     const body = draft.body !== undefined && draft.body.trim() !== slide.body.trim() ? draft.body : undefined
     const note = draft.pictureNote?.trim().slice(0, PICTURE_NOTE_MAX)
-    if (headline === undefined && body === undefined && !draft.newPicture && !draft.still && !draft.upload && !note) return []
+    if (headline === undefined && body === undefined && !draft.newPicture && !draft.still && !draft.upload && !note && !draft.swapTo) return []
     // A chosen still or an uploaded photo is the slide's new picture: it never also asks for a painted one.
     const picture = draft.still
       ? { still: draft.still }
+      : draft.swapTo
+        ? { swapTo: draft.swapTo }
       : draft.upload
         ? { upload: draft.upload.path }
         : draft.newPicture || note ? { newPicture: true, ...(note ? { pictureNote: note } : {}) } : {}
@@ -93,6 +99,7 @@ export function CarouselFixSlides({
   selectedVariantId,
   onRefresh,
   defaultOpen = false,
+  swapAsk,
 }: {
   contentId: string
   /** ENG-2038 — the workspace a reviewer's own photo is uploaded to. Absent: no upload. */
@@ -106,6 +113,8 @@ export function CarouselFixSlides({
   onRefresh: () => Promise<void>
   /** Opened from the Today card's "Fix slides" link. */
   defaultOpen?: boolean
+  /** ENG-2447 — a swap tapped under "Why each photo": sent at once, as a round of this panel. */
+  swapAsk?: SlideSwapAsk | null
 }) {
   const [open, setOpen] = useState(defaultOpen)
   const [drafts, setDrafts] = useState<Drafts>({})
@@ -187,20 +196,22 @@ export function CarouselFixSlides({
 
   const setDraft = (position: number, patch: Draft) => setDrafts((now) => ({ ...now, [position]: { ...now[position], ...patch } }))
 
-  const send = async () => {
+  const send = () => submit(fixes, drafts)
+  /** Sends `toSend`; `base` is the drafts it was made from (the round's own, for what it brings back). */
+  const submit = async (toSend: Fix[], base: Drafts) => {
     setBusy(true)
     setError(null)
     try {
       const res = await fetch(`/api/content-feed/${contentId}/fix-slides`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fixes }),
+        body: JSON.stringify({ fixes: toSend }),
       })
       const data = (await res.json().catch(() => ({}))) as { error?: string; round?: string; painting?: boolean; removed?: number[]; fromVariant?: string }
       // ENG-2040 — removed slides are gone at once (even when the other fixes were refused): the
       // drafts follow the shorter deck.
       const removed = Array.isArray(data.removed) ? data.removed : []
-      const next = draftsAfterRemoval(drafts, removed)
+      const next = draftsAfterRemoval(base, removed)
       if (removed.length > 0) {
         setDrafts(next)
         // Review — the panel stays busy until the shorter deck is shown, so no edit lands on the wrong slide.
@@ -221,6 +232,19 @@ export function CarouselFixSlides({
       setBusy(false)
     }
   }
+
+  // ENG-2447 — a swap tapped under "Why each photo": opened here and sent at once (one tap), on its own.
+  const handledSwap = useRef<number | null>(null)
+  useEffect(() => {
+    if (!swapAsk || handledSwap.current === swapAsk.at || busy || painting) return
+    handledSwap.current = swapAsk.at
+    setOpen(true)
+    const draft: Draft = { ...drafts[swapAsk.position], swapTo: swapAsk.candidateId, still: undefined, upload: undefined, newPicture: false, pictureNote: undefined }
+    const next = { ...drafts, [swapAsk.position]: draft }
+    setDrafts(next)
+    void submit([{ slide: swapAsk.position, swapTo: swapAsk.candidateId }], { [swapAsk.position]: draft })
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- one send per tap (`at`), with the drafts as they are then
+  }, [swapAsk?.at])
 
   const waiting = slideFixes(slides, drafts).filter((fix) => !inFlight(fix.slide)).length
 

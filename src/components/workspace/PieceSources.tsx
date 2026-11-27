@@ -78,7 +78,7 @@ export function PieceSources({
     setSwapping(null)
     setSwapNote(error
       ? { position, text: error, error: true }
-      : { position, text: 'Swapping: the slide is being painted again with that photo. It shows here in a few minutes.' })
+      : { position, text: 'Swapping: the slide is being painted again with that photo. Follow it under "Fix slides"; it shows here in a few minutes.' })
   }
   return (
     <div className="space-y-4" data-testid="piece-sources">

@@ -10,6 +10,7 @@ import {
   slidePhotoRequestsFor,
   slidePhotoResults,
   slideRunnerUp,
+  slidesShowingPhoto,
 } from './carousel-slide-photo-request'
 
 describe('ENG-921 — a slide\'s photo request on a repaint\'s copy', () => {
@@ -109,5 +110,19 @@ describe('ENG-2447 — a swap reads the runner-up from the selected render only'
     expect(slideRunnerUp(metadata, 2, 'c2')).toBeNull()
     expect(slideRunnerUp({ slides: [{ position: 2, photo_desk: { runner_ups: [{ candidate_id: 'c1', image_url: 'http://plain.example/x.jpg', source_url: 'https://x' }] } }] }, 2, 'c1')).toBeNull()
     expect(slideRunnerUp(null, 2, 'c1')).toBeNull()
+  })
+})
+
+describe('ENG-2447 review — the slides already showing a photo', () => {
+  it('its main photo, its page, or a further panel', () => {
+    const metadata = { slides: [
+      { position: 1, content_asset: { asset_type: 'real_photo', source_url: 'https://a.example/p' }, photo_desk: { image_url: 'https://img.example/a.jpg', source_url: 'https://a.example/p' } },
+      { position: 3, content_asset: { asset_type: 'real_photo', source_url: 'https://c.example/p' }, photo_desk: { extra_photos: [{ image_url: 'https://img.example/x.jpg', source_url: 'https://x.example/p' }] } },
+      { position: 4, content_asset: { asset_type: 'ai_fallback' }, photo_desk: { outcome: 'no_photo_passed' } },
+    ] }
+    expect(slidesShowingPhoto(metadata, { imageUrl: 'https://img.example/a.jpg', sourceUrl: 'https://other.example/p' })).toEqual([1])
+    expect(slidesShowingPhoto(metadata, { imageUrl: 'https://img.example/z.jpg', sourceUrl: 'https://a.example/p' })).toEqual([1])
+    expect(slidesShowingPhoto(metadata, { imageUrl: 'https://img.example/x.jpg', sourceUrl: 'https://none.example' })).toEqual([3])
+    expect(slidesShowingPhoto(metadata, { imageUrl: 'https://img.example/new.jpg', sourceUrl: 'https://new.example/p' })).toEqual([])
   })
 })

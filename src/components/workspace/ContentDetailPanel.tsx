@@ -106,7 +106,7 @@ import { currentSignedLinks, keepSignedLinks } from '@/lib/storage/keep-signed-l
 import { useSignedLinkRefresh } from '@/hooks/use-signed-link-refresh'
 import { PieceStyleBlock, styleSwitchVersions } from './PieceStyleBlock'
 import { renderInFlight } from '@/lib/content/render-in-flight'
-import { CarouselFixSlides } from './CarouselFixSlides'
+import { CarouselFixSlides, type SlideSwapAsk } from './CarouselFixSlides'
 
 // The Tiptap/ProseMirror editor stack (~167KB gzip) is only reachable behind the Edit toggle, so
 // code-split it out of the workspace bundle — it loads on first edit, not on every panel open.
@@ -1889,6 +1889,11 @@ function CarouselDetail({
   useEffect(() => {
     if (window.location.hash === '#fix-slides') setOpenFixSlides(true)
   }, [])
+  // ENG-2447 — the last swap tapped under "Why each photo" (sent by Fix slides), and each slide's photo reasons, read
+  // again with the piece after a round.
+  const [swapAsk, setSwapAsk] = useState<SlideSwapAsk | null>(null)
+  const [photoReasons, setPhotoReasons] = useState(slidePhotos)
+  useEffect(() => { setPhotoReasons(slidePhotos) }, [slidePhotos])
   const refreshForSlideFix = useCallback(async () => {
     const response = await fetch(`/api/content-feed/${contentId}/detail`, { cache: 'no-store' })
     if (!response.ok) return
@@ -1898,6 +1903,8 @@ function CarouselDetail({
     const selected = refreshed.renderVariants.find((variant) => variant.isSelected)
     if (selected) setItems((prev) => prev.map((it, index) => ({ ...it, image: selected.imageUrls[index] || it.image })))
     setCopySlides((refreshed.carouselCopy?.slides as DetailSlide[] | undefined) ?? [])
+    // ENG-2447 — and each slide's photo, tag and swaps, so a swapped slide shows its new photo.
+    if (Array.isArray(refreshed.slidePhotos)) setPhotoReasons(refreshed.slidePhotos)
   }, [contentId])
 
   const refreshVariantsAfterTargetedEdit = useCallback(async () => {
@@ -2037,19 +2044,13 @@ function CarouselDetail({
           <PieceBrandClaims claims={brandClaims} />
           <PieceSources
             sources={sources}
-            slidePhotos={slidePhotos}
-            // ENG-2447 — a swap is a Fix slides round with the chosen runner-up: offered only where Fix slides is.
+            slidePhotos={photoReasons}
+            // ENG-2447 — a swap is a Fix slides round with the chosen runner-up, sent and followed by that panel: offered
+            // only where Fix slides is.
             {...(!readOnly && !previewVariantId && variants.find((variant) => variant.isSelected)?.method === 'ai_reference'
               ? {
                   onSwap: async (position: number, candidateId: string) => {
-                    const res = await fetch(`/api/content-feed/${contentId}/fix-slides`, {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({ fixes: [{ slide: position, swapTo: candidateId }] }),
-                    })
-                    const data = (await res.json().catch(() => ({}))) as { error?: string }
-                    if (!res.ok) return data.error || 'That photo could not be swapped in. Nothing was changed.'
-                    void refreshForSlideFix().catch(() => undefined)
+                    setSwapAsk({ position, candidateId, at: Date.now() })
                     return null
                   },
                 }
@@ -2081,6 +2082,7 @@ function CarouselDetail({
           selectedVariantId={variants.find((variant) => variant.isSelected)?.id ?? null}
           onRefresh={refreshForSlideFix}
           defaultOpen={openFixSlides}
+          swapAsk={swapAsk}
         />
       )}
       {!readOnly && (
