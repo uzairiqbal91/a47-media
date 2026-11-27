@@ -912,15 +912,15 @@ export async function runPhotoDeskSearch(params: {
       const confirmed = confirmedPeople([{ position }])
       return confirmed.length > 0 ? confirmed : params.briefs?.get(position)?.people ?? []
     }
-    // Review — never past the pool's cap (the operator's photos aside, as in the first round): no read with no room.
-    const room = PHOTO_DESK_MAX_CANDIDATES - result.candidates.filter((candidate) => !params.isOperatorCandidate(candidate)).length
-    if (room <= 0) return { ...result, social: { status: 'skipped', reason: 'no_room', slides: bareSlides, posts: [], added: 0 } }
+    // Staging 27 Nov (variant fa6dc9df): the first round fills the pool's cap on most decks, so a cap on this round made
+    // it skip as `no_room` exactly where it is for (a bare person slide). Its posts are a bounded extra outside the cap:
+    // at most SOCIAL_MAX_POSTS a carousel, read only for person slides still without a photo.
     const picks = pickSocialPosts({
       slides: bare.map((slide) => ({ position: slide.position, queries: slide.queries, people: peopleOf(slide.position) })),
       queries: google.queries,
       socialByQuery,
       excluded: (postUrl) => seenPages.has(postUrl),
-      max: Math.min(SOCIAL_MAX_POSTS, room),
+      max: SOCIAL_MAX_POSTS,
     })
     if (picks.length === 0) return { ...result, social: { status: 'skipped', reason: 'no_social_posts', slides: bareSlides, posts: [], added: 0 } }
     const startedAt = Date.now()
