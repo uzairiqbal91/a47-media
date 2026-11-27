@@ -1,6 +1,6 @@
 import sharp from 'sharp'
 import { describe, expect, it, vi } from 'vitest'
-import { fitPhotoToWindow, withPhotoExtender, type PhotoExtender } from '@/lib/content/carousel-photo-window'
+import { allowPhotoExtension, fitPhotoToWindow, isContainedPhotoFit, withPhotoExtender, type PhotoExtender } from '@/lib/content/carousel-photo-window'
 import { createPhotoExtender, EXTEND_PROMPT, type ExtendCheck } from '@/lib/content/carousel-photo-fix'
 
 /** A photo with lettering across its whole width: shown whole in a narrow window (never cropped through the words). */
@@ -16,7 +16,10 @@ describe('ENG-2445 — extend: a photo shown whole gets its surroundings painted
     const extender = vi.fn<PhotoExtender>(async ({ width, height, photo, rect }) => sharp({ create: { width, height, channels: 3, background: { r: 0, g: 200, b: 0 } } })
       .composite([{ input: photo, left: rect.left, top: rect.top }]).png().toBuffer())
     const photo = await bannerPhoto()
-    const fitted = await withPhotoExtender(extender, () => fitPhotoToWindow(photo, 300, 500, { protect: wide }))
+    const fitted = await withPhotoExtender(extender, async () => {
+      allowPhotoExtension(photo)
+      return fitPhotoToWindow(photo, 300, 500, { protect: wide })
+    })
     expect(fitted.edits).toEqual(['text_safe_contain_extended'])
     const rect = fitted.photoRect!
     expect(extender).toHaveBeenCalledWith(expect.objectContaining({ width: 300, height: 500, rect }))
@@ -26,11 +29,36 @@ describe('ENG-2445 — extend: a photo shown whole gets its surroundings painted
     expect(Math.abs(r - 30) + Math.abs(g - 90) + Math.abs(b - 160)).toBeLessThan(12)
   })
 
+  it('review — only a photo named by `allowPhotoExtension` in this render, and never on a trial fit', async () => {
+    const extender = vi.fn<PhotoExtender>(async () => null)
+    const photo = await bannerPhoto()
+    // Not named (the operator's own, the brand's product, a video still, a replay's re-read): the blur, no call.
+    const unnamed = await withPhotoExtender(extender, () => fitPhotoToWindow(photo, 300, 500, { protect: wide }))
+    expect(unnamed.edits).toEqual(['text_safe_contain_on_blur'])
+    // Named, but a trial fit whose place may still move: the blur, no call.
+    const trial = await withPhotoExtender(extender, async () => {
+      allowPhotoExtension(photo)
+      return fitPhotoToWindow(photo, 300, 500, { protect: wide, extend: false })
+    })
+    expect(trial.edits).toEqual(['text_safe_contain_on_blur'])
+    expect(extender).not.toHaveBeenCalled()
+    // Named in another render: not this one's.
+    await withPhotoExtender(extender, async () => allowPhotoExtension(photo))
+    await withPhotoExtender(extender, () => fitPhotoToWindow(photo, 300, 500, { protect: wide }))
+    expect(extender).not.toHaveBeenCalled()
+  })
+
+  it('review — an extended photo is a contained one (the template moves it clear of the words and checks its letters on it)', () => {
+    expect(isContainedPhotoFit(['text_safe_contain_extended'])).toBe(true)
+    expect(isContainedPhotoFit(['text_safe_contain_on_blur'])).toBe(true)
+    expect(isContainedPhotoFit(['text_safe_crop'])).toBe(false)
+  })
+
   it('no extender, or one that gives nothing, keeps the blur of itself', async () => {
     expect((await fitPhotoToWindow(await bannerPhoto(), 300, 500, { protect: wide })).edits).toEqual(['text_safe_contain_on_blur'])
-    const nothing = await withPhotoExtender(async () => null, async () => fitPhotoToWindow(await bannerPhoto(), 300, 500, { protect: wide }))
+    const nothing = await withPhotoExtender(async () => null, async () => { const p = await bannerPhoto(); allowPhotoExtension(p); return fitPhotoToWindow(p, 300, 500, { protect: wide }) })
     expect(nothing.edits).toEqual(['text_safe_contain_on_blur'])
-    const broken = await withPhotoExtender(async () => { throw new Error('down') }, async () => fitPhotoToWindow(await bannerPhoto(), 300, 500, { protect: wide }))
+    const broken = await withPhotoExtender(async () => { throw new Error('down') }, async () => { const p = await bannerPhoto(); allowPhotoExtension(p); return fitPhotoToWindow(p, 300, 500, { protect: wide }) })
     expect(broken.edits).toEqual(['text_safe_contain_on_blur'])
   })
 })
@@ -39,15 +67,22 @@ describe('ENG-2445 — the render\'s extender', () => {
   const ok: ExtendCheck = { adds_people: false, adds_text_or_logo: false, looks_natural: true }
   const window = { width: 400, height: 300 }
   const rect = { left: 100, top: 0, width: 200, height: 300 }
+  /** A photo with structure (four quarters), so only the whole of it matches itself: red, blue, yellow, white. */
+  const quarters = (r: number) => sharp({ create: { width: 200, height: 300, channels: 3, background: { r, g: 40, b: 40 } } })
+    .composite([
+      { input: { create: { width: 100, height: 150, channels: 3, background: { r: 30, g: 60, b: 220 } } }, left: 100, top: 0 },
+      { input: { create: { width: 100, height: 150, channels: 3, background: { r: 230, g: 210, b: 30 } } }, left: 0, top: 150 },
+      { input: { create: { width: 100, height: 150, channels: 3, background: { r: 245, g: 245, b: 245 } } }, left: 100, top: 150 },
+    ]).png().toBuffer()
   const make = async () => {
-    const photo = await sharp({ create: { width: 200, height: 300, channels: 3, background: { r: 200, g: 40, b: 40 } } }).png().toBuffer()
+    const photo = await quarters(200)
     const canvas = await sharp({ create: { ...window, channels: 3, background: { r: 128, g: 128, b: 128 } } }).composite([{ input: photo, left: 100, top: 0 }]).jpeg().toBuffer()
     return { photo, canvas, ...window, rect }
   }
   /** Gemini's answer (twice the window's size): the photo where it was put, or moved, or zoomed out; the grey painted over. */
   const answer = (photoAt: number, scale = 1) => async () => {
     // Gemini's redraw of the photo: close to it, never its exact pixels.
-    const photo = await sharp({ create: { width: 200, height: 300, channels: 3, background: { r: 170, g: 40, b: 40 } } }).png().toBuffer()
+    const photo = await quarters(170)
     const [w, h] = [Math.round(400 * scale), Math.round(600 * scale)]
     const png = await sharp({ create: { width: 800, height: 600, channels: 3, background: { r: 90, g: 110, b: 70 } } })
       .composite([{ input: await sharp(photo).resize(w, h).png().toBuffer(), left: photoAt * 2, top: Math.round((600 - h) / 2) }]).png().toBuffer()
@@ -60,12 +95,13 @@ describe('ENG-2445 — the render\'s extender', () => {
     const out = await extender(await make())
     expect(extender.attempts).toMatchObject([{ outcome: 'extended' }])
     const raw = await sharp(out!).removeAlpha().raw().toBuffer()
-    expect(Array.from(raw.subarray((150 * 400 + 50) * 3, (150 * 400 + 50) * 3 + 3))).toEqual([90, 110, 70])
-    expect(Array.from(raw.subarray((150 * 400 + 200) * 3, (150 * 400 + 200) * 3 + 3))).toEqual([200, 40, 40])
+    const px = (x: number, y: number) => Array.from(raw.subarray((y * 400 + x) * 3, (y * 400 + x) * 3 + 3))
+    // Left of the photo: the painted surround; its red quarter (window x 100–200, y 0–150): its own pixels.
+    expect(px(50, 75)).toEqual([90, 110, 70])
+    expect(px(150, 75)).toEqual([200, 40, 40])
     // The photo's edge (x = 100) is blended into the extension; a little way in (x = 115) it is its own pixels.
-    const edge = Array.from(raw.subarray((150 * 400 + 100) * 3, (150 * 400 + 100) * 3 + 3))
-    expect(edge[0]).toBeLessThan(195)
-    expect(Array.from(raw.subarray((150 * 400 + 115) * 3, (150 * 400 + 115) * 3 + 3))).toEqual([200, 40, 40])
+    expect(px(100, 75)[0]).toBeLessThan(195)
+    expect(px(115, 75)).toEqual([200, 40, 40])
   })
 
   it('asks Flash at 2K in the window\'s ratio, keeps an answer that left the photo in place and passed the check', async () => {

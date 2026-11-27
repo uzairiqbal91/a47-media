@@ -343,7 +343,7 @@ export const EXTEND_PROMPT = 'This image is a real photograph placed in a frame,
 /** ENG-2445 — the most windows one render extends (each one Gemini image and one small check). */
 export const EXTEND_MAX_PER_RENDER = 3
 /** ENG-2445 — an extension is not started with less than this left before the render's deadline. */
-export const EXTEND_MIN_LEFT_MS = 150_000
+export const EXTEND_MIN_LEFT_MS = 180_000
 /** ENG-2445 — one extension's own limit (Flash at 2K answered in 14–19 s in tests). */
 export const EXTEND_MAX_MS = 45_000
 /**
@@ -406,29 +406,47 @@ export async function locatePhoto(answer: Buffer, photo: Buffer, expected: { lef
   const small = await sharp(answer).resize(sw, sh, { fit: 'fill' }).removeAlpha().raw().toBuffer()
   const G = 12
   const probes = await sharp(photo).resize(G, G, { fit: 'fill' }).removeAlpha().raw().toBuffer()
-  let best = { s: 1, left: expected.left, top: expected.top, drift: Number.POSITIVE_INFINITY }
-  for (let s = 0.5; s <= 1.0501; s += 0.025) {
+  // Review — only near where the photo was put: its centre within a quarter of the answer of the place sent (a zoom
+  // keeps the centre roughly still), so a plain photo never matches a stretch of painted sky or wall instead.
+  const cx = (expected.left + expected.width / 2) * k
+  const cy = (expected.top + expected.height / 2) * k
+  const reach = { x: sw / 4, y: sh / 4 }
+  const driftAt = (s: number, x: number, y: number): number => {
     const tw = expected.width * s * k
     const th = expected.height * s * k
-    if (tw < 6 || th < 6 || tw > sw || th > sh) continue
-    for (let y = 0; y + th <= sh; y += 1) {
-      for (let x = 0; x + tw <= sw; x += 1) {
-        let sum = 0
-        for (let gy = 0; gy < G; gy++) {
-          const py = Math.min(sh - 1, Math.round(y + ((gy + 0.5) * th) / G))
-          for (let gx = 0; gx < G; gx++) {
-            const px = Math.min(sw - 1, Math.round(x + ((gx + 0.5) * tw) / G))
-            const a = (py * sw + px) * 3
-            const b = (gy * G + gx) * 3
-            sum += Math.abs(small[a] - probes[b]) + Math.abs(small[a + 1] - probes[b + 1]) + Math.abs(small[a + 2] - probes[b + 2])
-          }
-        }
-        const drift = sum / (G * G * 3)
-        if (drift < best.drift) best = { s, left: x / k, top: y / k, drift }
+    let sum = 0
+    for (let gy = 0; gy < G; gy++) {
+      const py = Math.min(sh - 1, Math.max(0, Math.round(y + ((gy + 0.5) * th) / G)))
+      for (let gx = 0; gx < G; gx++) {
+        const px = Math.min(sw - 1, Math.max(0, Math.round(x + ((gx + 0.5) * tw) / G)))
+        const a = (py * sw + px) * 3
+        const b = (gy * G + gx) * 3
+        sum += Math.abs(small[a] - probes[b]) + Math.abs(small[a + 1] - probes[b + 1]) + Math.abs(small[a + 2] - probes[b + 2])
+      }
+    }
+    return sum / (G * G * 3)
+  }
+  let best = { s: 1, x: expected.left * k, y: expected.top * k, drift: Number.POSITIVE_INFINITY }
+  const search = (scales: number[], xs: (s: number) => number[], ys: (s: number) => number[]) => {
+    for (const s of scales) {
+      const tw = expected.width * s * k
+      const th = expected.height * s * k
+      if (tw < 6 || th < 6 || tw > sw || th > sh) continue
+      for (const y of ys(s)) for (const x of xs(s)) {
+        if (x < 0 || y < 0 || x + tw > sw || y + th > sh) continue
+        const drift = driftAt(s, x, y)
+        if (drift < best.drift) best = { s, x, y, drift }
       }
     }
   }
-  return best
+  const range = (from: number, to: number, step: number) => Array.from({ length: Math.max(0, Math.floor((to - from) / step) + 1) }, (_, i) => from + i * step)
+  // Coarse: every 0.05 of scale, every 2 px; then fine round the best: every 0.0125, every px.
+  search(range(0.5, 1.05, 0.05),
+    (s) => range(Math.round(cx - reach.x - (expected.width * s * k) / 2), Math.round(cx + reach.x - (expected.width * s * k) / 2), 2),
+    (s) => range(Math.round(cy - reach.y - (expected.height * s * k) / 2), Math.round(cy + reach.y - (expected.height * s * k) / 2), 2))
+  const coarse = { ...best }
+  search(range(coarse.s - 0.05, coarse.s + 0.05, 0.0125), () => range(coarse.x - 2, coarse.x + 2, 1), () => range(coarse.y - 2, coarse.y + 2, 1))
+  return { s: best.s, left: best.x / k, top: best.y / k, drift: best.drift }
 }
 
 /** ENG-2445 — how far in from the photo's edge it is blended into its extension (a share of its shorter side; 6–24 px). */
@@ -515,6 +533,7 @@ export function createPhotoExtender(params: { deadlineAt?: number; max?: number;
           imageSize: '2K',
           referenceImageBase64s: [{ base64: sent.toString('base64'), mimeType: 'image/jpeg' }],
           timeoutMs: EXTEND_MAX_MS,
+          // One attempt (`maxRetries` counts attempts): three extensions in a row must leave the render its own time.
           maxRetries: 1,
         })
         const whole = await sharp(Buffer.from(answer.base64Data, 'base64')).resize(outer.width, outer.height, { fit: 'fill' }).removeAlpha().png().toBuffer()

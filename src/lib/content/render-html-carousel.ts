@@ -238,7 +238,7 @@ import { slidePhotoRequestsFor } from '@/lib/content/carousel-slide-photo-reques
 import { carouselSetHasPhotoSpot, isUsablePhotoSpace, photoWindowSizes } from '@/lib/content/carousel-photo-spots'
 import { readRoutedPhotoSpots } from '@/lib/content/carousel-photo-window-render'
 import { spotScrimsPx, type ReferenceScrim } from '@/lib/content/carousel-photo-full-bleed'
-import { withPhotoExtender, type NormalizedBox, type PersonKeepBox } from '@/lib/content/carousel-photo-window'
+import { allowPhotoExtension, withPhotoExtender, type NormalizedBox, type PersonKeepBox } from '@/lib/content/carousel-photo-window'
 import { primarySourcePhotoRow, resolveSourceImageUrls, type ResolvedSourceImage } from '@/lib/content/source-image'
 import { fetchUsableSourcePhoto } from '@/lib/content/source-photo-validation'
 import { normalizeSources } from '@/lib/content/sources'
@@ -2232,6 +2232,9 @@ async function resolveRealAsset(
   const png = await sharp(raw).rotate().png().toBuffer()
   // ENG-757 C — a web-found photo is named as such on the record, credited by host, and flagged.
   const web = isWebPhotoCandidate(assignment.candidate)
+  // ENG-2445 — a found or cited source photo may have its surroundings painted on where it is shown whole; never a
+  // still of the deck's own video or the brand's product photo (the operator's own never reach here).
+  if (!isSourceVideoStillCandidate(assignment.candidate) && assignment.candidate.id !== BRAND_PRODUCT_CANDIDATE_ID) allowPhotoExtension(png)
   return {
     resolvedImageUrl: `data:image/png;base64,${png.toString('base64')}`,
     asset: {
