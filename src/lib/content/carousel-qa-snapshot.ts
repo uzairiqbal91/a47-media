@@ -420,6 +420,14 @@ export const PHOTO_STYLE_PICTURE_ILLUSTRATED_CODE = 'photo_style_picture_illustr
  * photos breaks the one-picture-style rule (ENG-2233), so a person approves it before it posts.
  */
 export const DRAWN_IN_PHOTO_CAROUSEL_CODE = 'drawn_in_photo_carousel'
+/**
+ * ENG-2431 (Andre, 27 Nov) — the slide's AI picture is drawn because its words name a real venue or landmark (Anfield,
+ * Zayed Sports City Stadium): a photo-style picture of one reads as a real photo of it. On the story picture's asset, so
+ * the paint keeps the register it was made in.
+ */
+export const LANDMARK_DRAWN_CODE = 'landmark_drawn'
+/** ENG-2431 — that drawing in a carousel of photos: held for a person, as ENG-2292's drawing among photos is. */
+export const LANDMARK_DRAWN_AMONG_PHOTOS_CODE = 'landmark_drawn_among_photos'
 
 export function noPhotoPictureRegister(params: {
   photoPolicy?: string | null
@@ -430,6 +438,8 @@ export function noPhotoPictureRegister(params: {
    * pictures are drawn to match, unless the operator said "no illustrations".
    */
   styleSetDrawn?: boolean
+  /** ENG-2431 — the slide's words name a real venue or landmark (`landmarksNamedIn`): drawn, unless "no illustrations". */
+  namesLandmark?: boolean
 }): NoPhotoPictureRegister {
   if (params.styleSetDrawn && !params.noIllustrations) return 'illustration'
   // ENG-2038 (Andre, 11 Nov: AI pictures look like real photos everywhere, never a real person) — only
@@ -444,7 +454,17 @@ export function noPhotoPictureRegister(params: {
     // The layered check swapped this slide's story picture for an illustration: it stays one.
     || codes.includes(PHOTO_STYLE_PICTURE_ILLUSTRATED_CODE)
     || paintsNoPictureByRequest(codes)) return 'illustration'
+  if ((params.namesLandmark || codes.includes(LANDMARK_DRAWN_CODE)) && !params.noIllustrations) return 'illustration'
   return 'photographic'
+}
+
+/**
+ * ENG-2431 — the slide is drawn ONLY because it names a landmark, on a slide that would otherwise be photo-style: a
+ * drawing among photos, held for a person (Andre, 27 Nov). PURE.
+ */
+export function landmarkDrawnAmongPhotos(params: Parameters<typeof noPhotoPictureRegister>[0]): boolean {
+  if (!(params.namesLandmark || params.reasonCodes?.includes(LANDMARK_DRAWN_CODE)) || params.noIllustrations) return false
+  return noPhotoPictureRegister({ ...params, namesLandmark: false, reasonCodes: params.reasonCodes?.filter((code) => code !== LANDMARK_DRAWN_CODE) }) === 'photographic'
 }
 
 /** "slide 2", "slides 2 and 3", "slides 1, 3 and 4" — undefined for none. */
@@ -676,6 +696,8 @@ export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): Ca
       reasons.push(...decision.reason_codes.filter(
         (reason): reason is string => typeof reason === 'string' && ADVERSE_ASSET_REASON_CODES.has(reason),
       ))
+      // ENG-2431 — a layered deck's AI pictures are photo-style: a landmark drawn among them is held for a person.
+      if (decision.reason_codes.includes(LANDMARK_DRAWN_AMONG_PHOTOS_CODE)) reasons.push(LANDMARK_DRAWN_AMONG_PHOTOS_CODE)
     }
     if (typeof decision.reason_code === 'string' && ADVERSE_ASSET_REASON_CODES.has(decision.reason_code)) {
       reasons.push(decision.reason_code)

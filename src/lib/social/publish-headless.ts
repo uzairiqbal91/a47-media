@@ -440,6 +440,8 @@ const ROUTINE_SLIDE_REVIEW_HOLDS: ReadonlyArray<{
   { qaCode: 'edited_person_unchecked', hold: HELD_REASONS.editedPersonUnchecked, carouselOnly: false, message: 'This post was edited, and it could not be checked for a drawn person — have a look before it publishes.' },
   // ENG-2292 (Andre, 23 Nov) — the drawn backup shipped among photos: one picture style, or a person approves it.
   { qaCode: 'drawn_in_photo_carousel', hold: HELD_REASONS.drawnInPhotoCarousel, carouselOnly: true, message: 'One slide is a drawing in a carousel of photos, because its photo-style picture failed its check — retry it or approve it before it publishes.' },
+  // ENG-2431 (Andre, 27 Nov) — a slide naming a real venue or landmark is drawn, never an AI photo of it: among photos, held the same way.
+  { qaCode: 'landmark_drawn_among_photos', hold: HELD_REASONS.drawnInPhotoCarousel, carouselOnly: true, message: 'One slide is a drawing in a carousel of photos, because it names a real place such as a stadium or landmark and we never make a realistic AI photo of one — approve it before it publishes.' },
   { qaCode: 'painted_artwork_reads_as_photo', hold: HELD_REASONS.paintedArtworkLooksLikePhoto, carouselOnly: true, message: 'One slide was meant to be painted artwork, not a photo, but it looks like a real photograph — have a look before it publishes.' },
   // ENG-985 — only when the text-only template could not be drawn: the photo-like paint shipped.
   { qaCode: 'painted_photoreal_people_or_signs', hold: HELD_REASONS.paintedArtworkLooksLikePhoto, carouselOnly: true, message: 'One slide was painted as a photo of people or invented writing (or, on an artwork slide, signs or buildings) with no real photo behind it — have a look before it publishes.' },

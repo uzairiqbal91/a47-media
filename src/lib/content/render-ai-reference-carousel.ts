@@ -1,6 +1,7 @@
 import { AI_IMAGE_LABEL_FAILED_CODE, AI_PERSON_LIKENESS_CODE, AI_PICTURE_NAMED_SUBJECT_CODE, PERSON_SKETCH_KEEP_DRAWN_CLOSING_NOTE, PICTURE_NOTE_PERSON_UNCONFIRMED_CODE, personLikenessClosingNote, personLikenessNames, REQUESTED_PERSON_SKETCH_CODE, subjectShowsPeople } from '@/lib/content/no-photo-picture-subject'
-import { composedSlideLabelAvoid, stampAiImageLabel } from '@/lib/content/ai-image-label'
+import { composedSlideLabelAvoid, photoStyleLabelApplies, stampAiImageLabel } from '@/lib/content/ai-image-label'
 import { planCarouselPictures, type CarouselPicturePlan } from '@/lib/content/carousel-picture-plan'
+import { landmarksNamedIn } from '@/lib/content/carousel-landmarks'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import sharp from 'sharp'
 import { AUTO_GRAPHIC_LADDER, MAX_REFERENCES, MIN_LADDER_RUNG_MS } from '@/lib/ai/graphic-ladder-limits'
@@ -218,6 +219,8 @@ import {
   NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE,
   NO_REAL_PHOTO_TEXT_ONLY_CODE,
   noPhotoPictureRegister,
+  landmarkDrawnAmongPhotos,
+  LANDMARK_DRAWN_AMONG_PHOTOS_CODE,
   paintsNoPictureByRequest,
   noRealPhotoArtworkNote,
   noRealPhotoTextOnlyNote,
@@ -1369,6 +1372,8 @@ class PhotoPlacedInTemplate extends Error {
  * ENG-2231 — a slide showing a likeness of a real person (photo-real or drawn) gets its "AI-generated image" label, clear of
  * its words and logo; a label that could not be drawn is a review code. The record says what shipped: the likeness
  * as it was finally drawn (photo-real or drawn), whatever the loader expected, and where the label went.
+ *
+ * ENG-2431 (Andre, 27 Nov) — so does a slide whose AI picture is photo-style (`photoStyle`): it reads as a real photo.
  */
 async function labelLikeness(
   png: Buffer,
@@ -1381,9 +1386,19 @@ async function labelLikeness(
    * story picture says so on its asset; a slide painting its own likeness follows the register it was painted in.
    */
   shippedPhotoReal?: boolean,
+  photoStyle = false,
 ): Promise<{ png: Buffer; reasonCodes: string[]; record?: Record<string, unknown> }> {
   const likeness = personLikenessOf(slide.asset)
-  if (!likeness) return { png, reasonCodes: [] }
+  if (!likeness) {
+    if (!photoStyle) return { png, reasonCodes: [] }
+    const labelled = await stampAiImageLabel(png, { avoid: [
+      ...wordBoxes,
+      ...(logoBox ? [{ x: logoBox.x * WIDTH, y: logoBox.y * HEIGHT, width: logoBox.width * WIDTH, height: logoBox.height * HEIGHT }] : []),
+    ] })
+    return labelled.stamped
+      ? { png: labelled.png, reasonCodes: [], record: { ai_image_label: { box: labelled.box, picture: 'photo_style' } } }
+      : { png, reasonCodes: [AI_IMAGE_LABEL_FAILED_CODE] }
+  }
   const photoReal = slide.asset?.assetType === 'ai_fallback' || shippedPhotoReal === undefined
     ? likeness.depiction === 'photo_real'
     : shippedPhotoReal
@@ -2500,6 +2515,12 @@ async function renderAiReferenceCarouselForRunInScope(params: {
    * reference read as a drawing, or when the inside pages are drawn and it is not the cover's (photo) reference. A
    * slide reusing the cover's reference stays photographic, as the cover does.
    */
+  /**
+   * ENG-2431 (Andre, 27 Nov) — the slide's words, or its picture note, name a real venue or landmark: its AI picture is
+   * drawn, never photo-style, and in a carousel of photos it waits for a person.
+   */
+  const namesLandmarkAt = (slide: CarouselRenderSlide): boolean =>
+    landmarksNamedIn([slide.headline, slide.body, usableSlideNote(slide)].filter(Boolean).join('. '), context.subjectEntityClassification).length > 0
   const styleDrawnAt = (index: number): boolean => {
     if (styleSetDrawn) return true
     const own = manifests[index] ? ownStyleReferenceUrl(manifests[index]) : undefined
@@ -2663,7 +2684,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         ...(context.brandProduct?.drawFrom?.get(slide.position) ? { productPhoto: context.brandProduct.drawFrom.get(slide.position)! } : {}),
         // Where the template sets the words over the picture: the picture keeps that band calm.
         ...(band && band !== 'outside' ? { textBand: band } : {}),
-        pictureRegister: noPhotoPictureRegister({ photoPolicy: context.photoPolicy, noIllustrations: context.noIllustrations, reasonCodes: slide.asset.reasonCodes }),
+        pictureRegister: noPhotoPictureRegister({ photoPolicy: context.photoPolicy, noIllustrations: context.noIllustrations, reasonCodes: slide.asset.reasonCodes, namesLandmark: namesLandmarkAt(slide) }),
       }).catch((error) => {
         console.warn('[ai-reference-carousel] deck layout: no picture for slide', { position: slide.position, error: error instanceof Error ? error.message : String(error) })
         return null
@@ -2839,7 +2860,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       // ENG-2231 review — the deck layout's likeness (photo-real or drawn) gets its label too, clear of the words and logo.
       const likenessShown = Boolean(picture.bytes) && !pictureDropped && !result.photoDropped && Boolean(picture.slide.resolvedImageUrl)
       const deckLabel = likenessShown
-        ? await labelLikeness(result.composite, picture.slide, templateLabelAvoid(result))
+        ? await labelLikeness(result.composite, picture.slide, templateLabelAvoid(result), undefined, undefined, photoStyleLabelApplies(picture.slide))
         : { png: result.composite, reasonCodes: [] as string[], record: undefined }
       const url = await upload(`${fileBase}/slide-${index + 1}.png`, deckLabel.png)
       const backgroundUrl = await upload(`${fileBase}/slide-${index + 1}-bg.png`, result.background)
@@ -3258,7 +3279,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       const path = `CarouselVariants/${params.runId}/${variant.id}/${fileStem}.png`
       // ENG-2231 — a template slide carrying a likeness as its picture gets the label too.
       const rescueLabel = slide.resolvedImageUrl && !fallback.photoDropped
-        ? await labelLikeness(fallback.composite, slide, templateLabelAvoid(fallback))
+        ? await labelLikeness(fallback.composite, slide, templateLabelAvoid(fallback), undefined, undefined, photoStyleLabelApplies(slide))
         : { png: fallback.composite, reasonCodes: [] as string[], record: undefined }
       const { error: uploadError } = await uploadWithRetry(params.serviceClient, 'A47', path, rescueLabel.png, {
         contentType: 'image/png',
@@ -3821,7 +3842,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
       const pictureRegister: NoPhotoPictureRegister = slide.endCard && !brandProductOf(slide.asset)
         ? 'illustration'
         // ENG-2233 PR B — a story picture made before the paint keeps the register it was made in.
-        : noPhotoPictureRegister({ photoPolicy: context.photoPolicy, noIllustrations: context.noIllustrations, reasonCodes: slide.asset?.reasonCodes, styleSetDrawn: styleDrawnAt(index) && slide.asset?.assetType !== 'ai_fallback' })
+        : noPhotoPictureRegister({ photoPolicy: context.photoPolicy, noIllustrations: context.noIllustrations, reasonCodes: slide.asset?.reasonCodes, styleSetDrawn: styleDrawnAt(index) && slide.asset?.assetType !== 'ai_fallback', namesLandmark: namesLandmarkAt(slide) })
       const photographic = pictureRegister === 'photographic' && !windowPlan && !spotPlan
         && !textOnlyByRequest(slide) && !carriesRealPhoto(slide, manifest)
       if (photographic) photographicSlides.add(index)
@@ -4608,6 +4629,8 @@ async function renderAiReferenceCarouselForRunInScope(params: {
          * an illustration (the ENG-1132 flat icon) is kept in its place.
          */
         let shippedRegister: NoPhotoPictureRegister | undefined = photographic ? 'photographic' : undefined
+        // ENG-2431 — the slide ships a photo-style AI picture (as `photoStylePicture` below, before its probe is read): labelled.
+        const shipsPhotoStylePicture = () => shippedRegister === 'photographic' && !windowFinish && pictureSubject?.stylePicture !== false
         let pictureRepaintRecord: Record<string, unknown> | null = null
         if (normalized.verdict?.status !== 'outside_safe_area') {
           // ENG-985 — the picture check reads the first paint beside its word check (not after the
@@ -5417,7 +5440,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             const logoFlagged = await stampLogo(normalized.png, manifest, normalized.wordBoxes, { cropPx: cropPxFor(result.model), offsetPx: normalized.geometry.crop_offset_px }, logoCopy(normalized, expectedLines, slideLeftMs()))
             // ENG-2231 — a likeness (photo-real or drawn) gets its label here too.
             const flaggedLabel = likenessCanShow
-              ? await labelLikeness(logoFlagged.png, slide, wordBoxesPx(normalized.wordBoxes), logoFlagged.logoStamp?.box, shippedRegister === 'photographic')
+              ? await labelLikeness(logoFlagged.png, slide, wordBoxesPx(normalized.wordBoxes), logoFlagged.logoStamp?.box, shippedRegister === 'photographic', shipsPhotoStylePicture())
               : { png: logoFlagged.png, reasonCodes: [] as string[] }
             const stampedFlagged = { ...logoFlagged, png: flaggedLabel.png, reasonCodes: [...logoFlagged.reasonCodes, ...flaggedLabel.reasonCodes] }
             const { error: uploadError } = await uploadWithRetry(params.serviceClient, 'A47', path, stampedFlagged.png, {
@@ -5585,7 +5608,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         const logoStamped = await stampLogo(slidePng, manifest, normalized.wordBoxes, { cropPx: cropPxFor(result.model), offsetPx: normalized.geometry.crop_offset_px }, logoCopy(normalized, expectedLines, slideLeftMs()))
         // ENG-2231 — every likeness gets its "AI-generated image" label, last.
         const likenessLabel = likenessCanShow
-          ? await labelLikeness(logoStamped.png, slide, wordBoxesPx(normalized.wordBoxes), logoStamped.logoStamp?.box, shippedRegister === 'photographic')
+          ? await labelLikeness(logoStamped.png, slide, wordBoxesPx(normalized.wordBoxes), logoStamped.logoStamp?.box, shippedRegister === 'photographic', shipsPhotoStylePicture())
           : { png: logoStamped.png, reasonCodes: [] as string[] }
         const stamped = { ...logoStamped, png: likenessLabel.png, reasonCodes: [...logoStamped.reasonCodes, ...likenessLabel.reasonCodes] }
         const uploadStartedAt = Date.now()
@@ -5626,6 +5649,10 @@ async function renderAiReferenceCarouselForRunInScope(params: {
             // ...and a story picture swapped for an illustration before the paint (ENG-1358), on a slide that would
             // otherwise be photo-style.
             ...(storyPictureDrawnAmongPhotos(slide, index) && !windowFinish ? [DRAWN_IN_PHOTO_CAROUSEL_CODE] : []),
+            // ENG-2431 — drawn only because it names a landmark, on a slide its style would show as a photo: held the same way.
+            ...(!windowFinish && (paintedOwnPicture || slide.asset?.assetType === 'ai_fallback')
+              && landmarkDrawnAmongPhotos({ photoPolicy: context.photoPolicy, noIllustrations: context.noIllustrations, reasonCodes: slide.asset?.reasonCodes, styleSetDrawn: styleDrawnAt(index), namesLandmark: namesLandmarkAt(slide) })
+              ? [LANDMARK_DRAWN_AMONG_PHOTOS_CODE] : []),
             ...carouselBrandIsolationReasonCodes(manifest),
             ...stamped.reasonCodes,
             ...contentAssetReviewCodes(slide, likenessCanShow && !styleMedia.reasonCodes.includes(STYLE_TEXT_ONLY_SLIDE_CODE)),
@@ -6164,7 +6191,7 @@ async function renderAiReferenceCarouselForRunInScope(params: {
         const bgPath = `CarouselVariants/${params.runId}/${variant.id}/${stem}-bg.png`
         // ENG-2231 — the re-composed slide keeps its likeness's label, clear of its words and logo.
         const matchedLabel = rescue.slide.resolvedImageUrl && !matched.photoDropped
-          ? await labelLikeness(matched.composite, rescue.slide, templateLabelAvoid(matched))
+          ? await labelLikeness(matched.composite, rescue.slide, templateLabelAvoid(matched), undefined, undefined, photoStyleLabelApplies(rescue.slide))
           : { png: matched.composite, reasonCodes: [] as string[] }
         const [{ error: uploadError }, { error: bgError }] = await Promise.all([
           uploadWithRetry(params.serviceClient, 'A47', path, matchedLabel.png, { contentType: 'image/png', upsert: true }),

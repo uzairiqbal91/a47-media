@@ -9,6 +9,10 @@
  * slide's words name, in a photographic style: the named product, vehicle, object, building, place, interior
  * or scene, its own real logo or name included (the 3 Oct "no buildings or real places" rule is retired for
  * these pictures). Still never people, never invented writing. A review note says the picture is AI-made.
+ *
+ * ENG-2431 (Andre, 27 Nov) — except a real venue or landmark (Anfield, Zayed Sports City Stadium, Burj Khalifa): a
+ * photo-style AI picture of one reads as a real photo of it, so a slide naming one is drawn (`landmarksNamedIn`,
+ * `noPhotoPictureRegister`), its real crest or logo allowed. Cities and countries keep the photo-style picture.
  */
 import { NAMED_PERSON_PORTRAIT, PERSON_NAMED_BY_SHORT_NAME } from '@/lib/content/carousel-subject-requirement'
 
