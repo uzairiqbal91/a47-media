@@ -90,3 +90,24 @@ describe('a rescue stock photo must fit where the story is set (ENG-2433)', () =
     expect([...avoid]).toEqual([CLASSROOM])
   })
 })
+
+describe('ENG-2433 review 2', () => {
+  beforeEach(() => {
+    vi.mocked(searchPexelsPhotos).mockResolvedValue({ status: 'ok', queries: [], photos: PHOTOS } as never)
+    vi.mocked(fetchSourcePhotoDetailed).mockImplementation(async (url: string) => ({ bytes: Buffer.from(url) }) as never)
+  })
+
+  it('a photo another slide is reading is never read for this one', async () => {
+    const avoid = new Set<string>()
+    const fit = fitWith({})
+    // The other slide took the classroom photo while this one was downloading.
+    vi.mocked(fetchSourcePhotoDetailed).mockImplementation(async (url: string) => {
+      avoid.add(CLASSROOM)
+      return { bytes: Buffer.from(url) } as never
+    })
+    const result = await rescueSlidePicture({ slide, total: 6, articleTitle: 't', deadlineAt: Date.now() + 120_000, stockFit: fit, avoidStock: avoid, deps: { ai: drawn as never } })
+    expect(result?.asset.sourceUrl).toBe(CHIEF)
+    const [, read] = fit.calls.mock.calls[0] as unknown as [unknown, Array<{ sourceUrl: string }>]
+    expect(read.map((candidate) => candidate.sourceUrl)).toEqual([CHIEF])
+  })
+})

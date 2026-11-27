@@ -84,6 +84,8 @@ export interface RescuedPicture {
 const RESCUE_STOCK_MAX_MS = 15_000
 /** ENG-2433 — with the fit check (one matcher call) the step may take this long. */
 const RESCUE_STOCK_FIT_MAX_MS = 30_000
+/** ENG-2433 review 2 — kept between the fit step's end and the drawn picture's minimum window. */
+const RESCUE_FIT_MARGIN_MS = 5_000
 const RESCUE_STOCK_MIN_LEFT_MS = 8_000
 
 /**
@@ -130,7 +132,8 @@ async function fittingStock(
 
 async function stockPicture(slide: CarouselRenderSlide, queries: string[], options: { maxMs: number; avoid?: Set<string>; fit?: RescueStockFit }): Promise<RescuedPicture | null | 'unfit'> {
   const signal = AbortSignal.timeout(options.maxMs)
-  const timedOut = new Promise<null>((resolve) => signal.addEventListener('abort', () => resolve(null), { once: true }))
+  let late = false
+  const timedOut = new Promise<null>((resolve) => signal.addEventListener('abort', () => { late = true; resolve(null) }, { once: true }))
   // Review — with the fit check, photos found but not read in time are unchecked: the slide is drawn, never photo-style.
   let readingFit = false
   const search = (async (): Promise<{ photo: CarouselImageCandidate; bytes: Buffer } | null | 'unfit'> => {
@@ -146,11 +149,14 @@ async function stockPicture(slide: CarouselRenderSlide, queries: string[], optio
     if (!options.fit) return usable[0]!
     // ENG-2433 — only a photo that fits where the story is set. Review: the photos are held while they are read, so a
     // slide rescued beside this one never takes the same one; those not placed are let go.
+    // Review 2 — only the photos no other slide holds by now are read: one being read for a slide beside this one is theirs.
+    const free = usable.filter((entry) => !options.avoid?.has(entry.photo.sourceUrl))
+    if (free.length === 0) return null
     readingFit = true
-    const held = usable.map((entry) => entry.photo.sourceUrl).filter((url) => !options.avoid?.has(url))
-    for (const url of held) options.avoid?.add(url)
-    const fitting = await fittingStock(slide, usable, options.fit)
-    for (const url of held) if (url !== fitting?.photo.sourceUrl) options.avoid?.delete(url)
+    for (const entry of free) options.avoid?.add(entry.photo.sourceUrl)
+    const fitting = await fittingStock(slide, free, options.fit)
+    // Read too late, nothing was placed: every one is let go.
+    for (const entry of free) if (late || entry !== fitting) options.avoid?.delete(entry.photo.sourceUrl)
     return fitting ?? 'unfit'
   })()
   const picked = await Promise.race([search, timedOut])
@@ -211,8 +217,13 @@ export async function rescueSlidePicture(params: {
   // A slide to be drawn from the brand's product photo never takes a stock photo nothing checked (ENG-2421).
   if (register === 'photographic' && !params.brandProductNote && !params.productPhoto && stockPhotoAllowed(slide) && left() >= RESCUE_STOCK_MIN_LEFT_MS) {
     // ENG-2433 review — the fit check's longer step never eats the drawn picture's window: it gets what is left over it.
-    const fitMs = left() - RESCUE_AI_MIN_LEFT_MS
-    const capMs = params.stockFit && fitMs >= RESCUE_STOCK_MAX_MS ? Math.min(RESCUE_STOCK_FIT_MAX_MS, fitMs) : RESCUE_STOCK_MAX_MS
+    // Review 2 — with a margin, so a fit step run to its limit still leaves the drawn picture its full window.
+    const fitMs = left() - RESCUE_AI_MIN_LEFT_MS - RESCUE_FIT_MARGIN_MS
+    const capMs = !params.stockFit ? RESCUE_STOCK_MAX_MS
+      : fitMs >= 3_000 ? Math.min(RESCUE_STOCK_FIT_MAX_MS, fitMs)
+        // No time for the drawn picture after it anyway: the stock photo is the slide's only chance, as before.
+        : left() < RESCUE_AI_MIN_LEFT_MS + RESCUE_STOCK_MIN_LEFT_MS ? RESCUE_STOCK_MAX_MS
+          : 3_000
     const maxMs = Math.max(1_000, Math.min(capMs, left() - RESCUE_STOCK_MIN_LEFT_MS / 2))
     const stock = await (params.deps?.stock ?? stockPicture)(slide, rescueQueriesFor(slide, params.queries), {
       maxMs,
