@@ -2035,7 +2035,26 @@ function CarouselDetail({
               before deciding. */}
           {/* ENG-980 — the brand's own claims, near Sources: labelled for the team, never printed. */}
           <PieceBrandClaims claims={brandClaims} />
-          <PieceSources sources={sources} slidePhotos={slidePhotos} />
+          <PieceSources
+            sources={sources}
+            slidePhotos={slidePhotos}
+            // ENG-2447 — a swap is a Fix slides round with the chosen runner-up: offered only where Fix slides is.
+            {...(!readOnly && !previewVariantId && variants.find((variant) => variant.isSelected)?.method === 'ai_reference'
+              ? {
+                  onSwap: async (position: number, candidateId: string) => {
+                    const res = await fetch(`/api/content-feed/${contentId}/fix-slides`, {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ fixes: [{ slide: position, swapTo: candidateId }] }),
+                    })
+                    const data = (await res.json().catch(() => ({}))) as { error?: string }
+                    if (!res.ok) return data.error || 'That photo could not be swapped in. Nothing was changed.'
+                    void refreshForSlideFix().catch(() => undefined)
+                    return null
+                  },
+                }
+              : {})}
+          />
           {/* ENG-1178 — an approved carousel can become a photo slideshow video. */}
           {reviewStatus && <SlideshowButton contentId={contentId} reviewStatus={reviewStatus} />}
           {/* ENG-1179 — an approved carousel can take a reel as slide 1. */}

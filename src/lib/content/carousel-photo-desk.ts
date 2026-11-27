@@ -699,6 +699,11 @@ export type PhotoDeskRecord =
        * 5 Nov: "other moments, same shot"); `true`: the very frame another slide shows, none being left.
        */
       reused_still?: true | 'other_moment'
+      /**
+       * ENG-2447 (phase 5) — up to {@link MAX_RUNNER_UPS} other photos the desk passed for this slide, best first: the
+       * reviewer swaps one in with one tap (no new search; `keep_photo`). Never one whose person a person must check.
+       */
+      runner_ups?: PhotoRunnerUp[]
     }
   | {
       outcome: 'no_photo_passed'
@@ -713,6 +718,58 @@ export type PhotoDeskRecord =
       /** ENG-1841 — this slide's photo showed what another slide's shows, and no other photo passed. */
       scene_repeat?: PhotoSceneRepeatNote
     }
+
+/** ENG-2447 — a photo the reviewer may swap onto a slide: everything a `keep_photo` needs, and its score. */
+export interface PhotoRunnerUp {
+  candidate_id: string
+  image_url: string
+  source_url: string
+  outlet?: string
+  credit?: string
+  score: number
+}
+
+/** ENG-2447 — the most runner-up photos kept per slide. */
+export const MAX_RUNNER_UPS = 3
+
+/** ENG-2447 — the person codes a swap would lose: a runner-up carrying one is never offered (a swap places it as is). */
+const SWAP_PERSON_DOUBT: ReadonlySet<string> = new Set([NAMED_PERSON_PORTRAIT, PERSON_NAMED_BY_SHORT_NAME, NAMED_PERSON_PAGE_PORTRAIT, SOURCE_VIDEO_FRAME_UNCONFIRMED])
+
+/**
+ * ENG-2447 — the photos to offer as swaps for a slide: those the desk PASSED for it, best scored first, never the placed
+ * photo or a copy of it, never one placed on any slide (`taken`, the extra panels included), never two copies of one
+ * photo, never the operator's own (`excluded`), never one whose person a person would have to check. PURE.
+ */
+export function pickRunnerUps(params: {
+  position: number
+  placedId: string
+  verdicts: ReadonlyArray<Pick<PhotoDeskPairVerdict, 'slidePosition' | 'candidateId' | 'pass' | 'checks'>>
+  scoreOf: (candidateId: string) => { total: number; codes: readonly string[] } | undefined
+  groupOf: (candidateId: string) => string
+  taken: ReadonlySet<string>
+  excluded: (candidateId: string) => boolean
+  max?: number
+}): string[] {
+  const groups = new Set([params.groupOf(params.placedId)])
+  const picks: string[] = []
+  const options = params.verdicts
+    .filter((verdict) => verdict.slidePosition === params.position && verdict.pass && verdict.candidateId !== params.placedId)
+    .filter((verdict) => !params.taken.has(verdict.candidateId) && !params.excluded(verdict.candidateId))
+    .filter((verdict) => !SWAP_PERSON_DOUBT.has(String(verdict.checks.right_person)))
+    .flatMap((verdict) => {
+      const score = params.scoreOf(verdict.candidateId)
+      return score && !score.codes.some((code) => SWAP_PERSON_DOUBT.has(code)) ? [{ id: verdict.candidateId, total: score.total }] : []
+    })
+    .sort((a, b) => b.total - a.total)
+  for (const option of options) {
+    if (picks.length >= (params.max ?? MAX_RUNNER_UPS)) break
+    const group = params.groupOf(option.id)
+    if (groups.has(group)) continue
+    groups.add(group)
+    picks.push(option.id)
+  }
+  return picks
+}
 
 /**
  * ENG-2444 — what the matcher read off a photo of people refused on a named-person slide, kept on the slide's photo desk

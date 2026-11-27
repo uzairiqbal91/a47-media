@@ -203,3 +203,18 @@ export function photoNoteFollowed(record: Record<string, unknown>, note: string)
   const subject = record.picture_subject && typeof record.picture_subject === 'object' ? record.picture_subject as Record<string, unknown> : {}
   return subject.target === note && subject.style_picture !== false
 }
+
+/**
+ * ENG-2447 — the runner-up `candidateId` the selected render kept for slide `position` (its painted slide record's
+ * `photo_desk.runner_ups`), as a `keep_photo`; null when that render did not offer it. PURE.
+ */
+export function slideRunnerUp(renderMetadata: unknown, position: number, candidateId: string): Extract<SlidePhotoRequest, { kind: 'keep_photo' }> | null {
+  const slides = (renderMetadata as { slides?: unknown } | null | undefined)?.slides
+  if (!Array.isArray(slides)) return null
+  const slide = slides.find((entry) => (entry as { position?: unknown } | null)?.position === position) as { photo_desk?: { runner_ups?: unknown } } | undefined
+  const runnerUps = slide?.photo_desk?.runner_ups
+  if (!Array.isArray(runnerUps)) return null
+  const found = runnerUps.find((entry) => (entry as { candidate_id?: unknown } | null)?.candidate_id === candidateId) as { image_url?: unknown; source_url?: unknown; credit?: unknown } | undefined
+  if (!found || typeof found.image_url !== 'string' || typeof found.source_url !== 'string' || !/^https:\/\//.test(found.image_url)) return null
+  return { kind: 'keep_photo', imageUrl: found.image_url, sourceUrl: found.source_url, ...(typeof found.credit === 'string' && found.credit ? { credit: found.credit } : {}) }
+}

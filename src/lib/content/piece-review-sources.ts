@@ -62,9 +62,28 @@ export type SlidePhotoOutcome =
   /** The slide's design has no picture, so none was looked for. */
   | 'no_picture_by_design'
 
+/**
+ * ENG-2447 (phase 5) — what the slide's picture is, at a glance: a real photo as found, one cleaned or enlarged by AI
+ * (`photo_cleaned_by_ai` / `photo_upscaled_by_ai`), one edited on request (a "Fix slides" or chat edit), a drawing
+ * made from a real photo, or an AI picture.
+ */
+export type SlidePictureTag = 'real' | 'cleaned' | 'edited' | 'painted_from_photo' | 'ai'
+
+/** ENG-2447 — a photo the desk also passed for the slide, offered as a one-tap swap. */
+export interface SlideRunnerUp {
+  candidateId: string
+  imageUrl: string
+  outlet: string
+  url?: string
+}
+
 export interface SlidePhotoReason {
   position: number
   outcome: SlidePhotoOutcome
+  /** ENG-2447 — the picture's tag; absent on a slide with no picture. */
+  tag?: SlidePictureTag
+  /** ENG-2447 — up to three other photos that passed for the slide (painted decks). */
+  runnerUps?: SlideRunnerUp[]
   /** Where the photo came from — on `photo` and `photo_redrawn`; absent for a photo supplied for the piece. */
   from?: { outlet: string; url?: string }
   /** ENG-1893 — where the slide's further panel photos came from, in panel order (a several-panel slide). */
@@ -351,6 +370,8 @@ interface SlideRecord {
   aiPhotoStyle: boolean
   /** ENG-1893 — where the further panel photos came from (painted snapshots only). */
   extraPhotos: Array<{ outlet: string; url?: string }>
+  /** ENG-2447 — the slide's picture was edited on request (its record carries the edit's people check). */
+  edited: boolean
 }
 
 function readSlide(value: unknown, index: number): SlideRecord | null {
@@ -372,6 +393,7 @@ function readSlide(value: unknown, index: number): SlideRecord | null {
       desk: {},
       aiPhotoStyle: slideShipsAiPhotoStylePicture(value),
       extraPhotos: [],
+      edited: slide.edit_people_check !== undefined,
     }
   }
   // Painted snapshot (`render-ai-reference-carousel`).
@@ -402,7 +424,36 @@ function readSlide(value: unknown, index: number): SlideRecord | null {
       const url = httpUrl(extra.source_url)
       return { outlet: outletOf(text(extra.credit), url, '') || 'web', ...(url ? { url } : {}) }
     }),
+    edited: slide.edit_people_check !== undefined,
   }
+}
+
+const CLEANED_CODES = new Set(['photo_cleaned_by_ai', 'photo_upscaled_by_ai'])
+/** The codes of a slide that shipped text only (no picture): `no_real_photo_text_only` and the painter's own three. */
+const TEXT_ONLY_CODES = new Set(['no_real_photo_text_only', 'painted_photoreal_text_only', 'photo_style_unread_text_only', 'style_text_only_slide'])
+
+/** ENG-2447 — the tag a slide's picture carries in review, from its outcome and its record. PURE. */
+function pictureTag(slide: SlideRecord, outcome: SlidePhotoOutcome): SlidePictureTag | undefined {
+  if (outcome === 'no_picture_by_design') return undefined
+  if (slide.edited) return 'edited'
+  if (outcome === 'photo') return slide.codes.some((code) => CLEANED_CODES.has(code)) ? 'cleaned' : 'real'
+  if (outcome === 'photo_redrawn') return 'painted_from_photo'
+  // A slide that shipped with no picture at all (text only) is tagged nothing.
+  if (outcome === 'no_photo' && slide.codes.some((code) => TEXT_ONLY_CODES.has(code))) return undefined
+  return 'ai'
+}
+
+/** ENG-2447 — the runner-up photos the desk kept on a placed slide's record. PURE. */
+function runnerUpsOf(desk: Record<string, unknown>): SlideRunnerUp[] {
+  if (desk.outcome !== 'placed' || !Array.isArray(desk.runner_ups)) return []
+  return desk.runner_ups.flatMap((entry) => {
+    const runnerUp = record(entry)
+    const imageUrl = httpUrl(runnerUp.image_url)
+    const url = httpUrl(runnerUp.source_url)
+    const candidateId = text(runnerUp.candidate_id)
+    if (!imageUrl || !candidateId) return []
+    return [{ candidateId, imageUrl, outlet: outletOf(text(runnerUp.credit), url, text(runnerUp.outlet)) || 'web', ...(url ? { url } : {}) }]
+  }).slice(0, 3)
 }
 
 type GateVerdict = { passed: boolean; codes: string[] }
@@ -509,15 +560,28 @@ export function slidePhotoReasons(
   const gates = gateByPosition(snapshot, selected)
   const out: SlidePhotoReason[] = []
   const noteNotFollowed = new Set<number>()
+  const records = new Map<number, SlideRecord>()
   slides.forEach((value, index) => {
     const slide = readSlide(value, index)
     if (!slide) return
     if (slide.codes.includes(PHOTO_NOTE_NOT_FOLLOWED_CODE)) noteNotFollowed.add(slide.position)
+    records.set(slide.position, slide)
     const gate = gates.get(slide.position)
 
     // ENG-2326 — first: the picture is the brand's own product, painted from its photo or the photo itself.
     if (slide.reasonCode === BRAND_PRODUCT_REASON && slide.assetType === 'real_photo' && slide.rendered) {
       out.push({ position: slide.position, outcome: ({ photo: 'photo', painted: 'ai_photo_style', drawn: 'no_photo' } as const)[brandProductShown(slide)], why: brandProductWhy(slide) })
+      return
+    }
+    // ENG-2446 — a likeness drawn from the person's real photo (its AI caption line aside) is a drawing from that photo.
+    if (slide.reasonCode === REDRAWN_REASON) {
+      const url = slide.redrawFrom?.url
+      out.push({
+        position: slide.position,
+        outcome: 'photo_redrawn',
+        from: { outlet: outletOf(slide.redrawFrom?.credit ?? '', url, '') || 'web', ...(url ? { url } : {}) },
+        why: MAIN_REASON_TEXT[REDRAWN_REASON],
+      })
       return
     }
     // ENG-1358 — the picture that ships is a photo-style AI picture: labelled so, whatever else the record says.
@@ -527,16 +591,6 @@ export function slidePhotoReasons(
     }
     if (slide.reasonCode === 'layout_has_no_picture') {
       out.push({ position: slide.position, outcome: 'no_picture_by_design', why: MAIN_REASON_TEXT.layout_has_no_picture })
-      return
-    }
-    if (slide.reasonCode === REDRAWN_REASON) {
-      const url = slide.redrawFrom?.url
-      out.push({
-        position: slide.position,
-        outcome: 'photo_redrawn',
-        from: { outlet: outletOf(slide.redrawFrom?.credit ?? '', url, '') || 'web', ...(url ? { url } : {}) },
-        why: MAIN_REASON_TEXT[REDRAWN_REASON],
-      })
       return
     }
     if (slide.assetType === 'real_photo' && isMainReason(slide.reasonCode) && PHOTO_REASONS.has(slide.reasonCode)) {
@@ -568,5 +622,11 @@ export function slidePhotoReasons(
     .map((reason) => (noteNotFollowed.has(reason.position)
       ? { ...reason, why: `${reason.why} ${reason.outcome === 'no_picture_by_design' ? PHOTO_NOTE_NO_PICTURE_TEXT : PHOTO_NOTE_NOT_FOLLOWED_TEXT}` }
       : reason))
+    .map((reason) => {
+      const slide = records.get(reason.position)
+      const tag = slide ? pictureTag(slide, reason.outcome) : undefined
+      const runnerUps = slide && reason.outcome === 'photo' ? runnerUpsOf(slide.desk) : []
+      return { ...reason, ...(tag ? { tag } : {}), ...(runnerUps.length > 0 ? { runnerUps } : {}) }
+    })
     .sort((a, b) => a.position - b.position)
 }

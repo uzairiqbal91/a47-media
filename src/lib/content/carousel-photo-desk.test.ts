@@ -16,6 +16,7 @@ import {
   PHOTO_DESK_MIN_SHARPNESS_VIDEO_STILL,
   photoDHash,
   photoFitsWindow,
+  pickRunnerUps,
   photoUrlKey,
   rightPersonCheck,
   separateRepeatedScenes,
@@ -1663,5 +1664,30 @@ describe('ENG-2444 phase 2c — violence is refused unless the brand allows game
       operatorPhoto: () => false,
     })
     expect(still).toEqual([])
+  })
+})
+
+describe('ENG-2447 — the photos a slide offers as one-tap swaps', () => {
+  const verdict = (candidateId: string, pass = true, rightPerson = 'no_person_named') => ({ slidePosition: 2, candidateId, pass, checks: { right_person: rightPerson } })
+  const scores: Record<string, { total: number; codes: string[] }> = {
+    placed: { total: 0.9, codes: [] }, a: { total: 0.6, codes: [] }, b: { total: 0.8, codes: [] }, copyOfB: { total: 0.79, codes: [] },
+    c: { total: 0.7, codes: [] }, d: { total: 0.65, codes: [] }, portrait: { total: 0.95, codes: ['named_person_portrait'] },
+    shortName: { total: 0.95, codes: [] }, elsewhere: { total: 0.99, codes: [] }, operator: { total: 0.99, codes: [] }, refused: { total: 0.99, codes: [] },
+  }
+  it('the passed photos best first, at most three: never the placed photo or a copy, one on a slide, the operator\'s, a refused one or a person to check', () => {
+    const picks = pickRunnerUps({
+      position: 2,
+      placedId: 'placed',
+      verdicts: [
+        verdict('placed'), verdict('a'), verdict('b'), verdict('copyOfB'), verdict('c'), verdict('d'), verdict('portrait'),
+        verdict('shortName', true, 'person_named_by_short_name'), verdict('elsewhere'), verdict('operator'), verdict('refused', false),
+        { ...verdict('b'), slidePosition: 3 },
+      ],
+      scoreOf: (id) => scores[id],
+      groupOf: (id) => (id === 'copyOfB' ? 'b' : id),
+      taken: new Set(['elsewhere']),
+      excluded: (id) => id === 'operator',
+    })
+    expect(picks).toEqual(['b', 'c', 'd'])
   })
 })
