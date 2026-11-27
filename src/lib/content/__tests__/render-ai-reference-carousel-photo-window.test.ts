@@ -17,6 +17,11 @@ const serviceStorage = vi.hoisted(() => ({ download: vi.fn(), from: vi.fn() }))
 // ENG-2241 — the deck's picture plan has its own tests (carousel-picture-plan.test.ts); here it plans nothing
 // unless a test says otherwise.
 const planMocks = vi.hoisted(() => ({ plan: vi.fn(), settle: vi.fn() }))
+// ENG-2444 — the picture brief is a model call: these renders run without one.
+vi.mock('@/lib/content/carousel-picture-brief', async (original) => ({
+  ...(await original<typeof import('@/lib/content/carousel-picture-brief')>()),
+  planCarouselPictureBriefs: async () => ({ status: 'skipped', briefs: [] }),
+}))
 vi.mock('@/lib/content/carousel-picture-plan', () => ({ planCarouselPictures: (...args: unknown[]) => planMocks.plan(...args) }))
 vi.mock('@/lib/supabase/service', () => ({ createServiceClient: async () => ({ storage: { from: serviceStorage.from } }) }))
 

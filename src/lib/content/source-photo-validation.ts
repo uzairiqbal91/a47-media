@@ -17,6 +17,12 @@ import { downloadImageAsBase64, MAX_IMAGE_SIZE, safeFetch } from '@/lib/net/safe
  */
 export const MIN_SOURCE_WIDTH = 600
 export const MIN_SOURCE_HEIGHT = 300
+/**
+ * ENG-2445 — a photo below the minimum but at least this big is still handed back (as `small`, beside its `too_small`
+ * refusal): the carousel's fix round may enlarge it to 2K with a face check (Mattar Al Tayer's only portraits are 400–530 px).
+ */
+export const MIN_FIXABLE_WIDTH = 400
+export const MIN_FIXABLE_HEIGHT = 300
 
 /**
  * Minimum encoded bytes-per-pixel for a source asset to count as a PHOTO rather than a flat graphic.
@@ -71,7 +77,7 @@ async function photoRefusal(raw: Buffer): Promise<string | null> {
  * that is not an image (an HTML block page), an SVG, an oversize file, or a photo too small or flat
  * will not (review, 1 Oct: the desk retried those too). Same guards, same SSRF-safe fetch. Never throws.
  */
-export async function fetchSourcePhotoDetailed(imageUrl: string): Promise<{ bytes: Buffer } | { failure: string; retryable: boolean }> {
+export async function fetchSourcePhotoDetailed(imageUrl: string): Promise<{ bytes: Buffer } | { failure: string; retryable: boolean; small?: Buffer }> {
   let res: Response
   try {
     res = await safeFetch(imageUrl, { signal: AbortSignal.timeout(12_000) })
@@ -102,7 +108,16 @@ export async function fetchSourcePhotoDetailed(imageUrl: string): Promise<{ byte
   }
   const raw = Buffer.concat(chunks)
   const refusal = await photoRefusal(raw)
+  if (refusal === 'too_small' && await fixableSmallPhoto(raw)) return { failure: refusal, retryable: false, small: raw }
   return refusal ? { failure: refusal, retryable: false } : { bytes: raw }
+}
+
+/** ENG-2445 — a too-small photo still big enough to enlarge, and dense enough to be a photo rather than a graphic. */
+async function fixableSmallPhoto(raw: Buffer): Promise<boolean> {
+  const meta = await sharp(raw).metadata().catch(() => null)
+  if (!meta?.width || !meta.height) return false
+  return meta.width >= MIN_FIXABLE_WIDTH && meta.height >= MIN_FIXABLE_HEIGHT
+    && raw.length / (meta.width * meta.height) >= MIN_PHOTO_BYTES_PER_PIXEL
 }
 
 /** True when the candidate URL downloads to a real, hero-usable article photo (see fetchUsableSourcePhoto). */

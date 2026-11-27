@@ -3731,7 +3731,15 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
   },
   source_photo_watermarked: {
     label: 'Source photo carried a watermark',
-    detail: 'A candidate photo for this slide had a publisher\u2019s masthead, logo or watermark printed on it, so it was refused and the slide took the next candidate or a generated picture. Nothing to fix on the slide; the record names the mark.',
+    detail: 'A candidate photo for this slide had a publisher\u2019s masthead, logo or watermark printed on it, so it was not placed as found. An outlet\u2019s mark may be removed and the cleaned photo checked and used instead (a stock agency\u2019s never is); otherwise the slide took the next candidate or a generated picture. The record names the mark.',
+  },
+  photo_cleaned_by_ai: {
+    label: 'Outlet\u2019s text removed from the photo',
+    detail: 'This real photo carried an outlet\u2019s headline, logo or watermark. AI removed only that printed text, then a check compared it with the original: same photograph, same faces, nothing in the scene changed. The credit still names the outlet. Look at it against the original (source link) if in doubt.',
+  },
+  photo_upscaled_by_ai: {
+    label: 'Small photo enlarged with AI',
+    detail: 'This real photo was too small for the slide, so AI enlarged it to 2K, then a check compared it with the original: same photograph, same faces, nothing in the scene changed. Look at the face closely before approving.',
   },
   layout_has_no_picture: {
     label: 'No picture by design',
@@ -3768,6 +3776,14 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
   named_person_portrait: {
     label: 'Portrait, not a photo of the event',
     detail: 'This slide names a person and mentions an event, and no photo of that event was found. The photo is a portrait of the person, not a photo of the event, so the piece will not post on its own until a person approves it. Check it really is them, and that it suits the slide.',
+  },
+  named_person_page_portrait: {
+    label: 'Check the photo: portrait found by its page',
+    detail: 'This slide names a person, and the page this portrait came from names them, but nothing in the photo itself confirms who it is. The piece will not post on its own until a person checks it really is them, and that it suits the slide.',
+  },
+  page_portrait_second_site: {
+    label: 'Confirmed by a second site\u2019s photo',
+    detail: 'The portrait on this slide was found by its page\u2019s caption, and a photo from a second site, whose page names the same person, was judged the same face. Nobody recognised who it is from the photo itself, so it still waits for a person to check it really is them.',
   },
   person_named_by_short_name: {
     label: 'Check the photo: found under a shorter name',
