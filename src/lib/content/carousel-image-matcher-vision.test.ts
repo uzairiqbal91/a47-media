@@ -813,7 +813,32 @@ describe('ENG-2444 (staging 90a9918c) — one unreadable row drops only its own 
     const score = result.scores.find((entry) => entry.candidateId === 'web-2')!
     expect(score).toMatchObject({ semanticRelevance: 1, rationale: 'r'.repeat(300) })
     expect(result.scores.filter((entry) => entry.candidateId === 'web-2')).toHaveLength(1)
-    expect(result.webPhotoMatch?.error).toMatch(/^2 unreadable: candidates\.1\.text_density: /)
+    // Photos and scores counted apart; a photo is named by its own candidate_index.
+    expect(result.webPhotoMatch?.error).toMatch(/^1 photo unread \(photo 1: text_density: .*\); 1 score unread \(photo 2, slide_scores\.1\.entity_match: /)
+  })
+
+  it('review — an identity reading out of range is never clamped into a match: named_portrait is no reading, entity_match drops its score', async () => {
+    visionMock.mockResolvedValueOnce(JSON.stringify({
+      candidates: [row(0, { prominent_people: 1, slide_scores: [
+        { slide_position: 1, semantic_relevance: 0.9, entity_match: 1.3, same_event: false, rationale: 'r' },
+        { slide_position: 2, semantic_relevance: 0.9, entity_match: 0.9, same_event: false, named_portrait: 1.4, rationale: 'r' },
+      ] })],
+    }))
+    const result = await extendCarouselImageMatch({
+      slides: [{ position: 1, headline: 'Bridges planned' }, { position: 2, headline: 'Mattar Al Tayer leads the RTA' }],
+      previous, previousCandidates: [], newCandidates: candidates.slice(0, 1), requirements: [], portraits: true,
+    })
+    expect(result.scores.map((score) => score.slidePosition)).toEqual([2])
+    expect(result.scores[0].namedPortrait).toBeUndefined()
+    expect(result.webPhotoMatch?.error).toMatch(/1 score unread \(photo 0, slide_scores\.0\.entity_match: /)
+  })
+
+  it('review — the cited photos\' own call names the photos its reply left unread', async () => {
+    visionMock.mockResolvedValueOnce(JSON.stringify({ candidates: [row(0), row(1, { text_density: undefined })] }))
+    const result = await matchCarouselImages([{ position: 1, headline: 'Bridges planned' }], candidates.slice(0, 3), [])
+    expect(result.status).toBe('matched')
+    expect(result.analyses).toHaveLength(1)
+    expect(result.error).toMatch(/^2 photos unread \(photo 1: text_density: /)
   })
 
   it('reads the candidates object inside an array (staging, 2 and 21 Nov), and still fails a batch with no readable row', async () => {

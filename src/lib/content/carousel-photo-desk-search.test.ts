@@ -10,6 +10,11 @@ const mocks = vi.hoisted(() => ({
   google: vi.fn(),
   queries: vi.fn(),
   fetchPhoto: vi.fn(),
+  operatorDownload: vi.fn(),
+}))
+vi.mock('@/lib/net/safe-fetch', async (original) => ({
+  ...(await original<typeof import('@/lib/net/safe-fetch')>()),
+  downloadImageAsBase64: (...args: unknown[]) => mocks.operatorDownload(...args),
 }))
 
 vi.mock('@/lib/content/carousel-image-matcher', async (original) => ({
@@ -37,7 +42,7 @@ vi.mock('@/lib/content/source-photo-validation', () => ({
   },
 }))
 
-import { commonsQueriesFor, googlePhotoFates, googleSearchPlan, pickGooglePhotos, runPhotoDeskSearch } from '@/lib/content/carousel-photo-desk-search'
+import { commonsQueriesFor, googlePhotoFates, googlePoolOrder, googleSearchPlan, pickGooglePhotos, runPhotoDeskSearch } from '@/lib/content/carousel-photo-desk-search'
 import type { PictureBrief } from '@/lib/content/carousel-picture-brief'
 import type { CarouselImageCandidate } from '@/lib/content/carousel-image-matcher'
 
@@ -49,6 +54,7 @@ beforeEach(async () => {
   vi.clearAllMocks()
   photo = await sharp({ create: { width: 1600, height: 1067, channels: 3, background: '#557799' } }).jpeg().toBuffer()
   mocks.fetchPhoto.mockResolvedValue(photo)
+  mocks.operatorDownload.mockRejectedValue(new Error('offline'))
   mocks.match.mockImplementation(async (_slides: unknown, candidates: CarouselImageCandidate[], _req: unknown, options: { fetchPhoto: (c: CarouselImageCandidate) => Promise<Buffer | null> }) => {
     await Promise.all(candidates.map((candidate) => options.fetchPhoto(candidate)))
     return EMPTY_MATCH
@@ -144,10 +150,11 @@ describe('ENG-891 — the photo desk\'s search', () => {
     expect(mocks.google.mock.calls[0][0]).toEqual({ queries: ['GTA VI gameplay', 'Worldwide FM radio', 'GTA VI Vice City'], limit: 6, maxMs: 20_000 })
     expect(result.google.status).toBe('completed')
     expect(result.candidates.map((candidate) => candidate.id)).toEqual([
+      // Every searched slide's first Google photo leads; the other sources keep their order behind them.
       'verified-source-image-1',
       'visual-search-image-google-2-1',
-      'visual-search-image-1',
       'visual-search-image-google-3-1',
+      'visual-search-image-1',
       'visual-search-image-commons-1',
       'visual-search-image-2',
       'visual-search-image-openverse-1',
@@ -173,7 +180,7 @@ describe('ENG-891 — the photo desk\'s search', () => {
     expect(covered.google).toEqual({ status: 'skipped', queries: [], photos: [] })
   })
 
-  it('ENG-2444 (staging 90a9918c) — a person slide\'s four Google photos lead the pool, so the cap never cuts them, and a 403 gives its place to the next result', async () => {
+  it('ENG-2444 (staging 90a9918c) — with little room every searched slide still gets a Google photo, the person slide first, and a 403 gives its place to the next result', async () => {
     const brief = (position: number, kind: PictureBrief['kind'], queries: string[]): PictureBrief => ({ position, kind, subject: `subject ${position}`, people: kind === 'person' ? ['Mattar Al Tayer'] : [], because: '', occasion: null, occasionRequired: false, queries })
     const photoOf = (name: string) => ({ imageUrl: `https://img.${name}.example/p.jpg`, sourceUrl: `https://${name}.example/story` })
     const mattar = ['tby', 'arabian', 'khaleej', 'gulf', 'rta', 'wam'].map(photoOf)
@@ -193,7 +200,8 @@ describe('ENG-891 — the photo desk\'s search', () => {
     const verifiedCandidates = Array.from({ length: 14 }, (_, index) => ({ id: `verified-source-image-${index + 1}`, imageUrl: `https://cited.example/${index}.jpg`, sourceUrl: `https://cited.example/${index}` }))
     const result = await runPhotoDeskSearch({ ...runParams(), verifiedCandidates, briefs, coveredSlides: () => new Set([1]) })
     expect(mocks.google.mock.calls[0][0]).toMatchObject({ queries: ['Mattar Al Tayer portrait', 'road blueprint', 'Mattar Al Tayer RTA', 'Mattar Al Tayer Dubai', 'highway plans'], limit: 7 })
-    expect(result.candidates.slice(14).map((candidate) => candidate.sourceUrl)).toEqual(['https://tby.example/story', 'https://khaleej.example/story'])
+    // Review: room for two — the person slide's first photo, then the other slide's first.
+    expect(result.candidates.slice(14).map((candidate) => candidate.sourceUrl)).toEqual(['https://tby.example/story', 'https://udel.example/story'])
     const tried = result.googleTrace!.filter((entry) => entry.slide === 2)
     // Its own searches in turn (portrait, RTA, Dubai, then each one's second), the 403 replaced by the next result.
     expect(tried.map((entry) => [entry.sourceUrl.replace(/^https:\/\/|\.example\/story$/g, ''), entry.stopped ?? 'ok'])).toEqual([
@@ -238,9 +246,69 @@ describe('ENG-891 — the photo desk\'s search', () => {
       excluded: (photo) => (photo.imageUrl.endsWith('/9.jpg') ? 'already_a_candidate' : null),
       download: async (candidate) => (candidate.slide === 2 && candidate.imageUrl !== 'https://img.example/1.jpg' ? 'http_403' : null),
     })
-    expect(picked.map((candidate) => [candidate.id, candidate.slide])).toEqual([['w-google-1-1', 1], ['w-google-1-2', 1], ['w-google-2-1', 2]])
+    // The place slide never claims photo 1 (the person slide tried it first): its ids keep their place in its own results.
+    expect(picked.map((candidate) => [candidate.id, candidate.slide])).toEqual([['w-google-1-2', 1], ['w-google-1-3', 1], ['w-google-2-1', 2]])
     expect(picked[0].imageUrl).toBe('https://img.example/2.jpg')
     expect(trace.filter((entry) => entry.slide === 2).map((entry) => entry.stopped ?? 'ok')).toEqual(['ok', ...Array(4).fill('download_failed:http_403')])
+  })
+
+  it('ENG-2444 review — a slide claims only the photos it tries: one it never reaches stays free for the next slide', async () => {
+    const row = (n: number) => ({ imageUrl: `https://img.example/${n}.jpg`, sourceUrl: `https://page.example/${n}` })
+    const { picked } = await pickGooglePhotos({
+      plan: [{ position: 2, person: true, queries: ['person'], limit: 1 }, { position: 3, person: false, queries: ['place'], limit: 1 }],
+      result: { status: 'completed', queries: ['person', 'place'], photos: [], byQuery: [[row(1), row(2)], [row(2)]] },
+      idPrefix: 'w-',
+      excluded: () => null,
+      download: async () => null,
+    })
+    expect(picked.map((candidate) => [candidate.slide, candidate.imageUrl])).toEqual([[2, 'https://img.example/1.jpg'], [3, 'https://img.example/2.jpg']])
+  })
+
+  it('ENG-2444 review — the picks stop at Google\'s deadline: no spare starts after it, and a download still running is picked unread', async () => {
+    const row = (n: number) => ({ imageUrl: `https://img.example/${n}.jpg`, sourceUrl: `https://page.example/${n}` })
+    const download = vi.fn((candidate: { imageUrl: string }) => (candidate.imageUrl.endsWith('/1.jpg')
+      ? new Promise<string | null>(() => {})
+      : new Promise<string | null>((resolve) => setTimeout(() => resolve('http_403'), 80))))
+    const startedAt = Date.now()
+    const { picked, trace } = await pickGooglePhotos({
+      plan: [{ position: 2, person: true, queries: ['person'], limit: 2 }],
+      result: { status: 'completed', queries: ['person'], photos: [], byQuery: [[1, 2, 3, 4].map(row)] },
+      idPrefix: 'w-',
+      excluded: () => null,
+      download,
+      deadlineAt: Date.now() + 40,
+    })
+    expect(Date.now() - startedAt).toBeLessThan(500)
+    expect(download).toHaveBeenCalledTimes(2)
+    expect(picked.map((candidate) => candidate.imageUrl)).toEqual(['https://img.example/1.jpg', 'https://img.example/2.jpg'])
+    expect(trace.every((entry) => entry.stopped === undefined)).toBe(true)
+  })
+
+  it('ENG-2444 review — Google pool order: every slide\'s first photo, each person slide\'s second, then slide by slide', () => {
+    const c = (id: string) => ({ id })
+    const picked = [['p1', 2], ['p2', 2], ['p3', 2], ['a1', 3], ['a2', 3], ['b1', 4], ['x', undefined]] as const
+    const { lead, rest } = googlePoolOrder(picked.map(([id]) => c(id)), picked.map(([id, slide]) => ({ id, slide })), [
+      { position: 3, person: false, queries: ['a'], limit: 3 },
+      { position: 2, person: true, queries: ['p'], limit: 4 },
+      { position: 4, person: false, queries: ['b'], limit: 3 },
+    ])
+    expect(lead.map((candidate) => candidate.id)).toEqual(['p1', 'a1', 'b1', 'p2'])
+    expect(rest.map((candidate) => candidate.id)).toEqual(['p3', 'a2', 'x'])
+  })
+
+  it('ENG-2444 review — the cited photos\' own matcher trouble is recorded as the initial round', async () => {
+    mocks.match.mockResolvedValueOnce({ ...EMPTY_MATCH, error: '1 photo unread (photo 0: text_density: Invalid input)' })
+    const result = await runPhotoDeskSearch({ ...runParams(), coveredSlides: () => new Set([1, 2, 3]) })
+    expect(result.matcherErrors).toEqual([{ round: 'initial', error: '1 photo unread (photo 0: text_density: Invalid input)' }])
+  })
+
+  it('ENG-2444 review — an operator photo that downloads on its retry leaves no failure on the record', async () => {
+    const operator = { id: 'operator-photo-1', imageUrl: 'https://storage.example/op-1.jpg', sourceUrl: '' }
+    mocks.operatorDownload.mockReset()
+    mocks.operatorDownload.mockRejectedValueOnce(new Error('reset')).mockResolvedValue({ base64: photo.toString('base64'), mime: 'image/jpeg' })
+    const result = await runPhotoDeskSearch({ ...runParams(), verifiedCandidates: [operator], coveredSlides: () => new Set([1, 2, 3]) })
+    expect(result.measured.has('operator-photo-1')).toBe(true)
+    expect(result.downloadFailures?.has('operator-photo-1')).toBe(false)
   })
 
   it('ENG-2444 — every Google photo\'s fate, read off its own slide', () => {
